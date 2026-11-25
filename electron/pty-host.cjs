@@ -551,6 +551,10 @@ function spawnSession(msg) {
   // VIBEFORGE_PTY tells `vibeforge tell` which terminal it was typed in; VIBEFORGE_PTY_TOKEN authenticates it.
   /** @type {NodeJS.ProcessEnv} */
   const env = { ...process.env };
+  // What the terminal VibeForge was started from says about itself: this one is no tmux or screen
+  // window (tmux would refuse to start in it, and its commands would reach that pane), and not that
+  // terminal's size. node-pty drops these only when it is handed process.env itself, not a copy.
+  for (const key of ["TMUX", "TMUX_PANE", "STY", "WINDOW", "WINDOWID", "TERMCAP", "COLUMNS", "LINES"]) delete env[key];
   if (msg.env && typeof msg.env === "object") {
     for (const [key, value] of Object.entries(msg.env)) {
       if (typeof key === "string" && typeof value === "string" && ALLOWED_SPAWN_ENV.has(key)) env[key] = value;
