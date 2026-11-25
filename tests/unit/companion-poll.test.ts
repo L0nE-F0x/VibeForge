@@ -74,7 +74,7 @@ function pagePoll(answer: (route: string, headers: Record<string, string>) => An
     `function micCancel() {}`,
     `function forgetSeen() {}`,
     ...["POLL_MS", "POLL_SLOWEST_MS", "POLL_TIMEOUT_MS", "GATEWAY_DOWN", "seen", "RELOADED_KEY"].map((name) => line("const", name)),
-    ...["polling", "pollAgain", "pollFailures", "version"].map((name) => line("let", name)),
+    ...["polling", "pollAgain", "pollStop", "pollFailures", "version"].map((name) => line("let", name)),
     ...["call", "refresh", "poll", "schedule", "loadPlans", "pageIdle", "checkVersion", "ownVersion", "reloadOnce", "withBusy", "showComputer"].map(pick),
     `globalThis.page = { refresh, withBusy, showComputer, state: () => ({ desk: state.desk, plans: state.plans, error: state.error, actionError: state.actionError, pollFailures, updates, reloads }), setView(next) { state.view = next; show(); void refresh(); }, set(patch) { Object.assign(state, patch); } };`,
   ].join("\n");
@@ -153,6 +153,18 @@ describe("the phone page's poll", () => {
     await vi.advanceTimersByTimeAsync(33_000);
     expect(link.page.state()).toMatchObject({ error: "", pollFailures: 0 });
     expect(link.fetches.slice(5).map((seen) => seen.at)).toEqual([135_000, 137_100]);
+    expect(link.most()).toBe(1);
+  });
+
+  it("lets go of the poll of a computer that doesn't answer when another is picked, instead of waiting it out", async () => {
+    const link = pagePoll((route) => (route.startsWith("https://laptop.tail1234.ts.net/") ? { ms: 50, body: route.endsWith("/api/desk") ? { workspaces: [{ id: "laptop" }] } : {} } : { ms: 100_000_000 }));
+    void link.page.refresh();
+    await vi.advanceTimersByTimeAsync(1000);
+    // The desktop is off and its poll hasn't given up yet (that takes 15 s). The laptop is picked.
+    link.page.showComputer("https://laptop.tail1234.ts.net");
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(link.fetches[0]).toMatchObject({ route: "/api/desk", aborted: true });
+    expect(link.page.state()).toMatchObject({ desk: { workspaces: [{ id: "laptop" }] }, error: "", pollFailures: 0 });
     expect(link.most()).toBe(1);
   });
 
