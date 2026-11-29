@@ -17,13 +17,20 @@ interface Names {
   tasks: ReturnType<typeof useTasks>["data"];
 }
 
-/** Who wants you: the agent's name when there is one, else the CLI's. */
-export function markWho(mark: AttentionMark, names: Pick<Names, "agents">): string {
-  return names.agents?.find((agent) => agent.id === mark.agentId)?.name ?? mark.label;
+/**
+ * Who wants you: the agent's name when there is one, else the CLI's. A run's own title names its
+ * workspace too ("Claude Code · pixel-weather"); that part is left to markWhere, so it isn't said twice.
+ */
+export function markWho(mark: AttentionMark, names: Partial<Names>): string {
+  const agent = names.agents?.find((item) => item.id === mark.agentId)?.name;
+  if (agent) return agent;
+  const where = markWhere(mark, names);
+  const tail = ` · ${where}`;
+  return where && mark.label.endsWith(tail) && mark.label.length > tail.length ? mark.label.slice(0, -tail.length) : mark.label;
 }
 
 /** Where it waits: the chat, the task, or the workspace. */
-export function markWhere(mark: AttentionMark, names: Omit<Names, "agents">): string {
+export function markWhere(mark: AttentionMark, names: Partial<Omit<Names, "agents">>): string {
   if (mark.chatId) return names.chats?.find((chat) => chat.id === mark.chatId)?.title ?? "";
   if (mark.taskId) return names.tasks?.find((task) => task.id === mark.taskId)?.title ?? "";
   return names.workspaces?.find((workspace) => workspace.id === mark.workspaceId)?.name ?? "";

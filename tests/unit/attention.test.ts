@@ -15,7 +15,7 @@ import {
   type Looking,
 } from "../../src/ui/attention.js";
 import { noteRoute, routeForMark } from "../../src/ui/state.js";
-import { whatToTell } from "../../src/ui/watch.js";
+import { markWho, whatToTell } from "../../src/ui/watch.js";
 
 const session = (ptyId: string, workspaceId: string, patch: Partial<LiveSession> = {}): LiveSession => ({
   ptyId,
@@ -189,6 +189,15 @@ describe("attention", () => {
     expect(whatToTell([mark("t", "done", "task")])).toBeNull();
     expect(whatToTell([mark("a", "done", "code"), mark("t", "done", "task")])).toEqual({ kind: "done", group: [mark("a", "done", "code")] });
     expect(whatToTell([mark("a", "done", "code"), mark("t", "waiting", "task")])).toEqual({ kind: "waiting", group: [mark("t", "waiting", "task")] });
+  });
+
+  it("names who without saying the workspace twice", () => {
+    const mark: AttentionMark = { ptyId: "p", attention: "waiting", origin: "code", label: "Claude Code · pixel-weather", workspaceId: "w", chatId: null, agentId: null, taskId: null, routineId: null, runId: null, since: 0 };
+    const workspaces = [{ id: "w", name: "pixel-weather" }] as never;
+    expect(markWho(mark, { workspaces })).toBe("Claude Code");
+    // Without the workspace's name to hand, the title stays whole; an agent's name always wins.
+    expect(markWho(mark, {})).toBe("Claude Code · pixel-weather");
+    expect(markWho({ ...mark, agentId: "a" }, { agents: [{ id: "a", name: "Tidier" }] as never, workspaces })).toBe("Tidier");
   });
 
   it("opens a note said inside the window where the desktop one's click would go", () => {

@@ -15,6 +15,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 - **Code's dot goes out once you've reviewed the run.** A task that finished (one handed out with `vibeforge task` included) lit a green dot on Code that only went out when you happened to open its workspace there. Marking the run reviewed in Runs, or opening it, now clears it.
 - **A finished task tells you once.** With VibeForge in the background, a task's run ending brought two desktop notifications; now only the one saying how it ended and what it changed.
 - **No dot left behind by something deleted.** A dot for a workspace, chat or task you deleted stayed lit with nothing to open; it now goes with it.
+- **A CLI's workspace is named once.** A desktop notification or the tray's list of who's waiting said "Claude Code · pixel-weather is waiting for you" over "pixel-weather"; now it's "Claude Code is waiting for you" over "pixel-weather".
 - **Desktop notifications wait until you're away.** Settings promised them only while VibeForge is in the background, but a finished routine or task, a plan alert or a shared agent still popped up over the window while you used it.
 
 ### Changed

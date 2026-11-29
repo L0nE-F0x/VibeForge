@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <img src="site/assets/app-home.webp" alt="VibeForge's Home: the pixel wordmark beside a year of commits, terminals running, runs and Viby's copies to review, the CLIs waiting for you by name, your workspaces, and, at the foot of the rail, Ask (Viby's button) and the switch between Cloud and Local AI." width="100%">
+  <img src="site/assets/app-home.webp" alt="VibeForge's Home: the pixel wordmark beside a year of commits, terminals running, runs and Viby's copies to review, the CLIs waiting for you by name, your workspaces, a note in the corner saying Claude Code is waiting for you in pixel-weather, and, at the foot of the rail, Ask (Viby's button) and the switch between Cloud and Local AI." width="100%">
 </p>
 
 ---

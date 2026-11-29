@@ -486,7 +486,7 @@ export function HomeView() {
                       <button key={mark.ptyId} type="button" className="run-row needs-you" onClick={() => go(routeForMark(mark, present.has(mark.ptyId)))}>
                         <BellRing size={14} className="accent-text" />
                         <span className="vstack grow" style={{ gap: 1 }}>
-                          <span className="title truncate">{markWho(mark, { agents })}</span>
+                          <span className="title truncate">{markWho(mark, { agents, chats, tasks, workspaces })}</span>
                           <span className="meta truncate">{markWhere(mark, { chats, tasks, workspaces }) || mark.label}</span>
                         </span>
                         <span className="meta">
