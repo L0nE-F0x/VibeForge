@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+### Fixed
+
+- **The phone's Viby page fits a phone.** On a narrow screen, History, Viby memory and New squeezed the page's name down to a single letter, **Never ask** sat off the edge where it couldn't be tapped, and the header took half the screen. The bar now holds Back, Viby, **History** and **New**; under it, one line says who plans and how much Viby asks ("Claude Code · Ask only for risky"). Tapping it opens the planner, the three approval levels with what each one means, and **Viby memory**. Plan cards use the full width, and the conversation fades out under the header instead of being cut off.
+
 ## [3.17.0] - 2026-11-29
 
 **3.17.0: Dots on the rail go out once you've reviewed what finished, a task's dot is on Tasks, and notifications come inside VibeForge while you're using it.**
