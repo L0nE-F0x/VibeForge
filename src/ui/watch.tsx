@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { trackLive, usePtyAttention, usePtysInView, useWorkspaceInView, type AttentionMark } from "./attention.js";
-import { call, on, useAgents, useChats, useLive, useSettings, useTasks, useWindowFocused, useWorkspaces } from "./api.js";
+import { forgetGone, settleReviewed, trackLive, usePtyAttention, usePtysInView, useTaskInView, useWorkspaceInView, type AttentionMark } from "./attention.js";
+import { call, on, useAgents, useChats, useInbox, useLive, useSettings, useTasks, useWindowFocused, useWorkspaces } from "./api.js";
 import { useT, type Translator } from "./i18n/index.js";
 import { cue, setSoundSettings } from "./sounds.js";
-import { routeForMark, useNav } from "./state.js";
+import { routeForMark, useNav, useToast } from "./state.js";
 
 /** How often a CLI sitting on its first screen is looked at again. */
 const RECHECK_MS = 2_000;
@@ -29,6 +29,18 @@ export function markWhere(mark: AttentionMark, names: Omit<Names, "agents">): st
   return names.workspaces?.find((workspace) => workspace.id === mark.workspaceId)?.name ?? "";
 }
 
+/**
+ * Of what was just marked, what to tell in one note: everyone who started waiting, or else
+ * everyone who finished. A task's finished run is left out: the core tells that one itself, with
+ * how it ended and what it changed, so it isn't said twice.
+ */
+export function whatToTell(fresh: readonly AttentionMark[]): { kind: "waiting" | "done"; group: AttentionMark[] } | null {
+  const urgent = fresh.filter((mark) => mark.attention === "waiting");
+  if (urgent.length) return { kind: "waiting", group: urgent };
+  const done = fresh.filter((mark) => mark.attention === "done" && mark.origin !== "task");
+  return done.length ? { kind: "done", group: done } : null;
+}
+
 function listNames(t: Translator, labels: string[]): string {
   const named = labels.slice(0, NAMED).join(", ");
   return labels.length > NAMED ? t("notify.andMore", { names: named, count: labels.length - NAMED }) : named;
@@ -42,14 +54,21 @@ function listNames(t: Translator, labels: string[]): string {
 export function SessionWatch() {
   const t = useT();
   const { route, go } = useNav();
+  const { push, dismiss } = useToast();
   const live = useLive().data;
+  const inbox = useInbox().data;
   const settings = useSettings().data;
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
   const agents = useAgents().data;
   const chats = useChats(undefined).data;
   const workspaces = useWorkspaces().data?.workspaces;
   const tasks = useTasks().data;
   const focused = useWindowFocused();
   const workspaceInView = useWorkspaceInView();
+  const taskInView = useTaskInView();
+  // The "is waiting" toast on screen: a newer one takes its place instead of piling up.
+  const toast = useRef<number | null>(null);
   const ptysInView = usePtysInView();
   const ptyKey = [...ptysInView].sort().join(" ");
   const names = useRef<Names>({ agents, chats, workspaces, tasks });
@@ -77,38 +96,58 @@ export function SessionWatch() {
     void call("app.attention", { count: waiting.length, waiters }).catch(() => undefined);
   }, [waiting, agents, chats, workspaces, tasks]);
 
+  // A mark whose workspace, chat or task was deleted has nowhere left to be cleared.
+  useEffect(() => {
+    if (!live) return;
+    forgetGone({
+      live: new Set(live.map((session) => session.ptyId)),
+      workspaces: workspaces && new Set(workspaces.map((workspace) => workspace.id)),
+      chats: chats && new Set(chats.map((chat) => chat.id)),
+      tasks: tasks && new Set(tasks.map((task) => task.id)),
+    });
+  }, [live, workspaces, chats, tasks]);
+
+  // A run reviewed in Runs is no longer news anywhere else.
+  const inboxKey = inbox?.map((run) => run.id).join(" ");
+  useEffect(() => {
+    if (inboxKey !== undefined) settleReviewed(inboxKey ? inboxKey.split(" ") : []);
+  }, [inboxKey]);
+
   useEffect(() => setSoundSettings(settings?.sounds), [settings?.sounds]);
 
   const chatInView =
     route.view === "agents" && (route.tab ?? "chats") === "chats" ? (route.chatId ?? null) : route.view === "chat" ? (route.chatId ?? null) : null;
   const looking = useMemo(
-    () => (focused ? { ptys: new Set(ptyKey ? ptyKey.split(" ") : []), chatId: chatInView, workspaceId: workspaceInView } : null),
-    [focused, ptyKey, chatInView, workspaceInView],
+    () => (focused ? { ptys: new Set(ptyKey ? ptyKey.split(" ") : []), chatId: chatInView, workspaceId: workspaceInView, taskId: route.view === "tasks" ? taskInView : null } : null),
+    [focused, ptyKey, chatInView, workspaceInView, taskInView, route.view],
   );
 
   useEffect(() => {
     if (!live) return;
     const fresh = trackLive(live, looking);
     if (fresh.some((mark) => mark.attention === "waiting")) cue("attention");
-    if (fresh.length && !document.hasFocus()) {
-      // One notification for everyone who just started waiting (or finished), not one each.
-      const urgent = fresh.filter((mark) => mark.attention === "waiting");
-      const group = urgent.length ? urgent : fresh;
-      const kind = urgent.length ? "waiting" : "done";
+    const tell = whatToTell(fresh);
+    if (tell) {
+      // One note for everyone who just started waiting (or finished), not one each: on the desktop
+      // while VibeForge is in the background, as a toast with Open while you're in it.
+      const { kind, group } = tell;
       const first = group[0];
       const who = group.map((mark) => markWho(mark, names.current));
       const present = new Set(live.map((session) => session.ptyId));
-      void call("app.notify", {
-        title: group.length === 1 ? t(kind === "waiting" ? "notify.waiting" : "notify.done", { label: who[0] }) : t(kind === "waiting" ? "notify.waitingMany" : "notify.doneMany", { count: group.length }),
-        body: group.length === 1 ? markWhere(first, names.current) : listNames(t, who),
-        route: routeForMark(first, present.has(first.ptyId)),
-      }).catch(() => undefined);
+      const title = group.length === 1 ? t(kind === "waiting" ? "notify.waiting" : "notify.done", { label: who[0] }) : t(kind === "waiting" ? "notify.waitingMany" : "notify.doneMany", { count: group.length });
+      const body = group.length === 1 ? markWhere(first, names.current) : listNames(t, who);
+      const to = routeForMark(first, present.has(first.ptyId));
+      if (!document.hasFocus()) void call("app.notify", { title, body, route: to }).catch(() => undefined);
+      else if (settingsRef.current?.notify) {
+        if (toast.current !== null) dismiss(toast.current);
+        toast.current = push("info", title, body || undefined, { label: t("common.open"), notUndo: true, run: () => go(to) });
+      }
     }
     // A routine that starts while VibeForge is open; the ones already running at launch don't count.
     const routines = live.filter((session) => session.origin === "routine").map((session) => session.ptyId);
     if (routinesSeen.current && routines.some((ptyId) => !routinesSeen.current!.has(ptyId))) cue("routine");
     routinesSeen.current = new Set(routines);
-  }, [live, looking, tick, t]);
+  }, [live, looking, tick, t, push, dismiss, go]);
 
   useEffect(() => {
     const offFinished = on("run-finished", (run) => {

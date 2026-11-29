@@ -1,7 +1,21 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { LiveSession } from "../../src/shared/api.js";
-import { FIRST_SCREEN_MS, resetAttention, trackLive, type Looking } from "../../src/ui/attention.js";
-import { routeForMark } from "../../src/ui/state.js";
+import {
+  attentionMarks,
+  clearPlace,
+  FIRST_SCREEN_MS,
+  forgetGone,
+  markPlace,
+  marksIn,
+  resetAttention,
+  settleReviewed,
+  trackLive,
+  workspaceAttention,
+  type AttentionMark,
+  type Looking,
+} from "../../src/ui/attention.js";
+import { noteRoute, routeForMark } from "../../src/ui/state.js";
+import { whatToTell } from "../../src/ui/watch.js";
 
 const session = (ptyId: string, workspaceId: string, patch: Partial<LiveSession> = {}): LiveSession => ({
   ptyId,
@@ -20,12 +34,13 @@ const session = (ptyId: string, workspaceId: string, patch: Partial<LiveSession>
 });
 
 const claude = { program: "Claude Code", programEngineId: "claude" };
-const look = (ptys: string[] = [], workspaceId: string | null = null, chatId: string | null = null): Looking => ({ ptys: new Set(ptys), chatId, workspaceId });
+const look = (ptys: string[] = [], workspaceId: string | null = null, chatId: string | null = null, taskId: string | null = null): Looking => ({ ptys: new Set(ptys), chatId, workspaceId, taskId });
 let now = 0;
 const track = (live: LiveSession[], looking: Looking | null) => {
   now += 1000;
   return trackLive(live, looking, now);
 };
+const marks = (place: Parameters<typeof clearPlace>[0]) => names(marksIn(attentionMarks(), place));
 const names = (marks: Array<{ ptyId: string; attention: string }>) => marks.map((mark) => `${mark.ptyId}:${mark.attention}`);
 
 beforeEach(() => {
@@ -75,6 +90,116 @@ describe("attention", () => {
     expect(names(track([], null))).toEqual(["b:done"]);
     // Opening the workspace clears what ended there.
     expect(track([], look([], "ws"))).toEqual([]);
+  });
+
+  it("clears a finished task's mark from Code once its run is reviewed in Runs", () => {
+    // A task (or a `vibeforge task` hand-off) runs against a workspace without Code ever showing it.
+    const task = (working: boolean) => session("p-task", "ws", { kind: "run", origin: "task", taskId: "fix", runId: "r-task", working });
+    track([task(true)], look([], "other"));
+    const [mark] = track([], look([], "other"));
+    expect(names([mark])).toEqual(["p-task:done"]);
+    // A task's mark is the Tasks button's, where a click on it goes, not Code's.
+    expect(markPlace(mark)).toBe("tasks");
+    expect(workspaceAttention().has("ws")).toBe(false);
+    // Runs lists it for review; while it's there, the mark stays.
+    settleReviewed(["r-task", "r-other"]);
+    expect(marks("tasks")).toEqual(["p-task:done"]);
+    // Marked reviewed: the dot goes out.
+    settleReviewed(["r-other"]);
+    expect(marks("tasks")).toEqual([]);
+  });
+
+  it("doesn't mark a run done that was already reviewed before its terminal went away", () => {
+    const task = session("p-task", "ws", { kind: "run", origin: "task", taskId: "fix", runId: "r-task", working: true });
+    track([task], null);
+    settleReviewed(["r-task"]);
+    settleReviewed([]);
+    expect(track([], null)).toEqual([]);
+    expect(marks("tasks")).toEqual([]);
+  });
+
+  it("leaves a Code session's mark that never needed review to the workspace rule", () => {
+    const pane = (working: boolean) => session("p-code", "ws", { kind: "run", origin: "code", runId: "r-code", ...claude, working });
+    track([pane(true)], null);
+    track([], null);
+    // A Code run that changed nothing never reaches Runs' list, so an empty list doesn't clear it.
+    settleReviewed([]);
+    expect(workspaceAttention().get("ws")).toBe("done");
+    track([], look([], "ws"));
+    expect(workspaceAttention().has("ws")).toBe(false);
+  });
+
+  it("clears a finished task's mark when the task is open in Tasks", () => {
+    const task = (working: boolean) => session("p-task", "ws", { kind: "run", origin: "task", taskId: "fix", runId: "r-task", working });
+    track([task(true)], null);
+    track([], null);
+    expect(marks("tasks")).toEqual(["p-task:done"]);
+    // Code on its workspace doesn't clear it: the task isn't there.
+    track([], look([], "ws"));
+    expect(marks("tasks")).toEqual(["p-task:done"]);
+    // Opening the task does.
+    track([], look([], null, null, "fix"));
+    expect(marks("tasks")).toEqual([]);
+  });
+
+  it("drops a finished terminal's mark once its workspace, chat or task is deleted", () => {
+    const ended = [
+      session("p-code", "ws-gone", { ...claude, working: true }),
+      session("p-chat", "ws", { kind: "run", origin: "chat", chatId: "c-gone", working: true }),
+      session("p-task", "ws", { kind: "run", origin: "task", taskId: "t-gone", working: true }),
+      session("p-kept", "ws", { ...claude, working: true }),
+    ];
+    const still = session("p-live", "ws-gone", { ...claude, working: true });
+    track([...ended, still], null);
+    track([session("p-live", "ws-gone", claude)], null);
+    expect(attentionMarks().size).toBe(5);
+    // A list not loaded yet says nothing is gone.
+    forgetGone({ live: new Set(["p-live"]) });
+    expect(attentionMarks().size).toBe(5);
+    forgetGone({ live: new Set(["p-live"]), workspaces: new Set(["ws"]), chats: new Set(), tasks: new Set() });
+    // The live one keeps its mark (its place may just not be listed yet); the rest go but the one in a kept workspace.
+    expect([...attentionMarks().keys()].sort()).toEqual(["p-kept", "p-live"]);
+  });
+
+  it("clears every mark one rail button shows, and only those", () => {
+    track([session("a", "ws", { ...claude, working: true }), session("c", "ws", { kind: "run", origin: "chat", chatId: "c1", working: true })], null);
+    track([], null);
+    expect(marks("code")).toEqual(["a:done"]);
+    expect(marks("chat")).toEqual(["c:done"]);
+    clearPlace("code");
+    expect(marks("code")).toEqual([]);
+    expect(marks("chat")).toEqual(["c:done"]);
+  });
+
+  it("puts each mark where a click on it goes", () => {
+    const base = { origin: null, chatId: null, agentId: null, taskId: null, workspaceId: null } as const;
+    expect(markPlace({ ...base, origin: "agent-chat", chatId: "c", agentId: "a" })).toBe("agents");
+    expect(markPlace({ ...base, origin: "chat", chatId: "c" })).toBe("chat");
+    expect(markPlace({ ...base, origin: "task", taskId: "t", workspaceId: "ws" })).toBe("tasks");
+    expect(markPlace({ ...base, origin: "code", workspaceId: "ws" })).toBe("code");
+    expect(markPlace({ ...base, workspaceId: "ws" })).toBe("code");
+    expect(markPlace(base)).toBeNull();
+  });
+
+  it("tells each note once: waiting before finished, and never a task's finish the core already told", () => {
+    const mark = (ptyId: string, attention: "waiting" | "done", origin: AttentionMark["origin"]): AttentionMark => ({
+      ptyId, attention, origin, label: ptyId, workspaceId: "ws", chatId: null, agentId: null, taskId: origin === "task" ? "t" : null, routineId: null, runId: null, since: 0,
+    });
+    expect(whatToTell([])).toBeNull();
+    expect(whatToTell([mark("t", "done", "task")])).toBeNull();
+    expect(whatToTell([mark("a", "done", "code"), mark("t", "done", "task")])).toEqual({ kind: "done", group: [mark("a", "done", "code")] });
+    expect(whatToTell([mark("a", "done", "code"), mark("t", "waiting", "task")])).toEqual({ kind: "waiting", group: [mark("t", "waiting", "task")] });
+  });
+
+  it("opens a note said inside the window where the desktop one's click would go", () => {
+    expect(noteRoute({ route: { view: "code", workspaceId: "w" }, runId: "r" })).toEqual({ view: "code", workspaceId: "w" });
+    expect(noteRoute({ route: { view: "nowhere" }, runId: "r" })).toEqual({ view: "runs", runId: "r" });
+    expect(noteRoute({ taskId: "t", runId: "r" })).toEqual({ view: "tasks", taskId: "t" });
+    expect(noteRoute({ routineId: "o", runId: "r" })).toEqual({ view: "routines", routineId: "o" });
+    expect(noteRoute({ chatId: "c", agentId: "a" })).toEqual({ view: "agents", agentId: "a", tab: "chats", chatId: "c" });
+    expect(noteRoute({ chatId: "c" })).toEqual({ view: "chat", chatId: "c" });
+    expect(noteRoute({ workspaceId: "w" })).toEqual({ view: "code", workspaceId: "w" });
+    expect(noteRoute({})).toBeNull();
   });
 
   it("marks an agent's chat and clears it when the chat is in view", () => {
@@ -133,3 +258,4 @@ describe("routes handed back by the main process", () => {
     expect(isRoute(null)).toBe(false);
   });
 });
+

@@ -237,7 +237,20 @@ export type DeskNotice =
   | { id: "host-answering" }
   | { id: "errors"; count: number }
   /** An agent proposed a line for its memory; it waits on the agent's Memory tab. */
-  | { id: "memory-proposed"; agentId: string; agentName: string; note: string; flagged: boolean; waiting: number };
+  | { id: "memory-proposed"; agentId: string; agentName: string; note: string; flagged: boolean; waiting: number }
+  /** A desktop notification said inside the window instead, while you're using VibeForge; Open goes where its click would. */
+  | { id: "note"; title: string; body: string; target: NoteTarget };
+
+/** Where a notification's click goes: a route the page gave, else the task, routine, run, chat or workspace it names. */
+export interface NoteTarget {
+  runId?: string;
+  taskId?: string;
+  routineId?: string;
+  workspaceId?: string | null;
+  chatId?: string | null;
+  agentId?: string | null;
+  route?: unknown;
+}
 
 export interface UpdateInfo {
   current: string;

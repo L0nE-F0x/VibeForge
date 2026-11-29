@@ -24,7 +24,8 @@ const PROPOSED_HELD = 5;
  * out a host-stopped or errors notice.
  */
 export function holdNotice(held: readonly DeskNotice[], notice: DeskNotice): DeskNotice[] {
-  const kind = (item: DeskNotice) => (item.id === "memory-proposed" ? `${item.id}:${item.agentId}` : item.id);
+  const kind = (item: DeskNotice) =>
+    item.id === "memory-proposed" ? `${item.id}:${item.agentId}` : item.id === "note" ? `${item.id}:${item.title}\u0000${item.body}` : item.id;
   const next = [...held.filter((item) => kind(item) !== kind(notice)), notice];
   const proposed = next.filter((item) => item.id === "memory-proposed");
   const drop = new Set<DeskNotice>(proposed.slice(0, Math.max(0, proposed.length - PROPOSED_HELD)));

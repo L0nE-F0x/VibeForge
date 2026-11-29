@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import type { Deleted, RunView } from "../shared/api.js";
+import type { Deleted, NoteTarget, RunView } from "../shared/api.js";
 import type { AttentionMark } from "./attention.js";
 import { call, errorText } from "./api.js";
 import { t as translate, useT } from "./i18n/index.js";
@@ -190,6 +190,17 @@ export function routeForMark(mark: AttentionMark, stillLive: boolean): Route {
   if (mark.workspaceId && (mark.origin === null || mark.origin === "code")) return { view: "code", workspaceId: mark.workspaceId, ptyId: stillLive ? mark.ptyId : undefined };
   if (mark.runId) return { view: "runs", runId: mark.runId };
   return mark.workspaceId ? { view: "code", workspaceId: mark.workspaceId } : { view: "home" };
+}
+
+/** Where a notification said inside the window opens: the same place a click on the desktop one would. */
+export function noteRoute(target: NoteTarget): Route | null {
+  if (target.route && isRoute(target.route)) return target.route;
+  if (target.taskId) return { view: "tasks", taskId: target.taskId };
+  if (target.routineId) return { view: "routines", routineId: target.routineId };
+  if (target.runId) return { view: "runs", runId: target.runId };
+  if (target.chatId) return target.agentId ? { view: "agents", agentId: target.agentId, tab: "chats", chatId: target.chatId } : { view: "chat", chatId: target.chatId };
+  if (target.workspaceId) return { view: "code", workspaceId: target.workspaceId };
+  return null;
 }
 
 // ------------------------------------------------------------------ floating layers

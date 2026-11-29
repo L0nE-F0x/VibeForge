@@ -1,12 +1,12 @@
-import { Activity, CircleHelp, Cloud, EyeOff, Laptop, Settings as SettingsIcon, SlidersHorizontal, TerminalSquare } from "lucide-react";
+import { Activity, CheckCheck, CircleHelp, Cloud, EyeOff, Laptop, Settings as SettingsIcon, SlidersHorizontal, TerminalSquare } from "lucide-react";
 import { Component, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { UsagePeriod } from "../shared/api.js";
 import { isLocalConfigured } from "../shared/local.js";
 import { vibyUse } from "./viby-route.js";
 import { duration, tildify } from "../shared/text.js";
-import { call, on, useAppInfo, useEngines, useInbox, useLive, useNow, useOrchestrator, usePlans, useSettings, useTasks, useUpdate, useUsage, useWorkspaces } from "./api.js";
+import { call, on, useAgents, useAppInfo, useChats, useEngines, useInbox, useLive, useNow, useOrchestrator, usePlans, useSettings, useTasks, useUpdate, useUsage, useWorkspaces } from "./api.js";
 import { compactTokens, hottestPlan, PLAN_NAMES, PlanPanel, USAGE_PERIODS, UsageMeter, UsagePanel, usageToday } from "./components/Usage.js";
-import { useAttention, useChatAttention, usePtyInView, useWorkspaceInView, type Attention } from "./attention.js";
+import { clearPlace, marksIn, usePtyAttention, usePtyInView, useWorkspaceInView, type AttentionMark, type MarkPlace } from "./attention.js";
 import { HelpPopover, ProblemActions, SHOW_SHORTCUTS_EVENT, ShortcutsModal, useProblemNotice } from "./components/Help.js";
 import { TOGGLE_PANEL_EVENT } from "./components/SidePanel.js";
 import { TooltipLayer, tipProps } from "./components/Tooltip.js";
@@ -15,7 +15,7 @@ import { WhichOneSheet } from "./components/WhichOne.js";
 import { RestartToFinish, SHOW_UPDATE_EVENT, UpdateSheet } from "./components/Update.js";
 import { isStaleChunk, markUpdated, preloadWhenIdle } from "./update-state.js";
 import { OPEN_SWITCHER_EVENT, Switcher } from "./components/Switcher.js";
-import { SessionWatch } from "./watch.js";
+import { markWho, markWhere, SessionWatch } from "./watch.js";
 import { MainNotices } from "./notices.js";
 import { CallBar, TOGGLE_CALL_EVENT, VibyRailButton } from "./call.js";
 import { mouseDictateButton, VoiceLayer } from "./voice.js";
@@ -260,11 +260,16 @@ function Guides() {
   );
 }
 
-/** The dot on a rail button while something in that view wants you. */
-function RailDot({ marks }: { marks: Attention[] }) {
+/** The dot on a rail button while something in that view wants you: amber and breathing when one waits, green when they only finished. */
+function RailDot({ marks }: { marks: readonly AttentionMark[] }) {
   if (!marks.length) return null;
-  return <span className={`rail-dot${marks.includes("waiting") ? " waiting" : " done"}`} />;
+  return <span className={`rail-dot${marks.some((mark) => mark.attention === "waiting") ? " waiting" : " done"}`} aria-hidden />;
 }
+
+/** The rail buttons that carry marks, and the place each shows. */
+const MARK_PLACES: Partial<Record<ViewName, MarkPlace>> = { code: "code", agents: "agents", chat: "chat", tasks: "tasks" };
+/** Marks named in a rail button's tooltip before "and N more". */
+const MARKS_NAMED = 2;
 
 function Rail() {
   const t = useT();
@@ -275,8 +280,8 @@ function Rail() {
   const copies = useOrchestrator().data?.copies?.length ?? 0;
   const tasks = useTasks().data ?? [];
   const live = useLive().data ?? [];
-  const attention = useAttention();
-  const chatAttention = useChatAttention();
+  const ptyAttention = usePtyAttention();
+  const names = { agents: useAgents().data, chats: useChats(undefined).data, workspaces: useWorkspaces().data?.workspaces, tasks };
   const usage = useUsage().data;
   const plans = usePlans().data;
   const tokensToday = usageToday(usage).today;
@@ -315,11 +320,22 @@ function Rail() {
     return () => observer.disconnect();
   }, [route.view, visible.map((item) => item.view).join()]);
 
-  /** What wants you in a view: Code's workspaces, and agent or plain chats. */
-  const attentionFor = (view: ViewName): Attention[] => {
-    if (view === "code") return [...attention.values()];
-    if (view !== "agents" && view !== "chat") return [];
-    return [...chatAttention.values()].filter((mark) => (mark.agentId !== null) === (view === "agents")).map((mark) => mark.attention);
+  /** What wants you in a view: its terminals that wait or finished out of sight, waiting ones first. */
+  const attentionFor = (view: ViewName): AttentionMark[] => {
+    const place = MARK_PLACES[view];
+    if (!place) return [];
+    const marks = marksIn(ptyAttention, place);
+    return [...marks.filter((mark) => mark.attention === "waiting"), ...marks.filter((mark) => mark.attention === "done")];
+  };
+  /** Who those are, for the tooltip: "Claude Code is waiting for you · VibeForge". */
+  const marksTip = (marks: readonly AttentionMark[]): string => {
+    const lines = marks.slice(0, MARKS_NAMED).map((mark) => {
+      const who = t(mark.attention === "waiting" ? "notify.waiting" : "notify.done", { label: markWho(mark, names) });
+      const where = markWhere(mark, names);
+      return where ? `${who} · ${where}` : who;
+    });
+    if (marks.length > MARKS_NAMED) lines.push(t("home.waiting.more", { count: marks.length - MARKS_NAMED }));
+    return lines.join(" · ");
   };
 
   /** What a badge counts, said in the tooltip: each view's badge has its own meaning. */
@@ -346,14 +362,15 @@ function Rail() {
       {visible.map((item, index) => {
         const count = badge(item.view);
         const marks = attentionFor(item.view);
+        const tip = [t(item.tip), count > 0 ? badgeTip(item.view, count) : "", marks.length ? marksTip(marks) : ""].filter(Boolean).join(" · ");
         return (
           <button
             key={item.view}
             type="button"
-            className={`rail-btn${marks.includes("waiting") ? " wants-you" : ""}`}
+            className={`rail-btn${marks.some((mark) => mark.attention === "waiting") ? " wants-you" : ""}`}
             aria-current={route.view === item.view ? "page" : undefined}
-            aria-label={t(item.label)}
-            {...tipProps(count > 0 ? `${t(item.tip)} · ${badgeTip(item.view, count)}` : t(item.tip), { kbd: index < 9 ? numberedKeys("app.views", index + 1) : undefined, side: "right" })}
+            aria-label={marks.length ? `${t(item.label)} · ${marksTip(marks)}` : t(item.label)}
+            {...tipProps(tip, { kbd: index < 9 ? numberedKeys("app.views", index + 1) : undefined, side: "right" })}
             onClick={() => open(item.view)}
             onContextMenu={(event) => {
               event.preventDefault();
@@ -444,6 +461,7 @@ function Rail() {
           <Menu
             onClose={() => setViewMenu(null)}
             items={[
+              ...(attentionFor(viewMenu.view).length ? [{ label: t("rail.clearMarks"), icon: CheckCheck, onSelect: () => clearPlace(MARK_PLACES[viewMenu.view]!) }] : []),
               ...(viewMenu.view === PINNED ? [] : [{ label: t("rail.hide", { view: t(`rail.${viewMenu.view}`) }), icon: EyeOff, onSelect: () => hide(viewMenu.view) }]),
               { label: t("rail.customize"), icon: SlidersHorizontal, onSelect: () => go({ view: "settings", section: "rail" }) },
             ]}
