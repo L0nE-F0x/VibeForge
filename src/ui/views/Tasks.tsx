@@ -378,6 +378,8 @@ function TaskSheet({ task, onClose, onCreated }: { task: TaskView | null; onClos
 
   const [save, saving] = useAction(async () => {
     const saved = await call("tasks.save", { id: task?.id, ...fields() });
+    // The title as it was saved (trimmed): the sheet then matches the task, and keeps no draft of it.
+    setForm((prev) => ({ ...prev, title: saved.title }));
     if (!task) {
       forgetDraft("task:new");
       onCreated(saved);

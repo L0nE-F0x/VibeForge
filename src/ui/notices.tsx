@@ -77,6 +77,8 @@ export function MainNotices() {
       } else if (notice.id === "errors") {
         push("error", t("app.notice.errors"), t.count("app.notice.errorsBody", notice.count), {
           label: t("diagnostics.copy"),
+          // Copying diagnostics is not an undo: Ctrl+Z leaves it alone.
+          notUndo: true,
           run: () => void copy.current(),
         });
       } else if (notice.id === "host-stopped") {
@@ -89,6 +91,8 @@ export function MainNotices() {
           runs.length
             ? {
                 label: t("app.notice.continueAll"),
+                // Continuing every run is not an undo: Ctrl+Z leaves it alone.
+                notUndo: true,
                 run: () =>
                   void (async () => {
                     // Each run picks its own session up; one that can't doesn't hold the others back.

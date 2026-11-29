@@ -164,6 +164,8 @@ export function showComputer(url) {
   state.session = null;
   state.orch = null;
   state.orchDraft = "";
+  // Pictures picked for Viby were for the computer on show: like the words, they stay behind.
+  state.orchImages = [];
   state.plans = null;
   state.error = "";
   state.actionError = "";

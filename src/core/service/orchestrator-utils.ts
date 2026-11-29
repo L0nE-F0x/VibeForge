@@ -13,9 +13,8 @@ export const START_SIZE = { cols: 120, rows: 32 };
 export const LOOKUP_FOLDERS = 8;
 export const LOOKUP_WALK_MS = 3000;
 
-export function expandHome(folder: string): string {
-  return folder === "~" ? os.homedir() : folder.startsWith("~/") ? path.join(os.homedir(), folder.slice(2)) : folder;
-}
+/** A folder written from home (`~/x`), read from this machine's home: the store's own reading of one. */
+export { fromHome as expandHome } from "../store/fields.js";
 
 export function isInside(parent: string, child: string): boolean {
   const relative = path.relative(path.resolve(parent), path.resolve(child));

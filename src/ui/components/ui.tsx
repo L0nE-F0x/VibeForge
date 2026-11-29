@@ -863,7 +863,7 @@ export function Toasts() {
                   toast.action?.run();
                 }}
                 tip={toast.action.label}
-                kbd={shortcutKeys("toast.undo")}
+                kbd={toast.action.notUndo ? undefined : shortcutKeys("toast.undo")}
               >
                 {toast.action.label}
               </Button>
