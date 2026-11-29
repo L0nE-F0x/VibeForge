@@ -851,6 +851,14 @@ html.keyboard .credit { display: none; }
   scrollbar-color: var(--line-2) transparent;
 }
 
+/* What scrolls up fades out under the header instead of being cut off against it. */
+#app > section.orch > .orch-turns {
+  mask-image: linear-gradient(to bottom, transparent 0, #000 14px);
+}
+
+/* A plan card takes the whole width, back under Viby's mark: its fields need the room on a phone. */
+.orch-turn.from-vibeforge .orch-body > .orch-plan { margin-left: -40px; }
+
 /* A short conversation sits at the bottom, by the box, as the desktop's does. */
 .orch-turns::before { content: ""; flex: 1 1 auto; }
 
@@ -955,44 +963,68 @@ html.keyboard .credit { display: none; }
 
 .glyph { display: block; flex: none; fill: currentColor; }
 
-.orch-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  gap: 10px;
-  margin-bottom: 10px;
-}
+/* The bar: Back and the name keep their width; on a phone too narrow for History and New beside
+   them, those two drop under it instead of squeezing the name to a letter. */
+.orch-top { flex-wrap: wrap; row-gap: 8px; margin-bottom: 10px; }
 
-.orch-planner-field { flex: 1 1 150px; min-width: 0; }
+.orch-top h1 { flex: 1 0 auto; }
+
+/* Who plans and how much Viby asks, then Running: one short line each over the conversation. */
+.orch-head { display: flex; flex-direction: column; gap: 8px; margin-bottom: 8px; }
+
+.orch-head > .orch-running-open { margin-bottom: 0; }
+
+.orch-setup-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+
+/* The settings sheet: Planned by, the three ways it asks (each with what it means), and memory. */
+.orch-modes { margin-top: 18px; }
 
 .orch-planner-field select { padding-top: 9px; padding-bottom: 9px; }
 
-.segs { display: flex; flex: none; }
+.orch-modes { display: flex; flex-direction: column; gap: 8px; }
 
-.seg {
-  position: relative;
-  min-height: 42px;
-  padding: 8px 11px;
+.orch-field-name { font-size: 11.5px; color: var(--muted); }
+
+.orch-mode {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  min-height: 44px;
+  padding: 11px 12px;
   border: 1px solid var(--line-2);
   border-radius: 0;
   background: transparent;
-  color: var(--muted);
-  font-weight: 600;
-  transition: background-color 0.12s, border-color 0.12s, color 0.12s;
-}
-
-.seg + .seg { margin-left: -1px; }
-
-.seg.on {
-  z-index: 1;
-  border-color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 16%, transparent);
   color: var(--fg);
+  text-align: start;
+  transition: background-color 0.12s, border-color 0.12s;
 }
 
-.seg:not(:disabled):active { background: var(--press-fill); }
-.seg:focus-visible { outline: 1px solid var(--focus-line); outline-offset: 1px; z-index: 2; }
-.seg:disabled { opacity: 0.5; cursor: default; }
+.orch-mode-name { font-weight: 600; }
+
+.orch-mode.on {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+.orch-mode.on .orch-mode-name::after { content: " ✓"; color: var(--accent); }
+
+.orch-mode:not(:disabled):active { background: var(--press-fill); }
+.orch-mode:focus-visible { outline: 1px solid var(--focus-line); outline-offset: 1px; }
+.orch-mode:disabled { opacity: 0.5; cursor: default; }
+
+.orch-setup-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  margin-top: 18px;
+  padding: 10px 12px;
+  text-align: start;
+  font-weight: 500;
+}
+
+.orch-setup-row.on .title::after { content: " ●"; color: var(--accent); font-size: 0.8em; }
 
 /* "Running · 3", one line under the header; the list opens over the page. */
 .orch-running-open {
@@ -1005,6 +1037,11 @@ html.keyboard .credit { display: none; }
   padding: 8px 12px;
   text-align: left;
 }
+
+/* Each part stays on one line; what Viby started here gives way first on a narrow phone. */
+.orch-running-open > span { flex: none; white-space: nowrap; }
+.orch-running-open > .grow { flex: 1 1 auto; }
+.orch-running-open > .small { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 
 .chev {
   flex: none;

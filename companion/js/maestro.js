@@ -32,7 +32,15 @@ export function maestroPage() {
   parts.orchTurnsKey = null;
   parts.planner = el("select", { class: "orch-planner", "aria-label": t("orch.planner"), onchange: () => void saveOrch({ engine: parts.planner.value }) });
   parts.plannerKey = null;
-  parts.modes = ["plan", "go", "never"].map((mode) => el("button", { class: "seg", type: "button", "data-mode": mode, "aria-pressed": "false", onclick: () => void saveOrch({ mode }) }, t(`orch.mode.${mode}`)));
+  // How much Viby asks, each with what it means: the three are told apart by the sentence, not the name.
+  parts.modes = ["plan", "go", "never"].map((mode) =>
+    el(
+      "button",
+      { class: "orch-mode", type: "button", "data-mode": mode, "aria-pressed": "false", onclick: () => void saveOrch({ mode }) },
+      el("span", { class: "orch-mode-name" }, t(`orch.mode.${mode}`)),
+      el("span", { class: "small muted" }, t(`orch.mode.${mode}Hint`)),
+    ),
+  );
   parts.threadsOpen = el(
     "button",
     {
@@ -48,11 +56,26 @@ export function maestroPage() {
   parts.threadsList = el("div", { class: "stack" });
   parts.threadsKey = null;
   parts.threadsSheet = sheet(t("orch.threads"), parts.threadsList);
-  parts.memoryOpen = el("button", { class: "ghost top-action", type: "button", onclick: () => void openMemorySheet() }, t("orch.memoryTitle"));
+  parts.memoryOpen = el(
+    "button",
+    { class: "ghost orch-setup-row", type: "button", onclick: () => void openMemorySheet() },
+    el("span", { class: "grow orch-member-copy" }, el("span", { class: "title" }, t("orch.memoryTitle")), el("span", { class: "small muted" }, t("orch.memoryHint"))),
+    el("span", { class: "chev", "aria-hidden": "true" }),
+  );
   parts.memoryBox = el("textarea", { class: "orch-memory-area", placeholder: t("orch.memoryPlaceholder"), "aria-label": t("orch.memoryTitle") });
   parts.memorySave = el("button", { class: "btn", type: "button", onclick: () => void saveMemorySheet() }, t("common.save"));
   parts.memorySheet = sheet(t("orch.memoryTitle"), el("p", { class: "small faint" }, t("orch.memoryHint")), parts.memoryBox, el("div", { class: "actions" }, parts.memorySave));
   parts.newTalk = el("button", { class: "ghost top-action", type: "button", title: t("orch.newTip"), onclick: () => void newTalk() }, t("orch.new"));
+  // Who plans and how much it asks, on one line under the bar; they are changed in a sheet, so a
+  // narrow phone keeps its room for the conversation.
+  parts.setupText = el("span", { class: "grow orch-setup-text" });
+  parts.setupOpen = el("button", { class: "ghost orch-running-open orch-setup-open", type: "button", "aria-label": t("orch.settings"), onclick: () => parts.setupSheet.open() }, parts.setupText, el("span", { class: "chev", "aria-hidden": "true" }));
+  parts.setupSheet = sheet(
+    t("orch.settings"),
+    el("label", { class: "orch-planner-field" }, t("orch.planner"), parts.planner),
+    el("div", { class: "orch-modes", role: "group", "aria-label": t("orch.modeLabel") }, el("span", { class: "orch-field-name" }, t("orch.modeLabel")), parts.modes),
+    parts.memoryOpen,
+  );
   parts.runningOpen = el("button", { class: "ghost orch-running-open", type: "button", hidden: true, onclick: () => parts.runningSheet.open() });
   parts.runningList = el("div", { class: "orch-team" });
   parts.runningKey = null;
@@ -125,16 +148,11 @@ export function maestroPage() {
   return el(
     "section",
     { class: "fit orch" },
-    el("div", { class: "top" }, el("button", { class: "back", type: "button", onclick: () => setView("desk") }, t("phone.back")), el("h1", { class: "grow" }, t("orch.title")), parts.threadsOpen, parts.memoryOpen, parts.newTalk),
-    el(
-      "div",
-      { class: "orch-head" },
-      el("label", { class: "orch-planner-field" }, t("orch.planner"), parts.planner),
-      el("div", { class: "segs", role: "group", "aria-label": t("orch.modeLabel") }, parts.modes),
-    ),
-    parts.runningOpen,
+    el("div", { class: "top orch-top" }, el("button", { class: "back", type: "button", onclick: () => setView("desk") }, t("phone.back")), el("h1", { class: "grow" }, t("orch.title")), parts.threadsOpen, parts.newTalk),
+    el("div", { class: "orch-head" }, parts.setupOpen, parts.runningOpen),
     parts.turns,
     el("div", { class: "card stack composer orch-composer" }, parts.orchImageInput, parts.orchImageStrip, parts.micNote, parts.box, el("div", { class: "actions" }, parts.orchAttach, parts.mic, parts.say)),
+    parts.setupSheet,
     parts.runningSheet,
     parts.threadsSheet,
     parts.memorySheet,
@@ -160,6 +178,8 @@ export function updateMaestro() {
   parts.threadsOpen.disabled = state.busy || !orch;
   parts.memoryOpen.disabled = state.busy || !orch;
   parts.memoryOpen.classList.toggle("on", Boolean(orch?.hasMemory));
+  parts.setupOpen.disabled = !orch;
+  parts.setupText.textContent = orch ? `${engineLabel(orch.engineId)} · ${t(`orch.mode.${orch.mode}`)}` : t("orch.settings");
   paintRunning();
   paintThreads();
   parts.orchLoading.hidden = Boolean(orch);

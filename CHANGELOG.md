@@ -8,7 +8,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ### Fixed
 
-These fixes are by Fred Nix ([@nixfred](https://github.com/nixfred)), from his pull requests #161–#204.
+- **The phone's Viby page fits a phone.** On a narrow screen, History, Viby memory and New squeezed the page's name down to a single letter, **Never ask** sat off the edge where it couldn't be tapped, and the header took half the screen. The bar now holds Back, Viby, **History** and **New**; under it, one line says who plans and how much Viby asks ("Claude Code · Ask only for risky"). Tapping it opens the planner, the three approval levels with what each one means, and **Viby memory**. Plan cards use the full width, and the conversation fades out under the header instead of being cut off.
+
+The fixes below are by Fred Nix ([@nixfred](https://github.com/nixfred)), from his pull requests #161–#204.
 
 - **The phone's Viby memory no longer opens blank when it fails to load.** If the connection dropped as you tapped **Memory** on the phone page, you got an empty, editable box, and **Save** replaced all of Viby's memory with whatever you typed. The panel now closes and the banner says what went wrong.
 - **A malformed request to the phone page gets a clean refusal.** A request whose body was the JSON word `null` made the phone page answer with a server error (before pairing) or a raw JavaScript message (after). It now says the request was invalid, like any other bad body.
