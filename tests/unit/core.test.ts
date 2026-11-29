@@ -31,7 +31,11 @@ import { BUNDLED_THEMES } from "../../src/core/themes-bundled.js";
 import type { RunMeta } from "../../src/core/types.js";
 import { diffSince, dirtyFiles, gitHead, leaveOutUntouched, NEW_FILE_LIMIT, snapshotGit, summarizeSnapshot } from "../../src/core/vcs.js";
 import { addWorkspaceRecord, removeWorkspaceRecord, selectWorkspaceRecord, updateWorkspaceRecord } from "../../src/core/workspaces.js";
-import { dayHeading, dayKey, fireTime, joinArgs, shellQuote, splitArgs, timeAgo } from "../../src/shared/text.js";
+import { handoffTitle } from "../../src/core/handoff.js";
+import { taskTitle } from "../../src/core/service/messages.js";
+import { oneLine } from "../../src/core/service/orchestrator-utils.js";
+import { titleFromPrompt } from "../../src/core/service/types.js";
+import { cutText, dayHeading, dayKey, fireTime, joinArgs, shellQuote, splitArgs, timeAgo } from "../../src/shared/text.js";
 
 function tempDir(prefix = "vibeforge-core-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -140,6 +144,9 @@ describe("engines", () => {
     const long = planLaunch(claude, "/bin/claude", { prompt: huge, promptFile: "/runs/1/preamble.md" });
     expect(long.argv[1]).toContain("/runs/1/preamble.md");
     expect(long.pasteInput).toBeNull();
+    // Dollar signs are the prompt's own text, not replacement patterns.
+    const dollars = "Print $$ and $HOME, solve $$x^2$$, split on $'\\n', keep $& and $` and $1";
+    expect(planLaunch(claude, "/bin/claude", { prompt: dollars }).argv).toEqual(["/bin/claude", dollars]);
   });
 
   it("adds instructions where a CLI takes them, before the words that resume a session", () => {
@@ -547,6 +554,50 @@ describe("store", () => {
     store.close();
   });
 
+  it("keeps the front matter it doesn't use when it saves a SKILL.md", () => {
+    const store = new Store(tempDir(), tempDir());
+    const file = path.join(store.configRoot, "skills", "release-notes", "SKILL.md");
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    // The Agent Skills format other CLIs read has more fields than a name and a description.
+    fs.writeFileSync(file, "---\nname: Release notes\ndescription: Old.\nallowed-tools: Bash(git log:*), Read\nlicense: MIT\nmetadata:\n  author: Ada\n---\n\nWrite them.\n");
+    const skill = store.getSkill("release-notes")!;
+    store.writeSkill({ ...skill, description: "Turn merged commits into notes.", body: "Write them well." });
+    expect(fs.readFileSync(file, "utf8")).toBe(
+      "---\nname: Release notes\ndescription: Turn merged commits into notes.\nallowed-tools: Bash(git log:*), Read\nlicense: MIT\nmetadata:\n  author: Ada\n---\n\nWrite them well.\n",
+    );
+    expect(store.getSkill("release-notes")).toEqual({ id: "release-notes", name: "Release notes", description: "Turn merged commits into notes.", body: "Write them well." });
+    // Front matter that doesn't parse has nothing to keep: the skill is written as it is now.
+    fs.writeFileSync(file, "---\nname: [unclosed\n---\n\nBody.\n");
+    store.writeSkill({ id: "release-notes", name: "Notes", description: "", body: "Body." });
+    expect(fs.readFileSync(file, "utf8")).toBe("---\nname: Notes\ndescription: \"\"\n---\n\nBody.\n");
+    store.close();
+  });
+
+  it("reads a folder written from home (~/…) in agent.yaml or workspaces.json from this machine's home", () => {
+    const store = new Store(tempDir(), tempDir());
+    const saved = process.env.HOME;
+    const home = tempDir();
+    process.env.HOME = home;
+    try {
+      const project = path.join(home, "Projects", "shop");
+      fs.mkdirSync(project, { recursive: true });
+      // The window shows these folders as ~/Projects/shop, so that is how one gets written by hand.
+      fs.mkdirSync(path.join(store.configRoot, "agents", "atlas"), { recursive: true });
+      fs.writeFileSync(path.join(store.configRoot, "agents", "atlas", "agent.yaml"), "name: Atlas\nengine: claude\nbrief: Help.\nplaces:\n  - ~/Projects/shop\n  - /srv/other\n");
+      fs.writeFileSync(path.join(store.configRoot, "workspaces.json"), JSON.stringify({ workspaces: [{ id: "shop", name: "Shop", path: "~/Projects/shop" }] }));
+      const agent = store.getAgent("atlas");
+      expect(agent?.places).toEqual([project, "/srv/other"]);
+      expect(cwdAllowed(path.join(project, "src"), agent?.places ?? [])).toBe(true);
+      expect(store.readWorkspaces().workspaces[0]?.path).toBe(project);
+      // Only a leading ~ means home: anything else stays as written.
+      fs.writeFileSync(path.join(store.configRoot, "agents", "atlas", "agent.yaml"), "name: Atlas\nplaces:\n  - ~other/x\n  - /srv/~/x\n");
+      expect(store.getAgent("atlas")?.places).toEqual(["~other/x", "/srv/~/x"]);
+    } finally {
+      process.env.HOME = saved;
+      store.close();
+    }
+  });
+
   it("seeds engines.json and settings.json on first read", () => {
     const store = new Store(tempDir(), tempDir());
     expect(store.readEngineRows().map((row) => row.id)).toContain("claude");
@@ -706,6 +757,36 @@ describe("text helpers", () => {
     expect(timeAgo("2026-09-25T12:00:15Z", now)).toBe("just now");
     expect(timeAgo("2026-09-25T11:30:00Z", now, "de")).toBe("vor 30 Min.");
     expect(timeAgo("2026-09-24T11:30:00Z", now, "fr")).toBe("hier");
+  });
+
+  it("says a time that rounds up to the next unit in that unit, not as 60 minutes or 24 hours", () => {
+    const now = Date.parse("2026-09-25T12:00:00Z");
+    // 59 min 40 s and 23 h 40 min ago, and as far ahead.
+    expect(timeAgo("2026-09-25T11:00:20Z", now)).toBe("1 hr ago");
+    expect(timeAgo("2026-09-24T12:20:00Z", now)).toBe("yesterday");
+    expect(timeAgo("2026-09-25T12:59:40Z", now)).toBe("in 1 hr");
+    expect(timeAgo("2026-09-26T11:40:00Z", now)).toBe("tomorrow");
+    expect(timeAgo("2026-09-25T11:00:20Z", now, "de")).toBe("vor 1 Std.");
+    expect(timeAgo("2026-09-24T12:20:00Z", now, "fr")).toBe("hier");
+    // Just short of rounding up, they stay in their own unit.
+    expect(timeAgo("2026-09-25T11:01:00Z", now)).toBe("59 min ago");
+    expect(timeAgo("2026-09-24T13:00:00Z", now)).toBe("23 hr ago");
+    expect(timeAgo("2026-09-25T11:01:00Z", now, "de")).toBe("vor 59 Min.");
+  });
+
+  it("cuts titles between characters, never between the two halves of an emoji", () => {
+    // A lone half of a pair, which shows as � and is saved as one.
+    const broken = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
+    expect(cutText("ab🚀cd", 3)).toBe("ab");
+    expect(cutText("ab🚀cd", 4)).toBe("ab🚀");
+    expect(cutText("abc", 9)).toBe("abc");
+    const said = (at: number) => `${"x".repeat(at)}${"🚀".repeat(60)} and then some more words`;
+    for (let at = 0; at < 4; at += 1) {
+      for (const title of [titleFromPrompt(said(at)), oneLine(said(at), 56), taskTitle(said(at)), handoffTitle(said(at))]) {
+        expect(title, JSON.stringify(title)).not.toMatch(broken);
+        expect(title.endsWith("…")).toBe(true);
+      }
+    }
   });
 });
 

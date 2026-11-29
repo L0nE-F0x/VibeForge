@@ -4,7 +4,7 @@ import { isDirectory } from "../fsx.js";
 import { slugify } from "../slug.js";
 import type { LiveSession, Workspace } from "../types.js";
 import { ConflictStore, copiesIn, walkCopies, type ConflictRecord, type FoundCopy } from "./conflicts.js";
-import { inHistory, mergeSaved, prepareRepo, repoKind, rescueRepo, type MergeResult } from "./git-rescue.js";
+import { hideSyncFiles, inHistory, mergeSaved, prepareRepo, repoKind, rescueRepo, type MergeResult } from "./git-rescue.js";
 import { DELETE_GRACE_MS, LibrarySync, type ItemKind, type LibraryHost, type LibraryView, type Peer } from "./library.js";
 import { buildLink, readLink, safeHint, settleWithLink, writeLink, type LinkOffer } from "./link.js";
 import { deviceId, dialAddress, folderType, hostPort, ignoreLines, isOurFolder, linkFolderId, mergeIgnoreFile, newFolderId, pairingCode, parsePairingCode, shortId, SYNC_PORT, withoutIgnoreBlock, type SyncMode } from "./protocol.js";
@@ -74,12 +74,14 @@ export class SyncDesk {
   private readonly timers = new Map<string, NodeJS.Timeout>();
   private readonly told = new Set<string>();
   private live: Record<string, string[]> = {};
-  /** Shares whose folder is missing here. */
+  /** Shares whose folder is missing here, or can't be written to. */
   private readonly missing = new Set<string>();
   /** How long unpairing waits for its last note to reach a machine that is connected. Tests shorten it. */
   unpairWaitMs = 2500;
   /** Machines just unpaired here, and until when their still dialling in is not taken for a new request. */
   private readonly quiet = new Map<string, number>();
+  /** The name this machine last gave the engine and its notes. */
+  private named = "";
 
   constructor(
     private readonly dataRoot: string,
@@ -133,7 +135,8 @@ export class SyncDesk {
       this.library?.setMe(shortId(engine.id));
       await this.libraryPass(true);
       for (const share of this.stateFile.read().shares) {
-        if (isDirectory(share.path)) await this.handleCopies(share, walkCopies(share.path));
+        // One that can't sync just now takes nothing in.
+        if (isDirectory(share.path) && !this.missing.has(share.folderId)) await this.handleCopies(share, walkCopies(share.path));
       }
       this.host.changed();
     });
@@ -158,7 +161,8 @@ export class SyncDesk {
     const engine = this.engine;
     if (!engine) return;
     const state = this.stateFile.read();
-    await engine.setName(this.host.machineName());
+    this.named = this.host.machineName();
+    await engine.setName(this.named);
 
     const devices = await engine.devices();
     for (const machine of state.machines) {
@@ -179,11 +183,20 @@ export class SyncDesk {
         this.missing.add(share.folderId);
         continue;
       }
-      const ignoreFile = path.join(share.path, ".stignore");
-      const before = fs.existsSync(ignoreFile) ? fs.readFileSync(ignoreFile, "utf8") : "";
-      const after = mergeIgnoreFile(before, ignoreLines({ filesOnly: share.filesOnly }));
-      if (after !== before) fs.writeFileSync(ignoreFile, after);
-      if (!share.filesOnly) await prepareRepo(share.path);
+      try {
+        const ignoreFile = path.join(share.path, ".stignore");
+        const before = fs.existsSync(ignoreFile) ? fs.readFileSync(ignoreFile, "utf8") : "";
+        const after = mergeIgnoreFile(before, ignoreLines({ filesOnly: share.filesOnly }));
+        if (after !== before) fs.writeFileSync(ignoreFile, after);
+        if (!share.filesOnly) await prepareRepo(share.path);
+        else await hideSyncFiles(share.path);
+      } catch (error) {
+        // A folder that can't be written to (read-only, a permissions mistake) doesn't sync without
+        // its ignore lines, and doesn't stop the others: it shows as an error until it can be.
+        this.missing.add(share.folderId);
+        this.host.log(`Sync: could not prepare ${share.name} to sync: ${error instanceof Error ? error.message : String(error)}`);
+        continue;
+      }
       wanted.set(share.folderId, { id: share.folderId, label: share.name, path: share.path, type: folderType(share.mode), devices: [share.machineId], watchDelay: this.workspaceDelay });
     }
 
@@ -382,8 +395,8 @@ export class SyncDesk {
     }
     if (repo && gitSettled) {
       this.gitPending.delete(share.folderId);
-      await prepareRepo(share.path);
       try {
+        await prepareRepo(share.path);
         const rescue = await rescueRepo(share.path, slugify(this.host.machineName(), 24));
         for (const branch of rescue?.branches ?? []) fresh = this.conflicts.noteCommits(share.folderId, share.path, branch.branch, branch.saved, shortId(share.machineId));
         if (rescue) this.host.log(`Sync: both machines changed ${share.name}'s git history; ${rescue.branches.length} branch(es) kept aside, ${rescue.settled.length} file(s) put back, ${rescue.removed} copies removed`);
@@ -434,6 +447,19 @@ export class SyncDesk {
   }
 
   // ------------------------------------------------------------------ machines
+
+  /** Settings changed: a new name for this machine goes to the engine and to the paired machines' notes. */
+  renamed(): Promise<void> {
+    return this.run(async () => {
+      const engine = this.engine;
+      const name = this.host.machineName();
+      if (!engine || name === this.named) return;
+      await engine.setName(name);
+      this.named = name;
+      this.publish();
+      this.host.changed();
+    });
+  }
 
   /** This machine's pairing code, for the other one to paste. */
   code(id: string): string {

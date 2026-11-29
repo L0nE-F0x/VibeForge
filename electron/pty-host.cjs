@@ -220,9 +220,18 @@ function startRecording(session, runDir) {
   // recording is still being written, leaves this one unpublished.
   const stopped = stopRecording(session);
   const seq = session.recSeq;
+  let held = false;
   return stopped
-    .then(() => captureSynced(session))
+    .then(() => {
+      // The output is held until the recording is published, as a snapshot holds it: what came
+      // while the mirror caught up, or while the screen was copied, would be in neither the screen
+      // the recording starts from nor the recording.
+      hold(session);
+      held = true;
+      return captureSynced(session);
+    })
     .then(
+      /** @returns {Promise<void>} */
       () =>
         new Promise((resolve) => {
           if (session.exited || sessions.get(session.id) !== session || session.recSeq !== seq) {
@@ -254,7 +263,10 @@ function startRecording(session, runDir) {
             resolve();
           });
         }),
-    );
+    )
+    .finally(() => {
+      if (held) unhold(session);
+    });
 }
 
 /**
@@ -539,6 +551,10 @@ function spawnSession(msg) {
   // VIBEFORGE_PTY tells `vibeforge tell` which terminal it was typed in; VIBEFORGE_PTY_TOKEN authenticates it.
   /** @type {NodeJS.ProcessEnv} */
   const env = { ...process.env };
+  // What the terminal VibeForge was started from says about itself: this one is no tmux or screen
+  // window (tmux would refuse to start in it, and its commands would reach that pane), and not that
+  // terminal's size. node-pty drops these only when it is handed process.env itself, not a copy.
+  for (const key of ["TMUX", "TMUX_PANE", "STY", "WINDOW", "WINDOWID", "TERMCAP", "COLUMNS", "LINES"]) delete env[key];
   if (msg.env && typeof msg.env === "object") {
     for (const [key, value] of Object.entries(msg.env)) {
       if (typeof key === "string" && typeof value === "string" && ALLOWED_SPAWN_ENV.has(key)) env[key] = value;

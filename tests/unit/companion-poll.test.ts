@@ -57,7 +57,7 @@ function pagePoll(answer: (route: string, headers: Record<string, string>) => An
     });
   const script = [
     // What the page's modules share (companion/js/state.js), and what api.js keeps to itself.
-    `const state = { base: "", token: "vf_test", view: "desk", ticket: 0, desk: null, session: null, orch: null, error: "", actionError: "", busy: false, orchDraft: "", plans: null, sessionQuery: { ptyId: "", runId: "" } };`,
+    `const state = { base: "", token: "vf_test", view: "desk", ticket: 0, desk: null, session: null, orch: null, error: "", actionError: "", busy: false, orchDraft: "", orchImages: [], plans: null, sessionQuery: { ptyId: "", runId: "" } };`,
     `const parts = {};`,
     `let timer = 0; let plansAt = ${opts.plans ? 0 : "Infinity"}; const PLANS_EVERY_MS = 60000; let updates = 0; let reloads = 0;`,
     `const t = (key) => key;`,
@@ -68,10 +68,15 @@ function pagePoll(answer: (route: string, headers: Record<string, string>) => An
     `function update() { updates += 1; }`,
     `function wordsLoaded() { return true; }`,
     `function loadWords() { return Promise.resolve(true); }`,
+    // What showComputer reaches for beyond api.js: the computers this phone keeps, and what it lets go of on the way.
+    `const COMPUTER_KEY = "vibeforge-computer"; const localStorage = { setItem() {} };`,
+    `function computers() { return [{ url: "", token: "vf_test", name: "" }, { url: "https://laptop.tail1234.ts.net", token: "vfd_laptop", name: "" }]; }`,
+    `function micCancel() {}`,
+    `function forgetSeen() {}`,
     ...["POLL_MS", "POLL_SLOWEST_MS", "POLL_TIMEOUT_MS", "GATEWAY_DOWN", "seen", "RELOADED_KEY"].map((name) => line("const", name)),
-    ...["polling", "pollAgain", "pollFailures", "version"].map((name) => line("let", name)),
-    ...["call", "refresh", "poll", "schedule", "loadPlans", "pageIdle", "checkVersion", "ownVersion", "reloadOnce", "withBusy"].map(pick),
-    `globalThis.page = { refresh, withBusy, state: () => ({ desk: state.desk, plans: state.plans, error: state.error, actionError: state.actionError, pollFailures, updates, reloads }), setView(next) { state.view = next; show(); void refresh(); }, set(patch) { Object.assign(state, patch); } };`,
+    ...["polling", "pollAgain", "pollStop", "pollFailures", "version"].map((name) => line("let", name)),
+    ...["call", "refresh", "poll", "schedule", "loadPlans", "pageIdle", "checkVersion", "ownVersion", "reloadOnce", "withBusy", "showComputer"].map(pick),
+    `globalThis.page = { refresh, withBusy, showComputer, state: () => ({ desk: state.desk, plans: state.plans, error: state.error, actionError: state.actionError, pollFailures, updates, reloads }), setView(next) { state.view = next; show(); void refresh(); }, set(patch) { Object.assign(state, patch); } };`,
   ].join("\n");
   const context = vm.createContext({
     window: {
@@ -86,6 +91,7 @@ function pagePoll(answer: (route: string, headers: Record<string, string>) => An
   const handle = context.page as {
     refresh(): Promise<void>;
     withBusy(task: () => Promise<unknown>): Promise<unknown>;
+    showComputer(url: string): void;
     setView(view: string): void;
     set(patch: Record<string, unknown>): void;
     state(): { desk: unknown; plans: unknown; error: string; actionError: string; pollFailures: number; updates: number; reloads: number };
@@ -150,6 +156,18 @@ describe("the phone page's poll", () => {
     expect(link.most()).toBe(1);
   });
 
+  it("lets go of the poll of a computer that doesn't answer when another is picked, instead of waiting it out", async () => {
+    const link = pagePoll((route) => (route.startsWith("https://laptop.tail1234.ts.net/") ? { ms: 50, body: route.endsWith("/api/desk") ? { workspaces: [{ id: "laptop" }] } : {} } : { ms: 100_000_000 }));
+    void link.page.refresh();
+    await vi.advanceTimersByTimeAsync(1000);
+    // The desktop is off and its poll hasn't given up yet (that takes 15 s). The laptop is picked.
+    link.page.showComputer("https://laptop.tail1234.ts.net");
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(link.fetches[0]).toMatchObject({ route: "/api/desk", aborted: true });
+    expect(link.page.state()).toMatchObject({ desk: { workspaces: [{ id: "laptop" }] }, error: "", pollFailures: 0 });
+    expect(link.most()).toBe(1);
+  });
+
   it("keeps the desk when the session page's own read is refused, says why, and asks again without backing off", async () => {
     let gone = true;
     const link = pagePoll((route) => (route.startsWith("/api/session") && gone ? { ms: 100, status: 404, body: { error: "That session is gone." } } : { ms: 100 }));
@@ -192,6 +210,24 @@ describe("the phone page's poll", () => {
     expect(link.page.state().plans).toEqual({ providers: [] });
   });
 
+  it("never shows one computer's plan limits on another's desk when they arrive after a switch", async () => {
+    const plans = (from: string) => ({ plans: { providers: [{ id: "claude", percent: from === "desktop" ? 91 : 12 }], checkedAt: from } });
+    const link = pagePoll(
+      (route) => (route === "/api/plans" ? { ms: 8000, body: plans("desktop") } : route.endsWith("/api/plans") ? { ms: 100, body: plans("laptop") } : { ms: 50 }),
+      { plans: true },
+    );
+    void link.page.refresh();
+    await vi.advanceTimersByTimeAsync(500);
+    // The desktop is still working out its plan limits when the laptop is picked.
+    link.page.showComputer("https://laptop.tail1234.ts.net");
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(link.page.state().plans).toEqual(plans("laptop").plans);
+    // The desktop's answer, late: it is the desktop's, and the laptop is on show.
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(link.fetches.filter((seen) => seen.route === "/api/plans" && !seen.aborted)).toHaveLength(1);
+    expect(link.page.state().plans).toEqual(plans("laptop").plans);
+  });
+
   it("reads a proxy's answer that isn't the computer's (VibeForge closed behind Tailscale Serve) as offline, and backs off", async () => {
     const link = pagePoll(() => ({ ms: 50, status: 502, text: "Bad Gateway" }));
     void link.page.refresh();
@@ -219,6 +255,28 @@ describe("the phone page's poll", () => {
     expect(link.page.state()).toMatchObject({ desk: { workspaces: [{ id: "w" }] }, error: "", pollFailures: 0 });
   });
 
+  it("reads an answer that broke off on the way as offline, and never keeps its tag for what it couldn't read", async () => {
+    const heard: string[] = [];
+    let first = true;
+    const link = pagePoll((_route, headers) => {
+      heard.push(headers["If-None-Match"] ?? "");
+      // The phone changed networks halfway through the first answer. The desk hasn't changed since,
+      // so the computer says "nothing changed" to anyone who has that answer's tag.
+      if (first) {
+        first = false;
+        return { ms: 50, text: '{"workspaces":[{"id":', etag: 'W/"one"' };
+      }
+      return headers["If-None-Match"] === 'W/"one"' ? { ms: 50, status: 304 } : { ms: 50, body: { workspaces: [{ id: "w" }] }, etag: 'W/"one"' };
+    });
+    void link.page.refresh();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(link.page.state()).toMatchObject({ desk: null, error: "phone.offline", pollFailures: 1 });
+    await vi.advanceTimersByTimeAsync(4100);
+    // The next poll asks for the whole answer again, and the desk shows.
+    expect(heard).toEqual(["", ""]);
+    expect(link.page.state()).toMatchObject({ desk: { workspaces: [{ id: "w" }] }, error: "", pollFailures: 0 });
+  });
+
   it("loads the page again once the computer runs another version, but never over words still being typed", async () => {
     let version = "2.15.0";
     const link = pagePoll(() => ({ ms: 50, body: { workspaces: [], version } }));
@@ -229,6 +287,21 @@ describe("the phone page's poll", () => {
     await vi.advanceTimersByTimeAsync(4200);
     expect(link.page.state().reloads).toBe(0);
     link.page.set({ orchDraft: "" });
+    await vi.advanceTimersByTimeAsync(2200);
+    expect(link.page.state().reloads).toBeGreaterThan(0);
+  });
+
+  it("never loads the page again over pictures waiting to go to Viby", async () => {
+    let version = "2.15.0";
+    const link = pagePoll(() => ({ ms: 50, body: { workspaces: [], version } }));
+    void link.page.refresh();
+    await vi.advanceTimersByTimeAsync(100);
+    version = "2.16.0";
+    // Picked with Attach: no box has focus and none has words in it, but a reload would lose them.
+    link.page.set({ orchImages: ["data:image/png;base64,iVBORw0KGgo="] });
+    await vi.advanceTimersByTimeAsync(4200);
+    expect(link.page.state().reloads).toBe(0);
+    link.page.set({ orchImages: [] });
     await vi.advanceTimersByTimeAsync(2200);
     expect(link.page.state().reloads).toBeGreaterThan(0);
   });

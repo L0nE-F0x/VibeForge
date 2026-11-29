@@ -10,7 +10,7 @@ import { cleanCategoryName, type WorkspaceFile } from "../workspaces.js";
 import { normalizeCopySetup } from "../copy-setup.js";
 import type { ComputerUseGrant, EngineRow, LayoutNode, LocalHarness, LocalServerSettings, LocalSettings, OrchestratorMode, Settings, SoundSettings, VoiceSettings, Workspace, WorkspaceCategory } from "../types.js";
 import { carryUnknown, formatVersion, shapeOf, type Shape } from "./carry.js";
-import { bool, str, strOrNull } from "./fields.js";
+import { bool, fromHome, str, strOrNull } from "./fields.js";
 import type { JsonFiles } from "./json-files.js";
 import type { ReadCache } from "./read-cache.js";
 import { cleanModel } from "../../shared/launch-options.js";
@@ -176,7 +176,7 @@ function normalizeWorkspace(value: unknown, validCategories?: ReadonlySet<string
   if (!value || typeof value !== "object") return null;
   const record = value as Record<string, unknown>;
   const id = str(record.id);
-  const folder = str(record.path);
+  const folder = fromHome(str(record.path));
   if (!isSafeId(id) || !folder) return null;
   const rawCats = Array.isArray(record.categories) ? record.categories : [];
   const categories: string[] = [];

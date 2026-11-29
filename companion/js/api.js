@@ -15,6 +15,8 @@ const POLL_SLOWEST_MS = 16_000;
 const POLL_TIMEOUT_MS = 15_000;
 let polling = false;
 let pollAgain = false;
+/** Lets go of the poll on its way: picking another computer doesn't wait out the answer of the one before. @type {AbortController | null} */
+let pollStop = null;
 let pollFailures = 0;
 let timer = 0;
 let plansAt = 0;
@@ -37,7 +39,8 @@ const RELOADED_KEY = "vibeforge-reloaded-for";
  * The computer's answer, read as JSON. A refusal throws with what it said; a link that fails throws `offline`.
  * A read (GET) sends the ETag of its last answer, and a 304 gives that answer back.
  * @param {string} path
- * @param {{ method?: string, body?: BodyInit, timeout?: number, refused?: string, type?: string, acts?: boolean, computer?: { url: string, token: string } }} [options] `refused`: what a refusal that gives no reason means here.
+ * @param {{ method?: string, body?: BodyInit, timeout?: number, stop?: AbortSignal, refused?: string, type?: string, acts?: boolean, computer?: { url: string, token: string } }} [options] `refused`: what a refusal that gives no reason means here.
+ *   `stop`: gives up before the timeout does (with one).
  *   `acts`: it changes something on the computer, so one that got no answer in time may still have been done.
  *   `computer`: another computer than the one on show (one being added, or asked how it is doing). Nothing of its answer is kept.
  * @returns {Promise<any>}
@@ -54,6 +57,7 @@ export async function call(path, options = {}) {
   if (last) headers["If-None-Match"] = last.etag;
   const abort = options.timeout ? new AbortController() : null;
   const limit = abort ? window.setTimeout(() => abort.abort(), options.timeout) : 0;
+  options.stop?.addEventListener("abort", () => abort?.abort(), { once: true });
   /** @type {Response} */
   let response;
   /** @type {any} */
@@ -75,6 +79,10 @@ export async function call(path, options = {}) {
     window.clearTimeout(limit);
   }
   if (!response.ok && (!ours || GATEWAY_DOWN.includes(response.status))) throw Object.assign(new Error(t("phone.offline")), { offline: true });
+  // A read whose answer broke off on the way (the phone changed networks halfway through) wasn't
+  // heard either. What arrived is not the desk, and it is never kept under the answer's tag: the
+  // computer would say "nothing changed" to every poll after, and the page would keep the broken one.
+  if (!ours && method === "GET") throw Object.assign(new Error(t("phone.offline")), { offline: true });
   if (response.status === 401 && path !== "/api/pair") {
     // Its code no longer works. Only for the computer still on show: the answer of one switched away from changes nothing.
     if (own && base === state.base) forget();
@@ -156,6 +164,8 @@ export function showComputer(url) {
   state.session = null;
   state.orch = null;
   state.orchDraft = "";
+  // Pictures picked for Viby were for the computer on show: like the words, they stay behind.
+  state.orchImages = [];
   state.plans = null;
   state.error = "";
   state.actionError = "";
@@ -165,6 +175,8 @@ export function showComputer(url) {
   pollFailures = 0;
   window.clearTimeout(timer);
   timer = 0;
+  // A poll still waiting on the one before (off, its poll not yet timed out) is let go of, so this one is asked now.
+  pollStop?.abort();
   state.view = next.token ? "desk" : "pair";
   if (typeof window !== "undefined" && window.history?.replaceState) {
     window.history.replaceState({ view: state.view, sessionQuery: { ...state.sessionQuery } }, "");
@@ -202,8 +214,10 @@ async function poll() {
   const mine = ++state.ticket;
   const shown = state.view;
   const timeout = POLL_TIMEOUT_MS;
+  const stop = new AbortController();
+  pollStop = stop;
   try {
-    const payload = await call("/api/desk", { timeout });
+    const payload = await call("/api/desk", { timeout, stop: stop.signal });
     // A change of page has already replaced what this one would show: the next poll asks for that page.
     if (mine !== state.ticket) return;
     checkVersion(payload.version);
@@ -219,7 +233,7 @@ async function poll() {
     let refused = "";
     /** @param {string} route */
     const more = (route) =>
-      call(route, { timeout }).catch((err) => {
+      call(route, { timeout, stop: stop.signal }).catch((err) => {
         if (err.offline) throw err;
         refused = err.message;
         return undefined;
@@ -249,8 +263,11 @@ async function poll() {
 
 /** Plan limits, read on their own: the desk shows them when they arrive. */
 async function loadPlans() {
+  // Another computer picked while these were on their way: they are the one before's plans, not its.
+  const base = state.base;
   try {
     const answer = await call("/api/plans", { timeout: POLL_TIMEOUT_MS });
+    if (base !== state.base) return;
     state.plans = answer.plans ?? null;
     if (state.view === "desk") update();
   } catch {
@@ -260,12 +277,13 @@ async function loadPlans() {
 
 /**
  * Nothing on the page would be lost by building it again: no box has focus or words in it, no
- * action is on its way, and the mic isn't listening or being heard.
+ * pictures wait to go to the Orchestrator, no action is on its way, and the mic isn't listening or
+ * being heard.
  */
 export function pageIdle() {
   const focused = typeof document === "undefined" ? null : document.activeElement;
   if (focused && /^(INPUT|TEXTAREA|SELECT)$/.test(focused.tagName)) return false;
-  if (state.busy || state.orchDraft.trim()) return false;
+  if (state.busy || state.orchDraft.trim() || state.orchImages.length) return false;
   for (const box of [parts.prompt, parts.box]) if (box?.isConnected && box.value.trim()) return false;
   const phase = parts.mic?.dataset.phase;
   return !phase || phase === "idle";
