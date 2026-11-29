@@ -61,6 +61,19 @@ describe("a file that is a symbolic link (GNU Stow and the like)", () => {
     expect(fs.lstatSync(path.join(dir, "middle.yaml")).isSymbolicLink()).toBe(true);
   });
 
+  it("takes a loop of links as a file of its own, and doesn't go round it for ever", () => {
+    const dir = tempDir();
+    fs.symlinkSync(path.join(dir, "b.json"), path.join(dir, "a.json"));
+    fs.symlinkSync(path.join(dir, "a.json"), path.join(dir, "b.json"));
+    writeFileAtomic(path.join(dir, "a.json"), "{}\n");
+    expect(fs.lstatSync(path.join(dir, "a.json")).isFile()).toBe(true);
+    expect(fs.readFileSync(path.join(dir, "a.json"), "utf8")).toBe("{}\n");
+  });
+
+  it("moves nothing aside that isn't there", () => {
+    expect(() => moveAside(path.join(tempDir(), "settings.json"))).toThrow();
+  });
+
   it("stays a link when a broken one is moved aside: what it held is copied to .broken", () => {
     const dir = tempDir();
     const real = path.join(dir, "real.json");
