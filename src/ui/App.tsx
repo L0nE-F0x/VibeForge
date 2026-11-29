@@ -369,7 +369,8 @@ function Rail() {
             type="button"
             className={`rail-btn${marks.some((mark) => mark.attention === "waiting") ? " wants-you" : ""}`}
             aria-current={route.view === item.view ? "page" : undefined}
-            aria-label={marks.length ? `${t(item.label)} · ${marksTip(marks)}` : t(item.label)}
+            aria-label={t(item.label)}
+            aria-description={marks.length ? marksTip(marks) : undefined}
             {...tipProps(tip, { kbd: index < 9 ? numberedKeys("app.views", index + 1) : undefined, side: "right" })}
             onClick={() => open(item.view)}
             onContextMenu={(event) => {

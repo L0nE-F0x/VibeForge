@@ -6,11 +6,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+## [3.17.0] - 2026-11-29
+
+**3.17.0: Dots on the rail go out once you've reviewed what finished, a task's dot is on Tasks, and notifications come inside VibeForge while you're using it.**
+
 ### Fixed
 
 - **Code's dot goes out once you've reviewed the run.** A task that finished (one handed out with `vibeforge task` included) lit a green dot on Code that only went out when you happened to open its workspace there. Marking the run reviewed in Runs, or opening it, now clears it.
 - **A finished task tells you once.** With VibeForge in the background, a task's run ending brought two desktop notifications; now only the one saying how it ended and what it changed.
 - **No dot left behind by something deleted.** A dot for a workspace, chat or task you deleted stayed lit with nothing to open; it now goes with it.
+- **A CLI's workspace is named once.** A desktop notification or the tray's list of who's waiting said "Claude Code · pixel-weather is waiting for you" over "pixel-weather"; now it's "Claude Code is waiting for you" over "pixel-weather".
 - **Desktop notifications wait until you're away.** Settings promised them only while VibeForge is in the background, but a finished routine or task, a plan alert or a shared agent still popped up over the window while you used it.
 
 ### Changed
@@ -1390,7 +1395,8 @@ curl -fsSL https://vibe-forge.net/install | bash
 
 The installer now installs the newest release rather than the latest commit.
 
-[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.16.1...HEAD
+[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.17.0...HEAD
+[3.17.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.17.0
 [3.16.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.16.1
 [3.16.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.16.0
 [3.15.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.15.1
