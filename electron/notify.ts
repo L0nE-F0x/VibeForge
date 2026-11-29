@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { Notification } from "electron";
-import { openNote, type NoteTarget } from "./guards.js";
+import { noteInWindow, openNote, type NoteTarget } from "./guards.js";
 import type { MainContext } from "./main-context.js";
 
 /** A desktop notification's words, and where a click on it goes. */
@@ -9,6 +9,8 @@ export interface Note extends NoteTarget {
   body: string;
   /** No sound from the desktop, whatever Settings say. */
   silent?: boolean;
+  /** On the desktop even while VibeForge is in use (Settings' test button). */
+  always?: boolean;
 }
 
 export type Notify = (note: Note) => void;
@@ -26,6 +28,13 @@ export function desktopNotifier(ctx: MainContext): Notify {
   // Held until closed, so each one's click handler stays alive.
   const notifications = new Set<Notification>();
   return (note) => {
+    const win = ctx.win;
+    const inUse = Boolean(win && !win.isDestroyed() && win.isVisible() && win.isFocused());
+    const inWindow = noteInWindow(note, inUse);
+    if (inWindow) {
+      ctx.notice(inWindow);
+      return;
+    }
     if (Notification.isSupported()) {
       // VibeForge plays its own sounds, so the desktop's would be a second one for the same moment.
       const silent = note.silent === true || Boolean(ctx.service?.getSettings().sounds.on);

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { openNote, type NoteTarget } from "../../electron/guards.js";
+import { noteInWindow, openNote, type NoteTarget } from "../../electron/guards.js";
+import { holdNotice } from "../../electron/main-context.js";
 
 vi.mock("electron", () => ({ Notification: { isSupported: () => false } }));
 
@@ -35,5 +36,18 @@ describe("clicking a desktop notification", () => {
   it("passes -- before title and body in notify-send fallback arguments", async () => {
     const { notifySendArgs } = await import("../../electron/notify.js");
     expect(notifySendArgs({ title: "-u", body: "--expire-time=1" })).toEqual(["-a", "VibeForge", "--", "-u", "--expire-time=1"]);
+  });
+
+  it("says a note inside the window while VibeForge is in use, unless it must reach the desktop", () => {
+    const note = { title: "Fix the badge", body: "finished", runId: "r1", taskId: "t1", chatId: null };
+    expect(noteInWindow(note, false)).toBeNull();
+    expect(noteInWindow({ ...note, always: true }, true)).toBeNull();
+    expect(noteInWindow(note, true)).toEqual({ id: "note", title: "Fix the badge", body: "finished", target: { runId: "r1", taskId: "t1" } });
+  });
+
+  it("keeps different notes said while no page listens, and one of each", () => {
+    const a = { id: "note", title: "A", body: "x", target: {} } as const;
+    const b = { id: "note", title: "B", body: "x", target: {} } as const;
+    expect(holdNotice(holdNotice(holdNotice([], a), b), a)).toEqual([b, a]);
   });
 });

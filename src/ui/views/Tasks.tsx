@@ -1,6 +1,7 @@
 import { ArrowRightLeft, CheckCircle2, FileDiff, FolderPlus, GitBranch, Hourglass, KanbanSquare, MessagesSquare, MoreHorizontal, Play, Plus, RotateCcw, Save, Square, Trash2, Undo2, X } from "lucide-react";
 import { useEffect, useState, type DragEvent } from "react";
-import { setPtyInView } from "../attention.js";
+import { setPtyInView, setTaskInView, useTaskAttention } from "../attention.js";
+import { WorkspaceState } from "../components/WorkspaceState.js";
 import type { CopyReview, TaskStatus, TaskView } from "../../shared/api.js";
 import { call, useAgents, useAppInfo, useQuery, useSettings, useTasks, useWorkspaces } from "../api.js";
 import { CopyApplyButton } from "../components/CopyApply.js";
@@ -51,6 +52,7 @@ export function TasksView({ route }: { route: Extract<Route, { view: "tasks" }> 
   const unreadableFiles = useUnreadableOf("task").length;
   const agents = useAgents().data ?? [];
   const workspaces = useWorkspaces().data?.workspaces ?? [];
+  const taskAttention = useTaskAttention();
   const [creating, setCreating] = useState(false);
   const [dropTarget, setDropTarget] = useState<TaskStatus | null>(null);
   const list = tasks.data ?? [];
@@ -210,11 +212,12 @@ export function TasksView({ route }: { route: Extract<Route, { view: "tasks" }> 
                   const agent = agents.find((item) => item.id === task.agentId);
                   const workspace = workspaces.find((item) => item.id === task.workspaceId);
                   const isPicked = selection.isPicked(task.id);
+                  const mark = taskAttention.get(task.id);
                   return (
                     <button
                       key={task.id}
                       type="button"
-                      className={`task-card${task.lastRun?.live ? " live" : ""}`}
+                      className={`task-card${task.lastRun?.live ? " live" : ""}${mark === "waiting" ? " needs-you" : ""}`}
                       aria-pressed={selection.selecting ? isPicked : undefined}
                       draggable={!selection.selecting && task.status !== "running"}
                       onDragStart={(event) => {
@@ -229,7 +232,10 @@ export function TasksView({ route }: { route: Extract<Route, { view: "tasks" }> 
                           <span className="title">{task.title}</span>
                         </span>
                       ) : (
-                        <span className="title">{task.title}</span>
+                        <span className="task-title">
+                          <span className="title">{task.title}</span>
+                          {mark && <WorkspaceState mark={mark} count={0} />}
+                        </span>
                       )}
                       <span className="hstack wrap" style={{ gap: 5 }}>
                         {/* A missing agent or workspace is said once, by the line under the chips. */}
@@ -339,6 +345,11 @@ function TaskSheet({ task, onClose, onCreated }: { task: TaskView | null; onClos
     setPtyInView("task", live?.ptyId ?? null);
     return () => setPtyInView("task", null);
   }, [live?.ptyId]);
+  // Open, the task is seen: its finished run's mark clears too.
+  useEffect(() => {
+    setTaskInView(task?.id ?? null);
+    return () => setTaskInView(null);
+  }, [task?.id]);
 
   const [save, saving] = useAction(async () => {
     const saved = await call("tasks.save", { id: task?.id, ...fields() });

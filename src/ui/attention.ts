@@ -3,8 +3,9 @@ import type { LiveSession, RunOrigin } from "../shared/api.js";
 
 // Which coding CLIs want you, one mark per terminal: one that was working and went quiet, or sat
 // on its first screen asking something ("waiting"), or one that finished ("done"), while you
-// weren't looking at it. Looking at that terminal, or at its chat, clears its mark and no other.
-// Workspaces and chats glow when any of their terminals has a mark.
+// weren't looking at it. Looking at that terminal, or at its chat or task, clears its mark and no
+// other. Each mark belongs to one place, the one a click on it opens: a chat (Agents or Chat), a
+// task (Tasks), or a workspace (Code). That place's rail button glows while it has a mark.
 
 export type Attention = "waiting" | "done";
 
@@ -28,6 +29,17 @@ export interface Looking {
   ptys: ReadonlySet<string>;
   chatId: string | null;
   workspaceId: string | null;
+  /** The task open in Tasks. */
+  taskId?: string | null;
+}
+
+/** Where a mark is shown and cleared: the view a click on it opens. */
+export type MarkPlace = "chat" | "agents" | "tasks" | "code";
+
+export function markPlace(mark: Pick<AttentionMark, "origin" | "chatId" | "agentId" | "taskId" | "workspaceId">): MarkPlace | null {
+  if (mark.chatId) return mark.agentId ? "agents" : "chat";
+  if (mark.origin === "task" && mark.taskId) return "tasks";
+  return mark.workspaceId ? "code" : null;
 }
 
 /**
@@ -41,6 +53,7 @@ const REFLAG_QUIET_MS = 60_000;
 let marks: ReadonlyMap<string, AttentionMark> = new Map();
 let workspaces: ReadonlyMap<string, Attention> = new Map();
 let chats: ReadonlyMap<string, { agentId: string | null; attention: Attention }> = new Map();
+let tasks: ReadonlyMap<string, Attention> = new Map();
 let workspaceInView: string | null = null;
 let ptysInView: ReadonlyMap<string, string> = new Map();
 const listeners = new Set<() => void>();
@@ -54,14 +67,32 @@ function changed(): void {
   for (const listener of listeners) listener();
 }
 
+const currentMarks = () => marks;
+const currentWorkspaces = () => workspaces;
+
 /** Every terminal that wants you, by pty id. */
 export function usePtyAttention(): ReadonlyMap<string, AttentionMark> {
-  return useSyncExternalStore(subscribe, () => marks);
+  return useSyncExternalStore(subscribe, currentMarks);
 }
 
 /** Workspaces that want you, by id: waiting when any of their terminals is. */
 export function useAttention(): ReadonlyMap<string, Attention> {
-  return useSyncExternalStore(subscribe, () => workspaces);
+  return useSyncExternalStore(subscribe, currentWorkspaces);
+}
+
+/** The same, outside React (tests). */
+export function workspaceAttention(): ReadonlyMap<string, Attention> {
+  return workspaces;
+}
+
+/** Every mark, outside React (tests). */
+export function attentionMarks(): ReadonlyMap<string, AttentionMark> {
+  return marks;
+}
+
+/** Tasks whose run wants you, by task id. */
+export function useTaskAttention(): ReadonlyMap<string, Attention> {
+  return useSyncExternalStore(subscribe, () => tasks);
 }
 
 /** Chats that want you, by chat id, with the agent they belong to. */
@@ -78,6 +109,19 @@ export function setWorkspaceInView(id: string | null): void {
 
 export function useWorkspaceInView(): string | null {
   return useSyncExternalStore(subscribe, () => workspaceInView);
+}
+
+let taskInView: string | null = null;
+
+/** Tasks says which task it shows while it is the open view; null otherwise. */
+export function setTaskInView(id: string | null): void {
+  if (taskInView === id) return;
+  taskInView = id;
+  changed();
+}
+
+export function useTaskInView(): string | null {
+  return useSyncExternalStore(subscribe, () => taskInView);
 }
 
 /**
@@ -143,9 +187,12 @@ function details(session: LiveSession): Seen["mark"] {
 export function trackLive(live: readonly LiveSession[], looking: Looking | null, now: number = Date.now()): AttentionMark[] {
   const next = new Map(marks);
   const fresh: AttentionMark[] = [];
-  const watched = (mark: Seen["mark"]) => Boolean(looking && (looking.ptys.has(mark.ptyId) || (mark.chatId && mark.chatId === looking.chatId)));
+  const watched = (mark: Seen["mark"]) =>
+    Boolean(looking && (looking.ptys.has(mark.ptyId) || (mark.chatId && mark.chatId === looking.chatId) || (mark.taskId && mark.taskId === looking.taskId)));
   const flag = (was: Seen, attention: Attention) => {
     if (watched(was.mark)) return;
+    // Already reviewed in Runs: nothing left to tell.
+    if (attention === "done" && was.mark.runId && reviewed.has(was.mark.runId)) return;
     const existing = next.get(was.mark.ptyId);
     if (existing?.attention === "waiting" && attention === "waiting") return;
     const mark: AttentionMark = { ...was.mark, attention, since: now };
@@ -199,20 +246,85 @@ export function trackLive(live: readonly LiveSession[], looking: Looking | null,
     seen.delete(ptyId);
   }
 
-  // Looking clears: the terminal itself, its chat, and the finished ones of the workspace on screen.
+  // Looking clears: the terminal itself, its chat or task, and the finished ones of the workspace on screen.
   if (looking) {
     for (const mark of next.values()) {
       const ended = !present.has(mark.ptyId);
-      if (watched(mark) || (ended && mark.workspaceId && !mark.chatId && mark.workspaceId === looking.workspaceId)) next.delete(mark.ptyId);
+      if (watched(mark) || (ended && markPlace(mark) === "code" && mark.workspaceId === looking.workspaceId)) next.delete(mark.ptyId);
     }
   }
-  if (!sameMarks(marks, next)) {
-    marks = next;
-    workspaces = byWorkspace(next);
-    chats = byChat(next);
-    changed();
-  }
+  if (!sameMarks(marks, next)) commit(next);
   return fresh;
+}
+
+/** Runs on Runs' review list at its last read; one that leaves it has been reviewed. */
+const awaitingReview = new Set<string>();
+/** Runs reviewed this session, so a mark that lands after the review isn't made at all. */
+const reviewed = new Set<string>();
+
+/**
+ * Runs keeps its own list of finished runs to review. A run's "done" mark is the same news, so
+ * reviewing the run there (opening it, or Mark all reviewed) clears its mark too; otherwise a
+ * finished task's mark kept Code's rail dot lit until you happened to open its workspace.
+ * Only a run seen on that list and then gone from it counts as reviewed: one that never got
+ * there (a Code session that changed nothing) is left to the workspace rule above.
+ */
+export function settleReviewed(unreviewed: readonly string[]): void {
+  const current = new Set(unreviewed);
+  for (const runId of awaitingReview) {
+    if (current.has(runId)) continue;
+    awaitingReview.delete(runId);
+    reviewed.add(runId);
+  }
+  for (const runId of current) {
+    awaitingReview.add(runId);
+    reviewed.delete(runId);
+  }
+  forget((mark) => mark.attention === "done" && Boolean(mark.runId && reviewed.has(mark.runId)));
+}
+
+/** What still exists, so a mark on a deleted workspace, chat or task can't stay lit with nowhere to clear it. Lists not loaded yet are left out. */
+export interface Known {
+  live: ReadonlySet<string>;
+  workspaces?: ReadonlySet<string>;
+  chats?: ReadonlySet<string>;
+  tasks?: ReadonlySet<string>;
+}
+
+/** Drops the marks of finished terminals whose place is gone. A live terminal keeps its mark: its place may just not be listed yet. */
+export function forgetGone(known: Known): void {
+  forget((mark) => {
+    if (known.live.has(mark.ptyId)) return false;
+    const place = markPlace(mark);
+    if (place === null) return true;
+    if (place === "chat" || place === "agents") return Boolean(known.chats && !known.chats.has(mark.chatId!));
+    if (place === "tasks") return Boolean(known.tasks && !known.tasks.has(mark.taskId!));
+    return Boolean(known.workspaces && !known.workspaces.has(mark.workspaceId!));
+  });
+}
+
+/** Clears every mark one rail button shows (its right-click "Clear"). */
+export function clearPlace(place: MarkPlace): void {
+  forget((mark) => markPlace(mark) === place);
+}
+
+/** The marks one rail button shows, oldest first. */
+export function marksIn(all: ReadonlyMap<string, AttentionMark>, place: MarkPlace): AttentionMark[] {
+  return [...all.values()].filter((mark) => markPlace(mark) === place).sort((a, b) => a.since - b.since);
+}
+
+function forget(drop: (mark: AttentionMark) => boolean): void {
+  const next = new Map(marks);
+  for (const mark of marks.values()) if (drop(mark)) next.delete(mark.ptyId);
+  if (next.size !== marks.size) commit(next);
+}
+
+function commit(next: ReadonlyMap<string, AttentionMark>): void {
+  marks = next;
+  workspaces = byWorkspace(next);
+  chats = byChat(next);
+  tasks = byTask(next);
+  changed();
 }
 
 function sameMarks(a: ReadonlyMap<string, AttentionMark>, b: ReadonlyMap<string, AttentionMark>): boolean {
@@ -228,7 +340,13 @@ const louder = (a: Attention | undefined, b: Attention): Attention => (a === "wa
 
 function byWorkspace(all: ReadonlyMap<string, AttentionMark>): Map<string, Attention> {
   const out = new Map<string, Attention>();
-  for (const mark of all.values()) if (mark.workspaceId && !mark.chatId) out.set(mark.workspaceId, louder(out.get(mark.workspaceId), mark.attention));
+  for (const mark of all.values()) if (markPlace(mark) === "code") out.set(mark.workspaceId!, louder(out.get(mark.workspaceId!), mark.attention));
+  return out;
+}
+
+function byTask(all: ReadonlyMap<string, AttentionMark>): Map<string, Attention> {
+  const out = new Map<string, Attention>();
+  for (const mark of all.values()) if (markPlace(mark) === "tasks") out.set(mark.taskId!, louder(out.get(mark.taskId!), mark.attention));
   return out;
 }
 
@@ -244,10 +362,14 @@ function byChat(all: ReadonlyMap<string, AttentionMark>): Map<string, { agentId:
 /** Forget everything (tests). */
 export function resetAttention(): void {
   seen.clear();
+  awaitingReview.clear();
+  reviewed.clear();
   marks = new Map();
   workspaces = new Map();
   chats = new Map();
+  tasks = new Map();
   ptysInView = new Map();
   workspaceInView = null;
+  taskInView = null;
   changed();
 }

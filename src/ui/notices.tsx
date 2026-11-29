@@ -3,7 +3,7 @@ import type { DeskNotice } from "../shared/api.js";
 import { call, on } from "./api.js";
 import { useCopyDiagnostics } from "./components/Help.js";
 import { t } from "./i18n/index.js";
-import { useNav, useToast } from "./state.js";
+import { noteRoute, useNav, useToast } from "./state.js";
 import { placeInCode } from "./views/code/useWorkspacePanes.js";
 import { continueInPanes, cutOffNote, inPane, settleCutOff } from "./cut-off.js";
 import type { CutOffRun } from "../shared/api.js";
@@ -112,6 +112,10 @@ export function MainNotices() {
           // It says what was cut off and offers Continue all: it stays until it is closed.
           { stay: true },
         );
+      } else if (notice.id === "note") {
+        // A desktop notification, said here because you're using VibeForge: Open goes where its click would.
+        const to = noteRoute(notice.target);
+        push("info", notice.title, notice.body || undefined, to ? { label: t("common.open"), notUndo: true, run: () => goRef.current(to) } : undefined);
       } else if (notice.id === "memory-proposed") {
         // A nudge, not a question: the proposal waits on the agent's Memory tab either way, counted
         // on the agent. Review is not an undo, so Ctrl+Z leaves it alone.

@@ -166,7 +166,7 @@ function handlers(ctx: MainContext, parts: IpcParts): Handlers {
     "activity.get": (fresh) => stats.activityFor(s().getSettings().activity, Boolean(fresh)),
     "app.notify": (note) => {
       if (note.always === true || ctx.service?.getSettings().notify) {
-        notify({ title: note.title, body: note.body, workspaceId: note.workspaceId, chatId: note.chatId, agentId: note.agentId, route: note.route, ...(note.silent === true ? { silent: true } : {}) });
+        notify({ title: note.title, body: note.body, workspaceId: note.workspaceId, chatId: note.chatId, agentId: note.agentId, route: note.route, ...(note.silent === true ? { silent: true } : {}), ...(note.always === true ? { always: true } : {}) });
       }
     },
     "app.doNotDisturb": () => omarchyDoNotDisturb(),

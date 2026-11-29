@@ -106,6 +106,19 @@
   gap: 8px;
 }
 
+/* The title, and the pixel saying its run wants you or finished out of sight. */
+.task-card .task-title {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.task-card .task-title .ws-state {
+  flex: none;
+  margin-top: 5px;
+}
+
 .task-card .title {
   font-weight: 600;
   color: var(--fg);

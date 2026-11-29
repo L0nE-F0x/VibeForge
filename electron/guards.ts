@@ -2,7 +2,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { HIDDEN_ARG } from "../src/core/autostart.js";
 import type { InstallKind } from "../src/core/updates.js";
-import type { TrayWaiter } from "../src/shared/api.js";
+import type { DeskNotice, NoteTarget, TrayWaiter } from "../src/shared/api.js";
 import type { Send } from "./main-context.js";
 
 // Small rules the main process keeps, pure so the tests can reach them without Electron.
@@ -76,15 +76,26 @@ export function settleWithin(work: Promise<unknown>, ms: number, failed: (error:
 }
 
 /** What a desktop notification is about: a click opens the most specific place it names. */
-export interface NoteTarget {
-  runId?: string;
-  taskId?: string;
-  routineId?: string;
-  workspaceId?: string | null;
-  chatId?: string | null;
-  agentId?: string | null;
-  /** Handed back to the page as it came, in "open-route". */
-  route?: unknown;
+/** Where a notification's click goes; `route` is handed back to the page as it came, in "open-route". */
+export type { NoteTarget };
+
+/**
+ * While you're using VibeForge, a notification is said inside it, as a toast with Open, rather than
+ * popping up over it on the desktop; Settings promise desktop notes only while it's in the
+ * background. One that must reach the desktop anyway (Settings' test button) says so with `always`.
+ */
+export function noteInWindow(note: NoteTarget & { title: string; body: string; always?: boolean }, inUse: boolean): DeskNotice | null {
+  if (!inUse || note.always === true) return null;
+  const { title, body, runId, taskId, routineId, workspaceId, chatId, agentId, route } = note;
+  const target: NoteTarget = {};
+  if (runId) target.runId = runId;
+  if (taskId) target.taskId = taskId;
+  if (routineId) target.routineId = routineId;
+  if (workspaceId) target.workspaceId = workspaceId;
+  if (chatId) target.chatId = chatId;
+  if (agentId) target.agentId = agentId;
+  if (route) target.route = route;
+  return { id: "note", title, body, target };
 }
 
 /** Tells the page to open what a clicked notification is about. */

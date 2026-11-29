@@ -130,6 +130,12 @@
   box-shadow: 0 0 0 2px var(--bg-dark);
 }
 
+/* Beside a count (Tasks in review and a task's run waiting), the dot takes the other corner. */
+.rail-badge + .rail-dot {
+  right: auto;
+  left: 14px;
+}
+
 /* It flares once, then breathes on two layers (glow.css). */
 .rail-dot.waiting {
   background: var(--ember-core);

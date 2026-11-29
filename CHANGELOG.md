@@ -6,6 +6,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+### Fixed
+
+- **Code's dot goes out once you've reviewed the run.** A task that finished (one handed out with `vibeforge task` included) lit a green dot on Code that only went out when you happened to open its workspace there. Marking the run reviewed in Runs, or opening it, now clears it.
+- **A finished task tells you once.** With VibeForge in the background, a task's run ending brought two desktop notifications; now only the one saying how it ended and what it changed.
+- **No dot left behind by something deleted.** A dot for a workspace, chat or task you deleted stayed lit with nothing to open; it now goes with it.
+- **Desktop notifications wait until you're away.** Settings promised them only while VibeForge is in the background, but a finished routine or task, a plan alert or a shared agent still popped up over the window while you used it.
+
+### Changed
+
+- **Notes come to you inside VibeForge while you use it.** What would have been a desktop notification, and a CLI that starts waiting or finishes in another view, now shows as a note in the corner with **Open**, which goes where clicking the desktop one would. Turning notifications off in Settings turns these off too.
+- **A task's dot is on Tasks.** A task's CLI waiting or finishing lights Tasks and its card on the board, where a click on it already went, instead of Code. Opening the task clears it.
+- **The rail says who.** Hovering a glowing view names who is waiting or finished and where ("Claude Code is waiting for you · VibeForge"); right-click it and choose **Clear these marks** to clear them all. Beside a count, the dot moves to the other corner so both show.
+
 ## [3.16.1] - 2026-11-28
 
 **3.16.1: Home's three first steps stay done after a burst of new runs.**
