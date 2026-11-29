@@ -8,8 +8,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ### Fixed
 
-These fixes are by Fred Nix ([@nixfred](https://github.com/nixfred)), from his pull requests #166–#204.
+These fixes are by Fred Nix ([@nixfred](https://github.com/nixfred)), from his pull requests #161–#204.
 
+- **The phone's Viby memory no longer opens blank when it fails to load.** If the connection dropped as you tapped **Memory** on the phone page, you got an empty, editable box, and **Save** replaced all of Viby's memory with whatever you typed. The panel now closes and the banner says what went wrong.
+- **A malformed request to the phone page gets a clean refusal.** A request whose body was the JSON word `null` made the phone page answer with a server error (before pairing) or a raw JavaScript message (after). It now says the request was invalid, like any other bad body.
 - **A view you come back to no longer shows what it read just before something changed.** If you left a list while it was loading and a task, run or agent changed in that moment, the list reopened with the old data until the next change or the 30-second refresh. It reads again as soon as you are back.
 - **A plan that ends the call ends it after a spoken go too.** In a call, saying "go" to a plan that finishes by hanging up (open Tasks, then hang up) ran the plan, but the call stayed on: the plan was done while Viby was still saying "Going.", and its hang-up was forgotten. The call now ends once Viby has said it.
 - **A CLI started from a shell is recorded from its first line.** When `claude` (or another CLI) typed into a shell became a run, the output it printed in the moment recording began was missing from the run's transcript and scrollback: the transcript jumped from the screen it started on to a few dozen lines later. It now has every line.
