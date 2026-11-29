@@ -1519,6 +1519,7 @@ export const zh: Catalog = {
   "phone.homeClose": "关闭",
   "phone.orchNotReady": "电脑上没有 {engine}，所以还无法制定计划。请在上方选择 Grok Build、Claude Code、Codex 或 Antigravity。",
   "phone.orchPlaceholder": "在 VibeForge 的新分支上启动 Claude，然后…",
+  "phone.orchEmptyBody": "说出用哪个 CLI、在哪个工作区、做什么。",
   "phone.orchOpen": "打开",
   "phone.orchEarlier.one": "更早的 {count} 条消息在电脑上。",
   "phone.orchEarlier.other": "更早的 {count} 条消息在电脑上。",

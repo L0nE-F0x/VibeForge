@@ -1519,6 +1519,7 @@ export const ja: Catalog = {
   "phone.homeClose": "閉じる",
   "phone.orchNotReady": "{engine} がコンピュータにないため、まだ計画できません。上で Grok Build、Claude Code、Codex、Antigravity のいずれかを選んでください。",
   "phone.orchPlaceholder": "VibeForge で新しいブランチに Claude を起動して…",
+  "phone.orchEmptyBody": "どの CLI に、どのワークスペースで、何をさせるかを伝えてください。",
   "phone.orchOpen": "開く",
   "phone.orchEarlier.one": "それより前の {count} 件はコンピュータにあります。",
   "phone.orchEarlier.other": "それより前の {count} 件はコンピュータにあります。",

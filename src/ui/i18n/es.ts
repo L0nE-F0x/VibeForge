@@ -1518,6 +1518,7 @@ export const es: Catalog = {
   "phone.homeClose": "Cerrar",
   "phone.orchNotReady": "{engine} no está en el equipo, así que todavía nada puede planificar. Elige arriba Grok Build, Claude Code, Codex o Antigravity.",
   "phone.orchPlaceholder": "Inicia Claude en VibeForge en una rama nueva y…",
+  "phone.orchEmptyBody": "Di qué CLI, en qué espacio de trabajo y qué hacer.",
   "phone.orchOpen": "Abrir",
   "phone.orchEarlier.one": "{count} mensaje anterior está en el equipo.",
   "phone.orchEarlier.other": "{count} mensajes anteriores están en el equipo.",

@@ -969,6 +969,9 @@ html.keyboard .credit { display: none; }
 
 .orch-top h1 { flex: 1 0 auto; }
 
+/* History and New stay together: on a phone too narrow for them, both go under the name, on the right. */
+.orch-top-actions { display: flex; gap: 10px; margin-left: auto; }
+
 /* Who plans and how much Viby asks, then Running: one short line each over the conversation. */
 .orch-head { display: flex; flex-direction: column; gap: 8px; margin-bottom: 8px; }
 
@@ -1055,7 +1058,12 @@ html.keyboard .credit { display: none; }
 
 .orch-earlier { margin: 0; text-align: center; }
 
-.orch-start { display: flex; flex-direction: column; gap: 10px; }
+/* An empty conversation: the mark, what to do, and one line on how, centred above the box. */
+.orch-start { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 0 12px 8px; text-align: center; }
+
+.orch-start-mark { display: grid; place-items: center; margin-bottom: 4px; }
+
+.orch-start-mark .pixels { width: 36px; height: auto; }
 
 .orch-start h2 {
   margin: 0;
@@ -1065,7 +1073,19 @@ html.keyboard .credit { display: none; }
   letter-spacing: -0.02em;
 }
 
-.orch-start p { margin: 0; }
+.orch-start p { margin: 0; max-width: 30ch; }
+
+/* The bar's name: VibeForge's mark, then Viby. */
+.orch-title { display: inline-flex; align-items: center; gap: 8px; }
+
+.orch-title-mark { display: inline-grid; flex: none; }
+
+.orch-title-mark .pixels { width: 22px; height: auto; }
+
+/* On the narrowest phones the bar's mark steps aside for History and New; the empty conversation still shows it. */
+@media (max-width: 359px) {
+  .orch-title-mark { display: none; }
+}
 
 .orch-list { display: flex; flex-direction: column; gap: 12px; }
 
