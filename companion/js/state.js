@@ -189,6 +189,9 @@ export const state = {
  * @property {string | null} threadsKey
  * @property {Sheet} threadsSheet
  * @property {HTMLButtonElement} memoryOpen
+ * @property {HTMLButtonElement} setupOpen
+ * @property {HTMLSpanElement} setupText
+ * @property {Sheet} setupSheet
  * @property {HTMLTextAreaElement} memoryBox
  * @property {HTMLButtonElement} memorySave
  * @property {Sheet} memorySheet
