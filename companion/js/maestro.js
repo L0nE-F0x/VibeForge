@@ -82,10 +82,12 @@ export function maestroPage() {
   parts.runningSheet = sheet(t("orch.team"), parts.runningList);
   parts.orchLoading = el("p", { class: "small faint" }, t("phone.loading"));
   parts.earlier = el("p", { class: "small faint orch-earlier", hidden: true });
-  parts.startBody = el("p", { class: "muted" });
+  parts.startBody = el("p", { class: "muted small" });
+  // A short start: what to say, in one line. The box below shows an example.
   parts.startHere = el(
     "div",
     { class: "orch-start", hidden: true },
+    el("span", { class: "orch-start-mark", "aria-hidden": "true" }, brandMark()),
     el("h2", {}, t("orch.empty.title")),
     parts.startBody,
   );
@@ -148,7 +150,7 @@ export function maestroPage() {
   return el(
     "section",
     { class: "fit orch" },
-    el("div", { class: "top orch-top" }, el("button", { class: "back", type: "button", onclick: () => setView("desk") }, t("phone.back")), el("h1", { class: "grow" }, t("orch.title")), parts.threadsOpen, parts.newTalk),
+    el("div", { class: "top orch-top" }, el("button", { class: "back", type: "button", onclick: () => setView("desk") }, t("phone.back")), el("h1", { class: "grow orch-title" }, el("span", { class: "orch-title-mark", "aria-hidden": "true" }, brandMark()), t("orch.title")), el("div", { class: "orch-top-actions" }, parts.threadsOpen, parts.newTalk)),
     el("div", { class: "orch-head" }, parts.setupOpen, parts.runningOpen),
     parts.turns,
     el("div", { class: "card stack composer orch-composer" }, parts.orchImageInput, parts.orchImageStrip, parts.micNote, parts.box, el("div", { class: "actions" }, parts.orchAttach, parts.mic, parts.say)),
@@ -191,7 +193,7 @@ export function updateMaestro() {
   parts.earlier.hidden = !orch.earlier;
   if (orch.earlier) parts.earlier.textContent = tCount("phone.orchEarlier", orch.earlier);
   parts.startHere.hidden = orch.turns.length > 0 || orch.thinking;
-  parts.startBody.textContent = t("orch.empty.body", { engine: label });
+  parts.startBody.textContent = t("phone.orchEmptyBody");
   parts.notReady.hidden = orch.engineReady;
   parts.notReady.textContent = t("phone.orchNotReady", { engine: label });
   const changed = paintTurns();

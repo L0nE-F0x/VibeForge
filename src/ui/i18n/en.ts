@@ -1531,6 +1531,7 @@ export const en = {
   "phone.homeClose": "Close",
   "phone.orchNotReady": "{engine} isn't on the computer, so nothing can plan yet. Pick Grok Build, Claude Code, Codex or Antigravity above.",
   "phone.orchPlaceholder": "Start Claude in VibeForge on a new branch and…",
+  "phone.orchEmptyBody": "Say which CLI, which workspace, and what to do.",
   "phone.orchOpen": "Open",
   "phone.orchEarlier.one": "{count} earlier message is on the computer.",
   "phone.orchEarlier.other": "{count} earlier messages are on the computer.",

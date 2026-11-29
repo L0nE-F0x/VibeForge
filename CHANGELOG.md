@@ -6,6 +6,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+## [3.17.2] - 2026-11-30
+
+**3.17.2: The phone's Viby page shows VibeForge's mark and starts with one short line.**
+
+### Fixed
+
+- **The phone's Viby page, tidied further.** The bar shows VibeForge's mark beside Viby, and History and New stay together: on a phone too narrow for them beside the name, both move under it on the right instead of one dropping on its own. An empty conversation now shows the mark, "Tell VibeForge what to start" and one short line (say which CLI, which workspace and what to do), centred above the box, in place of a paragraph about plans and copies.
+
 ## [3.17.1] - 2026-11-29
 
 **3.17.1: The phone's Viby page fits a phone, 32 fixes from Fred Nix, and config files you keep by hand keep what you put in them.**
@@ -1446,7 +1454,8 @@ curl -fsSL https://vibe-forge.net/install | bash
 
 The installer now installs the newest release rather than the latest commit.
 
-[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.17.1...HEAD
+[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.17.2...HEAD
+[3.17.2]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.17.2
 [3.17.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.17.1
 [3.17.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.17.0
 [3.16.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.16.1
