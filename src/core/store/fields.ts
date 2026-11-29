@@ -15,7 +15,12 @@ export function bool(value: unknown, fallback: boolean): boolean {
   return typeof value === "boolean" ? value : fallback;
 }
 
+/**
+ * A list of names or folders. One written on its own where a list belongs (`places: ~/shop`, an easy
+ * slip by hand) is a list of that one, not nothing: an empty list here would be saved over it.
+ */
 export function strList(value: unknown): string[] {
+  if (typeof value === "string") return value.length > 0 ? [value] : [];
   if (!Array.isArray(value)) return [];
   return value.filter((item): item is string => typeof item === "string" && item.length > 0);
 }

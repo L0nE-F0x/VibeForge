@@ -44,14 +44,42 @@ export function isUnchangedOwnWrite(file: string): boolean {
   return parent !== undefined && now - parent < 1000;
 }
 
+/** How many links in a row are followed before a file is taken as it is (a loop of links, say). */
+const MAX_LINKS = 40;
+
+/**
+ * Where a write to `file` lands: the file itself, or, when `file` is a symbolic link (GNU Stow, a
+ * dotfiles repository), the file it points to, followed through every link. A link to a file that
+ * isn't there yet points at where it will be.
+ */
+export function writeTarget(file: string): string {
+  let target = path.resolve(file);
+  for (let hops = 0; hops < MAX_LINKS; hops += 1) {
+    let link: string;
+    try {
+      if (!fs.lstatSync(target).isSymbolicLink()) return target;
+      link = fs.readlinkSync(target);
+    } catch {
+      return target;
+    }
+    target = path.resolve(path.dirname(target), link);
+  }
+  return path.resolve(file);
+}
+
 /**
  * Write through a temp file and rename, so a crash never leaves half a file behind. The temp file
  * reaches the disk before it takes the name, and the folder after, so a power cut leaves the old
  * file or the new one, never an empty one (about 10 ms on this machine's btrfs). A write that fails
  * (a full disk) removes its temp file and leaves the old file as it was.
+ *
+ * A `file` that is a symbolic link is written through: the file it points to gets the new text and
+ * the link stays a link. Renaming over the link instead would turn a file kept in a dotfiles
+ * repository into a plain copy here, and the repository would stop seeing its changes.
  */
-export function writeFileAtomic(file: string, text: string, options: WriteOptions = {}): void {
+export function writeFileAtomic(given: string, text: string, options: WriteOptions = {}): void {
   const mode = options.mode ?? 0o600;
+  const file = writeTarget(given);
   const folder = path.dirname(file);
   fs.mkdirSync(folder, { recursive: true });
   const temp = path.join(folder, `.${path.basename(file)}.${process.pid}.tmp`);
@@ -71,10 +99,12 @@ export function writeFileAtomic(file: string, text: string, options: WriteOption
     throw error;
   }
   syncFolder(folder);
-  const full = path.resolve(file);
-  ownDeletes.delete(full);
-  const stamp = fileStampKey(full);
-  if (stamp) rememberBounded(ownWriteStamps, full, stamp);
+  // The stamp is the file's, read through the link too: a watcher of either name knows the write as ours.
+  const stamp = fileStampKey(file);
+  for (const full of new Set([path.resolve(given), file])) {
+    ownDeletes.delete(full);
+    if (stamp) rememberBounded(ownWriteStamps, full, stamp);
+  }
 }
 
 /** A rename is on disk once its folder is. A folder that can't be opened for this (some file systems) is left to the system. */
@@ -124,12 +154,24 @@ function setAsideBroken(file: string, options: WriteOptions): void {
 
 /**
  * Move `file` to `<name>.broken` (or `<name>.broken-<time>` when one is already there, so an
- * earlier one is kept), owner-only unless `mode` says otherwise. Returns where it went.
+ * earlier one is kept), owner-only unless `mode` says otherwise. Returns where it went. A `file`
+ * that is a symbolic link stays a link: what it points to is copied aside, and the next write goes
+ * through the link as usual.
  */
 export function moveAside(file: string, mode = 0o600): string {
   const aside = fs.existsSync(`${file}.broken`) ? `${file}.broken-${Date.now()}` : `${file}.broken`;
-  noteOwnDelete(file);
-  fs.renameSync(file, aside);
+  let linked = false;
+  try {
+    linked = fs.lstatSync(file).isSymbolicLink();
+  } catch {
+    /* moved below, or it fails there as before */
+  }
+  if (linked) {
+    fs.copyFileSync(writeTarget(file), aside);
+  } else {
+    noteOwnDelete(file);
+    fs.renameSync(file, aside);
+  }
   fs.chmodSync(aside, mode);
   return aside;
 }

@@ -147,6 +147,66 @@ export function oneLine(text: string, max = 160): string {
   return text.replace(/\s+/g, " ").trim().slice(0, max);
 }
 
+/** Every field a routine's file has in this version; anything else in it is carried through a save. */
+const ROUTINE_SHAPE: Shape = {
+  ...({
+    id: true,
+    name: true,
+    agentId: true,
+    enabled: true,
+    schedule: true,
+    prompt: true,
+    notify: true,
+    timeoutMinutes: true,
+    isolated: true,
+    copy: true,
+    lastFiredAt: true,
+    lastMissedAt: true,
+    skippedSlots: true,
+    shareCheckout: true,
+  } satisfies Record<keyof Routine, true>),
+};
+
+/**
+ * What the scheduler keeps about a routine as it runs: when it last fired or missed a slot, the
+ * slots it skipped, and the copy a run made. Kept in the data folder, not in routines/<id>.yaml, so
+ * the file a person edits is only written when they (or the window) change it, never by a routine
+ * running. A routine saved before 3.17.1 has these in its file; they are read from there until the
+ * first save moves them.
+ */
+const ROUTINE_STATE = ["lastFiredAt", "lastMissedAt", "skippedSlots", "copy"] as const;
+type RoutineState = Pick<Routine, (typeof ROUTINE_STATE)[number]>;
+const ROUTINE_STATE_FILE = "routine-state.json";
+
+function routineOwn(routine: Routine): Omit<Routine, keyof RoutineState> {
+  const { lastFiredAt: _fired, lastMissedAt: _missed, skippedSlots: _skipped, copy: _copy, ...own } = routine;
+  return own;
+}
+
+function routineState(routine: Routine): RoutineState {
+  return { lastFiredAt: routine.lastFiredAt, lastMissedAt: routine.lastMissedAt, skippedSlots: routine.skippedSlots, copy: routine.copy };
+}
+
+/** Every field a task's file has in this version; anything else in it is carried through a save. */
+const TASK_SHAPE: Shape = {
+  ...({
+    id: true,
+    title: true,
+    body: true,
+    status: true,
+    agentId: true,
+    workspaceId: true,
+    runIds: true,
+    isolated: true,
+    copy: true,
+    shareCheckout: true,
+    sourceRunId: true,
+    askedBy: true,
+    createdAt: true,
+    updatedAt: true,
+  } satisfies Record<keyof Task, true>),
+};
+
 export function agentTier(value: unknown): AgentTier {
   return value === "fast" || value === "everyday" || value === "strong" ? value : "";
 }
@@ -286,10 +346,13 @@ function workingCopy(value: unknown): WorkingCopy | null {
 export class Library {
   private readonly configRoot: string;
   private readonly cache: ReadCache;
+  /** Where the scheduler's own record of each routine is kept (see ROUTINE_STATE). */
+  private readonly stateFile: string;
 
-  constructor(configRoot: string, cache: ReadCache) {
+  constructor(configRoot: string, cache: ReadCache, dataRoot: string = configRoot) {
     this.configRoot = configRoot;
     this.cache = cache;
+    this.stateFile = path.join(dataRoot, ROUTINE_STATE_FILE);
   }
 
   // ---------------------------------------------------------------- agents
@@ -431,7 +494,11 @@ export class Library {
   readRoutine(id: string): Routine | null {
     if (!isSafeId(id)) return null;
     const file = path.join(this.configRoot, "routines", `${id}.yaml`);
-    return this.cache.read(file, () => normalizeRoutine(id, readYaml(file)));
+    const routine = this.cache.read(file, () => normalizeRoutine(id, readYaml(file)));
+    if (!routine) return null;
+    // The scheduler's record, once there is one: the file's own fields are from before 3.17.1.
+    const kept = this.readStates()[id];
+    return kept ? { ...routine, ...kept } : routine;
   }
 
   /** As readRoutine, with null for one that can't be read too. */
@@ -439,10 +506,50 @@ export class Library {
     return orNull(() => this.readRoutine(id));
   }
 
+  /**
+   * Save `routine`: what a person sets in its file, keeping any field this version doesn't know,
+   * and the scheduler's record (ROUTINE_STATE) in the data folder. The file is only written when
+   * something in it changes, so a routine firing leaves it as it was, comments and all.
+   */
   writeRoutine(routine: Routine): void {
     const file = path.join(this.configRoot, "routines", `${routine.id}.yaml`);
-    writeFileAtomic(file, yamlText(routine));
-    this.cache.forget(file);
+    const raw = savedYaml(file);
+    const own = routineOwn(routine);
+    const saved = raw && typeof raw === "object" && !Array.isArray(raw) ? normalizeRoutine(routine.id, raw) : null;
+    if (!saved || JSON.stringify(routineOwn(saved)) !== JSON.stringify(own)) {
+      writeFileAtomic(file, yamlText(carryUnknown(own, raw, ROUTINE_SHAPE)));
+      this.cache.forget(file);
+    }
+    this.writeState(routine.id, routineState(routine));
+  }
+
+  /** The scheduler's record of every routine; empty when there is none yet or it can't be read. */
+  private readStates(): Record<string, RoutineState> {
+    return this.cache.read(this.stateFile, () => {
+      let value: unknown;
+      try {
+        value = JSON.parse(fs.readFileSync(this.stateFile, "utf8"));
+      } catch {
+        return {};
+      }
+      const list = value && typeof value === "object" ? (value as { routines?: unknown }).routines : null;
+      if (!list || typeof list !== "object" || Array.isArray(list)) return {};
+      const out: Record<string, RoutineState> = {};
+      for (const [id, entry] of Object.entries(list)) {
+        if (!isSafeId(id) || !entry || typeof entry !== "object") continue;
+        const record = entry as Record<string, unknown>;
+        out[id] = { lastFiredAt: strOrNull(record.lastFiredAt), lastMissedAt: strOrNull(record.lastMissedAt), skippedSlots: skippedSlots(record.skippedSlots), copy: workingCopy(record.copy) };
+      }
+      return out;
+    });
+  }
+
+  private writeState(id: string, state: RoutineState): void {
+    const states = this.readStates();
+    if (JSON.stringify(states[id]) === JSON.stringify(state)) return;
+    states[id] = state;
+    writeFileAtomic(this.stateFile, `${JSON.stringify({ version: 1, routines: states }, null, 2)}\n`);
+    this.cache.forget(this.stateFile);
   }
 
   deleteRoutine(id: string): void {
@@ -472,9 +579,10 @@ export class Library {
     return orNull(() => this.readTask(id));
   }
 
+  /** Save `task`, keeping any field in its file that this version doesn't know. */
   writeTask(task: Task): void {
     const file = path.join(this.configRoot, "tasks", `${task.id}.yaml`);
-    writeFileAtomic(file, yamlText(task));
+    writeFileAtomic(file, yamlText(carryUnknown(task as unknown as Record<string, unknown>, savedYaml(file), TASK_SHAPE)));
     this.cache.forget(file);
   }
 

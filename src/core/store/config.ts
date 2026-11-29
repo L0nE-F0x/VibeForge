@@ -178,7 +178,8 @@ function normalizeWorkspace(value: unknown, validCategories?: ReadonlySet<string
   const id = str(record.id);
   const folder = fromHome(str(record.path));
   if (!isSafeId(id) || !folder) return null;
-  const rawCats = Array.isArray(record.categories) ? record.categories : [];
+  // One category written on its own, where a list belongs, is that one.
+  const rawCats = typeof record.categories === "string" ? [record.categories] : Array.isArray(record.categories) ? record.categories : [];
   const categories: string[] = [];
   for (const item of rawCats) {
     if (typeof item !== "string" || !isSafeId(item) || (validCategories && !validCategories.has(item)) || categories.includes(item)) continue;
@@ -206,6 +207,24 @@ function normalizeWorkspaceFile(raw: unknown): WorkspaceFile {
   const last = strOrNull(obj?.lastWorkspaceId);
   const lastWorkspaceId = last && workspaces.some((item) => item.id === last) ? last : (workspaces[0]?.id ?? null);
   return { workspaces, lastWorkspaceId, ...(categories.length ? { categories } : {}) };
+}
+
+/** The fields workspaces.json has in this version, and each workspace in it. */
+const WORKSPACE_FILE_SHAPE: Shape = { workspaces: true, lastWorkspaceId: true, categories: true };
+const WORKSPACE_SHAPE: Shape = { id: true, name: true, path: true, dockUrl: true, categories: true, copySetup: true };
+
+/** `file` with what the saved one (`raw`) held that this version doesn't know: in the file, and in each workspace by its id. */
+function carryWorkspaces(file: WorkspaceFile, raw: unknown): Record<string, unknown> {
+  const savedList = raw && typeof raw === "object" ? (Array.isArray(raw) ? raw : (raw as { workspaces?: unknown }).workspaces) : null;
+  const saved = new Map<string, unknown>();
+  if (Array.isArray(savedList)) {
+    for (const item of savedList) {
+      const id = item && typeof item === "object" ? (item as { id?: unknown }).id : null;
+      if (typeof id === "string" && !saved.has(id)) saved.set(id, item);
+    }
+  }
+  const workspaces = file.workspaces.map((item) => carryUnknown(item as unknown as Record<string, unknown>, saved.get(item.id), WORKSPACE_SHAPE));
+  return carryUnknown({ ...file, workspaces } as Record<string, unknown>, Array.isArray(raw) ? null : raw, WORKSPACE_FILE_SHAPE);
 }
 
 function isLayoutNode(value: unknown, depth = 0): value is LayoutNode {
@@ -395,11 +414,12 @@ export class Config {
     });
   }
 
+  /** Save the workspaces, keeping any field in workspaces.json (or in one workspace) that this version doesn't know. */
   writeWorkspaces(file: WorkspaceFile): void {
     const target = path.join(this.configRoot, "workspaces.json");
-    this.files.beforeWrite(target);
+    const raw = this.files.beforeWrite(target);
     const normalized = normalizeWorkspaceFile(file);
-    this.files.write(target, normalized, 0o600);
+    this.files.write(target, carryWorkspaces(normalized, raw), 0o600);
     this.cache.put(target, normalized);
   }
 
