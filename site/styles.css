@@ -2062,6 +2062,10 @@ h2 {
   background: color-mix(in srgb, var(--accent) 55%, transparent);
 }
 
+.em-px.done {
+  background: var(--green);
+}
+
 .em-px.work {
   background: var(--accent);
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent), 0 0 6px 0 color-mix(in srgb, var(--accent) 55%, transparent);

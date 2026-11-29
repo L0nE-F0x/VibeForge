@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+## [3.17.0] - 2026-11-29
+
+**3.17.0: Dots on the rail go out once you've reviewed what finished, a task's dot is on Tasks, and notifications come inside VibeForge while you're using it.**
+
 ### Fixed
 
 - **Code's dot goes out once you've reviewed the run.** A task that finished (one handed out with `vibeforge task` included) lit a green dot on Code that only went out when you happened to open its workspace there. Marking the run reviewed in Runs, or opening it, now clears it.
@@ -1390,7 +1394,8 @@ curl -fsSL https://vibe-forge.net/install | bash
 
 The installer now installs the newest release rather than the latest commit.
 
-[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.16.1...HEAD
+[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.17.0...HEAD
+[3.17.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.17.0
 [3.16.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.16.1
 [3.16.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.16.0
 [3.15.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.15.1
