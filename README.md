@@ -264,7 +264,7 @@ Underneath it is [Syncthing](https://syncthing.net), which VibeForge carries, un
   agents/<id>/memory.md         durable notes added to every run
   agents/<id>/proposed.json     lines the agent proposed with vibeforge remember, waiting for you to keep or drop
   skills/<id>/SKILL.md
-  routines/<id>.yaml
+  routines/<id>.yaml            a routine's schedule and prompt; running it never rewrites the file
   tasks/<id>.yaml
   engines.json  settings.json  workspaces.json  layouts/
   <file>.saved  <file>.broken   the last copy of a settings file that read correctly, kept while the file itself can't be read,
@@ -274,6 +274,7 @@ Underneath it is [Syncthing](https://syncthing.net), which VibeForge carries, un
                                 (the last two gzipped once the run has ended; Settings → Storage says how long runs are kept)
   worktrees/<name>/             separate copies for tasks, routines and Viby's CLIs, until Apply or Discard
   cut-off.json                  the CLIs VibeForge's last close cut off, until each is continued or let go
+  routine-state.json            when each routine last ran or missed a slot, and the copy its run works in
   run-snapshots.json            the repositories that hold run snapshots, so they can be tidied
   trash/                        deleted agents, chats, tasks, skills, routines and discarded copies, kept 30 s for Undo
   scratch/<chat>/               Chat mode working folders
@@ -286,6 +287,8 @@ Underneath it is [Syncthing](https://syncthing.net), which VibeForge carries, un
 <your repository>/.git/
   refs/vibeforge/runs/          a real-folder run's snapshots at its start and end, for Put files back
 ```
+
+These files are yours to edit. A field VibeForge doesn't know (one a newer version wrote, or your own) stays through its saves, in `settings.json`, `workspaces.json`, an agent, a skill's front matter, a routine and a task. A file that is a symbolic link, into a dotfiles repository kept with GNU Stow say, stays a link: VibeForge writes the file it points to. One value where a list belongs (`places: ~/shop`) counts as a list of that one.
 
 A run's snapshots are hidden git objects in that repository: they never touch your index, HEAD or branches, and a plain `git push` doesn't send them, though `git log --all` and `gitk` show them and `git push --mirror` sends them. They are removed when the run is tidied away or deleted, or after 30 days. They hold files' bytes as they are, with no git filter run, and leave out new files over 20 MB, which putting files back then leaves alone. A folder with more than 5,000 untracked files, or more than 200 MB of untracked and changed files, gets no snapshot, and neither does a repository with a `.git/info/attributes` file; snapshots need git 2.40 or later.
 

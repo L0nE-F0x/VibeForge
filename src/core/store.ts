@@ -37,7 +37,7 @@ export class Store {
     const cache = new ReadCache();
     this.cache = cache;
     this.config = new Config(configRoot, cache, this.files);
-    this.library = new Library(configRoot, cache);
+    this.library = new Library(configRoot, cache, dataRoot);
     this.chats = new Chats(dataRoot, cache, this.files);
   }
 

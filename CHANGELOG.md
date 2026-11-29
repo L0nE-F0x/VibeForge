@@ -6,7 +6,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+## [3.17.1] - 2026-11-29
+
+**3.17.1: The phone's Viby page fits a phone, 32 fixes from Fred Nix, and config files you keep by hand keep what you put in them.**
+
 ### Fixed
+
+- **A config file that is a link stays a link.** A `settings.json`, routine or other file in `~/.config/vibeforge` kept in a dotfiles repository and linked in (GNU Stow and the like) became a plain file at its first save, and the repository stopped seeing changes. VibeForge now writes the file the link points to, and a broken one moved aside to `.broken` leaves the link in place.
+- **A routine running no longer rewrites its file.** Each time a routine fired, VibeForge rewrote `routines/<id>.yaml` to note when, dropping your comments and any field of your own. When it last ran, missed a slot or skipped some is now kept in `~/.local/share/vibeforge/routine-state.json`, and the file is only written when you (or the window) change the routine. A routine's file from before reads as it did, and loses its `lastFiredAt` at its next save.
+- **Routines, tasks and workspaces keep fields VibeForge doesn't know.** As settings, agents and skills already did, a field a newer version wrote, or one you added by hand, now stays through a save of a routine, a task or `workspaces.json` (in the file and in each workspace).
+- **One value where a list belongs is a list of one.** `places: ~/shop` or `skills: release-notes` in an `agent.yaml`, or a workspace's `categories: work`, read as empty, and the next save wrote an empty list over them. They now read as a list of that one, and are saved as a list.
 
 - **The phone's Viby page fits a phone.** On a narrow screen, History, Viby memory and New squeezed the page's name down to a single letter, **Never ask** sat off the edge where it couldn't be tapped, and the header took half the screen. The bar now holds Back, Viby, **History** and **New**; under it, one line says who plans and how much Viby asks ("Claude Code · Ask only for risky"). Tapping it opens the planner, the three approval levels with what each one means, and **Viby memory**. Plan cards use the full width, and the conversation fades out under the header instead of being cut off.
 
@@ -43,6 +52,10 @@ The fixes below are by Fred Nix ([@nixfred](https://github.com/nixfred)), from h
 - **Switching away from a computer that is off shows the next one at once.** On the phone, picking another computer while the one on show was off or asleep left the new one's desk empty for up to 15 seconds: the page first waited for the old computer's request to give up. It now lets go of that request and asks the computer you picked straight away.
 - **Ctrl+Z only undoes.** While the notice that the terminal host stopped was up, Ctrl+Z (anywhere outside a box or a terminal, with no Undo on screen) pressed its **Continue all** and started every cut-off CLI again; on the "Something went wrong" notice it copied the diagnostics over your clipboard. Ctrl+Z now leaves both alone, and a notice's button that isn't an Undo no longer shows Ctrl+Z in its tip.
 - **Pictures waiting to go to Viby on the phone survive an update of the computer.** After the computer updated, the phone page loaded itself again once nothing was being typed, and pictures picked with Attach (or pasted, once the box was left) but not sent yet counted as nothing: they were gone. The page now waits until they are sent or taken off, as it does for words in the box. Switching to another computer on the phone leaves them behind, as it does the words.
+
+### Changed
+
+- **Electron 45.4.1.** Brings the latest Chromium, V8 and FFmpeg security fixes, and a fix for a memory leak after right-clicking. cronstrue (which says a routine's schedule in words) and the icon set are updated too.
 
 ## [3.17.0] - 2026-11-29
 
@@ -1433,7 +1446,8 @@ curl -fsSL https://vibe-forge.net/install | bash
 
 The installer now installs the newest release rather than the latest commit.
 
-[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.17.0...HEAD
+[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.17.1...HEAD
+[3.17.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.17.1
 [3.17.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.17.0
 [3.16.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.16.1
 [3.16.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.16.0
