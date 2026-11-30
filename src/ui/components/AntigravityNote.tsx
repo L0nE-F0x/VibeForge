@@ -58,3 +58,30 @@ export function DriveAntigravityField() {
     </Field>
   );
 }
+
+/**
+ * Settings → Usage and activity: whether plan limits may also ask Google for Gemini's, with the
+ * sign-in Antigravity CLI saved here. Off; turning it on asks first. Without it, Gemini shows
+ * from Antigravity's own /usage in a VibeForge terminal.
+ */
+export function GeminiSignInField() {
+  const t = useT();
+  const confirm = useConfirm();
+  const settings = useSettings().data;
+  const [save] = useAction(async (geminiSignIn: boolean) => call("settings.save", { geminiSignIn }), t("settings.saveFailed"));
+  if (!settings) return null;
+  const set = async (on: boolean) => {
+    if (on && !(await confirm({ title: t("agy.signInTitle"), body: t("agy.signInBody"), confirm: t("agy.turnOnAnyway"), danger: true }))) return;
+    void save(on);
+  };
+  return (
+    <Field hint={t("agy.signInHint")}>
+      <div className="hstack wrap" style={{ gap: 10 }}>
+        <Toggle checked={Boolean(settings.geminiSignIn)} disabled={!settings.planLimits} onChange={(on) => void set(on)} label={t("agy.signIn")} />
+        <Button size="sm" variant="ghost" icon={ExternalLink} onClick={() => void call("app.openExternal", ANTIGRAVITY_TERMS_URL)}>
+          {t("agy.readGoogle")}
+        </Button>
+      </div>
+    </Field>
+  );
+}

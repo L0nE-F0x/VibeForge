@@ -21,6 +21,8 @@ const PROVIDERS: Array<[RegExp, string]> = [
   [/(^|\.)kimi\.com$/, "Moonshot"],
   [/(^|\.)chatgpt\.com$/, "OpenAI"],
   [/(^|\.)meta\.ai$/, "Meta"],
+  // Asked only behind its own switch (Settings → "Read Gemini limits with Antigravity's sign-in").
+  [/(^|\.)googleapis\.com$/, "Google"],
 ];
 
 function askedHosts(): string[] {
@@ -32,8 +34,8 @@ describe("the Plan limits hint", () => {
   it("names the company behind every service the plan limits ask, in every language", () => {
     const hosts = askedHosts();
     expect(hosts.length).toBeGreaterThan(0);
-    // Google is never asked: that would use Antigravity's sign-in, which its terms don't allow (src/shared/antigravity.ts).
-    expect(hosts.filter((host) => /google/.test(host))).toEqual([]);
+    // Google is asked only with the person's own switch on: it uses Antigravity's sign-in, which its terms don't allow (src/shared/antigravity.ts).
+    expect(fs.readFileSync(path.join(repo, "src", "core", "plans.ts"), "utf8")).toMatch(/id: "agy",\n\s+optIn: true,/);
     const names = hosts.map((host) => {
       const provider = PROVIDERS.find(([pattern]) => pattern.test(host))?.[1];
       expect(provider, `${host} has no provider name: add it here and to settings.planLimitsHint`).toBeDefined();

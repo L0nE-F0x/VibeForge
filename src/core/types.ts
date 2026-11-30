@@ -268,6 +268,12 @@ export interface Settings {
    */
   planLimits: boolean;
   /**
+   * Plan limits also ask Google for Gemini's, with the sign-in Antigravity CLI saved here. Off
+   * unless a person turns it on: Google's terms don't allow another app to use that sign-in
+   * (src/shared/antigravity.ts). Viby can't change it.
+   */
+  geminiSignIn?: boolean;
+  /**
    * VibeForge may drive Antigravity CLI on its own: CLIs messaging it, reviews and handed-out
    * tasks, Viby starting it or typing into it, and routines on it. Off unless a person turns it on:
    * Google's terms may not allow other apps to drive it (src/shared/antigravity.ts). Viby can't change it.
