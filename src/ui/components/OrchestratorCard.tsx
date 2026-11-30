@@ -7,7 +7,7 @@ import { type Key, useT } from "../i18n/index.js";
 import { useAction } from "../state.js";
 import type { OrchestratorSettings, SettingsPatch } from "../../shared/api.js";
 import { isAntigravity } from "../../shared/antigravity.js";
-import { AntigravityPlannerNotice, useAntigravityPlannerCheck } from "./AntigravityNote.js";
+import { AntigravityPlannerNotice, DriveAntigravityField, useAntigravityPlannerCheck } from "./AntigravityNote.js";
 import { Field, Input, Notice, Segmented, Select, Toggle } from "./ui.js";
 
 const OTHER = "\u0000other";
@@ -109,6 +109,7 @@ export function OrchestratorCard() {
         </Field>
       </div>
       {isAntigravity(selectedEngine) && <AntigravityPlannerNotice />}
+      {engines.some((engine) => isAntigravity(engine)) && <DriveAntigravityField />}
       {localMode && (
         <Notice>
           {isLocal

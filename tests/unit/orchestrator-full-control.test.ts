@@ -831,7 +831,7 @@ describe("end-to-end Viby full-app control via TeamService", () => {
   });
 
   it("won't make Antigravity its own planner, or let Antigravity into CLIs talking: those are a person's picks", async () => {
-    const ctx = withPlanner([
+    const answers: Array<Record<string, unknown>> = [
       {
         say: "Switching.",
         steps: [
@@ -839,7 +839,8 @@ describe("end-to-end Viby full-app control via TeamService", () => {
           { kind: "settings", target: "agentTalk", prompt: "on" },
         ],
       },
-    ]);
+    ];
+    const ctx = withPlanner(answers);
     const file = path.join(ctx.configRoot, "engines.json");
     const engines = JSON.parse(fs.readFileSync(file, "utf8")) as { engines: unknown[] };
     engines.engines.push({ id: "agy", label: "Antigravity CLI", bin: "argy", args: [] });
@@ -849,7 +850,27 @@ describe("end-to-end Viby full-app control via TeamService", () => {
     expect(planner?.state).toBe("failed");
     expect(planner?.error ?? "").toMatch(/Google.s terms/);
     expect(ctx.svc.getSettings().orchestrator.engine).toBe("grok");
-    expect(ctx.svc.getSettings().agentTalk.antigravity).toBe(false);
+    expect(ctx.svc.getSettings().driveAntigravity).toBe(false);
+
+    // Nor start Antigravity, or type into it, while VibeForge may not drive it.
+    const repo = gitRepo("ws-agy");
+    ctx.svc.addWorkspace(repo);
+    const pane = await ctx.svc.startEngine({ workspaceId: ctx.svc.listWorkspaces().workspaces[0].id, engineId: "agy" });
+    answers.push({
+      say: "Starting.",
+      steps: [
+        { kind: "start", engine: "agy", workspace: "ws-agy", prompt: "Tidy" },
+        { kind: "tell", target: pane.ptyId, prompt: "Run the tests" },
+      ],
+    });
+    const spawned = ctx.spawns.length;
+    const started = await askAndRun(ctx, "Start Antigravity in ws-agy and tell the other one to run the tests");
+    expect(started?.steps?.map((step) => [step.state, /Google's terms/.test(step.error ?? "")])).toEqual([
+      ["failed", true],
+      ["failed", true],
+    ]);
+    expect(ctx.spawns).toHaveLength(spawned);
+    expect(ctx.sent.filter((item) => item.ptyId === pane.ptyId)).toEqual([]);
     ctx.svc.close();
   });
 });

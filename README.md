@@ -126,10 +126,10 @@ Anything with a command line, signed in to its own cloud as usual, or, for OpenC
 Google's [Antigravity terms](https://antigravity.google/terms/) (section 6) and [FAQ](https://antigravity.google/docs/faq/) say other apps shouldn't use Antigravity's sign-in or run `agy` for you on a personal Google account, and that Google can suspend the Antigravity and Gemini CLI accounts that do. Until Google makes this clearer, VibeForge:
 
 - never reads Antigravity's sign-in, so plan limits don't ask Google about Gemini;
-- leaves Antigravity CLI out of CLIs talking to each other (messages, reviews, handed-out tasks) unless you turn on **Include Antigravity CLI** in Settings → Agents together;
+- doesn't drive Antigravity CLI on its own: other CLIs don't message it, review with it or hand it tasks, Viby doesn't start it or type into it, and routines on it don't run, unless you turn on **Let VibeForge drive Antigravity CLI** (Settings → Agents together, or Settings → Viby), which asks first;
 - never picks Antigravity as Viby's planner by itself, marks it *not advised for now*, and asks before you pick it.
 
-Opening Antigravity CLI in a Code pane and using it yourself works as before.
+Opening Antigravity CLI in a Code pane, or starting a task or chat on it yourself, works as before.
 
 `args` are always passed. `promptArgs` puts the first message on the command line (`{prompt}` is replaced); leave it out and VibeForge pastes the message once the CLI is ready. `continueArgs` reopens the CLI's latest session in a folder — and when a CLI prints its own resume line on exit (`claude --resume <id>`, `grok --resume <id>`, `codex resume <id>`, `agy --conversation <id>`), or VibeForge read its session from the CLI's own session log while it ran (Claude Code, Codex, Grok Build and Copilot), **Continue** and **Continue its session** use that exact session instead.
 

@@ -65,6 +65,11 @@ export class MessageDesk {
     this.handed = new HandedTasks(core, tasks, this.roster, this.delivery, this.answers, this.files, pump);
   }
 
+  /** Antigravity CLI in this terminal while VibeForge may not drive it (ServiceCore.antigravityHeld). */
+  heldBack(ptyId: string): boolean {
+    return this.roster.heldBack(ptyId);
+  }
+
   /** Whether a task this terminal handed out is still to report back to it. */
   expectsReport(ptyId: string): boolean {
     return this.answers.reportingTo(ptyId) > 0;
@@ -110,13 +115,15 @@ export class MessageDesk {
     const from = list.find((item) => item.ptyId === input.fromPty) ?? null;
     const found = resolveTarget(input.to, from?.ptyId ?? null, list);
     if (!found.ok) {
-      const others = found.options.length ? ` Running now: ${found.options.join(", ")}.` : " No other coding CLI is running in VibeForge.";
+      const named = found.options.filter((handle) => !this.roster.heldBack(list.find((item) => item.handle === handle)?.ptyId));
+      const others = named.length ? ` Running now: ${named.join(", ")}.` : " No other coding CLI is running in VibeForge.";
       const error =
         found.reason === "self" ? "That's you." : found.reason === "ambiguous" ? `"${input.to}" could be more than one CLI.${others}` : `No CLI called "${input.to}" is running.${others}`;
       return Promise.resolve({ ok: false, error });
     }
     const to = found.to;
-    if (!person && (this.roster.heldBack(to.ptyId) || this.roster.heldBack(from?.ptyId))) return Promise.resolve({ ok: false, error: ANTIGRAVITY_HELD_BACK });
+    // Viby's messages and fix requests come through here as a person's too: none go to a held-back Antigravity.
+    if (this.roster.heldBack(to.ptyId) || this.roster.heldBack(from?.ptyId)) return Promise.resolve({ ok: false, error: ANTIGRAVITY_HELD_BACK });
     const text = cleanText(input.text);
     if (!text) return Promise.resolve({ ok: false, error: "The message is empty." });
     if (this.delivery.isStopped(to.ptyId) || (from && this.delivery.isStopped(from.ptyId))) {

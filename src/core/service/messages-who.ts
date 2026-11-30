@@ -1,5 +1,4 @@
 import { Handles, reachable, type Reachable } from "../agent-talk.js";
-import { isAntigravity } from "../../shared/antigravity.js";
 import { cwdAllowed } from "../places.js";
 import type { AgentTier, EngineRow, LiveSession } from "../types.js";
 import type { ServiceCore } from "./core.js";
@@ -41,18 +40,14 @@ export class Roster {
     return { id, label: row?.label ?? id, bin: row?.bin ?? id };
   }
 
-  /** Antigravity CLI while a person hasn't let it in to CLIs talking to each other (Settings → Agents together). */
+  /** Antigravity CLI while VibeForge may not drive it (ServiceCore.antigravityHeld). */
   heldBack(ptyId: string | null | undefined): boolean {
-    if (!ptyId || this.core.store.readSettings().agentTalk.antigravity) return false;
-    const session = this.core.live.get(ptyId);
-    return Boolean(session && isAntigravity(this.engineOf(session)));
+    return this.core.antigravityHeldIn(ptyId);
   }
 
   /** An agent that runs on Antigravity CLI while it is held back, as above. */
-  agentHeldBack(engineId: string, rows: readonly EngineRow[] = this.core.store.readEngineRows()): boolean {
-    if (this.core.store.readSettings().agentTalk.antigravity) return false;
-    const row = rows.find((item) => item.id === engineId);
-    return isAntigravity(row ?? { id: engineId });
+  agentHeldBack(engineId: string): boolean {
+    return this.core.antigravityHeld(engineId);
   }
 
   who(fromPty: string | null): WhoResult {
@@ -71,7 +66,7 @@ export class Roster {
     return (
       this.core.store
         .listAgents()
-        .filter((agent) => (!folder || cwdAllowed(folder, agent.places)) && !this.agentHeldBack(agent.engine, rows))
+        .filter((agent) => (!folder || cwdAllowed(folder, agent.places)) && !this.agentHeldBack(agent.engine))
         // An agent's id is the name `vibeforge task` takes; a cut of the name could be another agent's.
         .map((agent) => ({ name: agent.name, handle: agent.id, engine: rows.find((row) => row.id === agent.engine)?.label ?? agent.engine, goodAt: agent.goodAt, tier: agent.tier }))
     );

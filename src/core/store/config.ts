@@ -301,6 +301,7 @@ export class Config {
       usage: bool(raw.usage, defaults.usage),
       planLimits: bool(raw.planLimits, defaults.planLimits),
       quotaAlerts: bool(raw.quotaAlerts, defaults.quotaAlerts),
+      driveAntigravity: bool(raw.driveAntigravity, false),
       activity: raw.activity === "off" || raw.activity === "github" ? raw.activity : defaults.activity,
       rail: {
         order: names(raw.rail?.order),
@@ -320,7 +321,6 @@ export class Config {
         maxWorking: Math.max(1, count(raw.agentTalk?.maxWorking, 20, defaults.agentTalk.maxWorking)),
         maxHandOffs: Math.max(1, count(raw.agentTalk?.maxHandOffs, 50, defaults.agentTalk.maxHandOffs)),
         leadApplies: bool(raw.agentTalk?.leadApplies, defaults.agentTalk.leadApplies),
-        antigravity: bool(raw.agentTalk?.antigravity, false),
       },
       orchestrator: (() => {
         const effort = str(raw.orchestrator?.effort).trim().toLowerCase();

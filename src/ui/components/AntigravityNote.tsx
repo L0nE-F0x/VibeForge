@@ -1,9 +1,9 @@
 import { AlertTriangle, ExternalLink } from "lucide-react";
 import { ANTIGRAVITY_TERMS_URL, isAntigravity } from "../../shared/antigravity.js";
-import { call } from "../api.js";
+import { call, useSettings } from "../api.js";
 import { useT } from "../i18n/index.js";
-import { useConfirm } from "../state.js";
-import { Button, Notice } from "./ui.js";
+import { useAction, useConfirm } from "../state.js";
+import { Button, Field, Notice, Toggle } from "./ui.js";
 
 // Antigravity as Viby's planner stays on offer, but not without a warning: Google's terms may
 // not allow another app to run it (src/shared/antigravity.ts).
@@ -30,5 +30,31 @@ export function AntigravityPlannerNotice() {
         </Button>
       </div>
     </Notice>
+  );
+}
+
+/**
+ * Settings → Agents together and Viby: whether VibeForge may drive Antigravity CLI on its own.
+ * One setting, shown in both places; turning it on asks first.
+ */
+export function DriveAntigravityField() {
+  const t = useT();
+  const confirm = useConfirm();
+  const settings = useSettings().data;
+  const [save] = useAction(async (driveAntigravity: boolean) => call("settings.save", { driveAntigravity }), t("settings.saveFailed"));
+  if (!settings) return null;
+  const set = async (on: boolean) => {
+    if (on && !(await confirm({ title: t("agy.driveTitle"), body: t("agy.driveBody"), confirm: t("agy.turnOnAnyway"), danger: true }))) return;
+    void save(on);
+  };
+  return (
+    <Field hint={t("agy.driveHint")}>
+      <div className="hstack wrap" style={{ gap: 10 }}>
+        <Toggle checked={Boolean(settings.driveAntigravity)} onChange={(on) => void set(on)} label={t("agy.drive")} />
+        <Button size="sm" variant="ghost" icon={ExternalLink} onClick={() => void call("app.openExternal", ANTIGRAVITY_TERMS_URL)}>
+          {t("agy.readGoogle")}
+        </Button>
+      </div>
+    </Field>
   );
 }

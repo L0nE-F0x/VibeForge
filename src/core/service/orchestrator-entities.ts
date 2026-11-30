@@ -1,3 +1,4 @@
+import { ANTIGRAVITY_HELD_BACK } from "../agent-talk.js";
 import { isAntigravity } from "../../shared/antigravity.js";
 import fs from "node:fs";
 import os from "node:os";
@@ -474,6 +475,7 @@ export async function carryOutTaskStep(deps: EntityStepDeps, turn: OrchestratorT
       step.result = `Added task "${saved.title}".`;
       return;
     }
+    heldTask(deps, saved.id);
     const launched = await deps.tasks.executeTask(saved.id, START_SIZE);
     if ("ptyId" in launched) {
       step.ptyId = launched.ptyId;
@@ -548,6 +550,7 @@ export async function carryOutTaskStep(deps: EntityStepDeps, turn: OrchestratorT
     step.result = "Discarded task copy.";
     return;
   }
+  heldTask(deps, step.target);
   const launched = await deps.tasks.executeTask(step.target, START_SIZE, false, action === "run-now");
   if ("ptyId" in launched) {
     step.ptyId = launched.ptyId;
@@ -971,12 +974,12 @@ export async function carryOutSettingsStep(deps: EntityStepDeps, step: Orchestra
   const rawPatch = action.patch;
   const merged: Parameters<ServiceCore["saveSettings"]>[0] = {};
   for (const [k, v] of Object.entries(rawPatch)) {
+    // Letting VibeForge drive Antigravity is a person's call in Settings, never Viby's (src/shared/antigravity.ts).
+    if (k === "driveAntigravity") continue;
     if (k === "sounds" && v && typeof v === "object") {
       merged.sounds = { ...current.sounds, ...(v as Partial<Settings["sounds"]>) };
     } else if (k === "agentTalk" && v && typeof v === "object") {
-      // Letting Antigravity in is a person's call in Settings, never Viby's (src/shared/antigravity.ts).
-      const { antigravity: _held, ...talk } = v as Partial<Settings["agentTalk"]>;
-      merged.agentTalk = { ...current.agentTalk, ...talk };
+      merged.agentTalk = { ...current.agentTalk, ...(v as Partial<Settings["agentTalk"]>) };
     } else if (k === "sync" && v && typeof v === "object") {
       merged.sync = { ...current.sync, ...(v as Partial<Settings["sync"]>) };
     } else if (k === "local" && v && typeof v === "object") {
@@ -992,4 +995,11 @@ export async function carryOutSettingsStep(deps: EntityStepDeps, step: Orchestra
   if (Object.keys(merged).length > 0) deps.core.saveSettings(merged);
   if (action.autostart !== undefined) deps.core.options.host.autostart?.set(action.autostart);
   step.result = `Updated ${action.summary}.`;
+}
+
+/** Viby doesn't start a task whose agent runs on Antigravity CLI while VibeForge may not drive it (src/shared/antigravity.ts). */
+function heldTask(deps: { core: ServiceCore }, taskId: string): void {
+  const agentId = deps.core.store.getTask(taskId)?.agentId;
+  const engine = agentId ? deps.core.store.getAgent(agentId)?.engine : null;
+  if (deps.core.antigravityHeld(engine)) throw new Error(ANTIGRAVITY_HELD_BACK);
 }

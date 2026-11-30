@@ -262,11 +262,17 @@ export interface Settings {
   /** Add up token usage from the logs the CLIs keep on this machine. Read locally, never sent. */
   usage: boolean;
   /**
-   * Ask the providers how much of each coding plan is used (Claude, Grok, Antigravity, Kimi, Codex
-   * and Muse: Anthropic, xAI, Google, Moonshot, OpenAI and Meta), with the sign-in each CLI saved.
+   * Ask the providers how much of each coding plan is used (Claude, Grok, Kimi, Codex and Muse:
+   * Anthropic, xAI, Moonshot, OpenAI and Meta), with the sign-in each CLI saved. Never Google.
    * Contacts those services, so it starts off.
    */
   planLimits: boolean;
+  /**
+   * VibeForge may drive Antigravity CLI on its own: CLIs messaging it, reviews and handed-out
+   * tasks, Viby starting it or typing into it, and routines on it. Off unless a person turns it on:
+   * Google's terms may not allow other apps to drive it (src/shared/antigravity.ts). Viby can't change it.
+   */
+  driveAntigravity?: boolean;
   /** A notification when a plan window passes 80, 95 and 100 percent. Off, since Omarchy's widget may already say so. */
   quotaAlerts: boolean;
   /** The contribution graph on Home: off, your commits in the workspaces, or GitHub through `gh`. */
@@ -354,11 +360,6 @@ export interface AgentTalkSettings {
   maxHandOffs: number;
   /** The CLI that handed a task out may apply its changes itself with `vibeforge apply`. */
   leadApplies: boolean;
-  /**
-   * Antigravity CLI may message, be messaged, review and take handed-out tasks. Off unless a person
-   * turns it on: Google's terms may not allow other apps to drive it (src/shared/antigravity.ts).
-   */
-  antigravity?: boolean;
 }
 
 /** The phone page. `token` is empty until the page is turned on. */

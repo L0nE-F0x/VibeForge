@@ -812,7 +812,7 @@ describe("a review loop and handing out tasks", () => {
     ctx.svc.close();
   });
 
-  it("leaves Antigravity CLI out of talking, reviews and tasks until a person lets it in", async () => {
+  it("leaves Antigravity CLI out of talking, reviews, tasks and routines until a person allows it", async () => {
     let at = AT;
     const repo = gitRepo();
     const ctx = setup({ now: () => new Date(at) });
@@ -841,10 +841,31 @@ describe("a review loop and handing out tasks", () => {
     expect(ctx.sent).toEqual([]);
     expect(ctx.svc.listTasks()).toEqual([]);
 
-    // Let in from Settings: it talks like the rest.
-    goAhead(ctx, { antigravity: true });
+    // A routine on it doesn't run, on its schedule or from Run now, and says why.
+    const gem = ctx.svc.listAgents().find((agent) => agent.name === "Gem")!;
+    await ctx.svc.saveAgent({ ...gem, allowRoutines: true });
+    const routine = ctx.svc.saveRoutine({ name: "Nightly", agentId: gem.id, schedule: { kind: "every", minutes: 5 }, prompt: "Check" });
+    ctx.svc.store.writeRoutine({ ...ctx.svc.store.getRoutine(routine.id)!, lastFiredAt: null });
+    const spawned = ctx.spawns.length;
+    await ctx.svc.tick(new Date(at + 3600_000));
+    await expect(ctx.svc.runRoutineNow(routine.id)).rejects.toThrow(/Google's terms/);
+    expect(ctx.spawns).toHaveLength(spawned);
+    expect(ctx.svc.listRoutines()[0].issues).toEqual([expect.stringContaining("Google's terms")]);
+
+    // Allowed from Settings: it talks like the rest.
+    ctx.svc.saveSettings({ driveAntigravity: true });
+    expect(ctx.svc.listRoutines()[0].issues).toEqual([]);
     expect(ctx.svc.whoIsHere(other.ptyId).agents.map((item) => item.handle).sort()).toEqual(["gem", "helper"]);
     expect(await ctx.svc.tell({ fromPty: other.ptyId, to: "agy", text: "Hi" })).toMatchObject({ ok: true });
+
+    // A message queued while it was busy doesn't go in once the switch is off again.
+    ctx.svc.onPtyActivity(google.ptyId, true);
+    expect(await ctx.svc.tell({ fromPty: other.ptyId, to: "agy", text: "Later" })).toMatchObject({ ok: true, delivered: "queued" });
+    ctx.svc.saveSettings({ driveAntigravity: false });
+    ctx.svc.onPtyActivity(google.ptyId, false);
+    at += 10_000;
+    await ctx.svc.pumpMessages();
+    expect(ctx.sent.map((item) => item.text).filter((text) => text.includes("Later"))).toEqual([]);
     ctx.svc.close();
   });
 
