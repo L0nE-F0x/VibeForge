@@ -110,6 +110,8 @@ export function CompanionCard() {
   const address = on ? (reach?.url ?? null) : null;
   // The address with the pairing code after its `#`: a phone that opens it is paired. A browser never sends that part anywhere.
   const link = address && current.token ? `${address}/#pair=${current.token}` : null;
+  // Step 4 is done once a phone has opened the page and paired: it shows up under Paired phones.
+  const paired = Boolean(address) && (current.devices ?? []).length > 0;
 
   return (
     <div className="card vstack" style={{ gap: 12 }}>
@@ -163,7 +165,7 @@ export function CompanionCard() {
               {reach?.funnel ? <Notice tone="warn">{t("companion.funnel")}</Notice> : null}
               {status?.unsigned ? <Notice tone="warn">{t("companion.unsigned")}</Notice> : null}
             </Step>
-            <Step n={4} done={false} title={t("companion.step4")}>
+            <Step n={4} done={paired} title={t("companion.step4")}>
               {address ? (
                 <>
                   <span className="step-text">{t("companion.openHint")}</span>
