@@ -134,6 +134,11 @@ describe("the Orchestrator's plans", () => {
     expect(plannerFor("", here(["claude", "grok"]))).toBe("grok");
     expect(plannerFor("kimi", here(["kimi"]))).toBe("");
     expect(plannerFor("", here([]))).toBe("");
+    // Antigravity plans only when a person picked it (Google's terms, src/shared/antigravity.ts).
+    const agy = { id: "agy", bin: "agy", available: true };
+    expect(plannerFor("", [agy])).toBe("");
+    expect(plannerFor("", [agy, ...here(["claude"])])).toBe("claude");
+    expect(plannerFor("agy", [agy, ...here(["claude"])])).toBe("agy");
   });
 
   it("lists the models Grok Build and Antigravity print", () => {

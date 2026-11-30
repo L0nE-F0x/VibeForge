@@ -18,7 +18,6 @@ const repo = path.resolve(import.meta.dirname, "..", "..");
 const PROVIDERS: Array<[RegExp, string]> = [
   [/(^|\.)anthropic\.com$/, "Anthropic"],
   [/(^|\.)grok\.com$/, "xAI"],
-  [/(^|\.)googleapis\.com$/, "Google"],
   [/(^|\.)kimi\.com$/, "Moonshot"],
   [/(^|\.)chatgpt\.com$/, "OpenAI"],
   [/(^|\.)meta\.ai$/, "Meta"],
@@ -33,6 +32,8 @@ describe("the Plan limits hint", () => {
   it("names the company behind every service the plan limits ask, in every language", () => {
     const hosts = askedHosts();
     expect(hosts.length).toBeGreaterThan(0);
+    // Google is never asked: that would use Antigravity's sign-in, which its terms don't allow (src/shared/antigravity.ts).
+    expect(hosts.filter((host) => /google/.test(host))).toEqual([]);
     const names = hosts.map((host) => {
       const provider = PROVIDERS.find(([pattern]) => pattern.test(host))?.[1];
       expect(provider, `${host} has no provider name: add it here and to settings.planLimitsHint`).toBeDefined();

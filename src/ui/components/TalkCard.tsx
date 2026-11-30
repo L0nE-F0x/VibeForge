@@ -1,3 +1,5 @@
+import { isAntigravity } from "../../shared/antigravity.js";
+import { DriveAntigravityField } from "./AntigravityNote.js";
 import { call, useEngines, useSettings } from "../api.js";
 import { useT } from "../i18n/index.js";
 import { useAction } from "../state.js";
@@ -43,6 +45,7 @@ export function TalkCard() {
               <option key={engine.id} value={engine.id}>
                 {engine.label}
                 {engine.available ? "" : ` ${t("common.notOnPath")}`}
+                {isAntigravity(engine) && !settings.driveAntigravity ? ` ${t("agy.notAdvised")}` : ""}
               </option>
             ))}
           </Select>
@@ -68,6 +71,7 @@ export function TalkCard() {
       <Field hint={t("settings.leadAppliesHint")}>
         <Toggle checked={talk.leadApplies} disabled={!talk.on} onChange={(leadApplies) => void save({ ...talk, leadApplies })} label={t("settings.leadApplies")} />
       </Field>
+      <DriveAntigravityField />
       <div className="form-grid">
         <Field label={t("settings.maxMessages")} hint={t("settings.maxMessagesHint")}>
           <Counts value={talk.maxMessages} choices={MAX_MESSAGES} disabled={!talk.on} onChange={(maxMessages) => void save({ ...talk, maxMessages })} />

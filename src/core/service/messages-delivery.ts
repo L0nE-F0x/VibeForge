@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { detectWaitingPrompt, isFreeWaitingPrompt } from "../../shared/orchestrator-intel.js";
-import { HUMAN_DRAFT_MS, pairKey } from "../agent-talk.js";
+import { ANTIGRAVITY_HELD_BACK, HUMAN_DRAFT_MS, pairKey } from "../agent-talk.js";
 import { isCodingCli } from "../checkout.js";
 import type { LiveSession } from "../types.js";
 import type { ServiceCore } from "./core.js";
@@ -202,6 +202,11 @@ export class Delivery {
       this.pending.splice(this.pending.indexOf(item), 1);
       if (!(await this.core.refreshShellForeground(item.toPty))) {
         item.dropped("That CLI isn't running any more.");
+        continue;
+      }
+      // Checked again as it goes in: a report, review or reply queued before the switch went off (src/shared/antigravity.ts).
+      if (this.core.antigravityHeldIn(item.toPty)) {
+        item.dropped(ANTIGRAVITY_HELD_BACK);
         continue;
       }
       const screen = this.core.options.host.screen ? await this.core.options.host.screen(item.toPty).catch(() => "") : "";

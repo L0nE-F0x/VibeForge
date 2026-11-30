@@ -1,13 +1,13 @@
-import { execFile } from "node:child_process";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import type { UsageLimit } from "./usage.js";
 
 // How much of each coding plan's windows is used. A plan is listed only when this machine is
 // signed in to that CLI (or, for a CLI that writes its limits into a log, when that log has
-// them). Claude, Grok, Antigravity, Kimi, Muse and Codex are asked with the sign-in their CLI
-// already saved here. That sign-in is read fresh for each call and never refreshed, rewritten or
+// them). Claude, Grok, Kimi, Muse and Codex are asked with the sign-in their CLI already saved
+// here. Antigravity's sign-in is never used: Google's terms don't allow another app to use it
+// (src/shared/antigravity.ts), so Gemini shows only from what Antigravity itself put on this
+// machine. A sign-in is read fresh for each call and never refreshed, rewritten or
 // kept, so VibeForge can't race a CLI over a rotating refresh token. Muse's answer arrives from the
 // same sign-in check Meta uses, and the extra key in that answer is thrown away. When a sign-in has
 // expired, the last numbers stay up, marked with their age, until the CLI renews it. When a provider
@@ -282,7 +282,9 @@ export function parseKimi(data: Record<string, unknown>): Reading | null {
 /** Codex's limits from its logs, named like the others. */
 export function codexReading(limits: readonly UsageLimit[]): Reading | null {
   const name = (minutes: number) => (minutes % 1440 === 0 ? `${minutes / 1440}-day` : minutes % 60 === 0 ? `${minutes / 60}-hour` : `${minutes}-min`);
-  const windows = [...limits].sort((a, b) => a.windowMinutes - b.windowMinutes).map((limit) => ({ name: name(limit.windowMinutes), percent: clamp(limit.usedPercent), resetsAt: limit.resetsAt }));
+  const windows = [...limits]
+    .sort((a, b) => Number(Boolean(a.name)) - Number(Boolean(b.name)) || a.windowMinutes - b.windowMinutes)
+    .map((limit) => ({ name: limit.name || name(limit.windowMinutes), percent: clamp(limit.usedPercent), resetsAt: limit.resetsAt }));
   return fromWindows(windows, (label) => label.endsWith("-hour") || label.endsWith("-min"));
 }
 
@@ -332,67 +334,7 @@ export function parseMuse(data: Record<string, unknown>): Reading | null {
   return codexReading(limits);
 }
 
-/**
- * Antigravity CLI's quota summary (`v1internal:retrieveUserQuotaSummary` or `agy -p /usage`):
- * groups of buckets (`Gemini Models`, `Gemini 4 Argon`, `Claude and GPT models`), each with a
- * remaining fraction from 0 to 1 and a reset time.
- */
-export function parseAgy(data: Record<string, unknown>): Reading | null {
-  const inner = record(record(data.command)?.data) ?? data;
-  const groups = Array.isArray(inner.groups) ? inner.groups : [];
-  const windows: PlanWindow[] = [];
-  for (const item of groups) {
-    const group = record(item);
-    if (!group) continue;
-    const groupTitle = group.displayName ?? group.groupName;
-    const groupName = typeof groupTitle === "string" ? groupTitle.trim() : "";
-    const rawBuckets = (Array.isArray(group.buckets) ? group.buckets : []).map(record).filter((row): row is Record<string, unknown> => row !== null);
-    // Put 5-hour windows ahead of weekly ones within a group, matching the other providers.
-    const buckets = [...rawBuckets].sort((a, b) => (a.window === "5h" ? -1 : 1) - (b.window === "5h" ? -1 : 1));
-    for (const bucket of buckets) {
-      const fraction = num(bucket.remainingFraction, bucket.remaining_fraction);
-      const used = fraction !== null ? Math.round((1 - fraction) * 1000) / 10 : num(bucket.usedPercent, bucket.used_percent, bucket.percent);
-      if (used === null) continue;
-      const resetsAt = isoTime(bucket.resetTime ?? bucket.reset_time ?? bucket.resetsAt ?? bucket.resets_at);
-      const bucketId = typeof bucket.bucketId === "string" ? bucket.bucketId : "";
-      const win = typeof bucket.window === "string" ? bucket.window.toLowerCase() : "";
-      // Leave untouched third-party buckets off the Gemini card unless they have usage.
-      if ((bucketId.startsWith("3p-") || groupName === "Claude and GPT models") && used <= 0) continue;
-      let name: string;
-      if (groupName === "Gemini Models" || bucketId === "gemini-5h" || bucketId === "gemini-weekly") {
-        name = win === "5h" || bucketId.endsWith("-5h") ? "5-hour" : win === "weekly" || bucketId.endsWith("-weekly") ? "7-day" : String(bucket.displayName || groupName || "Gemini");
-      } else {
-        const base =
-          groupName === "Claude and GPT models"
-            ? "Claude & GPT"
-            : groupName || String(bucket.displayName ?? "").replace(/\s+Weekly\s+Limit$/i, "").trim() || bucketId || "Model";
-        const suffix = buckets.length > 1 ? (win === "5h" ? " 5-hour" : win === "weekly" ? " 7-day" : win ? ` ${win}` : "") : "";
-        name = `${base}${suffix}`;
-      }
-      addWindow(windows, { name, percent: clamp(used), resetsAt });
-    }
-  }
-  return fromWindows(windows, (name) => name.includes("5-hour"));
-}
-
 // ------------------------------------------------------------------ the sign-ins
-
-const AGY_USER_AGENT = "antigravity/cli/1.4.0 (aidev_client; os_type=linux; arch=amd64; cl=1000494485; auth_method=consumer)";
-
-/** A JSON secret from the desktop keyring. Asked without blocking: a locked keyring can take its full timeout. */
-function readKeyringJson(service: string, username: string): Promise<Record<string, unknown> | null> {
-  return new Promise((resolve) => {
-    execFile("secret-tool", ["lookup", "service", service, "username", username], { encoding: "utf8", timeout: 1500 }, (error, stdout) => {
-      if (error) return resolve(null);
-      try {
-        const out = stdout.trim();
-        resolve(out ? record(JSON.parse(out)) : null);
-      } catch {
-        resolve(null);
-      }
-    });
-  });
-}
 
 interface Provider {
   id: PlanId;
@@ -417,8 +359,6 @@ function providers(home: string, env: NodeJS.ProcessEnv, agent: string): Provide
   const kimiDirs = [path.join(home, ".kimi-code"), path.join(home, ".kimi")];
   const configHome = env.XDG_CONFIG_HOME || path.join(home, ".config");
   const codexHome = env.CODEX_HOME || path.join(home, ".codex");
-  const geminiHome = path.join(env.GEMINI_CLI_HOME || home, ".gemini");
-  const agyFiles = [path.join(geminiHome, "antigravity-cli", "antigravity-oauth-token"), path.join(geminiHome, "antigravity", "antigravity-oauth-token")];
   return [
     {
       id: "claude",
@@ -464,35 +404,6 @@ function providers(home: string, env: NodeJS.ProcessEnv, agent: string): Provide
             },
             timeoutMs: 6_000,
             parse: parseGrok,
-          },
-        };
-      },
-    },
-    {
-      id: "agy",
-      signIn: async (now) => {
-        const creds =
-          agyFiles.map(readJson).find(Boolean) ??
-          (!env.GEMINI_CLI_HOME && home === os.homedir() ? await readKeyringJson("gemini", "antigravity") : null);
-        const oauth = record(creds?.token) ?? creds;
-        const access = token(oauth?.access_token ?? oauth?.accessToken);
-        if (!access) return null;
-        const expires = isoTime(oauth?.expiry ?? oauth?.expires_at);
-        if (expires && Date.parse(expires) <= now) return { expired: true };
-        return {
-          expired: false,
-          ask: {
-            url: "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary",
-            method: "POST",
-            headers: {
-              ...base,
-              Authorization: `Bearer ${access}`,
-              "Content-Type": "application/json",
-              "User-Agent": AGY_USER_AGENT,
-            },
-            body: "{}",
-            timeoutMs: 8_000,
-            parse: parseAgy,
           },
         };
       },
@@ -639,6 +550,9 @@ function errorText(data: Record<string, unknown> | null): string {
   return parts.filter((part): part is string => typeof part === "string" && part.length > 0).join(" ");
 }
 
+/** What {@link Saved.v} is now. */
+const SAVED_VERSION = 2;
+
 /** Whether a 2xx answer with no windows says this sign-in has no active plan, rather than an unknown format. */
 function hasNoPlan(id: PlanId, data: Record<string, unknown>): boolean {
   if (NO_PLAN_TEXT.test(errorText(data))) return true;
@@ -680,6 +594,11 @@ interface Saved {
   history: Partial<Record<PlanId, PlanPoint[]>>;
   /** When each signed-in CLI was last told it has no active plan, as ISO. */
   noPlan?: Partial<Record<PlanId, string>>;
+  /**
+   * 2 since 3.17.3. Before it, Gemini's numbers came from Google with Antigravity's sign-in,
+   * which VibeForge no longer uses (src/shared/antigravity.ts), so those are dropped on load.
+   */
+  v?: number;
 }
 
 export interface PlanWatcherOptions {
@@ -699,6 +618,8 @@ export class PlanWatcher {
   private readonly providers: Provider[];
   private readonly kept = new Map<PlanId, Kept>();
   private history: Partial<Record<PlanId, PlanPoint[]>> = {};
+  /** A file from before {@link SAVED_VERSION}, written again on the next pass. */
+  private dropOld = false;
   private pass: Promise<PlanSummary> | null = null;
   private passOpts: { network: boolean; fresh?: boolean } | null = null;
 
@@ -708,6 +629,12 @@ export class PlanWatcher {
     this.fetch = options.fetch ?? ((url, init) => fetch(url, init));
     this.providers = providers(options.home, options.env ?? process.env, options.agent ?? "VibeForge");
     const saved = readJson(this.file) as Partial<Saved> | null;
+    if (saved && saved.v !== SAVED_VERSION) {
+      delete saved.last?.agy;
+      delete saved.noPlan?.agy;
+      delete saved.history?.agy;
+      this.dropOld = true;
+    }
     for (const [id, last] of Object.entries(saved?.last ?? {})) {
       if (last?.reading && last.readAt) this.kept.set(id as PlanId, { reading: last.reading, readAt: last.readAt, problem: null, noPlanAt: null, askedAt: 0 });
     }
@@ -805,14 +732,19 @@ export class PlanWatcher {
     for (const entry of local) {
       if (!PLAN_ORDER.includes(entry.id as PlanId)) continue;
       const id = entry.id as PlanId;
-      if (network && !signedIn.has(id)) continue;
+      // Only a plan VibeForge also asks online needs that sign-in; Gemini comes from this machine alone.
+      if (network && !signedIn.has(id) && this.providers.some((provider) => provider.id === id)) continue;
       const reading = codexReading(entry.limits);
       if (!reading) continue;
       const kept = this.kept.get(id);
       const logAt = stamp(entry.at);
       if (kept?.noPlanAt != null && (logAt === null || logAt <= kept.noPlanAt)) continue;
       const keptAt = stamp(kept?.readAt);
-      if (kept?.reading && (logAt === null || (keptAt !== null && logAt <= keptAt))) continue;
+      // Not newer than what is kept (an online answer, or this same log read before a restart): the kept numbers show.
+      if (kept?.reading && (logAt === null || (keptAt !== null && logAt <= keptAt))) {
+        include(id);
+        continue;
+      }
       const when = logAt ?? now;
       const clearedNoPlan = kept?.noPlanAt != null;
       this.kept.set(id, { reading, readAt: new Date(when).toISOString(), problem: null, noPlanAt: null, askedAt: kept?.askedAt ?? 0 });
@@ -821,7 +753,7 @@ export class PlanWatcher {
       include(id);
     }
 
-    if (dirty) this.save();
+    if (dirty || this.dropOld) this.save();
     return {
       providers: PLAN_ORDER.filter((id) => shown.includes(id) && !hidden.has(id)).map((id) => this.view(id, now)),
       checkedAt: new Date(now).toISOString(),
@@ -911,7 +843,8 @@ export class PlanWatcher {
       if (kept.reading && kept.readAt) last[id] = { reading: kept.reading, readAt: kept.readAt };
       else if (kept.noPlanAt !== null) noPlan[id] = new Date(kept.noPlanAt).toISOString();
     }
-    const payload: Saved = Object.keys(noPlan).length ? { last, history: this.history, noPlan } : { last, history: this.history };
+    const payload: Saved = Object.keys(noPlan).length ? { v: SAVED_VERSION, last, history: this.history, noPlan } : { v: SAVED_VERSION, last, history: this.history };
+    this.dropOld = false;
     try {
       fs.mkdirSync(path.dirname(this.file), { recursive: true });
       const temp = `${this.file}.tmp`;

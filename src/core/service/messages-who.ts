@@ -40,8 +40,18 @@ export class Roster {
     return { id, label: row?.label ?? id, bin: row?.bin ?? id };
   }
 
+  /** Antigravity CLI while VibeForge may not drive it (ServiceCore.antigravityHeld). */
+  heldBack(ptyId: string | null | undefined): boolean {
+    return this.core.antigravityHeldIn(ptyId);
+  }
+
+  /** An agent that runs on Antigravity CLI while it is held back, as above. */
+  agentHeldBack(engineId: string): boolean {
+    return this.core.antigravityHeld(engineId);
+  }
+
   who(fromPty: string | null): WhoResult {
-    const list = this.list();
+    const list = this.list().filter((item) => item.ptyId === fromPty || !this.heldBack(item.ptyId));
     return {
       you: list.find((item) => item.ptyId === fromPty)?.handle ?? null,
       clis: list.map((item) => ({ handle: item.handle, label: item.label, folder: item.cwd, working: item.working, you: item.ptyId === fromPty })),
@@ -56,7 +66,7 @@ export class Roster {
     return (
       this.core.store
         .listAgents()
-        .filter((agent) => !folder || cwdAllowed(folder, agent.places))
+        .filter((agent) => (!folder || cwdAllowed(folder, agent.places)) && !this.agentHeldBack(agent.engine))
         // An agent's id is the name `vibeforge task` takes; a cut of the name could be another agent's.
         .map((agent) => ({ name: agent.name, handle: agent.id, engine: rows.find((row) => row.id === agent.engine)?.label ?? agent.engine, goodAt: agent.goodAt, tier: agent.tier }))
     );

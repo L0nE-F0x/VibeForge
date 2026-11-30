@@ -33,7 +33,7 @@ function stats(settings: Partial<Settings>) {
   const ctx = {
     roots: { configRoot: path.join(home, "config"), dataRoot: path.join(home, "data") },
     log: new LogFile(path.join(home, "data", "log.txt")),
-    svc: () => ({ getSettings: () => all }),
+    svc: () => ({ getSettings: () => all, antigravityQuota: () => null }),
     service: { listWorkspaces: () => ({ workspaces: [] }) },
     words: { alerts: () => ({}) },
   };

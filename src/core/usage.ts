@@ -42,6 +42,8 @@ export interface UsageLimit {
   windowMinutes: number;
   usedPercent: number;
   resetsAt: string | null;
+  /** What the card calls it, when not just its length ("Claude & GPT 7-day" on Gemini's card). */
+  name?: string;
 }
 
 /** What one CLI used over a period. */

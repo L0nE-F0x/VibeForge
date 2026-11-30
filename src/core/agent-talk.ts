@@ -5,6 +5,13 @@ import type { LiveSession } from "./types.js";
 // Agents talking to each other: who can be reached, what to call them, and the words a message
 // arrives with. Pure; the MessageDesk (service/messages.ts) does the sending and the waiting.
 
+/**
+ * Why VibeForge won't message, start or type into Antigravity CLI on its own while a person hasn't
+ * allowed it (Settings → Agents together or Viby; see src/shared/antigravity.ts).
+ */
+export const ANTIGRAVITY_HELD_BACK =
+  "VibeForge doesn't drive Antigravity CLI for now: Google's terms may not allow another app to, and Google can suspend the account. You can still use it yourself in Code, or allow it in Settings → Agents together.";
+
 /** Longer than this, a message is saved to a file and the CLI is handed the path. */
 export const MESSAGE_INLINE_MAX = 8000;
 /** Messages between two CLIs, either way, before a person has to press Enter on the next one. */

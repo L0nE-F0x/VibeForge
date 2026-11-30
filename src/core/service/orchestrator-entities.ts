@@ -1,3 +1,5 @@
+import { ANTIGRAVITY_HELD_BACK } from "../agent-talk.js";
+import { isAntigravity } from "../../shared/antigravity.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -473,6 +475,7 @@ export async function carryOutTaskStep(deps: EntityStepDeps, turn: OrchestratorT
       step.result = `Added task "${saved.title}".`;
       return;
     }
+    heldTask(deps, saved.id);
     const launched = await deps.tasks.executeTask(saved.id, START_SIZE);
     if ("ptyId" in launched) {
       step.ptyId = launched.ptyId;
@@ -547,6 +550,7 @@ export async function carryOutTaskStep(deps: EntityStepDeps, turn: OrchestratorT
     step.result = "Discarded task copy.";
     return;
   }
+  heldTask(deps, step.target);
   const launched = await deps.tasks.executeTask(step.target, START_SIZE, false, action === "run-now");
   if ("ptyId" in launched) {
     step.ptyId = launched.ptyId;
@@ -835,6 +839,10 @@ export async function carryOutSettingsStep(deps: EntityStepDeps, step: Orchestra
     }
     const nextEngine = action.engine !== undefined ? action.engine : (current.engine || activePlanner);
     const changedEngine = action.engine !== undefined && action.engine !== (current.engine || activePlanner);
+    // Antigravity as planner is a person's own pick, made in Settings after Google's terms warning (src/shared/antigravity.ts).
+    if (changedEngine && isAntigravity(context.engines.find((e) => e.id === nextEngine))) {
+      throw new Error("Only you can make Antigravity my planner, in Settings → Viby: Google's terms may not allow another app to run it, and Google can suspend the account.");
+    }
     const nextModel = action.model !== undefined ? action.model : changedEngine ? "" : current.model;
     const keptEffort = action.effort !== undefined ? action.effort : changedEngine ? "" : (current.effort ?? "");
     // A new model keeps the effort only where it is still valid for it (an Antigravity id names its own).
@@ -966,6 +974,8 @@ export async function carryOutSettingsStep(deps: EntityStepDeps, step: Orchestra
   const rawPatch = action.patch;
   const merged: Parameters<ServiceCore["saveSettings"]>[0] = {};
   for (const [k, v] of Object.entries(rawPatch)) {
+    // Letting VibeForge drive Antigravity is a person's call in Settings, never Viby's (src/shared/antigravity.ts).
+    if (k === "driveAntigravity") continue;
     if (k === "sounds" && v && typeof v === "object") {
       merged.sounds = { ...current.sounds, ...(v as Partial<Settings["sounds"]>) };
     } else if (k === "agentTalk" && v && typeof v === "object") {
@@ -985,4 +995,11 @@ export async function carryOutSettingsStep(deps: EntityStepDeps, step: Orchestra
   if (Object.keys(merged).length > 0) deps.core.saveSettings(merged);
   if (action.autostart !== undefined) deps.core.options.host.autostart?.set(action.autostart);
   step.result = `Updated ${action.summary}.`;
+}
+
+/** Viby doesn't start a task whose agent runs on Antigravity CLI while VibeForge may not drive it (src/shared/antigravity.ts). */
+function heldTask(deps: { core: ServiceCore }, taskId: string): void {
+  const agentId = deps.core.store.getTask(taskId)?.agentId;
+  const engine = agentId ? deps.core.store.getAgent(agentId)?.engine : null;
+  if (deps.core.antigravityHeld(engine)) throw new Error(ANTIGRAVITY_HELD_BACK);
 }

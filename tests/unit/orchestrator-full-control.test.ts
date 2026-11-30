@@ -829,4 +829,48 @@ describe("end-to-end Viby full-app control via TeamService", () => {
     expect(turn?.checks?.[2].details).toContain("safe local notes");
     await ctx.svc.close();
   });
+
+  it("won't make Antigravity its own planner, or let Antigravity into CLIs talking: those are a person's picks", async () => {
+    const answers: Array<Record<string, unknown>> = [
+      {
+        say: "Switching.",
+        steps: [
+          { kind: "settings", target: "viby.planner", prompt: "antigravity" },
+          { kind: "settings", target: "agentTalk", prompt: "on" },
+        ],
+      },
+    ];
+    const ctx = withPlanner(answers);
+    const file = path.join(ctx.configRoot, "engines.json");
+    const engines = JSON.parse(fs.readFileSync(file, "utf8")) as { engines: unknown[] };
+    engines.engines.push({ id: "agy", label: "Antigravity CLI", bin: "argy", args: [] });
+    fs.writeFileSync(file, JSON.stringify(engines));
+    const turn = await askAndRun(ctx, "Plan with Antigravity from now on");
+    const planner = turn?.steps?.[0];
+    expect(planner?.state).toBe("failed");
+    expect(planner?.error ?? "").toMatch(/Google.s terms/);
+    expect(ctx.svc.getSettings().orchestrator.engine).toBe("grok");
+    expect(ctx.svc.getSettings().driveAntigravity).toBe(false);
+
+    // Nor start Antigravity, or type into it, while VibeForge may not drive it.
+    const repo = gitRepo("ws-agy");
+    ctx.svc.addWorkspace(repo);
+    const pane = await ctx.svc.startEngine({ workspaceId: ctx.svc.listWorkspaces().workspaces[0].id, engineId: "agy" });
+    answers.push({
+      say: "Starting.",
+      steps: [
+        { kind: "start", engine: "agy", workspace: "ws-agy", prompt: "Tidy" },
+        { kind: "tell", target: pane.ptyId, prompt: "Run the tests" },
+      ],
+    });
+    const spawned = ctx.spawns.length;
+    const started = await askAndRun(ctx, "Start Antigravity in ws-agy and tell the other one to run the tests");
+    expect(started?.steps?.map((step) => [step.state, /Google's terms/.test(step.error ?? "")])).toEqual([
+      ["failed", true],
+      ["failed", true],
+    ]);
+    expect(ctx.spawns).toHaveLength(spawned);
+    expect(ctx.sent.filter((item) => item.ptyId === pane.ptyId)).toEqual([]);
+    ctx.svc.close();
+  });
 });

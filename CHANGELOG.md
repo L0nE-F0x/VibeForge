@@ -6,6 +6,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+## [3.17.3] - 2026-11-30
+
+**3.17.3: VibeForge stops using your Antigravity sign-in, and warns before it drives Antigravity for you.**
+
+Google's [Antigravity terms](https://antigravity.google/terms/) (section 6) and [FAQ](https://antigravity.google/docs/faq/) say other apps shouldn't use Antigravity's sign-in or run `agy` for you on a personal Google account, and that Google can suspend the Antigravity and Gemini CLI accounts that do. Until Google makes this clearer, VibeForge keeps out of it unless you say otherwise.
+
+### Changed
+
+- **Plan limits never ask Google.** VibeForge no longer reads Antigravity's saved sign-in (its token files or the keyring) or calls Google for your Gemini quota. The numbers it saved from Google before are cleared. Instead, run `/usage` in Antigravity CLI in a VibeForge terminal: VibeForge reads the weekly and 5-hour limits Antigravity shows there and keeps them on the Gemini card, marked with when you last looked. It never types `/usage` itself.
+- **Let VibeForge drive Antigravity CLI**, a new switch in Settings → Agents together (and in Settings → Viby), is off. While it's off, other CLIs don't message Antigravity, review with it or hand it tasks; Viby doesn't start it, type into it or give it tasks; and routines on it don't run (the routine says why). A message or report already waiting is held back too. Turning it on asks first, and Viby can't turn it on. Opening Antigravity in Code, or starting a task or chat on it yourself, works as before.
+- **Antigravity as Viby's planner is marked "not advised for now".** Viby never picks it by itself or switches itself to it; picking it asks first, and while it plans, Settings and the planner label show Google's warning.
+
+### Fixed
+
+- **A plan's limits from a CLI's own log stay up after a restart.** A Codex or Muse card read from its log could disappear after a restart until the CLI wrote a newer one, and with plan limits on, limits from a log showed only for a plan VibeForge also asked online.
+
 ## [3.17.2] - 2026-11-30
 
 **3.17.2: The phone's Viby page shows VibeForge's mark and starts with one short line.**
@@ -1454,7 +1470,8 @@ curl -fsSL https://vibe-forge.net/install | bash
 
 The installer now installs the newest release rather than the latest commit.
 
-[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.17.2...HEAD
+[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.17.3...HEAD
+[3.17.3]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.17.3
 [3.17.2]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.17.2
 [3.17.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.17.1
 [3.17.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.17.0

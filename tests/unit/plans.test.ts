@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { codexReading, fullAt, parseAgy, parseClaude, parseCodexWham, parseGrok, parseKimi, parseMuse, PlanWatcher } from "../../src/core/plans.js";
+import { codexReading, fullAt, parseClaude, parseCodexWham, parseGrok, parseKimi, parseMuse, PlanWatcher } from "../../src/core/plans.js";
 
 const NOW = Date.parse("2026-09-27T12:00:00Z");
 const TOKEN = "t".repeat(40);
@@ -40,36 +40,6 @@ const ANSWERS: Record<string, unknown> = {
       ],
     },
   },
-  "daily-cloudcode-pa.googleapis.com": {
-    groups: [
-      {
-        groupName: "Gemini Models",
-        buckets: [
-          { bucketId: "gemini-weekly", remainingFraction: 0.8, resetTime: inHours(72), window: "weekly" },
-          { bucketId: "gemini-5h", remainingFraction: 0.75, resetTime: inHours(2), window: "5h" },
-        ],
-      },
-      {
-        groupName: "Claude and GPT models",
-        buckets: [
-          { bucketId: "3p-weekly", remainingFraction: 1, window: "weekly" },
-          { bucketId: "3p-5h", remainingFraction: 1, window: "5h" },
-        ],
-      },
-      {
-        groupName: "Gemini 4 Argon",
-        buckets: [
-          {
-            bucketId: "gemini-argon-wtu-weekly",
-            displayName: "Gemini 4 Argon Weekly Limit",
-            remainingFraction: 0.41,
-            resetTime: inHours(140),
-            window: "weekly",
-          },
-        ],
-      },
-    ],
-  },
   "api.kimi.com": {
     // As Kimi sends it: counts as strings, resets as resetTime.
     usage: { limit: "100", used: "40", remaining: "60", resetTime: inHours(90) },
@@ -101,14 +71,6 @@ describe("plan limits", () => {
     expect(grok).toMatchObject({ percent: 77, limiter: "GrokBuild", resetsAt: inHours(11) });
     expect(grok?.windows).toHaveLength(2);
 
-    const agy = parseAgy(ANSWERS["daily-cloudcode-pa.googleapis.com"] as Record<string, unknown>);
-    expect(agy).toMatchObject({ percent: 59, limiter: "Gemini 4 Argon", resetsAt: inHours(140) });
-    expect(agy?.windows.map((window) => [window.name, Math.round(window.percent)])).toEqual([
-      ["5-hour", 25],
-      ["7-day", 20],
-      ["Gemini 4 Argon", 59],
-    ]);
-
     const kimi = parseKimi(ANSWERS["api.kimi.com"] as Record<string, unknown>);
     expect(kimi).toMatchObject({ percent: 100, limiter: "5-hour", resetsAt: inHours(2) });
     expect(kimi?.windows.map((window) => [window.name, window.percent])).toEqual([
@@ -122,7 +84,6 @@ describe("plan limits", () => {
 
     expect(parseClaude({})).toBeNull();
     expect(parseGrok({ config: {} })).toBeNull();
-    expect(parseAgy({})).toBeNull();
 
     const codex = codexReading([
       { windowMinutes: 10080, usedPercent: 20, resetsAt: null },
@@ -355,6 +316,39 @@ describe("plan limits", () => {
     expect(followed.providers.find((provider) => provider.id === "codex")).toMatchObject({ percent: 80, readAt: loggedLater });
   });
 
+  it("never uses Antigravity's sign-in or asks Google, and still shows Gemini from this machine", async () => {
+    const home = signedInHome();
+    // Signed in to Antigravity, both places it keeps its sign-in.
+    write(path.join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token"), { access_token: TOKEN, expiry: inHours(2) });
+    write(path.join(home, ".gemini", "antigravity", "antigravity-oauth-token"), { access_token: TOKEN, expiry: inHours(2) });
+    const file = path.join(home, "plans.json");
+    // A plans.json from 3.17.2: Gemini's numbers from Google, and its day's line.
+    write(file, {
+      last: { agy: { reading: { percent: 59, limiter: "Gemini 4 Argon", resetsAt: inHours(140), windows: [{ name: "Gemini 4 Argon", percent: 59, resetsAt: inHours(140) }] }, readAt: new Date(NOW - 60_000).toISOString() } },
+      history: { agy: [{ t: new Date(NOW - 60_000).toISOString(), percent: 59 }] },
+      noPlan: {},
+    });
+    const network = fakeNetwork();
+    const watcher = new PlanWatcher({ home, file, now: () => NOW, fetch: network.fetch, env: {} });
+    const summary = await watcher.summary({ network: true, local: [] });
+    expect(network.calls.map((call) => call.host).filter((host) => host.endsWith("googleapis.com") || host.includes("google"))).toEqual([]);
+    expect(network.calls.every((call) => !JSON.stringify(call.headers).includes(TOKEN) || call.host !== "daily-cloudcode-pa.googleapis.com")).toBe(true);
+    // The old Google numbers are gone, from the list and from disk.
+    expect(summary.providers.map((provider) => provider.id)).not.toContain("agy");
+    const saved = JSON.parse(fs.readFileSync(file, "utf8"));
+    expect(saved.v).toBe(2);
+    expect(saved.last.agy).toBeUndefined();
+    expect(saved.history.agy).toBeUndefined();
+
+    // Limits Antigravity itself left on this machine show, with asking on or off.
+    const local = [{ id: "agy", limits: [{ windowMinutes: 300, usedPercent: 30, resetsAt: inHours(2) }], at: new Date(NOW).toISOString() }];
+    const asked = await watcher.summary({ network: true, local, fresh: true });
+    expect(asked.providers.find((provider) => provider.id === "agy")).toMatchObject({ percent: 30 });
+    const off = await new PlanWatcher({ home, file, now: () => NOW, fetch: network.fetch, env: {} }).summary({ network: false, local });
+    expect(off.providers.find((provider) => provider.id === "agy")).toMatchObject({ percent: 30 });
+    expect(network.calls.map((call) => call.host).filter((host) => host.includes("google"))).toEqual([]);
+  });
+
   it("works out when a window fills at the recent pace", () => {
     const points = [0, 1, 2, 3].map((step) => ({ t: new Date(NOW - (3 - step) * 3600_000).toISOString(), percent: 40 + step * 10 }));
     // 70% now, climbing 10% an hour: full in three hours.
@@ -480,7 +474,6 @@ describe("plan limits", () => {
     const bodies: Record<string, { status: number; body: Record<string, unknown> }> = {
       "api.anthropic.com": { status: 200, body: { five_hour: null, seven_day: null } },
       "cli-chat-proxy.grok.com": { status: 200, body: { config: { currentPeriod: null } } },
-      "daily-cloudcode-pa.googleapis.com": { status: 200, body: { groups: [] } },
       "api.kimi.com": { status: 200, body: { usage: { limit: "0", used: "0" }, limits: [] } },
       "chatgpt.com": { status: 200, body: { plan_type: "free", rate_limit: null } },
       "api.meta.ai": { status: 402, body: { require_payment: true } },
