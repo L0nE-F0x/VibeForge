@@ -282,7 +282,9 @@ export function parseKimi(data: Record<string, unknown>): Reading | null {
 /** Codex's limits from its logs, named like the others. */
 export function codexReading(limits: readonly UsageLimit[]): Reading | null {
   const name = (minutes: number) => (minutes % 1440 === 0 ? `${minutes / 1440}-day` : minutes % 60 === 0 ? `${minutes / 60}-hour` : `${minutes}-min`);
-  const windows = [...limits].sort((a, b) => a.windowMinutes - b.windowMinutes).map((limit) => ({ name: name(limit.windowMinutes), percent: clamp(limit.usedPercent), resetsAt: limit.resetsAt }));
+  const windows = [...limits]
+    .sort((a, b) => Number(Boolean(a.name)) - Number(Boolean(b.name)) || a.windowMinutes - b.windowMinutes)
+    .map((limit) => ({ name: limit.name || name(limit.windowMinutes), percent: clamp(limit.usedPercent), resetsAt: limit.resetsAt }));
   return fromWindows(windows, (label) => label.endsWith("-hour") || label.endsWith("-min"));
 }
 

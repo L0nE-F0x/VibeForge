@@ -1,3 +1,4 @@
+import { type AgyQuota, AgyQuotaWatch } from "./service/agy-quota.js";
 import { ServiceCore, type PaneInputFrom } from "./service/core.js";
 import { LibraryDesk } from "./service/library.js";
 import { WorkspaceDesk } from "./service/workspaces.js";
@@ -43,6 +44,7 @@ export class TeamService extends ServiceCore {
   private readonly shellRuns = new ShellRecorder(this);
   private readonly sessions = new SessionTracker(this);
   private readonly messages = new MessageDesk(this, this.tasks);
+  private readonly agyQuota = new AgyQuotaWatch(this);
   private readonly routines = new RoutineDesk(this, this.turns, this.tasks, this.messages);
   readonly orchestrator = new OrchestratorDesk(this, this.workspaces, this.messages, this.tasks, this.routines, this.runs, this.library, this.chats);
 
@@ -744,7 +746,15 @@ export class TeamService extends ServiceCore {
   onPtyActivity(ptyId: string, working: boolean): void {
     this.shellRuns.onPtyActivity(ptyId, working);
     this.orchestrator.onActivity(ptyId, working);
-    if (!working) void this.messages.pump();
+    if (!working) {
+      void this.messages.pump();
+      void this.agyQuota.quiet(ptyId);
+    }
+  }
+
+  /** Gemini's limits as last shown by Antigravity's own `/usage` in a VibeForge terminal, or null. */
+  antigravityQuota(): AgyQuota | null {
+    return this.agyQuota.latest();
   }
 
   override async onPtyExit(ptyId: string, exitCode: number | null, signal: number | null, error: string | null = null): Promise<void> {

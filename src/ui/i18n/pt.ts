@@ -551,7 +551,7 @@ export const pt: Catalog = {
   "settings.usage": "Mostrar o uso de tokens na barra",
   "settings.usageHint": "Soma o que Claude Code, Codex, Grok Build, Gemini CLI e Muse registram nos próprios logs nesta máquina. Nada é enviado para lugar nenhum.",
   "settings.planLimits": "Mostrar limites do plano",
-  "settings.planLimitsHint": "Mostra cada plano de código em que esta máquina está conectada e deixa os outros de fora. Pergunta à Anthropic, xAI, Moonshot, OpenAI e Meta no máximo a cada 3 minutos, com o login que essa CLI já salvou, e nunca o renova nem o guarda. Codex e Muse também aparecem a partir dos próprios logs, mesmo com isto desligado. O Gemini nunca é consultado: os termos do Google não permitem que outro app use o login do Antigravity.",
+  "settings.planLimitsHint": "Mostra cada plano de código em que esta máquina está conectada e deixa os outros de fora. Pergunta à Anthropic, xAI, Moonshot, OpenAI e Meta no máximo a cada 3 minutos, com o login que essa CLI já salvou, e nunca o renova nem o guarda. Codex e Muse também aparecem a partir dos próprios logs, mesmo com isto desligado. O Gemini nunca é consultado: os termos do Google não permitem que outro app use o login do Antigravity. Os limites dele aparecem quando você roda /usage no Antigravity em um terminal do VibeForge.",
   "settings.activity": "Gráfico de contribuições no Início",
   "settings.activity.off": "Desligado",
   "settings.activity.git": "Meus commits",
