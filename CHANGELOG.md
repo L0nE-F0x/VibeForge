@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+### Fixed
+
+- **Settings → Phone ticks off step 4 once a phone is paired.** "Open it on your phone" never ticked, even with phones listed under Paired phones. It now ticks as soon as one is there.
+
 ## [3.17.3] - 2026-11-30
 
 **3.17.3: VibeForge stops using your Antigravity sign-in, and warns before it drives Antigravity for you.**
