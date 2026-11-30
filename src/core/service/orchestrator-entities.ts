@@ -974,8 +974,8 @@ export async function carryOutSettingsStep(deps: EntityStepDeps, step: Orchestra
   const rawPatch = action.patch;
   const merged: Parameters<ServiceCore["saveSettings"]>[0] = {};
   for (const [k, v] of Object.entries(rawPatch)) {
-    // Letting VibeForge drive Antigravity is a person's call in Settings, never Viby's (src/shared/antigravity.ts).
-    if (k === "driveAntigravity") continue;
+    // Letting VibeForge drive Antigravity, or use its sign-in, is a person's call in Settings, never Viby's (src/shared/antigravity.ts).
+    if (k === "driveAntigravity" || k === "geminiSignIn") continue;
     if (k === "sounds" && v && typeof v === "object") {
       merged.sounds = { ...current.sounds, ...(v as Partial<Settings["sounds"]>) };
     } else if (k === "agentTalk" && v && typeof v === "object") {

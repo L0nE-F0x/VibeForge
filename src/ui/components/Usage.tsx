@@ -1,5 +1,6 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { RefreshCw } from "lucide-react";
+import { isAntigravity } from "../../shared/antigravity.js";
 import type { PlanId, PlanPoint, PlanProvider, PlanSummary, UsagePeriod, UsageSource, UsageSummary } from "../../shared/api.js";
 import { planMark } from "../../shared/pixel.js";
 import { useEngines, useNow } from "../api.js";
@@ -177,6 +178,9 @@ export function PlanPanel({ plans, switcher, networkOn, onRefresh }: { plans: Pl
   const [busy, setBusy] = useState(false);
   const hot = hottestPlan(plans);
   const several = plans.providers.filter((provider) => provider.percent !== null).length > 1;
+  // Antigravity is here but Gemini isn't on the list: say how to bring it up, rather than leave it out unexplained.
+  const engines = useEngines().data ?? [];
+  const agyHint = !plans.providers.some((provider) => provider.id === "agy") && engines.some((engine) => engine.available && isAntigravity(engine));
   return (
     <div className="usage-panel">
       <div className="list-label usage-title">
@@ -187,6 +191,7 @@ export function PlanPanel({ plans, switcher, networkOn, onRefresh }: { plans: Pl
       {plans.providers.map((provider) => (
         <PlanBlock key={provider.id} provider={provider} hot={several && provider.id === hot?.id} now={now} />
       ))}
+      {agyHint && <div className="faint usage-note">{t("plans.agyHint")}</div>}
       <div className="usage-note plan-foot">
         <span className="faint grow">{networkOn ? t("plans.updated", { when: ago(plans.checkedAt, now, t) }) : t("plans.offNote")}</span>
         {networkOn && (
