@@ -6,6 +6,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+### Added
+
+- **Read Gemini limits with Antigravity's sign-in**, a new switch in Settings → Usage and activity, off. Turned on (it asks first), plan limits also ask Google for your Gemini limits with the sign-in Antigravity CLI saved on this machine, so the Gemini card keeps itself up to date like the others. It only reads how much of your plan is used and never runs a model, but Google's terms don't allow another app to use that sign-in, so it's your call for your own account. While it's off, `/usage` in Antigravity in a VibeForge terminal still fills the card.
+- **The Gemini card says how to show it.** With Antigravity CLI installed and no Gemini limits yet, plan limits say to run `/usage` in Antigravity in a VibeForge terminal, instead of leaving Gemini out unexplained.
+
 ### Fixed
 
 - **Settings → Phone ticks off step 4 once a phone is paired.** "Open it on your phone" never ticked, even with phones listed under Paired phones. It now ticks as soon as one is there.

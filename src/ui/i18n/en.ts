@@ -101,6 +101,7 @@ export const en = {
   "plans.refresh": "Refresh",
   "plans.none": "No signed-in coding plan on this machine.",
   "plans.offNote": "Claude, Grok and Kimi show here once plan limits are on in Settings → Usage and activity.",
+  "plans.agyHint": "Gemini: run /usage in Antigravity CLI in a VibeForge terminal to show its limits here.",
   "crash.title": "This view hit a problem",
 
   // ---------------------------------------------------------------- help
@@ -561,7 +562,7 @@ export const en = {
   "settings.usage": "Show token usage in the rail",
   "settings.usageHint": "Adds up what Claude Code, Codex, Grok Build, Gemini CLI and Muse record in their own logs on this machine. Nothing is sent anywhere.",
   "settings.planLimits": "Show plan limits",
-  "settings.planLimitsHint": "Shows each coding plan this machine is signed in to, and leaves the others out. Asks Anthropic, xAI, Moonshot, OpenAI and Meta at most every 3 minutes, with the sign-in that CLI already saved, and never renews or keeps it. Codex and Muse also show from their own logs, even while this is off. Gemini is never asked: Google's terms don't allow another app to use Antigravity's sign-in. Its limits show once you run /usage in Antigravity in a VibeForge terminal.",
+  "settings.planLimitsHint": "Shows each coding plan this machine is signed in to, and leaves the others out. Asks Anthropic, xAI, Moonshot, OpenAI and Meta at most every 3 minutes, with the sign-in that CLI already saved, and never renews or keeps it. Codex and Muse also show from their own logs, even while this is off. Gemini is asked only if you also turn on the switch below, which uses Antigravity's sign-in and isn't allowed by Google's terms. Otherwise its limits show once you run /usage in Antigravity in a VibeForge terminal.",
   "settings.activity": "Contribution graph on Home",
   "settings.activity.off": "Off",
   "settings.activity.git": "My commits",
@@ -1700,6 +1701,10 @@ export const en = {
   "agy.driveBody": "Google's terms say other apps shouldn't drive Antigravity, and Google can suspend the Google account that does. Until Google makes this clearer, we advise leaving this off.",
   "agy.turnOnAnyway": "Turn on anyway",
   "agy.readGoogle": "Google's FAQ",
+  "agy.signIn": "Read Gemini limits with Antigravity's sign-in",
+  "agy.signInHint": "Off for now. When on, plan limits also ask Google for your Gemini limits, with the sign-in Antigravity CLI saved here, so the card keeps itself up to date. Google's terms don't allow another app to use that sign-in, and Google can suspend the account. While off, run /usage in Antigravity in a VibeForge terminal instead. Needs Show plan limits.",
+  "agy.signInTitle": "Read Gemini limits with Antigravity's sign-in?",
+  "agy.signInBody": "This only reads how much of your Gemini plan is used, and never runs a model. Still, Google's terms say other apps shouldn't use Antigravity's sign-in, and Google can suspend the Google account that does. It's your call, for your own account.",
   "tasks.askedBy": "Asked by {name}, with vibeforge task.",
   "rail.orchestrator": "Viby",
   "rail.tip.orchestrator": "Viby: say or type what you want started, made or changed, and VibeForge does it (Ctrl+Shift+O from anywhere)",

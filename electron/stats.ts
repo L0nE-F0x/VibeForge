@@ -63,11 +63,12 @@ export class Stats {
     const local = settings.usage
       ? (await this.usage.scan()).sources.filter((source) => source.limits.length).map((source) => ({ id: source.id, limits: source.limits, at: source.limitsAt }))
       : [];
-    // Gemini: what Antigravity's own /usage last showed in a VibeForge terminal. Google is never asked.
+    // Gemini: what Antigravity's own /usage last showed in a VibeForge terminal. Google is asked
+    // too only when the person turned on reading it with Antigravity's sign-in.
     const gemini = settings.usage ? ctx.svc().antigravityQuota() : null;
     if (gemini) local.push({ id: "agy", limits: gemini.limits, at: gemini.at });
     if (!settings.planLimits && !local.length) return null;
-    const summary = await this.plans.summary({ network: settings.planLimits, local, fresh });
+    const summary = await this.plans.summary({ network: settings.planLimits, local, fresh, agy: settings.planLimits && Boolean(settings.geminiSignIn) });
     if (settings.quotaAlerts && settings.notify) {
       for (const alert of this.quotaAlerts.check(summary)) {
         ctx.log.info(`Plan alert: ${alert.plan} ${alert.window} at ${Math.floor(alert.percent)}%`);

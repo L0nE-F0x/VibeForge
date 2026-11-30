@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { codexReading, fullAt, parseClaude, parseCodexWham, parseGrok, parseKimi, parseMuse, PlanWatcher } from "../../src/core/plans.js";
+import { codexReading, fullAt, parseAgy, parseClaude, parseCodexWham, parseGrok, parseKimi, parseMuse, PlanWatcher } from "../../src/core/plans.js";
 
 const NOW = Date.parse("2026-09-27T12:00:00Z");
 const TOKEN = "t".repeat(40);
@@ -40,6 +40,36 @@ const ANSWERS: Record<string, unknown> = {
       ],
     },
   },
+  "daily-cloudcode-pa.googleapis.com": {
+    groups: [
+      {
+        groupName: "Gemini Models",
+        buckets: [
+          { bucketId: "gemini-weekly", remainingFraction: 0.8, resetTime: inHours(72), window: "weekly" },
+          { bucketId: "gemini-5h", remainingFraction: 0.75, resetTime: inHours(2), window: "5h" },
+        ],
+      },
+      {
+        groupName: "Claude and GPT models",
+        buckets: [
+          { bucketId: "3p-weekly", remainingFraction: 1, window: "weekly" },
+          { bucketId: "3p-5h", remainingFraction: 1, window: "5h" },
+        ],
+      },
+      {
+        groupName: "Gemini 4 Argon",
+        buckets: [
+          {
+            bucketId: "gemini-argon-wtu-weekly",
+            displayName: "Gemini 4 Argon Weekly Limit",
+            remainingFraction: 0.41,
+            resetTime: inHours(140),
+            window: "weekly",
+          },
+        ],
+      },
+    ],
+  },
   "api.kimi.com": {
     // As Kimi sends it: counts as strings, resets as resetTime.
     usage: { limit: "100", used: "40", remaining: "60", resetTime: inHours(90) },
@@ -71,6 +101,14 @@ describe("plan limits", () => {
     expect(grok).toMatchObject({ percent: 77, limiter: "GrokBuild", resetsAt: inHours(11) });
     expect(grok?.windows).toHaveLength(2);
 
+    const agy = parseAgy(ANSWERS["daily-cloudcode-pa.googleapis.com"] as Record<string, unknown>);
+    expect(agy).toMatchObject({ percent: 59, limiter: "Gemini 4 Argon", resetsAt: inHours(140) });
+    expect(agy?.windows.map((window) => [window.name, Math.round(window.percent)])).toEqual([
+      ["5-hour", 25],
+      ["7-day", 20],
+      ["Gemini 4 Argon", 59],
+    ]);
+
     const kimi = parseKimi(ANSWERS["api.kimi.com"] as Record<string, unknown>);
     expect(kimi).toMatchObject({ percent: 100, limiter: "5-hour", resetsAt: inHours(2) });
     expect(kimi?.windows.map((window) => [window.name, window.percent])).toEqual([
@@ -84,6 +122,7 @@ describe("plan limits", () => {
 
     expect(parseClaude({})).toBeNull();
     expect(parseGrok({ config: {} })).toBeNull();
+    expect(parseAgy({})).toBeNull();
 
     const codex = codexReading([
       { windowMinutes: 10080, usedPercent: 20, resetsAt: null },
@@ -316,7 +355,7 @@ describe("plan limits", () => {
     expect(followed.providers.find((provider) => provider.id === "codex")).toMatchObject({ percent: 80, readAt: loggedLater });
   });
 
-  it("never uses Antigravity's sign-in or asks Google, and still shows Gemini from this machine", async () => {
+  it("never uses Antigravity's sign-in or asks Google unless the person's switch allows it, and still shows Gemini from this machine", async () => {
     const home = signedInHome();
     // Signed in to Antigravity, both places it keeps its sign-in.
     write(path.join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token"), { access_token: TOKEN, expiry: inHours(2) });
@@ -347,6 +386,36 @@ describe("plan limits", () => {
     const off = await new PlanWatcher({ home, file, now: () => NOW, fetch: network.fetch, env: {} }).summary({ network: false, local });
     expect(off.providers.find((provider) => provider.id === "agy")).toMatchObject({ percent: 30 });
     expect(network.calls.map((call) => call.host).filter((host) => host.includes("google"))).toEqual([]);
+  });
+
+  it("asks Google for Gemini with Antigravity's sign-in only when the person turned it on", async () => {
+    const home = signedInHome();
+    write(path.join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token"), { access_token: TOKEN, expiry: inHours(2) });
+    const file = path.join(home, "plans.json");
+    const network = fakeNetwork();
+    const watcher = new PlanWatcher({ home, file, now: () => NOW, fetch: network.fetch, env: {} });
+
+    // Off: Google isn't asked, even with plan limits on.
+    const off = await watcher.summary({ network: true, local: [] });
+    expect(network.calls.filter((call) => call.host.includes("google"))).toEqual([]);
+    expect(off.providers.map((provider) => provider.id)).not.toContain("agy");
+
+    // On: asked once, with Antigravity's own sign-in, and the card shows Google's numbers.
+    const on = await watcher.summary({ network: true, local: [], fresh: true, agy: true });
+    const google = network.calls.filter((call) => call.host === "daily-cloudcode-pa.googleapis.com");
+    expect(google).toHaveLength(1);
+    expect(google[0].headers.Authorization).toBe(`Bearer ${TOKEN}`);
+    expect(on.providers.find((provider) => provider.id === "agy")).toMatchObject({ percent: 59, limiter: "Gemini 4 Argon" });
+
+    // Turned off again: Google isn't asked, and its numbers leave the list (they'd only go stale there).
+    const again = await watcher.summary({ network: true, local: [], fresh: true });
+    expect(network.calls.filter((call) => call.host.includes("google"))).toHaveLength(1);
+    expect(again.providers.find((provider) => provider.id === "agy")).toBeUndefined();
+
+    // On but plan limits off: nothing is asked at all.
+    const quiet = new PlanWatcher({ home, file: path.join(home, "quiet.json"), now: () => NOW, fetch: network.fetch, env: {} });
+    await quiet.summary({ network: false, local: [], agy: true });
+    expect(network.calls.filter((call) => call.host.includes("google"))).toHaveLength(1);
   });
 
   it("works out when a window fills at the recent pace", () => {
