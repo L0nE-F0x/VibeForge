@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+## [3.18.0] - 2026-11-30
+
+**3.18.0: your Gemini limits can keep themselves up to date again, if you choose, and Settings → Phone ticks off its last step.**
+
 ### Added
 
 - **Read Gemini limits with Antigravity's sign-in**, a new switch in Settings → Usage and activity, off. Turned on (it asks first), plan limits also ask Google for your Gemini limits with the sign-in Antigravity CLI saved on this machine, so the Gemini card keeps itself up to date like the others. It only reads how much of your plan is used and never runs a model, but Google's terms don't allow another app to use that sign-in, so it's your call for your own account. While it's off, `/usage` in Antigravity in a VibeForge terminal still fills the card.
@@ -1479,7 +1483,8 @@ curl -fsSL https://vibe-forge.net/install | bash
 
 The installer now installs the newest release rather than the latest commit.
 
-[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.17.3...HEAD
+[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.18.0...HEAD
+[3.18.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.18.0
 [3.17.3]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.17.3
 [3.17.2]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.17.2
 [3.17.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.17.1
