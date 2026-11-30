@@ -5,6 +5,13 @@ import type { LiveSession } from "./types.js";
 // Agents talking to each other: who can be reached, what to call them, and the words a message
 // arrives with. Pure; the MessageDesk (service/messages.ts) does the sending and the waiting.
 
+/**
+ * What a CLI is told when the other end is Antigravity CLI and a person hasn't let it in
+ * (Settings → Agents together; see src/shared/antigravity.ts).
+ */
+export const ANTIGRAVITY_HELD_BACK =
+  "Antigravity CLI is left out of CLIs talking to each other for now: Google's terms may not allow another app to drive it, and Google can suspend the account. A person can let it in from VibeForge's Settings → Agents together.";
+
 /** Longer than this, a message is saved to a file and the CLI is handed the path. */
 export const MESSAGE_INLINE_MAX = 8000;
 /** Messages between two CLIs, either way, before a person has to press Enter on the next one. */

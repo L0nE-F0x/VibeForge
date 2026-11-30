@@ -1,3 +1,4 @@
+import { isAntigravity } from "../../shared/antigravity.js";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -653,8 +654,19 @@ export class ServiceCore {
       prompt,
       priorTranscript,
       workingCopy,
-      talk: this.store.readSettings().agentTalk.on,
+      talk: this.talksFor(agent.engine),
     });
+  }
+
+  /**
+   * Whether a CLI on this engine is told about CLIs talking to each other: the setting is on, and
+   * the engine isn't Antigravity CLI held back by it (src/shared/antigravity.ts).
+   */
+  talksFor(engineId: string): boolean {
+    const talk = this.store.readSettings().agentTalk;
+    if (!talk.on) return false;
+    if (talk.antigravity) return true;
+    return !isAntigravity(this.store.readEngineRows().find((row) => row.id === engineId) ?? { id: engineId });
   }
 
   async launch(input: {

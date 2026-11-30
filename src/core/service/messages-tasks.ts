@@ -1,4 +1,4 @@
-import { cleanText, DEFAULT_WAIT_MS, sameName, taskReportText } from "../agent-talk.js";
+import { ANTIGRAVITY_HELD_BACK, cleanText, DEFAULT_WAIT_MS, sameName, taskReportText } from "../agent-talk.js";
 import { isCodingCli } from "../checkout.js";
 import { cwdAllowed } from "../places.js";
 import { replyLogFor } from "../replies.js";
@@ -110,6 +110,7 @@ export class HandedTasks {
     const agents = this.core.store.listAgents();
     const agent = findAgent(agents, input.agent);
     if (!agent) return { ok: false, error: `No agent called "${input.agent}".${agents.length ? ` Agents: ${agents.map((item) => item.id).join(", ")}.` : " There are no agents yet."}` };
+    if (this.roster.agentHeldBack(agent.engine) || this.roster.heldBack(input.fromPty)) return { ok: false, error: ANTIGRAVITY_HELD_BACK };
     const text = cleanText(input.text);
     if (!text) return { ok: false, error: "The task is empty." };
     const from = this.roster.list().find((item) => item.ptyId === input.fromPty) ?? null;

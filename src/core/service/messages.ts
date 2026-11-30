@@ -1,4 +1,4 @@
-import { cleanText, DEFAULT_WAIT_MS, messageText, resolveTarget, screenTail, type Answer, type Reachable } from "../agent-talk.js";
+import { ANTIGRAVITY_HELD_BACK, cleanText, DEFAULT_WAIT_MS, messageText, resolveTarget, screenTail, type Answer, type Reachable } from "../agent-talk.js";
 import { isCodingCli } from "../checkout.js";
 import { replyLogFor } from "../replies.js";
 import type { TalkState } from "../types.js";
@@ -116,6 +116,7 @@ export class MessageDesk {
       return Promise.resolve({ ok: false, error });
     }
     const to = found.to;
+    if (!person && (this.roster.heldBack(to.ptyId) || this.roster.heldBack(from?.ptyId))) return Promise.resolve({ ok: false, error: ANTIGRAVITY_HELD_BACK });
     const text = cleanText(input.text);
     if (!text) return Promise.resolve({ ok: false, error: "The message is empty." });
     if (this.delivery.isStopped(to.ptyId) || (from && this.delivery.isStopped(from.ptyId))) {

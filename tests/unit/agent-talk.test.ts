@@ -812,6 +812,42 @@ describe("a review loop and handing out tasks", () => {
     ctx.svc.close();
   });
 
+  it("leaves Antigravity CLI out of talking, reviews and tasks until a person lets it in", async () => {
+    let at = AT;
+    const repo = gitRepo();
+    const ctx = setup({ now: () => new Date(at) });
+    const rows = JSON.parse(fs.readFileSync(path.join(ctx.configRoot, "engines.json"), "utf8"));
+    rows.engines.push({ id: "agy", label: "Antigravity CLI", bin: "argy", args: [] });
+    fs.writeFileSync(path.join(ctx.configRoot, "engines.json"), JSON.stringify(rows));
+    const workspace = ctx.svc.addWorkspace(repo).workspaces[0];
+    await ctx.svc.saveAgent({ name: "Gem", brief: "b", engine: "agy", places: [repo] });
+    await ctx.svc.saveAgent({ name: "Helper", brief: "b", engine: "pasty", places: [repo] });
+    goAhead(ctx, { lead: "agy" });
+    const google = await ctx.svc.startEngine({ workspaceId: workspace.id, engineId: "agy" });
+    // The lead is Antigravity, so it is told nothing about the others and can't run vibeforge.
+    expect(ctx.spawns.at(-1)!.argv).toEqual(["/usr/bin/argy"]);
+    const other = await ctx.svc.startEngine({ workspaceId: workspace.id, engineId: "pasty" });
+    at += 5000;
+
+    const who = ctx.svc.whoIsHere(other.ptyId);
+    expect(who.clis.map((item) => item.handle)).toEqual(["pasty"]);
+    expect(who.agents.map((item) => item.handle)).toEqual(["helper"]);
+    const held = { ok: false, error: expect.stringContaining("Google's terms") };
+    expect(await ctx.svc.tell({ fromPty: other.ptyId, to: "agy", text: "Hi" })).toMatchObject(held);
+    expect(await ctx.svc.tell({ fromPty: google.ptyId, to: "pasty", text: "Hi" })).toMatchObject(held);
+    expect(await ctx.svc.handTask({ fromPty: other.ptyId, agent: "gem", text: "Tidy" })).toMatchObject(held);
+    expect(await ctx.svc.handTask({ fromPty: google.ptyId, agent: "helper", text: "Tidy" })).toMatchObject(held);
+    await expect(ctx.svc.startReview(other.ptyId, google.ptyId)).rejects.toThrow(/Google's terms/);
+    expect(ctx.sent).toEqual([]);
+    expect(ctx.svc.listTasks()).toEqual([]);
+
+    // Let in from Settings: it talks like the rest.
+    goAhead(ctx, { antigravity: true });
+    expect(ctx.svc.whoIsHere(other.ptyId).agents.map((item) => item.handle).sort()).toEqual(["gem", "helper"]);
+    expect(await ctx.svc.tell({ fromPty: other.ptyId, to: "agy", text: "Hi" })).toMatchObject({ ok: true });
+    ctx.svc.close();
+  });
+
   it("tells a CLI started in a Code pane about the others, where it takes instructions", async () => {
     const ctx = setup();
     const rows = JSON.parse(fs.readFileSync(path.join(ctx.configRoot, "engines.json"), "utf8"));

@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { cleanText, reviewReplyText, reviewRequestText, SETTLE_MS } from "../agent-talk.js";
+import { ANTIGRAVITY_HELD_BACK, cleanText, reviewReplyText, reviewRequestText, SETTLE_MS } from "../agent-talk.js";
 import { isCodingCli } from "../checkout.js";
 import type { TalkState } from "../types.js";
 import { diffSince, leaveOutUntouched } from "../vcs.js";
@@ -52,6 +52,7 @@ export class Reviews {
     const reviewer = this.core.live.get(reviewerPty);
     if (!author || !reviewer || !isCodingCli(author) || !isCodingCli(reviewer)) throw new Error("That CLI isn't running any more.");
     if (authorPty === reviewerPty) throw new Error("Pick another CLI to review the changes.");
+    if (this.roster.heldBack(authorPty) || this.roster.heldBack(reviewerPty)) throw new Error(ANTIGRAVITY_HELD_BACK);
     const changes = Boolean((await changesOf(this.core, authorPty)).trim());
     for (const [id, review] of this.reviews) if (review.authorPty === authorPty) this.reviews.delete(id);
     this.delivery.unstop(authorPty);

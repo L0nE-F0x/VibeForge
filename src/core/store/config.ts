@@ -320,6 +320,7 @@ export class Config {
         maxWorking: Math.max(1, count(raw.agentTalk?.maxWorking, 20, defaults.agentTalk.maxWorking)),
         maxHandOffs: Math.max(1, count(raw.agentTalk?.maxHandOffs, 50, defaults.agentTalk.maxHandOffs)),
         leadApplies: bool(raw.agentTalk?.leadApplies, defaults.agentTalk.leadApplies),
+        antigravity: bool(raw.agentTalk?.antigravity, false),
       },
       orchestrator: (() => {
         const effort = str(raw.orchestrator?.effort).trim().toLowerCase();

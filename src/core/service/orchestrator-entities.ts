@@ -1,3 +1,4 @@
+import { isAntigravity } from "../../shared/antigravity.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -835,6 +836,10 @@ export async function carryOutSettingsStep(deps: EntityStepDeps, step: Orchestra
     }
     const nextEngine = action.engine !== undefined ? action.engine : (current.engine || activePlanner);
     const changedEngine = action.engine !== undefined && action.engine !== (current.engine || activePlanner);
+    // Antigravity as planner is a person's own pick, made in Settings after Google's terms warning (src/shared/antigravity.ts).
+    if (changedEngine && isAntigravity(context.engines.find((e) => e.id === nextEngine))) {
+      throw new Error("Only you can make Antigravity my planner, in Settings → Viby: Google's terms may not allow another app to run it, and Google can suspend the account.");
+    }
     const nextModel = action.model !== undefined ? action.model : changedEngine ? "" : current.model;
     const keptEffort = action.effort !== undefined ? action.effort : changedEngine ? "" : (current.effort ?? "");
     // A new model keeps the effort only where it is still valid for it (an Antigravity id names its own).
@@ -969,7 +974,9 @@ export async function carryOutSettingsStep(deps: EntityStepDeps, step: Orchestra
     if (k === "sounds" && v && typeof v === "object") {
       merged.sounds = { ...current.sounds, ...(v as Partial<Settings["sounds"]>) };
     } else if (k === "agentTalk" && v && typeof v === "object") {
-      merged.agentTalk = { ...current.agentTalk, ...(v as Partial<Settings["agentTalk"]>) };
+      // Letting Antigravity in is a person's call in Settings, never Viby's (src/shared/antigravity.ts).
+      const { antigravity: _held, ...talk } = v as Partial<Settings["agentTalk"]>;
+      merged.agentTalk = { ...current.agentTalk, ...talk };
     } else if (k === "sync" && v && typeof v === "object") {
       merged.sync = { ...current.sync, ...(v as Partial<Settings["sync"]>) };
     } else if (k === "local" && v && typeof v === "object") {

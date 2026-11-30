@@ -354,6 +354,11 @@ export interface AgentTalkSettings {
   maxHandOffs: number;
   /** The CLI that handed a task out may apply its changes itself with `vibeforge apply`. */
   leadApplies: boolean;
+  /**
+   * Antigravity CLI may message, be messaged, review and take handed-out tasks. Off unless a person
+   * turns it on: Google's terms may not allow other apps to drive it (src/shared/antigravity.ts).
+   */
+  antigravity?: boolean;
 }
 
 /** The phone page. `token` is empty until the page is turned on. */

@@ -1,4 +1,5 @@
 import {
+  AlertTriangle,
   AudioLines,
   Check,
   ChevronDown,
@@ -25,11 +26,13 @@ import type {
   Settings,
   SettingsPatch,
 } from "../../shared/api.js";
+import { isAntigravity } from "../../shared/antigravity.js";
 import { cleanModel, effortForModel, effortLevels, modelOwnEffort } from "../../shared/launch-options.js";
 import { LOCAL_ENGINE_ID, isLocalConfigured, vibyLocalModel, vibyPlannerPatch } from "../../shared/local.js";
 import { brainKind, CONFIRMED_KEY, canOrchestrate, orchestratorVoiceWords, plannerFor } from "../../shared/orchestrator.js";
 import { call, useAgents, useEngines, useLive, useOrchestrator, useRoutines, useSettings, useSkills, useWorkspaces } from "../api.js";
 import { CallButton, CallMeterCells, callMood, LiveVibySprite, useCall, useCallToggle, useUnreadSaid } from "../call.js";
+import { useAntigravityPlannerCheck } from "../components/AntigravityNote.js";
 import { VibySprite } from "../components/Pixel.js";
 import { tipProps } from "../components/Tooltip.js";
 import { Button, Input, Modal, Notice, Popover, Spinner, useOverlayStack } from "../components/ui.js";
@@ -502,7 +505,11 @@ function PlannerModelLabel({ engineId, locked }: { engineId: string; locked: boo
       <span className="faint">{t("rail.cloud")}</span>
     </>
   );
-  const routeTip = localMode ? (isLocal ? t("orch.routeLocalTip") : t("orch.routeCloudTip")) : "";
+  const routeTip = [localMode ? (isLocal ? t("orch.routeLocalTip") : t("orch.routeCloudTip")) : "", !isLocal && isAntigravity(engine) ? t("agy.plannerNotice") : ""]
+    .filter(Boolean)
+    .join(" ");
+  // Antigravity as planner carries Google's terms warning wherever its name shows (src/shared/antigravity.ts).
+  const termsMark = !isLocal && isAntigravity(engine) && <AlertTriangle size={12} style={{ color: "var(--yellow)" }} />;
   // A call starting while the popover is open closes it for good, rather than it coming back on hang-up.
   useEffect(() => {
     if (locked) setAnchor(null);
@@ -516,6 +523,7 @@ function PlannerModelLabel({ engineId, locked }: { engineId: string; locked: boo
     return (
       <>
         <span className="viby-model locked" {...tipProps(routeTip ? `${t("orch.modelLocked")} ${routeTip}` : t("orch.modelLocked"))}>
+          {termsMark}
           <span>{engineLabel}</span>
           <span className="faint">·</span>
           <span className="mono">{modelLabel}</span>
@@ -535,6 +543,7 @@ function PlannerModelLabel({ engineId, locked }: { engineId: string; locked: boo
         {...tipProps(routeTip ? `${t("orch.plannerTip")} ${routeTip}` : t("orch.plannerTip"))}
         onClick={(event) => setAnchor(anchor ? null : event.currentTarget)}
       >
+        {termsMark}
         <span>{engineLabel}</span>
         <span className="faint">·</span>
         <span className="mono">{modelLabel}</span>
@@ -630,6 +639,7 @@ function ModelPopover({
   onClose: () => void;
 }) {
   const t = useT();
+  const antigravityCheck = useAntigravityPlannerCheck();
   const localReady = Boolean(local.enabled && isLocalConfigured(local));
   const planners = engines
     .filter((item) => canOrchestrate(item))
@@ -700,7 +710,8 @@ function ModelPopover({
               aria-checked={selected}
               disabled={!item.available && !selected}
               className="menu-item"
-              onClick={() => {
+              onClick={async () => {
+                if (!(await antigravityCheck(item, engineId))) return;
                 setCustom(false);
                 setTyped("");
                 const patch = vibyPlannerPatch(item.id, local, current);
@@ -709,6 +720,7 @@ function ModelPopover({
             >
               <span className="viby-menu-check">{selected && <Check size={13} />}</span>
               <span className="grow truncate">{item.id === LOCAL_ENGINE_ID ? t("local.title") : item.label}</span>
+              {isAntigravity(item) && <span className="faint small">{t("agy.notAdvised")}</span>}
               {!item.available && <span className="faint small">{item.id === LOCAL_ENGINE_ID ? t("local.notReadyShort") : t("common.notOnPath")}</span>}
             </button>
           );

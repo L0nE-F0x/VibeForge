@@ -6,6 +6,8 @@ import { call, useEngines, useOrchestrator, useSettings } from "../api.js";
 import { type Key, useT } from "../i18n/index.js";
 import { useAction } from "../state.js";
 import type { OrchestratorSettings, SettingsPatch } from "../../shared/api.js";
+import { isAntigravity } from "../../shared/antigravity.js";
+import { AntigravityPlannerNotice, useAntigravityPlannerCheck } from "./AntigravityNote.js";
 import { Field, Input, Notice, Segmented, Select, Toggle } from "./ui.js";
 
 const OTHER = "\u0000other";
@@ -18,6 +20,7 @@ export function OrchestratorCard() {
   const [save] = useAction(async (patch: SettingsPatch) => call("settings.save", patch), t("settings.saveFailed"));
   // Maestro's own view says where a new workspace goes when this is left empty.
   const view = useOrchestrator().data;
+  const antigravityCheck = useAntigravityPlannerCheck();
   if (!settings) return null;
   const current = settings.orchestrator;
   const local = settings.local;
@@ -38,7 +41,8 @@ export function OrchestratorCard() {
   const currentModel = isLocal ? local.vibyModel : (engineId === current.engine ? current.model : "");
   // Only the planner pick moves Viby between Local and Cloud (vibyPlannerPatch); a model or effort is the shown planner's.
   const saveOrchestrator = (orchestrator: OrchestratorSettings) => void save({ orchestrator });
-  const pickPlanner = (picked: string) => {
+  const pickPlanner = async (picked: string) => {
+    if (!(await antigravityCheck(planners.find((engine) => engine.id === picked), engineId))) return;
     const patch = vibyPlannerPatch(picked, local, current);
     if (patch.orchestrator || patch.local) void save(patch);
   };
@@ -49,12 +53,13 @@ export function OrchestratorCard() {
     <div className="card vstack" style={{ gap: 14 }}>
       <div className="form-grid">
         <Field label={t("orch.planner")} hint={t("orch.plannerHint")}>
-          <Select value={engineId} onChange={(event) => pickPlanner(event.target.value)}>
+          <Select value={engineId} onChange={(event) => void pickPlanner(event.target.value)}>
             {!planners.some((engine) => engine.id === engineId) && <option value={engineId}>{engineId}</option>}
             {planners.map((engine) => (
               <option key={engine.id} value={engine.id} disabled={!engine.available && engine.id !== engineId}>
                 {engine.id === LOCAL_ENGINE_ID ? t("local.title") : engine.label}
                 {engine.available ? "" : ` ${engine.id === LOCAL_ENGINE_ID ? t("local.notReadyShort") : t("common.notOnPath")}`}
+                {isAntigravity(engine) ? ` ${t("agy.notAdvised")}` : ""}
               </option>
             ))}
           </Select>
@@ -103,6 +108,7 @@ export function OrchestratorCard() {
           <FolderInput value={current.projectsFolder} placeholder={view?.projectsFolder ?? "~/Projects"} onChange={(projectsFolder) => void save({ orchestrator: { ...current, projectsFolder } })} />
         </Field>
       </div>
+      {isAntigravity(selectedEngine) && <AntigravityPlannerNotice />}
       {localMode && (
         <Notice>
           {isLocal

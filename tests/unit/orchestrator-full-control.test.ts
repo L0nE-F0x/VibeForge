@@ -829,4 +829,27 @@ describe("end-to-end Viby full-app control via TeamService", () => {
     expect(turn?.checks?.[2].details).toContain("safe local notes");
     await ctx.svc.close();
   });
+
+  it("won't make Antigravity its own planner, or let Antigravity into CLIs talking: those are a person's picks", async () => {
+    const ctx = withPlanner([
+      {
+        say: "Switching.",
+        steps: [
+          { kind: "settings", target: "viby.planner", prompt: "antigravity" },
+          { kind: "settings", target: "agentTalk", prompt: "on" },
+        ],
+      },
+    ]);
+    const file = path.join(ctx.configRoot, "engines.json");
+    const engines = JSON.parse(fs.readFileSync(file, "utf8")) as { engines: unknown[] };
+    engines.engines.push({ id: "agy", label: "Antigravity CLI", bin: "argy", args: [] });
+    fs.writeFileSync(file, JSON.stringify(engines));
+    const turn = await askAndRun(ctx, "Plan with Antigravity from now on");
+    const planner = turn?.steps?.[0];
+    expect(planner?.state).toBe("failed");
+    expect(planner?.error ?? "").toMatch(/Google.s terms/);
+    expect(ctx.svc.getSettings().orchestrator.engine).toBe("grok");
+    expect(ctx.svc.getSettings().agentTalk.antigravity).toBe(false);
+    ctx.svc.close();
+  });
 });

@@ -1,8 +1,10 @@
+import { ExternalLink } from "lucide-react";
+import { ANTIGRAVITY_TERMS_URL, isAntigravity } from "../../shared/antigravity.js";
 import { call, useEngines, useSettings } from "../api.js";
 import { useT } from "../i18n/index.js";
-import { useAction } from "../state.js";
+import { useAction, useConfirm } from "../state.js";
 import type { AgentTalkSettings } from "../../shared/api.js";
-import { Field, Segmented, Select, Toggle } from "./ui.js";
+import { Button, Field, Segmented, Select, Toggle } from "./ui.js";
 
 const MAX_MESSAGES = ["4", "8", "12", "20"] as const;
 const REVIEW_ROUNDS = ["1", "2", "3"] as const;
@@ -27,8 +29,14 @@ export function TalkCard() {
   const settings = useSettings().data;
   const engines = useEngines().data ?? [];
   const [save] = useAction(async (agentTalk: AgentTalkSettings) => call("settings.save", { agentTalk }), t("talk.saveFailed"));
+  const confirm = useConfirm();
   if (!settings) return null;
   const talk = settings.agentTalk;
+  // Letting Antigravity in is a person's call, made knowing Google's terms (src/shared/antigravity.ts).
+  const setAntigravity = async (antigravity: boolean) => {
+    if (antigravity && !(await confirm({ title: t("agy.talkTitle"), body: t("agy.talkBody"), confirm: t("agy.turnOnAnyway"), danger: true }))) return;
+    void save({ ...talk, antigravity });
+  };
   return (
     <div className="card vstack" style={{ gap: 14 }}>
       <Field hint={t("settings.agentTalkHint")}>
@@ -43,6 +51,7 @@ export function TalkCard() {
               <option key={engine.id} value={engine.id}>
                 {engine.label}
                 {engine.available ? "" : ` ${t("common.notOnPath")}`}
+                {isAntigravity(engine) && !talk.antigravity ? ` ${t("agy.notAdvised")}` : ""}
               </option>
             ))}
           </Select>
@@ -67,6 +76,14 @@ export function TalkCard() {
       </div>
       <Field hint={t("settings.leadAppliesHint")}>
         <Toggle checked={talk.leadApplies} disabled={!talk.on} onChange={(leadApplies) => void save({ ...talk, leadApplies })} label={t("settings.leadApplies")} />
+      </Field>
+      <Field hint={t("agy.talkHint")}>
+        <div className="hstack wrap" style={{ gap: 10 }}>
+          <Toggle checked={Boolean(talk.antigravity)} disabled={!talk.on} onChange={(on) => void setAntigravity(on)} label={t("agy.talk")} />
+          <Button size="sm" variant="ghost" icon={ExternalLink} onClick={() => void call("app.openExternal", ANTIGRAVITY_TERMS_URL)}>
+            {t("agy.readGoogle")}
+          </Button>
+        </div>
       </Field>
       <div className="form-grid">
         <Field label={t("settings.maxMessages")} hint={t("settings.maxMessagesHint")}>
