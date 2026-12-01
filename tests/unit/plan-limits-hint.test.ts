@@ -21,8 +21,6 @@ const PROVIDERS: Array<[RegExp, string]> = [
   [/(^|\.)kimi\.com$/, "Moonshot"],
   [/(^|\.)chatgpt\.com$/, "OpenAI"],
   [/(^|\.)meta\.ai$/, "Meta"],
-  // Asked only behind its own switch (Settings → "Read Gemini limits with Antigravity's sign-in").
-  [/(^|\.)googleapis\.com$/, "Google"],
 ];
 
 function askedHosts(): string[] {
@@ -32,15 +30,20 @@ function askedHosts(): string[] {
 
 describe("the Plan limits hint", () => {
   it("names the company behind every service the plan limits ask, in every language", () => {
+    const source = fs.readFileSync(path.join(repo, "src", "core", "plans.ts"), "utf8");
     const hosts = askedHosts();
     expect(hosts.length).toBeGreaterThan(0);
-    // Google is asked only with the person's own switch on: it uses Antigravity's sign-in, which its terms don't allow (src/shared/antigravity.ts).
-    expect(fs.readFileSync(path.join(repo, "src", "core", "plans.ts"), "utf8")).toMatch(/id: "agy",\n\s+optIn: true,/);
-    const names = hosts.map((host) => {
-      const provider = PROVIDERS.find(([pattern]) => pattern.test(host))?.[1];
-      expect(provider, `${host} has no provider name: add it here and to settings.planLimitsHint`).toBeDefined();
-      return provider as string;
-    });
+    // Gemini goes through the official `agy -p /usage` CLI, never reading Antigravity's OAuth token or calling googleapis.com directly.
+    expect(source).not.toMatch(/googleapis\.com|antigravity-oauth-token|secret-tool/);
+    expect(source).toContain('"-p", "/usage", "--output-format", "json"');
+    const names = [
+      ...hosts.map((host) => {
+        const provider = PROVIDERS.find(([pattern]) => pattern.test(host))?.[1];
+        expect(provider, `${host} has no provider name: add it here and to settings.planLimitsHint`).toBeDefined();
+        return provider as string;
+      }),
+      "Google",
+    ];
     for (const [language, catalog] of Object.entries({ en, de, es, fr, ja, pt, zh })) {
       const hint = catalog["settings.planLimitsHint"];
       for (const name of new Set(names)) expect(hint, `${language} leaves out ${name}`).toContain(name);

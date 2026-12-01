@@ -812,7 +812,7 @@ describe("a review loop and handing out tasks", () => {
     ctx.svc.close();
   });
 
-  it("leaves Antigravity CLI out of talking, reviews, tasks and routines until a person allows it", async () => {
+  it("lets Antigravity CLI take part in talking, reviews, tasks and routines out of the box", async () => {
     let at = AT;
     const repo = gitRepo();
     const ctx = setup({ now: () => new Date(at) });
@@ -824,48 +824,23 @@ describe("a review loop and handing out tasks", () => {
     await ctx.svc.saveAgent({ name: "Helper", brief: "b", engine: "pasty", places: [repo] });
     goAhead(ctx, { lead: "agy" });
     const google = await ctx.svc.startEngine({ workspaceId: workspace.id, engineId: "agy" });
-    // The lead is Antigravity, so it is told nothing about the others and can't run vibeforge.
-    expect(ctx.spawns.at(-1)!.argv).toEqual(["/usr/bin/argy"]);
     const other = await ctx.svc.startEngine({ workspaceId: workspace.id, engineId: "pasty" });
     at += 5000;
 
     const who = ctx.svc.whoIsHere(other.ptyId);
-    expect(who.clis.map((item) => item.handle)).toEqual(["pasty"]);
-    expect(who.agents.map((item) => item.handle)).toEqual(["helper"]);
-    const held = { ok: false, error: expect.stringContaining("Google's terms") };
-    expect(await ctx.svc.tell({ fromPty: other.ptyId, to: "agy", text: "Hi" })).toMatchObject(held);
-    expect(await ctx.svc.tell({ fromPty: google.ptyId, to: "pasty", text: "Hi" })).toMatchObject(held);
-    expect(await ctx.svc.handTask({ fromPty: other.ptyId, agent: "gem", text: "Tidy" })).toMatchObject(held);
-    expect(await ctx.svc.handTask({ fromPty: google.ptyId, agent: "helper", text: "Tidy" })).toMatchObject(held);
-    await expect(ctx.svc.startReview(other.ptyId, google.ptyId)).rejects.toThrow(/Google's terms/);
-    expect(ctx.sent).toEqual([]);
-    expect(ctx.svc.listTasks()).toEqual([]);
+    expect(who.clis.map((item) => item.handle).sort()).toEqual(["agy", "pasty"]);
+    expect(who.agents.map((item) => item.handle).sort()).toEqual(["gem", "helper"]);
+    expect(await ctx.svc.tell({ fromPty: other.ptyId, to: "agy", text: "Hi" })).toMatchObject({ ok: true });
+    expect(await ctx.svc.tell({ fromPty: google.ptyId, to: "pasty", text: "Hello back" })).toMatchObject({ ok: true });
+    expect(await ctx.svc.handTask({ fromPty: other.ptyId, agent: "gem", text: "Tidy" })).toMatchObject({ ok: true });
+    expect(await ctx.svc.startReview(other.ptyId, google.ptyId)).toMatchObject({ changes: false });
 
-    // A routine on it doesn't run, on its schedule or from Run now, and says why.
     const gem = ctx.svc.listAgents().find((agent) => agent.name === "Gem")!;
     await ctx.svc.saveAgent({ ...gem, allowRoutines: true });
     const routine = ctx.svc.saveRoutine({ name: "Nightly", agentId: gem.id, schedule: { kind: "every", minutes: 5 }, prompt: "Check" });
-    ctx.svc.store.writeRoutine({ ...ctx.svc.store.getRoutine(routine.id)!, lastFiredAt: null });
-    const spawned = ctx.spawns.length;
-    await ctx.svc.tick(new Date(at + 3600_000));
-    await expect(ctx.svc.runRoutineNow(routine.id)).rejects.toThrow(/Google's terms/);
-    expect(ctx.spawns).toHaveLength(spawned);
-    expect(ctx.svc.listRoutines()[0].issues).toEqual([expect.stringContaining("Google's terms")]);
-
-    // Allowed from Settings: it talks like the rest.
-    ctx.svc.saveSettings({ driveAntigravity: true });
     expect(ctx.svc.listRoutines()[0].issues).toEqual([]);
-    expect(ctx.svc.whoIsHere(other.ptyId).agents.map((item) => item.handle).sort()).toEqual(["gem", "helper"]);
-    expect(await ctx.svc.tell({ fromPty: other.ptyId, to: "agy", text: "Hi" })).toMatchObject({ ok: true });
-
-    // A message queued while it was busy doesn't go in once the switch is off again.
-    ctx.svc.onPtyActivity(google.ptyId, true);
-    expect(await ctx.svc.tell({ fromPty: other.ptyId, to: "agy", text: "Later" })).toMatchObject({ ok: true, delivered: "queued" });
-    ctx.svc.saveSettings({ driveAntigravity: false });
-    ctx.svc.onPtyActivity(google.ptyId, false);
-    at += 10_000;
-    await ctx.svc.pumpMessages();
-    expect(ctx.sent.map((item) => item.text).filter((text) => text.includes("Later"))).toEqual([]);
+    const launched = await ctx.svc.runRoutineNow(routine.id, {}, true);
+    expect("ptyId" in launched).toBe(true);
     ctx.svc.close();
   });
 

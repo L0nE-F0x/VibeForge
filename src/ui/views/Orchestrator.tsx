@@ -1,11 +1,11 @@
 import {
-  AlertTriangle,
   AudioLines,
   Check,
   ChevronDown,
   CircleAlert,
   ExternalLink,
   GitBranch,
+  Info,
   Keyboard,
   Mic,
   MicOff,
@@ -508,8 +508,8 @@ function PlannerModelLabel({ engineId, locked }: { engineId: string; locked: boo
   const routeTip = [localMode ? (isLocal ? t("orch.routeLocalTip") : t("orch.routeCloudTip")) : "", !isLocal && isAntigravity(engine) ? t("agy.plannerNotice") : ""]
     .filter(Boolean)
     .join(" ");
-  // Antigravity as planner carries Google's terms warning wherever its name shows (src/shared/antigravity.ts).
-  const termsMark = !isLocal && isAntigravity(engine) && <AlertTriangle size={12} style={{ color: "var(--yellow)" }} />;
+  // Antigravity as planner carries a subtle terms note wherever its name shows (src/shared/antigravity.ts).
+  const termsMark = !isLocal && isAntigravity(engine) && <Info size={12} className="faint" />;
   // A call starting while the popover is open closes it for good, rather than it coming back on hang-up.
   useEffect(() => {
     if (locked) setAnchor(null);

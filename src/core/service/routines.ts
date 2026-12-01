@@ -1,4 +1,3 @@
-import { ANTIGRAVITY_HELD_BACK } from "../agent-talk.js";
 import path from "node:path";
 import { typedIn } from "../../shared/terminal-input.js";
 import { isPathInside } from "../places.js";
@@ -326,7 +325,6 @@ export class RoutineDesk {
     const agent = this.core.store.getAgent(routine.agentId);
     if (!agent) throw new Error("The routine's agent no longer exists.");
     const target = this.core.resolveLaunchTarget({ engineId: agent.engine, fromAgent: true });
-    if (this.core.antigravityHeld(target.engineId)) throw new Error(ANTIGRAVITY_HELD_BACK);
     const engine = this.core.resolveEngine(target.engineId, { model: target.model });
     const decision = decideRunNow({
       allowRoutines: agent.allowRoutines,
@@ -481,8 +479,6 @@ export class RoutineDesk {
       const engine = agent
         ? (() => {
             const target = this.core.resolveLaunchTarget({ engineId: agent.engine, fromAgent: true });
-            // A routine on Antigravity CLI doesn't fire while VibeForge may not drive it (src/shared/antigravity.ts).
-            if (this.core.antigravityHeld(target.engineId)) return null;
             return this.core.resolveEngine(target.engineId, { model: target.model });
           })()
         : null;
@@ -885,8 +881,7 @@ export class RoutineDesk {
     const issues: string[] = [];
     if (!agent.allowRoutines) issues.push(`${agent.name} does not allow routines.`);
     const target = this.core.resolveLaunchTarget({ engineId: agent.engine, fromAgent: true });
-    if (this.core.antigravityHeld(target.engineId)) issues.push(ANTIGRAVITY_HELD_BACK);
-    else if (!this.core.resolveEngine(target.engineId, { model: target.model })) issues.push(this.core.engineMissingText(target.engineId));
+    if (!this.core.resolveEngine(target.engineId, { model: target.model })) issues.push(this.core.engineMissingText(target.engineId));
     if (!this.core.firstPlace(agent.places)) issues.push("None of the agent's allowed folders exist.");
     if (!isScheduleValid(routine.schedule)) issues.push("The schedule is not valid.");
     if (routine.timeoutMinutes !== null && !isRoutineTimeoutValid(routine.timeoutMinutes)) issues.push("Time limits must be between 5 minutes and 7 days.");

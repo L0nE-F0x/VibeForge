@@ -364,13 +364,12 @@ export class WorkspaceDesk {
    */
   private paneInstructions(engineId: string, folder: string): { instructions: string | null; allowVibeforge: boolean } {
     const talk = this.core.store.readSettings().agentTalk;
-    if (!this.core.talksFor(engineId)) return { instructions: null, allowVibeforge: false };
+    if (!talk.on) return { instructions: null, allowVibeforge: false };
     if (!talk.lead || talk.lead !== engineId) return { instructions: codePaneNote(), allowVibeforge: false };
     const rows = this.core.store.readEngineRows();
-    // Agents on Antigravity CLI stay off the team while it is held back (src/shared/antigravity.ts).
     const team = this.core.store
       .listAgents()
-      .filter((agent) => cwdAllowed(folder, agent.places) && this.core.talksFor(agent.engine))
+      .filter((agent) => cwdAllowed(folder, agent.places))
       .map((agent) => ({ id: agent.id, name: agent.name, engine: rows.find((row) => row.id === agent.engine)?.label ?? agent.engine, goodAt: agent.goodAt, tier: agent.tier }));
     return { instructions: leadNote({ team, ...talk }), allowVibeforge: true };
   }
@@ -431,7 +430,7 @@ export class WorkspaceDesk {
       agentId: agent?.id ?? null,
       continuedFrom: previous?.id ?? null,
       paneId: opts.paneId ?? null,
-      ...(agent ? { instructions: null, allowVibeforge: this.core.talksFor(agent.engine) } : this.paneInstructions(engine.row.id, workspace.path)),
+      ...(agent ? { instructions: null, allowVibeforge: Boolean(this.core.store.readSettings().agentTalk.on) } : this.paneInstructions(engine.row.id, workspace.path)),
       orchestrated: opts.orchestrated,
       setupCommand: opts.setupCommand,
       setupNotes: opts.setupNotes,

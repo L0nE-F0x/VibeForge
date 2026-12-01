@@ -25,7 +25,7 @@ function stats(settings: Partial<Settings>) {
   fs.writeFileSync(path.join(home, ".claude", ".credentials.json"), JSON.stringify({ claudeAiOauth: { accessToken: "made-up-token-for-the-test", expiresAt: Date.now() + 3_600_000 } }));
   vi.spyOn(os, "homedir").mockReturnValue(home);
   for (const name of ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "CODEX_HOME", "GEMINI_CLI_HOME", "CLAUDE_CONFIG_DIR", "KIMI_HOME", "MUSE_HOME"]) vi.stubEnv(name, "");
-  // Nor the desktop keyring (Antigravity's sign-in can live there): no secret-tool on this PATH.
+  // No `agy` binary on this PATH so the test never spawns the real CLI.
   vi.stubEnv("PATH", path.join(home, "no-bin"));
   const fetch = vi.fn(async (_url: string, _init?: RequestInit) => new Response("{}"));
   vi.stubGlobal("fetch", fetch);

@@ -1,4 +1,3 @@
-import { isAntigravity } from "../../shared/antigravity.js";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -654,32 +653,8 @@ export class ServiceCore {
       prompt,
       priorTranscript,
       workingCopy,
-      talk: this.talksFor(agent.engine),
+      talk: this.store.readSettings().agentTalk.on,
     });
-  }
-
-  /**
-   * Whether a CLI on this engine is told about CLIs talking to each other: the setting is on, and
-   * the engine isn't Antigravity CLI held back by it (src/shared/antigravity.ts).
-   */
-  talksFor(engineId: string): boolean {
-    return this.store.readSettings().agentTalk.on && !this.antigravityHeld(engineId);
-  }
-
-  /**
-   * Whether the CLI in this terminal is Antigravity CLI while VibeForge may not drive it on its
-   * own: CLIs messaging it, Viby starting it or typing into it, routines on it (src/shared/antigravity.ts).
-   */
-  antigravityHeldIn(ptyId: string | null | undefined): boolean {
-    const session = ptyId ? this.live.get(ptyId) : undefined;
-    if (!session) return false;
-    return this.antigravityHeld(session.programEngineId || (session.runId ? this.store.getRun(session.runId)?.engine : null));
-  }
-
-  /** As {@link antigravityHeldIn}, for an engine id. */
-  antigravityHeld(engineId: string | null | undefined): boolean {
-    if (!engineId || this.store.readSettings().driveAntigravity) return false;
-    return isAntigravity(this.store.readEngineRows().find((row) => row.id === engineId) ?? { id: engineId });
   }
 
   async launch(input: {
