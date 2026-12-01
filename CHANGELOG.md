@@ -1500,7 +1500,8 @@ curl -fsSL https://vibe-forge.net/install | bash
 
 The installer now installs the newest release rather than the latest commit.
 
-[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.18.1...HEAD
+[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.19.0...HEAD
+[3.19.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.19.0
 [3.18.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.18.1
 [3.18.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.18.0
 [3.17.3]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.17.3
