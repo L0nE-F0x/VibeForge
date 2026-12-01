@@ -1,0 +1,110 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <defs>
+    <!-- Deep matte obsidian studio backdrop (full-bleed, seamless under any OS mask) -->
+    <linearGradient id="bg" x1="256" y1="0" x2="256" y2="512" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#151318"/>
+      <stop offset="48%" stop-color="#0b0a0e"/>
+      <stop offset="100%" stop-color="#070709"/>
+    </linearGradient>
+
+    <!-- Warm radial forge hearth light behind the V -->
+    <radialGradient id="hearthGlow" cx="256" cy="268" r="248" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ff6b35" stop-opacity="0.34"/>
+      <stop offset="40%" stop-color="#e34818" stop-opacity="0.13"/>
+      <stop offset="74%" stop-color="#3a1208" stop-opacity="0.03"/>
+      <stop offset="100%" stop-color="#070709" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Radiant golden bloom behind the 4-point forge spark -->
+    <radialGradient id="sparkBloom" cx="256" cy="146" r="126" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fff6d6" stop-opacity="0.52"/>
+      <stop offset="32%" stop-color="#fca311" stop-opacity="0.21"/>
+      <stop offset="68%" stop-color="#ff6b35" stop-opacity="0.04"/>
+      <stop offset="100%" stop-color="#070709" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Sculpted 4-facet forged V gradients (top-left studio key light) -->
+    <linearGradient id="leftOuter" x1="94" y1="170" x2="256" y2="424" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fff0b5"/>
+      <stop offset="22%" stop-color="#ffbe33"/>
+      <stop offset="62%" stop-color="#ff6b35"/>
+      <stop offset="100%" stop-color="#dd3d14"/>
+    </linearGradient>
+    <linearGradient id="leftInner" x1="150" y1="170" x2="256" y2="386" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ff993b"/>
+      <stop offset="48%" stop-color="#d94616"/>
+      <stop offset="100%" stop-color="#8f2309"/>
+    </linearGradient>
+    <linearGradient id="rightInner" x1="356" y1="170" x2="256" y2="386" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fff4ca"/>
+      <stop offset="26%" stop-color="#fca311"/>
+      <stop offset="68%" stop-color="#ff6b35"/>
+      <stop offset="100%" stop-color="#d83f14"/>
+    </linearGradient>
+    <linearGradient id="rightOuter" x1="418" y1="170" x2="256" y2="424" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffc447"/>
+      <stop offset="32%" stop-color="#f56727"/>
+      <stop offset="72%" stop-color="#d43d14"/>
+      <stop offset="100%" stop-color="#a1270b"/>
+    </linearGradient>
+
+    <!-- Warm reflected glow along the inner V cradle -->
+    <radialGradient id="cradleBounce" cx="256" cy="236" r="115" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fff4cc" stop-opacity="0.34"/>
+      <stop offset="55%" stop-color="#fca311" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#ff6b35" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Precision metallic specular ridge highlights -->
+    <linearGradient id="ridgeLeft" x1="148" y1="172" x2="256" y2="378" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fffbe8" stop-opacity="0.90"/>
+      <stop offset="52%" stop-color="#ffd46b" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#ff6b35" stop-opacity="0.08"/>
+    </linearGradient>
+    <linearGradient id="ridgeRight" x1="364" y1="172" x2="256" y2="378" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fff8dc" stop-opacity="0.78"/>
+      <stop offset="52%" stop-color="#fca311" stop-opacity="0.36"/>
+      <stop offset="100%" stop-color="#ff6b35" stop-opacity="0.06"/>
+    </linearGradient>
+
+    <!-- Luminous white-gold 4-point forge spark -->
+    <linearGradient id="sparkFill" x1="256" y1="80" x2="256" y2="212" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="46%" stop-color="#fff5cf"/>
+      <stop offset="100%" stop-color="#fdb32b"/>
+    </linearGradient>
+
+    <filter id="vShadow" x="-25%" y="-25%" width="150%" height="150%">
+      <feDropShadow dx="0" dy="14" stdDeviation="16" flood-color="#000000" flood-opacity="0.75"/>
+    </filter>
+    <filter id="sparkGlow" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur in="SourceGraphic" stdDeviation="7.5" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+
+  <rect width="512" height="512" fill="url(#bg)"/>
+  <rect width="512" height="512" fill="url(#hearthGlow)"/>
+
+  <g transform="translate(0,2)">
+    <circle cx="256" cy="146" r="126" fill="url(#sparkBloom)"/>
+
+    <g filter="url(#vShadow)">
+      <polygon points="90,174 148,174 256,376 256,426" fill="url(#leftOuter)"/>
+      <polygon points="148,174 192,174 256,300 256,376" fill="url(#leftInner)"/>
+      <polygon points="364,174 320,174 256,300 256,376" fill="url(#rightInner)"/>
+      <polygon points="422,174 364,174 256,376 256,426" fill="url(#rightOuter)"/>
+      <polygon points="148,174 192,174 256,300 320,174 364,174 256,376" fill="url(#cradleBounce)"/>
+      <line x1="148" y1="175" x2="256" y2="376" stroke="url(#ridgeLeft)" stroke-width="2.5" stroke-linecap="round"/>
+      <line x1="364" y1="175" x2="256" y2="376" stroke="url(#ridgeRight)" stroke-width="2.2" stroke-linecap="round"/>
+      <line x1="91" y1="175" x2="191" y2="175" stroke="#fff9e2" stroke-opacity="0.82" stroke-width="2.4"/>
+      <line x1="321" y1="175" x2="421" y2="175" stroke="#fff3c8" stroke-opacity="0.68" stroke-width="2.4"/>
+    </g>
+
+    <path d="M 256 80 C 260.5 125, 277 141.5, 322 146 C 277 150.5, 260.5 167, 256 212 C 251.5 167, 235 150.5, 190 146 C 235 141.5, 251.5 125, 256 80 Z" fill="url(#sparkFill)" filter="url(#sparkGlow)"/>
+    <path d="M 256 112 C 258.2 134, 266 143.8, 288 146 C 266 148.2, 258.2 158, 256 180 C 253.8 158, 246 148.2, 224 146 C 246 143.8, 253.8 134, 256 112 Z" fill="#ffffff" opacity="0.72"/>
+  </g>
+</svg>

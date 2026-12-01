@@ -40,7 +40,7 @@ export function companionWire(ctx: MainContext, stats: Pick<Stats, "planSummary"
     service: ctx.svc(),
     supervisor: ctx.supervisor,
     root: path.join(ctx.appRoot, "companion"),
-    icon: ctx.iconPath,
+    icon: path.join(ctx.appRoot, "companion", "icons", "icon-512.png"),
     log: (line: string) => ctx.log.info(line),
     plans: () => stats.planSummary(false),
     hear: (pcm: Buffer, prompt: string) => voice.transcribe(pcm, prompt),

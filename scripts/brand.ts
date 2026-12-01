@@ -3,7 +3,8 @@
 //
 //   node scripts/brand.ts
 //
-// Writes resources/icon.svg and icon.png, site/assets/icon.svg, apple-touch-icon.png, og.svg and
+// Writes resources/icon.svg and icon.png, companion/icons/*.png (from companion/icons/*.svg),
+// site/assets/icon.svg, apple-touch-icon.png, og.svg and
 // og.png, site/favicon.ico, and the inline wordmark and marks in site/index.html and site/404.html
 // (between brand:* markers). PNGs need rsvg-convert (librsvg); the OG text uses JetBrains Mono
 // from the system.
@@ -84,6 +85,13 @@ write("site/assets/icon.svg", icon);
 png("resources/icon.svg", "resources/icon.png", 512);
 png("resources/icon.svg", "site/assets/apple-touch-icon.png", 180);
 favicon("resources/icon.svg", "site/favicon.ico", [16, 32, 48]);
+
+// ---- the phone companion PWA icons (full-bleed obsidian & forged V, standard + maskable safe zone)
+png("companion/icons/icon.svg", "companion/icons/icon-512.png", 512);
+png("companion/icons/icon.svg", "companion/icons/icon-192.png", 192);
+png("companion/icons/icon.svg", "companion/icons/apple-touch-icon.png", 180);
+png("companion/icons/icon-maskable.svg", "companion/icons/icon-maskable-512.png", 512);
+png("companion/icons/icon-maskable.svg", "companion/icons/icon-maskable-192.png", 192);
 
 // ---- the social image
 const w = wordmark();
