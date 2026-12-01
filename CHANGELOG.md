@@ -6,6 +6,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+### Added
+
+- **Answer a CLI's question from the phone.** When a CLI stops to ask, such as "Run this command? 1. Yes … 4. No", the phone shows each answer as a button under its screen. Tapping one is the same as pressing that number at the computer. A CLI that only moves its highlight to the number also gets the Enter that confirms it. A row of ↑ ↓ Enter Esc Tab keys sits under every live CLI for anything else, and a (y/n) question gets Yes and No. Only those keys can be pressed, and never into a plain shell.
+- **Call Viby from the phone.** A new **Call** button in Viby on the phone starts a call like the one on the computer: talk, pause, and Viby answers out loud in its own voice, until you say "hang up" or tap Hang up. "Go" and "cancel" answer a plan that is waiting, Viby speaks up when a CLI finishes, and the call can be muted. The phone does the listening. The computer's own speech-to-text hears you and its Piper voice speaks, so nothing leaves your machines. Keep the phone's screen open during a call: a locked phone stops listening, and the computer ends the call 20 seconds after the phone stops checking in. Starting a call at the computer ends one on the phone.
+
 ## [3.18.1] - 2026-12-01
 
 **3.18.1: The phone companion gets a new home-screen icon built for Android and iOS.**

@@ -169,6 +169,7 @@ function actions(orchestrator: OrchestratorActions, hear?: CompanionActions["hea
     session: async () => ({ ptyId: "p", runId: "r", title: "", detail: "", state: "waiting", changes: null, screen: "", canSend: true, stop: "end" }),
     send: async () => ({ working: false, ptyId: "p", runId: "r" }),
     stop: async () => undefined,
+    key: async () => undefined,
     launch: async () => ({ ptyId: "p", runId: "r" }),
     plans: async () => null,
     orchestrator,
@@ -327,7 +328,7 @@ describe("the phone page's Orchestrator routes", () => {
   it("sends the computer no more than three minutes of the phone's speech", () => {
     const page = fs.readFileSync(path.join(import.meta.dirname, "../../companion/js/mic.js"), "utf8");
     const constants = page.match(/^const (MIC_MAX_SECONDS|HEAR_RATE) = .*$/gm) ?? [];
-    const toPcm = page.match(/^function toPcm\([\s\S]*?^}$/m)?.[0];
+    const toPcm = page.match(/^(?:export )?function toPcm\([\s\S]*?^}$/m)?.[0]?.replace(/^export /, "");
     expect(constants).toHaveLength(2);
     expect(toPcm).toBeTruthy();
     const make = new Function(`${constants.join("\n")}\n${toPcm}\nreturn toPcm;`)() as (chunks: Float32Array[], length: number, rate: number) => Int16Array;

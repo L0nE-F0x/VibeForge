@@ -129,6 +129,7 @@ function actions(patch: Partial<CompanionActions> = {}): CompanionActions {
     session: async () => ({ ptyId: "p", runId: "r", title: "Atlas", detail: "Claude", state: "waiting", changes: null, screen: "hello", canSend: true, stop: "end" }),
     send: async () => ({ working: false, ptyId: "p", runId: "r" }),
     stop: async () => undefined,
+    key: async () => undefined,
     launch: async () => ({ ptyId: "p2", runId: "r2" }),
     plans: async () => null,
     orchestrator: {

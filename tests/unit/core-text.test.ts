@@ -18,6 +18,8 @@ const INTERNAL = [
   // Reading the speech detector's file: caught where it is read, and logged; the call then listens by loudness.
   /speech detector/,
   /^whisper-server/,
+  // Piper failing to speak for a phone call: caught where it is spoken, and logged; Viby's words still show on the phone.
+  /^piper exited/,
   /answered X/,
   /^GitHub sent no contribution calendar\.$/,
   /^Could not (make the copy|read the copy's changes)/,

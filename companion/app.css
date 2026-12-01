@@ -1350,3 +1350,64 @@ html.keyboard .credit { display: none; }
 @media (prefers-reduced-motion: reduce) {
   .px, .session.waiting::before, .install, .sheet, .mic.live { animation: none; }
 }
+
+/* A CLI waiting on a menu: one button per answer, its number first. */
+.choices { gap: 6px; margin: 0 0 12px; padding: 10px 12px; }
+.choices p { margin: 0; }
+.choice {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  width: 100%;
+  text-align: left;
+  white-space: normal;
+  line-height: 1.35;
+  padding: 9px 12px;
+}
+.choice-key { flex: none; font-family: var(--font-mono); color: var(--amber); min-width: 1ch; }
+/* Two lines of an answer at most: the whole of it is on the screen above. */
+.choice-label {
+  flex: 1 1 auto;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+}
+
+/* Keys under a live CLI's screen, as at its keyboard. */
+.keys { display: flex; gap: 6px; margin: 0 0 12px; }
+.keys .key { flex: 1 1 0; min-width: 0; padding: 8px 4px; font-family: var(--font-mono); }
+
+/* A call with Viby: the whole screen while it is on, so it can't be mistaken for typing. */
+.call-screen {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: max(24px, env(safe-area-inset-top)) 20px max(20px, env(safe-area-inset-bottom));
+  background: var(--bg);
+  overflow: auto;
+}
+.call-head { display: flex; align-items: center; gap: 12px; }
+.call-head h2 { margin: 0; font-size: 22px; }
+.call-mark svg { width: 40px; height: 40px; }
+.call-status { margin: 12px 0 0; font: 600 20px/1.3 var(--font-mono); color: var(--fg); }
+.call-screen[data-phase="speaking"] .call-status,
+.call-screen[data-phase="hearing"] .call-status { color: var(--amber); }
+.call-screen[data-phase="thinking"] .call-status,
+.call-screen[data-phase="transcribing"] .call-status { color: var(--ember-core); }
+.call-meter { display: flex; gap: 4px; height: 14px; }
+.call-meter i { flex: 1 1 0; background: var(--line); }
+.call-meter i.on { background: var(--amber); box-shadow: 0 0 6px var(--amber); }
+.call-lines { display: flex; flex-direction: column; gap: 10px; flex: 1 1 auto; min-height: 0; overflow: auto; }
+.call-line { margin: 0; padding: 12px; border: 1px solid var(--line); background: var(--bg-deep); white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.45; }
+.call-said { border-color: var(--ember-core); }
+.call-waiting { margin: 0; color: var(--amber); font-family: var(--font-mono); }
+.call-hint { margin: 0; }
+.call-actions { display: flex; gap: 8px; }
+.call-actions > button { flex: 1 1 0; min-height: 52px; }
+.call-open { flex: none; padding-inline: 14px; }

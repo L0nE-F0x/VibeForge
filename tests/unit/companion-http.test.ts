@@ -27,6 +27,7 @@ function actions(patch: Partial<CompanionActions> = {}): CompanionActions {
     session: async () => ({ ptyId: "p", runId: "r", title: "", detail: "", state: "waiting", changes: null, screen: "", canSend: true, stop: "end" }),
     send: async () => ({ working: false, ptyId: "p", runId: "r" }),
     stop: async () => undefined,
+    key: async () => undefined,
     launch: async () => ({ ptyId: "p", runId: "r" }),
     plans: async () => null,
     orchestrator: {} as CompanionActions["orchestrator"],
@@ -671,6 +672,39 @@ describe("what the phone page sends over a slow link", () => {
       expect(launched).toEqual(["[2Jhello"]);
       // Only control characters is nothing to send.
       expect((await post("/api/send", { ptyId: "p", runId: "r", text: "\x03\x04" })).status).toBe(400);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("presses only the keys it knows in a session's terminal, never bytes the phone made up", async () => {
+    const token = newCompanionToken();
+    const pressed: Array<{ ptyId: string; key: string }> = [];
+    const server = await startCompanionHttp({
+      port: 0,
+      token,
+      root: path.join(import.meta.dirname, "../../companion"),
+      icon: null,
+      actions: actions({
+        key: async (input) => {
+          pressed.push(input);
+        },
+      }),
+    });
+    const post = (route: string, body: unknown) => request(server.port, route, { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    try {
+      expect((await post("/api/key", { ptyId: "p", key: "2" })).status).toBe(200);
+      expect((await post("/api/key", { ptyId: "p", key: "enter" })).status).toBe(200);
+      for (const key of ["\x1b[A", "\r", "0", "10", "rm -rf ~\r", "toString", "__proto__", null, 3]) expect((await post("/api/key", { ptyId: "p", key })).status, String(key)).toBe(400);
+      expect((await post("/api/key", { key: "1" })).status).toBe(400);
+      expect(pressed).toEqual([
+        { ptyId: "p", key: "2" },
+        { ptyId: "p", key: "enter" },
+      ]);
+      // Unpaired, nothing is pressed.
+      const stranger = await request(server.port, "/api/key", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ptyId: "p", key: "1" }) });
+      expect(stranger.status).toBe(401);
+      expect(pressed).toHaveLength(2);
     } finally {
       await server.close();
     }

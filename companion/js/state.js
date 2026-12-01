@@ -178,6 +178,9 @@ export const state = {
  * @property {HTMLTextAreaElement} prompt
  * @property {HTMLButtonElement} send
  * @property {HTMLButtonElement} stop
+ * @property {HTMLDivElement} choices The answers a CLI is waiting on, as buttons.
+ * @property {string | null} choicesKey
+ * @property {HTMLDivElement} keys Enter, Esc and the arrows, for a CLI live in its terminal.
  * @property {Map<string, { key: string, node: HTMLElement }>} orchTurns
  * @property {string | null} orchTurnsKey
  * @property {HTMLSelectElement} planner
@@ -219,6 +222,7 @@ export const state = {
  * @property {HTMLButtonElement} micCancel
  * @property {HTMLDivElement} micNote
  * @property {HTMLButtonElement} mic
+ * @property {HTMLButtonElement} callOpen Starts a call with Viby.
  * @property {HTMLButtonElement} say
  * @property {HTMLInputElement} orchImageInput
  * @property {HTMLButtonElement} orchAttach
