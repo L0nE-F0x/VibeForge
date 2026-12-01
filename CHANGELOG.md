@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+## [3.19.0] - 2026-12-01
+
+**3.19.0: answer a CLI's question from your phone, and call Viby from it.**
+
 ### Added
 
 - **Answer a CLI's question from the phone.** When a CLI stops to ask, such as "Run this command? 1. Yes … 4. No", the phone shows each answer as a button under its screen. Tapping one is the same as pressing that number at the computer. A CLI that only moves its highlight to the number also gets the Enter that confirms it. A row of ↑ ↓ Enter Esc Tab keys sits under every live CLI for anything else, and a (y/n) question gets Yes and No. Only those keys can be pressed, and never into a plain shell.
