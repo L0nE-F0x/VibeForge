@@ -368,8 +368,9 @@ export type BrainKind = "grok" | "claude" | "codex" | "agy" | "local";
 /**
  * The CLI that plans: the one picked in Settings while it is on this machine; until one is picked
  * (or once it's gone), Grok Build, else the first CLI here that can plan, so a machine with only
- * Claude Code plans with Claude Code. Antigravity CLI plans only when picked: Google's terms may
- * not allow another app to run it (src/shared/antigravity.ts). Empty when none can.
+ * Claude Code plans with Claude Code. Antigravity CLI plans only when picked manually: Viby's
+ * multi-step planning loop is a gray area under Google's Antigravity terms clause (b)
+ * (src/shared/antigravity.ts). Empty when none can.
  */
 export function plannerFor(picked: string, engines: ReadonlyArray<Pick<EngineRow, "id" | "bin"> & { available: boolean }>): string {
   const usable = engines.filter((engine) => engine.available && canOrchestrate(engine));

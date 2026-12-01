@@ -830,7 +830,7 @@ describe("end-to-end Viby full-app control via TeamService", () => {
     await ctx.svc.close();
   });
 
-  it("won't make Antigravity its own planner, or let Antigravity into CLIs talking: those are a person's picks", async () => {
+  it("won't make Antigravity its own planner, while still starting and messaging Antigravity freely", async () => {
     const answers: Array<Record<string, unknown>> = [
       {
         say: "Switching.",
@@ -848,11 +848,10 @@ describe("end-to-end Viby full-app control via TeamService", () => {
     const turn = await askAndRun(ctx, "Plan with Antigravity from now on");
     const planner = turn?.steps?.[0];
     expect(planner?.state).toBe("failed");
-    expect(planner?.error ?? "").toMatch(/Google.s terms/);
+    expect(planner?.error ?? "").toMatch(/clause b/i);
     expect(ctx.svc.getSettings().orchestrator.engine).toBe("grok");
-    expect(ctx.svc.getSettings().driveAntigravity).toBe(false);
 
-    // Nor start Antigravity, or type into it, while VibeForge may not drive it.
+    // Driving Antigravity (starting it or telling it what to do) works out of the box.
     const repo = gitRepo("ws-agy");
     ctx.svc.addWorkspace(repo);
     const pane = await ctx.svc.startEngine({ workspaceId: ctx.svc.listWorkspaces().workspaces[0].id, engineId: "agy" });
@@ -865,12 +864,8 @@ describe("end-to-end Viby full-app control via TeamService", () => {
     });
     const spawned = ctx.spawns.length;
     const started = await askAndRun(ctx, "Start Antigravity in ws-agy and tell the other one to run the tests");
-    expect(started?.steps?.map((step) => [step.state, /Google's terms/.test(step.error ?? "")])).toEqual([
-      ["failed", true],
-      ["failed", true],
-    ]);
-    expect(ctx.spawns).toHaveLength(spawned);
-    expect(ctx.sent.filter((item) => item.ptyId === pane.ptyId)).toEqual([]);
+    expect(started?.steps?.map((step) => step.state)).toEqual(["done", "done"]);
+    expect(ctx.spawns.length).toBe(spawned + 1);
     ctx.svc.close();
   });
 });

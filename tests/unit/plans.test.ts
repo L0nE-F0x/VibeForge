@@ -109,6 +109,40 @@ describe("plan limits", () => {
       ["Gemini 4 Argon", 59],
     ]);
 
+    // Real `agy -p /usage --output-format json` shape (agy 1.5.20: `command.data.groups` with `name` and `id`).
+    const agyCli = parseAgy({
+      conversation_id: "",
+      status: "SUCCESS",
+      command: {
+        name: "usage",
+        data: {
+          groups: [
+            {
+              name: "Gemini Models",
+              buckets: [
+                { id: "gemini-weekly", name: "Weekly Limit Remaining", window: "weekly", remaining_fraction: 0.99, reset_time: inHours(160) },
+                { id: "gemini-5h", name: "Five Hour Limit Remaining", window: "5h", remaining_fraction: 0.95, reset_time: inHours(4) },
+              ],
+            },
+            {
+              name: "Claude and GPT models",
+              buckets: [
+                { id: "3p-weekly", name: "Weekly Limit Remaining", window: "weekly", remaining_fraction: 0.9473, reset_time: inHours(150) },
+                { id: "3p-5h", name: "Five Hour Limit Remaining", window: "5h", remaining_fraction: 0.8946, reset_time: inHours(2) },
+              ],
+            },
+          ],
+        },
+      },
+    });
+    expect(agyCli).toMatchObject({ percent: 10.5, limiter: "Claude & GPT 5-hour", resetsAt: inHours(2) });
+    expect(agyCli?.windows.map((window) => [window.name, window.percent])).toEqual([
+      ["5-hour", 5],
+      ["7-day", 1],
+      ["Claude & GPT 5-hour", 10.5],
+      ["Claude & GPT 7-day", 5.3],
+    ]);
+
     const kimi = parseKimi(ANSWERS["api.kimi.com"] as Record<string, unknown>);
     expect(kimi).toMatchObject({ percent: 100, limiter: "5-hour", resetsAt: inHours(2) });
     expect(kimi?.windows.map((window) => [window.name, window.percent])).toEqual([
@@ -355,24 +389,24 @@ describe("plan limits", () => {
     expect(followed.providers.find((provider) => provider.id === "codex")).toMatchObject({ percent: 80, readAt: loggedLater });
   });
 
-  it("never uses Antigravity's sign-in or asks Google unless the person's switch allows it, and still shows Gemini from this machine", async () => {
+  it("never reads Antigravity's OAuth tokens or calls googleapis.com, drops v1 entries, and still shows local /usage readings", async () => {
     const home = signedInHome();
-    // Signed in to Antigravity, both places it keeps its sign-in.
+    // Even if Antigravity OAuth files exist on disk, VibeForge ignores them completely.
     write(path.join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token"), { access_token: TOKEN, expiry: inHours(2) });
     write(path.join(home, ".gemini", "antigravity", "antigravity-oauth-token"), { access_token: TOKEN, expiry: inHours(2) });
     const file = path.join(home, "plans.json");
-    // A plans.json from 3.17.2: Gemini's numbers from Google, and its day's line.
+    // A plans.json from 3.17.2: Gemini's numbers from Google's private API, and its day's line.
     write(file, {
       last: { agy: { reading: { percent: 59, limiter: "Gemini 4 Argon", resetsAt: inHours(140), windows: [{ name: "Gemini 4 Argon", percent: 59, resetsAt: inHours(140) }] }, readAt: new Date(NOW - 60_000).toISOString() } },
       history: { agy: [{ t: new Date(NOW - 60_000).toISOString(), percent: 59 }] },
       noPlan: {},
     });
     const network = fakeNetwork();
+    // Empty PATH -> no `agy` binary found -> never spawns anything or hits Google.
     const watcher = new PlanWatcher({ home, file, now: () => NOW, fetch: network.fetch, env: {} });
     const summary = await watcher.summary({ network: true, local: [] });
     expect(network.calls.map((call) => call.host).filter((host) => host.endsWith("googleapis.com") || host.includes("google"))).toEqual([]);
-    expect(network.calls.every((call) => !JSON.stringify(call.headers).includes(TOKEN) || call.host !== "daily-cloudcode-pa.googleapis.com")).toBe(true);
-    // The old Google numbers are gone, from the list and from disk.
+    // The old v1 Google numbers are gone, from the list and from disk.
     expect(summary.providers.map((provider) => provider.id)).not.toContain("agy");
     const saved = JSON.parse(fs.readFileSync(file, "utf8"));
     expect(saved.v).toBe(2);
@@ -388,34 +422,97 @@ describe("plan limits", () => {
     expect(network.calls.map((call) => call.host).filter((host) => host.includes("google"))).toEqual([]);
   });
 
-  it("asks Google for Gemini with Antigravity's sign-in only when the person turned it on", async () => {
-    const home = signedInHome();
-    write(path.join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token"), { access_token: TOKEN, expiry: inHours(2) });
+  it("asks Gemini limits through unmodified `agy -p /usage --output-format json` when on PATH and plan limits are on", async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "vibeforge-plans-"));
+    const binDir = path.join(home, "bin");
+    fs.mkdirSync(binDir, { recursive: true });
+    const stub = path.join(binDir, "agy");
+    const agyJson = JSON.stringify({
+      conversation_id: "",
+      status: "SUCCESS",
+      command: {
+        name: "usage",
+        data: {
+          groups: [
+            {
+              name: "Gemini Models",
+              buckets: [
+                { id: "gemini-weekly", name: "Weekly Limit Remaining", window: "weekly", remaining_fraction: 0.72, reset_time: inHours(96) },
+                { id: "gemini-5h", name: "Five Hour Limit Remaining", window: "5h", remaining_fraction: 0.6, reset_time: inHours(3) },
+              ],
+            },
+          ],
+        },
+      },
+    });
+    fs.writeFileSync(stub, `#!/bin/sh\nprintf '%s' '${agyJson}'\n`, { mode: 0o755 });
+
     const file = path.join(home, "plans.json");
     const network = fakeNetwork();
-    const watcher = new PlanWatcher({ home, file, now: () => NOW, fetch: network.fetch, env: {} });
+    // Exercises the real `spawnCli` path against the stub binary on PATH.
+    const realWatcher = new PlanWatcher({ home, file, now: () => NOW, fetch: network.fetch, env: { PATH: binDir } });
+    // Plan limits off: never spawns `agy`.
+    expect((await realWatcher.summary({ network: false })).providers).toEqual([]);
+    // Plan limits on: spawns `agy -p /usage --output-format json` and parses live windows.
+    const live = await realWatcher.summary({ network: true });
+    expect(network.calls).toEqual([]);
+    expect(live.providers).toHaveLength(1);
+    expect(live.providers[0]).toMatchObject({ id: "agy", percent: 40, limiter: "5-hour", resetsAt: inHours(3), problem: null });
+    expect(live.providers[0].windows.map((w) => [w.name, w.percent])).toEqual([
+      ["5-hour", 40],
+      ["7-day", 28],
+    ]);
 
-    // Off: Google isn't asked, even with plan limits on.
-    const off = await watcher.summary({ network: true, local: [] });
-    expect(network.calls.filter((call) => call.host.includes("google"))).toEqual([]);
-    expect(off.providers.map((provider) => provider.id)).not.toContain("agy");
+    // Mocked `runCli` covering auth, rate-limit, empty-plan, unreadable and offline outcomes.
+    let now = NOW;
+    const calls: Array<{ bin: string; args: readonly string[] }> = [];
+    let reply = { code: 1 as number | null, stdout: "", stderr: "authentication required" };
+    const watcher = new PlanWatcher({
+      home,
+      file: path.join(home, "mocked.json"),
+      now: () => now,
+      fetch: network.fetch,
+      env: { PATH: binDir },
+      runCli: async (bin, args) => {
+        calls.push({ bin, args });
+        return reply;
+      },
+    });
 
-    // On: asked once, with Antigravity's own sign-in, and the card shows Google's numbers.
-    const on = await watcher.summary({ network: true, local: [], fresh: true, agy: true });
-    const google = network.calls.filter((call) => call.host === "daily-cloudcode-pa.googleapis.com");
-    expect(google).toHaveLength(1);
-    expect(google[0].headers.Authorization).toBe(`Bearer ${TOKEN}`);
-    expect(on.providers.find((provider) => provider.id === "agy")).toMatchObject({ percent: 59, limiter: "Gemini 4 Argon" });
+    // Installed but never signed in: hidden cleanly (no broken card), cached inside FRESH_MS.
+    expect((await watcher.summary({ network: true })).providers).toEqual([]);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toEqual({ bin: stub, args: ["-p", "/usage", "--output-format", "json"] });
+    await watcher.summary({ network: true });
+    expect(calls).toHaveLength(1);
 
-    // Turned off again: Google isn't asked, and its numbers leave the list (they'd only go stale there).
-    const again = await watcher.summary({ network: true, local: [], fresh: true });
-    expect(network.calls.filter((call) => call.host.includes("google"))).toHaveLength(1);
-    expect(again.providers.find((provider) => provider.id === "agy")).toBeUndefined();
+    // Signs in later: appears on the next refresh.
+    now += 5 * 60_000;
+    reply = { code: 0, stdout: agyJson, stderr: "" };
+    expect((await watcher.summary({ network: true })).providers.find((p) => p.id === "agy")).toMatchObject({ percent: 40, problem: null });
 
-    // On but plan limits off: nothing is asked at all.
-    const quiet = new PlanWatcher({ home, file: path.join(home, "quiet.json"), now: () => NOW, fetch: network.fetch, env: {} });
-    await quiet.summary({ network: false, local: [], agy: true });
-    expect(network.calls.filter((call) => call.host.includes("google"))).toHaveLength(1);
+    // Sign-in expires: keeps last numbers and marks `signin`.
+    now += 5 * 60_000;
+    reply = { code: 1, stdout: JSON.stringify({ status: "ERROR", error: "authentication required" }), stderr: "" };
+    expect((await watcher.summary({ network: true })).providers.find((p) => p.id === "agy")).toMatchObject({ percent: 40, problem: "signin" });
+
+    // Rate limited -> `limited`; generic failure -> `offline`; non-JSON exit 0 -> `unreadable`.
+    now += 5 * 60_000;
+    reply = { code: 1, stdout: "", stderr: "429 too many requests" };
+    expect((await watcher.summary({ network: true })).providers.find((p) => p.id === "agy")).toMatchObject({ percent: 40, problem: "limited" });
+
+    now += 5 * 60_000;
+    reply = { code: null, stdout: "", stderr: "timed out" };
+    expect((await watcher.summary({ network: true })).providers.find((p) => p.id === "agy")).toMatchObject({ percent: 40, problem: "offline" });
+
+    now += 5 * 60_000;
+    reply = { code: 0, stdout: "not json", stderr: "" };
+    expect((await watcher.summary({ network: true })).providers.find((p) => p.id === "agy")).toMatchObject({ percent: 40, problem: "unreadable" });
+
+    // Empty groups: no active plan, card hides cleanly.
+    now += 5 * 60_000;
+    reply = { code: 0, stdout: JSON.stringify({ status: "SUCCESS", command: { name: "usage", data: { groups: [] } } }), stderr: "" };
+    expect((await watcher.summary({ network: true })).providers).toEqual([]);
   });
 
   it("works out when a window fills at the recent pace", () => {

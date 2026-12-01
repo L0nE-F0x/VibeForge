@@ -1,4 +1,3 @@
-import { ANTIGRAVITY_HELD_BACK } from "../agent-talk.js";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -2384,7 +2383,6 @@ export class OrchestratorDesk {
       const agent = step.agentId ? this.core.store.getAgent(step.agentId) : null;
       if (step.agentId && !agent) throw new Error("That agent no longer exists.");
       if (agent && !cwdAllowed(workspace.path, agent.places)) throw new Error(`${agent.name} is not allowed in ${workspace.name}.`);
-      if (this.core.antigravityHeld(agent?.engine ?? step.engineId)) throw new Error(ANTIGRAVITY_HELD_BACK);
       let workspaceId = workspace.id;
       let copyOf: { path: string; of: string } | null = null;
       let setupCommand: string | null = null;
@@ -2432,7 +2430,6 @@ export class OrchestratorDesk {
     if (step.kind === "key") {
       if (!this.core.isLive(step.target) || !(await this.core.refreshShellForeground(step.target))) throw new Error("That CLI isn't running any more.");
       const session = this.core.live.get(step.target);
-      if (this.messages.heldBack(step.target)) throw new Error(ANTIGRAVITY_HELD_BACK);
       const screen = this.core.options.host.screen ? await this.core.options.host.screen(step.target).catch(() => "") : "";
       const action = keySequenceFor(step.prompt, screen);
       if (!action) throw new Error("Unknown key action.");

@@ -6,6 +6,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+## [3.19.1] - 2026-12-01
+
+**3.19.1: Antigravity CLI works out of the box again, and Gemini plan limits read straight from `agy -p /usage`.**
+
+Google updated its [Antigravity Terms of Service](https://antigravity.google/terms/) and [FAQ](https://antigravity.google/docs/faq/) to explicitly permit running the unmodified Antigravity harness from other harnesses and UIs (including headless `agy -p`), while still forbidding third-party apps from reading Antigravity OAuth tokens directly (clause a) or repurposing the harness as a raw model proxy for an external agent loop (clause b), and clarifying that violations affect only Antigravity access with an appeal path (never your broader Google account).
+
+### Changed
+
+- **Driving Antigravity CLI works out of the box again.** Removed the temporary **Let VibeForge drive Antigravity CLI** restriction added in 3.17.3. Agents together (`vibeforge tell`, `vibeforge task`, reviews, lead team), Routines, and Viby can start and drive Antigravity CLI directly again.
+- **Gemini plan limits run `agy -p /usage --output-format json`.** Replaced the opt-in **Read Gemini limits with Antigravity's sign-in** OAuth-token toggle (3.18.0) with invoking the official unmodified `agy -p /usage --output-format json` CLI whenever **Show plan limits** is on and `agy` is on `PATH`. VibeForge never reads Antigravity's OAuth tokens or calls `googleapis.com` directly, and running `/usage` in a VibeForge terminal still updates the card even while plan limits are off.
+- **Updated Antigravity planner note.** Antigravity stays excluded from Viby's automatic planner fallback and asks once when picked manually, now with a lighter note explaining that Viby's multi-step inspect/planning loop sits in a gray area under clause (b) and that any enforcement affects only Antigravity access (with an appeal path), not your broader Google account.
+
 ## [3.19.0] - 2026-12-01
 
 **3.19.0: answer a CLI's question from your phone, and call Viby from it.**
@@ -1500,7 +1512,8 @@ curl -fsSL https://vibe-forge.net/install | bash
 
 The installer now installs the newest release rather than the latest commit.
 
-[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.19.0...HEAD
+[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.19.1...HEAD
+[3.19.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.19.1
 [3.19.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.19.0
 [3.18.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.18.1
 [3.18.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.18.0

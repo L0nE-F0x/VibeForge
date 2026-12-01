@@ -262,23 +262,11 @@ export interface Settings {
   /** Add up token usage from the logs the CLIs keep on this machine. Read locally, never sent. */
   usage: boolean;
   /**
-   * Ask the providers how much of each coding plan is used (Claude, Grok, Kimi, Codex and Muse:
-   * Anthropic, xAI, Moonshot, OpenAI and Meta), with the sign-in each CLI saved. Never Google.
-   * Contacts those services, so it starts off.
+   * Ask the providers how much of each coding plan is used (Claude, Grok, Kimi, Codex and Muse
+   * with the sign-in each CLI saved, plus Gemini through `agy -p /usage`). Contacts those
+   * services, so it starts off.
    */
   planLimits: boolean;
-  /**
-   * Plan limits also ask Google for Gemini's, with the sign-in Antigravity CLI saved here. Off
-   * unless a person turns it on: Google's terms don't allow another app to use that sign-in
-   * (src/shared/antigravity.ts). Viby can't change it.
-   */
-  geminiSignIn?: boolean;
-  /**
-   * VibeForge may drive Antigravity CLI on its own: CLIs messaging it, reviews and handed-out
-   * tasks, Viby starting it or typing into it, and routines on it. Off unless a person turns it on:
-   * Google's terms may not allow other apps to drive it (src/shared/antigravity.ts). Viby can't change it.
-   */
-  driveAntigravity?: boolean;
   /** A notification when a plan window passes 80, 95 and 100 percent. Off, since Omarchy's widget may already say so. */
   quotaAlerts: boolean;
   /** The contribution graph on Home: off, your commits in the workspaces, or GitHub through `gh`. */

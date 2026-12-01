@@ -301,8 +301,6 @@ export class Config {
       usage: bool(raw.usage, defaults.usage),
       planLimits: bool(raw.planLimits, defaults.planLimits),
       quotaAlerts: bool(raw.quotaAlerts, defaults.quotaAlerts),
-      driveAntigravity: bool(raw.driveAntigravity, false),
-      geminiSignIn: bool(raw.geminiSignIn, false),
       activity: raw.activity === "off" || raw.activity === "github" ? raw.activity : defaults.activity,
       rail: {
         order: names(raw.rail?.order),

@@ -1,9 +1,9 @@
 import type { UsageLimit } from "./usage.js";
 
 // Gemini's plan limits, read off Antigravity CLI's own `/usage` screen when a person runs it in a
-// VibeForge terminal. Antigravity asks Google itself; VibeForge never types `/usage`, never uses
-// Antigravity's sign-in and never asks Google (src/shared/antigravity.ts). It only reads what is
-// already on the screen, as the person does.
+// VibeForge terminal. Antigravity asks Google itself; VibeForge never types `/usage` into a live
+// terminal or reads Antigravity's sign-in. It only reads what is already on the screen, as the
+// person does.
 //
 // The screen, as Antigravity CLI 1.5 draws it (colours left out):
 //

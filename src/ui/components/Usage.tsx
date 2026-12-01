@@ -178,9 +178,9 @@ export function PlanPanel({ plans, switcher, networkOn, onRefresh }: { plans: Pl
   const [busy, setBusy] = useState(false);
   const hot = hottestPlan(plans);
   const several = plans.providers.filter((provider) => provider.percent !== null).length > 1;
-  // Antigravity is here but Gemini isn't on the list: say how to bring it up, rather than leave it out unexplained.
+  // Plan limits are off and Antigravity is here, with no Gemini reading yet: say how to bring it up.
   const engines = useEngines().data ?? [];
-  const agyHint = !plans.providers.some((provider) => provider.id === "agy") && engines.some((engine) => engine.available && isAntigravity(engine));
+  const agyHint = !networkOn && !plans.providers.some((provider) => provider.id === "agy") && engines.some((engine) => engine.available && isAntigravity(engine));
   return (
     <div className="usage-panel">
       <div className="list-label usage-title">

@@ -19,7 +19,6 @@ import { LocalCard } from "../components/LocalCard.js";
 import { ThemeField } from "../components/ThemePicker.js";
 import { TrayCard } from "../components/TrayCard.js";
 import { VoiceCard } from "../components/VoiceCard.js";
-import { GeminiSignInField } from "../components/AntigravityNote.js";
 import { Button, Chip, Field, Input, Notice, Segmented, Select, Skeleton, Toggle } from "../components/ui.js";
 import { LoadFailed } from "../components/LoadState.js";
 import { tipProps } from "../components/Tooltip.js";
@@ -385,7 +384,6 @@ export function SettingsView({ route }: { route: Extract<Route, { view: "setting
             <Field hint={t("settings.planLimitsHint")}>
               <Toggle checked={current.planLimits} onChange={(planLimits) => void patch({ planLimits })} label={t("settings.planLimits")} />
             </Field>
-            <GeminiSignInField />
             <Field hint={current.notify ? t("settings.quotaAlertsHint") : t("settings.quotaAlertsNeedsNotify")}>
               <Toggle checked={current.quotaAlerts} disabled={!current.notify} onChange={(quotaAlerts) => void patch({ quotaAlerts })} label={t("settings.quotaAlerts")} />
             </Field>

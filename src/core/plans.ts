@@ -1,21 +1,22 @@
-import { execFile } from "node:child_process";
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { whichBin } from "./engines.js";
 import type { UsageLimit } from "./usage.js";
 
 // How much of each coding plan's windows is used. A plan is listed only when this machine is
 // signed in to that CLI (or, for a CLI that writes its limits into a log, when that log has
 // them). Claude, Grok, Kimi, Muse and Codex are asked with the sign-in their CLI already saved
-// here. Antigravity's sign-in is used only when a person turns on Settings → "Read Gemini limits
-// with Antigravity's sign-in" (off): Google's terms don't allow another app to use it
-// (src/shared/antigravity.ts). Otherwise Gemini shows only from what Antigravity's own /usage put
-// on screen in a VibeForge terminal. A sign-in is read fresh for each call and never refreshed, rewritten or
-// kept, so VibeForge can't race a CLI over a rotating refresh token. Muse's answer arrives from the
-// same sign-in check Meta uses, and the extra key in that answer is thrown away. When a sign-in has
-// expired, the last numbers stay up, marked with their age, until the CLI renews it. When a provider
-// answers that a sign-in has no active plan (such as a cancelled subscription once its paid period
-// ends), that plan is taken off the list and cleared from disk.
+// here. Gemini is read by running the official unmodified Antigravity CLI (`agy -p /usage
+// --output-format json`) so VibeForge never touches Antigravity's OAuth credentials, and also
+// picks up `/usage` screens from live VibeForge terminals when plan limits are off. A sign-in is
+// read fresh for each call and never refreshed, rewritten or kept, so VibeForge can't race a CLI
+// over a rotating refresh token. Muse's answer arrives from the same sign-in check Meta uses, and
+// the extra key in that answer is thrown away. When a sign-in has expired, the last numbers stay
+// up, marked with their age, until the CLI renews it. When a provider answers that a sign-in has
+// no active plan (such as a cancelled subscription once its paid period ends), that plan is taken
+// off the list and cleared from disk.
 
 export type PlanId = "claude" | "codex" | "grok" | "agy" | "kimi" | "muse";
 
@@ -75,6 +76,14 @@ interface Reading {
 
 type Fetch = (url: string, init: { method?: string; headers: Record<string, string>; body?: string; redirect?: RequestRedirect; signal: AbortSignal }) => Promise<{ status: number; text(): Promise<string> }>;
 
+export interface CliOutput {
+  code: number | null;
+  stdout: string;
+  stderr: string;
+}
+
+export type RunCli = (bin: string, args: readonly string[], timeoutMs: number) => Promise<CliOutput>;
+
 interface Asked {
   url: string;
   method?: "GET" | "POST";
@@ -84,8 +93,15 @@ interface Asked {
   parse: (data: Record<string, unknown>) => Reading | null;
 }
 
-/** A sign-in on this machine: what to ask, or that it has expired. */
-type SignIn = { expired: true } | { expired: false; ask: Asked };
+interface CliAsked {
+  bin: string;
+  args: readonly string[];
+  timeoutMs: number;
+  parse: (data: Record<string, unknown>) => Reading | null;
+}
+
+/** A sign-in on this machine: what to ask (HTTP or an official CLI), or that it has expired. */
+type SignIn = { expired: true } | { expired: false; ask: Asked } | { expired: false; cli: CliAsked };
 
 const HISTORY_MS = 24 * 3600_000;
 /** How long an answer is trusted before the provider is asked again. */
@@ -338,9 +354,9 @@ export function parseMuse(data: Record<string, unknown>): Reading | null {
 }
 
 /**
- * Antigravity CLI's quota summary (`v1internal:retrieveUserQuotaSummary` or `agy -p /usage`):
- * groups of buckets (`Gemini Models`, `Gemini 4 Argon`, `Claude and GPT models`), each with a
- * remaining fraction from 0 to 1 and a reset time.
+ * Antigravity CLI's quota summary (`agy -p /usage --output-format json`): groups of buckets
+ * (`Gemini Models`, `Gemini 4 Argon`, `Claude and GPT models`), each with a remaining fraction
+ * from 0 to 1 and a reset time.
  */
 export function parseAgy(data: Record<string, unknown>): Reading | null {
   const inner = record(record(data.command)?.data) ?? data;
@@ -349,7 +365,7 @@ export function parseAgy(data: Record<string, unknown>): Reading | null {
   for (const item of groups) {
     const group = record(item);
     if (!group) continue;
-    const groupTitle = group.displayName ?? group.groupName;
+    const groupTitle = group.displayName ?? group.groupName ?? group.name;
     const groupName = typeof groupTitle === "string" ? groupTitle.trim() : "";
     const rawBuckets = (Array.isArray(group.buckets) ? group.buckets : []).map(record).filter((row): row is Record<string, unknown> => row !== null);
     // Put 5-hour windows ahead of weekly ones within a group, matching the other providers.
@@ -359,18 +375,19 @@ export function parseAgy(data: Record<string, unknown>): Reading | null {
       const used = fraction !== null ? Math.round((1 - fraction) * 1000) / 10 : num(bucket.usedPercent, bucket.used_percent, bucket.percent);
       if (used === null) continue;
       const resetsAt = isoTime(bucket.resetTime ?? bucket.reset_time ?? bucket.resetsAt ?? bucket.resets_at);
-      const bucketId = typeof bucket.bucketId === "string" ? bucket.bucketId : "";
+      const rawBucketId = bucket.bucketId ?? bucket.id;
+      const bucketId = typeof rawBucketId === "string" ? rawBucketId : "";
       const win = typeof bucket.window === "string" ? bucket.window.toLowerCase() : "";
       // Leave untouched third-party buckets off the Gemini card unless they have usage.
       if ((bucketId.startsWith("3p-") || groupName === "Claude and GPT models") && used <= 0) continue;
       let name: string;
       if (groupName === "Gemini Models" || bucketId === "gemini-5h" || bucketId === "gemini-weekly") {
-        name = win === "5h" || bucketId.endsWith("-5h") ? "5-hour" : win === "weekly" || bucketId.endsWith("-weekly") ? "7-day" : String(bucket.displayName || groupName || "Gemini");
+        name = win === "5h" || bucketId.endsWith("-5h") ? "5-hour" : win === "weekly" || bucketId.endsWith("-weekly") ? "7-day" : String(bucket.displayName || bucket.name || groupName || "Gemini");
       } else {
         const base =
           groupName === "Claude and GPT models"
             ? "Claude & GPT"
-            : groupName || String(bucket.displayName ?? "").replace(/\s+Weekly\s+Limit$/i, "").trim() || bucketId || "Model";
+            : groupName || String(bucket.displayName ?? bucket.name ?? "").replace(/\s+Weekly\s+Limit$/i, "").trim() || bucketId || "Model";
         const suffix = buckets.length > 1 ? (win === "5h" ? " 5-hour" : win === "weekly" ? " 7-day" : win ? ` ${win}` : "") : "";
         name = `${base}${suffix}`;
       }
@@ -382,35 +399,57 @@ export function parseAgy(data: Record<string, unknown>): Reading | null {
 
 // ------------------------------------------------------------------ the sign-ins
 
-const AGY_USER_AGENT = "antigravity/cli/1.4.0 (aidev_client; os_type=linux; arch=amd64; cl=1000494485; auth_method=consumer)";
+const AGY_TIMEOUT_MS = 15_000;
+const CLI_AUTH_TEXT = /\b(401|403)\b|unauthori[sz]ed|auth(?:entication)? required|not (?:logged|signed) in|please run \/login|log ?in|sign ?in/i;
+const CLI_LIMITED_TEXT = /\b429\b|rate.?limit|too many requests/i;
 
-/** A JSON secret from the desktop keyring. Asked without blocking: a locked keyring can take its full timeout. */
-function readKeyringJson(service: string, username: string): Promise<Record<string, unknown> | null> {
+/** Runs an official CLI non-interactively with stdin closed and a hard timeout. */
+function spawnCli(bin: string, args: readonly string[], timeoutMs: number, env: NodeJS.ProcessEnv, cwd: string): Promise<CliOutput> {
   return new Promise((resolve) => {
-    execFile("secret-tool", ["lookup", "service", service, "username", username], { encoding: "utf8", timeout: 1500 }, (error, stdout) => {
-      if (error) return resolve(null);
-      try {
-        const out = stdout.trim();
-        resolve(out ? record(JSON.parse(out)) : null);
-      } catch {
-        resolve(null);
-      }
-    });
+    let settled = false;
+    const done = (result: CliOutput) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(result);
+    };
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(bin, [...args], { cwd, env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+    } catch (error) {
+      return done({ code: null, stdout: "", stderr: error instanceof Error ? error.message : String(error) });
+    }
+    const out: Buffer[] = [];
+    const err: Buffer[] = [];
+    let bytes = 0;
+    const push = (list: Buffer[], chunk: Buffer) => {
+      if (bytes >= 1_048_576) return;
+      bytes += chunk.length;
+      list.push(chunk);
+    };
+    child.stdout?.on("data", (chunk: Buffer) => push(out, chunk));
+    child.stderr?.on("data", (chunk: Buffer) => push(err, chunk));
+    const timer = setTimeout(() => {
+      child.kill("SIGTERM");
+      setTimeout(() => child.kill("SIGKILL"), 1000).unref();
+      done({ code: null, stdout: Buffer.concat(out).toString("utf8"), stderr: "timed out" });
+    }, timeoutMs);
+    timer.unref();
+    child.once("error", (error) => done({ code: null, stdout: "", stderr: error.message }));
+    child.once("close", (code) => done({ code, stdout: Buffer.concat(out).toString("utf8"), stderr: Buffer.concat(err).toString("utf8") }));
   });
 }
 
 interface Provider {
   id: PlanId;
   /**
-   * A signed-in CLI with no plan stays off the meter. Muse can be pay-as-you-go, so a login
-   * by itself is not a subscription.
+   * A signed-in CLI with no plan stays off the meter. Muse can be pay-as-you-go, and Antigravity
+   * may be installed without a sign-in, so presence alone is not a subscription.
    */
   hideWithoutPlan?: boolean;
   /** How long before asking this provider again (defaults to FRESH_MS). */
   freshMs?: number;
-  /** Asked only when the person turned it on (Gemini, with Antigravity's sign-in: src/shared/antigravity.ts). */
-  optIn?: boolean;
-  /** Null when this machine isn't signed in to it. */
+  /** Null when this machine isn't signed in to it (or the CLI isn't installed). */
   signIn: (now: number) => SignIn | null | Promise<SignIn | null>;
 }
 
@@ -424,8 +463,6 @@ function providers(home: string, env: NodeJS.ProcessEnv, agent: string): Provide
   const kimiDirs = [path.join(home, ".kimi-code"), path.join(home, ".kimi")];
   const configHome = env.XDG_CONFIG_HOME || path.join(home, ".config");
   const codexHome = env.CODEX_HOME || path.join(home, ".codex");
-  const geminiHome = path.join(env.GEMINI_CLI_HOME || home, ".gemini");
-  const agyFiles = [path.join(geminiHome, "antigravity-cli", "antigravity-oauth-token"), path.join(geminiHome, "antigravity", "antigravity-oauth-token")];
   return [
     {
       id: "claude",
@@ -477,29 +514,16 @@ function providers(home: string, env: NodeJS.ProcessEnv, agent: string): Provide
     },
     {
       id: "agy",
-      optIn: true,
-      signIn: async (now) => {
-        const creds =
-          agyFiles.map(readJson).find(Boolean) ??
-          (!env.GEMINI_CLI_HOME && home === os.homedir() ? await readKeyringJson("gemini", "antigravity") : null);
-        const oauth = record(creds?.token) ?? creds;
-        const access = token(oauth?.access_token ?? oauth?.accessToken);
-        if (!access) return null;
-        const expires = isoTime(oauth?.expiry ?? oauth?.expires_at);
-        if (expires && Date.parse(expires) <= now) return { expired: true };
+      hideWithoutPlan: true,
+      signIn: () => {
+        const bin = whichBin("agy", env.PATH ?? "");
+        if (!bin) return null;
         return {
           expired: false,
-          ask: {
-            url: "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary",
-            method: "POST",
-            headers: {
-              ...base,
-              Authorization: `Bearer ${access}`,
-              "Content-Type": "application/json",
-              "User-Agent": AGY_USER_AGENT,
-            },
-            body: "{}",
-            timeoutMs: 8_000,
+          cli: {
+            bin,
+            args: ["-p", "/usage", "--output-format", "json"],
+            timeoutMs: AGY_TIMEOUT_MS,
             parse: parseAgy,
           },
         };
@@ -698,13 +722,11 @@ interface Saved {
   v?: number;
 }
 
-/** One pass: whether to ask online, the limits CLIs left on this machine, and whether Google may be asked for Gemini. */
+/** One pass: whether to ask online, and the limits CLIs left on this machine. */
 export interface PlanAsk {
   network: boolean;
   local?: readonly LocalLimits[];
   fresh?: boolean;
-  /** Ask Google for Gemini with Antigravity's sign-in. Only a person's own switch sets it. */
-  agy?: boolean;
 }
 
 export interface PlanWatcherOptions {
@@ -715,25 +737,29 @@ export interface PlanWatcherOptions {
   env?: NodeJS.ProcessEnv;
   now?: () => number;
   fetch?: Fetch;
+  runCli?: RunCli;
 }
 
 export class PlanWatcher {
   private readonly file: string;
   private readonly now: () => number;
   private readonly fetch: Fetch;
+  private readonly runCli: RunCli;
   private readonly providers: Provider[];
   private readonly kept = new Map<PlanId, Kept>();
   private history: Partial<Record<PlanId, PlanPoint[]>> = {};
   /** A file from before {@link SAVED_VERSION}, written again on the next pass. */
   private dropOld = false;
   private pass: Promise<PlanSummary> | null = null;
-  private passOpts: { network: boolean; fresh?: boolean; agy?: boolean } | null = null;
+  private passOpts: { network: boolean; fresh?: boolean } | null = null;
 
   constructor(options: PlanWatcherOptions) {
     this.file = options.file;
     this.now = options.now ?? Date.now;
     this.fetch = options.fetch ?? ((url, init) => fetch(url, init));
-    this.providers = providers(options.home, options.env ?? process.env, options.agent ?? "VibeForge");
+    const env = options.env ?? process.env;
+    this.runCli = options.runCli ?? ((bin, args, timeoutMs) => spawnCli(bin, args, timeoutMs, env, os.tmpdir()));
+    this.providers = providers(options.home, env, options.agent ?? "VibeForge");
     const saved = readJson(this.file) as Partial<Saved> | null;
     if (saved && saved.v !== SAVED_VERSION) {
       delete saved.last?.agy;
@@ -752,20 +778,20 @@ export class PlanWatcher {
   }
 
   /**
-   * The plans this machine is signed in to. `network` allows asking the providers. `local`
-   * is limits a CLI already wrote into its own log (Codex, and Muse when a turn recorded
-   * them); those show even while asking is off. The newer of the log and a provider answer
-   * wins, by the log's own time. `agy` also asks Google with Antigravity's sign-in, which only a
-   * person's own switch allows (src/shared/antigravity.ts). Only one pass runs at a time.
+   * The plans this machine is signed in to. `network` allows asking the providers (and running
+   * `agy -p /usage` for Gemini). `local` is limits a CLI already wrote into its own log (Codex,
+   * Muse when a turn recorded them, or Antigravity's `/usage` screen); those show even while
+   * asking is off. The newer of the log and a provider answer wins, by the log's own time. Only
+   * one pass runs at a time.
    */
   summary(options: PlanAsk): Promise<PlanSummary> {
     if (this.pass) {
-      if ((options.network && !this.passOpts?.network) || (options.fresh && !this.passOpts?.fresh) || (options.agy && !this.passOpts?.agy)) {
+      if ((options.network && !this.passOpts?.network) || (options.fresh && !this.passOpts?.fresh)) {
         return this.pass.then(() => this.summary(options));
       }
       return this.pass;
     }
-    this.passOpts = { network: options.network, fresh: options.fresh, agy: options.agy };
+    this.passOpts = { network: options.network, fresh: options.fresh };
     this.pass = this.summaryNow(options).finally(() => {
       this.pass = null;
       this.passOpts = null;
@@ -773,7 +799,7 @@ export class PlanWatcher {
     return this.pass;
   }
 
-  private async summaryNow({ network, local = [], fresh, agy = false }: PlanAsk): Promise<PlanSummary> {
+  private async summaryNow({ network, local = [], fresh }: PlanAsk): Promise<PlanSummary> {
     const now = this.now();
     const shown: PlanId[] = [];
     const hidden = new Set<PlanId>();
@@ -783,11 +809,8 @@ export class PlanWatcher {
       if (!shown.includes(id)) shown.push(id);
     };
 
-    // A provider only a person's switch allows is left alone while it's off: not asked, and what it
-    // last said (or what this machine showed of it) is kept.
-    const asked = this.providers.filter((provider) => !provider.optIn || agy);
     if (network) {
-      const asks = asked.map(async (provider) => {
+      const asks = this.providers.map(async (provider) => {
         const signIn = await provider.signIn(now);
         const kept = this.kept.get(provider.id);
         if (!signIn) {
@@ -844,7 +867,7 @@ export class PlanWatcher {
       const id = entry.id as PlanId;
       // Only a plan VibeForge also asks online needs that sign-in. Gemini's own /usage screen
       // needs none: Antigravity was signed in to show it.
-      if (network && !signedIn.has(id) && id !== "agy" && asked.some((provider) => provider.id === id)) continue;
+      if (network && !signedIn.has(id) && id !== "agy" && this.providers.some((provider) => provider.id === id)) continue;
       const reading = codexReading(entry.limits);
       if (!reading) continue;
       const kept = this.kept.get(id);
@@ -873,6 +896,33 @@ export class PlanWatcher {
 
   private async ask(signIn: SignIn, id: PlanId): Promise<{ reading: Reading | null; problem: PlanProblem | null; noPlan?: boolean }> {
     if (signIn.expired) return { reading: null, problem: "signin" };
+    if ("cli" in signIn) {
+      const { cli } = signIn;
+      let out: CliOutput;
+      try {
+        out = await this.runCli(cli.bin, cli.args, cli.timeoutMs);
+      } catch {
+        return { reading: null, problem: "offline" };
+      }
+      let data: Record<string, unknown> | null = null;
+      try {
+        data = record(JSON.parse(out.stdout));
+      } catch {
+        /* plain-text error or unexpected output */
+      }
+      const status = typeof data?.status === "string" ? data.status.toUpperCase() : "";
+      const errMsg = [data ? errorText(data) : "", out.stderr, data ? "" : out.stdout].filter(Boolean).join(" ");
+      if (out.code !== 0 || status === "ERROR" || status === "INVALID") {
+        if (NO_PLAN_TEXT.test(errMsg) || (data && hasNoPlan(id, data))) return { reading: null, problem: null, noPlan: true };
+        if (CLI_AUTH_TEXT.test(errMsg)) return { reading: null, problem: "signin" };
+        if (CLI_LIMITED_TEXT.test(errMsg)) return { reading: null, problem: "limited" };
+        return { reading: null, problem: "offline" };
+      }
+      const reading = data ? cli.parse(data) : null;
+      if (reading) return { reading, problem: null };
+      if (data && hasNoPlan(id, data)) return { reading: null, problem: null, noPlan: true };
+      return { reading: null, problem: "unreadable" };
+    }
     const { ask } = signIn;
     try {
       const response = await this.fetch(ask.url, { method: ask.method, headers: ask.headers, body: ask.body, redirect: "error", signal: AbortSignal.timeout(ask.timeoutMs) });
