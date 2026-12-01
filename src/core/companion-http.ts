@@ -133,6 +133,12 @@ const PAGES: Record<string, { name: string; type: string }> = {
   "/fonts/geist-latin-ext-wght-normal.woff2": { name: "fonts/geist-latin-ext-wght-normal.woff2", type: "font/woff2" },
   "/fonts/jetbrains-mono-latin-wght-normal.woff2": { name: "fonts/jetbrains-mono-latin-wght-normal.woff2", type: "font/woff2" },
   "/fonts/jetbrains-mono-latin-ext-wght-normal.woff2": { name: "fonts/jetbrains-mono-latin-ext-wght-normal.woff2", type: "font/woff2" },
+  "/icons/icon.svg": { name: "icons/icon.svg", type: "image/svg+xml" },
+  "/icons/icon-192.png": { name: "icons/icon-192.png", type: "image/png" },
+  "/icons/icon-512.png": { name: "icons/icon-512.png", type: "image/png" },
+  "/icons/icon-maskable-192.png": { name: "icons/icon-maskable-192.png", type: "image/png" },
+  "/icons/icon-maskable-512.png": { name: "icons/icon-maskable-512.png", type: "image/png" },
+  "/icons/apple-touch-icon.png": { name: "icons/apple-touch-icon.png", type: "image/png" },
 };
 
 export interface CompanionHttpOptions {

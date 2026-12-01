@@ -534,6 +534,50 @@ describe("the phone page's own files", () => {
       await server.close();
     }
   });
+
+  it("serves every PWA icon referenced by manifest.webmanifest and index.html, with both any and maskable variants", async () => {
+    const server = await startCompanionHttp({
+      port: 0,
+      token: newCompanionToken(),
+      root,
+      icon: path.join(root, "icons", "icon-512.png"),
+      actions: actions(),
+    });
+    try {
+      const manifestRes = await request(server.port, "/manifest.webmanifest");
+      expect(manifestRes.status).toBe(200);
+      const manifest = JSON.parse(manifestRes.raw.toString("utf8")) as {
+        icons: Array<{ src: string; sizes: string; type: string; purpose?: string }>;
+      };
+      expect(manifest.icons.some((entry) => entry.purpose === "any" && entry.sizes === "512x512")).toBe(true);
+      expect(manifest.icons.some((entry) => entry.purpose === "maskable" && entry.sizes === "512x512")).toBe(true);
+
+      const html = (await request(server.port, "/")).raw.toString("utf8");
+      const linked = [...html.matchAll(/<link rel="(?:icon|apple-touch-icon)" href="(\/[^"]+)"/g)].map((found) => found[1]);
+      const routes = [...new Set([...manifest.icons.map((entry) => entry.src), ...linked, "/icon.png"])];
+      expect(routes.length).toBeGreaterThanOrEqual(6);
+
+      for (const route of routes) {
+        const res = await request(server.port, route);
+        expect(res.status, route).toBe(200);
+        expect(res.headers["x-content-type-options"], route).toBe("nosniff");
+        const expectedType = route.endsWith(".svg") ? "image/svg+xml" : "image/png";
+        expect(res.headers["content-type"], route).toBe(expectedType);
+        const diskPath = route === "/icon.png" ? path.join(root, "icons", "icon-512.png") : path.join(root, route.slice(1));
+        expect(res.raw.equals(fs.readFileSync(diskPath)), route).toBe(true);
+        if (route.endsWith(".png")) {
+          // Valid PNG signature.
+          expect(res.raw.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])), route).toBe(true);
+        }
+      }
+      // Unlisted files in icons/ are not served.
+      for (const route of ["/icons/", "/icons/icon-maskable.svg", "/icons/missing.png"]) {
+        expect((await request(server.port, route)).status, route).toBe(404);
+      }
+    } finally {
+      await server.close();
+    }
+  });
 });
 
 /** A request to the page with the code, as the phone sends it, its answer read as raw bytes. */

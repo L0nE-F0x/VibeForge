@@ -6,6 +6,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+## [3.18.1] - 2026-12-01
+
+**3.18.1: The phone companion gets a new home-screen icon built for Android and iOS.**
+
+### Changed
+
+- **New phone companion PWA icon.** Installing VibeForge on a phone now uses a dedicated full-bleed obsidian icon with a faceted ember-and-gold V and 4-point spark, instead of the desktop's square-bordered pixel icon whose corners were clipped by phone launchers. The manifest ships separate `any` and `maskable` sizes (`192×192` and `512×512`), an `apple-touch-icon`, and an SVG favicon.
+
 ## [3.18.0] - 2026-11-30
 
 **3.18.0: your Gemini limits can keep themselves up to date again, if you choose, and Settings → Phone ticks off its last step.**
@@ -1483,7 +1491,8 @@ curl -fsSL https://vibe-forge.net/install | bash
 
 The installer now installs the newest release rather than the latest commit.
 
-[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.18.0...HEAD
+[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.18.1...HEAD
+[3.18.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.18.1
 [3.18.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.18.0
 [3.17.3]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.17.3
 [3.17.2]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.17.2
