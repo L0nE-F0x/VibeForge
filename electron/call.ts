@@ -10,7 +10,14 @@ import type { CallPhase, CallState } from "../src/shared/api.js";
 import { CONFIRMED_KEY, type Looking, type VibyWord } from "../src/shared/orchestrator.js";
 import { BYTES_PER_SECOND } from "../src/core/voice.js";
 import { vocabularyPrompt } from "../src/shared/dictation.js";
+import type { Speaker } from "./speech.js";
 import type { Ear, Voice } from "./voice.js";
+
+/** What a call speaks through: the computer's speakers, or a phone that plays what it is handed (phone-call.ts). */
+export type CallSpeaker = Pick<Speaker, "piper" | "player" | "speak" | "stop"> & Partial<Pick<Speaker, "warm" | "unwarm" | "progress">>;
+
+/** What a call hears and speaks with: the computer's microphone and voice, or a phone's. */
+export type CallVoice = Pick<Voice, "openEar" | "transcribe" | "voiceFor" | "dictating"> & Partial<Pick<Voice, "transcribeLive">> & { readonly speaker: CallSpeaker };
 
 /** After Viby stops talking, the room rings on for a moment; the microphone opens after it. */
 const AFTER_SPEECH_MS = 250;
@@ -87,7 +94,7 @@ export class Call {
 
   constructor(
     private readonly opts: {
-      voice: Pick<Voice, "openEar" | "transcribe" | "status" | "voiceFor" | "speaker" | "dictating"> & Partial<Pick<Voice, "transcribeLive">>;
+      voice: CallVoice;
       service: () => CallService | null;
       /** Where the person is in the window, so "this one" means the terminal in front of them. */
       looking: () => Looking | null;

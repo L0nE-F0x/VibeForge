@@ -35,6 +35,7 @@ import { Disposables, startSchedules } from "./timers.js";
 import { TrayController } from "./tray-controller.js";
 import { UnexpectedErrors } from "./unexpected.js";
 import { Updater } from "./updater.js";
+import { PhoneLine } from "./phone-call.js";
 import { companionWire, makeVoice } from "./voice-phone.js";
 import { MainWindow } from "./window.js";
 
@@ -173,6 +174,15 @@ const viby = new Call({
   },
 });
 
+/** A call with Viby made from the phone: the same call, heard and spoken through the phone. */
+const phoneLine = new PhoneLine({
+  voice,
+  service: () => ctx.service,
+  words: ctx.words,
+  log,
+  busyAtDesk: () => viby.get().on,
+});
+
 /** Repaints in the theme Settings name (or Omarchy's own): the page, the window and the tray icon. */
 function refreshPalette(): void {
   if (!ctx.service) return;
@@ -214,7 +224,10 @@ const quit = new Quit(ctx, { voice, sync });
 const tray = new TrayController(
   ctx,
   () => void quit.fromTray(),
-  () => viby.stop(),
+  () => {
+    viby.stop();
+    phoneLine.stop();
+  },
 );
 const mainWindow = new MainWindow(ctx, {
   // Started by the login autostart entry: stay in the tray until opened.
@@ -274,7 +287,7 @@ if (!app.requestSingleInstanceLock()) {
       send("changed", topics);
       if (topics.includes("settings") || topics.includes("live")) tray.sync();
       if (topics.includes("settings")) refreshPalette();
-      if (topics.includes("settings")) syncCompanion(companionWire(ctx, stats, voice));
+      if (topics.includes("settings")) syncCompanion(companionWire(ctx, stats, voice, phoneLine));
       if (topics.includes("settings")) tray.syncWords();
       if (topics.includes("settings")) viby.syncSettings();
       // Sync starts and stops with its switch, and tells the paired machines what runs here.
@@ -284,9 +297,9 @@ if (!app.requestSingleInstanceLock()) {
       if (topics.includes("agents") || topics.includes("skills") || topics.includes("engines") || topics.includes("workspaces")) sync.libraryChanged();
     });
     ctx.palette = resolvePalette(ctx.service.getSettings().theme);
-    syncCompanion(companionWire(ctx, stats, voice));
+    syncCompanion(companionWire(ctx, stats, voice, phoneLine));
     mainWindow.guardPermissions();
-    registerIpc(ctx, { host: hostLife, stats, tray, updater, voice, call: viby, dock, sync, notify, refreshPalette });
+    registerIpc(ctx, { host: hostLife, stats, tray, updater, voice, call: viby, phoneLine, dock, sync, notify, refreshPalette });
     drawBrandIcon();
     tray.icon.recolor(ctx.palette.accent2, ctx.palette.darkerBackground, ctx.brandIcon, ctx.palette.accent);
     // Watching before the icon is made, so a bar that restarts right after (as Omarchy's does at

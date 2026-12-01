@@ -5,6 +5,7 @@ import { controlSocketPath } from "../src/core/control.js";
 import { whichBin } from "../src/core/engines.js";
 import type { CompanionWire } from "./companion.js";
 import type { MainContext } from "./main-context.js";
+import type { PhoneLine } from "./phone-call.js";
 import type { Stats } from "./stats.js";
 import { Voice } from "./voice.js";
 
@@ -35,7 +36,7 @@ export function makeVoice(ctx: MainContext): Voice {
 }
 
 /** What the phone page's server is handed; made again whenever Settings change. */
-export function companionWire(ctx: MainContext, stats: Pick<Stats, "planSummary">, voice: Pick<Voice, "transcribe" | "canTranscribe">): CompanionWire {
+export function companionWire(ctx: MainContext, stats: Pick<Stats, "planSummary">, voice: Pick<Voice, "transcribe" | "canTranscribe">, line?: PhoneLine): CompanionWire {
   return {
     service: ctx.svc(),
     supervisor: ctx.supervisor,
@@ -46,5 +47,6 @@ export function companionWire(ctx: MainContext, stats: Pick<Stats, "planSummary"
     hear: (pcm: Buffer, prompt: string) => voice.transcribe(pcm, prompt),
     canHear: () => voice.canTranscribe(),
     version: app.getVersion(),
+    ...(line ? { line } : {}),
   };
 }

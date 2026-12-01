@@ -12,6 +12,8 @@ import type { StepPatch } from "./orchestrator.js";
 import type { PlanSummary } from "./plans.js";
 import { BYTES_PER_SECOND, MAX_SECONDS } from "./voice.js";
 import type { en } from "../ui/i18n/en.js";
+import type { PhoneCallState } from "./companion-call.js";
+import { isPhoneKey, type PhoneKeyName, type ScreenChoice } from "./companion-keys.js";
 
 type PhoneKey = Extract<keyof typeof en, `phone.${string}`>;
 
@@ -40,6 +42,10 @@ export interface SessionPayload {
   canSend: boolean;
   /** "end" closes a run's own terminal; "interrupt" stops a CLI's turn in a shell and leaves the shell open. */
   stop: "end" | "interrupt" | null;
+  /** The answers the CLI is waiting on, read off its screen ("1. Yes … 4. No", or y/n); empty when it asks nothing. */
+  choices?: ScreenChoice[];
+  /** The CLI is live in a terminal, so the phone's keys (Enter, Esc, arrows) reach it. */
+  keys?: boolean;
 }
 
 export interface LaunchResult {
@@ -56,17 +62,36 @@ export interface CompanionActions {
    */
   send(input: { ptyId: string; runId: string; text: string; force: boolean }): Promise<{ working: true } | ({ working: false } & LaunchResult)>;
   stop(ptyId: string): Promise<void>;
+  /** A key press, as if made at the computer's keyboard: answers a CLI's menu. Only while a CLI holds the terminal. */
+  key(input: { ptyId: string; key: PhoneKeyName }): Promise<void>;
   /** Start an agent, or a CLI on its own, in a workspace. */
   launch(input: { workspaceId: string; agentId: string; engineId: string; prompt: string }): Promise<LaunchResult>;
   /** Plan limits as the desktop shows them, or null when Settings leave them off. */
   plans(): Promise<PlanSummary | null>;
   /** The Orchestrator: the computer's own conversation and plans. The phone shows them and asks. */
   orchestrator: OrchestratorActions;
+  /** A call with Viby from the phone; missing where this computer can't make one. */
+  call?: PhoneCallActions;
   /** Speech from the phone's mic (16 kHz mono s16le), turned into words by the computer's whisper. */
   hear(pcm: Buffer): Promise<{ text: string; empty: "short" | "silent" | "nothing" | null }>;
 }
 
 export type { StepPatch };
+
+/** A call with Viby made from the phone (electron/phone-call.ts). The phone polls it while it is on. */
+export interface PhoneCallActions {
+  start(): PhoneCallState;
+  view(): PhoneCallState;
+  /** One thing said on the phone, 16 kHz mono s16le. */
+  heard(pcm: Buffer): void;
+  /** The person started or stopped speaking. */
+  hearing(on: boolean): void;
+  mute(on: boolean): PhoneCallState;
+  stop(): void;
+  /** Viby's line for the phone to play, as a WAV, while it is the one on turn. */
+  audio(id: string): Buffer | null;
+  played(id: string): void;
+}
 
 /** What the desktop's Orchestrator view does, for the phone. */
 export interface OrchestratorActions {
@@ -114,6 +139,7 @@ const PAGES: Record<string, { name: string; type: string }> = {
   "/js/api.js": { name: "js/api.js", type: "text/javascript; charset=utf-8" },
   "/js/art.js": { name: "js/art.js", type: "text/javascript; charset=utf-8" },
   "/js/buzz.js": { name: "js/buzz.js", type: "text/javascript; charset=utf-8" },
+  "/js/call.js": { name: "js/call.js", type: "text/javascript; charset=utf-8" },
   "/js/computers.js": { name: "js/computers.js", type: "text/javascript; charset=utf-8" },
   "/js/desk.js": { name: "js/desk.js", type: "text/javascript; charset=utf-8" },
   "/js/dom.js": { name: "js/dom.js", type: "text/javascript; charset=utf-8" },
@@ -523,6 +549,10 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, opts:
     sendJson(res, 200, { dataUrl }, req);
     return;
   }
+  if (url.pathname === "/api/call" || url.pathname.startsWith("/api/call/")) {
+    await callRequest(req, res, method, url, opts.actions.call, served);
+    return;
+  }
   if (method !== "POST") throw new CompanionHttpError("phone.error.notFound", 404);
   if (url.pathname === "/api/orchestrator/hear") {
     const result = await served.hearSlot(async () => {
@@ -549,6 +579,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, opts:
     patch?: unknown;
     engine?: unknown;
     mode?: unknown;
+    key?: unknown;
   };
   stillServing(served);
   if (url.pathname.startsWith("/api/orchestrator/")) {
@@ -574,6 +605,14 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, opts:
     sendJson(res, 200, { ok: true });
     return;
   }
+  if (url.pathname === "/api/key") {
+    const ptyId = text(body.ptyId, 80);
+    if (!ptyId) throw new CompanionHttpError("phone.error.gone", 400);
+    if (!isPhoneKey(body.key)) throw new CompanionHttpError("phone.error.invalid", 400);
+    await opts.actions.key({ ptyId, key: body.key });
+    sendJson(res, 200, { ok: true });
+    return;
+  }
   if (url.pathname === "/api/launch") {
     const workspaceId = text(body.workspaceId, 80);
     const agentId = text(body.agentId, 80);
@@ -583,6 +622,45 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, opts:
     return;
   }
   throw new CompanionHttpError("phone.error.notFound", 404);
+}
+
+/** A call with Viby from the phone: its state (polled), Viby's lines as audio, and what the phone hears and taps. */
+async function callRequest(req: http.IncomingMessage, res: http.ServerResponse, method: string, url: URL, line: PhoneCallActions | undefined, served: Served): Promise<void> {
+  if (!line) throw new CompanionHttpError("phone.callUnavailable", 404);
+  const action = url.pathname.slice("/api/call".length).replace(/^\//, "");
+  if (method === "GET" && action === "") {
+    sendJson(res, 200, line.view());
+    return;
+  }
+  if (method === "GET" && action === "audio") {
+    const wav = line.audio(text(url.searchParams.get("id"), 80));
+    if (!wav) throw new CompanionHttpError("phone.error.notFound", 404);
+    res.writeHead(200, { "Content-Type": "audio/wav", "Content-Length": wav.length, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
+    res.end(wav);
+    return;
+  }
+  if (method !== "POST") throw new CompanionHttpError("phone.error.notFound", 404);
+  if (action === "hear") {
+    const pcm = await readRaw(req, HEAR_READ_MAX, HEAR_MAX);
+    stillServing(served);
+    line.heard(pcm);
+    sendJson(res, 200, line.view());
+    return;
+  }
+  const body = (await readBody(req, PAIR_MAX)) as { on?: unknown; id?: unknown };
+  stillServing(served);
+  if (action === "start") sendJson(res, 200, line.start());
+  else if (action === "stop") {
+    line.stop();
+    sendJson(res, 200, line.view());
+  } else if (action === "mute") sendJson(res, 200, line.mute(body.on === true));
+  else if (action === "hearing") {
+    line.hearing(body.on === true);
+    sendJson(res, 200, { ok: true });
+  } else if (action === "played") {
+    line.played(text(body.id, 80));
+    sendJson(res, 200, line.view());
+  } else throw new CompanionHttpError("phone.error.notFound", 404);
 }
 
 /** The Orchestrator's buttons: say something, Stop, New, Go, Cancel, threads, memory, a step changed or left out, and the view's header. */

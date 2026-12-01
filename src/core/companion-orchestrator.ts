@@ -72,6 +72,8 @@ export interface PhoneOrchestrator {
   copies?: Array<{ id: string; name: string; branch: string }>;
   /** The computer can turn the phone's speech into words (whisper.cpp and a model, from Settings → Voice). */
   hear: boolean;
+  /** A call with Viby can be made from the phone: it hears, and Piper can speak Viby's answers. */
+  call?: boolean;
   activeThreadId?: string;
   threads?: OrchestratorThreadSummary[];
   hasMemory?: boolean;
@@ -83,6 +85,7 @@ export interface PhoneOrchestratorInput {
   workspaces: Array<{ id: string; name: string; path: string }>;
   live: readonly LiveSession[];
   hear: boolean;
+  call?: boolean;
   agents?: Array<{ id: string; name: string; engine: string; places?: string[]; skills?: string[] }>;
   skills?: Array<{ id: string; name: string; description?: string }>;
   tasks?: Array<{ id: string; title: string; status: string; agentId?: string | null; workspaceId?: string | null }>;
@@ -171,6 +174,7 @@ export function buildPhoneOrchestrator(input: PhoneOrchestratorInput): PhoneOrch
     running,
     copies: (input.view.copies ?? []).map((item) => ({ id: item.id, name: item.name, branch: item.branch })),
     hear: input.hear,
+    ...(input.call ? { call: true } : {}),
     ...(input.view.activeThreadId ? { activeThreadId: input.view.activeThreadId } : {}),
     ...(input.view.threads?.length ? { threads: input.view.threads } : {}),
     ...(input.view.hasMemory ? { hasMemory: true } : {}),

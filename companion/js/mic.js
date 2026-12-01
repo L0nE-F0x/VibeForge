@@ -55,7 +55,7 @@ export function micParts() {
   parts.mic = micButton();
 }
 
-function micSupported() {
+export function micSupported() {
   // Not every phone's browser has these, and none lends the mic to a page that isn't secure.
   return Boolean(window.isSecureContext && /** @type {Partial<MediaDevices> | undefined} */ (navigator.mediaDevices)?.getUserMedia && window.AudioContext && window.AudioWorkletNode);
 }
@@ -126,7 +126,7 @@ function micSeconds(current) {
  * How full the meter is: the loudness of the last stretch on -60…0 dBFS (meterLevel on the computer).
  * @param {Float32Array} samples
  */
-function loudness(samples) {
+export function loudness(samples) {
   let sum = 0;
   for (let i = 0; i < samples.length; i += 1) sum += samples[i] * samples[i];
   const value = Math.sqrt(sum / Math.max(1, samples.length));
@@ -242,7 +242,7 @@ export function hearTimeout(bytes) {
  * @param {number} length
  * @param {number} rate
  */
-function toPcm(chunks, length, rate) {
+export function toPcm(chunks, length, rate) {
   const all = new Float32Array(length);
   let at = 0;
   for (const chunk of chunks) {

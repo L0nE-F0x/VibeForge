@@ -96,6 +96,13 @@ export function sessionPage() {
   parts.prompt = el("textarea", { id: "prompt", placeholder: t("phone.next") });
   parts.send = el("button", { class: "btn", type: "button", onclick: () => void sendText(parts.prompt.value) }, t("phone.send"));
   parts.stop = el("button", { class: "ghost", type: "button", hidden: true, onclick: () => void stopSession() }, t("phone.stop"));
+  parts.choices = el("div", { class: "card stack choices", hidden: true });
+  parts.choicesKey = null;
+  parts.keys = el(
+    "div",
+    { class: "keys", hidden: true, role: "group", "aria-label": t("phone.keys") },
+    KEY_ROW.map(([key, label, name]) => el("button", { class: "ghost key", type: "button", "data-key": key, "aria-label": t(name), onclick: () => void pressKey(key) }, label)),
+  );
   // Follow the end of the screen unless the person scrolled up to read.
   parts.screen.addEventListener("scroll", () => {
     const pre = parts.screen;
@@ -107,6 +114,8 @@ export function sessionPage() {
     el("div", { class: "top" }, el("button", { class: "back", type: "button", onclick: () => { state.session = null; setView(sessionBack); } }, t("phone.back")), parts.title, parts.px, parts.pill),
     parts.meta,
     parts.screen,
+    parts.choices,
+    parts.keys,
     el("div", { class: "card stack composer" }, parts.prompt, el("div", { class: "actions" }, parts.send, parts.stop)),
   );
 }
@@ -129,6 +138,9 @@ export function updateSession() {
   parts.stop.hidden = !state.session.stop;
   parts.stop.disabled = state.busy;
   parts.stop.textContent = state.session.stop === "interrupt" ? t("phone.interrupt") : t("phone.stop");
+  parts.keys.hidden = !state.session.keys || !state.session.ptyId;
+  for (const button of parts.keys.querySelectorAll("button")) button.disabled = state.busy;
+  showChoices(state.session.ptyId ? (state.session.choices ?? []) : []);
   const screen = state.session.screen || t("phone.emptyScreen");
   if (parts.screen.textContent !== screen) {
     parts.screen.textContent = screen;
@@ -167,6 +179,51 @@ async function sendText(text) {
     return true;
   });
   if (sent) from.prompt.value = "";
+}
+
+/** The keys under a live CLI's screen: what it is, what the button shows, and its name for a screen reader. @type {Array<[string, string, string]>} */
+const KEY_ROW = [
+  ["up", "↑", "phone.key.up"],
+  ["down", "↓", "phone.key.down"],
+  ["enter", "Enter", "phone.key.enter"],
+  ["esc", "Esc", "phone.key.esc"],
+  ["tab", "Tab", "phone.key.tab"],
+];
+
+/**
+ * What the CLI is asking, as one button per answer: tapping one is pressing its number (or y/n) at the computer.
+ * Rebuilt only when the answers change, so a poll doesn't take a button from under a finger.
+ * @param {Array<{ key: string, label: string }>} choices
+ */
+function showChoices(choices) {
+  const key = JSON.stringify(choices);
+  if (key !== parts.choicesKey) {
+    parts.choicesKey = key;
+    parts.choices.replaceChildren(
+      el("p", { class: "small muted" }, t("phone.choicesLead")),
+      ...choices.map((choice) =>
+        el(
+          "button",
+          { class: "ghost choice", type: "button", "data-key": choice.key, onclick: () => void pressKey(choice.key) },
+          el("span", { class: "choice-key" }, /^[1-9]$/.test(choice.key) ? choice.key : choice.key.toUpperCase()),
+          el("span", { class: "choice-label" }, choice.label || t(choice.key === "y" ? "phone.key.yes" : "phone.key.no")),
+        ),
+      ),
+    );
+  }
+  parts.choices.hidden = !choices.length;
+  for (const button of parts.choices.querySelectorAll("button")) button.disabled = state.busy;
+}
+
+/**
+ * A key pressed in the CLI's terminal, as at the computer: an answer to its menu, or Enter, Esc, an arrow.
+ * @param {string} key
+ */
+async function pressKey(key) {
+  const ptyId = state.session?.ptyId;
+  if (!ptyId) return;
+  parts.stick = true;
+  await withBusy(() => post("/api/key", { ptyId, key }));
 }
 
 async function stopSession() {

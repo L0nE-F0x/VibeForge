@@ -24,6 +24,7 @@ import type { Sync } from "./sync.js";
 import { isSyncMode } from "../src/core/sync/protocol.js";
 import { adoptShellPath, omarchyDoNotDisturb, openPath, osDescription } from "./system.js";
 import type { Call } from "./call.js";
+import type { PhoneLine } from "./phone-call.js";
 import { Chimes } from "./chimes.js";
 import { probeComputer } from "./computer.js";
 import type { TrayController } from "./tray-controller.js";
@@ -44,6 +45,8 @@ export interface IpcParts {
   updater: Updater;
   voice: Voice;
   call: Call;
+  /** A call made from the phone: it ends when one starts at the computer. */
+  phoneLine?: Pick<PhoneLine, "stop">;
   dock: Dock;
   sync: Sync;
   notify: Notify;
@@ -407,7 +410,10 @@ function handlers(ctx: MainContext, parts: IpcParts): Handlers {
     "voice.installBindings": () => voice.installBindings(),
 
     "call.get": () => call.get(),
-    "call.start": () => call.start(),
+    "call.start": () => {
+      parts.phoneLine?.stop();
+      return call.start();
+    },
     "call.stop": () => call.stop(),
     "call.mute": (muted) => call.mute(typeof muted === "boolean" ? muted : undefined),
 

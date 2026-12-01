@@ -6,6 +6,7 @@
 import { call, post, withBusy } from "./api.js";
 import { brandMark } from "./art.js";
 import { editingIn, el, sheet } from "./dom.js";
+import { callButton, paintCallButton } from "./call.js";
 import { micParts, paintMic } from "./mic.js";
 import { setView, update } from "./pages.js";
 import { pendingSteps, planCard, sizePrompts } from "./plan-card.js";
@@ -146,6 +147,7 @@ export function maestroPage() {
   );
   paintOrchImages();
   micParts();
+  parts.callOpen = callButton();
   parts.say = el("button", { class: "btn", type: "button", onclick: () => void askOrch() }, t("phone.send"));
   return el(
     "section",
@@ -153,7 +155,7 @@ export function maestroPage() {
     el("div", { class: "top orch-top" }, el("button", { class: "back", type: "button", onclick: () => setView("desk") }, t("phone.back")), el("h1", { class: "grow orch-title" }, el("span", { class: "orch-title-mark", "aria-hidden": "true" }, brandMark()), t("orch.title")), el("div", { class: "orch-top-actions" }, parts.threadsOpen, parts.newTalk)),
     el("div", { class: "orch-head" }, parts.setupOpen, parts.runningOpen),
     parts.turns,
-    el("div", { class: "card stack composer orch-composer" }, parts.orchImageInput, parts.orchImageStrip, parts.micNote, parts.box, el("div", { class: "actions" }, parts.orchAttach, parts.mic, parts.say)),
+    el("div", { class: "card stack composer orch-composer" }, parts.orchImageInput, parts.orchImageStrip, parts.micNote, parts.box, el("div", { class: "actions" }, parts.orchAttach, parts.mic, parts.callOpen, parts.say)),
     parts.setupSheet,
     parts.runningSheet,
     parts.threadsSheet,
@@ -188,6 +190,7 @@ export function updateMaestro() {
   parts.say.disabled = state.busy || !orch || orch.thinking;
   if (parts.orchAttach) parts.orchAttach.disabled = state.busy || !orch || orch.thinking || state.orchImages.length >= MAX_ORCH_IMAGES;
   paintMic();
+  paintCallButton(parts.callOpen);
   if (!orch) return;
   const label = engineLabel(orch.engineId);
   parts.earlier.hidden = !orch.earlier;

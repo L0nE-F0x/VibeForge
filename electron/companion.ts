@@ -1,5 +1,7 @@
 import { randomBytes } from "node:crypto";
 import os from "node:os";
+import type { PhoneLine } from "./phone-call.js";
+import { PHONE_KEYS, sameMenu, screenMenu, type PhoneKeyName } from "../src/core/companion-keys.js";
 import { buildDesk, COMPANION_RECENT_MS, deviceFor, deviceKeyHash, isCodingSession, newDeviceKey, shellForegroundEngine, tailText, type DeskPayload, type DeskRun } from "../src/core/companion.js";
 import { CompanionHttpError, startCompanionHttp, type CompanionActions, type CompanionHttp, type LaunchResult, type OrchestratorActions, type SessionPayload } from "../src/core/companion-http.js";
 import { buildPhoneOrchestrator, orchestratorDictationWords } from "../src/core/companion-orchestrator.js";
@@ -33,6 +35,8 @@ export interface CompanionWire {
   canHear: () => boolean;
   /** This app's version: a phone page from another one loads itself again. */
   version?: string;
+  /** A call with Viby made from the phone. */
+  line?: PhoneLine;
 }
 
 let server: CompanionHttp | null = null;
@@ -169,6 +173,7 @@ function actionsFor(wire: CompanionWire): CompanionActions {
       }
       await wire.supervisor.write(ptyId, "\x1b");
     },
+    key: (input) => pressKey(service, wire.supervisor, input.ptyId, input.key),
     launch: async (input) => {
       const result = input.agentId
         ? await service.launchAgent(input.workspaceId, input.agentId, input.prompt || null, PHONE_SIZE)
@@ -177,6 +182,7 @@ function actionsFor(wire: CompanionWire): CompanionActions {
     },
     plans: () => wire.plans(),
     orchestrator: orchestratorFor(wire),
+    ...(wire.line ? { call: wire.line } : {}),
     hear: async (pcm) => {
       const workspaces = service.listWorkspaces().workspaces.map((item) => item.name);
       const prompt = vocabularyPrompt(
@@ -199,7 +205,7 @@ function actionsFor(wire: CompanionWire): CompanionActions {
 const HEAR_CHECK_MS = 10_000;
 
 /** The desktop's Orchestrator view, as the phone works it: the same desk, the same calls. */
-export function orchestratorFor(wire: Pick<CompanionWire, "service" | "canHear" | "log">): OrchestratorActions {
+export function orchestratorFor(wire: Pick<CompanionWire, "service" | "canHear" | "log" | "line">): OrchestratorActions {
   const service = wire.service;
   let hearing = { at: 0, can: false };
   return {
@@ -212,6 +218,7 @@ export function orchestratorFor(wire: Pick<CompanionWire, "service" | "canHear" 
         workspaces: service.listWorkspaces().workspaces,
         live: service.liveForView(),
         hear: hearing.can,
+        call: hearing.can && Boolean(wire.line?.canTalk()),
         agents: service.listAgents().map((a) => ({ id: a.id, name: a.name, engine: a.engine, places: a.places, skills: a.skills })),
         skills: service.listSkills().map((s) => ({ id: s.id, name: s.name, description: s.description })),
         tasks: service.listTasks().map((t) => ({ id: t.id, title: t.title, status: t.status, agentId: t.agentId, workspaceId: t.workspaceId })),
@@ -350,7 +357,41 @@ async function sessionOf(service: TeamService, supervisor: PtySupervisor, query:
     screen: tailText(screen, 160, 20_000),
     canSend: Boolean(live) || Boolean(run),
     stop: !live ? null : live.kind === "run" ? "end" : "interrupt",
+    choices: live ? (screenMenu(screen)?.choices ?? []) : [],
+    keys: Boolean(live),
   };
+}
+
+/** How long a CLI is given to draw what a number key did, before the menu is read again. */
+const MENU_SETTLE_MS = 450;
+
+/**
+ * A key from the phone, into the CLI's terminal as if typed there. Never into a bare shell.
+ * A number picks that option: most CLIs take it at once; one that only moves its highlight to it
+ * (the same menu still showing, that option now highlighted) gets the Enter that confirms it.
+ */
+async function pressKey(service: TeamService, supervisor: PtySupervisor, ptyId: string, key: PhoneKeyName): Promise<void> {
+  const live = codingSession(service, ptyId);
+  if (!live) throw new Error("That session has ended.");
+  if (live.kind === "shell") {
+    const seen = await shellNow(service, supervisor, ptyId);
+    if (seen.where !== "cli") {
+      if (seen.where === "shell") service.onPtyProgram(ptyId, seen.argv, seen.cwd);
+      throw new Error("That session has ended.");
+    }
+  }
+  const data = PHONE_KEYS[key];
+  const before = /^[1-9]$/.test(key) ? screenMenu(await supervisor.screen(ptyId).catch(() => "")) : null;
+  // A person, from the phone: like a key pressed at the terminal.
+  service.onHumanInput(ptyId, data);
+  await supervisor.write(ptyId, data);
+  if (!before) return;
+  await new Promise((resolve) => setTimeout(resolve, MENU_SETTLE_MS));
+  const after = screenMenu(await supervisor.screen(ptyId).catch(() => ""));
+  if (sameMenu(before, after) && after?.selected === key && before.selected !== null) {
+    service.onHumanInput(ptyId, "\r");
+    await supervisor.write(ptyId, "\r");
+  }
 }
 
 /** The shell's foreground right now, not the host's last poll. "unknown" means the read failed. */
