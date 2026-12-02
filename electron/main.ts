@@ -39,6 +39,7 @@ import { TrayController } from "./tray-controller.js";
 import { UnexpectedErrors } from "./unexpected.js";
 import { Updater } from "./updater.js";
 import { PhoneLine } from "./phone-call.js";
+import { PhoneScreen } from "./phone-screen.js";
 import { companionWire, makeVoice } from "./voice-phone.js";
 import { MainWindow } from "./window.js";
 
@@ -246,6 +247,9 @@ const phoneLine = new PhoneLine({
   busyAtDesk: () => viby.get().on,
 });
 
+/** Live remote desktop stream for the phone companion (on-demand local wayvnc). */
+const phoneScreen = new PhoneScreen({ log, focusWindow });
+
 /** Repaints in the theme Settings name (or Omarchy's own): the page, the window and the tray icon. */
 function refreshPalette(): void {
   if (!ctx.service) return;
@@ -290,6 +294,7 @@ const quit = new Quit(ctx, {
   dock,
   isDockEphemeral: () => security.isDockEphemeral(),
   disposeSecurity: () => security.dispose(),
+  disposeScreen: () => phoneScreen.dispose(),
 });
 const tray = new TrayController(
   ctx,
@@ -380,7 +385,7 @@ if (!app.requestSingleInstanceLock()) {
       send("changed", topics);
       if (topics.includes("settings") || topics.includes("live") || topics.includes("security")) tray.sync();
       if (topics.includes("settings")) refreshPalette();
-      if (topics.includes("settings")) syncCompanion(companionWire(ctx, stats, voice, phoneLine, security));
+      if (topics.includes("settings")) syncCompanion(companionWire(ctx, stats, voice, phoneLine, security, phoneScreen));
       if (topics.includes("settings")) tray.syncWords();
       if (topics.includes("settings")) viby.syncSettings();
       if (topics.includes("settings")) {
@@ -397,9 +402,9 @@ if (!app.requestSingleInstanceLock()) {
     await security.initialize({ safeStorage, startHidden });
     // Belt-and-braces Strict Offline request guard on the default Chromium session.
     guardSessionRequests(session.defaultSession, (url) => security.isStrictOffline() && !isOfflineAllowedRequest(url, ctx.page.devUrl));
-    syncCompanion(companionWire(ctx, stats, voice, phoneLine, security));
+    syncCompanion(companionWire(ctx, stats, voice, phoneLine, security, phoneScreen));
     mainWindow.guardPermissions();
-    registerIpc(ctx, { host: hostLife, stats, tray, updater, voice, call: viby, phoneLine, dock, sync, notify, refreshPalette, security });
+    registerIpc(ctx, { host: hostLife, stats, tray, updater, voice, call: viby, phoneLine, phoneScreen, dock, sync, notify, refreshPalette, security });
     drawBrandIcon();
     tray.icon.recolor(ctx.palette.accent2, ctx.palette.darkerBackground, ctx.brandIcon, ctx.palette.accent);
     // Watching before the icon is made, so a bar that restarts right after (as Omarchy's does at

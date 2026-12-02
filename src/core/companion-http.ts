@@ -1,12 +1,14 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
+import type { Duplex } from "node:stream";
 import zlib from "node:zlib";
 import { cleanText } from "./agent-talk.js";
 import { bearerToken, deviceName, tokenMatches, type DeskPayload } from "./companion.js";
 import type { AuditEvent, CompanionDevice, OrchestratorMode } from "./types.js";
 import type { PhoneOrchestrator } from "./companion-orchestrator.js";
+import { ScreenBridge, type ScreenActions } from "./companion-screen.js";
 import { phoneCoreText, phoneLanguage, phoneSay, phoneWords, type PhoneLanguage } from "./companion-text.js";
 import type { StepPatch } from "./orchestrator.js";
 import type { PlanSummary } from "./plans.js";
@@ -14,6 +16,7 @@ import { BYTES_PER_SECOND, MAX_SECONDS } from "./voice.js";
 import type { en } from "../ui/i18n/en.js";
 import type { PhoneCallState } from "./companion-call.js";
 import { isPhoneKey, type PhoneKeyName, type ScreenChoice } from "./companion-keys.js";
+import { acceptWebSocket, rejectUpgrade } from "./ws-frame.js";
 
 type PhoneKey = Extract<keyof typeof en, `phone.${string}`>;
 
@@ -72,6 +75,8 @@ export interface CompanionActions {
   orchestrator: OrchestratorActions;
   /** A call with Viby from the phone; missing where this computer can't make one. */
   call?: PhoneCallActions;
+  /** Live remote screen over WebSocket (wayvnc); missing where unavailable. */
+  screen?: ScreenActions;
   /** Speech from the phone's mic (16 kHz mono s16le), turned into words by the computer's whisper. */
   hear(pcm: Buffer): Promise<{ text: string; empty: "short" | "silent" | "nothing" | null }>;
 }
@@ -145,10 +150,12 @@ const PAGES: Record<string, { name: string; type: string }> = {
   "/js/dom.js": { name: "js/dom.js", type: "text/javascript; charset=utf-8" },
   "/js/home.js": { name: "js/home.js", type: "text/javascript; charset=utf-8" },
   "/js/install.js": { name: "js/install.js", type: "text/javascript; charset=utf-8" },
+  "/js/keysyms.js": { name: "js/keysyms.js", type: "text/javascript; charset=utf-8" },
   "/js/maestro.js": { name: "js/maestro.js", type: "text/javascript; charset=utf-8" },
   "/js/mic.js": { name: "js/mic.js", type: "text/javascript; charset=utf-8" },
   "/js/pages.js": { name: "js/pages.js", type: "text/javascript; charset=utf-8" },
   "/js/plan-card.js": { name: "js/plan-card.js", type: "text/javascript; charset=utf-8" },
+  "/js/screen.js": { name: "js/screen.js", type: "text/javascript; charset=utf-8" },
   "/js/session.js": { name: "js/session.js", type: "text/javascript; charset=utf-8" },
   "/js/state.js": { name: "js/state.js", type: "text/javascript; charset=utf-8" },
   "/js/words.js": { name: "js/words.js", type: "text/javascript; charset=utf-8" },
@@ -362,6 +369,8 @@ interface Served {
   pairLimited(ip: string): boolean;
   pairResult(ip: string, ok: boolean): void;
   hearSlot<T>(job: () => Promise<T>): Promise<T>;
+  /** Issues a single-use short-lived WebSocket ticket for `/api/screen/ws`. */
+  issueScreenTicket(entry: { output?: string; quality?: number }): string;
 }
 
 /** A tailnet name: `<machine>.<tailnet>.ts.net`, the one Tailscale Serve and Funnel pass on. */
@@ -415,8 +424,8 @@ export function peerOrigin(origin: string | undefined, host: string | undefined)
  */
 export function connectSources(host: string | undefined): string {
   const tailnet = tailnetOf(host);
-  if (tailnet) return `'self' https://*.${tailnet}:*`;
-  return LOOPBACK.test((host ?? "").trim().toLowerCase()) ? "'self' http://127.0.0.1:* http://localhost:*" : "'self'";
+  if (tailnet) return `'self' https://*.${tailnet}:* wss://*.${tailnet}:*`;
+  return LOOPBACK.test((host ?? "").trim().toLowerCase()) ? "'self' http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*" : "'self'";
 }
 
 /** Thrown once the server is stopping: the request gets no answer, its connection is cut. */
@@ -481,7 +490,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, opts:
       "Content-Type": page.type,
       "Content-Length": body.length,
       "Cache-Control": "no-store",
-      "Content-Security-Policy": `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src ${connectSources(req.headers.host)}; manifest-src 'self'; worker-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'`,
+      "Content-Security-Policy": `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src ${connectSources(req.headers.host)}; manifest-src 'self'; worker-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'`,
       // No other page may show this one in a frame and have the phone tap its buttons.
       "X-Frame-Options": "DENY",
       "X-Content-Type-Options": "nosniff",
@@ -536,6 +545,29 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, opts:
   served.paired = true;
   if (method === "GET" && url.pathname === "/api/desk") {
     sendJson(res, 200, { ...opts.actions.desk(), readOnly: Boolean(opts.readOnly?.()), version: opts.version ?? "", computer: opts.computer?.() ?? "" }, req);
+    return;
+  }
+  if (method === "GET" && url.pathname === "/api/screen") {
+    if (!opts.actions.screen) throw new CompanionHttpError("phone.error.notFound", 404);
+    const status = await opts.actions.screen.status();
+    sendJson(res, 200, { ...status, readOnly: Boolean(opts.readOnly?.()) }, req);
+    return;
+  }
+  // Screen ticket is allowed in read-only mode so a phone can still watch live while input stays blocked on the WS bridge.
+  if (method === "POST" && url.pathname === "/api/screen/ticket") {
+    if (!opts.actions.screen) throw new CompanionHttpError("phone.error.notFound", 404);
+    const raw = (await readBody(req, PAIR_MAX)) as { output?: unknown; quality?: unknown };
+    stillServing(served);
+    const status = await opts.actions.screen.status();
+    if (!status.available) {
+      sendJson(res, 200, { ...status, readOnly: Boolean(opts.readOnly?.()) });
+      return;
+    }
+    const output = text(raw.output, 64) || undefined;
+    const quality = typeof raw.quality === "number" && Number.isFinite(raw.quality) ? Math.max(0, Math.min(9, Math.round(raw.quality))) : undefined;
+    const ticket = served.issueScreenTicket({ ...(output ? { output } : {}), ...(quality !== undefined ? { quality } : {}) });
+    opts.onAudit?.({ category: "phone", action: "screen.open", outcome: "ok", summary: "Phone opened remote screen view." });
+    sendJson(res, 200, { ...status, ticket, readOnly: Boolean(opts.readOnly?.()) });
     return;
   }
   if (method === "POST" && opts.readOnly?.()) {
@@ -806,9 +838,28 @@ export function startCompanionHttp(opts: CompanionHttpOptions & { host?: string 
   let unsigned = 0;
   let hearing = 0;
   const pairFailures = new Map<string, { count: number; resetAt: number }>();
+  const screenTickets = new Map<string, { expiresAt: number; output?: string; quality?: number }>();
+  const activeBridges = new Set<ScreenBridge>();
+  const upgradedSockets = new Set<Duplex>();
+  const SCREEN_TICKET_TTL_MS = 15_000;
+  const SCREEN_TICKET_MAX = 32;
   const PAIR_WINDOW_MS = 60_000;
   const PAIR_LIMIT = 12;
   const HEAR_LIMIT = 2;
+  const issueScreenTicket = (entry: { output?: string; quality?: number }): string => {
+    const now = Date.now();
+    for (const [k, v] of screenTickets) {
+      if (now >= v.expiresAt) screenTickets.delete(k);
+    }
+    while (screenTickets.size >= SCREEN_TICKET_MAX) {
+      const oldest = screenTickets.keys().next().value;
+      if (oldest) screenTickets.delete(oldest);
+      else break;
+    }
+    const ticket = randomBytes(24).toString("base64url");
+    screenTickets.set(ticket, { expiresAt: now + SCREEN_TICKET_TTL_MS, ...entry });
+    return ticket;
+  };
   const server = http.createServer((req, res) => {
     if (stopping) {
       res.destroy();
@@ -848,6 +899,7 @@ export function startCompanionHttp(opts: CompanionHttpOptions & { host?: string 
           hearing -= 1;
         }
       },
+      issueScreenTicket,
     };
     handle(req, res, opts, served).catch(async (error: unknown) => {
       if (res.headersSent || stopping || error instanceof Stopping) {
@@ -866,6 +918,54 @@ export function startCompanionHttp(opts: CompanionHttpOptions & { host?: string 
       if (!res.headersSent) sendJson(res, status, { error: text, ...extra });
     });
   });
+  server.on("upgrade", (req, socket, head) => {
+    upgradedSockets.add(socket);
+    socket.once("close", () => upgradedSockets.delete(socket));
+    if (stopping || !hostAllowed(req.headers.host)) {
+      rejectUpgrade(socket, 403, "Host not allowed.");
+      return;
+    }
+    if (req.headers["tailscale-funnel-request"] !== undefined) {
+      unsigned += 1;
+      rejectUpgrade(socket, 403, "Tailscale Funnel is blocked.");
+      return;
+    }
+    if (opts.paused?.()) {
+      rejectUpgrade(socket, 423, "VibeForge is locked.");
+      return;
+    }
+    const url = new URL(req.url || "/", "http://127.0.0.1");
+    if (url.pathname !== "/api/screen/ws" || !opts.actions.screen) {
+      rejectUpgrade(socket, 404, "Not found.");
+      return;
+    }
+    const origin = typeof req.headers.origin === "string" ? req.headers.origin.trim().toLowerCase() : "";
+    const hostHeader = (req.headers.host ?? "").trim().toLowerCase();
+    if (origin && origin !== `https://${hostHeader}` && origin !== `http://${hostHeader}` && !peerOrigin(origin, req.headers.host)) {
+      rejectUpgrade(socket, 403, "Origin not allowed.");
+      return;
+    }
+    const ticket = url.searchParams.get("ticket") || "";
+    const entry = ticket ? screenTickets.get(ticket) : undefined;
+    if (ticket) screenTickets.delete(ticket);
+    if (!entry || Date.now() >= entry.expiresAt) {
+      rejectUpgrade(socket, 401, "Screen ticket expired or invalid.");
+      return;
+    }
+    const ws = acceptWebSocket(req, socket, head);
+    if (!ws) return;
+    const bridge = new ScreenBridge({
+      ws,
+      actions: opts.actions.screen,
+      output: entry.output,
+      quality: entry.quality,
+      readOnly: () => Boolean(opts.readOnly?.()),
+      paused: () => Boolean(opts.paused?.()),
+      onAudit: opts.onAudit,
+      onDone: () => activeBridges.delete(bridge),
+    });
+    activeBridges.add(bridge);
+  });
   // Bound slow or idle connections before pairing. The longest request is a phone recording
   // (HEAR_READ_MAX, about 6 MB): two minutes lets it through on a slow mobile link (~400 kbit/s).
   server.requestTimeout = 120_000;
@@ -883,6 +983,11 @@ export function startCompanionHttp(opts: CompanionHttpOptions & { host?: string 
         close: () =>
           new Promise((done) => {
             stopping = true;
+            screenTickets.clear();
+            for (const bridge of [...activeBridges]) bridge.dispose();
+            activeBridges.clear();
+            for (const sock of [...upgradedSockets]) sock.destroy();
+            upgradedSockets.clear();
             server.close(() => done());
             // A phone polling every two seconds never goes idle, so close alone would wait on it forever.
             server.closeAllConnections();

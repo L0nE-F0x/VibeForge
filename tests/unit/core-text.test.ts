@@ -34,6 +34,14 @@ const INTERNAL = [
   /^No free port for Syncthing/,
   /^That file is not inside the workspace\.$/,
   /^Refusing to (?:write|access a file) through a symbolic link\.$/,
+  // Low-level RFB / local wayvnc UNIX-socket framing & codec errors.
+  /^VNC connection closed/,
+  /^Timed out connecting to wayvnc$/,
+  /^Local screen server did not speak RFB$/,
+  /^wayvnc (?:refused connection|authentication failed)/,
+  /^Unexpected local VNC security types/,
+  /^(?:Unknown|Unsupported) (?:RFB|Tight) /,
+  /^Invalid (?:Tight|ZRLE) /,
 ];
 
 function sources(dir: string): string[] {

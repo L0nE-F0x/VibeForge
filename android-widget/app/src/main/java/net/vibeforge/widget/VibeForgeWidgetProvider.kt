@@ -231,8 +231,10 @@ class VibeForgeWidgetProvider : AppWidgetProvider() {
         }
 
         private fun browserIntent(context: Context, requestCode: Int, url: String): PendingIntent {
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK
+            val intent = Intent(context, OpenPageActivity::class.java).apply {
+                setData(Uri.parse("vibeforge://widget/open/$requestCode"))
+                putExtra(OpenPageActivity.EXTRA_URL, url)
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
             }
             return PendingIntent.getActivity(
                 context,

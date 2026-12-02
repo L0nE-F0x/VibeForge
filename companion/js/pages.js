@@ -121,11 +121,20 @@ const LINK_VIEWS = /** @type {Record<string, View>} */ ({ desk: "desk", maestro:
  * (`?ptyId=…&runId=…`), one of the Orchestrator's plans (`?turn=…`), or a page (`?view=desk`,
  * `?view=maestro`). The Android widget opens these when something on it is tapped. Until the phone
  * is paired with that computer the link stays in the address, and pairing follows it.
- * Returns true when the link chose the page.
+ * When `href` is given (from `window.launchQueue` on an already-open PWA), that URL is read
+ * instead of the address bar. Returns true when the link chose the page.
+ * @param {string} [href]
  */
-export function followLink() {
+export function followLink(href) {
   if (typeof window === "undefined") return false;
-  const url = new URL(window.location.href);
+  const fromAddress = href === undefined;
+  /** @type {URL} */
+  let url;
+  try {
+    url = new URL(fromAddress ? window.location.href : href, window.location.href);
+  } catch {
+    return false;
+  }
   const ptyId = (url.searchParams.get("ptyId") || "").slice(0, 80);
   const runId = (url.searchParams.get("runId") || "").slice(0, 200);
   const turn = (url.searchParams.get("turn") || "").slice(0, 80);
@@ -134,7 +143,7 @@ export function followLink() {
   // The link is about the computer this page came from, not another one this phone shows.
   const home = computers()[0];
   if (!home.token) return false;
-  window.history.replaceState(null, "", url.pathname);
+  if (fromAddress) window.history.replaceState(null, "", url.pathname);
   if (state.base) showComputer("");
   if (ptyId || runId) {
     state.sessionQuery = { ptyId, runId };

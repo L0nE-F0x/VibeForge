@@ -1,4 +1,5 @@
 {
+  "id": "/",
   "name": "VibeForge",
   "short_name": "VibeForge",
   "description": "See who is working or waiting on your computer, and tell them what to do next.",
@@ -6,6 +7,9 @@
   "scope": "/",
   "display": "fullscreen",
   "display_override": ["fullscreen", "standalone"],
+  "launch_handler": {
+    "client_mode": ["focus-existing", "auto"]
+  },
   "background_color": "#09090b",
   "theme_color": "#09090b",
   "icons": [

@@ -78,7 +78,7 @@ What you want, and where to do it. **Help → Tour of every view** shows the sam
 | Talk it through out loud, hands-free: **Ask**, then **Call Viby** (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd>) | **Viby** answers aloud and listens again until you hang up ([how](#voice)) |
 | One CLI asking another, or handing an agent a task: `vibeforge tell`, `vibeforge task` | **Settings → Agents together**, which can also make one CLI [the lead](#agents-together) |
 | Look back at a session, then Continue it or Hand it off to an agent | **Runs** |
-| Start and steer CLIs from the couch, on your phone | **Settings → Phone** ([how](#phone)) |
+| Start and steer CLIs, call Viby, or control your desktop screen from your phone | **Settings → Phone** ([how](#phone)) |
 | The same workspace on your other machine | **Settings → Sync** ([how](#sync)) |
 | Dictate to an agent from any app: hold <kbd>Super</kbd>+<kbd>Alt</kbd>+<kbd>V</kbd> | **Settings → Voice**, which adds the key to Hyprland |
 
@@ -229,7 +229,7 @@ o.bind("SUPER + ALT + V", "VibeForge: stop talking", "vibeforge --voice stop", {
 
 **Settings → Phone** serves a small page for your phone: each workspace and the coding CLIs in it, your plan limits, a CLI's screen, and a box to tell it what to do next. From there you can start an agent, or any CLI on its own, in a workspace; send a prompt; pick a finished session back up with your next instruction; and stop it. A CLI you typed into a terminal is only interrupted (<kbd>Esc</kbd>), so the terminal stays open, and nothing from the phone is ever typed into a terminal that has no CLI running in it.
 
-It is off until you turn it on, and then it listens on `127.0.0.1:4737` only. **Settings → Phone** walks through four steps and ticks each one off as it is done: turn the page on, have [Tailscale](https://tailscale.com) on this computer and on your phone (signed in to the same account), share the page, and open it on the phone. Sharing is one command, run once on this computer; Settings shows it with **Copy**:
+It is off until you turn it on, and then it listens on `127.0.0.1:4737` only. **Settings → Phone** walks through four steps (plus an optional fifth step for Remote Screen) and ticks each one off as it is done: turn the page on, have [Tailscale](https://tailscale.com) on your computer and phone (signed in to the same account), share the page, open it on the phone, and optionally install `wayvnc` for live screen control. Sharing is one command, run once on your computer; Settings shows it with **Copy**:
 
 ```sh
 sudo tailscale serve --bg --https=443 http://127.0.0.1:4737
@@ -242,6 +242,10 @@ Step 4 then shows the page's address and a QR code. Point the phone's camera at 
 The page offers to install itself, and the installed page fills the screen. Serve keeps the page inside your tailnet; `tailscale funnel` would put it on the internet, so the page refuses every request that comes through Funnel, and Settings → Phone says when that happens. After this computer updates, an open page reloads itself once you aren't typing. The computer has to stay on and awake with VibeForge running (the tray is enough). While the page is open it buzzes when a CLI starts waiting or finishes; a buzz on a locked phone isn't built yet. Plan limits on the phone are the same numbers as the desktop's and follow the same Settings switch. The page speaks the language VibeForge does, or your phone's when VibeForge follows the system.
 
 **Viby** on the phone is the desktop's [Viby](#viby): the same conversation, plan cards and Running list, planned by the same CLI on this computer. Type what to start where, attach a screenshot, or tap the mic and speak (or hold it and let go). The line under its bar says who plans and how much Viby asks; tap it to change either, or to open **Viby memory**. The phone records and this computer's speech model turns it into words, told your workspace names, so it needs a model from Settings → Voice. The audio goes over your tailnet to this computer and nowhere else, and isn't kept; the words wait in the box for **Send**. Your phone keyboard's own dictation works in the box too, but that goes through whatever your phone uses for it.
+
+**Remote screen** sits right beside **Call** on the phone's Viby panel: tap **Screen** to view and control your Hyprland/Sway desktop live inside the PWA over the same Tailscale Serve connection — with Touchpad and Direct gesture modes, pinch-to-zoom, phone keyboard + extra keys bar (`Esc`, `Tab`, sticky `Ctrl`/`Alt`/`Super`/`Shift`, arrows, `F1–F12`), picture quality presets, monitor and workspace switching, two-way clipboard, **Snap to Viby** (one-tap screenshot straight into Viby's composer), and simultaneous live **Call with Viby** docked over the desktop. Step 5 in **Settings → Phone** checks automatically whether `wayvnc` is ready and gives you a one-line install command if not; VibeForge spawns a private, on-demand `wayvnc` on a `0700` UNIX socket only while you're viewing (no extra ports or config) and honors Read-Only Phone Mode and App Lock. Remote screen architecture, RFB decoding, and mobile touch gestures are inspired by [Mobile Remote](https://github.com/maxamillionthieme-a11y/mobile-remote) by **Max T Media** (MIT License).
+
+**Android widget.** An optional home-screen widget ([docs/phone-widget.md](docs/phone-widget.md)) shows waiting/working CLIs, plan limits, and Viby plans with **Go** / **Cancel** and quick replies, and tapping any item jumps straight into the installed full-screen VibeForge PWA.
 
 ## Sync
 
