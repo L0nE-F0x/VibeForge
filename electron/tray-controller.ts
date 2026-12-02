@@ -31,8 +31,11 @@ export class TrayController {
     quit: () => void,
     /** Ends the call with Viby, from the tray's menu. */
     hangUp: () => void = () => undefined,
+    /** Main-process lock hooks so the tray hides workspace/waiter names while locked and offers Lock Now. */
+    private readonly security?: { isLocked(): boolean; lock(): void },
   ) {
     const { focusWindow, send } = ctx;
+    const locked = () => Boolean(this.security?.isLocked() ?? ctx.isLocked());
     this.icon = new TrayIcon(
       ctx.iconPath,
       { mark: ctx.palette.accent2, outline: ctx.palette.darkerBackground, call: ctx.palette.accent },
@@ -41,25 +44,32 @@ export class TrayController {
         hangUp,
         goAnywhere: () => {
           focusWindow();
-          send("open-switcher", true);
+          if (!locked()) send("open-switcher", true);
         },
         openWaiter: (index) => {
           const waiter = this.waiters[index];
           focusWindow();
-          if (waiter) send("open-route", { route: waiter.route });
+          if (waiter && !locked()) send("open-route", { route: waiter.route });
         },
         settings: () => {
           focusWindow();
-          send("open-view", { view: "settings" });
+          if (!locked()) send("open-view", { view: "settings" });
         },
         setSounds: (on) => {
-          if (ctx.service) ctx.service.saveSettings({ sounds: { ...ctx.service.getSettings().sounds, on } });
+          if (!locked() && ctx.service) ctx.service.saveSettings({ sounds: { ...ctx.service.getSettings().sounds, on } });
         },
-        setNotify: (on) => ctx.service?.saveSettings({ notify: on }),
+        setNotify: (on) => {
+          if (!locked()) ctx.service?.saveSettings({ notify: on });
+        },
         setAutostart: (on) => {
+          if (locked()) return;
           this.setAutostart(on);
           this.sync();
         },
+        lock: () => {
+          this.security?.lock();
+        },
+        unlock: () => focusWindow(),
         quit,
       },
       ctx.words,
@@ -112,15 +122,18 @@ export class TrayController {
 
   private state(): TrayState {
     const settings = this.ctx.service!.getSettings();
+    const isLocked = Boolean(this.security?.isLocked() ?? this.ctx.isLocked());
     return {
       language: this.ctx.words.language,
-      live: this.ctx.service!.liveCount(),
-      waiting: this.waiting,
-      waiters: this.waiters.map((waiter) => waiter.label),
+      live: isLocked ? 0 : this.ctx.service!.liveCount(),
+      waiting: isLocked ? 0 : this.waiting,
+      waiters: isLocked ? [] : this.waiters.map((waiter) => waiter.label),
       sounds: settings.sounds.on,
       notify: settings.notify,
       autostart: readAutostart(this.autostartPath),
-      call: this.onCall,
+      call: isLocked ? false : this.onCall,
+      locked: isLocked,
+      lockEnabled: Boolean(settings.security?.lockEnabled),
     };
   }
 

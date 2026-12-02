@@ -1,4 +1,5 @@
 import path from "node:path";
+import type { AuditEvent } from "../../shared/security.js";
 import { cutText } from "../../shared/text.js";
 import type { ComputerUseDriver } from "../computer-use.js";
 import type { RunFiles } from "../runs.js";
@@ -135,6 +136,12 @@ export interface DeskHost {
   computer?: ComputerUseDriver;
   /** An agent proposed a line for its memory (`vibeforge remember`); it waits for the person to keep or drop it. */
   memoryProposed?(item: { agentId: string; agentName: string; note: string; flagged: boolean; waiting: number }): void;
+  /** Record a security audit event in the local 0o600 JSONL audit log. */
+  audit?(event: Omit<AuditEvent, "id" | "at">): void;
+  /** True when Strict Offline / Zero-Network Mode is enabled. */
+  isStrictOffline?(): boolean;
+  /** True when App Lock + Step-Up Auth are both active (blocks autonomous Viby elevation). */
+  isStepUpActive?(): boolean;
 }
 
 /** A run the last close of VibeForge cut off, as the window offers it back. */

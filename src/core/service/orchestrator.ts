@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { isCodingCli } from "../checkout.js";
 import { readJson, writeJson } from "../fsx.js";
+import { commandTouchesProtectedPath, textTouchesProtectedPath } from "../protected-paths.js";
 import {
   PLANNED_PREFIX,
   brainArgs,
@@ -2337,6 +2338,19 @@ export class OrchestratorDesk {
   }
 
   private async carryOut(turn: OrchestratorTurn, step: OrchestratorStep, epoch = this.runEpoch, auto = false): Promise<void> {
+    const highRisk = isHighRiskStep(step, null);
+    await this.carryOutStep(turn, step, epoch, auto);
+    if (highRisk) {
+      this.core.options.host.audit?.({
+        category: "viby",
+        action: `step.${step.kind}`,
+        outcome: "ok",
+        summary: `Viby executed high-risk step (${step.kind}${step.action ? `:${step.action}` : ""}).`,
+      });
+    }
+  }
+
+  private async carryOutStep(turn: OrchestratorTurn, step: OrchestratorStep, epoch = this.runEpoch, auto = false): Promise<void> {
     if (step.kind === "workspace") {
       await carryOutWorkspaceStep(this.entityDeps(), turn, step, auto);
       return;
@@ -2362,6 +2376,19 @@ export class OrchestratorDesk {
       if (!computer) throw new Error("Desktop computer control is not available on this display session.");
       const action = normalizeComputerAction(step.action || step.prompt);
       if (!action) throw new Error("Unsupported action.");
+      const protectedHit = textTouchesProtectedPath(
+        `${step.target ?? ""} ${step.prompt ?? ""}`,
+        this.core.store.readSettings().security.protectedPaths,
+      );
+      if (protectedHit) {
+        this.core.options.host.audit?.({
+          category: "computer-use",
+          action,
+          outcome: "denied",
+          summary: `Blocked computer-use step touching protected path (${protectedHit}).`,
+        });
+        throw new Error("Blocked by Protected Paths in Settings → Security.");
+      }
       const surface = parseComputerSurface(step.options, step.target);
       // Checked when it runs, not when it was planned: the person may have changed it since.
       const blocked = computerUseBlocked(this.core.store.readSettings().computerUse, surface, computerGrantFor(action));
@@ -2421,6 +2448,20 @@ export class OrchestratorDesk {
       if (step.workspaceId.startsWith(PLANNED_PREFIX)) throw new Error("That workspace wasn't made.");
       const workspace = this.core.workspaceById(step.workspaceId);
       if (!workspace) throw new Error("That workspace is gone.");
+      const protectedHit = commandTouchesProtectedPath(
+        step.prompt,
+        this.core.store.readSettings().security.protectedPaths,
+        { cwd: workspace.path },
+      );
+      if (protectedHit) {
+        this.core.options.host.audit?.({
+          category: "viby",
+          action: "shell",
+          outcome: "denied",
+          summary: `Blocked Viby shell command referencing protected path (${protectedHit}).`,
+        });
+        throw new Error("Blocked by Protected Paths in Settings → Security.");
+      }
       const launched = await this.workspaces.startShell({ workspaceId: workspace.id, orchestrated: true, command: step.prompt, ...START_SIZE });
       step.ptyId = launched.ptyId;
       step.openedWorkspaceId = workspace.id;
@@ -2547,6 +2588,20 @@ export class OrchestratorDesk {
     if (!workspace) throw new Error("That workspace is gone.");
     const command = step.prompt.trim();
     if (!command) throw new Error("Write a verification command to run.");
+    const protectedHit = commandTouchesProtectedPath(
+      command,
+      this.core.store.readSettings().security.protectedPaths,
+      { cwd: workspace.path },
+    );
+    if (protectedHit) {
+      this.core.options.host.audit?.({
+        category: "viby",
+        action: "verify",
+        outcome: "denied",
+        summary: `Blocked Viby verify command referencing protected path (${protectedHit}).`,
+      });
+      throw new Error("Blocked by Protected Paths in Settings → Security.");
+    }
     const { retries, timeoutMs } = parseVerifyOptions(step.options);
     const findFixerPty = (): string => {
       if (step.target && this.core.isLive(step.target)) return step.target;

@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import path from "node:path";
+import { KEYRING_TOKEN_SENTINEL } from "../shared/security.js";
 import { programOf } from "./engines.js";
 import { cwdAllowed, isPathInside } from "./places.js";
 import type { CompanionDevice, CompanionSettings, EngineRow, LiveSession } from "./types.js";
@@ -90,6 +91,7 @@ function companionPort(value: unknown, fallback: number): number {
 
 function companionToken(value: unknown): string {
   const token = typeof value === "string" ? value.trim() : "";
+  if (token === KEYRING_TOKEN_SENTINEL) return KEYRING_TOKEN_SENTINEL;
   return /^vf_[0-9a-f]{32}$/.test(token) ? token : "";
 }
 
@@ -118,6 +120,7 @@ export function normalizeCompanion(value: unknown): CompanionSettings {
 /** True when `given` is the pairing code. A mismatch tells the caller nothing about the code. */
 export function tokenMatches(have: string, given: string): boolean {
   if (!have || !given) return false;
+  if (have === KEYRING_TOKEN_SENTINEL || given === KEYRING_TOKEN_SENTINEL) return false;
   const left = Buffer.from(have);
   const right = Buffer.from(given);
   if (left.length !== right.length) return false;
@@ -177,6 +180,8 @@ export interface DeskPayload {
   version?: string;
   /** What this computer is called, which the server adds: a phone that shows several tells them apart by it. */
   computer?: string;
+  /** True when Phone Companion is set to read-only monitoring in Settings → Security. */
+  readOnly?: boolean;
 }
 
 export interface DeskRun {

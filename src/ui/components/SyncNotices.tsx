@@ -5,7 +5,9 @@ import { tildify } from "../../shared/text.js";
 import { call, useAppInfo } from "../api.js";
 import { Rich } from "../i18n/Rich.js";
 import { useT } from "../i18n/index.js";
+import { maskPath, usePrivacy } from "../privacy.js";
 import { useAction } from "../state.js";
+import { useStepUp } from "../step-up.js";
 import { Button, Field, Input, Modal, Notice } from "./ui.js";
 
 /**
@@ -14,8 +16,13 @@ import { Button, Field, Input, Modal, Notice } from "./ui.js";
  */
 export function SyncNotices({ view }: { view: SyncView | undefined }) {
   const t = useT();
+  const { active: privacyOn } = usePrivacy();
+  const { withStepUp } = useStepUp();
   const [answering, setAnswering] = useState<SyncOffer | null>(null);
-  const [accept, accepting] = useAction(async (id: string) => call("sync.acceptMachine", id), t("sync.acceptFailed"));
+  const [accept, accepting] = useAction(
+    async (id: string) => withStepUp("sync-pair", () => call("sync.acceptMachine", id)),
+    t("sync.acceptFailed"),
+  );
   const [ignore] = useAction(async (id: string) => call("sync.ignoreMachine", id), t("sync.acceptFailed"));
   if (!view || (!view.requests.length && !view.offers.length)) return null;
   return (
@@ -24,7 +31,7 @@ export function SyncNotices({ view }: { view: SyncView | undefined }) {
         <div key={request.id} className="sync-notice">
           <Laptop size={14} className="accent-text" />
           <span className="grow">
-            <Rich text={t("sync.request", { name: request.name || request.id.slice(0, 7), id: request.id.slice(0, 7) })} />
+            <Rich text={t("sync.request", { name: request.name || (privacyOn ? "•••••••" : request.id.slice(0, 7)), id: privacyOn ? "•••••••" : request.id.slice(0, 7) })} />
           </span>
           <Button size="sm" variant="primary" busy={accepting} onClick={() => void accept(request.id)}>
             {t("sync.accept")}
@@ -53,6 +60,7 @@ export function SyncNotices({ view }: { view: SyncView | undefined }) {
 /** Taking up a workspace another machine offered: which folder it lands in here. */
 function OfferDialog({ offer, onClose }: { offer: SyncOffer; onClose: () => void }) {
   const t = useT();
+  const { active: privacyOn } = usePrivacy();
   const home = useAppInfo().data?.home ?? "";
   const [folder, setFolder] = useState(offer.suggestedPath);
   const [accept, accepting] = useAction(async () => {
@@ -90,7 +98,7 @@ function OfferDialog({ offer, onClose }: { offer: SyncOffer; onClose: () => void
       <p style={{ margin: 0 }}>{t(`sync.modeHint.${offer.mode}`, { machine: offer.machineName })}</p>
       <Field label={t("sync.offerFolder")} hint={t("sync.offerFolderHint")}>
         <div className="hstack">
-          <Input className="grow mono" value={tildify(folder, home)} onChange={(event) => setFolder(event.target.value)} spellCheck={false} />
+          <Input className="grow mono" value={privacyOn ? maskPath(folder, home) : tildify(folder, home)} readOnly={privacyOn} onChange={(event) => setFolder(event.target.value)} spellCheck={false} />
           <Button size="sm" icon={FolderOpen} onClick={() => void choose()}>
             {t("sync.choose")}
           </Button>

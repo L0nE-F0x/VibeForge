@@ -16,6 +16,7 @@ import type { ReadCache } from "./read-cache.js";
 import { cleanModel } from "../../shared/launch-options.js";
 import { DEFAULT_DICTATE_KEYS, normalizeDictateKeys } from "../../shared/dictation.js";
 import { defaultLocalServer, migrateVibyRoute, normalizeLocalServer } from "../../shared/local.js";
+import { defaultSecuritySettings, normalizeSecuritySettings } from "../../shared/security.js";
 
 export function defaultSettings(): Settings {
   return {
@@ -60,6 +61,7 @@ export function defaultSettings(): Settings {
       desktop: { see: true, pointer: false, keys: false },
     },
     sync: { enabled: false, name: "" },
+    security: defaultSecuritySettings(),
   };
 }
 
@@ -360,6 +362,7 @@ export class Config {
         // One line, as it will sit in a branch name and a notification on the other machine.
         name: str(raw.sync?.name).replace(/\s+/g, " ").trim().slice(0, 40),
       },
+      security: normalizeSecuritySettings(raw.security, defaults.security),
     };
   }
 

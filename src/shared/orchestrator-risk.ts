@@ -8,6 +8,7 @@ import { isDestructiveStepAction, parseOptions } from "./orchestrator-actions.js
 import { isFreeWaitingPrompt, isLoopbackUrl, isSafeShellCommand, keySequenceFor, parseWorkbenchAction } from "./orchestrator-intel.js";
 import { resolveSettingsStep } from "./orchestrator-settings.js";
 import type { OrchestratorStep, OrchestratorStepKind, PlanContext } from "./orchestrator.js";
+import { DEFAULT_PROTECTED_PATHS, textReferencesProtectedPath } from "./security.js";
 
 export type StepRisk = "read" | "low" | "high";
 
@@ -212,6 +213,9 @@ export function classifyStepRisk(step: OrchestratorStep, context: PlanContext | 
   }
   if (step.kind === "computer") {
     const action = normalizeComputerAction(step.action || step.prompt);
+    if (textReferencesProtectedPath(`${step.target ?? ""} ${step.prompt ?? ""}`, DEFAULT_PROTECTED_PATHS)) {
+      return { risk: "high", category: "outward-or-privilege", reason: "Computer-use step references a Protected Path" };
+    }
     if (isReadOnlyComputerAction(action)) {
       return { risk: "read", category: "read-only", reason: "Reads screen or window list" };
     }
@@ -230,6 +234,18 @@ export function classifyStepRisk(step: OrchestratorStep, context: PlanContext | 
     return { risk: "high", category: destructiveCategory(step), reason: "Destructive or high-impact operation" };
   }
   const copySetup = copySetupChange(step);
+  if (copySetup) {
+    if (copySetup.command && textReferencesProtectedPath(copySetup.command, DEFAULT_PROTECTED_PATHS)) {
+      return { risk: "high", category: "unsafe-shell", reason: "Copy setup command references a Protected Path" };
+    }
+    if (
+      copySetup.files &&
+      !(copySetup.files.length === 1 && copySetup.files[0] === ".env*") &&
+      copySetup.files.some((pat) => textReferencesProtectedPath(pat.replace(/\*/g, "secret"), DEFAULT_PROTECTED_PATHS))
+    ) {
+      return { risk: "high", category: "outward-or-privilege", reason: "Copy setup adds Protected Path patterns" };
+    }
+  }
   if (copySetupNeedsGo(copySetup)) {
     return copySetup?.command
       ? { risk: "high", category: "unsafe-shell", reason: "Sets a workspace's copy setup command" }
@@ -274,6 +290,9 @@ export function classifyStepRisk(step: OrchestratorStep, context: PlanContext | 
     return { risk: "low", category: "safe-action", reason: "Non-destructive CLI keystroke" };
   }
   if (step.kind === "shell" || step.kind === "verify") {
+    if (textReferencesProtectedPath(step.prompt, DEFAULT_PROTECTED_PATHS)) {
+      return { risk: "high", category: "outward-or-privilege", reason: "Shell command references a Protected Path" };
+    }
     if (!isSafeShellCommand(step.prompt)) {
       return { risk: "high", category: "unsafe-shell", reason: "Shell command may modify files or access external targets" };
     }

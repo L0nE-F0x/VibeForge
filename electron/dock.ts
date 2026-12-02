@@ -1,7 +1,17 @@
-import { WebContentsView, type BrowserWindow, type WebContents, type WebContentsViewConstructorOptions } from "electron";
+import { session, WebContentsView, type BrowserWindow, type WebContents, type WebContentsViewConstructorOptions } from "electron";
 import type { DockBounds, DockState } from "../src/shared/api.js";
-import { isDockUrl } from "../src/shared/dock-url.js";
-import { guardSession, guardWebContents, type GuardableSession } from "./guards.js";
+import { isDockUrl, isLocalDockUrl } from "../src/shared/dock-url.js";
+import { SECURITY_ERRORS } from "../src/shared/security.js";
+import { guardSession, guardSessionRequests, guardWebContents, isLocalDockSubresource, type GuardableSession } from "./guards.js";
+
+export interface DockPolicy {
+  /** Restrict Browser Dock navigations and subresources to localhost/loopback only. */
+  localhostOnly?: () => boolean;
+  /** Called whenever a non-localhost URL is blocked by policy. */
+  onBlocked?: (url: string) => void;
+  /** Optional stand-in for clearing `persist:dock` storage/cache in tests. */
+  clearSessionData?: () => Promise<void>;
+}
 
 /** Sessions already armed with a `will-download` blocker so one session never gets duplicate listeners. */
 const downloadGuarded = new WeakSet<object>();
@@ -71,7 +81,15 @@ export class Dock {
     private readonly onAddress: (workspaceId: string, url: string) => void,
     /** Makes a page's view; tests hand in their own. */
     private readonly makeView: (options: WebContentsViewConstructorOptions) => WebContentsView = (options) => new WebContentsView(options),
+    /** Optional security policy hooks (localhost-only, ephemeral data clear, audit callback). */
+    private readonly policy?: DockPolicy,
   ) {}
+
+  private urlAllowed(url: string): boolean {
+    if (!isDockUrl(url)) return false;
+    if (this.policy?.localhostOnly?.()) return isLocalDockUrl(url);
+    return true;
+  }
 
   private ensure(workspaceId: string): Slot | null {
     const existing = this.slots.get(workspaceId);
@@ -94,6 +112,7 @@ export class Dock {
     const dockSession = (contents as { session?: GuardableSession & { on?: (event: string, listener: (e: { preventDefault(): void }) => void) => void } }).session;
     if (dockSession) {
       guardSession(dockSession, () => false);
+      guardSessionRequests(dockSession, (url) => Boolean(this.policy?.localhostOnly?.() && !isLocalDockSubresource(url)));
       if (typeof dockSession.on === "function" && !downloadGuarded.has(dockSession)) {
         downloadGuarded.add(dockSession);
         dockSession.on("will-download", (event) => event.preventDefault());
@@ -102,12 +121,31 @@ export class Dock {
     guardWebContents(contents);
     contents.setWindowOpenHandler(({ url }) => {
       // A cleared page stays cleared. Otherwise a link that asks for a new window stays here.
-      if (!slot.quiet && isDockUrl(url)) this.navigate(slot, workspaceId, url, false);
+      if (!slot.quiet && isDockUrl(url)) {
+        if (this.urlAllowed(url)) this.navigate(slot, workspaceId, url, false);
+        else {
+          slot.error = SECURITY_ERRORS.dockLocalOnly;
+          this.policy?.onBlocked?.(url);
+          this.publish(workspaceId);
+        }
+      }
       return { action: "deny" };
     });
     contents.on("will-navigate", (event, url) => {
       // A cleared page should not wander off and write itself back. about:blank is the view's start.
-      if (slot.quiet || (!isDockUrl(url) && url !== "about:blank")) event.preventDefault();
+      if (slot.quiet) {
+        event.preventDefault();
+        return;
+      }
+      if (url === "about:blank") return;
+      if (!this.urlAllowed(url)) {
+        event.preventDefault();
+        if (isDockUrl(url) && this.policy?.localhostOnly?.()) {
+          slot.error = SECURITY_ERRORS.dockLocalOnly;
+          this.policy?.onBlocked?.(url);
+          this.publish(workspaceId);
+        }
+      }
     });
     contents.on("did-start-loading", () => {
       if (slot.dead) return;
@@ -213,6 +251,12 @@ export class Dock {
 
   private navigate(slot: Slot, workspaceId: string, target: string, fromPanel: boolean): void {
     if (slot.dead || !isDockUrl(target)) return;
+    if (!this.urlAllowed(target)) {
+      slot.error = SECURITY_ERRORS.dockLocalOnly;
+      this.policy?.onBlocked?.(target);
+      this.publish(workspaceId);
+      return;
+    }
     const epoch = ++slot.epoch;
     slot.quiet = false;
     slot.committed = false;
@@ -285,6 +329,23 @@ export class Dock {
     }
     const target = url.trim();
     const tooSmall = bounds.width < 8 || bounds.height < 8;
+    if (isDockUrl(target) && !this.urlAllowed(target)) {
+      this.quiet(workspaceId);
+      const slot = this.slots.get(workspaceId);
+      if (slot && contentsOf(slot)) slot.view.setVisible(false);
+      if (slot) slot.error = SECURITY_ERRORS.dockLocalOnly;
+      this.policy?.onBlocked?.(target);
+      this.emit({
+        workspaceId,
+        url: target,
+        title: "",
+        loading: false,
+        canGoBack: false,
+        canGoForward: false,
+        error: SECURITY_ERRORS.dockLocalOnly,
+      });
+      return;
+    }
     if (!isDockUrl(target)) this.quiet(workspaceId);
     if (!isDockUrl(target) || tooSmall) {
       const slot = this.slots.get(workspaceId);
@@ -385,6 +446,29 @@ export class Dock {
       contents.close({ waitForBeforeUnload: false });
     } catch {
       // Already closing.
+    }
+  }
+
+  /** Clears all Browser Dock cookies, storage, cache, and resets open pages to `about:blank`. */
+  async clearData(): Promise<void> {
+    for (const [id, slot] of this.slots) {
+      this.quiet(id);
+      slot.error = null;
+      if (contentsOf(slot)) slot.view.setVisible(false);
+      this.publish(id);
+    }
+    this.lastShow = null;
+    if (this.policy?.clearSessionData) {
+      await this.policy.clearSessionData();
+      return;
+    }
+    if (session && typeof session.fromPartition === "function") {
+      const dockSession = session.fromPartition("persist:dock");
+      await Promise.allSettled([
+        dockSession.clearStorageData(),
+        dockSession.clearCache(),
+        dockSession.clearAuthCache(),
+      ]);
     }
   }
 

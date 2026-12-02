@@ -4,6 +4,7 @@ import { gitActivity, githubActivity, type Activity, type ActivitySource } from 
 import { PlanWatcher } from "../src/core/plans.js";
 import { quotaNote, QuotaAlerts } from "../src/core/quota-alerts.js";
 import { UsageScanner } from "../src/core/usage.js";
+import { SECURITY_ERRORS } from "../src/shared/security.js";
 import type { MainContext } from "./main-context.js";
 import type { Notify } from "./notify.js";
 
@@ -60,6 +61,7 @@ export class Stats {
   async planSummary(fresh: boolean) {
     const { ctx } = this;
     const settings = ctx.svc().getSettings();
+    const offline = Boolean(settings.security?.strictOffline);
     const local = settings.usage
       ? (await this.usage.scan()).sources.filter((source) => source.limits.length).map((source) => ({ id: source.id, limits: source.limits, at: source.limitsAt }))
       : [];
@@ -67,8 +69,8 @@ export class Stats {
     // are on, PlanWatcher also runs `agy -p /usage --output-format json` directly.
     const gemini = settings.usage ? ctx.svc().antigravityQuota() : null;
     if (gemini) local.push({ id: "agy", limits: gemini.limits, at: gemini.at });
-    if (!settings.planLimits && !local.length) return null;
-    const summary = await this.plans.summary({ network: settings.planLimits, local, fresh });
+    if ((!settings.planLimits || offline) && !local.length) return null;
+    const summary = await this.plans.summary({ network: settings.planLimits && !offline, local, fresh });
     if (settings.quotaAlerts && settings.notify) {
       for (const alert of this.quotaAlerts.check(summary)) {
         ctx.log.info(`Plan alert: ${alert.plan} ${alert.window} at ${Math.floor(alert.percent)}%`);
@@ -81,6 +83,9 @@ export class Stats {
   /** The activity graph from the workspaces' git history or from GitHub; null when it is off. */
   activityFor(source: ActivitySource, fresh: boolean): Promise<Activity> | null {
     if (source === "off" || !this.ctx.service) return null;
+    if (source === "github" && this.ctx.service.getSettings().security?.strictOffline) {
+      return Promise.resolve({ source: "github", days: [], total: 0, login: null, error: SECURITY_ERRORS.offlineBlocked });
+    }
     const paths = this.ctx.service.listWorkspaces().workspaces.map((workspace) => workspace.path);
     return this.activity.get(source, paths, fresh);
   }

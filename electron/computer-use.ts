@@ -43,6 +43,7 @@ import {
   type ComputerSurface,
 } from "../src/shared/computer-use.js";
 import { parseOptions } from "../src/shared/orchestrator-actions.js";
+import type { AuditEvent } from "../src/shared/security.js";
 
 const COMMAND_TIMEOUT_MS = 8000;
 const MAX_CAPTURE_FILES = 24;
@@ -929,4 +930,57 @@ export function createComputerUseDriver(opts: ComputerDriverOptions): ComputerUs
     return new X11Driver(opts);
   }
   return new UnsupportedPlatformDriver(opts);
+}
+
+/**
+ * Wraps a `ComputerUseDriver` with main-process pause-while-locked enforcement and local security
+ * audit logging for screenshots and UI/desktop automation actions.
+ */
+export function guardComputerUseDriver(
+  driver: ComputerUseDriver,
+  hooks: {
+    isPaused: () => boolean;
+    onAudit?: (event: Omit<AuditEvent, "id" | "at">) => void;
+  },
+): ComputerUseDriver {
+  return {
+    capabilities: () => driver.capabilities(),
+    listWindows: async () => {
+      if (hooks.isPaused()) {
+        hooks.onAudit?.({ category: "computer-use", action: "windows", outcome: "denied", summary: "Blocked computer-use window list while VibeForge is locked." });
+        throw new Error("Paused while VibeForge is locked.");
+      }
+      return driver.listWindows();
+    },
+    screenshot: async (opts) => {
+      const surface = opts?.surface ?? "desktop";
+      if (hooks.isPaused()) {
+        hooks.onAudit?.({ category: "computer-use", action: `screenshot:${surface}`, outcome: "denied", summary: `Blocked ${surface} screenshot while VibeForge is locked.` });
+        throw new Error("Paused while VibeForge is locked.");
+      }
+      try {
+        const result = await driver.screenshot(opts);
+        hooks.onAudit?.({ category: "computer-use", action: `screenshot:${surface}`, outcome: "ok", summary: result.summary });
+        return result;
+      } catch (error) {
+        hooks.onAudit?.({ category: "computer-use", action: `screenshot:${surface}`, outcome: "failed", summary: `${surface} screenshot failed.` });
+        throw error;
+      }
+    },
+    act: async (req) => {
+      const label = `${req.surface}:${req.action}`;
+      if (hooks.isPaused()) {
+        hooks.onAudit?.({ category: "computer-use", action: label, outcome: "denied", summary: `Blocked computer-use ${label} while VibeForge is locked.` });
+        throw new Error("Paused while VibeForge is locked.");
+      }
+      try {
+        const result = await driver.act(req);
+        hooks.onAudit?.({ category: "computer-use", action: label, outcome: "ok", summary: `Computer use ${label}: ${result}` });
+        return result;
+      } catch (error) {
+        hooks.onAudit?.({ category: "computer-use", action: label, outcome: "failed", summary: `Computer use ${label} failed.` });
+        throw error;
+      }
+    },
+  };
 }

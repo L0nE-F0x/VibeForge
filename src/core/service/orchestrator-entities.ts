@@ -5,6 +5,7 @@ import path from "node:path";
 import { effortForModel } from "../../shared/launch-options.js";
 import { copySetupChange, copySetupNeedsGo } from "../../shared/copy-setup.js";
 import { isDirectory } from "../fsx.js";
+import { commandTouchesProtectedPath, copyPatternTouchesProtected } from "../protected-paths.js";
 import { LOCAL_ENGINE_ID, localModeRoutesViby } from "../../shared/local.js";
 import {
   branchFromPrompt,
@@ -146,6 +147,35 @@ export async function carryOutWorkspaceStep(deps: EntityStepDeps, turn: Orchestr
   }
   if (action === "copy-setup") {
     const change = copySetupChange(step) ?? {};
+    const protectedPaths = deps.core.store.readSettings().security.protectedPaths;
+    if (change.command) {
+      const cmdHit = commandTouchesProtectedPath(change.command, protectedPaths, { cwd: ws.path });
+      if (cmdHit) {
+        deps.core.options.host.audit?.({
+          category: "viby",
+          action: "copy-setup",
+          outcome: "denied",
+          summary: `Blocked copy-setup command referencing protected path (${cmdHit}).`,
+        });
+        throw new Error("Blocked by Protected Paths in Settings → Security.");
+      }
+    }
+    if (change.files && change.files.length > 0) {
+      const onlyDefaultEnv = change.files.length === 1 && change.files[0] === ".env*";
+      const fileHit = copyPatternTouchesProtected(change.files, protectedPaths, {
+        cwd: ws.path,
+        allowDefaultEnv: onlyDefaultEnv,
+      });
+      if (fileHit) {
+        deps.core.options.host.audit?.({
+          category: "viby",
+          action: "copy-setup",
+          outcome: "denied",
+          summary: `Blocked copy-setup file pattern matching protected path (${fileHit}).`,
+        });
+        throw new Error("Blocked by Protected Paths in Settings → Security.");
+      }
+    }
     if (auto && copySetupNeedsGo(change, ws.copySetup ?? null)) {
       throw new Error("Changing what a workspace's copies get waits for Go.");
     }
@@ -789,6 +819,9 @@ export async function carryOutWorkbenchStep(deps: EntityStepDeps, step: Orchestr
     return;
   }
   if (action.op === "check-updates") {
+    if (deps.core.options.host.isStrictOffline?.() || deps.core.getSettings().security.strictOffline) {
+      throw new Error("Blocked while Strict Offline Mode is on.");
+    }
     const msg = (await deps.core.options.host.checkUpdates?.()) || "Checked for updates.";
     step.result = msg;
     return;
@@ -813,10 +846,27 @@ export async function carryOutSettingsStep(deps: EntityStepDeps, step: Orchestra
   );
   const action = resolved.action;
   if (!action) throw new Error("Unsupported settings change.");
+  const stepUpActive = Boolean(
+    deps.core.options.host.isStepUpActive?.() ??
+      (() => {
+        const s = deps.core.getSettings().security;
+        return s.lockEnabled && s.stepUpAuth;
+      })(),
+  );
+  const offline = Boolean(deps.core.options.host.isStrictOffline?.() || deps.core.getSettings().security.strictOffline);
 
   if (action.op === "viby") {
     const all = deps.core.getSettings();
     const current = all.orchestrator;
+    if (stepUpActive && action.mode === "never" && current.mode !== "never") {
+      deps.core.options.host.audit?.({
+        category: "viby",
+        action: "settings.viby-never-ask",
+        outcome: "denied",
+        summary: "Blocked Viby from setting approval mode to never while Step-Up Auth is active.",
+      });
+      throw new Error("Confirm your passcode to make this change.");
+    }
     const local = all.local;
     const localMode = local.enabled && local.active;
     // Local mode sending Viby to Local is not a planner picked in the Viby settings: never pin it there.
@@ -877,6 +927,7 @@ export async function carryOutSettingsStep(deps: EntityStepDeps, step: Orchestra
   }
 
   if (action.op === "voice-model") {
+    if (action.downloadId && offline) throw new Error("Blocked while Strict Offline Mode is on.");
     const currentVoice = deps.core.getSettings().voice;
     const nextModel = action.model
       ? path.isAbsolute(action.model)
@@ -892,6 +943,7 @@ export async function carryOutSettingsStep(deps: EntityStepDeps, step: Orchestra
   }
 
   if (action.op === "voice-download") {
+    if (offline) throw new Error("Blocked while Strict Offline Mode is on.");
     deps.core.options.host.voiceDownload?.(action.kind, action.id);
     step.result = `Started ${action.summary.toLowerCase()}.`;
     return;
@@ -904,6 +956,7 @@ export async function carryOutSettingsStep(deps: EntityStepDeps, step: Orchestra
   }
 
   if (action.op === "voice-speaker") {
+    if (action.downloadId && offline) throw new Error("Blocked while Strict Offline Mode is on.");
     const currentVoice = deps.core.getSettings().voice;
     const nextSpeaker = action.speaker
       ? path.isAbsolute(action.speaker)
@@ -952,6 +1005,15 @@ export async function carryOutSettingsStep(deps: EntityStepDeps, step: Orchestra
   }
 
   if (action.op === "engine-save") {
+    if (stepUpActive) {
+      deps.core.options.host.audit?.({
+        category: "engines",
+        action: "viby.engine-save",
+        outcome: "denied",
+        summary: "Blocked Viby from editing engines while Step-Up Auth is active.",
+      });
+      throw new Error("Confirm your passcode to make this change.");
+    }
     const rows = deps.core.store.readEngineRows();
     const idx = rows.findIndex((r) => r.id === action.row.id);
     const next = idx >= 0 ? rows.map((r, i) => (i === idx ? action.row : r)) : [...rows, action.row];
@@ -961,6 +1023,15 @@ export async function carryOutSettingsStep(deps: EntityStepDeps, step: Orchestra
   }
 
   if (action.op === "engine-remove") {
+    if (stepUpActive) {
+      deps.core.options.host.audit?.({
+        category: "engines",
+        action: "viby.engine-remove",
+        outcome: "denied",
+        summary: "Blocked Viby from removing an engine while Step-Up Auth is active.",
+      });
+      throw new Error("Confirm your passcode to make this change.");
+    }
     const rows = deps.core.store.readEngineRows();
     const next = rows.filter((r) => r.id !== action.id);
     if (next.length === rows.length) throw new Error(`There is no engine called "${action.id}".`);
@@ -973,6 +1044,7 @@ export async function carryOutSettingsStep(deps: EntityStepDeps, step: Orchestra
   const rawPatch = action.patch;
   const merged: Parameters<ServiceCore["saveSettings"]>[0] = {};
   for (const [k, v] of Object.entries(rawPatch)) {
+    if (k === "security") continue;
     if (k === "sounds" && v && typeof v === "object") {
       merged.sounds = { ...current.sounds, ...(v as Partial<Settings["sounds"]>) };
     } else if (k === "agentTalk" && v && typeof v === "object") {
@@ -984,7 +1056,17 @@ export async function carryOutSettingsStep(deps: EntityStepDeps, step: Orchestra
     } else if (k === "keepRuns" && v && typeof v === "object") {
       merged.keepRuns = { ...current.keepRuns, ...(v as Partial<Settings["keepRuns"]>) };
     } else if (k === "companion" && v && typeof v === "object") {
-      merged.companion = v as Partial<Settings["companion"]>;
+      const comp = v as Partial<Settings["companion"]>;
+      if (stepUpActive && comp.enabled === true && !current.companion.enabled) {
+        deps.core.options.host.audit?.({
+          category: "phone",
+          action: "viby.enable-companion",
+          outcome: "denied",
+          summary: "Blocked Viby from enabling Phone Companion while Step-Up Auth is active.",
+        });
+        throw new Error("Confirm your passcode to make this change.");
+      }
+      merged.companion = comp;
     } else {
       (merged as Record<string, unknown>)[k] = v;
     }

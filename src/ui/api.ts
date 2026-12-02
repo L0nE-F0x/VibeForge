@@ -72,7 +72,7 @@ const exitedPtys = new Map<string, DeskEvents["pty-exit"]>();
 let ptyWired = false;
 
 function wirePty(): void {
-  if (ptyWired || !window.vibeforge) return;
+  if (ptyWired || typeof window === "undefined" || !window.vibeforge) return;
   ptyWired = true;
   on("pty-data", (event) => {
     for (const listener of dataListeners.get(event.ptyId) ?? []) listener(event);
@@ -116,11 +116,16 @@ export function ptyExitInfo(ptyId: string): DeskEvents["pty-exit"] | null {
 // Each query is keyed, fetched once for every component that reads it, and refetched when the
 // main process reports a change to one of the topics its readers follow (query-cache.ts).
 
-const cache = new QueryCache(errorText);
+let cache = new QueryCache(errorText);
 let changesWired = false;
 
+/** Drop all cached renderer queries (e.g. when App Lock engages) so workspace data is not retained in memory. */
+export function resetQueryCache(): void {
+  cache = new QueryCache(errorText);
+}
+
 function wireChanges(): void {
-  if (changesWired || !window.vibeforge) return;
+  if (changesWired || typeof window === "undefined" || !window.vibeforge) return;
   changesWired = true;
   on("changed", (topics) => invalidate(topics));
   // Relative times, next fires and the two-day inbox window move on their own.
@@ -175,7 +180,8 @@ export function useQuery<T>(
   const follow = wanted.join(" ");
   // A new key or a new set of topics subscribes again.
   const subscribe = useCallback((notify: () => void) => (entry ? cache.subscribe(entry, notify, wanted) : () => undefined), [key, follow]);
-  const snapshot = useSyncExternalStore(subscribe, () => entry?.snapshot ?? EMPTY);
+  const getSnapshot = () => entry?.snapshot ?? EMPTY;
+  const snapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   const reload = useCallback(() => (entry ? cache.load(entry) : Promise.resolve()), [entry]);
   return { data: snapshot.data as T | undefined, error: snapshot.error, loaded: snapshot.loaded, reload, key, what: options?.what ?? null };
 }
@@ -248,6 +254,7 @@ export const useSync = () => useQuery("sync", ["sync", "settings", "workspaces"]
 export const useAppInfo = () => useQuery("app-info", [], () => call("app.info"));
 export const useUpdate = () => useQuery("updates", ["updates"], () => call("updates.get"));
 export const useActivity = () => useQuery("activity", ["settings", "workspaces"], () => call("activity.get"));
+export const useSecurityStatus = () => useQuery("security-status", ["security", "settings", "sync", "live"], () => call("security.status"));
 
 /**
  * Reload a query every minute, with one timer for the key however many components read it. The

@@ -6,13 +6,14 @@ import { whichBin } from "../src/core/engines.js";
 import type { CompanionWire } from "./companion.js";
 import type { MainContext } from "./main-context.js";
 import type { PhoneLine } from "./phone-call.js";
+import type { SecurityController } from "./security.js";
 import type { Stats } from "./stats.js";
 import { Voice } from "./voice.js";
 
 // Voice (dictation, spoken answers, the keybindings) and the phone page, wired to the rest of the
 // main process.
 
-export function makeVoice(ctx: MainContext): Voice {
+export function makeVoice(ctx: MainContext, security?: Pick<SecurityController, "isStrictOffline">): Voice {
   const { log, roots, send } = ctx;
   return new Voice({
     log,
@@ -32,11 +33,18 @@ export function makeVoice(ctx: MainContext): Voice {
     controlSocket: controlSocketPath(roots.dataRoot, process.env.XDG_RUNTIME_DIR, process.getuid?.() ?? 0),
     // The installed launcher when it is on PATH (it is a link to scripts/vibeforge), else the script itself.
     launcher: () => (whichBin("vibeforge") ? "vibeforge" : path.join(ctx.appRoot, "scripts", "vibeforge")),
+    ...(security ? { offline: () => security.isStrictOffline() } : {}),
   });
 }
 
 /** What the phone page's server is handed; made again whenever Settings change. */
-export function companionWire(ctx: MainContext, stats: Pick<Stats, "planSummary">, voice: Pick<Voice, "transcribe" | "canTranscribe">, line?: PhoneLine): CompanionWire {
+export function companionWire(
+  ctx: MainContext,
+  stats: Pick<Stats, "planSummary">,
+  voice: Pick<Voice, "transcribe" | "canTranscribe">,
+  line?: PhoneLine,
+  security?: Pick<SecurityController, "resolveCompanionToken" | "isCompanionReadOnly" | "isCompanionPaused" | "isStepUpActive" | "audit">,
+): CompanionWire {
   return {
     service: ctx.svc(),
     supervisor: ctx.supervisor,
@@ -48,5 +56,14 @@ export function companionWire(ctx: MainContext, stats: Pick<Stats, "planSummary"
     canHear: () => voice.canTranscribe(),
     version: app.getVersion(),
     ...(line ? { line } : {}),
+    ...(security
+      ? {
+          resolveToken: (stored) => security.resolveCompanionToken(stored),
+          readOnly: () => security.isCompanionReadOnly(),
+          paused: () => security.isCompanionPaused(),
+          isStepUpActive: () => security.isStepUpActive(),
+          onAudit: (event) => void security.audit(event),
+        }
+      : {}),
   };
 }

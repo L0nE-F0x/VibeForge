@@ -2,6 +2,7 @@ import { net } from "electron";
 import { describeError, type LogFile } from "../src/core/log.js";
 import { isNewer, releaseFrom, releaseListUrl, releasesBetween, type InstallKind, type Release } from "../src/core/updates.js";
 import type { UpdateInfo } from "../src/shared/api.js";
+import { SECURITY_ERRORS } from "../src/shared/security.js";
 
 const FIRST_CHECK_MS = 20_000;
 const EVERY_MS = 6 * 60 * 60 * 1000;
@@ -34,6 +35,8 @@ export class Updater {
       log: LogFile;
       enabled: () => boolean;
       changed: () => void;
+      /** True when Strict Offline / Zero-Network Mode is enabled (blocks all update fetches). */
+      offline?: () => boolean;
       /** Stand-in for tests. */
       fetch?: Fetch;
     },
@@ -57,6 +60,10 @@ export class Updater {
   }
 
   check(): Promise<UpdateInfo> {
+    if (this.opts.offline?.()) {
+      this.set({ checking: false, error: SECURITY_ERRORS.offlineBlocked });
+      return Promise.resolve(this.info);
+    }
     this.inflight ??= this.fetchLatest().finally(() => {
       this.inflight = null;
     });
@@ -65,7 +72,7 @@ export class Updater {
 
   start(): void {
     const auto = () => {
-      if (this.opts.enabled()) void this.check();
+      if (this.opts.enabled() && !this.opts.offline?.()) void this.check();
     };
     this.timers.push(setTimeout(auto, FIRST_CHECK_MS), setInterval(auto, EVERY_MS));
   }

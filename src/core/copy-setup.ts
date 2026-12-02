@@ -5,6 +5,7 @@ import path from "node:path";
 import { cleanCopyFolderPath, DEFAULT_COPY_FILES } from "../shared/copy-setup.js";
 import { runGit } from "./git.js";
 import { isPathInside } from "./places.js";
+import { matchProtectedPath } from "./protected-paths.js";
 import type { WorkspaceCopySetup } from "./types.js";
 
 export { cleanCopyFolderPath, DEFAULT_COPY_FILES };
@@ -561,6 +562,7 @@ export async function seedCopy(opts: {
   folder: string;
   copyPath: string;
   copySetup?: WorkspaceCopySetup | null;
+  protectedPaths?: readonly string[];
 }): Promise<SeedResult> {
   const result: SeedResult = { seeded: [], warnings: [] };
   try {
@@ -571,7 +573,16 @@ export async function seedCopy(opts: {
   return result;
 }
 
-async function seedInto(opts: { repo: string; folder: string; copyPath: string; copySetup?: WorkspaceCopySetup | null }, result: SeedResult): Promise<void> {
+async function seedInto(
+  opts: {
+    repo: string;
+    folder: string;
+    copyPath: string;
+    copySetup?: WorkspaceCopySetup | null;
+    protectedPaths?: readonly string[];
+  },
+  result: SeedResult,
+): Promise<void> {
   const repo = path.resolve(opts.repo);
   const copyPath = path.resolve(opts.copyPath);
   const repoReal = fs.realpathSync(repo);
@@ -602,7 +613,12 @@ async function seedInto(opts: { repo: string; folder: string; copyPath: string; 
     folders.push({ repoRel, srcDir, dstDir });
   }
   const foldersIgnored = await ignoredInCopy(copyPath, folders.map((item) => `${item.repoRel}/`));
+  const protectedPaths = opts.protectedPaths ?? [];
   for (const { repoRel, srcDir, dstDir } of folders) {
+    if (protectedPaths.length && (matchProtectedPath(srcDir, protectedPaths, { cwd: repo, resolveSymlinks: true }) || matchProtectedPath(repoRel, protectedPaths, { cwd: repo, resolveSymlinks: false }))) {
+      warnings.push(`Left out ${repoRel}/: blocked by Protected Paths in Settings → Security.`);
+      continue;
+    }
     if (!foldersIgnored.has(`${repoRel}/`)) {
       warnings.push(`Left out ${repoRel}/: git doesn't ignore it in the copy, so it would show up in the changes.`);
       continue;
@@ -633,6 +649,10 @@ async function seedInto(opts: { repo: string; folder: string; copyPath: string; 
     const src = path.join(repo, ...rel.split("/"));
     const dst = path.join(copyPath, ...rel.split("/"));
     if (pathOccupied(dst)) continue;
+    if (protectedPaths.length && (matchProtectedPath(src, protectedPaths, { cwd: repo, resolveSymlinks: true }) || matchProtectedPath(rel, protectedPaths, { cwd: repo, resolveSymlinks: false }))) {
+      warnings.push(`Left out ${rel}: blocked by Protected Paths in Settings → Security.`);
+      continue;
+    }
     if (!filesIgnored.has(rel)) {
       warnings.push(`Left out ${rel}: git doesn't ignore it in the copy, so it would show up in the changes.`);
       continue;

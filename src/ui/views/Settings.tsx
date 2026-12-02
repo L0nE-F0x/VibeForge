@@ -1,4 +1,4 @@
-import { Activity, ArrowDown, ArrowUp, AudioLines, Bell, Bug, Check, Compass, Cpu, Download, FolderOpen, HardDrive, Keyboard, Laptop, LifeBuoy, Lightbulb, MessagesSquare, Mic, Minus, MousePointerClick, PanelLeft, Palette as PaletteIcon, Pencil, Plus, RefreshCw, Save, Server, Settings as SettingsIcon, Power, Smartphone, SquareTerminal, Stethoscope, Trash2, Undo2, Volume2, X } from "lucide-react";
+import { Activity, ArrowDown, ArrowUp, AudioLines, Bell, Bug, Check, Compass, Cpu, Download, FolderOpen, HardDrive, Keyboard, Laptop, LifeBuoy, Lightbulb, MessagesSquare, Mic, Minus, MousePointerClick, PanelLeft, Palette as PaletteIcon, Pencil, Plus, RefreshCw, Save, Server, Settings as SettingsIcon, ShieldCheck, Power, Smartphone, SquareTerminal, Stethoscope, Trash2, Undo2, Volume2, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { Engine, EngineRow, Settings } from "../../shared/api.js";
 import { joinArgs, splitArgs, tildify } from "../../shared/text.js";
@@ -9,6 +9,7 @@ import { LANGUAGES, systemLanguageName } from "../i18n/index.js";
 import { startTour } from "../components/Tour.js";
 import { ComputerCard } from "../components/ComputerCard.js";
 import { CompanionCard } from "../components/CompanionCard.js";
+import { SecurityCard } from "../components/SecurityCard.js";
 import { SyncCard } from "../components/SyncCard.js";
 import { SoundsCard } from "../components/SoundsCard.js";
 import { StorageCard } from "../components/StorageCard.js";
@@ -22,8 +23,10 @@ import { VoiceCard } from "../components/VoiceCard.js";
 import { Button, Chip, Field, Input, Notice, Segmented, Select, Skeleton, Toggle } from "../components/ui.js";
 import { LoadFailed } from "../components/LoadState.js";
 import { tipProps } from "../components/Tooltip.js";
+import { maskPath, maskSecrets, PrivacyPill, usePrivacy } from "../privacy.js";
 import { PINNED, railViews, type RailView } from "../rail.js";
 import { useAction, useNav, useToast, type Route } from "../state.js";
+import { useStepUp } from "../step-up.js";
 import { SETTINGS_SECTIONS, sectionAnchor } from "../settings-sections.js";
 import { shortcutKeys } from "../shortcuts.js";
 import { useT } from "../i18n/index.js";
@@ -156,6 +159,8 @@ function GithubStatus() {
 export function SettingsView({ route }: { route: Extract<Route, { view: "settings" }> }) {
   const t = useT();
   const { replace } = useNav();
+  const { active: privacyOn } = usePrivacy();
+  const { withStepUp } = useStepUp();
   const body = useRef<HTMLDivElement>(null);
   const [here, setHere] = useState<string>(SETTINGS_SECTIONS[0].id);
   const { push } = useToast();
@@ -183,7 +188,11 @@ export function SettingsView({ route }: { route: Extract<Route, { view: "setting
     push("success", t("settings.rechecked"), t("settings.recheckedBody", { found: found.filter((engine) => engine.available).length, total: found.length }));
   }, t("settings.recheckFailed"));
   const [saveEngines] = useAction(async (next: EngineRow[]) => {
-    await call("engines.save", next);
+    const saved = await withStepUp("edit-engines", async () => {
+      await call("engines.save", next);
+      return true;
+    });
+    if (!saved) return false;
     setEditing(null);
     return true;
   }, t("settings.enginesFailed"));
@@ -244,7 +253,10 @@ export function SettingsView({ route }: { route: Extract<Route, { view: "setting
       <div className="page-head">
         <SettingsIcon size={17} className="accent-text" />
         <h1 className="grow">{t("settings.title")}</h1>
-        <span className="sub truncate">{t("settings.savedTo", { path: info ? tildify(info.configRoot, info.home) : "…" })}</span>
+        <PrivacyPill />
+        <span className={`sub truncate${privacyOn ? " privacy-masked" : ""}`}>
+          {t("settings.savedTo", { path: info ? (privacyOn ? maskPath(info.configRoot, info.home) : tildify(info.configRoot, info.home)) : "…" })}
+        </span>
       </div>
       <div className="page-body settings-body" ref={body} onScroll={follow}>
         <div className="settings-layout">
@@ -292,6 +304,11 @@ export function SettingsView({ route }: { route: Extract<Route, { view: "setting
               />
             </Field>
           </div>
+
+          <div className="section-title" id="settings-security">
+            <ShieldCheck size={13} /> {t("security.title")}
+          </div>
+          <SecurityCard onJump={jump} />
 
           <div className="section-title" id="settings-rail">
             <PanelLeft size={13} /> {t("settings.rail")}
@@ -443,8 +460,22 @@ export function SettingsView({ route }: { route: Extract<Route, { view: "setting
                   <span className={`dot ${engine.available ? "exited" : ""}`} />
                   <span className="vstack grow" style={{ gap: 1 }}>
                     <strong className="truncate">{engine.label}</strong>
-                    <span className="faint mono truncate" style={{ fontSize: "var(--fs-xs)" }} {...tipProps(engine.path ? tildify(engine.path, info?.home ?? "") : undefined)}>
-                      {engine.available ? tildify(engine.path ?? engine.bin, info?.home ?? "") : t("settings.notFound", { bin: engine.bin })}
+                    <span
+                      className={`faint mono truncate${privacyOn && engine.available ? " privacy-masked" : ""}`}
+                      style={{ fontSize: "var(--fs-xs)" }}
+                      {...tipProps(
+                        engine.path
+                          ? privacyOn
+                            ? maskPath(engine.path, info?.home ?? "")
+                            : tildify(engine.path, info?.home ?? "")
+                          : undefined,
+                      )}
+                    >
+                      {engine.available
+                        ? privacyOn
+                          ? maskPath(engine.path ?? engine.bin, info?.home ?? "")
+                          : tildify(engine.path ?? engine.bin, info?.home ?? "")
+                        : t("settings.notFound", { bin: engine.bin })}
                       {engine.args.length ? ` ${joinArgs(engine.args)}` : ""}
                       {engine.promptArgs?.length ? ` ${joinArgs(engine.promptArgs)}` : ""}
                     </span>
@@ -476,8 +507,8 @@ export function SettingsView({ route }: { route: Extract<Route, { view: "setting
               <div key={label} className="hstack">
                 <span className="vstack grow" style={{ gap: 1 }}>
                   <strong>{label}</strong>
-                  <span className="mono faint" style={{ fontSize: "var(--fs-sm)" }}>
-                    {target}
+                  <span className={`mono faint${privacyOn ? " privacy-masked" : ""}`} style={{ fontSize: "var(--fs-sm)" }}>
+                    {privacyOn ? maskPath(target, info?.home ?? "") : target}
                   </span>
                   <span className="faint" style={{ fontSize: "var(--fs-sm)" }}>
                     {hint}
@@ -554,7 +585,7 @@ export function SettingsView({ route }: { route: Extract<Route, { view: "setting
               </Button>
             </div>
             <Field label={t("settings.aboutInstall")} hint={t("settings.aboutInstallHint")}>
-              <pre className="about-env selectable">{environmentText(info, rows)}</pre>
+              <pre className="about-env selectable">{privacyOn ? maskSecrets(environmentText(info, rows)) : environmentText(info, rows)}</pre>
             </Field>
             <Field label={t("diagnostics.title")} hint={t("diagnostics.hint")}>
               <div className="hstack wrap" style={{ gap: 8 }}>

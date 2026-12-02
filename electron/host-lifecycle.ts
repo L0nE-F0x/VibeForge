@@ -11,6 +11,7 @@ import type { Dock } from "./dock.js";
 import type { MainContext } from "./main-context.js";
 import type { Notify } from "./notify.js";
 import { lastReply, sessionLogs, watchReply } from "./replies.js";
+import type { SecurityController } from "./security.js";
 import { childEnv } from "./shell-env.js";
 import type { Stats } from "./stats.js";
 import type { Updater } from "./updater.js";
@@ -34,15 +35,17 @@ export function deskHost(
     openFolder?: (folderPath: string) => Promise<void>;
     writeClipboard?: (text: string) => void;
     computer?: ComputerUseDriver;
+    security?: () => Pick<SecurityController, "audit" | "isStrictOffline" | "isStepUpActive">;
   },
 ): DeskHost {
   const { supervisor, log, words, send } = ctx;
+  const scrubEnabled = () => Boolean(typeof ctx.service?.getSettings === "function" ? (ctx.service.getSettings().security?.secretScrubbing ?? true) : true);
   return {
     spawn: async (request) => {
       // The program's name only: the rest of the command line can hold a prompt.
       const program = path.basename(request.argv[0] ?? "?");
       try {
-        const spawned = await supervisor.spawn(request);
+        const spawned = await supervisor.spawn({ ...request, scrubSecrets: scrubEnabled() });
         log.info(`Terminal ${spawned.ptyId} started: ${program} in ${request.cwd}`);
         return spawned;
       } catch (error) {
@@ -63,7 +66,7 @@ export function deskHost(
       if (!sync) throw new Error("Sync is not running. Turn it on in Settings.");
       await sync.setLibrarySync(kind, id, on);
     },
-    record: (ptyId, runDir) => supervisor.record(ptyId, runDir),
+    record: (ptyId, runDir) => supervisor.record(ptyId, runDir, scrubEnabled()),
     resolveBin: (bin) => whichBin(bin),
     logDiagnostics: (line) => log.info(line),
     logWarn: (line) => log.warn(line),
@@ -144,6 +147,13 @@ export function deskHost(
           },
         }
       : {}),
+    ...(extras?.security
+      ? {
+          audit: (event) => void extras.security!().audit(event),
+          isStrictOffline: () => extras.security!().isStrictOffline(),
+          isStepUpActive: () => extras.security!().isStepUpActive(),
+        }
+      : {}),
   };
 }
 
@@ -215,6 +225,9 @@ export class HostLifecycle {
   async start(): Promise<void> {
     try {
       await this.ctx.supervisor.start(this.ctx.appRoot, terminalEnv(this.ctx, this.parts.voice.controlSocket));
+      if (typeof this.ctx.service?.getSettings === "function" && typeof this.ctx.supervisor.setScrubSecrets === "function") {
+        void this.ctx.supervisor.setScrubSecrets(this.ctx.service.getSettings().security?.secretScrubbing ?? true).catch(() => undefined);
+      }
       this.hostError = null;
       const runtime = this.ctx.supervisor.runtime;
       if (runtime) this.ctx.log.info(`Terminal host started on Node ${runtime.node} (libuv ${runtime.uv})`);

@@ -23,33 +23,44 @@ export function notifySendArgs(note: Pick<Note, "title" | "body">): string[] {
 /**
  * Desktop notifications; clicking one brings VibeForge up on the run or workspace it is about.
  * Where Electron can't show them, notify-send does, without the click.
+ * While VibeForge is locked, never renders in-window notes, optionally redacts title/body,
+ * and avoids navigating to underlying routes on click.
  */
-export function desktopNotifier(ctx: MainContext): Notify {
+export function desktopNotifier(
+  ctx: MainContext,
+  security?: { isLocked(): boolean; shouldRedactNotifications(): boolean },
+): Notify {
   // Held until closed, so each one's click handler stays alive.
   const notifications = new Set<Notification>();
   return (note) => {
+    const locked = Boolean(security?.isLocked() ?? ctx.isLocked());
     const win = ctx.win;
-    const inUse = Boolean(win && !win.isDestroyed() && win.isVisible() && win.isFocused());
+    const inUse = !locked && Boolean(win && !win.isDestroyed() && win.isVisible() && win.isFocused());
     const inWindow = noteInWindow(note, inUse);
     if (inWindow) {
       ctx.notice(inWindow);
       return;
     }
+    const redact = locked && (security?.shouldRedactNotifications() ?? Boolean(ctx.service?.getSettings().security.redactNotificationsWhenLocked));
+    const shown = redact
+      ? { title: ctx.words.say("main.lockedNotifyTitle"), body: ctx.words.say("main.lockedNotifyBody") }
+      : { title: note.title, body: note.body };
     if (Notification.isSupported()) {
       // VibeForge plays its own sounds, so the desktop's would be a second one for the same moment.
       const silent = note.silent === true || Boolean(ctx.service?.getSettings().sounds.on);
       // The icon in the theme's colours, the one the tray and the launcher show too.
-      const notification = new Notification({ title: note.title, body: note.body, icon: ctx.brandIcon ?? ctx.iconPath, silent });
+      const notification = new Notification({ title: shown.title, body: shown.body, icon: ctx.brandIcon ?? ctx.iconPath, silent });
       notifications.add(notification);
       notification.on("click", () => {
         ctx.focusWindow();
-        openNote(note, ctx.send);
+        const lockedNow = Boolean(security?.isLocked() ?? ctx.isLocked());
+        if (!lockedNow) openNote(note, ctx.send);
       });
       notification.on("close", () => notifications.delete(notification));
       notification.show();
       return;
     }
-    const child = spawn("notify-send", notifySendArgs(note), { stdio: "ignore", detached: true });
+    const child = spawn("notify-send", notifySendArgs(shown), { stdio: "ignore", detached: true });
     child.on("error", () => undefined);
     child.unref();
   };

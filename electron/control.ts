@@ -3,9 +3,18 @@ import net from "node:net";
 import path from "node:path";
 import { describeError, type LogFile } from "../src/core/log.js";
 import { parseControl, parseTalkRequest, prepareSocketDir, TALK_REQUEST_MAX, type TalkRequest, type VoiceAction } from "../src/core/control.js";
+import { SECURITY_ERRORS, type AuditEvent, type ControlSocketPolicy } from "../src/shared/security.js";
 
 const VOICE_LINE_MAX = 4096;
 export const CONTROL_MAX_CONNECTIONS = 64;
+
+export interface ListenControlOptions {
+  maxConnections?: number;
+  policy?: () => ControlSocketPolicy;
+  isLocked?: () => boolean;
+  isRemotePaused?: () => boolean;
+  onAudit?: (event: Omit<AuditEvent, "id" | "at">) => void;
+}
 
 /**
  * Listens on the control socket for "voice …" lines from `vibeforge --voice …`, and for one-line
@@ -17,7 +26,7 @@ export function listenControl(
   onVoice: (action: VoiceAction) => void,
   /** `gone` aborts when the asker hangs up before its answer (a CLI's tool timed out, say). */
   onTalk: (request: TalkRequest, gone: AbortSignal) => Promise<unknown>,
-  options: { maxConnections?: number } = {},
+  options: ListenControlOptions = {},
 ): () => void {
   if (!prepareSocketDir(socketPath, process.getuid?.() ?? 0)) {
     log.warn(`Control socket: ${path.dirname(socketPath)} belongs to someone else, so VibeForge doesn't listen there`);
@@ -36,15 +45,74 @@ export function listenControl(
       if (!answering) socket.destroy();
     });
     const handle = (line: string) => {
+      const policy = options.policy?.() ?? "full";
       if (!line.trim().startsWith("{")) {
         const action = parseControl(line);
-        if (action) onVoice(action);
+        if (action) {
+          // Voice triggers are ALWAYS refused while VibeForge is locked (even when remote pause is off).
+          if (options.isLocked?.()) {
+            options.onAudit?.({
+              category: "control-socket",
+              action: `voice:${action}`,
+              outcome: "denied",
+              summary: "Ignored voice command on control socket while VibeForge is locked.",
+            });
+          } else if (policy === "off") {
+            options.onAudit?.({
+              category: "control-socket",
+              action: `voice:${action}`,
+              outcome: "denied",
+              summary: "Blocked voice command (control socket is off).",
+            });
+          } else {
+            onVoice(action);
+            options.onAudit?.({
+              category: "control-socket",
+              action: `voice:${action}`,
+              outcome: "ok",
+              summary: `Control socket voice command: ${action}.`,
+            });
+          }
+        }
         if (!socket.destroyed) socket.end();
         return;
       }
       if (answering) return;
       answering = true;
       socket.setTimeout(0);
+      if (policy === "off") {
+        options.onAudit?.({
+          category: "control-socket",
+          action: "talk",
+          outcome: "denied",
+          summary: "Blocked control socket request (control socket is off).",
+        });
+        answered = true;
+        if (!socket.destroyed) socket.end(`${JSON.stringify({ ok: false, error: SECURITY_ERRORS.controlOff })}\n`);
+        return;
+      }
+      if (policy === "voice-only") {
+        options.onAudit?.({
+          category: "control-socket",
+          action: "talk",
+          outcome: "denied",
+          summary: "Blocked control socket request (control socket is voice-only).",
+        });
+        answered = true;
+        if (!socket.destroyed) socket.end(`${JSON.stringify({ ok: false, error: SECURITY_ERRORS.controlVoiceOnly })}\n`);
+        return;
+      }
+      if (options.isRemotePaused?.()) {
+        options.onAudit?.({
+          category: "control-socket",
+          action: "talk",
+          outcome: "denied",
+          summary: "Blocked control socket request while VibeForge is locked.",
+        });
+        answered = true;
+        if (!socket.destroyed) socket.end(`${JSON.stringify({ ok: false, error: SECURITY_ERRORS.remotePaused })}\n`);
+        return;
+      }
       const request = parseTalkRequest(line);
       const reply = request ? onTalk(request, gone.signal).catch((error: unknown) => ({ ok: false, error: describeError(error) })) : Promise.resolve({ ok: false, error: "That request isn't one VibeForge knows." });
       void reply.then((answer) => {

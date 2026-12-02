@@ -4,7 +4,9 @@ import type { Settings } from "../../shared/api.js";
 import { call, useSettings, useSync } from "../api.js";
 import { coreText } from "../core-text.js";
 import { useT } from "../i18n/index.js";
+import { maskCode, usePrivacy } from "../privacy.js";
 import { useAction, useConfirm, useToast } from "../state.js";
+import { useStepUp } from "../step-up.js";
 import { SyncNotices } from "./SyncNotices.js";
 import { Button, Chip, Field, Input, Notice, TimeAgo, Toggle } from "./ui.js";
 
@@ -21,6 +23,8 @@ export function SyncCard() {
   const t = useT();
   const { push } = useToast();
   const confirm = useConfirm();
+  const { active: privacyOn } = usePrivacy();
+  const { withStepUp } = useStepUp();
   const settings = useSettings().data;
   const view = useSync().data;
   const [code, setCode] = useState("");
@@ -28,8 +32,11 @@ export function SyncCard() {
   const [save] = useAction(async (sync: SyncSettings) => call("settings.save", { sync }), t("sync.saveFailed"));
   const [install, installing] = useAction(async () => call("sync.install"), t("sync.downloadFailed"));
   const [add, adding] = useAction(async () => {
-    await call("sync.addMachine", code);
-    setCode("");
+    const ok = await withStepUp("sync-pair", async () => {
+      await call("sync.addMachine", code);
+      return true;
+    });
+    if (ok) setCode("");
   }, t("sync.addFailed"));
   const [unpair] = useAction(async (id: string) => call("sync.removeMachine", id), t("sync.unpairFailed"));
 
@@ -46,6 +53,7 @@ export function SyncCard() {
       <p className="faint" style={{ margin: 0, fontSize: "var(--fs-sm)" }}>
         {t("sync.lead")}
       </p>
+      {settings.security.strictOffline && <Notice tone="warn">{t("companion.offlineBanner")}</Notice>}
       <Field hint={!current.enabled ? t("sync.offHint") : running ? t("sync.onHint", { port: String(PORT) }) : view && !view.available ? undefined : t("sync.starting")}>
         <Toggle checked={current.enabled} onChange={(enabled) => patch({ enabled })} label={t("sync.on")} />
       </Field>
@@ -76,9 +84,11 @@ export function SyncCard() {
           <Field label={t("sync.name")} hint={t("sync.nameHint")}>
             <Input value={name} placeholder={view.me.name} maxLength={40} onChange={(event) => setName(event.target.value)} onBlur={() => name.trim() !== current.name && patch({ name: name.trim() })} />
           </Field>
-          <Field label={t("sync.code")} hint={t("sync.codeHint", { id: view.me.id.slice(0, 7) })}>
+          <Field label={t("sync.code")} hint={t("sync.codeHint", { id: privacyOn ? "•••••••" : view.me.id.slice(0, 7) })}>
             <div className="hstack">
-              <code className="mono grow truncate selectable">{view.me.code}</code>
+              <code className={`mono grow truncate${privacyOn ? " privacy-masked" : " selectable"}`}>
+                {privacyOn ? maskCode(view.me.code) : view.me.code}
+              </code>
               <Button size="sm" icon={Copy} onClick={() => copy(view.me?.code ?? "")}>
                 {t("sync.copy")}
               </Button>
@@ -87,6 +97,7 @@ export function SyncCard() {
           <Field label={t("sync.add")} hint={t("sync.addHint")}>
             <div className="hstack">
               <Input
+                type={privacyOn ? "password" : "text"}
                 className="grow mono"
                 value={code}
                 placeholder={t("sync.addPlaceholder")}

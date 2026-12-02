@@ -44,6 +44,8 @@ These work against fake CLIs, synthetic audio and the hidden test window. Nothin
 
 - [ ] **An AUR package**, so Omarchy users can update with `yay`. Parked because the AUR has closed new account registration for now (2026-09-25); watch aur-general or the Arch news feed for it to reopen. `packaging/aur/PKGBUILD` (`vibeforge-bin`, `x86_64` and `aarch64`, installing without `.vibeforge-installer` so VibeForge leaves updates to the package manager) and the `linux-arm64` release build are ready in the repository.
 
+- [ ] **Optional rootless CLI sandboxing (`bubblewrap` / `bwrap`)** (Phase 2 security roadmap, parked 2026-12-02). Optionally wrap coding CLI spawns in a rootless Linux `bwrap` namespace restricting filesystem mounts to the active workspace, CLI config/auth folders, and system binaries — turning Allowed Folders and Protected Paths from policy-level guardrails into kernel-enforced isolation without requiring root or Docker.
+
 ## Known rough edges
 
 - **No tokens from Cursor Agent or Crush** (looked at 2026-10-26, see `archive/status-log.md`). Cursor Agent only gets its counts from Cursor's server and hands them to hooks; Crush overwrites each session's count with the latest context size. Revisit if either starts keeping a per-call log.

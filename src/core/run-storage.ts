@@ -3,6 +3,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
 import { gunzipSync, gzip } from "node:zlib";
+import { writeFileAtomic } from "./fsx.js";
+import { scrubSecrets } from "../shared/secret-scrub.js";
 
 const gzipAsync = promisify(gzip);
 import type { RunMeta } from "./types.js";
@@ -75,9 +77,11 @@ export function runFilePaths(dir: string, name: string): string[] {
 
 /**
  * Compress a finished run's big files, off the main thread's back (zlib works in the pool).
+ * When `opts.scrub` is true, redacts secrets before writing/compressing.
  * Returns the bytes saved. Safe to call again, and on a folder that is gone.
  */
-export async function compressRun(dir: string): Promise<number> {
+export async function compressRun(dir: string, opts?: { scrub?: boolean }): Promise<number> {
+  const scrub = opts?.scrub === true;
   let saved = 0;
   for (const name of COMPRESSED_FILES) {
     const file = path.join(dir, name);
@@ -87,11 +91,24 @@ export async function compressRun(dir: string): Promise<number> {
     } catch {
       continue;
     }
-    if (size < MIN_BYTES) continue;
+    if (size < MIN_BYTES) {
+      if (scrub) {
+        try {
+          const text = await fs.promises.readFile(file, "utf8");
+          const cleaned = scrubSecrets(text);
+          if (cleaned !== text) writeFileAtomic(file, cleaned, { mode: 0o600 });
+        } catch {
+          /* best effort */
+        }
+      }
+      continue;
+    }
     const gz = `${file}.gz`;
     const temp = `${gz}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
     try {
-      const packed = await gzipAsync(await fs.promises.readFile(file), { level: 6 });
+      const raw = await fs.promises.readFile(file);
+      const source = scrub ? Buffer.from(scrubSecrets(raw.toString("utf8")), "utf8") : raw;
+      const packed = await gzipAsync(source, { level: 6 });
       await fs.promises.writeFile(temp, packed, { mode: 0o600 });
       await fs.promises.chmod(temp, 0o600);
       await fs.promises.rename(temp, gz);

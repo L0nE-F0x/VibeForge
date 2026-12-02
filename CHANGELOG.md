@@ -6,6 +6,24 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+## [3.20.0] - 2026-12-02
+
+**3.20.0: App Lock, Privacy / Streamer Mode, and a local Security & privacy suite.**
+
+### Added
+
+- **App Lock with local PIN or passphrase, plus optional Linux system unlock.** Gate VibeForge behind a local 4–12 digit PIN or 6–128 character passphrase (stored locally with `scrypt` in a `0o600` file) and optionally unlock or recover with Linux Polkit or fingerprint (`fprintd`). Locking is enforced in the Electron main process, blocking workspace IPC until you unlock, with triggers for startup and tray wake, closing to the tray, OS screen lock or sleep, idle auto-lock (`5`, `15`, or `30` min), `Ctrl+Alt+L`, and the tray menu. Failed attempts back off with cooldown, and notifications and tray menus hide project and agent names while locked.
+- **Background agents keep working silently while locked.** By default, running coding CLIs and scheduled routines keep going behind the lock screen, showing only the count of active sessions without revealing names or output. Turn on **Pause remote & autonomous triggers while locked** in **Settings → Security & privacy** to pause Phone access, Computer Use, the Control Socket, and Routines until you unlock.
+- **Security posture dashboard & Emergency Lockdown.** **Settings → Security & privacy** summarizes every active high-trust surface (Viby approval level, Computer Use, Phone, Sync, Agents together, Control Socket, and Local AI) with direct jump links. Trigger **Emergency Lockdown** from Settings or `Ctrl+Shift+X` to immediately switch Viby to **Ask for everything**, disable Desktop Computer Use, stop Phone and Sync, and turn off the Control Socket — with optional switches to also stop all running agents/terminals and lock VibeForge right away.
+- **Step-Up Auth for sensitive changes.** Optionally require re-confirming your passcode or system authentication before high-trust actions: disabling App Lock or Step-Up Auth, allowing Viby to see or control the whole desktop, switching Viby to **Never ask**, turning on Phone access, pairing a Sync machine, or changing coding CLI binaries and commands.
+- **Privacy / Streamer Mode (`Ctrl+Shift+P`).** Toggle from the rail, shortcut, or **Settings → Security & privacy** to mask workspace paths, branch names, Phone pairing codes, QR codes, Tailscale addresses, Sync codes, and secrets across the app for streaming and screen sharing — with no hover-to-reveal so the cursor never uncovers masked text.
+- **Automatic secret scrubbing for run logs and diagnostics.** Redacts provider API keys, OAuth/JWT tokens, PEM private keys, `Authorization` headers, credential URLs, and secret-named `.env` or config assignments before writing terminal scrollback, transcripts, or copied diagnostics, while keeping benign variables and placeholders intact.
+- **Local security audit log.** Records auth, lockdown, policy, Phone, Computer Use, Viby, Sync, Control Socket, and CLI events locally in an owner-only (`0o600`) JSONL file with automatic secret scrubbing, category and outcome filters, search, copyable JSONL export, and one-click clear.
+- **External surface controls & Strict Offline / Zero-Network Mode.** Set the Control Socket to **Full**, **Voice only**, or **Off**; enable **Read-only Phone Mode** or **Pause Phone access while locked**; enable **Ephemeral Browser Dock** (clears cookies, site storage, and cache on quit, plus **Clear browser data now**) and **Restrict Browser Dock to localhost only**; or turn on **Strict Offline / Zero-Network Mode** to block update checks, GitHub and plan-limit polling, model downloads, Sync, and non-localhost Browser Dock or Local AI addresses.
+- **Protected paths (No-Touch Zones).** Configure sensitive paths and globs (defaulting to `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.config/gh`, `.env*`, and `*.pem`) that Viby file reads, shell and verify steps, Computer Use, copy setup, and automated routines cannot read, seed into copies, or touch in commands (coding CLIs running in their own shells still run with your user account's permissions).
+- **OS Keyring credential storage.** Local secrets such as the Phone pairing code are encrypted via Electron's `safeStorage` backed by your Linux system keyring when available, falling back cleanly to owner-only (`0o600`) local files when no desktop keyring is present.
+- **Translated across all 7 languages.** All Security & privacy, Lock Screen, Step-Up Auth, and Privacy Mode copy ships in English, German, Spanish, French, Japanese, Portuguese, and Simplified Chinese.
+
 ## [3.19.1] - 2026-12-01
 
 **3.19.1: Antigravity CLI works out of the box again, and Gemini plan limits read straight from `agy -p /usage`.**
@@ -1512,7 +1530,8 @@ curl -fsSL https://vibe-forge.net/install | bash
 
 The installer now installs the newest release rather than the latest commit.
 
-[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.19.1...HEAD
+[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.20.0...HEAD
+[3.20.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.20.0
 [3.19.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.19.1
 [3.19.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.19.0
 [3.18.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.18.1

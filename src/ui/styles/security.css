@@ -1,0 +1,474 @@
+/* ------------------------------------------------------------------ Lock Screen, Step-Up, Security Settings & Privacy Mode */
+
+.lock-boot {
+  height: 100vh;
+  width: 100vw;
+  background: var(--bg);
+}
+
+.lock-screen {
+  position: relative;
+  height: 100vh;
+  width: 100vw;
+  background: var(--bg);
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  overflow: hidden;
+}
+
+.lock-backdrop {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0.14;
+  pointer-events: none;
+}
+
+.lock-card {
+  position: relative;
+  z-index: 1;
+  width: min(410px, 100%);
+  padding: 28px 26px 22px;
+  background: linear-gradient(var(--bg-dark), var(--bg-dark)) padding-box, var(--gradient) border-box;
+  border: 1px solid transparent;
+  box-shadow: var(--shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  animation: pop-in 0.16s cubic-bezier(0.2, 0.9, 0.3, 1.2);
+}
+
+.lock-card.is-lockdown {
+  background: linear-gradient(var(--bg-dark), var(--bg-dark)) padding-box,
+    linear-gradient(45deg, var(--red), var(--yellow)) border-box;
+}
+
+.lock-card.is-shaking,
+.step-up-body.is-shaking {
+  animation: lock-shake 0.34s cubic-bezier(0.36, 0.07, 0.19, 0.97);
+}
+
+@keyframes lock-shake {
+  10%,
+  90% {
+    transform: translateX(-2px);
+  }
+  20%,
+  80% {
+    transform: translateX(4px);
+  }
+  30%,
+  50%,
+  70% {
+    transform: translateX(-6px);
+  }
+  40%,
+  60% {
+    transform: translateX(6px);
+  }
+}
+
+.lock-head {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 8px;
+}
+
+.lock-brand {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 2px;
+}
+
+.lock-logo-frame {
+  width: 52px;
+  height: 52px;
+  display: grid;
+  place-items: center;
+  background: var(--bg-deep);
+  border: 1px solid var(--line-2);
+}
+
+.lock-badge {
+  position: absolute;
+  right: -6px;
+  bottom: -6px;
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  background: var(--accent);
+  color: var(--on-accent);
+  border: 2px solid var(--bg-dark);
+}
+
+.lock-badge.bad {
+  background: var(--red);
+  color: #ffffff;
+}
+
+.lock-title {
+  margin: 0;
+  font-size: var(--fs-lg);
+  font-weight: 680;
+  letter-spacing: -0.015em;
+  color: var(--fg);
+}
+
+.lock-reason {
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--fg-3);
+}
+
+.lock-reason.is-lockdown {
+  color: var(--red);
+  font-weight: 600;
+}
+
+.lock-form,
+.lock-system {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.lock-input-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.lock-pin-input {
+  text-align: center;
+  letter-spacing: 0.38em;
+  font-size: 16px;
+  height: 38px;
+}
+
+.lock-submit {
+  width: 100%;
+}
+
+.lock-error {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 10px;
+  font-size: var(--fs-sm);
+  color: var(--red);
+  border: 1px solid color-mix(in srgb, var(--red) 45%, transparent);
+  background: color-mix(in srgb, var(--red) 8%, transparent);
+}
+
+.lock-status {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  font-size: var(--fs-xs);
+  color: var(--fg-2);
+}
+
+.lock-status-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.lock-recovery {
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.lock-recovery-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  align-self: flex-start;
+  font-size: var(--fs-xs);
+  color: var(--fg-3);
+  transition: color 0.12s;
+}
+
+.lock-recovery-toggle:hover,
+.lock-recovery-toggle:focus-visible {
+  color: var(--accent);
+}
+
+.lock-recovery-body {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  font-size: var(--fs-xs);
+  color: var(--fg-2);
+  line-height: 1.5;
+}
+
+.lock-recovery-body p {
+  margin: 0;
+}
+
+.lock-recovery-cmd {
+  display: block;
+  padding: 7px 9px;
+  background: var(--bg-deep);
+  border: 1px solid var(--line);
+  color: var(--fg);
+  font-size: 11px;
+  overflow-x: auto;
+}
+
+/* ------------------------------------------------------------------ Step-Up Modal */
+
+.step-up-action-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 11px;
+  background: var(--fill-2);
+  border: 1px solid var(--sel-line);
+  color: var(--fg);
+  font-size: var(--fs-sm);
+}
+
+/* ------------------------------------------------------------------ Security Settings Cards */
+
+.security-stack {
+  min-width: 0;
+}
+
+.security-subcard {
+  gap: 14px;
+}
+
+.security-divider {
+  height: 1px;
+  background: var(--line);
+}
+
+.security-posture-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 8px;
+}
+
+.security-surface-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 10px;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--bg-deep) 55%, transparent);
+  min-width: 0;
+}
+
+.security-surface-row.level-high {
+  border-color: color-mix(in srgb, var(--red) 42%, transparent);
+}
+
+.security-surface-row.level-elevated {
+  border-color: color-mix(in srgb, var(--yellow) 36%, transparent);
+}
+
+.security-surface-name {
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--fg);
+}
+
+.security-lockdown-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 12px;
+  border: 1px solid color-mix(in srgb, var(--red) 38%, transparent);
+  background: color-mix(in srgb, var(--red) 6%, transparent);
+}
+
+.security-inline-box {
+  padding: 12px;
+  border: 1px solid var(--sel-line);
+  background: color-mix(in srgb, var(--bg-deep) 70%, transparent);
+}
+
+.field-error {
+  font-size: var(--fs-sm);
+  color: var(--red);
+}
+
+.security-stepup-list {
+  padding: 9px 12px;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--bg-deep) 50%, transparent);
+  font-size: var(--fs-sm);
+}
+
+/* ------------------------------------------------------------------ Protected Paths */
+
+.security-path-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.security-path-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 7px 0 9px;
+  border: 1px solid var(--line-2);
+  background: color-mix(in srgb, var(--bg-deep) 65%, transparent);
+  color: var(--fg);
+  font-size: var(--fs-xs);
+}
+
+.security-path-remove {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  color: var(--fg-3);
+  transition: color 0.12s;
+}
+
+.security-path-remove:hover,
+.security-path-remove:focus-visible {
+  color: var(--red);
+}
+
+/* ------------------------------------------------------------------ Audit Log Viewer */
+
+.security-audit-filters {
+  display: grid;
+  grid-template-columns: minmax(130px, 170px) minmax(120px, 150px) 1fr;
+  gap: 8px;
+}
+
+@container stage (max-width: 720px) {
+  .security-audit-filters {
+    grid-template-columns: 1fr;
+  }
+}
+
+.security-audit-list {
+  max-height: 280px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--bg-deep) 75%, transparent);
+  display: flex;
+  flex-direction: column;
+}
+
+.security-audit-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--line);
+  font-size: var(--fs-xs);
+  line-height: 1.45;
+}
+
+.security-audit-row:last-child {
+  border-bottom: 0;
+}
+
+.security-audit-time {
+  flex: none;
+  min-width: 118px;
+  font-size: 10.5px;
+}
+
+.security-audit-summary {
+  min-width: 180px;
+  color: var(--fg-2);
+  overflow-wrap: anywhere;
+}
+
+.security-audit-empty {
+  padding: 16px 12px;
+  text-align: center;
+  border: 1px solid var(--line);
+  font-size: var(--fs-sm);
+}
+
+/* ------------------------------------------------------------------ Privacy / Streamer Mode
+ * Intentional, sleek stream masking. Strictly NO :hover reveal to prevent cursor leaks on OBS.
+ */
+
+.privacy-masked {
+  letter-spacing: 0.04em;
+  color: var(--fg-3);
+  user-select: none;
+}
+
+.privacy-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--sel-line);
+  background: var(--sel-fill);
+  color: var(--accent);
+  font-size: var(--fs-xs);
+  font-weight: 620;
+  white-space: nowrap;
+  flex: none;
+  transition: background 0.12s, border-color 0.12s;
+}
+
+.privacy-pill:hover {
+  background: var(--press-fill);
+  border-color: var(--accent);
+}
+
+.privacy-pill-dot {
+  width: 6px;
+  height: 6px;
+  background: var(--accent);
+  flex: none;
+}
+
+.rail-btn.privacy-active {
+  color: var(--accent);
+  background: var(--sel-fill);
+  border-color: var(--sel-line);
+}
+
+.privacy-qr-shield {
+  flex: none;
+  width: 176px;
+  height: 176px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 14px;
+  text-align: center;
+  font-size: var(--fs-xs);
+  color: var(--fg-2);
+  border: 1px dashed var(--sel-line);
+  background: repeating-linear-gradient(
+    -45deg,
+    var(--bg-deep),
+    var(--bg-deep) 8px,
+    var(--fill) 8px,
+    var(--fill) 16px
+  );
+}

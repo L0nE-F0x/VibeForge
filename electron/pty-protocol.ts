@@ -4,14 +4,16 @@
 
 /** What the window asks the host, without the reqId the request adds. */
 export type PtyAsk =
-  | { op: "spawn"; cwd: string; argv: string[]; env?: Record<string, string>; runDir: string | null; pasteInput: string | null; cols?: number; rows?: number }
+  | { op: "spawn"; cwd: string; argv: string[]; env?: Record<string, string>; runDir: string | null; pasteInput: string | null; cols?: number; rows?: number; scrubSecrets?: boolean }
   | { op: "write"; ptyId: string; data: string }
   /** Paste text the way a person would, then press Enter unless `enter` is false. */
   | { op: "send"; ptyId: string; text: string; enter: boolean }
   | { op: "resize"; ptyId: string; cols: number; rows: number }
   | { op: "kill"; ptyId: string }
   /** Start recording a shell into a run folder, or (null) stop and write its files. */
-  | { op: "record"; ptyId: string; runDir: string | null }
+  | { op: "record"; ptyId: string; runDir: string | null; scrubSecrets?: boolean }
+  /** Update secret scrubbing for persisted scrollback/transcripts on running and future sessions. */
+  | { op: "scrub"; enabled: boolean }
   | { op: "snapshot"; ptyId: string }
   /** The last lines as plain text, without serializing the scrollback. */
   | { op: "screen"; ptyId: string }
@@ -50,6 +52,7 @@ export interface PtyAnswers {
   resize: Done;
   kill: Done;
   record: Done;
+  scrub: Done;
   /** A terminal that has ended answers with an empty screen, `alive: false` and no `plain`. */
   snapshot: Omit<PtySnapshot, "plain"> & { plain?: string };
   screen: { plain: string; alive: boolean };

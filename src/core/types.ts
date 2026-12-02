@@ -1,5 +1,34 @@
 import type { DictateButton, DictateKeys, SendButton } from "../shared/dictation.js";
+import type { SecuritySettings } from "../shared/security.js";
 import type { WorkingCopy } from "./worktrees.js";
+
+export type {
+  AuditCategory,
+  AuditEvent,
+  AuditOutcome,
+  AuditQuery,
+  AuthResult,
+  ControlSocketPolicy,
+  IdleLockMinutes,
+  KeyringBackend,
+  KeyringStatus,
+  LockdownOptions,
+  LockdownResult,
+  LockReason,
+  LockState,
+  PasscodeKind,
+  PostureSummary,
+  PostureSurface,
+  PostureSurfaceId,
+  SecuritySettings,
+  SecurityStatus,
+  StepUpAction,
+  StepUpAuthResult,
+  SurfaceRiskLevel,
+  SystemAuthAvailability,
+  SystemAuthBackend,
+} from "../shared/security.js";
+export { DEFAULT_PROTECTED_PATHS, KEYRING_TOKEN_SENTINEL } from "../shared/security.js";
 
 export type Schedule =
   | { kind: "cron"; expr: string }
@@ -287,6 +316,8 @@ export interface Settings {
   computerUse: ComputerUseSettings;
   /** Workspaces synced with your other machines. Off until turned on. */
   sync: SyncSettings;
+  /** Local-first app lock, privacy/streamer mode, secret scrubbing, external surface controls, and protected paths. */
+  security: SecuritySettings;
 }
 
 /** Sync between machines. Which workspaces and which machines is kept with the data (`sync/state.json`), not here. */
@@ -542,6 +573,8 @@ export type Topic =
   | "sync"
   /** The Local AI server VibeForge starts: starting, running, stopped, or what it printed. */
   | "localServer"
+  /** Security lock, posture, privacy mode, keyring, or audit log changed. */
+  | "security"
   /** Which of settings.json, engines.json, workspaces.json and chats.json can't be read (UnreadableFile). */
   | "unreadable";
 

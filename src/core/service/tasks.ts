@@ -314,6 +314,8 @@ export class TaskDesk {
     /** The workspace's "when a copy is made" setting: files brought along, folders cloned, a setup command. */
     copySetup?: WorkspaceCopySetup | null,
     record?: (copy: WorkingCopy) => void,
+    /** Optional override list of Protected Paths; defaults to settings with default `.env*` exempt when `copySetup.files` is default. */
+    protectedPaths?: readonly string[],
   ): Promise<{ copy: WorkingCopy; cwd: string; created: boolean; setupCommand: string | null; warnings: string[] }> {
     const owner = this.owner(ownerId);
     if (previous && isDirectory(previous.path)) {
@@ -323,6 +325,9 @@ export class TaskDesk {
       return { copy: previous, cwd: folderInCopy(previous, folder), created: false, setupCommand: null, warnings: [] };
     }
     if (!isSafeId(ownerId)) throw new Error(untrustedError);
+    const allProtected = this.core.store.readSettings().security.protectedPaths;
+    const effectiveProtected =
+      protectedPaths ?? (copySetup?.files === undefined ? allProtected.filter((p) => p.trim() !== ".env*") : allProtected);
     // A copy whose folder went (deleted by hand, say) picks its branch's commits back up.
     const { copy, setupCommand, warnings } = await prepareCopy({
       folder,
@@ -330,6 +335,7 @@ export class TaskDesk {
       branch: copyBranch(ownerId),
       previous,
       copySetup,
+      protectedPaths: effectiveProtected,
       record,
     });
     for (const warning of warnings) this.core.options.host.logWarn?.(`copy setup: ${warning}`);

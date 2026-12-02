@@ -4,7 +4,9 @@ import { LOCAL_ENGINE_ID, isLocalConfigured, shortLocalModel, vibyLocalModel, vi
 import { canOrchestrate, RISK_POLICY_GROUPS } from "../../shared/orchestrator.js";
 import { call, useEngines, useOrchestrator, useSettings } from "../api.js";
 import { type Key, useT } from "../i18n/index.js";
+import { maskPath, usePrivacy } from "../privacy.js";
 import { useAction } from "../state.js";
+import { useStepUp } from "../step-up.js";
 import type { OrchestratorSettings, SettingsPatch } from "../../shared/api.js";
 import { isAntigravity } from "../../shared/antigravity.js";
 import { AntigravityPlannerNotice, useAntigravityPlannerCheck } from "./AntigravityNote.js";
@@ -15,6 +17,8 @@ const OTHER = "\u0000other";
 /** Settings → Orchestrator: which of your CLIs plans, with which model and effort, and whether a plan waits for Go. */
 export function OrchestratorCard() {
   const t = useT();
+  const { active: privacyOn } = usePrivacy();
+  const { confirmStepUp } = useStepUp();
   const settings = useSettings().data;
   const engines = useEngines().data ?? [];
   const [save] = useAction(async (patch: SettingsPatch) => call("settings.save", patch), t("settings.saveFailed"));
@@ -98,14 +102,30 @@ export function OrchestratorCard() {
               { value: "go", label: t("orch.mode.go") },
               { value: "never", label: t("orch.mode.never") },
             ]}
-            onChange={(mode) => void save({ orchestrator: { ...current, mode } })}
+            onChange={(mode) => {
+              void (async () => {
+                if (mode === "never" && current.mode !== "never") {
+                  const ok = await confirmStepUp("viby-never-ask");
+                  if (!ok) return;
+                }
+                await save({ orchestrator: { ...current, mode } });
+              })();
+            }}
           />
         </Field>
         <Field label={t("orch.terseLabel")} hint={t("orch.terseHint")}>
           <Toggle checked={current.terse !== false} onChange={(terse) => void save({ orchestrator: { ...current, terse } })} />
         </Field>
-        <Field label={t("orch.projectsFolder")} hint={t("orch.projectsFolderHint", { folder: view?.projectsFolder ?? "~/Projects" })}>
-          <FolderInput value={current.projectsFolder} placeholder={view?.projectsFolder ?? "~/Projects"} onChange={(projectsFolder) => void save({ orchestrator: { ...current, projectsFolder } })} />
+        <Field
+          label={t("orch.projectsFolder")}
+          hint={t("orch.projectsFolderHint", { folder: privacyOn ? maskPath(view?.projectsFolder ?? "~/Projects") : (view?.projectsFolder ?? "~/Projects") })}
+        >
+          <FolderInput
+            value={privacyOn && current.projectsFolder ? maskPath(current.projectsFolder) : current.projectsFolder}
+            placeholder={privacyOn ? maskPath(view?.projectsFolder ?? "~/Projects") : (view?.projectsFolder ?? "~/Projects")}
+            readOnly={privacyOn}
+            onChange={(projectsFolder) => !privacyOn && void save({ orchestrator: { ...current, projectsFolder } })}
+          />
         </Field>
       </div>
       {isAntigravity(selectedEngine) && <AntigravityPlannerNotice />}
@@ -142,20 +162,21 @@ export function OrchestratorCard() {
 }
 
 /** A folder typed in (~ allowed), saved once the field is left. */
-function FolderInput({ value, placeholder, onChange }: { value: string; placeholder: string; onChange: (folder: string) => void }) {
+function FolderInput({ value, placeholder, readOnly, onChange }: { value: string; placeholder: string; readOnly?: boolean; onChange: (folder: string) => void }) {
   const [typed, setTyped] = useState(value);
   useEffect(() => setTyped(value), [value]);
   return (
     <Input
-      className="mono"
+      className={`mono${readOnly ? " privacy-masked" : ""}`}
       value={typed}
       placeholder={placeholder}
+      readOnly={readOnly}
       onChange={(event) => setTyped(event.target.value)}
       onKeyDown={(event) => {
         if (event.nativeEvent.isComposing || event.keyCode === 229) return;
         if (event.key === "Enter") (event.target as HTMLInputElement).blur();
       }}
-      onBlur={() => typed.trim() !== value && onChange(typed.trim())}
+      onBlur={() => !readOnly && typed.trim() !== value && onChange(typed.trim())}
     />
   );
 }

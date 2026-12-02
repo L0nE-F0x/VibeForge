@@ -5,7 +5,10 @@ import { newCompanionToken, normalizeCompanion, shellForegroundEngine } from "..
 import { instructionArgs, launchOptionArgs, planLaunch, resumeArgsFromTranscript, withAvailability } from "../engines.js";
 import { LOCAL_ENGINE_ID, cleanLocalModel, localEngineSpec, normalizeLocalUrl, type ConcreteLocalHarness, type LocalServerProbe } from "../local.js";
 import { normalizeLocalServer, normalizeVibyRoute, vibyLocalModel } from "../../shared/local.js";
+import { normalizeSecuritySettings } from "../../shared/security.js";
+import type { SettingsPatch } from "../../shared/api.js";
 import { isDirectory, readJson, readText, writeFileAtomic } from "../fsx.js";
+import { scrubRunDir, scrubSecrets } from "../secret-scrub.js";
 import { diffSince, dirtyFiles, leaveOutUntouched, summarizeSnapshot, type DirtyFiles } from "../vcs.js";
 import { applyUndoRestore, isRunInCopy, markLateEndTried, needsLateEndSnapshot, removeRunSnapshots, takeEndSnapshot, takeStartSnapshot, type RestoreUndoData, type RunRestoreUndoResult } from "../snapshots.js";
 import { buildPreamble } from "../preamble.js";
@@ -255,14 +258,9 @@ export class ServiceCore {
     return this.store.readSettings();
   }
 
-  saveSettings(
-    patch: Partial<Omit<Settings, "companion" | "local">> & {
-      companion?: Partial<Settings["companion"]>;
-      local?: Partial<Omit<Settings["local"], "server">> & { server?: Partial<Settings["local"]["server"]> };
-    },
-  ): Settings {
+  saveSettings(patch: SettingsPatch): Settings {
     const current = this.store.readSettings();
-    const { companion: companionPatch, local: localPatch, ...rest } = patch;
+    const { companion: companionPatch, local: localPatch, security: securityPatch, ...rest } = patch;
     const next: Settings = { ...current, ...rest };
     // A partial phone-page patch must not drop the pairing code or the saved nudges.
     if (companionPatch) {
@@ -277,9 +275,17 @@ export class ServiceCore {
       const server = localPatch.server ? normalizeLocalServer({ ...current.local.server, ...localPatch.server }) : current.local.server;
       next.local = { ...current.local, ...localPatch, server, viby: normalizeVibyRoute(localPatch.viby) ?? current.local.viby };
     }
+    if (securityPatch) {
+      next.security = normalizeSecuritySettings({ ...current.security, ...securityPatch });
+    }
     this.store.writeSettings(next);
+    const postureTouched = Boolean(
+      securityPatch || companionPatch || localPatch || rest.orchestrator || rest.computerUse || rest.sync || rest.agentTalk,
+    );
     if (localPatch) {
-      this.emit("settings", "engines", "orchestrator", "agents", "routines", "tasks");
+      this.emit("settings", "security", "engines", "orchestrator", "agents", "routines", "tasks");
+    } else if (postureTouched) {
+      this.emit("settings", "security");
     } else {
       this.emit("settings");
     }
@@ -698,7 +704,8 @@ export class ServiceCore {
     const started = this.now();
     const { id, dir } = allocateRunDir(this.options.dataRoot, started, input.title);
     const preamblePath = path.join(dir, RUN_FILES.preamble);
-    writeFileAtomic(preamblePath, input.promptText ?? "");
+    const preambleBody = this.store.readSettings().security.secretScrubbing ? scrubSecrets(input.promptText ?? "") : (input.promptText ?? "");
+    writeFileAtomic(preamblePath, preambleBody);
     const launchArgs = [
       ...(input.engine.extraArgs ?? []),
       ...launchOptionArgs(input.engine.row, {
@@ -915,6 +922,10 @@ export class ServiceCore {
       result,
       changes: (before !== undefined && before === git) || untouched ? "No changes" : summarizeSnapshot(git),
     });
+    if (this.store.readSettings().security.secretScrubbing && finished.dir) {
+      await scrubRunDir(finished.dir).catch(() => undefined);
+      if (this.closed) return;
+    }
     this.indexText(finished);
     if (finished.taskId) {
       const task = this.store.getTask(finished.taskId);
@@ -1105,7 +1116,8 @@ export class ServiceCore {
     } catch {
       return null;
     }
-    const body = preface + patch;
+    const scrubbed = this.store.readSettings().security.secretScrubbing ? scrubSecrets(patch) : patch;
+    const body = preface + scrubbed;
     this.writeRunFile(run, RUN_FILES.patch, body.length === 0 || body.endsWith("\n") ? body : `${body}\n`);
     return patch;
   }

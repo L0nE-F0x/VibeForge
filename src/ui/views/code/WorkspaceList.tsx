@@ -11,6 +11,7 @@ import { tipProps } from "../../components/Tooltip.js";
 import { Button, Input, Menu, MenuButton, Modal, Popover, type MenuEntry, type MenuItem } from "../../components/ui.js";
 import { workspaceMark, WorkspaceState } from "../../components/WorkspaceState.js";
 import { useT } from "../../i18n/index.js";
+import { maskBranch, maskPath, usePrivacy } from "../../privacy.js";
 import { useAction, useNav } from "../../state.js";
 import { isShortcut } from "../../shortcuts.js";
 import {
@@ -72,6 +73,7 @@ export function WorkspaceList({
   onCopySetup: (workspace: Workspace) => void;
 }) {
   const t = useT();
+  const { active: privacyOn } = usePrivacy();
   const live = useLive().data ?? [];
   const attention = useAttention();
   const ptyAttention = usePtyAttention();
@@ -383,7 +385,7 @@ export function WorkspaceList({
             {stripped.map((workspace) => (
               <StripItem
                 key={workspace.id}
-                label={`${workspace.name} — ${tildify(workspace.path, home)}`}
+                label={`${workspace.name} — ${privacyOn ? maskPath(workspace.path, home) : tildify(workspace.path, home)}`}
                 selected={workspace.id === currentId}
                 onClick={() => onSelect(workspace)}
                 badge={<WorkspaceState mark={workspaceMark(workspace.id, live, attention)} count={liveCount(workspace.id)} strip />}
@@ -483,7 +485,9 @@ export function WorkspaceList({
               {view.group === "parent" && (
                 <div className="workspace-group">
                   <FolderOpen size={11} style={{ flex: "none" }} />
-                  <span className="mono truncate grow">{group.folder}</span>
+                  <span className={`mono truncate grow${privacyOn ? " privacy-masked" : ""}`}>
+                    {privacyOn ? maskPath(group.folder) : group.folder}
+                  </span>
                   <span className="mono">{group.items.length}</span>
                 </div>
               )}
@@ -492,12 +496,14 @@ export function WorkspaceList({
                 const index = flatIndex;
                 const known = facts(workspace);
                 const leaf = leafFolder(known.path);
+                const shownPath = privacyOn ? maskPath(known.path) : known.path;
+                const shownBranch = known.branch ? (privacyOn ? maskBranch(known.branch) : known.branch) : null;
                 const subLine =
                   view.group === "parent"
                     ? leaf !== workspace.name
-                      ? [leaf, known.branch].filter(Boolean).join(" · ")
-                      : (known.branch ?? leaf)
-                    : known.path;
+                      ? [privacyOn ? "••••" : leaf, shownBranch].filter(Boolean).join(" · ")
+                      : (shownBranch ?? (privacyOn ? "••••" : leaf))
+                    : shownPath;
                 const isPicked = selection.isPicked(workspace.id);
                 const over = canReorder && dragWorkspace && dragWorkspace.id !== workspace.id ? dragWorkspace.over : null;
                 return (
@@ -595,10 +601,10 @@ export function WorkspaceList({
                       ) : (
                         <span className="row-title truncate">{workspace.name}</span>
                       )}
-                      <span className="row-sub truncate mono">{subLine}</span>
+                      <span className={`row-sub truncate mono${privacyOn ? " privacy-masked" : ""}`}>{subLine}</span>
                     </span>
                     <span className="workspace-marks">
-                      <DirtyMark dirty={known.dirty ?? 0} branch={known.branch ?? null} />
+                      <DirtyMark dirty={known.dirty ?? 0} branch={shownBranch} />
                       <ReviewMark review={copyReviewFor(workspace.id)} />
                       <SyncMark share={shareOf(workspace.id)} onOpen={(share) => setSyncing({ workspaceId: workspace.id, machineId: share.machineId })} />
                       <WorkspaceState mark={workspaceMark(workspace.id, live, attention)} count={liveCount(workspace.id)} />
