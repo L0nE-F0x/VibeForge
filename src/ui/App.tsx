@@ -1,14 +1,17 @@
 import { Activity, CheckCheck, CircleHelp, Cloud, EyeOff, Laptop, Settings as SettingsIcon, SlidersHorizontal, TerminalSquare } from "lucide-react";
 import { Component, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import type { UsagePeriod } from "../shared/api.js";
+import type { LockState, UsagePeriod } from "../shared/api.js";
 import { isLocalConfigured } from "../shared/local.js";
 import { vibyUse } from "./viby-route.js";
 import { duration, tildify } from "../shared/text.js";
-import { call, on, useAgents, useAppInfo, useChats, useEngines, useInbox, useLive, useNow, useOrchestrator, usePlans, useSettings, useTasks, useUpdate, useUsage, useWorkspaces } from "./api.js";
+import { call, on, resetQueryCache, useAgents, useAppInfo, useChats, useEngines, useInbox, useLive, useNow, useOrchestrator, usePlans, useSettings, useTasks, useUpdate, useUsage, useWorkspaces } from "./api.js";
 import { compactTokens, hottestPlan, PLAN_NAMES, PlanPanel, USAGE_PERIODS, UsageMeter, UsagePanel, usageToday } from "./components/Usage.js";
 import { clearPlace, marksIn, usePtyAttention, usePtyInView, useWorkspaceInView, type AttentionMark, type MarkPlace } from "./attention.js";
 import { HelpPopover, ProblemActions, SHOW_SHORTCUTS_EVENT, ShortcutsModal, useProblemNotice } from "./components/Help.js";
+import { LockScreen } from "./components/LockScreen.js";
+import { LockdownModal, OPEN_LOCKDOWN_EVENT } from "./components/security/LockdownModal.js";
 import { TOGGLE_PANEL_EVENT } from "./components/SidePanel.js";
+import { StepUpModal } from "./components/StepUpModal.js";
 import { TooltipLayer, tipProps } from "./components/Tooltip.js";
 import { START_TOUR_EVENT, Tour, tourOf, type TourKind } from "./components/Tour.js";
 import { WhichOneSheet } from "./components/WhichOne.js";
@@ -22,8 +25,10 @@ import { mouseDictateButton, VoiceLayer } from "./voice.js";
 import { Button, ConfirmDialog, Empty, Logo, Menu, Popover, Segmented, Skeleton, Toasts } from "./components/ui.js";
 import { applyLanguageSetting, t as translateNow, useT } from "./i18n/index.js";
 import { coreText } from "./core-text.js";
+import { maskPath, PrivacyProvider, usePrivacy } from "./privacy.js";
 import { PINNED, railViews, type RailView } from "./rail.js";
-import { ConfirmProvider, isRoute, landOnHomeAfterUpdate, NavProvider, ToastProvider, useNav, type ViewName } from "./state.js";
+import { ConfirmProvider, isRoute, landOnHomeAfterUpdate, NavProvider, ToastProvider, useNav, useToast, type ViewName } from "./state.js";
+import { StepUpProvider } from "./step-up.js";
 import { overlayOpen } from "./overlays.js";
 import { numberedKeys, runShortcut, shortcutKeys, type ShortcutAction, type ShortcutIdIn } from "./shortcuts.js";
 import { CodeView } from "./views/Code.js";
@@ -50,26 +55,107 @@ const SkillsView = lazy(() => VIEW_FILES.skills().then((module) => ({ default: m
 const RunsView = lazy(() => VIEW_FILES.runs().then((module) => ({ default: module.RunsView })));
 const SettingsView = lazy(() => VIEW_FILES.settings().then((module) => ({ default: module.SettingsView })));
 
+const UNLOCKED_FALLBACK: LockState = {
+  locked: false,
+  enabled: false,
+  hasPasscode: false,
+  passcodeKind: null,
+  systemAuthAllowed: false,
+  systemAuth: { available: false, fingerprint: false, backend: "none", reason: null },
+  reason: null,
+  lockedAt: null,
+  cooldownMs: 0,
+  failedAttempts: 0,
+  language: "system",
+  runningCount: 0,
+  remotePaused: false,
+};
+
+/**
+ * Top-level App Lock gate: mounts ONLY `<LockScreen />` while main process reports locked,
+ * guaranteeing zero workspace, terminal, or settings DOM exists underneath.
+ */
+export function LockGate({ initialState, children }: { initialState?: LockState | null; children: ReactNode }) {
+  const [lockState, setLockState] = useState<LockState | null>(initialState ?? null);
+  const wasLockedRef = useRef<boolean>(initialState?.locked ?? false);
+
+  useEffect(() => {
+    if (initialState !== undefined) return;
+    let alive = true;
+    const apply = (next: LockState) => {
+      if (!alive) return;
+      if (next.locked && !wasLockedRef.current) resetQueryCache();
+      wasLockedRef.current = next.locked;
+      setLockState(next);
+    };
+    const off = typeof window !== "undefined" && window.vibeforge ? on("security-lock", apply) : () => undefined;
+    void call("security.lockState")
+      .then(apply)
+      .catch(() => {
+        if (alive) setLockState(UNLOCKED_FALLBACK);
+      });
+    return () => {
+      alive = false;
+      off();
+    };
+  }, [initialState]);
+
+  const refreshLockState = useCallback(() => {
+    void call("security.lockState")
+      .then((next) => {
+        if (next.locked && !wasLockedRef.current) resetQueryCache();
+        wasLockedRef.current = next.locked;
+        setLockState(next);
+      })
+      .catch(() => undefined);
+  }, []);
+
+  if (!lockState) {
+    return <div className="lock-boot" aria-busy="true" />;
+  }
+
+  if (lockState.locked) {
+    return (
+      <>
+        <LockScreen state={lockState} onUnlocked={refreshLockState} />
+        {typeof document !== "undefined" && <TooltipLayer />}
+      </>
+    );
+  }
+
+  return <>{children}</>;
+}
+
 export function App() {
   return (
-    <NavProvider>
-      <ToastProvider>
-        <ConfirmProvider>
-          <Shell />
-          <Toasts />
-          <ConfirmDialog />
-          <TooltipLayer />
-        </ConfirmProvider>
-      </ToastProvider>
-    </NavProvider>
+    <LockGate>
+      <NavProvider>
+        <ToastProvider>
+          <ConfirmProvider>
+            <PrivacyProvider>
+              <StepUpProvider>
+                <Shell />
+                <Toasts />
+                <ConfirmDialog />
+                <StepUpModal />
+                <TooltipLayer />
+              </StepUpProvider>
+            </PrivacyProvider>
+          </ConfirmProvider>
+        </ToastProvider>
+      </NavProvider>
+    </LockGate>
   );
 }
 
 function Shell() {
   const { route, go, open, back, forward } = useNav();
+  const { push } = useToast();
+  const { toggle: togglePrivacy } = usePrivacy();
   useEffect(() => preloadWhenIdle(Object.values(VIEW_FILES)), []);
   const [switcher, setSwitcher] = useState(false);
   const [orchestrator, setOrchestrator] = useState(false);
+  const [lockdown, setLockdown] = useState(false);
   const closeOrchestrator = useCallback(() => setOrchestrator(false), []);
   const viewRef = useRef(route.view);
   viewRef.current = route.view;
@@ -81,9 +167,31 @@ function Shell() {
   const workspaces = useWorkspaces().data?.workspaces ?? [];
   const workspacesRef = useRef(workspaces);
   workspacesRef.current = workspaces;
-  const rail = useSettings().data?.rail;
+  const settingsData = useSettings().data;
+  const rail = settingsData?.rail;
   const railRef = useRef(rail);
   railRef.current = rail;
+  const lockEnabledRef = useRef(false);
+  lockEnabledRef.current = Boolean(settingsData?.security.lockEnabled);
+  const togglePrivacyRef = useRef(togglePrivacy);
+  togglePrivacyRef.current = togglePrivacy;
+
+  // Report throttled interaction pings to main process so Wayland/Hyprland idle auto-lock stays accurate.
+  useEffect(() => {
+    let lastPing = 0;
+    const ping = () => {
+      const now = Date.now();
+      if (now - lastPing < 30_000) return;
+      lastPing = now;
+      void call("security.activity").catch(() => undefined);
+    };
+    window.addEventListener("pointerdown", ping, { passive: true, capture: true });
+    window.addEventListener("keydown", ping, { passive: true, capture: true });
+    return () => {
+      window.removeEventListener("pointerdown", ping, true);
+      window.removeEventListener("keydown", ping, true);
+    };
+  }, []);
 
   useEffect(() => {
     // The app's own keys (shortcuts.ts), tried in this order. They work over menus and dialogs too.
@@ -109,6 +217,17 @@ function Shell() {
       "app.call": () => void window.dispatchEvent(new Event(TOGGLE_CALL_EVENT)),
       "app.shortcuts": () => void window.dispatchEvent(new Event(SHOW_SHORTCUTS_EVENT)),
       "app.panel": () => void window.dispatchEvent(new Event(TOGGLE_PANEL_EVENT)),
+      "app.lock": () => {
+        if (lockEnabledRef.current) {
+          void call("security.lock", "manual").catch(() => undefined);
+        } else {
+          push("info", translateNow("lock.notEnabledToast"), translateNow("lock.notEnabledBody"));
+        }
+      },
+      "app.privacy": () => {
+        void togglePrivacyRef.current();
+      },
+      "app.lockdown": () => setLockdown(true),
       "app.devtools": () => void call("app.toggleDevTools"),
     } satisfies Record<ShortcutIdIn<"app">, ShortcutAction>;
     const onKey = (event: KeyboardEvent) => runShortcut(event, actions, overlayOpen);
@@ -125,6 +244,8 @@ function Shell() {
     window.addEventListener(OPEN_SWITCHER_EVENT, showSwitcher);
     const showOrchestrator = () => setOrchestrator(true);
     window.addEventListener(OPEN_ORCHESTRATOR_EVENT, showOrchestrator);
+    const showLockdown = () => setLockdown(true);
+    window.addEventListener(OPEN_LOCKDOWN_EVENT, showLockdown);
     const offSwitcher = on("open-switcher", showSwitcher);
     // Shift+wheel slides the desk sideways when a tile is narrower than the page.
     const onWheel = (event: WheelEvent) => {
@@ -158,6 +279,7 @@ function Shell() {
     return () => {
       window.removeEventListener(OPEN_SWITCHER_EVENT, showSwitcher);
       window.removeEventListener(OPEN_ORCHESTRATOR_EVENT, showOrchestrator);
+      window.removeEventListener(OPEN_LOCKDOWN_EVENT, showLockdown);
       offSwitcher();
       offRoute();
       window.removeEventListener("keydown", onKey);
@@ -168,7 +290,7 @@ function Shell() {
       offWorkspace();
       offCrash();
     };
-  }, [go, open, back, forward, problem]);
+  }, [go, open, back, forward, problem, push]);
 
   // Viby is told where you are, so "this one" and "here" mean the terminal and workspace in front.
   const workspaceInView = useWorkspaceInView();
@@ -187,6 +309,7 @@ function Shell() {
       <MainNotices />
       {switcher && <Switcher onClose={() => setSwitcher(false)} />}
       {orchestrator && <OrchestratorBar onClose={closeOrchestrator} />}
+      {lockdown && <LockdownModal onClose={() => setLockdown(false)} />}
       <Rail />
       <main className="stage">
         <CrashBoundary key={route.view}>
@@ -274,6 +397,7 @@ const MARKS_NAMED = 2;
 function Rail() {
   const t = useT();
   const { route, go, open } = useNav();
+  const { active: privacyOn, toggle: togglePrivacy } = usePrivacy();
   const update = useUpdate().data;
   const waiting = update?.available && update.latest ? update.latest.version : null;
   const inbox = useInbox().data ?? [];
@@ -386,6 +510,20 @@ function Rail() {
         );
       })}
       <div className="rail-foot">
+        {privacyOn && (
+          <button
+            type="button"
+            className="rail-btn privacy-active"
+            aria-pressed="true"
+            aria-label={t("rail.privacy")}
+            {...tipProps(t("rail.tip.privacyOn"), { kbd: shortcutKeys("app.privacy"), side: "right" })}
+            onClick={() => void togglePrivacy()}
+          >
+            <EyeOff size={18} strokeWidth={2} className="accent-text" />
+            <span>{t("rail.privacy")}</span>
+            <span className="rail-dot" aria-hidden />
+          </button>
+        )}
         <VibyRailButton inVibyTab={route.view === "orchestrator"} onOpen={() => window.dispatchEvent(new Event(OPEN_ORCHESTRATOR_EVENT))} />
         {local?.enabled && (
           <button
@@ -478,6 +616,7 @@ function Rail() {
 function LivePopover({ anchor, onClose }: { anchor: HTMLElement; onClose: () => void }) {
   const t = useT();
   const { go } = useNav();
+  const { active: privacyOn } = usePrivacy();
   const live = useLive().data ?? [];
   const home = useAppInfo().data?.home ?? "";
   const now = useNow(1000);
@@ -532,8 +671,8 @@ function LivePopover({ anchor, onClose }: { anchor: HTMLElement; onClose: () => 
             <span className="truncate" style={{ color: "var(--fg)" }}>
               {session.program ?? session.title}
             </span>
-            <span className="truncate faint mono" style={{ fontSize: "var(--fs-xs)" }}>
-              {tildify(session.cwd, home)}
+            <span className={`truncate faint mono${privacyOn ? " privacy-masked" : ""}`} style={{ fontSize: "var(--fs-xs)" }}>
+              {privacyOn ? maskPath(session.cwd, home) : tildify(session.cwd, home)}
             </span>
           </span>
           <span className="faint" style={{ fontSize: "var(--fs-xs)" }}>

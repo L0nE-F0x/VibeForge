@@ -33,9 +33,14 @@ export class Disposables {
 }
 
 /** The routine scheduler's tick, and run upkeep, on their timers in `timers`. */
-export function startSchedules(ctx: MainContext, timers: Disposables): void {
+export function startSchedules(
+  ctx: MainContext,
+  timers: Disposables,
+  options?: { canTick?: () => boolean },
+): void {
   const { log } = ctx;
-  const tick = () =>
+  const tick = () => {
+    if (options?.canTick && !options.canTick()) return;
     void ctx.service
       ?.tick()
       .then((results) => {
@@ -45,6 +50,7 @@ export function startSchedules(ctx: MainContext, timers: Disposables): void {
         console.error(error);
         log.error(`Routine scheduler: ${describeError(error)}`);
       });
+  };
   timers.timeout(tick, 3000);
   timers.interval(tick, TICK_MS);
   // Compress finished runs and apply Settings → Storage: shortly after start, then a few times a day.

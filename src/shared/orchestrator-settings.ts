@@ -500,6 +500,16 @@ export function resolveSettingsStep(
   const folderArg = (input.folder ?? "").trim();
   const opts = parseOptions(input.options);
 
+  // Security settings (App Lock, Step-Up, Lockdown, Protected Paths, Strict Offline, etc.)
+  // can only be changed directly by the person in Settings → Security, never by Viby.
+  if (
+    /^(?:security|applock|lockenabled|lockonlaunch|lockonclosetotray|lockonsystemlock|idlelock|passcode|pin|passphrase|systemauth|stepup|stepupauth|lockdown|safemode|privacymode|streamermode|secretscrubbing|controlsocket|controlsocketpolicy|companionreadonly|companionpause|dockephemeral|docklocalhost|strictoffline|offline|zeronetwork|protectedpaths|notouchzones|keyring|auditlog|pauseremote)/.test(
+      key,
+    )
+  ) {
+    return { action: null, issue: "prompt", asked: rawTarget || "security" };
+  }
+
   // 1. Viby / Orchestrator self-configuration
   const isVibyRoot =
     (!key && Boolean(engineArg || modelArg || effortArg)) ||

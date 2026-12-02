@@ -8,6 +8,24 @@ export function isDockUrl(url: string): boolean {
   return /^https?:\/\//i.test(url);
 }
 
+const LOCAL_DOCK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1", "0.0.0.0"]);
+
+/**
+ * Strict loopback check for Browser Dock Localhost-Only and Strict Offline modes.
+ * Uses exact `URL.hostname` matching so lookalikes like `localhost.evil.com` are rejected.
+ */
+export function isLocalDockUrl(url: string): boolean {
+  if (!url) return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(url.trim());
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+  return LOCAL_DOCK_HOSTS.has(parsed.hostname.toLowerCase());
+}
+
 /**
  * What to put in the address bar. A bare local host becomes `http`; anything else without a
  * scheme becomes `https`. Empty stays empty.

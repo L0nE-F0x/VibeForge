@@ -26,6 +26,7 @@ export const REQUEST_TIMEOUT_MS: Record<PtyOp, number> = {
   snapshot: 30_000,
   screen: 30_000,
   record: 30_000,
+  scrub: 5000,
   // A quit gives the host its own time (shutdown below).
   shutdown: 0,
 };
@@ -275,7 +276,7 @@ export class PtySupervisor {
     });
   }
 
-  async spawn(opts: { cwd: string; argv: string[]; env?: Record<string, string>; runDir: string | null; pasteInput: string | null; cols?: number; rows?: number }) {
+  async spawn(opts: { cwd: string; argv: string[]; env?: Record<string, string>; runDir: string | null; pasteInput: string | null; cols?: number; rows?: number; scrubSecrets?: boolean }) {
     const result = await this.request({ op: "spawn", ...opts });
     return { ptyId: String(result.ptyId), pid: Number(result.pid), ...(typeof result.ptyToken === "string" ? { ptyToken: result.ptyToken } : {}) };
   }
@@ -304,8 +305,14 @@ export class PtySupervisor {
   }
 
   /** Start recording a shell's terminal into a run folder, or (null) stop and write its files. */
-  async record(ptyId: string, runDir: string | null): Promise<void> {
-    await this.request({ op: "record", ptyId, runDir });
+  async record(ptyId: string, runDir: string | null, scrubSecrets?: boolean): Promise<void> {
+    await this.request({ op: "record", ptyId, runDir, ...(scrubSecrets !== undefined ? { scrubSecrets } : {}) });
+  }
+
+  /** Toggle secret scrubbing for persisted scrollback and transcripts inside the terminal host. */
+  async setScrubSecrets(enabled: boolean): Promise<void> {
+    if (!this.child) return;
+    await this.request({ op: "scrub", enabled });
   }
 
   async snapshot(ptyId: string): Promise<PtySnapshot> {

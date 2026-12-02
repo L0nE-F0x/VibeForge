@@ -9,6 +9,7 @@ import type { MainContext } from "./main-context.js";
 import type { Notify } from "./notify.js";
 import { PageRecovery } from "./page-recovery.js";
 import type { Quit } from "./quit.js";
+import { isDevToolsInput, type SecurityController } from "./security.js";
 import type { TrayController } from "./tray-controller.js";
 
 // VibeForge's one window: what its page may do, where it may go, and what closing it does (hide it
@@ -27,6 +28,7 @@ export class MainWindow {
       quit: Pick<Quit, "ask">;
       notify: Notify;
       dock: Pick<Dock, "dispose">;
+      security?: Pick<SecurityController, "isLocked" | "onCloseToTray">;
     },
   ) {}
 
@@ -64,6 +66,11 @@ export class MainWindow {
     });
     ctx.win = win;
     guardWebContents(win.webContents);
+    win.webContents.on("before-input-event", (event, input) => {
+      if (this.parts.security?.isLocked() && isDevToolsInput(input)) {
+        event.preventDefault();
+      }
+    });
     win.once("ready-to-show", () => {
       if (!(startHidden && ctx.service?.getSettings().tray)) {
         ctx.focusWindow();
@@ -97,6 +104,7 @@ export class MainWindow {
       if (tray.icon.shown && tray.host && ctx.service.getSettings().tray && ctx.service.getSettings().closeToTray) {
         event.preventDefault();
         ctx.win?.hide();
+        this.parts.security?.onCloseToTray();
         // A call goes on with the window closed: said each time, as the microphone is still open.
         if (tray.calling && ctx.service.getSettings().notify) notify({ title: words.say("main.callStillOn"), body: words.say("main.callStillOnBody") });
         else if (!this.trayNoticeShown && ctx.service.getSettings().notify) {

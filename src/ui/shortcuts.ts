@@ -97,6 +97,9 @@ const LIST = [
   { id: "switcher.next", keys: "Ctrl+N", label: "shortcuts.switcherNext", group: "shortcuts.anywhere", scope: "switcher", paused: "never", chord: { ctrl: true, shift: false, alt: false, key: "n" } },
   { id: "switcher.prev", keys: "Ctrl+P", label: "shortcuts.switcherPrev", group: "shortcuts.anywhere", scope: "switcher", paused: "never", chord: { ctrl: true, shift: false, alt: false, key: "p" } },
   { id: "app.panel", keys: "Ctrl+Shift+B", label: "shortcuts.panel", group: "shortcuts.anywhere", scope: "app", paused: "never", chord: { ctrl: true, shift: true, key: "b" }, terminal: "window", inTerminal: { alt: false } },
+  { id: "app.lock", keys: "Ctrl+Alt+L", label: "shortcuts.lockNow", group: "shortcuts.anywhere", scope: "app", paused: "never", once: true, chord: { ctrl: true, alt: true, shift: false, meta: false, key: "l" }, terminal: "window" },
+  { id: "app.privacy", keys: "Ctrl+Shift+P", label: "shortcuts.privacyMode", group: "shortcuts.anywhere", scope: "app", paused: "never", once: true, chord: { ctrl: true, shift: true, alt: false, meta: false, key: "p" }, terminal: "window" },
+  { id: "app.lockdown", keys: "Ctrl+Shift+X", label: "shortcuts.lockdown", group: "shortcuts.anywhere", scope: "app", paused: "never", once: true, chord: { ctrl: true, shift: true, alt: false, meta: false, key: "x" }, terminal: "window" },
   { id: "app.shortcuts", keys: "Ctrl+Shift+/", label: "shortcuts.list", group: "shortcuts.anywhere", scope: "app", paused: "never", chord: { ctrl: true, shift: true, code: "Slash" }, terminal: "window", inTerminal: { alt: false } },
   { id: "overlay.close", keys: "Esc", label: "shortcuts.closeDialog", group: "shortcuts.anywhere", scope: "overlay", paused: "never", chord: { key: "Escape" } },
   // A terminal sends the same byte for Shift+Esc as for Esc, so no CLI waits for it.

@@ -112,6 +112,8 @@ const sessions = new Map();
 /** Stopped terminals whose leader has exited, while what they left behind is still being stopped. */
 /** @type {Set<Promise<void>>} */
 const draining = new Set();
+/** Default secret-scrubbing flag for persisted scrollback & transcripts; toggled via `{ op: "scrub" }`. */
+let defaultScrubSecrets = false;
 
 /**
  * @param {PtyLine} message
@@ -181,7 +183,7 @@ function closeSink(sink, done) {
           ["transcript.txt", captured.transcript],
         ]) {
           try {
-            scrollback.writeWhole(path.join(sink.runDir, name), text);
+            scrollback.writeWhole(path.join(sink.runDir, name), text, Boolean(sink.scrubSecrets));
           } catch (error) {
             say("artifacts", messageOf(error));
           }
@@ -213,9 +215,10 @@ function closeSink(sink, done) {
 /**
  * @param {Session} session
  * @param {string} runDir
+ * @param {boolean} [scrubSecrets]
  * @returns {Promise<void>}
  */
-function startRecording(session, runDir) {
+function startRecording(session, runDir, scrubSecrets) {
   // stopRecording counts every start and stop: one that comes after this, even while the last
   // recording is still being written, leaves this one unpublished.
   const stopped = stopRecording(session);
@@ -242,7 +245,15 @@ function startRecording(session, runDir) {
           const serializer = new SerializeAddon();
           mirror.loadAddon(serializer);
           /** @type {Omit<Sink, keyof CaptureState>} */
-          const files = { runDir, mirror, serializer, scrollFd: null, scrollBytes: 0, scrollFile: null };
+          const files = {
+            runDir,
+            mirror,
+            serializer,
+            scrollFd: null,
+            scrollBytes: 0,
+            scrollFile: null,
+            scrubSecrets: typeof scrubSecrets === "boolean" ? scrubSecrets : defaultScrubSecrets,
+          };
           // attachCapture adds the rest.
           const rec = /** @type {Sink} */ (files);
           attachCapture(rec);
@@ -603,6 +614,7 @@ function spawnSession(msg) {
     scrollFd: null,
     scrollBytes: 0,
     scrollFile: null,
+    scrubSecrets: typeof msg.scrubSecrets === "boolean" ? msg.scrubSecrets : defaultScrubSecrets,
     rec: null,
     dirty: false,
     screen: null,
@@ -841,8 +853,17 @@ async function handle(msg) {
     }
     case "record": {
       const session = need(msg);
-      if (typeof msg.runDir === "string" && msg.runDir) await startRecording(session, msg.runDir);
+      if (typeof msg.runDir === "string" && msg.runDir) await startRecording(session, msg.runDir, msg.scrubSecrets);
       else await stopRecording(session);
+      reply(msg, { ok: true });
+      return;
+    }
+    case "scrub": {
+      defaultScrubSecrets = msg.enabled === true;
+      for (const session of sessions.values()) {
+        session.scrubSecrets = defaultScrubSecrets;
+        if (session.rec) session.rec.scrubSecrets = defaultScrubSecrets;
+      }
       reply(msg, { ok: true });
       return;
     }

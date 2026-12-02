@@ -3,8 +3,10 @@ import { useCallback, useRef } from "react";
 import type { AppInfo, Engine, Settings } from "../../shared/api.js";
 import { computerText } from "../../shared/computer.js";
 import type { DictateButton } from "../../shared/dictation.js";
+import { scrubSecrets } from "../../shared/secret-scrub.js";
 import { call, useAppInfo, useEngines, useSettings, useUpdate } from "../api.js";
 import { useT, type Key } from "../i18n/index.js";
+import { maskSecrets } from "../privacy.js";
 import { shortcutKeys, shortcutSheet } from "../shortcuts.js";
 import { useToast } from "../state.js";
 import { tipProps } from "./Tooltip.js";
@@ -51,7 +53,7 @@ export function issueUrl(kind: "bug" | "feature", info: AppInfo | undefined, eng
 /** Versions, a few settings and the end of VibeForge's own log, in English for the bug report. */
 export async function diagnosticsText(info: AppInfo | undefined, engines: Engine[], settings: Settings | undefined): Promise<string> {
   const [lines, computer] = await Promise.all([call("app.logTail", 200), call("app.computer").catch(() => null)]);
-  return [
+  const raw = [
     "VibeForge diagnostics",
     "",
     environmentText(info, engines),
@@ -67,6 +69,8 @@ export async function diagnosticsText(info: AppInfo | undefined, engines: Engine
     ...lines,
     "```",
   ].join("\n");
+  const scrubbed = settings?.security.secretScrubbing !== false ? scrubSecrets(raw) : raw;
+  return settings?.security.privacyMode ? maskSecrets(scrubbed) : scrubbed;
 }
 
 /** Copies the diagnostics to the clipboard and says so. */

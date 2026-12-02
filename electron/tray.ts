@@ -18,6 +18,10 @@ export interface TrayState {
   autostart: boolean;
   /** A call with Viby is on: the microphone is open, whether or not the window is. */
   call: boolean;
+  /** App Lock is engaged: hide project/waiter names and controls until unlocked. */
+  locked?: boolean;
+  /** App Lock is enabled in Settings, so the unlocked menu offers Lock VibeForge. */
+  lockEnabled?: boolean;
 }
 
 export interface TrayActions {
@@ -29,6 +33,8 @@ export interface TrayActions {
   setSounds(on: boolean): void;
   setNotify(on: boolean): void;
   setAutostart(on: boolean): void;
+  lock?: () => void;
+  unlock?: () => void;
   quit(): void;
 }
 
@@ -105,9 +111,10 @@ export class TrayIcon {
     return this.images;
   }
 
-  /** The icon for what is going on: someone waiting, a call, both or neither. */
+  /** The icon for what is going on: someone waiting, a call, both or neither. Plain while locked. */
   private imageFor(state: TrayState): NativeImage {
     const icons = this.icons();
+    if (state.locked) return icons.plain;
     return state.call ? (state.waiting ? icons.both : icons.calling) : state.waiting ? icons.marked : icons.plain;
   }
 
@@ -146,9 +153,23 @@ export class TrayIcon {
     if (!tray) return;
     const was = this.state;
     this.state = state;
-    if (!was || Boolean(was.waiting) !== Boolean(state.waiting) || was.call !== state.call) tray.setImage(this.imageFor(state));
+    if (!was || Boolean(was.waiting) !== Boolean(state.waiting) || was.call !== state.call || Boolean(was.locked) !== Boolean(state.locked)) {
+      tray.setImage(this.imageFor(state));
+    }
     if (was && JSON.stringify(was) === JSON.stringify(state)) return;
     const say = (key: Key) => this.words.say(key);
+    if (state.locked) {
+      tray.setToolTip(`VibeForge · ${say("tray.status.locked")}`);
+      tray.setContextMenu(
+        Menu.buildFromTemplate([
+          { label: say("tray.status.locked"), enabled: false },
+          { label: say("tray.menu.unlock"), click: () => (this.actions.unlock ?? this.actions.open)() },
+          { type: "separator" },
+          { label: say("tray.menu.quit"), click: () => this.actions.quit() },
+        ]),
+      );
+      return;
+    }
     tray.setToolTip(`VibeForge · ${status(state, this.words)}`);
     tray.setContextMenu(
       Menu.buildFromTemplate([
@@ -164,6 +185,7 @@ export class TrayIcon {
         { label: say("tray.login"), type: "checkbox", checked: state.autostart, click: (item) => this.actions.setAutostart(item.checked) },
         { type: "separator" },
         { label: say("tray.menu.settings"), click: () => this.actions.settings() },
+        ...(state.lockEnabled && this.actions.lock ? [{ label: say("tray.menu.lock"), click: () => this.actions.lock?.() }] : []),
         { label: say("tray.menu.quit"), click: () => this.actions.quit() },
       ]),
     );

@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { isCodingCli } from "../checkout.js";
 import { isDirectory } from "../fsx.js";
+import { matchProtectedPath } from "../protected-paths.js";
 import {
   computerUseBlocked,
   detectWaitingPrompt,
@@ -173,11 +174,12 @@ export async function inspectOrchestratorStep(deps: InspectDeps, step: Orchestra
   }
   const ws = step.workspaceId ? deps.core.workspaceById(step.workspaceId) : null;
   if (ws && isDirectory(ws.path)) {
+    const protectedPaths = deps.core.store.readSettings().security.protectedPaths;
     const searchMatch = step.action === "search" ? step.prompt.trim() : /^(?:search|grep)\s*[:=]\s*(.+)$/i.exec(step.prompt)?.[1]?.trim();
-    if (searchMatch) return searchWorkspace(ws.name, ws.path, searchMatch);
+    if (searchMatch) return searchWorkspace(ws.name, ws.path, searchMatch, protectedPaths);
     const treeMatch = step.action === "tree" ? (step.folder || step.prompt).trim() : /^tree(?:\s+(.+))?$/i.exec(step.prompt)?.[1]?.trim();
     if (step.action === "tree" || /^tree(?:\s|$)/i.test(step.prompt.trim())) {
-      return workspaceTree(ws.name, ws.path, treeMatch && !/^tree$/i.test(treeMatch) ? treeMatch : "");
+      return workspaceTree(ws.name, ws.path, treeMatch && !/^tree$/i.test(treeMatch) ? treeMatch : "", protectedPaths);
     }
 
     const [branchOut, statusOut, logOut, statOut] = await Promise.all([
@@ -216,7 +218,18 @@ export async function inspectOrchestratorStep(deps: InspectDeps, step: Orchestra
     if (wantedRaw) {
       const parsed = parseFileAndRange(wantedRaw);
       const rel = parsed.file.replace(/\\/g, "/");
-      if (isSensitiveInspectPath(rel)) {
+      const protectedHit =
+        matchProtectedPath(path.resolve(ws.path, parsed.file), protectedPaths, { cwd: ws.path, resolveSymlinks: true }) ??
+        matchProtectedPath(rel, protectedPaths, { cwd: ws.path, resolveSymlinks: false });
+      if (protectedHit) {
+        deps.core.options.host.audit?.({
+          category: "viby",
+          action: "inspect.file",
+          outcome: "denied",
+          summary: `Blocked Viby inspect of protected path (${rel}).`,
+        });
+        parts.push(`File ${parsed.file}: [skipped sensitive credential/env file (Protected Paths)]`);
+      } else if (isSensitiveInspectPath(rel)) {
         parts.push(`File ${parsed.file}: [skipped sensitive credential/env file]`);
       } else {
         const safeFile = realInside(ws.path, path.resolve(ws.path, parsed.file));
@@ -306,7 +319,16 @@ async function compareCopies(deps: InspectDeps): Promise<{ summary: string; deta
   };
 }
 
-async function searchWorkspace(name: string, wsPath: string, query: string): Promise<{ summary: string; details: string }> {
+function isBlockedWorkspaceRel(wsPath: string, rel: string, protectedPaths: readonly string[]): boolean {
+  if (isSensitiveInspectPath(rel)) return true;
+  if (!protectedPaths.length) return false;
+  return (
+    matchProtectedPath(rel, protectedPaths, { cwd: wsPath, resolveSymlinks: false }) !== null ||
+    matchProtectedPath(path.resolve(wsPath, rel), protectedPaths, { cwd: wsPath, resolveSymlinks: true }) !== null
+  );
+}
+
+async function searchWorkspace(name: string, wsPath: string, query: string, protectedPaths: readonly string[] = []): Promise<{ summary: string; details: string }> {
   const grep = await gitIn(["grep", "-n", "-I", "-i", "--max-count=6", "-F", "--", query], wsPath);
   const hits: string[] = [];
   if (grep.code === 0 || grep.code === 1) {
@@ -314,7 +336,7 @@ async function searchWorkspace(name: string, wsPath: string, query: string): Pro
       if (!line) continue;
       const sep = line.indexOf(":");
       const rel = sep > 0 ? line.slice(0, sep) : "";
-      if (rel && isSensitiveInspectPath(rel)) continue;
+      if (rel && isBlockedWorkspaceRel(wsPath, rel, protectedPaths)) continue;
       hits.push(oneLine(line, 180));
       if (hits.length >= 40) break;
     }
@@ -328,7 +350,7 @@ async function searchWorkspace(name: string, wsPath: string, query: string): Pro
         if (entry.name.startsWith(".") || entry.name === "node_modules" || entry.name === "dist" || entry.name === "target") continue;
         const full = path.join(dir, entry.name);
         const rel = path.relative(wsPath, full).replace(/\\/g, "/");
-        if (isSensitiveInspectPath(rel)) continue;
+        if (isBlockedWorkspaceRel(wsPath, rel, protectedPaths)) continue;
         if (entry.isDirectory()) await walk(full, depth + 1);
         else if (entry.isFile()) {
           const safe = realInside(wsPath, full);
@@ -350,7 +372,7 @@ async function searchWorkspace(name: string, wsPath: string, query: string): Pro
   };
 }
 
-async function workspaceTree(name: string, wsPath: string, subpath: string): Promise<{ summary: string; details: string }> {
+async function workspaceTree(name: string, wsPath: string, subpath: string, protectedPaths: readonly string[] = []): Promise<{ summary: string; details: string }> {
   const cleanSub = subpath.replace(/^\/+/, "");
   const cleanSafe = cleanSub && !cleanSub.split("/").includes("..") ? cleanSub : "";
   const gitList = await gitIn(["ls-files", ...(cleanSafe ? ["--", cleanSafe] : [])], wsPath);
@@ -359,7 +381,7 @@ async function workspaceTree(name: string, wsPath: string, subpath: string): Pro
     paths = gitList.stdout
       .split("\n")
       .map((p) => p.trim())
-      .filter((p) => p && !isSensitiveInspectPath(p))
+      .filter((p) => p && !isBlockedWorkspaceRel(wsPath, p, protectedPaths))
       .slice(0, 160);
   } else {
     const startDir = cleanSafe ? (realInside(wsPath, path.resolve(wsPath, cleanSafe)) ?? wsPath) : wsPath;
@@ -371,7 +393,7 @@ async function workspaceTree(name: string, wsPath: string, subpath: string): Pro
         if (entry.name.startsWith(".") || entry.name === "node_modules" || entry.name === "dist" || entry.name === "target") continue;
         const full = path.join(dir, entry.name);
         const rel = path.relative(wsPath, full).replace(/\\/g, "/");
-        if (isSensitiveInspectPath(rel)) continue;
+        if (isBlockedWorkspaceRel(wsPath, rel, protectedPaths)) continue;
         paths.push(entry.isDirectory() ? `${rel}/` : rel);
         if (entry.isDirectory()) await walk(full, depth + 1);
       }

@@ -33,6 +33,7 @@ const squash = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, "")
 
 const SETTINGS_SECTIONS = new Set([
   "appearance",
+  "security",
   "engines",
   "orchestrator",
   "viby",

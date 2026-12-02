@@ -124,11 +124,15 @@ export class MaestroCopies {
           else this.copies.push(entry(made));
           this.save();
         };
+        const allProtected = this.core.store.readSettings().security.protectedPaths;
+        const effectiveProtected =
+          input.workspace.copySetup?.files === undefined ? allProtected.filter((p) => p.trim() !== ".env*") : allProtected;
         const { copy: made, setupCommand, warnings } = await prepareCopy({
           folder: input.workspace.path,
           target: path.join(this.core.options.dataRoot, "worktrees", id),
           branch: copyBranch(id),
           copySetup: input.workspace.copySetup,
+          protectedPaths: effectiveProtected,
           record,
         });
         let copy = this.copies.find((item) => item.id === id);

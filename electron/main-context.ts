@@ -9,6 +9,7 @@ import type { InstallKind } from "../src/core/updates.js";
 import type { DeskEvents, DeskNotice } from "../src/shared/api.js";
 import type { Looking } from "../src/shared/orchestrator.js";
 import type { AppPage } from "./guards.js";
+import { filterEventWhileLocked } from "./security.js";
 import type { PtySupervisor } from "./supervisor.js";
 import { UnexpectedErrors } from "./unexpected.js";
 
@@ -78,6 +79,8 @@ export class MainContext {
   private pendingNotices: DeskNotice[] = [];
   /** A page has taken its notices since it last loaded, so it hears new ones as they happen. */
   private pageListening = false;
+  /** Main-process App Lock state check; gates renderer push events and notices while locked. */
+  private lockCheck: () => boolean = () => false;
 
   constructor(options: MainContextOptions) {
     this.roots = options.roots;
@@ -93,14 +96,31 @@ export class MainContext {
     this.page = { file: path.join(options.appRoot, "dist", "index.html"), devUrl: process.env.VITE_DEV_SERVER_URL };
   }
 
+  setLockCheck(check: () => boolean): void {
+    this.lockCheck = check;
+  }
+
+  readonly isLocked = (): boolean => this.lockCheck();
+
   // Arrow functions, so they can be handed around as callbacks.
 
   readonly send: Send = (event, payload) => {
-    if (this.win && !this.win.isDestroyed()) this.win.webContents.send(`vf:${event}`, payload);
+    if (!this.win || this.win.isDestroyed()) return;
+    if (this.lockCheck()) {
+      const gated = filterEventWhileLocked(event, payload);
+      if (!gated.allow) return;
+      this.win.webContents.send(`vf:${event}`, gated.payload);
+      return;
+    }
+    this.win.webContents.send(`vf:${event}`, payload);
   };
 
   /** Tells the person something once: now, when a page listens, or as the next page loads. */
   readonly notice = (notice: DeskNotice): void => {
+    if (this.lockCheck()) {
+      this.pendingNotices = holdNotice(this.pendingNotices, notice);
+      return;
+    }
     if (this.pageListening && this.win && !this.win.isDestroyed()) {
       this.send("notice", notice);
       return;

@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { app, clipboard, Menu, nativeImage, powerMonitor, session, shell } from "electron";
+import { app, clipboard, Menu, nativeImage, powerMonitor, safeStorage, session, shell } from "electron";
 import { HIDDEN_ARG } from "../src/core/autostart.js";
 import { voiceArg } from "../src/core/control.js";
 import { defaultRoots, ensureLayout } from "../src/core/layout.js";
@@ -14,21 +14,24 @@ import { resolvePalette, watchOmarchyTheme } from "../src/core/theme.js";
 import { INSTALLER_MARK, installKind, RELEASES_URL, relaunchOptions, updateCommand } from "../src/core/updates.js";
 import { savedDockUrl } from "../src/shared/dock-url.js";
 import { tildify } from "../src/shared/text.js";
-import { syncCompanion } from "./companion.js";
-import { createComputerUseDriver } from "./computer-use.js";
+import { stopCompanion, syncCompanion } from "./companion.js";
+import { createComputerUseDriver, guardComputerUseDriver } from "./computer-use.js";
 import { watchConfig } from "./config-watch.js";
 import { listenControl } from "./control.js";
-import { debugSwitch, guardSession, guardWebContents, secondStartArgs, type GuardableWebContents } from "./guards.js";
+import { debugSwitch, guardSession, guardSessionRequests, guardWebContents, isOfflineAllowedRequest, secondStartArgs, type GuardableWebContents } from "./guards.js";
 import { Dock } from "./dock.js";
 import { clearOldDownloadCopies } from "./download.js";
 import { deskHost, HostLifecycle } from "./host-lifecycle.js";
 import { answerTalk, registerIpc } from "./ipc.js";
+import { Keyring } from "./keyring.js";
 import { MainContext } from "./main-context.js";
 import { desktopNotifier } from "./notify.js";
 import { Quit } from "./quit.js";
+import { SecurityController } from "./security.js";
 import { Stats } from "./stats.js";
 import { PtySupervisor } from "./supervisor.js";
 import { Sync } from "./sync.js";
+import { SystemAuth } from "./system-auth.js";
 import { adoptShellPath, osDescription, settleWorkingDir } from "./system.js";
 import { Call } from "./call.js";
 import { Disposables, startSchedules } from "./timers.js";
@@ -107,14 +110,60 @@ const ctx = new MainContext({
 });
 const { send, focusWindow, install } = ctx;
 ownWebContents = () => ctx.win?.webContents ?? null;
-const notify = desktopNotifier(ctx);
 
-const desktopComputer = createComputerUseDriver({
+const security = new SecurityController({
+  configRoot: roots.configRoot,
   dataRoot: roots.dataRoot,
-  getAppWebContents: () => (ctx.win && !ctx.win.isDestroyed() ? ctx.win.webContents : null),
-  getBrowserWebContents: () => dock.activeWebContents(),
-  focusAppWindow: () => focusWindow(),
+  getSettings: () => ctx.service?.getSettings() ?? null,
+  saveSettings: (patch) => ctx.svc().saveSettings(patch),
+  writeSettingsRaw: (next) => ctx.service?.store.writeSettings(next),
+  liveCount: () => ctx.service?.liveCount() ?? 0,
+  listLive: () => ctx.service?.listLive() ?? [],
+  killPty: (ptyId) => ctx.svc().killPty(ptyId),
+  pairedMachinesCount: async () => (await sync.view()).machines.length,
+  emitTopics: (...topics) => ctx.service?.emit(...topics),
+  pushLockState: (state) => send("security-lock", state),
+  onLockChanged: (locked) => {
+    if (locked) {
+      // Hide native WebContentsView immediately so it can never paint above <LockScreen />.
+      dock.hide();
+      // Close open microphones / active dictation on lock.
+      viby.stop();
+      voice.cancel();
+      if (security.isCompanionPaused()) phoneLine.stop();
+      if (ctx.win && !ctx.win.isDestroyed() && ctx.win.webContents.isDevToolsOpened()) {
+        ctx.win.webContents.closeDevTools();
+      }
+    }
+    tray.sync();
+  },
+  onLockdownStop: async () => {
+    viby.stop();
+    phoneLine.stop();
+    voice.cancel();
+    await stopCompanion();
+  },
+  clearDockData: () => dock.clearData(),
+  getSystemIdleTime: () => (app.isReady() ? powerMonitor.getSystemIdleTime() : 0),
+  keyring: new Keyring({ configRoot: roots.configRoot, log }),
+  systemAuth: new SystemAuth(),
 });
+ctx.setLockCheck(() => security.isLocked());
+
+const notify = desktopNotifier(ctx, security);
+
+const desktopComputer = guardComputerUseDriver(
+  createComputerUseDriver({
+    dataRoot: roots.dataRoot,
+    getAppWebContents: () => (ctx.win && !ctx.win.isDestroyed() ? ctx.win.webContents : null),
+    getBrowserWebContents: () => dock.activeWebContents(),
+    focusAppWindow: () => focusWindow(),
+  }),
+  {
+    isPaused: () => security.isRemotePaused(),
+    onAudit: (event) => void security.audit(event),
+  },
+);
 
 const host = deskHost(ctx, notify, {
   dock: () => dock,
@@ -123,6 +172,7 @@ const host = deskHost(ctx, notify, {
   tray: () => tray,
   sync: () => sync,
   updater: () => updater,
+  security: () => security,
   openFolder: async (folderPath) => {
     const err = await shell.openPath(folderPath);
     if (err) throw new Error(err);
@@ -146,6 +196,18 @@ const dock = new Dock(
       log.warn(`Could not remember the browser address: ${describeError(error)}`);
     }
   },
+  undefined,
+  {
+    localhostOnly: () => security.isDockLocalhostOnly(),
+    onBlocked: (url) => {
+      security.audit({
+        category: "policy",
+        action: "dock-blocked",
+        outcome: "denied",
+        summary: `Blocked non-localhost Browser Dock URL (${url}).`,
+      });
+    },
+  },
 );
 
 const stats = new Stats(ctx, notify, app.getVersion());
@@ -157,10 +219,11 @@ const updater = new Updater({
   url: process.env.VIBEFORGE_UPDATE_URL || RELEASES_URL,
   log,
   enabled: () => ctx.service?.getSettings().checkUpdates ?? false,
+  offline: () => security.isStrictOffline(),
   changed: () => send("changed", ["updates"]),
 });
 
-const voice = makeVoice(ctx);
+const voice = makeVoice(ctx, security);
 const viby = new Call({
   voice,
   service: () => ctx.service,
@@ -219,8 +282,15 @@ function drawBrandIcon(): void {
   }
 }
 
+const startHidden = process.argv.includes(HIDDEN_ARG);
 const sync = new Sync(ctx, notify);
-const quit = new Quit(ctx, { voice, sync });
+const quit = new Quit(ctx, {
+  voice,
+  sync,
+  dock,
+  isDockEphemeral: () => security.isDockEphemeral(),
+  disposeSecurity: () => security.dispose(),
+});
 const tray = new TrayController(
   ctx,
   () => void quit.fromTray(),
@@ -228,14 +298,19 @@ const tray = new TrayController(
     viby.stop();
     phoneLine.stop();
   },
+  {
+    isLocked: () => security.isLocked(),
+    lock: () => void security.lock("manual"),
+  },
 );
 const mainWindow = new MainWindow(ctx, {
   // Started by the login autostart entry: stay in the tray until opened.
-  startHidden: process.argv.includes(HIDDEN_ARG),
+  startHidden,
   tray,
   quit,
   notify,
   dock,
+  security,
 });
 
 const hostLife = new HostLifecycle(ctx, { voice });
@@ -259,7 +334,25 @@ if (!app.requestSingleInstanceLock()) {
       return;
     }
     const action = voiceArg(argv);
-    if (action) send("voice-command", { action });
+    if (action) {
+      if (security.isLocked()) {
+        security.audit({
+          category: "control-socket",
+          action: `voice:${action}`,
+          outcome: "denied",
+          summary: "Ignored CLI --voice trigger while VibeForge is locked.",
+        });
+      } else if (security.controlSocketPolicy() === "off") {
+        security.audit({
+          category: "control-socket",
+          action: `voice:${action}`,
+          outcome: "denied",
+          summary: "Blocked CLI --voice trigger (control socket is off).",
+        });
+      } else {
+        send("voice-command", { action });
+      }
+    }
     // A second autostart at login shouldn't pull the window up.
     else if (!argv.includes(HIDDEN_ARG)) focusWindow();
   });
@@ -285,21 +378,28 @@ if (!app.requestSingleInstanceLock()) {
     });
     ctx.service.onChange((topics) => {
       send("changed", topics);
-      if (topics.includes("settings") || topics.includes("live")) tray.sync();
+      if (topics.includes("settings") || topics.includes("live") || topics.includes("security")) tray.sync();
       if (topics.includes("settings")) refreshPalette();
-      if (topics.includes("settings")) syncCompanion(companionWire(ctx, stats, voice, phoneLine));
+      if (topics.includes("settings")) syncCompanion(companionWire(ctx, stats, voice, phoneLine, security));
       if (topics.includes("settings")) tray.syncWords();
       if (topics.includes("settings")) viby.syncSettings();
-      // Sync starts and stops with its switch, and tells the paired machines what runs here.
+      if (topics.includes("settings")) {
+        void supervisor.setScrubSecrets(ctx.service?.getSettings().security.secretScrubbing ?? true).catch(() => undefined);
+      }
+      // Sync starts and stops with its switch (and Strict Offline), and tells paired machines what runs here.
       if (topics.includes("settings")) void sync.apply();
       if (topics.includes("live") || topics.includes("working") || topics.includes("workspaces")) sync.liveChanged();
       // A synced agent or skill changed here (or what its folders and CLI are found by): the other machines hear.
       if (topics.includes("agents") || topics.includes("skills") || topics.includes("engines") || topics.includes("workspaces")) sync.libraryChanged();
     });
     ctx.palette = resolvePalette(ctx.service.getSettings().theme);
-    syncCompanion(companionWire(ctx, stats, voice, phoneLine));
+    // Initialize OS Keyring (safeStorage requires app ready), probe Linux system auth, and engage startup/tray-wake lock.
+    await security.initialize({ safeStorage, startHidden });
+    // Belt-and-braces Strict Offline request guard on the default Chromium session.
+    guardSessionRequests(session.defaultSession, (url) => security.isStrictOffline() && !isOfflineAllowedRequest(url, ctx.page.devUrl));
+    syncCompanion(companionWire(ctx, stats, voice, phoneLine, security));
     mainWindow.guardPermissions();
-    registerIpc(ctx, { host: hostLife, stats, tray, updater, voice, call: viby, phoneLine, dock, sync, notify, refreshPalette });
+    registerIpc(ctx, { host: hostLife, stats, tray, updater, voice, call: viby, phoneLine, dock, sync, notify, refreshPalette, security });
     drawBrandIcon();
     tray.icon.recolor(ctx.palette.accent2, ctx.palette.darkerBackground, ctx.brandIcon, ctx.palette.accent);
     // Watching before the icon is made, so a bar that restarts right after (as Omarchy's does at
@@ -317,20 +417,47 @@ if (!app.requestSingleInstanceLock()) {
       ctx.service?.emit(...topics);
       if (topics.includes("settings")) refreshPalette();
     });
-    const stopControl = listenControl(voice.controlSocket, log, (action) => send("voice-command", { action }), (request, gone) => answerTalk(ctx, request, gone));
+    const stopControl = listenControl(
+      voice.controlSocket,
+      log,
+      (action) => send("voice-command", { action }),
+      (request, gone) => answerTalk(ctx, request, gone, undefined, security),
+      {
+        policy: () => security.controlSocketPolicy(),
+        isLocked: () => security.isLocked(),
+        isRemotePaused: () => security.isRemotePaused(),
+        onAudit: (event) => void security.audit(event),
+      },
+    );
     ctx.win?.on("focus", refreshPalette);
     // Checked again whenever the window comes forward, so it's current before a close.
     tray.refreshHost();
     ctx.win?.on("focus", () => tray.refreshHost());
     const timers = new Disposables();
-    startSchedules(ctx, timers);
-    const onResume = () => void ctx.service?.tick().catch(() => undefined);
+    startSchedules(ctx, timers, { canTick: () => !security.isRemotePaused() });
+    timers.interval(() => void security.checkIdle(), 15_000);
+    const onResume = () => {
+      if (!security.isRemotePaused()) void ctx.service?.tick().catch(() => undefined);
+    };
+    const onLockScreen = () => void security.onSystemLock("system-lock");
+    const onSuspend = () => void security.onSystemLock("suspend");
     powerMonitor.on("resume", onResume);
+    powerMonitor.on("lock-screen", onLockScreen);
+    powerMonitor.on("suspend", onSuspend);
     updater.start();
     // Only when Settings have it on; until then nothing is started and nothing listens.
     void sync.apply();
     // Stopped in this order at quit.
-    timers.add(() => powerMonitor.removeListener("resume", onResume), () => updater.stop(), stopThemeWatch, stopConfigWatch, stopControl, stopTrayWatch);
+    timers.add(
+      () => powerMonitor.removeListener("resume", onResume),
+      () => powerMonitor.removeListener("lock-screen", onLockScreen),
+      () => powerMonitor.removeListener("suspend", onSuspend),
+      () => updater.stop(),
+      stopThemeWatch,
+      stopConfigWatch,
+      stopControl,
+      stopTrayWatch,
+    );
     app.once("will-quit", () => timers.dispose());
   }).catch((error: unknown) => quit.startFailed(error));
 

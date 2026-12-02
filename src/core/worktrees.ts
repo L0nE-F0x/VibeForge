@@ -216,6 +216,7 @@ export async function prepareCopy(opts: {
   branch: string;
   previous?: WorkingCopy | null;
   copySetup?: WorkspaceCopySetup | null;
+  protectedPaths?: readonly string[];
   record?: (copy: WorkingCopy) => void;
 }): Promise<{ copy: WorkingCopy; setupCommand: string | null; warnings: string[] }> {
   const made = await createCopy(opts.folder, opts.target, opts.branch, opts.previous ?? null);
@@ -225,6 +226,7 @@ export async function prepareCopy(opts: {
     folder: opts.folder,
     copyPath: made.path,
     copySetup: opts.copySetup,
+    protectedPaths: opts.protectedPaths,
   });
   const copy: WorkingCopy = seeded.length ? { ...made, seeded } : made;
   if (seeded.length) opts.record?.(copy);

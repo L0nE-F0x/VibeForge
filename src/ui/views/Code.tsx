@@ -11,6 +11,7 @@ import { Button, Empty } from "../components/ui.js";
 import { cliCommand, START_CLI_EVENT, type StartCliDetail } from "../first-run.js";
 import { useT } from "../i18n/index.js";
 import { panesOf, type PaneNode } from "../pane-layout.js";
+import { maskPath, PrivacyPill, usePrivacy } from "../privacy.js";
 import { deleteEach, useAction, useConfirm, useDeleted, useDeletedMany, useNav, useToast, type Route } from "../state.js";
 import { shortcutKeys } from "../shortcuts.js";
 import { MicButton, setDictationTarget, useDictationTarget, type DictationTarget } from "../voice.js";
@@ -42,6 +43,7 @@ function useStableActions<T extends object>(actions: T): T {
 export function CodeView({ active, route }: { active: boolean; route: Extract<Route, { view: "code" }> | null }) {
   const t = useT();
   const { go } = useNav();
+  const { active: privacyOn } = usePrivacy();
   const { push } = useToast();
   const confirm = useConfirm();
   const deleted = useDeleted();
@@ -360,10 +362,17 @@ export function CodeView({ active, route }: { active: boolean; route: Extract<Ro
                 <strong className="truncate" style={{ fontSize: "var(--fs-md)" }}>
                   {current.name}
                 </strong>
-                <button type="button" className="faint mono truncate" style={{ fontSize: "var(--fs-xs)", textAlign: "left" }} onClick={() => void call("app.openPath", current.path)} {...tipProps(t("common.openFileManager"))}>
-                  {tildify(current.path, home)}
+                <button
+                  type="button"
+                  className={`faint mono truncate${privacyOn ? " privacy-masked" : ""}`}
+                  style={{ fontSize: "var(--fs-xs)", textAlign: "left" }}
+                  onClick={() => void call("app.openPath", current.path)}
+                  {...tipProps(privacyOn ? t("privacy.hiddenPath") : t("common.openFileManager"))}
+                >
+                  {privacyOn ? maskPath(current.path, home) : tildify(current.path, home)}
                 </button>
               </div>
+              <PrivacyPill />
               <MicButton size="sm" target={toolbarMic.target} hint={t("code.dictate")} disabled={!layouts[current.id]} />
               <span className="toolbar-sep" />
               <Button size="sm" variant="ghost" icon={Columns2} tip={t("code.splitRight")} kbd={shortcutKeys("code.splitRight")} onClick={() => panes.newTerminal(current, "row")} />

@@ -1,6 +1,7 @@
 import { call, useSettings } from "../api.js";
 import { useT } from "../i18n/index.js";
 import { useAction } from "../state.js";
+import { useStepUp } from "../step-up.js";
 import type { ComputerUseGrant, ComputerUseSettings } from "../../shared/api.js";
 import { Field, Toggle } from "./ui.js";
 
@@ -15,15 +16,33 @@ const GRANTS = ["see", "pointer", "keys"] as const;
 export function ComputerUseCard() {
   const t = useT();
   const settings = useSettings().data;
+  const { confirmStepUp } = useStepUp();
   const [save] = useAction(async (computerUse: ComputerUseSettings) => call("settings.save", { computerUse }), t("settings.saveFailed"));
   if (!settings) return null;
   const current = settings.computerUse;
-  const setGrant = (place: (typeof PLACES)[number], grant: keyof ComputerUseGrant, value: boolean) =>
-    void save({ ...current, [place]: { ...current[place], [grant]: value } });
+  const setOn = (on: boolean) => {
+    void (async () => {
+      const hasDesktopGrant = current.desktop.see || current.desktop.pointer || current.desktop.keys;
+      if (on && !current.on && hasDesktopGrant) {
+        const ok = await confirmStepUp("enable-desktop-computer-use");
+        if (!ok) return;
+      }
+      await save({ ...current, on });
+    })();
+  };
+  const setGrant = (place: (typeof PLACES)[number], grant: keyof ComputerUseGrant, value: boolean) => {
+    void (async () => {
+      if (place === "desktop" && value && !current.desktop[grant] && current.on) {
+        const ok = await confirmStepUp("enable-desktop-computer-use");
+        if (!ok) return;
+      }
+      await save({ ...current, [place]: { ...current[place], [grant]: value } });
+    })();
+  };
   return (
     <div className="card vstack computer-use-card" style={{ gap: 14 }}>
       <Field hint={t("cu.onHint")}>
-        <Toggle checked={current.on} onChange={(on) => void save({ ...current, on })} label={t("cu.on")} />
+        <Toggle checked={current.on} onChange={setOn} label={t("cu.on")} />
       </Field>
       <table className="computer-use-grid" style={{ opacity: current.on ? 1 : 0.5 }}>
         <thead>

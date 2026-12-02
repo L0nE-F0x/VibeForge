@@ -15,6 +15,9 @@ const SYNC_STOP_MS = 12_000;
 /** How long a quit waits for deletes that just became final to tidy up after themselves in git. */
 const CLOSE_WAIT_MS = 3000;
 
+/** How long a quit waits for ephemeral Browser Dock data to clear before going on. */
+const DOCK_CLEAR_MS = 3000;
+
 export class Quit {
   private shutdownDone = false;
   /** The shutdown under way: a second quit (Quit again, a SIGTERM) waits for it rather than starting another. */
@@ -22,7 +25,13 @@ export class Quit {
 
   constructor(
     private readonly ctx: MainContext,
-    private readonly parts: { voice: Pick<Voice, "dispose">; sync?: { stop(): Promise<void> } },
+    private readonly parts: {
+      voice: Pick<Voice, "dispose">;
+      sync?: { stop(): Promise<void> };
+      dock?: { clearData(): Promise<void> };
+      isDockEphemeral?: () => boolean;
+      disposeSecurity?: () => void;
+    },
   ) {}
 
   /**
@@ -72,8 +81,15 @@ export class Quit {
           if (!ended) log.warn("Sync did not stop in time; quitting without waiting for it");
         })
       : Promise.resolve();
+    const dockClear =
+      this.parts.dock && this.parts.isDockEphemeral?.()
+        ? settleWithin(this.parts.dock.clearData(), DOCK_CLEAR_MS, (error) => log.warn(`Ephemeral browser dock data did not clear cleanly: ${describeError(error)}`)).then((cleared) => {
+            if (!cleared) log.warn("Ephemeral browser dock data did not clear in time; quitting without waiting for it");
+          })
+        : Promise.resolve();
+    this.parts.disposeSecurity?.();
     this.parts.voice.dispose();
-    await Promise.all([phone, sync, this.stopTerminals()]);
+    await Promise.all([phone, sync, dockClear, this.stopTerminals()]);
     if (!ctx.service) return;
     ctx.service.shutdown();
     // A task deleted moments ago still has its copy's branch to drop: give git a moment for it.

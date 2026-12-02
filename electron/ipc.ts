@@ -11,7 +11,9 @@ import { speakable } from "../src/core/replies.js";
 import { listThemes } from "../src/core/theme.js";
 import { isNewer, previousVersion, relaunchOptions, rollbackCommand } from "../src/core/updates.js";
 import type { Method, MethodArgs, MethodResult, UpdateInfo } from "../src/shared/api.js";
+import { isLocalDockUrl } from "../src/shared/dock-url.js";
 import type { Looking } from "../src/shared/orchestrator.js";
+import { SECURITY_ERRORS } from "../src/shared/security.js";
 import { companionStatus } from "./companion.js";
 import { phoneReach, serveCommand } from "../src/core/phone-reach.js";
 import type { Dock } from "./dock.js";
@@ -27,6 +29,7 @@ import type { Call } from "./call.js";
 import type { PhoneLine } from "./phone-call.js";
 import { Chimes } from "./chimes.js";
 import { probeComputer } from "./computer.js";
+import { isIpcAllowedWhileLocked, type SecurityController } from "./security.js";
 import type { TrayController } from "./tray-controller.js";
 import type { Updater } from "./updater.js";
 import type { Voice } from "./voice.js";
@@ -52,13 +55,19 @@ export interface IpcParts {
   notify: Notify;
   /** Repaints the window, the page and the tray icon in the theme Settings name. */
   refreshPalette: () => void;
+  /** Main-process security controller (App Lock, Step-Up Auth, Keyring, Audit Log, Lockdown). */
+  security?: SecurityController;
 }
 
 type Handlers = { [K in Method]: (...args: MethodArgs<K>) => MethodResult<K> | Promise<MethodResult<K>> };
 
 function handlers(ctx: MainContext, parts: IpcParts): Handlers {
   const { roots, log, supervisor, words, install, focusWindow } = ctx;
-  const { host, stats, tray, updater, voice, call, dock, sync, notify, refreshPalette } = parts;
+  const { host, stats, tray, updater, voice, call, dock, sync, notify, refreshPalette, security } = parts;
+  const requireSecurity = (): SecurityController => {
+    if (!security) throw new Error("Not allowed.");
+    return security;
+  };
   /** How a share syncs, from whatever the window sent. */
   const shareOptions = (value: unknown) => {
     const raw = value && typeof value === "object" ? (value as { mode?: unknown; filesOnly?: unknown }) : {};
@@ -196,6 +205,7 @@ function handlers(ctx: MainContext, parts: IpcParts): Handlers {
       return s().startCommand({ command: goBack.command, title: "VibeForge: go back", cwd: os.homedir(), ...size });
     },
     "updates.run": async (size) => {
+      if (security?.isStrictOffline()) throw new Error("Blocked while Strict Offline Mode is on.");
       if (install === "installer" && !updater.get().command && !process.env.VIBEFORGE_UPDATE_COMMAND) {
         await updater.check().catch(() => undefined);
       }
@@ -215,11 +225,19 @@ function handlers(ctx: MainContext, parts: IpcParts): Handlers {
       return s().startCommand({ command: info.command, title: "VibeForge update", cwd: os.homedir(), ...size });
     },
 
-    "settings.get": () => s().getSettings(),
+    "settings.get": () => {
+      const current = s().getSettings();
+      return security ? security.hydrateSettings(current) : current;
+    },
     "settings.save": (patch) => {
-      const next = s().saveSettings(patch);
+      const prev = s().getSettings();
+      security?.validateSettingsPatch(patch);
+      const prepared = security ? security.prepareSettingsPatchForKeyring(patch) : patch;
+      const saved = s().saveSettings(prepared);
+      const hydrated = security ? security.finalizeSavedSettings(saved) : saved;
+      security?.auditSettingsChange(prev, saved);
       if (patch.theme) refreshPalette();
-      return next;
+      return hydrated;
     },
     "files.unreadable": () => s().unreadableFiles(),
     "files.restoreSaved": (file) => s().restoreSavedCopy(file),
@@ -234,9 +252,31 @@ function handlers(ctx: MainContext, parts: IpcParts): Handlers {
       s().emit("engines", "agents", "routines", "tasks");
       return s().listEngines();
     },
-    "engines.save": (rows) => s().saveEngines(rows),
-    "local.status": (url) => s().localStatus(url),
-    "local.probe": (url) => s().localProbe(url),
+    "engines.save": (rows) => {
+      const next = s().saveEngines(rows);
+      security?.audit({
+        category: "engines",
+        action: "save",
+        outcome: "ok",
+        summary: `Saved ${next.length} coding engine definitions.`,
+        meta: { count: next.length },
+      });
+      return next;
+    },
+    "local.status": (url) => {
+      const target = (typeof url === "string" && url.trim()) || s().getSettings().local.url.trim();
+      if (security?.isStrictOffline() && target && !isLocalDockUrl(target)) {
+        throw new Error("Blocked while Strict Offline Mode is on.");
+      }
+      return s().localStatus(url);
+    },
+    "local.probe": (url) => {
+      const target = (typeof url === "string" && url.trim()) || s().getSettings().local.url.trim();
+      if (security?.isStrictOffline() && target && !isLocalDockUrl(target)) {
+        throw new Error("Blocked while Strict Offline Mode is on.");
+      }
+      return s().localProbe(url);
+    },
     "local.server": () => s().localServerView(),
     "local.serverStart": () => s().localServerStart(),
     "local.serverStop": () => s().localServerStop(),
@@ -378,10 +418,21 @@ function handlers(ctx: MainContext, parts: IpcParts): Handlers {
 
     "sync.view": () => sync.view(),
     "sync.install": () => sync.install(),
-    "sync.addMachine": (code) => sync.addMachine(String(code ?? "").slice(0, 2000)),
-    "sync.acceptMachine": (id) => sync.acceptRequest(String(id ?? "")),
+    "sync.addMachine": async (code) => {
+      await sync.addMachine(String(code ?? "").slice(0, 2000));
+      security?.audit({ category: "sync", action: "add-machine", outcome: "ok", summary: "Paired a Sync machine." });
+    },
+    "sync.acceptMachine": async (id) => {
+      const cleanId = String(id ?? "");
+      await sync.acceptRequest(cleanId);
+      security?.audit({ category: "sync", action: "accept-machine", outcome: "ok", summary: "Accepted a Sync machine request.", meta: { id: cleanId.slice(0, 24) } });
+    },
     "sync.ignoreMachine": (id) => sync.ignoreRequest(String(id ?? "")),
-    "sync.removeMachine": (id) => sync.removeMachine(String(id ?? "")),
+    "sync.removeMachine": async (id) => {
+      const cleanId = String(id ?? "");
+      await sync.removeMachine(cleanId);
+      security?.audit({ category: "sync", action: "remove-machine", outcome: "ok", summary: "Unpaired a Sync machine.", meta: { id: cleanId.slice(0, 24) } });
+    },
     "sync.share": (workspaceId, machineId, options) => sync.share(String(workspaceId ?? ""), String(machineId ?? ""), shareOptions(options)),
     "sync.updateShare": (folderId, options) => sync.updateShare(String(folderId ?? ""), shareOptions(options)),
     "sync.stopShare": (folderId) => sync.stopShare(String(folderId ?? "")),
@@ -439,25 +490,75 @@ function handlers(ctx: MainContext, parts: IpcParts): Handlers {
     "dock.release": (workspaceId) => dock.release(String(workspaceId ?? "")),
     "dock.capture": () => dock.capture(),
     "dock.command": (command) => dock.command(command),
+
+    "security.lockState": () =>
+      security
+        ? security.lockState()
+        : {
+            locked: false,
+            enabled: false,
+            hasPasscode: false,
+            passcodeKind: null,
+            systemAuthAllowed: false,
+            systemAuth: { available: false, fingerprint: false, backend: "none", reason: null },
+            reason: null,
+            lockedAt: null,
+            cooldownMs: 0,
+            failedAttempts: 0,
+            language: ctx.service?.getSettings().language ?? "system",
+            runningCount: 0,
+            remotePaused: false,
+          },
+    "security.status": () => requireSecurity().status(),
+    "security.lock": (reason) => requireSecurity().lock(reason),
+    "security.unlock": (secret) => requireSecurity().unlock(String(secret ?? "")),
+    "security.unlockSystem": () => requireSecurity().unlockSystem(),
+    "security.activity": () => {
+      security?.recordActivity();
+    },
+    "security.setPasscode": (input) => requireSecurity().setPasscode(input),
+    "security.clearPasscode": (proof) => requireSecurity().clearPasscode(proof),
+    "security.stepUp": (action, proof) => requireSecurity().stepUp(action, proof),
+    "security.lockdown": (options) => requireSecurity().lockdown(options),
+    "security.clearDockData": () => requireSecurity().clearDockData(),
+    "security.auditList": (query) => requireSecurity().auditList(query),
+    "security.auditClear": () => requireSecurity().auditClear(),
+    "security.auditExport": (query) => requireSecurity().auditExport(query),
   };
 }
 
-/** The window's calls into the main process; each one must come from VibeForge's own page in the window. */
-export function registerIpc(ctx: MainContext, parts: IpcParts): void {
+/** Dispatches a single IPC method call through main-process App Lock and Step-Up gates. */
+export function createIpcDispatcher(ctx: MainContext, parts: IpcParts): (method: string, ...args: unknown[]) => Promise<unknown> {
   const { log } = ctx;
   const table = handlers(ctx, parts) as Record<string, (...args: unknown[]) => unknown>;
-  ipcMain.handle("vf:call", async (event, method: string, ...args: unknown[]) => {
-    // The window's own page only: should anything else ever load in it, it gets no bridge.
-    if (!ctx.win || event.sender !== ctx.win.webContents || !isAppPage(event.senderFrame?.url ?? "", ctx.page)) throw new Error("Not allowed.");
+  return async (method: string, ...args: unknown[]) => {
+    const security = parts.security;
+    if (security?.isLocked() && !isIpcAllowedWhileLocked(method)) {
+      throw new Error("VibeForge is locked.");
+    }
     const handler = Object.hasOwn(table, method) ? table[method] : undefined;
     if (!handler) throw new Error(`Unknown call ${method}`);
+    if (security && !security.isLocked()) {
+      security.recordActivity();
+    }
     try {
+      security?.enforceStepUp(method, args);
       return await handler(...args);
     } catch (error) {
       // What the person saw as an error toast, kept for bug reports.
       log.warn(`${method} failed: ${describeError(error).split("\n")[0]}`);
       throw error;
     }
+  };
+}
+
+/** The window's calls into the main process; each one must come from VibeForge's own page in the window. */
+export function registerIpc(ctx: MainContext, parts: IpcParts): void {
+  const dispatch = createIpcDispatcher(ctx, parts);
+  ipcMain.handle("vf:call", async (event, method: string, ...args: unknown[]) => {
+    // The window's own page only: should anything else ever load in it, it gets no bridge.
+    if (!ctx.win || event.sender !== ctx.win.webContents || !isAppPage(event.senderFrame?.url ?? "", ctx.page)) throw new Error("Not allowed.");
+    return dispatch(method, ...args);
   });
 }
 
@@ -483,8 +584,24 @@ export async function answerTalk(
   request: TalkRequest,
   gone: AbortSignal,
   limiter: TalkRateLimiter = limiterFor(ctx),
+  security?: Pick<SecurityController, "controlSocketPolicy" | "isRemotePaused" | "audit">,
 ): Promise<unknown> {
   if (!ctx.service) return { ok: false, error: "VibeForge is still starting." };
+  if (security) {
+    const policy = security.controlSocketPolicy();
+    if (policy === "off") {
+      security.audit({ category: "control-socket", action: request.op, outcome: "denied", summary: `Blocked control socket "${request.op}" (policy off).` });
+      return { ok: false, error: SECURITY_ERRORS.controlOff };
+    }
+    if (policy === "voice-only") {
+      security.audit({ category: "control-socket", action: request.op, outcome: "denied", summary: `Blocked control socket "${request.op}" (voice-only policy).` });
+      return { ok: false, error: SECURITY_ERRORS.controlVoiceOnly };
+    }
+    if (security.isRemotePaused()) {
+      security.audit({ category: "control-socket", action: request.op, outcome: "denied", summary: `Blocked control socket "${request.op}" while locked.` });
+      return { ok: false, error: SECURITY_ERRORS.remotePaused };
+    }
+  }
   const pty = request.pty;
   if (pty) {
     const expected = ctx.service.ptyTokens.get(pty);
@@ -492,6 +609,7 @@ export async function answerTalk(
     if (!expected || given.length !== expected.length || !timingSafeEqual(Buffer.from(given), Buffer.from(expected))) {
       // Charge bad/unregistered tokens to the outside bucket so probing is rate-limited too.
       limiter.take(null);
+      security?.audit({ category: "control-socket", action: request.op, outcome: "denied", summary: `Rejected control socket "${request.op}" with invalid terminal token.` });
       return {
         ok: false,
         error: expected ? "This terminal token isn't valid; run from a VibeForge terminal or restart the session." : "That terminal session is no longer active.",
@@ -499,11 +617,21 @@ export async function answerTalk(
     }
   }
   if (!limiter.take(pty ?? null)) {
+    security?.audit({ category: "control-socket", action: request.op, outcome: "denied", summary: `Rate-limited control socket "${request.op}".` });
     return { ok: false, error: "Too many control requests; slow down and try again in a moment." };
   }
-  if (request.op === "who") return { ok: true, ...ctx.service.whoIsHere(pty) };
-  if (request.op === "tell") return ctx.service.tell({ fromPty: pty, to: request.to, text: request.text, wait: request.wait, timeoutMs: request.timeoutMs, gone });
-  if (request.op === "apply") return ctx.service.applyHandedTask({ fromPty: pty, task: request.task });
-  if (request.op === "remember") return ctx.service.rememberFromPty({ fromPty: pty, text: request.text });
-  return ctx.service.handTask({ fromPty: pty, agent: request.agent, text: request.text, title: request.title, start: request.start, wait: request.wait, timeoutMs: request.timeoutMs, gone });
+  let answer: unknown;
+  if (request.op === "who") answer = { ok: true, ...ctx.service.whoIsHere(pty) };
+  else if (request.op === "tell") answer = await ctx.service.tell({ fromPty: pty, to: request.to, text: request.text, wait: request.wait, timeoutMs: request.timeoutMs, gone });
+  else if (request.op === "apply") answer = await ctx.service.applyHandedTask({ fromPty: pty, task: request.task });
+  else if (request.op === "remember") answer = await ctx.service.rememberFromPty({ fromPty: pty, text: request.text });
+  else answer = await ctx.service.handTask({ fromPty: pty, agent: request.agent, text: request.text, title: request.title, start: request.start, wait: request.wait, timeoutMs: request.timeoutMs, gone });
+  const ok = !answer || typeof answer !== "object" || (answer as { ok?: unknown }).ok !== false;
+  security?.audit({
+    category: "control-socket",
+    action: request.op,
+    outcome: ok ? "ok" : "failed",
+    summary: `Control socket "${request.op}" ${ok ? "succeeded" : "failed"}.`,
+  });
+  return answer;
 }

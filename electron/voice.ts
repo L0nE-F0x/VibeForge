@@ -279,6 +279,8 @@ export class Voice {
       appRoot?: string;
       /** For tests: how long whisper-server is kept unused. */
       serverIdleMs?: number;
+      /** True when Strict Offline Mode is enabled (blocks model/runtime downloads). */
+      offline?: () => boolean;
     },
   ) {
     this.speaker = new Speaker({ log: opts.log, resolveBin: opts.resolveBin, speaking: opts.speaking });
@@ -1053,6 +1055,9 @@ export class Voice {
 
   /** Downloads a speech-to-text model (and sherpa-onnx when an ONNX model needs it) or a Piper voice; progress arrives as status changes. */
   startDownload(kind: DownloadKind, id: string): void {
+    if (this.opts.offline?.()) {
+      throw new Error("Blocked while Strict Offline Mode is on.");
+    }
     let sherpaArchive: string | null = null;
     const files: Download[] | null =
       kind === "model"

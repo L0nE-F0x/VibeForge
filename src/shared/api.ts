@@ -2,6 +2,60 @@
 // `call("agents.list")`; the main process implements every key of DeskMethods.
 import type { MemoryProposal } from "./memory.js";
 import type { ComputerFacts } from "./computer.js";
+import type {
+  AuditCategory,
+  AuditEvent,
+  AuditOutcome,
+  AuditQuery,
+  AuthResult,
+  ControlSocketPolicy,
+  IdleLockMinutes,
+  KeyringBackend,
+  KeyringStatus,
+  LockdownOptions,
+  LockdownResult,
+  LockReason,
+  LockState,
+  PasscodeKind,
+  PostureSummary,
+  PostureSurface,
+  PostureSurfaceId,
+  SecuritySettings,
+  SecurityStatus,
+  StepUpAction,
+  StepUpAuthResult,
+  SurfaceRiskLevel,
+  SystemAuthAvailability,
+  SystemAuthBackend,
+} from "./security.js";
+
+export type {
+  AuditCategory,
+  AuditEvent,
+  AuditOutcome,
+  AuditQuery,
+  AuthResult,
+  ControlSocketPolicy,
+  IdleLockMinutes,
+  KeyringBackend,
+  KeyringStatus,
+  LockdownOptions,
+  LockdownResult,
+  LockReason,
+  LockState,
+  PasscodeKind,
+  PostureSummary,
+  PostureSurface,
+  PostureSurfaceId,
+  SecuritySettings,
+  SecurityStatus,
+  StepUpAction,
+  StepUpAuthResult,
+  SurfaceRiskLevel,
+  SystemAuthAvailability,
+  SystemAuthBackend,
+};
+export { DEFAULT_PROTECTED_PATHS, KEYRING_TOKEN_SENTINEL } from "./security.js";
 import type { FileNode } from "../core/files.js";
 import type { RunQuery } from "../core/store.js";
 import type {
@@ -195,10 +249,11 @@ export type { PlanProvider, PlanWindow, PlanPoint, PlanProblem, PlanId } from ".
 export type { Workspace, WorkspaceCategory, WorkspaceCopySetup, RoutineRunResult, RunOrigin, RunStatus, PaneLaunch, UnreadableFile, CutOff } from "../core/types.js";
 export type { CutOffRun } from "../core/team-service.js";
 
-/** Partial settings patch supporting nested partial updates for `companion` and `local`. */
-export type SettingsPatch = Partial<Omit<Settings, "companion" | "local">> & {
+/** Partial settings patch supporting nested partial updates for `companion`, `local`, and `security`. */
+export type SettingsPatch = Partial<Omit<Settings, "companion" | "local" | "security">> & {
   companion?: Partial<Settings["companion"]>;
   local?: Partial<Omit<LocalSettings, "server">> & { server?: Partial<LocalServerSettings> };
+  security?: Partial<SecuritySettings>;
 };
 
 export interface AppInfo {
@@ -739,6 +794,22 @@ export interface DeskMethods {
   /** The dock's page as a JPEG data URL, or null when it has nothing on screen. */
   "dock.capture": () => string | null;
   "dock.command": (command: "back" | "forward" | "reload" | "stop" | "devtools") => void;
+
+  /** Local security state safe to read while locked (no workspace, run, path, or secret data). */
+  "security.lockState": () => LockState;
+  "security.status": () => SecurityStatus;
+  "security.lock": (reason?: LockReason) => LockState;
+  "security.unlock": (secret: string) => AuthResult;
+  "security.unlockSystem": () => AuthResult;
+  "security.activity": () => void;
+  "security.setPasscode": (input: { kind: PasscodeKind; secret: string; currentSecret?: string; useSystemAuth?: boolean }) => AuthResult;
+  "security.clearPasscode": (proof?: { currentSecret?: string; useSystemAuth?: boolean }) => AuthResult;
+  "security.stepUp": (action: StepUpAction, proof: { kind: "passcode"; secret: string } | { kind: "system" }) => StepUpAuthResult;
+  "security.lockdown": (options?: LockdownOptions) => LockdownResult;
+  "security.clearDockData": () => void;
+  "security.auditList": (query?: AuditQuery) => AuditEvent[];
+  "security.auditClear": () => void;
+  "security.auditExport": (query?: AuditQuery) => string;
 }
 
 /** One waiting CLI or chat in the tray's menu; `route` comes back in "open-route" when it's picked. */
@@ -777,6 +848,8 @@ export interface DeskEvents {
   call: CallState;
   /** `vibeforge --voice …` from a keybinding. */
   "voice-command": { action: VoiceAction };
+  /** Main-process App Lock state push (always forwarded even while locked). */
+  "security-lock": LockState;
 }
 
 export interface RunEnded {

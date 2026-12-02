@@ -136,12 +136,14 @@ export class Sync {
     return this.enqueue(async () => {
       const service = this.ctx.service;
       if (!service || this.stopped) return;
-      const on = service.getSettings().sync.enabled;
+      const settings = service.getSettings();
+      const on = settings.sync.enabled && !settings.security?.strictOffline;
       if (this.retry) clearTimeout(this.retry);
       this.retry = null;
       if (!on) {
         await this.halt();
         this.error = null;
+        service.emit("sync");
         return;
       }
       if (this.engine) {
@@ -225,6 +227,9 @@ export class Sync {
    * ready-made build has it inside). Run with Electron's own Node, so it needs nothing on PATH.
    */
   install(): Promise<void> {
+    if (this.ctx.service?.getSettings().security?.strictOffline) {
+      return Promise.reject(new Error("Blocked while Strict Offline Mode is on."));
+    }
     return new Promise((resolve, reject) => {
       const child = spawn(process.execPath, [path.join(this.ctx.appRoot, "scripts", "fetch-syncthing.mjs"), "--quiet"], {
         cwd: this.ctx.appRoot,

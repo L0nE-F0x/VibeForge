@@ -1,0 +1,773 @@
+import { randomBytes } from "node:crypto";
+import { AuditLog, auditLogPath } from "../src/core/audit-log.js";
+import { evaluatePosture, PasscodeStore, requiredStepUpActions } from "../src/core/security.js";
+import type { Settings, Topic } from "../src/core/types.js";
+import type { DeskEvents, SettingsPatch } from "../src/shared/api.js";
+import {
+  defaultSecuritySettings,
+  KEYRING_TOKEN_SENTINEL,
+  SECURITY_ERRORS,
+  validatePasscodeInput,
+  type AuditEvent,
+  type AuditQuery,
+  type AuthResult,
+  type ControlSocketPolicy,
+  type LockReason,
+  type LockState,
+  type LockdownOptions,
+  type LockdownResult,
+  type PasscodeKind,
+  type SecuritySettings,
+  type SecurityStatus,
+  type StepUpAction,
+  type StepUpAuthResult,
+} from "../src/shared/security.js";
+import { Keyring, type SafeStorageLike } from "./keyring.js";
+import { SystemAuth } from "./system-auth.js";
+
+/** Default Step-Up authorization TTL: single-use, action-scoped, expires after 60 seconds. */
+export const STEP_UP_TTL_MS = 60_000;
+
+/** Strict IPC method allowlist permitted while VibeForge is locked. */
+export const LOCKED_IPC_ALLOWLIST: ReadonlySet<string> = new Set([
+  "security.lockState",
+  "security.unlock",
+  "security.unlockSystem",
+  "app.palette",
+]);
+
+const REAL_COMPANION_TOKEN = /^vf_[0-9a-f]{32}$/;
+
+/** True only for the 4 IPC calls allowed while VibeForge is locked. */
+export function isIpcAllowedWhileLocked(method: string): boolean {
+  return LOCKED_IPC_ALLOWLIST.has(method);
+}
+
+/**
+ * Filter push events sent from the main process to the renderer while locked.
+ * Only `security-lock`, `palette`, and `changed` narrowed to `["security"]` may cross.
+ */
+export function filterEventWhileLocked<K extends keyof DeskEvents>(
+  event: K,
+  payload: DeskEvents[K],
+): { allow: true; payload: DeskEvents[K] } | { allow: false } {
+  if (event === "security-lock" || event === "palette") {
+    return { allow: true, payload };
+  }
+  if (event === "changed" && Array.isArray(payload) && (payload as readonly string[]).includes("security")) {
+    return { allow: true, payload: ["security"] as unknown as DeskEvents[K] };
+  }
+  return { allow: false };
+}
+
+/** Detect DevTools keyboard accelerators blocked in `before-input-event` while locked. */
+export function isDevToolsInput(input: { key?: string; control?: boolean; shift?: boolean; meta?: boolean; alt?: boolean }): boolean {
+  const key = (input.key ?? "").toLowerCase();
+  if (key === "f12") return true;
+  if (input.control && input.shift && (key === "i" || key === "j")) return true;
+  if (input.meta && input.alt && (key === "i" || key === "j")) return true;
+  return false;
+}
+
+export interface SecurityControllerOptions {
+  configRoot: string;
+  dataRoot: string;
+  getSettings: () => Settings | null;
+  saveSettings: (patch: SettingsPatch) => Settings;
+  /** Silent settings write used only to seal a newly generated companion token sentinel on disk. */
+  writeSettingsRaw?: (next: Settings) => void;
+  liveCount?: () => number;
+  listLive?: () => Array<{ ptyId: string }>;
+  killPty?: (ptyId: string) => Promise<void>;
+  pairedMachinesCount?: () => Promise<number> | number;
+  emitTopics?: (...topics: Topic[]) => void;
+  pushLockState?: (state: LockState) => void;
+  onLockChanged?: (locked: boolean, reason: LockReason | null) => void;
+  onLockdownStop?: () => Promise<void> | void;
+  clearDockData?: () => Promise<void>;
+  /** OS idle time in seconds (`powerMonitor.getSystemIdleTime()`). */
+  getSystemIdleTime?: () => number;
+  keyring?: Keyring;
+  systemAuth?: SystemAuth;
+  passcodeStore?: PasscodeStore;
+  auditLog?: AuditLog;
+  now?: () => number;
+  stepUpTtlMs?: number;
+}
+
+interface StepUpGrant {
+  token: string;
+  expiresAt: number;
+}
+
+/**
+ * Main-process Security & Lock Controller:
+ * - Owns authoritative lock state, triggers (launch/tray wake, close-to-tray, idle, OS lock/suspend, manual)
+ * - Enforces single-use, action-scoped Step-Up Auth grants (atomic multi-action check)
+ * - Runs Emergency Lockdown / Safe Mode
+ * - Manages OS Keyring sealing for companion pairing token + Linux system authentication
+ * - Writes all security events to the local 0o600 JSONL AuditLog
+ */
+export class SecurityController {
+  readonly passcodeStore: PasscodeStore;
+  readonly auditLog: AuditLog;
+  readonly keyring: Keyring;
+  readonly systemAuth: SystemAuth;
+
+  private readonly now: () => number;
+  private readonly stepUpTtlMs: number;
+  private readonly stepUpGrants = new Map<StepUpAction, StepUpGrant>();
+
+  private locked = false;
+  private reason: LockReason | null = null;
+  private lockedAt: string | null = null;
+  private lastActivityAt: number;
+
+  constructor(private readonly opts: SecurityControllerOptions) {
+    this.now = opts.now ?? Date.now;
+    this.stepUpTtlMs = opts.stepUpTtlMs ?? STEP_UP_TTL_MS;
+    this.lastActivityAt = this.now();
+    this.passcodeStore = opts.passcodeStore ?? new PasscodeStore(opts.configRoot, this.now);
+    this.auditLog = opts.auditLog ?? new AuditLog(auditLogPath(opts.dataRoot), { now: () => new Date(this.now()) });
+    this.keyring = opts.keyring ?? new Keyring({ configRoot: opts.configRoot });
+    this.systemAuth = opts.systemAuth ?? new SystemAuth({ now: this.now });
+  }
+
+  private sec(): SecuritySettings {
+    return this.opts.getSettings()?.security ?? defaultSecuritySettings();
+  }
+
+  /**
+   * Initialize after `app.whenReady()` and `ctx.service` creation:
+   * - Detects OS keyring backend & migrates any existing plaintext companion token
+   * - Probes Linux system auth (polkit / fprintd)
+   * - Engages startup / tray-wake lock when configured and unlockable
+   */
+  async initialize(init: { safeStorage?: SafeStorageLike | null; startHidden?: boolean } = {}): Promise<LockState> {
+    if (init.safeStorage !== undefined) {
+      this.keyring.initialize(init.safeStorage);
+    }
+    await this.systemAuth.probe(true);
+    this.migrateCompanionTokenToKeyring();
+    const sec = this.sec();
+    if (sec.lockEnabled && sec.lockOnLaunch && this.canUnlock()) {
+      return this.lock(init.startHidden ? "tray-wake" : "launch");
+    }
+    return this.lockState();
+  }
+
+  /** Whether VibeForge is currently locked in the main process. */
+  isLocked(): boolean {
+    return this.locked;
+  }
+
+  /** True if at least one working unlock method (local passcode or enabled+available system auth) exists. */
+  canUnlock(override?: { systemAuthEnabled?: boolean }): boolean {
+    if (this.passcodeStore.hasPasscode()) return true;
+    const sysEnabled = override?.systemAuthEnabled ?? this.sec().systemAuthEnabled;
+    return Boolean(sysEnabled && this.systemAuth.snapshot().available);
+  }
+
+  /** True when locked AND "pause remote/autonomous triggers while locked" is enabled. */
+  isRemotePaused(): boolean {
+    return this.locked && this.sec().pauseRemoteWhenLocked;
+  }
+
+  /** True when locked AND either global remote pause or phone-specific pause-when-locked is enabled. */
+  isCompanionPaused(): boolean {
+    const sec = this.sec();
+    return this.locked && (sec.companionPauseWhenLocked || sec.pauseRemoteWhenLocked);
+  }
+
+  isCompanionReadOnly(): boolean {
+    return this.sec().companionReadOnly;
+  }
+
+  isStrictOffline(): boolean {
+    return this.sec().strictOffline;
+  }
+
+  isDockLocalhostOnly(): boolean {
+    const sec = this.sec();
+    return sec.dockLocalhostOnly || sec.strictOffline;
+  }
+
+  isDockEphemeral(): boolean {
+    return this.sec().dockEphemeral;
+  }
+
+  controlSocketPolicy(): ControlSocketPolicy {
+    return this.sec().controlSocketPolicy;
+  }
+
+  shouldRedactNotifications(): boolean {
+    return this.locked && this.sec().redactNotificationsWhenLocked;
+  }
+
+  isStepUpActive(): boolean {
+    const sec = this.sec();
+    return sec.lockEnabled && sec.stepUpAuth;
+  }
+
+  /** Minimal lock snapshot safe to expose over IPC even while locked. */
+  lockState(): LockState {
+    const settings = this.opts.getSettings();
+    const sec = settings?.security ?? defaultSecuritySettings();
+    const sysAuth = this.systemAuth.snapshot();
+    const hasPasscode = this.passcodeStore.hasPasscode();
+    return {
+      locked: this.locked,
+      enabled: sec.lockEnabled,
+      hasPasscode,
+      passcodeKind: this.passcodeStore.passcodeKind(),
+      systemAuthAllowed: sec.systemAuthEnabled && sysAuth.available,
+      systemAuth: sysAuth,
+      reason: this.locked ? this.reason : null,
+      lockedAt: this.locked ? this.lockedAt : null,
+      cooldownMs: this.passcodeStore.cooldownMs(this.now()),
+      failedAttempts: this.passcodeStore.failedAttempts(),
+      language: settings?.language ?? "system",
+      runningCount: this.opts.liveCount?.() ?? this.opts.listLive?.().length ?? 0,
+      remotePaused: this.isRemotePaused(),
+    };
+  }
+
+  async status(): Promise<SecurityStatus> {
+    await this.systemAuth.probe();
+    const settings = this.opts.getSettings();
+    const sec = settings?.security ?? defaultSecuritySettings();
+    let pairedMachines = 0;
+    try {
+      pairedMachines = (await this.opts.pairedMachinesCount?.()) ?? 0;
+    } catch {
+      pairedMachines = 0;
+    }
+    const posture = settings
+      ? evaluatePosture({
+          settings,
+          pairedPhones: settings.companion.devices?.length ?? 0,
+          pairedMachines,
+        })
+      : { overall: "safe" as const, lockdownActive: false, surfaces: [] };
+
+    return {
+      lock: this.lockState(),
+      posture,
+      keyring: this.keyring.status(),
+      privacyMode: sec.privacyMode,
+      strictOffline: sec.strictOffline,
+      remotePaused: this.isRemotePaused(),
+      auditCount: this.auditLog.count(),
+    };
+  }
+
+  // ------------------------------------------------------------------ lock & unlock
+
+  lock(reason: LockReason = "manual"): LockState {
+    if (!this.canUnlock()) {
+      return this.lockState();
+    }
+    const wasLocked = this.locked;
+    this.stepUpGrants.clear();
+    this.systemAuth.cancel();
+    this.locked = true;
+    this.reason = reason;
+    if (!wasLocked) {
+      this.lockedAt = new Date(this.now()).toISOString();
+    }
+    this.audit({
+      category: "auth",
+      action: "lock",
+      outcome: "info",
+      summary: `Locked VibeForge (${reason}).`,
+      meta: { reason },
+    });
+    this.opts.onLockChanged?.(true, reason);
+    const snapshot = this.lockState();
+    this.opts.pushLockState?.(snapshot);
+    return snapshot;
+  }
+
+  async unlock(secret: string): Promise<AuthResult> {
+    const result = await this.passcodeStore.verify(String(secret ?? ""), this.now());
+    if (result.ok) {
+      this.locked = false;
+      this.reason = null;
+      this.lockedAt = null;
+      this.lastActivityAt = this.now();
+      this.audit({
+        category: "auth",
+        action: "unlock",
+        outcome: "ok",
+        summary: "Unlocked VibeForge with passcode.",
+      });
+      this.opts.onLockChanged?.(false, null);
+      this.opts.pushLockState?.(this.lockState());
+      this.opts.emitTopics?.("security");
+      return result;
+    }
+    this.audit({
+      category: "auth",
+      action: "unlock",
+      outcome: result.reason === "cooldown" ? "denied" : "failed",
+      summary: result.reason === "cooldown" ? "Unlock blocked during brute-force cooldown." : "Failed passcode unlock attempt.",
+      meta: {
+        ...(result.failedAttempts !== undefined ? { failedAttempts: result.failedAttempts } : {}),
+        ...(result.cooldownMs !== undefined ? { cooldownMs: result.cooldownMs } : {}),
+      },
+    });
+    this.opts.pushLockState?.(this.lockState());
+    return result;
+  }
+
+  async unlockSystem(): Promise<AuthResult> {
+    const sec = this.sec();
+    const info = await this.systemAuth.probe();
+    if (!sec.systemAuthEnabled || !info.available) {
+      this.audit({
+        category: "auth",
+        action: "unlock-system",
+        outcome: "denied",
+        summary: "System unlock denied because system authentication is disabled or unavailable.",
+      });
+      return { ok: false, reason: "system-unavailable", error: SECURITY_ERRORS.systemAuthUnavailable };
+    }
+    const result = await this.systemAuth.authenticate();
+    if (result.ok) {
+      this.passcodeStore.resetBackoff();
+      this.locked = false;
+      this.reason = null;
+      this.lockedAt = null;
+      this.lastActivityAt = this.now();
+      this.audit({
+        category: "auth",
+        action: "unlock-system",
+        outcome: "ok",
+        summary: `Unlocked VibeForge with system authentication (${info.backend}).`,
+        meta: { backend: info.backend },
+      });
+      this.opts.onLockChanged?.(false, null);
+      this.opts.pushLockState?.(this.lockState());
+      this.opts.emitTopics?.("security");
+      return result;
+    }
+    this.audit({
+      category: "auth",
+      action: "unlock-system",
+      outcome: result.reason === "system-cancelled" ? "denied" : "failed",
+      summary: result.reason === "system-cancelled" ? "System authentication cancelled." : "System authentication failed.",
+      meta: { backend: info.backend, reason: result.reason ?? "system-failed" },
+    });
+    this.opts.pushLockState?.(this.lockState());
+    return result;
+  }
+
+  // ------------------------------------------------------------------ passcode management
+
+  private async verifyAuthority(proof: { currentSecret?: string; useSystemAuth?: boolean } | undefined): Promise<AuthResult> {
+    if (proof?.useSystemAuth) {
+      const sec = this.sec();
+      const info = await this.systemAuth.probe();
+      if (!sec.systemAuthEnabled || !info.available) {
+        return { ok: false, reason: "system-unavailable", error: SECURITY_ERRORS.systemAuthUnavailable };
+      }
+      return this.systemAuth.authenticate();
+    }
+    return this.passcodeStore.verify(String(proof?.currentSecret ?? ""), this.now());
+  }
+
+  async setPasscode(input: { kind: PasscodeKind; secret: string; currentSecret?: string; useSystemAuth?: boolean }): Promise<AuthResult> {
+    const kind: PasscodeKind = input?.kind === "passphrase" ? "passphrase" : "pin";
+    const secret = String(input?.secret ?? "");
+    const valid = validatePasscodeInput(kind, secret);
+    if (!valid.ok) {
+      return { ok: false, reason: "invalid", error: valid.error };
+    }
+    if (this.passcodeStore.hasPasscode()) {
+      const verified = await this.verifyAuthority(input);
+      if (!verified.ok) {
+        this.audit({
+          category: "auth",
+          action: "set-passcode",
+          outcome: verified.reason === "cooldown" || verified.reason === "system-cancelled" || verified.reason === "system-unavailable" ? "denied" : "failed",
+          summary: "Rejected passcode change without valid current authentication.",
+          meta: { reason: verified.reason ?? "invalid" },
+        });
+        this.opts.pushLockState?.(this.lockState());
+        return verified;
+      }
+    }
+    const saved = await this.passcodeStore.setPasscode(kind, secret);
+    if (saved.ok) {
+      this.audit({
+        category: "auth",
+        action: "set-passcode",
+        outcome: "ok",
+        summary: `Set local ${kind}.`,
+        meta: { kind },
+      });
+      this.opts.pushLockState?.(this.lockState());
+      this.opts.emitTopics?.("security");
+    }
+    return saved;
+  }
+
+  async clearPasscode(proof?: { currentSecret?: string; useSystemAuth?: boolean }): Promise<AuthResult> {
+    if (this.passcodeStore.hasPasscode()) {
+      const verified = await this.verifyAuthority(proof);
+      if (!verified.ok) {
+        this.audit({
+          category: "auth",
+          action: "clear-passcode",
+          outcome: verified.reason === "cooldown" || verified.reason === "system-cancelled" || verified.reason === "system-unavailable" ? "denied" : "failed",
+          summary: "Rejected passcode removal without valid current authentication.",
+          meta: { reason: verified.reason ?? "invalid" },
+        });
+        this.opts.pushLockState?.(this.lockState());
+        return verified;
+      }
+    }
+    this.passcodeStore.clearPasscode();
+    const sec = this.sec();
+    if (sec.lockEnabled && !(sec.systemAuthEnabled && this.systemAuth.snapshot().available)) {
+      this.opts.saveSettings({ security: { lockEnabled: false } });
+      if (this.locked) {
+        this.locked = false;
+        this.reason = null;
+        this.lockedAt = null;
+        this.opts.onLockChanged?.(false, null);
+      }
+    }
+    this.audit({
+      category: "auth",
+      action: "clear-passcode",
+      outcome: "ok",
+      summary: "Removed local passcode.",
+    });
+    this.opts.pushLockState?.(this.lockState());
+    this.opts.emitTopics?.("security");
+    return { ok: true };
+  }
+
+  // ------------------------------------------------------------------ step-up authentication
+
+  async stepUp(action: StepUpAction, proof: { kind: "passcode"; secret: string } | { kind: "system" }): Promise<StepUpAuthResult> {
+    const auth =
+      proof?.kind === "system"
+        ? await this.verifyAuthority({ useSystemAuth: true })
+        : await this.passcodeStore.verify(String(proof?.kind === "passcode" ? proof.secret : ""), this.now());
+
+    if (!auth.ok) {
+      this.audit({
+        category: "auth",
+        action: "step-up",
+        outcome: auth.reason === "cooldown" || auth.reason === "system-cancelled" || auth.reason === "system-unavailable" ? "denied" : "failed",
+        summary: `Step-up confirmation failed for ${action}.`,
+        meta: { stepUpAction: action, reason: auth.reason ?? "invalid" },
+      });
+      this.opts.pushLockState?.(this.lockState());
+      return auth;
+    }
+
+    const token = randomBytes(16).toString("hex");
+    const expiresAt = this.now() + this.stepUpTtlMs;
+    this.stepUpGrants.set(action, { token, expiresAt });
+    this.audit({
+      category: "auth",
+      action: "step-up",
+      outcome: "ok",
+      summary: `Confirmed step-up authentication for ${action}.`,
+      meta: { stepUpAction: action, via: proof.kind },
+    });
+    return { ok: true, token, expiresAt };
+  }
+
+  private pruneExpiredStepUpGrants(at: number): void {
+    for (const [action, grant] of this.stepUpGrants) {
+      if (grant.expiresAt <= at) this.stepUpGrants.delete(action);
+    }
+  }
+
+  /**
+   * Enforce Step-Up grants before executing a sensitive IPC call.
+   * For multi-action mutations, verifies EVERY required grant exists & is unexpired BEFORE consuming any.
+   */
+  enforceStepUp(method: string, args: readonly unknown[]): void {
+    if (!this.isStepUpActive()) return;
+    const current = this.opts.getSettings();
+    if (!current) return;
+    const needed = requiredStepUpActions(method, args, current);
+    if (needed.size === 0) return;
+
+    const at = this.now();
+    this.pruneExpiredStepUpGrants(at);
+    const missing: StepUpAction[] = [];
+    for (const action of needed) {
+      const grant = this.stepUpGrants.get(action);
+      if (!grant || grant.expiresAt <= at) missing.push(action);
+    }
+    if (missing.length > 0) {
+      this.audit({
+        category: "auth",
+        action: "step-up",
+        outcome: "denied",
+        summary: `Step-up authentication required before ${method}.`,
+        meta: { method, actions: missing.join(",") },
+      });
+      throw new Error("Confirm your passcode to make this change.");
+    }
+    // Atomic consumption only after every required action is confirmed.
+    for (const action of needed) {
+      this.stepUpGrants.delete(action);
+    }
+  }
+
+  /** Validate anti-lockout invariants before saving settings. */
+  validateSettingsPatch(patch: SettingsPatch): void {
+    const current = this.opts.getSettings();
+    if (!current || !patch.security) return;
+    const nextLockEnabled = typeof patch.security.lockEnabled === "boolean" ? patch.security.lockEnabled : current.security.lockEnabled;
+    const nextSystemAuthEnabled =
+      typeof patch.security.systemAuthEnabled === "boolean" ? patch.security.systemAuthEnabled : current.security.systemAuthEnabled;
+    if (nextLockEnabled && !this.canUnlock({ systemAuthEnabled: nextSystemAuthEnabled })) {
+      throw new Error("Set a passcode before turning on App Lock.");
+    }
+  }
+
+  /** Record audit entries when security-relevant settings change. */
+  auditSettingsChange(prev: Settings, next: Settings): void {
+    const changes: string[] = [];
+    if (prev.security.lockEnabled !== next.security.lockEnabled) changes.push(`lockEnabled=${next.security.lockEnabled}`);
+    if (prev.security.stepUpAuth !== next.security.stepUpAuth) changes.push(`stepUpAuth=${next.security.stepUpAuth}`);
+    if (prev.security.strictOffline !== next.security.strictOffline) changes.push(`strictOffline=${next.security.strictOffline}`);
+    if (prev.security.controlSocketPolicy !== next.security.controlSocketPolicy) changes.push(`controlSocketPolicy=${next.security.controlSocketPolicy}`);
+    if (prev.security.companionReadOnly !== next.security.companionReadOnly) changes.push(`companionReadOnly=${next.security.companionReadOnly}`);
+    if (prev.security.companionPauseWhenLocked !== next.security.companionPauseWhenLocked) {
+      changes.push(`companionPauseWhenLocked=${next.security.companionPauseWhenLocked}`);
+    }
+    if (prev.security.pauseRemoteWhenLocked !== next.security.pauseRemoteWhenLocked) {
+      changes.push(`pauseRemoteWhenLocked=${next.security.pauseRemoteWhenLocked}`);
+    }
+    if (prev.security.dockLocalhostOnly !== next.security.dockLocalhostOnly) changes.push(`dockLocalhostOnly=${next.security.dockLocalhostOnly}`);
+    if (prev.security.dockEphemeral !== next.security.dockEphemeral) changes.push(`dockEphemeral=${next.security.dockEphemeral}`);
+    if (prev.security.secretScrubbing !== next.security.secretScrubbing) changes.push(`secretScrubbing=${next.security.secretScrubbing}`);
+    if (JSON.stringify(prev.security.protectedPaths) !== JSON.stringify(next.security.protectedPaths)) {
+      changes.push(`protectedPaths(${next.security.protectedPaths.length})`);
+    }
+    if (prev.orchestrator.mode !== next.orchestrator.mode) changes.push(`viby=${next.orchestrator.mode}`);
+    if (prev.computerUse.on !== next.computerUse.on || JSON.stringify(prev.computerUse.desktop) !== JSON.stringify(next.computerUse.desktop)) {
+      changes.push(`computerUse=${next.computerUse.on}`);
+    }
+    if (prev.companion.enabled !== next.companion.enabled) changes.push(`companion=${next.companion.enabled}`);
+    if (prev.sync.enabled !== next.sync.enabled) changes.push(`sync=${next.sync.enabled}`);
+    if (changes.length > 0) {
+      this.audit({
+        category: "policy",
+        action: "settings-change",
+        outcome: "ok",
+        summary: `Updated security settings: ${changes.join(", ")}.`,
+      });
+    }
+  }
+
+  // ------------------------------------------------------------------ emergency lockdown
+
+  async lockdown(options: LockdownOptions = {}): Promise<LockdownResult> {
+    this.stepUpGrants.clear();
+    await this.opts.onLockdownStop?.();
+
+    const current = this.opts.getSettings();
+    const actions: string[] = ["viby-plan", "computer-use-off", "companion-off", "sync-off", "control-socket-off"];
+    if (current) {
+      this.opts.saveSettings({
+        orchestrator: { ...current.orchestrator, mode: "plan" },
+        computerUse: {
+          ...current.computerUse,
+          on: false,
+          desktop: { see: false, pointer: false, keys: false },
+        },
+        companion: { enabled: false },
+        sync: { ...current.sync, enabled: false },
+        security: { controlSocketPolicy: "off" },
+      });
+    }
+
+    let stoppedAgents = 0;
+    if (options.stopAgents && this.opts.listLive && this.opts.killPty) {
+      const live = this.opts.listLive();
+      for (const session of live) {
+        try {
+          await this.opts.killPty(session.ptyId);
+          stoppedAgents += 1;
+        } catch {
+          /* best effort during lockdown */
+        }
+      }
+      actions.push("agents-stopped");
+    }
+
+    if (options.lockApp && this.canUnlock()) {
+      this.lock("lockdown");
+      actions.push("app-locked");
+    }
+
+    const at = new Date(this.now()).toISOString();
+    this.audit({
+      category: "lockdown",
+      action: "activate",
+      outcome: "ok",
+      summary: `Activated Emergency Lockdown (${actions.join(", ")}).`,
+      meta: { stoppedAgents, locked: this.locked },
+    });
+    this.opts.emitTopics?.("settings", "security", "sync");
+    return { at, actions, stoppedAgents };
+  }
+
+  // ------------------------------------------------------------------ dock hygiene & triggers
+
+  async clearDockData(): Promise<void> {
+    await this.opts.clearDockData?.();
+    this.audit({
+      category: "policy",
+      action: "clear-dock-data",
+      outcome: "ok",
+      summary: "Cleared Browser Dock cookies, storage, and cache.",
+    });
+  }
+
+  recordActivity(): void {
+    this.lastActivityAt = this.now();
+  }
+
+  checkIdle(): LockState | null {
+    if (this.locked) return null;
+    const sec = this.sec();
+    if (!sec.lockEnabled || sec.idleLockMinutes <= 0 || !this.canUnlock()) return null;
+    const limitSeconds = sec.idleLockMinutes * 60;
+    const limitMs = limitSeconds * 1000;
+    let systemIdleSeconds = 0;
+    try {
+      systemIdleSeconds = Math.max(0, Number(this.opts.getSystemIdleTime?.() ?? 0) || 0);
+    } catch {
+      systemIdleSeconds = 0;
+    }
+    const appIdleMs = Math.max(0, this.now() - this.lastActivityAt);
+    if (systemIdleSeconds >= limitSeconds || appIdleMs >= limitMs) {
+      return this.lock("idle");
+    }
+    return null;
+  }
+
+  onCloseToTray(): LockState | null {
+    if (this.locked) return null;
+    const sec = this.sec();
+    if (sec.lockEnabled && sec.lockOnCloseToTray && this.canUnlock()) {
+      return this.lock("close-to-tray");
+    }
+    return null;
+  }
+
+  onSystemLock(reason: "system-lock" | "suspend"): LockState | null {
+    if (this.locked) return null;
+    const sec = this.sec();
+    if (sec.lockEnabled && sec.lockOnSystemLock && this.canUnlock()) {
+      return this.lock(reason);
+    }
+    return null;
+  }
+
+  // ------------------------------------------------------------------ companion keyring sealing
+
+  /** Migrate an existing plaintext companion token in settings.json into the OS keyring on startup. */
+  migrateCompanionTokenToKeyring(): void {
+    if (!this.keyring.isAvailable) return;
+    const settings = this.opts.getSettings();
+    if (!settings) return;
+    const token = settings.companion.token;
+    if (REAL_COMPANION_TOKEN.test(token)) {
+      const sealed = this.keyring.sealCompanionToken(token);
+      if (sealed === KEYRING_TOKEN_SENTINEL) {
+        const next: Settings = { ...settings, companion: { ...settings.companion, token: KEYRING_TOKEN_SENTINEL } };
+        if (this.opts.writeSettingsRaw) this.opts.writeSettingsRaw(next);
+        else this.opts.saveSettings({ companion: { token: KEYRING_TOKEN_SENTINEL } });
+      }
+    }
+  }
+
+  /**
+   * Prepare a `settings.save` patch so plaintext `companion.token` values from the renderer are
+   * sealed in the OS keyring rather than written to `settings.json`.
+   */
+  prepareSettingsPatchForKeyring(patch: SettingsPatch): SettingsPatch {
+    if (!patch.companion || patch.companion.token === undefined) return patch;
+    const incoming = patch.companion.token;
+    if (incoming === "") {
+      // Explicit code clear / regeneration: wipe any old secret from the OS keyring too.
+      this.keyring.clearCompanionToken();
+      return patch;
+    }
+    if (this.keyring.isAvailable && REAL_COMPANION_TOKEN.test(incoming)) {
+      const sealed = this.keyring.sealCompanionToken(incoming);
+      return { ...patch, companion: { ...patch.companion, token: sealed } };
+    }
+    return patch;
+  }
+
+  /**
+   * After `service.saveSettings`, seal any newly auto-generated companion token into the OS keyring
+   * and persist the sentinel back to `settings.json`, returning a hydrated Settings view for IPC.
+   */
+  finalizeSavedSettings(saved: Settings): Settings {
+    if (this.keyring.isAvailable && REAL_COMPANION_TOKEN.test(saved.companion.token)) {
+      const realToken = saved.companion.token;
+      const sealed = this.keyring.sealCompanionToken(realToken);
+      if (sealed === KEYRING_TOKEN_SENTINEL) {
+        const stored: Settings = { ...saved, companion: { ...saved.companion, token: KEYRING_TOKEN_SENTINEL } };
+        if (this.opts.writeSettingsRaw) this.opts.writeSettingsRaw(stored);
+        else this.opts.saveSettings({ companion: { token: KEYRING_TOKEN_SENTINEL } });
+        return { ...stored, companion: { ...stored.companion, token: realToken } };
+      }
+    }
+    return this.hydrateSettings(saved);
+  }
+
+  /** Hydrate `KEYRING_TOKEN_SENTINEL` with the live decrypted pairing token for IPC/Companion use. */
+  hydrateSettings(settings: Settings): Settings {
+    if (settings.companion.token !== KEYRING_TOKEN_SENTINEL) return settings;
+    const resolved = this.keyring.resolveCompanionToken(settings.companion.token);
+    return {
+      ...settings,
+      companion: {
+        ...settings.companion,
+        token: resolved,
+      },
+    };
+  }
+
+  resolveCompanionToken(storedToken: string): string {
+    return this.keyring.resolveCompanionToken(storedToken);
+  }
+
+  // ------------------------------------------------------------------ audit log
+
+  audit(event: Omit<AuditEvent, "id" | "at">): AuditEvent {
+    return this.auditLog.append(event);
+  }
+
+  auditList(query?: AuditQuery): AuditEvent[] {
+    return this.auditLog.list(query);
+  }
+
+  auditClear(): void {
+    this.auditLog.clear();
+  }
+
+  auditExport(query?: AuditQuery): string {
+    return this.auditLog.exportJsonl(query);
+  }
+
+  dispose(): void {
+    this.stepUpGrants.clear();
+    this.systemAuth.cancel();
+  }
+}

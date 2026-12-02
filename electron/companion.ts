@@ -15,6 +15,7 @@ import type { TeamService } from "../src/core/team-service.js";
 import type { PlanSummary } from "../src/core/plans.js";
 import type { LiveSession, RunMeta } from "../src/core/types.js";
 import type { CompanionStatus, Dictation } from "../src/shared/api.js";
+import { KEYRING_TOKEN_SENTINEL, type AuditEvent } from "../src/shared/security.js";
 import type { PtySupervisor } from "./supervisor.js";
 
 /** A phone has no pane to measure, so a launched agent gets a modest terminal. */
@@ -37,6 +38,16 @@ export interface CompanionWire {
   version?: string;
   /** A call with Viby made from the phone. */
   line?: PhoneLine;
+  /** Decrypts `KEYRING_TOKEN_SENTINEL` when stored in OS Keyring. */
+  resolveToken?: (stored: string) => string;
+  /** Read-only Phone Mode (monitoring allowed, mutating POSTs blocked with 403). */
+  readOnly?: () => boolean;
+  /** Paused while VibeForge is locked (all `/api/*` except `/api/text` blocked with 423). */
+  paused?: () => boolean;
+  /** Step-Up Auth active (blocks switching Viby to `never` from the phone). */
+  isStepUpActive?: () => boolean;
+  /** Local security audit sink. */
+  onAudit?: (event: Omit<AuditEvent, "id" | "at">) => void;
 }
 
 let server: CompanionHttp | null = null;
@@ -108,12 +119,20 @@ async function apply(wire: CompanionWire): Promise<void> {
     status = { listening: false, url: null, error: null };
     return;
   }
-  if (server && status.listening && status.url === url && boundToken === settings.token) return;
+  const liveToken = wire.resolveToken ? wire.resolveToken(settings.token) : settings.token;
+  if (!liveToken || liveToken === KEYRING_TOKEN_SENTINEL) {
+    await closeServer();
+    boundToken = "";
+    status = { listening: false, url: null, error: "Phone pairing code is unavailable from the OS keyring." };
+    wire.log("Phone page not started: pairing code could not be read from the OS keyring.");
+    return;
+  }
+  if (server && status.listening && status.url === url && boundToken === liveToken) return;
   await closeServer();
   try {
     server = await startCompanionHttp({
       port: settings.port,
-      token: settings.token,
+      token: liveToken,
       root: wire.root,
       icon: wire.icon,
       actions: actionsFor(wire),
@@ -121,6 +140,9 @@ async function apply(wire: CompanionWire): Promise<void> {
       version: wire.version,
       // The name Sync gives this machine, when it has one: the same computer under the same name.
       computer: () => wire.service.getSettings().sync.name || os.hostname(),
+      readOnly: wire.readOnly,
+      paused: wire.paused,
+      onAudit: wire.onAudit,
       devices: {
         find: (key) => deviceFor(wire.service.getSettings().companion.devices ?? [], key),
         count: () => (wire.service.getSettings().companion.devices ?? []).length,
@@ -135,7 +157,7 @@ async function apply(wire: CompanionWire): Promise<void> {
         },
       },
     });
-    boundToken = settings.token;
+    boundToken = liveToken;
     status = { listening: true, url, error: null };
     wire.log(`Phone page listening on ${url}`);
   } catch (error) {
@@ -205,7 +227,7 @@ function actionsFor(wire: CompanionWire): CompanionActions {
 const HEAR_CHECK_MS = 10_000;
 
 /** The desktop's Orchestrator view, as the phone works it: the same desk, the same calls. */
-export function orchestratorFor(wire: Pick<CompanionWire, "service" | "canHear" | "log" | "line">): OrchestratorActions {
+export function orchestratorFor(wire: Pick<CompanionWire, "service" | "canHear" | "log" | "line" | "isStepUpActive" | "onAudit">): OrchestratorActions {
   const service = wire.service;
   let hearing = { at: 0, can: false };
   return {
@@ -275,6 +297,15 @@ export function orchestratorFor(wire: Pick<CompanionWire, "service" | "canHear" 
     writeMemory: (text) => service.orchestratorWriteMemory(text),
     settings: (patch) => {
       const current = service.getSettings().orchestrator;
+      if (patch.mode === "never" && current.mode !== "never" && wire.isStepUpActive?.()) {
+        wire.onAudit?.({
+          category: "phone",
+          action: "orchestrator.settings",
+          outcome: "denied",
+          summary: "Blocked phone request to switch Viby to never-ask while Step-Up Auth is active.",
+        });
+        throw new Error("Confirm your passcode to make this change.");
+      }
       let next = current;
       if (patch.engine && patch.engine !== current.engine) {
         const row = service.listEngines().find((engine) => engine.id === patch.engine);

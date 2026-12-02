@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isDockUrl, normalizeDockInput, savedDockUrl } from "../../src/shared/dock-url.js";
+import { isDockUrl, isLocalDockUrl, normalizeDockInput, savedDockUrl } from "../../src/shared/dock-url.js";
 
 describe("dock addresses", () => {
   it("accepts only http and https", () => {
@@ -10,6 +10,18 @@ describe("dock addresses", () => {
     expect(isDockUrl("about:blank")).toBe(false);
     expect(isDockUrl("chrome-error://chromewebdata/")).toBe(false);
     expect(isDockUrl("file:///tmp/index.html")).toBe(false);
+  });
+
+  it("restricts local dock addresses to exact loopback hosts", () => {
+    expect(isLocalDockUrl("http://localhost:5173/app")).toBe(true);
+    expect(isLocalDockUrl("https://127.0.0.1:8443")).toBe(true);
+    expect(isLocalDockUrl("http://[::1]:3000")).toBe(true);
+    expect(isLocalDockUrl("http://0.0.0.0:8080")).toBe(true);
+    expect(isLocalDockUrl("http://localhost.evil.com")).toBe(false);
+    expect(isLocalDockUrl("https://example.com")).toBe(false);
+    expect(isLocalDockUrl("file:///etc/passwd")).toBe(false);
+    expect(isLocalDockUrl("")).toBe(false);
+    expect(isLocalDockUrl("not a valid url")).toBe(false);
   });
 
   it("turns a typed local host into http and anything else into https", () => {

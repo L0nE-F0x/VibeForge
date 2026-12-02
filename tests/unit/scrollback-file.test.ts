@@ -4,17 +4,18 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createRequire } from "node:module";
 
-type Sink = { runDir: string | null; scrollFd: number | null; scrollBytes: number; scrollFile: string | null; trimAfter?: number };
+type Sink = { runDir: string | null; scrollFd: number | null; scrollBytes: number; scrollFile: string | null; trimAfter?: number; scrubSecrets?: boolean };
 type Say = (kind: string, text: string) => void;
 // The terminal host's own module, plain CommonJS.
 const require = createRequire(import.meta.url);
 const scrollback = require(path.resolve("electron/scrollback-file.cjs")) as {
   MAX_SCROLLBACK_BYTES: number;
+  scrubSecrets(text: string): string;
   limitedLog(log: (...parts: unknown[]) => void, now?: () => number): Say;
   openScrollback(sink: Sink, say: Say): void;
   appendScrollback(sink: Sink, data: string, say: Say): void;
   trimScrollback(sink: Sink, say: Say, io?: unknown): void;
-  writeWhole(file: string, text: string): void;
+  writeWhole(file: string, text: string, scrub?: boolean): void;
 };
 
 let dir = "";
@@ -104,6 +105,58 @@ describe("a run file written whole", () => {
     expect(fs.readdirSync(dir)).toEqual(["terminal.ansi"]);
     // Into a folder that is gone: it says so, and leaves nothing.
     expect(() => scrollback.writeWhole(path.join(dir, "gone", "transcript.txt"), "x")).toThrow(/ENOENT/);
+  });
+
+  it("scrubs secrets across tokens, auth headers, URLs and env/property assignments while keeping benign placeholders", () => {
+    expect(scrollback.scrubSecrets("")).toBe("");
+    const sample = [
+      "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA\n-----END RSA PRIVATE KEY-----",
+      "Authorization: Bearer abcdef1234567890",
+      "token=Bearer abcdef1234567890abcdef",
+      "auth=Basic dXNlcjpzdXBlcnNlY3JldHBhc3M=",
+      "url=https://alice:hunter2secret@db.internal:5432/app",
+      'MY_SECRET="super-secret-value"',
+      "API_KEY='single-quoted-secret'",
+      "DB_PASSWORD=bare_secret_value",
+      'password: "top-secret-password"',
+      "API_KEY=$MY_ENV_REF",
+      'CLIENT_SECRET=""',
+      'AUTH_TOKEN="<placeholder>"',
+      "PASSWORD=changeme",
+    ].join("\n");
+    const scrubbed = scrollback.scrubSecrets(sample);
+    expect(scrubbed).not.toContain("MIIEpAIBAAKCAQEA");
+    expect(scrubbed).not.toContain("abcdef1234567890");
+    expect(scrubbed).not.toContain("dXNlcjpzdXBlcnNlY3JldHBhc3M=");
+    expect(scrubbed).not.toContain("hunter2secret");
+    expect(scrubbed).not.toContain("super-secret-value");
+    expect(scrubbed).not.toContain("single-quoted-secret");
+    expect(scrubbed).not.toContain("bare_secret_value");
+    expect(scrubbed).not.toContain("top-secret-password");
+    expect(scrubbed).toContain("https://alice:[REDACTED]@db.internal:5432/app");
+    expect(scrubbed).toContain('MY_SECRET="[REDACTED]"');
+    expect(scrubbed).toContain("API_KEY='[REDACTED]'");
+    expect(scrubbed).toContain("DB_PASSWORD=[REDACTED]");
+    expect(scrubbed).toContain("API_KEY=$MY_ENV_REF");
+    expect(scrubbed).toContain('CLIENT_SECRET=""');
+    expect(scrubbed).toContain('AUTH_TOKEN="<placeholder>"');
+    expect(scrubbed).toContain("PASSWORD=changeme");
+  });
+
+  it("reports open and write errors without throwing", () => {
+    const said: string[] = [];
+    const say = (kind: string, text: string) => said.push(`${kind}: ${text}`);
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "vf-scrollback-err-"));
+    const bad = { runDir: path.join(dir, "missing"), scrollFd: null as number | null, scrollBytes: 0, scrollFile: null as string | null };
+    scrollback.openScrollback(bad, say);
+    expect(bad.scrollFd).toBeNull();
+    expect(said).toHaveLength(1);
+
+    const closed = { runDir: dir, scrollFd: null as number | null, scrollBytes: 0, scrollFile: null as string | null };
+    scrollback.openScrollback(closed, say);
+    fs.closeSync(closed.scrollFd!);
+    scrollback.appendScrollback(closed, "after-close\n", say);
+    expect(said).toHaveLength(2);
   });
 });
 

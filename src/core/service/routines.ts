@@ -1,6 +1,7 @@
 import path from "node:path";
 import { typedIn } from "../../shared/terminal-input.js";
 import { isPathInside } from "../places.js";
+import { matchProtectedPath } from "../protected-paths.js";
 import {
   classifyRoutineTurn,
   decideRoutineTick,
@@ -362,6 +363,16 @@ export class RoutineDesk {
     if (!found || !agent) throw new Error("That routine no longer exists.");
     const cwd = this.core.firstPlace(agent.places);
     if (!cwd) throw new Error(`None of ${agent.name}'s allowed folders exist any more.`);
+    const protectedHit = matchProtectedPath(cwd, this.core.store.readSettings().security.protectedPaths, { resolveSymlinks: true });
+    if (protectedHit) {
+      this.core.options.host.audit?.({
+        category: "policy",
+        action: "protected-path",
+        outcome: "denied",
+        summary: `Blocked routine "${found.name}" in protected folder (${protectedHit}).`,
+      });
+      throw new Error("Blocked by Protected Paths in Settings → Security.");
+    }
     if (found.isolated) {
       this.turns.cancel("routine", id);
       if (scheduledAt) this.core.store.writeRoutine({ ...found, lastFiredAt: scheduledAt });
@@ -531,6 +542,17 @@ export class RoutineDesk {
   private async launchRoutine(routine: Routine, agent: Agent, size: TermSize): Promise<Launched> {
     const folder = this.core.firstPlace(agent.places);
     if (!folder) throw new Error(`None of ${agent.name}'s allowed folders exist any more.`);
+    const protectedPaths = this.core.store.readSettings().security.protectedPaths;
+    const protectedHit = matchProtectedPath(folder, protectedPaths, { resolveSymlinks: true });
+    if (protectedHit) {
+      this.core.options.host.audit?.({
+        category: "policy",
+        action: "protected-path",
+        outcome: "denied",
+        summary: `Blocked routine "${routine.name}" in protected folder (${protectedHit}).`,
+      });
+      throw new Error("Blocked by Protected Paths in Settings → Security.");
+    }
     const workspace = this.core.store
       .readWorkspaces()
       .workspaces.find((ws) => path.resolve(ws.path) === folder || isPathInside(path.resolve(ws.path), folder));
@@ -552,6 +574,7 @@ export class RoutineDesk {
           this.core.store.writeRoutine({ ...(this.core.store.getRoutine(routine.id) ?? routine), copy });
           this.core.emit("routines");
         },
+        protectedPaths,
       );
       cwd = prepared.cwd;
       setupCommand = prepared.setupCommand;

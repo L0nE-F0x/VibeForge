@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import { HIDDEN_ARG } from "../src/core/autostart.js";
 import type { InstallKind } from "../src/core/updates.js";
 import type { DeskNotice, NoteTarget, TrayWaiter } from "../src/shared/api.js";
+import { isLocalDockUrl } from "../src/shared/dock-url.js";
 import type { Send } from "./main-context.js";
 
 // Small rules the main process keeps, pure so the tests can reach them without Electron.
@@ -165,10 +166,72 @@ export interface GuardableSession {
   setDevicePermissionHandler?(handler: ((details: unknown) => boolean) | null): void;
   setDisplayMediaRequestHandler?(handler: ((request: unknown, callback: (streams: Record<string, never>) => void) => void) | null): void;
   on?(event: string, listener: (event: { preventDefault(): void }, ...rest: unknown[]) => void): unknown;
+  webRequest?: {
+    onBeforeRequest(listener: ((details: { url: string }, callback: (response: { cancel?: boolean }) => void) => void) | null): void;
+  };
 }
 
 const guardedSessions = new WeakSet<object>();
 const guardedContents = new WeakSet<object>();
+const sessionRequestChecks = new WeakMap<object, (url: string) => boolean>();
+
+const SAFE_LOCAL_SCHEMES = new Set(["about:", "data:", "blob:", "devtools:", "chrome-extension:"]);
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1", "0.0.0.0"]);
+
+/** True for subresources allowed inside the Browser Dock when Localhost-Only or Strict Offline is active. */
+export function isLocalDockSubresource(url: string): boolean {
+  if (!url) return false;
+  if (isLocalDockUrl(url)) return true;
+  let parsed: URL;
+  try {
+    parsed = new URL(url.trim());
+  } catch {
+    return false;
+  }
+  if (SAFE_LOCAL_SCHEMES.has(parsed.protocol)) return true;
+  if (parsed.protocol === "ws:" || parsed.protocol === "wss:") {
+    return LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase());
+  }
+  return false;
+}
+
+/** True for requests allowed on the default Electron session when Strict Offline Mode is enabled. */
+export function isOfflineAllowedRequest(url: string, devUrl?: string | null): boolean {
+  if (!url) return false;
+  if (isLocalDockSubresource(url)) return true;
+  let parsed: URL;
+  try {
+    parsed = new URL(url.trim());
+  } catch {
+    return false;
+  }
+  if (parsed.protocol === "file:") return true;
+  if (devUrl) {
+    try {
+      const dev = new URL(devUrl);
+      if (parsed.origin === dev.origin) return true;
+    } catch {
+      /* ignore invalid devUrl */
+    }
+  }
+  return false;
+}
+
+/**
+ * Install or update an idempotent `webRequest.onBeforeRequest` blocker on an Electron session.
+ * `shouldBlock(url)` returning `true` cancels the request before it leaves the process.
+ */
+export function guardSessionRequests(target: GuardableSession | null | undefined, shouldBlock: (url: string) => boolean): void {
+  if (!target?.webRequest || typeof target.webRequest.onBeforeRequest !== "function") return;
+  const alreadyInstalled = sessionRequestChecks.has(target);
+  sessionRequestChecks.set(target, shouldBlock);
+  if (alreadyInstalled) return;
+  target.webRequest.onBeforeRequest((details, callback) => {
+    const check = sessionRequestChecks.get(target);
+    const cancel = Boolean(check && check(details.url));
+    callback({ cancel });
+  });
+}
 
 function cancelDeviceSelect(event: { preventDefault(): void }, ...rest: unknown[]): void {
   event.preventDefault();

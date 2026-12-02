@@ -6,7 +6,9 @@ import { qrCode, qrPath } from "../../shared/qr.js";
 type CompanionSettings = Settings["companion"];
 import { call, useSettings } from "../api.js";
 import { useT } from "../i18n/index.js";
+import { maskAddress, maskCode, usePrivacy } from "../privacy.js";
 import { useAction, useConfirm, useToast } from "../state.js";
+import { useStepUp } from "../step-up.js";
 import { pollWhileShown } from "../visible-poll.js";
 import { Button, cx, Notice, TimeAgo, Toggle } from "./ui.js";
 
@@ -63,12 +65,18 @@ export function CompanionCard() {
   const t = useT();
   const { push } = useToast();
   const confirm = useConfirm();
+  const { active: privacyOn } = usePrivacy();
+  const { confirmStepUp } = useStepUp();
   const settings = useSettings().data;
   const [status, setStatus] = useState<CompanionStatus | null>(null);
   const [reach, setReach] = useState<PhoneReach | null>(null);
   const [shown, setShown] = useState(false);
   const [qr, setQr] = useState(false);
   const [save] = useAction(async (companion: CompanionSettings) => call("settings.save", { companion }), t("companion.saveFailed"));
+
+  useEffect(() => {
+    if (privacyOn) setShown(false);
+  }, [privacyOn]);
 
   useEffect(() => {
     if (!settings?.companion.enabled) {
@@ -103,7 +111,15 @@ export function CompanionCard() {
   if (!settings) return null;
   const current = settings.companion;
   const local = status?.url || `http://127.0.0.1:${current.port}`;
-  const patch = (next: Partial<CompanionSettings>) => void save({ ...current, ...next });
+  const patch = (next: Partial<CompanionSettings>) => {
+    void (async () => {
+      if (next.enabled === true && !current.enabled) {
+        const ok = await confirmStepUp("enable-companion");
+        if (!ok) return;
+      }
+      await save({ ...current, ...next });
+    })();
+  };
   const copy = (text: string) => void call("app.copyText", text).then(() => push("success", t("companion.copied")));
   const on = current.enabled;
   const connected = on && reach?.tailscale === "on";
@@ -118,6 +134,8 @@ export function CompanionCard() {
       <p className="faint" style={{ margin: 0, fontSize: "var(--fs-sm)" }}>
         {t("companion.lead")}
       </p>
+      {settings.security.companionReadOnly && <Notice>{t("companion.readOnlyBanner")}</Notice>}
+      {settings.security.strictOffline && <Notice tone="warn">{t("companion.offlineBanner")}</Notice>}
       <ol className="steps">
         <Step n={1} done={on && !status?.error} title={t("companion.step1")}>
           <div className="hstack">
@@ -170,7 +188,9 @@ export function CompanionCard() {
                 <>
                   <span className="step-text">{t("companion.openHint")}</span>
                   <div className="hstack">
-                    <code className="mono grow selectable phone-address">{address}</code>
+                    <code className={`mono grow phone-address${privacyOn ? " privacy-masked" : " selectable"}`}>
+                      {privacyOn ? maskAddress(address) : address}
+                    </code>
                     {link ? (
                       <Button size="sm" icon={QrCode} pressed={qr} onClick={() => setQr(!qr)}>
                         {qr ? t("companion.qrHide") : t("companion.qrShow")}
@@ -182,7 +202,14 @@ export function CompanionCard() {
                   </div>
                   {qr && link ? (
                     <div className="hstack phone-qr-row">
-                      <QrImage text={link} label={t("companion.qrShow")} />
+                      {privacyOn ? (
+                        <div className="privacy-qr-shield" role="status" aria-label={t("privacy.hiddenQr")}>
+                          <EyeOff size={22} className="accent-text" />
+                          <span>{t("privacy.hiddenQr")}</span>
+                        </div>
+                      ) : (
+                        <QrImage text={link} label={t("companion.qrShow")} />
+                      )}
                       <span className="step-text grow">{t("companion.qrHint")}</span>
                     </div>
                   ) : null}
@@ -194,8 +221,17 @@ export function CompanionCard() {
                 <div className="vstack" style={{ gap: 4 }}>
                   <span className="field-label">{t("companion.code")}</span>
                   <div className="hstack">
-                    <code className={shown ? "mono grow selectable" : "mono grow faint"}>{shown ? current.token : `vf_${"•".repeat(16)}`}</code>
-                    <Button size="sm" icon={shown ? EyeOff : Eye} tip={shown ? t("companion.hide") : t("companion.show")} pressed={shown} onClick={() => setShown(!shown)} />
+                    <code className={!privacyOn && shown ? "mono grow selectable" : `mono grow faint${privacyOn ? " privacy-masked" : ""}`}>
+                      {!privacyOn && shown ? current.token : maskCode(current.token)}
+                    </code>
+                    <Button
+                      size="sm"
+                      icon={!privacyOn && shown ? EyeOff : Eye}
+                      disabled={privacyOn}
+                      tip={privacyOn ? t("privacy.hiddenCode") : shown ? t("companion.hide") : t("companion.show")}
+                      pressed={!privacyOn && shown}
+                      onClick={() => setShown(!shown)}
+                    />
                     <Button size="sm" icon={Copy} onClick={() => copy(current.token)}>
                       {t("companion.copy")}
                     </Button>

@@ -5,7 +5,7 @@ import path from "node:path";
 import zlib from "node:zlib";
 import { cleanText } from "./agent-talk.js";
 import { bearerToken, deviceName, tokenMatches, type DeskPayload } from "./companion.js";
-import type { CompanionDevice, OrchestratorMode } from "./types.js";
+import type { AuditEvent, CompanionDevice, OrchestratorMode } from "./types.js";
 import type { PhoneOrchestrator } from "./companion-orchestrator.js";
 import { phoneCoreText, phoneLanguage, phoneSay, phoneWords, type PhoneLanguage } from "./companion-text.js";
 import type { StepPatch } from "./orchestrator.js";
@@ -193,6 +193,12 @@ export interface CompanionHttpOptions {
     /** Pairs a phone: its key, to hand it once. */
     add(name: string): string;
   };
+  /** When true, only monitoring GET endpoints and /api/pair are permitted; mutating POSTs return 403. */
+  readOnly?: () => boolean;
+  /** When true (e.g. App Lock active with pause enabled), all /api/* except /api/text return 423. */
+  paused?: () => boolean;
+  /** Optional local security audit sink for phone pairings, commands, and policy denials. */
+  onAudit?: (event: Omit<AuditEvent, "id" | "at">) => void;
 }
 
 export interface CompanionHttp {
@@ -491,18 +497,33 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, opts:
     sendJson(res, 200, { language, words: await phoneWords(language) }, req);
     return;
   }
+  if (opts.paused?.()) {
+    opts.onAudit?.({
+      category: "phone",
+      action: "paused",
+      outcome: "denied",
+      summary: `Blocked phone ${method} ${url.pathname} while VibeForge is locked.`,
+    });
+    throw new CompanionHttpError("phone.error.locked", 423);
+  }
   if (method === "POST" && url.pathname === "/api/pair") {
     const ip = req.socket.remoteAddress ?? "unknown";
-    if (served.pairLimited(ip)) throw new CompanionHttpError("phone.error.wrongCode", 429);
+    if (served.pairLimited(ip)) {
+      opts.onAudit?.({ category: "phone", action: "pair", outcome: "denied", summary: "Phone pairing rate-limited." });
+      throw new CompanionHttpError("phone.error.wrongCode", 429);
+    }
     const body = (await readBody(req, PAIR_MAX)) as { token?: unknown };
     stillServing(served);
     if (!tokenMatches(opts.token, text(body.token, 80))) {
       served.pairResult(ip, false);
+      opts.onAudit?.({ category: "phone", action: "pair", outcome: "failed", summary: "Phone pairing failed (wrong code)." });
       throw new CompanionHttpError("phone.error.wrongCode", 401);
     }
     served.pairResult(ip, true);
     // The phone gets a key of its own: the code stays something to pair with, not a key.
-    const key = opts.devices ? opts.devices.add(deviceName(req.headers["user-agent"])) : undefined;
+    const devName = deviceName(req.headers["user-agent"]);
+    const key = opts.devices ? opts.devices.add(devName) : undefined;
+    opts.onAudit?.({ category: "phone", action: "pair", outcome: "ok", summary: `Paired phone (${devName}).` });
     sendJson(res, 200, { ok: true, computer: opts.computer?.() ?? "", ...(key ? { key } : {}) });
     return;
   }
@@ -514,8 +535,17 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, opts:
   }
   served.paired = true;
   if (method === "GET" && url.pathname === "/api/desk") {
-    sendJson(res, 200, { ...opts.actions.desk(), version: opts.version ?? "", computer: opts.computer?.() ?? "" }, req);
+    sendJson(res, 200, { ...opts.actions.desk(), readOnly: Boolean(opts.readOnly?.()), version: opts.version ?? "", computer: opts.computer?.() ?? "" }, req);
     return;
+  }
+  if (method === "POST" && opts.readOnly?.()) {
+    opts.onAudit?.({
+      category: "phone",
+      action: url.pathname.slice("/api/".length) || "post",
+      outcome: "denied",
+      summary: `Blocked phone ${url.pathname} in read-only mode.`,
+    });
+    throw new CompanionHttpError("phone.error.readOnly", 403);
   }
   if (method === "GET" && url.pathname === "/api/plans") {
     sendJson(res, 200, { plans: await opts.actions.plans() }, req);
@@ -550,7 +580,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, opts:
     return;
   }
   if (url.pathname === "/api/call" || url.pathname.startsWith("/api/call/")) {
-    await callRequest(req, res, method, url, opts.actions.call, served);
+    await callRequest(req, res, method, url, opts.actions.call, served, opts.onAudit);
     return;
   }
   if (method !== "POST") throw new CompanionHttpError("phone.error.notFound", 404);
@@ -583,7 +613,9 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, opts:
   };
   stillServing(served);
   if (url.pathname.startsWith("/api/orchestrator/")) {
-    await orchestratorPost(url.pathname.slice("/api/orchestrator/".length), body, opts.actions.orchestrator);
+    const action = url.pathname.slice("/api/orchestrator/".length);
+    await orchestratorPost(action, body, opts.actions.orchestrator);
+    opts.onAudit?.({ category: "phone", action: `orchestrator.${action}`, outcome: "ok", summary: `Phone Viby command: ${action}.` });
     sendJson(res, 200, { ok: true });
     return;
   }
@@ -595,6 +627,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, opts:
     if (!ptyId && !runId) throw new CompanionHttpError("phone.error.gone", 400);
     const result = await opts.actions.send({ ptyId, runId, text: prompt, force: body.force === true });
     if (result.working) throw new CompanionHttpError("phone.error.working", 409, { working: true });
+    opts.onAudit?.({ category: "phone", action: "send", outcome: "ok", summary: "Phone sent instruction to CLI." });
     sendJson(res, 200, { ptyId: result.ptyId, runId: result.runId });
     return;
   }
@@ -602,6 +635,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, opts:
     const ptyId = text(body.ptyId, 80);
     if (!ptyId) throw new CompanionHttpError("phone.error.gone", 400);
     await opts.actions.stop(ptyId);
+    opts.onAudit?.({ category: "phone", action: "stop", outcome: "ok", summary: "Phone stopped CLI session." });
     sendJson(res, 200, { ok: true });
     return;
   }
@@ -610,6 +644,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, opts:
     if (!ptyId) throw new CompanionHttpError("phone.error.gone", 400);
     if (!isPhoneKey(body.key)) throw new CompanionHttpError("phone.error.invalid", 400);
     await opts.actions.key({ ptyId, key: body.key });
+    opts.onAudit?.({ category: "phone", action: "key", outcome: "ok", summary: `Phone sent key (${body.key}).` });
     sendJson(res, 200, { ok: true });
     return;
   }
@@ -618,14 +653,24 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, opts:
     const agentId = text(body.agentId, 80);
     const engineId = text(body.engineId, 80);
     if (!workspaceId || (!agentId && !engineId)) throw new CompanionHttpError("phone.error.choose", 400);
-    sendJson(res, 200, await opts.actions.launch({ workspaceId, agentId, engineId, prompt: said(body.prompt, COMPANION_PROMPT_MAX) }));
+    const launched = await opts.actions.launch({ workspaceId, agentId, engineId, prompt: said(body.prompt, COMPANION_PROMPT_MAX) });
+    opts.onAudit?.({ category: "phone", action: "launch", outcome: "ok", summary: "Phone launched coding session." });
+    sendJson(res, 200, launched);
     return;
   }
   throw new CompanionHttpError("phone.error.notFound", 404);
 }
 
 /** A call with Viby from the phone: its state (polled), Viby's lines as audio, and what the phone hears and taps. */
-async function callRequest(req: http.IncomingMessage, res: http.ServerResponse, method: string, url: URL, line: PhoneCallActions | undefined, served: Served): Promise<void> {
+async function callRequest(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  method: string,
+  url: URL,
+  line: PhoneCallActions | undefined,
+  served: Served,
+  onAudit?: (event: Omit<AuditEvent, "id" | "at">) => void,
+): Promise<void> {
   if (!line) throw new CompanionHttpError("phone.callUnavailable", 404);
   const action = url.pathname.slice("/api/call".length).replace(/^\//, "");
   if (method === "GET" && action === "") {
@@ -649,9 +694,13 @@ async function callRequest(req: http.IncomingMessage, res: http.ServerResponse, 
   }
   const body = (await readBody(req, PAIR_MAX)) as { on?: unknown; id?: unknown };
   stillServing(served);
-  if (action === "start") sendJson(res, 200, line.start());
-  else if (action === "stop") {
+  if (action === "start") {
+    const startedCall = line.start();
+    onAudit?.({ category: "phone", action: "call.start", outcome: "ok", summary: "Phone started Viby call." });
+    sendJson(res, 200, startedCall);
+  } else if (action === "stop") {
     line.stop();
+    onAudit?.({ category: "phone", action: "call.stop", outcome: "ok", summary: "Phone ended Viby call." });
     sendJson(res, 200, line.view());
   } else if (action === "mute") sendJson(res, 200, line.mute(body.on === true));
   else if (action === "hearing") {

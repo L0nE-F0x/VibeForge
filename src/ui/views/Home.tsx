@@ -17,6 +17,7 @@ import { writerNames } from "../components/Occupancy.js";
 import { markWhere, markWho } from "../watch.js";
 import { t as translate, useT } from "../i18n/index.js";
 import { Rich } from "../i18n/Rich.js";
+import { maskPath, maskSecrets, usePrivacy } from "../privacy.js";
 import { routeForMark, useAction, useNav } from "../state.js";
 import { railKey, type RailView } from "../rail.js";
 import { changesFor } from "../changes-text.js";
@@ -134,6 +135,7 @@ export function HomeWorkspacesSection({
   onOpen: (workspaceId: string) => void;
 }) {
   const t = useT();
+  const { active: privacyOn } = usePrivacy();
   const { currentCategory, activeCategory, selectCategory } = useWorkspaceCategory(categories);
   const [draggingWorkspaceId, setDraggingWorkspaceId] = useState<string | null>(null);
   const [moveWorkspaceCategory] = useAction(
@@ -193,7 +195,9 @@ export function HomeWorkspacesSection({
               <FolderOpen size={14} className="accent-text" />
               <span className="vstack grow" style={{ gap: 1 }}>
                 <span className="title truncate">{workspace.name}</span>
-                <span className="meta truncate">{tildify(workspace.path, home)}</span>
+                <span className={`meta truncate${privacyOn ? " privacy-masked" : ""}`}>
+                  {privacyOn ? maskPath(workspace.path, home) : tildify(workspace.path, home)}
+                </span>
               </span>
               <WorkspaceState mark={workspaceMark(workspace.id, live, attention)} count={liveIn(workspace.id)} />
             </button>
@@ -207,6 +211,7 @@ export function HomeWorkspacesSection({
 export function HomeView() {
   const t = useT();
   const { go } = useNav();
+  const { active: privacyOn } = usePrivacy();
   const now = useNow(10_000);
   const inbox = useInbox().data ?? [];
   const copies = useOrchestrator().data?.copies ?? [];
@@ -332,7 +337,7 @@ export function HomeView() {
                   {" · "}
                   {graph.source === "github" && graph.login ? (
                     <button type="button" onClick={() => void call("app.openExternal", `https://github.com/${graph.login}`)}>
-                      github.com/{graph.login}
+                      {privacyOn ? "github.com/••••" : `github.com/${graph.login}`}
                     </button>
                   ) : (
                     <button type="button" onClick={() => go({ view: "settings" })} {...tipProps(t("home.activity.gitTip"))}>
@@ -543,9 +548,9 @@ export function HomeView() {
                       )}
                       <span className="vstack grow" style={{ gap: 1 }}>
                         <span className="title truncate">{liveTitle(session)}</span>
-                        <span className="meta truncate">
-                          {session.program ? `${session.title} · ` : ""}
-                          {tildify(session.cwd, home)}
+                        <span className={`meta truncate${privacyOn ? " privacy-masked" : ""}`}>
+                          {session.program ? `${privacyOn ? maskSecrets(session.title) : session.title} · ` : ""}
+                          {privacyOn ? maskPath(session.cwd, home) : tildify(session.cwd, home)}
                           {session.alsoHere?.length ? ` · ${t("occupancy.alsoHere", { names: writerNames(session.alsoHere, agents) })}` : ""}
                         </span>
                       </span>
@@ -595,7 +600,11 @@ export function HomeView() {
               ) : (
                 <div className="cli-chips">
                   {available.map((engine) => (
-                    <span key={engine.id} className="cli-chip" {...tipProps(engine.path ? tildify(engine.path, home) : engine.bin)}>
+                    <span
+                      key={engine.id}
+                      className="cli-chip"
+                      {...tipProps(engine.path ? (privacyOn ? maskPath(engine.path, home) : tildify(engine.path, home)) : engine.bin)}
+                    >
                       <span className="pixel" />
                       {engine.label}
                     </span>

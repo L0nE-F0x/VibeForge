@@ -9,6 +9,7 @@ import { runLabel } from "../views/Home.js";
 import { Snippet } from "./Snippet.js";
 import { fuzzyScore, textSnippet } from "../fuzzy.js";
 import { useT, type Key } from "../i18n/index.js";
+import { maskPath, maskSecrets, usePrivacy } from "../privacy.js";
 import { railViews } from "../rail.js";
 import { useAction, useNav, useOverlay } from "../state.js";
 import { SHOW_SHORTCUTS_EVENT } from "./Help.js";
@@ -46,6 +47,7 @@ const RECENT_CHATS = 5;
 export function Switcher({ onClose }: { onClose: () => void }) {
   const t = useT();
   const { go, open } = useNav();
+  const { active: privacyOn } = usePrivacy();
   const home = useAppInfo().data?.home ?? "";
   const settings = useSettings().data;
   const rail = settings?.rail;
@@ -86,7 +88,7 @@ export function Switcher({ onClose }: { onClose: () => void }) {
       ...(workspaces ?? []).map((workspace): Item => ({
         id: `workspace:${workspace.id}`,
         title: workspace.name,
-        sub: tildify(workspace.path, home),
+        sub: privacyOn ? maskPath(workspace.path, home) : tildify(workspace.path, home),
         kind: "switcher.workspace",
         icon: SquareTerminal,
         act: () => go({ view: "code", workspaceId: workspace.id }),
@@ -157,7 +159,7 @@ export function Switcher({ onClose }: { onClose: () => void }) {
       { id: `theme:${FOLLOW}`, title: `${t("switcher.theme")} · ${t("settings.followOmarchy")}`, sub: themes?.system?.name, kind: "switcher.theme", icon: Palette, act: () => void pickTheme(FOLLOW) },
       ...(themes?.themes ?? []).map((theme): Item => ({ id: `theme:${theme.id}`, title: `${t("switcher.theme")} · ${theme.name}`, kind: "switcher.theme", icon: Palette, act: () => void pickTheme(theme.id) })),
     ];
-  }, [agents, chats, workspaces, orchestrator?.threads, tasks, routines, skills, themes, rail, local, settings, engines, home, t, go, open, pickTheme]);
+  }, [agents, chats, workspaces, orchestrator?.threads, tasks, routines, skills, themes, rail, local, settings, engines, home, privacyOn, t, go, open, pickTheme]);
 
   const shown = useMemo(() => {
     // Nothing typed: what you were just in comes first (recent chats, workspaces, agents, open
@@ -195,10 +197,18 @@ export function Switcher({ onClose }: { onClose: () => void }) {
     if (!query.trim() || words !== query.trim() || !runHits?.length) return shown;
     const runs = runHits.slice(0, RUN_HITS).map((run): Item => {
       const { title, kind } = runLabel(run, engines?.find((engine) => engine.id === run.engine)?.label ?? null);
-      return { id: `run:${run.id}`, title, sub: kind, snippet: run.snippet, kind: "switcher.run", icon: History, act: () => go({ view: "runs", runId: run.id, filter: "all" }) };
+      return {
+        id: `run:${run.id}`,
+        title,
+        sub: kind,
+        snippet: privacyOn ? maskSecrets(run.snippet) : run.snippet,
+        kind: "switcher.run",
+        icon: History,
+        act: () => go({ view: "runs", runId: run.id, filter: "all" }),
+      };
     });
     return [...shown.slice(0, LIMIT - runs.length), ...runs];
-  }, [shown, runHits, words, query, engines, go]);
+  }, [shown, runHits, words, query, engines, go, privacyOn]);
 
   useEffect(() => setActive(0), [query]);
   useEffect(() => {
