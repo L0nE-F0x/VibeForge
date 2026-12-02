@@ -6,6 +6,7 @@ import { whichBin } from "../src/core/engines.js";
 import type { CompanionWire } from "./companion.js";
 import type { MainContext } from "./main-context.js";
 import type { PhoneLine } from "./phone-call.js";
+import type { PhoneScreen } from "./phone-screen.js";
 import type { SecurityController } from "./security.js";
 import type { Stats } from "./stats.js";
 import { Voice } from "./voice.js";
@@ -44,6 +45,7 @@ export function companionWire(
   voice: Pick<Voice, "transcribe" | "canTranscribe">,
   line?: PhoneLine,
   security?: Pick<SecurityController, "resolveCompanionToken" | "isCompanionReadOnly" | "isCompanionPaused" | "isStepUpActive" | "audit">,
+  screen?: PhoneScreen,
 ): CompanionWire {
   return {
     service: ctx.svc(),
@@ -56,6 +58,7 @@ export function companionWire(
     canHear: () => voice.canTranscribe(),
     version: app.getVersion(),
     ...(line ? { line } : {}),
+    ...(screen ? { screen } : {}),
     ...(security
       ? {
           resolveToken: (stored) => security.resolveCompanionToken(stored),

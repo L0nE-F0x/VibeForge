@@ -10,6 +10,7 @@ import { callButton, paintCallButton } from "./call.js";
 import { micParts, paintMic } from "./mic.js";
 import { setView, update } from "./pages.js";
 import { pendingSteps, planCard, sizePrompts } from "./plan-card.js";
+import { paintScreenButton, screenButton } from "./screen.js";
 import { openSession } from "./session.js";
 import { parts, state } from "./state.js";
 import { stateLabel, t, tCount, words } from "./words.js";
@@ -147,6 +148,7 @@ export function maestroPage() {
   );
   paintOrchImages();
   micParts();
+  parts.screenOpen = screenButton();
   parts.callOpen = callButton();
   parts.say = el("button", { class: "btn", type: "button", onclick: () => void askOrch() }, t("phone.send"));
   return el(
@@ -155,7 +157,7 @@ export function maestroPage() {
     el("div", { class: "top orch-top" }, el("button", { class: "back", type: "button", onclick: () => setView("desk") }, t("phone.back")), el("h1", { class: "grow orch-title" }, el("span", { class: "orch-title-mark", "aria-hidden": "true" }, brandMark()), t("orch.title")), el("div", { class: "orch-top-actions" }, parts.threadsOpen, parts.newTalk)),
     el("div", { class: "orch-head" }, parts.setupOpen, parts.runningOpen),
     parts.turns,
-    el("div", { class: "card stack composer orch-composer" }, parts.orchImageInput, parts.orchImageStrip, parts.micNote, parts.box, el("div", { class: "actions" }, parts.orchAttach, parts.mic, parts.callOpen, parts.say)),
+    el("div", { class: "card stack composer orch-composer" }, parts.orchImageInput, parts.orchImageStrip, parts.micNote, parts.box, el("div", { class: "actions" }, parts.orchAttach, parts.mic, parts.screenOpen, parts.callOpen, parts.say)),
     parts.setupSheet,
     parts.runningSheet,
     parts.threadsSheet,
@@ -190,6 +192,7 @@ export function updateMaestro() {
   parts.say.disabled = state.busy || !orch || orch.thinking;
   if (parts.orchAttach) parts.orchAttach.disabled = state.busy || !orch || orch.thinking || state.orchImages.length >= MAX_ORCH_IMAGES;
   paintMic();
+  paintScreenButton(parts.screenOpen);
   paintCallButton(parts.callOpen);
   if (!orch) return;
   const label = engineLabel(orch.engineId);
@@ -415,6 +418,14 @@ async function addOrchImages(files) {
   if (remaining <= 0) return;
   state.orchImages = [...state.orchImages, ...urls.slice(0, remaining)];
   paintOrchImages();
+}
+
+/** Attaches a captured screenshot data URL (e.g. Snap to Viby from Remote Screen) directly to the composer. @param {string} dataUrl */
+export function attachOrchImage(dataUrl) {
+  if (!dataUrl || state.orchImages.length >= MAX_ORCH_IMAGES) return;
+  state.orchImages = [...state.orchImages, dataUrl];
+  paintOrchImages();
+  parts.box?.focus();
 }
 
 function paintOrchImages() {

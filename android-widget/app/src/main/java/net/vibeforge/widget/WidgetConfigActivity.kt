@@ -9,7 +9,6 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
-import android.net.Uri
 import android.os.Bundle
 import android.view.View
 import android.view.ViewGroup
@@ -116,7 +115,7 @@ class WidgetConfigActivity : Activity() {
             val typed = VibeForgeStore.normalizeUrl(VibeForgeStore.splitLink(urlInput.text.toString()).first)
             val url = typed.ifEmpty { VibeForgeStore.getUrl(this) }
             if (url.isNotEmpty()) {
-                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(VibeForgeApi.deskLink(url))))
+                PwaLauncher.open(this, VibeForgeApi.deskLink(url))
             }
         }
     }

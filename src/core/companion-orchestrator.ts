@@ -74,6 +74,8 @@ export interface PhoneOrchestrator {
   hear: boolean;
   /** A call with Viby can be made from the phone: it hears, and Piper can speak Viby's answers. */
   call?: boolean;
+  /** This computer supports the live remote screen overlay (wayvnc on Wayland). */
+  screen?: boolean;
   activeThreadId?: string;
   threads?: OrchestratorThreadSummary[];
   hasMemory?: boolean;
@@ -86,6 +88,7 @@ export interface PhoneOrchestratorInput {
   live: readonly LiveSession[];
   hear: boolean;
   call?: boolean;
+  screen?: boolean;
   agents?: Array<{ id: string; name: string; engine: string; places?: string[]; skills?: string[] }>;
   skills?: Array<{ id: string; name: string; description?: string }>;
   tasks?: Array<{ id: string; title: string; status: string; agentId?: string | null; workspaceId?: string | null }>;
@@ -175,6 +178,7 @@ export function buildPhoneOrchestrator(input: PhoneOrchestratorInput): PhoneOrch
     copies: (input.view.copies ?? []).map((item) => ({ id: item.id, name: item.name, branch: item.branch })),
     hear: input.hear,
     ...(input.call ? { call: true } : {}),
+    ...(input.screen ? { screen: true } : {}),
     ...(input.view.activeThreadId ? { activeThreadId: input.view.activeThreadId } : {}),
     ...(input.view.threads?.length ? { threads: input.view.threads } : {}),
     ...(input.view.hasMemory ? { hasMemory: true } : {}),

@@ -1266,7 +1266,8 @@ html.keyboard .credit { display: none; }
 .orch-mine { color: var(--accent); font-size: 11.5px; font-weight: 500; }
 
 /* The mic: tap to talk and tap again, or hold. It glows while it listens. */
-.orch-composer .actions { flex-wrap: nowrap; }
+.orch-composer .actions { flex-wrap: wrap; gap: 6px; }
+.orch-composer .mic { width: 44px; }
 .orch-checks { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; }
 .orch-check-detail { border: 1px solid var(--line); border-radius: 10px; padding: 6px 10px; background: color-mix(in srgb, var(--bg-deep) 55%, transparent); }
 .orch-check-detail summary { cursor: pointer; font-size: 12px; color: var(--fg); }
@@ -1410,4 +1411,249 @@ html.keyboard .credit { display: none; }
 .call-hint { margin: 0; }
 .call-actions { display: flex; gap: 8px; }
 .call-actions > button { flex: 1 1 0; min-height: 52px; }
-.call-open { flex: none; padding-inline: 14px; }
+.call-open { flex: none; padding-inline: 11px; }
+.call-full { display: flex; flex-direction: column; gap: 14px; flex: 1 1 auto; min-height: 0; }
+.call-to-screen { flex: none; }
+
+/* Docked Viby Call pill floating over the live Remote Screen overlay. */
+.call-screen.docked {
+  inset: auto max(10px, env(safe-area-inset-right)) max(10px, env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left));
+  z-index: 75;
+  padding: 0;
+  background: transparent;
+  overflow: visible;
+  pointer-events: none;
+}
+.call-dock {
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  background: color-mix(in srgb, var(--bg) 92%, transparent);
+  backdrop-filter: blur(10px);
+  border: 1px solid color-mix(in srgb, var(--accent) 55%, var(--line));
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+}
+.call-screen.docked[data-phase="speaking"] .call-dock,
+.call-screen.docked[data-phase="hearing"] .call-dock { border-color: var(--amber); }
+.call-dock-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.call-dock-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.call-dock-meter { flex: none; }
+.call-dock-plan { display: flex; align-items: center; gap: 6px; padding-top: 6px; border-top: 1px solid var(--line); }
+.call-dock-actions { display: flex; gap: 6px; }
+.call-dock-actions > button { flex: 1 1 0; min-height: 36px; padding: 4px 8px; }
+
+/* Screen icon button on Viby's composer, matching the mic button's crisp square geometry. */
+.screen-open {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  padding: 0;
+}
+.screen-open.on {
+  border-color: var(--accent);
+  color: var(--amber);
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+/* Fullscreen edge-to-edge Remote Screen overlay (inspired by Mobile Remote by Max T Media, themed for VibeForge). */
+.screen-overlay {
+  position: fixed;
+  top: var(--vv-top, 0px);
+  left: 0;
+  right: 0;
+  height: var(--vv-height, 100%);
+  z-index: 65;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-deep);
+  padding-top: env(safe-area-inset-top);
+  padding-bottom: env(safe-area-inset-bottom);
+  padding-left: env(safe-area-inset-left);
+  padding-right: env(safe-area-inset-right);
+  user-select: none;
+  -webkit-user-select: none;
+}
+.screen-stage {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  background: #050506;
+}
+.screen-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+}
+.screen-ime {
+  position: fixed;
+  left: -9999px;
+  top: 0;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* Collapsible floating obsidian HUD bar over the live desktop. */
+.screen-hud {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  left: 8px;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  pointer-events: none;
+}
+.screen-hud-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  pointer-events: none;
+}
+.screen-chip {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 36px;
+  padding: 0 10px;
+  background: color-mix(in srgb, var(--bg) 84%, transparent);
+  backdrop-filter: blur(8px);
+  border: 1px solid var(--line-2);
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.screen-ro { margin-left: 2px; font-size: 10px; padding: 1px 6px; }
+.screen-hud-bar {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  background: color-mix(in srgb, var(--bg) 86%, transparent);
+  backdrop-filter: blur(8px);
+  border: 1px solid var(--line-2);
+}
+.screen-hud-btn {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-right: 1px solid var(--line);
+  background: transparent;
+  color: var(--fg);
+}
+.screen-hud-btn:last-child { border-right: 0; }
+.screen-hud-btn:active { background: var(--press-fill); }
+.screen-hud-btn.active { color: var(--amber); background: color-mix(in srgb, var(--accent) 20%, transparent); }
+.screen-hud-close:active { color: var(--bad); }
+.screen-hud-toggle {
+  pointer-events: auto;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 36px;
+  padding: 0;
+  border: 1px solid var(--line-2);
+  background: color-mix(in srgb, var(--bg) 84%, transparent);
+  backdrop-filter: blur(8px);
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.screen-toast {
+  position: absolute;
+  left: 50%;
+  top: 56px;
+  transform: translateX(-50%);
+  z-index: 6;
+  max-width: min(92vw, 380px);
+  padding: 7px 12px;
+  background: color-mix(in srgb, var(--card) 94%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 55%, var(--line));
+  color: var(--fg);
+  font-size: 11.5px;
+  text-align: center;
+  pointer-events: none;
+}
+
+.screen-status-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 8;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgba(5, 5, 6, 0.78);
+}
+.screen-status-card {
+  width: min(100%, 380px);
+  padding: 18px;
+  border-color: var(--line-2);
+}
+.screen-status-card h2 { margin: 0; font-size: 17px; }
+.screen-status-card p { margin: 0; }
+.screen-install-cmd {
+  margin: 0;
+  padding: 10px 12px;
+  background: var(--bg-deep);
+  border: 1px solid var(--line);
+  color: var(--amber);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  overflow-x: auto;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+/* Scrollable Extra Keys row above the mobile soft keyboard. */
+.screen-keys {
+  flex: none;
+  display: flex;
+  gap: 5px;
+  overflow-x: auto;
+  padding: 6px;
+  background: var(--bg);
+  border-top: 1px solid var(--line);
+  scrollbar-width: none;
+}
+.screen-keys::-webkit-scrollbar { display: none; }
+.screen-key {
+  flex: none;
+  min-width: 44px;
+  height: 38px;
+  padding: 0 10px;
+  border: 1px solid var(--line-2);
+  background: var(--card);
+  color: var(--fg);
+  font: 12px/1 var(--font-mono);
+  touch-action: none;
+}
+.screen-key:active { background: var(--press-fill); border-color: var(--accent); }
+.screen-mod[data-mod="once"] {
+  border-color: var(--amber);
+  color: var(--amber);
+  background: color-mix(in srgb, var(--amber) 14%, var(--card));
+}
+.screen-mod[data-mod="locked"] {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 700;
+}
+
+.screen-more-body { gap: 14px; }
+.screen-sheet-group { display: flex; flex-direction: column; gap: 6px; }
+.screen-pills { display: flex; flex-wrap: wrap; gap: 6px; }

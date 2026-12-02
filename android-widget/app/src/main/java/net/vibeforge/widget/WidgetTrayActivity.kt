@@ -7,7 +7,6 @@ import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Rect
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -925,15 +924,11 @@ class WidgetTrayActivity : Activity() {
         }
     }
 
-    /** Opens the computer's phone page at a place (VibeForgeApi's links), and closes the tray. */
+    /** Opens the computer's phone page at a place (VibeForgeApi's links), preferring the installed PWA, and closes the tray. */
     private fun openPage(link: (String) -> String) {
         val baseUrl = VibeForgeStore.getUrl(this).ifBlank { BuildConfig.DEFAULT_URL }.trimEnd('/')
         if (baseUrl.isNotEmpty()) {
-            startActivity(
-                Intent(Intent.ACTION_VIEW, Uri.parse(link(baseUrl))).apply {
-                    flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                }
-            )
+            PwaLauncher.open(this, link(baseUrl))
         }
         finishNoAnim()
     }

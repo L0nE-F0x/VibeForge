@@ -222,6 +222,7 @@ export const state = {
  * @property {HTMLButtonElement} micCancel
  * @property {HTMLDivElement} micNote
  * @property {HTMLButtonElement} mic
+ * @property {HTMLButtonElement} screenOpen Opens the live remote desktop overlay.
  * @property {HTMLButtonElement} callOpen Starts a call with Viby.
  * @property {HTMLButtonElement} say
  * @property {HTMLInputElement} orchImageInput

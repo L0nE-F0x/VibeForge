@@ -451,6 +451,15 @@ export interface PhoneReach {
   command?: string;
 }
 
+/** Remote screen readiness on this computer, for Settings → Phone step 5. */
+export interface PhoneScreenSetup {
+  available: boolean;
+  reason?: "no-wayvnc" | "no-wayland" | "unsupported-compositor";
+  installHint?: string;
+  compositor?: string;
+  monitors: number;
+}
+
 export interface PtySnapshot {
   ansi: string;
   /** The screen as text, for the phone. The window keeps using `ansi`. */
@@ -545,6 +554,8 @@ export interface DeskMethods {
   "companion.status": () => CompanionStatus;
   /** Where a phone can open the page, asked of this computer's Tailscale. Nothing is changed. */
   "companion.reach": () => PhoneReach;
+  /** Whether wayvnc and a supported Wayland compositor are ready for phone Remote Screen. */
+  "companion.screenStatus": () => PhoneScreenSetup;
   "engines.list": () => Engine[];
   "engines.recheck": () => Engine[];
   "engines.save": (rows: EngineRow[]) => Engine[];

@@ -51,6 +51,7 @@ const ENDED_SHOWN_MS = 2500;
  * @property {CallView | null} view
  * @property {number} timer
  * @property {boolean} ended
+ * @property {boolean} docked When true, renders as a compact floating pill over the live Remote Screen.
  * @property {boolean} sending
  * @property {{ id: string, source: AudioBufferSourceNode | null } | null} playing
  * @property {string} lastPlayed
@@ -70,6 +71,35 @@ const ENDED_SHOWN_MS = 2500;
 
 /** The call, while there is one. @type {Line | null} */
 let line = null;
+/** Optional callback registered by screen.js so the Call overlay can jump straight into Screen. @type {(() => void) | null} */
+let openScreenCb = null;
+/** Listeners notified when call starts, ends, or changes dock mode. @type {Set<() => void>} */
+const callListeners = new Set();
+
+/** @param {() => void} fn */
+export function setCallScreenOpener(fn) {
+  openScreenCb = fn;
+}
+
+/** @param {() => void} fn */
+export function onCallChange(fn) {
+  callListeners.add(fn);
+  return () => {
+    callListeners.delete(fn);
+  };
+}
+
+function notifyCallListeners() {
+  for (const fn of callListeners) fn();
+}
+
+/** Switches an active call between full-screen and compact floating dock over Remote Screen. @param {boolean} docked */
+export function setCallDocked(docked) {
+  if (!line || line.docked === docked) return;
+  line.docked = docked;
+  paint();
+  notifyCallListeners();
+}
 
 /** Whether this phone can make a call with the computer on show. */
 export function canCall() {
@@ -106,8 +136,8 @@ function ask(path, options = {}) {
   return call(path, { timeout: 30_000, ...options, computer: line.computer });
 }
 
-/** Starts a call. Made inside the tap itself, or iOS keeps the sound off. */
-export function startCall() {
+/** Starts a call. Made inside the tap itself, or iOS keeps the sound off. @param {{ docked?: boolean }} [opts] */
+export function startCall(opts = {}) {
   if (line || !canCall()) return;
   /** @type {AudioContext} */
   let ctx;
@@ -128,6 +158,7 @@ export function startCall() {
     view: null,
     timer: 0,
     ended: false,
+    docked: Boolean(opts.docked),
     sending: false,
     playing: null,
     lastPlayed: "",
@@ -147,6 +178,7 @@ export function startCall() {
   line = mine;
   document.body.append(ui.root);
   paint();
+  notifyCallListeners();
   update();
   void (async () => {
     try {
@@ -385,8 +417,15 @@ function end(why, quick) {
   mine.view = mine.view ? { ...mine.view, on: false } : null;
   paint();
   line = null;
+  notifyCallListeners();
   window.setTimeout(() => mine.ui.root.remove(), quick ? 600 : ENDED_SHOWN_MS);
   update();
+}
+
+/** Sends /go or /cancel for a waiting Viby plan straight from the docked Call pill over Screen. @param {"/go" | "/cancel"} cmd */
+function sendPlanWord(cmd) {
+  if (!line) return;
+  void ask("/api/orchestrator/ask", { method: "POST", body: JSON.stringify({ text: cmd }) }).catch(() => undefined);
 }
 
 function callScreen() {
@@ -401,16 +440,53 @@ function callScreen() {
   ui.skip = el("button", { class: "ghost", type: "button", hidden: true, onclick: () => skip() }, t("phone.call.skip"));
   ui.mute = el("button", { class: "ghost", type: "button", onclick: () => void mute() }, t("phone.call.mute"));
   ui.hangUp = el("button", { class: "btn call-hangup", type: "button", onclick: () => hangUp() }, t("phone.call.hangUp"));
-  ui.root = el(
+  ui.toScreen = el(
+    "button",
+    {
+      class: "ghost small-btn call-to-screen",
+      type: "button",
+      hidden: !state.orch?.screen || !openScreenCb,
+      onclick: () => {
+        setCallDocked(true);
+        openScreenCb?.();
+      },
+    },
+    t("phone.screen.open"),
+  );
+  // Compact docked view shown over Remote Screen so you can talk to Viby hands-free while viewing the desktop.
+  ui.dockLed = el("span", { class: "px working", "aria-hidden": "true" });
+  ui.dockText = el("span", { class: "grow call-dock-text" });
+  ui.dockMeter = el("span", { class: "meter call-dock-meter", "aria-hidden": "true" }, Array.from({ length: 6 }, () => el("i")));
+  ui.dockExpand = el("button", { class: "ghost small-btn", type: "button", onclick: () => setCallDocked(false) }, t("phone.screen.callExpand"));
+  ui.dockSkip = el("button", { class: "ghost small-btn", type: "button", hidden: true, onclick: () => skip() }, t("phone.call.skip"));
+  ui.dockMute = el("button", { class: "ghost small-btn", type: "button", onclick: () => void mute() }, t("phone.call.mute"));
+  ui.dockHang = el("button", { class: "btn small-btn", type: "button", onclick: () => hangUp() }, t("phone.call.hangUp"));
+  ui.dockGo = el("button", { class: "btn small-btn", type: "button", onclick: () => sendPlanWord("/go") }, t("phone.screen.callGo"));
+  ui.dockCancel = el("button", { class: "ghost small-btn", type: "button", onclick: () => sendPlanWord("/cancel") }, t("phone.screen.callCancel"));
+  ui.dockPlan = el("div", { class: "call-dock-plan", hidden: true }, el("span", { class: "small grow call-waiting" }, t("phone.call.waitingGo")), ui.dockGo, ui.dockCancel);
+  ui.dock = el(
     "div",
-    { class: "call-screen", role: "dialog", "aria-modal": "true", "aria-label": t("phone.call.title") },
-    el("div", { class: "call-head" }, el("span", { class: "call-mark", "aria-hidden": "true" }, brandMark()), el("h2", {}, t("phone.call.title"))),
+    { class: "call-dock", hidden: true },
+    el("div", { class: "call-dock-row" }, ui.dockLed, ui.dockText, ui.dockMeter),
+    ui.dockPlan,
+    el("div", { class: "call-dock-actions" }, ui.dockExpand, ui.dockSkip, ui.dockMute, ui.dockHang),
+  );
+  ui.full = el(
+    "div",
+    { class: "call-full" },
+    el("div", { class: "call-head" }, el("span", { class: "call-mark", "aria-hidden": "true" }, brandMark()), el("h2", { class: "grow" }, t("phone.call.title")), ui.toScreen),
     ui.status,
     ui.meter,
     el("div", { class: "call-lines" }, ui.heard, ui.said),
     ui.waiting,
     ui.hint,
     el("div", { class: "call-actions" }, ui.skip, ui.mute, ui.hangUp),
+  );
+  ui.root = el(
+    "div",
+    { class: "call-screen", role: "dialog", "aria-modal": "true", "aria-label": t("phone.call.title") },
+    ui.full,
+    ui.dock,
   );
   return ui;
 }
@@ -433,8 +509,14 @@ function paint() {
   if (!mine) return;
   const { ui, view } = mine;
   const status = statusOf(mine);
+  const phase = !view?.on ? "off" : mine.playing ? "speaking" : mine.speech ? "hearing" : view.phase;
   ui.status.textContent = status;
-  ui.root.dataset.phase = !view?.on ? "off" : mine.playing ? "speaking" : mine.speech ? "hearing" : view.phase;
+  ui.root.dataset.phase = phase;
+  ui.root.classList.toggle("docked", mine.docked);
+  ui.root.setAttribute("aria-modal", mine.docked ? "false" : "true");
+  ui.full.hidden = mine.docked;
+  ui.dock.hidden = !mine.docked;
+  ui.toScreen.hidden = !state.orch?.screen || !openScreenCb;
   ui.heard.hidden = !view?.heard;
   ui.heard.replaceChildren(el("strong", {}, `${t("phone.call.you")}: `), view?.heard ?? "");
   ui.said.hidden = !view?.said;
@@ -445,6 +527,15 @@ function paint() {
   ui.mute.textContent = view?.muted ? t("phone.call.unmute") : t("phone.call.mute");
   ui.mute.setAttribute("aria-pressed", String(Boolean(view?.muted)));
   ui.hangUp.hidden = mine.ended;
+  // Docked pill state
+  ui.dockLed.className = `px ${phase === "speaking" || phase === "hearing" ? "waiting" : phase === "off" ? "done" : "working"}`;
+  const linePreview = mine.playing && view?.said ? `Viby: ${view.said}` : view?.heard && (phase === "thinking" || phase === "transcribing") ? `${t("phone.call.you")}: ${view.heard}` : status;
+  ui.dockText.textContent = linePreview;
+  ui.dockPlan.hidden = !view?.waiting;
+  ui.dockSkip.hidden = !mine.playing;
+  ui.dockMute.hidden = !view?.on;
+  ui.dockMute.textContent = view?.muted ? t("phone.call.unmute") : t("phone.call.mute");
+  ui.dockHang.hidden = mine.ended;
   paintLevel();
 }
 
@@ -457,5 +548,11 @@ function paintLevel() {
   for (const cell of mine.ui.meter.querySelectorAll("i")) {
     cell.classList.toggle("on", index < cells);
     index += 1;
+  }
+  const dockCells = listening ? Math.round(mine.level * 6) : 0;
+  let di = 0;
+  for (const cell of mine.ui.dockMeter.querySelectorAll("i")) {
+    cell.classList.toggle("on", di < dockCells);
+    di += 1;
   }
 }

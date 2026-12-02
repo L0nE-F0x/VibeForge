@@ -78,6 +78,43 @@ document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") void refresh();
 });
 
+const initialHref = window.location.href;
+
+/**
+ * Handles warm launches from the Android widget while the installed PWA is already open
+ * (`launch_handler: focus-existing`), switching straight to the tapped session, plan, or view
+ * without reloading the page.
+ */
+function listenLaunchQueue() {
+  const queue = /** @type {Window & { launchQueue?: { setConsumer: (cb: (params: { targetURL?: string }) => void) => void } }} */ (window).launchQueue;
+  if (!queue?.setConsumer) return;
+  let skipBootUrl = initialHref;
+  const clearSkip = window.setTimeout(() => {
+    skipBootUrl = "";
+  }, 1000);
+  queue.setConsumer((params) => {
+    const target = typeof params?.targetURL === "string" ? params.targetURL : "";
+    if (skipBootUrl && target === skipBootUrl) {
+      skipBootUrl = "";
+      window.clearTimeout(clearSkip);
+      return;
+    }
+    skipBootUrl = "";
+    window.clearTimeout(clearSkip);
+    if (!target) return;
+    const prevView = state.view;
+    const prevPty = state.sessionQuery.ptyId;
+    const prevRun = state.sessionQuery.runId;
+    if (!followLink(target)) return;
+    const changed = state.view !== prevView || state.sessionQuery.ptyId !== prevPty || state.sessionQuery.runId !== prevRun;
+    if (changed && window.history?.pushState) {
+      window.history.pushState({ view: state.view, sessionQuery: { ...state.sessionQuery } }, "");
+    }
+    show();
+    if (state.token) void refresh();
+  });
+}
+
 void loadWords()
   // A link from Settings → Phone pairs the phone before the first page shows.
   .then(() => pairFromLink())
@@ -86,6 +123,7 @@ void loadWords()
     followLink();
     show();
     listenHistory();
+    listenLaunchQueue();
     offerInstall();
     if (state.token) void refresh();
   });

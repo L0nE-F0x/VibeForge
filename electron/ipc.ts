@@ -27,6 +27,7 @@ import { isSyncMode } from "../src/core/sync/protocol.js";
 import { adoptShellPath, omarchyDoNotDisturb, openPath, osDescription } from "./system.js";
 import type { Call } from "./call.js";
 import type { PhoneLine } from "./phone-call.js";
+import type { PhoneScreen } from "./phone-screen.js";
 import { Chimes } from "./chimes.js";
 import { probeComputer } from "./computer.js";
 import { isIpcAllowedWhileLocked, type SecurityController } from "./security.js";
@@ -50,6 +51,8 @@ export interface IpcParts {
   call: Call;
   /** A call made from the phone: it ends when one starts at the computer. */
   phoneLine?: Pick<PhoneLine, "stop">;
+  /** Remote desktop screen stream readiness for Settings → Phone. */
+  phoneScreen?: Pick<PhoneScreen, "status">;
   dock: Dock;
   sync: Sync;
   notify: Notify;
@@ -245,6 +248,17 @@ function handlers(ctx: MainContext, parts: IpcParts): Handlers {
     "companion.reach": async () => {
       const port = s().getSettings().companion.port;
       return { ...(await phoneReach(port)), command: serveCommand(port) };
+    },
+    "companion.screenStatus": async () => {
+      if (!parts.phoneScreen) return { available: false, reason: "no-wayland" as const, monitors: 0 };
+      const st = await parts.phoneScreen.status();
+      return {
+        available: st.available,
+        ...(st.reason ? { reason: st.reason } : {}),
+        ...(st.installHint ? { installHint: st.installHint } : {}),
+        ...(st.compositor ? { compositor: st.compositor } : {}),
+        monitors: st.monitors.length,
+      };
     },
     "engines.list": () => s().listEngines(),
     "engines.recheck": async () => {

@@ -1,6 +1,6 @@
 import { Check, Copy, ExternalLink, Eye, EyeOff, QrCode, RefreshCw } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
-import type { CompanionStatus, PhoneReach, Settings } from "../../shared/api.js";
+import type { CompanionStatus, PhoneReach, PhoneScreenSetup, Settings } from "../../shared/api.js";
 import { qrCode, qrPath } from "../../shared/qr.js";
 
 type CompanionSettings = Settings["companion"];
@@ -70,6 +70,7 @@ export function CompanionCard() {
   const settings = useSettings().data;
   const [status, setStatus] = useState<CompanionStatus | null>(null);
   const [reach, setReach] = useState<PhoneReach | null>(null);
+  const [screen, setScreen] = useState<PhoneScreenSetup | null>(null);
   const [shown, setShown] = useState(false);
   const [qr, setQr] = useState(false);
   const [save] = useAction(async (companion: CompanionSettings) => call("settings.save", { companion }), t("companion.saveFailed"));
@@ -82,6 +83,7 @@ export function CompanionCard() {
     if (!settings?.companion.enabled) {
       setStatus(null);
       setReach(null);
+      setScreen(null);
       return;
     }
     let gone = false;
@@ -91,13 +93,19 @@ export function CompanionCard() {
           if (!gone) setStatus(next);
         })
         .catch(() => undefined);
-    // Slower than the page's own state: it runs `tailscale` twice, and changes only when a step is done.
-    const look = () =>
+    // Slower than the page's own state: it runs `tailscale` and checks `wayvnc`, changing only when a step is done.
+    const look = () => {
       void call("companion.reach")
         .then((next) => {
           if (!gone) setReach(next);
         })
         .catch(() => undefined);
+      void call("companion.screenStatus")
+        .then((next) => {
+          if (!gone) setScreen(next);
+        })
+        .catch(() => undefined);
+    };
     // Neither runs while the window is hidden: nobody is looking at the steps then.
     const stopLoad = pollWhileShown(load, 2000);
     const stopLook = pollWhileShown(look, 4000);
@@ -268,6 +276,24 @@ export function CompanionCard() {
                   )}
                 </div>
               ) : null}
+            </Step>
+            <Step n={5} done={Boolean(screen?.available)} title={t("companion.step5")}>
+              {!screen ? null : screen.available ? (
+                <>
+                  <span className="step-text">{t("companion.screenReady", { compositor: screen.compositor || "Wayland" })}</span>
+                  <span className="step-text">{t("companion.screenHow")}</span>
+                </>
+              ) : screen.reason === "no-wayvnc" ? (
+                <>
+                  <span className="step-text">{t("companion.screenMissing")}</span>
+                  <Command text={screen.installHint || "sudo pacman -S wayvnc"} onCopy={copy} label={t("companion.copy")} />
+                  <span className="step-text">{t("companion.screenZeroConfig")}</span>
+                </>
+              ) : screen.reason === "unsupported-compositor" ? (
+                <span className="step-text">{t("companion.screenUnsupported", { compositor: screen.compositor || "Wayland" })}</span>
+              ) : (
+                <span className="step-text">{t("companion.screenNoWayland")}</span>
+              )}
             </Step>
           </>
         ) : null}

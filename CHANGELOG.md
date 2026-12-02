@@ -6,6 +6,29 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+## [3.21.0] - 2026-12-03
+
+**3.21.0: live Remote Screen inside the phone companion (even while on a voice call with Viby), guided setup in Settings → Phone, and Android widget v2.2.2 launching straight into the installed full-screen PWA.**
+
+### Added
+
+- **Remote Screen in the phone companion PWA.** Tap the new **Screen** icon beside **Call** on the Viby tab to stream and control your live Wayland (Hyprland or Sway) desktop over the same private Tailscale Serve connection — zero extra ports or passwords. VibeForge spawns a private, on-demand `wayvnc` over a `0700` UNIX socket only while you're viewing and tears it down automatically on close, idle, App Lock, or quit. Includes:
+  - Native RFB 3.8 decoding (Tight JPEG/Fill/Palette/Gradient, ZRLE, CopyRect, Raw, live resize) over a zero-dependency RFC 6455 WebSocket bridge with single-use 15-second tickets, same-origin checks, Tailscale Funnel blocking, Read-Only Phone Mode input blocking, and live App Lock pause enforcement.
+  - **Touchpad** and **Direct** multi-touch gesture modes, pinch-to-zoom, two-finger scroll, phone keyboard input, and a scrollable **Extra Keys** bar (`Esc`, `Tab`, sticky `Ctrl`/`Alt`/`Super`/`Shift` with Off/Once/Locked + long-press solo tap, `^C`, repeatable arrows/Backspace/Delete, `F1–F12`).
+  - **Simultaneous Viby Voice Call + Remote Screen:** stay on a live voice call in a floating docked pill over the desktop with Mute, Skip, Hang up, and one-tap **Go / Cancel** plan buttons, or flip directly from Call into Screen.
+  - **Snap → Viby:** capture the current desktop frame as a PNG and drop it straight into Viby's composer.
+  - **Desktop controls:** quality presets (`Fast` / `Balanced` / `Sharp`), multi-monitor switcher, Hyprland/Sway workspace switcher, **Focus VibeForge**, two-way clipboard, and guarded **Lock PC** / **Shut down PC** actions.
+  - Remote screen architecture, RFB streaming, and mobile touch gestures are inspired by [Mobile Remote](https://github.com/maxamillionthieme-a11y/mobile-remote) by **Max T Media** (MIT License).
+- **Guided Remote Screen step in Settings → Phone.** Step 5 checks automatically whether `wayvnc` and a supported wlroots Wayland compositor are ready, ticking itself off once `wayvnc` is installed or showing a one-click copyable install command (`sudo pacman -S wayvnc`, etc.) when missing. Translated across all 7 languages, along with updated in-app Tour and Help copy.
+
+### Fixed
+
+- **Android widget (`widget-v2.2.2`) opens the installed full-screen VibeForge PWA directly.** Tapping an active session, waiting plan, or Viby from the widget bar or expanded tray now routes directly into the installed edge-to-edge WebAPK PWA via Chrome's installed-PWA launch path and `window.launchQueue` (`focus-existing`), instead of opening a Chrome browser tab with an address bar (falling back cleanly to the browser when the PWA is not installed).
+
+### Changed
+
+- **Website and docs updated for 3.21.0.** Added a Remote Screen showcase card and updated the Phone, Android widget, Tour, README, SECURITY, and Principles docs, plus polished landing-page copy to speak cleanly to readers ("on your machine" / "on your computer").
+
 ## [3.20.1] - 2026-12-02
 
 **3.20.1: Streamer Mode hides the last folders that still showed, and the tour knows about Security & privacy.**
@@ -1542,7 +1565,8 @@ curl -fsSL https://vibe-forge.net/install | bash
 
 The installer now installs the newest release rather than the latest commit.
 
-[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.20.1...HEAD
+[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.21.0...HEAD
+[3.21.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.21.0
 [3.20.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.20.1
 [3.20.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.20.0
 [3.19.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.19.1

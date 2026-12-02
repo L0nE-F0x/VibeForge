@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import os from "node:os";
 import type { PhoneLine } from "./phone-call.js";
+import type { PhoneScreen } from "./phone-screen.js";
 import { PHONE_KEYS, sameMenu, screenMenu, type PhoneKeyName } from "../src/core/companion-keys.js";
 import { buildDesk, COMPANION_RECENT_MS, deviceFor, deviceKeyHash, isCodingSession, newDeviceKey, shellForegroundEngine, tailText, type DeskPayload, type DeskRun } from "../src/core/companion.js";
 import { CompanionHttpError, startCompanionHttp, type CompanionActions, type CompanionHttp, type LaunchResult, type OrchestratorActions, type SessionPayload } from "../src/core/companion-http.js";
@@ -38,6 +39,8 @@ export interface CompanionWire {
   version?: string;
   /** A call with Viby made from the phone. */
   line?: PhoneLine;
+  /** Live remote screen stream from the phone (wayvnc). */
+  screen?: PhoneScreen;
   /** Decrypts `KEYRING_TOKEN_SENTINEL` when stored in OS Keyring. */
   resolveToken?: (stored: string) => string;
   /** Read-only Phone Mode (monitoring allowed, mutating POSTs blocked with 403). */
@@ -205,6 +208,7 @@ function actionsFor(wire: CompanionWire): CompanionActions {
     plans: () => wire.plans(),
     orchestrator: orchestratorFor(wire),
     ...(wire.line ? { call: wire.line } : {}),
+    ...(wire.screen ? { screen: wire.screen } : {}),
     hear: async (pcm) => {
       const workspaces = service.listWorkspaces().workspaces.map((item) => item.name);
       const prompt = vocabularyPrompt(
@@ -227,7 +231,7 @@ function actionsFor(wire: CompanionWire): CompanionActions {
 const HEAR_CHECK_MS = 10_000;
 
 /** The desktop's Orchestrator view, as the phone works it: the same desk, the same calls. */
-export function orchestratorFor(wire: Pick<CompanionWire, "service" | "canHear" | "log" | "line" | "isStepUpActive" | "onAudit">): OrchestratorActions {
+export function orchestratorFor(wire: Pick<CompanionWire, "service" | "canHear" | "log" | "line" | "screen" | "isStepUpActive" | "onAudit">): OrchestratorActions {
   const service = wire.service;
   let hearing = { at: 0, can: false };
   return {
@@ -241,6 +245,7 @@ export function orchestratorFor(wire: Pick<CompanionWire, "service" | "canHear" 
         live: service.liveForView(),
         hear: hearing.can,
         call: hearing.can && Boolean(wire.line?.canTalk()),
+        screen: Boolean(wire.screen),
         agents: service.listAgents().map((a) => ({ id: a.id, name: a.name, engine: a.engine, places: a.places, skills: a.skills })),
         skills: service.listSkills().map((s) => ({ id: s.id, name: s.name, description: s.description })),
         tasks: service.listTasks().map((t) => ({ id: t.id, title: t.title, status: t.status, agentId: t.agentId, workspaceId: t.workspaceId })),

@@ -433,10 +433,10 @@ describe("a phone that shows more than one computer", () => {
   });
 
   it("lets the page send requests to its own tailnet's machines only", () => {
-    expect(connectSources(desktop)).toBe("'self' https://*.tail1234.ts.net:*");
-    expect(connectSources("Studio.Tail1234.TS.NET:8443")).toBe("'self' https://*.tail1234.ts.net:*");
-    expect(connectSources("127.0.0.1:4737")).toBe("'self' http://127.0.0.1:* http://localhost:*");
-    expect(connectSources("localhost")).toBe("'self' http://127.0.0.1:* http://localhost:*");
+    expect(connectSources(desktop)).toBe("'self' https://*.tail1234.ts.net:* wss://*.tail1234.ts.net:*");
+    expect(connectSources("Studio.Tail1234.TS.NET:8443")).toBe("'self' https://*.tail1234.ts.net:* wss://*.tail1234.ts.net:*");
+    expect(connectSources("127.0.0.1:4737")).toBe("'self' http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*");
+    expect(connectSources("localhost")).toBe("'self' http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*");
     for (const host of [undefined, "", "evil.example", "ts.net"]) expect(connectSources(host), String(host)).toBe("'self'");
   });
 
@@ -475,7 +475,7 @@ describe("a phone that shows more than one computer", () => {
       // The page's own files are for the computer they came from: nothing lets another page read them.
       const page = await request(server.port, "/", { host: desktop, headers: { Origin: laptop } });
       expect(page.headers["access-control-allow-origin"]).toBeUndefined();
-      expect(page.headers["content-security-policy"]).toContain("connect-src 'self' https://*.tail1234.ts.net:*;");
+      expect(page.headers["content-security-policy"]).toContain("connect-src 'self' https://*.tail1234.ts.net:* wss://*.tail1234.ts.net:*;");
       expect(page.raw.toString("utf8")).not.toContain("vibeforge-version");
       const tooBigPair = await request(server.port, "/api/pair", {
         method: "POST",
@@ -485,7 +485,7 @@ describe("a phone that shows more than one computer", () => {
       });
       expect(tooBigPair.status).toBe(413);
       const local = await request(server.port, "/");
-      expect(local.headers["content-security-policy"]).toContain("connect-src 'self' http://127.0.0.1:* http://localhost:*;");
+      expect(local.headers["content-security-policy"]).toContain("connect-src 'self' http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*;");
       const script = await request(server.port, "/app.js", { host: desktop });
       expect(script.raw.toString("utf8")).toBe(fs.readFileSync(path.join(import.meta.dirname, "../../companion/app.js"), "utf8"));
     } finally {
@@ -548,8 +548,14 @@ describe("the phone page's own files", () => {
       const manifestRes = await request(server.port, "/manifest.webmanifest");
       expect(manifestRes.status).toBe(200);
       const manifest = JSON.parse(manifestRes.raw.toString("utf8")) as {
+        id?: string;
+        display?: string;
+        launch_handler?: { client_mode?: string[] };
         icons: Array<{ src: string; sizes: string; type: string; purpose?: string }>;
       };
+      expect(manifest.id).toBe("/");
+      expect(manifest.display).toBe("fullscreen");
+      expect(manifest.launch_handler?.client_mode).toContain("focus-existing");
       expect(manifest.icons.some((entry) => entry.purpose === "any" && entry.sizes === "512x512")).toBe(true);
       expect(manifest.icons.some((entry) => entry.purpose === "maskable" && entry.sizes === "512x512")).toBe(true);
 

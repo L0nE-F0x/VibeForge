@@ -149,7 +149,7 @@ describe("a link that opens the phone page at one place (the Android widget's)",
     const window = { location: address, history: { replaceState: (_s: unknown, _t: string, to: string) => (address.href = new URL(to, address.href).href) } };
     const context = vm.createContext({ window, localStorage, URL });
     vm.runInContext(script, context);
-    return { page: context.page as { followLink(): boolean; state: LinkState; switched: string[] }, address };
+    return { page: context.page as { followLink(href?: string): boolean; state: LinkState; switched: string[] }, address };
   }
 
   const home = "https://desktop.tail1234.ts.net";
@@ -193,6 +193,15 @@ describe("a link that opens the phone page at one place (the Android widget's)",
       expect(page.followLink(), href).toBe(false);
       expect(page.state.view, href).toBe("home");
     }
+  });
+
+  it("follows an explicit targetURL from launchQueue without touching the address bar", () => {
+    const { page, address } = opened(`${home}/`, paired);
+    expect(page.followLink(`${home}/?ptyId=p9&runId=r12`)).toBe(true);
+    expect(page.state).toMatchObject({ view: "session", sessionQuery: { ptyId: "p9", runId: "r12" }, session: null });
+    expect(address.href).toBe(`${home}/`);
+    expect(page.followLink(`${home}/`)).toBe(false);
+    expect(page.followLink("http://[bad")).toBe(false);
   });
 });
 

@@ -10,7 +10,7 @@ The widget is a one-row bar. It shows how many coding CLIs are waiting for you o
 - the plan Viby has waiting, with **Go** and **Cancel** (each takes a second tap to confirm)
 - your plan limits
 
-Tapping a session, the waiting plan or Viby opens the phone page at that place. If the widget holds more than one computer, you can switch between them in the tray.
+Tapping a session, the waiting plan or Viby opens your installed full-screen VibeForge PWA directly at that place (falling back to your browser if the PWA is not installed yet). If the widget holds more than one computer, you can switch between them in the tray.
 
 It only shows what the phone page shows, and only while it can reach your computer.
 

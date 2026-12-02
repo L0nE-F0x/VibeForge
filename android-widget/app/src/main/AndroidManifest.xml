@@ -14,6 +14,26 @@
     <!-- The scan screen is upright; that asks nothing of the phone. -->
     <uses-feature android:name="android.hardware.screen.portrait" android:required="false" />
 
+    <!-- Discover an installed VibeForge PWA (WebAPK) for the user's computer so taps open it
+         edge-to-edge instead of a Chrome browser tab. WebAPKs have dynamic package names and
+         user-chosen hosts (*.ts.net), and every installed WebAPK exposes a launcher activity. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="https" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="http" />
+        </intent>
+    </queries>
+
     <application
         android:allowBackup="false"
         android:icon="@drawable/ic_launcher"
@@ -57,6 +77,14 @@
             android:taskAffinity=""
             android:theme="@style/Theme.VibeForge.TrayOverlay"
             android:windowSoftInputMode="adjustResize" />
+
+        <activity
+            android:name=".OpenPageActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@style/Theme.VibeForge.TransparentTrampoline" />
 
         <receiver
             android:name=".VibeForgeWidgetProvider"
