@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+## [3.20.1] - 2026-12-02
+
+**3.20.1: Streamer Mode hides the last folders that still showed, and the tour knows about Security & privacy.**
+
 ### Changed
 
 - **The tour knows about Security & privacy.** The tour's Settings card names **Security & privacy** (App Lock, hiding paths and codes while you stream, Emergency Lockdown) with its three keys, and its rail card says what the **Privacy** button at the foot of the rail means.
@@ -1538,7 +1542,8 @@ curl -fsSL https://vibe-forge.net/install | bash
 
 The installer now installs the newest release rather than the latest commit.
 
-[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.20.0...HEAD
+[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.20.1...HEAD
+[3.20.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.20.1
 [3.20.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.20.0
 [3.19.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.19.1
 [3.19.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.19.0
