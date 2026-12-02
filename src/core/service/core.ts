@@ -904,6 +904,10 @@ export class ServiceCore {
       });
       if (this.closed) return;
     }
+    if (this.store.readSettings().security.secretScrubbing && run.dir) {
+      await scrubRunDir(run.dir).catch(() => undefined);
+      if (this.closed) return;
+    }
     const latest = this.store.getRun(runId) ?? run;
     const before = this.gitAtStart.get(runId);
     this.gitAtStart.delete(runId);
@@ -922,10 +926,6 @@ export class ServiceCore {
       result,
       changes: (before !== undefined && before === git) || untouched ? "No changes" : summarizeSnapshot(git),
     });
-    if (this.store.readSettings().security.secretScrubbing && finished.dir) {
-      await scrubRunDir(finished.dir).catch(() => undefined);
-      if (this.closed) return;
-    }
     this.indexText(finished);
     if (finished.taskId) {
       const task = this.store.getTask(finished.taskId);
