@@ -306,6 +306,11 @@ const FULL_STEPS: Step[] = [
     target: ['[data-tour="settings"]'],
     side: "right",
     icon: Settings,
+    keys: [
+      [shortcutKeys("app.lock"), "shortcuts.lockNow"],
+      [shortcutKeys("app.privacy"), "shortcuts.privacyMode"],
+      [shortcutKeys("app.lockdown"), "shortcuts.lockdown"],
+    ],
   },
   {
     id: "which",
