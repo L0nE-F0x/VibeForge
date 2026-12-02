@@ -6,10 +6,11 @@ In scope:
 
 - **The phone page's server** on `127.0.0.1:4737`: its pairing code, its API, and anything it lets a phone do to a terminal.
 - **Workspace sync** (Settings → Sync): the private Syncthing VibeForge runs on port 22737 once sync is on, how machines are paired, what a paired machine can make this one do, and how the bundled Syncthing is fetched and checked. A flaw in Syncthing itself goes to [Syncthing](https://syncthing.net/security/); tell us too, so the pinned version moves.
-- **The control socket** that `vibeforge tell`, `task`, `apply` and `--voice` use.
+- **The control socket** that `vibeforge tell`, `task`, `apply` and `--voice` use, and its **Full** / **Voice only** / **Off** setting.
 - **The update path**: the release check, the installer behind `vibe-forge.net/install`, and the in-app Update.
 - **The window**: what a web page in the browser dock, a run's output or a file on disk can make the app do.
+- **Settings → Security & privacy**: App Lock (getting past the lock, or reaching workspaces through the app while it's locked), Step-Up Auth (making one of the changes it guards without the passcode), Emergency Lockdown leaving a door open, Privacy / Streamer Mode showing what it masks, secret scrubbing missing a secret in saved run logs or diagnostics, the audit log and its file permissions, Protected paths letting Viby, a routine or a copy's setup reach a protected file, Strict Offline letting VibeForge itself reach the network, and secrets sealed with the system keyring (`keyring.json`, or the owner-only fallback).
 
-Out of scope: what a coding CLI does with its own shell (allowed folders are a policy, not a sandbox), and bugs in the CLIs themselves.
+Out of scope: what a coding CLI does with its own shell (allowed folders and Protected paths are a policy, not a sandbox), someone who already has your user account (App Lock guards VibeForge, not your files), and bugs in the CLIs themselves.
 
 You'll get a first answer within a week. Fixes go into the next release, with credit in the changelog unless you'd rather not.
