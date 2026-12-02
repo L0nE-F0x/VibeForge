@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+### Changed
+
+- **The tour knows about Security & privacy.** The tour's Settings card names **Security & privacy** (App Lock, hiding paths and codes while you stream, Emergency Lockdown) with its three keys, and its rail card says what the **Privacy** button at the foot of the rail means.
+
 ## [3.20.0] - 2026-12-02
 
 **3.20.0: App Lock, Privacy / Streamer Mode, and a local Security & privacy suite.**
