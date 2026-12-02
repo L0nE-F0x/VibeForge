@@ -1,8 +1,8 @@
 import { GitBranch } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { BranchList, Workspace, WorkspaceFile } from "../../shared/api.js";
-import { tildify } from "../../shared/text.js";
-import { call, errorText, useAppInfo } from "../api.js";
+import { call, errorText } from "../api.js";
+import { useShownPath } from "../privacy.js";
 import { tipProps } from "../components/Tooltip.js";
 import { Button, Input, Modal, Skeleton } from "../components/ui.js";
 import { Rich } from "../i18n/Rich.js";
@@ -23,7 +23,7 @@ export function BranchDialog({
   onOpened: (file: WorkspaceFile) => void;
 }) {
   const t = useT();
-  const home = useAppInfo().data?.home ?? "";
+  const shownPath = useShownPath();
   const [list, setList] = useState<BranchList | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const [query, setQuery] = useState("");
@@ -102,7 +102,7 @@ export function BranchDialog({
                   disabled={branch.current}
                   onClick={() => !branch.current && setChosen(branch.name)}
                   onDoubleClick={() => !branch.current && void openBranch(branch.name)}
-                  {...tipProps(branch.checkout ? tildify(branch.checkout, home) : branch.commit, { side: "left" })}
+                  {...tipProps(branch.checkout ? shownPath(branch.checkout) : branch.commit, { side: "left" })}
                 >
                   <GitBranch size={14} className="faint" />
                   <span className="vstack grow" style={{ gap: 0 }}>

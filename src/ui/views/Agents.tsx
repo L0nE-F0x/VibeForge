@@ -21,8 +21,9 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useChatAttention } from "../attention.js";
 import type { Agent, AgentTier, ChatView, Engine } from "../../shared/api.js";
 import { type MemoryProposal, withAppendedLines } from "../../shared/memory.js";
-import { dayKey, listText, tildify } from "../../shared/text.js";
-import { call, useAgents, useAppInfo, useChats, useEngines, useInbox, useLive, useQuery, useSettings, useSkills } from "../api.js";
+import { dayKey, listText } from "../../shared/text.js";
+import { call, useAgents, useChats, useEngines, useInbox, useLive, useQuery, useSettings, useSkills } from "../api.js";
+import { useShownPath } from "../privacy.js";
 import { autosaveDue, oneLine } from "../autosave.js";
 import { forgetDraft, useDraftState } from "../drafts.js";
 import { SessionPane } from "../components/Session.js";
@@ -361,15 +362,16 @@ export function AgentsView({ route }: { route: Extract<Route, { view: "agents" }
 
 // ------------------------------------------------------------------ create
 
-function FolderList({ places, onRemove, home }: { places: string[]; onRemove?: (place: string) => void; home: string }) {
+function FolderList({ places, onRemove }: { places: string[]; onRemove?: (place: string) => void }) {
   const t = useT();
+  const shownPath = useShownPath();
   const exists = useQuery(`exists:${places.join("|")}`, [], async () => Promise.all(places.map((place) => call("app.pathExists", place))));
   return (
     <div className="vstack" style={{ gap: 6 }}>
       {places.map((place, index) => (
         <div key={place} className="card hstack" style={{ padding: "8px 10px" }}>
           <FolderOpen size={14} className={exists.data?.[index] === false ? undefined : "accent-text"} style={exists.data?.[index] === false ? { color: "var(--red)" } : undefined} />
-          <span className="mono truncate grow">{tildify(place, home)}</span>
+          <span className="mono truncate grow">{shownPath(place)}</span>
           {exists.data?.[index] === false && <Chip tone="bad">{t("common.missing")}</Chip>}
           <Button size="sm" variant="ghost" icon={FolderOpen} title={t("common.open")} onClick={() => void call("app.openPath", place)} />
           {onRemove && <Button size="sm" variant="ghost" icon={X} title={t("common.remove")} onClick={() => onRemove(place)} />}
@@ -386,7 +388,6 @@ function NewAgent({ onClose, onCreated }: { onClose: () => void; onCreated: (age
   const { go } = useNav();
   const engines = useEngines().data ?? [];
   const settings = useSettings().data;
-  const home = useAppInfo().data?.home ?? "";
   const available = engines.filter((engine) => engine.available);
   // Kept as a draft, as a new task, skill or routine is: Esc or a click outside doesn't lose a long brief.
   const [form, setForm] = useDraftState(NEW_AGENT_DRAFT, { name: "", brief: "", engine: "", places: [] as string[], allowRoutines: true, goodAt: "" });
@@ -498,7 +499,7 @@ function NewAgent({ onClose, onCreated }: { onClose: () => void; onCreated: (age
       </Field>
       <SecretNote />
       <Field label={t("agents.folders")} hint={t("agents.foldersHint")}>
-        {places.length > 0 && <FolderList places={places} home={home} onRemove={(place) => setPlaces((prev) => prev.filter((item) => item !== place))} />}
+        {places.length > 0 && <FolderList places={places} onRemove={(place) => setPlaces((prev) => prev.filter((item) => item !== place))} />}
         <div>
           <Button icon={FolderPlus} onClick={() => void pick()}>
             {t("agents.addFolder")}
@@ -885,7 +886,6 @@ function SkillsTab({ agent }: { agent: Agent }) {
 
 function FoldersTab({ agent }: { agent: Agent }) {
   const t = useT();
-  const home = useAppInfo().data?.home ?? "";
   const [add] = useAction(async () => {
     const folder = await call("app.pickFolder", t("agents.allowIn", { name: agent.name }));
     if (folder) await call("agents.save", { ...agent, places: [...agent.places, folder] });
@@ -898,7 +898,7 @@ function FoldersTab({ agent }: { agent: Agent }) {
       <div className="vstack page-narrow" style={{ gap: 12 }}>
         <Notice icon={FolderOpen}>{t("agents.foldersNote")}</Notice>
         {agent.places.length === 0 && <Notice tone="warn">{t("library.noFolderHere")}</Notice>}
-        <FolderList places={agent.places} home={home} onRemove={agent.places.length > 1 ? (place) => void remove(place) : undefined} />
+        <FolderList places={agent.places} onRemove={agent.places.length > 1 ? (place) => void remove(place) : undefined} />
         <WaitingFolders agent={agent} />
         <div>
           <Button icon={FolderPlus} onClick={() => void add()}>

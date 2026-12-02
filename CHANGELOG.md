@@ -10,6 +10,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 - **The tour knows about Security & privacy.** The tour's Settings card names **Security & privacy** (App Lock, hiding paths and codes while you stream, Emergency Lockdown) with its three keys, and its rail card says what the **Privacy** button at the foot of the rail means.
 
+### Fixed
+
+- **Streamer Mode masks every folder that names a project.** With Privacy / Streamer Mode on, the Files panel beside your terminals still showed the workspace's folder (and its full path, user name included, in the tooltip), and so did a run's details, an agent's allowed folders and the branch picker's tooltip. They're masked now, like the rest of the app.
+
 ## [3.20.0] - 2026-12-02
 
 **3.20.0: App Lock, Privacy / Streamer Mode, and a local Security & privacy suite.**
