@@ -5,8 +5,9 @@ import { defaultSettings } from "../../src/core/store/config.js";
 import type { AuditEvent, Workspace } from "../../src/shared/api.js";
 import { diagnosticsText } from "../../src/ui/components/Help.js";
 import { AuditLogPanel } from "../../src/ui/components/security/AuditLogPanel.js";
-import { maskAddress, maskBranch, maskCode, maskPath, maskSecrets, PrivacyPill, StaticPrivacyProvider } from "../../src/ui/privacy.js";
+import { maskAddress, maskBranch, maskCode, maskPath, maskSecrets, PrivacyPill, StaticPrivacyProvider, useShownPath } from "../../src/ui/privacy.js";
 import { ConfirmProvider, NavProvider, ToastProvider } from "../../src/ui/state.js";
+import { FilesPanel } from "../../src/ui/views/code/FilesPanel.js";
 import { HomeWorkspacesSection } from "../../src/ui/views/Home.js";
 
 afterEach(() => {
@@ -114,6 +115,39 @@ describe("Privacy / Streamer Mode UI rendering & CSS guarantees", () => {
     expect(masked).not.toContain("acme-confidential");
     expect(masked).not.toContain("alice");
     expect(masked).toContain("~/••••/••••");
+  });
+
+  it("useShownPath shows ~/… normally and masks the path in Privacy Mode", () => {
+    function Shown({ path }: { path: string }) {
+      return <span>{useShownPath()(path)}</span>;
+    }
+    const render = (active: boolean) =>
+      renderToStaticMarkup(
+        <StaticPrivacyProvider active={active}>
+          <Shown path="/home/alice/Projects/acme-confidential" />
+        </StaticPrivacyProvider>,
+      );
+    expect(render(false)).toContain("acme-confidential");
+    const masked = render(true);
+    expect(masked).not.toContain("acme-confidential");
+    expect(masked).not.toContain("alice");
+    expect(masked).toContain("••••");
+  });
+
+  it("masks the Files panel's folder, in its text and its tooltip, in Privacy Mode", () => {
+    const root = "/home/alice/Projects/acme-confidential";
+    const render = (active: boolean) =>
+      renderToStaticMarkup(
+        <ToastProvider>
+          <StaticPrivacyProvider active={active}>
+            <FilesPanel root={root} onInsert={() => undefined} />
+          </StaticPrivacyProvider>
+        </ToastProvider>,
+      );
+    expect(render(false)).toContain("acme-confidential");
+    const masked = render(true);
+    expect(masked).not.toContain("acme-confidential");
+    expect(masked).not.toContain("alice");
   });
 
   it("masks secret-like strings and Tailscale hosts in AuditLogPanel summaries when Privacy Mode is active", () => {

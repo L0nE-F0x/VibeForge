@@ -2,7 +2,7 @@ import { EyeOff } from "lucide-react";
 import { createContext, useCallback, useContext, useEffect, useMemo, type ReactNode } from "react";
 import { scrubSecrets } from "../shared/secret-scrub.js";
 import { tildify } from "../shared/text.js";
-import { call, useSettings } from "./api.js";
+import { call, useAppInfo, useSettings } from "./api.js";
 import { tipProps } from "./components/Tooltip.js";
 import { useT } from "./i18n/index.js";
 import { shortcutKeys } from "./shortcuts.js";
@@ -71,6 +71,16 @@ export function maskSecrets(text: string): string {
   out = out.replace(HOME_DIR_SEGMENT, "$1••••");
   out = out.replace(PRIVATE_IPV4, "•••.•••.•••.•••");
   return out;
+}
+
+/**
+ * How to show a path on screen: under the home folder as `~/…`, or masked while Privacy / Streamer Mode is on.
+ * Use it for every path that names a project, a copy or a folder an agent works in.
+ */
+export function useShownPath(): (value: string) => string {
+  const { active } = usePrivacy();
+  const home = useAppInfo().data?.home ?? "";
+  return useCallback((value: string) => (active ? maskPath(value, home) : tildify(value, home)), [active, home]);
 }
 
 // ------------------------------------------------------------------ context & provider

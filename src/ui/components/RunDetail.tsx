@@ -26,7 +26,7 @@ import {
 import { memo, useEffect, useRef, useState } from "react";
 import type { CopyReview, RunRestoreAvailability, RunRestorePreview, RunRestoreUndoResult, RunView, TaskView, Topic } from "../../shared/api.js";
 import { LOCAL_ENGINE_ID, shortLocalModel } from "../../shared/local.js";
-import { duration, tildify } from "../../shared/text.js";
+import { duration } from "../../shared/text.js";
 import { call, useAgents, useAppInfo, useEngines, useNow, useQuery, useTasks, useWorkspaces } from "../api.js";
 import { applyToast } from "../apply-note.js";
 import { routeForRun, useAction, useDeleted, useNav, useToast } from "../state.js";
@@ -41,6 +41,7 @@ import { Button, Chip, Empty, MenuButton, Modal, Notice, Skeleton, StatusChip, T
 import { Rich } from "../i18n/Rich.js";
 import { useT, type Key, type Translator } from "../i18n/index.js";
 import { coreText } from "../core-text.js";
+import { useShownPath } from "../privacy.js";
 import { changesFor } from "../changes-text.js";
 import { shortcutKeys } from "../shortcuts.js";
 
@@ -378,7 +379,7 @@ export function RunDetail({
     poll: false,
   });
   const engines = useEngines().data ?? [];
-  const home = useAppInfo().data?.home ?? "";
+  const shownPath = useShownPath();
   // Each run reopens on the tab it was last read on.
   const [tab, setTab] = usePlace<Tab>("run.tab", runId, "session", isTab);
   // On a narrow tile the header's secondary buttons keep their icons and tooltips, so the title has room.
@@ -488,7 +489,7 @@ export function RunDetail({
             {run.changes && <Chip icon={FileDiff}>{changesFor(run.changes, t)}</Chip>}
           </div>
           <div className="sub truncate">
-            {t(ORIGIN_KEY[run.origin])} · {engineSummary} · <span className="mono">{tildify(run.cwd, home)}</span> · {t("run.started")}{" "}
+            {t(ORIGIN_KEY[run.origin])} · {engineSummary} · <span className="mono">{shownPath(run.cwd)}</span> · {t("run.started")}{" "}
             <TimeAgo iso={run.startedAt} /> · <Elapsed start={run.startedAt} end={run.endedAt} />
           </div>
         </div>
