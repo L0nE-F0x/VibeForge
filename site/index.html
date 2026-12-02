@@ -22,7 +22,7 @@
     <link rel="apple-touch-icon" href="assets/apple-touch-icon.png" />
     <link rel="preload" href="assets/fonts/jetbrains-mono-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="preload" href="assets/fonts/geist-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin />
-    <link rel="stylesheet" href="styles.css?v=3.20.0" />
+    <link rel="stylesheet" href="styles.css?v=3.20.0-2" />
     <!-- Without JavaScript nothing would fade in, so everything shows at once. -->
     <noscript><style>.reveal { opacity: 1; transform: none; animation: none; }</style></noscript>
     <script type="application/ld+json">
@@ -528,6 +528,32 @@
 
           <article class="card wide full reveal" data-glow>
             <div class="card-copy">
+              <span class="card-icon" aria-hidden="true"><svg><use href="#i-lock" /></svg></span>
+              <h3>Lock it. Stream it. Shut every door.</h3>
+              <p>Put VibeForge behind a PIN, a passphrase or your fingerprint. Your CLIs keep working behind the lock, and it shows only how many. <b>Privacy / Streamer Mode</b> (<kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>P</kbd>) masks paths, branches, pairing codes and addresses while you stream, and <b>Emergency Lockdown</b> (<kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>X</kbd>) turns off the phone page, Sync, Computer use and the control socket at once.</p>
+              <p>Secrets are scrubbed from saved run logs and diagnostics, a local audit log keeps track, and <b>Strict Offline</b> stops everything VibeForge itself sends. All of it in <b>Settings → Security &amp; privacy</b>, on this machine only.</p>
+            </div>
+            <div class="art art-lock" aria-hidden="true">
+              <div class="lk-panel lk-screen">
+                <span class="lk-icon"><svg><use href="#i-lock" /></svg></span>
+                <b>VibeForge is locked</b>
+                <div class="lk-dots"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i></i><i></i></div>
+                <div class="em-row"><i class="em-px work"></i><b>2 agents</b><span>still working</span></div>
+                <div class="lk-btns"><span class="m-primary">Unlock</span><span class="sy-ghost">Use fingerprint</span></div>
+              </div>
+              <div class="lk-panel lk-stream">
+                <div class="lk-top"><b>Streamer Mode</b><span class="lk-on">on</span></div>
+                <div class="lk-row"><b>landing-page</b><span>~/••••/••••</span></div>
+                <div class="lk-row"><b>Branch</b><span>••••••</span></div>
+                <div class="lk-row"><b>Pairing code</b><span>vf_••••••••••••</span></div>
+                <div class="lk-row"><b>Phone</b><span>https://••••••••.ts.net</span></div>
+                <div class="lk-down"><p><b>Emergency Lockdown</b> Phone, Sync, Computer use and the socket off</p></div>
+              </div>
+            </div>
+          </article>
+
+          <article class="card wide full reveal" data-glow>
+            <div class="card-copy">
               <span class="card-icon" aria-hidden="true"><svg><use href="#i-bot" /></svg></span>
               <h3>Swap engines without rebuilding agents</h3>
               <p>Each agent stores its own brief, memory, skills and allowed folders. Move it from Claude Code to Codex anytime without rewriting a line. Its memory changes only when you change it: a line it proposes with <code>vibeforge remember</code> waits on its Memory tab until you <b>Keep</b> or <b>Drop</b> it.</p>
@@ -845,6 +871,8 @@
               <div><dt><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>[</kbd>/<kbd>]</kbd></dt><dd>Previous or next pane</dd></div>
               <div><dt><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>F</kbd></dt><dd>Search terminal scrollback</dd></div>
               <div><dt><kbd>Ctrl</kbd><kbd>Z</kbd></dt><dd>Undo last delete</dd></div>
+              <div><dt><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>P</kbd></dt><dd>Privacy / Streamer Mode</dd></div>
+              <div><dt><kbd>Ctrl</kbd><kbd>Alt</kbd><kbd>L</kbd></dt><dd>Lock VibeForge</dd></div>
               <div><dt><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>/</kbd></dt><dd>Show all shortcuts</dd></div>
             </dl>
           </div>

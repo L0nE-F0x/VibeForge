@@ -2645,6 +2645,166 @@ h2 {
   }
 }
 
+/* lock: App Lock's screen beside Privacy / Streamer Mode's masked rows */
+
+.art-lock {
+  align-items: stretch;
+  justify-content: center;
+  gap: 18px;
+}
+
+.lk-panel {
+  display: flex;
+  flex: 0 1 290px;
+  min-width: 0;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 10px 14px;
+  border: 1px solid transparent;
+  background: linear-gradient(var(--bg), var(--bg)) padding-box, var(--gradient) border-box;
+  box-shadow: 0 0 34px -14px var(--halo);
+}
+
+.lk-screen {
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  text-align: center;
+}
+
+.lk-screen > b {
+  color: var(--fg);
+  font-weight: 700;
+}
+
+.lk-icon {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  color: var(--accent);
+  box-shadow: 0 0 22px -8px var(--accent);
+}
+
+.lk-icon svg {
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+}
+
+.lk-dots {
+  display: flex;
+  gap: 8px;
+}
+
+.lk-dots i {
+  width: 9px;
+  height: 9px;
+  border: 1px solid var(--line-2);
+}
+
+.lk-dots i.on {
+  border-color: var(--accent-2);
+  background: var(--accent-2);
+  box-shadow: 0 0 8px -1px var(--accent-2);
+}
+
+.lk-screen .em-row {
+  align-self: stretch;
+  padding: 6px 10px;
+  text-align: left;
+}
+
+.lk-btns {
+  display: flex;
+  gap: 6px;
+}
+
+.lk-btns .m-primary {
+  height: auto;
+  padding: 3px 8px;
+}
+
+.lk-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px 2px 8px;
+}
+
+.lk-top b {
+  color: var(--accent);
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.lk-on {
+  padding: 1px 7px;
+  border: 1px solid color-mix(in srgb, #34d399 45%, transparent);
+  color: #34d399;
+  font-size: 10.5px;
+}
+
+.lk-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+}
+
+.lk-row b {
+  flex: none;
+  color: var(--fg);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.lk-row span {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--fg-3);
+  letter-spacing: 0.04em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lk-down {
+  margin-top: 2px;
+  padding: 9px 10px;
+  border: 1px solid color-mix(in srgb, var(--accent-2) 40%, transparent);
+  background: color-mix(in srgb, var(--accent-2) 6%, transparent);
+  color: var(--fg-3);
+  font-size: 10.5px;
+}
+
+.lk-down p {
+  margin: 0;
+  font-size: 10.5px;
+  line-height: 1.5;
+}
+
+.lk-down b {
+  display: block;
+  margin-bottom: 2px;
+  color: var(--fg);
+  font-size: 12px;
+}
+
+@media (max-width: 760px) {
+  .art-lock {
+    flex-direction: column;
+  }
+
+  .lk-panel {
+    flex: none;
+  }
+}
+
 /* undo: the toast that replaced "are you sure?" */
 
 .art-undo {
