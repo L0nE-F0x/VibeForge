@@ -10,6 +10,11 @@ import { ConfirmProvider, NavProvider, ToastProvider } from "../../src/ui/state.
 import { FilesPanel } from "../../src/ui/views/code/FilesPanel.js";
 import { HomeWorkspacesSection } from "../../src/ui/views/Home.js";
 
+/** Shows one path the way useShownPath() does. */
+function Shown({ path }: { path: string }) {
+  return <span>{useShownPath()(path)}</span>;
+}
+
 afterEach(() => {
   vi.unstubAllGlobals();
 });
@@ -118,9 +123,6 @@ describe("Privacy / Streamer Mode UI rendering & CSS guarantees", () => {
   });
 
   it("useShownPath shows ~/… normally and masks the path in Privacy Mode", () => {
-    function Shown({ path }: { path: string }) {
-      return <span>{useShownPath()(path)}</span>;
-    }
     const render = (active: boolean) =>
       renderToStaticMarkup(
         <StaticPrivacyProvider active={active}>
