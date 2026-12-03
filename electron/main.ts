@@ -287,7 +287,14 @@ function drawBrandIcon(): void {
 }
 
 const startHidden = process.argv.includes(HIDDEN_ARG);
-const sync = new Sync(ctx, notify);
+const sync = new Sync(ctx, notify, {
+  enabled: () => Boolean(ctx.service?.getSettings().usage && ctx.service?.getSettings().poolUsage),
+  snapshot: () => stats.usage.snapshot(),
+});
+stats.setSyncUsage({
+  peerUsage: () => sync.peerUsage(),
+  onLocalChanged: () => sync.usageChanged(),
+});
 const quit = new Quit(ctx, {
   voice,
   sync,
@@ -394,6 +401,7 @@ if (!app.requestSingleInstanceLock()) {
       // Sync starts and stops with its switch (and Strict Offline), and tells paired machines what runs here.
       if (topics.includes("settings")) void sync.apply();
       if (topics.includes("live") || topics.includes("working") || topics.includes("workspaces")) sync.liveChanged();
+      if (topics.includes("runs")) sync.usageChanged();
       // A synced agent or skill changed here (or what its folders and CLI are found by): the other machines hear.
       if (topics.includes("agents") || topics.includes("skills") || topics.includes("engines") || topics.includes("workspaces")) sync.libraryChanged();
     });
@@ -439,7 +447,10 @@ if (!app.requestSingleInstanceLock()) {
     tray.refreshHost();
     ctx.win?.on("focus", () => tray.refreshHost());
     const timers = new Disposables();
-    startSchedules(ctx, timers, { canTick: () => !security.isRemotePaused() });
+    startSchedules(ctx, timers, {
+      canTick: () => !security.isRemotePaused(),
+      onUsageSync: () => sync.usageChanged(),
+    });
     timers.interval(() => void security.checkIdle(), 15_000);
     const onResume = () => {
       if (!security.isRemotePaused()) void ctx.service?.tick().catch(() => undefined);

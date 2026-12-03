@@ -116,9 +116,10 @@ export function deskHost(
         lines.push("Plan limits: off in Settings (or no signed-in plans with local limits).");
       }
       if (ctx.service.getSettings().usage) {
-        const usage = await stats.usage.scan().catch(() => null);
+        const usage = await (stats.usageSummary ? stats.usageSummary() : stats.usage.scan()).catch(() => null);
         if (usage?.sources.length) {
-          lines.push("Token usage today:");
+          const scope = usage.pooledMachines?.length ? ` (pooled with ${usage.pooledMachines.join(", ")})` : "";
+          lines.push(`Token usage today${scope}:`);
           for (const src of usage.sources) {
             const today = src.periods.today.tokens.total;
             const week = src.periods.week.tokens.total;

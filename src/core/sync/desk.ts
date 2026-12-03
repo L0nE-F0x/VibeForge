@@ -3,6 +3,7 @@ import path from "node:path";
 import { isDirectory } from "../fsx.js";
 import { slugify } from "../slug.js";
 import type { LiveSession, Workspace } from "../types.js";
+import type { PeerUsageInput, UsageLocalSnapshot } from "../usage.js";
 import { ConflictStore, copiesIn, walkCopies, type ConflictRecord, type FoundCopy } from "./conflicts.js";
 import { hideSyncFiles, inHistory, mergeSaved, prepareRepo, repoKind, rescueRepo, type MergeResult } from "./git-rescue.js";
 import { DELETE_GRACE_MS, LibrarySync, type ItemKind, type LibraryHost, type LibraryView, type Peer } from "./library.js";
@@ -10,11 +11,19 @@ import { buildLink, readLink, safeHint, settleWithLink, writeLink, type LinkOffe
 import { deviceId, dialAddress, folderType, hostPort, ignoreLines, isOurFolder, linkFolderId, mergeIgnoreFile, newFolderId, pairingCode, parsePairingCode, shortId, SYNC_PORT, withoutIgnoreBlock, type SyncMode } from "./protocol.js";
 import { SyncStateFile, type MachineRecord, type ShareRecord, type SyncState } from "./state.js";
 import type { EngineEvent, EngineFolder, ShareState, SyncConflict, SyncEngine, SyncMachine, SyncOffer, SyncRequest, SyncShare } from "./types.js";
+import { publishUsageSync, unpublishUsageSync, UsagePeerCache } from "./usage-sync.js";
 
 // Sync, as VibeForge sees it: which machines are paired, which workspaces go to which machine and
 // how, what the other machine offers, and what to do when both changed the same thing. The engine
 // underneath (a private Syncthing) only moves files; everything a person decides is kept here, in
 // `<data>/sync/state.json`, and the engine is made to match it.
+
+export interface UsageSyncHost {
+  /** Whether this machine shares and pools daily token counts with paired machines. */
+  enabled(): boolean;
+  /** This machine's own daily token counts, scanned up to date. */
+  snapshot(): Promise<UsageLocalSnapshot>;
+}
 
 /** What the desk needs from the app around it. */
 export interface SyncDeskHost {
@@ -33,6 +42,8 @@ export interface SyncDeskHost {
   log(line: string): void;
   /** Saved agents and skills, for syncing the ones a person turns on. Without it, only workspaces sync. */
   library?: LibraryHost;
+  /** Local token usage ledger, for pooling token counts across paired machines when turned on. */
+  usage?: UsageSyncHost;
 }
 
 export interface SyncDeskView {
@@ -61,6 +72,7 @@ export class SyncDesk {
   readonly conflicts: ConflictStore;
   /** Synced agents and skills (./library.ts); null when the app gave no library. */
   private readonly library: LibrarySync | null;
+  private readonly usageCache = new UsagePeerCache();
   private engine: SyncEngine | null = null;
   /** One change at a time: two clicks, or a click and something arriving, never interleave. */
   private chain: Promise<unknown> = Promise.resolve();
@@ -134,6 +146,7 @@ export class SyncDesk {
       await this.readLinks();
       this.library?.setMe(shortId(engine.id));
       await this.libraryPass(true);
+      await this.usagePass();
       for (const share of this.stateFile.read().shares) {
         // One that can't sync just now takes nothing in.
         if (isDirectory(share.path) && !this.missing.has(share.folderId)) await this.handleCopies(share, walkCopies(share.path));
@@ -316,6 +329,7 @@ export class SyncDesk {
       const state = this.stateFile.read();
       if (state.machines.some((machine) => linkFolderId(engine.id, machine.id) === event.folder)) {
         if (event.item.startsWith("library/") || event.item === "library") this.later("library", 300, () => this.libraryPass(true));
+        else if (event.item.startsWith("usage/") || event.item === "usage") this.later("usage-remote", 250, async () => undefined);
         else this.later("links", 200, () => this.readLinks());
         return;
       }
@@ -448,16 +462,22 @@ export class SyncDesk {
 
   // ------------------------------------------------------------------ machines
 
-  /** Settings changed: a new name for this machine goes to the engine and to the paired machines' notes. */
+  /** Settings changed: a new name for this machine (or usage pooling) reaches the engine and paired machines. */
   renamed(): Promise<void> {
     return this.run(async () => {
       const engine = this.engine;
+      if (!engine) return;
       const name = this.host.machineName();
-      if (!engine || name === this.named) return;
-      await engine.setName(name);
-      this.named = name;
-      this.publish();
-      this.host.changed();
+      const nameChanged = name !== this.named;
+      if (nameChanged) {
+        await engine.setName(name);
+        this.named = name;
+        this.publish();
+      }
+      if (nameChanged || this.host.usage) {
+        await this.usagePass();
+        this.host.changed();
+      }
     });
   }
 
@@ -483,6 +503,7 @@ export class SyncDesk {
       });
       await engine.dismissPendingDevice(parsed.id).catch(() => undefined);
       await this.reconcile();
+      await this.usagePass();
       this.host.changed();
     });
   }
@@ -501,6 +522,7 @@ export class SyncDesk {
       });
       await this.engine?.dismissPendingDevice(request.id).catch(() => undefined);
       await this.reconcile();
+      await this.usagePass();
       this.host.changed();
     });
   }
@@ -777,6 +799,36 @@ export class SyncDesk {
   /** Which agents and skills sync, and what each is waiting for here. */
   libraryView(): LibraryView {
     return this.library?.view() ?? { agents: {}, skills: {} };
+  }
+
+  // ------------------------------------------------------------------ token usage
+
+  private async usagePass(): Promise<void> {
+    const engine = this.engine;
+    const usage = this.host.usage;
+    if (!engine || !usage) return;
+    const peers = this.peers();
+    if (!usage.enabled()) {
+      unpublishUsageSync(engine.id, peers, (line) => this.host.log(line));
+      return;
+    }
+    if (!peers.length) return;
+    const snapshot = await usage.snapshot();
+    if (!this.engine || !usage.enabled()) {
+      unpublishUsageSync(engine.id, this.peers(), (line) => this.host.log(line));
+      return;
+    }
+    publishUsageSync({ id: engine.id, name: this.host.machineName() }, snapshot, this.peers(), (line) => this.host.log(line));
+  }
+
+  /** Local token counts grew (or pooling was toggled): publish or withdraw this machine's usage ledger. */
+  usageChanged(): void {
+    if (this.engine && this.host.usage) this.later("usage-local", 500, () => this.usagePass());
+  }
+
+  /** Validated token ledgers synced from paired machines, plus paired machines not yet sharing usage. */
+  peerUsage(): { peers: PeerUsageInput[]; waitingNames: string[] } {
+    return this.usageCache.readPeers(this.peers());
   }
 
   // ------------------------------------------------------------------ for the window

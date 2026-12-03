@@ -5,6 +5,7 @@ import type { PlanId, PlanPoint, PlanProvider, PlanSummary, UsagePeriod, UsageSo
 import { planMark } from "../../shared/pixel.js";
 import { useEngines, useNow } from "../api.js";
 import { useT } from "../i18n/index.js";
+import { usePrivacy } from "../privacy.js";
 import { BlockBars } from "./Pixel.js";
 import { tipProps } from "./Tooltip.js";
 import { Button } from "./ui.js";
@@ -277,6 +278,7 @@ export function UsagePanel({
   onPeriod: (period: UsagePeriod) => void;
 }) {
   const t = useT();
+  const { active: privacyOn } = usePrivacy();
   const engines = useEngines().data ?? [];
   const label = (id: string) => engines.find((engine) => engine.id === id)?.label ?? (id in PLAN_NAMES ? PLAN_NAMES[id as keyof typeof PLAN_NAMES] : id);
   // Today lists every CLI used this week, so a quiet one still shows its 0.
@@ -287,6 +289,20 @@ export function UsagePanel({
     .map((source) => source.since)
     .filter((day): day is string => day !== null)
     .sort()[0];
+  const formatMachines = (names: string[]) =>
+    privacyOn ? "••••••" : new Intl.ListFormat(t.language, { style: "long", type: "conjunction" }).format(names);
+  const pooled = summary.pooledMachines?.length ? formatMachines(summary.pooledMachines) : null;
+  const waiting = !pooled && summary.waitingMachines?.length ? formatMachines(summary.waitingMachines) : null;
+  const footNote =
+    period === "all" && since
+      ? pooled
+        ? t("usage.since.pooled", { date: shortDate(since, t.language), machines: pooled })
+        : t("usage.since", { date: shortDate(since, t.language) })
+      : pooled
+        ? t("usage.note.pooled", { machines: pooled })
+        : waiting
+          ? t("usage.note.waiting", { machines: waiting })
+          : t("usage.note");
   return (
     <div className="usage-panel">
       <div className="list-label usage-title">
@@ -316,7 +332,7 @@ export function UsagePanel({
           </div>
         </div>
       )}
-      <div className="faint usage-note">{period === "all" && since ? t("usage.since", { date: shortDate(since, t.language) }) : t("usage.note")}</div>
+      <div className="faint usage-note">{footNote}</div>
     </div>
   );
 }

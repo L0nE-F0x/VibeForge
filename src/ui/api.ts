@@ -288,9 +288,9 @@ function useEveryMinute(key: string, reload: () => Promise<void>): void {
   }, [key, reload]);
 }
 
-/** Token usage from the CLIs' logs, read again every minute and whenever a run ends. */
+/** Token usage from the CLIs' logs (and paired Sync machines when pooled), read again every minute and whenever runs or sync change. */
 export function useUsage(): Query<UsageSummary | null> {
-  const query = useQuery("usage", ["settings", "runs"], () => call("usage.summary"), { poll: false });
+  const query = useQuery("usage", ["settings", "runs", "sync"], () => call("usage.summary"), { poll: false });
   useEveryMinute("usage", query.reload);
   return query;
 }

@@ -3,11 +3,12 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describeError } from "../src/core/log.js";
-import { SyncDesk } from "../src/core/sync/desk.js";
+import { SyncDesk, type UsageSyncHost } from "../src/core/sync/desk.js";
 import type { ItemKind, LibraryHost, LibraryView } from "../src/core/sync/library.js";
 import type { MergeResult } from "../src/core/sync/git-rescue.js";
 import { firewallCommand, machineAddresses, SYNC_PORT, type SyncMode } from "../src/core/sync/protocol.js";
 import { EMPTY_SYNC_VIEW, type SyncView } from "../src/core/sync/types.js";
+import type { PeerUsageInput } from "../src/core/usage.js";
 import type { MainContext } from "./main-context.js";
 import type { Notify } from "./notify.js";
 import { Syncthing } from "./sync-engine.js";
@@ -30,6 +31,7 @@ export class Sync {
   constructor(
     private readonly ctx: MainContext,
     private readonly notify: Notify,
+    private readonly usage?: UsageSyncHost,
   ) {}
 
   /** The Syncthing this copy carries. VIBEFORGE_SYNCTHING names another one, for tests. */
@@ -118,6 +120,7 @@ export class Sync {
       changed: () => ctx.service?.emit("sync"),
       log: (line) => ctx.log.info(line),
       library: this.libraryHost(),
+      ...(this.usage ? { usage: this.usage } : {}),
     });
     return this.desk;
   }
@@ -220,6 +223,17 @@ export class Sync {
   /** What runs in the workspaces changed: the paired machines are told. */
   liveChanged(): void {
     if (this.engine) this.desk?.setLive();
+  }
+
+  /** Local token counts changed: publish the updated ledger when usage pooling is on. */
+  usageChanged(): void {
+    if (this.engine) this.desk?.usageChanged();
+  }
+
+  /** Validated token ledgers synced from paired machines (read from disk even while offline). */
+  peerUsage(): { peers: PeerUsageInput[]; waitingNames: string[] } {
+    if (!this.ctx.service) return { peers: [], waitingNames: [] };
+    return this.makeDesk().peerUsage();
   }
 
   /**

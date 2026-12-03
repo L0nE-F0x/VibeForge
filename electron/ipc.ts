@@ -176,7 +176,7 @@ function handlers(ctx: MainContext, parts: IpcParts): Handlers {
       }
       return null;
     },
-    "usage.summary": () => (s().getSettings().usage ? stats.usage.scan() : null),
+    "usage.summary": () => stats.usageSummary(),
     "plans.summary": (fresh) => stats.planSummary(Boolean(fresh)),
     "activity.get": (fresh) => stats.activityFor(s().getSettings().activity, Boolean(fresh)),
     "app.notify": (note) => {

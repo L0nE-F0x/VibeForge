@@ -560,6 +560,7 @@ export class SecurityController {
     }
     if (prev.companion.enabled !== next.companion.enabled) changes.push(`companion=${next.companion.enabled}`);
     if (prev.sync.enabled !== next.sync.enabled) changes.push(`sync=${next.sync.enabled}`);
+    if (prev.poolUsage !== next.poolUsage) changes.push(`poolUsage=${next.poolUsage}`);
     if (changes.length > 0) {
       this.audit({
         category: "policy",

@@ -7,6 +7,7 @@ import type { MainContext } from "./main-context.js";
 /** Run upkeep (compressing ended runs, Settings → Storage) waits for start to settle, then repeats. */
 const UPKEEP_FIRST_MS = 2 * 60 * 1000;
 const UPKEEP_EVERY_MS = 6 * 60 * 60 * 1000;
+const USAGE_SYNC_EVERY_MS = 5 * 60 * 1000;
 
 /** Timers, intervals and watchers to stop at quit, stopped in the order they were added. */
 export class Disposables {
@@ -36,7 +37,7 @@ export class Disposables {
 export function startSchedules(
   ctx: MainContext,
   timers: Disposables,
-  options?: { canTick?: () => boolean },
+  options?: { canTick?: () => boolean; onUsageSync?: () => void },
 ): void {
   const { log } = ctx;
   const tick = () => {
@@ -63,4 +64,11 @@ export function startSchedules(
       .catch((error: unknown) => log.warn(`Run upkeep: ${describeError(error)}`));
   timers.timeout(upkeep, UPKEEP_FIRST_MS);
   timers.interval(upkeep, UPKEEP_EVERY_MS);
+  if (options?.onUsageSync) {
+    const syncUsage = options.onUsageSync;
+    timers.interval(() => {
+      if (options.canTick && !options.canTick()) return;
+      syncUsage();
+    }, USAGE_SYNC_EVERY_MS);
+  }
 }

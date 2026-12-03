@@ -3,7 +3,7 @@ import path from "node:path";
 import { gitActivity, githubActivity, type Activity, type ActivitySource } from "../src/core/activity.js";
 import { PlanWatcher } from "../src/core/plans.js";
 import { quotaNote, QuotaAlerts } from "../src/core/quota-alerts.js";
-import { UsageScanner } from "../src/core/usage.js";
+import { UsageScanner, type PeerUsageInput, type UsageSummary } from "../src/core/usage.js";
 import { SECURITY_ERRORS } from "../src/shared/security.js";
 import type { MainContext } from "./main-context.js";
 import type { Notify } from "./notify.js";
@@ -37,6 +37,8 @@ export class Stats {
   /** What was already announced about plan limits, so each step is told once per window. */
   private readonly quotaAlerts: QuotaAlerts;
   private readonly activity: ActivityCache;
+  private peerUsage: (() => { peers: PeerUsageInput[]; waitingNames: string[] }) | null = null;
+  private onLocalUsageChanged: (() => void) | null = null;
 
   constructor(
     private readonly ctx: MainContext,
@@ -44,7 +46,10 @@ export class Stats {
     version: string,
   ) {
     const { dataRoot } = ctx.roots;
-    this.usage = new UsageScanner(os.homedir(), { ledger: path.join(dataRoot, "usage-days.json") });
+    this.usage = new UsageScanner(os.homedir(), {
+      ledger: path.join(dataRoot, "usage-days.json"),
+      onChanged: () => this.onLocalUsageChanged?.(),
+    });
     this.plans = new PlanWatcher({ home: os.homedir(), file: path.join(dataRoot, "plans.json"), agent: `VibeForge/${version}` });
     this.quotaAlerts = new QuotaAlerts(path.join(dataRoot, "quota-alerts.json"));
     this.activity = new ActivityCache((source, paths, now) =>
@@ -55,6 +60,20 @@ export class Stats {
           })
         : gitActivity(paths, now),
     );
+  }
+
+  /** Connects token usage to Sync so paired machines can pool daily counts without circular setup. */
+  setSyncUsage(hooks: { peerUsage: () => { peers: PeerUsageInput[]; waitingNames: string[] }; onLocalChanged: () => void }): void {
+    this.peerUsage = hooks.peerUsage;
+    this.onLocalUsageChanged = hooks.onLocalChanged;
+  }
+
+  /** Token usage for the window and Viby: local only, or pooled with paired Sync machines when turned on. */
+  async usageSummary(): Promise<UsageSummary | null> {
+    const settings = this.ctx.svc().getSettings();
+    if (!settings.usage) return null;
+    if (!settings.poolUsage || !this.peerUsage) return this.usage.scan();
+    return this.usage.scanPooled(this.peerUsage());
   }
 
   /** Plan limits, from the CLIs' own files and (when Settings allow) the network; null when neither is on. */

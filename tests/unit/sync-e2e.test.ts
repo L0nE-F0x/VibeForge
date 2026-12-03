@@ -8,6 +8,7 @@ import { Syncthing } from "../../electron/sync-engine.js";
 import { Store } from "../../src/core/store.js";
 import { SyncDesk, type SyncDeskHost } from "../../src/core/sync/desk.js";
 import type { LiveSession, Workspace } from "../../src/core/types.js";
+import type { UsageLocalSnapshot } from "../../src/core/usage.js";
 
 // Two "machines" on this one: each a SyncDesk with its own data folder and home, driving its own
 // private Syncthing (the pinned binary in vendor/syncthing) on loopback. Everything a person does
@@ -56,6 +57,8 @@ interface Machine {
   notes: string[];
   logs: string[];
   store: Store;
+  poolUsage: boolean;
+  usageSnapshot: UsageLocalSnapshot;
 }
 
 async function machine(name: string, base: string): Promise<Machine> {
@@ -64,7 +67,17 @@ async function machine(name: string, base: string): Promise<Machine> {
   fs.mkdirSync(home, { recursive: true });
   const port = await freePort();
   const store = new Store(path.join(base, name, "config"), path.join(base, name, "store"));
-  const made: Partial<Machine> = { name, home, workspaces: [], live: [], notes: [], logs: [], store };
+  const made: Partial<Machine> = {
+    name,
+    home,
+    workspaces: [],
+    live: [],
+    notes: [],
+    logs: [],
+    store,
+    poolUsage: false,
+    usageSnapshot: { days: {}, lastAt: {} },
+  };
   const host: SyncDeskHost = {
     home,
     machineName: () => name,
@@ -92,6 +105,10 @@ async function machine(name: string, base: string): Promise<Machine> {
       arrived: (kind, label, from) => void (made.notes as string[]).push(`${from} shared the ${kind} ${label}`),
       changed: () => undefined,
       log: (line) => void (made.logs as string[]).push(line),
+    },
+    usage: {
+      enabled: () => Boolean(made.poolUsage),
+      snapshot: async () => made.usageSnapshot as UsageLocalSnapshot,
     },
   };
   const desk = new SyncDesk(dataRoot, host, () => new Date(), 1);
@@ -347,6 +364,27 @@ describe.skipIf(!have)("workspace sync between two machines, with the real Synct
     expect(b.store.getAgent("reviewer")).not.toBeNull();
     expect(a.store.getAgent("reviewer")).not.toBeNull();
   }, 180_000);
+
+  it("pools daily token usage across paired machines over real Syncthing, and withdraws it when turned off", async () => {
+    b.usageSnapshot = {
+      days: {
+        claude: { "2026-10-01": { "claude-sonnet-4-5": { total: 450_000, cached: 300_000, output: 20_000 } } },
+        codex: { "2026-11-15": { "gpt-5-codex": { total: 120_000, cached: 90_000, output: 8_000 } } },
+      },
+      lastAt: { claude: "2026-10-01T10:00:00.000Z" },
+    };
+    b.poolUsage = true;
+    await b.desk.renamed();
+
+    await until("Lap's token ledger arriving on Desk", () => a.desk.peerUsage().peers[0]?.days.codex?.["2026-11-15"]?.["gpt-5-codex"]?.total === 120_000);
+    expect(a.desk.peerUsage().peers[0].name).toBe("Lap");
+    expect(a.desk.peerUsage().waitingNames).toEqual([]);
+
+    b.poolUsage = false;
+    await b.desk.renamed();
+    await until("Lap's token ledger withdrawn on Desk", () => a.desk.peerUsage().peers.length === 0);
+    expect(a.desk.peerUsage().waitingNames).toEqual(["Lap"]);
+  }, 90_000);
 
   it("unpairs", async () => {
     await a.desk.removeMachine(b.engine.id);

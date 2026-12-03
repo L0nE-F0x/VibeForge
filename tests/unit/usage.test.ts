@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { SLICE_BYTES, UsageScanner } from "../../src/core/usage.js";
+import { mergeUsageDays, SLICE_BYTES, UsageScanner } from "../../src/core/usage.js";
 
 function write(file: string, text: string): void {
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -393,5 +393,78 @@ describe("usage", () => {
     ]);
     // COPILOT_HOME moves it.
     expect((await new UsageScanner(home, { now: () => NOW, env: { COPILOT_HOME: path.join(home, "elsewhere") } }).scan()).sources).toEqual([]);
+  });
+
+  it("pools paired machines' daily counts without altering this machine's own ledger", async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "vibeforge-usage-"));
+    const ledger = path.join(home, "data", "usage-days.json");
+    const session = path.join(home, ".claude", "projects", "-p", "desk.jsonl");
+    let changedCalls = 0;
+    write(session, `${claudeLine("d1", at(0), { input_tokens: 100, cache_read_input_tokens: 400, output_tokens: 50 }, "claude-opus-5-5")}\n`);
+    const morning = new Date(2026, 8, 26, 10).getTime() / 1000;
+    fs.utimesSync(session, morning, morning);
+
+    const scanner = new UsageScanner(home, { now: () => NOW, env: {}, ledger, onChanged: () => (changedCalls += 1) });
+    const snap = await scanner.snapshot();
+    expect(changedCalls).toBe(1);
+    expect(snap.days.claude["2026-09-26"]["claude-opus-5-5"]).toEqual({ total: 550, cached: 400, output: 50 });
+
+    // Waiting on a paired machine that hasn't shared usage yet keeps local counts and notes the machine.
+    const waiting = await scanner.scanPooled({ peers: [], waitingNames: ["Laptop"] });
+    expect(waiting.waitingMachines).toEqual(["Laptop"]);
+    expect(waiting.pooledMachines).toBeUndefined();
+    expect(waiting.sources[0].periods.today.tokens.total).toBe(550);
+
+    // Laptop brings months of older history, overlapping today on Claude, plus Codex and a future CLI never used on Desktop.
+    const pooled = await scanner.scanPooled({
+      peers: [
+        {
+          name: "Laptop",
+          days: {
+            claude: {
+              "2026-08-17": { "claude-sonnet-4-5": { total: 20_000, cached: 15_000, output: 1_000 } },
+              "2026-09-26": { "claude-opus-5-5": { total: 1_450, cached: 1_000, output: 150 } },
+            },
+            codex: {
+              "2026-09-25": { "gpt-5-codex": { total: 4_000, cached: 3_000, output: 200 } },
+            },
+            futurecli: {
+              "2026-09-26": { "future-1": { total: 300, cached: 0, output: 50 } },
+            },
+          },
+          lastAt: {
+            claude: "2026-09-26T20:30:00.000Z",
+            codex: "2026-09-25T18:00:00.000Z",
+          },
+        },
+      ],
+      waitingNames: ["Mini"],
+    });
+    expect(pooled.pooledMachines).toEqual(["Laptop"]);
+    expect(pooled.waitingMachines).toEqual(["Mini"]);
+    expect(pooled.sources.map((s) => s.id)).toEqual(["claude", "codex", "futurecli"]);
+    const claude = pooled.sources.find((s) => s.id === "claude")!;
+    const codex = pooled.sources.find((s) => s.id === "codex")!;
+    expect(claude.since).toBe("2026-08-17");
+    expect(claude.periods.today.tokens).toEqual({ total: 2_000, cached: 1_400, output: 200 });
+    expect(claude.periods.all.tokens.total).toBe(22_000);
+    // All-time weekly bars align across every CLI back to Laptop's oldest week (6 weeks).
+    expect(claude.periods.all.bars).toHaveLength(6);
+    expect(codex.periods.all.bars).toHaveLength(6);
+    expect(codex.periods.week.tokens.total).toBe(4_000);
+    expect(claude.lastAt).toBe("2026-09-26T20:30:00.000Z");
+
+    // Local ledger on disk stayed strictly Desktop's own counts; toggling pooling off returns to 550.
+    const saved = JSON.parse(fs.readFileSync(ledger, "utf8"));
+    expect(saved.days.codex).toEqual({});
+    expect(saved.days.claude["2026-08-17"]).toBeUndefined();
+    expect(saved.days.claude["2026-09-26"]["claude-opus-5-5"].total).toBe(550);
+    const localAgain = await scanner.scan();
+    expect(localAgain.sources.map((s) => s.id)).toEqual(["claude"]);
+    expect(localAgain.sources[0].periods.all.tokens.total).toBe(550);
+
+    // Unsafe prototype keys are ignored by mergeUsageDays.
+    const hostile = JSON.parse('{"__proto__":{"2026-09-26":{"x":{"total":99,"cached":0,"output":0}}},"claude":{"2026-09-26":{"constructor":{"total":99,"cached":0,"output":0}}}}');
+    expect(mergeUsageDays({}, [hostile])).toEqual({});
   });
 });

@@ -75,6 +75,26 @@ export interface UsageSource {
 export interface UsageSummary {
   sources: UsageSource[];
   scannedAt: string;
+  /** Names of paired Sync machines whose token counts are pooled into `sources`. */
+  pooledMachines?: string[];
+  /** Paired Sync machines that have not shared token usage yet while pooling is on. */
+  waitingMachines?: string[];
+}
+
+/** Per-CLI, per-YYYY-MM-DD, per-model token counts. */
+export type UsageDays = Record<string, Record<string, Record<string, Tokens>>>;
+
+/** This machine's own token ledger snapshot, for sharing with paired Sync machines. */
+export interface UsageLocalSnapshot {
+  days: UsageDays;
+  lastAt: Record<string, string>;
+}
+
+/** A paired machine's synced token ledger, pooled at read time without altering this machine's ledger. */
+export interface PeerUsageInput {
+  name: string;
+  days: UsageDays;
+  lastAt?: Record<string, string>;
 }
 
 type Tally = Map<string, Map<string, Tokens>>;
@@ -86,7 +106,7 @@ interface Ledger {
    * pass; a CLI with none (new to VibeForge) has all its logs read once.
    */
   scanned: Record<string, string>;
-  days: Record<string, Record<string, Record<string, Tokens>>>;
+  days: UsageDays;
   /**
    * The time zone the days were counted in. A token's day is its local date, so after a move to
    * another zone the days still read from the logs are counted again from nothing; otherwise
@@ -761,6 +781,45 @@ function periodsOf(kept: Ledger["days"][string], now: Date, weeks: number): Reco
   };
 }
 
+const UNSAFE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+/** Combines this machine's daily token counts with paired machines' without altering any input ledger. */
+export function mergeUsageDays(own: UsageDays, peers: ReadonlyArray<UsageDays>): UsageDays {
+  const out: UsageDays = {};
+  for (const ledger of [own, ...peers]) {
+    for (const [sourceId, days] of Object.entries(ledger)) {
+      if (UNSAFE_KEYS.has(sourceId) || !days || typeof days !== "object") continue;
+      for (const [day, models] of Object.entries(days)) {
+        if (!DAY.test(day) || !models || typeof models !== "object") continue;
+        for (const [model, tokens] of Object.entries(models)) {
+          if (UNSAFE_KEYS.has(model) || !tokens || !num(tokens.total)) continue;
+          out[sourceId] ??= {};
+          const intoSource = out[sourceId];
+          intoSource[day] ??= {};
+          const intoDay = intoSource[day];
+          intoDay[model] ??= zero();
+          add(intoDay[model], { total: num(tokens.total), cached: num(tokens.cached), output: num(tokens.output) });
+        }
+      }
+    }
+  }
+  return out;
+}
+
+function latestIso(values: ReadonlyArray<string | null | undefined>): string | null {
+  let bestTime = Number.NEGATIVE_INFINITY;
+  let bestIso: string | null = null;
+  for (const value of values) {
+    if (!value) continue;
+    const ms = Date.parse(value);
+    if (!Number.isNaN(ms) && ms > bestTime) {
+      bestTime = ms;
+      bestIso = value;
+    }
+  }
+  return bestIso;
+}
+
 // ------------------------------------------------------------------ the scanner
 
 interface Source {
@@ -791,11 +850,17 @@ export class UsageScanner {
   private readonly now: () => Date;
   /** Where the ledger is kept; without one it lasts only as long as this scanner. */
   private readonly ledgerFile: string | null;
+  private readonly onChanged?: () => void;
   private ledger: Ledger | null = null;
+  private lastLocalAt: Record<string, string> = {};
 
-  constructor(home: string, { now = () => new Date(), env = process.env, ledger = null }: { now?: () => Date; env?: NodeJS.ProcessEnv; ledger?: string | null } = {}) {
+  constructor(
+    home: string,
+    { now = () => new Date(), env = process.env, ledger = null, onChanged }: { now?: () => Date; env?: NodeJS.ProcessEnv; ledger?: string | null; onChanged?: () => void } = {},
+  ) {
     this.now = now;
     this.ledgerFile = ledger;
+    this.onChanged = onChanged;
     const claudeRoots = (env.CLAUDE_CONFIG_DIR ? env.CLAUDE_CONFIG_DIR.split(",") : [path.join(home, ".claude"), path.join(home, ".config", "claude")]).map((root) =>
       path.join(root.trim(), "projects"),
     );
@@ -862,6 +927,64 @@ export class UsageScanner {
     return this.pass;
   }
 
+  /** This machine's own daily token counts and latest call timestamps, scanned up to date. */
+  async snapshot(): Promise<UsageLocalSnapshot> {
+    await this.scan();
+    return {
+      days: mergeUsageDays(this.loadLedger().days, []),
+      lastAt: { ...this.lastLocalAt },
+    };
+  }
+
+  /**
+   * Scans this machine's logs, then pools in paired machines' synced daily counts at read time.
+   * Local `usage-days.json` and plan rate limits stay strictly this machine's own.
+   */
+  async scanPooled(input: { peers: ReadonlyArray<PeerUsageInput>; waitingNames?: readonly string[] }): Promise<UsageSummary> {
+    const local = await this.scan();
+    const waiting = input.waitingNames?.length ? { waitingMachines: [...input.waitingNames] } : {};
+    if (!input.peers.length) return { ...local, ...waiting };
+    const combined = mergeUsageDays(
+      this.loadLedger().days,
+      input.peers.map((peer) => peer.days),
+    );
+    const knownOrder = this.sources.map((source) => source.id);
+    const extraIds = Object.keys(combined)
+      .filter((id) => !knownOrder.includes(id))
+      .sort();
+    const localById = new Map(local.sources.map((source) => [source.id, source]));
+    const found: Array<Omit<UsageSource, "periods">> = [];
+    for (const id of [...knownOrder, ...extraIds]) {
+      const kept = combined[id] ?? {};
+      const first = firstDay(kept);
+      const own = localById.get(id);
+      const liveLimits = own?.limits ?? [];
+      if (!first && !liveLimits.length) continue;
+      found.push({
+        id,
+        since: first,
+        limits: liveLimits,
+        limitsAt: own?.limitsAt ?? null,
+        lastAt: latestIso([own?.lastAt, ...input.peers.map((peer) => peer.lastAt?.[id])]),
+      });
+    }
+    const now = new Date(local.scannedAt);
+    const weeks = weeksSince(
+      found
+        .map((source) => source.since)
+        .filter((day): day is string => day !== null)
+        .sort()[0] ?? null,
+      now,
+    );
+    const sources: UsageSource[] = found.map((source) => ({ ...source, periods: periodsOf(combined[source.id] ?? {}, now, weeks) }));
+    return {
+      sources,
+      scannedAt: local.scannedAt,
+      pooledMachines: input.peers.map((peer) => peer.name),
+      ...waiting,
+    };
+  }
+
   private loadLedger(): Ledger {
     this.ledger ??= cleanLedger(this.ledgerFile ? readJson<unknown>(this.ledgerFile, null) : null);
     return this.ledger;
@@ -887,6 +1010,7 @@ export class UsageScanner {
     }
     const live = new Set<string>();
     const found: Array<Omit<UsageSource, "periods">> = [];
+    const nextLastAt: Record<string, string> = {};
 
     for (const source of this.sources) {
       // The days since the last pass may have grown while VibeForge was closed, so they are read
@@ -930,6 +1054,8 @@ export class UsageScanner {
           changed = true;
         }
       }
+      const isoLastAt = lastAt ? new Date(lastAt).toISOString() : null;
+      if (isoLastAt) nextLastAt[source.id] = isoLastAt;
       const first = firstDay(kept);
       const liveLimits = (limits?.limits ?? []).filter((limit) => !limit.resetsAt || Date.parse(limit.resetsAt) > now.getTime());
       if (!first && !liveLimits.length) continue;
@@ -939,7 +1065,7 @@ export class UsageScanner {
         // A limit that has reset since it was written says nothing any more.
         limits: liveLimits,
         limitsAt: liveLimits.length ? (limits?.at ?? null) : null,
-        lastAt: lastAt ? new Date(lastAt).toISOString() : null,
+        lastAt: isoLastAt,
       });
     }
     // Every CLI's all-time bars go back as far as the oldest one's, so their columns line up.
@@ -952,12 +1078,16 @@ export class UsageScanner {
       this.forget(state.keys);
       this.files.delete(file);
     }
-    if (changed && this.ledgerFile) {
-      try {
-        writeJson(this.ledgerFile, ledger);
-      } catch {
-        /* kept in memory; written on the next pass that can */
+    this.lastLocalAt = nextLastAt;
+    if (changed) {
+      if (this.ledgerFile) {
+        try {
+          writeJson(this.ledgerFile, ledger);
+        } catch {
+          /* kept in memory; written on the next pass that can */
+        }
       }
+      this.onChanged?.();
     }
     return { sources, scannedAt: now.toISOString() };
   }

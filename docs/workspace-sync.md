@@ -21,6 +21,11 @@ Shipped in 2.19.0 (2026-11-17). What it does for a person is in the [README](../
 - **On and off, and deletes.** Off on either machine is off on both, and both keep their copy. A delete is told once its Undo has run out (35 s). On the other machine it moves the item to the trash, unless that machine changed the item since, in which case the item stays and comes back on the machine that deleted it.
 - **Not built:** syncing an agent's chats, runs or routines; choosing which paired machines an agent goes to.
 
+## Pooled token usage (3.22.0)
+
+- **Opt-in per machine** (`src/core/sync/usage-sync.ts`, **Settings → Usage and activity → Pool token usage across synced machines**). A machine publishes its daily token counts only while both Sync and `poolUsage` are on, and withdraws `<link>/usage/<its device id>.json` when `poolUsage` is turned off.
+- **One writer per file in the link folder, read-time pooling.** Each machine writes `<link>/usage/<its device id>.json` (validated per Syncthing device ID, calendar day, model, and clamped token bounds) and reads only paired machines' files. `UsageScanner.scanPooled` sums `(CLI, YYYY-MM-DD, model)` counts at read time without modifying `<data>/usage-days.json`, so each machine's own ledger stays intact, offline peers stay counted from the last synced file on disk, and toggling `poolUsage` off immediately returns to local-only counts.
+
 ## What the spike found (Syncthing 2.1.7, two instances on loopback)
 
 - Locked down, an instance contacted nothing in a network-less sandbox; with defaults it tried discovery, relays, upgrades and STUN.
