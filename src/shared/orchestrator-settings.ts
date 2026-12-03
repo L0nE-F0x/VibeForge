@@ -88,6 +88,7 @@ export interface PlanSettingsContext {
     closeToTray: boolean;
     autostart?: boolean;
     usage: boolean;
+    poolUsage?: boolean;
     planLimits: boolean;
     quotaAlerts: boolean;
     activity: "off" | "git" | "github";
@@ -166,7 +167,7 @@ export function formatSettingsRules(settings: PlanSettingsContext, options?: { s
     `- Viby (you): planner=${viby.planner || "none"}${viby.pickedEngine ? "" : " (auto)"}, model=${viby.model || "default"}, effort=${viby.effort || "low (default)"}, mode=${viby.mode} (${approvalLabel}), terse=${viby.terse === false ? "off" : "on"}, projectsFolder=${viby.projectsFolder || "~/Projects"}; available planners: ${planners || "none"}`,
     `- Voice & STT: ${voice.ready ? "ready" : "not ready"}, activeModel=${voice.activeModel || "none"} (setting: ${voice.pickedModel || "auto"}, language=${voice.language}, runtimes: ${runtimes}); installed STT models: [${installedModels}]; downloadable STT catalog: [${catalogList}]`,
     `- Viby's voice & controls: talkBack=${voice.talkBack ? "on" : "off"}, talkOver=${voice.talkOver}, speaker=${voice.activeSpeaker || "none"} (installed voices: [${installedVoices}]; downloadable voices: [${voiceCatalogList}]), mouseButton=${voice.mouseButton}, sendButton=${voice.sendButton}`,
-    `- App settings: defaultEngine=${app.defaultEngine || "none"}, shell=${app.defaultShell}, theme=${app.theme}${app.availableThemes?.length ? ` (themes: ${app.availableThemes.slice(0, themeLimit).join(", ")})` : ""}, language=${app.language}, font="${app.terminalFontFamily}" ${app.terminalFontSize}px${app.terminalPassthrough ? ", terminalPassthrough=on" : ""}, notify=${app.notify ? "on" : "off"}, sounds=${app.sounds.on ? `on (${Math.round(app.sounds.volume * 100)}%)` : "off"}, tray=${app.tray ? "on" : "off"} (closeToTray=${app.closeToTray ? "on" : "off"}${app.autostart !== undefined ? `, autostart=${app.autostart ? "on" : "off"}` : ""}), usage=${app.usage ? "on" : "off"}, planLimits=${app.planLimits ? "on" : "off"}, quotaAlerts=${app.quotaAlerts ? "on" : "off"}, activity=${app.activity}, checkUpdates=${app.checkUpdates ? "on" : "off"}, agentTalk=${app.agentTalk.on ? `on (handOff=${app.agentTalk.handOff}, lead=${app.agentTalk.lead || "none"})` : "off"}, phone=${app.companion.enabled ? "on" : "off"}, sync=${app.sync.enabled ? "on" : "off"}, keepRuns=${app.keepRuns.days || "forever"}d/${app.keepRuns.maxMb || "unlimited"}MB`,
+    `- App settings: defaultEngine=${app.defaultEngine || "none"}, shell=${app.defaultShell}, theme=${app.theme}${app.availableThemes?.length ? ` (themes: ${app.availableThemes.slice(0, themeLimit).join(", ")})` : ""}, language=${app.language}, font="${app.terminalFontFamily}" ${app.terminalFontSize}px${app.terminalPassthrough ? ", terminalPassthrough=on" : ""}, notify=${app.notify ? "on" : "off"}, sounds=${app.sounds.on ? `on (${Math.round(app.sounds.volume * 100)}%)` : "off"}, tray=${app.tray ? "on" : "off"} (closeToTray=${app.closeToTray ? "on" : "off"}${app.autostart !== undefined ? `, autostart=${app.autostart ? "on" : "off"}` : ""}), usage=${app.usage ? "on" : "off"}${app.poolUsage !== undefined ? `, poolUsage=${app.poolUsage ? "on" : "off"}` : ""}, planLimits=${app.planLimits ? "on" : "off"}, quotaAlerts=${app.quotaAlerts ? "on" : "off"}, activity=${app.activity}, checkUpdates=${app.checkUpdates ? "on" : "off"}, agentTalk=${app.agentTalk.on ? `on (handOff=${app.agentTalk.handOff}, lead=${app.agentTalk.lead || "none"})` : "off"}, phone=${app.companion.enabled ? "on" : "off"}, sync=${app.sync.enabled ? "on" : "off"}, keepRuns=${app.keepRuns.days || "forever"}d/${app.keepRuns.maxMb || "unlimited"}MB`,
     ...(local
       ? [
           `- Local AI: ${local.enabled ? (local.active ? "on (Local mode active: coding tools run on Local)" : "enabled (currently in Cloud mode: coding tools on the cloud)") : "disabled"}, url=${local.url || "unset"}, model=${local.model || "unset"}, vibyModel=${local.vibyModel || "same as model"}, harness=${local.harness}, overrideAgents=${local.overrideAgents ? "on" : "off"}`,
@@ -210,6 +211,7 @@ export function settingsFingerprint(settings: PlanSettingsContext | undefined): 
     app.closeToTray,
     app.autostart,
     app.usage,
+    app.poolUsage ?? false,
     app.planLimits,
     app.quotaAlerts,
     app.activity,
@@ -930,6 +932,13 @@ export function resolveSettingsStep(
     if (flag === null) return { action: null, issue: "prompt", asked: value || "usage" };
     const summary = `Local token usage · ${flag ? "on" : "off"}`;
     return { action: { op: "app-patch", patch: { usage: flag }, summary }, issue: null, asked: summary };
+  }
+
+  if (/^(?:poolusage|syncusage|usagesync|pooltokens|synctokens|pooltokenusage|synctokenusage)$/.test(key)) {
+    const flag = parseBool(value);
+    if (flag === null) return { action: null, issue: "prompt", asked: value || "poolUsage" };
+    const summary = `Pool token usage across synced machines · ${flag ? "on" : "off"}`;
+    return { action: { op: "app-patch", patch: { poolUsage: flag }, networkOn: flag, summary }, issue: null, asked: summary };
   }
 
   if (/^(?:planlimits|limits|quotas)$/.test(key)) {

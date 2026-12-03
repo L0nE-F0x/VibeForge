@@ -6,6 +6,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+## [3.22.0] - 2026-12-03
+
+**3.22.0: pool daily token usage across all your synced machines over Syncthing (LAN or Tailscale), with one toggle in Settings → Usage and activity.**
+
+### Added
+
+- **Pool token usage across synced machines (`Settings → Usage and activity`).** Turn on **Pool token usage across synced machines** on your paired computers (for example, a laptop and a desktop) to combine daily, 7-day, 30-day, and all-time token counts across every CLI (`Claude Code`, `Codex`, `Grok Build`, `Antigravity CLI`, `Gemini CLI`, `Kimi Code`, `Muse Code`, `OpenCode`, and `Copilot CLI`).
+  - **Rides privately over Sync's existing link folder (`<link>/usage/<deviceId>.json`):** Uses the same private, pinned Syncthing connection as workspace and agent sync over your local network or Tailscale — zero cloud servers, extra ports, or conflict copies (one writer per file, strictly validated per device ID).
+  - **Non-destructive read-time pooling:** Each machine's own `usage-days.json` ledger stays strictly local, and synced peer ledgers stay readable on disk while a laptop is asleep or offline. Turning the toggle off immediately returns the **Tokens** view to this machine's own counts; turning it off on a peer withdraws that machine's ledger cleanly.
+  - **Live provenance & Streamer Mode:** The **Tokens** panel notes which paired machines are pooled (or waiting to opt in) and masks machine names automatically in Privacy / Streamer Mode, with full Viby settings support (`poolUsage`) and translations across all 7 languages.
+
 ## [3.21.0] - 2026-12-03
 
 **3.21.0: live Remote Screen inside the phone companion (even while on a voice call with Viby), guided setup in Settings → Phone, and Android widget v2.2.2 launching straight into the installed full-screen PWA.**
@@ -1565,7 +1576,8 @@ curl -fsSL https://vibe-forge.net/install | bash
 
 The installer now installs the newest release rather than the latest commit.
 
-[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.21.0...HEAD
+[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.22.0...HEAD
+[3.22.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.22.0
 [3.21.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.21.0
 [3.20.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.20.1
 [3.20.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.20.0

@@ -291,6 +291,11 @@ export interface Settings {
   /** Add up token usage from the logs the CLIs keep on this machine. Read locally, never sent. */
   usage: boolean;
   /**
+   * Combine daily token counts with paired Sync machines that also have this on. Travels privately
+   * over Sync's link folder; off until turned on, and each machine's own ledger stays intact.
+   */
+  poolUsage: boolean;
+  /**
    * Ask the providers how much of each coding plan is used (Claude, Grok, Kimi, Codex and Muse
    * with the sign-in each CLI saved, plus Gemini through `agy -p /usage`). Contacts those
    * services, so it starts off.

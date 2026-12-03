@@ -912,6 +912,7 @@ export class OrchestratorDesk {
         closeToTray: all.closeToTray,
         ...(this.core.options.host.autostart ? { autostart: this.core.options.host.autostart.get() } : {}),
         usage: all.usage,
+        poolUsage: all.poolUsage,
         planLimits: all.planLimits,
         quotaAlerts: all.quotaAlerts,
         activity: all.activity,

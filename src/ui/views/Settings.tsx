@@ -2,7 +2,7 @@ import { Activity, ArrowDown, ArrowUp, AudioLines, Bell, Bug, Check, Compass, Cp
 import { useEffect, useRef, useState } from "react";
 import type { Engine, EngineRow, Settings } from "../../shared/api.js";
 import { joinArgs, splitArgs, tildify } from "../../shared/text.js";
-import { call, useActivity, useAppInfo, useEngines, useSettings, useUpdate } from "../api.js";
+import { call, useActivity, useAppInfo, useEngines, useSettings, useSync, useUpdate } from "../api.js";
 import { Credit, environmentText, issueUrl, SHOW_SHORTCUTS_EVENT, useCopyDiagnostics } from "../components/Help.js";
 import { checkedAt, installText, showGoBack, showUpdate, updateStatus } from "../components/Update.js";
 import { LANGUAGES, systemLanguageName } from "../i18n/index.js";
@@ -165,6 +165,7 @@ export function SettingsView({ route }: { route: Extract<Route, { view: "setting
   const [here, setHere] = useState<string>(SETTINGS_SECTIONS[0].id);
   const { push } = useToast();
   const settings = useSettings();
+  const syncView = useSync().data;
   const engines = useEngines();
   const info = useAppInfo().data;
   const [shell, setShell] = useState("");
@@ -397,6 +398,24 @@ export function SettingsView({ route }: { route: Extract<Route, { view: "setting
           <div className="card vstack" style={{ gap: 12 }}>
             <Field hint={t("settings.usageHint")}>
               <Toggle checked={current.usage} onChange={(usage) => void patch({ usage })} label={t("settings.usage")} />
+            </Field>
+            <Field
+              hint={
+                !current.usage
+                  ? t("settings.poolUsageNeedsUsage")
+                  : !current.sync.enabled
+                    ? t("settings.poolUsageNeedsSync")
+                    : syncView && syncView.machines.length === 0
+                      ? t("settings.poolUsageNeedsPair")
+                      : t("settings.poolUsageHint")
+              }
+            >
+              <Toggle
+                checked={current.poolUsage}
+                disabled={!current.usage}
+                onChange={(poolUsage) => void patch({ poolUsage })}
+                label={t("settings.poolUsage")}
+              />
             </Field>
             <Field hint={t("settings.planLimitsHint")}>
               <Toggle checked={current.planLimits} onChange={(planLimits) => void patch({ planLimits })} label={t("settings.planLimits")} />
