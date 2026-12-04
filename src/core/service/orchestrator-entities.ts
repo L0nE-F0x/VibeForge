@@ -5,8 +5,10 @@ import path from "node:path";
 import { effortForModel } from "../../shared/launch-options.js";
 import { copySetupChange, copySetupNeedsGo } from "../../shared/copy-setup.js";
 import { isDirectory } from "../fsx.js";
-import { commandTouchesProtectedPath, copyPatternTouchesProtected } from "../protected-paths.js";
-import { LOCAL_ENGINE_ID, localModeRoutesViby } from "../../shared/local.js";
+import { commandTouchesProtectedPath, copyPatternTouchesProtected, matchProtectedPath } from "../protected-paths.js";
+import { LOCAL_ENGINE_ID, isLoopbackLocalUrl, localModeRoutesViby } from "../../shared/local.js";
+import { DEFAULT_PROTECTED_PATHS, normalizeProtectedPathList } from "../../shared/security.js";
+import { readSecurityAuth } from "../security.js";
 import {
   branchFromPrompt,
   folderNameOk,
@@ -1040,6 +1042,63 @@ export async function carryOutSettingsStep(deps: EntityStepDeps, step: Orchestra
     return;
   }
 
+  if (action.op === "security-patch") {
+    const current = deps.core.getSettings().security;
+    if (stepUpActive && ((action.patch.lockEnabled === false && current.lockEnabled) || (action.patch.stepUpAuth === false && current.stepUpAuth))) {
+      deps.core.options.host.audit?.({
+        category: "auth",
+        action: "viby.disable-lock",
+        outcome: "denied",
+        summary: "Blocked Viby from disabling App Lock or Step-Up Auth while Step-Up Auth is active.",
+      });
+      throw new Error("Confirm your passcode to make this change.");
+    }
+    const nextLockEnabled = typeof action.patch.lockEnabled === "boolean" ? action.patch.lockEnabled : current.lockEnabled;
+    const nextSystemAuthEnabled =
+      typeof action.patch.systemAuthEnabled === "boolean" ? action.patch.systemAuthEnabled : current.systemAuthEnabled;
+    if (nextLockEnabled) {
+      const canUnlock =
+        deps.core.options.host.canUnlock?.({ systemAuthEnabled: nextSystemAuthEnabled }) ??
+        readSecurityAuth(deps.core.options.configRoot).passcode !== null;
+      if (!canUnlock) {
+        throw new Error("Set a passcode before turning on App Lock.");
+      }
+    }
+    deps.core.saveSettings({ security: action.patch });
+    deps.core.options.host.audit?.({
+      category: "policy",
+      action: "viby.security-settings",
+      outcome: "ok",
+      summary: `Viby updated ${action.summary}.`,
+    });
+    step.result = `Updated ${action.summary}.`;
+    return;
+  }
+
+  if (action.op === "protected-paths") {
+    const currentPaths = deps.core.getSettings().security.protectedPaths;
+    let nextPaths: string[];
+    if (action.mode === "reset") {
+      nextPaths = [...DEFAULT_PROTECTED_PATHS];
+    } else if (action.mode === "set") {
+      nextPaths = normalizeProtectedPathList(action.paths, []);
+    } else if (action.mode === "add") {
+      nextPaths = normalizeProtectedPathList([...currentPaths, ...action.paths], []);
+    } else {
+      const drop = new Set(action.paths);
+      nextPaths = currentPaths.filter((item) => !drop.has(item));
+    }
+    deps.core.saveSettings({ security: { protectedPaths: nextPaths } });
+    deps.core.options.host.audit?.({
+      category: "policy",
+      action: "viby.protected-paths",
+      outcome: "ok",
+      summary: `Viby updated ${action.summary} (${nextPaths.length} paths).`,
+    });
+    step.result = `Updated ${action.summary}.`;
+    return;
+  }
+
   const current = deps.core.getSettings();
   const rawPatch = action.patch;
   const merged: Parameters<ServiceCore["saveSettings"]>[0] = {};
@@ -1052,7 +1111,34 @@ export async function carryOutSettingsStep(deps: EntityStepDeps, step: Orchestra
     } else if (k === "sync" && v && typeof v === "object") {
       merged.sync = { ...current.sync, ...(v as Partial<Settings["sync"]>) };
     } else if (k === "local" && v && typeof v === "object") {
-      merged.local = { ...current.local, ...(v as Partial<Settings["local"]>) };
+      const loc = v as NonNullable<Parameters<ServiceCore["saveSettings"]>[0]["local"]>;
+      if (offline && typeof loc.url === "string" && loc.url && !isLoopbackLocalUrl(loc.url)) {
+        throw new Error("Blocked while Strict Offline Mode is on.");
+      }
+      const protectedPaths = current.security.protectedPaths;
+      if (loc.server && protectedPaths.length) {
+        const srv = loc.server;
+        const cmdHit =
+          (srv.command && commandTouchesProtectedPath(srv.command, protectedPaths)) ||
+          (srv.program && commandTouchesProtectedPath(srv.program, protectedPaths)) ||
+          (srv.extraArgs && commandTouchesProtectedPath(srv.extraArgs, protectedPaths)) ||
+          (srv.models && matchProtectedPath(srv.models, protectedPaths)) ||
+          (srv.presets && matchProtectedPath(srv.presets, protectedPaths));
+        if (cmdHit) {
+          deps.core.options.host.audit?.({
+            category: "viby",
+            action: "settings.local-server",
+            outcome: "denied",
+            summary: `Blocked Viby local server setting referencing protected path (${cmdHit}).`,
+          });
+          throw new Error("Blocked by Protected Paths in Settings → Security.");
+        }
+      }
+      merged.local = {
+        ...current.local,
+        ...loc,
+        ...(loc.server ? { server: { ...current.local.server, ...loc.server } } : {}),
+      };
     } else if (k === "keepRuns" && v && typeof v === "object") {
       merged.keepRuns = { ...current.keepRuns, ...(v as Partial<Settings["keepRuns"]>) };
     } else if (k === "companion" && v && typeof v === "object") {

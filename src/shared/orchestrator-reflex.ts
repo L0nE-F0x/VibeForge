@@ -34,19 +34,25 @@ const squash = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, "")
 const SETTINGS_SECTIONS = new Set([
   "appearance",
   "security",
-  "engines",
+  "rail",
+  "defaults",
+  "together",
   "orchestrator",
-  "viby",
+  "local",
+  "computer-use",
   "voice",
-  "sounds",
-  "tray",
-  "usage",
-  "agent-talk",
+  "notifications",
   "phone",
   "sync",
+  "tray",
+  "sounds",
+  "usage",
+  "engines",
+  "computer",
+  "files",
   "storage",
-  "rail",
   "updates",
+  "help",
 ]);
 
 const AGENT_TABS = new Set(["chats", "brief", "memory", "skills", "folders", "runs", "settings"]);
@@ -112,7 +118,18 @@ function buildShowStep(rawTarget: string, context: PlanContext, looking?: Lookin
   const settingsMatch = /^(?:settings\s+(.+)|(.+?)\s+settings)$/i.exec(cleaned);
   if (settingsMatch) {
     const rawSec = (settingsMatch[1] || settingsMatch[2] || "").trim().toLowerCase().replace(/\s+/g, "-");
-    const sec = rawSec === "viby" ? "orchestrator" : rawSec === "agenttalk" || rawSec === "agents-together" ? "agent-talk" : rawSec;
+    const sec =
+      rawSec === "viby"
+        ? "orchestrator"
+        : rawSec === "agenttalk" || rawSec === "agent-talk" || rawSec === "agents-together"
+          ? "together"
+          : rawSec === "privacy" || rawSec === "streamer" || rawSec === "streamer-mode" || rawSec === "security-privacy"
+            ? "security"
+            : rawSec === "local-ai"
+              ? "local"
+              : rawSec === "computeruse"
+                ? "computer-use"
+                : rawSec;
     if (SETTINGS_SECTIONS.has(sec)) {
       return {
         step: { kind: "show", target: "settings", options: `section=${sec}` },

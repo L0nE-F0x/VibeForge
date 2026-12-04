@@ -142,6 +142,8 @@ export interface DeskHost {
   isStrictOffline?(): boolean;
   /** True when App Lock + Step-Up Auth are both active (blocks autonomous Viby elevation). */
   isStepUpActive?(): boolean;
+  /** True if at least one working unlock method (passcode or enabled+available system auth) exists. */
+  canUnlock?(override?: { systemAuthEnabled?: boolean }): boolean;
 }
 
 /** A run the last close of VibeForge cut off, as the window offers it back. */

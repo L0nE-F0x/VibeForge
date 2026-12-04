@@ -2,11 +2,20 @@
 // for `settings` steps so Viby can read and change any VibeForge setting on the person's behalf.
 // Pure and Node-free so the main process, the desktop plan card, and the phone view share one check.
 
-import type { EngineRow, OrchestratorMode } from "../core/types.js";
+import type { EngineRow, LocalHarness, LocalServerLaunch, OrchestratorMode } from "../core/types.js";
+import { dictateKeysLabel, parseDictateKeys, type DictateKeys } from "./dictation.js";
 import { cleanModel, effortLevels } from "./launch-options.js";
 import { describeComputerGrants, type ComputerUseGrants } from "./computer-use.js";
 import { parseOptions } from "./orchestrator-actions.js";
 import { cleanQuery, fuzzyMatchName } from "./orchestrator-fuzzy.js";
+import {
+  DEFAULT_PROTECTED_PATHS,
+  IDLE_LOCK_OPTIONS,
+  normalizeProtectedPathList,
+  type ControlSocketPolicy,
+  type IdleLockMinutes,
+  type SecuritySettings,
+} from "./security.js";
 import { splitArgs } from "./text.js";
 import { MODEL_CATALOG, VOICE_CATALOG, type ModelChoice, type VoiceBackend, type VoiceChoice } from "./voice-catalog.js";
 
@@ -43,6 +52,16 @@ export interface PlanSettingsContext {
     /** What Viby uses while Local mode is on: "cloud" (its own planner) or "local". */
     viby: "cloud" | "local";
     harness: string;
+    server?: {
+      managed: boolean;
+      kind: string;
+      program: string;
+      models: string;
+      presets: string;
+      extraArgs: string;
+      command: string;
+      withLocalMode: boolean;
+    };
   };
   voice: {
     ready: boolean;
@@ -62,6 +81,7 @@ export interface PlanSettingsContext {
     activeSpeaker: string;
     pickedSpeaker: string;
     installedVoices: Array<{ name: string; path: string }>;
+    keys?: DictateKeys;
     mouseButton: string;
     sendButton: string;
     agent: string;
@@ -93,7 +113,7 @@ export interface PlanSettingsContext {
     quotaAlerts: boolean;
     activity: "off" | "git" | "github";
     checkUpdates: boolean;
-    companion: { enabled: boolean; port: number };
+    companion: { enabled: boolean; port: number; nudges?: string[] };
     sync: { enabled: boolean; name: string };
     agentTalk: {
       on: boolean;
@@ -106,13 +126,15 @@ export interface PlanSettingsContext {
       leadApplies: boolean;
     };
     keepRuns: { days: number; maxMb: number };
+    rail?: { order: string[]; hidden: string[] };
     terminalPassthrough?: boolean;
   };
+  security?: SecuritySettings;
 }
 
-/** Whether an `inspect` step asks for Viby / VibeForge settings, voice status, available models, or themes. */
+/** Whether an `inspect` step asks for Viby / VibeForge settings, security/privacy settings, voice status, available models, or themes. */
 export function inspectsSettings(text: string | undefined): boolean {
-  return /\b(?:settings?|preferences?|config(?:uration)?|viby[- ]?(?:settings?|config|model|planner|effort)|voice(?:\s+(?:settings?|models?|status|catalog))?|stt|speech[- ]to[- ]text|themes?)\b/i.test(
+  return /\b(?:settings?|preferences?|config(?:uration)?|viby[- ]?(?:settings?|config|model|planner|effort)|voice(?:\s+(?:settings?|models?|status|catalog))?|stt|speech[- ]to[- ]text|themes?|streamer[- ]?mode|privacy[- ]?mode|security[- ]?(?:settings?|config|posture)|privacy[- ]?(?:settings?|config)|local[- ]?ai[- ]?(?:settings?|config))\b/i.test(
     (text ?? "").trim(),
   );
 }
@@ -124,10 +146,11 @@ function modelLanguageTag(choice: ModelChoice): string {
   return "multilingual";
 }
 
-/** Renders the current Viby, Voice/STT, and VibeForge settings block for `orchestratorRules`. */
+/** Renders the current Viby, Voice/STT, App, Local AI, and Security settings block for `orchestratorRules`. */
 export function formatSettingsRules(settings: PlanSettingsContext, options?: { slim?: boolean }): string[] {
-  const { viby, voice, app, local } = settings;
+  const { viby, voice, app, local, security } = settings;
   const slim = Boolean(options?.slim);
+  const onOff = (flag: boolean) => (flag ? "on" : "off");
   const planners = viby.availablePlanners
     .filter((item) => item.available)
     .map((item) => {
@@ -162,16 +185,34 @@ export function formatSettingsRules(settings: PlanSettingsContext, options?: { s
   const themeLimit = slim ? 8 : 20;
 
   const approvalLabel = viby.mode === "plan" ? "ask-all" : viby.mode === "never" ? "never-ask" : "ask-risky";
+  const soundsDetail = `${onOff(app.sounds.on)} (${Math.round(app.sounds.volume * 100)}%; voice=${onOff(app.sounds.voice)}, attention=${onOff(app.sounds.attention)}, finished=${onOff(app.sounds.finished)}, routines=${onOff(app.sounds.routines)}, inFront=${onOff(app.sounds.inFront)})`;
+  const talkDetail = `${onOff(app.agentTalk.on)} (handOff=${app.agentTalk.handOff}, lead=${app.agentTalk.lead || "none"}, leadApplies=${onOff(app.agentTalk.leadApplies)}, maxMessages=${app.agentTalk.maxMessages}, reviewRounds=${app.agentTalk.reviewRounds}, maxWorking=${app.agentTalk.maxWorking}, maxHandOffs=${app.agentTalk.maxHandOffs})`;
+  const phoneDetail = `${onOff(app.companion.enabled)}${app.companion.nudges !== undefined ? ` (nudges=${app.companion.nudges.length ? app.companion.nudges.join(" | ") : "none"})` : ""}`;
+  const syncDetail = `${onOff(app.sync.enabled)} (name=${app.sync.name || "hostname"})`;
+  const railDetail = app.rail
+    ? `, rail=order[${app.rail.order.join(", ") || "default"}] hidden[${app.rail.hidden.join(", ") || "none"}]`
+    : "";
 
   return [
     `- Viby (you): planner=${viby.planner || "none"}${viby.pickedEngine ? "" : " (auto)"}, model=${viby.model || "default"}, effort=${viby.effort || "low (default)"}, mode=${viby.mode} (${approvalLabel}), terse=${viby.terse === false ? "off" : "on"}, projectsFolder=${viby.projectsFolder || "~/Projects"}; available planners: ${planners || "none"}`,
     `- Voice & STT: ${voice.ready ? "ready" : "not ready"}, activeModel=${voice.activeModel || "none"} (setting: ${voice.pickedModel || "auto"}, language=${voice.language}, runtimes: ${runtimes}); installed STT models: [${installedModels}]; downloadable STT catalog: [${catalogList}]`,
-    `- Viby's voice & controls: talkBack=${voice.talkBack ? "on" : "off"}, talkOver=${voice.talkOver}, speaker=${voice.activeSpeaker || "none"} (installed voices: [${installedVoices}]; downloadable voices: [${voiceCatalogList}]), mouseButton=${voice.mouseButton}, sendButton=${voice.sendButton}`,
-    `- App settings: defaultEngine=${app.defaultEngine || "none"}, shell=${app.defaultShell}, theme=${app.theme}${app.availableThemes?.length ? ` (themes: ${app.availableThemes.slice(0, themeLimit).join(", ")})` : ""}, language=${app.language}, font="${app.terminalFontFamily}" ${app.terminalFontSize}px${app.terminalPassthrough ? ", terminalPassthrough=on" : ""}, notify=${app.notify ? "on" : "off"}, sounds=${app.sounds.on ? `on (${Math.round(app.sounds.volume * 100)}%)` : "off"}, tray=${app.tray ? "on" : "off"} (closeToTray=${app.closeToTray ? "on" : "off"}${app.autostart !== undefined ? `, autostart=${app.autostart ? "on" : "off"}` : ""}), usage=${app.usage ? "on" : "off"}${app.poolUsage !== undefined ? `, poolUsage=${app.poolUsage ? "on" : "off"}` : ""}, planLimits=${app.planLimits ? "on" : "off"}, quotaAlerts=${app.quotaAlerts ? "on" : "off"}, activity=${app.activity}, checkUpdates=${app.checkUpdates ? "on" : "off"}, agentTalk=${app.agentTalk.on ? `on (handOff=${app.agentTalk.handOff}, lead=${app.agentTalk.lead || "none"})` : "off"}, phone=${app.companion.enabled ? "on" : "off"}, sync=${app.sync.enabled ? "on" : "off"}, keepRuns=${app.keepRuns.days || "forever"}d/${app.keepRuns.maxMb || "unlimited"}MB`,
+    `- Viby's voice & controls: talkBack=${onOff(voice.talkBack)}, talkOver=${voice.talkOver}, speaker=${voice.activeSpeaker || "none"} (setting: ${voice.pickedSpeaker || "auto"}, installed voices: [${installedVoices}]; downloadable voices: [${voiceCatalogList}]),${voice.keys ? ` dictateKeys=${dictateKeysLabel(voice.keys)},` : ""} mouseButton=${voice.mouseButton}, sendButton=${voice.sendButton}, desktopAgent=${voice.agent || "last"}`,
+    `- App settings: defaultEngine=${app.defaultEngine || "none"}, shell=${app.defaultShell}, theme=${app.theme}${app.availableThemes?.length ? ` (themes: ${app.availableThemes.slice(0, themeLimit).join(", ")})` : ""}, language=${app.language}, font="${app.terminalFontFamily}" ${app.terminalFontSize}px, terminalPassthrough=${onOff(Boolean(app.terminalPassthrough))}, notify=${onOff(app.notify)}, sounds=${soundsDetail}, tray=${onOff(app.tray)} (closeToTray=${onOff(app.closeToTray)}${app.autostart !== undefined ? `, autostart=${onOff(app.autostart)}` : ""}), usage=${onOff(app.usage)}${app.poolUsage !== undefined ? `, poolUsage=${onOff(app.poolUsage)}` : ""}, planLimits=${onOff(app.planLimits)}, quotaAlerts=${onOff(app.quotaAlerts)}, activity=${app.activity}, checkUpdates=${onOff(app.checkUpdates)}, agentTalk=${talkDetail}, phone=${phoneDetail}, sync=${syncDetail}, keepRuns=${app.keepRuns.days || "forever"}d/${app.keepRuns.maxMb || "unlimited"}MB${railDetail}`,
     ...(local
       ? [
-          `- Local AI: ${local.enabled ? (local.active ? "on (Local mode active: coding tools run on Local)" : "enabled (currently in Cloud mode: coding tools on the cloud)") : "disabled"}, url=${local.url || "unset"}, model=${local.model || "unset"}, vibyModel=${local.vibyModel || "same as model"}, harness=${local.harness}, overrideAgents=${local.overrideAgents ? "on" : "off"}`,
+          `- Local AI: ${local.enabled ? (local.active ? "on (Local mode active: coding tools run on Local)" : "enabled (currently in Cloud mode: coding tools on the cloud)") : "disabled"}, url=${local.url || "unset"}, model=${local.model || "unset"}, vibyModel=${local.vibyModel || "same as model"}, harness=${local.harness}, overrideAgents=${onOff(local.overrideAgents)}`,
           `- Local AI for you (Viby): local.viby=${local.viby} (${local.viby === "local" ? "while Local mode is on you plan on the Local server too" : "while Local mode is on you keep your own planner, model and effort"}); right now you are ${viby.planner === "local" ? "on Local" : "on your own planner (Local mode does not change it)"}. With Local mode off you always use viby.planner, which may itself be local.`,
+          ...(local.server
+            ? [
+                `- Local AI server: managed=${local.server.managed ? "start" : "connect"}, kind=${local.server.kind || "unset"}, withLocalMode=${onOff(local.server.withLocalMode)}, models=${local.server.models || "unset"}, program=${local.server.program || "default"}, presets=${local.server.presets || "none"}, extraArgs=${local.server.extraArgs || "none"}, command=${local.server.command || "unset"}`,
+              ]
+            : []),
+        ]
+      : []),
+    ...(security
+      ? [
+          `- Security & privacy: streamerMode=${onOff(security.privacyMode)} (privacyMode), secretScrubbing=${onOff(security.secretScrubbing)}, controlSocketPolicy=${security.controlSocketPolicy}, companionReadOnly=${onOff(security.companionReadOnly)}, companionPauseWhenLocked=${onOff(security.companionPauseWhenLocked)}, dockEphemeral=${onOff(security.dockEphemeral)}, dockLocalhostOnly=${onOff(security.dockLocalhostOnly)}, strictOffline=${onOff(security.strictOffline)}, protectedPaths=[${security.protectedPaths.join(", ") || "none"}]`,
+          `- App Lock & Step-Up: lockEnabled=${onOff(security.lockEnabled)}, lockOnLaunch=${onOff(security.lockOnLaunch)}, lockOnCloseToTray=${onOff(security.lockOnCloseToTray)}, lockOnSystemLock=${onOff(security.lockOnSystemLock)}, idleLockMinutes=${security.idleLockMinutes ? `${security.idleLockMinutes}m` : "off"}, systemAuthEnabled=${onOff(security.systemAuthEnabled)}, pauseRemoteWhenLocked=${onOff(security.pauseRemoteWhenLocked)}, redactNotificationsWhenLocked=${onOff(security.redactNotificationsWhenLocked)}, stepUpAuth=${onOff(security.stepUpAuth)}`,
         ]
       : []),
     `- ${describeComputerGrants(viby.computer)}`,
@@ -199,14 +240,20 @@ export function settingsFingerprint(settings: PlanSettingsContext | undefined): 
     voice.talkBack,
     voice.talkOver,
     voice.activeSpeaker,
+    voice.pickedSpeaker,
+    voice.keys ?? null,
+    voice.mouseButton,
+    voice.sendButton,
+    voice.agent,
     app.defaultEngine,
+    app.defaultShell,
     app.theme,
     app.language,
     app.terminalFontSize,
     app.terminalFontFamily,
+    app.terminalPassthrough ?? false,
     app.notify,
-    app.sounds.on,
-    app.sounds.volume,
+    app.sounds,
     app.tray,
     app.closeToTray,
     app.autostart,
@@ -216,12 +263,13 @@ export function settingsFingerprint(settings: PlanSettingsContext | undefined): 
     app.quotaAlerts,
     app.activity,
     app.checkUpdates,
-    app.companion.enabled,
-    app.sync.enabled,
-    app.agentTalk.on,
-    app.agentTalk.handOff,
-    app.agentTalk.lead,
+    app.companion,
+    app.sync,
+    app.agentTalk,
+    app.keepRuns,
+    app.rail ?? null,
     settings.local ?? null,
+    settings.security ?? null,
   ]);
 }
 
@@ -370,6 +418,7 @@ export type SettingsAction =
         language: string;
         talkBack: boolean;
         talkOver: "auto" | "always" | "never";
+        keys: DictateKeys;
         mouseButton: "off" | "back" | "forward" | "middle";
         sendButton: "off" | "pointer" | "always";
         agent: string;
@@ -378,6 +427,17 @@ export type SettingsAction =
     }
   | {
       op: "voice-stop-download";
+      summary: string;
+    }
+  | {
+      op: "security-patch";
+      patch: Partial<SecuritySettings>;
+      summary: string;
+    }
+  | {
+      op: "protected-paths";
+      mode: "add" | "remove" | "set" | "reset";
+      paths: string[];
       summary: string;
     }
   | {
@@ -446,6 +506,48 @@ function cleanLocalModelId(raw: string): string {
   return !trimmed || trimmed.length > 160 || /[\r\n\0]/.test(trimmed) || trimmed.startsWith("-") ? "" : trimmed;
 }
 
+/** Normalize a local or home-network server address; returns "" when invalid. */
+function normalizeLocalServerUrl(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed || /[\r\n\0\s]/.test(trimmed)) return "";
+  const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`;
+  let parsed: URL;
+  try {
+    parsed = new URL(withScheme);
+  } catch {
+    return "";
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return "";
+  if (parsed.username || parsed.password || !parsed.hostname) return "";
+  const pathname = parsed.pathname.replace(/\/+$/, "");
+  return `${parsed.origin}${pathname === "/" ? "" : pathname}`;
+}
+
+/** Single-line non-empty setting up to `max` characters; "" otherwise. */
+function cleanSingleLine(raw: string, max: number): string {
+  const trimmed = raw.trim();
+  return !trimmed || trimmed.length > max || /[\r\n\0]/.test(trimmed) ? "" : trimmed;
+}
+
+/** Whether shell-style single/double quotes in an extra-args string are balanced. */
+function hasBalancedQuotes(line: string): boolean {
+  let quote: "'" | '"' | null = null;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+    } else if (quote === '"') {
+      if (ch === '"') quote = null;
+      else if (ch === "\\" && i + 1 < line.length && /["\\$`]/.test(line[i + 1])) i += 1;
+    } else if (ch === "'" || ch === '"') {
+      quote = ch;
+    } else if (ch === "\\" && i + 1 < line.length) {
+      i += 1;
+    }
+  }
+  return quote === null;
+}
+
 function isPlannerRow(row: Pick<EngineRow, "id" | "bin">): boolean {
   if (row.id === "local") return true;
   const name = `${row.id} ${(row.bin ?? "").split("/").pop() ?? ""}`.toLowerCase();
@@ -502,14 +604,195 @@ export function resolveSettingsStep(
   const folderArg = (input.folder ?? "").trim();
   const opts = parseOptions(input.options);
 
-  // Security settings (App Lock, Step-Up, Lockdown, Protected Paths, Strict Offline, etc.)
-  // can only be changed directly by the person in Settings → Security, never by Viby.
+  // Computer use permissions stay user-only in Settings → Computer use: Viby can never grant or edit them.
+  if (/^(?:computeruse|computer|screenpermissions?|desktopcomputeruse|appcomputeruse|browsercomputeruse)/.test(key)) {
+    return { action: null, issue: "prompt", asked: rawTarget || "computerUse" };
+  }
+
+  // Credentials, pairing tokens, and one-shot security actions stay user-only in Settings.
   if (
-    /^(?:security|applock|lockenabled|lockonlaunch|lockonclosetotray|lockonsystemlock|idlelock|passcode|pin|passphrase|systemauth|stepup|stepupauth|lockdown|safemode|privacymode|streamermode|secretscrubbing|controlsocket|controlsocketpolicy|companionreadonly|companionpause|dockephemeral|docklocalhost|strictoffline|offline|zeronetwork|protectedpaths|notouchzones|keyring|auditlog|pauseremote)/.test(
-      key,
-    )
+    key === "security" ||
+    /^(?:security)?(?:passcode|pin|passphrase|lockdown|safemode|keyring|auditlog)$/.test(key) ||
+    /^(?:companiontoken|phonetoken|pairingcode|companiondevices|paireddevices|pairedphones)$/.test(key)
   ) {
     return { action: null, issue: "prompt", asked: rawTarget || "security" };
+  }
+
+  // 0. Security & privacy settings (approval/risk policy holds weakening/broad changes for Go;
+  //    Step-Up Auth and anti-lockout invariants are enforced when the step runs).
+  const secKey = key.startsWith("security") ? key.slice("security".length) : key;
+
+  if (/^(?:privacymode|streamermode|privacy)$/.test(secKey)) {
+    const flag = parseBool(value);
+    if (flag === null) return { action: null, issue: "prompt", asked: value || "streamerMode" };
+    const summary = `Privacy / Streamer Mode · ${flag ? "on" : "off"}`;
+    return { action: { op: "security-patch", patch: { privacyMode: flag }, summary }, issue: null, asked: summary };
+  }
+
+  if (/^(?:secretscrubbing|scrubsecrets)$/.test(secKey)) {
+    const flag = parseBool(value);
+    if (flag === null) return { action: null, issue: "prompt", asked: value || "secretScrubbing" };
+    const summary = `Secret scrubbing · ${flag ? "on" : "off"}`;
+    return { action: { op: "security-patch", patch: { secretScrubbing: flag }, summary }, issue: null, asked: summary };
+  }
+
+  if (/^(?:controlsocketpolicy|controlsocket)$/.test(secKey)) {
+    const clean = squash(value);
+    const policy: ControlSocketPolicy | null =
+      clean === "full" || clean === "all"
+        ? "full"
+        : clean === "voiceonly" || clean === "voice"
+          ? "voice-only"
+          : clean === "off" || clean === "none" || clean === "disabled"
+            ? "off"
+            : null;
+    if (!policy) return { action: null, issue: "prompt", asked: value || "controlSocketPolicy" };
+    const summary = `Control socket · ${policy}`;
+    return { action: { op: "security-patch", patch: { controlSocketPolicy: policy }, summary }, issue: null, asked: summary };
+  }
+
+  if (/^(?:companionreadonly|phonereadonly|readonlyphone)$/.test(secKey)) {
+    const flag = parseBool(value);
+    if (flag === null) return { action: null, issue: "prompt", asked: value || "companionReadOnly" };
+    const summary = `Read-only Phone Mode · ${flag ? "on" : "off"}`;
+    return { action: { op: "security-patch", patch: { companionReadOnly: flag }, summary }, issue: null, asked: summary };
+  }
+
+  if (/^(?:companionpausewhenlocked|phonepausewhenlocked|pausephonewhenlocked)$/.test(secKey)) {
+    const flag = parseBool(value);
+    if (flag === null) return { action: null, issue: "prompt", asked: value || "companionPauseWhenLocked" };
+    const summary = `Pause Phone while locked · ${flag ? "on" : "off"}`;
+    return { action: { op: "security-patch", patch: { companionPauseWhenLocked: flag }, summary }, issue: null, asked: summary };
+  }
+
+  if (/^(?:dockephemeral|ephemeraldock|ephemeralbrowserdock)$/.test(secKey)) {
+    const flag = parseBool(value);
+    if (flag === null) return { action: null, issue: "prompt", asked: value || "dockEphemeral" };
+    const summary = `Ephemeral Browser Dock · ${flag ? "on" : "off"}`;
+    return { action: { op: "security-patch", patch: { dockEphemeral: flag }, summary }, issue: null, asked: summary };
+  }
+
+  if (/^(?:docklocalhostonly|localhostonlydock|restrictdocktolocalhost)$/.test(secKey)) {
+    const flag = parseBool(value);
+    if (flag === null) return { action: null, issue: "prompt", asked: value || "dockLocalhostOnly" };
+    const summary = `Browser Dock localhost only · ${flag ? "on" : "off"}`;
+    return { action: { op: "security-patch", patch: { dockLocalhostOnly: flag }, summary }, issue: null, asked: summary };
+  }
+
+  if (/^(?:strictoffline|offlinemode|zeronetwork|zeronetworkmode)$/.test(secKey)) {
+    const flag = parseBool(value);
+    if (flag === null) return { action: null, issue: "prompt", asked: value || "strictOffline" };
+    const summary = `Strict Offline Mode · ${flag ? "on" : "off"}`;
+    return { action: { op: "security-patch", patch: { strictOffline: flag }, summary }, issue: null, asked: summary };
+  }
+
+  if (/^(?:protectedpathsreset|resetprotectedpaths|notouchzonesreset)$/.test(secKey)) {
+    const summary = "Protected paths · reset to defaults";
+    return { action: { op: "protected-paths", mode: "reset", paths: [...DEFAULT_PROTECTED_PATHS], summary }, issue: null, asked: summary };
+  }
+
+  if (/^(?:protectedpathsadd|addprotectedpath|addprotectedpaths|notouchzonesadd)$/.test(secKey)) {
+    const raw = (folderArg || value).trim();
+    const paths = normalizeProtectedPathList(raw.split(/[\n,;]+/), []);
+    if (!paths.length) return { action: null, issue: "prompt", asked: raw || "protectedPaths.add" };
+    const summary = `Protected paths · add ${paths.join(", ")}`;
+    return { action: { op: "protected-paths", mode: "add", paths, summary }, issue: null, asked: summary };
+  }
+
+  if (/^(?:protectedpathsremove|removeprotectedpath|removeprotectedpaths|notouchzonesremove)$/.test(secKey)) {
+    const raw = (folderArg || value).trim();
+    const paths = normalizeProtectedPathList(raw.split(/[\n,;]+/), []);
+    if (!paths.length) return { action: null, issue: "prompt", asked: raw || "protectedPaths.remove" };
+    const summary = `Protected paths · remove ${paths.join(", ")}`;
+    return { action: { op: "protected-paths", mode: "remove", paths, summary }, issue: null, asked: summary };
+  }
+
+  if (/^(?:protectedpaths|notouchzones)$/.test(secKey)) {
+    const raw = (folderArg || value).trim();
+    if (!raw) return { action: null, issue: "prompt", asked: "protectedPaths" };
+    if (/^(?:default|defaults|reset)$/i.test(raw)) {
+      const summary = "Protected paths · reset to defaults";
+      return { action: { op: "protected-paths", mode: "reset", paths: [...DEFAULT_PROTECTED_PATHS], summary }, issue: null, asked: summary };
+    }
+    if (/^(?:none|clear|empty|off)$/i.test(raw)) {
+      const summary = "Protected paths · clear all";
+      return { action: { op: "protected-paths", mode: "set", paths: [], summary }, issue: null, asked: summary };
+    }
+    const paths = normalizeProtectedPathList(raw.split(/[\n,;]+/), []);
+    if (!paths.length) return { action: null, issue: "prompt", asked: raw };
+    const summary = `Protected paths · ${paths.join(", ")}`;
+    return { action: { op: "protected-paths", mode: "set", paths, summary }, issue: null, asked: summary };
+  }
+
+  if (/^(?:lockenabled|applock)$/.test(secKey)) {
+    const flag = parseBool(value);
+    if (flag === null) return { action: null, issue: "prompt", asked: value || "lockEnabled" };
+    const summary = `App Lock · ${flag ? "on" : "off"}`;
+    return { action: { op: "security-patch", patch: { lockEnabled: flag }, summary }, issue: null, asked: summary };
+  }
+
+  if (/^(?:lockonlaunch)$/.test(secKey)) {
+    const flag = parseBool(value);
+    if (flag === null) return { action: null, issue: "prompt", asked: value || "lockOnLaunch" };
+    const summary = `Lock on launch · ${flag ? "on" : "off"}`;
+    return { action: { op: "security-patch", patch: { lockOnLaunch: flag }, summary }, issue: null, asked: summary };
+  }
+
+  if (/^(?:lockonclosetotray)$/.test(secKey)) {
+    const flag = parseBool(value);
+    if (flag === null) return { action: null, issue: "prompt", asked: value || "lockOnCloseToTray" };
+    const summary = `Lock on close to tray · ${flag ? "on" : "off"}`;
+    return { action: { op: "security-patch", patch: { lockOnCloseToTray: flag }, summary }, issue: null, asked: summary };
+  }
+
+  if (/^(?:lockonsystemlock)$/.test(secKey)) {
+    const flag = parseBool(value);
+    if (flag === null) return { action: null, issue: "prompt", asked: value || "lockOnSystemLock" };
+    const summary = `Lock on OS lock or sleep · ${flag ? "on" : "off"}`;
+    return { action: { op: "security-patch", patch: { lockOnSystemLock: flag }, summary }, issue: null, asked: summary };
+  }
+
+  if (/^(?:idlelockminutes|idlelock|autolock)$/.test(secKey)) {
+    const clean = value.trim().toLowerCase().replace(/[.!]+$/, "");
+    let minutes: IdleLockMinutes | null = null;
+    if (/^(?:0|off|none|never|disable|disabled)$/.test(clean)) {
+      minutes = 0;
+    } else {
+      const numRaw = clean.replace(/\s*(?:m|min|mins|minute|minutes)$/, "").trim();
+      const num = numRaw && /^\d+$/.test(numRaw) ? Number(numRaw) : Number.NaN;
+      if (IDLE_LOCK_OPTIONS.includes(num as IdleLockMinutes)) minutes = num as IdleLockMinutes;
+    }
+    if (minutes === null) return { action: null, issue: "prompt", asked: value || "idleLockMinutes (0, 5, 15, or 30)" };
+    const summary = `Idle auto-lock · ${minutes === 0 ? "off" : `${minutes} min`}`;
+    return { action: { op: "security-patch", patch: { idleLockMinutes: minutes }, summary }, issue: null, asked: summary };
+  }
+
+  if (/^(?:systemauthenabled|systemauth)$/.test(secKey)) {
+    const flag = parseBool(value);
+    if (flag === null) return { action: null, issue: "prompt", asked: value || "systemAuthEnabled" };
+    const summary = `System password / fingerprint unlock · ${flag ? "on" : "off"}`;
+    return { action: { op: "security-patch", patch: { systemAuthEnabled: flag }, summary }, issue: null, asked: summary };
+  }
+
+  if (/^(?:pauseremotewhenlocked|pauseremote)$/.test(secKey)) {
+    const flag = parseBool(value);
+    if (flag === null) return { action: null, issue: "prompt", asked: value || "pauseRemoteWhenLocked" };
+    const summary = `Pause remote & autonomous triggers while locked · ${flag ? "on" : "off"}`;
+    return { action: { op: "security-patch", patch: { pauseRemoteWhenLocked: flag }, summary }, issue: null, asked: summary };
+  }
+
+  if (/^(?:redactnotificationswhenlocked|redactnotifications|hidenotificationswhenlocked)$/.test(secKey)) {
+    const flag = parseBool(value);
+    if (flag === null) return { action: null, issue: "prompt", asked: value || "redactNotificationsWhenLocked" };
+    const summary = `Hide notification details while locked · ${flag ? "on" : "off"}`;
+    return { action: { op: "security-patch", patch: { redactNotificationsWhenLocked: flag }, summary }, issue: null, asked: summary };
+  }
+
+  if (/^(?:stepupauth|stepup)$/.test(secKey)) {
+    const flag = parseBool(value);
+    if (flag === null) return { action: null, issue: "prompt", asked: value || "stepUpAuth" };
+    const summary = `Step-Up Auth · ${flag ? "on" : "off"}`;
+    return { action: { op: "security-patch", patch: { stepUpAuth: flag }, summary }, issue: null, asked: summary };
   }
 
   // 1. Viby / Orchestrator self-configuration
@@ -786,6 +1069,13 @@ export function resolveSettingsStep(
     return { action: { op: "voice-patch", patch: { mouseButton: btn }, summary }, issue: null, asked: summary };
   }
 
+  if (/^(?:voicekeys|dictatekeys|dictationkeys|dictateshortcut|voiceshortcut)$/.test(key)) {
+    const keys = parseDictateKeys(value);
+    if (!keys) return { action: null, issue: "prompt", asked: value || "voice.keys" };
+    const summary = `Dictate keys · ${dictateKeysLabel(keys)}`;
+    return { action: { op: "voice-patch", patch: { keys }, summary }, issue: null, asked: summary };
+  }
+
   if (/^(?:voicesendbutton|sendbutton)$/.test(key)) {
     const clean = squash(value);
     const sendButton =
@@ -862,6 +1152,13 @@ export function resolveSettingsStep(
     if (!value || value.length > 100) return { action: null, issue: "prompt", asked: value || "terminal font" };
     const summary = `Terminal font · ${value}`;
     return { action: { op: "app-patch", patch: { terminalFontFamily: value }, summary }, issue: null, asked: summary };
+  }
+
+  if (/^(?:terminalpassthrough|passthrough|terminalkeys|terminalfirstchords)$/.test(key)) {
+    const flag = parseBool(value);
+    if (flag === null) return { action: null, issue: "prompt", asked: value || "terminalPassthrough" };
+    const summary = `Terminal passthrough · ${flag ? "on" : "off"}`;
+    return { action: { op: "app-patch", patch: { terminalPassthrough: flag }, summary }, issue: null, asked: summary };
   }
 
   if (/^(?:notify|notifications)$/.test(key)) {
@@ -1034,7 +1331,7 @@ export function resolveSettingsStep(
     return { action: { op: "app-patch", patch: { sync: { enabled: flag } }, networkOn: flag, summary }, issue: null, asked: summary };
   }
 
-  if (/^(?:local|localai|localmode|uselocal)$/.test(key)) {
+  if (/^(?:local|localai|localmode|uselocal|localactive)$/.test(key)) {
     const flag = parseBool(value);
     if (flag === null) return { action: null, issue: "prompt", asked: value || "local" };
     const summary = `Local AI mode · ${flag ? "on" : "off"}`;
@@ -1048,6 +1345,153 @@ export function resolveSettingsStep(
       issue: null,
       asked: summary,
     };
+  }
+
+  if (/^(?:localenabled|enablelocal|enablelocalai)$/.test(key)) {
+    const flag = parseBool(value);
+    if (flag === null) return { action: null, issue: "prompt", asked: value || "local.enabled" };
+    const summary = `Local AI · ${flag ? "enabled" : "disabled"}`;
+    return {
+      action: {
+        op: "app-patch",
+        patch: { local: flag ? { enabled: true } : { enabled: false, active: false } },
+        ...(flag ? { networkOn: true } : {}),
+        summary,
+      },
+      issue: null,
+      asked: summary,
+    };
+  }
+
+  if (/^(?:localoverrideagents|overrideagents)$/.test(key)) {
+    const flag = parseBool(value);
+    if (flag === null) return { action: null, issue: "prompt", asked: value || "local.overrideAgents" };
+    const summary = `Local AI override saved agents · ${flag ? "on" : "off"}`;
+    return { action: { op: "app-patch", patch: { local: { overrideAgents: flag } }, summary }, issue: null, asked: summary };
+  }
+
+  if (/^(?:localurl|localserverurl)$/.test(key)) {
+    if (!value) return { action: null, issue: "prompt", asked: "local.url" };
+    if (isResetWord(value)) {
+      const summary = "Local AI server URL · cleared";
+      return { action: { op: "app-patch", patch: { local: { url: "" } }, summary }, issue: null, asked: summary };
+    }
+    const url = normalizeLocalServerUrl(value);
+    if (!url) return { action: null, issue: "prompt", asked: value };
+    const summary = `Local AI server URL · ${url}`;
+    return { action: { op: "app-patch", patch: { local: { url } }, summary }, issue: null, asked: summary };
+  }
+
+  if (/^(?:localmodel|localcodingmodel)$/.test(key)) {
+    const raw = (modelArg || value).trim();
+    if (!raw) return { action: null, issue: "prompt", asked: "local.model" };
+    const clear = isResetWord(raw);
+    const model = clear ? "" : cleanLocalModelId(raw);
+    if (!clear && !model) return { action: null, issue: "prompt", asked: raw };
+    const summary = `Local AI coding model · ${model || "unset"}`;
+    return { action: { op: "app-patch", patch: { local: { model } }, summary }, issue: null, asked: summary };
+  }
+
+  if (/^(?:localharness|localcodingtool)$/.test(key)) {
+    const clean = squash(engineArg || value);
+    const harness: LocalHarness | null =
+      clean === "auto" || clean === "default"
+        ? "auto"
+        : clean === "opencode"
+          ? "opencode"
+          : clean === "claude" || clean === "claudecode"
+            ? "claude"
+            : clean === "codex"
+              ? "codex"
+              : null;
+    if (!harness) return { action: null, issue: "prompt", asked: value || "local.harness" };
+    const summary = `Local AI coding tool · ${harness}`;
+    return { action: { op: "app-patch", patch: { local: { harness } }, summary }, issue: null, asked: summary };
+  }
+
+  if (/^(?:localservermanaged|localservermode|localserverwhere)$/.test(key)) {
+    const clean = squash(value);
+    const boolVal = parseBool(value);
+    const managed =
+      boolVal !== null
+        ? boolVal
+        : clean === "start" || clean === "managed" || clean === "run" || clean === "local"
+          ? true
+          : clean === "connect" || clean === "external" || clean === "remote" || clean === "existing"
+            ? false
+            : null;
+    if (managed === null) return { action: null, issue: "prompt", asked: value || "local.server.managed" };
+    const summary = `Local AI server mode · ${managed ? "start (managed)" : "connect"}`;
+    return { action: { op: "app-patch", patch: { local: { server: { managed } } }, summary }, issue: null, asked: summary };
+  }
+
+  if (/^(?:localserverkind|localservertype)$/.test(key)) {
+    const clean = squash(value);
+    let kind: LocalServerLaunch | "" | null = null;
+    if (!clean) kind = null;
+    else if (isResetWord(value)) kind = "";
+    else if (clean === "llamacpp" || clean === "llama" || clean === "llamaserver") kind = "llamacpp";
+    else if (clean === "ollama") kind = "ollama";
+    else if (clean === "lmstudio" || clean === "lms") kind = "lmstudio";
+    else if (clean === "command" || clean === "custom") kind = "command";
+    if (kind === null) return { action: null, issue: "prompt", asked: value || "local.server.kind" };
+    const summary = `Local AI server kind · ${kind || "none"}`;
+    return { action: { op: "app-patch", patch: { local: { server: { kind } } }, summary }, issue: null, asked: summary };
+  }
+
+  if (/^(?:localserverwithlocalmode|localserverautostart)$/.test(key)) {
+    const flag = parseBool(value);
+    if (flag === null) return { action: null, issue: "prompt", asked: value || "local.server.withLocalMode" };
+    const summary = `Start/stop local server with Local mode · ${flag ? "on" : "off"}`;
+    return { action: { op: "app-patch", patch: { local: { server: { withLocalMode: flag } } }, summary }, issue: null, asked: summary };
+  }
+
+  if (/^(?:localservermodels|localservermodelsdir|localservermodelsfolder)$/.test(key)) {
+    const raw = (folderArg || value).trim();
+    if (!raw) return { action: null, issue: "prompt", asked: "local.server.models" };
+    const clear = isResetWord(raw);
+    const models = clear ? "" : cleanSingleLine(raw, 1000);
+    if (!clear && !models) return { action: null, issue: "prompt", asked: raw };
+    const summary = `Local server models path · ${models || "cleared"}`;
+    return { action: { op: "app-patch", patch: { local: { server: { models } } }, summary }, issue: null, asked: summary };
+  }
+
+  if (/^(?:localserverprogram|localserverbin|localserverbinary)$/.test(key)) {
+    const raw = (folderArg || value).trim();
+    if (!raw) return { action: null, issue: "prompt", asked: "local.server.program" };
+    const clear = isResetWord(raw);
+    const program = clear ? "" : cleanSingleLine(raw, 1000);
+    if (!clear && !program) return { action: null, issue: "prompt", asked: raw };
+    const summary = `Local server program · ${program || "default (llama-server)"}`;
+    return { action: { op: "app-patch", patch: { local: { server: { program } } }, summary }, issue: null, asked: summary };
+  }
+
+  if (/^(?:localserverpresets|localserverpresetsfile)$/.test(key)) {
+    const raw = (folderArg || value).trim();
+    if (!raw) return { action: null, issue: "prompt", asked: "local.server.presets" };
+    const clear = isResetWord(raw);
+    const presets = clear ? "" : cleanSingleLine(raw, 1000);
+    if (!clear && !presets) return { action: null, issue: "prompt", asked: raw };
+    const summary = `Local server presets · ${presets || "none"}`;
+    return { action: { op: "app-patch", patch: { local: { server: { presets } } }, summary }, issue: null, asked: summary };
+  }
+
+  if (/^(?:localserverextraargs|localserverargs)$/.test(key)) {
+    if (!value) return { action: null, issue: "prompt", asked: "local.server.extraArgs" };
+    const clear = isResetWord(value);
+    const extraArgs = clear ? "" : cleanSingleLine(value, 2000);
+    if (!clear && (!extraArgs || !hasBalancedQuotes(extraArgs))) return { action: null, issue: "prompt", asked: value };
+    const summary = `Local server extra args · ${extraArgs || "none"}`;
+    return { action: { op: "app-patch", patch: { local: { server: { extraArgs } } }, summary }, issue: null, asked: summary };
+  }
+
+  if (/^(?:localservercommand|localservercmd)$/.test(key)) {
+    if (!value) return { action: null, issue: "prompt", asked: "local.server.command" };
+    const clear = isResetWord(value);
+    const command = clear ? "" : cleanSingleLine(value, 2000);
+    if (!clear && !command) return { action: null, issue: "prompt", asked: value };
+    const summary = `Local server command · ${command || "cleared"}`;
+    return { action: { op: "app-patch", patch: { local: { server: { command } } }, summary }, issue: null, asked: summary };
   }
 
   // What Viby itself uses while Local mode is on: Cloud (its own planner) or Local (optionally naming the model).

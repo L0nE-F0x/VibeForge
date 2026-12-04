@@ -118,3 +118,91 @@ export function keyName(code: string): string {
 export function dictateKeysLabel(keys: DictateKeys): string {
   return [keys.ctrl && "Ctrl", keys.shift && "Shift", keys.alt && "Alt", keys.meta && "Super", keyName(keys.code)].filter(Boolean).join("+");
 }
+
+const PARSE_KEY_CODES: Record<string, string> = {
+  space: "Space",
+  tab: "Tab",
+  enter: "Enter",
+  return: "Enter",
+  backspace: "Backspace",
+  delete: "Delete",
+  del: "Delete",
+  insert: "Insert",
+  ins: "Insert",
+  home: "Home",
+  end: "End",
+  pageup: "PageUp",
+  pgup: "PageUp",
+  pagedown: "PageDown",
+  pgdn: "PageDown",
+  up: "ArrowUp",
+  arrowup: "ArrowUp",
+  down: "ArrowDown",
+  arrowdown: "ArrowDown",
+  left: "ArrowLeft",
+  arrowleft: "ArrowLeft",
+  right: "ArrowRight",
+  arrowright: "ArrowRight",
+  backtick: "Backquote",
+  backquote: "Backquote",
+  grave: "Backquote",
+  minus: "Minus",
+  "-": "Minus",
+  equal: "Equal",
+  equals: "Equal",
+  "=": "Equal",
+  bracketleft: "BracketLeft",
+  "[": "BracketLeft",
+  bracketright: "BracketRight",
+  "]": "BracketRight",
+  backslash: "Backslash",
+  "\\": "Backslash",
+  semicolon: "Semicolon",
+  ";": "Semicolon",
+  quote: "Quote",
+  "'": "Quote",
+  comma: "Comma",
+  ",": "Comma",
+  period: "Period",
+  ".": "Period",
+  slash: "Slash",
+  "/": "Slash",
+};
+
+const DIRECT_KEY_CODE =
+  /^(?:Key[A-Z]|Digit[0-9]|Numpad[A-Za-z0-9]+|F(?:[1-9]|1[0-9]|2[0-4])|Space|Tab|Enter|Backspace|Delete|Insert|Home|End|PageUp|PageDown|Arrow(?:Up|Down|Left|Right)|Backquote|Minus|Equal|BracketLeft|BracketRight|Backslash|Semicolon|Quote|Comma|Period|Slash)$/;
+
+/** Parses a human key combo like "Ctrl+Shift+Space", "Alt+D", or "F9" into DictateKeys, or null if invalid. */
+export function parseDictateKeys(raw: string): DictateKeys | null {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 64) return null;
+  if (/^(?:default|reset|auto)$/i.test(trimmed)) return { ...DEFAULT_DICTATE_KEYS };
+  const tokens = trimmed.includes("+") ? trimmed.split("+").map((t) => t.trim()).filter(Boolean) : trimmed.split(/\s+/).filter(Boolean);
+  if (!tokens.length || tokens.length > 5) return null;
+
+  let ctrl = false;
+  let shift = false;
+  let alt = false;
+  let meta = false;
+  for (let i = 0; i < tokens.length - 1; i += 1) {
+    const mod = tokens[i].toLowerCase();
+    if (mod === "ctrl" || mod === "control" || mod === "strg") ctrl = true;
+    else if (mod === "shift") shift = true;
+    else if (mod === "alt" || mod === "option") alt = true;
+    else if (mod === "super" || mod === "meta" || mod === "win" || mod === "cmd" || mod === "command") meta = true;
+    else return null;
+  }
+
+  const tail = tokens[tokens.length - 1];
+  const lower = tail.toLowerCase();
+  let code = "";
+  if (DIRECT_KEY_CODE.test(tail)) code = tail;
+  else if (PARSE_KEY_CODES[lower]) code = PARSE_KEY_CODES[lower];
+  else if (/^[a-z]$/i.test(tail)) code = `Key${tail.toUpperCase()}`;
+  else if (/^[0-9]$/.test(tail)) code = `Digit${tail}`;
+  else if (/^f([1-9]|1[0-9]|2[0-4])$/i.test(tail)) code = tail.toUpperCase();
+  else return null;
+
+  const keys: DictateKeys = { code, ctrl, shift, alt, meta };
+  return dictateKeysProblem(keys) ? null : keys;
+}
