@@ -2553,7 +2553,7 @@ export const en = {
   "local.server.modelsHint": "A folder with one subfolder (or one .gguf file) per model. Every model in it shows up in the Model list, and the one you use is loaded when it's first needed. A single .gguf file works too.",
   "local.server.choose": "Choose…",
   "local.server.program": "llama-server program",
-  "local.server.programHint": "Leave empty to use llama-server from your PATH, or give the path to your own build or to a script that runs it.",
+  "local.server.programHint": "The menu lists the llama-server scripts in ~/AI. Leave empty to use llama-server from your PATH, or choose Other and give a path.",
   "local.server.presets": "Settings per model (optional)",
   "local.server.presetsHint": "A presets .ini file for llama-server, with settings for each model by name, such as its context size or sampling.",
   "local.server.extraArgs": "More options",

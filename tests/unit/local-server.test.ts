@@ -4,6 +4,7 @@ import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { listLlamaServerPrograms } from "../../src/core/llama-programs.js";
 import { LocalServerRunner } from "../../src/core/local-server.js";
 import { probeLocalServer } from "../../src/core/local.js";
 import { defaultLocalServer, localServerPlan, localServerWanted, normalizeLocalServer, splitArgs, type LocalServerPlan } from "../../src/shared/local.js";
@@ -102,6 +103,23 @@ describe("localServerPlan", () => {
       url: "http://127.0.0.1:8081",
       shown: "~/AI/run-bonsai.sh -c 65536",
     });
+  });
+});
+
+describe("listLlamaServerPrograms", () => {
+  it("lists executable llama-server scripts in ~/AI and uses the first comment as the label", () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "vf-llama-programs-"));
+    const dir = path.join(home, "AI");
+    fs.mkdirSync(dir);
+    fs.writeFileSync(path.join(dir, "llama-server"), "#!/bin/sh\n# Bonsai — PrismML llama.cpp b12232\nexec true\n", { mode: 0o755 });
+    fs.writeFileSync(path.join(dir, "llama-server-qwen4"), "#!/bin/sh\n# Qwen 4 — llama.cpp b12969\nexec true\n", { mode: 0o755 });
+    fs.writeFileSync(path.join(dir, "notes.txt"), "not a server\n");
+    fs.mkdirSync(path.join(dir, "llama-server-dir"));
+    expect(listLlamaServerPrograms(home)).toEqual([
+      { path: "~/AI/llama-server", label: "Bonsai — PrismML llama.cpp b12232" },
+      { path: "~/AI/llama-server-qwen4", label: "Qwen 4 — llama.cpp b12969" },
+    ]);
+    fs.rmSync(home, { recursive: true, force: true });
   });
 });
 

@@ -2541,7 +2541,7 @@ export const zh: Catalog = {
   "local.server.modelsHint": "每个模型一个子文件夹（或一个 .gguf 文件）的文件夹。其中的每个模型都会出现在模型列表中，你使用的模型会在首次需要时加载。也可以只指定一个 .gguf 文件。",
   "local.server.choose": "选择…",
   "local.server.program": "llama-server 程序",
-  "local.server.programHint": "留空则使用 PATH 中的 llama-server，也可以填写你自己编译的版本或启动它的脚本的路径。",
+  "local.server.programHint": "菜单列出 ~/AI 里的 llama-server 脚本。留空则使用 PATH 中的 llama-server，也可以选“其他”并填写路径。",
   "local.server.presets": "每个模型的设置（可选）",
   "local.server.presetsHint": "llama-server 的预设 .ini 文件，按模型名称写入各自的设置，例如上下文大小或采样参数。",
   "local.server.extraArgs": "更多选项",

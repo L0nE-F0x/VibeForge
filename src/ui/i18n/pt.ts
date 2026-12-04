@@ -2540,7 +2540,7 @@ export const pt: Catalog = {
   "local.server.modelsHint": "Uma pasta com uma subpasta (ou um arquivo .gguf) por modelo. Cada modelo aparece na lista de modelos, e o que você usar é carregado na primeira vez que for preciso. Um único arquivo .gguf também serve.",
   "local.server.choose": "Escolher…",
   "local.server.program": "Programa llama-server",
-  "local.server.programHint": "Deixe vazio para usar o llama-server do seu PATH, ou informe o caminho da sua própria compilação ou de um script que o execute.",
+  "local.server.programHint": "O menu lista os scripts llama-server em ~/AI. Deixe vazio para usar o llama-server do seu PATH, ou escolha Outro e informe um caminho.",
   "local.server.presets": "Ajustes por modelo (opcional)",
   "local.server.presetsHint": "Um arquivo .ini de presets para o llama-server, com ajustes para cada modelo pelo nome, como tamanho de contexto ou amostragem.",
   "local.server.extraArgs": "Mais opções",

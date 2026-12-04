@@ -2541,7 +2541,7 @@ export const ja: Catalog = {
   "local.server.modelsHint": "モデルごとにサブフォルダー（または .gguf ファイル）を1つ置いたフォルダー。中のモデルはすべてモデル一覧に表示され、使うモデルは最初に必要になったときに読み込まれます。.gguf ファイル1つでも構いません。",
   "local.server.choose": "選択…",
   "local.server.program": "llama-server プログラム",
-  "local.server.programHint": "空欄なら PATH 上の llama-server を使います。自分でビルドしたものや、それを起動するスクリプトのパスも指定できます。",
+  "local.server.programHint": "メニューには ~/AI 内の llama-server スクリプトが並びます。空欄なら PATH 上の llama-server を使い、その他を選ぶとパスを指定できます。",
   "local.server.presets": "モデルごとの設定（任意）",
   "local.server.presetsHint": "llama-server 用のプリセット .ini ファイル。コンテキストサイズやサンプリングなど、モデル名ごとの設定を書きます。",
   "local.server.extraArgs": "その他のオプション",

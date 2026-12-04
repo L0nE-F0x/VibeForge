@@ -1,5 +1,5 @@
 import { AlertTriangle, ChevronDown, ChevronRight, FolderOpen, Play, Square } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { LocalServerView, LocalSettings, SettingsPatch } from "../../shared/api.js";
 import { LOCAL_SERVER_PORTS, normalizeLocalUrl, type LocalServerProblem } from "../../shared/local.js";
 import type { LocalServerLaunch, LocalServerSettings } from "../../core/types.js";
@@ -10,6 +10,8 @@ import { Button, Chip, Field, Input, Notice, Select, Toggle } from "./ui.js";
 
 /** How many of its last lines the card shows when opened. */
 const SHOWN_LINES = 60;
+/** Select value that turns the program menu into a path box. */
+const PROGRAM_OTHER = "__other__";
 
 const KIND_LABEL: Record<LocalServerLaunch, Key> = {
   llamacpp: "local.server.kind.llamacpp",
@@ -64,6 +66,9 @@ export function LocalServerSection({ local, save }: { local: LocalSettings; save
   const [showLog, setShowLog] = useState(false);
   const [advanced, setAdvanced] = useState(false);
   const server = local.server;
+  const [typingProgram, setTypingProgram] = useState(false);
+  const [programDraft, setProgramDraft] = useState(server.program);
+  const skipProgramBlurRef = useRef(false);
   const saveServer = (patch: Partial<LocalServerSettings>) => save({ server: { ...server, ...patch } });
 
   const [start, starting] = useAction(() => call("local.serverStart"), t("local.server.startFailed"));
@@ -86,6 +91,8 @@ export function LocalServerSection({ local, save }: { local: LocalSettings; save
   // What's wrong with the settings comes first: a start can't fix that.
   const problem = view?.problem ?? (status === "failed" ? state?.problem : null) ?? null;
   const found = view?.found;
+  const programs = view?.programs ?? [];
+  const programPaths = new Set(programs.map((item) => item.path));
   const lines = state?.log ?? [];
 
   const advancedOpen = advanced || problem === "noProgram" || problem === "badArgs";
@@ -162,6 +169,62 @@ export function LocalServerSection({ local, save }: { local: LocalSettings; save
           </Field>
         )}
 
+        {server.kind === "llamacpp" && (
+          <Field label={t("local.server.program")} hint={t("local.server.programHint")}>
+            {typingProgram ? (
+              <Input
+                className="mono"
+                autoFocus
+                spellCheck={false}
+                value={programDraft}
+                placeholder="~/AI/llama-server"
+                onChange={(event) => setProgramDraft(event.target.value)}
+                onBlur={() => {
+                  if (skipProgramBlurRef.current) {
+                    skipProgramBlurRef.current = false;
+                    return;
+                  }
+                  setTypingProgram(false);
+                  const next = programDraft.trim();
+                  if (next !== server.program) void saveServer({ program: next });
+                }}
+                onKeyDown={(event) => {
+                  if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+                  if (event.key === "Enter") (event.target as HTMLInputElement).blur();
+                  if (event.key === "Escape") {
+                    event.preventDefault();
+                    skipProgramBlurRef.current = true;
+                    setProgramDraft(server.program);
+                    setTypingProgram(false);
+                  }
+                }}
+              />
+            ) : (
+              <Select
+                value={server.program}
+                onChange={(event) => {
+                  const picked = event.target.value;
+                  if (picked === PROGRAM_OTHER) {
+                    setProgramDraft(server.program);
+                    setTypingProgram(true);
+                    return;
+                  }
+                  void saveServer({ program: picked });
+                }}
+              >
+                <option value="">llama-server</option>
+                {server.program && !programPaths.has(server.program) && <option value={server.program}>{server.program}</option>}
+                {programs.map((item) => (
+                  <option key={item.path} value={item.path}>
+                    {item.label}
+                  </option>
+                ))}
+                <option value={PROGRAM_OTHER}>{t("local.modelOther")}</option>
+              </Select>
+            )}
+          </Field>
+        )}
+
         {server.kind === "command" && (
           <>
             <Field label={t("local.server.command")} hint={t("local.server.commandHint")}>
@@ -185,9 +248,6 @@ export function LocalServerSection({ local, save }: { local: LocalSettings; save
             <>
               {server.kind === "llamacpp" && (
                 <div className="form-grid">
-                  <Field label={t("local.server.program")} hint={t("local.server.programHint")}>
-                    <SavedInput className="mono" value={server.program} placeholder="llama-server" onSave={(program) => void saveServer({ program })} />
-                  </Field>
                   <Field label={t("local.server.presets")} hint={t("local.server.presetsHint")}>
                     <SavedInput className="mono" value={server.presets} placeholder="~/AI/models/models.ini" onSave={(presets) => void saveServer({ presets })} />
                   </Field>
