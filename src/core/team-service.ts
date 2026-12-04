@@ -15,6 +15,7 @@ import os from "node:os";
 import path from "node:path";
 import { detectLocalRuntimes, probeLocalServer, LOCAL_ENGINE_ID, normalizeLocalUrl, type LocalRuntimeStatus, type LocalServerProbe } from "./local.js";
 import { LocalServerRunner } from "./local-server.js";
+import { listLlamaServerPrograms } from "./llama-programs.js";
 import { localServerPlan, localServerWanted, type LocalServerView } from "../shared/local.js";
 import type { CutOff, Settings } from "./types.js";
 import type { Looking, OrchestratorView, StepPatch, VibyWord } from "./orchestrator.js";
@@ -160,6 +161,7 @@ export class TeamService extends ServiceCore {
         ollama: Boolean(resolve("ollama")),
         lmstudio: Boolean(resolve("lms") ?? resolve(path.join(os.homedir(), ".lmstudio", "bin", "lms"))),
       },
+      programs: listLlamaServerPrograms(os.homedir()),
     };
   }
 

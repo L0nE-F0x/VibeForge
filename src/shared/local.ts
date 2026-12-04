@@ -398,6 +398,8 @@ export interface LocalServerView {
   problem: LocalServerProblem | null;
   /** What could be started here, to suggest a kind. */
   found: Record<Exclude<LocalServerLaunch, "command">, boolean>;
+  /** llama-server scripts in ~/AI, for the program menu: the path to save, the same file in full, and its name in the menu. */
+  programs: { path: string; full: string; label: string }[];
 }
 
 /**
