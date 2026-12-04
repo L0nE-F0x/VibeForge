@@ -8,7 +8,7 @@ import { isDestructiveStepAction, parseOptions } from "./orchestrator-actions.js
 import { isFreeWaitingPrompt, isLoopbackUrl, isSafeShellCommand, keySequenceFor, parseWorkbenchAction } from "./orchestrator-intel.js";
 import { resolveSettingsStep } from "./orchestrator-settings.js";
 import type { OrchestratorStep, OrchestratorStepKind, PlanContext } from "./orchestrator.js";
-import { DEFAULT_PROTECTED_PATHS, textReferencesProtectedPath } from "./security.js";
+import { DEFAULT_PROTECTED_PATHS, textReferencesProtectedPath, type ControlSocketPolicy } from "./security.js";
 
 export type StepRisk = "read" | "low" | "high";
 
@@ -327,23 +327,92 @@ export function classifyStepRisk(step: OrchestratorStep, context: PlanContext | 
       }
       return { risk: "low", category: "safe-action", reason: "Updates Viby planner, effort, or terse setting" };
     }
+    if (action.op === "protected-paths") {
+      if (action.mode === "add") {
+        return { risk: "low", category: "safe-action", reason: "Adds Protected Paths (No-Touch Zones)" };
+      }
+      return { risk: "high", category: "broad-settings", reason: "Removes, replaces, or resets Protected Paths (No-Touch Zones)" };
+    }
+    if (action.op === "security-patch") {
+      const p = action.patch;
+      const cur = context?.settings?.security;
+      const socketOrder: Record<ControlSocketPolicy, number> = { off: 0, "voice-only": 1, full: 2 };
+      const loosensSocket =
+        p.controlSocketPolicy !== undefined &&
+        (cur === undefined ? p.controlSocketPolicy !== "off" : socketOrder[p.controlSocketPolicy] > socketOrder[cur.controlSocketPolicy]);
+      const loosensIdle =
+        p.idleLockMinutes !== undefined &&
+        (p.idleLockMinutes === 0 || cur === undefined || (cur.idleLockMinutes > 0 && p.idleLockMinutes > cur.idleLockMinutes));
+      if (
+        p.privacyMode === false ||
+        p.secretScrubbing === false ||
+        loosensSocket ||
+        p.companionReadOnly === false ||
+        p.companionPauseWhenLocked === false ||
+        p.dockEphemeral !== undefined ||
+        p.dockLocalhostOnly === false ||
+        p.strictOffline !== undefined ||
+        p.lockEnabled !== undefined ||
+        p.lockOnLaunch === false ||
+        p.lockOnCloseToTray === false ||
+        p.lockOnSystemLock === false ||
+        loosensIdle ||
+        p.systemAuthEnabled !== undefined ||
+        p.pauseRemoteWhenLocked === false ||
+        p.redactNotificationsWhenLocked === false ||
+        p.stepUpAuth === false
+      ) {
+        return { risk: "high", category: "broad-settings", reason: "Changes security, privacy, lock, or network-isolation settings" };
+      }
+      return { risk: "low", category: "safe-action", reason: "Tightens privacy or security protection" };
+    }
     if (action.op === "app-patch") {
       const agentTalk = action.patch.agentTalk as { handOff?: string; leadApplies?: boolean } | undefined;
       const keepRuns = action.patch.keepRuns as { days?: number; maxMb?: number } | undefined;
+      const local = action.patch.local as
+        | {
+            overrideAgents?: boolean;
+            url?: string;
+            server?: {
+              managed?: boolean;
+              kind?: string;
+              program?: string;
+              models?: string;
+              presets?: string;
+              extraArgs?: string;
+              command?: string;
+              withLocalMode?: boolean;
+            };
+          }
+        | undefined;
       const curKeep = context?.settings?.app.keepRuns;
       const shrinks = (next: number | undefined, prev: number | undefined) =>
         typeof next === "number" && next > 0 && (prev === undefined || prev === 0 || next < prev);
+      const localProtectedHit =
+        (typeof local?.server?.models === "string" && Boolean(textReferencesProtectedPath(local.server.models, DEFAULT_PROTECTED_PATHS))) ||
+        (typeof local?.server?.presets === "string" && Boolean(textReferencesProtectedPath(local.server.presets, DEFAULT_PROTECTED_PATHS)));
+      const localRisky =
+        local?.overrideAgents === true ||
+        (typeof local?.url === "string" && local.url.length > 0) ||
+        local?.server?.managed === true ||
+        Boolean(local?.server?.kind) ||
+        local?.server?.withLocalMode === true ||
+        (typeof local?.server?.program === "string" && local.server.program.length > 0) ||
+        (typeof local?.server?.extraArgs === "string" && local.server.extraArgs.length > 0) ||
+        (typeof local?.server?.command === "string" && local.server.command.length > 0) ||
+        localProtectedHit;
       if (
         Boolean(action.networkOn) ||
         "defaultShell" in action.patch ||
         action.patch.terminalPassthrough === true ||
+        localRisky ||
         agentTalk?.handOff === "go" ||
         agentTalk?.leadApplies === true ||
         lessTalkLimit(action.patch.agentTalk as Record<string, unknown> | undefined, context?.settings?.app.agentTalk) ||
         shrinks(keepRuns?.days, curKeep?.days) ||
         shrinks(keepRuns?.maxMb, curKeep?.maxMb)
       ) {
-        return { risk: "high", category: "broad-settings", reason: "Changes network, shell, retention, or agent autonomy settings" };
+        return { risk: "high", category: "broad-settings", reason: "Changes network, shell, local server, retention, or agent autonomy settings" };
       }
     }
     return { risk: "low", category: "safe-action", reason: "Safe UI or local preference update" };

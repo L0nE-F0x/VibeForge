@@ -35,7 +35,7 @@ export function deskHost(
     openFolder?: (folderPath: string) => Promise<void>;
     writeClipboard?: (text: string) => void;
     computer?: ComputerUseDriver;
-    security?: () => Pick<SecurityController, "audit" | "isStrictOffline" | "isStepUpActive">;
+    security?: () => Pick<SecurityController, "audit" | "isStrictOffline" | "isStepUpActive" | "canUnlock">;
   },
 ): DeskHost {
   const { supervisor, log, words, send } = ctx;
@@ -153,6 +153,7 @@ export function deskHost(
           audit: (event) => void extras.security!().audit(event),
           isStrictOffline: () => extras.security!().isStrictOffline(),
           isStepUpActive: () => extras.security!().isStepUpActive(),
+          canUnlock: (override) => extras.security!().canUnlock(override),
         }
       : {}),
   };

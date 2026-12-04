@@ -974,7 +974,11 @@ describe("the installer with ready-made builds", () => {
     expect(result.out).toContain("Unknown option --frobnicate");
   });
 
-  it("restarts cleanly via real Electron app.relaunch after migrating an open pre-versions install", async () => {
+  const hasRealElectron =
+    fs.existsSync(path.join(repo, "node_modules", "electron", "path.txt")) &&
+    fs.existsSync(path.join(repo, "node_modules", "electron", "dist", "electron"));
+
+  it.skipIf(!hasRealElectron)("restarts cleanly via real Electron app.relaunch after migrating an open pre-versions install", async () => {
     const realElectron = path.join(repo, "node_modules", "electron", "dist", "electron");
     const realDist = path.dirname(realElectron);
     const realHome = path.join(dir, "home-real-relaunch");

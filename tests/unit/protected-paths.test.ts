@@ -113,7 +113,7 @@ describe("Viby risk classification, settings lockdown, and runtime enforcement",
     };
   }
 
-  it("marks protected shell, verify, computer, and copy-setup steps as high risk and forbids Viby from editing security settings", () => {
+  it("marks protected shell, verify, computer, copy-setup, and weakening security settings as high risk while keeping credentials and computer use user-only", () => {
     expect(classifyStepRisk(stepOf({ kind: "shell", prompt: "cat .env" }), null).risk).toBe("high");
     expect(classifyStepRisk(stepOf({ kind: "shell", prompt: "cat .env.example" }), null).risk).toBe("low");
     expect(classifyStepRisk(stepOf({ kind: "verify", prompt: "cat certs/key.pem" }), null).risk).toBe("high");
@@ -121,9 +121,11 @@ describe("Viby risk classification, settings lockdown, and runtime enforcement",
     expect(classifyStepRisk(stepOf({ kind: "workspace", action: "copy-setup", options: "files=*.pem" }), null).risk).toBe("high");
     expect(classifyStepRisk(stepOf({ kind: "workspace", action: "copy-setup", options: "files=.env*" }), null).risk).toBe("low");
 
-    expect(resolveSettingsStep({ target: "security.lockEnabled", prompt: "off" }, { engines: [] }).action).toBeNull();
-    expect(resolveSettingsStep({ target: "strictOffline", prompt: "off" }, { engines: [] }).action).toBeNull();
-    expect(resolveSettingsStep({ target: "protectedPaths", prompt: "clear" }, { engines: [] }).action).toBeNull();
+    expect(classifyStepRisk(stepOf({ kind: "settings", target: "security.lockEnabled", prompt: "off" }), null)).toMatchObject({ risk: "high", category: "broad-settings" });
+    expect(classifyStepRisk(stepOf({ kind: "settings", target: "strictOffline", prompt: "off" }), null)).toMatchObject({ risk: "high", category: "broad-settings" });
+    expect(classifyStepRisk(stepOf({ kind: "settings", target: "protectedPaths", prompt: "clear" }), null)).toMatchObject({ risk: "high", category: "broad-settings" });
+    expect(resolveSettingsStep({ target: "computerUse.on", prompt: "on" }, { engines: [] }).action).toBeNull();
+    expect(resolveSettingsStep({ target: "security.passcode", prompt: "1234" }, { engines: [] }).action).toBeNull();
   });
 
   it("blocks Viby shell, inspect, copy-setup, and Step-Up/Offline violations and audits denials", async () => {

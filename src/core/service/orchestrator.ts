@@ -870,6 +870,7 @@ export class OrchestratorDesk {
         vibyModel: all.local.vibyModel,
         viby: all.local.viby,
         harness: all.local.harness,
+        server: { ...all.local.server },
       },
       voice: {
         ready: hostVoice ? hostVoice.ready : Boolean(recorder && runnableModel),
@@ -894,6 +895,7 @@ export class OrchestratorDesk {
         activeSpeaker: activeSpeakerPath ? voiceName(activeSpeakerPath) : "",
         pickedSpeaker: all.voice.speaker ? voiceName(all.voice.speaker) : "",
         installedVoices: voices.map((file) => ({ name: voiceName(file), path: file })),
+        keys: { ...all.voice.keys },
         mouseButton: all.voice.mouseButton,
         sendButton: all.voice.sendButton,
         agent: all.voice.agent,
@@ -917,11 +919,16 @@ export class OrchestratorDesk {
         quotaAlerts: all.quotaAlerts,
         activity: all.activity,
         checkUpdates: all.checkUpdates,
-        companion: { enabled: all.companion.enabled, port: all.companion.port },
+        companion: { enabled: all.companion.enabled, port: all.companion.port, nudges: [...all.companion.nudges] },
         sync: { enabled: all.sync.enabled, name: all.sync.name },
         agentTalk: { ...all.agentTalk },
         keepRuns: { ...all.keepRuns },
-        ...(all.terminalPassthrough ? { terminalPassthrough: true } : {}),
+        rail: { order: [...all.rail.order], hidden: [...all.rail.hidden] },
+        terminalPassthrough: all.terminalPassthrough,
+      },
+      security: {
+        ...all.security,
+        protectedPaths: [...all.security.protectedPaths],
       },
     };
   }

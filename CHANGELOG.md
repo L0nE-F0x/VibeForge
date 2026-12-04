@@ -6,6 +6,24 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+## [3.23.0] - 2026-12-04
+
+**3.23.0: Viby can now inspect and change every user-changeable setting in Settings — including Streamer Mode, Security & privacy, Local AI server options, the dictation shortcut, and terminal passthrough — while keeping Computer use permissions and credentials strictly user-only.**
+
+### Added
+
+- **Full Settings panel inspection and editing for Viby.** Asking Viby about your settings now shows the live value of every user-changeable toggle and option across all 21 Settings sections (and updates its session fingerprint whenever any setting changes):
+  - **Security & privacy (`streamerMode` / `privacyMode` and all `security.*` controls):** Inspect and change Streamer Mode (`streamerMode`), secret scrubbing (`security.secretScrubbing`), local control socket policy (`security.controlSocketPolicy`), Phone read-only and lock-pause (`security.companionReadOnly`, `security.companionPauseWhenLocked`), Browser Dock private and localhost-only modes (`security.dockEphemeral`, `security.dockLocalhostOnly`), Strict Offline Mode (`security.strictOffline`), Protected Paths (`security.protectedPaths` plus `.add`, `.remove`, and `.reset`), and App Lock / Step-Up settings (`lockEnabled`, `lockOnLaunch`, `lockOnCloseToTray`, `lockOnSystemLock`, `idleLockMinutes`, `systemAuthEnabled`, `pauseRemoteWhenLocked`, `redactNotificationsWhenLocked`, `stepUpAuth`).
+  - **Local AI and Local AI server:** Inspect and change `local.enabled`, `local.overrideAgents`, `local.url`, `local.model`, `local.harness`, and all 8 `local.server.*` settings (`managed`, `kind`, `withLocalMode`, `models`, `program`, `presets`, `extraArgs`, `command`), enforcing Strict Offline on non-loopback URLs and Protected Paths on server paths and commands.
+  - **Appearance, Voice, Sounds, Agents together, Sync, Phone, and Rail:** Added `terminalPassthrough` and `voice.keys` (dictation key combo parser), plus full inspection coverage for `rail.order`, `rail.hidden`, `voice.agent`, configured `voice.speaker`, `companion.nudges`, `sync.name`, and all individual `sounds` and `agentTalk` sub-options.
+- **Directional risk gating and runtime guards for Viby security changes.** Hardening changes (such as turning Streamer Mode, secret scrubbing, Step-Up Auth, or localhost-only mode on, tightening the control socket or idle lock, or adding a Protected Path) run directly under **Ask only for risky actions**, while security-weakening or broad changes (turning Streamer Mode or protections off, toggling App Lock or Strict Offline, removing or resetting Protected Paths, enabling terminal passthrough, or changing Local AI server execution settings) wait for **Go**. Step-Up Auth blocks Viby from disabling App Lock or Step-Up Auth while active, anti-lockout requires an unlock method before turning App Lock on, and security changes are written to the local audit log.
+- **User-only boundaries preserved.** **Computer use** permissions (`computerUse.*`), App Lock passcodes, Phone pairing codes and paired devices, Sync machine pairing, and Antigravity-as-planner remain strictly user-only; Computer use grants stay read-only in inspection and pairing secrets never appear in Viby's context.
+- **Automated Settings parity test suite.** Added a recursive parity test covering every leaf field of `defaultSettings()`, Settings UI panels, Viby's planner documentation, live `inspect "settings"` output, and end-to-end `settings` step persistence so future settings added without Viby support (or an explicit exclusion) are caught automatically.
+
+### Fixed
+
+- **Viby Settings section routing and planner docs.** Synced all 21 Settings section IDs in Viby's local reflex router and planner rules (fixing the stale `agent-talk` section ID to `together`, adding `privacy` / `streamer-mode`, `local-ai`, and `computer-use` aliases, and documenting all available settings keys).
+
 ## [3.22.1] - 2026-12-04
 
 **3.22.1: pick which llama-server build runs your models from a menu in Settings → Local AI.**
@@ -1587,7 +1605,8 @@ curl -fsSL https://vibe-forge.net/install | bash
 
 The installer now installs the newest release rather than the latest commit.
 
-[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.22.1...HEAD
+[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.23.0...HEAD
+[3.23.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.23.0
 [3.22.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.22.1
 [3.22.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.22.0
 [3.21.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.21.0
