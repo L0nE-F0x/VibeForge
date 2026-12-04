@@ -6,6 +6,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+## [3.22.1] - 2026-12-04
+
+**3.22.1: pick which llama-server build runs your models from a menu in Settings → Local AI.**
+
+### Changed
+
+- **The llama-server program is a menu (`Settings → Local AI`).** With **VibeForge starts it** and `llama.cpp` picked, **llama-server program** now sits beside the models folder instead of under **Advanced**, and it is a menu:
+  - **llama-server on your PATH**, marked *(not found)* when there is none.
+  - Every executable file in `~/AI` whose name starts with `llama-server` (`~/AI/llama-server`, `~/AI/llama-server-qwen4`, …), listed under its first comment line. Two builds kept side by side, say one that loads Bonsai and an upstream one that loads Qwen 4, can each say in that comment which models they run. A file with no comment, such as a compiled build, is listed by its file name.
+  - **Other…** for the path to any other build or script, as before. A path you had already typed stays as it is.
+
 ## [3.22.0] - 2026-12-03
 
 **3.22.0: pool daily token usage across all your synced machines over Syncthing (LAN or Tailscale), with one toggle in Settings → Usage and activity.**
@@ -1576,7 +1587,8 @@ curl -fsSL https://vibe-forge.net/install | bash
 
 The installer now installs the newest release rather than the latest commit.
 
-[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.22.0...HEAD
+[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.22.1...HEAD
+[3.22.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.22.1
 [3.22.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.22.0
 [3.21.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.21.0
 [3.20.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.20.1
