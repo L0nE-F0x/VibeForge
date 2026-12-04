@@ -92,10 +92,11 @@ export function LocalServerSection({ local, save }: { local: LocalSettings; save
   const problem = view?.problem ?? (status === "failed" ? state?.problem : null) ?? null;
   const found = view?.found;
   const programs = view?.programs ?? [];
-  const programPaths = new Set(programs.map((item) => item.path));
+  // A script typed as a full path is the same choice as its entry in the menu.
+  const program = programs.find((item) => item.path === server.program || item.full === server.program)?.path ?? server.program;
   const lines = state?.log ?? [];
 
-  const advancedOpen = advanced || problem === "noProgram" || problem === "badArgs";
+  const advancedOpen = advanced || problem === "badArgs";
   const shownCommand = up ? state?.shown : (view?.plan?.shown ?? state?.shown);
 
   return (
@@ -201,10 +202,12 @@ export function LocalServerSection({ local, save }: { local: LocalSettings; save
               />
             ) : (
               <Select
-                value={server.program}
+                value={program}
                 onChange={(event) => {
                   const picked = event.target.value;
                   if (picked === PROGRAM_OTHER) {
+                    // Escape may have left this set, where taking the box away sent no blur.
+                    skipProgramBlurRef.current = false;
                     setProgramDraft(server.program);
                     setTypingProgram(true);
                     return;
@@ -212,8 +215,11 @@ export function LocalServerSection({ local, save }: { local: LocalSettings; save
                   void saveServer({ program: picked });
                 }}
               >
-                <option value="">llama-server</option>
-                {server.program && !programPaths.has(server.program) && <option value={server.program}>{server.program}</option>}
+                <option value="">
+                  {t("local.server.programOnPath")}
+                  {found && !found.llamacpp ? ` ${t("local.server.notFound")}` : ""}
+                </option>
+                {program && !programs.some((item) => item.path === program) && <option value={program}>{program}</option>}
                 {programs.map((item) => (
                   <option key={item.path} value={item.path}>
                     {item.label}

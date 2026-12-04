@@ -107,19 +107,53 @@ describe("localServerPlan", () => {
 });
 
 describe("listLlamaServerPrograms", () => {
-  it("lists executable llama-server scripts in ~/AI and uses the first comment as the label", () => {
+  const homes: string[] = [];
+  const makeHome = () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "vf-llama-programs-"));
-    const dir = path.join(home, "AI");
-    fs.mkdirSync(dir);
-    fs.writeFileSync(path.join(dir, "llama-server"), "#!/bin/sh\n# Bonsai — PrismML llama.cpp b12232\nexec true\n", { mode: 0o755 });
-    fs.writeFileSync(path.join(dir, "llama-server-qwen4"), "#!/bin/sh\n# Qwen 4 — llama.cpp b12969\nexec true\n", { mode: 0o755 });
-    fs.writeFileSync(path.join(dir, "notes.txt"), "not a server\n");
-    fs.mkdirSync(path.join(dir, "llama-server-dir"));
+    homes.push(home);
+    fs.mkdirSync(path.join(home, "AI"));
+    return home;
+  };
+  const put = (home: string, name: string, text: string | Buffer, mode = 0o755) => fs.writeFileSync(path.join(home, "AI", name), text, { mode });
+  afterEach(() => {
+    for (const home of homes.splice(0)) fs.rmSync(home, { recursive: true, force: true });
+  });
+
+  it("lists executable llama-server scripts in ~/AI and uses the first comment as the label", () => {
+    const home = makeHome();
+    put(home, "llama-server", "#!/bin/sh\n# Bonsai — PrismML llama.cpp b12232\nexec true\n");
+    put(home, "llama-server-qwen4", "#!/bin/sh\n# Qwen 4 — llama.cpp b12969\nexec true\n");
+    put(home, "notes.txt", "not a server\n", 0o644);
+    put(home, "llama-server.md", "# Notes on my builds\n", 0o644);
+    fs.mkdirSync(path.join(home, "AI", "llama-server-dir"));
     expect(listLlamaServerPrograms(home)).toEqual([
-      { path: "~/AI/llama-server", label: "Bonsai — PrismML llama.cpp b12232" },
-      { path: "~/AI/llama-server-qwen4", label: "Qwen 4 — llama.cpp b12969" },
+      { path: "~/AI/llama-server", full: path.join(home, "AI", "llama-server"), label: "Bonsai — PrismML llama.cpp b12232" },
+      { path: "~/AI/llama-server-qwen4", full: path.join(home, "AI", "llama-server-qwen4"), label: "Qwen 4 — llama.cpp b12969" },
     ]);
-    fs.rmSync(home, { recursive: true, force: true });
+  });
+
+  it("names a build by its file when it has no comment, reading only its start", () => {
+    const home = makeHome();
+    // A compiled build: megabytes with no line of text in them.
+    put(home, "llama-server", Buffer.concat([Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x02, 0x01]), Buffer.alloc(3 * 1024 * 1024, 0x23)]));
+    put(home, "llama-server-plain", "#!/bin/sh\nexec true\n# too late to be its name\n");
+    put(home, "llama-server-wordy", `#!/bin/sh\n#\n## ${"long ".repeat(40)}\n`);
+    const listed = listLlamaServerPrograms(home);
+    expect(listed.map((item) => item.label.slice(0, 18))).toEqual(["llama-server", "llama-server-plain", "long long long lon"]);
+    expect(listed[2].label).toHaveLength(80);
+    expect(listed[2].label.endsWith("…")).toBe(true);
+  });
+
+  it("tells apart two scripts that open with the same comment", () => {
+    const home = makeHome();
+    put(home, "llama-server", "#!/bin/sh\n# My build\n");
+    put(home, "llama-server-copy", "#!/bin/sh\n# My build\n");
+    put(home, "llama-server-other", "#!/bin/sh\n# Another\n");
+    expect(listLlamaServerPrograms(home).map((item) => item.label)).toEqual(["My build (llama-server)", "My build (llama-server-copy)", "Another"]);
+  });
+
+  it("is empty without an ~/AI folder", () => {
+    expect(listLlamaServerPrograms(path.join(os.tmpdir(), "vf-no-such-home"))).toEqual([]);
   });
 });
 
