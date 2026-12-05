@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+### Fixed
+
+- **Grok's plan no longer says the sign-in expired while Grok is open.** Grok Build stores a Cursor session next to the xAI login, and the plan panel was reading the Cursor one. Billing rejects that session, so the row said to open Grok and renew it. The panel now reads the xAI login, which is the one billing accepts.
+
 ## [3.23.0] - 2026-12-04
 
 **3.23.0: Viby can now inspect and change every user-changeable setting in Settings — including Streamer Mode, Security & privacy, Local AI server options, the dictation shortcut, and terminal passthrough — while keeping Computer use permissions and credentials strictly user-only.**
