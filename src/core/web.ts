@@ -853,7 +853,7 @@ export async function runWebStep(deps: WebStepDeps, step: { action?: string; pro
   const action: WebAction | null = normalizeWebAction(step.action, step.target, step.prompt);
   const asked = (action === "fetch" ? step.target || step.prompt : step.prompt || step.target).trim();
   if (deps.offline) return failed(asked, "Web access is off (Strict Offline Mode)", "Not done: Strict Offline Mode is on (Settings → Security & privacy), so Viby doesn't reach the web.");
-  if (!deps.web.on) return failed(asked, "Web access is off", "Not done: web access is turned off in Settings → Viby → Web access. Tell the person, and where to turn it on.");
+  if (!deps.web.on) return failed(asked, "Web access is off", "Not done: web access is turned off in Settings → Viby → Web access. Tell the person, and offer to turn it on with a settings step (target \"viby.web\", prompt \"on\"), which waits for their Go.");
   if (!action) return failed(asked, "Nothing to search", 'Not done: a web step needs action "search" with a query in prompt, or action "fetch" with a page address in target.');
   const ac = new AbortController();
   const stop = () => ac.abort();

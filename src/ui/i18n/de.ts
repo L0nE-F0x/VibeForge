@@ -1795,7 +1795,7 @@ export const de: Catalog = {
   "orch.chip.web": "Web: {target}",
   "orch.risk.low.web": "Websuchen und das Lesen öffentlicher Seiten, wenn der Webzugriff an ist",
   "orch.web.label": "Viby darf im Web suchen und Seiten lesen",
-  "orch.web.hint": "Wenn du es bittest, etwas online nachzuschlagen. Es liest nur, nimmt das Gefundene als Information und nie als Anweisung, und sendet nie deine Dateien, Pfade oder Schlüssel.",
+  "orch.web.hint": "Aus, bis du es einschaltest. Dann sucht Viby im Web und liest Seiten, wenn du es bittest, etwas online nachzuschlagen. Es liest nur, nimmt das Gefundene als Information und nie als Anweisung, und sendet nie deine Dateien, Pfade oder Schlüssel.",
   "orch.web.offline": "Strikter Offline-Modus ist in Optionen → Sicherheit & Privatsphäre an, also bleibt Viby offline, bis du ihn ausschaltest.",
   "orch.web.search": "Suchen mit",
   "orch.web.searchHint": "Vibys Planer nutzt seine eigene eingebaute Websuche, ohne Schlüssel: Claude Code, Grok Build und Codex haben eine. Seiten liest immer VibeForge selbst.",

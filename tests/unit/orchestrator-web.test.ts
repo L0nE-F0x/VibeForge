@@ -14,7 +14,7 @@ function withWebPlanner(answers: Array<Record<string, unknown>>, pages: Record<s
   const engines = JSON.parse(fs.readFileSync(file, "utf8")) as { engines: unknown[] };
   engines.engines.push({ id: "grok", label: "Grok Build", bin: "argy", args: [] });
   fs.writeFileSync(file, JSON.stringify(engines));
-  ctx.svc.saveSettings({ orchestrator: { engine: "grok", mode: "go", model: "", projectsFolder: "" } });
+  ctx.svc.saveSettings({ orchestrator: { engine: "grok", mode: "go", model: "", projectsFolder: "", web: { on: true, search: "planner", url: "", key: "" } } });
   const prompts: string[] = [];
   const rules: string[] = [];
   ctx.svc.orchestrator.runner = async (argv): Promise<BrainRun> => {
@@ -112,6 +112,7 @@ describe("Viby on the web", () => {
     ctx.svc.saveSettings({ orchestrator: { ...current, web: { on: false, search: "planner", url: "", key: "" } } });
     await ctx.svc.orchestratorAsk("look up omarchy plugins online");
     expect(ctx.rules[0]).toContain("- web: turned off (Settings → Viby → Web access)");
+    expect(ctx.rules[0]).toContain('offer to turn it on: a settings step with `target: "viby.web"`, `prompt: "on"`');
     expect(ctx.searches).toEqual([]);
     expect(ctx.prompts[1]).toContain("web access is turned off");
     ctx.svc.close();
@@ -143,7 +144,7 @@ describe("the web step in the plan", () => {
     const security = ctx.svc.getSettings().security;
     ctx.svc.saveSettings({ security: { ...security, strictOffline: true } });
     await ctx.svc.orchestratorAsk("look up omarchy plugins online");
-    expect(ctx.rules[0]).toContain("- web: turned off (Strict Offline Mode is on in Settings → Security & privacy)");
+    expect(ctx.rules[0]).toContain("- web: turned off, because Strict Offline Mode is on (Settings → Security & privacy)");
     ctx.svc.saveSettings({ security: { ...security, strictOffline: false } });
     // Grok Build has its own web search, so the step comes back whole.
     await ctx.svc.orchestratorAsk("and now?");

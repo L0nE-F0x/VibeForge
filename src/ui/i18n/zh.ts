@@ -1796,7 +1796,7 @@ export const zh: Catalog = {
   "orch.chip.web": "网页：{target}",
   "orch.risk.low.web": "开启网页访问时的网页搜索与公开页面阅读",
   "orch.web.label": "允许 Viby 搜索网页和阅读页面",
-  "orch.web.hint": "在你让它上网查资料时使用。它只读取内容，把找到的内容当作信息而非指令，也绝不会发送你的文件、路径或密钥。",
+  "orch.web.hint": "在你开启之前保持关闭。开启后，当你让 Viby 上网查资料时，它会搜索并阅读网页。它只读取内容，把找到的内容当作信息而非指令，也绝不会发送你的文件、路径或密钥。",
   "orch.web.offline": "设置 → 安全与隐私中已开启严格离线模式，在你关闭之前 Viby 不会访问网页。",
   "orch.web.search": "搜索方式",
   "orch.web.searchHint": "Viby 的规划器使用其内置的网页搜索，无需密钥：Claude Code、Grok Build 和 Codex 都有。页面始终由 VibeForge 自己读取。",

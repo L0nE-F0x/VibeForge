@@ -370,10 +370,10 @@ const CONTROLLABLE_SETTINGS: Record<string, ControllableSettingSpec> = {
   },
   "orchestrator.web.on": {
     key: "viby.web",
-    sampleValue: "off",
-    seedForInspect: (svc) => svc.saveSettings({ orchestrator: { ...svc.getSettings().orchestrator, web: { on: false, search: "planner", url: "", key: "" } } }),
-    inspectExpect: /\bweb=off\b/,
-    verifyApplied: (svc) => svc.getSettings().orchestrator.web?.on === false,
+    sampleValue: "on",
+    seedForInspect: (svc) => svc.saveSettings({ orchestrator: { ...svc.getSettings().orchestrator, web: { on: true, search: "planner", url: "", key: "" } } }),
+    inspectExpect: /\bweb=on\b/,
+    verifyApplied: (svc) => svc.getSettings().orchestrator.web?.on === true,
   },
   "orchestrator.web.search": {
     key: "viby.webSearch",

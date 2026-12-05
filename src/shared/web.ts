@@ -8,8 +8,11 @@ export type WebAction = "search" | "fetch";
 
 export const WEB_SEARCH_PROVIDERS: readonly VibyWebSearch[] = ["planner", "brave", "tavily", "searxng"];
 
-/** On by default: it only reads, and a person turns it off in Settings → Viby (or with Strict Offline). */
-export const DEFAULT_VIBY_WEB: VibyWebSettings = { on: true, search: "planner", url: "", key: "" };
+/**
+ * Off until the person turns it on (Settings → Viby → Web access, or a settings step they say Go to):
+ * like every networked feature but the update check (docs/principles.md). Strict Offline keeps it off.
+ */
+export const DEFAULT_VIBY_WEB: VibyWebSettings = { on: false, search: "planner", url: "", key: "" };
 
 /** The longest query a web search sends. */
 export const MAX_WEB_QUERY = 300;

@@ -101,7 +101,8 @@ describe("web step addresses and actions", () => {
 
   it("fills in web settings and keeps a broken file from turning web access into something else", () => {
     expect(normalizeVibyWeb(undefined)).toEqual(DEFAULT_VIBY_WEB);
-    expect(normalizeVibyWeb({ on: false, search: "Brave Search", key: " k ", url: 3 })).toEqual({ on: false, search: "brave", url: "", key: "k" });
+    expect(DEFAULT_VIBY_WEB.on).toBe(false);
+    expect(normalizeVibyWeb({ on: true, search: "Brave Search", key: " k ", url: 3 })).toEqual({ on: true, search: "brave", url: "", key: "k" });
     expect(normalizeVibyWeb({ search: "bing" })).toEqual(DEFAULT_VIBY_WEB);
   });
 });
@@ -297,7 +298,7 @@ describe("search services", () => {
 describe("a web step from start to finish", () => {
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "vf-web-"));
   const base = (over: Partial<WebStepDeps> = {}): WebStepDeps => ({
-    web: { ...DEFAULT_VIBY_WEB },
+    web: { ...DEFAULT_VIBY_WEB, on: true },
     offline: false,
     scrub: true,
     key: () => "",
@@ -311,7 +312,7 @@ describe("a web step from start to finish", () => {
 
   it("does nothing while web access or Strict Offline says no", async () => {
     const httpGet = fakeHttp({});
-    const off = await runWebStep(base({ web: { ...DEFAULT_VIBY_WEB, on: false }, http: httpGet }), { action: "search", prompt: "q", target: "" });
+    const off = await runWebStep(base({ web: { ...DEFAULT_VIBY_WEB }, http: httpGet }), { action: "search", prompt: "q", target: "" });
     expect(off).toMatchObject({ failed: true, summary: "Web access is off" });
     expect(off.details).toContain("Settings → Viby → Web access");
     const offline = await runWebStep(base({ offline: true, http: httpGet }), { action: "fetch", prompt: "", target: "https://omarchy.org/" });
@@ -371,7 +372,7 @@ describe("a web step from start to finish", () => {
     expect(none.details).toContain("Settings → Viby → Web access");
     const stream = JSON.stringify({ type: "user", tool_use_result: { results: [{ content: [{ title: "A", url: "https://a.example/" }] }] } });
     const fallback = await runWebStep(
-      base({ web: { ...DEFAULT_VIBY_WEB, search: "brave" }, key: () => "bad", http: fakeHttp({ "https://api.search.brave.com/": { status: 401 } }), run: async () => ({ code: 0, stdout: stream, stderr: "", timedOut: false }) }),
+      base({ web: { ...DEFAULT_VIBY_WEB, on: true, search: "brave" }, key: () => "bad", http: fakeHttp({ "https://api.search.brave.com/": { status: 401 } }), run: async () => ({ code: 0, stdout: stream, stderr: "", timedOut: false }) }),
       { action: "search", prompt: "q", target: "" },
     );
     expect(fallback.failed).toBeUndefined();
