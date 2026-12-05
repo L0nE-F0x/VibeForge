@@ -555,6 +555,10 @@ export class SecurityController {
       changes.push(`protectedPaths(${next.security.protectedPaths.length})`);
     }
     if (prev.orchestrator.mode !== next.orchestrator.mode) changes.push(`viby=${next.orchestrator.mode}`);
+    if (prev.orchestrator.web?.on !== next.orchestrator.web?.on || prev.orchestrator.web?.search !== next.orchestrator.web?.search) {
+      changes.push(`vibyWeb=${next.orchestrator.web?.on ? (next.orchestrator.web?.search ?? "planner") : "off"}`);
+    }
+    if ((prev.orchestrator.web?.key ?? "") !== (next.orchestrator.web?.key ?? "")) changes.push(`vibyWebKey=${next.orchestrator.web?.key ? "set" : "cleared"}`);
     if (prev.computerUse.on !== next.computerUse.on || JSON.stringify(prev.computerUse.desktop) !== JSON.stringify(next.computerUse.desktop)) {
       changes.push(`computerUse=${next.computerUse.on}`);
     }
@@ -700,6 +704,7 @@ export class SecurityController {
    * sealed in the OS keyring rather than written to `settings.json`.
    */
   prepareSettingsPatchForKeyring(patch: SettingsPatch): SettingsPatch {
+    patch = this.prepareWebSearchKey(patch);
     if (!patch.companion || patch.companion.token === undefined) return patch;
     const incoming = patch.companion.token;
     if (incoming === "") {
@@ -726,14 +731,36 @@ export class SecurityController {
         const stored: Settings = { ...saved, companion: { ...saved.companion, token: KEYRING_TOKEN_SENTINEL } };
         if (this.opts.writeSettingsRaw) this.opts.writeSettingsRaw(stored);
         else this.opts.saveSettings({ companion: { token: KEYRING_TOKEN_SENTINEL } });
-        return { ...stored, companion: { ...stored.companion, token: realToken } };
+        return maskWebSearchKey({ ...stored, companion: { ...stored.companion, token: realToken } });
       }
     }
     return this.hydrateSettings(saved);
   }
 
+  /**
+   * Viby's web search key from the window: the sentinel it was shown stands for the key already
+   * saved; a new key is sealed in the OS keyring (or kept in the 0o600 settings file without one);
+   * an empty one clears it from the keyring too.
+   */
+  private prepareWebSearchKey(patch: SettingsPatch): SettingsPatch {
+    const incoming = patch.orchestrator?.web?.key;
+    if (!patch.orchestrator?.web || incoming === undefined) return patch;
+    const stored = this.opts.getSettings()?.orchestrator.web?.key ?? "";
+    let key = incoming.trim();
+    if (key === KEYRING_TOKEN_SENTINEL) key = stored;
+    else if (!key) this.keyring.clearWebSearchKey();
+    else key = this.keyring.sealWebSearchKey(key);
+    return { ...patch, orchestrator: { ...patch.orchestrator, web: { ...patch.orchestrator.web, key } } };
+  }
+
+  /** Viby's web search key, for a search: out of the keyring when it is sealed there. */
+  resolveWebSearchKey(stored: string): string {
+    return this.keyring.resolveWebSearchKey(stored);
+  }
+
   /** Hydrate `KEYRING_TOKEN_SENTINEL` with the live decrypted pairing token for IPC/Companion use. */
   hydrateSettings(settings: Settings): Settings {
+    settings = maskWebSearchKey(settings);
     if (settings.companion.token !== KEYRING_TOKEN_SENTINEL) return settings;
     const resolved = this.keyring.resolveCompanionToken(settings.companion.token);
     return {
@@ -771,4 +798,11 @@ export class SecurityController {
     this.stepUpGrants.clear();
     this.systemAuth.cancel();
   }
+}
+
+/** The window never sees Viby's web search key: a saved one shows as the keyring sentinel, which a save keeps as it is. */
+export function maskWebSearchKey(settings: Settings): Settings {
+  const web = settings.orchestrator.web;
+  if (!web?.key || web.key === KEYRING_TOKEN_SENTINEL) return settings;
+  return { ...settings, orchestrator: { ...settings.orchestrator, web: { ...web, key: KEYRING_TOKEN_SENTINEL } } };
 }

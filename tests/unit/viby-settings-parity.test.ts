@@ -368,6 +368,20 @@ const CONTROLLABLE_SETTINGS: Record<string, ControllableSettingSpec> = {
     inspectExpect: /projectsFolder=~\/Repos/,
     verifyApplied: (svc) => svc.getSettings().orchestrator.projectsFolder === "~/Code",
   },
+  "orchestrator.web.on": {
+    key: "viby.web",
+    sampleValue: "off",
+    seedForInspect: (svc) => svc.saveSettings({ orchestrator: { ...svc.getSettings().orchestrator, web: { on: false, search: "planner", url: "", key: "" } } }),
+    inspectExpect: /\bweb=off\b/,
+    verifyApplied: (svc) => svc.getSettings().orchestrator.web?.on === false,
+  },
+  "orchestrator.web.search": {
+    key: "viby.webSearch",
+    sampleValue: "brave",
+    seedForInspect: (svc) => svc.saveSettings({ orchestrator: { ...svc.getSettings().orchestrator, web: { on: true, search: "tavily", url: "", key: "" } } }),
+    inspectExpect: /\(search: tavily\b/,
+    verifyApplied: (svc) => svc.getSettings().orchestrator.web?.search === "brave",
+  },
 
   // Local AI
   "local.enabled": {
@@ -746,6 +760,8 @@ const DELIBERATELY_EXCLUDED_SETTINGS: Record<string, string> = {
   "companion.port": "settings.json-only server port; not editable in the Settings panel UI.",
   "companion.token": "Phone pairing secret (sealed in OS keyring); never exposed to or edited by Viby.",
   "companion.devices": "Authenticated paired phone device hashes; user-only device management.",
+  "orchestrator.web.key": "Web search service API key (sealed in OS keyring); never exposed to or edited by Viby.",
+  "orchestrator.web.url": "SearXNG address, where Viby's searches are sent: user-only, so nothing Viby reads can redirect its searches.",
 };
 
 function makeHarness(answers: Array<Record<string, unknown>> = []) {
@@ -908,6 +924,7 @@ describe("Viby ↔ Settings panel parity", () => {
       "src/ui/components/security/ProtectedPathsPanel.tsx",
       "src/ui/components/TalkCard.tsx",
       "src/ui/components/OrchestratorCard.tsx",
+      "src/ui/components/VibyWebCard.tsx",
       "src/ui/components/LocalCard.tsx",
       "src/ui/components/LocalServerSection.tsx",
       "src/ui/components/ComputerUseCard.tsx",

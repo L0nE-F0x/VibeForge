@@ -65,6 +65,8 @@ function workingLineText(activity: OrchestratorActivity | null | undefined, t: T
       return t("orch.work.inspect", { target });
     case "lookup":
       return t("orch.work.lookup", { target });
+    case "web":
+      return t("orch.work.web", { target });
     case "verify":
       return t("orch.work.verify", { target });
     case "memory":

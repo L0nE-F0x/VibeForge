@@ -26,6 +26,7 @@ import {
 import { inspectsQuotas, keySequenceFor, parseWorkbenchAction } from "./orchestrator-intel.js";
 import { inspectsSettings, resolveSettingsStep, type PlanSettingsContext } from "./orchestrator-settings.js";
 import { computerStepIssue } from "./computer-use.js";
+import { webStepIssue } from "./web.js";
 
 export * from "./computer-use.js";
 export * from "./orchestrator-actions.js";
@@ -35,6 +36,7 @@ export * from "./orchestrator-reflex.js";
 export * from "./orchestrator-repair.js";
 export * from "./orchestrator-risk.js";
 export * from "./orchestrator-settings.js";
+export * from "./web.js";
 
 /**
  * start, tell, stop: a CLI (or an agent). workspace: make, rename, move, or remove a workspace.
@@ -46,6 +48,7 @@ export * from "./orchestrator-settings.js";
  * workbench: folders, git branches, browser dock, panes, diffs, undo last delete, or marking runs reviewed.
  * settings: change VibeForge settings, rail, custom CLIs, Viby's own planner/model/effort, and voice/STT models.
  * lookup: search runs, git branches and project folders on disk.
+ * web: search the web, or read one public page (read-only; what comes back is untrusted information).
  * task: create, edit, delete, run, continue, stop, move status, apply/discard copy, or hand off tasks.
  * routine: create, edit, delete, schedule, attach agent/task, run, pause/resume, or cancel wait on routines.
  * agent: create, edit, delete, manage folders/skills, or read/write/clear memory of saved agents.
@@ -80,7 +83,8 @@ export type OrchestratorStepKind =
   | "talk"
   | "verify"
   | "memory"
-  | "computer";
+  | "computer"
+  | "web";
 
 /** Every kind of step, for checking what a planner wrote. */
 export const STEP_KINDS: readonly OrchestratorStepKind[] = [
@@ -108,6 +112,7 @@ export const STEP_KINDS: readonly OrchestratorStepKind[] = [
   "verify",
   "memory",
   "computer",
+  "web",
 ];
 
 /** The steps that always require explicit approval unless Never ask is enabled. */
@@ -265,7 +270,7 @@ export type VibyWord =
 
 export interface OrchestratorCheck {
   id: string;
-  kind: "lookup" | "inspect" | "verify";
+  kind: "lookup" | "inspect" | "verify" | "web";
   /** Short target label for the chip ("Claude Code · VibeForge", "auth", "npm test"). */
   label: string;
   summary: string;
@@ -634,6 +639,9 @@ export function stepIssue(step: OrchestratorStep, context: PlanContext): StepIss
   }
   if (step.kind === "lookup") {
     return step.prompt.trim() ? null : "prompt";
+  }
+  if (step.kind === "web") {
+    return webStepIssue(step);
   }
   if (step.kind === "computer") {
     return computerStepIssue(step);

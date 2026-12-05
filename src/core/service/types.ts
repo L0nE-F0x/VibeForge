@@ -140,6 +140,8 @@ export interface DeskHost {
   audit?(event: Omit<AuditEvent, "id" | "at">): void;
   /** True when Strict Offline / Zero-Network Mode is enabled. */
   isStrictOffline?(): boolean;
+  /** Viby's web search service key as settings.json holds it (the keyring sentinel when sealed), resolved to the key itself. */
+  webSearchKey?(stored: string): string;
   /** True when App Lock + Step-Up Auth are both active (blocks autonomous Viby elevation). */
   isStepUpActive?(): boolean;
   /** True if at least one working unlock method (passcode or enabled+available system auth) exists. */

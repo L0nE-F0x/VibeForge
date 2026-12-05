@@ -501,6 +501,28 @@ describe("Step-Up Auth enforcement, Emergency Lockdown, and OS Keyring sealing",
     expect(rotated.companion.token).not.toBe(saved.companion.token);
     expect(fs.readFileSync(path.join(h.configRoot, "settings.json"), "utf8")).toContain(KEYRING_TOKEN_SENTINEL);
   });
+
+  it("seals Viby's web search key in the keyring, never shows it to the window again, and clears it", async () => {
+    const h = makeHarness({ keyringAvailable: true });
+    const current = h.service.getSettings().orchestrator;
+    const key = "BSA-test-search-key-0123456789";
+    const saved = (await h.dispatch("settings.save", { orchestrator: { ...current, web: { on: true, search: "brave", url: "", key } } })) as ReturnType<typeof defaultSettings>;
+    // The window only ever sees the sentinel, from save and from get.
+    expect(saved.orchestrator.web?.key).toBe(KEYRING_TOKEN_SENTINEL);
+    expect(((await h.dispatch("settings.get")) as ReturnType<typeof defaultSettings>).orchestrator.web?.key).toBe(KEYRING_TOKEN_SENTINEL);
+    expect(fs.readFileSync(path.join(h.configRoot, "settings.json"), "utf8")).not.toContain(key);
+    // A search gets the real key back.
+    expect(h.security.resolveWebSearchKey(h.service.getSettings().orchestrator.web?.key ?? "")).toBe(key);
+
+    // Saving the sentinel back (another Viby setting changed in the window) keeps the key.
+    await h.dispatch("settings.save", { orchestrator: { ...saved.orchestrator, mode: "plan" } });
+    expect(h.security.resolveWebSearchKey(h.service.getSettings().orchestrator.web?.key ?? "")).toBe(key);
+
+    // Removing it clears it.
+    await h.dispatch("settings.save", { orchestrator: { ...saved.orchestrator, web: { ...saved.orchestrator.web!, key: "" } } });
+    expect(h.service.getSettings().orchestrator.web?.key).toBe("");
+    expect(h.security.resolveWebSearchKey(KEYRING_TOKEN_SENTINEL)).toBe("");
+  });
 });
 
 describe("surface guards: control socket, tray, notify, dock, offline, computer-use, scrollback", () => {

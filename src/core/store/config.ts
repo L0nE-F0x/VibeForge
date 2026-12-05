@@ -17,6 +17,7 @@ import { cleanModel } from "../../shared/launch-options.js";
 import { DEFAULT_DICTATE_KEYS, normalizeDictateKeys } from "../../shared/dictation.js";
 import { defaultLocalServer, migrateVibyRoute, normalizeLocalServer } from "../../shared/local.js";
 import { defaultSecuritySettings, normalizeSecuritySettings } from "../../shared/security.js";
+import { DEFAULT_VIBY_WEB, normalizeVibyWeb } from "../../shared/web.js";
 
 export function defaultSettings(): Settings {
   return {
@@ -43,7 +44,7 @@ export function defaultSettings(): Settings {
     keepRuns: { days: 0, maxMb: 0 },
     companion: defaultCompanion(),
     agentTalk: { on: true, maxMessages: DEFAULT_MAX_MESSAGES, reviewRounds: 1, lead: "", handOff: "ask", maxWorking: 3, maxHandOffs: 4, leadApplies: false },
-    orchestrator: { engine: "", mode: "go", model: "", projectsFolder: "", terse: true },
+    orchestrator: { engine: "", mode: "go", model: "", projectsFolder: "", terse: true, web: { ...DEFAULT_VIBY_WEB } },
     local: {
       enabled: false,
       active: false,
@@ -342,6 +343,7 @@ export class Config {
           model: cleanModel(str(raw.orchestrator?.model)),
           projectsFolder: str(raw.orchestrator?.projectsFolder).trim().slice(0, 500),
           terse: bool(raw.orchestrator?.terse, defaults.orchestrator.terse ?? true),
+          web: normalizeVibyWeb(raw.orchestrator?.web, defaults.orchestrator.web),
           ...(/^[a-z]{2,12}$/.test(effort) ? { effort } : {}),
         };
       })(),

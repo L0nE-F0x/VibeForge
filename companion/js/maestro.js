@@ -308,7 +308,7 @@ async function saveMemorySheet() {
 
 /** @param {OrchCheck} check */
 function checkNode(check) {
-  const title = t(check.kind === "lookup" ? "orch.chip.lookedUp" : check.kind === "verify" ? "orch.chip.verified" : "orch.chip.checked", { target: check.label });
+  const title = t(check.kind === "lookup" ? "orch.chip.lookedUp" : check.kind === "verify" ? "orch.chip.verified" : check.kind === "web" ? "orch.chip.web" : "orch.chip.checked", { target: check.label });
   return el(
     "details",
     { class: "orch-check-detail" },
