@@ -42,7 +42,7 @@ export function VibyWebCard() {
   };
   return (
     <div className="card vstack" style={{ gap: 14 }}>
-      <Field hint={t("orch.web.hint")}>
+      <Field label={t("orch.web.title")} hint={t("orch.web.hint")}>
         <Toggle checked={web.on} onChange={(on) => update({ on })} label={t("orch.web.label")} />
       </Field>
       {offline && <Notice tone="warn">{t("orch.web.offline")}</Notice>}

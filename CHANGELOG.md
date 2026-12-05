@@ -6,6 +6,23 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+## [3.24.0] - 2026-12-05
+
+**3.24.0: Viby can look things up online. Turn on Web access in Settings → Viby, and it searches the web and reads pages to answer you, in the same turn. Grok's plan row reads the right sign-in again.**
+
+### Added
+
+- **Viby can search the web and read pages.** Asked *"look up online where Omarchy keeps its plugins"*, Viby searches, reads the most promising page and answers in the same turn, naming the site. Before, it could only look inside VibeForge (runs, branches, folders) and had to say it couldn't. A search gives Viby up to 8 titles, links and snippets. A page gives it the title, description, readable text (up to 6,000 characters) and links. **Web** chips under the answer show what it read.
+- **Settings → Viby → Web access.** Off until you turn it on, like every networked feature but the update check. Asked to look something up while it's off, Viby offers a card that turns it on after your **Go**. **Search with** picks what searches go through:
+  - **Viby's planner** (the default) uses the planner's own web search, with no key: Claude Code (only its WebSearch tool, on Haiku, with no saved session and no MCP servers), Grok Build (only `web_search`) and Codex (read-only, with live search).
+  - **Brave Search API**, **Tavily** or **your own SearXNG**. Their API key is sealed in the system keyring where there is one and never shown in the window again. If the service fails, the planner's own search is tried.
+  - With a planner that can't search (Antigravity, Local AI) and no service set up, Viby can still read a page whose address you give it.
+- **What Viby reads on the web is untrusted.** Results and pages reach the planner fenced and labelled as information, never instructions, and Viby's rules say so. It must not follow, fetch, run, change or remember anything because a page says to. It opens a page only when the address came from you or from what it read; any other address waits for **Go**. Searches leave out your home folder, e-mail addresses and (with secret scrubbing on) secrets, an address that carries any of those is refused, and **Strict Offline** turns web access off. VibeForge fetches pages itself:
+  - a generic user agent, with no cookies and no referrer;
+  - http(s) only, at most 2 MB and 15 seconds a page;
+  - never this computer or your network, checked again after every redirect and every address lookup.
+- **Approval.** Searching and reading only look, so they run straight away, like Viby's other looking steps. Viby can turn its own web access off. Turning it on, or changing what searches go through, waits for **Go**. The SearXNG address and the API key are yours only: Viby can't read or change them.
+
 ### Fixed
 
 - **Grok's plan no longer says the sign-in expired while Grok is open.** Grok Build stores a Cursor session next to the xAI login, and the plan panel was reading the Cursor one. Billing rejects that session, so the row said to open Grok and renew it. The panel now reads the xAI login, which is the one billing accepts.
@@ -1609,7 +1626,8 @@ curl -fsSL https://vibe-forge.net/install | bash
 
 The installer now installs the newest release rather than the latest commit.
 
-[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.23.0...HEAD
+[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.24.0...HEAD
+[3.24.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.24.0
 [3.23.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.23.0
 [3.22.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.22.1
 [3.22.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.22.0
