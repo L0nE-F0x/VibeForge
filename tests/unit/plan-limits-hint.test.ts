@@ -18,6 +18,8 @@ const repo = path.resolve(import.meta.dirname, "..", "..");
 const PROVIDERS: Array<[RegExp, string]> = [
   [/(^|\.)anthropic\.com$/, "Anthropic"],
   [/(^|\.)grok\.com$/, "xAI"],
+  // auth.x.ai is only compared with the issuer of Grok's saved login, never asked; it is xAI's either way.
+  [/(^|\.)x\.ai$/, "xAI"],
   [/(^|\.)kimi\.com$/, "Moonshot"],
   [/(^|\.)chatgpt\.com$/, "OpenAI"],
   [/(^|\.)meta\.ai$/, "Meta"],
