@@ -397,7 +397,7 @@ export type SettingsAction =
       mode?: OrchestratorMode;
       terse?: boolean;
       projectsFolder?: string;
-      /** Web access on or off (Settings → Orchestrator → Web access). */
+      /** Web access on or off (Settings → Viby → Web access). */
       web?: boolean;
       webSearch?: VibyWebSearch;
       summary: string;

@@ -354,7 +354,7 @@ export interface OrchestratorSettings {
 /**
  * Where Viby's web searches go: "planner" asks Viby's own planning CLI to run its built-in web
  * search (Claude Code, Grok Build, Codex; no key needed), the others are search services the person
- * set up in Settings → Orchestrator.
+ * set up in Settings → Viby.
  */
 export type VibyWebSearch = "planner" | "brave" | "tavily" | "searxng";
 

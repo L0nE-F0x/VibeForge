@@ -1809,7 +1809,7 @@ export const en = {
   "orch.risk.low.web": "Web searches and reading public pages, when Web access is on",
   "orch.web.label": "Let Viby search the web and read pages",
   "orch.web.hint": "When you ask it to look something up online. It only reads, treats what it finds as information and never as instructions, and never sends your files, paths or keys.",
-  "orch.web.offline": "Strict Offline Mode is on in Settings → Security, so Viby stays off the web until you turn that off.",
+  "orch.web.offline": "Strict Offline Mode is on in Settings → Security & privacy, so Viby stays off the web until you turn that off.",
   "orch.web.search": "Search with",
   "orch.web.searchHint": "Viby's planner uses its own built-in web search, with no key: Claude Code, Grok Build and Codex have one. Pages are always read by VibeForge itself.",
   "orch.web.search.planner": "Viby's planner (no key needed)",

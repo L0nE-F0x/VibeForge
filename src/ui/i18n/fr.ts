@@ -1797,7 +1797,7 @@ export const fr: Catalog = {
   "orch.risk.low.web": "Recherches web et lecture de pages publiques, quand l'accès web est activé",
   "orch.web.label": "Laisser Viby chercher sur le web et lire des pages",
   "orch.web.hint": "Quand vous lui demandez de chercher quelque chose en ligne. Il ne fait que lire, traite ce qu'il trouve comme une information et jamais comme une instruction, et n'envoie jamais vos fichiers, chemins ou clés.",
-  "orch.web.offline": "Le mode hors ligne strict est actif dans Paramètres → Sécurité : Viby reste hors du web tant que vous ne le désactivez pas.",
+  "orch.web.offline": "Le mode hors ligne strict est actif dans Réglages → Sécurité et confidentialité : Viby reste hors du web tant que vous ne le désactivez pas.",
   "orch.web.search": "Rechercher avec",
   "orch.web.searchHint": "Le planificateur de Viby utilise sa propre recherche web intégrée, sans clé : Claude Code, Grok Build et Codex en ont une. Les pages sont toujours lues par VibeForge lui-même.",
   "orch.web.search.planner": "Planificateur de Viby (sans clé)",

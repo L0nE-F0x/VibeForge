@@ -313,7 +313,7 @@ describe("a web step from start to finish", () => {
     const httpGet = fakeHttp({});
     const off = await runWebStep(base({ web: { ...DEFAULT_VIBY_WEB, on: false }, http: httpGet }), { action: "search", prompt: "q", target: "" });
     expect(off).toMatchObject({ failed: true, summary: "Web access is off" });
-    expect(off.details).toContain("Settings → Orchestrator → Web access");
+    expect(off.details).toContain("Settings → Viby → Web access");
     const offline = await runWebStep(base({ offline: true, http: httpGet }), { action: "fetch", prompt: "", target: "https://omarchy.org/" });
     expect(offline).toMatchObject({ failed: true });
     expect(offline.details).toContain("Strict Offline Mode");
@@ -368,7 +368,7 @@ describe("a web step from start to finish", () => {
   it("says where to turn search on when the planner has none, and falls back to it when a service fails", async () => {
     const none = await runWebStep(base({ planner: null }), { action: "search", prompt: "q", target: "" });
     expect(none).toMatchObject({ failed: true });
-    expect(none.details).toContain("Settings → Orchestrator → Web access");
+    expect(none.details).toContain("Settings → Viby → Web access");
     const stream = JSON.stringify({ type: "user", tool_use_result: { results: [{ content: [{ title: "A", url: "https://a.example/" }] }] } });
     const fallback = await runWebStep(
       base({ web: { ...DEFAULT_VIBY_WEB, search: "brave" }, key: () => "bad", http: fakeHttp({ "https://api.search.brave.com/": { status: 401 } }), run: async () => ({ code: 0, stdout: stream, stderr: "", timedOut: false }) }),

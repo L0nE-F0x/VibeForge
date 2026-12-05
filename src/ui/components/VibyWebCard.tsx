@@ -9,7 +9,7 @@ import { useAction } from "../state.js";
 import { Button, Field, Input, Notice, Select, Toggle } from "./ui.js";
 
 /**
- * Settings → Orchestrator → Web access: whether Viby may search the web and read public pages,
+ * Settings → Viby → Web access: whether Viby may search the web and read public pages,
  * and what it searches with. By default its own planner's built-in web search (no key); a search
  * service of the person's own (Brave, Tavily, SearXNG) otherwise. A key typed here is sealed in the
  * system keyring when there is one, and never comes back to this window.

@@ -470,20 +470,20 @@ function parseJson(body: string): unknown {
 /** Search with a service the person set up: Brave Search API, Tavily, or their own SearXNG. */
 export async function searchService(settings: VibyWebSettings, key: string, query: string, httpGet: WebHttp, signal?: AbortSignal): Promise<WebResult[]> {
   if (settings.search === "brave") {
-    if (!key) throw new WebError("Brave Search needs its API key in Settings → Orchestrator.");
+    if (!key) throw new WebError("Brave Search needs its API key in Settings → Viby.");
     const res = await httpGet({
       url: `https://api.search.brave.com/res/v1/web/search?q=${encodeURIComponent(query)}&count=${MAX_RESULTS}`,
       headers: { Accept: "application/json", "X-Subscription-Token": key },
       timeoutMs: SEARCH_TIMEOUT_MS,
       signal,
     });
-    if (res.status === 401 || res.status === 403 || res.status === 422) throw new WebError("Brave Search turned the API key down: check it in Settings → Orchestrator.");
+    if (res.status === 401 || res.status === 403 || res.status === 422) throw new WebError("Brave Search turned the API key down: check it in Settings → Viby.");
     if (res.status >= 400) throw new WebError(`Brave Search answered ${res.status}.`);
     const data = parseJson(res.body) as { web?: { results?: Array<{ title?: string; url?: string; description?: string }> } } | null;
     return cleanResults((data?.web?.results ?? []).map((item) => ({ title: item.title, url: item.url, snippet: item.description })));
   }
   if (settings.search === "tavily") {
-    if (!key) throw new WebError("Tavily needs its API key in Settings → Orchestrator.");
+    if (!key) throw new WebError("Tavily needs its API key in Settings → Viby.");
     const res = await httpGet({
       url: "https://api.tavily.com/search",
       method: "POST",
@@ -492,14 +492,14 @@ export async function searchService(settings: VibyWebSettings, key: string, quer
       timeoutMs: SEARCH_TIMEOUT_MS,
       signal,
     });
-    if (res.status === 401 || res.status === 403) throw new WebError("Tavily turned the API key down: check it in Settings → Orchestrator.");
+    if (res.status === 401 || res.status === 403) throw new WebError("Tavily turned the API key down: check it in Settings → Viby.");
     if (res.status >= 400) throw new WebError(`Tavily answered ${res.status}.`);
     const data = parseJson(res.body) as { results?: Array<{ title?: string; url?: string; content?: string }> } | null;
     return cleanResults((data?.results ?? []).map((item) => ({ title: item.title, url: item.url, snippet: item.content })));
   }
   if (settings.search === "searxng") {
     const base = settings.url.trim().replace(/\/+$/, "");
-    if (!/^https?:\/\//i.test(base)) throw new WebError("SearXNG needs its address (like http://localhost:8888) in Settings → Orchestrator.");
+    if (!/^https?:\/\//i.test(base)) throw new WebError("SearXNG needs its address (like http://localhost:8888) in Settings → Viby.");
     const res = await httpGet({
       url: `${base}/search?q=${encodeURIComponent(query)}&format=json&safesearch=1`,
       headers: { Accept: "application/json" },
@@ -742,7 +742,7 @@ export interface WebStepDeps {
   web: VibyWebSettings;
   /** Strict Offline / Zero-Network Mode. */
   offline: boolean;
-  /** Settings → Security → Secret scrubbing. */
+  /** Settings → Security & privacy → Secret scrubbing. */
   scrub: boolean;
   /** The search service's key, out of the keyring when it's sealed there. */
   key: () => string;
@@ -820,7 +820,7 @@ async function plannerSearch(deps: WebStepDeps, query: string, signal: AbortSign
   const planner = deps.planner;
   if (!planner || !plannerSearches(planner.kind)) {
     throw new WebError(
-      "Viby's planner can't search the web by itself (Claude Code, Grok Build and Codex can). Set up a search service in Settings → Orchestrator → Web access, or ask for a page by its address.",
+      "Viby's planner can't search the web by itself (Claude Code, Grok Build and Codex can). Set up a search service in Settings → Viby → Web access, or ask for a page by its address.",
     );
   }
   fs.mkdirSync(deps.workDir, { recursive: true, mode: 0o700 });
@@ -852,8 +852,8 @@ const SERVICE_LABEL: Record<VibyWebSettings["search"], string> = { planner: "the
 export async function runWebStep(deps: WebStepDeps, step: { action?: string; prompt: string; target: string }): Promise<WebFindings> {
   const action: WebAction | null = normalizeWebAction(step.action, step.target, step.prompt);
   const asked = (action === "fetch" ? step.target || step.prompt : step.prompt || step.target).trim();
-  if (deps.offline) return failed(asked, "Web access is off (Strict Offline Mode)", "Not done: Strict Offline Mode is on (Settings → Security), so Viby doesn't reach the web.");
-  if (!deps.web.on) return failed(asked, "Web access is off", "Not done: web access is turned off in Settings → Orchestrator → Web access. Tell the person, and where to turn it on.");
+  if (deps.offline) return failed(asked, "Web access is off (Strict Offline Mode)", "Not done: Strict Offline Mode is on (Settings → Security & privacy), so Viby doesn't reach the web.");
+  if (!deps.web.on) return failed(asked, "Web access is off", "Not done: web access is turned off in Settings → Viby → Web access. Tell the person, and where to turn it on.");
   if (!action) return failed(asked, "Nothing to search", 'Not done: a web step needs action "search" with a query in prompt, or action "fetch" with a page address in target.');
   const ac = new AbortController();
   const stop = () => ac.abort();

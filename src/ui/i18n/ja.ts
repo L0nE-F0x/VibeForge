@@ -1797,7 +1797,7 @@ export const ja: Catalog = {
   "orch.risk.low.web": "ウェブアクセスがオンのときのウェブ検索と公開ページの閲覧",
   "orch.web.label": "Viby にウェブ検索とページの閲覧を許可",
   "orch.web.hint": "オンラインで何かを調べるよう頼んだときに使います。読むだけで、見つけた内容は情報として扱い指示とはみなさず、ファイル、パス、キーを送ることはありません。",
-  "orch.web.offline": "設定 → セキュリティで完全オフラインモードが有効なため、解除するまで Viby はウェブを使いません。",
+  "orch.web.offline": "設定 → セキュリティとプライバシーで完全オフラインモードが有効なため、解除するまで Viby はウェブを使いません。",
   "orch.web.search": "検索に使うもの",
   "orch.web.searchHint": "Viby のプランナーが内蔵のウェブ検索をキーなしで使います (Claude Code、Grok Build、Codex に搭載)。ページはいつも VibeForge 自身が読み込みます。",
   "orch.web.search.planner": "Viby のプランナー (キー不要)",

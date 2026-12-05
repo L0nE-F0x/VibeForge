@@ -111,7 +111,7 @@ describe("Viby on the web", () => {
     const current = ctx.svc.getSettings().orchestrator;
     ctx.svc.saveSettings({ orchestrator: { ...current, web: { on: false, search: "planner", url: "", key: "" } } });
     await ctx.svc.orchestratorAsk("look up omarchy plugins online");
-    expect(ctx.rules[0]).toContain("- web: turned off (Settings → Orchestrator → Web access)");
+    expect(ctx.rules[0]).toContain("- web: turned off (Settings → Viby → Web access)");
     expect(ctx.searches).toEqual([]);
     expect(ctx.prompts[1]).toContain("web access is turned off");
     ctx.svc.close();
@@ -143,7 +143,7 @@ describe("the web step in the plan", () => {
     const security = ctx.svc.getSettings().security;
     ctx.svc.saveSettings({ security: { ...security, strictOffline: true } });
     await ctx.svc.orchestratorAsk("look up omarchy plugins online");
-    expect(ctx.rules[0]).toContain("- web: turned off (Strict Offline Mode is on in Settings → Security)");
+    expect(ctx.rules[0]).toContain("- web: turned off (Strict Offline Mode is on in Settings → Security & privacy)");
     ctx.svc.saveSettings({ security: { ...security, strictOffline: false } });
     // Grok Build has its own web search, so the step comes back whole.
     await ctx.svc.orchestratorAsk("and now?");

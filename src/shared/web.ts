@@ -8,7 +8,7 @@ export type WebAction = "search" | "fetch";
 
 export const WEB_SEARCH_PROVIDERS: readonly VibyWebSearch[] = ["planner", "brave", "tavily", "searxng"];
 
-/** On by default: it only reads, and a person turns it off in Settings → Orchestrator (or with Strict Offline). */
+/** On by default: it only reads, and a person turns it off in Settings → Viby (or with Strict Offline). */
 export const DEFAULT_VIBY_WEB: VibyWebSettings = { on: true, search: "planner", url: "", key: "" };
 
 /** The longest query a web search sends. */
