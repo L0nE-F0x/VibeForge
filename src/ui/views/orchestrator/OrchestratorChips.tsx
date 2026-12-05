@@ -8,6 +8,7 @@ import {
   CornerDownLeft,
   FileDiff,
   FolderPlus,
+  Globe,
   GitMerge,
   History,
   ListTodo,
@@ -60,12 +61,12 @@ function CheckChip({ check }: { check: OrchestratorCheck }) {
   const copies = useOrchestrator().data?.copies ?? [];
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const verifyFailed = check.kind === "verify" && /^(?:Exit |Timed out)/.test(check.summary);
-  const label = t(check.kind === "lookup" ? "orch.chip.lookedUp" : check.kind === "verify" ? "orch.chip.verified" : "orch.chip.checked", {
+  const label = t(check.kind === "lookup" ? "orch.chip.lookedUp" : check.kind === "verify" ? "orch.chip.verified" : check.kind === "web" ? "orch.chip.web" : "orch.chip.checked", {
     target: check.label,
   });
   const canOpenPty = Boolean(check.ptyId && live.some((item) => item.ptyId === check.ptyId));
   const copy = check.copyId ? copies.find((item) => item.id === check.copyId) : undefined;
-  const Icon = check.kind === "verify" ? (verifyFailed ? CircleAlert : ShieldCheck) : Search;
+  const Icon = check.kind === "verify" ? (verifyFailed ? CircleAlert : ShieldCheck) : check.kind === "web" ? Globe : Search;
 
   return (
     <>

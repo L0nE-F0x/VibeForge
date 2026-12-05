@@ -156,6 +156,9 @@ import {
   type LocalChatMessage,
 } from "../local.js";
 import { vibyLocalModel, vibyPlanner } from "../../shared/local.js";
+import { KEYRING_TOKEN_SENTINEL } from "../../shared/security.js";
+import { cleanWebUrl, normalizeWebAction, urlSeenIn, vibyWeb } from "../../shared/web.js";
+import { plannerSearches, runWebStep, webHttp, type WebCliRunner, type WebHttp, type WebStepDeps } from "../web.js";
 import type { RoutineDesk } from "./routines.js";
 import type { RunDesk } from "./runs.js";
 import type { TaskDesk } from "./tasks.js";
@@ -178,8 +181,17 @@ const READ_KEEP = 20_000;
 const RECAP_TURNS = 6;
 /** Brief cache window for planner context snapshots; invalidated immediately on any core change event. */
 const CONTEXT_TTL_MS = 1500;
-/** Maximum back-to-back lookup/inspect rounds Viby runs automatically before answering. */
+/** Maximum back-to-back lookup/inspect/web rounds Viby runs automatically before answering. */
 const MAX_INSPECT_ROUNDS = 3;
+/** Steps that only read, carried out at once in a turn with their findings handed back to the planner. */
+const OBSERVE_KINDS: ReadonlySet<string> = new Set(["lookup", "inspect", "web"]);
+/** Whether a plan opens a web page whose address is in none of `seen` (what the person said, what was read). */
+function opensUnseenPage(steps: readonly OrchestratorStep[], seen: readonly string[]): boolean {
+  return steps.some((step) => step.kind === "web" && normalizeWebAction(step.action, step.target, step.prompt) === "fetch" && !urlSeenIn(step.target, seen));
+}
+
+/** How each kind of finding is introduced to the planner. */
+const FINDING_LABEL: Partial<Record<string, string>> = { lookup: "Lookup", inspect: "Inspection", web: "Web" };
 /** TTL for cached workspace git-repo checks inside buildContext(). */
 const GIT_REPO_CACHE_MS = 15_000;
 /** TTL for cached theme directory scans inside buildSettingsContext(). */
@@ -413,6 +425,10 @@ export class OrchestratorDesk {
   runner: BrainRunner = spawnBrain;
   localRunner: LocalBrainRunner = runLocalBrain;
   verifyRunner: VerifyRunner = spawnVerifyCommand;
+  /** Runs a planner CLI's one-search turn for a web step; tests hand in their own. */
+  webRunner: WebCliRunner = (argv, cwd, signal, timeoutMs) => spawnBrain(argv, cwd, signal, timeoutMs);
+  /** Fetches pages and asks search services for a web step; tests hand in their own. */
+  webHttp: WebHttp = webHttp;
   /** Reuse persistent warm stream-json stdio sessions for compatible planners when using `spawnBrain`. */
   warmPlanners = true;
   /** Fired as soon as a streaming planner completes its top-level `"say"` field (for early TTS prep). */
@@ -580,6 +596,15 @@ export class OrchestratorDesk {
     if (step.kind === "verify") return context.workspaces.find((item) => item.id === step.workspaceId)?.name || step.asked || step.prompt;
     if (step.kind === "memory") return step.asked || "Viby memory";
     if (step.kind === "lookup") return step.asked || step.prompt;
+    if (step.kind === "web") {
+      if (step.action !== "fetch") return step.asked || step.prompt;
+      try {
+        const url = new URL(step.target);
+        return `${url.hostname.replace(/^www\./, "")}${url.pathname.length > 1 ? url.pathname : ""}`.slice(0, 80);
+      } catch {
+        return step.asked || step.target;
+      }
+    }
     if (step.kind === "workspace") return step.name || step.asked || "";
     if (step.kind === "tell" || step.kind === "read" || step.kind === "stop" || step.kind === "key") {
       const run = context.running.find((item) => item.id === step.target);
@@ -859,6 +884,7 @@ export class OrchestratorDesk {
         effort: planner && planner === all.orchestrator.engine ? (all.orchestrator.effort ?? "") : "",
         projectsFolder: this.projectsFolder(),
         computer: all.computerUse,
+        web: this.webState(all, planner),
         availablePlanners,
       },
       local: {
@@ -1225,7 +1251,7 @@ export class OrchestratorDesk {
         [
           this.recap(words),
           "",
-          `(Your draft answer said "${oneLine(output.plan.say, 200)}" with steps: []. Nothing runs after your answer unless you include steps, and you cannot search or check files yourself. Either return the steps to carry out now using the workspaces and CLIs listed in the rules, or emit a lookup step to search disk and run history, or tell the person plainly what you cannot see and ask.)`,
+          `(Your draft answer said "${oneLine(output.plan.say, 200)}" with steps: []. Nothing runs after your answer unless you include steps, and you cannot search or check files yourself. Either return the steps to carry out now using the workspaces and CLIs listed in the rules, or emit a lookup step to search disk and run history (or a web step to search online, when web access is on), or tell the person plainly what you cannot see and ask.)`,
         ].join("\n"),
         context,
         true,
@@ -1316,6 +1342,10 @@ export class OrchestratorDesk {
     const chainSummaries: string[] = [];
     const seenChecks = new Set<string>();
     const checkKey = (step: OrchestratorStep) => `${step.kind}:${step.action ?? ""}:${step.workspaceId}:${step.target}:${step.prompt}`;
+    // Everything read lately, in full: a web page is opened only when its address is in what the
+    // person said or in something read here (search results, a page's links, a file), so what Viby
+    // read can't make it send what it knows to an address of its own making.
+    const readTexts: string[] = [words, ...this.recentReadings()];
     const epoch = this.runEpoch;
     // Observe-then-act loop (up to MAX_INSPECT_ROUNDS): executes leading instant actions
     // (such as focus-window/show) + trailing lookup/inspect steps and feeds findings and
@@ -1323,7 +1353,7 @@ export class OrchestratorDesk {
     for (let round = 0; round < MAX_INSPECT_ROUNDS; round += 1) {
       if (signal.aborted || unknownKinds.length || !steps.length) break;
       if (steps.some((step) => stepIssue(step, currentContext))) break;
-      const observeStart = steps.findLastIndex((step) => step.kind !== "lookup" && step.kind !== "inspect") + 1;
+      const observeStart = steps.findLastIndex((step) => !OBSERVE_KINDS.has(step.kind)) + 1;
       const observeSteps = steps.slice(observeStart);
       if (!observeSteps.length) break;
       const leading = steps.slice(0, observeStart);
@@ -1377,7 +1407,12 @@ export class OrchestratorDesk {
       }
       for (const step of freshSteps) seenChecks.add(checkKey(step));
       this.setActivity({ kind: freshSteps[0].kind, label: this.stepActivityLabel(freshSteps[0], currentContext) });
-      const results = await Promise.all(freshSteps.map((step) => (step.kind === "lookup" ? this.lookup(step.prompt) : this.inspect(step))));
+      const results = await Promise.all(
+        freshSteps.map((step) =>
+          step.kind === "lookup" ? this.lookup(step.prompt) : step.kind === "web" ? this.web(step, readTexts, signal) : this.inspect(step),
+        ),
+      );
+      for (const res of results) readTexts.push(res.details);
       this.setActivity(null);
       if (signal.aborted) return;
       const currentCopies = currentContext.copies ?? copies;
@@ -1387,7 +1422,7 @@ export class OrchestratorDesk {
           const session = step.kind === "inspect" && step.target ? this.core.live.get(step.target) : undefined;
           return {
             id: step.id,
-            kind: step.kind as "lookup" | "inspect",
+            kind: step.kind as "lookup" | "inspect" | "web",
             label: this.stepActivityLabel(step, currentContext),
             summary: results[idx].summary,
             details: results[idx].details.slice(0, 6000),
@@ -1398,14 +1433,14 @@ export class OrchestratorDesk {
       );
       const details = [
         ...(chainSummaries.length ? [`Already carried out in this turn:\n${chainSummaries.map((line) => `- ${line}`).join("\n")}`] : []),
-        ...results.map((res, idx) => `${freshSteps[idx].kind === "lookup" ? "Lookup" : "Inspection"} "${freshSteps[idx].asked || freshSteps[idx].prompt}":\n${res.details}`),
+        ...results.map((res, idx) => `${FINDING_LABEL[freshSteps[idx].kind] ?? "Inspection"} "${freshSteps[idx].asked || freshSteps[idx].prompt}":\n${res.details}`),
       ].join("\n\n");
       const terseNote = terseReplies
         ? ' Keep `say` ultra-short (e.g. "Clicked play." or "") if your steps auto-run; use future tense ("I\'ll ...") only if a step will wait for Go.'
         : ' Leave `say: ""` on any further inspect steps; use future tense ("I\'ll ...") only if a step will wait for Go.';
       const guidance =
         round < MAX_INSPECT_ROUNDS - 1
-          ? `Now answer the person's request ("${words}") using these exact findings. Return concrete steps to carry it out, emit further inspect/lookup steps ONLY if a critical detail is still missing, or answer clearly in say with steps: [] if nothing should be started.${terseNote}`
+          ? `Now answer the person's request ("${words}") using these exact findings. Return concrete steps to carry it out, emit further inspect/lookup/web steps ONLY if a critical detail is still missing, or answer clearly in say with steps: [] if nothing should be started.${terseNote}`
           : `Now answer the person's request ("${words}") using these exact findings. Return the concrete steps to carry it out now, or answer clearly in say with steps: [] if nothing should be started.${terseNote}`;
       const inspectImages: SavedPromptImage[] = results.flatMap((res) => {
         const imgPath = "imagePath" in res && typeof res.imagePath === "string" ? res.imagePath : "";
@@ -1481,8 +1516,10 @@ export class OrchestratorDesk {
     // (pointing where the screen shows; typing and shortcuts only from their own words), while
     // code-writing / destructive actions stay guarded (decision D1).
     const readSomething = checks.length > 0 || carried;
+    // A page whose address came from neither the person nor anything read waits for their Go (unless they never want to be asked).
     const willAutoRun =
       ready &&
+      (mode === "never" || !opensUnseenPage(steps, readTexts)) &&
       !unknownKinds.length &&
       shouldAutoRunPlan(steps, checked, {
         mode,
@@ -1561,7 +1598,7 @@ export class OrchestratorDesk {
       why = "fix";
     } else if (mode === "never" || directGo) {
       why = null;
-    } else if (checks.length > 0) {
+    } else if (checks.length > 0 || opensUnseenPage(steps, [words, this.askedFor(waiting), ...this.recentReadings()])) {
       why = "read";
     } else if (inPlaceDirty || steps.some((step) => isHighRiskStep(step, context))) {
       why = "risky";
@@ -2513,6 +2550,13 @@ export class OrchestratorDesk {
       step.result = found.summary;
       return;
     }
+    if (step.kind === "web") {
+      // Its Go is the person's say-so for the address, whatever it is.
+      const found = await this.web(step, null);
+      if (found.failed) throw new Error(found.details);
+      step.result = found.summary;
+      return;
+    }
     if (step.kind === "routine") {
       await carryOutRoutineStep(this.entityDeps(), turn, step);
       return;
@@ -2743,6 +2787,67 @@ export class OrchestratorDesk {
    */
   lookup(query: string): Promise<{ summary: string; details: string }> {
     return lookupOrchestrator(this.inspectDeps(), query);
+  }
+
+  /**
+   * Search the web or read one public page (read-only). `seen` is what the person said and what was
+   * read lately: a page whose address isn't in it isn't opened, and the planner hears why. Null
+   * when the person said Go to this very step.
+   */
+  async web(step: OrchestratorStep, seen: readonly string[] | null, signal?: AbortSignal): Promise<{ summary: string; details: string; failed?: boolean }> {
+    const action = normalizeWebAction(step.action, step.target, step.prompt);
+    const address = cleanWebUrl(step.target || step.prompt).url ?? step.target;
+    if (action === "fetch" && seen && !urlSeenIn(address, seen)) {
+      return {
+        summary: "Not opened",
+        details: `Not opened: ${address} isn't in what the person said or in anything read lately (search results, a page's links). Search for it first, or ask the person for the address.`,
+        failed: true,
+      };
+    }
+    return runWebStep(this.webDeps(signal), step);
+  }
+
+  private webDeps(signal?: AbortSignal): WebStepDeps {
+    const all = this.core.store.readSettings();
+    const web = vibyWeb(all.orchestrator);
+    const plannerId = this.planner();
+    const engine = plannerId && plannerId !== LOCAL_ENGINE_ID ? this.core.resolveEngine(plannerId) : null;
+    return {
+      web,
+      offline: Boolean(this.core.options.host.isStrictOffline?.() || all.security.strictOffline),
+      scrub: all.security.secretScrubbing,
+      key: () => {
+        const stored = web.key;
+        if (!stored) return "";
+        const resolved = this.core.options.host.webSearchKey?.(stored);
+        if (resolved !== undefined) return resolved;
+        return stored === KEYRING_TOKEN_SENTINEL ? "" : stored;
+      },
+      planner: engine ? { kind: brainKind(engine.row), label: engine.row.label, binPath: engine.binPath, args: engine.row.args } : null,
+      run: this.webRunner,
+      http: this.webHttp,
+      workDir: path.join(this.dir, "web"),
+      home: os.homedir(),
+      ...(signal ? { signal } : {}),
+    };
+  }
+
+  /** Whether Viby may reach the web right now, and how it searches, for its rules and settings line. */
+  private webState(all: Settings, plannerId: string): NonNullable<PlanSettingsContext["viby"]["web"]> {
+    const web = vibyWeb(all.orchestrator);
+    const offline = Boolean(this.core.options.host.isStrictOffline?.() || all.security.strictOffline);
+    const row = plannerId && plannerId !== LOCAL_ENGINE_ID ? this.core.store.readEngineRows().find((item) => item.id === plannerId) : undefined;
+    const plannerCan = Boolean(row && plannerSearches(brainKind(row)));
+    const serviceReady = web.search === "searxng" ? Boolean(web.url) : web.search !== "planner" && Boolean(web.key);
+    return { on: web.on && !offline, setting: web.on, offline, search: web.search, canSearch: plannerCan || serviceReady };
+  }
+
+  /** The findings of the last few turns' checks, for whether a page's address was seen. */
+  private recentReadings(): string[] {
+    return this.conversation.turns
+      .slice(-12)
+      .flatMap((turn) => [turn.from === "you" ? turn.text : "", ...(turn.checks ?? []).map((check) => check.details)])
+      .filter(Boolean);
   }
 
   private watchFirstPrompt(ptyId: string): void {

@@ -817,7 +817,7 @@ describe("the Orchestrator in the service", () => {
 
   it("defaults to ask-only-for-risky (go) with terse replies and lets confirmWaiting run a waiting computer-use plan from inspect", async () => {
     const fresh = setup();
-    expect(fresh.svc.getSettings().orchestrator).toEqual({ engine: "", mode: "go", model: "", projectsFolder: "", terse: true });
+    expect(fresh.svc.getSettings().orchestrator).toEqual({ engine: "", mode: "go", model: "", projectsFolder: "", terse: true, web: { on: false, search: "planner", url: "", key: "" } });
     await fresh.svc.close();
 
     const clicks: string[] = [];
@@ -2542,7 +2542,7 @@ describe("Viby settings awareness and self-configuration", () => {
     expect(updated.terminalFontSize).toBe(15);
     expect(updated.sounds.volume).toBe(0.5);
     expect(autostartOn).toBe(true);
-    expect(updated.orchestrator).toEqual({ engine: "claude", mode: "go", model: "sonnet", projectsFolder: "", effort: "medium", terse: true });
+    expect(updated.orchestrator).toEqual({ engine: "claude", mode: "go", model: "sonnet", projectsFolder: "", effort: "medium", terse: true, web: { on: false, search: "planner", url: "", key: "" } });
 
     // Turn 3: now planned by Claude Code (`pasty`) with `--model sonnet --effort medium`, and since mode is now `go`, runs immediately!
     await ctx.svc.orchestratorAsk("bump your effort to high");

@@ -262,6 +262,8 @@ export class ServiceCore {
     const current = this.store.readSettings();
     const { companion: companionPatch, local: localPatch, security: securityPatch, ...rest } = patch;
     const next: Settings = { ...current, ...rest };
+    // A Viby settings patch written before web access existed (or by a caller that leaves it out) keeps it as it was.
+    if (rest.orchestrator && rest.orchestrator.web === undefined) next.orchestrator = { ...rest.orchestrator, web: current.orchestrator.web };
     // A partial phone-page patch must not drop the pairing code or the saved nudges.
     if (companionPatch) {
       next.companion = normalizeCompanion({ ...current.companion, ...companionPatch });

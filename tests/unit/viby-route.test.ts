@@ -158,10 +158,11 @@ describe("settings.json from before local.viby (3.12.0's useForViby)", () => {
     const { store, file } = openWith(before);
     const read = store.readSettings();
     expect(read.local.viby).toBe("cloud");
-    expect(read.orchestrator).toEqual(before.orchestrator);
+    // Web access, newer than this file, is filled in with its defaults; nothing else changes.
+    expect(read.orchestrator).toEqual({ ...before.orchestrator, web: { on: false, search: "planner", url: "", key: "" } });
     store.writeSettings(read);
     const written = JSON.parse(fs.readFileSync(file, "utf8")) as { local: Record<string, unknown>; orchestrator: unknown };
-    expect(written.orchestrator).toEqual(before.orchestrator);
+    expect(written.orchestrator).toEqual({ ...before.orchestrator, web: { on: false, search: "planner", url: "", key: "" } });
     expect(written.local).toMatchObject({ viby: "cloud", url: "http://127.0.0.1:11434", model: "qwen3:27b", vibyModel: "qwen3:8b", harness: "opencode", overrideAgents: true });
   });
 

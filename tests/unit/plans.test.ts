@@ -232,6 +232,40 @@ describe("plan limits", () => {
     expect(reopened.providers.find((provider) => provider.id === "claude")?.percent).toBe(99);
   });
 
+  it("bills Grok with the auth.x.ai login when Grok Build's cursor session is stored first", async () => {
+    const home = signedInHome();
+    const file = path.join(home, "plans.json");
+    const xai = `x${"a".repeat(39)}`;
+    const stale = `s${"a".repeat(39)}`;
+    const cursor = `c${"b".repeat(39)}`;
+    write(path.join(home, ".grok", "auth.json"), {
+      "cursor::session": { key: cursor, oidc_issuer: "https://cursor.com", expires_at: inHours(24 * 40) },
+      "https://auth.x.ai::old": { key: stale, oidc_issuer: "https://auth.x.ai", expires_at: inHours(-5) },
+      "https://auth.x.ai::client": { key: xai, oidc_issuer: "https://auth.x.ai", oidc_client_id: "client", expires_at: inHours(2) },
+    });
+    const network = fakeNetwork();
+    const summary = await new PlanWatcher({ home, file, now: () => NOW, fetch: network.fetch, env: {} }).summary({ network: true, local: [] });
+    expect(summary.providers.find((provider) => provider.id === "grok")).toMatchObject({ percent: 77, problem: null });
+    expect(network.calls.find((call) => call.host === "cli-chat-proxy.grok.com")?.headers.Authorization).toBe(`Bearer ${xai}`);
+
+    // A still-valid cursor session does not stand in for an expired xAI access token.
+    write(path.join(home, ".grok", "auth.json"), {
+      "cursor::session": { key: cursor, oidc_issuer: "https://cursor.com", expires_at: inHours(24 * 40) },
+      "https://auth.x.ai::client": { key: xai, oidc_issuer: "https://auth.x.ai", expires_at: inHours(-1) },
+    });
+    const expired = await new PlanWatcher({ home, file, now: () => NOW, fetch: network.fetch, env: {} }).summary({ network: true, local: [] });
+    expect(expired.providers.find((provider) => provider.id === "grok")).toMatchObject({ problem: "signin", percent: 77 });
+    expect(network.calls.filter((call) => call.host === "cli-chat-proxy.grok.com")).toHaveLength(1);
+    expect(network.calls.some((call) => call.headers.Authorization === `Bearer ${cursor}`)).toBe(false);
+
+    // The cursor session alone is not a billing login, so Grok drops off the list.
+    write(path.join(home, ".grok", "auth.json"), {
+      "cursor::session": { key: cursor, oidc_issuer: "https://cursor.com", expires_at: inHours(24 * 40) },
+    });
+    const onlyCursor = await new PlanWatcher({ home, file, now: () => NOW, fetch: network.fetch, env: {} }).summary({ network: true, local: [] });
+    expect(onlyCursor.providers.map((provider) => provider.id)).not.toContain("grok");
+  });
+
   it("refuses HTTP redirects on requests carrying credentials and marks the provider offline", async () => {
     const home = signedInHome();
     const file = path.join(home, "plans.json");

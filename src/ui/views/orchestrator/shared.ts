@@ -97,6 +97,7 @@ export function issueKey(step: OrchestratorStep, issue: StepIssue): Key {
 export function otherStepKey(step: OrchestratorStep): Key {
   const act = (step.action || "").trim().toLowerCase();
   if (step.kind === "lookup") return "orch.lookup";
+  if (step.kind === "web") return act === "fetch" ? "orch.webFetch" : "orch.webSearch";
   if (step.kind === "inspect") return "orch.inspect";
   if (step.kind === "shell") return "orch.shell";
   if (step.kind === "verify") return "orch.verify";

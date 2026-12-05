@@ -226,6 +226,7 @@ function EditableStepRow({
   } else if (
     step.kind === "workspace" ||
     step.kind === "lookup" ||
+    step.kind === "web" ||
     step.kind === "inspect" ||
     step.kind === "shell" ||
     step.kind === "key" ||

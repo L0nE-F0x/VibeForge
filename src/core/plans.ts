@@ -162,6 +162,44 @@ function jwtExpiry(token: string): number | null {
   }
 }
 
+/** Whether this `auth.json` entry is the xAI login cli-chat-proxy bills against. */
+function isXaiLogin(key: string, item: Record<string, unknown>): boolean {
+  const issuer = item.oidc_issuer;
+  if (typeof issuer === "string" && issuer) {
+    try {
+      if (new URL(issuer).host === "auth.x.ai") return true;
+    } catch {
+      /* not a URL */
+    }
+  }
+  return key.startsWith("https://auth.x.ai");
+}
+
+/**
+ * The login to send to cli-chat-proxy. Grok Build stores `cursor::session` in the same
+ * file, usually first, and that session stays valid for months. Billing accepts the
+ * login whose issuer is auth.x.ai (older files name it `https://auth.x.ai::…`). When
+ * several of those are present, the one that lasts longest is the one Grok refreshed
+ * most recently.
+ */
+function grokLogin(auth: Record<string, unknown> | null): Record<string, unknown> | null {
+  const entries: Array<{ key: string; item: Record<string, unknown> }> = [];
+  for (const [key, value] of Object.entries(auth ?? {})) {
+    const item = record(value);
+    if (!item || !(item.key || item.access_token) || key.startsWith("cursor::")) continue;
+    entries.push({ key, item });
+  }
+  const xai = entries.filter((entry) => isXaiLogin(entry.key, entry.item));
+  const pool = xai.length > 0 ? xai : entries;
+  let best: { item: Record<string, unknown>; until: number } | null = null;
+  for (const entry of pool) {
+    const expires = isoTime(entry.item.expires_at);
+    const until = expires ? Date.parse(expires) : Number.POSITIVE_INFINITY;
+    if (!best || until > best.until) best = { item: entry.item, until };
+  }
+  return best?.item ?? null;
+}
+
 /** The most limiting window; on a tie, the shorter one, which frees up sooner and matters first. */
 function hottest(windows: PlanWindow[], shortFirst: (name: string) => boolean): PlanWindow | null {
   let best: PlanWindow | null = null;
@@ -487,10 +525,7 @@ function providers(home: string, env: NodeJS.ProcessEnv, agent: string): Provide
     {
       id: "grok",
       signIn: (now) => {
-        const auth = readJson(path.join(home, ".grok", "auth.json"));
-        const entry = Object.values(auth ?? {})
-          .map(record)
-          .find((item) => item && (item.key || item.access_token));
+        const entry = grokLogin(readJson(path.join(home, ".grok", "auth.json")));
         const access = token(entry?.key ?? entry?.access_token);
         if (!access) return null;
         const expires = isoTime(entry?.expires_at);

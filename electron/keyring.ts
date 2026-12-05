@@ -6,6 +6,8 @@ import { KEYRING_TOKEN_SENTINEL, type KeyringBackend, type KeyringStatus } from 
 
 export const KEYRING_FILE = "keyring.json";
 export const COMPANION_TOKEN_KEY = "companion.token";
+/** Viby's web search service API key (Brave, Tavily). */
+export const WEB_SEARCH_KEY = "viby.web.key";
 
 const REAL_COMPANION_TOKEN = /^vf_[0-9a-f]{32}$/;
 
@@ -229,5 +231,26 @@ export class Keyring {
 
   clearCompanionToken(): void {
     this.deleteSecret(COMPANION_TOKEN_KEY);
+  }
+
+  /**
+   * Seal Viby's web search API key, returning `KEYRING_TOKEN_SENTINEL` for `settings.json`; without
+   * a real OS keyring the key itself, kept in the `0o600` settings file.
+   */
+  sealWebSearchKey(key: string): string {
+    if (!key || key === KEYRING_TOKEN_SENTINEL) return key;
+    if (!this.isAvailable) return key;
+    return this.setSecret(WEB_SEARCH_KEY, key) ? KEYRING_TOKEN_SENTINEL : key;
+  }
+
+  /** The web search key from `settings.json`'s value; never the sentinel itself ("" when it can't be unsealed). */
+  resolveWebSearchKey(stored: string): string {
+    if (!stored) return "";
+    if (stored === KEYRING_TOKEN_SENTINEL) return this.getSecret(WEB_SEARCH_KEY) ?? "";
+    return stored;
+  }
+
+  clearWebSearchKey(): void {
+    this.deleteSecret(WEB_SEARCH_KEY);
   }
 }

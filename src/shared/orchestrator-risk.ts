@@ -47,8 +47,8 @@ export interface RiskPolicyGroup {
   key: string;
 }
 
-/** Step kinds that only observe or navigate without changing state. */
-export const READ_ONLY_STEP_KINDS: readonly OrchestratorStepKind[] = ["show", "read", "inspect", "lookup"];
+/** Step kinds that only observe or navigate without changing state. A web step only reads too (a search, or one public page). */
+export const READ_ONLY_STEP_KINDS: readonly OrchestratorStepKind[] = ["show", "read", "inspect", "lookup", "web"];
 
 /** Computer-use observation actions that do not inject input. */
 export const READ_ONLY_COMPUTER_ACTIONS: readonly ComputerActionKind[] = ["screenshot", "windows"];
@@ -71,6 +71,7 @@ export const LOW_RISK_COMPUTER_ACTIONS: readonly ComputerActionKind[] = [
 export const RISK_POLICY_GROUPS: readonly RiskPolicyGroup[] = [
   { risk: "low", key: "orch.risk.low.computer" },
   { risk: "low", key: "orch.risk.low.read" },
+  { risk: "low", key: "orch.risk.low.web" },
   { risk: "low", key: "orch.risk.low.navigation" },
   { risk: "low", key: "orch.risk.low.tell" },
   { risk: "low", key: "orch.risk.low.safe" },
@@ -324,6 +325,10 @@ export function classifyStepRisk(step: OrchestratorStep, context: PlanContext | 
       const currentMode: OrchestratorMode = context?.settings?.viby.mode ?? "plan";
       if (action.mode !== undefined && approvalPermissiveness(action.mode) > approvalPermissiveness(currentMode)) {
         return { risk: "high", category: "broad-settings", reason: "Loosens Viby approval policy" };
+      }
+      // Web access reaches the network: turning it on (or pointing it at another search service) is the person's call.
+      if ((action.web === true && context?.settings?.viby.web?.on !== true) || (action.webSearch !== undefined && action.webSearch !== context?.settings?.viby.web?.search)) {
+        return { risk: "high", category: "broad-settings", reason: "Turns on or changes Viby's web access" };
       }
       return { risk: "low", category: "safe-action", reason: "Updates Viby planner, effort, or terse setting" };
     }

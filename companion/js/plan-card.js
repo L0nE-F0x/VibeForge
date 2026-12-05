@@ -65,6 +65,7 @@ function copySetupLines(change, withCommand) {
 function otherStepKey(step) {
   const act = (step.action || "").trim().toLowerCase();
   if (step.kind === "lookup") return "orch.lookup";
+  if (step.kind === "web") return act === "fetch" ? "orch.webFetch" : "orch.webSearch";
   if (step.kind === "inspect") return "orch.inspect";
   if (step.kind === "shell") return "orch.shell";
   if (step.kind === "verify") return "orch.verify";
@@ -217,6 +218,7 @@ function stepNode(turn, step, editable) {
   } else if (
     step.kind === "workspace" ||
     step.kind === "lookup" ||
+    step.kind === "web" ||
     step.kind === "inspect" ||
     step.kind === "shell" ||
     step.kind === "key" ||

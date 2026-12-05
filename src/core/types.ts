@@ -347,6 +347,28 @@ export interface OrchestratorSettings {
   projectsFolder: string;
   /** Keep spoken replies ultra-short (or silent) when actions run straight away without Go. Default: true. */
   terse?: boolean;
+  /** Viby's read-only web steps (search the web, read a page). Missing means the defaults (src/shared/web.ts). */
+  web?: VibyWebSettings;
+}
+
+/**
+ * Where Viby's web searches go: "planner" asks Viby's own planning CLI to run its built-in web
+ * search (Claude Code, Grok Build, Codex; no key needed), the others are search services the person
+ * set up in Settings → Viby.
+ */
+export type VibyWebSearch = "planner" | "brave" | "tavily" | "searxng";
+
+/** Viby's web access: whether it may search and read public pages, and how it searches. */
+export interface VibyWebSettings {
+  on: boolean;
+  search: VibyWebSearch;
+  /** A SearXNG instance's address (searxng only). */
+  url: string;
+  /**
+   * The search service's API key (brave, tavily). In settings.json it is the keyring sentinel when the
+   * OS keyring holds it; the window only ever sees that sentinel, never the key.
+   */
+  key: string;
 }
 
 /** What Viby may do in one place on the screen. */

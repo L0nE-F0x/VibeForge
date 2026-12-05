@@ -9,6 +9,7 @@ import { commandTouchesProtectedPath, copyPatternTouchesProtected, matchProtecte
 import { LOCAL_ENGINE_ID, isLoopbackLocalUrl, localModeRoutesViby } from "../../shared/local.js";
 import { DEFAULT_PROTECTED_PATHS, normalizeProtectedPathList } from "../../shared/security.js";
 import { readSecurityAuth } from "../security.js";
+import { vibyWeb } from "../../shared/web.js";
 import {
   branchFromPrompt,
   folderNameOk,
@@ -36,7 +37,7 @@ import {
 } from "../orchestrator.js";
 import { taskPrompt } from "../preamble.js";
 import { MEMORY_STARTER } from "../store/library.js";
-import type { Settings } from "../types.js";
+import type { OrchestratorSettings, Settings, VibyWebSearch, VibyWebSettings } from "../types.js";
 import { isGitRepo } from "../vcs.js";
 import type { ChatDesk } from "./chats.js";
 import type { ServiceCore } from "./core.js";
@@ -830,6 +831,12 @@ export async function carryOutWorkbenchStep(deps: EntityStepDeps, step: Orchestr
   }
 }
 
+/** Viby's web access after a settings step: on/off and the search service it names, the rest (address, key) as it was. */
+function nextWeb(current: OrchestratorSettings, action: { web?: boolean; webSearch?: VibyWebSearch }): VibyWebSettings {
+  const web = vibyWeb(current);
+  return { ...web, ...(action.web !== undefined ? { on: action.web } : {}), ...(action.webSearch !== undefined ? { search: action.webSearch } : {}) };
+}
+
 export async function carryOutSettingsStep(deps: EntityStepDeps, step: OrchestratorStep): Promise<void> {
   const context = await deps.context();
   const resolved = resolveSettingsStep(
@@ -880,7 +887,7 @@ export async function carryOutSettingsStep(deps: EntityStepDeps, step: Orchestra
       const nextProjectsFolder = action.projectsFolder !== undefined ? action.projectsFolder : current.projectsFolder;
       const nextTerse = action.terse ?? (current.terse ?? true);
       deps.core.saveSettings({
-        orchestrator: { ...current, mode: nextMode, projectsFolder: nextProjectsFolder, terse: nextTerse },
+        orchestrator: { ...current, mode: nextMode, projectsFolder: nextProjectsFolder, terse: nextTerse, web: nextWeb(current, action) },
         local: { viby: "local", ...(action.model !== undefined ? { vibyModel: action.model } : {}) },
       });
       step.result = `Updated ${action.summary}.`;
@@ -921,10 +928,11 @@ export async function carryOutSettingsStep(deps: EntityStepDeps, step: Orchestra
         projectsFolder: nextProjectsFolder,
         terse: nextTerse,
         ...(savedEffort ? { effort: savedEffort } : {}),
+        web: nextWeb(current, action),
       },
       ...(Object.keys(localPatch).length ? { local: localPatch } : {}),
     });
-    step.result = `Updated ${action.summary}.`;
+    step.result = `Updated ${action.summary}${action.web === true && offline ? " (it stays off while Strict Offline Mode is on)" : ""}.`;
     return;
   }
 
