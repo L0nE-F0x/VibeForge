@@ -392,7 +392,9 @@ describe("two machines", () => {
     await settle(a, b);
     expect(b.store.getAgent("locked")?.brief).toBe("Changed while the memory was locked.");
     expect(a.store.getAgent("locked")).not.toBeNull();
-  });
+    // Five settles of six rounds, each writing to disk: half a second on a CI runner, but 22 s on
+    // one whose disk was crawling, past the 20 s every test gets.
+  }, 60_000);
 
   it("joins a same-named agent with the same brief instead of making a second one", async () => {
     const a = machine(A, "Laptop");

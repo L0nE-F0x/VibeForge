@@ -974,6 +974,8 @@ describe("the installer with ready-made builds", () => {
     expect(result.out).toContain("Unknown option --frobnicate");
   });
 
+  // CI fetches Electron's binary before the tests start (ci.yml, nightly.yml), so this test runs
+  // there too, and no other test file is fetching it into the same folder while this one reads it.
   const hasRealElectron =
     fs.existsSync(path.join(repo, "node_modules", "electron", "path.txt")) &&
     fs.existsSync(path.join(repo, "node_modules", "electron", "dist", "electron"));
@@ -1053,10 +1055,12 @@ app.whenReady().then(() => {
     const legacy = spawn(path.join(legacyDist, "electron"), legacyArgs, { env, stdio: ["ignore", "pipe", "pipe"] });
     legacy.stdout.on("data", (chunk: Buffer) => (legacyOutput += chunk.toString()));
     legacy.stderr.on("data", (chunk: Buffer) => (legacyOutput += chunk.toString()));
+    legacy.on("error", (error) => (legacyOutput += `${error}\n`));
 
     let newPid = 0;
     try {
-      for (let tries = 0; tries < 200 && !fs.existsSync(readyFile); tries++) await new Promise((resolve) => setTimeout(resolve, 50));
+      // Up to 20 s each for Electron to start: a loaded CI runner is far slower than a desktop.
+      for (let tries = 0; tries < 400 && !fs.existsSync(readyFile); tries++) await new Promise((resolve) => setTimeout(resolve, 50));
       expect(fs.existsSync(readyFile), `legacy electron failed to start:\n${legacyOutput}`).toBe(true);
 
       publishSplit("4.8.0");
@@ -1090,7 +1094,7 @@ setInterval(() => {}, 1000);
       );
 
       fs.writeFileSync(triggerFile, "go");
-      for (let tries = 0; tries < 200 && !fs.existsSync(startedFile); tries++) await new Promise((resolve) => setTimeout(resolve, 50));
+      for (let tries = 0; tries < 400 && !fs.existsSync(startedFile); tries++) await new Promise((resolve) => setTimeout(resolve, 50));
       expect(fs.existsSync(startedFile), `relaunch did not start 4.8.0:\n${legacyOutput}`).toBe(true);
 
       const started = JSON.parse(fs.readFileSync(startedFile, "utf8")) as { argv: string[]; pid: number };
@@ -1116,5 +1120,5 @@ setInterval(() => {}, 1000);
       if (legacy.exitCode === null && legacy.signalCode === null) legacy.kill("SIGKILL");
       fs.rmSync(runtimeDir, { recursive: true, force: true });
     }
-  }, 25_000);
+  }, 60_000);
 });

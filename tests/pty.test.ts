@@ -175,11 +175,17 @@ function alive(pid: number): boolean {
   }
 }
 
-/** Electron's own binary, which VibeForge runs the host on; absent where Electron isn't installed. */
+/**
+ * Electron's own binary, which VibeForge runs the host on; absent where Electron isn't installed.
+ * Read from its path.txt rather than require("electron"), which fetches a missing binary on the
+ * spot: part-way through a run, tests/unit/install.test.ts could read its folder half unpacked. CI
+ * fetches it before the tests start.
+ */
 function electronBinary(): string | null {
+  const electron = path.resolve(import.meta.dirname, "..", "node_modules", "electron");
   try {
-    const found = require("electron") as unknown;
-    return typeof found === "string" && fs.existsSync(found) ? found : null;
+    const found = path.join(electron, "dist", fs.readFileSync(path.join(electron, "path.txt"), "utf8").trim());
+    return fs.existsSync(found) ? found : null;
   } catch {
     return null;
   }

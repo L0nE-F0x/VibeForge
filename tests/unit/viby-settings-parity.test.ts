@@ -893,25 +893,23 @@ describe("Viby ↔ Settings panel parity", () => {
     }
   });
 
-  it("resolves and persists every controllable setting end-to-end through Viby settings steps", async () => {
-    for (const [settingPath, spec] of Object.entries(CONTROLLABLE_SETTINGS)) {
-      const answers = [
-        { say: `Updating ${spec.key}.`, steps: [{ kind: "settings", target: spec.key, prompt: spec.sampleValue }] },
-      ];
-      const h = makeHarness(answers);
-      const planCtx = await h.svc.orchestrator.context(true);
+  // One test per setting, each with a whole service of its own: as one test, the ~90 of them took
+  // 5 to 10 s, and past its 20 s on a loaded CI runner.
+  it.each(Object.entries(CONTROLLABLE_SETTINGS))("resolves and persists %s end-to-end through a Viby settings step", async (settingPath, spec) => {
+    const answers = [{ say: `Updating ${spec.key}.`, steps: [{ kind: "settings", target: spec.key, prompt: spec.sampleValue }] }];
+    const h = makeHarness(answers);
+    const planCtx = await h.svc.orchestrator.context(true);
 
-      const resolved = resolveSettingsStep({ target: spec.key, prompt: spec.sampleValue }, planCtx);
-      expect(resolved.issue, `resolveSettingsStep failed for ${settingPath} (${spec.key}=${spec.sampleValue})`).toBeNull();
-      expect(resolved.action, `resolveSettingsStep returned null action for ${settingPath}`).not.toBeNull();
+    const resolved = resolveSettingsStep({ target: spec.key, prompt: spec.sampleValue }, planCtx);
+    expect(resolved.issue, `resolveSettingsStep failed for ${settingPath} (${spec.key}=${spec.sampleValue})`).toBeNull();
+    expect(resolved.action, `resolveSettingsStep returned null action for ${settingPath}`).not.toBeNull();
 
-      await h.svc.orchestratorAsk(`set ${spec.key} to ${spec.sampleValue}`);
-      const turn = h.svc.orchestratorView().turns.at(-1)!;
-      await h.svc.orchestratorRun(turn.id);
-      const step = h.svc.orchestratorView().turns.find((t) => t.id === turn.id)?.steps?.[0];
-      expect(step?.state, `carryOutSettingsStep failed for ${settingPath}: ${step?.error ?? ""}`).toBe("done");
-      expect(spec.verifyApplied(h.svc, h.getAutostart), `Setting ${settingPath} did not persist after Viby step`).toBe(true);
-    }
+    await h.svc.orchestratorAsk(`set ${spec.key} to ${spec.sampleValue}`);
+    const turn = h.svc.orchestratorView().turns.at(-1)!;
+    await h.svc.orchestratorRun(turn.id);
+    const step = h.svc.orchestratorView().turns.find((t) => t.id === turn.id)?.steps?.[0];
+    expect(step?.state, `carryOutSettingsStep failed for ${settingPath}: ${step?.error ?? ""}`).toBe("done");
+    expect(spec.verifyApplied(h.svc, h.getAutostart), `Setting ${settingPath} did not persist after Viby step`).toBe(true);
   });
 
   it("ensures every Settings panel UI file only patches settings keys tracked in this parity registry", () => {
