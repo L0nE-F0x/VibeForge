@@ -142,6 +142,12 @@ test("putting a real-folder run's files back leaves later edits alone and can be
 
   fs.writeFileSync(path.join(repo, "keep.txt"), "edited after run\n");
 
+  // The window too, not only the service: when the run ends its header swaps Stop for the wider
+  // Continue, which moves "More for this run". A click aimed before that lands where the button was.
+  await app.waitFor(
+    `[...document.querySelectorAll(".stage button")].some((el) => (el.textContent ?? "").trim() === "Continue") || null`,
+    { what: "the run's header to show it finished" },
+  );
   await app.click({ name: "More for this run", role: "button" });
   await app.click({ name: "Put files back as before this run", role: "menuitem" });
 
