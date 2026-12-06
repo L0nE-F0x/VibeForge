@@ -1093,10 +1093,13 @@ describe("a lead and its team", () => {
     const handed = await ctx.svc.handTask({ fromPty: sender.ptyId, agent: "logger", text: "Write notes/ideas.md" });
     const pty = taskPtyOf(handed.ok ? handed.taskId : "")!;
     const reports = () => ctx.sent.filter((item) => item.ptyId === sender.ptyId && item.text.startsWith("[Task report"));
+    // Up to 100 s of VibeForge's clock, and up to 10 s of the real one: on a loaded CI runner the
+    // answer took more than the second that 100 short waits came to.
     const settle = async (count: number) => {
-      for (let i = 0; i < 100 && reports().length < count; i++) {
+      const until = Date.now() + 10_000;
+      for (let i = 0; reports().length < count && Date.now() < until; i++) {
         await new Promise((resolve) => setTimeout(resolve, 10));
-        pass(1000);
+        if (i < 100) pass(1000);
         await ctx.svc.pumpMessages();
       }
     };

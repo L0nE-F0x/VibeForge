@@ -17,7 +17,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Actions are pinned to a commit; Dependabot (.github/dependabot.yml) moves the pins.
-# The Electron binary is not used by npm test or npm run typecheck.
+# npm ci leaves out the Electron binary; a test job that needs it fetches it in a step of its own.
 env:
   ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
 
@@ -49,6 +49,11 @@ jobs:
           node-version: ${{ matrix.node }}
           cache: npm
       - run: npm ci
+      # tests/pty.test.ts and tests/unit/install.test.ts run the real Electron. Fetched here, before
+      # vitest starts, rather than by a require("electron") part-way through the run, where another
+      # test file could read its folder half unpacked.
+      - name: Electron's binary
+        run: node node_modules/electron/install.js
       - name: Tests${{ matrix.node == 26 && ', with the coverage floors' || '' }}
         run: node scripts/ci-test.mjs --label node-${{ matrix.node }} ${{ matrix.node == 26 && '--coverage' || '' }} -- --exclude tests/unit/sync-e2e.test.ts
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
