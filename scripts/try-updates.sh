@@ -194,7 +194,7 @@ smoke "updated from $legacy_tag" key
 # ------------------------------------------------------------------ go back
 
 step "Go back: vibeforge --rollback"
-install_with "$H/.local/bin/vibeforge" --rollback || bad "--rollback failed"
+install_with "$H/.local/bin/vibeforge" --rollback --yes || bad "--rollback failed"
 check "current is $legacy_tag again" same "$(link_of "$DEST/current")" "versions/${legacy_tag#v}"
 check "previous is $A" same "$(link_of "$DEST/previous")" "versions/$A"
 check "$legacy_tag's own Electron is back in place" test ! -e "$DEST/versions/${legacy_tag#v}/node_modules/electron/dist/electron.real"
@@ -328,7 +328,7 @@ H="$H_MAIN"
 # ------------------------------------------------------------------ uninstall
 
 step "vibeforge --uninstall"
-install_with "$H/.local/bin/vibeforge" --uninstall || bad "--uninstall failed"
+install_with "$H/.local/bin/vibeforge" --uninstall --yes || bad "--uninstall failed"
 check "the command, launcher entry and login entry are gone" test ! -e "$H/.local/bin/vibeforge" -a ! -e "$H/.local/share/applications/vibeforge.desktop" -a ! -e "$H/.config/autostart/vibeforge.desktop"
 check "the app's folder stays" test -L "$DEST/current"
 check "it names the four folders to delete for everything" grep -q "rm -rf ~/.config/vibeforge ~/.local/share/vibeforge ~/.config/VibeForge ~/.cache/vibeforge" "$LOG"

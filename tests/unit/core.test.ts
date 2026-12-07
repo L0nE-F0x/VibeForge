@@ -157,8 +157,22 @@ describe("engines", () => {
     expect(instructionArgs(row("codex"), 'Say "hi"\nthen go.', { codexOwn: () => false })).toEqual(["-c", 'developer_instructions="Say \\"hi\\"\\nthen go."']);
     // Codex's own developer_instructions would be replaced, so they win.
     expect(instructionArgs(row("codex"), "x", { codexOwn: () => true })).toEqual([]);
-    // A lead's Claude Code may run vibeforge; the list of tools ends at the next option.
-    expect(instructionArgs(row("claude"), "x", { allowVibeforge: true })).toEqual(["--allowedTools", "Bash(vibeforge:*)", "--append-system-prompt", "x"]);
+    // A lead's Claude Code may run the vibeforge commands a lead works with, and no others: the
+    // launcher also takes --uninstall, --purge-app and --rollback, and starts Electron with the rest.
+    const allowed = instructionArgs(row("claude"), "x", { allowVibeforge: true });
+    expect(allowed).toEqual([
+      "--allowedTools",
+      "Bash(vibeforge tell:*)",
+      "Bash(vibeforge who:*)",
+      "Bash(vibeforge task:*)",
+      "Bash(vibeforge apply:*)",
+      "Bash(vibeforge remember:*)",
+      "Bash(vibeforge help:*)",
+      "--append-system-prompt",
+      "x",
+    ]);
+    expect(allowed).not.toContain("Bash(vibeforge:*)");
+    expect(allowed.some((item) => /--|uninstall|purge|rollback/.test(item) && item.startsWith("Bash("))).toBe(false);
     expect(instructionArgs(row("grok"), "x", { allowVibeforge: true })).toEqual(["--rules", "x"]);
     expect(instructionArgs(row("agy"), "x")).toEqual([]);
     const codex = seedEngines().find((item) => item.id === "codex")!;
