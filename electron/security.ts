@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { AuditLog, auditLogPath } from "../src/core/audit-log.js";
 import { evaluatePosture, PasscodeStore, requiredStepUpActions } from "../src/core/security.js";
-import type { Settings, Topic } from "../src/core/types.js";
+import type { Settings, Topic, VibyWebKeyService, VibyWebSettings } from "../src/core/types.js";
 import type { DeskEvents, SettingsPatch } from "../src/shared/api.js";
 import {
   defaultSecuritySettings,
@@ -22,6 +22,7 @@ import {
   type StepUpAction,
   type StepUpAuthResult,
 } from "../src/shared/security.js";
+import { normalizeVibyWeb, WEB_KEY_SERVICES, webKeyOwner } from "../src/shared/web.js";
 import { Keyring, type SafeStorageLike } from "./keyring.js";
 import { SystemAuth } from "./system-auth.js";
 
@@ -149,6 +150,7 @@ export class SecurityController {
     }
     await this.systemAuth.probe(true);
     this.migrateCompanionTokenToKeyring();
+    this.migrateWebSearchKey();
     const sec = this.sec();
     if (sec.lockEnabled && sec.lockOnLaunch && this.canUnlock()) {
       return this.lock(init.startHidden ? "tray-wake" : "launch");
@@ -558,7 +560,10 @@ export class SecurityController {
     if (prev.orchestrator.web?.on !== next.orchestrator.web?.on || prev.orchestrator.web?.search !== next.orchestrator.web?.search) {
       changes.push(`vibyWeb=${next.orchestrator.web?.on ? (next.orchestrator.web?.search ?? "planner") : "off"}`);
     }
-    if ((prev.orchestrator.web?.key ?? "") !== (next.orchestrator.web?.key ?? "")) changes.push(`vibyWebKey=${next.orchestrator.web?.key ? "set" : "cleared"}`);
+    for (const service of WEB_KEY_SERVICES) {
+      const now = next.orchestrator.web?.keys?.[service] ?? "";
+      if ((prev.orchestrator.web?.keys?.[service] ?? "") !== now) changes.push(`vibyWebKey(${service})=${now ? "set" : "cleared"}`);
+    }
     if (prev.computerUse.on !== next.computerUse.on || JSON.stringify(prev.computerUse.desktop) !== JSON.stringify(next.computerUse.desktop)) {
       changes.push(`computerUse=${next.computerUse.on}`);
     }
@@ -738,24 +743,55 @@ export class SecurityController {
   }
 
   /**
-   * Viby's web search key from the window: the sentinel it was shown stands for the key already
-   * saved; a new key is sealed in the OS keyring (or kept in the 0o600 settings file without one);
-   * an empty one clears it from the keyring too.
+   * 3.24.0 sealed one web search key for whichever service was picked. Give it to the service it
+   * belongs to (`webKeyOwner`), under that service's own name in the keyring, once. One whose
+   * service can't be told is dropped rather than handed to the wrong one.
    */
-  private prepareWebSearchKey(patch: SettingsPatch): SettingsPatch {
-    const incoming = patch.orchestrator?.web?.key;
-    if (!patch.orchestrator?.web || incoming === undefined) return patch;
-    const stored = this.opts.getSettings()?.orchestrator.web?.key ?? "";
-    let key = incoming.trim();
-    if (key === KEYRING_TOKEN_SENTINEL) key = stored;
-    else if (!key) this.keyring.clearWebSearchKey();
-    else key = this.keyring.sealWebSearchKey(key);
-    return { ...patch, orchestrator: { ...patch.orchestrator, web: { ...patch.orchestrator.web, key } } };
+  migrateWebSearchKey(): void {
+    const settings = this.opts.getSettings();
+    const web = settings?.orchestrator.web;
+    if (!settings || web?.key !== KEYRING_TOKEN_SENTINEL || !this.keyring.isAvailable) return;
+    const key = this.keyring.takeLegacyWebSearchKey();
+    const owner = key ? webKeyOwner(key, web.search) : null;
+    const keys = { ...web.keys };
+    if (owner && !keys[owner]) keys[owner] = this.keyring.sealWebSearchKey(key, owner);
+    const next: Settings = { ...settings, orchestrator: { ...settings.orchestrator, web: { ...web, key: "", keys } } };
+    if (this.opts.writeSettingsRaw) this.opts.writeSettingsRaw(next);
+    else this.opts.saveSettings({ orchestrator: next.orchestrator });
   }
 
-  /** Viby's web search key, for a search: out of the keyring when it is sealed there. */
-  resolveWebSearchKey(stored: string): string {
-    return this.keyring.resolveWebSearchKey(stored);
+  /**
+   * The search services' keys from the window, each on its own: the sentinel it was shown stands
+   * for the key already saved; a new key is sealed in the OS keyring (or kept in the 0o600 settings
+   * file without one); an empty one clears it from the keyring too. A service the window left out
+   * keeps its key.
+   */
+  private prepareWebSearchKey(patch: SettingsPatch): SettingsPatch {
+    const web = patch.orchestrator?.web;
+    if (!patch.orchestrator || !web) return patch;
+    // A key in 3.24.0's one slot belongs to the service picked with it.
+    const moved = normalizeVibyWeb(web);
+    const stored = this.opts.getSettings()?.orchestrator.web?.keys ?? {};
+    const keys: NonNullable<VibyWebSettings["keys"]> = {};
+    for (const service of WEB_KEY_SERVICES) {
+      const raw = web.keys?.[service];
+      const given = typeof raw === "string" ? raw.trim() : moved.keys?.[service];
+      let key = stored[service] ?? "";
+      if (given === "") {
+        this.keyring.clearWebSearchKey(service);
+        key = "";
+      } else if (given !== undefined && given !== KEYRING_TOKEN_SENTINEL) {
+        key = this.keyring.sealWebSearchKey(given, service);
+      }
+      if (key) keys[service] = key;
+    }
+    // Always with `keys`, empty too: left out, the keys saved before would stay.
+    return { ...patch, orchestrator: { ...patch.orchestrator, web: { on: moved.on, search: moved.search, url: moved.url, key: moved.key, keys } } };
+  }
+
+  /** One search service's key, for a search: out of the keyring when it is sealed there. */
+  resolveWebSearchKey(stored: string, service: VibyWebKeyService): string {
+    return this.keyring.resolveWebSearchKey(stored, service);
   }
 
   /** Hydrate `KEYRING_TOKEN_SENTINEL` with the live decrypted pairing token for IPC/Companion use. */
@@ -800,9 +836,10 @@ export class SecurityController {
   }
 }
 
-/** The window never sees Viby's web search key: a saved one shows as the keyring sentinel, which a save keeps as it is. */
+/** The window never sees a web search key: a saved one shows as the keyring sentinel, which a save keeps as it is. */
 export function maskWebSearchKey(settings: Settings): Settings {
   const web = settings.orchestrator.web;
-  if (!web?.key || web.key === KEYRING_TOKEN_SENTINEL) return settings;
-  return { ...settings, orchestrator: { ...settings.orchestrator, web: { ...web, key: KEYRING_TOKEN_SENTINEL } } };
+  if (!web || (!web.key && !web.keys)) return settings;
+  const keys = Object.fromEntries(Object.entries(web.keys ?? {}).map(([service, key]) => [service, key ? KEYRING_TOKEN_SENTINEL : ""]));
+  return { ...settings, orchestrator: { ...settings.orchestrator, web: { ...web, key: web.key ? KEYRING_TOKEN_SENTINEL : "", ...(web.keys ? { keys } : {}) } } };
 }

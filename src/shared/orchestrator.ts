@@ -275,6 +275,13 @@ export interface OrchestratorCheck {
   label: string;
   summary: string;
   details: string;
+  /**
+   * The web addresses this finding brought from outside (search results, a page and its links, a
+   * terminal or file that was read), as `comparableUrl` gives them: what a later web step may open
+   * without Go. Never an address Viby wrote itself and had said back. Missing on a check from
+   * before 3.25, which brings none.
+   */
+  seen?: string[];
   ptyId?: string | null;
   workspaceId?: string | null;
   copyId?: string | null;

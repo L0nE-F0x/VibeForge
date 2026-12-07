@@ -154,7 +154,7 @@ export function deskHost(
           isStrictOffline: () => extras.security!().isStrictOffline(),
           isStepUpActive: () => extras.security!().isStepUpActive(),
           canUnlock: (override) => extras.security!().canUnlock(override),
-          webSearchKey: (stored) => extras.security!().resolveWebSearchKey(stored),
+          webSearchKey: (stored, service) => extras.security!().resolveWebSearchKey(stored, service),
         }
       : {}),
   };

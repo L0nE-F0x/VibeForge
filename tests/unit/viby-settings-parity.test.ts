@@ -48,7 +48,7 @@ function collectLeafPaths(obj: Record<string, unknown>, prefix = ""): string[] {
  * Optional fields in `Settings` (absent from `defaultSettings()` until set) + host-backed settings
  * exposed in the Settings panel (`autostart`).
  */
-const EXTRA_SETTINGS_PATHS = ["orchestrator.effort", "autostart"] as const;
+const EXTRA_SETTINGS_PATHS = ["orchestrator.effort", "orchestrator.web.keys", "autostart"] as const;
 
 interface ControllableSettingSpec {
   /** Canonical key documented in `orchestratorRules` and accepted by `resolveSettingsStep`. */
@@ -760,7 +760,8 @@ const DELIBERATELY_EXCLUDED_SETTINGS: Record<string, string> = {
   "companion.port": "settings.json-only server port; not editable in the Settings panel UI.",
   "companion.token": "Phone pairing secret (sealed in OS keyring); never exposed to or edited by Viby.",
   "companion.devices": "Authenticated paired phone device hashes; user-only device management.",
-  "orchestrator.web.key": "Web search service API key (sealed in OS keyring); never exposed to or edited by Viby.",
+  "orchestrator.web.key": "3.24.0's one web search key, moved into orchestrator.web.keys on first read; never exposed to or edited by Viby.",
+  "orchestrator.web.keys": "Each web search service's own API key (sealed in OS keyring); never exposed to or edited by Viby.",
   "orchestrator.web.url": "SearXNG address, where Viby's searches are sent: user-only, so nothing Viby reads can redirect its searches.",
 };
 
