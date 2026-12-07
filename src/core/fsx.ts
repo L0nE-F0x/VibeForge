@@ -148,9 +148,9 @@ function stepsInside(root: string, given: string): { base: string; file: string;
  */
 function placeInside(root: string, given: string): string {
   const steps = stepsInside(root, given);
-  if (!steps) throw new Error(`${given} is not inside ${root}`);
+  if (!steps) throw new Error("Refusing to write outside a shared folder.");
   fs.mkdirSync(steps.base, { recursive: true });
-  if (!lstat(steps.base)?.isDirectory()) throw new Error(`${root} is not a folder of its own`);
+  if (!lstat(steps.base)?.isDirectory()) throw new Error("Refusing to write through a symbolic link.");
   for (const folder of steps.folders) {
     const stat = lstat(folder);
     if (stat?.isDirectory()) continue;
@@ -158,7 +158,7 @@ function placeInside(root: string, given: string): string {
     if (stat) fs.rmSync(folder, { force: true });
     fs.mkdirSync(folder, { mode: 0o700 });
   }
-  if (lstat(steps.file)?.isDirectory()) throw new Error(`${given} is a folder`);
+  if (lstat(steps.file)?.isDirectory()) throw new Error("Refusing to write over a folder.");
   return steps.file;
 }
 

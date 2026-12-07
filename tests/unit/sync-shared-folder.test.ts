@@ -202,14 +202,14 @@ describe("writeFileAtomic within a shared folder", () => {
     const mine = precious(base);
     fs.mkdirSync(root);
 
-    expect(() => writeFileAtomic(path.join(base, "outside.json"), "x", { within: root })).toThrow(/not inside/);
-    expect(() => writeFileAtomic(path.join(root, "..", "outside.json"), "x", { within: root })).toThrow(/not inside/);
-    expect(() => writeFileAtomic(root, "x", { within: root })).toThrow(/not inside/);
+    expect(() => writeFileAtomic(path.join(base, "outside.json"), "x", { within: root })).toThrow(/outside a shared folder/);
+    expect(() => writeFileAtomic(path.join(root, "..", "outside.json"), "x", { within: root })).toThrow(/outside a shared folder/);
+    expect(() => writeFileAtomic(root, "x", { within: root })).toThrow(/outside a shared folder/);
     expect(fs.existsSync(path.join(base, "outside.json"))).toBe(false);
 
     // A folder where the file goes is refused; a plain file where a folder belongs gives way.
     fs.mkdirSync(path.join(root, "is-a-folder.json"));
-    expect(() => writeFileAtomic(path.join(root, "is-a-folder.json"), "x", { within: root })).toThrow(/is a folder/);
+    expect(() => writeFileAtomic(path.join(root, "is-a-folder.json"), "x", { within: root })).toThrow(/over a folder/);
     fs.writeFileSync(path.join(root, "sub"), "in the way");
     writeFileAtomic(path.join(root, "sub", "deep", "file.json"), "kept", { within: root, mode: 0o600 });
     expect(fs.readFileSync(path.join(root, "sub", "deep", "file.json"), "utf8")).toBe("kept");
@@ -228,7 +228,7 @@ describe("writeFileAtomic within a shared folder", () => {
     fs.mkdirSync(elsewhere);
     const fake = path.join(base, "fake-root");
     fs.symlinkSync(elsewhere, fake);
-    expect(() => writeFileAtomic(path.join(fake, "note.json"), "x", { within: fake })).toThrow(/not a folder of its own/);
+    expect(() => writeFileAtomic(path.join(fake, "note.json"), "x", { within: fake })).toThrow(/through a symbolic link/);
     expect(fs.readdirSync(elsewhere)).toEqual([]);
 
     // Without `within` nothing changed: VibeForge's own settings are still written through a link (a dotfiles repository).
