@@ -4,7 +4,7 @@ import path from "node:path";
 import { newCompanionToken, normalizeCompanion, shellForegroundEngine } from "../companion.js";
 import { instructionArgs, launchOptionArgs, planLaunch, resumeArgsFromTranscript, withAvailability } from "../engines.js";
 import { LOCAL_ENGINE_ID, cleanLocalModel, localEngineSpec, normalizeLocalUrl, type ConcreteLocalHarness, type LocalServerProbe } from "../local.js";
-import { normalizeLocalServer, normalizeVibyRoute, vibyLocalModel } from "../../shared/local.js";
+import { isLoopbackLocalUrl, normalizeLocalServer, normalizeVibyRoute, vibyLocalModel } from "../../shared/local.js";
 import { normalizeSecuritySettings } from "../../shared/security.js";
 import type { SettingsPatch } from "../../shared/api.js";
 import { isDirectory, readJson, readText, writeFileAtomic } from "../fsx.js";
@@ -348,6 +348,15 @@ export class ServiceCore {
     const url = normalizeLocalUrl(local.url);
     const model = cleanLocalModel(vibyLocalModel(local));
     return url && model ? { url, model } : null;
+  }
+
+  /**
+   * Whether Strict Offline keeps VibeForge from this Local AI address: one that is not this
+   * computer. A server on loopback is not the network; one on the home network or a tailnet is.
+   */
+  localBlockedOffline(url: string): boolean {
+    if (!url || isLoopbackLocalUrl(url)) return false;
+    return Boolean(this.options.host.isStrictOffline?.() || this.store.readSettings().security.strictOffline);
   }
 
   isLocalCodingActive(): boolean {

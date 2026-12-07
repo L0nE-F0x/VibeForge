@@ -156,7 +156,7 @@ import {
   type LocalChatMessage,
 } from "../local.js";
 import { vibyLocalModel, vibyPlanner } from "../../shared/local.js";
-import { KEYRING_TOKEN_SENTINEL } from "../../shared/security.js";
+import { KEYRING_TOKEN_SENTINEL, SECURITY_ERRORS } from "../../shared/security.js";
 import { cleanWebUrl, normalizeWebAction, urlSeenIn, vibyWeb } from "../../shared/web.js";
 import { plannerSearches, runWebStep, webHttp, type WebCliRunner, type WebHttp, type WebStepDeps } from "../web.js";
 import type { RoutineDesk } from "./routines.js";
@@ -1171,6 +1171,8 @@ export class OrchestratorDesk {
       const pStartedAt = Date.now();
       if (plannerKind === "local") {
         if (!localBrain) return null;
+        // Strict Offline: a Local AI server on another computer is the network too, so nothing is sent to it.
+        if (this.core.localBlockedOffline(localBrain.url)) return { code: 1, stdout: "", stderr: SECURITY_ERRORS.offlineBlocked, timedOut: false };
         this.lastLocalRulesTokens = Math.ceil(rules.length / 4);
         const localImages: LocalBrainImage[] = turnImages.map((img) => ({ mediaType: img.mediaType, base64: img.base64 }));
         const messages = buildLocalBrainMessages(
@@ -1713,6 +1715,8 @@ export class OrchestratorDesk {
     if (engineId === LOCAL_ENGINE_ID) {
       const { url, model, vibyModel } = this.core.store.readSettings().local;
       if (!url) return [vibyModel || model].filter(Boolean);
+      // Strict Offline: a server on another computer isn't asked; the models already known are offered.
+      if (this.core.localBlockedOffline(url)) return this.models.get(LOCAL_ENGINE_ID) ?? [vibyModel || model].filter(Boolean);
       const probe = await probeLocalServer(url);
       this.core.recordLocalProbe(probe);
       const ids = probe.models.map((item) => item.id);
