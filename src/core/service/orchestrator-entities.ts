@@ -15,6 +15,7 @@ import {
   folderNameOk,
   formatScheduleBrief,
   isClearWord,
+  mergedEngineRow,
   normalizeAgentAction,
   normalizeChatAction,
   normalizeRoutineStepAction,
@@ -1026,9 +1027,11 @@ export async function carryOutSettingsStep(deps: EntityStepDeps, step: Orchestra
     }
     const rows = deps.core.store.readEngineRows();
     const idx = rows.findIndex((r) => r.id === action.row.id);
-    const next = idx >= 0 ? rows.map((r, i) => (i === idx ? action.row : r)) : [...rows, action.row];
+    // An edit keeps what it doesn't name: how prompts and Continue reach the CLI, say.
+    const row = mergedEngineRow(action, idx >= 0 ? rows[idx] : undefined);
+    const next = idx >= 0 ? rows.map((r, i) => (i === idx ? row : r)) : [...rows, row];
     deps.core.saveEngines(next);
-    step.result = `Saved coding CLI ${action.row.label} (${action.row.id}).`;
+    step.result = `Saved coding CLI ${row.label} (${row.id}).`;
     return;
   }
 
@@ -1165,7 +1168,11 @@ export async function carryOutSettingsStep(deps: EntityStepDeps, step: Orchestra
       (merged as Record<string, unknown>)[k] = v;
     }
   }
-  if (Object.keys(merged).length > 0) deps.core.saveSettings(merged);
+  if (Object.keys(merged).length > 0) {
+    const saved = deps.core.saveSettings(merged);
+    // Turning the phone page on makes its pairing code: it is sealed as a save from Settings seals it.
+    if (merged.companion) deps.core.options.host.settingsSaved?.(saved);
+  }
   if (action.autostart !== undefined) deps.core.options.host.autostart?.set(action.autostart);
   step.result = `Updated ${action.summary}.`;
 }

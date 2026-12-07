@@ -35,6 +35,8 @@ import {
   plannedFolder,
   resolveLocalReflex,
   resolveSettingsStep,
+  engineForPlan,
+  settingsDetailsField,
   sessionGone,
   settingsFingerprint,
   shouldAutoRunPlan,
@@ -664,7 +666,7 @@ export class OrchestratorDesk {
     if (this.themesCache && now - this.themesCache.at < THEMES_CACHE_MS) return this.themesCache.ids;
     let ids: string[] = [];
     try {
-      ids = listThemes().themes.map((t) => t.id);
+      ids = listThemes(this.core.options.home).themes.map((t) => t.id);
     } catch {
       ids = [];
     }
@@ -798,7 +800,7 @@ export class OrchestratorDesk {
     const memory = boundedVibyMemory(this.core.options.configRoot);
     return {
       workspaces,
-      engines: listedEngines.map((row) => ({ id: row.id, label: row.label, available: row.available, bin: row.bin })),
+      engines: listedEngines.map(engineForPlan),
       ...(defaultEngine ? { defaultEngine } : {}),
       running,
       copies: copies.map((item) => ({ id: item.id, name: item.name, branch: item.branch, workspace: names.get(item.workspaceId) ?? item.workspaceId })),
@@ -843,7 +845,7 @@ export class OrchestratorDesk {
     }
 
     const hostVoice = this.core.options.host.voiceStatus?.();
-    const home = os.homedir();
+    const home = this.core.options.home ?? os.homedir();
     const dataRoot = this.core.options.dataRoot;
     const models = hostVoice ? hostVoice.models : scanVoiceModels(home, dataRoot);
     const voices = hostVoice ? hostVoice.voices : scanPiperVoices(home, dataRoot);
@@ -868,6 +870,7 @@ export class OrchestratorDesk {
       : pickVoice(voices, all.voice.speaker, all.language === "system" ? "en" : all.language);
 
     const availableThemes = this.listThemesCached();
+    const listens = activeModelPath ? listenLanguage(activeModelPath, all.voice.language) : all.voice.language;
 
     return {
       viby: {
@@ -915,7 +918,9 @@ export class OrchestratorDesk {
           recorder,
           piper: Boolean(piper),
         },
-        language: activeModelPath ? listenLanguage(activeModelPath, all.voice.language) : all.voice.language,
+        language: listens,
+        // An English-only model listens in English whatever is saved: both are said, so a change Viby made isn't taken for one that failed.
+        ...(listens !== all.voice.language ? { pickedLanguage: all.voice.language } : {}),
         talkBack: all.voice.talkBack,
         talkOver: all.voice.talkOver,
         activeSpeaker: activeSpeakerPath ? voiceName(activeSpeakerPath) : "",
@@ -1939,9 +1944,13 @@ export class OrchestratorDesk {
         return { handled: true, reply: msg };
       }
     }
-    if (reflex.tag === "trust" && this.settings().mode !== "never" && isHighRiskStep(steps[0], effectiveContext)) {
+    const mode = this.settings().mode;
+    const trustHeld = reflex.tag === "trust" && mode !== "never" && isHighRiskStep(steps[0], effectiveContext);
+    // Under "ask for everything" a quick change is an action like any other and gets its card;
+    // opening a view and reading wait for nothing.
+    if (trustHeld || (mode === "plan" && !steps.every(isReadOnlyStep))) {
       for (const item of this.conversation.turns) if (item.plan === "waiting") item.plan = "replaced";
-      const reply = `${reflex.label} is waiting on an approval prompt; say Go or press Go to confirm.`;
+      const reply = trustHeld ? `${reflex.label} is waiting on an approval prompt; say Go or press Go to confirm.` : "Say Go or press Go to confirm.";
       this.answer({ text: reply, steps, plan: "waiting" });
       const metric = {
         at: this.core.now().toISOString(),
@@ -2047,6 +2056,7 @@ export class OrchestratorDesk {
     const nextStep: OrchestratorStep = { ...current, ...clean };
     if (nextStep.kind === "settings") {
       const agents = this.core.store.listAgents().map((item) => ({ id: item.id, name: item.name }));
+      const checked = { engines: this.core.listEngines().map(engineForPlan), agents, settings: this.buildSettingsContext() };
       const resolved = resolveSettingsStep(
         {
           target: nextStep.target,
@@ -2059,13 +2069,13 @@ export class OrchestratorDesk {
           name: nextStep.name,
           options: nextStep.options,
         },
-        {
-          engines: this.core.listEngines().map((row) => ({ id: row.id, label: row.label, available: row.available, bin: row.bin })),
-          agents,
-          settings: this.buildSettingsContext(),
-        },
+        checked,
       );
       nextStep.asked = resolved.asked;
+      // What the card lists under the step follows the edit too.
+      const { details } = settingsDetailsField(resolved.action, checked);
+      if (details) nextStep.details = details;
+      else delete nextStep.details;
     }
     steps[at] = nextStep;
     this.save();

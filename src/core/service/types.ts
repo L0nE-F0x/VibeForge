@@ -4,7 +4,7 @@ import { cutText } from "../../shared/text.js";
 import type { ComputerUseDriver } from "../computer-use.js";
 import type { RunFiles } from "../runs.js";
 import type { ExecuteBlocker } from "../tasks.js";
-import type { AgentTier, Routine, RunMeta, RunOrigin, Schedule, Task, ChatRecord } from "../types.js";
+import type { AgentTier, Routine, RunMeta, RunOrigin, Schedule, Settings, Task, ChatRecord } from "../types.js";
 import type { Writer } from "../checkout.js";
 import type { ReplyLog } from "../replies.js";
 import type { SessionLog } from "../session-ids.js";
@@ -146,6 +146,11 @@ export interface DeskHost {
   isStepUpActive?(): boolean;
   /** True if at least one working unlock method (passcode or enabled+available system auth) exists. */
   canUnlock?(override?: { systemAuthEnabled?: boolean }): boolean;
+  /**
+   * Settings were saved from inside the service (a Viby settings step), not through the window: what
+   * a save from Settings does afterwards is done for these too (a new pairing code goes into the keyring).
+   */
+  settingsSaved?(saved: Settings): void;
 }
 
 /** A run the last close of VibeForge cut off, as the window offers it back. */
@@ -166,6 +171,8 @@ export interface CutOffRun {
 export interface DeskOptions {
   configRoot: string;
   dataRoot: string;
+  /** The home folder voice models and themes are looked for in; the person's own unless a test gives another. */
+  home?: string;
   appStartedAt: Date;
   now: () => Date;
   host: DeskHost;

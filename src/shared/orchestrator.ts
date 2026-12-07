@@ -24,7 +24,7 @@ import {
   parseTaskStatus,
 } from "./orchestrator-actions.js";
 import { inspectsQuotas, keySequenceFor, parseWorkbenchAction } from "./orchestrator-intel.js";
-import { inspectsSettings, resolveSettingsStep, type PlanSettingsContext } from "./orchestrator-settings.js";
+import { inspectsSettings, resolveSettingsStep, type PlanSettingsContext, type SettingsDetail } from "./orchestrator-settings.js";
 import { computerStepIssue } from "./computer-use.js";
 import { webStepIssue } from "./web.js";
 
@@ -145,6 +145,8 @@ export interface OrchestratorStep {
   target: string;
   /** What the plan named, for a workspace, engine or terminal VibeForge couldn't find. */
   asked: string;
+  /** settings: what it saves, line by line, when one line can't hold it (a CLI's arguments, a command, a path). */
+  details?: SettingsDetail[];
   state: "planned" | "running" | "done" | "failed" | "skipped";
   /** Why it failed: the main process's own message. */
   error: string | null;
@@ -430,10 +432,27 @@ export function orchestratorVoiceWords(
   return [...deduped, "branch", "workspace"];
 }
 
+/** A saved CLI as a plan's context in the main process has it, arguments and all (see PlanContext.engines). */
+export function engineForPlan(row: EngineRow & { available: boolean }): PlanContext["engines"][number] {
+  return {
+    id: row.id,
+    label: row.label,
+    available: row.available,
+    bin: row.bin,
+    args: [...row.args],
+    ...(row.promptArgs ? { promptArgs: [...row.promptArgs] } : {}),
+    ...(row.continueArgs ? { continueArgs: [...row.continueArgs] } : {}),
+  };
+}
+
 export interface PlanContext {
   workspaces: Array<{ id: string; name: string; folder: string; git: boolean }>;
-  /** `bin` tells which model and effort options a CLI takes; without it, none are checked. */
-  engines: Array<{ id: string; label: string; available: boolean; bin?: string }>;
+  /**
+   * `bin` tells which model and effort options a CLI takes; without it, none are checked. Its saved
+   * arguments are there in the main process, for a settings step that edits the CLI to be shown
+   * against; they are never part of what the planner is told.
+   */
+  engines: Array<{ id: string; label: string; available: boolean; bin?: string; args?: string[]; promptArgs?: string[]; continueArgs?: string[] }>;
   /** Default CLI id when the person asks to start work without naming a specific CLI. */
   defaultEngine?: string;
   running: Array<{

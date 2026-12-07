@@ -3,11 +3,11 @@ import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import type { Engine, OrchestratorStep, OrchestratorTurn, StepIssue, StepPatch } from "../../../shared/api.js";
 import { cleanModel, effortLevels, launchKind, takesModel } from "../../../shared/launch-options.js";
 import { copySetupChange, type CopySetupChange } from "../../../shared/copy-setup.js";
-import { KNOWN_MODELS, plannedId, stepIssue, withPlannedWorkspaces } from "../../../shared/orchestrator.js";
+import { KNOWN_MODELS, plannedId, stepIssue, withPlannedWorkspaces, type SettingsDetail } from "../../../shared/orchestrator.js";
 import { call, useEngines, useLive, useOrchestrator, useWorkspaces } from "../../api.js";
 import { tipProps } from "../../components/Tooltip.js";
 import { Button, Chip, Select } from "../../components/ui.js";
-import { useT } from "../../i18n/index.js";
+import { useT, type Key } from "../../i18n/index.js";
 import { useAction } from "../../state.js";
 import { issueKey, otherStepKey, sessionLabel, shortBranch, usePlanContext } from "./shared.js";
 
@@ -91,7 +91,9 @@ function PendingStepSummary({ step }: { step: OrchestratorStep }) {
     step.kind === "talk" ||
     step.kind === "verify" ||
     step.kind === "memory" ||
-    step.kind === "computer"
+    step.kind === "computer" ||
+    // A setting says what it changes, not only the name it carries ("Settings · CLI · Claude Code (claude)").
+    step.kind === "settings"
   ) {
     text = [t(otherStepKey(step)), step.asked || step.name || step.prompt].filter(Boolean).join(" · ");
   } else {
@@ -99,13 +101,15 @@ function PendingStepSummary({ step }: { step: OrchestratorStep }) {
   }
 
   const copySetup = copySetupChange(step);
+  const details = step.details ?? [];
   return (
-    <div className={`viby-pending-item${copySetup ? " wide" : ""}`}>
+    <div className={`viby-pending-item${copySetup || details.length ? " wide" : ""}`}>
       <Chip tone="accent">{text}</Chip>
       {step.kind === "start" && step.branch && step.dirty ? (
         <span className="orch-warn">{t.count("orch.dirty", step.dirty, { workspace: workspace?.name ?? "" })}</span>
       ) : null}
       {copySetup && <CopySetupLines change={copySetup} />}
+      <SettingsDetailLines details={details} />
     </div>
   );
 }
@@ -129,6 +133,42 @@ export function CopySetupLines({ change, withCommand = true }: { change: CopySet
         <div key={label}>
           <dt>{label}</dt>
           <dd className={code ? "mono" : undefined}>{value}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+const DETAIL_KEY: Record<SettingsDetail["kind"], Key> = {
+  program: "orch.detail.program",
+  name: "orch.detail.name",
+  args: "orch.detail.args",
+  promptArgs: "orch.detail.promptArgs",
+  continueArgs: "orch.detail.continueArgs",
+  command: "orch.detail.command",
+  shell: "orch.detail.shell",
+  address: "orch.detail.address",
+  folder: "orch.detail.folder",
+  paths: "orch.detail.paths",
+  nudges: "orch.detail.nudges",
+};
+
+/**
+ * What a settings step saves, line by line (settingsStepDetails): a CLI's arguments, a command, a
+ * path, each whole and wrapped, with what it replaces, so Go is pressed knowing what it approves.
+ */
+export function SettingsDetailLines({ details }: { details: SettingsDetail[] }) {
+  const t = useT();
+  if (!details.length) return null;
+  return (
+    <dl className="orch-copy-setup">
+      {details.map((line, index) => (
+        <div key={`${line.kind}-${index}`}>
+          <dt>{t(DETAIL_KEY[line.kind])}</dt>
+          <dd className={line.value ? "mono" : undefined}>
+            {line.value || t("orch.detail.none")}
+            {line.was !== undefined && <span className="orch-detail-was">{t("orch.detail.was", { value: line.was || t("orch.detail.none") })}</span>}
+          </dd>
         </div>
       ))}
     </dl>
@@ -282,6 +322,7 @@ function EditableStepRow({
       <div className="vstack grow" style={{ gap: 6, minWidth: 0 }}>
         {controls}
         {copySetup && <CopySetupLines change={copySetup} withCommand={false} />}
+        <SettingsDetailLines details={step.details ?? []} />
         {showPromptBox && (
           <PromptBox
             value={step.prompt}

@@ -1048,6 +1048,10 @@ describe("Viby security, risk gating, user-only boundaries, and runtime guards",
       ["local.server.program", "/opt/llama-server", baseCtx],
       ["local.server.extraArgs", "-c 32768", baseCtx],
       ["local.server.command", "~/AI/start.sh", baseCtx],
+      ["local.server.models", "~/AI/models", baseCtx],
+      ["local.server.presets", "~/AI/presets.ini", baseCtx],
+      // A new key for dictation is a new global shortcut.
+      ["voice.keys", "Alt+D", baseCtx],
     ];
     for (const [target, prompt, ctx] of highRiskCases) {
       const s = settingsStep(target, prompt);
@@ -1079,7 +1083,6 @@ describe("Viby security, risk gating, user-only boundaries, and runtime guards",
       ["local.model", "qwen3:32b", baseCtx],
       ["local.harness", "opencode", baseCtx],
       ["local.server.managed", "connect", baseCtx],
-      ["voice.keys", "Alt+D", baseCtx],
     ];
     for (const [target, prompt, ctx] of lowRiskCases) {
       const s = settingsStep(target, prompt);

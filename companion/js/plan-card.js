@@ -59,6 +59,32 @@ function copySetupLines(change, withCommand) {
 }
 
 /**
+ * What a settings step saves (settingsStepDetails in src/shared/orchestrator-settings.ts), line by
+ * line: a CLI's arguments, a command, a path, each whole and with what it replaces, so Go is
+ * pressed knowing what it approves.
+ * @param {NonNullable<PhoneStep["details"]>} details
+ */
+function settingsDetailLines(details) {
+  return el(
+    "dl",
+    { class: "orch-copy-setup" },
+    ...details.map((line) =>
+      el(
+        "div",
+        {},
+        el("dt", {}, t(`orch.detail.${line.kind}`)),
+        el(
+          "dd",
+          line.value ? { class: "mono" } : {},
+          line.value || t("orch.detail.none"),
+          line.was !== undefined ? el("span", { class: "orch-detail-was" }, t("orch.detail.was", { value: line.was || t("orch.detail.none") })) : null,
+        ),
+      ),
+    ),
+  );
+}
+
+/**
  * What a non-start step will do, matching `otherStepKey` in src/ui/views/Orchestrator.tsx.
  * @param {PhoneStep} step
  */
@@ -135,6 +161,8 @@ function issueKey(step, issue) {
   if (step.kind === "run" && issue === "target") return "orch.issue.run";
   if (step.kind === "run" && issue === "engine") return "orch.issue.agent";
   if (step.kind === "show" && issue === "workspace") return "orch.issue.show";
+  // A setting Viby won't change says why (the step's `asked`), not "say what it should do".
+  if (step.kind === "settings" && issue === "prompt") return "orch.issue.setting";
   return ISSUE_KEYS[issue] || "orch.fixFirst";
 }
 /** A plan's own new workspace, as later steps in it name it until it is made. */
@@ -243,6 +271,7 @@ function stepNode(turn, step, editable) {
           : step.asked || step.name || step.prompt;
     main.append(el("div", { class: "orch-step-line" }, el("strong", {}, t(otherStepKey(step))), el("span", { class: "orch-target" }, what)));
     if (step.copySetup) main.append(copySetupLines(step.copySetup, !editable));
+    if (step.details?.length) main.append(settingsDetailLines(step.details));
   } else {
     const target = orch.running.find((item) => item.ptyId === step.target);
     const kindKey = /** @type {Record<string, string>} */ (KIND_KEYS)[step.kind] || "orch.close";

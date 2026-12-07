@@ -8,6 +8,8 @@ import { cleanModel, effortLevels } from "./launch-options.js";
 import { describeComputerGrants, type ComputerUseGrants } from "./computer-use.js";
 import { parseOptions } from "./orchestrator-actions.js";
 import { cleanQuery, fuzzyMatchName } from "./orchestrator-fuzzy.js";
+import { isLoopbackUrl } from "./orchestrator-intel.js";
+import { scrubSecrets } from "./secret-scrub.js";
 import {
   DEFAULT_PROTECTED_PATHS,
   IDLE_LOCK_OPTIONS,
@@ -16,8 +18,8 @@ import {
   type IdleLockMinutes,
   type SecuritySettings,
 } from "./security.js";
-import { splitArgs } from "./text.js";
-import { MODEL_CATALOG, VOICE_CATALOG, type ModelChoice, type VoiceBackend, type VoiceChoice } from "./voice-catalog.js";
+import { joinArgs, splitArgs } from "./text.js";
+import { MODEL_CATALOG, PARAKEET_V3_LANGUAGES, VOICE_CATALOG, type ModelChoice, type VoiceBackend, type VoiceChoice } from "./voice-catalog.js";
 import { normalizeWebSearch } from "./web.js";
 
 export interface PlanSettingsContext {
@@ -82,6 +84,8 @@ export interface PlanSettingsContext {
       piper: boolean;
     };
     language: string;
+    /** The language saved in Settings, when the model in use listens in another (an English-only one). */
+    pickedLanguage?: string;
     talkBack: boolean;
     talkOver: "auto" | "always" | "never";
     activeSpeaker: string;
@@ -145,6 +149,55 @@ export function inspectsSettings(text: string | undefined): boolean {
   );
 }
 
+/** A part of a flag's or variable's name that says its value is a credential. */
+const SECRET_PART = /(?:key|token|secret|password|passwd|credentials?)$/;
+const SECRET_WORD = /^(?:auth|authorization|bearer|pass|passphrase|pwd)$/;
+/** What a name ends in when its value only points at, counts or labels the secret. */
+const NOT_THE_SECRET = /^(?:file|path|dir|folder|name|id|type|length|size|limit|count)$/;
+/** A value nobody keeps secret: a number, or a switch. */
+const PLAIN_VALUE = /^(?:\d{1,6}|true|false|on|off|yes|no|none|auto)$/i;
+
+/** Whether `--api-key`, `HF_TOKEN`, `authToken` or `PGPASSWORD` names a credential (and `--max-tokens`, `--api-key-file` don't). */
+function namesSecret(name: string): boolean {
+  const parts = name
+    .replace(/^-+/, "")
+    .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+  if (!parts.length || /^(?:no|disable|without|skip)$/.test(parts[0]) || NOT_THE_SECRET.test(parts.at(-1) ?? "")) return false;
+  return parts.some((part) => SECRET_PART.test(part) || SECRET_WORD.test(part));
+}
+
+const MASKED = "[REDACTED]";
+const COMMAND_VALUE = `("[^"]*"|'[^']*'|[^\\s"']+)`;
+/** `NAME=value`, `--name=value`. */
+const COMMAND_ASSIGNMENT = new RegExp(`((?:--?)?[A-Za-z_][A-Za-z0-9_.-]*)=${COMMAND_VALUE}`, "g");
+/** `--name value`: a flag, then a value that isn't the next flag. */
+const COMMAND_FLAG = new RegExp(`(^|\\s)(--?[A-Za-z][A-Za-z0-9_.-]*)(\\s+)(?!-)${COMMAND_VALUE}`, "g");
+
+/**
+ * A command line as the planner may see it: what follows a flag or variable that names a key,
+ * token, secret or password is blanked out, and so is anything shaped like a known key. This is
+ * whatever the secret-scrubbing switch says: nothing Viby plans needs a key's own characters, and
+ * the planner is usually a cloud model.
+ */
+export function maskCommandSecrets(text: string): string {
+  if (!text) return text;
+  const plain = (value: string) => PLAIN_VALUE.test(value.replace(/^["']|["']$/g, ""));
+  const assigned = text.replace(COMMAND_ASSIGNMENT, (full, name: string, value: string) => (namesSecret(name) && !plain(value) ? `${name}=${MASKED}` : full));
+  const flagged = assigned.replace(COMMAND_FLAG, (full, lead: string, name: string, gap: string, value: string) =>
+    namesSecret(name) && !plain(value) ? `${lead}${name}${gap}${MASKED}` : full,
+  );
+  return scrubSecrets(flagged);
+}
+
+/** Where a Local AI server is, for the planner: it plans the same whatever the address is. */
+function localServerPlace(url: string): string {
+  if (!url) return "unset";
+  return isLoopbackUrl(/^[a-z][a-z0-9+.-]*:\/\//i.test(url) ? url : `http://${url}`) ? "this computer" : "another computer";
+}
+
 function modelLanguageTag(choice: ModelChoice): string {
   if (choice.englishOnly) return "EN";
   if (choice.languages && choice.languages.length <= 6) return choice.languages.map((c) => c.toUpperCase()).join("/");
@@ -194,23 +247,30 @@ export function formatSettingsRules(settings: PlanSettingsContext, options?: { s
   const soundsDetail = `${onOff(app.sounds.on)} (${Math.round(app.sounds.volume * 100)}%; voice=${onOff(app.sounds.voice)}, attention=${onOff(app.sounds.attention)}, finished=${onOff(app.sounds.finished)}, routines=${onOff(app.sounds.routines)}, inFront=${onOff(app.sounds.inFront)})`;
   const talkDetail = `${onOff(app.agentTalk.on)} (handOff=${app.agentTalk.handOff}, lead=${app.agentTalk.lead || "none"}, leadApplies=${onOff(app.agentTalk.leadApplies)}, maxMessages=${app.agentTalk.maxMessages}, reviewRounds=${app.agentTalk.reviewRounds}, maxWorking=${app.agentTalk.maxWorking}, maxHandOffs=${app.agentTalk.maxHandOffs})`;
   const phoneDetail = `${onOff(app.companion.enabled)}${app.companion.nudges !== undefined ? ` (nudges=${app.companion.nudges.length ? app.companion.nudges.join(" | ") : "none"})` : ""}${app.companion.screen !== undefined ? `, remoteScreen=${onOff(app.companion.screen)} (user-only in Settings → Phone)` : ""}`;
-  const syncDetail = `${onOff(app.sync.enabled)} (name=${app.sync.name || "hostname"})`;
+  // The machine's name and the server's address go with a look at the settings, not with every turn.
+  const syncDetail = slim ? onOff(app.sync.enabled) : `${onOff(app.sync.enabled)} (name=${app.sync.name || "hostname"})`;
+  const localUrl = local ? (slim ? localServerPlace(local.url) : local.url || "unset") : "";
+  // The model in use may listen in another language than the one saved (an English-only model does).
+  const listens =
+    voice.pickedLanguage && voice.pickedLanguage !== voice.language
+      ? `${voice.pickedLanguage} (${voice.language === "en" ? "the current model only does English" : `the current model listens in ${voice.language}`})`
+      : voice.language;
   const railDetail = app.rail
     ? `, rail=order[${app.rail.order.join(", ") || "default"}] hidden[${app.rail.hidden.join(", ") || "none"}]`
     : "";
 
   return [
     `- Viby (you): planner=${viby.planner || "none"}${viby.pickedEngine ? "" : " (auto)"}, model=${viby.model || "default"}, effort=${viby.effort || "low (default)"}, mode=${viby.mode} (${approvalLabel}), terse=${viby.terse === false ? "off" : "on"}, projectsFolder=${viby.projectsFolder || "~/Projects"}${viby.web ? `, web=${viby.web.on ? `on (search: ${viby.web.search}${viby.web.canSearch ? "" : ", unavailable with this planner: only fetch works"})` : viby.web.offline ? "off (Strict Offline Mode)" : "off"}` : ""}; available planners: ${planners || "none"}`,
-    `- Voice & STT: ${voice.ready ? "ready" : "not ready"}, activeModel=${voice.activeModel || "none"} (setting: ${voice.pickedModel || "auto"}, language=${voice.language}, runtimes: ${runtimes}); installed STT models: [${installedModels}]; downloadable STT catalog: [${catalogList}]`,
+    `- Voice & STT: ${voice.ready ? "ready" : "not ready"}, activeModel=${voice.activeModel || "none"} (setting: ${voice.pickedModel || "auto"}, language=${listens}, runtimes: ${runtimes}); installed STT models: [${installedModels}]; downloadable STT catalog: [${catalogList}]`,
     `- Viby's voice & controls: talkBack=${onOff(voice.talkBack)}, talkOver=${voice.talkOver}, speaker=${voice.activeSpeaker || "none"} (setting: ${voice.pickedSpeaker || "auto"}, installed voices: [${installedVoices}]; downloadable voices: [${voiceCatalogList}]),${voice.keys ? ` dictateKeys=${dictateKeysLabel(voice.keys)},` : ""} mouseButton=${voice.mouseButton}, sendButton=${voice.sendButton}, desktopAgent=${voice.agent || "last"}`,
     `- App settings: defaultEngine=${app.defaultEngine || "none"}, shell=${app.defaultShell}, theme=${app.theme}${app.availableThemes?.length ? ` (themes: ${app.availableThemes.slice(0, themeLimit).join(", ")})` : ""}, language=${app.language}, font="${app.terminalFontFamily}" ${app.terminalFontSize}px, terminalPassthrough=${onOff(Boolean(app.terminalPassthrough))}, notify=${onOff(app.notify)}, sounds=${soundsDetail}, tray=${onOff(app.tray)} (closeToTray=${onOff(app.closeToTray)}${app.autostart !== undefined ? `, autostart=${onOff(app.autostart)}` : ""}), usage=${onOff(app.usage)}${app.poolUsage !== undefined ? `, poolUsage=${onOff(app.poolUsage)}` : ""}, planLimits=${onOff(app.planLimits)}, quotaAlerts=${onOff(app.quotaAlerts)}, activity=${app.activity}, checkUpdates=${onOff(app.checkUpdates)}, agentTalk=${talkDetail}, phone=${phoneDetail}, sync=${syncDetail}, keepRuns=${app.keepRuns.days || "forever"}d/${app.keepRuns.maxMb || "unlimited"}MB${railDetail}`,
     ...(local
       ? [
-          `- Local AI: ${local.enabled ? (local.active ? "on (Local mode active: coding tools run on Local)" : "enabled (currently in Cloud mode: coding tools on the cloud)") : "disabled"}, url=${local.url || "unset"}, model=${local.model || "unset"}, vibyModel=${local.vibyModel || "same as model"}, harness=${local.harness}, overrideAgents=${onOff(local.overrideAgents)}`,
+          `- Local AI: ${local.enabled ? (local.active ? "on (Local mode active: coding tools run on Local)" : "enabled (currently in Cloud mode: coding tools on the cloud)") : "disabled"}, url=${localUrl}, model=${local.model || "unset"}, vibyModel=${local.vibyModel || "same as model"}, harness=${local.harness}, overrideAgents=${onOff(local.overrideAgents)}`,
           `- Local AI for you (Viby): local.viby=${local.viby} (${local.viby === "local" ? "while Local mode is on you plan on the Local server too" : "while Local mode is on you keep your own planner, model and effort"}); right now you are ${viby.planner === "local" ? "on Local" : "on your own planner (Local mode does not change it)"}. With Local mode off you always use viby.planner, which may itself be local.`,
           ...(local.server
             ? [
-                `- Local AI server: managed=${local.server.managed ? "start" : "connect"}, kind=${local.server.kind || "unset"}, withLocalMode=${onOff(local.server.withLocalMode)}, models=${local.server.models || "unset"}, program=${local.server.program || "default"}, presets=${local.server.presets || "none"}, extraArgs=${local.server.extraArgs || "none"}, command=${local.server.command || "unset"}`,
+                `- Local AI server: managed=${local.server.managed ? "start" : "connect"}, kind=${local.server.kind || "unset"}, withLocalMode=${onOff(local.server.withLocalMode)}, models=${local.server.models || "unset"}, program=${local.server.program || "default"}, presets=${local.server.presets || "none"}, extraArgs=${maskCommandSecrets(local.server.extraArgs) || "none"}, command=${maskCommandSecrets(local.server.command) || "unset"}`,
               ]
             : []),
         ]
@@ -244,6 +304,7 @@ export function settingsFingerprint(settings: PlanSettingsContext | undefined): 
     voice.pickedModel,
     voice.installedModels.map((m) => m.name),
     voice.language,
+    voice.pickedLanguage ?? null,
     voice.talkBack,
     voice.talkOver,
     voice.activeSpeaker,
@@ -321,6 +382,19 @@ const SPOKEN_LANGS: Record<string, string> = {
   swedish: "sv",
   sv: "sv",
 };
+
+/** A language said by name or code; undefined for anything else (`constructor` is no language). */
+function spokenLanguage(word: string): string | undefined {
+  return Object.hasOwn(SPOKEN_LANGS, word) ? SPOKEN_LANGS[word] : undefined;
+}
+
+/** The languages Whisper's multilingual models listen in, by their codes (whisper.cpp's own list). */
+const WHISPER_LANGUAGES =
+  "en zh de es ru ko fr ja pt tr pl ca nl ar sv it id hi fi vi he uk el ms cs ro da hu ta no th ur hr bg lt la mi ml cy sk te fa lv bn sr az sl kn et mk br eu is hy ne mn bs kk sq sw gl mr pa si km sn yo so af oc ka be tg sd gu am yi lo uz fo ht ps tk nn mt sa lb my bo tl mg as tt haw ln ha ba jw su yue".split(
+    " ",
+  );
+/** Every code a dictation model here listens in. */
+const VOICE_LANGUAGES: ReadonlySet<string> = new Set([...WHISPER_LANGUAGES, ...PARAKEET_V3_LANGUAGES]);
 
 function parseBool(raw: string): boolean | null {
   const clean = raw.trim().toLowerCase().replace(/[.!]+$/, "");
@@ -462,7 +536,9 @@ export type SettingsAction =
     }
   | {
       op: "engine-save";
+      /** The CLI as the step names it. For one already saved, only the `named` fields are new (see mergedEngineRow). */
       row: EngineRow;
+      named: EngineFields;
       summary: string;
     }
   | {
@@ -479,6 +555,107 @@ export type SettingsAction =
       summary: string;
     };
 
+/** Which of a CLI's fields a settings step names; the rest of a saved CLI stay as they are. */
+export interface EngineFields {
+  label: boolean;
+  bin: boolean;
+  args: boolean;
+  promptArgs: boolean;
+  continueArgs: boolean;
+}
+
+/** A saved CLI as far as it is known: a card's own check has no arguments to go by. */
+type SavedEngine = { label: string; bin?: string; args?: readonly string[]; promptArgs?: readonly string[]; continueArgs?: readonly string[] };
+
+/**
+ * The CLI a settings step saves: the fields it names, over what is saved for that CLI now. An edit
+ * that names only new arguments keeps the program, and how prompts and Continue reach it.
+ */
+export function mergedEngineRow(action: { row: EngineRow; named: EngineFields }, saved: SavedEngine | undefined): EngineRow {
+  if (!saved) return action.row;
+  const { row, named } = action;
+  const promptArgs = named.promptArgs ? row.promptArgs : saved.promptArgs;
+  const continueArgs = named.continueArgs ? row.continueArgs : saved.continueArgs;
+  return {
+    id: row.id,
+    label: named.label ? row.label : saved.label,
+    bin: named.bin ? row.bin : (saved.bin ?? row.bin),
+    args: [...(named.args ? row.args : (saved.args ?? []))],
+    ...(promptArgs?.length ? { promptArgs: [...promptArgs] } : {}),
+    ...(continueArgs?.length ? { continueArgs: [...continueArgs] } : {}),
+  };
+}
+
+/**
+ * One line of what a settings step saves, for the plan card. A step that saves something a
+ * computer later runs or sends (a CLI's arguments, a server's command, a shell, a nudge, a path)
+ * shows all of it, never cut short, so Go is pressed knowing what it approves.
+ */
+export interface SettingsDetail {
+  /** Which line it is; the card has the word for it (`orch.detail.<kind>`). */
+  kind: "program" | "name" | "args" | "promptArgs" | "continueArgs" | "command" | "shell" | "address" | "folder" | "paths" | "nudges";
+  /** All of the new value; "" when there is none. A list has one entry to a line. */
+  value: string;
+  /** What is saved now, when that is known and is something else. */
+  was?: string;
+}
+
+/** Kinds whose saved value may hold a key someone typed in: the new value is shown as it is, the old one with keys blanked. */
+const MAY_HOLD_KEYS: ReadonlySet<SettingsDetail["kind"]> = new Set(["args", "promptArgs", "continueArgs", "command"]);
+
+function detail(kind: SettingsDetail["kind"], value: string, was?: string): SettingsDetail {
+  if (was === undefined || was === value) return { kind, value };
+  return { kind, value, was: MAY_HOLD_KEYS.has(kind) ? maskCommandSecrets(was) : was };
+}
+
+/** What a settings step saves, line by line, when its one-line summary can't hold it; [] for a switch or a pick. */
+export function settingsStepDetails(action: SettingsAction, context: SettingsValidationContext): SettingsDetail[] {
+  const now = context.settings;
+  if (action.op === "engine-save") {
+    const saved = context.engines.find((item) => item.id === action.row.id);
+    const row = mergedEngineRow(action, saved);
+    // Where the saved arguments aren't known, only what the step names can be shown as it will be.
+    const known = !saved || saved.args !== undefined;
+    const before = (list: readonly string[] | undefined) => (saved && known ? joinArgs([...(list ?? [])]) : undefined);
+    return [
+      detail("program", row.bin, saved?.bin),
+      ...(row.label !== (saved ? saved.label : row.id) ? [detail("name", row.label, saved?.label)] : []),
+      ...(known || action.named.args ? [detail("args", joinArgs(row.args), before(saved?.args))] : []),
+      ...(known || action.named.promptArgs ? [detail("promptArgs", joinArgs(row.promptArgs), before(saved?.promptArgs))] : []),
+      ...(known || action.named.continueArgs ? [detail("continueArgs", joinArgs(row.continueArgs), before(saved?.continueArgs))] : []),
+    ];
+  }
+  if (action.op === "protected-paths") {
+    const listed = now?.security?.protectedPaths;
+    return [detail("paths", action.paths.join("\n"), action.mode === "set" || action.mode === "reset" ? listed?.join("\n") : undefined)];
+  }
+  if (action.op === "viby") {
+    return action.projectsFolder ? [detail("folder", action.projectsFolder, now?.viby.projectsFolder)] : [];
+  }
+  if (action.op !== "app-patch") return [];
+  const lines: SettingsDetail[] = [];
+  const patch = action.patch;
+  if (typeof patch.defaultShell === "string") lines.push(detail("shell", patch.defaultShell, now?.app.defaultShell));
+  const nudges = (patch.companion as { nudges?: string[] } | undefined)?.nudges;
+  if (nudges) lines.push(detail("nudges", nudges.join("\n"), now?.app.companion.nudges?.join("\n")));
+  const local = patch.local as { url?: string; server?: { program?: string; models?: string; presets?: string; extraArgs?: string; command?: string } } | undefined;
+  if (typeof local?.url === "string") lines.push(detail("address", local.url, now?.local?.url));
+  const server = local?.server;
+  const saved = now?.local?.server;
+  if (typeof server?.program === "string") lines.push(detail("program", server.program, saved?.program));
+  if (typeof server?.models === "string") lines.push(detail("folder", server.models, saved?.models));
+  if (typeof server?.presets === "string") lines.push(detail("folder", server.presets, saved?.presets));
+  if (typeof server?.extraArgs === "string") lines.push(detail("args", server.extraArgs, saved?.extraArgs));
+  if (typeof server?.command === "string") lines.push(detail("command", server.command, saved?.command));
+  return lines;
+}
+
+/** A settings step's `details`, to spread onto it: there only when it has lines to show. */
+export function settingsDetailsField(action: SettingsAction | null, context: SettingsValidationContext): { details?: SettingsDetail[] } {
+  const details = action ? settingsStepDetails(action, context) : [];
+  return details.length ? { details } : {};
+}
+
 export interface SettingsStepInput {
   target?: string;
   prompt?: string;
@@ -493,7 +670,8 @@ export interface SettingsStepInput {
 }
 
 export interface SettingsValidationContext {
-  engines: ReadonlyArray<{ id: string; label: string; available: boolean; bin?: string }>;
+  /** `args` and the two after it are there where the saved CLIs are known in full (the main process); a card's own check goes without. */
+  engines: ReadonlyArray<{ id: string; label: string; available: boolean; bin?: string; args?: readonly string[]; promptArgs?: readonly string[]; continueArgs?: readonly string[] }>;
   agents?: ReadonlyArray<{ id: string; name: string }>;
   settings?: PlanSettingsContext;
 }
@@ -558,8 +736,11 @@ function hasBalancedQuotes(line: string): boolean {
   return quote === null;
 }
 
+/** LOCAL_ENGINE_ID in ./local.ts, which can't be imported here (it imports the plan's own module). */
+const LOCAL_ID = "local";
+
 function isPlannerRow(row: Pick<EngineRow, "id" | "bin">): boolean {
-  if (row.id === "local") return true;
+  if (row.id === LOCAL_ID) return true;
   const name = `${row.id} ${(row.bin ?? "").split("/").pop() ?? ""}`.toLowerCase();
   return /\b(?:grok|claude|codex|agy)\b|antigravity/.test(name);
 }
@@ -586,6 +767,35 @@ function parseApprovalMode(raw: string, allowAmbiguous = false): OrchestratorMod
     return "never";
   }
   return null;
+}
+
+/**
+ * Why Viby won't put dictation on these keys, or null when it may ask to. A key on its own, a plain
+ * Ctrl+letter (the terminal's own: Ctrl+C, Ctrl+D, Ctrl+Z), the terminal's copy and paste, and the
+ * desktop's window keys already do something everywhere; a person can still pick one in Settings.
+ */
+function takenKeys(keys: DictateKeys): string | null {
+  const label = dictateKeysLabel(keys);
+  const letterOrDigit = /^(?:Key[A-Z]|Digit[0-9])$/.test(keys.code);
+  if (!keys.ctrl && !keys.alt && !keys.meta) return `${label} on its own already does something in most programs`;
+  if (keys.ctrl && !keys.alt && !keys.meta && !keys.shift && letterOrDigit) return `${label} is already the terminal's or the clipboard's`;
+  if (keys.ctrl && keys.shift && !keys.alt && !keys.meta && (keys.code === "KeyC" || keys.code === "KeyV")) return `${label} is already the terminal's copy and paste`;
+  if (keys.alt && !keys.ctrl && !keys.meta && (keys.code === "Tab" || keys.code === "F4")) return `${label} is already the desktop's`;
+  if (keys.ctrl && keys.alt && (keys.code === "Delete" || keys.code === "Backspace" || /^F(?:[1-9]|1[0-2])$/.test(keys.code))) return `${label} is already the system's`;
+  return null;
+}
+
+/**
+ * Whether a Protected path is nothing but the home folder, the root or wildcards. Viby won't add
+ * one: it would put every project off limits, routines and Viby's own commands would stop, and
+ * only a person could take it back out.
+ */
+function coversEverything(pattern: string): boolean {
+  const rest = pattern
+    .trim()
+    .replace(/^(?:~|\$\{?HOME\}?)(?=\/|$)/, "")
+    .replace(/[*?/]/g, "");
+  return rest === "" || rest === "." || rest === "..";
 }
 
 function parseTerseFlag(raw: string): boolean | null {
@@ -705,6 +915,8 @@ export function resolveSettingsStep(
     const raw = (folderArg || value).trim();
     const paths = normalizeProtectedPathList(raw.split(/[\n,;]+/), []);
     if (!paths.length) return { action: null, issue: "prompt", asked: raw || "protectedPaths.add" };
+    const all = paths.find(coversEverything);
+    if (all) return { action: null, issue: "prompt", asked: `${all} would put everything off limits` };
     const summary = `Protected paths · add ${paths.join(", ")}`;
     return { action: { op: "protected-paths", mode: "add", paths, summary }, issue: null, asked: summary };
   }
@@ -730,6 +942,8 @@ export function resolveSettingsStep(
     }
     const paths = normalizeProtectedPathList(raw.split(/[\n,;]+/), []);
     if (!paths.length) return { action: null, issue: "prompt", asked: raw };
+    const all = paths.find(coversEverything);
+    if (all) return { action: null, issue: "prompt", asked: `${all} would put everything off limits` };
     const summary = `Protected paths · ${paths.join(", ")}`;
     return { action: { op: "protected-paths", mode: "set", paths, summary }, issue: null, asked: summary };
   }
@@ -1068,7 +1282,9 @@ export function resolveSettingsStep(
   }
 
   if (/^(?:voicelanguage|dictationlanguage|spokenlanguage|sttlanguage)$/.test(key)) {
-    const mapped = SPOKEN_LANGS[squash(value)] ?? (/^[a-z]{2,3}$/.test(value.toLowerCase()) ? value.toLowerCase() : "");
+    // A language by name, or a code a dictation model here listens in: nothing else is saved.
+    const code = value.trim().toLowerCase();
+    const mapped = spokenLanguage(squash(value)) ?? (VOICE_LANGUAGES.has(code) ? code : "");
     if (!mapped || mapped === "system") {
       const code = mapped === "system" ? "auto" : "";
       if (!code) return { action: null, issue: "prompt", asked: value || "voice language" };
@@ -1106,6 +1322,8 @@ export function resolveSettingsStep(
   if (/^(?:voicekeys|dictatekeys|dictationkeys|dictateshortcut|voiceshortcut)$/.test(key)) {
     const keys = parseDictateKeys(value);
     if (!keys) return { action: null, issue: "prompt", asked: value || "voice.keys" };
+    const taken = takenKeys(keys);
+    if (taken) return { action: null, issue: "prompt", asked: taken };
     const summary = `Dictate keys · ${dictateKeysLabel(keys)}`;
     return { action: { op: "voice-patch", patch: { keys }, summary }, issue: null, asked: summary };
   }
@@ -1167,7 +1385,7 @@ export function resolveSettingsStep(
 
   if (/^(?:language|applanguage|uilanguage)$/.test(key)) {
     const clean = squash(value);
-    const lang = clean === "auto" || clean === "system" || clean === "desktop" ? "system" : SPOKEN_LANGS[clean] ?? (/^[a-z]{2,3}$/.test(value.toLowerCase()) ? value.toLowerCase() : "");
+    const lang = clean === "auto" || clean === "system" || clean === "desktop" ? "system" : spokenLanguage(clean) ?? (/^[a-z]{2,3}$/.test(value.toLowerCase()) ? value.toLowerCase() : "");
     // Only a language the window has (Italian would show English, with nothing picked in Settings).
     if (!lang || lang === "auto" || (lang !== "system" && !APP_LANGUAGES.includes(lang))) return { action: null, issue: "prompt", asked: value || "language" };
     const summary = `App language · ${lang}`;
@@ -1640,8 +1858,19 @@ export function resolveSettingsStep(
   if (/^(?:enginesadd|addengine|enginesedit|editengine|enginessave|saveengine|addcli|editcli)$/.test(key)) {
     const opts = parseOptions(input.options);
     const idRaw = (engineArg || opts.str("id") || input.name || "").trim().toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
-    const bin = (folderArg || opts.str("bin") || opts.str("binary") || "").trim();
-    const label = (input.name || opts.str("label") || idRaw).trim();
+    // saveEngines drops a row with this id: say so here rather than report it saved.
+    if (idRaw === LOCAL_ID) return { action: null, issue: "prompt", asked: `"${LOCAL_ID}" is VibeForge's own name for Local AI; give the CLI another id` };
+    // A CLI already saved keeps whatever this step doesn't name.
+    const saved = idRaw ? context.engines.find((item) => item.id === idRaw) : undefined;
+    const named: EngineFields = {
+      label: Boolean((input.name || opts.str("label") || "").trim()),
+      bin: Boolean((folderArg || opts.str("bin") || opts.str("binary") || "").trim()),
+      args: opts.has("args") || Boolean(value),
+      promptArgs: opts.has("promptArgs") || opts.has("prompt"),
+      continueArgs: opts.has("continueArgs") || opts.has("continue"),
+    };
+    const bin = (folderArg || opts.str("bin") || opts.str("binary") || saved?.bin || "").trim();
+    const label = (input.name || opts.str("label") || saved?.label || idRaw).trim();
     const args = splitArgs(opts.str("args") ?? value);
     const promptArgs = splitArgs(opts.str("promptArgs") ?? opts.str("prompt") ?? "");
     const continueArgs = splitArgs(opts.str("continueArgs") ?? opts.str("continue") ?? "");
@@ -1658,7 +1887,7 @@ export function resolveSettingsStep(
       ...(continueArgs.length ? { continueArgs } : {}),
     };
     const summary = `CLI · ${row.label} (${row.bin})`;
-    return { action: { op: "engine-save", row, summary }, issue: null, asked: summary };
+    return { action: { op: "engine-save", row, named, summary }, issue: null, asked: summary };
   }
 
   if (/^(?:enginesremove|removeengine|enginesdelete|deleteengine|removecli|deletecli)$/.test(key)) {

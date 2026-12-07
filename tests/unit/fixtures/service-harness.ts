@@ -40,6 +40,8 @@ export function setup(opts: { appStartedAt?: Date; configRoot?: string; dataRoot
   const configRoot = opts.configRoot ?? tempDir();
   const dataRoot = opts.dataRoot ?? tempDir();
   const place = tempDir();
+  // A home of its own: what the developer has installed (voice models, themes) must not decide a test.
+  const home = tempDir();
   fs.mkdirSync(configRoot, { recursive: true });
   fs.writeFileSync(
     path.join(configRoot, "engines.json"),
@@ -82,10 +84,10 @@ export function setup(opts: { appStartedAt?: Date; configRoot?: string; dataRoot
     snapshotGit: async () => "git status --short\n M a.txt\n\ngit diff --stat\n a.txt | 1 +\n 1 file changed, 1 insertion(+)\n",
     gitHead: async () => "abc1234",
   };
-  svc = new TeamService({ configRoot, dataRoot, appStartedAt: opts.appStartedAt ?? new Date(9 * INTERVAL), now: opts.now ?? (() => new Date()), host });
+  svc = new TeamService({ configRoot, dataRoot, home, appStartedAt: opts.appStartedAt ?? new Date(9 * INTERVAL), now: opts.now ?? (() => new Date()), host });
   services.push(svc);
   const exit = (ptyId: string, code = 0) => svc.onPtyExit(ptyId, code, null);
-  return { svc, host, spawns, sent, killed, notes, ended, recorded, place, configRoot, dataRoot, exit };
+  return { svc, host, spawns, sent, killed, notes, ended, recorded, place, configRoot, dataRoot, home, exit };
 }
 
 /** Wait for work the service queues on its own (a shell's program changing). */

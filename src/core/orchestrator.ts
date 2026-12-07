@@ -40,6 +40,7 @@ import {
   plannedId,
   repairJsonObjects,
   resolveSettingsStep,
+  settingsDetailsField,
   SHOW_VIEWS,
   STEP_KINDS,
   type Looking,
@@ -1210,6 +1211,7 @@ export function resolvePlan(raw: RawPlan, context: PlanContext): OrchestratorSte
         ...(item.effort ? { effort: item.effort.trim().toLowerCase() } : {}),
         ...(item.folder ? { folder: item.folder.trim() } : {}),
         asked: resolved.asked,
+        ...settingsDetailsField(resolved.action, context),
       });
     } else if (kind === "key") {
       const target =
