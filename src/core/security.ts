@@ -15,6 +15,7 @@ import {
   type StepUpAction,
   type SurfaceRiskLevel,
 } from "../shared/security.js";
+import { stepUpActionsForPatch } from "../shared/step-up.js";
 
 export { SECURITY_ERRORS, validatePasscodeInput };
 
@@ -231,7 +232,21 @@ export class PasscodeStore {
     });
   }
 
-  async verify(secret: string, at: number = this.now()): Promise<AuthResult> {
+  /** Attempts in the order they came, one at a time. */
+  private attempts: Promise<unknown> = Promise.resolve();
+
+  /**
+   * Check a passcode. One attempt is read, checked and recorded before the next begins: guesses
+   * made at the same moment would otherwise all read the same count, each be checked, and leave
+   * the count at one with no cooldown.
+   */
+  verify(secret: string, at: number = this.now()): Promise<AuthResult> {
+    const attempt = this.attempts.then(() => this.verifyOne(secret, at));
+    this.attempts = attempt.catch(() => undefined);
+    return attempt;
+  }
+
+  private async verifyOne(secret: string, at: number): Promise<AuthResult> {
     const current = this.read();
     if (!current.passcode) {
       return { ok: false, reason: "no-passcode", error: SECURITY_ERRORS.noPasscode };
@@ -276,7 +291,8 @@ export class PasscodeStore {
 /**
  * Determine ALL Step-Up actions required for a single IPC call before mutating state.
  * Multi-action patches (e.g. setting Viby to "never" AND enabling Phone in one `settings.save`)
- * return every required action so callers verify ALL grants before consuming any.
+ * return every required action so callers verify ALL grants before consuming any. What a settings
+ * save needs is in `stepUpActionsForPatch`, which the window and Viby's settings steps share.
  */
 export function requiredStepUpActions(method: string, args: readonly unknown[], current: Settings): Set<StepUpAction> {
   const required = new Set<StepUpAction>();
@@ -292,36 +308,14 @@ export function requiredStepUpActions(method: string, args: readonly unknown[], 
     if (current.security.lockEnabled) required.add("disable-lock");
     return required;
   }
+  if (method === "security.auditClear") {
+    required.add("loosen-security");
+    return required;
+  }
   if (method !== "settings.save") return required;
   const patch = (args[0] && typeof args[0] === "object" ? args[0] : null) as SettingsPatch | null;
   if (!patch) return required;
-
-  if (patch.security) {
-    if (patch.security.lockEnabled === false && current.security.lockEnabled) required.add("disable-lock");
-    if (patch.security.stepUpAuth === false && current.security.stepUpAuth) required.add("disable-lock");
-  }
-  if (patch.orchestrator && patch.orchestrator.mode === "never" && current.orchestrator.mode !== "never") {
-    required.add("viby-never-ask");
-  }
-  if (patch.companion && patch.companion.enabled === true && !current.companion.enabled) {
-    required.add("enable-companion");
-  }
-  if (patch.computerUse) {
-    const nextOn = typeof patch.computerUse.on === "boolean" ? patch.computerUse.on : current.computerUse.on;
-    const nextDesktop = patch.computerUse.desktop ?? current.computerUse.desktop;
-    const curDesktop = current.computerUse.desktop;
-    const curDesktopActive = current.computerUse.on && (curDesktop.see || curDesktop.pointer || curDesktop.keys);
-    const nextDesktopActive = nextOn && (nextDesktop.see || nextDesktop.pointer || nextDesktop.keys);
-    const expandedGrant =
-      nextOn &&
-      ((nextDesktop.see && !curDesktop.see) ||
-        (nextDesktop.pointer && !curDesktop.pointer) ||
-        (nextDesktop.keys && !curDesktop.keys));
-    if ((!curDesktopActive && nextDesktopActive) || expandedGrant) {
-      required.add("enable-desktop-computer-use");
-    }
-  }
-  return required;
+  return stepUpActionsForPatch(patch, current);
 }
 
 // ------------------------------------------------------------------ Security Posture evaluator
@@ -363,7 +357,10 @@ export function evaluatePosture(input: PostureInput): PostureSummary {
     ? { id: "phone", settingsSection: "phone", active: false, level: "off", detailKey: "security.posture.phone.off" }
     : sec.companionReadOnly
       ? { id: "phone", settingsSection: "phone", active: true, level: "safe", detailKey: "security.posture.phone.readOnly", count: pairedPhones }
-      : { id: "phone", settingsSection: "phone", active: true, level: "elevated", detailKey: "security.posture.phone.active", count: pairedPhones };
+      : settings.companion.screen
+        ? // A paired phone has this computer's keyboard and mouse.
+          { id: "phone", settingsSection: "phone", active: true, level: "high", detailKey: "security.posture.phone.screen", count: pairedPhones }
+        : { id: "phone", settingsSection: "phone", active: true, level: "elevated", detailKey: "security.posture.phone.active", count: pairedPhones };
 
   const syncActive = settings.sync.enabled && !sec.strictOffline;
   const syncSurface: PostureSurface = !syncActive
@@ -408,9 +405,11 @@ export function evaluatePosture(input: PostureInput): PostureSummary {
 
   const lockdownActive =
     settings.orchestrator.mode === "plan" &&
+    !settings.orchestrator.web?.on &&
     !cu.on &&
     !settings.companion.enabled &&
     !settings.sync.enabled &&
+    settings.agentTalk.handOff !== "go" &&
     sec.controlSocketPolicy === "off";
 
   return { overall: highest, lockdownActive, surfaces };

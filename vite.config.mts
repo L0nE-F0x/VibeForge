@@ -1,6 +1,7 @@
 import react from "@vitejs/plugin-react";
 import { defineConfig, type Plugin } from "vite";
 import electron from "vite-plugin-electron/simple";
+import { thirdPartyNotices } from "./scripts/licenses.mjs";
 
 /** A strict Content-Security-Policy for the packaged page. Dev keeps Vite's inline HMR scripts working. */
 function contentSecurityPolicy(): Plugin {
@@ -21,11 +22,23 @@ function contentSecurityPolicy(): Plugin {
   };
 }
 
+/** The licences of everything bundled, beside the page they ship with (dist/THIRD-PARTY-LICENSES.txt). */
+function thirdPartyLicenses(): Plugin {
+  return {
+    name: "vibeforge-licenses",
+    apply: "build",
+    generateBundle() {
+      this.emitFile({ type: "asset", fileName: "THIRD-PARTY-LICENSES.txt", source: thirdPartyNotices(process.cwd()) });
+    },
+  };
+}
+
 export default defineConfig({
   base: "./",
   plugins: [
     react(),
     contentSecurityPolicy(),
+    thirdPartyLicenses(),
     electron({
       main: {
         entry: "electron/main.ts",

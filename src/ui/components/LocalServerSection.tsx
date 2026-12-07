@@ -69,7 +69,9 @@ export function LocalServerSection({ local, save }: { local: LocalSettings; save
   const [typingProgram, setTypingProgram] = useState(false);
   const [programDraft, setProgramDraft] = useState(server.program);
   const skipProgramBlurRef = useRef(false);
-  const saveServer = (patch: Partial<LocalServerSettings>) => save({ server: { ...server, ...patch } });
+  // Only what changed: the rest is kept as it is saved, not as this render last saw it, so two
+  // quick edits (a field left by clicking a switch) don't put each other back.
+  const saveServer = (patch: Partial<LocalServerSettings>) => save({ server: patch });
 
   const [start, starting] = useAction(() => call("local.serverStart"), t("local.server.startFailed"));
   const [stop, stopping] = useAction(() => call("local.serverStop"), t("local.server.stopFailed"));
@@ -82,7 +84,7 @@ export function LocalServerSection({ local, save }: { local: LocalSettings; save
     const url = normalizeLocalUrl(local.url);
     // The address follows the kind while it is still one of the usual ones (or empty).
     const follow = kind && kind !== "command" && (!url || PRESET_URLS.has(url));
-    void save({ server: { ...server, kind }, ...(follow ? { url: kindUrl(kind) } : {}) });
+    void save({ server: { kind }, ...(follow ? { url: kindUrl(kind) } : {}) });
   };
 
   const state = view?.state;

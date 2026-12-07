@@ -48,7 +48,7 @@ function collectLeafPaths(obj: Record<string, unknown>, prefix = ""): string[] {
  * Optional fields in `Settings` (absent from `defaultSettings()` until set) + host-backed settings
  * exposed in the Settings panel (`autostart`).
  */
-const EXTRA_SETTINGS_PATHS = ["orchestrator.effort", "autostart"] as const;
+const EXTRA_SETTINGS_PATHS = ["orchestrator.effort", "orchestrator.web.keys", "autostart"] as const;
 
 interface ControllableSettingSpec {
   /** Canonical key documented in `orchestratorRules` and accepted by `resolveSettingsStep`. */
@@ -167,8 +167,8 @@ const CONTROLLABLE_SETTINGS: Record<string, ControllableSettingSpec> = {
   "security.protectedPaths": {
     key: "security.protectedPaths",
     sampleValue: "~/.kube, *.key",
-    seedForInspect: (svc) => svc.saveSettings({ security: { protectedPaths: [...DEFAULT_PROTECTED_PATHS, "~/.kube"] } }),
-    inspectExpect: /protectedPaths=\[[^\]]*~\/\.kube/,
+    seedForInspect: (svc) => svc.saveSettings({ security: { protectedPaths: [...DEFAULT_PROTECTED_PATHS, "~/.vault"] } }),
+    inspectExpect: /protectedPaths=\[[^\]]*~\/\.vault/,
     verifyApplied: (svc) => JSON.stringify(svc.getSettings().security.protectedPaths) === JSON.stringify(["~/.kube", "*.key"]),
   },
   "security.lockEnabled": {
@@ -760,7 +760,9 @@ const DELIBERATELY_EXCLUDED_SETTINGS: Record<string, string> = {
   "companion.port": "settings.json-only server port; not editable in the Settings panel UI.",
   "companion.token": "Phone pairing secret (sealed in OS keyring); never exposed to or edited by Viby.",
   "companion.devices": "Authenticated paired phone device hashes; user-only device management.",
-  "orchestrator.web.key": "Web search service API key (sealed in OS keyring); never exposed to or edited by Viby.",
+  "companion.screen": "Remote Screen hands a paired phone the whole desktop (keyboard, mouse, lock, shut down); user-only in Settings → Phone.",
+  "orchestrator.web.key": "3.24.0's one web search key, moved into orchestrator.web.keys on first read; never exposed to or edited by Viby.",
+  "orchestrator.web.keys": "Each web search service's own API key (sealed in OS keyring); never exposed to or edited by Viby.",
   "orchestrator.web.url": "SearXNG address, where Viby's searches are sent: user-only, so nothing Viby reads can redirect its searches.",
 };
 
@@ -985,6 +987,9 @@ describe("Viby security, risk gating, user-only boundaries, and runtime guards",
       ["companion.token", ""],
       ["pairingCode", "reset"],
       ["companion.devices", "clear"],
+      ["companion.screen", "on"],
+      ["remoteScreen", "on"],
+      ["phone.screen", "on"],
     ] as const;
 
     for (const [target, prompt] of blocked) {
@@ -1044,6 +1049,10 @@ describe("Viby security, risk gating, user-only boundaries, and runtime guards",
       ["local.server.program", "/opt/llama-server", baseCtx],
       ["local.server.extraArgs", "-c 32768", baseCtx],
       ["local.server.command", "~/AI/start.sh", baseCtx],
+      ["local.server.models", "~/AI/models", baseCtx],
+      ["local.server.presets", "~/AI/presets.ini", baseCtx],
+      // A new key for dictation is a new global shortcut.
+      ["voice.keys", "Alt+D", baseCtx],
     ];
     for (const [target, prompt, ctx] of highRiskCases) {
       const s = settingsStep(target, prompt);
@@ -1075,7 +1084,6 @@ describe("Viby security, risk gating, user-only boundaries, and runtime guards",
       ["local.model", "qwen3:32b", baseCtx],
       ["local.harness", "opencode", baseCtx],
       ["local.server.managed", "connect", baseCtx],
-      ["voice.keys", "Alt+D", baseCtx],
     ];
     for (const [target, prompt, ctx] of lowRiskCases) {
       const s = settingsStep(target, prompt);
@@ -1153,7 +1161,9 @@ describe("Viby security, risk gating, user-only boundaries, and runtime guards",
       error: "Blocked by Protected Paths in Settings → Security.",
     });
 
-    // 6, 7, 8. Protected paths add / remove / reset work end-to-end and audit
+    // 6, 7, 8. Protected paths add / remove / reset work end-to-end and audit. Removing and
+    // resetting ask the passcode under Step-Up Auth (step-up-coverage.test.ts), so it is off here.
+    stepUpActive = false;
     await h.svc.orchestratorAsk("add kube to protected paths");
     turn = h.svc.orchestratorView().turns.at(-1)!;
     await h.svc.orchestratorRun(turn.id);

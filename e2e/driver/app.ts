@@ -172,6 +172,8 @@ export class App {
     const { paths, opts } = this;
     const headless = process.env.E2E_HEADLESS !== "0";
     const args = [...(opts.mainProcess ? ["--inspect=0"] : []), ROOT, `--user-data-dir=${paths.profile}`, "--remote-debugging-pipe", "--force-device-scale-factor=1", "--lang=en-US"];
+    // A scenario never reaches the keyring of whoever runs it: secrets stay in the scratch profile's own file.
+    args.push("--password-store=basic");
     if (needsNoSandbox()) args.push("--no-sandbox");
     if (headless) args.push("--ozone-platform=headless");
     const env: NodeJS.ProcessEnv = {};

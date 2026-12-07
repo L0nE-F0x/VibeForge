@@ -2,12 +2,15 @@ import fs from "node:fs";
 import path from "node:path";
 import { readJson, writeFileAtomic } from "../src/core/fsx.js";
 import { describeError } from "../src/core/log.js";
+import type { VibyWebKeyService } from "../src/core/types.js";
 import { KEYRING_TOKEN_SENTINEL, type KeyringBackend, type KeyringStatus } from "../src/shared/security.js";
 
 export const KEYRING_FILE = "keyring.json";
 export const COMPANION_TOKEN_KEY = "companion.token";
-/** Viby's web search service API key (Brave, Tavily). */
+/** 3.24.0's one web search key, for whichever service was picked. Only read now, to move it. */
 export const WEB_SEARCH_KEY = "viby.web.key";
+/** Where one search service's API key (Brave, Tavily) is kept: each has its own. */
+export const webSearchKeyName = (service: VibyWebKeyService): string => `${WEB_SEARCH_KEY}.${service}`;
 
 const REAL_COMPANION_TOKEN = /^vf_[0-9a-f]{32}$/;
 
@@ -21,6 +24,11 @@ export interface SafeStorageLike {
 
 export interface KeyringOptions {
   configRoot: string;
+  /**
+   * What the session's Secret Service said before Electron was ready (keyring-select.ts), where it
+   * was asked: "unknown" on desktops where Chromium picks its keyring by itself.
+   */
+  found?: "unlocked" | "locked" | "none" | "unknown";
   /** Supplied after `app.whenReady()` in Electron, or injected in tests. */
   safeStorage?: SafeStorageLike | null;
   platform?: NodeJS.Platform;
@@ -59,12 +67,16 @@ export class Keyring {
   private initialized = false;
   private available = false;
   private backend: KeyringBackend = "fallback-file";
+  private readonly found: "unlocked" | "locked" | "none" | "unknown";
+  /** A keyring exists but isn't the one in use: locked, or it failed when tried. */
+  private unusable = false;
 
   constructor(opts: KeyringOptions) {
     this.file = path.join(opts.configRoot, KEYRING_FILE);
     this.platform = opts.platform ?? process.platform;
     this.storage = opts.safeStorage ?? null;
     this.log = opts.log;
+    this.found = opts.found ?? "unknown";
   }
 
   /**
@@ -98,6 +110,9 @@ export class Keyring {
     if (!encryptionAvailable) {
       this.available = false;
       this.backend = backend === "basic_text" ? "basic_text" : "fallback-file";
+      // A keyring answered on the bus, or Chromium chose a real one, and still no key came out of it.
+      this.unusable = this.found === "locked" || this.found === "unlocked" || (this.platform === "linux" && VALID_LINUX_BACKENDS.has(backend));
+      if (this.unusable) this.log?.warn("Keyring: a system keyring was found but could not be used (it may be locked); local secrets stay in owner-only files");
       return this.status();
     }
     if (this.platform === "linux") {
@@ -109,8 +124,25 @@ export class Keyring {
         return this.status();
       }
     }
+    // Tried once for real: a keyring that says yes and then fails would lose what is sealed in it.
+    let why = "it gave back something else";
+    let sealed = false;
+    try {
+      sealed = api.decryptString(api.encryptString("vibeforge")) === "vibeforge";
+    } catch (error) {
+      why = describeError(error).split("\n")[0];
+    }
+    if (!sealed) {
+      this.available = false;
+      this.backend = "fallback-file";
+      this.unusable = true;
+      this.log?.warn(`Keyring: the system keyring could not seal a test value (${why}); local secrets stay in owner-only files`);
+      return this.status();
+    }
     this.available = true;
     this.backend = backend;
+    this.unusable = false;
+    this.log?.info(`Keyring: local secrets are sealed with the system keyring (${backend})`);
     return this.status();
   }
 
@@ -200,6 +232,7 @@ export class Keyring {
       backend: this.backend,
       storedKeys: active ? this.storedKeys() : [],
       usingFallback: !active,
+      foundButUnused: !active && this.unusable,
     };
   }
 
@@ -234,23 +267,30 @@ export class Keyring {
   }
 
   /**
-   * Seal Viby's web search API key, returning `KEYRING_TOKEN_SENTINEL` for `settings.json`; without
+   * Seal one search service's API key, returning `KEYRING_TOKEN_SENTINEL` for `settings.json`; without
    * a real OS keyring the key itself, kept in the `0o600` settings file.
    */
-  sealWebSearchKey(key: string): string {
+  sealWebSearchKey(key: string, service: VibyWebKeyService): string {
     if (!key || key === KEYRING_TOKEN_SENTINEL) return key;
     if (!this.isAvailable) return key;
-    return this.setSecret(WEB_SEARCH_KEY, key) ? KEYRING_TOKEN_SENTINEL : key;
+    return this.setSecret(webSearchKeyName(service), key) ? KEYRING_TOKEN_SENTINEL : key;
   }
 
-  /** The web search key from `settings.json`'s value; never the sentinel itself ("" when it can't be unsealed). */
-  resolveWebSearchKey(stored: string): string {
+  /** One service's key from `settings.json`'s value; never the sentinel itself ("" when it can't be unsealed), and never another service's. */
+  resolveWebSearchKey(stored: string, service: VibyWebKeyService): string {
     if (!stored) return "";
-    if (stored === KEYRING_TOKEN_SENTINEL) return this.getSecret(WEB_SEARCH_KEY) ?? "";
+    if (stored === KEYRING_TOKEN_SENTINEL) return this.getSecret(webSearchKeyName(service)) ?? "";
     return stored;
   }
 
-  clearWebSearchKey(): void {
+  clearWebSearchKey(service: VibyWebKeyService): void {
+    this.deleteSecret(webSearchKeyName(service));
+  }
+
+  /** 3.24.0's one sealed key, taken out of the keyring for good so it can be given to the service it belongs to. */
+  takeLegacyWebSearchKey(): string {
+    const key = this.getSecret(WEB_SEARCH_KEY) ?? "";
     this.deleteSecret(WEB_SEARCH_KEY);
+    return key;
   }
 }

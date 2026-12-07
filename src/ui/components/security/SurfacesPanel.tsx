@@ -68,7 +68,7 @@ export function SurfacesPanel({
           <div className="vstack grow" style={{ gap: 2 }}>
             <span className="field-label">{t("security.keyring.title")}</span>
             <span className="faint" style={{ fontSize: "var(--fs-sm)" }}>
-              {t(keyringActive ? "security.keyring.activeHint" : "security.keyring.fallbackHint")}
+              {t(keyringActive ? "security.keyring.activeHint" : keyring.foundButUnused ? "security.keyring.unusableHint" : "security.keyring.fallbackHint")}
             </span>
           </div>
           <Chip tone={keyringActive ? "ok" : "info"}>

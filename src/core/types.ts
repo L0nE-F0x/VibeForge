@@ -358,6 +358,9 @@ export interface OrchestratorSettings {
  */
 export type VibyWebSearch = "planner" | "brave" | "tavily" | "searxng";
 
+/** The search services that take an API key. */
+export type VibyWebKeyService = "brave" | "tavily";
+
 /** Viby's web access: whether it may search and read public pages, and how it searches. */
 export interface VibyWebSettings {
   on: boolean;
@@ -365,10 +368,16 @@ export interface VibyWebSettings {
   /** A SearXNG instance's address (searxng only). */
   url: string;
   /**
-   * The search service's API key (brave, tavily). In settings.json it is the keyring sentinel when the
-   * OS keyring holds it; the window only ever sees that sentinel, never the key.
+   * 3.24.0's one key for whichever service was picked. Read once more: it moves into `keys`, under
+   * the service it belongs to, and is empty from then on.
    */
   key: string;
+  /**
+   * Each search service's own API key, so one service's key is never sent to another. In
+   * settings.json a key is the keyring sentinel when the OS keyring holds it; the window only ever
+   * sees that sentinel, never the key. Missing when no key is saved.
+   */
+  keys?: Partial<Record<VibyWebKeyService, string>>;
 }
 
 /** What Viby may do in one place on the screen. */
@@ -423,6 +432,11 @@ export interface CompanionSettings {
   nudges: string[];
   /** Phones paired with a key of their own; only a hash of each key is kept (decision D18). */
   devices?: CompanionDevice[];
+  /**
+   * Remote Screen: paired phones may see and control this computer's whole desktop (keyboard, mouse,
+   * lock, shut down). Off until a person turns it on in Settings → Phone; Viby can't.
+   */
+  screen: boolean;
 }
 
 /** A paired phone. */
@@ -598,6 +612,8 @@ export type Topic =
   | "voice"
   | "orchestrator"
   | "sync"
+  /** Token counts pooled from paired machines arrived, went, or were switched on or off. */
+  | "usage"
   /** The Local AI server VibeForge starts: starting, running, stopped, or what it printed. */
   | "localServer"
   /** Security lock, posture, privacy mode, keyring, or audit log changed. */

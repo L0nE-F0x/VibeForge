@@ -49,6 +49,8 @@ function freePort(): Promise<number> {
 
 interface Machine {
   name: string;
+  /** The loopback port its Syncthing listens on. */
+  port: number;
   home: string;
   desk: SyncDesk;
   engine: Syncthing;
@@ -69,6 +71,7 @@ async function machine(name: string, base: string): Promise<Machine> {
   const store = new Store(path.join(base, name, "config"), path.join(base, name, "store"));
   const made: Partial<Machine> = {
     name,
+    port,
     home,
     workspaces: [],
     live: [],
@@ -179,6 +182,13 @@ describe.skipIf(!have)("workspace sync between two machines, with the real Synct
     // Each learns the other's name from the note they keep between them.
     await until("names", async () => (await b.desk.view()).machines[0]?.name === "Desk" && (await a.desk.view()).machines[0]?.name === "Lap");
     expect((await a.desk.view()).requests).toEqual([]);
+    // And where the other listens. Desk had only the port Lap's request came from; 3.24.0 saved the
+    // usual 22737 instead for any port this high, and these two dialled whatever VibeForge was
+    // running on the machine the tests ran on.
+    await until("Lap's own address on Desk", async () => (await a.engine.devices()).find((device) => device.id === b.engine.id)?.addresses.includes(`tcp://127.0.0.1:${b.port}`));
+    for (const one of [a, b]) {
+      for (const device of await one.engine.devices()) expect(device.addresses.join(" ")).not.toContain(":22737");
+    }
   }, 120_000);
 
   it("shares a workspace: an offer on the other machine, taken up into a folder there", async () => {
@@ -336,7 +346,11 @@ describe.skipIf(!have)("workspace sync between two machines, with the real Synct
     a.store.writeMemory("reviewer", "- one\n");
     await a.desk.setLibrarySync("agent", "reviewer", true);
     // Lap has Site as a workspace (taken up from Desk earlier) and no Grok.
-    const got = await until("the agent on Lap", () => b.store.getAgent("reviewer")?.places.length && b.store.getAgent("reviewer"));
+    // The agent's record can land a moment before its skill does, and takes the skill up once it is there.
+    const got = await until("the agent on Lap, with its skill", () => {
+      const agent = b.store.getAgent("reviewer");
+      return agent?.places.length && agent.skills.length ? agent : null;
+    });
     expect(got).toMatchObject({ name: "Reviewer", brief: "Review the change.", places: [onB], skills: ["tests"], engine: "claude" });
     expect(b.store.getSkill("tests")?.body).toBe("Run npm test.");
     expect(b.store.readMemory("reviewer")).toBe("- one\n");

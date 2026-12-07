@@ -35,6 +35,8 @@ import {
   plannedFolder,
   resolveLocalReflex,
   resolveSettingsStep,
+  engineForPlan,
+  settingsDetailsField,
   sessionGone,
   settingsFingerprint,
   shouldAutoRunPlan,
@@ -156,8 +158,9 @@ import {
   type LocalChatMessage,
 } from "../local.js";
 import { vibyLocalModel, vibyPlanner } from "../../shared/local.js";
-import { KEYRING_TOKEN_SENTINEL } from "../../shared/security.js";
-import { cleanWebUrl, normalizeWebAction, urlSeenIn, vibyWeb } from "../../shared/web.js";
+import { KEYRING_TOKEN_SENTINEL, SECURITY_ERRORS } from "../../shared/security.js";
+import { cleanWebUrl, isWebKeyService, normalizeWebAction, vibyWeb, webKeyFor } from "../../shared/web.js";
+import { SeenAddresses, stillFromReading } from "./orchestrator-reading.js";
 import { plannerSearches, runWebStep, webHttp, type WebCliRunner, type WebHttp, type WebStepDeps } from "../web.js";
 import type { RoutineDesk } from "./routines.js";
 import type { RunDesk } from "./runs.js";
@@ -185,9 +188,9 @@ const CONTEXT_TTL_MS = 1500;
 const MAX_INSPECT_ROUNDS = 3;
 /** Steps that only read, carried out at once in a turn with their findings handed back to the planner. */
 const OBSERVE_KINDS: ReadonlySet<string> = new Set(["lookup", "inspect", "web"]);
-/** Whether a plan opens a web page whose address is in none of `seen` (what the person said, what was read). */
-function opensUnseenPage(steps: readonly OrchestratorStep[], seen: readonly string[]): boolean {
-  return steps.some((step) => step.kind === "web" && normalizeWebAction(step.action, step.target, step.prompt) === "fetch" && !urlSeenIn(step.target, seen));
+/** Whether a plan opens a web page whose address isn't among `seen` (what the person said, what came from outside). */
+function opensUnseenPage(steps: readonly OrchestratorStep[], seen: SeenAddresses): boolean {
+  return steps.some((step) => step.kind === "web" && normalizeWebAction(step.action, step.target, step.prompt) === "fetch" && !seen.has(step.target || step.prompt));
 }
 
 /** How each kind of finding is introduced to the planner. */
@@ -664,7 +667,7 @@ export class OrchestratorDesk {
     if (this.themesCache && now - this.themesCache.at < THEMES_CACHE_MS) return this.themesCache.ids;
     let ids: string[] = [];
     try {
-      ids = listThemes().themes.map((t) => t.id);
+      ids = listThemes(this.core.options.home).themes.map((t) => t.id);
     } catch {
       ids = [];
     }
@@ -798,7 +801,7 @@ export class OrchestratorDesk {
     const memory = boundedVibyMemory(this.core.options.configRoot);
     return {
       workspaces,
-      engines: listedEngines.map((row) => ({ id: row.id, label: row.label, available: row.available, bin: row.bin })),
+      engines: listedEngines.map(engineForPlan),
       ...(defaultEngine ? { defaultEngine } : {}),
       running,
       copies: copies.map((item) => ({ id: item.id, name: item.name, branch: item.branch, workspace: names.get(item.workspaceId) ?? item.workspaceId })),
@@ -843,7 +846,7 @@ export class OrchestratorDesk {
     }
 
     const hostVoice = this.core.options.host.voiceStatus?.();
-    const home = os.homedir();
+    const home = this.core.options.home ?? os.homedir();
     const dataRoot = this.core.options.dataRoot;
     const models = hostVoice ? hostVoice.models : scanVoiceModels(home, dataRoot);
     const voices = hostVoice ? hostVoice.voices : scanPiperVoices(home, dataRoot);
@@ -868,6 +871,7 @@ export class OrchestratorDesk {
       : pickVoice(voices, all.voice.speaker, all.language === "system" ? "en" : all.language);
 
     const availableThemes = this.listThemesCached();
+    const listens = activeModelPath ? listenLanguage(activeModelPath, all.voice.language) : all.voice.language;
 
     return {
       viby: {
@@ -915,7 +919,9 @@ export class OrchestratorDesk {
           recorder,
           piper: Boolean(piper),
         },
-        language: activeModelPath ? listenLanguage(activeModelPath, all.voice.language) : all.voice.language,
+        language: listens,
+        // An English-only model listens in English whatever is saved: both are said, so a change Viby made isn't taken for one that failed.
+        ...(listens !== all.voice.language ? { pickedLanguage: all.voice.language } : {}),
         talkBack: all.voice.talkBack,
         talkOver: all.voice.talkOver,
         activeSpeaker: activeSpeakerPath ? voiceName(activeSpeakerPath) : "",
@@ -945,7 +951,7 @@ export class OrchestratorDesk {
         quotaAlerts: all.quotaAlerts,
         activity: all.activity,
         checkUpdates: all.checkUpdates,
-        companion: { enabled: all.companion.enabled, port: all.companion.port, nudges: [...all.companion.nudges] },
+        companion: { enabled: all.companion.enabled, port: all.companion.port, nudges: [...all.companion.nudges], screen: all.companion.screen },
         sync: { enabled: all.sync.enabled, name: all.sync.name },
         agentTalk: { ...all.agentTalk },
         keepRuns: { ...all.keepRuns },
@@ -1171,6 +1177,8 @@ export class OrchestratorDesk {
       const pStartedAt = Date.now();
       if (plannerKind === "local") {
         if (!localBrain) return null;
+        // Strict Offline: a Local AI server on another computer is the network too, so nothing is sent to it.
+        if (this.core.localBlockedOffline(localBrain.url)) return { code: 1, stdout: "", stderr: SECURITY_ERRORS.offlineBlocked, timedOut: false };
         this.lastLocalRulesTokens = Math.ceil(rules.length / 4);
         const localImages: LocalBrainImage[] = turnImages.map((img) => ({ mediaType: img.mediaType, base64: img.base64 }));
         const messages = buildLocalBrainMessages(
@@ -1342,10 +1350,12 @@ export class OrchestratorDesk {
     const chainSummaries: string[] = [];
     const seenChecks = new Set<string>();
     const checkKey = (step: OrchestratorStep) => `${step.kind}:${step.action ?? ""}:${step.workspaceId}:${step.target}:${step.prompt}`;
-    // Everything read lately, in full: a web page is opened only when its address is in what the
-    // person said or in something read here (search results, a page's links, a file), so what Viby
-    // read can't make it send what it knows to an address of its own making.
-    const readTexts: string[] = [words, ...this.recentReadings()];
+    // A web page is opened only when its address is in what the person said or came from outside
+    // (search results, a page's links, a file), so what Viby read can't make it send what it knows
+    // to an address of its own making. What the planner writes, here and in each answer below,
+    // never counts, however it comes back.
+    const seenAddresses = this.seenAddresses([words]);
+    seenAddresses.wrote(plan.say, plan.steps, steps);
     const epoch = this.runEpoch;
     // Observe-then-act loop (up to MAX_INSPECT_ROUNDS): executes leading instant actions
     // (such as focus-window/show) + trailing lookup/inspect steps and feeds findings and
@@ -1361,7 +1371,7 @@ export class OrchestratorDesk {
         leading.length > 0 &&
         !(
           leading.every((step) => !step.after && (step.kind === "computer" || step.kind === "show" || step.kind === "workbench")) &&
-          shouldAutoRunPlan(leading, currentContext, { mode, fromReading: checks.length > 0, said: words })
+          shouldAutoRunPlan(leading, currentContext, { mode, fromReading: checks.length > 0 || stillFromReading(leading, words, this.conversation.turns, isReadOnlyStep), said: words })
         )
       ) {
         break;
@@ -1409,10 +1419,11 @@ export class OrchestratorDesk {
       this.setActivity({ kind: freshSteps[0].kind, label: this.stepActivityLabel(freshSteps[0], currentContext) });
       const results = await Promise.all(
         freshSteps.map((step) =>
-          step.kind === "lookup" ? this.lookup(step.prompt) : step.kind === "web" ? this.web(step, readTexts, signal) : this.inspect(step),
+          step.kind === "lookup" ? this.lookup(step.prompt) : step.kind === "web" ? this.web(step, seenAddresses, signal) : this.inspect(step),
         ),
       );
-      for (const res of results) readTexts.push(res.details);
+      // The addresses each finding brought from outside, kept on its check for the turns after.
+      const brought = results.map((res, idx) => (freshSteps[idx].kind === "web" ? seenAddresses.fromWeb((res as { seen?: string[] }).seen) : seenAddresses.fromReading(res.details)));
       this.setActivity(null);
       if (signal.aborted) return;
       const currentCopies = currentContext.copies ?? copies;
@@ -1426,6 +1437,7 @@ export class OrchestratorDesk {
             label: this.stepActivityLabel(step, currentContext),
             summary: results[idx].summary,
             details: results[idx].details.slice(0, 6000),
+            seen: brought[idx],
             ...(session ? { ptyId: session.ptyId, workspaceId: session.workspaceId } : step.workspaceId ? { workspaceId: step.workspaceId } : {}),
             ...(copy ? { copyId: copy.id } : {}),
           };
@@ -1466,6 +1478,7 @@ export class OrchestratorDesk {
           this.conversation.memoryKey = memoryFingerprint(currentContext.memory ?? "");
           steps = resolvePlan(plan, currentContext);
           unknownKinds = droppedKinds(plan.steps);
+          seenAddresses.wrote(plan.say, plan.steps, steps);
           followed = true;
         }
       }
@@ -1515,11 +1528,14 @@ export class OrchestratorDesk {
     // steering the plan: under "go", low-risk computer actions the person asked for still auto-run
     // (pointing where the screen shows; typing and shortcuts only from their own words), while
     // code-writing / destructive actions stay guarded (decision D1).
-    const readSomething = checks.length > 0 || carried;
+    // What it read stays with the planner after the turn it read it in: for the person's next few
+    // messages a step they don't name themselves is still made from it.
+    const lingering = !checks.length && !carried && stillFromReading(steps, words, this.conversation.turns, isReadOnlyStep);
+    const readSomething = checks.length > 0 || carried || lingering;
     // A page whose address came from neither the person nor anything read waits for their Go (unless they never want to be asked).
     const willAutoRun =
       ready &&
-      (mode === "never" || !opensUnseenPage(steps, readTexts)) &&
+      (mode === "never" || !opensUnseenPage(steps, seenAddresses)) &&
       !unknownKinds.length &&
       shouldAutoRunPlan(steps, checked, {
         mode,
@@ -1545,7 +1561,7 @@ export class OrchestratorDesk {
     const answered = this.answer({
       text: plan.say,
       ...(combinedChecks.length ? { checks: combinedChecks } : {}),
-      ...(carried ? { fromReading: true } : {}),
+      ...(carried || lingering ? { fromReading: true } : {}),
       steps: finalSteps,
       plan: "waiting",
       ...(plan.hangup ? { hangup: true } : {}),
@@ -1598,7 +1614,7 @@ export class OrchestratorDesk {
       why = "fix";
     } else if (mode === "never" || directGo) {
       why = null;
-    } else if (checks.length > 0 || opensUnseenPage(steps, [words, this.askedFor(waiting), ...this.recentReadings()])) {
+    } else if (checks.length > 0 || opensUnseenPage(steps, this.seenAddresses([words, this.askedFor(waiting)]))) {
       why = "read";
     } else if (inPlaceDirty || steps.some((step) => isHighRiskStep(step, context))) {
       why = "risky";
@@ -1713,6 +1729,8 @@ export class OrchestratorDesk {
     if (engineId === LOCAL_ENGINE_ID) {
       const { url, model, vibyModel } = this.core.store.readSettings().local;
       if (!url) return [vibyModel || model].filter(Boolean);
+      // Strict Offline: a server on another computer isn't asked; the models already known are offered.
+      if (this.core.localBlockedOffline(url)) return this.models.get(LOCAL_ENGINE_ID) ?? [vibyModel || model].filter(Boolean);
       const probe = await probeLocalServer(url);
       this.core.recordLocalProbe(probe);
       const ids = probe.models.map((item) => item.id);
@@ -1939,9 +1957,13 @@ export class OrchestratorDesk {
         return { handled: true, reply: msg };
       }
     }
-    if (reflex.tag === "trust" && this.settings().mode !== "never" && isHighRiskStep(steps[0], effectiveContext)) {
+    const mode = this.settings().mode;
+    const trustHeld = reflex.tag === "trust" && mode !== "never" && isHighRiskStep(steps[0], effectiveContext);
+    // Under "ask for everything" a quick change is an action like any other and gets its card;
+    // opening a view and reading wait for nothing.
+    if (trustHeld || (mode === "plan" && !steps.every(isReadOnlyStep))) {
       for (const item of this.conversation.turns) if (item.plan === "waiting") item.plan = "replaced";
-      const reply = `${reflex.label} is waiting on an approval prompt; say Go or press Go to confirm.`;
+      const reply = trustHeld ? `${reflex.label} is waiting on an approval prompt; say Go or press Go to confirm.` : "Say Go or press Go to confirm.";
       this.answer({ text: reply, steps, plan: "waiting" });
       const metric = {
         at: this.core.now().toISOString(),
@@ -2047,6 +2069,7 @@ export class OrchestratorDesk {
     const nextStep: OrchestratorStep = { ...current, ...clean };
     if (nextStep.kind === "settings") {
       const agents = this.core.store.listAgents().map((item) => ({ id: item.id, name: item.name }));
+      const checked = { engines: this.core.listEngines().map(engineForPlan), agents, settings: this.buildSettingsContext() };
       const resolved = resolveSettingsStep(
         {
           target: nextStep.target,
@@ -2059,13 +2082,13 @@ export class OrchestratorDesk {
           name: nextStep.name,
           options: nextStep.options,
         },
-        {
-          engines: this.core.listEngines().map((row) => ({ id: row.id, label: row.label, available: row.available, bin: row.bin })),
-          agents,
-          settings: this.buildSettingsContext(),
-        },
+        checked,
       );
       nextStep.asked = resolved.asked;
+      // What the card lists under the step follows the edit too.
+      const { details } = settingsDetailsField(resolved.action, checked);
+      if (details) nextStep.details = details;
+      else delete nextStep.details;
     }
     steps[at] = nextStep;
     this.save();
@@ -2116,6 +2139,21 @@ export class OrchestratorDesk {
     const step = this.conversation.turns.find((turn) => turn.id === copy.turnId)?.steps?.find((item) => item.id === copy.stepId);
     if (!step) return;
     step.outcome = outcome;
+    this.save();
+  }
+
+  /**
+   * Emergency Lockdown: stop the answer being waited for and every plan being carried out. The
+   * step loop sees the new epoch and runs nothing more; steps it hadn't reached are skipped.
+   */
+  halt(): void {
+    this.stopThinking();
+    this.cancelInFlight();
+    for (const turn of this.conversation.turns) {
+      if (turn.plan !== "running") continue;
+      turn.plan = "cancelled";
+      for (const step of turn.steps ?? []) if (step.state === "planned") step.state = "skipped";
+    }
     this.save();
   }
 
@@ -2790,17 +2828,18 @@ export class OrchestratorDesk {
   }
 
   /**
-   * Search the web or read one public page (read-only). `seen` is what the person said and what was
-   * read lately: a page whose address isn't in it isn't opened, and the planner hears why. Null
-   * when the person said Go to this very step.
+   * Search the web or read one public page (read-only). `seen` holds what the person said and
+   * what came from outside lately: a page whose address isn't in it isn't opened, and the planner
+   * hears why. Null when the person said Go to this very step. What comes back names the
+   * addresses the web itself gave (`seen`); a refusal names none.
    */
-  async web(step: OrchestratorStep, seen: readonly string[] | null, signal?: AbortSignal): Promise<{ summary: string; details: string; failed?: boolean }> {
+  async web(step: OrchestratorStep, seen: SeenAddresses | null, signal?: AbortSignal): Promise<{ summary: string; details: string; failed?: boolean; seen?: string[] }> {
     const action = normalizeWebAction(step.action, step.target, step.prompt);
     const address = cleanWebUrl(step.target || step.prompt).url ?? step.target;
-    if (action === "fetch" && seen && !urlSeenIn(address, seen)) {
+    if (action === "fetch" && seen && !seen.has(address)) {
       return {
         summary: "Not opened",
-        details: `Not opened: ${address} isn't in what the person said or in anything read lately (search results, a page's links). Search for it first, or ask the person for the address.`,
+        details: `Not opened: ${address} isn't in what the person said, and it didn't come from search results, a page's links or anything else read before you named it. Search for what you need, or ask the person to give the address themselves.`,
         failed: true,
       };
     }
@@ -2816,10 +2855,11 @@ export class OrchestratorDesk {
       web,
       offline: Boolean(this.core.options.host.isStrictOffline?.() || all.security.strictOffline),
       scrub: all.security.secretScrubbing,
+      // The key of the service that is picked, and of no other.
       key: () => {
-        const stored = web.key;
-        if (!stored) return "";
-        const resolved = this.core.options.host.webSearchKey?.(stored);
+        const stored = webKeyFor(web);
+        if (!stored || !isWebKeyService(web.search)) return "";
+        const resolved = this.core.options.host.webSearchKey?.(stored, web.search);
         if (resolved !== undefined) return resolved;
         return stored === KEYRING_TOKEN_SENTINEL ? "" : stored;
       },
@@ -2838,16 +2878,13 @@ export class OrchestratorDesk {
     const offline = Boolean(this.core.options.host.isStrictOffline?.() || all.security.strictOffline);
     const row = plannerId && plannerId !== LOCAL_ENGINE_ID ? this.core.store.readEngineRows().find((item) => item.id === plannerId) : undefined;
     const plannerCan = Boolean(row && plannerSearches(brainKind(row)));
-    const serviceReady = web.search === "searxng" ? Boolean(web.url) : web.search !== "planner" && Boolean(web.key);
+    const serviceReady = web.search === "searxng" ? Boolean(web.url) : Boolean(webKeyFor(web));
     return { on: web.on && !offline, setting: web.on, offline, search: web.search, canSearch: plannerCan || serviceReady };
   }
 
-  /** The findings of the last few turns' checks, for whether a page's address was seen. */
-  private recentReadings(): string[] {
-    return this.conversation.turns
-      .slice(-12)
-      .flatMap((turn) => [turn.from === "you" ? turn.text : "", ...(turn.checks ?? []).map((check) => check.details)])
-      .filter(Boolean);
+  /** The addresses a web step may open now: in `said` or the person's last messages, or brought from outside by the last few turns' findings. */
+  private seenAddresses(said: readonly string[]): SeenAddresses {
+    return new SeenAddresses(said, this.conversation.turns);
   }
 
   private watchFirstPrompt(ptyId: string): void {

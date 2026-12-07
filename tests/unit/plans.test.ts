@@ -258,6 +258,24 @@ describe("plan limits", () => {
     expect(network.calls.filter((call) => call.host === "cli-chat-proxy.grok.com")).toHaveLength(1);
     expect(network.calls.some((call) => call.headers.Authorization === `Bearer ${cursor}`)).toBe(false);
 
+    // A login with time left on it goes before one that names no end (an older Grok's leftover), wherever each is stored.
+    const undated = `u${"a".repeat(39)}`;
+    write(path.join(home, ".grok", "auth.json"), {
+      "https://auth.x.ai::leftover": { key: undated, oidc_issuer: "https://auth.x.ai" },
+      "https://auth.x.ai::client": { key: xai, oidc_issuer: "https://auth.x.ai", expires_at: inHours(2) },
+    });
+    const fresh = fakeNetwork();
+    await new PlanWatcher({ home, file: path.join(home, "plans-fresh.json"), now: () => NOW, fetch: fresh.fetch, env: {} }).summary({ network: true, local: [] });
+    expect(fresh.calls.find((call) => call.host === "cli-chat-proxy.grok.com")?.headers.Authorization).toBe(`Bearer ${xai}`);
+    // And one that names no end goes before one that ran out.
+    write(path.join(home, ".grok", "auth.json"), {
+      "https://auth.x.ai::client": { key: xai, oidc_issuer: "https://auth.x.ai", expires_at: inHours(-1) },
+      "https://auth.x.ai::leftover": { key: undated, oidc_issuer: "https://auth.x.ai" },
+    });
+    const leftover = fakeNetwork();
+    await new PlanWatcher({ home, file: path.join(home, "plans-leftover.json"), now: () => NOW, fetch: leftover.fetch, env: {} }).summary({ network: true, local: [] });
+    expect(leftover.calls.find((call) => call.host === "cli-chat-proxy.grok.com")?.headers.Authorization).toBe(`Bearer ${undated}`);
+
     // The cursor session alone is not a billing login, so Grok drops off the list.
     write(path.join(home, ".grok", "auth.json"), {
       "cursor::session": { key: cursor, oidc_issuer: "https://cursor.com", expires_at: inHours(24 * 40) },

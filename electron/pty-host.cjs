@@ -195,6 +195,8 @@ function closeSink(sink, done) {
     })
     .finally(() => {
       if (sink.scrollFd != null) {
+        // The last line may still be waiting to be scrubbed whole.
+        scrollback.flushScrollback(sink, say);
         try {
           fs.closeSync(sink.scrollFd);
         } catch {

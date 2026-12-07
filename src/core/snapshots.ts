@@ -14,7 +14,8 @@ import { isCommitId, repoRoot, withRepoLock } from "./worktrees.js";
 // hidden git objects under refs/vibeforge/runs/<run>/<tag>/{start,end} in the person's repository.
 // They let "Put files back as before this run" bring back what the run changed. They never touch
 // the person's index, HEAD or history, and they hold raw bytes: no clean or smudge filter (Git
-// LFS and the like) ever runs, so nothing is downloaded and nothing else is started.
+// LFS and the like) ever runs, so nothing is downloaded and nothing else is started. Two weeks
+// after a snapshot's refs go (its run deleted, or 30 days old), what it alone held goes from `.git`.
 
 /** New untracked files larger than this are left out of snapshots and remembered so restore leaves them alone. */
 export const SNAPSHOT_NEW_FILE_LIMIT = 20 * 1024 * 1024;
@@ -24,6 +25,11 @@ export const SNAPSHOT_MAX_NEW_FILES = 5000;
 export const SNAPSHOT_MAX_NEW_BYTES = 200 * 1024 * 1024;
 /** Snapshots older than this are removed, whether or not the run is still kept. */
 export const SNAPSHOT_KEEP_DAYS = 30;
+/**
+ * How long after a snapshot's refs go the objects only it held are removed from `.git`: git's own
+ * default for objects nothing reaches (`gc.pruneExpire`, two weeks), and never sooner.
+ */
+export const SNAPSHOT_PRUNE_AFTER_DAYS = 14;
 /** The most a run's start waits on its snapshot, every git step included. */
 export const START_SNAPSHOT_BUDGET_MS = 1500;
 
@@ -36,6 +42,13 @@ const NONCE = /^[0-9a-f]{16}$/;
 const OWNER = /^[0-9a-f]{8}$/;
 const RUN_STAMP = /^(\d{4}-\d{2}-\d{2})T(\d{2})(\d{2})(\d{2})Z/;
 const SNAPSHOT_INDEX = "run-snapshots.json";
+/**
+ * Claude Code keeps its own git worktrees under `.claude/worktrees`, wherever it was started. Git
+ * steps over them where they were made; on a second machine (Sync brings the files, not the git
+ * folder they point into) they are gigabytes of plain new files, and no run there would have undo.
+ * They are never part of a snapshot.
+ */
+const CLAUDE_WORKTREES = "**/.claude/worktrees/";
 const EMPTY_TREE: Record<string, string> = {
   sha1: "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
   sha256: "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321",
@@ -48,7 +61,8 @@ const SNAPSHOT_AUTHOR = {
   GIT_COMMITTER_EMAIL: "vibeforge@localhost",
 };
 
-export type RunRestoreAvailability = "ready" | "in-copy" | "running" | "not-repo" | "folder-gone" | "missing" | "no-changes";
+/** "too-much": no snapshot was saved because the folder had more new or changed content than one holds. */
+export type RunRestoreAvailability = "ready" | "in-copy" | "running" | "not-repo" | "folder-gone" | "missing" | "too-much" | "no-changes";
 
 export type RestoreFileAction = "restore" | "recreate" | "delete";
 
@@ -230,23 +244,40 @@ function readSnapshotsRecord(runDir: string): RunSnapshotsRecord | null {
 
 // ---------------------------------------------------------------- which repositories hold snapshots
 
+/** A snapshot whose refs went: its commit and when, kept until the objects only it held are old enough to remove. */
+interface Retired {
+  repo: string;
+  commit: string;
+  at: number;
+}
+
 interface SnapshotIndex {
   /** This VibeForge's own mark, the start of every nonce it makes. */
   owner: string;
   /** Repositories it has written snapshot refs into, so they can be tidied after their runs are gone. */
   repos: string[];
+  retired: Retired[];
 }
+
+/** More snapshots than this waiting to be pruned and the oldest are let go: git's own gc gets to those. */
+const MAX_RETIRED = 4000;
 
 function readIndex(dataRoot: string): SnapshotIndex {
   const raw = readJson<Partial<SnapshotIndex> | null>(path.join(dataRoot, SNAPSHOT_INDEX), null);
   const owner = typeof raw?.owner === "string" && OWNER.test(raw.owner) ? raw.owner : "";
   const repos = Array.isArray(raw?.repos) ? raw.repos.filter((repo): repo is string => typeof repo === "string" && path.isAbsolute(repo)) : [];
-  return { owner, repos: [...new Set(repos)] };
+  const retired = (Array.isArray(raw?.retired) ? raw.retired : []).flatMap((item) => {
+    const entry = item as Partial<Retired> | null;
+    const ok = entry && typeof entry.repo === "string" && path.isAbsolute(entry.repo) && typeof entry.commit === "string" && isCommitId(entry.commit) && Number.isFinite(entry.at);
+    return ok ? [{ repo: entry.repo as string, commit: entry.commit as string, at: entry.at as number }] : [];
+  });
+  return { owner, repos: [...new Set(repos)], retired };
 }
 
 function writeIndex(dataRoot: string, index: SnapshotIndex): void {
   try {
-    writeJson(path.join(dataRoot, SNAPSHOT_INDEX), index);
+    const { retired, ...rest } = index;
+    writeJson(path.join(dataRoot, SNAPSHOT_INDEX), retired.length ? { ...rest, retired: retired.slice(-MAX_RETIRED) } : rest);
   } catch {
     /* tidying is best-effort: a run's own folder still knows its refs */
   }
@@ -266,7 +297,61 @@ function noteRepo(dataRoot: string | undefined, repo: string): void {
   const index = readIndex(dataRoot);
   const resolved = path.resolve(repo);
   if (index.repos.includes(resolved)) return;
-  writeIndex(dataRoot, { owner: index.owner || randomBytes(4).toString("hex"), repos: [...index.repos, resolved] });
+  writeIndex(dataRoot, { ...index, owner: index.owner || randomBytes(4).toString("hex"), repos: [...index.repos, resolved] });
+}
+
+/** Remember snapshot commits whose refs just went, so `pruneRetired` can take their objects out of `.git` later. */
+function noteRetired(dataRoot: string | undefined, repo: string, commits: readonly string[], at: number): void {
+  const fresh = [...new Set(commits)].filter(isCommitId);
+  if (!dataRoot || !isDirectory(dataRoot) || !fresh.length) return;
+  const index = readIndex(dataRoot);
+  const resolved = path.resolve(repo);
+  const known = new Set(index.retired.filter((item) => item.repo === resolved).map((item) => item.commit));
+  const added = fresh.filter((commit) => !known.has(commit)).map((commit) => ({ repo: resolved, commit, at }));
+  if (!added.length) return;
+  writeIndex(dataRoot, { ...index, retired: [...index.retired, ...added], repos: index.repos.includes(resolved) ? index.repos : [...index.repos, resolved] });
+}
+
+/** Past this much listing, or this long working it out, a repository is left to git's own gc. */
+const PRUNE_LIST_MAX = 48 * 1024 * 1024;
+const PRUNE_TIMEOUT_MS = 2 * 60_000;
+
+/**
+ * Remove from `.git` the objects that only these retired snapshots held. Git says which loose
+ * objects nothing reaches any more (`git prune --dry-run`: no ref, reflog, index or HEAD of the
+ * repository or any worktree of it, and nothing written since `olderThan` either); of those, only
+ * the ones in these snapshots go, so anything else the person may still want from their dangling
+ * objects is left as git left it. Git touches an object it is handed again, so one that something
+ * is just starting to use is too new to be listed, and is checked once more before it goes.
+ * Objects git has packed since are left to its own gc. Returns how many went.
+ */
+async function pruneRetired(repo: string, commits: readonly string[], olderThan: number): Promise<number> {
+  if (!commits.length) return 0;
+  const dirRes = await snapGit(["rev-parse", "--git-path", "objects"], repo, { timeoutMs: 10_000 });
+  const objects = dirRes.code === 0 && dirRes.stdout.trim() ? path.resolve(repo, dirRes.stdout.trim()) : "";
+  if (!objects || !isDirectory(objects)) return 0;
+  const run = (args: string[], input?: string) => runGit([...PINNED, ...args], { cwd: repo, input, timeoutMs: PRUNE_TIMEOUT_MS, maxBuffer: PRUNE_LIST_MAX });
+  const unreached = await run(["prune", "--dry-run", `--expire=${new Date(olderThan).toISOString()}`]);
+  if (unreached.code !== 0 || unreached.truncated) return 0;
+  const loose = new Set(unreached.stdout.split("\n").flatMap((line) => /^([0-9a-f]{40,64}) (?:blob|tree|commit|tag)$/.exec(line)?.[1] ?? []));
+  if (!loose.size) return 0;
+  // Each snapshot's commit, trees and files, and no further: one that reused a commit of the branch's has that commit's history behind it.
+  const held = await run(["rev-list", "--objects", "--no-object-names", "--no-walk", "--ignore-missing", "--stdin"], `${commits.join("\n")}\n`);
+  if (held.code !== 0 && !held.truncated) return 0;
+  let removed = 0;
+  for (const oid of new Set(held.stdout.split("\n"))) {
+    if (!loose.has(oid)) continue;
+    const file = path.join(objects, oid.slice(0, 2), oid.slice(2));
+    const stat = lstat(file);
+    if (!stat?.isFile() || stat.mtimeMs >= olderThan) continue;
+    try {
+      fs.unlinkSync(file);
+      removed += 1;
+    } catch {
+      /* left for git's own gc */
+    }
+  }
+  return removed;
 }
 
 // ---------------------------------------------------------------- the disk
@@ -366,7 +451,8 @@ interface CapturedTree {
   headTree: string | null;
 }
 
-type CaptureResult = { ok: true; data: CapturedTree | null } | { ok: false; error: string };
+/** `tooMuch`: the folder has more new files, or more new and changed content, than a snapshot holds. */
+type CaptureResult = { ok: true; data: CapturedTree | null } | { ok: false; error: string; tooMuch?: true };
 
 interface Limits {
   maxNewFileBytes: number;
@@ -426,7 +512,7 @@ async function captureWorkingTree(cwd: string, limits: Limits, git: TimedGit): P
 
     // What would be new in .git: every untracked file, and every tracked file whose stat changed.
     const [others, dirty] = await Promise.all([
-      git([...raw, "ls-files", "--others", "--exclude-standard", "-z"], repo, { env }),
+      git([...raw, "ls-files", "--others", "--exclude-standard", `--exclude=${CLAUDE_WORKTREES}`, "-z"], repo, { env }),
       seeded ? git([...raw, "diff-files", "--name-only", "-z"], repo, { env }) : Promise.resolve({ ...OUT_OF_TIME, code: 0, timedOut: false }),
     ]);
     if (others.code !== 0) return { ok: false, error: gitErrorDetail(others, "git ls-files failed") };
@@ -453,7 +539,7 @@ async function captureWorkingTree(cwd: string, limits: Limits, git: TimedGit): P
       }
     }
     if (toStage.length + skipped.length > limits.maxNewFiles) {
-      return { ok: false, error: `there are ${toStage.length + skipped.length} new files, more than ${limits.maxNewFiles}` };
+      return { ok: false, tooMuch: true, error: `there are ${toStage.length + skipped.length} new files, more than ${limits.maxNewFiles}` };
     }
     for (const rel of dirty.stdout.split("\0")) {
       const place = rel ? locate(repo, rel) : null;
@@ -461,7 +547,7 @@ async function captureWorkingTree(cwd: string, limits: Limits, git: TimedGit): P
       if (stat?.isFile()) newBytes += stat.size;
     }
     if (newBytes > limits.maxNewBytes) {
-      return { ok: false, error: `there are ${Math.ceil(newBytes / 1024 / 1024)} MB of new or changed files, more than ${Math.round(limits.maxNewBytes / 1024 / 1024)} MB` };
+      return { ok: false, tooMuch: true, error: `there are ${Math.ceil(newBytes / 1024 / 1024)} MB of new or changed files, more than ${Math.round(limits.maxNewBytes / 1024 / 1024)} MB` };
     }
 
     if (seeded) {
@@ -527,6 +613,14 @@ export async function takeStartSnapshot(ctx: SnapshotContext): Promise<RunSnapsh
     const capture = await captureWorkingTree(ctx.cwd, limitsOf(ctx), git);
     if (!capture.ok) {
       warn(capture.error);
+      // Kept with the run, so its details can say why it has no undo rather than only that it hasn't.
+      if (capture.tooMuch) {
+        try {
+          writeJson(path.join(ctx.runDir, RUN_FILES.snapshots), { none: "too-much" });
+        } catch {
+          /* the run then says only that it has no snapshot */
+        }
+      }
       return null;
     }
     if (!capture.data) return null;
@@ -632,6 +726,16 @@ export function markLateEndTried(run: Pick<RunMeta, "dir">): void {
   }
 }
 
+/** The commits these refs point at, for the ones that exist. */
+async function refCommits(repo: string, refs: readonly string[]): Promise<string[]> {
+  const commits: string[] = [];
+  for (const ref of refs) {
+    const res = await snapGit(["rev-parse", "--verify", "-q", `${ref}^{commit}`], repo, { timeoutMs: 10_000 });
+    if (res.code === 0 && isCommitId(res.stdout.trim())) commits.push(res.stdout.trim());
+  }
+  return commits;
+}
+
 async function deleteRefs(repo: string, refs: readonly string[]): Promise<boolean> {
   if (!refs.length) return true;
   const input = refs.map((ref) => `delete ${ref}\n`).join("");
@@ -651,8 +755,12 @@ export async function removeRunSnapshots(run: Pick<RunMeta, "id" | "cwd" | "dir"
     if (!repo || !isDirectory(repo)) return;
     const doomed = [refs.start, refs.end];
     await withRepoLock(repo, async () => {
+      const held = await refCommits(repo, doomed);
       // One at a time: deleting a ref that was never written fails a batch.
       for (const ref of doomed) await deleteRefs(repo, [ref]).catch(() => false);
+      // Runs are kept in <data>/runs/<id>: what its snapshots alone held goes from .git at a later tidy.
+      const runs = path.dirname(path.resolve(run.dir));
+      if (path.basename(runs) === "runs") noteRetired(path.dirname(runs), repo, held, Date.now());
     });
   } catch {
     /* ref cleanup is best-effort when tidying or deleting runs */
@@ -669,7 +777,8 @@ function stampOf(runId: string): number | null {
 /**
  * Tidy snapshot refs in every repository VibeForge wrote some into: ones whose run no longer exists
  * here, and ones older than `keepDays` (30). Refs another machine made (Sync shares `.git`) go only
- * once they are that old. Returns how many refs went.
+ * once they are that old. Returns how many refs went. The objects only those snapshots held go at
+ * a pass two weeks later (`pruneRetired`).
  */
 export async function sweepRunSnapshots(options: {
   dataRoot: string;
@@ -681,16 +790,36 @@ export async function sweepRunSnapshots(options: {
   if (!isDirectory(dataRoot)) return 0;
   const index = readIndex(dataRoot);
   if (!index.repos.length) return 0;
-  const cutoff = options.now.getTime() - (options.keepDays ?? SNAPSHOT_KEEP_DAYS) * 24 * 60 * 60 * 1000;
+  const DAY_MS = 24 * 60 * 60 * 1000;
+  const cutoff = options.now.getTime() - (options.keepDays ?? SNAPSHOT_KEEP_DAYS) * DAY_MS;
+  const pruneBefore = options.now.getTime() - SNAPSHOT_PRUNE_AFTER_DAYS * DAY_MS;
   const kept: string[] = [];
+  // Snapshots retired long enough ago are pruned in this pass and then forgotten, pruned or not.
+  const settled = new Set<Retired>();
+  const retiring: Retired[] = [];
   let removed = 0;
   for (const repo of index.repos) {
+    const due = index.retired.filter((item) => item.repo === repo && item.at <= pruneBefore);
+    for (const item of due) settled.add(item);
     if (!isDirectory(repo) || !hasGitMarker(repo)) continue;
+    // First what snapshots retired two weeks ago alone held, while this pass's own are still whole.
+    // Not under the repository's lock: on a large one git takes its time, and Apply shouldn't wait for it.
+    await pruneRetired(
+      repo,
+      due.map((item) => item.commit),
+      pruneBefore,
+    ).catch(() => 0);
     try {
       const left = await withRepoLock(repo, async () => {
-        const listed = await snapGit(["for-each-ref", "--format=%(refname)", "refs/vibeforge/runs/"], repo, { timeoutMs: 10_000 });
+        const listed = await snapGit(["for-each-ref", "--format=%(objectname) %(refname)", "refs/vibeforge/runs/"], repo, { timeoutMs: 10_000 });
         if (listed.code !== 0) return 1;
-        const refs = listed.stdout.split("\n").filter(Boolean);
+        const commitOf = new Map(
+          listed.stdout
+            .split("\n")
+            .filter(Boolean)
+            .map((line) => [line.slice(line.indexOf(" ") + 1), line.slice(0, line.indexOf(" "))]),
+        );
+        const refs = [...commitOf.keys()];
         const doomed: string[] = [];
         for (const ref of refs) {
           const parts = ref.split("/");
@@ -713,11 +842,15 @@ export async function sweepRunSnapshots(options: {
             else if (record && record.nonce !== (nonce ?? undefined)) doomed.push(ref);
           }
         }
+        const gone: string[] = [];
         for (let at = 0; at < doomed.length; at += 200) {
           const batch = doomed.slice(at, at + 200);
-          if (await deleteRefs(repo, batch)) removed += batch.length;
-          else for (const ref of batch) if (await deleteRefs(repo, [ref])) removed += 1;
+          if (await deleteRefs(repo, batch)) gone.push(...batch);
+          else for (const ref of batch) if (await deleteRefs(repo, [ref])) gone.push(ref);
         }
+        removed += gone.length;
+        // What only these held stays in .git for now, and goes at a tidy two weeks on.
+        retiring.push(...[...new Set(gone.map((ref) => commitOf.get(ref) ?? ""))].filter(isCommitId).map((commit) => ({ repo, commit, at: options.now.getTime() })));
         return refs.length - doomed.length;
       });
       if (left > 0) kept.push(repo);
@@ -726,8 +859,14 @@ export async function sweepRunSnapshots(options: {
     }
   }
   const latest = readIndex(dataRoot);
-  // A repository noted while this pass ran stays listed.
-  writeIndex(dataRoot, { owner: latest.owner || index.owner, repos: latest.repos.filter((repo) => kept.includes(repo) || !index.repos.includes(repo)) });
+  const waiting = [...latest.retired.filter((item) => !index.retired.some((old) => settled.has(old) && old.repo === item.repo && old.commit === item.commit && old.at === item.at)), ...retiring];
+  const pending = new Set(waiting.map((item) => item.repo));
+  // A repository noted while this pass ran stays listed, and so does one with snapshots still to prune.
+  writeIndex(dataRoot, {
+    owner: latest.owner || index.owner,
+    repos: latest.repos.filter((repo) => kept.includes(repo) || pending.has(repo) || !index.repos.includes(repo)),
+    retired: waiting,
+  });
   return removed;
 }
 
@@ -741,7 +880,7 @@ export function getRunRestoreAvailability(run: Pick<RunMeta, "id" | "cwd" | "dir
   const record = readSnapshotsRecord(run.dir);
   if (!record?.endCommit || !record.endTree) {
     if (gitSnapshot.startsWith("not a git repo") || !hasGitMarker(run.cwd)) return "not-repo";
-    return "missing";
+    return !record && readJson<{ none?: unknown } | null>(path.join(run.dir, RUN_FILES.snapshots), null)?.none === "too-much" ? "too-much" : "missing";
   }
   const startSkipped = new Set(record.startSkipped);
   const endSkipped = new Set(record.endSkipped ?? []);

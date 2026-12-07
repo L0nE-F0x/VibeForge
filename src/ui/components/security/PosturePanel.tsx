@@ -37,6 +37,7 @@ const DETAIL_KEYS: Readonly<Record<string, Key>> = {
   "security.posture.phone.off": "security.posture.phone.off",
   "security.posture.phone.readOnly": "security.posture.phone.readOnly",
   "security.posture.phone.active": "security.posture.phone.active",
+  "security.posture.phone.screen": "security.posture.phone.screen",
   "security.posture.sync.off": "security.posture.sync.off",
   "security.posture.sync.active": "security.posture.sync.active",
   "security.posture.agentTalk.off": "security.posture.agentTalk.off",

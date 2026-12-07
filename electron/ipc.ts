@@ -552,9 +552,8 @@ export function createIpcDispatcher(ctx: MainContext, parts: IpcParts): (method:
     }
     const handler = Object.hasOwn(table, method) ? table[method] : undefined;
     if (!handler) throw new Error(`Unknown call ${method}`);
-    if (security && !security.isLocked()) {
-      security.recordActivity();
-    }
+    // A call is not activity: the window refreshes itself every 30 s, which would hold the idle
+    // lock off for ever. What the person does reaches `security.activity` (and main's input events).
     try {
       security?.enforceStepUp(method, args);
       return await handler(...args);

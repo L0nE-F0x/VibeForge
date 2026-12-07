@@ -90,6 +90,8 @@ export function issueKey(step: OrchestratorStep, issue: StepIssue): Key {
   if (step.kind === "run" && issue === "target") return "orch.issue.run";
   if (step.kind === "run" && issue === "engine") return "orch.issue.agent";
   if (step.kind === "show" && issue === "workspace") return "orch.issue.show";
+  // A setting Viby won't change says why (the step's `asked`), not "say what it should do".
+  if (step.kind === "settings" && issue === "prompt") return "orch.issue.setting";
   return ISSUE_KEY[issue];
 }
 

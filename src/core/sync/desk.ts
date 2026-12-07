@@ -1,13 +1,13 @@
 import fs from "node:fs";
 import path from "node:path";
-import { isDirectory } from "../fsx.js";
+import { isDirectory, readPlainFile } from "../fsx.js";
 import { slugify } from "../slug.js";
 import type { LiveSession, Workspace } from "../types.js";
 import type { PeerUsageInput, UsageLocalSnapshot } from "../usage.js";
 import { ConflictStore, copiesIn, walkCopies, type ConflictRecord, type FoundCopy } from "./conflicts.js";
 import { hideSyncFiles, inHistory, mergeSaved, prepareRepo, repoKind, rescueRepo, type MergeResult } from "./git-rescue.js";
 import { DELETE_GRACE_MS, LibrarySync, type ItemKind, type LibraryHost, type LibraryView, type Peer } from "./library.js";
-import { buildLink, readLink, safeHint, settleWithLink, writeLink, type LinkOffer } from "./link.js";
+import { buildLink, cleanName, readLink, safeHint, settleWithLink, writeLink, type LinkOffer } from "./link.js";
 import { deviceId, dialAddress, folderType, hostPort, ignoreLines, isOurFolder, linkFolderId, mergeIgnoreFile, newFolderId, pairingCode, parsePairingCode, shortId, SYNC_PORT, withoutIgnoreBlock, type SyncMode } from "./protocol.js";
 import { SyncStateFile, type MachineRecord, type ShareRecord, type SyncState } from "./state.js";
 import type { EngineEvent, EngineFolder, ShareState, SyncConflict, SyncEngine, SyncMachine, SyncOffer, SyncRequest, SyncShare } from "./types.js";
@@ -21,8 +21,12 @@ import { publishUsageSync, unpublishUsageSync, UsagePeerCache } from "./usage-sy
 export interface UsageSyncHost {
   /** Whether this machine shares and pools daily token counts with paired machines. */
   enabled(): boolean;
-  /** This machine's own daily token counts, scanned up to date. */
+  /** This machine's own daily token counts, as its last look at the logs left them. */
   snapshot(): Promise<UsageLocalSnapshot>;
+  /** Saves counts not written to disk yet, at quit. */
+  flush?(): void;
+  /** A paired machine's counts arrived (or went): what is shown next needs them, not a new look at this machine's logs. */
+  arrived?(): void;
 }
 
 /** What the desk needs from the app around it. */
@@ -39,6 +43,8 @@ export interface SyncDeskHost {
   notify(note: { title: string; body: string }): void;
   /** Something the window shows about sync changed. */
   changed(): void;
+  /** The pooled token counts may have changed: a paired machine's arrived or went, or machines were paired or unpaired. */
+  usageChanged?(): void;
   log(line: string): void;
   /** Saved agents and skills, for syncing the ones a person turns on. Without it, only workspaces sync. */
   library?: LibraryHost;
@@ -59,8 +65,15 @@ const SWEEP_MS = 1500;
 /** Seconds Syncthing waits after a change before sending it: long enough for a burst of writes to go as one. */
 const WORKSPACE_DELAY = 5;
 const LINK_DELAY = 1;
+/** This machine's token counts go to the paired machines at most this often while they keep growing. */
+const USAGE_PUBLISH_EVERY_MS = 5 * 60 * 1000;
+/** A paired machine's counts arriving tell the window at most this often. */
+const USAGE_ARRIVED_MS = 2000;
 /** After unpairing, how long the other machine's attempts to connect are not shown as a request to pair. */
 const UNPAIR_QUIET_MS = 5 * 60 * 1000;
+
+/** Jobs about token counts: they neither restart their own wait nor end by telling the window that sync changed. */
+const QUIET_JOBS = new Set(["usage-local", "usage-remote"]);
 
 const inside = (parent: string, child: string): boolean => {
   const relative = path.relative(parent, child);
@@ -94,6 +107,15 @@ export class SyncDesk {
   private readonly quiet = new Map<string, number>();
   /** The name this machine last gave the engine and its notes. */
   private named = "";
+  /** The least time between two writes of this machine's token counts for the paired machines. Tests shorten it. */
+  usagePublishEveryMs = USAGE_PUBLISH_EVERY_MS;
+  /** When those counts were last written out (or withdrawn), and whether pooling was on then. */
+  private usagePassAt = 0;
+  private usageWasOn: boolean | null = null;
+  /** Counts grew since they were last written out. */
+  private usageDirty = false;
+  /** A pass is reading the counts: growth it finds itself is already in what it writes. */
+  private usageReading = false;
 
   constructor(
     private readonly dataRoot: string,
@@ -197,10 +219,7 @@ export class SyncDesk {
         continue;
       }
       try {
-        const ignoreFile = path.join(share.path, ".stignore");
-        const before = fs.existsSync(ignoreFile) ? fs.readFileSync(ignoreFile, "utf8") : "";
-        const after = mergeIgnoreFile(before, ignoreLines({ filesOnly: share.filesOnly }));
-        if (after !== before) fs.writeFileSync(ignoreFile, after);
+        this.writeIgnores(share);
         if (!share.filesOnly) await prepareRepo(share.path);
         else await hideSyncFiles(share.path);
       } catch (error) {
@@ -231,6 +250,36 @@ export class SyncDesk {
     this.publish();
   }
 
+  /**
+   * Puts VibeForge's lines in a share's `.stignore`, as its root and its `.gitignore` have them
+   * now. True when the file changed. Lines its author added below the end mark stay.
+   */
+  private writeIgnores(share: ShareRecord): boolean {
+    let rootFiles: string[] = [];
+    try {
+      rootFiles = fs.readdirSync(share.path);
+    } catch {
+      /* the write below says why */
+    }
+    const gitignore = readPlainFile(path.join(share.path, ".gitignore"), 256 * 1024) ?? "";
+    const ignoreFile = path.join(share.path, ".stignore");
+    const before = fs.existsSync(ignoreFile) ? fs.readFileSync(ignoreFile, "utf8") : "";
+    const after = mergeIgnoreFile(before, ignoreLines({ filesOnly: share.filesOnly, rootFiles, gitignore }));
+    if (after !== before) fs.writeFileSync(ignoreFile, after);
+    return after !== before;
+  }
+
+  /** A share's `.gitignore` or Unreal project file arrived: what is left out is worked out again, before what they name is built here. */
+  private async refreshIgnores(folderId: string): Promise<void> {
+    const share = this.stateFile.read().shares.find((item) => item.folderId === folderId);
+    if (!share || !isDirectory(share.path) || this.missing.has(folderId)) return;
+    try {
+      if (this.writeIgnores(share)) await this.engine?.scan(folderId).catch(() => undefined);
+    } catch (error) {
+      this.host.log(`Sync: could not update what ${share.name} leaves out: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
   /** Takes VibeForge's marks out of a folder that no longer syncs. Its files stay as they are. */
   private unmark(folder: string): void {
     try {
@@ -252,7 +301,7 @@ export class SyncDesk {
     if (!engine) return;
     const state = this.stateFile.read();
     for (const machine of state.machines) {
-      const link = buildLink({ id: engine.id, name: this.host.machineName() }, state, machine.id, this.live, this.host.home);
+      const link = buildLink({ id: engine.id, name: this.host.machineName(), addresses: this.host.addresses() }, state, machine.id, this.live, this.host.home);
       try {
         fs.mkdirSync(this.linkDir(machine.id), { recursive: true });
         writeLink(path.join(this.linkDir(machine.id), `${engine.id}.json`), link);
@@ -282,6 +331,15 @@ export class SyncDesk {
       if (link.name && link.name !== machine.name) {
         state = { ...state, machines: state.machines.map((item) => (item.id === machine.id ? { ...item, name: link.name } : item)) };
         changed = true;
+      }
+      // Where it says it listens goes first: what was saved when it asked to pair was read off the
+      // connection it made, which need not be the port it listens on.
+      if (link.addresses?.length) {
+        const addresses = [...new Set([...link.addresses, ...machine.addresses])].slice(0, 8);
+        if (addresses.join(",") !== machine.addresses.join(",")) {
+          state = { ...state, machines: state.machines.map((item) => (item.id === machine.id ? { ...item, addresses } : item)) };
+          changed = true;
+        }
       }
       if (changed) {
         this.stateFile.write(state);
@@ -329,13 +387,14 @@ export class SyncDesk {
       const state = this.stateFile.read();
       if (state.machines.some((machine) => linkFolderId(engine.id, machine.id) === event.folder)) {
         if (event.item.startsWith("library/") || event.item === "library") this.later("library", 300, () => this.libraryPass(true));
-        else if (event.item.startsWith("usage/") || event.item === "usage") this.later("usage-remote", 250, async () => undefined);
+        else if (event.item.startsWith("usage/") || event.item === "usage") this.later("usage-remote", USAGE_ARRIVED_MS, async () => this.host.usageChanged?.());
         else this.later("links", 200, () => this.readLinks());
         return;
       }
       const share = state.shares.find((item) => item.folderId === event.folder);
       if (!share) return;
       const set = this.dirs.get(share.folderId) ?? new Set<string>();
+      if (event.item === ".gitignore" || (!event.item.includes("/") && event.item.toLowerCase().endsWith(".uproject"))) this.later(`ignores:${share.folderId}`, 500, () => this.refreshIgnores(share.folderId));
       if (event.item === ".git" || event.item.startsWith(".git/")) this.gitPending.add(share.folderId);
       else set.add(path.dirname(path.join(share.path, event.item)));
       this.dirs.set(share.folderId, set);
@@ -353,12 +412,16 @@ export class SyncDesk {
   private later(key: string, ms: number, job: () => Promise<void>): void {
     const running = this.timers.get(key);
     // The window is told at most every so often, not once things go quiet: a long sync never goes quiet.
-    if (running && key === "changed") return;
+    // The same for token counts, which arrive and grow for as long as a CLI works.
+    if (running && (key === "changed" || QUIET_JOBS.has(key))) return;
     if (running) clearTimeout(running);
     const timer = setTimeout(() => {
       this.timers.delete(key);
       void this.run(job)
-        .then(() => (key === "changed" ? undefined : this.host.changed()))
+        // Token counts are not something Sync's own views show: they tell the window themselves
+        // (host.usageChanged), and never by way of "sync", which the token panel would answer by
+        // reading the logs again.
+        .then(() => (key === "changed" || QUIET_JOBS.has(key) ? undefined : this.host.changed()))
         .catch((error: unknown) => this.host.log(`Sync: ${key} failed: ${error instanceof Error ? error.message : String(error)}`));
     }, ms);
     timer.unref();
@@ -385,7 +448,8 @@ export class SyncDesk {
         void engine.dismissPendingDevice(request.id).catch(() => undefined);
         continue;
       }
-      asking.push(request);
+      // The name is the other computer's own choice: shown and saved as plain text only.
+      asking.push({ ...request, name: cleanName(request.name, 80) || shortId(request.id) });
     }
     return asking;
   }
@@ -474,10 +538,13 @@ export class SyncDesk {
         this.named = name;
         this.publish();
       }
-      if (nameChanged || this.host.usage) {
+      // Pooling switched on or off, or a new name to put on the counts: now, not at the next turn of the clock.
+      const usage = this.host.usage;
+      if (usage && (nameChanged || usage.enabled() !== this.usageWasOn)) {
         await this.usagePass();
-        this.host.changed();
+        this.host.usageChanged?.();
       }
+      if (nameChanged) this.host.changed();
     });
   }
 
@@ -505,6 +572,7 @@ export class SyncDesk {
       await this.reconcile();
       await this.usagePass();
       this.host.changed();
+      this.host.usageChanged?.();
     });
   }
 
@@ -513,9 +581,12 @@ export class SyncDesk {
     return this.run(async () => {
       const request = (await this.requests()).find((item) => item.id === id);
       if (!request) throw new Error("That machine is no longer asking.");
-      // It dials out from the port it listens on, unless that port was taken.
+      // It dials out from the port it listens on, unless that port was taken. Whichever it was is
+      // kept as it came: guessing the usual port instead (3.24.0 did for any port from 32768 up) put
+      // a wrong address on a machine listening up there, and had one machine's tests dial another
+      // VibeForge's Syncthing. Once paired, its note says where it really listens (readLinks).
       const [host, port] = splitAddress(request.address);
-      const address = host ? hostPort(`${host.includes(":") ? `[${host}]` : host}:${port && port < 32768 ? port : SYNC_PORT}`) : null;
+      const address = host ? hostPort(`${host.includes(":") ? `[${host}]` : host}:${port ?? SYNC_PORT}`) : null;
       this.stateFile.update((state) => {
         state.machines.push({ id: request.id, name: request.name || shortId(request.id), addresses: address ? [address] : [] });
         return state;
@@ -524,6 +595,7 @@ export class SyncDesk {
       await this.reconcile();
       await this.usagePass();
       this.host.changed();
+      this.host.usageChanged?.();
     });
   }
 
@@ -581,6 +653,7 @@ export class SyncDesk {
     for (const key of [...this.offers.keys()]) if (this.offers.get(key)?.machineId === id) this.offers.delete(key);
     await this.reconcile();
     fs.rmSync(this.linkDir(id), { recursive: true, force: true });
+    this.host.usageChanged?.();
   }
 
   // ------------------------------------------------------------------ shares
@@ -803,27 +876,54 @@ export class SyncDesk {
 
   // ------------------------------------------------------------------ token usage
 
+  /** Writes this machine's token counts for the paired machines (only when they differ from what is there), or withdraws them when pooling is off. */
   private async usagePass(): Promise<void> {
     const engine = this.engine;
     const usage = this.host.usage;
     if (!engine || !usage) return;
+    this.usagePassAt = Date.now();
+    this.usageDirty = false;
     const peers = this.peers();
-    if (!usage.enabled()) {
+    this.usageWasOn = usage.enabled();
+    if (!this.usageWasOn) {
       unpublishUsageSync(engine.id, peers, (line) => this.host.log(line));
       return;
     }
     if (!peers.length) return;
-    const snapshot = await usage.snapshot();
+    let snapshot: UsageLocalSnapshot;
+    this.usageReading = true;
+    try {
+      snapshot = await usage.snapshot();
+    } finally {
+      this.usageReading = false;
+    }
     if (!this.engine || !usage.enabled()) {
+      this.usageWasOn = usage.enabled();
       unpublishUsageSync(engine.id, this.peers(), (line) => this.host.log(line));
       return;
     }
     publishUsageSync({ id: engine.id, name: this.host.machineName() }, snapshot, this.peers(), (line) => this.host.log(line));
   }
 
-  /** Local token counts grew (or pooling was toggled): publish or withdraw this machine's usage ledger. */
+  /**
+   * Local token counts grew, or it is time to look: this machine's counts go out to the paired
+   * machines, but no sooner than `usagePublishEveryMs` after they last did. While a CLI works they
+   * grow with every call, and each write is a file Syncthing sends whole.
+   */
   usageChanged(): void {
-    if (this.engine && this.host.usage) this.later("usage-local", 500, () => this.usagePass());
+    if (!this.engine || !this.host.usage || this.usageReading) return;
+    this.usageDirty = true;
+    this.later("usage-local", Math.max(500, this.usagePassAt + this.usagePublishEveryMs - Date.now()), () => this.usagePass());
+  }
+
+  /** Before the engine goes (sync off, or quitting): counts that grew since they were last written out are written now, to be sent when it is next up. */
+  usageFlush(): Promise<void> {
+    return this.run(async () => {
+      const waiting = this.timers.get("usage-local");
+      if (waiting) clearTimeout(waiting);
+      this.timers.delete("usage-local");
+      if (this.usageDirty) await this.usagePass();
+    });
   }
 
   /** Validated token ledgers synced from paired machines, plus paired machines not yet sharing usage. */

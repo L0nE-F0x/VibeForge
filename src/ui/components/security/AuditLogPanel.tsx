@@ -5,6 +5,7 @@ import { call, useDebounced } from "../../api.js";
 import { useT, type Key } from "../../i18n/index.js";
 import { maskSecrets, usePrivacy } from "../../privacy.js";
 import { useAction, useConfirm, useToast } from "../../state.js";
+import { useStepUp } from "../../step-up.js";
 import { Button, Chip, Input, Select } from "../ui.js";
 
 const CATEGORIES: readonly AuditCategory[] = [
@@ -112,6 +113,7 @@ export function AuditLogPanel({
     push("success", t("security.audit.exported"));
   });
 
+  const { confirmStepUp } = useStepUp();
   const [clearLog, clearing] = useAction(async () => {
     const ok = await confirm({
       title: t("security.audit.clearTitle"),
@@ -120,6 +122,7 @@ export function AuditLogPanel({
       danger: true,
     });
     if (!ok) return;
+    if (!(await confirmStepUp("loosen-security"))) return;
     await call("security.auditClear");
     setEvents([]);
     push("info", t("security.audit.cleared"));

@@ -1,0 +1,96 @@
+{
+  "blog": {
+    "html": "<!DOCTYPE html>\n<HTML>\n<HEAD>\n<META NAME=\"Description\" CONTENT='A post about \"themes\" & colours'>\n<meta property=\"og:description\" content=\"OG description\">\n<TITLE>\n   Theming   the terminal\n</TITLE>\n<script type=\"application/ld+json\">{\"@type\":\"Article\",\"headline\":\"x\"}</script>\n</HEAD>\n<BODY>\n<header><div class=\"logo\">My Blog</div><nav><a href=\"/\">home</a></nav></header>\n<div id=\"wrap\">\n<article class=\"post\">\n  <header><h1>Theming the terminal</h1><p class=\"meta\">Posted on 3 Nov 2026 by <a href=\"/authors/sam\">Sam</a></p></header>\n  <section>\n    <p>Colours come from <a href=\"https://example.org/themes?sort=new&amp;page=2\">the theme list</a>. Each theme is a folder with three files, and the terminal reads them when it starts, so a change needs a restart of the terminal to be seen.</p>\n    <h3>Why it matters</h3>\n    <p>Readable text is &gt; pretty text. Use &#8220;contrast&#8221; &#x2014; at least 4.5&nbsp;:&nbsp;1.</p>\n    <figure><img src=\"a.png\"><figcaption>Before and after</figcaption></figure>\n    <details><summary>More</summary><p>Hidden by default but still content.</p></details>\n    <dl><dt>fg</dt><dd>Foreground</dd><dt>bg</dt><dd>Background</dd></dl>\n    <svg width=\"10\" height=\"10\"><text>svg text</text></svg>\n    <noscript>Turn JavaScript on</noscript>\n    <iframe src=\"https://ads.example/x\"></iframe>\n    <select><option>one</option><option>two</option></select>\n    <p>Unclosed paragraph one\n    <p>Unclosed paragraph two with a <a href=\"relative/page.html\">relative link</a> and a <a href=\"//cdn.example.net/lib.js\">protocol-relative one</a>.\n    <p>A link with <a href=\"javascript:alert(1)\">script</a>, a <a href=\"tel:+1234\">phone</a> and <a href=\"\">an empty one</a>.</p>\n  </section>\n</article>\n<aside class=\"sidebar\"><h4>Related</h4><a href=\"/other\">Other post</a></aside>\n</div>\n<footer><p>Footer text</p></footer>\n<script>var x = \"<p>not content</p>\";</script>\n</BODY>\n</HTML>\n",
+    "read": {
+      "title": "Theming the terminal",
+      "description": "A post about \"themes\" & colours",
+      "text": "# Theming the terminal\n\nPosted on 3 Nov 2026 by Sam\n\nColours come from the theme list. Each theme is a folder with three files, and the terminal reads them when it starts, so a change needs a restart of the terminal to be seen.\n\n### Why it matters\n\nReadable text is > pretty text. Use “contrast” — at least 4.5 : 1.\n\nBefore and after\n\nMore\n\nHidden by default but still content.\n\nfg\n\nForeground\n\nbg\n\nBackground\n\nUnclosed paragraph one\n\nUnclosed paragraph two with a relative link and a protocol-relative one.\n\nA link with script, a phone and an empty one.",
+      "links": [
+        {
+          "text": "Sam",
+          "url": "https://site.example/authors/sam"
+        },
+        {
+          "text": "the theme list",
+          "url": "https://example.org/themes?sort=new&page=2"
+        },
+        {
+          "text": "relative link",
+          "url": "https://site.example/docs/relative/page.html"
+        },
+        {
+          "text": "protocol-relative one",
+          "url": "https://cdn.example.net/lib.js"
+        }
+      ]
+    }
+  },
+  "docs": {
+    "html": "<!doctype html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\">\n  <title>Shell Plugins &amp; More - Omarchy Manual</title>\n  <meta name=\"description\" content=\"Where plugins live, and how to write one.\">\n  <meta property=\"og:title\" content=\"Shell Plugins\">\n  <link rel=\"stylesheet\" href=\"/site.css\">\n  <script>window.secret = \"ignore me\"; if (a < b) { go(); }</script>\n  <style>.x{color:red} main > p { margin: 0 }</style>\n</head>\n<body class=\"docs\">\n  <!-- top navigation -->\n  <nav class=\"top\"><a href=\"/\">Home</a> <a href=\"/manual\">Manual</a> <button>Menu</button></nav>\n  <aside><ul><li><a href=\"/manual/a\">A</a></li><li><a href=\"/manual/b\">B</a></li></ul></aside>\n  <main id=\"content\">\n    <h1>Shell plugins</h1>\n    <p>Plugins you add live in <code>~/.config/omarchy/plugins/</code>. First-party ones ship in\n    <code>$OMARCHY_PATH/shell/plugins/</code>. This paragraph is long enough to count as content for sure, really.</p>\n    <h2 id=\"layout\">Layout &mdash; one folder each</h2>\n    <ul>\n      <li>One plugin per folder</li>\n      <li>A <strong>manifest.json</strong> in each</li>\n      <li>An optional <em>icon</em>&nbsp;file</li>\n    </ul>\n    <ol><li>Make the folder</li><li>Write the manifest</li></ol>\n    <p>See <a href=\"/manual/develop\">Develop a plugin</a>, <a href=\"https://github.com/basecamp/omarchy#readme\">the repo</a>,\n    <a href=\"#layout\">this section</a>, <a href=\"mailto:hi@example.com\">mail us</a> or <a href='/manual/develop'>develop again</a>.</p>\n    <pre><code>omarchy plugin add clock\nomarchy plugin list</code></pre>\n    <blockquote>Plugins run as you.</blockquote>\n    <table><thead><tr><th>Key</th><th>Meaning</th></tr></thead>\n      <tbody><tr><td>name</td><td>Shown in the bar</td></tr><tr><td>exec</td><td>What runs</td></tr></tbody></table>\n    <p>Line one<br>line two<br/>line three</p>\n    <hr>\n    <img src=\"/shot.png\" alt=\"A screenshot\">\n    <form action=\"/search\"><input name=\"q\"><button>Search</button></form>\n  </main>\n  <footer>© 2026 Omarchy &middot; <a href=\"/legal\">Legal</a></footer>\n</body>\n</html>\n",
+    "read": {
+      "title": "Shell Plugins & More - Omarchy Manual",
+      "description": "Where plugins live, and how to write one.",
+      "text": "# Shell plugins\n\nPlugins you add live in ~/.config/omarchy/plugins/. First-party ones ship in\n$OMARCHY_PATH/shell/plugins/. This paragraph is long enough to count as content for sure, really.\n\n## Layout — one folder each\n\n- One plugin per folder\n\n- A manifest.json in each\n\n- An optional icon file\n\n- Make the folder\n- Write the manifest\n\nSee Develop a plugin, the repo,\nthis section, mail us or develop again.\n\nomarchy plugin add clock\nomarchy plugin list\n\nPlugins run as you.\n\n| Key | | Meaning |\n\n| name | | Shown in the bar |\n\n| exec | | What runs |\n\nLine one\nline two\nline three",
+      "links": [
+        {
+          "text": "Develop a plugin",
+          "url": "https://site.example/manual/develop"
+        },
+        {
+          "text": "the repo",
+          "url": "https://github.com/basecamp/omarchy"
+        }
+      ]
+    }
+  },
+  "fragment": {
+    "html": "<h1>Just a fragment</h1>\n<p>No html, head or body tags here. A <a href=\"https://a.example/one\">first</a> link and a <a href=\"https://a.example/one#frag\">same link with a fragment</a>.</p>\n<p>And a third <a href=\"https://b.example/two?x=1\">link with a very long text that goes on and on well past eighty characters so that it gets cut off at some point</a>.</p>\n",
+    "read": {
+      "title": "",
+      "description": "",
+      "text": "# Just a fragment\n\nNo html, head or body tags here. A first link and a same link with a fragment.\n\nAnd a third link with a very long text that goes on and on well past eighty characters so that it gets cut off at some point.",
+      "links": [
+        {
+          "text": "first",
+          "url": "https://a.example/one"
+        },
+        {
+          "text": "link with a very long text that goes on and on well past eighty characters so th",
+          "url": "https://b.example/two?x=1"
+        }
+      ]
+    }
+  },
+  "plain-body": {
+    "html": "<html><head><title>Release notes</title></head>\n<body>\n<h1>Release notes</h1>\n<h2>3.2.0</h2>\n<div>Added <b>sync</b>.<div>Nested <span>span text</span> here</div></div>\n<h3>Fixes</h3>\n<ul><li>Fix one<li>Fix two</li></ul>\n<h4>Small</h4><h5>Smaller</h5><h6>Smallest</h6>\n<p>Download from <a HREF=\"https://downloads.example.com/app-3.2.0.tar.gz\">here</a> or <a href=/plain/unquoted>unquoted</a>.</p>\n<table><tr><td>a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr></table>\nText directly in the body, &copy; someone. &unknown; stays, &#0; goes, &#xZZ; stays.\n<template><p>template text</p></template>\n<canvas>canvas text</canvas>\n<object>object text</object>\n<dialog>dialog text</dialog>\n</body></html>\n",
+    "read": {
+      "title": "Release notes",
+      "description": "",
+      "text": "# Release notes\n\n## 3.2.0\n\nAdded sync.\nNested span text here\n\n### Fixes\n\n- Fix one\n- Fix two\n\n#### Small\n\n##### Smaller\n\n###### Smallest\n\nDownload from here or unquoted.\n\n| a | | b |\n\n| c | | d |\n\nText directly in the body, © someone. &unknown; stays, goes, &#xZZ; stays.",
+      "links": [
+        {
+          "text": "here",
+          "url": "https://downloads.example.com/app-3.2.0.tar.gz"
+        },
+        {
+          "text": "unquoted",
+          "url": "https://site.example/plain/unquoted"
+        }
+      ]
+    }
+  },
+  "small-main": {
+    "html": "<html><head><title>Tiny main</title><meta name=\"twitter:description\" content=\"tw desc\"></head>\n<body>\n<main><p>Short.</p></main>\n<div class=\"real\"><p>The main element above is too short to be the content, so the whole body is read instead, including this longer paragraph that carries the actual words of the page for a reader to see.</p>\n<nav><a href=\"/skip\">skipped</a></nav>\n<p><a href=\"/kept\">kept</a></p></div>\n</body></html>\n",
+    "read": {
+      "title": "Tiny main",
+      "description": "tw desc",
+      "text": "Short.\n\nThe main element above is too short to be the content, so the whole body is read instead, including this longer paragraph that carries the actual words of the page for a reader to see.\n\nkept",
+      "links": [
+        {
+          "text": "kept",
+          "url": "https://site.example/kept"
+        }
+      ]
+    }
+  }
+}

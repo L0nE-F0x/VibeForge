@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { AuditLog, auditLogPath } from "../src/core/audit-log.js";
 import { evaluatePosture, PasscodeStore, requiredStepUpActions } from "../src/core/security.js";
-import type { Settings, Topic } from "../src/core/types.js";
+import type { Settings, Topic, VibyWebKeyService, VibyWebSettings } from "../src/core/types.js";
 import type { DeskEvents, SettingsPatch } from "../src/shared/api.js";
 import {
   defaultSecuritySettings,
@@ -22,23 +22,29 @@ import {
   type StepUpAction,
   type StepUpAuthResult,
 } from "../src/shared/security.js";
+import { normalizeVibyWeb, WEB_KEY_SERVICES, webKeyOwner } from "../src/shared/web.js";
 import { Keyring, type SafeStorageLike } from "./keyring.js";
 import { SystemAuth } from "./system-auth.js";
 
 /** Default Step-Up authorization TTL: single-use, action-scoped, expires after 60 seconds. */
 export const STEP_UP_TTL_MS = 60_000;
 
-/** Strict IPC method allowlist permitted while VibeForge is locked. */
+/**
+ * Strict IPC method allowlist permitted while VibeForge is locked. Emergency Lockdown is on it
+ * because it only ever tightens (and, called while locked, stops no agents): the person at a
+ * locked window can still shut the outside doors.
+ */
 export const LOCKED_IPC_ALLOWLIST: ReadonlySet<string> = new Set([
   "security.lockState",
   "security.unlock",
   "security.unlockSystem",
+  "security.lockdown",
   "app.palette",
 ]);
 
 const REAL_COMPANION_TOKEN = /^vf_[0-9a-f]{32}$/;
 
-/** True only for the 4 IPC calls allowed while VibeForge is locked. */
+/** True only for the few IPC calls allowed while VibeForge is locked. */
 export function isIpcAllowedWhileLocked(method: string): boolean {
   return LOCKED_IPC_ALLOWLIST.has(method);
 }
@@ -69,6 +75,14 @@ export function isDevToolsInput(input: { key?: string; control?: boolean; shift?
   return false;
 }
 
+/**
+ * Whether one of Electron's `input-event` types is the person doing something on purpose: a key,
+ * a click, a tap or the wheel. The pointer merely passing over the window is not.
+ */
+export function isPersonInput(type: string): boolean {
+  return /^(?:mouseDown|mouseWheel|rawKeyDown|keyDown|char|touchStart|pointerDown|gestureTap|gestureScrollBegin|gesturePinchBegin)$/.test(type);
+}
+
 export interface SecurityControllerOptions {
   configRoot: string;
   dataRoot: string;
@@ -83,10 +97,18 @@ export interface SecurityControllerOptions {
   emitTopics?: (...topics: Topic[]) => void;
   pushLockState?: (state: LockState) => void;
   onLockChanged?: (locked: boolean, reason: LockReason | null) => void;
-  onLockdownStop?: () => Promise<void> | void;
+  /**
+   * What Emergency Lockdown stops at once (a call, the phone page, a plan Viby is carrying out),
+   * each by name: one that fails is recorded and the rest still stop.
+   */
+  lockdownStops?: () => ReadonlyArray<readonly [name: string, stop: () => Promise<unknown> | unknown]>;
+  /** Pause every routine that is on, until the person turns it back on; how many were. */
+  pauseRoutines?: () => number;
   clearDockData?: () => Promise<void>;
   /** OS idle time in seconds (`powerMonitor.getSystemIdleTime()`). */
   getSystemIdleTime?: () => number;
+  /** How long the login session has called itself idle, in seconds (logind's IdleHint); 0 when it doesn't say. */
+  getSessionIdleTime?: () => number;
   keyring?: Keyring;
   systemAuth?: SystemAuth;
   passcodeStore?: PasscodeStore;
@@ -149,6 +171,7 @@ export class SecurityController {
     }
     await this.systemAuth.probe(true);
     this.migrateCompanionTokenToKeyring();
+    this.migrateWebSearchKey();
     const sec = this.sec();
     if (sec.lockEnabled && sec.lockOnLaunch && this.canUnlock()) {
       return this.lock(init.startHidden ? "tray-wake" : "launch");
@@ -558,11 +581,15 @@ export class SecurityController {
     if (prev.orchestrator.web?.on !== next.orchestrator.web?.on || prev.orchestrator.web?.search !== next.orchestrator.web?.search) {
       changes.push(`vibyWeb=${next.orchestrator.web?.on ? (next.orchestrator.web?.search ?? "planner") : "off"}`);
     }
-    if ((prev.orchestrator.web?.key ?? "") !== (next.orchestrator.web?.key ?? "")) changes.push(`vibyWebKey=${next.orchestrator.web?.key ? "set" : "cleared"}`);
+    for (const service of WEB_KEY_SERVICES) {
+      const now = next.orchestrator.web?.keys?.[service] ?? "";
+      if ((prev.orchestrator.web?.keys?.[service] ?? "") !== now) changes.push(`vibyWebKey(${service})=${now ? "set" : "cleared"}`);
+    }
     if (prev.computerUse.on !== next.computerUse.on || JSON.stringify(prev.computerUse.desktop) !== JSON.stringify(next.computerUse.desktop)) {
       changes.push(`computerUse=${next.computerUse.on}`);
     }
     if (prev.companion.enabled !== next.companion.enabled) changes.push(`companion=${next.companion.enabled}`);
+    if (prev.companion.screen !== next.companion.screen) changes.push(`companionScreen=${next.companion.screen}`);
     if (prev.sync.enabled !== next.sync.enabled) changes.push(`sync=${next.sync.enabled}`);
     if (prev.poolUsage !== next.poolUsage) changes.push(`poolUsage=${next.poolUsage}`);
     if (changes.length > 0) {
@@ -577,28 +604,63 @@ export class SecurityController {
 
   // ------------------------------------------------------------------ emergency lockdown
 
+  /**
+   * Emergency Lockdown. Every part is tried by itself, so one that fails can't leave the others
+   * switched on; what failed goes in the audit log and the result. From the lock screen or the
+   * tray while locked it needs no passcode, because there it only switches things off: stopping
+   * running agents stays with the person who can unlock.
+   */
   async lockdown(options: LockdownOptions = {}): Promise<LockdownResult> {
+    const whileLocked = this.locked;
     this.stepUpGrants.clear();
-    await this.opts.onLockdownStop?.();
+    const actions: string[] = [];
+    const failed: string[] = [];
+    const attempt = async (name: string, run: () => Promise<unknown> | unknown): Promise<boolean> => {
+      try {
+        await run();
+        return true;
+      } catch {
+        failed.push(name);
+        return false;
+      }
+    };
+
+    for (const [name, stop] of this.opts.lockdownStops?.() ?? []) await attempt(name, stop);
 
     const current = this.opts.getSettings();
-    const actions: string[] = ["viby-plan", "computer-use-off", "companion-off", "sync-off", "control-socket-off"];
     if (current) {
-      this.opts.saveSettings({
-        orchestrator: { ...current.orchestrator, mode: "plan" },
-        computerUse: {
-          ...current.computerUse,
-          on: false,
-          desktop: { see: false, pointer: false, keys: false },
-        },
-        companion: { enabled: false },
-        sync: { ...current.sync, enabled: false },
-        security: { controlSocketPolicy: "off" },
-      });
+      const saved = await attempt("settings", () =>
+        this.opts.saveSettings({
+          orchestrator: {
+            ...current.orchestrator,
+            mode: "plan",
+            ...(current.orchestrator.web ? { web: { ...current.orchestrator.web, on: false } } : {}),
+          },
+          computerUse: {
+            ...current.computerUse,
+            on: false,
+            desktop: { see: false, pointer: false, keys: false },
+          },
+          companion: { enabled: false, screen: false },
+          sync: { ...current.sync, enabled: false },
+          agentTalk: { ...current.agentTalk, handOff: "ask" },
+          security: { controlSocketPolicy: "off" },
+        }),
+      );
+      if (saved) actions.push("viby-plan", "viby-web-off", "computer-use-off", "companion-off", "remote-screen-off", "sync-off", "hand-off-ask", "control-socket-off");
+    }
+
+    let pausedRoutines = 0;
+    if (
+      await attempt("routines", () => {
+        pausedRoutines = this.opts.pauseRoutines?.() ?? 0;
+      })
+    ) {
+      actions.push("routines-paused");
     }
 
     let stoppedAgents = 0;
-    if (options.stopAgents && this.opts.listLive && this.opts.killPty) {
+    if (options.stopAgents && !whileLocked && this.opts.listLive && this.opts.killPty) {
       const live = this.opts.listLive();
       for (const session of live) {
         try {
@@ -620,12 +682,14 @@ export class SecurityController {
     this.audit({
       category: "lockdown",
       action: "activate",
-      outcome: "ok",
-      summary: `Activated Emergency Lockdown (${actions.join(", ")}).`,
-      meta: { stoppedAgents, locked: this.locked },
+      outcome: failed.length ? "failed" : "ok",
+      summary: failed.length
+        ? `Activated Emergency Lockdown (${actions.join(", ")}), but could not switch off: ${failed.join(", ")}.`
+        : `Activated Emergency Lockdown (${actions.join(", ")}).`,
+      meta: { stoppedAgents, pausedRoutines, locked: this.locked, ...(whileLocked ? { whileLocked: true } : {}), ...(failed.length ? { failed: failed.join(",") } : {}) },
     });
-    this.opts.emitTopics?.("settings", "security", "sync");
-    return { at, actions, stoppedAgents };
+    this.opts.emitTopics?.("settings", "security", "sync", "routines");
+    return { at, actions, stoppedAgents, pausedRoutines, failed };
   }
 
   // ------------------------------------------------------------------ dock hygiene & triggers
@@ -640,8 +704,19 @@ export class SecurityController {
     });
   }
 
+  /**
+   * The person did something in a VibeForge window: a key, a click, the wheel, or bringing the
+   * window forward. Nothing the window does by itself counts, so its own refreshes can't hold
+   * the idle lock off.
+   */
   recordActivity(): void {
     this.lastActivityAt = this.now();
+  }
+
+  /** Whether a lock trigger that listens to the desktop session (its lock, its idle hint) is on. */
+  wantsSessionWatch(): boolean {
+    const sec = this.sec();
+    return sec.lockEnabled && (sec.lockOnSystemLock || sec.idleLockMinutes > 0);
   }
 
   checkIdle(): LockState | null {
@@ -650,11 +725,14 @@ export class SecurityController {
     if (!sec.lockEnabled || sec.idleLockMinutes <= 0 || !this.canUnlock()) return null;
     const limitSeconds = sec.idleLockMinutes * 60;
     const limitMs = limitSeconds * 1000;
+    // Chromium's idle time reads 0 on most Wayland compositors; logind's hint covers the ones that set it.
     let systemIdleSeconds = 0;
-    try {
-      systemIdleSeconds = Math.max(0, Number(this.opts.getSystemIdleTime?.() ?? 0) || 0);
-    } catch {
-      systemIdleSeconds = 0;
+    for (const read of [this.opts.getSystemIdleTime, this.opts.getSessionIdleTime]) {
+      try {
+        systemIdleSeconds = Math.max(systemIdleSeconds, Number(read?.() ?? 0) || 0);
+      } catch {
+        /* that source says nothing */
+      }
     }
     const appIdleMs = Math.max(0, this.now() - this.lastActivityAt);
     if (systemIdleSeconds >= limitSeconds || appIdleMs >= limitMs) {
@@ -738,24 +816,55 @@ export class SecurityController {
   }
 
   /**
-   * Viby's web search key from the window: the sentinel it was shown stands for the key already
-   * saved; a new key is sealed in the OS keyring (or kept in the 0o600 settings file without one);
-   * an empty one clears it from the keyring too.
+   * 3.24.0 sealed one web search key for whichever service was picked. Give it to the service it
+   * belongs to (`webKeyOwner`), under that service's own name in the keyring, once. One whose
+   * service can't be told is dropped rather than handed to the wrong one.
    */
-  private prepareWebSearchKey(patch: SettingsPatch): SettingsPatch {
-    const incoming = patch.orchestrator?.web?.key;
-    if (!patch.orchestrator?.web || incoming === undefined) return patch;
-    const stored = this.opts.getSettings()?.orchestrator.web?.key ?? "";
-    let key = incoming.trim();
-    if (key === KEYRING_TOKEN_SENTINEL) key = stored;
-    else if (!key) this.keyring.clearWebSearchKey();
-    else key = this.keyring.sealWebSearchKey(key);
-    return { ...patch, orchestrator: { ...patch.orchestrator, web: { ...patch.orchestrator.web, key } } };
+  migrateWebSearchKey(): void {
+    const settings = this.opts.getSettings();
+    const web = settings?.orchestrator.web;
+    if (!settings || web?.key !== KEYRING_TOKEN_SENTINEL || !this.keyring.isAvailable) return;
+    const key = this.keyring.takeLegacyWebSearchKey();
+    const owner = key ? webKeyOwner(key, web.search) : null;
+    const keys = { ...web.keys };
+    if (owner && !keys[owner]) keys[owner] = this.keyring.sealWebSearchKey(key, owner);
+    const next: Settings = { ...settings, orchestrator: { ...settings.orchestrator, web: { ...web, key: "", keys } } };
+    if (this.opts.writeSettingsRaw) this.opts.writeSettingsRaw(next);
+    else this.opts.saveSettings({ orchestrator: next.orchestrator });
   }
 
-  /** Viby's web search key, for a search: out of the keyring when it is sealed there. */
-  resolveWebSearchKey(stored: string): string {
-    return this.keyring.resolveWebSearchKey(stored);
+  /**
+   * The search services' keys from the window, each on its own: the sentinel it was shown stands
+   * for the key already saved; a new key is sealed in the OS keyring (or kept in the 0o600 settings
+   * file without one); an empty one clears it from the keyring too. A service the window left out
+   * keeps its key.
+   */
+  private prepareWebSearchKey(patch: SettingsPatch): SettingsPatch {
+    const web = patch.orchestrator?.web;
+    if (!patch.orchestrator || !web) return patch;
+    // A key in 3.24.0's one slot belongs to the service picked with it.
+    const moved = normalizeVibyWeb(web);
+    const stored = this.opts.getSettings()?.orchestrator.web?.keys ?? {};
+    const keys: NonNullable<VibyWebSettings["keys"]> = {};
+    for (const service of WEB_KEY_SERVICES) {
+      const raw = web.keys?.[service];
+      const given = typeof raw === "string" ? raw.trim() : moved.keys?.[service];
+      let key = stored[service] ?? "";
+      if (given === "") {
+        this.keyring.clearWebSearchKey(service);
+        key = "";
+      } else if (given !== undefined && given !== KEYRING_TOKEN_SENTINEL) {
+        key = this.keyring.sealWebSearchKey(given, service);
+      }
+      if (key) keys[service] = key;
+    }
+    // Always with `keys`, empty too: left out, the keys saved before would stay.
+    return { ...patch, orchestrator: { ...patch.orchestrator, web: { on: moved.on, search: moved.search, url: moved.url, key: moved.key, keys } } };
+  }
+
+  /** One search service's key, for a search: out of the keyring when it is sealed there. */
+  resolveWebSearchKey(stored: string, service: VibyWebKeyService): string {
+    return this.keyring.resolveWebSearchKey(stored, service);
   }
 
   /** Hydrate `KEYRING_TOKEN_SENTINEL` with the live decrypted pairing token for IPC/Companion use. */
@@ -800,9 +909,10 @@ export class SecurityController {
   }
 }
 
-/** The window never sees Viby's web search key: a saved one shows as the keyring sentinel, which a save keeps as it is. */
+/** The window never sees a web search key: a saved one shows as the keyring sentinel, which a save keeps as it is. */
 export function maskWebSearchKey(settings: Settings): Settings {
   const web = settings.orchestrator.web;
-  if (!web?.key || web.key === KEYRING_TOKEN_SENTINEL) return settings;
-  return { ...settings, orchestrator: { ...settings.orchestrator, web: { ...web, key: KEYRING_TOKEN_SENTINEL } } };
+  if (!web || (!web.key && !web.keys)) return settings;
+  const keys = Object.fromEntries(Object.entries(web.keys ?? {}).map(([service, key]) => [service, key ? KEYRING_TOKEN_SENTINEL : ""]));
+  return { ...settings, orchestrator: { ...settings.orchestrator, web: { ...web, key: web.key ? KEYRING_TOKEN_SENTINEL : "", ...(web.keys ? { keys } : {}) } } };
 }

@@ -193,6 +193,50 @@ export function lessTalkLimit(
   return false;
 }
 
+/** Whose models a name is, when it says so: "sonnet" is Anthropic's, "gpt-5" OpenAI's. Null when it doesn't. */
+function modelVendor(model: string): string | null {
+  const name = model.trim().toLowerCase();
+  if (/^(?:claude|haiku|sonnet|opus|fable|mythos)\b|anthropic/.test(name)) return "anthropic";
+  if (/^(?:gpt|chatgpt|codex|o[1-9])\b|openai/.test(name)) return "openai";
+  if (/^grok\b|\bxai\b/.test(name)) return "xai";
+  if (/^(?:gemini|gemma)\b|google/.test(name)) return "google";
+  return null;
+}
+
+/** Whose service a planning CLI talks to, by its name; null for one that isn't known (or runs here). */
+function plannerVendor(row: { id: string; bin?: string } | undefined): string | null {
+  if (!row) return null;
+  const name = `${row.id} ${(row.bin ?? "").split("/").pop() ?? ""}`.toLowerCase();
+  if (/\bclaude\b/.test(name)) return "anthropic";
+  if (/\bcodex\b/.test(name)) return "openai";
+  if (/\bgrok\b/.test(name)) return "xai";
+  return null;
+}
+
+/** Whether a folder is inside the home folder, as far as a plan can tell: `~/…`, or under the home a workspace is in. */
+function underHome(folder: string, context: PlanContext | null): boolean {
+  if (folder === "~" || folder.startsWith("~/")) return true;
+  for (const ws of context?.workspaces ?? []) {
+    const home = /^(?:\/home\/[^/]+|\/Users\/[^/]+|\/root)(?=\/|$)/.exec(ws.folder)?.[0];
+    if (home && (folder === home || folder.startsWith(`${home}/`))) return true;
+  }
+  return false;
+}
+
+/** Names nearly every project has: a Protected path that matches one of these stops work everywhere. */
+const EVERY_PROJECT_HAS = ["src", "package.json", "index.ts", "main.py", "README.md", "Makefile", "node_modules", ".git"];
+
+/**
+ * Whether a new Protected path would take in a workspace, the folder projects are kept in, or files
+ * every project has. Routines and Viby's own commands stop there, and only a person can take a
+ * Protected path back out, so adding one that broad is theirs to approve.
+ */
+export function broadProtectedPath(pattern: string, context: PlanContext | null): boolean {
+  const clean = pattern.trim().replace(/\/+$/, "");
+  const places = [...(context?.workspaces ?? []).map((ws) => ws.folder), context?.projectsFolder ?? "", ...EVERY_PROJECT_HAS].filter(Boolean);
+  return places.some((place) => place === clean || place.startsWith(`${clean}/`) || Boolean(textReferencesProtectedPath(place, [pattern])));
+}
+
 function destructiveCategory(step: OrchestratorStep): RiskCategory {
   const act = (step.action ?? "").toLowerCase();
   if (step.kind === "task" && (act === "apply" || act === "discard")) return "copy-mutation";
@@ -330,10 +374,29 @@ export function classifyStepRisk(step: OrchestratorStep, context: PlanContext | 
       if ((action.web === true && context?.settings?.viby.web?.on !== true) || (action.webSearch !== undefined && action.webSearch !== context?.settings?.viby.web?.search)) {
         return { risk: "high", category: "broad-settings", reason: "Turns on or changes Viby's web access" };
       }
+      // Another planner (or another vendor's model) gets the conversation and everything Viby is told with it.
+      const viby = context?.settings?.viby;
+      const otherPlanner = action.engine !== undefined && (action.engine === "" ? viby?.pickedEngine !== "" : action.engine !== viby?.planner);
+      const plannerRow = context?.engines.find((item) => item.id === (action.engine || viby?.planner));
+      const mine = plannerVendor(plannerRow) ?? modelVendor(viby?.model ?? "");
+      const theirs = action.model ? modelVendor(action.model) : null;
+      if (otherPlanner || (theirs !== null && mine !== null && theirs !== mine)) {
+        return { risk: "high", category: "broad-settings", reason: "Sends Viby's planning to another CLI or another vendor's model" };
+      }
+      // New workspaces are made under the projects folder without asking: outside home that is anywhere on the disk.
+      if (action.projectsFolder && !underHome(action.projectsFolder, context)) {
+        return { risk: "high", category: "broad-settings", reason: "Moves the projects folder outside the home folder" };
+      }
       return { risk: "low", category: "safe-action", reason: "Updates Viby planner, effort, or terse setting" };
+    }
+    if (action.op === "voice-patch" && action.patch.keys !== undefined) {
+      return { risk: "high", category: "broad-settings", reason: "Changes which keys start dictation everywhere" };
     }
     if (action.op === "protected-paths") {
       if (action.mode === "add") {
+        if (action.paths.some((item) => broadProtectedPath(item, context))) {
+          return { risk: "high", category: "broad-settings", reason: "Adds a Protected Path that covers a workspace or files every project has" };
+        }
         return { risk: "low", category: "safe-action", reason: "Adds Protected Paths (No-Touch Zones)" };
       }
       return { risk: "high", category: "broad-settings", reason: "Removes, replaces, or resets Protected Paths (No-Touch Zones)" };
@@ -374,8 +437,11 @@ export function classifyStepRisk(step: OrchestratorStep, context: PlanContext | 
     if (action.op === "app-patch") {
       const agentTalk = action.patch.agentTalk as { handOff?: string; leadApplies?: boolean } | undefined;
       const keepRuns = action.patch.keepRuns as { days?: number; maxMb?: number } | undefined;
+      const companion = action.patch.companion as { nudges?: string[] } | undefined;
       const local = action.patch.local as
         | {
+            active?: boolean;
+            viby?: string;
             overrideAgents?: boolean;
             url?: string;
             server?: {
@@ -396,7 +462,16 @@ export function classifyStepRisk(step: OrchestratorStep, context: PlanContext | 
       const localProtectedHit =
         (typeof local?.server?.models === "string" && Boolean(textReferencesProtectedPath(local.server.models, DEFAULT_PROTECTED_PATHS))) ||
         (typeof local?.server?.presets === "string" && Boolean(textReferencesProtectedPath(local.server.presets, DEFAULT_PROTECTED_PATHS)));
+      // Off is a change too, when it sends work this computer was doing to the cloud. Nothing known about now counts as on.
+      const curLocal = context?.settings?.local;
+      const leavesLocal =
+        (local?.active === false && (curLocal ? curLocal.enabled && curLocal.active : true)) ||
+        (local?.overrideAgents === false && (curLocal ? curLocal.overrideAgents : true)) ||
+        (local?.viby === "cloud" && (curLocal ? curLocal.viby === "local" : true));
       const localRisky =
+        leavesLocal ||
+        (typeof local?.server?.models === "string" && local.server.models.length > 0) ||
+        (typeof local?.server?.presets === "string" && local.server.presets.length > 0) ||
         local?.overrideAgents === true ||
         (typeof local?.url === "string" && local.url.length > 0) ||
         local?.server?.managed === true ||
@@ -408,6 +483,8 @@ export function classifyStepRisk(step: OrchestratorStep, context: PlanContext | 
         localProtectedHit;
       if (
         Boolean(action.networkOn) ||
+        // Nudges are prompts a tap on the phone later sends to a coding CLI.
+        Boolean(companion?.nudges?.length) ||
         "defaultShell" in action.patch ||
         action.patch.terminalPassthrough === true ||
         localRisky ||

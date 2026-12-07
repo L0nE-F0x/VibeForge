@@ -282,6 +282,114 @@ describe("LocalServerRunner", () => {
     const { run } = runner(tempDir());
     expect(run.refuse("noModels")).toMatchObject({ status: "failed", problem: "noModels" });
   });
+
+  /** A process is gone when /proc has no line for it, or only that of one waiting to be collected. */
+  const gone = (pid: number): boolean => {
+    try {
+      const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+      return stat.slice(stat.lastIndexOf(")") + 2).startsWith("Z");
+    } catch {
+      return true;
+    }
+  };
+
+  it("starts its log again once it is long, keeping the part before beside it", async () => {
+    const dir = tempDir();
+    const log = path.join(dir, "logs", "local-server.log");
+    let told = 0;
+    const run = new LocalServerRunner({
+      logFile: log,
+      logMaxBytes: 4000,
+      probe: async () => false,
+      onChange: () => {
+        told += 1;
+      },
+      pollMs: 50,
+      stopGraceMs: 2000,
+    });
+    runners.push(run);
+    // 300 lines of 100 characters, a few at a time, as a server that logs each request does.
+    const chatty = `let n = 0; const t = setInterval(() => { for (let i = 0; i < 10; i += 1) console.log(String(n++).padStart(4, "0") + " " + "x".repeat(95)); if (n >= 300) { clearInterval(t); setInterval(() => {}, 1000); } }, 10);`;
+    await run.start({ ...fakeServer(dir, await freePort(), 0), args: ["-e", chatty] });
+    await until(() => run.view().log.some((line) => line.startsWith("0299")));
+    await until(() => fs.existsSync(`${log}.1`));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    // Never much past the limit, in either file, and the newest lines are in the one the card names.
+    expect(fs.statSync(log).size).toBeLessThan(6000);
+    expect(fs.statSync(`${log}.1`).size).toBeLessThan(6000);
+    const now = fs.readFileSync(log, "utf8");
+    expect(now.startsWith("$ fake\n(the log before this is in local-server.log.1)\n")).toBe(true);
+    expect(now).toContain("0299 ");
+    // The card still has its last 200 lines, and was told a handful of times, not once per chunk.
+    expect(run.view().log).toHaveLength(200);
+    expect(told).toBeLessThan(20);
+  });
+
+  it("ends a server an earlier VibeForge left running, instead of calling its address busy", async () => {
+    const dir = tempDir();
+    const port = await freePort();
+    const pidFile = path.join(dir, "local-server.pid.json");
+    const make = () => {
+      const run = new LocalServerRunner({
+        logFile: path.join(dir, "logs", "local-server.log"),
+        pidFile,
+        probe: async (url) => (await probeLocalServer(url, { timeoutMs: 300 })).reachable,
+        onChange: () => undefined,
+        pollMs: 50,
+        stopGraceMs: 2000,
+      });
+      runners.push(run);
+      return run;
+    };
+    // The VibeForge that started it is gone without a word (a crash): its runner is simply never asked to stop it.
+    const crashed = make();
+    const left = (await crashed.start(fakeServer(dir, port, 0))).pid as number;
+    await until(() => crashed.view().status === "running");
+    expect(JSON.parse(fs.readFileSync(pidFile, "utf8")).pid).toBe(left);
+
+    const next = make();
+    const state = await next.start(fakeServer(dir, port, 0));
+    expect(state.status).toBe("starting");
+    expect(state.pid).not.toBe(left);
+    expect(gone(left)).toBe(true);
+    await until(() => next.view().status === "running");
+    expect(JSON.parse(fs.readFileSync(pidFile, "utf8")).pid).toBe(state.pid);
+    // Stopped by the window: nothing is left noted.
+    await next.stop();
+    expect(fs.existsSync(pidFile)).toBe(false);
+  });
+
+  it("never ends a process that only has the number a server once had", async () => {
+    const dir = tempDir();
+    const pidFile = path.join(dir, "local-server.pid.json");
+    const run = new LocalServerRunner({ logFile: path.join(dir, "logs", "local-server.log"), pidFile, probe: async () => false, onChange: () => undefined, stopGraceMs: 500 });
+    runners.push(run);
+    // This very test's process, with another start time and then another boot: not the server.
+    const stat = fs.readFileSync(`/proc/${process.pid}/stat`, "utf8");
+    const started = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
+    const boot = fs.readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+    for (const note of [{ pid: process.pid, started: String(Number(started) + 1), boot }, { pid: process.pid, started, boot: "another-boot" }, { pid: 1, started, boot }, "not json"]) {
+      fs.writeFileSync(pidFile, typeof note === "string" ? note : JSON.stringify(note));
+      expect(await run.reap()).toBe(false);
+    }
+    // A note that names nothing running is tidied away.
+    fs.writeFileSync(pidFile, JSON.stringify({ pid: 4_000_000, started: "1", boot }));
+    expect(await run.reap()).toBe(false);
+    expect(fs.existsSync(pidFile)).toBe(false);
+  });
+
+  it("ends one that ignores being asked, even when VibeForge can't wait for it", async () => {
+    const dir = tempDir();
+    const run = new LocalServerRunner({ logFile: path.join(dir, "logs", "local-server.log"), probe: async () => false, onChange: () => undefined, stopGraceMs: 1000 });
+    const stubborn = `process.on("SIGTERM", () => console.log("not now")); console.log("up"); setInterval(() => {}, 1000);`;
+    const pid = (await run.start({ ...fakeServer(dir, await freePort(), 0), args: ["-e", stubborn] })).pid as number;
+    await until(() => run.view().log.includes("up"));
+    // VibeForge is quitting and can't wait: asked now, ended for good a moment later by a process that outlives it.
+    run.dispose();
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(gone(pid)).toBe(false);
+    await until(() => gone(pid), 6000);
+  }, 15_000);
 });
 
 // ------------------------------------------------------------------ llama-server's router mode

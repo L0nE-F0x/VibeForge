@@ -201,10 +201,22 @@ describe("Viby changing local.viby and local.vibyModel itself", () => {
     expect(resolve("local.vibyModel", "default")).toMatchObject({ patch: { local: { vibyModel: "" } } });
   });
 
-  it("holds sending Viby to Local for Go, and lets Cloud run straight away", () => {
+  it("holds a change of where Viby plans for Go, either way, and lets a change that moves nothing run", () => {
     const settingsStep = (prompt: string) => ({ id: "s1", kind: "settings", target: "local.viby", prompt }) as OrchestratorStep;
+    const planning = (viby: "cloud" | "local") => ({
+      workspaces: [],
+      engines: [],
+      running: [],
+      settings: {
+        app: { keepRuns: { days: 0, maxMb: 0 } },
+        local: { enabled: true, active: true, overrideAgents: false, url: "http://x", model: "", vibyModel: "", viby, harness: "auto" },
+      } as unknown as PlanSettingsContext,
+    });
     expect(classifyStepRisk(settingsStep("local"), null)).toMatchObject({ risk: "high", category: "broad-settings" });
-    expect(classifyStepRisk(settingsStep("cloud"), null)).toMatchObject({ risk: "low" });
+    // Back to Cloud sends Viby's planning off this computer: that is the person's call too.
+    expect(classifyStepRisk(settingsStep("cloud"), planning("local"))).toMatchObject({ risk: "high", category: "broad-settings" });
+    expect(classifyStepRisk(settingsStep("cloud"), null)).toMatchObject({ risk: "high", category: "broad-settings" });
+    expect(classifyStepRisk(settingsStep("cloud"), planning("cloud"))).toMatchObject({ risk: "low" });
   });
 
   it("turning Local mode on leaves Viby's route alone", () => {

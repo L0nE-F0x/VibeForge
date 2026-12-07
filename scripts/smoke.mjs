@@ -71,6 +71,8 @@ for (const file of attach ? [] : ["dist/index.html", "dist-electron/main.js"]) {
 }
 
 const args = [root, `--user-data-dir=${path.join(scratch, "profile")}`, ...(attach ? [] : ["--remote-debugging-pipe"])];
+// The smoke test never reaches the keyring of whoever runs it: secrets stay in the scratch profile's own file.
+if (!attach) args.push("--password-store=basic");
 // CI runners have no setuid sandbox helper.
 if (needsNoSandbox()) args.push("--no-sandbox");
 // SMOKE_HEADLESS=1 draws nowhere at all, for a run on a desktop you're using.

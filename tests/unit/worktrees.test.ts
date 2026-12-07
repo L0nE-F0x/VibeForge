@@ -673,7 +673,7 @@ describe("applying a copy that was already merged", () => {
     expect(read(repo, "new.txt")).toBe(LINES);
   });
 
-  it("remembers what a partial Apply brought in, so a file reverted since isn't brought back", async () => {
+  it("remembers what a partial Apply brought in, until it is cleaned out of the workspace again", async () => {
     const { repo, copy, owner } = await repoWithCopy({ "a.txt": LINES, "b.txt": LINES });
     write(copy.path, "a.txt", LINES.replace("five", "FIVE"));
     write(copy.path, "b.txt", LINES.replace("two", "TWO"));
@@ -681,9 +681,10 @@ describe("applying a copy that was already merged", () => {
     const first = await applyCopyFiles(copy, await copyPatch(copy, owner), { skip: ["b.txt"] });
     expect(first.result).toEqual({ files: ["a.txt"], conflicts: [], kept: [], stayed: 1 });
     expect(first.applied.map((file) => file.path)).toEqual(["a.txt"]);
-    // The task's record keeps it; the person then reverts a.txt in the workspace.
+    // The task's record keeps it; the person then goes on editing a.txt in the workspace.
     copy.applied = first.applied;
-    git(repo, "checkout", "--", "a.txt");
+    const edited = LINES.replace("five", "FIVE, reworded");
+    write(repo, "a.txt", edited);
 
     // The next review starts a.txt as applied, so it is left unticked.
     expect((await copyReview(copy, owner)).files).toEqual([
@@ -692,15 +693,26 @@ describe("applying a copy that was already merged", () => {
     ]);
     const rest = await applyCopyFiles(copy, await copyPatch(copy, owner), { skip: ["a.txt"] });
     expect(rest.result).toEqual({ files: ["b.txt"], conflicts: [], kept: [], already: 1 });
-    expect(read(repo, "a.txt")).toBe(LINES);
+    expect(read(repo, "a.txt")).toBe(edited);
     expect(read(repo, "b.txt")).toBe(LINES.replace("two", "TWO"));
     // Without a list (Viby's Apply), applied files are left out too.
     expect((await applyToWorkspace(copy, await copyPatch(copy, owner))).files).toEqual(["b.txt"]);
+    expect(read(repo, "a.txt")).toBe(edited);
+
+    // Checked out again, a.txt isn't in the workspace any more: it starts ticked, and stays in the
+    // copy when it is unticked, rather than counting as brought in.
+    git(repo, "checkout", "--", "a.txt");
+    expect((await copyReview(copy, owner)).files[0]).toEqual({ path: "a.txt", oldPath: null, applied: false });
+    const unticked = await applyCopyFiles(copy, await copyPatch(copy, owner), { skip: ["a.txt"] });
+    expect(unticked.result).toEqual({ files: ["b.txt"], conflicts: [], kept: [], stayed: 1 });
+    expect(unticked.applied.map((file) => file.path)).toEqual(["b.txt"]);
     expect(read(repo, "a.txt")).toBe(LINES);
+    // Without a list it comes in again.
+    expect((await applyToWorkspace(copy, await copyPatch(copy, owner))).files).toEqual(["a.txt", "b.txt"]);
+    expect(read(repo, "a.txt")).toBe(LINES.replace("five", "FIVE"));
 
     // Once the CLI changes a.txt again in the copy, it is no longer applied.
     write(copy.path, "a.txt", LINES.replace("six", "SIX"));
     expect((await copyReview(copy, owner)).files[0]).toEqual({ path: "a.txt", oldPath: null, applied: false });
   });
 });
-

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { PAGE_RELOADS, PageRecovery } from "../../electron/page-recovery.js";
+import { PAGE_RELOADS, pageGoneLevel, PageRecovery } from "../../electron/page-recovery.js";
 import { UNEXPECTED_NOTICE_MS, UnexpectedErrors } from "../../electron/unexpected.js";
 import type { DeskNotice } from "../../src/shared/api.js";
 
@@ -19,6 +19,16 @@ describe("a window whose page stops", () => {
     const recovery = new PageRecovery();
     for (let time = 0; time < 10; time += 1) expect(recovery.gone("clean-exit", time)).toBe("ignore");
     expect(recovery.gone("crashed", 10)).toBe("reload");
+  });
+
+  it("is an error in the log only when it stopped on its own: an ordinary quit says nothing", () => {
+    // Closing the window or quitting ends the page cleanly; that used to be logged as an ERROR.
+    expect(pageGoneLevel("clean-exit", true)).toBeNull();
+    expect(pageGoneLevel("clean-exit", false)).toBe("info");
+    for (const reason of ["crashed", "oom", "killed", "abnormal-exit", "launch-failed"]) {
+      expect(pageGoneLevel(reason, false)).toBe("error");
+      expect(pageGoneLevel(reason, true)).toBe("error");
+    }
   });
 });
 

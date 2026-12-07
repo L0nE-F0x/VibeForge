@@ -15,7 +15,9 @@ export type StepUpAction =
   | "viby-never-ask"
   | "enable-companion"
   | "sync-pair"
-  | "edit-engines";
+  | "edit-engines"
+  | "loosen-security"
+  | "edit-local-server";
 export type AuditCategory = "auth" | "lockdown" | "phone" | "computer-use" | "viby" | "sync" | "control-socket" | "engines" | "policy";
 export type AuditOutcome = "ok" | "denied" | "failed" | "info";
 
@@ -27,6 +29,16 @@ export const DEFAULT_PROTECTED_PATHS = [
   "~/.gnupg",
   "~/.aws",
   "~/.config/gh",
+  "~/.netrc",
+  "~/.npmrc",
+  "~/.docker",
+  "~/.kube",
+  // VibeForge's own settings: the phone's pairing code and the coding CLIs' commands are in there.
+  "~/.config/vibeforge",
+  // The coding CLIs' saved sign-ins. Plan limits read them directly; nothing Viby runs needs to.
+  "~/.claude/.credentials.json",
+  "~/.codex/auth.json",
+  "~/.grok/auth.json",
   ".env*",
   "*.pem",
 ] as const;
@@ -114,6 +126,8 @@ export interface KeyringStatus {
   backend: KeyringBackend;
   storedKeys: string[];
   usingFallback: boolean;
+  /** A system keyring is there but could not be used (locked, say): the fallback is in use, and Settings says why. */
+  foundButUnused: boolean;
 }
 
 export interface PostureSurface {
@@ -151,6 +165,10 @@ export interface LockdownResult {
   at: string;
   actions: string[];
   stoppedAgents: number;
+  /** Routines that were on and are now paused, until the person turns them back on. */
+  pausedRoutines: number;
+  /** What could not be switched off (the rest was); empty when everything went. */
+  failed: string[];
 }
 
 export interface AuditEvent {

@@ -8,6 +8,8 @@ import type { Duplex } from "node:stream";
 
 const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 const MAX_CLIENT_MESSAGE = 1024 * 1024; // 1 MiB cap for client control/clipboard messages
+/** The most frames one message may come in. Empty ones add no bytes, so the size cap alone never stops them. */
+const MAX_FRAGMENTS = 256;
 const PING_EVERY_MS = 15_000;
 const PONG_TIMEOUT_MS = 30_000;
 
@@ -100,6 +102,7 @@ export class WsConnection {
   private fragOpcode = 0;
   private fragParts: Buffer[] = [];
   private fragBytes = 0;
+  private fragCount = 0;
   private closed = false;
   private lastPongAt = Date.now();
   private pingTimer: NodeJS.Timeout | null = null;
@@ -170,7 +173,13 @@ export class WsConnection {
 
   close(code = 1000, reason = ""): void {
     if (this.closed) return;
-    const reasonBuf = Buffer.from(reason.slice(0, 120), "utf8");
+    // A close frame holds 125 bytes, two of them the code: the reason is cut to fit, between characters.
+    let reasonBuf = Buffer.from(reason, "utf8");
+    if (reasonBuf.length > 123) {
+      let end = 123;
+      while (end > 0 && (reasonBuf[end] & 0xc0) === 0x80) end -= 1;
+      reasonBuf = reasonBuf.subarray(0, end);
+    }
     const payload = Buffer.allocUnsafe(2 + reasonBuf.length);
     payload.writeUInt16BE(code, 0);
     reasonBuf.copy(payload, 2);
@@ -261,6 +270,11 @@ export class WsConnection {
   }
 
   private dispatch(opcode: number, fin: boolean, payload: Buffer): void {
+    // RFC 6455 §5.5: a control frame is never split and carries at most 125 bytes.
+    if (opcode >= WS_OP_CLOSE && (!fin || payload.length > 125)) {
+      this.close(1002, "Protocol error");
+      return;
+    }
     if (opcode === WS_OP_PING) {
       this.sendRaw(WS_OP_PONG, payload);
       return;
@@ -276,6 +290,11 @@ export class WsConnection {
       return;
     }
     if (opcode === WS_OP_TEXT || opcode === WS_OP_BINARY) {
+      // A new message may not start inside one that is still coming in pieces (§5.4).
+      if (this.fragOpcode) {
+        this.close(1002, "Protocol error");
+        return;
+      }
       if (fin) {
         if (opcode === WS_OP_TEXT) this.handlers.onText?.(payload.toString("utf8"));
         else this.handlers.onBinary?.(payload);
@@ -283,22 +302,25 @@ export class WsConnection {
         this.fragOpcode = opcode;
         this.fragParts = [payload];
         this.fragBytes = payload.length;
+        this.fragCount = 1;
       }
       return;
     }
     if (opcode === WS_OP_CONT && this.fragOpcode) {
       this.fragBytes += payload.length;
-      if (this.fragBytes > MAX_CLIENT_MESSAGE) {
+      this.fragCount += 1;
+      if (this.fragBytes > MAX_CLIENT_MESSAGE || this.fragCount > MAX_FRAGMENTS) {
         this.close(1009, "Message too big");
         return;
       }
-      this.fragParts.push(payload);
+      if (payload.length > 0) this.fragParts.push(payload);
       if (fin) {
         const full = Buffer.concat(this.fragParts);
         const op = this.fragOpcode;
         this.fragOpcode = 0;
         this.fragParts = [];
         this.fragBytes = 0;
+        this.fragCount = 0;
         if (op === WS_OP_TEXT) this.handlers.onText?.(full.toString("utf8"));
         else this.handlers.onBinary?.(full);
       }

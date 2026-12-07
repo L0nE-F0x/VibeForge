@@ -699,6 +699,12 @@ button.viby-chip:disabled {
   overflow-wrap: anywhere;
 }
 
+/* What a settings step replaces, under what it saves. */
+.orch-detail-was {
+  display: block;
+  color: var(--fg-3);
+}
+
 .viby-confirm-editor {
   display: flex;
   flex-direction: column;

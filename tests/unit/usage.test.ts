@@ -463,8 +463,25 @@ describe("usage", () => {
     expect(localAgain.sources.map((s) => s.id)).toEqual(["claude"]);
     expect(localAgain.sources[0].periods.all.tokens.total).toBe(550);
 
-    // Unsafe prototype keys are ignored by mergeUsageDays.
-    const hostile = JSON.parse('{"__proto__":{"2026-09-26":{"x":{"total":99,"cached":0,"output":0}}},"claude":{"2026-09-26":{"constructor":{"total":99,"cached":0,"output":0}}}}');
-    expect(mergeUsageDays({}, [hostile])).toEqual({});
+    // A CLI can't be called `__proto__`; a model can be called anything, and counts like any other
+    // without touching what every object inherits (3.22.0 added to `Object.prototype.toString`,
+    // and the total came out NaN).
+    const hostile = JSON.parse(
+      '{"__proto__":{"2026-09-26":{"x":{"total":99,"cached":0,"output":0}}},"claude":{"2026-09-26":{"constructor":{"total":99,"cached":0,"output":0},"toString":{"total":5,"cached":1,"output":1},"hasOwnProperty":{"total":7,"cached":0,"output":0},"__proto__":{"total":11,"cached":0,"output":0}}}}',
+    );
+    const merged = mergeUsageDays({ claude: { "2026-09-26": { toString: { total: 1, cached: 0, output: 0 } } } }, [hostile, hostile]);
+    expect(Object.keys(merged)).toEqual(["claude"]);
+    const day = merged.claude["2026-09-26"];
+    expect(Object.keys(day).sort()).toEqual(["__proto__", "constructor", "hasOwnProperty", "toString"]);
+    expect(day.toString).toEqual({ total: 11, cached: 2, output: 2 });
+    expect(day.constructor).toEqual({ total: 198, cached: 0, output: 0 });
+    expect(Object.getOwnPropertyDescriptor(day, "__proto__")?.value).toEqual({ total: 22, cached: 0, output: 0 });
+    expect((Object.prototype.toString as unknown as { total?: number }).total).toBeUndefined();
+    expect(({} as { x?: unknown }).x).toBeUndefined();
+    const pooledHostile = await scanner.scanPooled({ peers: [{ name: "Laptop", days: hostile }] });
+    const models = pooledHostile.sources.find((source) => source.id === "claude")!.periods.today;
+    expect(Number.isFinite(models.tokens.total)).toBe(true);
+    expect(models.tokens.total).toBe(550 + 99 + 5 + 7 + 11);
+    expect(models.models.map((row) => row.model).sort()).toEqual(["__proto__", "claude-opus-5-5", "constructor", "hasOwnProperty", "toString"]);
   });
 });

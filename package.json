@@ -1,6 +1,6 @@
 {
   "name": "vibeforge",
-  "version": "3.24.0",
+  "version": "3.25.0",
   "private": true,
   "description": "VibeForge: an open-source desktop for Omarchy that runs Claude Code, Codex, Grok and the other coding CLIs you already use, side by side in real terminals, with agents, routines, tasks and Viby.",
   "author": "Lone Fox (https://github.com/L0nE-F0x)",
@@ -53,7 +53,7 @@
     "@xterm/xterm": "^6.0.0",
     "cron-parser": "^5.10.7",
     "cronstrue": "^3.51.0",
-    "electron": "^45.5.0",
+    "electron": "^45.6.1",
     "lucide-react": "^1.83.0",
     "node-pty": "^1.0.0",
     "react": "^19.3.1",

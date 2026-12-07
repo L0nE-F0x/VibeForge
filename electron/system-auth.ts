@@ -1,22 +1,48 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
-import { whichBin } from "../src/core/engines.js";
+import path from "node:path";
 import { SECURITY_ERRORS, type AuthResult, type SystemAuthAvailability, type SystemAuthBackend } from "../src/shared/security.js";
 
 const PROBE_TIMEOUT_MS = 3_000;
 const AUTH_TIMEOUT_MS = 60_000;
 const PROBE_CACHE_MS = 30_000;
 
+/**
+ * Where the system's own tools live, in the order tried. Root owns these, so what answers for
+ * `pkexec` or `gdbus` there is the system's; `PATH` can put anyone's program first. The two
+ * `/run` folders are NixOS's. `/usr/local/bin` comes last.
+ */
+export const SYSTEM_BIN_DIRS: readonly string[] = ["/usr/bin", "/bin", "/run/wrappers/bin", "/run/current-system/sw/bin", "/usr/local/bin"];
+
+function isExecutableFile(file: string): boolean {
+  try {
+    fs.accessSync(file, fs.constants.X_OK);
+    return fs.statSync(file).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/** A system tool by name, from the fixed system folders only, never from `PATH`. */
+export function systemBin(name: string, isExecutable: (file: string) => boolean = isExecutableFile): string | null {
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name)) return null;
+  for (const dir of SYSTEM_BIN_DIRS) {
+    const file = path.join(dir, name);
+    if (isExecutable(file)) return file;
+  }
+  return null;
+}
+
 export type ExecFileResult = { stdout: string; stderr: string; code: number };
 export type SystemExecFile = (file: string, args: readonly string[], timeoutMs: number) => Promise<ExecFileResult>;
 export type SystemSpawn = (file: string, args: readonly string[], opts: { signal?: AbortSignal; timeoutMs: number }) => Promise<ExecFileResult & { aborted?: boolean }>;
 
 export interface SystemAuthOptions {
+  /** Finds `pkexec`, `true`, `fprintd-verify` and `fprintd-list`: by default in the system folders only. */
   resolveBin?: (bin: string) => string | null;
   execFileImpl?: SystemExecFile;
   spawnImpl?: SystemSpawn;
-  fileExists?: (file: string) => boolean;
   env?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
   username?: string;
@@ -118,7 +144,6 @@ export class SystemAuth {
   private readonly resolveBin: (bin: string) => string | null;
   private readonly execFileImpl: SystemExecFile;
   private readonly spawnImpl: SystemSpawn;
-  private readonly fileExists: (file: string) => boolean;
   private readonly env: NodeJS.ProcessEnv;
   private readonly platform: NodeJS.Platform;
   private readonly username: string;
@@ -130,10 +155,9 @@ export class SystemAuth {
   private activeAbort: AbortController | null = null;
 
   constructor(opts: SystemAuthOptions = {}) {
-    this.resolveBin = opts.resolveBin ?? whichBin;
+    this.resolveBin = opts.resolveBin ?? systemBin;
     this.execFileImpl = opts.execFileImpl ?? defaultExecFile;
     this.spawnImpl = opts.spawnImpl ?? defaultSpawn;
-    this.fileExists = opts.fileExists ?? fs.existsSync;
     this.env = opts.env ?? process.env;
     this.platform = opts.platform ?? process.platform;
     this.username = opts.username ?? (() => {
@@ -174,7 +198,7 @@ export class SystemAuth {
       return { available: false, fingerprint: false, backend: "none", reason: "Linux only" };
     }
     const pkexec = this.resolveBin("pkexec");
-    const trueBin = this.resolveBin("true") ?? (this.fileExists("/usr/bin/true") ? "/usr/bin/true" : null);
+    const trueBin = this.resolveBin("true");
     const fprintdVerify = this.resolveBin("fprintd-verify");
     const fprintdList = this.resolveBin("fprintd-list");
 
@@ -237,7 +261,7 @@ export class SystemAuth {
     try {
       if (info.backend === "polkit") {
         const pkexec = this.resolveBin("pkexec");
-        const trueBin = this.resolveBin("true") ?? (this.fileExists("/usr/bin/true") ? "/usr/bin/true" : null);
+        const trueBin = this.resolveBin("true");
         if (!pkexec || !trueBin) {
           return { ok: false, reason: "system-unavailable", error: SECURITY_ERRORS.systemAuthUnavailable };
         }

@@ -41,6 +41,7 @@ function makeStatus(overrides: Partial<SecurityStatus> = {}): SecurityStatus {
       backend: "gnome_libsecret",
       storedKeys: ["companion.token"],
       usingFallback: false,
+      foundButUnused: false,
     },
     privacyMode: false,
     strictOffline: false,
@@ -77,6 +78,9 @@ describe("LockGate & LockScreen", () => {
     );
     expect(lockedHtml).toContain("VibeForge is locked");
     expect(lockedHtml).not.toContain("SECRET_WORKSPACE_CONTENT");
+    // Emergency Lockdown is offered there, folded shut until asked for.
+    expect(lockedHtml).toContain("Emergency Lockdown");
+    expect(lockedHtml).not.toContain(en["security.lockdown.confirm"]);
 
     const unlockedHtml = renderToStaticMarkup(
       <LockGate initialState={makeLockState({ locked: false })}>
@@ -140,6 +144,8 @@ describe("StepUpDialog", () => {
       "enable-companion",
       "sync-pair",
       "edit-engines",
+      "loosen-security",
+      "edit-local-server",
     ];
     for (const action of actions) {
       expect(en[`stepUp.action.${action}`]).toBeTruthy();
@@ -271,7 +277,7 @@ describe("SecurityCard & posture coverage", () => {
         <SecurityCard
           settingsOverride={settings}
           statusOverride={makeStatus({
-            keyring: { available: false, backend: "fallback-file", storedKeys: [], usingFallback: true },
+            keyring: { available: false, backend: "fallback-file", storedKeys: [], usingFallback: true, foundButUnused: false },
           })}
           initialAuditEvents={[]}
           onJump={() => undefined}
@@ -280,6 +286,23 @@ describe("SecurityCard & posture coverage", () => {
     );
     expect(html).toContain("Local 0o600 file fallback");
     expect(html).not.toContain("OS Keyring active");
+    expect(html).toContain("No desktop keyring was detected");
+
+    // A keyring that is there but locked is not "none detected".
+    const locked = renderToStaticMarkup(
+      wrapProviders(
+        <SecurityCard
+          settingsOverride={settings}
+          statusOverride={makeStatus({
+            keyring: { available: false, backend: "fallback-file", storedKeys: [], usingFallback: true, foundButUnused: true },
+          })}
+          initialAuditEvents={[]}
+          onJump={() => undefined}
+        />,
+      ),
+    );
+    expect(locked).toContain("A system keyring was found but could not be used");
+    expect(locked).not.toContain("No desktop keyring was detected");
   });
 
   it("registers Security in SETTINGS_SECTIONS and binds security shortcuts cleanly", () => {

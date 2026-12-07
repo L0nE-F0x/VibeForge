@@ -64,9 +64,9 @@ vi.mock("electron", () => {
 });
 
 const { MainContext } = await import("../../electron/main-context.js");
-const { Keyring } = await import("../../electron/keyring.js");
+const { Keyring, WEB_SEARCH_KEY } = await import("../../electron/keyring.js");
 const { SystemAuth } = await import("../../electron/system-auth.js");
-const { SecurityController, filterEventWhileLocked, isDevToolsInput, isIpcAllowedWhileLocked } = await import("../../electron/security.js");
+const { SecurityController, filterEventWhileLocked, isDevToolsInput, isIpcAllowedWhileLocked, isPersonInput } = await import("../../electron/security.js");
 const { answerTalk, createIpcDispatcher } = await import("../../electron/ipc.js");
 const { listenControl } = await import("../../electron/control.js");
 const { orchestratorFor } = await import("../../electron/companion.js");
@@ -92,7 +92,7 @@ afterEach(() => {
   fs.rmSync(scratch, { recursive: true, force: true });
 });
 
-function makeHarness(opts: { sysAuthAvailable?: boolean; sysAuthOk?: boolean; keyringAvailable?: boolean } = {}) {
+function makeHarness(opts: { sysAuthAvailable?: boolean; sysAuthOk?: boolean; keyringAvailable?: boolean; lockdownStopFails?: boolean; routinePauseFails?: boolean } = {}) {
   const configRoot = path.join(scratch, "config");
   const dataRoot = path.join(scratch, "data");
   fs.mkdirSync(configRoot, { recursive: true });
@@ -100,6 +100,7 @@ function makeHarness(opts: { sysAuthAvailable?: boolean; sysAuthOk?: boolean; ke
   const log = new LogFile(path.join(dataRoot, "logs", "vibeforge.log"));
   let now = 1_700_000_000_000;
   let idleSeconds = 0;
+  let sessionIdleSeconds = 0;
   const pushedLocks: LockState[] = [];
   const lockEvents: Array<{ locked: boolean; reason: string | null }> = [];
   const killed: string[] = [];
@@ -167,13 +168,32 @@ function makeHarness(opts: { sysAuthAvailable?: boolean; sysAuthOk?: boolean; ke
     emitTopics: (...topics) => service.emit(...topics),
     pushLockState: (state) => pushedLocks.push(state),
     onLockChanged: (locked, reason) => lockEvents.push({ locked, reason }),
-    onLockdownStop: () => {
-      lockdownStops += 1;
+    lockdownStops: () => [
+      ["first", () => {
+        lockdownStops += 1;
+      }],
+      ["breaks", () => {
+        if (opts.lockdownStopFails) throw new Error("could not stop");
+      }],
+      ["last", () => {
+        lockdownStops += 1;
+      }],
+    ],
+    pauseRoutines: () => {
+      if (opts.routinePauseFails) throw new Error("routines unreadable");
+      let paused = 0;
+      for (const routine of service.listRoutines()) {
+        if (!routine.enabled) continue;
+        service.setRoutineEnabled(routine.id, false);
+        paused += 1;
+      }
+      return paused;
     },
     clearDockData: async () => {
       dockCleared += 1;
     },
     getSystemIdleTime: () => idleSeconds,
+    getSessionIdleTime: () => sessionIdleSeconds,
     keyring,
     systemAuth,
     now: () => now,
@@ -242,17 +262,22 @@ function makeHarness(opts: { sysAuthAvailable?: boolean; sysAuthOk?: boolean; ke
     setIdleSeconds: (sec: number) => {
       idleSeconds = sec;
     },
+    setSessionIdleSeconds: (sec: number) => {
+      sessionIdleSeconds = sec;
+    },
     getLockdownStops: () => lockdownStops,
     getDockCleared: () => dockCleared,
   };
 }
 
 describe("main-process App Lock, IPC gating, and push-event filtering", () => {
-  it("gates all non-allowlisted IPCs while locked and allows only the 4 lock-safe calls", async () => {
+  it("gates all non-allowlisted IPCs while locked and allows only the lock-safe calls", async () => {
     const h = makeHarness();
     expect(isIpcAllowedWhileLocked("security.lockState")).toBe(true);
     expect(isIpcAllowedWhileLocked("security.unlock")).toBe(true);
     expect(isIpcAllowedWhileLocked("security.unlockSystem")).toBe(true);
+    // Emergency Lockdown only tightens, so the lock screen may ask for it.
+    expect(isIpcAllowedWhileLocked("security.lockdown")).toBe(true);
     expect(isIpcAllowedWhileLocked("app.palette")).toBe(true);
     expect(isIpcAllowedWhileLocked("settings.get")).toBe(false);
     expect(isIpcAllowedWhileLocked("app.info")).toBe(false);
@@ -355,6 +380,51 @@ describe("main-process App Lock, IPC gating, and push-event filtering", () => {
     expect(h.security.checkIdle()?.reason).toBe("idle");
   });
 
+  it("locks on idle although the window keeps calling by itself, and stays open while the person is at it", async () => {
+    const h = makeHarness();
+    await h.security.setPasscode({ kind: "pin", secret: "1234" });
+    h.service.saveSettings({ security: { lockEnabled: true, idleLockMinutes: 5 } });
+
+    // The window refreshes its lists every 30 s with nobody there: none of that is activity.
+    for (let i = 1; i <= 10; i += 1) {
+      h.advanceMs(30_000);
+      await h.dispatch("workspaces.list");
+      await h.dispatch("settings.get");
+      if (i < 10) expect(h.security.checkIdle()).toBeNull();
+    }
+    expect(h.security.checkIdle()?.reason).toBe("idle");
+
+    // A key, a click or the wheel in the window is: ten minutes of them and it stays open.
+    await h.security.unlock("1234");
+    for (let i = 1; i <= 20; i += 1) {
+      h.advanceMs(30_000);
+      await h.dispatch("security.activity");
+      expect(h.security.checkIdle()).toBeNull();
+    }
+
+    // Where the compositor gives Chromium no idle time, logind's idle hint still counts.
+    h.setIdleSeconds(0);
+    h.setSessionIdleSeconds(5 * 60);
+    expect(h.security.checkIdle()?.reason).toBe("idle");
+  });
+
+  it("listens to the desktop session only while a lock trigger needs it", async () => {
+    const h = makeHarness();
+    expect(h.security.wantsSessionWatch()).toBe(false);
+    await h.security.setPasscode({ kind: "pin", secret: "1234" });
+    h.service.saveSettings({ security: { lockEnabled: true, lockOnSystemLock: true, idleLockMinutes: 0 } });
+    expect(h.security.wantsSessionWatch()).toBe(true);
+    h.service.saveSettings({ security: { lockOnSystemLock: false, idleLockMinutes: 15 } });
+    expect(h.security.wantsSessionWatch()).toBe(true);
+    h.service.saveSettings({ security: { idleLockMinutes: 0 } });
+    expect(h.security.wantsSessionWatch()).toBe(false);
+  });
+
+  it("counts keys, clicks and the wheel as the person, not the pointer passing over", () => {
+    for (const type of ["mouseDown", "mouseWheel", "rawKeyDown", "keyDown", "char", "touchStart", "gestureTap"]) expect(isPersonInput(type)).toBe(true);
+    for (const type of ["mouseMove", "mouseEnter", "mouseLeave", "mouseUp", "keyUp", "undefined", ""]) expect(isPersonInput(type)).toBe(false);
+  });
+
   it("prevents unauthenticated passcode overwrite/clear and supports system auth unlock & recovery", async () => {
     const h = makeHarness({ sysAuthAvailable: true, sysAuthOk: true });
     await h.security.initialize();
@@ -452,13 +522,56 @@ describe("Step-Up Auth enforcement, Emergency Lockdown, and OS Keyring sealing",
     expect(() => phoneOrch.settings({ mode: "never" })).toThrow(SECURITY_ERRORS.stepUpRequired);
   });
 
+  it("asks the passcode before a lock trigger or protection goes off, a path is removed, the server command changes or the audit log is cleared", async () => {
+    const h = makeHarness();
+    await h.dispatch("security.setPasscode", { kind: "pin", secret: "4321" });
+    await h.dispatch("settings.save", { security: { lockEnabled: true, stepUpAuth: true, companionReadOnly: true, strictOffline: true } });
+    const confirm = async () => expect(await h.dispatch("security.stepUp", "loosen-security", { kind: "passcode", secret: "4321" })).toMatchObject({ ok: true });
+
+    for (const patch of [
+      { lockOnLaunch: false },
+      { lockOnCloseToTray: false },
+      { lockOnSystemLock: false },
+      { idleLockMinutes: 0 },
+      { idleLockMinutes: 30 },
+      { companionReadOnly: false },
+      { strictOffline: false },
+      { secretScrubbing: false },
+      { systemAuthEnabled: true },
+      { protectedPaths: [] },
+    ]) {
+      await expect(h.dispatch("settings.save", { security: patch })).rejects.toThrow(SECURITY_ERRORS.stepUpRequired);
+    }
+    await expect(h.dispatch("security.auditClear")).rejects.toThrow(SECURITY_ERRORS.stepUpRequired);
+    await expect(h.dispatch("settings.save", { local: { server: { command: "./serve.sh" } } })).rejects.toThrow(SECURITY_ERRORS.stepUpRequired);
+    // Another spelling of Never ask is still Never ask.
+    await expect(h.dispatch("settings.save", { orchestrator: { ...defaultSettings().orchestrator, mode: "auto" } })).rejects.toThrow(SECURITY_ERRORS.stepUpRequired);
+    expect(h.service.getSettings().orchestrator.mode).not.toBe("never");
+    expect(h.service.getSettings().security).toMatchObject({ lockOnLaunch: true, idleLockMinutes: 15, companionReadOnly: true, strictOffline: true, secretScrubbing: true });
+
+    // Confirmed once, one such change goes through; the next asks again.
+    await confirm();
+    await h.dispatch("settings.save", { security: { lockOnLaunch: false } });
+    expect(h.service.getSettings().security.lockOnLaunch).toBe(false);
+    await expect(h.dispatch("settings.save", { security: { lockOnCloseToTray: false } })).rejects.toThrow(SECURITY_ERRORS.stepUpRequired);
+    await confirm();
+    await h.dispatch("security.auditClear");
+    expect(await h.dispatch("security.stepUp", "edit-local-server", { kind: "passcode", secret: "4321" })).toMatchObject({ ok: true });
+    await h.dispatch("settings.save", { local: { server: { command: "./serve.sh" } } });
+    expect(h.service.getSettings().local.server.command).toBe("./serve.sh");
+
+    // Tightening, and what was never gated, needs nothing.
+    await h.dispatch("settings.save", { security: { lockOnLaunch: true, idleLockMinutes: 5, secretScrubbing: true } });
+    await h.dispatch("settings.save", { notify: false });
+  });
+
   it("executes Emergency Lockdown, stops live agents when requested, locks app, and records audit event", async () => {
     const h = makeHarness();
     await h.security.setPasscode({ kind: "pin", secret: "5678" });
     h.service.saveSettings({
       orchestrator: { ...defaultSettings().orchestrator, mode: "never" },
       computerUse: { on: true, app: { see: true, pointer: true, keys: true }, browser: { see: true, pointer: true, keys: true }, desktop: { see: true, pointer: true, keys: true } },
-      companion: { enabled: true },
+      companion: { enabled: true, screen: true },
       sync: { enabled: true, name: "desk" },
       security: { lockEnabled: true, controlSocketPolicy: "full" },
     });
@@ -466,7 +579,8 @@ describe("Step-Up Auth enforcement, Emergency Lockdown, and OS Keyring sealing",
     const result = await h.security.lockdown({ stopAgents: true, lockApp: true });
     expect(result.stoppedAgents).toBe(2);
     expect(h.killed).toEqual(["live-1", "live-2"]);
-    expect(h.getLockdownStops()).toBe(1);
+    expect(h.getLockdownStops()).toBe(2);
+    expect(result.failed).toEqual([]);
     expect(h.security.isLocked()).toBe(true);
 
     const next = h.service.getSettings();
@@ -474,11 +588,93 @@ describe("Step-Up Auth enforcement, Emergency Lockdown, and OS Keyring sealing",
     expect(next.computerUse.on).toBe(false);
     expect(next.computerUse.desktop).toEqual({ see: false, pointer: false, keys: false });
     expect(next.companion.enabled).toBe(false);
+    // Remote Screen goes off with the phone page, and stays off when the page is turned back on.
+    expect(next.companion.screen).toBe(false);
     expect(next.sync.enabled).toBe(false);
     expect(next.security.controlSocketPolicy).toBe("off");
 
     const events = h.security.auditList({ category: "lockdown" });
     expect(events[0]?.action).toBe("activate");
+    expect(events[0]?.outcome).toBe("ok");
+  });
+
+  it("Lockdown also turns Viby's web access off, sets hand-offs to Ask first and pauses every routine", async () => {
+    const h = makeHarness();
+    const routine = (id: string, enabled: boolean) => ({
+      id,
+      name: id,
+      agentId: "helper",
+      enabled,
+      schedule: { kind: "every" as const, minutes: 60 },
+      prompt: "check",
+      notify: false,
+      timeoutMinutes: 120,
+      isolated: false,
+      copy: null,
+      lastFiredAt: null,
+      lastMissedAt: null,
+      skippedSlots: null,
+      shareCheckout: false,
+    });
+    const nightly = routine("nightly", true);
+    const paused = routine("off-already", false);
+    h.service.store.writeRoutine(nightly);
+    h.service.store.writeRoutine(paused);
+    const start = h.service.getSettings();
+    h.service.saveSettings({
+      orchestrator: { ...start.orchestrator, mode: "never", web: { ...start.orchestrator.web!, on: true } },
+      agentTalk: { ...start.agentTalk, on: true, handOff: "go" },
+    });
+
+    const result = await h.security.lockdown();
+    expect(result.pausedRoutines).toBe(1);
+    expect(result.actions).toEqual(expect.arrayContaining(["viby-plan", "viby-web-off", "hand-off-ask", "routines-paused"]));
+    const next = h.service.getSettings();
+    expect(next.orchestrator.web?.on).toBe(false);
+    expect(next.agentTalk.handOff).toBe("ask");
+    // Still set up as before, only switched off, for the person to turn back on.
+    expect(next.agentTalk.on).toBe(true);
+    const routines = h.service.listRoutines();
+    expect(routines.find((item) => item.id === nightly.id)?.enabled).toBe(false);
+    expect(routines.find((item) => item.id === paused.id)?.enabled).toBe(false);
+  });
+
+  it("carries the rest of a Lockdown out when one stop fails, and says what failed", async () => {
+    const h = makeHarness({ lockdownStopFails: true, routinePauseFails: true });
+    h.service.saveSettings({ companion: { enabled: true }, sync: { enabled: true, name: "desk" }, security: { controlSocketPolicy: "full" } });
+
+    const result = await h.security.lockdown();
+    // The stop after the failing one still ran, and so did everything after the stops.
+    expect(h.getLockdownStops()).toBe(2);
+    expect(result.failed).toEqual(["breaks", "routines"]);
+    const next = h.service.getSettings();
+    expect(next.orchestrator.mode).toBe("plan");
+    expect(next.companion.enabled).toBe(false);
+    expect(next.sync.enabled).toBe(false);
+    expect(next.security.controlSocketPolicy).toBe("off");
+    const event = h.security.auditList({ category: "lockdown" })[0];
+    expect(event?.outcome).toBe("failed");
+    expect(event?.summary).toContain("could not switch off: breaks, routines");
+    expect(event?.meta?.failed).toBe("breaks,routines");
+  });
+
+  it("runs Lockdown from the lock screen without the passcode, where it only switches things off", async () => {
+    const h = makeHarness();
+    await h.dispatch("security.setPasscode", { kind: "pin", secret: "2468" });
+    await h.dispatch("settings.save", { security: { lockEnabled: true, controlSocketPolicy: "full" }, companion: { enabled: true } });
+    await h.dispatch("security.lock", "manual");
+
+    // Asked to stop agents too, as a passer-by could: it doesn't.
+    const result = (await h.dispatch("security.lockdown", { stopAgents: true, lockApp: true })) as { stoppedAgents: number; actions: string[] };
+    expect(result.stoppedAgents).toBe(0);
+    expect(h.killed).toEqual([]);
+    expect(result.actions).not.toContain("agents-stopped");
+    expect(h.service.getSettings().companion.enabled).toBe(false);
+    expect(h.service.getSettings().security.controlSocketPolicy).toBe("off");
+    expect(h.security.auditList({ category: "lockdown" })[0]?.meta?.whileLocked).toBe(true);
+    // Still locked, and everything else is still refused.
+    expect(h.security.isLocked()).toBe(true);
+    await expect(h.dispatch("settings.get")).rejects.toThrow(SECURITY_ERRORS.locked);
   });
 
   it("seals companion.token into OS Keyring on settings.save and hydrates it on settings.get", async () => {
@@ -502,26 +698,78 @@ describe("Step-Up Auth enforcement, Emergency Lockdown, and OS Keyring sealing",
     expect(fs.readFileSync(path.join(h.configRoot, "settings.json"), "utf8")).toContain(KEYRING_TOKEN_SENTINEL);
   });
 
-  it("seals Viby's web search key in the keyring, never shows it to the window again, and clears it", async () => {
+  it("moves a pairing code already saved in plain text into the keyring the first time one is usable", async () => {
+    const h = makeHarness({ keyringAvailable: true });
+    // As earlier versions left it on Hyprland, where no keyring was ever chosen: the code itself in settings.json.
+    const plain = h.service.saveSettings({ companion: { enabled: true } }).companion.token;
+    const file = path.join(h.configRoot, "settings.json");
+    expect(plain).toMatch(/^vf_[0-9a-f]{32}$/);
+    expect(fs.readFileSync(file, "utf8")).toContain(plain);
+
+    await h.security.initialize();
+    const raw = fs.readFileSync(file, "utf8");
+    expect(raw).toContain(KEYRING_TOKEN_SENTINEL);
+    expect(raw).not.toContain(plain);
+    // The same code still pairs: phones already paired keep working.
+    expect(h.security.resolveCompanionToken(h.service.getSettings().companion.token)).toBe(plain);
+    expect(((await h.dispatch("settings.get")) as ReturnType<typeof defaultSettings>).companion.token).toBe(plain);
+  });
+
+  it("seals each search service's key in the keyring on its own, never shows it to the window again, and clears it", async () => {
     const h = makeHarness({ keyringAvailable: true });
     const current = h.service.getSettings().orchestrator;
     const key = "BSA-test-search-key-0123456789";
-    const saved = (await h.dispatch("settings.save", { orchestrator: { ...current, web: { on: true, search: "brave", url: "", key } } })) as ReturnType<typeof defaultSettings>;
+    const saved = (await h.dispatch("settings.save", { orchestrator: { ...current, web: { on: true, search: "brave", url: "", key: "", keys: { brave: key } } } })) as ReturnType<typeof defaultSettings>;
     // The window only ever sees the sentinel, from save and from get.
-    expect(saved.orchestrator.web?.key).toBe(KEYRING_TOKEN_SENTINEL);
-    expect(((await h.dispatch("settings.get")) as ReturnType<typeof defaultSettings>).orchestrator.web?.key).toBe(KEYRING_TOKEN_SENTINEL);
+    expect(saved.orchestrator.web?.keys).toEqual({ brave: KEYRING_TOKEN_SENTINEL });
+    expect(((await h.dispatch("settings.get")) as ReturnType<typeof defaultSettings>).orchestrator.web?.keys).toEqual({ brave: KEYRING_TOKEN_SENTINEL });
     expect(fs.readFileSync(path.join(h.configRoot, "settings.json"), "utf8")).not.toContain(key);
-    // A search gets the real key back.
-    expect(h.security.resolveWebSearchKey(h.service.getSettings().orchestrator.web?.key ?? "")).toBe(key);
+    const stored = () => h.service.getSettings().orchestrator.web?.keys ?? {};
+    // A search gets the real key back, for that service only.
+    expect(h.security.resolveWebSearchKey(stored().brave ?? "", "brave")).toBe(key);
+    expect(h.security.resolveWebSearchKey(KEYRING_TOKEN_SENTINEL, "tavily")).toBe("");
 
     // Saving the sentinel back (another Viby setting changed in the window) keeps the key.
     await h.dispatch("settings.save", { orchestrator: { ...saved.orchestrator, mode: "plan" } });
-    expect(h.security.resolveWebSearchKey(h.service.getSettings().orchestrator.web?.key ?? "")).toBe(key);
+    expect(h.security.resolveWebSearchKey(stored().brave ?? "", "brave")).toBe(key);
 
-    // Removing it clears it.
-    await h.dispatch("settings.save", { orchestrator: { ...saved.orchestrator, web: { ...saved.orchestrator.web!, key: "" } } });
-    expect(h.service.getSettings().orchestrator.web?.key).toBe("");
-    expect(h.security.resolveWebSearchKey(KEYRING_TOKEN_SENTINEL)).toBe("");
+    // Picking the other service and giving it a key of its own leaves the first where it was.
+    const tavily = "tvly-test-search-key-0123456789";
+    const both = (await h.dispatch("settings.save", {
+      orchestrator: { ...saved.orchestrator, web: { ...saved.orchestrator.web!, search: "tavily", keys: { ...saved.orchestrator.web!.keys, tavily } } },
+    })) as ReturnType<typeof defaultSettings>;
+    expect(both.orchestrator.web?.keys).toEqual({ brave: KEYRING_TOKEN_SENTINEL, tavily: KEYRING_TOKEN_SENTINEL });
+    expect(h.security.resolveWebSearchKey(stored().tavily ?? "", "tavily")).toBe(tavily);
+    expect(h.security.resolveWebSearchKey(stored().brave ?? "", "brave")).toBe(key);
+
+    // Removing one clears it, in the keyring too, and only it.
+    await h.dispatch("settings.save", { orchestrator: { ...both.orchestrator, web: { ...both.orchestrator.web!, keys: { ...both.orchestrator.web!.keys, brave: "" } } } });
+    expect(stored()).toEqual({ tavily: KEYRING_TOKEN_SENTINEL });
+    expect(h.security.resolveWebSearchKey(KEYRING_TOKEN_SENTINEL, "brave")).toBe("");
+    expect(h.security.resolveWebSearchKey(stored().tavily ?? "", "tavily")).toBe(tavily);
+  });
+
+  it("moves 3.24.0's one sealed search key to the service it belongs to, and drops one it can't place", async () => {
+    // A Tavily key saved while Tavily was picked, then Brave picked: 3.24.0 would have sent it to Brave.
+    const h = makeHarness({ keyringAvailable: true });
+    h.security.keyring.setSecret(WEB_SEARCH_KEY, "tvly-old-key-0123456789");
+    h.service.saveSettings({ orchestrator: { ...h.service.getSettings().orchestrator, web: { on: true, search: "brave", url: "", key: KEYRING_TOKEN_SENTINEL } } });
+    h.security.migrateWebSearchKey();
+    const web = h.service.getSettings().orchestrator.web!;
+    expect(web.key).toBe("");
+    expect(web.keys).toEqual({ tavily: KEYRING_TOKEN_SENTINEL });
+    expect(h.security.resolveWebSearchKey(web.keys?.tavily ?? "", "tavily")).toBe("tvly-old-key-0123456789");
+    expect(h.security.resolveWebSearchKey(KEYRING_TOKEN_SENTINEL, "brave")).toBe("");
+    expect(h.security.keyring.getSecret(WEB_SEARCH_KEY)).toBeNull();
+
+    // A key of no known shape, with the planner picked now: nobody can say whose it was.
+    const other = makeHarness({ keyringAvailable: true });
+    other.security.keyring.setSecret(WEB_SEARCH_KEY, "some-key-0123456789");
+    other.service.saveSettings({ orchestrator: { ...other.service.getSettings().orchestrator, web: { on: true, search: "planner", url: "", key: KEYRING_TOKEN_SENTINEL } } });
+    other.security.migrateWebSearchKey();
+    expect(other.service.getSettings().orchestrator.web).toMatchObject({ key: "" });
+    expect(other.service.getSettings().orchestrator.web?.keys).toBeUndefined();
+    expect(other.security.keyring.getSecret(WEB_SEARCH_KEY)).toBeNull();
   });
 });
 
@@ -643,6 +891,33 @@ describe("surface guards: control socket, tray, notify, dock, offline, computer-
     expect(tray.tip).toBe("VibeForge · Locked");
     expect(tray.menu.map((item) => item.label ?? item.type)).toEqual(["Locked", "Unlock VibeForge", "separator", "Quit"]);
     expect(JSON.stringify(tray.menu)).not.toContain("SecretProject");
+
+    // With Emergency Lockdown wired in, the locked menu offers it too.
+    let lockdowns = 0;
+    const withLockdown = new TrayIcon(
+      "/icon.png",
+      { mark: "#ffaa00", outline: "#000000", call: "#ff5500" },
+      {
+        open: () => undefined,
+        hangUp: () => undefined,
+        goAnywhere: () => undefined,
+        openWaiter: () => undefined,
+        settings: () => undefined,
+        setSounds: () => undefined,
+        setNotify: () => undefined,
+        setAutostart: () => undefined,
+        lockdown: () => {
+          lockdowns += 1;
+        },
+        quit: () => undefined,
+      },
+      { ...words, say: (key: string) => (key === "security.lockdown.button" ? "Emergency Lockdown" : words.say(key)) } as never,
+    );
+    withLockdown.show({ language: "en", live: 1, waiting: 0, waiters: [], sounds: true, notify: true, autostart: false, call: false, locked: true, lockEnabled: true });
+    const lockedTray = mockTrays.at(-1)!;
+    expect(lockedTray.menu.map((item) => item.label ?? item.type)).toEqual(["Locked", "Unlock VibeForge", "separator", "Emergency Lockdown", "Quit"]);
+    lockedTray.menu.find((item) => item.label === "Emergency Lockdown")?.click?.();
+    expect(lockdowns).toBe(1);
   });
 
   it("redacts desktop notifications and blocks openNote navigation while locked", () => {

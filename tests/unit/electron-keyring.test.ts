@@ -40,6 +40,7 @@ describe("electron/keyring.ts", () => {
       backend: "fallback-file",
       storedKeys: [],
       usingFallback: true,
+      foundButUnused: false,
     });
   });
 
@@ -52,6 +53,7 @@ describe("electron/keyring.ts", () => {
       backend: "basic_text",
       storedKeys: [],
       usingFallback: true,
+      foundButUnused: false,
     });
 
     const token = `vf_${"a".repeat(32)}`;
@@ -97,5 +99,32 @@ describe("electron/keyring.ts", () => {
     const broken = new Keyring({ configRoot: scratch, platform: "linux" });
     broken.initialize(fakeSafeStorage({ available: true, backend: "kwallet6", failDecrypt: true }));
     expect(broken.resolveCompanionToken(KEYRING_TOKEN_SENTINEL)).toBe("");
+  });
+
+  it("tries the keyring once before trusting it, and seals nothing in one that fails", () => {
+    const warned: string[] = [];
+    const keyring = new Keyring({ configRoot: scratch, platform: "linux", found: "unlocked", log: { info: () => undefined, warn: (line) => warned.push(line) } });
+    const status = keyring.initialize(fakeSafeStorage({ available: true, backend: "gnome_libsecret", failDecrypt: true }));
+    expect(status).toMatchObject({ available: false, usingFallback: true, foundButUnused: true, backend: "fallback-file" });
+    // The pairing code stays where it can be read back: in the owner-only settings file.
+    const token = `vf_${"c".repeat(32)}`;
+    expect(keyring.sealCompanionToken(token)).toBe(token);
+    expect(fs.existsSync(path.join(scratch, KEYRING_FILE))).toBe(false);
+    expect(warned.join("\n")).toContain("could not seal a test value");
+  });
+
+  it("says a keyring was found but not used when it is locked, and that none was found when there is none", () => {
+    // Hyprland with gnome-keyring locked: asked for by name, and no key came out.
+    const locked = new Keyring({ configRoot: scratch, platform: "linux", found: "locked" });
+    expect(locked.initialize(fakeSafeStorage({ available: false, backend: "gnome_libsecret" }))).toMatchObject({ available: false, foundButUnused: true });
+    // GNOME, where Chromium chose libsecret by itself and it would not open.
+    const gnome = new Keyring({ configRoot: scratch, platform: "linux" });
+    expect(gnome.initialize(fakeSafeStorage({ available: false, backend: "gnome_libsecret" }))).toMatchObject({ available: false, foundButUnused: true });
+    // No Secret Service at all: Chromium's basic_text, which VibeForge doesn't count as a keyring.
+    const none = new Keyring({ configRoot: scratch, platform: "linux", found: "none" });
+    expect(none.initialize(fakeSafeStorage({ available: false, backend: "basic_text" }))).toMatchObject({ available: false, foundButUnused: false, backend: "basic_text" });
+    // And one that works says nothing of the kind.
+    const good = new Keyring({ configRoot: scratch, platform: "linux", found: "unlocked" });
+    expect(good.initialize(fakeSafeStorage({ available: true, backend: "gnome_libsecret" }))).toMatchObject({ available: true, foundButUnused: false });
   });
 });
