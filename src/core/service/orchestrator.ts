@@ -664,7 +664,7 @@ export class OrchestratorDesk {
     if (this.themesCache && now - this.themesCache.at < THEMES_CACHE_MS) return this.themesCache.ids;
     let ids: string[] = [];
     try {
-      ids = listThemes().themes.map((t) => t.id);
+      ids = listThemes(this.core.options.home).themes.map((t) => t.id);
     } catch {
       ids = [];
     }
@@ -843,7 +843,7 @@ export class OrchestratorDesk {
     }
 
     const hostVoice = this.core.options.host.voiceStatus?.();
-    const home = os.homedir();
+    const home = this.core.options.home ?? os.homedir();
     const dataRoot = this.core.options.dataRoot;
     const models = hostVoice ? hostVoice.models : scanVoiceModels(home, dataRoot);
     const voices = hostVoice ? hostVoice.voices : scanPiperVoices(home, dataRoot);

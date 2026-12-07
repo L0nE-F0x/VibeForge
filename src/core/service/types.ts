@@ -166,6 +166,8 @@ export interface CutOffRun {
 export interface DeskOptions {
   configRoot: string;
   dataRoot: string;
+  /** The home folder voice models and themes are looked for in; the person's own unless a test gives another. */
+  home?: string;
   appStartedAt: Date;
   now: () => Date;
   host: DeskHost;
