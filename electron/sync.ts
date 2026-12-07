@@ -119,7 +119,10 @@ export class Sync {
       },
       changed: () => ctx.service?.emit("sync"),
       // Its own topic: the token panel reads the logs again on what it follows, and must not on every sync event.
-      usageChanged: () => ctx.service?.emit("usage"),
+      usageChanged: () => {
+        this.usage?.arrived?.();
+        ctx.service?.emit("usage");
+      },
       log: (line) => ctx.log.info(line),
       library: this.libraryHost(),
       ...(this.usage ? { usage: this.usage } : {}),

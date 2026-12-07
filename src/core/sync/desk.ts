@@ -25,6 +25,8 @@ export interface UsageSyncHost {
   snapshot(): Promise<UsageLocalSnapshot>;
   /** Saves counts not written to disk yet, at quit. */
   flush?(): void;
+  /** A paired machine's counts arrived (or went): what is shown next needs them, not a new look at this machine's logs. */
+  arrived?(): void;
 }
 
 /** What the desk needs from the app around it. */

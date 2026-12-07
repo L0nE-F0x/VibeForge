@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { LogFile } from "../../src/core/log.js";
 import { defaultSettings } from "../../src/core/store/config.js";
 import { SyncDesk, type SyncDeskHost } from "../../src/core/sync/desk.js";
-import { shortId } from "../../src/core/sync/protocol.js";
+import { linkFolderId, shortId } from "../../src/core/sync/protocol.js";
 import type { EngineDevice, EngineFolder, EngineFolderStatus, SyncEngine } from "../../src/core/sync/types.js";
 import { usageFileFor } from "../../src/core/sync/usage-sync.js";
 import type { LiveSession, Settings, Topic, Workspace } from "../../src/core/types.js";
@@ -138,7 +138,11 @@ describe("token usage while a CLI is working and Sync is on", () => {
       live: () => [] as LiveSession[],
       notify: () => undefined,
       changed: () => emit("sync"),
-      usageChanged: () => emit("usage"),
+      // As electron/sync.ts does it.
+      usageChanged: () => {
+        stats.peerUsageArrived();
+        emit("usage");
+      },
       log: () => undefined,
       usage: { enabled: () => settings.usage && settings.poolUsage, snapshot: () => stats.usage.snapshot() },
     };
@@ -194,6 +198,22 @@ describe("token usage while a CLI is working and Sync is on", () => {
     await desk.usageFlush();
     expect(savedTotal()).toBe(all(calls));
     expect(sentTotal()).toBe(all(calls));
+    expect(scans).toBe(passes);
+
+    // The paired machine's counts arrive, long after this machine last read its own logs: the
+    // window is told through its own topic, shows them, and no log is read for it.
+    vi.spyOn(Date, "now").mockImplementation(() => realNow() + 300_000);
+    const theirs = usageFileFor(path.join(dataRoot, "sync", "link", shortId(B)), B);
+    fs.mkdirSync(path.dirname(theirs), { recursive: true });
+    fs.writeFileSync(theirs, JSON.stringify({ v: 1, id: B, name: "Lap", days: { codex: { "2026-12-01": { "gpt-5-codex": { total: 900, cached: 0, output: 9 } } } } }));
+    const asked: Array<Promise<unknown>> = [];
+    const summary = vi.spyOn(stats, "usageSummary");
+    desk.onEvent({ type: "item-finished", folder: linkFolderId(A, B), item: `usage/${B}.json`, action: "update", error: null });
+    await vi.waitFor(() => expect(summary).toHaveBeenCalled(), { timeout: 5000 });
+    asked.push(...summary.mock.results.map((result) => result.value as Promise<unknown>));
+    const shown = (await asked[0]) as Awaited<ReturnType<typeof stats.usageSummary>>;
+    expect(shown?.pooledMachines).toEqual(["Lap"]);
+    expect(shown?.sources.map((source) => source.id)).toEqual(["claude", "codex"]);
     expect(scans).toBe(passes);
     desk.detach();
   }, 30_000);
