@@ -4,6 +4,7 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { fallbackSocketDir, prepareSocketDir } from "../src/core/control.js";
+import { FoldedLines, syncthingKind } from "../src/core/log.js";
 import { lockDown } from "../src/core/sync/protocol.js";
 import type { EngineDevice, EngineEvent, EngineFolder, EngineFolderStatus, SyncEngine } from "../src/core/sync/types.js";
 
@@ -185,18 +186,25 @@ export class Syncthing implements SyncEngine {
       detached: true,
     });
     let tail = "";
+    // Its warnings come once per file and again with every try: the first of a kind is logged, the rest counted.
+    const warnings = new FoldedLines((line) => options.log(`Syncthing: ${line}`), syncthingKind);
     const read = (chunk: Buffer) => {
       for (const line of chunk.toString("utf8").split("\n")) {
         if (!line.trim()) continue;
         tail = line;
-        if (/ (WRN|ERR) /.test(line)) options.log(`Syncthing: ${line.replace(/^\S+ \S+ /, "").slice(0, 300)}`);
+        const said = line.replace(/^\S+ \S+ /, "").slice(0, 300);
+        if (/ ERR /.test(line)) options.log(`Syncthing: ${said}`);
+        else if (/ WRN /.test(line)) warnings.report(said);
       }
     };
     child.stdout?.on("data", read);
     child.stderr?.on("data", read);
     let exited: string | null = null;
     child.once("error", (error) => (exited = error.message));
-    child.once("exit", (code, signal) => (exited = `Syncthing stopped (${signal ?? `code ${code}`}): ${tail.replace(/^\S+ \S+ /, "").slice(0, 200)}`));
+    child.once("exit", (code, signal) => {
+      warnings.flush();
+      exited = `Syncthing stopped (${signal ?? `code ${code}`}): ${tail.replace(/^\S+ \S+ /, "").slice(0, 200)}`;
+    });
     if (child.pid) fs.writeFileSync(path.join(options.home, "vibeforge.pid"), `${child.pid}\n`);
 
     const started = Date.now();
