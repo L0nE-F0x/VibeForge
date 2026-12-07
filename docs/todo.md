@@ -1,6 +1,6 @@
 # To do
 
-What's next. What shipped is in `CHANGELOG.md` (3.16.0, 2026-11-28, is the latest release), and what has been verified, and how, is in `status.md`.
+What's next. What shipped is in `CHANGELOG.md` (3.25.0, 2026-12-07, is the latest release), and what has been verified, and how, is in `status.md`.
 
 ## Next up
 
@@ -35,6 +35,16 @@ These work against fake CLIs, synthetic audio and the hidden test window. Nothin
 - **Codex as Viby's planner.** Built to Codex's JSON lines and tested against its real "not signed in" answer. Codex isn't signed in on this machine, so a real plan from it waits for someone who uses Codex.
 
 ## Left from recent audits
+
+From the 2026-12-07 audit (everything else in it shipped in 3.25.0):
+
+- [ ] **The Android widget's link handler** trusts any non-browser app that claims the computer's address (`PwaLauncher.pickHandler`). Needs its own APK release.
+- [ ] **A run is credited with edits that arrived by Sync** while it ran, and putting its files back would take them too.
+- [ ] **Some tests still read the developer's own folders** through defaults: `~/Projects` (Viby's lookup), `~/AI` and `~/.lmstudio` (the Local AI card), `~/.codex/config.toml`.
+- [ ] **Viby's risk class for a command** still uses the old plain-mention check (`textReferencesProtectedPath`), so `cat .e*` is classed low-risk and then refused when it runs: safe, but the card could say so up front.
+- [ ] **Pooled tokens**: days merge by each machine's own local date, and the "waiting" note shows only when nobody is pooled yet.
+- [ ] **Secret scrubbing** doesn't see a key with colour codes inside it.
+- [ ] **Code scanning** (CodeQL) isn't set up on the repository, and the AUR package's checksums are still `SKIP`.
 
 - [ ] **File names that aren't UTF-8** still go through UTF-8 text when Apply lists what changed. Rare; their content is now carried byte for byte.
 

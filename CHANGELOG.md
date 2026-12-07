@@ -6,6 +6,93 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+## [3.25.0] - 2026-12-07
+
+**3.25.0: the fixes from an audit of everything since 3.20. Applying a task can no longer leave conflict markers behind or lose the work, Remote screen gets its own switch (off until you turn it on), App Lock's idle and screen-lock triggers work on Linux, and the README, website and Settings now say only what VibeForge does.**
+
+### Changed
+
+- **Remote screen has its own switch, and it starts off.** **Settings → Phone**, step 5: *Let paired phones see and control this computer's screen*. Until now every paired phone had the keyboard and mouse of the whole desktop as soon as `wayvnc` was installed. **If you use Remote screen, turn it on once after updating.** Viby can't turn it on, Step-Up Auth asks first when it's active, Emergency Lockdown turns it off, and the security overview rates it high.
+- **Weekly and monthly routines catch up.** A routine that fires less than once a day runs the slot it missed while VibeForge was closed, when VibeForge next starts. Daily and more frequent routines are as before: a missed slot is shown, not replayed.
+- **More of Viby's settings changes wait for Go** under **Ask only for risky actions**: moving work back to the cloud (Local mode off, another planner, another vendor's model), the Local AI server's models and presets, the phone's one-tap prompts, a Protected path so broad it would block your own projects, a projects folder outside your home folder, and the dictation key. A few values are refused outright, with the reason on the card: a dictation key that is a plain key or a chord like <kbd>Ctrl</kbd>+<kbd>C</kbd>, a Protected path that is only `~`, `/` or wildcards, a custom CLI called `local`, a voice language that isn't one.
+- **Ask for everything means everything.** Viby's quick answers that change something (a theme, *"remember that…"*, `/undo`, `/stop-all`) now wait on a card in that mode too. Opening a view still happens at once.
+- **`vibeforge --uninstall`, `--purge-app` and `--rollback` ask first.** In a terminal they ask once; inside one of VibeForge's own terminals, or from a script, they need `--yes`.
+- **Sync leaves build output out.** Tool caches (`__pycache__`, `.next`, `.turbo`, `.gradle` and the like), Claude Code's `.claude/worktrees`, an Unreal project's `Intermediate`, `Saved` and `Binaries`, and `dist`, `build` and `coverage` when the workspace's own `.gitignore` leaves them out. Nothing already synced is deleted, and your own lines in `.stignore` are untouched.
+- **Token counts reach paired machines every five minutes**, not each time they grow, and the Tokens panel says pooling is paused while Sync is off or Strict Offline is on.
+- **Protected paths start with more.** New installs, and **Reset to defaults**, also cover `~/.netrc`, `~/.npmrc`, `~/.docker`, `~/.kube`, VibeForge's own settings folder and the saved sign-ins of Claude Code, Codex and Grok Build. A list you already have isn't changed.
+- **Viby's web reader no longer names VibeForge** to the sites it reads.
+- **Electron 45.6.1**, with Chromium's fixes since 45.4.1.
+- **The licences of everything bundled ship with the app**, in `dist/THIRD-PARTY-LICENSES.txt`.
+
+### Fixed
+
+**Applying a task's changes**
+
+- **Apply no longer finishes over conflict markers.** After an Apply that conflicted, a second `vibeforge apply` (a lead CLI's, with **The lead applies** on) answered "done", removed the task's copy and left the markers in your files. A file that still holds an Apply's markers now keeps the copy and the task open, and the answer names the files and says to resolve them first.
+- **No more nested markers.** Applying another copy onto a file that already had markers wrote markers inside markers. That file is now left alone and reported.
+- **A cleaned folder gets the work again.** If you reverted the folder after a conflicted Apply, the next Apply counted everything as already applied and deleted the copy with nothing brought in. Apply now looks at the folder, not only at its own record.
+- **Apply doesn't contact the remote under Strict Offline.**
+- **Undo snapshots are cleared out of `.git`.** Their hidden refs went after 30 days but what they held stayed (1.2 GB in one project). It now goes two weeks after the refs, and Claude Code's own `.claude/worktrees` are never part of a snapshot, so a project with them has undo again. A run with too much new content for a snapshot says so in its details.
+
+**Viby**
+
+- **The Go card shows everything Go approves.** A settings step lists each value it saves, whole and wrapped, with what it replaces: a CLI's program and all its arguments, the Local AI server's command, a path. Before, a CLI edit showed only the CLI's name.
+- **Editing a CLI through Viby keeps the fields you didn't name** (how prompts and Continue reach it were dropped).
+- **A step that comes back reworded still waits.** A plan made from something Viby read lost that mark on the next message, so *"thanks"* could carry it out.
+- **A page can't freeze VibeForge.** Reading a page built to be slow took minutes with the whole app stuck; any page now reads in a fraction of a second.
+- **Text a page hides isn't read**, a page can't close the fence its text sits in, and addresses like `unpkg.com/react@18.2.0` are no longer refused as personal.
+- **Settings → Viby → Web access warns when Viby is on Never ask**, where what a page says could steer it with no Go in between.
+- **Grok's plan uses the sign-in with time left.**
+
+**Phone**
+
+- **Removing a paired phone ends its live screen session**, and so does switching Remote screen off.
+- **Lock PC works on current Omarchy**, and both Lock PC and Shut down PC are confirmed with the computer and say when they fail.
+- **Workspace switching and Focus VibeForge work on Omarchy's Hyprland** (they did nothing there).
+- **Remote screen no longer collides with a `wayvnc` you already run**, and one left behind by a crash is cleared.
+- **A view-only phone gets no clipboard** from the computer.
+- **The screen page stops retrying a dead connection for ever** and rests when the phone is in your pocket.
+- **With Pause Phone access while locked on, a screen session ends the moment VibeForge locks.**
+
+**App Lock and Security & privacy**
+
+- **Idle auto-lock works on Linux.** VibeForge's own background refreshes counted as activity, so it never fired while the window was open. It now locks after the minutes you chose without a key or click in VibeForge.
+- **Lock when the screen locks works on Linux**: Hyprland's session lock within a few seconds, and any lock that tells logind at once.
+- **The system keyring is used on Hyprland, Sway and similar desktops.** The pairing code and search key stayed in a private file there while Settings said no keyring was found. An existing pairing code moves into the keyring at the next start. (If you then go back to 3.24, make a new pairing code there: it can't read the sealed one.)
+- **Emergency Lockdown shuts every door**: it also stops a plan Viby is carrying out, turns off web access and Remote screen, sets Agents together to Ask first and pauses routines, it is on the lock screen and in the tray, and one part failing no longer leaves the rest open.
+- **Step-Up Auth covers the quiet ways too**: switching off a lock trigger, Strict Offline, secret scrubbing or a phone restriction, removing Protected paths, changing the Local AI server's command, and clearing the audit log.
+- **Strict Offline keeps Viby off a Local AI server on another computer.**
+- **Secret scrubbing leaves your code alone.** Saved run logs and diffs had lines like `const password = getPassword();` blanked. Only literal secrets are now.
+- **Secret scrubbing catches more**: Stripe, Google, Tailscale, Tavily, Groq and SendGrid keys, bot tokens, `curl -u`, lower-case `password=`, command-line flags, tokens in addresses, and keys split across two chunks of output or wrapped by a terminal.
+- **One odd line can't stall every terminal** while it is scrubbed.
+- **Protected paths follow the usual ways of writing a path in a command**: globs, `cd ~ && …`, inside `bash -c "…"`, sweeping up your home folder, and `gh auth token`.
+
+**Sync, tokens and Local AI**
+
+- **Token counting no longer loops** while agents work with Sync on (it re-read every CLI's logs and rewrote its file twice a second).
+- **A Local AI server left running by a crash is ended at the next start**, its log is capped, and two quick edits in its settings no longer undo each other.
+- **A paired machine's address is kept as sent**, not swapped for the usual port.
+- **The app log no longer fills with Syncthing's per-file warnings**, and **Copy diagnostics** leaves out your home folder's name and synced file names.
+
+**Other**
+
+- A clean quit is no longer logged as an error.
+- The tests no longer read the voice models in your own home folder, or dial a Syncthing you run.
+
+### Security
+
+- **What Viby reads on the web can't open an address of its own.** The refusal to open an address Viby made up counted as having seen it, so a second try went through, in every approval mode. Only what you said and what the web itself returned count now.
+- **A paired machine can't make VibeForge write outside the folder they share.** VibeForge followed a link placed in that folder when it wrote its own files there.
+- **A lead Claude Code can run only its own `vibeforge` commands** (`tell`, `who`, `task`, `apply`, `remember`), not the whole launcher, which could remove VibeForge.
+- **Keys typed into the Local AI server's options never reach Viby's planner.**
+- **Each search service has its own key.** Switching from Brave to Tavily sent Tavily the Brave key. A redirect to another site no longer carries the key either.
+- **Requests without a pairing key can't roll over the audit log** while VibeForge is locked.
+- **Passcode attempts are checked one at a time**, so many at once can't skip the wait between tries, and system unlock no longer looks for `pkexec` on `PATH`.
+
+### Docs
+
+- The README, website, principles and Settings no longer say that deleting, stopping or applying *always* waits for Go (it doesn't under **Never ask**), that Strict Offline *guarantees* zero requests (the coding CLIs still reach their own services), that nothing from the phone reaches a terminal with no CLI (Remote screen does, once on), or that Protected paths keep `.env` files out of a copy (a new copy brings them by default so the project runs). A synced workspace needs its git remote added once on the second machine; that is now said.
+
 ## [3.24.0] - 2026-12-05
 
 **3.24.0: Viby can look things up online. Turn on Web access in Settings → Viby, and it searches the web and reads pages to answer you, in the same turn. Grok's plan row reads the right sign-in again.**
@@ -1626,7 +1713,8 @@ curl -fsSL https://vibe-forge.net/install | bash
 
 The installer now installs the newest release rather than the latest commit.
 
-[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.24.0...HEAD
+[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.25.0...HEAD
+[3.25.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.25.0
 [3.24.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.24.0
 [3.23.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.23.0
 [3.22.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.22.1
