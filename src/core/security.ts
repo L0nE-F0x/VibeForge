@@ -231,7 +231,21 @@ export class PasscodeStore {
     });
   }
 
-  async verify(secret: string, at: number = this.now()): Promise<AuthResult> {
+  /** Attempts in the order they came, one at a time. */
+  private attempts: Promise<unknown> = Promise.resolve();
+
+  /**
+   * Check a passcode. One attempt is read, checked and recorded before the next begins: guesses
+   * made at the same moment would otherwise all read the same count, each be checked, and leave
+   * the count at one with no cooldown.
+   */
+  verify(secret: string, at: number = this.now()): Promise<AuthResult> {
+    const attempt = this.attempts.then(() => this.verifyOne(secret, at));
+    this.attempts = attempt.catch(() => undefined);
+    return attempt;
+  }
+
+  private async verifyOne(secret: string, at: number): Promise<AuthResult> {
     const current = this.read();
     if (!current.passcode) {
       return { ok: false, reason: "no-passcode", error: SECURITY_ERRORS.noPasscode };
