@@ -69,6 +69,14 @@ export function isDevToolsInput(input: { key?: string; control?: boolean; shift?
   return false;
 }
 
+/**
+ * Whether one of Electron's `input-event` types is the person doing something on purpose: a key,
+ * a click, a tap or the wheel. The pointer merely passing over the window is not.
+ */
+export function isPersonInput(type: string): boolean {
+  return /^(?:mouseDown|mouseWheel|rawKeyDown|keyDown|char|touchStart|pointerDown|gestureTap|gestureScrollBegin|gesturePinchBegin)$/.test(type);
+}
+
 export interface SecurityControllerOptions {
   configRoot: string;
   dataRoot: string;
@@ -87,6 +95,8 @@ export interface SecurityControllerOptions {
   clearDockData?: () => Promise<void>;
   /** OS idle time in seconds (`powerMonitor.getSystemIdleTime()`). */
   getSystemIdleTime?: () => number;
+  /** How long the login session has called itself idle, in seconds (logind's IdleHint); 0 when it doesn't say. */
+  getSessionIdleTime?: () => number;
   keyring?: Keyring;
   systemAuth?: SystemAuth;
   passcodeStore?: PasscodeStore;
@@ -640,8 +650,19 @@ export class SecurityController {
     });
   }
 
+  /**
+   * The person did something in a VibeForge window: a key, a click, the wheel, or bringing the
+   * window forward. Nothing the window does by itself counts, so its own refreshes can't hold
+   * the idle lock off.
+   */
   recordActivity(): void {
     this.lastActivityAt = this.now();
+  }
+
+  /** Whether a lock trigger that listens to the desktop session (its lock, its idle hint) is on. */
+  wantsSessionWatch(): boolean {
+    const sec = this.sec();
+    return sec.lockEnabled && (sec.lockOnSystemLock || sec.idleLockMinutes > 0);
   }
 
   checkIdle(): LockState | null {
@@ -650,11 +671,14 @@ export class SecurityController {
     if (!sec.lockEnabled || sec.idleLockMinutes <= 0 || !this.canUnlock()) return null;
     const limitSeconds = sec.idleLockMinutes * 60;
     const limitMs = limitSeconds * 1000;
+    // Chromium's idle time reads 0 on most Wayland compositors; logind's hint covers the ones that set it.
     let systemIdleSeconds = 0;
-    try {
-      systemIdleSeconds = Math.max(0, Number(this.opts.getSystemIdleTime?.() ?? 0) || 0);
-    } catch {
-      systemIdleSeconds = 0;
+    for (const read of [this.opts.getSystemIdleTime, this.opts.getSessionIdleTime]) {
+      try {
+        systemIdleSeconds = Math.max(systemIdleSeconds, Number(read?.() ?? 0) || 0);
+      } catch {
+        /* that source says nothing */
+      }
     }
     const appIdleMs = Math.max(0, this.now() - this.lastActivityAt);
     if (systemIdleSeconds >= limitSeconds || appIdleMs >= limitMs) {

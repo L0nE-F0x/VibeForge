@@ -66,7 +66,7 @@ vi.mock("electron", () => {
 const { MainContext } = await import("../../electron/main-context.js");
 const { Keyring } = await import("../../electron/keyring.js");
 const { SystemAuth } = await import("../../electron/system-auth.js");
-const { SecurityController, filterEventWhileLocked, isDevToolsInput, isIpcAllowedWhileLocked } = await import("../../electron/security.js");
+const { SecurityController, filterEventWhileLocked, isDevToolsInput, isIpcAllowedWhileLocked, isPersonInput } = await import("../../electron/security.js");
 const { answerTalk, createIpcDispatcher } = await import("../../electron/ipc.js");
 const { listenControl } = await import("../../electron/control.js");
 const { orchestratorFor } = await import("../../electron/companion.js");
@@ -100,6 +100,7 @@ function makeHarness(opts: { sysAuthAvailable?: boolean; sysAuthOk?: boolean; ke
   const log = new LogFile(path.join(dataRoot, "logs", "vibeforge.log"));
   let now = 1_700_000_000_000;
   let idleSeconds = 0;
+  let sessionIdleSeconds = 0;
   const pushedLocks: LockState[] = [];
   const lockEvents: Array<{ locked: boolean; reason: string | null }> = [];
   const killed: string[] = [];
@@ -174,6 +175,7 @@ function makeHarness(opts: { sysAuthAvailable?: boolean; sysAuthOk?: boolean; ke
       dockCleared += 1;
     },
     getSystemIdleTime: () => idleSeconds,
+    getSessionIdleTime: () => sessionIdleSeconds,
     keyring,
     systemAuth,
     now: () => now,
@@ -241,6 +243,9 @@ function makeHarness(opts: { sysAuthAvailable?: boolean; sysAuthOk?: boolean; ke
     },
     setIdleSeconds: (sec: number) => {
       idleSeconds = sec;
+    },
+    setSessionIdleSeconds: (sec: number) => {
+      sessionIdleSeconds = sec;
     },
     getLockdownStops: () => lockdownStops,
     getDockCleared: () => dockCleared,
@@ -353,6 +358,51 @@ describe("main-process App Lock, IPC gating, and push-event filtering", () => {
     await h.security.unlock("1234");
     h.setIdleSeconds(5 * 60);
     expect(h.security.checkIdle()?.reason).toBe("idle");
+  });
+
+  it("locks on idle although the window keeps calling by itself, and stays open while the person is at it", async () => {
+    const h = makeHarness();
+    await h.security.setPasscode({ kind: "pin", secret: "1234" });
+    h.service.saveSettings({ security: { lockEnabled: true, idleLockMinutes: 5 } });
+
+    // The window refreshes its lists every 30 s with nobody there: none of that is activity.
+    for (let i = 1; i <= 10; i += 1) {
+      h.advanceMs(30_000);
+      await h.dispatch("workspaces.list");
+      await h.dispatch("settings.get");
+      if (i < 10) expect(h.security.checkIdle()).toBeNull();
+    }
+    expect(h.security.checkIdle()?.reason).toBe("idle");
+
+    // A key, a click or the wheel in the window is: ten minutes of them and it stays open.
+    await h.security.unlock("1234");
+    for (let i = 1; i <= 20; i += 1) {
+      h.advanceMs(30_000);
+      await h.dispatch("security.activity");
+      expect(h.security.checkIdle()).toBeNull();
+    }
+
+    // Where the compositor gives Chromium no idle time, logind's idle hint still counts.
+    h.setIdleSeconds(0);
+    h.setSessionIdleSeconds(5 * 60);
+    expect(h.security.checkIdle()?.reason).toBe("idle");
+  });
+
+  it("listens to the desktop session only while a lock trigger needs it", async () => {
+    const h = makeHarness();
+    expect(h.security.wantsSessionWatch()).toBe(false);
+    await h.security.setPasscode({ kind: "pin", secret: "1234" });
+    h.service.saveSettings({ security: { lockEnabled: true, lockOnSystemLock: true, idleLockMinutes: 0 } });
+    expect(h.security.wantsSessionWatch()).toBe(true);
+    h.service.saveSettings({ security: { lockOnSystemLock: false, idleLockMinutes: 15 } });
+    expect(h.security.wantsSessionWatch()).toBe(true);
+    h.service.saveSettings({ security: { idleLockMinutes: 0 } });
+    expect(h.security.wantsSessionWatch()).toBe(false);
+  });
+
+  it("counts keys, clicks and the wheel as the person, not the pointer passing over", () => {
+    for (const type of ["mouseDown", "mouseWheel", "rawKeyDown", "keyDown", "char", "touchStart", "gestureTap"]) expect(isPersonInput(type)).toBe(true);
+    for (const type of ["mouseMove", "mouseEnter", "mouseLeave", "mouseUp", "keyUp", "undefined", ""]) expect(isPersonInput(type)).toBe(false);
   });
 
   it("prevents unauthenticated passcode overwrite/clear and supports system auth unlock & recovery", async () => {

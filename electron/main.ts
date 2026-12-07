@@ -27,7 +27,8 @@ import { Keyring } from "./keyring.js";
 import { MainContext } from "./main-context.js";
 import { desktopNotifier } from "./notify.js";
 import { Quit } from "./quit.js";
-import { SecurityController } from "./security.js";
+import { isPersonInput, SecurityController } from "./security.js";
+import { SessionWatch } from "./session-watch.js";
 import { Stats } from "./stats.js";
 import { PtySupervisor } from "./supervisor.js";
 import { Sync } from "./sync.js";
@@ -79,8 +80,14 @@ app.on("session-created", (made) => {
   }
   guardSession(made, (contents) => Boolean(contents && contents === ownWebContents()));
 });
+/** Told of each thing the person does in one of VibeForge's pages; set once App Lock exists. */
+let personDidSomething: () => void = () => undefined;
 app.on("web-contents-created", (_event, contents) => {
   guardWebContents(contents);
+  // Keys, clicks and the wheel, in the window or the browser pane, for App Lock's idle timer.
+  contents.on("input-event", (_inputEvent, input) => {
+    if (isPersonInput(input.type)) personDidSomething();
+  });
 });
 const appRoot = app.getAppPath();
 const copyInstall = installKind(appRoot, {
@@ -111,6 +118,9 @@ const ctx = new MainContext({
 });
 const { send, focusWindow, install } = ctx;
 ownWebContents = () => ctx.win?.webContents ?? null;
+
+/** The desktop session's own lock and idle signals, listened to only while an App Lock trigger needs them. */
+const sessionWatch = new SessionWatch({ onLocked: () => void security.onSystemLock("system-lock"), log });
 
 const security = new SecurityController({
   configRoot: roots.configRoot,
@@ -146,10 +156,19 @@ const security = new SecurityController({
   },
   clearDockData: () => dock.clearData(),
   getSystemIdleTime: () => (app.isReady() ? powerMonitor.getSystemIdleTime() : 0),
+  getSessionIdleTime: () => sessionWatch.idleSeconds(),
   keyring: new Keyring({ configRoot: roots.configRoot, log }),
   systemAuth: new SystemAuth(),
 });
 ctx.setLockCheck(() => security.isLocked());
+personDidSomething = () => {
+  if (!security.isLocked()) security.recordActivity();
+};
+/** Listens to the session while a lock trigger wants it, and stops when none does. */
+function syncSessionWatch(): void {
+  if (security.wantsSessionWatch()) sessionWatch.start();
+  else sessionWatch.stop();
+}
 
 const notify = desktopNotifier(ctx, security);
 
@@ -395,6 +414,7 @@ if (!app.requestSingleInstanceLock()) {
       if (topics.includes("settings")) syncCompanion(companionWire(ctx, stats, voice, phoneLine, security, phoneScreen));
       if (topics.includes("settings")) tray.syncWords();
       if (topics.includes("settings")) viby.syncSettings();
+      if (topics.includes("settings")) syncSessionWatch();
       if (topics.includes("settings")) {
         void supervisor.setScrubSecrets(ctx.service?.getSettings().security.secretScrubbing ?? true).catch(() => undefined);
       }
@@ -408,6 +428,7 @@ if (!app.requestSingleInstanceLock()) {
     ctx.palette = resolvePalette(ctx.service.getSettings().theme);
     // Initialize OS Keyring (safeStorage requires app ready), probe Linux system auth, and engage startup/tray-wake lock.
     await security.initialize({ safeStorage, startHidden });
+    syncSessionWatch();
     // Belt-and-braces Strict Offline request guard on the default Chromium session.
     guardSessionRequests(session.defaultSession, (url) => security.isStrictOffline() && !isOfflineAllowedRequest(url, ctx.page.devUrl));
     syncCompanion(companionWire(ctx, stats, voice, phoneLine, security, phoneScreen));
@@ -455,6 +476,7 @@ if (!app.requestSingleInstanceLock()) {
     const onResume = () => {
       if (!security.isRemotePaused()) void ctx.service?.tick().catch(() => undefined);
     };
+    // macOS and Windows only: on Linux the session watch above hears the screen lock.
     const onLockScreen = () => void security.onSystemLock("system-lock");
     const onSuspend = () => void security.onSystemLock("suspend");
     powerMonitor.on("resume", onResume);
@@ -468,6 +490,7 @@ if (!app.requestSingleInstanceLock()) {
       () => powerMonitor.removeListener("resume", onResume),
       () => powerMonitor.removeListener("lock-screen", onLockScreen),
       () => powerMonitor.removeListener("suspend", onSuspend),
+      () => sessionWatch.stop(),
       () => updater.stop(),
       stopThemeWatch,
       stopConfigWatch,
