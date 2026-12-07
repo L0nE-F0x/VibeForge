@@ -393,7 +393,9 @@ describe("Phone Remote Screen bridge (companion-screen.ts + companion-http.ts)",
         focusedApp += 1;
         return baseStatus;
       },
-      power: async (action) => {
+      // A method that reads `this`, as PhoneScreen.power does: calling it unbound would throw.
+      async power(action) {
+        await this.status();
         powerActions.push(action);
       },
     };

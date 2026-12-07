@@ -6,6 +6,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+## [3.26.1] - 2026-12-07
+
+**3.26.1: Lock and Shut down work again, from the phone and from another computer.**
+
+### Fixed
+
+- **Lock and Shut down on Remote Screen answered "Cannot read properties of undefined (reading 'which')" instead of doing it.** Since 3.25.0, which made these buttons ask for a second confirmation, the computer being controlled lost track of its own lock and shutdown commands when the confirmation arrived. This hit **Lock remote screen** and **Shut down remote PC** in the new `Remote` view as well as **Lock PC** and **Shut down PC** on the phone. Both now lock or shut the computer down after you confirm, and the test for them now fails if this happens again.
+
 ## [3.26.0] - 2026-12-07
 
 **3.26.0: open Remote in the rail to view and control another computer running VibeForge over Tailscale Serve — live desktop monitors, window-manager modifier latches and workspace buttons, a side drawer for its coding sessions and Remote Viby, Snap → Viby to either desk, and one-click Copy pairing link in Settings → Phone & remote.**
@@ -1735,7 +1743,8 @@ curl -fsSL https://vibe-forge.net/install | bash
 
 The installer now installs the newest release rather than the latest commit.
 
-[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.26.0...HEAD
+[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.26.1...HEAD
+[3.26.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.26.1
 [3.26.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.26.0
 [3.25.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.25.0
 [3.24.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.24.0

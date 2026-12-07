@@ -428,8 +428,8 @@ export class ScreenBridge {
    * or replayed message can't lock or shut the computer down.
    */
   private async power(action: "lock" | "shutdown", confirm: string): Promise<void> {
-    const run = this.opts.actions.power;
-    if (!run) return;
+    const actions = this.opts.actions;
+    if (!actions.power) return;
     if (!confirm) {
       const token = randomBytes(18).toString("base64url");
       this.powerConfirm = { token, action, expiresAt: Date.now() + POWER_CONFIRM_MS };
@@ -445,7 +445,8 @@ export class ScreenBridge {
       return;
     }
     try {
-      await run(action);
+      // Called on the actions object, never as a bare function: PhoneScreen.power reads `this`.
+      await actions.power(action);
       this.opts.onAudit?.({ category: "phone", action: `screen.${action}`, outcome: "ok", summary: `Phone triggered remote ${action}.` });
       if (!this.disposed) this.opts.ws.sendJson({ type: "power-result", action, ok: true });
     } catch (error) {
