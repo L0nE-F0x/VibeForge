@@ -299,9 +299,10 @@ export class LocalServerRunner {
     const pid = child.pid;
     const started = pid === undefined ? null : processStart(pid);
     // Only ever that very process: its start time is checked again before the kill, in case the number is someone else's by then.
+    // `kill -s KILL --` is the form every /bin/sh takes: dash (Debian, Ubuntu) reads the `--` after `-KILL` as a process number.
     if (pid === undefined || !started || !/^\d+$/.test(started)) return;
     const seconds = Math.max(1, Math.ceil((this.options.stopGraceMs ?? STOP_GRACE_MS) / 1000));
-    const script = `sleep ${seconds}; [ "$(sed 's/.*) //' /proc/${pid}/stat 2>/dev/null | cut -d' ' -f20)" = "${started}" ] && kill -KILL -- -${pid}`;
+    const script = `sleep ${seconds}; [ "$(sed 's/.*) //' /proc/${pid}/stat 2>/dev/null | cut -d' ' -f20)" = "${started}" ] && kill -s KILL -- -${pid}`;
     try {
       (this.options.spawn ?? nodeSpawn)("/bin/sh", ["-c", script], { stdio: "ignore", detached: true }).unref();
     } catch {

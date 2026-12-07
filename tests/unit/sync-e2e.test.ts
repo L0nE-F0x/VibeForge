@@ -346,7 +346,11 @@ describe.skipIf(!have)("workspace sync between two machines, with the real Synct
     a.store.writeMemory("reviewer", "- one\n");
     await a.desk.setLibrarySync("agent", "reviewer", true);
     // Lap has Site as a workspace (taken up from Desk earlier) and no Grok.
-    const got = await until("the agent on Lap", () => b.store.getAgent("reviewer")?.places.length && b.store.getAgent("reviewer"));
+    // The agent's record can land a moment before its skill does, and takes the skill up once it is there.
+    const got = await until("the agent on Lap, with its skill", () => {
+      const agent = b.store.getAgent("reviewer");
+      return agent?.places.length && agent.skills.length ? agent : null;
+    });
     expect(got).toMatchObject({ name: "Reviewer", brief: "Review the change.", places: [onB], skills: ["tests"], engine: "claude" });
     expect(b.store.getSkill("tests")?.body).toBe("Run npm test.");
     expect(b.store.readMemory("reviewer")).toBe("- one\n");

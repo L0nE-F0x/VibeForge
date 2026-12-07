@@ -248,6 +248,8 @@ describe("the vibeforge launcher", () => {
       child.stdout.on("data", (chunk) => (output += chunk));
       child.stderr.on("data", (chunk) => (output += chunk));
       child.on("close", () => resolve({ output }));
+      // A launcher that refused and left is no longer reading: typing into it then is not this test's failure.
+      child.stdin.on("error", () => undefined);
       // Typed once the question is there (or at once, when there is none to wait for).
       const type = setInterval(() => {
         if (!output.includes("[y/N]") && !output.includes("was not run")) return;
