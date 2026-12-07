@@ -1076,6 +1076,49 @@ describe("a lead and its team", () => {
     ctx.svc.close();
   });
 
+  it("doesn't call a handed-out task done while its conflict markers are in the folder, however often it is applied", async () => {
+    const { repo, ctx, sender } = await team();
+    goAhead(ctx, { leadApplies: true });
+    const handed = await ctx.svc.handTask({ fromPty: sender.ptyId, agent: "helper", text: "Change a.txt" });
+    const id = handed.ok ? handed.taskId : "";
+    const copyDir = ctx.spawns.at(-1)!.cwd;
+    fs.writeFileSync(path.join(copyDir, "a.txt"), "from the task\n");
+    fs.writeFileSync(path.join(copyDir, "b.txt"), "new\n");
+    // The folder changes the same line meanwhile.
+    fs.writeFileSync(path.join(repo, "a.txt"), "from the folder\n");
+    const task = () => ctx.svc.listTasks().find((item) => item.id === id)!;
+    const apply = () => ctx.svc.applyHandedTask({ fromPty: sender.ptyId, task: id });
+
+    const first = await apply();
+    expect(first).toMatchObject({ ok: true, files: ["a.txt", "b.txt"], conflicts: ["a.txt"] });
+    const note = first.ok ? first.note : "";
+    expect(note).toContain("conflict markers were written into it");
+    expect(note).toContain("delete its <<<<<<<, ======= and >>>>>>> lines");
+    expect(note).toContain("The task is not done");
+    const marked = fs.readFileSync(path.join(repo, "a.txt"), "utf8");
+    expect(marked.match(/^<{7} workspace$/gm)).toHaveLength(1);
+    expect(task().copy).not.toBeNull();
+    expect(task().status).not.toBe("done");
+
+    // Again with the markers still there: refused, nothing nested, the copy kept.
+    for (let n = 0; n < 2; n += 1) {
+      expect(await apply()).toEqual({ ok: false, error: expect.stringContaining("a.txt still has conflict markers from an earlier apply") });
+      expect(fs.readFileSync(path.join(repo, "a.txt"), "utf8")).toBe(marked);
+      expect(task().copy).not.toBeNull();
+      expect(task().status).not.toBe("done");
+    }
+
+    // The folder cleaned out with a checkout: the change comes in again, never dropped with the copy.
+    execFileSync("git", ["checkout", "--", "."], { cwd: repo, stdio: "pipe" });
+    expect(fs.readFileSync(path.join(repo, "a.txt"), "utf8")).toBe("one\n");
+    const again = await apply();
+    expect(again).toMatchObject({ ok: true, files: ["a.txt"], conflicts: [], note: expect.stringContaining("the task is done") });
+    expect(fs.readFileSync(path.join(repo, "a.txt"), "utf8")).toBe("from the task\n");
+    expect(fs.readFileSync(path.join(repo, "b.txt"), "utf8")).toBe("new\n");
+    expect(task()).toMatchObject({ status: "done", copy: null });
+    ctx.svc.close();
+  });
+
   it("says when a handed-out task sits at a question for a person, and reports its answer once it comes", async () => {
     let at = AT;
     const { ctx, workspace, sender, talk, taskPtyOf } = await team({ now: () => new Date(at) });

@@ -920,6 +920,8 @@ export const pt: Catalog = {
   "tasks.appliedBody.other": "{count} arquivos alterados, ainda sem commit. A cópia foi removida.",
   "tasks.applyConflicts": "Aplicado, com conflitos para resolver",
   "tasks.applyConflictsBody": "{files} também mudou no espaço de trabalho. Agora há marcadores de conflito; a cópia fica até você descartá-la. Descartá-la não remove os marcadores.",
+  "tasks.applyUnresolved": "Não aplicado: primeiro há marcadores de conflito para resolver",
+  "tasks.applyUnresolvedBody": "Os marcadores de conflito de uma aplicação anterior ainda estão em {files}, então nada mais foi escrito ali. Resolva-os no espaço de trabalho e aplique de novo; a cópia fica até lá.",
   "tasks.applyKeptBody": "{files} não pôde ser mesclado linha a linha (um arquivo binário, ou um que um dos lados apagou), então a versão do espaço de trabalho foi mantida. A versão da cópia fica na cópia até você descartá-la.",
   "tasks.appliedLeft": "Aplicado em {workspace}; a cópia fica",
   "tasks.appliedPartialApplied.one": "{count} arquivo aplicado, ainda sem commit.",

@@ -933,6 +933,8 @@ export const en = {
   "tasks.appliedBody.other": "{count} files changed, not committed yet. The copy is gone.",
   "tasks.applyConflicts": "Applied, with conflicts to resolve",
   "tasks.applyConflictsBody": "{files} changed in the workspace too. They now have conflict markers; the copy stays until you discard it. Discarding it won't remove the markers.",
+  "tasks.applyUnresolved": "Not applied: conflict markers to resolve first",
+  "tasks.applyUnresolvedBody": "Conflict markers from an earlier Apply are still in {files}, so nothing more was written there. Resolve them in the workspace, then Apply again; the copy stays until then.",
   "tasks.applyKeptBody": "{files} couldn't be merged line by line (a binary file, or one that one side deleted), so the workspace's version was kept. The copy's version stays in the copy until you discard it.",
   "tasks.appliedLeft": "Applied to {workspace}; the copy stays",
   "tasks.appliedPartialApplied.one": "{count} file applied, not committed yet.",

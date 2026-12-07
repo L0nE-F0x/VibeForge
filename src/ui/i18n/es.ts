@@ -920,6 +920,8 @@ export const es: Catalog = {
   "tasks.appliedBody.other": "{count} archivos cambiados, aún sin confirmar. La copia ya no está.",
   "tasks.applyConflicts": "Aplicado, con conflictos por resolver",
   "tasks.applyConflictsBody": "{files} también cambió en el espacio de trabajo. Ahora tiene marcas de conflicto; la copia se queda hasta que la descartes. Descartarla no quita las marcas.",
+  "tasks.applyUnresolved": "No aplicado: primero hay marcas de conflicto por resolver",
+  "tasks.applyUnresolvedBody": "En {files} siguen las marcas de conflicto de una aplicación anterior, así que no se escribió nada más ahí. Resuélvelas en el espacio de trabajo y vuelve a aplicar; la copia se queda hasta entonces.",
   "tasks.applyKeptBody": "{files} no se pudo combinar línea a línea (un archivo binario, o uno que un lado borró), así que se mantuvo la versión del espacio de trabajo. La versión de la copia sigue en la copia hasta que la descartes.",
   "tasks.appliedLeft": "Aplicado a {workspace}; la copia se queda",
   "tasks.appliedPartialApplied.one": "{count} archivo aplicado, aún sin confirmar.",

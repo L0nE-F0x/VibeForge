@@ -921,6 +921,8 @@ export const fr: Catalog = {
   "tasks.appliedBody.other": "{count} fichiers modifiés, pas encore validés. La copie a été retirée.",
   "tasks.applyConflicts": "Appliqué, avec des conflits à résoudre",
   "tasks.applyConflictsBody": "{files} a aussi changé dans l'espace de travail. Des marqueurs de conflit y sont maintenant ; la copie reste jusqu'à ce que vous l'abandonniez. L'abandonner ne retire pas les marqueurs.",
+  "tasks.applyUnresolved": "Non appliqué : des marqueurs de conflit à résoudre d'abord",
+  "tasks.applyUnresolvedBody": "Des marqueurs de conflit d'une application précédente sont encore dans {files}, donc rien de plus n'y a été écrit. Résolvez-les dans l'espace de travail, puis appliquez de nouveau ; la copie reste jusque-là.",
   "tasks.applyKeptBody": "{files} n'a pas pu être fusionné ligne par ligne (un fichier binaire, ou un fichier supprimé d'un côté), donc la version de l'espace de travail a été gardée. La version de la copie reste dans la copie jusqu'à ce que vous l'abandonniez.",
   "tasks.appliedLeft": "Appliqué à {workspace} ; la copie reste",
   "tasks.appliedPartialApplied.one": "{count} fichier appliqué, pas encore validé.",

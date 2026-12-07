@@ -182,9 +182,10 @@ export class MaestroCopies {
   /**
    * Bring the copy's changes into the workspace it came from as uncommitted edits, leaving out the
    * files in `skip` (those unticked in the review). A clean apply (or nothing to apply) removes the
-   * copy, its branch and its workspace, ending the CLIs working in it first; with conflicts, or
-   * files left unticked, the copy stays and remembers what was applied. Leaving files in the copy
-   * while a CLI still works there is refused, as a task's copy is: nothing is ended for it.
+   * copy, its branch and its workspace, ending the CLIs working in it first; with conflicts
+   * (conflict markers an earlier Apply left in a file among them), or files left unticked, the copy
+   * stays and remembers what was applied. Leaving files in the copy while a CLI still works there
+   * is refused, as a task's copy is: nothing is ended for it.
    */
   apply(id: string, skip?: readonly string[]): Promise<ApplyResult> {
     return this.serial(async () => {
@@ -192,12 +193,15 @@ export class MaestroCopies {
       if (!this.core.workspaceById(copy.workspaceId)) throw new Error("That workspace is gone.");
       if (!ownedCopyPath(this.owner(copy.id), copy.path)?.real) throw new Error("This copy is not in VibeForge's worktrees folder, so it was left alone.");
       if (!(await this.trusted(copy))) throw new Error("This copy names another repository, so it was left alone.");
-      if (skip?.length && this.liveIn(copy).length) {
-        const plan = await applyCopyFiles(copy, await copyPatch(copy, this.owner(copy.id)), { skip, dryRun: true });
-        if (plan.result.stayed) throw new Error("Stop the CLI working in this copy before applying only some of its files.");
+      if (this.liveIn(copy).length) {
+        const plan = (await applyCopyFiles(copy, await copyPatch(copy, this.owner(copy.id)), { skip, dryRun: true })).result;
+        if (skip?.length && plan.stayed) throw new Error("Stop the CLI working in this copy before applying only some of its files.");
+        // Only conflict markers from an earlier Apply to sort out, and nothing new to bring in: no CLI is ended for that.
+        if (plan.unresolved?.length && !plan.files.length) return plan;
       }
       await this.endIn(copy);
-      const { result, applied } = await applyCopyFiles(copy, await copyPatch(copy, this.owner(copy.id)), { skip });
+      const offline = Boolean(this.core.options.host.isStrictOffline?.() || this.core.store.readSettings().security.strictOffline);
+      const { result, applied } = await applyCopyFiles(copy, await copyPatch(copy, this.owner(copy.id)), { skip, offline });
       const stays = (extra?: Partial<ApplyResult>) => {
         copy.applied = applied;
         this.save();

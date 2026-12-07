@@ -920,6 +920,8 @@ export const de: Catalog = {
   "tasks.appliedBody.other": "{count} Dateien geändert, noch nicht committet. Die Kopie ist entfernt.",
   "tasks.applyConflicts": "Übernommen, mit Konflikten zum Auflösen",
   "tasks.applyConflictsBody": "{files} wurde auch im Arbeitsbereich geändert. Dort stehen jetzt Konfliktmarkierungen; die Kopie bleibt, bis du sie verwirfst. Verwerfen entfernt die Markierungen nicht.",
+  "tasks.applyUnresolved": "Nicht übernommen: erst Konfliktmarkierungen auflösen",
+  "tasks.applyUnresolvedBody": "In {files} stehen noch Konfliktmarkierungen von einem früheren Übernehmen, also wurde dort nichts weiter geschrieben. Löse sie im Arbeitsbereich auf und übernimm dann erneut; die Kopie bleibt bis dahin.",
   "tasks.applyKeptBody": "{files} ließ sich nicht Zeile für Zeile zusammenführen (eine Binärdatei oder eine Datei, die eine Seite gelöscht hat), also blieb die Fassung im Arbeitsbereich. Die Fassung der Kopie bleibt in der Kopie, bis du sie verwirfst.",
   "tasks.appliedLeft": "Auf {workspace} angewendet; die Kopie bleibt",
   "tasks.appliedPartialApplied.one": "{count} Datei angewendet, noch nicht committet.",

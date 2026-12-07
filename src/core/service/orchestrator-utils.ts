@@ -102,6 +102,10 @@ export function substitutePlannedId(
 
 export function formatApplyResult(result: ApplyResult, cleanLabel: string): string {
   if (result.conflicts.length) {
+    const before = result.unresolved ?? [];
+    if (before.length === result.conflicts.length && !result.files.length) {
+      return `Not applied: conflict markers from an earlier Apply are still in ${before.slice(0, 5).join(", ")}${before.length > 5 ? "…" : ""}. They are resolved in the workspace first; the copy stays until then.`;
+    }
     return `Applied with conflicts to sort out in ${result.conflicts.slice(0, 5).join(", ")}${result.conflicts.length > 5 ? "…" : ""}. The copy stays until they are.`;
   }
   if (result.pulled) {

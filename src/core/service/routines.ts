@@ -20,7 +20,7 @@ import {
 import { allocateRunDir } from "../runs.js";
 import type { Bin } from "../trash.js";
 import type { Agent, Routine, RunMeta, Schedule } from "../types.js";
-import { applyToWorkspace, copyPatch, insideGitRepo, leftInCopy, lockCopy, ownedCopyPath, removeCopy, repoRoot, unlockCopy, type ApplyResult, type CopyOwner, type WorkingCopy } from "../worktrees.js";
+import { applyCopyFiles, copyPatch, insideGitRepo, leftInCopy, lockCopy, ownedCopyPath, removeCopy, repoRoot, unlockCopy, type ApplyResult, type CopyOwner, type WorkingCopy } from "../worktrees.js";
 import type { Deleted, Launched, Queued, RoutineInput, RoutineView, SchedulePreview, TermSize } from "./types.js";
 import { replyLogFor } from "../replies.js";
 import { LOCAL_ENGINE_ID } from "../local.js";
@@ -240,7 +240,8 @@ export class RoutineDesk {
 
   /**
    * Bring an isolated routine copy's changes into its folder as uncommitted edits. A clean apply
-   * removes the copy (or nothing to apply); with conflicts or ignored files the copy stays.
+   * removes the copy (or nothing to apply); with conflicts or ignored files the copy stays, and
+   * remembers what came in.
    */
   async applyCopy(id: string): Promise<ApplyResult> {
     const routine = this.core.store.getRoutine(id);
@@ -251,13 +252,17 @@ export class RoutineDesk {
     if (!(await this.repoTrusted(agent, routine.copy))) throw new Error("This routine's copy names another repository, so it was left alone.");
     const owner = this.copyOwner(id);
     const patch = await copyPatch(routine.copy, owner);
-    const result = await applyToWorkspace(routine.copy, patch);
+    const offline = Boolean(this.core.options.host.isStrictOffline?.() || this.core.store.readSettings().security.strictOffline);
+    const { result, applied } = await applyCopyFiles(routine.copy, patch, { offline });
     const left = result.conflicts.length ? [] : await leftInCopy(routine.copy);
     if (left.length) result.left = { folder: routine.copy.path, files: left };
+    const current = this.core.store.getRoutine(id) ?? routine;
     if (!result.conflicts.length && !left.length) {
       await removeCopy(routine.copy, owner);
-      const current = this.core.store.getRoutine(id) ?? routine;
       this.core.store.writeRoutine({ ...current, copy: null });
+    } else if (current.copy && path.resolve(current.copy.path) === path.resolve(routine.copy.path)) {
+      // The copy stays, and remembers what came in: the next Apply leaves that be.
+      this.core.store.writeRoutine({ ...current, copy: { ...current.copy, applied } });
     }
     this.core.emit("routines");
     if (result.pulled) this.core.emit("workspaces");

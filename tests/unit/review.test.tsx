@@ -298,14 +298,24 @@ describe("patch splitting, folding, syntax tokens and review notes", () => {
       ["a.txt", true],
       ["b.txt", false],
     ]);
-    // Reverted in the workspace since: the rest of the copy goes in without bringing it back.
+    // Put back as it was in the workspace since: a.txt isn't in any more, so it starts ticked again,
+    // and left unticked it stays in the copy, which is kept rather than removed with it unapplied.
     fs.writeFileSync(path.join(repo, "a.txt"), "a1\n");
-
-    // Applying the remaining file clears the copy and finishes the task.
+    expect((await ctx.svc.taskCopyDiff(task.id)).files.map((file) => [file.path, file.applied])).toEqual([
+      ["a.txt", false],
+      ["b.txt", false],
+    ]);
     const rest = await ctx.svc.applyTaskCopy(task.id, ["a.txt"]);
-    expect(rest).toEqual({ files: ["b.txt"], conflicts: [], kept: [], already: 1 });
+    expect(rest).toEqual({ files: ["b.txt"], conflicts: [], kept: [], stayed: 1 });
     expect(fs.readFileSync(path.join(repo, "a.txt"), "utf8")).toBe("a1\n");
     expect(fs.readFileSync(path.join(repo, "b.txt"), "utf8")).toBe("b2\n");
+    const kept = ctx.svc.listTasks().find((item) => item.id === task.id)!;
+    expect(kept.status).toBe("review");
+    expect(kept.copy?.applied?.map((file) => file.path)).toEqual(["b.txt"]);
+
+    // Applying the remaining file (b.txt, applied, is left unticked) clears the copy and finishes the task.
+    expect(await ctx.svc.applyTaskCopy(task.id, ["b.txt"])).toEqual({ files: ["a.txt"], conflicts: [], kept: [], already: 1 });
+    expect(fs.readFileSync(path.join(repo, "a.txt"), "utf8")).toBe("a2\n");
     const finished = ctx.svc.listTasks().find((item) => item.id === task.id)!;
     expect(finished.copy).toBeNull();
     expect(finished.status).toBe("done");

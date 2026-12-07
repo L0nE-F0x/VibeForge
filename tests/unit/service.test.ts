@@ -753,10 +753,25 @@ describe("routines", () => {
     expect(fs.readFileSync(path.join(repo, "file.txt"), "utf8")).toBe("one\n");
     expect(ctx.svc.listRoutines()[0].copyOwned).toBe(true);
 
+    // The folder changed the same line meanwhile: markers to resolve, and the copy stays and
+    // remembers what came in, so applying again neither nests them nor removes the copy.
+    fs.writeFileSync(path.join(copyPath, "new.txt"), "fresh\n");
+    fs.writeFileSync(path.join(repo, "file.txt"), "mine\n");
+    expect(await ctx.svc.applyRoutineCopy(routine.id)).toMatchObject({ files: ["file.txt", "new.txt"], conflicts: ["file.txt"] });
+    const marked = fs.readFileSync(path.join(repo, "file.txt"), "utf8");
+    expect(marked).toContain("<<<<<<< workspace");
+    expect(ctx.svc.store.getRoutine(routine.id)?.copy?.applied?.map((file) => file.path)).toEqual(["file.txt", "new.txt"]);
+    expect(await ctx.svc.applyRoutineCopy(routine.id)).toEqual({ files: [], conflicts: ["file.txt"], kept: [], unresolved: ["file.txt"], already: 1 });
+    expect(fs.readFileSync(path.join(repo, "file.txt"), "utf8")).toBe(marked);
+    expect(ctx.svc.listRoutines()[0].copy?.path).toBe(copyPath);
+
+    // Resolved in the folder: the next Apply has nothing left to do, and the copy goes.
+    fs.writeFileSync(path.join(repo, "file.txt"), "two\n");
     const applied = await ctx.svc.applyRoutineCopy(routine.id);
-    expect(applied.files).toEqual(["file.txt"]);
-    expect(fs.readFileSync(path.join(repo, "file.txt"), "utf8")).toBe("two\n");
+    expect(applied).toEqual({ files: [], conflicts: [], kept: [], already: 2 });
+    expect(fs.readFileSync(path.join(repo, "new.txt"), "utf8")).toBe("fresh\n");
     expect(ctx.svc.listRoutines()[0].copy).toBeNull();
+    fs.rmSync(path.join(repo, "new.txt"));
 
     // Run again and discard the copy (with Undo restoring it).
     const second = started(await ctx.svc.runRoutineNow(routine.id));
@@ -1260,6 +1275,15 @@ describe("runs", () => {
     expect(clash.conflicts).toEqual(["a.txt"]);
     expect(fs.readFileSync(path.join(repo, "a.txt"), "utf8")).toContain("<<<<<<<");
     expect(fs.existsSync(secondCopy.path)).toBe(true);
+    // Applied again with the markers still in the file, ticked or not: nothing more is written,
+    // the copy stays and the task isn't done.
+    const marked = fs.readFileSync(path.join(repo, "a.txt"), "utf8");
+    for (const skip of [undefined, [], ["a.txt"]]) {
+      expect(await ctx.svc.applyTaskCopy(second.id, skip)).toEqual({ files: [], conflicts: ["a.txt"], kept: [], unresolved: ["a.txt"] });
+      expect(fs.readFileSync(path.join(repo, "a.txt"), "utf8")).toBe(marked);
+      expect(fs.existsSync(secondCopy.path)).toBe(true);
+      expect(ctx.svc.listTasks().find((item) => item.id === second.id)!).toMatchObject({ status: "review", copy: { path: secondCopy.path } });
+    }
     await ctx.svc.discardTaskCopy(second.id);
     expect(fs.existsSync(secondCopy.path)).toBe(false);
     expect(ctx.svc.listTasks().find((item) => item.id === second.id)!.copy).toBeNull();

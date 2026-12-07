@@ -921,6 +921,8 @@ export const ja: Catalog = {
   "tasks.appliedBody.other": "{count} 個のファイルを変更しました（未コミット）。コピーは削除しました。",
   "tasks.applyConflicts": "適用しました。解決が必要な競合があります",
   "tasks.applyConflictsBody": "{files} はワークスペース側でも変更されていたため、競合マーカーが入りました。コピーは破棄するまで残ります。破棄してもマーカーは消えません。",
+  "tasks.applyUnresolved": "適用していません。先に競合マーカーの解決が必要です",
+  "tasks.applyUnresolvedBody": "{files} には以前の適用で入った競合マーカーが残っているため、それ以上は書き込みませんでした。ワークスペースで解決してから、もう一度適用してください。それまでコピーは残ります。",
   "tasks.applyKeptBody": "{files} は行ごとにマージできなかったため（バイナリファイル、または片方で削除されたファイル）、ワークスペース側の版をそのまま残しました。コピー側の版は、コピーを破棄するまでコピーに残ります。",
   "tasks.appliedLeft": "{workspace} に適用しました。コピーは残ります",
   "tasks.appliedPartialApplied.one": "{count} 個のファイルを適用しました（未コミット）。",

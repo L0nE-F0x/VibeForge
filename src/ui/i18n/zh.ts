@@ -921,6 +921,8 @@ export const zh: Catalog = {
   "tasks.appliedBody.other": "已更改 {count} 个文件，尚未提交。副本已删除。",
   "tasks.applyConflicts": "已应用，但有冲突需要解决",
   "tasks.applyConflictsBody": "{files} 在工作区中也被修改过，现已包含冲突标记；在你丢弃副本前它会一直保留。丢弃副本不会移除这些标记。",
+  "tasks.applyUnresolved": "未应用：需要先解决冲突标记",
+  "tasks.applyUnresolvedBody": "{files} 中仍有上一次应用留下的冲突标记，因此没有再写入任何内容。请先在工作区中解决它们，然后再次应用；在此之前副本会一直保留。",
   "tasks.applyKeptBody": "{files} 无法逐行合并（二进制文件，或一方已删除的文件），因此保留了工作区中的版本。副本中的版本会一直保留在副本里，直到你丢弃它。",
   "tasks.appliedLeft": "已应用到 {workspace}；副本保留",
   "tasks.appliedPartialApplied.one": "已应用 {count} 个文件，尚未提交。",

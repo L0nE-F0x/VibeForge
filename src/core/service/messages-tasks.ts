@@ -7,7 +7,7 @@ import { createTask } from "../tasks.js";
 import type { TalkState, Task } from "../types.js";
 import { cutText } from "../../shared/text.js";
 import { isGitRepo } from "../vcs.js";
-import { copyPatch, patchFiles } from "../worktrees.js";
+import { copyPatch, patchFiles, type ApplyResult } from "../worktrees.js";
 import type { ServiceCore } from "./core.js";
 import type { Answered, Answers } from "./messages-answers.js";
 import type { Delivery } from "./messages-delivery.js";
@@ -387,6 +387,10 @@ export class HandedTasks {
     if (!input.fromPty || this.handedBy(task) !== input.fromPty) return { ok: false, error: "Only the CLI that handed this task out can apply it. A person can apply it from the task in VibeForge." };
     if (!task.copy) return { ok: false, error: "This task has no changes of its own to apply." };
     try {
+      // Conflict markers an earlier apply left are sorted out in the workspace first: until then
+      // nothing of the task is finished, and its session is left as it is.
+      const plan = await this.tasks.applyPlan(task.id);
+      if (plan.unresolved?.length && !plan.files.length) return { ok: false, error: unresolvedNote(plan.unresolved) };
       const live = task.runIds.at(-1) ? this.core.ptyByRun.get(task.runIds.at(-1)!) : undefined;
       await this.tasks.stopTask(task.id);
       if (live) await this.core.waitForExit(live, 5000);
@@ -395,16 +399,16 @@ export class HandedTasks {
         ? result.pulled.alreadyUpToDate
           ? `Already merged in ${result.pulled.branch}`
           : `Already merged on ${result.pulled.upstream}; fast-forwarded ${result.pulled.branch}`
-        : "Applied as uncommitted changes";
+        : result.files.length
+          ? "Applied as uncommitted changes"
+          : result.already
+            ? "Its changes were already in this folder"
+            : "It had no changes to apply";
       return {
         ok: true,
         files: result.files,
         conflicts: result.conflicts,
-        note: result.conflicts.length
-          ? `Some changes conflict with this folder (${result.conflicts.join(", ")}); the rest are in. The task's copy stays until a person sorts it out.`
-          : result.left
-            ? `${how}. Files git ignores were left only in the task's copy (${result.left.files.join(", ")}), so it stays at ${result.left.folder} until a person discards it.`
-            : `${how}, and the task is done.`,
+        note: result.conflicts.length ? conflictNote(result) : result.left ? `${how}. Files git ignores were left only in the task's copy (${result.left.files.join(", ")}), so it stays at ${result.left.folder} until a person discards it.` : `${how}, and the task is done.`,
       };
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) };
@@ -487,4 +491,25 @@ export function taskTitle(line: string, max = 80): string {
   const whole = /[\s,;:.!?]/.test(text[cut.length]);
   const space = cut.lastIndexOf(" ");
   return `${(whole || space <= max / 2 ? cut : cut.slice(0, space)).replace(/[\s,;:.-]+$/, "")}…`;
+}
+
+const RESOLVE = "Resolve them in this folder (edit each file to the version that should stay and delete its <<<<<<<, ======= and >>>>>>> lines), then run vibeforge apply again";
+
+/** What `vibeforge apply` answers when files still hold an earlier apply's conflict markers and nothing new can come in. */
+function unresolvedNote(files: readonly string[]): string {
+  return `Not applied: ${files.join(", ")} still ${files.length === 1 ? "has" : "have"} conflict markers from an earlier apply. ${RESOLVE}. The task is not done, and its copy stays until then.`;
+}
+
+/** What `vibeforge apply` says of an apply that left something to sort out: where markers are now, what was kept as it was, and that the task isn't done. */
+function conflictNote(result: ApplyResult): string {
+  const kept = new Set(result.kept ?? []);
+  const before = new Set(result.unresolved ?? []);
+  const marked = result.conflicts.filter((file) => !kept.has(file) && !before.has(file));
+  const parts = [
+    marked.length ? `This folder had changed ${marked.join(", ")} too, so conflict markers were written into ${marked.length === 1 ? "it" : "them"}` : "",
+    before.size ? `${[...before].join(", ")} still ${before.size === 1 ? "has" : "have"} conflict markers from an earlier apply and ${before.size === 1 ? "was" : "were"} left as ${before.size === 1 ? "it is" : "they are"}` : "",
+    kept.size ? `${[...kept].join(", ")} couldn't be merged line by line, so this folder's version was kept and the task's version is only in its copy` : "",
+  ].filter(Boolean);
+  const todo = marked.length || before.size ? `${RESOLVE}.` : "A person sorts that out in VibeForge.";
+  return `${parts.join("; ")}. The rest is in. ${todo} The task is not done, and its copy stays until then.`;
 }
