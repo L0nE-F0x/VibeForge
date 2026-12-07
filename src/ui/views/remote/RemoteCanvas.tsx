@@ -15,6 +15,7 @@ import {
   ZoomOut,
 } from "lucide-react";
 import {
+  type FocusEvent as ReactFocusEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
@@ -82,13 +83,19 @@ function isModifierDomKey(key: string): boolean {
   return key === "Shift" || key === "Control" || key === "Alt" || key === "AltGraph" || key === "Meta" || key === "Super" || key === "OS";
 }
 
+function isModifierCode(code: string | undefined): boolean {
+  return Boolean(code && /^(?:Shift|Control|Alt|Meta|OS)(?:Left|Right)?$/i.test(code));
+}
+
 /**
  * Stateful WM sticky-modifier & physical-key dispatcher shared by RemoteCanvas and unit tests.
- * Single-click latches `"once"` (sending key-down immediately and auto-releasing after the next non-modifier key or pointer drag),
- * double-click (or second click) locks `"locked"`, and clicking again releases `"off"` (sending key-up).
+ * Tracks every held physical key by `event.code` (falling back to `event.key`) -> sent keysym so:
+ * - keyup always releases the exact keysym sent on keydown (even if Shift/AltGr state changed before release), and
+ * - blur / visibilitychange / disconnect / session teardown sends key-up for every held key so nothing stays stuck on the remote desktop.
  */
 export class StickyKeyboardController {
   mods: StickyMods;
+  readonly pressed = new Map<string, number>();
 
   constructor(
     private readonly sendKey: (down: boolean, keysym: number) => void,
@@ -99,6 +106,10 @@ export class StickyKeyboardController {
 
   private symFor(id: StickyModKey): number {
     return MOD_BUTTONS.find((item) => item.id === id)!.sym;
+  }
+
+  private slotFor(event: { key: string; code?: string }): string {
+    return event.code || event.key;
   }
 
   clickMod(id: StickyModKey): StickyMods {
@@ -119,18 +130,40 @@ export class StickyKeyboardController {
     return this.mods;
   }
 
-  keyDown(event: { key: string; code?: string; location?: number }): boolean {
+  keyDown(event: { key: string; code?: string; location?: number; repeat?: boolean }): boolean {
+    const slot = this.slotFor(event);
+    if (!slot) return false;
+    const prev = this.pressed.get(slot);
+    if (prev !== undefined) {
+      if (event.repeat) {
+        this.sendKey(true, prev);
+        return true;
+      }
+      const fresh = keysymForKeyEvent(event) ?? prev;
+      if (fresh !== prev) this.sendKey(false, prev);
+      this.pressed.set(slot, fresh);
+      this.sendKey(true, fresh);
+      return true;
+    }
     const sym = keysymForKeyEvent(event);
     if (sym === null) return false;
+    this.pressed.set(slot, sym);
     this.sendKey(true, sym);
     return true;
   }
 
   keyUp(event: { key: string; code?: string; location?: number }): boolean {
-    const sym = keysymForKeyEvent(event);
-    if (sym === null) return false;
-    this.sendKey(false, sym);
-    if (!isModifierDomKey(event.key)) this.releaseOnce();
+    const slot = this.slotFor(event);
+    const stored = slot ? this.pressed.get(slot) : undefined;
+    if (stored !== undefined && slot) {
+      this.pressed.delete(slot);
+      this.sendKey(false, stored);
+    } else {
+      const sym = keysymForKeyEvent(event);
+      if (sym === null) return false;
+      this.sendKey(false, sym);
+    }
+    if (!isModifierDomKey(event.key) && !isModifierCode(event.code)) this.releaseOnce();
     return true;
   }
 
@@ -138,6 +171,15 @@ export class StickyKeyboardController {
     this.sendKey(true, KEY.ESCAPE);
     this.sendKey(false, KEY.ESCAPE);
     return this.releaseOnce();
+  }
+
+  releasePhysicalKeys(sendUp = true): void {
+    if (this.pressed.size === 0) return;
+    const heldSyms = [...this.pressed.values()].reverse();
+    this.pressed.clear();
+    if (sendUp) {
+      for (const sym of heldSyms) this.sendKey(false, sym);
+    }
   }
 
   releaseOnce(): StickyMods {
@@ -155,6 +197,7 @@ export class StickyKeyboardController {
   }
 
   releaseAll(sendUp = true): StickyMods {
+    this.releasePhysicalKeys(sendUp);
     let changed = false;
     for (const def of MOD_BUTTONS) {
       if (this.mods[def.id] !== "off") {
@@ -605,45 +648,77 @@ export function RemoteCanvas({
     void call("remote.screenKey", sid, down, keysym).catch(() => undefined);
   }, []);
 
+  const kbRef = useRef<StickyKeyboardController | null>(null);
+  if (!kbRef.current) {
+    kbRef.current = new StickyKeyboardController(sendKeyRaw, initialMods);
+  }
+
+  const syncModsFromController = useCallback(() => {
+    const next = kbRef.current?.mods ?? INITIAL_MODS;
+    modsRef.current = next;
+    setMods(next);
+  }, []);
+
+  const resetPointerButtons = useCallback((sendZero = true) => {
+    if (moveRafRef.current && typeof window !== "undefined") {
+      window.cancelAnimationFrame(moveRafRef.current);
+      moveRafRef.current = 0;
+    }
+    pendingMoveRef.current = null;
+    const hadButtons = buttonsRef.current !== 0;
+    buttonsRef.current = 0;
+    const sid = sessionIdRef.current;
+    if (
+      hadButtons &&
+      sendZero &&
+      sid &&
+      !isReadOnlyRef.current &&
+      desktopSizeRef.current.width > 0 &&
+      desktopSizeRef.current.height > 0
+    ) {
+      void call("remote.screenPointer", sid, 0, pointerPosRef.current.x, pointerPosRef.current.y).catch(() => undefined);
+    }
+    return hadButtons;
+  }, []);
+
   const releaseAllStickyMods = useCallback(
     (sendUp = true) => {
-      const current = modsRef.current;
-      let any = false;
-      for (const def of MOD_BUTTONS) {
-        if (current[def.id] !== "off") {
-          any = true;
-          if (sendUp) sendKeyRaw(false, def.sym);
-        }
-      }
-      if (any) {
-        modsRef.current = INITIAL_MODS;
-        setMods(INITIAL_MODS);
-      }
+      kbRef.current?.releaseAll(sendUp);
+      syncModsFromController();
     },
-    [sendKeyRaw],
+    [syncModsFromController],
   );
 
   const releaseOnceMods = useCallback(() => {
-    const current = modsRef.current;
-    let changed = false;
-    const next: StickyMods = { ...current };
-    for (const def of MOD_BUTTONS) {
-      if (current[def.id] === "once") {
-        next[def.id] = "off";
-        changed = true;
-        sendKeyRaw(false, def.sym);
-      }
-    }
-    if (changed) {
-      modsRef.current = next;
-      setMods(next);
-    }
-  }, [sendKeyRaw]);
+    kbRef.current?.releaseOnce();
+    syncModsFromController();
+  }, [syncModsFromController]);
+
+  // Release all held keys and pointer buttons if the window loses focus or goes hidden
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof document === "undefined") return;
+    const onLoseWindow = () => {
+      resetPointerButtons(true);
+      kbRef.current?.releaseAll(true);
+      syncModsFromController();
+    };
+    const onVisibility = () => {
+      if (document.hidden) onLoseWindow();
+    };
+    window.addEventListener("blur", onLoseWindow);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("blur", onLoseWindow);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [resetPointerButtons, syncModsFromController]);
 
   // Reset per-machine transient state when switching machines
   const prevMachineIdRef = useRef(machine.id);
   if (prevMachineIdRef.current !== machine.id) {
     prevMachineIdRef.current = machine.id;
+    kbRef.current.releaseAll(false);
+    modsRef.current = INITIAL_MODS;
     setInfo(null);
     setDesktopSize({ width: 0, height: 0 });
     setSelectedOutput("");
@@ -760,6 +835,9 @@ export function RemoteCanvas({
 
       if (event.kind === "closed") {
         sessionIdRef.current = null;
+        buttonsRef.current = 0;
+        kbRef.current?.releaseAll(false);
+        syncModsFromController();
         if (event.code === REMOTE_WS_CLOSE_SCREEN_OFF) {
           setPhase("screen-off");
           setStatusDetail("");
@@ -821,20 +899,25 @@ export function RemoteCanvas({
         moveRafRef.current = 0;
       }
       pendingMoveRef.current = null;
+      const hadButtons = buttonsRef.current !== 0;
       buttonsRef.current = 0;
       const sid = openedSessionId ?? sessionIdRef.current;
-      sessionIdRef.current = null;
       if (sid) {
-        for (const def of MOD_BUTTONS) {
-          if (modsRef.current[def.id] !== "off") {
-            void call("remote.screenKey", sid, false, def.sym).catch(() => undefined);
-          }
+        sessionIdRef.current = sid;
+        if (hadButtons && !isReadOnlyRef.current && desktopSizeRef.current.width > 0 && desktopSizeRef.current.height > 0) {
+          void call("remote.screenPointer", sid, 0, pointerPosRef.current.x, pointerPosRef.current.y).catch(() => undefined);
         }
+        kbRef.current?.releaseAll(true);
         modsRef.current = INITIAL_MODS;
+        sessionIdRef.current = null;
         void call("remote.screenClose", sid).catch(() => undefined);
+      } else {
+        kbRef.current?.releaseAll(false);
+        modsRef.current = INITIAL_MODS;
+        sessionIdRef.current = null;
       }
     };
-  }, [machine.id, strictOffline, manualStopped, connectSeq, ensureBacking, scheduleDraw, confirm, fail, push, shownName, t]);
+  }, [machine.id, strictOffline, manualStopped, connectSeq, ensureBacking, scheduleDraw, confirm, fail, push, shownName, syncModsFromController, t]);
 
   const flushPointerMove = useCallback(() => {
     if (moveRafRef.current && typeof window !== "undefined") {
@@ -928,6 +1011,21 @@ export function RemoteCanvas({
     if (nextButtons === 0) releaseOnceMods();
   };
 
+  const handlePointerCancel = (event: ReactPointerEvent<HTMLCanvasElement>) => {
+    try {
+      if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
+        event.currentTarget.releasePointerCapture(event.pointerId);
+      }
+    } catch {
+      /* ignore */
+    }
+    if (resetPointerButtons(true)) releaseOnceMods();
+  };
+
+  const handleLostPointerCapture = () => {
+    if (resetPointerButtons(true)) releaseOnceMods();
+  };
+
   const handleContextMenu = (event: ReactMouseEvent<HTMLCanvasElement>) => {
     event.preventDefault();
   };
@@ -977,6 +1075,8 @@ export function RemoteCanvas({
   const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (event.shiftKey && event.key === "Escape") {
       event.preventDefault();
+      resetPointerButtons(true);
+      releaseAllStickyMods(true);
       if (isFullscreen) {
         setIsFullscreen(false);
         void document.exitFullscreen?.().catch(() => undefined);
@@ -986,52 +1086,45 @@ export function RemoteCanvas({
       return;
     }
     if (!sessionIdRef.current || isReadOnly) return;
-    const sym = keysymForKeyEvent({ key: event.key, code: event.code, location: event.location });
-    if (sym === null) return;
+    if (!kbRef.current?.keyDown({ key: event.key, code: event.code, location: event.location, repeat: event.repeat })) return;
     event.preventDefault();
     event.stopPropagation();
-    sendKeyRaw(true, sym);
   };
 
   const handleKeyUp = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (!sessionIdRef.current || isReadOnly) return;
-    const sym = keysymForKeyEvent({ key: event.key, code: event.code, location: event.location });
-    if (sym === null) return;
+    if (!kbRef.current?.keyUp({ key: event.key, code: event.code, location: event.location })) return;
     event.preventDefault();
     event.stopPropagation();
-    sendKeyRaw(false, sym);
-    if (!isModifierDomKey(event.key)) releaseOnceMods();
+    syncModsFromController();
+  };
+
+  const handleStageBlur = (event: ReactFocusEvent<HTMLDivElement>) => {
+    resetPointerButtons(true);
+    kbRef.current?.releasePhysicalKeys(true);
+    const nextFocus = event.relatedTarget as HTMLElement | null;
+    if (!nextFocus || !nextFocus.closest?.(".remote-wm-bar")) {
+      kbRef.current?.releaseAll(true);
+      syncModsFromController();
+    }
   };
 
   const handleModClick = (def: (typeof MOD_BUTTONS)[number]) => {
     if (isReadOnly) return;
-    const cur = modsRef.current[def.id];
-    const nextState = nextStickyModState(cur);
-    const next: StickyMods = { ...modsRef.current, [def.id]: nextState };
-    modsRef.current = next;
-    setMods(next);
-    if (cur === "off" && nextState !== "off") {
-      sendKeyRaw(true, def.sym);
-    } else if (cur !== "off" && nextState === "off") {
-      sendKeyRaw(false, def.sym);
-    }
+    kbRef.current?.clickMod(def.id);
+    syncModsFromController();
   };
 
   const handleModDoubleClick = (def: (typeof MOD_BUTTONS)[number]) => {
     if (isReadOnly) return;
-    const cur = modsRef.current[def.id];
-    if (cur === "locked") return;
-    const next: StickyMods = { ...modsRef.current, [def.id]: "locked" };
-    modsRef.current = next;
-    setMods(next);
-    if (cur === "off") sendKeyRaw(true, def.sym);
+    kbRef.current?.doubleClickMod(def.id);
+    syncModsFromController();
   };
 
   const handleSendEscape = () => {
     if (isReadOnly || !sessionIdRef.current) return;
-    sendKeyRaw(true, KEY.ESCAPE);
-    sendKeyRaw(false, KEY.ESCAPE);
-    releaseOnceMods();
+    kbRef.current?.sendEscape();
+    syncModsFromController();
   };
 
   const handleQualityPick = (q: number) => {
@@ -1114,6 +1207,7 @@ export function RemoteCanvas({
   };
 
   const disconnectNow = () => {
+    resetPointerButtons(true);
     releaseAllStickyMods(true);
     setManualStopped(true);
   };
@@ -1399,6 +1493,7 @@ export function RemoteCanvas({
         aria-label={`${t("remote.title")} · ${shownName}`}
         onKeyDown={handleKeyDown}
         onKeyUp={handleKeyUp}
+        onBlur={handleStageBlur}
       >
         <canvas
           ref={canvasRef}
@@ -1406,6 +1501,8 @@ export function RemoteCanvas({
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
+          onPointerCancel={handlePointerCancel}
+          onLostPointerCapture={handleLostPointerCapture}
           onContextMenu={handleContextMenu}
           onWheel={handleWheel}
         />

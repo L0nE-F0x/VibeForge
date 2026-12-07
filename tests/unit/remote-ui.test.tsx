@@ -589,6 +589,76 @@ describe("RemoteCanvas binary opcodes, coordinate/button mapping, WM sticky Supe
     ]);
   });
 
+  it("releases the exact keysym pressed on keydown when Shift/AltGr releases before the letter key", () => {
+    const sent: Array<[boolean, number]> = [];
+    const kb = new StickyKeyboardController((down, sym) => sent.push([down, sym]));
+
+    // Hold Shift, press A (0x41), auto-repeat A, release Shift, then release physical KeyA (event.key is now 'a')
+    kb.keyDown({ key: "Shift", code: "ShiftLeft", location: 1 });
+    kb.keyDown({ key: "A", code: "KeyA" });
+    kb.keyDown({ key: "A", code: "KeyA", repeat: true });
+    kb.keyUp({ key: "Shift", code: "ShiftLeft", location: 1 });
+    kb.keyUp({ key: "a", code: "KeyA" });
+
+    expect(kb.pressed.size).toBe(0);
+    expect(sent).toEqual([
+      [true, KEY.SHIFT_L],
+      [true, 0x41],
+      [true, 0x41],
+      [false, KEY.SHIFT_L],
+      // Must release 0x41 ('A'), never 0x61 ('a')!
+      [false, 0x41],
+    ]);
+
+    // If a non-repeat keydown arrives on the same physical code with a new keysym after a missed keyup,
+    // it cleanly releases the prior keysym first before sending the new one.
+    sent.length = 0;
+    kb.keyDown({ key: "A", code: "KeyA" });
+    kb.keyDown({ key: "a", code: "KeyA" });
+    kb.keyUp({ key: "a", code: "KeyA" });
+    expect(kb.pressed.size).toBe(0);
+    expect(sent).toEqual([
+      [true, 0x41],
+      [false, 0x41],
+      [true, 0x61],
+      [false, 0x61],
+    ]);
+  });
+
+  it("releases all held physical keys and sticky modifiers on blur / visibilitychange / teardown", () => {
+    const sent: Array<[boolean, number]> = [];
+    const kb = new StickyKeyboardController((down, sym) => sent.push([down, sym]));
+
+    // Simulate local Alt+Tab or Super chord stealing focus mid-press while Ctrl is sticky-locked
+    kb.doubleClickMod("ctrl");
+    kb.keyDown({ key: "Super", code: "MetaLeft", location: 1 });
+    kb.keyDown({ key: "Alt", code: "AltLeft", location: 1 });
+    kb.keyDown({ key: "j", code: "KeyJ" });
+    expect(kb.pressed.size).toBe(3);
+
+    // Stage blur into WM bar releases all physical keys in reverse order while keeping WM bar sticky state
+    sent.length = 0;
+    kb.releasePhysicalKeys(true);
+    expect(kb.pressed.size).toBe(0);
+    expect(kb.mods.ctrl).toBe("locked");
+    expect(sent).toEqual([
+      [false, 0x6a],
+      [false, KEY.ALT_L],
+      [false, KEY.SUPER_L],
+    ]);
+
+    // Full window blur / visibilitychange / session cleanup releases both physical keys and sticky mods
+    kb.keyDown({ key: "Alt", code: "AltLeft", location: 1 });
+    sent.length = 0;
+    kb.releaseAll(true);
+    expect(kb.pressed.size).toBe(0);
+    expect(kb.mods).toEqual({ superKey: "off", alt: "off", ctrl: "off", shift: "off" });
+    expect(sent).toEqual([
+      [false, KEY.ALT_L],
+      [false, KEY.CTRL_L],
+    ]);
+  });
+
   it("renders WM bar, monitor & Hyprland workspace pills, Read-Only guard, Screen Off card, and Locked card", () => {
     const machine = makeMachine();
     const info = makeScreenInfo();
