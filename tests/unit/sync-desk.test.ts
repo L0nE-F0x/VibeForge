@@ -88,7 +88,8 @@ function side(id: string, name: string): Side {
   const host: SyncDeskHost = {
     home: made.home as string,
     machineName: () => name,
-    addresses: () => ["10.0.0.9:22737"],
+    // Each machine's own: its note tells the other where it listens.
+    addresses: () => [name === "Lap" ? "10.0.0.7:22737" : "10.0.0.9:22737"],
     workspaces: () => made.workspaces as Workspace[],
     addWorkspace: (folder, label) => void (made.workspaces as Workspace[]).push({ id: `ws-${(made.workspaces as Workspace[]).length}`, name: label, path: folder, dockUrl: "" }),
     live: () => made.live as LiveSession[],

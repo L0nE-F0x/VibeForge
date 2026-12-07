@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { readJson, writeFileAtomic, writeJson } from "../fsx.js";
+import { readJson, readPlainFile, writeFileAtomic, writeJson } from "../fsx.js";
 import { agentTier, oneLine } from "../store.js";
 import type { Agent, AgentTier, Skill } from "../types.js";
 import type { ConflictRecord, ConflictStore } from "./conflicts.js";
@@ -143,6 +143,8 @@ export interface Peer {
 
 /** A text longer than this isn't sent or taken. */
 const MAX_TEXT = 256 * 1024;
+/** A record holds a few texts of at most MAX_TEXT characters each; a file larger than this is not one. */
+const MAX_RECORD_BYTES = 8 * 1024 * 1024;
 /** How long a deleted agent or skill waits before the other machines are told: Undo is 30 s. */
 export const DELETE_GRACE_MS = 35_000;
 const SYNC_ID = /^vf-(ag|sk)-[0-9a-f]{12}$/;
@@ -216,7 +218,13 @@ function readValue(name: SectionName, value: unknown): unknown {
 
 /** Another machine's file for one item, checked part by part: it comes from another computer. Null when it isn't one. */
 export function readRecord(file: string): LibraryRecord | null {
-  const raw = readJson<Record<string, unknown> | null>(file, null);
+  let raw: Record<string, unknown> | null = null;
+  try {
+    // A regular file, never what a link there points to: the folder is shared with the other machine.
+    raw = JSON.parse(readPlainFile(file, MAX_RECORD_BYTES) ?? "null") as Record<string, unknown> | null;
+  } catch {
+    return null;
+  }
   if (!raw || typeof raw !== "object" || raw.v !== 1) return null;
   const syncId = typeof raw.syncId === "string" ? raw.syncId : "";
   const kind = raw.kind === "agent" || raw.kind === "skill" ? raw.kind : null;
@@ -619,9 +627,9 @@ export class LibrarySync {
         const file = path.join(dir, `${entry.syncId}.json`);
         const next = `${JSON.stringify(this.record(entry), null, 2)}\n`;
         try {
-          if (fs.existsSync(file) && fs.readFileSync(file, "utf8") === next) continue;
-          fs.mkdirSync(dir, { recursive: true });
-          writeFileAtomic(file, next, { mode: 0o600 });
+          if (readPlainFile(file, MAX_RECORD_BYTES) === next) continue;
+          // The other machine can put things in this folder too: a link where this file or its folders go is replaced, never written through.
+          writeFileAtomic(file, next, { mode: 0o600, within: peer.dir });
         } catch (error) {
           this.host.log(`Sync: could not write ${entry.syncId} for ${peer.name}: ${error instanceof Error ? error.message : String(error)}`);
         }
@@ -646,6 +654,8 @@ export class LibrarySync {
       const dir = path.join(peer.dir, "library", peer.id);
       let names: string[] = [];
       try {
+        // Real folders only: a link in their place would have this read some other folder of this machine's.
+        if (!fs.lstatSync(path.dirname(dir)).isDirectory() || !fs.lstatSync(dir).isDirectory()) continue;
         names = fs.readdirSync(dir).filter((name) => name.endsWith(".json")).slice(0, 5000);
       } catch {
         continue;

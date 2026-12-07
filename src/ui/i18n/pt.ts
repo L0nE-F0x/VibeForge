@@ -82,6 +82,7 @@ export const pt: Catalog = {
   "usage.since": "Contado desde {date}. O VibeForge guarda a contagem de cada dia, então um dia continua contado quando uma CLI apaga seus logs antigos.",
   "usage.note.pooled": "Somado com {machines}. Os tokens incluem leituras do cache.",
   "usage.note.waiting": "Lido dos logs das CLIs nesta máquina. Aguardando {machines} — ative também lá a soma de tokens.",
+  "usage.note.paused": "Lido dos logs das CLIs nesta máquina. A soma com seus outros computadores fica em pausa enquanto a Sincronização está desativada.",
   "usage.since.pooled": "Contado desde {date}, somado com {machines}. O VibeForge guarda a contagem de cada dia, então um dia continua contado quando uma CLI apaga seus logs antigos.",
   "plans.title": "Limites do plano",
   "plans.tab.limits": "Limites",

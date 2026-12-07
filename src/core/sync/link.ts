@@ -1,6 +1,6 @@
 import path from "node:path";
-import { readJson, writeFileAtomic } from "../fsx.js";
-import { deviceId, isSyncMode, mirrorMode, type SyncMode } from "./protocol.js";
+import { readPlainFile, writeFileAtomic } from "../fsx.js";
+import { deviceId, hostPort, isSyncMode, mirrorMode, type SyncMode } from "./protocol.js";
 import type { ShareRecord, SyncState } from "./state.js";
 
 // Two paired machines keep one small private folder between them, synced like any other. Each
@@ -31,10 +31,36 @@ export interface LinkFile {
   live: Record<string, string[]>;
   /** This machine unpaired: its last word before the folder between the two goes. */
   gone?: boolean;
+  /** Where this machine listens for the other (`host:port`), so the other can call it back. */
+  addresses?: string[];
 }
 
 const FOLDER_ID = /^vf-ws-[0-9a-f]{6,32}$/;
+/** A link file says little; one this large is not one. */
+const MAX_LINK_BYTES = 1024 * 1024;
 const text = (value: unknown, max: number): string => (typeof value === "string" ? value.trim().slice(0, max) : "");
+
+/**
+ * A name another computer chose (a machine, a workspace, a program running there), as one line of
+ * plain text: no control or invisible characters, no line breaks, and none of the characters a
+ * shell or a template would act on. It is shown, logged, saved and suggested as a folder's name
+ * here, so it is only ever text.
+ */
+export function cleanName(value: unknown, max: number): string {
+  if (typeof value !== "string") return "";
+  const plain = value
+    .replace(/[\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Zl}\p{Zp}]+/gu, " ")
+    .replace(/[`$\\"<>|;{}]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return [...plain].slice(0, max).join("").trim();
+}
+
+/** A workspace's name from another computer: a clean name that is also not a way up a folder. */
+function shareName(value: unknown): string {
+  const name = cleanName(value, 120);
+  return !name || /^\.+$/.test(name) ? "Workspace" : name;
+}
 
 /** Only allow relative folder hints under home that never enter dot-directories (e.g. `.ssh`, `.config`). */
 export function safeHint(hint: string): string {
@@ -50,7 +76,7 @@ export function homeHint(folder: string, home: string): string {
 }
 
 /** What this machine tells `machineId`. */
-export function buildLink(me: { id: string; name: string }, state: SyncState, machineId: string, live: Record<string, string[]>, home: string): LinkFile {
+export function buildLink(me: { id: string; name: string; addresses?: readonly string[] }, state: SyncState, machineId: string, live: Record<string, string[]>, home: string): LinkFile {
   const shares: Record<string, LinkShare> = {};
   const running: Record<string, string[]> = {};
   for (const share of state.shares.filter((item) => item.machineId === machineId)) {
@@ -61,20 +87,27 @@ export function buildLink(me: { id: string; name: string }, state: SyncState, ma
     .filter(([, told]) => told === machineId)
     .map(([folderId]) => folderId)
     .sort();
-  return { v: 1, id: me.id, name: me.name, shares, stopped, live: running };
+  const addresses = (me.addresses ?? []).map((address) => hostPort(address)).filter((address): address is string => Boolean(address)).slice(0, 8);
+  return { v: 1, id: me.id, name: me.name, shares, stopped, live: running, ...(addresses.length ? { addresses } : {}) };
 }
 
 /** The other machine's file, checked field by field: it comes from another computer. Null when it isn't there or isn't one. */
 export function readLink(file: string, expectedId: string): LinkFile | null {
-  const raw = readJson<Partial<LinkFile> | null>(file, null);
+  let raw: Partial<LinkFile> | null = null;
+  try {
+    // A regular file, never what a link there points to.
+    raw = JSON.parse(readPlainFile(file, MAX_LINK_BYTES) ?? "null") as Partial<LinkFile> | null;
+  } catch {
+    return null;
+  }
   if (!raw || typeof raw !== "object" || raw.v !== 1 || deviceId(text(raw.id, 80)) !== expectedId) return null;
   const shares: Record<string, LinkShare> = {};
   for (const [folderId, value] of Object.entries(raw.shares && typeof raw.shares === "object" ? raw.shares : {}).slice(0, 500)) {
     const row = value as Partial<LinkShare> | null;
     if (!FOLDER_ID.test(folderId) || !row || !isSyncMode(row.mode)) continue;
-    const hint = text(row.hint, 1000);
+    const hint = cleanName(row.hint, 1000);
     shares[folderId] = {
-      name: text(row.name, 120) || "Workspace",
+      name: shareName(row.name),
       mode: row.mode,
       filesOnly: row.filesOnly === true,
       // Only ever a suggestion under home: nothing that climbs out of it or lands in a dot-directory.
@@ -85,17 +118,22 @@ export function readLink(file: string, expectedId: string): LinkFile | null {
   const live: Record<string, string[]> = {};
   for (const [folderId, value] of Object.entries(raw.live && typeof raw.live === "object" ? raw.live : {})) {
     if (!shares[folderId] || !Array.isArray(value)) continue;
-    live[folderId] = value.map((item) => text(item, 60)).filter(Boolean).slice(0, 12);
+    live[folderId] = value.map((item) => cleanName(item, 60)).filter(Boolean).slice(0, 12);
   }
   const stopped = (Array.isArray(raw.stopped) ? raw.stopped : []).filter((item): item is string => typeof item === "string" && FOLDER_ID.test(item)).slice(0, 2000);
-  return { v: 1, id: expectedId, name: text(raw.name, 80), shares, stopped, live, ...(raw.gone === true ? { gone: true } : {}) };
+  const addresses = [...new Set((Array.isArray(raw.addresses) ? raw.addresses.slice(0, 32) : []).map((item) => (typeof item === "string" && item.length <= 300 ? hostPort(item) : null)).filter((item): item is string => Boolean(item)))].slice(0, 8);
+  return { v: 1, id: expectedId, name: cleanName(raw.name, 80), shares, stopped, live, ...(raw.gone === true ? { gone: true } : {}), ...(addresses.length ? { addresses } : {}) };
 }
 
-/** Writes this machine's file when it says something new. True when it was written. */
+/**
+ * Writes this machine's file when it says something new. True when it was written. The folder it
+ * goes in is shared with the other machine, so whatever sits where the file goes is replaced and
+ * never written through (a link there could point at any file of this machine's).
+ */
 export function writeLink(file: string, link: LinkFile): boolean {
   const next = `${JSON.stringify(link, null, 2)}\n`;
-  if (JSON.stringify(readJson<unknown>(file, null)) === JSON.stringify(link)) return false;
-  writeFileAtomic(file, next, { mode: 0o600 });
+  if (readPlainFile(file, MAX_LINK_BYTES) === next) return false;
+  writeFileAtomic(file, next, { mode: 0o600, within: path.dirname(file) });
   return true;
 }
 

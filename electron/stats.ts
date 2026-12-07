@@ -11,6 +11,15 @@ import type { Notify } from "./notify.js";
 // What VibeForge reads about your work: token usage, plan limits (with their alerts) and the
 // activity graph, for the window and the phone page.
 
+/**
+ * The window, plan limits and Viby each ask for token counts on their own clocks and topics. One
+ * that asks within this long of another gets the same pass, so a busy minute reads the logs a few
+ * times, not once per asker.
+ */
+const USAGE_REUSE_MS = 10_000;
+/** The ledger is a small file, but writing it safely stalls the main process for a moment: once a minute while counts grow. */
+const LEDGER_EVERY_MS = 60_000;
+
 /** The graph changes slowly: git is read again after 5 minutes, GitHub after 30. */
 export class ActivityCache {
   private last: { key: string; at: number; value: Promise<Activity> } | null = null;
@@ -48,6 +57,7 @@ export class Stats {
     const { dataRoot } = ctx.roots;
     this.usage = new UsageScanner(os.homedir(), {
       ledger: path.join(dataRoot, "usage-days.json"),
+      ledgerEveryMs: LEDGER_EVERY_MS,
       onChanged: () => this.onLocalUsageChanged?.(),
     });
     this.plans = new PlanWatcher({ home: os.homedir(), file: path.join(dataRoot, "plans.json"), agent: `VibeForge/${version}` });
@@ -72,8 +82,11 @@ export class Stats {
   async usageSummary(): Promise<UsageSummary | null> {
     const settings = this.ctx.svc().getSettings();
     if (!settings.usage) return null;
-    if (!settings.poolUsage || !this.peerUsage) return this.usage.scan();
-    return this.usage.scanPooled(this.peerUsage());
+    if (!settings.poolUsage || !this.peerUsage) return this.usage.scan({ maxAgeMs: USAGE_REUSE_MS });
+    // With Sync off (or Strict Offline, which stops it) nothing arrives and nothing of this machine's
+    // goes out: the counts shown are this machine's own, and the panel says pooling waits for Sync.
+    if (!settings.sync?.enabled || settings.security?.strictOffline) return { ...(await this.usage.scan({ maxAgeMs: USAGE_REUSE_MS })), poolPaused: true };
+    return this.usage.scanPooled({ ...this.peerUsage(), maxAgeMs: USAGE_REUSE_MS });
   }
 
   /** Plan limits, from the CLIs' own files and (when Settings allow) the network; null when neither is on. */
@@ -82,7 +95,7 @@ export class Stats {
     const settings = ctx.svc().getSettings();
     const offline = Boolean(settings.security?.strictOffline);
     const local = settings.usage
-      ? (await this.usage.scan()).sources.filter((source) => source.limits.length).map((source) => ({ id: source.id, limits: source.limits, at: source.limitsAt }))
+      ? (await this.usage.scan({ maxAgeMs: USAGE_REUSE_MS })).sources.filter((source) => source.limits.length).map((source) => ({ id: source.id, limits: source.limits, at: source.limitsAt }))
       : [];
     // Gemini: what Antigravity's own /usage last showed in a VibeForge terminal; when plan limits
     // are on, PlanWatcher also runs `agy -p /usage --output-format json` directly.

@@ -288,9 +288,16 @@ function useEveryMinute(key: string, reload: () => Promise<void>): void {
   }, [key, reload]);
 }
 
-/** Token usage from the CLIs' logs (and paired Sync machines when pooled), read again every minute and whenever runs or sync change. */
+/**
+ * What makes the window read token usage again, besides the minute. Not "sync": that fires for
+ * every file Syncthing moves, and reading the logs on each one fed a loop (3.22.0 to 3.24.0).
+ * Pooled counts arriving from a paired machine have a topic of their own.
+ */
+export const USAGE_TOPICS: Topic[] = ["settings", "runs", "usage"];
+
+/** Token usage from the CLIs' logs (and paired Sync machines when pooled), read again every minute and whenever a run changes or pooled counts arrive. */
 export function useUsage(): Query<UsageSummary | null> {
-  const query = useQuery("usage", ["settings", "runs", "sync"], () => call("usage.summary"), { poll: false });
+  const query = useQuery("usage", USAGE_TOPICS, () => call("usage.summary"), { poll: false });
   useEveryMinute("usage", query.reload);
   return query;
 }

@@ -83,6 +83,7 @@ export const ja: Catalog = {
   "usage.since": "{date} から集計しています。VibeForge は毎日の集計を残すので、CLI が古いログを消してもその日の分は残ります。",
   "usage.note.pooled": "{machines} と合算しています。トークンにはキャッシュ読み込みを含みます。",
   "usage.note.waiting": "このマシンの CLI ログから読み取っています。{machines} を待機中 — 向こうでもトークン使用量の合算をオンにしてください。",
+  "usage.note.paused": "このマシンの CLI ログから読み取っています。同期がオフの間、ほかのマシンとの合算は一時停止しています。",
   "usage.since.pooled": "{date} から集計し、{machines} と合算しています。VibeForge は毎日の集計を残すので、CLI が古いログを消してもその日の分は残ります。",
   "plans.title": "プランの上限",
   "plans.tab.limits": "上限",

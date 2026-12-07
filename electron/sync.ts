@@ -118,6 +118,8 @@ export class Sync {
         if (ctx.service?.getSettings().notify) this.notify({ title: note.title, body: ctx.words.coreText(note.body) });
       },
       changed: () => ctx.service?.emit("sync"),
+      // Its own topic: the token panel reads the logs again on what it follows, and must not on every sync event.
+      usageChanged: () => ctx.service?.emit("usage"),
       log: (line) => ctx.log.info(line),
       library: this.libraryHost(),
       ...(this.usage ? { usage: this.usage } : {}),
@@ -202,6 +204,8 @@ export class Sync {
 
   private async halt(): Promise<void> {
     const engine = this.engine;
+    // Token counts that grew since they last went out are written before the engine goes, and sent when it is next up.
+    if (engine) await this.desk?.usageFlush().catch((error: unknown) => this.ctx.log.warn(`Sync could not write this machine's token counts: ${describeError(error)}`));
     this.engine = null;
     this.desk?.detach();
     if (engine) await engine.stop().catch((error: unknown) => this.ctx.log.warn(`Sync did not stop cleanly: ${describeError(error)}`));
@@ -212,6 +216,11 @@ export class Sync {
     this.stopped = true;
     if (this.retry) clearTimeout(this.retry);
     this.retry = null;
+    try {
+      this.usage?.flush?.();
+    } catch (error) {
+      this.ctx.log.warn(`Token counts could not be saved: ${describeError(error)}`);
+    }
     return this.enqueue(() => this.halt());
   }
 
@@ -225,7 +234,7 @@ export class Sync {
     if (this.engine) this.desk?.setLive();
   }
 
-  /** Local token counts changed: publish the updated ledger when usage pooling is on. */
+  /** Local token counts grew, or the clock says to look: the desk sends them on at its own pace when usage pooling is on. */
   usageChanged(): void {
     if (this.engine) this.desk?.usageChanged();
   }
