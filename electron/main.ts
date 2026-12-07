@@ -28,6 +28,7 @@ import { choosePasswordStore, hasSealedSecrets } from "./keyring-select.js";
 import { MainContext } from "./main-context.js";
 import { desktopNotifier } from "./notify.js";
 import { Quit } from "./quit.js";
+import { RemoteController } from "./remote.js";
 import { isPersonInput, SecurityController } from "./security.js";
 import { SessionWatch } from "./session-watch.js";
 import { Stats } from "./stats.js";
@@ -145,10 +146,13 @@ const security = new SecurityController({
   pairedMachinesCount: async () => (await sync.view()).machines.length,
   emitTopics: (...topics) => ctx.service?.emit(...topics),
   pushLockState: (state) => send("security-lock", state),
+  closeRemoteScreens: (reason) => remote.closeAllScreens(reason),
   onLockChanged: (locked) => {
     if (locked) {
       // Hide native WebContentsView immediately so it can never paint above <LockScreen />.
       dock.hide();
+      // Close any live outbound remote desktop screen streams immediately on lock.
+      remote.closeAllScreens("VibeForge locked");
       // Close open microphones / active dictation on lock.
       viby.stop();
       voice.cancel();
@@ -170,6 +174,7 @@ const security = new SecurityController({
     // A plan Viby is carrying out runs no further step.
     ["viby-plan-run", () => ctx.service?.orchestrator.halt()],
     ["phone-page", () => stopCompanion()],
+    ["remote-screens", () => remote.closeAllScreens("Emergency Lockdown")],
   ],
   pauseRoutines: () => {
     const service = ctx.service;
@@ -297,6 +302,19 @@ const phoneLine = new PhoneLine({
 /** Live remote desktop stream for the phone companion (on-demand local wayvnc). */
 const phoneScreen = new PhoneScreen({ log, focusWindow });
 
+/** Outbound desktop-to-desktop remote machines, sessions, Viby, and live screen stream controller. */
+const remote = new RemoteController({
+  configRoot: roots.configRoot,
+  version: () => app.getVersion(),
+  machineName: () => ctx.service?.getSettings().sync.name.trim() || os.hostname(),
+  language: () => ctx.service?.getSettings().language ?? "system",
+  keyring: security.keyring,
+  isStrictOffline: () => security.isStrictOffline(),
+  onAudit: (event) => void security.audit(event),
+  onChange: () => ctx.service?.emit("remote"),
+  onScreenEvent: (event) => send("remote-screen", event),
+});
+
 /** Repaints in the theme Settings name (or Omarchy's own): the page, the window and the tray icon. */
 function refreshPalette(): void {
   if (!ctx.service) return;
@@ -351,6 +369,7 @@ const quit = new Quit(ctx, {
   isDockEphemeral: () => security.isDockEphemeral(),
   disposeSecurity: () => security.dispose(),
   disposeScreen: () => phoneScreen.dispose(),
+  disposeRemote: () => remote.dispose(),
 });
 const tray = new TrayController(
   ctx,
@@ -464,6 +483,7 @@ if (!app.requestSingleInstanceLock()) {
       if (topics.includes("settings")) syncSessionWatch();
       if (topics.includes("settings")) {
         void supervisor.setScrubSecrets(ctx.service?.getSettings().security.secretScrubbing ?? true).catch(() => undefined);
+        if (security.isStrictOffline()) remote.closeAllScreens("Strict Offline Mode");
       }
       // Sync starts and stops with its switch (and Strict Offline), and tells paired machines what runs here.
       if (topics.includes("settings")) void sync.apply();
@@ -475,12 +495,13 @@ if (!app.requestSingleInstanceLock()) {
     ctx.palette = resolvePalette(ctx.service.getSettings().theme);
     // Initialize OS Keyring (safeStorage requires app ready), probe Linux system auth, and engage startup/tray-wake lock.
     await security.initialize({ safeStorage, startHidden });
+    remote.migrateKeysToKeyring();
     syncSessionWatch();
     // Belt-and-braces Strict Offline request guard on the default Chromium session.
     guardSessionRequests(session.defaultSession, (url) => security.isStrictOffline() && !isOfflineAllowedRequest(url, ctx.page.devUrl));
     syncCompanion(companionWire(ctx, stats, voice, phoneLine, security, phoneScreen));
     mainWindow.guardPermissions();
-    registerIpc(ctx, { host: hostLife, stats, tray, updater, voice, call: viby, phoneLine, phoneScreen, dock, sync, notify, refreshPalette, security });
+    registerIpc(ctx, { host: hostLife, stats, tray, updater, voice, call: viby, phoneLine, phoneScreen, dock, sync, notify, refreshPalette, security, remote });
     drawBrandIcon();
     tray.icon.recolor(ctx.palette.accent2, ctx.palette.darkerBackground, ctx.brandIcon, ctx.palette.accent);
     // Watching before the icon is made, so a bar that restarts right after (as Omarchy's does at

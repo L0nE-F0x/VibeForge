@@ -30,6 +30,7 @@ import type { PhoneLine } from "./phone-call.js";
 import type { PhoneScreen } from "./phone-screen.js";
 import { Chimes } from "./chimes.js";
 import { probeComputer } from "./computer.js";
+import { REMOTE_UNDO_PREFIX, type RemoteController } from "./remote.js";
 import { isIpcAllowedWhileLocked, type SecurityController } from "./security.js";
 import type { TrayController } from "./tray-controller.js";
 import type { Updater } from "./updater.js";
@@ -60,16 +61,25 @@ export interface IpcParts {
   refreshPalette: () => void;
   /** Main-process security controller (App Lock, Step-Up Auth, Keyring, Audit Log, Lockdown). */
   security?: SecurityController;
+  /** Desktop-to-desktop remote machines, sessions, Viby, and live screen stream controller. */
+  remote?: RemoteController;
 }
 
 type Handlers = { [K in Method]: (...args: MethodArgs<K>) => MethodResult<K> | Promise<MethodResult<K>> };
 
 function handlers(ctx: MainContext, parts: IpcParts): Handlers {
   const { roots, log, supervisor, words, install, focusWindow } = ctx;
-  const { host, stats, tray, updater, voice, call, dock, sync, notify, refreshPalette, security } = parts;
+  const { host, stats, tray, updater, voice, call, dock, sync, notify, refreshPalette, security, remote } = parts;
+  if (security && remote) {
+    security.addRemoteScreenCloser((reason) => remote.closeAllScreens(reason));
+  }
   const requireSecurity = (): SecurityController => {
     if (!security) throw new Error("Not allowed.");
     return security;
+  };
+  const requireRemote = (): RemoteController => {
+    if (!remote) throw new Error("Remote control is unavailable.");
+    return remote;
   };
   /** How a share syncs, from whatever the window sent. */
   const shareOptions = (value: unknown) => {
@@ -238,6 +248,12 @@ function handlers(ctx: MainContext, parts: IpcParts): Handlers {
       const prepared = security ? security.prepareSettingsPatchForKeyring(patch) : patch;
       const saved = s().saveSettings(prepared);
       const hydrated = security ? security.finalizeSavedSettings(saved) : saved;
+      if (saved.security.strictOffline) {
+        remote?.closeAllScreens(SECURITY_ERRORS.offlineBlocked);
+      }
+      if (prev.security.strictOffline !== saved.security.strictOffline) {
+        s().emit("remote");
+      }
       security?.auditSettingsChange(prev, saved);
       if (patch.theme) refreshPalette();
       return hydrated;
@@ -362,7 +378,11 @@ function handlers(ctx: MainContext, parts: IpcParts): Handlers {
     "chats.rename": (id, title) => s().renameChat(id, title),
     "chats.setEngine": (id, engine) => s().setChatEngine(id, engine),
     "chats.delete": (id) => s().deleteChat(id),
-    "undo.delete": (token) => s().undoDelete(String(token ?? "")),
+    "undo.delete": (token) => {
+      const tok = String(token ?? "");
+      if (tok.startsWith(REMOTE_UNDO_PREFIX) && remote) return remote.undoRemove(tok);
+      return s().undoDelete(tok);
+    },
     "chats.send": (id, text, size) => s().sendChat(id, text, size),
     "chats.continue": (id, size) => s().continueChat(id, size),
     "chats.stop": (id) => s().stopChat(id),
@@ -538,6 +558,57 @@ function handlers(ctx: MainContext, parts: IpcParts): Handlers {
     "security.auditList": (query) => requireSecurity().auditList(query),
     "security.auditClear": () => requireSecurity().auditClear(),
     "security.auditExport": (query) => requireSecurity().auditExport(query),
+
+    "remote.list": () => requireRemote().list(),
+    "remote.probe": (machineId) => requireRemote().probe(typeof machineId === "string" && machineId ? machineId : undefined),
+    "remote.pair": (input) => requireRemote().pair(input),
+    "remote.rename": (machineId, name) => requireRemote().rename(String(machineId ?? ""), String(name ?? "")),
+    "remote.remove": (machineId) => requireRemote().remove(String(machineId ?? "")),
+    "remote.desk": (machineId) => requireRemote().desk(String(machineId ?? "")),
+    "remote.session": (machineId, query) =>
+      requireRemote().session(String(machineId ?? ""), {
+        ptyId: String(query?.ptyId ?? ""),
+        runId: String(query?.runId ?? ""),
+      }),
+    "remote.sessionSend": (machineId, input) =>
+      requireRemote().sessionSend(String(machineId ?? ""), {
+        ptyId: String(input?.ptyId ?? ""),
+        runId: String(input?.runId ?? ""),
+        text: String(input?.text ?? ""),
+        force: input?.force === true,
+      }),
+    "remote.sessionStop": (machineId, ptyId) => requireRemote().sessionStop(String(machineId ?? ""), String(ptyId ?? "")),
+    "remote.sessionKey": (machineId, input) =>
+      requireRemote().sessionKey(String(machineId ?? ""), {
+        ptyId: String(input?.ptyId ?? ""),
+        key: input?.key,
+      }),
+    "remote.launch": (machineId, input) =>
+      requireRemote().launch(String(machineId ?? ""), {
+        workspaceId: String(input?.workspaceId ?? ""),
+        agentId: String(input?.agentId ?? ""),
+        engineId: String(input?.engineId ?? ""),
+        prompt: String(input?.prompt ?? ""),
+      }),
+    "remote.orchestratorGet": (machineId) => requireRemote().orchestratorGet(String(machineId ?? "")),
+    "remote.orchestratorAsk": (machineId, text, images) =>
+      requireRemote().orchestratorAsk(
+        String(machineId ?? ""),
+        String(text ?? ""),
+        Array.isArray(images) ? images.filter((item): item is string => typeof item === "string") : undefined,
+      ),
+    "remote.orchestratorRun": (machineId, turnId) => requireRemote().orchestratorRun(String(machineId ?? ""), String(turnId ?? "")),
+    "remote.orchestratorCancel": (machineId, turnId) => requireRemote().orchestratorCancel(String(machineId ?? ""), String(turnId ?? "")),
+    "remote.orchestratorStop": (machineId) => requireRemote().orchestratorStop(String(machineId ?? "")),
+    "remote.orchestratorClear": (machineId) => requireRemote().orchestratorClear(String(machineId ?? "")),
+    "remote.screenOpen": (machineId, options) =>
+      requireRemote().screenOpen(String(machineId ?? ""), options && typeof options === "object" ? options : undefined),
+    "remote.screenClose": (sessionId) => requireRemote().screenClose(String(sessionId ?? "")),
+    "remote.screenPointer": (sessionId, buttons, x, y) =>
+      requireRemote().screenPointer(String(sessionId ?? ""), Number(buttons) || 0, Number(x) || 0, Number(y) || 0),
+    "remote.screenKey": (sessionId, down, keysym) =>
+      requireRemote().screenKey(String(sessionId ?? ""), down === true, Number(keysym) || 0),
+    "remote.screenControl": (sessionId, control) => requireRemote().screenControl(String(sessionId ?? ""), control),
   };
 }
 

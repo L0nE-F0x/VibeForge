@@ -11,6 +11,18 @@ export const COMPANION_TOKEN_KEY = "companion.token";
 export const WEB_SEARCH_KEY = "viby.web.key";
 /** Where one search service's API key (Brave, Tavily) is kept: each has its own. */
 export const webSearchKeyName = (service: VibyWebKeyService): string => `${WEB_SEARCH_KEY}.${service}`;
+export const REMOTE_MACHINE_KEY_PREFIX = "remote.key.";
+
+const SAFE_REMOTE_MACHINE_ID = /^[a-z0-9_-]{1,64}$/i;
+
+/** Keyring slot name for a paired remote VibeForge desktop's bearer device key (`vfd_…`). */
+export const remoteMachineKeyName = (id: string): string => {
+  const clean = typeof id === "string" ? id.trim() : "";
+  if (!SAFE_REMOTE_MACHINE_ID.test(clean)) {
+    throw new Error("Invalid remote machine id.");
+  }
+  return `${REMOTE_MACHINE_KEY_PREFIX}${clean}`;
+};
 
 const REAL_COMPANION_TOKEN = /^vf_[0-9a-f]{32}$/;
 
