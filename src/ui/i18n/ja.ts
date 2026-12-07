@@ -2824,6 +2824,8 @@ export const ja: Catalog = {
   "stepUp.action.enable-companion": "スマートフォン連携をオンにする",
   "stepUp.action.sync-pair": "Sync マシンをペアリングする",
   "stepUp.action.edit-engines": "コーディング CLI のバイナリやコマンドを変更する",
+  "stepUp.action.loosen-security": "セキュリティとプライバシーを緩める：ロック条件や保護をオフにする、別の解除方法を許可する、保護対象パスを削除する、監査ログを消去する",
+  "stepUp.action.edit-local-server": "ローカル AI サーバーの起動に VibeForge が実行する内容を変更する",
   "security.posture.viby.plan": "すべて確認",
   "security.posture.viby.go": "リスクのある操作のみ確認",
   "security.posture.viby.never": "確認しない",

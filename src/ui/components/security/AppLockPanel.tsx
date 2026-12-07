@@ -18,6 +18,8 @@ const STEP_UP_ACTIONS: readonly StepUpAction[] = [
   "enable-companion",
   "sync-pair",
   "edit-engines",
+  "edit-local-server",
+  "loosen-security",
 ];
 
 function systemAvailabilityBadge(lock: LockState, t: ReturnType<typeof useT>): { tone: "ok" | "warn" | undefined; text: string } {

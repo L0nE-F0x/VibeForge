@@ -502,6 +502,49 @@ describe("Step-Up Auth enforcement, Emergency Lockdown, and OS Keyring sealing",
     expect(() => phoneOrch.settings({ mode: "never" })).toThrow(SECURITY_ERRORS.stepUpRequired);
   });
 
+  it("asks the passcode before a lock trigger or protection goes off, a path is removed, the server command changes or the audit log is cleared", async () => {
+    const h = makeHarness();
+    await h.dispatch("security.setPasscode", { kind: "pin", secret: "4321" });
+    await h.dispatch("settings.save", { security: { lockEnabled: true, stepUpAuth: true, companionReadOnly: true, strictOffline: true } });
+    const confirm = async () => expect(await h.dispatch("security.stepUp", "loosen-security", { kind: "passcode", secret: "4321" })).toMatchObject({ ok: true });
+
+    for (const patch of [
+      { lockOnLaunch: false },
+      { lockOnCloseToTray: false },
+      { lockOnSystemLock: false },
+      { idleLockMinutes: 0 },
+      { idleLockMinutes: 30 },
+      { companionReadOnly: false },
+      { strictOffline: false },
+      { secretScrubbing: false },
+      { systemAuthEnabled: true },
+      { protectedPaths: [] },
+    ]) {
+      await expect(h.dispatch("settings.save", { security: patch })).rejects.toThrow(SECURITY_ERRORS.stepUpRequired);
+    }
+    await expect(h.dispatch("security.auditClear")).rejects.toThrow(SECURITY_ERRORS.stepUpRequired);
+    await expect(h.dispatch("settings.save", { local: { server: { command: "./serve.sh" } } })).rejects.toThrow(SECURITY_ERRORS.stepUpRequired);
+    // Another spelling of Never ask is still Never ask.
+    await expect(h.dispatch("settings.save", { orchestrator: { ...defaultSettings().orchestrator, mode: "auto" } })).rejects.toThrow(SECURITY_ERRORS.stepUpRequired);
+    expect(h.service.getSettings().orchestrator.mode).not.toBe("never");
+    expect(h.service.getSettings().security).toMatchObject({ lockOnLaunch: true, idleLockMinutes: 15, companionReadOnly: true, strictOffline: true, secretScrubbing: true });
+
+    // Confirmed once, one such change goes through; the next asks again.
+    await confirm();
+    await h.dispatch("settings.save", { security: { lockOnLaunch: false } });
+    expect(h.service.getSettings().security.lockOnLaunch).toBe(false);
+    await expect(h.dispatch("settings.save", { security: { lockOnCloseToTray: false } })).rejects.toThrow(SECURITY_ERRORS.stepUpRequired);
+    await confirm();
+    await h.dispatch("security.auditClear");
+    expect(await h.dispatch("security.stepUp", "edit-local-server", { kind: "passcode", secret: "4321" })).toMatchObject({ ok: true });
+    await h.dispatch("settings.save", { local: { server: { command: "./serve.sh" } } });
+    expect(h.service.getSettings().local.server.command).toBe("./serve.sh");
+
+    // Tightening, and what was never gated, needs nothing.
+    await h.dispatch("settings.save", { security: { lockOnLaunch: true, idleLockMinutes: 5, secretScrubbing: true } });
+    await h.dispatch("settings.save", { notify: false });
+  });
+
   it("executes Emergency Lockdown, stops live agents when requested, locks app, and records audit event", async () => {
     const h = makeHarness();
     await h.security.setPasscode({ kind: "pin", secret: "5678" });

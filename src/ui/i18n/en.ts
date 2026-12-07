@@ -2837,6 +2837,8 @@ export const en = {
   "stepUp.action.enable-companion": "Turn on Phone access",
   "stepUp.action.sync-pair": "Pair a Sync machine",
   "stepUp.action.edit-engines": "Change coding CLI binaries or commands",
+  "stepUp.action.loosen-security": "Loosen Security & privacy: a lock trigger or protection off, another way to unlock, a protected path removed, or the audit log cleared",
+  "stepUp.action.edit-local-server": "Change what VibeForge runs to start your local AI server",
   "security.posture.viby.plan": "Ask for everything",
   "security.posture.viby.go": "Ask for risky actions",
   "security.posture.viby.never": "Never ask",

@@ -2824,6 +2824,8 @@ export const fr: Catalog = {
   "stepUp.action.enable-companion": "Activer l'accès téléphone",
   "stepUp.action.sync-pair": "Appairer une machine Sync",
   "stepUp.action.edit-engines": "Modifier les binaires ou commandes des CLI",
+  "stepUp.action.loosen-security": "Assouplir Sécurité et confidentialité : désactiver un déclencheur de verrouillage ou une protection, autoriser un autre moyen de déverrouiller, retirer un chemin protégé ou vider le journal d'audit",
+  "stepUp.action.edit-local-server": "Modifier ce que VibeForge lance pour démarrer votre serveur d'IA locale",
   "security.posture.viby.plan": "Tout demander",
   "security.posture.viby.go": "Demander pour les actions risquées",
   "security.posture.viby.never": "Ne jamais demander",

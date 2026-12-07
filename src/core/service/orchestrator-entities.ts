@@ -9,6 +9,7 @@ import { commandTouchesProtectedPath, copyPatternTouchesProtected, matchProtecte
 import { LOCAL_ENGINE_ID, isLoopbackLocalUrl, localModeRoutesViby } from "../../shared/local.js";
 import { DEFAULT_PROTECTED_PATHS, normalizeProtectedPathList } from "../../shared/security.js";
 import { readSecurityAuth } from "../security.js";
+import { loosensSecurity, stepUpActionsForPatch } from "../../shared/step-up.js";
 import { vibyWeb } from "../../shared/web.js";
 import {
   branchFromPrompt,
@@ -1061,6 +1062,16 @@ export async function carryOutSettingsStep(deps: EntityStepDeps, step: Orchestra
       });
       throw new Error("Confirm your passcode to make this change.");
     }
+    // Viby holds no passcode: what the window would ask it for, Viby can't do.
+    if (stepUpActive && loosensSecurity(action.patch, current)) {
+      deps.core.options.host.audit?.({
+        category: "auth",
+        action: "viby.loosen-security",
+        outcome: "denied",
+        summary: `Blocked Viby from loosening Security & privacy (${action.summary}) while Step-Up Auth is active.`,
+      });
+      throw new Error("Confirm your passcode to make this change.");
+    }
     const nextLockEnabled = typeof action.patch.lockEnabled === "boolean" ? action.patch.lockEnabled : current.lockEnabled;
     const nextSystemAuthEnabled =
       typeof action.patch.systemAuthEnabled === "boolean" ? action.patch.systemAuthEnabled : current.systemAuthEnabled;
@@ -1095,6 +1106,15 @@ export async function carryOutSettingsStep(deps: EntityStepDeps, step: Orchestra
     } else {
       const drop = new Set(action.paths);
       nextPaths = currentPaths.filter((item) => !drop.has(item));
+    }
+    if (stepUpActive && loosensSecurity({ protectedPaths: nextPaths }, deps.core.getSettings().security)) {
+      deps.core.options.host.audit?.({
+        category: "auth",
+        action: "viby.loosen-security",
+        outcome: "denied",
+        summary: "Blocked Viby from removing a Protected Path while Step-Up Auth is active.",
+      });
+      throw new Error("Confirm your passcode to make this change.");
     }
     deps.core.saveSettings({ security: { protectedPaths: nextPaths } });
     deps.core.options.host.audit?.({
@@ -1141,6 +1161,15 @@ export async function carryOutSettingsStep(deps: EntityStepDeps, step: Orchestra
           });
           throw new Error("Blocked by Protected Paths in Settings → Security.");
         }
+      }
+      if (stepUpActive && stepUpActionsForPatch({ local: loc }, current).has("edit-local-server")) {
+        deps.core.options.host.audit?.({
+          category: "viby",
+          action: "viby.local-server",
+          outcome: "denied",
+          summary: "Blocked Viby from changing what starts the local AI server while Step-Up Auth is active.",
+        });
+        throw new Error("Confirm your passcode to make this change.");
       }
       merged.local = {
         ...current.local,

@@ -2823,6 +2823,8 @@ export const es: Catalog = {
   "stepUp.action.enable-companion": "Activar el acceso desde el teléfono",
   "stepUp.action.sync-pair": "Emparejar un equipo de Sync",
   "stepUp.action.edit-engines": "Cambiar binarios o comandos de las CLI",
+  "stepUp.action.loosen-security": "Relajar Seguridad y privacidad: desactivar un disparador de bloqueo o una protección, permitir otra forma de desbloqueo, quitar una ruta protegida o limpiar el registro de auditoría",
+  "stepUp.action.edit-local-server": "Cambiar lo que VibeForge ejecuta para iniciar tu servidor de IA local",
   "security.posture.viby.plan": "Preguntar siempre",
   "security.posture.viby.go": "Preguntar en acciones riesgosas",
   "security.posture.viby.never": "Nunca preguntar",

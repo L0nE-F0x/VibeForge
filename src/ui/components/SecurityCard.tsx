@@ -1,7 +1,9 @@
 import type { AuditEvent, SecuritySettings, SecurityStatus, Settings } from "../../shared/api.js";
+import { loosensSecurity } from "../../shared/step-up.js";
 import { call, useSecurityStatus, useSettings } from "../api.js";
 import { useT } from "../i18n/index.js";
 import { useAction, useNav } from "../state.js";
+import { useStepUp } from "../step-up.js";
 import { AppLockPanel } from "./security/AppLockPanel.js";
 import { AuditLogPanel } from "./security/AuditLogPanel.js";
 import { PosturePanel } from "./security/PosturePanel.js";
@@ -62,7 +64,12 @@ export function SecurityCard({ onJump, settingsOverride, statusOverride, initial
   const settings = settingsOverride ?? liveSettings;
   const status = statusOverride ?? liveStatus ?? FALLBACK_STATUS;
 
-  const [save] = useAction(async (patch: Partial<SecuritySettings>) => call("settings.save", { security: patch }), t("settings.saveFailed"));
+  const { confirmStepUp } = useStepUp();
+  const [save] = useAction(async (patch: Partial<SecuritySettings>) => {
+    // Step-Up Auth asks first when a change loosens something (a trigger off, a protection off, a path removed).
+    if (settings && loosensSecurity(patch, settings.security) && !(await confirmStepUp("loosen-security"))) return undefined;
+    return call("settings.save", { security: patch });
+  }, t("settings.saveFailed"));
 
   if (!settings) return null;
 

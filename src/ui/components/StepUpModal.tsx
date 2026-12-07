@@ -14,6 +14,8 @@ export const STEP_UP_ACTION_KEY: Record<StepUpAction, Key> = {
   "enable-companion": "stepUp.action.enable-companion",
   "sync-pair": "stepUp.action.sync-pair",
   "edit-engines": "stepUp.action.edit-engines",
+  "loosen-security": "stepUp.action.loosen-security",
+  "edit-local-server": "stepUp.action.edit-local-server",
 };
 
 export interface StepUpDialogProps {

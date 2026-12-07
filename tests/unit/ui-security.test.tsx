@@ -140,6 +140,8 @@ describe("StepUpDialog", () => {
       "enable-companion",
       "sync-pair",
       "edit-engines",
+      "loosen-security",
+      "edit-local-server",
     ];
     for (const action of actions) {
       expect(en[`stepUp.action.${action}`]).toBeTruthy();

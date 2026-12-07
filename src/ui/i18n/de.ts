@@ -2823,6 +2823,8 @@ export const de: Catalog = {
   "stepUp.action.enable-companion": "Telefonzugriff aktivieren",
   "stepUp.action.sync-pair": "Sync-Gerät koppeln",
   "stepUp.action.edit-engines": "Coding-CLI-Programme oder Befehle ändern",
+  "stepUp.action.loosen-security": "Sicherheit & Privatsphäre lockern: Sperr-Auslöser oder Schutz aus, weitere Entsperrmethode, geschützter Pfad entfernt oder Audit-Protokoll geleert",
+  "stepUp.action.edit-local-server": "Ändern, was VibeForge zum Starten deines lokalen KI-Servers ausführt",
   "security.posture.viby.plan": "Bei allem fragen",
   "security.posture.viby.go": "Bei riskanten Schritten fragen",
   "security.posture.viby.never": "Nie fragen",

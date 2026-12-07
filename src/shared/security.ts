@@ -15,7 +15,9 @@ export type StepUpAction =
   | "viby-never-ask"
   | "enable-companion"
   | "sync-pair"
-  | "edit-engines";
+  | "edit-engines"
+  | "loosen-security"
+  | "edit-local-server";
 export type AuditCategory = "auth" | "lockdown" | "phone" | "computer-use" | "viby" | "sync" | "control-socket" | "engines" | "policy";
 export type AuditOutcome = "ok" | "denied" | "failed" | "info";
 

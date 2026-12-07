@@ -2824,6 +2824,8 @@ export const zh: Catalog = {
   "stepUp.action.enable-companion": "开启手机远程访问",
   "stepUp.action.sync-pair": "配对 Sync 同步设备",
   "stepUp.action.edit-engines": "修改编码 CLI 可执行文件或命令",
+  "stepUp.action.loosen-security": "放宽安全与隐私设置：关闭自动锁定条件或保护、允许另一种解锁方式、移除受保护路径或清空审计日志",
+  "stepUp.action.edit-local-server": "修改 VibeForge 启动本地 AI 服务器时运行的内容",
   "security.posture.viby.plan": "每步都询问",
   "security.posture.viby.go": "仅高风险操作询问",
   "security.posture.viby.never": "从不询问",
