@@ -35,6 +35,15 @@ const BTN_WHEEL_RIGHT = 64;
 const MODE_KEY = "vibeforge-screen-mode";
 const QUALITY_KEY = "vibeforge-screen-quality";
 
+/** How many tries in a row may fail before the page stops trying by itself and asks to be tapped. */
+const RETRY_LIMIT = 5;
+/** How long the page may be in the background before the screen session is closed (the computer stops its wayvnc). */
+const AWAY_CLOSE_MS = 20_000;
+/** Close codes that mean the session is over for a reason retrying won't change (src/core/companion-screen.ts). */
+const CLOSE_LOCKED = 4023;
+const CLOSE_SCREEN_OFF = 4024;
+const CLOSE_UNPAIRED = 4025;
+
 /** @typedef {"off" | "once" | "locked"} ModState */
 /** @typedef {"touchpad" | "direct"} MouseMode */
 /** @typedef {{ name: string, width: number, height: number, focused: boolean }} ScreenMonitor */
@@ -63,6 +72,10 @@ const QUALITY_KEY = "vibeforge-screen-quality";
  * @property {WebSocket | null} ws
  * @property {number} retryTimer
  * @property {number} retryDelay
+ * @property {number} retries Tries in a row that failed.
+ * @property {number} awayTimer
+ * @property {boolean} away Closed because the page went to the background; picked up again when it is back.
+ * @property {() => void} onVisibility
  * @property {number} statsTimer
  * @property {number} raf
  * @property {boolean} dirty
@@ -267,6 +280,10 @@ export function openScreen() {
     ws: null,
     retryTimer: 0,
     retryDelay: 1000,
+    retries: 0,
+    awayTimer: 0,
+    away: false,
+    onVisibility: () => undefined,
     statsTimer: 0,
     raf: 0,
     dirty: false,
@@ -405,15 +422,47 @@ export function openScreen() {
     paintHud(s);
   }, 1000);
 
-  void (async () => {
-    try {
-      s.wake = await /** @type {any} */ (navigator).wakeLock?.request("screen");
-    } catch {
-      /* optional */
+  // In the background the stream is of no use, and the computer keeps wayvnc running for it: closed
+  // after a short while, and picked up again (with the wake lock the browser took away) on return.
+  s.onVisibility = () => {
+    if (active !== s || s.closed) return;
+    window.clearTimeout(s.awayTimer);
+    if (document.hidden) {
+      s.awayTimer = window.setTimeout(() => {
+        if (active !== s || s.closed || !document.hidden) return;
+        s.away = true;
+        window.clearTimeout(s.retryTimer);
+        const ws = s.ws;
+        s.ws = null;
+        s.connected = false;
+        try {
+          ws?.close(1000, "away");
+        } catch {
+          /* ignore */
+        }
+        showStatusCard(s, t("phone.screen.disconnected"), t("phone.screen.away"), false);
+        paintHud(s);
+      }, AWAY_CLOSE_MS);
+      return;
     }
-  })();
+    void keepAwake(s);
+    if (s.away) retryNow(s);
+  };
+  document.addEventListener("visibilitychange", s.onVisibility);
 
+  void keepAwake(s);
   void connect(s);
+}
+
+/** Keeps the phone's screen on while the overlay is open. The browser drops the lock whenever the page is hidden. @param {ScreenSession} s */
+async function keepAwake(s) {
+  try {
+    const wake = await /** @type {any} */ (navigator).wakeLock?.request("screen");
+    if (s.closed) void wake?.release?.().catch?.(() => undefined);
+    else if (wake) s.wake = wake;
+  } catch {
+    /* optional */
+  }
 }
 
 export function closeScreen() {
@@ -422,9 +471,11 @@ export function closeScreen() {
   s.closed = true;
   active = null;
   window.clearTimeout(s.retryTimer);
+  window.clearTimeout(s.awayTimer);
   window.clearTimeout(s.toastTimer);
   window.clearInterval(s.statsTimer);
   window.cancelAnimationFrame(s.raf);
+  document.removeEventListener("visibilitychange", s.onVisibility);
   window.removeEventListener("resize", s.onResizeWin);
   window.visualViewport?.removeEventListener("resize", s.onResizeWin);
   window.removeEventListener("popstate", s.onPopState);
@@ -448,7 +499,7 @@ export function closeScreen() {
 
 /** @param {ScreenSession} s @param {string} [output] */
 async function connect(s, output) {
-  if (s.closed) return;
+  if (s.closed || s.away) return;
   window.clearTimeout(s.retryTimer);
   s.connected = false;
   paintHud(s);
@@ -462,7 +513,7 @@ async function connect(s, output) {
         computer: s.computer,
       })
     );
-    if (s.closed) return;
+    if (s.closed || s.away) return;
     s.info = res;
     s.readOnly = Boolean(res.readOnly);
     if (res.activeMonitor) s.activeMonitor = res.activeMonitor;
@@ -480,6 +531,7 @@ async function connect(s, output) {
       if (s.closed || s.ws !== ws) return;
       s.connected = true;
       s.retryDelay = 1000;
+      s.retries = 0;
       s.overlay.hidden = true;
       paintHud(s);
     };
@@ -497,8 +549,11 @@ async function connect(s, output) {
       s.ws = null;
       s.connected = false;
       paintHud(s);
-      if (ev.code === 4023) {
-        showStatusCard(s, t("phone.screen.disconnected"), ev.reason || "VibeForge is locked.", false);
+      // Locked, switched off, or this phone removed: trying again by itself would change nothing.
+      const over =
+        ev.code === CLOSE_LOCKED ? t("phone.error.locked") : ev.code === CLOSE_SCREEN_OFF ? t("phone.screen.offBody") : ev.code === CLOSE_UNPAIRED ? t("phone.screen.unpaired") : "";
+      if (over) {
+        showStatusCard(s, t("phone.screen.disconnected"), over, false);
         return;
       }
       scheduleReconnect(s, ev.reason || t("phone.screen.reconnecting"));
@@ -516,6 +571,14 @@ async function connect(s, output) {
   }
 }
 
+/** Try again, the person's tap: from the start, whatever stopped the page trying by itself. @param {ScreenSession} s */
+function retryNow(s) {
+  s.away = false;
+  s.retries = 0;
+  s.retryDelay = 1000;
+  void connect(s);
+}
+
 /** @param {string} baseUrl @param {string} ticket */
 function wsEndpoint(baseUrl, ticket) {
   const path = `/api/screen/ws?ticket=${encodeURIComponent(ticket)}`;
@@ -526,9 +589,16 @@ function wsEndpoint(baseUrl, ticket) {
   return `${proto}//${window.location.host}${path}`;
 }
 
-/** @param {ScreenSession} s @param {string} why */
+/** Tries again after a wait that doubles each time, a few times; then it is the person's tap that tries. @param {ScreenSession} s @param {string} why */
 function scheduleReconnect(s, why) {
-  if (s.closed) return;
+  if (s.closed || s.away) return;
+  s.retries += 1;
+  if (s.retries > RETRY_LIMIT) {
+    s.retries = 0;
+    s.retryDelay = 1000;
+    showStatusCard(s, t("phone.screen.disconnected"), t("phone.screen.gaveUp"), false);
+    return;
+  }
   showStatusCard(s, t("phone.screen.reconnecting"), why, true);
   const wait = s.retryDelay;
   s.retryDelay = Math.min(8000, s.retryDelay * 2);
@@ -642,6 +712,23 @@ function handleText(s, raw) {
     if (s.moreSheet.classList.contains("open")) paintMoreSheet(s);
   } else if (msg.type === "clipboard" && typeof msg.text === "string") {
     s.clipboard = msg.text;
+  } else if (msg.type === "notice" && msg.code === "monitor" && typeof msg.monitor === "string") {
+    // One wayvnc serves every phone: another one moved it, and this view follows.
+    flashToast(s, t("phone.screen.monitorMoved", { monitor: msg.monitor }));
+  } else if (msg.type === "power-confirm" && (msg.action === "lock" || msg.action === "shutdown") && typeof msg.token === "string") {
+    // The computer's own check: only an answer that carries its one-time code locks or shuts it down.
+    if (!window.confirm(t(msg.action === "lock" ? "phone.screen.lockConfirm" : "phone.screen.shutdownConfirm"))) return;
+    sendJson(s, { type: "power", action: msg.action, confirm: msg.token });
+  } else if (msg.type === "power-result" && (msg.action === "lock" || msg.action === "shutdown")) {
+    if (msg.ok) {
+      flashToast(s, t(msg.action === "lock" ? "phone.screen.lockDone" : "phone.screen.shutdownDone"));
+      if (msg.action === "shutdown") window.setTimeout(() => closeScreen(), 1200);
+    } else if (msg.code === "unconfirmed") {
+      flashToast(s, t("phone.screen.powerExpired"));
+    } else {
+      // The computer's own sentence, in this phone's language: which command, and what it said.
+      flashToast(s, typeof msg.message === "string" && msg.message ? msg.message : t("phone.error.failed"));
+    }
   } else if (msg.type === "error" && typeof msg.message === "string") {
     flashToast(s, msg.message);
   }
@@ -1203,6 +1290,20 @@ function wireKeyboard(s) {
     if (next.length > 64) reset();
   });
   s.ime.addEventListener("keydown", (e) => {
+    // A real keyboard's Ctrl, Alt or Super held with another key: sent as that combination. The
+    // text box never sees those as typing, so without this they went nowhere.
+    if ((e.ctrlKey || e.altKey || e.metaKey) && !e.getModifierState?.("AltGraph") && !["Control", "Alt", "Meta", "Shift", "AltGraph"].includes(e.key)) {
+      const key = keysymForDomKey(e.key) ?? ([...e.key].length === 1 ? keysymForCodePoint(/** @type {number} */ (e.key.codePointAt(0))) : null);
+      if (key !== null) {
+        e.preventDefault();
+        const held = [e.ctrlKey ? KEY.CTRL : 0, e.altKey ? KEY.ALT : 0, e.metaKey ? KEY.SUPER : 0, e.shiftKey ? KEY.SHIFT : 0].filter(Boolean);
+        for (const sym of held) sendKey(s, sym, true);
+        sendKey(s, key, true);
+        sendKey(s, key, false);
+        for (let i = held.length - 1; i >= 0; i -= 1) sendKey(s, held[i], false);
+        return;
+      }
+    }
     if (e.key === "Backspace" && s.ime.value.length === 0) {
       e.preventDefault();
       tapKey(s, KEY.BACKSPACE);
@@ -1361,7 +1462,8 @@ function paintHud(s) {
   s.modeBtn.classList.toggle("active", s.mode === "direct");
   s.kbBtn.classList.toggle("active", s.kbOpen);
   s.kbBtn.hidden = s.readOnly;
-  s.snapBtn.hidden = s.desktopW === 0;
+  // A phone that may only watch can't send Viby anything either, so there is nothing to snap for.
+  s.snapBtn.hidden = s.desktopW === 0 || s.readOnly;
   const calling = onCall();
   s.callBtn.hidden = !calling && !canCall();
   s.callBtn.classList.toggle("active", calling);
@@ -1566,7 +1668,7 @@ function paintMoreSheet(s) {
               class: "ghost",
               type: "button",
               onclick: () => {
-                if (!window.confirm(t("phone.screen.lockConfirm"))) return;
+                // Asked of the computer first; it answers with the code the confirmation carries back.
                 sendJson(s, { type: "power", action: "lock" });
                 closeMoreSheet(s);
               },
@@ -1579,10 +1681,8 @@ function paintMoreSheet(s) {
               class: "ghost danger",
               type: "button",
               onclick: () => {
-                if (!window.confirm(t("phone.screen.shutdownConfirm"))) return;
                 sendJson(s, { type: "power", action: "shutdown" });
                 closeMoreSheet(s);
-                window.setTimeout(() => closeScreen(), 600);
               },
             },
             t("phone.screen.shutdown"),
@@ -1608,7 +1708,7 @@ function showStatusCard(s, title, detail, spinning) {
         "div",
         { class: "actions" },
         el("button", { class: "ghost", type: "button", onclick: () => closeScreen() }, t("phone.back")),
-        !spinning ? el("button", { class: "btn", type: "button", onclick: () => void connect(s) }, t("phone.screen.retry")) : null,
+        !spinning ? el("button", { class: "btn", type: "button", onclick: () => retryNow(s) }, t("phone.screen.retry")) : null,
       ),
     ),
   );
@@ -1618,12 +1718,15 @@ function showStatusCard(s, title, detail, spinning) {
 function showUnavailableCard(s, info) {
   s.overlay.hidden = false;
   const isMissing = info.reason === "no-wayvnc";
-  const title = isMissing ? t("phone.screen.noWayvncTitle") : t("phone.screen.noWaylandTitle");
-  const body = isMissing
-    ? t("phone.screen.noWayvncBody")
-    : info.reason === "unsupported-compositor"
-      ? t("phone.screen.unsupportedBody", { compositor: info.compositor || "this desktop" })
-      : t("phone.screen.noWaylandBody");
+  const isOff = info.reason === "off";
+  const title = isOff ? t("phone.screen.offTitle") : isMissing ? t("phone.screen.noWayvncTitle") : t("phone.screen.noWaylandTitle");
+  const body = isOff
+    ? t("phone.screen.offBody")
+    : isMissing
+      ? t("phone.screen.noWayvncBody")
+      : info.reason === "unsupported-compositor"
+        ? t("phone.screen.unsupportedBody", { compositor: info.compositor || "this desktop" })
+        : t("phone.screen.noWaylandBody");
   const cmd = info.installHint || "";
   const copyBtn = cmd
     ? el(
@@ -1655,7 +1758,7 @@ function showUnavailableCard(s, info) {
         { class: "actions" },
         el("button", { class: "ghost", type: "button", onclick: () => closeScreen() }, t("phone.back")),
         copyBtn,
-        el("button", { class: "btn", type: "button", onclick: () => void connect(s) }, t("phone.screen.retry")),
+        el("button", { class: "btn", type: "button", onclick: () => retryNow(s) }, t("phone.screen.retry")),
       ),
     ),
   );
