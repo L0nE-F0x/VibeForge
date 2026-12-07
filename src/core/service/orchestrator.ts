@@ -1944,9 +1944,13 @@ export class OrchestratorDesk {
         return { handled: true, reply: msg };
       }
     }
-    if (reflex.tag === "trust" && this.settings().mode !== "never" && isHighRiskStep(steps[0], effectiveContext)) {
+    const mode = this.settings().mode;
+    const trustHeld = reflex.tag === "trust" && mode !== "never" && isHighRiskStep(steps[0], effectiveContext);
+    // Under "ask for everything" a quick change is an action like any other and gets its card;
+    // opening a view and reading wait for nothing.
+    if (trustHeld || (mode === "plan" && !steps.every(isReadOnlyStep))) {
       for (const item of this.conversation.turns) if (item.plan === "waiting") item.plan = "replaced";
-      const reply = `${reflex.label} is waiting on an approval prompt; say Go or press Go to confirm.`;
+      const reply = trustHeld ? `${reflex.label} is waiting on an approval prompt; say Go or press Go to confirm.` : "Say Go or press Go to confirm.";
       this.answer({ text: reply, steps, plan: "waiting" });
       const metric = {
         at: this.core.now().toISOString(),

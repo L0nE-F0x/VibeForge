@@ -91,8 +91,9 @@ describe("Viby next-level capabilities", () => {
     expect(resolveLocalReflex("open VibeForge and run tests", context)).toBeNull();
     expect(resolveLocalReflex("/stop-all", context)).toMatchObject({ kind: "steps", tag: "stop-all" });
 
-    // End-to-end 0ms dispatch without spawning planner runner
+    // End-to-end 0ms dispatch without spawning planner runner ("ask for everything" would show a card first)
     const ctx = withPlanner([]);
+    ctx.svc.saveSettings({ orchestrator: { ...ctx.svc.getSettings().orchestrator, mode: "go" } });
     const repo = gitRepo();
     ctx.svc.addWorkspace(repo);
     const rememberRes = await ctx.svc.orchestratorQuickAct("/remember always run biome lint");

@@ -221,8 +221,10 @@ describe("Viby expanded 0ms reflexes and safety gates", () => {
     // Nothing shows a question: the CLI in front, as before (one asking may not have been recognised).
     expect(resolveLocalReflex("/trust", twoRunning, { view: "code", ptyId: "pty-2" })).toMatchObject({ rawSteps: [{ target: "pty-2" }] });
 
-    // Service end-to-end execution of quickAct reflexes
+    // Service end-to-end execution of quickAct reflexes, under "ask only for risky": under "ask for
+    // everything" each change gets a card first (tests/unit/viby-settings-safety.test.tsx).
     const ctxSvc = setupWithClaude();
+    ctxSvc.svc.saveSettings({ orchestrator: { ...ctxSvc.svc.getSettings().orchestrator, mode: "go" } });
     const apiDir = path.join(ctxSvc.place, "api");
     fs.mkdirSync(apiDir, { recursive: true });
     ctxSvc.svc.addWorkspace(apiDir);

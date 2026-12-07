@@ -1168,7 +1168,11 @@ export async function carryOutSettingsStep(deps: EntityStepDeps, step: Orchestra
       (merged as Record<string, unknown>)[k] = v;
     }
   }
-  if (Object.keys(merged).length > 0) deps.core.saveSettings(merged);
+  if (Object.keys(merged).length > 0) {
+    const saved = deps.core.saveSettings(merged);
+    // Turning the phone page on makes its pairing code: it is sealed as a save from Settings seals it.
+    if (merged.companion) deps.core.options.host.settingsSaved?.(saved);
+  }
   if (action.autostart !== undefined) deps.core.options.host.autostart?.set(action.autostart);
   step.result = `Updated ${action.summary}.`;
 }

@@ -3,6 +3,9 @@ import path from "node:path";
 import vm from "node:vm";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { deskHost } from "../../electron/host-lifecycle.js";
+import { MainContext } from "../../electron/main-context.js";
+import { LogFile } from "../../src/core/log.js";
 import {
   classifyStepRisk,
   formatSettingsRules,
@@ -17,8 +20,9 @@ import {
   type SettingsDetail,
 } from "../../src/core/orchestrator.js";
 import type { BrainRun } from "../../src/core/service/orchestrator.js";
+import type { Settings } from "../../src/core/types.js";
 import { SettingsDetailLines } from "../../src/ui/views/orchestrator/OrchestratorConfirm.js";
-import { setup } from "./fixtures/service-harness.js";
+import { setup, tempDir, until } from "./fixtures/service-harness.js";
 
 // What Go approves on a settings step, what reaches the planner, and which changes wait for Go
 // (the 2026-12-07 audit, items 3.1 to 3.10).
@@ -464,6 +468,88 @@ describe("what a settings step won't take", () => {
     for (const taken of ["Ctrl+C", "Alt+Tab", "F9"]) expect(take(taken).asked, taken).toContain("already");
     for (const free of ["Alt+D", "Ctrl+Shift+Space", "Super+backtick", "Ctrl+Alt+V", "default"]) {
       expect(take(free).action, free).toMatchObject({ op: "voice-patch" });
+    }
+  });
+});
+
+describe("a pairing code Viby's change makes", () => {
+  it("goes through the same sealing as a save in Settings", async () => {
+    const h = withPlanner([{ say: "Turning the phone page on.", steps: [{ kind: "settings", target: "companion", prompt: "on" }] }]);
+    const sealed: string[] = [];
+    h.host.settingsSaved = (saved) => void sealed.push(saved.companion.token);
+    await h.svc.orchestratorAsk("turn on the phone page");
+    const turn = h.svc.orchestratorView().turns.at(-1)!;
+    expect(turn.plan).toBe("waiting");
+    expect(sealed).toEqual([]);
+    await h.svc.orchestratorRun(turn.id);
+    expect(h.svc.getSettings().companion.enabled).toBe(true);
+    expect(sealed).toHaveLength(1);
+    expect(sealed[0]).toMatch(/^vf_[0-9a-f]{32}$/);
+  });
+
+  it("is handed to the step a save from the window ends with", () => {
+    const scratch = tempDir();
+    const ctx = new MainContext({
+      roots: { configRoot: path.join(scratch, "config"), dataRoot: path.join(scratch, "data") },
+      log: new LogFile(path.join(scratch, "data", "logs", "vibeforge.log")),
+      supervisor: {} as never,
+      words: {} as never,
+      appRoot: path.join(scratch, "app"),
+      install: "checkout",
+      palette: {} as never,
+    });
+    const finished: Settings[] = [];
+    const security = { finalizeSavedSettings: (saved: Settings) => (finished.push(saved), saved) };
+    const host = deskHost(ctx, (() => undefined) as never, { security: () => security as never });
+    const saved = { companion: { enabled: true, token: "vf_0123456789abcdef0123456789abcdef" } } as Settings;
+    host.settingsSaved?.(saved);
+    expect(finished).toEqual([saved]);
+    // Without the security parts (a test window, say) there is nothing to seal with, and nothing is called.
+    expect(deskHost(ctx, (() => undefined) as never, {}).settingsSaved).toBeUndefined();
+  });
+});
+
+describe("Ask for everything and Viby's quick answers", () => {
+  it("shows a card for a quick change, and still opens and reads at once", async () => {
+    const h = withPlanner([], "plan");
+    let asked = 0;
+    const answer = h.svc.orchestrator.runner;
+    h.svc.orchestrator.runner = async (...args) => {
+      asked += 1;
+      return answer(...args);
+    };
+
+    const theme = await h.svc.orchestratorQuickAct("switch theme to omarchy");
+    expect(theme.handled).toBe(true);
+    expect(theme.reply).toContain("Go");
+    let turn = h.svc.orchestratorView().turns.at(-1)!;
+    expect(turn).toMatchObject({ plan: "waiting", steps: [{ kind: "settings", state: "planned" }] });
+    h.svc.saveSettings({ theme: "tokyo-night" });
+    await h.svc.orchestratorRun(turn.id);
+    expect(h.svc.getSettings().theme).toBe("omarchy");
+
+    const remember = await h.svc.orchestratorQuickAct("remember that tests run with npm test");
+    expect(remember.handled).toBe(true);
+    turn = h.svc.orchestratorView().turns.at(-1)!;
+    expect(turn.plan).toBe("waiting");
+    expect(h.svc.orchestratorReadMemory()).not.toContain("tests run with npm test");
+    // Go, said or typed, carries the card out.
+    expect((await h.svc.orchestratorQuickAct("/go")).handled).toBe(true);
+    await until(() => h.svc.orchestratorReadMemory().includes("tests run with npm test"));
+
+    // Looking is not an action: it needs no card.
+    const diag = await h.svc.orchestratorQuickAct("/diagnostics");
+    expect(diag).toMatchObject({ handled: true });
+    expect(h.svc.orchestratorView().turns.at(-1)?.plan).toBe("done");
+    expect(asked).toBe(0);
+  });
+
+  it("carries a quick change out at once under the other two levels", async () => {
+    for (const mode of ["go", "never"] as const) {
+      const h = withPlanner([], mode);
+      h.svc.saveSettings({ theme: "tokyo-night" });
+      expect(await h.svc.orchestratorQuickAct("switch theme to omarchy")).toEqual({ handled: true, reply: "Switched theme to omarchy." });
+      expect(h.svc.getSettings().theme).toBe("omarchy");
     }
   });
 });
