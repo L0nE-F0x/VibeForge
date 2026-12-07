@@ -27,6 +27,7 @@ export function defaultCompanion(): CompanionSettings {
     token: "",
     nudges: [...DEFAULT_NUDGES],
     devices: [],
+    screen: false,
   };
 }
 
@@ -114,6 +115,8 @@ export function normalizeCompanion(value: unknown): CompanionSettings {
     token: companionToken(raw.token),
     nudges: normalizeNudges(raw.nudges, defaults.nudges),
     devices: companionDevices(raw.devices),
+    // Only an explicit yes: a settings file from before 3.25 has no such line, and starts with it off.
+    screen: raw.screen === true,
   };
 }
 

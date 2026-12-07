@@ -119,7 +119,7 @@ export interface PlanSettingsContext {
     quotaAlerts: boolean;
     activity: "off" | "git" | "github";
     checkUpdates: boolean;
-    companion: { enabled: boolean; port: number; nudges?: string[] };
+    companion: { enabled: boolean; port: number; nudges?: string[]; screen?: boolean };
     sync: { enabled: boolean; name: string };
     agentTalk: {
       on: boolean;
@@ -193,7 +193,7 @@ export function formatSettingsRules(settings: PlanSettingsContext, options?: { s
   const approvalLabel = viby.mode === "plan" ? "ask-all" : viby.mode === "never" ? "never-ask" : "ask-risky";
   const soundsDetail = `${onOff(app.sounds.on)} (${Math.round(app.sounds.volume * 100)}%; voice=${onOff(app.sounds.voice)}, attention=${onOff(app.sounds.attention)}, finished=${onOff(app.sounds.finished)}, routines=${onOff(app.sounds.routines)}, inFront=${onOff(app.sounds.inFront)})`;
   const talkDetail = `${onOff(app.agentTalk.on)} (handOff=${app.agentTalk.handOff}, lead=${app.agentTalk.lead || "none"}, leadApplies=${onOff(app.agentTalk.leadApplies)}, maxMessages=${app.agentTalk.maxMessages}, reviewRounds=${app.agentTalk.reviewRounds}, maxWorking=${app.agentTalk.maxWorking}, maxHandOffs=${app.agentTalk.maxHandOffs})`;
-  const phoneDetail = `${onOff(app.companion.enabled)}${app.companion.nudges !== undefined ? ` (nudges=${app.companion.nudges.length ? app.companion.nudges.join(" | ") : "none"})` : ""}`;
+  const phoneDetail = `${onOff(app.companion.enabled)}${app.companion.nudges !== undefined ? ` (nudges=${app.companion.nudges.length ? app.companion.nudges.join(" | ") : "none"})` : ""}${app.companion.screen !== undefined ? `, remoteScreen=${onOff(app.companion.screen)} (user-only in Settings → Phone)` : ""}`;
   const syncDetail = `${onOff(app.sync.enabled)} (name=${app.sync.name || "hostname"})`;
   const railDetail = app.rail
     ? `, rail=order[${app.rail.order.join(", ") || "default"}] hidden[${app.rail.hidden.join(", ") || "none"}]`
@@ -623,7 +623,7 @@ export function resolveSettingsStep(
   if (
     key === "security" ||
     /^(?:security)?(?:passcode|pin|passphrase|lockdown|safemode|keyring|auditlog)$/.test(key) ||
-    /^(?:companiontoken|phonetoken|pairingcode|companiondevices|paireddevices|pairedphones)$/.test(key)
+    /^(?:companiontoken|phonetoken|pairingcode|companiondevices|paireddevices|pairedphones|companionscreen|phonescreen|remotescreen)$/.test(key)
   ) {
     return { action: null, issue: "prompt", asked: rawTarget || "security" };
   }

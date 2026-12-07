@@ -423,6 +423,11 @@ export interface CompanionSettings {
   nudges: string[];
   /** Phones paired with a key of their own; only a hash of each key is kept (decision D18). */
   devices?: CompanionDevice[];
+  /**
+   * Remote Screen: paired phones may see and control this computer's whole desktop (keyboard, mouse,
+   * lock, shut down). Off until a person turns it on in Settings → Phone; Viby can't.
+   */
+  screen: boolean;
 }
 
 /** A paired phone. */

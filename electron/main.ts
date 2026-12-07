@@ -14,7 +14,7 @@ import { resolvePalette, watchOmarchyTheme } from "../src/core/theme.js";
 import { INSTALLER_MARK, installKind, RELEASES_URL, relaunchOptions, updateCommand } from "../src/core/updates.js";
 import { savedDockUrl } from "../src/shared/dock-url.js";
 import { tildify } from "../src/shared/text.js";
-import { stopCompanion, syncCompanion } from "./companion.js";
+import { recheckCompanionScreens, stopCompanion, syncCompanion } from "./companion.js";
 import { createComputerUseDriver, guardComputerUseDriver } from "./computer-use.js";
 import { watchConfig } from "./config-watch.js";
 import { listenControl } from "./control.js";
@@ -131,7 +131,11 @@ const security = new SecurityController({
       // Close open microphones / active dictation on lock.
       viby.stop();
       voice.cancel();
-      if (security.isCompanionPaused()) phoneLine.stop();
+      if (security.isCompanionPaused()) {
+        phoneLine.stop();
+        // An open remote screen ends with the lock, not a moment after it.
+        recheckCompanionScreens();
+      }
       if (ctx.win && !ctx.win.isDestroyed() && ctx.win.webContents.isDevToolsOpened()) {
         ctx.win.webContents.closeDevTools();
       }

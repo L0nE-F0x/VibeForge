@@ -306,6 +306,10 @@ export function requiredStepUpActions(method: string, args: readonly unknown[], 
   if (patch.companion && patch.companion.enabled === true && !current.companion.enabled) {
     required.add("enable-companion");
   }
+  // Remote Screen hands a paired phone the whole desktop: confirmed like turning the phone page on.
+  if (patch.companion && patch.companion.screen === true && !current.companion.screen) {
+    required.add("enable-companion");
+  }
   if (patch.computerUse) {
     const nextOn = typeof patch.computerUse.on === "boolean" ? patch.computerUse.on : current.computerUse.on;
     const nextDesktop = patch.computerUse.desktop ?? current.computerUse.desktop;

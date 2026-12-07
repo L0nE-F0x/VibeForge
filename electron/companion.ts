@@ -85,6 +85,14 @@ function stopRetrying(): void {
   retry = null;
 }
 
+/**
+ * Ends the remote screen sessions that may no longer be open (Remote Screen switched off, VibeForge
+ * locked with phone access paused, a phone removed). The lock calls this the moment it engages.
+ */
+export function recheckCompanionScreens(): void {
+  server?.checkScreens();
+}
+
 export function stopCompanion(): Promise<void> {
   stopRetrying();
   return enqueue(async () => {
@@ -130,7 +138,11 @@ async function apply(wire: CompanionWire): Promise<void> {
     wire.log("Phone page not started: pairing code could not be read from the OS keyring.");
     return;
   }
-  if (server && status.listening && status.url === url && boundToken === liveToken) return;
+  if (server && status.listening && status.url === url && boundToken === liveToken) {
+    // The same page goes on, but a phone removed just now, or Remote Screen switched off, ends its screen sessions.
+    server.checkScreens();
+    return;
+  }
   await closeServer();
   try {
     server = await startCompanionHttp({
@@ -146,9 +158,11 @@ async function apply(wire: CompanionWire): Promise<void> {
       readOnly: wire.readOnly,
       paused: wire.paused,
       onAudit: wire.onAudit,
+      screenOn: () => wire.service.getSettings().companion.screen === true,
       devices: {
         find: (key) => deviceFor(wire.service.getSettings().companion.devices ?? [], key),
         count: () => (wire.service.getSettings().companion.devices ?? []).length,
+        has: (id) => (wire.service.getSettings().companion.devices ?? []).some((device) => device.id === id),
         add: (name) => {
           const key = newDeviceKey();
           const devices = wire.service.getSettings().companion.devices ?? [];
@@ -245,7 +259,8 @@ export function orchestratorFor(wire: Pick<CompanionWire, "service" | "canHear" 
         live: service.liveForView(),
         hear: hearing.can,
         call: hearing.can && Boolean(wire.line?.canTalk()),
-        screen: Boolean(wire.screen),
+        // The Screen button: only where Settings → Phone has Remote Screen on and this desktop can show its screen.
+        screen: Boolean(wire.screen?.supported()) && service.getSettings().companion.screen === true,
         agents: service.listAgents().map((a) => ({ id: a.id, name: a.name, engine: a.engine, places: a.places, skills: a.skills })),
         skills: service.listSkills().map((s) => ({ id: s.id, name: s.name, description: s.description })),
         tasks: service.listTasks().map((t) => ({ id: t.id, title: t.title, status: t.status, agentId: t.agentId, workspaceId: t.workspaceId })),

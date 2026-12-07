@@ -458,7 +458,7 @@ describe("Step-Up Auth enforcement, Emergency Lockdown, and OS Keyring sealing",
     h.service.saveSettings({
       orchestrator: { ...defaultSettings().orchestrator, mode: "never" },
       computerUse: { on: true, app: { see: true, pointer: true, keys: true }, browser: { see: true, pointer: true, keys: true }, desktop: { see: true, pointer: true, keys: true } },
-      companion: { enabled: true },
+      companion: { enabled: true, screen: true },
       sync: { enabled: true, name: "desk" },
       security: { lockEnabled: true, controlSocketPolicy: "full" },
     });
@@ -474,6 +474,8 @@ describe("Step-Up Auth enforcement, Emergency Lockdown, and OS Keyring sealing",
     expect(next.computerUse.on).toBe(false);
     expect(next.computerUse.desktop).toEqual({ see: false, pointer: false, keys: false });
     expect(next.companion.enabled).toBe(false);
+    // Remote Screen goes off with the phone page, and stays off when the page is turned back on.
+    expect(next.companion.screen).toBe(false);
     expect(next.sync.enabled).toBe(false);
     expect(next.security.controlSocketPolicy).toBe("off");
 

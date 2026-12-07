@@ -760,6 +760,7 @@ const DELIBERATELY_EXCLUDED_SETTINGS: Record<string, string> = {
   "companion.port": "settings.json-only server port; not editable in the Settings panel UI.",
   "companion.token": "Phone pairing secret (sealed in OS keyring); never exposed to or edited by Viby.",
   "companion.devices": "Authenticated paired phone device hashes; user-only device management.",
+  "companion.screen": "Remote Screen hands a paired phone the whole desktop (keyboard, mouse, lock, shut down); user-only in Settings → Phone.",
   "orchestrator.web.key": "Web search service API key (sealed in OS keyring); never exposed to or edited by Viby.",
   "orchestrator.web.url": "SearXNG address, where Viby's searches are sent: user-only, so nothing Viby reads can redirect its searches.",
 };
@@ -985,6 +986,9 @@ describe("Viby security, risk gating, user-only boundaries, and runtime guards",
       ["companion.token", ""],
       ["pairingCode", "reset"],
       ["companion.devices", "clear"],
+      ["companion.screen", "on"],
+      ["remoteScreen", "on"],
+      ["phone.screen", "on"],
     ] as const;
 
     for (const [target, prompt] of blocked) {
