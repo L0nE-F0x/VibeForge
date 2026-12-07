@@ -41,7 +41,7 @@ const INTERNAL = [
   /^wayvnc (?:refused connection|authentication failed)/,
   /^Unexpected local VNC security types/,
   /^(?:Unknown|Unsupported) (?:RFB|Tight) /,
-  /^Invalid (?:Tight|ZRLE) /,
+  /^Invalid (?:RFB|Tight|ZRLE) /,
 ];
 
 function sources(dir: string): string[] {

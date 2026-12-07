@@ -144,4 +144,62 @@ describe("RFC 6455 WebSocket framing (ws-frame.ts)", () => {
     expect(res).toBeNull();
     expect(Buffer.concat(w4).toString("utf8")).toContain("400 Bad Request");
   });
+  it("closes a message that comes in too many pieces, however empty, and frames that break the framing rules", async () => {
+    const closeOf = async (feed: (sock: Duplex) => void) => {
+      const { sock } = memorySocket();
+      let code = 0;
+      const got: Buffer[] = [];
+      new WsConnection(sock, Buffer.alloc(0), { onClose: (c) => (code = c), onBinary: (b) => got.push(b) }, { keepalive: false });
+      feed(sock);
+      await new Promise((r) => setTimeout(r, 10));
+      return { code, got };
+    };
+    const piece = (opcode: number, payload: Buffer, fin: boolean) => {
+      const frame = encodeClientWsFrame(opcode, payload);
+      if (!fin) frame[0] &= 0x7f;
+      return frame;
+    };
+
+    // 300,000 empty continuation frames used to be taken without end: no bytes, so the size cap never tripped.
+    const flood = await closeOf((sock) => {
+      sock.push(piece(WS_OP_BINARY, Buffer.from([1]), false));
+      for (let i = 0; i < 400; i += 1) sock.push(piece(WS_OP_CONT, Buffer.alloc(0), false));
+    });
+    expect(flood.code).toBe(1009);
+    expect(flood.got).toEqual([]);
+
+    // A message in a handful of pieces is still put together.
+    const fine = await closeOf((sock) => {
+      sock.push(piece(WS_OP_BINARY, Buffer.from([1, 2]), false));
+      sock.push(piece(WS_OP_CONT, Buffer.alloc(0), false));
+      sock.push(piece(WS_OP_CONT, Buffer.from([3]), true));
+    });
+    expect(fine.code).toBe(0);
+    expect(fine.got).toEqual([Buffer.from([1, 2, 3])]);
+
+    // A new message inside one still arriving, a split control frame, an overlong control frame: protocol errors.
+    const nested = await closeOf((sock) => {
+      sock.push(piece(WS_OP_TEXT, Buffer.from("a"), false));
+      sock.push(piece(WS_OP_TEXT, Buffer.from("b"), true));
+    });
+    expect(nested.code).toBe(1002);
+    expect((await closeOf((sock) => sock.push(piece(WS_OP_PING, Buffer.alloc(0), false)))).code).toBe(1002);
+    expect((await closeOf((sock) => sock.push(piece(WS_OP_PING, Buffer.alloc(126), true)))).code).toBe(1002);
+  });
+
+  it("cuts a long close reason to what a close frame holds, between characters", () => {
+    const { sock, written } = memorySocket();
+    const ws = new WsConnection(sock, Buffer.alloc(0), {}, { keepalive: false });
+    // A sentence in the phone's language: three bytes a character, far past the 123 a close frame has room for.
+    ws.close(1011, "このコンピューターをロックできませんでした".repeat(4));
+    const frame = Buffer.concat(written);
+    expect(frame[0]).toBe(0x80 | WS_OP_CLOSE);
+    const length = frame[1];
+    expect(length).toBeLessThanOrEqual(125);
+    expect(frame.readUInt16BE(2)).toBe(1011);
+    const reason = frame.subarray(4, 2 + length).toString("utf8");
+    expect(reason).not.toContain("\ufffd");
+    expect("このコンピューターをロックできませんでした".repeat(4).startsWith(reason)).toBe(true);
+    expect(reason.length).toBe(41);
+  });
 });
