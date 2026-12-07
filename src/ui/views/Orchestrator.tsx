@@ -44,9 +44,9 @@ import { useAction, useNav, useOverlay, useToast } from "../state.js";
 import { CopyList, CopySheet } from "./OrchestratorCopies.js";
 import { TurnChips, NoteTurnView } from "./orchestrator/OrchestratorChips.js";
 import { WaitingConfirm } from "./orchestrator/OrchestratorConfirm.js";
-import { MemoryButton, RunningPill, ThreadsButton, VibyMemorySheet } from "./orchestrator/OrchestratorTopTools.js";
+import { MemoryButton, RemoteButton, RunningPill, ThreadsButton, VibyMemorySheet } from "./orchestrator/OrchestratorTopTools.js";
 import { isCodingCli, LeaveBar } from "./orchestrator/shared.js";
-import { VibyComposer } from "./orchestrator/VibyComposer.js";
+import { ATTACH_VIBY_IMAGE_EVENT, hasQueuedVibyAttachments, VibyComposer } from "./orchestrator/VibyComposer.js";
 
 // Viby: a voice-call-first panel where the call is the whole panel, words land live as spoken,
 // active work shows as a single thin line, and completed steps settle into tappable chips under
@@ -134,8 +134,14 @@ export function OrchestratorView() {
   const [reviewAnchor, setReviewAnchor] = useState<HTMLElement | null>(null);
   const [memoryOpen, setMemoryOpen] = useState(false);
   // Typing and calling sit side by side: the message box is open whenever there is no call.
-  const [typingOpen, setTypingOpen] = useState(() => !callState.on || Boolean(readDraft<string>(DRAFT_KEY)?.trim()));
+  const [typingOpen, setTypingOpen] = useState(() => !callState.on || Boolean(readDraft<string>(DRAFT_KEY)?.trim()) || hasQueuedVibyAttachments());
   const [voiceReady, setVoiceReady] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    const openForAttachment = () => setTypingOpen(true);
+    window.addEventListener(ATTACH_VIBY_IMAGE_EVENT, openForAttachment);
+    return () => window.removeEventListener(ATTACH_VIBY_IMAGE_EVENT, openForAttachment);
+  }, []);
 
   useEffect(() => {
     void call("voice.status")
@@ -224,6 +230,7 @@ export function OrchestratorView() {
         <PlannerModelLabel engineId={engineId} locked={callState.on} />
         <span className="grow" />
         <RunningPill />
+        <RemoteButton />
         {copies.length > 0 && (
           <button
             type="button"
@@ -391,6 +398,7 @@ export function OrchestratorBar({ onClose }: { onClose: () => void }) {
           <PlannerModelLabel engineId={engineId} locked={callState.on} />
           <span className="grow" />
           <RunningPill />
+          <RemoteButton />
           <ThreadsButton />
           <MemoryButton hasMemory={view?.hasMemory} onOpen={() => setMemoryOpen(true)} />
           <CallButton />

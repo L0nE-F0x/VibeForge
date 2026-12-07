@@ -44,6 +44,11 @@ const INTERNAL = [
   /^Unexpected local VNC security types/,
   /^(?:Unknown|Unsupported) (?:RFB|Tight) /,
   /^Invalid (?:RFB|Tight|ZRLE) /,
+  // Low-level WebSocket client & keyring slot guards.
+  /^Invalid remote machine id\.$/,
+  /^Invalid WebSocket (?:URL: |upgrade handshake response\.$)/,
+  /^Unsupported WebSocket protocol: /,
+  /^WebSocket connection timed out\.$/,
 ];
 
 function sources(dir: string): string[] {

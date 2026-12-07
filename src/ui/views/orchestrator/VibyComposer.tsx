@@ -1,13 +1,47 @@
 import { ImagePlus, X } from "lucide-react";
-import { type ChangeEvent, type ClipboardEvent, useMemo, useRef, useState } from "react";
+import { type ChangeEvent, type ClipboardEvent, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { parseRailView } from "../../../shared/orchestrator-settings.js";
 import { call, useAgents, useEngines, useWorkspaces } from "../../api.js";
 import { Composer } from "../../components/Session.js";
 import { useT } from "../../i18n/index.js";
 import { Rich } from "../../i18n/Rich.js";
+import { useNav } from "../../state.js";
+import { LeaveBar } from "./shared.js";
+
+export const ATTACH_VIBY_IMAGE_EVENT = "vibeforge:attach-viby-image";
 
 const MAX_IMAGES = 4;
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const IMAGE_MIME_RE = /^image\/(png|jpeg|jpg|webp|gif)$/i;
+
+const queuedAttachments: string[] = [];
+
+/** Queue a screenshot data URL (e.g. from Remote's Snap → Local Viby) so VibyComposer attaches it immediately. */
+export function queueVibyAttachment(dataUrl: string): void {
+  if (!dataUrl) return;
+  if (queuedAttachments.length < MAX_IMAGES) queuedAttachments.push(dataUrl);
+  if (typeof window !== "undefined" && typeof window.dispatchEvent === "function") {
+    window.dispatchEvent(new CustomEvent<string>(ATTACH_VIBY_IMAGE_EVENT, { detail: dataUrl }));
+  }
+}
+
+export function hasQueuedVibyAttachments(): boolean {
+  return queuedAttachments.length > 0;
+}
+
+export function clearQueuedVibyAttachments(): void {
+  queuedAttachments.length = 0;
+}
+
+function resolveRemoteOpenCommand(said: string): boolean {
+  const match = /^\/(?:open|show)\s+([\s\S]+)$/i.exec(said.trim());
+  if (!match) return false;
+  const cleaned = match[1]
+    .replace(/^(?:the|my)\s+/i, "")
+    .replace(/\s+(?:view|panel|page|tab)$/i, "")
+    .trim();
+  return parseRailView(cleaned) === "remote";
+}
 
 function readImageDataUrl(file: Blob): Promise<string | null> {
   if (!file.size || file.size > MAX_IMAGE_BYTES) return Promise.resolve(null);
@@ -86,6 +120,8 @@ export function VibyComposer({
   onSend: (text: string, images?: string[]) => Promise<boolean>;
 }) {
   const t = useT();
+  const { go } = useNav();
+  const leaveBar = useContext(LeaveBar);
   const wrapRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const workspaces = useWorkspaces().data?.workspaces ?? [];
@@ -94,7 +130,7 @@ export function VibyComposer({
   const [textState, setTextState] = useState({ value: "", cursor: 0 });
   const [menuHidden, setMenuHidden] = useState(false);
   const [activeIdx, setActiveIdx] = useState(0);
-  const [images, setImages] = useState<string[]>([]);
+  const [images, setImages] = useState<string[]>(() => queuedAttachments.slice(0, MAX_IMAGES));
 
   const appendImageDataUrls = (urls: ReadonlyArray<string>) => {
     if (!urls.length) return;
@@ -104,6 +140,26 @@ export function VibyComposer({
       return [...prev, ...urls.slice(0, remaining)];
     });
   };
+
+  useEffect(() => {
+    if (queuedAttachments.length > 0) {
+      const pending = queuedAttachments.splice(0, queuedAttachments.length);
+      setImages((prev) => {
+        const next = [...prev];
+        for (const item of pending) {
+          if (!next.includes(item) && next.length < MAX_IMAGES) next.push(item);
+        }
+        return next;
+      });
+    }
+    const onAttach = (event: Event) => {
+      const dataUrl = (event as CustomEvent<string>).detail;
+      queuedAttachments.length = 0;
+      if (typeof dataUrl === "string" && dataUrl) appendImageDataUrls([dataUrl]);
+    };
+    window.addEventListener(ATTACH_VIBY_IMAGE_EVENT, onAttach);
+    return () => window.removeEventListener(ATTACH_VIBY_IMAGE_EVENT, onAttach);
+  }, []);
 
   const addImageFiles = async (files: ReadonlyArray<Blob>) => {
     const loaded = (await Promise.all(files.slice(0, MAX_IMAGES).map(readImageDataUrl))).filter((item): item is string => Boolean(item));
@@ -143,6 +199,28 @@ export function VibyComposer({
   const suggestions = useMemo<Suggestion[]>(() => {
     if (menuHidden) return [];
     const before = textState.value.slice(0, textState.cursor);
+    const openMatch = /^\/open\s+([a-z0-9_-]*)$/i.exec(before);
+    if (openMatch) {
+      const arg = openMatch[1].toLowerCase();
+      const openTargets = [
+        { target: "remote", detail: t("rail.remote") },
+        { target: "code", detail: t("rail.code") },
+        { target: "tasks", detail: t("rail.tasks") },
+        { target: "agents", detail: t("rail.agents") },
+        { target: "runs", detail: t("rail.runs") },
+        { target: "settings", detail: t("rail.settings") },
+      ];
+      return openTargets
+        .filter((item) => !arg || item.target.startsWith(arg))
+        .map((item) => ({
+          key: `open:${item.target}`,
+          label: `/open ${item.target}`,
+          detail: item.detail,
+          insert: `/open ${item.target}`,
+          replaceStart: 0,
+          immediate: true,
+        }));
+    }
     if (before.startsWith("/") && !before.includes(" ") && !before.includes("\n")) {
       const needle = before.toLowerCase();
       return SLASH_COMMANDS.filter((item) => (!item.needsWaiting || Boolean(waitingTurnId)) && item.cmd.startsWith(needle)).map((item) => ({
@@ -340,9 +418,17 @@ export function VibyComposer({
         onSend={async (said) => {
           setMenuHidden(true);
           setTextState({ value: "", cursor: 0 });
+          if (!images.length && resolveRemoteOpenCommand(said)) {
+            leaveBar?.();
+            go({ view: "remote" });
+            return true;
+          }
           const attached = images;
           const ok = await onSend(said, attached.length ? attached : undefined);
-          if (ok !== false) setImages([]);
+          if (ok !== false) {
+            clearQueuedVibyAttachments();
+            setImages([]);
+          }
           return ok;
         }}
       />

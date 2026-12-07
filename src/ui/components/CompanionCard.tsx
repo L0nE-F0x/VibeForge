@@ -1,4 +1,4 @@
-import { Check, Copy, ExternalLink, Eye, EyeOff, QrCode, RefreshCw } from "lucide-react";
+import { Check, Copy, ExternalLink, Eye, EyeOff, Link2, Monitor, QrCode, RefreshCw, Smartphone } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
 import type { CompanionStatus, PhoneReach, PhoneScreenSetup, Settings } from "../../shared/api.js";
 import { qrCode, qrPath } from "../../shared/qr.js";
@@ -6,7 +6,7 @@ import { qrCode, qrPath } from "../../shared/qr.js";
 type CompanionSettings = Settings["companion"];
 import { call, useSettings } from "../api.js";
 import { useT } from "../i18n/index.js";
-import { maskAddress, maskCode, usePrivacy } from "../privacy.js";
+import { maskAddress, maskCode, maskSecrets, usePrivacy } from "../privacy.js";
 import { useAction, useConfirm, useToast } from "../state.js";
 import { useStepUp } from "../step-up.js";
 import { pollWhileShown } from "../visible-poll.js";
@@ -15,6 +15,19 @@ import { Button, cx, Notice, TimeAgo, Toggle } from "./ui.js";
 const TAILSCALE_DOWNLOAD = "https://tailscale.com/download";
 /** Signs this computer in to Tailscale, for one that has it installed but not connected. */
 const TAILSCALE_UP = "sudo tailscale up";
+
+/** True when a paired Companion device User-Agent label belongs to a VibeForge desktop client rather than a phone or browser. */
+export function isDesktopCompanionDevice(name: string | null | undefined): boolean {
+  return /^VibeForge(?:\s*\(|\s+desktop\b)/i.test((name ?? "").trim());
+}
+
+function formatDeviceName(name: string | null | undefined, privacyOn: boolean): string {
+  const clean = (name ?? "").trim();
+  if (!clean) return "—";
+  if (!privacyOn) return clean;
+  if (/^VibeForge\s*\([^)]+\)$/i.test(clean)) return "VibeForge (••••)";
+  return maskSecrets(clean);
+}
 
 /** One numbered step. Its number turns into a tick once the step is done. */
 function Step({ n, done, title, children }: { n: number; done: boolean; title: string; children?: ReactNode }) {
@@ -61,16 +74,27 @@ function QrImage({ text, label }: { text: string; label: string }) {
  * Tailscale, share the page, open it. Each step ticks itself off: the app asks this computer's
  * Tailscale where things stand, so only what is left to do is spelled out.
  */
-export function CompanionCard() {
+export function CompanionCard({
+  initialSettings,
+  initialStatus = null,
+  initialReach = null,
+  initialScreen = null,
+}: {
+  initialSettings?: Settings;
+  initialStatus?: CompanionStatus | null;
+  initialReach?: PhoneReach | null;
+  initialScreen?: PhoneScreenSetup | null;
+} = {}) {
   const t = useT();
   const { push } = useToast();
   const confirm = useConfirm();
   const { active: privacyOn } = usePrivacy();
   const { confirmStepUp } = useStepUp();
-  const settings = useSettings().data;
-  const [status, setStatus] = useState<CompanionStatus | null>(null);
-  const [reach, setReach] = useState<PhoneReach | null>(null);
-  const [screen, setScreen] = useState<PhoneScreenSetup | null>(null);
+  const queriedSettings = useSettings().data;
+  const settings = initialSettings ?? queriedSettings;
+  const [status, setStatus] = useState<CompanionStatus | null>(initialStatus);
+  const [reach, setReach] = useState<PhoneReach | null>(initialReach);
+  const [screen, setScreen] = useState<PhoneScreenSetup | null>(initialScreen);
   const [shown, setShown] = useState(false);
   const [qr, setQr] = useState(false);
   const [save] = useAction(async (companion: CompanionSettings) => call("settings.save", { companion }), t("companion.saveFailed"));
@@ -196,10 +220,15 @@ export function CompanionCard() {
               {address ? (
                 <>
                   <span className="step-text">{t("companion.openHint")}</span>
-                  <div className="hstack">
+                  <div className="hstack wrap" style={{ gap: 6 }}>
                     <code className={`mono grow phone-address${privacyOn ? " privacy-masked" : " selectable"}`}>
                       {privacyOn ? maskAddress(address) : address}
                     </code>
+                    {link ? (
+                      <Button size="sm" variant="primary" icon={Link2} onClick={() => copy(link)}>
+                        {t("companion.copyLink")}
+                      </Button>
+                    ) : null}
                     {link ? (
                       <Button size="sm" icon={QrCode} pressed={qr} onClick={() => setQr(!qr)}>
                         {qr ? t("companion.qrHide") : t("companion.qrShow")}
@@ -262,16 +291,24 @@ export function CompanionCard() {
                 <div className="vstack" style={{ gap: 4 }}>
                   <span className="field-label">{t("companion.devices")}</span>
                   {(current.devices ?? []).length ? (
-                    (current.devices ?? []).map((device) => (
-                      <div key={device.id} className="hstack">
-                        <span className="grow">
-                          {device.name || "—"} <span className="faint">· {t("companion.deviceAdded")} {device.addedAt ? <TimeAgo iso={device.addedAt} /> : null}</span>
-                        </span>
-                        <Button size="sm" tip={t("companion.deviceRemoveTip")} onClick={() => patch({ devices: (current.devices ?? []).filter((item) => item.id !== device.id) })}>
-                          {t("companion.deviceRemove")}
-                        </Button>
-                      </div>
-                    ))
+                    (current.devices ?? []).map((device) => {
+                      const desktop = isDesktopCompanionDevice(device.name);
+                      const DeviceIcon = desktop ? Monitor : Smartphone;
+                      return (
+                        <div key={device.id} className="hstack" data-device-kind={desktop ? "desktop" : "phone"}>
+                          <DeviceIcon size={14} className="faint" aria-hidden />
+                          <span className="grow">
+                            <span className={privacyOn ? "privacy-masked" : undefined}>{formatDeviceName(device.name, privacyOn)}</span>{" "}
+                            <span className="faint">
+                              · {t("companion.deviceAdded")} {device.addedAt ? <TimeAgo iso={device.addedAt} /> : null}
+                            </span>
+                          </span>
+                          <Button size="sm" tip={t("companion.deviceRemoveTip")} onClick={() => patch({ devices: (current.devices ?? []).filter((item) => item.id !== device.id) })}>
+                            {t("companion.deviceRemove")}
+                          </Button>
+                        </div>
+                      );
+                    })
                   ) : (
                     <span className="step-text">{t("companion.devicesNone")}</span>
                   )}

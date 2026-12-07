@@ -97,6 +97,8 @@ export interface SecurityControllerOptions {
   emitTopics?: (...topics: Topic[]) => void;
   pushLockState?: (state: LockState) => void;
   onLockChanged?: (locked: boolean, reason: LockReason | null) => void;
+  /** Immediately tears down any outbound desktop-to-desktop remote screen streams on lock, lockdown, offline, or quit. */
+  closeRemoteScreens?: (reason: string) => void;
   /**
    * What Emergency Lockdown stops at once (a call, the phone page, a plan Viby is carrying out),
    * each by name: one that fails is recorded and the rest still stop.
@@ -139,6 +141,7 @@ export class SecurityController {
   private readonly now: () => number;
   private readonly stepUpTtlMs: number;
   private readonly stepUpGrants = new Map<StepUpAction, StepUpGrant>();
+  private readonly remoteScreenClosers = new Set<(reason: string) => void>();
 
   private locked = false;
   private reason: LockReason | null = null;
@@ -149,10 +152,28 @@ export class SecurityController {
     this.now = opts.now ?? Date.now;
     this.stepUpTtlMs = opts.stepUpTtlMs ?? STEP_UP_TTL_MS;
     this.lastActivityAt = this.now();
+    if (opts.closeRemoteScreens) {
+      this.remoteScreenClosers.add(opts.closeRemoteScreens);
+    }
     this.passcodeStore = opts.passcodeStore ?? new PasscodeStore(opts.configRoot, this.now);
     this.auditLog = opts.auditLog ?? new AuditLog(auditLogPath(opts.dataRoot), { now: () => new Date(this.now()) });
     this.keyring = opts.keyring ?? new Keyring({ configRoot: opts.configRoot });
     this.systemAuth = opts.systemAuth ?? new SystemAuth({ now: this.now });
+  }
+
+  /** Register a teardown hook invoked immediately whenever App Lock, Strict Offline, Lockdown, or dispose engages. */
+  addRemoteScreenCloser(closer: (reason: string) => void): void {
+    this.remoteScreenClosers.add(closer);
+  }
+
+  private closeRemoteScreens(reason: string): void {
+    for (const close of this.remoteScreenClosers) {
+      try {
+        close(reason);
+      } catch {
+        /* best-effort screen stream teardown */
+      }
+    }
   }
 
   private sec(): SecuritySettings {
@@ -298,6 +319,7 @@ export class SecurityController {
     if (!wasLocked) {
       this.lockedAt = new Date(this.now()).toISOString();
     }
+    this.closeRemoteScreens(`VibeForge locked (${reason})`);
     this.audit({
       category: "auth",
       action: "lock",
@@ -613,6 +635,7 @@ export class SecurityController {
   async lockdown(options: LockdownOptions = {}): Promise<LockdownResult> {
     const whileLocked = this.locked;
     this.stepUpGrants.clear();
+    this.closeRemoteScreens("Emergency Lockdown");
     const actions: string[] = [];
     const failed: string[] = [];
     const attempt = async (name: string, run: () => Promise<unknown> | unknown): Promise<boolean> => {
@@ -802,6 +825,9 @@ export class SecurityController {
    * and persist the sentinel back to `settings.json`, returning a hydrated Settings view for IPC.
    */
   finalizeSavedSettings(saved: Settings): Settings {
+    if (saved.security.strictOffline) {
+      this.closeRemoteScreens(SECURITY_ERRORS.offlineBlocked);
+    }
     if (this.keyring.isAvailable && REAL_COMPANION_TOKEN.test(saved.companion.token)) {
       const realToken = saved.companion.token;
       const sealed = this.keyring.sealCompanionToken(realToken);
@@ -904,6 +930,7 @@ export class SecurityController {
   }
 
   dispose(): void {
+    this.closeRemoteScreens("VibeForge quitting");
     this.stepUpGrants.clear();
     this.systemAuth.cancel();
   }

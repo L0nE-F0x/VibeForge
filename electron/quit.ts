@@ -32,6 +32,7 @@ export class Quit {
       isDockEphemeral?: () => boolean;
       disposeSecurity?: () => void;
       disposeScreen?: () => void;
+      disposeRemote?: () => void;
     },
   ) {}
 
@@ -90,6 +91,7 @@ export class Quit {
         : Promise.resolve();
     this.parts.disposeSecurity?.();
     this.parts.disposeScreen?.();
+    this.parts.disposeRemote?.();
     this.parts.voice.dispose();
     await Promise.all([phone, sync, dockClear, this.stopTerminals()]);
     if (!ctx.service) return;

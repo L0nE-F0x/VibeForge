@@ -33,12 +33,47 @@ export interface LinkFile {
   gone?: boolean;
   /** Where this machine listens for the other (`host:port`), so the other can call it back. */
   addresses?: string[];
+  /** Tailscale Serve origin (`https://<machine>.<tailnet>.ts.net`) when Phone & remote is on here; never a code or key. */
+  remoteUrl?: string;
+  /** Whether Remote Screen is on here, alongside `remoteUrl`. */
+  remoteScreen?: boolean;
 }
 
 const FOLDER_ID = /^vf-ws-[0-9a-f]{6,32}$/;
+const DNS_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 /** A link file says little; one this large is not one. */
 const MAX_LINK_BYTES = 1024 * 1024;
 const text = (value: unknown, max: number): string => (typeof value === "string" ? value.trim().slice(0, max) : "");
+
+/**
+ * Validated Tailscale Serve origin (`https://<machine>.<tailnet>.ts.net`, with optional `:port`).
+ * Rejects HTTP, non-`.ts.net` hosts, credentials, paths beyond `/`, queries, and `#pair=` fragments
+ * so a pairing link or secret can never travel in a sync link file.
+ */
+export function cleanSyncRemoteUrl(value: unknown): string | null {
+  if (typeof value !== "string" || value.length > 200) return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  const match = /^https:\/\/([^/?#@\\\s]+)(\/)?$/i.exec(trimmed);
+  if (!match) return null;
+  const authority = match[1].toLowerCase();
+  const colon = authority.indexOf(":");
+  let host = authority;
+  let portSuffix = "";
+  if (colon !== -1) {
+    host = authority.slice(0, colon);
+    const portText = authority.slice(colon + 1);
+    if (!/^[1-9][0-9]{0,4}$/.test(portText)) return null;
+    const port = Number(portText);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+    if (port !== 443) portSuffix = `:${port}`;
+  }
+  if (!host.endsWith(".ts.net")) return null;
+  const prefix = host.slice(0, -".ts.net".length);
+  const labels = prefix.split(".");
+  if (labels.length < 2 || labels.some((label) => !DNS_LABEL.test(label))) return null;
+  return `https://${host}${portSuffix}`;
+}
 
 /**
  * A name another computer chose (a machine, a workspace, a program running there), as one line of
@@ -76,7 +111,13 @@ export function homeHint(folder: string, home: string): string {
 }
 
 /** What this machine tells `machineId`. */
-export function buildLink(me: { id: string; name: string; addresses?: readonly string[] }, state: SyncState, machineId: string, live: Record<string, string[]>, home: string): LinkFile {
+export function buildLink(
+  me: { id: string; name: string; addresses?: readonly string[]; remoteUrl?: string | null; remoteScreen?: boolean },
+  state: SyncState,
+  machineId: string,
+  live: Record<string, string[]>,
+  home: string,
+): LinkFile {
   const shares: Record<string, LinkShare> = {};
   const running: Record<string, string[]> = {};
   for (const share of state.shares.filter((item) => item.machineId === machineId)) {
@@ -88,7 +129,17 @@ export function buildLink(me: { id: string; name: string; addresses?: readonly s
     .map(([folderId]) => folderId)
     .sort();
   const addresses = (me.addresses ?? []).map((address) => hostPort(address)).filter((address): address is string => Boolean(address)).slice(0, 8);
-  return { v: 1, id: me.id, name: me.name, shares, stopped, live: running, ...(addresses.length ? { addresses } : {}) };
+  const remoteUrl = cleanSyncRemoteUrl(me.remoteUrl);
+  return {
+    v: 1,
+    id: me.id,
+    name: me.name,
+    shares,
+    stopped,
+    live: running,
+    ...(addresses.length ? { addresses } : {}),
+    ...(remoteUrl ? { remoteUrl, ...(me.remoteScreen === true ? { remoteScreen: true } : {}) } : {}),
+  };
 }
 
 /** The other machine's file, checked field by field: it comes from another computer. Null when it isn't there or isn't one. */
@@ -122,7 +173,18 @@ export function readLink(file: string, expectedId: string): LinkFile | null {
   }
   const stopped = (Array.isArray(raw.stopped) ? raw.stopped : []).filter((item): item is string => typeof item === "string" && FOLDER_ID.test(item)).slice(0, 2000);
   const addresses = [...new Set((Array.isArray(raw.addresses) ? raw.addresses.slice(0, 32) : []).map((item) => (typeof item === "string" && item.length <= 300 ? hostPort(item) : null)).filter((item): item is string => Boolean(item)))].slice(0, 8);
-  return { v: 1, id: expectedId, name: cleanName(raw.name, 80), shares, stopped, live, ...(raw.gone === true ? { gone: true } : {}), ...(addresses.length ? { addresses } : {}) };
+  const remoteUrl = cleanSyncRemoteUrl(raw.remoteUrl);
+  return {
+    v: 1,
+    id: expectedId,
+    name: cleanName(raw.name, 80),
+    shares,
+    stopped,
+    live,
+    ...(raw.gone === true ? { gone: true } : {}),
+    ...(addresses.length ? { addresses } : {}),
+    ...(remoteUrl ? { remoteUrl, remoteScreen: raw.remoteScreen === true } : {}),
+  };
 }
 
 /**
