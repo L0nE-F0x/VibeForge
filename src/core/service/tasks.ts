@@ -370,10 +370,23 @@ export class TaskDesk {
   }
 
   /**
+   * What applying a task's copy now would do, with nothing written and its CLI left running: the
+   * files that would come in, and those still holding an earlier Apply's conflict markers.
+   */
+  async applyPlan(id: string): Promise<ApplyResult> {
+    const task = this.core.store.getTask(id);
+    if (!task) throw new Error("That task no longer exists.");
+    if (!task.copy) throw new Error("This task has no separate copy.");
+    if (!(await this.repoTrusted(task, task.copy))) throw new Error("This task's copy names another repository, so it was left alone.");
+    return (await applyCopyFiles(task.copy, await copyPatch(task.copy, this.owner(id)), { dryRun: true })).result;
+  }
+
+  /**
    * Bring a task copy's changes into the workspace as uncommitted edits, leaving out the files in
    * `skip` (those unticked in the review). A clean apply removes the copy and marks the task done,
-   * and so does a copy with nothing to apply; with conflicts, or files left unticked, the copy stays
-   * and remembers what was applied, so the next review starts those unticked.
+   * and so does a copy whose changes are all in the workspace already; with conflicts (conflict
+   * markers still in a file from an earlier Apply among them), or files left unticked, the copy
+   * stays and remembers what was applied, so the next review starts those unticked.
    */
   async applyCopy(id: string, skip?: readonly string[]): Promise<ApplyResult> {
     const task = this.core.store.getTask(id);
@@ -382,7 +395,8 @@ export class TaskDesk {
     if (this.taskLive(task)) throw new Error("Stop the task before applying its changes.");
     if (!(await this.repoTrusted(task, task.copy))) throw new Error("This task's copy names another repository, so it was left alone.");
     const patch = await copyPatch(task.copy, this.owner(id));
-    const { result, applied } = await applyCopyFiles(task.copy, patch, { skip });
+    const offline = Boolean(this.core.options.host.isStrictOffline?.() || this.core.store.readSettings().security.strictOffline);
+    const { result, applied } = await applyCopyFiles(task.copy, patch, { skip, offline });
     // Files left unticked keep the copy, as conflicts and files git ignores do, until it is discarded.
     const left = result.conflicts.length || result.stayed ? [] : await leftInCopy(task.copy);
     if (left.length) result.left = { folder: task.copy.path, files: left };

@@ -7,8 +7,14 @@ import type { RoutineRunResult, RunMeta, Schedule } from "./types.js";
 export { isCutOffRun };
 
 export const TICK_MS = 30_000;
-/** Slots older than this (e.g. while asleep) count as missed rather than running late. */
+/** Slots older than this (e.g. while asleep) count as missed rather than running late, unless the routine fires rarely (see `catchesUp`). */
 export const MAX_SLOT_LATENESS_MS = 2 * 60_000;
+/**
+ * A routine whose slots are all further apart than this (weekly, monthly, every few days) runs a
+ * slot it missed late rather than waiting a week or a month for the next. A little over a day, so
+ * the 25-hour day summer time ends on doesn't turn a daily routine into one of them.
+ */
+export const CATCH_UP_GAP_MS = 25 * 3600_000;
 export const MIN_INTERVAL_MINUTES = 5;
 export const DEFAULT_ROUTINE_TIMEOUT_MINUTES = 120;
 export const MIN_ROUTINE_TIMEOUT_MINUTES = 5;
@@ -85,8 +91,12 @@ export interface RoutineTickInput {
   engineAvailable: boolean;
   schedule: Schedule;
   lastFiredAt: string | null;
+  /** The slot last written down as missed: before 3.25 a missed slot was saved as fired too, whatever the routine. */
+  lastMissedAt?: string | null;
   previousStillRunning: boolean;
   previousEndedAt?: string | null;
+  /** When the routine's latest run started, by its schedule or by hand. */
+  lastRunStartedAt?: string | null;
 }
 
 export type RunNowDecision =
@@ -220,6 +230,21 @@ export function nextFireTimes(schedule: Schedule, from: Date, count = 3): Date[]
   }
 }
 
+/**
+ * Whether a routine fires rarely enough to run a slot it missed (VibeForge closed, the computer
+ * asleep) late: each of its next few slots comes more than a day after the one before. A routine
+ * on weekdays isn't one, though Friday's slot is three days before Monday's.
+ */
+export function catchesUp(schedule: Schedule, slot: Date): boolean {
+  const fires = nextFireTimes(schedule, slot, 8);
+  let before = slot.getTime();
+  for (const fire of fires) {
+    if (fire.getTime() - before <= CATCH_UP_GAP_MS) return false;
+    before = fire.getTime();
+  }
+  return fires.length > 0;
+}
+
 export function describeSchedule(schedule: Schedule): string {
   if (!isScheduleValid(schedule)) return "Not a valid schedule";
   if (schedule.kind === "every") {
@@ -248,22 +273,29 @@ export function decideRoutineTick(input: RoutineTickInput): TickDecision {
   if (input.allowRoutines === false) return { action: "skip", reason: "disallowed" };
   if (input.engineAvailable === false) return { action: "skip", reason: "engine-missing" };
   const slot = mostRecentSlot(input.schedule, input.now);
-  if (!slot || firedAtOrAfter(input.lastFiredAt, slot)) return { action: "skip", reason: "not-due" };
+  if (!slot) return { action: "skip", reason: "not-due" };
+  const scheduledAt = slot.toISOString();
+  // A missed slot is saved as fired, so it isn't looked at again: this one was.
+  const writtenOff = Boolean(input.lastMissedAt) && Date.parse(input.lastMissedAt ?? "") === slot.getTime();
+  // A routine that fires rarely runs a missed slot late, once, unless it was run (by hand) since.
+  const ranSince = Boolean(input.lastRunStartedAt) && Date.parse(input.lastRunStartedAt ?? "") >= slot.getTime();
+  const late = () => !ranSince && catchesUp(input.schedule, slot);
+  if (writtenOff) return late() && !input.previousStillRunning ? { action: "fire", scheduledAt } : { action: "skip", reason: "not-due" };
+  if (firedAtOrAfter(input.lastFiredAt, slot)) return { action: "skip", reason: "not-due" };
   if (input.schedule.kind === "cron" && input.lastFiredAt) {
     const last = new Date(input.lastFiredAt);
     const lastSlot = Number.isNaN(last.getTime()) ? null : mostRecentSlot(input.schedule, last);
     // Autumn fallback repeats the same local wall-clock hour: fire at most once for that wall-clock slot.
     if (lastSlot && sameWallMinute(lastSlot, slot)) return { action: "skip", reason: "not-due" };
   }
-  const scheduledAt = slot.toISOString();
-  if (slot.getTime() < input.appStartedAt.getTime()) return { action: "miss", scheduledAt };
+  if (slot.getTime() < input.appStartedAt.getTime() && !late()) return { action: "miss", scheduledAt };
   // A slot that comes while the last run is still open is skipped, and recorded as skipped.
   if (input.previousStillRunning) return { action: "skip", reason: "still-running", scheduledAt };
   if (input.now.getTime() - slot.getTime() > MAX_SLOT_LATENESS_MS) {
     // A run that finished after this slot overlapped it while running, so it wasn't missed while closed.
     const prevEnd = input.previousEndedAt ? Date.parse(input.previousEndedAt) : Number.NaN;
     if (Number.isFinite(prevEnd) && prevEnd >= slot.getTime()) return { action: "skip", reason: "still-running", scheduledAt };
-    return { action: "miss", scheduledAt };
+    if (!late()) return { action: "miss", scheduledAt };
   }
   return { action: "fire", scheduledAt };
 }

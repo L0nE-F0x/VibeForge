@@ -575,6 +575,40 @@ describe("service integration for tasks and Viby copies", () => {
     expect(fs.existsSync(copy.path)).toBe(false);
   });
 
+  it("keeps a Viby copy, and writes nothing more, while an earlier Apply's conflict markers are still in the workspace", async () => {
+    const answers: Array<Record<string, unknown>> = [];
+    const ctx = withPlanner(answers, "plan");
+    git(ctx.place, "init", "-q");
+    write(ctx.place, "a.txt", "one\n");
+    git(ctx.place, "add", "-A");
+    git(ctx.place, "commit", "-qm", "init");
+    const ws = ctx.svc.addWorkspace(ctx.place).workspaces[0];
+    answers.push({ say: "I'll start Argy in a copy.", steps: [{ kind: "start", engine: "argy", workspace: ws.name, branch: "feat-clash", prompt: "Update a.txt" }] });
+    await ctx.svc.orchestratorAsk("Start Argy in a copy");
+    await ctx.svc.orchestratorRun(ctx.svc.orchestratorView().turns.at(-1)!.id);
+    const copy = ctx.svc.orchestratorView().copies![0];
+    write(copy.path, "a.txt", "from the copy\n");
+    write(ctx.place, "a.txt", "from the workspace\n");
+
+    expect(await ctx.svc.orchestratorApplyCopy(copy.id)).toMatchObject({ files: ["a.txt"], conflicts: ["a.txt"] });
+    const marked = fs.readFileSync(path.join(ctx.place, "a.txt"), "utf8");
+    expect(marked).toContain("<<<<<<< workspace");
+    // Viby's own Apply (no ticks) and the review's (the applied file left unticked) alike.
+    for (const skip of [undefined, ["a.txt"]]) {
+      expect(await ctx.svc.orchestratorApplyCopy(copy.id, skip)).toEqual({ files: [], conflicts: ["a.txt"], kept: [], unresolved: ["a.txt"] });
+      expect(fs.readFileSync(path.join(ctx.place, "a.txt"), "utf8")).toBe(marked);
+      expect(ctx.svc.orchestratorView().copies!.map((item) => item.id)).toEqual([copy.id]);
+      expect(fs.existsSync(copy.path)).toBe(true);
+    }
+
+    // Sorted out by hand: the copy's change counts as in, and the copy goes.
+    write(ctx.place, "a.txt", "from both\n");
+    expect(await ctx.svc.orchestratorApplyCopy(copy.id)).toEqual({ files: [], conflicts: [], kept: [], already: 1 });
+    expect(fs.existsSync(copy.path)).toBe(false);
+    expect(fs.readFileSync(path.join(ctx.place, "a.txt"), "utf8")).toBe("from both\n");
+    ctx.svc.close();
+  });
+
   it("keeps a task's copy when a file can't be brought in, starts the CLI, and shows why in its terminal", async () => {
     const ctx = setupService();
     git(ctx.place, "init", "-q");

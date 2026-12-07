@@ -3,13 +3,19 @@ import { tildify } from "../shared/text.js";
 import type { Translator } from "./i18n/index.js";
 
 /**
- * What an Apply that didn't go in cleanly left behind: files with conflict markers to resolve, and
- * files kept as the workspace had them (a binary, or a file one side deleted). Tasks and Maestro say it alike.
+ * What an Apply that didn't go in cleanly left behind: files with conflict markers to resolve, files
+ * left alone because an earlier Apply's markers are still in them, and files kept as the workspace
+ * had them (a binary, or a file one side deleted). Tasks and Maestro say it alike.
  */
-export function applyConflictNote(t: Translator, result: { conflicts: string[]; kept?: string[] }): string {
+export function applyConflictNote(t: Translator, result: { conflicts: string[]; kept?: string[]; unresolved?: string[] }): string {
   const kept = result.kept ?? [];
-  const marked = result.conflicts.filter((file) => !kept.includes(file));
-  return [marked.length ? t("tasks.applyConflictsBody", { files: marked.join(", ") }) : "", kept.length ? t("tasks.applyKeptBody", { files: kept.join(", ") }) : ""]
+  const before = result.unresolved ?? [];
+  const marked = result.conflicts.filter((file) => !kept.includes(file) && !before.includes(file));
+  return [
+    marked.length ? t("tasks.applyConflictsBody", { files: marked.join(", ") }) : "",
+    before.length ? t("tasks.applyUnresolvedBody", { files: before.join(", ") }) : "",
+    kept.length ? t("tasks.applyKeptBody", { files: kept.join(", ") }) : "",
+  ]
     .filter(Boolean)
     .join(" ");
 }
@@ -27,8 +33,12 @@ export function applyToast(
   workspace: string,
   home: string,
 ): { tone: "info" | "success" | "error"; title: string; body?: string } {
+  // Before "nothing to apply": with markers from an earlier Apply still in a file, nothing new may have come in, and the copy stays.
+  if (result.conflicts.length) {
+    const nothingNew = !result.files.length && result.conflicts.length === (result.unresolved?.length ?? 0);
+    return { tone: "error", title: t(nothingNew ? "tasks.applyUnresolved" : "tasks.applyConflicts"), body: applyConflictNote(t, result) };
+  }
   if (!result.files.length && !result.left && !result.stayed) return { tone: "info", title: t(result.already ? "tasks.applyAlready" : "tasks.applyNothing") };
-  if (result.conflicts.length) return { tone: "error", title: t("tasks.applyConflicts"), body: applyConflictNote(t, result) };
   // Files left unticked keep the copy; the main process doesn't look for ignored files then.
   if (result.stayed) {
     if (!result.files.length) return { tone: "info", title: t.count("tasks.appliedPartialStayed", result.stayed) };

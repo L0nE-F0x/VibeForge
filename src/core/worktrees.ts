@@ -56,6 +56,11 @@ export interface ApplyResult {
   stayed?: number;
   /** Files left out because an earlier Apply already brought them in, unchanged since. */
   already?: number;
+  /**
+   * Files that still hold conflict markers from an earlier Apply (this copy's or another's):
+   * nothing more was written into them, and they are among `conflicts` until they are sorted out.
+   */
+  unresolved?: string[];
 }
 
 interface GitRun {
@@ -437,12 +442,26 @@ export interface CopyReview {
   files: ReviewFile[];
 }
 
-/** The copy's patch with its list of files, each marked when an earlier Apply already brought it in. */
+/**
+ * The copy's patch with its list of files, each marked when an earlier Apply already brought it in
+ * and the workspace still has it: one cleaned away since (a checkout, a stash) starts ticked again.
+ */
 export async function copyReview(copy: WorkingCopy, owner: CopyOwner): Promise<CopyReview> {
   const { patch, tree } = await stageCopy(copy, owner);
-  const entries = await copyEntries(copy.repo, copy.base, tree, "Could not read the copy's changes");
+  const what = "Could not read the copy's changes";
+  const entries = await copyEntries(copy.repo, copy.base, tree, what);
   const prior = appliedMap(copy.applied);
-  return { patch, files: entries.map((entry) => ({ path: entry.name, oldPath: entry.from, applied: isApplied(entry, prior) })) };
+  const stands = entries.some((entry) => isApplied(entry, prior)) ? await withRepoLock(copy.repo, () => withScratch((scratch) => standings(copy, tree, entries, prior, scratch, what))) : null;
+  return { patch, files: entries.map((entry) => ({ path: entry.name, oldPath: entry.from, applied: Boolean(stands?.of.has(entry)) && stands?.of.get(entry) !== "missing" })) };
+}
+
+async function withScratch<T>(job: (scratch: string) => Promise<T>): Promise<T> {
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "vibeforge-apply-"));
+  try {
+    return await job(scratch);
+  } finally {
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
 }
 
 /** Stage the copy into a throwaway index: the tree Apply merges, and the patch read from it. */
@@ -532,19 +551,31 @@ const GONE = "-";
 export interface AppliedFile {
   path: string;
   id: string;
+  /**
+   * What that Apply left at this name in the workspace, and what the workspace's last commit had
+   * there then ("-" for nothing). A file back at its committed version, with nothing committed to
+   * it since, was cleaned away (a checkout, a stash) and isn't in the workspace any more. Records
+   * written before 3.25 have neither.
+   */
+  wrote?: string;
+  committed?: string;
 }
+
+const CONTENT_ID = /^(?:[0-9a-f]{7,64}|-)$/;
 
 /** A saved record of applied files, read from a file anyone can edit: anything else is dropped. */
 export function appliedFiles(value: unknown): AppliedFile[] {
   if (!Array.isArray(value)) return [];
   return value.flatMap((item) => {
     const file = item as Partial<AppliedFile> | null;
-    return file && typeof file.path === "string" && file.path && typeof file.id === "string" && /^(?:[0-9a-f]{7,64}|-)$/.test(file.id) ? [{ path: file.path, id: file.id }] : [];
+    if (!file || typeof file.path !== "string" || !file.path || typeof file.id !== "string" || !CONTENT_ID.test(file.id)) return [];
+    const then = typeof file.wrote === "string" && CONTENT_ID.test(file.wrote) && typeof file.committed === "string" && CONTENT_ID.test(file.committed);
+    return [{ path: file.path, id: file.id, ...(then ? { wrote: file.wrote, committed: file.committed } : {}) }];
   });
 }
 
-function appliedMap(applied: readonly AppliedFile[] | undefined): Map<string, string> {
-  return new Map((applied ?? []).map((file) => [file.path, file.id]));
+function appliedMap(applied: readonly AppliedFile[] | undefined): Map<string, AppliedFile> {
+  return new Map((applied ?? []).map((file) => [file.path, file]));
 }
 
 /** What each of a change's names holds in the copy now: a rename's old name is gone. */
@@ -552,9 +583,9 @@ function entryIds(entry: CopyEntry): AppliedFile[] {
   return entry.paths.map((name) => ({ path: name, id: name === entry.from ? GONE : entry.id }));
 }
 
-/** Applied before, and the copy hasn't changed it since. */
-function isApplied(entry: CopyEntry, prior: Map<string, string>): boolean {
-  return entryIds(entry).every((file) => prior.get(file.path) === file.id);
+/** Applied before, and the copy hasn't changed it since. Whether the workspace still has it is `standings`. */
+function isApplied(entry: CopyEntry, prior: Map<string, AppliedFile>): boolean {
+  return entryIds(entry).every((file) => prior.get(file.path)?.id === file.id);
 }
 
 /**
@@ -601,6 +632,8 @@ export interface ApplyOptions {
   skip?: readonly string[];
   /** Only work out what would go in and what would stay; nothing is written. */
   dryRun?: boolean;
+  /** Strict Offline: the remote isn't asked whether the copy's commits were merged there. */
+  offline?: boolean;
 }
 
 /**
@@ -619,9 +652,9 @@ export function applyCopyFiles(copy: WorkingCopy, patch: string, options: ApplyO
   });
 }
 
-/** The changes Apply leaves out: the unticked ones, else those already applied. A half-ticked rename is refused. */
-function leftOut(entries: CopyEntry[], skip: readonly string[] | undefined, prior: Map<string, string>): Set<CopyEntry> {
-  if (!skip) return new Set(entries.filter((entry) => isApplied(entry, prior)));
+/** The changes Apply leaves out: the unticked ones, else those already in the workspace. A half-ticked rename is refused. */
+function leftOut(entries: CopyEntry[], skip: readonly string[] | undefined, isIn: (entry: CopyEntry) => boolean): Set<CopyEntry> {
+  if (!skip) return new Set(entries.filter(isIn));
   const names = new Set(skip);
   const out = new Set<CopyEntry>();
   for (const entry of entries) {
@@ -643,16 +676,175 @@ const MERGE_AUTHOR = {
   GIT_COMMITTER_EMAIL: "vibeforge@localhost",
 };
 
+/** The content id each of `names` has in a tree or commit ("-" where it has nothing by that name, or isn't there to read). */
+async function idsIn(repo: string, tree: string, names: readonly string[]): Promise<Map<string, string>> {
+  const ids = new Map(names.map((name) => [name, GONE]));
+  for (let at = 0; at < names.length; at += 400) {
+    const run = await git(["--literal-pathspecs", "ls-tree", "-r", "-z", tree, "--", ...names.slice(at, at + 400)], repo);
+    if (run.code !== 0) break;
+    for (const line of run.stdout.split("\0")) {
+      const entry = /^\d{6} \w+ ([0-9a-f]+)\t(.+)$/s.exec(line);
+      if (entry && ids.has(entry[2])) ids.set(entry[2], entry[1]);
+    }
+  }
+  return ids;
+}
+
+/** The line Apply opens a conflict with (see `relabel`). */
+const MARKER_START = /^<{7,} workspace\r?$/gm;
+/** Past this a file isn't searched for markers: Apply merges text line by line, and text isn't this big. */
+const MARKER_SCAN_MAX = 16 * 1024 * 1024;
+
+function markerCount(data: Buffer): number {
+  return data.length > MARKER_SCAN_MAX ? 0 : (data.toString("latin1").match(MARKER_START)?.length ?? 0);
+}
+
+/**
+ * Whether a workspace file still holds conflict markers an Apply wrote: more "<<<<<<< workspace"
+ * lines than its committed version has, so a file that has such lines for a reason (a fixture, a
+ * page about conflicts) isn't taken for one.
+ */
+async function hasOpenMarkers(repo: string, name: string, committed: string): Promise<boolean> {
+  const at = placeIn(repo, name);
+  if (!at || !lstat(at)?.isFile()) return false;
+  let count = 0;
+  try {
+    count = markerCount(fs.readFileSync(at));
+  } catch {
+    return false;
+  }
+  if (!count) return false;
+  if (committed === GONE) return true;
+  const before = await gitBytes(["cat-file", "blob", committed], repo);
+  return before.code !== 0 || count > markerCount(before.stdout);
+}
+
+/**
+ * Where the workspace stands on a change an earlier Apply brought in: still `in` (as written,
+ * edited since, or committed), `missing` (cleaned away since, so it is to apply again), or
+ * `unresolved` (the conflict markers that Apply wrote are still in the file).
+ */
+type Standing = "in" | "missing" | "unresolved";
+
+interface Standings {
+  /** The workspace as it is on disk, as a tree. */
+  ours: string;
+  /** Each name's content id on disk now, and in the workspace's last commit. */
+  now: Map<string, string>;
+  committed: Map<string, string>;
+  /** The names that still hold an Apply's conflict markers. */
+  open: Set<string>;
+  /** For each change the copy's record has as applied. */
+  of: Map<CopyEntry, Standing>;
+  /** The merge of the copy's tree into the workspace's, made once when first asked for. */
+  merge: () => Promise<Merge>;
+}
+
+interface Merge {
+  result: string;
+  /** Per conflicted path, the workspace's (stage 2) and the copy's (stage 3) version. */
+  stages: Map<string, { ours?: string; theirs?: string }>;
+  changes: TreeChange[];
+  labels: Labels;
+  theirsCommit: string;
+}
+
+/** Look at the workspace as it is now: what each of the copy's files holds there, and whether what an earlier Apply brought in is still in. */
+async function standings(copy: WorkingCopy, theirs: string, entries: CopyEntry[], prior: Map<string, AppliedFile>, scratch: string, what: string): Promise<Standings> {
+  const repo = copy.repo;
+  const step = async (args: string[], index?: string) => {
+    const run = await git(args, repo, { env: { ...MERGE_AUTHOR, ...(index ? { GIT_INDEX_FILE: index } : {}) } });
+    if (run.code !== 0) throw failure(what, run);
+    return run.stdout;
+  };
+  const names = unique(entries.flatMap((entry) => entry.paths));
+  // The workspace's side: git's index copied, then brought up to what is on disk now.
+  const oursIndex = path.join(scratch, "ours");
+  try {
+    const index = path.resolve(repo, (await step(["rev-parse", "--git-path", "index"])).trim());
+    fs.copyFileSync(index, oursIndex);
+    // Its time too: git re-reads a file edited in the second the index was written only when the
+    // index's own time says so, and a fresh copy's time would hide that edit.
+    const { atime, mtime } = fs.statSync(index);
+    fs.utimesSync(oursIndex, atime, mtime);
+  } catch {
+    await step(["read-tree", "HEAD"], oursIndex);
+  }
+  await step(["add", "-u"], oursIndex);
+  // Untracked files where the copy has changes are part of it too, ignored ones included.
+  const touched = (await step(["diff-tree", "-r", "-z", "--no-renames", "--name-only", copy.base, theirs])).split("\0").filter(Boolean);
+  const untracked = unique([...touched, ...names]).filter((name) => {
+    const at = placeIn(repo, name);
+    const stat = at ? lstat(at) : null;
+    return Boolean(stat && (stat.isFile() || stat.isSymbolicLink()));
+  });
+  if (untracked.length) {
+    await git(["--literal-pathspecs", "add", "-f", "--pathspec-from-file=-", "--pathspec-file-nul"], repo, { input: `${untracked.join("\0")}\0`, env: { GIT_INDEX_FILE: oursIndex } });
+  }
+  const ours = (await step(["write-tree"], oursIndex)).trim();
+  const [now, committed] = await Promise.all([idsIn(repo, ours, names), idsIn(repo, "HEAD", names)]);
+  // Only a file with uncommitted content can hold markers its committed version doesn't.
+  const open = new Set<string>();
+  for (const name of names) {
+    if (now.get(name) !== committed.get(name) && (await hasOpenMarkers(repo, name, committed.get(name) ?? GONE))) open.add(name);
+  }
+
+  let merged: Promise<Merge> | null = null;
+  const merge = () => {
+    merged ??= (async () => {
+      // Commits only so merge-tree can take them (older git wants commits, not trees); nothing points at them.
+      const theirsCommit = (await step(["commit-tree", "--no-gpg-sign", "-p", copy.base, "-m", copy.branch, theirs])).trim();
+      const oursCommit = (await step(["commit-tree", "--no-gpg-sign", "-p", copy.base, "-m", "workspace", ours])).trim();
+      const run = await git(["merge-tree", "--write-tree", "-z", oursCommit, theirsCommit], repo);
+      if (run.code !== 0 && run.code !== 1) throw failure(what, run);
+      const [result, ...info] = run.stdout.split("\0");
+      const stages = new Map<string, { ours?: string; theirs?: string }>();
+      for (const line of info) {
+        const entry = /^\d{6} ([0-9a-f]+) ([123])\t(.+)$/s.exec(line);
+        if (!entry) break;
+        const sides = stages.get(entry[3]) ?? {};
+        if (entry[2] === "2") sides.ours = entry[1];
+        if (entry[2] === "3") sides.theirs = entry[1];
+        stages.set(entry[3], sides);
+      }
+      const labels = { ours: oursCommit, theirs: theirsCommit, base: copy.base, branch: copy.branch };
+      return { result, stages, changes: await treeChanges(repo, ours, result, what), labels, theirsCommit };
+    })();
+    return merged;
+  };
+
+  const of = new Map<CopyEntry, Standing>();
+  for (const entry of entries) {
+    if (!isApplied(entry, prior)) continue;
+    let standing: Standing = entry.paths.some((name) => open.has(name)) ? "unresolved" : "in";
+    for (const name of standing === "in" ? entry.paths : []) {
+      // Uncommitted content there is what Apply brought in, edited since or not.
+      if (now.get(name) !== committed.get(name)) continue;
+      const then = prior.get(name);
+      if (then?.wrote !== undefined && then.committed !== undefined) {
+        // Back at its committed version, and nothing was committed to it since Apply changed it.
+        if (then.wrote !== then.committed && committed.get(name) === then.committed) standing = "missing";
+        continue;
+      }
+      // A record from before 3.25 doesn't say: the change is in the last commit only if merging it again would change nothing.
+      const { stages, changes, labels } = await merge();
+      if (changes.some((change) => plainName(change.path, labels) === name) || [...stages.keys()].some((key) => plainName(key, labels) === name)) standing = "missing";
+    }
+    of.set(entry, standing);
+  }
+  return { ours, now, committed, open, of, merge };
+}
+
 async function applyPatch(copy: WorkingCopy, patch: string, stagedTree: string | null, options: ApplyOptions): Promise<{ result: ApplyResult; applied: AppliedFile[] }> {
   const prior = appliedMap(copy.applied);
   if (!patch.trim()) return { result: { files: [], conflicts: [], kept: [] }, applied: [] };
   if (!isCommitId(copy.base)) throw new Error("The changes don't apply to the workspace");
   const repo = copy.repo;
-  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "vibeforge-apply-"));
-  try {
+  const what = "The changes don't apply to the workspace";
+  return withScratch(async (scratch) => {
     const step = async (args: string[], index?: string, input?: string) => {
       const run = await git(args, repo, { input, env: { ...MERGE_AUTHOR, ...(index ? { GIT_INDEX_FILE: index } : {}) } });
-      if (run.code !== 0) throw failure("The changes don't apply to the workspace", run);
+      if (run.code !== 0) throw failure(what, run);
       return run.stdout;
     };
     // The copy's side: the tree its patch was read from (a worktree keeps its objects in the
@@ -664,83 +856,57 @@ async function applyPatch(copy: WorkingCopy, patch: string, stagedTree: string |
       await step(["apply", "--cached", "--whitespace=nowarn", "-"], theirsIndex, patch);
       theirs = (await step(["write-tree"], theirsIndex)).trim();
     }
-    const entries = await copyEntries(repo, copy.base, theirs, "The changes don't apply to the workspace");
-    const skipped = leftOut(entries, options.skip, prior);
-    const chosen = entries.filter((entry) => !skipped.has(entry));
-    const stayed = [...skipped].filter((entry) => !isApplied(entry, prior)).length;
-    const already = skipped.size - stayed;
+    const entries = await copyEntries(repo, copy.base, theirs, what);
+    const stands = await standings(copy, theirs, entries, prior, scratch, what);
+    const skipped = leftOut(entries, options.skip, (entry) => stands.of.get(entry) === "in");
+    // A file that still holds an earlier Apply's conflict markers is never merged into again, and
+    // one this copy left them in isn't finished with, ticked or not, until they are sorted out.
+    const blocked = new Set(entries.filter((entry) => entry.paths.some((name) => stands.open.has(name)) && (!skipped.has(entry) || stands.of.get(entry) === "unresolved")));
+    const chosen = entries.filter((entry) => !skipped.has(entry) && !blocked.has(entry));
+    const already = [...skipped].filter((entry) => stands.of.get(entry) === "in").length;
+    const stayed = [...skipped].filter((entry) => !blocked.has(entry)).length - already;
+    const unresolved = [...blocked].map((entry) => entry.name);
     const files = chosen.map((entry) => entry.name);
-    const counts = { ...(stayed ? { stayed } : {}), ...(already ? { already } : {}) };
-    // What the copy's record holds once `brought` are in the workspace.
-    const record = (brought: CopyEntry[]): AppliedFile[] => {
+    const counts = { ...(stayed ? { stayed } : {}), ...(already ? { already } : {}), ...(unresolved.length ? { unresolved } : {}) };
+    // What the copy's record holds once `brought` are in the workspace, each with what was left at
+    // its names (see AppliedFile). What was cleaned out of the workspace since is no longer in it.
+    const record = (brought: CopyEntry[], wrote: (name: string, id: string) => { wrote: string; committed: string }): AppliedFile[] => {
       const next = new Map(prior);
-      for (const entry of brought) for (const file of entryIds(entry)) next.set(file.path, file.id);
-      return [...next].map(([name, id]) => ({ path: name, id }));
+      for (const [entry, standing] of stands.of) if (standing === "missing") for (const name of entry.paths) next.delete(name);
+      for (const entry of brought) for (const file of entryIds(entry)) next.set(file.path, { ...file, ...wrote(file.path, file.id) });
+      return [...next.values()];
     };
-    if (options.dryRun) return { result: { files, conflicts: [], kept: [], ...counts }, applied: [] };
-    if (!chosen.length) return { result: { files: [], conflicts: [], kept: [], ...counts }, applied: record([]) };
+    if (options.dryRun) return { result: { files, conflicts: unresolved, kept: [], ...counts }, applied: [] };
+    if (!chosen.length) return { result: { files: [], conflicts: unresolved, kept: [], ...counts }, applied: record([], () => ({ wrote: GONE, committed: GONE })) };
     // Only the ticked files' names are written; everything else in the workspace is left alone.
-    const allowed = skipped.size ? new Set(chosen.flatMap((entry) => entry.paths)) : null;
-    const touched = (await step(["diff-tree", "-r", "-z", "--no-renames", "--name-only", copy.base, theirs])).split("\0").filter(Boolean);
-    const theirsCommit = (await step(["commit-tree", "--no-gpg-sign", "-p", copy.base, "-m", copy.branch, theirs])).trim();
+    const allowed = skipped.size || blocked.size ? new Set(chosen.flatMap((entry) => entry.paths)) : null;
+    const merge = await stands.merge();
     // If the copy's commits are already merged on the workspace's branch or its upstream (a PR
     // merged on GitHub), fast-forward instead of pasting the same edits back as uncommitted files.
     // Never when something is left out: that would pull the unticked files in too.
-    const pulled = allowed ? null : await tryPullMerged(copy, theirs, theirsCommit);
-    if (pulled) return { result: { files, conflicts: [], kept: [], pulled }, applied: record(chosen) };
-    // The workspace's side: git's index copied, then brought up to what is on disk now.
-    const oursIndex = path.join(scratch, "ours");
-    try {
-      const index = path.resolve(repo, (await step(["rev-parse", "--git-path", "index"])).trim());
-      fs.copyFileSync(index, oursIndex);
-      // Its time too: git re-reads a file edited in the second the index was written only when the
-      // index's own time says so, and a fresh copy's time would hide that edit.
-      const { atime, mtime } = fs.statSync(index);
-      fs.utimesSync(oursIndex, atime, mtime);
-    } catch {
-      await step(["read-tree", "HEAD"], oursIndex);
-    }
-    await step(["add", "-u"], oursIndex);
-    // Untracked files where the copy has changes are part of it too, ignored ones included.
-    const untracked = touched.filter((name) => {
-      if (allowed && !allowed.has(name)) return false;
-      const at = placeIn(repo, name);
-      const stat = at ? lstat(at) : null;
-      return Boolean(stat && (stat.isFile() || stat.isSymbolicLink()));
-    });
-    if (untracked.length) {
-      await git(["--literal-pathspecs", "add", "-f", "--pathspec-from-file=-", "--pathspec-file-nul"], repo, { input: `${untracked.join("\0")}\0`, env: { GIT_INDEX_FILE: oursIndex } });
-    }
-    const ours = (await step(["write-tree"], oursIndex)).trim();
-    // Commits only so merge-tree can take them (older git wants commits, not trees); nothing points at them.
-    const oursCommit = (await step(["commit-tree", "--no-gpg-sign", "-p", copy.base, "-m", "workspace", ours])).trim();
-    const merged = await git(["merge-tree", "--write-tree", "-z", oursCommit, theirsCommit], repo);
-    if (merged.code !== 0 && merged.code !== 1) throw failure("The changes don't apply to the workspace", merged);
-    const [result, ...info] = merged.stdout.split("\0");
-    const labels = { ours: oursCommit, theirs: theirsCommit, base: copy.base, branch: copy.branch };
+    const pulled = allowed ? null : await tryPullMerged(copy, theirs, merge.theirsCommit, options.offline === true);
+    // Fast-forwarded, each file is what the branch's last commit has: nothing uncommitted to clean away.
+    if (pulled) return { result: { files, conflicts: [], kept: [], pulled }, applied: record(chosen, (_name, id) => ({ wrote: id, committed: id })) };
+    const { labels } = merge;
     const isAllowed = (name: string) => !allowed || allowed.has(name) || allowed.has(plainName(name, labels));
-    // Per conflicted path, the workspace's (stage 2) and the copy's (stage 3) version.
-    const stages = new Map<string, { ours?: string; theirs?: string }>();
-    for (const line of info) {
-      const entry = /^\d{6} ([0-9a-f]+) ([123])\t(.+)$/s.exec(line);
-      if (!entry) break;
-      if (!isAllowed(entry[3])) continue;
-      const sides = stages.get(entry[3]) ?? {};
-      if (entry[2] === "2") sides.ours = entry[1];
-      if (entry[2] === "3") sides.theirs = entry[1];
-      stages.set(entry[3], sides);
-    }
-    const changes = (await treeChanges(repo, ours, result)).filter((change) => isAllowed(change.path));
+    const stages = new Map([...merge.stages].filter(([name]) => isAllowed(name)));
+    const changes = merge.changes.filter((change) => isAllowed(change.path));
     const failed = new Set(await writeChanges(repo, changes, stages, labels));
     const marked = new Set(changes.filter((change) => withMarkers(change, stages) && !failed.has(change.path)).map((change) => change.path));
-    const conflicts = unique([...stages.keys(), ...failed].map((name) => plainName(name, labels)));
-    const kept = conflicts.filter((name) => !marked.has(name));
+    const clashes = unique([...stages.keys(), ...failed].map((name) => plainName(name, labels)));
+    const kept = clashes.filter((name) => !marked.has(name));
     // A file kept as the workspace had it didn't come in: it isn't recorded as applied.
     const keptSet = new Set(kept);
-    return { result: { files, conflicts, kept, ...counts }, applied: record(chosen.filter((entry) => !entry.paths.some((name) => keptSet.has(name)))) };
-  } finally {
-    fs.rmSync(scratch, { recursive: true, force: true });
-  }
+    const written = new Map(changes.map((change) => [change.path, change.deleted ? GONE : change.oid]));
+    const left = (name: string) => ({ wrote: written.get(name) ?? stands.now.get(name) ?? GONE, committed: stands.committed.get(name) ?? GONE });
+    return {
+      result: { files, conflicts: unique([...clashes, ...unresolved]), kept, ...counts },
+      applied: record(
+        chosen.filter((entry) => !entry.paths.some((name) => keptSet.has(name))),
+        left,
+      ),
+    };
+  });
 }
 
 /**
@@ -765,7 +931,7 @@ async function commitContainsCopy(repo: string, base: string, target: string, co
  * uncommitted edits of its own, isn't merged yet, or can't fast-forward cleanly, so Apply falls back
  * to its normal three-way merge.
  */
-async function tryPullMerged(copy: WorkingCopy, theirs: string, theirsCommit: string): Promise<ApplyResult["pulled"] | null> {
+async function tryPullMerged(copy: WorkingCopy, theirs: string, theirsCommit: string, offline: boolean): Promise<ApplyResult["pulled"] | null> {
   const repo = copy.repo;
   // Only a copy with clean commits ahead of its base can already have been pushed and merged.
   const inCopy = fs.existsSync(copy.path);
@@ -792,7 +958,8 @@ async function tryPullMerged(copy: WorkingCopy, theirs: string, theirsCommit: st
 
   let upstream = (await git(["rev-parse", "--verify", "-q", "@{u}"], repo)).stdout.trim();
   let merged = await commitContainsCopy(repo, copy.base, upstream, copyHead, theirsCommit);
-  if (!merged) {
+  // Under Strict Offline the remote isn't asked: only what was fetched before counts.
+  if (!merged && !offline) {
     // Refresh this branch's upstream ref once (best-effort; offline or auth errors just fall back).
     const remote = (await git(["config", "--get", `branch.${branch}.remote`], repo)).stdout.trim();
     const mergeRef = (await git(["config", "--get", `branch.${branch}.merge`], repo)).stdout.trim();
@@ -823,9 +990,9 @@ interface TreeChange {
 }
 
 /** What turns tree `from` into tree `to`, file by file. */
-async function treeChanges(repo: string, from: string, to: string): Promise<TreeChange[]> {
+async function treeChanges(repo: string, from: string, to: string, what: string): Promise<TreeChange[]> {
   const run = await git(["diff-tree", "-r", "-z", "--no-renames", from, to], repo);
-  if (run.code !== 0) throw failure("The changes don't apply to the workspace", run);
+  if (run.code !== 0) throw failure(what, run);
   const parts = run.stdout.split("\0");
   const changes: TreeChange[] = [];
   for (let at = 0; at + 1 < parts.length; at += 2) {

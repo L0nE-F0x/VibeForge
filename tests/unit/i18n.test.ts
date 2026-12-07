@@ -91,5 +91,16 @@ describe("translations", () => {
       tone: "info",
       title: "1 file stayed in the copy.",
     });
+    // Markers from an earlier Apply still in a file: never "already applied, so it was removed".
+    expect(applyToast(t, { files: [], conflicts: ["a.txt"], kept: [], unresolved: ["a.txt"], already: 1 }, "VibeForge", "/home/me")).toEqual({
+      tone: "error",
+      title: "Not applied: conflict markers to resolve first",
+      body: "Conflict markers from an earlier Apply are still in a.txt, so nothing more was written there. Resolve them in the workspace, then Apply again; the copy stays until then.",
+    });
+    expect(applyToast(t, { files: ["b.txt", "c.txt"], conflicts: ["c.txt", "a.txt"], kept: [], unresolved: ["a.txt"] }, "VibeForge", "/home/me")).toEqual({
+      tone: "error",
+      title: "Applied, with conflicts to resolve",
+      body: "c.txt changed in the workspace too. They now have conflict markers; the copy stays until you discard it. Discarding it won't remove the markers. Conflict markers from an earlier Apply are still in a.txt, so nothing more was written there. Resolve them in the workspace, then Apply again; the copy stays until then.",
+    });
   });
 });

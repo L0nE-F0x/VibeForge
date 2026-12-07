@@ -598,8 +598,15 @@ describe("snapshot cost and tidying", () => {
     expect(await takeStartSnapshot({ cwd: repo, runId: "run-many", runDir: tempDir(), maxNewFiles: 5, onWarn })).toBeNull();
     expect(warnings.at(-1)).toMatch(/so it has no undo: there are 6 new files, more than 5/);
     write(repo, "a.txt", "y".repeat(2 * 1024 * 1024));
-    expect(await takeStartSnapshot({ cwd: repo, runId: "run-big", runDir: tempDir(), maxNewBytes: 1024 * 1024, onWarn })).toBeNull();
+    const bigDir = tempDir();
+    expect(await takeStartSnapshot({ cwd: repo, runId: "run-big", runDir: bigDir, maxNewBytes: 1024 * 1024, onWarn })).toBeNull();
     expect(warnings.at(-1)).toMatch(/there are 3 MB of new or changed files, more than 1 MB/);
+    // The run's details say why it has no undo, not only that it hasn't; a run with no snapshot for another reason says just that.
+    const dataDir = tempDir("vf-data-");
+    expect(getRunRestoreAvailability(runMeta({ id: "run-big", cwd: repo, dir: bigDir }), dataDir)).toBe("too-much");
+    expect(await checkRunRestoreAvailability(runMeta({ id: "run-big", cwd: repo, dir: bigDir }), dataDir)).toBe("too-much");
+    expect(await takeEndSnapshot({ cwd: repo, runId: "run-big", runDir: bigDir })).toBeNull();
+    expect(getRunRestoreAvailability(runMeta({ id: "run-none", cwd: repo, dir: tempDir() }), dataDir)).toBe("missing");
     expect(await takeStartSnapshot({ cwd: repo, runId: "run-slow", runDir: tempDir(), budgetMs: 1, onWarn })).toBeNull();
     expect(warnings.at(-1)).toMatch(/it took too long/);
     expect(listVibeforgeRefs(repo)).toEqual([]);
@@ -650,10 +657,15 @@ describe("snapshot cost and tidying", () => {
     // Each VibeForge marks its own nonces; two runs never share one.
     expect(recordOf(kept.dir).nonce!.slice(0, 8)).toBe(recordOf(settingUp.dir).nonce!.slice(0, 8));
     expect(recordOf(kept.dir).nonce).not.toBe(recordOf(settingUp.dir).nonce);
-    // A repository with nothing left drops off the list.
+    // A repository with nothing left drops off the list, once what the removed snapshots held has been pruned too (two weeks on).
     for (const ref of listVibeforgeRefs(repo)) git(repo, "update-ref", "-d", ref);
     await sweepRunSnapshots({ dataRoot, getRun: () => null, now: new Date("2026-11-28T12:00:00Z") });
-    expect(JSON.parse(fs.readFileSync(path.join(dataRoot, "run-snapshots.json"), "utf8")).repos).toEqual([]);
+    const waiting = JSON.parse(fs.readFileSync(path.join(dataRoot, "run-snapshots.json"), "utf8")) as { repos: string[]; retired: Array<{ repo: string }> };
+    expect(waiting.repos).toEqual([repo]);
+    expect(waiting.retired.every((item) => item.repo === repo)).toBe(true);
+    await sweepRunSnapshots({ dataRoot, getRun: () => null, now: new Date("2026-12-13T12:00:00Z") });
+    expect(JSON.parse(fs.readFileSync(path.join(dataRoot, "run-snapshots.json"), "utf8"))).toMatchObject({ repos: [] });
+    expect(JSON.parse(fs.readFileSync(path.join(dataRoot, "run-snapshots.json"), "utf8")).retired).toBeUndefined();
   });
 
   it("never runs clean or smudge filters, stores raw bytes, and leaves files under a filter alone", async () => {
