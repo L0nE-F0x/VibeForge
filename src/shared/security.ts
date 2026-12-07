@@ -116,6 +116,8 @@ export interface KeyringStatus {
   backend: KeyringBackend;
   storedKeys: string[];
   usingFallback: boolean;
+  /** A system keyring is there but could not be used (locked, say): the fallback is in use, and Settings says why. */
+  foundButUnused: boolean;
 }
 
 export interface PostureSurface {

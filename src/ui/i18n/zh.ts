@@ -2935,6 +2935,7 @@ export const zh: Catalog = {
   "security.keyring.fallback": "本地 0o600 文件回退",
   "security.keyring.activeHint": "手机配对码等本地敏感凭据已使用系统密钥环加密存储。",
   "security.keyring.fallbackHint": "未检测到桌面密钥环，本地凭据保存在配置目录的仅限本人读写 (0o600) 文件中。",
+  "security.keyring.unusableHint": "检测到系统密钥环，但无法使用（可能已锁定），因此本地凭据保存在配置目录的仅限本人读写 (0o600) 文件中。解锁后重新启动 VibeForge 即可使用。",
   "security.surfaces.title": "外部入口与网络隔离",
   "security.socket.label": "控制套接字",
   "security.socket.hint": "控制外部 CLI 和快捷键命令（`vibeforge --voice`、`vibeforge tell`）允许执行的操作。",

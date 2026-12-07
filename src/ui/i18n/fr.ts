@@ -2935,6 +2935,7 @@ export const fr: Catalog = {
   "security.keyring.fallback": "Repli sur fichier local 0o600",
   "security.keyring.activeHint": "Les secrets locaux comme le code d'appairage téléphone sont chiffrés via votre trousseau système.",
   "security.keyring.fallbackHint": "Aucun trousseau de bureau détecté ; les secrets locaux restent dans des fichiers réservés au propriétaire (0o600).",
+  "security.keyring.unusableHint": "Un trousseau système a été trouvé mais n'a pas pu être utilisé (il est peut-être verrouillé) ; les secrets locaux restent dans des fichiers réservés au propriétaire (0o600). Déverrouillez-le puis relancez VibeForge pour l'utiliser.",
   "security.surfaces.title": "Surfaces externes et hygiène réseau",
   "security.socket.label": "Socket de contrôle",
   "security.socket.hint": "Contrôle quelles commandes CLI externes et raccourcis (`vibeforge --voice`, `vibeforge tell`) peuvent s'exécuter.",

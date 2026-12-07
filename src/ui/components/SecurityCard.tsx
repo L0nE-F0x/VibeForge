@@ -36,6 +36,7 @@ const FALLBACK_STATUS: SecurityStatus = {
     backend: "fallback-file",
     storedKeys: [],
     usingFallback: true,
+    foundButUnused: false,
   },
   privacyMode: false,
   strictOffline: false,

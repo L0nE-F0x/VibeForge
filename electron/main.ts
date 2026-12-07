@@ -24,6 +24,7 @@ import { clearOldDownloadCopies } from "./download.js";
 import { deskHost, HostLifecycle } from "./host-lifecycle.js";
 import { answerTalk, registerIpc } from "./ipc.js";
 import { Keyring } from "./keyring.js";
+import { choosePasswordStore, hasSealedSecrets } from "./keyring-select.js";
 import { MainContext } from "./main-context.js";
 import { desktopNotifier } from "./notify.js";
 import { Quit } from "./quit.js";
@@ -96,6 +97,16 @@ const copyInstall = installKind(appRoot, {
   checkout: fs.existsSync(path.join(appRoot, ".git")),
 });
 if (process.platform === "linux") app.commandLine.appendSwitch("class", "vibeforge");
+// A real keyring for safeStorage where Chromium would settle for none (Hyprland, Sway and other
+// desktops it doesn't know), decided here because it can't change once Electron is ready. Every
+// way VibeForge starts comes through this line: the launcher, Start at login, and a restart.
+const keyringChoice = choosePasswordStore({
+  platform: process.platform,
+  env: process.env,
+  argv: process.argv,
+  hasSealedSecrets: hasSealedSecrets(roots.configRoot),
+});
+if (keyringChoice.store) app.commandLine.appendSwitch("password-store", keyringChoice.store);
 const dbg = debugSwitch(process.env, copyInstall);
 if (dbg && "refused" in dbg) log.warn(dbg.refused);
 else if (dbg) {
@@ -170,7 +181,7 @@ const security = new SecurityController({
   clearDockData: () => dock.clearData(),
   getSystemIdleTime: () => (app.isReady() ? powerMonitor.getSystemIdleTime() : 0),
   getSessionIdleTime: () => sessionWatch.idleSeconds(),
-  keyring: new Keyring({ configRoot: roots.configRoot, log }),
+  keyring: new Keyring({ configRoot: roots.configRoot, log, found: keyringChoice.found }),
   systemAuth: new SystemAuth(),
 });
 ctx.setLockCheck(() => security.isLocked());

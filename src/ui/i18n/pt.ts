@@ -2934,6 +2934,7 @@ export const pt: Catalog = {
   "security.keyring.fallback": "Arquivo local 0o600 de reserva",
   "security.keyring.activeHint": "Segredos locais como o código de pareamento do celular são criptografados pelo chaveiro do sistema.",
   "security.keyring.fallbackHint": "Nenhum chaveiro de desktop foi detectado; segredos locais permanecem em arquivos restritos ao dono (0o600).",
+  "security.keyring.unusableHint": "Um chaveiro do sistema foi encontrado, mas não pôde ser usado (talvez esteja bloqueado); segredos locais permanecem em arquivos restritos ao dono (0o600). Desbloqueie-o e inicie o VibeForge de novo para usá-lo.",
   "security.surfaces.title": "Superfícies externas e higiene de rede",
   "security.socket.label": "Socket de controle",
   "security.socket.hint": "Controla quais comandos externos de CLI e atalhos (`vibeforge --voice`, `vibeforge tell`) podem rodar.",

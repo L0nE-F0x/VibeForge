@@ -696,6 +696,23 @@ describe("Step-Up Auth enforcement, Emergency Lockdown, and OS Keyring sealing",
     expect(fs.readFileSync(path.join(h.configRoot, "settings.json"), "utf8")).toContain(KEYRING_TOKEN_SENTINEL);
   });
 
+  it("moves a pairing code already saved in plain text into the keyring the first time one is usable", async () => {
+    const h = makeHarness({ keyringAvailable: true });
+    // As earlier versions left it on Hyprland, where no keyring was ever chosen: the code itself in settings.json.
+    const plain = h.service.saveSettings({ companion: { enabled: true } }).companion.token;
+    const file = path.join(h.configRoot, "settings.json");
+    expect(plain).toMatch(/^vf_[0-9a-f]{32}$/);
+    expect(fs.readFileSync(file, "utf8")).toContain(plain);
+
+    await h.security.initialize();
+    const raw = fs.readFileSync(file, "utf8");
+    expect(raw).toContain(KEYRING_TOKEN_SENTINEL);
+    expect(raw).not.toContain(plain);
+    // The same code still pairs: phones already paired keep working.
+    expect(h.security.resolveCompanionToken(h.service.getSettings().companion.token)).toBe(plain);
+    expect(((await h.dispatch("settings.get")) as ReturnType<typeof defaultSettings>).companion.token).toBe(plain);
+  });
+
   it("seals Viby's web search key in the keyring, never shows it to the window again, and clears it", async () => {
     const h = makeHarness({ keyringAvailable: true });
     const current = h.service.getSettings().orchestrator;

@@ -2935,6 +2935,7 @@ export const ja: Catalog = {
   "security.keyring.fallback": "ローカル 0o600 ファイル（代替）",
   "security.keyring.activeHint": "スマートフォン連携コードなどのローカル秘密情報はシステムのキーリングで暗号化されます。",
   "security.keyring.fallbackHint": "デスクトップキーリングが検出されないため、設定フォルダ内の所有者専用 (0o600) ファイルに保存されます。",
+  "security.keyring.unusableHint": "システムのキーリングは見つかりましたが、使用できませんでした（ロックされている可能性があります）。そのため、設定フォルダ内の所有者専用 (0o600) ファイルに保存されます。ロックを解除して VibeForge を起動し直すと使用されます。",
   "security.surfaces.title": "外部サーフェスとネットワーク保護",
   "security.socket.label": "コントロールソケット",
   "security.socket.hint": "外部の CLI やキーバインド（`vibeforge --voice`、`vibeforge tell`）で許可する操作を制御します。",

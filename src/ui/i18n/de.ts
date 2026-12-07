@@ -2934,6 +2934,7 @@ export const de: Catalog = {
   "security.keyring.fallback": "Lokale 0o600-Datei (Fallback)",
   "security.keyring.activeHint": "Lokale Geheimnisse wie der Telefon-Kopplungscode werden über deinen System-Schlüsselbund verschlüsselt.",
   "security.keyring.fallbackHint": "Kein Desktop-Schlüsselbund erkannt; lokale Geheimnisse bleiben in geschützten (0o600) Dateien im Konfigurationsordner.",
+  "security.keyring.unusableHint": "Ein System-Schlüsselbund wurde gefunden, ließ sich aber nicht verwenden (möglicherweise gesperrt); lokale Geheimnisse bleiben in geschützten (0o600) Dateien im Konfigurationsordner. Entsperre ihn und starte VibeForge neu, um ihn zu nutzen.",
   "security.surfaces.title": "Externe Schnittstellen & Netzwerkhygiene",
   "security.socket.label": "Steuerungs-Socket",
   "security.socket.hint": "Steuert, welche externen CLI- und Tastenkürzel-Befehle (`vibeforge --voice`, `vibeforge tell`) ausgeführt werden dürfen.",

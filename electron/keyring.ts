@@ -21,6 +21,11 @@ export interface SafeStorageLike {
 
 export interface KeyringOptions {
   configRoot: string;
+  /**
+   * What the session's Secret Service said before Electron was ready (keyring-select.ts), where it
+   * was asked: "unknown" on desktops where Chromium picks its keyring by itself.
+   */
+  found?: "unlocked" | "locked" | "none" | "unknown";
   /** Supplied after `app.whenReady()` in Electron, or injected in tests. */
   safeStorage?: SafeStorageLike | null;
   platform?: NodeJS.Platform;
@@ -59,12 +64,16 @@ export class Keyring {
   private initialized = false;
   private available = false;
   private backend: KeyringBackend = "fallback-file";
+  private readonly found: "unlocked" | "locked" | "none" | "unknown";
+  /** A keyring exists but isn't the one in use: locked, or it failed when tried. */
+  private unusable = false;
 
   constructor(opts: KeyringOptions) {
     this.file = path.join(opts.configRoot, KEYRING_FILE);
     this.platform = opts.platform ?? process.platform;
     this.storage = opts.safeStorage ?? null;
     this.log = opts.log;
+    this.found = opts.found ?? "unknown";
   }
 
   /**
@@ -98,6 +107,9 @@ export class Keyring {
     if (!encryptionAvailable) {
       this.available = false;
       this.backend = backend === "basic_text" ? "basic_text" : "fallback-file";
+      // A keyring answered on the bus, or Chromium chose a real one, and still no key came out of it.
+      this.unusable = this.found === "locked" || this.found === "unlocked" || (this.platform === "linux" && VALID_LINUX_BACKENDS.has(backend));
+      if (this.unusable) this.log?.warn("Keyring: a system keyring was found but could not be used (it may be locked); local secrets stay in owner-only files");
       return this.status();
     }
     if (this.platform === "linux") {
@@ -109,8 +121,25 @@ export class Keyring {
         return this.status();
       }
     }
+    // Tried once for real: a keyring that says yes and then fails would lose what is sealed in it.
+    let why = "it gave back something else";
+    let sealed = false;
+    try {
+      sealed = api.decryptString(api.encryptString("vibeforge")) === "vibeforge";
+    } catch (error) {
+      why = describeError(error).split("\n")[0];
+    }
+    if (!sealed) {
+      this.available = false;
+      this.backend = "fallback-file";
+      this.unusable = true;
+      this.log?.warn(`Keyring: the system keyring could not seal a test value (${why}); local secrets stay in owner-only files`);
+      return this.status();
+    }
     this.available = true;
     this.backend = backend;
+    this.unusable = false;
+    this.log?.info(`Keyring: local secrets are sealed with the system keyring (${backend})`);
     return this.status();
   }
 
@@ -200,6 +229,7 @@ export class Keyring {
       backend: this.backend,
       storedKeys: active ? this.storedKeys() : [],
       usingFallback: !active,
+      foundButUnused: !active && this.unusable,
     };
   }
 

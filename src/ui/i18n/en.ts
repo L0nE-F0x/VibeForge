@@ -2948,6 +2948,7 @@ export const en = {
   "security.keyring.fallback": "Local 0o600 file fallback",
   "security.keyring.activeHint": "Local secrets such as the Phone pairing code are encrypted with your system keyring.",
   "security.keyring.fallbackHint": "No desktop keyring was detected, so local secrets stay in owner-only (0o600) files under your config folder.",
+  "security.keyring.unusableHint": "A system keyring was found but could not be used (it may be locked), so local secrets stay in owner-only (0o600) files under your config folder. Unlock it and start VibeForge again to use it.",
   "security.surfaces.title": "External surfaces & network hygiene",
   "security.socket.label": "Control socket",
   "security.socket.hint": "Controls what external CLI and keybinding commands (`vibeforge --voice`, `vibeforge tell`) may run.",
