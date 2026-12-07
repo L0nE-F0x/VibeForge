@@ -167,8 +167,8 @@ const CONTROLLABLE_SETTINGS: Record<string, ControllableSettingSpec> = {
   "security.protectedPaths": {
     key: "security.protectedPaths",
     sampleValue: "~/.kube, *.key",
-    seedForInspect: (svc) => svc.saveSettings({ security: { protectedPaths: [...DEFAULT_PROTECTED_PATHS, "~/.kube"] } }),
-    inspectExpect: /protectedPaths=\[[^\]]*~\/\.kube/,
+    seedForInspect: (svc) => svc.saveSettings({ security: { protectedPaths: [...DEFAULT_PROTECTED_PATHS, "~/.vault"] } }),
+    inspectExpect: /protectedPaths=\[[^\]]*~\/\.vault/,
     verifyApplied: (svc) => JSON.stringify(svc.getSettings().security.protectedPaths) === JSON.stringify(["~/.kube", "*.key"]),
   },
   "security.lockEnabled": {
