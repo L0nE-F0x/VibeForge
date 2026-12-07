@@ -1,6 +1,6 @@
-import { BookOpen, Check, FileText, History, Pencil, Plus, Square, SquareTerminal, Trash2, X } from "lucide-react";
+import { BookOpen, Check, FileText, History, Monitor, Pencil, Plus, Square, SquareTerminal, Trash2, X } from "lucide-react";
 import { useContext, useEffect, useState } from "react";
-import { call, useLive, useOrchestrator, useWorkspaces } from "../../api.js";
+import { call, useLive, useOrchestrator, useRemoteMachines, useWorkspaces } from "../../api.js";
 import { tipProps } from "../../components/Tooltip.js";
 import { Button, Input, Popover, Sheet } from "../../components/ui.js";
 import { useT } from "../../i18n/index.js";
@@ -233,6 +233,34 @@ export function ThreadsButton() {
         </Popover>
       )}
     </>
+  );
+}
+
+/** Header chip to jump straight from Viby to the Remote desktop & sessions view. */
+export function RemoteButton() {
+  const t = useT();
+  const { go } = useNav();
+  const leaveBar = useContext(LeaveBar);
+  const machines = useRemoteMachines().data ?? [];
+  const working = machines.some((item) => item.state === "working");
+  const waiting = machines.some((item) => item.state === "waiting");
+  const online = machines.some((item) => item.state === "working" || item.state === "waiting" || item.state === "idle");
+
+  return (
+    <button
+      type="button"
+      className={`viby-chip remote-open-pill${working || waiting ? " working" : ""}`}
+      aria-label={t("remote.openFromViby")}
+      {...tipProps(t("remote.openFromVibyTip"))}
+      onClick={() => {
+        leaveBar?.();
+        go({ view: "remote" });
+      }}
+    >
+      <Monitor size={12} />
+      {online && <span className={`viby-dot${working || waiting ? " working" : ""}`} aria-hidden />}
+      <span>{machines.length > 0 ? `${t("remote.openFromViby")} · ${machines.length}` : t("remote.openFromViby")}</span>
+    </button>
   );
 }
 

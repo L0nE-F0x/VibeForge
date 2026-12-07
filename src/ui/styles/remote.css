@@ -1,0 +1,553 @@
+/* ------------------------------------------------------------------ Remote Desktop & Sessions View */
+
+.remote-view {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  background: var(--bg);
+}
+
+.remote-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 6px 12px;
+  background: var(--bg-dark);
+  border-bottom: 1px solid var(--line);
+}
+
+.remote-bar-title {
+  font-family: var(--font-display);
+  font-size: var(--fs-md);
+}
+
+.remote-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  min-width: 0;
+}
+
+.remote-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.remote-tab {
+  display: inline-flex;
+  align-items: stretch;
+  border: 1px solid var(--line);
+  background: var(--fill);
+  transition: border-color 0.12s, background 0.12s;
+  flex: none;
+}
+
+.remote-tab:hover {
+  border-color: var(--hover-line);
+  background: var(--hover-fill);
+}
+
+.remote-tab.active {
+  border-color: var(--sel-line);
+  background: var(--sel-fill);
+}
+
+.remote-tab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 28px;
+  padding: 0 9px;
+  border: 0;
+  background: transparent;
+  color: var(--fg);
+  font-size: var(--fs-sm);
+  max-width: 280px;
+}
+
+.remote-tab-name {
+  font-weight: 600;
+  max-width: 150px;
+}
+
+.remote-tab-state {
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+}
+
+.remote-tab-more {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  border: 0;
+  border-left: 1px solid var(--line);
+  background: transparent;
+  color: var(--fg-3);
+}
+
+.remote-tab-more:hover {
+  color: var(--accent);
+  background: var(--hover-fill);
+}
+
+.remote-tab-edit {
+  min-width: 210px;
+}
+
+.remote-tab-edit .input {
+  height: 26px;
+  font-size: var(--fs-sm);
+}
+
+/* Status dots */
+.remote-dot {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  background: var(--fg-3);
+}
+
+.remote-dot.working {
+  background: var(--accent);
+  box-shadow: var(--ember-low);
+}
+
+.remote-dot.waiting {
+  background: var(--yellow);
+  box-shadow: var(--ember-low);
+}
+
+.remote-dot.idle {
+  background: var(--green);
+}
+
+.remote-dot.locked {
+  background: var(--yellow);
+}
+
+.remote-dot.unpaired {
+  background: var(--red);
+}
+
+.remote-dot.offline {
+  background: var(--fg-3);
+  opacity: 0.55;
+}
+
+.remote-offline-banner {
+  flex: none;
+  padding: 8px 12px 0;
+}
+
+/* Empty & Pairing UI */
+.remote-empty-wrap {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: grid;
+  place-items: center;
+  padding: 28px 20px;
+}
+
+.remote-empty-inner {
+  width: 100%;
+  max-width: 540px;
+}
+
+.remote-empty-hero {
+  text-align: center;
+}
+
+.remote-empty-pair-card {
+  padding: 18px;
+}
+
+.remote-suggested {
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  background: var(--fill);
+}
+
+.remote-suggested-row {
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  background: var(--bg-dark);
+}
+
+.remote-pair-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+@media (max-width: 640px) {
+  .remote-pair-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Workspace split: Canvas stage on the left, Collapsible Drawer on the right */
+.remote-workspace {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  overflow: hidden;
+}
+
+.remote-stage-col {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-deep);
+}
+
+.remote-stage-col.is-fullscreen {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  background: var(--bg-deep);
+}
+
+.remote-toolbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--line);
+}
+
+.remote-conn-label {
+  font-size: var(--fs-sm);
+  font-weight: 600;
+}
+
+.remote-wm-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 14px;
+  padding: 5px 10px;
+  background: var(--bg-dark);
+  border-bottom: 1px solid var(--line);
+}
+
+.remote-mod-pill,
+.remote-ws-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 8px;
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  color: var(--fg-2);
+  background: var(--fill);
+  border: 1px solid var(--line);
+  transition: border-color 0.12s, background 0.12s, color 0.12s;
+}
+
+.remote-mod-pill:not(:disabled):hover,
+.remote-ws-pill:not(:disabled):hover {
+  border-color: var(--hover-line);
+  background: var(--hover-fill);
+  color: var(--accent);
+}
+
+.remote-mod-pill.active,
+.remote-ws-pill.active {
+  border-color: var(--sel-line);
+  background: var(--sel-fill);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.remote-mod-pill.locked {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 26%, transparent);
+  color: var(--fg);
+  box-shadow: var(--ember-low);
+}
+
+.remote-mod-lock-dot {
+  width: 5px;
+  height: 5px;
+  background: var(--accent-2);
+}
+
+.remote-canvas-stage {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: #050506;
+  outline: none;
+}
+
+.remote-canvas-stage:focus-visible {
+  box-shadow: inset 0 0 0 1px var(--focus-line);
+}
+
+.remote-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: crosshair;
+  touch-action: none;
+}
+
+.remote-canvas.read-only {
+  cursor: default;
+}
+
+.remote-stage-overlay {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: color-mix(in srgb, var(--bg-deep) 78%, transparent);
+}
+
+.remote-status-card {
+  width: 100%;
+  max-width: 420px;
+  padding: 16px;
+}
+
+/* Right Collapsible Drawer */
+.remote-drawer {
+  flex: none;
+  width: 360px;
+  max-width: 45vw;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  border-left: 1px solid var(--line);
+}
+
+.remote-drawer-tabs {
+  flex: none;
+  padding: 6px 10px 0;
+  background: var(--bg-dark);
+  border-bottom: 1px solid var(--line);
+}
+
+.remote-tab-badge {
+  display: inline-grid;
+  place-items: center;
+  min-width: 16px;
+  height: 15px;
+  padding: 0 4px;
+  font-size: 10px;
+  font-weight: 700;
+  background: var(--sel-fill);
+  border: 1px solid var(--sel-line);
+  color: var(--accent);
+}
+
+.remote-drawer-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.remote-pane-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px;
+}
+
+.remote-drawer-empty {
+  padding: 28px 14px;
+  text-align: center;
+  font-size: var(--fs-sm);
+}
+
+.remote-launch-card {
+  padding: 10px;
+}
+
+.remote-ws-head {
+  padding: 2px 2px 0;
+}
+
+.remote-session-card {
+  border: 1px solid var(--line);
+  background: var(--fill);
+}
+
+.remote-session-card.expanded {
+  border-color: var(--line-2);
+  background: var(--bg-dark);
+}
+
+.remote-session-head {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 9px;
+  border: 0;
+  background: transparent;
+  color: var(--fg);
+  font-size: var(--fs-sm);
+}
+
+.remote-session-head:hover {
+  background: var(--hover-fill);
+}
+
+.remote-session-body {
+  padding: 0 9px 9px;
+  border-top: 1px solid var(--line);
+}
+
+.remote-term-tail {
+  margin: 8px 0 0;
+  padding: 8px;
+  max-height: 220px;
+  overflow: auto;
+  background: var(--term-bg);
+  border: 1px solid var(--line);
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
+}
+
+.remote-key-btn,
+.remote-nudge-chip {
+  height: 22px;
+  padding: 0 7px;
+  font-size: var(--fs-xs);
+  background: var(--fill);
+  border: 1px solid var(--line);
+  color: var(--fg-2);
+}
+
+.remote-key-btn:hover,
+.remote-nudge-chip:hover {
+  border-color: var(--hover-line);
+  background: var(--hover-fill);
+  color: var(--accent);
+}
+
+.remote-nudge-chip {
+  max-width: 160px;
+}
+
+/* Remote Viby Tab */
+.remote-viby-pane {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.remote-viby-head {
+  flex: none;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+.remote-viby-turns {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px;
+}
+
+.remote-turn {
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  background: var(--fill);
+  font-size: var(--fs-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.remote-turn.you {
+  background: var(--sel-fill);
+  border-color: var(--sel-line);
+}
+
+.remote-turn-text {
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
+}
+
+.remote-step-row {
+  padding: 4px 6px;
+  background: var(--bg-dark);
+  border: 1px solid var(--line);
+}
+
+.remote-viby-thinking {
+  padding: 6px 8px;
+}
+
+.remote-viby-composer {
+  flex: none;
+  padding: 8px 10px;
+  border-top: 1px solid var(--line);
+  background: var(--bg-dark);
+}
+
+.remote-viby-composer .textarea {
+  min-height: 52px;
+  max-height: 140px;
+}
+
+.remote-viby-thumb {
+  position: relative;
+  width: 54px;
+  height: 38px;
+  border: 1px solid var(--line-2);
+  background: var(--bg-deep);
+  overflow: hidden;
+}
+
+.remote-viby-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.remote-viby-thumb-clear {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--line-2);
+  background: color-mix(in srgb, var(--bg-deep) 88%, transparent);
+  color: var(--fg);
+}
+
+.remote-viby-thumb-clear:hover {
+  color: var(--red);
+  border-color: var(--red);
+}
