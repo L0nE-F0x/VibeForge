@@ -75,6 +75,10 @@ export interface SyncMachine {
   connected: boolean;
   /** ISO; "" when it has never connected. */
   lastSeen: string;
+  /** Validated Tailscale Serve `https://<machine>.<tailnet>.ts.net` origin when Phone & remote is on there. */
+  remoteUrl?: string;
+  /** Whether Remote Screen is turned on there, alongside `remoteUrl`. */
+  remoteScreen?: boolean;
 }
 
 /** Another machine that asked to pair and waits for a yes here. */

@@ -7,7 +7,7 @@ import type { PeerUsageInput, UsageLocalSnapshot } from "../usage.js";
 import { ConflictStore, copiesIn, walkCopies, type ConflictRecord, type FoundCopy } from "./conflicts.js";
 import { hideSyncFiles, inHistory, mergeSaved, prepareRepo, repoKind, rescueRepo, type MergeResult } from "./git-rescue.js";
 import { DELETE_GRACE_MS, LibrarySync, type ItemKind, type LibraryHost, type LibraryView, type Peer } from "./library.js";
-import { buildLink, cleanName, readLink, safeHint, settleWithLink, writeLink, type LinkOffer } from "./link.js";
+import { buildLink, cleanName, cleanSyncRemoteUrl, readLink, safeHint, settleWithLink, writeLink, type LinkOffer } from "./link.js";
 import { deviceId, dialAddress, folderType, hostPort, ignoreLines, isOurFolder, linkFolderId, mergeIgnoreFile, newFolderId, pairingCode, parsePairingCode, shortId, SYNC_PORT, withoutIgnoreBlock, type SyncMode } from "./protocol.js";
 import { SyncStateFile, type MachineRecord, type ShareRecord, type SyncState } from "./state.js";
 import type { EngineEvent, EngineFolder, ShareState, SyncConflict, SyncEngine, SyncMachine, SyncOffer, SyncRequest, SyncShare } from "./types.js";
@@ -50,6 +50,8 @@ export interface SyncDeskHost {
   library?: LibraryHost;
   /** Local token usage ledger, for pooling token counts across paired machines when turned on. */
   usage?: UsageSyncHost;
+  /** Tailscale Serve address and Remote Screen state, advertised to paired machines when Phone & remote is on. */
+  remoteAccess?: () => { url: string | null; screen: boolean } | null;
 }
 
 export interface SyncDeskView {
@@ -91,6 +93,7 @@ export class SyncDesk {
   private chain: Promise<unknown> = Promise.resolve();
   private readonly offers = new Map<string, { machineId: string; offer: LinkOffer }>();
   private readonly peerLive = new Map<string, string[]>();
+  private readonly peerRemote = new Map<string, { url: string; screen: boolean }>();
   /** Shares the other machine has taken up. */
   private readonly accepted = new Set<string>();
   private readonly dirs = new Map<string, Set<string>>();
@@ -107,6 +110,8 @@ export class SyncDesk {
   private readonly quiet = new Map<string, number>();
   /** The name this machine last gave the engine and its notes. */
   private named = "";
+  /** The `remoteUrl|remoteScreen` pair last written into this machine's notes. */
+  private remotePublished = "";
   /** The least time between two writes of this machine's token counts for the paired machines. Tests shorten it. */
   usagePublishEveryMs = USAGE_PUBLISH_EVERY_MS;
   /** When those counts were last written out (or withdrawn), and whether pooling was on then. */
@@ -187,6 +192,8 @@ export class SyncDesk {
     this.gitPending.clear();
     this.offers.clear();
     this.peerLive.clear();
+    this.peerRemote.clear();
+    this.remotePublished = "";
     this.accepted.clear();
   }
 
@@ -295,13 +302,34 @@ export class SyncDesk {
     }
   }
 
+  private currentRemote(): { url: string | null; screen: boolean; key: string } {
+    const raw = this.host.remoteAccess?.() ?? null;
+    const url = raw?.url ? cleanSyncRemoteUrl(raw.url) : null;
+    const screen = Boolean(url && raw?.screen === true);
+    return { url, screen, key: url ? `${url}|${screen ? "1" : "0"}` : "" };
+  }
+
   /** Writes what this machine tells each paired one, when it changed. */
   private publish(): void {
     const engine = this.engine;
     if (!engine) return;
     const state = this.stateFile.read();
+    const remote = this.currentRemote();
+    this.remotePublished = remote.key;
     for (const machine of state.machines) {
-      const link = buildLink({ id: engine.id, name: this.host.machineName(), addresses: this.host.addresses() }, state, machine.id, this.live, this.host.home);
+      const link = buildLink(
+        {
+          id: engine.id,
+          name: this.host.machineName(),
+          addresses: this.host.addresses(),
+          remoteUrl: remote.url,
+          remoteScreen: remote.screen,
+        },
+        state,
+        machine.id,
+        this.live,
+        this.host.home,
+      );
       try {
         fs.mkdirSync(this.linkDir(machine.id), { recursive: true });
         writeLink(path.join(this.linkDir(machine.id), `${engine.id}.json`), link);
@@ -318,12 +346,20 @@ export class SyncDesk {
     let again = false;
     for (const machine of this.stateFile.read().machines) {
       const link = readLink(path.join(this.linkDir(machine.id), `${machine.id}.json`), machine.id);
-      if (!link) continue;
+      if (!link) {
+        this.peerRemote.delete(machine.id);
+        continue;
+      }
       if (link.gone) {
         // It unpaired: the same happens here, without asking it again.
         await this.forget(machine.id);
         this.host.notify({ title: "VibeForge", body: `${link.name || machine.name} unpaired from this machine. What synced with it has stopped; the files stay.` });
         continue;
+      }
+      if (link.remoteUrl) {
+        this.peerRemote.set(machine.id, { url: link.remoteUrl, screen: link.remoteScreen === true });
+      } else {
+        this.peerRemote.delete(machine.id);
       }
       const settled = settleWithLink(this.stateFile.read(), engine.id, machine.id, link);
       let state = settled.state;
@@ -519,14 +555,14 @@ export class SyncDesk {
       const labels = sessions.filter((session) => inside(share.path, session.programCwd || session.cwd)).map((session) => session.program || (session.kind === "shell" ? "Shell" : session.title));
       if (labels.length) next[share.folderId] = [...new Set(labels)].sort();
     }
-    if (JSON.stringify(next) === JSON.stringify(this.live)) return;
+    if (JSON.stringify(next) === JSON.stringify(this.live) && this.currentRemote().key === this.remotePublished) return;
     this.live = next;
     if (this.engine) void this.run(async () => this.publish());
   }
 
   // ------------------------------------------------------------------ machines
 
-  /** Settings changed: a new name for this machine (or usage pooling) reaches the engine and paired machines. */
+  /** Settings changed: a new name for this machine (or usage pooling, or remote access) reaches the engine and paired machines. */
   renamed(): Promise<void> {
     return this.run(async () => {
       const engine = this.engine;
@@ -536,6 +572,8 @@ export class SyncDesk {
       if (nameChanged) {
         await engine.setName(name);
         this.named = name;
+      }
+      if (nameChanged || this.currentRemote().key !== this.remotePublished) {
         this.publish();
       }
       // Pooling switched on or off, or a new name to put on the counts: now, not at the next turn of the clock.
@@ -545,6 +583,14 @@ export class SyncDesk {
         this.host.usageChanged?.();
       }
       if (nameChanged) this.host.changed();
+    });
+  }
+
+  /** Local Phone & remote Tailscale Serve state changed: rewrites paired link files if what is advertised changed. */
+  remoteChanged(): Promise<void> {
+    return this.run(async () => {
+      if (!this.engine) return;
+      if (this.currentRemote().key !== this.remotePublished) this.publish();
     });
   }
 
@@ -639,6 +685,7 @@ export class SyncDesk {
   /** Drops a machine and everything shared with it. */
   private async forget(id: string): Promise<void> {
     if (!deviceId(id)) return;
+    this.peerRemote.delete(id);
     for (const share of this.stateFile.read().shares.filter((item) => item.machineId === id)) {
       this.conflicts.forgetFolder(share.folderId);
       this.peerLive.delete(share.folderId);
@@ -953,12 +1000,16 @@ export class SyncDesk {
       at: record.at,
     }));
     const connections = engine ? await engine.connections().catch(() => ({}) as Awaited<ReturnType<SyncEngine["connections"]>>) : {};
-    const machines: SyncMachine[] = state.machines.map((machine: MachineRecord) => ({
-      id: machine.id,
-      name: machine.name,
-      connected: connections[machine.id]?.connected ?? false,
-      lastSeen: connections[machine.id]?.lastSeen ?? "",
-    }));
+    const machines: SyncMachine[] = state.machines.map((machine: MachineRecord) => {
+      const peerRemote = this.peerRemote.get(machine.id);
+      return {
+        id: machine.id,
+        name: machine.name,
+        connected: connections[machine.id]?.connected ?? false,
+        lastSeen: connections[machine.id]?.lastSeen ?? "",
+        ...(peerRemote ? { remoteUrl: peerRemote.url, remoteScreen: peerRemote.screen } : {}),
+      };
+    });
     const shares: SyncShare[] = [];
     for (const share of state.shares) {
       const status = engine && !this.missing.has(share.folderId) ? await engine.folderStatus(share.folderId).catch(() => null) : null;
