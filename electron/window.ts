@@ -7,7 +7,7 @@ import type { Dock } from "./dock.js";
 import { guardSession, guardWebContents, isAppPage, relaunchArgs } from "./guards.js";
 import type { MainContext } from "./main-context.js";
 import type { Notify } from "./notify.js";
-import { PageRecovery } from "./page-recovery.js";
+import { pageGoneLevel, PageRecovery } from "./page-recovery.js";
 import type { Quit } from "./quit.js";
 import { isDevToolsInput, type SecurityController } from "./security.js";
 import type { TrayController } from "./tray-controller.js";
@@ -157,7 +157,9 @@ export class MainWindow {
     // Notices wait for the page that loads next.
     win.webContents.on("did-start-loading", () => ctx.pageGone());
     win.webContents.on("render-process-gone", (_event, details) => {
-      log.error(`The window's page stopped: ${details.reason} (exit code ${details.exitCode})`);
+      const level = pageGoneLevel(details.reason, ctx.quitting || win.isDestroyed());
+      if (level === "error") log.error(`The window's page stopped: ${details.reason} (exit code ${details.exitCode})`);
+      else if (level === "info") log.info(`The window's page ended: ${details.reason}`);
       ctx.pageGone();
       hung?.abort();
       if (ctx.quitting || win.isDestroyed()) return;

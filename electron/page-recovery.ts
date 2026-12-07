@@ -11,6 +11,16 @@ export const PAGE_RELOADS = 3;
 /** What to do when the page has gone: nothing (it closed normally), reload it, or ask. */
 export type PageGoneStep = "ignore" | "reload" | "ask";
 
+/**
+ * How loudly the log says the page has gone: an error when it stopped on its own; a note when it
+ * ended cleanly with the window still there; nothing when it ended cleanly because VibeForge is
+ * quitting or the window closed, which is every ordinary exit.
+ */
+export function pageGoneLevel(reason: string, leaving: boolean): "error" | "info" | null {
+  if (reason !== "clean-exit") return "error";
+  return leaving ? null : "info";
+}
+
 export class PageRecovery {
   private readonly crashes = new CrashCount();
 
