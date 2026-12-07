@@ -333,9 +333,21 @@ describe("Centralized risk classification and approval policy", () => {
     });
     expect("networkOn" in offResolved.action!).toBe(false);
 
+    // Off sends the coding CLIs back to the cloud, so it waits too, while Local mode is on (or nothing says it isn't).
     const offStep = step({ kind: "settings", target: "local", prompt: "off" });
-    expect(classifyStepRisk(offStep, ctx("go"))).toMatchObject({ risk: "low", category: "safe-action" });
-    expect(holdsForGo(offStep, ctx("go"))).toBe(false);
-    expect(shouldAutoRunPlan([offStep], ctx("go"), { mode: "go" })).toBe(true);
+    const withLocal = (active: boolean): PlanContext => ({
+      ...ctx("go"),
+      settings: {
+        ...baseSettings("go"),
+        local: { enabled: active, active, overrideAgents: false, url: "http://127.0.0.1:8080", model: "", vibyModel: "", viby: "cloud", harness: "auto" },
+      },
+    });
+    expect(classifyStepRisk(offStep, withLocal(true))).toMatchObject({ risk: "high", category: "broad-settings" });
+    expect(shouldAutoRunPlan([offStep], withLocal(true), { mode: "go" })).toBe(false);
+    expect(classifyStepRisk(offStep, ctx("go"))).toMatchObject({ risk: "high", category: "broad-settings" });
+    // Already off: nothing moves.
+    expect(classifyStepRisk(offStep, withLocal(false))).toMatchObject({ risk: "low", category: "safe-action" });
+    expect(holdsForGo(offStep, withLocal(false))).toBe(false);
+    expect(shouldAutoRunPlan([offStep], withLocal(false), { mode: "go" })).toBe(true);
   });
 });

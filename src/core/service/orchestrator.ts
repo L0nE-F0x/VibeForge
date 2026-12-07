@@ -35,6 +35,8 @@ import {
   plannedFolder,
   resolveLocalReflex,
   resolveSettingsStep,
+  engineForPlan,
+  settingsDetailsField,
   sessionGone,
   settingsFingerprint,
   shouldAutoRunPlan,
@@ -798,7 +800,7 @@ export class OrchestratorDesk {
     const memory = boundedVibyMemory(this.core.options.configRoot);
     return {
       workspaces,
-      engines: listedEngines.map((row) => ({ id: row.id, label: row.label, available: row.available, bin: row.bin })),
+      engines: listedEngines.map(engineForPlan),
       ...(defaultEngine ? { defaultEngine } : {}),
       running,
       copies: copies.map((item) => ({ id: item.id, name: item.name, branch: item.branch, workspace: names.get(item.workspaceId) ?? item.workspaceId })),
@@ -868,6 +870,7 @@ export class OrchestratorDesk {
       : pickVoice(voices, all.voice.speaker, all.language === "system" ? "en" : all.language);
 
     const availableThemes = this.listThemesCached();
+    const listens = activeModelPath ? listenLanguage(activeModelPath, all.voice.language) : all.voice.language;
 
     return {
       viby: {
@@ -915,7 +918,9 @@ export class OrchestratorDesk {
           recorder,
           piper: Boolean(piper),
         },
-        language: activeModelPath ? listenLanguage(activeModelPath, all.voice.language) : all.voice.language,
+        language: listens,
+        // An English-only model listens in English whatever is saved: both are said, so a change Viby made isn't taken for one that failed.
+        ...(listens !== all.voice.language ? { pickedLanguage: all.voice.language } : {}),
         talkBack: all.voice.talkBack,
         talkOver: all.voice.talkOver,
         activeSpeaker: activeSpeakerPath ? voiceName(activeSpeakerPath) : "",
@@ -2047,6 +2052,7 @@ export class OrchestratorDesk {
     const nextStep: OrchestratorStep = { ...current, ...clean };
     if (nextStep.kind === "settings") {
       const agents = this.core.store.listAgents().map((item) => ({ id: item.id, name: item.name }));
+      const checked = { engines: this.core.listEngines().map(engineForPlan), agents, settings: this.buildSettingsContext() };
       const resolved = resolveSettingsStep(
         {
           target: nextStep.target,
@@ -2059,13 +2065,13 @@ export class OrchestratorDesk {
           name: nextStep.name,
           options: nextStep.options,
         },
-        {
-          engines: this.core.listEngines().map((row) => ({ id: row.id, label: row.label, available: row.available, bin: row.bin })),
-          agents,
-          settings: this.buildSettingsContext(),
-        },
+        checked,
       );
       nextStep.asked = resolved.asked;
+      // What the card lists under the step follows the edit too.
+      const { details } = settingsDetailsField(resolved.action, checked);
+      if (details) nextStep.details = details;
+      else delete nextStep.details;
     }
     steps[at] = nextStep;
     this.save();
