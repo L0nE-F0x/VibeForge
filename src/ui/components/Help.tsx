@@ -2,6 +2,7 @@ import { BookOpen, Bug, Compass, Download, Globe, Keyboard, Lightbulb, Map as Ma
 import { useCallback, useRef } from "react";
 import type { AppInfo, Engine, Settings } from "../../shared/api.js";
 import { computerText } from "../../shared/computer.js";
+import { diagnosticLog, shortenHome } from "../../shared/diagnostics.js";
 import type { DictateButton } from "../../shared/dictation.js";
 import { scrubSecrets } from "../../shared/secret-scrub.js";
 import { call, useAppInfo, useEngines, useSettings, useUpdate } from "../api.js";
@@ -50,10 +51,15 @@ export function issueUrl(kind: "bug" | "feature", info: AppInfo | undefined, eng
   return `${info?.repo ?? REPO}/issues/new?${params.toString()}`;
 }
 
-/** Versions, a few settings and the end of VibeForge's own log, in English for the bug report. */
+/**
+ * Versions, a few settings and the end of VibeForge's own log, in English for the bug report. It
+ * is pasted in public, so the home folder is written as `~` throughout and the log's lines about
+ * single files in synced workspaces are left out.
+ */
 export async function diagnosticsText(info: AppInfo | undefined, engines: Engine[], settings: Settings | undefined): Promise<string> {
-  const [lines, computer] = await Promise.all([call("app.logTail", 200), call("app.computer").catch(() => null)]);
-  const raw = [
+  const [tail, computer] = await Promise.all([call("app.logTail", 200), call("app.computer").catch(() => null)]);
+  const lines = diagnosticLog(tail, info?.home);
+  const head = [
     "VibeForge diagnostics",
     "",
     environmentText(info, engines),
@@ -64,11 +70,9 @@ export async function diagnosticsText(info: AppInfo | undefined, engines: Engine
       : "Settings: not loaded",
     "",
     ...(computer ? [...computerText(computer), ""] : []),
-    `Last ${lines.length} log lines (${info?.logFile ?? "?"}):`,
-    "```",
-    ...lines,
-    "```",
+    `Last ${tail.length} log lines (${info?.logFile ?? "?"}):`,
   ].join("\n");
+  const raw = [shortenHome(head, info?.home), "```", ...lines, "```"].join("\n");
   const scrubbed = settings?.security.secretScrubbing !== false ? scrubSecrets(raw) : raw;
   return settings?.security.privacyMode ? maskSecrets(scrubbed) : scrubbed;
 }

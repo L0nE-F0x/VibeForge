@@ -603,6 +603,8 @@ export type Topic =
   | "voice"
   | "orchestrator"
   | "sync"
+  /** Token counts pooled from paired machines arrived, went, or were switched on or off. */
+  | "usage"
   /** The Local AI server VibeForge starts: starting, running, stopped, or what it printed. */
   | "localServer"
   /** Security lock, posture, privacy mode, keyring, or audit log changed. */

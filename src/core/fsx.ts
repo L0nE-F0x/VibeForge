@@ -4,6 +4,13 @@ import path from "node:path";
 export interface WriteOptions {
   /** File mode (defaults to `0o600` for VibeForge-owned files). Replaces an existing file's mode too. */
   mode?: number;
+  /**
+   * A folder another computer can put things in (one synced with a paired machine). The file is
+   * written under it and nowhere else, and nothing found on the way is trusted: a symbolic link, or
+   * anything else that isn't a folder, where a folder belongs is removed and a folder made in its
+   * place, and a link where the file itself goes is replaced, never written through.
+   */
+  within?: string;
 }
 
 const ownWriteStamps = new Map<string, string>();
@@ -79,12 +86,15 @@ export function writeTarget(file: string): string {
  */
 export function writeFileAtomic(given: string, text: string, options: WriteOptions = {}): void {
   const mode = options.mode ?? 0o600;
-  const file = writeTarget(given);
+  const shared = options.within !== undefined;
+  const file = options.within !== undefined ? placeInside(options.within, given) : writeTarget(given);
   const folder = path.dirname(file);
-  fs.mkdirSync(folder, { recursive: true });
+  if (!shared) fs.mkdirSync(folder, { recursive: true });
   const temp = path.join(folder, `.${path.basename(file)}.${process.pid}.tmp`);
   try {
-    const fd = fs.openSync(temp, "w", mode);
+    // In a shared folder the temp file's name could hold a link too: it goes, and "wx" refuses one put back since.
+    if (shared) fs.rmSync(temp, { force: true });
+    const fd = fs.openSync(temp, shared ? "wx" : "w", mode);
     try {
       fs.writeFileSync(fd, text);
       // The umask, or a temp file left by a crash, would otherwise decide.
@@ -104,6 +114,87 @@ export function writeFileAtomic(given: string, text: string, options: WriteOptio
   for (const full of new Set([path.resolve(given), file])) {
     ownDeletes.delete(full);
     if (stamp) rememberBounded(ownWriteStamps, full, stamp);
+  }
+}
+
+function lstat(file: string): fs.Stats | null {
+  try {
+    return fs.lstatSync(file);
+  } catch {
+    return null;
+  }
+}
+
+/** `given` as a path under `root`, split into the folders on the way and the name itself; null when it isn't under it. */
+function stepsInside(root: string, given: string): { base: string; file: string; folders: string[] } | null {
+  const base = path.resolve(root);
+  const file = path.resolve(given);
+  const relative = path.relative(base, file);
+  if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) return null;
+  const folders: string[] = [];
+  let cursor = base;
+  for (const part of relative.split(path.sep).slice(0, -1)) {
+    cursor = path.join(cursor, part);
+    folders.push(cursor);
+  }
+  return { base, file, folders };
+}
+
+/**
+ * Where a write to `given` lands in a folder shared with another computer (WriteOptions.within):
+ * the path itself, with every folder between `root` and it a real folder by the time this returns.
+ * Throws when the path isn't under `root`, when `root` is itself a link, or when a folder sits
+ * where the file goes.
+ */
+function placeInside(root: string, given: string): string {
+  const steps = stepsInside(root, given);
+  if (!steps) throw new Error("Refusing to write outside a shared folder.");
+  fs.mkdirSync(steps.base, { recursive: true });
+  if (!lstat(steps.base)?.isDirectory()) throw new Error("Refusing to write through a symbolic link.");
+  for (const folder of steps.folders) {
+    const stat = lstat(folder);
+    if (stat?.isDirectory()) continue;
+    // Removing a link removes the link, not what it points to.
+    if (stat) fs.rmSync(folder, { force: true });
+    fs.mkdirSync(folder, { mode: 0o700 });
+  }
+  if (lstat(steps.file)?.isDirectory()) throw new Error("Refusing to write over a folder.");
+  return steps.file;
+}
+
+/**
+ * Removes a file VibeForge keeps in a folder shared with another computer. Only the name itself,
+ * reached through real folders: a link on the way means the file isn't there, and nothing behind
+ * the link is touched.
+ */
+export function removeInside(given: string, root: string): void {
+  const steps = stepsInside(root, given);
+  if (!steps || !lstat(steps.base)?.isDirectory()) return;
+  for (const folder of steps.folders) if (!lstat(folder)?.isDirectory()) return;
+  const stat = lstat(steps.file);
+  if (stat && !stat.isDirectory()) fs.rmSync(steps.file, { force: true });
+}
+
+/**
+ * The text of a regular file no larger than `maxBytes`; null for anything else. For files another
+ * computer can put in a shared folder: a symbolic link there is not followed (it could point at any
+ * file of this machine's, or at a device that never ends), and a pipe is not waited on.
+ */
+export function readPlainFile(file: string, maxBytes: number): string | null {
+  let fd: number;
+  try {
+    fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+  } catch {
+    return null;
+  }
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || stat.size <= 0 || stat.size > maxBytes) return null;
+    return fs.readFileSync(fd, "utf8");
+  } catch {
+    return null;
+  } finally {
+    fs.closeSync(fd);
   }
 }
 

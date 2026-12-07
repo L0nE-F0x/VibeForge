@@ -7,6 +7,7 @@ import {
   DISCOVERY_PORT,
   folderType,
   hostPort,
+  gitignoredOutput,
   ignoreLines,
   isOurFolder,
   isSyncMode,
@@ -112,11 +113,50 @@ describe("sync: folders", () => {
   });
 
   it("keeps heavy folders, conflict copies and this machine's git bookkeeping out", () => {
+    const always = [
+      "(?d)node_modules",
+      "(?d)target",
+      "(?d).venv",
+      "(?d)__pycache__",
+      "(?d).pytest_cache",
+      "(?d).mypy_cache",
+      "(?d).ruff_cache",
+      "(?d).next",
+      "(?d).nuxt",
+      "(?d).turbo",
+      "(?d).parcel-cache",
+      "(?d).gradle",
+      "(?d)DerivedDataCache",
+      "(?d).claude/worktrees",
+    ];
+    const git = [".git/worktrees", ".git/hooks", ".git/config", ".git/modules/**/hooks", ".git/modules/**/config", ".git/**/config.worktree", ".git/*.lock", ".git/**/*.lock", ".git/gc.pid"];
     const full = ignoreLines({ filesOnly: false });
-    expect(full).toEqual(["(?d)node_modules", "(?d)target", "(?d).venv", "*.sync-conflict-*", ".git/worktrees", ".git/hooks", ".git/config", ".git/modules/**/hooks", ".git/modules/**/config", ".git/**/config.worktree", ".git/*.lock", ".git/**/*.lock", ".git/gc.pid"]);
+    expect(full).toEqual([...always, "*.sync-conflict-*", ...git]);
+    // The same with nothing at its root to go by, and with a root that says nothing.
+    expect(ignoreLines({ filesOnly: false, rootFiles: ["package.json", "src", "dist", "build"], gitignore: "node_modules\n*.log\n" })).toEqual(full);
     const files = ignoreLines({ filesOnly: true });
-    expect(files).toContain("(?d).git");
+    expect(files).toEqual([...always, "*.sync-conflict-*", "(?d).git"]);
     expect(files).not.toContain(".git/worktrees");
+
+    // An Unreal project: what the editor builds and logs, in the project and in its plugins.
+    const unreal = ignoreLines({ filesOnly: false, rootFiles: ["Content", "Source", "MegaJam.uproject"] });
+    expect(unreal).toEqual([...always, "(?d)/Intermediate", "(?d)/Saved", "(?d)/Binaries", "(?d)/Plugins/**/Intermediate", "(?d)/Plugins/**/Binaries", "*.sync-conflict-*", ...git]);
+    // Only at the root: a folder that merely holds a project somewhere inside is not one.
+    expect(ignoreLines({ filesOnly: false, rootFiles: ["Games", "notes.uproject.txt"] })).toEqual(full);
+
+    // dist, build, coverage and .cache only when the workspace's own .gitignore leaves them out.
+    const built = ignoreLines({ filesOnly: false, gitignore: "# built\ndist\n/build/\ncoverage/\n.cache\n  \n*.tgz\n" });
+    expect(built).toEqual([...always, "(?d)dist", "(?d)/build", "(?d)coverage", "(?d)/.cache", "*.sync-conflict-*", ...git]);
+  });
+
+  it("reads only whole names out of a .gitignore", () => {
+    expect(gitignoredOutput("")).toEqual([]);
+    expect(gitignoredOutput("dist\r\nbuild/\r\n")).toEqual(["dist", "build"]);
+    expect(gitignoredOutput("/dist\n/coverage/\n/.cache/\n")).toEqual(["/dist", "/coverage", "/.cache"]);
+    // Patterns, deeper paths, comments and other names say nothing here.
+    expect(gitignoredOutput("dist*\npackages/*/dist\n#build\ndistribution\nsrc/build\n**/coverage\n")).toEqual([]);
+    // An exception for something inside means it holds files that are kept.
+    expect(gitignoredOutput("dist\n!dist/keep.js\nbuild\n!/build/\ncoverage\n")).toEqual(["coverage"]);
   });
 
   it("puts its lines in .stignore without losing what someone else wrote there", () => {

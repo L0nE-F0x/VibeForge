@@ -25,6 +25,10 @@ export const MONTH_DAYS = 30;
 export const ALL_WEEKS = 16;
 /** How much of a log is read at a time. */
 export const SLICE_BYTES = 1024 * 1024;
+/** How many CLIs a paired machine's counts can add that this machine doesn't know. */
+const MAX_EXTRA_SOURCES = 4;
+/** How old the last pass may be before `snapshot()` reads the logs itself: longer than the window's minute. */
+const SNAPSHOT_MAX_AGE_MS = 90_000;
 
 export type UsagePeriod = "today" | "week" | "month" | "all";
 
@@ -79,6 +83,8 @@ export interface UsageSummary {
   pooledMachines?: string[];
   /** Paired Sync machines that have not shared token usage yet while pooling is on. */
   waitingMachines?: string[];
+  /** Pooling is on but Sync is off (or Strict Offline is on): only this machine's counts are shown. */
+  poolPaused?: boolean;
 }
 
 /** Per-CLI, per-YYYY-MM-DD, per-model token counts. */
@@ -781,23 +787,32 @@ function periodsOf(kept: Ledger["days"][string], now: Date, weeks: number): Reco
   };
 }
 
+/** A map with nothing inherited, so a name like `toString` or `__proto__` is a key like any other. */
+export const bare = <T>(): Record<string, T> => Object.create(null) as Record<string, T>;
+
 const UNSAFE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
-/** Combines this machine's daily token counts with paired machines' without altering any input ledger. */
+/**
+ * Combines this machine's daily token counts with paired machines' without altering any input
+ * ledger. Models' names come from other computers and from the models themselves, so they are only
+ * ever keys of maps that inherit nothing: one called `toString` or `__proto__` counts like any
+ * other, and nothing it is added to is a function every object shares.
+ */
 export function mergeUsageDays(own: UsageDays, peers: ReadonlyArray<UsageDays>): UsageDays {
-  const out: UsageDays = {};
+  const out: UsageDays = bare();
   for (const ledger of [own, ...peers]) {
     for (const [sourceId, days] of Object.entries(ledger)) {
+      // No CLI is called these.
       if (UNSAFE_KEYS.has(sourceId) || !days || typeof days !== "object") continue;
       for (const [day, models] of Object.entries(days)) {
         if (!DAY.test(day) || !models || typeof models !== "object") continue;
         for (const [model, tokens] of Object.entries(models)) {
-          if (UNSAFE_KEYS.has(model) || !tokens || !num(tokens.total)) continue;
-          out[sourceId] ??= {};
+          if (!tokens || typeof tokens !== "object" || !num(tokens.total)) continue;
+          if (!Object.hasOwn(out, sourceId)) out[sourceId] = bare();
           const intoSource = out[sourceId];
-          intoSource[day] ??= {};
+          if (!Object.hasOwn(intoSource, day)) intoSource[day] = bare();
           const intoDay = intoSource[day];
-          intoDay[model] ??= zero();
+          if (!Object.hasOwn(intoDay, model)) intoDay[model] = zero();
           add(intoDay[model], { total: num(tokens.total), cached: num(tokens.cached), output: num(tokens.output) });
         }
       }
@@ -850,16 +865,30 @@ export class UsageScanner {
   private readonly now: () => Date;
   /** Where the ledger is kept; without one it lasts only as long as this scanner. */
   private readonly ledgerFile: string | null;
+  /** The least time between two writes of the ledger while counts keep growing; 0 writes after every pass that found more. */
+  private readonly ledgerEveryMs: number;
   private readonly onChanged?: () => void;
   private ledger: Ledger | null = null;
   private lastLocalAt: Record<string, string> = {};
+  /** The last pass's result and when it ended, for callers that don't need a newer one. */
+  private last: { summary: UsageSummary; at: number } | null = null;
+  private ledgerDirty = false;
+  private ledgerWrittenAt = 0;
+  private ledgerTimer: NodeJS.Timeout | null = null;
 
   constructor(
     home: string,
-    { now = () => new Date(), env = process.env, ledger = null, onChanged }: { now?: () => Date; env?: NodeJS.ProcessEnv; ledger?: string | null; onChanged?: () => void } = {},
+    {
+      now = () => new Date(),
+      env = process.env,
+      ledger = null,
+      ledgerEveryMs = 0,
+      onChanged,
+    }: { now?: () => Date; env?: NodeJS.ProcessEnv; ledger?: string | null; ledgerEveryMs?: number; onChanged?: () => void } = {},
   ) {
     this.now = now;
     this.ledgerFile = ledger;
+    this.ledgerEveryMs = ledgerEveryMs;
     this.onChanged = onChanged;
     const claudeRoots = (env.CLAUDE_CONFIG_DIR ? env.CLAUDE_CONFIG_DIR.split(",") : [path.join(home, ".claude"), path.join(home, ".config", "claude")]).map((root) =>
       path.join(root.trim(), "projects"),
@@ -920,28 +949,71 @@ export class UsageScanner {
   /** Only one pass at a time; callers during a pass get its result. */
   private pass: Promise<UsageSummary> | null = null;
 
-  scan(): Promise<UsageSummary> {
-    this.pass ??= this.scanNow().finally(() => {
+  /**
+   * Reads the logs again. With `maxAgeMs`, a pass that ended no longer ago than that is answered
+   * with instead: several things ask within the same seconds (the window, plan limits, Viby), and
+   * none of them needs counts newer than the others'.
+   */
+  scan(options: { maxAgeMs?: number } = {}): Promise<UsageSummary> {
+    if (this.pass) return this.pass;
+    if (options.maxAgeMs && this.last && Date.now() - this.last.at <= options.maxAgeMs) return Promise.resolve(this.last.summary);
+    this.pass = this.scanNow().finally(() => {
       this.pass = null;
     });
     return this.pass;
   }
 
-  /** This machine's own daily token counts and latest call timestamps, scanned up to date. */
+  /**
+   * This machine's own daily token counts and latest call timestamps, as the last pass left them.
+   * It reads the logs itself only when nothing has for longer than the window's minute (or ever):
+   * what asks for this is told by a pass that counts grew, and a pass of its own would tell it again.
+   */
   async snapshot(): Promise<UsageLocalSnapshot> {
-    await this.scan();
+    await this.scan({ maxAgeMs: SNAPSHOT_MAX_AGE_MS });
     return {
       days: mergeUsageDays(this.loadLedger().days, []),
       lastAt: { ...this.lastLocalAt },
     };
   }
 
+  /** Writes the ledger now if a pass changed it since it was last written (at quit, say). */
+  flush(): void {
+    if (this.ledgerTimer) clearTimeout(this.ledgerTimer);
+    this.ledgerTimer = null;
+    if (!this.ledgerDirty || !this.ledgerFile || !this.ledger) return;
+    this.ledgerDirty = false;
+    this.ledgerWrittenAt = Date.now();
+    try {
+      writeJson(this.ledgerFile, this.ledger);
+    } catch {
+      // Kept in memory; written with the next pass that finds more, or the next flush.
+      this.ledgerDirty = true;
+    }
+  }
+
+  /** The ledger changed: written now, or once `ledgerEveryMs` have passed since it last was. */
+  private saveLedger(): void {
+    if (!this.ledgerFile) return;
+    this.ledgerDirty = true;
+    const wait = this.ledgerWrittenAt + this.ledgerEveryMs - Date.now();
+    if (wait <= 0) {
+      this.flush();
+      return;
+    }
+    if (this.ledgerTimer) return;
+    this.ledgerTimer = setTimeout(() => {
+      this.ledgerTimer = null;
+      this.flush();
+    }, wait);
+    this.ledgerTimer.unref();
+  }
+
   /**
    * Scans this machine's logs, then pools in paired machines' synced daily counts at read time.
    * Local `usage-days.json` and plan rate limits stay strictly this machine's own.
    */
-  async scanPooled(input: { peers: ReadonlyArray<PeerUsageInput>; waitingNames?: readonly string[] }): Promise<UsageSummary> {
-    const local = await this.scan();
+  async scanPooled(input: { peers: ReadonlyArray<PeerUsageInput>; waitingNames?: readonly string[]; maxAgeMs?: number }): Promise<UsageSummary> {
+    const local = await this.scan({ maxAgeMs: input.maxAgeMs });
     const waiting = input.waitingNames?.length ? { waitingMachines: [...input.waitingNames] } : {};
     if (!input.peers.length) return { ...local, ...waiting };
     const combined = mergeUsageDays(
@@ -949,9 +1021,11 @@ export class UsageScanner {
       input.peers.map((peer) => peer.days),
     );
     const knownOrder = this.sources.map((source) => source.id);
+    // A CLI this version doesn't count yet, on a paired machine that does. Only a few: the rows are another computer's say-so.
     const extraIds = Object.keys(combined)
       .filter((id) => !knownOrder.includes(id))
-      .sort();
+      .sort()
+      .slice(0, MAX_EXTRA_SOURCES);
     const localById = new Map(local.sources.map((source) => [source.id, source]));
     const found: Array<Omit<UsageSource, "periods">> = [];
     for (const id of [...knownOrder, ...extraIds]) {
@@ -1079,17 +1153,13 @@ export class UsageScanner {
       this.files.delete(file);
     }
     this.lastLocalAt = nextLastAt;
+    const summary = { sources, scannedAt: now.toISOString() };
+    this.last = { summary, at: Date.now() };
     if (changed) {
-      if (this.ledgerFile) {
-        try {
-          writeJson(this.ledgerFile, ledger);
-        } catch {
-          /* kept in memory; written on the next pass that can */
-        }
-      }
+      this.saveLedger();
       this.onChanged?.();
     }
-    return { sources, scannedAt: now.toISOString() };
+    return summary;
   }
 
   private async read(source: Source, file: string, stat: Stamp, since: number): Promise<FileState> {

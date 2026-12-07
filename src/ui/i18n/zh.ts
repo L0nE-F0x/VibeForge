@@ -83,6 +83,7 @@ export const zh: Catalog = {
   "usage.since": "自 {date} 起统计。VibeForge 会保留每天的统计，所以 CLI 清理旧日志后，那一天的数仍然保留。",
   "usage.note.pooled": "已与 {machines} 合并统计。token 包含缓存读取。",
   "usage.note.waiting": "读取自本机 CLI 日志。正在等待 {machines} —— 请也在那台电脑上开启合并 token 用量。",
+  "usage.note.paused": "读取自本机 CLI 日志。同步关闭期间，与其他电脑的合并统计已暂停。",
   "usage.since.pooled": "自 {date} 起统计，已与 {machines} 合并。VibeForge 会保留每天的统计，所以 CLI 清理旧日志后，那一天的数仍然保留。",
   "plans.title": "套餐额度",
   "plans.tab.limits": "额度",

@@ -29,6 +29,9 @@ import type { Writer } from "./checkout.js";
 import type { MemoryProposal } from "../shared/memory.js";
 import type { AgentInput, ChatView, Deleted, DeskOptions, Launched, Queued, RememberResult, RoutineInput, RoutineView, RunBundle, RunHit, RestorePick, RunRestorePreview, RunRestoreResult, RunRestoreUndoResult, RunView, SchedulePreview, SendResult, SkillInput, StorageSummary, RunUpkeep, TaskInput, TaskView, TermSize, WorkspaceSummary } from "./service/types.js";
 
+/** How long what Settings → Local AI could start here (the programs on PATH, the scripts in ~/AI) is taken as still so. */
+const LOCAL_SERVER_LOOKUP_MS = 5000;
+
 export * from "./service/types.js";
 
 /**
@@ -60,6 +63,7 @@ export class TeamService extends ServiceCore {
     this.turns.restore((saved) => this.resumeWait(saved));
     this.localServer = new LocalServerRunner({
       logFile: path.join(options.dataRoot, "logs", "local-server.log"),
+      pidFile: path.join(options.dataRoot, "local-server.pid.json"),
       probe: async (url) => (await probeLocalServer(url, { timeoutMs: 1000 })).reachable,
       onChange: () => this.emit("localServer"),
       onReady: (url) => void this.localServerReady(url),
@@ -67,6 +71,8 @@ export class TeamService extends ServiceCore {
     // Opened in Local mode with "Start with Local mode" on: the server comes up with VibeForge.
     const settings = this.store.readSettings();
     if (settings.local.server.managed && settings.local.server.withLocalMode && this.wantsLocalServer(settings)) queueMicrotask(() => void this.localServerStart().catch(() => undefined));
+    // One a VibeForge that crashed left running is ended either way: it holds its port and the GPU's memory, and nothing can stop it from the window.
+    else queueMicrotask(() => void this.localServer.reap().catch(() => undefined));
   }
 
   /** A task's Execute or a routine's Run now, saved while it waited, with its start again; null once it's gone. */
@@ -148,14 +154,15 @@ export class TeamService extends ServiceCore {
 
   // ---------------------------------------------------------------- the Local AI server VibeForge runs
 
-  localServerView(): LocalServerView {
-    const local = this.store.readSettings().local;
+  /** What could be started here, looked up at most every few seconds: the card asks again with every line a running server prints. */
+  private localServerFound: { at: number; found: LocalServerView["found"]; programs: LocalServerView["programs"] } | null = null;
+
+  private localServerLookup(): Pick<LocalServerView, "found" | "programs"> {
+    const kept = this.localServerFound;
+    if (kept && Date.now() - kept.at < LOCAL_SERVER_LOOKUP_MS) return kept;
     const resolve = this.options.host.resolveBin;
-    const worked = localServerPlan(local.server, local.url, resolve, os.homedir());
-    return {
-      state: this.localServer.view(),
-      plan: worked.plan,
-      problem: worked.problem,
+    this.localServerFound = {
+      at: Date.now(),
       found: {
         llamacpp: Boolean(resolve("llama-server")),
         ollama: Boolean(resolve("ollama")),
@@ -163,9 +170,19 @@ export class TeamService extends ServiceCore {
       },
       programs: listLlamaServerPrograms(os.homedir()),
     };
+    return this.localServerFound;
+  }
+
+  localServerView(): LocalServerView {
+    const local = this.store.readSettings().local;
+    const worked = localServerPlan(local.server, local.url, this.options.host.resolveBin, os.homedir());
+    const { found, programs } = this.localServerLookup();
+    return { state: this.localServer.view(), plan: worked.plan, problem: worked.problem, found, programs };
   }
 
   async localServerStart(): Promise<LocalServerView> {
+    // A program installed since the card last looked is found by pressing Start.
+    this.localServerFound = null;
     const local = this.store.readSettings().local;
     const worked = localServerPlan(local.server, local.url, this.options.host.resolveBin, os.homedir());
     if (worked.plan) await this.localServer.start(worked.plan);

@@ -1,8 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
-import { writeFileAtomic } from "../fsx.js";
-import type { PeerUsageInput, Tokens, UsageDays, UsageLocalSnapshot } from "../usage.js";
+import { readPlainFile, removeInside, writeFileAtomic } from "../fsx.js";
+import { bare, type PeerUsageInput, type Tokens, type UsageDays, type UsageLocalSnapshot } from "../usage.js";
 import type { Peer } from "./library.js";
+import { cleanName } from "./link.js";
 import { deviceId } from "./protocol.js";
 
 // Daily token usage shared across paired machines when opted in (Settings → Usage and activity).
@@ -23,13 +24,20 @@ export interface UsageSyncFile {
 }
 
 const MAX_FILE_BYTES = 4 * 1024 * 1024;
-const MAX_SOURCES = 32;
+/** Nine CLIs are counted today; a paired machine on a newer VibeForge may know a few more. */
+const MAX_SOURCES = 16;
 const MAX_DAYS_PER_SOURCE = 4000;
-const MAX_MODELS_PER_DAY = 128;
+const MAX_MODELS_PER_DAY = 32;
+/** A CLI's model names over all its days. Past this many, the rest count under one name, so totals stay whole. */
+const MAX_MODELS_PER_SOURCE = 64;
+const OTHER_MODELS = "other";
 const MAX_TOKENS = 1e15;
 const SOURCE_ID = /^[a-z0-9][a-z0-9._-]{0,31}$/;
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const UNSAFE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+/** No count is older than the CLIs that are counted. */
+const FIRST_DAY = "2023-01-01";
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 const cleanLine = (value: unknown, max: number): string =>
   typeof value === "string"
@@ -39,10 +47,13 @@ const cleanLine = (value: unknown, max: number): string =>
         .slice(0, max)
     : "";
 
-function validCalendarDay(day: string): boolean {
-  if (!DAY_RE.test(day)) return false;
+/** The last day a count can be for: tomorrow, wherever on Earth the other machine is. */
+const lastDay = (now: Date): string => new Date(now.getTime() + 2 * DAY_MS).toISOString().slice(0, 10);
+
+function validCalendarDay(day: string, now: Date): boolean {
+  if (!DAY_RE.test(day) || day < FIRST_DAY || day > lastDay(now)) return false;
   const [year, month, date] = day.split("-").map(Number);
-  if (year < 2000 || year > 2200 || month < 1 || month > 12 || date < 1 || date > 31) return false;
+  if (month < 1 || month > 12 || date < 1 || date > 31) return false;
   const check = new Date(Date.UTC(year, month - 1, date));
   return check.getUTCFullYear() === year && check.getUTCMonth() === month - 1 && check.getUTCDate() === date;
 }
@@ -57,19 +68,19 @@ export function usageFileFor(linkDir: string, id: string): string {
 }
 
 /** Deterministic, sorted representation of this machine's usage ledger so unchanged data writes nothing. */
-export function buildUsageSyncFile(me: { id: string; name: string }, snapshot: UsageLocalSnapshot): UsageSyncFile {
-  const days: UsageDays = {};
+export function buildUsageSyncFile(me: { id: string; name: string }, snapshot: UsageLocalSnapshot, now: Date = new Date()): UsageSyncFile {
+  const days: UsageDays = bare();
   for (const sourceId of Object.keys(snapshot.days).sort()) {
     if (!SOURCE_ID.test(sourceId) || UNSAFE_KEYS.has(sourceId)) continue;
     const srcDays = snapshot.days[sourceId];
-    const keptDays: Record<string, Record<string, Tokens>> = {};
+    const keptDays = bare<Record<string, Tokens>>();
     for (const day of Object.keys(srcDays ?? {}).sort()) {
-      if (!validCalendarDay(day)) continue;
+      if (!validCalendarDay(day, now)) continue;
       const models = srcDays[day];
-      const keptModels: Record<string, Tokens> = {};
+      const keptModels = bare<Tokens>();
       for (const model of Object.keys(models ?? {}).sort()) {
         const cleanModel = cleanLine(model, 160);
-        if (!cleanModel || UNSAFE_KEYS.has(cleanModel)) continue;
+        if (!cleanModel) continue;
         const tok = models[model];
         const total = safeTokenCount(tok?.total);
         if (!total) continue;
@@ -99,41 +110,44 @@ export function buildUsageSyncFile(me: { id: string; name: string }, snapshot: U
   };
 }
 
-/** Validates another machine's usage file field by field before taking it in; null when missing or invalid. */
-export function readUsageSyncFile(file: string, expectedId: string): UsageSyncFile | null {
-  let stat: fs.Stats;
-  try {
-    stat = fs.lstatSync(file);
-  } catch {
-    return null;
-  }
-  if (!stat.isFile() || stat.isSymbolicLink() || stat.size <= 0 || stat.size > MAX_FILE_BYTES) return null;
+/**
+ * Validates another machine's usage file field by field before taking it in; null when missing or
+ * invalid. What it can add is bounded: days from 2023 to tomorrow, a handful of CLIs, and per CLI a
+ * set of model names past which the rest count as "other".
+ */
+export function readUsageSyncFile(file: string, expectedId: string, now: Date = new Date()): UsageSyncFile | null {
+  // A regular file of this machine's size or less, never what a link there points to.
+  const text = readPlainFile(file, MAX_FILE_BYTES);
+  if (!text) return null;
   let raw: Partial<UsageSyncFile> | null = null;
   try {
-    raw = JSON.parse(fs.readFileSync(file, "utf8")) as Partial<UsageSyncFile> | null;
+    raw = JSON.parse(text) as Partial<UsageSyncFile> | null;
   } catch {
     return null;
   }
   if (!raw || typeof raw !== "object" || raw.v !== 1 || deviceId(cleanLine(raw.id, 80)) !== expectedId) return null;
-  const days: UsageDays = {};
+  const days: UsageDays = bare();
   const rawDays = raw.days && typeof raw.days === "object" && !Array.isArray(raw.days) ? (raw.days as Record<string, unknown>) : {};
   for (const [sourceId, srcValue] of Object.entries(rawDays).slice(0, MAX_SOURCES)) {
     if (!SOURCE_ID.test(sourceId) || UNSAFE_KEYS.has(sourceId) || !srcValue || typeof srcValue !== "object" || Array.isArray(srcValue)) continue;
-    const keptDays: Record<string, Record<string, Tokens>> = {};
+    const keptDays = bare<Record<string, Tokens>>();
+    const names = new Set<string>();
     for (const [day, dayValue] of Object.entries(srcValue as Record<string, unknown>).slice(0, MAX_DAYS_PER_SOURCE)) {
-      if (!validCalendarDay(day) || !dayValue || typeof dayValue !== "object" || Array.isArray(dayValue)) continue;
-      const keptModels: Record<string, Tokens> = {};
+      if (!validCalendarDay(day, now) || !dayValue || typeof dayValue !== "object" || Array.isArray(dayValue)) continue;
+      const keptModels = bare<Tokens>();
       for (const [rawModel, tokValue] of Object.entries(dayValue as Record<string, unknown>).slice(0, MAX_MODELS_PER_DAY)) {
-        const model = cleanLine(rawModel, 160);
-        if (!model || UNSAFE_KEYS.has(model) || !tokValue || typeof tokValue !== "object" || Array.isArray(tokValue)) continue;
+        let model = cleanLine(rawModel, 160);
+        if (!model || !tokValue || typeof tokValue !== "object" || Array.isArray(tokValue)) continue;
         const tok = tokValue as Partial<Tokens>;
         const total = safeTokenCount(tok.total);
         if (!total) continue;
-        keptModels[model] = {
-          total,
-          cached: Math.min(total, safeTokenCount(tok.cached)),
-          output: Math.min(total, safeTokenCount(tok.output)),
-        };
+        if (!names.has(model) && names.size >= MAX_MODELS_PER_SOURCE) model = OTHER_MODELS;
+        names.add(model);
+        if (!Object.hasOwn(keptModels, model)) keptModels[model] = { total: 0, cached: 0, output: 0 };
+        const into = keptModels[model];
+        into.total = Math.min(MAX_TOKENS, into.total + total);
+        into.cached = Math.min(into.total, into.cached + Math.min(total, safeTokenCount(tok.cached)));
+        into.output = Math.min(into.total, into.output + Math.min(total, safeTokenCount(tok.output)));
       }
       if (Object.keys(keptModels).length) keptDays[day] = keptModels;
     }
@@ -144,12 +158,13 @@ export function readUsageSyncFile(file: string, expectedId: string): UsageSyncFi
   for (const [sourceId, iso] of Object.entries(rawLastAt).slice(0, MAX_SOURCES)) {
     if (!SOURCE_ID.test(sourceId) || UNSAFE_KEYS.has(sourceId) || typeof iso !== "string" || iso.length > 40) continue;
     const ms = Date.parse(iso);
-    if (!Number.isNaN(ms)) lastAt[sourceId] = new Date(ms).toISOString();
+    // "Last used" in the future, or before any of this existed, says nothing.
+    if (!Number.isNaN(ms) && ms >= Date.parse(FIRST_DAY) && ms <= now.getTime() + DAY_MS) lastAt[sourceId] = new Date(ms).toISOString();
   }
   return {
     v: 1,
     id: expectedId,
-    name: cleanLine(raw.name, 80),
+    name: cleanName(raw.name, 80),
     days,
     ...(Object.keys(lastAt).length ? { lastAt } : {}),
   };
@@ -162,9 +177,9 @@ export function publishUsageSync(me: { id: string; name: string }, snapshot: Usa
   for (const peer of peers) {
     const file = usageFileFor(peer.dir, me.id);
     try {
-      if (fs.existsSync(file) && fs.readFileSync(file, "utf8") === payload) continue;
-      fs.mkdirSync(path.dirname(file), { recursive: true });
-      writeFileAtomic(file, payload, { mode: 0o600 });
+      if (readPlainFile(file, MAX_FILE_BYTES) === payload) continue;
+      // The folder is shared with the other machine: whatever it put where this file goes is replaced, never written through.
+      writeFileAtomic(file, payload, { mode: 0o600, within: peer.dir });
     } catch (error) {
       log?.(`Sync: could not write token usage for ${peer.name}: ${error instanceof Error ? error.message : String(error)}`);
     }
@@ -174,9 +189,8 @@ export function publishUsageSync(me: { id: string; name: string }, snapshot: Usa
 /** Removes this machine's usage ledger from paired machines' link folders when pooling is turned off. */
 export function unpublishUsageSync(myId: string, peers: readonly Peer[], log?: (line: string) => void): void {
   for (const peer of peers) {
-    const file = usageFileFor(peer.dir, myId);
     try {
-      if (fs.existsSync(file)) fs.rmSync(file, { force: true });
+      removeInside(usageFileFor(peer.dir, myId), peer.dir);
     } catch (error) {
       log?.(`Sync: could not remove token usage for ${peer.name}: ${error instanceof Error ? error.message : String(error)}`);
     }
@@ -200,7 +214,7 @@ export class UsagePeerCache {
       } catch {
         stat = null;
       }
-      if (!stat || !stat.isFile() || stat.isSymbolicLink()) {
+      if (!stat || !stat.isFile()) {
         this.cache.delete(file);
         waitingNames.push(peer.name);
         continue;

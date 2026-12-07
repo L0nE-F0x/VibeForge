@@ -300,9 +300,11 @@ export function UsagePanel({
         : t("usage.since", { date: shortDate(since, t.language) })
       : pooled
         ? t("usage.note.pooled", { machines: pooled })
-        : waiting
-          ? t("usage.note.waiting", { machines: waiting })
-          : t("usage.note");
+        : summary.poolPaused
+          ? t("usage.note.paused")
+          : waiting
+            ? t("usage.note.waiting", { machines: waiting })
+            : t("usage.note");
   return (
     <div className="usage-panel">
       <div className="list-label usage-title">

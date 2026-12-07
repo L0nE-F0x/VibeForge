@@ -85,6 +85,7 @@ export const en = {
   "usage.since": "Counted since {date}. VibeForge keeps each day's count, so a day stays counted after a CLI clears its old logs.",
   "usage.note.pooled": "Pooled with {machines}. Tokens include cache reads.",
   "usage.note.waiting": "Read from this machine's CLI logs. Waiting for {machines} — turn on pooled token usage there too.",
+  "usage.note.paused": "Read from this machine's CLI logs. Pooling with your other machines is paused while Sync is off.",
   "usage.since.pooled": "Counted since {date}, pooled with {machines}. VibeForge keeps each day's count, so a day stays counted after a CLI clears its old logs.",
   "plans.title": "Plan limits",
   "plans.tab.limits": "Limits",

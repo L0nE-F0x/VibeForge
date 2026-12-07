@@ -122,8 +122,11 @@ describe("usage-sync wire validation and caching", () => {
     // Publishing identical data writes nothing.
     const past = firstMtime - 10_000;
     fs.utimesSync(target, past / 1000, past / 1000);
+    const untouched = fs.statSync(target);
     publishUsageSync({ id: A, name: "Desk" }, snapshot, peers);
-    expect(fs.statSync(target).mtimeMs).toBe(fs.statSync(target).mtimeMs);
+    // Not written again: the same file (an atomic write would have made a new one), with the time it was given.
+    expect(fs.statSync(target).ino).toBe(untouched.ino);
+    expect(fs.statSync(target).mtimeMs).toBe(untouched.mtimeMs);
     expect(Math.abs(fs.statSync(target).mtimeMs - past)).toBeLessThan(10);
 
     // Wrong expected device ID is rejected.
@@ -184,6 +187,71 @@ describe("usage-sync wire validation and caching", () => {
   });
 });
 
+describe("what a paired machine's usage file can add", () => {
+  const NOW = new Date("2026-12-07T10:00:00Z");
+  const write = (dir: string, days: unknown, lastAt: unknown = {}) => {
+    const file = usageFileFor(dir, B);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify({ v: 1, id: B, name: "Lap", days, lastAt }));
+    return file;
+  };
+  const tokens = (total: number) => ({ total, cached: 0, output: 0 });
+
+  it("only days from 2023 to tomorrow, and a last use that has happened", () => {
+    const file = write(
+      temp(),
+      {
+        claude: {
+          "2001-01-01": { m: tokens(1) },
+          "2022-12-31": { m: tokens(2) },
+          "2023-01-01": { m: tokens(3) },
+          "2026-12-07": { m: tokens(4) },
+          "2026-12-08": { m: tokens(5) },
+          "2026-12-09": { m: tokens(6) },
+          "2026-12-10": { m: tokens(7) },
+          "2199-01-01": { m: tokens(8) },
+        },
+      },
+      { claude: "2099-01-01T00:00:00Z", codex: "2026-12-07T09:00:00Z", grok: "1999-01-01T00:00:00Z" },
+    );
+    const read = readUsageSyncFile(file, B, NOW)!;
+    // The 9th is "tomorrow" somewhere while it is still the 7th in UTC.
+    expect(Object.keys(read.days.claude)).toEqual(["2023-01-01", "2026-12-07", "2026-12-08", "2026-12-09"]);
+    expect(read.lastAt).toEqual({ codex: "2026-12-07T09:00:00.000Z" });
+  });
+
+  it("a bounded set of CLIs and model names, with every token still counted", () => {
+    const manyModels: Record<string, unknown> = {};
+    for (let day = 1; day <= 5; day += 1) {
+      const models: Record<string, unknown> = {};
+      for (let model = 0; model < 20; model += 1) models[`made-up-${day}-${model}`] = tokens(10);
+      manyModels[`2026-12-0${day}`] = models;
+    }
+    const days: Record<string, unknown> = { claude: manyModels };
+    for (let cli = 0; cli < 40; cli += 1) days[`cli${cli}`] = { "2026-12-01": { m: tokens(1) } };
+    const read = readUsageSyncFile(write(temp(), days), B, NOW)!;
+    // 16 CLIs at most, the real one among them.
+    expect(Object.keys(read.days)).toHaveLength(16);
+    const names = new Set(Object.values(read.days.claude).flatMap((day) => Object.keys(day)));
+    // 64 names, then "other" for the rest.
+    expect(names.size).toBe(65);
+    expect(names.has("other")).toBe(true);
+    const total = Object.values(read.days.claude).flatMap((day) => Object.values(day)).reduce((sum, used) => sum + used.total, 0);
+    expect(total).toBe(5 * 20 * 10);
+
+    // More than 32 models on one day: the first 32 as they come.
+    const crowded: Record<string, unknown> = {};
+    for (let model = 0; model < 50; model += 1) crowded[`m${model}`] = tokens(1);
+    expect(Object.keys(readUsageSyncFile(write(temp(), { claude: { "2026-12-01": crowded } }), B, NOW)!.days.claude["2026-12-01"])).toHaveLength(32);
+
+    // Names every object inherits are names like any other here.
+    const odd = readUsageSyncFile(write(temp(), JSON.parse('{"claude":{"2026-12-01":{"toString":{"total":5},"__proto__":{"total":7},"hasOwnProperty":{"total":9}}}}')), B, NOW)!;
+    expect(Object.keys(odd.days.claude["2026-12-01"]).sort()).toEqual(["__proto__", "hasOwnProperty", "toString"]);
+    expect(Object.getOwnPropertyDescriptor(odd.days.claude["2026-12-01"], "__proto__")?.value.total).toBe(7);
+    expect(({} as { total?: number }).total).toBeUndefined();
+  });
+});
+
 describe("SyncDesk and Stats token pooling lifecycle", () => {
   it("exchanges usage ledgers between paired desks only while opted in, and survives peer offline", async () => {
     const makeSide = (id: string, initialName: string, initialSnapshot: UsageLocalSnapshot) => {
@@ -214,6 +282,8 @@ describe("SyncDesk and Stats token pooling lifecycle", () => {
       };
       const desk = new SyncDesk(dataRoot, host);
       desk.unpairWaitMs = 0;
+      // Counts that grew go out half a second later here; in the app, no sooner than five minutes after they last did.
+      desk.usagePublishEveryMs = 0;
       const engine = new FakeEngine(id);
       return { id, dataRoot, desk, engine, state };
     };
@@ -331,7 +401,7 @@ describe("SyncDesk and Stats token pooling lifecycle", () => {
         message: { id: "m1", model: "claude-opus-5-5", usage: { input_tokens: 200, output_tokens: 50 } },
       })}\n`,
     );
-    const settings: Settings = { ...defaultSettings(), usage: true, poolUsage: false };
+    const settings: Settings = { ...defaultSettings(), usage: true, poolUsage: false, sync: { ...defaultSettings().sync, enabled: true } };
     const ctx = {
       roots: { configRoot: path.join(home, "config"), dataRoot: path.join(home, "data") },
       log: new LogFile(path.join(home, "data", "log.txt")),
@@ -360,6 +430,24 @@ describe("SyncDesk and Stats token pooling lifecycle", () => {
     const pooled = await stats.usageSummary();
     expect(pooled?.pooledMachines).toEqual(["Laptop"]);
     expect(pooled?.sources.map((s) => s.id)).toEqual(["claude", "codex"]);
+    expect(pooled?.poolPaused).toBeUndefined();
+    // Asked again within seconds (the window, plan limits and Viby all do), the logs are not read again.
+    expect(localChanged).toBe(1);
+
+    // With Sync off, or Strict Offline on (which stops it), nothing arrives and nothing goes out:
+    // the last counts a paired machine left on disk are not shown as pooled.
+    settings.sync = { ...settings.sync, enabled: false };
+    const syncOff = await stats.usageSummary();
+    expect(syncOff?.poolPaused).toBe(true);
+    expect(syncOff?.pooledMachines).toBeUndefined();
+    expect(syncOff?.sources.map((s) => s.id)).toEqual(["claude"]);
+    settings.sync = { ...settings.sync, enabled: true };
+    settings.security = { ...settings.security, strictOffline: true };
+    const offline = await stats.usageSummary();
+    expect(offline?.poolPaused).toBe(true);
+    expect(offline?.sources.map((s) => s.id)).toEqual(["claude"]);
+    settings.security = { ...settings.security, strictOffline: false };
+    expect((await stats.usageSummary())?.pooledMachines).toEqual(["Laptop"]);
 
     settings.usage = false;
     expect(await stats.usageSummary()).toBeNull();

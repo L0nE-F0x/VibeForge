@@ -294,6 +294,8 @@ const startHidden = process.argv.includes(HIDDEN_ARG);
 const sync = new Sync(ctx, notify, {
   enabled: () => Boolean(ctx.service?.getSettings().usage && ctx.service?.getSettings().poolUsage),
   snapshot: () => stats.usage.snapshot(),
+  flush: () => stats.usage.flush(),
+  arrived: () => stats.peerUsageArrived(),
 });
 stats.setSyncUsage({
   peerUsage: () => sync.peerUsage(),

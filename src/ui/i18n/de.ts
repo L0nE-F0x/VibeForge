@@ -82,6 +82,7 @@ export const de: Catalog = {
   "usage.since": "Gezählt seit {date}. VibeForge behält die Zahl jedes Tages, sodass ein Tag gezählt bleibt, wenn eine CLI ihre alten Logs löscht.",
   "usage.note.pooled": "Zusammengefasst mit {machines}. Tokens schließen Cache-Lesezugriffe ein.",
   "usage.note.waiting": "Aus den CLI-Logs dieses Rechners gelesen. Warte auf {machines} — schalte das Zusammenfassen dort ebenfalls ein.",
+  "usage.note.paused": "Aus den CLI-Logs dieses Rechners gelesen. Das Zusammenfassen mit deinen anderen Rechnern pausiert, solange Sync aus ist.",
   "usage.since.pooled": "Gezählt seit {date}, zusammengefasst mit {machines}. VibeForge behält die Zahl jedes Tages, sodass ein Tag gezählt bleibt, wenn eine CLI ihre alten Logs löscht.",
   "plans.title": "Abo-Limits",
   "plans.tab.limits": "Limits",

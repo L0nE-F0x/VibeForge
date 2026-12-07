@@ -83,6 +83,7 @@ export const fr: Catalog = {
   "usage.since": "Compté depuis le {date}. VibeForge garde le compte de chaque jour : un jour reste compté quand une CLI efface ses anciens journaux.",
   "usage.note.pooled": "Cumulé avec {machines}. Les tokens incluent les lectures du cache.",
   "usage.note.waiting": "Lu dans les journaux des CLI de cette machine. En attente de {machines} — activez aussi le cumul des tokens là-bas.",
+  "usage.note.paused": "Lu dans les journaux des CLI de cette machine. Le cumul avec vos autres machines est en pause tant que Synchronisation est désactivée.",
   "usage.since.pooled": "Compté depuis le {date}, cumulé avec {machines}. VibeForge garde le compte de chaque jour : un jour reste compté quand une CLI efface ses anciens journaux.",
   "plans.title": "Limites des forfaits",
   "plans.tab.limits": "Limites",
