@@ -170,7 +170,7 @@
           </div>
           <ul class="facts">
             <li><i></i>No accounts</li>
-            <li><i></i>No API keys</li>
+            <li><i></i>No API keys needed</li>
             <li><i></i>No telemetry</li>
             <li><i></i>Plain files on disk</li>
           </ul>
@@ -323,7 +323,7 @@
             <span>Claude Code</span><span>Codex</span><span>Grok Build</span><span>Cursor Agent</span><span>Antigravity CLI</span><span>OpenCode</span><span>Copilot</span><span>Crush</span><span>Kimi</span><span>Muse</span><span>Pi</span><span>Hermes</span><span class="any">+ any other CLI</span>
           </div>
         </div>
-        <p class="engines-note">No API keys or proxy servers. VibeForge runs the CLIs you're already signed into, or points them at your own model server if you turn on Local AI.</p>
+        <p class="engines-note">No API keys needed, and no proxy servers. VibeForge runs the CLIs you're already signed into, or points them at your own model server if you turn on Local AI.</p>
       </section>
 
       <!-- ============================================================ features -->
@@ -423,7 +423,7 @@
             <div class="card-copy">
               <span class="card-icon" aria-hidden="true"><svg><use href="#i-phone" /></svg></span>
               <h3>Talk hands-free with Viby</h3>
-              <p>Press <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd> from any view to start a local voice call. Viby knows which terminal you're viewing and answers aloud with Piper. Talk over it to cut in (with headphones, or PipeWire's echo cancelling); destructive actions still wait for you to say <i>"go"</i>.</p>
+              <p>Press <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd> from any view to start a local voice call. Viby knows which terminal you're viewing and answers aloud with Piper. Talk over it to cut in (with headphones, or PipeWire's echo cancelling); destructive actions still wait for you to say <i>"go"</i>, unless you chose Never ask.</p>
             </div>
             <div class="art art-orch art-call" aria-hidden="true">
               <div class="or-bar">
@@ -510,7 +510,7 @@
               <span class="card-icon" aria-hidden="true"><svg><use href="#i-monitor" /></svg></span>
               <h3>See and control your screen from your phone</h3>
               <p>Tap <b>Screen</b> beside <b>Call</b> in Viby on your phone to stream your live desktop over the same private Tailscale link — with touchpad and direct-touch modes, pinch-to-zoom, an extra-keys bar, monitor and Hyprland workspace switching, and <b>Snap → Viby</b> to drop a live frame straight into chat.</p>
-              <p>Stay on a voice call with Viby in a floating pill while you steer the desktop. Install <code>wayvnc</code> once and VibeForge manages it automatically on a private local socket only while you're viewing — inspired by <a href="https://github.com/maxamillionthieme-a11y/mobile-remote">Mobile Remote</a> by Max T Media.</p>
+              <p>Stay on a voice call with Viby in a floating pill while you steer the desktop. Install <code>wayvnc</code> once, turn Remote screen on in Settings → Phone, and VibeForge manages it on a private local socket only while you're viewing — inspired by <a href="https://github.com/maxamillionthieme-a11y/mobile-remote">Mobile Remote</a> by Max T Media.</p>
             </div>
             <div class="art art-screen" aria-hidden="true">
               <div class="sc-phone">
@@ -725,7 +725,7 @@
             <div class="card-copy">
               <span class="card-icon" aria-hidden="true"><svg><use href="#i-calendar-clock" /></svg></span>
               <h3>Put recurring work on a schedule</h3>
-              <p>Run agents on cron or fixed intervals right from the tray. Missed slots get logged instead of piling up after sleep. Each run ends by itself when the CLI's turn is done and says how it went: finished, stuck on a question, timed out or failed.</p>
+              <p>Run agents on cron or fixed intervals right from the tray. Missed slots get logged instead of piling up after sleep, and a weekly or monthly one runs at the next start. Each run ends by itself when the CLI's turn is done and says how it went: finished, stuck on a question, timed out or failed.</p>
             </div>
             <div class="art art-cron" aria-hidden="true">
               <code class="cron">0 9 * * 1-5</code>
