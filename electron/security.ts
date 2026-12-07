@@ -28,17 +28,22 @@ import { SystemAuth } from "./system-auth.js";
 /** Default Step-Up authorization TTL: single-use, action-scoped, expires after 60 seconds. */
 export const STEP_UP_TTL_MS = 60_000;
 
-/** Strict IPC method allowlist permitted while VibeForge is locked. */
+/**
+ * Strict IPC method allowlist permitted while VibeForge is locked. Emergency Lockdown is on it
+ * because it only ever tightens (and, called while locked, stops no agents): the person at a
+ * locked window can still shut the outside doors.
+ */
 export const LOCKED_IPC_ALLOWLIST: ReadonlySet<string> = new Set([
   "security.lockState",
   "security.unlock",
   "security.unlockSystem",
+  "security.lockdown",
   "app.palette",
 ]);
 
 const REAL_COMPANION_TOKEN = /^vf_[0-9a-f]{32}$/;
 
-/** True only for the 4 IPC calls allowed while VibeForge is locked. */
+/** True only for the few IPC calls allowed while VibeForge is locked. */
 export function isIpcAllowedWhileLocked(method: string): boolean {
   return LOCKED_IPC_ALLOWLIST.has(method);
 }
@@ -69,6 +74,14 @@ export function isDevToolsInput(input: { key?: string; control?: boolean; shift?
   return false;
 }
 
+/**
+ * Whether one of Electron's `input-event` types is the person doing something on purpose: a key,
+ * a click, a tap or the wheel. The pointer merely passing over the window is not.
+ */
+export function isPersonInput(type: string): boolean {
+  return /^(?:mouseDown|mouseWheel|rawKeyDown|keyDown|char|touchStart|pointerDown|gestureTap|gestureScrollBegin|gesturePinchBegin)$/.test(type);
+}
+
 export interface SecurityControllerOptions {
   configRoot: string;
   dataRoot: string;
@@ -83,10 +96,18 @@ export interface SecurityControllerOptions {
   emitTopics?: (...topics: Topic[]) => void;
   pushLockState?: (state: LockState) => void;
   onLockChanged?: (locked: boolean, reason: LockReason | null) => void;
-  onLockdownStop?: () => Promise<void> | void;
+  /**
+   * What Emergency Lockdown stops at once (a call, the phone page, a plan Viby is carrying out),
+   * each by name: one that fails is recorded and the rest still stop.
+   */
+  lockdownStops?: () => ReadonlyArray<readonly [name: string, stop: () => Promise<unknown> | unknown]>;
+  /** Pause every routine that is on, until the person turns it back on; how many were. */
+  pauseRoutines?: () => number;
   clearDockData?: () => Promise<void>;
   /** OS idle time in seconds (`powerMonitor.getSystemIdleTime()`). */
   getSystemIdleTime?: () => number;
+  /** How long the login session has called itself idle, in seconds (logind's IdleHint); 0 when it doesn't say. */
+  getSessionIdleTime?: () => number;
   keyring?: Keyring;
   systemAuth?: SystemAuth;
   passcodeStore?: PasscodeStore;
@@ -578,28 +599,63 @@ export class SecurityController {
 
   // ------------------------------------------------------------------ emergency lockdown
 
+  /**
+   * Emergency Lockdown. Every part is tried by itself, so one that fails can't leave the others
+   * switched on; what failed goes in the audit log and the result. From the lock screen or the
+   * tray while locked it needs no passcode, because there it only switches things off: stopping
+   * running agents stays with the person who can unlock.
+   */
   async lockdown(options: LockdownOptions = {}): Promise<LockdownResult> {
+    const whileLocked = this.locked;
     this.stepUpGrants.clear();
-    await this.opts.onLockdownStop?.();
+    const actions: string[] = [];
+    const failed: string[] = [];
+    const attempt = async (name: string, run: () => Promise<unknown> | unknown): Promise<boolean> => {
+      try {
+        await run();
+        return true;
+      } catch {
+        failed.push(name);
+        return false;
+      }
+    };
+
+    for (const [name, stop] of this.opts.lockdownStops?.() ?? []) await attempt(name, stop);
 
     const current = this.opts.getSettings();
-    const actions: string[] = ["viby-plan", "computer-use-off", "companion-off", "sync-off", "control-socket-off"];
     if (current) {
-      this.opts.saveSettings({
-        orchestrator: { ...current.orchestrator, mode: "plan" },
-        computerUse: {
-          ...current.computerUse,
-          on: false,
-          desktop: { see: false, pointer: false, keys: false },
-        },
-        companion: { enabled: false, screen: false },
-        sync: { ...current.sync, enabled: false },
-        security: { controlSocketPolicy: "off" },
-      });
+      const saved = await attempt("settings", () =>
+        this.opts.saveSettings({
+          orchestrator: {
+            ...current.orchestrator,
+            mode: "plan",
+            ...(current.orchestrator.web ? { web: { ...current.orchestrator.web, on: false } } : {}),
+          },
+          computerUse: {
+            ...current.computerUse,
+            on: false,
+            desktop: { see: false, pointer: false, keys: false },
+          },
+          companion: { enabled: false, screen: false },
+          sync: { ...current.sync, enabled: false },
+          agentTalk: { ...current.agentTalk, handOff: "ask" },
+          security: { controlSocketPolicy: "off" },
+        }),
+      );
+      if (saved) actions.push("viby-plan", "viby-web-off", "computer-use-off", "companion-off", "remote-screen-off", "sync-off", "hand-off-ask", "control-socket-off");
+    }
+
+    let pausedRoutines = 0;
+    if (
+      await attempt("routines", () => {
+        pausedRoutines = this.opts.pauseRoutines?.() ?? 0;
+      })
+    ) {
+      actions.push("routines-paused");
     }
 
     let stoppedAgents = 0;
-    if (options.stopAgents && this.opts.listLive && this.opts.killPty) {
+    if (options.stopAgents && !whileLocked && this.opts.listLive && this.opts.killPty) {
       const live = this.opts.listLive();
       for (const session of live) {
         try {
@@ -621,12 +677,14 @@ export class SecurityController {
     this.audit({
       category: "lockdown",
       action: "activate",
-      outcome: "ok",
-      summary: `Activated Emergency Lockdown (${actions.join(", ")}).`,
-      meta: { stoppedAgents, locked: this.locked },
+      outcome: failed.length ? "failed" : "ok",
+      summary: failed.length
+        ? `Activated Emergency Lockdown (${actions.join(", ")}), but could not switch off: ${failed.join(", ")}.`
+        : `Activated Emergency Lockdown (${actions.join(", ")}).`,
+      meta: { stoppedAgents, pausedRoutines, locked: this.locked, ...(whileLocked ? { whileLocked: true } : {}), ...(failed.length ? { failed: failed.join(",") } : {}) },
     });
-    this.opts.emitTopics?.("settings", "security", "sync");
-    return { at, actions, stoppedAgents };
+    this.opts.emitTopics?.("settings", "security", "sync", "routines");
+    return { at, actions, stoppedAgents, pausedRoutines, failed };
   }
 
   // ------------------------------------------------------------------ dock hygiene & triggers
@@ -641,8 +699,19 @@ export class SecurityController {
     });
   }
 
+  /**
+   * The person did something in a VibeForge window: a key, a click, the wheel, or bringing the
+   * window forward. Nothing the window does by itself counts, so its own refreshes can't hold
+   * the idle lock off.
+   */
   recordActivity(): void {
     this.lastActivityAt = this.now();
+  }
+
+  /** Whether a lock trigger that listens to the desktop session (its lock, its idle hint) is on. */
+  wantsSessionWatch(): boolean {
+    const sec = this.sec();
+    return sec.lockEnabled && (sec.lockOnSystemLock || sec.idleLockMinutes > 0);
   }
 
   checkIdle(): LockState | null {
@@ -651,11 +720,14 @@ export class SecurityController {
     if (!sec.lockEnabled || sec.idleLockMinutes <= 0 || !this.canUnlock()) return null;
     const limitSeconds = sec.idleLockMinutes * 60;
     const limitMs = limitSeconds * 1000;
+    // Chromium's idle time reads 0 on most Wayland compositors; logind's hint covers the ones that set it.
     let systemIdleSeconds = 0;
-    try {
-      systemIdleSeconds = Math.max(0, Number(this.opts.getSystemIdleTime?.() ?? 0) || 0);
-    } catch {
-      systemIdleSeconds = 0;
+    for (const read of [this.opts.getSystemIdleTime, this.opts.getSessionIdleTime]) {
+      try {
+        systemIdleSeconds = Math.max(systemIdleSeconds, Number(read?.() ?? 0) || 0);
+      } catch {
+        /* that source says nothing */
+      }
     }
     const appIdleMs = Math.max(0, this.now() - this.lastActivityAt);
     if (systemIdleSeconds >= limitSeconds || appIdleMs >= limitMs) {

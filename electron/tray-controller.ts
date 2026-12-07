@@ -32,7 +32,7 @@ export class TrayController {
     /** Ends the call with Viby, from the tray's menu. */
     hangUp: () => void = () => undefined,
     /** Main-process lock hooks so the tray hides workspace/waiter names while locked and offers Lock Now. */
-    private readonly security?: { isLocked(): boolean; lock(): void },
+    private readonly security?: { isLocked(): boolean; lock(): void; lockdown?(): void },
   ) {
     const { focusWindow, send } = ctx;
     const locked = () => Boolean(this.security?.isLocked() ?? ctx.isLocked());
@@ -70,6 +70,7 @@ export class TrayController {
           this.security?.lock();
         },
         unlock: () => focusWindow(),
+        ...(this.security?.lockdown ? { lockdown: () => this.security?.lockdown?.() } : {}),
         quit,
       },
       ctx.words,

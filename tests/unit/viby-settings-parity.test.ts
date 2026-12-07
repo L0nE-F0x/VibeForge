@@ -1160,7 +1160,9 @@ describe("Viby security, risk gating, user-only boundaries, and runtime guards",
       error: "Blocked by Protected Paths in Settings → Security.",
     });
 
-    // 6, 7, 8. Protected paths add / remove / reset work end-to-end and audit
+    // 6, 7, 8. Protected paths add / remove / reset work end-to-end and audit. Removing and
+    // resetting ask the passcode under Step-Up Auth (step-up-coverage.test.ts), so it is off here.
+    stepUpActive = false;
     await h.svc.orchestratorAsk("add kube to protected paths");
     turn = h.svc.orchestratorView().turns.at(-1)!;
     await h.svc.orchestratorRun(turn.id);

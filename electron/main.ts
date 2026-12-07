@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { app, clipboard, Menu, nativeImage, powerMonitor, safeStorage, session, shell } from "electron";
+import { app, clipboard, dialog, Menu, nativeImage, powerMonitor, safeStorage, session, shell } from "electron";
 import { HIDDEN_ARG } from "../src/core/autostart.js";
 import { voiceArg } from "../src/core/control.js";
 import { defaultRoots, ensureLayout } from "../src/core/layout.js";
@@ -24,10 +24,12 @@ import { clearOldDownloadCopies } from "./download.js";
 import { deskHost, HostLifecycle } from "./host-lifecycle.js";
 import { answerTalk, registerIpc } from "./ipc.js";
 import { Keyring } from "./keyring.js";
+import { choosePasswordStore, hasSealedSecrets } from "./keyring-select.js";
 import { MainContext } from "./main-context.js";
 import { desktopNotifier } from "./notify.js";
 import { Quit } from "./quit.js";
-import { SecurityController } from "./security.js";
+import { isPersonInput, SecurityController } from "./security.js";
+import { SessionWatch } from "./session-watch.js";
 import { Stats } from "./stats.js";
 import { PtySupervisor } from "./supervisor.js";
 import { Sync } from "./sync.js";
@@ -79,8 +81,14 @@ app.on("session-created", (made) => {
   }
   guardSession(made, (contents) => Boolean(contents && contents === ownWebContents()));
 });
+/** Told of each thing the person does in one of VibeForge's pages; set once App Lock exists. */
+let personDidSomething: () => void = () => undefined;
 app.on("web-contents-created", (_event, contents) => {
   guardWebContents(contents);
+  // Keys, clicks and the wheel, in the window or the browser pane, for App Lock's idle timer.
+  contents.on("input-event", (_inputEvent, input) => {
+    if (isPersonInput(input.type)) personDidSomething();
+  });
 });
 const appRoot = app.getAppPath();
 const copyInstall = installKind(appRoot, {
@@ -89,6 +97,16 @@ const copyInstall = installKind(appRoot, {
   checkout: fs.existsSync(path.join(appRoot, ".git")),
 });
 if (process.platform === "linux") app.commandLine.appendSwitch("class", "vibeforge");
+// A real keyring for safeStorage where Chromium would settle for none (Hyprland, Sway and other
+// desktops it doesn't know), decided here because it can't change once Electron is ready. Every
+// way VibeForge starts comes through this line: the launcher, Start at login, and a restart.
+const keyringChoice = choosePasswordStore({
+  platform: process.platform,
+  env: process.env,
+  argv: process.argv,
+  hasSealedSecrets: hasSealedSecrets(roots.configRoot),
+});
+if (keyringChoice.store) app.commandLine.appendSwitch("password-store", keyringChoice.store);
 const dbg = debugSwitch(process.env, copyInstall);
 if (dbg && "refused" in dbg) log.warn(dbg.refused);
 else if (dbg) {
@@ -111,6 +129,9 @@ const ctx = new MainContext({
 });
 const { send, focusWindow, install } = ctx;
 ownWebContents = () => ctx.win?.webContents ?? null;
+
+/** The desktop session's own lock and idle signals, listened to only while an App Lock trigger needs them. */
+const sessionWatch = new SessionWatch({ onLocked: () => void security.onSystemLock("system-lock"), log });
 
 const security = new SecurityController({
   configRoot: roots.configRoot,
@@ -142,18 +163,40 @@ const security = new SecurityController({
     }
     tray.sync();
   },
-  onLockdownStop: async () => {
-    viby.stop();
-    phoneLine.stop();
-    voice.cancel();
-    await stopCompanion();
+  lockdownStops: () => [
+    ["call", () => viby.stop()],
+    ["phone-call", () => phoneLine.stop()],
+    ["voice", () => voice.cancel()],
+    // A plan Viby is carrying out runs no further step.
+    ["viby-plan-run", () => ctx.service?.orchestrator.halt()],
+    ["phone-page", () => stopCompanion()],
+  ],
+  pauseRoutines: () => {
+    const service = ctx.service;
+    if (!service) return 0;
+    let paused = 0;
+    for (const routine of service.listRoutines()) {
+      if (!routine.enabled) continue;
+      service.setRoutineEnabled(routine.id, false);
+      paused += 1;
+    }
+    return paused;
   },
   clearDockData: () => dock.clearData(),
   getSystemIdleTime: () => (app.isReady() ? powerMonitor.getSystemIdleTime() : 0),
-  keyring: new Keyring({ configRoot: roots.configRoot, log }),
+  getSessionIdleTime: () => sessionWatch.idleSeconds(),
+  keyring: new Keyring({ configRoot: roots.configRoot, log, found: keyringChoice.found }),
   systemAuth: new SystemAuth(),
 });
 ctx.setLockCheck(() => security.isLocked());
+personDidSomething = () => {
+  if (!security.isLocked()) security.recordActivity();
+};
+/** Listens to the session while a lock trigger wants it, and stops when none does. */
+function syncSessionWatch(): void {
+  if (security.wantsSessionWatch()) sessionWatch.start();
+  else sessionWatch.stop();
+}
 
 const notify = desktopNotifier(ctx, security);
 
@@ -319,8 +362,25 @@ const tray = new TrayController(
   {
     isLocked: () => security.isLocked(),
     lock: () => void security.lock("manual"),
+    lockdown: () => void lockdownFromTray(),
   },
 );
+
+/** Emergency Lockdown from the tray's menu while locked: asked once, then done. */
+async function lockdownFromTray(): Promise<void> {
+  const options = {
+    type: "warning" as const,
+    buttons: [ctx.words.say("security.lockdown.confirm"), ctx.words.say("common.cancel")],
+    defaultId: 1,
+    cancelId: 1,
+    title: "VibeForge",
+    message: ctx.words.say("security.lockdown.confirmTitle"),
+    detail: `${ctx.words.say("security.lockdown.confirmBody")} ${ctx.words.say("lock.lockdownNote")}`,
+  };
+  const win = ctx.win && !ctx.win.isDestroyed() && ctx.win.isVisible() ? ctx.win : null;
+  const { response } = await (win ? dialog.showMessageBox(win, options) : dialog.showMessageBox(options));
+  if (response === 0) await security.lockdown();
+}
 const mainWindow = new MainWindow(ctx, {
   // Started by the login autostart entry: stay in the tray until opened.
   startHidden,
@@ -401,6 +461,7 @@ if (!app.requestSingleInstanceLock()) {
       if (topics.includes("settings")) syncCompanion(companionWire(ctx, stats, voice, phoneLine, security, phoneScreen));
       if (topics.includes("settings")) tray.syncWords();
       if (topics.includes("settings")) viby.syncSettings();
+      if (topics.includes("settings")) syncSessionWatch();
       if (topics.includes("settings")) {
         void supervisor.setScrubSecrets(ctx.service?.getSettings().security.secretScrubbing ?? true).catch(() => undefined);
       }
@@ -414,6 +475,7 @@ if (!app.requestSingleInstanceLock()) {
     ctx.palette = resolvePalette(ctx.service.getSettings().theme);
     // Initialize OS Keyring (safeStorage requires app ready), probe Linux system auth, and engage startup/tray-wake lock.
     await security.initialize({ safeStorage, startHidden });
+    syncSessionWatch();
     // Belt-and-braces Strict Offline request guard on the default Chromium session.
     guardSessionRequests(session.defaultSession, (url) => security.isStrictOffline() && !isOfflineAllowedRequest(url, ctx.page.devUrl));
     syncCompanion(companionWire(ctx, stats, voice, phoneLine, security, phoneScreen));
@@ -461,6 +523,7 @@ if (!app.requestSingleInstanceLock()) {
     const onResume = () => {
       if (!security.isRemotePaused()) void ctx.service?.tick().catch(() => undefined);
     };
+    // macOS and Windows only: on Linux the session watch above hears the screen lock.
     const onLockScreen = () => void security.onSystemLock("system-lock");
     const onSuspend = () => void security.onSystemLock("suspend");
     powerMonitor.on("resume", onResume);
@@ -474,6 +537,7 @@ if (!app.requestSingleInstanceLock()) {
       () => powerMonitor.removeListener("resume", onResume),
       () => powerMonitor.removeListener("lock-screen", onLockScreen),
       () => powerMonitor.removeListener("suspend", onSuspend),
+      () => sessionWatch.stop(),
       () => updater.stop(),
       stopThemeWatch,
       stopConfigWatch,

@@ -1211,20 +1211,23 @@ describe("a lead and its team", () => {
 
     const lead = await ctx.svc.startEngine({ workspaceId: workspace.id, engineId: "claude" });
     const argv = ctx.spawns.at(-1)!.argv;
-    expect(argv.slice(1, 4)).toEqual(["--allowedTools", "Bash(vibeforge:*)", "--append-system-prompt"]);
-    expect(argv[4]).toContain("you lead in this workspace");
-    expect(argv[4]).toContain("- helper: Helper, Argy. Good at: small, well-defined edits. Cheap and fast.");
-    expect(argv[4]).not.toContain("faraway");
-    expect(argv[4]).toContain("wait for the person to press Start");
-    expect(argv[4]).toContain("The person applies the changes");
+    // The lead's commands by name, never the whole launcher (which also uninstalls and goes back).
+    const noteAt = argv.indexOf("--append-system-prompt") + 1;
+    expect(argv.slice(1, noteAt)).toEqual(["--allowedTools", ...["tell", "who", "task", "apply", "remember", "help"].map((command) => `Bash(vibeforge ${command}:*)`), "--append-system-prompt"]);
+    const note = argv[noteAt];
+    expect(note).toContain("you lead in this workspace");
+    expect(note).toContain("- helper: Helper, Argy. Good at: small, well-defined edits. Cheap and fast.");
+    expect(note).not.toContain("faraway");
+    expect(note).toContain("wait for the person to press Start");
+    expect(note).toContain("The person applies the changes");
     // `who` lists the same team, with what each is good at.
     expect(ctx.svc.whoIsHere(lead.ptyId).agents).toEqual([{ name: "Helper", handle: "helper", engine: "Argy", goodAt: "small, well-defined edits", tier: "fast" }]);
     expect(ctx.svc.whoIsHere(sender.ptyId).agents.map((agent) => agent.handle)).toEqual(["helper"]);
 
     goAhead(ctx, { leadApplies: true });
     await ctx.svc.startEngine({ workspaceId: workspace.id, engineId: "claude" });
-    expect(ctx.spawns.at(-1)!.argv[4]).toMatch(/start at once\. At most 3 work at the same time, and you may hand out 4/);
-    expect(ctx.spawns.at(-1)!.argv[4]).toContain("vibeforge apply <task-id>");
+    expect(ctx.spawns.at(-1)!.argv[noteAt]).toMatch(/start at once\. At most 3 work at the same time, and you may hand out 4/);
+    expect(ctx.spawns.at(-1)!.argv[noteAt]).toContain("vibeforge apply <task-id>");
     // Not the lead: the plain note, and Claude Code still asks before running vibeforge.
     ctx.svc.saveSettings({ agentTalk: { ...ctx.svc.getSettings().agentTalk, lead: "" } });
     await ctx.svc.startEngine({ workspaceId: workspace.id, engineId: "claude" });

@@ -6,7 +6,8 @@
 # `.vibeforge-installer` mark) still updates through the installer.
 # VIBEFORGE_SKIP_BUILD=1 opens the last build without rebuilding.
 # VIBEFORGE_LAUNCH=check prints "build", "current", or "already-running" and exits.
-# `vibeforge --rollback`, `--uninstall` and `--purge-app` run the installer (scripts/install.sh).
+# `vibeforge --rollback`, `--uninstall` and `--purge-app` run the installer (scripts/install.sh),
+# after asking; inside a VibeForge terminal, or with no terminal to ask in, they need `--yes`.
 #
 # Started from the app launcher or at login (no terminal to show errors in), Electron's output goes
 # to ~/.cache/vibeforge/launch.log, and an Electron that is gone five seconds later with no
@@ -66,9 +67,36 @@ esac
 
 # The installer's own options, for an installed copy: going back to the version before, or removing
 # VibeForge. Its install.sh is in every copy.
+#
+# They change or remove the installed app, so a person says yes first. A coding CLI in one of
+# VibeForge's terminals (VIBEFORGE_PTY_TOKEN is set there) can type `vibeforge …` as easily as a
+# person can, and a script has nobody to ask: both are refused unless `--yes` is given.
 case "${1:-}" in
   --rollback | --uninstall | --purge-app)
     [[ -f "$ROOT/scripts/install.sh" ]] || { echo "vibeforge: $ROOT has no scripts/install.sh" >&2; exit 1; }
+    case "$1" in
+      --rollback) what="goes back to the version installed before this one" ;;
+      --uninstall) what="removes the vibeforge command, the launcher entry and Start at login (your data and the app's folder stay)" ;;
+      *) what="removes VibeForge's app folder, the vibeforge command, the launcher entry and Start at login (your data stays)" ;;
+    esac
+    agreed=0
+    for arg in "${@:2}"; do
+      [[ "$arg" == --yes || "$arg" == -y ]] && agreed=1
+    done
+    if (( ! agreed )); then
+      if [[ -n "${VIBEFORGE_PTY_TOKEN:-}" || ! -t 0 ]]; then
+        echo "vibeforge: $1 was not run. It $what, so inside a VibeForge terminal, or with no terminal to ask in, it needs --yes: vibeforge $1 --yes" >&2
+        exit 2
+      fi
+      read -r -p "vibeforge $1 $what. Go ahead? [y/N] " answer || answer=""
+      case "$answer" in
+        y | Y | yes | Yes | YES) ;;
+        *)
+          echo "vibeforge: nothing was changed." >&2
+          exit 1
+          ;;
+      esac
+    fi
     if [[ -e "$ROOT/.vibeforge-installer" ]]; then
       VIBEFORGE_HOME="$INSTALL_ROOT" exec bash "$ROOT/scripts/install.sh" "$1"
     fi

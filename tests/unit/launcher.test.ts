@@ -195,14 +195,68 @@ describe("the vibeforge launcher", () => {
     });
   }
 
-  it("hands --rollback, --uninstall and --purge-app to the copy's installer, for the install folder", async () => {
+  it("hands --rollback, --uninstall and --purge-app to the copy's installer, for the install folder, once told --yes", async () => {
     const root = versionedCopy("versioned", "#!/bin/sh\nexit 0\n");
     for (const flag of ["--rollback", "--uninstall", "--purge-app"]) {
-      const result = await start(path.join(root, "current", "scripts", "vibeforge"), [flag]);
+      const result = await start(path.join(root, "current", "scripts", "vibeforge"), [flag, "--yes"]);
       expect(result.code, result.stderr).toBe(0);
+      // The installer gets the option alone, as before.
       expect(result.stdout.trim()).toBe(`installer ${flag} HOME=${root}`);
     }
   });
+
+  it("won't uninstall, purge or go back with nobody to ask, or on the word of something in a VibeForge terminal", async () => {
+    const root = versionedCopy("guarded", "#!/bin/sh\nexit 0\n");
+    const launcher = path.join(root, "current", "scripts", "vibeforge");
+    for (const flag of ["--rollback", "--uninstall", "--purge-app"]) {
+      // No terminal on stdin (a script, a launcher entry, a coding CLI's tool call).
+      const unattended = await start(launcher, [flag]);
+      expect(unattended.code).toBe(2);
+      expect(unattended.stdout).toBe("");
+      expect(unattended.stderr).toContain(`vibeforge: ${flag} was not run.`);
+      expect(unattended.stderr).toContain(`vibeforge ${flag} --yes`);
+      // Inside one of VibeForge's own terminals, where a CLI types as easily as a person.
+      const inPane = await onTerminal(launcher, [flag], "y\n", { VIBEFORGE_PTY_TOKEN: "t0ken" });
+      expect(inPane.output).toContain(`vibeforge: ${flag} was not run.`);
+      expect(inPane.output).not.toContain("installer ");
+    }
+  });
+
+  it("asks once at a terminal, and runs the installer only on a yes", async () => {
+    const root = versionedCopy("asked", "#!/bin/sh\nexit 0\n");
+    const launcher = path.join(root, "current", "scripts", "vibeforge");
+    const yes = await onTerminal(launcher, ["--uninstall"], "y\n");
+    expect(yes.output).toContain("Go ahead? [y/N]");
+    expect(yes.output).toContain(`installer --uninstall HOME=${root}`);
+    for (const answer of ["n\n", "\n", "maybe\n"]) {
+      const no = await onTerminal(launcher, ["--purge-app"], answer);
+      expect(no.output).toContain("Go ahead? [y/N]");
+      expect(no.output).toContain("vibeforge: nothing was changed.");
+      expect(no.output).not.toContain("installer ");
+    }
+  });
+
+  /** Runs the launcher with a terminal on stdin (util-linux's `script`), typing `input` into it. */
+  function onTerminal(launcher: string, args: string[], input: string, env: Record<string, string> = {}): Promise<{ output: string }> {
+    return new Promise((resolve) => {
+      const command = ["bash", launcher, ...args].map((part) => `'${part.replaceAll("'", "'\\''")}'`).join(" ");
+      const child = spawn("script", ["-qec", command, "/dev/null"], {
+        env: { PATH: `${path.join(dir, "bin")}:${path.dirname(process.execPath)}:/usr/bin:/bin`, HOME: path.join(dir, "home"), XDG_CACHE_HOME: path.join(dir, "cache"), XDG_RUNTIME_DIR: dir, ...env },
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+      let output = "";
+      child.stdout.on("data", (chunk) => (output += chunk));
+      child.stderr.on("data", (chunk) => (output += chunk));
+      child.on("close", () => resolve({ output }));
+      // Typed once the question is there (or at once, when there is none to wait for).
+      const type = setInterval(() => {
+        if (!output.includes("[y/N]") && !output.includes("was not run")) return;
+        clearInterval(type);
+        child.stdin.end(input);
+      }, 20);
+      child.on("close", () => clearInterval(type));
+    });
+  }
 
   it("starts the copy's own folder with its real path, and says why when Electron stops as it starts", async () => {
     const said = path.join(dir, "notified");

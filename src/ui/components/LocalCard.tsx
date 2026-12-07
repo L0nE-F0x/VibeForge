@@ -2,9 +2,11 @@ import { AlertTriangle, Check, Laptop, Network, Play, Plug, RefreshCw } from "lu
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { LocalHarness, LocalRuntimeStatus, LocalServerProbe, LocalSettings, SettingsPatch } from "../../shared/api.js";
 import { LOCAL_PRESETS, LOCAL_SERVER_PORTS, cleanLocalModel, isLocalConfigured, isLoopbackLocalUrl, normalizeLocalUrl } from "../../shared/local.js";
+import { stepUpActionsForPatch } from "../../shared/step-up.js";
 import { call, useEngines, useSettings } from "../api.js";
 import { useT } from "../i18n/index.js";
 import { useAction } from "../state.js";
+import { useStepUp } from "../step-up.js";
 import { vibyUse } from "../viby-route.js";
 import { LocalServerSection } from "./LocalServerSection.js";
 import { Button, Chip, Field, Input, Notice, Segmented, Select, Toggle } from "./ui.js";
@@ -41,7 +43,12 @@ export function LocalCard() {
   const [modelInput, setModelInput] = useState("");
   const skipModelBlurRef = useRef(false);
 
-  const [save] = useAction(async (local: NonNullable<SettingsPatch["local"]>) => call("settings.save", { local }), t("settings.saveFailed"));
+  const { confirmStepUp } = useStepUp();
+  const [save] = useAction(async (local: NonNullable<SettingsPatch["local"]>) => {
+    // Step-Up Auth asks first when the save changes what VibeForge runs to start the server.
+    if (settings && stepUpActionsForPatch({ local }, settings).has("edit-local-server") && !(await confirmStepUp("edit-local-server"))) return undefined;
+    return call("settings.save", { local });
+  }, t("settings.saveFailed"));
 
   const currentUrl = settings?.local.url ?? "";
   const [checkStatus, checking] = useAction(

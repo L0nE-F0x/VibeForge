@@ -8,7 +8,7 @@ import { isSafeId } from "../slug.js";
 import { isThemeId } from "../theme.js";
 import { cleanCategoryName, type WorkspaceFile } from "../workspaces.js";
 import { normalizeCopySetup } from "../copy-setup.js";
-import type { ComputerUseGrant, EngineRow, LayoutNode, LocalHarness, LocalServerSettings, LocalSettings, OrchestratorMode, Settings, SoundSettings, VoiceSettings, Workspace, WorkspaceCategory } from "../types.js";
+import type { ComputerUseGrant, EngineRow, LayoutNode, LocalHarness, LocalServerSettings, LocalSettings, Settings, SoundSettings, VoiceSettings, Workspace, WorkspaceCategory } from "../types.js";
 import { carryUnknown, formatVersion, shapeOf, type Shape } from "./carry.js";
 import { bool, fromHome, str, strOrNull } from "./fields.js";
 import type { JsonFiles } from "./json-files.js";
@@ -17,6 +17,7 @@ import { cleanModel } from "../../shared/launch-options.js";
 import { DEFAULT_DICTATE_KEYS, normalizeDictateKeys } from "../../shared/dictation.js";
 import { defaultLocalServer, migrateVibyRoute, normalizeLocalServer } from "../../shared/local.js";
 import { defaultSecuritySettings, normalizeSecuritySettings } from "../../shared/security.js";
+import { normalizeApprovalMode } from "../../shared/step-up.js";
 import { DEFAULT_VIBY_WEB, normalizeVibyWeb } from "../../shared/web.js";
 
 export function defaultSettings(): Settings {
@@ -328,15 +329,7 @@ export class Config {
       },
       orchestrator: (() => {
         const effort = str(raw.orchestrator?.effort).trim().toLowerCase();
-        const rawMode = str(raw.orchestrator?.mode).trim().toLowerCase();
-        const mode: OrchestratorMode =
-          rawMode === "plan" || rawMode === "ask"
-            ? "plan"
-            : rawMode === "never" || rawMode === "auto"
-              ? "never"
-              : rawMode === "go" || rawMode === "risky"
-                ? "go"
-                : defaults.orchestrator.mode;
+        const mode = normalizeApprovalMode(raw.orchestrator?.mode, defaults.orchestrator.mode);
         return {
           engine: str(raw.orchestrator?.engine).trim() || defaults.orchestrator.engine,
           mode,

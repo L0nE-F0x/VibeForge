@@ -35,6 +35,8 @@ export interface TrayActions {
   setAutostart(on: boolean): void;
   lock?: () => void;
   unlock?: () => void;
+  /** Emergency Lockdown, offered while locked: it needs no passcode because it only switches things off. */
+  lockdown?: () => void;
   quit(): void;
 }
 
@@ -165,6 +167,7 @@ export class TrayIcon {
           { label: say("tray.status.locked"), enabled: false },
           { label: say("tray.menu.unlock"), click: () => (this.actions.unlock ?? this.actions.open)() },
           { type: "separator" },
+          ...(this.actions.lockdown ? [{ label: say("security.lockdown.button"), click: () => this.actions.lockdown?.() }] : []),
           { label: say("tray.menu.quit"), click: () => this.actions.quit() },
         ]),
       );

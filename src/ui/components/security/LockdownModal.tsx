@@ -19,7 +19,9 @@ export function LockdownModal({ onClose }: { onClose: () => void }) {
   const [runLockdown, busy] = useAction(async () => {
     const result = await call("security.lockdown", { stopAgents, lockApp: canLock && lockApp });
     onClose();
-    if (result.stoppedAgents > 0) {
+    if (result.failed.length > 0) {
+      push("error", t("security.lockdown.done"), t("security.lockdown.partial"));
+    } else if (result.stoppedAgents > 0) {
       push("info", t("security.lockdown.done"), t.count("security.lockdown.doneStopped", result.stoppedAgents));
     } else {
       push("info", t("security.lockdown.done"), t("security.lockdown.doneBody"));

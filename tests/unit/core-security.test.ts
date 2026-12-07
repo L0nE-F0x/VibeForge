@@ -121,6 +121,25 @@ describe("passcode validation, scrypt hashing, and persistent backoff", () => {
   });
 });
 
+describe("passcode attempts made at the same moment", () => {
+  it("counts every one of 300 parallel guesses, so the cooldown holds and the right code among them waits too", async () => {
+    const configRoot = tempDir();
+    const clock = 1_000_000;
+    const store = new PasscodeStore(configRoot, () => clock);
+    await store.setPasscode("pin", "2580");
+
+    const guesses = Array.from({ length: 300 }, (_, i) => (i === 150 ? "2580" : String(1000 + i)));
+    const results = await Promise.all(guesses.map((guess) => store.verify(guess)));
+
+    // Three free tries and the fourth that starts the cooldown are checked; the other 296 are not.
+    expect(results.filter((res) => res.reason === "invalid")).toHaveLength(4);
+    expect(results.filter((res) => res.reason === "cooldown")).toHaveLength(296);
+    expect(results.some((res) => res.ok)).toBe(false);
+    expect(store.failedAttempts()).toBe(4);
+    expect(store.cooldownMs()).toBe(5_000);
+  });
+});
+
 describe("security config persistence, carryUnknown, and keyring sentinel", () => {
   it("round-trips security settings and preserves unknown future fields via carryUnknown", () => {
     const configRoot = tempDir();
@@ -275,6 +294,10 @@ describe("Step-Up multi-action detection, Posture evaluator, and isLocalDockUrl"
     });
     expect(lockedDown.lockdownActive).toBe(true);
     expect(lockedDown.overall).toBe("safe");
+    // Web access back on, or hand-offs back on Just go, and it is no longer a lockdown.
+    const base = { ...defaults, orchestrator: { ...defaults.orchestrator, mode: "plan" as const }, computerUse: { ...defaults.computerUse, on: false }, companion: { ...defaults.companion, enabled: false }, sync: { ...defaults.sync, enabled: false }, security: { ...defaults.security, controlSocketPolicy: "off" as const } };
+    expect(evaluatePosture({ settings: { ...base, orchestrator: { ...base.orchestrator, web: { ...defaults.orchestrator.web!, on: true } } } }).lockdownActive).toBe(false);
+    expect(evaluatePosture({ settings: { ...base, agentTalk: { ...defaults.agentTalk, handOff: "go" } } }).lockdownActive).toBe(false);
   });
 
   it("validates strict localhost dock URLs and rejects lookalike domains", () => {

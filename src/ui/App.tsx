@@ -6,6 +6,7 @@ import { vibyUse } from "./viby-route.js";
 import { duration, tildify } from "../shared/text.js";
 import { call, on, resetQueryCache, useAgents, useAppInfo, useChats, useEngines, useInbox, useLive, useNow, useOrchestrator, usePlans, useSettings, useTasks, useUpdate, useUsage, useWorkspaces } from "./api.js";
 import { compactTokens, hottestPlan, PLAN_NAMES, PlanPanel, USAGE_PERIODS, UsageMeter, UsagePanel, usageToday } from "./components/Usage.js";
+import { useActivityPings } from "./activity.js";
 import { clearPlace, marksIn, usePtyAttention, usePtyInView, useWorkspaceInView, type AttentionMark, type MarkPlace } from "./attention.js";
 import { HelpPopover, ProblemActions, SHOW_SHORTCUTS_EVENT, ShortcutsModal, useProblemNotice } from "./components/Help.js";
 import { LockScreen } from "./components/LockScreen.js";
@@ -176,22 +177,8 @@ function Shell() {
   const togglePrivacyRef = useRef(togglePrivacy);
   togglePrivacyRef.current = togglePrivacy;
 
-  // Report throttled interaction pings to main process so Wayland/Hyprland idle auto-lock stays accurate.
-  useEffect(() => {
-    let lastPing = 0;
-    const ping = () => {
-      const now = Date.now();
-      if (now - lastPing < 30_000) return;
-      lastPing = now;
-      void call("security.activity").catch(() => undefined);
-    };
-    window.addEventListener("pointerdown", ping, { passive: true, capture: true });
-    window.addEventListener("keydown", ping, { passive: true, capture: true });
-    return () => {
-      window.removeEventListener("pointerdown", ping, true);
-      window.removeEventListener("keydown", ping, true);
-    };
-  }, []);
+  // What the person does in the window, for App Lock's idle timer (the window's own refreshes don't count).
+  useActivityPings(Boolean(settingsData?.security.lockEnabled));
 
   useEffect(() => {
     // The app's own keys (shortcuts.ts), tried in this order. They work over menus and dialogs too.
