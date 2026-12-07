@@ -70,13 +70,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 **Sync, tokens and Local AI**
 
 - **Token counting no longer loops** while agents work with Sync on (it re-read every CLI's logs and rewrote its file twice a second).
-- **A Local AI server left running by a crash is ended at the next start**, its log is capped, and two quick edits in its settings no longer undo each other.
+- **A Local AI server left running by a crash is ended at the next start**, its log is capped, and two quick edits in its settings no longer undo each other. One that ignores being asked to stop is ended for good a moment after VibeForge quits.
 - **A paired machine's address is kept as sent**, not swapped for the usual port.
 - **The app log no longer fills with Syncthing's per-file warnings**, and **Copy diagnostics** leaves out your home folder's name and synced file names.
 
 **Other**
 
 - A clean quit is no longer logged as an error.
+- A message between two CLIs that was mid-delivery as VibeForge quit no longer raises an error after the quit.
 - The tests no longer read the voice models in your own home folder, or dial a Syncthing you run.
 
 ### Security

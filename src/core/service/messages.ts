@@ -49,6 +49,8 @@ export class MessageDesk {
   private readonly stopTidying: () => void;
   private running: Promise<void> | null = null;
   private again = false;
+  /** Set by close(): a pass still under way ends quietly, and nothing starts another. */
+  private shut = false;
   private readonly lastPromptWords = new Map<string, string>();
 
   constructor(
@@ -71,6 +73,7 @@ export class MessageDesk {
   }
 
   close(): void {
+    this.shut = true;
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
     this.stopTidying();
@@ -420,6 +423,8 @@ export class MessageDesk {
    * in flight. A call while a pass is running waits for it and one more pass.
    */
   pump(): Promise<void> {
+    // Closed: nothing more goes out, and no timer starts again.
+    if (this.shut) return this.running ?? Promise.resolve();
     this.ensureTimer();
     if (this.running) {
       this.again = true;
@@ -430,7 +435,10 @@ export class MessageDesk {
         do {
           this.again = false;
           await this.pass();
-        } while (this.again);
+        } while (this.again && !this.shut);
+      } catch (error) {
+        // A pass that was under way when the service closed finds its store shut: that is the close, not a fault.
+        if (!this.shut) throw error;
       } finally {
         // In the same step as the last look at `again`, so a call in between can't be lost.
         this.running = null;
