@@ -2634,6 +2634,7 @@ export const zh: Catalog = {
   "runs.restore": "把文件恢复到这次运行前",
   "runs.restoreWhileRunning": "本次运行结束后可用。",
   "runs.restoreMissing": "这次运行没有保存前后的快照。",
+  "runs.restoreTooMuch": "这次运行没有保存快照：文件夹里 git 还没有的内容太多了（超过 5,000 个新文件，或 200 MB 的新增和改动文件）。把它们提交，或让 git 忽略该忽略的内容，之后的运行就可以撤销了。",
   "runs.restoreNoChanges": "这次运行没有修改任何文件。",
   "runs.restoreNotRepo": "这个文件夹不是 git 仓库。",
   "runs.restoreFolderGone": "这个文件夹已不存在。",

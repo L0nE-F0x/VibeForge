@@ -2633,6 +2633,7 @@ export const es: Catalog = {
   "runs.restore": "Devolver archivos como antes de esta ejecución",
   "runs.restoreWhileRunning": "Disponible cuando termine esta ejecución.",
   "runs.restoreMissing": "No se guardó ninguna instantánea de antes y después para esta ejecución.",
+  "runs.restoreTooMuch": "No se guardó ninguna instantánea de esta ejecución: la carpeta tenía demasiado que git aún no tiene (más de 5.000 archivos nuevos, o 200 MB de archivos nuevos y modificados). Haz commit, o haz que git ignore lo que deba, y las próximas ejecuciones se podrán deshacer.",
   "runs.restoreNoChanges": "Esta ejecución no cambió ningún archivo.",
   "runs.restoreNotRepo": "Esta carpeta no es un repositorio git.",
   "runs.restoreFolderGone": "Esta carpeta ya no existe.",

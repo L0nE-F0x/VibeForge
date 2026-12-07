@@ -2634,6 +2634,7 @@ export const ja: Catalog = {
   "runs.restore": "ファイルをこの実行の前に戻す",
   "runs.restoreWhileRunning": "この実行が終わると利用できます。",
   "runs.restoreMissing": "この実行の前後スナップショットが保存されていません。",
+  "runs.restoreTooMuch": "この実行のスナップショットは保存されていません。フォルダーに git がまだ持っていないものが多すぎました（新しいファイルが 5,000 個超、または新規・変更ファイルが 200 MB 超）。コミットするか、無視すべきものを git に無視させれば、以降の実行は元に戻せます。",
   "runs.restoreNoChanges": "この実行はファイルを変更していません。",
   "runs.restoreNotRepo": "このフォルダは git リポジトリではありません。",
   "runs.restoreFolderGone": "このフォルダはもう存在しません。",

@@ -2633,6 +2633,7 @@ export const pt: Catalog = {
   "runs.restore": "Restaurar arquivos como antes desta execução",
   "runs.restoreWhileRunning": "Disponível quando esta execução terminar.",
   "runs.restoreMissing": "Nenhum retrato de antes e depois foi salvo para esta execução.",
+  "runs.restoreTooMuch": "Nenhum retrato foi salvo para esta execução: a pasta tinha coisa demais que o git ainda não tem (mais de 5.000 arquivos novos, ou 200 MB de arquivos novos e alterados). Faça commit, ou faça o git ignorar o que deve, e as próximas execuções poderão ser desfeitas.",
   "runs.restoreNoChanges": "Esta execução não alterou nenhum arquivo.",
   "runs.restoreNotRepo": "Esta pasta não é um repositório git.",
   "runs.restoreFolderGone": "Esta pasta não existe mais.",

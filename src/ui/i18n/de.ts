@@ -2633,6 +2633,7 @@ export const de: Catalog = {
   "runs.restore": "Dateien wie vor diesem Lauf zurücksetzen",
   "runs.restoreWhileRunning": "Verfügbar, sobald dieser Lauf beendet ist.",
   "runs.restoreMissing": "Für diesen Lauf wurde kein Vorher-Nachher-Schnappschuss gespeichert.",
+  "runs.restoreTooMuch": "Für diesen Lauf wurde kein Schnappschuss gespeichert: Im Ordner lag zu viel, das git noch nicht hat (mehr als 5.000 neue Dateien oder 200 MB an neuen und geänderten Dateien). Committe es oder lass git ignorieren, was es ignorieren soll, dann lassen sich spätere Läufe zurücknehmen.",
   "runs.restoreNoChanges": "Dieser Lauf hat keine Dateien geändert.",
   "runs.restoreNotRepo": "Dieser Ordner ist kein Git-Repository.",
   "runs.restoreFolderGone": "Dieser Ordner existiert nicht mehr.",

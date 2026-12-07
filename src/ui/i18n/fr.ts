@@ -2634,6 +2634,7 @@ export const fr: Catalog = {
   "runs.restore": "Remettre les fichiers comme avant cette session",
   "runs.restoreWhileRunning": "Disponible une fois cette session terminée.",
   "runs.restoreMissing": "Aucun instantané avant/après n'a été enregistré pour cette session.",
+  "runs.restoreTooMuch": "Aucun instantané n'a été enregistré pour cette session : le dossier contenait trop de choses que git n'a pas encore (plus de 5 000 nouveaux fichiers, ou 200 Mo de fichiers nouveaux et modifiés). Validez-les, ou faites ignorer à git ce qui doit l'être, et les prochaines sessions pourront être annulées.",
   "runs.restoreNoChanges": "Cette session n'a modifié aucun fichier.",
   "runs.restoreNotRepo": "Ce dossier n'est pas un dépôt git.",
   "runs.restoreFolderGone": "Ce dossier n'existe plus.",

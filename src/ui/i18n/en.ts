@@ -2647,6 +2647,7 @@ export const en = {
   "runs.restore": "Put files back as before this run",
   "runs.restoreWhileRunning": "Available once this run finishes.",
   "runs.restoreMissing": "No before-and-after snapshot was saved for this run.",
+  "runs.restoreTooMuch": "No snapshot was saved for this run: the folder had too much that git doesn't have yet (more than 5,000 new files, or 200 MB of new and changed files). Commit it, or have git ignore what it should, and later runs can be undone.",
   "runs.restoreNoChanges": "This run made no file changes.",
   "runs.restoreNotRepo": "This folder is not a git repository.",
   "runs.restoreFolderGone": "This folder no longer exists.",

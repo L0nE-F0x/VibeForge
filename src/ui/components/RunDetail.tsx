@@ -222,6 +222,7 @@ function CopyChanges({ run, task, copy }: { run: RunView; task: TaskView; copy: 
 function restoreNote(restore: RunRestoreAvailability, t: Translator): string | undefined {
   if (restore === "running") return t("runs.restoreWhileRunning");
   if (restore === "missing") return t("runs.restoreMissing");
+  if (restore === "too-much") return t("runs.restoreTooMuch");
   if (restore === "no-changes") return t("runs.restoreNoChanges");
   if (restore === "not-repo") return t("runs.restoreNotRepo");
   if (restore === "folder-gone") return t("runs.restoreFolderGone");
