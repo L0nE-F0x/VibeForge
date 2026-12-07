@@ -507,8 +507,10 @@ export class RoutineDesk {
         engineAvailable: Boolean(engine),
         schedule: routine.schedule,
         lastFiredAt: routine.lastFiredAt,
+        lastMissedAt: routine.lastMissedAt,
         previousStillRunning: this.routineStillRunning(routine.id),
         previousEndedAt: last?.endedAt ?? null,
+        lastRunStartedAt: last?.startedAt ?? null,
       });
       results.push({ routineId: routine.id, decision });
       if (decision.action === "skip" && decision.reason === "still-running" && decision.scheduledAt) {
@@ -523,6 +525,11 @@ export class RoutineDesk {
       } else if (decision.action === "fire" && agent) {
         // Already in line for its folder: it starts from there.
         if (this.turns.waiting("routine", routine.id)) continue;
+        // A slot written off as missed, and saved as fired, runs late after all (a routine that
+        // fires rarely): it is given back first, and no longer shown as missed.
+        if (routine.lastMissedAt === decision.scheduledAt) {
+          this.core.store.writeRoutine({ ...routine, lastMissedAt: null, lastFiredAt: new Date(Date.parse(decision.scheduledAt) - 1).toISOString() });
+        }
         const runsBefore = new Set(this.core.store.queryRuns({ routineId: routine.id, limit: 5 }).map((run) => run.id));
         try {
           await this.fire(routine.id, decision.scheduledAt, {});
