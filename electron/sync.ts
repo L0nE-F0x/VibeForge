@@ -3,9 +3,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describeError } from "../src/core/log.js";
+import { phoneReach } from "../src/core/phone-reach.js";
 import { SyncDesk, type UsageSyncHost } from "../src/core/sync/desk.js";
-import type { ItemKind, LibraryHost, LibraryView } from "../src/core/sync/library.js";
 import type { MergeResult } from "../src/core/sync/git-rescue.js";
+import type { ItemKind, LibraryHost, LibraryView } from "../src/core/sync/library.js";
+import { cleanSyncRemoteUrl } from "../src/core/sync/link.js";
 import { firewallCommand, machineAddresses, SYNC_PORT, type SyncMode } from "../src/core/sync/protocol.js";
 import { EMPTY_SYNC_VIEW, type SyncView } from "../src/core/sync/types.js";
 import type { PeerUsageInput } from "../src/core/usage.js";
@@ -19,6 +21,8 @@ import { Syncthing } from "./sync-engine.js";
 
 /** How long before trying again after Syncthing failed to start or went away. */
 const RETRY_MS = 30_000;
+/** How often Tailscale Serve is checked while both Sync and Phone & remote are on. */
+const REMOTE_REACH_MS = 30_000;
 
 export class Sync {
   private desk: SyncDesk | null = null;
@@ -26,7 +30,12 @@ export class Sync {
   private error: string | null = null;
   private job: Promise<void> = Promise.resolve();
   private retry: NodeJS.Timeout | null = null;
+  private remoteUrl: string | null = null;
+  private reachTimer: NodeJS.Timeout | null = null;
+  private reachSeq = 0;
+  private reachProbe: { seq: number; port: number } | null = null;
   private stopped = false;
+  private readonly onRemoteWarn = (error: unknown): void => this.ctx.log.warn(`Sync could not update remote address: ${describeError(error)}`);
 
   constructor(
     private readonly ctx: MainContext,
@@ -126,6 +135,14 @@ export class Sync {
       log: (line) => ctx.log.info(line),
       library: this.libraryHost(),
       ...(this.usage ? { usage: this.usage } : {}),
+      remoteAccess: () => {
+        const settings = ctx.service?.getSettings();
+        if (!settings?.companion?.enabled || settings.security?.strictOffline) return null;
+        return {
+          url: this.remoteUrl,
+          screen: settings.companion.screen === true,
+        };
+      },
     });
     return this.desk;
   }
@@ -155,8 +172,9 @@ export class Sync {
         return;
       }
       if (this.engine) {
-        // Already running: a new name for this machine still has to reach Syncthing and the paired machines.
+        // Already running: a new name, usage pooling, or remote-access change reaches Syncthing and the paired machines.
         void this.desk?.renamed().catch((error: unknown) => this.ctx.log.warn(`Sync could not pass on this machine's new name: ${describeError(error)}`));
+        void this.refreshRemoteReach();
         return;
       }
       if (!fs.existsSync(this.binary())) return;
@@ -172,6 +190,7 @@ export class Sync {
           onExit: (why) => {
             this.ctx.log.warn(`Sync: ${why}`);
             this.engine = null;
+            this.stopRemoteReach();
             desk.detach();
             this.error = why;
             this.again();
@@ -182,6 +201,7 @@ export class Sync {
         this.error = null;
         await desk.attach(engine);
         desk.setLive();
+        void this.refreshRemoteReach();
         // It runs, but a port already taken means the other machine can't call in.
         const blocked = await engine.listenError().catch(() => null);
         if (blocked) this.error = `Other machines can't reach this one: ${blocked}`;
@@ -196,6 +216,66 @@ export class Sync {
     });
   }
 
+  private wantsRemoteReach(): { port: number } | null {
+    if (this.stopped || !this.engine) return null;
+    const settings = this.ctx.service?.getSettings();
+    if (!settings?.sync?.enabled || settings.security?.strictOffline || !settings.companion?.enabled) return null;
+    const port = settings.companion.port;
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+    return { port };
+  }
+
+  private stopRemoteReach(): boolean {
+    this.reachSeq += 1;
+    this.reachProbe = null;
+    if (this.reachTimer) {
+      clearTimeout(this.reachTimer);
+      this.reachTimer = null;
+    }
+    const changed = this.remoteUrl !== null;
+    this.remoteUrl = null;
+    return changed;
+  }
+
+  private scheduleRemoteReach(): void {
+    if (this.reachTimer) clearTimeout(this.reachTimer);
+    this.reachTimer = setTimeout(() => {
+      this.reachTimer = null;
+      void this.refreshRemoteReach();
+    }, REMOTE_REACH_MS);
+    this.reachTimer.unref();
+  }
+
+  private async refreshRemoteReach(): Promise<void> {
+    const wanted = this.wantsRemoteReach();
+    if (!wanted) {
+      if (this.stopRemoteReach() && this.engine) await this.desk?.remoteChanged().catch(this.onRemoteWarn);
+      return;
+    }
+    if (this.reachProbe && this.reachProbe.seq === this.reachSeq && this.reachProbe.port === wanted.port) {
+      return;
+    }
+    const seq = ++this.reachSeq;
+    this.reachProbe = { seq, port: wanted.port };
+    let nextUrl: string | null = null;
+    try {
+      const reach = await phoneReach(wanted.port);
+      nextUrl = cleanSyncRemoteUrl(reach.url);
+    } catch {
+      nextUrl = null;
+    } finally {
+      if (this.reachProbe?.seq === seq) this.reachProbe = null;
+    }
+    const stillWanted = this.wantsRemoteReach();
+    if (seq !== this.reachSeq || !stillWanted || stillWanted.port !== wanted.port) {
+      return;
+    }
+    const changed = nextUrl !== this.remoteUrl;
+    this.remoteUrl = nextUrl;
+    if (changed && this.engine) await this.desk?.remoteChanged().catch(this.onRemoteWarn);
+    this.scheduleRemoteReach();
+  }
+
   private again(): void {
     if (this.retry || this.stopped) return;
     this.retry = setTimeout(() => {
@@ -206,7 +286,9 @@ export class Sync {
   }
 
   private async halt(): Promise<void> {
+    const clearedRemote = this.stopRemoteReach();
     const engine = this.engine;
+    if (engine && clearedRemote) await this.desk?.remoteChanged().catch(this.onRemoteWarn);
     // Token counts that grew since they last went out are written before the engine goes, and sent when it is next up.
     if (engine) await this.desk?.usageFlush().catch((error: unknown) => this.ctx.log.warn(`Sync could not write this machine's token counts: ${describeError(error)}`));
     this.engine = null;
@@ -217,6 +299,8 @@ export class Sync {
   /** At quit. */
   stop(): Promise<void> {
     this.stopped = true;
+    if (this.reachTimer) clearTimeout(this.reachTimer);
+    this.reachTimer = null;
     if (this.retry) clearTimeout(this.retry);
     this.retry = null;
     try {
