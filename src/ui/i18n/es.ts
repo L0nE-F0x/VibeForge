@@ -3125,4 +3125,13 @@ export const es: Catalog = {
   "remote.vibyGo": "Adelante",
   "remote.vibyCancel": "Cancelar plan",
   "remote.vibyClear": "Nueva conversación",
+
+  "core.remote.invalidPairInput": "Introduce una dirección válida de Tailscale Serve (.ts.net) y un código de vinculación.",
+  "core.remote.machineGone": "Ese equipo remoto ya no existe.",
+  "core.remote.invalidUrl": "Dirección de equipo remoto no válida.",
+  "core.remote.maxMachines": "Se alcanzó el máximo de equipos remotos vinculados.",
+  "core.remote.emptyName": "El nombre del equipo no puede estar vacío.",
+  "core.remote.screenOff": "La pantalla remota está desactivada en ese equipo.",
+  "core.remote.screenUnavailableHint": "La pantalla remota no está disponible ({reason}): {hint}",
+  "core.remote.screenUnavailable": "La pantalla remota no está disponible en ese equipo.",
 };

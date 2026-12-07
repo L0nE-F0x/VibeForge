@@ -3126,4 +3126,13 @@ export const ja: Catalog = {
   "remote.vibyGo": "実行",
   "remote.vibyCancel": "プランをキャンセル",
   "remote.vibyClear": "新しいスレッド",
+
+  "core.remote.invalidPairInput": "有効な Tailscale Serve（.ts.net）アドレスとペアリングコードを入力してください。",
+  "core.remote.machineGone": "そのリモートマシンはもう存在しません。",
+  "core.remote.invalidUrl": "リモートマシンの URL が無効です。",
+  "core.remote.maxMachines": "ペアリングできるリモートマシンの上限に達しました。",
+  "core.remote.emptyName": "マシン名を空にすることはできません。",
+  "core.remote.screenOff": "そのマシンではリモート画面がオフになっています。",
+  "core.remote.screenUnavailableHint": "リモート画面を利用できません（{reason}）: {hint}",
+  "core.remote.screenUnavailable": "そのマシンではリモート画面を利用できません。",
 };

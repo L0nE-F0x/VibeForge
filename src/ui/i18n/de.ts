@@ -3125,4 +3125,13 @@ export const de: Catalog = {
   "remote.vibyGo": "Los",
   "remote.vibyCancel": "Plan abbrechen",
   "remote.vibyClear": "Neuer Verlauf",
+
+  "core.remote.invalidPairInput": "Gib eine gültige Tailscale-Serve-Adresse (.ts.net) und einen Kopplungscode ein.",
+  "core.remote.machineGone": "Dieser entfernte Rechner existiert nicht mehr.",
+  "core.remote.invalidUrl": "Ungültige Adresse für den entfernten Rechner.",
+  "core.remote.maxMachines": "Die maximale Anzahl gekoppelter entfernter Rechner ist erreicht.",
+  "core.remote.emptyName": "Der Rechnername darf nicht leer sein.",
+  "core.remote.screenOff": "Remote-Bildschirm ist auf diesem Rechner ausgeschaltet.",
+  "core.remote.screenUnavailableHint": "Remote-Bildschirm ist nicht verfügbar ({reason}): {hint}",
+  "core.remote.screenUnavailable": "Remote-Bildschirm ist auf diesem Rechner nicht verfügbar.",
 };

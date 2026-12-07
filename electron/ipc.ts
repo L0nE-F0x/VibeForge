@@ -78,7 +78,7 @@ function handlers(ctx: MainContext, parts: IpcParts): Handlers {
     return security;
   };
   const requireRemote = (): RemoteController => {
-    if (!remote) throw new Error("Remote control is unavailable.");
+    if (!remote) throw new Error("Not allowed.");
     return remote;
   };
   /** How a share syncs, from whatever the window sent. */

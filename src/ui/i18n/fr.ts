@@ -3126,4 +3126,13 @@ export const fr: Catalog = {
   "remote.vibyGo": "Lancer",
   "remote.vibyCancel": "Annuler le plan",
   "remote.vibyClear": "Nouveau fil",
+
+  "core.remote.invalidPairInput": "Saisissez une adresse Tailscale Serve (.ts.net) et un code d'appairage valides.",
+  "core.remote.machineGone": "Cette machine distante n'existe plus.",
+  "core.remote.invalidUrl": "Adresse de machine distante invalide.",
+  "core.remote.maxMachines": "Le nombre maximal de machines distantes appairées est atteint.",
+  "core.remote.emptyName": "Le nom de la machine ne peut pas être vide.",
+  "core.remote.screenOff": "L'écran distant est désactivé sur cette machine.",
+  "core.remote.screenUnavailableHint": "L'écran distant n'est pas disponible ({reason}) : {hint}",
+  "core.remote.screenUnavailable": "L'écran distant n'est pas disponible sur cette machine.",
 };

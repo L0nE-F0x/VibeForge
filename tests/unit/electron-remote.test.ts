@@ -1095,7 +1095,7 @@ describe("RemoteController, Keyring sealing, 22 IPC methods, Undo/Purge, and Sec
 
       // Missing remote controller in IpcParts fails cleanly, and default RemoteController options fall back to os.hostname()
       const noRemote = makeRemoteHarness({ includeRemoteInIpc: false });
-      await expect(noRemote.dispatch("remote.list")).rejects.toThrow("Remote control is unavailable.");
+      await expect(noRemote.dispatch("remote.list")).rejects.toThrow("Not allowed.");
       const bare = new RemoteController({ configRoot: path.join(scratch, "bare-cfg") });
       expect(bare.client.userAgent()).toMatch(/^VibeForgeDesktop\/0\.0\.0/);
       bare.dispose();

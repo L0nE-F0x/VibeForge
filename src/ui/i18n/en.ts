@@ -3140,4 +3140,13 @@ export const en = {
   "remote.vibyGo": "Go",
   "remote.vibyCancel": "Cancel plan",
   "remote.vibyClear": "New thread",
+
+  "core.remote.invalidPairInput": "Enter a valid Tailscale Serve (.ts.net) address and pairing code.",
+  "core.remote.machineGone": "That remote machine no longer exists.",
+  "core.remote.invalidUrl": "Invalid remote machine URL.",
+  "core.remote.maxMachines": "Maximum paired remote machines reached.",
+  "core.remote.emptyName": "Machine name cannot be empty.",
+  "core.remote.screenOff": "Remote screen is turned off on that machine.",
+  "core.remote.screenUnavailableHint": "Remote screen is unavailable ({reason}): {hint}",
+  "core.remote.screenUnavailable": "Remote screen is unavailable on that machine.",
 } as const;

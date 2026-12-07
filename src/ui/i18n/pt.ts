@@ -3125,4 +3125,13 @@ export const pt: Catalog = {
   "remote.vibyGo": "Ir",
   "remote.vibyCancel": "Cancelar plano",
   "remote.vibyClear": "Nova conversa",
+
+  "core.remote.invalidPairInput": "Digite um endereço Tailscale Serve (.ts.net) e um código de pareamento válidos.",
+  "core.remote.machineGone": "Essa máquina remota não existe mais.",
+  "core.remote.invalidUrl": "Endereço de máquina remota inválido.",
+  "core.remote.maxMachines": "O limite máximo de máquinas remotas pareadas foi atingido.",
+  "core.remote.emptyName": "O nome da máquina não pode ficar vazio.",
+  "core.remote.screenOff": "A tela remota está desativada nessa máquina.",
+  "core.remote.screenUnavailableHint": "A tela remota não está disponível ({reason}): {hint}",
+  "core.remote.screenUnavailable": "A tela remota não está disponível nessa máquina.",
 };

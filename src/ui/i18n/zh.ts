@@ -3126,4 +3126,13 @@ export const zh: Catalog = {
   "remote.vibyGo": "执行",
   "remote.vibyCancel": "取消计划",
   "remote.vibyClear": "新对话",
+
+  "core.remote.invalidPairInput": "请输入有效的 Tailscale Serve（.ts.net）地址和配对码。",
+  "core.remote.machineGone": "该远程机器已不存在。",
+  "core.remote.invalidUrl": "远程机器地址无效。",
+  "core.remote.maxMachines": "已达到已配对远程机器的数量上限。",
+  "core.remote.emptyName": "机器名称不能为空。",
+  "core.remote.screenOff": "该机器上的远程屏幕已关闭。",
+  "core.remote.screenUnavailableHint": "远程屏幕不可用（{reason}）：{hint}",
+  "core.remote.screenUnavailable": "该机器上的远程屏幕不可用。",
 };
