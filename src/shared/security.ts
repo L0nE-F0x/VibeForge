@@ -29,6 +29,12 @@ export const DEFAULT_PROTECTED_PATHS = [
   "~/.gnupg",
   "~/.aws",
   "~/.config/gh",
+  "~/.netrc",
+  "~/.npmrc",
+  "~/.docker",
+  "~/.kube",
+  // VibeForge's own settings: the phone's pairing code and the coding CLIs' commands are in there.
+  "~/.config/vibeforge",
   ".env*",
   "*.pem",
 ] as const;

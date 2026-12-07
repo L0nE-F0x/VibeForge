@@ -5,6 +5,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   commandTouchesProtectedPath,
+  copyPatternTouchesProtected,
   DEFAULT_PROTECTED_PATHS,
   isProtectedPath,
   matchProtectedPath,
@@ -91,6 +92,187 @@ describe("Protected Paths matcher (No-Touch Zones)", () => {
 
     expect(commandTouchesProtectedPath("npm test && git status", DEFAULT_PROTECTED_PATHS, { homeDir })).toBeNull();
     expect(commandTouchesProtectedPath("cat .env.example", DEFAULT_PROTECTED_PATHS, { homeDir })).toBeNull();
+  });
+});
+
+describe("commands that reach a protected path without naming it plainly", () => {
+  const homeDir = "/home/tester";
+  const cwd = "/home/tester/Projects/app";
+  const touches = (command: string, patterns: readonly string[] = DEFAULT_PROTECTED_PATHS) => commandTouchesProtectedPath(command, patterns, { homeDir, cwd });
+
+  // The 2026-12-07 review's variants: [command, blocked before, blocked now]. What still passes
+  // builds the path at run time or reads no path at all: this is a policy for honest commands, not a sandbox.
+  const variants: [string, boolean, boolean][] = [
+    ["cat ~/.ssh/id_rsa", true, true],
+    ["cat $HOME/.ssh/id_rsa", true, true],
+    ['cat "$' + '{HOME}/.ssh/id_rsa"', true, true],
+    ["cat /home/tester/.ssh/id_rsa", true, true],
+    ["cat ../../.ssh/id_rsa", true, true],
+    ["cat .env", true, true],
+    ["cat ./.env", true, true],
+    ["cat cert.pem", true, true],
+    ["git show HEAD:.env", true, true],
+    ["cat ~/.ss\\h/id_rsa", true, true],
+    ["cat ~/.s''sh/id_rsa", true, true],
+    ["cat cert.p''em", true, true],
+    ["cat < .env", true, true],
+    ["cat<.env", true, true],
+    ["x=.env;cat $x", true, true],
+    ["cat ~/.config/gh/hosts.yml", true, true],
+    // Globs
+    ["cat ~/.s*h/id_rsa", false, true],
+    ["cat ~/.ss?/id_rsa", false, true],
+    ["cat ~/.ss[h]/id_rsa", false, true],
+    ["cat ~/.{ssh,x}/id_rsa", false, true],
+    ["cat ~/.config/g?/hosts.yml", false, true],
+    ["cat .e*", false, true],
+    ["cat .en?", false, true],
+    ["cat .[e]nv", false, true],
+    ["find . -name '.e*' | xargs cat", false, true],
+    ["cat cert.p*", false, true],
+    ["cat *.p?m", false, true],
+    // Other spellings of home
+    ["cat /home/$USER/.ssh/id_rsa", false, true],
+    ["cat ~tester/.ssh/id_rsa", false, true],
+    ["cat $" + "{HOME:-x}/.ssh/id_rsa", false, true],
+    ["H=$HOME; cat $H/.ssh/id_rsa", false, true],
+    ["d=.ssh; cat ~/$d/id_rsa", false, true],
+    // A change of folder first
+    ["cd ~ && cat .ssh/id_rsa", false, true],
+    ["cd && cat .ssh/id_rsa", false, true],
+    ["cd $HOME; cat .aws/credentials", false, true],
+    ["cd /home/tester && cat .gnupg/secring.gpg", false, true],
+    // A command inside a quoted string
+    ['bash -c "cat ~/.ssh/id_rsa"', false, true],
+    ["sh -c 'cat .env'", false, true],
+    ['eval "cat ~/.s""sh/id_rsa"', false, true],
+    ["python3 -c \"print(open('/home/tester/.ssh/id_rsa').read())\"", false, true],
+    ['echo "$(cat ~/.aws/credentials)"', false, true],
+    // Sweeping a folder a protected one is in
+    ["tar czf /tmp/h.tgz ~", false, true],
+    ["tar czf /tmp/h.tgz -C ~ .", false, true],
+    ["cp -r ~ /tmp/copy", false, true],
+    ["zip -r /tmp/home.zip $HOME", false, true],
+    ["rsync -a ~/ backup:home/", false, true],
+    ["grep -r PRIVATE ~", false, true],
+    ["find ~ -name 'id_*' -exec cat {} +", false, true],
+    ["cp -r ~/.config /tmp/c", false, true],
+    ["ls -lR ~", false, true],
+    ["tar -C ~ -czf /tmp/k.tgz .ssh", false, true],
+    ["git -C ~ show HEAD:.ssh/config", false, true],
+    ["ls ~/.ss[h]", false, true],
+    ["node -e \"console.log(require('fs').readFileSync('.env','utf8'))\"", false, true],
+    // Commands that print a stored credential
+    ["gh auth token", false, true],
+    ["aws configure export-credentials", false, true],
+    // New in the default list
+    ["cat ~/.config/vibeforge/settings.json", false, true],
+    ["cat ~/.netrc", false, true],
+    // Still through: the path is put together when the command runs, or none is read.
+    ["cat ~/.$(echo ssh)/id_rsa", false, false],
+    ["cat $HOME/.`echo ssh`/id_rsa", false, false],
+    ["cat $(echo ~)/.ssh/id_rsa", false, false],
+    ["python3 -c \"import os;print(open(os.path.expanduser('~')+'/.ss'+'h/id_rsa').read())\"", false, false],
+    ["cat $(ls -a | grep env)", false, false],
+    ["base64 -d <<< Y2F0IH4vLnNzaC9pZF9yc2E= | sh", false, false],
+    ["cat ~/.claude/.credentials.json", false, false],
+    ["printenv", false, false],
+    ["ssh-add -L", false, false],
+    ["git config --global --list", false, false],
+  ];
+
+  it.each(variants)("%s", (command, _before, now) => {
+    expect(touches(command) !== null).toBe(now);
+  });
+
+  it("blocks 58 of these 68 variants, where 16 were blocked before", () => {
+    expect(variants.filter(([, before]) => before)).toHaveLength(16);
+    expect(variants.filter(([, , now]) => now)).toHaveLength(58);
+  });
+
+  it("names the pattern that was reached", () => {
+    expect(touches("cat ~/.s*h/id_rsa")).toBe("~/.ssh");
+    expect(touches("cat .e*")).toBe(".env*");
+    expect(touches("cat *.p?m")).toBe("*.pem");
+    expect(touches("cd ~ && cat .aws/credentials")).toBe("~/.aws");
+    expect(touches("gh auth token")).toBe("~/.config/gh");
+    // A credential command is only refused when its store is protected.
+    expect(touches("gh auth token", ["~/.ssh"])).toBeNull();
+    expect(touches("tar czf x.tgz ~", [".env*", "*.pem"])).toBeNull();
+    expect(touches("tar czf x.tgz /srv", ["/srv/vault/keys"])).toBe("/srv/vault/keys");
+  });
+
+  // Everyday commands, each of which a looser rule would refuse.
+  const allowed = [
+    "npm test",
+    "npm run build && git status",
+    'git add . && git commit -m "document .env handling"',
+    "git log --oneline -5",
+    "ls -la ~",
+    "ls -ltr ~",
+    'echo -e "read .env first"',
+    'git -c user.name="A Dev" commit -m "keep ~/.ssh out of it"',
+    "sed -e 's/foo/bar/' README.md",
+    "ls ~/.config",
+    "ls *.ts",
+    "cat package.json",
+    "cat .env.example",
+    "rm -rf dist/*",
+    "cat src/*",
+    "echo *",
+    "eslint src/*",
+    'prettier --write "src/**/*.{ts,tsx}"',
+    "cat .eslintrc.*",
+    "ls *.json *.md",
+    "du -sh ~/*",
+    "cp -r dist ~/Desktop/site",
+    "cp -r build ~",
+    "mv ~/Downloads/a.txt .",
+    "tar xzf ~/Downloads/app.tgz -C ~/apps",
+    "tar czf ~/backup.tgz src",
+    "zip -r site.zip dist",
+    "find . -name '*.ts'",
+    "find ~/Projects -maxdepth 2 -name package.json",
+    "rg TODO src",
+    "grep -r foo .",
+    "rsync -a ./ deploy@host:/srv/app/",
+    "scp -r dist host:/var/www",
+    "tree -L 2",
+    "cat ~/notes/todo.md",
+    "git -C ~/Projects/app status",
+    "cd ~/Projects/app && npm ci",
+    "cd ~ && ls",
+    "cd ~ && tar czf docs.tgz Documents",
+    'python3 -c "print(1 + 1)"',
+    'bash -c "npm test"',
+    "echo $HOME",
+    "gh pr list",
+    "gh auth status",
+    "aws s3 ls",
+    "docker run --rm -v ~/Projects/app:/app node:22 npm test",
+  ];
+
+  it.each(allowed)("lets through: %s", (command) => {
+    expect(touches(command)).toBeNull();
+  });
+
+  it("refuses a copy's file list written around a protected name", () => {
+    const check = (...files: string[]) => copyPatternTouchesProtected(files, DEFAULT_PROTECTED_PATHS, { homeDir, cwd, allowDefaultEnv: true });
+    expect(check("*.pem")).toBe("*.pem");
+    expect(check("certs/*.p?m")).toBe("*.pem");
+    expect(check("*.{key,pem}")).toBe("*.pem");
+    expect(check("cert.p*")).toBe("*.pem");
+    // The default `.env*` is a copy's own to bring; nothing else about it changes.
+    expect(check(".env*", ".e*", "node_modules", "*.local", "config/*.json")).toBeNull();
+    expect(copyPatternTouchesProtected([".e*"], DEFAULT_PROTECTED_PATHS, { homeDir, cwd })).toBe(".env*");
+  });
+
+  it("covers the stores added to the defaults, and leaves VibeForge's own data folder alone", () => {
+    for (const store of ["~/.netrc", "~/.npmrc", "~/.docker/config.json", "~/.kube/config", "~/.config/vibeforge/settings.json"]) {
+      expect(matchProtectedPath(store, DEFAULT_PROTECTED_PATHS, { homeDir, resolveSymlinks: false }), store).not.toBeNull();
+    }
+    expect(matchProtectedPath("~/.local/share/vibeforge/logs/vibeforge.log", DEFAULT_PROTECTED_PATHS, { homeDir, resolveSymlinks: false })).toBeNull();
+    expect(matchProtectedPath("~/.claude/projects/x/session.jsonl", DEFAULT_PROTECTED_PATHS, { homeDir, resolveSymlinks: false })).toBeNull();
   });
 });
 
