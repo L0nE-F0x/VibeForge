@@ -289,6 +289,10 @@ describe("Step-Up multi-action detection, Posture evaluator, and isLocalDockUrl"
     });
     expect(lockedDown.lockdownActive).toBe(true);
     expect(lockedDown.overall).toBe("safe");
+    // Web access back on, or hand-offs back on Just go, and it is no longer a lockdown.
+    const base = { ...defaults, orchestrator: { ...defaults.orchestrator, mode: "plan" as const }, computerUse: { ...defaults.computerUse, on: false }, companion: { ...defaults.companion, enabled: false }, sync: { ...defaults.sync, enabled: false }, security: { ...defaults.security, controlSocketPolicy: "off" as const } };
+    expect(evaluatePosture({ settings: { ...base, orchestrator: { ...base.orchestrator, web: { ...defaults.orchestrator.web!, on: true } } } }).lockdownActive).toBe(false);
+    expect(evaluatePosture({ settings: { ...base, agentTalk: { ...defaults.agentTalk, handOff: "go" } } }).lockdownActive).toBe(false);
   });
 
   it("validates strict localhost dock URLs and rejects lookalike domains", () => {

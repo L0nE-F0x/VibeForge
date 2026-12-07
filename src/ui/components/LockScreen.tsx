@@ -1,6 +1,6 @@
 import { AlertTriangle, ChevronDown, ChevronRight, Eye, EyeOff, Fingerprint, KeyRound, Lock, ShieldAlert, Unlock } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import type { AuthResult, LockReason, LockState } from "../../shared/api.js";
+import type { AuthResult, LockdownResult, LockReason, LockState } from "../../shared/api.js";
 import { call } from "../api.js";
 import { coreText } from "../core-text.js";
 import { applyLanguageSetting, useT, type Key } from "../i18n/index.js";
@@ -25,6 +25,8 @@ export interface LockScreenProps {
   onUnlock?: (secret: string) => Promise<AuthResult>;
   onUnlockSystem?: () => Promise<AuthResult>;
   onUnlocked?: () => void;
+  /** Emergency Lockdown without unlocking: it only switches things off, so it asks for no passcode. */
+  onLockdown?: () => Promise<LockdownResult>;
 }
 
 /**
@@ -36,6 +38,7 @@ export function LockScreen({
   onUnlock = (secret) => call("security.unlock", secret),
   onUnlockSystem = () => call("security.unlockSystem"),
   onUnlocked,
+  onLockdown = () => call("security.lockdown", {}),
 }: LockScreenProps) {
   const t = useT();
   const inputRef = useRef<HTMLInputElement>(null);
@@ -46,6 +49,9 @@ export function LockScreen({
   const [error, setError] = useState<string | null>(null);
   const [shaking, setShaking] = useState(false);
   const [recoveryOpen, setRecoveryOpen] = useState(false);
+  const [lockdownOpen, setLockdownOpen] = useState(false);
+  const [lockdownBusy, setLockdownBusy] = useState(false);
+  const [lockdownSaid, setLockdownSaid] = useState<{ ok: boolean; text: string } | null>(null);
   const [cooldownUntil, setCooldownUntil] = useState<number>(() => (state.cooldownMs > 0 ? Date.now() + state.cooldownMs : 0));
   const [remainingMs, setRemainingMs] = useState<number>(state.cooldownMs > 0 ? state.cooldownMs : 0);
 
@@ -143,6 +149,20 @@ export function LockScreen({
       triggerShake();
     } finally {
       setSystemBusy(false);
+    }
+  };
+
+  const lockDown = async () => {
+    if (lockdownBusy) return;
+    setLockdownBusy(true);
+    try {
+      const result = await onLockdown();
+      setLockdownSaid(result.failed.length ? { ok: false, text: t("security.lockdown.partial") } : { ok: true, text: t("security.lockdown.done") });
+      setLockdownOpen(false);
+    } catch {
+      setLockdownSaid({ ok: false, text: t("security.lockdown.partial") });
+    } finally {
+      setLockdownBusy(false);
     }
   };
 
@@ -273,6 +293,33 @@ export function LockScreen({
             )}
           </div>
         )}
+
+        <div className="lock-recovery">
+          <button
+            type="button"
+            className="lock-recovery-toggle"
+            aria-expanded={lockdownOpen}
+            onClick={() => setLockdownOpen((prev) => !prev)}
+          >
+            {lockdownOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+            <span>{t("security.lockdown.button")}</span>
+          </button>
+          {lockdownSaid && !lockdownOpen && (
+            <div className={lockdownSaid.ok ? "lock-status-row" : "lock-error"} role="status">
+              {lockdownSaid.ok ? <ShieldAlert size={13} /> : <AlertTriangle size={13} />}
+              <span>{lockdownSaid.text}</span>
+            </div>
+          )}
+          {lockdownOpen && (
+            <div className="lock-recovery-body">
+              <p>{t("security.lockdown.confirmBody")}</p>
+              <p>{t("lock.lockdownNote")}</p>
+              <Button variant="danger" size="sm" icon={ShieldAlert} busy={lockdownBusy} onClick={() => void lockDown()}>
+                {t("security.lockdown.confirm")}
+              </Button>
+            </div>
+          )}
+        </div>
 
         <div className="lock-recovery">
           <button

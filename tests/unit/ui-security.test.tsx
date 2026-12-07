@@ -77,6 +77,9 @@ describe("LockGate & LockScreen", () => {
     );
     expect(lockedHtml).toContain("VibeForge is locked");
     expect(lockedHtml).not.toContain("SECRET_WORKSPACE_CONTENT");
+    // Emergency Lockdown is offered there, folded shut until asked for.
+    expect(lockedHtml).toContain("Emergency Lockdown");
+    expect(lockedHtml).not.toContain(en["security.lockdown.confirm"]);
 
     const unlockedHtml = renderToStaticMarkup(
       <LockGate initialState={makeLockState({ locked: false })}>

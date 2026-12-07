@@ -402,9 +402,11 @@ export function evaluatePosture(input: PostureInput): PostureSummary {
 
   const lockdownActive =
     settings.orchestrator.mode === "plan" &&
+    !settings.orchestrator.web?.on &&
     !cu.on &&
     !settings.companion.enabled &&
     !settings.sync.enabled &&
+    settings.agentTalk.handOff !== "go" &&
     sec.controlSocketPolicy === "off";
 
   return { overall: highest, lockdownActive, surfaces };

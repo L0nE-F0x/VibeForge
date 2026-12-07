@@ -153,6 +153,10 @@ export interface LockdownResult {
   at: string;
   actions: string[];
   stoppedAgents: number;
+  /** Routines that were on and are now paused, until the person turns them back on. */
+  pausedRoutines: number;
+  /** What could not be switched off (the rest was); empty when everything went. */
+  failed: string[];
 }
 
 export interface AuditEvent {

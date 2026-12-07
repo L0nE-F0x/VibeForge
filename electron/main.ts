@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { app, clipboard, Menu, nativeImage, powerMonitor, safeStorage, session, shell } from "electron";
+import { app, clipboard, dialog, Menu, nativeImage, powerMonitor, safeStorage, session, shell } from "electron";
 import { HIDDEN_ARG } from "../src/core/autostart.js";
 import { voiceArg } from "../src/core/control.js";
 import { defaultRoots, ensureLayout } from "../src/core/layout.js";
@@ -148,11 +148,24 @@ const security = new SecurityController({
     }
     tray.sync();
   },
-  onLockdownStop: async () => {
-    viby.stop();
-    phoneLine.stop();
-    voice.cancel();
-    await stopCompanion();
+  lockdownStops: () => [
+    ["call", () => viby.stop()],
+    ["phone-call", () => phoneLine.stop()],
+    ["voice", () => voice.cancel()],
+    // A plan Viby is carrying out runs no further step.
+    ["viby-plan-run", () => ctx.service?.orchestrator.halt()],
+    ["phone-page", () => stopCompanion()],
+  ],
+  pauseRoutines: () => {
+    const service = ctx.service;
+    if (!service) return 0;
+    let paused = 0;
+    for (const routine of service.listRoutines()) {
+      if (!routine.enabled) continue;
+      service.setRoutineEnabled(routine.id, false);
+      paused += 1;
+    }
+    return paused;
   },
   clearDockData: () => dock.clearData(),
   getSystemIdleTime: () => (app.isReady() ? powerMonitor.getSystemIdleTime() : 0),
@@ -332,8 +345,25 @@ const tray = new TrayController(
   {
     isLocked: () => security.isLocked(),
     lock: () => void security.lock("manual"),
+    lockdown: () => void lockdownFromTray(),
   },
 );
+
+/** Emergency Lockdown from the tray's menu while locked: asked once, then done. */
+async function lockdownFromTray(): Promise<void> {
+  const options = {
+    type: "warning" as const,
+    buttons: [ctx.words.say("security.lockdown.confirm"), ctx.words.say("common.cancel")],
+    defaultId: 1,
+    cancelId: 1,
+    title: "VibeForge",
+    message: ctx.words.say("security.lockdown.confirmTitle"),
+    detail: `${ctx.words.say("security.lockdown.confirmBody")} ${ctx.words.say("lock.lockdownNote")}`,
+  };
+  const win = ctx.win && !ctx.win.isDestroyed() && ctx.win.isVisible() ? ctx.win : null;
+  const { response } = await (win ? dialog.showMessageBox(win, options) : dialog.showMessageBox(options));
+  if (response === 0) await security.lockdown();
+}
 const mainWindow = new MainWindow(ctx, {
   // Started by the login autostart entry: stay in the tray until opened.
   startHidden,

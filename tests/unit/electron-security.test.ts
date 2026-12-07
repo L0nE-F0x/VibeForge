@@ -92,7 +92,7 @@ afterEach(() => {
   fs.rmSync(scratch, { recursive: true, force: true });
 });
 
-function makeHarness(opts: { sysAuthAvailable?: boolean; sysAuthOk?: boolean; keyringAvailable?: boolean } = {}) {
+function makeHarness(opts: { sysAuthAvailable?: boolean; sysAuthOk?: boolean; keyringAvailable?: boolean; lockdownStopFails?: boolean; routinePauseFails?: boolean } = {}) {
   const configRoot = path.join(scratch, "config");
   const dataRoot = path.join(scratch, "data");
   fs.mkdirSync(configRoot, { recursive: true });
@@ -168,8 +168,26 @@ function makeHarness(opts: { sysAuthAvailable?: boolean; sysAuthOk?: boolean; ke
     emitTopics: (...topics) => service.emit(...topics),
     pushLockState: (state) => pushedLocks.push(state),
     onLockChanged: (locked, reason) => lockEvents.push({ locked, reason }),
-    onLockdownStop: () => {
-      lockdownStops += 1;
+    lockdownStops: () => [
+      ["first", () => {
+        lockdownStops += 1;
+      }],
+      ["breaks", () => {
+        if (opts.lockdownStopFails) throw new Error("could not stop");
+      }],
+      ["last", () => {
+        lockdownStops += 1;
+      }],
+    ],
+    pauseRoutines: () => {
+      if (opts.routinePauseFails) throw new Error("routines unreadable");
+      let paused = 0;
+      for (const routine of service.listRoutines()) {
+        if (!routine.enabled) continue;
+        service.setRoutineEnabled(routine.id, false);
+        paused += 1;
+      }
+      return paused;
     },
     clearDockData: async () => {
       dockCleared += 1;
@@ -253,11 +271,13 @@ function makeHarness(opts: { sysAuthAvailable?: boolean; sysAuthOk?: boolean; ke
 }
 
 describe("main-process App Lock, IPC gating, and push-event filtering", () => {
-  it("gates all non-allowlisted IPCs while locked and allows only the 4 lock-safe calls", async () => {
+  it("gates all non-allowlisted IPCs while locked and allows only the lock-safe calls", async () => {
     const h = makeHarness();
     expect(isIpcAllowedWhileLocked("security.lockState")).toBe(true);
     expect(isIpcAllowedWhileLocked("security.unlock")).toBe(true);
     expect(isIpcAllowedWhileLocked("security.unlockSystem")).toBe(true);
+    // Emergency Lockdown only tightens, so the lock screen may ask for it.
+    expect(isIpcAllowedWhileLocked("security.lockdown")).toBe(true);
     expect(isIpcAllowedWhileLocked("app.palette")).toBe(true);
     expect(isIpcAllowedWhileLocked("settings.get")).toBe(false);
     expect(isIpcAllowedWhileLocked("app.info")).toBe(false);
@@ -559,7 +579,8 @@ describe("Step-Up Auth enforcement, Emergency Lockdown, and OS Keyring sealing",
     const result = await h.security.lockdown({ stopAgents: true, lockApp: true });
     expect(result.stoppedAgents).toBe(2);
     expect(h.killed).toEqual(["live-1", "live-2"]);
-    expect(h.getLockdownStops()).toBe(1);
+    expect(h.getLockdownStops()).toBe(2);
+    expect(result.failed).toEqual([]);
     expect(h.security.isLocked()).toBe(true);
 
     const next = h.service.getSettings();
@@ -572,6 +593,86 @@ describe("Step-Up Auth enforcement, Emergency Lockdown, and OS Keyring sealing",
 
     const events = h.security.auditList({ category: "lockdown" });
     expect(events[0]?.action).toBe("activate");
+    expect(events[0]?.outcome).toBe("ok");
+  });
+
+  it("Lockdown also turns Viby's web access off, sets hand-offs to Ask first and pauses every routine", async () => {
+    const h = makeHarness();
+    const routine = (id: string, enabled: boolean) => ({
+      id,
+      name: id,
+      agentId: "helper",
+      enabled,
+      schedule: { kind: "every" as const, minutes: 60 },
+      prompt: "check",
+      notify: false,
+      timeoutMinutes: 120,
+      isolated: false,
+      copy: null,
+      lastFiredAt: null,
+      lastMissedAt: null,
+      skippedSlots: null,
+      shareCheckout: false,
+    });
+    const nightly = routine("nightly", true);
+    const paused = routine("off-already", false);
+    h.service.store.writeRoutine(nightly);
+    h.service.store.writeRoutine(paused);
+    const start = h.service.getSettings();
+    h.service.saveSettings({
+      orchestrator: { ...start.orchestrator, mode: "never", web: { ...start.orchestrator.web!, on: true } },
+      agentTalk: { ...start.agentTalk, on: true, handOff: "go" },
+    });
+
+    const result = await h.security.lockdown();
+    expect(result.pausedRoutines).toBe(1);
+    expect(result.actions).toEqual(expect.arrayContaining(["viby-plan", "viby-web-off", "hand-off-ask", "routines-paused"]));
+    const next = h.service.getSettings();
+    expect(next.orchestrator.web?.on).toBe(false);
+    expect(next.agentTalk.handOff).toBe("ask");
+    // Still set up as before, only switched off, for the person to turn back on.
+    expect(next.agentTalk.on).toBe(true);
+    const routines = h.service.listRoutines();
+    expect(routines.find((item) => item.id === nightly.id)?.enabled).toBe(false);
+    expect(routines.find((item) => item.id === paused.id)?.enabled).toBe(false);
+  });
+
+  it("carries the rest of a Lockdown out when one stop fails, and says what failed", async () => {
+    const h = makeHarness({ lockdownStopFails: true, routinePauseFails: true });
+    h.service.saveSettings({ companion: { enabled: true }, sync: { enabled: true, name: "desk" }, security: { controlSocketPolicy: "full" } });
+
+    const result = await h.security.lockdown();
+    // The stop after the failing one still ran, and so did everything after the stops.
+    expect(h.getLockdownStops()).toBe(2);
+    expect(result.failed).toEqual(["breaks", "routines"]);
+    const next = h.service.getSettings();
+    expect(next.orchestrator.mode).toBe("plan");
+    expect(next.companion.enabled).toBe(false);
+    expect(next.sync.enabled).toBe(false);
+    expect(next.security.controlSocketPolicy).toBe("off");
+    const event = h.security.auditList({ category: "lockdown" })[0];
+    expect(event?.outcome).toBe("failed");
+    expect(event?.summary).toContain("could not switch off: breaks, routines");
+    expect(event?.meta?.failed).toBe("breaks,routines");
+  });
+
+  it("runs Lockdown from the lock screen without the passcode, where it only switches things off", async () => {
+    const h = makeHarness();
+    await h.dispatch("security.setPasscode", { kind: "pin", secret: "2468" });
+    await h.dispatch("settings.save", { security: { lockEnabled: true, controlSocketPolicy: "full" }, companion: { enabled: true } });
+    await h.dispatch("security.lock", "manual");
+
+    // Asked to stop agents too, as a passer-by could: it doesn't.
+    const result = (await h.dispatch("security.lockdown", { stopAgents: true, lockApp: true })) as { stoppedAgents: number; actions: string[] };
+    expect(result.stoppedAgents).toBe(0);
+    expect(h.killed).toEqual([]);
+    expect(result.actions).not.toContain("agents-stopped");
+    expect(h.service.getSettings().companion.enabled).toBe(false);
+    expect(h.service.getSettings().security.controlSocketPolicy).toBe("off");
+    expect(h.security.auditList({ category: "lockdown" })[0]?.meta?.whileLocked).toBe(true);
+    // Still locked, and everything else is still refused.
+    expect(h.security.isLocked()).toBe(true);
+    await expect(h.dispatch("settings.get")).rejects.toThrow(SECURITY_ERRORS.locked);
   });
 
   it("seals companion.token into OS Keyring on settings.save and hydrates it on settings.get", async () => {
@@ -736,6 +837,33 @@ describe("surface guards: control socket, tray, notify, dock, offline, computer-
     expect(tray.tip).toBe("VibeForge · Locked");
     expect(tray.menu.map((item) => item.label ?? item.type)).toEqual(["Locked", "Unlock VibeForge", "separator", "Quit"]);
     expect(JSON.stringify(tray.menu)).not.toContain("SecretProject");
+
+    // With Emergency Lockdown wired in, the locked menu offers it too.
+    let lockdowns = 0;
+    const withLockdown = new TrayIcon(
+      "/icon.png",
+      { mark: "#ffaa00", outline: "#000000", call: "#ff5500" },
+      {
+        open: () => undefined,
+        hangUp: () => undefined,
+        goAnywhere: () => undefined,
+        openWaiter: () => undefined,
+        settings: () => undefined,
+        setSounds: () => undefined,
+        setNotify: () => undefined,
+        setAutostart: () => undefined,
+        lockdown: () => {
+          lockdowns += 1;
+        },
+        quit: () => undefined,
+      },
+      { ...words, say: (key: string) => (key === "security.lockdown.button" ? "Emergency Lockdown" : words.say(key)) } as never,
+    );
+    withLockdown.show({ language: "en", live: 1, waiting: 0, waiters: [], sounds: true, notify: true, autostart: false, call: false, locked: true, lockEnabled: true });
+    const lockedTray = mockTrays.at(-1)!;
+    expect(lockedTray.menu.map((item) => item.label ?? item.type)).toEqual(["Locked", "Unlock VibeForge", "separator", "Emergency Lockdown", "Quit"]);
+    lockedTray.menu.find((item) => item.label === "Emergency Lockdown")?.click?.();
+    expect(lockdowns).toBe(1);
   });
 
   it("redacts desktop notifications and blocks openNote navigation while locked", () => {

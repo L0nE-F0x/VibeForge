@@ -2119,6 +2119,21 @@ export class OrchestratorDesk {
     this.save();
   }
 
+  /**
+   * Emergency Lockdown: stop the answer being waited for and every plan being carried out. The
+   * step loop sees the new epoch and runs nothing more; steps it hadn't reached are skipped.
+   */
+  halt(): void {
+    this.stopThinking();
+    this.cancelInFlight();
+    for (const turn of this.conversation.turns) {
+      if (turn.plan !== "running") continue;
+      turn.plan = "cancelled";
+      for (const step of turn.steps ?? []) if (step.state === "planned") step.state = "skipped";
+    }
+    this.save();
+  }
+
   /** Go: carry the plan out, one step after another. A step that fails doesn't stop the rest. */
   async run(turnIdValue: string, auto = false): Promise<void> {
     const existing = this.runningPlans.get(turnIdValue);
