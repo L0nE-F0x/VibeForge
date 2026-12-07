@@ -13,10 +13,21 @@ import type { LogFile } from "../../src/core/log.js";
 const scratch: string[] = [];
 const screens: PhoneScreen[] = [];
 
-afterEach(() => {
+afterEach(async () => {
   for (const screen of screens.splice(0)) screen.dispose();
-  // A stand-in wayvnc on its way out may still be writing its log: try again rather than fail on a folder that isn't empty yet.
-  for (const dir of scratch.splice(0)) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  // A stand-in wayvnc asked to leave writes its last line as it goes, into the folder being removed:
+  // each try looks at the folder afresh, until the stand-in is gone and nothing new turns up in it.
+  for (const dir of scratch.splice(0)) {
+    for (let tries = 0; ; tries++) {
+      try {
+        fs.rmSync(dir, { recursive: true, force: true });
+        break;
+      } catch (error) {
+        if (tries >= 100) throw error;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+    }
+  }
 });
 
 function tempDir(): string {
