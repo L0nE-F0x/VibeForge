@@ -6,6 +6,27 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+## [3.26.0] - 2026-12-07
+
+**3.26.0: open Remote in the rail to view and control another computer running VibeForge over Tailscale Serve — live desktop monitors, window-manager modifier latches and workspace buttons, a side drawer for its coding sessions and Remote Viby, Snap → Viby to either desk, and one-click Copy pairing link in Settings → Phone & remote.**
+
+### Added
+
+- **`Remote` view in the rail (and quick-open from Viby).** Connect from a laptop to a home or work desktop running VibeForge over Tailscale Serve — zero cloud relays, extra ports, or passwords to type each time. Includes:
+  - **Laptop-native monitor streaming and window-manager controls:** live Wayland (Hyprland or Sway) desktop canvas over VibeForge's zero-dependency RFC 6455 WebSocket and RFB 3.8 bridge, with quality presets (`Fast` / `Balanced` / `Crisp`), `Fit` / `1:1` / zoom and fullscreen, multi-monitor switching, Hyprland/Sway workspace buttons, **Focus VibeForge**, two-way clipboard, and confirmed **Lock remote screen** / **Shut down remote PC** actions.
+  - **Sticky WM modifier bar and physical key tracking:** latch `Super`, `Alt`, `Ctrl`, or `Shift` for the next key press (or double-click to lock) and send `Esc` so Hyprland and Sway chords reach the remote desktop instead of your local compositor; pressed X11 keysyms are tracked by physical key code and released automatically on window blur, tab switch, pointer cancel, or disconnect so modifiers never stick.
+  - **Remote Sessions & Remote Viby side drawer:** inspect active coding terminals on the other machine, start a new session, send the next prompt or stop a run, and talk directly to that computer's **Remote Viby** (including **Go** and **Cancel plan**) right beside its live screen.
+  - **Snap → Local or Remote Viby:** capture the current remote desktop frame as a PNG and attach it straight to either **this machine's Viby** or **the remote machine's Viby** composer.
+  - **Auto-discovered Tailscale Serve addresses from Settings → Sync:** when two computers are already paired in **Settings → Sync** and the other computer has **Phone & remote** on with Tailscale Serve, its validated `https://<machine>.<tailnet>.ts.net` address (and whether Remote screen is enabled) appears automatically under **Synced machines on Tailscale** — sharing only the address, never a pairing code or device key.
+
+### Changed
+
+- **`Settings → Phone` is now `Settings → Phone & remote`, with Copy pairing link.** Click **Copy pairing link** to copy the one-time `#pair=vf_…` Tailscale Serve link and paste it straight into **Remote → Add remote machine** on your other computer (or enter the `.ts.net` address and pairing code separately). **Paired devices** distinguishes paired phones and VibeForge computers with per-device icons, and Viby's header includes a quick-open **Remote** button showing live remote status. Translated across all 7 languages (`en`, `de`, `es`, `fr`, `pt`, `ja`, `zh`).
+
+### Security
+
+- **Keyring-sealed remote device keys and strict lifecycle teardown.** Pairing exchanges the one-time `vf_…` code for a per-machine `vfd_…` device token sealed in your OS keyring (`remote.key.<id>`, with a `0o600` local fallback when no keyring is running and automatic migration into the keyring when available). Removing a remote machine offers 35-second **Undo** before permanently purging its keyring secret. Remote screen and session connections are blocked under **Strict Offline**, masked in **Privacy / Streamer Mode**, and torn down immediately on **App Lock**, **Strict Offline**, **Emergency Lockdown**, or quit, with pairing and removal recorded in the local security audit log.
+
 ## [3.25.0] - 2026-12-07
 
 **3.25.0: the fixes from an audit of everything since 3.20. Applying a task can no longer leave conflict markers behind or lose the work, Remote screen gets its own switch (off until you turn it on), App Lock's idle and screen-lock triggers work on Linux, and the README, website and Settings now say only what VibeForge does.**
@@ -1714,7 +1735,8 @@ curl -fsSL https://vibe-forge.net/install | bash
 
 The installer now installs the newest release rather than the latest commit.
 
-[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.25.0...HEAD
+[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.26.0...HEAD
+[3.26.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.26.0
 [3.25.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.25.0
 [3.24.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.24.0
 [3.23.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.23.0
