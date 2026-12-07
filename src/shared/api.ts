@@ -56,6 +56,83 @@ export type {
   SystemAuthBackend,
 };
 export { DEFAULT_PROTECTED_PATHS, KEYRING_TOKEN_SENTINEL } from "./security.js";
+import type {
+  DeskAgent,
+  DeskPayload,
+  DeskSession,
+  DeskState,
+  DeskWorkspace,
+  PhoneKeyName,
+  PhoneOrchestrator,
+  PhoneRunning,
+  PhoneStep,
+  PhoneTurn,
+  RemoteDeskPayload,
+  RemoteMachine,
+  RemoteMachineState,
+  RemoteOrchestratorPayload,
+  RemoteScreenControl,
+  RemoteScreenEvent,
+  RemoteScreenInfo,
+  RemoteSessionPayload,
+  ScreenChoice,
+  ScreenMonitor,
+  ScreenStatus,
+  ScreenUnavailableReason,
+  ScreenWorkspace,
+} from "./remote.js";
+export type {
+  DeskAgent,
+  DeskPayload,
+  DeskSession,
+  DeskState,
+  DeskWorkspace,
+  PhoneKeyName,
+  PhoneOrchestrator,
+  PhoneRunning,
+  PhoneStep,
+  PhoneTurn,
+  RemoteDeskPayload,
+  RemoteMachine,
+  RemoteMachineState,
+  RemoteOrchestratorPayload,
+  RemoteScreenControl,
+  RemoteScreenEvent,
+  RemoteScreenInfo,
+  RemoteSessionPayload,
+  ScreenChoice,
+  ScreenMonitor,
+  ScreenStatus,
+  ScreenUnavailableReason,
+  ScreenWorkspace,
+};
+export {
+  cleanTailnetUrl,
+  normalizeRemoteUrl,
+  packScreenOps,
+  parseRemotePairInput,
+  REMOTE_WS_CLOSE_LOCKED,
+  REMOTE_WS_CLOSE_SCREEN_OFF,
+  REMOTE_WS_CLOSE_UNPAIRED,
+  SCREEN_BTN_LEFT,
+  SCREEN_BTN_MIDDLE,
+  SCREEN_BTN_RIGHT,
+  SCREEN_BTN_WHEEL_DOWN,
+  SCREEN_BTN_WHEEL_LEFT,
+  SCREEN_BTN_WHEEL_RIGHT,
+  SCREEN_BTN_WHEEL_UP,
+  SCREEN_OP_COMMIT,
+  SCREEN_OP_COPY,
+  SCREEN_OP_FILL,
+  SCREEN_OP_JPEG,
+  SCREEN_OP_KEY,
+  SCREEN_OP_POINTER,
+  SCREEN_OP_RESIZE,
+  SCREEN_OP_RGBA,
+  unpackScreenOps,
+} from "./remote.js";
+export type { KeyEventLike } from "./keysyms.js";
+export { fKey, KEY, keysymForCodePoint, keysymForDomKey, keysymForKeyEvent } from "./keysyms.js";
 import type { FileNode } from "../core/files.js";
 import type { RunQuery } from "../core/store.js";
 import type {
@@ -825,6 +902,30 @@ export interface DeskMethods {
   "security.auditList": (query?: AuditQuery) => AuditEvent[];
   "security.auditClear": () => void;
   "security.auditExport": (query?: AuditQuery) => string;
+
+  /** Paired remote VibeForge machines (over Tailscale Serve / Companion HTTP + WebSocket). */
+  "remote.list": () => RemoteMachine[];
+  "remote.probe": (machineId?: string) => RemoteMachine[];
+  "remote.pair": (input: { address: string; code?: string; name?: string; syncDeviceId?: string | null }) => RemoteMachine;
+  "remote.rename": (machineId: string, name: string) => RemoteMachine;
+  "remote.remove": (machineId: string) => Deleted;
+  "remote.desk": (machineId: string) => RemoteDeskPayload;
+  "remote.session": (machineId: string, query: { ptyId: string; runId: string }) => RemoteSessionPayload;
+  "remote.sessionSend": (machineId: string, input: { ptyId: string; runId: string; text: string; force?: boolean }) => { working: true } | { working: false; ptyId: string; runId: string };
+  "remote.sessionStop": (machineId: string, ptyId: string) => void;
+  "remote.sessionKey": (machineId: string, input: { ptyId: string; key: PhoneKeyName }) => void;
+  "remote.launch": (machineId: string, input: { workspaceId: string; agentId: string; engineId: string; prompt: string }) => { ptyId: string; runId: string };
+  "remote.orchestratorGet": (machineId: string) => RemoteOrchestratorPayload;
+  "remote.orchestratorAsk": (machineId: string, text: string, images?: string[]) => void;
+  "remote.orchestratorRun": (machineId: string, turnId: string) => void;
+  "remote.orchestratorCancel": (machineId: string, turnId: string) => void;
+  "remote.orchestratorStop": (machineId: string) => void;
+  "remote.orchestratorClear": (machineId: string) => void;
+  "remote.screenOpen": (machineId: string, options?: { output?: string; quality?: number }) => { sessionId: string };
+  "remote.screenClose": (sessionId: string) => void;
+  "remote.screenPointer": (sessionId: string, buttons: number, x: number, y: number) => void;
+  "remote.screenKey": (sessionId: string, down: boolean, keysym: number) => void;
+  "remote.screenControl": (sessionId: string, control: RemoteScreenControl) => void;
 }
 
 /** One waiting CLI or chat in the tray's menu; `route` comes back in "open-route" when it's picked. */
@@ -865,6 +966,8 @@ export interface DeskEvents {
   "voice-command": { action: VoiceAction };
   /** Main-process App Lock state push (always forwarded even while locked). */
   "security-lock": LockState;
+  /** Live remote desktop screen stream frames and status events. */
+  "remote-screen": RemoteScreenEvent;
 }
 
 export interface RunEnded {

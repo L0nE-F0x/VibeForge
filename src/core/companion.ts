@@ -68,6 +68,11 @@ function companionDevices(value: unknown): CompanionDevice[] {
  */
 export function deviceName(userAgent: string | undefined): string {
   const ua = userAgent ?? "";
+  const desktop = /^VibeForgeDesktop\/[^\s]*(?:\s*\(([^)]*)\))?/.exec(ua);
+  if (desktop) {
+    const label = desktop[1]?.trim().slice(0, 30) ?? "";
+    return label ? `VibeForge (${label})` : "VibeForge desktop";
+  }
   const widget = /^VibeForgeWidget\/[^\s]*\s*\(Android[^;)]*(?:;\s*([^;)]+))?\)/.exec(ua);
   if (widget) return `VibeForge widget (${widget[1]?.trim().slice(0, 30) || "Android"})`;
   const android = /Android[^;)]*;\s*([^;)]+?)(?:\s+Build|\))/.exec(ua);

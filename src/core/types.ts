@@ -618,6 +618,8 @@ export type Topic =
   | "localServer"
   /** Security lock, posture, privacy mode, keyring, or audit log changed. */
   | "security"
+  /** Paired remote machines or their probed status changed. */
+  | "remote"
   /** Which of settings.json, engines.json, workspaces.json and chats.json can't be read (UnreadableFile). */
   | "unreadable";
 
