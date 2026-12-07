@@ -53,7 +53,7 @@ describe("what Step-Up Auth asks the passcode for", () => {
 
   it("asks before a protected path is removed or the list reset, and not when one is added", () => {
     const current = locked();
-    expect(loosensSecurity({ protectedPaths: [...current.security.protectedPaths, "~/.kube"] }, current.security)).toBe(false);
+    expect(loosensSecurity({ protectedPaths: [...current.security.protectedPaths, "~/.vault"] }, current.security)).toBe(false);
     expect(loosensSecurity({ protectedPaths: ["~/.ssh", ".env*"] }, current.security)).toBe(true);
     expect(loosensSecurity({ protectedPaths: [] }, current.security)).toBe(true);
     // A reset to the defaults drops the path this person added.
@@ -110,7 +110,7 @@ describe("Viby under Step-Up Auth", () => {
     fs.writeFileSync(enginesFile, JSON.stringify(engines));
     ctx.svc.saveSettings({
       orchestrator: { ...ctx.svc.getSettings().orchestrator, engine: "grok", mode: "plan" },
-      security: { lockEnabled: true, stepUpAuth: true, companionReadOnly: true, protectedPaths: ["~/.ssh", "~/.kube"] },
+      security: { lockEnabled: true, stepUpAuth: true, companionReadOnly: true, protectedPaths: ["~/.ssh", "~/.vault"] },
     });
 
     const answers: Array<Record<string, unknown>> = [];
@@ -134,14 +134,14 @@ describe("Viby under Step-Up Auth", () => {
     expect(await attempt("security.idleLockMinutes", "30")).toMatchObject(refused);
     expect(await attempt("security.companionReadOnly", "off")).toMatchObject(refused);
     expect(await attempt("security.secretScrubbing", "off")).toMatchObject(refused);
-    expect(await attempt("security.protectedPaths.remove", "~/.kube")).toMatchObject(refused);
+    expect(await attempt("security.protectedPaths.remove", "~/.vault")).toMatchObject(refused);
     expect(await attempt("security.protectedPaths.reset", "")).toMatchObject(refused);
     expect(await attempt("local.server.command", "./serve.sh --listen")).toMatchObject(refused);
     expect(await attempt("local.server.extraArgs", "--host 0.0.0.0")).toMatchObject(refused);
 
     const after = ctx.svc.getSettings();
     expect(after.security).toMatchObject({ lockOnLaunch: true, lockOnSystemLock: true, idleLockMinutes: 15, companionReadOnly: true, secretScrubbing: true });
-    expect(after.security.protectedPaths).toEqual(["~/.ssh", "~/.kube"]);
+    expect(after.security.protectedPaths).toEqual(["~/.ssh", "~/.vault"]);
     expect(after.local.server.command).toBe("");
     expect(after.local.server.extraArgs).toBe("");
     expect(audited.filter((event) => event.outcome === "denied" && /Step-Up/.test(event.summary))).toHaveLength(9);
