@@ -2,7 +2,8 @@
 // Node-free so the main process, the plan card and the phone check a step the same way. The
 // fetching and searching itself is src/core/web.ts.
 
-import type { OrchestratorSettings, VibyWebSearch, VibyWebSettings } from "../core/types.js";
+import type { OrchestratorSettings, VibyWebKeyService, VibyWebSearch, VibyWebSettings } from "../core/types.js";
+import { KEYRING_TOKEN_SENTINEL } from "./security.js";
 
 export type WebAction = "search" | "fetch";
 
@@ -13,6 +14,29 @@ export const WEB_SEARCH_PROVIDERS: readonly VibyWebSearch[] = ["planner", "brave
  * like every networked feature but the update check (docs/principles.md). Strict Offline keeps it off.
  */
 export const DEFAULT_VIBY_WEB: VibyWebSettings = { on: false, search: "planner", url: "", key: "" };
+
+/** The search services that take an API key, each with a key of its own. */
+export const WEB_KEY_SERVICES: readonly VibyWebKeyService[] = ["brave", "tavily"];
+
+export function isWebKeyService(search: string): search is VibyWebKeyService {
+  return search === "brave" || search === "tavily";
+}
+
+/**
+ * Whose key a 3.24.0 single-slot key is: Tavily's start "tvly-", Brave's "BSA"; any other belongs
+ * to the service that was picked when it was saved. Null when that can't be told (the planner or
+ * SearXNG is picked now), and then it isn't kept: a key is never handed to a service it wasn't given to.
+ */
+export function webKeyOwner(key: string, search: VibyWebSearch): VibyWebKeyService | null {
+  if (/^tvly-/i.test(key)) return "tavily";
+  if (/^BSA/.test(key)) return "brave";
+  return isWebKeyService(search) ? search : null;
+}
+
+/** The key saved for the search service that is picked ("" for the planner and SearXNG, which take none). */
+export function webKeyFor(web: VibyWebSettings, search: VibyWebSearch = web.search): string {
+  return isWebKeyService(search) ? (web.keys?.[search] ?? "") : "";
+}
 
 /** The longest query a web search sends. */
 export const MAX_WEB_QUERY = 300;
@@ -29,16 +53,34 @@ export function normalizeWebSearch(raw: unknown): VibyWebSearch | null {
   return null;
 }
 
-/** Viby's web settings with every field there, whatever settings.json held. */
+/**
+ * Viby's web settings with every field there, whatever settings.json held. 3.24.0's one key moves
+ * to the service it belongs to (`webKeyOwner`); one sealed in the keyring stays where it is until
+ * the main process, which can read it, has moved it.
+ */
 export function normalizeVibyWeb(raw: unknown, defaults: VibyWebSettings = DEFAULT_VIBY_WEB): VibyWebSettings {
   const value = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Partial<VibyWebSettings>) : {};
   const url = typeof value.url === "string" ? value.url.trim().slice(0, 500) : defaults.url;
-  const key = typeof value.key === "string" ? value.key.trim().slice(0, 500) : defaults.key;
+  const search = normalizeWebSearch(value.search) ?? defaults.search;
+  const text = (item: unknown) => (typeof item === "string" ? item.trim().slice(0, 500) : "");
+  const given = value.keys && typeof value.keys === "object" && !Array.isArray(value.keys) ? (value.keys as Record<string, unknown>) : null;
+  const keys: Partial<Record<VibyWebKeyService, string>> = {};
+  for (const service of WEB_KEY_SERVICES) {
+    const key = given ? text(given[service]) : (defaults.keys?.[service] ?? "");
+    if (key) keys[service] = key;
+  }
+  let key = typeof value.key === "string" ? text(value.key) : defaults.key;
+  if (key && key !== KEYRING_TOKEN_SENTINEL) {
+    const owner = webKeyOwner(key, search);
+    if (owner && !keys[owner]) keys[owner] = key;
+    key = "";
+  }
   return {
     on: typeof value.on === "boolean" ? value.on : defaults.on,
-    search: normalizeWebSearch(value.search) ?? defaults.search,
+    search,
     url,
     key,
+    ...(Object.keys(keys).length ? { keys } : {}),
   };
 }
 
@@ -155,8 +197,9 @@ export function webStepIssue(step: { action?: string; prompt: string; target: st
 }
 
 /**
- * The same address for comparing whether one was seen before: lower-case host, no fragment, no
- * trailing slash, no "www.".
+ * The same address for comparing whether one was seen before: lower-case host, its port when it
+ * isn't the usual one, no fragment, no trailing slash, no "www.". http and https count as one
+ * address; another host or another port is another address.
  */
 export function comparableUrl(raw: string): string {
   try {
@@ -164,24 +207,61 @@ export function comparableUrl(raw: string): string {
     parsed.hash = "";
     const host = parsed.hostname.toLowerCase().replace(/^www\./, "");
     const tail = `${parsed.pathname}${parsed.search}`.replace(/\/+$/, "");
-    return `${host}${tail}`;
+    return `${host}${parsed.port ? `:${parsed.port}` : ""}${tail}`;
   } catch {
     return raw.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/[#].*$/, "").replace(/\/+$/, "");
   }
 }
 
-/** Web addresses written out in text, with or without https:// ("omarchy.org/manual" said aloud counts). */
-const ADDRESS_IN_TEXT = /(?:\bhttps?:\/\/[^\s<>"'`)\]]+|\b(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,24}(?::\d{2,5})?(?:[/?][^\s<>"'`)\]]*)?)/gi;
+/**
+ * Web addresses written out in text, with or without https:// ("omarchy.org/manual" said aloud
+ * counts). Every part has a longest length, so a long run of letters and hyphens is read once.
+ */
+const ADDRESS_IN_TEXT = /(?:\bhttps?:\/\/[^\s<>"'`)\]]{1,2000}|\b(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.){1,8}[a-z]{2,24}(?![a-z0-9])(?::\d{2,5})?(?:[/?][^\s<>"'`)\]]{0,2000})?)/gi;
+/** The most text read for addresses at once, and the most addresses taken from it. */
+const MAX_ADDRESS_TEXT = 60_000;
+const MAX_ADDRESSES = 120;
+
+/** The web addresses written out in a text, each as `comparableUrl` gives it, without repeats. */
+export function addressesIn(text: string, max = MAX_ADDRESSES): string[] {
+  const out = new Set<string>();
+  for (const found of text.slice(0, MAX_ADDRESS_TEXT).match(ADDRESS_IN_TEXT) ?? []) {
+    const clean = found.replace(/[.,;:!?]+$/, "");
+    const address = comparableUrl(/^https?:\/\//i.test(clean) ? clean : `https://${clean}`);
+    if (address) out.add(address);
+    if (out.size >= max) break;
+  }
+  return [...out];
+}
 
 /** Whether a web page address appears in some text: what the person said, or results Viby read earlier. */
 export function urlSeenIn(url: string, texts: readonly string[]): boolean {
   const wanted = comparableUrl(url);
   if (!wanted) return false;
-  for (const text of texts) {
-    for (const found of text.match(ADDRESS_IN_TEXT) ?? []) {
-      const clean = found.replace(/[.,;:!?]+$/, "");
-      if (comparableUrl(/^https?:\/\//i.test(clean) ? clean : `https://${clean}`) === wanted) return true;
+  return texts.some((text) => addressesIn(text, Number.POSITIVE_INFINITY).includes(wanted));
+}
+
+/** An address from `comparableUrl`, as its site and the rest: "example.com:8080" and "/a?b=c". */
+export function addressParts(address: string): { host: string; tail: string } {
+  const at = address.search(/[/?]/);
+  return at < 0 ? { host: address, tail: "" } : { host: address.slice(0, at), tail: address.slice(at) };
+}
+
+/**
+ * Whether whoever wrote `written` (lower-case text) could have written this address: its site is
+ * in the text, and so is every part of the rest of it, wherever each stands. Read back from a
+ * search's echo, a refusal, the screen, or folders and branches they named and a listing put
+ * together, such an address is still theirs, not something found.
+ */
+export function addressWrittenIn(address: string, written: string): boolean {
+  const { host, tail } = addressParts(address.toLowerCase());
+  if (!host || !written.includes(host)) return false;
+  return tail.split("/").every((part) => {
+    if (part.length <= 2 || written.includes(part)) return true;
+    try {
+      return written.includes(decodeURIComponent(part));
+    } catch {
+      return false;
     }
-  }
-  return false;
+  });
 }

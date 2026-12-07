@@ -179,10 +179,10 @@ function isXaiLogin(key: string, item: Record<string, unknown>): boolean {
  * The login to send to cli-chat-proxy. Grok Build stores `cursor::session` in the same
  * file, usually first, and that session stays valid for months. Billing accepts the
  * login whose issuer is auth.x.ai (older files name it `https://auth.x.ai::…`). When
- * several of those are present, the one that lasts longest is the one Grok refreshed
- * most recently.
+ * several of those are present: one with time left on it, the one that lasts longest (the
+ * one Grok refreshed most recently); else one that names no end; else the one that ran out last.
  */
-function grokLogin(auth: Record<string, unknown> | null): Record<string, unknown> | null {
+function grokLogin(auth: Record<string, unknown> | null, now: number): Record<string, unknown> | null {
   const entries: Array<{ key: string; item: Record<string, unknown> }> = [];
   for (const [key, value] of Object.entries(auth ?? {})) {
     const item = record(value);
@@ -191,11 +191,12 @@ function grokLogin(auth: Record<string, unknown> | null): Record<string, unknown
   }
   const xai = entries.filter((entry) => isXaiLogin(entry.key, entry.item));
   const pool = xai.length > 0 ? xai : entries;
-  let best: { item: Record<string, unknown>; until: number } | null = null;
+  let best: { item: Record<string, unknown>; rank: number; until: number } | null = null;
   for (const entry of pool) {
     const expires = isoTime(entry.item.expires_at);
-    const until = expires ? Date.parse(expires) : Number.POSITIVE_INFINITY;
-    if (!best || until > best.until) best = { item: entry.item, until };
+    const until = expires ? Date.parse(expires) : 0;
+    const rank = !expires ? 1 : until > now ? 2 : 0;
+    if (!best || rank > best.rank || (rank === best.rank && until > best.until)) best = { item: entry.item, rank, until };
   }
   return best?.item ?? null;
 }
@@ -525,7 +526,7 @@ function providers(home: string, env: NodeJS.ProcessEnv, agent: string): Provide
     {
       id: "grok",
       signIn: (now) => {
-        const entry = grokLogin(readJson(path.join(home, ".grok", "auth.json")));
+        const entry = grokLogin(readJson(path.join(home, ".grok", "auth.json")), now);
         const access = token(entry?.key ?? entry?.access_token);
         if (!access) return null;
         const expires = isoTime(entry?.expires_at);

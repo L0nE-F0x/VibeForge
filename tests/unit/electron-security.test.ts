@@ -64,7 +64,7 @@ vi.mock("electron", () => {
 });
 
 const { MainContext } = await import("../../electron/main-context.js");
-const { Keyring } = await import("../../electron/keyring.js");
+const { Keyring, WEB_SEARCH_KEY } = await import("../../electron/keyring.js");
 const { SystemAuth } = await import("../../electron/system-auth.js");
 const { SecurityController, filterEventWhileLocked, isDevToolsInput, isIpcAllowedWhileLocked, isPersonInput } = await import("../../electron/security.js");
 const { answerTalk, createIpcDispatcher } = await import("../../electron/ipc.js");
@@ -715,26 +715,61 @@ describe("Step-Up Auth enforcement, Emergency Lockdown, and OS Keyring sealing",
     expect(((await h.dispatch("settings.get")) as ReturnType<typeof defaultSettings>).companion.token).toBe(plain);
   });
 
-  it("seals Viby's web search key in the keyring, never shows it to the window again, and clears it", async () => {
+  it("seals each search service's key in the keyring on its own, never shows it to the window again, and clears it", async () => {
     const h = makeHarness({ keyringAvailable: true });
     const current = h.service.getSettings().orchestrator;
     const key = "BSA-test-search-key-0123456789";
-    const saved = (await h.dispatch("settings.save", { orchestrator: { ...current, web: { on: true, search: "brave", url: "", key } } })) as ReturnType<typeof defaultSettings>;
+    const saved = (await h.dispatch("settings.save", { orchestrator: { ...current, web: { on: true, search: "brave", url: "", key: "", keys: { brave: key } } } })) as ReturnType<typeof defaultSettings>;
     // The window only ever sees the sentinel, from save and from get.
-    expect(saved.orchestrator.web?.key).toBe(KEYRING_TOKEN_SENTINEL);
-    expect(((await h.dispatch("settings.get")) as ReturnType<typeof defaultSettings>).orchestrator.web?.key).toBe(KEYRING_TOKEN_SENTINEL);
+    expect(saved.orchestrator.web?.keys).toEqual({ brave: KEYRING_TOKEN_SENTINEL });
+    expect(((await h.dispatch("settings.get")) as ReturnType<typeof defaultSettings>).orchestrator.web?.keys).toEqual({ brave: KEYRING_TOKEN_SENTINEL });
     expect(fs.readFileSync(path.join(h.configRoot, "settings.json"), "utf8")).not.toContain(key);
-    // A search gets the real key back.
-    expect(h.security.resolveWebSearchKey(h.service.getSettings().orchestrator.web?.key ?? "")).toBe(key);
+    const stored = () => h.service.getSettings().orchestrator.web?.keys ?? {};
+    // A search gets the real key back, for that service only.
+    expect(h.security.resolveWebSearchKey(stored().brave ?? "", "brave")).toBe(key);
+    expect(h.security.resolveWebSearchKey(KEYRING_TOKEN_SENTINEL, "tavily")).toBe("");
 
     // Saving the sentinel back (another Viby setting changed in the window) keeps the key.
     await h.dispatch("settings.save", { orchestrator: { ...saved.orchestrator, mode: "plan" } });
-    expect(h.security.resolveWebSearchKey(h.service.getSettings().orchestrator.web?.key ?? "")).toBe(key);
+    expect(h.security.resolveWebSearchKey(stored().brave ?? "", "brave")).toBe(key);
 
-    // Removing it clears it.
-    await h.dispatch("settings.save", { orchestrator: { ...saved.orchestrator, web: { ...saved.orchestrator.web!, key: "" } } });
-    expect(h.service.getSettings().orchestrator.web?.key).toBe("");
-    expect(h.security.resolveWebSearchKey(KEYRING_TOKEN_SENTINEL)).toBe("");
+    // Picking the other service and giving it a key of its own leaves the first where it was.
+    const tavily = "tvly-test-search-key-0123456789";
+    const both = (await h.dispatch("settings.save", {
+      orchestrator: { ...saved.orchestrator, web: { ...saved.orchestrator.web!, search: "tavily", keys: { ...saved.orchestrator.web!.keys, tavily } } },
+    })) as ReturnType<typeof defaultSettings>;
+    expect(both.orchestrator.web?.keys).toEqual({ brave: KEYRING_TOKEN_SENTINEL, tavily: KEYRING_TOKEN_SENTINEL });
+    expect(h.security.resolveWebSearchKey(stored().tavily ?? "", "tavily")).toBe(tavily);
+    expect(h.security.resolveWebSearchKey(stored().brave ?? "", "brave")).toBe(key);
+
+    // Removing one clears it, in the keyring too, and only it.
+    await h.dispatch("settings.save", { orchestrator: { ...both.orchestrator, web: { ...both.orchestrator.web!, keys: { ...both.orchestrator.web!.keys, brave: "" } } } });
+    expect(stored()).toEqual({ tavily: KEYRING_TOKEN_SENTINEL });
+    expect(h.security.resolveWebSearchKey(KEYRING_TOKEN_SENTINEL, "brave")).toBe("");
+    expect(h.security.resolveWebSearchKey(stored().tavily ?? "", "tavily")).toBe(tavily);
+  });
+
+  it("moves 3.24.0's one sealed search key to the service it belongs to, and drops one it can't place", async () => {
+    // A Tavily key saved while Tavily was picked, then Brave picked: 3.24.0 would have sent it to Brave.
+    const h = makeHarness({ keyringAvailable: true });
+    h.security.keyring.setSecret(WEB_SEARCH_KEY, "tvly-old-key-0123456789");
+    h.service.saveSettings({ orchestrator: { ...h.service.getSettings().orchestrator, web: { on: true, search: "brave", url: "", key: KEYRING_TOKEN_SENTINEL } } });
+    h.security.migrateWebSearchKey();
+    const web = h.service.getSettings().orchestrator.web!;
+    expect(web.key).toBe("");
+    expect(web.keys).toEqual({ tavily: KEYRING_TOKEN_SENTINEL });
+    expect(h.security.resolveWebSearchKey(web.keys?.tavily ?? "", "tavily")).toBe("tvly-old-key-0123456789");
+    expect(h.security.resolveWebSearchKey(KEYRING_TOKEN_SENTINEL, "brave")).toBe("");
+    expect(h.security.keyring.getSecret(WEB_SEARCH_KEY)).toBeNull();
+
+    // A key of no known shape, with the planner picked now: nobody can say whose it was.
+    const other = makeHarness({ keyringAvailable: true });
+    other.security.keyring.setSecret(WEB_SEARCH_KEY, "some-key-0123456789");
+    other.service.saveSettings({ orchestrator: { ...other.service.getSettings().orchestrator, web: { on: true, search: "planner", url: "", key: KEYRING_TOKEN_SENTINEL } } });
+    other.security.migrateWebSearchKey();
+    expect(other.service.getSettings().orchestrator.web).toMatchObject({ key: "" });
+    expect(other.service.getSettings().orchestrator.web?.keys).toBeUndefined();
+    expect(other.security.keyring.getSecret(WEB_SEARCH_KEY)).toBeNull();
   });
 });
 

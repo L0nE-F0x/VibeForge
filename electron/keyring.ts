@@ -2,12 +2,15 @@ import fs from "node:fs";
 import path from "node:path";
 import { readJson, writeFileAtomic } from "../src/core/fsx.js";
 import { describeError } from "../src/core/log.js";
+import type { VibyWebKeyService } from "../src/core/types.js";
 import { KEYRING_TOKEN_SENTINEL, type KeyringBackend, type KeyringStatus } from "../src/shared/security.js";
 
 export const KEYRING_FILE = "keyring.json";
 export const COMPANION_TOKEN_KEY = "companion.token";
-/** Viby's web search service API key (Brave, Tavily). */
+/** 3.24.0's one web search key, for whichever service was picked. Only read now, to move it. */
 export const WEB_SEARCH_KEY = "viby.web.key";
+/** Where one search service's API key (Brave, Tavily) is kept: each has its own. */
+export const webSearchKeyName = (service: VibyWebKeyService): string => `${WEB_SEARCH_KEY}.${service}`;
 
 const REAL_COMPANION_TOKEN = /^vf_[0-9a-f]{32}$/;
 
@@ -264,23 +267,30 @@ export class Keyring {
   }
 
   /**
-   * Seal Viby's web search API key, returning `KEYRING_TOKEN_SENTINEL` for `settings.json`; without
+   * Seal one search service's API key, returning `KEYRING_TOKEN_SENTINEL` for `settings.json`; without
    * a real OS keyring the key itself, kept in the `0o600` settings file.
    */
-  sealWebSearchKey(key: string): string {
+  sealWebSearchKey(key: string, service: VibyWebKeyService): string {
     if (!key || key === KEYRING_TOKEN_SENTINEL) return key;
     if (!this.isAvailable) return key;
-    return this.setSecret(WEB_SEARCH_KEY, key) ? KEYRING_TOKEN_SENTINEL : key;
+    return this.setSecret(webSearchKeyName(service), key) ? KEYRING_TOKEN_SENTINEL : key;
   }
 
-  /** The web search key from `settings.json`'s value; never the sentinel itself ("" when it can't be unsealed). */
-  resolveWebSearchKey(stored: string): string {
+  /** One service's key from `settings.json`'s value; never the sentinel itself ("" when it can't be unsealed), and never another service's. */
+  resolveWebSearchKey(stored: string, service: VibyWebKeyService): string {
     if (!stored) return "";
-    if (stored === KEYRING_TOKEN_SENTINEL) return this.getSecret(WEB_SEARCH_KEY) ?? "";
+    if (stored === KEYRING_TOKEN_SENTINEL) return this.getSecret(webSearchKeyName(service)) ?? "";
     return stored;
   }
 
-  clearWebSearchKey(): void {
+  clearWebSearchKey(service: VibyWebKeyService): void {
+    this.deleteSecret(webSearchKeyName(service));
+  }
+
+  /** 3.24.0's one sealed key, taken out of the keyring for good so it can be given to the service it belongs to. */
+  takeLegacyWebSearchKey(): string {
+    const key = this.getSecret(WEB_SEARCH_KEY) ?? "";
     this.deleteSecret(WEB_SEARCH_KEY);
+    return key;
   }
 }
