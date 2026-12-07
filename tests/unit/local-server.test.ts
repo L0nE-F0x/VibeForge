@@ -299,7 +299,7 @@ describe("LocalServerRunner", () => {
     let told = 0;
     const run = new LocalServerRunner({
       logFile: log,
-      logMaxBytes: 4000,
+      logMaxBytes: 40_000,
       probe: async () => false,
       onChange: () => {
         told += 1;
@@ -308,18 +308,20 @@ describe("LocalServerRunner", () => {
       stopGraceMs: 2000,
     });
     runners.push(run);
-    // 300 lines of 100 characters, a few at a time, as a server that logs each request does.
-    const chatty = `let n = 0; const t = setInterval(() => { for (let i = 0; i < 10; i += 1) console.log(String(n++).padStart(4, "0") + " " + "x".repeat(95)); if (n >= 300) { clearInterval(t); setInterval(() => {}, 1000); } }, 10);`;
+    // 3,000 lines of 100 characters, a hundred at a time: several times the limit, however the pipe hands them over.
+    const chatty = `let n = 0; const t = setInterval(() => { for (let i = 0; i < 100; i += 1) console.log(String(n++).padStart(4, "0") + " " + "x".repeat(95)); if (n >= 3000) { clearInterval(t); setInterval(() => {}, 1000); } }, 10);`;
     await run.start({ ...fakeServer(dir, await freePort(), 0), args: ["-e", chatty] });
-    await until(() => run.view().log.some((line) => line.startsWith("0299")));
+    await until(() => run.view().log.some((line) => line.startsWith("2999")));
     await until(() => fs.existsSync(`${log}.1`));
     await new Promise((resolve) => setTimeout(resolve, 100));
-    // Never much past the limit, in either file, and the newest lines are in the one the card names.
-    expect(fs.statSync(log).size).toBeLessThan(6000);
-    expect(fs.statSync(`${log}.1`).size).toBeLessThan(6000);
+    // Never much past the limit, in either file: the limit and one read of the pipe (64 KB at most), of the
+    // 300 KB the server printed. And the newest lines are in the one the card names.
+    const most = 40_000 + 64 * 1024 + 1024;
+    expect(fs.statSync(log).size).toBeLessThan(most);
+    expect(fs.statSync(`${log}.1`).size).toBeLessThan(most);
     const now = fs.readFileSync(log, "utf8");
     expect(now.startsWith("$ fake\n(the log before this is in local-server.log.1)\n")).toBe(true);
-    expect(now).toContain("0299 ");
+    expect(now).toContain("2999 ");
     // The card still has its last 200 lines, and was told a handful of times, not once per chunk.
     expect(run.view().log).toHaveLength(200);
     expect(told).toBeLessThan(20);
