@@ -229,6 +229,11 @@ describe("Step-Up multi-action detection, Posture evaluator, and isLocalDockUrl"
     expect([...requiredStepUpActions("security.clearPasscode", [], base)]).toEqual(["disable-lock"]);
     // Safe settings changes require no step-up
     expect([...requiredStepUpActions("settings.save", [{ notify: false }], base)]).toEqual([]);
+    // Handing paired phones the whole screen is confirmed like turning the phone page on; taking it away is not.
+    expect([...requiredStepUpActions("settings.save", [{ companion: { screen: true } }], base)]).toEqual(["enable-companion"]);
+    expect([...requiredStepUpActions("settings.save", [{ companion: { screen: false } }], base)]).toEqual([]);
+    const screenOn = { ...base, companion: { ...base.companion, enabled: true, screen: true } };
+    expect([...requiredStepUpActions("settings.save", [{ companion: { screen: true, nudges: [] } }], screenOn)]).toEqual([]);
   });
 
   it("evaluates Security Posture across all 7 surfaces and detects Lockdown state", () => {

@@ -61,6 +61,15 @@ describe("phone page settings", () => {
     expect(normalizeNudges([], [])).toEqual([]);
   });
 
+  it("leaves Remote Screen off unless a settings file says on in so many words", () => {
+    expect(defaultCompanion().screen).toBe(false);
+    // A file from before the switch existed, with the phone page on: the screen still starts off.
+    expect(normalizeCompanion({ enabled: true }).screen).toBe(false);
+    expect(normalizeCompanion({ enabled: true, screen: "true" }).screen).toBe(false);
+    expect(normalizeCompanion({ enabled: true, screen: 1 }).screen).toBe(false);
+    expect(normalizeCompanion({ enabled: true, screen: true }).screen).toBe(true);
+  });
+
   it("accepts only the pairing code", () => {
     const token = newCompanionToken();
     expect(tokenMatches(token, token)).toBe(true);

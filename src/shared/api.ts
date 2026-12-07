@@ -458,7 +458,7 @@ export interface PhoneReach {
 /** Remote screen readiness on this computer, for Settings → Phone step 5. */
 export interface PhoneScreenSetup {
   available: boolean;
-  reason?: "no-wayvnc" | "no-wayland" | "unsupported-compositor";
+  reason?: import("../core/companion-screen.js").ScreenUnavailableReason;
   installHint?: string;
   compositor?: string;
   monitors: number;

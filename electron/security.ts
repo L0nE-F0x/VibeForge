@@ -563,6 +563,7 @@ export class SecurityController {
       changes.push(`computerUse=${next.computerUse.on}`);
     }
     if (prev.companion.enabled !== next.companion.enabled) changes.push(`companion=${next.companion.enabled}`);
+    if (prev.companion.screen !== next.companion.screen) changes.push(`companionScreen=${next.companion.screen}`);
     if (prev.sync.enabled !== next.sync.enabled) changes.push(`sync=${next.sync.enabled}`);
     if (prev.poolUsage !== next.poolUsage) changes.push(`poolUsage=${next.poolUsage}`);
     if (changes.length > 0) {
@@ -591,7 +592,7 @@ export class SecurityController {
           on: false,
           desktop: { see: false, pointer: false, keys: false },
         },
-        companion: { enabled: false },
+        companion: { enabled: false, screen: false },
         sync: { ...current.sync, enabled: false },
         security: { controlSocketPolicy: "off" },
       });

@@ -121,7 +121,8 @@ export function CompanionCard() {
   const local = status?.url || `http://127.0.0.1:${current.port}`;
   const patch = (next: Partial<CompanionSettings>) => {
     void (async () => {
-      if (next.enabled === true && !current.enabled) {
+      // Turning the page on, or handing paired phones the whole screen, is confirmed first where Step-Up Auth is on.
+      if ((next.enabled === true && !current.enabled) || (next.screen === true && !current.screen)) {
         const ok = await confirmStepUp("enable-companion");
         if (!ok) return;
       }
@@ -277,11 +278,18 @@ export function CompanionCard() {
                 </div>
               ) : null}
             </Step>
-            <Step n={5} done={Boolean(screen?.available)} title={t("companion.step5")}>
+            <Step n={5} done={Boolean(screen?.available) && current.screen} title={t("companion.step5")}>
+              {/* Its own switch, off until asked for: a paired phone gets the whole desktop with it. Shown while on even if wayvnc has gone, so it can be turned off. */}
+              {screen?.available || current.screen ? (
+                <>
+                  <Toggle checked={current.screen} onChange={(on) => patch({ screen: on })} label={t("companion.screenSwitch")} />
+                  <span className="step-text">{t("companion.screenGrants")}</span>
+                </>
+              ) : null}
               {!screen ? null : screen.available ? (
                 <>
                   <span className="step-text">{t("companion.screenReady", { compositor: screen.compositor || "Wayland" })}</span>
-                  <span className="step-text">{t("companion.screenHow")}</span>
+                  {current.screen ? <span className="step-text">{t("companion.screenHow")}</span> : null}
                 </>
               ) : screen.reason === "no-wayvnc" ? (
                 <>

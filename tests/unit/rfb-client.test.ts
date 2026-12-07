@@ -1,7 +1,7 @@
 import net from "node:net";
 import zlib from "node:zlib";
 import { describe, expect, it } from "vitest";
-import { RFB_ENC_COPY_RECT, RFB_ENC_DESKTOP_SIZE, RFB_ENC_RAW, RFB_ENC_TIGHT, RFB_ENC_ZRLE, RFB_SEC_NONE, RfbClient } from "../../src/core/rfb-client.js";
+import { RFB_CLIPBOARD_MAX, RFB_ENC_COPY_RECT, RFB_ENC_DESKTOP_SIZE, RFB_ENC_RAW, RFB_ENC_TIGHT, RFB_ENC_ZRLE, RFB_SEC_NONE, RfbClient } from "../../src/core/rfb-client.js";
 
 function rectHeader(x: number, y: number, w: number, h: number, enc: number): Buffer {
   const b = Buffer.allocUnsafe(12);
@@ -248,6 +248,159 @@ describe("RFB 3.8 client (rfb-client.ts)", () => {
       tightDef.close();
       zrleDef.close();
       await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+});
+
+/**
+ * A screen server that gets a viewer connected (to a `width`×`height` screen) and then sends what
+ * `after` gives it. Resolves with what the viewer made of it and how the connection ended.
+ */
+async function serve(after: () => Promise<Buffer[]> | Buffer[], size: [number, number] = [64, 64]) {
+  const server = net.createServer((sock) => {
+    let stage = 0;
+    let buf: Buffer = Buffer.alloc(0);
+    sock.on("error", () => undefined);
+    sock.write("RFB 003.008\n");
+    sock.on("data", (chunk: Buffer) => {
+      buf = Buffer.concat([buf, chunk]);
+      if (stage === 0 && buf.length >= 12) {
+        buf = buf.subarray(12);
+        stage = 1;
+        sock.write(Buffer.from([1, RFB_SEC_NONE]));
+      }
+      if (stage === 1 && buf.length >= 1) {
+        buf = buf.subarray(1);
+        stage = 2;
+        sock.write(Buffer.from([0, 0, 0, 0]));
+      }
+      if (stage === 2 && buf.length >= 1) {
+        stage = 3;
+        const init = Buffer.alloc(24);
+        init.writeUInt16BE(size[0], 0);
+        init.writeUInt16BE(size[1], 2);
+        sock.write(init);
+        void Promise.resolve(after()).then((parts) => {
+          for (const part of parts) sock.write(part);
+        });
+      }
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const rects: Array<{ w: number; h: number; rgba: Buffer }> = [];
+  const clips: string[] = [];
+  let ended: Error | "clean" | null = null;
+  const client = new RfbClient(
+    { host: "127.0.0.1", port: (server.address() as net.AddressInfo).port },
+    {
+      onResize: () => undefined,
+      onFill: () => undefined,
+      onJpeg: () => undefined,
+      onCopy: () => undefined,
+      onRgba: (_x, _y, w, h, rgba) => rects.push({ w, h, rgba: Buffer.from(rgba) }),
+      onCommit: () => undefined,
+      onClipboard: (text) => clips.push(text),
+      onClose: (error) => {
+        ended = error ?? "clean";
+      },
+    },
+  );
+  return {
+    client,
+    rects,
+    clips,
+    ended: () => ended as Error | "clean" | null,
+    stop: async () => {
+      client.close();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    },
+  };
+}
+
+function clipboardMessage(length: number, text?: string): Buffer {
+  const header = Buffer.alloc(8);
+  header[0] = 3;
+  header.writeUInt32BE(length, 4);
+  return text === undefined ? header : Buffer.concat([header, Buffer.from(text, "utf8")]);
+}
+
+async function until(done: () => boolean, within = 3000): Promise<void> {
+  const deadline = Date.now() + within;
+  while (!done()) {
+    if (Date.now() > deadline) throw new Error("timed out waiting");
+    await new Promise((r) => setTimeout(r, 10));
+  }
+}
+
+describe("RFB client and a screen server that misbehaves", () => {
+  it("reads past a clipboard longer than it will hold, and carries on", async () => {
+    const big = RFB_CLIPBOARD_MAX + 300_000;
+    const session = await serve(() => [clipboardMessage(big), Buffer.alloc(big, 0x61), clipboardMessage(5, "after")]);
+    try {
+      await session.client.connect();
+      await until(() => session.clips.length > 0);
+      // Not held in memory, not handed on: only what came after it.
+      expect(session.clips).toEqual(["after"]);
+      expect(session.ended()).toBeNull();
+    } finally {
+      await session.stop();
+    }
+  });
+
+  it("refuses a rectangle whose data inflates past what the rectangle can hold", async () => {
+    const deflate = zlib.createDeflate();
+    const session = await serve(async () => {
+      // 4×4 pixels need 48 bytes; this stream holds a megabyte of them.
+      const packed = await deflateSyncChunk(deflate, Buffer.alloc(1024 * 1024, 7));
+      return [fbuHeader(1), rectHeader(0, 0, 4, 4, RFB_ENC_TIGHT), Buffer.from([0x00]), compactLen(packed.length), packed];
+    });
+    try {
+      await session.client.connect();
+      await until(() => session.ended() !== null);
+      expect(String(session.ended())).toMatch(/inflated past its rectangle/);
+      expect(session.rects).toEqual([]);
+    } finally {
+      deflate.close();
+      await session.stop();
+    }
+  });
+
+  it("refuses a rectangle that reaches outside the screen, and a screen of an impossible size", async () => {
+    const outside = await serve(() => [fbuHeader(1), rectHeader(60, 0, 20_000, 20_000, RFB_ENC_RAW)]);
+    try {
+      await outside.client.connect();
+      await until(() => outside.ended() !== null);
+      expect(String(outside.ended())).toMatch(/outside the screen/);
+    } finally {
+      await outside.stop();
+    }
+    const huge = await serve(() => [], [40_000, 40_000]);
+    try {
+      await expect(huge.client.connect()).rejects.toThrow(/Invalid RFB screen size \(40000x40000\)/);
+    } finally {
+      await huge.stop();
+    }
+  });
+
+  it("paints black where a Tight rectangle comes up short, never what the memory held", async () => {
+    const deflate = zlib.createDeflate();
+    // Fill the allocation pool with a marker, so anything left unwritten would show it.
+    for (let i = 0; i < 64; i += 1) Buffer.allocUnsafe(64).fill(0xee);
+    const session = await serve(async () => {
+      // 4×4 pixels announced, 4 pixels (12 bytes) sent.
+      const packed = await deflateSyncChunk(deflate, Buffer.alloc(12, 9));
+      return [fbuHeader(1), rectHeader(0, 0, 4, 4, RFB_ENC_TIGHT), Buffer.from([0x00]), compactLen(packed.length), packed];
+    });
+    try {
+      await session.client.connect();
+      await until(() => session.rects.length > 0);
+      const { rgba } = session.rects[0];
+      expect([...rgba.subarray(0, 16)]).toEqual([9, 9, 9, 255, 9, 9, 9, 255, 9, 9, 9, 255, 9, 9, 9, 255]);
+      const rest = [...rgba.subarray(16)];
+      expect(rest).toEqual(Array.from({ length: 12 }, () => [0, 0, 0, 255]).flat());
+    } finally {
+      deflate.close();
+      await session.stop();
     }
   });
 });

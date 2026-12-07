@@ -17,6 +17,13 @@ export const RFB_ENC_ZRLE = 16;
 export const RFB_ENC_DESKTOP_SIZE = -223;
 export const RFB_ENC_LAST_RECT = -224;
 
+/** The largest clipboard text taken from the screen server; a longer one is read past and dropped. */
+export const RFB_CLIPBOARD_MAX = 1024 * 1024;
+/** No screen is wider or taller than this: a server that says so is not one to allocate frames for. */
+const MAX_DIMENSION = 16_384;
+/** The most compressed bytes one ZRLE rectangle may announce. */
+const MAX_PACKED = 64 * 1024 * 1024;
+
 export interface RfbListener {
   onResize(width: number, height: number): void;
   onJpeg(x: number, y: number, w: number, h: number, data: Buffer): void;
@@ -107,6 +114,16 @@ class ByteReader {
     return out;
   }
 
+  /** Reads past `n` bytes a piece at a time, so a length the server made up is never held in memory whole. */
+  async skip(n: number): Promise<void> {
+    let left = n;
+    while (left > 0) {
+      const take = Math.min(left, 64 * 1024);
+      await this.read(take);
+      left -= take;
+    }
+  }
+
   async u8(): Promise<number> {
     return (await this.read(1))[0];
   }
@@ -137,12 +154,29 @@ class PersistentInflate {
     this.stream = zlib.createInflate();
   }
 
-  inflate(packed: Buffer): Promise<Buffer> {
+  /** `limit` is the most the rectangle can need: data that inflates past it is refused, not collected. */
+  inflate(packed: Buffer, limit: number): Promise<Buffer> {
     return new Promise((resolve, reject) => {
       const chunks: Buffer[] = [];
       const stream = this.stream;
-      const onData = (c: Buffer) => chunks.push(c);
+      let size = 0;
+      let failed = false;
+      const onData = (c: Buffer) => {
+        if (failed) return;
+        size += c.length;
+        if (size > limit) {
+          failed = true;
+          cleanup();
+          // The stream is of no use after this: the next rectangle would continue the same flood.
+          this.reset();
+          reject(new Error("Invalid RFB data: inflated past its rectangle"));
+          return;
+        }
+        chunks.push(c);
+      };
       const onError = (err: Error) => {
+        if (failed) return;
+        failed = true;
         cleanup();
         reject(err);
       };
@@ -154,6 +188,7 @@ class PersistentInflate {
       stream.on("error", onError);
       stream.write(packed);
       stream.flush(zlib.constants.Z_SYNC_FLUSH, () => {
+        if (failed) return;
         cleanup();
         resolve(Buffer.concat(chunks));
       });
@@ -236,6 +271,7 @@ export class RfbClient {
     this.write(Buffer.from([1]));
     this.width = await this.reader.u16();
     this.height = await this.reader.u16();
+    checkSize(this.width, this.height);
     await this.reader.read(16); // server pixel format (replaced below)
     const nameLen = await this.reader.u32();
     this.desktopName = (await this.reader.read(Math.min(nameLen, 4096))).toString("utf8");
@@ -377,8 +413,12 @@ export class RfbClient {
         } else if (type === 3) {
           await reader.read(3);
           const len = await reader.u32();
-          const data = await reader.read(len);
-          this.listener.onClipboard?.(data.toString("utf8"));
+          if (len > RFB_CLIPBOARD_MAX) {
+            await reader.skip(len);
+          } else {
+            const data = await reader.read(len);
+            this.listener.onClipboard?.(data.toString("utf8"));
+          }
         } else {
           throw new Error(`Unknown RFB server message type: ${type}`);
         }
@@ -404,6 +444,7 @@ export class RfbClient {
       const h = await reader.u16();
       const enc = await reader.i32();
       if (enc === RFB_ENC_DESKTOP_SIZE) {
+        checkSize(w, h);
         this.width = w;
         this.height = h;
         resized = true;
@@ -411,6 +452,8 @@ export class RfbClient {
         continue;
       }
       if (enc === RFB_ENC_LAST_RECT) break;
+      // A rectangle is a piece of the screen: one that reaches past it would have memory set aside by the server's say-so.
+      if (x + w > this.width || y + h > this.height) throw new Error(`Invalid RFB rectangle: outside the screen (${w}x${h} at ${x},${y})`);
       if (enc === RFB_ENC_RAW) {
         await this.decodeRaw(reader, x, y, w, h);
       } else if (enc === RFB_ENC_COPY_RECT) {
@@ -491,15 +534,23 @@ export class RfbClient {
     } else {
       const packedLen = await this.readCompactLength(reader);
       const packed = await reader.read(packedLen);
-      data = await stream.inflate(packed);
+      data = await stream.inflate(packed, expected);
     }
 
     const rgba = Buffer.allocUnsafe(w * h * 4);
     if (filter === 0) {
-      for (let i = 0, o = 0; i + 2 < data.length && o + 3 < rgba.length; i += 3, o += 4) {
+      let o = 0;
+      for (let i = 0; i + 2 < data.length && o + 3 < rgba.length; i += 3, o += 4) {
         rgba[o] = data[i];
         rgba[o + 1] = data[i + 1];
         rgba[o + 2] = data[i + 2];
+        rgba[o + 3] = 255;
+      }
+      // Fewer pixels than the rectangle holds: the rest is black, never whatever the memory held before.
+      for (; o + 3 < rgba.length; o += 4) {
+        rgba[o] = 0;
+        rgba[o + 1] = 0;
+        rgba[o + 2] = 0;
         rgba[o + 3] = 255;
       }
     } else if (filter === 1 && paletteSize === 2) {
@@ -553,8 +604,11 @@ export class RfbClient {
 
   private async decodeZrle(reader: ByteReader, x: number, y: number, w: number, h: number): Promise<void> {
     const packedLen = await reader.u32();
+    if (packedLen > MAX_PACKED) throw new Error("Invalid ZRLE rectangle: too large");
     const packed = await reader.read(packedLen);
-    const data = await this.zrleStream.inflate(packed);
+    // The most a rectangle can take: every pixel its own run (a colour and a length), and a full palette for each 64×64 tile.
+    const tiles = Math.ceil(w / 64) * Math.ceil(h / 64);
+    const data = await this.zrleStream.inflate(packed, w * h * 4 + tiles * 512 + 1024);
     const rgba = Buffer.allocUnsafe(w * h * 4);
     let zp = 0;
 
@@ -649,6 +703,10 @@ export class RfbClient {
     }
     this.listener.onRgba(x, y, w, h, rgba);
   }
+}
+
+function checkSize(width: number, height: number): void {
+  if (width > MAX_DIMENSION || height > MAX_DIMENSION) throw new Error(`Invalid RFB screen size (${width}x${height})`);
 }
 
 function clampQuality(level: number): number {

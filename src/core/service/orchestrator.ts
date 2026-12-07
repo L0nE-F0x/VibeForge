@@ -945,7 +945,7 @@ export class OrchestratorDesk {
         quotaAlerts: all.quotaAlerts,
         activity: all.activity,
         checkUpdates: all.checkUpdates,
-        companion: { enabled: all.companion.enabled, port: all.companion.port, nudges: [...all.companion.nudges] },
+        companion: { enabled: all.companion.enabled, port: all.companion.port, nudges: [...all.companion.nudges], screen: all.companion.screen },
         sync: { enabled: all.sync.enabled, name: all.sync.name },
         agentTalk: { ...all.agentTalk },
         keepRuns: { ...all.keepRuns },

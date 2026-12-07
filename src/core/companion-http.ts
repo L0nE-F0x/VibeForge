@@ -8,7 +8,7 @@ import { cleanText } from "./agent-talk.js";
 import { bearerToken, deviceName, tokenMatches, type DeskPayload } from "./companion.js";
 import type { AuditEvent, CompanionDevice, OrchestratorMode } from "./types.js";
 import type { PhoneOrchestrator } from "./companion-orchestrator.js";
-import { ScreenBridge, type ScreenActions } from "./companion-screen.js";
+import { ScreenBridge, screenOffStatus, WS_CLOSE_LOCKED, WS_CLOSE_SCREEN_OFF, WS_CLOSE_UNPAIRED, type ScreenActions } from "./companion-screen.js";
 import { phoneCoreText, phoneLanguage, phoneSay, phoneWords, type PhoneLanguage } from "./companion-text.js";
 import type { StepPatch } from "./orchestrator.js";
 import type { PlanSummary } from "./plans.js";
@@ -199,7 +199,14 @@ export interface CompanionHttpOptions {
     count(): number;
     /** Pairs a phone: its key, to hand it once. */
     add(name: string): string;
+    /** Whether the phone with this id is still paired: a removed phone's open screen session ends. */
+    has?(id: string): boolean;
   };
+  /**
+   * Remote Screen's own switch (Settings → Phone). While it says no, no ticket is given, nothing is
+   * started and no screen session stays open. Left out, the screen is served whenever there is one.
+   */
+  screenOn?: () => boolean;
   /** When true, only monitoring GET endpoints and /api/pair are permitted; mutating POSTs return 403. */
   readOnly?: () => boolean;
   /** When true (e.g. App Lock active with pause enabled), all /api/* except /api/text return 423. */
@@ -216,6 +223,12 @@ export interface CompanionHttp {
    * person on the tailnet: a tagged device, or Tailscale Funnel, which puts the page on the internet.
    */
   unsigned(): number;
+  /**
+   * Ends the screen sessions that may no longer be open: all of them once Remote Screen is switched
+   * off or VibeForge locks with phone access paused, and those of a phone that has been removed.
+   * Called when Settings change and when the lock engages. Returns how many it ended.
+   */
+  checkScreens(): number;
 }
 
 function text(value: unknown, max: number): string {
@@ -369,8 +382,10 @@ interface Served {
   pairLimited(ip: string): boolean;
   pairResult(ip: string, ok: boolean): void;
   hearSlot<T>(job: () => Promise<T>): Promise<T>;
-  /** Issues a single-use short-lived WebSocket ticket for `/api/screen/ws`. */
-  issueScreenTicket(entry: { output?: string; quality?: number }): string;
+  /** Issues a single-use short-lived WebSocket ticket for `/api/screen/ws`, for the phone (`deviceId`) that asked. */
+  issueScreenTicket(entry: { output?: string; quality?: number; deviceId: string }): string;
+  /** Counts a request refused because VibeForge is locked; the audit log gets one line a minute, not one each. */
+  pausedDenied(known: boolean): void;
 }
 
 /** A tailnet name: `<machine>.<tailnet>.ts.net`, the one Tailscale Serve and Funnel pass on. */
@@ -506,13 +521,14 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, opts:
     sendJson(res, 200, { language, words: await phoneWords(language) }, req);
     return;
   }
+  const given = bearerToken(req.headers.authorization);
+  // A paired phone's own key; or, until the first phone pairs with a key, the code (phones paired before 3.6.3).
+  const device = opts.devices ? opts.devices.find(given) : null;
+  const known = opts.devices ? Boolean(device) || (opts.devices.count() === 0 && tokenMatches(opts.token, given)) : tokenMatches(opts.token, given);
   if (opts.paused?.()) {
-    opts.onAudit?.({
-      category: "phone",
-      action: "paused",
-      outcome: "denied",
-      summary: `Blocked phone ${method} ${url.pathname} while VibeForge is locked.`,
-    });
+    // Refused whoever asks. Counted rather than written down one by one: a phone left polling, or
+    // anyone at all sending requests with no key, would otherwise push everything else out of the log.
+    served.pausedDenied(known);
     throw new CompanionHttpError("phone.error.locked", 423);
   }
   if (method === "POST" && url.pathname === "/api/pair") {
@@ -536,9 +552,6 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, opts:
     sendJson(res, 200, { ok: true, computer: opts.computer?.() ?? "", ...(key ? { key } : {}) });
     return;
   }
-  const given = bearerToken(req.headers.authorization);
-  // A paired phone's own key; or, until the first phone pairs with a key, the code (phones paired before 3.6.3).
-  const known = opts.devices ? Boolean(opts.devices.find(given)) || (opts.devices.count() === 0 && tokenMatches(opts.token, given)) : tokenMatches(opts.token, given);
   if (!known) {
     throw new CompanionHttpError("phone.pairLead", 401);
   }
@@ -549,7 +562,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, opts:
   }
   if (method === "GET" && url.pathname === "/api/screen") {
     if (!opts.actions.screen) throw new CompanionHttpError("phone.error.notFound", 404);
-    const status = await opts.actions.screen.status();
+    const status = screenServed(opts) ? await opts.actions.screen.status() : screenOffStatus();
     sendJson(res, 200, { ...status, readOnly: Boolean(opts.readOnly?.()) }, req);
     return;
   }
@@ -558,15 +571,17 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, opts:
     if (!opts.actions.screen) throw new CompanionHttpError("phone.error.notFound", 404);
     const raw = (await readBody(req, PAIR_MAX)) as { output?: unknown; quality?: unknown };
     stillServing(served);
-    const status = await opts.actions.screen.status();
+    // Off in Settings → Phone: no ticket, and nothing on the computer is even looked at.
+    const status = screenServed(opts) ? await opts.actions.screen.status() : screenOffStatus();
     if (!status.available) {
       sendJson(res, 200, { ...status, readOnly: Boolean(opts.readOnly?.()) });
       return;
     }
     const output = text(raw.output, 64) || undefined;
     const quality = typeof raw.quality === "number" && Number.isFinite(raw.quality) ? Math.max(0, Math.min(9, Math.round(raw.quality))) : undefined;
-    const ticket = served.issueScreenTicket({ ...(output ? { output } : {}), ...(quality !== undefined ? { quality } : {}) });
-    opts.onAudit?.({ category: "phone", action: "screen.open", outcome: "ok", summary: "Phone opened remote screen view." });
+    // The ticket belongs to the phone that asked: its session ends when that phone is removed. The
+    // audit line is written once the screen really opens (ScreenBridge), not for every try.
+    const ticket = served.issueScreenTicket({ ...(output ? { output } : {}), ...(quality !== undefined ? { quality } : {}), deviceId: device?.id ?? "" });
     sendJson(res, 200, { ...status, ticket, readOnly: Boolean(opts.readOnly?.()) });
     return;
   }
@@ -691,6 +706,11 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, opts:
     return;
   }
   throw new CompanionHttpError("phone.error.notFound", 404);
+}
+
+/** Whether Remote Screen may be used right now: there is one, and its switch in Settings → Phone is on. */
+function screenServed(opts: CompanionHttpOptions): boolean {
+  return Boolean(opts.actions.screen) && (opts.screenOn?.() ?? true);
 }
 
 /** A call with Viby from the phone: its state (polled), Viby's lines as audio, and what the phone hears and taps. */
@@ -838,15 +858,55 @@ export function startCompanionHttp(opts: CompanionHttpOptions & { host?: string 
   let unsigned = 0;
   let hearing = 0;
   const pairFailures = new Map<string, { count: number; resetAt: number }>();
-  const screenTickets = new Map<string, { expiresAt: number; output?: string; quality?: number }>();
-  const activeBridges = new Set<ScreenBridge>();
+  const screenTickets = new Map<string, { expiresAt: number; output?: string; quality?: number; deviceId: string }>();
+  /** Each open screen session, with the paired phone (its id; "" for the pairing code alone) it belongs to. */
+  const activeBridges = new Map<ScreenBridge, string>();
   const upgradedSockets = new Set<Duplex>();
   const SCREEN_TICKET_TTL_MS = 15_000;
   const SCREEN_TICKET_MAX = 32;
   const PAIR_WINDOW_MS = 60_000;
   const PAIR_LIMIT = 12;
   const HEAR_LIMIT = 2;
-  const issueScreenTicket = (entry: { output?: string; quality?: number }): string => {
+  // Requests refused while locked, since the last line about them in the audit log.
+  const PAUSED_AUDIT_EVERY_MS = 60_000;
+  const refused = { at: 0, count: 0, unknown: 0 };
+  const pausedDenied = (known: boolean): void => {
+    refused.count += 1;
+    if (!known) refused.unknown += 1;
+    const now = Date.now();
+    if (now - refused.at < PAUSED_AUDIT_EVERY_MS) return;
+    const without = refused.unknown ? ` (${refused.unknown} without a paired phone's key)` : "";
+    opts.onAudit?.({
+      category: "phone",
+      action: "paused",
+      outcome: "denied",
+      summary: `Blocked ${refused.count === 1 ? "a phone request" : `${refused.count} phone requests`}${without} while VibeForge is locked.`,
+    });
+    refused.at = now;
+    refused.count = 0;
+    refused.unknown = 0;
+  };
+  /** Whether the phone a screen session belongs to may still have one. */
+  const stillPaired = (deviceId: string): boolean => {
+    if (!opts.devices) return true;
+    // The pairing code opened it, before any phone had a key of its own: over once one has.
+    if (!deviceId) return opts.devices.count() === 0;
+    return opts.devices.has ? opts.devices.has(deviceId) : true;
+  };
+  const checkScreens = (): number => {
+    let ended = 0;
+    for (const [bridge, deviceId] of [...activeBridges]) {
+      if (!screenServed(opts)) bridge.end(WS_CLOSE_SCREEN_OFF, "Remote Screen is turned off.", "off");
+      else if (opts.paused?.()) bridge.end(WS_CLOSE_LOCKED, "VibeForge is locked.", "locked");
+      else if (!stillPaired(deviceId)) bridge.end(WS_CLOSE_UNPAIRED, "This phone is no longer paired.", "unpaired");
+      else continue;
+      ended += 1;
+    }
+    if (!screenServed(opts)) screenTickets.clear();
+    else for (const [ticket, entry] of screenTickets) if (!stillPaired(entry.deviceId)) screenTickets.delete(ticket);
+    return ended;
+  };
+  const issueScreenTicket = (entry: { output?: string; quality?: number; deviceId: string }): string => {
     const now = Date.now();
     for (const [k, v] of screenTickets) {
       if (now >= v.expiresAt) screenTickets.delete(k);
@@ -900,6 +960,7 @@ export function startCompanionHttp(opts: CompanionHttpOptions & { host?: string 
         }
       },
       issueScreenTicket,
+      pausedDenied,
     };
     handle(req, res, opts, served).catch(async (error: unknown) => {
       if (res.headersSent || stopping || error instanceof Stopping) {
@@ -939,6 +1000,10 @@ export function startCompanionHttp(opts: CompanionHttpOptions & { host?: string 
       rejectUpgrade(socket, 404, "Not found.");
       return;
     }
+    if (!screenServed(opts)) {
+      rejectUpgrade(socket, 403, "Remote Screen is turned off.");
+      return;
+    }
     const origin = typeof req.headers.origin === "string" ? req.headers.origin.trim().toLowerCase() : "";
     const hostHeader = (req.headers.host ?? "").trim().toLowerCase();
     if (origin && origin !== `https://${hostHeader}` && origin !== `http://${hostHeader}` && !peerOrigin(origin, req.headers.host)) {
@@ -948,12 +1013,13 @@ export function startCompanionHttp(opts: CompanionHttpOptions & { host?: string 
     const ticket = url.searchParams.get("ticket") || "";
     const entry = ticket ? screenTickets.get(ticket) : undefined;
     if (ticket) screenTickets.delete(ticket);
-    if (!entry || Date.now() >= entry.expiresAt) {
+    if (!entry || Date.now() >= entry.expiresAt || !stillPaired(entry.deviceId)) {
       rejectUpgrade(socket, 401, "Screen ticket expired or invalid.");
       return;
     }
     const ws = acceptWebSocket(req, socket, head);
     if (!ws) return;
+    const language = languageOf(req, opts);
     const bridge = new ScreenBridge({
       ws,
       actions: opts.actions.screen,
@@ -963,8 +1029,9 @@ export function startCompanionHttp(opts: CompanionHttpOptions & { host?: string 
       paused: () => Boolean(opts.paused?.()),
       onAudit: opts.onAudit,
       onDone: () => activeBridges.delete(bridge),
+      say: (message) => phoneCoreText(language, message),
     });
-    activeBridges.add(bridge);
+    activeBridges.set(bridge, entry.deviceId);
   });
   // Bound slow or idle connections before pairing. The longest request is a phone recording
   // (HEAR_READ_MAX, about 6 MB): two minutes lets it through on a slow mobile link (~400 kbit/s).
@@ -980,11 +1047,12 @@ export function startCompanionHttp(opts: CompanionHttpOptions & { host?: string 
       resolve({
         port,
         unsigned: () => unsigned,
+        checkScreens,
         close: () =>
           new Promise((done) => {
             stopping = true;
             screenTickets.clear();
-            for (const bridge of [...activeBridges]) bridge.dispose();
+            for (const bridge of [...activeBridges.keys()]) bridge.dispose();
             activeBridges.clear();
             for (const sock of [...upgradedSockets]) sock.destroy();
             upgradedSockets.clear();
