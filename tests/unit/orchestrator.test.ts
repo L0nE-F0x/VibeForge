@@ -514,8 +514,9 @@ describe("the Orchestrator in the service", () => {
       ["a.txt", true],
       ["b.txt", false],
     ]);
-    // Kept across a restart, in the copies file.
-    expect(JSON.parse(fs.readFileSync(path.join(ctx.dataRoot, "orchestrator", "copies.json"), "utf8")).copies[0].applied).toEqual([{ path: "a.txt", id: expect.stringMatching(/^[0-9a-f]{40,64}$/) }]);
+    // Kept across a restart, in the copies file, with what Apply left in the workspace and what was committed there.
+    const oid = expect.stringMatching(/^[0-9a-f]{40,64}$/);
+    expect(JSON.parse(fs.readFileSync(path.join(ctx.dataRoot, "orchestrator", "copies.json"), "utf8")).copies[0].applied).toEqual([{ path: "a.txt", id: oid, wrote: oid, committed: oid }]);
 
     // The rest, with a.txt left unticked as the review starts it: the copy goes.
     expect(await ctx.svc.orchestratorApplyCopy(copy.id, ["a.txt"])).toEqual({ files: ["b.txt"], conflicts: [], kept: [], already: 1 });

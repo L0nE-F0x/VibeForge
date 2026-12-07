@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { formatApplyResult } from "../../src/core/service/orchestrator-utils.js";
 import { appliedFiles, applyCopyFiles, applyToWorkspace, copyBranch, copyPatch, copyReview, createCopy, type CopyOwner, type WorkingCopy } from "../../src/core/worktrees.js";
 
 // Real git in throwaway repositories: what a second Apply does after a first one left conflict
@@ -249,5 +250,17 @@ describe("applying under Strict Offline", () => {
     const online = await applyToWorkspace(copy, await copyPatch(copy, owner));
     expect(online.pulled).toMatchObject({ branch: "main", upstream: "origin/main" });
     expect(git(repo, "rev-parse", "origin/main").trim()).not.toBe(before);
+  });
+});
+
+describe("what Viby hears of an Apply", () => {
+  it("says nothing was applied when only an earlier Apply's markers stand in the way", () => {
+    expect(formatApplyResult({ files: [], conflicts: ["a.txt"], kept: [], unresolved: ["a.txt"], already: 1 }, "Applied.")).toBe(
+      "Not applied: conflict markers from an earlier Apply are still in a.txt. They are resolved in the workspace first; the copy stays until then.",
+    );
+    expect(formatApplyResult({ files: ["b.txt"], conflicts: ["b.txt", "a.txt"], kept: [], unresolved: ["a.txt"] }, "Applied.")).toBe(
+      "Applied with conflicts to sort out in b.txt, a.txt. The copy stays until they are.",
+    );
+    expect(formatApplyResult({ files: ["b.txt"], conflicts: [], kept: [] }, "Applied.")).toBe("Applied.");
   });
 });
