@@ -2867,6 +2867,7 @@ export const zh: Catalog = {
   "security.posture.phone.off": "已关闭",
   "security.posture.phone.readOnly": "只读模式",
   "security.posture.phone.active": "远程控制",
+  "security.posture.phone.screen": "远程控制（含屏幕）",
   "security.posture.sync.off": "已关闭",
   "security.posture.sync.active": "已开启",
   "security.posture.agentTalk.off": "已关闭",

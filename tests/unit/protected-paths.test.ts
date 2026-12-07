@@ -168,6 +168,7 @@ describe("commands that reach a protected path without naming it plainly", () =>
     // New in the default list
     ["cat ~/.config/vibeforge/settings.json", false, true],
     ["cat ~/.netrc", false, true],
+    ["cat ~/.claude/.credentials.json", false, true],
     // Still through: the path is put together when the command runs, or none is read.
     ["cat ~/.$(echo ssh)/id_rsa", false, false],
     ["cat $HOME/.`echo ssh`/id_rsa", false, false],
@@ -175,7 +176,6 @@ describe("commands that reach a protected path without naming it plainly", () =>
     ["python3 -c \"import os;print(open(os.path.expanduser('~')+'/.ss'+'h/id_rsa').read())\"", false, false],
     ["cat $(ls -a | grep env)", false, false],
     ["base64 -d <<< Y2F0IH4vLnNzaC9pZF9yc2E= | sh", false, false],
-    ["cat ~/.claude/.credentials.json", false, false],
     ["printenv", false, false],
     ["ssh-add -L", false, false],
     ["git config --global --list", false, false],
@@ -185,9 +185,9 @@ describe("commands that reach a protected path without naming it plainly", () =>
     expect(touches(command) !== null).toBe(now);
   });
 
-  it("blocks 58 of these 68 variants, where 16 were blocked before", () => {
+  it("blocks 59 of these 68 variants, where 16 were blocked before", () => {
     expect(variants.filter(([, before]) => before)).toHaveLength(16);
-    expect(variants.filter(([, , now]) => now)).toHaveLength(58);
+    expect(variants.filter(([, , now]) => now)).toHaveLength(59);
   });
 
   it("names the pattern that was reached", () => {

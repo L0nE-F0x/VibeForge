@@ -2866,6 +2866,7 @@ export const es: Catalog = {
   "security.posture.phone.off": "Desactivado",
   "security.posture.phone.readOnly": "Solo lectura",
   "security.posture.phone.active": "Control remoto",
+  "security.posture.phone.screen": "Control remoto, pantalla incluida",
   "security.posture.sync.off": "Desactivado",
   "security.posture.sync.active": "Activo",
   "security.posture.agentTalk.off": "Desactivado",

@@ -2880,6 +2880,7 @@ export const en = {
   "security.posture.phone.off": "Off",
   "security.posture.phone.readOnly": "Read-only",
   "security.posture.phone.active": "Remote control",
+  "security.posture.phone.screen": "Remote control, screen included",
   "security.posture.sync.off": "Off",
   "security.posture.sync.active": "Active",
   "security.posture.agentTalk.off": "Off",

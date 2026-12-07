@@ -2866,6 +2866,7 @@ export const de: Catalog = {
   "security.posture.phone.off": "Aus",
   "security.posture.phone.readOnly": "Schreibgeschützt",
   "security.posture.phone.active": "Fernsteuerung",
+  "security.posture.phone.screen": "Fernsteuerung, samt Bildschirm",
   "security.posture.sync.off": "Aus",
   "security.posture.sync.active": "Aktiv",
   "security.posture.agentTalk.off": "Aus",

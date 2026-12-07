@@ -35,6 +35,10 @@ export const DEFAULT_PROTECTED_PATHS = [
   "~/.kube",
   // VibeForge's own settings: the phone's pairing code and the coding CLIs' commands are in there.
   "~/.config/vibeforge",
+  // The coding CLIs' saved sign-ins. Plan limits read them directly; nothing Viby runs needs to.
+  "~/.claude/.credentials.json",
+  "~/.codex/auth.json",
+  "~/.grok/auth.json",
   ".env*",
   "*.pem",
 ] as const;

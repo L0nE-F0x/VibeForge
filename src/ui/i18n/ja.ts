@@ -2867,6 +2867,7 @@ export const ja: Catalog = {
   "security.posture.phone.off": "オフ",
   "security.posture.phone.readOnly": "読み取り専用",
   "security.posture.phone.active": "リモート操作",
+  "security.posture.phone.screen": "リモート操作（画面も含む）",
   "security.posture.sync.off": "オフ",
   "security.posture.sync.active": "有効",
   "security.posture.agentTalk.off": "オフ",

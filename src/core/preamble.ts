@@ -63,7 +63,7 @@ export function leadNote(input: { team: readonly TeamMember[]; handOff: "ask" | 
       ? "- Tasks you hand out wait for the person to press Start on your terminal's title bar. Tell them what you handed out and why, and carry on with your own part."
       : `- Tasks you hand out start at once. At most ${input.maxWorking} work at the same time, and you may hand out ${input.maxHandOffs} between two messages from the person; more wait for the person to press Start.`,
     input.leadApplies
-      ? "- When a report's changes are right, bring them into this folder with `vibeforge apply <task-id>`, which also ends that task's session. Leave ones you're unsure of for the person."
+      ? "- When a report's changes are right, bring them into this folder with `vibeforge apply <task-id>`, which also ends that task's session. If it answers that changes conflict, it has written conflict markers into the files it names: resolve them there (keep both sides' intent, remove the markers) before you apply again, and never apply another task onto a file that still has markers. Leave ones you're unsure of for the person."
       : "- The person applies the changes from each task; you can read the patch a report points to.",
   ].join("\n");
 }

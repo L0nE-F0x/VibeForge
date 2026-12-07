@@ -357,7 +357,10 @@ export function evaluatePosture(input: PostureInput): PostureSummary {
     ? { id: "phone", settingsSection: "phone", active: false, level: "off", detailKey: "security.posture.phone.off" }
     : sec.companionReadOnly
       ? { id: "phone", settingsSection: "phone", active: true, level: "safe", detailKey: "security.posture.phone.readOnly", count: pairedPhones }
-      : { id: "phone", settingsSection: "phone", active: true, level: "elevated", detailKey: "security.posture.phone.active", count: pairedPhones };
+      : settings.companion.screen
+        ? // A paired phone has this computer's keyboard and mouse.
+          { id: "phone", settingsSection: "phone", active: true, level: "high", detailKey: "security.posture.phone.screen", count: pairedPhones }
+        : { id: "phone", settingsSection: "phone", active: true, level: "elevated", detailKey: "security.posture.phone.active", count: pairedPhones };
 
   const syncActive = settings.sync.enabled && !sec.strictOffline;
   const syncSurface: PostureSurface = !syncActive
