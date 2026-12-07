@@ -223,7 +223,8 @@ export function useDebounced<T>(value: T, ms: number): T {
 export function useNow(intervalMs = 15_000): number {
   // One shared clock per interval (clock.ts), however many of these are on screen.
   const subscribe = useCallback((listener: () => void) => subscribeClock(intervalMs, listener), [intervalMs]);
-  return useSyncExternalStore(subscribe, () => clockNow(intervalMs));
+  const snap = () => clockNow(intervalMs);
+  return useSyncExternalStore(subscribe, snap, snap);
 }
 
 // ------------------------------------------------------------------ common queries
@@ -255,6 +256,7 @@ export const useAppInfo = () => useQuery("app-info", [], () => call("app.info"))
 export const useUpdate = () => useQuery("updates", ["updates"], () => call("updates.get"));
 export const useActivity = () => useQuery("activity", ["settings", "workspaces"], () => call("activity.get"));
 export const useSecurityStatus = () => useQuery("security-status", ["security", "settings", "sync", "live"], () => call("security.status"));
+export const useRemoteMachines = () => useQuery("remote-machines", ["remote", "settings", "security"], () => call("remote.list"));
 
 /**
  * Reload a query every minute, with one timer for the key however many components read it. The

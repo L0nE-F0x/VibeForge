@@ -20,6 +20,7 @@ export type Route =
   | { view: "skills"; skillId?: string }
   | { view: "runs"; runId?: string; filter?: RunFilter }
   | { view: "orchestrator"; copyId?: string }
+  | { view: "remote"; machineId?: string }
   | { view: "settings"; section?: string };
 
 export type RunFilter = "review" | "all" | "live";
@@ -44,7 +45,7 @@ function pushRoute(prev: Route[], route: Route): Route[] {
   return [...prev.slice(-30), route];
 }
 
-const VIEWS: ViewName[] = ["home", "agents", "code", "chat", "tasks", "routines", "skills", "runs", "orchestrator", "settings"];
+const VIEWS: ViewName[] = ["home", "agents", "code", "chat", "tasks", "routines", "skills", "runs", "orchestrator", "remote", "settings"];
 const NAV_KEY = "vf.nav";
 const LAST_VERSION_KEY = "vf.lastVersion";
 

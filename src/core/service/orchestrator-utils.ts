@@ -15,6 +15,7 @@ export const LOOKUP_WALK_MS = 3000;
 
 /** A folder written from home (`~/x`), read from this machine's home: the store's own reading of one. */
 export { fromHome as expandHome } from "../store/fields.js";
+export { parseRailView } from "../../shared/orchestrator-settings.js";
 
 export function isInside(parent: string, child: string): boolean {
   const relative = path.relative(path.resolve(parent), path.resolve(child));

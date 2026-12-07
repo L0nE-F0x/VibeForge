@@ -46,6 +46,7 @@ const VIEW_FILES = {
   routines: () => import("./views/Routines.js"),
   skills: () => import("./views/Skills.js"),
   runs: () => import("./views/Runs.js"),
+  remote: () => import("./views/Remote.js"),
   settings: () => import("./views/Settings.js"),
 };
 const AgentsView = lazy(() => VIEW_FILES.agents().then((module) => ({ default: module.AgentsView })));
@@ -54,6 +55,7 @@ const TasksView = lazy(() => VIEW_FILES.tasks().then((module) => ({ default: mod
 const RoutinesView = lazy(() => VIEW_FILES.routines().then((module) => ({ default: module.RoutinesView })));
 const SkillsView = lazy(() => VIEW_FILES.skills().then((module) => ({ default: module.SkillsView })));
 const RunsView = lazy(() => VIEW_FILES.runs().then((module) => ({ default: module.RunsView })));
+const RemoteView = lazy(() => VIEW_FILES.remote().then((module) => ({ default: module.RemoteView })));
 const SettingsView = lazy(() => VIEW_FILES.settings().then((module) => ({ default: module.SettingsView })));
 
 const UNLOCKED_FALLBACK: LockState = {
@@ -309,6 +311,7 @@ function Shell() {
           {route.view === "skills" && <SkillsView route={route} />}
           {route.view === "runs" && <RunsView route={route} />}
           {route.view === "orchestrator" && <OrchestratorView />}
+          {route.view === "remote" && <RemoteView route={route} />}
           {route.view === "settings" && <SettingsView route={route} />}
           </Suspense>
         </CrashBoundary>

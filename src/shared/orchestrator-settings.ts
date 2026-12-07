@@ -345,6 +345,16 @@ export function settingsFingerprint(settings: PlanSettingsContext | undefined): 
 
 const squash = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, "");
 
+const RAIL_VIEW_NAMES = ["home", "agents", "code", "chat", "tasks", "routines", "skills", "runs", "orchestrator", "remote"] as const;
+
+/** Resolves a spoken or typed rail view name (including aliases like `viby`, `remotescreen`, `machines`) to its canonical `RailView` id. */
+export function parseRailView(raw: string): string | null {
+  const k = squash(raw);
+  if (k === "viby" || k === "vibey" || k === "maestro") return "orchestrator";
+  if (k === "remote" || k === "remotescreen" || k === "machines" || k === "remotemachines") return "remote";
+  return RAIL_VIEW_NAMES.find((v) => v === k) ?? null;
+}
+
 const SPOKEN_LANGS: Record<string, string> = {
   auto: "auto",
   detect: "auto",
@@ -1808,13 +1818,6 @@ export function resolveSettingsStep(
     const summary = finalNudges.length ? `Phone nudges · ${finalNudges.length}` : "Phone nudges · cleared";
     return { action: { op: "app-patch", patch: { companion: { nudges: finalNudges } }, summary }, issue: null, asked: summary };
   }
-
-  const railViews = ["home", "agents", "code", "chat", "tasks", "routines", "skills", "runs", "orchestrator"] as const;
-  const parseRailView = (raw: string): string | null => {
-    const k = squash(raw);
-    if (k === "viby" || k === "vibey" || k === "maestro") return "orchestrator";
-    return railViews.find((v) => v === k) ?? null;
-  };
 
   if (/^(?:railhide|hiderail|hideview)$/.test(key)) {
     const views = value
