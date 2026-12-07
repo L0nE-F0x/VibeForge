@@ -194,8 +194,48 @@ describe("sync desk", () => {
     expect((await a.desk.view()).requests).toEqual([]);
     await a.desk.addMachine(B);
     expect((await a.desk.view()).machines.map((machine) => machine.id)).toEqual([B]);
-    // An address it dialled from a throwaway port is kept with sync's own port: here, none was learned.
+    // Its code was pasted with no address, and the port its earlier request came from is not kept for one.
     expect(a.engine.devicesNow.find((device) => device.id === B)?.addresses).toEqual(["dynamic"]);
+  });
+
+  it("leaves a workspace's build output out, by what its root and its .gitignore say", async () => {
+    const { a } = await paired();
+    const game = workspace(a, "Game");
+    fs.writeFileSync(path.join(game.path, "MegaJam.uproject"), "{}\n");
+    fs.writeFileSync(path.join(game.path, ".gitignore"), "Binaries\nIntermediate\ndist\n/build/\n");
+    // Its author's own lines, from before and below VibeForge's.
+    fs.writeFileSync(path.join(game.path, ".stignore"), "*.blend1\n");
+    await a.desk.share(game.id, B, { mode: "two", filesOnly: true });
+    const folderId = (await a.desk.view()).shares[0].folderId;
+    const ignores = () => fs.readFileSync(path.join(game.path, ".stignore"), "utf8").split("\n");
+    for (const line of ["(?d)node_modules", "(?d)__pycache__", "(?d).claude/worktrees", "(?d)/Intermediate", "(?d)/Saved", "(?d)/Binaries", "(?d)dist", "(?d)/build", "*.blend1"]) expect(ignores()).toContain(line);
+    expect(ignores()).not.toContain("(?d)coverage");
+    expect(ignores().indexOf("*.blend1")).toBeGreaterThan(ignores().indexOf("// VibeForge sync: end"));
+
+    // The .gitignore changes on the other machine and arrives: the lines follow, and Syncthing is asked to look again.
+    fs.writeFileSync(path.join(game.path, ".gitignore"), "Binaries\nIntermediate\ncoverage\n");
+    a.engine.scans.length = 0;
+    a.desk.onEvent({ type: "item-finished", folder: folderId, item: ".gitignore", action: "update", error: null });
+    await sleep(700);
+    await a.desk.settled();
+    expect(ignores()).toContain("(?d)coverage");
+    expect(ignores()).not.toContain("(?d)dist");
+    expect(ignores()).toContain("*.blend1");
+    expect(a.engine.scans).toEqual([`${folderId}:`]);
+    // Nothing new to say: nothing written, nothing asked.
+    a.desk.onEvent({ type: "item-finished", folder: folderId, item: ".gitignore", action: "update", error: null });
+    await sleep(700);
+    await a.desk.settled();
+    expect(a.engine.scans).toHaveLength(1);
+    // The project file goes: no longer an Unreal project's lines. A file deeper down says nothing.
+    fs.rmSync(path.join(game.path, "MegaJam.uproject"));
+    a.desk.onEvent({ type: "item-finished", folder: folderId, item: "Plugins/Thing/Thing.uproject", action: "update", error: null });
+    await sleep(700);
+    expect(ignores()).toContain("(?d)/Saved");
+    a.desk.onEvent({ type: "item-finished", folder: folderId, item: "MegaJam.uproject", action: "delete", error: null });
+    await sleep(700);
+    await a.desk.settled();
+    expect(ignores()).not.toContain("(?d)/Saved");
   });
 
   it("shares a workspace, which the other machine is offered and takes up", async () => {

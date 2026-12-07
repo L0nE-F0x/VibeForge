@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { isDirectory } from "../fsx.js";
+import { isDirectory, readPlainFile } from "../fsx.js";
 import { slugify } from "../slug.js";
 import type { LiveSession, Workspace } from "../types.js";
 import type { PeerUsageInput, UsageLocalSnapshot } from "../usage.js";
@@ -217,10 +217,7 @@ export class SyncDesk {
         continue;
       }
       try {
-        const ignoreFile = path.join(share.path, ".stignore");
-        const before = fs.existsSync(ignoreFile) ? fs.readFileSync(ignoreFile, "utf8") : "";
-        const after = mergeIgnoreFile(before, ignoreLines({ filesOnly: share.filesOnly }));
-        if (after !== before) fs.writeFileSync(ignoreFile, after);
+        this.writeIgnores(share);
         if (!share.filesOnly) await prepareRepo(share.path);
         else await hideSyncFiles(share.path);
       } catch (error) {
@@ -249,6 +246,36 @@ export class SyncDesk {
       if (device.id !== engine.id && !state.machines.some((machine) => machine.id === device.id)) await engine.removeDevice(device.id);
     }
     this.publish();
+  }
+
+  /**
+   * Puts VibeForge's lines in a share's `.stignore`, as its root and its `.gitignore` have them
+   * now. True when the file changed. Lines its author added below the end mark stay.
+   */
+  private writeIgnores(share: ShareRecord): boolean {
+    let rootFiles: string[] = [];
+    try {
+      rootFiles = fs.readdirSync(share.path);
+    } catch {
+      /* the write below says why */
+    }
+    const gitignore = readPlainFile(path.join(share.path, ".gitignore"), 256 * 1024) ?? "";
+    const ignoreFile = path.join(share.path, ".stignore");
+    const before = fs.existsSync(ignoreFile) ? fs.readFileSync(ignoreFile, "utf8") : "";
+    const after = mergeIgnoreFile(before, ignoreLines({ filesOnly: share.filesOnly, rootFiles, gitignore }));
+    if (after !== before) fs.writeFileSync(ignoreFile, after);
+    return after !== before;
+  }
+
+  /** A share's `.gitignore` or Unreal project file arrived: what is left out is worked out again, before what they name is built here. */
+  private async refreshIgnores(folderId: string): Promise<void> {
+    const share = this.stateFile.read().shares.find((item) => item.folderId === folderId);
+    if (!share || !isDirectory(share.path) || this.missing.has(folderId)) return;
+    try {
+      if (this.writeIgnores(share)) await this.engine?.scan(folderId).catch(() => undefined);
+    } catch (error) {
+      this.host.log(`Sync: could not update what ${share.name} leaves out: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
 
   /** Takes VibeForge's marks out of a folder that no longer syncs. Its files stay as they are. */
@@ -365,6 +392,7 @@ export class SyncDesk {
       const share = state.shares.find((item) => item.folderId === event.folder);
       if (!share) return;
       const set = this.dirs.get(share.folderId) ?? new Set<string>();
+      if (event.item === ".gitignore" || (!event.item.includes("/") && event.item.toLowerCase().endsWith(".uproject"))) this.later(`ignores:${share.folderId}`, 500, () => this.refreshIgnores(share.folderId));
       if (event.item === ".git" || event.item.startsWith(".git/")) this.gitPending.add(share.folderId);
       else set.add(path.dirname(path.join(share.path, event.item)));
       this.dirs.set(share.folderId, set);

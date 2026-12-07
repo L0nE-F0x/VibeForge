@@ -136,8 +136,59 @@ export const isOurFolder = (id: string): boolean => id.startsWith("vf-ws-") || i
 
 // ------------------------------------------------------------------ what stays on each machine
 
-/** Built per machine, heavy, or holding absolute paths: never synced. */
-export const DEFAULT_IGNORES = ["node_modules", "target", ".venv"] as const;
+/**
+ * Folders never synced, wherever in a workspace they are: built per machine, heavy, or holding
+ * absolute paths, and under names nothing written by hand goes by. The first three since 2.19; the
+ * caches and build output a tool makes again by itself since 3.25, when a look at real shares found
+ * gigabytes of them going back and forth.
+ */
+export const DEFAULT_IGNORES = [
+  "node_modules",
+  "target",
+  ".venv",
+  "__pycache__",
+  ".pytest_cache",
+  ".mypy_cache",
+  ".ruff_cache",
+  ".next",
+  ".nuxt",
+  ".turbo",
+  ".parcel-cache",
+  ".gradle",
+  "DerivedDataCache",
+] as const;
+
+/** Claude Code's own copies of a repository, registered with this machine's paths. */
+const NESTED_IGNORES = [".claude/worktrees"] as const;
+
+/** What Unreal builds and logs in a project (one with a `.uproject` at its root), and in its plugins. */
+const UNREAL_IGNORES = ["/Intermediate", "/Saved", "/Binaries", "/Plugins/**/Intermediate", "/Plugins/**/Binaries"] as const;
+
+/**
+ * Usual names for build output that now and then name something written by hand. Left out only
+ * when the workspace's own `.gitignore` leaves them out: its author has said they are made, not kept.
+ */
+const GITIGNORED_OUTPUT = ["dist", "build", "coverage", ".cache"] as const;
+
+/**
+ * Which of GITIGNORED_OUTPUT a `.gitignore` leaves out, as ignore lines: `/dist` when it names
+ * the one at the root, `dist` when it names them all. Only a line that is exactly the name counts
+ * (`dist`, `dist/`, `/dist`, `/dist/`); nothing of gitignore's own language is translated. A name
+ * the file also makes an exception for (`!dist/keep.js`) is synced as before.
+ */
+export function gitignoredOutput(gitignore: string): string[] {
+  const rows = gitignore.split(/\r?\n/).map((row) => row.trim());
+  const found: string[] = [];
+  for (const name of GITIGNORED_OUTPUT) {
+    if (rows.some((row) => row.startsWith("!") && row.replace(/^!\/?/, "").split("/")[0] === name)) continue;
+    const everywhere = rows.includes(name) || rows.includes(`${name}/`);
+    const atRoot = rows.includes(`/${name}`) || rows.includes(`/${name}/`);
+    // `.cache` only ever at the root: deeper down, tools keep things there a person wants.
+    if (everywhere && name !== ".cache") found.push(name);
+    else if (everywhere || atRoot) found.push(`/${name}`);
+  }
+  return found;
+}
 
 const IGNORE_START = "// VibeForge sync: these lines are VibeForge's. Add your own below the end mark.";
 const IGNORE_END = "// VibeForge sync: end";
@@ -145,10 +196,17 @@ const IGNORE_END = "// VibeForge sync: end";
 /**
  * The lines VibeForge keeps in a synced folder's `.stignore`. `(?d)` lets Syncthing delete an
  * ignored folder's contents when the folder holding it is removed on the other machine.
+ * `rootFiles` are the names at the folder's root and `gitignore` its `.gitignore`, both synced, so
+ * the two machines arrive at the same lines. A machine on an older VibeForge keeps the shorter
+ * list: what it still sends is not taken here, and nothing either has is deleted.
  */
-export function ignoreLines(options: { filesOnly: boolean }): string[] {
+export function ignoreLines(options: { filesOnly: boolean; rootFiles?: readonly string[]; gitignore?: string }): string[] {
+  const unreal = (options.rootFiles ?? []).some((name) => name.toLowerCase().endsWith(".uproject"));
   return [
     ...DEFAULT_IGNORES.map((name) => `(?d)${name}`),
+    ...NESTED_IGNORES.map((name) => `(?d)${name}`),
+    ...(unreal ? UNREAL_IGNORES.map((name) => `(?d)${name}`) : []),
+    ...gitignoredOutput(options.gitignore ?? "").map((name) => `(?d)${name}`),
     // Syncthing's copy of a file that changed on both machines stays on the machine that made it,
     // where VibeForge picks it up; the other machine never sees it.
     "*.sync-conflict-*",
