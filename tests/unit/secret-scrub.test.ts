@@ -141,3 +141,188 @@ describe("run-storage and ServiceCore run scrubbing integration", () => {
     expect(ctx.svc.searchRuns(leaked)).toEqual([]);
   });
 });
+
+describe("ordinary code and prose pass through unchanged", () => {
+  // Each of these was rewritten, or would be by a looser rule: saved diffs are what a reviewer reads.
+  const untouched = [
+    "const password = getPassword();",
+    "if (password === confirm) return;",
+    "if (token == other) {}",
+    "password => check(password)",
+    "  apiKey: process.env.API_KEY,",
+    "PRIMARY_KEY=id",
+    "password: string;",
+    "  password?: string;",
+    "secret: Uint8Array;",
+    "const token: Token = make();",
+    "token = await fetchToken()",
+    "secret: z.string()",
+    "API_KEY=$FOO",
+    "API_KEY=$" + "{FOO}",
+    'password = os.environ["DB_PASSWORD"]',
+    "password=sys.argv[1]",
+    "password: req.body.password,",
+    "token: accessToken,",
+    'password := os.Getenv("X")',
+    "connect(password=pw)",
+    "password={password}",
+    "TOKEN=$(gh auth token)",
+    "token: $" + "{{ secrets.GITHUB_TOKEN }}",
+    'credentials: "include",',
+    "max_tokens: 4096",
+    '"input_tokens": 1234567',
+    "token: 5",
+    'password: ""',
+    "password = ?",
+    "WHERE password = :password",
+    'password: "Enter your password"',
+    'label: { password: "Passwort" }',
+    '"lock.passphrase": "Passphrase (6–128 characters)",',
+    'type={on ? "password" : "text"}',
+    'tip={t(showSecret ? "lock.hidePassphrase" : "lock.showPassphrase")}',
+    'options: { baseURL: openAiBaseUrl(url), apiKey: "local" },',
+    'private const val KEY_TOKEN = "pairing_token"',
+    'export const COMPANION_TOKEN_KEY = "companion.token";',
+    'const kind: PasscodeKind = input?.kind === "passphrase" ? "passphrase" : "pin";',
+    "export const OP_KEY = 0x11;",
+    "const DOTOOL_KEY: Record<string, string> = {",
+    'const PROBLEM_KEY: Record<NonNullable<OrchestratorTurn["problem"]>, Key> = {',
+    "const SECRET = secretValue;",
+    "private_key: fs.readFileSync(keyPath)",
+    "SSH_KEY=~/.ssh/id_rsa",
+    "GOOGLE_APPLICATION_CREDENTIALS=/home/u/keys/sa-123abc.json",
+    "Basic internationalization",
+    "Bearer authentication-required-here",
+    "use --token is required",
+    "docker run -u 1000:1000 img",
+    "git push -u origin feature:main",
+    ".sk-circle-fade-dot-wrapper { }",
+    "Authorization: Bearer $OPENAI_API_KEY",
+    "Authorization: Bearer <token>",
+    "password: the user's password",
+    "token: expired",
+    "secret: false",
+    'password_hash: "x"',
+    "https://example.com/a?page=2&sort=asc",
+    "see https://user@example.com/x",
+    "git clone ssh://git@github.com/org/repo.git",
+    "http://localhost:3000/img@2x.png",
+  ];
+
+  it.each(untouched)("%s", (line) => {
+    expect(scrubSecrets(line)).toBe(line);
+    // As a line of a diff, and inside a longer file, too.
+    expect(scrubSecrets(`+${line}`)).toBe(`+${line}`);
+    expect(scrubSecrets(`first\n  ${line}\nlast\n`)).toBe(`first\n  ${line}\nlast\n`);
+  });
+});
+
+describe("secrets that used to get through", () => {
+  const caught: [string, string][] = [
+    [`STRIPE=${fakeToken("sk_", "live_", "51Mabcdefghijklmnopqrstuvwxyz0123456789ABCD")}`, `STRIPE=${REDACTED}`],
+    [`key ${fakeToken("rk_", "test_", "51Mabcdefghijklmnopqrstuvwxyz")}`, `key ${REDACTED}`],
+    [`token: ${fakeToken("ya29", ".a0AfH6SMBx1234567890abcdefghij")}`, `token: ${REDACTED}`],
+    [fakeToken("tskey", "-auth-", "kABC123CNTRL-abcdefghijklmnopqrstuvwx"), REDACTED],
+    [`export TAVILY_API_KEY=${fakeToken("tvly", "-", "abcdefghijklmnopqrstuvwxyz012345")}`, `export TAVILY_API_KEY=${REDACTED}`],
+    [fakeToken("gsk", "_", "abcdefghijklmnopqrstuvwxyz0123456789"), REDACTED],
+    [fakeToken("SG", ".", "abcdefghijklmnopqrstuv", ".", "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefg"), REDACTED],
+    [`bot ${fakeToken("1234567890", ":AA", "abcdefghijklmnopqrstuvwxyz0123456")}`, `bot ${REDACTED}`],
+    [`https://${fakeToken("hooks.slack.com", "/services/", "T00000000/B00000000/abcdefghijklmnopqrstuvwx")}`, `https://hooks.slack.com/services/${REDACTED}`],
+    ["curl -u admin:hunter2secret https://example.com", `curl -u admin:${REDACTED} https://example.com`],
+    ["curl --user=admin:hunter2secret https://example.com", `curl --user=admin:${REDACTED} https://example.com`],
+    ["redis://:s3cretpw@cache:6379/0", `redis://:${REDACTED}@cache:6379/0`],
+    [`https://${fakeToken("a1B2c3D4e5F6", "g7H8i9J0k1L2")}@git.example.com/r.git`, `https://${REDACTED}@git.example.com/r.git`],
+    ["db_password=correct-horse-battery", `db_password=${REDACTED}`],
+    ["dbPassword: hunter2xyz", `dbPassword: ${REDACTED}`],
+    ["PASSWORD = hunter2xyz", `PASSWORD = ${REDACTED}`],
+    ["MYSQL_PWD=hunter2xyz", `MYSQL_PWD=${REDACTED}`],
+    ["connect(password=hunter2xyz)", `connect(password=${REDACTED})`],
+    ['this.password = "abc12345";', `this.password = "${REDACTED}";`],
+    ["Server=db;Password=myPass99;Database=x", `Server=db;Password=${REDACTED};Database=x`],
+    ['"token": "abc123def456"', `"token": "${REDACTED}"`],
+    ["x-api-key: abcdef0123456789abcdef", `x-api-key: ${REDACTED}`],
+    ['-H "x-api-key: abcdef0123456789abcdef"', `-H "x-api-key: ${REDACTED}"`],
+    ["Authorization: ApiKey abcdef0123456789", `Authorization: ApiKey ${REDACTED}`],
+    ["tool --api-key abcDEF123456", `tool --api-key ${REDACTED}`],
+    ["tool --password=hunter2xyz", `tool --password=${REDACTED}`],
+    ["tool --db-password 'hunter two'", `tool --db-password '${REDACTED}'`],
+    ["tool --token ghx12345 run", `tool --token ${REDACTED} run`],
+    ["https://api.example.com/cb?access_token=abc123def456ghi&state=1", `https://api.example.com/cb?access_token=${REDACTED}&state=1`],
+    ["sshpass -p hunter2xyz ssh host", `sshpass -p ${REDACTED} ssh host`],
+    ["//registry.npmjs.org/:_authToken=abcdef-1234-5678", `//registry.npmjs.org/:_authToken=${REDACTED}`],
+    ["aws_secret_access_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", `aws_secret_access_key = ${REDACTED}`],
+  ];
+
+  it.each(caught)("%s", (sample, expected) => {
+    expect(scrubSecrets(sample)).toBe(expected);
+    expect(scrubSecrets(expected)).toBe(expected);
+  });
+
+  it("takes a private key whose END never came, header and body", () => {
+    const body = ["b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAAB", "AAAAMwAAAAtzc2gtZWQyNTUxOQAAACDx1y2z3A4b5C6d7E8f9G0h"];
+    const cut = `key follows\n-----BEGIN OPENSSH PRIVATE KEY-----\n${body.join("\n")}\nnext line of output\n`;
+    const out = scrubSecrets(cut);
+    for (const line of body) expect(out).not.toContain(line);
+    expect(out).toBe(`key follows\n${REDACTED}\nnext line of output\n`);
+    expect(scrubSecrets(out)).toBe(out);
+    // An encrypted key's headers and the empty line after them belong to it.
+    const encrypted = `-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0123456789ABCDEF\n\n${body.join("\n")}\n`;
+    expect(scrubSecrets(encrypted)).toBe(`${REDACTED}\n`);
+    // Two keys in one text are two redactions, with what is between them left alone.
+    const one = `-----BEGIN PRIVATE KEY-----\n${body[0]}\n-----END PRIVATE KEY-----`;
+    expect(scrubSecrets(`${one}\nbetween\n${one}\n`)).toBe(`${REDACTED}\nbetween\n${REDACTED}\n`);
+  });
+
+  it("takes the rest of a key a TUI wrapped onto the next lines, and stops at words", () => {
+    const key = fakeToken("sk-ant-api03-", "AbCdEfGh1234567890IjKlMnOp", "QrStUv0987654321WxYz", "aB3dE6gH9jK2mN5pQ8sT");
+    const wrapped = `│ ANTHROPIC_API_KEY=${key.slice(0, 40)} │\r\n│ ${key.slice(40, 60)}             │\r\n│ ${key.slice(60)} │\r\n│ done │\r\n`;
+    const out = scrubSecrets(wrapped);
+    expect(out).toBe(`│ ANTHROPIC_API_KEY=${REDACTED} │\r\n│ ${REDACTED}             │\r\n│ ${REDACTED} │\r\n│ done │\r\n`);
+    expect(scrubSecrets(out)).toBe(out);
+    // The line after a redaction is left alone when it reads like output.
+    for (const next of ["echo done", "my-app-name", "node18-alpine", "ANTHROPIC_API_KEY=", "ok"]) {
+      const text = `OPENAI_API_KEY=${key}\n${next}\n`;
+      expect(scrubSecrets(text)).toBe(`OPENAI_API_KEY=${REDACTED}\n${next}\n`);
+    }
+  });
+});
+
+describe("no pattern is slower than linear", () => {
+  const MB = 1024 * 1024;
+  const fill = (piece: string, size = MB) => piece.repeat(Math.ceil(size / piece.length)).slice(0, size);
+  // 64 KB of the first of these took 0.8 s before, and a megabyte never finished.
+  const shapes: [string, () => string][] = [
+    ["a- repeated", () => fill("a-")],
+    ["= repeated", () => fill("=")],
+    [": repeated", () => fill(":")],
+    ["Bearer repeated", () => fill("Bearer ")],
+    ["-----BEGIN repeated", () => fill("-----BEGIN")],
+    ["key headers with no END", () => fill("-----BEGIN RSA PRIVATE KEY-----\n")],
+    ["hex", () => fill("0123456789abcdef")],
+    ["base64", () => fill("QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo0NTY3ODkrLw==")],
+    ["a long kebab name", () => fill("some-long-kebab-identifier-")],
+    ["a long dotted name", () => fill("some.long.dotted.identifier.")],
+    ["JWT starts", () => fill("eyJaaaaaaaaaaaa-")],
+    ["sk- repeated", () => fill("sk-")],
+    ["scheme starts", () => fill("a://b:c")],
+    ["a URL with no host", () => `x://${fill("a:")}`],
+    ["a name and spaces", () => `PASSWORD${fill(" ")}`],
+    ["names with no value", () => fill('api_key: "')],
+    ["flags", () => fill("--token ")],
+    ["dashes", () => fill("-")],
+    ["curl -u repeated", () => fill("curl -u a:b ")],
+    ["lines after a redaction", () => `${REDACTED}\n${fill("a1B2c3D4e5\n")}`],
+    ["200 KB lines without spaces", () => fill(`${"x".repeat(200 * 1024)}\n`)],
+    ["words", () => fill("The quick brown fox jumps over the lazy dog. ")],
+  ];
+
+  it.each(shapes)("1 MB of %s", (_name, make) => {
+    const text = make();
+    const started = performance.now();
+    const out = scrubSecrets(text);
+    const took = performance.now() - started;
+    expect(out.length).toBeGreaterThan(0);
+    // Each takes 10 to 80 ms; a pattern gone quadratic takes minutes.
+    expect(took).toBeLessThan(2000);
+  });
+});
