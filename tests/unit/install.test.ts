@@ -1048,6 +1048,7 @@ app.whenReady().then(() => {
       "--enable-wayland-ime",
       "--ozone-platform=headless",
       "--hidden",
+      "--password-store=basic",
       ...(needsNoSandbox() ? ["--no-sandbox"] : []),
       `--user-data-dir=${profileDir}`,
     ];

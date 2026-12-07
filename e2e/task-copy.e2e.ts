@@ -40,7 +40,11 @@ test("a task in its own copy: Execute, the diff, Discard with Undo, then Apply",
   const running = await app.waitFor(async () => (await taskOf(app, task.id))?.copy, { what: "the task's copy" });
   // The CLI runs in the copy, its output in the sheet's terminal.
   expect(app.standin("claude").calls()[0].cwd).toBe(running.path);
-  await app.waitFor(async () => (await app.text(".sheet")).includes("Editing README.md"), { what: "the CLI's output in the task's terminal" });
+  // Read from the terminal itself: drawn with WebGL (any machine with a graphics card) it has no text in the page.
+  await app.waitFor(`Boolean(document.querySelector(".sheet .xterm"))`, { what: "the task's terminal in its sheet" });
+  const live = await app.call<Array<{ ptyId: string }>>("live.list");
+  expect(live).toHaveLength(1);
+  await app.terminal(live[0].ptyId).waitForText("Editing README.md");
 
   app.openGate("edit");
   await app.waitFor(async () => {
@@ -195,12 +199,23 @@ test("reviewing a multi-file task copy: file list, folded lock file, viewed tick
   // The copy remembers what went in: the review starts those two unticked and marked applied.
   await app.waitFor(async () => ((await app.text(".review-files")).match(/applied/g) ?? []).length === 2, { what: "the two applied files marked" });
   expect(await app.text(".review-toolbar")).toContain("1/3 selected");
-  // Reverted in the workspace since: the rest goes in without bringing it back, and the copy goes.
+  // Reverted in the workspace since: that file's work is no longer there. The rest goes in, and the
+  // copy stays with what isn't (3.24 still counted it as applied and let the copy go, work and all).
   app.git(repo, "checkout", "--", "src/app.ts");
   await app.click({ name: "Apply to site", role: "button" });
-  await app.waitFor(async () => (await toasts(app)).includes("The copy is gone.") && !(await taskOf(app, task.id))?.copy, { what: "final Apply to finish and remove the copy" });
-  expect(fs.readFileSync(path.join(repo, "src/extra.ts"), "utf8")).toBe("export const extra = true;\n");
+  await app.waitFor(async () => fs.readFileSync(path.join(repo, "src/extra.ts"), "utf8") === "export const extra = true;\n", { what: "the second Apply to bring the last file in" });
   expect(fs.readFileSync(path.join(repo, "src/app.ts"), "utf8")).toBe("export const count = 1;\n");
+  expect((await taskOf(app, task.id))?.copy).toBeTruthy();
+  // The review offers the reverted file again, ticked, with the other two marked applied: Apply once more and the copy goes.
+  const row = (name: string) => `[...document.querySelectorAll(".review-files .diff-file")].find((el) => el.querySelector('input[aria-label="${name}"]'))`;
+  await app.waitFor(
+    `Boolean(${row("src/extra.ts")}?.querySelector(".diff-applied")) && !${row("src/app.ts")}?.querySelector(".diff-applied") && ${row("src/app.ts")}?.querySelector("input")?.checked === true && ${row("src/extra.ts")}?.querySelector("input")?.checked === false`,
+    { what: "the reverted file offered again" },
+  );
+  await app.click({ name: "Apply to site", role: "button" });
+  await app.waitFor(async () => !(await taskOf(app, task.id))?.copy, { what: "final Apply to finish and remove the copy" });
+  expect(fs.readFileSync(path.join(repo, "src/app.ts"), "utf8")).toBe("export const count = 2;\n");
+  expect(fs.readFileSync(path.join(repo, "src/extra.ts"), "utf8")).toBe("export const extra = true;\n");
   expect((await taskOf(app, task.id))?.status).toBe("done");
 
   expect(app.pageErrors).toEqual([]);

@@ -15,7 +15,8 @@ const screens: PhoneScreen[] = [];
 
 afterEach(() => {
   for (const screen of screens.splice(0)) screen.dispose();
-  for (const dir of scratch.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+  // A stand-in wayvnc on its way out may still be writing its log: try again rather than fail on a folder that isn't empty yet.
+  for (const dir of scratch.splice(0)) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 });
 
 function tempDir(): string {
