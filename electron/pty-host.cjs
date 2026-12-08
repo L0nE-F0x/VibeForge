@@ -16,7 +16,7 @@ const readline = require("readline");
 const pty = require("node-pty");
 const { Terminal } = require("@xterm/headless");
 const { SerializeAddon } = require("@xterm/addon-serialize");
-const { SCROLLBACK_LINES, attachCapture, captureWrite, captureSynced, captureFinish } = require("./terminal-capture.cjs");
+const { SCROLLBACK_LINES, attachCapture, captureWrite, captureSynced, captureFinish, liveScreen } = require("./terminal-capture.cjs");
 const { attachTail } = require("./pty-drain.cjs");
 const scrollback = require("./scrollback-file.cjs");
 
@@ -886,7 +886,7 @@ async function handle(msg) {
           () => {
             reply(msg, {
               ok: true,
-              ansi: session.serializer.serialize({ scrollback: SCROLLBACK_LINES }),
+              ansi: liveScreen(session, SCROLLBACK_LINES),
               plain: recentText(session, 160),
               seq,
               cols: session.cols,

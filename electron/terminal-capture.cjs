@@ -239,6 +239,36 @@ function captureFinish(sink) {
   );
 }
 
+/**
+ * The mouse report format the program asked for, as the sequence that asks for it again.
+ * The serializer writes "mouse tracking is on" into a snapshot but not the format, so a pane
+ * painted from one reported the mouse in the old format: a program that had asked for SGR
+ * (Antigravity CLI) could not read the reports, and each move of the mouse typed characters
+ * into its prompt. xterm.js keeps the format only on its core, hence the careful read.
+ * @param {Mirror} mirror
+ */
+function mouseEncoding(mirror) {
+  let active;
+  try {
+    active = /** @type {any} */ (mirror)._core.coreMouseService.activeEncoding;
+  } catch {
+    return "";
+  }
+  if (active === "SGR") return "\x1b[?1006h";
+  if (active === "SGR_PIXELS") return "\x1b[?1016h";
+  return "";
+}
+
+/**
+ * A live terminal's screen for a pane to paint: the serialized screen and the modes the
+ * serializer leaves out.
+ * @param {Capture} sink
+ * @param {number} scrollback
+ */
+function liveScreen(sink, scrollback) {
+  return sink.serializer.serialize({ scrollback }) + mouseEncoding(sink.mirror);
+}
+
 /** @param {string} data */
 function terminalSize(data) {
   let cols = 80;
@@ -306,6 +336,7 @@ module.exports = {
   captureWrite,
   captureSynced,
   captureFinish,
+  liveScreen,
   restoreScrollback,
   plainText,
 };
