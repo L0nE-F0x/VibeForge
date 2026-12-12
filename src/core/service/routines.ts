@@ -194,13 +194,18 @@ export class RoutineDesk {
       skippedSlots: existing?.skippedSlots ?? null,
       shareCheckout: typeof input.shareCheckout === "boolean" ? input.shareCheckout : (existing?.shareCheckout ?? false),
     };
-    // A new or rescheduled routine starts counting from now, not from a slot in the past.
-    const scheduleChanged = !existing || JSON.stringify(existing.schedule) !== JSON.stringify(schedule);
-    if (scheduleChanged) {
+    return this.saveSchedule(routine, existing);
+  }
+
+  /** The editor and the list toggle must agree on paused work and the first eligible slot. */
+  private saveSchedule(routine: Routine, previous: Routine | null): Routine {
+    const rescheduled = !previous || JSON.stringify(previous.schedule) !== JSON.stringify(routine.schedule);
+    if (rescheduled || (routine.enabled && !previous?.enabled)) {
       routine.lastFiredAt = this.core.now().toISOString();
       routine.lastMissedAt = null;
     }
     this.core.store.writeRoutine(routine);
+    if (!routine.enabled && previous?.enabled) this.turns.cancel("routine", routine.id);
     this.core.emit("routines");
     return routine;
   }
@@ -312,12 +317,7 @@ export class RoutineDesk {
   setRoutineEnabled(id: string, enabled: boolean): Routine {
     const routine = this.core.store.getRoutine(id);
     if (!routine) throw new Error("That routine no longer exists.");
-    // Resuming does not replay the slots that passed while it was paused; pausing cancels any wait.
-    if (!enabled) this.turns.cancel("routine", id);
-    const next = { ...routine, enabled, ...(enabled && !routine.enabled ? { lastFiredAt: this.core.now().toISOString() } : {}) };
-    this.core.store.writeRoutine(next);
-    this.core.emit("routines");
-    return next;
+    return this.saveSchedule({ ...routine, enabled }, routine);
   }
 
   /**

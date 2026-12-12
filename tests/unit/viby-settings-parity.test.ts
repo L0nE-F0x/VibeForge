@@ -860,12 +860,10 @@ describe("Viby ↔ Settings panel parity", () => {
     }
   });
 
-  it("shows every controllable setting (and its updated value) in Viby settings inspection and fingerprint, without leaking secrets", async () => {
+  it("keeps computer use visible and the pairing token out of settings inspection", async () => {
     const base = makeHarness();
     const baseCtx = await base.svc.orchestrator.context(true);
     const baseText = formatSettingsRules(baseCtx.settings!).join("\n");
-    const baseFp = settingsFingerprint(baseCtx.settings);
-
     // Computer use is visible in inspection (read-only)
     expect(baseText).toContain("Computer use: OFF");
 
@@ -874,25 +872,28 @@ describe("Viby ↔ Settings panel parity", () => {
     base.svc.saveSettings({ companion: { enabled: true, token: secretToken } });
     const withTokenCtx = await base.svc.orchestrator.context(true);
     expect(formatSettingsRules(withTokenCtx.settings!).join("\n")).not.toContain(secretToken);
+  });
 
-    // Every controllable setting appears with its mutated value in real `inspect "settings"` output AND changes fingerprint
-    for (const [settingPath, spec] of Object.entries(CONTROLLABLE_SETTINGS)) {
-      const answers = [
-        { say: "", steps: [{ kind: "inspect", prompt: "settings" }] },
-        { say: "Checked.", steps: [] },
-      ];
-      const h = makeHarness(answers);
-      spec.seedForInspect(h.svc, h.setAutostart);
+  // Give each inspection its own timeout on slow filesystems, as for the writes below.
+  it.each(Object.entries(CONTROLLABLE_SETTINGS))("shows %s in settings inspection and its fingerprint", async (settingPath, spec) => {
+    const answers = [
+      { say: "", steps: [{ kind: "inspect", prompt: "settings" }] },
+      { say: "Checked.", steps: [] },
+    ];
+    const h = makeHarness(answers);
+    const defaults = (await h.svc.orchestrator.context(true)).settings;
+    const baseText = formatSettingsRules(defaults!).join("\n");
+    const baseFp = settingsFingerprint(defaults);
+    spec.seedForInspect(h.svc, h.setAutostart);
 
-      const mutatedCtx = await h.svc.orchestrator.context(true);
-      expect(settingsFingerprint(mutatedCtx.settings), `settingsFingerprint must change for ${settingPath}`).not.toBe(baseFp);
+    const mutatedCtx = await h.svc.orchestrator.context(true);
+    expect(settingsFingerprint(mutatedCtx.settings), `settingsFingerprint must change for ${settingPath}`).not.toBe(baseFp);
 
-      await h.svc.orchestratorAsk("check settings");
-      const turn = h.svc.orchestratorView().turns.at(-1)!;
-      const details = turn.checks?.[0]?.details ?? "";
-      expect(details, `inspect "settings" must reflect mutated ${settingPath}`).toMatch(spec.inspectExpect);
-      expect(details, `inspect "settings" must differ from defaults for ${settingPath}`).not.toBe(baseText);
-    }
+    await h.svc.orchestratorAsk("check settings");
+    const turn = h.svc.orchestratorView().turns.at(-1)!;
+    const details = turn.checks?.[0]?.details ?? "";
+    expect(details, `inspect "settings" must reflect mutated ${settingPath}`).toMatch(spec.inspectExpect);
+    expect(details, `inspect "settings" must differ from defaults for ${settingPath}`).not.toBe(baseText);
   });
 
   // One test per setting, each with a whole service of its own: as one test, the ~90 of them took

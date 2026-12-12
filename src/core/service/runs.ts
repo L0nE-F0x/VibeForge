@@ -269,6 +269,8 @@ export class RunDesk {
     const rule = this.core.store.readSettings().keepRuns;
     const keep = new Set<string>(this.inbox().map((run) => run.id));
     for (const chat of this.core.store.listChats()) if (chat.runIds.length) keep.add(chat.runIds[chat.runIds.length - 1]);
+    // A last-known-good chat list may predate the latest run. Defer deletion until the index recovers.
+    if (this.core.store.unreadableFiles().some((file) => file.name === "chats.json")) return result;
     // A tasks folder that can't be read throws here, before anything is removed. A task file that
     // can't be read would leave its run unguarded, so nothing is removed this time.
     for (const task of this.core.store.listTasks()) if (task.runIds.length) keep.add(task.runIds[task.runIds.length - 1]);

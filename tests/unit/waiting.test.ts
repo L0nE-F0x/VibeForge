@@ -121,6 +121,38 @@ describe("waiting for a folder across a restart", () => {
     broken.svc.close();
   });
 
+  it("pausing in the editor cancels queued work, while a later Run now still works", async () => {
+    const ctx = setup();
+    const agent = await agentIn(ctx);
+    const workspace = ctx.svc.addWorkspace(ctx.place).workspaces[0];
+    const busy = await ctx.svc.startEngine({ workspaceId: workspace.id, engineId: "argy" });
+    ctx.svc.onPtyActivity(busy.ptyId, true);
+    const routine = ctx.svc.saveRoutine({ name: "Run", agentId: agent.id, schedule: { kind: "every", minutes: 60 }, prompt: "p" });
+    expect(await ctx.svc.runRoutineNow(routine.id)).toMatchObject({ queued: true });
+    ctx.svc.saveRoutine({ ...routine, enabled: false });
+    expect(saved(ctx.dataRoot)).toEqual([]);
+    await ctx.exit(busy.ptyId);
+    await ctx.svc.checkWaiting();
+    expect(ctx.spawns).toHaveLength(1);
+    expect(await ctx.svc.runRoutineNow(routine.id)).toHaveProperty("runId");
+  });
+
+  it.each(["editor", "toggle"])("resuming through the %s skips weekly slots that passed while paused", async (via) => {
+    const time = clock();
+    const ctx = setup({ now: time.now, appStartedAt: time.now() });
+    const agent = await agentIn(ctx);
+    const routine = ctx.svc.saveRoutine({ name: "Weekly", agentId: agent.id, schedule: { kind: "every", minutes: 10080 }, prompt: "p", enabled: false });
+    time.pass(11 * 86400_000);
+    if (via === "editor") ctx.svc.saveRoutine({ ...routine, enabled: true });
+    else ctx.svc.setRoutineEnabled(routine.id, true);
+    await ctx.svc.tick(time.now());
+    expect(ctx.spawns).toHaveLength(0);
+    const next = ctx.svc.listRoutines()[0].nextFires[0];
+    time.pass(Date.parse(next) - time.now().getTime());
+    await ctx.svc.tick(time.now());
+    expect(ctx.spawns).toHaveLength(1);
+  });
+
   it("cancels a waiting routine on pause and re-checks enabled, allowRoutines, and stillRunning under the folder lock", async () => {
     const time = clock();
     const ctx = setup({ now: time.now, appStartedAt: new Date(time.now().getTime() - INTERVAL) });

@@ -845,6 +845,28 @@ describe("taking turns in a folder", () => {
     return { now: () => new Date(at), pass: (ms: number) => (at += ms) };
   };
 
+  it("detects a new repository and a later nested repository before starting a task", async () => {
+    const ctx = setup();
+    const agent = await agentIn(ctx);
+    const workspace = ctx.svc.addWorkspace(ctx.place).workspaces[0];
+    await ctx.svc.writersIn(ctx.place);
+    execFileSync("git", ["init", "-q", ctx.place]);
+    const sub = path.join(ctx.place, "src");
+    fs.mkdirSync(sub);
+    const shell = await ctx.svc.startShell({ workspaceId: workspace.id });
+    ctx.svc.onPtyProgram(shell.ptyId, ["argy"], sub);
+    ctx.svc.onPtyActivity(shell.ptyId, true);
+    const task = ctx.svc.saveTask({ title: "Edit", agentId: agent.id, workspaceId: workspace.id });
+    expect(await ctx.svc.executeTask(task.id)).toMatchObject({ queued: true });
+    expect(ctx.spawns).toHaveLength(1);
+
+    // A new inner repository gives the CLI a checkout of its own.
+    execFileSync("git", ["init", "-q", sub]);
+    await ctx.svc.checkWaiting();
+    expect(ctx.spawns).toHaveLength(2);
+    expect(ctx.svc.listTasks()[0].status).toBe("running");
+  });
+
   it("lets a task wait while another coding CLI is busy in its workspace, then starts it", async () => {
     const time = clock();
     const ctx = setup({ now: time.now });
@@ -1046,8 +1068,7 @@ describe("tasks", () => {
 
     const again = started(await ctx.svc.executeTask(task.id));
     await ctx.svc.stopTask(task.id);
-    await new Promise((resolve) => setTimeout(resolve, 30));
-    expect(ctx.svc.getRun(again.runId).run.status).toBe("stopped");
+    await until(() => ctx.svc.getRun(again.runId).run.status === "stopped");
     expect(ctx.svc.listTasks()[0].status).toBe("review");
     ctx.svc.close();
   });

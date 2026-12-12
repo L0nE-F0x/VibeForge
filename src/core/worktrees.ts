@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { MADE_COPY_FOLDERS, seedCopy } from "./copy-setup.js";
+import { isDirectory, readPlainFile } from "./fsx.js";
 import { runGit, runGitBytes } from "./git.js";
 import { isPathInside } from "./places.js";
 import { isSafeId } from "./slug.js";
@@ -175,18 +176,28 @@ export function copyBranch(taskId: string): string {
   return `vibeforge/${taskId}`;
 }
 
-/**
- * Whether `folder` sits in a git repository, by looking for a `.git` in it or a folder above it:
- * quick, with no git to run, for checking a setting as it's saved. `repoRoot` is the real test.
- */
-export function insideGitRepo(folder: string): boolean {
+/** Quick check for a worktree on or above a folder, including linked worktrees and submodules.
+ * An empty .git directory alone is not a checkout. Git still resolves the root before use. */
+export function gitMarkerRoot(folder: string): string | null {
+  if (!folder) return null;
   let dir = path.resolve(folder);
   for (;;) {
-    if (fs.existsSync(path.join(dir, ".git"))) return true;
+    const marker = path.join(dir, ".git");
+    if (fs.existsSync(marker)) {
+      const pointer = isDirectory(marker) ? null : readPlainFile(marker, 8192)?.trimEnd();
+      const gitDir = pointer?.startsWith("gitdir: ") ? path.resolve(dir, pointer.slice(8)) : marker;
+      const common = readPlainFile(path.join(gitDir, "commondir"), 8192)?.trimEnd();
+      const shared = common ? path.resolve(gitDir, common) : gitDir;
+      if (fs.existsSync(path.join(gitDir, "HEAD")) && isDirectory(path.join(shared, "objects")) && isDirectory(path.join(shared, "refs"))) return dir;
+    }
     const up = path.dirname(dir);
-    if (up === dir) return false;
+    if (up === dir) return null;
     dir = up;
   }
+}
+
+export function insideGitRepo(folder: string): boolean {
+  return gitMarkerRoot(folder) !== null;
 }
 
 /** The repository's top folder, or null when `folder` isn't inside one. */

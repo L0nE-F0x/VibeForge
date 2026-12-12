@@ -1,7 +1,7 @@
 import path from "node:path";
 import { isCodingCli, sessionFolder, TURN_GRACE_MS, writersIn, type Writer } from "../checkout.js";
 import { isDirectory, readJson, writeJson } from "../fsx.js";
-import { repoRoot } from "../worktrees.js";
+import { gitMarkerRoot, repoRoot } from "../worktrees.js";
 import type { LiveSession } from "../types.js";
 import type { ServiceCore } from "./core.js";
 
@@ -137,10 +137,12 @@ export class FolderTurns {
     this.timer.unref?.();
   }
 
-  /** The repository a folder belongs to, looked up once and remembered. */
+  /** A folder can gain a repository after registration, or become a separate nested checkout.
+   * Recheck its nearest marker before using a cached root for either the lock or the writer list. */
   async repoOf(folder: string): Promise<string | null> {
     const key = path.resolve(folder);
-    if (this.repos.has(key)) return this.repos.get(key)!;
+    const cached = this.repos.get(key);
+    if (cached !== undefined && cached === gitMarkerRoot(key)) return cached;
     let pending = this.looking.get(key);
     if (!pending) {
       pending = repoRoot(key).catch(() => null);

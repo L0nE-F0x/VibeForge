@@ -8,7 +8,7 @@ import { isPathInside } from "./places.js";
 import { RUN_FILES } from "./runs.js";
 import { isSafeId } from "./slug.js";
 import type { RunMeta } from "./types.js";
-import { isCommitId, repoRoot, withRepoLock } from "./worktrees.js";
+import { insideGitRepo as hasGitMarker, isCommitId, repoRoot, withRepoLock } from "./worktrees.js";
 
 // Each real-folder run gets two snapshots of the working tree, at its start and its end, kept as
 // hidden git objects under refs/vibeforge/runs/<run>/<tag>/{start,end} in the person's repository.
@@ -194,17 +194,7 @@ export function isRunInCopy(cwd: string, dataRoot: string): boolean {
   return isPathInside(path.join(path.resolve(dataRoot), "worktrees"), path.resolve(cwd));
 }
 
-/** Fast in-process check for a `.git` folder or file on or above `cwd` before spawning git. */
-export function hasGitMarker(cwd: string): boolean {
-  if (!cwd) return false;
-  let dir = path.resolve(cwd);
-  for (;;) {
-    if (fs.existsSync(path.join(dir, ".git"))) return true;
-    const parent = path.dirname(dir);
-    if (parent === dir) return false;
-    dir = parent;
-  }
-}
+export { hasGitMarker };
 
 /**
  * Ref name for a run's snapshot, safe for git ref formatting and never pushed by default:

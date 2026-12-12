@@ -31,6 +31,22 @@ afterEach(() => {
 });
 
 describe("run upkeep", () => {
+  it.each([false, true])("defers deletion until the chat list is readable again (stale backup: %s)", async (stale) => {
+    const ctx = setup();
+    const [latest, unrelated] = endedRuns(ctx, 2, 8);
+    const file = path.join(ctx.dataRoot, "chats.json");
+    if (stale) fs.writeFileSync(`${file}.saved`, '{"chats":[]}');
+    fs.writeFileSync(file, '{"chats":[');
+    ctx.svc.saveSettings({ keepRuns: { days: 30, maxMb: 0 } });
+    expect(await ctx.svc.maintainRuns()).toMatchObject({ removed: 0 });
+    expect(fs.existsSync(latest.dir)).toBe(true);
+
+    fs.writeFileSync(file, JSON.stringify({ chats: [{ id: "saved-chat", runIds: [latest.id] }] }));
+    expect(await ctx.svc.maintainRuns()).toMatchObject({ removed: 1 });
+    expect(fs.existsSync(latest.dir)).toBe(true);
+    expect(fs.existsSync(unrelated.dir)).toBe(false);
+  });
+
   it("measures run folders only for a size limit, and a folder that holds still only once", async () => {
     const ctx = setup();
     const runs = endedRuns(ctx, 4, 8);
