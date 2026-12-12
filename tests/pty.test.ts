@@ -491,6 +491,23 @@ describe("pty host", () => {
     expect(fs.readFileSync(path.join(runDir, "transcript.txt"), "utf8")).toMatch(/\b400000\r?\nSNAP-END/);
   }, 60000);
 
+  it("keeps the mouse report format a program asked for in the snapshot", async () => {
+    // A pane painted from a snapshot that turned mouse tracking on without the format reported
+    // the mouse in the old one, and Antigravity CLI read each move as typed characters.
+    const host = await startHost();
+    const pty = String((await host.request({ op: "spawn", cwd: tempDir(), argv: BASH })).ptyId);
+    await host.request({ op: "write", ptyId: pty, data: "printf '\\033[?1003h\\033[?1006h'; echo MOUSE-ON\r" });
+    await host.until(async () => /MOUSE-ON\r?\n/.test(await host.screen(pty)));
+    const on = String((await host.request({ op: "snapshot", ptyId: pty })).ansi);
+    expect(on).toContain("\x1b[?1003h");
+    expect(on.indexOf("\x1b[?1006h")).toBeGreaterThan(on.indexOf("\x1b[?1003h"));
+    await host.request({ op: "write", ptyId: pty, data: "printf '\\033[?1006l\\033[?1003l'; echo MOUSE-OFF\r" });
+    await host.until(async () => /MOUSE-OFF\r?\n/.test(await host.screen(pty)));
+    const off = String((await host.request({ op: "snapshot", ptyId: pty })).ansi);
+    expect(off).not.toContain("\x1b[?1006h");
+    expect(off).not.toContain("\x1b[?1003h");
+  });
+
   it("sends a snapshot whose screen holds exactly the output up to the number it reports", async () => {
     const host = await startHost();
     // Numbered lines as fast as bash prints them, so output keeps arriving while snapshots are taken.
