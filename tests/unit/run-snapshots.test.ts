@@ -293,6 +293,22 @@ describe("run snapshots and restore", () => {
     expect(fs.existsSync(path.join(repo, "run-big.bin"))).toBe(true);
   });
 
+  it("ignores empty markers and broken gitfiles but recognizes linked worktrees", () => {
+    const root = tempDir();
+    const child = path.join(root, "child");
+    fs.mkdirSync(child);
+    fs.mkdirSync(path.join(root, ".git"));
+    expect(hasGitMarker(child)).toBe(false);
+    write(child, ".git", "gitdir: ../missing\n");
+    expect(hasGitMarker(child)).toBe(false);
+    const repo = tempDir();
+    git(repo, "init", "-q");
+    git(repo, "commit", "--allow-empty", "-m", "initial");
+    const linked = path.join(root, "linked");
+    git(repo, "worktree", "add", "--detach", linked);
+    expect(hasGitMarker(linked)).toBe(true);
+  });
+
   it("handles empty git repos without commits, symlinks, and never fails a run on snapshot errors", async () => {
     const empty = tempDir("vf-snap-empty-");
     git(empty, "init", "-q");

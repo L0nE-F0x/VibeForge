@@ -1,5 +1,6 @@
 // The contract between the renderer and the main process. The renderer calls
 // `call("agents.list")`; the main process implements every key of DeskMethods.
+import type { PlannerModel } from "./launch-options.js";
 import type { MemoryProposal } from "./memory.js";
 import type { ComputerFacts } from "./computer.js";
 import type {
@@ -788,7 +789,7 @@ export interface DeskMethods {
   "app.looking": (looking: Looking | null) => void;
   "orchestrator.stopThinking": () => void;
   /** The models a planning CLI offers (Claude Code's aliases, or what Grok Build and Antigravity list). */
-  "orchestrator.models": (engineId: string) => string[];
+  "orchestrator.models": (engineId: string) => PlannerModel[];
   /** Start a new conversation (archiving non-empty turns to threads). */
   "orchestrator.clear": () => void;
   /** Switch to a saved Viby conversation thread. */

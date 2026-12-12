@@ -27,7 +27,7 @@ import type {
   SettingsPatch,
 } from "../../shared/api.js";
 import { isAntigravity } from "../../shared/antigravity.js";
-import { cleanModel, effortForModel, effortLevels, modelOwnEffort } from "../../shared/launch-options.js";
+import { cleanModel, effortForModel, plannerEfforts, modelOwnEffort, type PlannerModel } from "../../shared/launch-options.js";
 import { LOCAL_ENGINE_ID, isLocalConfigured, vibyLocalModel, vibyPlannerPatch } from "../../shared/local.js";
 import { brainKind, CONFIRMED_KEY, canOrchestrate, orchestratorVoiceWords, plannerFor } from "../../shared/orchestrator.js";
 import { call, useAgents, useEngines, useLive, useOrchestrator, useRoutines, useSettings, useSkills, useWorkspaces } from "../api.js";
@@ -36,6 +36,7 @@ import { useAntigravityPlannerCheck } from "../components/AntigravityNote.js";
 import { VibySprite } from "../components/Pixel.js";
 import { tipProps } from "../components/Tooltip.js";
 import { Button, Input, Modal, Notice, Popover, Spinner, useOverlayStack } from "../components/ui.js";
+import { usePlannerModels } from "../planner-models.js";
 import { readDraft, seedDraft } from "../drafts.js";
 import { useT, type Key, type Translator } from "../i18n/index.js";
 import { overlayOpen } from "../overlays.js";
@@ -501,6 +502,7 @@ function PlannerModelLabel({ engineId, locked }: { engineId: string; locked: boo
 
   const isLocal = engineId === LOCAL_ENGINE_ID;
   const engine = engines.find((item) => item.id === engineId);
+  const { models, loading } = usePlannerModels(engine, Boolean(anchor));
   const engineLabel = isLocal ? t("local.title") : (engine?.label ?? (engineId || t("orch.title")));
   const chosenModel = isLocal
     ? (settings ? vibyLocalModel(settings.local) : "")
@@ -526,7 +528,7 @@ function PlannerModelLabel({ engineId, locked }: { engineId: string; locked: boo
   }, [locked]);
 
   const effortPick = !isLocal && engine && settings && (
-    <PlannerEffortLabel engine={engine} current={settings.orchestrator} onSave={(orchestrator) => void save({ orchestrator })} />
+    <PlannerEffortLabel engine={engine} models={models} current={settings.orchestrator} onSave={(orchestrator) => void save({ orchestrator })} />
   );
 
   if (locked) {
@@ -562,6 +564,8 @@ function PlannerModelLabel({ engineId, locked }: { engineId: string; locked: boo
       </button>
       {anchor && settings && (
         <ModelPopover
+          models={models}
+          loading={loading}
           anchor={anchor}
           engineId={engineId}
           current={settings.orchestrator}
@@ -581,11 +585,11 @@ function PlannerModelLabel({ engineId, locked }: { engineId: string; locked: boo
  * button, for one without an effort option). It is read on every turn, typed or spoken, so it can
  * change during a call too.
  */
-function PlannerEffortLabel({ engine, current, onSave }: { engine: Engine; current: OrchestratorSettings; onSave: (next: OrchestratorSettings) => void }) {
+function PlannerEffortLabel({ engine, models, current, onSave }: { engine: Engine; models: PlannerModel[]; current: OrchestratorSettings; onSave: (next: OrchestratorSettings) => void }) {
   const t = useT();
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
-  const levels = effortLevels(engine);
   const mine = engine.id === current.engine;
+  const levels = plannerEfforts(engine, mine ? current.model : "", models);
   const chosen = mine ? (current.effort ?? "") : "";
   if (!levels.length && !chosen) return null;
   // Left empty, it plans at low, or at the level an Antigravity model names itself.
@@ -632,6 +636,8 @@ function PlannerEffortLabel({ engine, current, onSave }: { engine: Engine; curre
 }
 
 function ModelPopover({
+  models,
+  loading,
   anchor,
   engineId,
   current,
@@ -640,6 +646,8 @@ function ModelPopover({
   onSave,
   onClose,
 }: {
+  models: PlannerModel[];
+  loading: boolean;
   anchor: HTMLElement;
   engineId: string;
   current: OrchestratorSettings;
@@ -672,33 +680,13 @@ function ModelPopover({
         ...current,
         engine: engineId,
         model,
-        effort: activeEngine ? effortForModel(activeEngine, model, engineId === current.engine ? current.effort : "") : "",
+        effort: activeEngine ? effortForModel(activeEngine, model, engineId === current.engine ? current.effort : "", models) : "",
       },
     });
   };
-  const [models, setModels] = useState<string[] | null>(null);
-  const [loading, setLoading] = useState(false);
   const [custom, setCustom] = useState(false);
   const [typed, setTyped] = useState(activeModel);
-
-  useEffect(() => {
-    let cancelled = false;
-    setModels(null);
-    setLoading(true);
-    void call("orchestrator.models", engineId)
-      .catch(() => [] as string[])
-      .then((list) => {
-        if (!cancelled) setModels(list);
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [engineId]);
-
-  const listed = models ?? [];
+  const listed = models.map((item) => item.id);
   const defaultLabel = isLocal ? t("local.vibySame") : isClaude ? t("orch.modelCallDefault") : t("orch.modelDefault");
 
   return (

@@ -9,7 +9,7 @@
 import path from "node:path";
 import { slugify } from "./slug.js";
 import type { EngineRow } from "./types.js";
-import { agyModelEffort, cleanModel, effortLevels } from "../shared/launch-options.js";
+import { CODEX_PLANNER_EFFORTS, agyModelEffort, cleanModel, effortLevels } from "../shared/launch-options.js";
 import {
   brainKind,
   cleanQuery,
@@ -166,7 +166,7 @@ export interface BrainOptions {
 export function brainArgs(row: EngineRow, opts: BrainOptions): string[] | null {
   const kind = brainKind(row);
   const model = cleanModel(opts.model);
-  const allowedEfforts = effortLevels(row);
+  const allowedEfforts = kind === "codex" ? CODEX_PLANNER_EFFORTS : effortLevels(row);
   const requestedEffort = (opts.effort ?? "").trim().toLowerCase();
   const effort = requestedEffort && allowedEfforts.includes(requestedEffort) ? requestedEffort : "low";
   if (kind === "grok") {
