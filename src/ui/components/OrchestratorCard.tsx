@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { effortForModel, effortLevels } from "../../shared/launch-options.js";
+import { usePlannerModels } from "../planner-models.js";
+import { effortForModel, plannerEfforts } from "../../shared/launch-options.js";
 import { LOCAL_ENGINE_ID, isLocalConfigured, shortLocalModel, vibyLocalModel, vibyPlanner, vibyPlannerPatch } from "../../shared/local.js";
 import { canOrchestrate, RISK_POLICY_GROUPS } from "../../shared/orchestrator.js";
 import { call, useEngines, useOrchestrator, useSettings } from "../api.js";
@@ -7,7 +8,7 @@ import { type Key, useT } from "../i18n/index.js";
 import { maskPath, usePrivacy } from "../privacy.js";
 import { useAction } from "../state.js";
 import { useStepUp } from "../step-up.js";
-import type { OrchestratorSettings, SettingsPatch } from "../../shared/api.js";
+import type { OrchestratorSettings, Settings, SettingsPatch } from "../../shared/api.js";
 import { isAntigravity } from "../../shared/antigravity.js";
 import { AntigravityPlannerNotice, useAntigravityPlannerCheck } from "./AntigravityNote.js";
 import { Field, Input, Notice, Segmented, Select, Toggle } from "./ui.js";
@@ -16,16 +17,20 @@ const OTHER = "\u0000other";
 
 /** Settings → Orchestrator: which of your CLIs plans, with which model and effort, and whether a plan waits for Go. */
 export function OrchestratorCard() {
+  const settings = useSettings().data;
+  return settings ? <PlannerSettings settings={settings} /> : null;
+}
+
+function PlannerSettings({ settings }: { settings: Settings }) {
   const t = useT();
   const { active: privacyOn } = usePrivacy();
   const { confirmStepUp } = useStepUp();
-  const settings = useSettings().data;
   const engines = useEngines().data ?? [];
   const [save] = useAction(async (patch: SettingsPatch) => call("settings.save", patch), t("settings.saveFailed"));
   // Maestro's own view says where a new workspace goes when this is left empty.
   const view = useOrchestrator().data;
   const antigravityCheck = useAntigravityPlannerCheck();
-  if (!settings) return null;
+  const [opened, setOpened] = useState("");
   const current = settings.orchestrator;
   const local = settings.local;
   const localReady = Boolean(local.enabled && isLocalConfigured(local));
@@ -39,10 +44,12 @@ export function OrchestratorCard() {
   // here (until one is picked, the first on this machine).
   const engineId = vibyPlanner({ local, localReady, picked: current.engine, engines: planners }) || current.engine;
   const selectedEngine = planners.find((engine) => engine.id === engineId);
-  const levels = selectedEngine ? effortLevels(selectedEngine) : [];
+  useEffect(() => setOpened(""), [engineId]);
+  const { models, loading } = usePlannerModels(selectedEngine, opened === engineId);
   const currentEffort = engineId === current.engine ? (current.effort ?? "") : "";
   const isLocal = engineId === LOCAL_ENGINE_ID;
   const currentModel = isLocal ? local.vibyModel : (engineId === current.engine ? current.model : "");
+  const levels = selectedEngine ? plannerEfforts(selectedEngine, currentModel, models) : [];
   // Only the planner pick moves Viby between Local and Cloud (vibyPlannerPatch); a model or effort is the shown planner's.
   const saveOrchestrator = (orchestrator: OrchestratorSettings) => void save({ orchestrator });
   const pickPlanner = async (picked: string) => {
@@ -71,14 +78,16 @@ export function OrchestratorCard() {
         <Field label={t("orch.model")} hint={t("orch.modelHint")}>
           <ModelPick
             key={engineId}
-            engineId={engineId}
+            listed={models.map((item) => item.id)}
+            loading={loading}
+            load={() => setOpened(engineId)}
             value={currentModel}
             defaultLabel={isLocal ? t("local.vibySame") : t("orch.modelDefault")}
             onChange={(model) => {
               if (isLocal) {
                 void save({ local: { vibyModel: model } });
               } else {
-                saveOrchestrator({ ...current, engine: engineId, model, effort: selectedEngine ? effortForModel(selectedEngine, model, currentEffort) : "" });
+                saveOrchestrator({ ...current, engine: engineId, model, effort: selectedEngine ? effortForModel(selectedEngine, model, currentEffort, models) : "" });
               }
             }}
           />
@@ -185,23 +194,12 @@ function FolderInput({ value, placeholder, readOnly, onChange }: { value: string
  * The planner's model: its default, the ones it lists (asked for the first time the list is
  * opened, since Grok Build and Antigravity ask their own service), or a name typed in.
  */
-function ModelPick({ engineId, value, defaultLabel, onChange }: { engineId: string; value: string; defaultLabel?: string; onChange: (model: string) => void }) {
+function ModelPick({ listed, loading, load, value, defaultLabel, onChange }: { listed: string[]; loading: boolean; load: () => void; value: string; defaultLabel?: string; onChange: (model: string) => void }) {
   const t = useT();
-  const [models, setModels] = useState<string[] | null>(null);
-  const [loading, setLoading] = useState(false);
   const [typing, setTyping] = useState(false);
   const [typed, setTyped] = useState(value);
   const skipBlurRef = useRef(false);
   useEffect(() => setTyped(value), [value]);
-  const load = () => {
-    if (models || loading) return;
-    setLoading(true);
-    void call("orchestrator.models", engineId)
-      .catch(() => [])
-      .then((list) => setModels(list))
-      .finally(() => setLoading(false));
-  };
-  const listed = models ?? [];
   if (typing) {
     return (
       <Input

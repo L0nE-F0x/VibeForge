@@ -435,7 +435,7 @@ function handlers(ctx: MainContext, parts: IpcParts): Handlers {
       ctx.service?.orchestratorLooking(ctx.looking);
     },
     "orchestrator.stopThinking": () => s().orchestratorStopThinking(),
-    "orchestrator.models": (engineId) => s().orchestratorModels(String(engineId ?? "")),
+    "orchestrator.models": (engineId) => s().orchestrator.modelChoices(String(engineId ?? "")),
     "orchestrator.clear": () => s().orchestratorClear(),
     "orchestrator.selectThread": (threadId) => s().orchestratorSelectThread(String(threadId ?? "")),
     "orchestrator.renameThread": (threadId, title) => s().orchestratorRenameThread(String(threadId ?? ""), String(title ?? "")),

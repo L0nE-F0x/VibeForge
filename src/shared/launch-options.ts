@@ -91,15 +91,31 @@ export function modelOwnEffort(row: Pick<EngineRow, "id" | "bin">, model: string
   return effortLevels(row).includes(own) ? own : "";
 }
 
+export interface PlannerModel {
+  id: string;
+  efforts?: string[];
+}
+
+export const CODEX_PLANNER_EFFORTS = ["minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"];
+
+/** For an unnamed Codex model the CLI chooses, offer levels common to the visible models. */
+export function plannerEfforts(row: Pick<EngineRow, "id" | "bin">, model: string, models: PlannerModel[]): readonly string[] {
+  if (launchKind(row) !== "codex") return effortLevels(row);
+  if (model) return models.find((item) => item.id === model)?.efforts ?? effortLevels(row);
+  const common = CODEX_PLANNER_EFFORTS.filter((level) => models.every((item) => item.efforts?.includes(level)));
+  return models.length && common.length ? common : effortLevels(row);
+}
+
 /**
  * The effort to keep once the model is `model`: the level an Antigravity id names, so the model
  * picked is the one that runs; otherwise `effort` when the CLI takes it, else "" (the default).
  */
-export function effortForModel(row: Pick<EngineRow, "id" | "bin">, model: string | undefined, effort: string | undefined): string {
+export function effortForModel(row: Pick<EngineRow, "id" | "bin">, model: string | undefined, effort: string | undefined, models?: PlannerModel[]): string {
   const own = modelOwnEffort(row, model);
   if (own) return own;
   const asked = (effort ?? "").trim().toLowerCase();
-  return effortLevels(row).includes(asked) ? asked : "";
+  const levels = models ? plannerEfforts(row, model ?? "", models) : effortLevels(row);
+  return levels.includes(asked) ? asked : "";
 }
 
 /**

@@ -147,7 +147,8 @@ import {
   uncommitted,
 } from "./orchestrator-utils.js";
 import type { LiveSession, Settings, Task } from "../types.js";
-import { cleanModel, effortLevels, takesModel } from "../../shared/launch-options.js";
+import { codexModels } from "../codex-models.js";
+import { cleanModel, effortLevels, takesModel, type PlannerModel } from "../../shared/launch-options.js";
 import {
   LOCAL_ENGINE_ID,
   buildLocalBrainMessages,
@@ -1720,41 +1721,47 @@ export class OrchestratorDesk {
     return say;
   }
 
-  /**
-   * The models a planner offers, for the picker in Settings: Claude Code's aliases, or what
-   * `grok models` and `agy models` list (they ask their own service, so only when the picker is
-   * opened). Codex has no list; the picker takes a name typed in.
-   */
   async listModels(engineId: string): Promise<string[]> {
+    return (await this.modelChoices(engineId)).map((item) => item.id);
+  }
+
+  /** Codex has a local catalog. Grok and Antigravity ask their own services when the picker opens. */
+  async modelChoices(engineId: string): Promise<PlannerModel[]> {
+    const choicesFor = (ids: string[]) => ids.map((id) => ({ id }));
     if (engineId === LOCAL_ENGINE_ID) {
       const { url, model, vibyModel } = this.core.store.readSettings().local;
-      if (!url) return [vibyModel || model].filter(Boolean);
+      if (!url) return choicesFor([vibyModel || model].filter(Boolean));
       // Strict Offline: a server on another computer isn't asked; the models already known are offered.
-      if (this.core.localBlockedOffline(url)) return this.models.get(LOCAL_ENGINE_ID) ?? [vibyModel || model].filter(Boolean);
+      if (this.core.localBlockedOffline(url)) return choicesFor(this.models.get(LOCAL_ENGINE_ID) ?? [vibyModel || model].filter(Boolean));
       const probe = await probeLocalServer(url);
       this.core.recordLocalProbe(probe);
       const ids = probe.models.map((item) => item.id);
       if (ids.length) {
         this.models.set(LOCAL_ENGINE_ID, ids);
-        return ids;
+        return choicesFor(ids);
       }
-      return this.models.get(LOCAL_ENGINE_ID) ?? [vibyModel || model].filter(Boolean);
+      return choicesFor(this.models.get(LOCAL_ENGINE_ID) ?? [vibyModel || model].filter(Boolean));
     }
     const engine = this.core.resolveEngine(engineId);
     const kind = engine ? brainKind(engine.row) : null;
     if (!engine || !kind) return [];
+    if (kind === "codex") {
+      const choices = await codexModels(this.core.options.home);
+      this.models.set(engineId, choices.map((item) => item.id));
+      return choices;
+    }
     const known = KNOWN_MODELS[kind];
-    if (known) return known;
+    if (known) return choicesFor(known);
     if (kind !== "grok" && kind !== "agy") return [];
     const cached = this.models.get(engineId);
-    if (cached) return cached;
+    if (cached) return choicesFor(cached);
     const work = path.join(this.dir, "work");
     fs.mkdirSync(work, { recursive: true, mode: 0o700 });
     fs.chmodSync(work, 0o700);
     const run = await this.runner([engine.binPath, ...engine.row.args, "models"], work, new AbortController().signal, MODELS_TIMEOUT_MS);
     const listed = kind === "grok" ? grokModels(run.stdout) : agyModels(run.stdout);
     if (listed.length) this.models.set(engineId, listed);
-    return listed;
+    return choicesFor(listed);
   }
 
   /** Stop waiting for the planning CLI's answer. `silent` skips adding a "Stopped." card when speech barges in to replace it. */

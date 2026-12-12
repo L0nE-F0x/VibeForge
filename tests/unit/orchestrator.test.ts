@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { brainArgs, canOrchestrate, cleanBranch, emptyPromise, lookingLine, matchName, orchestratorRules, plannedId, plannerFor, readBrainOutput, readsAll, resolvePlan, routineAction, sessionGone, showView, signedOut, stepIssue, withPlannedWorkspaces, type PlanContext, type VibyWord } from "../../src/core/orchestrator.js";
 import { agyModels, grokModels, plannerEnv, spawnBrain, type BrainRun } from "../../src/core/service/orchestrator.js";
 import type { EngineRow } from "../../src/core/types.js";
@@ -1118,7 +1118,7 @@ describe("the Orchestrator in the service", () => {
     const engines = JSON.parse(fs.readFileSync(file, "utf8")) as { engines: unknown[] };
     engines.engines.push({ id: "codex", label: "Codex", bin: "argy", args: [] }, { id: "claude", label: "Claude Code", bin: "pasty", args: [] });
     fs.writeFileSync(file, JSON.stringify(engines));
-    ctx.svc.saveSettings({ orchestrator: { engine: "codex", mode: "plan", model: "gpt-x", projectsFolder: "" } });
+    ctx.svc.saveSettings({ orchestrator: { engine: "codex", mode: "plan", model: "gpt-x", effort: "ultra", projectsFolder: "" } });
     const calls: string[][] = [];
     const lines = (thread: string, say: string) => [`{"type":"thread.started","thread_id":"${thread}"}`, JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: JSON.stringify({ say, steps: [] }) } })].join("\n");
     const answers = [
@@ -1133,7 +1133,10 @@ describe("the Orchestrator in the service", () => {
     await ctx.svc.orchestratorAsk("hi");
     await ctx.svc.orchestratorAsk("still there?");
     expect(calls[0].slice(1, 3)).toEqual(["exec", "--json"]);
-    expect(calls[0]).toContain("gpt-x");
+    for (const args of calls.slice(0, 2)) {
+      expect(args[args.indexOf("-m") + 1]).toBe("gpt-x");
+      expect(args).toContain('model_reasoning_effort="ultra"');
+    }
     const schemaFile = calls[0][calls[0].indexOf("--output-schema") + 1];
     expect(JSON.parse(fs.readFileSync(schemaFile, "utf8")).required).toEqual(["say", "steps", "hangup", "confirmWaiting"]);
     expect(calls[1].slice(1, 3)).toEqual(["exec", "resume"]);
@@ -1142,7 +1145,15 @@ describe("the Orchestrator in the service", () => {
     await ctx.svc.orchestratorAsk("and now?");
     expect(ctx.svc.orchestratorView().turns.at(-1)).toMatchObject({ problem: "signIn", detail: "unexpected status 401 Unauthorized" });
     expect(await ctx.svc.orchestratorModels("claude")).toEqual(["haiku", "sonnet", "opus", "fable"]);
-    expect(await ctx.svc.orchestratorModels("codex")).toEqual([]);
+    const codexHome = tempDir();
+    vi.stubEnv("CODEX_HOME", codexHome);
+    try {
+      expect(await ctx.svc.orchestratorModels("codex")).toEqual([]);
+      fs.writeFileSync(path.join(codexHome, "models_cache.json"), JSON.stringify({ models: [{ slug: "gpt-x", visibility: "list" }] }));
+      expect(await ctx.svc.orchestratorModels("codex")).toEqual(["gpt-x"]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
     expect(await ctx.svc.orchestratorModels("argy")).toEqual([]);
     ctx.svc.close();
   });
