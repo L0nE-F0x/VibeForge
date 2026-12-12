@@ -6,6 +6,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+## [3.27.0] - 2026-12-12
+
+### Added
+
+- **Pick a Codex model for Viby.** Choose Codex in the menu at the top of Viby or in Settings → Viby. The model list comes from Codex's local cache, and the effort menu shows the levels available for the selected model. When switching models, Viby keeps your effort if the new model supports it. You can still use the CLI default or type a model ID under Other….
+
+### Fixed
+
+- **Terminal mouse input after restoring a pane.** VibeForge preserves the mouse reporting format requested by the CLI. Moving the mouse over a restored Antigravity CLI pane no longer types stray characters into its prompt.
+- **Chat history.** If VibeForge can't read the chat list, automatic cleanup waits for it to recover before deleting old runs. This keeps the last run of a chat available for Continue.
+- **Tasks and routines sharing a folder.** VibeForge checks again when a folder becomes a Git repository, so unattended work waits for a busy CLI in a subfolder. A nested repository still gets its own turn.
+- **Pausing and resuming routines.** Pausing in the editor now cancels queued work just like the list toggle. Resuming skips slots that passed while paused.
+- **Repository detection.** Empty `.git` directories and broken links to Git worktrees no longer make plain folders look eligible for a separate copy or a snapshot.
+
 ## [3.26.1] - 2026-12-07
 
 **3.26.1: Lock and Shut down work again, from the phone and from another computer.**
@@ -1743,7 +1757,8 @@ curl -fsSL https://vibe-forge.net/install | bash
 
 The installer now installs the newest release rather than the latest commit.
 
-[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.26.1...HEAD
+[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.27.0...HEAD
+[3.27.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.27.0
 [3.26.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.26.1
 [3.26.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.26.0
 [3.25.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.25.0
