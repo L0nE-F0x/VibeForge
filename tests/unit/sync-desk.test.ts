@@ -425,10 +425,13 @@ describe("sync desk", () => {
     const site = workspace(a, "Site");
     await a.desk.share(site.id, B, { mode: "two", filesOnly: false });
     a.desk.detach();
+    site.muted = true;
+    const before = a.notes.length;
     fs.writeFileSync(path.join(site.path, `readme.sync-conflict-20261117-204452-${shortId(B)}.md`), "made while off\n");
     // Stopping a share while sync is off still tidies the folder later; here it is still shared.
     await a.desk.attach(a.engine);
     expect((await a.desk.view()).conflicts).toHaveLength(1);
+    expect(a.notes).toHaveLength(before);
 
     fs.rmSync(site.path, { recursive: true });
     a.desk.detach();

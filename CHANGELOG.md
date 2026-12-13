@@ -6,6 +6,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+## [3.28.0] - 2026-12-13
+
+### Added
+
+- **Mute a workspace.** In Code, right-click a workspace or open its **⋯** menu and choose **Mute notifications**. A crossed-out bell marks the workspace. Its runs continue without sounds, pop-ups or attention dots until you choose **Unmute notifications**.
+
 ## [3.27.0] - 2026-12-12
 
 ### Added
@@ -1757,7 +1763,8 @@ curl -fsSL https://vibe-forge.net/install | bash
 
 The installer now installs the newest release rather than the latest commit.
 
-[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.27.0...HEAD
+[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.28.0...HEAD
+[3.28.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.28.0
 [3.27.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.27.0
 [3.26.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.26.1
 [3.26.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.26.0

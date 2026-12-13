@@ -5,7 +5,7 @@ import { isDirectory } from "../fsx.js";
 import { LOCAL_ENGINE_ID } from "../local.js";
 import { cwdAllowed } from "../places.js";
 import { codePaneNote, leadNote } from "../preamble.js";
-import type { LayoutNode, Workspace, WorkspaceCategory, WorkspaceCopySetup } from "../types.js";
+import type { LayoutNode, Workspace, WorkspaceCategory } from "../types.js";
 import { replyLogFor } from "../replies.js";
 import { resumeCommand } from "../session-ids.js";
 import { summarizeFolderGit } from "../vcs.js";
@@ -21,6 +21,7 @@ import {
   setWorkspaceCategoryRecord,
   updateWorkspaceRecord,
   type WorkspaceFile,
+  type WorkspacePatch,
 } from "../workspaces.js";
 import type { Deleted, Launched, TermSize, WorkspaceSummary } from "./types.js";
 import type { ServiceCore } from "./core.js";
@@ -177,9 +178,10 @@ export class WorkspaceDesk {
     return workspace;
   }
 
-  updateWorkspace(id: string, patch: { name?: string; dockUrl?: string; categories?: string[]; copySetup?: WorkspaceCopySetup | null }): WorkspaceFile {
-    const clean: { name?: string; dockUrl?: string; categories?: string[]; copySetup?: WorkspaceCopySetup | null } = {};
+  updateWorkspace(id: string, patch: WorkspacePatch): WorkspaceFile {
+    const clean: WorkspacePatch = {};
     if (typeof patch.name === "string" && patch.name.trim()) clean.name = patch.name.trim();
+    if (typeof patch.muted === "boolean") clean.muted = patch.muted;
     if (typeof patch.dockUrl === "string") {
       const url = patch.dockUrl.trim();
       if (url && !/^https?:\/\//i.test(url)) throw new Error("Enter a full URL, starting with http:// or https://");

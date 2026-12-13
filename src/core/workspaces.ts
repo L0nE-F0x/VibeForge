@@ -5,6 +5,8 @@ import type { Workspace, WorkspaceCategory, WorkspaceCopySetup } from "./types.j
 
 export type { WorkspaceCategory };
 
+export type WorkspacePatch = Partial<Pick<Workspace, "name" | "dockUrl" | "categories" | "muted">> & { copySetup?: WorkspaceCopySetup | null };
+
 export interface WorkspaceFile {
   workspaces: Workspace[];
   lastWorkspaceId: string | null;
@@ -73,11 +75,7 @@ export function selectWorkspaceRecord(data: WorkspaceFile, id: string): Workspac
   return { ...data, lastWorkspaceId: id };
 }
 
-export function updateWorkspaceRecord(
-  data: WorkspaceFile,
-  id: string,
-  patch: Partial<Pick<Workspace, "name" | "dockUrl" | "categories">> & { copySetup?: WorkspaceCopySetup | null },
-): WorkspaceFile {
+export function updateWorkspaceRecord(data: WorkspaceFile, id: string, patch: WorkspacePatch): WorkspaceFile {
   const valid = new Set((data.categories ?? []).map((cat) => cat.id));
   return withCategories(
     {
@@ -85,6 +83,7 @@ export function updateWorkspaceRecord(
         if (item.id !== id) return item;
         const { categories: patchCats, copySetup: patchSetup, ...restPatch } = patch;
         const next: Workspace = { ...item, ...restPatch };
+        if (!next.muted) delete next.muted;
         if (patchSetup !== undefined) {
           const cleanSetup = normalizeCopySetup(patchSetup);
           if (cleanSetup) next.copySetup = cleanSetup;

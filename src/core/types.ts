@@ -514,6 +514,8 @@ export interface Workspace {
   name: string;
   path: string;
   dockUrl: string;
+  /** Silence this workspace's notifications and sounds on this machine. */
+  muted?: boolean;
   /** Custom category tab ids this workspace belongs to; omitted when in none (still shown in All). */
   categories?: string[];
   /** What files/folders to bring into separate copies of this workspace, and an optional setup command. */

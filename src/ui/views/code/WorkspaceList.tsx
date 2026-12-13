@@ -1,4 +1,4 @@
-import { ArrowLeft, ArrowLeftRight, ArrowRight, ArrowUpDown, Copy, FileDiff, FolderOpen, FolderPlus, FolderTree, GitBranch, Laptop, MoreHorizontal, Pencil, Plus, Tag, Trash2 } from "lucide-react";
+import { ArrowLeft, ArrowLeftRight, ArrowRight, ArrowUpDown, Bell, BellOff, Copy, FileDiff, FolderOpen, FolderPlus, FolderTree, GitBranch, Laptop, MoreHorizontal, Pencil, Plus, Tag, Trash2 } from "lucide-react";
 import { Fragment, useEffect, useRef, useState } from "react";
 import type { SyncShare, Workspace, WorkspaceCategory } from "../../../shared/api.js";
 import { tildify } from "../../../shared/text.js";
@@ -119,6 +119,10 @@ export function WorkspaceList({
     if (name.trim() && name.trim() !== workspace.name) await call("workspaces.update", workspace.id, { name: name.trim() });
     setRenaming(null);
   }, t("code.renameFailed"));
+
+  const [toggleMute] = useAction(async (workspace: Workspace) => {
+    await call("workspaces.update", workspace.id, { muted: !workspace.muted });
+  }, t("common.saveFailed"));
 
   const [moveWorkspace] = useAction(async (id: string, toIndex: number) => {
     await call("workspaces.move", id, toIndex);
@@ -325,6 +329,11 @@ export function WorkspaceList({
     { label: t("code.openBranch"), icon: GitBranch, onSelect: () => onBranch(workspace) },
     { label: t("code.copySetup"), icon: Copy, onSelect: () => onCopySetup(workspace) },
     ...syncItems(workspace),
+    {
+      label: t(workspace.muted ? "code.unmuteNotifications" : "code.muteNotifications"),
+      icon: workspace.muted ? Bell : BellOff,
+      onSelect: () => void toggleMute(workspace),
+    },
     { label: t("common.rename"), icon: Pencil, onSelect: () => startRename(workspace.id) },
     "sep",
     { heading: t("code.categoriesHeading") },
@@ -385,7 +394,7 @@ export function WorkspaceList({
             {stripped.map((workspace) => (
               <StripItem
                 key={workspace.id}
-                label={`${workspace.name} — ${privacyOn ? maskPath(workspace.path, home) : tildify(workspace.path, home)}`}
+                label={`${workspace.name} — ${privacyOn ? maskPath(workspace.path, home) : tildify(workspace.path, home)}${workspace.muted ? ` · ${t("code.notificationsMuted")}` : ""}`}
                 selected={workspace.id === currentId}
                 onClick={() => onSelect(workspace)}
                 badge={<WorkspaceState mark={workspaceMark(workspace.id, live, attention)} count={liveCount(workspace.id)} strip />}
@@ -604,6 +613,7 @@ export function WorkspaceList({
                       <span className={`row-sub truncate mono${privacyOn ? " privacy-masked" : ""}`}>{subLine}</span>
                     </span>
                     <span className="workspace-marks">
+                      {workspace.muted && <BellOff size={13} className="faint" role="img" aria-label={t("code.notificationsMuted")} {...tipProps(t("code.notificationsMuted"))} />}
                       <DirtyMark dirty={known.dirty ?? 0} branch={shownBranch} />
                       <ReviewMark review={copyReviewFor(workspace.id)} />
                       <SyncMark share={shareOf(workspace.id)} onOpen={(share) => setSyncing({ workspaceId: workspace.id, machineId: share.machineId })} />
