@@ -3,6 +3,9 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import type { ComputerUseDriver } from "../computer-use.js";
+import { parseOptions } from "../../shared/orchestrator-actions.js";
+import { computerLabel } from "../../shared/computer-use.js";
 import { isCodingCli } from "../checkout.js";
 import { readJson, writeJson } from "../fsx.js";
 import { commandTouchesProtectedPath, textTouchesProtectedPath } from "../protected-paths.js";
@@ -66,10 +69,13 @@ import {
   CONFIRMED_KEY,
   type PlanConfirmed,
   type PlanContext,
+  type RawPlan,
   type VibyWord,
 } from "../orchestrator.js";
 import { cwdAllowed } from "../places.js";
 import { VibyDiagnostics, formatDiagnosticsLogLine, type VibyTurnOutcome } from "./orchestrator-diagnostics.js";
+import { inventoryQuestion, mayTryLocal, replacementCli } from "../../shared/orchestrator-reflex.js";
+import { conflictsWithWorker, discussionOnly, informationOnly, namedWorker, requestedWorker } from "../../shared/orchestrator-intent.js";
 import { planAnswer } from "../../shared/plan-answer.js";
 import { speakable } from "../replies.js";
 import { en } from "../../ui/i18n/en.js";
@@ -126,6 +132,7 @@ import {
   spawnVerifyCommand,
   vibyMemoryFile,
   writeVibyMemory,
+  type ThreadSummaryCache,
   type SavedConversation,
   type SavedPromptImage,
   type VerifyRunner,
@@ -234,6 +241,14 @@ export interface BrainRun {
   stdout: string;
   stderr: string;
   timedOut: boolean;
+}
+
+function rejectedScreenImage(run: BrainRun): boolean {
+  if (run.timedOut) return false;
+  const { error, plan } = readBrainOutput(run.stdout);
+  if (plan || (!error && run.code === 0)) return false;
+  const reason = [error, run.stderr, run.code ? run.stdout.slice(-2000) : ""].join("\n");
+  return /(?:doesn't|does not|cannot|can't) (?:support|accept|process|handle) [^\n.]{0,48}(?:image|vision|multimodal)|(?:image|vision|multimodal)[^\n.]{0,48}(?:not supported|unsupported|not enabled)|unsupported (?:image|vision|multimodal)|text[- ]only model/i.test(reason);
 }
 
 /** Runs one headless turn of a CLI. The real one spawns it; tests hand in their own. */
@@ -420,8 +435,10 @@ export class OrchestratorDesk {
   private readonly chainWaiters = new Map<string, Set<(ok: boolean) => void>>();
   private readonly chainTimers = new Map<string, NodeJS.Timeout>();
   private readonly firstPromptTimers = new Map<string, NodeJS.Timeout>();
+  private readonly computerSessions = new WeakMap<OrchestratorTurn, ComputerUseDriver>();
   private readonly activeVerifies = new Set<AbortController>();
   private cachedContext: { at: number; promise: Promise<PlanContext> } | null = null;
+  private readonly threadSummaries: ThreadSummaryCache = new Map();
   private readonly gitRepoCache = new Map<string, { at: number; git: boolean }>();
   private themesCache: { at: number; ids: string[] } | null = null;
   private readonly plannerPool = new PlannerSessionPool();
@@ -458,9 +475,10 @@ export class OrchestratorDesk {
   ) {
     this.conversation = this.load();
     this.copies = new MaestroCopies(core, workspaces, (copy, outcome) => this.copySettled(copy, outcome));
-    this.core.onChange(() => {
+    this.core.onChange((topics) => {
       this.cachedContext = null;
-      this.gitRepoCache.clear();
+      // Saving turns, progress, and terminal activity must not start one Git process per project.
+      if (topics.includes("workspaces")) this.gitRepoCache.clear();
     });
   }
 
@@ -549,6 +567,11 @@ export class OrchestratorDesk {
     return vibyPlanner({ local, localReady: Boolean(this.core.localBrainConfig()), picked: this.settings().engine, engines });
   }
 
+  /** Calls only need the active thread, turns and copy names. Avoid scanning all saved threads on each phase change. */
+  callState() {
+    return { activeThreadId: this.conversation.id, turns: this.conversation.turns, copies: this.copies.list() };
+  }
+
   view(): OrchestratorView {
     const { engine, mode } = this.settings();
     const planner = this.planner();
@@ -567,7 +590,7 @@ export class OrchestratorDesk {
       copies: this.copies.list(),
       projectsFolder: this.projectsFolder(),
       activeThreadId: this.conversation.id,
-      threads: listThreadSummaries(this.threadsDir, this.toSaved(this.conversation)),
+      threads: listThreadSummaries(this.threadsDir, this.toSaved(this.conversation), this.threadSummaries),
       hasMemory: Boolean(boundedVibyMemory(this.core.options.configRoot)),
       ...(localContextWarning ? { localContextWarning } : {}),
     };
@@ -657,7 +680,8 @@ export class OrchestratorDesk {
     const key = path.resolve(folder);
     const now = Date.now();
     const cached = this.gitRepoCache.get(key);
-    if (cached && now - cached.at < GIT_REPO_CACHE_MS) return cached.git;
+    // A newly initialized repository must get the normal isolated-copy default immediately.
+    if (cached && now - cached.at < GIT_REPO_CACHE_MS && (cached.git || !fs.existsSync(path.join(key, ".git")))) return cached.git;
     const git = await isGitRepo(folder).catch(() => false);
     this.gitRepoCache.set(key, { at: now, git });
     return git;
@@ -674,6 +698,33 @@ export class OrchestratorDesk {
     }
     this.themesCache = { at: now, ids };
     return ids;
+  }
+
+  /** A local inventory answer needs no Git probes, planner settings, or terminal text. */
+  private inventoryContext(kind: string): PlanContext {
+    const ctx: PlanContext = { workspaces: [], engines: [], running: [] };
+    try {
+      if (kind === "workspaces" || kind === "running") {
+        const workspaces = this.core.store.readWorkspaces().workspaces;
+        ctx.workspaces = workspaces.map(({ id, name }) => ({ id, name, folder: "", git: false }));
+        if (kind === "running") {
+          const names = new Map(workspaces.map(w => [w.id, w.name]));
+          ctx.running = this.core.listLive().filter(isCodingCli).map(s => ({
+            id: s.ptyId, engine: s.program || s.title.split(" · ")[0],
+            workspace: (s.workspaceId && names.get(s.workspaceId)) || s.title,
+            working: Boolean(s.working ?? this.core.hostWorking.get(s.ptyId)),
+            orchestrated: Boolean(s.orchestrated), folder: "",
+          }));
+        }
+      } else if (kind === "clis") ctx.engines = this.core.listEngines().map(engineForPlan);
+      else if (kind === "agents") ctx.agents = this.core.store.listAgents().map(({ id, name, engine }) => ({ id, name, engine }));
+      else if (kind === "skills") ctx.skills = this.core.store.listSkills().map(({ id, name }) => ({ id, name }));
+      else if (kind === "tasks") ctx.tasks = this.core.store.listTasks().map(({ id, title, status }) => ({ id, title, status }));
+      else if (kind === "routines") ctx.routines = this.routines?.listRoutines().map(({ id, name, enabled, description }) => ({ id, name, enabled, schedule: description }));
+    } catch {
+      ctx.unreadable = [kind];
+    }
+    return ctx;
   }
 
   private async buildContext(): Promise<PlanContext> {
@@ -697,6 +748,8 @@ export class OrchestratorDesk {
           const waiting = screen ? detectWaitingPrompt(screen) : null;
           return {
             id: session.ptyId,
+            engineId: session.programEngineId || run?.engine,
+            agentId: session.agentId ?? undefined,
             engine: session.program || session.title.split(" · ")[0] || session.title,
             workspace: (session.workspaceId && names.get(session.workspaceId)) || session.title,
             folder: tildify(session.programCwd || session.cwd),
@@ -995,7 +1048,9 @@ export class OrchestratorDesk {
     if (!words && !images?.length) return;
     if (this.thinking) throw new Error("Viby is still answering. Wait for it, or stop it.");
     // Wait for a recently aborted/stopped turn to unwind its cleanup before launching the next one.
+    const epoch = this.runEpoch;
     if (this.thinkingDone) await this.thinkingDone.catch(() => undefined);
+    if (epoch !== this.runEpoch) return;
     if (this.thinking) throw new Error("Viby is still answering. Wait for it, or stop it.");
     const savedImages = savePastedImages(this.imagesDir, images);
     if (looking !== undefined) this.looking = looking;
@@ -1022,7 +1077,7 @@ export class OrchestratorDesk {
     } finally {
       if (this.thinking === controller) {
         this.thinking = null;
-        this.activity = null;
+        if (!this.runningPlans.size) this.activity = null;
       }
       if (this.thinkingDone === donePromise) this.thinkingDone = null;
       finishThinking();
@@ -1031,7 +1086,7 @@ export class OrchestratorDesk {
   }
 
   private answer(turn: Omit<OrchestratorTurn, "id" | "at" | "from">): OrchestratorTurn {
-    const full: OrchestratorTurn = { id: turnId(), at: this.core.now().toISOString(), from: "vibeforge", by: this.planner() || this.settings().engine, ...turn };
+    const full: OrchestratorTurn = { id: turnId(), at: this.core.now().toISOString(), from: "vibeforge", by: turn.by ?? (this.planner() || this.settings().engine), ...turn };
     this.conversation.turns.push(full);
     return full;
   }
@@ -1040,12 +1095,13 @@ export class OrchestratorDesk {
     const turnStartedAt = Date.now();
     let contextMs = 0;
     let plannerMs = 0;
+    let plannerCalls = 0;
     let warmHit = false;
     let repaired = false;
     let outcome: VibyTurnOutcome = "aborted";
     let stepKinds: string[] = [];
     let errorKind: string | undefined;
-    const { engine: picked, mode, model: chosen, effort: chosenEffort, terse } = this.settings();
+    const { engine: picked, model: chosen, effort: chosenEffort, terse } = this.settings();
     const terseReplies = terse !== false;
     const engineId = this.planner();
     let model = "";
@@ -1068,7 +1124,17 @@ export class OrchestratorDesk {
         : explicitModel || (this.onCall && engine && brainKind(engine.row) === "claude" ? "haiku" : "");
     const contextStartedAt = Date.now();
     const context = await this.context();
+    if (signal.aborted) return;
     contextMs = Date.now() - contextStartedAt;
+    const history = this.conversation.turns.slice(0, -1);
+    const previous = history.findLast(t => !t.note);
+    // A silent barge-in leaves the previous question without a reply. The interrupted CLI may
+    // never have saved it. Keep it separate from this turn's words and approval decisions.
+    const interrupted = previous?.from === "you" ? oneLine(previous.text, 1200) : "";
+    const discussion = discussionOnly(words);
+    const question = informationOnly(words);
+    const worker = requestedWorker(words, context) ??
+      (interrupted && /^(?:and|then|in|here|to|with|for|on|also)\b/i.test(words) ? requestedWorker(interrupted, context) : undefined);
     const copies = this.copies.list();
     const currentWorkspacesKey = context.workspaces
       .filter((w) => !copies.some((c) => c.openedWorkspaceId === w.id))
@@ -1124,10 +1190,12 @@ export class OrchestratorDesk {
     fs.chmodSync(work, 0o700);
     // Codex reads the schema from a file.
     const schemaFile = path.join(work, "plan-schema.json");
-    fs.writeFileSync(schemaFile, JSON.stringify(STRICT_PLAN_SCHEMA), { mode: 0o600 });
+    if (plannerKind === "codex") fs.writeFileSync(schemaFile, JSON.stringify(STRICT_PLAN_SCHEMA), { mode: 0o600 });
     // Said ahead of every request, not in the rules: a resumed session may not read those again.
     const here = lookingLine(looking, context);
-    const recentFocus = recentFocusLine(this.conversation.turns.slice(0, -1), context, looking);
+    const recentFocus = recentFocusLine(history, context, looking);
+    const lastResult = previous?.plan && previous.plan !== "waiting" && previous.steps?.length
+      ? `(Most recent plan: ${previous.plan}. ${previous.steps.slice(-6).map(step => `${step.kind} ${step.state}`).join(", ")}. A completed start means launched, not finished.)` : "";
     const imageLine = savedImages.length
       ? `(${savedImages.length === 1 ? "Attached screenshot saved on disk" : "Attached screenshots saved on disk"}: ${savedImages.map((img) => img.path).join(", ")})`
       : "";
@@ -1154,6 +1222,10 @@ export class OrchestratorDesk {
       const prefix = [
         here,
         recentFocus,
+        lastResult,
+        interrupted ? `(Previous unanswered request, interrupted: ${JSON.stringify(interrupted)}. Use only for a continuation or correction. The new message takes precedence.)` : "",
+        worker && interrupted ? `(For this request the person selected ${worker.agentId ? `agent ${worker.agentId}` : `CLI ${worker.engineId}`}. Keep their planner and default settings.)` : "",
+        discussion ? "(Discussion only. Answer in say. Do not take actions, confirm a plan or end the call.)" : "",
         waitingLine,
         includeImages ? imageLine : "",
         extraImageLine,
@@ -1175,6 +1247,8 @@ export class OrchestratorDesk {
         schemaFile,
         ...(turnImages.length ? { images: turnImages.map((img) => img.path) } : {}),
       };
+      if (signal.aborted) return null;
+      plannerCalls += 1;
       const pStartedAt = Date.now();
       if (plannerKind === "local") {
         if (!localBrain) return null;
@@ -1234,6 +1308,7 @@ export class OrchestratorDesk {
     };
     const initialText = (switchedEngine || workspacesChanged) && !this.conversation.begun ? this.recap(words) : words;
     let run = await turn(initialText, context, true);
+    if (signal.aborted) return;
     if (!run) {
       outcome = "noEngine";
       errorKind = "noEngine";
@@ -1254,7 +1329,7 @@ export class OrchestratorDesk {
     // A planner that says it is searching, checking, or starting something right now while returning
     // steps: [] (e.g. a resumed session with stale rules or acting as if a tool turn follows):
     // start a fresh session with the current workspace and running lists and ask once for real steps.
-    if (!signal.aborted && !run.timedOut && output.plan && !output.plan.steps.length && emptyPromise(output.plan.say)) {
+    if (!signal.aborted && !run.timedOut && !discussion && !question && output.plan && !output.plan.confirmWaiting && !output.plan.steps.length && emptyPromise(output.plan.say)) {
       this.conversation = { ...this.conversation, sessionId: randomUUID(), begun: false, initialRules: undefined, liveKey: undefined };
       const retried = await turn(
         [
@@ -1292,7 +1367,7 @@ export class OrchestratorDesk {
     // A first turn that didn't go through may still have left its session behind (Claude Code
     // saves it at the start), and naming it again would be refused as already in use: next time
     // starts a new one.
-    if (!completed && !this.conversation.begun) this.conversation.sessionId = randomUUID();
+    if (!completed && !this.conversation.begun && !signal.aborted) this.conversation.sessionId = randomUUID();
     if (signal.aborted) return;
     if (run.timedOut) {
       outcome = "timeout";
@@ -1324,11 +1399,49 @@ export class OrchestratorDesk {
       return;
     }
     let currentContext = context;
-    let steps = resolvePlan(plan, currentContext);
+    let blockedObservation = "";
+    let textOnlyScreen = plannerKind === "grok" || plannerKind === "agy";
+    // Apply to every answer, including repairs and the answer following an inspection.
+    // Never convert a saved agent, an engine-specific model, or a live terminal to another worker.
+    const interpret = (raw: RawPlan) => {
+      // The planner can explain a denial. It cannot guess where to click or type after it.
+      if (blockedObservation && (raw.confirmWaiting || raw.hangup || raw.steps.length)) {
+        return { plan: { say: blockedObservation, steps: [] } as RawPlan, steps: [] };
+      }
+      let chosen = question ? { ...raw, confirmWaiting: false, hangup: false } : raw;
+      if (discussion && (raw.confirmWaiting || raw.hangup || raw.steps.some(s => !OBSERVE_KINDS.has(s.kind)))) {
+        chosen = { say: "I’ll keep this to discussion. No action taken.", steps: [] };
+      } else if (worker) {
+        const starts = raw.steps.filter(s => s.kind === "start");
+        const start = starts[0];
+        // A planner may put the CLI name in the agent field. A real agent on that CLI still
+        // has its own brief, permissions and folder restrictions, even if the casing differs.
+        const agentName = start?.agent?.trim().replace(/^@/, "").toLowerCase();
+        const cliAsAgent = agentName && !worker.agentId && namedWorker(`cli ${agentName}`, currentContext)?.engineId === worker.engineId &&
+          !currentContext.agents?.some(a => a.id.toLowerCase() === agentName || a.name.toLowerCase() === agentName);
+        if (starts.length === 1 && (!start.agent || cliAsAgent) && !start.model && !start.effort &&
+            (!start.engine || context.engines.some(e => e.id === start.engine)) &&
+            context.engines.some(e => e.id === worker.engineId && e.available) &&
+            (start.engine !== worker.engineId || worker.agentId || cliAsAgent)) {
+          chosen = {
+            ...chosen, say: `Use ${worker.label} in ${start.workspace || "the selected workspace"}.`,
+            steps: raw.steps.map(s => s === start ? { ...s, engine: worker.engineId, agent: worker.agentId } : s),
+          };
+        }
+      }
+      const resolved = resolvePlan(chosen, currentContext);
+      if (worker && (chosen.confirmWaiting || resolved.some(s =>
+        (s.kind !== "start" || s.engineId || s.agentId) && conflictsWithWorker(s, worker, currentContext)))) {
+        return { plan: { say: `I couldn’t match that request to ${worker.label}. Which workspace or session should I use?`, steps: [] } as RawPlan, steps: [] };
+      }
+      return { plan: chosen, steps: resolved };
+    };
+    let steps: OrchestratorStep[];
+    ({ plan, steps } = interpret(plan));
     const droppedKinds = (rawSteps: NonNullable<typeof plan>["steps"]) => rawSteps.map((s) => s.kind).filter((k) => k && !(STEP_KINDS as readonly string[]).includes(k));
     let unknownKinds = droppedKinds(plan.steps);
     // If every emitted step used an unknown kind, give the planner one repair turn naming the valid kinds.
-    if (!signal.aborted && unknownKinds.length && !steps.length) {
+    if (!signal.aborted && !repaired && unknownKinds.length && !steps.length) {
       repaired = true;
       const repairPrompt = `Your previous plan used unsupported step kind(s): ${[...new Set(unknownKinds)].join(", ")}. Valid step kinds are ONLY: ${STEP_KINDS.join(", ")}. Rewrite the plan JSON for "${oneLine(words, 240)}" using only valid step kinds (or steps: [] with a clear explanation in say).`;
       const repairedTurn = await turn(repairPrompt, currentContext, false);
@@ -1336,21 +1449,22 @@ export class OrchestratorDesk {
         const nextOut = readBrainOutput(repairedTurn.stdout);
         if (nextOut.sessionId) this.conversation.sessionId = nextOut.sessionId;
         if (nextOut.plan) {
-          const nextSteps = resolvePlan(nextOut.plan, currentContext);
           const nextUnknown = droppedKinds(nextOut.plan.steps);
           if (!nextUnknown.length) {
-            plan = nextOut.plan;
-            steps = nextSteps;
+            ({ plan, steps } = interpret(nextOut.plan));
             unknownKinds = nextUnknown;
           }
         }
       }
     }
+    if (signal.aborted) return;
     const checks: OrchestratorCheck[] = [];
+    const chainTurn: OrchestratorTurn = { id: turnId(), at: this.core.now().toISOString(), from: "vibeforge", text: "" };
     const executedChainSteps: OrchestratorStep[] = [];
     const chainSummaries: string[] = [];
     const seenChecks = new Set<string>();
-    const checkKey = (step: OrchestratorStep) => `${step.kind}:${step.action ?? ""}:${step.workspaceId}:${step.target}:${step.prompt}`;
+    let lastViewCheck = "";
+    const checkKey = (step: OrchestratorStep) => planKey([step]);
     // A web page is opened only when its address is in what the person said or came from outside
     // (search results, a page's links, a file), so what Viby read can't make it send what it knows
     // to an address of its own making. What the planner writes, here and in each answer below,
@@ -1364,44 +1478,54 @@ export class OrchestratorDesk {
     for (let round = 0; round < MAX_INSPECT_ROUNDS; round += 1) {
       if (signal.aborted || unknownKinds.length || !steps.length) break;
       if (steps.some((step) => stepIssue(step, currentContext))) break;
+      const { mode } = this.settings();
       const observeStart = steps.findLastIndex((step) => !OBSERVE_KINDS.has(step.kind)) + 1;
       const observeSteps = steps.slice(observeStart);
-      if (!observeSteps.length) break;
+      if (!observeSteps.length || observeSteps.some(step => step.after)) break;
       const leading = steps.slice(0, observeStart);
       if (
         leading.length > 0 &&
         !(
-          leading.every((step) => !step.after && (step.kind === "computer" || step.kind === "show" || step.kind === "workbench")) &&
+          !question && leading.every((step) => !step.after && (step.kind === "computer" || step.kind === "show" || step.kind === "workbench")) &&
           shouldAutoRunPlan(leading, currentContext, { mode, fromReading: checks.length > 0 || stillFromReading(leading, words, this.conversation.turns, isReadOnlyStep), said: words })
         )
       ) {
         break;
       }
+      // A planner can echo its entire focus-and-look request after seeing the result.
+      // Keep genuine interactions (e.g. scrolling and checking again) repeatable.
+      const viewCheck = leading.length && leading.every(s => s.kind === "show" || (s.kind === "computer" && s.action === "focus-window"))
+        ? planKey(steps) : "";
+      if (viewCheck && viewCheck === lastViewCheck) {
+        plan = { say: "I’ve already checked that. The findings are on the card.", steps: [] };
+        steps = [];
+        break;
+      }
+      lastViewCheck = viewCheck;
       if (leading.length > 0) {
-        const chainTurn: OrchestratorTurn = { id: turnId(), at: this.core.now().toISOString(), from: "vibeforge", text: "" };
         for (let i = 0; i < leading.length; i += 1) {
           const step = leading[i];
           step.state = "running";
           this.setActivity({ kind: step.kind, label: this.stepActivityLabel(step, currentContext) });
           try {
-            await this.carryOut(chainTurn, step, epoch, mode !== "never");
+            await this.carryOut(chainTurn, step, epoch, mode !== "never", signal);
             step.state = "done";
             executedChainSteps.push(step);
             chainSummaries.push(`${step.asked || step.kind}${step.result ? `: ${step.result}` : ""}`);
           } catch (error) {
+            if (signal.aborted) return;
             step.state = "failed";
             step.error = error instanceof Error ? error.message : String(error);
             this.setActivity(null);
             const remaining = steps.slice(i + 1).map((pending) => ({ ...pending, state: "skipped" as const }));
             const allFailedChain = [...executedChainSteps, step, ...remaining];
-            outcome = "planned";
+            outcome = "failed";
             stepKinds = allFailedChain.map((item) => item.kind);
             this.answer({
               text: step.error || plan.say,
               ...(checks.length ? { checks } : {}),
               steps: allFailedChain,
               plan: "done",
-              ...(plan.hangup ? { hangup: true } : {}),
             });
             return;
           }
@@ -1410,19 +1534,30 @@ export class OrchestratorDesk {
         this.setActivity(null);
       }
       // If a leading action just ran (e.g. focus-window), allow re-capturing observe steps so screenshots stay fresh.
-      const freshSteps = leading.length > 0 ? observeSteps : observeSteps.filter((step) => !seenChecks.has(checkKey(step)));
+      if (leading.length) seenChecks.clear();
+      const freshSteps = observeSteps.filter(step => {
+        const key = checkKey(step);
+        if (seenChecks.has(key)) return false;
+        seenChecks.add(key);
+        return true;
+      });
       if (!freshSteps.length) {
+        plan = { say: "I’ve already checked that. The findings are on the card.", steps: [] };
         steps = [];
         unknownKinds = [];
         break;
       }
-      for (const step of freshSteps) seenChecks.add(checkKey(step));
       this.setActivity({ kind: freshSteps[0].kind, label: this.stepActivityLabel(freshSteps[0], currentContext) });
-      const results = await Promise.all(
-        freshSteps.map((step) =>
-          step.kind === "lookup" ? this.lookup(step.prompt) : step.kind === "web" ? this.web(step, seenAddresses, signal) : this.inspect(step),
-        ),
-      );
+      const results = await Promise.all(freshSteps.map(async step => {
+        try {
+          if (step.kind === "lookup") return await this.lookup(step.prompt);
+          if (step.kind === "web") return await this.web(step, seenAddresses, signal);
+          return await this.inspect(step, chainTurn);
+        } catch (error) {
+          const details = error instanceof Error ? error.message : String(error);
+          return { summary: "Inspection failed.", details, unavailable: true };
+        }
+      }));
       // The addresses each finding brought from outside, kept on its check for the turns after.
       const brought = results.map((res, idx) => (freshSteps[idx].kind === "web" ? seenAddresses.fromWeb((res as { seen?: string[] }).seen) : seenAddresses.fromReading(res.details)));
       this.setActivity(null);
@@ -1444,40 +1579,56 @@ export class OrchestratorDesk {
           };
         }),
       );
+      const denied = results.find(res => "blocked" in res && res.blocked);
+      if (denied) blockedObservation = denied.details;
+      const failedRead = results.find(res => "unavailable" in res);
+      if (failedRead) {
+        plan = { say: failedRead.details, steps: [] };
+        steps = [];
+        break;
+      }
       const details = [
         ...(chainSummaries.length ? [`Already carried out in this turn:\n${chainSummaries.map((line) => `- ${line}`).join("\n")}`] : []),
         ...results.map((res, idx) => `${FINDING_LABEL[freshSteps[idx].kind] ?? "Inspection"} "${freshSteps[idx].asked || freshSteps[idx].prompt}":\n${res.details}`),
       ].join("\n\n");
       const terseNote = terseReplies
-        ? ' Keep `say` ultra-short (e.g. "Clicked play." or "") if your steps auto-run; use future tense ("I\'ll ...") only if a step will wait for Go.'
+        ? ' Keep `say` short. Only report completed steps in the past tense. Use future tense for steps you propose.'
         : ' Leave `say: ""` on any further inspect steps; use future tense ("I\'ll ...") only if a step will wait for Go.';
       const guidance =
         round < MAX_INSPECT_ROUNDS - 1
           ? `Now answer the person's request ("${words}") using these exact findings. Return concrete steps to carry it out, emit further inspect/lookup/web steps ONLY if a critical detail is still missing, or answer clearly in say with steps: [] if nothing should be started.${terseNote}`
           : `Now answer the person's request ("${words}") using these exact findings. Return the concrete steps to carry it out now, or answer clearly in say with steps: [] if nothing should be started.${terseNote}`;
-      const inspectImages: SavedPromptImage[] = results.flatMap((res) => {
+      const inspectImages: SavedPromptImage[] = textOnlyScreen ? [] : results.flatMap((res) => {
         const imgPath = "imagePath" in res && typeof res.imagePath === "string" ? res.imagePath : "";
-        if (!imgPath) return [];
+        if (!imgPath || (plannerKind === "codex" && !fs.existsSync(imgPath))) return [];
         try {
-          return [{ filename: path.basename(imgPath), path: imgPath, mediaType: "image/png", base64: fs.readFileSync(imgPath).toString("base64") }];
+          return [{ filename: path.basename(imgPath), path: imgPath, mediaType: "image/png", base64: plannerKind === "codex" ? "" : fs.readFileSync(imgPath).toString("base64") }];
         } catch {
           return [];
         }
       });
-      const followUp = await turn(["[Findings from VibeForge]", details, "", guidance].join("\n"), currentContext, false, inspectImages);
+      const screenText = () => [
+        "[Findings from VibeForge]", details.replace(/^Saved screenshot: .*$/gm, ""),
+        "Use the visible labels and centers from these findings. If the target is unclear, ask instead of guessing a position.",
+        "", guidance,
+      ].join("\n");
+      const findings = textOnlyScreen && results.some(res => "imagePath" in res)
+        ? screenText() : ["[Findings from VibeForge]", details, "", guidance].join("\n");
+      let followUp = await turn(findings, currentContext, false, inspectImages);
+      // Retry only the planner input, never the steps that produced the screenshot.
+      if (!signal.aborted && followUp && inspectImages.length && rejectedScreenImage(followUp)) {
+        textOnlyScreen = true;
+        followUp = await turn(screenText(), currentContext);
+      }
       let followed = false;
-      if (followUp && !signal.aborted && !followUp.timedOut) {
+      if (followUp?.code === 0 && !signal.aborted && !followUp.timedOut) {
         const nextOut = readBrainOutput(followUp.stdout);
         if (nextOut.sessionId) this.conversation.sessionId = nextOut.sessionId;
-        if (nextOut.plan) {
-          plan = nextOut.plan;
+        if (nextOut.plan && !nextOut.error) {
           currentContext = await this.context(true);
           if (signal.aborted) return;
-          this.conversation.liveKey = liveStateFingerprint(currentContext);
-          this.conversation.settingsKey = settingsFingerprint(currentContext.settings);
-          this.conversation.libraryKey = libraryFingerprint(currentContext);
-          this.conversation.memoryKey = memoryFingerprint(currentContext.memory ?? "");
-          steps = resolvePlan(plan, currentContext);
+          // Do not mark this refreshed snapshot as sent. It was fetched AFTER the last planner call.
+          ({ plan, steps } = interpret(nextOut.plan));
           unknownKinds = droppedKinds(plan.steps);
           seenAddresses.wrote(plan.say, plan.steps, steps);
           followed = true;
@@ -1486,6 +1637,7 @@ export class OrchestratorDesk {
       if (signal.aborted) return;
       // No answer to the findings: they are the answer (on its checks), not a plan to inspect it all again.
       if (!followed) {
+        plan = { say: "I collected the findings but couldn’t finish the answer.", steps: [] };
         steps = [];
         unknownKinds = [];
         break;
@@ -1516,11 +1668,12 @@ export class OrchestratorDesk {
       return;
     }
     await this.markDirty(steps);
-    const inPlaceDirty = await this.hasDirtyInPlace(steps);
+    if (signal.aborted) return;
+    const inPlaceDirty = steps.some(step => step.kind === "start" && !step.branch && step.prompt.trim() && step.dirty);
     // The same steps as a waiting plan made from what Viby read are still made from it: returned
     // unchanged in a later turn, they keep the mark rather than lose it (decision D1).
     const key = planKey(steps);
-    const carried = this.conversation.turns.some((item) => item.plan === "waiting" && item.steps?.length && madeFromReading(item) && planKey(item.steps) === key);
+    const carried = this.conversation.turns.findLast((item) => item.plan === "waiting" && item.steps?.length && madeFromReading(item) && planKey(item.steps) === key);
     // A new plan takes the place of one still waiting for Go.
     for (const item of this.conversation.turns) if (item.plan === "waiting") item.plan = "replaced";
     const checked = withPlannedWorkspaces(currentContext, steps);
@@ -1532,10 +1685,11 @@ export class OrchestratorDesk {
     // What it read stays with the planner after the turn it read it in: for the person's next few
     // messages a step they don't name themselves is still made from it.
     const lingering = !checks.length && !carried && stillFromReading(steps, words, this.conversation.turns, isReadOnlyStep);
-    const readSomething = checks.length > 0 || carried || lingering;
+    const readSomething = checks.length > 0 || Boolean(carried) || lingering;
     // A page whose address came from neither the person nor anything read waits for their Go (unless they never want to be asked).
+    const { mode } = this.settings();
     const willAutoRun =
-      ready &&
+      ready && (!question || steps.every(isReadOnlyStep)) &&
       (mode === "never" || !opensUnseenPage(steps, seenAddresses)) &&
       !unknownKinds.length &&
       shouldAutoRunPlan(steps, checked, {
@@ -1560,13 +1714,14 @@ export class OrchestratorDesk {
     outcome = "planned";
     stepKinds = finalSteps.map((step) => step.kind);
     const answered = this.answer({
-      text: plan.say,
+      text: question && !steps.every(isReadOnlyStep) ? "I haven’t made any changes. This suggestion needs your approval." : plan.say,
       ...(combinedChecks.length ? { checks: combinedChecks } : {}),
       ...(carried || lingering ? { fromReading: true } : {}),
       steps: finalSteps,
       plan: "waiting",
       ...(plan.hangup ? { hangup: true } : {}),
     });
+    this.inheritComputerSession(carried && !this.computerSessions.has(chainTurn) ? carried : chainTurn, answered);
     if (willAutoRun) {
       void this.run(answered.id, mode !== "never");
     }
@@ -1582,6 +1737,7 @@ export class OrchestratorDesk {
         totalMs: Math.max(0, Date.now() - turnStartedAt),
         contextMs,
         plannerMs,
+        plannerCalls,
         outcome: finalOutcome,
         stepKinds,
         failedSteps: 0,
@@ -1608,7 +1764,7 @@ export class OrchestratorDesk {
     let why: Exclude<PlanConfirmed, "ran"> | null = null;
     await this.markDirty(steps);
     const context = withPlannedWorkspaces(await this.context(), steps);
-    const inPlaceDirty = await this.hasDirtyInPlace(steps);
+    const inPlaceDirty = steps.some(step => step.kind === "start" && !step.branch && step.prompt.trim() && step.dirty);
     const mode = this.settings().mode;
     const directGo = planAnswer(words) === "go";
     if (steps.some((step) => stepIssue(step, context))) {
@@ -1636,7 +1792,7 @@ export class OrchestratorDesk {
     // The same plan again, newest, so a spoken "go" finds it; still waiting for the person's own Go.
     for (const item of this.conversation.turns) if (item.plan === "waiting") item.plan = "replaced";
     const fromReading = why === "read" || madeFromReading(waiting);
-    this.answer({
+    const renewed = this.answer({
       text: en[CONFIRMED_KEY[why]],
       confirmed: why,
       ...(checks.length ? { checks } : {}),
@@ -1645,6 +1801,7 @@ export class OrchestratorDesk {
       plan: "waiting",
       ...(hangup ? { hangup: true } : {}),
     });
+    this.inheritComputerSession(waiting, renewed);
     return true;
   }
 
@@ -1674,24 +1831,17 @@ export class OrchestratorDesk {
    * files are changed and not committed in the workspace, as those stay behind.
    */
   private async markDirty(steps: OrchestratorStep[]): Promise<void> {
+    const counts = new Map<string, Promise<number>>();
     await Promise.all(
       steps.map(async (step) => {
         if (step.kind !== "start") return;
         const workspace = this.core.workspaceById(step.workspaceId);
-        const dirty = workspace ? await uncommitted(workspace.path) : 0;
+        if (workspace && !counts.has(workspace.path)) counts.set(workspace.path, uncommitted(workspace.path));
+        const dirty = workspace ? await counts.get(workspace.path)! : 0;
         if (dirty > 0) step.dirty = dirty;
         else delete step.dirty;
       }),
     );
-  }
-
-  private async hasDirtyInPlace(steps: OrchestratorStep[]): Promise<boolean> {
-    for (const step of steps) {
-      if (step.kind !== "start" || step.branch || !step.prompt.trim()) continue;
-      const workspace = this.core.workspaceById(step.workspaceId);
-      if (workspace && (await uncommitted(workspace.path)) > 0) return true;
-    }
-    return false;
   }
 
   /**
@@ -1717,8 +1867,9 @@ export class OrchestratorDesk {
       step.error = error instanceof Error ? error.message : String(error);
       answered.plan = "done";
     }
+    if (step.error) answered.text = step.error;
     this.save();
-    return say;
+    return answered.text;
   }
 
   async listModels(engineId: string): Promise<string[]> {
@@ -1768,6 +1919,7 @@ export class OrchestratorDesk {
   stopThinking(silent = false): void {
     if (!this.thinking) return;
     this.thinking.abort();
+    if (!this.conversation.begun) this.conversation.sessionId = randomUUID();
     this.thinking = null;
     this.activity = null;
     if (!silent) this.answer({ text: "", problem: "stopped" });
@@ -1817,7 +1969,7 @@ export class OrchestratorDesk {
   }
 
   listThreads(): OrchestratorThreadSummary[] {
-    return listThreadSummaries(this.threadsDir, this.toSaved(this.conversation));
+    return listThreadSummaries(this.threadsDir, this.toSaved(this.conversation), this.threadSummaries);
   }
 
   selectThread(id: string): void {
@@ -1898,7 +2050,8 @@ export class OrchestratorDesk {
     },
   ): Promise<{ handled: boolean; reply?: string }> {
     const trimmed = text.trim();
-    if (!trimmed || this.thinking) return { handled: false };
+    if (!trimmed || this.thinking || !mayTryLocal(trimmed)) return { handled: false };
+    const startedAt = Date.now();
     const turns = this.conversation.turns;
     const latestNonNote = turns.findLast((turn) => !turn.note);
     const anyWaiting = [...turns].reverse().find((turn) => turn.plan === "waiting" && turn.steps?.length);
@@ -1906,8 +2059,38 @@ export class OrchestratorDesk {
     const explicitSlash = /^\/(?:go|cancel)(?:\s|$)/i.test(trimmed);
     const waitingPlan = explicitSlash ? anyWaiting : waitingForWord;
     const currentLooking = looking !== undefined ? looking : this.looking;
-    const context = await this.context();
-    const reflex = resolveLocalReflex(trimmed, context, currentLooking, Boolean(waitingPlan));
+    const replacement = waitingForWord && replacementCli(trimmed);
+    const pending = waitingForWord?.steps;
+    if (waitingForWord && replacement && pending?.length === 1 && pending[0].kind === "start") {
+      const previous = pending[0];
+      const engines = this.core.listEngines().map(engineForPlan);
+      const worker = namedWorker(`cli ${replacement}`, { engines, workspaces: [], running: [] });
+      // Preserve the exact prompt, branch and workspace. Changing a worker is never approval.
+      if (worker && !previous.agentId && !previous.model && !previous.effort && engines.some(e => e.id === worker.engineId && e.available)) {
+        const workspace = this.core.workspaceById(previous.workspaceId);
+        if (!workspace) return { handled: false };
+        const step = { ...previous, id: turnId(), engineId: worker.engineId, asked: `${worker.label} · ${workspace.name}` };
+        const reply = `Use ${worker.label} in ${workspace.name}. Say Go or press Go to confirm.`;
+        waitingForWord.plan = "replaced";
+        turns.push({ id: turnId(), at: this.core.now().toISOString(), from: "you", text: trimmed });
+        this.answer({ by: "Viby", text: reply, steps: [step], plan: "waiting", ...(madeFromReading(waitingForWord) ? { fromReading: true } : {}) });
+        this.save();
+        this.diagnostics.record({ at: this.core.now().toISOString(), source: "quickAct", totalMs: Date.now() - startedAt, outcome: "planned", stepKinds: ["start"], failedSteps: 0 });
+        return { handled: true, reply };
+      }
+    }
+    // Static commands need no terminal snapshots, repository probes, or planner settings.
+    const epoch = this.runEpoch;
+    const inventory = inventoryQuestion(trimmed);
+    let context: PlanContext = inventory ? this.inventoryContext(inventory) : { workspaces: [], engines: [], running: [] };
+    let reflex = resolveLocalReflex(trimmed, context, currentLooking, Boolean(waitingPlan));
+    if (!reflex && !inventory) {
+      context = await this.context(/^\/trust$/i.test(trimmed));
+      // A thread change while resolving must never redirect the action into the new one.
+      if (this.runEpoch !== epoch) return { handled: true };
+      if (this.thinking) return { handled: false };
+      reflex = resolveLocalReflex(trimmed, context, currentLooking, Boolean(waitingPlan));
+    }
     if (!reflex) return { handled: false };
     if (looking !== undefined) this.looking = looking;
     if (reflex.kind === "plan-go" && waitingPlan) {
@@ -1922,27 +2105,34 @@ export class OrchestratorDesk {
       this.clear();
       return { handled: true, reply: words?.newThread ?? "Started a new conversation." };
     }
+    if (reflex.kind === "answer") {
+      this.conversation.turns.push({ id: turnId(), at: this.core.now().toISOString(), from: "you", text: trimmed });
+      this.answer({ by: "Viby", text: reflex.text });
+      this.save();
+      this.diagnostics.record({ at: this.core.now().toISOString(), source: "quickAct", totalMs: Date.now() - startedAt, outcome: "answered", stepKinds: [], failedSteps: 0 });
+      return { handled: true, reply: reflex.text };
+    }
     if (reflex.kind !== "steps") return { handled: false };
     if (reflex.tag === "show" && !this.core.options.host.show) return { handled: false };
-    const effectiveContext = reflex.tag === "trust" ? await this.context(true) : context;
-    const steps = resolvePlan({ say: "", steps: reflex.rawSteps }, effectiveContext);
-    if (!steps.length || steps.some((step) => stepIssue(step, effectiveContext))) return { handled: false };
+    const steps = resolvePlan({ say: "", steps: reflex.rawSteps }, context);
+    if (!steps.length || steps.some((step) => stepIssue(step, context))) return { handled: false };
     const now = this.core.now().toISOString();
     this.conversation.turns.push({ id: turnId(), at: now, from: "you", text: trimmed });
-    const startedAt = Date.now();
-    if (reflex.tag === "diagnostics") {
+    if (reflex.tag === "diagnostics" || reflex.tag === "windows") {
       steps[0].state = "running";
       try {
         const res = await this.inspect(steps[0]);
+        if (this.runEpoch !== epoch) return { handled: true };
+        if (res.blocked) throw new Error(res.details);
         steps[0].state = "done";
         steps[0].result = res.summary;
-        const answered = this.answer({
+        this.answer({
+          by: "Viby",
           text: res.summary,
-          checks: [{ id: steps[0].id, kind: "inspect", label: "Diagnostics", summary: res.summary, details: res.details.slice(0, 6000) }],
+          checks: [{ id: steps[0].id, kind: "inspect", label: reflex.label, summary: res.summary, details: res.details.slice(0, 6000) }],
           steps,
           plan: "done",
         });
-        void answered;
         const metric = {
           at: this.core.now().toISOString(),
           source: "quickAct" as const,
@@ -1956,22 +2146,26 @@ export class OrchestratorDesk {
         this.save();
         return { handled: true, reply: res.summary };
       } catch (error) {
+        if (this.runEpoch !== epoch) return { handled: true };
         steps[0].state = "failed";
         steps[0].error = error instanceof Error ? error.message : String(error);
         const msg = steps[0].error || "Diagnostics failed.";
-        this.answer({ text: msg, steps, plan: "done" });
+        this.answer({ by: "Viby", text: msg, steps, plan: "done" });
         this.save();
         return { handled: true, reply: msg };
       }
     }
     const mode = this.settings().mode;
-    const trustHeld = reflex.tag === "trust" && mode !== "never" && isHighRiskStep(steps[0], effectiveContext);
+    const trustHeld = reflex.tag === "trust" && mode !== "never" && isHighRiskStep(steps[0], context);
     // Under "ask for everything" a quick change is an action like any other and gets its card;
     // opening a view and reading wait for nothing.
-    if (trustHeld || (mode === "plan" && !steps.every(isReadOnlyStep))) {
+    const direct = reflex.tag === "task" || reflex.tag === "start" || reflex.tag === "computer";
+    const fromReading = direct && stillFromReading(steps, trimmed, this.conversation.turns, isReadOnlyStep);
+    if (trustHeld || (mode === "plan" && !steps.every(isReadOnlyStep)) ||
+        (direct && !shouldAutoRunPlan(steps, context, { mode, fromReading, said: trimmed }))) {
       for (const item of this.conversation.turns) if (item.plan === "waiting") item.plan = "replaced";
       const reply = trustHeld ? `${reflex.label} is waiting on an approval prompt; say Go or press Go to confirm.` : "Say Go or press Go to confirm.";
-      this.answer({ text: reply, steps, plan: "waiting" });
+      this.answer({ by: "Viby", text: reply, steps, plan: "waiting", ...(fromReading ? { fromReading: true } : {}) });
       const metric = {
         at: this.core.now().toISOString(),
         source: "quickAct" as const,
@@ -1986,7 +2180,7 @@ export class OrchestratorDesk {
       return { handled: true, reply };
     }
     const reply =
-      reflex.tag === "show"
+      direct ? "" : reflex.tag === "show"
         ? (words?.opened?.(reflex.label) ?? `Opened ${reflex.label}.`)
         : reflex.tag === "undo"
           ? (words?.undone ?? "Restored.")
@@ -2001,12 +2195,21 @@ export class OrchestratorDesk {
                   : reflex.tag === "theme"
                     ? `Switched theme to ${reflex.label}.`
                     : (words?.stopped?.(steps.length) ?? `Stopped ${steps.length} running CLI${steps.length === 1 ? "" : "s"}.`);
-    const answered = this.answer({ text: reply, steps, plan: "running" });
+    if (direct) {
+      for (const item of this.conversation.turns) if (item.plan === "waiting") item.plan = "replaced";
+    }
+    const answered = this.answer({ by: "Viby", text: reply, steps, plan: "running" });
+    if (direct) this.save();
     let failedSteps = 0;
     for (const step of steps) {
+      if (failedSteps && step.kind === "computer") {
+        step.state = "skipped";
+        continue;
+      }
       step.state = "running";
       try {
-        await this.carryOut(answered, step);
+        if (this.runEpoch !== epoch) return { handled: true };
+        await this.carryOut(answered, step, epoch, mode !== "never");
         step.state = "done";
       } catch (error) {
         failedSteps += 1;
@@ -2014,7 +2217,21 @@ export class OrchestratorDesk {
         step.error = error instanceof Error ? error.message : String(error);
       }
     }
+    if (this.runEpoch !== epoch) return { handled: true };
     answered.plan = "done";
+    if (failedSteps) answered.text = steps.find(step => step.error)?.error || "The action failed.";
+    else if (reflex.tag === "computer") {
+      const last = steps.at(-1)!;
+      if (last.action === "focus-window") answered.text = `Focused ${reflex.label}.`;
+      else if (last.action === "scroll") answered.text = `Scrolled ${reflex.label}.`;
+      else if (last.action === "type") answered.text = "Typed the text.";
+      else if (last.action === "key" && parseOptions(last.options).bool("hyprWorkspace")) answered.text = last.result || "Couldn’t verify the workspace switch.";
+      else if (last.action === "key") answered.text = `Sent ${last.prompt}.`;
+      else if (last.action === "right-click") answered.text = `Right-clicked “${reflex.label}”.`;
+      else if (last.action === "double-click") answered.text = `Double-clicked “${reflex.label}”.`;
+      else answered.text = `Clicked “${reflex.label}”.`;
+    }
+    else if (direct) answered.text = steps[0].result || `Started ${reflex.label}.`;
     const metric = {
       at: this.core.now().toISOString(),
       source: "quickAct" as const,
@@ -2026,7 +2243,7 @@ export class OrchestratorDesk {
     this.diagnostics.record(metric);
     this.core.options.host.logDiagnostics?.(formatDiagnosticsLogLine(metric));
     this.save();
-    return { handled: true, reply };
+    return { handled: true, reply: answered.text };
   }
 
   private plan(turnIdValue: string): OrchestratorTurn {
@@ -2059,11 +2276,13 @@ export class OrchestratorDesk {
     }
     if (current.kind === "start") {
       if (typeof clean.engineId === "string" && clean.engineId !== current.engineId) {
+        // An attached agent overrides engineId at launch. Picking a different CLI detaches it.
+        if (current.agentId && !clean.agentId) clean.agentId = "";
         const nextEngine = this.core.resolveEngine(clean.engineId);
         const nextEffort = clean.effort ?? current.effort ?? "";
         if (nextEffort && (!nextEngine || !effortLevels(nextEngine.row).includes(nextEffort))) clean.effort = "";
         const nextModel = clean.model ?? current.model ?? "";
-        if (nextModel && nextEngine && !takesModel(nextEngine.row)) clean.model = "";
+        if (nextModel && (!clean.model || (nextEngine && !takesModel(nextEngine.row)))) clean.model = "";
       }
       if (typeof clean.workspaceId === "string" && !current.workspaceId && !current.branch && !("branch" in clean)) {
         const nextPrompt = (clean.prompt ?? current.prompt).trim();
@@ -2185,8 +2404,9 @@ export class OrchestratorDesk {
     turn.plan = "running";
     this.save();
     let wavePtys: string[] = [];
-    let lastSourceWorkspaceId: string | null = null;
-    let lastOpenedWorkspaceId: string | null = null;
+    // Keep the destination per source. A parallel start in another repo must not redirect verification.
+    const opened = new Map<string, string>();
+    let computerFailed = false;
     // Whether the step or wave before carried out: one marked `after` depends on it, so it doesn't run when
     // that failed or was skipped ("fix it, then push" must not push a fix that never started).
     let prevOk = true;
@@ -2198,7 +2418,8 @@ export class OrchestratorDesk {
         prevOk = true;
         continue;
       }
-      if (step.after && !prevOk) {
+      if ((step.after && !prevOk) || (step.kind === "computer" && computerFailed)) {
+        if (step.kind === "computer") computerFailed = true;
         step.state = "skipped";
         this.save();
         continue;
@@ -2207,25 +2428,24 @@ export class OrchestratorDesk {
         const waitingOn = [...wavePtys];
         wavePtys = [];
         const settled = await Promise.all(waitingOn.map((ptyId) => this.waitForChainedPty(ptyId, epoch, turn)));
-        if (!settled.every(Boolean) || this.runEpoch !== epoch || !this.conversation.turns.includes(turn)) {
+        if (this.runEpoch !== epoch || !this.conversation.turns.includes(turn)) return;
+        if (!settled.every(Boolean)) {
+          if (step.kind === "computer") computerFailed = true;
           step.state = "skipped";
           prevOk = false;
           this.save();
           continue;
         }
-        // A follow-up shell, verify, or inspection targeting the same workspace works in the copy the previous wave opened.
-        if (
-          lastOpenedWorkspaceId &&
-          lastSourceWorkspaceId &&
-          step.workspaceId === lastSourceWorkspaceId &&
-          (step.kind === "shell" || step.kind === "inspect" || step.kind === "verify" || (step.kind === "start" && !step.branch))
-        ) {
-          step.workspaceId = lastOpenedWorkspaceId;
-        }
       }
-      const context = withPlannedWorkspaces(await this.context(), allSteps);
+      if (step.after && (step.kind === "shell" || step.kind === "inspect" || step.kind === "verify" || (step.kind === "start" && !step.branch))) {
+        step.workspaceId = opened.get(step.workspaceId) ?? step.workspaceId;
+      }
+      const context: PlanContext = step.kind === "computer"
+        ? { workspaces: [], engines: [], running: [] }
+        : withPlannedWorkspaces(await this.context(), allSteps);
       if (this.runEpoch !== epoch || !this.conversation.turns.includes(turn)) return;
       if (stepIssue(step, context)) {
+        if (step.kind === "computer") computerFailed = true;
         step.state = "skipped";
         prevOk = false;
         this.save();
@@ -2259,8 +2479,8 @@ export class OrchestratorDesk {
             const item = batch[b];
             if (item.state === "done" && item.ptyId) {
               if (!wavePtys.includes(item.ptyId)) wavePtys.push(item.ptyId);
-              lastSourceWorkspaceId = sourceWorkspaces[b];
-              lastOpenedWorkspaceId = item.openedWorkspaceId || sourceWorkspaces[b];
+              const source = sourceWorkspaces[b];
+              if (source) opened.set(source, item.openedWorkspaceId || source);
             }
           }
           prevOk = batch.every((item) => item.state === "done");
@@ -2283,12 +2503,12 @@ export class OrchestratorDesk {
         if (producedPty) {
           if (step.after) wavePtys = [producedPty];
           else if (!wavePtys.includes(producedPty)) wavePtys.push(producedPty);
-          lastSourceWorkspaceId = sourceWorkspaceId;
-          lastOpenedWorkspaceId = step.openedWorkspaceId || sourceWorkspaceId;
+          if (sourceWorkspaceId) opened.set(sourceWorkspaceId, step.openedWorkspaceId || sourceWorkspaceId);
         }
       } catch (error) {
         step.state = "failed";
         step.error = error instanceof Error ? error.message : String(error);
+        if (step.kind === "computer") computerFailed = true;
         if (step.after) wavePtys = [];
         prevOk = false;
       }
@@ -2299,7 +2519,13 @@ export class OrchestratorDesk {
     this.activity = null;
     if (this.runEpoch !== epoch || !this.conversation.turns.includes(turn)) return;
     turn.plan = "done";
-    const failedSteps = allSteps.filter((step) => step.state === "failed").length;
+    const failedSteps = allSteps.filter(step => step.state === "failed" || step.state === "skipped").length;
+    if (failedSteps) {
+      delete turn.hangup;
+      // A planner can predict success before execution. The actual outcome takes precedence.
+      turn.text = allSteps.find(step => step.error)?.error || en["orch.fixFirst"];
+      if (allSteps.some(s => !isReadOnlyStep(s))) this.onCall?.({ kind: "problem" });
+    }
     const metric = {
       at: this.core.now().toISOString(),
       source: "run" as const,
@@ -2312,7 +2538,7 @@ export class OrchestratorDesk {
     this.diagnostics.record(metric);
     this.core.options.host.logDiagnostics?.(formatDiagnosticsLogLine(metric));
     this.save();
-    if (turn.hangup) this.onCall?.({ kind: "hangup" });
+    if (!failedSteps && turn.hangup) this.onCall?.({ kind: "hangup" });
   }
 
   private async checkChainedPtyPrompt(ptyId: string): Promise<boolean> {
@@ -2353,7 +2579,7 @@ export class OrchestratorDesk {
       idle = setTimeout(() => {
         if (settled || !set.has(done) || this.core.live.get(ptyId)?.working || this.chainTimers.has(ptyId)) return;
         void this.checkChainedPtyPrompt(ptyId).then((blocked) => {
-          if (!settled) done(!blocked);
+          if (!settled && !this.core.live.get(ptyId)?.working && !this.chainTimers.has(ptyId)) done(!blocked);
         });
       }, this.chainIdleMs);
       idle.unref();
@@ -2427,9 +2653,28 @@ export class OrchestratorDesk {
     };
   }
 
-  private async carryOut(turn: OrchestratorTurn, step: OrchestratorStep, epoch = this.runEpoch, auto = false): Promise<void> {
+  private computerFor(turn: OrchestratorTurn): ComputerUseDriver | undefined {
+    const driver = this.core.options.host.computer;
+    let session = this.computerSessions.get(turn);
+    if (!session && turn.requiresComputerSession) throw new Error("The target window changed. Check the desktop and try again.");
+    if (!driver?.newSession) return driver;
+    if (!session) {
+      session = driver.newSession();
+      this.computerSessions.set(turn, session);
+    }
+    return session;
+  }
+
+  private inheritComputerSession(previous: OrchestratorTurn, next: OrchestratorTurn): void {
+    if (!next.steps?.some(step => step.kind === "computer")) return;
+    const session = this.computerSessions.get(previous);
+    if (session || previous.requiresComputerSession) next.requiresComputerSession = true;
+    if (session) this.computerSessions.set(next, session);
+  }
+
+  private async carryOut(turn: OrchestratorTurn, step: OrchestratorStep, epoch = this.runEpoch, auto = false, signal?: AbortSignal): Promise<void> {
     const highRisk = isHighRiskStep(step, null);
-    await this.carryOutStep(turn, step, epoch, auto);
+    await this.carryOutStep(turn, step, epoch, auto, signal);
     if (highRisk) {
       this.core.options.host.audit?.({
         category: "viby",
@@ -2440,7 +2685,7 @@ export class OrchestratorDesk {
     }
   }
 
-  private async carryOutStep(turn: OrchestratorTurn, step: OrchestratorStep, epoch = this.runEpoch, auto = false): Promise<void> {
+  private async carryOutStep(turn: OrchestratorTurn, step: OrchestratorStep, epoch = this.runEpoch, auto = false, signal?: AbortSignal): Promise<void> {
     if (step.kind === "workspace") {
       await carryOutWorkspaceStep(this.entityDeps(), turn, step, auto);
       return;
@@ -2462,7 +2707,7 @@ export class OrchestratorDesk {
       return;
     }
     if (step.kind === "computer") {
-      const computer = this.core.options.host.computer;
+      const computer = this.computerFor(turn);
       if (!computer) throw new Error("Desktop computer control is not available on this display session.");
       const action = normalizeComputerAction(step.action || step.prompt);
       if (!action) throw new Error("Unsupported action.");
@@ -2480,16 +2725,36 @@ export class OrchestratorDesk {
         throw new Error("Blocked by Protected Paths in Settings → Security.");
       }
       const surface = parseComputerSurface(step.options, step.target);
-      // Checked when it runs, not when it was planned: the person may have changed it since.
-      const blocked = computerUseBlocked(this.core.store.readSettings().computerUse, surface, computerGrantFor(action));
-      if (blocked) throw new Error(blocked);
+      const checkInput = () => {
+        if (signal?.aborted || this.runEpoch !== epoch) throw new Error("That plan is gone.");
+        const grants = this.core.store.readSettings().computerUse;
+        const blocked = computerUseBlocked(grants, surface, computerGrantFor(action)) ||
+          (computerLabel(step.target) && computerUseBlocked(grants, surface, "see"));
+        if (blocked) throw new Error(blocked);
+      };
+      checkInput();
+      // Don't switch windows for an input that is already known to be disallowed.
+      if (action === "focus-window" && turn.steps) {
+        const next = turn.steps[turn.steps.indexOf(step) + 1];
+        if (next?.kind === "computer") {
+          const nextAction = normalizeComputerAction(next.action);
+          const nextSurface = parseComputerSurface(next.options, next.target);
+          const grants = this.core.store.readSettings().computerUse;
+          const blocked = nextAction && (computerUseBlocked(grants, nextSurface, computerGrantFor(nextAction)) ||
+            (computerLabel(next.target) && computerUseBlocked(grants, nextSurface, "see")));
+          if (blocked) throw new Error(blocked);
+        }
+      }
+      if (action === "key" && parseOptions(step.options).bool("hyprWorkspace") && (await computer.capabilities()).compositor !== "hyprland") {
+        throw new Error("Desktop computer control is not available on this display session.");
+      }
       step.result = await computer.act({
         action,
         surface,
         target: step.target,
         prompt: step.prompt,
         ...(step.options ? { options: step.options } : {}),
-      });
+      }, checkInput);
       return;
     }
     if (step.kind === "start") {
@@ -2499,6 +2764,7 @@ export class OrchestratorDesk {
       // A saved agent works only in its allowed folders, as it does when started from Chat or a task.
       const agent = step.agentId ? this.core.store.getAgent(step.agentId) : null;
       if (step.agentId && !agent) throw new Error("That agent no longer exists.");
+      if (agent && agent.engine !== step.engineId) throw new Error("Pick an engine.");
       if (agent && !cwdAllowed(workspace.path, agent.places)) throw new Error(`${agent.name} is not allowed in ${workspace.name}.`);
       let workspaceId = workspace.id;
       let copyOf: { path: string; of: string } | null = null;
@@ -2530,7 +2796,7 @@ export class OrchestratorDesk {
       return;
     }
     if (step.kind === "inspect") {
-      const inspected = await this.inspect(step);
+      const inspected = await this.inspect(step, turn);
       step.result = inspected.summary;
       return;
     }
@@ -2716,7 +2982,7 @@ export class OrchestratorDesk {
     const fixerSession = fixerPtyId ? this.core.live.get(fixerPtyId) : undefined;
     const copies = this.copies.list();
     const copy = copies.find((item) => item.openedWorkspaceId === (fixerSession?.workspaceId ?? workspace.id));
-    const fixerHandle = fixerPtyId && copy ? this.messages.list().find((item) => item.ptyId === fixerPtyId) : undefined;
+    const fixerHandle = fixerPtyId && copy && copy.openedWorkspaceId === workspace.id ? this.messages.list().find((item) => item.ptyId === fixerPtyId) : undefined;
     const maxAttempts = fixerHandle ? retries + 1 : 1;
     let lastOutput = "";
     let lastCode: number | null = null;
@@ -2757,7 +3023,8 @@ export class OrchestratorDesk {
         const sent = await this.messages.tell({ fromPty: null, to: fixerHandle.handle, text: fixPrompt, fromPerson: true });
         if (!sent.ok || sent.delivered === "draft") break;
         const settled = await this.waitForChainedPty(fixerPtyId, epoch, turn);
-        if (!settled || this.runEpoch !== epoch || !this.conversation.turns.includes(turn)) return;
+        if (this.runEpoch !== epoch || !this.conversation.turns.includes(turn)) return;
+        if (!settled) break;
       }
     }
 
@@ -2822,8 +3089,12 @@ export class OrchestratorDesk {
    * routines, tasks, chats, runs), a copy's diff, a running CLI's screen and latest reply, or a
    * workspace's git state, branches and files, so Viby can diagnose, review and brainstorm with real facts.
    */
-  inspect(step: OrchestratorStep): Promise<{ summary: string; details: string; imagePath?: string }> {
-    return inspectOrchestratorStep(this.inspectDeps(), step);
+  inspect(step: OrchestratorStep, turn?: OrchestratorTurn): ReturnType<typeof inspectOrchestratorStep> {
+    const deps = this.inspectDeps();
+    if (turn && ["screen", "desktop", "app-ui", "browser-ui"].includes(step.action ?? "")) {
+      deps.computer = this.computerFor(turn);
+    }
+    return inspectOrchestratorStep(deps, step);
   }
 
   /**

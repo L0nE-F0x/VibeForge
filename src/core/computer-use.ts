@@ -8,6 +8,9 @@ export interface DesktopWindowInfo {
   class: string;
   title: string;
   workspace: string;
+  initialClass?: string;
+  initialTitle?: string;
+  hidden?: boolean;
   at: [number, number];
   size: [number, number];
   focused: boolean;
@@ -20,6 +23,7 @@ export interface DesktopMonitorInfo {
   x: number;
   y: number;
   scale: number;
+  workspace?: string;
   focused: boolean;
 }
 
@@ -52,10 +56,12 @@ export interface ComputerActionRequest {
 }
 
 export interface ComputerUseDriver {
+  /** Per-plan focus and capture state. Never persist a desktop handle in a conversation. */
+  newSession?(): ComputerUseDriver;
   capabilities(): Promise<ComputerUseCapabilities>;
   screenshot(opts?: { surface?: ComputerSurface; target?: string }): Promise<ScreenshotResult>;
   listWindows(): Promise<DesktopWindowInfo[]>;
-  act(req: ComputerActionRequest): Promise<string>;
+  act(req: ComputerActionRequest, checkInput?: () => void): Promise<string>;
 }
 
 /**
@@ -70,7 +76,9 @@ export function parseHyprctlMonitors(rawJson: string): DesktopMonitorInfo[] {
       if (!row || typeof row !== "object") continue;
       const r = row as Record<string, unknown>;
       if (typeof r.name !== "string" || typeof r.width !== "number" || typeof r.height !== "number") continue;
+      const ws = r.activeWorkspace as { name?: unknown } | undefined;
       out.push({
+        ...(typeof ws?.name === "string" ? { workspace: ws.name } : {}),
         name: r.name,
         width: r.width,
         height: r.height,
@@ -108,6 +116,9 @@ export function parseHyprctlClients(rawJson: string): DesktopWindowInfo[] {
       const focusHist = typeof r.focusHistoryID === "number" ? r.focusHistoryID : -1;
       out.push({
         address: r.address,
+        ...(typeof r.initialClass === "string" && r.initialClass ? { initialClass: r.initialClass } : {}),
+        ...(typeof r.initialTitle === "string" && r.initialTitle ? { initialTitle: r.initialTitle } : {}),
+        ...(r.hidden === true ? { hidden: true } : {}),
         class: typeof r.class === "string" ? r.class : "",
         title: typeof r.title === "string" ? r.title : "",
         workspace: wsName,
@@ -132,9 +143,14 @@ export function matchDesktopWindow(query: string, windows: readonly DesktopWindo
   if (exactAddr) return exactAddr;
   const lower = trimmed.toLowerCase();
   const exact = windows.filter((w) => w.title.toLowerCase() === lower || w.class.toLowerCase() === lower);
-  if (exact.length === 1) return exact[0];
-  const contains = windows.filter((w) => `${w.class} ${w.title}`.toLowerCase().includes(lower));
-  if (contains.length === 1) return contains[0];
+  if (exact.length) return exact.length === 1 ? exact[0] : null;
+  // Omarchy web apps often keep a stable initial title and a Chromium-style class as page titles change.
+  const aliases = (w: DesktopWindowInfo) => [w.initialTitle, w.initialClass, w.class.replace(/^chrome-([^/]+?)__.*$/i, "$1")]
+    .filter((name): name is string => Boolean(name)).map(name => name.toLowerCase());
+  const initial = windows.filter(w => aliases(w).includes(lower));
+  if (initial.length) return initial.length === 1 ? initial[0] : null;
+  const contains = windows.filter(w => [w.title.toLowerCase(), w.class.toLowerCase(), ...aliases(w)].some(name => name.includes(lower)));
+  if (contains.length) return contains.length === 1 ? contains[0] : null;
   return fuzzyMatchName(trimmed, windows, (w) => [w.title, w.class, `${w.class} ${w.title}`].filter(Boolean), true);
 }
 

@@ -6,6 +6,7 @@ import { PHONE_KEYS, sameMenu, screenMenu, type PhoneKeyName } from "../src/core
 import { buildDesk, COMPANION_RECENT_MS, deviceFor, deviceKeyHash, isCodingSession, newDeviceKey, shellForegroundEngine, tailText, type DeskPayload, type DeskRun } from "../src/core/companion.js";
 import { CompanionHttpError, startCompanionHttp, type CompanionActions, type CompanionHttp, type LaunchResult, type OrchestratorActions, type SessionPayload } from "../src/core/companion-http.js";
 import { buildPhoneOrchestrator, orchestratorDictationWords } from "../src/core/companion-orchestrator.js";
+import { mayTryLocal } from "../src/shared/orchestrator-reflex.js";
 import { planAnswer } from "../src/shared/plan-answer.js";
 import { describeError } from "../src/core/log.js";
 import { canOrchestrate } from "../src/core/orchestrator.js";
@@ -293,7 +294,7 @@ export function orchestratorFor(wire: Pick<CompanionWire, "service" | "canHear" 
             return;
           }
         }
-        if (trimmed.startsWith("/")) {
+        if (mayTryLocal(trimmed)) {
           void service.orchestratorQuickAct(text).then((acted) => {
             if (!acted.handled) return service.orchestratorAsk(text);
           }).catch((error: unknown) => wire.log(`Orchestrator, asked from the phone: ${describeError(error).split("\n")[0]}`));

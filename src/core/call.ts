@@ -1,3 +1,4 @@
+import { requestBody } from "../shared/orchestrator-intent.js";
 import { answerForms, CANCEL_WORDS, GO_WORDS, plainWords } from "../shared/plan-answer.js";
 import type { OrchestratorTurn, PlanConfirmed, VibyWord } from "../shared/orchestrator.js";
 import { teammateSummary } from "../shared/orchestrator-intel.js";
@@ -273,6 +274,25 @@ export function callWord(said: string): CallWord | null {
   return null;
 }
 
+/** Clear signs the microphone ended a clause before the person finished the request.
+ * Keep these local. In particular "tell Codex to" must not dispatch an empty instruction.
+ */
+export function unfinishedSpeech(text: string): boolean {
+  const body = requestBody(text).replace(/[,.:!…]+$/, "").trim();
+  if (!body || /[?]$/.test(body) || /^(?:tell me|use it|what(?:'s|’s| is) going on|is (?:it|this|that) on)$/i.test(body)) return false;
+  return /^(?:(?:can|could|would) you(?: please)?|i (?:want|need) you to|let['’]?s|what if|actually|i mean|(?:start|open|launch|ask|tell|use|have|switch to|go to|create|make|add)(?: the| a| an)?)$/i.test(body) ||
+    /^(?:please )?(?:(?:ask|tell|have) @?[\w-]+(?: (?:code|x|build))?|use @?(?:code ?x|claude(?: code)?|grok(?: build)?))$/i.test(body) ||
+    /\b(?:and then|and|then|to|using|with|for|from|in|into|on|called|named|instead of|but|because)(?: the| a| an)?$/i.test(body) &&
+      !/\b(?:turn|switch|put) .+ on$/i.test(body);
+}
+
+/** STT often adds a period at every silence, even inside an instruction. */
+export function joinSpeech(prefix: string, next: string): string {
+  const continuation = next.trim();
+  if (/^(?:scratch that|start over|never mind|forget that)\b/i.test(continuation)) return continuation;
+  return `${prefix.trim().replace(/(?:\.{1,3}|…)$/, "")} ${continuation}`;
+}
+
 const QUICK_SHOW = /^(?:(?:alright|all right|hey|ok|okay)[,.\s]+)?(?:(?:viby|vibey|vibe|maestro)[,.\s]+)?(?:please[,.\s]+)?(?:switch to|open up|open|show me|show)(?:\s+the)?\s+(.+?)(?:\s+(?:workspace|view|panel|page|tab))?(?:[,.\s]+please)?$/i;
 const COMPOUND = /\b(and|then|also|start|tell|ask|have|run|make|create|new|stop|close|kill|apply|discard|read|what|why|how|branch|copy|diff|file|in|with|for|on)\b/i;
 
@@ -346,6 +366,7 @@ export function echoes(heard: string, spoken: string): { echo: boolean; words: n
 // ------------------------------------------------------------------ what Viby says
 
 export interface CallLines {
+  going?: string;
   /** After a plan that waits: "Say go, or cancel." */
   sayGo: string;
   /** A plan with nothing said about it. */
@@ -379,8 +400,10 @@ export function waitingPlan(turns: readonly OrchestratorTurn[]): OrchestratorTur
 
 /** An answer as it is said out loud: its words, and how to answer a plan that waits for Go. */
 export function spokenAnswer(turn: OrchestratorTurn, lines: CallLines): string {
-  if (turn.problem) return lines.problem;
+  if (turn.problem || (turn.plan === "done" && turn.steps?.some(s => s.state === "failed" || s.state === "skipped"))) return lines.problem;
   const text = ((turn.confirmed && lines.confirmed?.(turn.confirmed)) || turn.text).trim();
+  // Keep terse plans silent. An action still in progress cannot be announced as a success.
+  if (turn.plan === "running" && text && lines.going && turn.steps?.some(s => s.state !== "done")) return lines.going;
   // A plan put back after a yes says itself how it runs: no "say go" after it.
   if (turn.plan === "waiting") return (turn.confirmed === "risky" || turn.confirmed === "read") && text ? text : `${text || lines.planReady} ${lines.sayGo}`;
   return text;
@@ -414,7 +437,7 @@ const aloud = (text: string) => text.replace(/\s+·\s+/g, ", ");
  * teammate summary of its answer (or the prompt it waits on), or the answer a read step fetched.
  */
 export function spokenWord(word: VibyWord, lines: WordLines, brief = false): string {
-  if (word.kind === "hangup") return "";
+  if (word.kind === "hangup" || word.kind === "problem") return "";
   if (word.kind === "note") {
     const who = { engine: word.note.engine, workspace: aloud(word.note.workspace) };
     if (word.note.kind === "waiting") {

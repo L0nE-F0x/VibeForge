@@ -121,6 +121,12 @@ export function parseComputerSurface(options: string | undefined, target?: strin
   return "desktop";
 }
 
+/** Explicit syntax keeps a mistyped coordinate from being interpreted as a label. */
+export function computerLabel(target: string | undefined): string | null {
+  const text = /^label:\s*([^\r\n\x00-\x1f]{1,100})$/i.exec(target?.trim() ?? "")?.[1].trim();
+  return text || null;
+}
+
 export function parseComputerCoordinates(raw: string | undefined): { x: number; y: number } | null {
   const text = (raw ?? "").trim();
   if (!text) return null;
@@ -191,7 +197,7 @@ export function computerStepIssue(step: { action?: string; target?: string; prom
   if (action === "screenshot" || action === "windows") return null;
   if (action === "focus-window") return (step.target || step.prompt || "").trim() ? null : "target";
   if (action === "click" || action === "double-click" || action === "right-click" || action === "move") {
-    return parseComputerCoordinates(step.target || step.prompt) ? null : "target";
+    return parseComputerCoordinates(step.target || step.prompt) || computerLabel(step.target) ? null : "target";
   }
   if (action === "drag") return parseComputerDrag(step.target || step.prompt) ? null : "target";
   if (action === "scroll") return parseComputerScroll(step.prompt || step.target) ? null : "prompt";
@@ -215,6 +221,8 @@ export function describeComputerStep(step: { action?: string; target?: string; p
   if (action === "click" || action === "double-click" || action === "right-click" || action === "move") {
     const coords = parseComputerCoordinates(step.target || step.prompt);
     const label = action === "move" ? "Move cursor" : action === "double-click" ? "Double-click" : action === "right-click" ? "Right-click" : "Click";
+    const text = computerLabel(step.target);
+    if (text) return `${label} “${text}”${surfSuffix}`;
     return `${label}${coords ? ` (${coords.x}, ${coords.y})` : ""}${surfSuffix}`;
   }
   if (action === "drag") {

@@ -2,6 +2,8 @@
 // (slash commands, Go/Cancel on a waiting plan, Undo, Mark reviewed, Remember, and deep-link navigation).
 // Pure and Node-free so desktop, voice calls, and phone companion share identical reflex logic.
 
+import { validateKeyCombo } from "./computer-use.js";
+import { discussionOnly, exactItem, namedWorker, requestBody } from "./orchestrator-intent.js";
 import { planAnswer } from "./plan-answer.js";
 import { cleanQuery, fuzzyMatchName } from "./orchestrator-fuzzy.js";
 import type { Looking, OrchestratorStepKind, PlanContext } from "./orchestrator.js";
@@ -12,6 +14,8 @@ export interface ReflexRawStep {
   target?: string;
   workspace?: string;
   agent?: string;
+  engine?: string;
+  name?: string;
   task?: string;
   prompt?: string;
   status?: string;
@@ -22,9 +26,10 @@ export type LocalReflex =
   | { kind: "plan-go" }
   | { kind: "plan-cancel" }
   | { kind: "new-thread" }
+  | { kind: "answer"; text: string }
   | {
       kind: "steps";
-      tag: "show" | "undo" | "reviewed" | "remember" | "stop-all" | "diagnostics" | "trust" | "routine-pause" | "theme";
+      tag: "show" | "undo" | "reviewed" | "remember" | "stop-all" | "diagnostics" | "trust" | "routine-pause" | "theme" | "start" | "task" | "computer" | "windows";
       label: string;
       rawSteps: ReflexRawStep[];
     };
@@ -183,6 +188,126 @@ function buildShowStep(rawTarget: string, context: PlanContext, looking?: Lookin
   return null;
 }
 
+export function inventoryQuestion(text: string): string | undefined {
+  const question = requestBody(text).toLowerCase().replace(/[?!.]+$/, "").trim();
+  if (/^(?:what(?:'s|’s| is) running(?: right now)?|(?:list|show) (?:my |the )?(?:running|active) clis)$/.test(question)) return "running";
+  return /^(?:(?:list|name) (?:my |the |all )?|what )(workspaces|agents|routines|clis|skills|tasks)(?: do i have| are available)?$/.exec(question)?.[1];
+}
+
+/** Only short, self-contained questions. Do not send terminal content or task bodies to speech. */
+function inventory(body: string, context: PlanContext): string | null {
+  const list = (what: string, names: string[]) =>
+    names.length ? `${what} (${names.length}): ${names.slice(0, 12).join(", ")}${names.length > 12 ? ` and ${names.length - 12} more` : ""}.` : `No ${what.toLowerCase()}.`;
+  if (context.unreadable?.length) return null;
+  switch (inventoryQuestion(body)) {
+    case "running": return list("Open CLIs", context.running.map(r => `${r.engine} in ${r.workspace} (${r.working ? "working" : r.waiting ? "waiting for input" : "quiet"})`));
+    case "clis": return list("Available CLIs", context.engines.filter(e => e.available).map(e => e.label));
+    case "workspaces": return list("Workspaces", context.workspaces.map(w => w.name));
+    case "agents": return list("Agents", (context.agents ?? []).map(a => `${a.name} (${a.engine})`));
+    case "tasks": return list("Tasks", (context.tasks ?? []).map(t => `${t.title} (${t.status})`));
+    case "skills": return list("Skills", (context.skills ?? []).map(s => s.name));
+    case "routines": return list("Routines", (context.routines ?? []).map(r => `${r.name} (${r.enabled ? "on" : "paused"})`));
+    default: return null;
+  }
+}
+
+/** Only explicit, single actions. Rich instructions, implicit targets and ambiguous names need planning. */
+function directAction(body: string, context: PlanContext, looking?: Looking | null): LocalReflex | null {
+  if (/[;?!\n]|\b(?:and|then|also|unless|if|or|except|instead|without|but)\b/i.test(body)) return null;
+  const start = /^(?:start|launch|open)\s+(.+?)\s+(?:in (?:the )?(.+?)(?: workspace)?|here)$/i.exec(body);
+  if (start) {
+    const worker = namedWorker(start[1], context);
+    const workspace = start[2] && !/^(?:this workspace|here)$/i.test(start[2])
+      ? exactItem(start[2], context.workspaces, w => [w.id, w.name])
+      : context.workspaces.find(w => w.id === looking?.workspaceId);
+    if (!worker || !workspace) return null;
+    if (!context.engines.some(e => e.id === worker.engineId && e.available)) {
+      return { kind: "answer", text: `${worker.label} is unavailable. Which CLI should I use?` };
+    }
+    return {
+      kind: "steps", tag: "start", label: `${worker.label} in ${workspace.name}`,
+      rawSteps: [{ kind: "start", engine: worker.engineId, agent: worker.agentId, workspace: workspace.id }],
+    };
+  }
+  const task = /^(?:add|create) (?:a )?task (?:called|named) ["“]?([^"”]{1,120})["”]?$/i.exec(body);
+  if (task && !/\b(?:in|under|for|assign|using|with|run|start)\b/i.test(task[1])) {
+    return { kind: "steps", tag: "task", label: task[1], rawSteps: [{ kind: "task", action: "create", name: task[1] }] };
+  }
+  const move = /^(?:mark|move) (?:the )?task (.+?) (?:as |to )?(done|to do|todo|review)$/i.exec(body);
+  if (move) {
+    const item = exactItem(move[1], context.tasks ?? [], t => [t.id, t.title]);
+    if (item) return { kind: "steps", tag: "task", label: item.title, rawSteps: [{ kind: "task", action: "status", target: item.id, status: move[2] }] };
+  }
+  return directComputerAction(body);
+}
+
+function directComputerAction(body: string): LocalReflex | null {
+  const focus = /^(?:focus|switch to) (?:the )?(?:window (?:named )?(.+)|(.+?) window)$/i.exec(body);
+  if (focus) {
+    const target = focus[1] || focus[2];
+    return { kind: "steps", tag: "computer", label: target, rawSteps: [{ kind: "computer", action: "focus-window", target, options: "surface=desktop" }] };
+  }
+  const workspace = /^(?:switch|go) to (?:the )?(?:omarchy|omachi|oh marchy|hyprland|hyperland|desktop) workspace (?:number )?(10|[1-9]|[a-z]+)$/i.exec(body);
+  if (workspace) {
+    const digit = Number(workspace[1]) || ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"].indexOf(workspace[1].toLowerCase()) + 1;
+    if (!digit) return null;
+    return { kind: "steps", tag: "computer", label: `workspace ${digit}`, rawSteps: [
+      { kind: "computer", action: "key", prompt: `Super+${digit % 10}`, options: "surface=desktop,hyprWorkspace=true" },
+    ] };
+  }
+  // Require a named surface. Never infer that a VibeForge project is a desktop window.
+  const scoped = /^(.+?) (?:on|in) (?:the )?(desktop|browser dock|vibe ?forge|[\p{L}\p{N} ._+-]{1,60} window)$/iu.exec(body);
+  if (scoped) {
+    const place = scoped[2].toLowerCase();
+    const surface = place === "browser dock" ? "browser" : /^vibe ?forge$/.test(place) ? "app" : "desktop";
+    const window = place.endsWith(" window") ? scoped[2].slice(0, -7).trim() : "";
+    const act = (step: Omit<ReflexRawStep, "kind">, label: string): LocalReflex => {
+      const rawSteps: ReflexRawStep[] = [];
+      if (window) rawSteps.push({ kind: "computer", action: "focus-window", target: window, options: "surface=desktop" });
+      rawSteps.push({ ...step, kind: "computer", options: `surface=${surface}` });
+      return { kind: "steps", tag: "computer", rawSteps, label };
+    };
+    const click = /^(click|double[ -]click|right[ -]click) (?:on )?(?:["“]([^"”]{1,100})["”]|([\p{L}\p{N}][\p{L}\p{N} _-]{0,59}))$/iu.exec(scoped[1]);
+    if (click) {
+      const label = click[2] || click[3];
+      if (!click[2] && /\b(?:in|on|at|after|before|when|please|while)\b/i.test(label)) return null;
+      return act({ action: click[1].toLowerCase().replace(" ", "-"), target: `label:${label}` }, label);
+    }
+    const key = /^press (.+)$/i.exec(scoped[1]);
+    if (key && validateKeyCombo(key[1])) return act({ action: "key", prompt: key[1] }, key[1]);
+    const type = /^type ["“]([^"”\r\n]{1,2000})["”]$/i.exec(scoped[1]);
+    if (type) return act({ action: "type", prompt: type[1] }, scoped[2]);
+    const scroll = /^scroll (up|down|left|right)(?: ([1-9]|1\d|20))?$/i.exec(scoped[1]);
+    if (scroll) {
+      const prompt = [scroll[1], scroll[2]].filter(Boolean).join(" ");
+      return act({ action: "scroll", prompt }, prompt);
+    }
+    return null;
+  }
+  return null;
+}
+
+/** A correction only changes the CLI on a single pending start. No additional instructions. */
+export function replacementCli(text: string): string | undefined {
+  const words = requestBody(text).replace(/[.!]+$/, "");
+  return /^(?:(?:actually|no|instead|i meant|i said)[, ]+)?(?:use |switch to )?([\w@-]+(?: [\w-]+){0,2}) instead$/i.exec(words)?.[1] ??
+    /^(?:actually|no|i meant|i said)[, ]+(?:use |switch to )?([\w@-]+(?: [\w-]+){0,2})$/i.exec(words)?.[1];
+}
+
+const WINDOWS = /^(?:(?:what|which) (?:desktop )?windows are open|(?:list|show me) (?:the |my )?(?:open |desktop )windows)[?!.]*$/i;
+const PRESENCE = /^(?:are you (?:still )?there|can you hear me|hello viby|hi viby)[?!.]*$/i;
+
+/** Reject obvious planner requests before doing any asynchronous context work. */
+export function mayTryLocal(text: string): boolean {
+  const body = requestBody(text);
+  if (body.startsWith("/") || planAnswer(text) || replacementCli(text) || PRESENCE.test(body) || WINDOWS.test(body)) return true;
+  if (discussionOnly(text) || /\b(?:and|then|also)\b/i.test(body) && !/^(?:remember|note)\b/i.test(body)) return false;
+  if (/^(?:focus|scroll|press|type|click|double[ -]click|right[ -]click)\b/i.test(body)) {
+    return Boolean(directComputerAction(body.replace(/[.!]+$/, "").trim()));
+  }
+  return /^(?:what(?:'s|’s)?|list|name|open|show|switch|go to|remember|note|undo|restore|put|mark|clear|pause|disable|turn off|change|set|start|launch|add|create|move)\b/i.test(body);
+}
+
 /**
  * Resolves crisp, unambiguous single-intent commands locally in 0ms without calling a planning CLI.
  * Returns `null` when the request is conversational, compound, uncertain, or requires LLM reasoning.
@@ -264,13 +389,13 @@ export function resolveLocalReflex(
     return null;
   }
 
-  // Questions always go to the LLM planner.
-  if (trimmed.includes("?")) return null;
-
-  const stripped = trimmed
-    .replace(/^(?:(?:hey|ok|okay|alright|all right|please)\s+)*(?:(?:viby|vibey|vibe|maestro)[,:\s]+)?/i, "")
-    .replace(/[.!]+$/, "")
-    .trim();
+  const body = requestBody(trimmed);
+  if (WINDOWS.test(body)) return { kind: "steps", tag: "windows", label: "Open windows", rawSteps: [{ kind: "inspect", action: "windows" }] };
+  if (PRESENCE.test(body)) return { kind: "answer", text: "I’m here." };
+  const answer = inventory(body, context);
+  if (answer) return { kind: "answer", text: answer };
+  if (trimmed.includes("?") || discussionOnly(trimmed)) return null;
+  const stripped = body.replace(/[.!]+$/, "").trim();
   if (!stripped) return null;
   const lower = stripped.toLowerCase();
 
@@ -304,11 +429,14 @@ export function resolveLocalReflex(
     return { kind: "steps", tag: "reviewed", label: "Mark all runs reviewed", rawSteps: [{ kind: "workbench", prompt: "mark-reviewed" }] };
   }
 
+  const direct = directAction(stripped, context, looking);
+  if (direct) return direct;
+
   // Deterministic routine pause & theme switch reflexes when unambiguous and non-compound
   if (!/\b(?:and|then|also)\b/i.test(stripped)) {
     const pauseRoutine = /^(?:pause|disable|turn off)\s+(?:the\s+)?routine\s+(.+)$/i.exec(stripped);
     if (pauseRoutine) {
-      const rt = findMatch(pauseRoutine[1], context.routines ?? [], (r) => [r.id, r.name]);
+      const rt = exactItem(pauseRoutine[1], context.routines ?? [], (r) => [r.id, r.name]);
       if (rt) {
         return { kind: "steps", tag: "routine-pause", label: rt.name, rawSteps: [{ kind: "routine", action: "disable", target: rt.id }] };
       }
@@ -333,8 +461,8 @@ export function resolveLocalReflex(
   }
 
   // Crisp navigation reflexes
-  const showMatch = /^(?:switch to|open up|open|show me|show|go to)\s+(.+)$/i.exec(stripped);
-  if (showMatch) {
+  const showMatch = /^(?:switch to|open up|open|show me|show|go to)\s+(.+?)(?:,?\s+please)?$/i.exec(stripped);
+  if (showMatch && !/\b(?:in|with|for|on|if|but|instead)\b/i.test(showMatch[1])) {
     const nav = buildShowStep(showMatch[1], context, looking);
     if (nav) return { kind: "steps", tag: "show", label: nav.label, rawSteps: [nav.step] };
   }

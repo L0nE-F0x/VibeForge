@@ -343,7 +343,9 @@ function call(opts: {
       },
     },
   };
+  let activeThreadId = "first";
   const service = {
+    orchestratorCallState: () => ({ turns, activeThreadId, copies: [] }),
     orchestratorView: () => ({ turns }),
     orchestratorCall: (listener: ((word: VibyWord) => void) | null) => {
       heard = listener;
@@ -400,6 +402,7 @@ function call(opts: {
   };
   return {
     instance,
+    switchThread: (id: string) => { activeThreadId = id; },
     turns,
     spoken,
     states,
@@ -864,6 +867,78 @@ describe("a call with Viby", () => {
     terse.instance.start();
     await terse.say();
     expect(terse.spoken).toEqual([]);
+  });
+
+  it("joins incomplete clauses before routing and clears partial requests at mute and hangup", async () => {
+    const desk = call({ hears: ["Use Code X.", "in Garden to", "fix API.md.", "tell Ada to", "show tasks", "start Codex in", "what's running?"] });
+    desk.instance.start();
+    await desk.say();
+    await desk.say();
+    expect(desk.asked).toEqual([]);
+    expect(desk.spoken).toEqual([]);
+    await desk.say();
+    expect(desk.asked).toEqual(["Use Code X in Garden to fix API.md."]);
+    await desk.say();
+    desk.instance.mute(true);
+    desk.instance.mute(false);
+    await desk.say();
+    expect(desk.asked.at(-1)).toBe("show tasks");
+    await desk.say();
+    const oldEar = desk.events();
+    desk.instance.stop();
+    desk.instance.start();
+    oldEar?.heard(tone(1));
+    await desk.say();
+    expect(desk.asked.at(-1)).toBe("what's running?");
+    desk.instance.stop();
+  });
+
+  it("drops an old transcript after a thread switch or a mute and unmute during transcription", async () => {
+    const desk = call({ hears: ["open tasks", "click Send", "what is going on"] });
+    desk.instance.start();
+    const first = desk.say();
+    desk.switchThread("second");
+    await first;
+    const second = desk.say();
+    desk.instance.mute(true);
+    desk.instance.mute(false);
+    await second;
+    expect(desk.asked).toHaveLength(0);
+    await desk.say();
+    expect(desk.asked).toEqual(["what is going on"]);
+    desk.instance.stop();
+  });
+
+  it("does not approve an intervening plan with a word completing a fragment", async () => {
+    const desk = call({ hears: ["Tell Codex to", "Go.", "cancel"] });
+    desk.instance.start();
+    await desk.say();
+    desk.turns.push(turn({ plan: "waiting", steps: [] }));
+    await desk.say();
+    expect(desk.ran).toEqual([]);
+    expect(desk.asked).toEqual([]);
+    await desk.say();
+    expect(desk.cancelled).toHaveLength(1);
+    desk.instance.stop();
+  });
+
+  it("keeps speech that ends while an interrupted planner is still exiting", async () => {
+    const desk = call({ hears: ["review the docs", "Actually, use Codex instead."], detects: true, cancelsEcho: true });
+    const service = (desk.instance as unknown as { opts: { service: () => Record<string, unknown> } }).opts.service();
+    const ask = service.orchestratorAsk as (text: string, looking: unknown) => Promise<void>;
+    let release!: () => void;
+    service.orchestratorAsk = (text: string, looking: unknown) =>
+      text === "review the docs" ? new Promise<void>(resolve => { release = resolve; }) : ask(text, looking);
+    desk.instance.start();
+    desk.hear();
+    await until(() => desk.instance.get().phase === "thinking");
+    desk.events()?.level(0.6, true, 320);
+    desk.hear();
+    expect(desk.asked).toEqual([]);
+    release();
+    await until(() => desk.asked.length === 1);
+    expect(desk.asked).toEqual(["Actually, use Codex instead."]);
+    desk.instance.stop();
   });
 
   it("lets the person barge in while Viby is still thinking", async () => {

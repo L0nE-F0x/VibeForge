@@ -516,6 +516,36 @@ describe("Viby next-level capabilities", () => {
     expect(failTurn.checks?.find((c) => c.kind === "verify")?.summary).toBe("Exit 2");
   });
 
+  it("verifies the requested parallel copy even without after, and fails if the fixer gets stuck", async () => {
+    const ctx = withPlanner([{ say: "Checking", steps: [
+      { kind: "start", engine: "claude", workspace: "shop", branch: "docs", prompt: "docs" },
+      { kind: "start", engine: "claude", workspace: "garden", branch: "ui", prompt: "ui" },
+      { kind: "verify", workspace: "shop", prompt: "npm test", options: "retries=1" },
+    ] }]);
+    ctx.svc.addWorkspace(gitRepo());
+    ctx.svc.addWorkspace(gitRepo("garden"));
+    const desk = ctx.svc.orchestrator;
+    desk.chainIdleMs = 30;
+    desk.chainMaxWaitMs = 500;
+    const checked: string[] = [];
+    ctx.host.screen = async () => checked.length ? "Do you trust the files in this folder?" : "";
+    desk.verifyRunner = async (_cmd, cwd) => {
+      checked.push(cwd);
+      return { code: 1, output: "FAIL", timedOut: false };
+    };
+    await ctx.svc.orchestratorAsk("launch both and check the shop changes");
+    const last = () => ctx.svc.orchestratorView().turns.findLast(t => t.steps?.length)!;
+    expect(last().steps?.[2].after).toBe(true);
+    await ctx.svc.orchestratorRun(last().id);
+    const [shop, garden, verify] = last().steps!;
+    expect(shop.openedWorkspaceId).toBeTruthy();
+    expect(verify.workspaceId).toBe(shop.openedWorkspaceId);
+    expect(verify.workspaceId).not.toBe(garden.openedWorkspaceId);
+    expect(checked).toEqual([ctx.svc.listWorkspaces().workspaces.find(w => w.id === shop.openedWorkspaceId)?.path]);
+    expect(verify.state).toBe("failed");
+    expect(last().checks?.at(-1)).toMatchObject({ summary: "Exit 1", ptyId: shop.ptyId });
+  });
+
   it("streams TTS sentence-by-sentence and reads Copilot & OpenCode session logs with prompt disambiguation", async () => {
     const chunks = splitForSpeech("First sentence is quick. Second sentence gives detail. Third sentence finishes cleanly.");
     expect(chunks.length).toBeGreaterThanOrEqual(1);

@@ -363,6 +363,10 @@ export class TeamService extends ServiceCore {
 
   // ---------------------------------------------------------------- the Orchestrator
 
+  orchestratorCallState() {
+    return this.orchestrator.callState();
+  }
+
   orchestratorView(): OrchestratorView {
     return this.orchestrator.view();
   }
