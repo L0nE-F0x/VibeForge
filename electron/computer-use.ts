@@ -721,14 +721,25 @@ export class HyprlandWaylandDriver implements ComputerUseDriver {
   private async keyboardOp(action: "type" | "key", value: string, checkInput?: () => void): Promise<void> {
     if (action === "type") {
       if (!value || value.length > 2000) throw new Error("Unsupported action.");
-    } else if (!validateKeyCombo(value)) {
-      throw new Error("Unsupported action.");
     }
+    const combo = action === "key" ? validateKeyCombo(value) : null;
+    if (action === "key" && !combo) throw new Error("Unsupported action.");
 
-    const wtype = this.bin("wtype");
-    const ydo = this.bin("ydotool");
-    const dotool = this.bin("dotool");
+    // Hyprland can match compositor bindings by physical keycode. wtype assigns
+    // code 1 to its first keysym, so even Super+Space can fire Super+Escape.
+    // Keep text and application keys on wtype, but never retry Super through it.
+    const shortcut = combo?.modifiers.includes("super");
+    const wtype = shortcut ? null : this.bin("wtype");
+    const hyprctl = shortcut ? this.bin("hyprctl") : null;
+    const python = hyprctl && this.uinputOk() ? this.bin("python3") : null;
+    // The helper accepts ydotool's numeric key events. Pick only one device for
+    // a Super chord: a replay after a partial failure could undo a toggle.
+    const ydo = python ?? this.bin("ydotool");
+    const dotool = shortcut && ydo ? null : this.bin("dotool");
     if (!wtype && !ydo && !dotool) {
+      if (shortcut) {
+        throw missingToolError("Super shortcut", "physical keycodes require python3 with hyprctl and writable /dev/uinput, ydotool or dotool", installHintFor(["ydotool"], this.pkgMgr()));
+      }
       throw missingToolError("keyboard input", "missing binary (checked wtype, ydotool, dotool)", installHintFor(["wtype"], this.pkgMgr()));
     }
 
@@ -755,7 +766,8 @@ export class HyprlandWaylandDriver implements ComputerUseDriver {
       if (args) {
         await beforeInput();
         try {
-          await this.exec(ydo, args);
+          if (python && hyprctl) await this.exec(python, ["-I", "-c", UINPUT_HELPER_SCRIPT, "key", hyprctl, ...args.slice(1)]);
+          else await this.exec(ydo, args);
           return;
         } catch (err) {
           failures.push((action === "type" ? typingFailure(ydo, err) : wrapExecError(ydo, args, err)).message);

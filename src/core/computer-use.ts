@@ -559,7 +559,8 @@ export function appendComputerHint(message: string, hint: string): string {
 
 /**
  * Isolated Python 3 helper using `/dev/uinput` (`python3 -I -c <script> <op> <arg1>`),
- * emitting mouse clicks, press/release, or scroll events without shell interpolation.
+ * emitting pointer events or a single shortcut without shell interpolation.
+ * For "key", pass hyprctl's path and the evdev events from buildYdotoolKeyArgs.
  */
 export const UINPUT_HELPER_SCRIPT = `
 import fcntl, os, struct, sys, time
@@ -574,26 +575,46 @@ BTN_LEFT, BTN_RIGHT, BTN_MIDDLE = 0x110, 0x111, 0x112
 REL_X, REL_Y, REL_HWHEEL, REL_WHEEL = 0, 1, 6, 8
 
 op = sys.argv[1]
-arg = int(sys.argv[2]) if len(sys.argv) > 2 else 1
+keyboard = op == "key"
+arg = int(sys.argv[2]) if not keyboard and len(sys.argv) > 2 else 1
+name = "vibeforge-keyboard-" + str(os.getpid()) if keyboard else "vibeforge-pointer"
 fd = os.open("/dev/uinput", os.O_WRONLY | os.O_NONBLOCK)
 try:
-    for bit in (EV_SYN, EV_KEY, EV_REL):
+    for bit in (EV_SYN, EV_KEY):
         fcntl.ioctl(fd, UI_SET_EVBIT, bit)
-    for k in (BTN_LEFT, BTN_RIGHT, BTN_MIDDLE):
+    for k in (range(1, 128) if keyboard else (BTN_LEFT, BTN_RIGHT, BTN_MIDDLE)):
         fcntl.ioctl(fd, UI_SET_KEYBIT, k)
-    for r in (REL_X, REL_Y, REL_HWHEEL, REL_WHEEL):
-        fcntl.ioctl(fd, UI_SET_RELBIT, r)
-    setup = struct.pack("=HHHH80sI", 0x03, 0x1234, 0x5678, 1, b"vibeforge-pointer", 0)
+    if not keyboard:
+        fcntl.ioctl(fd, UI_SET_EVBIT, EV_REL)
+        for r in (REL_X, REL_Y, REL_HWHEEL, REL_WHEEL):
+            fcntl.ioctl(fd, UI_SET_RELBIT, r)
+    setup = struct.pack("=HHHH80sI", 0x03, 0x1234, 0x5678, 1, name.encode(), 0)
     fcntl.ioctl(fd, UI_DEV_SETUP, setup)
     fcntl.ioctl(fd, UI_DEV_CREATE)
-    time.sleep(0.06)
+    if not keyboard:
+        time.sleep(0.06)
 
     def emit(t, c, v):
         os.write(fd, struct.pack("=qqHHi", 0, 0, t, c, v))
     def syn():
         emit(EV_SYN, 0, 0)
 
-    if op in ("click", "double-click", "right-click"):
+    if keyboard:
+        import json, subprocess
+        # Creation can finish before the compositor starts listening.
+        deadline = time.monotonic() + 1
+        while True:
+            devices = subprocess.check_output([sys.argv[2], "-j", "devices"], timeout=1)
+            if any(k.get("name") == name for k in json.loads(devices)["keyboards"]):
+                break
+            if time.monotonic() >= deadline:
+                raise RuntimeError("Hyprland did not register the shortcut keyboard")
+            time.sleep(0.02)
+        for event in sys.argv[3:]:
+            code, state = map(int, event.split(":"))
+            emit(EV_KEY, code, state); syn()
+            time.sleep(0.012)
+    elif op in ("click", "double-click", "right-click"):
         btn = BTN_RIGHT if op == "right-click" else BTN_LEFT
         count = 2 if op == "double-click" else 1
         for i in range(count):
