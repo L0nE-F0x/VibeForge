@@ -19,6 +19,7 @@ export interface VibyTurnMetric {
   totalMs: number;
   contextMs?: number;
   plannerMs?: number;
+  plannerCalls?: number;
   executionMs?: number;
   outcome: VibyTurnOutcome;
   stepKinds: string[];
@@ -110,7 +111,7 @@ export class VibyDiagnostics {
       const who = [m.engineId, m.model].filter(Boolean).join("/") || m.source;
       const flags = [m.warmSession ? "warm" : "", m.repaired ? "repaired" : "", m.failedSteps ? `${m.failedSteps} failed` : ""].filter(Boolean);
       const kinds = m.stepKinds.length ? ` [${m.stepKinds.join(",")}]` : "";
-      const timing = typeof m.plannerMs === "number" ? `${m.totalMs}ms (plan ${m.plannerMs}ms)` : `${m.totalMs}ms`;
+      const timing = typeof m.plannerMs === "number" ? `${m.totalMs}ms (context ${m.contextMs ?? 0}ms, plan ${m.plannerMs}ms, calls ${m.plannerCalls ?? 1})` : `${m.totalMs}ms`;
       return `- ${m.at} [${m.source}] ${who}: ${m.outcome} in ${timing}${flags.length ? ` (${flags.join(", ")})` : ""}${kinds}`;
     });
     return [header, ...lines].join("\n");
@@ -120,5 +121,5 @@ export class VibyDiagnostics {
 /** Single-line privacy-safe diagnostic summary suitable for `vibeforge.log`. */
 export function formatDiagnosticsLogLine(metric: VibyTurnMetric): string {
   const who = [metric.engineId, metric.model].filter(Boolean).join("/") || "none";
-  return `Viby [${metric.source}] engine=${who} outcome=${metric.outcome} totalMs=${metric.totalMs}${typeof metric.plannerMs === "number" ? ` plannerMs=${metric.plannerMs}` : ""} warm=${metric.warmSession ? 1 : 0} repaired=${metric.repaired ? 1 : 0} steps=${metric.stepKinds.length} failed=${metric.failedSteps}${metric.errorKind ? ` err=${metric.errorKind}` : ""}`;
+  return `Viby [${metric.source}] engine=${who} outcome=${metric.outcome} totalMs=${metric.totalMs}${typeof metric.plannerMs === "number" ? ` plannerMs=${metric.plannerMs}` : ""}${metric.plannerCalls !== undefined ? ` calls=${metric.plannerCalls} contextMs=${metric.contextMs ?? 0}` : ""} warm=${metric.warmSession ? 1 : 0} repaired=${metric.repaired ? 1 : 0} steps=${metric.stepKinds.length} failed=${metric.failedSteps}${metric.errorKind ? ` err=${metric.errorKind}` : ""}`;
 }

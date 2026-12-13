@@ -143,6 +143,7 @@ describe("Computer-use shared parsers and validation", () => {
     );
     expect(clients).toHaveLength(2);
     expect(matchDesktopWindow("Firefox", clients)?.address).toBe("0xaaa");
+    expect(matchDesktopWindow("Firefox", [...clients, { ...clients[0], address: "0xabc" }])).toBeNull();
     expect(matchDesktopWindow("firefx", clients)?.address).toBe("0xaaa");
     expect(matchDesktopWindow("0xbbb", clients)?.address).toBe("0xbbb");
 
@@ -355,6 +356,7 @@ describe("Computer-use Electron drivers (Hyprland, X11, AppUI, Fallback)", () =>
     const calls: Array<{ file: string; args: string[]; input?: string }> = [];
     const bins = new Set(["hyprctl", "grim", "wtype", "python3"]);
     let failAddrWithNotFound = false;
+    let focused = false;
 
     const driver = new HyprlandWaylandDriver({
       dataRoot,
@@ -377,7 +379,7 @@ describe("Computer-use Electron drivers (Hyprland, X11, AppUI, Fallback)", () =>
                 workspace: { id: 1, name: "1" },
                 at: [12, 12],
                 size: [2024, 1104],
-                focusHistoryID: 2,
+                focusHistoryID: focused ? 0 : 2,
                 mapped: true,
               },
             ]),
@@ -388,6 +390,7 @@ describe("Computer-use Electron drivers (Hyprland, X11, AppUI, Fallback)", () =>
           return { stdout: JSON.stringify([{ name: "DP-1", width: 2560, height: 1440, x: 0, y: 0, scale: 1.25, focused: true }]), stderr: "" };
         }
         if (file.endsWith("hyprctl") && args[0] === "dispatch") {
+          if (args[1].includes("hl.dsp.focus({ window")) focused = true;
           if (failAddrWithNotFound && args[1].includes("address:0x55807b1a32d0")) {
             return { stdout: "warning: =[C]:-1: hl.focus: window not found\n", stderr: "" };
           }
@@ -517,6 +520,7 @@ describe("Computer-use Electron drivers (Hyprland, X11, AppUI, Fallback)", () =>
     const calls: Array<{ file: string; args: string[] }> = [];
     const bins = new Set(["hyprctl", "grim", "wtype", "python3"]);
     let docsAt: [number, number] = [2148, 120];
+    let docsClosed = false;
     const driver = new HyprlandWaylandDriver({
       dataRoot: tempDir(),
       getAppWebContents: () => null,
@@ -527,7 +531,7 @@ describe("Computer-use Electron drivers (Hyprland, X11, AppUI, Fallback)", () =>
         calls.push({ file, args });
         if (file.endsWith("hyprctl") && args[1] === "clients") {
           return {
-            stdout: JSON.stringify([{ address: "0x77", class: "firefox", title: "Docs", workspace: { name: "2" }, at: docsAt, size: [800, 600], focusHistoryID: 0 }]),
+            stdout: JSON.stringify(docsClosed ? [] : [{ address: "0x77", class: "firefox", title: "Docs", workspace: { name: "2" }, at: docsAt, size: [800, 600], focusHistoryID: 0 }]),
             stderr: "",
           };
         }
@@ -549,11 +553,17 @@ describe("Computer-use Electron drivers (Hyprland, X11, AppUI, Fallback)", () =>
 
     const shot = await driver.screenshot({ surface: "desktop", target: "Docs" });
     expect(shot.details).toContain("measured from the window's top-left corner (scale 1.25)");
+    expect(shot).toMatchObject({ width: 1000, height: 750 });
+    expect(calls.filter(c => c.file.endsWith("hyprctl"))).toHaveLength(2);
+    await expect(driver.screenshot({ surface: "desktop", target: "Missing Window" })).rejects.toThrow("No open window");
+    expect(calls.filter(c => c.file.endsWith("grim"))).toHaveLength(1);
     // 500,250 in a 1.25x picture of the window is 400,200 inside it, so 2548,320 on the desktop.
     await driver.act({ action: "click", surface: "desktop", target: "500,250", prompt: "" });
     // The window moved after the screenshot: the click follows it.
     docsAt = [2248, 220];
     await driver.act({ action: "click", surface: "desktop", target: "500,250", prompt: "" });
+    docsClosed = true;
+    await expect(driver.act({ action: "click", surface: "desktop", target: "500,250", prompt: "" })).rejects.toThrow("No open window");
     // Explicit desktop coordinates are left alone.
     await driver.act({ action: "click", surface: "desktop", target: "30,40", prompt: "", options: "coords=logical" });
     // A whole-screen screenshot measures from the monitor again.
@@ -580,6 +590,8 @@ describe("Computer-use Electron drivers (Hyprland, X11, AppUI, Fallback)", () =>
     // Each of these said "Desktop computer control is not available on this display session."
     expect(await x11.act({ action: "wait", surface: "desktop", target: "", prompt: "10ms" })).toBe("Waited 10ms.");
     expect(await x11.act({ action: "windows", surface: "desktop", target: "", prompt: "" })).toBe("2 windows open.");
+    await expect(x11.screenshot({ surface: "desktop", target: "Docs" })).rejects.toThrow("Unsupported");
+    expect(calls.some(call => call.startsWith("import "))).toBe(false);
     expect(await x11.act({ action: "screenshot", surface: "desktop", target: "", prompt: "" })).toContain("Captured X11 desktop");
     await x11.act({ action: "scroll", surface: "desktop", target: "640,360", prompt: "down 2" });
     await x11.act({ action: "scroll", surface: "desktop", target: "", prompt: "left" });

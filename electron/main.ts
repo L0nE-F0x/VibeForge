@@ -208,6 +208,10 @@ const notify = desktopNotifier(ctx, security);
 const desktopComputer = guardComputerUseDriver(
   createComputerUseDriver({
     dataRoot: roots.dataRoot,
+    language: () => {
+      const choice = ctx.service?.getSettings().language ?? "system";
+      return choice === "system" ? app.getLocale() : choice;
+    },
     getAppWebContents: () => (ctx.win && !ctx.win.isDestroyed() ? ctx.win.webContents : null),
     getBrowserWebContents: () => dock.activeWebContents(),
     focusAppWindow: () => focusWindow(),

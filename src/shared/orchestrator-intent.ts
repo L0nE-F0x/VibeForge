@@ -1,0 +1,94 @@
+import type { OrchestratorStep, PlanContext } from "./orchestrator.js";
+import { canonicalizeName, squashName } from "./orchestrator-fuzzy.js";
+
+/** Keep the original payload (including case, punctuation and paths) out of name normalization. */
+export function requestBody(text: string): string {
+  return text.trim().replace(/^(?:(?:hey|ok|okay|alright|all right|please|viby|vibey|vibe|maestro)[,:.\s]+)+/i, "").trim();
+}
+
+/** A question about doing something is different from a polite imperative ("can you open…?"). */
+export function discussionOnly(text: string): boolean {
+  const body = requestBody(text);
+  const discussion = /^(?:(?:let['’]?s|can we|could we|can you|could you|i want to|i['’]?d like to)\s+)?(?:just\s+)?(?:brainstorm|discuss|talk (?:about|through)|think (?:about|through|out loud)|explain|imagine|suppose|walk me through)\b/i;
+  const question = /^(?:what (?:if|would|happens)|how (?:would|could|should|can i|do i|do we)|should (?:i|we)|why (?:did|would|should|are|is)|is it possible|can (?:i|we)|could (?:i|we))\b/i;
+  const wait = /\b(?:just (?:thinking|talking|discussing|brainstorming|asking)|(?:don['’]?t|do not) (?:do (?:it|anything|that)|act|execute|make (?:any )?changes)|no (?:changes|actions?|execution) (?:yet|please)|discussion only)\b/i;
+  return discussion.test(body) || question.test(body) || wait.test(body) ||
+    /^(?:hold (?:on|off)|wait(?: a (?:minute|moment|second))?(?=[,.! ]*$)|don['’]?t|do not)\b(?!.*[,;] (?:use|start|launch) )/i.test(body);
+}
+
+/** Ordinary questions may need a live read. Do not execute a suggested change as part of the answer. */
+export function informationOnly(text: string): boolean {
+  return /^(?:what(?:['’]s| (?:is|are|does|did|was|were))|how (?:does|did|is|many)|which|where (?:is|are)|who (?:is|did))\b/i.test(requestBody(text));
+}
+
+export function exactItem<T>(query: string, items: readonly T[], names: (item: T) => string[]): T | undefined {
+  const clean = query.trim().replace(/^@/, "").toLowerCase();
+  const matches = items.filter(item => names(item).some(name => name.toLowerCase() === clean));
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+type Worker = { engineId: string; agentId?: string; label: string };
+
+/** Exact ids and labels, plus known spoken CLI spellings. Never guess a worker by substring. */
+export function namedWorker(query: string, context: PlanContext): Worker | undefined {
+  const agentOnly = /^agent\s+/i.test(query);
+  const cliOnly = /^cli\s+/i.test(query);
+  const name = query.replace(/^(?:agent|cli)\s+/i, "");
+  const agent = exactItem(name, context.agents ?? [], a => [a.id, a.name]);
+  if (!agentOnly) {
+    const exact = exactItem(name, context.engines, e => [e.id, e.label]);
+    if (exact) return { engineId: exact.id, label: exact.label };
+    if (agent && !cliOnly) return { engineId: agent.engine, agentId: agent.id, label: agent.name };
+    const key = canonicalizeName(name);
+    const matches = context.engines.filter(e => [e.id, e.label].some(n => canonicalizeName(n) === key));
+    const engine = matches.length === 1 ? matches[0] : null;
+    if (engine) return { engineId: engine.id, label: engine.label };
+    // An absent CLI must not turn into another CLI via a default or a similarly named agent.
+    if (["codex", "claude", "grok", "agy"].includes(key)) return { engineId: key, label: name };
+  }
+  if (agent && !cliOnly) return { engineId: agent.engine, agentId: agent.id, label: agent.name };
+  return undefined;
+}
+
+/** Look for a selection in a worker position, never in quoted instructions, paths or screen text. */
+export function requestedWorker(text: string, context: PlanContext): Worker | undefined {
+  const body = requestBody(text).replace(/[.!?]+$/, "");
+  const corrected = /(?:^|[,.!?]\s+|\s+)(?:actually|no|i meant|i mean)[, ]+((?:use|start|ask|tell|launch) .+)$/i.exec(body);
+  const command = (corrected?.[1] ?? body)
+    .replace(/^(?:don['’]?t|do not) use [^,]+,\s*/i, "")
+    .replace(/^(?:(?:actually|no|instead|sorry|i mean|i meant|i said)[,\s]+)+/i, "")
+    .replace(/^(?:(?:can|could|would) you|i (?:want|need) you to)\s+(?:please\s+)?/i, "");
+  const lead = /^(?:start|open|launch|use|ask|tell|have|get|run|i want|i need|send (?:this|it) to)\s+(.+)$/i.exec(command);
+  const trailing = /\s+(?:using|with|via)\s+([\w@ -]+)$/i.exec(command);
+  const correction = command !== body || /\s+instead$/i.test(body);
+  const name = lead?.[1] ?? trailing?.[1] ?? (correction || /^@|^[^,]+,/.test(command) ? command : "");
+  if (!name || /\b(?:as (?:my |the )?(?:default|planner)|and (?:then )?(?:start|use|open|ask|tell|have|launch))\b/i.test(name)) return;
+  const candidate = name.split(/[,.:]|\s+(?:in|on|here|to|for|at|with|instead|not|and|then|please)\b/i, 1)[0];
+  if (!candidate || /^(?:and|or|then|plus)\b/i.test(name.slice(candidate.length).trim())) return;
+  if (/^["'“`]/.test(candidate)) return;
+  return namedWorker(candidate, context);
+}
+
+/** A conflicting saved agent, existing session or chat cannot be silently retargeted. */
+export function conflictsWithWorker(step: OrchestratorStep, worker: Worker, context: PlanContext): boolean {
+  const matches = (engine: string | undefined, agent?: string | null) =>
+    engine === worker.engineId && (worker.agentId ? worker.agentId === agent : !agent);
+  if (step.kind === "start") return !matches(step.engineId, step.agentId);
+  if (step.kind === "tell") {
+    const run = context.running.find(r => r.id === step.target);
+    if (!run) return true;
+    return !matches(run.engineId ?? namedWorker(run.engine, context)?.engineId, run.agentId);
+  }
+  if (step.kind === "chat" && step.action === "create") return !matches(step.engineId, step.agentId);
+  if (step.kind === "chat" && step.action === "send") {
+    const chat = context.chats?.find(c => c.id === step.target);
+    const agent = context.agents?.find(a => a.id === step.agentId);
+    return !matches(chat?.engine ?? agent?.engine, chat?.agentId ?? agent?.id);
+  }
+  if (step.kind === "task" && ["create-run", "run", "continue"].includes(step.action || "run")) {
+    const id = step.agentId || context.tasks?.find(t => t.id === step.target)?.agentId;
+    return !matches(context.agents?.find(a => a.id === id)?.engine, id);
+  }
+  if (step.kind === "settings" && ["defaultengine", "vibyplanner", "viby", "vibyengine"].includes(squashName(step.target))) return true;
+  return false;
+}

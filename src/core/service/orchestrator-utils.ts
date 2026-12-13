@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { cutText } from "../../shared/text.js";
 import { runGit } from "../git.js";
-import type { OrchestratorStep, PlanContext } from "../orchestrator.js";
+import { plannerLibrary, type OrchestratorStep, type PlanContext } from "../orchestrator.js";
 import type { ApplyResult } from "../worktrees.js";
 
 /** The size a terminal starts at before its pane in Code resizes it. */
@@ -126,6 +126,8 @@ export function formatApplyResult(result: ApplyResult, cleanLabel: string): stri
 /** Compact fingerprint of workspaces, live sessions, and review copies so cached planners hear deltas. */
 export function liveStateFingerprint(context: PlanContext): string {
   return JSON.stringify([
+    context.defaultEngine,
+    context.engines.map(({ id, label, available }) => [id, label, available]),
     context.workspaces.map((w) => `${w.id}:${w.name}:${w.folder}:${w.git}`),
     context.running.map((r) => `${r.id}:${r.engine}:${r.workspace}:${r.working ? 1 : 0}:${r.waiting ?? ""}:${r.branch ?? ""}:${r.asked ?? ""}`),
     (context.copies ?? []).map((c) => `${c.id}:${c.name}:${c.branch}:${c.workspace}`),
@@ -143,40 +145,25 @@ export function formatLiveUpdate(context: PlanContext): string {
         .join("; ")
     : "none";
   const copies = context.copies?.length ? context.copies.map((c) => `${c.id} (${c.name}, ${c.branch} from ${c.workspace})`).join(", ") : "none";
-  return `(Updated live state:\n- Workspaces: ${workspaces}\n- Running: ${running}\n- Copies waiting for review: ${copies})`;
+  const clis = context.engines.filter(e => e.available).map(e => `${e.id} (${e.label})${context.defaultEngine === e.id ? " [default]" : ""}`).join(", ");
+  return `(Updated live state:\n- Available CLIs: ${clis || "none"}\n- Workspaces: ${workspaces}\n- Running: ${running}\n- Copies waiting for review: ${copies})`;
 }
 
 /** Compact fingerprint of saved library items so a resumed planner notices changes between turns. */
 export function libraryFingerprint(context: PlanContext): string {
-  return JSON.stringify([
-    (context.agents ?? []).map((a) => `${a.id}:${a.name}:${a.engine}:${(a.places ?? []).length}:${(a.skills ?? []).join(",")}:${a.allowRoutines ?? true}`),
-    (context.skills ?? []).map((s) => `${s.id}:${s.name}:${(s.agents ?? []).join(",")}`),
-    (context.routines ?? []).map((r) => `${r.id}:${r.name}:${r.schedule}:${r.enabled}:${r.agentId ?? ""}`),
-    (context.tasks ?? []).map((t) => `${t.id}:${t.title}:${t.status}:${t.agentId ?? ""}:${t.workspaceId ?? ""}:${t.hasCopy ?? false}`),
-    (context.chats ?? []).map((c) => `${c.id}:${c.title}:${c.engine}:${c.agentId ?? ""}`),
-  ]);
+  // Store only a digest in the conversation, never a second copy of the library.
+  return createHash("sha256").update(formatLibraryUpdate(context)).digest("hex").slice(0, 16);
 }
 
 export function formatLibraryUpdate(context: PlanContext): string {
-  const lines: string[] = [];
-  lines.push(
-    context.agents?.length
-      ? `- Agents: ${context.agents.map((a) => `${a.id} ("${a.name}", ${a.engine})`).join(", ")}`
-      : "- Agents: none",
-  );
-  if (context.skills?.length) {
-    lines.push(`- Skills: ${context.skills.map((s) => `${s.id} ("${s.name}")`).join(", ")}`);
-  }
-  if (context.routines?.length) {
-    lines.push(`- Routines: ${context.routines.map((r) => `${r.id} ("${r.name}", ${r.schedule}, ${r.enabled ? "on" : "paused"})`).join(", ")}`);
-  }
-  if (context.tasks?.length) {
-    lines.push(`- Tasks: ${context.tasks.map((t) => `${t.id} ("${t.title}", ${t.status})`).join(", ")}`);
-  }
-  if (context.chats?.length) {
-    lines.push(`- Chats: ${context.chats.map((c) => `${c.id} ("${c.title}")`).join(", ")}`);
-  }
-  return `(Updated library state:\n${lines.join("\n")})`;
+  const { agents, skills, tasks, routines, chats, runs } = plannerLibrary(context);
+  const empty = context.unreadable?.length ? "- unavailable or empty" : "- none";
+  return [
+    "(Updated library state:",
+    "Agents:", agents || empty, "Skills:", skills || empty, "Routines:", routines || empty,
+    "Tasks:", tasks || empty, "Chats:", chats || empty, "Recent runs:", runs || empty,
+    ")",
+  ].join("\n");
 }
 
 export function memoryFingerprint(memory: string): string {

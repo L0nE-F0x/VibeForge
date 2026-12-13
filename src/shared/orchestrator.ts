@@ -268,6 +268,7 @@ export interface MaestroNote {
 export type VibyWord =
   | { kind: "note"; note: MaestroNote }
   | { kind: "read"; engine: string; workspace: string; reply: string; all: boolean; fromScreen: boolean }
+  | { kind: "problem" }
   | { kind: "hangup" };
 
 export interface OrchestratorCheck {
@@ -342,6 +343,8 @@ export interface OrchestratorTurn {
    * diff or a reply): it waits for Go as that one did, though this turn read nothing (decision D1).
    */
   fromReading?: boolean;
+  /** Desktop coordinates or focus were established in memory. Never restore those handles from a file. */
+  requiresComputerSession?: boolean;
   /** The CLI that gave this answer (an engine id), so its words keep its name after the planner changes. */
   by?: string;
   /** The answer went wrong. `detail` is what the CLI said, if anything. */
@@ -463,6 +466,8 @@ export interface PlanContext {
   /** Default CLI id when the person asks to start work without naming a specific CLI. */
   defaultEngine?: string;
   running: Array<{
+    engineId?: string;
+    agentId?: string;
     id: string;
     engine: string;
     workspace: string;

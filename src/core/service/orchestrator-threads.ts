@@ -182,7 +182,7 @@ function threadPath(threadsDir: string, id: string): string {
 
 function summarizeSaved(conv: SavedConversation): OrchestratorThreadSummary {
   const turns = conv.turns;
-  const last = [...turns].reverse().find((turn) => turn.text.trim() || turn.note);
+  const last = turns.findLast((turn) => turn.text.trim() || turn.note);
   const preview = last?.text.trim() ? oneLine(last.text, 90) : last?.note ? `${last.note.engine} · ${last.note.workspace}` : "";
   return {
     id: conv.id,
@@ -224,18 +224,36 @@ function pruneThreads(threadsDir: string): void {
   }
 }
 
-export function listThreadSummaries(threadsDir: string, activeConv: SavedConversation): OrchestratorThreadSummary[] {
+/** Per desk, keep only the preview already shown to the user. Revalidate on every refresh. */
+export type ThreadSummaryCache = Map<string, { stamp: string; summary: OrchestratorThreadSummary }>;
+
+export function listThreadSummaries(threadsDir: string, activeConv: SavedConversation, cache: ThreadSummaryCache = new Map()): OrchestratorThreadSummary[] {
   const map = new Map<string, OrchestratorThreadSummary>();
+  const stale = new Set(cache.keys());
   try {
     for (const name of fs.readdirSync(threadsDir)) {
-      if (!name.endsWith(".json")) continue;
-      const saved = readJson<Partial<SavedConversation> | null>(path.join(threadsDir, name), null);
-      if (!saved || typeof saved.id !== "string" || !Array.isArray(saved.turns) || !saved.turns.length) continue;
-      map.set(saved.id, summarizeSaved(saved as SavedConversation));
+      if (!name.endsWith(".json") || (activeConv.turns.length && name === `${activeConv.id}.json`)) continue;
+      const file = path.join(threadsDir, name);
+      try {
+        const stat = fs.statSync(file, { bigint: true });
+        const stamp = `${stat.ino}:${stat.ctimeNs}:${stat.mtimeNs}:${stat.size}`;
+        let entry = cache.get(name);
+        if (entry?.stamp !== stamp) {
+          const saved = readJson<Partial<SavedConversation> | null>(file, null);
+          if (!saved || typeof saved.id !== "string" || !Array.isArray(saved.turns) || !saved.turns.length) continue;
+          entry = { stamp, summary: summarizeSaved(saved as SavedConversation) };
+          cache.set(name, entry);
+        }
+        stale.delete(name);
+        map.set(entry.summary.id, { ...entry.summary });
+      } catch {
+        // One unreadable or concurrently removed thread must not hide the others.
+      }
     }
   } catch {
     /* threads dir does not exist yet */
   }
+  for (const name of stale) cache.delete(name);
   if (activeConv.turns.length) {
     map.set(activeConv.id, summarizeSaved(activeConv));
   }

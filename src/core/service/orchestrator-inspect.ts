@@ -29,6 +29,7 @@ import type { TaskDesk } from "./tasks.js";
 import type { WorkspaceDesk } from "./workspaces.js";
 
 export interface InspectDeps {
+  computer?: import("../computer-use.js").ComputerUseDriver;
   core: ServiceCore;
   workspaces: WorkspaceDesk;
   messages: MessageDesk;
@@ -51,7 +52,40 @@ export interface InspectDeps {
  * routines, tasks, chats, runs), a copy's diff, a running CLI's screen and latest reply, or a
  * workspace's git state, branches and files, so Viby can diagnose, review and brainstorm with real facts.
  */
-export async function inspectOrchestratorStep(deps: InspectDeps, step: OrchestratorStep): Promise<{ summary: string; details: string; imagePath?: string }> {
+export async function inspectOrchestratorStep(deps: InspectDeps, step: OrchestratorStep): Promise<{ summary: string; details: string; imagePath?: string; blocked?: boolean }> {
+  // An explicit screen target such as "Settings" is a window name, never a settings query.
+  if (step.action && ["windows", "screen", "desktop", "app-ui", "browser-ui"].includes(step.action)) {
+    const surface = step.action === "app-ui" ? "app" : step.action === "browser-ui" ? "browser" : "desktop";
+    const denied = () => {
+      const details = computerUseBlocked(deps.core.store.readSettings().computerUse, surface, "see");
+      return details ? { summary: "Not allowed to look at the screen.", details, blocked: true } : null;
+    };
+    const blocked = denied();
+    if (blocked) return blocked;
+    const driver = deps.computer ?? deps.core.options.host.computer;
+    if (!driver) {
+      return {
+        summary: "Desktop inspection is unavailable.",
+        blocked: true,
+        details: "Computer-use inspection driver is not available on this display session.",
+      };
+    }
+    if (step.action === "windows") {
+      const wins = await driver.listWindows();
+      const revoked = denied();
+      if (revoked) return revoked;
+      const names = wins.slice(0, 10).map(w => `${w.class || "Window"}${w.workspace ? ` on ${w.workspace}` : ""}${w.focused ? " (active)" : ""}`);
+      return {
+        summary: `${wins.length} open window${wins.length === 1 ? "" : "s"}${names.length ? `: ${names.join(", ")}` : ""}${wins.length > 10 ? " and more" : ""}`,
+        details: wins.length
+          ? wins.map((w) => `- "${w.title || w.class}" [${w.class}] ws=${w.workspace} at (${w.at[0]},${w.at[1]}) ${w.size[0]}x${w.size[1]}${w.focused ? " [focused]" : ""}`).join("\n")
+          : "No desktop windows reported.",
+      };
+    }
+    const shot = await driver.screenshot({ surface, ...(step.target ? { target: step.target } : {}) });
+    return denied() ?? { summary: shot.summary, details: shot.details, imagePath: shot.path };
+  }
+
   if (inspectsQuotas(step.prompt) || inspectsQuotas(step.target)) {
     const details = (await deps.core.options.host.quotas?.()) ?? "Plan limits and token usage are not enabled in Settings.";
     return { summary: oneLine(details, 140), details };
@@ -110,30 +144,6 @@ export async function inspectOrchestratorStep(deps: InspectDeps, step: Orchestra
   if (step.action === "compare" || (!step.workspaceId && !step.target && /\bcompare\b/i.test(step.prompt))) {
     return compareCopies(deps);
   }
-  if (step.action && ["windows", "screen", "desktop", "app-ui", "browser-ui"].includes(step.action)) {
-    const surface = step.action === "app-ui" ? "app" : step.action === "browser-ui" ? "browser" : "desktop";
-    const blocked = computerUseBlocked(deps.core.store.readSettings().computerUse, surface, "see");
-    if (blocked) return { summary: "Not allowed to look at the screen.", details: blocked };
-    const driver = deps.core.options.host.computer;
-    if (!driver) {
-      return {
-        summary: "Desktop inspection is unavailable.",
-        details: "Computer-use inspection driver is not available on this display session.",
-      };
-    }
-    if (step.action === "windows") {
-      const wins = await driver.listWindows();
-      return {
-        summary: `${wins.length} open window${wins.length === 1 ? "" : "s"}`,
-        details: wins.length
-          ? wins.map((w) => `- "${w.title || w.class}" [${w.class}] ws=${w.workspace} at (${w.at[0]},${w.at[1]}) ${w.size[0]}x${w.size[1]}${w.focused ? " [focused]" : ""}`).join("\n")
-          : "No desktop windows reported.",
-      };
-    }
-    const shot = await driver.screenshot({ surface, ...(step.target ? { target: step.target } : {}) });
-    return { summary: shot.summary, details: shot.details, imagePath: shot.path };
-  }
-
   if (step.action && ["agent", "skill", "routine", "task", "chat", "run"].includes(step.action)) {
     const inspected = await inspectOrchestratorEntity(deps, step.action as "agent" | "skill" | "routine" | "task" | "chat" | "run", step.target);
     if (inspected) return inspected;
