@@ -151,7 +151,9 @@ export class LibraryDesk {
     }
     this.core.emit("agents");
     const flagged = prepared.flags.length > 0;
-    this.core.options.host.memoryProposed?.({ agentId: agent.id, agentName: agent.name, note: prepared.note, flagged, waiting: waiting.length + 1 });
+    if (!this.core.workspaceById(session.workspaceId)?.muted) {
+      this.core.options.host.memoryProposed?.({ agentId: agent.id, agentName: agent.name, note: prepared.note, flagged, waiting: waiting.length + 1 });
+    }
     return { ok: true, agent: agent.name, note: prepared.note, flagged, waiting: waiting.length + 1 };
   }
 

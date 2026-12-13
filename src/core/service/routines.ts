@@ -84,12 +84,9 @@ export class RoutineDesk {
     return { dataRoot: this.core.options.dataRoot, taskId: this.copyId(routineId) };
   }
 
-  private workspaceNameFor(folder: string | null): string | null {
+  private workspaceFor(folder: string | null) {
     if (!folder) return null;
-    const match = this.core.store
-      .readWorkspaces()
-      .workspaces.find((ws) => path.resolve(ws.path) === folder || isPathInside(path.resolve(ws.path), folder));
-    return match?.name ?? path.basename(folder);
+    return this.core.store.readWorkspaces().workspaces.find((ws) => isPathInside(ws.path, folder));
   }
 
   private async repoTrusted(agent: Agent | null, copy: WorkingCopy): Promise<boolean> {
@@ -129,7 +126,7 @@ export class RoutineDesk {
         lastRun: last ? this.core.view(last) : null,
         recentRuns: recent.slice(0, ROUTINE_RECENT_RUNS).map((run) => this.core.view(run)),
         copyOwned,
-        workspaceName: this.workspaceNameFor(folder),
+        workspaceName: folder ? (this.workspaceFor(folder)?.name ?? path.basename(folder)) : null,
         failStreak: streak,
         failing: streak >= ROUTINE_FAILING,
         writers: !routine.isolated && folder ? this.turns.writersNow(folder, own) : [],
@@ -406,10 +403,12 @@ export class RoutineDesk {
           folder: cwd,
           slot: scheduledAt,
           start: () => this.fire(id, scheduledAt && this.slotAfterWait(id, scheduledAt), size),
-          failed: (message) => this.failedStart(routine, currentAgent, message, scheduledAt && this.slotAfterWait(id, scheduledAt)),
+          failed: (message) => scheduledAt
+            ? this.failedStart(routine, currentAgent, message, this.slotAfterWait(id, scheduledAt))
+            : this.tell(routine, message, cwd),
         });
         // A due slot is nobody's click: say once that it is waiting, and for whom.
-        if (first && scheduledAt) this.tell(routine, `waiting for ${busy.map((writer) => writer.label).join(", ")} to finish`);
+        if (first && scheduledAt) this.tell(routine, `waiting for ${busy.map((writer) => writer.label).join(", ")} to finish`, cwd);
         this.core.emit("routines");
         return { queued: true, behind: busy.map((writer) => writer.label) };
       }
@@ -430,12 +429,8 @@ export class RoutineDesk {
     return latest && latest > lined ? latest : lined;
   }
 
-  /** A start that failed with nobody watching: a failed run for a due slot, a notification for Run now. */
-  private failedStart(routine: Routine, agent: Agent, message: string, scheduledAt: string | null): void {
-    if (!scheduledAt) {
-      this.tell(routine, message);
-      return;
-    }
+  /** A due slot that failed to start after waiting for its folder. */
+  private failedStart(routine: Routine, agent: Agent, message: string, scheduledAt: string): void {
     const current = this.core.store.getRoutine(routine.id);
     if (current?.lastFiredAt !== scheduledAt) {
       this.core.store.writeRoutine({ ...(current ?? routine), lastFiredAt: scheduledAt });
@@ -447,10 +442,13 @@ export class RoutineDesk {
     else this.core.notifyFinished(latest);
   }
 
-  /** A note about a routine, when notifications are on for it. */
-  private tell(routine: Routine, body: string, title: string = routine.name, runId?: string): void {
+  /** Before launch only the folder is known. A running routine has its workspace even in a separate copy. */
+  tell(routine: Routine, body: string, source: string | RunMeta): void {
     if (!this.core.store.readSettings().notify || !routine.notify) return;
-    this.core.options.host.notify({ title, body, routineId: routine.id, ...(runId ? { runId } : {}) });
+    const workspace = typeof source === "string" ? this.workspaceFor(source) : this.core.workspaceById(source.workspaceId);
+    if (workspace?.muted) return;
+    const target = typeof source === "string" ? { title: routine.name } : { title: source.title, runId: source.id };
+    this.core.options.host.notify({ ...target, body, routineId: routine.id });
   }
 
   /**
@@ -565,9 +563,7 @@ export class RoutineDesk {
       });
       throw new Error("Blocked by Protected Paths in Settings → Security.");
     }
-    const workspace = this.core.store
-      .readWorkspaces()
-      .workspaces.find((ws) => path.resolve(ws.path) === folder || isPathInside(path.resolve(ws.path), folder));
+    const workspace = this.workspaceFor(folder);
     let cwd = folder;
     let workingCopy: { path: string; of: string } | null = null;
     let setupCommand: string | null = null;
@@ -769,7 +765,7 @@ export class RoutineDesk {
     if (!entry.questionNotified) {
       entry.questionNotified = true;
       const routine = this.core.store.getRoutine(entry.routineId);
-      if (routine && run) this.tell(routine, "waiting on a question", run.title, run.id);
+      if (routine && run) this.tell(routine, "waiting on a question", run);
     }
     this.core.emit("live", "runs", "routines");
   }
@@ -865,6 +861,7 @@ export class RoutineDesk {
     const title = `${agent.name} · ${routine.name}`;
     const { id, dir } = allocateRunDir(this.core.options.dataRoot, started, title);
     const at = started.toISOString();
+    const cwd = this.core.firstPlace(agent.places) ?? agent.places[0] ?? "";
     const run: RunMeta = {
       id,
       origin: "routine",
@@ -873,10 +870,10 @@ export class RoutineDesk {
       routineId: routine.id,
       taskId: null,
       chatId: null,
-      workspaceId: null,
+      workspaceId: this.workspaceFor(cwd)?.id ?? null,
       engine: agent.engine,
       argv: [],
-      cwd: agent.places[0] ?? "",
+      cwd,
       prompt: routine.prompt,
       startedAt: at,
       endedAt: at,

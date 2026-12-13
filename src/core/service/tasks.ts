@@ -157,7 +157,7 @@ export class TaskDesk {
           id,
           folder: workspace.path,
           start: () => this.executeTask(id, size),
-          failed: (message) => this.core.options.host.notify({ title: current.title, body: message, taskId: id }),
+          failed: (message) => this.notifyStartFailed(current, message),
         });
         this.core.emit("tasks");
         return { queued: true, behind: busy.map((writer) => writer.label) };
@@ -165,6 +165,11 @@ export class TaskDesk {
       this.turns.cancel("task", id);
       return this.launchTask(current, size, false);
     });
+  }
+
+  notifyStartFailed(task: Task, message: string): void {
+    if (this.core.workspaceById(task.workspaceId)?.muted) return;
+    this.core.options.host.notify({ title: task.title, body: message, taskId: task.id });
   }
 
   /** Stop waiting for the workspace. */

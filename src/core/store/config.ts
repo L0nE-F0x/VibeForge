@@ -196,6 +196,7 @@ function normalizeWorkspace(value: unknown, validCategories?: ReadonlySet<string
     name: str(record.name) || path.basename(folder) || id,
     path: folder,
     dockUrl: str(record.dockUrl),
+    ...(record.muted === true ? { muted: true } : {}),
     ...(categories.length ? { categories } : {}),
     ...(copySetup ? { copySetup } : {}),
   };
@@ -216,7 +217,7 @@ function normalizeWorkspaceFile(raw: unknown): WorkspaceFile {
 
 /** The fields workspaces.json has in this version, and each workspace in it. */
 const WORKSPACE_FILE_SHAPE: Shape = { workspaces: true, lastWorkspaceId: true, categories: true };
-const WORKSPACE_SHAPE: Shape = { id: true, name: true, path: true, dockUrl: true, categories: true, copySetup: true };
+const WORKSPACE_SHAPE: Shape = { id: true, name: true, path: true, dockUrl: true, muted: true, categories: true, copySetup: true };
 
 /** `file` with what the saved one (`raw`) held that this version doesn't know: in the file, and in each workspace by its id. */
 function carryWorkspaces(file: WorkspaceFile, raw: unknown): Record<string, unknown> {

@@ -199,7 +199,6 @@ import type {
   LibraryKind,
   VoiceSettings,
   WorkspaceCategory,
-  WorkspaceCopySetup,
 } from "../core/types.js";
 import type { InstallKind, Release } from "../core/updates.js";
 import type { LocalModelInfo, LocalRuntimeStatus, LocalServerKind, LocalServerProbe } from "../core/local.js";
@@ -213,7 +212,7 @@ import type { VoiceAction } from "../core/control.js";
 import type { ModelChoice, SpeechPhase, VoiceChoice } from "../core/voice.js";
 import type { BranchList } from "../core/branches.js";
 import type { Cue } from "./chimes.js";
-import type { WorkspaceFile } from "../core/workspaces.js";
+import type { WorkspaceFile, WorkspacePatch } from "../core/workspaces.js";
 import type {
   Looking,
   MaestroCopy,
@@ -660,7 +659,7 @@ export interface DeskMethods {
   "workspaces.remove": (id: string) => Deleted;
   "workspaces.select": (id: string) => void;
   "workspaces.move": (id: string, toIndex: number) => WorkspaceFile;
-  "workspaces.update": (id: string, patch: { name?: string; dockUrl?: string; categories?: string[]; copySetup?: WorkspaceCopySetup | null }) => WorkspaceFile;
+  "workspaces.update": (id: string, patch: WorkspacePatch) => WorkspaceFile;
   "workspaces.addCategory": (name: string) => { file: WorkspaceFile; category: WorkspaceCategory };
   "workspaces.renameCategory": (id: string, name: string) => WorkspaceFile;
   "workspaces.moveCategory": (id: string, toIndex: number) => WorkspaceFile;

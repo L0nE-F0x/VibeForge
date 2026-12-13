@@ -22,7 +22,7 @@ import type { Looking, OrchestratorView, StepPatch, VibyWord } from "./orchestra
 import type { TickDecision } from "./routines.js";
 import type { RunQuery } from "./store.js";
 import type { Agent, LayoutNode, LiveSession, Routine, Schedule, Skill, TaskStatus, UnreadableItem, WorkspaceCategory } from "./types.js";
-import type { WorkspaceFile } from "./workspaces.js";
+import type { WorkspaceFile, WorkspacePatch } from "./workspaces.js";
 import type { BranchList } from "./branches.js";
 import type { ApplyResult, CopyReview } from "./worktrees.js";
 import type { Writer } from "./checkout.js";
@@ -82,16 +82,14 @@ export class TeamService extends ServiceCore {
       if (!task) return null;
       return {
         start: () => this.tasks.executeTask(saved.id),
-        failed: (message) => this.options.host.notify({ title: task.title, body: message, taskId: saved.id }),
+        failed: (message) => this.tasks.notifyStartFailed(task, message),
       };
     }
     const routine = this.store.getRoutine(saved.id);
     if (!routine) return null;
     return {
       start: () => this.routines.runRoutineNow(saved.id),
-      failed: (message) => {
-        if (this.store.readSettings().notify && routine.notify) this.options.host.notify({ title: routine.name, body: message, routineId: saved.id });
-      },
+      failed: (message) => this.routines.tell(routine, message, saved.folder),
     };
   }
 
@@ -302,7 +300,7 @@ export class TeamService extends ServiceCore {
     return this.workspaces.moveWorkspace(id, toIndex);
   }
 
-  updateWorkspace(id: string, patch: { name?: string; dockUrl?: string; categories?: string[]; copySetup?: import("./types.js").WorkspaceCopySetup | null }): WorkspaceFile {
+  updateWorkspace(id: string, patch: WorkspacePatch): WorkspaceFile {
     return this.workspaces.updateWorkspace(id, patch);
   }
 

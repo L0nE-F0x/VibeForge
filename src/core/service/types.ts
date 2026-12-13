@@ -60,7 +60,7 @@ export interface DeskHost {
   record(ptyId: string, runDir: string | null): Promise<void>;
   resolveBin(bin: string): string | null;
   notify(note: { title: string; body: string; runId?: string; taskId?: string; routineId?: string }): void;
-  /** Every run that ends, for the finished and failed sounds. */
+  /** Request a finished or failed sound for a run outside a muted workspace. */
   finished?(run: { runId: string; origin: RunOrigin; outcome: "ok" | "failed" | "stopped" }): void;
   snapshotGit(cwd: string, startHead: string | null): Promise<string>;
   gitHead(cwd: string): Promise<string | null>;

@@ -70,6 +70,7 @@ export function SessionWatch() {
   const agents = useAgents().data;
   const chats = useChats(undefined).data;
   const workspaces = useWorkspaces().data?.workspaces;
+  const muted = useMemo(() => workspaces && new Set(workspaces.filter((workspace) => workspace.muted).map((workspace) => workspace.id)), [workspaces]);
   const tasks = useTasks().data;
   const focused = useWindowFocused();
   const workspaceInView = useWorkspaceInView();
@@ -130,8 +131,8 @@ export function SessionWatch() {
   );
 
   useEffect(() => {
-    if (!live) return;
-    const fresh = trackLive(live, looking);
+    if (!live || !muted) return;
+    const fresh = trackLive(live, looking, Date.now(), muted);
     if (fresh.some((mark) => mark.attention === "waiting")) cue("attention");
     const tell = whatToTell(fresh);
     if (tell) {
@@ -151,10 +152,11 @@ export function SessionWatch() {
       }
     }
     // A routine that starts while VibeForge is open; the ones already running at launch don't count.
-    const routines = live.filter((session) => session.origin === "routine").map((session) => session.ptyId);
-    if (routinesSeen.current && routines.some((ptyId) => !routinesSeen.current!.has(ptyId))) cue("routine");
-    routinesSeen.current = new Set(routines);
-  }, [live, looking, tick, t, push, dismiss, go]);
+    const routines = live.filter((session) => session.origin === "routine");
+    const previous = routinesSeen.current;
+    if (previous && routines.some(({ ptyId, workspaceId }) => !previous.has(ptyId) && !(workspaceId && muted.has(workspaceId)))) cue("routine");
+    routinesSeen.current = new Set(routines.map((session) => session.ptyId));
+  }, [live, looking, muted, tick, t, push, dismiss, go]);
 
   useEffect(() => {
     const offFinished = on("run-finished", (run) => {

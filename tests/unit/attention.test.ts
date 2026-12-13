@@ -49,6 +49,32 @@ beforeEach(() => {
 });
 
 describe("attention", () => {
+  it("leaves a muted workspace out of grouped alerts, including an exit and a routine question", () => {
+    const muted = new Set(["swarm"]);
+    const busy = [session("lead", "swarm", claude), session("worker", "swarm", claude), session("other", "notes", claude)];
+    trackLive(busy.map((item) => ({ ...item, working: true })), null, 1000, muted);
+    const question = session("routine", "swarm", { kind: "run", origin: "routine", needsInput: true });
+    const fresh = trackLive([busy[0], question], null, 2000, muted);
+    // The muted waiters don't take precedence over another workspace's completion.
+    expect(whatToTell(fresh)).toEqual({ kind: "done", group: [expect.objectContaining({ ptyId: "other" })] });
+    expect([...attentionMarks().keys()]).toEqual(["other"]);
+    expect(trackLive([busy[0], question], null, 3000)).toEqual([]);
+    expect([...attentionMarks().keys()]).toEqual(["other"]);
+  });
+
+  it("clears waiting and finished marks on mute and only announces new activity on unmute", () => {
+    const busy = session("a", "ws", { ...claude, working: true });
+    const idle = { ...busy, working: false };
+    track([busy, { ...busy, ptyId: "b" }], null);
+    track([idle], null);
+    expect(marks("code")).toEqual(["a:waiting", "b:done"]);
+    expect(trackLive([idle], null, now, new Set(["ws"]))).toEqual([]);
+    expect(workspaceAttention().size).toBe(0);
+    expect(track([idle], null)).toEqual([]);
+    track([busy], null);
+    expect(names(track([idle], null))).toEqual(["a:waiting"]);
+  });
+
   it("marks each terminal that went quiet out of sight, and looking at one leaves the others", () => {
     const busy = [session("a", "ws", { ...claude, working: true }), session("b", "ws", { ...claude, working: true })];
     track(busy, look(["a"], "ws"));

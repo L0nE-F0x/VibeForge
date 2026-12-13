@@ -11,6 +11,39 @@ const clock = () => {
 };
 
 describe("workspaces", () => {
+  it("persists mute on just one workspace and uses its current setting when runs finish", async () => {
+    const ctx = setup();
+    ctx.svc.addWorkspace(ctx.place);
+    const [first, other] = ctx.svc.addWorkspace(tempDir()).workspaces;
+    const agent = await agentIn(ctx);
+    const task = ctx.svc.saveTask({ title: "Tidy", agentId: agent.id, workspaceId: first.id });
+    const run = started(await ctx.svc.executeTask(task.id));
+    const parallel = await ctx.svc.startEngine({ workspaceId: other.id, engineId: "argy" });
+    ctx.svc.updateWorkspace(first.id, { muted: true });
+    ctx.svc.updateWorkspace(first.id, { name: "Quiet" });
+    const saved = () => JSON.parse(fs.readFileSync(path.join(ctx.configRoot, "workspaces.json"), "utf8")).workspaces;
+    expect(saved()).toEqual([{ ...first, name: "Quiet", muted: true }, other]);
+    expect(ctx.svc.getSettings().notify).toBe(true);
+
+    const proposals: string[] = [];
+    ctx.host.memoryProposed = (item) => proposals.push(item.note);
+    expect(ctx.svc.rememberFromPty({ fromPty: run.ptyId, text: "Run tests with npm test." })).toMatchObject({ ok: true, waiting: 1 });
+    expect(proposals).toEqual([]);
+    await ctx.exit(run.ptyId, 1);
+    expect(ctx.svc.listTasks()[0].status).toBe("review");
+    expect(ctx.notes).toEqual([]);
+    await ctx.exit(parallel.ptyId);
+    expect(ctx.ended).toEqual([{ runId: parallel.runId, origin: "code", outcome: "ok" }]);
+
+    const again = started(await ctx.svc.executeTask(task.id));
+    ctx.svc.updateWorkspace(first.id, { muted: false });
+    expect(saved()).toEqual([{ ...first, name: "Quiet" }, other]);
+    await ctx.exit(again.ptyId);
+    expect(ctx.notes).toEqual([expect.objectContaining({ runId: again.runId })]);
+    expect(ctx.ended.at(-1)).toEqual({ runId: again.runId, origin: "task", outcome: "ok" });
+    ctx.svc.close();
+  });
+
   it("reorders, renames and selects workspaces", () => {
     const ctx = setup();
     const second = tempDir();

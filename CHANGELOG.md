@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+### Added
+
+- **Mute a workspace.** In Code, right-click a workspace or open its **⋯** menu and choose **Mute notifications**. A crossed-out bell marks the workspace. Its runs continue without sounds, pop-ups or attention dots until you choose **Unmute notifications**.
+
 ## [3.27.0] - 2026-12-12
 
 ### Added

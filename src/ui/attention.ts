@@ -183,14 +183,16 @@ function details(session: LiveSession): Seen["mark"] {
 /**
  * Compare the live sessions with the last look and update the marks. Returns what was newly
  * marked and should be heard about (a knock, and a notification when in the background).
+ * Keep following muted terminals so unmuting never replays an earlier change.
  */
-export function trackLive(live: readonly LiveSession[], looking: Looking | null, now: number = Date.now()): AttentionMark[] {
+export function trackLive(live: readonly LiveSession[], looking: Looking | null, now: number = Date.now(), muted?: ReadonlySet<string>): AttentionMark[] {
   const next = new Map(marks);
   const fresh: AttentionMark[] = [];
-  const watched = (mark: Seen["mark"]) =>
+  const watchedOrMuted = (mark: Seen["mark"]) =>
+    (mark.workspaceId !== null && muted?.has(mark.workspaceId)) ||
     Boolean(looking && (looking.ptys.has(mark.ptyId) || (mark.chatId && mark.chatId === looking.chatId) || (mark.taskId && mark.taskId === looking.taskId)));
   const flag = (was: Seen, attention: Attention) => {
-    if (watched(was.mark)) return;
+    if (watchedOrMuted(was.mark)) return;
     // Already reviewed in Runs: nothing left to tell.
     if (attention === "done" && was.mark.runId && reviewed.has(was.mark.runId)) return;
     const existing = next.get(was.mark.ptyId);
@@ -215,8 +217,8 @@ export function trackLive(live: readonly LiveSession[], looking: Looking | null,
       ? { ...before, mark: details(session) }
       : { cli: false, working: false, worked: false, cliSince: now, firstChecked: false, needsInput: false, knockedAt: -Infinity, mark: details(session) };
     if (cli && !was.cli) Object.assign(was, { worked: working, cliSince: now, firstChecked: false });
-    // Seen by you: its next quiet spell is news again.
-    if (watched(was.mark)) was.knockedAt = -Infinity;
+    // Seen by you or muted: its next quiet spell can be news again.
+    if (watchedOrMuted(was.mark)) was.knockedAt = -Infinity;
     if (session.origin === "routine") {
       // A routine's run ends by itself once its turn finishes, so a quiet spell isn't news: it's
       // flagged when it stops on a question, or when its first screen sat still from the start
@@ -246,12 +248,10 @@ export function trackLive(live: readonly LiveSession[], looking: Looking | null,
     seen.delete(ptyId);
   }
 
-  // Looking clears: the terminal itself, its chat or task, and the finished ones of the workspace on screen.
-  if (looking) {
-    for (const mark of next.values()) {
-      const ended = !present.has(mark.ptyId);
-      if (watched(mark) || (ended && markPlace(mark) === "code" && mark.workspaceId === looking.workspaceId)) next.delete(mark.ptyId);
-    }
+  // Muting clears existing marks too, including finished terminals and marks in the tray.
+  for (const mark of next.values()) {
+    const ended = !present.has(mark.ptyId);
+    if (watchedOrMuted(mark) || (looking && ended && markPlace(mark) === "code" && mark.workspaceId === looking.workspaceId)) next.delete(mark.ptyId);
   }
   if (!sameMarks(marks, next)) commit(next);
   return fresh;

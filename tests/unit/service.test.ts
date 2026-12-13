@@ -561,6 +561,22 @@ describe("routines", () => {
     ctx.svc.close();
   });
 
+  it("keeps a muted routine's question and outcome available without sending alerts", async () => {
+    const { ctx, workThenQuiet } = routineClock();
+    const agent = await agentIn(ctx, "pasty");
+    const workspace = ctx.svc.addWorkspace(ctx.place).workspaces[0];
+    ctx.svc.updateWorkspace(workspace.id, { muted: true });
+    const routine = ctx.svc.saveRoutine({ name: "Check", agentId: agent.id, schedule: { kind: "every", minutes: 60 }, prompt: "Check." });
+    const run = started(await ctx.svc.runRoutineNow(routine.id));
+    await workThenQuiet(run.ptyId, "Which branch should I check?", SETTLE_MS + 100);
+    expect(ctx.svc.listRoutines()[0].needsInput).toBe(true);
+    await ctx.exit(run.ptyId);
+    expect(ctx.svc.getRun(run.runId).run.status).toBe("exited");
+    expect(ctx.notes).toEqual([]);
+    expect(ctx.ended).toEqual([]);
+    ctx.svc.close();
+  });
+
   it("keeps a routine open on a question in any wording, waits its time limit from then, and ends it stuck (not failing)", async () => {
     const { ctx, pass, now, workThenQuiet } = routineClock();
     const agent = await agentIn(ctx, "pasty");

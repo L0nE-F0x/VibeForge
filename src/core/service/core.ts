@@ -945,7 +945,11 @@ export class ServiceCore {
         if (status !== task.status) this.store.writeTask({ ...task, status, updatedAt: this.now().toISOString() });
       }
     }
-    this.notifyFinished(finished);
+    this.notifyFinished(finished, { sound: true });
+    this.emit("runs", "live", "tasks", "chats", "routines");
+  }
+
+  private finishSound(finished: RunMeta): void {
     try {
       this.options.host.finished?.({
         runId: finished.id,
@@ -962,11 +966,12 @@ export class ServiceCore {
     } catch {
       /* a sound is never worth failing a run over */
     }
-    this.emit("runs", "live", "tasks", "chats", "routines");
   }
 
-  /** A desktop note for a task's or routine's run that ended, or a routine's that never started. Said once. */
-  notifyFinished(run: RunMeta): void {
+  /** An exit can play a sound. Task and routine results also get a note, even for a failed start. */
+  notifyFinished(run: RunMeta, { sound = false } = {}): void {
+    if (this.workspaceById(run.workspaceId)?.muted) return;
+    if (sound) this.finishSound(run);
     if (run.notifiedAt) return;
     if (run.origin !== "routine" && run.origin !== "task") return;
     const settings = this.store.readSettings();

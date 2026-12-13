@@ -386,7 +386,7 @@ export class SyncDesk {
         if (this.told.has(key)) continue;
         this.told.add(key);
         const what = asked.mode !== asked.share.mode ? (asked.mode === "two" ? "both ways" : asked.mode === "receive" ? "only from it to this machine" : "only from this machine to it") : "with its git history";
-        this.host.notify({
+        this.notifyShare(asked.share, {
           title: "VibeForge",
           body: `${link.name || machine.name} changed ${asked.share.name} to sync ${what}. It isn't changed here: to agree, change it in Settings → Sync on this machine.`,
         });
@@ -394,7 +394,7 @@ export class SyncDesk {
       }
       for (const share of settled.ended) {
         this.conflicts.forgetFolder(share.folderId);
-        this.host.notify({ title: "VibeForge", body: `${link.name || machine.name} stopped syncing ${share.name}. Its files stay on this machine.` });
+        this.notifyShare(share, { title: "VibeForge", body: `${link.name || machine.name} stopped syncing ${share.name}. Its files stay on this machine.` });
       }
       for (const key of [...this.offers.keys()]) if (this.offers.get(key)?.machineId === machine.id) this.offers.delete(key);
       for (const offer of settled.offers) {
@@ -499,6 +499,11 @@ export class SyncDesk {
     await this.handleCopies(share, dirs.flatMap((dir) => copiesIn(dir)));
   }
 
+  private notifyShare(share: ShareRecord, note: { title: string; body: string }): void {
+    if (this.host.workspaces().some((workspace) => workspace.muted && path.resolve(workspace.path) === share.path)) return;
+    this.host.notify(note);
+  }
+
   private async handleCopies(share: ShareRecord, copies: FoundCopy[]): Promise<void> {
     let fresh: ConflictRecord | null = null;
     const repo = !share.filesOnly && repoKind(share.path) === "repo";
@@ -536,7 +541,7 @@ export class SyncDesk {
     }
     if (!fresh) return;
     const machine = this.stateFile.read().machines.find((item) => item.id === share.machineId)?.name ?? "the other machine";
-    this.host.notify({
+    this.notifyShare(share, {
       title: share.name,
       body:
         fresh.kind === "commits"
