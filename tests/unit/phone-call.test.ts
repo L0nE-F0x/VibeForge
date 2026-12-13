@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import vm from "node:vm";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { playMs, wavOf } from "../../src/core/companion-call.js";
 import type { LogFile } from "../../src/core/log.js";
@@ -66,6 +67,30 @@ function phone(opts: { heard?: string[]; atDesk?: boolean; piper?: string | null
 }
 
 const speech = Buffer.alloc(32_000);
+
+/** Run the phone page's speech segmentation against PhoneLine with a delayed audio upload. */
+function phoneMic(line: InstanceType<typeof PhoneLine>, failUpload = false) {
+  const page = fs.readFileSync(path.join(import.meta.dirname, "../../companion/js/call.js"), "utf8")
+    .replace(/^import .*;$/gm, "").replace(/^export /gm, "");
+  const call = async (route: string, { body }: { body: string | Int16Array }) => {
+    if (route === "/api/call/hearing") return line.hearing(JSON.parse(String(body)).on);
+    if (route !== "/api/call/hear" || typeof body === "string") throw new Error(route);
+    await sleep(100);
+    if (failUpload) throw new Error("Upload failed");
+    line.heard(Buffer.from(body.buffer));
+    return line.view();
+  };
+  return vm.runInNewContext(`${page}
+    paint = paintLevel = () => {};
+    line = { ctx: { sampleRate: 16000 }, view, floor: 0.1, pre: [], preLength: 0, runMs: 0 };
+    (chunk) => listen(line, chunk);
+  `, {
+    view: line.view(), call,
+    loudness: (chunk: Float32Array) => chunk[0],
+    toPcm: (_chunks: Float32Array[], length: number) => new Int16Array(length),
+  }) as (chunk: Float32Array) => void;
+}
+
 let open: Array<{ stop(): void }> = [];
 afterEach(() => {
   for (const item of open) item.stop();
@@ -119,6 +144,50 @@ describe("a call with Viby from the phone", () => {
     await until(() => spoken.length === 1);
     await until(() => line.view().audio !== null);
     line.played(line.view().audio ?? "");
+  });
+
+  it.each([false, true])("holds queued speech until the phone submits a continuation (upload failed = %s)", async (fail) => {
+    vi.useFakeTimers();
+    const { line, word, asked, spoken } = phone({ heard: ["Tell Codex to", "check the tests."] });
+    open.push(line);
+    line.start();
+    line.heard(speech);
+    await vi.advanceTimersByTimeAsync(0);
+    word({ kind: "problem" });
+    await vi.advanceTimersByTimeAsync(4000);
+    const feed = phoneMic(line, fail);
+    feed(new Float32Array(19_200).fill(0.8));
+    await vi.advanceTimersByTimeAsync(2000);
+    feed(new Float32Array(12_800));
+    await vi.advanceTimersByTimeAsync(99);
+    expect(line.view()).toMatchObject({ phase: "hearing", deaf: false });
+    expect(spoken).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    if (!fail) {
+      expect(asked).toEqual(["Tell Codex to check the tests."]);
+      expect(spoken).toEqual(["Two are running."]);
+      line.played(line.view().audio!);
+      await vi.advanceTimersByTimeAsync(5);
+    } else {
+      expect(asked).toEqual([]);
+    }
+    expect(spoken.at(-1)).toBe("call.problem");
+  });
+
+  it("releases a queued note on unmute when muting discarded an unfinished sentence", async () => {
+    vi.useFakeTimers();
+    const { line, word, spoken } = phone({ heard: ["Tell Codex to"] });
+    open.push(line);
+    line.start();
+    line.heard(speech);
+    await vi.advanceTimersByTimeAsync(0);
+    word({ kind: "problem" });
+    line.mute(true);
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(spoken).toEqual([]);
+    line.mute(false);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(spoken).toEqual(["call.problem"]);
   });
 
   it("is muted and unmuted from the phone, and drops what it hears while muted", async () => {

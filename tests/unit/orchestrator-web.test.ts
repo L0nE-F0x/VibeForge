@@ -1,14 +1,17 @@
 import fs from "node:fs";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { orchestratorFor } from "../../electron/companion.js";
 import { orchestratorRules, resolvePlan, stepIssue, type PlanContext } from "../../src/core/orchestrator.js";
 import type { BrainRun } from "../../src/core/service/orchestrator.js";
 import type { WebHttp, WebHttpRequest } from "../../src/core/web.js";
 import { classifyStepRisk, resolveSettingsStep, shouldAutoRunPlan, type OrchestratorStep } from "../../src/shared/orchestrator.js";
-import { setup } from "./fixtures/service-harness.js";
+import { setup, until } from "./fixtures/service-harness.js";
 
-/** The service with Grok Build (bin "argy") planning from a list of answers, and fake web search and pages. */
-function withWebPlanner(answers: Array<Record<string, unknown>>, pages: Record<string, string> = {}) {
+const PLUGINS = "Links:\n1. [Shell Plugins - Omarchy Manual](https://omarchy.org/manual/shell-plugins/)\n2. [omarchy plugins](https://github.com/brianblakely/omarchy-plugins)";
+
+/** Grok Build (bin "argy") planning from a list of answers (null waits for Stop), and fake search and pages. */
+function withWebPlanner(answers: Array<Record<string, unknown> | null>, pages: Record<string, string> = {}, content = PLUGINS) {
   const ctx = setup();
   const file = path.join(ctx.configRoot, "engines.json");
   const engines = JSON.parse(fs.readFileSync(file, "utf8")) as { engines: unknown[] };
@@ -17,16 +20,19 @@ function withWebPlanner(answers: Array<Record<string, unknown>>, pages: Record<s
   ctx.svc.saveSettings({ orchestrator: { engine: "grok", mode: "go", model: "", projectsFolder: "", web: { on: true, search: "planner", url: "", key: "" } } });
   const prompts: string[] = [];
   const rules: string[] = [];
-  ctx.svc.orchestrator.runner = async (argv): Promise<BrainRun> => {
+  ctx.svc.orchestrator.runner = async (argv, _cwd, signal): Promise<BrainRun> => {
     prompts.push(argv[argv.indexOf("-p") + 1] ?? "");
     rules.push(argv[argv.indexOf("--rules") + 1] ?? "");
-    const next = answers.shift() ?? { say: "", steps: [] };
-    return { code: 0, stdout: JSON.stringify({ text: "", structuredOutput: next }), stderr: "", timedOut: false };
+    const next = answers.shift();
+    if (next === null) {
+      await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
+      return { code: null, stdout: "", stderr: "aborted", timedOut: false };
+    }
+    return { code: 0, stdout: JSON.stringify({ text: "", structuredOutput: next ?? { say: "", steps: [] } }), stderr: "", timedOut: false };
   };
   const searches: string[][] = [];
   ctx.svc.orchestrator.webRunner = async (argv) => {
     searches.push(argv);
-    const content = "Links:\n1. [Shell Plugins - Omarchy Manual](https://omarchy.org/manual/shell-plugins/)\n2. [omarchy plugins](https://github.com/brianblakely/omarchy-plugins)";
     const stdout = JSON.stringify({ type: "tool_call", subtype: "completed", tool_call: { function: { name: "web_search", result: { success: { content } } } } });
     return { code: 0, stdout, stderr: "", timedOut: false };
   };
@@ -41,6 +47,159 @@ function withWebPlanner(answers: Array<Record<string, unknown>>, pages: Record<s
 }
 
 const MANUAL = "<title>Shell Plugins - Omarchy Manual</title><main><h1>Shell plugins</h1><p>Plugins you add live in ~/.config/omarchy/plugins/, one folder each, with a manifest.json. First-party plugins ship inside Omarchy itself.</p></main>";
+
+describe("web findings across Viby turns", () => {
+  const query = '"GPT-6.3 Astra" speed benchmarks';
+  const fourth = "https://openai.com/index/introducing-gpt-6-3-astra/";
+  const results = [
+    "Links:",
+    "1. [Speed](https://example.org/speed)",
+    "2. [Benchmarks](https://example.org/benchmarks)",
+    "3. [Models](https://example.org/models)",
+    `4. [Introducing GPT-6.3 Astra](${fourth})`,
+  ].join("\n");
+  const search = { say: "", steps: [{ kind: "web", action: "search", prompt: query }] };
+  const fetch = (target: string) => ({ say: "", steps: [{ kind: "web", action: "fetch", target }] });
+  const done = { say: "Done.", steps: [] };
+  const pages = { [fourth]: "<main>Benchmark results from the fourth page.</main>" };
+  const savedConversation = (ctx: ReturnType<typeof withWebPlanner>) => fs.readFileSync(path.join(ctx.dataRoot, "orchestrator", "conversation.json"), "utf8");
+
+  it.each([true, false])("can read the fourth result on a voice follow-up (interrupted = %s)", async (interrupted) => {
+    const ctx = withWebPlanner([search, interrupted ? null : done, fetch(fourth), done], pages, results);
+    ctx.svc.orchestratorCall(() => undefined);
+    const first = ctx.svc.orchestratorAsk("Look up the speed benchmarks for GPT-6.3 Astra");
+    await until(() => ctx.prompts.length === 2);
+    expect(ctx.prompts[1]).toContain(`Web search "${query}"`);
+    expect(ctx.prompts[1]).toContain(`4. Introducing GPT-6.3 Astra\n   ${fourth}`);
+    if (interrupted) {
+      // Call.interrupt stops the planner silently after it has received the findings.
+      ctx.svc.orchestratorStopThinking(true);
+      expect(ctx.svc.orchestratorView().turns.map((turn) => turn.from)).toEqual(["you"]);
+    } else {
+      await first;
+      expect(ctx.svc.orchestratorView().turns.at(-1)?.checks?.[0].seen?.[3]).toBe("openai.com/index/introducing-gpt-6-3-astra");
+      expect(savedConversation(ctx)).not.toContain("pendingWeb");
+    }
+    const followUp = ctx.svc.orchestratorAsk("Are you still searching?");
+    await Promise.all([first, followUp]);
+    expect(ctx.searches).toHaveLength(1);
+    expect(ctx.fetched.map((request) => request.url)).toEqual([fourth]);
+    expect(ctx.prompts[3]).toContain("Benchmark results from the fourth page.");
+    ctx.svc.close();
+  });
+
+  it("shares completed results with the phone only in their original conversation", async () => {
+    const ctx = withWebPlanner([search, null, fetch(fourth), done, fetch(fourth), done], pages, results);
+    const phone = orchestratorFor({ service: ctx.svc, canHear: () => true, log: () => undefined });
+    const first = ctx.svc.orchestratorAsk("Look up the speed benchmarks");
+    await until(() => ctx.prompts.length === 2);
+    phone.stopThinking();
+    const stopped = phone.view();
+    const original = stopped.activeThreadId!;
+    expect(stopped.turns.at(-1)?.problem).toBe("stopped");
+    expect(stopped.turns[0]).not.toHaveProperty("pendingWeb");
+    expect(savedConversation(ctx)).not.toContain("introducing-gpt-6-3-astra");
+    // A follow-up waiting on the stopped planner must not put even a user-supplied URL into a new thread.
+    const queued = ctx.svc.orchestratorAsk(`Read ${fourth}`);
+    phone.clear();
+    await Promise.all([first, queued]);
+    expect(phone.view().turns).toEqual([]);
+    phone.ask("Read the fourth one");
+    await until(() => !phone.view().thinking);
+    expect(ctx.fetched).toEqual([]);
+    expect(ctx.prompts[3]).toContain("Not opened:");
+    phone.selectThread!(original);
+    phone.ask("Read the fourth one");
+    await until(() => !phone.view().thinking);
+    expect(ctx.fetched.map((request) => request.url)).toEqual([fourth]);
+    ctx.svc.close();
+  });
+
+  it("keeps results from multiple rounds across a planner restart, then expires them with the recent turns", async () => {
+    const link = "https://example.org/full-report";
+    const report = `<main><p>Benchmark results from the fourth page with a link to the detailed report.</p><a href="${link}">Full report</a></main>`;
+    const ctx = withWebPlanner(
+      [search, fetch(fourth), null, fetch(link), done, ...Array(5).fill(done), fetch(fourth), done],
+      { [fourth]: report, [link]: MANUAL },
+      results,
+    );
+    const first = ctx.svc.orchestratorAsk("Look up the benchmarks");
+    await until(() => ctx.prompts.length === 3);
+    expect(ctx.prompts[2]).toContain(link);
+    ctx.svc.orchestratorStopThinking(true);
+    await first;
+    ctx.svc.orchestrator.runner = vi.fn(ctx.svc.orchestrator.runner).mockResolvedValueOnce({ code: 1, stdout: "", stderr: "session abc not found", timedOut: false });
+    await ctx.svc.orchestratorAsk("Read the full report");
+    expect(ctx.prompts[3]).toContain("Your earlier session is gone");
+    expect(ctx.fetched.map((request) => request.url)).toEqual([fourth, link]);
+    for (let i = 0; i < 5; i++) await ctx.svc.orchestratorAsk("OK");
+    expect(savedConversation(ctx)).not.toContain("pendingWeb");
+    await ctx.svc.orchestratorAsk("Read the fourth one again");
+    expect(ctx.prompts.at(-1)).toContain(`Not opened: ${fourth}`);
+    expect(ctx.fetched).toHaveLength(2);
+    ctx.svc.close();
+  });
+
+  it("keeps only completed results when interrupted during parallel searches", async () => {
+    const late = "https://example.org/late";
+    const both = { say: "", steps: [...search.steps, { ...search.steps[0], prompt: "still running" }] };
+    const ctx = withWebPlanner([both, fetch(late), fetch(fourth), done], pages, results);
+    const run = ctx.svc.orchestrator.webRunner;
+    ctx.svc.orchestrator.webRunner = async (argv, cwd, signal) => {
+      const response = await run(argv, cwd, signal);
+      if (argv.some((arg) => arg.includes("still running"))) {
+        // A provider can finish even after cancellation.
+        await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
+        response.stdout = response.stdout.replace(fourth, late);
+      }
+      return response;
+    };
+    const first = ctx.svc.orchestratorAsk("Compare the benchmarks");
+    await until(() => ctx.searches.length === 2);
+    ctx.svc.orchestratorStopThinking(true);
+    await first;
+    await ctx.svc.orchestratorAsk("What did you find?");
+    expect(ctx.prompts[2]).toContain(`Not opened: ${late}`);
+    expect(ctx.fetched.map((request) => request.url)).toEqual([fourth]);
+    ctx.svc.close();
+  });
+
+  it("never promotes a refusal, query echo, planner text or a different URL, and still checks personal data", async () => {
+    const refused = "https://example.org/refused";
+    const echo = "https://example.org/echo";
+    const invented = "https://example.org/invented";
+    const personal = "https://example.org/?u=sam%40example.org";
+    const initial = { say: invented, steps: [...fetch(refused).steps, { ...search.steps[0], prompt: echo }] };
+    const attempts = [refused, echo, invented, `${fourth}other`, `${fourth}?extra=1`, fourth.replace(".com/", ".com:8443/")];
+    const retry = { say: "", steps: [...attempts, personal].flatMap((url) => fetch(url).steps) };
+    const ctx = withWebPlanner([initial, null, retry, done], {}, `${results}\n5. [Echo](${echo})\n6. [Personal](${personal})`);
+    const first = ctx.svc.orchestratorAsk("Find the benchmarks");
+    await until(() => ctx.prompts.length === 2);
+    ctx.svc.orchestratorStopThinking(true);
+    await first;
+    await ctx.svc.orchestratorAsk("Try again");
+    for (const url of attempts) expect(ctx.prompts[3]).toContain(`Not opened: ${url} isn't`);
+    expect(ctx.prompts[3]).toContain("that address holds something personal");
+    expect(ctx.fetched).toEqual([]);
+    ctx.svc.close();
+  });
+
+  it("rechecks Strict Offline and approval rules after an interrupted reading", async () => {
+    const change = { say: "Turning web access off.", steps: [{ kind: "settings", target: "viby.web", prompt: "off" }] };
+    const ctx = withWebPlanner([search, null, change, fetch(fourth), done], pages, results);
+    const first = ctx.svc.orchestratorAsk("Find the benchmarks");
+    await until(() => ctx.prompts.length === 2);
+    ctx.svc.orchestratorStopThinking(true);
+    await first;
+    await ctx.svc.orchestratorAsk("thanks");
+    expect(ctx.svc.orchestratorView().turns.at(-1)).toMatchObject({ fromReading: true, plan: "waiting" });
+    ctx.host.isStrictOffline = () => true;
+    await ctx.svc.orchestratorAsk("Read the fourth one");
+    expect(ctx.prompts[4]).toContain("Strict Offline Mode is on");
+    expect(ctx.fetched).toEqual([]);
+    ctx.svc.close();
+  });
+});
 
 describe("Viby on the web", () => {
   it("searches, reads the best result, and answers from both in one turn, without waiting for Go", async () => {

@@ -608,6 +608,69 @@ describe("Computer-use Electron drivers (Hyprland, X11, AppUI, Fallback)", () =>
     ]);
   });
 
+  it("uses physical codes for Super chords while keeping workspace dispatch and launcher text separate", async () => {
+    const calls: string[][] = [];
+    const driver = new HyprlandWaylandDriver({
+      dataRoot: tempDir(),
+      getAppWebContents: () => null,
+      getBrowserWebContents: () => null,
+      resolveBin: name => ["hyprctl", "wtype", "python3"].includes(name) ? name : null,
+      uinputWritable: () => true,
+      execFileImpl: async (file, args) => {
+        calls.push([file, ...args]);
+        return { stdout: args[0] === "status" ? "configProvider: lua" : "ok", stderr: "" };
+      },
+    });
+    const key = (prompt: string) => driver.act({ action: "key", surface: "desktop", target: "", prompt });
+    await key("Super+6");
+    await key("Super+Space");
+    for (const letter of "wha") await key(letter);
+    await driver.act({ action: "type", surface: "desktop", target: "", prompt: "Super+Space" });
+    await key("Shift+Meta+Return");
+    await expect(key("Super+Space; false")).rejects.toThrow("Unsupported");
+    const helper = ["python3", "-I", "-c", UINPUT_HELPER_SCRIPT, "key", "hyprctl"];
+    expect(calls).toEqual([
+      ["hyprctl", "status"],
+      ["hyprctl", "dispatch", 'hl.dsp.focus({ workspace = "6" })'],
+      [...helper, "125:1", "57:1", "57:0", "125:0"],
+      ["wtype", "-k", "w"], ["wtype", "-k", "h"], ["wtype", "-k", "a"],
+      ["wtype", "--", "Super+Space"],
+      [...helper, "42:1", "125:1", "28:1", "28:0", "125:0", "42:0"],
+    ]);
+  });
+
+  it("never sends a Super shortcut as Escape or replays a failed toggle", async () => {
+    const calls: string[][] = [];
+    const bins = new Set(["hyprctl", "python3", "wtype"]);
+    let writable = false;
+    const driver = new HyprlandWaylandDriver({
+      dataRoot: tempDir(),
+      getAppWebContents: () => null,
+      getBrowserWebContents: () => null,
+      resolveBin: name => bins.has(name) ? name : null,
+      uinputWritable: () => writable,
+      execFileImpl: async (file, args, opts) => {
+        calls.push([file, ...args, ...(opts?.input ? [opts.input] : [])]);
+        if (file === "python3") throw new Error("keyboard unavailable");
+        return { stdout: "", stderr: "" };
+      },
+    });
+    const press = () => driver.act({ action: "key", surface: "desktop", target: "Win+Space", prompt: "" });
+    await expect(press()).rejects.toThrow(/physical keycodes.*ydotool/);
+    expect(calls).toEqual([]);
+    bins.add("dotool");
+    await press();
+    bins.add("ydotool");
+    await press();
+    expect(calls).toEqual([
+      ["dotool", "key super+space\n"],
+      ["ydotool", "key", "125:1", "57:1", "57:0", "125:0"],
+    ]);
+    writable = true;
+    await expect(press()).rejects.toThrow("keyboard unavailable");
+    expect(calls.map(([file]) => file)).toEqual(["dotool", "ydotool", "python3"]);
+  });
+
   it("uses ydotool when wtype is absent and preserves stdout + stderr via real execFile", async () => {
     const dataRoot = tempDir();
     const calls: Array<{ file: string; args: string[] }> = [];

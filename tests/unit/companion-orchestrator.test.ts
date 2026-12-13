@@ -4,6 +4,7 @@ import { request } from "node:http";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { orchestratorFor } from "../../electron/companion.js";
+import { createComputerUseDriver, guardComputerUseDriver } from "../../electron/computer-use.js";
 import { newCompanionToken } from "../../src/core/companion.js";
 import { HEAR_MAX, HEAR_READ_MAX, startCompanionHttp, type CompanionActions, type OrchestratorActions, type StepPatch } from "../../src/core/companion-http.js";
 import { buildPhoneOrchestrator, orchestratorDictationWords, PHONE_TURNS } from "../../src/core/companion-orchestrator.js";
@@ -365,6 +366,67 @@ function gitRepo(): string {
 }
 
 describe("the phone working the desktop's Orchestrator", () => {
+  it("runs a launcher shortcut through the guarded desktop driver only after Go with live keyboard permission", async () => {
+    const { svc, host, configRoot, dataRoot } = setup();
+    const file = path.join(configRoot, "engines.json");
+    const rows = JSON.parse(fs.readFileSync(file, "utf8"));
+    rows.engines.push({ id: "claude", label: "Claude Code", bin: "argy", args: [] });
+    fs.writeFileSync(file, JSON.stringify(rows));
+    const grants = { ...svc.getSettings().computerUse, on: true, desktop: { keys: true, see: false, pointer: false } };
+    svc.saveSettings({ orchestrator: { ...svc.getSettings().orchestrator, engine: "claude", mode: "plan" }, computerUse: grants });
+    const calls: string[][] = [];
+    const audit: string[] = [];
+    const tools = new Set(["wtype", "ydotool"]);
+    host.computer = guardComputerUseDriver(createComputerUseDriver({
+      dataRoot, platform: "linux", env: { HYPRLAND_INSTANCE_SIGNATURE: "test", WAYLAND_DISPLAY: "test" },
+      getAppWebContents: () => null, getBrowserWebContents: () => null,
+      resolveBin: name => tools.has(name) ? name : null,
+      uinputWritable: () => false,
+      execFileImpl: async (file, args) => {
+        calls.push([file, ...args]);
+        return { stdout: "", stderr: "" };
+      },
+    }), { isPaused: () => false, onAudit: event => audit.push(event.action) });
+    const steps = [
+      { kind: "computer", action: "key", prompt: "Super+Space", options: "surface=desktop" },
+      { kind: "computer", action: "type", prompt: "Notes", options: "surface=desktop" },
+    ];
+    svc.orchestrator.runner = async () => ({ code: 0, stdout: JSON.stringify({ structured_output: { say: "", steps } }), stderr: "", timedOut: false });
+    const phone = orchestratorFor({ service: svc, canHear: () => false, log: () => {} });
+    const { http, post } = await server(phone);
+    const last = () => svc.orchestratorView().turns.at(-1)!;
+    const ask = async () => {
+      expect((await post("/api/orchestrator/ask", { text: "Use Super+Space to search for Notes on the desktop" })).status).toBe(200);
+      await until(() => last()?.plan === "waiting");
+    };
+    const go = async () => {
+      expect((await post("/api/orchestrator/go", { turnId: last().id })).status).toBe(200);
+      await until(() => last().plan === "done");
+      return last().steps!.map(step => step.state);
+    };
+    try {
+      await ask();
+      expect(calls).toEqual([]);
+      expect(await go()).toEqual(["done", "done"]);
+      expect(calls.splice(0)).toEqual([["ydotool", "key", "125:1", "57:1", "57:0", "125:0"], ["wtype", "--", "Notes"]]);
+      expect(audit).toEqual(["desktop:key", "desktop:type"]);
+
+      // wtype can still type into the previous window if the launcher fails.
+      tools.delete("ydotool");
+      await ask();
+      expect(await go()).toEqual(["failed", "skipped"]);
+      expect(last().steps?.[0].error).toContain("physical keycodes");
+      tools.add("ydotool");
+      await ask();
+      svc.saveSettings({ computerUse: { ...grants, desktop: { ...grants.desktop, keys: false } } });
+      expect(await go()).toEqual(["failed", "skipped"]);
+      expect(last().steps?.[0].error).toContain("Type and press keys");
+      expect(calls).toEqual([]);
+    } finally {
+      await http.close();
+    }
+  });
+
   it("asks without waiting for the answer, fixes a step on the card, and Go starts the CLI on its branch", async () => {
     const repo = gitRepo();
     const ctx = setup();
