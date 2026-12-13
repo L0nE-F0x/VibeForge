@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+## [3.29.1] - 2026-12-13
+
 ### Fixed
 
 - **Viby opens the right launcher on Hyprland.** Super+Space could open Omarchy’s System menu and leave searches for installed apps empty. Viby now sends physical keycodes for Super shortcuts from both the desktop and the companion. If it cannot send the shortcut, it stops before typing into the previous window.
@@ -1786,7 +1788,8 @@ curl -fsSL https://vibe-forge.net/install | bash
 
 The installer now installs the newest release rather than the latest commit.
 
-[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.29.0...HEAD
+[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.29.1...HEAD
+[3.29.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.29.1
 [3.29.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.29.0
 [3.28.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.28.0
 [3.27.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.27.0
