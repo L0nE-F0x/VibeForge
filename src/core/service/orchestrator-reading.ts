@@ -6,6 +6,7 @@
 //   outside. Never one Viby wrote first and then got said back to it.
 // - Whether a plan is still made from what Viby read, a few messages after it read it.
 
+import { createHash } from "node:crypto";
 import type { OrchestratorStep, OrchestratorTurn } from "../../shared/orchestrator.js";
 import { addressesIn, addressWrittenIn, cleanWebUrl, comparableUrl } from "../../shared/web.js";
 
@@ -18,6 +19,30 @@ const MAX_SEEN_LENGTH = 400;
 /** What a check keeps of the addresses its finding brought. All of them count in the turn itself. */
 function kept(addresses: readonly string[]): string[] {
   return addresses.filter((address) => address.length <= MAX_SEEN_LENGTH).slice(0, MAX_SEEN_PER_FINDING);
+}
+
+/** The planner can remember a finding even when an interruption leaves no answer to carry its check. */
+export interface ConversationTurn extends OrchestratorTurn {
+  /** On the original request until answered. Keep only fingerprints, never the unfinished answer or web text. */
+  pendingWeb?: string[];
+}
+
+function fingerprint(address: string): string {
+  return createHash("sha256").update(address).digest("base64url");
+}
+
+/** Keep fingerprints out of both the desktop and companion transcripts. */
+export function visibleTurn(turn: ConversationTurn): OrchestratorTurn {
+  if (turn.from !== "you") return turn;
+  const { pendingWeb, ...visible } = turn;
+  return visible;
+}
+
+/** Once a request ages out, its interrupted findings have no further use. */
+export function forgetOldWebFindings(turns: readonly ConversationTurn[]): void {
+  for (const turn of turns.slice(0, -RECENT_TURNS)) {
+    if (turn.pendingWeb) delete turn.pendingWeb;
+  }
 }
 
 /** Every string in a value, whatever field it is in. */
@@ -48,17 +73,21 @@ function stringsIn(value: unknown): string[] {
  */
 export class SeenAddresses {
   private readonly recent = new Set<string>();
-  private readonly turns: readonly OrchestratorTurn[];
+  private readonly interrupted = new Set<string>();
+  private readonly turns: readonly ConversationTurn[];
   private readonly writing: string[] = [];
   /** Lazily: every address ever seen in this conversation, and everything Viby's side wrote, lower-case. */
   private ever: Set<string> | null = null;
   private written: string | null = null;
 
-  constructor(said: readonly string[], turns: readonly OrchestratorTurn[]) {
+  constructor(said: readonly string[], turns: readonly ConversationTurn[]) {
     this.turns = turns;
     for (const text of said) for (const address of addressesIn(text, Number.POSITIVE_INFINITY)) this.recent.add(address);
     for (const turn of turns.slice(-RECENT_TURNS)) {
-      if (turn.from === "you") for (const address of addressesIn(turn.text, Number.POSITIVE_INFINITY)) this.recent.add(address);
+      if (turn.from === "you") {
+        for (const address of addressesIn(turn.text, Number.POSITIVE_INFINITY)) this.recent.add(address);
+        for (const digest of turn.pendingWeb ?? []) this.interrupted.add(digest);
+      }
       for (const check of turn.checks ?? []) for (const address of check.seen ?? []) this.recent.add(address);
     }
   }
@@ -66,7 +95,11 @@ export class SeenAddresses {
   /** Whether a page at this address may be opened without Go. */
   has(address: string): boolean {
     const clean = cleanWebUrl(address).url ?? address;
-    return this.recent.has(comparableUrl(clean));
+    return this.known(comparableUrl(clean));
+  }
+
+  private known(key: string): boolean {
+    return this.recent.has(key) || (this.interrupted.size > 0 && this.interrupted.has(fingerprint(key)));
   }
 
   /** What the planner just answered: its words and its steps, as it wrote them and as they were read. Nothing in it becomes seen by being read back. */
@@ -76,16 +109,21 @@ export class SeenAddresses {
   }
 
   /** The addresses a web step brought back from the web. All of them count; what comes back is what its check keeps. */
-  fromWeb(addresses: readonly string[] | undefined): string[] {
+  fromWeb(addresses: readonly string[] | undefined, request?: ConversationTurn): string[] {
     for (const address of addresses ?? []) this.recent.add(address);
-    return kept(addresses ?? []);
+    const saved = kept(addresses ?? []);
+    if (request && addresses) {
+      request.pendingWeb ??= [];
+      request.pendingWeb.push(...saved.map(fingerprint));
+    }
+    return saved;
   }
 
   /** What a lookup or an inspection read. Its addresses count, but for those Viby's side wrote first. */
   fromReading(details: string): string[] {
     const counted: string[] = [];
     for (const address of addressesIn(details)) {
-      if (!this.recent.has(address)) {
+      if (!this.known(address)) {
         if (!this.everSeen().has(address) && addressWrittenIn(address, this.writtenSoFar())) continue;
         this.recent.add(address);
       }
@@ -125,20 +163,20 @@ export class SeenAddresses {
 /** How many of the person's messages after a reading a plan can still count as made from it. */
 export const READING_LINGERS = 3;
 
-/** Viby's turns in answer to the person's last few messages before the one being answered (`turns` ends with it), newest first. */
-function lately(turns: readonly OrchestratorTurn[], messages: number): OrchestratorTurn[] {
-  const out: OrchestratorTurn[] = [];
+/** Recent answers and requests interrupted after a web reading, before the current message, newest first. */
+function lately(turns: readonly ConversationTurn[], messages: number): ConversationTurn[] {
+  const out: ConversationTurn[] = [];
   let passed = 0;
   for (let i = turns.length - 2; i >= 0 && passed < messages; i -= 1) {
     if (turns[i].from === "you") passed += 1;
-    else out.push(turns[i]);
+    if (turns[i].from === "vibeforge" || turns[i].pendingWeb) out.push(turns[i]);
   }
   return out;
 }
 
 /** Whether Viby read something (a screen, a file, a page, a lookup) in answer to one of the person's last few messages before this one. */
-export function readLately(turns: readonly OrchestratorTurn[], messages = READING_LINGERS): boolean {
-  return lately(turns, messages).some((turn) => Boolean(turn.checks?.length));
+export function readLately(turns: readonly ConversationTurn[], messages = READING_LINGERS): boolean {
+  return lately(turns, messages).some((turn) => Boolean(turn.checks?.length || turn.pendingWeb));
 }
 
 /**

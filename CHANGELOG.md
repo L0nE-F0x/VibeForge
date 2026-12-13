@@ -9,6 +9,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 ### Fixed
 
 - **Viby opens the right launcher on Hyprland.** Super+Space could open Omarchy’s System menu and leave searches for installed apps empty. Viby now sends physical keycodes for Super shortcuts from both the desktop and the companion. If it cannot send the shortcut, it stops before typing into the previous window.
+- **Viby remembers search results after an interruption.** If you speak over Viby or press Stop after a search finishes, you can still ask it to read a result in the same conversation.
 
 ## [3.29.0] - 2026-12-13
 

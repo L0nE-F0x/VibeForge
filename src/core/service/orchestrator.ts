@@ -168,7 +168,7 @@ import {
 import { vibyLocalModel, vibyPlanner } from "../../shared/local.js";
 import { KEYRING_TOKEN_SENTINEL, SECURITY_ERRORS } from "../../shared/security.js";
 import { cleanWebUrl, isWebKeyService, normalizeWebAction, vibyWeb, webKeyFor } from "../../shared/web.js";
-import { SeenAddresses, stillFromReading } from "./orchestrator-reading.js";
+import { forgetOldWebFindings, SeenAddresses, stillFromReading, visibleTurn, type ConversationTurn } from "./orchestrator-reading.js";
 import { plannerSearches, runWebStep, webHttp, type WebCliRunner, type WebHttp, type WebStepDeps } from "../web.js";
 import type { RoutineDesk } from "./routines.js";
 import type { RunDesk } from "./runs.js";
@@ -233,7 +233,7 @@ interface Conversation {
   libraryKey?: string;
   /** Viby durable memory (~/.config/vibeforge/viby.md) fingerprint from the previous turn. */
   memoryKey?: string;
-  turns: OrchestratorTurn[];
+  turns: ConversationTurn[];
 }
 
 export interface BrainRun {
@@ -543,6 +543,7 @@ export class OrchestratorDesk {
 
   private save(): void {
     this.conversation.turns = this.conversation.turns.slice(-KEEP_TURNS);
+    forgetOldWebFindings(this.conversation.turns);
     this.conversation.updatedAt = this.conversation.turns.at(-1)?.at || this.core.now().toISOString();
     if (!this.conversation.title && this.conversation.turns.some((turn) => turn.text.trim())) {
       this.conversation.title = deriveThreadTitle(this.conversation.turns);
@@ -586,7 +587,7 @@ export class OrchestratorDesk {
       mode,
       thinking: this.thinking !== null,
       ...(this.activity ? { activity: this.activity } : {}),
-      turns: this.conversation.turns,
+      turns: this.conversation.turns.map(visibleTurn),
       copies: this.copies.list(),
       projectsFolder: this.projectsFolder(),
       activeThreadId: this.conversation.id,
@@ -1056,13 +1057,14 @@ export class OrchestratorDesk {
     if (looking !== undefined) this.looking = looking;
     const now = this.core.now().toISOString();
     const filenames = savedImages.map((img) => img.filename);
-    this.conversation.turns.push({
+    const request: ConversationTurn = {
       id: turnId(),
       at: now,
       from: "you",
       text: words,
       ...(filenames.length ? { images: filenames } : {}),
-    });
+    };
+    this.conversation.turns.push(request);
     const controller = new AbortController();
     this.thinking = controller;
     let finishThinking!: () => void;
@@ -1072,8 +1074,9 @@ export class OrchestratorDesk {
     this.thinkingDone = donePromise;
     this.save();
     try {
-      const promptText = words || "Please examine the attached screenshot(s).";
-      await this.think(promptText, controller.signal, looking ?? this.looking, savedImages);
+      await this.think(request, controller.signal, looking ?? this.looking, savedImages);
+      // A finished answer carries the addresses on its checks. A stopped turn has no such answer.
+      if (!controller.signal.aborted) delete request.pendingWeb;
     } finally {
       if (this.thinking === controller) {
         this.thinking = null;
@@ -1091,7 +1094,8 @@ export class OrchestratorDesk {
     return full;
   }
 
-  private async think(words: string, signal: AbortSignal, looking: Looking | null, savedImages: SavedPromptImage[] = []): Promise<void> {
+  private async think(request: ConversationTurn, signal: AbortSignal, looking: Looking | null, savedImages: SavedPromptImage[] = []): Promise<void> {
+    const words = request.text || "Please examine the attached screenshot(s).";
     const turnStartedAt = Date.now();
     let contextMs = 0;
     let plannerMs = 0;
@@ -1550,18 +1554,21 @@ export class OrchestratorDesk {
       this.setActivity({ kind: freshSteps[0].kind, label: this.stepActivityLabel(freshSteps[0], currentContext) });
       const results = await Promise.all(freshSteps.map(async step => {
         try {
-          if (step.kind === "lookup") return await this.lookup(step.prompt);
-          if (step.kind === "web") return await this.web(step, seenAddresses, signal);
-          return await this.inspect(step, chainTurn);
+          if (step.kind === "web") {
+            const found = await this.web(step, seenAddresses, signal);
+            // Record each completed result before waiting for the other observations.
+            const seen = signal.aborted || found.failed ? [] : seenAddresses.fromWeb(found.seen, request);
+            return { ...found, seen };
+          }
+          const found = await (step.kind === "lookup" ? this.lookup(step.prompt) : this.inspect(step, chainTurn));
+          return { ...found, seen: seenAddresses.fromReading(found.details) };
         } catch (error) {
           const details = error instanceof Error ? error.message : String(error);
-          return { summary: "Inspection failed.", details, unavailable: true };
+          return { summary: "Inspection failed.", details, unavailable: true, seen: [] };
         }
       }));
-      // The addresses each finding brought from outside, kept on its check for the turns after.
-      const brought = results.map((res, idx) => (freshSteps[idx].kind === "web" ? seenAddresses.fromWeb((res as { seen?: string[] }).seen) : seenAddresses.fromReading(res.details)));
-      this.setActivity(null);
       if (signal.aborted) return;
+      this.setActivity(null);
       const currentCopies = currentContext.copies ?? copies;
       checks.push(
         ...freshSteps.map((step, idx) => {
@@ -1573,7 +1580,7 @@ export class OrchestratorDesk {
             label: this.stepActivityLabel(step, currentContext),
             summary: results[idx].summary,
             details: results[idx].details.slice(0, 6000),
-            seen: brought[idx],
+            seen: results[idx].seen,
             ...(session ? { ptyId: session.ptyId, workspaceId: session.workspaceId } : step.workspaceId ? { workspaceId: step.workspaceId } : {}),
             ...(copy ? { copyId: copy.id } : {}),
           };
@@ -1785,7 +1792,7 @@ export class OrchestratorDesk {
     if (!unchanged()) return false;
     if (!why) {
       if (hangup) waiting.hangup = true;
-      this.answer({ text: en[CONFIRMED_KEY.ran], confirmed: "ran" });
+      this.answer({ text: en[CONFIRMED_KEY.ran], confirmed: "ran", ...(checks.length ? { checks } : {}) });
       void this.run(waiting.id, !directGo && mode !== "never").catch(() => undefined);
       return true;
     }
