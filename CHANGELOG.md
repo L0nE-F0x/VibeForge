@@ -6,6 +6,24 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+## [3.29.0] - 2026-12-13
+
+### Added
+
+- **Ask Viby to click by name.** Try “click Tasks in VibeForge” or “click Save draft in the Notes window”. Viby can find visible controls in the app and Browser Dock, or read text locally in a focused Hyprland or X11 window. Desktop labels need Tesseract and a capture tool. Named clicks need both **See** and **Click and scroll** for that surface.
+- **Control Omarchy directly.** Ask “which windows are open?”, “switch to Omarchy workspace three” or “scroll down in the Notes window”. These commands work without a planning CLI and respect your existing approvals.
+
+### Changed
+
+- **Faster everyday requests.** Viby can answer common questions about workspaces, tasks and running CLIs locally. It also avoids repeated Git checks and rereading unchanged conversation histories.
+- **Better support for text-only models.** Screen inspections include visible labels and their positions. If a model rejects an image, Viby can retry with text on that same model without repeating the action.
+
+### Fixed
+
+- **CLI choices and corrections.** Asking for Codex keeps Codex as the worker even when another CLI plans the work. Correcting a pending launch keeps the original workspace and instructions.
+- **Calls and follow-ups.** Viby carries unfinished phrases across short pauses, handles interruptions more reliably and distinguishes discussion from requests to act.
+- **Computer control.** Viby checks window focus, accounts for different monitor scales and stops on ambiguous labels or lost targets. Failed actions and verification results are reflected in the reply.
+
 ## [3.28.0] - 2026-12-13
 
 ### Added
@@ -1763,7 +1781,8 @@ curl -fsSL https://vibe-forge.net/install | bash
 
 The installer now installs the newest release rather than the latest commit.
 
-[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.28.0...HEAD
+[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.29.0...HEAD
+[3.29.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.29.0
 [3.28.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.28.0
 [3.27.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.27.0
 [3.26.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.26.1
