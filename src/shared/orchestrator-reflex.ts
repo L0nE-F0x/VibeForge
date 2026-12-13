@@ -211,14 +211,26 @@ function inventory(body: string, context: PlanContext): string | null {
   }
 }
 
+/** "The" and "workspace" can be part of the name. Remove as few words as possible and never break a tie. */
+function launchWorkspace(target: string, workspaces: PlanContext["workspaces"]) {
+  const full = target.trim().toLowerCase();
+  const withoutArticle = full.replace(/^the\s+/, "");
+  const withoutSuffix = full.replace(/\s+workspace$/, "");
+  for (const names of [[full], [withoutArticle, withoutSuffix], [withoutArticle.replace(/\s+workspace$/, "")]]) {
+    const keys = names.map(name => name.replace(/^@/, ""));
+    const matches = workspaces.filter(w => keys.includes(w.id.toLowerCase()) || keys.includes(w.name.toLowerCase()));
+    if (matches.length) return matches.length === 1 ? matches[0] : undefined;
+  }
+}
+
 /** Only explicit, single actions. Rich instructions, implicit targets and ambiguous names need planning. */
 function directAction(body: string, context: PlanContext, looking?: Looking | null): LocalReflex | null {
   if (/[;?!\n]|\b(?:and|then|also|unless|if|or|except|instead|without|but)\b/i.test(body)) return null;
-  const start = /^(?:start|launch|open)\s+(.+?)\s+(?:in (?:the )?(.+?)(?: workspace)?|here)$/i.exec(body);
+  const start = /^(?:start|launch|open)\s+(.+?)\s+(?:in (.+)|here)$/i.exec(body);
   if (start) {
     const worker = namedWorker(start[1], context);
     const workspace = start[2] && !/^(?:this workspace|here)$/i.test(start[2])
-      ? exactItem(start[2], context.workspaces, w => [w.id, w.name])
+      ? launchWorkspace(start[2], context.workspaces)
       : context.workspaces.find(w => w.id === looking?.workspaceId);
     if (!worker || !workspace) return null;
     if (!context.engines.some(e => e.id === worker.engineId && e.available)) {

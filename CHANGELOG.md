@@ -12,6 +12,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 - **Viby opens the right launcher on Hyprland.** Super+Space could open Omarchy’s System menu and leave searches for installed apps empty. Viby now sends physical keycodes for Super shortcuts from both the desktop and the companion. If it cannot send the shortcut, it stops before typing into the previous window.
 - **Viby remembers search results after an interruption.** If you speak over Viby or press Stop after a search finishes, you can still ask it to read a result in the same conversation.
+- **Dependent actions wait for success.** If Viby skips typing after a failed desktop action, it also skips steps that depend on that typing, even if an unrelated step succeeded.
+- **Viby respects full workspace names.** Asking to start a CLI in “The Garden” or “Garden Workspace” now picks that exact project even if you also have a workspace named “Garden”.
+- **Call notifications resume after a pause.** If you leave a sentence unfinished, Viby can announce queued results after five seconds of quiet on both desktop and phone calls.
 
 ## [3.29.0] - 2026-12-13
 

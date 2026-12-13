@@ -2428,6 +2428,7 @@ export class OrchestratorDesk {
       if ((step.after && !prevOk) || (step.kind === "computer" && computerFailed)) {
         if (step.kind === "computer") computerFailed = true;
         step.state = "skipped";
+        prevOk = false;
         this.save();
         continue;
       }

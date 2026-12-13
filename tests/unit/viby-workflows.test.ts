@@ -140,6 +140,20 @@ describe("Viby across conversation, planning and work", () => {
     expect(calls).toHaveLength(1);
   });
 
+  it("launches in the workspace named in full even when the name contains a qualifier", async () => {
+    const { svc, spawns, place, calls } = desk([], "go");
+    for (const name of ["The Garden", "Garden Workspace"]) {
+      const dir = path.join(place, name);
+      fs.mkdirSync(dir);
+      svc.addWorkspace(dir);
+    }
+    for (const name of ["The Garden", "Garden Workspace", "Garden"]) {
+      expect((await svc.orchestratorQuickAct(`start Codex in ${name}`)).handled).toBe(true);
+      expect(spawns.at(-1)?.cwd).toBe(path.join(place, name));
+    }
+    expect(calls).toEqual([]);
+  });
+
   it("uses exact agent selection, then honors the CLI chosen on the card", async () => {
     const { svc, workspace, spawns, calls, last } = desk();
     const agent = await svc.saveAgent({ name: "Ada", brief: "Check docs", engine: "claude", places: [workspace.path] });
@@ -289,6 +303,25 @@ describe("Viby across conversation, planning and work", () => {
     expect(listener).toHaveBeenCalledWith({ kind: "problem" });
   });
 
+  it("skips an action that depends on skipped typing even after independent navigation succeeds", async () => {
+    const { svc, host, last } = desk([{ say: "Done", steps: [
+      { kind: "computer", action: "focus-window", target: "Notes" },
+      { kind: "show", target: "tasks" },
+      { kind: "computer", action: "type", prompt: "Draft" },
+      { kind: "task", action: "create", name: "Draft saved", after: true },
+      { kind: "task", action: "create", name: "Independent" },
+    ] }]);
+    host.show = vi.fn();
+    const act = vi.fn(async () => { throw new Error("Missing window"); });
+    host.computer = { act } as unknown as typeof host.computer;
+    svc.saveSettings({ computerUse: { ...svc.getSettings().computerUse, on: true, desktop: { see: true, pointer: true, keys: true } } });
+    await svc.orchestratorAsk("Focus Notes, show Tasks, type Draft and then create the tasks");
+    await svc.orchestratorRun(last().id);
+    expect(last().steps?.map(step => step.state)).toEqual(["failed", "done", "skipped", "skipped", "done"]);
+    expect(svc.listTasks().map(task => task.title)).toEqual(["Independent"]);
+    expect(act).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps the requested window scoped, deduplicates captures and stops on capture failure", async () => {
     const inspect = { kind: "inspect", action: "screen", target: "Calendar" };
     const { svc, calls, host, last } = desk([{ say: "Looking", steps: [inspect, inspect] }]);
@@ -309,6 +342,18 @@ describe("scope of local command recognition", () => {
     agents: [{ id: "c", name: "Codex Reviewer", engine: "claude" }],
     running: [],
   };
+  it("allows conversational qualifiers only when they identify one workspace", () => {
+    const launch = (names: string[]) => resolveLocalReflex("launch Claude in the Garden workspace", {
+      ...context,
+      workspaces: names.map((name, i) => ({ ...context.workspaces[0], id: String(i), name })),
+    });
+    expect(launch(["Garden"])).toMatchObject({ rawSteps: [{ workspace: "0" }] });
+    expect(launch(["Garden", "The Garden"])).toMatchObject({ rawSteps: [{ workspace: "1" }] });
+    expect(launch(["Garden", "The Garden", "Garden Workspace"])).toBeNull();
+    expect(launch(["Garden", "The Garden Workspace", "The Garden Workspace"])).toBeNull();
+    expect(launch(["Garden", "The Garden", "Garden Workspace", "The Garden Workspace"])).toMatchObject({ rawSteps: [{ workspace: "3" }] });
+  });
+
   it("leaves an unknown agent or explicit verification workspace unresolved", () => {
     const steps = resolvePlan({ say: "", steps: [
       { kind: "start", workspace: "Garden", agent: "Unknown" },

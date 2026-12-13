@@ -909,6 +909,49 @@ describe("a call with Viby", () => {
     desk.instance.stop();
   });
 
+  it("speaks queued notes once a fragment expires even without another microphone level event", async () => {
+    vi.useFakeTimers();
+    const desk = call({ hears: ["Tell Codex to"] });
+    try {
+      desk.instance.start();
+      desk.events()?.heard(tone(1));
+      await vi.advanceTimersByTimeAsync(0);
+      desk.word({ kind: "note", note: { ...note, kind: "ended" } });
+      await vi.advanceTimersByTimeAsync(4999);
+      expect(desk.spoken).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(desk.spoken).toEqual(["Claude Code in api closed."]);
+      desk.events()?.level(0, false, 0);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(desk.spoken).toHaveLength(1);
+      expect(desk.asked).toEqual([]);
+    } finally {
+      desk.instance.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps a continuation that began before expiry and waits for it before speaking", async () => {
+    vi.useFakeTimers();
+    const desk = call({ hears: ["Tell Codex to", "check the tests."] });
+    try {
+      desk.instance.start();
+      desk.events()?.heard(tone(1));
+      await vi.advanceTimersByTimeAsync(4000);
+      desk.events()?.level(0.6, true, 0);
+      desk.word({ kind: "note", note: { ...note, kind: "ended" } });
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(desk.spoken).toEqual([]);
+      desk.events()?.heard(tone(1));
+      await vi.advanceTimersByTimeAsync(10);
+      expect(desk.asked).toEqual(["Tell Codex to check the tests."]);
+      expect(desk.spoken).toEqual(["Two are running.", "Claude Code in api closed."]);
+    } finally {
+      desk.instance.stop();
+      vi.useRealTimers();
+    }
+  });
+
   it("does not approve an intervening plan with a word completing a fragment", async () => {
     const desk = call({ hears: ["Tell Codex to", "Go.", "cancel"] });
     desk.instance.start();

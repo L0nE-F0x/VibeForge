@@ -22,6 +22,7 @@ export type CallVoice = Pick<Voice, "openEar" | "transcribe" | "voiceFor" | "dic
 /** After Viby stops talking, the room rings on for a moment; the microphone opens after it. */
 const AFTER_SPEECH_MS = 250;
 const LEVEL_EVERY_MS = 60;
+const FRAGMENT_MS = 5000;
 const LIVE_PEEK_EVERY_MS = 650;
 const LIVE_PEEK_MIN_BYTES = Math.round(0.55 * BYTES_PER_SECOND);
 
@@ -92,7 +93,7 @@ export class Call {
   /** Goes up when a call ends, so an answer that arrives afterwards is not spoken into the next one. */
   private epoch = 0;
   /** Only the unfinished prefix of the current thought, in memory in this call. */
-  private fragment: { text: string; at: number; thread?: string } | null = null;
+  private fragment: { text: string; at: number; thread?: string; wake?: ReturnType<typeof setTimeout> } | null = null;
   /** Speech can finish before the interrupted CLI has finished shutting down. */
   private replacement: { pcm: Buffer; at: number; thread?: string } | null = null;
   private partialVocabulary: string | null = null;
@@ -307,9 +308,30 @@ export class Call {
 
   private clearInput(): void {
     this.inputEpoch++;
-    this.fragment = null;
+    this.clearFragment();
     this.replacement = null;
     this.partialVocabulary = null;
+  }
+
+  private clearFragment(): void {
+    clearTimeout(this.fragment?.wake);
+    this.fragment = null;
+  }
+
+  /** The phone only reports speech transitions, so a queued note needs its own wake-up in a quiet room. */
+  private waitingForContinuation(): boolean {
+    const fragment = this.fragment;
+    if (!fragment) return false;
+    const remaining = fragment.at + FRAGMENT_MS - Date.now();
+    if (remaining <= 0) {
+      this.clearFragment();
+      return false;
+    }
+    fragment.wake ??= setTimeout(() => {
+      fragment.wake = undefined;
+      void this.speakUp();
+    }, remaining);
+    return true;
   }
 
   private end(error: string | null): void {
@@ -409,7 +431,9 @@ export class Call {
     try {
       await work(live);
       // Talked over, the rest waits for the next quiet moment; asked to hang up, it isn't said.
-      while (live() && this.pending.length && !this.interrupted && !this.hangingUp && !this.fragment) await this.say(this.pending.shift() ?? "");
+      while (live() && this.pending.length && !this.interrupted && !this.hangingUp && !this.waitingForContinuation()) {
+        await this.say(this.pending.shift() ?? "");
+      }
       // A plan that asked to end the call while Viby was busy (saying "Going." after a spoken go, or
       // its own answer) ends it now that Viby has said its piece, unless someone talked over it.
       if (live() && this.hangingUp && !this.interrupted) {
@@ -470,9 +494,9 @@ export class Call {
       const word = callWord(dictation.text);
       const state = this.stateOf(service);
       const fragment = this.fragment;
-      this.fragment = null;
+      this.clearFragment();
       const joining = fragment && fragment.thread === state.activeThreadId &&
-        speechBegan(heardAt, dictation.seconds) - fragment.at < 5000;
+        speechBegan(heardAt, dictation.seconds) - fragment.at < FRAGMENT_MS;
       const text = joining && !word ? joinSpeech(fragment.text, dictation.text) : dictation.text;
       this.heard = text;
       // Never let a fragment, a continuation, or a bare "go" mid-thought approve an older card.
@@ -583,8 +607,8 @@ export class Call {
 
   /** Says what is waiting to be said, once nobody is talking: not over the person, nor into their dictation. */
   private async speakUp(): Promise<void> {
-    if (this.fragment && Date.now() - this.fragment.at < 5000) return;
     if (this.busy || !this.ear || !this.pending.length || this.phase !== "listening" || this.opts.voice.dictating) return;
+    if (this.waitingForContinuation()) return;
     await this.turn(async () => undefined);
   }
 
