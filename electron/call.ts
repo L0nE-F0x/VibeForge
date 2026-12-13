@@ -271,6 +271,8 @@ export class Call {
     } else {
       const shouldListen = !this.busy || this.open || this.thinkingOpen;
       this.setDeaf(!shouldListen);
+      // Muting cleared any fragment timer. The phone may send no more level events.
+      void this.speakUp();
     }
     this.changed();
     return this.get();

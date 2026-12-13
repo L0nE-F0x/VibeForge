@@ -285,9 +285,14 @@ function skip() {
   }
 }
 
+/** Only signal quiet for discarded speech. A successful upload takes the call straight into transcription. */
+function cancelHearing() {
+  return ask("/api/call/hearing", { method: "POST", body: JSON.stringify({ on: false }) }).catch(() => undefined);
+}
+
 /** @param {Line} mine */
-function resetSpeech(mine) {
-  if (mine.speech) void ask("/api/call/hearing", { method: "POST", body: JSON.stringify({ on: false }) }).catch(() => undefined);
+function resetSpeech(mine, submitting = false) {
+  if (mine.speech && !submitting) void cancelHearing();
   mine.speech = null;
   mine.speechLength = 0;
   mine.voicedMs = 0;
@@ -349,7 +354,8 @@ function listen(mine, chunk) {
     const said = mine.speech;
     const length = mine.speechLength;
     const enough = mine.voicedMs >= MIN_SPEECH_MS;
-    resetSpeech(mine);
+    // A queued announcement could otherwise close the microphone before the upload arrives.
+    resetSpeech(mine, enough);
     if (enough) void send(mine, said, length);
   }
   paintLevel();
@@ -368,7 +374,10 @@ async function send(mine, chunks, length) {
     const view = await ask("/api/call/hear", { method: "POST", body: pcm, type: "application/octet-stream", timeout: 60_000 });
     if (line === mine && view) mine.view = view;
   } catch (err) {
-    if (line === mine) mine.note = err.message;
+    if (line === mine) {
+      mine.note = err.message;
+      await cancelHearing();
+    }
   } finally {
     mine.sending = false;
     paint();
