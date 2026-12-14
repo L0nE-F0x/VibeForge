@@ -1,4 +1,4 @@
-import { Columns2, FolderPlus, PanelRight, Play, Rows2, SquareTerminal, TerminalSquare } from "lucide-react";
+import { Columns2, FolderPlus, Maximize2, PanelRight, Play, Rows2, Square, SquareTerminal, TerminalSquare, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { LiveSession, Workspace, WorkspaceFile } from "../../shared/api.js";
 import { shellQuote, tildify } from "../../shared/text.js";
@@ -15,6 +15,21 @@ import { maskPath, PrivacyPill, usePrivacy } from "../privacy.js";
 import { deleteEach, useAction, useConfirm, useDeleted, useDeletedMany, useNav, useToast, type Route } from "../state.js";
 import { shortcutKeys } from "../shortcuts.js";
 import { MicButton, setDictationTarget, useDictationTarget, type DictationTarget } from "../voice.js";
+import {
+  addWorkspaceToSplit,
+  EMPTY_SPLIT,
+  equalWeights,
+  focusSplitWorkspace,
+  MAX_SPLIT_WORKSPACES,
+  openSideBySide,
+  reconcileSplit,
+  removeFromSplit,
+  resizeSplitColumns,
+  selectSingleWorkspace,
+  toggleWorkspaceInSplit,
+  visibleWorkspaceIds,
+  type WorkspaceSplitState,
+} from "../workspace-split.js";
 import { BranchDialog } from "./BranchDialog.js";
 import { CodeSide, useCodeSide } from "./code/CodeSide.js";
 import { CopySetupDialog } from "./code/CopySetupDialog.js";
@@ -42,7 +57,7 @@ function useStableActions<T extends object>(actions: T): T {
 
 export function CodeView({ active, route }: { active: boolean; route: Extract<Route, { view: "code" }> | null }) {
   const t = useT();
-  const { go } = useNav();
+  const { go, replace } = useNav();
   const { active: privacyOn } = usePrivacy();
   const { push } = useToast();
   const confirm = useConfirm();
@@ -58,13 +73,25 @@ export function CodeView({ active, route }: { active: boolean; route: Extract<Ro
   const workspaces = useMemo(() => file.data?.workspaces ?? [], [file.data]);
   const categories = useMemo(() => file.data?.categories ?? [], [file.data]);
 
-  const [currentId, setCurrentId] = useState<string | null>(null);
-  const [dragPane, setDragPane] = useState<string | null>(null);
+  const [splitState, setSplitState] = useState<WorkspaceSplitState>(EMPTY_SPLIT);
+  const splitRef = useRef(splitState);
+  splitRef.current = splitState;
+  const [dragPane, setDragPane] = useState<{ workspaceId: string; paneId: string } | null>(null);
+  const [draggingDivider, setDraggingDivider] = useState<number | null>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
   const [branchFor, setBranchFor] = useState<Workspace | null>(null);
   const [copySetupFor, setCopySetupFor] = useState<Workspace | null>(null);
   const ptyAttention = usePtyAttention();
 
-  const current = workspaces.find((item) => item.id === currentId) ?? null;
+  const workspaceIds = useMemo(() => new Set(workspaces.map((item) => item.id)), [workspaces]);
+  const visibleIds = useMemo(() => visibleWorkspaceIds(splitState, workspaceIds), [splitState, workspaceIds]);
+  const visibleWorkspaces = useMemo(
+    () => visibleIds.map((id) => workspaces.find((item) => item.id === id)).filter((item): item is Workspace => Boolean(item)),
+    [visibleIds, workspaces],
+  );
+  const isSplit = visibleWorkspaces.length >= 2;
+  const currentId = splitState.currentId;
+  const current = workspaces.find((item) => item.id === currentId) ?? visibleWorkspaces[0] ?? null;
   // The view stays mounted so terminals survive mode switches, but nothing starts until it is opened.
   const [opened, setOpened] = useState(active);
   useEffect(() => {
@@ -75,17 +102,41 @@ export function CodeView({ active, route }: { active: boolean; route: Extract<Ro
   // ---------------------------------------------------------------- choose the workspace
 
   useEffect(() => {
-    if (route?.workspaceId && route.workspaceId !== currentId && workspaces.some((item) => item.id === route.workspaceId)) {
-      setCurrentId(route.workspaceId);
-      return;
+    setSplitState((prev) => {
+      const next =
+        route?.workspaceId && route.workspaceId !== prev.currentId && workspaceIds.has(route.workspaceId)
+          ? focusSplitWorkspace(prev, route.workspaceId)
+          : reconcileSplit(prev, workspaceIds, file.data?.lastWorkspaceId ?? workspaces[0]?.id ?? null);
+      splitRef.current = next;
+      return next;
+    });
+  }, [route?.workspaceId, workspaces, workspaceIds, file.data?.lastWorkspaceId]);
+
+  const applySplit = (next: WorkspaceSplitState, opts: { nav?: "go" | "replace" } = {}) => {
+    splitRef.current = next;
+    setSplitState(next);
+    if (!next.currentId) return;
+    void call("workspaces.select", next.currentId).catch(() => undefined);
+    if (route?.workspaceId && route.workspaceId !== next.currentId) {
+      if (opts.nav === "go") go({ view: "code", workspaceId: next.currentId });
+      else replace({ view: "code", workspaceId: next.currentId });
     }
-    if (currentId && workspaces.some((item) => item.id === currentId)) return;
-    const next = file.data?.lastWorkspaceId ?? workspaces[0]?.id ?? null;
-    if (next !== currentId) setCurrentId(next);
-  }, [route?.workspaceId, workspaces, file.data, currentId]);
+  };
+
+  const focusWorkspace = (workspace: Workspace) => applySplit(focusSplitWorkspace(splitRef.current, workspace.id));
 
   const side = useCodeSide(workspaces, current?.id ?? null);
-  const panes = useWorkspacePanes({ opened, current, route, workspaces, live, engines, defaultEngine: settings?.defaultEngine, fontSize: settings?.terminalFontSize ?? 13 });
+  const panes = useWorkspacePanes({
+    opened,
+    current,
+    visibleWorkspaces,
+    route,
+    workspaces,
+    live,
+    engines,
+    defaultEngine: settings?.defaultEngine,
+    fontSize: settings?.terminalFontSize ?? 13,
+  });
   const { layouts, runtime, focus, zoomed, terminals } = panes;
 
   // The shell's session watch flags CLIs that go quiet out of sight; it needs to know what's shown.
@@ -96,24 +147,24 @@ export function CodeView({ active, route }: { active: boolean; route: Extract<Ro
   useEffect(() => setPtyInView("code", focusedPty), [focusedPty]);
   useEffect(() => () => setPtyInView("code", null), []);
 
-  useCodeShortcuts(active, current, panes);
+  useCodeShortcuts(active, current, visibleWorkspaces, panes, focusWorkspace);
 
   // Workbench UI actions driven by Viby: open preview URLs, switch side-panel tabs, or split/zoom panes.
-  const latestWorkbench = useRef({ workspaces, current, side, panes });
-  latestWorkbench.current = { workspaces, current, side, panes };
+  const latestWorkbench = useRef({ workspaces, current, side, panes, focusWorkspace });
+  latestWorkbench.current = { workspaces, current, side, panes, focusWorkspace };
   useEffect(() => {
     return on("code-workbench", (event) => {
-      const { workspaces: list, current: cur, side: panel, panes: p } = latestWorkbench.current;
+      const { workspaces: list, current: cur, side: panel, panes: p, focusWorkspace: focusWs } = latestWorkbench.current;
       if (event.kind === "browser-open") {
         const target = list.find((w) => w.id === event.workspaceId);
-        if (target) setCurrentId(target.id);
+        if (target) focusWs(target);
         panel.openInBrowser(event.workspaceId, event.url);
         return;
       }
       if (event.kind === "side") {
         const target = (event.workspaceId && list.find((w) => w.id === event.workspaceId)) || cur;
         if (!target) return;
-        if (target.id !== cur?.id) setCurrentId(target.id);
+        if (target.id !== cur?.id) focusWs(target);
         if (event.tab === "close") panel.setOpen(false, target.id);
         else {
           panel.setTab(event.tab as "files" | "browser", target.id);
@@ -124,7 +175,7 @@ export function CodeView({ active, route }: { active: boolean; route: Extract<Ro
       if (event.kind === "pane") {
         const ws = (event.workspaceId && list.find((w) => w.id === event.workspaceId)) || cur;
         if (!ws) return;
-        if (ws.id !== cur?.id) setCurrentId(ws.id);
+        if (ws.id !== cur?.id) focusWs(ws);
         if (event.action === "split-right") p.newTerminal(ws, "row");
         else if (event.action === "split-down") p.newTerminal(ws, "col");
         else if (event.action === "focus-next" || event.action === "focus-prev") {
@@ -209,7 +260,7 @@ export function CodeView({ active, route }: { active: boolean; route: Extract<Ro
       const pane = node && panesOf(node).find((item) => runtime[item.id]?.ptyId === ptyId);
       if (!pane) continue;
       const workspace = workspaces.find((item) => item.id === workspaceId);
-      if (workspace) select(workspace);
+      if (workspace) focusWorkspace(workspace);
       panes.setFocus((prev) => ({ ...prev, [workspaceId]: pane.id }));
       setTimeout(() => terminals.current.get(pane.id)?.focus(), 0);
       return;
@@ -229,6 +280,7 @@ export function CodeView({ active, route }: { active: boolean; route: Extract<Ro
 
   const paneActions = useStableActions<PaneActions>({
     focus: (workspace, pane) => {
+      if (workspace.id !== splitRef.current.currentId) focusWorkspace(workspace);
       setDictationTarget(paneTarget(workspace, pane));
       panes.focusPane(workspace.id, pane.id);
     },
@@ -240,7 +292,7 @@ export function CodeView({ active, route }: { active: boolean; route: Extract<Ro
     start: (workspace, pane, launch, continueSession) => panes.launchHere(workspace, pane, launch, { continueSession }),
     close: (workspace, pane) => void panes.closePane(workspace, pane),
     review: (runId) => go({ view: "runs", runId }),
-    drag: setDragPane,
+    drag: (paneId, workspaceId) => setDragPane(paneId && workspaceId ? { workspaceId, paneId } : null),
     drop: (workspace, pane, sourceId, zone) => {
       setDragPane(null);
       panes.dropPane(workspace.id, sourceId, pane.id, zone);
@@ -256,12 +308,12 @@ export function CodeView({ active, route }: { active: boolean; route: Extract<Ro
 
   // The tour's last step and Home's "Run a CLI": a new shell in that workspace with the CLI typed
   // into it, because the person clicked that CLI. It answers with the terminal's id.
-  const latestStart = useRef({ workspaces, engines, panes });
-  latestStart.current = { workspaces, engines, panes };
+  const latestStart = useRef({ workspaces, engines, panes, focusWorkspace });
+  latestStart.current = { workspaces, engines, panes, focusWorkspace };
   useEffect(() => {
     const onStart = (event: Event) => {
       const { workspaceId, engineId, done } = (event as CustomEvent<StartCliDetail>).detail;
-      const { workspaces: list, engines: found, panes: p } = latestStart.current;
+      const { workspaces: list, engines: found, panes: p, focusWorkspace: focusWs } = latestStart.current;
       const workspace = list.find((item) => item.id === workspaceId);
       const engine = engineId ? found.find((item) => item.id === engineId && item.available) : null;
       if (!workspace || (engineId && !engine)) {
@@ -269,8 +321,7 @@ export function CodeView({ active, route }: { active: boolean; route: Extract<Ro
         return;
       }
       setOpened(true);
-      setCurrentId(workspace.id);
-      void call("workspaces.select", workspace.id).catch(() => undefined);
+      focusWs(workspace);
       void (engine?.local ? p.openFirst(workspace, { type: "engine", engineId: engine.id }) : p.startCommand(workspace, engine ? cliCommand(engine) : null)).then(done, () => done(null));
     };
     window.addEventListener(START_CLI_EVENT, onStart);
@@ -283,10 +334,7 @@ export function CodeView({ active, route }: { active: boolean; route: Extract<Ro
     const folder = await call("app.pickFolder", t("code.empty.action"));
     if (!folder) return;
     const next = await call("workspaces.add", folder, categoryId ?? null);
-    if (next.lastWorkspaceId) {
-      setCurrentId(next.lastWorkspaceId);
-      void call("workspaces.select", next.lastWorkspaceId);
-    }
+    if (next.lastWorkspaceId) applySplit(selectSingleWorkspace(next.lastWorkspaceId));
   }, t("code.addFailed"));
 
   /**
@@ -313,7 +361,12 @@ export function CodeView({ active, route }: { active: boolean; route: Extract<Ro
       await call("dock.release", workspace.id).catch(() => undefined);
       side.forgetDock(workspace.id);
       panes.forget(workspace.id);
-      if (currentId === workspace.id) setCurrentId(null);
+      setSplitState((prev) => {
+        const after = removeFromSplit(prev, workspace.id);
+        const next = after.currentId === workspace.id ? { ...after, currentId: null } : after;
+        splitRef.current = next;
+        return next;
+      });
       return result;
     });
     if (gone.length === 1) deleted(t("code.removedNamed", { name: gone[0].name }), undo[0]);
@@ -323,10 +376,75 @@ export function CodeView({ active, route }: { active: boolean; route: Extract<Ro
   }, t("code.removeFailed"));
 
   function select(workspace: Workspace) {
-    setCurrentId(workspace.id);
-    void call("workspaces.select", workspace.id).catch(() => undefined);
-    if (route?.workspaceId && route.workspaceId !== workspace.id) go({ view: "code", workspaceId: workspace.id });
+    applySplit(selectSingleWorkspace(workspace.id), { nav: "go" });
   }
+
+  function toggleSideBySide(workspace: Workspace) {
+    const { next, limited } = toggleWorkspaceInSplit(splitRef.current, workspace.id);
+    if (limited) {
+      push("info", t("code.sideBySideLimitTitle"), t("code.sideBySideLimit", { max: MAX_SPLIT_WORKSPACES }));
+      return;
+    }
+    applySplit(next);
+  }
+
+  function addSideBySide(workspace: Workspace) {
+    const { next, limited } = addWorkspaceToSplit(splitRef.current, workspace.id);
+    if (limited) {
+      push("info", t("code.sideBySideLimitTitle"), t("code.sideBySideLimit", { max: MAX_SPLIT_WORKSPACES }));
+      return;
+    }
+    applySplit(next);
+  }
+
+  function removeSideBySide(workspaceId: string) {
+    applySplit(removeFromSplit(splitRef.current, workspaceId));
+  }
+
+  function openSideBySideWorkspaces(picked: Workspace[]) {
+    applySplit(openSideBySide(picked.map((item) => item.id), splitRef.current.currentId));
+  }
+
+  function exitSplit() {
+    if (current) applySplit(selectSingleWorkspace(current.id));
+  }
+
+  const startColDrag = (dividerIndex: number, event: React.PointerEvent) => {
+    const stage = stageRef.current;
+    if (!stage) return;
+    const width = stage.getBoundingClientRect().width;
+    if (width < 40) return;
+    event.preventDefault();
+    const startX = event.clientX;
+    const startWeights = [...splitRef.current.weights];
+    setDraggingDivider(dividerIndex);
+    const move = (moveEvent: PointerEvent) => {
+      const deltaFraction = (moveEvent.clientX - startX) / width;
+      setSplitState((prev) => {
+        const next = { ...prev, weights: resizeSplitColumns(startWeights, dividerIndex, deltaFraction) };
+        splitRef.current = next;
+        return next;
+      });
+    };
+    const up = () => {
+      setDraggingDivider(null);
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", up);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
+  };
+
+  const resetColWeights = () => {
+    setSplitState((prev) => {
+      if (prev.splitIds.length < 2) return prev;
+      const next = { ...prev, weights: equalWeights(prev.splitIds.length) };
+      splitRef.current = next;
+      return next;
+    });
+  };
 
   function openedBranch(file: WorkspaceFile) {
     setBranchFor(null);
@@ -341,7 +459,22 @@ export function CodeView({ active, route }: { active: boolean; route: Extract<Ro
   return (
     <div className="view" hidden={!active}>
       <div className="code-view">
-        <WorkspaceList active={active} workspaces={workspaces} categories={categories} currentId={currentId} onSelect={select} onAdd={(categoryId) => void addWorkspace(categoryId)} onRemove={async (picked) => (await removeWorkspaces(picked)) === true} onBranch={setBranchFor} onCopySetup={setCopySetupFor} />
+        <WorkspaceList
+          active={active}
+          workspaces={workspaces}
+          categories={categories}
+          currentId={current?.id ?? null}
+          splitIds={isSplit ? visibleIds : []}
+          onSelect={select}
+          onToggleSideBySide={toggleSideBySide}
+          onAddSideBySide={addSideBySide}
+          onRemoveSideBySide={(workspace) => removeSideBySide(workspace.id)}
+          onOpenSideBySide={openSideBySideWorkspaces}
+          onAdd={(categoryId) => void addWorkspace(categoryId)}
+          onRemove={async (picked) => (await removeWorkspaces(picked)) === true}
+          onBranch={setBranchFor}
+          onCopySetup={setCopySetupFor}
+        />
 
         {!current ? (
           <Empty
@@ -373,6 +506,11 @@ export function CodeView({ active, route }: { active: boolean; route: Extract<Ro
                 </button>
               </div>
               <PrivacyPill />
+              {isSplit && (
+                <Button size="sm" variant="ghost" icon={Square} tip={t("code.singleViewTip")} onClick={exitSplit}>
+                  {t("code.singleView")}
+                </Button>
+              )}
               <MicButton size="sm" target={toolbarMic.target} hint={t("code.dictate")} disabled={!layouts[current.id]} />
               <span className="toolbar-sep" />
               <Button size="sm" variant="ghost" icon={Columns2} tip={t("code.splitRight")} kbd={shortcutKeys("code.splitRight")} onClick={() => panes.newTerminal(current, "row")} />
@@ -382,77 +520,135 @@ export function CodeView({ active, route }: { active: boolean; route: Extract<Ro
             </div>
 
             <div className="code-work">
-              {workspaces.map((workspace) => {
-                const layout = layouts[workspace.id];
-                const visible = workspace.id === current.id;
-                if (layout === null && visible) {
+              <div ref={stageRef} className={`workspace-stage${isSplit ? " is-split" : ""}`}>
+                {workspaces.map((workspace) => {
+                  const layout = layouts[workspace.id];
+                  const splitIndex = visibleIds.indexOf(workspace.id);
+                  const visible = splitIndex >= 0;
+                  if ((layout === undefined || layout === null) && !visible) return null;
+                  const isFocusedWorkspace = workspace.id === current.id;
+                  const weight = isSplit && visible ? (splitState.weights[splitIndex] ?? 1) : 1;
+                  const paneCount = layout ? panesOf(layout).length : 0;
+                  const zoomedPane = layout && zoomed[workspace.id] && panesOf(layout).some((pane) => pane.id === zoomed[workspace.id]) ? zoomed[workspace.id] : null;
                   return (
-                    <div key={workspace.id} className="canvas">
-                      <Empty
-                        icon={SquareTerminal}
-                        title={t("code.noPanes.title")}
-                        actions={
-                          <>
-                            <Button variant="primary" icon={TerminalSquare} kbd={shortcutKeys("code.splitRight")} onClick={() => panes.openFirst(workspace, { type: "shell" })}>
-                              {t("code.newTerminal")}
-                            </Button>
-                            {/* The CLIs found on this machine, one click each instead of a shell and typing. */}
-                            {engines
-                              .filter((engine) => engine.available)
-                              .map((engine) => (
-                                <Button key={engine.id} icon={Play} tip={t("code.startEngine", { engine: engine.label })} onClick={() => panes.openFirst(workspace, { type: "engine", engineId: engine.id })}>
-                                  {engine.label}
-                                </Button>
-                              ))}
-                          </>
+                    <div
+                      key={workspace.id}
+                      className={`workspace-col${isSplit && isFocusedWorkspace ? " is-focused" : ""}`}
+                      data-workspace-col={workspace.id}
+                      style={visible ? (isSplit ? { flex: `${weight} 1 0px`, order: splitIndex * 2 } : undefined) : { display: "none" }}
+                      onMouseDown={(event) => {
+                        if (isSplit && !isFocusedWorkspace && !(event.target as HTMLElement).closest(".ws-col-actions")) {
+                          focusWorkspace(workspace);
                         }
-                      >
-                        {t("code.noPanes.body")}
-                      </Empty>
+                      }}
+                    >
+                      {isSplit && visible && (
+                        <div
+                          className="workspace-col-head"
+                          onClick={(event) => {
+                            if ((event.target as HTMLElement).closest("button")) return;
+                            focusWorkspace(workspace);
+                            const paneId = panes.focusedPane(workspace.id).paneId;
+                            if (paneId) terminals.current.get(paneId)?.focus();
+                          }}
+                        >
+                          <span className={`ws-split-badge${isFocusedWorkspace ? " is-focused" : ""}`} aria-hidden>
+                            {splitIndex + 1}
+                          </span>
+                          <strong className="ws-col-title truncate">{workspace.name}</strong>
+                          <button
+                            type="button"
+                            className={`ws-col-path faint mono truncate${privacyOn ? " privacy-masked" : ""}`}
+                            onClick={() => void call("app.openPath", workspace.path)}
+                            {...tipProps(privacyOn ? t("privacy.hiddenPath") : t("common.openFileManager"))}
+                          >
+                            {privacyOn ? maskPath(workspace.path, home) : tildify(workspace.path, home)}
+                          </button>
+                          <span className="grow" />
+                          <div className="ws-col-actions">
+                            <Button size="sm" variant="ghost" icon={Maximize2} tip={t("code.showAlone")} onClick={() => select(workspace)} />
+                            <Button size="sm" variant="ghost" icon={X} tip={t("code.removeFromSideBySide")} onClick={() => removeSideBySide(workspace.id)} />
+                          </div>
+                        </div>
+                      )}
+                      {layout === undefined ? (
+                        <div className="canvas" />
+                      ) : layout === null ? (
+                        <div className="canvas">
+                          <Empty
+                            icon={SquareTerminal}
+                            title={t("code.noPanes.title")}
+                            actions={
+                              <>
+                                <Button variant="primary" icon={TerminalSquare} kbd={shortcutKeys("code.splitRight")} onClick={() => panes.openFirst(workspace, { type: "shell" })}>
+                                  {t("code.newTerminal")}
+                                </Button>
+                                {/* The CLIs found on this machine, one click each instead of a shell and typing. */}
+                                {engines
+                                  .filter((engine) => engine.available)
+                                  .map((engine) => (
+                                    <Button key={engine.id} icon={Play} tip={t("code.startEngine", { engine: engine.label })} onClick={() => panes.openFirst(workspace, { type: "engine", engineId: engine.id })}>
+                                      {engine.label}
+                                    </Button>
+                                  ))}
+                              </>
+                            }
+                          >
+                            {t("code.noPanes.body")}
+                          </Empty>
+                        </div>
+                      ) : (
+                        <div className={`canvas${zoomedPane ? " has-zoom" : ""}`}>
+                          <SplitView
+                            node={layout}
+                            onRatio={(path, ratio, done) => panes.setRatio(workspace.id, path, ratio, done)}
+                            renderPane={(pane) => {
+                              const session = live.find((item) => item.ptyId === runtime[pane.id]?.ptyId);
+                              // A launched CLI is its own run; a shell has one while a CLI typed into it is recorded.
+                              const runId = runtime[pane.id]?.runId ?? session?.runId ?? null;
+                              return (
+                                <PaneView
+                                  key={pane.id}
+                                  workspace={workspace}
+                                  pane={pane}
+                                  runtime={runtime[pane.id]}
+                                  runId={runId}
+                                  program={session?.program ?? null}
+                                  shellNumber={shellNumber(runtime[pane.id]?.ptyId, live)}
+                                  needsYou={ptyAttention.get(runtime[pane.id]?.ptyId ?? "")?.attention === "waiting"}
+                                  alsoHere={(session?.alsoHere ?? []).map((other) => agents.find((agent) => agent.id === other.agentId)?.name ?? other.label)}
+                                  talk={session?.talk ?? null}
+                                  talkTargets={session && isCodingCli(session) && talkOn ? talkTargets(session, workspace) : []}
+                                  reviewEngines={session && isCodingCli(session) && talkOn ? engines.filter((engine) => engine.available) : []}
+                                  engines={engines}
+                                  active={active && visible}
+                                  focused={isFocusedWorkspace && focus[workspace.id] === pane.id}
+                                  canZoom={paneCount > 1}
+                                  canMove={paneCount > 1 && !zoomedPane}
+                                  dragging={dragPane?.workspaceId === workspace.id ? dragPane.paneId : null}
+                                  zoomed={zoomedPane === pane.id}
+                                  actions={paneActions}
+                                />
+                              );
+                            }}
+                          />
+                        </div>
+                      )}
                     </div>
                   );
-                }
-                if (!layout) return null;
-                const paneCount = panesOf(layout).length;
-                const zoomedPane = zoomed[workspace.id] && panesOf(layout).some((pane) => pane.id === zoomed[workspace.id]) ? zoomed[workspace.id] : null;
-                return (
-                  <div key={workspace.id} className={`canvas${zoomedPane ? " has-zoom" : ""}`} style={visible ? undefined : { display: "none" }}>
-                    <SplitView
-                      node={layout}
-                      onRatio={(path, ratio, done) => panes.setRatio(workspace.id, path, ratio, done)}
-                      renderPane={(pane) => {
-                        const session = live.find((item) => item.ptyId === runtime[pane.id]?.ptyId);
-                        // A launched CLI is its own run; a shell has one while a CLI typed into it is recorded.
-                        const runId = runtime[pane.id]?.runId ?? session?.runId ?? null;
-                        return (
-                          <PaneView
-                            key={pane.id}
-                            workspace={workspace}
-                            pane={pane}
-                            runtime={runtime[pane.id]}
-                            runId={runId}
-                            program={session?.program ?? null}
-                            shellNumber={shellNumber(runtime[pane.id]?.ptyId, live)}
-                            needsYou={ptyAttention.get(runtime[pane.id]?.ptyId ?? "")?.attention === "waiting"}
-                            alsoHere={(session?.alsoHere ?? []).map((other) => agents.find((agent) => agent.id === other.agentId)?.name ?? other.label)}
-                            talk={session?.talk ?? null}
-                            talkTargets={session && isCodingCli(session) && talkOn ? talkTargets(session, workspace) : []}
-                            reviewEngines={session && isCodingCli(session) && talkOn ? engines.filter((engine) => engine.available) : []}
-                            engines={engines}
-                            active={active && visible}
-                            focused={focus[workspace.id] === pane.id}
-                            canZoom={paneCount > 1}
-                            canMove={paneCount > 1 && !zoomedPane}
-                            dragging={dragPane}
-                            zoomed={zoomedPane === pane.id}
-                            actions={paneActions}
-                          />
-                        );
-                      }}
+                })}
+                {isSplit &&
+                  visibleWorkspaces.slice(0, -1).map((workspace, index) => (
+                    <div
+                      key={`ws-div-${workspace.id}-${visibleWorkspaces[index + 1].id}`}
+                      className={`ws-divider${draggingDivider === index ? " dragging" : ""}`}
+                      style={{ order: index * 2 + 1 }}
+                      onPointerDown={(event) => startColDrag(index, event)}
+                      onDoubleClick={resetColWeights}
+                      {...tipProps(t("split.resize"))}
                     />
-                  </div>
-                );
-              })}
+                  ))}
+              </div>
               {side.open && <CodeSide panel={side} workspace={current} active={active} onInsert={insertPath} />}
             </div>
           </div>

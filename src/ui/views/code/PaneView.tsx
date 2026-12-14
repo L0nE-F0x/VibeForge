@@ -39,7 +39,7 @@ export interface PaneActions {
   start: (workspace: Workspace, pane: PaneNode, launch: PaneLaunch, continueSession?: boolean) => void;
   close: (workspace: Workspace, pane: PaneNode) => void;
   review: (runId: string) => void;
-  drag: (paneId: string | null) => void;
+  drag: (paneId: string | null, workspaceId?: string) => void;
   drop: (workspace: Workspace, pane: PaneNode, sourceId: string, zone: DropZone) => void;
   zoom: (workspace: Workspace, pane: PaneNode) => void;
   openLink: (workspace: Workspace, url: string) => void;
@@ -164,7 +164,7 @@ export const PaneView = memo(function PaneView({
         onDragStart={(event) => {
           event.dataTransfer.setData(PANE_MIME, pane.id);
           event.dataTransfer.effectAllowed = "move";
-          actions.drag(pane.id);
+          actions.drag(pane.id, workspace.id);
         }}
         onDragEnd={() => actions.drag(null)}
         onDoubleClick={(event) => {

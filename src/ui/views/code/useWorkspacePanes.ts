@@ -67,6 +67,7 @@ export type WorkspacePanes = ReturnType<typeof useWorkspacePanes>;
 export function useWorkspacePanes({
   opened,
   current,
+  visibleWorkspaces,
   route,
   workspaces,
   live,
@@ -77,6 +78,8 @@ export function useWorkspacePanes({
   /** Code has been on screen once: nothing starts before that. */
   opened: boolean;
   current: Workspace | null;
+  /** Every workspace currently on screen in Code (just `[current]`, or several side by side). */
+  visibleWorkspaces: Workspace[];
   route: Extract<Route, { view: "code" }> | null;
   workspaces: Workspace[];
   live: LiveSession[];
@@ -370,21 +373,23 @@ export function useWorkspacePanes({
     if (cut) settleCutOff([cut.runId]);
   }
 
-  // Load the current workspace's layout. Nothing saved stays empty, so New terminal
+  // Load each visible workspace's layout. Nothing saved stays empty, so New terminal
   // is the way in. A layout left open from last time brings its shells back.
   useEffect(() => {
-    if (!opened || !current) return;
-    if (!(current.id in layoutsRef.current)) {
-      void loadWorkspaceLayout(current);
-      return;
-    }
-    if (unstartedShells.current.delete(current.id)) {
-      const saved = layoutsRef.current[current.id];
-      for (const pane of saved ? panesOf(saved) : []) {
-        if (pane.launch.type === "shell" && (runtimeRef.current[pane.id]?.state ?? "idle") === "idle") void startPane(current, pane);
+    if (!opened || !visibleWorkspaces.length) return;
+    for (const workspace of visibleWorkspaces) {
+      if (!(workspace.id in layoutsRef.current)) {
+        void loadWorkspaceLayout(workspace);
+        continue;
+      }
+      if (unstartedShells.current.delete(workspace.id)) {
+        const saved = layoutsRef.current[workspace.id];
+        for (const pane of saved ? panesOf(saved) : []) {
+          if (pane.launch.type === "shell" && (runtimeRef.current[pane.id]?.state ?? "idle") === "idle") void startPane(workspace, pane);
+        }
       }
     }
-  }, [opened, current, loadWorkspaceLayout, layoutsRef, runtimeRef, startPane]);
+  }, [opened, visibleWorkspaces, loadWorkspaceLayout, layoutsRef, runtimeRef, startPane]);
 
   function engineOfTitle(title: string): string {
     return engines.find((engine) => title.startsWith(engine.label))?.id ?? defaultEngine ?? "";
