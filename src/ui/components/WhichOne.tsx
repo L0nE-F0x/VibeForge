@@ -24,6 +24,7 @@ export type Place = { view: RailView } | { view: "settings"; section: SettingsSe
 export const WHICH_ONE: Array<{ want: Key; places: Place[] }> = [
   { want: "whichOne.chat", places: [{ view: "chat" }] },
   { want: "whichOne.code", places: [{ view: "code" }] },
+  { want: "whichOne.watch", places: [{ view: "code" }, { view: "settings", section: "appearance" }] },
   { want: "whichOne.tasks", places: [{ view: "tasks" }] },
   { want: "whichOne.routines", places: [{ view: "routines" }] },
   { want: "whichOne.agents", places: [{ view: "agents" }, { view: "skills" }] },
@@ -31,7 +32,7 @@ export const WHICH_ONE: Array<{ want: Key; places: Place[] }> = [
   { want: "whichOne.call", places: [{ view: "orchestrator" }] },
   { want: "whichOne.together", places: [{ view: "settings", section: "together" }] },
   { want: "whichOne.runs", places: [{ view: "runs" }] },
-  { want: "whichOne.phone", places: [{ view: "settings", section: "phone" }] },
+  { want: "whichOne.phone", places: [{ view: "settings", section: "phone" }, { view: "remote" }] },
   { want: "whichOne.sync", places: [{ view: "settings", section: "sync" }] },
   { want: "whichOne.voice", places: [{ view: "settings", section: "voice" }] },
 ];
