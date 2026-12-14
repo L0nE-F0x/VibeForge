@@ -71,8 +71,7 @@ What you want, and where to do it. **Help → Tour of every view** shows the sam
 | --- | --- |
 | A quick question, no project | **Chat** |
 | Work in a project while you watch: type `claude` or any CLI in a terminal | **Code**, where each CLI you type is kept as a run |
-| Watch two to four projects at once: <kbd>Ctrl</kbd>+click a workspace | **Code** |
-| Watch every sub-agent of a swarm at work | **Settings → Appearance → ZERG MODE** ([how](#zerg-mode)) |
+| Watch agents at work: up to four projects side by side (<kbd>Ctrl</kbd>+Click a workspace), or every sub-agent of a swarm (ZERG MODE) | **Code** · **Settings → Appearance** ([how](#zerg-mode)) |
 | An agent's work in its own copy, brought back for review | **Tasks**: **Execute** starts it, **Apply** brings its changes in |
 | An agent's job on a schedule | **Routines** |
 | A teammate with a brief, memory and skills | **Agents** · **Skills** |
@@ -80,8 +79,7 @@ What you want, and where to do it. **Help → Tour of every view** shows the sam
 | Talk it through out loud, hands-free: **Ask**, then **Call Viby** (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd>) | **Viby** answers aloud and listens again until you hang up ([how](#voice)) |
 | One CLI asking another, or handing an agent a task: `vibeforge tell`, `vibeforge task` | **Settings → Agents together**, which can also make one CLI [the lead](#agents-together) |
 | Look back at a session, then Continue it or Hand it off to an agent | **Runs** |
-| Start and steer CLIs, call Viby, or control your desktop screen from your phone or another computer | **Settings → Phone & remote** ([how](#phone)) |
-| See and control your other computer's desktop and its CLIs | **Remote** ([how](#phone)) |
+| Start and steer CLIs, call Viby, or control your desktop screen from your phone or another computer | **Settings → Phone & remote** · **Remote** ([how](#phone)) |
 | The same workspace on your other machine | **Settings → Sync** ([how](#sync)) |
 | Dictate to an agent from any app: hold <kbd>Super</kbd>+<kbd>Alt</kbd>+<kbd>V</kbd> | **Settings → Voice**, which adds the key to Hyprland |
 

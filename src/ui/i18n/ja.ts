@@ -228,8 +228,7 @@ export const ja: Catalog = {
   "whichOne.lead": "やりたいことと、それをする場所です。場所をクリックするとそこへ移動します。",
   "whichOne.chat": "ちょっとした質問。プロジェクトなしで",
   "whichOne.code": "見ながらプロジェクトで作業：ターミナルに claude などの CLI を入力",
-  "whichOne.sideBySide": "2〜4 個のプロジェクトを同時に見る：ワークスペースを `Ctrl`+クリック",
-  "whichOne.zerg": "スウォームの各サブエージェントの作業を見守る：ZERG MODE",
+  "whichOne.watch": "エージェントの作業を見守る：最大 4 つのプロジェクトを並べる（ワークスペースを `Ctrl`+クリック）、またはスウォームの各サブエージェント（ZERG MODE）",
   "whichOne.tasks": "エージェントが専用コピーで作業し、レビューに戻ってくる",
   "whichOne.routines": "エージェントの作業をスケジュールどおりに",
   "whichOne.agents": "指示、メモリ、スキルを持つチームメイト",
@@ -238,7 +237,6 @@ export const ja: Catalog = {
   "whichOne.together": "CLI が別の CLI に聞く、またはエージェントにタスクを渡す：vibeforge tell、vibeforge task",
   "whichOne.runs": "セッションを振り返り、「続ける」で再開するか「引き継ぐ」でエージェントに渡す",
   "whichOne.phone": "スマホや別のコンピューターから CLI の操作、Viby への通話、デスクトップ画面の遠隔操作をする",
-  "whichOne.remote": "もう 1 台のコンピューターの画面と CLI を表示、操作する",
   "whichOne.sync": "同じワークスペースをもう一台のマシンでも",
   "whichOne.voice": "どのアプリからでもエージェントに口述：`Super`+`Alt`+`V` を長押し",
 

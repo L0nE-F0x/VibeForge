@@ -10,7 +10,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ### Changed
 
-- **The tour and Help catch up with what's new.** **Help → Tour of every view** has three new cards: several workspaces side by side, ZERG MODE, and **Remote**, the one view it skipped. The cards for Code and Viby now mention muting a workspace, clicking a button by its name and switching Omarchy workspaces. **Help → Which one do I use?** lists side by side, ZERG MODE and Remote too. In all seven languages.
+- **The tour and Help catch up with what's new.** **Help → Tour of every view** has three new cards: several workspaces side by side, ZERG MODE, and **Remote**, the one view it skipped. The cards for Code and Viby now mention muting a workspace, clicking a button by its name and switching Omarchy workspaces. **Help → Which one do I use?** has a line for watching agents at work, side by side or in ZERG MODE, and points to Remote. In all seven languages.
 
 ### Docs
 

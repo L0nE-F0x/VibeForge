@@ -227,8 +227,7 @@ export const pt: Catalog = {
   "whichOne.lead": "O que você quer e onde fazer. Clique num lugar para ir até lá.",
   "whichOne.chat": "Uma pergunta rápida, sem projeto",
   "whichOne.code": "Trabalhar num projeto enquanto você acompanha: digite claude ou qualquer CLI num terminal",
-  "whichOne.sideBySide": "Ver de dois a quatro projetos de uma vez: `Ctrl`+clique num espaço de trabalho",
-  "whichOne.zerg": "Ver cada subagente de um enxame trabalhando: ZERG MODE",
+  "whichOne.watch": "Ver os agentes trabalhando: até quatro projetos lado a lado (`Ctrl`+clique num espaço) ou cada subagente de um enxame (ZERG MODE)",
   "whichOne.tasks": "O trabalho de um agente na própria cópia, de volta para revisão",
   "whichOne.routines": "O trabalho de um agente num horário agendado",
   "whichOne.agents": "Um colega com briefing, memória e skills",
@@ -237,7 +236,6 @@ export const pt: Catalog = {
   "whichOne.together": "Uma CLI perguntando a outra ou passando uma tarefa a um agente: vibeforge tell, vibeforge task",
   "whichOne.runs": "Rever uma sessão e depois Continuar ou Passar adiante para um agente",
   "whichOne.phone": "Iniciar e guiar CLIs, ligar para o Viby ou controlar sua tela pelo telefone ou outro computador",
-  "whichOne.remote": "Ver e controlar a área de trabalho do seu outro computador e as CLIs dele",
   "whichOne.sync": "O mesmo espaço de trabalho na sua outra máquina",
   "whichOne.voice": "Ditar para um agente de qualquer app: segure `Super`+`Alt`+`V`",
 

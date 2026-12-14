@@ -233,8 +233,7 @@ export const en = {
   "whichOne.lead": "What you want, and where to do it. Click a place to go there.",
   "whichOne.chat": "A quick question, no project",
   "whichOne.code": "Work in a project while you watch: type claude or any CLI in a terminal",
-  "whichOne.sideBySide": "Watch two to four projects at once: `Ctrl`+Click a workspace",
-  "whichOne.zerg": "Watch every sub-agent of a swarm at work: ZERG MODE",
+  "whichOne.watch": "Watch agents at work: up to four projects side by side (`Ctrl`+Click a workspace), or every sub-agent of a swarm (ZERG MODE)",
   "whichOne.tasks": "An agent's work in its own copy, brought back for review",
   "whichOne.routines": "An agent's job on a schedule",
   "whichOne.agents": "A teammate with a brief, memory and skills",
@@ -243,7 +242,6 @@ export const en = {
   "whichOne.together": "One CLI asking another, or handing an agent a task: vibeforge tell, vibeforge task",
   "whichOne.runs": "Look back at a session, then Continue it or Hand it off to an agent",
   "whichOne.phone": "Start and steer CLIs, call Viby, or control your desktop screen from your phone or another computer",
-  "whichOne.remote": "See and control your other computer's desktop and its CLIs",
   "whichOne.sync": "The same workspace on your other machine",
   "whichOne.voice": "Dictate to an agent from any app: hold `Super`+`Alt`+`V`",
 

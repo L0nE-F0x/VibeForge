@@ -228,8 +228,7 @@ export const zh: Catalog = {
   "whichOne.lead": "你想做的事，以及在哪里做。点击一个位置即可前往。",
   "whichOne.chat": "快速提问，不需要项目",
   "whichOne.code": "在项目里工作，你在一旁看着：在终端里输入 claude 或任何 CLI",
-  "whichOne.sideBySide": "同时查看两到四个项目：`Ctrl`+点击工作区",
-  "whichOne.zerg": "观看一群子代理各自工作：ZERG MODE",
+  "whichOne.watch": "观看智能体工作：最多四个项目并排显示（`Ctrl`+点击工作区），或一群子代理中的每一个（ZERG MODE）",
   "whichOne.tasks": "智能体在独立副本中工作，完成后交回给你审阅",
   "whichOne.routines": "按计划运行智能体的工作",
   "whichOne.agents": "有说明、记忆和技能的队友",
@@ -238,7 +237,6 @@ export const zh: Catalog = {
   "whichOne.together": "一个 CLI 询问另一个，或把任务交给智能体：vibeforge tell、vibeforge task",
   "whichOne.runs": "回顾一次会话，再点“继续”接着做，或点“移交”交给智能体",
   "whichOne.phone": "从手机或另一台电脑指挥 CLI、给 Viby 打电话，或远程控制电脑屏幕",
-  "whichOne.remote": "查看并控制另一台电脑的桌面和它的 CLI",
   "whichOne.sync": "在你的另一台机器上使用同一个工作区",
   "whichOne.voice": "在任何应用里对智能体口述：按住 `Super`+`Alt`+`V`",
 
