@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { detectWaitingPrompt, isFreeWaitingPrompt } from "../../shared/orchestrator-intel.js";
+import { answersWithoutGo, detectWaitingPrompt } from "../../shared/orchestrator-intel.js";
 import { HUMAN_DRAFT_MS, pairKey } from "../agent-talk.js";
 import { isCodingCli } from "../checkout.js";
 import type { LiveSession } from "../types.js";
@@ -167,12 +167,18 @@ export class Delivery {
   /** Ready for a message: its CLI isn't working, went quiet a moment ago, and a person isn't halfway through typing. */
   idle(ptyId: string, now = this.nowMs()): boolean {
     const session = this.core.live.get(ptyId);
-    if (!session || session.working) return false;
+    // Its first words are still to be typed: they go in before anything else does.
+    if (!session || session.working || this.core.isOpening(ptyId)) return false;
     const quiet = Date.parse(session.quietAt ?? session.cliSince ?? session.startedAt);
     if (Number.isFinite(quiet) && now - quiet < (session.quietAt ? IDLE_MS : BOOT_MS)) return false;
     if (now - (this.lastSent.get(ptyId) ?? 0) < BETWEEN_MS) return false;
+    return !this.personTyping(ptyId, now);
+  }
+
+  /** A person typed something here a moment ago and hasn't sent it. */
+  personTyping(ptyId: string, now = this.nowMs()): boolean {
     const human = this.lastHuman.get(ptyId);
-    return !human || human.sent || now - human.at >= HUMAN_DRAFT_MS;
+    return Boolean(human && !human.sent && now - human.at < HUMAN_DRAFT_MS);
   }
 
   /** Pastes what can go now: one message for each terminal whose CLI is idle, the rest wait their turn. */
@@ -206,7 +212,7 @@ export class Delivery {
       }
       const screen = this.core.options.host.screen ? await this.core.options.host.screen(item.toPty).catch(() => "") : "";
       const waiting = detectWaitingPrompt(screen);
-      const onPrompt = Boolean(waiting && !isFreeWaitingPrompt(waiting));
+      const onPrompt = Boolean(waiting && !answersWithoutGo(waiting));
       // The limit is checked again now: messages queued while the CLI was busy all passed it then.
       const limited = Boolean(item.counts && this.atLimit(item.fromPty, item.toPty));
       const introduce = Boolean(item.counts && item.enter && this.needsIntroduction(item.fromPty, item.toPty));

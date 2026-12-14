@@ -3,7 +3,7 @@
 // parsing workbench actions, and turning raw CLI replies into natural spoken summaries.
 // No Node imports here so both the window and the main process can run them.
 
-const APPROVAL_MENU_OPTION = /^(?:[❯>*•]\s*)?1[.)]\s*(?:yes|allow|approve|trust|proceed)\b/i;
+const APPROVAL_MENU_OPTION = /^(?:[❯›>*•]\s*)?1[.)]\s*(?:yes|allow|approve|trust|proceed)\b/i;
 const MENU_APPROVAL_WORDS = /\b(?:allow|approve|don't ask again|do not ask again|this command|this edit|always allow|deny|reject)\b/i;
 
 const APPROVAL_LINE_PATTERNS: RegExp[] = [
@@ -11,10 +11,22 @@ const APPROVAL_LINE_PATTERNS: RegExp[] = [
   /\ballow [^\n]{1,160}\?/i,
   /[^\n]*\((?:y\/n|yes\/no)\)[^\n]*/i,
   /[^\n]*\[(?:y\/n|Y\/n|y\/N)\][^\n]*/i,
+  // Kimi Code 2.10, which asks how much it may do by itself before a swarm.
+  /^start a swarm task with approvals on\?$/i,
+];
+
+/** Trust questions that say the folder's own settings or files may then run: a plan's yes to one waits for Go. */
+const TRUST_NEEDS_GO_PATTERNS: RegExp[] = [
+  // Codex 0.177, whose question runs on, and its menu's first row when the question has scrolled out of reach.
+  /^trust this folder\? codex can read, edit, and run files here\b.*$/i,
+  /^1[.)]\s*trust and continue$/i,
+  // Claude Code 2.1.
+  /^quick safety check: is this a project you created or one you trust\?.*$/i,
 ];
 
 const TRUST_LINE_PATTERNS: RegExp[] = [
   /^(?:quick safety check:\s*)?(?:do you trust (?:the files in |the contents of )?this (?:folder|directory|workspace|project)|trust (?:the files in |the contents of )?this (?:folder|directory|workspace|project))[?.!]?$/i,
+  ...TRUST_NEEDS_GO_PATTERNS,
 ];
 
 const LOGIN_LINE_PATTERN = /^(?:session expired\.\s*)?((?:please\s+)?(?:run \/login|sign in|log in)\b[^\n]*)$/i;
@@ -82,7 +94,7 @@ export function detectWaitingPrompt(screen: string): string | null {
 }
 
 function cleanPromptLine(line: string): string {
-  const cleaned = line.replace(/^[│┃╭╮╰╯┌┐└┘─❯>*•═\s]+|[│┃╭╮╰╯┌┐└┘─═\s]+$/g, "").trim();
+  const cleaned = line.replace(/^[│┃╭╮╰╯┌┐└┘─❯›>*•═\s]+|[│┃╭╮╰╯┌┐└┘─═\s]+$/g, "").trim();
   return cleaned.length > 140 ? `${cleaned.slice(0, 139).trimEnd()}…` : cleaned;
 }
 
@@ -95,6 +107,17 @@ export function isFreeWaitingPrompt(waiting: string | undefined): boolean {
   const prompt = text.includes("\n") ? detectWaitingPrompt(text) : cleanPromptLine(text);
   if (!prompt || APPROVAL_WORDING.test(prompt)) return false;
   return TRUST_LINE_PATTERNS.some((pattern) => pattern.test(prompt)) || LOGIN_LINE_PATTERN.test(prompt);
+}
+
+/**
+ * Whether a plan may answer this prompt without the person's Go. `/trust` and the Trust button are the
+ * person's own word and answer every trust question (isFreeWaitingPrompt).
+ */
+export function answersWithoutGo(waiting: string | undefined): boolean {
+  if (!isFreeWaitingPrompt(waiting)) return false;
+  const text = (waiting ?? "").trim();
+  const prompt = (text.includes("\n") ? detectWaitingPrompt(text) : null) ?? cleanPromptLine(text);
+  return !TRUST_NEEDS_GO_PATTERNS.some((pattern) => pattern.test(prompt));
 }
 
 /** Whether a detected waiting prompt or screen asks to approve a tool, command or edit (not folder trust or sign-in). */
@@ -114,9 +137,63 @@ export interface KeyAction {
   interrupts?: boolean;
 }
 
+const MENU_YES = /^(?:yes|trust|allow|approve|proceed|continue)\b/i;
+const MENU_NO = /^(?:no|exit|deny|reject|cancel|don't|do not|back)\b/i;
+
+/** The rows of the screen's last menu without numbers, and which one is highlighted; null when there is none. */
+function arrowMenu(screen: string): { rows: string[]; at: number } | null {
+  const lines = screen.split(/\r?\n/).map((line) => line.replace(/[\s│┃|]+$/, ""));
+  const marked = lines.findLastIndex((line) => /^[\s│┃|]*[❯›>]\s+\S/.test(line));
+  if (marked < 0) return null;
+  const column = lines[marked].search(/(?<=[❯›>]\s+)\S/);
+  const option = (line: string | undefined) => (line && /^[\s│┃|❯›>]*$/.test(line.slice(0, column)) && /\S/.test(line.charAt(column)) ? line.slice(column) : null);
+  let first = marked;
+  while (option(lines[first - 1])) first -= 1;
+  const rows: string[] = [];
+  for (let at = first; option(lines[at]); at += 1) rows.push(option(lines[at])!);
+  return rows.length > 1 ? { rows, at: marked - first } : null;
+}
+
+const arrows = (by: number) => (by > 0 ? "\x1b[B" : "\x1b[A").repeat(Math.abs(by));
+
+/**
+ * The keys that answer a menu without numbers, from the row highlighted now ("❯ No, exit" above "Yes, I
+ * trust this folder": Claude Code's trust question starts on No). "none" when the screen has no such
+ * menu; null when it has one that says neither yes nor no, where a guess would pick the wrong row.
+ */
+function menuAnswer(screen: string, want: "yes" | "no"): string | "none" | null {
+  // Kimi Code asks whether a swarm starts with approvals on: yes is Always Ask, and its first,
+  // highlighted row is the opposite. The rows have descriptions between them.
+  if (/start a swarm task with approvals on\?/i.test(screen)) {
+    if (want === "no") return "\x1b";
+    const marked = screen.split(/\r?\n/).findLast((line) => /^[\s│┃|]*[❯›>]\s+\S/.test(line)) ?? "";
+    if (/start in always ask/i.test(marked)) return "\r";
+    return /switch to never ask/i.test(marked) ? `${arrows(1)}\r` : null;
+  }
+  const menu = arrowMenu(screen);
+  if (!menu) return "none";
+  const yes = menu.rows.findIndex((row) => MENU_YES.test(row));
+  const no = menu.rows.findIndex((row) => MENU_NO.test(row));
+  if (yes >= 0 && no >= 0) return `${arrows((want === "yes" ? yes : no) - menu.at)}\r`;
+  if (/\((?:y\/n|yes\/no)\)|\[(?:y\/n)\]/i.test(screen)) return "none";
+  return want === "no" ? "\x1b" : null;
+}
+
+/**
+ * Whether a numbered menu is open with one of its rows highlighted ("› 1. Update now" over "2. Skip"):
+ * whatever it asks, Enter would pick that row.
+ */
+export function numberedMenuOpen(screen: string): boolean {
+  const lines = screen.split(/\r?\n/).filter((line) => line.trim()).slice(-18);
+  const marked = lines.findLastIndex((line) => /^[\s│┃|]*[❯›>→▶]\s*\d+[.)]\s+\S/.test(line));
+  return marked >= 0 && lines.slice(Math.max(0, marked - 3), marked + 4).some((line) => /^[\s│┃|]*\d+[.)]\s+\S/.test(line));
+}
+
 /**
  * Turn a `key` step's `prompt` into the exact bytes to write to the PTY. On numbered TUI menus
  * where option 1 is already highlighted ("❯ 1. Yes"), "yes" presses Enter; on y/n prompts, "y\r".
+ * "trust" (`/trust`, the Trust button) is yes to a menu, and a bare Enter where there is none. Null when
+ * the words name no key, or the menu on the screen says neither yes nor no.
  */
 export function keySequenceFor(said: string | undefined, screen = ""): KeyAction | null {
   const raw = (said ?? "").trim();
@@ -126,10 +203,16 @@ export function keySequenceFor(said: string | undefined, screen = ""): KeyAction
   const numberedMenu = /(?:[❯>*]\s*)?1[.)]\s*(?:yes|allow|approve|trust|proceed)\b/i.test(tail);
 
   if (/^(?:y|yes|yep|yeah|ok|okay|approve|allow|confirm|trust|proceed|accept)$/.test(key)) {
-    return { data: numberedMenu ? "\r" : "y\r", label: "Yes" };
+    const answer = numberedMenu ? "\r" : menuAnswer(tail, "yes");
+    if (answer === null) return null;
+    if (answer === "none") return key === "trust" ? { data: "\r", label: "Enter" } : { data: "y\r", label: "Yes" };
+    return { data: answer, label: "Yes" };
   }
   if (/^(?:n|no|nope|deny|reject|decline|dont|don't)$/.test(key)) {
-    if (!numberedMenu) return { data: "n\r", label: "No" };
+    if (!numberedMenu) {
+      const answer = menuAnswer(tail, "no");
+      return { data: answer === "none" || answer === null ? "n\r" : answer, label: "No" };
+    }
     // The menu's own "No" wherever it is (Claude Code's is 3, after two kinds of Yes). Without one,
     // Escape: "n" does nothing in such a menu and the Enter after it would take the highlighted Yes.
     const no = /(?:^|\n|\s)([1-9])[.)]\s*(?:no|deny|reject|cancel|don't|do not)\b/i.exec(tail);

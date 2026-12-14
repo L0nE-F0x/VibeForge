@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  answersWithoutGo,
   detectWaitingPrompt,
   inspectsQuotas,
   isApprovalPrompt,
@@ -8,6 +9,7 @@ import {
   isSafeShellCommand,
   keySequenceFor,
   normalizePreviewUrl,
+  numberedMenuOpen,
   parseWorkbenchAction,
   teammateSummary,
 } from "../../src/shared/orchestrator-intel.js";
@@ -70,6 +72,67 @@ describe("orchestrator intelligence: waiting prompts and keys", () => {
     const realTrust = "╭───╮\n│ Do you trust the files in this folder? │\n│ ❯ 1. Yes, proceed │\n│   2. No, exit │\n╰───╯";
     expect(isFreeWaitingPrompt(detectWaitingPrompt(realTrust) ?? undefined)).toBe(true);
     expect(isApprovalPrompt(realTrust)).toBe(false);
+  });
+
+  // The four CLIs' trust questions as their terminals showed them on 2026-12-14 (120 columns).
+  const TRUST = {
+    claude: " Accessing workspace:\n\n /tmp/new\n\n Quick safety check: Is this a project you created or one you trust? (Like your own code, a well-known open source\n project, or work from your team). If not, take a moment to review what's in this folder first.\n\n Claude Code'll be able to read, edit, and execute files here.\n\n Security guide\n\n ❯ No, exit\n   Yes, I trust this folder\n\n enter to confirm · esc to cancel",
+    codex: "  Folder access\n  /tmp/new\n\n  Trust this folder? Codex can read, edit, and run files here, subject to your permission settings. Folder settings\n  can run code automatically, even without a model request. Continue only if you trust these files. Your trust\n  decision will be saved.\n\n› 1. Trust and continue\n  2. Back to Agent Command Center\n\n  enter continue · esc back · ^c quit",
+    agy: "Accessing workspace:\n\n/tmp/new\n\nDo you trust the contents of this project?\n\nAntigravity CLI requires permission to read, edit, and execute files here.\n\n> Yes, I trust this folder\n  No, exit\n\n  ↑/↓ Navigate · enter Confirm\n",
+    kimi: " ─────\n  Trust this project?\n  ↑↓ navigate · Enter select · Esc exit\n\n  /tmp/new\n\n  No project integrations or instructions to activate.\n\n  Trust is remembered for this project, including future project config changes.\n  Tool approvals follow your permission settings.\n\n   ❯ Trust and continue\n     Exit\n ─────",
+  };
+
+  it("sees each CLI's question about a new folder, and takes it for trust rather than an approval", () => {
+    for (const [cli, screen] of Object.entries(TRUST)) {
+      expect(isFreeWaitingPrompt(detectWaitingPrompt(screen) ?? undefined), cli).toBe(true);
+      expect(isApprovalPrompt(screen), cli).toBe(false);
+    }
+  });
+
+  it("sees Kimi Code's question before a swarm as an approval, for the person to answer", () => {
+    const screen = "  Start a swarm task with approvals on?\n  ↑↓ navigate · Enter select · Esc cancel\n\n  Always Ask mode asks you before Kimi Code runs commands, edits files, or takes other risky actions, and can block\n  swarm work while agents are running.\n\n   ❯ Switch to Never Ask and start\n     Best for swarm tasks.\n     Start in Always Ask";
+    expect(detectWaitingPrompt(screen)).toBe("Start a swarm task with approvals on?");
+    expect(isFreeWaitingPrompt(detectWaitingPrompt(screen) ?? undefined)).toBe(false);
+    expect(isApprovalPrompt(screen)).toBe(true);
+    // Yes is approvals on, the row below the highlighted one; no leaves it.
+    expect(keySequenceFor("yes", screen)).toEqual({ data: "\x1b[B\r", label: "Yes" });
+    expect(keySequenceFor("no", screen)).toEqual({ data: "\x1b", label: "No" });
+    expect(keySequenceFor("yes", screen.replace("❯ Switch", "  Switch").replace("  Start in Always Ask", "❯ Start in Always Ask"))).toEqual({ data: "\r", label: "Yes" });
+  });
+
+  it("picks nothing in a menu that says neither yes nor no", () => {
+    const menu = "Which plan?\n\n ❯ Keep the old one\n   Use the new one\n";
+    expect(keySequenceFor("yes", menu)).toBeNull();
+    expect(keySequenceFor("no", menu)).toEqual({ data: "\x1b", label: "No" });
+    expect(keySequenceFor("yes", "Overwrite it? (y/n)\n> a\n  b")).toEqual({ data: "y\r", label: "Yes" });
+  });
+
+  it("knows a numbered menu that is open from a list on the screen", () => {
+    expect(numberedMenuOpen("Update available\n\n› 1. Update now\n  2. Skip\n")).toBe(true);
+    expect(numberedMenuOpen(TRUST.codex)).toBe(true);
+    expect(numberedMenuOpen("The plan:\n 1. Read\n 2. Write\n\n› Ask Codex to do anything")).toBe(false);
+    expect(numberedMenuOpen("> /swarm\n────\n? for shortcuts")).toBe(false);
+  });
+
+  it("lets a plan answer a trust question by itself only where the folder's own settings don't run", () => {
+    expect(Object.fromEntries(Object.entries(TRUST).map(([cli, screen]) => [cli, answersWithoutGo(detectWaitingPrompt(screen) ?? undefined)]))).toEqual({ claude: false, codex: false, agy: true, kimi: true });
+    expect(answersWithoutGo("Please run /login to continue.")).toBe(true);
+    expect(answersWithoutGo("Do you want to proceed?")).toBe(false);
+  });
+
+  it("answers those menus on the row that says it: Claude Code's starts on No", () => {
+    expect(keySequenceFor("yes", TRUST.claude)).toEqual({ data: "\x1b[B\r", label: "Yes" });
+    expect(keySequenceFor("no", TRUST.claude)).toEqual({ data: "\r", label: "No" });
+    expect(keySequenceFor("yes", TRUST.codex)).toEqual({ data: "\r", label: "Yes" });
+    expect(keySequenceFor("yes", TRUST.agy)).toEqual({ data: "\r", label: "Yes" });
+    expect(keySequenceFor("no", TRUST.agy)).toEqual({ data: "\x1b[B\r", label: "No" });
+    expect(keySequenceFor("yes", TRUST.kimi)).toEqual({ data: "\r", label: "Yes" });
+    // "/trust" and the Trust button: the same row, and a bare Enter where the screen has no menu.
+    expect(keySequenceFor("trust", TRUST.claude)).toEqual({ data: "\x1b[B\r", label: "Yes" });
+    expect(keySequenceFor("trust", TRUST.codex)).toEqual({ data: "\r", label: "Yes" });
+    expect(keySequenceFor("trust", "Please run /login to continue.")).toEqual({ data: "\r", label: "Enter" });
+    // No menu on the screen: a y/n question still gets its letter.
+    expect(keySequenceFor("yes", "> add tests\nOverwrite config.json? (y/n)")).toEqual({ data: "y\r", label: "Yes" });
   });
 
   it("maps spoken key actions to exact PTY bytes, adapting yes/no to numbered menus", () => {

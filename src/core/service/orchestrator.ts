@@ -43,6 +43,7 @@ import {
   sessionGone,
   settingsFingerprint,
   shouldAutoRunPlan,
+  withModels,
   withPlannedWorkspaces,
   type MaestroCopy,
   type MaestroNote,
@@ -75,7 +76,7 @@ import {
 import { cwdAllowed } from "../places.js";
 import { VibyDiagnostics, formatDiagnosticsLogLine, type VibyTurnOutcome } from "./orchestrator-diagnostics.js";
 import { inventoryQuestion, mayTryLocal, replacementCli } from "../../shared/orchestrator-reflex.js";
-import { conflictsWithWorker, discussionOnly, informationOnly, namedWorker, requestedWorker } from "../../shared/orchestrator-intent.js";
+import { discussionOnly, informationOnly, namedWorker, requestedWorker, strayWorker } from "../../shared/orchestrator-intent.js";
 import { planAnswer } from "../../shared/plan-answer.js";
 import { speakable } from "../replies.js";
 import { en } from "../../ui/i18n/en.js";
@@ -155,7 +156,8 @@ import {
 } from "./orchestrator-utils.js";
 import type { LiveSession, Settings, Task } from "../types.js";
 import { codexModels } from "../codex-models.js";
-import { cleanModel, effortLevels, takesModel, type PlannerModel } from "../../shared/launch-options.js";
+import { cleanModel, startEffort, startEfforts, takesModel, type PlannerModel, withoutSwarmCommand } from "../../shared/launch-options.js";
+import type { OpeningOutcome } from "./typed-start.js";
 import {
   LOCAL_ENGINE_ID,
   buildLocalBrainMessages,
@@ -398,6 +400,7 @@ export function planKey(steps: readonly OrchestratorStep[]): string {
       step.target,
       step.model ?? "",
       step.effort ?? "",
+      step.swarm ?? false,
       step.name ?? "",
       step.folder ?? "",
       step.git ?? false,
@@ -590,6 +593,7 @@ export class OrchestratorDesk {
       turns: this.conversation.turns.map(visibleTurn),
       copies: this.copies.list(),
       projectsFolder: this.projectsFolder(),
+      ...(this.codexList.length ? { codexModels: this.codexList } : {}),
       activeThreadId: this.conversation.id,
       threads: listThreadSummaries(this.threadsDir, this.toSaved(this.conversation), this.threadSummaries),
       hasMemory: Boolean(boundedVibyMemory(this.core.options.configRoot)),
@@ -728,8 +732,12 @@ export class OrchestratorDesk {
     return ctx;
   }
 
+  /** Codex's models here with the effort levels each takes, read again for each plan (Codex keeps the list itself). */
+  private codexList: PlannerModel[] = [];
+
   private async buildContext(): Promise<PlanContext> {
     const rows = this.core.store.readEngineRows();
+    this.codexList = await codexModels(this.core.options.home);
     const workspaces = await Promise.all(
       // No past runs here: they'd go with every turn. A lookup step searches them when asked.
       this.core.store.readWorkspaces().workspaces.map(async (item) => ({ id: item.id, name: item.name, folder: tildify(item.path), git: await this.isGitRepoCached(item.path) })),
@@ -856,7 +864,7 @@ export class OrchestratorDesk {
     const memory = boundedVibyMemory(this.core.options.configRoot);
     return {
       workspaces,
-      engines: listedEngines.map(engineForPlan),
+      engines: listedEngines.map((row) => ({ ...engineForPlan(row), ...withModels(row, this.codexList) })),
       ...(defaultEngine ? { defaultEngine } : {}),
       running,
       copies: copies.map((item) => ({ id: item.id, name: item.name, branch: item.branch, workspace: names.get(item.workspaceId) ?? item.workspaceId })),
@@ -886,7 +894,7 @@ export class OrchestratorDesk {
           label: row.label,
           available: Boolean(this.core.resolveEngine(row.id)),
           models: [...models],
-          efforts: [...effortLevels(row)],
+          efforts: [...startEfforts({ ...row, ...withModels(row, this.codexList) }, planner === row.id ? all.orchestrator.model : "")],
         };
       });
     if (all.local.enabled) {
@@ -1435,8 +1443,7 @@ export class OrchestratorDesk {
         }
       }
       const resolved = resolvePlan(chosen, currentContext);
-      if (worker && (chosen.confirmWaiting || resolved.some(s =>
-        (s.kind !== "start" || s.engineId || s.agentId) && conflictsWithWorker(s, worker, currentContext)))) {
+      if (worker && (chosen.confirmWaiting || strayWorker(resolved, worker, words, currentContext))) {
         return { plan: { say: `I couldn’t match that request to ${worker.label}. Which workspace or session should I use?`, steps: [] } as RawPlan, steps: [] };
       }
       return { plan: chosen, steps: resolved };
@@ -1906,6 +1913,7 @@ export class OrchestratorDesk {
     if (!engine || !kind) return [];
     if (kind === "codex") {
       const choices = await codexModels(this.core.options.home);
+      this.codexList = choices;
       this.models.set(engineId, choices.map((item) => item.id));
       return choices;
     }
@@ -2164,7 +2172,9 @@ export class OrchestratorDesk {
       }
     }
     const mode = this.settings().mode;
-    const trustHeld = reflex.tag === "trust" && mode !== "never" && isHighRiskStep(steps[0], context);
+    // "/trust" is the person's own yes to a trust question; anything else that CLI may be asking waits for Go.
+    const asking = reflex.tag === "trust" ? context.running.find((item) => item.id === steps[0].target) : undefined;
+    const trustHeld = reflex.tag === "trust" && mode !== "never" && isHighRiskStep(steps[0], context) && !(asking && !asking.working && isFreeWaitingPrompt(asking.waiting));
     // Under "ask for everything" a quick change is an action like any other and gets its card;
     // opening a view and reading wait for nothing.
     const direct = reflex.tag === "task" || reflex.tag === "start" || reflex.tag === "computer";
@@ -2197,7 +2207,7 @@ export class OrchestratorDesk {
             : reflex.tag === "remember"
               ? (words?.remembered?.(reflex.label) ?? `Remembered in Viby memory: ${reflex.label}`)
               : reflex.tag === "trust"
-                ? `Sent Enter to ${reflex.label}.`
+                ? `Answered ${reflex.label}'s question.`
                 : reflex.tag === "routine-pause"
                   ? `Paused routine ${reflex.label}.`
                   : reflex.tag === "theme"
@@ -2276,6 +2286,12 @@ export class OrchestratorDesk {
     if (typeof clean.model === "string") clean.model = cleanModel(clean.model);
     if (typeof clean.effort === "string") clean.effort = clean.effort.trim().toLowerCase();
     if (typeof patch.git === "boolean") clean.git = patch.git;
+    if (typeof patch.swarm === "boolean" && current.kind === "start") clean.swarm = patch.swarm;
+    // "/swarm" typed at the front of the words is the swarm switch, as it is when Viby is told it.
+    if (current.kind === "start" && typeof clean.prompt === "string") {
+      const typed = withoutSwarmCommand(clean.prompt);
+      if (typed.swarm) Object.assign(clean, typed);
+    }
     if (current.kind === "workspace" && (!current.action || current.action === "create") && typeof clean.name === "string" && !("folder" in clean)) {
       const oldDefault = plannedFolder(current.name ?? "", "", this.projectsFolder());
       if (!current.folder || current.folder === oldDefault) {
@@ -2288,7 +2304,7 @@ export class OrchestratorDesk {
         if (current.agentId && !clean.agentId) clean.agentId = "";
         const nextEngine = this.core.resolveEngine(clean.engineId);
         const nextEffort = clean.effort ?? current.effort ?? "";
-        if (nextEffort && (!nextEngine || !effortLevels(nextEngine.row).includes(nextEffort))) clean.effort = "";
+        if (nextEffort && (!nextEngine || !startEfforts({ ...nextEngine.row, ...withModels(nextEngine.row, this.codexList) }, clean.model).includes(nextEffort))) clean.effort = "";
         const nextModel = clean.model ?? current.model ?? "";
         if (nextModel && (!clean.model || (nextEngine && !takesModel(nextEngine.row)))) clean.model = "";
       }
@@ -2560,6 +2576,9 @@ export class OrchestratorDesk {
     return true;
   }
 
+  /** CLIs that never got their job (openingDone): a step that follows on from them has nothing to build on. */
+  private readonly unreached = new Set<string>();
+
   private waitForChainedPty(ptyId: string, epoch: number, turn: OrchestratorTurn): Promise<boolean> {
     if (!this.core.isLive(ptyId)) {
       const session = this.core.live.get(ptyId);
@@ -2585,13 +2604,26 @@ export class OrchestratorDesk {
       this.chainWaiters.set(ptyId, set);
       // Only going busy and then quiet settles the wait. A terminal that never gets busy
       // would hold the plan "running" for good, EXCEPT when blocked on a waiting TUI prompt.
-      idle = setTimeout(() => {
+      const lookAgain = () => {
+        idle = setTimeout(quiet, this.chainIdleMs);
+        idle.unref();
+      };
+      const quiet = () => {
         if (settled || !set.has(done) || this.core.live.get(ptyId)?.working || this.chainTimers.has(ptyId)) return;
+        if (this.unreached.has(ptyId)) {
+          done(false);
+          return;
+        }
+        if (this.core.isOpening(ptyId)) {
+          // Its first words aren't in yet: going quiet now is it starting up, not finishing.
+          lookAgain();
+          return;
+        }
         void this.checkChainedPtyPrompt(ptyId).then((blocked) => {
           if (!settled && !this.core.live.get(ptyId)?.working && !this.chainTimers.has(ptyId)) done(!blocked);
         });
-      }, this.chainIdleMs);
-      idle.unref();
+      };
+      lookAgain();
       maxWait = setTimeout(() => {
         done(false);
       }, this.chainMaxWaitMs);
@@ -2797,7 +2829,7 @@ export class OrchestratorDesk {
         }
       }
       step.openedWorkspaceId = workspaceId;
-      const launched = await this.workspaces.startEngine({ workspaceId, engineId: step.engineId, agentId: step.agentId, copyOf, prompt: step.prompt, orchestrated: true, setupCommand, setupNotes, model: step.model, effort: step.effort, ...START_SIZE });
+      const launched = await this.workspaces.startEngine({ workspaceId, engineId: step.engineId, agentId: step.agentId, copyOf, prompt: step.prompt, orchestrated: true, setupCommand, setupNotes, model: step.model, effort: this.effortFor(step), swarm: step.swarm, onOpening: (outcome, command) => this.openingDone(step, outcome, command), ...START_SIZE });
       step.ptyId = launched.ptyId;
       step.runId = launched.runId;
       this.followTo(workspaceId, launched.ptyId);
@@ -2838,7 +2870,7 @@ export class OrchestratorDesk {
       const session = this.core.live.get(step.target);
       const screen = this.core.options.host.screen ? await this.core.options.host.screen(step.target).catch(() => "") : "";
       const action = keySequenceFor(step.prompt, screen);
-      if (!action) throw new Error("Unknown key action.");
+      if (!action) throw new Error("That CLI's menu has no plain yes. Choose in its terminal.");
       const approves = action.label === "Yes" || action.label === "Enter" || /^Option [1-9]$/.test(action.label);
       if (auto && approves) {
         // Re-check the live screen right before writing: a prompt can move from trust to approval while planning.
@@ -3174,6 +3206,29 @@ export class OrchestratorDesk {
     return new SeenAddresses(said, this.conversation.turns);
   }
 
+  /** The effort a start step's CLI gets: the step's own, or the one that is its swarm mode. */
+  private effortFor(step: OrchestratorStep): string {
+    const row = this.core.resolveEngine(step.engineId)?.row;
+    return row ? startEffort({ ...row, ...withModels(row, this.codexList) }, step) : (step.effort ?? "");
+  }
+
+  /** A CLI that didn't take the command it was to start with: that is said, not passed over. */
+  private openingDone(step: OrchestratorStep, outcome: OpeningOutcome, command: string): void {
+    if ((outcome !== "plain" && outcome !== "lost") || !step.ptyId) return;
+    const session = this.core.live.get(step.ptyId);
+    const name = session?.program || session?.title.split(" · ")[0] || step.engineId;
+    if (outcome === "lost") {
+      this.unreached.add(step.ptyId);
+      this.settleChainWaiters(step.ptyId, false);
+    }
+    const text =
+      outcome === "plain"
+        ? `${name} didn't offer ${command} here, so I gave it the job as plain words. It has the job, but not ${command}.`
+        : `I couldn't type into ${name}, so it doesn't have its job yet. Its terminal is open: give it ${command} and the job there.`;
+    this.answer({ by: "Viby", text });
+    this.save();
+  }
+
   private watchFirstPrompt(ptyId: string): void {
     const prev = this.firstPromptTimers.get(ptyId);
     if (prev) clearTimeout(prev);
@@ -3261,7 +3316,7 @@ export class OrchestratorDesk {
         clearTimeout(pendingTimer);
         this.chainTimers.delete(ptyId);
       }
-    } else if (this.chainWaiters.has(ptyId) && !this.chainTimers.has(ptyId)) {
+    } else if (this.chainWaiters.has(ptyId) && !this.chainTimers.has(ptyId) && !this.core.isOpening(ptyId)) {
       const timer = setTimeout(() => {
         this.chainTimers.delete(ptyId);
         const live = this.core.live.get(ptyId);

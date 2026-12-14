@@ -4,7 +4,7 @@
 
 import type { EngineRow, LocalHarness, LocalServerLaunch, OrchestratorMode, VibyWebSearch } from "../core/types.js";
 import { dictateKeysLabel, parseDictateKeys, type DictateKeys } from "./dictation.js";
-import { cleanModel, effortLevels } from "./launch-options.js";
+import { cleanModel, startEfforts } from "./launch-options.js";
 import { describeComputerGrants, type ComputerUseGrants } from "./computer-use.js";
 import { parseOptions } from "./orchestrator-actions.js";
 import { cleanQuery, fuzzyMatchName } from "./orchestrator-fuzzy.js";
@@ -1159,7 +1159,7 @@ export function resolveSettingsStep(
           } else if (isResetWord(value)) {
             // "default" is the model going back to the CLI's own, not a model called "default".
             model = "";
-          } else if (/^(?:none|minimal|low|medium|high|xhigh|max)$/.test(lower)) {
+          } else if (/^(?:off|none|minimal|low|medium|high|xhigh|max|ultra|persistent)$/.test(lower)) {
             // An effort level said on its own ("medium") is the effort, not a model of that name,
             // which every later planning turn would fail on.
             effort = lower;
@@ -1176,11 +1176,11 @@ export function resolveSettingsStep(
       const targetEngineId = engine ?? context.settings?.viby.planner ?? "";
       const row = context.engines.find((e) => e.id === targetEngineId);
       if (row?.bin !== undefined) {
-        const levels = effortLevels({ id: row.id, bin: row.bin });
+        const levels = startEfforts({ ...row, bin: row.bin }, model ?? (engine === undefined ? context.settings?.viby.model : ""));
         if (levels.length && !levels.includes(effort)) {
           return { action: null, issue: "effort", asked: effort };
         }
-      } else if (!/^(?:none|minimal|low|medium|high|xhigh|max)$/.test(effort)) {
+      } else if (!/^(?:off|none|minimal|low|medium|high|xhigh|max|ultra|persistent)$/.test(effort)) {
         return { action: null, issue: "effort", asked: effort };
       }
     }

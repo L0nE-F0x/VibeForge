@@ -55,7 +55,8 @@ export interface PtyAnswers {
   scrub: Done;
   /** A terminal that has ended answers with an empty screen, `alive: false` and no `plain`. */
   snapshot: Omit<PtySnapshot, "plain"> & { plain?: string };
-  screen: { plain: string; alive: boolean };
+  /** `ready`: its CLI has started and takes pasted text. */
+  screen: { plain: string; alive: boolean; ready?: boolean };
   list: { ptys: Array<{ ptyId: string; pid: number; cwd: string; argv: string[] }> };
   /** `known: false` means the read failed, not that the shell is back. */
   foreground: PtyForeground & { known: boolean };

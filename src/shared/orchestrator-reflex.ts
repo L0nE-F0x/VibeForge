@@ -389,7 +389,8 @@ export function resolveLocalReflex(
           kind: "steps",
           tag: "trust",
           label: `${cli.engine} · ${cli.workspace}`,
-          rawSteps: [{ kind: "key", target: cli.id, prompt: "enter" }],
+          // Yes on the row that says it: Claude Code's question starts on "No, exit", where Enter closes it.
+          rawSteps: [{ kind: "key", target: cli.id, prompt: "trust" }],
         };
       }
       return null;

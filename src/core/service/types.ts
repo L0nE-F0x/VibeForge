@@ -46,6 +46,8 @@ export interface DeskHost {
   write?(ptyId: string, data: string): Promise<void>;
   /** What a live terminal shows now, as plain text, with its scrollback. */
   screen?(ptyId: string): Promise<string>;
+  /** Whether the CLI in a terminal has started (a copy's setup command is over) and takes pasted text. */
+  ready?(ptyId: string): Promise<boolean>;
   /** The foreground process in a shell pane right now (not the 1s poll). */
   foreground?(ptyId: string): Promise<{ known: boolean; argv: string[] | null; cwd: string | null }>;
   /** The answer to a prompt sent at or after `since`, from the CLI's own session log; null on abort or timeout. */

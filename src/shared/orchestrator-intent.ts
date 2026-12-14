@@ -69,6 +69,43 @@ export function requestedWorker(text: string, context: PlanContext): Worker | un
   return namedWorker(candidate, context);
 }
 
+/**
+ * The workers named after the first in the same request: "start Codex on Ultra to write tests, and
+ * Antigravity on swarm mode to build the page". Only a name that follows "and", "then" or a comma and
+ * is given something to do counts, and never one in quoted instructions.
+ */
+export function alsoNamedWorkers(text: string, context: PlanContext): Worker[] {
+  const body = requestBody(text).replace(/"[^"]*"|“[^”]*”|`[^`]*`/g, " ");
+  const found: Worker[] = [];
+  for (const part of body.split(/[,;.]\s+|\s+(?:and|then|plus|also)\s+/i).slice(1)) {
+    const words = part.replace(/^(?:(?:and|then|plus|also|please|start|open|launch|use|ask|tell|have|get|run)\s+)+/i, "");
+    const name = /^(@?[\w-]+(?:\s+[\w-]+){0,3}?)\s+(?:on|in|as|to|with|for|at|here|too)\b/i.exec(words)?.[1];
+    if (!name) continue;
+    const worker = namedWorker(name, context);
+    // "Antigravity" is how people say Antigravity CLI. Every CLI it could be counts: this only
+    // decides whether a plan may use it, and the planner has already said which one.
+    const said = name.replace(/^@/, "").toLowerCase();
+    found.push(...(worker ? [worker] : context.engines.filter((engine) => engine.label.toLowerCase().startsWith(`${said} `)).map((engine) => ({ engineId: engine.id, label: engine.label }))));
+  }
+  return found;
+}
+
+/** The kinds of step a worker carries out (conflictsWithWorker looks at who each of them goes to). */
+const WORKER_STEPS = new Set<string>(["start", "tell", "chat", "task"]);
+
+/**
+ * Whether a plan hands work to a worker the person didn't name. One they named beside the first is
+ * fine as long as the first has its part too: a plan may add the second, never swap it in.
+ */
+export function strayWorker(steps: readonly OrchestratorStep[], worker: Worker, text: string, context: PlanContext): boolean {
+  const unassigned = (step: OrchestratorStep) => step.kind === "start" && !step.engineId && !step.agentId;
+  const strays = steps.filter((step) => !unassigned(step) && conflictsWithWorker(step, worker, context));
+  if (!strays.length) return false;
+  if (!steps.some((step) => WORKER_STEPS.has(step.kind) && !conflictsWithWorker(step, worker, context))) return true;
+  const others = alsoNamedWorkers(text, context);
+  return strays.some((step) => !others.some((other) => !conflictsWithWorker(step, other, context)));
+}
+
 /** A conflicting saved agent, existing session or chat cannot be silently retargeted. */
 export function conflictsWithWorker(step: OrchestratorStep, worker: Worker, context: PlanContext): boolean {
   const matches = (engine: string | undefined, agent?: string | null) =>

@@ -3,7 +3,7 @@ import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { orchestratorFor } from "../../electron/companion.js";
 import { resolveLocalReflex, resolvePlan, type RawPlan, type PlanContext } from "../../src/core/orchestrator.js";
-import { discussionOnly, requestedWorker } from "../../src/shared/orchestrator-intent.js";
+import { alsoNamedWorkers, discussionOnly, requestedWorker, strayWorker } from "../../src/shared/orchestrator-intent.js";
 import { setup, until } from "./fixtures/service-harness.js";
 
 function desk(answers: RawPlan[] = [], mode: "go" | "plan" | "never" = "plan") {
@@ -361,6 +361,24 @@ describe("scope of local command recognition", () => {
     ] }, { ...context, defaultEngine: "claude" });
     expect(steps[0].engineId).toBe("");
     expect(steps[1].workspaceId).toBe("");
+  });
+
+  it("lets a request name a second CLI without saying start again", () => {
+    const two = { ...context, engines: [{ id: "codex", label: "Codex", available: true }, { id: "agy", label: "Antigravity CLI", available: true }, { id: "claude", label: "Claude Code", available: true }] };
+    const words = "Start Codex on Ultra to write tests for the forecast route, and Antigravity on swarm mode to build the settings page.";
+    expect(requestedWorker(words, two)?.engineId).toBe("codex");
+    expect(alsoNamedWorkers(words, two).map((worker) => worker.engineId)).toEqual(["agy"]);
+    const plan = (...engines: string[]) => resolvePlan({ say: "", steps: engines.map((engine) => ({ kind: "start" as const, engine, workspace: "Garden", prompt: "Go" })) }, two);
+    const stray = (text: string, ...engines: string[]) => strayWorker(plan(...engines), requestedWorker(text, two)!, text, two);
+    expect(stray(words, "codex", "agy")).toBe(false);
+    expect(stray("Start Codex in Garden to write tests and Claude Code in Garden to review them", "codex", "claude")).toBe(false);
+    // A CLI nobody asked for, and the second one in place of the first.
+    expect(stray(words, "codex", "claude")).toBe(true);
+    expect(stray(words, "agy")).toBe(true);
+    // Named as the subject of the work, or in quoted instructions: not a second worker.
+    expect(stray("Use Codex to compare Claude and Antigravity", "codex", "claude")).toBe(true);
+    expect(stray('Start Codex in Garden with "fix it, and Claude in here is fine"', "codex", "claude")).toBe(true);
+    expect(stray("Use Codex in Garden", "claude")).toBe(true);
   });
 
   it("retains explicit choices without guessing on ambiguous or compound requests", () => {

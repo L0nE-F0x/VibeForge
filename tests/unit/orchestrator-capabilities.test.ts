@@ -177,7 +177,7 @@ describe("Viby expanded 0ms reflexes and safety gates", () => {
 
     expect(resolveLocalReflex("/diagnostics", context)).toMatchObject({ kind: "steps", tag: "diagnostics" });
     expect(resolveLocalReflex("/status", context)).toMatchObject({ kind: "steps", tag: "diagnostics" });
-    expect(resolveLocalReflex("/trust", context)).toMatchObject({ kind: "steps", tag: "trust", rawSteps: [{ kind: "key", target: "pty-1", prompt: "enter" }] });
+    expect(resolveLocalReflex("/trust", context)).toMatchObject({ kind: "steps", tag: "trust", rawSteps: [{ kind: "key", target: "pty-1", prompt: "trust" }] });
     expect(resolveLocalReflex("pause routine daily audit", context)).toMatchObject({
       kind: "steps",
       tag: "routine-pause",
@@ -213,7 +213,7 @@ describe("Viby expanded 0ms reflexes and safety gates", () => {
     expect(resolveLocalReflex("/trust", oneAsking, { view: "code", ptyId: "pty-1" })).toMatchObject({
       kind: "steps",
       tag: "trust",
-      rawSteps: [{ kind: "key", target: "pty-2", prompt: "enter" }],
+      rawSteps: [{ kind: "key", target: "pty-2", prompt: "trust" }],
     });
     // The one in front is asking too: it is the one answered.
     const bothAsking: PlanContext = { ...context, running: oneAsking.running.map((cli) => ({ ...cli, waiting: "Do you trust the files in this folder?" })) };
@@ -271,7 +271,7 @@ describe("Viby expanded 0ms reflexes and safety gates", () => {
     screenText = "Do you trust the files in this folder?\n❯ 1. Yes, trust this folder";
     const allowedTrust = await ctxSvc.svc.orchestrator.quickAct("/trust", { view: "code", ptyId: startedCli.ptyId });
     expect(allowedTrust.handled).toBe(true);
-    expect(allowedTrust.reply).toContain("Sent Enter to");
+    expect(allowedTrust.reply).toContain("Answered ");
     expect(writes).toEqual([{ ptyId: startedCli.ptyId, data: "\r" }]);
     expect(runnerCalls).toBe(0);
   });

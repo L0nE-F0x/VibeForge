@@ -33,8 +33,10 @@
 .viby-top {
   flex: none;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  justify-content: flex-end;
+  gap: 6px 8px;
   padding: 10px 16px;
   min-height: 46px;
 }
@@ -43,7 +45,7 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 26px;
+  height: 24px;
   padding: 0 9px;
   font-size: var(--fs-xs);
   color: var(--fg-2);
@@ -52,6 +54,27 @@
   cursor: pointer;
   transition: border-color 0.12s, color 0.12s, background 0.12s;
   max-width: 340px;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+/* One line whatever it says: a long name is cut with "…", the dots, marks and arrow beside it never. */
+.viby-model > span,
+.viby-chip > span:not(.viby-dot) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Where there isn't room for both, the planner's name gives way, not its effort. */
+.viby-model.short {
+  flex: none;
+}
+
+.viby-model > svg,
+.viby-model > .faint,
+.viby-chip > svg,
+.viby-chip > .viby-dot {
+  flex: none;
 }
 
 .viby-model:hover {
@@ -446,6 +469,7 @@
   background: var(--fill);
   border: 1px solid var(--line-2);
   cursor: pointer;
+  white-space: nowrap;
   transition: border-color 0.12s, color 0.12s, background 0.12s;
 }
 
@@ -832,11 +856,23 @@ button.viby-chip:disabled {
 }
 
 .orch-bar-head {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px 10px 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.orch-bar-row {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 8px 10px 8px 14px;
-  border-bottom: 1px solid var(--line);
+  gap: 6px;
+  min-width: 0;
+}
+
+.orch-bar-row .viby-chip {
+  flex: none;
 }
 
 .orch-bar .composer {
@@ -897,6 +933,10 @@ button.viby-chip:disabled {
   color: var(--fg-2);
   font-size: var(--fs-sm);
   cursor: pointer;
+}
+
+.orch-check input {
+  accent-color: var(--accent);
 }
 
 .orch-warn {

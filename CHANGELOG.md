@@ -6,6 +6,27 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+## [3.32.0] - 2026-12-14
+
+### Added
+
+- **Ask Viby for a swarm.** Say *"open Antigravity on swarm mode and have it build the settings page"*, and the CLI starts that way, each in the way it has: Antigravity CLI and Kimi Code get `/swarm`, Claude Code starts with ultracode on, and Codex starts on Ultra where its model has it. Claude Code, Codex and any CLI without a swarm mode of its own are also asked in words to split the work between sub-agents. A **Swarm** chip on the plan card shows it, a switch in its editor turns it on or off, and the phone's card shows it too. It uses more of your plan.
+- **Start a CLI with one of its own commands.** When the first thing you give Antigravity CLI, Codex or Kimi Code begins with a command, such as `/status`, VibeForge waits until the CLI is ready, types the command, and then adds the rest. If the CLI doesn't offer that command, it gets the job as plain words, and Viby tells you when it was the one that started it. It never types into a question or a menu on the screen: that waits for you. A command other than `/swarm` at the front of a job waits for **Go**, unless you chose **Never ask**.
+
+### Fixed
+
+- **`/swarm` is no longer lost when Viby starts Antigravity CLI.** Antigravity loads its commands about two seconds after it opens, and the first prompt arrived before that, so it was read as ordinary text.
+- **Viby can start Codex on Ultra.** It offered Codex nothing above extra high. It now knows every level Codex has, up to Max, Ultra and Persistent, and which of your Codex models take them.
+- **Name two CLIs in one breath.** *"Start Codex on Ultra to write the tests, and Antigravity on swarm mode to build the page"* got "I couldn't match that request to Codex", because the second CLI came without another "start". Viby now takes both, and still refuses a CLI you didn't name.
+- **Viby's panel fits its buttons again.** In the bar that **Ask** opens, long labels wrapped out of their boxes and **Open** and **✕** sat outside the edge. The header now has two rows, and a long model name is shortened instead.
+- **An effort no longer changes the model of Antigravity's Orchestrator.** Given an effort, Antigravity CLI quietly started a different model in its place. VibeForge leaves the effort out there.
+- **A yes to Claude Code's folder question means yes.** The question starts on *No, exit*, where `/trust` pressed Enter and closed Claude Code. Viby now moves to the right line first. It also recognizes the question of today's Claude Code and Codex, so a note says the CLI is waiting, with **Trust & continue** on it.
+- **Viby doesn't guess in a menu it can't read.** Told to answer yes where a CLI's menu has no plain yes, it now says so instead of pressing Enter on whichever line is highlighted.
+
+### Docs
+
+- The README, the website and the tour's Viby card describe starting a CLI with its effort set or as a swarm, and the website's pictures of Home, Code, Tasks and Viby are new.
+
 ## [3.31.1] - 2026-12-14
 
 ### Changed
@@ -1818,7 +1839,8 @@ curl -fsSL https://vibe-forge.net/install | bash
 
 The installer now installs the newest release rather than the latest commit.
 
-[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.31.1...HEAD
+[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.32.0...HEAD
+[3.32.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.32.0
 [3.31.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.31.1
 [3.31.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.31.0
 [3.30.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.30.0

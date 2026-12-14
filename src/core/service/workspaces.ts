@@ -9,6 +9,7 @@ import type { LayoutNode, Workspace, WorkspaceCategory } from "../types.js";
 import { replyLogFor } from "../replies.js";
 import { resumeCommand } from "../session-ids.js";
 import { summarizeFolderGit } from "../vcs.js";
+import type { OpeningOutcome } from "./typed-start.js";
 import {
   addCategoryRecord,
   addWorkspaceRecord,
@@ -396,6 +397,9 @@ export class WorkspaceDesk {
       setupNotes?: readonly string[];
       model?: string;
       effort?: string;
+      /** Start it on the job with a swarm of sub-agents, each CLI in its own way (swarmWay). */
+      swarm?: boolean;
+      onOpening?: (outcome: OpeningOutcome, command: string) => void;
     } & TermSize,
   ): Promise<Launched> {
     // Runs left over from a crash are still being recorded; starting now could race them.
@@ -438,6 +442,8 @@ export class WorkspaceDesk {
       setupNotes: opts.setupNotes,
       model: target.model,
       effort: opts.effort,
+      swarm: opts.swarm,
+      onOpening: opts.onOpening,
       cols: opts.cols,
       rows: opts.rows,
     });

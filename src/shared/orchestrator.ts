@@ -5,7 +5,7 @@
 import { copySetupChange } from "./copy-setup.js";
 import type { EngineRow, OrchestratorMode } from "../core/types.js";
 import type { en } from "../ui/i18n/en.js";
-import { effortLevels } from "./launch-options.js";
+import { launchKind, startEfforts, type PlannerModel } from "./launch-options.js";
 import {
   inspectsProblems,
   inspectsStorage,
@@ -161,6 +161,8 @@ export interface OrchestratorStep {
   /** start: the model and reasoning effort it starts with; empty keeps the CLI's own. */
   model?: string;
   effort?: string;
+  /** start: on the job with a swarm of sub-agents, each CLI in its own way (launch-options.ts swarmWay). */
+  swarm?: boolean;
   /** start, on a branch: files changed in the workspace and not committed, which the copy won't have. */
   dirty?: number;
   /** workspace: its name, the folder it is (made if missing), and whether to `git init` a folder it makes. */
@@ -242,7 +244,7 @@ export interface MaestroCopy {
 
 /** The fields a plan card can change on a step before Go. */
 export type StepPatch = Partial<
-  Pick<OrchestratorStep, "engineId" | "agentId" | "workspaceId" | "branch" | "prompt" | "target" | "model" | "effort" | "name" | "folder" | "git" | "description" | "schedule" | "status" | "options">
+  Pick<OrchestratorStep, "engineId" | "agentId" | "workspaceId" | "branch" | "prompt" | "target" | "model" | "effort" | "swarm" | "name" | "folder" | "git" | "description" | "schedule" | "status" | "options">
 >;
 
 export type OrchestratorProblem = "noEngine" | "failed" | "unreadable" | "timeout" | "stopped" | "signIn";
@@ -366,6 +368,8 @@ export interface OrchestratorView {
   copies?: MaestroCopy[];
   /** Where a new workspace's folder goes unless a step says otherwise (Settings, or where most are). */
   projectsFolder?: string;
+  /** Codex's models here and the effort levels each takes, for the plan card. */
+  codexModels?: PlannerModel[];
   /** Active conversation thread id, and saved threads for quick switching/search. */
   activeThreadId?: string;
   threads?: OrchestratorThreadSummary[];
@@ -455,6 +459,11 @@ export function engineForPlan(row: EngineRow & { available: boolean }): PlanCont
   };
 }
 
+/** Codex's own list of models, kept with each Codex CLI: which effort levels it takes depends on its model. */
+export function withModels(row: Pick<EngineRow, "id" | "bin">, models: PlannerModel[] | undefined): { models?: PlannerModel[] } {
+  return models?.length && launchKind(row) === "codex" ? { models } : {};
+}
+
 export interface PlanContext {
   workspaces: Array<{ id: string; name: string; folder: string; git: boolean }>;
   /**
@@ -462,7 +471,7 @@ export interface PlanContext {
    * arguments are there in the main process, for a settings step that edits the CLI to be shown
    * against; they are never part of what the planner is told.
    */
-  engines: Array<{ id: string; label: string; available: boolean; bin?: string; args?: string[]; promptArgs?: string[]; continueArgs?: string[] }>;
+  engines: Array<{ id: string; label: string; available: boolean; bin?: string; args?: string[]; promptArgs?: string[]; continueArgs?: string[]; models?: PlannerModel[] }>;
   /** Default CLI id when the person asks to start work without naming a specific CLI. */
   defaultEngine?: string;
   running: Array<{
@@ -662,7 +671,7 @@ export function stepIssue(step: OrchestratorStep, context: PlanContext): StepIss
     if (engineErr) return engineErr;
     const engine = context.engines.find((item) => item.id === step.engineId)!;
     const effort = step.effort?.trim().toLowerCase();
-    if (effort && engine.bin !== undefined && !effortLevels({ id: engine.id, bin: engine.bin }).includes(effort)) return "effort";
+    if (effort && engine.bin !== undefined && !startEfforts({ ...engine, bin: engine.bin }, step.model).includes(effort)) return "effort";
     return null;
   }
   if (step.kind === "apply" || step.kind === "discard") {

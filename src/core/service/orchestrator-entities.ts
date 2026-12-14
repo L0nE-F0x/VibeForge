@@ -907,7 +907,7 @@ export async function carryOutSettingsStep(deps: EntityStepDeps, step: Orchestra
     const keptEffort = action.effort !== undefined ? action.effort : changedEngine ? "" : (current.effort ?? "");
     // A new model keeps the effort only where it is still valid for it (an Antigravity id names its own).
     const nextRow = action.model !== undefined && action.effort === undefined ? context.engines.find((e) => e.id === nextEngine) : undefined;
-    const nextEffort = nextRow?.bin !== undefined ? effortForModel({ id: nextRow.id, bin: nextRow.bin }, nextModel, keptEffort) : keptEffort;
+    const nextEffort = nextRow?.bin !== undefined ? effortForModel({ id: nextRow.id, bin: nextRow.bin }, nextModel, keptEffort, nextRow.models) : keptEffort;
     const nextMode = action.mode ?? current.mode;
     const nextProjectsFolder = action.projectsFolder !== undefined ? action.projectsFolder : current.projectsFolder;
     const nextTerse = action.terse ?? (current.terse ?? true);

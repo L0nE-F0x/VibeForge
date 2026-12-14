@@ -77,6 +77,7 @@ describe("the Orchestrator's plans", () => {
       "git",
       "model",
       "effort",
+      "swarm",
       "inPlace",
       "after",
       "action",
