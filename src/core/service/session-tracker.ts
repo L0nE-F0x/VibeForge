@@ -45,6 +45,14 @@ export class SessionTracker {
     return this.looking;
   }
 
+  /** The session a live run is in, as its log says; null until it has been matched to one. */
+  sessionId(runId: string): string | null {
+    const file = this.files.get(runId);
+    const run = file ? this.core.store.getRun(runId) : null;
+    const kind = run ? this.kindOf(run.engine, run.localHarness) : null;
+    return file && kind ? sessionIdOf(kind, file) : null;
+  }
+
   private kindOf(engine: string, localHarness: string | null | undefined): ReplyLog | null {
     if (engine === LOCAL_ENGINE_ID) return localHarness ? replyLogFor(localHarness, localHarness) : null;
     const row = this.core.store.readEngineRows().find((item) => item.id === engine);

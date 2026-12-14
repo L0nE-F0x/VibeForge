@@ -14,6 +14,7 @@ import { lastReply, sessionLogs, watchReply } from "./replies.js";
 import type { SecurityController } from "./security.js";
 import { childEnv } from "./shell-env.js";
 import type { Stats } from "./stats.js";
+import { SwarmReader } from "./swarm.js";
 import type { Updater } from "./updater.js";
 import type { Voice } from "./voice.js";
 
@@ -39,6 +40,7 @@ export function deskHost(
   },
 ): DeskHost {
   const { supervisor, log, words, send } = ctx;
+  const swarms = new SwarmReader();
   const scrubEnabled = () => Boolean(typeof ctx.service?.getSettings === "function" ? (ctx.service.getSettings().security?.secretScrubbing ?? true) : true);
   return {
     spawn: async (request) => {
@@ -60,6 +62,7 @@ export function deskHost(
     watchReply: (opts) => watchReply({ ...opts, home: os.homedir() }),
     lastReply: async (opts) => lastReply({ ...opts, home: os.homedir() }),
     sessionLogs: (opts) => sessionLogs({ ...opts, home: os.homedir() }),
+    swarms: (query) => swarms.read(query),
     kill: (ptyId) => supervisor.kill(ptyId),
     syncLibrary: async (kind, id, on) => {
       const sync = extras?.sync?.();

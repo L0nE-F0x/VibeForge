@@ -6,6 +6,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+## [3.31.0] - 2026-12-14
+
+### Added
+
+- **ZERG MODE: watch a swarm at work.** Turn it on in **Settings → Appearance**. When the CLI in a pane starts sub-agents, its terminal pulls into the top left corner and a panel deploys out of it for each one, down the right side and along the bottom. Each panel shows the sub-agent's name, its task, how long it has been going and what it is thinking, reading, running and saying, live. Enlarge one to read it (**Esc** puts it back), put them all away from the pane's header, or leave them: they pull back by themselves once the last has finished. When there are more than fit, the rest are listed in the last panel. It works in Code and in chats with Claude Code, Codex, Grok Build, Kimi Code, Antigravity CLI and OpenCode, read from the logs those CLIs already keep on your computer. How much reasoning there is to see depends on each company: Grok Build, Kimi Code, Antigravity CLI and OpenCode write it down, Claude Code mostly leaves it blank and Codex shows a headline now and then. Viby can switch it too: "turn on ZERG MODE". It is off until you turn it on.
+
+### Fixed
+
+- **A sub-agent is never taken for the session that started it.** Codex and Grok Build keep their sub-agents' sessions next to your own. After a swarm, picking a session back up could have reopened a sub-agent's, and Viby could have read a sub-agent's report aloud as the answer.
+- **Kimi Code typed into a shell is recognized again.** It renames its process while it runs, so its pane said "kimi-code" and its run wasn't recorded.
+
 ## [3.30.0] - 2026-12-14
 
 ### Added
@@ -1797,7 +1808,8 @@ curl -fsSL https://vibe-forge.net/install | bash
 
 The installer now installs the newest release rather than the latest commit.
 
-[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.30.0...HEAD
+[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.31.0...HEAD
+[3.31.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.31.0
 [3.30.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.30.0
 [3.29.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.29.1
 [3.29.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.29.0

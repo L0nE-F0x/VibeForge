@@ -7,6 +7,7 @@ import { call, pathForFile, useAgents, useLive, useQuery, useSettings } from "..
 import { forgetDraft, readDraft, seedDraft, useDraftState } from "../drafts.js";
 import { useAction, useNav, useToast } from "../state.js";
 import { estimateTermSize, LiveTerminal, PATH_MIME, ReplayTerminal, type TerminalHandle } from "./Terminal.js";
+import { SwarmChip, SwarmStage } from "./Swarm.js";
 import { Button, Empty, StatusChip, TimeAgo } from "./ui.js";
 import { writerNames } from "./Occupancy.js";
 import { tipProps } from "./Tooltip.js";
@@ -365,6 +366,7 @@ export function SessionPane({
       <div className={`page-head session-head${slim ? " slim" : ""}`}>
         {head}
         {livePty && <span className="dot running" {...tipProps(t("session.live"))} />}
+        {livePty && <SwarmChip ptyId={livePty} />}
         {alsoHere.length > 0 && <span className="sub truncate">{t("occupancy.alsoHere", { names: writerNames(alsoHere, agents) })}</span>}
         <span className="grow" />
         {tools}
@@ -383,15 +385,17 @@ export function SessionPane({
       <div className={`session${livePty ? "" : last ? " ended" : " fresh"}`} ref={root}>
         {livePty ? (
           <>
-            <LiveTerminal
-              key={livePty}
-              ref={terminal}
-              ptyId={livePty}
-              active={active}
-              autoFocus={!composing}
-              onCompose={() => setComposing(true)}
-              onExit={() => setPending((prev) => (prev?.ptyId === livePty ? null : prev))}
-            />
+            <SwarmStage ptyId={livePty}>
+              <LiveTerminal
+                key={livePty}
+                ref={terminal}
+                ptyId={livePty}
+                active={active}
+                autoFocus={!composing}
+                onCompose={() => setComposing(true)}
+                onExit={() => setPending((prev) => (prev?.ptyId === livePty ? null : prev))}
+              />
+            </SwarmStage>
             {composing && composer}
           </>
         ) : last ? (

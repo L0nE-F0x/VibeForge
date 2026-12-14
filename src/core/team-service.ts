@@ -8,6 +8,7 @@ import { ChatDesk } from "./service/chats.js";
 import { RunDesk } from "./service/runs.js";
 import { ShellRecorder } from "./service/shell-runs.js";
 import { SessionTracker } from "./service/session-tracker.js";
+import { SwarmWatch } from "./service/swarms.js";
 import { FolderTurns, type SavedTurn } from "./service/turns.js";
 import { MessageDesk, type TaskResult, type TellResult, type WhoResult } from "./service/messages.js";
 import { OrchestratorDesk } from "./service/orchestrator.js";
@@ -27,6 +28,7 @@ import type { BranchList } from "./branches.js";
 import type { ApplyResult, CopyReview } from "./worktrees.js";
 import type { Writer } from "./checkout.js";
 import type { MemoryProposal } from "../shared/memory.js";
+import type { Swarm } from "../shared/swarm.js";
 import type { AgentInput, ChatView, Deleted, DeskOptions, Launched, Queued, RememberResult, RoutineInput, RoutineView, RunBundle, RunHit, RestorePick, RunRestorePreview, RunRestoreResult, RunRestoreUndoResult, RunView, SchedulePreview, SendResult, SkillInput, StorageSummary, RunUpkeep, TaskInput, TaskView, TermSize, WorkspaceSummary } from "./service/types.js";
 
 /** How long what Settings → Local AI could start here (the programs on PATH, the scripts in ~/AI) is taken as still so. */
@@ -47,6 +49,7 @@ export class TeamService extends ServiceCore {
   private readonly runs = new RunDesk(this, this.chats, this.tasks);
   private readonly shellRuns = new ShellRecorder(this);
   private readonly sessions = new SessionTracker(this);
+  private readonly swarmWatch = new SwarmWatch(this, (runId) => this.sessions.sessionId(runId));
   private readonly messages = new MessageDesk(this, this.tasks);
   private readonly agyQuota = new AgyQuotaWatch(this);
   private readonly routines = new RoutineDesk(this, this.turns, this.tasks, this.messages);
@@ -59,6 +62,7 @@ export class TeamService extends ServiceCore {
     super(options);
     // Each live CLI's exact session, read from its own log, so a close can't lose which one it was.
     this.sessions.start();
+    this.swarmWatch.start();
     // What was waiting for its folder when VibeForge last closed waits again.
     this.turns.restore((saved) => this.resumeWait(saved));
     this.localServer = new LocalServerRunner({
@@ -97,9 +101,15 @@ export class TeamService extends ServiceCore {
     // The CLIs are about to end, which frees their folders: nothing waiting should start now.
     this.turns.hold();
     this.sessions.stop();
+    this.swarmWatch.stop();
     // The Local AI server VibeForge started ends with it (it holds the GPU's memory).
     void this.localServer.stop();
     super.prepareShutdown(reason);
+  }
+
+  /** The sub-agents each live CLI has started, while ZERG MODE is on. */
+  swarms(): Swarm[] {
+    return this.swarmWatch.list();
   }
 
   /** One more look at which session each live CLI is in, before a quit ends them. */
@@ -109,6 +119,7 @@ export class TeamService extends ServiceCore {
 
   override close(): Promise<void> {
     this.sessions.stop();
+    this.swarmWatch.stop();
     this.routines.close();
     this.turns.close();
     this.messages.close();

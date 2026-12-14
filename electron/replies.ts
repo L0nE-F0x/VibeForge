@@ -25,6 +25,7 @@ import {
   type ReplyLog,
   type Turn,
 } from "../src/core/replies.js";
+import { codexDelegated, codexThread } from "../src/core/swarm-logs.js";
 
 // These run in Electron's main process, which relays every terminal byte, for as long as an
 // answer is awaited: up to half an hour, several at once. So logs are read with fs.promises, each
@@ -35,12 +36,14 @@ import {
 const POLL_MS = 700;
 const TIMEOUT_MS = 30 * 60 * 1000;
 /** A log changed this long before the prompt may still be the session it lands in. */
-const RECENT_MS = 10 * 60 * 1000;
+export const RECENT_MS = 10 * 60 * 1000;
 /** Existing logs are read from this far before their end, which covers a prompt written just before watching began. */
 const LOOKBACK_BYTES = 256 * 1024;
 const KEEP_BYTES = 4 * 1024 * 1024;
 /** The start of a log, where the CLIs write the folder the session runs in. */
 const HEAD_BYTES = 32 * 1024;
+/** Codex writes its instructions and tools before the first message, some 90 KB in. */
+const CODEX_HEAD_BYTES = 256 * 1024;
 /**
  * A folder changed this recently is listed again on every look: an entry added within the same
  * tick of the file system's clock would leave its modified time as it was.
@@ -52,7 +55,7 @@ const MAX_LISTINGS = 4000;
 const listings = new Map<string, { mtimeMs: number; entries: fs.Dirent[] }>();
 
 /** A folder's entries, read again only when the folder has changed since the last look. */
-async function list(dir: string): Promise<fs.Dirent[]> {
+export async function list(dir: string): Promise<fs.Dirent[]> {
   let mtimeMs: number;
   try {
     mtimeMs = (await fs.promises.stat(dir)).mtimeMs;
@@ -77,11 +80,11 @@ async function list(dir: string): Promise<fs.Dirent[]> {
   return entries;
 }
 
-async function subdirs(dir: string): Promise<string[]> {
+export async function subdirs(dir: string): Promise<string[]> {
   return (await list(dir)).filter((entry) => entry.isDirectory()).map((entry) => path.join(dir, entry.name));
 }
 
-async function mtime(file: string): Promise<number> {
+export async function mtime(file: string): Promise<number> {
   try {
     return (await fs.promises.stat(file)).mtimeMs;
   } catch {
@@ -95,7 +98,7 @@ async function recentFile(file: string, since: number): Promise<boolean> {
 }
 
 /** Up to `length` bytes of a file from its start, as text; null when it can't be read. */
-async function readStart(file: string, length: number): Promise<string | null> {
+export async function readStart(file: string, length: number): Promise<string | null> {
   let handle: fs.promises.FileHandle | null = null;
   try {
     handle = await fs.promises.open(file, "r");
@@ -113,7 +116,7 @@ async function readStart(file: string, length: number): Promise<string | null> {
  * A log read as it grows: its whole lines as rows (the last KEEP_BYTES of them, and every row a turn
  * starts with that the caller asked to keep), then what follows the last one.
  */
-interface Tail {
+export interface Tail {
   /** The size at the last read; -1 until a read succeeds. */
   size: number;
   /** Where the next read starts: the end of the last whole line. */
@@ -128,10 +131,10 @@ interface Tail {
   turn: Turn | null;
 }
 
-const newTail = (): Tail => ({ size: -1, offset: 0, rows: [], sizes: [], bytes: 0, rest: "", turn: null });
+export const newTail = (): Tail => ({ size: -1, offset: 0, rows: [], sizes: [], bytes: 0, rest: "", turn: null });
 
 /** The rows read so far, with the line still being written if it already reads as one. */
-const rowsIn = (tail: Tail): LogRow[] => (tail.rest.trim() ? [...tail.rows, ...logRows(tail.rest)] : tail.rows);
+export const rowsIn = (tail: Tail): LogRow[] => (tail.rest.trim() ? [...tail.rows, ...logRows(tail.rest)] : tail.rows);
 
 /** Let the oldest rows go past KEEP_BYTES, except those `keep` holds on to (a turn's prompt). */
 function trim(tail: Tail, keep: (row: LogRow) => boolean): void {
@@ -152,7 +155,7 @@ function trim(tail: Tail, keep: (row: LogRow) => boolean): void {
  * `back` bytes before the end, and so does one of a log cut shorter than before. `keep` names rows
  * to hold on to when older ones are let go.
  */
-async function follow(file: string, tail: Tail, back: number, keep: (row: LogRow) => boolean = () => false): Promise<boolean> {
+export async function follow(file: string, tail: Tail, back: number, keep: (row: LogRow) => boolean = () => false): Promise<boolean> {
   let handle: fs.promises.FileHandle | null = null;
   try {
     handle = await fs.promises.open(file, "r");
@@ -185,7 +188,7 @@ async function follow(file: string, tail: Tail, back: number, keep: (row: LogRow
 }
 
 /** `.jsonl` files in `dir` changed lately, in listing order; `skip` leaves out files already known not to matter. */
-async function recentJsonl(dir: string, since: number, prefix = "", skip: (file: string) => boolean = () => false): Promise<string[]> {
+export async function recentJsonl(dir: string, since: number, prefix = "", skip: (file: string) => boolean = () => false): Promise<string[]> {
   const files = (await list(dir))
     .map((entry) => entry.name)
     .filter((name) => name.endsWith(".jsonl") && name.startsWith(prefix))
@@ -212,7 +215,10 @@ async function logFiles(opts: { kind: ReplyLog; home: string; cwd: string; since
         for (const session of await subdirs(folder)) {
           if (!cwdOk.has(session)) cwdOk.set(session, kimiStateCwd((await readStart(path.join(session, "state.json"), KEEP_BYTES)) ?? "") === opts.cwd);
           if (!cwdOk.get(session)) continue;
-          for (const agent of await subdirs(path.join(session, "agents"))) {
+          const agents = await subdirs(path.join(session, "agents"));
+          // "main" is the one the person talks to; the rest are the sub-agents it started.
+          const main = agents.filter((agent) => path.basename(agent) === "main");
+          for (const agent of main.length ? main : agents) {
             const file = path.join(agent, "wire.jsonl");
             if (await recentFile(file, opts.since)) files.push(file);
           }
@@ -252,7 +258,22 @@ async function logFiles(opts: { kind: ReplyLog; home: string; cwd: string; since
   const days = [now, new Date(now.getTime() - 24 * 60 * 60 * 1000)].map((date) => codexDayDir(opts.home, date));
   const files: string[] = [];
   for (const dir of new Set(days)) files.push(...(await recentJsonl(dir, opts.since, "rollout-", elsewhere)));
-  return inCwd(files, opts.cwd, codexLogCwd, cwdOk);
+  const own: string[] = [];
+  for (const file of files) {
+    if (cwdOk.has(file)) {
+      if (cwdOk.get(file)) own.push(file);
+      continue;
+    }
+    const head = (await readStart(file, CODEX_HEAD_BYTES)) ?? "";
+    // Its first line isn't whole yet: next time.
+    if (!head.includes("\n")) continue;
+    // A sub-agent's thread is a log beside its parent's, some with the parent's prompt copied into them: never the session.
+    const ok = codexLogCwd(head) === opts.cwd && !codexThread(logRows(head)[0])?.child && !codexDelegated(head);
+    // Until its first message is written, it can't be told from one the person started: looked at again next time.
+    if (!ok || /"(?:user_message|UserMessage)"/.test(head) || head.length >= CODEX_HEAD_BYTES) cwdOk.set(file, ok);
+    if (ok) own.push(file);
+  }
+  return own;
 }
 
 /** OpenCode SQLite databases in `$XDG_DATA_HOME/opencode` (or `~/.local/share/opencode`). */
@@ -356,9 +377,11 @@ async function opencodeRowsForCwd(home: string, cwd: string, since: number): Pro
   return out;
 }
 
-/** Grok Build sessions in `cwd` whose events changed lately, each with when, in listing order. */
-async function grokSessions(home: string, cwd: string, since: number): Promise<Array<{ session: string; at: number }>> {
-  const sessions = await subdirs(grokSessionsDir(home, cwd));
+/** Grok Build sessions in `cwd` whose events changed lately, each with when, in listing order; its sub-agents' own sessions are left out. */
+export async function grokSessions(home: string, cwd: string, since: number): Promise<Array<{ session: string; at: number }>> {
+  const all = await subdirs(grokSessionsDir(home, cwd));
+  const children = new Set((await Promise.all(all.map((session) => list(path.join(session, "subagents"))))).flatMap((entries) => entries.map((entry) => entry.name)));
+  const sessions = all.filter((session) => !children.has(path.basename(session)));
   const changed = await Promise.all(sessions.map((session) => mtime(path.join(session, "events.jsonl"))));
   return sessions.map((session, index) => ({ session, at: changed[index] })).filter(({ at }) => at > 0 && at >= since - RECENT_MS);
 }

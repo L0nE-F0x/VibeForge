@@ -1012,6 +1012,7 @@ export class OrchestratorDesk {
         keepRuns: { ...all.keepRuns },
         rail: { order: [...all.rail.order], hidden: [...all.rail.hidden] },
         terminalPassthrough: all.terminalPassthrough,
+        zergMode: all.zergMode,
       },
       security: {
         ...all.security,

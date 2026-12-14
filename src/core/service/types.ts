@@ -18,6 +18,7 @@ import type {
   RunRestoreResult,
   RunRestoreUndoResult,
 } from "../snapshots.js";
+import type { FoundSwarm, SwarmQuery } from "./swarms.js";
 import type { Waiting } from "./turns.js";
 
 export type { LeftAloneReason, RestoreFileAction, RestoreItem, RestorePick, RunRestoreAvailability, RunRestorePreview, RunRestoreResult, RunRestoreUndoResult };
@@ -53,6 +54,8 @@ export interface DeskHost {
   lastReply?(opts: { kind: ReplyLog; cwd: string; since: number; words?: string }): Promise<string | null>;
   /** The session logs a CLI has written in `cwd` since `since`, with when each last changed (core/session-ids.ts). */
   sessionLogs?(opts: { kind: ReplyLog; cwd: string; since: number }): Promise<SessionLog[]>;
+  /** The sub-agents a CLI started in a folder, from the logs it keeps of them (ZERG MODE). */
+  swarms?(query: SwarmQuery): Promise<FoundSwarm[]>;
   kill(ptyId: string): Promise<void>;
   /** Turns syncing a saved agent or skill with the paired machines on or off (Settings → Sync). */
   syncLibrary?(kind: "agent" | "skill", id: string, on: boolean): Promise<void>;

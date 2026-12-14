@@ -106,6 +106,13 @@ const CONTROLLABLE_SETTINGS: Record<string, ControllableSettingSpec> = {
     inspectExpect: /\bterminalPassthrough=on\b/,
     verifyApplied: (svc) => svc.getSettings().terminalPassthrough === true,
   },
+  zergMode: {
+    key: "zergMode",
+    sampleValue: "on",
+    seedForInspect: (svc) => svc.saveSettings({ zergMode: true }),
+    inspectExpect: /\bzergMode=on\b/,
+    verifyApplied: (svc) => svc.getSettings().zergMode === true,
+  },
 
   // Security & privacy
   "security.privacyMode": {

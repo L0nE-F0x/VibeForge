@@ -28,6 +28,7 @@ export function defaultSettings(): Settings {
     terminalFontSize: 13,
     terminalFontFamily: "JetBrainsMono Nerd Font",
     terminalPassthrough: false,
+    zergMode: false,
     theme: "omarchy",
     tourDone: false,
     checkUpdates: true,
@@ -295,6 +296,7 @@ export class Config {
           : defaults.terminalFontSize,
       terminalFontFamily: str(raw.terminalFontFamily) || defaults.terminalFontFamily,
       terminalPassthrough: bool(raw.terminalPassthrough, defaults.terminalPassthrough),
+      zergMode: bool(raw.zergMode, defaults.zergMode),
       // "builtin" was Apex Forge before any theme could be picked.
       theme: raw.theme === "builtin" ? "apex-forge" : isThemeId(str(raw.theme)) ? str(raw.theme) : defaults.theme,
       tourDone: bool(raw.tourDone, defaults.tourDone),
