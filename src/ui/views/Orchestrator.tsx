@@ -393,28 +393,34 @@ export function OrchestratorBar({ onClose }: { onClose: () => void }) {
   return createPortal(
     <div className="scrim switcher-scrim" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
       <div ref={box} className="switcher orch-bar" role="dialog" aria-modal aria-label={t("orch.title")} tabIndex={-1}>
+        {/* Two rows: what Viby is and where to take it, then what it plans with and what is running. */}
         <div className="orch-bar-head">
-          <LiveVibySprite mood={callMood(callState)} size={18} active={callState.on} />
-          <strong>{t("orch.title")}</strong>
-          <PlannerModelLabel engineId={engineId} locked={callState.on} />
-          <span className="grow" />
-          <RunningPill />
-          <RemoteButton />
-          <ThreadsButton />
-          <MemoryButton hasMemory={view?.hasMemory} onOpen={() => setMemoryOpen(true)} />
-          <CallButton />
-          <Button
-            size="sm"
-            variant="ghost"
-            icon={ExternalLink}
-            onClick={() => {
-              onClose();
-              go({ view: "orchestrator" });
-            }}
-          >
-            {t("orch.openView")}
-          </Button>
-          <Button size="sm" variant="ghost" icon={X} tip={t("common.close")} kbd={shortcutKeys("overlay.close")} onClick={onClose} />
+          <div className="orch-bar-row">
+            <LiveVibySprite mood={callMood(callState)} size={18} active={callState.on} />
+            <strong className="truncate">{t("orch.title")}</strong>
+            <span className="grow" />
+            <CallButton />
+            <ThreadsButton />
+            <MemoryButton hasMemory={view?.hasMemory} onOpen={() => setMemoryOpen(true)} />
+            <Button
+              size="sm"
+              variant="ghost"
+              icon={ExternalLink}
+              onClick={() => {
+                onClose();
+                go({ view: "orchestrator" });
+              }}
+            >
+              {t("orch.openView")}
+            </Button>
+            <Button size="sm" variant="ghost" icon={X} tip={t("common.close")} kbd={shortcutKeys("overlay.close")} onClick={onClose} />
+          </div>
+          <div className="orch-bar-row">
+            <PlannerModelLabel engineId={engineId} locked={callState.on} />
+            <span className="grow" />
+            <RunningPill />
+            <RemoteButton />
+          </div>
         </div>
         {engineId === LOCAL_ENGINE_ID && view?.localContextWarning && (
           <div style={{ padding: "0 12px 6px" }}>
@@ -602,7 +608,7 @@ function PlannerEffortLabel({ engine, models, current, onSave }: { engine: Engin
     <>
       <button
         type="button"
-        className="viby-model"
+        className="viby-model short"
         aria-expanded={Boolean(anchor)}
         aria-label={t("orch.effort")}
         {...tipProps(t("orch.effortHint"))}

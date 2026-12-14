@@ -3,6 +3,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { newCompanionToken, normalizeCompanion, shellForegroundEngine } from "../companion.js";
 import { instructionArgs, launchOptionArgs, planLaunch, resumeArgsFromTranscript, withAvailability } from "../engines.js";
+import { hasSettings, launchKind, openingCommand, SWARM_COMMAND, swarmWay, typesCommands, withSwarmWords, withUltracode } from "../../shared/launch-options.js";
+import { type OpeningLine, type OpeningOutcome, typeOpening, TYPED_START } from "./typed-start.js";
 import { LOCAL_ENGINE_ID, cleanLocalModel, localEngineSpec, normalizeLocalUrl, type ConcreteLocalHarness, type LocalServerProbe } from "../local.js";
 import { isLoopbackLocalUrl, normalizeLocalServer, normalizeVibyRoute, vibyLocalModel } from "../../shared/local.js";
 import { normalizeSecuritySettings } from "../../shared/security.js";
@@ -205,6 +207,61 @@ export class ServiceCore {
    * routines, messages and the attention marks all see the same input. TeamService hands it on.
    */
   paneInput(_ptyId: string, _data: string, _from: PaneInputFrom): void {}
+
+  /** Whether a person has typed something in this terminal that they haven't sent yet. */
+  personTyping(_ptyId: string): boolean {
+    return false;
+  }
+
+  /** Terminals whose first words are still to be typed (typed-start.ts): nothing else goes in until they are. */
+  private readonly openings = new Set<string>();
+  /** How long typing a first command waits between looks; tests shorten it. */
+  typedStart = TYPED_START;
+
+  /** Whether this CLI is still waiting for the first words VibeForge types into it. */
+  isOpening(ptyId: string): boolean {
+    return this.openings.has(ptyId);
+  }
+
+  private canTypeOpenings(): boolean {
+    const { screen, ready, write } = this.options.host;
+    return Boolean(screen && ready && write);
+  }
+
+  /** Type a first prompt that starts with the CLI's own command, once the CLI is ready for it. */
+  private async open(ptyId: string, line: OpeningLine): Promise<OpeningOutcome> {
+    const host = this.options.host;
+    this.openings.add(ptyId);
+    try {
+      return await typeOpening(
+        {
+          screen: () => host.screen!(ptyId),
+          ready: () => host.ready!(ptyId),
+          write: (data) => host.write!(ptyId, data),
+          paste: (text, enter) => host.send(ptyId, text, enter),
+          alive: () => this.live.has(ptyId),
+          personTyping: () => this.personTyping(ptyId),
+          sleep: (ms) =>
+            new Promise((resolve) => {
+              setTimeout(resolve, ms).unref();
+            }),
+        },
+        line,
+        this.typedStart,
+      );
+    } finally {
+      // Others wait a little longer, so that nothing lands in the same input as the words just pasted.
+      setTimeout(() => {
+        this.openings.delete(ptyId);
+        this.emit("live");
+      }, this.typedStart.restMs).unref();
+    }
+  }
+
+  /** Text for a CLI from a person: refused while its first words are still being typed, so the two can't mix. */
+  refuseWhileOpening(ptyId: string): void {
+    if (this.isOpening(ptyId)) throw new Error("That CLI hasn't had its first message yet. Answer any question in its terminal, or try again in a moment.");
+  }
 
   /** Whether something will still come back to this terminal (a task it handed out reporting back). */
   expectsReply(_ptyId: string): boolean {
@@ -674,6 +731,23 @@ export class ServiceCore {
     });
   }
 
+  /**
+   * The command a CLI's first prompt starts with, when it has to be typed once the CLI is ready: its
+   * own swarm command, or one the person wrote. Null sends the prompt the usual way. A session that is
+   * picked up again isn't asked: what it said last is on the screen, and can look like a question.
+   */
+  private openingFor(row: EngineRow, swarm: boolean, prompt: string | null): OpeningLine | null {
+    if (!this.canTypeOpenings()) return null;
+    const words = prompt?.trim() ?? "";
+    if (swarm) {
+      // With no job yet, Kimi Code turns the mode on; Antigravity's command waits in the input for the job.
+      if (!words && launchKind(row) === "kimi") return { command: SWARM_COMMAND, rest: "on", enter: true };
+      return { command: SWARM_COMMAND, rest: words, enter: Boolean(words) };
+    }
+    const own = words && typesCommands(row) ? openingCommand(words) : null;
+    return own ? { ...own, enter: true } : null;
+  }
+
   async launch(input: {
     origin: RunOrigin;
     title: string;
@@ -705,6 +779,10 @@ export class ServiceCore {
     /** The model and reasoning effort to start the CLI with, where it takes them (launchOptionArgs). */
     model?: string;
     effort?: string;
+    /** Start it on the job with a swarm of sub-agents, each CLI in its own way (swarmWay). */
+    swarm?: boolean;
+    /** How a first prompt that starts with the CLI's own command went in, once it has. */
+    onOpening?: (outcome: OpeningOutcome, command: string) => void;
     /** Optional per-workspace setup command run visibly in the copy's terminal before the CLI starts. */
     setupCommand?: string | null;
     /** What copy setup couldn't bring along, shown in the copy's terminal before the CLI starts. */
@@ -715,17 +793,29 @@ export class ServiceCore {
     const started = this.now();
     const { id, dir } = allocateRunDir(this.options.dataRoot, started, input.title);
     const preamblePath = path.join(dir, RUN_FILES.preamble);
-    const preambleBody = this.store.readSettings().security.secretScrubbing ? scrubSecrets(input.promptText ?? "") : (input.promptText ?? "");
+    const { row } = input.engine;
+    const ownWay = input.swarm ? swarmWay(row) : null;
+    // A host that can't show the screen can't type a command at the right moment: it asks in words.
+    const way = ownWay === "command" && !this.canTypeOpenings() ? "words" : ownWay;
+    // A CLI without a swarm command of its own is asked in words, beside the job.
+    const promptText = way && way !== "command" && input.promptText?.trim() ? withSwarmWords(input.promptText) : input.promptText;
+    const opening = input.continueSession || input.resumeArgs?.length ? null : this.openingFor(row, way === "command", promptText);
+    const preambleBody = this.store.readSettings().security.secretScrubbing ? scrubSecrets(promptText ?? "") : (promptText ?? "");
     writeFileAtomic(preamblePath, preambleBody);
-    const launchArgs = [
+    const options = [
       ...(input.engine.extraArgs ?? []),
       ...launchOptionArgs(input.engine.row, {
         ...(input.engine.row.id === LOCAL_ENGINE_ID ? {} : { model: input.model }),
         effort: input.effort,
       }),
     ];
-    const plan = planLaunch(input.engine.row, input.engine.binPath, {
-      prompt: input.promptText,
+    // Claude Code's ultracode goes into the settings it is given anyway, its own saved ones or Local mode's.
+    const ultracode = way === "ultracode";
+    const savedSettings = ultracode && hasSettings(row.args);
+    const launchRow = savedSettings ? { ...row, args: withUltracode(row.args) } : row;
+    const launchArgs = ultracode && !savedSettings ? withUltracode(options) : options;
+    const plan = planLaunch(launchRow, input.engine.binPath, {
+      prompt: opening ? null : promptText,
       continueSession: input.continueSession,
       resumeArgs: input.resumeArgs,
       promptFile: preamblePath,
@@ -737,7 +827,7 @@ export class ServiceCore {
         : null,
       options: launchArgs,
     });
-    const pasteInput = plan.pasteInput ?? input.pasteAfter ?? null;
+    const pasteInput = opening ? null : (plan.pasteInput ?? input.pasteAfter ?? null);
     const spawnArgv = await this.wrapForCopy(plan.argv, input.setupCommand, input.setupNotes);
     let gitStart: string | null = null;
     const captureStartGit = async () => {
@@ -846,6 +936,19 @@ export class ServiceCore {
       }
     }
     if (input.continuedFrom) this.settleCutOff([input.continuedFrom]);
+    if (opening) {
+      void this.open(spawned.ptyId, opening).then(
+        (outcome) => {
+          if (outcome === "plain") this.options.host.logWarn?.(`${input.engine.row.label} never offered ${opening.command}: its first prompt went in as plain words.`);
+          input.onOpening?.(outcome, opening.command);
+        },
+        (error: unknown) => {
+          this.options.host.logWarn?.(`Could not type the first prompt into ${input.engine.row.label}: ${error instanceof Error ? error.message : String(error)}`);
+          // The terminal closed under it: the run's own end says so.
+          input.onOpening?.(this.live.has(spawned.ptyId) ? "lost" : "ended", opening.command);
+        },
+      );
+    }
     this.emit("runs", "live", "chats", "routines", "tasks");
     return { runId: id, ptyId: spawned.ptyId };
   }

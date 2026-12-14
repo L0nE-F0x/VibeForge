@@ -169,6 +169,7 @@ export class ChatDesk {
     const lastId = chat.runIds[chat.runIds.length - 1];
     const livePty = lastId ? this.core.ptyByRun.get(lastId) : undefined;
     if (lastId && livePty) {
+      this.core.refuseWhileOpening(livePty);
       await this.core.options.host.send(livePty, text);
       // Sent into a live session for a person, like typing it in its terminal.
       this.core.paneInput(livePty, `${text}\r`, "person");

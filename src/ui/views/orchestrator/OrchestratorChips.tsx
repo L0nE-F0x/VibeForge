@@ -26,7 +26,7 @@ import {
 } from "lucide-react";
 import { useContext, useState } from "react";
 import type { MaestroNote, OrchestratorCheck, OrchestratorStep, OrchestratorTurn } from "../../../shared/api.js";
-import { isFreeWaitingPrompt } from "../../../shared/orchestrator.js";
+import { detectWaitingPrompt, isFreeWaitingPrompt, keySequenceFor } from "../../../shared/orchestrator.js";
 import { call, useEngines, useLive, useOrchestrator, useWorkspaces } from "../../api.js";
 import { VibySprite } from "../../components/Pixel.js";
 import { tipProps } from "../../components/Tooltip.js";
@@ -470,7 +470,11 @@ export function NoteTurnView({ note }: { note: MaestroNote }) {
   const [replyAnchor, setReplyAnchor] = useState<HTMLElement | null>(null);
   const [approved, setApproved] = useState(false);
   const [approveTrust, approving] = useAction(async () => {
-    await call("pty.write", note.ptyId, "\r");
+    const { plain } = await call("pty.snapshot", note.ptyId);
+    const screen = plain.trimEnd();
+    // Answered in its terminal meanwhile: Enter would send whatever is typed there now.
+    const action = isFreeWaitingPrompt(detectWaitingPrompt(screen) ?? undefined) ? keySequenceFor("trust", screen) : null;
+    if (action) await call("pty.write", note.ptyId, action.data);
     setApproved(true);
   }, t("orch.failed"));
   const running = live.some((item) => item.ptyId === note.ptyId);

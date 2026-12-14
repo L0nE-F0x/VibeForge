@@ -234,8 +234,8 @@ function stepNode(turn, step, editable) {
         ),
       );
     }
-    // Model and effort are set on the computer's card; here they show.
-    const options = [step.model, step.effort ? t("orch.effortIs", { effort: step.effort }) : ""].filter(Boolean);
+    // Model, effort and swarm are set on the computer's card; here they show.
+    const options = [step.model, step.effort ? t("orch.effortIs", { effort: step.effort }) : "", step.swarm ? t("orch.swarm") : ""].filter(Boolean);
     if (options.length) main.append(el("span", { class: "small faint" }, options.join(" · ")));
     if (editable && step.branch && step.dirty) main.append(el("span", { class: "orch-warn" }, tCount("orch.dirty", step.dirty, { workspace: workspaceName(turn, step) })));
   } else if (step.kind === "apply" || step.kind === "discard") {

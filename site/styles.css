@@ -2522,6 +2522,14 @@ h2 {
   color: var(--fg);
 }
 
+/* On a phone a long step takes a second line instead of being cut off. */
+@media (max-width: 560px) {
+  .or-step {
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+}
+
 .or-branch {
   display: inline-flex;
   align-items: center;

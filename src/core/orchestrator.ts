@@ -9,7 +9,7 @@
 import path from "node:path";
 import { slugify } from "./slug.js";
 import type { EngineRow } from "./types.js";
-import { CODEX_PLANNER_EFFORTS, agyModelEffort, cleanModel, effortLevels } from "../shared/launch-options.js";
+import { CODEX_EFFORTS, agyModelEffort, cleanModel, effortLevels, type PlannerModel, startEfforts, withoutSwarmCommand } from "../shared/launch-options.js";
 import {
   brainKind,
   cleanQuery,
@@ -62,6 +62,7 @@ const STEP_FIELDS = [
   "git",
   "model",
   "effort",
+  "swarm",
   "inPlace",
   "after",
   "action",
@@ -100,6 +101,7 @@ export const PLAN_SCHEMA = {
           git: { type: "boolean" },
           model: { type: "string" },
           effort: { type: "string" },
+          swarm: { type: "boolean" },
           inPlace: { type: "boolean" },
           after: { type: "boolean" },
           action: { type: "string" },
@@ -166,7 +168,7 @@ export interface BrainOptions {
 export function brainArgs(row: EngineRow, opts: BrainOptions): string[] | null {
   const kind = brainKind(row);
   const model = cleanModel(opts.model);
-  const allowedEfforts = kind === "codex" ? CODEX_PLANNER_EFFORTS : effortLevels(row);
+  const allowedEfforts = kind === "codex" ? CODEX_EFFORTS : effortLevels(row);
   const requestedEffort = (opts.effort ?? "").trim().toLowerCase();
   const effort = requestedEffort && allowedEfforts.includes(requestedEffort) ? requestedEffort : "low";
   if (kind === "grok") {
@@ -370,6 +372,13 @@ export function plannerLibrary(context: PlanContext) {
   return { agents, skills, tasks, routines, chats, runs };
 }
 
+/** Which of a CLI's models go how far: "; by model: gpt-6.3-astra (its own default) up to persistent, gpt-6-luna up to max". */
+function modelLevels(models: PlannerModel[] | undefined): string {
+  const listed = (models ?? []).filter((item) => item.efforts?.length);
+  if (!listed.length) return "";
+  return `; by model: ${listed.map((item) => `${item.id}${item.current ? " (its own default)" : ""} up to ${item.efforts?.at(-1)}`).join(", ")}`;
+}
+
 /** What the planning CLI is told each turn: its job, the steps it may give, and what is here right now. */
 export function orchestratorRules(context: PlanContext): string {
   const workspaces = context.workspaces.length ? context.workspaces.map((item) => `- ${item.name} (${item.folder}${item.git ? "" : ", not a git repository"})`).join("\n") : "- none yet";
@@ -377,8 +386,10 @@ export function orchestratorRules(context: PlanContext): string {
   const engineList = engines.length
     ? engines
         .map((item) => {
-          const efforts = item.bin !== undefined ? effortLevels({ id: item.id, bin: item.bin }) : [];
-          return `- ${item.id}: ${item.label}${efforts.length ? ` (effort: ${efforts.join(", ")})` : ""}${context.defaultEngine === item.id ? " [default]" : ""}`;
+          // Codex's list says how far each model goes; another CLI's levels are those of the model it is saved with.
+          const cli = item.bin !== undefined ? { ...item, bin: item.bin } : null;
+          const efforts = !cli ? [] : cli.models?.length ? effortLevels(cli) : startEfforts(cli, "");
+          return `- ${item.id}: ${item.label}${efforts.length ? ` (effort: ${efforts.join(", ")}${modelLevels(item.models)})` : ""}${context.defaultEngine === item.id ? " [default]" : ""}`;
         })
         .join("\n")
     : "- none found on PATH";
@@ -418,7 +429,7 @@ export function orchestratorRules(context: PlanContext): string {
     "You are both a sharp, warm sounding board when the person wants to think or brainstorm out loud, and a decisive orchestrator when they want something done. You never write code, read files or use tools yourself; output ONLY a valid JSON object matching the schema (no prose outside JSON), with `say` first and `steps` second.",
     "",
     "Steps:",
-    "- start: open a coding CLI (or a saved VibeForge agent) in a workspace. Fields: engine (a CLI id, or agent name; leave empty only to use the default CLI when marked [default]), agent (optional explicit saved agent name/id, including one created earlier in this plan), workspace (a name below, or one a workspace step in this plan makes), prompt (the complete instruction for that CLI; empty when only opening it), branch (short kebab-case; by default works on a new branch in its own review copy), inPlace (true to work directly in the workspace folder with no copy), model and effort (only when asked).",
+    "- start: open a coding CLI (or a saved VibeForge agent) in a workspace. Fields: engine (a CLI id, or agent name; leave empty only to use the default CLI when marked [default]), agent (optional explicit saved agent name/id, including one created earlier in this plan), workspace (a name below, or one a workspace step in this plan makes), prompt (the complete instruction for that CLI; empty when only opening it), branch (short kebab-case; by default works on a new branch in its own review copy), inPlace (true to work directly in the workspace folder with no copy), model and effort (only when asked; the levels each CLI takes are listed below, including max, ultra and persistent on Codex models that have them: \"Codex on Ultra\" is engine codex, effort ultra), swarm (true whenever the person asks for swarm mode, a swarm, /swarm, ultracode, or several sub-agents inside one CLI. VibeForge then starts that CLI with its own swarm command or setting already on, so leave /swarm out of the prompt and never say a CLI has no swarm mode or that they must turn it on themselves). Another command of the CLI's own the person wants first, such as /plan or /review, goes at the very start of prompt (not with a saved agent, whose brief comes first); VibeForge types it once the CLI is ready.",
     `- workspace: make a new workspace. Also manages existing workspaces via action: "create" (default — fields: workspace/name, folder optional defaulting to ${projects}/<name>, git: true to git init), "rename" (target/workspace + name), "remove" (target/workspace — removes from VibeForge, keeps files on disk), "move" (target/workspace + status/prompt as "top", "bottom", "up", "down", or position number), or "copy-setup" (target/workspace + prompt as the setup command, or "none" to remove it, + options JSON/key=value with files [gitignore patterns, space-separated; "default" for .env*, "none" for nothing], folders [e.g. node_modules], worktreeInclude [on/off] — a setup command, files beyond .env*, or folders other than package/build folders wait for Go).`,
     "- agent: create, edit, delete, or manage saved VibeForge agents. action: \"create\" (fields: name, engine [CLI id; uses default if omitted], prompt [agent's brief/instructions], places [array of workspace names or folder paths; or workspace/folder], skills [optional array of skill names/ids], description [optional one-line goodAt], options [optional key=value: allowRoutines=true|false, tier=fast|everyday|strong, sync=on|off to sync it (with its skills and memory) with the paired machines]), \"edit\" (target + any fields to update), \"add-folder\" / \"remove-folder\" (target + places/workspace/folder), \"add-skill\" / \"remove-skill\" (target + skills), \"memory-append\" / \"memory-set\" (target + prompt), \"memory-clear\" (target), or \"delete\" (target). Newly created agents can be referenced by name in later steps of the same plan!",
     "- skill: create, edit, delete skills or manage which agents have them. action: \"create\" (fields: name, description [short summary], prompt [SKILL.md markdown instructions], agents [optional array of agent names/ids to attach immediately], options [optional: sync=on|off to sync it with the paired machines]), \"edit\" (target + any of name/description/prompt/agents), \"attach\" / \"detach\" / \"set-agents\" (target + agents array; use options \"agents=none\" with set-agents to clear all), or \"delete\" (target). Newly created skills can be referenced by name in later steps of the same plan!",
@@ -508,6 +519,7 @@ export interface RawStep {
   git?: boolean;
   model?: string;
   effort?: string;
+  swarm?: boolean;
   inPlace?: boolean;
   after?: boolean;
   action?: string;
@@ -692,6 +704,7 @@ function asPlan(value: unknown): RawPlan | null {
         git: flag("git"),
         model: field("model"),
         effort: field("effort"),
+        ...(flag("swarm") ? { swarm: true } : {}),
         inPlace: flag("inPlace"),
         after: flag("after"),
         ...(action ? { action } : {}),
@@ -1044,7 +1057,7 @@ export function resolvePlan(raw: RawPlan, context: PlanContext): OrchestratorSte
         ? allWorkspaces().filter((entry) => agent.places?.some((place) => entry.id === place || entry.folder === place || path.basename(entry.folder) === path.basename(place)))
         : [];
       const workspace = matchedWorkspace ?? (agentWorkspaces.length === 1 ? agentWorkspaces[0] : null);
-      const prompt = item.prompt ?? "";
+      const { swarm, prompt } = withoutSwarmCommand(item.prompt ?? "");
       const named = cleanBranch(item.branch ?? "");
       // No copy: a folder that isn't a repository (or is new, with nothing committed), one the person
       // asked to work in directly, or a CLI only opened with no work and no branch to put it on.
@@ -1057,8 +1070,10 @@ export function resolvePlan(raw: RawPlan, context: PlanContext): OrchestratorSte
         engineId,
         ...(agent ? { agentId: agent.id } : {}),
         branch,
+        prompt,
         model: cleanModel(item.model),
         effort,
+        ...(item.swarm || swarm ? { swarm: true } : {}),
         asked: [agent?.name || item.agent || item.engine, item.workspace || workspace?.name].filter(Boolean).join(" · "),
       });
     } else if (kind === "lookup") {

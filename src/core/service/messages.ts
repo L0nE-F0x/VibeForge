@@ -196,6 +196,7 @@ export class MessageDesk {
   async sendDraft(input: { fromPty: string | null; toPty: string; what: "reply" | "selection" | "changes" | "notes"; selection?: string }): Promise<{ sent: boolean }> {
     const to = this.core.live.get(input.toPty);
     if (!to || !isCodingCli(to)) throw new Error("That CLI isn't running any more.");
+    this.core.refuseWhileOpening(input.toPty);
     if (input.what === "notes") {
       const text = cleanText(input.selection ?? "");
       if (!text) return { sent: false };
@@ -329,6 +330,11 @@ export class MessageDesk {
     const changed = this.delivery.personTyped(ptyId, typed);
     this.handed.personTyped(ptyId);
     if (changed) this.core.emit("live");
+  }
+
+  /** Whether a person is halfway through typing something in this terminal. */
+  personTyping(ptyId: string): boolean {
+    return this.delivery.personTyping(ptyId);
   }
 
   /** Stop: nothing more goes to or from this terminal until a person types in it. */

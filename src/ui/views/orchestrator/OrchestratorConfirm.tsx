@@ -1,9 +1,9 @@
-import { GitBranch, Pencil, Play, X } from "lucide-react";
+import { GitBranch, Network, Pencil, Play, X } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import type { Engine, OrchestratorStep, OrchestratorTurn, StepIssue, StepPatch } from "../../../shared/api.js";
-import { cleanModel, effortLevels, launchKind, takesModel } from "../../../shared/launch-options.js";
+import { cleanModel, launchKind, type PlannerModel, startEffort, startEfforts, takesModel } from "../../../shared/launch-options.js";
 import { copySetupChange, type CopySetupChange } from "../../../shared/copy-setup.js";
-import { KNOWN_MODELS, plannedId, stepIssue, withPlannedWorkspaces, type SettingsDetail } from "../../../shared/orchestrator.js";
+import { KNOWN_MODELS, plannedId, stepIssue, withModels, withPlannedWorkspaces, type SettingsDetail } from "../../../shared/orchestrator.js";
 import { call, useEngines, useLive, useOrchestrator, useWorkspaces } from "../../api.js";
 import { tipProps } from "../../components/Tooltip.js";
 import { Button, Chip, Select } from "../../components/ui.js";
@@ -64,7 +64,9 @@ function PendingStepSummary({ step }: { step: OrchestratorStep }) {
   const engines = useEngines().data ?? [];
   const workspaces = useWorkspaces().data?.workspaces ?? [];
   const live = useLive().data ?? [];
-  const copies = useOrchestrator().data?.copies ?? [];
+  const view = useOrchestrator().data;
+  const copies = view?.copies ?? [];
+  const codexModels = view?.codexModels;
   const engine = engines.find((item) => item.id === step.engineId);
   const workspace = workspaces.find((item) => item.id === step.workspaceId);
   const target = live.find((item) => item.ptyId === step.target);
@@ -72,7 +74,16 @@ function PendingStepSummary({ step }: { step: OrchestratorStep }) {
 
   let text = "";
   if (step.kind === "start") {
-    text = [engine?.label ?? step.engineId, workspace?.name ?? step.asked, step.branch ? shortBranch(step.branch) : t("orch.inPlace")].filter(Boolean).join(" · ");
+    const effort = engine ? startEffort({ ...engine, ...withModels(engine, codexModels) }, step) : step.effort;
+    text = [
+      engine?.label ?? step.engineId,
+      workspace?.name ?? step.asked,
+      step.branch ? shortBranch(step.branch) : t("orch.inPlace"),
+      step.model,
+      effort && t("orch.effortIs", { effort }),
+    ]
+      .filter(Boolean)
+      .join(" · ");
   } else if (step.kind === "apply" || step.kind === "discard") {
     text = `${step.kind === "apply" ? t("orch.applyStep") : t("orch.discard")} · ${targetCopy?.name ?? step.asked}`;
   } else if (step.kind === "stop") {
@@ -105,6 +116,12 @@ function PendingStepSummary({ step }: { step: OrchestratorStep }) {
   return (
     <div className={`viby-pending-item${copySetup || details.length ? " wide" : ""}`}>
       <Chip tone="accent">{text}</Chip>
+      {step.kind === "start" && step.swarm && (
+        <span className="chip" {...tipProps(t("orch.swarmTip"))}>
+          <Network size={11} />
+          {t("orch.swarm")}
+        </span>
+      )}
       {step.kind === "start" && step.branch && step.dirty ? (
         <span className="orch-warn">{t.count("orch.dirty", step.dirty, { workspace: workspace?.name ?? "" })}</span>
       ) : null}
@@ -190,7 +207,9 @@ function EditableStepRow({
   const engines = useEngines().data ?? [];
   const workspaces = useWorkspaces().data?.workspaces ?? [];
   const live = useLive().data ?? [];
-  const copies = useOrchestrator().data?.copies ?? [];
+  const view = useOrchestrator().data;
+  const copies = view?.copies ?? [];
+  const codexModels = view?.codexModels;
   const [edit] = useAction(async (patch: StepPatch) => call("orchestrator.editStep", turnId, step.id, patch), t("orch.failed"));
   const [remove] = useAction(async () => call("orchestrator.removeStep", turnId, step.id), t("orch.failed"));
 
@@ -241,7 +260,11 @@ function EditableStepRow({
         </Select>
         <BranchField value={step.branch} onDone={(branch) => void edit({ branch })} />
         <ModelField engine={engine} value={step.model ?? ""} onDone={(model) => void edit({ model })} />
-        <EffortPick engine={engine} value={step.effort ?? ""} onChange={(effort) => void edit({ effort })} />
+        <EffortPick engine={engine} models={codexModels} step={step} onChange={(effort) => void edit({ effort })} />
+        <label className="orch-check" {...tipProps(t("orch.swarmTip"))}>
+          <input type="checkbox" checked={Boolean(step.swarm)} onChange={(event) => void edit({ swarm: event.target.checked })} />
+          {t("orch.swarm")}
+        </label>
       </div>
     );
   } else if (step.kind === "verify") {
@@ -460,9 +483,13 @@ function ModelField({ engine, value, onDone }: { engine: Engine | undefined; val
   );
 }
 
-function EffortPick({ engine, value, onChange }: { engine: Engine | undefined; value: string; onChange: (effort: string) => void }) {
+function EffortPick({ engine, models, step, onChange }: { engine: Engine | undefined; models: PlannerModel[] | undefined; step: OrchestratorStep; onChange: (effort: string) => void }) {
   const t = useT();
-  const levels = engine ? effortLevels(engine) : [];
+  const value = step.effort ?? "";
+  const cli = engine && { ...engine, ...withModels(engine, models) };
+  // Codex's levels are its model's own: Ultra is there only where the model has it.
+  const levels = cli ? startEfforts(cli, step.model) : [];
+  const swarmLevel = cli && !value ? startEffort(cli, step) : "";
   if (!levels.length && !value) {
     return (
       <Select value="" disabled aria-label={t("orch.effort")} {...tipProps(t("orch.noEffortTip"))}>
@@ -472,7 +499,7 @@ function EffortPick({ engine, value, onChange }: { engine: Engine | undefined; v
   }
   return (
     <Select value={value} aria-label={t("orch.effort")} onChange={(event) => onChange(event.target.value)}>
-      <option value="">{t("orch.effortDefault")}</option>
+      <option value="">{swarmLevel ? t("orch.effortIs", { effort: swarmLevel }) : t("orch.effortDefault")}</option>
       {value && !levels.includes(value) && <option value={value}>{value}</option>}
       {levels.map((level) => (
         <option key={level} value={level}>

@@ -627,6 +627,10 @@ export class TeamService extends ServiceCore {
     this.routines.onPaneInput(ptyId, data);
   }
 
+  override personTyping(ptyId: string): boolean {
+    return this.messages.personTyping(ptyId);
+  }
+
   override expectsReply(ptyId: string): boolean {
     return this.messages.expectsReport(ptyId);
   }

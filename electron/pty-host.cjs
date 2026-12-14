@@ -904,11 +904,12 @@ async function handle(msg) {
       // scrollback, so none of the cost of serializing the whole buffer.
       const session = sessions.get(msg.ptyId);
       if (!session || session.exited) {
-        reply(msg, { ok: true, plain: "", alive: false });
+        reply(msg, { ok: true, plain: "", alive: false, ready: false });
         return;
       }
       captureSynced(session).then(
-        () => reply(msg, { ok: true, plain: recentText(session, 160), alive: true }),
+        // Ready: the CLI itself is running (not a copy's setup command) and takes pasted text.
+        () => reply(msg, { ok: true, plain: recentText(session, 160), alive: true, ready: session.mirror.modes.bracketedPasteMode && !(startsThroughSetup(session) && beforeCli(session)) }),
         (error) => reply(msg, { ok: false, error: messageOf(error) }),
       );
       return;

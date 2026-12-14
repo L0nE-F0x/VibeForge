@@ -4,6 +4,7 @@ import {
   canOrchestrate,
   orchestratorVoiceWords,
   stepIssue,
+  withModels,
   withPlannedWorkspaces,
   type OrchestratorActivity,
   type OrchestratorStep,
@@ -83,7 +84,7 @@ export interface PhoneOrchestrator {
 
 export interface PhoneOrchestratorInput {
   view: OrchestratorView;
-  engines: Array<{ id: string; label: string; bin: string; available: boolean }>;
+  engines: Array<{ id: string; label: string; bin: string; args?: string[]; available: boolean }>;
   workspaces: Array<{ id: string; name: string; path: string }>;
   live: readonly LiveSession[];
   hear: boolean;
@@ -107,7 +108,7 @@ export function buildPhoneOrchestrator(input: PhoneOrchestratorInput): PhoneOrch
   // What the desktop's plan card checks a step against (usePlanContext in src/ui/views/Orchestrator.tsx).
   const context: PlanContext = {
     workspaces: input.workspaces.map((item) => ({ id: item.id, name: item.name, folder: item.path, git: true })),
-    engines: input.engines.map((item) => ({ id: item.id, label: item.label, available: item.available, bin: item.bin })),
+    engines: input.engines.map((item) => ({ id: item.id, label: item.label, available: item.available, bin: item.bin, args: item.args, ...withModels(item, input.view.codexModels) })),
     running: coding.map((item) => ({ id: item.ptyId, engine: cliName(item), workspace: (item.workspaceId && names.get(item.workspaceId)) || item.title, folder: item.cwd, working: Boolean(item.working), orchestrated: Boolean(item.orchestrated) })),
     copies: (input.view.copies ?? []).map((item) => ({ id: item.id, name: item.name, branch: item.branch, workspace: names.get(item.workspaceId) ?? item.workspaceId })),
     ...(input.agents ? { agents: input.agents } : {}),

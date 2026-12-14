@@ -333,6 +333,11 @@ export class PtySupervisor {
     return String(result.plain ?? "");
   }
 
+  /** Whether the CLI in a terminal has started and takes pasted text. */
+  async ready(ptyId: string): Promise<boolean> {
+    return (await this.request({ op: "screen", ptyId })).ready === true;
+  }
+
   /** Stop every session, let the host write their files, then end it. */
   async shutdown(timeoutMs = 7000): Promise<void> {
     const child = this.child;

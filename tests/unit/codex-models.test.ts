@@ -36,3 +36,16 @@ test("a missing or incomplete Codex cache leaves manual entry available", async 
   fs.writeFileSync(path.join(home, "models_cache.json"), "{");
   expect(await codexModels(home, home)).toEqual([]);
 });
+
+test("Codex's list marks the model its config starts on, and a planner without a model takes that one's levels", async () => {
+  const home = tempDir();
+  const list = ["gpt-a", "gpt-b"].map((slug) => ({ slug, visibility: "list", supported_reasoning_levels: (slug === "gpt-a" ? ["low", "max"] : ["low", "max", "ultra"]).map((effort) => ({ effort })) }));
+  fs.writeFileSync(path.join(home, "models_cache.json"), JSON.stringify({ models: list }));
+  fs.writeFileSync(path.join(home, "config.toml"), 'model = "gpt-b" # the big one\nmodel_reasoning_effort = "xhigh"\n\n[profiles.small]\nmodel = "gpt-a"\n');
+  const models = await codexModels(home, home);
+  expect(models.map((item) => [item.id, item.current])).toEqual([["gpt-a", undefined], ["gpt-b", true]]);
+  expect(plannerEfforts(row, "", models)).toEqual(["low", "max", "ultra"]);
+  // Only a table names one: Codex's own default stays unknown.
+  fs.writeFileSync(path.join(home, "config.toml"), '[profiles.small]\nmodel = "gpt-a"\n');
+  expect((await codexModels(home, home)).some((item) => item.current)).toBe(false);
+});

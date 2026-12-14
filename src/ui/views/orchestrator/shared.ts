@@ -1,6 +1,6 @@
 import { createContext, useMemo } from "react";
 import type { LiveSession, OrchestratorStep, StepIssue, Workspace } from "../../../shared/api.js";
-import { plannedId, type PlanContext } from "../../../shared/orchestrator.js";
+import { plannedId, withModels, type PlanContext } from "../../../shared/orchestrator.js";
 import { useAgents, useChats, useEngines, useLive, useOrchestrator, useRoutines, useSkills, useTasks, useWorkspaces } from "../../api.js";
 import type { Key } from "../../i18n/index.js";
 
@@ -17,7 +17,9 @@ export function usePlanContext(): { context: PlanContext; ready: boolean } {
   const workspaces = useWorkspaces().data?.workspaces;
   const engines = useEngines().data;
   const live = useLive().data;
-  const copies = useOrchestrator().data?.copies;
+  const view = useOrchestrator().data;
+  const copies = view?.copies;
+  const codexModels = view?.codexModels;
   const agents = useAgents().data;
   const skills = useSkills().data;
   const tasks = useTasks().data;
@@ -28,7 +30,7 @@ export function usePlanContext(): { context: PlanContext; ready: boolean } {
     const names = new Map((workspaces ?? []).map((item) => [item.id, item.name]));
     return {
       workspaces: (workspaces ?? []).map((item) => ({ id: item.id, name: item.name, folder: item.path, git: true })),
-      engines: (engines ?? []).map((item) => ({ id: item.id, label: item.label, available: item.available, bin: item.bin })),
+      engines: (engines ?? []).map((item) => ({ id: item.id, label: item.label, available: item.available, bin: item.bin, args: item.args, ...withModels(item, codexModels) })),
       running: (live ?? [])
         .filter(isCodingCli)
         .map((item) => ({
@@ -61,7 +63,7 @@ export function usePlanContext(): { context: PlanContext; ready: boolean } {
       ...(routines ? { routines: routines.map((r) => ({ id: r.id, name: r.name, schedule: r.description, enabled: r.enabled, agentId: r.agentId })) } : {}),
       ...(chats ? { chats: chats.map((c) => ({ id: c.id, title: c.title, engine: c.engine, agentId: c.agentId, live: c.live })) } : {}),
     };
-  }, [workspaces, engines, live, copies, agents, skills, tasks, routines, chats]);
+  }, [workspaces, engines, live, copies, codexModels, agents, skills, tasks, routines, chats]);
   return { context, ready };
 }
 

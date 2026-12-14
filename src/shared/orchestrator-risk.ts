@@ -5,7 +5,8 @@ import type { OrchestratorMode } from "../core/types.js";
 import { isReadOnlyComputerAction, normalizeComputerAction, validateKeyCombo, type ComputerActionKind } from "./computer-use.js";
 import { copySetupChange, copySetupNeedsGo } from "./copy-setup.js";
 import { isDestructiveStepAction, parseOptions } from "./orchestrator-actions.js";
-import { isFreeWaitingPrompt, isLoopbackUrl, isSafeShellCommand, keySequenceFor, parseWorkbenchAction } from "./orchestrator-intel.js";
+import { openingCommand } from "./launch-options.js";
+import { answersWithoutGo, isLoopbackUrl, isSafeShellCommand, keySequenceFor, parseWorkbenchAction } from "./orchestrator-intel.js";
 import { resolveSettingsStep } from "./orchestrator-settings.js";
 import type { OrchestratorStep, OrchestratorStepKind, PlanContext } from "./orchestrator.js";
 import { DEFAULT_PROTECTED_PATHS, textReferencesProtectedPath, type ControlSocketPolicy } from "./security.js";
@@ -300,6 +301,9 @@ export function classifyStepRisk(step: OrchestratorStep, context: PlanContext | 
     if (!step.prompt.trim()) {
       return { risk: "low", category: "safe-action", reason: "Opens a CLI without running edits" };
     }
+    if (openingCommand(step.prompt)) {
+      return { risk: "high", category: "outward-or-privilege", reason: "Starts a CLI with one of its own commands" };
+    }
     if (step.branch) {
       return { risk: "low", category: "safe-action", reason: "Runs in an isolated branch review copy" };
     }
@@ -313,7 +317,7 @@ export function classifyStepRisk(step: OrchestratorStep, context: PlanContext | 
       return { risk: "high", category: "outward-or-privilege", reason: "Shell escape or slash command in tell" };
     }
     const target = context?.running.find((item) => item.id === step.target);
-    if (target?.waiting && !isFreeWaitingPrompt(target.waiting)) {
+    if (target?.waiting && !answersWithoutGo(target.waiting)) {
       return { risk: "high", category: "approval-prompt", reason: "CLI is waiting on an approval prompt" };
     }
     return { risk: "low", category: "cli-tell", reason: "Messages a running CLI at its normal prompt" };
@@ -329,7 +333,7 @@ export function classifyStepRisk(step: OrchestratorStep, context: PlanContext | 
       return { risk: "high", category: "stop", reason: "Interrupts an active CLI turn" };
     }
     const approves = action.label === "Yes" || action.label === "Enter" || /^Option [1-9]$/.test(action.label);
-    if (approves && !(!step.after && target && !target.working && isFreeWaitingPrompt(target.waiting))) {
+    if (approves && !(!step.after && target && !target.working && answersWithoutGo(target.waiting))) {
       return { risk: "high", category: "approval-prompt", reason: "Approves a CLI confirmation or tool prompt" };
     }
     return { risk: "low", category: "safe-action", reason: "Non-destructive CLI keystroke" };
