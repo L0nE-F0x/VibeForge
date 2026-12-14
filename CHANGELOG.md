@@ -6,6 +6,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+## [3.31.1] - 2026-12-14
+
+### Changed
+
+- **The tour and Help catch up with what's new.** **Help → Tour of every view** has three new cards: several workspaces side by side, ZERG MODE, and **Remote**, the one view it skipped. The cards for Code and Viby now mention muting a workspace, clicking a button by its name and switching Omarchy workspaces. **Help → Which one do I use?** lists side by side, ZERG MODE and Remote too. In all seven languages.
+
+### Docs
+
+- The README has a section on ZERG MODE, and the website shows ZERG MODE, workspaces side by side and Viby's control of Omarchy.
+
 ## [3.31.0] - 2026-12-14
 
 ### Added
@@ -1808,7 +1818,8 @@ curl -fsSL https://vibe-forge.net/install | bash
 
 The installer now installs the newest release rather than the latest commit.
 
-[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.31.0...HEAD
+[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.31.1...HEAD
+[3.31.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.31.1
 [3.31.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.31.0
 [3.30.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.30.0
 [3.29.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.29.1

@@ -2098,6 +2098,269 @@ h2 {
   }
 }
 
+/* zerg: a terminal that pulls into its corner while its sub-agents deploy (src/ui/components/Swarm.tsx) */
+
+.art-zerg {
+  align-items: stretch;
+}
+
+.zg-stage {
+  --zg-loop: 11s;
+  position: relative;
+  flex: 1;
+  min-height: 268px;
+  border: 1px solid var(--sel-line);
+  background: color-mix(in srgb, var(--bg) 70%, #000000);
+  overflow: hidden;
+}
+
+.zg-main,
+.zg-tile {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  overflow: hidden;
+  background: var(--bg);
+  font: 10.5px/1.5 var(--mono);
+}
+
+.zg-main {
+  inset: 0 40% 36% 0;
+  padding: 10px 12px;
+  border: solid var(--sel-line);
+  border-width: 0 1px 1px 0;
+  animation: zg-main var(--zg-loop) cubic-bezier(0.2, 0.9, 0.24, 1) infinite;
+}
+
+.zg-main i,
+.zg-tile i {
+  font-style: normal;
+  font-weight: 700;
+  color: var(--fg-2);
+}
+
+.zg-main code,
+.zg-tile code {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.zg-main .dim {
+  color: var(--fg-3);
+}
+
+.zg-tile {
+  padding: 7px 9px;
+  border: 1px solid color-mix(in srgb, var(--accent) 38%, var(--line));
+  animation: zg-deploy var(--zg-loop) cubic-bezier(0.2, 0.9, 0.24, 1) infinite;
+}
+
+.zg-tile::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 40%;
+  height: 2px;
+  background: linear-gradient(90deg, transparent, var(--accent), var(--accent-2), transparent);
+  animation: zg-run 2.6s linear infinite;
+}
+
+.zg-tile.is-done {
+  border-color: color-mix(in srgb, #34d399 40%, var(--line));
+}
+
+.zg-tile.is-done::before {
+  display: none;
+}
+
+.zg-tile i {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.zg-tile i b {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg);
+}
+
+.zg-tile i span {
+  margin-left: auto;
+  font-weight: 400;
+  color: var(--accent-2);
+}
+
+.zg-tile.is-done i span {
+  color: #34d399;
+}
+
+.art .zg-bug {
+  flex: none;
+  width: 18px;
+  height: 16px;
+  stroke: none;
+}
+
+.zg-tile em {
+  font-style: normal;
+  color: var(--accent);
+}
+
+.zg-tile .zg-think {
+  padding-left: 7px;
+  border-left: 2px solid color-mix(in srgb, var(--accent) 42%, transparent);
+  font-style: italic;
+  color: var(--fg-3);
+  white-space: normal;
+}
+
+.zg-1 {
+  inset: 0 0 68% calc(60% + 5px);
+  --zg-x: -70%;
+  --zg-y: 60%;
+}
+
+.zg-2 {
+  inset: calc(32% + 5px) 0 34% calc(60% + 5px);
+  --zg-x: -80%;
+  --zg-y: -10%;
+  animation-delay: 0.08s;
+}
+
+.zg-3 {
+  inset: calc(66% + 5px) 0 0 calc(60% + 5px);
+  --zg-x: -80%;
+  --zg-y: -90%;
+  animation-delay: 0.16s;
+}
+
+.zg-4 {
+  inset: calc(64% + 5px) 40% 0 0;
+  --zg-x: 0%;
+  --zg-y: -90%;
+  animation-delay: 0.24s;
+}
+
+@keyframes zg-main {
+  0%,
+  8% {
+    inset: 0;
+  }
+  14%,
+  92% {
+    inset: 0 40% 36% 0;
+  }
+  98%,
+  100% {
+    inset: 0;
+  }
+}
+
+@keyframes zg-deploy {
+  0%,
+  8% {
+    opacity: 0;
+    transform: translate(var(--zg-x), var(--zg-y)) scale(0.12);
+  }
+  15%,
+  91% {
+    opacity: 1;
+    transform: none;
+  }
+  96%,
+  100% {
+    opacity: 0;
+    transform: translate(var(--zg-x), var(--zg-y)) scale(0.12);
+  }
+}
+
+@keyframes zg-run {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(250%);
+  }
+}
+
+/* Still, with the panels out, for anyone who asked for less motion: the loop would end with them put away. */
+@media (prefers-reduced-motion: reduce) {
+  .zg-main,
+  .zg-tile,
+  .zg-tile::before {
+    animation: none !important;
+  }
+}
+
+@media (max-width: 560px) {
+  .zg-stage {
+    min-height: 340px;
+  }
+
+  .zg-tile .zg-bug {
+    display: none;
+  }
+
+  .zg-tile .zg-think {
+    font-size: 9.5px;
+  }
+
+  .zg-tile {
+    padding: 6px 8px;
+    gap: 2px;
+  }
+
+  .tour-tabs button {
+    padding: 0 8px;
+    font-size: 12px;
+    white-space: nowrap;
+  }
+}
+
+/* side: two workspaces in one view (src/ui/views/Code.tsx) */
+
+.art-side {
+  gap: 9px;
+}
+
+.sd-col {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.sd-col + .sd-col {
+  padding-left: 9px;
+  border-left: 1px solid var(--sel-line);
+}
+
+.sd-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 700;
+  color: var(--fg);
+}
+
+.sd-head b {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  font-size: 10.5px;
+  color: var(--accent);
+  border: 1px solid var(--sel-line);
+  background: var(--sel-fill);
+}
+
 /* talk: two CLIs in Code trading a message, and a task handed out (src/ui/components/TalkMenu.tsx) */
 
 .art-talk {
