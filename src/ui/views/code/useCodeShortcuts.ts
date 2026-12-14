@@ -7,21 +7,30 @@ import type { WorkspacePanes } from "./useWorkspacePanes.js";
 
 /**
  * Ctrl+Shift+D / E open a terminal right / below, W closes the focused one, M maximizes it, and
- * Ctrl+Shift+[ / ] cycle focus between panes while Code is on screen.
+ * Ctrl+Shift+[ / ] cycle focus between panes (across side-by-side workspaces too) while Code is on screen.
  */
-export function useCodeShortcuts(active: boolean, current: Workspace | null, panes: WorkspacePanes): void {
+export function useCodeShortcuts(
+  active: boolean,
+  current: Workspace | null,
+  visibleWorkspaces: readonly Workspace[],
+  panes: WorkspacePanes,
+  onFocusWorkspace: (workspace: Workspace) => void,
+): void {
   const shortcuts = useRef<(event: KeyboardEvent) => void>(() => undefined);
   shortcuts.current = (event: KeyboardEvent) => {
     if (!current) return;
     const cyclePane = (delta: -1 | 1): boolean => {
-      const layout = panes.layouts[current.id];
-      const list = layout ? panesOf(layout) : [];
-      if (list.length < 2) return false;
+      const entries = visibleWorkspaces.flatMap((ws) => {
+        const layout = panes.layouts[ws.id];
+        return layout ? panesOf(layout).map((pane) => ({ workspace: ws, pane })) : [];
+      });
+      if (entries.length < 2) return false;
       const focusedId = panes.focusedPane(current.id).paneId;
-      const at = list.findIndex((item) => item.id === focusedId);
-      const next = list[((at >= 0 ? at : 0) + delta + list.length) % list.length];
-      panes.focusPane(current.id, next.id);
-      panes.terminals.current.get(next.id)?.focus();
+      const at = entries.findIndex((item) => item.workspace.id === current.id && item.pane.id === focusedId);
+      const next = entries[((at >= 0 ? at : 0) + delta + entries.length) % entries.length];
+      if (next.workspace.id !== current.id) onFocusWorkspace(next.workspace);
+      panes.focusPane(next.workspace.id, next.pane.id);
+      panes.terminals.current.get(next.pane.id)?.focus();
       return true;
     };
     const actions = {

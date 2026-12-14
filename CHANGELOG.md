@@ -6,6 +6,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+## [3.30.0] - 2026-12-14
+
+### Added
+
+- **View workspaces side by side in Code.** Hold **Ctrl** and click another workspace in the list (or collapsed strip) to show up to four workspaces side by side in the same view without resetting their terminals. You can also right-click a workspace (or open its **⋯** menu) and choose **Open side by side** / **Add to side by side**, or pick two to four workspaces in **Select** mode and click **Side by side** (or right-click them). Numbered badges match each workspace row to its column header, dragging the divider resizes columns (double-click to even out), **Ctrl+Shift+[** / **]** cycles panes across open columns, and removing a column or clicking **Single view** returns to one workspace while keeping the others running in the background.
+
 ## [3.29.1] - 2026-12-13
 
 ### Fixed
@@ -1791,7 +1797,8 @@ curl -fsSL https://vibe-forge.net/install | bash
 
 The installer now installs the newest release rather than the latest commit.
 
-[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.29.1...HEAD
+[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.30.0...HEAD
+[3.30.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.30.0
 [3.29.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.29.1
 [3.29.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.29.0
 [3.28.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.28.0

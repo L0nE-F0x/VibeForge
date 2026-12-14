@@ -245,6 +245,141 @@
   min-width: 0;
 }
 
+.workspace-stage {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+}
+
+.workspace-col {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+}
+
+.workspace-stage.is-split .canvas {
+  padding: 8px;
+}
+
+.workspace-col-head {
+  position: relative;
+  height: 32px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 5px 0 10px;
+  background: var(--bg-dark);
+  border-bottom: 1px solid var(--line);
+  font-size: var(--fs-sm);
+  color: var(--fg-2);
+  min-width: 0;
+  cursor: pointer;
+}
+
+.workspace-col.is-focused > .workspace-col-head {
+  color: var(--fg);
+  background: color-mix(in srgb, var(--sel-fill) 55%, var(--bg-dark));
+}
+
+.workspace-col.is-focused > .workspace-col-head::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 2px;
+  background: var(--gradient);
+  z-index: 1;
+}
+
+.ws-col-title {
+  font-weight: 600;
+  color: inherit;
+  flex-shrink: 1;
+  min-width: 0;
+}
+
+.ws-col-path {
+  font-size: var(--fs-xs);
+  flex-shrink: 3;
+  min-width: 0;
+  text-align: left;
+}
+
+.ws-col-path:hover {
+  color: var(--accent);
+}
+
+.ws-col-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  opacity: 0.55;
+  transition: opacity 0.12s;
+}
+
+.workspace-col:hover .ws-col-actions,
+.workspace-col.is-focused .ws-col-actions,
+.ws-col-actions:focus-within {
+  opacity: 1;
+}
+
+.ws-divider {
+  position: relative;
+  flex: none;
+  width: 1px;
+  background: var(--line);
+  cursor: col-resize;
+  z-index: 3;
+}
+
+/* Wide hit area over a crisp 1px seam, matching the side panel resize handles. */
+.ws-divider::before {
+  content: "";
+  position: absolute;
+  inset: 0 -4px;
+}
+
+.ws-divider::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 2px;
+  background: transparent;
+  transition: background 0.12s;
+}
+
+.ws-divider:hover::after,
+.ws-divider.dragging::after {
+  background: var(--accent);
+}
+
+.ws-split-badge {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  display: inline-grid;
+  place-items: center;
+  font: 700 10px/1 var(--font-mono);
+  border: 1px solid var(--sel-line);
+  background: color-mix(in srgb, var(--sel-fill) 75%, transparent);
+  color: var(--accent);
+}
+
+.ws-split-badge.is-focused {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+
 .canvas {
   position: relative;
   flex: 1;
@@ -600,6 +735,12 @@
   padding: 20px;
   text-align: center;
   color: var(--fg-3);
+}
+
+.workspace-row.in-split {
+  background: color-mix(in srgb, var(--sel-fill) 45%, transparent);
+  border-color: color-mix(in srgb, var(--sel-line) 55%, transparent);
+  color: var(--fg);
 }
 
 .workspace-row.is-dragging {

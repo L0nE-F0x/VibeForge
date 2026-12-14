@@ -349,18 +349,20 @@ export function SidePanel({
 export function StripItem({
   label,
   selected,
+  className,
   onClick,
   children,
   badge,
 }: {
   label: string;
   selected?: boolean;
-  onClick: () => void;
+  className?: string;
+  onClick: (event: React.MouseEvent<HTMLButtonElement>) => void;
   children: ReactNode;
   badge?: ReactNode;
 }) {
   return (
-    <button type="button" className="strip-item" aria-current={selected || undefined} aria-label={label} onClick={onClick} {...tipProps(label, { side: "right" })}>
+    <button type="button" className={cx("strip-item", className)} aria-current={selected || undefined} aria-label={label} onClick={onClick} {...tipProps(label, { side: "right" })}>
       {children}
       {badge}
     </button>

@@ -115,6 +115,7 @@ const LIST = [
   { id: "code.maximizeTitle", gesture: "shortcuts.doubleClick", label: "shortcuts.maximizeTitle", group: "shortcuts.code", scope: "code", paused: "never" },
   { id: "code.movePane", gesture: "shortcuts.drag", label: "shortcuts.movePane", group: "shortcuts.code", scope: "code", paused: "never" },
   { id: "code.moveWorkspace", gesture: "shortcuts.drag", label: "shortcuts.moveWorkspace", group: "shortcuts.code", scope: "code", paused: "never" },
+  { id: "code.sideBySide", gesture: "shortcuts.ctrlClick", label: "shortcuts.sideBySide", group: "shortcuts.code", scope: "workspaceList", paused: "never" },
   { id: "code.renameWorkspace", gesture: "shortcuts.doubleClick", label: "shortcuts.renameWorkspace", group: "shortcuts.code", scope: "code", paused: "never" },
   { id: "workspace.rename", keys: "F2", label: "shortcuts.renameFocusedWorkspace", group: "shortcuts.code", scope: "workspaceList", paused: "never", chord: { ctrl: false, alt: false, shift: false, key: "F2" } },
 
