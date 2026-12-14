@@ -5,7 +5,7 @@ import { mark, scatter, shade, vibyArt, wordmark, type Art, type VibyMood, type 
 // Pixel art in the Omarchy manner. Shades come from CSS (--px-0 … --px-3, derived from the
 // theme's accents), so the art follows whichever Omarchy theme is active.
 
-function PixelArt({ art, px, label, className }: { art: Art; px: number; label?: string; className?: string }) {
+export function PixelArt({ art, px, label, className }: { art: Art; px: number; label?: string; className?: string }) {
   return (
     <svg
       className={className}

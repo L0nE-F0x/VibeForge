@@ -3,6 +3,7 @@
 import type { PlannerModel } from "./launch-options.js";
 import type { MemoryProposal } from "./memory.js";
 import type { ComputerFacts } from "./computer.js";
+import type { Swarm } from "./swarm.js";
 import type {
   AuditCategory,
   AuditEvent,
@@ -777,6 +778,8 @@ export interface DeskMethods {
   "storage.tidy": () => RunUpkeep;
 
   "live.list": () => LiveSession[];
+  /** ZERG MODE: the sub-agents each live CLI has started; empty while it is off. */
+  "swarms.list": () => Swarm[];
 
   /** The Orchestrator's conversation, and whether its planning CLI is answering. */
   "orchestrator.get": () => OrchestratorView;

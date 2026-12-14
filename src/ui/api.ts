@@ -248,6 +248,7 @@ export const useUnreadableItems = () => useQuery("unreadable-items", ["agents", 
 export const useWorkspaceStatus = (shown = true) => useQuery(shown ? "workspace-status" : null, ["workspaces", "runs"], () => call("workspaces.status"));
 export const useOrchestrator = () => useQuery("orchestrator", ["orchestrator", "settings", "engines", "workspaces"], () => call("orchestrator.get"), { what: "load.viby" });
 export const useInbox = () => useQuery("inbox", ["runs"], () => call("runs.inbox"), { what: "load.inbox" });
+export const useSwarms = () => useQuery("swarms", ["swarm"], () => call("swarms.list"));
 export const useLive = () => useQuery("live", ["live", "working"], () => call("live.list"));
 /** Sync between machines: follows what the engine reports, and the switch in Settings. */
 export const useSync = () => useQuery("sync", ["sync", "settings", "workspaces"], () => call("sync.view"));

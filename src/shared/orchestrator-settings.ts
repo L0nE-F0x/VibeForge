@@ -138,6 +138,7 @@ export interface PlanSettingsContext {
     keepRuns: { days: number; maxMb: number };
     rail?: { order: string[]; hidden: string[] };
     terminalPassthrough?: boolean;
+    zergMode?: boolean;
   };
   security?: SecuritySettings;
 }
@@ -263,7 +264,7 @@ export function formatSettingsRules(settings: PlanSettingsContext, options?: { s
     `- Viby (you): planner=${viby.planner || "none"}${viby.pickedEngine ? "" : " (auto)"}, model=${viby.model || "default"}, effort=${viby.effort || "low (default)"}, mode=${viby.mode} (${approvalLabel}), terse=${viby.terse === false ? "off" : "on"}, projectsFolder=${viby.projectsFolder || "~/Projects"}${viby.web ? `, web=${viby.web.on ? `on (search: ${viby.web.search}${viby.web.canSearch ? "" : ", unavailable with this planner: only fetch works"})` : viby.web.offline ? "off (Strict Offline Mode)" : "off"}` : ""}; available planners: ${planners || "none"}`,
     `- Voice & STT: ${voice.ready ? "ready" : "not ready"}, activeModel=${voice.activeModel || "none"} (setting: ${voice.pickedModel || "auto"}, language=${listens}, runtimes: ${runtimes}); installed STT models: [${installedModels}]; downloadable STT catalog: [${catalogList}]`,
     `- Viby's voice & controls: talkBack=${onOff(voice.talkBack)}, talkOver=${voice.talkOver}, speaker=${voice.activeSpeaker || "none"} (setting: ${voice.pickedSpeaker || "auto"}, installed voices: [${installedVoices}]; downloadable voices: [${voiceCatalogList}]),${voice.keys ? ` dictateKeys=${dictateKeysLabel(voice.keys)},` : ""} mouseButton=${voice.mouseButton}, sendButton=${voice.sendButton}, desktopAgent=${voice.agent || "last"}`,
-    `- App settings: defaultEngine=${app.defaultEngine || "none"}, shell=${app.defaultShell}, theme=${app.theme}${app.availableThemes?.length ? ` (themes: ${app.availableThemes.slice(0, themeLimit).join(", ")})` : ""}, language=${app.language}, font="${app.terminalFontFamily}" ${app.terminalFontSize}px, terminalPassthrough=${onOff(Boolean(app.terminalPassthrough))}, notify=${onOff(app.notify)}, sounds=${soundsDetail}, tray=${onOff(app.tray)} (closeToTray=${onOff(app.closeToTray)}${app.autostart !== undefined ? `, autostart=${onOff(app.autostart)}` : ""}), usage=${onOff(app.usage)}${app.poolUsage !== undefined ? `, poolUsage=${onOff(app.poolUsage)}` : ""}, planLimits=${onOff(app.planLimits)}, quotaAlerts=${onOff(app.quotaAlerts)}, activity=${app.activity}, checkUpdates=${onOff(app.checkUpdates)}, agentTalk=${talkDetail}, phone=${phoneDetail}, sync=${syncDetail}, keepRuns=${app.keepRuns.days || "forever"}d/${app.keepRuns.maxMb || "unlimited"}MB${railDetail}`,
+    `- App settings: defaultEngine=${app.defaultEngine || "none"}, shell=${app.defaultShell}, theme=${app.theme}${app.availableThemes?.length ? ` (themes: ${app.availableThemes.slice(0, themeLimit).join(", ")})` : ""}, language=${app.language}, font="${app.terminalFontFamily}" ${app.terminalFontSize}px, terminalPassthrough=${onOff(Boolean(app.terminalPassthrough))}, zergMode=${onOff(Boolean(app.zergMode))}, notify=${onOff(app.notify)}, sounds=${soundsDetail}, tray=${onOff(app.tray)} (closeToTray=${onOff(app.closeToTray)}${app.autostart !== undefined ? `, autostart=${onOff(app.autostart)}` : ""}), usage=${onOff(app.usage)}${app.poolUsage !== undefined ? `, poolUsage=${onOff(app.poolUsage)}` : ""}, planLimits=${onOff(app.planLimits)}, quotaAlerts=${onOff(app.quotaAlerts)}, activity=${app.activity}, checkUpdates=${onOff(app.checkUpdates)}, agentTalk=${talkDetail}, phone=${phoneDetail}, sync=${syncDetail}, keepRuns=${app.keepRuns.days || "forever"}d/${app.keepRuns.maxMb || "unlimited"}MB${railDetail}`,
     ...(local
       ? [
           `- Local AI: ${local.enabled ? (local.active ? "on (Local mode active: coding tools run on Local)" : "enabled (currently in Cloud mode: coding tools on the cloud)") : "disabled"}, url=${localUrl}, model=${local.model || "unset"}, vibyModel=${local.vibyModel || "same as model"}, harness=${local.harness}, overrideAgents=${onOff(local.overrideAgents)}`,
@@ -320,6 +321,7 @@ export function settingsFingerprint(settings: PlanSettingsContext | undefined): 
     app.terminalFontSize,
     app.terminalFontFamily,
     app.terminalPassthrough ?? false,
+    app.zergMode ?? false,
     app.notify,
     app.sounds,
     app.tray,
@@ -1421,6 +1423,13 @@ export function resolveSettingsStep(
     if (flag === null) return { action: null, issue: "prompt", asked: value || "terminalPassthrough" };
     const summary = `Terminal passthrough · ${flag ? "on" : "off"}`;
     return { action: { op: "app-patch", patch: { terminalPassthrough: flag }, summary }, issue: null, asked: summary };
+  }
+
+  if (/^(?:zerg|zergmode|swarmpanels|swarmview)$/.test(key)) {
+    const flag = parseBool(value);
+    if (flag === null) return { action: null, issue: "prompt", asked: value || "ZERG MODE" };
+    const summary = `ZERG MODE · ${flag ? "on" : "off"}`;
+    return { action: { op: "app-patch", patch: { zergMode: flag }, summary }, issue: null, asked: summary };
   }
 
   if (/^(?:notify|notifications)$/.test(key)) {

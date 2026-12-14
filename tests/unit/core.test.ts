@@ -198,6 +198,8 @@ describe("engines", () => {
     const rows = seedEngines();
     expect(programOf(["claude"], rows)).toEqual({ label: "Claude Code", engineId: "claude" });
     expect(programOf(["node", "--no-warnings", "/home/me/.npm/bin/codex.js", "resume"], rows)).toEqual({ label: "Codex", engineId: "codex" });
+    // Kimi Code renames its process once it runs.
+    expect(programOf(["kimi-code"], rows)).toMatchObject({ engineId: "kimi" });
     expect(programOf(["/usr/bin/grok", "--continue"], rows)).toEqual({ label: "Grok Build", engineId: "grok" });
     expect(programOf(["/home/me/.local/share/claude/versions/2.1.283", "--resume"], rows)).toEqual({ label: "Claude Code", engineId: "claude" });
     expect(programOf(["/home/me/.local/bin/agy", "--continue"], rows)).toEqual({ label: "Antigravity CLI", engineId: "agy" });

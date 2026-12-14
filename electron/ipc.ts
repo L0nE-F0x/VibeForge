@@ -416,6 +416,7 @@ function handlers(ctx: MainContext, parts: IpcParts): Handlers {
     "storage.tidy": () => s().maintainRuns(),
 
     "live.list": () => s().liveForView(),
+    "swarms.list": () => s().swarms(),
     "orchestrator.get": () => s().orchestratorView(),
     "orchestrator.ask": async (text, images) => {
       const wordsInput = String(text ?? "");

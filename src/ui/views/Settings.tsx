@@ -305,6 +305,9 @@ export function SettingsView({ route }: { route: Extract<Route, { view: "setting
                 label={t("settings.terminalPassthrough")}
               />
             </Field>
+            <Field hint={t("settings.zergHint")}>
+              <Toggle checked={current.zergMode} onChange={(zergMode) => void patch({ zergMode })} label={t("settings.zerg")} />
+            </Field>
           </div>
 
           <div className="section-title" id="settings-security">

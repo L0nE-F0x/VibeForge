@@ -2,6 +2,7 @@ import { GripVertical, Maximize2, Minimize2, Play, RotateCcw, TerminalSquare, X 
 import { memo, useRef, useState } from "react";
 import type { Engine, PaneLaunch, TalkState, Workspace } from "../../../shared/api.js";
 import { call } from "../../api.js";
+import { SwarmChip, SwarmStage } from "../../components/Swarm.js";
 import { LiveTerminal, type TerminalHandle } from "../../components/Terminal.js";
 import { TalkButton, TalkChip, type TalkTarget } from "../../components/TalkMenu.js";
 import { tipProps } from "../../components/Tooltip.js";
@@ -203,6 +204,7 @@ export const PaneView = memo(function PaneView({
           </button>
         ) : null}
         {zoomed && <span className="chip accent">{t("pane.maximized")}</span>}
+        {state === "live" && runtime?.ptyId && <SwarmChip ptyId={runtime.ptyId} />}
         {talk && runtime?.ptyId && <TalkChip ptyId={runtime.ptyId} talk={talk} />}
         <span className="grow" />
         <div className="pane-actions">
@@ -271,22 +273,24 @@ export const PaneView = memo(function PaneView({
               ))}
             </div>
           )}
-          <LiveTerminal
-            key={runtime.ptyId}
-            ref={(handle) => {
-              terminalRef.current = handle;
-              actions.register(pane.id, handle);
-            }}
-            ptyId={runtime.ptyId}
-            active={active}
-            autoFocus={focused}
-            onFocus={onFocus}
-            onLink={(url) => actions.openLink(workspace, url)}
-            onInput={(data) => {
-              if (runtime?.fresh && isTyping(data)) actions.typed(pane.id);
-            }}
-            onExit={(info) => actions.exited(pane.id, info.signal ? t("pane.exitSignal", { signal: info.signal }) : t("pane.exitCode", { code: info.exitCode ?? "?" }))}
-          />
+          <SwarmStage ptyId={runtime.ptyId}>
+            <LiveTerminal
+              key={runtime.ptyId}
+              ref={(handle) => {
+                terminalRef.current = handle;
+                actions.register(pane.id, handle);
+              }}
+              ptyId={runtime.ptyId}
+              active={active}
+              autoFocus={focused}
+              onFocus={onFocus}
+              onLink={(url) => actions.openLink(workspace, url)}
+              onInput={(data) => {
+                if (runtime?.fresh && isTyping(data)) actions.typed(pane.id);
+              }}
+              onExit={(info) => actions.exited(pane.id, info.signal ? t("pane.exitSignal", { signal: info.signal }) : t("pane.exitCode", { code: info.exitCode ?? "?" }))}
+            />
+          </SwarmStage>
           {state === "exited" && (
             <div className="pane-exit">
               <span className="grow truncate">

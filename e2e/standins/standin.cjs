@@ -8,14 +8,15 @@
 //
 //   {
 //     "plans": [{ "match": "regex", "structured": { "say": "...", "steps": [...] } }],
-//     "turns": [{ "match": "regex", "say": ["line", ...], "files": { "path": "text" }, "gate": "name", "after": ["line"], "exit": 0, "stay": false, "pace": 0 }]
+//     "turns": [{ "match": "regex", "say": ["line", ...], "files": { "path": "text" }, "gate": "name", "busy": false, "after": ["line"], "exit": 0, "stay": false, "pace": 0 }]
 //   }
 //
 // A headless planning turn (`--print`, as VibeForge asks Claude Code to plan; with `--input-format
 // stream-json`, one answer per message on stdin until it closes) answers with the
 // first plan whose `match` finds the person's words, in Claude Code's JSON result format. Any other
 // start is an interactive turn, the first whose `match` finds its arguments: it prints `say`; if
-// the turn has a `gate`, waits until the test opens it (<folder>/gates/<gate>); then writes `files`
+// the turn has a `gate`, waits until the test opens it (<folder>/gates/<gate>), with `busy` drawing a
+// spinner meanwhile, as a CLI at work does; then writes `files`
 // (relative to where it was started), prints `after` (one line every `pace` ms, if set) and exits, or with `stay` waits at its prompt until killed. So a test can look at the CLI
 // while it works, and its edits come after VibeForge has noted where the run started. Turns never end on a timer. Every start is logged as one JSON line
 // in <folder>/<name>.calls.jsonl: arguments, folder and mode. "$HOME" in a plan becomes the home
@@ -30,7 +31,7 @@ if (!name || !folder) {
   process.exit(2);
 }
 
-/** @returns {{ plans?: Array<{ match?: string, structured: unknown }>, turns?: Array<{ match?: string, say?: string[], files?: Record<string, string>, gate?: string, after?: string[], exit?: number }> }} */
+/** @returns {{ plans?: Array<{ match?: string, structured: unknown }>, turns?: Array<{ match?: string, say?: string[], files?: Record<string, string>, gate?: string, busy?: boolean, after?: string[], exit?: number }> }} */
 function script() {
   try {
     return JSON.parse(fs.readFileSync(path.join(folder, `${name}.json`), "utf8"));
@@ -123,7 +124,12 @@ if (streamed) {
     const gates = path.join(folder, "gates");
     fs.mkdirSync(gates, { recursive: true });
     fs.writeFileSync(path.join(gates, `${turn.gate}.waiting`), "");
-    const wait = () => (fs.existsSync(path.join(gates, turn.gate)) ? finish() : setTimeout(wait, 50));
+    let beat = 0;
+    const wait = () => {
+      if (fs.existsSync(path.join(gates, turn.gate))) return finish();
+      if (turn.busy && beat++ % 3 === 0) process.stdout.write(`\r${"|/-\\"[(beat / 3) & 3]} Working`);
+      setTimeout(wait, 50);
+    };
     wait();
   } else finish();
 }

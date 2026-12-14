@@ -197,6 +197,9 @@ export function withAvailability(
   });
 }
 
+/** What a CLI renames its own process to while it runs, when that isn't the command typed. */
+const TITLES: Readonly<Record<string, string>> = { "kimi-code": "kimi" };
+
 const INTERPRETERS = /^(node|bun|deno|python[\d.]*|bash|sh|env)$/;
 
 /**
@@ -229,7 +232,7 @@ export function programOf(argv: readonly string[], rows: readonly EngineRow[]): 
     const row = ranked.find((item) => {
       const bin = path.basename(item.bin);
       // Launchers exec `muse-bin-1.4.2` while the command the person typed is `muse`.
-      return base === bin || base.startsWith(`${bin}-bin-`);
+      return base === bin || TITLES[base] === bin || base.startsWith(`${bin}-bin-`);
     });
     if (row) return { label: row.label, engineId: row.id };
   }
