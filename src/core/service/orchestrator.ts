@@ -20,6 +20,7 @@ import {
   detectWaitingPrompt,
   isApprovalPrompt,
   isFreeWaitingPrompt,
+  answersWithoutGo,
   emptyPromise,
   formatSettingsRules,
   inspectsQuotas,
@@ -2651,7 +2652,7 @@ export class OrchestratorDesk {
         step.state = "running";
         try {
           if (this.runEpoch !== epoch) return { handled: true };
-          await this.carryOut(answered, step, epoch, mode !== "never", undefined, context);
+          await this.carryOut(answered, step, epoch, mode !== "never", undefined, context, explicitTrust);
           step.state = "done";
         } catch (error) {
           failedSteps += 1;
@@ -3244,9 +3245,10 @@ export class OrchestratorDesk {
     auto = false,
     signal?: AbortSignal,
     context?: PlanContext | null,
+    explicitTrust = false,
   ): Promise<void> {
     const highRisk = isHighRiskStep(step, context ?? null);
-    await this.carryOutStep(turn, step, epoch, auto, signal);
+    await this.carryOutStep(turn, step, epoch, auto, signal, explicitTrust);
     if (highRisk) {
       this.core.options.host.audit?.({
         category: "viby",
@@ -3257,7 +3259,7 @@ export class OrchestratorDesk {
     }
   }
 
-  private async carryOutStep(turn: OrchestratorTurn, step: OrchestratorStep, epoch = this.runEpoch, auto = false, signal?: AbortSignal): Promise<void> {
+  private async carryOutStep(turn: OrchestratorTurn, step: OrchestratorStep, epoch = this.runEpoch, auto = false, signal?: AbortSignal, explicitTrust = false): Promise<void> {
     if (step.kind === "workspace") {
       await carryOutWorkspaceStep(this.entityDeps(), turn, step, auto);
       return;
@@ -3420,7 +3422,9 @@ export class OrchestratorDesk {
       if (auto && approves) {
         // Re-check the live screen right before writing: a prompt can move from trust to approval while planning.
         const livePrompt = detectWaitingPrompt(screen);
-        if (!livePrompt || !isFreeWaitingPrompt(livePrompt) || isApprovalPrompt(screen)) {
+        // Only a person's /trust can accept a folder whose settings may execute code.
+        const mayAnswer = explicitTrust ? isFreeWaitingPrompt : answersWithoutGo;
+        if (!livePrompt || !mayAnswer(livePrompt) || isApprovalPrompt(screen)) {
           throw new Error("That CLI is waiting on an approval prompt; say Go to answer it.");
         }
       }

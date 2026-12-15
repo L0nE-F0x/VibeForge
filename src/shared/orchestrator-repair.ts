@@ -417,6 +417,7 @@ export function normalizePlanCandidate(value: unknown, validKinds: readonly stri
       ...(name !== undefined ? { name } : {}),
       ...(options !== undefined ? { options } : {}),
       ...(item.git !== undefined ? { git: asStringBool(item.git) } : {}),
+      ...(item.swarm !== undefined ? { swarm: asStringBool(item.swarm) } : {}),
       ...(item.inPlace !== undefined ? { inPlace: asStringBool(item.inPlace) } : {}),
       ...(item.after !== undefined ? { after: asStringBool(item.after) } : {}),
       ...(item.places !== undefined ? { places: asStringList(item.places) } : {}),
