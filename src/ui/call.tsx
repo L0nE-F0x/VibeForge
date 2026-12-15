@@ -1,12 +1,12 @@
 import { AudioLines, Mic, MicOff, PhoneOff, Square } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import type { CallState } from "../shared/api.js";
+import type { CallState, OrchestratorActivity } from "../shared/api.js";
 import type { VibyMood } from "../shared/pixel.js";
-import { call, on } from "./api.js";
+import { call, on, useOrchestrator } from "./api.js";
 import { VibySprite } from "./components/Pixel.js";
 import { tipProps } from "./components/Tooltip.js";
 import { Button } from "./components/ui.js";
-import { useT } from "./i18n/index.js";
+import { useT, type Translator } from "./i18n/index.js";
 import { cue } from "./sounds.js";
 import { useNav, useToast } from "./state.js";
 import { shortcutKeys } from "./shortcuts.js";
@@ -31,6 +31,46 @@ export function callMood(current: CallState): VibyMood {
   if (current.phase === "thinking" || current.phase === "transcribing") return "thinking";
   if (current.muted) return "muted";
   return "listening";
+}
+
+/** Format Viby's active inspect/verify/computer-use/step activity for inline status bars. */
+export function workingLineText(activity: OrchestratorActivity | null | undefined, t: Translator): string {
+  if (!activity || !activity.label) return t("orch.work.thinking");
+  const target = activity.label;
+  switch (activity.kind) {
+    case "inspect":
+      return t("orch.work.inspect", { target });
+    case "lookup":
+      return t("orch.work.lookup", { target });
+    case "web":
+      return t("orch.work.web", { target });
+    case "verify":
+      return t("orch.work.verify", { target });
+    case "memory":
+      return t("orch.work.memory", { target });
+    case "computer":
+      return t("orch.work.computer", { target });
+    case "start":
+      return t("orch.work.start", { target });
+    case "workspace":
+      return t("orch.work.workspace", { target });
+    case "tell":
+      return t("orch.work.tell", { target });
+    case "read":
+      return t("orch.work.read", { target });
+    case "shell":
+      return t("orch.work.shell", { target });
+    case "apply":
+      return t("orch.work.apply", { target });
+    case "discard":
+      return t("orch.work.discard", { target });
+    case "stop":
+      return t("orch.work.stop", { target });
+    case "show":
+      return t("orch.work.show", { target });
+    default:
+      return t("orch.work.other", { target });
+  }
 }
 
 /** Starts a call, or hangs up: the window's own key for it (shortcuts.ts, "app.call") says so with this. */
@@ -86,12 +126,12 @@ function subscribeLevel(listener: () => void): () => void {
 }
 
 export function useCall(): CallState {
-  return useSyncExternalStore(subscribe, () => state);
+  return useSyncExternalStore(subscribe, () => state, () => state);
 }
 
 /** High-frequency 20Hz mic level isolated from useCall() so non-meter UI does not re-render each tick. */
 export function useCallLevel(): number {
-  return useSyncExternalStore(subscribeLevel, () => currentLevel);
+  return useSyncExternalStore(subscribeLevel, () => currentLevel, () => currentLevel);
 }
 
 /** Viby sprite that only subscribes to live audio levels when on an active call. */
@@ -217,6 +257,13 @@ export function useUnreadSaid(current: CallState): boolean {
   return fresh && current.said !== "" && current.said !== readAloud.current;
 }
 
+/** Isolated subscriber so CallBar only reads orchestrator activity while actively thinking. */
+function CallThinkingLabel({ fallback }: { fallback: string }) {
+  const t = useT();
+  const activity = useOrchestrator().data?.activity;
+  return <>{activity?.label ? workingLineText(activity, t) : fallback}</>;
+}
+
 /** What the call is doing outside Viby's own panel. Inside Viby, the panel itself is the call. */
 export function CallBar() {
   const t = useT();
@@ -258,7 +305,7 @@ export function CallBar() {
   const quiet = current.phase === "listening" && !current.waiting && !unread && !muted;
   const greeting = greet && quiet && !current.heard && !current.said;
   const shown = route.view !== "orchestrator" && current.on && (!quiet || greeting);
-  useBarLayer(ref);
+  useBarLayer(ref, shown);
   if (!shown) return null;
 
   const mood = callMood(current);
@@ -279,7 +326,7 @@ export function CallBar() {
       <LiveVibySprite mood={mood} size={20} active={current.on} />
       {phase === "hearing" && !muted && <CallMeterCells />}
       <button type="button" className="listening-text listening-jump" onClick={() => go({ view: "orchestrator" })}>
-        <strong>{stateLabel}</strong>
+        <strong>{phase === "thinking" ? <CallThinkingLabel fallback={stateLabel} /> : stateLabel}</strong>
         {phase === "hearing" && current.liveHeard && <span className="faint truncate"> {current.liveHeard}</span>}
         {(phase === "thinking" || phase === "transcribing") && (current.liveHeard || current.heard) && <span className="faint truncate"> {current.liveHeard || current.heard}</span>}
         {(phase === "speaking" || (phase === "listening" && unread)) && current.said && <span className="faint truncate"> {current.said}</span>}

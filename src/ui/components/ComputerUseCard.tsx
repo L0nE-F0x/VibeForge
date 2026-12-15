@@ -1,12 +1,25 @@
-import { call, useSettings } from "../api.js";
-import { useT } from "../i18n/index.js";
-import { useAction } from "../state.js";
-import { useStepUp } from "../step-up.js";
+import { AlertTriangle, Check, Copy } from "lucide-react";
 import type { ComputerUseGrant, ComputerUseSettings } from "../../shared/api.js";
-import { Field, Toggle } from "./ui.js";
+import type { ComputerUseReadinessKey, PackageManager } from "../../shared/computer.js";
+import { call, useQuery, useSettings } from "../api.js";
+import { useT } from "../i18n/index.js";
+import { useAction, useToast } from "../state.js";
+import { useStepUp } from "../step-up.js";
+import { Button, Field, Toggle } from "./ui.js";
 
 const PLACES = ["app", "browser", "desktop"] as const;
 const GRANTS = ["see", "pointer", "keys"] as const;
+
+function installCommand(packages: readonly string[], manager: PackageManager | null): string | null {
+  const unique = [...new Set(packages.filter(Boolean))];
+  if (!unique.length) return null;
+  const list = unique.join(" ");
+  if (manager === "pacman") return `sudo pacman -S --needed ${list}`;
+  if (manager === "apt") return `sudo apt-get install -y ${list}`;
+  if (manager === "dnf") return `sudo dnf install -y ${list}`;
+  if (manager === "zypper") return `sudo zypper install -y ${list}`;
+  return null;
+}
 
 /**
  * Settings → Computer use: whether Viby may look at and use the screen, and for each place
@@ -15,11 +28,23 @@ const GRANTS = ["see", "pointer", "keys"] as const;
  */
 export function ComputerUseCard() {
   const t = useT();
+  const { push } = useToast();
   const settings = useSettings().data;
+  const computerQuery = useQuery("computer", [], () => call("app.computer"), { poll: false });
   const { confirmStepUp } = useStepUp();
   const [save] = useAction(async (computerUse: ComputerUseSettings) => call("settings.save", { computerUse }), t("settings.saveFailed"));
   if (!settings) return null;
   const current = settings.computerUse;
+  const readiness = computerQuery.data?.computerUse;
+  const pkgMgr = computerQuery.data?.packageManager ?? null;
+  const missingPkgs = readiness ? readiness.tools.flatMap((tool) => (tool.ready ? [] : tool.missingPackages)) : [];
+  const installCmd = installCommand(missingPkgs, pkgMgr);
+  const labelFor = (id: ComputerUseReadinessKey): string => {
+    if (id === "screen") return t("cu.see");
+    if (id === "pointer") return t("cu.pointer");
+    if (id === "keyboard") return t("cu.keys");
+    return "OCR";
+  };
   const setOn = (on: boolean) => {
     void (async () => {
       const hasDesktopGrant = current.desktop.see || current.desktop.pointer || current.desktop.keys;
@@ -73,6 +98,41 @@ export function ComputerUseCard() {
           ))}
         </tbody>
       </table>
+      {current.on && readiness && (
+        <div className="vstack" style={{ gap: 8 }}>
+          <div className="hstack" style={{ gap: 8, flexWrap: "wrap" }}>
+            {readiness.tools.map((tool) => (
+              <span
+                key={tool.id}
+                className="hstack mono"
+                style={{
+                  gap: 5,
+                  padding: "3px 8px",
+                  border: "1px solid var(--line)",
+                  fontSize: 12,
+                  color: tool.ready ? "var(--ok, var(--fg-2))" : "var(--warn, var(--fg-2))",
+                }}
+              >
+                {tool.ready ? <Check size={12} /> : <AlertTriangle size={12} />}
+                <span>{labelFor(tool.id)}:</span>
+                <span>{tool.tool ?? t("first.computer.missing")}</span>
+              </span>
+            ))}
+          </div>
+          {installCmd && (
+            <div className="hstack computer-install" style={{ gap: 6 }}>
+              <code className="selectable mono">{installCmd}</code>
+              <Button
+                size="sm"
+                variant="ghost"
+                icon={Copy}
+                tip={t("common.copy")}
+                onClick={() => void call("app.copyText", installCmd).then(() => push("success", t("first.computer.copied")))}
+              />
+            </div>
+          )}
+        </div>
+      )}
       <span className="hint">{t("cu.desktopHint")}</span>
     </div>
   );

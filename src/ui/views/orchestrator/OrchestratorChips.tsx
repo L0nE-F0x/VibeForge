@@ -24,10 +24,10 @@ import {
   Trash2,
   Volume2,
 } from "lucide-react";
-import { useContext, useState } from "react";
-import type { MaestroNote, OrchestratorCheck, OrchestratorStep, OrchestratorTurn } from "../../../shared/api.js";
+import { createContext, memo, useContext, useState } from "react";
+import type { Engine, LiveSession, MaestroCopy, MaestroNote, OrchestratorCheck, OrchestratorStep, OrchestratorTurn, Workspace } from "../../../shared/api.js";
 import { detectWaitingPrompt, isFreeWaitingPrompt, keySequenceFor } from "../../../shared/orchestrator.js";
-import { call, useEngines, useLive, useOrchestrator, useWorkspaces } from "../../api.js";
+import { call } from "../../api.js";
 import { VibySprite } from "../../components/Pixel.js";
 import { tipProps } from "../../components/Tooltip.js";
 import { Button, Popover } from "../../components/ui.js";
@@ -35,37 +35,63 @@ import { coreText } from "../../core-text.js";
 import { useT } from "../../i18n/index.js";
 import { VIEWS } from "../../rail.js";
 import { isRoute, useAction, useNav } from "../../state.js";
-import { LeaveBar, sessionLabel, shortBranch } from "./shared.js";
+import { LeaveBar, shortBranch } from "./shared.js";
 
-export function TurnChips({ turn }: { turn: OrchestratorTurn }) {
+/** Pre-indexed O(1) lookup maps built once in ConversationStream so chips avoid per-item store hooks & linear scans. */
+export interface OrchestratorLookups {
+  enginesById: ReadonlyMap<string, Engine>;
+  workspacesById: ReadonlyMap<string, Workspace>;
+  liveByPtyId: ReadonlyMap<string, LiveSession>;
+  copiesById: ReadonlyMap<string, MaestroCopy>;
+  copiesByStepId: ReadonlyMap<string, MaestroCopy>;
+}
+
+export const EMPTY_ORCHESTRATOR_LOOKUPS: OrchestratorLookups = {
+  enginesById: new Map(),
+  workspacesById: new Map(),
+  liveByPtyId: new Map(),
+  copiesById: new Map(),
+  copiesByStepId: new Map(),
+};
+
+export const OrchestratorLookupsContext = createContext<OrchestratorLookups>(EMPTY_ORCHESTRATOR_LOOKUPS);
+
+function sessionLabelFromMap(session: LiveSession | undefined, workspacesById: ReadonlyMap<string, Workspace>): string {
+  if (!session) return "";
+  const name = session.program || session.title.split(" · ")[0] || session.title;
+  const where = session.workspaceId ? workspacesById.get(session.workspaceId)?.name : undefined;
+  return where ? `${name} · ${where}` : session.title;
+}
+
+export const TurnChips = memo(function TurnChips({ turn, lookups }: { turn: OrchestratorTurn; lookups?: OrchestratorLookups }) {
+  const ctxLookups = useContext(OrchestratorLookupsContext);
+  const resolved = lookups ?? ctxLookups;
   const checks = turn.checks ?? [];
   const steps = turn.plan === "waiting" || turn.plan === "cancelled" || turn.plan === "replaced" ? [] : (turn.steps ?? []).filter((step) => step.state === "done" || step.state === "failed");
   if (!checks.length && !steps.length) return null;
   return (
     <div className="viby-chips">
       {checks.map((check) => (
-        <CheckChip key={check.id} check={check} />
+        <CheckChip key={check.id} check={check} lookups={resolved} />
       ))}
       {steps.map((step) => (
-        <StepChip key={step.id} step={step} />
+        <StepChip key={step.id} step={step} lookups={resolved} />
       ))}
     </div>
   );
-}
+});
 
-function CheckChip({ check }: { check: OrchestratorCheck }) {
+const CheckChip = memo(function CheckChip({ check, lookups }: { check: OrchestratorCheck; lookups: OrchestratorLookups }) {
   const t = useT();
   const { go } = useNav();
   const leaveBar = useContext(LeaveBar);
-  const live = useLive().data ?? [];
-  const copies = useOrchestrator().data?.copies ?? [];
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const verifyFailed = check.kind === "verify" && /^(?:Exit |Timed out)/.test(check.summary);
   const label = t(check.kind === "lookup" ? "orch.chip.lookedUp" : check.kind === "verify" ? "orch.chip.verified" : check.kind === "web" ? "orch.chip.web" : "orch.chip.checked", {
     target: check.label,
   });
-  const canOpenPty = Boolean(check.ptyId && live.some((item) => item.ptyId === check.ptyId));
-  const copy = check.copyId ? copies.find((item) => item.id === check.copyId) : undefined;
+  const canOpenPty = Boolean(check.ptyId && lookups.liveByPtyId.has(check.ptyId));
+  const copy = check.copyId ? lookups.copiesById.get(check.copyId) : undefined;
   const Icon = check.kind === "verify" ? (verifyFailed ? CircleAlert : ShieldCheck) : check.kind === "web" ? Globe : Search;
 
   return (
@@ -112,25 +138,21 @@ function CheckChip({ check }: { check: OrchestratorCheck }) {
       )}
     </>
   );
-}
+});
 
-function StepChip({ step }: { step: OrchestratorStep }) {
+const StepChip = memo(function StepChip({ step, lookups }: { step: OrchestratorStep; lookups: OrchestratorLookups }) {
   const t = useT();
   const { go } = useNav();
   const leaveBar = useContext(LeaveBar);
-  const engines = useEngines().data ?? [];
-  const workspaces = useWorkspaces().data?.workspaces ?? [];
-  const live = useLive().data ?? [];
-  const copies = useOrchestrator().data?.copies ?? [];
   const [undo] = useAction(async () => step.undo && call("undo.delete", step.undo), t("common.undoFailed"));
   const [replyAnchor, setReplyAnchor] = useState<HTMLElement | null>(null);
 
-  const engine = engines.find((item) => item.id === step.engineId);
-  const workspace = workspaces.find((item) => item.id === step.workspaceId);
-  const targetSession = live.find((item) => item.ptyId === step.target);
-  const openedSession = step.ptyId ? live.find((item) => item.ptyId === step.ptyId) : undefined;
-  const copy = step.kind === "start" ? copies.find((item) => item.id === step.copyId || item.stepId === step.id) : undefined;
-  const targetCopy = step.kind === "apply" || step.kind === "discard" ? copies.find((item) => item.id === step.target) : undefined;
+  const engine = lookups.enginesById.get(step.engineId);
+  const workspace = lookups.workspacesById.get(step.workspaceId);
+  const targetSession = lookups.liveByPtyId.get(step.target);
+  const openedSession = step.ptyId ? lookups.liveByPtyId.get(step.ptyId) : undefined;
+  const copy = step.kind === "start" ? ((step.copyId ? lookups.copiesById.get(step.copyId) : undefined) ?? lookups.copiesByStepId.get(step.id)) : undefined;
+  const targetCopy = step.kind === "apply" || step.kind === "discard" ? lookups.copiesById.get(step.target) : undefined;
 
   if (step.state === "failed") {
     const label = step.name || (step.branch ? shortBranch(step.branch) : "") || workspace?.name || step.asked || step.kind;
@@ -218,13 +240,13 @@ function StepChip({ step }: { step: OrchestratorStep }) {
 
   if (step.kind === "tell" || step.kind === "key" || step.kind === "shell") {
     const ptyId = step.kind === "shell" ? step.ptyId : step.target;
-    const session = ptyId ? live.find((item) => item.ptyId === ptyId) : undefined;
+    const session = ptyId ? lookups.liveByPtyId.get(ptyId) : undefined;
     const wsId = step.kind === "shell" ? step.openedWorkspaceId ?? step.workspaceId : session?.workspaceId;
     const label =
       step.kind === "tell"
-        ? t("orch.chip.told", { target: sessionLabel(targetSession, workspaces) || step.asked })
+        ? t("orch.chip.told", { target: sessionLabelFromMap(targetSession, lookups.workspacesById) || step.asked })
         : step.kind === "key"
-          ? step.result || sessionLabel(targetSession, workspaces) || step.asked
+          ? step.result || sessionLabelFromMap(targetSession, lookups.workspacesById) || step.asked
           : workspace?.name || step.asked || t("orch.shell");
     const Icon = step.kind === "tell" ? MessageSquare : step.kind === "key" ? CornerDownLeft : SquareTerminal;
     return (
@@ -244,7 +266,7 @@ function StepChip({ step }: { step: OrchestratorStep }) {
   }
 
   if (step.kind === "read") {
-    const label = sessionLabel(targetSession, workspaces) || step.asked || t("orch.read");
+    const label = sessionLabelFromMap(targetSession, lookups.workspacesById) || step.asked || t("orch.read");
     return (
       <>
         <button type="button" className="viby-chip" onClick={(event) => setReplyAnchor(replyAnchor ? null : event.currentTarget)}>
@@ -281,7 +303,7 @@ function StepChip({ step }: { step: OrchestratorStep }) {
   if (step.kind === "show") {
     const shownView = step.view || "";
     const viewLabel = shownView ? t(VIEWS.find((item) => item.view === shownView)?.label ?? "rail.settings") : "";
-    const label = step.route ? step.asked || viewLabel : sessionLabel(targetSession, workspaces) || viewLabel || workspace?.name || step.asked;
+    const label = step.route ? step.asked || viewLabel : sessionLabelFromMap(targetSession, lookups.workspacesById) || viewLabel || workspace?.name || step.asked;
     return (
       <button
         type="button"
@@ -381,7 +403,7 @@ function StepChip({ step }: { step: OrchestratorStep }) {
 
   if (step.kind === "discard") {
     const target = targetCopy?.name || step.asked;
-    const canUndo = Boolean(step.undo && !copies.some((item) => item.id === step.target));
+    const canUndo = Boolean(step.undo && !lookups.copiesById.has(step.target));
     return (
       <>
         <span className="viby-chip settled">
@@ -458,15 +480,15 @@ function StepChip({ step }: { step: OrchestratorStep }) {
       <span className="truncate">{step.result ? coreText(step.result) : step.asked || step.prompt}</span>
     </span>
   );
-}
+});
 
 /** Proactive CLI note turn rendered under Viby's avatar. */
-export function NoteTurnView({ note }: { note: MaestroNote }) {
+export const NoteTurnView = memo(function NoteTurnView({ note, lookups }: { note: MaestroNote; lookups?: OrchestratorLookups }) {
   const t = useT();
   const { go } = useNav();
   const leaveBar = useContext(LeaveBar);
-  const live = useLive().data ?? [];
-  const copies = useOrchestrator().data?.copies ?? [];
+  const ctxLookups = useContext(OrchestratorLookupsContext);
+  const resolved = lookups ?? ctxLookups;
   const [replyAnchor, setReplyAnchor] = useState<HTMLElement | null>(null);
   const [approved, setApproved] = useState(false);
   const [approveTrust, approving] = useAction(async () => {
@@ -477,8 +499,8 @@ export function NoteTurnView({ note }: { note: MaestroNote }) {
     if (action) await call("pty.write", note.ptyId, action.data);
     setApproved(true);
   }, t("orch.failed"));
-  const running = live.some((item) => item.ptyId === note.ptyId);
-  const copy = note.copyId ? copies.find((item) => item.id === note.copyId) : undefined;
+  const running = resolved.liveByPtyId.has(note.ptyId);
+  const copy = note.copyId ? resolved.copiesById.get(note.copyId) : undefined;
   const freeTrust = note.kind === "waiting" && running && !approved && isFreeWaitingPrompt(note.reply ?? undefined);
 
   return (
@@ -548,4 +570,4 @@ export function NoteTurnView({ note }: { note: MaestroNote }) {
       </div>
     </div>
   );
-}
+});

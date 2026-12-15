@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { openBranchCheckout, readBranches } from "../../src/core/branches.js";
+import { branchExists, openBranchCheckout, readBranches } from "../../src/core/branches.js";
 import { TeamService, type DeskHost } from "../../src/core/team-service.js";
 import { summarizeFolderGit } from "../../src/core/vcs.js";
 
@@ -91,15 +91,21 @@ describe("a second checkout", () => {
   it("lists the folder's branch first and main next", async () => {
     const dir = repoOnFeature();
     git(dir, "branch", "side");
+    git(dir, "branch", "alpha");
+    git(dir, "branch", "master");
     const list = await readBranches(dir);
     expect(list.repo).toBe(dir);
     expect(list.current).toBe("feat/phone-companion");
     expect(list.branches.map((branch) => [branch.name, branch.current])).toEqual([
       ["feat/phone-companion", true],
       ["main", false],
+      ["master", false],
+      ["alpha", false],
       ["side", false],
     ]);
     expect(list.branches[0].checkout).toBe(dir);
+    expect(await branchExists(dir, "main")).toBe(true);
+    expect(await branchExists(dir, "nope")).toBe(false);
     const plain = fs.mkdtempSync(path.join(os.tmpdir(), "vibeforge-br-plain-"));
     kept.push(plain);
     expect(await readBranches(plain)).toEqual({ repo: null, current: null, branches: [] });

@@ -13,6 +13,7 @@ import {
   SHERPA_PIN,
   SHERPA_WORKER_SCRIPT,
   sherpaCliArgs,
+  sherpaHotwordsContent,
   sherpaMark,
   sherpaSourceNote,
   type SherpaRuntime,
@@ -50,6 +51,7 @@ import {
   type VoiceBackend,
 } from "../src/core/voice.js";
 import type { Dictation, DownloadKind, VoiceState, VoiceStatus } from "../src/shared/api.js";
+import { extractVocabularyTerms } from "../src/shared/dictation.js";
 import { type Download, downloadFiles } from "./download.js";
 import { type EchoCancel, startEchoCancel } from "./echo.js";
 import { Speaker } from "./speech.js";
@@ -62,6 +64,9 @@ const LEVEL_EVERY_MS = 60;
 const SERVER_IDLE_MS = 2 * 60 * 1000;
 const SERVER_READY_MS = 90_000;
 const TRANSCRIBE_TIMEOUT_MS = 120_000;
+const LIVE_PEEK_TIMEOUT_MS = 8_000;
+const SCAN_CACHE_TTL_MS = 30_000;
+const EAR_RECONNECT_MS = 400;
 
 /**
  * Checks Linux /proc to verify that a loopback listening TCP port belongs to `pid` or one of its
@@ -133,6 +138,8 @@ interface Server {
   model: string;
   language: string;
   ready: Promise<void>;
+  verifiedPid: number;
+  verifiedPort: number;
 }
 
 interface SherpaWorker {
@@ -140,8 +147,10 @@ interface SherpaWorker {
   model: string;
   language: string;
   ready: Promise<void>;
+  readyDone: boolean;
+  hotwordsDir: string | null;
   queue: Promise<void>;
-  send: (wav: Buffer) => Promise<string>;
+  send: (pcm: Buffer, timeoutMs?: number) => Promise<string>;
 }
 
 export async function unpackSherpaArchive(archiveFile: string, destDir: string, arch: string): Promise<void> {
@@ -194,6 +203,10 @@ export interface Ear {
   close(): void;
   /** Audio of the current utterance while someone is still speaking; empty otherwise. */
   peek?: () => Buffer;
+  /** Tell the speech segmenter whether a plan is actively waiting for a short Go/Cancel reply. */
+  setWaiting?: (waiting: boolean) => void;
+  /** Whether the underlying recorder process has spawned and is capturing audio. */
+  readonly ready?: boolean;
   /** It listens for speech itself (the Silero detector), not just for loudness. */
   readonly detects: boolean;
   /** PipeWire is taking the speakers' sound out of what it hears. */
@@ -210,6 +223,8 @@ export interface EarEvents {
   level: (level: number, hearing: boolean, speechMs: number) => void;
   /** The recorder stopped by itself; `error` is what it said. Not called after `close`. */
   closed: (error: string) => void;
+  /** Fired once the recorder process has spawned (after echo-cancel setup if enabled). */
+  ready?: () => void;
 }
 
 interface OpenEar {
@@ -221,6 +236,22 @@ interface OpenEar {
   /** Heard nothing last time (deaf, or a dictation had the mic): what was half-heard before is stale. */
   skipped: boolean;
   lastLevelAt: number;
+  reconnected: boolean;
+  reconnectTimer: NodeJS.Timeout | null;
+}
+
+interface VoiceScanCache {
+  at: number;
+  envKey: string;
+  recorder: Recorder | null;
+  whisper: { server: string | null; cli: string | null };
+  sherpa: SherpaRuntime;
+  piper: string | null;
+  player: string | null;
+  echoCancel: boolean;
+  models: string[];
+  voices: string[];
+  hyprland: VoiceStatus["hyprland"] | null;
 }
 
 function freePort(): Promise<number> {
@@ -255,6 +286,9 @@ export class Voice {
   private ear: OpenEar | null = null;
   private download: { kind: DownloadKind; id: string; received: number; total: number; abort: AbortController } | null = null;
   private downloadError: string | null = null;
+  private scanCache: VoiceScanCache | null = null;
+  private liveAbort: AbortController | null = null;
+  private lastStt: { sttMs: number; sttVia: string } | null = null;
   readonly speaker: Speaker;
 
   constructor(
@@ -288,16 +322,54 @@ export class Voice {
 
   // ---------------------------------------------------------------- what is here
 
+  private envKey(): string {
+    return `${process.env.VIBEFORGE_VOICE_RECORDER ?? ""}\0${process.env.VIBEFORGE_WHISPER_SERVER ?? ""}\0${process.env.VIBEFORGE_WHISPER_CLI ?? ""}\0${process.env.VIBEFORGE_SHERPA_CLI ?? ""}\0${process.env.VIBEFORGE_PIPER ?? ""}\0${process.env.VIBEFORGE_VOICE_PLAYER ?? ""}\0${process.env.VIBEFORGE_ECHO_CANCEL ?? ""}`;
+  }
+
+  /** Drops cached binary, model, and voice scans (call after settings changes or downloads). */
+  invalidateCache(): void {
+    this.scanCache = null;
+  }
+
+  private getScan(refresh = false): VoiceScanCache {
+    const key = this.envKey();
+    const now = Date.now();
+    if (!refresh && this.scanCache && this.scanCache.envKey === key && now - this.scanCache.at < SCAN_CACHE_TTL_MS) {
+      return this.scanCache;
+    }
+    const recorder = planRecorder(this.opts.resolveBin, process.env.VIBEFORGE_VOICE_RECORDER);
+    const cache: VoiceScanCache = {
+      at: now,
+      envKey: key,
+      recorder,
+      whisper: findWhisper(this.opts.resolveBin, { server: process.env.VIBEFORGE_WHISPER_SERVER, cli: process.env.VIBEFORGE_WHISPER_CLI }),
+      sherpa: findSherpa(this.opts.resolveBin, this.opts.dataRoot, { cli: process.env.VIBEFORGE_SHERPA_CLI }),
+      piper: this.speaker.piper(),
+      player: this.speaker.player()?.label ?? null,
+      echoCancel: this.canCancelEcho(recorder),
+      models: scanVoiceModels(this.opts.home, this.opts.dataRoot),
+      voices: scanPiperVoices(this.opts.home, this.opts.dataRoot),
+      hyprland: null,
+    };
+    this.scanCache = cache;
+    return cache;
+  }
+
+  /** Privacy-safe numeric timing metadata from the most recent completed STT run. */
+  lastSttMetrics(): { sttMs: number; sttVia: string } | null {
+    return this.lastStt ? { ...this.lastStt } : null;
+  }
+
   private recorder(): Recorder | null {
-    return planRecorder(this.opts.resolveBin, process.env.VIBEFORGE_VOICE_RECORDER);
+    return this.getScan().recorder;
   }
 
   private whisper() {
-    return findWhisper(this.opts.resolveBin, { server: process.env.VIBEFORGE_WHISPER_SERVER, cli: process.env.VIBEFORGE_WHISPER_CLI });
+    return this.getScan().whisper;
   }
 
   private sherpa(): SherpaRuntime {
-    return findSherpa(this.opts.resolveBin, this.opts.dataRoot, { cli: process.env.VIBEFORGE_SHERPA_CLI });
+    return this.getScan().sherpa;
   }
 
   private backends(whisper: { server: string | null; cli: string | null }, sherpa: SherpaRuntime): Set<VoiceBackend> {
@@ -311,17 +383,35 @@ export class Voice {
     return path.join(this.opts.dataRoot, "models");
   }
 
-  private findModels(): string[] {
-    return scanVoiceModels(this.opts.home, this.opts.dataRoot);
-  }
-
   private voiceDir(): string {
     return path.join(this.opts.dataRoot, "voices");
   }
 
   /** Piper voices: .onnx files with their .onnx.json, up to three folders deep (the AUR nests them by language). */
   findVoices(): string[] {
-    return scanPiperVoices(this.opts.home, this.opts.dataRoot);
+    return this.getScan().voices;
+  }
+
+  /** Lightweight resolution for transcription hot paths without scanning Piper voices or Hyprland config. */
+  resolveActiveModel(): {
+    model: string | null;
+    language: string;
+    server: string | null;
+    cli: string | null;
+    sherpa: SherpaRuntime;
+  } {
+    const settings = this.opts.settings();
+    const scan = this.getScan();
+    const backends = this.backends(scan.whisper, scan.sherpa);
+    const runnable = pickModel(scan.models, settings.model, settings.language, backends);
+    const model = runnable ?? pickModel(scan.models, settings.model, settings.language);
+    return {
+      model,
+      language: model ? listenLanguage(model, settings.language) : settings.language,
+      server: scan.whisper.server,
+      cli: scan.whisper.cli,
+      sherpa: scan.sherpa,
+    };
   }
 
   /** The keybinding lines for this Hyprland (Omarchy's Lua config, or hyprland.conf), and whether they are in. */
@@ -347,6 +437,7 @@ export class Voice {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, before ? `${before}${before.endsWith("\n") ? "" : "\n"}\n${text}\n` : `${text}\n`);
     this.opts.log.info(`Voice: added keybindings to ${file}`);
+    this.invalidateCache();
     this.opts.changed();
     return file;
   }
@@ -361,16 +452,14 @@ export class Voice {
     return this.opts.controlSocket;
   }
 
-  status(): VoiceStatus {
+  status(opts?: { refresh?: boolean }): VoiceStatus {
     const settings = this.opts.settings();
-    const whisper = this.whisper();
-    const sherpa = this.sherpa();
+    const scan = this.getScan(opts?.refresh === true);
+    const { whisper, sherpa, models, recorder, voices } = scan;
     const backends = this.backends(whisper, sherpa);
-    const models = this.findModels();
     const runnableModel = pickModel(models, settings.model, settings.language, backends);
     const model = runnableModel ?? pickModel(models, settings.model, settings.language);
-    const recorder = this.recorder();
-    const voices = this.findVoices();
+    scan.hyprland ??= this.hyprland();
     return {
       recorder: recorder?.label ?? null,
       server: whisper.server,
@@ -384,21 +473,25 @@ export class Voice {
       catalog: MODEL_CATALOG.map((choice) => ({ ...choice, path: models.find((file) => path.basename(file) === choice.file) ?? null })),
       download: this.download ? { kind: this.download.kind, id: this.download.id, received: this.download.received, total: this.download.total } : null,
       downloadError: this.downloadError,
-      piper: this.speaker.piper(),
-      player: this.speaker.player()?.label ?? null,
+      piper: scan.piper,
+      player: scan.player,
       detector: this.vadModel() !== null,
-      echoCancel: this.canCancelEcho(recorder),
+      echoCancel: scan.echoCancel,
       voices,
       speaker: this.voiceFor(),
       voiceDir: this.voiceDir(),
       voiceCatalog: VOICE_CATALOG.map((choice) => ({ ...choice, path: voices.find((file) => voiceName(file) === choice.id) ?? null })),
       speaking: this.speaker.busy,
       controlSocket: this.opts.controlSocket,
-      hyprland: this.hyprland(),
+      hyprland: scan.hyprland,
     };
   }
 
-  private checkReady(status: VoiceStatus, needRecorder: boolean, gone = false): void {
+  private checkReady(
+    status: { recorder?: string | null; model: string | null; server: string | null; cli: string | null; sherpa?: string | null },
+    needRecorder: boolean,
+    gone = false,
+  ): void {
     if (needRecorder && !status.recorder) {
       throw new Error("No recorder found. VibeForge records with pw-record (PipeWire), parec or arecord.");
     }
@@ -415,10 +508,10 @@ export class Voice {
     }
   }
 
-  private warmRecognizer(status: VoiceStatus): void {
+  private warmRecognizer(status: { model: string | null; language: string; server: string | null }, hotwords = ""): void {
     if (!status.model) return;
     if (modelBackend(status.model) === "sherpa") {
-      void this.ensureSherpaWorker(status.model, status.language).catch(() => undefined);
+      void this.ensureSherpaWorker(status.model, status.language, hotwords).catch(() => undefined);
     } else if (status.server) {
       void this.ensureServer(status.server, status.model, status.language).catch(() => undefined);
     }
@@ -519,7 +612,7 @@ export class Voice {
     this.transcribing = true;
     this.opts.state({ phase: "transcribing", level: 0, seconds, speech: null });
     try {
-      const text = await this.words(pcm, prompt, seconds, stoppedAt, "");
+      const text = await this.words(pcm, prompt, seconds, stoppedAt, "", TRANSCRIBE_TIMEOUT_MS);
       return result(text ? null : "nothing", text);
     } catch (error) {
       this.opts.log.warn(`Voice: transcription failed: ${describeError(error).split("\n")[0]}`);
@@ -546,8 +639,9 @@ export class Voice {
       this.opts.log.info(`Voice: ${seconds.toFixed(1)} s of silence${from}, not transcribed`);
       return result("silent");
     }
+    const timeoutMs = source === "call" ? Math.max(20_000, Math.min(120_000, Math.round(seconds * 5000))) : TRANSCRIBE_TIMEOUT_MS;
     try {
-      const text = await this.words(audio, prompt, seconds, startedAt, from);
+      const text = await this.words(audio, prompt, seconds, startedAt, from, timeoutMs);
       return result(text ? null : "nothing", text);
     } catch (error) {
       this.opts.log.warn(`Voice: transcription${from} failed: ${describeError(error).split("\n")[0]}`);
@@ -557,53 +651,93 @@ export class Voice {
 
   /** Whether speech can be turned into words here: whisper.cpp or sherpa-onnx and a matching model. */
   canTranscribe(): boolean {
-    const settings = this.opts.settings();
-    const backends = this.backends(this.whisper(), this.sherpa());
-    return Boolean(pickModel(this.findModels(), settings.model, settings.language, backends));
+    const active = this.resolveActiveModel();
+    if (!active.model) return false;
+    return modelBackend(active.model) === "sherpa" ? Boolean(active.sherpa.cli) : Boolean(active.server || active.cli);
   }
 
   /**
-   * Fast partial words while someone is still speaking in a call: asks `whisper-server` only when
-   * it is already warm in memory, without writing files or logging partial phrases.
-   * A sherpa-onnx model has no warm server, so a call on one of those waits for the full phrase.
+   * Fast partial words while someone is still speaking in a call: asks whichever warm recognizer
+   * (`sherpa-onnx` stdio worker or `whisper-server`) is already loaded and idle, without writing
+   * files or logging partial phrases. In-flight partials abort immediately when a final arrives.
    */
   async transcribeLive(pcm: Buffer, prompt = ""): Promise<string> {
+    if (this.serverUses > 0) return "";
+    const audio = pcm.subarray(0, pcm.length - (pcm.length % 2));
+    const trimmed = trimSilence(audio, 100, 0.45);
+    if (trimmed.length / BYTES_PER_SECOND < MIN_SECONDS || peakLoudness(trimmed) < SILENCE_RMS) return "";
+
+    const worker = this.sherpaWorker;
+    if (worker && worker.readyDone && worker.child.exitCode === null) {
+      this.serverUses += 1;
+      try {
+        const job = worker.queue.then(() => worker.send(trimmed, LIVE_PEEK_TIMEOUT_MS));
+        worker.queue = job.then(
+          () => undefined,
+          () => undefined,
+        );
+        return cleanTranscript(await job);
+      } catch {
+        return "";
+      } finally {
+        this.serverUses -= 1;
+        this.touchServer();
+      }
+    }
+
     const server = this.server;
-    if (!server || server.port <= 0 || server.child.exitCode !== null || this.serverUses > 0) return "";
+    if (!server || server.port <= 0 || !server.child || server.child.exitCode !== null) return "";
     const bin = this.whisper().server;
     if (!bin) return "";
-    const audio = pcm.subarray(0, pcm.length - (pcm.length % 2));
-    if (audio.length / BYTES_PER_SECOND < MIN_SECONDS || peakLoudness(audio) < SILENCE_RMS) return "";
+    const abort = new AbortController();
+    this.liveAbort?.abort();
+    this.liveAbort = abort;
     try {
-      const raw = await this.viaServer(bin, server.model, server.language, audio, prompt);
+      const raw = await this.viaServer(bin, server.model, server.language, trimmed, prompt, LIVE_PEEK_TIMEOUT_MS, abort.signal);
       return cleanTranscript(raw);
     } catch {
       return "";
+    } finally {
+      if (this.liveAbort === abort) this.liveAbort = null;
     }
   }
 
   /** What whisper or sherpa-onnx heard in `pcm`, tidied. */
-  private async words(pcm: Buffer, prompt: string, seconds: number, since: number, from: string): Promise<string> {
-    const status = this.status();
-    this.checkReady(status, false, true);
-    const model = status.model!;
-    const trimmed = trimSilence(pcm);
+  private async words(pcm: Buffer, prompt: string, seconds: number, since: number, from: string, timeoutMs: number): Promise<string> {
+    // Cancel any in-flight live partial immediately so the final utterance does not queue behind it.
+    this.liveAbort?.abort();
+    this.liveAbort = null;
+
+    const active = this.resolveActiveModel();
+    this.checkReady({ model: active.model, server: active.server, cli: active.cli, sherpa: active.sherpa.cli }, false, true);
+    const model = active.model!;
+    const trimmed = trimSilence(pcm, 100, 0.45);
     const trimmedSeconds = trimmed.length / BYTES_PER_SECOND;
     let via: string;
     let raw: string;
     if (modelBackend(model) === "sherpa") {
-      const result = await this.viaSherpa(model, status.language, trimmed);
+      const result = await this.viaSherpa(model, active.language, trimmed, prompt, timeoutMs);
       via = result.via;
       raw = result.raw;
-    } else if (status.server) {
-      via = "whisper-server";
-      raw = await this.viaServer(status.server, model, status.language, trimmed, prompt);
+    } else if (active.server) {
+      try {
+        via = "whisper-server";
+        raw = await this.viaServer(active.server, model, active.language, trimmed, prompt, timeoutMs);
+      } catch (error) {
+        if (!active.cli) throw error;
+        this.opts.log.warn(`Voice: whisper-server failed (${describeError(error).split("\n")[0]}), falling back to whisper-cli`);
+        this.stopServer();
+        via = "whisper-cli";
+        raw = await this.viaCli(active.cli, model, active.language, trimmed, prompt, trimmedSeconds, timeoutMs);
+      }
     } else {
       via = "whisper-cli";
-      raw = await this.viaCli(status.cli as string, model, status.language, trimmed, prompt, trimmedSeconds);
+      raw = await this.viaCli(active.cli as string, model, active.language, trimmed, prompt, trimmedSeconds, timeoutMs);
     }
     const text = cleanTranscript(raw);
-    this.opts.log.info(`Voice: ${seconds.toFixed(1)} s${from} transcribed in ${((Date.now() - since) / 1000).toFixed(1)} s by ${via} with ${path.basename(model)}`);
+    const sttMs = Date.now() - since;
+    this.lastStt = { sttMs, sttVia: via };
+    this.opts.log.info(`Voice: ${seconds.toFixed(1)} s${from} transcribed in ${(sttMs / 1000).toFixed(1)} s by ${via} with ${path.basename(model)}`);
     return text;
   }
 
@@ -655,29 +789,42 @@ export class Voice {
    * With `cancelEcho`, PipeWire is first asked to take the speakers' sound out of the microphone
    * (electron/echo.ts); the recorder starts once that is there, or without it when this machine can't.
    */
-  openEar(on: EarEvents, cancelEcho = false): Ear {
+  openEar(on: EarEvents, cancelEcho = false, opts?: { hotwords?: string }): Ear {
     if (this.ear) throw new Error("A call is already listening.");
-    const status = this.status();
+    const active = this.resolveActiveModel();
     const recorder = this.recorder();
-    this.checkReady(status, true);
+    this.checkReady({ recorder: recorder?.label ?? null, model: active.model, server: active.server, cli: active.cli, sherpa: active.sherpa.cli }, true);
     if (!recorder) throw new Error("No recorder found. VibeForge records with pw-record (PipeWire), parec or arecord.");
 
-    const ear: OpenEar = { child: null, echo: null, segmenter: new Segmenter({ detector: this.detector() }), deaf: false, skipped: false, lastLevelAt: 0 };
+    const ear: OpenEar = {
+      child: null,
+      echo: null,
+      segmenter: new Segmenter({ detector: this.detector() }),
+      deaf: false,
+      skipped: false,
+      lastLevelAt: 0,
+      reconnected: false,
+      reconnectTimer: null,
+    };
     this.ear = ear;
     const wantsEcho = cancelEcho && this.canCancelEcho(recorder);
-    void (wantsEcho ? startEchoCancel({ resolveBin: this.opts.resolveBin, dir: path.join(this.opts.dataRoot, "voice"), log: this.opts.log }) : Promise.resolve(null))
-      .catch(() => null)
-      .then((echo) => {
-        if (this.ear !== ear) {
-          echo?.stop();
-          return;
-        }
-        ear.echo = echo;
-        this.record(ear, (echo && planRecorder(this.opts.resolveBin, undefined, echo.target)) || recorder, on);
-      });
+    if (wantsEcho) {
+      void startEchoCancel({ resolveBin: this.opts.resolveBin, dir: path.join(this.opts.dataRoot, "voice"), log: this.opts.log })
+        .catch(() => null)
+        .then((echo) => {
+          if (this.ear !== ear) {
+            echo?.stop();
+            return;
+          }
+          ear.echo = echo;
+          this.record(ear, (echo && planRecorder(this.opts.resolveBin, undefined, echo.target)) || recorder, on);
+        });
+    } else {
+      this.record(ear, recorder, on);
+    }
     this.opts.log.info(`Voice: a call is listening with ${recorder.label}${ear.segmenter.detects ? " and the speech detector" : ", by loudness"}`);
     // The model loads while the first thing is being said, and stays loaded for the call.
-    this.warmRecognizer(status);
+    this.warmRecognizer(active, opts?.hotwords ?? "");
     return {
       deaf: (deaf) => {
         ear.deaf = deaf;
@@ -689,6 +836,10 @@ export class Voice {
         this.opts.log.info("Voice: the call's microphone closed");
       },
       peek: () => (ear.deaf || this.recording ? Buffer.alloc(0) : ear.segmenter.peek()),
+      setWaiting: (waiting) => ear.segmenter.setWaiting(waiting),
+      get ready() {
+        return ear.child !== null;
+      },
       get detects() {
         return ear.segmenter.detects;
       },
@@ -699,6 +850,10 @@ export class Voice {
   }
 
   private closeEar(ear: OpenEar): void {
+    if (ear.reconnectTimer) {
+      clearTimeout(ear.reconnectTimer);
+      ear.reconnectTimer = null;
+    }
     if (ear.child && ear.child.exitCode === null && ear.child.signalCode === null) ear.child.kill("SIGTERM");
     ear.echo?.stop();
   }
@@ -706,7 +861,9 @@ export class Voice {
   /** Starts a call's recorder and passes on what it hears. */
   private record(ear: OpenEar, recorder: Recorder, on: EarEvents): void {
     const child = spawn(recorder.argv[0], recorder.argv.slice(1), { stdio: ["ignore", "pipe", "pipe"] });
+    const firstReady = ear.child === null;
     ear.child = child;
+    if (firstReady) on.ready?.();
     let stderr = "";
     let failed = "";
     child.stderr?.on("data", (data: Buffer) => {
@@ -716,15 +873,40 @@ export class Voice {
       failed = describeError(error);
     });
     child.on("close", (code) => {
-      if (this.ear !== ear) return;
+      if (this.ear !== ear || ear.child !== child) return;
+      const why = failed || stderr.trim().split("\n").pop() || `${recorder.label} exited with code ${code}`;
+      if (!ear.reconnected && recorder.label === "pw-record") {
+        ear.reconnected = true;
+        ear.child = null;
+        this.opts.log.warn(`Voice: ${recorder.label} exited unexpectedly (${why}); reconnecting in ${EAR_RECONNECT_MS} ms`);
+        ear.reconnectTimer = setTimeout(() => {
+          ear.reconnectTimer = null;
+          if (this.ear !== ear) return;
+          const fallback =
+            (ear.echo?.running ? planRecorder(this.opts.resolveBin, undefined, ear.echo.target) : null) ??
+            (() => {
+              ear.echo?.stop();
+              ear.echo = null;
+              return planRecorder(this.opts.resolveBin, process.env.VIBEFORGE_VOICE_RECORDER);
+            })();
+          if (!fallback) {
+            this.ear = null;
+            on.closed(why);
+            return;
+          }
+          ear.segmenter.reset();
+          this.record(ear, fallback, on);
+        }, EAR_RECONNECT_MS);
+        ear.reconnectTimer.unref();
+        return;
+      }
       this.ear = null;
       ear.echo?.stop();
-      const why = failed || stderr.trim().split("\n").pop() || `${recorder.label} exited with code ${code}`;
       this.opts.log.warn(`Voice: the call's microphone closed: ${why}`);
       on.closed(why);
     });
     child.stdout?.on("data", (data: Buffer) => {
-      if (this.ear !== ear) return;
+      if (this.ear !== ear || ear.child !== child) return;
       if (ear.deaf || this.recording) {
         if (!ear.skipped) {
           ear.skipped = true;
@@ -753,7 +935,15 @@ export class Voice {
     const current = this.server;
     if (current && current.model === model && current.language === language && (!current.child || current.child.exitCode === null)) return current.ready;
     this.stopServer();
-    const server = { child: null as unknown as ChildProcess, port: 0, model, language, ready: Promise.resolve() };
+    const server: Server = {
+      child: null as unknown as ChildProcess,
+      port: 0,
+      model,
+      language,
+      ready: Promise.resolve(),
+      verifiedPid: 0,
+      verifiedPort: 0,
+    };
     server.ready = (async () => {
       server.port = await freePort();
       if (this.server !== server) throw new Error("whisper-server start cancelled.");
@@ -786,6 +976,8 @@ export class Voice {
             if (process.platform === "linux" && (!child.pid || !pidOwnsLoopbackPort(child.pid, server.port))) {
               throw new Error("whisper-server port is held by another process.");
             }
+            server.verifiedPid = child.pid ?? 0;
+            server.verifiedPort = server.port;
             this.opts.log.info(`Voice: whisper-server ready in ${((Date.now() - started) / 1000).toFixed(1)} s`);
             return;
           }
@@ -804,7 +996,7 @@ export class Voice {
     return server.ready;
   }
 
-  private ensureSherpaWorker(model: string, language: string): Promise<SherpaWorker> {
+  private ensureSherpaWorker(model: string, language: string, prompt = ""): Promise<SherpaWorker> {
     this.touchServer();
     const current = this.sherpaWorker;
     if (current && current.model === model && current.language === language && current.child.exitCode === null) {
@@ -824,11 +1016,39 @@ export class Voice {
     if (!spec) return Promise.reject(new Error(`sherpa-onnx model incomplete at ${model}`));
 
     this.stopServer();
+    let hotwordsDir: string | null = null;
+    let hotwordsFile: string | undefined;
+    if (spec.kind === "nemo_transducer" && prompt) {
+      const content = sherpaHotwordsContent(extractVocabularyTerms(prompt, 30));
+      if (content) {
+        try {
+          hotwordsDir = fs.mkdtempSync(path.join(os.tmpdir(), "vibeforge-hotwords-"));
+          hotwordsFile = path.join(hotwordsDir, "hotwords.txt");
+          fs.writeFileSync(hotwordsFile, content, { mode: 0o600 });
+        } catch {
+          if (hotwordsDir) fs.rmSync(hotwordsDir, { recursive: true, force: true });
+          hotwordsDir = null;
+          hotwordsFile = undefined;
+        }
+      }
+    }
+    const cleanupHotwords = () => {
+      if (!hotwordsDir) return;
+      const dir = hotwordsDir;
+      hotwordsDir = null;
+      fs.rmSync(dir, { recursive: true, force: true });
+    };
     const env: NodeJS.ProcessEnv = {
       ...process.env,
       ...(sherpa.libDir ? { LD_LIBRARY_PATH: [sherpa.libDir, process.env.LD_LIBRARY_PATH].filter(Boolean).join(":") } : {}),
     };
-    const payload = JSON.stringify({ ...spec, cApiLib: sherpa.cApiLib, language, threads: whisperThreads(os.cpus().length) });
+    const payload = JSON.stringify({
+      ...spec,
+      cApiLib: sherpa.cApiLib,
+      language,
+      threads: whisperThreads(os.cpus().length),
+      ...(hotwordsFile ? { hotwordsFile, hotwordsScore: 1.5, maxActivePaths: 4 } : {}),
+    });
     const child = spawn(python, sherpaWorkerArgs(payload), { env, stdio: ["pipe", "pipe", "pipe"] });
     let stderr = "";
     let stdoutBuf = "";
@@ -856,8 +1076,12 @@ export class Voice {
         nl = stdoutBuf.indexOf("\n");
       }
     });
-    child.on("error", (err) => failAll(new Error(describeError(err))));
+    child.on("error", (err) => {
+      cleanupHotwords();
+      failAll(new Error(describeError(err)));
+    });
     child.on("close", (code) => {
+      cleanupHotwords();
       if (this.sherpaWorker === worker) this.sherpaWorker = null;
       failAll(new Error(`sherpa-onnx worker exited (${code ?? "?"}): ${stderr.trim().split("\n").pop() ?? ""}`));
     });
@@ -894,13 +1118,15 @@ export class Voice {
       model,
       language,
       ready: Promise.resolve(),
+      readyDone: false,
+      hotwordsDir,
       queue: Promise.resolve(),
-      send: async (wav: Buffer) => {
-        const frame = Buffer.allocUnsafe(4 + wav.length);
-        frame.writeUInt32LE(wav.length, 0);
-        wav.copy(frame, 4);
+      send: async (pcm: Buffer, timeoutMs = TRANSCRIBE_TIMEOUT_MS) => {
+        const frame = Buffer.allocUnsafe(4 + pcm.length);
+        frame.writeUInt32LE(pcm.length, 0);
+        pcm.copy(frame, 4);
         await new Promise<void>((resolve, reject) => child.stdin!.write(frame, (err) => (err ? reject(err) : resolve())));
-        const line = await nextLine(TRANSCRIBE_TIMEOUT_MS);
+        const line = await nextLine(timeoutMs);
         const parsed = JSON.parse(line) as { ok?: boolean; text?: unknown; error?: unknown };
         if (!parsed.ok) throw new Error(`sherpa-onnx: ${String(parsed.error ?? "failed")}`);
         return typeof parsed.text === "string" ? parsed.text : "";
@@ -910,10 +1136,12 @@ export class Voice {
       const first = await nextLine(SERVER_READY_MS);
       const parsed = JSON.parse(first) as { ready?: boolean };
       if (!parsed.ready) throw new Error("sherpa-onnx worker did not report ready");
+      worker.readyDone = true;
       this.opts.log.info(`Voice: sherpa-onnx ready in ${((Date.now() - started) / 1000).toFixed(1)} s`);
     })();
     this.sherpaWorker = worker;
     worker.ready.catch(() => {
+      cleanupHotwords();
       if (this.sherpaWorker === worker) this.stopServer();
     });
     return worker.ready.then(() => worker);
@@ -930,29 +1158,55 @@ export class Voice {
   }
 
   private stopServer(): void {
+    this.liveAbort?.abort();
+    this.liveAbort = null;
     const server = this.server;
     this.server = null;
     if (server?.child && server.child.exitCode === null) server.child.kill("SIGTERM");
     const worker = this.sherpaWorker;
     this.sherpaWorker = null;
     if (worker?.child && worker.child.exitCode === null) worker.child.kill("SIGTERM");
+    if (worker?.hotwordsDir) {
+      fs.rmSync(worker.hotwordsDir, { recursive: true, force: true });
+      worker.hotwordsDir = null;
+    }
   }
 
-  private async viaServer(bin: string, model: string, language: string, pcm: Buffer, prompt: string): Promise<string> {
+  private async viaServer(
+    bin: string,
+    model: string,
+    language: string,
+    pcm: Buffer,
+    prompt: string,
+    timeoutMs = TRANSCRIBE_TIMEOUT_MS,
+    signal?: AbortSignal,
+  ): Promise<string> {
     await this.ensureServer(bin, model, language);
-    const server = this.server!;
-    if (process.platform === "linux" && (!server.child.pid || !pidOwnsLoopbackPort(server.child.pid, server.port))) {
-      this.stopServer();
-      throw new Error("whisper-server port is held by another process.");
+    const server = this.server;
+    if (!server || server.port <= 0 || !server.child || server.child.exitCode !== null) {
+      throw new Error("whisper-server is not running.");
+    }
+    if (
+      process.platform === "linux" &&
+      (server.child.pid !== server.verifiedPid || server.port !== server.verifiedPort)
+    ) {
+      if (!server.child.pid || !pidOwnsLoopbackPort(server.child.pid, server.port)) {
+        this.stopServer();
+        throw new Error("whisper-server port is held by another process.");
+      }
+      server.verifiedPid = server.child.pid;
+      server.verifiedPort = server.port;
     }
     const form = new FormData();
     form.append("file", new Blob([new Uint8Array(wavFile(pcm))], { type: "audio/wav" }), "speech.wav");
     form.append("response_format", "json");
     form.append("language", language);
     if (prompt) form.append("prompt", prompt);
+    const timeoutSignal = AbortSignal.timeout(timeoutMs);
+    const fetchSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
     this.serverUses += 1;
     try {
-      const response = await fetch(`http://127.0.0.1:${server.port}/inference`, { method: "POST", body: form, signal: AbortSignal.timeout(TRANSCRIBE_TIMEOUT_MS) });
+      const response = await fetch(`http://127.0.0.1:${server.port}/inference`, { method: "POST", body: form, signal: fetchSignal });
       if (!response.ok) throw new Error(`whisper-server answered ${response.status}`);
       const json = (await response.json()) as { text?: unknown; error?: unknown };
       if (typeof json.error === "string") throw new Error(`whisper-server: ${json.error}`);
@@ -963,7 +1217,15 @@ export class Voice {
     }
   }
 
-  private async viaCli(bin: string, model: string, language: string, pcm: Buffer, prompt: string, seconds?: number): Promise<string> {
+  private async viaCli(
+    bin: string,
+    model: string,
+    language: string,
+    pcm: Buffer,
+    prompt: string,
+    seconds?: number,
+    timeoutMs = TRANSCRIBE_TIMEOUT_MS,
+  ): Promise<string> {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vibeforge-voice-"));
     const file = path.join(dir, "speech.wav");
     try {
@@ -973,7 +1235,7 @@ export class Voice {
         this.cliRuns.set(child, dir);
         let stdout = "";
         let stderr = "";
-        const timer = setTimeout(() => child.kill("SIGKILL"), TRANSCRIBE_TIMEOUT_MS);
+        const timer = setTimeout(() => child.kill("SIGKILL"), timeoutMs);
         child.stdout?.on("data", (data: Buffer) => (stdout += data.toString()));
         child.stderr?.on("data", (data: Buffer) => (stderr = (stderr + data.toString()).slice(-4000)));
         child.on("error", reject);
@@ -989,34 +1251,43 @@ export class Voice {
     }
   }
 
-  private async viaSherpa(model: string, language: string, pcm: Buffer): Promise<{ via: string; raw: string }> {
+  private async viaSherpa(model: string, language: string, pcm: Buffer, prompt = "", timeoutMs = TRANSCRIBE_TIMEOUT_MS): Promise<{ via: string; raw: string }> {
     const sherpa = this.sherpa();
     if (!sherpa.cli) throw new Error("sherpa-onnx is not installed. Settings → Voice can download it.");
-    const wav = wavFile(pcm);
     let worker: SherpaWorker | null = null;
     try {
-      worker = await this.ensureSherpaWorker(model, language);
+      worker = await this.ensureSherpaWorker(model, language, prompt);
     } catch {
       worker = null;
     }
     if (worker) {
       this.serverUses += 1;
       try {
-        const job = worker.queue.then(() => worker!.send(wav));
+        const job = worker.queue.then(() => worker!.send(pcm, timeoutMs));
         worker.queue = job.then(
           () => undefined,
           () => undefined,
         );
         return { via: "sherpa-onnx", raw: await job };
+      } catch (error) {
+        this.opts.log.warn(`Voice: sherpa-onnx worker failed (${describeError(error).split("\n")[0]}), falling back to sherpa-onnx-offline`);
+        this.stopServer();
       } finally {
         this.serverUses -= 1;
         this.touchServer();
       }
     }
-    return { via: "sherpa-onnx-offline", raw: await this.viaSherpaCli(sherpa, model, language, wav) };
+    return { via: "sherpa-onnx-offline", raw: await this.viaSherpaCli(sherpa, model, language, wavFile(pcm), prompt, timeoutMs) };
   }
 
-  private async viaSherpaCli(sherpa: SherpaRuntime, model: string, language: string, wav: Buffer): Promise<string> {
+  private async viaSherpaCli(
+    sherpa: SherpaRuntime,
+    model: string,
+    language: string,
+    wav: Buffer,
+    prompt = "",
+    timeoutMs = TRANSCRIBE_TIMEOUT_MS,
+  ): Promise<string> {
     const spec = resolveSherpaModel(model, fs.readdirSync(model));
     if (!spec) throw new Error(`The ONNX model at ${path.basename(model)} is incomplete.`);
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vibeforge-voice-"));
@@ -1025,17 +1296,17 @@ export class Voice {
       ...process.env,
       ...(sherpa.libDir ? { LD_LIBRARY_PATH: [sherpa.libDir, process.env.LD_LIBRARY_PATH].filter(Boolean).join(":") } : {}),
     };
-    try {
-      fs.writeFileSync(file, wav, { mode: 0o600 });
-      return await new Promise<string>((resolve, reject) => {
-        const child = spawn(sherpa.cli!, sherpaCliArgs(spec, { wavFile: file, language, threads: whisperThreads(os.cpus().length) }), {
-          env,
-          stdio: ["ignore", "pipe", "pipe"],
-        });
+    const runCli = (hotwordsFile?: string) =>
+      new Promise<string>((resolve, reject) => {
+        const child = spawn(
+          sherpa.cli!,
+          sherpaCliArgs(spec, { wavFile: file, language, threads: whisperThreads(os.cpus().length), hotwordsFile }),
+          { env, stdio: ["ignore", "pipe", "pipe"] },
+        );
         this.cliRuns.set(child, dir);
         let stdout = "";
         let stderr = "";
-        const timer = setTimeout(() => child.kill("SIGKILL"), TRANSCRIBE_TIMEOUT_MS);
+        const timer = setTimeout(() => child.kill("SIGKILL"), timeoutMs);
         child.stdout?.on("data", (data: Buffer) => (stdout += data.toString()));
         child.stderr?.on("data", (data: Buffer) => (stderr = (stderr + data.toString()).slice(-8000)));
         child.on("error", reject);
@@ -1046,6 +1317,24 @@ export class Voice {
           else reject(new Error(`sherpa-onnx-offline ${signal ? `was stopped (${signal})` : `exited with code ${code}`}: ${stderr.trim().split("\n").pop() ?? ""}`));
         });
       });
+    try {
+      fs.writeFileSync(file, wav, { mode: 0o600 });
+      let hotwordsFile: string | undefined;
+      if (spec.kind === "nemo_transducer" && prompt) {
+        const content = sherpaHotwordsContent(extractVocabularyTerms(prompt, 30));
+        if (content) {
+          hotwordsFile = path.join(dir, "hotwords.txt");
+          fs.writeFileSync(hotwordsFile, content, { mode: 0o600 });
+        }
+      }
+      if (hotwordsFile) {
+        try {
+          return await runCli(hotwordsFile);
+        } catch {
+          return await runCli(undefined);
+        }
+      }
+      return await runCli(undefined);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -1129,6 +1418,7 @@ export class Voice {
       .finally(() => {
         if (sherpaArchive) fs.rmSync(sherpaArchive, { force: true });
         this.download = null;
+        this.invalidateCache();
         this.opts.changed();
       });
   }

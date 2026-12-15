@@ -73,6 +73,9 @@ function handlers(ctx: MainContext, parts: IpcParts): Handlers {
   if (security && remote) {
     security.addRemoteScreenCloser((reason) => remote.closeAllScreens(reason));
   }
+  const readVoiceMetrics = () => (typeof call.getVoiceMetrics === "function" ? call.getVoiceMetrics() : null);
+  ctx.voiceMetrics = readVoiceMetrics;
+  ctx.service?.orchestratorVoiceMetrics?.(readVoiceMetrics);
   const requireSecurity = (): SecurityController => {
     if (!security) throw new Error("Not allowed.");
     return security;

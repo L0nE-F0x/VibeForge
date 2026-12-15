@@ -192,39 +192,57 @@ export async function inspectOrchestratorStep(deps: InspectDeps, step: Orchestra
       return workspaceTree(ws.name, ws.path, treeMatch && !/^tree$/i.test(treeMatch) ? treeMatch : "", protectedPaths);
     }
 
-    const [branchOut, statusOut, logOut, statOut] = await Promise.all([
-      gitIn(["rev-parse", "--abbrev-ref", "HEAD"], ws.path),
-      gitIn(["status", "--short"], ws.path),
-      gitIn(["log", "-n", "5", "--oneline"], ws.path),
-      gitIn(["diff", "--stat"], ws.path),
-    ]);
+    const asksGit = /\b(?:status|diff|log|files|tree|commits?|branch(?:es)?)\b/i.test(step.prompt);
+    const wantedRaw = (step.folder || (!asksGit ? step.prompt : "")).trim();
+    const fileOnly = Boolean(step.folder?.trim() && !asksGit);
     const parts: string[] = [`Workspace "${ws.name}" (${tildify(ws.path)})`];
-    if (branchOut.code === 0 && branchOut.stdout.trim()) parts.push(`Branch: ${branchOut.stdout.trim()}`);
-    if (/\bbranch(?:es)?\b/i.test(step.prompt)) {
-      const list = await deps.workspaces.listBranches(ws.id).catch(() => null);
-      if (list?.branches.length) {
+    let branchName = "";
+    let statusLines: string[] = [];
+    let statusOk = false;
+
+    if (!fileOnly) {
+      const wantsBranches = /\bbranch(?:es)?\b/i.test(step.prompt);
+      const wantsDiff = /\bdiff\b/i.test(step.prompt);
+      const [statusOut, logOut, statOut, entries, branchList, fullDiff] = await Promise.all([
+        gitIn(["status", "--short", "--branch"], ws.path),
+        gitIn(["log", "-n", "5", "--oneline"], ws.path),
+        gitIn(["diff", "--stat"], ws.path),
+        fs.promises
+          .readdir(ws.path, { withFileTypes: true })
+          .then((list) => list.filter((e) => !e.name.startsWith(".")).slice(0, 40).map((e) => (e.isDirectory() ? `${e.name}/` : e.name)))
+          .catch(() => [] as string[]),
+        wantsBranches ? deps.workspaces.listBranches(ws.id).catch(() => null) : Promise.resolve(null),
+        wantsDiff ? gitIn(["diff"], ws.path) : Promise.resolve(null),
+      ]);
+      if (statusOut.code === 0) {
+        statusOk = true;
+        const rawLines = statusOut.stdout.split("\n").filter(Boolean);
+        const header = rawLines[0]?.startsWith("## ") ? rawLines.shift() ?? "" : "";
+        if (header) {
+          const body = header.slice(3).trim();
+          const noCommits = /^No commits yet on (.+)$/i.exec(body);
+          if (noCommits) branchName = noCommits[1].trim();
+          else if (body.startsWith("HEAD (no branch)")) branchName = "HEAD";
+          else branchName = body.split("...")[0].trim();
+        }
+        statusLines = rawLines;
+      }
+      if (branchName) parts.push(`Branch: ${branchName}`);
+      if (branchList?.branches.length) {
         parts.push(
-          `Local branches:\n${list.branches
+          `Local branches:\n${branchList.branches
             .slice(0, 40)
             .map((b) => `- ${b.name}${b.current ? " (current)" : ""}${b.checkout ? ` [checked out: ${tildify(b.checkout)}]` : ""} (${b.commit})`)
             .join("\n")}`,
         );
       }
+      if (statusOk) parts.push(`Git status:\n${statusLines.join("\n") || "(clean)"}`);
+      if (statOut.code === 0 && statOut.stdout.trim()) parts.push(`Uncommitted diff stat:\n${statOut.stdout.trim()}`);
+      if (fullDiff && fullDiff.code === 0 && fullDiff.stdout.trim()) parts.push(`Git diff:\n${fullDiff.stdout.slice(0, 6000)}`);
+      if (logOut.code === 0 && logOut.stdout.trim()) parts.push(`Recent commits:\n${logOut.stdout.trim()}`);
+      if (entries.length) parts.push(`Top-level files: ${entries.join(", ")}`);
     }
-    if (statusOut.code === 0) parts.push(`Git status:\n${statusOut.stdout.trim() || "(clean)"}`);
-    if (statOut.code === 0 && statOut.stdout.trim()) parts.push(`Uncommitted diff stat:\n${statOut.stdout.trim()}`);
-    if (/\bdiff\b/i.test(step.prompt)) {
-      const fullDiff = await gitIn(["diff"], ws.path);
-      if (fullDiff.code === 0 && fullDiff.stdout.trim()) parts.push(`Git diff:\n${fullDiff.stdout.slice(0, 6000)}`);
-    }
-    if (logOut.code === 0 && logOut.stdout.trim()) parts.push(`Recent commits:\n${logOut.stdout.trim()}`);
-    const entries = await fs.promises
-      .readdir(ws.path, { withFileTypes: true })
-      .then((list) => list.filter((e) => !e.name.startsWith(".")).slice(0, 40).map((e) => (e.isDirectory() ? `${e.name}/` : e.name)))
-      .catch(() => [] as string[]);
-    if (entries.length) parts.push(`Top-level files: ${entries.join(", ")}`);
 
-    const wantedRaw = (step.folder || (!/\b(?:status|diff|log|files|tree|commits?|branch(?:es)?)\b/i.test(step.prompt) ? step.prompt : "")).trim();
     if (wantedRaw) {
       const parsed = parseFileAndRange(wantedRaw);
       const rel = parsed.file.replace(/\\/g, "/");
@@ -243,26 +261,30 @@ export async function inspectOrchestratorStep(deps: InspectDeps, step: Orchestra
         parts.push(`File ${parsed.file}: [skipped sensitive credential/env file]`);
       } else {
         const safeFile = realInside(ws.path, path.resolve(ws.path, parsed.file));
-        const read = safeFile ? readBoundedInspectText(safeFile, parsed.range) : null;
+        const read = safeFile ? await readBoundedInspectText(safeFile, parsed.range) : null;
         if (read && "text" in read) parts.push(`File ${wantedRaw}:\n${read.text}`);
         else if (read) parts.push(`File ${parsed.file}: [skipped ${read.reason}]`);
       }
     }
-    const cleanStatus = statusOut.code === 0 && statusOut.stdout.trim() ? `${statusOut.stdout.trim().split("\n").length} modified/untracked` : "clean";
-    return { summary: `${ws.name}: ${branchOut.stdout.trim() || "folder"} (${cleanStatus})`, details: parts.join("\n\n") };
+    if (fileOnly) return { summary: `${ws.name}: ${wantedRaw}`, details: parts.join("\n\n") };
+    const cleanStatus = statusOk && statusLines.length ? `${statusLines.length} modified/untracked` : "clean";
+    return { summary: `${ws.name}: ${branchName || "folder"} (${cleanStatus})`, details: parts.join("\n\n") };
   }
   return { summary: "Nothing found to inspect.", details: "No matching workspace, running CLI, entity, or copy was found." };
 }
 
 async function inspectProblems(deps: InspectDeps): Promise<{ summary: string; details: string }> {
   const sections: string[] = [];
-  const waitingPrompts: string[] = [];
-  for (const session of deps.core.listLive()) {
-    if (!isCodingCli(session) || session.working) continue;
-    const screen = deps.core.options.host.screen ? await deps.core.options.host.screen(session.ptyId).catch(() => "") : "";
-    const waiting = screen ? detectWaitingPrompt(screen) : null;
-    if (waiting) waitingPrompts.push(`- ${session.program || session.title} (${session.ptyId}): "${waiting}"`);
-  }
+  const idleClis = deps.core.listLive().filter((session) => isCodingCli(session) && !session.working);
+  const waitingPrompts = (
+    await Promise.all(
+      idleClis.map(async (session) => {
+        const screen = deps.core.options.host.screen ? await deps.core.options.host.screen(session.ptyId).catch(() => "") : "";
+        const waiting = screen ? detectWaitingPrompt(screen) : null;
+        return waiting ? `- ${session.program || session.title} (${session.ptyId}): "${waiting}"` : null;
+      }),
+    )
+  ).filter((line): line is string => line !== null);
   if (waitingPrompts.length) sections.push(`Waiting for user prompt (${waitingPrompts.length}):\n${waitingPrompts.join("\n")}`);
 
   const routines = deps.routines?.listRoutines() ?? [];
@@ -309,9 +331,9 @@ async function compareCopies(deps: InspectDeps): Promise<{ summary: string; deta
   const copies = deps.copies.list();
   if (!copies.length) return { summary: "No copies waiting for review.", details: "There are no review copies to compare." };
   const fileOwners = new Map<string, string[]>();
+  const diffs = await Promise.all(copies.map(async (copy) => ({ copy, diff: await deps.copies.diff(copy.id).catch(() => "") })));
   const lines: string[] = [];
-  for (const copy of copies) {
-    const diff = await deps.copies.diff(copy.id).catch(() => "");
+  for (const { copy, diff } of diffs) {
     const files = diffFilePaths(diff);
     for (const file of files) fileOwners.set(file, [...(fileOwners.get(file) ?? []), copy.name]);
     lines.push(`- ${copy.name} (${copy.branch}): ${files.length} file${files.length === 1 ? "" : "s"}${files.length ? ` [${files.slice(0, 12).join(", ")}${files.length > 12 ? ", …" : ""}]` : ""}`);
@@ -364,7 +386,7 @@ async function searchWorkspace(name: string, wsPath: string, query: string, prot
         if (entry.isDirectory()) await walk(full, depth + 1);
         else if (entry.isFile()) {
           const safe = realInside(wsPath, full);
-          const read = safe ? readBoundedInspectText(safe) : null;
+          const read = safe ? await readBoundedInspectText(safe) : null;
           if (read && "text" in read) {
             const lines = read.text.split("\n");
             for (let i = 0; i < lines.length && hits.length < 40; i += 1) {
@@ -568,15 +590,26 @@ export async function lookupOrchestrator(deps: InspectDeps, query: string): Prom
     );
   }
 
-  for (const ws of workspaces) {
-    if (!isDirectory(ws.path)) continue;
-    const branchOut = await gitIn(["branch", "--format=%(refname:short)"], ws.path);
-    const branches = branchOut.code === 0 ? branchOut.stdout.split("\n").map((b) => b.trim()).filter(Boolean) : [];
-    const hitBranches = branches.filter((b) => matches(b) || anyToken(b));
-    if (matches(`${ws.name} ${ws.path}`) || hitBranches.length > 0) {
-      lines.push(`- Workspace "${ws.name}" (${tildify(ws.path)})${hitBranches.length ? `: matching branches [${hitBranches.slice(0, 8).join(", ")}]` : ""}`);
-    }
-  }
+  const dirWorkspaces = workspaces.filter((ws) => isDirectory(ws.path));
+  const wsResults: Array<string | null> = new Array(dirWorkspaces.length).fill(null);
+  const concurrency = Math.min(6, Math.max(1, dirWorkspaces.length));
+  let cursor = 0;
+  await Promise.all(
+    Array.from({ length: concurrency }, async () => {
+      while (cursor < dirWorkspaces.length) {
+        const idx = cursor;
+        cursor += 1;
+        const ws = dirWorkspaces[idx];
+        const branchOut = await gitIn(["branch", "--format=%(refname:short)"], ws.path);
+        const branches = branchOut.code === 0 ? branchOut.stdout.split("\n").map((b) => b.trim()).filter(Boolean) : [];
+        const hitBranches = branches.filter((b) => matches(b) || anyToken(b));
+        if (matches(`${ws.name} ${ws.path}`) || hitBranches.length > 0) {
+          wsResults[idx] = `- Workspace "${ws.name}" (${tildify(ws.path)})${hitBranches.length ? `: matching branches [${hitBranches.slice(0, 8).join(", ")}]` : ""}`;
+        }
+      }
+    }),
+  );
+  for (const line of wsResults) if (line) lines.push(line);
 
   const roots = new Set<string>([path.resolve(expandHome(deps.projectsFolder())), path.join(os.homedir(), "Projects")]);
   const byPath = raw.includes("/");

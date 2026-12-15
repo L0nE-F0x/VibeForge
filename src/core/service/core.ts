@@ -11,7 +11,7 @@ import { normalizeSecuritySettings } from "../../shared/security.js";
 import type { SettingsPatch } from "../../shared/api.js";
 import { isDirectory, readJson, readText, writeFileAtomic } from "../fsx.js";
 import { scrubRunDir, scrubSecrets } from "../secret-scrub.js";
-import { diffSince, dirtyFiles, leaveOutUntouched, summarizeSnapshot, type DirtyFiles } from "../vcs.js";
+import { diffSince, dirtyFiles, gitMetadataHint, leaveOutUntouched, summarizeSnapshot, type DirtyFiles } from "../vcs.js";
 import { applyUndoRestore, isRunInCopy, markLateEndTried, needsLateEndSnapshot, removeRunSnapshots, takeEndSnapshot, takeStartSnapshot, type RestoreUndoData, type RunRestoreUndoResult } from "../snapshots.js";
 import { buildPreamble } from "../preamble.js";
 import { allocateRunDir, RUN_FILES } from "../runs.js";
@@ -842,6 +842,9 @@ export class ServiceCore {
     };
     const captureStartSnapshot = async () => {
       if (isRunInCopy(input.cwd, this.options.dataRoot)) return;
+      // No cached inventory here. A workspace can have gained a repository since planning.
+      // A slow or inconclusive lookup falls through to normal snapshotting.
+      if ((await gitMetadataHint(input.cwd, 25)) === false) return "plain";
       await takeStartSnapshot({
         cwd: input.cwd,
         runId: id,
@@ -850,8 +853,8 @@ export class ServiceCore {
         onWarn: (message) => this.options.host.logWarn?.(message),
       });
     };
-    await Promise.all([captureStartGit(), captureStartSnapshot()]);
-    this.dirtyAtStart.set(id, dirtyFiles(input.cwd).catch(() => null));
+    const [, snapshot] = await Promise.all([captureStartGit(), captureStartSnapshot()]);
+    this.dirtyAtStart.set(id, snapshot === "plain" ? Promise.resolve(null) : dirtyFiles(input.cwd).catch(() => null));
     const meta: RunMeta = {
       id,
       origin: input.origin,

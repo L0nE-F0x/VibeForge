@@ -1,11 +1,13 @@
 // Deterministic 0ms local reflex parser for crisp, unambiguous single-intent Viby commands
-// (slash commands, Go/Cancel on a waiting plan, Undo, Mark reviewed, Remember, and deep-link navigation).
+// (slash commands, Go/Cancel on a waiting plan, Undo, Mark reviewed, Remember, deep-link navigation,
+// workbench actions, instant settings toggles, diagnostics/inventory, and scoped Computer Use).
 // Pure and Node-free so desktop, voice calls, and phone companion share identical reflex logic.
 
-import { validateKeyCombo } from "./computer-use.js";
+import { parseComputerCoordinates, validateKeyCombo } from "./computer-use.js";
+import { cleanQuery, fuzzyMatchName, numbersMatch, squashName } from "./orchestrator-fuzzy.js";
 import { discussionOnly, exactItem, namedWorker, requestBody } from "./orchestrator-intent.js";
+import { normalizeSettingsSection } from "./orchestrator-settings.js";
 import { planAnswer } from "./plan-answer.js";
-import { cleanQuery, fuzzyMatchName } from "./orchestrator-fuzzy.js";
 import type { Looking, OrchestratorStepKind, PlanContext } from "./orchestrator.js";
 
 export interface ReflexRawStep {
@@ -29,36 +31,28 @@ export type LocalReflex =
   | { kind: "answer"; text: string }
   | {
       kind: "steps";
-      tag: "show" | "undo" | "reviewed" | "remember" | "stop-all" | "diagnostics" | "trust" | "routine-pause" | "theme" | "start" | "task" | "computer" | "windows";
+      tag:
+        | "show"
+        | "undo"
+        | "reviewed"
+        | "remember"
+        | "stop-all"
+        | "diagnostics"
+        | "trust"
+        | "routine-pause"
+        | "routine"
+        | "theme"
+        | "settings"
+        | "workbench"
+        | "read"
+        | "stop"
+        | "start"
+        | "task"
+        | "computer"
+        | "windows";
       label: string;
       rawSteps: ReflexRawStep[];
     };
-
-const squash = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, "");
-
-const SETTINGS_SECTIONS = new Set([
-  "appearance",
-  "security",
-  "rail",
-  "defaults",
-  "together",
-  "orchestrator",
-  "local",
-  "computer-use",
-  "voice",
-  "notifications",
-  "phone",
-  "sync",
-  "tray",
-  "sounds",
-  "usage",
-  "engines",
-  "computer",
-  "files",
-  "storage",
-  "updates",
-  "help",
-]);
 
 const AGENT_TABS = new Set(["chats", "brief", "memory", "skills", "folders", "runs", "settings"]);
 
@@ -89,26 +83,50 @@ const VIEW_ALIASES: Record<string, string> = {
   setting: "settings",
 };
 
-function findMatch<T>(query: string, items: readonly T[], nameOf: (item: T) => string[], byWord = false): T | null {
+const POLITE_PREFIX = /^(?:(?:can|could|would|will)\s+you)(?:\s+please)?\s+/i;
+const TEMPORAL_OR_CONDITIONAL = /\b(?:when|after|before|until|once|later|tomorrow|unless|if|or|except|instead|without|but)\b/i;
+
+function stripPolitePrefix(body: string): { body: string; polite: boolean } {
+  const m = POLITE_PREFIX.exec(body);
+  if (!m) return { body, polite: false };
+  return { body: body.slice(m[0].length).trim(), polite: true };
+}
+
+function findMatch<T>(query: string, items: readonly T[], nameOf: (item: T) => string[]): T | null {
+  if (!items.length) return null;
   const cleaned = cleanQuery(query);
-  const wanted = squash(cleaned);
+  const wanted = squashName(cleaned);
   if (!wanted) return null;
-  const exact = items.filter((item) => nameOf(item).some((n) => n && squash(n) === wanted));
-  if (exact.length === 1) return exact[0];
-  if (exact.length > 1) return null;
-  const starts = items.filter((item) => nameOf(item).some((n) => n && squash(n).startsWith(wanted)));
-  if (starts.length === 1) return starts[0];
-  if (starts.length > 1) return null;
-  if (wanted.length >= 3) {
-    const contains = items.filter((item) => nameOf(item).some((n) => n && squash(n).includes(wanted)));
-    if (contains.length === 1) return contains[0];
+  const numbered = /\p{Nd}/u.test(cleaned);
+  // Rank each item once, even when several aliases of the same CLI match. Never let
+  // an incomplete number ("stop pty-2" vs "pty-20") or a single initial pick a target.
+  let best = 0;
+  let match: T | null = null;
+  for (const item of items) {
+    let rank = 0;
+    for (const raw of nameOf(item)) {
+      if (!raw || (numbered && !numbersMatch(cleaned, cleanQuery(raw)))) continue;
+      const name = squashName(raw);
+      if (name === wanted) {
+        rank = 3;
+        break;
+      }
+      if (wanted.length >= 3 && name.includes(wanted)) rank = Math.max(rank, name.startsWith(wanted) ? 2 : 1);
+    }
+    if (rank > best) {
+      best = rank;
+      match = item;
+    } else if (rank === best) {
+      if (best === 3) return null;
+      match = null;
+    }
   }
-  return fuzzyMatchName(cleaned, items, nameOf, byWord);
+  return best ? match : fuzzyMatchName(cleaned, items, nameOf);
 }
 
 function buildShowStep(rawTarget: string, context: PlanContext, looking?: Looking | null): { step: ReflexRawStep; label: string } | null {
   const cleaned = rawTarget
-    .replace(/^(?:the|my)\s+/i, "")
+    .replace(/^(?:the|my|die|der|das|los|las|les|os|as)\s+/i, "")
     .replace(/\s+(?:workspace|view|panel|page|tab|section|settings)$/i, (m) => (m.toLowerCase().includes("settings") ? " settings" : ""))
     .trim();
   if (!cleaned) return null;
@@ -122,20 +140,8 @@ function buildShowStep(rawTarget: string, context: PlanContext, looking?: Lookin
   // "<section> settings" or "settings <section>"
   const settingsMatch = /^(?:settings\s+(.+)|(.+?)\s+settings)$/i.exec(cleaned);
   if (settingsMatch) {
-    const rawSec = (settingsMatch[1] || settingsMatch[2] || "").trim().toLowerCase().replace(/\s+/g, "-");
-    const sec =
-      rawSec === "viby"
-        ? "orchestrator"
-        : rawSec === "agenttalk" || rawSec === "agent-talk" || rawSec === "agents-together"
-          ? "together"
-          : rawSec === "privacy" || rawSec === "streamer" || rawSec === "streamer-mode" || rawSec === "security-privacy"
-            ? "security"
-            : rawSec === "local-ai"
-              ? "local"
-              : rawSec === "computeruse"
-                ? "computer-use"
-                : rawSec;
-    if (SETTINGS_SECTIONS.has(sec)) {
+    const sec = normalizeSettingsSection(settingsMatch[1] || settingsMatch[2] || "");
+    if (sec) {
       return {
         step: { kind: "show", target: "settings", options: `section=${sec}` },
         label: `Settings · ${sec}`,
@@ -145,7 +151,7 @@ function buildShowStep(rawTarget: string, context: PlanContext, looking?: Lookin
 
   // "<agent>'s <tab>" or "<agent> <tab>"
   const agentTabMatch = /^(.+?)(?:'s|’s)?\s+(chats|brief|memory|skills|folders|runs|settings)$/i.exec(cleaned);
-  if (agentTabMatch && !VIEW_ALIASES[squash(cleaned)]) {
+  if (agentTabMatch && !VIEW_ALIASES[squashName(cleaned)]) {
     const agent = findMatch(agentTabMatch[1], context.agents ?? [], (a) => [a.id, a.name]);
     const tab = agentTabMatch[2].toLowerCase();
     if (agent && AGENT_TABS.has(tab)) {
@@ -157,8 +163,8 @@ function buildShowStep(rawTarget: string, context: PlanContext, looking?: Lookin
   }
 
   // Exact or unambiguous view name
-  const viewKey = squash(cleaned);
-  if (VIEW_ALIASES[viewKey]) {
+  const viewKey = squashName(cleaned);
+  if (Object.hasOwn(VIEW_ALIASES, viewKey)) {
     const label = cleaned[0].toUpperCase() + cleaned.slice(1);
     return { step: { kind: "show", target: VIEW_ALIASES[viewKey] }, label };
   }
@@ -188,18 +194,46 @@ function buildShowStep(rawTarget: string, context: PlanContext, looking?: Lookin
   return null;
 }
 
+const MULTILINGUAL_RUNNING =
+  /^(?:was läuft|was laeuft|qué está corriendo|que esta corriendo|qué está en ejecución|que esta en ejecucion|qu['’]est-ce qui tourne|qu['’]est-ce qui est en cours|o que está rodando|o que esta rodando|何が動いてる|何が実行中|什么在运行|正在运行什么)(?:\s*(?:gerade|ahora|maintenant|agora))?$/i;
+
+const WHO_IS_WORKING = /^(?:who(?:'s|’s| is) working(?: right now)?|which clis are working(?: right now)?)$/i;
+const COPIES_OR_CHATS_Q = /^(?:(?:list|show|name) (?:my |the |all )?|what |how many )(copies|chats)(?: do i have| are available| are there)?$/i;
+
 export function inventoryQuestion(text: string): string | undefined {
-  const question = requestBody(text).toLowerCase().replace(/[?!.]+$/, "").trim();
-  if (/^(?:what(?:'s|’s| is) running(?: right now)?|(?:list|show) (?:my |the )?(?:running|active) clis)$/.test(question)) return "running";
-  return /^(?:(?:list|name) (?:my |the |all )?|what )(workspaces|agents|routines|clis|skills|tasks)(?: do i have| are available)?$/.exec(question)?.[1];
+  return inventoryKind(stripPolitePrefix(requestBody(text)).body.toLowerCase().replace(/[?!.。？]+$/u, "").trim());
+}
+
+function inventoryKind(question: string): string | undefined {
+  if (
+    /^(?:what(?:'s|’s| is) running(?: right now)?|(?:list|show) (?:my |the )?(?:running|active) clis)$/.test(question) ||
+    WHO_IS_WORKING.test(question) ||
+    MULTILINGUAL_RUNNING.test(question)
+  ) {
+    return "running";
+  }
+  return /^(?:(?:list|name) (?:my |the |all )?|what |how many )(workspaces|agents|routines|clis|skills|tasks)(?: do i have| are available| are there)?$/.exec(question)?.[1];
 }
 
 /** Only short, self-contained questions. Do not send terminal content or task bodies to speech. */
-function inventory(body: string, context: PlanContext): string | null {
+function inventory(question: string, context: PlanContext): string | null {
   const list = (what: string, names: string[]) =>
     names.length ? `${what} (${names.length}): ${names.slice(0, 12).join(", ")}${names.length > 12 ? ` and ${names.length - 12} more` : ""}.` : `No ${what.toLowerCase()}.`;
   if (context.unreadable?.length) return null;
-  switch (inventoryQuestion(body)) {
+  if (WHO_IS_WORKING.test(question)) {
+    return list("Working CLIs", context.running.filter((r) => r.working).map((r) => `${r.engine} in ${r.workspace}`));
+  }
+  const extraMatch = COPIES_OR_CHATS_Q.exec(question);
+  if (extraMatch) {
+    if (extraMatch[1] === "copies" && context.copies !== undefined) {
+      return list("Copies", context.copies.map((c) => `${c.name} (${c.workspace})`));
+    }
+    if (extraMatch[1] === "chats" && context.chats !== undefined) {
+      return list("Chats", context.chats.map((c) => `${c.title} (${c.engine})`));
+    }
+    return null;
+  }
+  switch (inventoryKind(question)) {
     case "running": return list("Open CLIs", context.running.map(r => `${r.engine} in ${r.workspace} (${r.working ? "working" : r.waiting ? "waiting for input" : "quiet"})`));
     case "clis": return list("Available CLIs", context.engines.filter(e => e.available).map(e => e.label));
     case "workspaces": return list("Workspaces", context.workspaces.map(w => w.name));
@@ -223,11 +257,212 @@ function launchWorkspace(target: string, workspaces: PlanContext["workspaces"]) 
   }
 }
 
+const ORDINAL_MAP: Record<string, string> = {
+  first: "1",
+  "1st": "1",
+  second: "2",
+  "2nd": "2",
+  third: "3",
+  "3rd": "3",
+  fourth: "4",
+  "4th": "4",
+  fifth: "5",
+  "5th": "5",
+  last: "last",
+};
+
+const WORKSPACE_WORDS = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
+
+function parseWorkspaceNumber(raw: string): number {
+  const n = Number(raw);
+  if (Number.isInteger(n) && n >= 1 && n <= 10) return n;
+  const idx = WORKSPACE_WORDS.indexOf(raw.toLowerCase());
+  return idx >= 0 ? idx + 1 : 0;
+}
+
+const VAGUE_TYPE_WORD = /^(?:this|that|it|something|anything|here|there|my|the)$/i;
+const COMPUTER_PREFIX = /^(?:focus|switch to|scroll|press|type|click|double[ -]click|right[ -]click|move|maximize|maximise|fullscreen|unfullscreen|toggle fullscreen|close)\b/i;
+
+/** Only quoted text and labels are literals. Everything else still goes through the single-command guards. */
+function computerSyntax(body: string): string {
+  if (!/^(?:type|click|double[ -]click|right[ -]click) /i.test(body)) return body;
+  return body.replace(/"[^"“”\r\n]*"|“[^"“”\r\n]*”/g, "_");
+}
+
+function namedWindow(name: string): boolean {
+  return /[\p{L}\p{N}]/u.test(name) && !VAGUE_TYPE_WORD.test(name) &&
+    !/^(?:current|active|focused|other|next|previous|last|any|all|a|an|window)$/i.test(name);
+}
+
+function controlLabel(raw: string): string | null {
+  const quoted = /^["“]([^"“”\x00-\x1f]{1,100})["”]$/.exec(raw);
+  if (quoted) {
+    const label = quoted[1].trim();
+    // A hash suffix is reserved by parseComputerLabel. A quoted literal must not select another control.
+    return label && !/\S#(?:[1-9]\d{0,2}|last)$/i.test(label) ? label : null;
+  }
+  if (!/^[\p{L}\p{N}][\p{L}\p{N} _./+:'&-]{0,59}$/u.test(raw) || VAGUE_TYPE_WORD.test(raw) || parseComputerCoordinates(raw)) return null;
+  if (/\b(?:in|on|into|near|at|please|while)\b/i.test(raw) && !/^(?:(?:sign|log) in|turn on)$/i.test(raw)) return null;
+  return raw;
+}
+
+/** Share the same explicit selectors between a click and click-to-focus before typing. */
+function controlTarget(input: string): { label: string; option: string } | null {
+  const raw = input.trim();
+  const selector = /^(?:(?:the )?(first|second|third|fourth|fifth|last|1st|2nd|3rd|4th|5th)|the (top|bottom|leftmost|rightmost)) (.+)$/i.exec(raw);
+  if (selector) {
+    const label = controlLabel(selector[3]);
+    const option = selector[1] ? "nth=" + ORDINAL_MAP[selector[1].toLowerCase()] : "pos=" + selector[2].toLowerCase().replace(/most$/, "");
+    return label ? { label, option } : null;
+  }
+  const name = raw.replace(/^the /i, "");
+  const near = /^("[^"]+"|“[^”]+”|[^"“”]+?) near (.+)$/i.exec(name);
+  const label = controlLabel(near ? near[1].trim() : name);
+  if (!label) return null;
+  if (!near) return { label, option: "" };
+  const anchor = controlLabel(near[2].trim());
+  // parseOptions splits at commas and semicolons and removes surrounding quotes.
+  return anchor && !/[,;]|^'|'$/.test(anchor) ? { label, option: "near=" + anchor } : null;
+}
+
+function directComputerAction(body: string): LocalReflex | null {
+  if (!COMPUTER_PREFIX.test(body)) return null;
+
+  // Handle trailing `and press enter` / `and hit enter` / `and submit` ONLY for `type` commands.
+  let submit = false;
+  let core = body;
+  if (/^type\s+/i.test(body)) {
+    const subMatch = /^(.+?)\s+and\s+(?:(?:press|hit)\s+(?:enter|return)|submit)$/i.exec(body);
+    if (subMatch) {
+      core = subMatch[1].trim();
+      submit = true;
+    }
+  }
+  const syntax = computerSyntax(core);
+  if (/[,;?!"“”\r\n]|\b(?:and|then|also|while|not|never|don['’]?t)\b/i.test(syntax) || TEMPORAL_OR_CONDITIONAL.test(syntax)) return null;
+
+  const focus = /^(?:focus|switch to) (?:the )?(?:window (?:named )?(.+)|(.+?) window)$/i.exec(core);
+  if (focus) {
+    const target = (focus[1] || focus[2]).trim();
+    if (!namedWindow(target)) return null;
+    return { kind: "steps", tag: "computer", label: target, rawSteps: [{ kind: "computer", action: "focus-window", target, options: "surface=desktop" }] };
+  }
+
+  const moveWs = /^move (?:the )?(.+?) window to (?:(?:omarchy|omachi|omarki|ohmarchy|hyprland|desktop)\s+)?workspace (?:number )?(10|[1-9]|[a-z]+)$/i.exec(core);
+  if (moveWs) {
+    const digit = parseWorkspaceNumber(moveWs[2]);
+    if (!digit) return null;
+    const win = moveWs[1].trim();
+    if (!namedWindow(win)) return null;
+    return {
+      kind: "steps",
+      tag: "computer",
+      label: `${win} → workspace ${digit}`,
+      rawSteps: [{ kind: "computer", action: "move-window-workspace", target: win, prompt: String(digit), options: "surface=desktop" }],
+    };
+  }
+
+  const fullscreen = /^(?:maximize|maximise|fullscreen|unfullscreen|toggle fullscreen(?: on)?)\s+(?:the )?(.+?) window$/i.exec(core);
+  if (fullscreen) {
+    const win = fullscreen[1].trim();
+    if (!namedWindow(win)) return null;
+    return {
+      kind: "steps",
+      tag: "computer",
+      label: win,
+      rawSteps: [{ kind: "computer", action: "toggle-fullscreen", target: win, options: "surface=desktop" }],
+    };
+  }
+
+  const closeWin = /^close (?:the )?(.+?) window$/i.exec(core);
+  if (closeWin) {
+    const win = closeWin[1].trim();
+    if (!namedWindow(win)) return null;
+    return {
+      kind: "steps",
+      tag: "computer",
+      label: win,
+      rawSteps: [{ kind: "computer", action: "close-window", target: win, options: "surface=desktop" }],
+    };
+  }
+
+  const workspace = /^(?:switch|go) to (?:the )?(?:omarchy|omachi|omarki|ohmarchy|oh marchy|hyprland|hyperland|desktop) workspace (?:number )?(10|[1-9]|[a-z]+)$/i.exec(core);
+  if (workspace) {
+    const digit = parseWorkspaceNumber(workspace[1]);
+    if (!digit) return null;
+    return {
+      kind: "steps",
+      tag: "computer",
+      label: `workspace ${digit}`,
+      rawSteps: [{ kind: "computer", action: "key", prompt: `Super+${digit % 10}`, options: "surface=desktop,hyprWorkspace=true" }],
+    };
+  }
+
+  // Resolve the trailing scope first so "click on Sign in in Notes window" targets Notes.
+  const scoped = /^(.+) (?:on|in) (?:the )?(desktop|browser dock|vibe ?forge|[\p{L}\p{N} ._+-]{1,60} window)$/iu.exec(core);
+  if (scoped) {
+    const place = scoped[2].toLowerCase();
+    const surface = place === "browser dock" ? "browser" : /^vibe ?forge$/.test(place) ? "app" : "desktop";
+    const window = place.endsWith(" window") ? scoped[2].slice(0, -7).trim() : "";
+    if (place.endsWith(" window") && !namedWindow(window)) return null;
+    const act = (step: Omit<ReflexRawStep, "kind">, label: string, extraOpts = ""): LocalReflex => {
+      const rawSteps: ReflexRawStep[] = [];
+      if (window) rawSteps.push({ kind: "computer", action: "focus-window", target: window, options: "surface=desktop" });
+      rawSteps.push({ ...step, kind: "computer", options: extraOpts ? `surface=${surface},${extraOpts}` : `surface=${surface}` });
+      return { kind: "steps", tag: "computer", rawSteps, label };
+    };
+
+    const click = /^(click|double[ -]click|right[ -]click) (?:on )?(.+)$/i.exec(scoped[1]);
+    if (click) {
+      const target = controlTarget(click[2]);
+      if (!target) return null;
+      return act(
+        { action: click[1].toLowerCase().replace(" ", "-"), target: `label:${target.label}` },
+        target.label,
+        target.option,
+      );
+    }
+
+    const key = /^press (.+)$/i.exec(scoped[1]);
+    if (key && !submit && validateKeyCombo(key[1])) return act({ action: "key", prompt: key[1] }, key[1]);
+
+    const type = /^type (?:["“]([^"“”\r\n]{1,2000})["”]|([^"“”\r\n]{1,200}?))(?: into (.+))?$/i.exec(scoped[1]);
+    if (type) {
+      const text = type[1] ?? type[2].trim();
+      if (/[\x00-\x1f;]/.test(text)) return null;
+      if (!type[1] && (!text || VAGUE_TYPE_WORD.test(text) || /\b(?:in|on|into)\b/i.test(text))) return null;
+      const submitOption = submit ? "submit=true" : "";
+      if (!type[3]) return act({ action: "type", prompt: text }, scoped[2], submitOption);
+      const target = controlTarget(type[3]);
+      if (!target) return null;
+      return act(
+        { action: "type", target: `label:${target.label}`, prompt: text },
+        target.label,
+        [target.option, submitOption].filter(Boolean).join(","),
+      );
+    }
+
+    const scroll = /^scroll (up|down|left|right)(?: ([1-9]|1\d|20))?$/i.exec(scoped[1]);
+    if (scroll && !submit) {
+      const prompt = [scroll[1], scroll[2]].filter(Boolean).join(" ");
+      return act({ action: "scroll", prompt }, prompt);
+    }
+    return null;
+  }
+  return null;
+}
+
 /** Only explicit, single actions. Rich instructions, implicit targets and ambiguous names need planning. */
 function directAction(body: string, context: PlanContext, looking?: Looking | null): LocalReflex | null {
-  if (/[;?!\n]|\b(?:and|then|also|unless|if|or|except|instead|without|but)\b/i.test(body)) return null;
+  // Handle direct computer use first (it allows trailing `and press enter` for `type` while blocking all other compounds).
+  const comp = directComputerAction(body);
+  if (comp) return comp;
+
+  if (/[;?!\n]|\b(?:and|then|also)\b/i.test(body) || TEMPORAL_OR_CONDITIONAL.test(body)) return null;
+
   const start = /^(?:start|launch|open)\s+(.+?)\s+(?:in (.+)|here)$/i.exec(body);
   if (start) {
+    if (/\bto\s+\S+/i.test(start[1]) || (start[2] && /\bto\s+\S+/i.test(start[2]))) return null;
     const worker = namedWorker(start[1], context);
     const workspace = start[2] && !/^(?:this workspace|here)$/i.test(start[2])
       ? launchWorkspace(start[2], context.workspaces)
@@ -250,51 +485,88 @@ function directAction(body: string, context: PlanContext, looking?: Looking | nu
     const item = exactItem(move[1], context.tasks ?? [], t => [t.id, t.title]);
     if (item) return { kind: "steps", tag: "task", label: item.title, rawSteps: [{ kind: "task", action: "status", target: item.id, status: move[2] }] };
   }
-  return directComputerAction(body);
+  return null;
 }
 
-function directComputerAction(body: string): LocalReflex | null {
-  const focus = /^(?:focus|switch to) (?:the )?(?:window (?:named )?(.+)|(.+?) window)$/i.exec(body);
-  if (focus) {
-    const target = focus[1] || focus[2];
-    return { kind: "steps", tag: "computer", label: target, rawSteps: [{ kind: "computer", action: "focus-window", target, options: "surface=desktop" }] };
+function workbenchReflex(lower: string, looking?: Looking | null): LocalReflex | null {
+  if (/^(?:open|show) (?:the )?(?:files|file tree|files panel)$/.test(lower)) {
+    return { kind: "steps", tag: "workbench", label: "Files", rawSteps: [{ kind: "workbench", prompt: "open-files" }] };
   }
-  const workspace = /^(?:switch|go) to (?:the )?(?:omarchy|omachi|oh marchy|hyprland|hyperland|desktop) workspace (?:number )?(10|[1-9]|[a-z]+)$/i.exec(body);
-  if (workspace) {
-    const digit = Number(workspace[1]) || ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"].indexOf(workspace[1].toLowerCase()) + 1;
-    if (!digit) return null;
-    return { kind: "steps", tag: "computer", label: `workspace ${digit}`, rawSteps: [
-      { kind: "computer", action: "key", prompt: `Super+${digit % 10}`, options: "surface=desktop,hyprWorkspace=true" },
-    ] };
+  if (/^(?:open|show) (?:the )?(?:browser|browser dock|preview)$/.test(lower)) {
+    return { kind: "steps", tag: "workbench", label: "Browser", rawSteps: [{ kind: "workbench", prompt: "open-browser" }] };
   }
-  // Require a named surface. Never infer that a VibeForge project is a desktop window.
-  const scoped = /^(.+?) (?:on|in) (?:the )?(desktop|browser dock|vibe ?forge|[\p{L}\p{N} ._+-]{1,60} window)$/iu.exec(body);
-  if (scoped) {
-    const place = scoped[2].toLowerCase();
-    const surface = place === "browser dock" ? "browser" : /^vibe ?forge$/.test(place) ? "app" : "desktop";
-    const window = place.endsWith(" window") ? scoped[2].slice(0, -7).trim() : "";
-    const act = (step: Omit<ReflexRawStep, "kind">, label: string): LocalReflex => {
-      const rawSteps: ReflexRawStep[] = [];
-      if (window) rawSteps.push({ kind: "computer", action: "focus-window", target: window, options: "surface=desktop" });
-      rawSteps.push({ ...step, kind: "computer", options: `surface=${surface}` });
-      return { kind: "steps", tag: "computer", rawSteps, label };
-    };
-    const click = /^(click|double[ -]click|right[ -]click) (?:on )?(?:["“]([^"”]{1,100})["”]|([\p{L}\p{N}][\p{L}\p{N} _-]{0,59}))$/iu.exec(scoped[1]);
-    if (click) {
-      const label = click[2] || click[3];
-      if (!click[2] && /\b(?:in|on|at|after|before|when|please|while)\b/i.test(label)) return null;
-      return act({ action: click[1].toLowerCase().replace(" ", "-"), target: `label:${label}` }, label);
-    }
-    const key = /^press (.+)$/i.exec(scoped[1]);
-    if (key && validateKeyCombo(key[1])) return act({ action: "key", prompt: key[1] }, key[1]);
-    const type = /^type ["“]([^"”\r\n]{1,2000})["”]$/i.exec(scoped[1]);
-    if (type) return act({ action: "type", prompt: type[1] }, scoped[2]);
-    const scroll = /^scroll (up|down|left|right)(?: ([1-9]|1\d|20))?$/i.exec(scoped[1]);
-    if (scroll) {
-      const prompt = [scroll[1], scroll[2]].filter(Boolean).join(" ");
-      return act({ action: "scroll", prompt }, prompt);
-    }
-    return null;
+  if (/^(?:close|hide) (?:the )?(?:side panel|side|browser|browser dock|files panel)$/.test(lower)) {
+    return { kind: "steps", tag: "workbench", label: "Close side panel", rawSteps: [{ kind: "workbench", prompt: "close-side" }] };
+  }
+  if (/^(?:reload|refresh) (?:the )?(?:browser|browser dock|preview)$/.test(lower)) {
+    return { kind: "steps", tag: "workbench", label: "Reload browser", rawSteps: [{ kind: "workbench", prompt: "reload-browser" }] };
+  }
+  if (/^split(?: (?:the )?pane)? right$/.test(lower)) {
+    return { kind: "steps", tag: "workbench", label: "Split right", rawSteps: [{ kind: "workbench", prompt: "split-right" }] };
+  }
+  if (/^split(?: (?:the )?pane)? down$/.test(lower)) {
+    return { kind: "steps", tag: "workbench", label: "Split down", rawSteps: [{ kind: "workbench", prompt: "split-down" }] };
+  }
+  if (/^(?:zoom|unzoom|toggle zoom)(?: (?:the )?pane)?$/.test(lower)) {
+    return { kind: "steps", tag: "workbench", label: "Zoom pane", rawSteps: [{ kind: "workbench", prompt: "zoom" }] };
+  }
+  if (/^(?:focus )?next (?:pane|terminal)$/.test(lower)) {
+    return { kind: "steps", tag: "workbench", label: "Next pane", rawSteps: [{ kind: "workbench", prompt: "next-pane" }] };
+  }
+  if (/^(?:focus )?(?:prev|previous) (?:pane|terminal)$/.test(lower)) {
+    return { kind: "steps", tag: "workbench", label: "Previous pane", rawSteps: [{ kind: "workbench", prompt: "prev-pane" }] };
+  }
+  if (/^(?:open|reveal) (?:this |the )?folder$/.test(lower) && looking?.workspaceId) {
+    return { kind: "steps", tag: "workbench", label: "Open folder", rawSteps: [{ kind: "workbench", prompt: "open-folder", workspace: looking.workspaceId }] };
+  }
+  return null;
+}
+
+const TOGGLE_SETTINGS_MAP: Record<string, { target: string; label: string }> = {
+  "streamer mode": { target: "streamerMode", label: "Streamer Mode" },
+  "privacy mode": { target: "privacyMode", label: "Privacy Mode" },
+  "zerg mode": { target: "zergMode", label: "ZERG MODE" },
+  sounds: { target: "sounds", label: "Sounds" },
+  sound: { target: "sounds", label: "Sounds" },
+  notifications: { target: "notifications", label: "Notifications" },
+  notification: { target: "notifications", label: "Notifications" },
+  "strict offline": { target: "strictOffline", label: "Strict Offline" },
+  "strict offline mode": { target: "strictOffline", label: "Strict Offline" },
+  "local mode": { target: "local", label: "Local mode" },
+  "local ai mode": { target: "local", label: "Local mode" },
+};
+
+function settingsToggleReflex(lower: string): LocalReflex | null {
+  if (/^(?:switch to|use|enable|turn on) cloud mode$/.test(lower)) {
+    return { kind: "steps", tag: "settings", label: "Cloud mode", rawSteps: [{ kind: "settings", target: "local", prompt: "off" }] };
+  }
+  if (/^(?:switch to|use) local(?: ai)? mode$/.test(lower)) {
+    return { kind: "steps", tag: "settings", label: "Local mode", rawSteps: [{ kind: "settings", target: "local", prompt: "on" }] };
+  }
+  const m1 = /^(turn on|turn off|enable|disable)\s+(?:the\s+)?(streamer mode|privacy mode|zerg mode|sounds?|notifications?|strict offline(?: mode)?|local(?: ai)? mode)$/.exec(lower);
+  if (m1) {
+    const spec = TOGGLE_SETTINGS_MAP[m1[2]];
+    const flag = m1[1] === "turn on" || m1[1] === "enable" ? "on" : "off";
+    return { kind: "steps", tag: "settings", label: `${spec.label} ${flag}`, rawSteps: [{ kind: "settings", target: spec.target, prompt: flag }] };
+  }
+  const m2 = /^(?:(?:turn|switch|set)\s+(?:the\s+)?)?(streamer mode|privacy mode|zerg mode|sounds?|notifications?|strict offline(?: mode)?|local(?: ai)? mode)\s+(on|off)$/.exec(lower);
+  if (m2) {
+    const spec = TOGGLE_SETTINGS_MAP[m2[1]];
+    const flag = m2[2];
+    return { kind: "steps", tag: "settings", label: `${spec.label} ${flag}`, rawSteps: [{ kind: "settings", target: spec.target, prompt: flag }] };
+  }
+  return null;
+}
+
+function diagnosticsReflex(lower: string): LocalReflex | null {
+  if (/^(?:check |show )?(?:my |the )?(?:plan limits?|quotas?|token usage)$/.test(lower)) {
+    return { kind: "steps", tag: "diagnostics", label: "Plan limits", rawSteps: [{ kind: "inspect", prompt: "plan limits" }] };
+  }
+  if (/^(?:how much storage(?: am i using| is used)?|(?:check |show )?(?:my |the )?(?:run )?storage(?: usage)?)$/.test(lower)) {
+    return { kind: "steps", tag: "diagnostics", label: "Storage", rawSteps: [{ kind: "inspect", action: "storage", prompt: "storage" }] };
+  }
+  if (/^(?:any problems|any issues|check (?:for )?(?:problems|issues|diagnostics)|show diagnostics)$/.test(lower)) {
+    return { kind: "steps", tag: "diagnostics", label: "Problems", rawSteps: [{ kind: "inspect", action: "problems", prompt: "problems" }] };
   }
   return null;
 }
@@ -309,15 +581,60 @@ export function replacementCli(text: string): string | undefined {
 const WINDOWS = /^(?:(?:what|which) (?:desktop )?windows are open|(?:list|show me) (?:the |my )?(?:open |desktop )windows)[?!.]*$/i;
 const PRESENCE = /^(?:are you (?:still )?there|can you hear me|hello viby|hi viby)[?!.]*$/i;
 
+const MULTILINGUAL_UNDO =
+  /^(?:undo|undo that|undo last delete|undo the last delete|restore that|put that back|rückgängig|rueckgaengig|mach das rückgängig|deshacer|deshaz eso|annuler|annule ça|annule ca|desfazer|desfaz isso|元に戻して|元に戻す|取り消して|撤销|撤回)$/i;
+
+const MULTILINGUAL_SHOW_PREFIX = /^(?:switch to|open up|open|show me|show|go to|öffne|oeffne|zeige|zeig|abre|abra|muestra|ouvre|affiche|montre|mostra|mostre)\s+(.+?)(?:,?\s+(?:please|bitte|por favor|s['’]il te plaît|s['’]il vous plaît))?$/i;
+const CJK_SHOW = /^(?:(?:打开|显示)\s*(.+)|(.+?)\s*(?:を開いて|を表示))$/;
+
+const REMEMBER_INTERROGATIVE = /^(?:when|what|where|why|how|who|which|if|whether)\b/i;
+const REMEMBER_COMPOUND_IMPERATIVE = /(?:,|;|\band\b)\s*(?:then\s+)?(?:start|launch|open|run|tell|ask|fix|stop|create|delete|switch|show|check)\b/i;
+
 /** Reject obvious planner requests before doing any asynchronous context work. */
 export function mayTryLocal(text: string): boolean {
-  const body = requestBody(text);
-  if (body.startsWith("/") || planAnswer(text) || replacementCli(text) || PRESENCE.test(body) || WINDOWS.test(body)) return true;
-  if (discussionOnly(text) || /\b(?:and|then|also)\b/i.test(body) && !/^(?:remember|note)\b/i.test(body)) return false;
-  if (/^(?:focus|scroll|press|type|click|double[ -]click|right[ -]click)\b/i.test(body)) {
-    return Boolean(directComputerAction(body.replace(/[.!]+$/, "").trim()));
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  const rawBody = requestBody(trimmed);
+  if (rawBody.startsWith("/") || planAnswer(trimmed) || replacementCli(trimmed) || PRESENCE.test(rawBody)) return true;
+  if (discussionOnly(trimmed)) return false;
+
+  const { body, polite } = stripPolitePrefix(rawBody);
+  const clean = body.replace(/[?!.。？]+$/u, "").trim();
+  if (!clean) return false;
+
+  // Inventory & diagnostics/storage/problems questions allow `?`
+  const lower = clean.toLowerCase();
+  if (WINDOWS.test(body) || inventoryKind(lower) || COPIES_OR_CHATS_Q.test(lower) || diagnosticsReflex(lower)) return true;
+
+  // Non-polite `?` questions never hit local reflexes
+  if (!polite && /[?？]/.test(body) && /[?？]/.test(computerSyntax(body))) return false;
+
+  // Natural remember / note (guarded against interrogatives and compound imperatives)
+  if (/^(?:remember(?:\s+that)?[:,\s]+|note(?:\s+that[:,\s]+|:\s*))/i.test(clean)) {
+    const rest = clean.replace(/^(?:remember(?:\s+that)?[:,\s]+|note(?:\s+that[:,\s]+|:\s*))/i, "").trim();
+    return Boolean(rest) && !REMEMBER_INTERROGATIVE.test(rest) && !REMEMBER_COMPOUND_IMPERATIVE.test(rest);
   }
-  return /^(?:what(?:'s|’s)?|list|name|open|show|switch|go to|remember|note|undo|restore|put|mark|clear|pause|disable|turn off|change|set|start|launch|add|create|move)\b/i.test(body);
+
+  // Scoped computer use (may include `and press enter` for `type`)
+  if (directComputerAction(clean)) return true;
+
+  if (/\b(?:and|then|also)\b/i.test(clean)) return false;
+  if (/^(?:start|launch)\b.+\bto\s+\S+/i.test(clean)) return false;
+
+  if (MULTILINGUAL_UNDO.test(clean) || MULTILINGUAL_SHOW_PREFIX.test(clean) || CJK_SHOW.test(clean)) return true;
+  if (workbenchReflex(lower, { view: "code", workspaceId: "_" }) || settingsToggleReflex(lower)) return true;
+  if (
+    /^read\b/i.test(clean) &&
+    /^read(?:\s+all(?:\s+of)?)?\s+(?!the\s+(?:first|second|third|fourth|fifth|next|last|other|same|page|article|link|file|doc|result)\b)(?!(?:this|that|it|one|file|folder|doc|docs|readme|page|url|http)\b)/i.test(
+      clean,
+    )
+  ) {
+    return true;
+  }
+
+  return /^(?:what(?:'s|’s)?|who(?:'s|’s| is)|how many|list|name|open|show|switch|go to|undo|restore|put|mark|clear|pause|resume|unpause|enable|disable|turn on|turn off|change|set|start|launch|add|create|move|run|trigger|stop|split|zoom|unzoom|toggle|reload|refresh|next|prev|previous|close|hide|check|any)\b/i.test(
+    clean,
+  );
 }
 
 /**
@@ -375,14 +692,11 @@ export function resolveLocalReflex(
       };
     }
     if (cmd === "trust" && !arg) {
-      // The question of the CLI in front when it asks one, else of the only one asking. A CLI that
-      // asks nothing would take the Enter as sending what is typed in its prompt.
       const waitingClis = context.running.filter((r) => Boolean(r.waiting));
       const inFront = looking?.ptyId ? context.running.find((r) => r.id === looking.ptyId) : undefined;
       const cli =
         (inFront?.waiting ? inFront : undefined) ??
         (waitingClis.length === 1 ? waitingClis[0] : undefined) ??
-        // None shows a question it was recognised by: the one in front, or the only one running.
         (waitingClis.length === 0 ? (inFront ?? (context.running.length === 1 ? context.running[0] : undefined)) : undefined);
       if (cli) {
         return {
@@ -402,21 +716,40 @@ export function resolveLocalReflex(
     return null;
   }
 
-  const body = requestBody(trimmed);
+  const rawBody = requestBody(trimmed);
+  const { body, polite } = stripPolitePrefix(rawBody);
   if (WINDOWS.test(body)) return { kind: "steps", tag: "windows", label: "Open windows", rawSteps: [{ kind: "inspect", action: "windows" }] };
-  if (PRESENCE.test(body)) return { kind: "answer", text: "I’m here." };
-  const answer = inventory(body, context);
-  if (answer) return { kind: "answer", text: answer };
-  if (trimmed.includes("?") || discussionOnly(trimmed)) return null;
-  const stripped = body.replace(/[.!]+$/, "").trim();
-  if (!stripped) return null;
+  if (PRESENCE.test(rawBody)) return { kind: "answer", text: "I’m here." };
+  const stripped = body.replace(/[?!.。？]+$/u, "").trim();
   const lower = stripped.toLowerCase();
+  const answer = inventory(lower, context);
+  if (answer) return { kind: "answer", text: answer };
 
-  // Remember reflex (can hold natural clauses like "because ...", so check before compound filter)
-  const rememberMatch = /^(?:remember(?:\s+that)?[:,\s]+|note(?:\s+that)?[:,\s]+)(.+)$/i.exec(stripped);
+  if (discussionOnly(trimmed)) return null;
+
+  // Check waiting-plan confirmation BEFORE stripping `"Ok."`/`"Okay."`/`"Viby, okay."` to `""`.
+  if (hasWaitingPlan && !/[?？]/.test(trimmed)) {
+    const waitingAns = planAnswer(trimmed);
+    if (waitingAns === "go") return { kind: "plan-go" };
+    if (waitingAns === "cancel") return { kind: "plan-cancel" };
+  }
+
+  const diag = diagnosticsReflex(lower);
+  if (diag) return diag;
+
+  if (!stripped) return null;
+  if (!polite && /[?？]/.test(body) && /[?？]/.test(computerSyntax(body))) return null;
+
+  // Remember reflex (tightened against interrogatives, compound imperatives, and bare "note ...")
+  const rememberMatch = /^(?:remember(?:\s+that)?[:,\s]+|note(?:\s+that[:,\s]+|:\s*))(.+)$/i.exec(stripped);
   if (rememberMatch) {
     const note = rememberMatch[1].trim();
-    if (note.length >= 3 && note.length <= 500) {
+    if (
+      note.length >= 3 &&
+      note.length <= 500 &&
+      !REMEMBER_INTERROGATIVE.test(note) &&
+      !REMEMBER_COMPOUND_IMPERATIVE.test(note)
+    ) {
       return {
         kind: "steps",
         tag: "remember",
@@ -424,18 +757,11 @@ export function resolveLocalReflex(
         rawSteps: [{ kind: "memory", action: "append", prompt: note }],
       };
     }
+    return null;
   }
 
-  // Waiting-plan reflexes
-  if (hasWaitingPlan) {
-    // The same answers a call hears: "go", "go, go, go", "I said go", "never mind" (plan-answer.ts).
-    const answer = planAnswer(trimmed);
-    if (answer === "go") return { kind: "plan-go" };
-    if (answer === "cancel") return { kind: "plan-cancel" };
-  }
-
-  // Single-intent undo & mark-reviewed reflexes
-  if (/^(?:undo|undo that|undo last delete|undo the last delete|restore that|put that back)$/.test(lower)) {
+  // Single-intent undo & mark-reviewed reflexes (including multilingual undo)
+  if (MULTILINGUAL_UNDO.test(stripped)) {
     return { kind: "steps", tag: "undo", label: "Undo", rawSteps: [{ kind: "workbench", prompt: "undo" }] };
   }
   if (/^(?:mark all(?: runs)? reviewed|clear review inbox|mark everything reviewed)$/.test(lower)) {
@@ -445,15 +771,62 @@ export function resolveLocalReflex(
   const direct = directAction(stripped, context, looking);
   if (direct) return direct;
 
-  // Deterministic routine pause & theme switch reflexes when unambiguous and non-compound
-  if (!/\b(?:and|then|also)\b/i.test(stripped)) {
+  // Deterministic non-compound workbench, settings toggle, routine, read/stop, and theme reflexes
+  if (!/\b(?:and|then|also)\b/i.test(stripped) && !TEMPORAL_OR_CONDITIONAL.test(stripped)) {
+    const wb = workbenchReflex(lower, looking);
+    if (wb) return wb;
+
+    const settingToggle = settingsToggleReflex(lower);
+    if (settingToggle) return settingToggle;
+
     const pauseRoutine = /^(?:pause|disable|turn off)\s+(?:the\s+)?routine\s+(.+)$/i.exec(stripped);
     if (pauseRoutine) {
-      const rt = exactItem(pauseRoutine[1], context.routines ?? [], (r) => [r.id, r.name]);
+      const rt = exactItem(pauseRoutine[1], context.routines ?? [], (r) => [r.id, r.name]) ?? findMatch(pauseRoutine[1], context.routines ?? [], (r) => [r.id, r.name]);
       if (rt) {
         return { kind: "steps", tag: "routine-pause", label: rt.name, rawSteps: [{ kind: "routine", action: "disable", target: rt.id }] };
       }
     }
+    const enableRoutine = /^(?:enable|resume|unpause|turn on)\s+(?:the\s+)?routine\s+(.+)$/i.exec(stripped);
+    if (enableRoutine) {
+      const rt = exactItem(enableRoutine[1], context.routines ?? [], (r) => [r.id, r.name]) ?? findMatch(enableRoutine[1], context.routines ?? [], (r) => [r.id, r.name]);
+      if (rt) {
+        return { kind: "steps", tag: "routine", label: rt.name, rawSteps: [{ kind: "routine", action: "enable", target: rt.id }] };
+      }
+    }
+    const runRoutine = /^(?:run|trigger|start)\s+(?:the\s+)?routine\s+(.+)$/i.exec(stripped);
+    if (runRoutine) {
+      const rt = exactItem(runRoutine[1], context.routines ?? [], (r) => [r.id, r.name]) ?? findMatch(runRoutine[1], context.routines ?? [], (r) => [r.id, r.name]);
+      if (rt) {
+        return { kind: "steps", tag: "routine", label: rt.name, rawSteps: [{ kind: "routine", action: "run", target: rt.id }] };
+      }
+    }
+
+    const readCli = /^read(?:\s+(all)(?:\s+of)?)?\s+(?:the\s+)?(.+?)(?:(?:'s|’s)\s+(?:last\s+)?(?:reply|answer|output))?$/i.exec(stripped);
+    if (readCli && !/\b(?:file|folder|doc|docs|readme|page|url|http)\b/i.test(readCli[2])) {
+      const cli = findMatch(readCli[2], context.running, (r) => [r.id, r.engine, `${r.engine} ${r.workspace}`, `${r.engine} in ${r.workspace}`]);
+      if (cli) {
+        return {
+          kind: "steps",
+          tag: "read",
+          label: `${cli.engine} · ${cli.workspace}`,
+          rawSteps: [{ kind: "read", target: cli.id, ...(readCli[1] ? { prompt: "all" } : {}) }],
+        };
+      }
+    }
+
+    const stopCli = /^stop\s+(?:the\s+)?(.+)$/i.exec(stripped);
+    if (stopCli && !/^(?:thinking|all|talking|listening|download)$/i.test(stopCli[1].trim())) {
+      const cli = findMatch(stopCli[1], context.running, (r) => [r.id, r.engine, `${r.engine} ${r.workspace}`, `${r.engine} in ${r.workspace}`]);
+      if (cli) {
+        return {
+          kind: "steps",
+          tag: "stop",
+          label: `${cli.engine} · ${cli.workspace}`,
+          rawSteps: [{ kind: "stop", target: cli.id }],
+        };
+      }
+    }
+
     const themeSwitch = /^(?:switch|change|set)(?:\s+the)?\s+theme\s+(?:to\s+)?(.+)$/i.exec(stripped);
     if (themeSwitch) {
       const rawTheme = themeSwitch[1].trim();
@@ -473,11 +846,19 @@ export function resolveLocalReflex(
     return null;
   }
 
-  // Crisp navigation reflexes
-  const showMatch = /^(?:switch to|open up|open|show me|show|go to)\s+(.+?)(?:,?\s+please)?$/i.exec(stripped);
+  // Crisp navigation reflexes (including multilingual open/show verbs)
+  const showMatch = MULTILINGUAL_SHOW_PREFIX.exec(stripped);
   if (showMatch && !/\b(?:in|with|for|on|if|but|instead)\b/i.test(showMatch[1])) {
     const nav = buildShowStep(showMatch[1], context, looking);
     if (nav) return { kind: "steps", tag: "show", label: nav.label, rawSteps: [nav.step] };
+  }
+  const cjkShow = CJK_SHOW.exec(stripped);
+  if (cjkShow) {
+    const target = (cjkShow[1] || cjkShow[2] || "").trim();
+    if (target) {
+      const nav = buildShowStep(target, context, looking);
+      if (nav) return { kind: "steps", tag: "show", label: nav.label, rawSteps: [nav.step] };
+    }
   }
 
   return null;

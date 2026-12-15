@@ -1,7 +1,8 @@
 import { ImagePlus, X } from "lucide-react";
-import { type ChangeEvent, type ClipboardEvent, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { type ChangeEvent, type ClipboardEvent, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { orchestratorVoiceWords } from "../../../shared/orchestrator.js";
 import { parseRailView } from "../../../shared/orchestrator-settings.js";
-import { call, useAgents, useEngines, useWorkspaces } from "../../api.js";
+import { call, useAgents, useEngines, useOrchestrator, useRoutines, useSkills, useWorkspaces } from "../../api.js";
 import { Composer } from "../../components/Session.js";
 import { useT } from "../../i18n/index.js";
 import { Rich } from "../../i18n/Rich.js";
@@ -33,7 +34,7 @@ export function clearQueuedVibyAttachments(): void {
   queuedAttachments.length = 0;
 }
 
-function resolveRemoteOpenCommand(said: string): boolean {
+export function resolveRemoteOpenCommand(said: string): boolean {
   const match = /^\/(?:open|show)\s+([\s\S]+)$/i.exec(said.trim());
   if (!match) return false;
   const cleaned = match[1]
@@ -41,6 +42,105 @@ function resolveRemoteOpenCommand(said: string): boolean {
     .replace(/\s+(?:view|panel|page|tab)$/i, "")
     .trim();
   return parseRailView(cleaned) === "remote";
+}
+
+export interface MentionEntry {
+  key: string;
+  name: string;
+  label: string;
+  detail: string;
+  insert: string;
+  low: string;
+  compact: string;
+  words: string[];
+  initials: string;
+}
+
+export function buildMentionEntry(key: string, name: string, detail: string): MentionEntry {
+  const low = name.toLowerCase();
+  const compact = low.replace(/[^a-z0-9]+/g, "");
+  const words = low.split(/[\s._/-]+/).filter(Boolean);
+  const initials = words.map((w) => w[0] ?? "").join("");
+  return {
+    key,
+    name,
+    label: `@${name}`,
+    detail,
+    insert: `@${name} `,
+    low,
+    compact,
+    words,
+    initials,
+  };
+}
+
+/**
+ * Score & rank `@` mention candidates:
+ * 0 = exact, 1 = exact prefix, 2 = word-boundary/initials prefix, 3 = substring, 4 = subsequence.
+ */
+export function rankMentionSuggestions(entries: readonly MentionEntry[], rawQuery: string, replaceStart: number, limit = 7): Suggestion[] {
+  const query = rawQuery.toLowerCase();
+  const cleanQuery = query.replace(/[^a-z0-9]+/g, "");
+  const hasSpace = /\s/.test(query);
+
+  if (!query) {
+    return entries.slice(0, limit).map((entry) => ({
+      key: entry.key,
+      label: entry.label,
+      detail: entry.detail,
+      insert: entry.insert,
+      replaceStart,
+    }));
+  }
+
+  const scored: Array<{ entry: MentionEntry; tier: number; idx: number }> = [];
+  for (let idx = 0; idx < entries.length; idx += 1) {
+    const entry = entries[idx];
+    let tier = -1;
+    if (entry.low === query || (cleanQuery && !hasSpace && entry.compact === cleanQuery)) {
+      tier = 0;
+    } else if (entry.low.startsWith(query) || (cleanQuery && !hasSpace && entry.compact.startsWith(cleanQuery))) {
+      tier = 1;
+    } else if (
+      entry.words.some((word) => word.startsWith(query)) ||
+      (cleanQuery && !hasSpace && entry.initials.startsWith(cleanQuery))
+    ) {
+      tier = 2;
+    } else if (entry.low.includes(query) || (cleanQuery && !hasSpace && entry.compact.includes(cleanQuery))) {
+      tier = 3;
+    } else if (cleanQuery && !hasSpace) {
+      let pos = 0;
+      let matched = true;
+      for (const ch of cleanQuery) {
+        const at = entry.compact.indexOf(ch, pos);
+        if (at < 0) {
+          matched = false;
+          break;
+        }
+        pos = at + 1;
+      }
+      if (matched) tier = 4;
+    }
+    if (tier >= 0) scored.push({ entry, tier, idx });
+  }
+
+  scored.sort((a, b) => a.tier - b.tier || a.entry.low.length - b.entry.low.length || a.idx - b.idx);
+  return scored.slice(0, limit).map(({ entry }) => ({
+    key: entry.key,
+    label: entry.label,
+    detail: entry.detail,
+    insert: entry.insert,
+    replaceStart,
+  }));
+}
+
+/** Fast trigger check so plain typing never triggers extra VibyComposer state updates. */
+export function hasComposerTrigger(value: string, cursor: number): boolean {
+  const before = value.slice(0, cursor);
+  if (before.startsWith("/") && !before.includes("\n")) {
+    if (!before.includes(" ") || /^\/open\s+[a-z0-9_-]*$/i.test(before)) return true;
+  }
+  return /(?:^|\s)@[^\s@\n]*(?: [^\s@\n]*)?$/.test(before);
 }
 
 function readImageDataUrl(file: Blob): Promise<string | null> {
@@ -127,10 +227,43 @@ export function VibyComposer({
   const workspaces = useWorkspaces().data?.workspaces ?? [];
   const agents = useAgents().data ?? [];
   const engines = useEngines().data ?? [];
+  const skills = useSkills().data ?? [];
+  const routines = useRoutines().data ?? [];
+  const copies = useOrchestrator().data?.copies ?? [];
   const [textState, setTextState] = useState({ value: "", cursor: 0 });
+  const textStateRef = useRef(textState);
+  textStateRef.current = textState;
   const [menuHidden, setMenuHidden] = useState(false);
   const [activeIdx, setActiveIdx] = useState(0);
   const [images, setImages] = useState<string[]>(() => queuedAttachments.slice(0, MAX_IMAGES));
+
+  const voiceDataRef = useRef({ workspaces, agents, engines, skills, routines });
+  voiceDataRef.current = { workspaces, agents, engines, skills, routines };
+  const defaultVoiceWords = useCallback(() => {
+    const { workspaces: ws, agents: ag, engines: eng, skills: sk, routines: rt } = voiceDataRef.current;
+    return orchestratorVoiceWords(
+      ws.map((item) => item.name),
+      {
+        agents: ag.map((a) => a.name),
+        engines: eng.filter((e) => e.available).map((e) => e.label),
+        skills: sk.map((s) => s.name),
+        routines: rt.map((r) => r.name),
+      },
+    );
+  }, []);
+  const resolvedVoiceWords = voiceWords ?? defaultVoiceWords;
+
+  const baseEntries = useMemo<MentionEntry[]>(
+    () => [
+      ...workspaces.map((w) => buildMentionEntry(`ws:${w.id}`, w.name, "Workspace")),
+      ...agents.map((a) => buildMentionEntry(`ag:${a.id}`, a.name, "Agent")),
+      ...engines.filter((e) => e.available).map((e) => buildMentionEntry(`eng:${e.id}`, e.label, "CLI")),
+      ...skills.map((s) => buildMentionEntry(`sk:${s.id}`, s.name, "Skill")),
+      ...routines.map((r) => buildMentionEntry(`rt:${r.id}`, r.name, "Routine")),
+      ...copies.map((c) => buildMentionEntry(`cp:${c.id}`, c.name, "Copy")),
+    ],
+    [workspaces, agents, engines, skills, routines, copies],
+  );
 
   const appendImageDataUrls = (urls: ReadonlyArray<string>) => {
     if (!urls.length) return;
@@ -232,53 +365,34 @@ export function VibyComposer({
         immediate: item.immediate,
       }));
     }
-    const atMatch = /(?:^|\s)@([a-z0-9._-]*)$/i.exec(before);
+    const atMatch = /(?:^|\s)@([^\s@\n]*(?: [^\s@\n]*)?)$/.exec(before);
     if (atMatch) {
-      const prefix = atMatch[1].toLowerCase();
-      const replaceStart = before.length - atMatch[1].length - 1;
-      const entries: Suggestion[] = [
-        ...workspaces.map((w) => ({
-          key: `ws:${w.id}`,
-          label: `@${w.name}`,
-          detail: "Workspace",
-          insert: `@${w.name} `,
-          replaceStart,
-        })),
-        ...agents.map((a) => ({
-          key: `ag:${a.id}`,
-          label: `@${a.name}`,
-          detail: "Agent",
-          insert: `@${a.name} `,
-          replaceStart,
-        })),
-        ...engines
-          .filter((e) => e.available)
-          .map((e) => ({
-            key: `eng:${e.id}`,
-            label: `@${e.label}`,
-            detail: "CLI",
-            insert: `@${e.label} `,
-            replaceStart,
-          })),
-      ];
-      const cleanPrefix = prefix.replace(/[-_.]+/g, "");
-      return entries
-        .filter((entry) => {
-          const low = entry.label.slice(1).toLowerCase();
-          if (!cleanPrefix || low.includes(prefix)) return true;
-          // Also match initials/subsequence on `@vbf` -> `@VibeForge` or `@sl` -> `@Star Ledger`
-          let pos = 0;
-          for (const ch of cleanPrefix) {
-            const at = low.indexOf(ch, pos);
-            if (at < 0) return false;
-            pos = at + 1;
-          }
-          return true;
-        })
-        .slice(0, 7);
+      const query = atMatch[1];
+      const replaceStart = before.length - query.length - 1;
+      return rankMentionSuggestions(baseEntries, query, replaceStart, 7);
     }
     return [];
-  }, [textState, menuHidden, waitingTurnId, workspaces, agents, engines]);
+  }, [textState, menuHidden, waitingTurnId, baseEntries, t]);
+
+  const dispatchSend = useCallback(
+    async (said: string): Promise<boolean> => {
+      setMenuHidden(true);
+      setTextState((prev) => (prev.value === "" && prev.cursor === 0 ? prev : { value: "", cursor: 0 }));
+      if (!images.length && resolveRemoteOpenCommand(said)) {
+        leaveBar?.();
+        go({ view: "remote" });
+        return true;
+      }
+      const attached = images;
+      const ok = await onSend(said, attached.length ? attached : undefined);
+      if (ok !== false) {
+        clearQueuedVibyAttachments();
+        setImages([]);
+      }
+      return ok;
+    },
+    [go, images, leaveBar, onSend],
+  );
 
   const applySuggestion = (item: Suggestion) => {
     const textarea = wrapRef.current?.querySelector("textarea");
@@ -286,7 +400,7 @@ export function VibyComposer({
     if (item.immediate) {
       setMenuHidden(true);
       setTextareaValue(textarea, "");
-      void onSend(item.insert);
+      void dispatchSend(item.insert);
       return;
     }
     const after = textarea.value.slice(textState.cursor);
@@ -299,9 +413,18 @@ export function VibyComposer({
 
   const syncFromTextarea = (target: EventTarget | null) => {
     if (typeof HTMLTextAreaElement === "undefined" || !(target instanceof HTMLTextAreaElement)) return;
+    const value = target.value;
+    const cursor = target.selectionStart ?? value.length;
+    if (!hasComposerTrigger(value, cursor)) {
+      if (textStateRef.current.value !== "" || textStateRef.current.cursor !== 0) {
+        setTextState({ value: "", cursor: 0 });
+        setActiveIdx(0);
+      }
+      return;
+    }
     setMenuHidden(false);
     setActiveIdx(0);
-    setTextState({ value: target.value, cursor: target.selectionStart ?? target.value.length });
+    setTextState({ value, cursor });
   };
 
   const handleKeyDownCapture = (event: React.KeyboardEvent<HTMLDivElement>) => {
@@ -392,7 +515,7 @@ export function VibyComposer({
         canSendEmpty={images.length > 0}
         sendLabel={sendLabel}
         voiceLabel={voiceLabel}
-        voiceWords={voiceWords}
+        voiceWords={resolvedVoiceWords}
         draftKey={draftKey}
         keepKey={keepKey}
         hint={<Rich text={t("orch.composerHint")} />}
@@ -415,22 +538,7 @@ export function VibyComposer({
           return imgs.length === files.length;
         }}
         onEscape={onEscape}
-        onSend={async (said) => {
-          setMenuHidden(true);
-          setTextState({ value: "", cursor: 0 });
-          if (!images.length && resolveRemoteOpenCommand(said)) {
-            leaveBar?.();
-            go({ view: "remote" });
-            return true;
-          }
-          const attached = images;
-          const ok = await onSend(said, attached.length ? attached : undefined);
-          if (ok !== false) {
-            clearQueuedVibyAttachments();
-            setImages([]);
-          }
-          return ok;
-        }}
+        onSend={dispatchSend}
       />
     </div>
   );

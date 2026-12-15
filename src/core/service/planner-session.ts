@@ -1,13 +1,29 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import path from "node:path";
 import { cleanModel, effortLevels } from "../../shared/launch-options.js";
-import { brainKind, extractEarlySay, PLAN_SCHEMA, type BrainOptions, type ClaudeInlineImage } from "../orchestrator.js";
+import { createEarlySayState, extractEarlySayDelta } from "../../shared/orchestrator-repair.js";
+import { brainKind, PLAN_SCHEMA, type BrainOptions, type ClaudeInlineImage } from "../orchestrator.js";
 import type { EngineRow } from "../types.js";
 import { plannerEnv, type BrainRun } from "./orchestrator.js";
 
-const WARM_IDLE_MS = 2 * 60_000;
+const WARM_IDLE_MS = 5 * 60_000;
 const KILL_GRACE_MS = 3000;
 const MAX_LINE_BYTES = 4 * 1024 * 1024;
+
+export interface WarmBrainRun extends BrainRun {
+  /** True when this turn reused an already-running warm process rather than spawning fresh. */
+  reused: boolean;
+}
+
+function normalizedClaudeEffort(row: EngineRow, effort?: string): string {
+  const allowedEfforts = effortLevels(row);
+  const requestedEffort = (effort ?? "").trim().toLowerCase();
+  return requestedEffort && allowedEfforts.includes(requestedEffort) ? requestedEffort : "low";
+}
+
+function isEmptySayClosed(text: string): boolean {
+  return /^\s*\{\s*"say"\s*:\s*""/.test(text);
+}
 
 export interface ClaudeStreamTurnRequest {
   binPath: string;
@@ -24,9 +40,7 @@ export interface ClaudeStreamTurnRequest {
 export function claudeStreamArgs(row: EngineRow, opts: BrainOptions): string[] | null {
   if (brainKind(row) !== "claude") return null;
   const model = cleanModel(opts.model);
-  const allowedEfforts = effortLevels(row);
-  const requestedEffort = (opts.effort ?? "").trim().toLowerCase();
-  const effort = requestedEffort && allowedEfforts.includes(requestedEffort) ? requestedEffort : "low";
+  const effort = normalizedClaudeEffort(row, opts.effort);
   return [
     ...row.args,
     "--tools",
@@ -69,6 +83,7 @@ interface WarmClaudeSession {
   busy: boolean;
   onLine: ((line: string) => void) | null;
   onDead: ((code: number | null) => void) | null;
+  onProcessExit: () => void;
 }
 
 /**
@@ -115,6 +130,7 @@ export class PlannerSessionPool {
     this.session = null;
     if (!cur || cur.dead) return;
     cur.dead = true;
+    process.removeListener("exit", cur.onProcessExit);
     const child = cur.child;
     this.killGroup(child, "SIGTERM");
     const hard = setTimeout(() => this.killGroup(child, "SIGKILL"), KILL_GRACE_MS);
@@ -133,6 +149,8 @@ export class PlannerSessionPool {
       stdio: ["pipe", "pipe", "pipe"],
       detached: true,
     });
+    const onProcessExit = () => this.killGroup(child, "SIGKILL");
+    process.once("exit", onProcessExit);
     const entry: WarmClaudeSession = {
       key,
       child,
@@ -142,6 +160,7 @@ export class PlannerSessionPool {
       busy: false,
       onLine: null,
       onDead: null,
+      onProcessExit,
     };
     let lineBuf = "";
     child.stdout?.setEncoding("utf8").on("data", (chunk: string) => {
@@ -161,6 +180,7 @@ export class PlannerSessionPool {
     const finish = (code: number | null) => {
       if (entry.dead) return;
       entry.dead = true;
+      process.removeListener("exit", entry.onProcessExit);
       if (this.session === entry) this.session = null;
       if (lineBuf.trim()) entry.onLine?.(lineBuf.trim());
       lineBuf = "";
@@ -180,11 +200,11 @@ export class PlannerSessionPool {
    * Execute one turn on a warm session if compatible, or start one; returns `null` if args cannot
    * use streaming persistent mode.
    */
-  runTurn(req: ClaudeStreamTurnRequest): Promise<BrainRun | null> {
+  runTurn(req: ClaudeStreamTurnRequest): Promise<WarmBrainRun | null> {
     const args = claudeStreamArgs(req.row, req.opts);
     if (!args) return Promise.resolve(null);
     const model = cleanModel(req.opts.model);
-    const effort = (req.opts.effort ?? "").trim().toLowerCase() || "low";
+    const effort = normalizedClaudeEffort(req.row, req.opts.effort);
     const resolvedCwd = path.resolve(req.cwd);
     const sessionKey = `${req.binPath}\0${resolvedCwd}\0${req.opts.sessionId}\0${model}\0${effort}`;
 
@@ -192,7 +212,9 @@ export class PlannerSessionPool {
     if (this.session && (this.session.key !== sessionKey || this.session.dead || this.session.busy || this.session.child.exitCode !== null)) {
       this.dropSession();
     }
+    const reused = Boolean(this.session);
     const entry = this.session ?? this.spawnSession(sessionKey, req.binPath, args, resolvedCwd);
+    entry.stderr = "";
     entry.busy = true;
     this.touchIdle();
 
@@ -201,7 +223,8 @@ export class PlannerSessionPool {
       let timedOut = false;
       let rawBuffer = "";
       let resultLine = "";
-      let emittedEarlySay = "";
+      let earlySayDone = !req.onEarlySay;
+      const earlyState = createEarlySayState();
 
       const finish = (code: number | null) => {
         if (finished) return;
@@ -217,6 +240,7 @@ export class PlannerSessionPool {
           stdout: resultLine || rawBuffer,
           stderr: entry.stderr,
           timedOut,
+          reused,
         });
       };
 
@@ -240,21 +264,48 @@ export class PlannerSessionPool {
       entry.onDead = (code) => finish(code);
       entry.onLine = (line) => {
         if (rawBuffer.length < MAX_LINE_BYTES) rawBuffer += `${line}\n`;
-        if (!emittedEarlySay && req.onEarlySay) {
-          const say = extractEarlySay(rawBuffer);
-          if (say) {
-            emittedEarlySay = say;
-            req.onEarlySay(say);
-          }
-        }
+        let ev: Record<string, unknown> | null = null;
         try {
-          const ev = JSON.parse(line) as { type?: unknown };
-          if (ev.type === "result") {
-            resultLine = line;
-            finish(0);
-          }
+          const parsed = JSON.parse(line) as unknown;
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) ev = parsed as Record<string, unknown>;
         } catch {
           /* ignore non-json line */
+        }
+        if (!ev) return;
+        if (!earlySayDone && req.onEarlySay) {
+          let deltaText = "";
+          if (ev.type === "stream_event" && ev.event && typeof ev.event === "object") {
+            const delta = (ev.event as { delta?: unknown }).delta;
+            if (delta && typeof delta === "object") {
+              const d = delta as { partial_json?: unknown; text?: unknown };
+              if (typeof d.partial_json === "string") deltaText = d.partial_json;
+              else if (typeof d.text === "string") deltaText = d.text;
+            }
+          } else if (ev.type === "content_block_delta" && ev.delta && typeof ev.delta === "object") {
+            const d = ev.delta as { partial_json?: unknown; text?: unknown };
+            if (typeof d.partial_json === "string") deltaText = d.partial_json;
+            else if (typeof d.text === "string") deltaText = d.text;
+          } else if (ev.type === "result" && ev.structured_output && typeof ev.structured_output === "object") {
+            const rawSay = (ev.structured_output as { say?: unknown }).say;
+            if (typeof rawSay === "string") {
+              earlySayDone = true;
+              const trimmed = rawSay.trim();
+              if (trimmed) req.onEarlySay(trimmed);
+            }
+          }
+          if (!earlySayDone && deltaText) {
+            const say = extractEarlySayDelta(earlyState, deltaText);
+            if (say) {
+              earlySayDone = true;
+              req.onEarlySay(say);
+            } else if (isEmptySayClosed(earlyState.text)) {
+              earlySayDone = true;
+            }
+          }
+        }
+        if (ev.type === "result") {
+          resultLine = line;
+          finish(0);
         }
       };
 

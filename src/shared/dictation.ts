@@ -10,14 +10,33 @@ export function vocabularyPrompt(words: readonly string[], maxLength = 400): str
   let length = 0;
   for (const raw of words) {
     const word = raw.replace(/\s+/g, " ").trim();
-    const key = word.toLowerCase();
+    const key = word.toLowerCase().replace(/[-_.\s]+/g, " ");
     if (!word || word.length > 60 || seen.has(key)) continue;
-    if (length + word.length + 2 > maxLength) break;
+    if (length + word.length + 2 > maxLength) {
+      if (length >= maxLength - 4) break;
+      continue;
+    }
     seen.add(key);
     kept.push(word);
     length += word.length + 2;
   }
   return kept.length ? `Names that may come up: ${kept.join(", ")}.` : "";
+}
+
+/** Extracts clean deduplicated domain terms from a vocabulary prompt for hotword boosting. */
+export function extractVocabularyTerms(prompt: string, maxTerms = 30): string[] {
+  const body = prompt.replace(/^Names that may come up:\s*/i, "").replace(/\.\s*$/, "");
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of body.split(",")) {
+    const term = raw.replace(/[\r\n\t]+/g, " ").replace(/\s+/g, " ").trim();
+    const key = term.toLowerCase();
+    if (term.length < 2 || term.length > 48 || seen.has(key)) continue;
+    seen.add(key);
+    out.push(term);
+    if (out.length >= maxTerms) break;
+  }
+  return out;
 }
 
 /** Dictated words joined onto what is already in a box, with one space between. */

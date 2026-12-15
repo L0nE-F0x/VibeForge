@@ -17,6 +17,8 @@ export interface PhoneCallState {
   deaf: boolean;
   /** Something for the phone to play now (GET /api/call/audio?id=), then say it has played. */
   audio: string | null;
+  /** Optional live activity label while Viby is thinking (e.g. "Inspecting …", "Verifying …"). */
+  activity?: string;
   /** Why the call ended or what went wrong, in the computer's words. */
   error: string | null;
 }

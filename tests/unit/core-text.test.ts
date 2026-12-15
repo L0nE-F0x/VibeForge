@@ -49,6 +49,11 @@ const INTERNAL = [
   /^Invalid WebSocket (?:URL: |upgrade handshake response\.$)/,
   /^Unsupported WebSocket protocol: /,
   /^WebSocket connection timed out\.$/,
+  // Low-level persistent uinput helper & Hyprland UNIX-socket fallback errors.
+  /^Unexpected uinput pool banner: /,
+  /^Timed out waiting for uinput helper\.$/,
+  /^uinput helper (?:stdin unavailable\.|closed\.|error: )/,
+  /^Hyprland socket request timed out$/,
 ];
 
 function sources(dir: string): string[] {
@@ -149,6 +154,11 @@ describe("messages from the main process", () => {
     const found = matchCoreText("Could not start Codex: That folder does not exist any more.");
     expect(found?.key).toBe("core.couldNotStart");
     expect(translate("de", "core.folderGone")).toBe("Dieser Ordner existiert nicht mehr.");
+    expect(matchCoreText("No captured element matched id:7. Take a fresh screenshot first.")).toEqual({
+      key: "core.orchComputerNoElement",
+      vars: { id: "7" },
+    });
+    expect(translate("de", "core.orchComputerNoElement", { id: "7" })).toBe("Kein erfasstes Element stimmt mit id:7 überein. Mache zuerst einen neuen Screenshot.");
     expect(matchCoreText("Something nobody wrote down")).toBeNull();
   });
 });

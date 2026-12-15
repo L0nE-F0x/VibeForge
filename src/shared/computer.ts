@@ -18,12 +18,28 @@ export interface ComputerItem {
   path: string | null;
 }
 
+export type ComputerUseReadinessKey = "screen" | "ocr" | "pointer" | "keyboard";
+
+export interface ComputerUseToolStatus {
+  id: ComputerUseReadinessKey;
+  ready: boolean;
+  tool: string | null;
+  missingPackages: string[];
+  installHint: string | null;
+}
+
+export interface ComputerUseReadiness {
+  session: "hyprland" | "wayland" | "x11" | "other";
+  tools: ComputerUseToolStatus[];
+}
+
 export interface ComputerFacts {
   /** The coding CLIs found on PATH. */
   clis: ComputerItem[];
   parts: ComputerItem[];
   packageManager: PackageManager | null;
   checkedAt: string;
+  computerUse?: ComputerUseReadiness;
 }
 
 /** The first version number in a program's --version output: "git version 2.47.1" → "2.47.1". */
@@ -79,9 +95,15 @@ export function installLine(part: ComputerPart, manager: PackageManager | null):
 /** The list as plain English lines, for Copy diagnostics. */
 export function computerText(facts: ComputerFacts): string[] {
   const line = (item: ComputerItem) => `  ${item.name}: ${item.found ? [item.version ?? "found", item.path].filter(Boolean).join(" · ") : "not found"}`;
+  const cuLines = facts.computerUse
+    ? [
+        `  Computer use (${facts.computerUse.session}): ${facts.computerUse.tools.map((t) => `${t.id}=${t.ready ? (t.tool ?? "ok") : "missing"}`).join(", ")}`,
+      ]
+    : [];
   return [
     `This computer (package manager: ${facts.packageManager ?? "unknown"}):`,
     ...(facts.clis.length ? facts.clis.map(line) : ["  No coding CLI on PATH"]),
     ...facts.parts.map(line),
+    ...cuLines,
   ];
 }

@@ -147,15 +147,45 @@ export function resolveSherpaModel(dir: string, fileNames: readonly string[]): S
   return null;
 }
 
-export function sherpaCliArgs(spec: SherpaModelSpec, opts: { wavFile: string; language: string; threads: number }): string[] {
+/** Formats up to `maxTerms` domain terms into a sherpa-onnx hotwords file body (never logged). */
+export function sherpaHotwordsContent(terms: readonly string[], maxTerms = 30): string {
+  const seen = new Set<string>();
+  const lines: string[] = [];
+  for (const raw of terms) {
+    const clean = raw
+      .replace(/[\r\n\t\x00-\x1f\x7f]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    const key = clean.toLowerCase();
+    if (clean.length < 2 || clean.length > 48 || seen.has(key)) continue;
+    seen.add(key);
+    lines.push(clean);
+    if (lines.length >= maxTerms) break;
+  }
+  return lines.length ? `${lines.join("\n")}\n` : "";
+}
+
+export function sherpaCliArgs(
+  spec: SherpaModelSpec,
+  opts: { wavFile: string; language: string; threads: number; hotwordsFile?: string; hotwordsScore?: number },
+): string[] {
   const common = [`--tokens=${spec.tokens}`, `--num-threads=${opts.threads}`];
   if (spec.kind === "nemo_transducer") {
+    const hotwords = opts.hotwordsFile
+      ? [
+          "--decoding-method=modified_beam_search",
+          "--max-active-paths=4",
+          `--hotwords-file=${opts.hotwordsFile}`,
+          `--hotwords-score=${opts.hotwordsScore ?? 1.5}`,
+        ]
+      : [];
     return [
       ...common,
       `--encoder=${spec.encoder}`,
       `--decoder=${spec.decoder}`,
       `--joiner=${spec.joiner}`,
       "--model-type=nemo_transducer",
+      ...hotwords,
       opts.wavFile,
     ];
   }
@@ -212,12 +242,13 @@ export function parseSherpaOutput(raw: string): string {
 
 /**
  * Zero-port stdio worker keeping sherpa-onnx warm in RAM via libsherpa-onnx-c-api.so (v1.13.8).
- * Reads `<uint32LE byteLength><wavBytes>` from stdin, decodes the WAV in memory without touching
- * /tmp, and writes `{"ok":true,"text":"..."}` lines on stdout. Verifies the exact C-API version
+ * Reads `<uint32LE byteLength><pcmOrWavBytes>` from stdin: accepts raw 16 kHz mono s16le PCM
+ * directly (skipping WAV encode/decode overhead) while keeping RIFF/WAVE fallback compatibility,
+ * and writes `{"ok":true,"text":"..."}` lines on stdout. Verifies the exact C-API version
  * before constructing structs so a mismatched system library exits cleanly and falls back to CLI.
  */
 export const SHERPA_WORKER_SCRIPT = `
-import ctypes, json, struct, sys
+import array, ctypes, json, struct, sys
 
 cfg_in = json.loads(sys.argv[1])
 lib = ctypes.CDLL(cfg_in["cApiLib"])
@@ -318,6 +349,12 @@ if kind == "nemo_transducer":
     cfg.model_config.transducer.decoder = b(cfg_in["decoder"])
     cfg.model_config.transducer.joiner = b(cfg_in["joiner"])
     cfg.model_config.model_type = b("nemo_transducer")
+    hotwords_file = cfg_in.get("hotwordsFile") or ""
+    if hotwords_file:
+        cfg.decoding_method = b("modified_beam_search")
+        cfg.max_active_paths = int(cfg_in.get("maxActivePaths") or 4)
+        cfg.hotwords_file = b(hotwords_file)
+        cfg.hotwords_score = float(cfg_in.get("hotwordsScore") or 1.5)
 elif kind == "canary":
     code = lang if lang in ("en", "de", "es", "fr") else "en"
     cfg.model_config.canary.encoder = b(cfg_in["encoder"])
@@ -339,6 +376,12 @@ else:
     sys.exit(2)
 
 rec = lib.SherpaOnnxCreateOfflineRecognizer(ctypes.byref(cfg))
+if not rec and kind == "nemo_transducer" and (cfg_in.get("hotwordsFile") or ""):
+    cfg.decoding_method = b("greedy_search")
+    cfg.max_active_paths = 0
+    cfg.hotwords_file = None
+    cfg.hotwords_score = 0.0
+    rec = lib.SherpaOnnxCreateOfflineRecognizer(ctypes.byref(cfg))
 if not rec:
     sys.stderr.write("SherpaOnnxCreateOfflineRecognizer returned null\\n")
     sys.exit(1)
@@ -357,37 +400,54 @@ def read_exact(n):
         got += len(part)
     return b"".join(chunks)
 
+def decode_samples(sample_rate, samples_ptr, num_samples):
+    stream = lib.SherpaOnnxCreateOfflineStream(rec)
+    try:
+        lib.SherpaOnnxAcceptWaveformOffline(stream, sample_rate, samples_ptr, num_samples)
+        lib.SherpaOnnxDecodeOfflineStream(rec, stream)
+        res = lib.SherpaOnnxGetOfflineStreamResult(stream)
+        try:
+            raw = res.contents.text if res and res.contents.text else b""
+            return raw.decode("utf-8", errors="replace").strip()
+        finally:
+            if res:
+                lib.SherpaOnnxDestroyOfflineRecognizerResult(res)
+    finally:
+        lib.SherpaOnnxDestroyOfflineStream(stream)
+
 try:
     while True:
         hdr = read_exact(4)
         if hdr is None:
             break
         (length,) = struct.unpack("<I", hdr)
-        wav = read_exact(length)
-        if wav is None:
+        payload = read_exact(length)
+        if payload is None:
             break
-        buf = ctypes.create_string_buffer(wav, len(wav))
-        wave = lib.SherpaOnnxReadWaveFromBinaryData(ctypes.cast(buf, c_str), len(wav))
-        if not wave:
-            sys.stdout.write(json.dumps({"ok": False, "error": "invalid wav data"}) + "\\n")
-            sys.stdout.flush()
-            continue
-        try:
-            stream = lib.SherpaOnnxCreateOfflineStream(rec)
+        if len(payload) >= 44 and payload[:4] == b"RIFF" and payload[8:12] == b"WAVE":
+            buf = ctypes.create_string_buffer(payload, len(payload))
+            wave = lib.SherpaOnnxReadWaveFromBinaryData(ctypes.cast(buf, c_str), len(payload))
+            if not wave:
+                sys.stdout.write(json.dumps({"ok": False, "error": "invalid wav data"}) + "\\n")
+                sys.stdout.flush()
+                continue
             try:
-                lib.SherpaOnnxAcceptWaveformOffline(stream, wave.contents.sample_rate, wave.contents.samples, wave.contents.num_samples)
-                lib.SherpaOnnxDecodeOfflineStream(rec, stream)
-                res = lib.SherpaOnnxGetOfflineStreamResult(stream)
-                try:
-                    raw = res.contents.text if res and res.contents.text else b""
-                    text = raw.decode("utf-8", errors="replace").strip()
-                finally:
-                    if res:
-                        lib.SherpaOnnxDestroyOfflineRecognizerResult(res)
+                text = decode_samples(wave.contents.sample_rate, wave.contents.samples, wave.contents.num_samples)
             finally:
-                lib.SherpaOnnxDestroyOfflineStream(stream)
-        finally:
-            lib.SherpaOnnxFreeWave(wave)
+                lib.SherpaOnnxFreeWave(wave)
+        else:
+            raw_len = len(payload) - (len(payload) % 2)
+            if raw_len <= 0:
+                text = ""
+            else:
+                pcm = array.array("h")
+                pcm.frombytes(payload[:raw_len])
+                if sys.byteorder != "little":
+                    pcm.byteswap()
+                n = len(pcm)
+                scale = 1.0 / 32768.0
+                samples = (c_f32 * n)(*(s * scale for s in pcm))
+                text = decode_samples(16000, samples, n)
         sys.stdout.write(json.dumps({"ok": True, "text": text}) + "\\n")
         sys.stdout.flush()
 finally:

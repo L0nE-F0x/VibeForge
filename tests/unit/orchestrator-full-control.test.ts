@@ -406,11 +406,12 @@ describe("end-to-end Viby full-app control via TeamService", () => {
     await askAndRun(ctx, "Create Atlas");
     expect(ctx.svc.listAgents()).toHaveLength(1);
 
-    // Turn 2: resumed session should receive Updated library state with Atlas's real id!
+    // Turn 2: Grok receives fresh --rules with Atlas's real id without duplicating Updated library state in -p.
     await askAndRun(ctx, "Update Atlas");
+    const secondRules = ctx.calls[1].argv[ctx.calls[1].argv.indexOf("--rules") + 1];
     const secondPrompt = ctx.calls[1].argv[ctx.calls[1].argv.indexOf("-p") + 1];
-    expect(secondPrompt).toContain("(Updated library state:");
-    expect(secondPrompt).toContain("Atlas");
+    expect(secondRules).toContain("Atlas");
+    expect(secondPrompt).not.toContain("(Updated library state:");
 
     const updated = ctx.svc.listAgents()[0];
     expect(updated).toMatchObject({

@@ -53,8 +53,57 @@ async function topLevel(cwd: string, timeoutMs: number): Promise<string | null> 
   return result.code === 0 && top ? path.resolve(top) : null;
 }
 
-export async function isGitRepo(cwd: string, timeoutMs = 3000): Promise<boolean> {
+/** One inventory pass only. Sibling workspaces share their ancestor checks, including in-flight reads. */
+export type GitDiscoveryBatch = Map<string, Promise<boolean>>;
+
+async function hasGitMarker(dir: string): Promise<boolean> {
+  // .git can also be a file (worktree or submodule). HEAD covers bare layouts.
+  // Anything other than definitive absence, including permission errors, goes to Git.
+  const exists = (name: string) => fs.promises.lstat(path.join(dir, name)).then(
+    () => true,
+    (err: NodeJS.ErrnoException) => err.code !== "ENOENT",
+  );
+  const [dotGit, head] = await Promise.all([exists(".git"), exists("HEAD")]);
+  return dotGit || head;
+}
+
+async function needsGitProbe(cwd: string, batch: GitDiscoveryBatch): Promise<boolean> {
+  if (process.env.GIT_DIR || process.env.GIT_WORK_TREE || process.env.GIT_COMMON_DIR) return true;
+  // Git walks the physical parents of its working directory, including across symlinks.
+  let dir = await fs.promises.realpath(cwd);
+  for (;;) {
+    let probe = batch.get(dir);
+    if (!probe) {
+      probe = hasGitMarker(dir);
+      batch.set(dir, probe);
+    }
+    if (await probe) return true;
+    const parent = path.dirname(dir);
+    if (parent === dir) return false;
+    dir = parent;
+  }
+}
+
+/** False means no repository markers. True includes filesystem errors that require
+ * checking with Git. Null means discovery used the whole time budget. */
+export async function gitMetadataHint(cwd: string, timeoutMs: number, batch: GitDiscoveryBatch = new Map()): Promise<boolean | null> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), timeoutMs); });
+  try {
+    return await Promise.race([needsGitProbe(cwd, batch).catch(() => true), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function isGitRepo(cwd: string, timeoutMs = 3000, batch?: GitDiscoveryBatch): Promise<boolean> {
   if (!cwd) return false;
+  if (batch) {
+    const started = Date.now();
+    if (!(await gitMetadataHint(cwd, timeoutMs, batch))) return false;
+    timeoutMs -= Date.now() - started;
+    if (timeoutMs <= 0) return false;
+  }
   const result = await execGit(["rev-parse", "--is-inside-work-tree"], cwd, timeoutMs);
   return result.code === 0 && result.stdout.trim() === "true";
 }
@@ -336,7 +385,10 @@ const STAMP_HASH_MAX = 8 * 1024 * 1024;
 export async function dirtyFiles(cwd: string, timeoutMs = 5000): Promise<DirtyFiles | null> {
   if (!cwd) return null;
   const started = Date.now();
-  const root = (await topLevel(cwd, timeoutMs)) ?? cwd;
+  const root = await topLevel(cwd, timeoutMs);
+  // Porcelain paths are root-relative. Without a known root there is no safe way to
+  // stamp them, and non-repository launches would pay for a failing status process.
+  if (!root) return null;
   const status = await execGit(["status", "--porcelain=v1", "-z", "--untracked-files=all"], root, Math.max(1, timeoutMs - (Date.now() - started)));
   if (status.code !== 0 || status.timedOut || status.truncated) return null;
   const fields = status.stdout.split("\0");

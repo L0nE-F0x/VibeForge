@@ -12,11 +12,15 @@ import { update } from "./pages.js";
 import { state } from "./state.js";
 import { t } from "./words.js";
 
-/** How often the call is asked how it is going. */
-const POLL_MS = 400;
+/** How often the call is asked how it is going (faster while active, relaxed while idle listening). */
+const POLL_IDLE_MS = 400;
+const POLL_ACTIVE_MS = 150;
 /** Speech this long starts something said; quiet this long ends it (CALL_SILENCE_MS on the computer, and a little more). */
 const START_MS = 120;
 const END_MS = 800;
+/** Crisp short voice commands finish sooner once the speaker pauses cleanly. */
+const CRISP_END_MS = 550;
+const CRISP_MAX_VOICED_MS = 1800;
 /** Kept from just before speech was noticed, so the first sound isn't cut. */
 const PRE_MS = 350;
 /** Less speech than this was a cough or a knock: not sent. */
@@ -38,6 +42,7 @@ const ENDED_SHOWN_MS = 2500;
  * @property {boolean} muted
  * @property {boolean} deaf
  * @property {string | null} audio
+ * @property {string} [activity]
  * @property {string | null} error
  */
 
@@ -211,8 +216,24 @@ export function startCall(opts = {}) {
 }
 
 /** @param {Line} mine */
+function pollDelay(mine) {
+  if (mine.sending || mine.playing) return POLL_ACTIVE_MS;
+  const phase = mine.view?.phase;
+  if (phase && phase !== "listening") return POLL_ACTIVE_MS;
+  return POLL_IDLE_MS;
+}
+
+/** @param {Line} mine @param {number} delay */
+function schedulePoll(mine, delay) {
+  if (typeof window === "undefined" || line !== mine || mine.ended) return;
+  if (mine.timer) window.clearTimeout(mine.timer);
+  mine.timer = window.setTimeout(() => void poll(mine), delay);
+}
+
+/** @param {Line} mine */
 async function poll(mine) {
   if (line !== mine) return;
+  mine.timer = 0;
   try {
     const view = /** @type {CallView} */ (await ask("/api/call"));
     if (line !== mine) return;
@@ -234,7 +255,7 @@ async function poll(mine) {
     mine.note = err.message;
     paint();
   }
-  mine.timer = window.setTimeout(() => void poll(mine), POLL_MS);
+  schedulePoll(mine, pollDelay(mine));
 }
 
 /**
@@ -253,7 +274,17 @@ async function play(mine, id) {
     if (mine.playing?.id === id) mine.playing = null;
     mine.lastPlayed = id;
     paint();
-    if (line === mine) void ask("/api/call/played", { method: "POST", body: JSON.stringify({ id }) }).catch(() => undefined);
+    if (line === mine) {
+      void ask("/api/call/played", { method: "POST", body: JSON.stringify({ id }) })
+        .then((view) => {
+          if (line !== mine || !view) return;
+          mine.view = view;
+          if (view.audio && view.audio !== mine.lastPlayed && mine.playing?.id !== view.audio) void play(mine, view.audio);
+          paint();
+          schedulePoll(mine, pollDelay(mine));
+        })
+        .catch(() => undefined);
+    }
   };
   try {
     const headers = mine.computer.token ? { Authorization: `Bearer ${mine.computer.token}` } : undefined;
@@ -350,7 +381,8 @@ function listen(mine, chunk) {
     mine.quietMs = 0;
   } else mine.quietMs += ms;
   const lasted = (mine.speechLength / mine.ctx.sampleRate) * 1000;
-  if (mine.quietMs >= END_MS || lasted >= MAX_MS) {
+  const endMs = mine.voicedMs >= MIN_SPEECH_MS && mine.voicedMs <= CRISP_MAX_VOICED_MS ? CRISP_END_MS : END_MS;
+  if (mine.quietMs >= endMs || lasted >= MAX_MS) {
     const said = mine.speech;
     const length = mine.speechLength;
     const enough = mine.voicedMs >= MIN_SPEECH_MS;
@@ -372,7 +404,10 @@ async function send(mine, chunks, length) {
   try {
     const pcm = toPcm(chunks, length, mine.ctx.sampleRate);
     const view = await ask("/api/call/hear", { method: "POST", body: pcm, type: "application/octet-stream", timeout: 60_000 });
-    if (line === mine && view) mine.view = view;
+    if (line === mine && view) {
+      mine.view = view;
+      if (view.audio && view.audio !== mine.lastPlayed && mine.playing?.id !== view.audio) void play(mine, view.audio);
+    }
   } catch (err) {
     if (line === mine) {
       mine.note = err.message;
@@ -381,6 +416,7 @@ async function send(mine, chunks, length) {
   } finally {
     mine.sending = false;
     paint();
+    if (mine.ui) schedulePoll(mine, 0);
   }
 }
 
@@ -508,7 +544,7 @@ function statusOf(mine) {
   if (view.muted) return t("phone.call.muted");
   if (mine.playing || view.phase === "speaking") return t("phone.call.speaking");
   if (mine.sending || view.phase === "transcribing") return t("phone.call.transcribing");
-  if (view.phase === "thinking") return t("phone.call.thinking");
+  if (view.phase === "thinking") return view.activity || t("phone.call.thinking");
   if (mine.speech) return t("phone.call.hearing");
   return t("phone.call.listening");
 }

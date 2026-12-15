@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
-import { branchExists } from "../branches.js";
 import { readJson, writeJson } from "../fsx.js";
+import { runGit } from "../git.js";
 import { cleanBranch, type MaestroCopy } from "../orchestrator.js";
 import { isPathInside } from "../places.js";
 import { isSafeId } from "../slug.js";
@@ -39,6 +39,8 @@ export class MaestroCopies {
     private readonly workspaces: WorkspaceDesk,
     /** What became of a copy (null: its Discard was undone), for the step that made it. */
     private readonly settled: (copy: MaestroCopy, outcome: CopyOutcome) => void,
+    /** Invoked whenever the persisted copy list mutates (so planner context caches invalidate). */
+    private readonly onMutated?: () => void,
   ) {
     this.copies = this.load();
   }
@@ -54,6 +56,7 @@ export class MaestroCopies {
 
   private save(): void {
     writeJson(this.file, { copies: this.copies });
+    this.onMutated?.();
     this.core.emit("orchestrator");
   }
 
@@ -157,11 +160,18 @@ export class MaestroCopies {
    */
   private async freeId(folder: string, name: string): Promise<string> {
     const base = name.replace(/\//g, "-").replace(/^[^a-z0-9]+/, "").slice(0, 60) || "maestro";
+    const refs = await runGit(["for-each-ref", "--format=%(refname:short)", "refs/heads/vibeforge/"], {
+      cwd: folder,
+      timeoutMs: 5000,
+    }).catch(() => ({ code: 1, stdout: "", stderr: "" }));
+    const existingBranches = new Set(
+      refs.code === 0 ? refs.stdout.split("\n").map((line) => line.trim()).filter(Boolean) : [],
+    );
     for (let n = 1; n <= MAX_NAMES; n += 1) {
       const id = n === 1 ? base : `${base}-${n}`;
       const target = isSafeId(id) ? expectedCopyPath(this.core.options.dataRoot, id) : null;
       if (!target || fs.existsSync(target) || this.reservedIds.has(id) || this.copies.some((item) => item.id === id) || this.core.store.getTask(id)) continue;
-      if (await branchExists(folder, copyBranch(id))) continue;
+      if (existingBranches.has(copyBranch(id))) continue;
       return id;
     }
     throw new Error(`Every copy name from ${base} to ${base}-${MAX_NAMES} is taken.`);

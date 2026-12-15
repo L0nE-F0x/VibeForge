@@ -1240,7 +1240,7 @@ setInterval(() => {
       const ear = instance.openEar(none, true);
       expect(ear.cancelsEcho).toBe(false);
       await until(() => fs.existsSync(args));
-      expect(fs.readFileSync(args, "utf8")).toBe("--target vibeforge.call.microphone --rate 16000 --channels 1 --format s16 --raw -");
+      expect(fs.readFileSync(args, "utf8")).toBe("--target vibeforge.call.microphone --latency 32ms --rate 16000 --channels 1 --format s16 --raw -");
       expect(ear.cancelsEcho).toBe(true);
       const conf = fs.readFileSync(up, "utf8").replace(/^-c /, "");
       expect(conf).toBe(path.join(dataRoot, "voice", "echo-cancel.conf"));
@@ -1253,7 +1253,7 @@ setInterval(() => {
       fs.rmSync(args);
       const plain = instance.openEar(none);
       await until(() => fs.existsSync(args));
-      expect(fs.readFileSync(args, "utf8")).toBe("--rate 16000 --channels 1 --format s16 --raw -");
+      expect(fs.readFileSync(args, "utf8")).toBe("--latency 32ms --rate 16000 --channels 1 --format s16 --raw -");
       expect(fs.existsSync(up)).toBe(false);
       expect(plain.cancelsEcho).toBe(false);
     } finally {

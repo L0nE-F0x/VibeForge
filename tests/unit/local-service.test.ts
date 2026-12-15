@@ -303,10 +303,12 @@ describe("Local AI across ServiceCore, engines, workspaces, agents, and Viby", (
       },
     });
 
-    const localCalls: Array<{ url: string; model: string; rules: string }> = [];
+    const localCalls: Array<{ url: string; model: string; rules: string; user: string }> = [];
     ctx.svc.orchestrator.localRunner = async (req) => {
       const sys = typeof req.messages[0]?.content === "string" ? req.messages[0].content : "";
-      localCalls.push({ url: req.url, model: req.model, rules: sys });
+      const last = req.messages.at(-1);
+      const user = typeof last?.content === "string" ? last.content : "";
+      localCalls.push({ url: req.url, model: req.model, rules: sys, user });
       return { code: 0, stdout: JSON.stringify({ say: "Local reply.", steps: [] }), stderr: "", timedOut: false };
     };
 
@@ -323,12 +325,16 @@ describe("Local AI across ServiceCore, engines, workspaces, agents, and Viby", (
     expect(localCalls[0].rules).toContain("- Local AI: on (Local mode active");
     expect(localCalls[0].rules).toContain("local.viby=local");
 
-    // Start a live CLI between Turn 1 and Turn 2: fresh rules rebuild must show it on Turn 2 and Turn 3.
+    // Start a live CLI between Turn 1 and Turn 2: system prompt stays frozen for KV-cache reuse while Turn 2's user prompt carries the live delta.
     const live = await ctx.svc.startEngine({ workspaceId: ws.id, engineId: "claude" });
     await ctx.svc.orchestratorAsk("What is running?");
     await ctx.svc.orchestratorAsk("Follow up");
     expect(localCalls).toHaveLength(3);
-    expect(localCalls.map((c) => c.rules.includes(live.ptyId))).toEqual([false, true, true]);
+    expect(localCalls[1].rules).toBe(localCalls[0].rules);
+    expect(localCalls[2].rules).toBe(localCalls[0].rules);
+    expect(localCalls[0].user).not.toContain(live.ptyId);
+    expect(localCalls[1].user).toContain("(Updated live state:");
+    expect(localCalls[1].user).toContain(live.ptyId);
     await ctx.exit(live.ptyId);
 
     // Turning Local mode off falls back to Claude without dropping the thread.

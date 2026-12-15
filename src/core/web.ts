@@ -506,13 +506,27 @@ function lastBareClose(pieces: readonly Piece[], name: string): number {
   return -1;
 }
 
-/** The part of a page that holds its content: its <main>, else its <article>, else its <body>, else all of it. */
+/** The part of a page that holds its content: its <main>, else its largest <article> (>200 chars), else its <body>, else all of it. */
 function contentRegion(html: string, pieces: readonly Piece[]): [number, number] {
-  for (const tag of ["main", "article"]) {
-    const open = firstOpen(pieces, tag);
-    const close = open < 0 ? -1 : lastBareClose(pieces, tag);
-    if (close > open && plainText(html, pieces, open + 1, close).length > 200) return [open + 1, close];
+  const mainOpen = firstOpen(pieces, "main");
+  const mainClose = mainOpen < 0 ? -1 : lastBareClose(pieces, "main");
+  if (mainClose > mainOpen && plainText(html, pieces, mainOpen + 1, mainClose).length > 200) return [mainOpen + 1, mainClose];
+
+  const closeOf = closers(pieces);
+  let bestArticle: [number, number] | null = null;
+  let bestLen = 200;
+  for (let i = 0; i < pieces.length; i += 1) {
+    if (pieces[i].kind !== "open" || pieces[i].name !== "article") continue;
+    const end = closeOf[i];
+    if (end <= i) continue;
+    const len = plainText(html, pieces, i + 1, end).length;
+    if (len > bestLen) {
+      bestLen = len;
+      bestArticle = [i + 1, end];
+    }
   }
+  if (bestArticle) return bestArticle;
+
   const open = firstOpen(pieces, "body");
   const close = open < 0 ? -1 : lastBareClose(pieces, "body");
   return close > open ? [open + 1, close] : [0, pieces.length];
@@ -1116,7 +1130,56 @@ function formatResults(query: string, via: string, results: WebResult[], summary
 }
 
 /** The most the list of a page's links may come to; the rest of them are left out. */
-const MAX_LINKS_TEXT = 4000;
+const MAX_LINKS_TEXT = 1500;
+const MAX_LINKS_COUNT = 12;
+
+/** Short-TTL memory-only cache for repeated web fetches and searches (cleared on Strict Offline). */
+const WEB_CACHE_TTL_MS = 2 * 60_000;
+const WEB_CACHE_MAX = 32;
+let webCacheEpoch = 0;
+const fetchCacheBuckets = new WeakMap<object, Map<string, { at: number; epoch: number; page: ReadPage }>>();
+const searchCacheBuckets = new WeakMap<object, Map<string, { at: number; epoch: number; value: { results: WebResult[]; summary: string; via: string } }>>();
+const writtenSearchSchemas = new Set<string>();
+
+export function clearWebCache(): void {
+  webCacheEpoch += 1;
+}
+
+function getBucket<V>(weak: WeakMap<object, Map<string, V>>, keyObj: object): Map<string, V> {
+  let map = weak.get(keyObj);
+  if (!map) {
+    map = new Map<string, V>();
+    weak.set(keyObj, map);
+  }
+  return map;
+}
+
+function setBounded<V>(map: Map<string, V>, key: string, value: V): void {
+  if (map.has(key)) map.delete(key);
+  map.set(key, value);
+  if (map.size > WEB_CACHE_MAX) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+}
+
+function isModelUnavailableError(text: string): boolean {
+  return /(?:model[^\n]{0,60}(?:not found|not available|unavailable|unknown|unsupported|invalid|does not exist|access|denied|permission)|not_found_error|\b404\b|invalid model|unknown model|no access to model)/i.test(
+    text,
+  );
+}
+
+/** True when a Claude stream-json line carries a completed WebSearch `tool_use_result` with results. */
+export function hasClaudeSearchResult(line: string): boolean {
+  const trimmed = line.trim();
+  if (!trimmed.startsWith("{") || !trimmed.includes('"tool_use_result"')) return false;
+  try {
+    const ev = JSON.parse(trimmed) as { type?: unknown; tool_use_result?: { results?: unknown } };
+    return ev.type === "user" && Boolean(ev.tool_use_result && Array.isArray(ev.tool_use_result.results));
+  } catch {
+    return false;
+  }
+}
 
 function formatPage(page: ReadPage, asked: string, mark: string): string {
   const lines = [`Web page ${page.url}${page.url !== asked ? ` (asked for ${asked})` : ""}. ${fenceNote(mark, "the page's")}`, `<<<page text ${mark}`];
@@ -1126,11 +1189,14 @@ function formatPage(page: ReadPage, asked: string, mark: string): string {
   if (page.links.length) {
     lines.push("Links on the page:");
     let size = 0;
+    let count = 0;
     for (const link of page.links) {
+      if (count >= MAX_LINKS_COUNT) break;
       const line = `- ${link.text}: ${link.url}`;
       size += line.length + 1;
       if (size > MAX_LINKS_TEXT) break;
       lines.push(line);
+      count += 1;
     }
   }
   lines.push(`>>> end of page text ${mark}${page.truncated ? " (cut short)" : ""}`);
@@ -1144,11 +1210,16 @@ async function plannerSearch(deps: WebStepDeps, query: string, signal: AbortSign
       "Viby's planner can't search the web by itself (Claude Code, Grok Build and Codex can). Set up a search service in Settings → Viby → Web access, or ask for a page by its address.",
     );
   }
-  fs.mkdirSync(deps.workDir, { recursive: true, mode: 0o700 });
   let schemaFile: string | undefined;
   if (planner.kind === "codex") {
     schemaFile = path.join(deps.workDir, "search-schema.json");
-    fs.writeFileSync(schemaFile, JSON.stringify(SEARCH_SCHEMA), { mode: 0o600 });
+    if (!writtenSearchSchemas.has(schemaFile) || !fs.existsSync(schemaFile)) {
+      fs.mkdirSync(deps.workDir, { recursive: true, mode: 0o700 });
+      fs.writeFileSync(schemaFile, JSON.stringify(SEARCH_SCHEMA), { mode: 0o600 });
+      writtenSearchSchemas.add(schemaFile);
+    }
+  } else {
+    fs.mkdirSync(deps.workDir, { recursive: true, mode: 0o700 });
   }
   // One time limit for the search, however many turns it takes.
   const deadline = Date.now() + PLANNER_SEARCH_TIMEOUT_MS;
@@ -1160,8 +1231,17 @@ async function plannerSearch(deps: WebStepDeps, query: string, signal: AbortSign
     return { run, found: readPlannerSearch(planner.kind, run.stdout) };
   };
   let { run, found } = await attempt();
-  // Claude Code on an account without Haiku: the same search with the CLI's own default model, in the time that is left.
-  if (!found.results.length && planner.kind === "claude" && !signal.aborted && deadline - Date.now() > MIN_SECOND_SEARCH_MS) ({ run, found } = await attempt(""));
+  // Claude Code on an account without Haiku: retry with the CLI's default model ONLY on model-unavailability errors (not on 0 matches).
+  const firstError = `${found.error}\n${run.stderr}`;
+  if (
+    !found.results.length &&
+    planner.kind === "claude" &&
+    !signal.aborted &&
+    deadline - Date.now() > MIN_SECOND_SEARCH_MS &&
+    isModelUnavailableError(firstError)
+  ) {
+    ({ run, found } = await attempt(""));
+  }
   if (!found.results.length) {
     const why = (found.error || run.stderr || "").trim().split("\n").slice(-2).join(" ").slice(0, 300);
     throw new WebError(`${planner.label}'s web search found nothing${why ? `: ${why}` : "."}`);
@@ -1175,7 +1255,10 @@ const SERVICE_LABEL: Record<VibyWebSettings["search"], string> = { planner: "the
 export async function runWebStep(deps: WebStepDeps, step: { action?: string; prompt: string; target: string }): Promise<WebFindings> {
   const action: WebAction | null = normalizeWebAction(step.action, step.target, step.prompt);
   const asked = (action === "fetch" ? step.target || step.prompt : step.prompt || step.target).trim();
-  if (deps.offline) return failed(asked, "Web access is off (Strict Offline Mode)", "Not done: Strict Offline Mode is on (Settings → Security & privacy), so Viby doesn't reach the web.");
+  if (deps.offline) {
+    clearWebCache();
+    return failed(asked, "Web access is off (Strict Offline Mode)", "Not done: Strict Offline Mode is on (Settings → Security & privacy), so Viby doesn't reach the web.");
+  }
   if (!deps.web.on) return failed(asked, "Web access is off", "Not done: web access is turned off in Settings → Viby → Web access. Tell the person, and offer to turn it on with a settings step (target \"viby.web\", prompt \"on\"), which waits for their Go.");
   if (!action) return failed(asked, "Nothing to search", 'Not done: a web step needs action "search" with a query in prompt, or action "fetch" with a page address in target.');
   const ac = new AbortController();
@@ -1187,8 +1270,17 @@ export async function runWebStep(deps: WebStepDeps, step: { action?: string; pro
       if (personalInAddress(asked, deps.home)) {
         return failed(asked, "Not opened", "Not opened: that address holds something personal or secret (a key, a token, an e-mail address or a home folder path), so Viby won't send it to a website.");
       }
-      const page = await readWebPage(asked, deps.http, ac.signal);
-      const details = formatPage(page, cleanWebUrl(asked).url ?? asked, mark());
+      const normUrl = cleanWebUrl(asked).url ?? asked;
+      const bucket = getBucket(fetchCacheBuckets, deps.http);
+      const hit = bucket.get(normUrl);
+      let page: ReadPage;
+      if (hit && hit.epoch === webCacheEpoch && Date.now() - hit.at < WEB_CACHE_TTL_MS) {
+        page = hit.page;
+      } else {
+        page = await readWebPage(asked, deps.http, ac.signal);
+        setBounded(bucket, normUrl, { at: Date.now(), epoch: webCacheEpoch, page });
+      }
+      const details = formatPage(page, normUrl, mark());
       let host = page.url;
       try {
         host = new URL(page.url).hostname.replace(/^www\./, "");
@@ -1201,9 +1293,14 @@ export async function runWebStep(deps: WebStepDeps, step: { action?: string; pro
     }
     const query = cleanWebQuery(asked, deps.home, deps.scrub);
     if (!query) return failed(asked, "Nothing to search", "Not searched: nothing was left of the query once personal details were taken out.");
-    let found: { results: WebResult[]; summary: string; via: string } | null = null;
+    const searchOwner: object = deps.web.search === "planner" ? deps.run : deps.http;
+    const searchKey = `${deps.web.search}:${deps.web.search === "planner" ? (deps.planner?.kind ?? "") : deps.web.url}:${query.toLowerCase()}`;
+    const searchBucket = getBucket(searchCacheBuckets, searchOwner);
+    const searchHit = searchBucket.get(searchKey);
+    let found: { results: WebResult[]; summary: string; via: string } | null =
+      searchHit && searchHit.epoch === webCacheEpoch && Date.now() - searchHit.at < WEB_CACHE_TTL_MS ? searchHit.value : null;
     let serviceProblem = "";
-    if (deps.web.search !== "planner") {
+    if (!found && deps.web.search !== "planner") {
       try {
         const results = await searchService(deps.web, deps.key(), query, deps.http, ac.signal);
         found = { results, summary: "", via: SERVICE_LABEL[deps.web.search] };
@@ -1222,6 +1319,7 @@ export async function runWebStep(deps: WebStepDeps, step: { action?: string; pro
     }
     if (!found) throw new WebError(serviceProblem || "The search didn't go through.");
     if (!found.results.length) return { label: query, summary: `No results for “${query}”`, details: `Web search "${query}" via ${found.via}: no results.${serviceProblem ? ` (${serviceProblem})` : ""}` };
+    if (!searchHit && !serviceProblem) setBounded(searchBucket, searchKey, { at: Date.now(), epoch: webCacheEpoch, value: found });
     const details = formatResults(query, found.via, found.results, found.summary, mark()) + (serviceProblem ? `\n(${SERVICE_LABEL[deps.web.search]} didn't answer: ${serviceProblem})` : "");
     // What the search found counts as seen, never what was asked of it: an address written into
     // the query and said back by the search is still the asker's own.

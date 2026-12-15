@@ -3,6 +3,7 @@ import type { BrowserWindow, NativeImage } from "electron";
 import type { Roots } from "../src/core/layout.js";
 import type { LogFile } from "../src/core/log.js";
 import type { MainText } from "../src/core/main-text.js";
+import type { VibyVoiceMetrics } from "../src/core/service/orchestrator-diagnostics.js";
 import type { TeamService } from "../src/core/team-service.js";
 import type { Palette } from "../src/core/theme.js";
 import type { InstallKind } from "../src/core/updates.js";
@@ -81,6 +82,8 @@ export class MainContext {
   private pageListening = false;
   /** Main-process App Lock state check; gates renderer push events and notices while locked. */
   private lockCheck: () => boolean = () => false;
+  /** Optional privacy-safe numeric-only voice metrics reader wired from the active Call. */
+  voiceMetrics: (() => VibyVoiceMetrics | null) | null = null;
 
   constructor(options: MainContextOptions) {
     this.roots = options.roots;

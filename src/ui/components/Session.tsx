@@ -104,8 +104,13 @@ export function Composer({
   useEffect(() => {
     const node = ref.current;
     if (!node) return;
-    node.style.height = "0px";
-    node.style.height = `${Math.min(220, Math.max(22, node.scrollHeight))}px`;
+    const raf = requestAnimationFrame(() => {
+      const current = ref.current;
+      if (!current) return;
+      current.style.height = "0px";
+      current.style.height = `${Math.min(220, Math.max(22, current.scrollHeight))}px`;
+    });
+    return () => cancelAnimationFrame(raf);
   }, [text]);
 
   useEffect(() => {

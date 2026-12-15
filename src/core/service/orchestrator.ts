@@ -5,8 +5,10 @@ import os from "node:os";
 import path from "node:path";
 import type { ComputerUseDriver } from "../computer-use.js";
 import { parseOptions } from "../../shared/orchestrator-actions.js";
-import { computerLabel } from "../../shared/computer-use.js";
+import { computerGrantsFor } from "../../shared/computer-use.js";
+import { createEarlySayState, extractEarlySayDelta } from "../../shared/orchestrator-repair.js";
 import { isCodingCli } from "../checkout.js";
+import { withAvailability } from "../engines.js";
 import { readJson, writeJson } from "../fsx.js";
 import { commandTouchesProtectedPath, textTouchesProtectedPath } from "../protected-paths.js";
 import {
@@ -19,7 +21,6 @@ import {
   isApprovalPrompt,
   isFreeWaitingPrompt,
   emptyPromise,
-  extractEarlySay,
   formatSettingsRules,
   inspectsQuotas,
   inspectsStorage,
@@ -31,7 +32,6 @@ import {
   lookingLine,
   normalizeMemoryAction,
   normalizeComputerAction,
-  computerGrantFor,
   computerUseBlocked,
   parseComputerSurface,
   parseVerifyOptions,
@@ -52,6 +52,7 @@ import {
   brainKind,
   canOrchestrate,
   KNOWN_MODELS,
+  PLAN_SCHEMA,
   STEP_KINDS,
   STRICT_PLAN_SCHEMA,
   signedOut,
@@ -74,7 +75,7 @@ import {
   type VibyWord,
 } from "../orchestrator.js";
 import { cwdAllowed } from "../places.js";
-import { VibyDiagnostics, formatDiagnosticsLogLine, type VibyTurnOutcome } from "./orchestrator-diagnostics.js";
+import { VibyDiagnostics, formatDiagnosticsLogLine, type VibyTurnOutcome, type VibyVoiceMetrics } from "./orchestrator-diagnostics.js";
 import { inventoryQuestion, mayTryLocal, replacementCli } from "../../shared/orchestrator-reflex.js";
 import { discussionOnly, informationOnly, namedWorker, requestedWorker, strayWorker } from "../../shared/orchestrator-intent.js";
 import { planAnswer } from "../../shared/plan-answer.js";
@@ -83,7 +84,7 @@ import { en } from "../../ui/i18n/en.js";
 import { findSherpa } from "../sherpa.js";
 import { repoKind } from "../sync/git-rescue.js";
 import { listThemes } from "../theme.js";
-import { isGitRepo, summarizeSnapshot } from "../vcs.js";
+import { type GitDiscoveryBatch, isGitRepo, summarizeSnapshot } from "../vcs.js";
 import {
   findPiper,
   findWhisper,
@@ -144,17 +145,22 @@ import {
   formatLibraryUpdate,
   formatLiveUpdate,
   formatMemoryUpdate,
+  formatSettingsUpdate,
   hasCommit,
   isInside,
   libraryFingerprint,
+  librarySectionFingerprints,
+  liveSectionFingerprints,
   liveStateFingerprint,
   memoryFingerprint,
   oneLine,
   START_SIZE,
   tildify,
   uncommitted,
+  type LibrarySectionFingerprints,
+  type LiveSectionFingerprints,
 } from "./orchestrator-utils.js";
-import type { LiveSession, Settings, Task } from "../types.js";
+import type { Engine, LiveSession, Settings, Task, Topic, Workspace } from "../types.js";
 import { codexModels } from "../codex-models.js";
 import { cleanModel, startEffort, startEfforts, takesModel, type PlannerModel, withoutSwarmCommand } from "../../shared/launch-options.js";
 import type { OpeningOutcome } from "./typed-start.js";
@@ -171,7 +177,7 @@ import { vibyLocalModel, vibyPlanner } from "../../shared/local.js";
 import { KEYRING_TOKEN_SENTINEL, SECURITY_ERRORS } from "../../shared/security.js";
 import { cleanWebUrl, isWebKeyService, normalizeWebAction, vibyWeb, webKeyFor } from "../../shared/web.js";
 import { forgetOldWebFindings, SeenAddresses, stillFromReading, visibleTurn, type ConversationTurn } from "./orchestrator-reading.js";
-import { plannerSearches, runWebStep, webHttp, type WebCliRunner, type WebHttp, type WebStepDeps } from "../web.js";
+import { hasClaudeSearchResult, plannerSearches, runWebStep, webHttp, type WebCliRunner, type WebHttp, type WebStepDeps } from "../web.js";
 import type { RoutineDesk } from "./routines.js";
 import type { RunDesk } from "./runs.js";
 import type { TaskDesk } from "./tasks.js";
@@ -192,10 +198,28 @@ const NOTE_EVERY_MS = 60_000;
 const READ_KEEP = 20_000;
 /** Turns the planner is reminded of when its session is gone and a new one starts. */
 const RECAP_TURNS = 6;
-/** Brief cache window for planner context snapshots; invalidated immediately on any core change event. */
+/** Brief cache window for planner context snapshots; invalidated immediately on state-mutating change events. */
 const CONTEXT_TTL_MS = 1500;
 /** Maximum back-to-back lookup/inspect/web rounds Viby runs automatically before answering. */
-const MAX_INSPECT_ROUNDS = 3;
+const MAX_INSPECT_ROUNDS = 6;
+/** Debounce delay before persisting thread snapshot copies on rapid turn/step updates. */
+const THREAD_SNAPSHOT_DEBOUNCE_MS = 1500;
+/** Topics that actually mutate PlanContext state (plain "orchestrator" turn saves and "swarm" do not). */
+const CONTEXT_INVALIDATING_TOPICS: ReadonlySet<Topic> = new Set<Topic>([
+  "workspaces",
+  "live",
+  "engines",
+  "agents",
+  "skills",
+  "tasks",
+  "routines",
+  "chats",
+  "runs",
+  "settings",
+  "unreadable",
+  "security",
+  "voice",
+]);
 /** Steps that only read, carried out at once in a turn with their findings handed back to the planner. */
 const OBSERVE_KINDS: ReadonlySet<string> = new Set(["lookup", "inspect", "web"]);
 /** Whether a plan opens a web page whose address isn't among `seen` (what the person said, what came from outside). */
@@ -207,6 +231,7 @@ function opensUnseenPage(steps: readonly OrchestratorStep[], seen: SeenAddresses
 const FINDING_LABEL: Partial<Record<string, string>> = { lookup: "Lookup", inspect: "Inspection", web: "Web" };
 /** TTL for cached workspace git-repo checks inside buildContext(). */
 const GIT_REPO_CACHE_MS = 15_000;
+type GitRepoEntry = { at: number; git: boolean | Promise<boolean> };
 /** TTL for cached theme directory scans inside buildSettingsContext(). */
 const THEMES_CACHE_MS = 30_000;
 
@@ -287,6 +312,7 @@ export const spawnBrain = (
   graceOrStdin: number | string = KILL_GRACE_MS,
   stdin?: string,
   onEarlySay?: (say: string) => void,
+  stopOnLine?: (line: string) => boolean,
 ): Promise<BrainRun> =>
   new Promise((resolve) => {
     const graceMs = typeof graceOrStdin === "number" ? graceOrStdin : KILL_GRACE_MS;
@@ -305,7 +331,9 @@ export const spawnBrain = (
     let stderr = "";
     let timedOut = false;
     let finished = false;
-    let earlySaySent = false;
+    let earlySayDone = !onEarlySay;
+    const earlyState = onEarlySay ? createEarlySayState() : null;
+    let stopLineBuf = "";
     let killTimer: NodeJS.Timeout | null = null;
     const group = (name: NodeJS.Signals) => {
       if (child.pid === undefined) return;
@@ -315,23 +343,39 @@ export const spawnBrain = (
         /* already gone */
       }
     };
+    const cleanupProcess = (unref: boolean) => {
+      group("SIGTERM");
+      const escalate = setTimeout(() => {
+        group("SIGKILL");
+        if (!unref) {
+          killTimer = setTimeout(() => done(null), graceMs);
+        }
+      }, graceMs);
+      if (unref) escalate.unref();
+      else killTimer = escalate;
+    };
     const done = (code: number | null) => {
       if (finished) return;
       finished = true;
       clearTimeout(timer);
       if (killTimer) clearTimeout(killTimer);
-      signal.removeEventListener("abort", stop);
+      signal.removeEventListener("abort", onAbort);
       process.removeListener("exit", onQuit);
       resolve({ code, stdout, stderr, timedOut });
     };
-    function stop() {
+    function onAbort() {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      if (killTimer) clearTimeout(killTimer);
+      signal.removeEventListener("abort", onAbort);
+      process.removeListener("exit", onQuit);
+      cleanupProcess(true);
+      resolve({ code: null, stdout: "", stderr: "", timedOut: false });
+    }
+    function stopForTimeout() {
       if (finished || killTimer) return;
-      group("SIGTERM");
-      killTimer = setTimeout(() => {
-        group("SIGKILL");
-        // Something that left the group may still hold the pipes open; the turn ends anyway.
-        killTimer = setTimeout(() => done(null), graceMs);
-      }, graceMs);
+      cleanupProcess(false);
     }
     // VibeForge quitting mid-turn takes the planner with it.
     function onQuit() {
@@ -340,17 +384,34 @@ export const spawnBrain = (
     process.once("exit", onQuit);
     const timer = setTimeout(() => {
       timedOut = true;
-      stop();
+      stopForTimeout();
     }, timeoutMs);
-    if (signal.aborted) stop();
-    else signal.addEventListener("abort", stop, { once: true });
+    if (signal.aborted) onAbort();
+    else signal.addEventListener("abort", onAbort, { once: true });
     child.stdout?.setEncoding("utf8").on("data", (chunk: string) => {
+      if (finished) return;
       if (stdout.length < MAX_BRAIN_STDOUT) stdout += chunk.slice(0, MAX_BRAIN_STDOUT - stdout.length);
-      if (!earlySaySent && onEarlySay) {
-        const early = extractEarlySay(stdout);
+      if (!earlySayDone && earlyState && onEarlySay) {
+        const early = extractEarlySayDelta(earlyState, chunk);
         if (early) {
-          earlySaySent = true;
+          earlySayDone = true;
           onEarlySay(early);
+        } else if (/^\s*\{\s*"say"\s*:\s*""/.test(earlyState.text)) {
+          earlySayDone = true;
+        }
+      }
+      if (stopOnLine) {
+        stopLineBuf += chunk;
+        let nl = stopLineBuf.indexOf("\n");
+        while (nl >= 0) {
+          const line = stopLineBuf.slice(0, nl);
+          stopLineBuf = stopLineBuf.slice(nl + 1);
+          if (stopOnLine(line)) {
+            cleanupProcess(true);
+            done(0);
+            return;
+          }
+          nl = stopLineBuf.indexOf("\n");
         }
       }
     });
@@ -428,6 +489,7 @@ export class OrchestratorDesk {
   private conversation: Conversation;
   private thinking: AbortController | null = null;
   private thinkingDone: Promise<void> | null = null;
+  private startingAsk = false;
   private activity: OrchestratorActivity | null = null;
   readonly diagnostics = new VibyDiagnostics();
   private runEpoch = 0;
@@ -438,25 +500,49 @@ export class OrchestratorDesk {
   private readonly chainWaiters = new Map<string, Set<(ok: boolean) => void>>();
   private readonly chainTimers = new Map<string, NodeJS.Timeout>();
   private readonly firstPromptTimers = new Map<string, NodeJS.Timeout>();
+  private readonly ptyTurnSeq = new Map<string, number>();
+  private readonly ptyWorking = new Set<string>();
+  private readonly lastWaitingNote = new Map<string, string>();
   private readonly computerSessions = new WeakMap<OrchestratorTurn, ComputerUseDriver>();
   private readonly activeVerifies = new Set<AbortController>();
   private cachedContext: { at: number; promise: Promise<PlanContext> } | null = null;
   private readonly threadSummaries: ThreadSummaryCache = new Map();
-  private readonly gitRepoCache = new Map<string, { at: number; git: boolean }>();
+  private readonly gitRepoCache = new Map<string, GitRepoEntry>();
   private themesCache: { at: number; ids: string[] } | null = null;
+  private workDirReady = false;
+  private planSchemaFileReady = false;
+  private threadSnapshotTimer: NodeJS.Timeout | null = null;
+  private threadDirty = false;
+  private lastLiveSections: LiveSectionFingerprints | null = null;
+  private lastLibrarySections: LibrarySectionFingerprints | null = null;
+  private lastSettingsLines: string[] | null = null;
   private readonly plannerPool = new PlannerSessionPool();
   private lastLocalRulesTokens = 0;
   runner: BrainRunner = spawnBrain;
   localRunner: LocalBrainRunner = runLocalBrain;
   verifyRunner: VerifyRunner = spawnVerifyCommand;
-  /** Runs a planner CLI's one-search turn for a web step; tests hand in their own. */
-  webRunner: WebCliRunner = (argv, cwd, signal, timeoutMs) => spawnBrain(argv, cwd, signal, timeoutMs);
+  /** Runs a planner CLI's one-search turn for a web step; resolves Claude search early on tool_use_result. */
+  webRunner: WebCliRunner = (argv, cwd, signal, timeoutMs) =>
+    spawnBrain(
+      argv,
+      cwd,
+      signal,
+      timeoutMs,
+      KILL_GRACE_MS,
+      undefined,
+      undefined,
+      argv.includes("WebSearch") && argv.includes("stream-json") ? hasClaudeSearchResult : undefined,
+    );
   /** Fetches pages and asks search services for a web step; tests hand in their own. */
   webHttp: WebHttp = webHttp;
   /** Reuse persistent warm stream-json stdio sessions for compatible planners when using `spawnBrain`. */
   warmPlanners = true;
   /** Fired as soon as a streaming planner completes its top-level `"say"` field (for early TTS prep). */
   onEarlySay: ((say: string) => void) | null = null;
+  /** Optional privacy-safe numeric-only voice metrics callback from main-process Call. */
+  voiceMetricsProvider: (() => VibyVoiceMetrics | null) | null = null;
+  /** Adaptive post-action settle delay (ms) before re-capturing screen/UI after mutating computer steps. */
+  computerSettleMs: { app: number; browser: number; desktop: number } = { app: 32, browser: 32, desktop: 150 };
   /** Quiet time before a chained `after: true` step considers the previous PTY turn settled. */
   chainSettleMs = 1200;
   /** How long a chained step waits on a terminal that never got busy before going ahead. */
@@ -477,9 +563,18 @@ export class OrchestratorDesk {
     private readonly chats?: ChatDesk,
   ) {
     this.conversation = this.load();
-    this.copies = new MaestroCopies(core, workspaces, (copy, outcome) => this.copySettled(copy, outcome));
+    this.copies = new MaestroCopies(
+      core,
+      workspaces,
+      (copy, outcome) => this.copySettled(copy, outcome),
+      () => {
+        this.cachedContext = null;
+      },
+    );
     this.core.onChange((topics) => {
-      this.cachedContext = null;
+      if (topics.some((topic) => CONTEXT_INVALIDATING_TOPICS.has(topic))) {
+        this.cachedContext = null;
+      }
       // Saving turns, progress, and terminal activity must not start one Git process per project.
       if (topics.includes("workspaces")) this.gitRepoCache.clear();
     });
@@ -544,7 +639,44 @@ export class OrchestratorDesk {
     };
   }
 
-  private save(): void {
+  private isWorking(ptyId: string): boolean {
+    const live = this.core.live.get(ptyId);
+    return Boolean(live?.working ?? this.core.hostWorking.get(ptyId));
+  }
+
+  private ensureWorkDir(): string {
+    const work = path.join(this.dir, "work");
+    if (!this.workDirReady || !fs.existsSync(work)) {
+      fs.mkdirSync(work, { recursive: true, mode: 0o700 });
+      fs.chmodSync(work, 0o700);
+      this.workDirReady = true;
+    }
+    return work;
+  }
+
+  private ensurePlanSchemaFile(work: string): string {
+    const schemaFile = path.join(work, "plan-schema.json");
+    if (!this.planSchemaFileReady || !fs.existsSync(schemaFile)) {
+      fs.writeFileSync(schemaFile, JSON.stringify(STRICT_PLAN_SCHEMA), { mode: 0o600 });
+      this.planSchemaFileReady = true;
+    }
+    return schemaFile;
+  }
+
+  private flushThreadSnapshot(): void {
+    if (this.threadSnapshotTimer) {
+      clearTimeout(this.threadSnapshotTimer);
+      this.threadSnapshotTimer = null;
+    }
+    if (!this.threadDirty || !this.conversation.turns.length) {
+      this.threadDirty = false;
+      return;
+    }
+    this.threadDirty = false;
+    saveThreadSnapshot(this.threadsDir, this.toSaved(this.conversation));
+  }
+
+  private save(flushThread = false): void {
     this.conversation.turns = this.conversation.turns.slice(-KEEP_TURNS);
     forgetOldWebFindings(this.conversation.turns);
     this.conversation.updatedAt = this.conversation.turns.at(-1)?.at || this.core.now().toISOString();
@@ -553,7 +685,15 @@ export class OrchestratorDesk {
     }
     writeJson(path.join(this.dir, "conversation.json"), this.conversation);
     if (this.conversation.turns.length) {
-      saveThreadSnapshot(this.threadsDir, this.toSaved(this.conversation));
+      this.threadDirty = true;
+      if (flushThread) {
+        this.flushThreadSnapshot();
+      } else if (!this.threadSnapshotTimer) {
+        this.threadSnapshotTimer = setTimeout(() => {
+          this.flushThreadSnapshot();
+        }, THREAD_SNAPSHOT_DEBOUNCE_MS);
+        this.threadSnapshotTimer.unref();
+      }
     }
     this.core.emit("orchestrator");
   }
@@ -563,12 +703,11 @@ export class OrchestratorDesk {
   }
 
   /** The CLI that plans right now: Local when Local mode sends Viby there, else the one picked, or until then the first one here that can (vibyPlanner). */
-  private planner(): string {
-    const local = this.core.store.readSettings().local;
-    const engines = this.core.store
-      .readEngineRows()
-      .map((row) => ({ id: row.id, bin: row.bin, available: Boolean(this.core.resolveEngine(row.id)) }));
-    return vibyPlanner({ local, localReady: Boolean(this.core.localBrainConfig()), picked: this.settings().engine, engines });
+  private planner(all = this.core.store.readSettings(), listedEngines?: readonly Engine[]): string {
+    // Resolve only planners on a view refresh. resolveEngine(id) rereads and clones all rows for each id.
+    const engines = listedEngines ?? withAvailability(this.core.store.readEngineRows().filter(canOrchestrate), (bin) => this.core.options.host.resolveBin(bin));
+    const localReady = all.local.enabled && Boolean(this.core.localBrainConfig());
+    return vibyPlanner({ local: all.local, localReady, picked: all.orchestrator.engine, engines });
   }
 
   /** Calls only need the active thread, turns and copy names. Avoid scanning all saved threads on each phase change. */
@@ -577,8 +716,9 @@ export class OrchestratorDesk {
   }
 
   view(): OrchestratorView {
-    const { engine, mode } = this.settings();
-    const planner = this.planner();
+    const all = this.core.store.readSettings();
+    const { engine, mode } = all.orchestrator;
+    const planner = this.planner(all);
     const localBrain = planner === LOCAL_ENGINE_ID ? this.core.localBrainConfig() : null;
     const ctxLen = localBrain ? this.core.cachedLocalContext(localBrain.url, localBrain.model) : null;
     const neededTokens = (this.lastLocalRulesTokens || 3500) + 2048;
@@ -592,7 +732,7 @@ export class OrchestratorDesk {
       ...(this.activity ? { activity: this.activity } : {}),
       turns: this.conversation.turns.map(visibleTurn),
       copies: this.copies.list(),
-      projectsFolder: this.projectsFolder(),
+      projectsFolder: this.projectsFolder(all.orchestrator),
       ...(this.codexList.length ? { codexModels: this.codexList } : {}),
       activeThreadId: this.conversation.id,
       threads: listThreadSummaries(this.threadsDir, this.toSaved(this.conversation), this.threadSummaries),
@@ -654,13 +794,14 @@ export class OrchestratorDesk {
    * Where a new workspace's folder goes: the one in Settings; else the folder most workspaces sit
    * in (two or more); else ~/Projects.
    */
-  projectsFolder(): string {
-    const picked = this.settings().projectsFolder?.trim();
+  projectsFolder(settings = this.settings(), workspaces?: readonly Workspace[]): string {
+    const picked = settings.projectsFolder?.trim();
     if (picked) return tildify(expandHome(picked));
     const parents = new Map<string, number>();
-    for (const item of this.core.store.readWorkspaces().workspaces) {
+    const worktrees = path.join(this.core.options.dataRoot, "worktrees");
+    for (const item of workspaces ?? this.core.store.readWorkspaces().workspaces) {
       // A copy's folder is VibeForge's own, never where a person keeps projects.
-      if (isInside(path.join(this.core.options.dataRoot, "worktrees"), item.path)) continue;
+      if (isInside(worktrees, item.path)) continue;
       const parent = path.dirname(path.resolve(item.path));
       parents.set(parent, (parents.get(parent) ?? 0) + 1);
     }
@@ -669,7 +810,7 @@ export class OrchestratorDesk {
   }
 
   /** What the planning CLI is told is here: workspaces, CLIs, agents, tasks, routines, running sessions, and copies waiting for review. */
-  async context(fresh = false): Promise<PlanContext> {
+  context(fresh = false): Promise<PlanContext> {
     if (!fresh && this.cachedContext && Date.now() - this.cachedContext.at < CONTEXT_TTL_MS) {
       return this.cachedContext.promise;
     }
@@ -681,15 +822,18 @@ export class OrchestratorDesk {
     return promise;
   }
 
-  private async isGitRepoCached(folder: string): Promise<boolean> {
+  private async isGitRepoCached(folder: string, batch: GitDiscoveryBatch): Promise<boolean> {
     const key = path.resolve(folder);
     const now = Date.now();
     const cached = this.gitRepoCache.get(key);
     // A newly initialized repository must get the normal isolated-copy default immediately.
     if (cached && now - cached.at < GIT_REPO_CACHE_MS && (cached.git || !fs.existsSync(path.join(key, ".git")))) return cached.git;
-    const git = await isGitRepo(folder).catch(() => false);
-    this.gitRepoCache.set(key, { at: now, git });
-    return git;
+    // A live-state refresh can arrive during a slow Git probe. Share it, but never let an
+    // older probe write back into the cache after a workspaces event cleared the entry.
+    const entry: GitRepoEntry = { at: now, git: isGitRepo(folder, undefined, batch).catch(() => false) };
+    this.gitRepoCache.set(key, entry);
+    entry.git = await entry.git;
+    return entry.git;
   }
 
   private listThemesCached(): string[] {
@@ -735,16 +879,152 @@ export class OrchestratorDesk {
   /** Codex's models here with the effort levels each takes, read again for each plan (Codex keeps the list itself). */
   private codexList: PlannerModel[] = [];
 
+  /** Lightweight name-only snapshot for 0ms single-entity reflexes (no Git probes, host.screen IPC, or voice scans). */
+  private reflexContext(): PlanContext {
+    const workspacesRaw = this.core.store.readWorkspaces().workspaces;
+    const workspaces = workspacesRaw.map((w) => ({ id: w.id, name: w.name, folder: tildify(w.path), git: false }));
+    const names = new Map(workspaces.map((w) => [w.id, w.name]));
+    const listedEngines = this.core.listEngines();
+    const defaultPick = this.core.effectiveDefaultEngine();
+    const availableById = new Map(listedEngines.map((e) => [e.id, e.available]));
+    const defaultEngine = defaultPick && availableById.get(defaultPick) ? defaultPick : undefined;
+    const copies = this.copies.list();
+    const running = this.core
+      .listLive()
+      .filter(isCodingCli)
+      .map((s) => ({
+        id: s.ptyId,
+        engineId: s.programEngineId ?? undefined,
+        agentId: s.agentId ?? undefined,
+        engine: s.program || s.title.split(" · ")[0] || s.title,
+        workspace: (s.workspaceId && names.get(s.workspaceId)) || s.title,
+        folder: tildify(s.programCwd || s.cwd),
+        working: this.isWorking(s.ptyId),
+        orchestrated: Boolean(s.orchestrated),
+      }));
+    const agents = this.core.store.listAgents().map(({ id, name, engine }) => ({ id, name, engine }));
+    const skills = this.core.store.listSkills().map(({ id, name }) => ({ id, name }));
+    const tasks = this.core.store.listTasks().map(({ id, title, status, workspaceId, agentId }) => ({
+      id,
+      title,
+      status,
+      ...(workspaceId ? { workspaceId } : {}),
+      ...(agentId ? { agentId } : {}),
+    }));
+    const routines = (this.routines?.listRoutines() ?? []).map(({ id, name, enabled, description, agentId }) => ({
+      id,
+      name,
+      enabled,
+      schedule: description,
+      ...(agentId ? { agentId } : {}),
+    }));
+    const chats = (this.chats?.listChats() ?? []).map(({ id, title, engine, agentId, live }) => ({
+      id,
+      title,
+      engine,
+      agentId,
+      live,
+    }));
+    const all = this.core.store.readSettings();
+    const availableThemes = this.listThemesCached();
+    const projectsFolder = this.projectsFolder(all.orchestrator, workspacesRaw);
+    return {
+      workspaces,
+      engines: listedEngines.map(engineForPlan),
+      ...(defaultEngine ? { defaultEngine } : {}),
+      running,
+      copies: copies.map((item) => ({ id: item.id, name: item.name, branch: item.branch, workspace: names.get(item.workspaceId) ?? item.workspaceId })),
+      ...(agents.length ? { agents } : {}),
+      ...(skills.length ? { skills } : {}),
+      ...(tasks.length ? { tasks } : {}),
+      ...(routines.length ? { routines } : {}),
+      ...(chats.length ? { chats } : {}),
+      projectsFolder,
+      settings: {
+        viby: {
+          planner: "",
+          pickedEngine: all.orchestrator.engine,
+          mode: all.orchestrator.mode,
+          terse: all.orchestrator.terse !== false,
+          model: all.orchestrator.model,
+          effort: all.orchestrator.effort ?? "",
+          projectsFolder,
+          computer: all.computerUse,
+          availablePlanners: [],
+        },
+        local: {
+          enabled: all.local.enabled,
+          active: all.local.active,
+          overrideAgents: all.local.overrideAgents,
+          url: all.local.url,
+          model: all.local.model,
+          vibyModel: all.local.vibyModel,
+          viby: all.local.viby,
+          harness: all.local.harness,
+          server: { ...all.local.server },
+        },
+        voice: {
+          ready: false,
+          activeModel: "",
+          pickedModel: "",
+          installedModels: [],
+          runtimes: { whisperServer: false, whisperCli: false, sherpa: false, recorder: null, piper: false },
+          language: all.voice.language,
+          talkBack: all.voice.talkBack,
+          talkOver: all.voice.talkOver,
+          activeSpeaker: "",
+          pickedSpeaker: "",
+          installedVoices: [],
+          keys: { ...all.voice.keys },
+          mouseButton: all.voice.mouseButton,
+          sendButton: all.voice.sendButton,
+          agent: all.voice.agent,
+        },
+        app: {
+          defaultEngine: all.defaultEngine,
+          defaultShell: all.defaultShell,
+          theme: all.theme,
+          ...(availableThemes.length ? { availableThemes } : {}),
+          language: all.language,
+          terminalFontSize: all.terminalFontSize,
+          terminalFontFamily: all.terminalFontFamily,
+          notify: all.notify,
+          sounds: { ...all.sounds },
+          tray: all.tray,
+          closeToTray: all.closeToTray,
+          usage: all.usage,
+          poolUsage: all.poolUsage,
+          planLimits: all.planLimits,
+          quotaAlerts: all.quotaAlerts,
+          activity: all.activity,
+          checkUpdates: all.checkUpdates,
+          companion: { enabled: all.companion.enabled, port: all.companion.port, nudges: [...all.companion.nudges], screen: all.companion.screen },
+          sync: { enabled: all.sync.enabled, name: all.sync.name },
+          agentTalk: { ...all.agentTalk },
+          keepRuns: { ...all.keepRuns },
+          rail: { order: [...all.rail.order], hidden: [...all.rail.hidden] },
+          terminalPassthrough: all.terminalPassthrough,
+          zergMode: all.zergMode,
+        },
+        security: {
+          ...all.security,
+          protectedPaths: [...all.security.protectedPaths],
+        },
+      },
+    };
+  }
+
   private async buildContext(): Promise<PlanContext> {
     const rows = this.core.store.readEngineRows();
-    this.codexList = await codexModels(this.core.options.home);
-    const workspaces = await Promise.all(
-      // No past runs here: they'd go with every turn. A lookup step searches them when asked.
-      this.core.store.readWorkspaces().workspaces.map(async (item) => ({ id: item.id, name: item.name, folder: tildify(item.path), git: await this.isGitRepoCached(item.path) })),
-    );
-    const names = new Map(workspaces.map((item) => [item.id, item.name]));
+    const workspacesRaw = this.core.store.readWorkspaces().workspaces;
+    const names = new Map(workspacesRaw.map((item) => [item.id, item.name]));
     const copies = this.copies.list();
-    const running = await Promise.all(
+    const batch: GitDiscoveryBatch = new Map();
+    // Fetch terminal snapshots while Git checks the workspaces.
+    const workspaceProbe = Promise.all(workspacesRaw.map(async ({ id, name, path }) => ({
+      id, name, folder: tildify(path), git: await this.isGitRepoCached(path, batch),
+    })));
+    const terminalProbe = Promise.all(
       this.core
         .listLive()
         .filter(isCodingCli)
@@ -752,7 +1032,7 @@ export class OrchestratorDesk {
           const run = session.runId ? this.core.store.getRun(session.runId) : null;
           const copy = session.workspaceId ? copies.find((item) => item.openedWorkspaceId === session.workspaceId) : undefined;
           const asked = oneLine(run?.prompt ?? "", 200);
-          const working = Boolean(session.working ?? this.core.hostWorking.get(session.ptyId));
+          const working = this.isWorking(session.ptyId);
           const screen = !working && this.core.options.host.screen ? await this.core.options.host.screen(session.ptyId).catch(() => "") : "";
           const waiting = screen ? detectWaitingPrompt(screen) : null;
           return {
@@ -770,6 +1050,8 @@ export class OrchestratorDesk {
           };
         }),
     );
+    const [workspaces, running, models] = await Promise.all([workspaceProbe, terminalProbe, codexModels(this.core.options.home)]);
+    this.codexList = models;
     // A list that can't be read is left out and named, so Viby doesn't take it for empty and make it all again.
     const unreadable: string[] = this.core.store.unreadableItems().map((file) => file.error);
     const readable = <T>(read: () => T[]): T[] => {
@@ -859,9 +1141,11 @@ export class OrchestratorDesk {
       }));
     const allSettings = this.core.store.readSettings();
     const listedEngines = this.core.listEngines();
+    const availableById = new Map(listedEngines.map((item) => [item.id, item.available]));
     const defaultPick = this.core.effectiveDefaultEngine();
-    const defaultEngine = defaultPick && this.core.resolveEngine(defaultPick) ? defaultPick : undefined;
+    const defaultEngine = defaultPick && availableById.get(defaultPick) ? defaultPick : undefined;
     const memory = boundedVibyMemory(this.core.options.configRoot);
+    const projectsFolder = this.projectsFolder(allSettings.orchestrator, workspacesRaw);
     return {
       workspaces,
       engines: listedEngines.map((row) => ({ ...engineForPlan(row), ...withModels(row, this.codexList) })),
@@ -876,14 +1160,20 @@ export class OrchestratorDesk {
       ...(runs.length ? { runs } : {}),
       ...(memory ? { memory } : {}),
       ...(unreadable.length ? { unreadable } : {}),
-      projectsFolder: this.projectsFolder(),
-      settings: this.buildSettingsContext(allSettings, rows),
+      projectsFolder,
+      settings: this.buildSettingsContext(allSettings, rows, listedEngines, projectsFolder),
     };
   }
 
-  private buildSettingsContext(all: Settings = this.core.store.readSettings(), rows = this.core.store.readEngineRows()): PlanSettingsContext {
-    const planner = this.planner();
-    const localBrain = this.core.localBrainConfig();
+  private buildSettingsContext(
+    all: Settings = this.core.store.readSettings(),
+    rows = this.core.store.readEngineRows(),
+    listedEngines: readonly Engine[] = this.core.listEngines(),
+    projectsFolder = this.projectsFolder(all.orchestrator),
+  ): PlanSettingsContext {
+    const planner = this.planner(all, listedEngines);
+    const localBrain = all.local.enabled ? this.core.localBrainConfig() : null;
+    const availableById = new Map(listedEngines.map((item) => [item.id, item.available]));
     const availablePlanners = rows
       .filter((row) => canOrchestrate(row))
       .map((row) => {
@@ -892,7 +1182,7 @@ export class OrchestratorDesk {
         return {
           id: row.id,
           label: row.label,
-          available: Boolean(this.core.resolveEngine(row.id)),
+          available: Boolean(availableById.get(row.id)),
           models: [...models],
           efforts: [...startEfforts({ ...row, ...withModels(row, this.codexList) }, planner === row.id ? all.orchestrator.model : "")],
         };
@@ -949,7 +1239,7 @@ export class OrchestratorDesk {
               ? all.orchestrator.model
               : "",
         effort: planner && planner === all.orchestrator.engine ? (all.orchestrator.effort ?? "") : "",
-        projectsFolder: this.projectsFolder(),
+        projectsFolder,
         computer: all.computerUse,
         web: this.webState(all, planner),
         availablePlanners,
@@ -1056,31 +1346,40 @@ export class OrchestratorDesk {
   async ask(text: string, looking?: Looking | null, images?: string[]): Promise<void> {
     const words = text.trim();
     if (!words && !images?.length) return;
-    if (this.thinking) throw new Error("Viby is still answering. Wait for it, or stop it.");
-    // Wait for a recently aborted/stopped turn to unwind its cleanup before launching the next one.
-    const epoch = this.runEpoch;
-    if (this.thinkingDone) await this.thinkingDone.catch(() => undefined);
-    if (epoch !== this.runEpoch) return;
-    if (this.thinking) throw new Error("Viby is still answering. Wait for it, or stop it.");
-    const savedImages = savePastedImages(this.imagesDir, images);
-    if (looking !== undefined) this.looking = looking;
-    const now = this.core.now().toISOString();
-    const filenames = savedImages.map((img) => img.filename);
-    const request: ConversationTurn = {
-      id: turnId(),
-      at: now,
-      from: "you",
-      text: words,
-      ...(filenames.length ? { images: filenames } : {}),
-    };
-    this.conversation.turns.push(request);
-    const controller = new AbortController();
-    this.thinking = controller;
+    if (this.thinking || this.startingAsk) throw new Error("Viby is still answering. Wait for it, or stop it.");
+    this.startingAsk = true;
+    let savedImages: SavedPromptImage[];
+    let request: ConversationTurn;
+    let controller: AbortController;
     let finishThinking!: () => void;
-    const donePromise = new Promise<void>((resolve) => {
-      finishThinking = resolve;
-    });
-    this.thinkingDone = donePromise;
+    let donePromise: Promise<void>;
+    try {
+      // Wait for a recently aborted/stopped turn to unwind its cleanup before launching the next one.
+      const epoch = this.runEpoch;
+      if (this.thinkingDone) await this.thinkingDone.catch(() => undefined);
+      if (epoch !== this.runEpoch) return;
+      if (this.thinking) throw new Error("Viby is still answering. Wait for it, or stop it.");
+      savedImages = savePastedImages(this.imagesDir, images);
+      if (looking !== undefined) this.looking = looking;
+      const now = this.core.now().toISOString();
+      const filenames = savedImages.map((img) => img.filename);
+      request = {
+        id: turnId(),
+        at: now,
+        from: "you",
+        text: words,
+        ...(filenames.length ? { images: filenames } : {}),
+      };
+      this.conversation.turns.push(request);
+      controller = new AbortController();
+      this.thinking = controller;
+      donePromise = new Promise<void>((resolve) => {
+        finishThinking = resolve;
+      });
+      this.thinkingDone = donePromise;
+    } finally {
+      this.startingAsk = false;
+    }
     this.save();
     try {
       await this.think(request, controller.signal, looking ?? this.looking, savedImages);
@@ -1093,7 +1392,7 @@ export class OrchestratorDesk {
       }
       if (this.thinkingDone === donePromise) this.thinkingDone = null;
       finishThinking();
-      this.save();
+      this.save(true);
     }
   }
 
@@ -1114,9 +1413,10 @@ export class OrchestratorDesk {
     let outcome: VibyTurnOutcome = "aborted";
     let stepKinds: string[] = [];
     let errorKind: string | undefined;
-    const { engine: picked, model: chosen, effort: chosenEffort, terse } = this.settings();
+    const all = this.core.store.readSettings();
+    const { engine: picked, model: chosen, effort: chosenEffort, terse } = all.orchestrator;
     const terseReplies = terse !== false;
-    const engineId = this.planner();
+    const engineId = this.planner(all);
     let model = "";
     try {
     // A model or effort picked for another planner means nothing to this one.
@@ -1153,8 +1453,10 @@ export class OrchestratorDesk {
       .filter((w) => !copies.some((c) => c.openedWorkspaceId === w.id))
       .map((w) => `${w.id}:${w.name}`)
       .join("|");
+    const currentLiveSections = liveSectionFingerprints(context);
     const currentLiveKey = liveStateFingerprint(context);
     const currentSettingsKey = settingsFingerprint(context.settings);
+    const currentLibrarySections = librarySectionFingerprints(context);
     const currentLibraryKey = libraryFingerprint(context);
     const currentMemoryKey = memoryFingerprint(context.memory ?? "");
     const switchedEngine = Boolean(this.conversation.engineId && this.conversation.engineId !== engineId);
@@ -1166,6 +1468,9 @@ export class OrchestratorDesk {
         plannerKind === "grok",
     );
     if (this.conversation.engineId !== engineId || workspacesChanged) {
+      this.lastLiveSections = null;
+      this.lastLibrarySections = null;
+      this.lastSettingsLines = null;
       this.conversation = {
         ...this.conversation,
         sessionId: randomUUID(),
@@ -1195,20 +1500,35 @@ export class OrchestratorDesk {
         this.conversation.memoryKey !== undefined &&
         this.conversation.memoryKey !== currentMemoryKey,
     );
-    const settingsLine = settingsChanged && context.settings ? `(Updated settings:\n${formatSettingsRules(context.settings, { slim: true }).join("\n")})` : "";
-    const libraryLine = libraryChanged ? formatLibraryUpdate(context) : "";
+    const settingsLine = settingsChanged && context.settings ? formatSettingsUpdate(context.settings, this.lastSettingsLines) : "";
+    const libraryLine = libraryChanged ? formatLibraryUpdate(context, this.lastLibrarySections) : "";
     const memoryLine = memoryChanged ? formatMemoryUpdate(context.memory ?? "") : "";
-    const work = path.join(this.dir, "work");
-    fs.mkdirSync(work, { recursive: true, mode: 0o700 });
-    fs.chmodSync(work, 0o700);
-    // Codex reads the schema from a file.
-    const schemaFile = path.join(work, "plan-schema.json");
-    if (plannerKind === "codex") fs.writeFileSync(schemaFile, JSON.stringify(STRICT_PLAN_SCHEMA), { mode: 0o600 });
+    const work = this.ensureWorkDir();
+    // Codex reads the schema from a file (static, memoized once per instance).
+    const schemaFile = plannerKind === "codex" ? this.ensurePlanSchemaFile(work) : path.join(work, "plan-schema.json");
     // Said ahead of every request, not in the rules: a resumed session may not read those again.
-    const here = lookingLine(looking, context);
+    const here = lookingLine(looking, context, copies);
     const recentFocus = recentFocusLine(history, context, looking);
+    const lastUserIdx = history.findLastIndex((t) => t.from === "you");
+    const recentNotes = history
+      .slice(lastUserIdx + 1)
+      .filter((t): t is ConversationTurn & { note: MaestroNote } => Boolean(t.note))
+      .slice(-4)
+      .map((t) => {
+        const n = t.note;
+        const summary = n.reply ? ` — "${oneLine(n.reply, 100)}"` : n.changes ? ` (${n.changes})` : "";
+        return `${n.engine} in ${n.workspace} (${n.ptyId}) ${n.kind}${summary}`;
+      });
+    const notesLine = recentNotes.length ? `(Recent announcements you spoke: ${recentNotes.join("; ")}.)` : "";
     const lastResult = previous?.plan && previous.plan !== "waiting" && previous.steps?.length
-      ? `(Most recent plan: ${previous.plan}. ${previous.steps.slice(-6).map(step => `${step.kind} ${step.state}`).join(", ")}. A completed start means launched, not finished.)` : "";
+      ? `(Most recent plan: ${previous.plan}. ${previous.steps
+          .slice(-6)
+          .map(
+            (step) =>
+              `${step.kind} ${step.state}${step.error ? ` (error: ${oneLine(step.error, 120)})` : step.result ? ` (${oneLine(step.result, 100)})` : ""}`,
+          )
+          .join(", ")}. A completed start means launched, not finished.)`
+      : "";
     const imageLine = savedImages.length
       ? `(${savedImages.length === 1 ? "Attached screenshot saved on disk" : "Attached screenshots saved on disk"}: ${savedImages.map((img) => img.path).join(", ")})`
       : "";
@@ -1221,34 +1541,60 @@ export class OrchestratorDesk {
     // The plan as the person saw it when they answered: a yes is to this, and nothing else.
     const waitingSeen = waiting?.steps?.length ? planKey(waiting.steps) : "";
     let capturedInitialRules = this.conversation.initialRules;
+    let sentLiveKey = this.conversation.liveKey;
+    let sentLiveSections = this.lastLiveSections;
     const localExtraMessages: LocalChatMessage[] = [];
-    const turn = async (said: string, ctx: PlanContext = context, includeImages = false, extraImages: SavedPromptImage[] = []) => {
-      const keepPromptCache = this.conversation.begun && (plannerKind === "claude" || plannerKind === "codex") && Boolean(this.conversation.initialRules);
-      const liveChanged = keepPromptCache && this.conversation.liveKey !== undefined && this.conversation.liveKey !== liveStateFingerprint(ctx);
-      const liveLine = liveChanged ? formatLiveUpdate(ctx) : "";
+    const turn = async (
+      said: string,
+      ctx: PlanContext = context,
+      includeImages = false,
+      extraImages: SavedPromptImage[] = [],
+      followUp = false,
+    ) => {
+      const keepPromptCache =
+        this.conversation.begun &&
+        (plannerKind === "claude" || plannerKind === "codex" || plannerKind === "local") &&
+        Boolean(this.conversation.initialRules);
+      const usesDelta = keepPromptCache || (this.conversation.begun && plannerKind === "agy");
+      const ctxLiveKey = liveStateFingerprint(ctx);
+      const liveChanged = usesDelta && sentLiveKey !== undefined && sentLiveKey !== ctxLiveKey;
+      const liveLine = liveChanged ? formatLiveUpdate(ctx, sentLiveSections) : "";
       const rules = keepPromptCache ? this.conversation.initialRules! : orchestratorRules(ctx);
-      if (!this.conversation.begun && plannerKind !== "local") capturedInitialRules = rules;
+      if (!this.conversation.begun) capturedInitialRules = rules;
       const turnImages = [...(includeImages ? savedImages : []), ...extraImages];
       const extraImageLine = extraImages.length
         ? `(Captured screen image${extraImages.length === 1 ? "" : "s"} saved on disk: ${extraImages.map((img) => img.path).join(", ")})`
         : "";
-      const prefix = [
-        here,
-        recentFocus,
-        lastResult,
-        interrupted ? `(Previous unanswered request, interrupted: ${JSON.stringify(interrupted)}. Use only for a continuation or correction. The new message takes precedence.)` : "",
-        worker && interrupted ? `(For this request the person selected ${worker.agentId ? `agent ${worker.agentId}` : `CLI ${worker.engineId}`}. Keep their planner and default settings.)` : "",
-        discussion ? "(Discussion only. Answer in say. Do not take actions, confirm a plan or end the call.)" : "",
-        waitingLine,
-        includeImages ? imageLine : "",
-        extraImageLine,
-        liveLine,
-        this.conversation.begun && plannerKind !== "local" ? settingsLine : "",
-        this.conversation.begun && plannerKind !== "local" ? libraryLine : "",
-        this.conversation.begun && plannerKind !== "local" ? memoryLine : "",
-      ]
+      const prefix = (
+        followUp
+          ? [
+              discussion ? "(Discussion only. Answer in say. Do not take actions, confirm a plan or end the call.)" : "",
+              extraImageLine,
+              liveLine,
+            ]
+          : [
+              here,
+              recentFocus,
+              notesLine,
+              lastResult,
+              interrupted ? `(Previous unanswered request, interrupted: ${JSON.stringify(interrupted)}. Use only for a continuation or correction. The new message takes precedence.)` : "",
+              worker && interrupted ? `(For this request the person selected ${worker.agentId ? `agent ${worker.agentId}` : `CLI ${worker.engineId}`}. Keep their planner and default settings.)` : "",
+              discussion ? "(Discussion only. Answer in say. Do not take actions, confirm a plan or end the call.)" : "",
+              waitingLine,
+              includeImages ? imageLine : "",
+              extraImageLine,
+              liveLine,
+              usesDelta ? settingsLine : "",
+              usesDelta ? libraryLine : "",
+              usesDelta ? memoryLine : "",
+            ]
+      )
         .filter(Boolean)
         .join("\n");
+      if (liveChanged) {
+        sentLiveKey = ctxLiveKey;
+        sentLiveSections = liveSectionFingerprints(ctx);
+      }
       const text = prefix ? `${prefix}\n${said}` : said;
       const brainOpts = {
         text,
@@ -1280,7 +1626,7 @@ export class OrchestratorDesk {
           url: localBrain.url,
           model: localBrain.model,
           messages,
-          schema: STRICT_PLAN_SCHEMA as unknown as Record<string, unknown>,
+          schema: PLAN_SCHEMA as unknown as Record<string, unknown>,
           signal,
           timeoutMs: BRAIN_TIMEOUT_MS,
           ...(this.onEarlySay ? { onEarlySay: this.onEarlySay } : {}),
@@ -1302,10 +1648,13 @@ export class OrchestratorDesk {
           timeoutMs: BRAIN_TIMEOUT_MS,
           onEarlySay: this.onEarlySay ?? undefined,
         });
-        if (warmRun && (warmRun.timedOut || signal.aborted || warmRun.code === 0)) {
-          warmHit = true;
-          plannerMs += Date.now() - pStartedAt;
-          return warmRun;
+        if (warmRun) {
+          const reusedDied = warmRun.reused && !warmRun.timedOut && !signal.aborted && warmRun.code !== 0;
+          if (!reusedDied) {
+            if (warmRun.reused) warmHit = true;
+            plannerMs += Date.now() - pStartedAt;
+            return warmRun;
+          }
         }
       }
       const args = brainArgs(engine!.row, brainOpts);
@@ -1366,7 +1715,7 @@ export class OrchestratorDesk {
         "",
         `(Your previous answer could not be parsed as valid plan JSON. Respond ONLY with a single JSON object matching {"say": string, "steps": [...]} for the person's request. Valid step kinds: ${STEP_KINDS.join(", ")}.)`,
       ].join("\n");
-      const repairedTurn = await turn(repairPrompt, context, true);
+      const repairedTurn = await turn(repairPrompt, context, true, [], true);
       if (repairedTurn && !signal.aborted && !repairedTurn.timedOut && repairedTurn.code === 0) {
         const nextOut = readBrainOutput(repairedTurn.stdout);
         if (nextOut.plan) {
@@ -1405,6 +1754,9 @@ export class OrchestratorDesk {
     this.conversation.settingsKey = currentSettingsKey;
     this.conversation.libraryKey = currentLibraryKey;
     this.conversation.memoryKey = currentMemoryKey;
+    this.lastLiveSections = currentLiveSections;
+    this.lastLibrarySections = currentLibrarySections;
+    this.lastSettingsLines = context.settings ? formatSettingsRules(context.settings, { slim: true }) : null;
     if (!plan) {
       outcome = "unreadable";
       errorKind = "unreadable";
@@ -1456,7 +1808,7 @@ export class OrchestratorDesk {
     if (!signal.aborted && !repaired && unknownKinds.length && !steps.length) {
       repaired = true;
       const repairPrompt = `Your previous plan used unsupported step kind(s): ${[...new Set(unknownKinds)].join(", ")}. Valid step kinds are ONLY: ${STEP_KINDS.join(", ")}. Rewrite the plan JSON for "${oneLine(words, 240)}" using only valid step kinds (or steps: [] with a clear explanation in say).`;
-      const repairedTurn = await turn(repairPrompt, currentContext, false);
+      const repairedTurn = await turn(repairPrompt, currentContext, false, [], true);
       if (repairedTurn && !signal.aborted && !repairedTurn.timedOut && repairedTurn.code === 0) {
         const nextOut = readBrainOutput(repairedTurn.stdout);
         if (nextOut.sessionId) this.conversation.sessionId = nextOut.sessionId;
@@ -1515,12 +1867,13 @@ export class OrchestratorDesk {
       }
       lastViewCheck = viewCheck;
       if (leading.length > 0) {
+        chainTurn.steps = steps;
         for (let i = 0; i < leading.length; i += 1) {
           const step = leading[i];
           step.state = "running";
           this.setActivity({ kind: step.kind, label: this.stepActivityLabel(step, currentContext) });
           try {
-            await this.carryOut(chainTurn, step, epoch, mode !== "never", signal);
+            await this.carryOut(chainTurn, step, epoch, mode !== "never", signal, currentContext);
             step.state = "done";
             executedChainSteps.push(step);
             chainSummaries.push(`${step.asked || step.kind}${step.result ? `: ${step.result}` : ""}`);
@@ -1559,6 +1912,22 @@ export class OrchestratorDesk {
         unknownKinds = [];
         break;
       }
+      // Brief adaptive settle delay after mutating computer actions so the window/DOM finishes painting before capture.
+      const screenInspect = freshSteps.find(
+        (step) => step.kind === "inspect" && ["screen", "desktop", "app-ui", "browser-ui", "windows"].includes(step.action ?? ""),
+      );
+      if (screenInspect && leading.some((step) => step.kind === "computer" && step.action !== "wait")) {
+        const surface = screenInspect.action === "app-ui" ? "app" : screenInspect.action === "browser-ui" ? "browser" : "desktop";
+        const settleMs = this.computerSettleMs[surface];
+        if (settleMs > 0) {
+          await new Promise<void>((resolve) => {
+            const t = setTimeout(resolve, settleMs);
+            t.unref();
+            signal.addEventListener("abort", () => { clearTimeout(t); resolve(); }, { once: true });
+          });
+          if (signal.aborted) return;
+        }
+      }
       this.setActivity({ kind: freshSteps[0].kind, label: this.stepActivityLabel(freshSteps[0], currentContext) });
       const results = await Promise.all(freshSteps.map(async step => {
         try {
@@ -1596,9 +1965,8 @@ export class OrchestratorDesk {
       );
       const denied = results.find(res => "blocked" in res && res.blocked);
       if (denied) blockedObservation = denied.details;
-      const failedRead = results.find(res => "unavailable" in res);
-      if (failedRead) {
-        plan = { say: failedRead.details, steps: [] };
+      if (results.every((res) => "unavailable" in res)) {
+        plan = { say: results[0].details, steps: [] };
         steps = [];
         break;
       }
@@ -1629,19 +1997,22 @@ export class OrchestratorDesk {
       ].join("\n");
       const findings = textOnlyScreen && results.some(res => "imagePath" in res)
         ? screenText() : ["[Findings from VibeForge]", details, "", guidance].join("\n");
-      let followUp = await turn(findings, currentContext, false, inspectImages);
+      let followUp = await turn(findings, currentContext, false, inspectImages, true);
       // Retry only the planner input, never the steps that produced the screenshot.
       if (!signal.aborted && followUp && inspectImages.length && rejectedScreenImage(followUp)) {
         textOnlyScreen = true;
-        followUp = await turn(screenText(), currentContext);
+        followUp = await turn(screenText(), currentContext, false, [], true);
       }
       let followed = false;
       if (followUp?.code === 0 && !signal.aborted && !followUp.timedOut) {
         const nextOut = readBrainOutput(followUp.stdout);
         if (nextOut.sessionId) this.conversation.sessionId = nextOut.sessionId;
         if (nextOut.plan && !nextOut.error) {
-          currentContext = await this.context(true);
-          if (signal.aborted) return;
+          const needsFreshContext = leading.some((s) => s.kind !== "computer");
+          if (needsFreshContext) {
+            currentContext = await this.context(true);
+            if (signal.aborted) return;
+          }
           // Do not mark this refreshed snapshot as sent. It was fetched AFTER the last planner call.
           ({ plan, steps } = interpret(nextOut.plan));
           unknownKinds = droppedKinds(plan.steps);
@@ -1922,9 +2293,7 @@ export class OrchestratorDesk {
     if (kind !== "grok" && kind !== "agy") return [];
     const cached = this.models.get(engineId);
     if (cached) return choicesFor(cached);
-    const work = path.join(this.dir, "work");
-    fs.mkdirSync(work, { recursive: true, mode: 0o700 });
-    fs.chmodSync(work, 0o700);
+    const work = this.ensureWorkDir();
     const run = await this.runner([engine.binPath, ...engine.row.args, "models"], work, new AbortController().signal, MODELS_TIMEOUT_MS);
     const listed = kind === "grok" ? grokModels(run.stdout) : agyModels(run.stdout);
     if (listed.length) this.models.set(engineId, listed);
@@ -1957,10 +2326,14 @@ export class OrchestratorDesk {
 
   /** Start over: archive the current non-empty conversation, then begin a fresh thread and planner session. */
   clear(): void {
+    this.flushThreadSnapshot();
     if (this.conversation.turns.length) {
       saveThreadSnapshot(this.threadsDir, this.toSaved(this.conversation));
     }
     this.cancelInFlight();
+    this.lastLiveSections = null;
+    this.lastLibrarySections = null;
+    this.lastSettingsLines = null;
     const now = this.core.now().toISOString();
     this.conversation = {
       id: randomUUID(),
@@ -1971,7 +2344,7 @@ export class OrchestratorDesk {
       begun: false,
       turns: [],
     };
-    this.save();
+    this.save(true);
   }
 
   readMemory(): string {
@@ -1990,10 +2363,14 @@ export class OrchestratorDesk {
 
   selectThread(id: string): void {
     if (id === this.conversation.id) return;
+    this.flushThreadSnapshot();
     if (this.conversation.turns.length) {
       saveThreadSnapshot(this.threadsDir, this.toSaved(this.conversation));
     }
     this.cancelInFlight();
+    this.lastLiveSections = null;
+    this.lastLibrarySections = null;
+    this.lastSettingsLines = null;
     const loaded = loadSavedThread(this.threadsDir, id);
     this.conversation = {
       id: loaded.id,
@@ -2011,14 +2388,14 @@ export class OrchestratorDesk {
       ...(loaded.memoryKey !== undefined ? { memoryKey: loaded.memoryKey } : {}),
       turns: loaded.turns,
     };
-    this.save();
+    this.save(true);
   }
 
   renameThread(id: string, title: string): void {
     const active = renameSavedThread(this.threadsDir, id, title, this.toSaved(this.conversation));
     if (active) {
       this.conversation.title = oneLine(title, 80);
-      this.save();
+      this.save(true);
     } else {
       this.core.emit("orchestrator");
     }
@@ -2026,11 +2403,15 @@ export class OrchestratorDesk {
 
   deleteThread(id: string): Deleted {
     if (id === this.conversation.id) {
+      this.flushThreadSnapshot();
       if (this.conversation.turns.length) {
         saveThreadSnapshot(this.threadsDir, this.toSaved(this.conversation));
       }
       const deleted = deleteSavedThread(this.core, this.threadsDir, id, () => this.core.emit("orchestrator"));
       this.cancelInFlight();
+      this.lastLiveSections = null;
+      this.lastLibrarySections = null;
+      this.lastSettingsLines = null;
       const now = this.core.now().toISOString();
       this.conversation = {
         id: randomUUID(),
@@ -2041,7 +2422,7 @@ export class OrchestratorDesk {
         begun: false,
         turns: [],
       };
-      this.save();
+      this.save(true);
       return deleted;
     }
     return deleteSavedThread(this.core, this.threadsDir, id, () => this.core.emit("orchestrator"));
@@ -2097,15 +2478,27 @@ export class OrchestratorDesk {
     }
     // Static commands need no terminal snapshots, repository probes, or planner settings.
     const epoch = this.runEpoch;
+    const isTrustCmd = /^\/trust$/i.test(trimmed);
     const inventory = inventoryQuestion(trimmed);
     let context: PlanContext = inventory ? this.inventoryContext(inventory) : { workspaces: [], engines: [], running: [] };
     let reflex = resolveLocalReflex(trimmed, context, currentLooking, Boolean(waitingPlan));
     if (!reflex && !inventory) {
-      context = await this.context(/^\/trust$/i.test(trimmed));
-      // A thread change while resolving must never redirect the action into the new one.
-      if (this.runEpoch !== epoch) return { handled: true };
-      if (this.thinking) return { handled: false };
-      reflex = resolveLocalReflex(trimmed, context, currentLooking, Boolean(waitingPlan));
+      if (isTrustCmd) {
+        context = await this.context(true);
+        if (this.runEpoch !== epoch) return { handled: true };
+        if (this.thinking) return { handled: false };
+        reflex = resolveLocalReflex(trimmed, context, currentLooking, Boolean(waitingPlan));
+      } else {
+        context = this.reflexContext();
+        reflex = resolveLocalReflex(trimmed, context, currentLooking, Boolean(waitingPlan));
+        // Only `start` (needs workspace.git for branch isolation) and `settings` (needs full settings context) upgrade to full context.
+        if (reflex && reflex.kind === "steps" && (reflex.tag === "start" || reflex.tag === "settings")) {
+          context = await this.context();
+          if (this.runEpoch !== epoch) return { handled: true };
+          if (this.thinking) return { handled: false };
+          reflex = resolveLocalReflex(trimmed, context, currentLooking, Boolean(waitingPlan));
+        }
+      }
     }
     if (!reflex) return { handled: false };
     if (looking !== undefined) this.looking = looking;
@@ -2172,15 +2565,19 @@ export class OrchestratorDesk {
       }
     }
     const mode = this.settings().mode;
-    // "/trust" is the person's own yes to a trust question; anything else that CLI may be asking waits for Go.
+    // An explicit /trust answers a trust question, even when the planner would have to ask.
     const asking = reflex.tag === "trust" ? context.running.find((item) => item.id === steps[0].target) : undefined;
-    const trustHeld = reflex.tag === "trust" && mode !== "never" && isHighRiskStep(steps[0], context) && !(asking && !asking.working && isFreeWaitingPrompt(asking.waiting));
-    // Under "ask for everything" a quick change is an action like any other and gets its card;
-    // opening a view and reading wait for nothing.
-    const direct = reflex.tag === "task" || reflex.tag === "start" || reflex.tag === "computer";
-    const fromReading = direct && stillFromReading(steps, trimmed, this.conversation.turns, isReadOnlyStep);
-    if (trustHeld || (mode === "plan" && !steps.every(isReadOnlyStep)) ||
-        (direct && !shouldAutoRunPlan(steps, context, { mode, fromReading, said: trimmed }))) {
+    const explicitTrust = mode === "go" && asking && !asking.working && isFreeWaitingPrompt(asking.waiting);
+    const trustHeld = reflex.tag === "trust" && mode !== "never" && !explicitTrust && isHighRiskStep(steps[0], context);
+    const explicitSlashRemember = reflex.tag === "remember" && /^\/remember\s/i.test(trimmed) && mode !== "plan";
+    const fromReading = !steps.every(isReadOnlyStep) && stillFromReading(steps, trimmed, this.conversation.turns, isReadOnlyStep);
+    const autoRuns =
+      !trustHeld &&
+      (steps.every(isReadOnlyStep) ||
+        explicitTrust ||
+        explicitSlashRemember ||
+        shouldAutoRunPlan(steps, context, { mode, fromReading, said: trimmed }));
+    if (!autoRuns) {
       for (const item of this.conversation.turns) if (item.plan === "waiting") item.plan = "replaced";
       const reply = trustHeld ? `${reflex.label} is waiting on an approval prompt; say Go or press Go to confirm.` : "Say Go or press Go to confirm.";
       this.answer({ by: "Viby", text: reply, steps, plan: "waiting", ...(fromReading ? { fromReading: true } : {}) });
@@ -2194,9 +2591,10 @@ export class OrchestratorDesk {
       };
       this.diagnostics.record(metric);
       this.core.options.host.logDiagnostics?.(formatDiagnosticsLogLine(metric));
-      this.save();
+      this.save(true);
       return { handled: true, reply };
     }
+    const direct = reflex.tag === "task" || reflex.tag === "start" || reflex.tag === "computer";
     const reply =
       direct ? "" : reflex.tag === "show"
         ? (words?.opened?.(reflex.label) ?? `Opened ${reflex.label}.`)
@@ -2210,29 +2608,56 @@ export class OrchestratorDesk {
                 ? `Answered ${reflex.label}'s question.`
                 : reflex.tag === "routine-pause"
                   ? `Paused routine ${reflex.label}.`
-                  : reflex.tag === "theme"
-                    ? `Switched theme to ${reflex.label}.`
-                    : (words?.stopped?.(steps.length) ?? `Stopped ${steps.length} running CLI${steps.length === 1 ? "" : "s"}.`);
+                  : reflex.tag === "routine"
+                    ? `Updated routine ${reflex.label}.`
+                    : reflex.tag === "theme"
+                      ? `Switched theme to ${reflex.label}.`
+                      : reflex.tag === "settings"
+                        ? `Updated ${reflex.label}.`
+                        : reflex.tag === "workbench"
+                          ? `${reflex.label}.`
+                          : reflex.tag === "read"
+                            ? `Read ${reflex.label}.`
+                            : reflex.tag === "stop"
+                              ? (words?.stopped?.(steps.length) ?? `Stopped ${reflex.label}.`)
+                              : (words?.stopped?.(steps.length) ?? `Stopped ${steps.length} running CLI${steps.length === 1 ? "" : "s"}.`);
     if (direct) {
       for (const item of this.conversation.turns) if (item.plan === "waiting") item.plan = "replaced";
     }
     const answered = this.answer({ by: "Viby", text: reply, steps, plan: "running" });
     if (direct) this.save();
     let failedSteps = 0;
-    for (const step of steps) {
-      if (failedSteps && step.kind === "computer") {
-        step.state = "skipped";
-        continue;
-      }
-      step.state = "running";
-      try {
-        if (this.runEpoch !== epoch) return { handled: true };
-        await this.carryOut(answered, step, epoch, mode !== "never");
-        step.state = "done";
-      } catch (error) {
-        failedSteps += 1;
-        step.state = "failed";
-        step.error = error instanceof Error ? error.message : String(error);
+    if (reflex.tag === "stop-all" && steps.length > 1) {
+      await Promise.all(
+        steps.map(async (step) => {
+          step.state = "running";
+          try {
+            if (this.runEpoch !== epoch) return;
+            await this.carryOut(answered, step, epoch, mode !== "never", undefined, context);
+            step.state = "done";
+          } catch (error) {
+            failedSteps += 1;
+            step.state = "failed";
+            step.error = error instanceof Error ? error.message : String(error);
+          }
+        }),
+      );
+    } else {
+      for (const step of steps) {
+        if (failedSteps && step.kind === "computer") {
+          step.state = "skipped";
+          continue;
+        }
+        step.state = "running";
+        try {
+          if (this.runEpoch !== epoch) return { handled: true };
+          await this.carryOut(answered, step, epoch, mode !== "never", undefined, context);
+          step.state = "done";
+        } catch (error) {
+          failedSteps += 1;
+          step.state = "failed";
+          step.error = error instanceof Error ? error.message : String(error);
+        }
       }
     }
     if (this.runEpoch !== epoch) return { handled: true };
@@ -2241,6 +2666,9 @@ export class OrchestratorDesk {
     else if (reflex.tag === "computer") {
       const last = steps.at(-1)!;
       if (last.action === "focus-window") answered.text = `Focused ${reflex.label}.`;
+      else if (last.action === "move-window-workspace") answered.text = last.result || `Moved ${reflex.label}.`;
+      else if (last.action === "toggle-fullscreen") answered.text = last.result || `Toggled fullscreen for ${reflex.label}.`;
+      else if (last.action === "close-window") answered.text = last.result || `Closed ${reflex.label}.`;
       else if (last.action === "scroll") answered.text = `Scrolled ${reflex.label}.`;
       else if (last.action === "type") answered.text = "Typed the text.";
       else if (last.action === "key" && parseOptions(last.options).bool("hyprWorkspace")) answered.text = last.result || "Couldn’t verify the workspace switch.";
@@ -2248,8 +2676,11 @@ export class OrchestratorDesk {
       else if (last.action === "right-click") answered.text = `Right-clicked “${reflex.label}”.`;
       else if (last.action === "double-click") answered.text = `Double-clicked “${reflex.label}”.`;
       else answered.text = `Clicked “${reflex.label}”.`;
-    }
-    else if (direct) answered.text = steps[0].result || `Started ${reflex.label}.`;
+    } else if (reflex.tag === "read") {
+      answered.text = steps[0].reply || `Read ${reflex.label}.`;
+    } else if (reflex.tag === "workbench" || reflex.tag === "settings" || reflex.tag === "routine") {
+      answered.text = steps[0].result || reply;
+    } else if (direct) answered.text = steps[0].result || `Started ${reflex.label}.`;
     const metric = {
       at: this.core.now().toISOString(),
       source: "quickAct" as const,
@@ -2260,7 +2691,7 @@ export class OrchestratorDesk {
     };
     this.diagnostics.record(metric);
     this.core.options.host.logDiagnostics?.(formatDiagnosticsLogLine(metric));
-    this.save();
+    this.save(true);
     return { handled: true, reply: answered.text };
   }
 
@@ -2427,9 +2858,37 @@ export class OrchestratorDesk {
     const epoch = this.runEpoch;
     turn.plan = "running";
     this.save();
-    let wavePtys: string[] = [];
-    // Keep the destination per source. A parallel start in another repo must not redirect verification.
-    const opened = new Map<string, string>();
+    let wavePtys: Array<{ ptyId: string; startSeq: number }> = [];
+    // Track every opened copy/workspace per start step so parallel starts in the same repo don't overwrite each other.
+    const openedList: Array<{ source: string; opened: string; ptyId: string; branch: string; consumedByVerify?: boolean }> = [];
+    const bindOpenedForStep = (targetStep: OrchestratorStep): void => {
+      if (targetStep.target) {
+        const byPty = openedList.find((e) => e.ptyId === targetStep.target);
+        if (byPty) {
+          targetStep.workspaceId = byPty.opened;
+          return;
+        }
+      }
+      if (targetStep.branch) {
+        const byBranch = openedList.find((e) => e.branch === targetStep.branch || e.branch.endsWith(`/${targetStep.branch}`));
+        if (byBranch) {
+          targetStep.workspaceId = byBranch.opened;
+          if (targetStep.kind === "verify" && !targetStep.target) targetStep.target = byBranch.ptyId;
+          return;
+        }
+      }
+      const candidates = openedList.filter((e) => e.source === targetStep.workspaceId);
+      if (!candidates.length) return;
+      if (targetStep.kind === "verify") {
+        const pick = [...candidates].reverse().find((e) => !e.consumedByVerify) ?? candidates.at(-1)!;
+        pick.consumedByVerify = true;
+        targetStep.workspaceId = pick.opened;
+        if (!targetStep.target) targetStep.target = pick.ptyId;
+      } else {
+        targetStep.workspaceId = candidates.at(-1)!.opened;
+      }
+    };
+    const isParallelReadKind = (kind: string) => kind === "inspect" || kind === "lookup" || kind === "web" || kind === "read";
     let computerFailed = false;
     // Whether the step or wave before carried out: one marked `after` depends on it, so it doesn't run when
     // that failed or was skipped ("fix it, then push" must not push a fix that never started).
@@ -2452,7 +2911,9 @@ export class OrchestratorDesk {
       if (step.after && wavePtys.length) {
         const waitingOn = [...wavePtys];
         wavePtys = [];
-        const settled = await Promise.all(waitingOn.map((ptyId) => this.waitForChainedPty(ptyId, epoch, turn)));
+        const settled = await Promise.all(
+          waitingOn.map(({ ptyId, startSeq }) => this.waitForChainedPty(ptyId, epoch, turn, { sinceSeq: startSeq })),
+        );
         if (this.runEpoch !== epoch || !this.conversation.turns.includes(turn)) return;
         if (!settled.every(Boolean)) {
           if (step.kind === "computer") computerFailed = true;
@@ -2463,7 +2924,7 @@ export class OrchestratorDesk {
         }
       }
       if (step.after && (step.kind === "shell" || step.kind === "inspect" || step.kind === "verify" || (step.kind === "start" && !step.branch))) {
-        step.workspaceId = opened.get(step.workspaceId) ?? step.workspaceId;
+        bindOpenedForStep(step);
       }
       const context: PlanContext = step.kind === "computer"
         ? { workspaces: [], engines: [], running: [] }
@@ -2476,23 +2937,48 @@ export class OrchestratorDesk {
         this.save();
         continue;
       }
-      // Run consecutive independent `start` steps in the current wave concurrently when all inputs are ready.
-      if (step.kind === "start" && !step.after && !step.workspaceId.startsWith(PLANNED_PREFIX)) {
+      // Batch consecutive independent steps in the current wave: `start`, `tell` (distinct targets),
+      // `stop` (distinct targets), `verify` (distinct workspaces), and read-only (`inspect`/`lookup`/`web`/`read`).
+      const canBatchStart = step.kind === "start" && !step.after && !step.workspaceId.startsWith(PLANNED_PREFIX);
+      const canBatchTell = step.kind === "tell" && !step.after && Boolean(step.target);
+      const canBatchStop = step.kind === "stop" && !step.after && Boolean(step.target);
+      const canBatchVerify = step.kind === "verify" && !step.workspaceId.startsWith(PLANNED_PREFIX);
+      const canBatchRead = isParallelReadKind(step.kind) && !step.after;
+      if (canBatchStart || canBatchTell || canBatchStop || canBatchVerify || canBatchRead) {
         const batch: OrchestratorStep[] = [step];
+        const seenTargets = new Set<string>(step.target ? [step.target] : []);
+        const seenWorkspaces = new Set<string>(step.workspaceId ? [step.workspaceId] : []);
         for (let look = idx + 1; look < allSteps.length; look += 1) {
           const next = allSteps[look];
-          if (next.kind !== "start" || next.after || next.workspaceId.startsWith(PLANNED_PREFIX) || stepIssue(next, context)) break;
+          if (next.state === "done" || next.after) break;
+          if (canBatchStart) {
+            if (next.kind !== "start" || next.workspaceId.startsWith(PLANNED_PREFIX) || stepIssue(next, context)) break;
+          } else if (canBatchTell) {
+            if (next.kind !== "tell" || !next.target || seenTargets.has(next.target) || stepIssue(next, context)) break;
+            seenTargets.add(next.target);
+          } else if (canBatchStop) {
+            if (next.kind !== "stop" || !next.target || seenTargets.has(next.target) || stepIssue(next, context)) break;
+            seenTargets.add(next.target);
+          } else if (canBatchVerify) {
+            if (next.kind !== "verify" || next.workspaceId.startsWith(PLANNED_PREFIX)) break;
+            bindOpenedForStep(next);
+            if (!next.workspaceId || seenWorkspaces.has(next.workspaceId) || stepIssue(next, context)) break;
+            seenWorkspaces.add(next.workspaceId);
+          } else {
+            if (!isParallelReadKind(next.kind) || stepIssue(next, context)) break;
+          }
           batch.push(next);
         }
         if (batch.length > 1) {
           for (const item of batch) item.state = "running";
-          this.activity = { kind: "start", label: batch.map((item) => this.stepActivityLabel(item, context)).join(" · ") };
+          this.activity = { kind: step.kind, label: batch.map((item) => this.stepActivityLabel(item, context)).join(" · ") };
           this.save();
           const sourceWorkspaces = batch.map((item) => item.workspaceId || null);
+          const preSeqs = batch.map((item) => (item.target ? (this.ptyTurnSeq.get(item.target) ?? 0) : 0));
           await Promise.all(
             batch.map(async (item) => {
               try {
-                await this.carryOut(turn, item, epoch, auto);
+                await this.carryOut(turn, item, epoch, auto, undefined, context);
                 item.state = "done";
               } catch (error) {
                 item.state = "failed";
@@ -2502,10 +2988,16 @@ export class OrchestratorDesk {
           );
           for (let b = 0; b < batch.length; b += 1) {
             const item = batch[b];
-            if (item.state === "done" && item.ptyId) {
-              if (!wavePtys.includes(item.ptyId)) wavePtys.push(item.ptyId);
+            const producedPty = item.ptyId || (item.kind === "tell" ? item.target : null);
+            if (item.state === "done" && producedPty) {
+              if (!wavePtys.some((w) => w.ptyId === producedPty)) {
+                const startSeq = item.kind === "tell" ? preSeqs[b] : 0;
+                wavePtys.push({ ptyId: producedPty, startSeq });
+              }
               const source = sourceWorkspaces[b];
-              if (source) opened.set(source, item.openedWorkspaceId || source);
+              if (source) {
+                openedList.push({ source, opened: item.openedWorkspaceId || source, ptyId: producedPty, branch: item.branch });
+              }
             }
           }
           prevOk = batch.every((item) => item.state === "done");
@@ -2517,18 +3009,22 @@ export class OrchestratorDesk {
         }
       }
       const sourceWorkspaceId = step.workspaceId || null;
+      const preSeq = step.kind === "tell" && step.target ? (this.ptyTurnSeq.get(step.target) ?? 0) : 0;
       step.state = "running";
       this.activity = { kind: step.kind, label: this.stepActivityLabel(step, context) };
       this.save();
       try {
-        await this.carryOut(turn, step, epoch, auto);
+        await this.carryOut(turn, step, epoch, auto, undefined, context);
         step.state = "done";
         prevOk = true;
         const producedPty = step.ptyId || (step.kind === "tell" ? step.target : null);
         if (producedPty) {
-          if (step.after) wavePtys = [producedPty];
-          else if (!wavePtys.includes(producedPty)) wavePtys.push(producedPty);
-          if (sourceWorkspaceId) opened.set(sourceWorkspaceId, step.openedWorkspaceId || sourceWorkspaceId);
+          const entry = { ptyId: producedPty, startSeq: step.kind === "tell" ? preSeq : 0 };
+          if (step.after) wavePtys = [entry];
+          else if (!wavePtys.some((w) => w.ptyId === producedPty)) wavePtys.push(entry);
+          if (sourceWorkspaceId) {
+            openedList.push({ source: sourceWorkspaceId, opened: step.openedWorkspaceId || sourceWorkspaceId, ptyId: producedPty, branch: step.branch });
+          }
         }
       } catch (error) {
         step.state = "failed";
@@ -2562,7 +3058,7 @@ export class OrchestratorDesk {
     };
     this.diagnostics.record(metric);
     this.core.options.host.logDiagnostics?.(formatDiagnosticsLogLine(metric));
-    this.save();
+    this.save(true);
     if (!failedSteps && turn.hangup) this.onCall?.({ kind: "hangup" });
   }
 
@@ -2572,18 +3068,34 @@ export class OrchestratorDesk {
     const waiting = screen ? detectWaitingPrompt(screen) : null;
     if (!waiting) return false;
     const session = this.core.live.get(ptyId);
-    if (session?.orchestrated) this.addNote(session, "waiting", null, waiting);
+    if (session?.orchestrated && this.lastWaitingNote.get(ptyId) !== waiting) {
+      this.lastWaitingNote.set(ptyId, waiting);
+      this.addNote(session, "waiting", null, waiting);
+    }
     return true;
   }
 
   /** CLIs that never got their job (openingDone): a step that follows on from them has nothing to build on. */
   private readonly unreached = new Set<string>();
 
-  private waitForChainedPty(ptyId: string, epoch: number, turn: OrchestratorTurn): Promise<boolean> {
+  private waitForChainedPty(
+    ptyId: string,
+    epoch: number,
+    turn: OrchestratorTurn,
+    opts?: { sinceSeq?: number; requireStart?: boolean },
+  ): Promise<boolean> {
     if (!this.core.isLive(ptyId)) {
       const session = this.core.live.get(ptyId);
       const run = session?.runId ? this.core.store.getRun(session.runId) : null;
       return Promise.resolve(!run?.stopRequested);
+    }
+    if (this.unreached.has(ptyId)) return Promise.resolve(false);
+    const sinceSeq = opts?.sinceSeq;
+    // Already transitioned working -> idle after this step launched: settle immediately without a 15s idle stall.
+    if (!this.core.isOpening(ptyId) && sinceSeq !== undefined && (this.ptyTurnSeq.get(ptyId) ?? 0) > sinceSeq && !this.isWorking(ptyId) && !this.chainTimers.has(ptyId)) {
+      return this.checkChainedPtyPrompt(ptyId).then(
+        (blocked) => !blocked && this.runEpoch === epoch && this.conversation.turns.includes(turn),
+      );
     }
     return new Promise((resolve) => {
       let settled = false;
@@ -2609,7 +3121,7 @@ export class OrchestratorDesk {
         idle.unref();
       };
       const quiet = () => {
-        if (settled || !set.has(done) || this.core.live.get(ptyId)?.working || this.chainTimers.has(ptyId)) return;
+        if (settled || !set.has(done) || this.isWorking(ptyId) || this.chainTimers.has(ptyId)) return;
         if (this.unreached.has(ptyId)) {
           done(false);
           return;
@@ -2620,7 +3132,15 @@ export class OrchestratorDesk {
           return;
         }
         void this.checkChainedPtyPrompt(ptyId).then((blocked) => {
-          if (!settled && !this.core.live.get(ptyId)?.working && !this.chainTimers.has(ptyId)) done(!blocked);
+          if (settled || this.isWorking(ptyId) || this.chainTimers.has(ptyId)) return;
+          if (blocked) {
+            done(false);
+            return;
+          }
+          if (opts?.requireStart && sinceSeq !== undefined && (this.ptyTurnSeq.get(ptyId) ?? 0) === sinceSeq) {
+            return;
+          }
+          done(true);
         });
       };
       lookAgain();
@@ -2685,12 +3205,16 @@ export class OrchestratorDesk {
       listModels: (engineId) => this.listModels(engineId),
       buildSettingsContext: () => this.buildSettingsContext(),
       projectsFolder: () => this.projectsFolder(),
-      diagnostics: () =>
-        this.diagnostics.formatSummary({
+      diagnostics: () => {
+        const voice = this.voiceMetricsProvider?.() ?? null;
+        this.diagnostics.setVoiceMetrics(voice);
+        return this.diagnostics.formatSummary({
           warmActive: this.plannerPool.activePid !== null,
           cachedContext: this.cachedContext !== null,
           activeWaits: this.chainWaiters.size,
-        }),
+          voice,
+        });
+      },
     };
   }
 
@@ -2713,8 +3237,15 @@ export class OrchestratorDesk {
     if (session) this.computerSessions.set(next, session);
   }
 
-  private async carryOut(turn: OrchestratorTurn, step: OrchestratorStep, epoch = this.runEpoch, auto = false, signal?: AbortSignal): Promise<void> {
-    const highRisk = isHighRiskStep(step, null);
+  private async carryOut(
+    turn: OrchestratorTurn,
+    step: OrchestratorStep,
+    epoch = this.runEpoch,
+    auto = false,
+    signal?: AbortSignal,
+    context?: PlanContext | null,
+  ): Promise<void> {
+    const highRisk = isHighRiskStep(step, context ?? null);
     await this.carryOutStep(turn, step, epoch, auto, signal);
     if (highRisk) {
       this.core.options.host.audit?.({
@@ -2766,23 +3297,37 @@ export class OrchestratorDesk {
         throw new Error("Blocked by Protected Paths in Settings → Security.");
       }
       const surface = parseComputerSurface(step.options, step.target);
+      const requiredGrants = computerGrantsFor(action, step.target, surface);
       const checkInput = () => {
         if (signal?.aborted || this.runEpoch !== epoch) throw new Error("That plan is gone.");
         const grants = this.core.store.readSettings().computerUse;
-        const blocked = computerUseBlocked(grants, surface, computerGrantFor(action)) ||
-          (computerLabel(step.target) && computerUseBlocked(grants, surface, "see"));
-        if (blocked) throw new Error(blocked);
+        if (!requiredGrants.length) {
+          const blocked = computerUseBlocked(grants, surface, null);
+          if (blocked) throw new Error(blocked);
+          return;
+        }
+        for (const grant of requiredGrants) {
+          const blocked = computerUseBlocked(grants, surface, grant);
+          if (blocked) throw new Error(blocked);
+        }
       };
       checkInput();
-      // Don't switch windows for an input that is already known to be disallowed.
+      // Don't switch windows for a subsequent computer or screen-inspect step that is already disallowed.
       if (action === "focus-window" && turn.steps) {
         const next = turn.steps[turn.steps.indexOf(step) + 1];
+        const grants = this.core.store.readSettings().computerUse;
         if (next?.kind === "computer") {
-          const nextAction = normalizeComputerAction(next.action);
+          const nextAction = normalizeComputerAction(next.action || next.prompt);
           const nextSurface = parseComputerSurface(next.options, next.target);
-          const grants = this.core.store.readSettings().computerUse;
-          const blocked = nextAction && (computerUseBlocked(grants, nextSurface, computerGrantFor(nextAction)) ||
-            (computerLabel(next.target) && computerUseBlocked(grants, nextSurface, "see")));
+          if (nextAction) {
+            for (const grant of computerGrantsFor(nextAction, next.target, nextSurface)) {
+              const blocked = computerUseBlocked(grants, nextSurface, grant);
+              if (blocked) throw new Error(blocked);
+            }
+          }
+        } else if (next?.kind === "inspect" && next.action && ["screen", "desktop", "app-ui", "browser-ui", "windows"].includes(next.action)) {
+          const nextSurface = next.action === "app-ui" ? "app" : next.action === "browser-ui" ? "browser" : "desktop";
+          const blocked = computerUseBlocked(grants, nextSurface, "see");
           if (blocked) throw new Error(blocked);
         }
       }
@@ -3061,9 +3606,10 @@ export class OrchestratorDesk {
       if (attempt < maxAttempts && fixerHandle && this.core.isLive(fixerPtyId)) {
         const tail = res.output.trim().slice(-3500);
         const fixPrompt = `Verification command "${command}" failed (exit ${res.timedOut ? "timeout" : String(res.code ?? "?")}). Fix the failure below and stop when done:\n\n${tail || "(no output)"}`;
+        const beforeSeq = this.ptyTurnSeq.get(fixerPtyId) ?? 0;
         const sent = await this.messages.tell({ fromPty: null, to: fixerHandle.handle, text: fixPrompt, fromPerson: true });
         if (!sent.ok || sent.delivered === "draft") break;
-        const settled = await this.waitForChainedPty(fixerPtyId, epoch, turn);
+        const settled = await this.waitForChainedPty(fixerPtyId, epoch, turn, { sinceSeq: beforeSeq, requireStart: true });
         if (this.runEpoch !== epoch || !this.conversation.turns.includes(turn)) return;
         if (!settled) break;
       }
@@ -3235,14 +3781,15 @@ export class OrchestratorDesk {
     const timer = setTimeout(() => {
       this.firstPromptTimers.delete(ptyId);
       const session = this.core.live.get(ptyId);
-      if (!session || session.working || this.workingSince.has(ptyId) || !this.core.options.host.screen) return;
+      if (!session || this.isWorking(ptyId) || this.workingSince.has(ptyId) || !this.core.options.host.screen) return;
       void this.core.options.host
         .screen(ptyId)
         .catch(() => "")
         .then((screen) => {
           const prompt = detectWaitingPrompt(screen);
           const current = this.core.live.get(ptyId);
-          if (!prompt || !current || current.working) return;
+          if (!prompt || !current || this.isWorking(ptyId) || this.lastWaitingNote.get(ptyId) === prompt) return;
+          this.lastWaitingNote.set(ptyId, prompt);
           this.addNote(current, "waiting", null, prompt);
         });
     }, this.firstPromptMs);
@@ -3310,25 +3857,33 @@ export class OrchestratorDesk {
   /** A CLI went busy or quiet: one Maestro started (or told, see hearBack) that ends a turn after real work gets a word. */
   onActivity(ptyId: string, working: boolean): void {
     if (working) {
+      this.ptyWorking.add(ptyId);
+      this.lastWaitingNote.delete(ptyId);
       this.clearFirstPrompt(ptyId);
       const pendingTimer = this.chainTimers.get(ptyId);
       if (pendingTimer) {
         clearTimeout(pendingTimer);
         this.chainTimers.delete(ptyId);
       }
-    } else if (this.chainWaiters.has(ptyId) && !this.chainTimers.has(ptyId) && !this.core.isOpening(ptyId)) {
-      const timer = setTimeout(() => {
-        this.chainTimers.delete(ptyId);
-        const live = this.core.live.get(ptyId);
-        if (!live?.working) {
-          void this.checkChainedPtyPrompt(ptyId).then((blocked) => {
-            if (this.core.live.get(ptyId)?.working) return;
-            this.settleChainWaiters(ptyId, !blocked);
-          });
-        }
-      }, this.chainSettleMs);
-      timer.unref();
-      this.chainTimers.set(ptyId, timer);
+    } else {
+      // Startup can go quiet before the CLI receives its first command.
+      const opening = this.core.isOpening(ptyId);
+      if (this.ptyWorking.delete(ptyId) && !opening) {
+        this.ptyTurnSeq.set(ptyId, (this.ptyTurnSeq.get(ptyId) ?? 0) + 1);
+      }
+      if (!opening && this.chainWaiters.has(ptyId) && !this.chainTimers.has(ptyId)) {
+        const timer = setTimeout(() => {
+          this.chainTimers.delete(ptyId);
+          if (!this.isWorking(ptyId)) {
+            void this.checkChainedPtyPrompt(ptyId).then((blocked) => {
+              if (this.isWorking(ptyId)) return;
+              this.settleChainWaiters(ptyId, !blocked);
+            });
+          }
+        }, this.chainSettleMs);
+        timer.unref();
+        this.chainTimers.set(ptyId, timer);
+      }
     }
     const session = this.core.live.get(ptyId);
     if (!session || (!session.orchestrated && !this.told.has(ptyId))) return;
@@ -3354,6 +3909,9 @@ export class OrchestratorDesk {
     if (!session) return;
     this.clearFirstPrompt(session.ptyId);
     this.forgetTold(session.ptyId);
+    this.ptyWorking.delete(session.ptyId);
+    this.ptyTurnSeq.delete(session.ptyId);
+    this.lastWaitingNote.delete(session.ptyId);
     const run = session.runId ? this.core.store.getRun(session.runId) : null;
     this.settleChainWaiters(session.ptyId, !run?.stopRequested);
     if (!session.orchestrated) return;
@@ -3404,6 +3962,7 @@ export class OrchestratorDesk {
   }
 
   close(): void {
+    this.flushThreadSnapshot();
     this.forgetTold();
     for (const ac of this.activeVerifies) ac.abort();
     this.activeVerifies.clear();
@@ -3412,6 +3971,9 @@ export class OrchestratorDesk {
     for (const timer of this.chainTimers.values()) clearTimeout(timer);
     this.chainTimers.clear();
     for (const ptyId of [...this.chainWaiters.keys()]) this.settleChainWaiters(ptyId, false);
+    this.ptyWorking.clear();
+    this.ptyTurnSeq.clear();
+    this.lastWaitingNote.clear();
     this.thinking?.abort();
     this.thinking = null;
     this.plannerPool.dispose();

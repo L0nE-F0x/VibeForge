@@ -353,7 +353,7 @@ export function isSafeShellCommand(command: string | undefined): boolean {
   const text = (command ?? "").trim();
   if (!text) return true;
   const parts = text.split("&&").map((part) => part.trim());
-  return parts.every((part) => part !== "" && !/[;|&<>`$\\(){}\n\r*?!'"]/.test(part) && isSafeShellPart(part));
+  return parts.every((part) => part !== "" && !/[;|&<>`$\\(){}[\]\n\r*?!'"]/.test(part) && isSafeShellPart(part));
 }
 
 export type WorkbenchAction =

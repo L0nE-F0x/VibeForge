@@ -426,7 +426,14 @@ export const KNOWN_MODELS: Partial<Record<BrainKind, string[]>> = {
  */
 export function orchestratorVoiceWords(
   workspaces: readonly string[],
-  extra?: { agents?: readonly string[]; engines?: readonly string[]; skills?: readonly string[]; routines?: readonly string[] },
+  extra?: {
+    agents?: readonly string[];
+    engines?: readonly string[];
+    skills?: readonly string[];
+    routines?: readonly string[];
+    copies?: readonly string[];
+    tasks?: readonly string[];
+  },
 ): string[] {
   const wsWords = workspaces.flatMap((name) => [name, name.replace(/[-_.]+/g, " ")]);
   if (!extra) return ["Viby", "Vibey", ...wsWords, "branch", "workspace"];
@@ -438,6 +445,8 @@ export function orchestratorVoiceWords(
     ...(extra.engines ?? []),
     ...(extra.skills ?? []),
     ...(extra.routines ?? []),
+    ...(extra.copies ?? []),
+    ...(extra.tasks ?? []),
     "Viby",
     "Vibey",
     ...wsWords,
@@ -709,6 +718,9 @@ export function stepIssue(step: OrchestratorStep, context: PlanContext): StepIss
     }
     if (step.action === "compare") {
       return (context.copies ?? []).length > 0 ? null : "copy";
+    }
+    if (step.action === "search" && !step.prompt.trim()) {
+      return "prompt";
     }
     if (step.action && ["agent", "skill", "routine", "task", "chat", "run"].includes(step.action)) {
       if (!step.target) return "target";

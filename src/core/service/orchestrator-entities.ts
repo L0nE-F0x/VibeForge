@@ -771,6 +771,20 @@ export async function carryOutWorkbenchStep(deps: EntityStepDeps, step: Orchestr
     if (!ws && !path.isAbsolute(raw) && !isInside(path.resolve(expandHome(deps.projectsFolder())), target)) throw new Error("Folder path stays inside the projects folder.");
     const roots = [os.homedir(), path.resolve(expandHome(deps.projectsFolder())), ...deps.core.store.readWorkspaces().workspaces.map((item) => item.path)];
     if (!roots.some((root) => isInside(root, target))) throw new Error("Folder path stays inside your home, projects or workspace folders.");
+    const protectedPaths = deps.core.store.readSettings().security.protectedPaths;
+    const baseCwd = ws?.path ?? path.resolve(expandHome(deps.projectsFolder()));
+    const protectedHit =
+      matchProtectedPath(target, protectedPaths, { cwd: baseCwd, resolveSymlinks: true }) ??
+      matchProtectedPath(action.folder, protectedPaths, { cwd: baseCwd, resolveSymlinks: false });
+    if (protectedHit) {
+      deps.core.options.host.audit?.({
+        category: "viby",
+        action: "workbench.mkdir",
+        outcome: "denied",
+        summary: `Blocked Viby mkdir touching protected path (${protectedHit}).`,
+      });
+      throw new Error("Blocked by Protected Paths in Settings → Security.");
+    }
     fs.mkdirSync(target, { recursive: true });
     step.result = `Created ${tildify(target)}.`;
     return;

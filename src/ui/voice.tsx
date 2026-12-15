@@ -152,15 +152,26 @@ export function notePtyInput(ptyId: string, data: string): void {
 // ------------------------------------------------------------------ state from the main process
 
 let state: VoiceState = { phase: "idle", level: 0, seconds: 0, speech: null };
+let currentLevel = 0;
 const stateListeners = new Set<() => void>();
+const levelListeners = new Set<() => void>();
 let wired = false;
 
+function sameVoiceWithoutLevel(a: VoiceState, b: VoiceState): boolean {
+  return a.phase === b.phase && Math.floor(a.seconds) === Math.floor(b.seconds) && a.speech === b.speech;
+}
+
 function wire(): void {
-  if (wired || !window.vibeforge) return;
+  if (wired || typeof window === "undefined" || !window.vibeforge) return;
   wired = true;
   on("voice", (next) => {
-    state = next;
-    for (const notify of stateListeners) notify();
+    const normalized = next.level === 0 ? next : { ...next, level: 0 };
+    const stateChanged = !sameVoiceWithoutLevel(state, normalized);
+    const levelChanged = next.level !== currentLevel;
+    currentLevel = next.level;
+    if (stateChanged) state = normalized;
+    if (stateChanged) for (const notify of stateListeners) notify();
+    if (levelChanged) for (const notify of levelListeners) notify();
   });
 }
 
@@ -173,9 +184,15 @@ function subscribe(set: Set<() => void>) {
 }
 
 const subscribeState = subscribe(stateListeners);
+const subscribeLevel = subscribe(levelListeners);
 
 export function useVoiceState(): VoiceState {
-  return useSyncExternalStore(subscribeState, () => state);
+  return useSyncExternalStore(subscribeState, () => state, () => state);
+}
+
+/** High-frequency 16Hz mic level isolated from useVoiceState() so non-meter UI does not re-render each tick. */
+export function useVoiceLevel(): number {
+  return useSyncExternalStore(subscribeLevel, () => currentLevel, () => currentLevel);
 }
 
 export const useVoiceStatus = () => useQuery("voice", ["voice", "settings", "engines"], () => call("voice.status"));
@@ -215,7 +232,7 @@ const subscribeSession = (listener: () => void) => {
 };
 
 function useSession(): Session | null {
-  return useSyncExternalStore(subscribeSession, () => session);
+  return useSyncExternalStore(subscribeSession, () => session, () => session);
 }
 
 // ------------------------------------------------------------------ words waiting for Enter
@@ -242,7 +259,7 @@ const subscribeWaiting = (listener: () => void) => {
 };
 
 function useWaiting(): Waiting | null {
-  return useSyncExternalStore(subscribeWaiting, () => waiting);
+  return useSyncExternalStore(subscribeWaiting, () => waiting, () => waiting);
 }
 
 /** Press Enter in the terminal the words are waiting in, as if typed there. */
@@ -296,7 +313,6 @@ export function VoiceLayer() {
   const engines = useEngines().data;
   const routines = useRoutines().data;
   const current = useSession();
-  const voice = useVoiceState();
   const busy = useRef(false);
 
   const refs = useRef({ status: status.data, settings, agents, engines, routines });
@@ -673,7 +689,7 @@ export function VoiceLayer() {
   }, [button, beginFocused, finish]);
 
   if (current) {
-    return <ListeningBar label={current.target.label} voice={voice} finishing={current.finishing} latched={Boolean(current.latched)} onStop={finish} onCancel={cancel} />;
+    return <ListeningBar label={current.target.label} finishing={current.finishing} latched={Boolean(current.latched)} onStop={finish} onCancel={cancel} />;
   }
   return <SendBar />;
 }
@@ -683,54 +699,72 @@ export function VoiceLayer() {
 const METER_CELLS = 14;
 
 /** Registers the bar as a floating layer so the browser dock steps aside while it covers it. */
-export function useBarLayer(ref: React.RefObject<HTMLDivElement | null>): void {
+export function useBarLayer(ref: React.RefObject<HTMLDivElement | null>, active = true, layoutKey?: string | number): void {
   const [box, setBox] = useState<Box | null>(null);
   useLayoutEffect(() => {
+    void layoutKey;
     const node = ref.current;
     // Not drawn (the Send bar with nothing waiting): nothing for the dock to step aside for.
-    if (!node) {
+    if (!active || !node) {
       setBox(null);
       return;
     }
-    const next = boxOf(node.getBoundingClientRect());
-    setBox((prev) => (prev && prev.left === next.left && prev.top === next.top && prev.right === next.right && prev.bottom === next.bottom ? prev : next));
-  });
+    const measure = () => {
+      const current = ref.current;
+      if (!current) {
+        setBox(null);
+        return;
+      }
+      const next = boxOf(current.getBoundingClientRect());
+      setBox((prev) => (prev && prev.left === next.left && prev.top === next.top && prev.right === next.right && prev.bottom === next.bottom ? prev : next));
+    };
+    measure();
+    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
+    observer?.observe(node);
+    window.addEventListener("resize", measure);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, [ref, active, layoutKey]);
   useLayer(box);
+}
+
+function VoiceMeterCells() {
+  const level = useVoiceLevel();
+  const lit = Math.round(level * METER_CELLS);
+  return (
+    <span className="meter" aria-hidden>
+      {Array.from({ length: METER_CELLS }, (_, i) => (
+        <i key={i} className={i < lit ? (i >= METER_CELLS - 3 ? "hot" : "on") : undefined} />
+      ))}
+    </span>
+  );
 }
 
 function ListeningBar({
   label,
-  voice,
   finishing,
   latched,
   onStop,
   onCancel,
 }: {
   label: string;
-  voice: VoiceState;
   finishing: boolean;
   latched: boolean;
   onStop: () => void;
   onCancel: () => void;
 }) {
   const t = useT();
+  const voice = useVoiceState();
   const ref = useRef<HTMLDivElement>(null);
-  useBarLayer(ref);
+  useBarLayer(ref, true);
   const transcribing = finishing || voice.phase === "transcribing";
-  const lit = Math.round(voice.level * METER_CELLS);
   const seconds = Math.floor(voice.seconds);
   const clock = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
   return (
     <div ref={ref} className={`listening${transcribing ? " transcribing" : ""}`} role="status" aria-live="polite">
-      {transcribing ? (
-        <span className="spinner" />
-      ) : (
-        <span className="meter" aria-hidden>
-          {Array.from({ length: METER_CELLS }, (_, i) => (
-            <i key={i} className={i < lit ? (i >= METER_CELLS - 3 ? "hot" : "on") : undefined} />
-          ))}
-        </span>
-      )}
+      {transcribing ? <span className="spinner" /> : <VoiceMeterCells />}
       <span className="listening-text">
         <strong>{transcribing ? t("voice.transcribing") : t("voice.listening")}</strong>
         {label && <span className="faint truncate"> → {label}</span>}
@@ -766,9 +800,12 @@ function SendBar() {
   const ready = useWaiting();
   const ref = useRef<HTMLDivElement>(null);
   const [place, setPlace] = useState<{ right: number; bottom: number } | null>(null);
-  useBarLayer(ref);
+  useBarLayer(ref, Boolean(ready && place), place ? `${place.right},${place.bottom}` : "");
   useEffect(() => {
-    if (!ready) return;
+    if (!ready) {
+      setPlace(null);
+      return;
+    }
     const measure = () => {
       const element = ready.target.element();
       if (!element || !element.isConnected || !element.getClientRects().length) {
@@ -781,11 +818,16 @@ function SendBar() {
       setPlace((prev) => (prev && prev.right === right && prev.bottom === bottom ? prev : { right, bottom }));
     };
     measure();
-    // Panes move and close: follow them, and go when this one does.
-    const timer = window.setInterval(measure, 500);
+    // Panes move and resize: follow them via ResizeObserver + window resize without 500ms polling.
+    const element = ready.target.element();
+    const observer = typeof ResizeObserver !== "undefined" && element ? new ResizeObserver(measure) : null;
+    if (observer && element) {
+      observer.observe(element);
+      if (element.parentElement) observer.observe(element.parentElement);
+    }
     window.addEventListener("resize", measure);
     return () => {
-      window.clearInterval(timer);
+      observer?.disconnect();
       window.removeEventListener("resize", measure);
     };
   }, [ready]);

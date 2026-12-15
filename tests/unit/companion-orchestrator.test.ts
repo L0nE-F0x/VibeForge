@@ -132,11 +132,24 @@ describe("the Orchestrator on the phone", () => {
   });
 
   it("nudges whisper toward the same names as the desktop's box", () => {
-    expect(orchestratorDictationWords({ agents: ["Atlas"], routines: ["Nightly"], engines: ["Grok Build"], workspaces: ["star-ledger"] })).toEqual([
+    expect(
+      orchestratorDictationWords({
+        agents: ["Atlas"],
+        routines: ["Nightly"],
+        engines: ["Grok Build"],
+        workspaces: ["star-ledger"],
+        copies: ["fix-tray"],
+        tasks: ["Audit docs"],
+      }),
+    ).toEqual([
       "VibeForge",
+      "Omarchy",
+      "Hyprland",
       "Atlas",
-      "Nightly",
       "Grok Build",
+      "Nightly",
+      "fix-tray",
+      "Audit docs",
       "Viby",
       "Vibey",
       "star-ledger",
@@ -144,6 +157,73 @@ describe("the Orchestrator on the phone", () => {
       "branch",
       "workspace",
     ]);
+  });
+
+  it("passes settings and runs into phone plan-card validation context", () => {
+    const turns: OrchestratorTurn[] = [
+      {
+        id: "t1",
+        at: "",
+        from: "vibeforge",
+        text: "Checking run and theme.",
+        plan: "waiting",
+        steps: [
+          step({ id: "s1", kind: "inspect", target: "run-9", engineId: "", workspaceId: "", branch: "", prompt: "" }),
+          step({ id: "s2", kind: "settings", target: "theme", prompt: "catppuccin-mocha", engineId: "", workspaceId: "", branch: "" }),
+          step({ id: "s3", kind: "settings", target: "theme", prompt: "nonexistent-theme", engineId: "", workspaceId: "", branch: "" }),
+        ],
+      },
+    ];
+    const phone = buildPhoneOrchestrator({
+      view: { engineId: "grok", engineReady: true, mode: "plan", thinking: false, turns },
+      engines,
+      workspaces,
+      live: [],
+      hear: false,
+      runs: [{ id: "run-9", title: "Fix auth", status: "exited", engine: "claude", origin: "code", opened: false }],
+      settings: {
+        viby: { planner: "grok", pickedEngine: "grok", mode: "plan", model: "", effort: "", projectsFolder: "", availablePlanners: [] },
+        voice: {
+          ready: false,
+          activeModel: "",
+          pickedModel: "",
+          installedModels: [],
+          runtimes: { whisperServer: false, whisperCli: false, sherpa: false, recorder: null, piper: false },
+          language: "auto",
+          talkBack: false,
+          talkOver: "auto",
+          activeSpeaker: "",
+          pickedSpeaker: "",
+          installedVoices: [],
+          mouseButton: "off",
+          sendButton: "pointer",
+          agent: "",
+        },
+        app: {
+          defaultEngine: "claude",
+          defaultShell: "/bin/bash",
+          theme: "omarchy",
+          availableThemes: ["catppuccin-mocha", "tokyo-night"],
+          language: "en",
+          terminalFontSize: 13,
+          terminalFontFamily: "monospace",
+          notify: true,
+          sounds: { on: true, volume: 0.6, voice: true, attention: true, finished: true, routines: false, inFront: false },
+          tray: true,
+          closeToTray: true,
+          usage: false,
+          planLimits: false,
+          quotaAlerts: false,
+          activity: "git",
+          checkUpdates: true,
+          companion: { enabled: false, port: 4318 },
+          sync: { enabled: false, name: "" },
+          agentTalk: { on: false, lead: "", handOff: "ask", reviewRounds: 1, maxMessages: 6, maxWorking: 3, maxHandOffs: 4, leadApplies: false },
+          keepRuns: { days: 0, maxMb: 0 },
+        },
+      },
+    });
+    expect(phone.turns[0].steps?.map((s) => s.issue)).toEqual([null, null, "prompt"]);
   });
 });
 

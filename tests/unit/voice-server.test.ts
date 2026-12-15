@@ -188,10 +188,10 @@ process.stdin.on("data", (chunk) => {
   while (buf.length >= 4) {
     const len = buf.readUInt32LE(0);
     if (buf.length < 4 + len) break;
-    const wav = buf.subarray(4, 4 + len);
+    const payload = buf.subarray(4, 4 + len);
     buf = buf.subarray(4 + len);
-    const riff = wav.toString("ascii", 0, 4);
-    process.stdout.write(JSON.stringify({ ok: riff === "RIFF", text: "Warm Parakeet heard you." }) + "\\n");
+    const ok = payload.length > 0 && payload.length % 2 === 0;
+    process.stdout.write(JSON.stringify({ ok, text: "Warm Parakeet heard you." }) + "\\n");
   }
 });
 `,

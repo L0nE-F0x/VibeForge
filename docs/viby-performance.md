@@ -1,8 +1,50 @@
 # Viby request path review
 
+## Desktop targeting and request latency on 2026-12-15
+
+The starting snapshot included the uncommitted Viby changes on top of `688f8c9`, including the PPM pipeline, indexed controls, context cache and local command handling. The table compares that snapshot with the next optimization pass on the same machine. Each cell is the median of three runs with Node 26.14.0 and Tesseract 5.5.5. The run order was before/after, after/before, before/after.
+
+| Work measured | Before (ms) | After (ms) |
+| --- | ---: | ---: |
+| First lookup on an 820×520 dark panel | 95.74 | 90.74 |
+| Second lookup on identical pixels, different label | 96.05 | 0.86 |
+| Grayscale, inversion and 2× interpolation alone | 3.81 | 1.77 |
+| Find one control in a synthetic 200-word OCR line | 63.15 | 0.093 |
+| 12 label queries among 120 elements | 0.648 | 0.153 |
+| 7 window queries among 32 clients | 2.366 | 0.234 |
+| 7 fuzzy queries against workspace and CLI names | 5.670 | 0.548 |
+| 42 local commands and counterexamples | 0.823 | 0.334 |
+| Cold context for 24 folders outside Git | 36.16 | 2.52 |
+| Start Codex in project-3 with a stand-in terminal | 4.07 | 2.58 |
+| How should we split this work? | 1.68 | 1.50 |
+| List my workspaces | 0.71 | 0.52 |
+| What's running? | 0.70 | 0.50 |
+| Open tasks | 0.80 | 0.61 |
+| Add a task | 1.56 | 1.57 |
+| Refresh 49 archived threads | 0.29 | 0.27 |
+| JSON repair corpus | 0.153 | 0.162 |
+| White-panel positioned OCR | 119 | 121 |
+| Dark-panel preprocessed OCR | 114 | 110 |
+
+The two lookup rows use real Tesseract with simulated Hyprland capture, focus and pointer operations. Each run uses seven new sessions with two lookups each. Viby takes all 14 captures and starts Tesseract seven times. A session remembers one successful recognition result keyed by the full image digest, executable and locale. It rechecks window geometry and focus even on a hit. Changed pixels, including a blinking cursor, can cost another full recognition pass. The toolbar row stresses a long sequence of adjacent controls. Typical screens have shorter lines. These measurements exclude physical input, live model inference and terminal startup.
+
+All 12 label and 7 window checks passed. The separate dark panel yielded 11 of 11 targets after preprocessing. The command corpus recognized 29 of 29 positives with zero hits on 13 negatives. JSON repair still recovered eight examples and rejected two truncated plans. The synthetic speech endpoints stayed at 448 ms for “go” and 480 ms for “stop”. The small timing differences for task creation, JSON repair and single OCR passes overlap across runs.
+
+Cold inventory shares filesystem checks for common ancestors and concurrent requests. An ordinary Git workspace, worktree, submodule or nested project still goes through Git for verification. A launch checks again for repository metadata before collecting an undo snapshot. An inconclusive check falls back to Git. The 15-second inventory cache can still delay discovery of a new repository initialized in a parent directory.
+
+Run the following command with ImageMagick, DejaVu Sans and English Tesseract data available. For a paired comparison, use the same benchmark files on both snapshots. The filter selects the measurements that work against both implementations. Run the full unit suite separately for the new correctness checks.
+
+```sh
+VIBY_BENCH=1 VIBY_OCR_BENCH=1 npm test -- --reporter=verbose --no-file-parallelism \
+  tests/unit/viby-benchmark.test.ts tests/unit/viby-targeting.test.ts \
+  -t 'benchmarks|measures|refreshes a busy conversation|compares plain OCR'
+```
+
+## Earlier request path review
+
 The baseline was VibeForge 3.28.0 at `3760600`. The review ran in the separate `vibeforge/improve-viby` worktree. All measurements use synthetic workspaces and conversations.
 
-## Measurements
+### Measurements
 
 The biggest repeatable cost was rebuilding the planner context. Each conversation save or activity change cleared repository detection for every project. Even opening Tasks triggered a Git process per workspace. The other large costs were parsing every archived conversation during UI refreshes and asking a planner to answer straightforward questions about data already in the app.
 
@@ -46,6 +88,8 @@ These requests use the same local route from the Viby panel, calls and the paire
 | Scroll down 4 in the Notes window | Positions the wheel over that window and scrolls without capturing it. |
 | Press Control L in the Notes window | Checks the selected window before keyboard input. |
 | Type "April.md" in the Notes window | Types the quoted text. Quotes distinguish literal text from a description of what to write. |
+| Click Choose entry near Row Beta in VibeForge | Checks visible controls and looks for one matching anchor, including plain text in a table. |
+| Type "April" into the second Search in the Browser Dock and submit | Selects the second matching control in reading order, types the quoted text and presses Enter. |
 | Click Tasks in VibeForge | Resolves the visible control in the current app view and sends native Electron input. |
 | Click Home in the Browser Dock | Checks the current browser tab for an enabled control with that label. |
 
@@ -53,7 +97,7 @@ Named clicks require both **See** and **Click and scroll** for the target surfac
 
 On Hyprland, Viby uses the window's current or initial title and class, including Chromium web app names. It checks that the intended window gained focus. It requests the correct monitor scale from `grim` and maps screenshot pixels to logical coordinates. A window can move before a planned click. Changes to focus, size, workspace or scale invalidate the scoped coordinates. A plan depending on a live capture cannot reuse that capture after its conversation is reloaded. Repeat the request to check the current view.
 
-For desktop text targets, `tesseract` supplies local word boxes. Viby checks for installed data matching the app language or system locale. Supported packs include German, Spanish, French, Portuguese, Japanese, Simplified Chinese and Indonesian. English is included when available and is the fallback. A direct click needs one exact label after case and whitespace normalization, with every word scoring at least 75. The temporary image for that lookup is removed on success or failure. Normal screen inspections retain the existing bounded capture history and can be shared with the configured planner. App and Browser Dock label clicks use the current visible controls without a screenshot. The audit entry excludes typed text, control labels and window titles.
+For desktop text targets, `tesseract` supplies local word boxes. Viby checks for installed data matching the app language or system locale. Supported packs include German, Spanish, French, Portuguese, Japanese, Simplified Chinese and Indonesian. English is included when available and is the fallback. Viby first looks for the normalized label, then considers toolbar words, decorative symbols and limited OCR errors. It requires a label confidence of at least 75 and rejects phrases containing a word below 55. Ordinals count even weak occurrences, so a low-confidence first button cannot silently promote the second one. A label lookup uses an in-memory PPM when available and removes any temporary PNG on success or failure. Normal screen inspections retain the existing bounded capture history and can be shared with the configured planner. App and Browser Dock label clicks use the current visible controls without a screenshot. They skip OCR typo correction. Before reusing an indexed control, Viby checks the page URL, viewport, label, kind and center again. An incomplete scan cannot establish a unique label. The audit entry excludes typed text, control labels and window titles.
 
 All planners can request a label using a computer click step with `target: "label:Save draft"` and `options: "surface=desktop"`. Screen findings include recognized text positions or visible controls. Grok and Antigravity receive text findings. An explicit image rejection can trigger one text-only retry on the same planner during that request. No desktop steps are repeated for this retry.
 
@@ -67,6 +111,6 @@ Run `VIBY_OCR_BENCH=1 npm test -- tests/unit/viby-benchmark.test.ts -t 'compares
 
 ## Limits
 
-The new command and speech patterns primarily cover English. Ambiguous, compound and model-specific edits still depend on the planner. The fragment buffer is bounded and can miss longer pauses. Repository state outside VibeForge can change between observations. A Hyprland region capture shows the visible pixels in that rectangle, including any overlapping window. X11 planner screenshots still use whole-desktop coordinates and reject a scoped screenshot request. A named click uses its own temporary window-only capture. Live microphones, speech synthesis, logged-in model providers and physical desktop input were not exercised. Use the call, computer-use, Viby workflow and orchestration tests for controlled examples.
+The new command and speech patterns primarily cover English. Ambiguous, compound and model-specific edits still depend on the planner. The fragment buffer is bounded and can miss longer pauses. Repository state outside VibeForge can change between observations. A Hyprland region capture shows the visible pixels in that rectangle, including any overlapping window. X11 uses window-relative coordinates for clicks, targeted typing and scrolling from a scoped screenshot. A named click uses its own temporary window-only capture. Live microphones, speech synthesis, logged-in model providers and physical desktop input were not exercised. Use the call, computer-use, Viby workflow and orchestration tests for controlled examples.
 
-For X11 named clicks, Viby uses `xdotool` and ImageMagick’s `import` on the active client window. A private Xvfb display with Openbox, a German test button and German and English Tesseract data registered a single click through the service. The native Hyprland tests simulate compositor responses. OCR can miss duplicates or find static text that looks like a button. App and Browser Dock matching covers visible controls in the main document, with limited support for custom widgets. A successful input result confirms delivery to the input driver. Verifying an application outcome such as a saved document still requires observing that outcome.
+For X11 named clicks, Viby uses `xdotool` and ImageMagick’s `import` on the active client window. A private Xvfb display with Openbox, a German test button and German and English Tesseract data registered a single click through the service. The native Hyprland tests simulate compositor responses. OCR can miss duplicates or find static text that looks like a button. App and Browser Dock matching can also inspect open shadow roots and same-origin frames. Cross-origin frames, closed shadow roots and some custom widgets remain out of reach. A successful input result confirms delivery to the input driver. Verifying an application outcome such as a saved document still requires observing that outcome.

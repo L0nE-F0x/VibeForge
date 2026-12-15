@@ -1,13 +1,22 @@
 import fs from "node:fs";
+import net from "node:net";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+  closeUinputPools,
   createComputerUseDriver,
+  DOM_FIND_CONTROLS_SCRIPT,
+  DOM_SNAPSHOT_SCRIPT,
+  GenericWaylandDriver,
+  guardComputerUseDriver,
   HyprlandWaylandDriver,
+  purgeComputerCaptures,
+  UinputPool,
   UnsupportedPlatformDriver,
   X11Driver,
   type WebContentsLike,
 } from "../../electron/computer-use.js";
+import { SecurityController } from "../../electron/security.js";
 import {
   buildDotoolInput,
   buildDotoolPointerInput,
@@ -16,12 +25,17 @@ import {
   buildHyprFocusSelector,
   buildWtypeArgs,
   buildYdotoolKeyArgs,
+  clampWindowToMonitor,
   escapeHyprRegex,
+  findWindowMonitor,
   formatComputerCommandError,
   hyprDispatchFailureReason,
   installHintFor,
+  interpolateDragPoints,
   isHyprLuaDispatchError,
   matchDesktopWindow,
+  matchDesktopWindowDetailed,
+  monitorLogicalSize,
   parseHyprConfigProvider,
   parseHyprctlClients,
   parseHyprctlMonitors,
@@ -29,10 +43,14 @@ import {
   quoteLuaString,
   screenshotToLogicalCoords,
   UINPUT_HELPER_SCRIPT,
+  UINPUT_POOLED_HELPER_SCRIPT,
 } from "../../src/core/computer-use.js";
 import {
+  COMPUTER_ACTIONS,
   computerGrantFor,
+  computerGrantsFor,
   computerStepIssue,
+  computerTargetId,
   computerUseBlocked,
   describeComputerGrants,
   describeComputerStep,
@@ -41,9 +59,11 @@ import {
   normalizeComputerAction,
   parseComputerCoordinates,
   parseComputerDrag,
+  parseComputerLabel,
   parseComputerScroll,
   parseComputerSurface,
   parseComputerWaitMs,
+  parseComputerWorkspaceSpec,
   resolvePlan,
   resolveSettingsStep,
   safeInCall,
@@ -590,14 +610,14 @@ describe("Computer-use Electron drivers (Hyprland, X11, AppUI, Fallback)", () =>
     // Each of these said "Desktop computer control is not available on this display session."
     expect(await x11.act({ action: "wait", surface: "desktop", target: "", prompt: "10ms" })).toBe("Waited 10ms.");
     expect(await x11.act({ action: "windows", surface: "desktop", target: "", prompt: "" })).toBe("2 windows open.");
-    await expect(x11.screenshot({ surface: "desktop", target: "Docs" })).rejects.toThrow("Unsupported");
+    await expect(x11.screenshot({ surface: "desktop", target: "Docs" })).rejects.toThrow("No open window matched");
     expect(calls.some(call => call.startsWith("import "))).toBe(false);
     expect(await x11.act({ action: "screenshot", surface: "desktop", target: "", prompt: "" })).toContain("Captured X11 desktop");
     await x11.act({ action: "scroll", surface: "desktop", target: "640,360", prompt: "down 2" });
     await x11.act({ action: "scroll", surface: "desktop", target: "", prompt: "left" });
     await x11.act({ action: "drag", surface: "desktop", target: "100,200 -> 300,400", prompt: "" });
     // X's wheel is buttons 4 to 7; a drag holds button 1 down between the two moves.
-    expect(calls.filter((call) => !/^xdotool (search|getwindowname)|^import /.test(call))).toEqual([
+    expect(calls.filter((call) => !/^xdotool (search|getwindowname|getwindowclassname|getwindowgeometry|getactivewindow)|^import /.test(call))).toEqual([
       "xdotool mousemove --sync 640 360",
       "xdotool click --repeat 2 5",
       "xdotool click --repeat 3 6",
@@ -1042,6 +1062,517 @@ describe("Computer use is the person's to allow, place by place", () => {
       const res = resolveSettingsStep({ target, prompt: "on" }, { engines });
       expect(JSON.stringify(res.action ?? {})).not.toMatch(/computerUse|"computer"/);
     }
+  });
+});
+
+describe("Computer-use P0/P1/P2 upgrades (DOM/HiDPI, PPM OCR, SoM ids, rotated/special Hyprland, uinput pool, socket IPC, security, keys, X11/Wayland)", () => {
+  it("supports expanded key combos, multiline wtype, NUL rejection, bare CR normalization, new window actions, and id/label parsers", () => {
+    expect(COMPUTER_ACTIONS).toEqual(expect.arrayContaining(["move-window-workspace", "toggle-fullscreen", "close-window"]));
+    expect(normalizeComputerAction("move-window-workspace")).toBe("move-window-workspace");
+    expect(normalizeComputerAction("maximize")).toBe("toggle-fullscreen");
+    expect(normalizeComputerAction("close-window")).toBe("close-window");
+
+    expect(computerStepIssue({ action: "move-window-workspace", target: "Notes", prompt: "3" })).toBeNull();
+    expect(computerStepIssue({ action: "move-window-workspace", target: "", prompt: "3" })).toBe("target");
+    expect(computerStepIssue({ action: "move-window-workspace", target: "Notes", prompt: "bad ws" })).toBe("prompt");
+    expect(parseComputerWorkspaceSpec("3")).toBe("3");
+    expect(parseComputerWorkspaceSpec("special:scratch")).toBe("special:scratch");
+    expect(parseComputerWorkspaceSpec("2,address:0xbad")).toBeNull();
+    expect(parseComputerWorkspaceSpec("2\ndispatch closewindow")).toBeNull();
+    expect(computerGrantsFor("type")).toEqual(["keys"]);
+    expect(computerGrantsFor("type", "label:Search")).toEqual(["keys", "pointer", "see"]);
+    expect(computerGrantsFor("type", "id:4")).toEqual(["keys", "pointer"]);
+    expect(computerGrantsFor("type", "120,40")).toEqual(["keys", "pointer"]);
+    expect(computerGrantsFor("click", "label:Save")).toEqual(["pointer", "see"]);
+    expect(computerGrantsFor("click", "10,20")).toEqual(["pointer"]);
+    expect(computerGrantsFor("screenshot")).toEqual(["see"]);
+    expect(computerGrantsFor("wait")).toEqual([]);
+    expect(computerStepIssue({ action: "toggle-fullscreen", target: "Notes" })).toBeNull();
+    expect(computerStepIssue({ action: "toggle-fullscreen" })).toBeNull();
+    expect(computerStepIssue({ action: "close-window", target: "Notes" })).toBeNull();
+    expect(computerStepIssue({ action: "close-window", target: "" })).toBe("target");
+    expect(computerStepIssue({ action: "click", target: "id:12" })).toBeNull();
+    expect(computerStepIssue({ action: "click", target: "ref:4" })).toBeNull();
+    expect(computerStepIssue({ action: "type", prompt: "ok\x00bad" })).toBe("prompt");
+
+    expect(computerTargetId("id:12")).toBe(12);
+    expect(computerTargetId("ref:7")).toBe(7);
+    expect(computerTargetId("id:0")).toBeNull();
+    expect(parseComputerLabel("label:Delete#2", "near=Beta, pos=top")).toEqual({ label: "Delete", nth: 2, near: "Beta", pos: "top" });
+    expect(parseComputerLabel("label:Delete", "nth=last")).toEqual({ label: "Delete", nth: "last" });
+    expect(parseComputerLabel("label:PR #42")).toEqual({ label: "PR #42" });
+
+    expect(describeComputerStep({ action: "move-window-workspace", target: "Notes", prompt: "3" })).toBe("Move window Notes to workspace 3");
+    expect(describeComputerStep({ action: "toggle-fullscreen", target: "Notes" })).toBe("Toggle fullscreen Notes");
+    expect(describeComputerStep({ action: "close-window", target: "Notes" })).toBe("Close window Notes");
+    expect(describeComputerStep({ action: "click", target: "id:3", options: "surface=app" })).toBe("Click [#3] · app");
+    expect(describeComputerStep({ action: "type", target: "label:Search", prompt: "cats", options: "surface=browser" })).toBe('Type "cats" in “Search” · browser');
+
+    // Expanded key combos including +, =, [, ], \, ;, ', `, Print, CapsLock, and media keys
+    expect(validateKeyCombo("Ctrl+=")).toEqual({ modifiers: ["ctrl"], key: "=" });
+    expect(validateKeyCombo("Ctrl++")).toEqual({ modifiers: ["ctrl"], key: "+" });
+    expect(validateKeyCombo("+")).toEqual({ modifiers: [], key: "+" });
+    expect(validateKeyCombo("Ctrl+[")).toEqual({ modifiers: ["ctrl"], key: "[" });
+    expect(validateKeyCombo("Ctrl+]")).toEqual({ modifiers: ["ctrl"], key: "]" });
+    expect(validateKeyCombo("Ctrl+\\")).toEqual({ modifiers: ["ctrl"], key: "\\" });
+    expect(validateKeyCombo("Ctrl+;")).toEqual({ modifiers: ["ctrl"], key: ";" });
+    expect(validateKeyCombo("Ctrl+'")).toEqual({ modifiers: ["ctrl"], key: "'" });
+    expect(validateKeyCombo("Ctrl+`")).toEqual({ modifiers: ["ctrl"], key: "`" });
+    expect(validateKeyCombo("Print")).toEqual({ modifiers: [], key: "Print" });
+    expect(validateKeyCombo("CapsLock")).toEqual({ modifiers: [], key: "CapsLock" });
+    expect(validateKeyCombo("VolumeUp")).toEqual({ modifiers: [], key: "XF86AudioRaiseVolume" });
+    expect(validateKeyCombo("PlayPause")).toEqual({ modifiers: [], key: "XF86AudioPlay" });
+
+    expect(buildWtypeArgs("key", "Ctrl++")).toEqual(["-M", "ctrl", "-k", "plus", "-m", "ctrl"]);
+    expect(buildWtypeArgs("key", "Ctrl+=")).toEqual(["-M", "ctrl", "-k", "equal", "-m", "ctrl"]);
+    expect(buildWtypeArgs("key", "CapsLock")).toEqual(["-k", "Caps_Lock"]);
+    expect(buildWtypeArgs("type", "line1\nline2\r\nline3\rline4")).toEqual(["--", "line1", "-k", "Return", "--", "line2", "-k", "Return", "--", "line3", "-k", "Return", "--", "line4"]);
+    expect(buildWtypeArgs("type", "bad\x00text")).toBeNull();
+
+    expect(buildYdotoolKeyArgs("key", "Ctrl++")).toEqual(["key", "29:1", "42:1", "13:1", "13:0", "42:0", "29:0"]);
+    expect(buildYdotoolKeyArgs("key", "VolumeMute")).toEqual(["key", "113:1", "113:0"]);
+    expect(buildYdotoolKeyArgs("type", "bad\x00text")).toBeNull();
+
+    expect(buildDotoolInput("key", "Ctrl++")).toBe("key ctrl+shift+equal\n");
+    expect(buildDotoolInput("key", "Print")).toBe("key sysrq\n");
+    expect(buildDotoolInput("type", "a\rb\r\nc")).toBe("type a\nkey enter\ntype b\nkey enter\ntype c\n");
+    expect(buildDotoolInput("type", "bad\x00text")).toBeNull();
+
+    expect(buildHyprDispatchArgs("hyprlang", { kind: "movetoworkspace", workspace: "4", selector: "address:0x1" })).toEqual(["dispatch", "movetoworkspace", "4,address:0x1"]);
+    expect(buildHyprDispatchArgs("lua", { kind: "closewindow", selector: "address:0x1" })).toEqual(["dispatch", 'hl.dispatch("closewindow", "address:0x1")']);
+    expect(buildHyprDispatchArgs("lua", { kind: "fullscreen", mode: 1 })).toEqual(["dispatch", 'hl.dispatch("fullscreen", "1")']);
+    expect(interpolateDragPoints({ x: 0, y: 0 }, { x: 80, y: 40 }, 4)).toEqual([
+      { x: 20, y: 10 },
+      { x: 40, y: 20 },
+      { x: 60, y: 30 },
+      { x: 80, y: 40 },
+    ]);
+    expect(UINPUT_POOLED_HELPER_SCRIPT).toContain("UI_DEV_DESTROY");
+  });
+
+  it("handles AppUiDriver HiDPI JPEG scaling, indexed [#N] targets, Shadow DOM scripts, viewport scroll, type clear/submit, and interpolated drag", async () => {
+    const dataRoot = tempDir();
+    const events: Array<{ type: string; x?: number; y?: number; keyCode?: string; modifiers?: string[]; deltaY?: number; button?: string }> = [];
+    const jpegStub = Buffer.from([0xff, 0xd8, 0xff, 0xe0]);
+    const pngStub = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+    let resizedTo: { width?: number; height?: number } | null = null;
+    const wc: WebContentsLike = {
+      capturePage: async () => ({
+        isEmpty: () => false,
+        toPNG: () => pngStub,
+        toJPEG: () => jpegStub,
+        getSize: () => ({ width: 2400, height: 1800 }),
+        resize: (opts) => {
+          resizedTo = opts;
+          return {
+            isEmpty: () => false,
+            toPNG: () => pngStub,
+            toJPEG: () => jpegStub,
+            getSize: () => ({ width: opts.width ?? 1568, height: opts.height ?? 1176 }),
+          };
+        },
+      }),
+      executeJavaScript: async () =>
+        ({
+          title: "App",
+          url: "http://localhost:5173/code",
+          vw: 1200,
+          vh: 900,
+          items: [
+            { tag: "input", inputType: "search", label: "Search", x: 300, y: 50, w: 200, h: 32, value: "old" },
+            { tag: "button", role: "button", label: "Delete", x: 400, y: 120, w: 60, h: 28 },
+            { tag: "button", role: "button", label: "Delete", x: 400, y: 220, w: 60, h: 28 },
+          ],
+        }) as never,
+      sendInputEvent: (ev) => void events.push(ev as never),
+    };
+
+    // Verify DOM walker covers Shadow DOM, iframes, aria-labelledby, and label-wrapped occlusion without 200-item empty cliff
+    expect(DOM_SNAPSHOT_SCRIPT).toContain("shadowRoot");
+    expect(DOM_SNAPSHOT_SCRIPT).toContain("contentDocument");
+    expect(DOM_SNAPSHOT_SCRIPT).toContain("aria-labelledby");
+    expect(DOM_SNAPSHOT_SCRIPT).toContain('hitLabel.control === el');
+    expect(DOM_FIND_CONTROLS_SCRIPT).toContain("collectControls(1000)");
+
+    const driver = new HyprlandWaylandDriver({
+      dataRoot,
+      dragStepDelayMs: 0,
+      getAppWebContents: () => wc,
+      getBrowserWebContents: () => wc,
+    });
+
+    const shot = await driver.screenshot({ surface: "browser" });
+    expect(resizedTo).toMatchObject({ width: 1568, height: 1176 });
+    expect(shot.path.endsWith(".jpg")).toBe(true);
+    expect(shot.mediaType).toBe("image/jpeg");
+    expect(shot.width).toBe(1568);
+    expect(shot.height).toBe(1176);
+    expect(shot.rawWidth).toBe(2400);
+    expect(shot.details).toContain('[#1] [input:search] "Search" at (300, 50) [200x32] (value="old")');
+
+    // HiDPI planner pixel coords (784, 588) on 1568x1176 image map cleanly to CSS DIP (600, 450) on 1200x900 viewport
+    await driver.act({ action: "click", surface: "browser", target: "784,588", prompt: "" });
+    expect(events.some((e) => e.type === "mouseDown" && e.x === 600 && e.y === 450)).toBe(true);
+
+    // Indexed id:3 clicks second Delete directly at CSS (400, 220)
+    events.length = 0;
+    await driver.act({ action: "click", surface: "browser", target: "id:3", prompt: "" });
+    expect(events.some((e) => e.type === "mouseDown" && e.x === 400 && e.y === 220)).toBe(true);
+
+    // Disambiguated label:Delete#2 works on DOM controls
+    events.length = 0;
+    await driver.act({ action: "click", surface: "browser", target: "label:Delete#2", prompt: "" });
+    expect(events.some((e) => e.type === "mouseDown" && e.x === 400 && e.y === 220)).toBe(true);
+
+    // Default scroll targets viewport center (600, 450) instead of (200, 200)
+    events.length = 0;
+    await driver.act({ action: "scroll", surface: "browser", target: "", prompt: "down 2" });
+    expect(events[0]).toMatchObject({ type: "mouseWheel", x: 600, y: 450, deltaY: -160 });
+
+    // Type with target label + clear=true + submit=true focuses input, clears, types, and presses Return
+    events.length = 0;
+    await driver.act({ action: "type", surface: "browser", target: "label:Search", prompt: "viby", options: "clear=true,submit=true" });
+    expect(events.some((e) => e.type === "mouseDown" && e.x === 300 && e.y === 50)).toBe(true);
+    expect(events.some((e) => e.type === "keyDown" && e.keyCode === "a" && e.modifiers?.includes("control"))).toBe(true);
+    expect(events.some((e) => e.type === "keyDown" && e.keyCode === "Backspace")).toBe(true);
+    expect(events.filter((e) => e.type === "char").map((e) => e.keyCode).join("")).toBe("viby");
+    expect(events.at(-1)).toMatchObject({ type: "keyUp", keyCode: "Return" });
+
+    // Interpolated drag sends multiple intermediate mouseMove events
+    events.length = 0;
+    await driver.act({ action: "drag", surface: "browser", target: "0,0 -> 784,588", prompt: "" });
+    const dragMoves = events.filter((e) => e.type === "mouseMove" && e.button === "left");
+    expect(dragMoves.length).toBe(8);
+    expect(dragMoves.at(-1)).toMatchObject({ x: 600, y: 450 });
+  });
+
+  it("handles Hyprland rotated monitors, clamped floating windows, pinned & special-workspace windows, and enhanced window matching", async () => {
+    const monitors = parseHyprctlMonitors(
+      JSON.stringify([
+        { id: 0, name: "DP-1", width: 2560, height: 1440, x: 0, y: 0, scale: 1, transform: 1, focused: true, activeWorkspace: { name: "1" }, specialWorkspace: { name: "special:scratch" } },
+      ]),
+    );
+    expect(monitors[0]).toMatchObject({ id: 0, transform: 1, specialWorkspace: "special:scratch" });
+    // Rotated 90°: logical size is 1440 x 2560
+    expect(monitorLogicalSize(monitors[0])).toEqual({ width: 1440, height: 2560 });
+
+    const clients = parseHyprctlClients(
+      JSON.stringify([
+        { address: "0x1", class: "com.mitchellh.ghostty", title: "Shell", workspace: { name: "special:scratch" }, at: [-40, 1800], size: [600, 400], floating: true, pinned: false, monitor: 0, focusHistoryID: 0 },
+        { address: "0x2", class: "brave-linear.app__-Default", initialTitle: "Linear", title: "Issues — Brave", workspace: { name: "2" }, at: [100, 100], size: [800, 600], pinned: true, fullscreen: 1, focusHistoryID: 1 },
+        { address: "0x3", class: "org.mozilla.firefox", title: "Hidden Tab", workspace: { name: "1" }, at: [0, 0], size: [500, 500], hidden: true, focusHistoryID: 2 },
+        { address: "0x4", class: "org.mozilla.firefox", title: "Docs", workspace: { name: "1" }, at: [0, 0], size: [500, 500], hidden: false, focusHistoryID: 3 },
+      ]),
+    );
+    // Monitor match works in lower half of portrait monitor + clamped rect strips negative x=-40
+    expect(findWindowMonitor(clients[0], monitors)?.name).toBe("DP-1");
+    expect(clampWindowToMonitor(clients[0], monitors[0])).toEqual({ x: 0, y: 1800, width: 560, height: 400 });
+
+    // Enhanced matchDesktopWindow: reverse-DNS tail, multi-browser prefix, visible over hidden, structured ambiguity
+    expect(matchDesktopWindow("ghostty", clients)?.address).toBe("0x1");
+    expect(matchDesktopWindow("linear.app", clients)?.address).toBe("0x2");
+    expect(matchDesktopWindow("firefox", clients)?.address).toBe("0x4");
+    const ambig = matchDesktopWindowDetailed("firefox", [...clients, { ...clients[3], address: "0x5", title: "Blog" }]);
+    expect(ambig.match).toBeNull();
+    expect(ambig.ambiguous.map((w) => w.address)).toEqual(["0x4", "0x5"]);
+
+    // Capture & click inside clamped partially-offscreen special-workspace window + new Hyprland window actions
+    const calls: Array<{ file: string; args: string[] }> = [];
+    const pngHeader = Buffer.alloc(24);
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(pngHeader, 0);
+    pngHeader.writeUInt32BE(560, 16);
+    pngHeader.writeUInt32BE(400, 20);
+    const driver = new HyprlandWaylandDriver({
+      dataRoot: tempDir(),
+      getAppWebContents: () => null,
+      getBrowserWebContents: () => null,
+      resolveBin: (b) => (["hyprctl", "grim", "python3"].includes(b) ? `/usr/bin/${b}` : null),
+      uinputWritable: () => true,
+      execFileImpl: async (file, args) => {
+        calls.push({ file, args });
+        if (file.endsWith("hyprctl") && args[1] === "monitors") return { stdout: JSON.stringify([{ id: 0, name: "DP-1", width: 2560, height: 1440, x: 0, y: 0, scale: 1, transform: 1, focused: true, activeWorkspace: { name: "1" }, specialWorkspace: { name: "special:scratch" } }]), stderr: "" };
+        if (file.endsWith("hyprctl") && args[1] === "clients") return { stdout: JSON.stringify([{ address: "0x1", class: "com.mitchellh.ghostty", title: "Shell", workspace: { name: "special:scratch" }, at: [-40, 1800], size: [600, 400], floating: true, monitor: 0, focusHistoryID: 0 }]), stderr: "" };
+        if (file.endsWith("grim")) fs.writeFileSync(args.at(-1)!, pngHeader);
+        return { stdout: "ok\n", stderr: "" };
+      },
+    });
+    await driver.screenshot({ surface: "desktop", target: "ghostty" });
+    expect(calls.some((c) => c.file === "/usr/bin/grim" && c.args[1] === "0,1800 560x400")).toBe(true);
+    await driver.act({ action: "click", surface: "desktop", target: "100,50", prompt: "" });
+    expect(calls.some((c) => c.args.join(" ") === "dispatch movecursor 100 1850")).toBe(true);
+
+    await driver.act({ action: "move-window-workspace", surface: "desktop", target: "ghostty", prompt: "3" });
+    expect(calls.some((c) => c.args.join(" ") === "dispatch movetoworkspace 3,address:0x1")).toBe(true);
+    // Rejects crafted workspace specs that could inject extra Hyprland dispatch args
+    const callsBeforeBadWs = calls.length;
+    await expect(driver.act({ action: "move-window-workspace", surface: "desktop", target: "ghostty", prompt: "2,address:0xbad" })).rejects.toThrow("Unsupported action.");
+    await expect(driver.act({ action: "move-window-workspace", surface: "desktop", target: "ghostty", prompt: "2\ndispatch closewindow" })).rejects.toThrow("Unsupported action.");
+    expect(calls.length).toBe(callsBeforeBadWs);
+    await driver.act({ action: "toggle-fullscreen", surface: "desktop", target: "ghostty", prompt: "", options: "maximize=true" });
+    expect(calls.some((c) => c.args.join(" ") === "dispatch fullscreen 1")).toBe(true);
+    await driver.act({ action: "close-window", surface: "desktop", target: "ghostty", prompt: "" });
+    expect(calls.some((c) => c.args.join(" ") === "dispatch closewindow address:0x1")).toBe(true);
+  });
+
+  it("uses PPM stdin dark-mode OCR fast path with cached --list-langs, OMP_THREAD_LIMIT=1, and planner-sized desktop resize + id:N", async () => {
+    const dataRoot = tempDir();
+    const bufCalls: Array<{ file: string; args: string[]; input?: Buffer; env?: NodeJS.ProcessEnv }> = [];
+    const textCalls: Array<{ file: string; args: string[]; env?: NodeJS.ProcessEnv }> = [];
+    const darkPpmHeader = Buffer.from("P6\n400 200\n255\n", "ascii");
+    const darkPpm = Buffer.concat([darkPpmHeader, Buffer.alloc(400 * 200 * 3, 20)]);
+    const widePng = Buffer.alloc(24);
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(widePng, 0);
+    widePng.writeUInt32BE(2560, 16);
+    widePng.writeUInt32BE(1440, 20);
+    const tsv2x = "5\t1\t1\t1\t1\t1\t200\t100\t80\t40\t96\tRun";
+    const tsvWide = "5\t1\t1\t1\t1\t1\t1240\t700\t80\t40\t96\tLaunch";
+
+    const driver = new HyprlandWaylandDriver({
+      dataRoot,
+      language: () => "de-DE",
+      getAppWebContents: () => null,
+      getBrowserWebContents: () => null,
+      resolveBin: (b) => (["hyprctl", "grim", "tesseract", "python3"].includes(b) ? `/usr/bin/${b}` : null),
+      uinputWritable: () => true,
+      resizeImageImpl: async (_buf, w, h) => ({
+        buffer: Buffer.from(`fake-jpeg-${w}x${h}`),
+        ext: ".jpg",
+        mediaType: "image/jpeg",
+      }),
+      execFileBufferImpl: async (file, args, opts) => {
+        bufCalls.push({ file, args, input: opts?.input, env: opts?.env });
+        if (file.endsWith("grim")) return { stdout: darkPpm, stderr: "" };
+        return { stdout: Buffer.from(tsv2x, "utf8"), stderr: "" };
+      },
+      execFileImpl: async (file, args, opts) => {
+        textCalls.push({ file, args, env: opts?.env });
+        if (file.endsWith("hyprctl") && args[1] === "monitors") {
+          return { stdout: JSON.stringify([{ name: "DP-1", width: 2560, height: 1440, x: 0, y: 0, scale: 1, focused: true, activeWorkspace: { name: "1" } }]), stderr: "" };
+        }
+        if (file.endsWith("hyprctl") && args[1] === "clients") {
+          return { stdout: JSON.stringify([{ address: "0x10", class: "term", title: "Term", workspace: { name: "1" }, at: [50, 60], size: [400, 200], focusHistoryID: 0 }]), stderr: "" };
+        }
+        if (file.endsWith("hyprctl") && args[1] === "activewindow") {
+          return { stdout: JSON.stringify({ address: "0x10", class: "term", title: "Term", workspace: { name: "1" }, at: [50, 60], size: [400, 200], focusHistoryID: 0 }), stderr: "" };
+        }
+        if (file.endsWith("grim")) fs.writeFileSync(args.at(-1)!, widePng);
+        if (file.endsWith("tesseract") && args[0] === "--list-langs") return { stdout: "eng\ndeu\n", stderr: "" };
+        if (file.endsWith("tesseract")) return { stdout: tsvWide, stderr: "" };
+        return { stdout: "ok\n", stderr: "" };
+      },
+    });
+
+    // Locate click uses zero-disk PPM -> inverted 2x PGM stdin -> tesseract with OMP_THREAD_LIMIT=1
+    await driver.act({ action: "click", surface: "desktop", target: "label:Run", prompt: "" });
+    expect(bufCalls.some((c) => c.file.endsWith("grim") && c.args.includes("ppm") && c.args.at(-1) === "-")).toBe(true);
+    const tessBufCall = bufCalls.find((c) => c.file.endsWith("tesseract"));
+    expect(tessBufCall?.args.slice(0, 2)).toEqual(["stdin", "stdout"]);
+    expect(tessBufCall?.env?.OMP_THREAD_LIMIT).toBe("1");
+    expect(tessBufCall?.input?.subarray(0, 15).toString("ascii")).toBe("P5\n800 400\n255\n");
+    // 2x upscaled center (240, 120) scales back to raw (120, 60) -> desktop (50+120, 60+60) = (170, 120)
+    expect(textCalls.some((c) => c.args.join(" ") === "dispatch movecursor 170 120")).toBe(true);
+
+    // checkInput errors propagate immediately without falling back to PNG capture
+    const grimTextBeforeAbort = textCalls.filter((c) => c.file.endsWith("grim")).length;
+    await expect(
+      driver.act({ action: "click", surface: "desktop", target: "label:Run", prompt: "" }, () => {
+        throw new Error("That plan is gone.");
+      }),
+    ).rejects.toThrow("That plan is gone.");
+    expect(textCalls.filter((c) => c.file.endsWith("grim")).length).toBe(grimTextBeforeAbort);
+
+    // Full desktop screenshot resizes 2560x1440 -> 1568x882 JPEG while keeping OCR on raw capture & caches --list-langs
+    const shot = await driver.screenshot({ surface: "desktop" });
+    expect(shot.width).toBe(1568);
+    expect(shot.height).toBe(882);
+    expect(shot.rawWidth).toBe(2560);
+    expect(shot.mediaType).toBe("image/jpeg");
+    expect(shot.details).toContain('[#1] (784,441) "Launch"');
+    // --list-langs called only ONCE across both OCR operations!
+    expect(textCalls.filter((c) => c.file.endsWith("tesseract") && c.args[0] === "--list-langs")).toHaveLength(1);
+
+    // Click by id:1 targets raw OCR center (1280, 720) directly
+    await driver.act({ action: "click", surface: "desktop", target: "id:1", prompt: "" });
+    expect(textCalls.some((c) => c.args.join(" ") === "dispatch movecursor 1280 720")).toBe(true);
+  });
+
+  it("communicates over Hyprland UNIX socket IPC and manages pooled uinput helper lifecycle + security capture purge", async () => {
+    const dir = tempDir();
+    const sockPath = path.join(dir, ".socket.sock");
+    const sockCommands: string[] = [];
+    const server = net.createServer((conn) => {
+      conn.on("data", (data) => {
+        const cmd = data.toString("utf8");
+        sockCommands.push(cmd);
+        if (cmd === "status") conn.end("configProvider: hyprlang\n");
+        else if (cmd === "j/monitors") conn.end(JSON.stringify([{ id: 0, name: "eDP-1", width: 1920, height: 1080, x: 0, y: 0, scale: 1, focused: true }]));
+        else if (cmd === "j/clients") conn.end(JSON.stringify([{ address: "0x42", class: "kitty", title: "Shell", workspace: { name: "1" }, at: [0, 0], size: [1000, 700], focusHistoryID: 0 }]));
+        else if (cmd === "j/activewindow") conn.end(JSON.stringify({ address: "0x42", class: "kitty", title: "Shell", workspace: { name: "1" }, at: [0, 0], size: [1000, 700], focusHistoryID: 0 }));
+        else conn.end("ok");
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(sockPath, resolve));
+
+    const fakePoolScript = `
+import json, sys
+sys.stdout.write("READY\\n"); sys.stdout.flush()
+for line in sys.stdin:
+    req = json.loads(line)
+    if req.get("op") == "close":
+        break
+    sys.stdout.write("OK\\n"); sys.stdout.flush()
+`.trim();
+    const pool = new UinputPool(process.env.PYTHON3 || "python3", 5000, ["-I", "-c", fakePoolScript]);
+    const execFallbackCalls: string[] = [];
+    try {
+      const driver = new HyprlandWaylandDriver({
+        dataRoot: dir,
+        hyprSocketPath: sockPath,
+        uinputPool: pool,
+        getAppWebContents: () => null,
+        getBrowserWebContents: () => null,
+        resolveBin: (b) => (["hyprctl", "python3"].includes(b) ? `/usr/bin/${b}` : null),
+        uinputWritable: () => true,
+        execFileImpl: async (file, args) => {
+          execFallbackCalls.push(`${file} ${args.join(" ")}`);
+          return { stdout: "", stderr: "" };
+        },
+      });
+      await driver.act({ action: "focus-window", surface: "desktop", target: "Shell", prompt: "" });
+      await driver.act({ action: "click", surface: "desktop", target: "200,150", prompt: "" });
+      await driver.act({ action: "drag", surface: "desktop", target: "100,100 -> 300,250", prompt: "" });
+      // Verify newSession() reuses the warm pool across turns
+      const session2 = driver.newSession();
+      await session2.act({ action: "click", surface: "desktop", target: "200,150", prompt: "" });
+
+      expect(sockCommands).toContain("j/clients");
+      expect(sockCommands).toContain("j/activewindow");
+      expect(sockCommands).toContain("dispatch focuswindow address:0x42");
+      expect(sockCommands).toContain("dispatch movecursor 200 150");
+      expect(execFallbackCalls).toEqual([]);
+      expect(pool.isRunning()).toBe(true);
+    } finally {
+      closeUinputPools();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+    expect(pool.isRunning()).toBe(false);
+
+    // Verify UinputPool.close() rejects pending in-flight requests cleanly instead of hanging
+    const hangScript = 'import sys, time\nsys.stdout.write("READY\\n"); sys.stdout.flush()\ntime.sleep(10)\n';
+    const hangPool = new UinputPool(process.env.PYTHON3 || "python3", 5000, ["-I", "-c", hangScript]);
+    const pendingSend = hangPool.send({ op: "click" });
+    setTimeout(() => hangPool.close(), 40);
+    await expect(pendingSend).rejects.toThrow("uinput helper closed.");
+
+    // Security: guardComputerUseDriver deletes orphaned capture on mid-capture lock + SecurityController purges captures on lockdown/dispose
+    const capDir = path.join(dir, "orchestrator", "captures");
+    fs.mkdirSync(capDir, { recursive: true });
+    const orphanPath = path.join(capDir, "orphan.png");
+    fs.writeFileSync(orphanPath, "secret");
+    let locked = false;
+    const guarded = guardComputerUseDriver(
+      {
+        capabilities: async () => ({ platform: "linux", sessionType: "wayland", compositor: "hyprland", canScreenshot: true, canListWindows: true, canPointer: true, canKeyboard: true, canAppUi: false }),
+        listWindows: async () => [],
+        screenshot: async () => {
+          locked = true;
+          return { path: orphanPath, surface: "desktop", summary: "ok", details: "" };
+        },
+        act: async () => "ok",
+      },
+      { isPaused: () => locked },
+    );
+    await expect(guarded.screenshot({ surface: "desktop" })).rejects.toThrow("locked");
+    expect(fs.existsSync(orphanPath)).toBe(false);
+
+    const survivor = path.join(capDir, "cap-1.jpg");
+    fs.writeFileSync(survivor, "img");
+    const sec = new SecurityController({
+      configRoot: tempDir(),
+      dataRoot: dir,
+      getSettings: () => null,
+      saveSettings: () => ({}) as never,
+    });
+    await sec.lockdown();
+    expect(fs.existsSync(survivor)).toBe(false);
+    fs.writeFileSync(survivor, "img2");
+    sec.dispose();
+    expect(fs.existsSync(survivor)).toBe(false);
+    // Direct helper works cleanly even when dir doesn't exist
+    purgeComputerCaptures(tempDir());
+  });
+
+  it("provides X11Driver parity (enriched listWindows, scoped screenshot+OCR, 0600, checkInput, bbox verify) and GenericWaylandDriver fallback", async () => {
+    const dataRoot = tempDir();
+    const x11Calls: string[] = [];
+    let blocked = false;
+    const x11 = new X11Driver({
+      dataRoot,
+      getAppWebContents: () => null,
+      getBrowserWebContents: () => null,
+      resolveBin: (b) => (["xdotool", "import", "tesseract"].includes(b) ? `/usr/bin/${b}` : null),
+      execFileImpl: async (file, args) => {
+        x11Calls.push(`${path.basename(file)} ${args.join(" ")}`);
+        if (args[0] === "getactivewindow" && args.length === 1) return { stdout: "202\n", stderr: "" };
+        if (args[0] === "getactivewindow") return { stdout: "WINDOW=202\nX=100\nY=50\nWIDTH=800\nHEIGHT=600\n", stderr: "" };
+        if (args[0] === "search") return { stdout: "202\n", stderr: "" };
+        if (args[0] === "getwindowname") return { stdout: "Editor\n", stderr: "" };
+        if (args[0] === "getwindowclassname") return { stdout: "code\n", stderr: "" };
+        if (args[0] === "getwindowgeometry") return { stdout: "WINDOW=202\nX=100\nY=50\nWIDTH=800\nHEIGHT=600\n", stderr: "" };
+        if (args[0] === "getmouselocation") return { stdout: "X=220\nY=130\nWINDOW=202\n", stderr: "" };
+        if (file.endsWith("import")) fs.writeFileSync(args.at(-1)!, "x11png");
+        if (file.endsWith("tesseract")) return { stdout: "5\t1\t1\t1\t1\t1\t100\t60\t40\t20\t95\tBuild", stderr: "" };
+        return { stdout: "", stderr: "" };
+      },
+    });
+    const wins = await x11.listWindows();
+    expect(wins[0]).toMatchObject({ address: "202", class: "code", title: "Editor", at: [100, 50], size: [800, 600], focused: true });
+
+    const shot = await x11.screenshot({ surface: "desktop", target: "Editor" });
+    expect(shot.summary).toContain('Captured X11 window "Editor"');
+    expect(shot.details).toContain('[#1] (120,70) "Build"');
+    expect(fs.statSync(shot.path).mode & 0o777).toBe(0o600);
+
+    // Reparented WM cursor offset (220, 130 instead of exact 220, 120) still passes bbox containment
+    await x11.act({ action: "click", surface: "desktop", target: "label:Build", prompt: "" });
+    expect(x11Calls.some((c) => c.startsWith("xdotool click 1"))).toBe(true);
+
+    // checkInput runs BEFORE mousemove in X11Driver
+    blocked = true;
+    const beforeLen = x11Calls.length;
+    await expect(
+      x11.act({ action: "click", surface: "desktop", target: "50,50", prompt: "" }, () => {
+        if (blocked) throw new Error("paused");
+      }),
+    ).rejects.toThrow("paused");
+    expect(x11Calls.slice(beforeLen)).toEqual([]);
+
+    // GenericWaylandDriver auto-selected on non-Hyprland Wayland (Sway/Niri/River)
+    const wlCalls: string[] = [];
+    const wl = createComputerUseDriver({
+      dataRoot,
+      env: { WAYLAND_DISPLAY: "wayland-1" },
+      platform: "linux",
+      getAppWebContents: () => null,
+      getBrowserWebContents: () => null,
+      resolveBin: (b) => (["grim", "wlrctl", "wtype", "tesseract"].includes(b) ? `/usr/bin/${b}` : null),
+      execFileImpl: async (file, args) => {
+        wlCalls.push(`${path.basename(file)} ${args.join(" ")}`);
+        if (args[0] === "toplevel" && args[1] === "list") return { stdout: "foot: Terminal\n", stderr: "" };
+        if (file.endsWith("grim")) fs.writeFileSync(args.at(-1)!, "wlpng");
+        if (file.endsWith("tesseract")) return { stdout: "5\t1\t1\t1\t1\t1\t80\t40\t40\t20\t96\tOpen", stderr: "" };
+        return { stdout: "", stderr: "" };
+      },
+    });
+    expect(wl).toBeInstanceOf(GenericWaylandDriver);
+    expect(await wl.capabilities()).toMatchObject({ compositor: "wayland", canScreenshot: true, canListWindows: true, canPointer: true, canKeyboard: true });
+    expect((await wl.listWindows())[0]).toMatchObject({ class: "foot", title: "Terminal" });
+    await wl.act({ action: "focus-window", surface: "desktop", target: "Terminal", prompt: "" });
+    const wlShot = await wl.screenshot({ surface: "desktop" });
+    expect(wlShot.details).toContain('[#1] (100,50) "Open"');
+    await wl.act({ action: "click", surface: "desktop", target: "id:1", prompt: "" });
+    await wl.act({ action: "type", surface: "desktop", target: "", prompt: "hello" });
+    expect(wlCalls).toEqual(expect.arrayContaining(["wlrctl toplevel focus title:Terminal", "wlrctl pointer move 100 50", "wlrctl pointer click left", "wtype -- hello"]));
   });
 });
 

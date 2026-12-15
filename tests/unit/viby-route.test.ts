@@ -8,6 +8,7 @@ import { defaultLocalServer, localModeRoutesViby, migrateVibyRoute, vibyLocalMod
 import { classifyStepRisk } from "../../src/shared/orchestrator-risk.js";
 import { formatSettingsRules, resolveSettingsStep, type PlanSettingsContext } from "../../src/shared/orchestrator-settings.js";
 import type { OrchestratorStep } from "../../src/shared/orchestrator.js";
+import { vibyUse } from "../../src/ui/viby-route.js";
 
 // What Viby plans with is its own choice (local.viby), apart from where the coding tools run
 // (local.active): Cloud keeps the Viby settings' planner, model and effort; Local plans on the server.
@@ -275,5 +276,21 @@ describe("Viby changing local.viby and local.vibyModel itself", () => {
     const onLocal = summary({ viby: "local" }, "local");
     expect(onLocal).toContain("local.viby=local");
     expect(onLocal).toContain("right now you are on Local");
+  });
+
+  it("aligns vibyUse with vibyLocalModel when vibyModel is set without local.model", () => {
+    const t = (key: string) => (key === "local.title" ? "Local AI" : key);
+    const uiEngines = [
+      { id: "claude", label: "Claude Code", bin: "claude", args: [], available: true, path: "/usr/bin/claude" },
+    ];
+    const used = vibyUse(
+      {
+        local: local({ enabled: true, active: true, viby: "local", model: "", vibyModel: "qwen3:14b" }),
+        orchestrator,
+      },
+      uiEngines,
+      t as never,
+    );
+    expect(used).toEqual({ engineId: "local", local: true, label: "Local AI · qwen3:14b" });
   });
 });

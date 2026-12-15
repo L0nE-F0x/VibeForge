@@ -2430,6 +2430,7 @@ export const fr: Catalog = {
   "core.orchComputerBounds": "Ce point est en dehors de la zone capturée.",
   "core.orchComputerNoWindow": "Aucune fenêtre ouverte ne correspond à ce nom.",
   "core.orchComputerNoSurface": "Cette vue n'est pas ouverte actuellement.",
+  "core.orchComputerNoElement": "Aucun élément capturé ne correspond à id:{id}. Prenez d'abord une nouvelle capture d'écran.",
   "core.orchComputerMissingTool": "Échec sur le bureau ({action}) : {detail}. {hint}",
   "core.updateNoDigest": "Cette version n'a pas de somme SHA-256 vérifiée par GitHub ; VibeForge a refusé de lancer l'installeur.",
   "core.updateVerifyFailed": "Impossible de vérifier la somme SHA-256 de cette version ({detail}) ; VibeForge a refusé de lancer l'installeur.",

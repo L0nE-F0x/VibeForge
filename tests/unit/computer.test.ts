@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { probeComputer } from "../../electron/computer.js";
+import { probeComputer, probeComputerUseReadiness } from "../../electron/computer.js";
 import type { Engine } from "../../src/core/types.js";
 import { COMPUTER_PARTS, computerText, desktopName, installLine, packageManagerOf, parseVersion } from "../../src/shared/computer.js";
 import { de } from "../../src/ui/i18n/de.js";
@@ -138,5 +138,64 @@ describe("This computer", () => {
     expect(part("tray").found).toBe(true);
     expect(part("desktop").name).toBe("Hyprland");
     expect(facts.packageManager).toBeNull();
+    expect(facts.computerUse?.session).toBe("hyprland");
+  });
+
+  it("probes Computer Use tool readiness across Hyprland, generic Wayland, X11, and unsupported sessions", () => {
+    const mkWhich = (names: string[]) => (bin: string) => (names.includes(bin) ? `/usr/bin/${bin}` : null);
+    const hyprReady = probeComputerUseReadiness(
+      mkWhich(["grim", "tesseract", "hyprctl", "python3", "wtype"]),
+      { HYPRLAND_INSTANCE_SIGNATURE: "sig", WAYLAND_DISPLAY: "wayland-1" },
+      "pacman",
+      () => true,
+    );
+    expect(hyprReady.session).toBe("hyprland");
+    expect(hyprReady.tools.map((t) => [t.id, t.ready, t.tool])).toEqual([
+      ["screen", true, "grim"],
+      ["ocr", true, "tesseract"],
+      ["pointer", true, "/dev/uinput"],
+      ["keyboard", true, "wtype"],
+    ]);
+
+    const hyprMissing = probeComputerUseReadiness(
+      mkWhich(["hyprctl"]),
+      { HYPRLAND_INSTANCE_SIGNATURE: "sig", WAYLAND_DISPLAY: "wayland-1" },
+      "pacman",
+      () => false,
+    );
+    expect(hyprMissing.tools.every((t) => !t.ready)).toBe(true);
+    expect(hyprMissing.tools.find((t) => t.id === "screen")?.installHint).toContain("sudo pacman -S grim");
+    expect(hyprMissing.tools.find((t) => t.id === "ocr")?.missingPackages).toEqual(["tesseract", "tesseract-data-eng"]);
+
+    const wayland = probeComputerUseReadiness(mkWhich(["grim", "wlrctl"]), { WAYLAND_DISPLAY: "wayland-0" }, "apt", () => false);
+    expect(wayland.session).toBe("wayland");
+    expect(wayland.tools.find((t) => t.id === "pointer")).toMatchObject({ ready: true, tool: "wlrctl" });
+    expect(wayland.tools.find((t) => t.id === "keyboard")).toMatchObject({ ready: true, tool: "wlrctl" });
+
+    const x11 = probeComputerUseReadiness(mkWhich(["scrot", "xdotool", "tesseract"]), { DISPLAY: ":0" }, "pacman");
+    expect(x11.session).toBe("x11");
+    expect(x11.tools.map((t) => [t.id, t.ready, t.tool])).toEqual([
+      ["screen", true, "scrot"],
+      ["ocr", true, "tesseract"],
+      ["pointer", true, "xdotool"],
+      ["keyboard", true, "xdotool"],
+    ]);
+
+    const other = probeComputerUseReadiness(mkWhich([]), {}, null);
+    expect(other.session).toBe("other");
+    expect(other.tools.every((t) => !t.ready)).toBe(true);
+
+    // Exercise default /dev/uinput probe when python3 is present
+    const defaultProbe = probeComputerUseReadiness(mkWhich(["hyprctl", "python3"]), { HYPRLAND_INSTANCE_SIGNATURE: "sig" }, "pacman");
+    expect(defaultProbe.session).toBe("hyprland");
+    expect(defaultProbe.tools.find((t) => t.id === "pointer")).toBeDefined();
+
+    // Ensure computerText formats facts both with and without computerUse readiness (keeping shared/computer.ts 100% covered)
+    const diag = computerText({ clis: [], parts: [], packageManager: "pacman", checkedAt: "2026-01-01T00:00:00Z", computerUse: hyprReady }).join("\n");
+    expect(diag).toContain("Computer use (hyprland): screen=grim, ocr=tesseract, pointer=/dev/uinput, keyboard=wtype");
+    const diagMissing = computerText({ clis: [], parts: [], packageManager: "pacman", checkedAt: "2026-01-01T00:00:00Z", computerUse: hyprMissing }).join("\n");
+    expect(diagMissing).toContain("screen=missing");
+    const diagNone = computerText({ clis: [], parts: [], packageManager: null, checkedAt: "2026-01-01T00:00:00Z" }).join("\n");
+    expect(diagNone).not.toContain("Computer use");
   });
 });
