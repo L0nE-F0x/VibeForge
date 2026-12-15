@@ -6,6 +6,25 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+## [3.33.0] - 2026-12-15
+
+### Added
+
+- **Tell Viby which control you mean.** Try *“click the bottom Save in the Browser Dock”* or `type "April" into the second Search in the Browser Dock and submit`. You can also name nearby text, as in *“click Choose entry near Row Beta in VibeForge”*. If the label still matches more than one control, Viby leaves them alone.
+- **Review the full action before you press Go.** Pending plans show the full text of computer actions, shell commands, keys, CLI messages and web requests. You can edit them on the card. Warnings flag risky steps and plans made after reading a screen, a file or a reply.
+- **Follow a request as it runs.** Viby shows how long it has been thinking, which step it is on and what it is doing during a call. The conversation follows new replies until you scroll up. Typing `@` now also finds skills, routines and review copies.
+
+### Changed
+
+- **Faster repeat clicks on the desktop.** Viby takes a fresh look each time. When the pixels are identical, it can reuse the text it just recognized and still check the window and its position. Small text on dark backgrounds is easier to read.
+- **Quicker local requests and calls.** Viby can list workspaces and running CLIs without checking each folder with Git. Short spoken commands such as *“go”* and *“stop”* need less silence before Viby responds.
+
+### Fixed
+
+- **More reliable clicks.** Viby checks for disabled, hidden and covered controls in the app and Browser Dock. It can find buttons in embedded pages from the same site and inside web components. On the desktop it checks window focus and display scaling before using coordinates.
+- **Approval prompts are checked again before Viby sends a key.** If a CLI switches to a question that needs your approval, an automatic answer stops there.
+- **Command and settings fixes.** `/open` offers Remote again, and saving web search settings preserves a stored API key when you leave the key box empty.
+
 ## [3.32.0] - 2026-12-14
 
 ### Added
@@ -1839,7 +1858,8 @@ curl -fsSL https://vibe-forge.net/install | bash
 
 The installer now installs the newest release rather than the latest commit.
 
-[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.32.0...HEAD
+[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.33.0...HEAD
+[3.33.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.33.0
 [3.32.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.32.0
 [3.31.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.31.1
 [3.31.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.31.0
