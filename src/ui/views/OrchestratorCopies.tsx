@@ -1,15 +1,16 @@
 import { FileDiff, GitBranch, GitMerge, RotateCcw, SquareTerminal, Trash2, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { CopyReview, MaestroCopy, Workspace } from "../../shared/api.js";
-import { call, useAppInfo, useEngines, useWorkspaces } from "../api.js";
+import { call, useAppInfo, useEngines, useLive, useWorkspaces } from "../api.js";
 import { CopyApplyButton } from "../components/CopyApply.js";
 import { DiffReview } from "../components/DiffReviewLazy.js";
 import { useCopyPick, type CopyPick } from "../copy-pick.js";
-import { Button, Notice, Sheet } from "../components/ui.js";
+import { Button, Notice, Sheet, Spinner } from "../components/ui.js";
 import { applyToast } from "../apply-note.js";
 import { useT } from "../i18n/index.js";
 import { Rich } from "../i18n/Rich.js";
 import { useAction, useDeleted, useNav, useToast } from "../state.js";
+import { isCodingCli } from "./orchestrator/shared.js";
 
 // A Maestro step's own copy, once its CLI has started: what it changed, Apply into the workspace
 // it came from, or Discard with Undo. The same loop a task's copy has; nothing happens without
@@ -94,12 +95,28 @@ export function CopySheet({ copyId, copies }: { copyId: string; copies: MaestroC
       <div className="page-head">
         <GitBranch size={17} className="accent-text" />
         <h1 className="grow truncate">{t("orch.reviewTitle", { name: copy.name })}</h1>
+        {copy.openedWorkspaceId && (
+          <Button
+            variant="ghost"
+            size="sm"
+            icon={SquareTerminal}
+            onClick={() => go({ view: "code", workspaceId: copy.openedWorkspaceId ?? undefined })}
+          >
+            {t("orch.open")}
+          </Button>
+        )}
         <Button variant="ghost" size="sm" icon={RotateCcw} busy={loading} tip={t("run.refreshDiff")} onClick={() => void load()} />
         <Button variant="ghost" size="sm" icon={X} onClick={close} title={t("common.closeEsc")} />
       </div>
       <div className="page-body vstack" style={{ gap: 14 }}>
         <CopyNotice copy={copy} engine={engine} pick={pick} onStayed={() => void load()} />
         {copy.prompt && <span className="orch-prompt-text">{copy.prompt}</span>}
+        {loading && review === null && (
+          <div className="hstack faint small" style={{ gap: 8, padding: "12px 0" }}>
+            <Spinner />
+            <span>{t("phone.loading")}</span>
+          </div>
+        )}
         {review !== null && <DiffReview text={review.patch} reviewKey={`copy:${copy.id}`} workspaceId={copy.workspaceId} folder={copy.path} selection={pick.selection} />}
       </div>
     </Sheet>
@@ -128,6 +145,17 @@ function CopyNotice({ copy, engine, pick, onStayed }: { copy: MaestroCopy; engin
 /** Copies waiting for review: shown in the top-right review popover, outliving their turns and a cleared thread. */
 export function CopyList({ copies, workspaces, onPick }: { copies: MaestroCopy[]; workspaces: Workspace[]; onPick?: () => void }) {
   const t = useT();
+  const live = useLive().data ?? [];
+  const activeByWorkspace = useMemo(() => {
+    const map = new Map<string, { working: boolean }>();
+    for (const session of live) {
+      if (!isCodingCli(session) || !session.workspaceId) continue;
+      const prev = map.get(session.workspaceId);
+      map.set(session.workspaceId, { working: Boolean(prev?.working || session.working) });
+    }
+    return map;
+  }, [live]);
+
   if (!copies.length) return null;
   return (
     <>
@@ -138,15 +166,37 @@ export function CopyList({ copies, workspaces, onPick }: { copies: MaestroCopy[]
         <span className="count">{copies.length}</span>
       </div>
       <div className="orch-review-list">
-        {copies.map((copy) => (
-          <CopyRow key={copy.id} copy={copy} workspaces={workspaces} onPick={onPick} />
-        ))}
+        {copies.map((copy) => {
+          const liveState = copy.openedWorkspaceId ? activeByWorkspace.get(copy.openedWorkspaceId) : undefined;
+          return (
+            <CopyRow
+              key={copy.id}
+              copy={copy}
+              workspaces={workspaces}
+              running={Boolean(liveState)}
+              working={Boolean(liveState?.working)}
+              onPick={onPick}
+            />
+          );
+        })}
       </div>
     </>
   );
 }
 
-function CopyRow({ copy, workspaces, onPick }: { copy: MaestroCopy; workspaces: Workspace[]; onPick?: () => void }) {
+function CopyRow({
+  copy,
+  workspaces,
+  running,
+  working,
+  onPick,
+}: {
+  copy: MaestroCopy;
+  workspaces: Workspace[];
+  running: boolean;
+  working: boolean;
+  onPick?: () => void;
+}) {
   const t = useT();
   const { go } = useNav();
   const engines = useEngines().data ?? [];
@@ -157,7 +207,10 @@ function CopyRow({ copy, workspaces, onPick }: { copy: MaestroCopy; workspaces: 
     <div className="row orch-member">
       <GitBranch size={13} className="accent-text" style={{ flex: "none" }} />
       <span className="vstack grow" style={{ gap: 0, minWidth: 0 }}>
-        <span className="row-title truncate">{copy.name}</span>
+        <span className="hstack" style={{ gap: 6, minWidth: 0 }}>
+          {running && <span className={`viby-dot${working ? " working" : ""}`} title={t("status.running")} aria-label={t("status.running")} />}
+          <span className="row-title truncate">{copy.name}</span>
+        </span>
         <span className="row-sub truncate">
           {engine} · {from?.name ?? copy.repo}
         </span>

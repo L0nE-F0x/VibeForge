@@ -196,12 +196,16 @@ function summarizeSaved(conv: SavedConversation): OrchestratorThreadSummary {
 
 export function saveThreadSnapshot(threadsDir: string, conv: SavedConversation): void {
   if (!conv.turns.length) return;
-  fs.mkdirSync(threadsDir, { recursive: true, mode: 0o700 });
-  fs.chmodSync(threadsDir, 0o700);
+  if (!fs.existsSync(threadsDir)) {
+    fs.mkdirSync(threadsDir, { recursive: true, mode: 0o700 });
+    fs.chmodSync(threadsDir, 0o700);
+  }
+  const file = threadPath(threadsDir, conv.id);
+  const isNew = !fs.existsSync(file);
   const title = conv.title || deriveThreadTitle(conv.turns);
   const updatedAt = conv.turns.at(-1)?.at || conv.updatedAt;
-  writeJson(threadPath(threadsDir, conv.id), { ...conv, title, updatedAt });
-  pruneThreads(threadsDir);
+  writeJson(file, { ...conv, title, updatedAt });
+  if (isNew) pruneThreads(threadsDir);
 }
 
 function pruneThreads(threadsDir: string): void {

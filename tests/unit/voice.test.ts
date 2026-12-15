@@ -62,7 +62,7 @@ describe("voice: programs", () => {
   it("records raw 16 kHz mono with PipeWire first, then Pulse, then ALSA, or a command for tests", () => {
     expect(planRecorder(has("pw-record", "parec"))).toEqual({
       label: "pw-record",
-      argv: ["/usr/bin/pw-record", "--rate", "16000", "--channels", "1", "--format", "s16", "--raw", "-"],
+      argv: ["/usr/bin/pw-record", "--latency", "32ms", "--rate", "16000", "--channels", "1", "--format", "s16", "--raw", "-"],
     });
     expect(planRecorder(has("parec", "arecord"))?.label).toBe("parec");
     expect(planRecorder(has("arecord"))?.argv).toContain("S16_LE");

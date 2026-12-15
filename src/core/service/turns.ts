@@ -62,7 +62,7 @@ export class FolderTurns {
     core.onChange((topics) => {
       const placesChanged = topics.includes("workspaces") || topics.includes("agents");
       if (placesChanged) this.places = null;
-      // A new workspace or agent folder is learned at once, not at the next CLI starting or ending.
+      // A new workspace or agent folder may overlap a running CLI.
       if (placesChanged || topics.includes("live")) void this.learnFolders();
     });
   }
@@ -256,19 +256,34 @@ export class FolderTurns {
 
   /** Look up the repositories of folders that just appeared, so the views can say who overlaps. */
   private async learnFolders(): Promise<void> {
+    const live = this.core.listLive();
+    const writers = new Set(live.filter(isCodingCli).map((session) => path.resolve(sessionFolder(session))));
+    if (!writers.size) return;
     this.places ??= [
       ...this.core.store.readWorkspaces().workspaces.map((workspace) => workspace.path),
       ...this.core.store.listAgents().flatMap((agent) => agent.places.slice(0, 1)),
     ];
-    const places = [...this.core.listLive().map((session) => sessionFolder(session)), ...this.places];
-    const folders = [...new Set(places.map((folder) => path.resolve(folder)))];
-    const unknown = folders.filter((folder) => !this.repos.has(folder));
+    const places = [...live.map(sessionFolder), ...this.places];
+    const folders = new Set(places.map((folder) => path.resolve(folder)));
     if (this.repos.size > 500) {
-      const keep = new Set(folders);
-      for (const key of this.repos.keys()) if (!keep.has(key)) this.repos.delete(key);
+      for (const key of this.repos.keys()) if (!folders.has(key)) this.repos.delete(key);
     }
-    if (!unknown.length) return;
-    await Promise.all(unknown.map((folder) => this.repoOf(folder)));
+    // cwdOverlaps needs repository roots only for a distinct ancestor/descendant pair
+    // with a writer. Equal paths always match and unrelated projects never do.
+    const unknown = new Set<string>();
+    for (const folder of folders) {
+      let parent = folder;
+      for (;;) {
+        const next = path.dirname(parent);
+        if (next === parent) break;
+        parent = next;
+        if (!folders.has(parent) || (!writers.has(folder) && !writers.has(parent))) continue;
+        if (!this.repos.has(parent)) unknown.add(parent);
+        if (!this.repos.has(folder)) unknown.add(folder);
+      }
+    }
+    if (!unknown.size) return;
+    await Promise.all(Array.from(unknown, (folder) => this.repoOf(folder)));
     this.core.emit("live", "tasks", "routines");
   }
 }

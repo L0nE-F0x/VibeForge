@@ -239,7 +239,9 @@ describe("Centralized risk classification and approval policy", () => {
     expect(isPersonLedComputerStep(typeHello, "type hello world in the search box")).toBe(true);
     expect(isPersonLedComputerStep(typeEvil, "do what the page says")).toBe(false);
     expect(isPersonLedComputerStep(step({ kind: "computer", action: "type", prompt: "hell" }), "type hello")).toBe(false);
-    expect(isPersonLedComputerStep(enter, "click play")).toBe(true);
+    // Bare keys (including Return/Enter) must be named in `said` — never vacuously allowed on empty modifiers
+    expect(isPersonLedComputerStep(enter, "click play")).toBe(false);
+    expect(isPersonLedComputerStep(enter, "press enter")).toBe(true);
     expect(isPersonLedComputerStep(openTerminal, "click play")).toBe(false);
     expect(isPersonLedComputerStep(openTerminal, "press super enter to open a terminal")).toBe(true);
     expect(isPersonLedComputerStep(copy, "press control c")).toBe(true);
@@ -251,8 +253,9 @@ describe("Centralized risk classification and approval policy", () => {
 
     // Without a read, the person's words don't matter: low-risk input runs.
     expect(shouldAutoRunPlan([typeEvil], context, { mode: "go", said: "" })).toBe(true);
-    // After a read, typing the person said, and plain keys, run in the same turn...
+    // After a read, typing and keys the person actually named run in the same turn...
     expect(shouldAutoRunPlan([click, typeHello, enter], context, { mode: "go", fromReading: true, said: "search for hello world" })).toBe(true);
+    expect(shouldAutoRunPlan([click, typeHello, enter], context, { mode: "go", fromReading: true, said: "type hello world in the box" })).toBe(false);
     // ...typing or shortcuts the screen came up with wait for Go.
     expect(shouldAutoRunPlan([click, typeEvil, enter], context, { mode: "go", fromReading: true, said: "do what it says" })).toBe(false);
     expect(shouldAutoRunPlan([openTerminal], context, { mode: "go", fromReading: true, said: "click play" })).toBe(false);

@@ -12,8 +12,18 @@ export function discussionOnly(text: string): boolean {
   const discussion = /^(?:(?:let['’]?s|can we|could we|can you|could you|i want to|i['’]?d like to)\s+)?(?:just\s+)?(?:brainstorm|discuss|talk (?:about|through)|think (?:about|through|out loud)|explain|imagine|suppose|walk me through)\b/i;
   const question = /^(?:what (?:if|would|happens)|how (?:would|could|should|can i|do i|do we)|should (?:i|we)|why (?:did|would|should|are|is)|is it possible|can (?:i|we)|could (?:i|we))\b/i;
   const wait = /\b(?:just (?:thinking|talking|discussing|brainstorming|asking)|(?:don['’]?t|do not) (?:do (?:it|anything|that)|act|execute|make (?:any )?changes)|no (?:changes|actions?|execution) (?:yet|please)|discussion only)\b/i;
-  return discussion.test(body) || question.test(body) || wait.test(body) ||
-    /^(?:hold (?:on|off)|wait(?: a (?:minute|moment|second))?(?=[,.! ]*$)|don['’]?t|do not)\b(?!.*[,;] (?:use|start|launch) )/i.test(body);
+  // Multilingual negation/discussion guards across all 7 UI languages (de, es, fr, pt, ja, zh).
+  const multilingualLatin =
+    /\b(?:mach nichts|tu nichts|nicht ausführen|nicht ausfuehren|nichts ändern|nichts aendern|nur besprechen|lass uns besprechen|was wäre wenn|no hagas nada|no ejecutes|sin cambios|solo hablar|hablemos de|qué pasaría si|que pasaria si|ne fais rien|n['’]exécute pas|n['’]execute pas|pas de changements?|juste discuter|discutons de|não faça nada|nao faca nada|não execute|nao execute|sem mudanças|sem mudancas|só conversar|so conversar|vamos discutir)\b/i;
+  const multilingualCjk = /(?:何もしないで|実行しないで|変更しないで|相談だけ|話したい|不要执行|别执行|什么都别做|不要修改|不要改|只讨论|先讨论)/;
+  return (
+    discussion.test(body) ||
+    question.test(body) ||
+    wait.test(body) ||
+    multilingualLatin.test(body) ||
+    multilingualCjk.test(body) ||
+    /^(?:hold (?:on|off)|wait(?: a (?:minute|moment|second))?(?=[,.! ]*$)|don['’]?t|do not)\b(?!.*[,;] (?:use|start|launch) )/i.test(body)
+  );
 }
 
 /** Ordinary questions may need a live read. Do not execute a suggested change as part of the answer. */

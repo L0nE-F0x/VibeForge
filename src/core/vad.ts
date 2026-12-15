@@ -150,11 +150,10 @@ export function readVadModel(file: Uint8Array): VadModel {
 
 const sigmoid = (value: number) => 1 / (1 + Math.exp(-value));
 
-/** One convolution over [channels][length], zero-padded by one at each end, then ReLU. */
-function convolve(layer: Conv, input: Float32Array, length: number): { out: Float32Array; length: number } {
+/** One convolution over [channels][length], zero-padded by one at each end, then ReLU, into pre-allocated `out`. */
+function convolve(layer: Conv, input: Float32Array, length: number, out: Float32Array): number {
   const { inChannels, outChannels, kernel, stride, weight, bias } = layer;
   const outLength = Math.floor((length + 2 - kernel) / stride) + 1;
-  const out = new Float32Array(outChannels * outLength);
   for (let o = 0; o < outChannels; o += 1) {
     for (let t = 0; t < outLength; t += 1) {
       let sum = bias[o];
@@ -167,7 +166,7 @@ function convolve(layer: Conv, input: Float32Array, length: number): { out: Floa
       out[o * outLength + t] = sum > 0 ? sum : 0;
     }
   }
-  return { out, length: outLength };
+  return outLength;
 }
 
 /**
@@ -178,11 +177,23 @@ export class SpeechDetector {
   private h: Float32Array;
   private c: Float32Array;
   private readonly padded: Float32Array;
+  private readonly steps: number;
+  private readonly stft: Float32Array;
+  private readonly convOut: Float32Array[];
+  private readonly gates: Float32Array;
 
   constructor(private readonly model: VadModel) {
     this.h = new Float32Array(model.hidden);
     this.c = new Float32Array(model.hidden);
     this.padded = new Float32Array(model.window + 2 * PAD);
+    this.steps = Math.floor((this.padded.length - model.basisKernel) / HOP) + 1;
+    this.stft = new Float32Array(model.bins * this.steps);
+    let len = this.steps;
+    this.convOut = model.encoder.map((layer) => {
+      len = Math.floor((len + 2 - layer.kernel) / layer.stride) + 1;
+      return new Float32Array(layer.outChannels * len);
+    });
+    this.gates = new Float32Array(4 * model.hidden);
   }
 
   reset(): void {
@@ -192,7 +203,7 @@ export class SpeechDetector {
 
   /** `frame`: VAD_FRAME samples, -1 to 1. Returns 0–1. */
   probability(frame: Float32Array): number {
-    const { model, padded } = this;
+    const { model, padded, steps, stft, convOut, gates } = this;
     const n = model.window;
     // Mirrored at both ends, so the spectrum's first and last windows are whole.
     for (let i = 0; i < PAD; i += 1) {
@@ -202,9 +213,8 @@ export class SpeechDetector {
     padded.set(frame.subarray(0, n), PAD);
 
     // The spectrum's size at each of four moments: [bins][4].
-    const steps = Math.floor((padded.length - model.basisKernel) / HOP) + 1;
     let length = steps;
-    let cur: Float32Array = new Float32Array(model.bins * steps);
+    let cur = stft;
     for (let bin = 0; bin < model.bins; bin += 1) {
       const real = bin * model.basisKernel;
       const imaginary = (bin + model.bins) * model.basisKernel;
@@ -217,18 +227,17 @@ export class SpeechDetector {
           re += model.basis[real + k] * sample;
           im += model.basis[imaginary + k] * sample;
         }
-        cur[bin * steps + t] = Math.sqrt(re * re + im * im);
+        stft[bin * steps + t] = Math.sqrt(re * re + im * im);
       }
     }
-    for (const layer of model.encoder) {
-      const next = convolve(layer, cur, length);
-      cur = next.out;
-      length = next.length;
+    for (let i = 0; i < model.encoder.length; i += 1) {
+      const out = convOut[i];
+      length = convolve(model.encoder[i], cur, length, out);
+      cur = out;
     }
 
     // One LSTM step on the first (by now the only) moment. Gates in PyTorch's order: in, forget, cell, out.
     const hidden = model.hidden;
-    const gates = new Float32Array(4 * hidden);
     for (let g = 0; g < 4 * hidden; g += 1) {
       let sum = model.lstmBias[g];
       const row = g * hidden;

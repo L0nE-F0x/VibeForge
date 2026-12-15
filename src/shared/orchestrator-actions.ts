@@ -555,15 +555,41 @@ export function inspectsProblems(text: string | undefined): boolean {
  * require explicit Go confirmation (even in "Just go" mode and live voice calls).
  */
 export function isDestructiveStepAction(kind: string, action: string | undefined): boolean {
-  const act = (action ?? "").trim().toLowerCase();
-  if (kind === "agent") return act === "delete" || act === "memory-clear" || act === "memory-set" || squash(act) === "memoryset";
-  if (kind === "routine") return act === "delete" || act === "run-now";
-  if (kind === "task") return act === "delete" || act === "stop" || act === "apply" || act === "discard" || act === "run-now";
-  if (kind === "skill") return act === "delete";
-  if (kind === "workspace") return act === "remove";
-  if (kind === "chat") return act === "delete" || act === "stop";
-  if (kind === "run") return act === "stop" || act === "tidy";
-  if (kind === "talk") return normalizeTalkAction(action) === "start-tasks";
-  if (kind === "memory") return act === "set" || act === "clear" || squash(act) === "set" || squash(act) === "clear";
+  const act = (action ?? "").trim();
+  if (kind === "agent") {
+    const normalized = act ? normalizeAgentAction(act, true) : null;
+    return normalized === "delete" || normalized === "memory-clear" || normalized === "memory-set";
+  }
+  if (kind === "routine") {
+    const normalized = act ? normalizeRoutineStepAction(act, undefined, true, false) : null;
+    return normalized === "delete" || normalized === "run-now";
+  }
+  if (kind === "task") {
+    const normalized = act ? normalizeTaskStepAction(act, true, false) : null;
+    return normalized === "delete" || normalized === "stop" || normalized === "apply" || normalized === "discard" || normalized === "run-now";
+  }
+  if (kind === "skill") {
+    return Boolean(act) && normalizeSkillAction(act, true) === "delete";
+  }
+  if (kind === "workspace") {
+    return Boolean(act) && normalizeWorkspaceAction(act) === "remove";
+  }
+  if (kind === "chat") {
+    const normalized = act ? normalizeChatAction(act, true, false) : null;
+    return normalized === "delete" || normalized === "stop";
+  }
+  if (kind === "run") {
+    const normalized = normalizeRunAction(act);
+    return normalized === "stop" || normalized === "tidy";
+  }
+  if (kind === "talk") return normalizeTalkAction(act) === "start-tasks";
+  if (kind === "memory") {
+    const normalized = act ? normalizeMemoryAction(act, true) : null;
+    return normalized === "set" || normalized === "clear";
+  }
+  if (kind === "computer") {
+    const compKey = squash(act);
+    return compKey === "closewindow" || compKey === "closeapp" || compKey === "killwindow";
+  }
   return false;
 }

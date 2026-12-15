@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { orchestratorRules, resolvePlan } from "../../src/core/orchestrator.js";
+import { orchestratorRules, readBrainOutput, resolvePlan } from "../../src/core/orchestrator.js";
 import { stepIssue, type OrchestratorStep, type PlanContext } from "../../src/shared/orchestrator.js";
 import { classifyStepRisk } from "../../src/shared/orchestrator-risk.js";
 import { SWARM_WORDS } from "../../src/shared/launch-options.js";
@@ -43,6 +43,13 @@ describe("what Viby plans", () => {
     expect(stepIssue(start({ engine: "codex", model: "gpt-6-luna", effort: "ultra", prompt: "Build it" }), context)).toBe("effort");
     // Antigravity's orchestrator model takes no effort: given one, agy would start another model.
     expect(stepIssue(start({ engine: "agy-orchestrator", effort: "high", prompt: "Build it" }), context)).toBe("effort");
+  });
+
+  it("preserves the swarm switch when repairing a planner response with quoted booleans", () => {
+    for (const swarm of ["true", "false"]) {
+      const { plan } = readBrainOutput(JSON.stringify({ say: "", steps: [{ kind: "start", workspace: "Shop", engine: "agy", swarm }] }));
+      expect(Boolean(plan?.steps[0].swarm)).toBe(swarm === "true");
+    }
   });
 
   it("keeps swarm as a switch of its own, however it was asked for", () => {

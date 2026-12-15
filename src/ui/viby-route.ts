@@ -1,5 +1,5 @@
 import type { Engine, Settings } from "../shared/api.js";
-import { LOCAL_ENGINE_ID, isLocalConfigured, shortLocalModel, vibyLocalModel, vibyPlanner } from "../shared/local.js";
+import { LOCAL_ENGINE_ID, cleanLocalModel, normalizeLocalUrl, shortLocalModel, vibyLocalModel, vibyPlanner } from "../shared/local.js";
 import { canOrchestrate } from "../shared/orchestrator.js";
 import type { Translator } from "./i18n/index.js";
 
@@ -14,7 +14,7 @@ export interface VibyUse {
 
 export function vibyUse(settings: Pick<Settings, "local" | "orchestrator">, engines: readonly Engine[], t: Translator): VibyUse {
   const { local, orchestrator } = settings;
-  const localReady = Boolean(local.enabled && isLocalConfigured(local));
+  const localReady = Boolean(local.enabled && normalizeLocalUrl(local.url) && cleanLocalModel(vibyLocalModel(local)));
   const engineId =
     vibyPlanner({ local, localReady, picked: orchestrator.engine, engines: engines.filter((engine) => canOrchestrate(engine)) }) || orchestrator.engine;
   if (engineId === LOCAL_ENGINE_ID) {

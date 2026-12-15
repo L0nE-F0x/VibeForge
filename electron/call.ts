@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { answerTo, CALL_SILENCE_MS, callWord, echoes, phantom, joinSpeech, unfinishedSpeech, quickNav, speechBegan, spokenAnswer, spokenWord, TALK_OVER_MS, waitingPlan } from "../src/core/call.js";
+import { answerTo, CALL_SILENCE_MS, callWord, echoMatch, phantom, joinSpeech, unfinishedSpeech, quickNav, speechBegan, spokenAnswer, spokenWord, TALK_OVER_MS, waitingPlan } from "../src/core/call.js";
 import { describeError, type LogFile } from "../src/core/log.js";
 import type { MainText } from "../src/core/main-text.js";
 import { orchestratorVoiceWords } from "../src/core/orchestrator.js";
@@ -14,17 +14,34 @@ import type { Speaker } from "./speech.js";
 import type { Ear, Voice } from "./voice.js";
 
 /** What a call speaks through: the computer's speakers, or a phone that plays what it is handed (phone-call.ts). */
-export type CallSpeaker = Pick<Speaker, "piper" | "player" | "speak" | "stop"> & Partial<Pick<Speaker, "warm" | "unwarm" | "progress">>;
+export type CallSpeaker = Pick<Speaker, "piper" | "player" | "speak" | "stop"> &
+  Partial<Pick<Speaker, "warm" | "unwarm" | "progress" | "prepare" | "cancelPrepared" | "getMetrics">>;
 
 /** What a call hears and speaks with: the computer's microphone and voice, or a phone's. */
-export type CallVoice = Pick<Voice, "openEar" | "transcribe" | "voiceFor" | "dictating"> & Partial<Pick<Voice, "transcribeLive">> & { readonly speaker: CallSpeaker };
+export type CallVoice = Pick<Voice, "openEar" | "transcribe" | "voiceFor" | "dictating"> &
+  Partial<Pick<Voice, "transcribeLive" | "invalidateCache" | "lastSttMetrics">> & { readonly speaker: CallSpeaker };
+
+/** Privacy-safe numeric/status metrics for diagnostics (never contains transcripts or audio). */
+export interface VoiceMetrics {
+  sttMs: number | null;
+  sttVia: string | null;
+  ttsFirstAudioMs: number | null;
+  vadActive: boolean;
+  echoCancelActive: boolean;
+}
 
 /** After Viby stops talking, the room rings on for a moment; the microphone opens after it. */
 const AFTER_SPEECH_MS = 250;
+/** Extra acoustic tail added to `spoke.until` to account for audio output buffer and room reverb. */
+const ACOUSTIC_TAIL_MS = 150;
 const LEVEL_EVERY_MS = 60;
 const FRAGMENT_MS = 5000;
-const LIVE_PEEK_EVERY_MS = 650;
+const LIVE_PEEK_MIN_MS = 650;
+const LIVE_PEEK_MAX_MS = 2000;
+const LIVE_PEEK_MAX_SECONDS = 12;
 const LIVE_PEEK_MIN_BYTES = Math.round(0.55 * BYTES_PER_SECOND);
+const BUSY_RACE_WINDOW_MS = 150;
+const MAX_REPLACEMENTS = 4;
 
 /** What Viby said lately is kept this long, to tell its echo from the person. */
 const SPOKEN_KEEP_MS = 60_000;
@@ -33,7 +50,14 @@ type CallService = Pick<
   TeamService,
   "orchestratorView" | "orchestratorAsk" | "orchestratorRun" | "orchestratorCancel" | "orchestratorCall" | "listAgents" | "listEngines" | "listWorkspaces" | "getSettings"
 > &
-  Partial<Pick<TeamService, "orchestratorCallState" | "orchestratorStopThinking" | "orchestratorQuickShow" | "orchestratorQuickAct" | "listTasks" | "listRoutines" | "listSkills">>;
+  Partial<
+    Pick<
+      TeamService,
+      "orchestratorCallState" | "orchestratorStopThinking" | "orchestratorQuickShow" | "orchestratorQuickAct" | "listTasks" | "listRoutines" | "listSkills" | "liveForView"
+    >
+  > & {
+    orchestratorEarlySay?: (listener: ((say: string) => void) | null) => void;
+  };
 
 /**
  * A call with Viby. The microphone stays open; each thing said is turned into words here and
@@ -62,6 +86,7 @@ export class Call {
   private spoken = false;
   /** Something said is being answered; what is said meanwhile is not heard. */
   private busy = false;
+  private busyAt = 0;
   /** What Viby has to say by itself, until there is a quiet moment to say it in. */
   private pending: string[] = [];
   /** Settings' word on talking over Viby, as it was when the call began. */
@@ -82,8 +107,10 @@ export class Call {
   private lastSpokeInterrupted = false;
   /** Viby heard itself in this call: no more talking over it. */
   private heardItself = false;
+  /** Consecutive echo hits; two consecutive hits also latch `heardItself`. */
+  private echoHits = 0;
   /** What Viby said lately and when, to know its own words when they come back through the microphone. */
-  private spokenLately: Array<{ line: string; from: number; until: number }> = [];
+  private spokenLately: Array<{ line: string; from: number; until: number; open: boolean }> = [];
   /** Partial words recognized while the person is still mid-sentence. */
   private liveHeard = "";
   private peeking = false;
@@ -94,10 +121,16 @@ export class Call {
   private epoch = 0;
   /** Only the unfinished prefix of the current thought, in memory in this call. */
   private fragment: { text: string; at: number; thread?: string; wake?: ReturnType<typeof setTimeout> } | null = null;
-  /** Speech can finish before the interrupted CLI has finished shutting down. */
-  private replacement: { pcm: Buffer; at: number; thread?: string } | null = null;
+  /** Speech can finish while an interrupted CLI is exiting or right at a busy transition. */
+  private replacements: Array<{ pcm: Buffer; at: number; thread?: string }> = [];
   private partialVocabulary: string | null = null;
   private inputEpoch = 0;
+  /** Cached voice file for this call; refreshed on start and syncSettings. */
+  private cachedVoiceFile: string | null | undefined = undefined;
+  /** Deferred echo-cancel ear upgrade if talkOver switched to "auto" mid-turn. */
+  private pendingEchoUpgrade = false;
+  private lastSttMs: number | null = null;
+  private lastSttVia: string | null = null;
 
   constructor(
     private readonly opts: {
@@ -105,6 +138,8 @@ export class Call {
       service: () => CallService | null;
       /** Where the person is in the window, so "this one" means the terminal in front of them. */
       looking: () => Looking | null;
+      /** Optional desktop window names for STT vocabulary when computer use is enabled. */
+      openWindows?: () => string[];
       words: Pick<MainText, "say" | "coreText">;
       log: LogFile;
       send: (state: CallState) => void;
@@ -112,6 +147,32 @@ export class Call {
       afterSpeechMs?: number;
     },
   ) {}
+
+  /** Privacy-safe numeric/status metrics snapshot for diagnostics (zero transcripts or audio). */
+  getVoiceMetrics(): VoiceMetrics {
+    const stt = this.opts.voice.lastSttMetrics?.() ?? null;
+    const speaker = this.opts.voice.speaker.getMetrics?.() ?? null;
+    return {
+      sttMs: this.lastSttMs ?? stt?.sttMs ?? null,
+      sttVia: this.lastSttVia ?? stt?.sttVia ?? null,
+      ttsFirstAudioMs: speaker?.ttsFirstAudioMs ?? null,
+      vadActive: Boolean(this.ear?.detects),
+      echoCancelActive: Boolean(this.ear?.cancelsEcho),
+    };
+  }
+
+  /**
+   * Pre-synthesizes a streamed early `"say"` string in memory while the planner finishes its JSON.
+   * Audio is never played until `say()` is explicitly called after all plan/guard checks pass.
+   */
+  prepareEarlySay(rawSay: string): void {
+    if (!this.ear || this.phase !== "thinking" || this.interrupted || this.muted) return;
+    const voice = this.voiceFile();
+    if (!voice) return;
+    const line = speakable(rawSay, "full");
+    if (!line) return;
+    this.opts.voice.speaker.prepare?.(line, voice);
+  }
 
   get(): CallState {
     return {
@@ -154,6 +215,7 @@ export class Call {
   private changed(): void {
     const service = this.ear ? this.opts.service() : null;
     this.waiting = Boolean(service && waitingPlan(this.stateOf(service).turns));
+    this.ear?.setWaiting?.(this.waiting);
     this.spoken = this.voiceFile() !== null;
     this.opts.send(this.get());
   }
@@ -164,44 +226,29 @@ export class Call {
     this.changed();
   }
 
-  /** The voice Viby speaks in, or null when Viby talk-back is off or nothing can be read aloud here. */
-  private voiceFile(): string | null {
-    if (this.opts.service()?.getSettings().voice.talkBack === false) return null;
+  /** The voice Viby speaks in, cached per call (refreshed on start and syncSettings). */
+  private voiceFile(refresh = false): string | null {
+    if (!refresh && this.cachedVoiceFile !== undefined) return this.cachedVoiceFile;
+    if (this.opts.service()?.getSettings().voice.talkBack === false) {
+      this.cachedVoiceFile = null;
+      return null;
+    }
     const { voice } = this.opts;
-    return voice.speaker.piper() && voice.speaker.player() ? voice.voiceFor() : null;
+    const resolved = voice.speaker.piper() && voice.speaker.player() ? voice.voiceFor() : null;
+    this.cachedVoiceFile = resolved;
+    return resolved;
   }
 
-  start(): CallState {
-    if (this.ear) return this.get();
-    const service = this.opts.service();
-    if (!service) throw new Error("VibeForge is still starting.");
-    this.heard = "";
-    this.said = "";
-    this.error = null;
-    this.busy = false;
-    this.pending = [];
-    this.open = false;
-    this.thinkingOpen = false;
-    this.muted = false;
-    this.earDeaf = false;
-    this.hangingUp = false;
-    this.lastSpokeInterrupted = false;
-    this.interrupted = false;
-    this.heardItself = false;
-    this.spokenLately = [];
-    this.liveHeard = "";
-    this.peeking = false;
-    this.lastPeekAt = 0;
-    this.speechStartedAt = 0;
-    this.speechDurationMs = 0;
-    this.phase = "listening";
-    this.level = 0;
-    const epoch = this.epoch;
-    const events = {
+  private makeEarEvents(epoch: number, onReady?: () => void) {
+    return {
       heard: (pcm: Buffer) => {
         if (epoch !== this.epoch || this.muted) return;
-        if (this.busy && this.interrupted && !this.earDeaf) {
-          this.replacement ??= { pcm, at: Date.now(), thread: this.opts.service()?.orchestratorCallState?.().activeThreadId };
+        if (this.busy) {
+          const duringBargeIn = this.interrupted && !this.earDeaf;
+          const raceAtTransition = !this.interrupted && this.phase !== "speaking" && Date.now() - this.busyAt < BUSY_RACE_WINDOW_MS;
+          if ((duringBargeIn || raceAtTransition) && this.replacements.length < MAX_REPLACEMENTS) {
+            this.replacements.push({ pcm, at: Date.now(), thread: this.opts.service()?.orchestratorCallState?.().activeThreadId });
+          }
           return;
         }
         void this.answer(pcm);
@@ -214,7 +261,7 @@ export class Call {
           return;
         }
         const phase: CallPhase = hearing ? "hearing" : "listening";
-        if (phase === "listening" && this.liveHeard) this.liveHeard = "";
+        if (phase === "listening" && this.liveHeard && !this.fragment) this.liveHeard = "";
         const now = Date.now();
         if (phase === "hearing") void this.peekWords(epoch);
         if (phase === this.phase && now - this.lastLevelAt < LEVEL_EVERY_MS) return;
@@ -229,11 +276,82 @@ export class Call {
         this.ear = null;
         this.end(error);
       },
+      ready: () => {
+        if (epoch !== this.epoch) return;
+        onReady?.();
+      },
     };
+  }
+
+  /** Reopens the microphone with echo cancellation when talkOver switches to "auto" mid-call. */
+  private upgradeEarToEchoCancel(): void {
+    if (!this.ear || this.ear.cancelsEcho || this.mode !== "auto") return;
+    this.pendingEchoUpgrade = false;
+    const epoch = this.epoch;
+    const prevEar = this.ear;
+    const service = this.opts.service();
+    prevEar.close();
+    this.ear = null;
+    this.earDeaf = false;
+    const hotwords = service ? this.vocabulary(service) : "";
+    let announced = false;
+    const events = this.makeEarEvents(epoch, () => {
+      if (!announced) {
+        announced = true;
+        this.changed();
+      }
+    });
+    this.ear = this.opts.voice.openEar(events, true, { hotwords });
+    if (this.muted) this.setDeaf(true);
+    if (this.ear.ready !== false && !announced) {
+      announced = true;
+      this.changed();
+    }
+  }
+
+  start(): CallState {
+    if (this.ear) return this.get();
+    const service = this.opts.service();
+    if (!service) throw new Error("VibeForge is still starting.");
+    this.heard = "";
+    this.said = "";
+    this.error = null;
+    this.busy = false;
+    this.busyAt = 0;
+    this.pending = [];
+    this.open = false;
+    this.thinkingOpen = false;
+    this.muted = false;
+    this.earDeaf = false;
+    this.hangingUp = false;
+    this.lastSpokeInterrupted = false;
+    this.interrupted = false;
+    this.heardItself = false;
+    this.echoHits = 0;
+    this.spokenLately = [];
+    this.liveHeard = "";
+    this.peeking = false;
+    this.lastPeekAt = 0;
+    this.speechStartedAt = 0;
+    this.speechDurationMs = 0;
+    this.cachedVoiceFile = undefined;
+    this.pendingEchoUpgrade = false;
+    this.phase = "listening";
+    this.level = 0;
+    const epoch = this.epoch;
+    let announced = false;
+    const events = this.makeEarEvents(epoch, () => {
+      if (!announced) {
+        announced = true;
+        this.changed();
+      }
+    });
     // Echo cancellation is asked for only where it decides whether Viby can be talked over.
     this.mode = service.getSettings().voice.talkOver;
-    this.ear = this.opts.voice.openEar(events, this.mode === "auto");
-    const voice = this.voiceFile();
+    const initialVocab = this.vocabulary(service);
+    this.ear = this.opts.voice.openEar(events, this.mode === "auto", { hotwords: initialVocab });
+    const voice = this.voiceFile(true);
+    this.spoken = voice !== null;
     if (voice) this.opts.voice.speaker.warm?.(voice);
     this.opts.voice.speaker.progress?.((info) => {
       if (epoch !== this.epoch) return;
@@ -249,8 +367,14 @@ export class Call {
     // What Viby starts or tells during the call comes up on screen, as it would for someone watching,
     // and what it has to say by itself is said here.
     service.orchestratorCall((word) => this.hear(word));
+    service.orchestratorEarlySay?.((say) => this.prepareEarlySay(say));
     this.opts.log.info("Call: started");
-    this.changed();
+    // Only emit the initial "listening" state (and start chime) once the recorder has spawned so
+    // first words aren't lost while PipeWire echo cancellation is starting up.
+    if (this.ear.ready !== false && !announced) {
+      announced = true;
+      this.changed();
+    }
     return this.get();
   }
 
@@ -263,6 +387,7 @@ export class Call {
     if (this.muted) {
       this.clearInput();
       this.liveHeard = "";
+      this.opts.voice.speaker.cancelPrepared?.();
       this.setDeaf(true);
       if (!this.busy) {
         this.phase = "listening";
@@ -281,18 +406,25 @@ export class Call {
   /** Applies Voice settings changed mid-call: turning talk-back off silences Viby immediately. */
   syncSettings(): void {
     if (!this.ear) return;
+    this.opts.voice.invalidateCache?.();
     const service = this.opts.service();
+    const prevMode = this.mode;
     if (service) this.mode = service.getSettings().voice.talkOver;
     if (this.mode === "never") {
       this.open = false;
       this.thinkingOpen = false;
+      this.pendingEchoUpgrade = false;
+    } else if (prevMode !== "auto" && this.mode === "auto" && !this.ear.cancelsEcho) {
+      if (this.busy) this.pendingEchoUpgrade = true;
+      else this.upgradeEarToEchoCancel();
     }
     if (!this.muted) {
       const shouldListen = !this.busy || this.open || this.thinkingOpen;
       this.setDeaf(!shouldListen);
     }
-    const voice = this.voiceFile();
+    const voice = this.voiceFile(true);
     if (!voice) {
+      this.opts.voice.speaker.cancelPrepared?.();
       this.opts.voice.speaker.unwarm?.();
       this.opts.voice.speaker.stop();
     } else {
@@ -311,13 +443,30 @@ export class Call {
   private clearInput(): void {
     this.inputEpoch++;
     this.clearFragment();
-    this.replacement = null;
+    this.replacements = [];
     this.partialVocabulary = null;
   }
 
   private clearFragment(): void {
     clearTimeout(this.fragment?.wake);
     this.fragment = null;
+  }
+
+  private armFragmentTimer(fragment: { text: string; at: number; thread?: string; wake?: ReturnType<typeof setTimeout> }, delayMs: number): void {
+    clearTimeout(fragment.wake);
+    fragment.wake = setTimeout(() => {
+      fragment.wake = undefined;
+      if (this.fragment !== fragment) return;
+      // Keep the fragment alive if the person already started speaking the continuation before expiry.
+      if (this.phase === "hearing" || this.busy) return;
+      this.clearFragment();
+      if (this.liveHeard === fragment.text) {
+        this.liveHeard = "";
+        this.changed();
+      }
+      void this.speakUp();
+    }, Math.max(0, delayMs));
+    fragment.wake.unref?.();
   }
 
   /** The phone only reports speech transitions, so a queued note needs its own wake-up in a quiet room. */
@@ -327,12 +476,10 @@ export class Call {
     const remaining = fragment.at + FRAGMENT_MS - Date.now();
     if (remaining <= 0) {
       this.clearFragment();
+      if (this.liveHeard === fragment.text) this.liveHeard = "";
       return false;
     }
-    fragment.wake ??= setTimeout(() => {
-      fragment.wake = undefined;
-      void this.speakUp();
-    }, remaining);
+    if (!fragment.wake) this.armFragmentTimer(fragment, remaining);
     return true;
   }
 
@@ -340,6 +487,7 @@ export class Call {
     this.epoch += 1;
     this.clearInput();
     this.busy = false;
+    this.busyAt = 0;
     this.pending = [];
     this.open = false;
     this.thinkingOpen = false;
@@ -347,12 +495,17 @@ export class Call {
     this.earDeaf = false;
     this.hangingUp = false;
     this.lastSpokeInterrupted = false;
+    this.echoHits = 0;
     this.liveHeard = "";
     this.peeking = false;
     this.speechStartedAt = 0;
     this.speechDurationMs = 0;
+    this.cachedVoiceFile = undefined;
+    this.pendingEchoUpgrade = false;
     this.opts.service()?.orchestratorCall(null);
+    this.opts.service()?.orchestratorEarlySay?.(null);
     this.opts.voice.speaker.progress?.(null);
+    this.opts.voice.speaker.cancelPrepared?.();
     this.error = error;
     this.phase = "listening";
     this.level = 0;
@@ -363,13 +516,16 @@ export class Call {
     this.changed();
   }
 
-  /** Stream partial words while someone is mid-sentence when `whisper-server` is warm. */
+  /** Stream partial words while someone is mid-sentence when `whisper-server` or `sherpa-onnx` is warm. */
   private async peekWords(epoch: number): Promise<void> {
     if (this.peeking || this.busy || this.muted || !this.ear?.peek || !this.opts.voice.transcribeLive) return;
-    const now = Date.now();
-    if (now - this.lastPeekAt < LIVE_PEEK_EVERY_MS) return;
     const pcm = this.ear.peek();
     if (pcm.length < LIVE_PEEK_MIN_BYTES) return;
+    const sec = pcm.length / BYTES_PER_SECOND;
+    if (sec > LIVE_PEEK_MAX_SECONDS) return;
+    const now = Date.now();
+    const cadenceMs = Math.max(LIVE_PEEK_MIN_MS, Math.min(LIVE_PEEK_MAX_MS, Math.round(sec * 250)));
+    if (now - this.lastPeekAt < cadenceMs) return;
     const service = this.opts.service();
     if (!service) return;
     const inputEpoch = this.inputEpoch;
@@ -379,7 +535,7 @@ export class Call {
       this.partialVocabulary ??= this.vocabulary(service);
       const text = await this.opts.voice.transcribeLive(pcm, this.partialVocabulary);
       if (epoch !== this.epoch || inputEpoch !== this.inputEpoch || this.busy || this.muted || this.phase !== "hearing") return;
-      if (text && !phantom(text, pcm.length / BYTES_PER_SECOND) && text !== this.liveHeard) {
+      if (text && !phantom(text, sec) && text !== this.liveHeard) {
         this.liveHeard = text;
         this.opts.send(this.get());
       }
@@ -390,32 +546,60 @@ export class Call {
     }
   }
 
-  /** Names whisper should expect: Viby, agents, CLIs, workspaces, branches, tasks, routines, and files in view. */
+  /**
+   * Priority-ordered STT domain vocabulary:
+   * 1) Active workspace + its files, copies, and running CLIs
+   * 2) Open desktop window names (when computer use is enabled)
+   * 3) Agents & engines
+   * 4) Remaining workspaces & copies
+   * 5) Routines & skills
+   * 6) Recent tasks
+   */
   private vocabulary(service: CallService): string {
     const workspaces = service.listWorkspaces().workspaces;
     const lookedId = this.opts.looking()?.workspaceId;
-    const lookedPath = lookedId ? workspaces.find((item) => item.id === lookedId)?.path : undefined;
+    const activeWorkspace = lookedId ? workspaces.find((item) => item.id === lookedId) : undefined;
+    const remainingWorkspaces = activeWorkspace ? workspaces.filter((item) => item.id !== activeWorkspace.id) : workspaces;
     let files: string[] = [];
-    if (lookedPath) {
+    if (activeWorkspace?.path) {
       try {
-        files = fs.readdirSync(lookedPath).filter((name) => !name.startsWith(".")).slice(0, 25);
+        files = fs.readdirSync(activeWorkspace.path).filter((name) => !name.startsWith(".")).slice(0, 25);
       } catch {
         /* folder unavailable */
       }
     }
     const copies = this.stateOf(service).copies ?? [];
+    const activeCopies = activeWorkspace
+      ? copies.filter((copy) => copy.workspaceId === activeWorkspace.id || copy.openedWorkspaceId === activeWorkspace.id)
+      : [];
+    const otherCopies = activeWorkspace
+      ? copies.filter((copy) => copy.workspaceId !== activeWorkspace.id && copy.openedWorkspaceId !== activeWorkspace.id)
+      : copies;
+    const live = names(() => {
+      const sessions = service.liveForView?.() ?? [];
+      const active = activeWorkspace ? sessions.filter((s) => s.workspaceId === activeWorkspace.id) : sessions;
+      const rest = activeWorkspace ? sessions.filter((s) => s.workspaceId !== activeWorkspace.id) : [];
+      return [...active, ...rest].flatMap((s) => [s.title, ...(s.program ? [s.program] : [])]);
+    });
+    const computerUseOn = Boolean(service.getSettings().computerUse?.on);
+    const windowNames = computerUseOn ? names(() => this.opts.openWindows?.() ?? []) : [];
     return vocabularyPrompt([
       "VibeForge",
-      "Omarchy",
-      "Hyprland",
+      "Viby",
+      ...(activeWorkspace ? [activeWorkspace.name] : []),
+      ...activeCopies.map((copy) => copy.name),
+      ...live,
+      ...files,
+      ...windowNames,
       ...names(() => service.listAgents().map((agent) => agent.name)),
       ...service.listEngines().map((engine) => engine.label),
-      ...orchestratorVoiceWords(workspaces.map((item) => item.name)),
-      ...copies.map((copy) => copy.name),
-      ...names(() => service.listTasks?.().slice(0, 15).map((task) => task.title) ?? []),
+      ...orchestratorVoiceWords(remainingWorkspaces.map((item) => item.name)),
+      ...otherCopies.map((copy) => copy.name),
       ...names(() => service.listRoutines?.().map((routine) => routine.name) ?? []),
       ...names(() => service.listSkills?.().map((skill) => skill.name) ?? []),
-      ...files,
+      ...names(() => service.listTasks?.().slice(0, 15).map((task) => task.title) ?? []),
+      "Omarchy",
+      "Hyprland",
     ]);
   }
 
@@ -427,6 +611,7 @@ export class Call {
     const epoch = this.epoch;
     const live = () => epoch === this.epoch;
     this.busy = true;
+    this.busyAt = Date.now();
     this.interrupted = false;
     this.thinkingOpen = false;
     this.setDeaf(true);
@@ -455,9 +640,17 @@ export class Call {
       if (live()) {
         this.busy = false;
         this.thinkingOpen = false;
-        const next = this.replacement;
-        this.replacement = null;
-        if (next && !this.muted && next.thread === this.opts.service()?.orchestratorCallState?.().activeThreadId) void this.answer(next.pcm, next.at);
+        if (this.pendingEchoUpgrade) this.upgradeEarToEchoCancel();
+        const activeThread = this.opts.service()?.orchestratorCallState?.().activeThreadId;
+        let next: { pcm: Buffer; at: number; thread?: string } | null = null;
+        while (this.replacements.length > 0) {
+          const candidate = this.replacements.shift()!;
+          if (!this.muted && candidate.thread === activeThread) {
+            next = candidate;
+            break;
+          }
+        }
+        if (next) void this.answer(next.pcm, next.at);
         else {
           this.setDeaf(false);
           this.move("listening");
@@ -478,33 +671,68 @@ export class Call {
       const vocabulary = this.partialVocabulary ?? this.vocabulary(service);
       this.partialVocabulary = null;
       const dictation = await this.opts.voice.transcribe(pcm, vocabulary, "call");
+      const sttMeta = this.opts.voice.lastSttMetrics?.() ?? null;
+      this.lastSttMs = dictation.tookMs ?? sttMeta?.sttMs ?? this.lastSttMs;
+      if (sttMeta?.sttVia) this.lastSttVia = sttMeta.sttVia;
       if (!live() || this.muted || !sameInput()) return;
       this.liveHeard = "";
       if (!dictation.text || phantom(dictation.text, dictation.seconds)) return;
       // Begun while Viby was still speaking: its own words coming back are not the person's.
       // Use the crisp short silence window when Viby was not barged in on so immediate replies aren't clipped into echo.
-      const silenceMs = !this.lastSpokeInterrupted && dictation.seconds <= 2.5 ? 580 : CALL_SILENCE_MS;
-      const over = this.saidSince(speechBegan(heardAt, dictation.seconds, silenceMs));
+      const silenceMs = !this.lastSpokeInterrupted
+        ? this.waiting && dictation.seconds <= 1.6
+          ? 420
+          : dictation.seconds <= 1.2
+            ? 450
+            : dictation.seconds <= 2.5
+              ? 580
+              : CALL_SILENCE_MS
+        : CALL_SILENCE_MS;
+      const recent = this.saidSince(speechBegan(heardAt, dictation.seconds, silenceMs));
+      const over = recent.open;
       if (over && this.mode !== "always") {
-        const { echo, words } = echoes(dictation.text, over);
-        if (echo) {
-          this.opts.log.warn(`Call: heard Viby's own voice (${words} word${words === 1 ? "" : "s"}), not passed on`);
-          if (words >= 3) this.heardItself = true;
+        const match = echoMatch(dictation.text, over);
+        if (match.echo) {
+          this.echoHits += 1;
+          this.opts.log.warn(`Call: heard Viby's own voice (${match.words} word${match.words === 1 ? "" : "s"}), not passed on`);
+          if (match.contentWords >= 3 || (match.maxRun >= 3 && match.contentWords >= 2) || this.echoHits >= 2) {
+            this.heardItself = true;
+          }
+          return;
+        }
+      } else if (recent.reverb && this.mode !== "always") {
+        // Lingering room reverb right after closed-mic speech: reject clear multi-word echoes without dropping 1-word replies ("Go.").
+        const match = echoMatch(dictation.text, recent.reverb);
+        if (match.echo && (match.contentWords >= 2 || match.maxRun >= 3)) {
+          this.opts.log.warn(`Call: dropped lingering speaker echo (${match.words} words)`);
           return;
         }
       }
+      this.echoHits = 0;
       const word = callWord(dictation.text);
       const state = this.stateOf(service);
       const fragment = this.fragment;
       this.clearFragment();
-      const joining = fragment && fragment.thread === state.activeThreadId &&
+      const joining =
+        fragment &&
+        fragment.thread === state.activeThreadId &&
         speechBegan(heardAt, dictation.seconds) - fragment.at < FRAGMENT_MS;
+      if (joining && (word === "cancel" || /^(?:scratch that|start over|never mind|forget that)[.!?…\s]*$/i.test(dictation.text.trim()))) {
+        this.liveHeard = "";
+        await this.say(this.opts.words.say("call.cancelled"));
+        return;
+      }
       const text = joining && !word ? joinSpeech(fragment.text, dictation.text) : dictation.text;
       this.heard = text;
       // Never let a fragment, a continuation, or a bare "go" mid-thought approve an older card.
       if (joining && word && word !== "hangup") return;
       if (!word && unfinishedSpeech(text) && (!waitingPlan(state.turns) || !/^use .+/i.test(text))) {
-        if (text.length <= 2000) this.fragment = { text, at: heardAt, thread: state.activeThreadId };
+        if (text.length <= 2000) {
+          const held = { text, at: heardAt, thread: state.activeThreadId };
+          this.fragment = held;
+          this.liveHeard = text;
+          this.armFragmentTimer(held, FRAGMENT_MS);
+        }
         this.said = this.opts.words.say("call.state.listening");
         return;
       }
@@ -558,17 +786,27 @@ export class Call {
       this.move("thinking");
       await service.orchestratorAsk(text, this.opts.looking());
       this.thinkingOpen = false;
-      if (!live() || this.interrupted || !sameInput()) return;
+      if (!live() || this.interrupted || !sameInput()) {
+        this.opts.voice.speaker.cancelPrepared?.();
+        return;
+      }
       // No answer: it was stopped from its card or the call's own bar.
       const turn = answerTo(this.stateOf(service).turns);
-      if (turn?.plan === "done" && this.pending.includes(this.opts.words.say("call.problem"))) return;
-      if (turn) await this.say(spokenAnswer(turn, {
+      if (turn?.plan === "done" && this.pending.includes(this.opts.words.say("call.problem"))) {
+        this.opts.voice.speaker.cancelPrepared?.();
+        return;
+      }
+      if (turn)
+        await this.say(
+          spokenAnswer(turn, {
             going: this.opts.words.say("call.going"),
             sayGo: this.opts.words.say("call.sayGo"),
             planReady: this.opts.words.say("call.planReady"),
             problem: this.opts.words.say("call.problem"),
             confirmed: (why) => this.opts.words.say(CONFIRMED_KEY[why]),
-          }));
+          }),
+        );
+      else this.opts.voice.speaker.cancelPrepared?.();
     });
   }
 
@@ -621,17 +859,23 @@ export class Call {
     this.lastSpokeInterrupted = false;
     this.opts.log.info("Call: talked over, Viby stopped");
     if (this.phase === "thinking") this.opts.service()?.orchestratorStopThinking?.(true);
+    this.opts.voice.speaker.cancelPrepared?.();
     this.opts.voice.speaker.stop();
   }
 
-  /** What Viby was saying at or after `since` (a time in ms), or "" when it had been quiet. */
-  private saidSince(since: number): string {
+  /** What Viby was saying at or after `since` (a time in ms), split into open-mic speech vs closed-mic reverb. */
+  private saidSince(since: number): { open: string; reverb: string } {
     const now = Date.now();
     this.spokenLately = this.spokenLately.filter((item) => now - item.until < SPOKEN_KEEP_MS);
-    return this.spokenLately
-      .filter((item) => item.until > since)
+    const open = this.spokenLately
+      .filter((item) => item.open && item.until > since)
       .map((item) => item.line)
       .join(" ");
+    const reverb = this.spokenLately
+      .filter((item) => !item.open && item.until > since)
+      .map((item) => item.line)
+      .join(" ");
+    return { open, reverb };
   }
 
   /** Viby says it: aloud when there is a voice to say it in, and on the call's bar either way. */
@@ -640,6 +884,7 @@ export class Call {
     this.said = line;
     const voice = this.voiceFile();
     if (!line || !voice) {
+      this.opts.voice.speaker.cancelPrepared?.();
       this.changed();
       return;
     }
@@ -650,13 +895,13 @@ export class Call {
     this.open = this.canTalkOver() && !this.muted;
     this.setDeaf(!this.open);
     this.move("speaking");
-    // Only what is said with the microphone open can come back through it.
-    const spoke = { line, from: Date.now(), until: Number.POSITIVE_INFINITY };
-    if (this.open) this.spokenLately.push(spoke);
+    // Record both open-mic speech and closed-mic speech (briefly, for lingering room reverb) with acoustic tail.
+    const spoke = { line, from: Date.now(), until: Number.POSITIVE_INFINITY, open: this.open };
+    this.spokenLately.push(spoke);
     try {
       await this.opts.voice.speaker.speak(line, voice);
     } finally {
-      spoke.until = Date.now();
+      spoke.until = Date.now() + ACOUSTIC_TAIL_MS;
       this.lastSpokeInterrupted = this.interrupted;
       this.speechStartedAt = 0;
       this.speechDurationMs = 0;

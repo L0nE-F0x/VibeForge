@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { cutText } from "../../shared/text.js";
 import { runGit } from "../git.js";
-import { plannerLibrary, type OrchestratorStep, type PlanContext } from "../orchestrator.js";
+import { formatSettingsRules, plannerLibrary, type OrchestratorStep, type PlanContext, type PlanSettingsContext } from "../orchestrator.js";
 import type { ApplyResult } from "../worktrees.js";
 
 /** The size a terminal starts at before its pane in Code resizes it. */
@@ -123,47 +123,111 @@ export function formatApplyResult(result: ApplyResult, cleanLabel: string): stri
   return cleanLabel;
 }
 
-/** Compact fingerprint of workspaces, live sessions, and review copies so cached planners hear deltas. */
-export function liveStateFingerprint(context: PlanContext): string {
-  return JSON.stringify([
-    context.defaultEngine,
-    context.engines.map(({ id, label, available }) => [id, label, available]),
-    context.workspaces.map((w) => `${w.id}:${w.name}:${w.folder}:${w.git}`),
-    context.running.map((r) => `${r.id}:${r.engine}:${r.workspace}:${r.working ? 1 : 0}:${r.waiting ?? ""}:${r.branch ?? ""}:${r.asked ?? ""}`),
-    (context.copies ?? []).map((c) => `${c.id}:${c.name}:${c.branch}:${c.workspace}`),
-  ]);
+export interface LiveSectionFingerprints {
+  clis: string;
+  workspaces: string;
+  running: string;
+  copies: string;
 }
 
-export function formatLiveUpdate(context: PlanContext): string {
-  const workspaces = context.workspaces.length ? context.workspaces.map((w) => `${w.name} (${w.folder})`).join(", ") : "none";
-  const running = context.running.length
-    ? context.running
-        .map(
-          (r) =>
-            `${r.id} (${r.engine} in ${r.workspace}, ${r.working ? "working" : r.waiting ? `WAITING ON PROMPT: "${r.waiting}"` : "waiting"}${r.branch ? `, ${r.branch}` : ""}${r.asked ? `; asked: ${r.asked}` : ""})`,
-        )
-        .join("; ")
-    : "none";
-  const copies = context.copies?.length ? context.copies.map((c) => `${c.id} (${c.name}, ${c.branch} from ${c.workspace})`).join(", ") : "none";
-  const clis = context.engines.filter(e => e.available).map(e => `${e.id} (${e.label})${context.defaultEngine === e.id ? " [default]" : ""}`).join(", ");
-  return `(Updated live state:\n- Available CLIs: ${clis || "none"}\n- Workspaces: ${workspaces}\n- Running: ${running}\n- Copies waiting for review: ${copies})`;
+export function liveSectionFingerprints(context: PlanContext): LiveSectionFingerprints {
+  return {
+    clis: JSON.stringify([context.defaultEngine, context.engines.map(({ id, label, available }) => [id, label, available])]),
+    workspaces: JSON.stringify(context.workspaces.map((w) => `${w.id}:${w.name}:${w.folder}:${w.git}`)),
+    running: JSON.stringify(context.running.map((r) => `${r.id}:${r.engine}:${r.workspace}:${r.working ? 1 : 0}:${r.waiting ?? ""}:${r.branch ?? ""}:${r.asked ?? ""}`)),
+    copies: JSON.stringify((context.copies ?? []).map((c) => `${c.id}:${c.name}:${c.branch}:${c.workspace}`)),
+  };
+}
+
+/** Compact fingerprint of workspaces, live sessions, and review copies so cached planners hear deltas. */
+export function liveStateFingerprint(context: PlanContext): string {
+  const s = liveSectionFingerprints(context);
+  return JSON.stringify([s.clis, s.workspaces, s.running, s.copies]);
+}
+
+export function formatLiveUpdate(context: PlanContext, prev?: LiveSectionFingerprints | null): string {
+  const cur = liveSectionFingerprints(context);
+  const lines: string[] = [];
+  if (!prev || prev.clis !== cur.clis) {
+    const clis = context.engines.filter((e) => e.available).map((e) => `${e.id} (${e.label})${context.defaultEngine === e.id ? " [default]" : ""}`).join(", ");
+    lines.push(`- Available CLIs: ${clis || "none"}`);
+  }
+  if (!prev || prev.workspaces !== cur.workspaces) {
+    const workspaces = context.workspaces.length ? context.workspaces.map((w) => `${w.name} (${w.folder})`).join(", ") : "none";
+    lines.push(`- Workspaces: ${workspaces}`);
+  }
+  if (!prev || prev.running !== cur.running) {
+    const running = context.running.length
+      ? context.running
+          .map(
+            (r) =>
+              `${r.id} (${r.engine} in ${r.workspace}, ${r.working ? "working" : r.waiting ? `WAITING ON PROMPT: "${r.waiting}"` : "waiting"}${r.branch ? `, ${r.branch}` : ""}${r.asked ? `; asked: ${r.asked}` : ""})`,
+          )
+          .join("; ")
+      : "none";
+    lines.push(`- Running: ${running}`);
+  }
+  if (!prev || prev.copies !== cur.copies) {
+    const copies = context.copies?.length ? context.copies.map((c) => `${c.id} (${c.name}, ${c.branch} from ${c.workspace})`).join(", ") : "none";
+    lines.push(`- Copies waiting for review: ${copies}`);
+  }
+  return lines.length ? `(Updated live state:\n${lines.join("\n")})` : "";
+}
+
+export interface LibrarySectionFingerprints {
+  agents: string;
+  skills: string;
+  routines: string;
+  tasks: string;
+  chats: string;
+  runs: string;
+}
+
+const shortHash = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 12);
+
+export function librarySectionFingerprints(context: PlanContext): LibrarySectionFingerprints {
+  const lib = plannerLibrary(context);
+  const empty = context.unreadable?.length ? "- unavailable or empty" : "- none";
+  return {
+    agents: shortHash(lib.agents || empty),
+    skills: shortHash(lib.skills || empty),
+    routines: shortHash(lib.routines || empty),
+    tasks: shortHash(lib.tasks || empty),
+    chats: shortHash(lib.chats || empty),
+    runs: shortHash(lib.runs || empty),
+  };
 }
 
 /** Compact fingerprint of saved library items so a resumed planner notices changes between turns. */
 export function libraryFingerprint(context: PlanContext): string {
   // Store only a digest in the conversation, never a second copy of the library.
-  return createHash("sha256").update(formatLibraryUpdate(context)).digest("hex").slice(0, 16);
+  const s = librarySectionFingerprints(context);
+  return createHash("sha256").update(`${s.agents}:${s.skills}:${s.routines}:${s.tasks}:${s.chats}:${s.runs}`).digest("hex").slice(0, 16);
 }
 
-export function formatLibraryUpdate(context: PlanContext): string {
-  const { agents, skills, tasks, routines, chats, runs } = plannerLibrary(context);
+export function formatLibraryUpdate(context: PlanContext, prev?: LibrarySectionFingerprints | null): string {
+  const lib = plannerLibrary(context);
+  const cur = librarySectionFingerprints(context);
   const empty = context.unreadable?.length ? "- unavailable or empty" : "- none";
-  return [
-    "(Updated library state:",
-    "Agents:", agents || empty, "Skills:", skills || empty, "Routines:", routines || empty,
-    "Tasks:", tasks || empty, "Chats:", chats || empty, "Recent runs:", runs || empty,
-    ")",
-  ].join("\n");
+  const sections: Array<[keyof LibrarySectionFingerprints, string, string]> = [
+    ["agents", "Agents:", lib.agents || empty],
+    ["skills", "Skills:", lib.skills || empty],
+    ["routines", "Routines:", lib.routines || empty],
+    ["tasks", "Tasks:", lib.tasks || empty],
+    ["chats", "Chats:", lib.chats || empty],
+    ["runs", "Recent runs:", lib.runs || empty],
+  ];
+  const body: string[] = [];
+  for (const [key, header, content] of sections) {
+    if (!prev || prev[key] !== cur[key]) body.push(header, content);
+  }
+  return body.length ? ["(Updated library state:", ...body, ")"].join("\n") : "";
+}
+
+export function formatSettingsUpdate(settings: PlanSettingsContext, prevLines?: readonly string[] | null): string {
+  const nextLines = formatSettingsRules(settings, { slim: true });
+  const changed = prevLines ? nextLines.filter((line) => !prevLines.includes(line)) : nextLines;
+  return changed.length ? `(Updated settings:\n${changed.join("\n")})` : "";
 }
 
 export function memoryFingerprint(memory: string): string {
@@ -206,23 +270,23 @@ export function isSensitiveInspectPath(rel: string): boolean {
   return /^(?:id_(?:rsa|dsa|ecdsa|ed25519)(?:\..*)?|authorized_keys|known_hosts|credentials(?:\.json)?)$/.test(base);
 }
 
-export function readBoundedInspectText(fullPath: string, range?: { start: number; end: number }): { text: string } | { reason: string } | null {
-  let fd: number;
+export async function readBoundedInspectText(fullPath: string, range?: { start: number; end: number }): Promise<{ text: string } | { reason: string } | null> {
+  let handle: fs.promises.FileHandle;
   try {
-    fd = fs.openSync(fullPath, fs.constants.O_RDONLY);
+    handle = await fs.promises.open(fullPath, fs.constants.O_RDONLY);
   } catch {
     return null;
   }
   try {
-    const stat = fs.fstatSync(fd);
+    const stat = await handle.stat();
     if (!stat.isFile()) return null;
-    const cap = Math.min(stat.size, range ? 128 * 1024 : 16 * 1024);
+    const cap = Math.min(stat.size, range ? 1024 * 1024 : 16 * 1024);
     const buf = Buffer.allocUnsafe(cap);
     let offset = 0;
     while (offset < cap) {
-      const read = fs.readSync(fd, buf, offset, cap - offset, offset);
-      if (read <= 0) break;
-      offset += read;
+      const { bytesRead } = await handle.read(buf, offset, cap - offset, offset);
+      if (bytesRead <= 0) break;
+      offset += bytesRead;
     }
     const slice = buf.subarray(0, offset);
     if (slice.includes(0)) return { reason: "binary file" };
@@ -240,6 +304,6 @@ export function readBoundedInspectText(fullPath: string, range?: { start: number
   } catch {
     return null;
   } finally {
-    fs.closeSync(fd);
+    await handle.close().catch(() => undefined);
   }
 }

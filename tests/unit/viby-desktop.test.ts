@@ -183,8 +183,11 @@ describe("computer use independent of planner and model", () => {
           expect(args.at(-1)).toBe(".+");
           stdout = "101";
         } else if (args[0] === "getwindowname") stdout = "Notes";
-        else if (args[0] === "getactivewindow") stdout = `WINDOW=${active}\nX=120\nY=30\nWIDTH=800\nHEIGHT=600`;
-        else if (args[0] === "getmouselocation") stdout = "X=270\nY=90";
+        else if (args[0] === "getwindowclassname") stdout = "notes";
+        else if (args[0] === "getwindowgeometry") stdout = `WINDOW=${args.at(-1)}\nX=120\nY=30\nWIDTH=800\nHEIGHT=600`;
+        else if (args[0] === "getactivewindow") {
+          stdout = args.length === 1 ? active : `WINDOW=${active}\nX=120\nY=30\nWIDTH=800\nHEIGHT=600`;
+        } else if (args[0] === "getmouselocation") stdout = "X=270\nY=90";
         else if (bin === "import") {
           expect(args.slice(0, 3)).toEqual(["-silent", "-window", "101"]);
           captures.push(args[3]);

@@ -1,7 +1,7 @@
 // The phone's microphone, sample by sample, for talking to the Orchestrator. The page gathers
 // what this posts, makes it 16 kHz mono, and the computer's whisper turns it into words.
 
-const BATCH = 4096;
+const BATCH = 1024;
 
 class VibeForgeMic extends AudioWorkletProcessor {
   constructor() {

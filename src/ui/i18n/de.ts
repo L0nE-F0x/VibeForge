@@ -2429,6 +2429,7 @@ export const de: Catalog = {
   "core.orchComputerBounds": "Dieser Punkt liegt außerhalb des aufgenommenen Bereichs.",
   "core.orchComputerNoWindow": "Kein offenes Fenster stimmt mit diesem Namen überein.",
   "core.orchComputerNoSurface": "Diese Ansicht ist gerade nicht geöffnet.",
+  "core.orchComputerNoElement": "Kein erfasstes Element stimmt mit id:{id} überein. Mache zuerst einen neuen Screenshot.",
   "core.orchComputerMissingTool": "Desktop-{action} fehlgeschlagen: {detail}. {hint}",
   "core.updateNoDigest": "Dieses Release hat keine geprüfte SHA-256-Prüfsumme von GitHub; VibeForge hat die Installation abgelehnt.",
   "core.updateVerifyFailed": "Die SHA-256-Prüfsumme dieses Releases konnte nicht geprüft werden ({detail}); VibeForge hat die Installation abgelehnt.",

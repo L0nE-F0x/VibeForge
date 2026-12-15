@@ -223,10 +223,12 @@ export function formatSettingsRules(settings: PlanSettingsContext, options?: { s
     .join(", ");
 
   const installedModelSet = new Set(voice.installedModels.map((item) => item.name));
-  const catalogList = MODEL_CATALOG.map((choice) => {
-    const mark = installedModelSet.has(choice.file) ? " [installed]" : "";
-    return slim ? `${choice.id}${mark}` : `${choice.id}${mark} (${choice.mb}MB, ${choice.backend}, ${modelLanguageTag(choice)})`;
-  }).join(", ");
+  const catalogList = slim
+    ? ""
+    : MODEL_CATALOG.map((choice) => {
+        const mark = installedModelSet.has(choice.file) ? " [installed]" : "";
+        return `${choice.id}${mark} (${choice.mb}MB, ${choice.backend}, ${modelLanguageTag(choice)})`;
+      }).join(", ");
   const installedModels = voice.installedModels.length ? voice.installedModels.map((item) => item.name).join(", ") : "none";
   const runtimes = [
     voice.runtimes.whisperServer ? "whisper-server" : voice.runtimes.whisperCli ? "whisper-cli" : "",
@@ -237,15 +239,19 @@ export function formatSettingsRules(settings: PlanSettingsContext, options?: { s
     .join(", ") || "none";
 
   const installedVoiceSet = new Set(voice.installedVoices.map((item) => item.name));
-  const voiceCatalogList = VOICE_CATALOG.map((v) => {
-    const mark = installedVoiceSet.has(v.id) ? " [installed]" : "";
-    return slim ? `${v.id}${mark}` : `${v.id}${mark} (${v.language})`;
-  }).join(", ");
+  const voiceCatalogList = slim
+    ? ""
+    : VOICE_CATALOG.map((v) => {
+        const mark = installedVoiceSet.has(v.id) ? " [installed]" : "";
+        return `${v.id}${mark} (${v.language})`;
+      }).join(", ");
   const installedVoices = voice.installedVoices.length ? voice.installedVoices.map((item) => item.name).join(", ") : "none";
   const themeLimit = slim ? 8 : 20;
 
   const approvalLabel = viby.mode === "plan" ? "ask-all" : viby.mode === "never" ? "never-ask" : "ask-risky";
-  const soundsDetail = `${onOff(app.sounds.on)} (${Math.round(app.sounds.volume * 100)}%; voice=${onOff(app.sounds.voice)}, attention=${onOff(app.sounds.attention)}, finished=${onOff(app.sounds.finished)}, routines=${onOff(app.sounds.routines)}, inFront=${onOff(app.sounds.inFront)})`;
+  const soundsDetail = slim
+    ? `${onOff(app.sounds.on)} (${Math.round(app.sounds.volume * 100)}%)`
+    : `${onOff(app.sounds.on)} (${Math.round(app.sounds.volume * 100)}%; voice=${onOff(app.sounds.voice)}, attention=${onOff(app.sounds.attention)}, finished=${onOff(app.sounds.finished)}, routines=${onOff(app.sounds.routines)}, inFront=${onOff(app.sounds.inFront)})`;
   const talkDetail = `${onOff(app.agentTalk.on)} (handOff=${app.agentTalk.handOff}, lead=${app.agentTalk.lead || "none"}, leadApplies=${onOff(app.agentTalk.leadApplies)}, maxMessages=${app.agentTalk.maxMessages}, reviewRounds=${app.agentTalk.reviewRounds}, maxWorking=${app.agentTalk.maxWorking}, maxHandOffs=${app.agentTalk.maxHandOffs})`;
   const phoneDetail = `${onOff(app.companion.enabled)}${app.companion.nudges !== undefined ? ` (nudges=${app.companion.nudges.length ? app.companion.nudges.join(" | ") : "none"})` : ""}${app.companion.screen !== undefined ? `, remoteScreen=${onOff(app.companion.screen)} (user-only in Settings → Phone)` : ""}`;
   // The machine's name and the server's address go with a look at the settings, not with every turn.
@@ -262,9 +268,9 @@ export function formatSettingsRules(settings: PlanSettingsContext, options?: { s
 
   return [
     `- Viby (you): planner=${viby.planner || "none"}${viby.pickedEngine ? "" : " (auto)"}, model=${viby.model || "default"}, effort=${viby.effort || "low (default)"}, mode=${viby.mode} (${approvalLabel}), terse=${viby.terse === false ? "off" : "on"}, projectsFolder=${viby.projectsFolder || "~/Projects"}${viby.web ? `, web=${viby.web.on ? `on (search: ${viby.web.search}${viby.web.canSearch ? "" : ", unavailable with this planner: only fetch works"})` : viby.web.offline ? "off (Strict Offline Mode)" : "off"}` : ""}; available planners: ${planners || "none"}`,
-    `- Voice & STT: ${voice.ready ? "ready" : "not ready"}, activeModel=${voice.activeModel || "none"} (setting: ${voice.pickedModel || "auto"}, language=${listens}, runtimes: ${runtimes}); installed STT models: [${installedModels}]; downloadable STT catalog: [${catalogList}]`,
-    `- Viby's voice & controls: talkBack=${onOff(voice.talkBack)}, talkOver=${voice.talkOver}, speaker=${voice.activeSpeaker || "none"} (setting: ${voice.pickedSpeaker || "auto"}, installed voices: [${installedVoices}]; downloadable voices: [${voiceCatalogList}]),${voice.keys ? ` dictateKeys=${dictateKeysLabel(voice.keys)},` : ""} mouseButton=${voice.mouseButton}, sendButton=${voice.sendButton}, desktopAgent=${voice.agent || "last"}`,
-    `- App settings: defaultEngine=${app.defaultEngine || "none"}, shell=${app.defaultShell}, theme=${app.theme}${app.availableThemes?.length ? ` (themes: ${app.availableThemes.slice(0, themeLimit).join(", ")})` : ""}, language=${app.language}, font="${app.terminalFontFamily}" ${app.terminalFontSize}px, terminalPassthrough=${onOff(Boolean(app.terminalPassthrough))}, zergMode=${onOff(Boolean(app.zergMode))}, notify=${onOff(app.notify)}, sounds=${soundsDetail}, tray=${onOff(app.tray)} (closeToTray=${onOff(app.closeToTray)}${app.autostart !== undefined ? `, autostart=${onOff(app.autostart)}` : ""}), usage=${onOff(app.usage)}${app.poolUsage !== undefined ? `, poolUsage=${onOff(app.poolUsage)}` : ""}, planLimits=${onOff(app.planLimits)}, quotaAlerts=${onOff(app.quotaAlerts)}, activity=${app.activity}, checkUpdates=${onOff(app.checkUpdates)}, agentTalk=${talkDetail}, phone=${phoneDetail}, sync=${syncDetail}, keepRuns=${app.keepRuns.days || "forever"}d/${app.keepRuns.maxMb || "unlimited"}MB${railDetail}`,
+    `- Voice & STT: ${voice.ready ? "ready" : "not ready"}, activeModel=${voice.activeModel || "none"} (setting: ${voice.pickedModel || "auto"}, language=${listens}, runtimes: ${runtimes}); installed STT models: [${installedModels}]${slim ? `; recommended STT: parakeet-tdt-0.6b-v3-int8 (inspect "voice" for all ${MODEL_CATALOG.length} models & ${VOICE_CATALOG.length} voices)` : `; downloadable STT catalog: [${catalogList}]`}`,
+    `- Viby's voice & controls: talkBack=${onOff(voice.talkBack)}, talkOver=${voice.talkOver}, speaker=${voice.activeSpeaker || "none"} (setting: ${voice.pickedSpeaker || "auto"}, installed voices: [${installedVoices}]${slim ? "" : `; downloadable voices: [${voiceCatalogList}]`}),${voice.keys ? ` dictateKeys=${dictateKeysLabel(voice.keys)},` : ""}${slim ? "" : ` mouseButton=${voice.mouseButton}, sendButton=${voice.sendButton},`} desktopAgent=${voice.agent || "last"}`,
+    `- App settings: defaultEngine=${app.defaultEngine || "none"}, shell=${app.defaultShell}, theme=${app.theme}${app.availableThemes?.length ? ` (themes: ${app.availableThemes.slice(0, themeLimit).join(", ")})` : ""}, language=${app.language},${slim ? "" : ` font="${app.terminalFontFamily}" ${app.terminalFontSize}px,`} terminalPassthrough=${onOff(Boolean(app.terminalPassthrough))}, zergMode=${onOff(Boolean(app.zergMode))}, notify=${onOff(app.notify)}, sounds=${soundsDetail},${slim ? "" : ` tray=${onOff(app.tray)} (closeToTray=${onOff(app.closeToTray)}${app.autostart !== undefined ? `, autostart=${onOff(app.autostart)}` : ""}),`} usage=${onOff(app.usage)}${app.poolUsage !== undefined ? `, poolUsage=${onOff(app.poolUsage)}` : ""}, planLimits=${onOff(app.planLimits)}, quotaAlerts=${onOff(app.quotaAlerts)}, activity=${app.activity}, checkUpdates=${onOff(app.checkUpdates)}, agentTalk=${talkDetail}, phone=${phoneDetail}, sync=${syncDetail}, keepRuns=${app.keepRuns.days || "forever"}d/${app.keepRuns.maxMb || "unlimited"}MB${railDetail}`,
     ...(local
       ? [
           `- Local AI: ${local.enabled ? (local.active ? "on (Local mode active: coding tools run on Local)" : "enabled (currently in Cloud mode: coding tools on the cloud)") : "disabled"}, url=${localUrl}, model=${local.model || "unset"}, vibyModel=${local.vibyModel || "same as model"}, harness=${local.harness}, overrideAgents=${onOff(local.overrideAgents)}`,
@@ -279,11 +285,13 @@ export function formatSettingsRules(settings: PlanSettingsContext, options?: { s
     ...(security
       ? [
           `- Security & privacy: streamerMode=${onOff(security.privacyMode)} (privacyMode), secretScrubbing=${onOff(security.secretScrubbing)}, controlSocketPolicy=${security.controlSocketPolicy}, companionReadOnly=${onOff(security.companionReadOnly)}, companionPauseWhenLocked=${onOff(security.companionPauseWhenLocked)}, dockEphemeral=${onOff(security.dockEphemeral)}, dockLocalhostOnly=${onOff(security.dockLocalhostOnly)}, strictOffline=${onOff(security.strictOffline)}, protectedPaths=[${security.protectedPaths.join(", ") || "none"}]`,
-          `- App Lock & Step-Up: lockEnabled=${onOff(security.lockEnabled)}, lockOnLaunch=${onOff(security.lockOnLaunch)}, lockOnCloseToTray=${onOff(security.lockOnCloseToTray)}, lockOnSystemLock=${onOff(security.lockOnSystemLock)}, idleLockMinutes=${security.idleLockMinutes ? `${security.idleLockMinutes}m` : "off"}, systemAuthEnabled=${onOff(security.systemAuthEnabled)}, pauseRemoteWhenLocked=${onOff(security.pauseRemoteWhenLocked)}, redactNotificationsWhenLocked=${onOff(security.redactNotificationsWhenLocked)}, stepUpAuth=${onOff(security.stepUpAuth)}`,
+          slim
+            ? `- App Lock & Step-Up: lockEnabled=${onOff(security.lockEnabled)}, stepUpAuth=${onOff(security.stepUpAuth)}`
+            : `- App Lock & Step-Up: lockEnabled=${onOff(security.lockEnabled)}, lockOnLaunch=${onOff(security.lockOnLaunch)}, lockOnCloseToTray=${onOff(security.lockOnCloseToTray)}, lockOnSystemLock=${onOff(security.lockOnSystemLock)}, idleLockMinutes=${security.idleLockMinutes ? `${security.idleLockMinutes}m` : "off"}, systemAuthEnabled=${onOff(security.systemAuthEnabled)}, pauseRemoteWhenLocked=${onOff(security.pauseRemoteWhenLocked)}, redactNotificationsWhenLocked=${onOff(security.redactNotificationsWhenLocked)}, stepUpAuth=${onOff(security.stepUpAuth)}`,
         ]
       : []),
     `- ${describeComputerGrants(viby.computer)}`,
-    ...(slim ? ['  (Use an `inspect` step with prompt "settings" or "voice" for full model/voice sizes, languages, and themes.)'] : []),
+    ...(slim ? ['  (Use an `inspect` step with prompt "settings" or "voice" for downloadable STT/voice catalogs, sounds/font/tray/lock details, and full themes.)'] : []),
   ];
 }
 
@@ -346,6 +354,60 @@ export function settingsFingerprint(settings: PlanSettingsContext | undefined): 
 // ------------------------------------------------------------------ parsing & validation
 
 const squash = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, "");
+
+/** Canonical Settings UI section ids shared between reflexes, `show` steps, and Settings navigation. */
+export const SETTINGS_SECTION_IDS: ReadonlySet<string> = new Set([
+  "appearance",
+  "security",
+  "rail",
+  "defaults",
+  "together",
+  "orchestrator",
+  "local",
+  "computer-use",
+  "voice",
+  "notifications",
+  "phone",
+  "sync",
+  "tray",
+  "sounds",
+  "usage",
+  "engines",
+  "computer",
+  "files",
+  "storage",
+  "updates",
+  "help",
+]);
+
+const SETTINGS_SECTION_ALIASES: Record<string, string> = {
+  viby: "orchestrator",
+  vibey: "orchestrator",
+  maestro: "orchestrator",
+  agenttalk: "together",
+  "agent-talk": "together",
+  "agents-together": "together",
+  privacy: "security",
+  streamer: "security",
+  "streamer-mode": "security",
+  "security-privacy": "security",
+  "security-and-privacy": "security",
+  "local-ai": "local",
+  localai: "local",
+  computeruse: "computer-use",
+  "phone-remote": "phone",
+  "phone-and-remote": "phone",
+  "usage-and-activity": "usage",
+  "this-computer": "computer",
+};
+
+/** Normalize a spoken or typed Settings section name (including aliases like `viby` -> `orchestrator`, `privacy` -> `security`). */
+export function normalizeSettingsSection(raw: string): string | null {
+  const clean = raw.trim().toLowerCase().replace(/[&/]+/g, " ").replace(/\s+/g, "-");
+  if (!clean) return null;
+  const mapped = SETTINGS_SECTION_ALIASES[clean] ?? SETTINGS_SECTION_ALIASES[clean.replace(/-/g, "")] ?? clean;
+  return SETTINGS_SECTION_IDS.has(mapped) ? mapped : null;
+}
 
 const RAIL_VIEW_NAMES = ["home", "agents", "code", "chat", "tasks", "routines", "skills", "runs", "orchestrator", "remote"] as const;
 
@@ -692,12 +754,13 @@ function matchEngine(query: string, engines: SettingsValidationContext["engines"
   const cleaned = cleanQuery(query);
   const wanted = squash(cleaned);
   if (!wanted) return null;
-  return (
-    engines.find((e) => squash(e.id) === wanted || squash(e.label) === wanted) ??
-    engines.find((e) => squash(e.label).startsWith(wanted) || squash(e.id).startsWith(wanted)) ??
-    fuzzyMatchName(cleaned, engines, (e) => [e.id, e.label], true) ??
-    null
-  );
+  const exact = engines.filter((e) => squash(e.id) === wanted || squash(e.label) === wanted);
+  if (exact.length === 1) return exact[0];
+  if (exact.length > 1) return null;
+  const prefix = engines.filter((e) => squash(e.label).startsWith(wanted) || squash(e.id).startsWith(wanted));
+  if (prefix.length === 1) return prefix[0];
+  if (prefix.length > 1) return fuzzyMatchName(cleaned, prefix, (e) => [e.id, e.label], true, { engineAliases: true });
+  return fuzzyMatchName(cleaned, engines, (e) => [e.id, e.label], true, { engineAliases: true });
 }
 
 /** A model id from a local server, one line and never a CLI flag; "" otherwise. */
@@ -1051,15 +1114,17 @@ export function resolveSettingsStep(
     let webSearch: VibyWebSearch | undefined;
 
     if (/(?:web|webaccess|websearch|websearchprovider|searchprovider|browsing|internet|internetaccess)$/.test(key)) {
-      // "viby.web: off", "viby.webSearch: brave", or "viby.webSearch: on".
+      // "viby.web: off", "viby.webSearch: brave", or "viby.web: on" + options: "search=brave".
       const onOff = parseBool(value);
-      const provider = normalizeWebSearch(value) ?? normalizeWebSearch(opts.str("search") ?? "");
-      if (onOff !== null) web = onOff;
-      else if (provider) webSearch = provider;
-      else return { action: null, issue: "prompt", asked: value || "Viby web access" };
-      if (onOff !== null && provider === null && opts.str("search")) {
-        const extra = normalizeWebSearch(opts.str("search") ?? "");
-        if (extra) webSearch = extra;
+      const valueProvider = normalizeWebSearch(value);
+      const optProvider = normalizeWebSearch(opts.str("search") ?? "");
+      if (onOff !== null) {
+        web = onOff;
+        if (optProvider) webSearch = optProvider;
+      } else if (valueProvider ?? optProvider) {
+        webSearch = (valueProvider ?? optProvider)!;
+      } else {
+        return { action: null, issue: "prompt", asked: value || "Viby web access" };
       }
     } else if (key.endsWith("engine") || key.endsWith("planner") || key.endsWith("cli") || (key === "planner" && value)) {
       const askedEngine = engineArg || value;
@@ -1174,6 +1239,9 @@ export function resolveSettingsStep(
 
     if (effort) {
       const targetEngineId = engine ?? context.settings?.viby.planner ?? "";
+      if (targetEngineId === LOCAL_ID) {
+        return { action: null, issue: "effort", asked: effort };
+      }
       const row = context.engines.find((e) => e.id === targetEngineId);
       if (row?.bin !== undefined) {
         const levels = startEfforts({ ...row, bin: row.bin }, model ?? (engine === undefined ? context.settings?.viby.model : ""));
@@ -1355,7 +1423,9 @@ export function resolveSettingsStep(
       return { action: { op: "voice-patch", patch: { agent: "" }, summary }, issue: null, asked: summary };
     }
     const agents = context.agents ?? [];
-    const matched = agents.find((a) => squash(a.id) === squash(value) || squash(a.name) === squash(value));
+    const matched =
+      agents.find((a) => squash(a.id) === squash(value) || squash(a.name) === squash(value)) ??
+      fuzzyMatchName(value, agents, (a) => [a.id, a.name], true);
     if (!matched && agents.length > 0) return { action: null, issue: "engine", asked: value };
     const agentId = matched?.id ?? value;
     const summary = `Desktop voice key · ${matched?.name ?? agentId}`;
@@ -1386,7 +1456,9 @@ export function resolveSettingsStep(
     if (!/^[a-z0-9][a-z0-9._-]{0,63}$/.test(theme)) return { action: null, issue: "prompt", asked: value };
     const known = context.settings?.app.availableThemes;
     if (known?.length && theme !== "omarchy" && !known.includes(theme)) {
-      const fuzzy = known.find((id) => squash(id) === squash(theme));
+      const fuzzy =
+        known.find((id) => squash(id) === squash(theme)) ??
+        fuzzyMatchName(value, known, (id) => [id, id.replace(/[-_]+/g, " ")], true);
       if (!fuzzy) return { action: null, issue: "prompt", asked: value };
       const summary = `Theme · ${fuzzy}`;
       return { action: { op: "app-patch", patch: { theme: fuzzy }, summary }, issue: null, asked: summary };
@@ -1465,7 +1537,7 @@ export function resolveSettingsStep(
     return { action: { op: "app-patch", patch: { sounds: { volume: rounded } }, summary }, issue: null, asked: summary };
   }
 
-  const soundFlagMatch = /^sounds(voice|attention|finished|routines|infront)$/.exec(key);
+  const soundFlagMatch = /^sounds?(voice|attention|finished|routines|infront)$/.exec(key);
   if (soundFlagMatch) {
     const flag = parseBool(value);
     if (flag === null) return { action: null, issue: "prompt", asked: value || rawTarget };
@@ -1573,7 +1645,7 @@ export function resolveSettingsStep(
     return { action: { op: "app-patch", patch: { agentTalk: { leadApplies: flag } }, summary }, issue: null, asked: summary };
   }
 
-  const talkCountMatch = /^agenttalk(maxmessages|reviewrounds|maxworking|maxhandoffs)$/.exec(key);
+  const talkCountMatch = /^(?:agenttalk)?(maxmessages|reviewrounds|maxworking|maxhandoffs)$/.exec(key);
   if (talkCountMatch) {
     const num = Math.round(Number(value));
     const fieldMap: Record<string, { field: string; max: number }> = {
@@ -1798,14 +1870,33 @@ export function resolveSettingsStep(
 
   if (/^(?:keeprunsdays|rundays)$/.test(key)) {
     // Nothing said is not 0 (Number("") is): 0 would keep runs forever.
-    const num = !value ? Number.NaN : /^(?:0|forever|always|all|unlimited)$/i.test(value) ? 0 : Math.round(Number(value));
+    let num = Number.NaN;
+    if (value) {
+      if (/^(?:0|forever|always|all|unlimited)$/i.test(value)) {
+        num = 0;
+      } else {
+        const m = /^(\d+(?:\.\d+)?)\s*(?:d|day|days)?$/i.exec(value);
+        if (m) num = Math.round(Number(m[1]));
+      }
+    }
     if (!Number.isFinite(num) || num < 0 || num > 36500) return { action: null, issue: "prompt", asked: value || "keepRuns.days" };
     const summary = `Keep runs · ${num === 0 ? "forever" : `${num} days`}`;
     return { action: { op: "app-patch", patch: { keepRuns: { days: num } }, summary }, issue: null, asked: summary };
   }
 
   if (/^(?:keeprunsmaxmb|runmaxmb|storagecap)$/.test(key)) {
-    const num = !value ? Number.NaN : /^(?:0|none|unlimited|forever)$/i.test(value) ? 0 : Math.round(Number(value));
+    let num = Number.NaN;
+    if (value) {
+      if (/^(?:0|none|unlimited|forever)$/i.test(value)) {
+        num = 0;
+      } else {
+        const m = /^(\d+(?:\.\d+)?)\s*(mb|m|gb|g)?$/i.exec(value);
+        if (m) {
+          const unit = (m[2] ?? "").toLowerCase();
+          num = Math.round(Number(m[1]) * (unit.startsWith("g") ? 1024 : 1));
+        }
+      }
+    }
     if (!Number.isFinite(num) || num < 0 || num > 1_000_000) return { action: null, issue: "prompt", asked: value || "keepRuns.maxMb" };
     const summary = `Run storage cap · ${num === 0 ? "unlimited" : `${num} MB`}`;
     return { action: { op: "app-patch", patch: { keepRuns: { maxMb: num } }, summary }, issue: null, asked: summary };

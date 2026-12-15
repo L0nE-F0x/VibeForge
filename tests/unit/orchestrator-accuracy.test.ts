@@ -156,10 +156,12 @@ describe("Viby accuracy: tolerant JSON repair, aliases, and auto-repair retry", 
       ],
     });
 
-    // Truncated JSON missing closing brackets
-    const truncated = repairJsonObjects('{"say":"Hi there.","steps":[{"kind":"show","target":"home"');
-    expect(truncated).toHaveLength(1);
-    expect(normalizePlanCandidate(truncated[0], STEP_KINDS)).toMatchObject({ say: "Hi there.", steps: [{ kind: "show" }] });
+    // Truncated JSON: NEVER auto-closes an open non-empty `steps` array, but closes safe top-level truncation when `steps` is empty or already closed
+    expect(repairJsonObjects('{"say":"Hi there.","steps":[{"kind":"show","target":"home"')).toEqual([]);
+    const truncatedClosedSteps = repairJsonObjects('{"say":"Hi there.","steps":[{"kind":"show","target":"home"}]');
+    expect(truncatedClosedSteps).toHaveLength(1);
+    expect(normalizePlanCandidate(truncatedClosedSteps[0], STEP_KINDS)).toMatchObject({ say: "Hi there.", steps: [{ kind: "show" }] });
+    expect(repairJsonObjects('{"say":"Hi there.","steps":[')).toEqual([{ say: "Hi there.", steps: [] }]);
 
     // Early say extraction from plain JSON and Claude stream-json deltas
     expect(extractEarlySay('{"say":"Starting \\"Claude\\" now.","steps":[')).toBe('Starting "Claude" now.');

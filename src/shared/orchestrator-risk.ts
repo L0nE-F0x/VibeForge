@@ -4,12 +4,29 @@
 import type { OrchestratorMode } from "../core/types.js";
 import { isReadOnlyComputerAction, normalizeComputerAction, validateKeyCombo, type ComputerActionKind } from "./computer-use.js";
 import { copySetupChange, copySetupNeedsGo } from "./copy-setup.js";
-import { isDestructiveStepAction, parseOptions } from "./orchestrator-actions.js";
+import {
+  isDestructiveStepAction,
+  normalizeAgentAction,
+  normalizeChatAction,
+  normalizeMemoryAction,
+  normalizeRoutineStepAction,
+  normalizeRunAction,
+  normalizeSkillAction,
+  normalizeTaskStepAction,
+  parseOptions,
+} from "./orchestrator-actions.js";
 import { openingCommand } from "./launch-options.js";
 import { answersWithoutGo, isLoopbackUrl, isSafeShellCommand, keySequenceFor, parseWorkbenchAction } from "./orchestrator-intel.js";
 import { resolveSettingsStep } from "./orchestrator-settings.js";
 import type { OrchestratorStep, OrchestratorStepKind, PlanContext } from "./orchestrator.js";
-import { DEFAULT_PROTECTED_PATHS, textReferencesProtectedPath, type ControlSocketPolicy } from "./security.js";
+import {
+  copyPatternTouchesProtectedPure,
+  DEFAULT_PROTECTED_PATHS,
+  globTouchesProtectedPure,
+  matchProtectedPathPure,
+  textReferencesProtectedPath,
+  type ControlSocketPolicy,
+} from "./security.js";
 
 export type StepRisk = "read" | "low" | "high";
 
@@ -101,8 +118,34 @@ export function isReadOnlyStep(step: OrchestratorStep): boolean {
   return false;
 }
 
+const CLOSE_WINDOW_ALIASES = new Set(["closewindow", "closeapp", "killwindow"]);
+const SAFE_WINDOW_CONTROL_ALIASES = new Set([
+  "movewindowworkspace",
+  "movewindow",
+  "movetoworkspace",
+  "sendtoworkspace",
+  "togglefullscreen",
+  "fullscreen",
+  "maximize",
+  "maximizewindow",
+]);
+
+function rawComputerActionKey(step: OrchestratorStep): string {
+  return (step.action || step.prompt || "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "");
+}
+
+function isCloseWindowComputerStep(step: OrchestratorStep): boolean {
+  return step.kind === "computer" && CLOSE_WINDOW_ALIASES.has(rawComputerActionKey(step));
+}
+
+function isSafeWindowControlComputerStep(step: OrchestratorStep): boolean {
+  return step.kind === "computer" && SAFE_WINDOW_CONTROL_ALIASES.has(rawComputerActionKey(step));
+}
+
 export function isLowRiskComputerStep(step: OrchestratorStep): boolean {
   if (step.kind !== "computer") return false;
+  if (isCloseWindowComputerStep(step)) return false;
+  if (isSafeWindowControlComputerStep(step)) return true;
   const action = normalizeComputerAction(step.action || step.prompt);
   return action !== null && (READ_ONLY_COMPUTER_ACTIONS.includes(action) || LOW_RISK_COMPUTER_ACTIONS.includes(action));
 }
@@ -120,26 +163,170 @@ const MODIFIER_WORDS: Record<"ctrl" | "alt" | "shift" | "super", readonly string
   super: ["super", "windows", "win", "meta", "cmd", "command", "hyper", "mod"],
 };
 
+const SPOKEN_KEY_ALIASES: Record<string, readonly string[]> = {
+  Return: ["enter", "return", "search"],
+  Escape: ["escape", "esc"],
+  Tab: ["tab"],
+  space: ["space", "spacebar"],
+  BackSpace: ["backspace", "back space"],
+  Delete: ["delete", "del"],
+  Up: ["up"],
+  Down: ["down"],
+  Left: ["left"],
+  Right: ["right"],
+  Home: ["home"],
+  End: ["end"],
+  Prior: ["pageup", "page up", "prior"],
+  Next: ["pagedown", "page down", "next"],
+  Insert: ["insert", "ins"],
+};
+
+const SPOKEN_PUNCT_ALIASES: Record<string, readonly string[]> = {
+  ".": ["dot", "period"],
+  ",": ["comma"],
+  "/": ["slash", "forward slash"],
+  "_": ["underscore"],
+  "-": ["minus", "dash", "hyphen"],
+  "=": ["equal", "equals"],
+  "+": ["plus"],
+  "[": ["left bracket", "open bracket"],
+  "]": ["right bracket", "close bracket"],
+  "\\": ["backslash"],
+  ";": ["semicolon"],
+  "'": ["apostrophe", "quote"],
+  "`": ["backtick", "grave"],
+};
+
+const SHELL_CONTROL_PUNCT = /[;|&<>`$\\(){}[\]]/g;
+const EXPLICIT_NEWLINE_WORDS = /\b(?:newline|new line|line break|multiline|multi-line|(?:press|hit|and|with)\s+(?:enter|return))\b/i;
+
+function keyTokenSequences(key: string): string[][] {
+  const aliases = SPOKEN_KEY_ALIASES[key];
+  if (aliases) return aliases.map((a) => a.split(" "));
+  const fKey = /^F([1-9]|1[0-2])$/i.exec(key);
+  if (fKey) {
+    const n = fKey[1];
+    return [[`f${n}`], ["f", n]];
+  }
+  const lower = key.toLowerCase();
+  if (/^[a-z0-9]$/.test(lower)) return [[lower]];
+  const punctAliases = SPOKEN_PUNCT_ALIASES[key];
+  return punctAliases ? punctAliases.map((a) => a.split(" ")) : [];
+}
+
+function keyNamedInSaid(key: string, said: string, heard: string): boolean {
+  for (const seq of keyTokenSequences(key)) {
+    if (heard.includes(` ${seq.join(" ")} `)) return true;
+  }
+  return !/^[a-z0-9]+$/i.test(key) && !(key in SPOKEN_KEY_ALIASES) && said.includes(key);
+}
+
+function modsMatchingToken(token: string): Array<"ctrl" | "alt" | "shift" | "super"> {
+  const out: Array<"ctrl" | "alt" | "shift" | "super"> = [];
+  for (const mod of ["ctrl", "alt", "shift", "super"] as const) {
+    if (MODIFIER_WORDS[mod].includes(token)) out.push(mod);
+  }
+  return out;
+}
+
+/**
+ * Require modifier(s) + target key to appear together as an explicit contiguous chord phrase
+ * (adjacent or separated only by `+`, whitespace, `and`, or another modifier of the chord),
+ * never scattered across unrelated prose such as "check c in the control panel".
+ */
+function chordNamedInSaid(combo: { modifiers: ReadonlyArray<"ctrl" | "alt" | "shift" | "super">; key: string }, said: string): boolean {
+  const requiredMods = combo.modifiers.filter((mod) => mod !== "shift");
+  const allowedMods = new Set(combo.modifiers);
+  const tokens = plainWords(said).trim().split(" ").filter(Boolean);
+  const keySeqs = keyTokenSequences(combo.key);
+
+  const keyStartsAt = (idx: number): boolean =>
+    keySeqs.some((seq) => seq.length > 0 && idx + seq.length <= tokens.length && seq.every((w, j) => tokens[idx + j] === w));
+
+  for (let i = 0; i < tokens.length; i += 1) {
+    const firstMods = modsMatchingToken(tokens[i]).filter((m) => allowedMods.has(m));
+    if (!firstMods.length) continue;
+    const seen = new Set<"ctrl" | "alt" | "shift" | "super">(firstMods);
+    let j = i + 1;
+    while (j < tokens.length) {
+      if (keyStartsAt(j) && requiredMods.every((m) => seen.has(m))) return true;
+      const tok = tokens[j];
+      if (tok === "and") {
+        j += 1;
+        continue;
+      }
+      const nextMods = modsMatchingToken(tok).filter((m) => allowedMods.has(m));
+      if (!nextMods.length) break;
+      for (const m of nextMods) seen.add(m);
+      j += 1;
+    }
+  }
+
+  // Raw punctuation key chord (e.g. `Ctrl+/`, `Ctrl+=`, `Ctrl+-`)
+  if (!/^[a-z0-9]+$/i.test(combo.key) && !(combo.key in SPOKEN_KEY_ALIASES) && said.includes(combo.key)) {
+    const escapedKey = combo.key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const modAlternation = [...allowedMods].flatMap((m) => MODIFIER_WORDS[m]).join("|");
+    const chordRe = new RegExp(`\\b(?:${modAlternation})(?:(?:\\s*\\+\\s*|\\s+(?:and\\s+)?)(?:${modAlternation}))*(?:\\s*\\+\\s*|\\s+)${escapedKey}`, "i");
+    const m = chordRe.exec(said);
+    if (m) {
+      const matched = plainWords(m[0]);
+      if (requiredMods.every((mod) => MODIFIER_WORDS[mod].some((w) => matched.includes(` ${w} `)))) return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Whether a computer step, planned after Viby looked at the screen, is led by what the person said
  * rather than by what Viby saw. Pointing, focusing and waiting only act where the person sent Viby,
- * so they count. Typed text counts only when the person said those words; a key with ctrl, alt or
- * super only when they named those keys. The screen can show Viby *where*, never *what*: a page
- * saying "type this in your terminal" can't get it typed without Go.
+ * so they count. Typed text counts only when the person said those words (without injected newlines,
+ * shell/control punctuation, or unrequested `submit=true`/`clear=true`); a key or shortcut counts
+ * only when the person explicitly named that key/chord (never scattered prose words, and sensitive
+ * chords like Ctrl+V/Ctrl+Shift+V/Ctrl+Q/Alt+F4 always wait for Go after reading).
  */
 export function isPersonLedComputerStep(step: OrchestratorStep, said: string): boolean {
   if (step.kind !== "computer") return false;
+  if (isCloseWindowComputerStep(step)) return false;
+  if (isSafeWindowControlComputerStep(step)) return true;
   const action = normalizeComputerAction(step.action || step.prompt);
   if (action === null) return false;
   if (action === "type") {
-    const typed = plainWords(step.prompt ?? "");
+    const raw = step.prompt ?? "";
+    if (/[\r\n]/.test(raw) && !/[\r\n]/.test(said) && !EXPLICIT_NEWLINE_WORDS.test(said)) {
+      return false;
+    }
+    const opts = parseOptions(step.options);
+    if (opts.bool("submit") === true && !EXPLICIT_NEWLINE_WORDS.test(said) && !/\bsubmit\b/i.test(said)) {
+      return false;
+    }
+    if (opts.bool("clear") === true && !/\b(?:clear|replace|overwrite|erase)\b/i.test(said)) {
+      return false;
+    }
+    const puncts = raw.match(SHELL_CONTROL_PUNCT);
+    if (puncts && !puncts.every((ch) => said.includes(ch))) {
+      return false;
+    }
+    const typed = plainWords(raw);
     return typed.trim().length > 0 && plainWords(said).includes(typed);
   }
   if (action === "key") {
     const combo = validateKeyCombo(step.prompt || step.target);
     if (!combo) return false;
-    const heard = plainWords(said);
-    return combo.modifiers.every((mod) => mod === "shift" || MODIFIER_WORDS[mod].some((word) => heard.includes(` ${word} `)));
+    const lowerKey = combo.key.toLowerCase();
+    const hasCtrl = combo.modifiers.includes("ctrl");
+    const hasAlt = combo.modifiers.includes("alt");
+    const hasSuper = combo.modifiers.includes("super");
+    // Clipboard paste and quit/close-app shortcuts always wait for Go after reading a screen.
+    if (
+      (hasCtrl && !hasAlt && !hasSuper && (lowerKey === "v" || lowerKey === "q")) ||
+      (hasAlt && !hasCtrl && !hasSuper && lowerKey === "f4")
+    ) {
+      return false;
+    }
+    if (!combo.modifiers.some((m) => m !== "shift")) {
+      return keyNamedInSaid(combo.key, said, plainWords(said));
+    }
+    return chordNamedInSaid(combo, said);
   }
   return READ_ONLY_COMPUTER_ACTIONS.includes(action) || LOW_RISK_COMPUTER_ACTIONS.includes(action);
 }
@@ -150,30 +337,57 @@ export function isPersonLedComputerStep(step: OrchestratorStep, said: string): b
  * screen/file content cannot silently inject persistent or autonomous prompts (decision D1).
  */
 export function reachesFurther(step: OrchestratorStep): boolean {
-  const act = (step.action ?? "").toLowerCase();
   const said = Boolean(step.prompt.trim());
-  const syncOn = parseOptions(step.options).bool("sync") === true;
+  const opts = parseOptions(step.options);
+  const syncOn = opts.bool("sync") === true;
   switch (step.kind) {
-    case "agent":
+    case "agent": {
+      const act = normalizeAgentAction(step.action, Boolean(step.target));
       return (
         act === "create" ||
         act === "add-folder" ||
         act === "add-skill" ||
         act === "memory-append" ||
-        (act === "edit" && (Boolean(step.places?.length) || Boolean(step.engineId) || said || Boolean(step.skills?.length) || syncOn))
+        (act === "edit" &&
+          (Boolean(step.places?.length) ||
+            Boolean(step.engineId) ||
+            said ||
+            Boolean(step.skills?.length) ||
+            syncOn ||
+            opts.bool("allowRoutines") === true))
       );
-    case "skill":
-      return act === "create" || act === "attach" || act === "set-agents" || (act === "edit" && (said || syncOn));
-    case "routine":
-      return act === "create" || act === "enable" || (act === "edit" && said);
-    case "task":
-      return act === "create-run";
-    case "chat":
+    }
+    case "skill": {
+      const act = normalizeSkillAction(step.action, Boolean(step.target));
+      return act === "create" || act === "attach" || act === "set-agents" || (act === "edit" && (said || Boolean(step.agents?.length) || syncOn));
+    }
+    case "routine": {
+      const hasCreateFields = Boolean(step.schedule?.trim() || step.name?.trim() || step.agentId || step.taskId);
+      const act = normalizeRoutineStepAction(step.action, step.prompt, Boolean(step.target), hasCreateFields);
+      return act === "create" || act === "enable" || act === "edit";
+    }
+    case "task": {
+      const hasCreatePayload = Boolean(step.workspaceId || step.agentId || step.name || step.prompt);
+      const act = normalizeTaskStepAction(step.action, Boolean(step.target), hasCreatePayload);
+      return (
+        act === "create-run" ||
+        (act === "edit" && (said || opts.bool("isolated") === false || opts.bool("shareCheckout") === true))
+      );
+    }
+    case "chat": {
+      const act = normalizeChatAction(step.action, Boolean(step.target), said);
       return (act === "create" || act === "send") && said;
-    case "run":
+    }
+    case "run": {
+      const act = normalizeRunAction(step.action);
       return act === "continue" && said;
-    case "memory":
+    }
+    case "memory": {
+      const act = normalizeMemoryAction(step.action, said);
       return act === "append";
+    }
+    case "computer":
+      return isCloseWindowComputerStep(step);
     default:
       return false;
   }
@@ -211,6 +425,7 @@ function plannerVendor(row: { id: string; bin?: string } | undefined): string | 
   if (/\bclaude\b/.test(name)) return "anthropic";
   if (/\bcodex\b/.test(name)) return "openai";
   if (/\bgrok\b/.test(name)) return "xai";
+  if (/\bagy\b|antigravity/.test(name)) return "google";
   return null;
 }
 
@@ -234,18 +449,42 @@ const EVERY_PROJECT_HAS = ["src", "package.json", "index.ts", "main.py", "README
  */
 export function broadProtectedPath(pattern: string, context: PlanContext | null): boolean {
   const clean = pattern.trim().replace(/\/+$/, "");
+  if (!clean) return false;
   const places = [...(context?.workspaces ?? []).map((ws) => ws.folder), context?.projectsFolder ?? "", ...EVERY_PROJECT_HAS].filter(Boolean);
-  return places.some((place) => place === clean || place.startsWith(`${clean}/`) || Boolean(textReferencesProtectedPath(place, [pattern])));
+  return places.some(
+    (place) =>
+      place === clean ||
+      place.startsWith(`${clean}/`) ||
+      Boolean(matchProtectedPathPure(place, [pattern])) ||
+      Boolean(textReferencesProtectedPath(place, [pattern])) ||
+      (/[*?[]/.test(clean) && Boolean(globTouchesProtectedPure(clean, [place], "/home/__vf_home__", [undefined]))),
+  );
 }
 
 function destructiveCategory(step: OrchestratorStep): RiskCategory {
-  const act = (step.action ?? "").toLowerCase();
-  if (step.kind === "task" && (act === "apply" || act === "discard")) return "copy-mutation";
-  if ((step.kind === "memory" && (act === "set" || act === "clear")) || (step.kind === "agent" && (act === "memory-set" || act === "memory-clear"))) {
-    return "memory-destructive";
+  if (step.kind === "computer" && isCloseWindowComputerStep(step)) return "stop";
+  const act = (step.action ?? "").trim();
+  if (step.kind === "task") {
+    const tAct = act ? normalizeTaskStepAction(act, true, false) : null;
+    if (tAct === "apply" || tAct === "discard") return "copy-mutation";
+    if (tAct === "stop") return "stop";
+    if (tAct === "run-now") return "outward-or-privilege";
   }
-  if (act === "stop") return "stop";
-  if (act === "start-tasks" || act === "run-now") return "outward-or-privilege";
+  if (step.kind === "memory") {
+    const mAct = act ? normalizeMemoryAction(act, true) : null;
+    if (mAct === "set" || mAct === "clear") return "memory-destructive";
+  }
+  if (step.kind === "agent") {
+    const aAct = act ? normalizeAgentAction(act, true) : null;
+    if (aAct === "memory-set" || aAct === "memory-clear") return "memory-destructive";
+  }
+  if (step.kind === "routine") {
+    const rAct = act ? normalizeRoutineStepAction(act, undefined, true, false) : null;
+    if (rAct === "run-now") return "outward-or-privilege";
+  }
+  if (step.kind === "chat" && act && normalizeChatAction(act, true, false) === "stop") return "stop";
+  if (step.kind === "run" && normalizeRunAction(act) === "stop") return "stop";
+  if (step.kind === "talk") return "outward-or-privilege";
   return "delete";
 }
 
@@ -254,14 +493,21 @@ function destructiveCategory(step: OrchestratorStep): RiskCategory {
  * and explanation. Every approval gate in Viby delegates here.
  */
 export function classifyStepRisk(step: OrchestratorStep, context: PlanContext | null = null): StepRiskAssessment {
+  const protectedPaths = context?.settings?.security?.protectedPaths ?? DEFAULT_PROTECTED_PATHS;
   if (READ_ONLY_STEP_KINDS.includes(step.kind)) {
     return { risk: "read", category: "read-only", reason: "Reads state or navigates views without mutating data" };
   }
   if (step.kind === "computer") {
-    const action = normalizeComputerAction(step.action || step.prompt);
-    if (textReferencesProtectedPath(`${step.target ?? ""} ${step.prompt ?? ""}`, DEFAULT_PROTECTED_PATHS)) {
+    if (textReferencesProtectedPath(`${step.target ?? ""} ${step.prompt ?? ""}`, protectedPaths)) {
       return { risk: "high", category: "outward-or-privilege", reason: "Computer-use step references a Protected Path" };
     }
+    if (isCloseWindowComputerStep(step)) {
+      return { risk: "high", category: "stop", reason: "Closes a desktop window" };
+    }
+    if (isSafeWindowControlComputerStep(step)) {
+      return { risk: "low", category: "computer-use", reason: `Direct UI action (${step.action}) on a granted surface` };
+    }
+    const action = normalizeComputerAction(step.action || step.prompt);
     if (isReadOnlyComputerAction(action)) {
       return { risk: "read", category: "read-only", reason: "Reads screen or window list" };
     }
@@ -281,13 +527,13 @@ export function classifyStepRisk(step: OrchestratorStep, context: PlanContext | 
   }
   const copySetup = copySetupChange(step);
   if (copySetup) {
-    if (copySetup.command && textReferencesProtectedPath(copySetup.command, DEFAULT_PROTECTED_PATHS)) {
+    if (copySetup.command && textReferencesProtectedPath(copySetup.command, protectedPaths)) {
       return { risk: "high", category: "unsafe-shell", reason: "Copy setup command references a Protected Path" };
     }
     if (
       copySetup.files &&
       !(copySetup.files.length === 1 && copySetup.files[0] === ".env*") &&
-      copySetup.files.some((pat) => textReferencesProtectedPath(pat.replace(/\*/g, "secret"), DEFAULT_PROTECTED_PATHS))
+      copyPatternTouchesProtectedPure(copySetup.files, protectedPaths, { allowDefaultEnv: false })
     ) {
       return { risk: "high", category: "outward-or-privilege", reason: "Copy setup adds Protected Path patterns" };
     }
@@ -339,7 +585,7 @@ export function classifyStepRisk(step: OrchestratorStep, context: PlanContext | 
     return { risk: "low", category: "safe-action", reason: "Non-destructive CLI keystroke" };
   }
   if (step.kind === "shell" || step.kind === "verify") {
-    if (textReferencesProtectedPath(step.prompt, DEFAULT_PROTECTED_PATHS)) {
+    if (textReferencesProtectedPath(step.prompt, protectedPaths)) {
       return { risk: "high", category: "outward-or-privilege", reason: "Shell command references a Protected Path" };
     }
     if (!isSafeShellCommand(step.prompt)) {
@@ -352,6 +598,9 @@ export function classifyStepRisk(step: OrchestratorStep, context: PlanContext | 
   }
   if (step.kind === "workbench") {
     const action = parseWorkbenchAction(step);
+    if (action?.op === "mkdir" && textReferencesProtectedPath(action.folder, protectedPaths)) {
+      return { risk: "high", category: "outward-or-privilege", reason: "Folder path references a Protected Path" };
+    }
     if (action?.op === "pane" && action.action === "close") {
       return { risk: "high", category: "stop", reason: "Closes a workbench pane" };
     }
@@ -464,8 +713,8 @@ export function classifyStepRisk(step: OrchestratorStep, context: PlanContext | 
       const shrinks = (next: number | undefined, prev: number | undefined) =>
         typeof next === "number" && next > 0 && (prev === undefined || prev === 0 || next < prev);
       const localProtectedHit =
-        (typeof local?.server?.models === "string" && Boolean(textReferencesProtectedPath(local.server.models, DEFAULT_PROTECTED_PATHS))) ||
-        (typeof local?.server?.presets === "string" && Boolean(textReferencesProtectedPath(local.server.presets, DEFAULT_PROTECTED_PATHS)));
+        (typeof local?.server?.models === "string" && Boolean(textReferencesProtectedPath(local.server.models, protectedPaths))) ||
+        (typeof local?.server?.presets === "string" && Boolean(textReferencesProtectedPath(local.server.presets, protectedPaths)));
       // Off is a change too, when it sends work this computer was doing to the cloud. Nothing known about now counts as on.
       const curLocal = context?.settings?.local;
       const leavesLocal =

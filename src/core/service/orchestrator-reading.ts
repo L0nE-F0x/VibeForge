@@ -210,18 +210,37 @@ export function asksNothing(words: string): boolean {
   return namingWords(words).size === 0;
 }
 
+const KIND_VERB_SYNONYMS: Partial<Record<OrchestratorStep["kind"], string>> = {
+  start: "open launch",
+  tell: "send message",
+  computer: "focus click scroll",
+};
+
 /**
  * Whether the person's own words name what a step does: one of their words (four letters or more,
  * not an everyday one) is in what says which step it is, or holds a word of it. That is the step's
- * kind (a `settings` step's is its key instead), its action, its target, and a prompt of one word
- * (a verb like "split-right"); never its free text, which the planner could fill with a word the
- * person happened to say. "turn local mode off" names `settings localmode off`; "thanks" names nothing.
+ * kind (a `settings` step's is its key instead), safe verb synonyms, its action, target, engineId,
+ * name, view, and a prompt of one word (a verb like "split-right"); never its free text, which the
+ * planner could fill with a word the person happened to say. "turn local mode off" names
+ * `settings localmode off`; "thanks" names nothing.
  */
 export function namedInWords(step: OrchestratorStep, words: string): boolean {
   const said = namingWords(words);
   if (!said.size) return false;
+  if (step.kind === "tell" && /\bask\b/i.test(words)) return true;
   const verb = /^[\p{L}-]{1,24}$/u.test(step.prompt.trim()) ? step.prompt : "";
-  const of = namingWords([step.kind === "settings" ? "" : step.kind, step.action ?? "", step.target, verb].join(" "));
+  const of = namingWords(
+    [
+      step.kind === "settings" ? "" : step.kind,
+      KIND_VERB_SYNONYMS[step.kind] ?? "",
+      step.action ?? "",
+      step.target,
+      step.engineId,
+      step.name ?? "",
+      step.view ?? "",
+      verb,
+    ].join(" "),
+  );
   for (const word of said) {
     for (const mine of of) if (mine === word || mine.includes(word) || word.includes(mine)) return true;
   }

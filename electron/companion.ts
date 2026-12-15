@@ -7,9 +7,8 @@ import { buildDesk, COMPANION_RECENT_MS, deviceFor, deviceKeyHash, isCodingSessi
 import { CompanionHttpError, startCompanionHttp, type CompanionActions, type CompanionHttp, type LaunchResult, type OrchestratorActions, type SessionPayload } from "../src/core/companion-http.js";
 import { buildPhoneOrchestrator, orchestratorDictationWords } from "../src/core/companion-orchestrator.js";
 import { mayTryLocal } from "../src/shared/orchestrator-reflex.js";
-import { planAnswer } from "../src/shared/plan-answer.js";
 import { describeError } from "../src/core/log.js";
-import { canOrchestrate } from "../src/core/orchestrator.js";
+import { canOrchestrate, type PlanSettingsContext } from "../src/core/orchestrator.js";
 import { vocabularyPrompt } from "../src/shared/dictation.js";
 import { readRunText } from "../src/core/run-storage.js";
 import { RUN_FILES } from "../src/core/runs.js";
@@ -232,6 +231,8 @@ function actionsFor(wire: CompanionWire): CompanionActions {
           agents: wordsFrom(() => service.listAgents().map((agent) => agent.name)),
           routines: wordsFrom(() => service.listRoutines().map((routine) => routine.name)),
           skills: wordsFrom(() => service.listSkills().map((skill) => skill.name)),
+          copies: wordsFrom(() => (service.orchestratorView().copies ?? []).map((copy) => copy.name)),
+          tasks: wordsFrom(() => service.listTasks().slice(0, 20).map((task) => task.title)),
           engines: service.listEngines().map((engine) => engine.label),
           workspaces,
         }),
@@ -253,55 +254,121 @@ export function orchestratorFor(wire: Pick<CompanionWire, "service" | "canHear" 
     view: () => {
       const now = Date.now();
       if (now - hearing.at > HEAR_CHECK_MS) hearing = { at: now, can: wire.canHear() };
+      const view = service.orchestratorView();
+      const engines = service.listEngines();
+      const all = service.getSettings();
+      const settings: PlanSettingsContext = {
+        viby: {
+          planner: view.engineId,
+          pickedEngine: all.orchestrator.engine,
+          mode: all.orchestrator.mode,
+          terse: all.orchestrator.terse,
+          model: all.orchestrator.model,
+          effort: all.orchestrator.effort ?? "",
+          projectsFolder: all.orchestrator.projectsFolder,
+          computer: all.computerUse,
+          availablePlanners: engines.filter(canOrchestrate).map((item) => ({
+            id: item.id,
+            label: item.label,
+            available: item.available,
+            models: [],
+            efforts: [],
+          })),
+        },
+        local: {
+          enabled: all.local.enabled,
+          active: all.local.active,
+          overrideAgents: all.local.overrideAgents,
+          url: all.local.url,
+          model: all.local.model,
+          vibyModel: all.local.vibyModel,
+          viby: all.local.viby,
+          harness: all.local.harness,
+        },
+        voice: {
+          ready: hearing.can,
+          activeModel: all.voice.model,
+          pickedModel: all.voice.model,
+          installedModels: [],
+          runtimes: { whisperServer: false, whisperCli: false, sherpa: false, recorder: null, piper: false },
+          language: all.voice.language,
+          talkBack: all.voice.talkBack,
+          talkOver: all.voice.talkOver,
+          activeSpeaker: all.voice.speaker,
+          pickedSpeaker: all.voice.speaker,
+          installedVoices: [],
+          keys: all.voice.keys,
+          mouseButton: all.voice.mouseButton,
+          sendButton: all.voice.sendButton,
+          agent: all.voice.agent,
+        },
+        app: {
+          defaultEngine: all.defaultEngine,
+          defaultShell: all.defaultShell,
+          theme: all.theme,
+          language: all.language,
+          terminalFontSize: all.terminalFontSize,
+          terminalFontFamily: all.terminalFontFamily,
+          notify: all.notify,
+          sounds: all.sounds,
+          tray: all.tray,
+          closeToTray: all.closeToTray,
+          usage: all.usage,
+          poolUsage: all.poolUsage,
+          planLimits: all.planLimits,
+          quotaAlerts: all.quotaAlerts,
+          activity: all.activity,
+          checkUpdates: all.checkUpdates,
+          companion: { enabled: all.companion.enabled, port: all.companion.port, nudges: all.companion.nudges, screen: all.companion.screen },
+          sync: { enabled: all.sync.enabled, name: all.sync.name },
+          agentTalk: all.agentTalk,
+          keepRuns: all.keepRuns,
+          rail: all.rail,
+          terminalPassthrough: all.terminalPassthrough,
+          zergMode: all.zergMode,
+        },
+        security: all.security,
+      };
       return buildPhoneOrchestrator({
-        view: service.orchestratorView(),
-        engines: service.listEngines(),
+        view,
+        engines,
         workspaces: service.listWorkspaces().workspaces,
         live: service.liveForView(),
         hear: hearing.can,
         call: hearing.can && Boolean(wire.line?.canTalk()),
         // The Screen button: only where Settings → Phone has Remote Screen on and this desktop can show its screen.
-        screen: Boolean(wire.screen?.supported()) && service.getSettings().companion.screen === true,
+        screen: Boolean(wire.screen?.supported()) && all.companion.screen === true,
         agents: service.listAgents().map((a) => ({ id: a.id, name: a.name, engine: a.engine, places: a.places, skills: a.skills })),
         skills: service.listSkills().map((s) => ({ id: s.id, name: s.name, description: s.description })),
         tasks: service.listTasks().map((t) => ({ id: t.id, title: t.title, status: t.status, agentId: t.agentId, workspaceId: t.workspaceId })),
         routines: service.listRoutines().map((r) => ({ id: r.id, name: r.name, schedule: r.description, enabled: r.enabled, agentId: r.agentId })),
         chats: service.listChats().map((c) => ({ id: c.id, title: c.title, engine: c.engine, agentId: c.agentId, live: c.live })),
+        runs: service.listRuns({ limit: 40 }).map((r) => ({
+          id: r.id,
+          title: r.title,
+          status: r.status,
+          engine: r.engine,
+          origin: r.origin,
+          opened: Boolean(r.openedAt),
+          changes: r.changes,
+        })),
+        settings,
       });
     },
     ask: (text, images) => {
       // The answer takes a while (one turn of the planning CLI). It arrives as a turn the page polls for.
       if (service.orchestratorView().thinking) throw new Error("Viby is still answering. Wait for it, or stop it.");
       const trimmed = text.trim();
-      if (!images?.length) {
-        if (trimmed === "/new" || trimmed === "/clear") {
-          service.orchestratorClear();
-          return;
-        }
-        const turns = service.orchestratorView().turns;
-        const waiting = [...turns].reverse().find((turn) => turn.plan === "waiting" && turn.steps?.length);
-        const latestIsWaiting = turns.findLast((turn) => !turn.note)?.plan === "waiting";
-        const spokenAnswer = waiting && latestIsWaiting ? planAnswer(trimmed) : null;
-        if (trimmed === "/go" || spokenAnswer === "go") {
-          if (waiting) {
-            void service.orchestratorRun(waiting.id).catch((error: unknown) => wire.log(`Orchestrator, run from phone: ${describeError(error).split("\n")[0]}`));
-            return;
-          }
-        }
-        if (trimmed === "/cancel" || spokenAnswer === "cancel") {
-          if (waiting) {
-            service.orchestratorCancel(waiting.id);
-            return;
-          }
-        }
-        if (mayTryLocal(trimmed)) {
-          void service.orchestratorQuickAct(text).then((acted) => {
-            if (!acted.handled) return service.orchestratorAsk(text);
-          }).catch((error: unknown) => wire.log(`Orchestrator, asked from the phone: ${describeError(error).split("\n")[0]}`));
-          return;
-        }
+      if (!images?.length && mayTryLocal(trimmed)) {
+        void service
+          .orchestratorQuickAct(text, null)
+          .then((acted) => {
+            if (!acted.handled) return service.orchestratorAsk(text, null);
+          })
+          .catch((error: unknown) => wire.log(`Orchestrator, asked from the phone: ${describeError(error).split("\n")[0]}`));
+        return;
       }
-      void service.orchestratorAsk(text, undefined, images).catch((error: unknown) => wire.log(`Orchestrator, asked from the phone: ${describeError(error).split("\n")[0]}`));
+      void service.orchestratorAsk(text, null, images).catch((error: unknown) => wire.log(`Orchestrator, asked from the phone: ${describeError(error).split("\n")[0]}`));
     },
     imageData: (name) => service.orchestratorImageData(name),
     stopThinking: () => service.orchestratorStopThinking(),

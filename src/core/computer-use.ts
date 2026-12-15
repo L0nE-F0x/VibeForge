@@ -1,7 +1,7 @@
 import path from "node:path";
 import type { PackageManager } from "../shared/computer.js";
 import { validateKeyCombo, type ComputerActionKind, type ComputerSurface } from "../shared/computer-use.js";
-import { fuzzyMatchName } from "../shared/orchestrator-fuzzy.js";
+import { fuzzyMatchNameDetailed, numbersMatch } from "../shared/orchestrator-fuzzy.js";
 
 export interface DesktopWindowInfo {
   address: string;
@@ -11,19 +11,26 @@ export interface DesktopWindowInfo {
   initialClass?: string;
   initialTitle?: string;
   hidden?: boolean;
+  floating?: boolean;
+  pinned?: boolean;
+  fullscreen?: number | boolean;
+  monitor?: number;
   at: [number, number];
   size: [number, number];
   focused: boolean;
 }
 
 export interface DesktopMonitorInfo {
+  id?: number;
   name: string;
   width: number;
   height: number;
   x: number;
   y: number;
   scale: number;
+  transform?: number;
   workspace?: string;
+  specialWorkspace?: string;
   focused: boolean;
 }
 
@@ -31,6 +38,9 @@ export interface ScreenshotResult {
   path: string;
   width?: number;
   height?: number;
+  rawWidth?: number;
+  rawHeight?: number;
+  mediaType?: "image/png" | "image/jpeg";
   surface: ComputerSurface;
   summary: string;
   details: string;
@@ -65,7 +75,8 @@ export interface ComputerUseDriver {
 }
 
 /**
- * Parses `hyprctl -j monitors` output into clean monitor geometry rows.
+ * Parses `hyprctl -j monitors` output into clean monitor geometry rows, including
+ * `id`, `transform`, and `specialWorkspace`.
  */
 export function parseHyprctlMonitors(rawJson: string): DesktopMonitorInfo[] {
   try {
@@ -77,8 +88,12 @@ export function parseHyprctlMonitors(rawJson: string): DesktopMonitorInfo[] {
       const r = row as Record<string, unknown>;
       if (typeof r.name !== "string" || typeof r.width !== "number" || typeof r.height !== "number") continue;
       const ws = r.activeWorkspace as { name?: unknown } | undefined;
+      const sw = r.specialWorkspace as { name?: unknown } | undefined;
       out.push({
+        ...(typeof r.id === "number" ? { id: r.id } : {}),
         ...(typeof ws?.name === "string" ? { workspace: ws.name } : {}),
+        ...(typeof sw?.name === "string" && sw.name ? { specialWorkspace: sw.name } : {}),
+        ...(typeof r.transform === "number" ? { transform: r.transform } : {}),
         name: r.name,
         width: r.width,
         height: r.height,
@@ -94,6 +109,39 @@ export function parseHyprctlMonitors(rawJson: string): DesktopMonitorInfo[] {
   }
 }
 
+function parseHyprClientRow(row: unknown, forceFocused = false): DesktopWindowInfo | null {
+  if (!row || typeof row !== "object") return null;
+  const r = row as Record<string, unknown>;
+  if (r.mapped === false || typeof r.address !== "string" || !r.address) return null;
+  const atRaw =
+    Array.isArray(r.at) && r.at.length >= 2 && typeof r.at[0] === "number" && typeof r.at[1] === "number"
+      ? ([r.at[0], r.at[1]] as [number, number])
+      : ([0, 0] as [number, number]);
+  const sizeRaw =
+    Array.isArray(r.size) && r.size.length >= 2 && typeof r.size[0] === "number" && typeof r.size[1] === "number"
+      ? ([r.size[0], r.size[1]] as [number, number])
+      : ([0, 0] as [number, number]);
+  const wsObj = r.workspace && typeof r.workspace === "object" ? (r.workspace as Record<string, unknown>) : null;
+  const wsName = typeof wsObj?.name === "string" ? wsObj.name : typeof wsObj?.id === "number" ? String(wsObj.id) : "";
+  const focusHist = typeof r.focusHistoryID === "number" ? r.focusHistoryID : -1;
+  return {
+    address: r.address,
+    ...(typeof r.initialClass === "string" && r.initialClass ? { initialClass: r.initialClass } : {}),
+    ...(typeof r.initialTitle === "string" && r.initialTitle ? { initialTitle: r.initialTitle } : {}),
+    ...(r.hidden === true ? { hidden: true } : {}),
+    ...(r.floating === true ? { floating: true } : {}),
+    ...(r.pinned === true ? { pinned: true } : {}),
+    ...(typeof r.fullscreen === "number" || typeof r.fullscreen === "boolean" ? { fullscreen: r.fullscreen } : {}),
+    ...(typeof r.monitor === "number" ? { monitor: r.monitor } : {}),
+    class: typeof r.class === "string" ? r.class : "",
+    title: typeof r.title === "string" ? r.title : "",
+    workspace: wsName,
+    at: atRaw,
+    size: sizeRaw,
+    focused: forceFocused || focusHist === 0,
+  };
+}
+
 /**
  * Parses `hyprctl -j clients` JSON output into open mapped windows.
  */
@@ -103,29 +151,8 @@ export function parseHyprctlClients(rawJson: string): DesktopWindowInfo[] {
     if (!Array.isArray(parsed)) return [];
     const out: DesktopWindowInfo[] = [];
     for (const row of parsed) {
-      if (!row || typeof row !== "object") continue;
-      const r = row as Record<string, unknown>;
-      if (r.mapped === false || typeof r.address !== "string") continue;
-      const atRaw = Array.isArray(r.at) && r.at.length >= 2 && typeof r.at[0] === "number" && typeof r.at[1] === "number" ? ([r.at[0], r.at[1]] as [number, number]) : ([0, 0] as [number, number]);
-      const sizeRaw =
-        Array.isArray(r.size) && r.size.length >= 2 && typeof r.size[0] === "number" && typeof r.size[1] === "number"
-          ? ([r.size[0], r.size[1]] as [number, number])
-          : ([0, 0] as [number, number]);
-      const wsObj = r.workspace && typeof r.workspace === "object" ? (r.workspace as Record<string, unknown>) : null;
-      const wsName = typeof wsObj?.name === "string" ? wsObj.name : typeof wsObj?.id === "number" ? String(wsObj.id) : "";
-      const focusHist = typeof r.focusHistoryID === "number" ? r.focusHistoryID : -1;
-      out.push({
-        address: r.address,
-        ...(typeof r.initialClass === "string" && r.initialClass ? { initialClass: r.initialClass } : {}),
-        ...(typeof r.initialTitle === "string" && r.initialTitle ? { initialTitle: r.initialTitle } : {}),
-        ...(r.hidden === true ? { hidden: true } : {}),
-        class: typeof r.class === "string" ? r.class : "",
-        title: typeof r.title === "string" ? r.title : "",
-        workspace: wsName,
-        at: atRaw,
-        size: sizeRaw,
-        focused: focusHist === 0,
-      });
+      const win = parseHyprClientRow(row);
+      if (win) out.push(win);
     }
     return out;
   } catch {
@@ -134,24 +161,193 @@ export function parseHyprctlClients(rawJson: string): DesktopWindowInfo[] {
 }
 
 /**
- * Finds an unambiguous desktop window by address, class, title, or fuzzy/phonetic match.
+ * Parses `hyprctl -j activewindow` JSON output into the active window, or null when empty/invalid.
+ */
+export function parseHyprctlActiveWindow(rawJson: string): DesktopWindowInfo | null {
+  try {
+    const parsed: unknown = JSON.parse(rawJson);
+    return parseHyprClientRow(parsed, true);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Computes a monitor's logical dimensions, accounting for 90°/270° rotation (`transform % 2 === 1`).
+ */
+export function monitorLogicalSize(monitor: Pick<DesktopMonitorInfo, "width" | "height" | "scale" | "transform">): {
+  width: number;
+  height: number;
+} {
+  const scale = Number.isFinite(monitor.scale) && monitor.scale > 0 ? monitor.scale : 1;
+  const rotated = typeof monitor.transform === "number" && (monitor.transform & 1) === 1;
+  const physW = rotated ? monitor.height : monitor.width;
+  const physH = rotated ? monitor.width : monitor.height;
+  return { width: physW / scale, height: physH / scale };
+}
+
+/**
+ * Finds the Hyprland monitor containing a window: by explicit `monitor` ID first,
+ * then by window center point against transformed logical bounds, then by largest overlap area.
+ */
+export function findWindowMonitor(
+  win: Pick<DesktopWindowInfo, "at" | "size" | "monitor">,
+  monitors: readonly DesktopMonitorInfo[],
+): DesktopMonitorInfo | undefined {
+  if (!monitors.length) return undefined;
+  if (typeof win.monitor === "number") {
+    const byId = monitors.find((m) => m.id === win.monitor);
+    if (byId) return byId;
+  }
+  const cx = win.at[0] + win.size[0] / 2;
+  const cy = win.at[1] + win.size[1] / 2;
+  const byCenter = monitors.find((m) => {
+    const { width, height } = monitorLogicalSize(m);
+    return cx >= m.x && cy >= m.y && cx < m.x + width && cy < m.y + height;
+  });
+  if (byCenter) return byCenter;
+
+  let best: DesktopMonitorInfo | undefined;
+  let bestArea = 0;
+  for (const m of monitors) {
+    const { width, height } = monitorLogicalSize(m);
+    const ox = Math.max(0, Math.min(win.at[0] + win.size[0], m.x + width) - Math.max(win.at[0], m.x));
+    const oy = Math.max(0, Math.min(win.at[1] + win.size[1], m.y + height) - Math.max(win.at[1], m.y));
+    const area = ox * oy;
+    if (area > bestArea) {
+      bestArea = area;
+      best = m;
+    }
+  }
+  return best;
+}
+
+/**
+ * Clamps a window's logical rectangle to its monitor's transformed logical bounds so `grim -g`
+ * never clips silently or shifts the capture origin on partially offscreen floating windows.
+ */
+export function clampWindowToMonitor(
+  win: Pick<DesktopWindowInfo, "at" | "size">,
+  monitor: Pick<DesktopMonitorInfo, "x" | "y" | "width" | "height" | "scale" | "transform">,
+): { x: number; y: number; width: number; height: number } | null {
+  const { width: monW, height: monH } = monitorLogicalSize(monitor);
+  const monRight = monitor.x + Math.round(monW);
+  const monBottom = monitor.y + Math.round(monH);
+  const left = Math.max(monitor.x, Math.round(win.at[0]));
+  const top = Math.max(monitor.y, Math.round(win.at[1]));
+  const right = Math.min(monRight, Math.round(win.at[0] + win.size[0]));
+  const bottom = Math.min(monBottom, Math.round(win.at[1] + win.size[1]));
+  if (right <= left || bottom <= top) return null;
+  return { x: left, y: top, width: right - left, height: bottom - top };
+}
+
+function windowNames(w: DesktopWindowInfo): string[] {
+  const out = [w.title, w.class];
+  const add = (val: string | undefined) => {
+    const clean = val?.trim();
+    if (clean && !out.includes(clean)) out.push(clean);
+  };
+  add(w.initialTitle);
+  add(w.initialClass);
+  for (const cls of w.initialClass === w.class ? [w.class] : [w.class, w.initialClass]) {
+    if (!cls) continue;
+    // Strip Chromium-family web-app prefixes (chrome-, brave-, chromium-, vivaldi-, msedge-)
+    const webApp = /^(?:chrome|brave|chromium|vivaldi|msedge|edge)-([^/]+?)__.*$/i.exec(cls);
+    if (webApp?.[1]) add(webApp[1]);
+    // Extract reverse-DNS tail alias (e.g. com.mitchellh.ghostty -> ghostty, org.mozilla.firefox -> firefox)
+    if (/^[a-z0-9-]+(?:\.[a-z0-9-]+){2,}$/i.test(cls)) {
+      const tail = cls.split(".").pop();
+      if (tail && tail.length >= 2) add(tail);
+    }
+  }
+  return out;
+}
+
+function preferVisible(matches: DesktopWindowInfo[]): DesktopWindowInfo[] {
+  if (matches.length <= 1) return matches;
+  const visible = matches.filter((w) => !w.hidden);
+  return visible.length > 0 ? visible : matches;
+}
+
+export interface DesktopWindowMatchResult {
+  match: DesktopWindowInfo | null;
+  ambiguous: DesktopWindowInfo[];
+}
+
+/**
+ * Matches a desktop window by address, exact title/class, web-app/reverse-DNS alias,
+ * substring, or fuzzy/phonetic match, preferring visible windows over hidden ones and
+ * returning ambiguous candidates when multiple windows match equally.
+ */
+export function matchDesktopWindowDetailed(
+  query: string,
+  windows: readonly DesktopWindowInfo[],
+): DesktopWindowMatchResult {
+  const trimmed = query.trim();
+  if (!trimmed || !windows.length) return { match: null, ambiguous: [] };
+  const lower = trimmed.toLowerCase();
+  const address = lower.replace(/^address:\s*/, "");
+  const exactAddr = address && windows.find((w) => w.address.toLowerCase() === address);
+  if (exactAddr) return { match: exactAddr, ambiguous: [] };
+  // A vanished handle must never fall through to a similarly named window.
+  if (address !== lower || /^(?:0x[\da-f]+|wlr:\d+)$/.test(lower) ||
+      (/^\d+$/.test(lower) && windows.some((w) => /^\d+$/.test(w.address)))) {
+    return { match: null, ambiguous: [] };
+  }
+
+  const resolveTier = (candidates: DesktopWindowInfo[]): DesktopWindowMatchResult => {
+    const narrowed = preferVisible(candidates);
+    return narrowed.length === 1 ? { match: narrowed[0], ambiguous: [] } : { match: null, ambiguous: narrowed };
+  };
+
+  const exact = windows.filter((w) => w.title.toLowerCase() === lower || w.class.toLowerCase() === lower);
+  if (exact.length) return resolveTier(exact);
+
+  // Compute aliases once for this snapshot. The same window may change title/class before the next lookup.
+  const names = new Map<DesktopWindowInfo, string[]>();
+  const aliases: DesktopWindowInfo[] = [];
+  const contains: DesktopWindowInfo[] = [];
+  for (const win of windows) {
+    const labels = windowNames(win);
+    names.set(win, labels);
+    let partial = false;
+    for (const name of labels) {
+      const folded = name.toLowerCase();
+      if (folded === lower) {
+        aliases.push(win);
+        break;
+      }
+      if (folded.includes(lower) && numbersMatch(lower, folded)) partial = true;
+    }
+    if (partial) contains.push(win);
+  }
+  if (aliases.length) return resolveTier(aliases);
+  if (contains.length) return resolveTier(contains);
+
+  const visible = windows.filter((w) => !w.hidden);
+  const pool = visible.length > 0 ? visible : windows;
+  return fuzzyMatchNameDetailed(
+    trimmed,
+    pool,
+    (w) => [...names.get(w)!, `${w.class} ${w.title}`],
+    true,
+    { strictTarget: true },
+  );
+}
+
+/**
+ * Finds an unambiguous desktop window by address, class, title, alias, or fuzzy/phonetic match.
  */
 export function matchDesktopWindow(query: string, windows: readonly DesktopWindowInfo[]): DesktopWindowInfo | null {
-  const trimmed = query.trim();
-  if (!trimmed || !windows.length) return null;
-  const exactAddr = windows.find((w) => w.address.toLowerCase() === trimmed.toLowerCase());
-  if (exactAddr) return exactAddr;
-  const lower = trimmed.toLowerCase();
-  const exact = windows.filter((w) => w.title.toLowerCase() === lower || w.class.toLowerCase() === lower);
-  if (exact.length) return exact.length === 1 ? exact[0] : null;
-  // Omarchy web apps often keep a stable initial title and a Chromium-style class as page titles change.
-  const aliases = (w: DesktopWindowInfo) => [w.initialTitle, w.initialClass, w.class.replace(/^chrome-([^/]+?)__.*$/i, "$1")]
-    .filter((name): name is string => Boolean(name)).map(name => name.toLowerCase());
-  const initial = windows.filter(w => aliases(w).includes(lower));
-  if (initial.length) return initial.length === 1 ? initial[0] : null;
-  const contains = windows.filter(w => [w.title.toLowerCase(), w.class.toLowerCase(), ...aliases(w)].some(name => name.includes(lower)));
-  if (contains.length) return contains.length === 1 ? contains[0] : null;
-  return fuzzyMatchName(trimmed, windows, (w) => [w.title, w.class, `${w.class} ${w.title}`].filter(Boolean), true);
+  return matchDesktopWindowDetailed(query, windows).match;
+}
+
+export function formatAmbiguousWindowError(query: string, ambiguous: readonly DesktopWindowInfo[]): string {
+  const list = ambiguous
+    .slice(0, 5)
+    .map((w) => `"${w.title || w.class}" [${w.class}] ws=${w.workspace || "?"} (${w.address})`)
+    .join(", ");
+  return `Multiple open windows matched "${query}": ${list}. Specify the exact title or address.`;
 }
 
 export type HyprConfigProvider = "hyprlang" | "lua";
@@ -159,7 +355,10 @@ export type HyprConfigProvider = "hyprlang" | "lua";
 export type HyprDispatchCommand =
   | { kind: "workspace"; workspace: string }
   | { kind: "focuswindow"; selector: string }
-  | { kind: "movecursor"; x: number; y: number };
+  | { kind: "movecursor"; x: number; y: number }
+  | { kind: "movetoworkspace"; workspace: string; selector?: string }
+  | { kind: "fullscreen"; mode?: 0 | 1 }
+  | { kind: "closewindow"; selector: string };
 
 /**
  * Detects whether Hyprland uses traditional hyprlang or 0.56+ Lua config/dispatch syntax
@@ -232,11 +431,40 @@ export function buildHyprDispatchArgs(mode: HyprConfigProvider, cmd: HyprDispatc
   if (mode === "lua") {
     if (cmd.kind === "workspace") return ["dispatch", `hl.dsp.focus({ workspace = ${quoteLuaString(cmd.workspace)} })`];
     if (cmd.kind === "focuswindow") return ["dispatch", `hl.dsp.focus({ window = ${quoteLuaString(cmd.selector)} })`];
+    if (cmd.kind === "movetoworkspace") {
+      const target = cmd.selector ? `${cmd.workspace},${cmd.selector}` : cmd.workspace;
+      return ["dispatch", `hl.dispatch("movetoworkspace", ${quoteLuaString(target)})`];
+    }
+    if (cmd.kind === "fullscreen") return ["dispatch", `hl.dispatch("fullscreen", ${quoteLuaString(String(cmd.mode ?? 0))})`];
+    if (cmd.kind === "closewindow") return ["dispatch", `hl.dispatch("closewindow", ${quoteLuaString(cmd.selector)})`];
     return ["dispatch", `hl.dsp.cursor.move({ x = ${Math.round(cmd.x)}, y = ${Math.round(cmd.y)} })`];
   }
   if (cmd.kind === "workspace") return ["dispatch", "workspace", cmd.workspace];
   if (cmd.kind === "focuswindow") return ["dispatch", "focuswindow", cmd.selector];
+  if (cmd.kind === "movetoworkspace") {
+    return ["dispatch", "movetoworkspace", cmd.selector ? `${cmd.workspace},${cmd.selector}` : cmd.workspace];
+  }
+  if (cmd.kind === "fullscreen") return ["dispatch", "fullscreen", String(cmd.mode ?? 0)];
+  if (cmd.kind === "closewindow") return ["dispatch", "closewindow", cmd.selector];
   return ["dispatch", "movecursor", String(Math.round(cmd.x)), String(Math.round(cmd.y))];
+}
+
+/** Generates smooth intermediate drag points (excluding `from`, ending on exact `to`). */
+export function interpolateDragPoints(
+  from: { x: number; y: number },
+  to: { x: number; y: number },
+  steps = 8,
+): Array<{ x: number; y: number }> {
+  const count = Math.max(1, Math.min(20, Math.round(steps)));
+  const points: Array<{ x: number; y: number }> = [];
+  for (let i = 1; i <= count; i += 1) {
+    const t = i / count;
+    points.push({
+      x: i === count ? Math.round(to.x) : Math.round(from.x + (to.x - from.x) * t),
+      y: i === count ? Math.round(to.y) : Math.round(from.y + (to.y - from.y) * t),
+    });
+  }
+  return points;
 }
 
 /**
@@ -279,16 +507,34 @@ const WTYPE_KEYSYM: Record<string, string> = {
   "/": "slash",
   _: "underscore",
   "-": "minus",
+  "=": "equal",
+  "+": "plus",
+  "[": "bracketleft",
+  "]": "bracketright",
+  "\\": "backslash",
+  ";": "semicolon",
+  "'": "apostrophe",
+  "`": "grave",
+  Print: "Print",
+  CapsLock: "Caps_Lock",
 };
 
 /**
  * Builds an argv list (never a shell string) for `wtype`.
- * Translates `"super"` to `wtype`'s `"logo"` modifier and punctuation chars to XKB keysym names.
+ * Translates `"super"` to `wtype`'s `"logo"` modifier, punctuation chars to XKB keysym names,
+ * and splits multiline text on `\r?\n` / `\r` into alternating `-- <line>` and `-k Return`.
  */
 export function buildWtypeArgs(mode: "type" | "key", value: string): string[] | null {
   if (mode === "type") {
-    if (!value || value.length > 2000) return null;
-    return ["--", value];
+    if (!value || value.length > 2000 || value.includes("\0")) return null;
+    if (!/[\r\n]/.test(value)) return ["--", value];
+    const lines = value.replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n");
+    const args: string[] = [];
+    for (let i = 0; i < lines.length; i += 1) {
+      if (lines[i]) args.push("--", lines[i]);
+      if (i + 1 < lines.length) args.push("-k", "Return");
+    }
+    return args.length ? args : null;
   }
   const combo = validateKeyCombo(value);
   if (!combo) return null;
@@ -346,6 +592,13 @@ const EVDEV_KEYCODE: Record<string, number> = {
   "9": 10,
   "0": 11,
   "-": 12,
+  "=": 13,
+  "[": 26,
+  "]": 27,
+  ";": 39,
+  "'": 40,
+  "`": 41,
+  "\\": 43,
   ",": 51,
   ".": 52,
   "/": 53,
@@ -354,6 +607,7 @@ const EVDEV_KEYCODE: Record<string, number> = {
   Tab: 15,
   Return: 28,
   space: 57,
+  CapsLock: 58,
   F1: 59,
   F2: 60,
   F3: 61,
@@ -366,6 +620,7 @@ const EVDEV_KEYCODE: Record<string, number> = {
   F10: 68,
   F11: 87,
   F12: 88,
+  Print: 99,
   Home: 102,
   Up: 103,
   Prior: 104,
@@ -376,6 +631,13 @@ const EVDEV_KEYCODE: Record<string, number> = {
   Next: 109,
   Insert: 110,
   Delete: 111,
+  XF86AudioMute: 113,
+  XF86AudioLowerVolume: 114,
+  XF86AudioRaiseVolume: 115,
+  XF86AudioNext: 163,
+  XF86AudioPlay: 164,
+  XF86AudioPrev: 165,
+  XF86AudioStop: 166,
 };
 
 /**
@@ -383,15 +645,15 @@ const EVDEV_KEYCODE: Record<string, number> = {
  */
 export function buildYdotoolKeyArgs(mode: "type" | "key", value: string): string[] | null {
   if (mode === "type") {
-    if (!value || value.length > 2000) return null;
+    if (!value || value.length > 2000 || value.includes("\0")) return null;
     return ["type", "--", value];
   }
   const combo = validateKeyCombo(value);
   if (!combo) return null;
   const down = combo.modifiers.map((mod) => EVDEV_MODIFIER[mod]);
-  if (combo.key === "_") {
+  if (combo.key === "_" || combo.key === "+") {
     if (!down.includes(EVDEV_MODIFIER.shift)) down.push(EVDEV_MODIFIER.shift);
-    down.push(EVDEV_KEYCODE["-"]);
+    down.push(combo.key === "_" ? EVDEV_KEYCODE["-"] : EVDEV_KEYCODE["="]);
   } else {
     const code = EVDEV_KEYCODE[combo.key];
     if (code === undefined) return null;
@@ -422,6 +684,22 @@ const DOTOOL_KEY: Record<string, string> = {
   ",": "comma",
   "/": "slash",
   "-": "minus",
+  "=": "equal",
+  "[": "leftbrace",
+  "]": "rightbrace",
+  "\\": "backslash",
+  ";": "semicolon",
+  "'": "apostrophe",
+  "`": "grave",
+  Print: "sysrq",
+  CapsLock: "capslock",
+  XF86AudioMute: "mute",
+  XF86AudioLowerVolume: "volumedown",
+  XF86AudioRaiseVolume: "volumeup",
+  XF86AudioPlay: "playpause",
+  XF86AudioNext: "nextsong",
+  XF86AudioPrev: "previoussong",
+  XF86AudioStop: "stopcd",
 };
 
 /**
@@ -429,8 +707,8 @@ const DOTOOL_KEY: Record<string, string> = {
  */
 export function buildDotoolInput(mode: "type" | "key", value: string): string | null {
   if (mode === "type") {
-    if (!value || value.length > 2000) return null;
-    const lines = value.split(/\r?\n/);
+    if (!value || value.length > 2000 || value.includes("\0")) return null;
+    const lines = value.replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n");
     const commands: string[] = [];
     for (let i = 0; i < lines.length; i += 1) {
       if (lines[i]) commands.push(`type ${lines[i]}`);
@@ -442,9 +720,9 @@ export function buildDotoolInput(mode: "type" | "key", value: string): string | 
   if (!combo) return null;
   const mods: string[] = [...combo.modifiers];
   let keyName: string;
-  if (combo.key === "_") {
+  if (combo.key === "_" || combo.key === "+") {
     if (!mods.includes("shift")) mods.push("shift");
-    keyName = "minus";
+    keyName = combo.key === "_" ? "minus" : "equal";
   } else {
     keyName = DOTOOL_KEY[combo.key] ?? combo.key.toLowerCase();
   }
@@ -559,8 +837,9 @@ export function appendComputerHint(message: string, hint: string): string {
 
 /**
  * Isolated Python 3 helper using `/dev/uinput` (`python3 -I -c <script> <op> <arg1>`),
- * emitting pointer events or a single shortcut without shell interpolation.
+ * emitting pointer events, interpolated drag, or a single shortcut without shell interpolation.
  * For "key", pass hyprctl's path and the evdev events from buildYdotoolKeyArgs.
+ * For "drag", pass JSON payload with `hyprctl`, `mode`, `sock`, and `points`.
  */
 export const UINPUT_HELPER_SCRIPT = `
 import fcntl, os, struct, sys, time
@@ -576,13 +855,13 @@ REL_X, REL_Y, REL_HWHEEL, REL_WHEEL = 0, 1, 6, 8
 
 op = sys.argv[1]
 keyboard = op == "key"
-arg = int(sys.argv[2]) if not keyboard and len(sys.argv) > 2 else 1
+arg = int(sys.argv[2]) if op in ("scroll-v", "scroll-h") and len(sys.argv) > 2 else 1
 name = "vibeforge-keyboard-" + str(os.getpid()) if keyboard else "vibeforge-pointer"
 fd = os.open("/dev/uinput", os.O_WRONLY | os.O_NONBLOCK)
 try:
     for bit in (EV_SYN, EV_KEY):
         fcntl.ioctl(fd, UI_SET_EVBIT, bit)
-    for k in (range(1, 128) if keyboard else (BTN_LEFT, BTN_RIGHT, BTN_MIDDLE)):
+    for k in (range(1, 248) if keyboard else (BTN_LEFT, BTN_RIGHT, BTN_MIDDLE)):
         fcntl.ioctl(fd, UI_SET_KEYBIT, k)
     if not keyboard:
         fcntl.ioctl(fd, UI_SET_EVBIT, EV_REL)
@@ -631,6 +910,173 @@ try:
         for _ in range(abs(arg)):
             emit(EV_REL, REL_HWHEEL, 1 if arg > 0 else -1); syn()
             time.sleep(0.015)
+    elif op == "drag":
+        import json, socket, subprocess
+        spec = json.loads(sys.argv[2])
+        hyprctl = spec.get("hyprctl")
+        mode = spec.get("mode", "hyprlang")
+        sock_path = spec.get("sock") or ""
+        points = spec.get("points") or []
+        def move_to(px, py):
+            if sock_path:
+                try:
+                    cmd = ("dispatch hl.dsp.cursor.move({ x = %d, y = %d })" % (px, py)) if mode == "lua" else ("dispatch movecursor %d %d" % (px, py))
+                    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                        s.settimeout(1.0)
+                        s.connect(sock_path)
+                        s.sendall(cmd.encode())
+                        s.recv(256)
+                    return
+                except OSError:
+                    pass
+            if hyprctl:
+                args = [hyprctl, "dispatch", "hl.dsp.cursor.move({ x = %d, y = %d })" % (px, py)] if mode == "lua" else [hyprctl, "dispatch", "movecursor", str(px), str(py)]
+                subprocess.check_call(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2)
+        emit(EV_KEY, BTN_LEFT, 1); syn()
+        try:
+            time.sleep(0.02)
+            for pt in points:
+                move_to(int(pt[0]), int(pt[1]))
+                time.sleep(0.012)
+        finally:
+            emit(EV_KEY, BTN_LEFT, 0); syn()
+finally:
+    try:
+        fcntl.ioctl(fd, UI_DEV_DESTROY)
+    except OSError:
+        pass
+    os.close(fd)
+`.trim();
+
+/**
+ * Persistent idle-timed `/dev/uinput` worker (`python3 -I -c <script> <idleSeconds>`).
+ * Keeps one virtual pointer+keyboard device alive across sequential actions (eliminating ~150ms
+ * per-click setup latency), supports click/double-click/right-click/scroll/drag/key over JSON lines,
+ * auto-closes after idle timeout, and atomically releases buttons via `UI_DEV_DESTROY` on exit/crash.
+ */
+export const UINPUT_POOLED_HELPER_SCRIPT = `
+import fcntl, json, os, select, signal, socket, struct, subprocess, sys, time
+UI_SET_EVBIT = 0x40045564
+UI_SET_KEYBIT = 0x40045565
+UI_SET_RELBIT = 0x40045566
+UI_DEV_SETUP = 0x405c5503
+UI_DEV_CREATE = 0x5501
+UI_DEV_DESTROY = 0x5502
+EV_SYN, EV_KEY, EV_REL = 0, 1, 2
+BTN_LEFT, BTN_RIGHT, BTN_MIDDLE = 0x110, 0x111, 0x112
+REL_X, REL_Y, REL_HWHEEL, REL_WHEEL = 0, 1, 6, 8
+
+idle_s = float(sys.argv[1]) if len(sys.argv) > 1 else 15.0
+name = "vibeforge-uinput-" + str(os.getpid())
+stop = False
+def on_term(_sig, _frame):
+    global stop
+    stop = True
+signal.signal(signal.SIGTERM, on_term)
+signal.signal(signal.SIGINT, on_term)
+
+fd = os.open("/dev/uinput", os.O_WRONLY | os.O_NONBLOCK)
+try:
+    for bit in (EV_SYN, EV_KEY, EV_REL):
+        fcntl.ioctl(fd, UI_SET_EVBIT, bit)
+    for k in range(1, 248):
+        fcntl.ioctl(fd, UI_SET_KEYBIT, k)
+    for b in (BTN_LEFT, BTN_RIGHT, BTN_MIDDLE):
+        fcntl.ioctl(fd, UI_SET_KEYBIT, b)
+    for r in (REL_X, REL_Y, REL_HWHEEL, REL_WHEEL):
+        fcntl.ioctl(fd, UI_SET_RELBIT, r)
+    setup = struct.pack("=HHHH80sI", 0x03, 0x1234, 0x5678, 1, name.encode(), 0)
+    fcntl.ioctl(fd, UI_DEV_SETUP, setup)
+    fcntl.ioctl(fd, UI_DEV_CREATE)
+    time.sleep(0.06)
+
+    def emit(t, c, v):
+        os.write(fd, struct.pack("=qqHHi", 0, 0, t, c, v))
+    def syn():
+        emit(EV_SYN, 0, 0)
+    def move_to(px, py, hyprctl, mode, sock_path):
+        if sock_path:
+            try:
+                cmd = ("dispatch hl.dsp.cursor.move({ x = %d, y = %d })" % (px, py)) if mode == "lua" else ("dispatch movecursor %d %d" % (px, py))
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                    s.settimeout(1.0)
+                    s.connect(sock_path)
+                    s.sendall(cmd.encode())
+                    s.recv(256)
+                return
+            except OSError:
+                pass
+        if hyprctl:
+            args = [hyprctl, "dispatch", "hl.dsp.cursor.move({ x = %d, y = %d })" % (px, py)] if mode == "lua" else [hyprctl, "dispatch", "movecursor", str(px), str(py)]
+            subprocess.check_call(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2)
+
+    sys.stdout.write("READY\\n")
+    sys.stdout.flush()
+
+    stdin_fd = sys.stdin.fileno()
+    buf = b""
+    while not stop:
+        rlist, _, _ = select.select([stdin_fd], [], [], idle_s)
+        if not rlist:
+            break
+        chunk = os.read(stdin_fd, 65536)
+        if not chunk:
+            break
+        buf += chunk
+        while b"\\n" in buf:
+            line, buf = buf.split(b"\\n", 1)
+            if not line.strip():
+                continue
+            try:
+                req = json.loads(line.decode("utf-8"))
+                op = req.get("op", "")
+                if op == "close":
+                    stop = True
+                    break
+                elif op in ("click", "double-click", "right-click"):
+                    btn = BTN_RIGHT if op == "right-click" else BTN_LEFT
+                    count = 2 if op == "double-click" else 1
+                    for i in range(count):
+                        emit(EV_KEY, btn, 1); syn()
+                        time.sleep(0.02)
+                        emit(EV_KEY, btn, 0); syn()
+                        if i + 1 < count:
+                            time.sleep(0.05)
+                elif op == "scroll-v":
+                    amt = int(req.get("arg", 1))
+                    for _ in range(abs(amt)):
+                        emit(EV_REL, REL_WHEEL, 1 if amt > 0 else -1); syn()
+                        time.sleep(0.012)
+                elif op == "scroll-h":
+                    amt = int(req.get("arg", 1))
+                    for _ in range(abs(amt)):
+                        emit(EV_REL, REL_HWHEEL, 1 if amt > 0 else -1); syn()
+                        time.sleep(0.012)
+                elif op == "key":
+                    for ev in req.get("events", []):
+                        code, state = map(int, ev.split(":"))
+                        emit(EV_KEY, code, state); syn()
+                        time.sleep(0.012)
+                elif op == "drag":
+                    hyprctl = req.get("hyprctl")
+                    mode = req.get("mode", "hyprlang")
+                    sock_path = req.get("sock") or ""
+                    points = req.get("points") or []
+                    emit(EV_KEY, BTN_LEFT, 1); syn()
+                    try:
+                        time.sleep(0.02)
+                        for pt in points:
+                            move_to(int(pt[0]), int(pt[1]), hyprctl, mode, sock_path)
+                            time.sleep(0.012)
+                    finally:
+                        emit(EV_KEY, BTN_LEFT, 0); syn()
+                else:
+                    raise RuntimeError("Unknown op: " + str(op))
+                sys.stdout.write("OK\\n")
+                sys.stdout.flush()
+            except Exception as exc:
+                sys.stdout.write("ERR:" + str(exc).replace("\\n", " ") + "\\n")
+                sys.stdout.flush()
 finally:
     try:
         fcntl.ioctl(fd, UI_DEV_DESTROY)

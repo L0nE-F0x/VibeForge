@@ -402,6 +402,16 @@ export class TeamService extends ServiceCore {
     this.orchestrator.onCall = heard;
   }
 
+  /** Receives completed top-level `"say"` strings mid-stream so active voice calls can pre-synthesize Piper audio. */
+  orchestratorEarlySay(listener: ((say: string) => void) | null): void {
+    this.orchestrator.onEarlySay = listener;
+  }
+
+  /** Registers a privacy-safe numeric-only voice metrics provider for VibyDiagnostics. */
+  orchestratorVoiceMetrics(provider: (() => import("./service/orchestrator-diagnostics.js").VibyVoiceMetrics | null) | null): void {
+    this.orchestrator.voiceMetricsProvider = provider;
+  }
+
   orchestratorModels(engineId: string): Promise<string[]> {
     return this.orchestrator.listModels(engineId);
   }

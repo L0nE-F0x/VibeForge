@@ -2442,6 +2442,7 @@ export const en = {
   "core.orchComputerBounds": "That point is outside the captured area.",
   "core.orchComputerNoWindow": "No open window matched that name.",
   "core.orchComputerNoSurface": "That view is not open right now.",
+  "core.orchComputerNoElement": "No captured element matched id:{id}. Take a fresh screenshot first.",
   "core.orchComputerMissingTool": "Desktop {action} failed: {detail}. {hint}",
   "core.updateNoDigest": "This release has no verified SHA-256 checksum from GitHub, so VibeForge refused to run its installer.",
   "core.updateVerifyFailed": "Could not verify this release's SHA-256 checksum ({detail}), so VibeForge refused to run its installer.",

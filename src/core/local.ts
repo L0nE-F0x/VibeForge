@@ -17,7 +17,7 @@ import {
   type LocalServerKind,
   type LocalServerProbe,
 } from "../shared/local.js";
-import { extractEarlySay } from "../shared/orchestrator-repair.js";
+import { extractEarlySayFromJsonText } from "../shared/orchestrator-repair.js";
 import type { Engine, EngineRow, LocalHarness, LocalSettings } from "./types.js";
 
 export {
@@ -93,9 +93,36 @@ export function stripThinkTags(text: string): string {
 }
 
 function readyEarlySay(rawContent: string): string | null {
-  const clean = stripThinkTags(rawContent).replace(/^```(?:json)?\s*/i, "").trimStart();
-  if (!clean.startsWith("{")) return null;
-  return extractEarlySay(clean);
+  const clean = stripThinkTags(rawContent);
+  if (!clean.includes("{")) return null;
+  return extractEarlySayFromJsonText(clean);
+}
+
+type LocalFormatMode = "json_schema" | "json_object" | "none";
+
+interface LocalCapabilityEntry {
+  formatMode: LocalFormatMode;
+  supportsImages: boolean;
+}
+
+const LOCAL_CAPABILITY_CACHE_LIMIT = 64;
+const localCapabilityCache = new Map<string, LocalCapabilityEntry>();
+
+function localCapabilityKey(url: string, model: string): string {
+  return `${normalizeLocalUrl(url)}\0${model}`;
+}
+
+function setLocalCapability(key: string, entry: LocalCapabilityEntry): void {
+  if (localCapabilityCache.has(key)) localCapabilityCache.delete(key);
+  localCapabilityCache.set(key, entry);
+  if (localCapabilityCache.size > LOCAL_CAPABILITY_CACHE_LIMIT) {
+    const oldest = localCapabilityCache.keys().next().value;
+    if (oldest !== undefined) localCapabilityCache.delete(oldest);
+  }
+}
+
+export function clearLocalCapabilityCache(): void {
+  localCapabilityCache.clear();
 }
 
 function positiveInt(value: unknown): number | null {
@@ -488,6 +515,15 @@ export interface LocalHistoryStep {
   target?: string;
   prompt?: string;
   asked?: string;
+  state?: string;
+  result?: string | null;
+  error?: string | null;
+}
+
+export interface LocalHistoryCheck {
+  kind?: string;
+  label?: string;
+  summary?: string;
 }
 
 export interface LocalHistoryTurn {
@@ -496,6 +532,7 @@ export interface LocalHistoryTurn {
   note?: unknown;
   problem?: unknown;
   steps?: ReadonlyArray<LocalHistoryStep>;
+  checks?: ReadonlyArray<LocalHistoryCheck>;
 }
 
 const MAX_LOCAL_HISTORY_TURNS = 12;
@@ -510,7 +547,7 @@ export function buildLocalBrainMessages(
 ): LocalChatMessage[] {
   const messages: LocalChatMessage[] = [{ role: "system", content: rules }];
   const recent = history
-    .filter((turn) => !turn.note && !turn.problem && (turn.text.trim() || turn.steps?.length))
+    .filter((turn) => !turn.note && !turn.problem && (turn.text.trim() || turn.steps?.length || turn.checks?.length))
     .slice(-MAX_LOCAL_HISTORY_TURNS);
 
   for (const turn of recent) {
@@ -526,10 +563,21 @@ export function buildLocalBrainMessages(
       ...(step.branch ? { branch: step.branch } : {}),
       ...(step.target ? { target: step.target } : {}),
       ...(step.prompt ? { prompt: step.prompt.slice(0, 120) } : {}),
+      ...(step.state ? { state: step.state } : {}),
+      ...(step.result ? { result: step.result.slice(0, 160) } : {}),
+      ...(step.error ? { error: step.error.slice(0, 160) } : {}),
     }));
+    const checkSummaries = (turn.checks ?? [])
+      .slice(-4)
+      .map((c) => `${c.label || c.kind || "check"}: ${(c.summary ?? "").slice(0, 140)}`)
+      .filter((s) => !s.endsWith(": "));
     messages.push({
       role: "assistant",
-      content: JSON.stringify({ say: turn.text, steps: summarySteps }),
+      content: JSON.stringify({
+        say: turn.text,
+        steps: summarySteps,
+        ...(checkSummaries.length ? { checks: checkSummaries } : {}),
+      }),
     });
   }
 
@@ -736,23 +784,34 @@ export async function runLocalBrain(req: LocalBrainRequest, fetchFn: typeof fetc
   };
 
   try {
-    let activeMessages = req.messages;
-    let attempt = await postTurn(activeMessages, "json_schema");
+    const capKey = localCapabilityKey(req.url, req.model);
+    const cached = localCapabilityCache.get(capKey);
+    let supportsImages = cached?.supportsImages ?? true;
+    let activeMessages = !supportsImages && hasImages(req.messages) ? stripMessageImages(req.messages) : req.messages;
+    const modes: LocalFormatMode[] =
+      cached?.formatMode === "none"
+        ? ["none"]
+        : cached?.formatMode === "json_object"
+          ? ["json_object", "none"]
+          : ["json_schema", "json_object", "none"];
+    let usedMode: LocalFormatMode = modes[0];
+    let attempt = await postTurn(activeMessages, usedMode);
     if (!attempt.ok && canFallbackStatus(attempt.status, attempt.error)) {
       if (hasImages(activeMessages) && isImageError(attempt.error)) {
+        supportsImages = false;
         activeMessages = stripMessageImages(activeMessages);
-        attempt = await postTurn(activeMessages, "json_schema");
+        attempt = await postTurn(activeMessages, usedMode);
       }
-      if (!attempt.ok && canFallbackStatus(attempt.status, attempt.error)) {
-        attempt = await postTurn(activeMessages, "json_object");
-      }
-      if (!attempt.ok && canFallbackStatus(attempt.status, attempt.error)) {
-        attempt = await postTurn(activeMessages, "none");
+      for (const nextMode of modes.slice(1)) {
+        if (attempt.ok || !canFallbackStatus(attempt.status, attempt.error)) break;
+        usedMode = nextMode;
+        attempt = await postTurn(activeMessages, nextMode);
       }
     }
     if (!attempt.ok) {
       return { code: 1, stdout: "", stderr: attempt.error, timedOut: false };
     }
+    setLocalCapability(capKey, { formatMode: usedMode, supportsImages });
     const clean = stripThinkTags(attempt.content);
     return { code: 0, stdout: clean, stderr: "", timedOut: false };
   } catch (err) {

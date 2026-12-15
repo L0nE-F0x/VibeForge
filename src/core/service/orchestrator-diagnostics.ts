@@ -27,6 +27,15 @@ export interface VibyTurnMetric {
   errorKind?: string;
 }
 
+/** Privacy-safe numeric/status metrics for voice pipeline diagnostics (never contains transcripts or audio). */
+export interface VibyVoiceMetrics {
+  sttMs: number | null;
+  sttVia: string | null;
+  ttsFirstAudioMs: number | null;
+  vadActive: boolean;
+  echoCancelActive: boolean;
+}
+
 export interface VibyDiagnosticsSummary {
   totalTurns: number;
   errorCount: number;
@@ -36,6 +45,7 @@ export interface VibyDiagnosticsSummary {
   avgPlannerMs: number;
   p95TotalMs: number;
   recent: VibyTurnMetric[];
+  voice?: VibyVoiceMetrics | null;
 }
 
 const ERROR_OUTCOMES = new Set<VibyTurnOutcome>(["timeout", "failed", "noEngine", "signIn", "unreadable"]);
@@ -47,6 +57,7 @@ const ERROR_OUTCOMES = new Set<VibyTurnOutcome>(["timeout", "failed", "noEngine"
  */
 export class VibyDiagnostics {
   private entries: VibyTurnMetric[] = [];
+  private voiceMetrics: VibyVoiceMetrics | null = null;
 
   constructor(private readonly cap = 40) {}
 
@@ -55,14 +66,47 @@ export class VibyDiagnostics {
     if (this.entries.length > this.cap) this.entries.splice(0, this.entries.length - this.cap);
   }
 
+  /** Store latest privacy-safe numeric-only voice metrics snapshot (never transcripts or audio). */
+  setVoiceMetrics(metrics: VibyVoiceMetrics | null): void {
+    if (!metrics) {
+      this.voiceMetrics = null;
+      return;
+    }
+    this.voiceMetrics = {
+      sttMs: typeof metrics.sttMs === "number" && Number.isFinite(metrics.sttMs) ? Math.max(0, Math.round(metrics.sttMs)) : null,
+      sttVia: typeof metrics.sttVia === "string" && metrics.sttVia.trim() ? metrics.sttVia.trim().slice(0, 32) : null,
+      ttsFirstAudioMs:
+        typeof metrics.ttsFirstAudioMs === "number" && Number.isFinite(metrics.ttsFirstAudioMs)
+          ? Math.max(0, Math.round(metrics.ttsFirstAudioMs))
+          : null,
+      vadActive: Boolean(metrics.vadActive),
+      echoCancelActive: Boolean(metrics.echoCancelActive),
+    };
+  }
+
+  getVoiceMetrics(): VibyVoiceMetrics | null {
+    return this.voiceMetrics ? { ...this.voiceMetrics } : null;
+  }
+
   recent(limit = this.cap): VibyTurnMetric[] {
     return this.entries.slice(-Math.max(1, limit));
   }
 
   summary(): VibyDiagnosticsSummary {
     const totalTurns = this.entries.length;
+    const voice = this.getVoiceMetrics();
     if (!totalTurns) {
-      return { totalTurns: 0, errorCount: 0, warmHits: 0, repairs: 0, avgTotalMs: 0, avgPlannerMs: 0, p95TotalMs: 0, recent: [] };
+      return {
+        totalTurns: 0,
+        errorCount: 0,
+        warmHits: 0,
+        repairs: 0,
+        avgTotalMs: 0,
+        avgPlannerMs: 0,
+        p95TotalMs: 0,
+        recent: [],
+        ...(voice ? { voice } : {}),
+      };
     }
     let errorCount = 0;
     let warmHits = 0;
@@ -93,18 +137,34 @@ export class VibyDiagnostics {
       avgPlannerMs: plannerSamples ? Math.round(sumPlanner / plannerSamples) : 0,
       p95TotalMs: Math.round(totals[p95Idx] ?? 0),
       recent: this.recent(8),
+      ...(voice ? { voice } : {}),
     };
   }
 
-  formatSummary(extra?: { warmActive?: boolean; cachedContext?: boolean; activeWaits?: number }): string {
+  format(extra?: { warmActive?: boolean; cachedContext?: boolean; activeWaits?: number; voice?: VibyVoiceMetrics | null }): string {
+    return this.formatSummary(extra);
+  }
+
+  formatSummary(extra?: { warmActive?: boolean; cachedContext?: boolean; activeWaits?: number; voice?: VibyVoiceMetrics | null }): string {
     const stats = this.summary();
+    const voice = extra?.voice !== undefined ? extra.voice : this.voiceMetrics;
+    const voiceBits = voice
+      ? [
+          voice.sttMs !== null ? `STT ${Math.round(voice.sttMs)}ms${voice.sttVia ? ` (${voice.sttVia})` : ""}` : voice.sttVia ? `STT ${voice.sttVia}` : "",
+          voice.ttsFirstAudioMs !== null ? `TTS first audio ${Math.round(voice.ttsFirstAudioMs)}ms` : "",
+          `VAD ${voice.vadActive ? "on" : "off"}`,
+          `AEC ${voice.echoCancelActive ? "on" : "off"}`,
+        ].filter(Boolean)
+      : [];
+    const voiceLine = voiceBits.length ? `Voice: ${voiceBits.join(" · ")}` : "";
     const stateBits = [
       extra?.warmActive ? "warm planner ready" : "warm planner idle",
       extra?.cachedContext ? "context cached" : "context cold",
       ...(extra?.activeWaits ? [`${extra.activeWaits} chained wait(s)`] : []),
     ];
     if (!stats.totalTurns) {
-      return `Viby diagnostics: no recorded turns yet (${stateBits.join(" · ")}).`;
+      const base = `Viby diagnostics: no recorded turns yet (${stateBits.join(" · ")}).`;
+      return voiceLine ? `${base}\n${voiceLine}` : base;
     }
     const header = `Viby diagnostics (${stats.totalTurns} turn${stats.totalTurns === 1 ? "" : "s"} · ${stats.errorCount} issue${stats.errorCount === 1 ? "" : "s"} · avg ${stats.avgTotalMs}ms · p95 ${stats.p95TotalMs}ms · planner avg ${stats.avgPlannerMs}ms · warm ${stats.warmHits} · repairs ${stats.repairs} · ${stateBits.join(" · ")})`;
     const lines = stats.recent.slice(-5).map((m) => {
@@ -114,7 +174,7 @@ export class VibyDiagnostics {
       const timing = typeof m.plannerMs === "number" ? `${m.totalMs}ms (context ${m.contextMs ?? 0}ms, plan ${m.plannerMs}ms, calls ${m.plannerCalls ?? 1})` : `${m.totalMs}ms`;
       return `- ${m.at} [${m.source}] ${who}: ${m.outcome} in ${timing}${flags.length ? ` (${flags.join(", ")})` : ""}${kinds}`;
     });
-    return [header, ...lines].join("\n");
+    return [header, ...(voiceLine ? [voiceLine] : []), ...lines].join("\n");
   }
 }
 

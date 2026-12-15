@@ -1,15 +1,55 @@
-import { GitBranch, Network, Pencil, Play, X } from "lucide-react";
+import { AlertTriangle, GitBranch, Network, Pencil, Play, X } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import type { Engine, OrchestratorStep, OrchestratorTurn, StepIssue, StepPatch } from "../../../shared/api.js";
+import {
+  computerTargetId,
+  describeComputerStep,
+  isReadOnlyComputerAction,
+  normalizeComputerAction,
+  parseComputerCoordinates,
+  parseComputerDrag,
+  parseComputerLabel,
+  parseComputerSurface,
+  type ComputerSurface,
+} from "../../../shared/computer-use.js";
 import { cleanModel, launchKind, type PlannerModel, startEffort, startEfforts, takesModel } from "../../../shared/launch-options.js";
 import { copySetupChange, type CopySetupChange } from "../../../shared/copy-setup.js";
-import { KNOWN_MODELS, plannedId, stepIssue, withModels, withPlannedWorkspaces, type SettingsDetail } from "../../../shared/orchestrator.js";
+import {
+  classifyStepRisk,
+  keySequenceFor,
+  KNOWN_MODELS,
+  parseOptions,
+  plannedId,
+  stepIssue,
+  withModels,
+  withPlannedWorkspaces,
+  type PlanContext,
+  type SettingsDetail,
+} from "../../../shared/orchestrator.js";
 import { call, useEngines, useLive, useOrchestrator, useWorkspaces } from "../../api.js";
 import { tipProps } from "../../components/Tooltip.js";
 import { Button, Chip, Select } from "../../components/ui.js";
 import { useT, type Key } from "../../i18n/index.js";
 import { useAction } from "../../state.js";
 import { issueKey, otherStepKey, sessionLabel, shortBranch, usePlanContext } from "./shared.js";
+
+const SURFACE_BADGE: Record<ComputerSurface, string> = {
+  desktop: "Desktop",
+  browser: "Browser",
+  app: "App",
+};
+
+/** Whether a pending step warrants caution/warning styling on the confirmation card. */
+export function isCautionStep(step: OrchestratorStep, context: PlanContext | null = null): boolean {
+  if (classifyStepRisk(step, context).risk === "high") return true;
+  if (step.kind === "discard" || step.kind === "stop" || step.kind === "shell") return true;
+  if (step.kind === "web" && step.action === "fetch") return true;
+  if (step.kind === "computer") {
+    const action = normalizeComputerAction(step.action || step.prompt);
+    return !isReadOnlyComputerAction(action);
+  }
+  return false;
+}
 
 export function WaitingConfirm({ turn, callOn }: { turn: OrchestratorTurn; callOn: boolean }) {
   const t = useT();
@@ -19,15 +59,22 @@ export function WaitingConfirm({ turn, callOn }: { turn: OrchestratorTurn; callO
   const [run, running] = useAction(async () => call("orchestrator.run", turn.id), t("orch.failed"));
   const [cancel] = useAction(async () => call("orchestrator.cancel", turn.id), t("orch.failed"));
   const blocked = ready ? steps.filter((step) => stepIssue(step, context)).length : 0;
+  const hasCaution = useMemo(() => steps.some((step) => isCautionStep(step, ready ? context : null)), [steps, ready, context]);
   const [editing, setEditing] = useState(false);
   const showEditor = editing || blocked > 0;
 
   return (
     <div className="viby-confirm">
+      {(turn.fromReading || hasCaution) && (
+        <div className="viby-confirm-foot" style={{ borderTop: 0, borderBottom: "1px solid var(--line)" }}>
+          <AlertTriangle size={13} className="orch-warn" style={{ flex: "none" }} />
+          <span className="orch-warn grow">{turn.fromReading ? t("core.orchConfirmedRead") : t("orch.riskHighTitle")}</span>
+        </div>
+      )}
       {!showEditor ? (
         <div className="viby-confirm-summary">
           {steps.map((step) => (
-            <PendingStepSummary key={step.id} step={step} />
+            <PendingStepSummary key={step.id} step={step} context={ready ? context : null} />
           ))}
         </div>
       ) : (
@@ -59,7 +106,103 @@ export function WaitingConfirm({ turn, callOn }: { turn: OrchestratorTurn; callO
   );
 }
 
-function PendingStepSummary({ step }: { step: OrchestratorStep }) {
+/**
+ * Structured inline preview rows for computer, shell, key, tell, and web steps so exact payloads
+ * are visible before Go. `withPrompt` false omits the editable prompt/key/window value already
+ * shown inside `PromptBox` while keeping target and flag rows visible.
+ */
+export function StepPreviewLines({ step, withPrompt = true }: { step: OrchestratorStep; withPrompt?: boolean }) {
+  const t = useT();
+  const rows: Array<{ key: string; label: string; value: string; mono: boolean }> = [];
+
+  if (step.kind === "computer") {
+    const action = normalizeComputerAction(step.action || step.prompt);
+    const id = computerTargetId(step.target);
+    const parsedLabel = parseComputerLabel(step.target, step.options);
+    const drag = action === "drag" ? parseComputerDrag(step.target || step.prompt) : null;
+    const coords = !drag ? parseComputerCoordinates(step.target || step.prompt) : null;
+
+    if (drag) {
+      rows.push({ key: "drag", label: "Target", value: `(${drag.fromX}, ${drag.fromY}) → (${drag.toX}, ${drag.toY})`, mono: true });
+    } else if (id !== null) {
+      rows.push({ key: "id", label: "Target", value: `[#${id}]`, mono: true });
+    } else if (parsedLabel) {
+      const extras = [
+        parsedLabel.nth !== undefined ? `#${parsedLabel.nth}` : "",
+        parsedLabel.near ? `near ${parsedLabel.near}` : "",
+        parsedLabel.pos ? parsedLabel.pos : "",
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      rows.push({ key: "label", label: "Target", value: extras ? `“${parsedLabel.label}” (${extras})` : `“${parsedLabel.label}”`, mono: false });
+    } else if (coords) {
+      rows.push({ key: "coords", label: "Target", value: `(${coords.x}, ${coords.y})`, mono: true });
+    } else if (
+      (action === "focus-window" && withPrompt) ||
+      action === "close-window" ||
+      action === "move-window-workspace" ||
+      action === "toggle-fullscreen"
+    ) {
+      const win = (step.target || step.prompt || "").trim();
+      if (win) rows.push({ key: "window", label: "Target", value: win, mono: false });
+    }
+
+    if (action === "type") {
+      // Never truncate desktop text input on the confirmation card.
+      if (withPrompt && step.prompt) rows.push({ key: "type", label: t("orch.prompt"), value: step.prompt, mono: true });
+      const opts = parseOptions(step.options);
+      const flags = [opts.bool("clear") ? "clear=true" : "", opts.bool("submit") ? "submit=true" : ""].filter(Boolean);
+      if (flags.length) rows.push({ key: "opts", label: t("orch.detail.args"), value: flags.join(", "), mono: true });
+    } else if (action === "key") {
+      const combo = (step.prompt || step.target || "").trim();
+      if (withPrompt && combo) rows.push({ key: "key", label: t("orch.key"), value: combo, mono: true });
+    } else if (action === "scroll") {
+      const dir = (step.prompt || step.target || "").trim();
+      if (dir) rows.push({ key: "scroll", label: "Scroll", value: dir, mono: true });
+    } else if (action === "move-window-workspace") {
+      const ws = (step.prompt || parseOptions(step.options).str("workspace") || "").trim();
+      if (ws) rows.push({ key: "ws", label: t("orch.workspace"), value: ws, mono: true });
+    } else if (action === "wait") {
+      const dur = (step.prompt || step.target || "500ms").trim();
+      if (dur) rows.push({ key: "wait", label: "Wait", value: dur, mono: true });
+    }
+  } else if (step.kind === "shell") {
+    if (step.prompt.trim()) rows.push({ key: "cmd", label: t("orch.detail.command"), value: step.prompt, mono: true });
+  } else if (step.kind === "key") {
+    if (step.prompt.trim()) {
+      const seq = keySequenceFor(step.prompt);
+      const value = seq && seq.label.toLowerCase() !== step.prompt.trim().toLowerCase() ? `${step.prompt} (${seq.label})` : step.prompt;
+      rows.push({ key: "key", label: t("orch.key"), value, mono: true });
+    }
+  } else if (step.kind === "tell") {
+    if (step.prompt.trim()) rows.push({ key: "tell", label: t("orch.prompt"), value: step.prompt, mono: false });
+  } else if (step.kind === "web") {
+    const isFetch = (step.action || "").trim().toLowerCase() === "fetch";
+    const urlOrQuery = (isFetch ? step.target || step.prompt : step.prompt || step.target).trim();
+    if (urlOrQuery) {
+      rows.push({
+        key: "web",
+        label: isFetch ? t("orch.detail.address") : t("orch.webSearch"),
+        value: urlOrQuery,
+        mono: true,
+      });
+    }
+  }
+
+  if (!rows.length) return null;
+  return (
+    <dl className="orch-copy-setup">
+      {rows.map((row) => (
+        <div key={row.key}>
+          <dt>{row.label}</dt>
+          <dd className={row.mono ? "mono" : undefined}>{row.value}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+export function PendingStepSummary({ step, context = null }: { step: OrchestratorStep; context?: PlanContext | null }) {
   const t = useT();
   const engines = useEngines().data ?? [];
   const workspaces = useWorkspaces().data?.workspaces ?? [];
@@ -92,6 +235,14 @@ function PendingStepSummary({ step }: { step: OrchestratorStep }) {
     text = `${t(otherStepKey(step))} · ${step.name || step.asked || ""}`;
   } else if (step.kind === "tell") {
     text = `${t("orch.tell")} · ${sessionLabel(target, workspaces) || step.asked}`;
+  } else if (step.kind === "shell") {
+    text = [t("orch.shell"), workspace?.name || step.asked].filter(Boolean).join(" · ");
+  } else if (step.kind === "key") {
+    text = [t("orch.key"), sessionLabel(target, workspaces) || step.asked].filter(Boolean).join(" · ");
+  } else if (step.kind === "web") {
+    text = [t(otherStepKey(step)), step.asked].filter(Boolean).join(" · ");
+  } else if (step.kind === "computer") {
+    text = `${t("orch.computer")} · ${describeComputerStep(step)}`;
   } else if (
     step.kind === "agent" ||
     step.kind === "skill" ||
@@ -102,7 +253,6 @@ function PendingStepSummary({ step }: { step: OrchestratorStep }) {
     step.kind === "talk" ||
     step.kind === "verify" ||
     step.kind === "memory" ||
-    step.kind === "computer" ||
     // A setting says what it changes, not only the name it carries ("Settings · CLI · Claude Code (claude)").
     step.kind === "settings"
   ) {
@@ -113,9 +263,21 @@ function PendingStepSummary({ step }: { step: OrchestratorStep }) {
 
   const copySetup = copySetupChange(step);
   const details = step.details ?? [];
+  const hasPreview =
+    step.kind === "computer" ||
+    (step.kind === "shell" && Boolean(step.prompt.trim())) ||
+    (step.kind === "key" && Boolean(step.prompt.trim())) ||
+    (step.kind === "tell" && Boolean(step.prompt.trim())) ||
+    (step.kind === "web" && Boolean((step.target || step.prompt).trim()));
+  const caution = isCautionStep(step, context);
+  const surfaceBadge = step.kind === "computer" ? SURFACE_BADGE[parseComputerSurface(step.options, step.target)] : null;
+
   return (
-    <div className={`viby-pending-item${copySetup || details.length ? " wide" : ""}`}>
-      <Chip tone="accent">{text}</Chip>
+    <div className={`viby-pending-item${copySetup || details.length || hasPreview ? " wide" : ""}`}>
+      {surfaceBadge && <Chip tone="info">{surfaceBadge}</Chip>}
+      <Chip tone={caution ? "warn" : "accent"} icon={caution ? AlertTriangle : undefined}>
+        {text}
+      </Chip>
       {step.kind === "start" && step.swarm && (
         <span className="chip" {...tipProps(t("orch.swarmTip"))}>
           <Network size={11} />
@@ -127,6 +289,7 @@ function PendingStepSummary({ step }: { step: OrchestratorStep }) {
       ) : null}
       {copySetup && <CopySetupLines change={copySetup} />}
       <SettingsDetailLines details={details} />
+      {hasPreview && <StepPreviewLines step={step} />}
     </div>
   );
 }
@@ -192,7 +355,7 @@ export function SettingsDetailLines({ details }: { details: SettingsDetail[] }) 
   );
 }
 
-function EditableStepRow({
+export function EditableStepRow({
   turnId,
   step,
   plan,
@@ -220,8 +383,19 @@ function EditableStepRow({
   const target = live.find((item) => item.ptyId === step.target);
   const targetCopy = copies.find((item) => item.id === step.target);
 
+  const computerAction = step.kind === "computer" ? normalizeComputerAction(step.action || step.prompt) : null;
+  const computerSurface = step.kind === "computer" ? SURFACE_BADGE[parseComputerSurface(step.options, step.target)] : null;
+
   let controls: ReactNode;
-  if (step.kind === "workspace" && (!step.action || step.action === "create")) {
+  if (step.kind === "computer") {
+    controls = (
+      <div className="orch-step-line">
+        <strong>{t("orch.computer")}</strong>
+        {computerSurface && <Chip tone="info">{computerSurface}</Chip>}
+        <span className="truncate">{describeComputerStep(step)}</span>
+      </div>
+    );
+  } else if (step.kind === "workspace" && (!step.action || step.action === "create")) {
     controls = (
       <div className="orch-step-line">
         <strong>{t("orch.makeWorkspace")}</strong>
@@ -327,8 +501,10 @@ function EditableStepRow({
   }
 
   const copySetup = copySetupChange(step);
+  const computerEditable = step.kind === "computer" && (computerAction === "type" || computerAction === "key" || computerAction === "focus-window");
   const showPromptBox =
     Boolean(copySetup) ||
+    computerEditable ||
     step.kind === "start" ||
     step.kind === "tell" ||
     step.kind === "shell" ||
@@ -340,19 +516,35 @@ function EditableStepRow({
     (step.kind === "skill" && (step.action === "create" || step.action === "edit")) ||
     (step.kind === "chat" && (step.action === "create" || step.action === "send"));
 
+  const promptValue =
+    computerEditable && computerAction === "focus-window"
+      ? step.target || step.prompt
+      : computerEditable && computerAction === "key"
+        ? step.prompt || step.target
+        : step.prompt;
+  const promptMono = Boolean(copySetup) || step.kind === "shell" || (computerEditable && (computerAction === "type" || computerAction === "key"));
+
   return (
     <div className={`orch-step${issue ? " has-issue" : ""}`}>
       <div className="vstack grow" style={{ gap: 6, minWidth: 0 }}>
         {controls}
         {copySetup && <CopySetupLines change={copySetup} withCommand={false} />}
         <SettingsDetailLines details={step.details ?? []} />
+        {step.kind === "computer" && <StepPreviewLines step={step} withPrompt={!computerEditable} />}
         {showPromptBox && (
           <PromptBox
-            value={step.prompt}
-            label={copySetup ? t("orch.copyCommand") : t("orch.prompt")}
-            mono={Boolean(copySetup)}
+            value={promptValue}
+            label={copySetup ? t("orch.copyCommand") : computerAction === "key" ? t("orch.key") : t("orch.prompt")}
+            mono={promptMono}
             placeholder={copySetup ? t("orch.copyCommandUnchanged") : step.kind === "start" || step.kind === "shell" ? t("orch.promptEmpty") : undefined}
-            onDone={(prompt) => prompt !== step.prompt && void edit({ prompt })}
+            onDone={(next) => {
+              if (next === promptValue) return;
+              if (computerEditable && computerAction === "focus-window") {
+                void edit({ target: next, prompt: "" });
+              } else {
+                void edit({ prompt: next });
+              }
+            }}
           />
         )}
         {step.kind === "start" && step.branch && step.dirty ? (
@@ -540,8 +732,13 @@ function PromptBox({
   useEffect(() => {
     const node = ref.current;
     if (!node) return;
-    node.style.height = "0px";
-    node.style.height = `${Math.min(200, Math.max(40, node.scrollHeight + 2))}px`;
+    const raf = requestAnimationFrame(() => {
+      const current = ref.current;
+      if (!current) return;
+      current.style.height = "0px";
+      current.style.height = `${Math.min(200, Math.max(40, current.scrollHeight + 2))}px`;
+    });
+    return () => cancelAnimationFrame(raf);
   }, [text]);
   return (
     <textarea

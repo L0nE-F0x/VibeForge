@@ -1,9 +1,10 @@
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import { PHONE_SAY_MAX, playMs, wavOf, type PhoneCallState } from "../src/core/companion-call.js";
 import { describeError, type LogFile } from "../src/core/log.js";
 import type { MainText } from "../src/core/main-text.js";
+import { splitForSpeech } from "../src/core/replies.js";
 import { voiceRate, type Player } from "../src/core/voice.js";
 import { Call, type CallVoice } from "./call.js";
 import type { EarEvents, Voice } from "./voice.js";
@@ -25,11 +26,22 @@ export interface Spoken {
 
 type Synth = (piper: string, voice: string, text: string) => Promise<Spoken>;
 
+interface StandbyPhonePiper {
+  child: ChildProcess;
+  voice: string;
+  stderr: string;
+  dead: boolean;
+}
+
+const isAlive = (child: ChildProcess | null | undefined): boolean =>
+  Boolean(child && child.exitCode === null && child.signalCode === null);
+
 /**
  * A call with Viby from the phone. It is the desktop's own call (call.ts: go and cancel said aloud,
  * "hang up", Viby speaking up when a CLI finishes), with the phone as its microphone and speaker:
  * the phone listens, finds where each thing said ends and sends it here to be heard; Viby's answers
- * are spoken by Piper here and handed to the phone to play. One side talks at a time.
+ * are spoken by Piper here (using a warm standby Piper + chunked sentence delivery) and handed to
+ * the phone to play. One side talks at a time.
  */
 export class PhoneLine {
   private readonly call: Call;
@@ -38,6 +50,9 @@ export class PhoneLine {
   private playing: { id: string; wav: Buffer; done: () => void; timer: NodeJS.Timeout } | null = null;
   private seenAt = 0;
   private watch: NodeJS.Timeout | null = null;
+  private standby: StandbyPhonePiper | null = null;
+  private readonly rates = new Map<string, number>();
+  private speakGen = 0;
 
   constructor(
     private readonly opts: {
@@ -75,6 +90,8 @@ export class PhoneLine {
         player: () => PHONE_PLAYER,
         speak: (text, file) => this.speak(text, file),
         stop: () => this.hush(),
+        warm: (file) => this.warmStandby(file),
+        unwarm: () => this.dropStandby(),
       },
     };
     this.call = new Call({ voice, service: opts.service, looking: () => null, words: opts.words, log: opts.log, send: () => undefined, afterSpeechMs: opts.afterSpeechMs });
@@ -110,6 +127,7 @@ export class PhoneLine {
   view(): PhoneCallState {
     this.seenAt = Date.now();
     const state = this.call.get();
+    const activity = this.opts.service()?.orchestratorView().activity?.label;
     return {
       on: state.on,
       phase: state.phase,
@@ -119,6 +137,7 @@ export class PhoneLine {
       muted: Boolean(state.muted),
       deaf: state.on && (this.deaf || Boolean(state.muted)),
       audio: this.playing?.id ?? null,
+      ...(activity ? { activity } : {}),
       error: state.error,
     };
   }
@@ -144,6 +163,7 @@ export class PhoneLine {
   stop(): void {
     this.call.stop();
     this.hush();
+    this.dropStandby();
     if (this.watch) clearInterval(this.watch);
     this.watch = null;
   }
@@ -161,34 +181,137 @@ export class PhoneLine {
   }
 
   private hush(): void {
+    this.speakGen += 1;
     this.playing?.done();
+  }
+
+  private readVoiceRate(voice: string): number {
+    const cached = this.rates.get(voice);
+    if (cached !== undefined) return cached;
+    let rate = 22_050;
+    try {
+      rate = voiceRate(JSON.parse(fs.readFileSync(`${voice}.json`, "utf8")));
+    } catch {
+      /* Piper's usual rate */
+    }
+    this.rates.set(voice, rate);
+    return rate;
+  }
+
+  private warmStandby(voice: string): void {
+    if (this.opts.synth || !voice) return;
+    const piper = this.opts.voice.speaker.piper();
+    if (!piper) return;
+    if (this.standby && this.standby.voice === voice && !this.standby.dead && isAlive(this.standby.child)) return;
+    this.dropStandby();
+    const child = spawn(piper, ["-m", voice, "--output-raw", "--sentence-silence", "0.25"], { stdio: ["pipe", "pipe", "pipe"] });
+    const entry: StandbyPhonePiper = { child, voice, stderr: "", dead: false };
+    child.stderr?.on("data", (data: Buffer) => {
+      entry.stderr = (entry.stderr + data.toString()).slice(-2000);
+    });
+    child.stdin?.on("error", () => undefined);
+    child.on("error", () => {
+      entry.dead = true;
+    });
+    child.on("close", () => {
+      entry.dead = true;
+      if (this.standby === entry) this.standby = null;
+    });
+    this.standby = entry;
+  }
+
+  private dropStandby(): void {
+    const entry = this.standby;
+    this.standby = null;
+    if (entry && !entry.dead && isAlive(entry.child)) entry.child.kill("SIGTERM");
+  }
+
+  private synthesizeWithStandby(piper: string, voice: string, text: string): Promise<Spoken> {
+    if (this.opts.synth) return this.opts.synth(piper, voice, text);
+    const rate = this.readVoiceRate(voice);
+    const ready = this.standby;
+    let child: ChildProcess;
+    let getStderr: () => string;
+    if (ready && ready.voice === voice && !ready.dead && isAlive(ready.child)) {
+      this.standby = null;
+      child = ready.child;
+      getStderr = () => ready.stderr;
+    } else {
+      this.dropStandby();
+      child = spawn(piper, ["-m", voice, "--output-raw", "--sentence-silence", "0.25"], { stdio: ["pipe", "pipe", "pipe"] });
+      let stderr = "";
+      child.stderr?.on("data", (chunk: Buffer) => {
+        stderr = (stderr + chunk.toString()).slice(-2000);
+      });
+      child.stdin?.on("error", () => undefined);
+      getStderr = () => stderr;
+    }
+    return new Promise<Spoken>((resolve, reject) => {
+      const chunks: Buffer[] = [];
+      const timer = setTimeout(() => child.kill("SIGKILL"), SYNTH_TIMEOUT_MS);
+      child.stdout?.on("data", (chunk: Buffer) => chunks.push(chunk));
+      child.on("error", (error) => {
+        clearTimeout(timer);
+        reject(error);
+      });
+      child.on("close", (code) => {
+        clearTimeout(timer);
+        if (code === 0) resolve({ pcm: Buffer.concat(chunks), rate });
+        else reject(new Error(`piper exited with ${code}: ${getStderr().trim().split("\n").at(-1) ?? ""}`));
+      });
+      child.stdin?.end(`${text.replace(/\s*\n\s*/g, " ").trim()}\n`);
+    });
   }
 
   private async speak(text: string, file: string): Promise<void> {
     this.hush();
+    const gen = this.speakGen;
     const piper = this.opts.voice.speaker.piper();
     if (!piper || !this.events) return;
-    let spoken: Spoken;
-    try {
-      spoken = await (this.opts.synth ?? synthesize)(piper, file, text.slice(0, PHONE_SAY_MAX));
-    } catch (error) {
+    const chunks = splitForSpeech(text.slice(0, PHONE_SAY_MAX));
+    if (!chunks.length) return;
+
+    let nextSynth: Promise<Spoken | null> = this.synthesizeWithStandby(piper, file, chunks[0]).catch((error) => {
       this.opts.log.warn(`Call: Piper could not speak for the phone: ${describeError(error)}`);
-      return;
-    }
-    if (!this.events || !spoken.pcm.length) return;
-    const id = randomUUID();
-    await new Promise<void>((resolve) => {
-      const done = () => {
-        if (this.playing?.id === id) {
-          clearTimeout(this.playing.timer);
-          this.playing = null;
-        }
-        resolve();
-      };
-      const timer = setTimeout(done, playMs(spoken.pcm.length, spoken.rate) + PLAY_SPARE_MS);
-      timer.unref();
-      this.playing = { id, wav: wavOf(spoken.pcm, spoken.rate), done, timer };
+      return null;
     });
+
+    for (let i = 0; i < chunks.length; i += 1) {
+      const spoken = await nextSynth;
+      if (gen !== this.speakGen || !this.events) return;
+      if (!spoken || !spoken.pcm.length) {
+        if (i + 1 < chunks.length) {
+          nextSynth = this.synthesizeWithStandby(piper, file, chunks[i + 1]).catch((error) => {
+            this.opts.log.warn(`Call: Piper could not speak for the phone: ${describeError(error)}`);
+            return null;
+          });
+          continue;
+        }
+        return;
+      }
+      // Look ahead: synthesize sentence chunk i+1 in parallel while the phone plays chunk i.
+      if (i + 1 < chunks.length) {
+        nextSynth = this.synthesizeWithStandby(piper, file, chunks[i + 1]).catch((error) => {
+          this.opts.log.warn(`Call: Piper could not speak for the phone: ${describeError(error)}`);
+          return null;
+        });
+      }
+      const id = randomUUID();
+      await new Promise<void>((resolve) => {
+        const done = () => {
+          if (this.playing?.id === id) {
+            clearTimeout(this.playing.timer);
+            this.playing = null;
+          }
+          resolve();
+        };
+        const timer = setTimeout(done, playMs(spoken.pcm.length, spoken.rate) + PLAY_SPARE_MS);
+        timer.unref();
+        this.playing = { id, wav: wavOf(spoken.pcm, spoken.rate), done, timer };
+      });
+      if (gen !== this.speakGen || !this.events) return;
+    }
+    if (this.events) this.warmStandby(file);
   }
 
   dispose(): void {

@@ -2581,7 +2581,10 @@ describe("Viby settings awareness and self-configuration", () => {
     await ctx.svc.close();
   });
 
-  it("re-checks the live screen before auto-sending an approval key and refuses when an approval prompt appeared", async () => {
+  it.each([
+    "Do you want to proceed?\n❯ 1. Yes\n  2. Yes, and don't ask again for rm",
+    "Trust this folder? Codex can read, edit, and run files here.\n› 1. Trust and continue\n  2. Back",
+  ])("re-checks the live screen before auto-sending an approval key when the prompt changes to %s", async (changed) => {
     const answers: Array<Record<string, unknown>> = [];
     const ctx = withPlanner(answers);
     const workspace = ctx.svc.addWorkspace(ctx.place).workspaces[0];
@@ -2591,9 +2594,9 @@ describe("Viby settings awareness and self-configuration", () => {
     let screenText = "╭───╮\n│ Do you trust the files in this folder? │\n│ ❯ 1. Yes, proceed │";
     ctx.host.screen = async () => {
       readCount += 1;
-      // Context check sees trust; by the time key execution reads the live screen, it has changed to a tool approval.
+      // The prompt can change between planning and sending the key.
       if (readCount >= 2) {
-        return "Do you want to proceed?\n❯ 1. Yes\n  2. Yes, and don't ask again for rm";
+        return changed;
       }
       return screenText;
     };

@@ -12,6 +12,7 @@ import {
   type OrchestratorTurn,
   type OrchestratorView,
   type PlanContext,
+  type PlanSettingsContext,
   type StepIssue,
 } from "./orchestrator.js";
 import type { LiveSession, OrchestratorMode } from "./types.js";
@@ -95,6 +96,8 @@ export interface PhoneOrchestratorInput {
   tasks?: Array<{ id: string; title: string; status: string; agentId?: string | null; workspaceId?: string | null }>;
   routines?: Array<{ id: string; name: string; schedule: string; enabled: boolean; agentId?: string }>;
   chats?: Array<{ id: string; title: string; engine: string; agentId?: string | null; live: boolean }>;
+  runs?: PlanContext["runs"];
+  settings?: PlanSettingsContext;
 }
 
 /** A live CLI's name, the way the desktop's Running list and plan card say it. */
@@ -109,7 +112,16 @@ export function buildPhoneOrchestrator(input: PhoneOrchestratorInput): PhoneOrch
   const context: PlanContext = {
     workspaces: input.workspaces.map((item) => ({ id: item.id, name: item.name, folder: item.path, git: true })),
     engines: input.engines.map((item) => ({ id: item.id, label: item.label, available: item.available, bin: item.bin, args: item.args, ...withModels(item, input.view.codexModels) })),
-    running: coding.map((item) => ({ id: item.ptyId, engine: cliName(item), workspace: (item.workspaceId && names.get(item.workspaceId)) || item.title, folder: item.cwd, working: Boolean(item.working), orchestrated: Boolean(item.orchestrated) })),
+    running: coding.map((item) => ({
+      id: item.ptyId,
+      engineId: item.programEngineId ?? undefined,
+      agentId: item.agentId ?? undefined,
+      engine: cliName(item),
+      workspace: (item.workspaceId && names.get(item.workspaceId)) || item.title,
+      folder: item.cwd,
+      working: Boolean(item.working),
+      orchestrated: Boolean(item.orchestrated),
+    })),
     copies: (input.view.copies ?? []).map((item) => ({ id: item.id, name: item.name, branch: item.branch, workspace: names.get(item.workspaceId) ?? item.workspaceId })),
     ...(input.agents ? { agents: input.agents } : {}),
     ...(input.skills ? { skills: input.skills } : {}),
@@ -126,6 +138,8 @@ export function buildPhoneOrchestrator(input: PhoneOrchestratorInput): PhoneOrch
       : {}),
     ...(input.routines ? { routines: input.routines } : {}),
     ...(input.chats ? { chats: input.chats } : {}),
+    ...(input.runs ? { runs: input.runs } : {}),
+    ...(input.settings ? { settings: input.settings } : {}),
   };
   const turns = input.view.turns.slice(-PHONE_TURNS).map((turn): PhoneTurn => {
     if (!turn.steps) return turn as PhoneTurn;
@@ -190,6 +204,21 @@ export function buildPhoneOrchestrator(input: PhoneOrchestratorInput): PhoneOrch
  * Names whisper is nudged toward when the phone dictates to the Orchestrator: the same list the
  * desktop's box gives it (src/ui/voice.tsx, then the Orchestrator's own words).
  */
-export function orchestratorDictationWords(input: { agents: string[]; routines: string[]; engines: string[]; workspaces: string[]; skills?: string[] }): string[] {
-  return ["VibeForge", ...input.agents, ...input.routines, ...(input.skills ?? []), ...input.engines, ...orchestratorVoiceWords(input.workspaces)];
+export function orchestratorDictationWords(input: {
+  agents: string[];
+  routines: string[];
+  engines: string[];
+  workspaces: string[];
+  skills?: string[];
+  copies?: string[];
+  tasks?: string[];
+}): string[] {
+  return orchestratorVoiceWords(input.workspaces, {
+    agents: input.agents,
+    engines: input.engines,
+    skills: input.skills,
+    routines: input.routines,
+    copies: input.copies,
+    tasks: input.tasks,
+  });
 }

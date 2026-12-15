@@ -273,6 +273,15 @@ describe("Viby expanded 0ms reflexes and safety gates", () => {
     expect(allowedTrust.handled).toBe(true);
     expect(allowedTrust.reply).toContain("Answered ");
     expect(writes).toEqual([{ ptyId: startedCli.ptyId, data: "\r" }]);
+
+    // Claude Code starts on No. Only a person's explicit /trust can choose Yes without Go.
+    screenText = "Quick safety check: Is this a project you created or one you trust?\n❯ No, exit\n  Yes, I trust this folder";
+    await ctxSvc.svc.orchestrator.quickAct("/trust", { view: "code", ptyId: startedCli.ptyId });
+    expect(writes.at(1)).toEqual({ ptyId: startedCli.ptyId, data: "\x1b[B\r" });
+    ctxSvc.svc.saveSettings({ orchestrator: { ...ctxSvc.svc.getSettings().orchestrator, mode: "plan" } });
+    await ctxSvc.svc.orchestrator.quickAct("/trust", { view: "code", ptyId: startedCli.ptyId });
+    expect(ctxSvc.svc.orchestratorView().turns.at(-1)?.plan).toBe("waiting");
+    expect(writes).toHaveLength(2);
     expect(runnerCalls).toBe(0);
   });
 });

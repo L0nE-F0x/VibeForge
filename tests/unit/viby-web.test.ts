@@ -576,9 +576,9 @@ describe("a web step from start to finish", () => {
     const httpGet = fakeHttp({ "https://omarchy.org/long": { body: `<main><p>Enough words here to count as the page's own content, and then a great many links.</p>${links}</main>` } });
     const found = await runWebStep(base({ http: httpGet }), { action: "fetch", prompt: "", target: "https://omarchy.org/long" });
     const listed = found.details.split("\n").filter((line) => line.startsWith("- Link number"));
-    expect(listed.length).toBeGreaterThan(5);
-    expect(listed.length).toBeLessThan(25);
-    expect(listed.join("\n").length).toBeLessThanOrEqual(4000);
+    expect(listed.length).toBeGreaterThan(2);
+    expect(listed.length).toBeLessThanOrEqual(12);
+    expect(listed.join("\n").length).toBeLessThanOrEqual(1500);
     expect(found.details.split("\n").at(-1)).toMatch(/^>>> end of page text [0-9a-f]{8}$/);
   });
 
@@ -630,26 +630,39 @@ describe("a web step from start to finish", () => {
     let now = 1_000_000;
     clock.mockImplementation(() => now);
     try {
-      // The first turn finds nothing after 20 s: the second gets the 40 s that are left.
+      // When Haiku returns a model-unavailable error after 20 s, the fallback default-model turn gets the 40 s left.
       await runWebStep(
         base({
           run: async (_argv, _cwd, _signal, timeoutMs) => {
             limits.push(timeoutMs);
             now += 20_000;
-            return { code: 0, stdout: "", stderr: "", timedOut: false };
+            return { code: 1, stdout: "", stderr: "model haiku not found", timedOut: false };
           },
         }),
         { action: "search", prompt: "q", target: "" },
       );
       expect(limits).toEqual([60_000, 40_000]);
-      // After 55 s there is no time for a second turn worth starting.
+      // Clean 0-result Haiku search does NOT retry a second cold turn.
+      limits.length = 0;
+      await runWebStep(
+        base({
+          run: async (_argv, _cwd, _signal, timeoutMs) => {
+            limits.push(timeoutMs);
+            now += 5_000;
+            return { code: 0, stdout: "", stderr: "", timedOut: false };
+          },
+        }),
+        { action: "search", prompt: "q-empty", target: "" },
+      );
+      expect(limits).toEqual([60_000]);
+      // After 55 s there is no time for a second turn worth starting even on a model error.
       limits.length = 0;
       const slow = await runWebStep(
         base({
           run: async (_argv, _cwd, _signal, timeoutMs) => {
             limits.push(timeoutMs);
             now += 55_000;
-            return { code: 0, stdout: "", stderr: "", timedOut: false };
+            return { code: 1, stdout: "", stderr: "model haiku not found", timedOut: false };
           },
         }),
         { action: "search", prompt: "q", target: "" },

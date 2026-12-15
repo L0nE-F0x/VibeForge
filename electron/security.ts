@@ -23,6 +23,7 @@ import {
   type StepUpAuthResult,
 } from "../src/shared/security.js";
 import { normalizeVibyWeb, WEB_KEY_SERVICES, webKeyOwner } from "../src/shared/web.js";
+import { purgeComputerCaptures } from "./computer-use.js";
 import { Keyring, type SafeStorageLike } from "./keyring.js";
 import { SystemAuth } from "./system-auth.js";
 
@@ -636,6 +637,7 @@ export class SecurityController {
     const whileLocked = this.locked;
     this.stepUpGrants.clear();
     this.closeRemoteScreens("Emergency Lockdown");
+    purgeComputerCaptures(this.opts.dataRoot);
     const actions: string[] = [];
     const failed: string[] = [];
     const attempt = async (name: string, run: () => Promise<unknown> | unknown): Promise<boolean> => {
@@ -931,6 +933,7 @@ export class SecurityController {
 
   dispose(): void {
     this.closeRemoteScreens("VibeForge quitting");
+    purgeComputerCaptures(this.opts.dataRoot);
     this.stepUpGrants.clear();
     this.systemAuth.cancel();
   }

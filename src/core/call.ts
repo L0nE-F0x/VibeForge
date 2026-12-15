@@ -52,17 +52,28 @@ export interface Heard {
 export class Segmenter {
   private endpointer: Endpointer;
   private rest: Buffer = Buffer.alloc(0);
-  private preroll: Buffer[] = [];
+  private preroll: Array<Buffer | undefined> = [];
+  private prerollCap = 0;
+  private prerollHead = 0;
+  private prerollCount = 0;
   private speech: Buffer[] = [];
   /** With the detector: something that may be speech is being kept, how much of it was, and how long it has been quiet since. */
   private talking = false;
   private voicedMs = 0;
   private quietMs = 0;
   private deepQuietMs = 0;
+  private midBandFrames = 0;
+  private waiting = false;
   private readonly samples = new Float32Array(VAD_FRAME);
 
-  constructor(private readonly opts: { silenceMs?: number; maxSeconds?: number; detector?: SpeechDetector | null } = {}) {
+  constructor(private readonly opts: { silenceMs?: number; maxSeconds?: number; detector?: SpeechDetector | null; waiting?: boolean } = {}) {
     this.endpointer = this.fresh();
+    this.waiting = Boolean(opts.waiting);
+  }
+
+  /** Whether a plan is currently waiting for a short spoken Go/Cancel confirmation. */
+  setWaiting(waiting: boolean): void {
+    this.waiting = waiting;
   }
 
   /** Whether it listens for speech itself, or goes by loudness. */
@@ -79,16 +90,55 @@ export class Segmenter {
     return new Endpointer({ silenceMs: this.silenceMs, noSpeechMs: Number.POSITIVE_INFINITY });
   }
 
+  private pushPreroll(frame: Buffer, cap: number): void {
+    if (this.prerollCap !== cap) {
+      this.preroll = new Array<Buffer | undefined>(cap);
+      this.prerollCap = cap;
+      this.prerollHead = 0;
+      this.prerollCount = 0;
+    }
+    this.preroll[this.prerollHead] = frame;
+    this.prerollHead = (this.prerollHead + 1) % cap;
+    if (this.prerollCount < cap) this.prerollCount += 1;
+  }
+
+  private drainPreroll(): Buffer[] {
+    if (this.prerollCount === 0) return [];
+    const out: Buffer[] = new Array(this.prerollCount);
+    const start = (this.prerollHead - this.prerollCount + this.prerollCap) % this.prerollCap;
+    for (let i = 0; i < this.prerollCount; i += 1) {
+      const idx = (start + i) % this.prerollCap;
+      out[i] = this.preroll[idx]!;
+      this.preroll[idx] = undefined;
+    }
+    this.prerollHead = 0;
+    this.prerollCount = 0;
+    return out;
+  }
+
+  private clearPreroll(): void {
+    if (this.prerollCount > 0) this.preroll.fill(undefined);
+    this.prerollHead = 0;
+    this.prerollCount = 0;
+  }
+
+  private seedPreroll(frames: Buffer[], cap: number): void {
+    this.clearPreroll();
+    const from = Math.max(0, frames.length - cap);
+    for (let i = from; i < frames.length; i += 1) this.pushPreroll(frames[i], cap);
+  }
+
   /** Forget what was heard so far: after Viby has spoken, or while the mic is someone else's. */
   reset(): void {
     this.endpointer = this.fresh();
     this.rest = Buffer.alloc(0);
-    this.preroll = [];
+    this.clearPreroll();
     this.speech = [];
     this.talking = false;
     this.voicedMs = 0;
     this.quietMs = 0;
     this.deepQuietMs = 0;
+    this.midBandFrames = 0;
     this.opts.detector?.reset();
   }
 
@@ -109,11 +159,12 @@ export class Segmenter {
     const frames = drop > 0 && this.speech.length > drop ? this.speech.slice(0, this.speech.length - drop) : this.speech;
     const utterance = Buffer.concat(frames);
     this.speech = [];
-    this.preroll = [];
+    this.clearPreroll();
     this.talking = false;
     this.voicedMs = 0;
     this.quietMs = 0;
     this.deepQuietMs = 0;
+    this.midBandFrames = 0;
     this.endpointer = this.fresh();
     return utterance;
   }
@@ -127,6 +178,7 @@ export class Segmenter {
     this.rest = Buffer.from(audio.subarray(whole));
     const utterances: Buffer[] = [];
     const maxFrames = Math.floor(((this.opts.maxSeconds ?? CALL_MAX_SECONDS) * BYTES_PER_SECOND) / frameBytes);
+    const loudnessPrerollCap = Math.ceil(PREROLL_MS / FRAME_MS);
     let loudest = 0;
     for (let start = 0; start < whole; start += frameBytes) {
       const frame = Buffer.from(audio.subarray(start, start + frameBytes));
@@ -139,13 +191,11 @@ export class Segmenter {
       const before = this.endpointer.phase;
       const phase = this.endpointer.push(loudness, FRAME_MS);
       if (phase === "waiting") {
-        this.preroll.push(frame);
-        if (this.preroll.length > PREROLL_MS / FRAME_MS) this.preroll.shift();
+        this.pushPreroll(frame, loudnessPrerollCap);
         continue;
       }
       if (before === "waiting") {
-        this.speech = this.preroll;
-        this.preroll = [];
+        this.speech = this.drainPreroll();
       }
       this.speech.push(frame);
       if (phase === "ended" || this.speech.length >= maxFrames) utterances.push(this.take(phase === "ended" ? this.silenceMs : 0, FRAME_MS));
@@ -162,41 +212,52 @@ export class Segmenter {
     const keep = Math.ceil(PREROLL_MS / VAD_FRAME_MS);
     if (!this.talking) {
       if (likely < SPEECH_ON) {
-        this.preroll.push(frame);
-        if (this.preroll.length > keep) this.preroll.shift();
+        this.pushPreroll(frame, keep);
         return;
       }
       this.talking = true;
-      this.speech = this.preroll;
-      this.preroll = [];
+      this.speech = this.drainPreroll();
       this.voicedMs = 0;
       this.quietMs = 0;
       this.deepQuietMs = 0;
+      this.midBandFrames = 0;
     }
     this.speech.push(frame);
     if (likely >= SPEECH_ON) {
       this.voicedMs += VAD_FRAME_MS;
       this.quietMs = 0;
       this.deepQuietMs = 0;
+      this.midBandFrames = 0;
     } else if (likely < SPEECH_OFF) {
       this.quietMs += VAD_FRAME_MS;
+      this.midBandFrames = 0;
       if (likely < 0.08) this.deepQuietMs += VAD_FRAME_MS;
       else this.deepQuietMs = 0;
+    } else {
+      // Hysteresis band [SPEECH_OFF, SPEECH_ON): tolerate brief soft word endings (2 frames),
+      // then advance quietMs so steady moderate room noise cannot stall endpointing.
+      this.midBandFrames += 1;
+      if (this.midBandFrames > 2) {
+        this.quietMs += VAD_FRAME_MS;
+        this.deepQuietMs = 0;
+      }
     }
     const said = this.voicedMs >= SPEECH_CONFIRM_MS;
     if (!said && this.quietMs >= BLIP_QUIET_MS) {
       // Never became speech: what was kept goes back to being the moment before the next thing said.
-      this.preroll = this.speech.slice(-keep);
+      this.seedPreroll(this.speech, keep);
       this.speech = [];
       this.talking = false;
       this.voicedMs = 0;
       this.quietMs = 0;
       this.deepQuietMs = 0;
+      this.midBandFrames = 0;
       return;
     }
-    // Crisp short voice commands (< 2.1 s) that drop cleanly to deep silence finish 120 ms sooner
-    // than multi-clause thoughts unless an explicit silenceMs window was configured.
-    const crispDone = this.opts.silenceMs === undefined && said && this.voicedMs >= 320 && this.voicedMs <= 2100 && this.deepQuietMs >= 580;
+    // Crisp short voice commands finish sooner after deep silence unless an explicit silenceMs window was configured:
+    // ~420 ms when a plan is waiting for Go/Cancel, ~450 ms for 1-word commands (160–480 ms voiced), and ~580 ms up to 2.1 s.
+    const crispWindow = this.waiting ? (this.voicedMs <= 1200 ? 420 : 580) : this.voicedMs <= 480 ? 450 : 580;
+    const crispDone = this.opts.silenceMs === undefined && said && this.voicedMs >= 160 && this.voicedMs <= 2100 && this.deepQuietMs >= crispWindow;
     if ((said && (this.quietMs >= this.silenceMs || crispDone)) || this.speech.length >= maxFrames) {
       utterances.push(this.take(this.quietMs, VAD_FRAME_MS));
     }
@@ -280,10 +341,12 @@ export function callWord(said: string): CallWord | null {
 export function unfinishedSpeech(text: string): boolean {
   const body = requestBody(text).replace(/[,.:!…]+$/, "").trim();
   if (!body || /[?]$/.test(body) || /^(?:tell me|use it|what(?:'s|’s| is) going on|is (?:it|this|that) on)$/i.test(body)) return false;
-  return /^(?:(?:can|could|would) you(?: please)?|i (?:want|need) you to|let['’]?s|what if|actually|i mean|(?:start|open|launch|ask|tell|use|have|switch to|go to|create|make|add)(?: the| a| an)?)$/i.test(body) ||
+  return /^(?:(?:can|could|would) you(?: please)?|i (?:want|need) you to|let['’]?s|what if|actually|i mean|(?:start|open|launch|ask|tell|use|have|switch to|go to|create|make|add|show(?: me)?|click)(?: the| a| an)?)$/i.test(body) ||
     /^(?:please )?(?:(?:ask|tell|have) @?[\w-]+(?: (?:code|x|build))?|use @?(?:code ?x|claude(?: code)?|grok(?: build)?))$/i.test(body) ||
     /\b(?:and then|and|then|to|using|with|for|from|in|into|on|called|named|instead of|but|because)(?: the| a| an)?$/i.test(body) &&
-      !/\b(?:turn|switch|put) .+ on$/i.test(body);
+      !/\b(?:turn|switch|put) .+ on$/i.test(body) &&
+      !/\b(?:sign|log|check|zoom|plug|opt|jump|step|type|paste|drop)\s+in$/i.test(body) &&
+      !/\b(?:carry|hold|keep|move|go|log)\s+on$/i.test(body);
 }
 
 /** STT often adds a period at every silence, even inside an instruction. */
@@ -337,30 +400,99 @@ export const TALK_OVER_MS = 250;
  * pause that ended it was over.
  */
 export function speechBegan(heardAt: number, seconds: number, silenceMs = CALL_SILENCE_MS): number {
-  return heardAt - seconds * 1000 - (silenceMs - TAIL_MS - PREROLL_MS);
+  const droppedTail = Math.max(0, silenceMs - TAIL_MS);
+  const clipStart = heardAt - droppedTail - seconds * 1000;
+  // Speech onset is at most PREROLL_MS into the clip and never after the trailing silence began.
+  return Math.min(heardAt - silenceMs, clipStart + PREROLL_MS);
 }
 
-/**
- * Whether what was heard is Viby's own voice coming back through the speakers: half or more of
- * its words, in order, are words Viby was saying then (whisper mishears some of an echo). So "go" said over "Say go, or cancel" counts as an
- * echo too, and has to be said again once Viby is quiet; better that than Viby approving its own
- * plan. `words` is how many were heard: three or more in a row are no coincidence.
- */
-export function echoes(heard: string, spoken: string): { echo: boolean; words: number } {
-  const said = plain(heard).split(" ").filter(Boolean);
-  const line = plain(spoken).split(" ").filter(Boolean);
-  if (!said.length || !line.length) return { echo: false, words: said.length };
-  // The longest run of heard words found in order in the line (a subsequence).
-  const best = new Array<number>(line.length + 1).fill(0);
-  for (const word of said) {
+const ECHO_STOPWORDS = new Set([
+  "a", "an", "and", "are", "as", "at", "be", "but", "by", "can", "could", "did", "do", "does",
+  "for", "from", "had", "has", "have", "he", "her", "here", "him", "his", "i", "if", "ill", "im",
+  "in", "into", "is", "it", "its", "ive", "just", "me", "my", "no", "not", "of", "ok", "okay",
+  "on", "or", "our", "out", "she", "so", "that", "the", "their", "them", "then", "there", "they",
+  "this", "to", "up", "us", "was", "we", "were", "will", "with", "would", "yes", "you", "your",
+]);
+
+function orderedMatches(needle: readonly string[], haystack: readonly string[]): number {
+  if (!needle.length || !haystack.length) return 0;
+  const best = new Array<number>(haystack.length + 1).fill(0);
+  for (const word of needle) {
     let before = 0;
-    for (let j = 1; j <= line.length; j += 1) {
+    for (let j = 1; j <= haystack.length; j += 1) {
       const kept = best[j];
-      best[j] = word === line[j - 1] ? before + 1 : Math.max(best[j], best[j - 1]);
+      best[j] = word === haystack[j - 1] ? before + 1 : Math.max(best[j], best[j - 1]);
       before = kept;
     }
   }
-  return { echo: best[line.length] / said.length >= 0.5, words: said.length };
+  return best[haystack.length];
+}
+
+function longestContiguousRun(said: readonly string[], line: readonly string[]): number {
+  let maxRun = 0;
+  for (let i = 0; i < said.length; i += 1) {
+    for (let j = 0; j < line.length; j += 1) {
+      let run = 0;
+      while (i + run < said.length && j + run < line.length && said[i + run] === line[j + run]) {
+        run += 1;
+      }
+      if (run > maxRun) maxRun = run;
+    }
+  }
+  return maxRun;
+}
+
+export interface EchoAnalysis {
+  echo: boolean;
+  words: number;
+  contentWords: number;
+  maxRun: number;
+}
+
+/**
+ * Detailed echo check against what Viby was saying: uses non-stopword content-word overlap and
+ * contiguous phrase matching so common stopwords in a long reply never false-match unrelated
+ * user barge-ins, while still catching single-word self-approvals ("Go.") and genuine echoes.
+ */
+export function echoMatch(heard: string, spoken: string): EchoAnalysis {
+  const said = plain(heard).split(" ").filter(Boolean);
+  const line = plain(spoken).split(" ").filter(Boolean);
+  if (!said.length || !line.length) return { echo: false, words: said.length, contentWords: 0, maxRun: 0 };
+  const lineSet = new Set(line);
+  if (said.length === 1) {
+    const hit = lineSet.has(said[0]);
+    const isContent = !ECHO_STOPWORDS.has(said[0]);
+    return { echo: hit, words: 1, contentWords: hit && isContent ? 1 : 0, maxRun: hit ? 1 : 0 };
+  }
+  const saidContent = said.filter((word) => !ECHO_STOPWORDS.has(word));
+  const lineContent = line.filter((word) => !ECHO_STOPWORDS.has(word));
+  const matchedContent = orderedMatches(saidContent, lineContent);
+  const maxRun = longestContiguousRun(said, line);
+  const lineBigrams = new Set<string>();
+  for (let i = 0; i + 1 < line.length; i += 1) lineBigrams.add(`${line[i]} ${line[i + 1]}`);
+  let bigramHits = 0;
+  for (let i = 0; i + 1 < said.length; i += 1) {
+    if (lineBigrams.has(`${said[i]} ${said[i + 1]}`)) bigramHits += 1;
+  }
+  let echo = false;
+  if (saidContent.length > 0) {
+    const contentRatio = matchedContent / saidContent.length;
+    if (matchedContent >= 2 && contentRatio >= 0.5) echo = true;
+    else if (saidContent.length === 1 && matchedContent === 1 && said.length <= 3 && bigramHits >= 1) echo = true;
+  } else if (maxRun >= 2 && maxRun / said.length >= 0.6) {
+    echo = true;
+  }
+  return { echo, words: said.length, contentWords: matchedContent, maxRun };
+}
+
+/**
+ * Whether what was heard is Viby's own voice coming back through the speakers.
+ * Single words present in what Viby was saying still count as an echo while Viby speaks
+ * (so "go" over "Say go, or cancel" never self-approves a plan).
+ */
+export function echoes(heard: string, spoken: string): { echo: boolean; words: number } {
+  const { echo, words } = echoMatch(heard, spoken);
+  return { echo, words };
 }
 
 // ------------------------------------------------------------------ what Viby says

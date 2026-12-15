@@ -6,7 +6,7 @@ import { ECHO_SOURCE, echoCancelConf } from "../src/core/voice.js";
 
 /** How long PipeWire gets to offer the echo-cancelled microphone before a call goes on without it. */
 const READY_MS = 3000;
-const POLL_MS = 100;
+const POLL_BACKOFF_MS = [25, 25, 50, 50, 100];
 
 export interface EchoCancel {
   /** The node to record from. */
@@ -60,6 +60,7 @@ export async function startEchoCancel(opts: { resolveBin: (bin: string) => strin
     new Promise<boolean>((resolve) => {
       execFile(pwCli, ["ls", "Node"], { timeout: 2000, maxBuffer: 4 * 1024 * 1024 }, (error, stdout) => resolve(!error && String(stdout).includes(`node.name = "${ECHO_SOURCE}"`)));
     });
+  let attempt = 0;
   while (running && Date.now() - started < (opts.readyMs ?? READY_MS)) {
     if (await offered()) {
       opts.log.info(`Voice: echo cancellation ready in ${((Date.now() - started) / 1000).toFixed(1)} s`);
@@ -71,7 +72,9 @@ export async function startEchoCancel(opts: { resolveBin: (bin: string) => strin
         stop,
       };
     }
-    await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+    const delay = POLL_BACKOFF_MS[Math.min(attempt, POLL_BACKOFF_MS.length - 1)];
+    attempt += 1;
+    await new Promise((resolve) => setTimeout(resolve, delay));
   }
   opts.log.warn(`Voice: echo cancellation did not start (${running ? "PipeWire didn't offer it in time" : "its PipeWire client ended"})`);
   stop();

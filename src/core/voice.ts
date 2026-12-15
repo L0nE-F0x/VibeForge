@@ -38,7 +38,7 @@ export function planRecorder(resolveBin: (bin: string) => string | null, overrid
   // For tests and odd setups: a shell command whose stdout is that same raw audio.
   if (override?.trim()) return { label: "custom", argv: ["/bin/sh", "-c", override.trim()] };
   const pw = resolveBin("pw-record");
-  if (pw) return { label: "pw-record", argv: [pw, ...(target ? ["--target", target] : []), "--rate", String(SAMPLE_RATE), "--channels", "1", "--format", "s16", "--raw", "-"] };
+  if (pw) return { label: "pw-record", argv: [pw, ...(target ? ["--target", target] : []), "--latency", "32ms", "--rate", String(SAMPLE_RATE), "--channels", "1", "--format", "s16", "--raw", "-"] };
   const pa = resolveBin("parec");
   if (pa) return { label: "parec", argv: [pa, "--format=s16le", `--rate=${SAMPLE_RATE}`, "--channels=1", "--raw"] };
   const alsa = resolveBin("arecord");
@@ -73,8 +73,8 @@ context.modules = [
   { name = libpipewire-module-echo-cancel
     args = {
       monitor.mode = true
-      capture.props = { node.name = "vibeforge.call.capture" }
-      source.props = { node.name = "${ECHO_SOURCE}" node.description = "VibeForge call (echo cancelled)" priority.session = 1 priority.driver = 1 }
+      capture.props = { node.name = "vibeforge.call.capture" node.latency = "512/16000" }
+      source.props = { node.name = "${ECHO_SOURCE}" node.description = "VibeForge call (echo cancelled)" node.latency = "512/16000" priority.session = 1 priority.driver = 1 }
     }
   }
 ]
@@ -209,9 +209,9 @@ export function peakLoudness(pcm: Uint8Array): number {
  * Trim excess leading and trailing silence from 16 kHz mono s16le PCM while preserving `padMs`
  * of context at either end so STT recognizers don't waste compute on long dead air.
  */
-export function trimSilence(pcm: Buffer, padMs = 160): Buffer {
+export function trimSilence(pcm: Buffer, padMs = 160, minSeconds = 0.8): Buffer {
   const alignedLen = pcm.length - (pcm.length % 2);
-  if (alignedLen < BYTES_PER_SECOND * 0.8) return pcm.subarray(0, alignedLen);
+  if (alignedLen < BYTES_PER_SECOND * minSeconds) return pcm.subarray(0, alignedLen);
   const frameBytes = (BYTES_PER_SECOND * 20) / 1000; // 20 ms = 640 bytes
   const levels: number[] = [];
   for (let at = 0; at < alignedLen; at += frameBytes) {
@@ -338,7 +338,7 @@ export function planPlayer(resolveBin: (bin: string) => string | null, override?
   // The command reads the audio on stdin; $RATE holds its sample rate.
   if (override?.trim()) return { label: "custom", argv: (rate) => ["/bin/sh", "-c", `RATE=${rate}; ${override.trim()}`] };
   const pw = resolveBin("pw-play");
-  if (pw) return { label: "pw-play", argv: (rate) => [pw, "--rate", String(rate), "--channels", "1", "--format", "s16", "--raw", "--media-role", "Communication", "-"] };
+  if (pw) return { label: "pw-play", argv: (rate) => [pw, "--latency", "32ms", "--rate", String(rate), "--channels", "1", "--format", "s16", "--raw", "--media-role", "Communication", "-"] };
   const pa = resolveBin("paplay");
   if (pa) return { label: "paplay", argv: (rate) => [pa, "--raw", `--rate=${rate}`, "--channels=1", "--format=s16le"] };
   const alsa = resolveBin("aplay");
