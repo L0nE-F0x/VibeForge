@@ -21,7 +21,7 @@ function simulatedDesktop(options: Partial<ComputerDriverOptions> = {}) {
       { address: "0x12", title: "Notebook — April", initialTitle: "Notes", class: "chrome-notes.local__-Default", workspace: { name: "3" }, at: [2020, 30], size: [800, 600], focusHistoryID: 1 },
       { address: "0x34", title: "Home", initialTitle: "Home", class: "foot", workspace: { name: "1" }, at: [0, 0], size: [700, 500], focusHistoryID: 0 },
     ],
-    acceptFocus: true, text: tsv, afterOcr: () => {}, paused: false,
+    acceptFocus: true, text: tsv, afterOcr: () => {}, afterInput: () => {}, paused: false,
   };
   const monitors = [
     { name: "internal", x: 0, y: 0, width: 1920, height: 1080, scale: 1, focused: true, activeWorkspace: { name: "1" } },
@@ -57,7 +57,7 @@ function simulatedDesktop(options: Partial<ComputerDriverOptions> = {}) {
         expect(args.at(-1)).toBe("tsv");
         state.afterOcr();
         stdout = state.text;
-      } else input.push([bin, ...args]);
+      } else { input.push([bin, ...args]); state.afterInput(); }
       return { stdout, stderr: "" };
     },
     ...options,
@@ -285,6 +285,48 @@ describe("computer use independent of planner and model", () => {
     configure(false);
     expect((await ask("list open windows")).reply).toContain("See");
     expect(planner).not.toHaveBeenCalled();
+  });
+
+  it("handles a shortcut, literal and submit with one focus and no screenshot or planner", async () => {
+    const { ask, captures, moves, planner, input, last } = simulatedDesktop();
+    expect(await ask('press Control F then type "April" in the Notes window and press Enter')).toMatchObject({ handled: true });
+    expect(last().steps?.map(s => s.state)).toEqual(["done", "done", "done"]);
+    expect(moves).toEqual(['hl.dsp.focus({ window = "address:0x12" })']);
+    expect(input).toEqual([["wtype", "-M", "ctrl", "-k", "f", "-m", "ctrl"], ["wtype", "--", "April"], ["wtype", "-k", "Return"]]);
+    expect(planner).not.toHaveBeenCalled();
+    expect(captures).toHaveLength(0);
+  });
+
+  it("preflights later grants, stops on lost focus or revocation and takes fresh looks between clicks", async () => {
+    const { ask, configure, input, state, focus, moves, last, captures, planner } = simulatedDesktop();
+    const request = 'click Save draft then type "April" then press Enter in the Notes window';
+    configure(true, true, false);
+    await ask(request);
+    expect(last().steps?.map(s => s.state)).toEqual(["failed", "skipped", "skipped", "skipped"]);
+    expect(moves).toEqual([]);
+    expect(captures).toEqual([]);
+    configure();
+    state.afterInput = () => focus("0x34");
+    await ask(request);
+    expect(last().steps?.map(s => s.state)).toEqual(["done", "done", "failed", "skipped"]);
+    state.afterInput = () => configure(true, true, false);
+    await ask(request);
+    expect(last().steps?.map(s => s.state)).toEqual(["done", "done", "failed", "skipped"]);
+    configure();
+    state.afterInput = () => { state.text = tsv.replace("Close", "Publish"); };
+    await ask("click Save draft then click Publish in the Notes window");
+    expect(last().steps?.map(s => s.state)).toEqual(["done", "done", "done"]);
+    expect(captures).toHaveLength(4);
+    expect(input).toEqual(Array(4).fill(["ydotool", "click", "0xC0"]));
+    expect(planner).not.toHaveBeenCalled();
+  });
+
+  it("keeps clipboard shortcuts after a screen read behind Go", async () => {
+    const { ask, last, moves, input } = simulatedDesktop();
+    await ask("click Save draft then press Ctrl+V in the Notes window");
+    expect(last().plan).toBe("waiting");
+    expect(moves).toEqual([]);
+    expect(input).toEqual([]);
   });
 
   it("puts the wheel over the named window, without a screenshot", async () => {

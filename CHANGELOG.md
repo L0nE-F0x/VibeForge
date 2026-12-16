@@ -6,6 +6,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+### Added
+
+- **Give Viby up to four actions in one request.** Try `press Control F then type "April" in the Notes window`. Viby handles short English sequences in one named window, VibeForge or the Browser Dock locally. Your **Computer use** permissions and approval mode still apply.
+- **Click and scroll on Hyprland without extra input tools.** Viby uses the compositor’s virtual pointer when available. **Click and scroll** still needs your permission.
+
+### Changed
+
+- **Find buttons faster on Omarchy.** Viby keeps Tesseract ready for 15 seconds between lookups and still checks a fresh capture for each label.
+- **Less waiting on calls.** A local speech model that is already running can start transcribing during a pause. Viby waits for the end of your turn and drops that result if you keep speaking.
+
+### Fixed
+
+- Supported shortcuts and Enter reach the selected window on Lua-based Hyprland even in GTK apps that ignored the virtual keyboard.
+- **Ask for everything** no longer labels an ordinary computer action as high risk just because it waits for **Go**.
+
 ## [3.34.0] - 2026-12-16
 
 ### Added

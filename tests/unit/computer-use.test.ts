@@ -1439,6 +1439,9 @@ for line in sys.stdin:
         },
       });
       await driver.act({ action: "focus-window", surface: "desktop", target: "Shell", prompt: "" });
+      await Promise.all([pool.prepare(), pool.prepare()]);
+      expect(pool.isRunning()).toBe(true);
+      await expect(pool.send({ op: "click" }, () => { throw new Error("Revoked"); })).rejects.toThrow("Revoked");
       await driver.act({ action: "click", surface: "desktop", target: "200,150", prompt: "" });
       await driver.act({ action: "drag", surface: "desktop", target: "100,100 -> 300,250", prompt: "" });
       // Verify newSession() reuses the warm pool across turns
@@ -1576,3 +1579,50 @@ for line in sys.stdin:
   });
 });
 
+
+it("sends paired application keys directly to the verified Lua Hyprland window and never replays an uncertain press", async () => {
+  const dir = tempDir();
+  const sockPath = path.join(dir, ".socket.sock");
+  const keys: string[] = [];
+  const cli: string[][] = [];
+  const win = { address: "0x31", class: "Notes", title: "Example", focusHistoryID: 0 };
+  let reject = false;
+  const server = net.createServer(conn => {
+    conn.on("data", data => {
+      const cmd = data.toString();
+      if (cmd === "status") conn.end("configProvider: lua\n");
+      else if (cmd === "j/clients") conn.end(JSON.stringify([win]));
+      else if (cmd === "j/activewindow") conn.end(JSON.stringify(win));
+      else if (cmd.includes("send_key_state")) {
+        keys.push(cmd);
+        conn.end(reject && cmd.includes('"down"') ? "failed" : "ok");
+      } else conn.end("ok");
+    });
+  });
+  await new Promise<void>(resolve => server.listen(sockPath, resolve));
+  try {
+    const driver = new HyprlandWaylandDriver({
+      dataRoot: dir, hyprSocketPath: sockPath, getAppWebContents: () => null, getBrowserWebContents: () => null,
+      resolveBin: b => ["hyprctl", "wtype"].includes(b) ? b : null,
+      execFileImpl: async (bin, args) => { cli.push([bin, ...args]); return { stdout: "", stderr: "" }; },
+    });
+    const key = (prompt: string) => driver.act({ surface: "desktop", action: "key", prompt, target: "" });
+    await driver.act({ surface: "desktop", action: "focus-window", target: "Notes", prompt: "" });
+    await key("Ctrl+Shift+F");
+    await driver.act({ surface: "desktop", action: "type", target: "", prompt: "April", options: "submit=true" });
+    expect(keys).toEqual(["CTRL SHIFT/f", "/Return"].flatMap(pair => {
+      const [mods, symbol] = pair.split("/");
+      return ["down", "up"].map(state =>
+        `dispatch hl.dsp.send_key_state({ window = "address:0x31", mods = "${mods}", key = "${symbol}", state = "${state}" })`);
+    }));
+    reject = true;
+    await expect(key("Enter")).rejects.toThrow("could not confirm");
+    expect(keys.slice(-2)).toEqual(keys.slice(2, 4));
+    win.address = "0x32";
+    await expect(key("Enter")).rejects.toThrow("No open window");
+    expect(keys).toHaveLength(6);
+    expect(cli).toEqual([["wtype", "--", "April"]]);
+  } finally {
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});

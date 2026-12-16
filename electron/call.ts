@@ -19,7 +19,7 @@ export type CallSpeaker = Pick<Speaker, "piper" | "player" | "speak" | "stop"> &
 
 /** What a call hears and speaks with: the computer's microphone and voice, or a phone's. */
 export type CallVoice = Pick<Voice, "openEar" | "transcribe" | "voiceFor" | "dictating"> &
-  Partial<Pick<Voice, "transcribeLive" | "invalidateCache" | "lastSttMetrics">> & { readonly speaker: CallSpeaker };
+  Partial<Pick<Voice, "transcribeLive" | "prepareTranscript" | "invalidateCache" | "lastSttMetrics">> & { readonly speaker: CallSpeaker };
 
 /** Privacy-safe numeric/status metrics for diagnostics (never contains transcripts or audio). */
 export interface VoiceMetrics {
@@ -124,6 +124,7 @@ export class Call {
   /** Speech can finish while an interrupted CLI is exiting or right at a busy transition. */
   private replacements: Array<{ pcm: Buffer; at: number; thread?: string }> = [];
   private partialVocabulary: string | null = null;
+  private prepared?: { pcm: Buffer; thread?: string; result: ReturnType<Voice["prepareTranscript"]> };
   private inputEpoch = 0;
   /** Cached voice file for this call; refreshed on start and syncSettings. */
   private cachedVoiceFile: string | null | undefined = undefined;
@@ -263,7 +264,14 @@ export class Call {
         const phase: CallPhase = hearing ? "hearing" : "listening";
         if (phase === "listening" && this.liveHeard && !this.fragment) this.liveHeard = "";
         const now = Date.now();
-        if (phase === "hearing") void this.peekWords(epoch);
+        if (phase === "hearing") {
+          const pcm = this.ear?.pendingFinal?.();
+          if (pcm) this.prepareWords(pcm);
+          else {
+            this.prepared = undefined;
+            void this.peekWords(epoch);
+          }
+        } else this.prepared = undefined;
         if (phase === this.phase && now - this.lastLevelAt < LEVEL_EVERY_MS) return;
         this.lastLevelAt = now;
         this.phase = phase;
@@ -290,6 +298,7 @@ export class Call {
     const epoch = this.epoch;
     const prevEar = this.ear;
     const service = this.opts.service();
+    this.prepared = undefined;
     prevEar.close();
     this.ear = null;
     this.earDeaf = false;
@@ -406,6 +415,7 @@ export class Call {
   /** Applies Voice settings changed mid-call: turning talk-back off silences Viby immediately. */
   syncSettings(): void {
     if (!this.ear) return;
+    this.prepared = undefined;
     this.opts.voice.invalidateCache?.();
     const service = this.opts.service();
     const prevMode = this.mode;
@@ -442,6 +452,7 @@ export class Call {
 
   private clearInput(): void {
     this.inputEpoch++;
+    this.prepared = undefined;
     this.clearFragment();
     this.replacements = [];
     this.partialVocabulary = null;
@@ -514,6 +525,20 @@ export class Call {
     this.opts.voice.speaker.stop();
     this.opts.log.info(error ? `Call: ended, ${error}` : "Call: ended");
     this.changed();
+  }
+
+  /** Never display, plan or act on a tentative ending. Only answer() may use it. */
+  private prepareWords(pcm: Buffer): void {
+    const voice = this.opts.voice;
+    if (this.peeking || !voice.prepareTranscript || this.prepared?.pcm === pcm) return;
+    const service = this.opts.service();
+    if (!service) return;
+    this.partialVocabulary ??= this.vocabulary(service);
+    this.prepared = {
+      pcm,
+      thread: service.orchestratorCallState?.().activeThreadId,
+      result: voice.prepareTranscript(pcm, this.partialVocabulary).catch(() => null),
+    };
   }
 
   /** Stream partial words while someone is mid-sentence when `whisper-server` or `sherpa-onnx` is warm. */
@@ -670,10 +695,14 @@ export class Call {
       this.move("transcribing");
       const vocabulary = this.partialVocabulary ?? this.vocabulary(service);
       this.partialVocabulary = null;
-      const dictation = await this.opts.voice.transcribe(pcm, vocabulary, "call");
-      const sttMeta = this.opts.voice.lastSttMetrics?.() ?? null;
+      const pending = this.prepared;
+      this.prepared = undefined;
+      const ready = pending?.pcm === pcm && pending.thread === thread ? await pending.result : null;
+      if (!live() || this.muted || !sameInput()) return;
+      const dictation = ready ?? await this.opts.voice.transcribe(pcm, vocabulary, "call");
+      const sttMeta = this.opts.voice.lastSttMetrics?.();
       this.lastSttMs = dictation.tookMs ?? sttMeta?.sttMs ?? this.lastSttMs;
-      if (sttMeta?.sttVia) this.lastSttVia = sttMeta.sttVia;
+      this.lastSttVia = ready?.sttVia ?? sttMeta?.sttVia ?? this.lastSttVia;
       if (!live() || this.muted || !sameInput()) return;
       this.liveHeard = "";
       if (!dictation.text || phantom(dictation.text, dictation.seconds)) return;

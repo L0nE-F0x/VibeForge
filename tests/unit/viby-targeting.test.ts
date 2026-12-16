@@ -1,9 +1,10 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import {
   AppUiDriver, type ComputerDriverOptions, GenericWaylandDriver, HyprlandWaylandDriver, type WebContentsLike, X11Driver,
 } from "../../electron/computer-use.js";
+import { DesktopOcr, closeDesktopOcr } from "../../electron/desktop-ocr.js";
 import { ocrLabels, parsePpmP6, preprocessPpmForOcr, uniqueLabel } from "../../src/core/computer-vision.js";
 import { matchName } from "../../src/core/orchestrator.js";
 import {
@@ -148,14 +149,15 @@ describe("Electron action binding", () => {
   });
 });
 
-function desktop(ppm: Buffer, recognize?: (image: Buffer) => Buffer) {
+function desktop(ppm: Buffer, recognize?: (image: Buffer) => Buffer, desktopOcr?: DesktopOcr) {
   const client = { address: "0xabc", title: "Editor", class: "editor", workspace: { name: "1" }, at: [10, 20], size: [820, 520], focusHistoryID: 0 };
   const calls = { captures: 0, ocr: 0, clicks: 0, locale: "en", scale: 1, active: client.address, moves: [] as string[] };
   const driver = new HyprlandWaylandDriver({
     ...options(),
     language: () => calls.locale,
+    desktopOcr,
     resizeImageImpl: async () => ({ buffer: Buffer.from("resized"), ext: ".jpg", mediaType: "image/jpeg" }),
-    resolveBin: (bin) => ["hyprctl", "grim", "tesseract", "ydotool"].includes(bin) ? bin : null,
+    resolveBin: (bin) => bin === "tesseract" ? "/usr/bin/tesseract" : ["hyprctl", "grim", "ydotool"].includes(bin) ? bin : null,
     execFileImpl: async (bin, args) => {
       let stdout = "ok";
       if (args[1] === "monitors") stdout = JSON.stringify([{ name: "DP-1", width: 3840, height: 2160, focused: true, scale: calls.scale }]);
@@ -170,7 +172,7 @@ function desktop(ppm: Buffer, recognize?: (image: Buffer) => Buffer) {
         png.writeUInt32BE(client.size[1], 20);
         fs.writeFileSync(args.at(-1)!, png);
       }
-      if (bin === "tesseract") {
+      if (bin === "/usr/bin/tesseract") {
         if (args[0] === "--list-langs") stdout = "eng\nfra\n";
         else {
           calls.ocr++;
@@ -190,6 +192,55 @@ function desktop(ppm: Buffer, recognize?: (image: Buffer) => Buffer) {
   });
   return { driver, calls, client };
 }
+
+it("keeps OCR languages and replies separate, and drops pending frames on shutdown or idle", async () => {
+  const children: ReturnType<typeof spawn>[] = [];
+  const worker = new DesktopOcr(15_000, lang => {
+    const child = spawn(process.execPath, ["-e", `
+      process.stdin.on("data", data => {
+        if (data.toString() !== "hold") console.log(JSON.stringify(process.argv[1] + ":" + data));
+      })`, lang]);
+    children.push(child);
+    return child;
+  });
+  try {
+    worker.prepare("eng");
+    expect(await worker.read(Buffer.from("first"), "eng")).toBe("eng:first");
+    worker.prepare("eng");
+    expect(await worker.read(Buffer.from("second"), "eng")).toBe("eng:second");
+    expect(children).toHaveLength(1);
+    worker.prepare("fra+eng");
+    expect(await worker.read(Buffer.from("wrong"), "eng")).toBeNull();
+    expect(await worker.read(Buffer.from("é"), "fra+eng")).toBe("fra+eng:é");
+    const pending = worker.read(Buffer.from("hold"), "fra+eng");
+    expect(await worker.read(Buffer.from("busy"), "fra+eng")).toBeNull();
+    closeDesktopOcr();
+    expect(await pending).toBeNull();
+    expect(children.every(child => child.killed)).toBe(true);
+    vi.useFakeTimers();
+    worker.prepare("eng");
+    vi.advanceTimersByTime(15_000);
+    expect(children.at(-1)?.killed).toBe(true);
+  } finally {
+    vi.useRealTimers();
+    worker.close();
+  }
+});
+
+it("falls back on the same capture after a worker failure, without reusing the bad worker", async () => {
+  const start = vi.fn(() => spawn(process.execPath, ["-e", 'process.stdin.once("data", () => console.log("broken"))']));
+  const worker = new DesktopOcr(15_000, start);
+  const ppm = Buffer.concat([Buffer.from("P6\n820 520\n255\n"), Buffer.alloc(820 * 520 * 3, 33)]);
+  const { driver, calls } = desktop(ppm, undefined, worker);
+  try {
+    await driver.act(click);
+    await driver.newSession!().act(click);
+    expect(calls).toMatchObject({ captures: 2, clicks: 2, ocr: 2 });
+    expect(start).toHaveBeenCalledTimes(1);
+  } finally {
+    worker.close();
+  }
+});
 
 it("reuses recognition only for identical fresh frames and rechecks geometry, focus and cancellation", async () => {
   const ppm = Buffer.concat([Buffer.from("P6\n820 520\n255\n"), Buffer.alloc(820 * 520 * 3, 33)]);
@@ -326,5 +377,39 @@ if (process.env.VIBY_OCR_BENCH === "1") {
     expect(Number(calls.moves[0].split(" ")[0])).toBeLessThan(200);
     expect(Number(calls.moves[1].split(" ")[0])).toBeGreaterThan(230);
     console.log("first and unchanged-frame lookup", { medianMs: times.map(t => t.sort((a, b) => a - b)[3]), ocr: calls.ocr });
+  });
+}
+
+if (process.env.VIBY_OCR_BENCH === "1" && DesktopOcr.system()) {
+  it("compares cold and warm Tesseract on changing panels in separate Hyprland plans", async () => {
+    const panels = [50, 480].map(x => execFileSync("magick", ["-size", "820x520", "xc:#181825", "-fill", "#cdd6f4",
+      "-font", "DejaVu-Sans", "-pointsize", "13", "-annotate", "+" + x + "+160", "Save draft",
+      "-annotate", "+230+160", "Publish", "-depth", "8", "ppm:-"], { maxBuffer: 2_000_000 }));
+    const ppm = Buffer.from(panels[0]);
+    const samples: number[][] = [[], []];
+    const startup: number[] = [];
+    const moves: string[][] = [];
+    for (const warm of [false, true]) {
+      const worker = warm ? new DesktopOcr() : undefined;
+      const { driver, calls } = desktop(ppm, (input) => execFileSync("tesseract",
+        ["stdin", "stdout", "--oem", "1", "-l", "eng", "--psm", "11", "tsv"], { input, env: { ...process.env, OMP_THREAD_LIMIT: "1" } }), worker);
+      try {
+        for (let i = 0; i < 16; i++) {
+          panels[i % 2].copy(ppm);
+          const start = performance.now();
+          await driver.newSession!().act({ ...click, target: "label:Save draft" });
+          const elapsed = performance.now() - start;
+          if (i === 0) startup.push(elapsed);
+          else samples[Number(warm)].push(elapsed);
+          expect(Number(calls.moves[i].split(" ")[0]) > 400).toBe(i % 2 === 1);
+        }
+        expect(calls).toMatchObject({ captures: 16, clicks: 16, ocr: warm ? 0 : 16 });
+        moves.push(calls.moves);
+      } finally {
+        worker?.close();
+      }
+    }
+    expect(moves[0]).toEqual(moves[1]);
+    console.log("changing frames, CLI vs worker", { startup, medianMs: samples.map(t => t.sort((a, b) => a - b)[7]), maxMs: samples.map(t => t[14]) });
   });
 }

@@ -23,6 +23,7 @@ import {
   type StepUpAuthResult,
 } from "../src/shared/security.js";
 import { normalizeVibyWeb, WEB_KEY_SERVICES, webKeyOwner } from "../src/shared/web.js";
+import { closeDesktopOcr } from "./desktop-ocr.js";
 import { purgeComputerCaptures } from "./computer-use.js";
 import { Keyring, type SafeStorageLike } from "./keyring.js";
 import { SystemAuth } from "./system-auth.js";
@@ -320,6 +321,7 @@ export class SecurityController {
     if (!wasLocked) {
       this.lockedAt = new Date(this.now()).toISOString();
     }
+    closeDesktopOcr();
     this.closeRemoteScreens(`VibeForge locked (${reason})`);
     this.audit({
       category: "auth",

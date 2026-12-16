@@ -2526,6 +2526,13 @@ export class OrchestratorDesk {
     if (reflex.tag === "show" && !this.core.options.host.show) return { handled: false };
     const steps = resolvePlan({ say: "", steps: reflex.rawSteps }, context);
     if (!steps.length || steps.some((step) => stepIssue(step, context))) return { handled: false };
+    if (reflex.tag === "computer" && steps.length !== reflex.rawSteps.length) return { handled: false };
+    if (reflex.tag === "computer" && steps[0].action === "focus-window" && steps.length > 2) {
+      // Only drivers that pin subsequent input to the selected window can run a sequence.
+      const caps = await this.core.options.host.computer?.capabilities();
+      if (this.runEpoch !== epoch) return { handled: true };
+      if (this.thinking || (caps?.compositor !== "hyprland" && caps?.compositor !== "x11")) return { handled: false };
+    }
     const now = this.core.now().toISOString();
     this.conversation.turns.push({ id: turnId(), at: now, from: "you", text: trimmed });
     if (reflex.tag === "diagnostics" || reflex.tag === "windows") {
@@ -2571,13 +2578,14 @@ export class OrchestratorDesk {
     const explicitTrust = mode === "go" && asking && !asking.working && isFreeWaitingPrompt(asking.waiting);
     const trustHeld = reflex.tag === "trust" && mode !== "never" && !explicitTrust && isHighRiskStep(steps[0], context);
     const explicitSlashRemember = reflex.tag === "remember" && /^\/remember\s/i.test(trimmed) && mode !== "plan";
+    const readsBeforeInput = reflex.tag === "computer" && steps.slice(0, -1).some(item => item.target.startsWith("label:"));
     const fromReading = !steps.every(isReadOnlyStep) && stillFromReading(steps, trimmed, this.conversation.turns, isReadOnlyStep);
     const autoRuns =
       !trustHeld &&
       (steps.every(isReadOnlyStep) ||
         explicitTrust ||
         explicitSlashRemember ||
-        shouldAutoRunPlan(steps, context, { mode, fromReading, said: trimmed }));
+        shouldAutoRunPlan(steps, context, { mode, fromReading: fromReading || readsBeforeInput, said: trimmed }));
     if (!autoRuns) {
       for (const item of this.conversation.turns) if (item.plan === "waiting") item.plan = "replaced";
       const reply = trustHeld ? `${reflex.label} is waiting on an approval prompt; say Go or press Go to confirm.` : "Say Go or press Go to confirm.";
@@ -3314,23 +3322,29 @@ export class OrchestratorDesk {
         }
       };
       checkInput();
-      // Don't switch windows for a subsequent computer or screen-inspect step that is already disallowed.
-      if (action === "focus-window" && turn.steps) {
-        const next = turn.steps[turn.steps.indexOf(step) + 1];
-        const grants = this.core.store.readSettings().computerUse;
-        if (next?.kind === "computer") {
-          const nextAction = normalizeComputerAction(next.action || next.prompt);
-          const nextSurface = parseComputerSurface(next.options, next.target);
-          if (nextAction) {
-            for (const grant of computerGrantsFor(nextAction, next.target, nextSurface)) {
-              const blocked = computerUseBlocked(grants, nextSurface, grant);
+      // Check the whole sequence before the first input. An unavailable final
+      // step must not leave a field half filled. Still check every input live.
+      if (turn.steps?.[0] === step || action === "focus-window") {
+        const settings = this.core.store.readSettings();
+        for (const next of turn.steps?.slice(turn.steps.indexOf(step) + 1) ?? []) {
+          if (next.kind !== "computer") {
+            if (next.kind === "inspect" && next.action && ["screen", "desktop", "app-ui", "browser-ui", "windows"].includes(next.action)) {
+              const nextSurface = next.action === "app-ui" ? "app" : next.action === "browser-ui" ? "browser" : "desktop";
+              const blocked = computerUseBlocked(settings.computerUse, nextSurface, "see");
               if (blocked) throw new Error(blocked);
             }
+            break;
           }
-        } else if (next?.kind === "inspect" && next.action && ["screen", "desktop", "app-ui", "browser-ui", "windows"].includes(next.action)) {
-          const nextSurface = next.action === "app-ui" ? "app" : next.action === "browser-ui" ? "browser" : "desktop";
-          const blocked = computerUseBlocked(grants, nextSurface, "see");
-          if (blocked) throw new Error(blocked);
+          const nextAction = normalizeComputerAction(next.action || next.prompt);
+          if (!nextAction) throw new Error("Unsupported action.");
+          const nextSurface = parseComputerSurface(next.options, next.target);
+          for (const grant of computerGrantsFor(nextAction, next.target, nextSurface)) {
+            const blocked = computerUseBlocked(settings.computerUse, nextSurface, grant);
+            if (blocked) throw new Error(blocked);
+          }
+          if (textTouchesProtectedPath(`${next.target} ${next.prompt}`, settings.security.protectedPaths)) {
+            throw new Error("Blocked by Protected Paths in Settings → Security.");
+          }
         }
       }
       if (action === "key" && parseOptions(step.options).bool("hyprWorkspace") && (await computer.capabilities()).compositor !== "hyprland") {

@@ -59,13 +59,14 @@ export function WaitingConfirm({ turn, callOn }: { turn: OrchestratorTurn; callO
   const [run, running] = useAction(async () => call("orchestrator.run", turn.id), t("orch.failed"));
   const [cancel] = useAction(async () => call("orchestrator.cancel", turn.id), t("orch.failed"));
   const blocked = ready ? steps.filter((step) => stepIssue(step, context)).length : 0;
-  const hasCaution = useMemo(() => steps.some((step) => isCautionStep(step, ready ? context : null)), [steps, ready, context]);
+  // A warning beside a direct input does not make the whole plan high risk.
+  const hasHighRisk = useMemo(() => steps.some((step) => classifyStepRisk(step, ready ? context : null).risk === "high"), [steps, ready, context]);
   const [editing, setEditing] = useState(false);
   const showEditor = editing || blocked > 0;
 
   return (
     <div className="viby-confirm">
-      {(turn.fromReading || hasCaution) && (
+      {(turn.fromReading || hasHighRisk) && (
         <div className="viby-confirm-foot" style={{ borderTop: 0, borderBottom: "1px solid var(--line)" }}>
           <AlertTriangle size={13} className="orch-warn" style={{ flex: "none" }} />
           <span className="orch-warn grow">{turn.fromReading ? t("core.orchConfirmedRead") : t("orch.riskHighTitle")}</span>

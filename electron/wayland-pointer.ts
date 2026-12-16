@@ -1,0 +1,126 @@
+import fs from "node:fs";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+
+/** Never move the cursor in one session and issue the button press in another. */
+export function pointerDisplay(env: NodeJS.ProcessEnv, hyprSocket: string | null): string | null {
+  const { WAYLAND_DISPLAY: display, XDG_RUNTIME_DIR: dir } = env;
+  if (!hyprSocket || !dir || !path.isAbsolute(dir) || !display || !/^wayland-\d+$/.test(display) || os.endianness() !== "LE") return null;
+  try {
+    const lock = fs.readFileSync(path.join(path.dirname(hyprSocket), "hyprland.lock"), "utf8");
+    const socket = path.join(dir, display);
+    return lock.split("\n")[1] === display && fs.statSync(socket).isSocket() ? socket : null;
+  } catch {
+    return null;
+  }
+}
+
+export type PointerOp = "click" | "double-click" | "right-click" | "scroll-v" | "scroll-h";
+
+// A private, one-action connection. Only the v1 requests below are needed.
+// https://wayland.app/protocols/wlr-virtual-pointer-unstable-v1
+const PROTOCOL = "zwlr_virtual_pointer_manager_v1";
+const DISPLAY = 1, REGISTRY = 2, LISTED = 3, MANAGER = 4, POINTER = 5, READY = 6, SENT = 7;
+
+/** Wayland messages consist of a sender, a packed size/opcode and 32-bit words.
+ * Strings carry their NUL-inclusive length and are padded to a word boundary. */
+function request(id: number, opcode: number, ...args: Array<number | string>): Buffer {
+  const size = 8 + args.reduce<number>((sum, arg) => sum + (typeof arg === "number" ? 4 : 4 + Math.ceil((arg.length + 1) / 4) * 4), 0);
+  const bytes = Buffer.alloc(size);
+  bytes.writeUInt32LE(id);
+  bytes.writeUInt32LE((size << 16) | opcode, 4);
+  let offset = 8;
+  for (const arg of args) {
+    if (typeof arg === "number") offset = bytes.writeUInt32LE(arg >>> 0, offset);
+    else {
+      offset = bytes.writeUInt32LE(arg.length + 1, offset);
+      bytes.write(arg, offset, "ascii");
+      offset += Math.ceil((arg.length + 1) / 4) * 4;
+    }
+  }
+  return bytes;
+}
+
+function events(op: PointerOp, amount: number): Buffer[] {
+  const now = Number(process.hrtime.bigint() / 1_000_000n);
+  const frame = request(POINTER, 4);
+  if (op === "scroll-h" || op === "scroll-v") {
+    // Wayland's positive axes are down and right. Value uses 24.8 fixed point.
+    // Hyprland normalizes a wheel frame to one tick regardless of its magnitude.
+    const step = Math.sign(op === "scroll-v" ? -amount : amount);
+    const tick = [request(POINTER, 5, 0), request(POINTER, 7, now, op === "scroll-v" ? 0 : 1, step * 15 * 256, step), frame];
+    return Array.from({ length: Math.abs(amount) }, () => tick).flat();
+  }
+  const code = op === "right-click" ? 0x111 : 0x110; // BTN_RIGHT / BTN_LEFT
+  const click = [request(POINTER, 2, now, code, 1), frame, request(POINTER, 2, now, code, 0), frame];
+  return op === "double-click" ? [...click, ...click] : click;
+}
+
+/** false is safe to fall back from. After positioning, fail closed on any
+ * uncertainty about delivery. In particular a lost sync reply must not replay a click. */
+export async function tryWaylandPointer(
+  display: string,
+  position: () => Promise<void>,
+  checkInput: (() => void) | undefined,
+  op: PointerOp,
+  amount = 1,
+): Promise<boolean> {
+  const socket = net.createConnection(display);
+  let manager = 0;
+  let phase = LISTED;
+  let positioning = false;
+  let pending = Buffer.alloc(0);
+  let received = 0;
+  const timer = setTimeout(() => socket.destroy(), 1200);
+  try {
+    socket.write(Buffer.concat([request(DISPLAY, 1, REGISTRY), request(DISPLAY, 0, LISTED)]));
+    read: for await (const chunk of socket) {
+      received += chunk.length;
+      if (received > 256 * 1024) break;
+      pending = Buffer.concat([pending, chunk]);
+      while (pending.length >= 8) {
+        const size = pending.readUInt16LE(6);
+        if (size < 8 || size % 4 !== 0) break read;
+        if (size > pending.length) break;
+        const message = pending.subarray(0, size);
+        pending = pending.subarray(size);
+        const id = message.readUInt32LE();
+        if (message.readUInt16LE(4) !== 0) continue; // delete_id, global_remove
+        if (id === DISPLAY) break read; // wl_display.error
+        if (id === REGISTRY && size >= 20 + PROTOCOL.length && message.readUInt32LE(12) === PROTOCOL.length + 1 &&
+            message.toString("ascii", 16, 16 + PROTOCOL.length) === PROTOCOL) {
+          manager = message.readUInt32LE(8);
+          continue;
+        }
+        // Only advance on the expected wl_callback.done.
+        if (id !== phase || size !== 12) continue;
+        if (phase === LISTED) {
+          phase = READY;
+          if (!manager) return false;
+          socket.write(Buffer.concat([
+            request(REGISTRY, 0, manager, PROTOCOL, 1, MANAGER),
+            request(MANAGER, 0, 0, POINTER), // compositor chooses the seat
+            request(DISPLAY, 0, READY),
+          ]));
+        } else if (phase === READY) {
+          positioning = true;
+          clearTimeout(timer);
+          await position();
+          checkInput?.();
+          if (socket.destroyed) break read;
+          socket.setTimeout(1200, () => socket.destroy());
+          phase = SENT;
+          socket.write(Buffer.concat([...events(op, amount), request(DISPLAY, 0, SENT)]));
+        } else return true;
+      }
+    }
+  } catch (error) {
+    if (positioning && phase !== SENT) throw error;
+  } finally {
+    clearTimeout(timer);
+    socket.destroy();
+  }
+  if (positioning) throw new Error("Hyprland could not confirm pointer input.");
+  return false;
+}

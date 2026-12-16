@@ -285,8 +285,8 @@ const COMPUTER_PREFIX = /^(?:focus|switch to|scroll|press|type|click|double[ -]c
 
 /** Only quoted text and labels are literals. Everything else still goes through the single-command guards. */
 function computerSyntax(body: string): string {
-  if (!/^(?:type|click|double[ -]click|right[ -]click) /i.test(body)) return body;
-  return body.replace(/"[^"“”\r\n]*"|“[^"“”\r\n]*”/g, "_");
+  if (!/^(?:press|scroll|type|click|double[ -]click|right[ -]click) /i.test(body)) return body;
+  return body.replace(/"[^"“”\r\n]*"|“[^"“”\r\n]*”/g, match => "_".repeat(match.length));
 }
 
 function namedWindow(name: string): boolean {
@@ -325,16 +325,58 @@ function controlTarget(input: string): { label: string; option: string } | null 
   return anchor && !/[,;]|^'|'$/.test(anchor) ? { label, option: "near=" + anchor } : null;
 }
 
+const COMPUTER_SCOPE = /^(.+) (?:on|in) (?:the )?(desktop|browser dock|vibe ?forge|[\p{L}\p{N} ._+-]{1,60} window)$/iu;
+const SUBMIT_SUFFIX = /\s+and\s+(?:(?:press|hit)\s+(?:enter|return)|submit)$/i;
+
 function directComputerAction(body: string): LocalReflex | null {
   if (!COMPUTER_PREFIX.test(body)) return null;
+  if (!/\bthen\b/i.test(body)) return singleComputerAction(body);
 
+  // Only split outside quoted text. All commands must share one explicit destination.
+  const parts: string[] = [];
+  let offset = 0;
+  for (const match of computerSyntax(body).matchAll(/,? +(?:and +)?then +/gi)) {
+    if (parts.length === 3) return null;
+    parts.push(body.slice(offset, match.index));
+    offset = match.index + match[0].length;
+  }
+  if (!parts.length) return singleComputerAction(body);
+  const last = body.slice(offset);
+  const submit = SUBMIT_SUFFIX.exec(last)?.[0] ?? "";
+  const scoped = COMPUTER_SCOPE.exec(last.slice(0, last.length - submit.length));
+  if (!scoped || /^desktop$/i.test(scoped[2])) return null;
+  parts.push(scoped[1]);
+
+  const rawSteps: ReflexRawStep[] = [];
+  let label = "";
+  for (const [index, part] of parts.entries()) {
+    // A literal is mandatory here. Never turn an unquoted dictation containing
+    // "then" into a sequence, or let an extra scope override the destination.
+    if (!/^(?:click |double[ -]click |right[ -]click |press |scroll |type ["“])/i.test(part)) return null;
+    const suffix = index === parts.length - 1 ? submit : "";
+    const action = singleComputerAction(part + " in " + scoped[2] + suffix);
+    if (action?.kind !== "steps" || action.tag !== "computer") return null;
+    const step = action.rawSteps.at(-1)!;
+    if (step.action === "key") {
+      const combo = validateKeyCombo(step.prompt)!;
+      // Compositor shortcuts can leave the selected window or switch workspaces.
+      if (combo.modifiers.includes("super") || combo.modifiers.includes("alt")) return null;
+    }
+    if (index === 0 && action.rawSteps.length === 2) rawSteps.push(action.rawSteps[0]);
+    rawSteps.push(step);
+    label = action.label;
+  }
+  return { kind: "steps", tag: "computer", label, rawSteps };
+}
+
+function singleComputerAction(body: string): LocalReflex | null {
   // Handle trailing `and press enter` / `and hit enter` / `and submit` ONLY for `type` commands.
   let submit = false;
   let core = body;
   if (/^type\s+/i.test(body)) {
-    const subMatch = /^(.+?)\s+and\s+(?:(?:press|hit)\s+(?:enter|return)|submit)$/i.exec(body);
+    const subMatch = SUBMIT_SUFFIX.exec(body);
     if (subMatch) {
-      core = subMatch[1].trim();
+      core = body.slice(0, subMatch.index).trim();
       submit = true;
     }
   }
@@ -399,7 +441,7 @@ function directComputerAction(body: string): LocalReflex | null {
   }
 
   // Resolve the trailing scope first so "click on Sign in in Notes window" targets Notes.
-  const scoped = /^(.+) (?:on|in) (?:the )?(desktop|browser dock|vibe ?forge|[\p{L}\p{N} ._+-]{1,60} window)$/iu.exec(core);
+  const scoped = COMPUTER_SCOPE.exec(core);
   if (scoped) {
     const place = scoped[2].toLowerCase();
     const surface = place === "browser dock" ? "browser" : /^vibe ?forge$/.test(place) ? "app" : "desktop";
@@ -452,9 +494,9 @@ function directComputerAction(body: string): LocalReflex | null {
   return null;
 }
 
-/** Only explicit, single actions. Rich instructions, implicit targets and ambiguous names need planning. */
+/** Only explicit actions. Rich instructions, implicit targets and ambiguous names need planning. */
 function directAction(body: string, context: PlanContext, looking?: Looking | null): LocalReflex | null {
-  // Handle direct computer use first (it allows trailing `and press enter` for `type` while blocking all other compounds).
+  // Computer commands have their own grammar for quoted text, sequences and submission.
   const comp = directComputerAction(body);
   if (comp) return comp;
 

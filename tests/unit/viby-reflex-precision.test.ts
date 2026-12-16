@@ -56,6 +56,22 @@ describe("precise computer reflexes", () => {
     expect(parseComputerLabel(top.target, top.options)).toEqual({ label: "Search", pos: "top" });
   });
 
+  it("binds two to four explicit actions to one place without splitting quoted text", () => {
+    expect(computerSteps('press Control L, then type "  A, then B?  " in the Firefox window and press Enter')).toEqual([
+      { kind: "computer", action: "focus-window", target: "Firefox", options: "surface=desktop" },
+      { kind: "computer", action: "key", prompt: "Control L", options: "surface=desktop" },
+      { kind: "computer", action: "type", prompt: "  A, then B?  ", options: "surface=desktop,submit=true" },
+    ]);
+    expect(computerSteps('click "Here then there" then scroll up and then click the second Edit then type “abc” into Name in the Browser Dock')).toEqual([
+      { kind: "computer", action: "click", target: "label:Here then there", options: "surface=browser" },
+      { kind: "computer", action: "scroll", prompt: "up", options: "surface=browser" },
+      { kind: "computer", action: "click", target: "label:Edit", options: "surface=browser,nth=2" },
+      { kind: "computer", action: "type", target: "label:Name", prompt: "abc", options: "surface=browser" },
+    ]);
+    expect(computerSteps("Click Tasks then click Runs in VibeForge")).toHaveLength(2);
+    expect(computerSteps('type "red then blue" in the Notes window')).toHaveLength(2);
+  });
+
   it("looks up the live row after approval and sends the exact text and one Enter", async () => {
     const { svc, host, dataRoot } = setup();
     const sendInputEvent = vi.fn();
@@ -109,6 +125,20 @@ describe("precise computer reflexes", () => {
     'click "Name” in the browser dock',
     'click "Save#2" in VibeForge',
     "click Save near that in VibeForge",
+    "click Save then close the Notes window",
+    "click Save then type yes in the Notes window",
+    "click Save then press Enter on the desktop",
+    "type hello then press Enter in the Notes window",
+    'press Super+2 then type "yes" in the Notes window',
+    'press Alt Tab then type "yes" in the Notes window',
+    "click Save in VibeForge then click Delete in the Notes window",
+    "click Save then click Delete in the Notes window if needed",
+    "click Save then click Delete then click Yes then click No then click More in VibeForge",
+    "click Save then click Delete in VibeForge?",
+    "click Save then click Delete in VibeForge and submit",
+    "click Save then press Ctrl S in the active window",
+    'type "hello then click Delete in the Notes window',
+    'click Save then run tests in VibeForge',
     "click the second Save near Row A in VibeForge",
   ])("routes uncertain or compound request to planning: %s", (said) => {
     expect(resolveLocalReflex(said, context)).toBeNull();

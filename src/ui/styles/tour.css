@@ -178,6 +178,7 @@
 }
 
 .tour-progress {
+  min-width: 0;
   flex: 1;
   display: flex;
   gap: 4px;

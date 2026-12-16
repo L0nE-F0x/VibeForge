@@ -1,5 +1,27 @@
 # Viby request path review
 
+## Omarchy measurements on 2026-12-16
+
+These timings compare two ways of recognizing text in the same Viby driver. The baseline starts the Tesseract command for each new plan. The other path keeps the language model loaded in a local helper. Each request used a new driver session so a previous plan’s recognized text could never answer the next request.
+
+| Work after the first request | Tesseract command | Warm helper |
+| --- | ---: | ---: |
+| Focus a GTK window, capture it, locate Publish and move the pointer in nested Hyprland | 95.5 ms | 31 ms |
+| Select all, type a new value, click Publish and verify the GTK app received it | 148.5 ms | 83 ms |
+| Locate a moving label on an 820×520 test panel with simulated capture and input | 88 ms | 16 ms |
+
+The first row is the median of 14 repeats per mode across two alternating batches of eight requests per mode. The first request of each batch took 101 and 101 ms with the command, 74 and 76 ms with the helper. The isolated session used Hyprland 0.57.2 nested under headless Sway, a 1320×698 GTK window, `grim`, Tesseract 5.5.5 and Hyprland’s socket. A compatibility shim limited the nested client to Sway’s advertised xdg-shell version. The pointer landed inside the target on every run. A separate request selected all, typed “April 2026” and pressed Enter. The GTK field submitted the expected text on four consecutive runs. The first row ends at pointer movement.
+
+For the second row, Viby ran `press Control A then type "April 2026" then click Publish in the Atlas Notes window` against a local test form. Each request changed the year. Timing began at the local command handler and ended when the submitted text matched. All 32 submissions matched. There were four batches of eight requests, in command, helper, helper, command order. First requests took 178 and 174 ms with the command and 141 and 145 ms with the helper. The table reports medians for the remaining 14 requests per mode. The same Wayland virtual pointer, keyboard and permissions were used in both modes. These are measurements on one machine, without an external planner or a physical mouse.
+
+The panel row is the median of 15 repeats per mode after a first lookup of 88 and 89 ms respectively. Both modes selected the same coordinates on all 16 frames, with the target alternating between two positions. To repeat this test on Omarchy with Python 3, Tesseract 5, English data, ImageMagick and DejaVu Sans installed, run the following command. It uses generated images and never reads the desktop.
+
+```sh
+VIBY_OCR_BENCH=1 npm test -- tests/unit/viby-targeting.test.ts -t 'compares cold and warm' --silent=false
+```
+
+On calls, an idle local recognizer can start work after 320 ms of deep quiet during a short utterance. In detector tests this gave it a 128–384 ms head start. This measures when work can begin. The actual time saved depends on the microphone, speech pattern and model. Viby still waits for the original end-of-speech signal and uses a tentative transcript only for the exact final audio in the same conversation.
+
 ## Desktop targeting and request latency on 2026-12-15
 
 The starting snapshot included the uncommitted Viby changes on top of `688f8c9`, including the PPM pipeline, indexed controls, context cache and local command handling. The table compares that snapshot with the next optimization pass on the same machine. Each cell is the median of three runs with Node 26.14.0 and Tesseract 5.5.5. The run order was before/after, after/before, before/after.
@@ -90,12 +112,24 @@ These requests use the same local route from the Viby panel, calls and the paire
 | Type "April.md" in the Notes window | Types the quoted text. Quotes distinguish literal text from a description of what to write. |
 | Click Choose entry near Row Beta in VibeForge | Checks visible controls and looks for one matching anchor, including plain text in a table. |
 | Type "April" into the second Search in the Browser Dock and submit | Selects the second matching control in reading order, types the quoted text and presses Enter. |
+| Press Control F then type "April" in the Notes window | Focuses Notes once, presses Ctrl+F and types the search term without a screenshot or planner. |
+| Click Show filter then type "April" into Filter rows then click Use filter in VibeForge | Finds each control as the previous action changes the view. The control names are examples. |
 | Click Tasks in VibeForge | Resolves the visible control in the current app view and sends native Electron input. |
 | Click Home in the Browser Dock | Checks the current browser tab for an enabled control with that label. |
+
+To combine actions locally, use two to four English commands separated by `then`. Name a single destination at the end. Use clicks, scrolling, key presses or quoted text. Put `and press Enter` at the end to submit a final typing step. Use an open window in which the requested shortcut works. The local route skips the planner for these commands on Hyprland and X11, and inside VibeForge and the Browser Dock. Unquoted dictation, Alt or Super shortcuts in a sequence, conditionals and requests spanning multiple windows need planning.
+
+With **Ask for everything**, review the steps on one card, then choose **Go**. Viby checks permissions before starting and again at each input. A later failure stops the remaining steps. Earlier inputs stay in effect.
+
+![Viby waits for Go before focusing Notes, pressing Control F and typing April.](../site/assets/viby-sequence.webp)
 
 Named clicks require both **See** and **Click and scroll** for the target surface. A named desktop window also requires pointer access to focus it. Keys and typing use **Type and press keys**. No tools are installed automatically. Local actions use the existing permissions, approval policy, protected paths and lock checks.
 
 On Hyprland, Viby uses the window's current or initial title and class, including Chromium web app names. It checks that the intended window gained focus. It requests the correct monitor scale from `grim` and maps screenshot pixels to logical coordinates. A window can move before a planned click. Changes to focus, size, workspace or scale invalidate the scoped coordinates. A plan depending on a live capture cannot reuse that capture after its conversation is reloaded. Repeat the request to check the current view.
+
+For clicks and scrolling Viby first checks that the Wayland display matches the selected Hyprland instance. When the compositor offers the [virtual pointer protocol](https://wayland.app/protocols/wlr-virtual-pointer-unstable-v1), Viby creates a pointer for that action, positions it and checks permission again before sending button or wheel events. If the compositor does not confirm delivery, Viby stops. If the protocol is unavailable before positioning, the existing input helpers can handle the action. Dragging still uses an input helper.
+
+On Omarchy with system Tesseract 5 and Python 3, a helper loads the recognizer while `grim` captures the window. It receives grayscale pixels through a pipe, clears the page after recognition and closes after 15 seconds idle or when VibeForge locks. A busy or unavailable helper falls back to the Tesseract command on the same pixels. Only identical fresh frames within one plan can reuse recognized labels. On Lua-based Hyprland, Viby sends supported shortcuts and navigation keys directly to the chosen window through the compositor. It types text with the existing keyboard driver.
 
 For desktop text targets, `tesseract` supplies local word boxes. Viby checks for installed data matching the app language or system locale. Supported packs include German, Spanish, French, Portuguese, Japanese, Simplified Chinese and Indonesian. English is included when available and is the fallback. Viby first looks for the normalized label, then considers toolbar words, decorative symbols and limited OCR errors. It requires a label confidence of at least 75 and rejects phrases containing a word below 55. Ordinals count even weak occurrences, so a low-confidence first button cannot silently promote the second one. A label lookup uses an in-memory PPM when available and removes any temporary PNG on success or failure. Normal screen inspections retain the existing bounded capture history and can be shared with the configured planner. App and Browser Dock label clicks use the current visible controls without a screenshot. They skip OCR typo correction. Before reusing an indexed control, Viby checks the page URL, viewport, label, kind and center again. An incomplete scan cannot establish a unique label. The audit entry excludes typed text, control labels and window titles.
 
@@ -111,6 +145,6 @@ Run `VIBY_OCR_BENCH=1 npm test -- tests/unit/viby-benchmark.test.ts -t 'compares
 
 ## Limits
 
-The new command and speech patterns primarily cover English. Ambiguous, compound and model-specific edits still depend on the planner. The fragment buffer is bounded and can miss longer pauses. Repository state outside VibeForge can change between observations. A Hyprland region capture shows the visible pixels in that rectangle, including any overlapping window. X11 uses window-relative coordinates for clicks, targeted typing and scrolling from a scoped screenshot. A named click uses its own temporary window-only capture. Live microphones, speech synthesis, logged-in model providers and physical desktop input were not exercised. Use the call, computer-use, Viby workflow and orchestration tests for controlled examples.
+The new command and speech patterns primarily cover English. Ambiguous requests, longer sequences and model-specific edits still depend on the planner. The fragment buffer is bounded and can miss longer pauses. Repository state outside VibeForge can change between observations. A Hyprland region capture shows the visible pixels in that rectangle. An overlapping window or a cursor drawn over a label can prevent a match. Move it away and retry. X11 uses window-relative coordinates for clicks, targeted typing and scrolling from a scoped screenshot. A named click uses its own temporary window-only capture. Live microphones, speech synthesis, logged-in model providers and physical desktop input were not exercised. Use the call, computer-use, Viby workflow and orchestration tests for controlled examples.
 
-For X11 named clicks, Viby uses `xdotool` and ImageMagick’s `import` on the active client window. A private Xvfb display with Openbox, a German test button and German and English Tesseract data registered a single click through the service. The native Hyprland tests simulate compositor responses. OCR can miss duplicates or find static text that looks like a button. App and Browser Dock matching can also inspect open shadow roots and same-origin frames. Cross-origin frames, closed shadow roots and some custom widgets remain out of reach. A successful input result confirms delivery to the input driver. Verifying an application outcome such as a saved document still requires observing that outcome.
+For X11 named clicks, Viby uses `xdotool` and ImageMagick’s `import` on the active client window. A private Xvfb display with Openbox, a German test button and German and English Tesseract data registered a single click through the service. The automated Hyprland suite simulates compositor responses. The separate nested desktop measurements above use a real compositor. OCR can miss duplicates or find static text that looks like a button. App and Browser Dock matching can also inspect open shadow roots and same-origin frames. Cross-origin frames, closed shadow roots and some custom widgets remain out of reach. A successful input result confirms delivery to the input driver. Verifying an application outcome such as a saved document still requires observing that outcome.

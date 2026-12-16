@@ -58,6 +58,7 @@ export class Segmenter {
   private prerollCount = 0;
   private speech: Buffer[] = [];
   /** With the detector: something that may be speech is being kept, how much of it was, and how long it has been quiet since. */
+  private candidate?: Buffer;
   private talking = false;
   private voicedMs = 0;
   private quietMs = 0;
@@ -134,6 +135,7 @@ export class Segmenter {
     this.rest = Buffer.alloc(0);
     this.clearPreroll();
     this.speech = [];
+    this.candidate = undefined;
     this.talking = false;
     this.voicedMs = 0;
     this.quietMs = 0;
@@ -153,11 +155,27 @@ export class Segmenter {
     return confirmed && this.speech.length ? Buffer.concat(this.speech) : Buffer.alloc(0);
   }
 
-  /** What was said, without most of the pause that ended it (`quietMs` of the frames at its end). */
-  private take(quietMs: number, frameMs: number): Buffer {
+  /** Once a full tail fits in the pause, the final audio is usually already here.
+   * Only take() can confirm it. A longer utterance gets a different Buffer. */
+  pendingFinal(): Buffer | undefined {
+    if (!this.opts.detector || this.voicedMs < SPEECH_CONFIRM_MS || this.deepQuietMs < TAIL_MS ||
+        this.speech.length * VAD_FRAME_MS > 12_000) return undefined;
+    this.candidate ??= this.clip(this.quietMs, VAD_FRAME_MS);
+    return this.candidate;
+  }
+
+  private clip(quietMs: number, frameMs: number): Buffer {
     const drop = Math.max(0, Math.floor((quietMs - TAIL_MS) / frameMs));
     const frames = drop > 0 && this.speech.length > drop ? this.speech.slice(0, this.speech.length - drop) : this.speech;
-    const utterance = Buffer.concat(frames);
+    // Within this utterance the only change to speech is appending frames.
+    if (this.candidate?.length === frames.length * VAD_FRAME_BYTES) return this.candidate;
+    return Buffer.concat(frames);
+  }
+
+  /** What was said, without most of the pause that ended it. */
+  private take(quietMs: number, frameMs: number): Buffer {
+    const utterance = this.clip(quietMs, frameMs);
+    this.candidate = undefined;
     this.speech = [];
     this.clearPreroll();
     this.talking = false;
@@ -223,6 +241,7 @@ export class Segmenter {
       this.midBandFrames = 0;
     }
     this.speech.push(frame);
+    if (likely >= 0.08) this.candidate = undefined;
     if (likely >= SPEECH_ON) {
       this.voicedMs += VAD_FRAME_MS;
       this.quietMs = 0;
