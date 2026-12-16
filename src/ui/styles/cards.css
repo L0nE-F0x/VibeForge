@@ -120,26 +120,10 @@
 }
 
 /* Picked while a list's Select is on (components/ListTools.tsx). */
-.row[aria-pressed="true"],
-.card[aria-pressed="true"] {
+.row[aria-pressed="true"] {
   background: var(--sel-fill);
   border-color: var(--sel-line);
   color: var(--fg);
-}
-
-/* A card (a routine) while Select is on: the whole card picks it. */
-.card.pickable {
-  cursor: pointer;
-  transition: background 0.1s, border-color 0.1s;
-}
-
-.card.pickable:hover {
-  border-color: var(--hover-line);
-}
-
-.card.pickable:focus-visible {
-  outline: none;
-  border-color: var(--focus-line);
 }
 
 .row:disabled:hover {
@@ -396,6 +380,7 @@
 }
 
 .settings-content {
+  overflow-wrap: anywhere;
   flex: 1;
   min-width: 0;
   max-width: 940px;
@@ -443,9 +428,63 @@
   border-left-color: var(--accent);
 }
 
-/* A narrow tile keeps the page and drops the list; Ctrl+K still finds every section by name. */
+.agent-specialty {
+  color: var(--fg-2);
+  font-size: var(--fs-sm);
+  margin-block: 2px;
+}
+
+.btn.chat-picker {
+  min-width: 0;
+  flex-shrink: 1;
+}
+
+.skill-assignments {
+  color: var(--accent);
+  font-size: var(--fs-sm);
+  max-width: 100%;
+  width: fit-content;
+  gap: 6px;
+  padding: 0;
+}
+
+.skill-assignments:hover {
+  text-decoration: underline;
+}
+
+.select.settings-picker {
+  display: none;
+}
+
+/* Long approval choices and translations can exceed half a tile. */
+.settings-body .segmented {
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+
+.settings-body .segmented button {
+  white-space: normal;
+  min-height: 24px;
+  height: auto;
+  padding-block: 4px;
+}
+
+/* Keep all the same destinations available when the index folds away. */
 @container stage (max-width: 1000px) {
-  .settings-toc {
+  .settings-toc,
+  .settings-picker ~ .sub {
+    display: none;
+  }
+
+  .select.settings-picker {
+    display: block;
+    width: min(45%, 280px);
+    min-width: 0;
+  }
+}
+
+@container stage (max-width: 650px) {
+  .chat-scratch-label {
     display: none;
   }
 }

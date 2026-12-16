@@ -145,6 +145,14 @@ test("the board: Execute and Mark done on a card, a CLI's Markdown title, and th
   await app.click({ name: "Execute", role: "button", within: ".board" });
   await app.waitFor(async () => (await app.eval<string>(said(".column.is-review .task-card", "Sort the sounds"))).includes("Ready to review"), { what: "the card under Review" });
   expect(await app.eval(`Boolean(document.querySelector(".task-page"))`)).toBe(false);
+  // The board reveals this action on hover. Wait for it to be visible before aiming at
+  // the small button on a card that has just moved between columns.
+  const point = await app.eval<{ x: number; y: number }>(`(() => {
+    const box = document.querySelector(".column.is-review .task-card").getBoundingClientRect();
+    return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+  })()`);
+  await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...point });
+  await app.waitFor('getComputedStyle(document.querySelector(".column.is-review .task-quick")).opacity === "1"', { what: "Mark done visible on hover" });
   await app.click({ name: "Mark done", role: "button", within: ".column.is-review" });
   await app.waitFor(`Boolean(document.querySelector(".column.is-done .task-card"))`, { what: "the card under Done" });
 

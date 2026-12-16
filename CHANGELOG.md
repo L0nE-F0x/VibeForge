@@ -6,6 +6,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+### Changed
+
+- Home puts waiting questions, your last workspace and finished work first. Open the latest result of a task in Review to see its answer and files, or use its history button for the exact run.
+- Routines shows the last result and next run together. Run or pause a schedule on its row and open its details to check the prompt, history, branch and target workspace.
+- Runs opens finished sessions with a transcript on **Overview** on first visit. It shows the final lines and a file summary. Your last tab is remembered.
+- Agents shows specialties and a chat picker in small windows. Skills links to the agents using a skill. Settings keeps a section picker on narrow screens. Chat labels its scratch folder, and the rail says **Call** on the Viby page.
+
+### Fixed
+
+- The rail keeps its footer clear of the view list and reveals the selected view on short screens.
+- Runs with nonzero exits have a warning symbol and an outcome label. Opening a valid schedule no longer flashes an invalid expression while its preview loads.
+
 ## [3.36.0] - 2026-12-16
 
 ### Added

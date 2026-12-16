@@ -1,5 +1,5 @@
 import { Check, CheckCircle2, ExternalLink, FileDiff, FileText, FolderPlus, GitBranch, Hourglass, KanbanSquare, MessageCircleQuestion, MoreHorizontal, Pencil, Play, Square, TerminalSquare, Trash2, Undo2, X } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { LiveSession, RunView, TaskView } from "../../../shared/api.js";
 import { setPtyInView, setTaskInView } from "../../attention.js";
 import { call, useQuery, useSettings } from "../../api.js";
@@ -45,7 +45,7 @@ const isTabPlace = (value: unknown): value is TabPlace | null =>
  */
 export function TaskPage({ task, session, agentsById }: { task: TaskView; session: LiveSession | null; agentsById: (id: string | null) => string | null }) {
   const t = useT();
-  const { go } = useNav();
+  const { go, route, replace } = useNav();
   const narrow = useNarrowStage();
   const form = useTaskForm(task);
   const { fields, workspace } = form;
@@ -72,8 +72,20 @@ export function TaskPage({ task, session, agentsById }: { task: TaskView; sessio
   // doesn't take its terminal away from someone reading it.
   const opened = useRef<TabPlace | null>(null);
   if (opened.current?.at !== at) opened.current = { at, tab: firstTab(stage, mood) };
-  const tab = stage === "new" ? "overview" : spot?.at === at ? spot.tab : opened.current.tab;
-  const show = (next: TaskTab) => setSpot({ at, tab: next });
+  // Waiting for you opens the exact terminal, even if the task was left on Overview.
+  // Consume the request on arrival so an ordinary return still uses the remembered tab.
+  const [question, setQuestion] = useState<string>();
+  useLayoutEffect(() => {
+    if (route.view !== "tasks" || !route.ptyId || route.taskId !== task.id) return;
+    setQuestion(route.ptyId);
+    replace({ view: "tasks", taskId: task.id });
+  }, [route, task.id, replace]);
+  const preferred = spot?.at === at ? spot.tab : opened.current.tab;
+  const tab = stage === "new" ? "overview" : livePty && question === livePty ? "session" : preferred;
+  const show = (next: TaskTab) => {
+    setQuestion(undefined);
+    setSpot({ at, tab: next });
+  };
 
   // ------------------------------------------------ in front of you
   useEffect(() => {

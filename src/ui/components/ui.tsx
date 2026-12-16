@@ -27,7 +27,7 @@ import { initials, shortAgo, timeAgo } from "../../shared/text.js";
 import { call, retryFailedLoads, useLoadFailures, useNow, useUnreadableFiles } from "../api.js";
 import { coreText } from "../core-text.js";
 import { sameBox, toastRight, type Box } from "../floating.js";
-import { useT, type Key } from "../i18n/index.js";
+import { useT, type Key, type Translator } from "../i18n/index.js";
 import { pushOverlay, returnFocus } from "../overlays.js";
 import { useAction, useConfirmState, useDockArea, useLayer, useOverlay, useToast, useToastList } from "../state.js";
 import { shortcutKeys } from "../shortcuts.js";
@@ -281,30 +281,36 @@ export const STATUS_KEY: Record<RunStatus, Key> = {
   failed: "status.failed",
 };
 
-export function StatusChip({
-  status,
-  exitCode,
-  result,
-  origin,
-  cutOff,
-}: {
+interface Outcome {
   status: RunStatus;
   exitCode?: number | null;
   result?: RoutineRunResult | null;
   origin?: RunOrigin | null;
   cutOff?: CutOff | null;
-}) {
-  const t = useT();
-  if (status === "running" && result === "question") return <Chip tone="warn">{t("status.question")}</Chip>;
-  if (status === "running") return <Chip tone="accent">{t("status.running")}</Chip>;
-  if (result === "timeout") return <Chip tone="bad">{t("status.timeout")}</Chip>;
-  if (result === "stuck") return <Chip tone="warn">{t("status.stuck")}</Chip>;
-  if (result === "limit") return <Chip tone="ok">{t("status.limit")}</Chip>;
-  if (isCutOffRun({ status, result, origin, cutOff })) return <Chip tone="bad">{t("status.cutoff")}</Chip>;
-  if (status === "failed" || (result === "failed" && !exitCode)) return <Chip tone="bad">{t("status.failed")}</Chip>;
-  if (status === "stopped") return <Chip tone="warn">{t("status.stopped")}</Chip>;
-  if (exitCode && exitCode !== 0) return <Chip tone="bad">{t("status.exit", { code: exitCode })}</Chip>;
-  return <Chip tone="ok">{t("status.exited")}</Chip>;
+}
+
+/** The same outcome in a full chip, a list and a collapsed strip. An exit alone isn't success. */
+export function runOutcome({ status, exitCode, result, origin, cutOff }: Outcome, t: Translator): { tone: "accent" | "ok" | "warn" | "bad"; label: string } {
+  if (status === "running" && result === "question") return { tone: "warn", label: t("status.question") };
+  if (status === "running") return { tone: "accent", label: t("status.running") };
+  if (result === "timeout") return { tone: "bad", label: t("status.timeout") };
+  if (result === "stuck") return { tone: "warn", label: t("status.stuck") };
+  if (result === "limit") return { tone: "ok", label: t("status.limit") };
+  if (isCutOffRun({ status, result, origin, cutOff })) return { tone: "bad", label: t("status.cutoff") };
+  if (status === "failed" || (result === "failed" && !exitCode)) return { tone: "bad", label: t("status.failed") };
+  if (status === "stopped") return { tone: "warn", label: t("status.stopped") };
+  if (exitCode) return { tone: "bad", label: t("status.exit", { code: String(exitCode) }) };
+  return { tone: "ok", label: t("status.exited") };
+}
+
+export function StatusChip(props: Outcome) {
+  const { tone, label } = runOutcome(props, useT());
+  return <Chip tone={tone}>{label}</Chip>;
+}
+
+export function RunMark({ tone }: { tone: ReturnType<typeof runOutcome>["tone"] }) {
+  if (tone === "bad" || tone === "warn") return <AlertTriangle aria-hidden size={14} style={{ color: tone === "bad" ? "var(--red)" : "var(--yellow)", flex: "none" }} />;
+  return <span aria-hidden className={tone === "accent" ? "dot running" : "dot exited"} />;
 }
 
 export function Kbd({ children }: { children: ReactNode }) {

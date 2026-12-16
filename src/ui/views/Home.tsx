@@ -1,15 +1,14 @@
 import { BellRing, Bot, CalendarClock, CheckCheck, FolderOpen, FolderPlus, GitBranch, History, Hourglass, KanbanSquare, MessagesSquare, Play, Settings, SquareTerminal, TerminalSquare } from "lucide-react";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { LiveSession, RunView, Workspace, WorkspaceCategory } from "../../shared/api.js";
 import { LOCAL_ENGINE_ID, shortLocalModel } from "../../shared/local.js";
-import { isCutOffRun } from "../../shared/routine-result.js";
 import { duration, fireTime, tildify } from "../../shared/text.js";
 import { call, useActivity, useAgents, useAppInfo, useChats, useEngines, useInbox, useLive, useNow, useOrchestrator, useQuery, useRoutines, useSettings, useTasks, useWorkspaces } from "../api.js";
 import { PickMark } from "../components/ListTools.js";
 import { Snippet } from "../components/Snippet.js";
 import { BlockBars, ContributionGraph, PixelField, PixelWordmark } from "../components/Pixel.js";
 import { ORIGIN_KEY } from "../components/RunDetail.js";
-import { Button, ShortAgo, StatusChip, TimeAgo } from "../components/ui.js";
+import { Button, Chip, RunMark, runOutcome, ShortAgo, TimeAgo } from "../components/ui.js";
 import { tipProps } from "../components/Tooltip.js";
 import { shellNumber, workspaceMark, WorkspaceState } from "../components/WorkspaceState.js";
 import { useAttention, usePtyAttention, type Attention } from "../attention.js";
@@ -18,7 +17,8 @@ import { markWhere, markWho } from "../watch.js";
 import { t as translate, useT } from "../i18n/index.js";
 import { Rich } from "../i18n/Rich.js";
 import { maskPath, maskSecrets, usePrivacy } from "../privacy.js";
-import { routeForMark, useAction, useNav } from "../state.js";
+import { homeReviewRoute, routeForMark, useAction, useNav, type Route } from "../state.js";
+import { usePlace } from "../remember.js";
 import { railKey, type RailView } from "../rail.js";
 import { changesFor } from "../changes-text.js";
 import { firstSteps, firstStepsDone, startCliIn } from "../first-run.js";
@@ -27,8 +27,21 @@ import { useWorkspaceCategory, workspacesInCategory } from "../workspace-view.js
 import { dropWorkspaceOnCategory, WORKSPACE_MIME, WorkspaceTabs } from "./code/WorkspaceTabs.js";
 
 const DAYS = 14;
-/** Waiting rows painted on Home before "and N more"; eight is the point, this is a backstop. */
-const WAITING_ROWS = 24;
+/** Keep an unusually busy section from pushing every other destination off the page. */
+function HomeList<T>({ name, items, limit, row }: { name: string; items: T[]; limit: number; row: (item: T) => ReactNode }) {
+  const t = useT();
+  const [expanded, setExpanded] = usePlace("home.expanded", name, false, (v): v is boolean => typeof v === "boolean");
+  return (
+    <div className="vstack home-list">
+      {(expanded ? items : items.slice(0, limit)).map(row)}
+      {items.length > limit && (
+        <button type="button" className="column-more" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+          {expanded ? t("tasks.showLess") : t("tasks.showAllCount", { count: items.length })}
+        </button>
+      )}
+    </div>
+  );
+}
 
 export function RunRow({
   run,
@@ -55,12 +68,12 @@ export function RunRow({
       : t("pane.local")
     : (engines.find((engine) => engine.id === run.engine)?.label ?? null);
   const { title, kind } = runLabel(run, engineLabel);
-  // The dot says how it went; a chip only for what didn't simply finish.
-  const clean = run.status === "exited" && !run.exitCode && run.result !== "timeout" && run.result !== "failed" && run.result !== "stuck" && !isCutOffRun(run);
+  const { tone, label } = runOutcome(run, t);
+  const showOutcome = tone !== "ok" || run.result === "limit";
   const picking = picked !== undefined;
   return (
-    <button type="button" className="run-row" aria-current={(!picking && selected) || undefined} aria-pressed={picking ? picked : undefined} onClick={onClick}>
-      {picking ? <PickMark picked={picked} /> : <span className={`dot ${run.status}`} />}
+    <button type="button" data-home={`run-${run.id}`} className="run-row" aria-current={(!picking && selected) || undefined} aria-pressed={picking ? picked : undefined} onClick={onClick}>
+      {picking ? <PickMark picked={picked} /> : <RunMark tone={tone} />}
       <span className="vstack grow" style={{ gap: 1 }}>
         {compact ? (
           // A narrow list: the time stays on the first line, so the second can shrink first.
@@ -74,6 +87,7 @@ export function RunRow({
           <span className="title truncate">{title}</span>
         )}
         <span className="meta truncate">
+          {compact && showOutcome && <strong className={`outcome-${tone}`}>{label} · </strong>}
           {kind}
           {isLocalRun && !kind.includes(t("pane.local"))
             ? ` · ${run.localModel ? `${t("pane.local")} · ${shortLocalModel(run.localModel)}` : t("pane.local")}`
@@ -88,7 +102,7 @@ export function RunRow({
         </span>
         {snippet && <Snippet text={snippet} className="truncate-2" />}
       </span>
-      {!compact && !clean && <StatusChip status={run.status} exitCode={run.exitCode} result={run.result} origin={run.origin} cutOff={run.cutOff} />}
+      {!compact && showOutcome && <Chip tone={tone}>{label}</Chip>}
     </button>
   );
 }
@@ -137,6 +151,7 @@ export function HomeWorkspacesSection({
   const t = useT();
   const { active: privacyOn } = usePrivacy();
   const { currentCategory, activeCategory, selectCategory } = useWorkspaceCategory(categories);
+  const [expandedCategory, expand] = usePlace<string | null>("home.workspaces", "expanded", null, (v): v is string | null => v === null || typeof v === "string");
   const [draggingWorkspaceId, setDraggingWorkspaceId] = useState<string | null>(null);
   const [moveWorkspaceCategory] = useAction(
     async (workspace: Workspace, targetCategoryId: string, fromCategoryId: string | null, copy: boolean = false) => {
@@ -145,6 +160,8 @@ export function HomeWorkspacesSection({
     t("code.categoryAddFailed"),
   );
   const tabWorkspaces = workspacesInCategory(workspaces, activeCategory);
+  const categoryKey = activeCategory ?? "__all__";
+  const expanded = categoryKey === expandedCategory;
   const showTabs = workspaces.length > 0 || categories.length > 0;
   const liveIn = (workspaceId: string) => live.filter((session) => session.workspaceId === workspaceId).length;
 
@@ -152,6 +169,14 @@ export function HomeWorkspacesSection({
     <>
       <div className="section-title">
         <FolderOpen size={13} /> {t("home.workspaces.title")}
+        {tabWorkspaces.length > 6 && (
+          <>
+            <span className="grow" />
+            <Button size="sm" variant="ghost" aria-expanded={expanded} onClick={() => expand(expanded ? null : categoryKey)}>
+              {expanded ? t("tasks.showLess") : t("tasks.showAllCount", { count: tabWorkspaces.length })}
+            </Button>
+          </>
+        )}
       </div>
       {showTabs && (
         <WorkspaceTabs
@@ -178,12 +203,13 @@ export function HomeWorkspacesSection({
         </div>
       ) : (
         <div className="workspace-tiles">
-          {tabWorkspaces.map((workspace) => (
+          {(expanded ? tabWorkspaces : tabWorkspaces.slice(0, 6)).map((workspace) => (
             <button
               key={workspace.id}
               type="button"
               className={`run-row${attention.get(workspace.id) === "waiting" ? " needs-you" : ""}${draggingWorkspaceId === workspace.id ? " is-dragging" : ""}`}
               draggable={categories.length > 0}
+              data-home={`workspace-${workspace.id}`}
               onDragStart={(event) => {
                 event.dataTransfer.setData(WORKSPACE_MIME, workspace.id);
                 event.dataTransfer.effectAllowed = "move";
@@ -208,9 +234,31 @@ export function HomeWorkspacesSection({
   );
 }
 
+// Keep the scroll position and the originating button for Back, only for this window.
+const homePlaces = new WeakMap<Route, { top: number; button?: string }>();
+
 export function HomeView() {
   const t = useT();
-  const { go } = useNav();
+  const { go, route } = useNav();
+  const scroller = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const page = scroller.current;
+    if (!page) return;
+    const place = homePlaces.get(route);
+    if (place) {
+      page.scrollTop = place.top;
+      if (place.button && document.activeElement === document.body) {
+        const target = page.querySelector<HTMLElement>(`[data-home="${CSS.escape(place.button)}"]`);
+        (target ?? page).focus({ preventScroll: true });
+        target?.scrollIntoView({ block: "nearest" });
+      }
+    }
+    return () => {
+      const active = document.activeElement;
+      const button = active instanceof HTMLElement && page.contains(active) ? active.dataset.home : undefined;
+      homePlaces.set(route, { top: page.scrollTop, button });
+    };
+  }, [route]);
   const { active: privacyOn } = usePrivacy();
   const now = useNow(10_000);
   const inbox = useInbox().data ?? [];
@@ -256,6 +304,10 @@ export function HomeView() {
     available[0] ??
     null;
   const lastWorkspace = workspaces.find((item) => item.id === workspaceFile?.lastWorkspaceId) ?? workspaces.at(-1) ?? null;
+  const openWorkspace = (workspaceId: string) => {
+    go({ view: "code", workspaceId });
+    void call("workspaces.select", workspaceId).catch(() => undefined);
+  };
   const runCli = () => {
     if (!lastWorkspace) {
       go({ view: "code" });
@@ -300,6 +352,9 @@ export function HomeView() {
   const chats = useChats(undefined).data ?? [];
   const waiting = [...marks.values()].filter((mark) => mark.attention === "waiting").sort((a, b) => a.since - b.since);
   const present = new Set(live.map((session) => session.ptyId));
+  const waitingIds = new Set(waiting.map((mark) => mark.ptyId));
+  const otherLive = live.filter((session) => !waitingIds.has(session.ptyId));
+  const reviewTasks = new Map(tasks.filter((task) => task.status === "review").map((task) => [task.id, task.lastRun?.id]));
   const inLine = [
     ...tasks.filter((task) => task.waiting).map((task) => ({ key: `task:${task.id}`, title: task.title, behind: task.waiting!.behind, since: task.waiting!.since, icon: KanbanSquare, to: { view: "tasks" as const, taskId: task.id } })),
     ...routines.filter((routine) => routine.waiting).map((routine) => ({ key: `routine:${routine.id}`, title: routine.name, behind: routine.waiting!.behind, since: routine.waiting!.since, icon: CalendarClock, to: { view: "routines" as const, routineId: routine.id } })),
@@ -326,8 +381,8 @@ export function HomeView() {
 
   return (
     <div className="main">
-      <div className="page-body">
-        <div className="home-page">
+      <div className="page-body" ref={scroller} tabIndex={-1}>
+        <div className={onboarding ? "home-page" : "home-page home-return"}>
           <section className="home-hero">
             {graph ? (
               <div className="home-graph">
@@ -349,7 +404,7 @@ export function HomeView() {
             ) : (
               <PixelField className="home-drift" cols={52} rows={17} cell={12} size={7} from="right" />
             )}
-            <PixelWordmark px={7} className="wordmark" />
+            <PixelWordmark px={onboarding ? 7 : 6} className="wordmark" />
             <p className="home-when">
               {greeting} · <b>{date}</b> · {clock}
             </p>
@@ -359,12 +414,12 @@ export function HomeView() {
             {/* While setting up, the numbered steps below are the way in; these would only repeat them. */}
             {!onboarding && (
               <div className="home-actions">
-                <Button variant="primary" icon={FolderOpen} onClick={() => go({ view: "code" })}>
-                  {t("home.action.workspace")}
+                <Button data-home="resume" variant="primary" icon={FolderOpen} onClick={() => lastWorkspace ? openWorkspace(lastWorkspace.id) : go({ view: "code" })}>
+                  <span className="truncate">{lastWorkspace ? t("home.resume", { name: lastWorkspace.name }) : t("home.action.workspace")}</span>
                   {keyFor("code")}
                 </Button>
                 <Button icon={Bot} onClick={() => go({ view: "agents" })}>
-                  {t("home.action.agent")}
+                  {t("rail.agents")}
                   {keyFor("agents")}
                 </Button>
                 <Button icon={MessagesSquare} onClick={() => go({ view: "chat" })}>
@@ -374,15 +429,6 @@ export function HomeView() {
               </div>
             )}
           </section>
-
-          {recent.length > 0 && (
-            <button type="button" className="home-activity" onClick={() => go({ view: "runs", filter: "all" })}>
-              <span className="value">{recent.length}</span>
-              <span className="label">{t.count("home.stat.runs", recent.length)}</span>
-              <span className="grow" />
-              <BlockBars values={runsPerDay} label={t("home.stat.runsChart")} />
-            </button>
-          )}
 
           {onboarding && (
             <div className="home-steps">
@@ -402,7 +448,7 @@ export function HomeView() {
             </div>
           )}
           {/* A teammate and a quick chat come after a first result, not before it. */}
-          {agents.length === 0 && (
+          {onboarding && agents.length === 0 && (
             <div className="home-later">
               <span className="home-later-label">{t("first.home.later")}</span>
               <button type="button" className="run-row home-later-item" onClick={() => go({ view: "agents" })}>
@@ -422,117 +468,68 @@ export function HomeView() {
             </div>
           )}
 
-          <div className="home-grid">
+          <div className={`home-grid${inbox.length || copies.length || upcoming.length ? "" : " home-wide"}`}>
             <div>
-              {inbox.length > 0 && (
-                <>
-                  <div className="section-title">
-                    <History size={13} /> {t("home.review.title")} <span className="count">{inbox.length}</span>
-                    <span className="grow" />
-                    {inbox.length > 1 && (
-                      <Button size="sm" variant="ghost" icon={CheckCheck} busy={marking} onClick={() => void markAll()}>
-                        {t("home.review.markAll")}
-                      </Button>
-                    )}
-                  </div>
-                  <div className="vstack" style={{ gap: 6 }}>
-                    {inbox.map((run) => (
-                      <RunRow key={run.id} run={run} onClick={() => go({ view: "runs", runId: run.id })} />
-                    ))}
-                  </div>
-                </>
-              )}
-
-              {copies.length > 0 && (
-                <>
-                  <div className="section-title">
-                    <GitBranch size={13} /> {t("orch.toReview")} <span className="count">{copies.length}</span>
-                  </div>
-                  <div className="vstack" style={{ gap: 6 }}>
-                    {copies.map((copy) => {
-                      const from = workspaces.find((item) => item.id === copy.workspaceId);
-                      const engineLabel = engines.find((item) => item.id === copy.engineId)?.label ?? copy.engineId;
-                      return (
-                        <button key={copy.id} type="button" className="run-row" onClick={() => go({ view: "orchestrator", copyId: copy.id })}>
-                          <GitBranch size={14} className="accent-text" />
-                          <span className="vstack grow" style={{ gap: 1 }}>
-                            <span className="title truncate">{copy.name}</span>
-                            <span className="meta truncate">
-                              {engineLabel}
-                              {from ? ` · ${from.name}` : ""}
-                            </span>
-                          </span>
-                          <span className="meta">{t("orch.review")}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </>
-              )}
-
-              <HomeWorkspacesSection
-                workspaces={workspaces}
-                categories={categories}
-                home={home}
-                live={live}
-                attention={attention}
-                onOpen={(workspaceId) => go({ view: "code", workspaceId })}
-              />
-            </div>
-
-            <div>
-              {waiting.length > 0 && (
-                <>
-                  <div className="section-title">
-                    <BellRing size={13} /> {t("home.waiting.title")}
-                  </div>
-                  <div className="vstack" style={{ gap: 6 }}>
-                    {waiting.slice(0, WAITING_ROWS).map((mark) => (
-                      <button key={mark.ptyId} type="button" className="run-row needs-you" onClick={() => go(routeForMark(mark, present.has(mark.ptyId)))}>
+              <div className="home-wait">
+                {waiting.length > 0 && (
+                  <>
+                    <div className="section-title">
+                      <BellRing size={13} /> {t("home.waiting.title")} <span className="count">{waiting.length}</span>
+                    </div>
+                    <HomeList name="waiting" items={waiting} limit={3} row={(mark) => (
+                      <button key={mark.ptyId} data-home={mark.ptyId} type="button" className="run-row needs-you" onClick={() => go(routeForMark(mark, present.has(mark.ptyId)))}>
                         <BellRing size={14} className="accent-text" />
                         <span className="vstack grow" style={{ gap: 1 }}>
-                          <span className="title truncate">{markWho(mark, { agents, chats, tasks, workspaces })}</span>
-                          <span className="meta truncate">{markWhere(mark, { chats, tasks, workspaces }) || mark.label}</span>
+                          <span className="title truncate">{markWhere(mark, { chats, tasks, workspaces }) || mark.label}</span>
+                          <span className="meta truncate">{markWho(mark, { agents, chats, tasks, workspaces })}</span>
                         </span>
                         <span className="meta">
                           <TimeAgo iso={new Date(mark.since).toISOString()} />
                         </span>
                       </button>
-                    ))}
-                    {waiting.length > WAITING_ROWS && <div className="faint">{t("home.waiting.more", { count: waiting.length - WAITING_ROWS })}</div>}
-                  </div>
-                </>
-              )}
-              {inLine.length > 0 && (
-                <>
+                    )} />
+                  </>
+                )}
+              </div>
+              <div className="home-projects">
+                <HomeWorkspacesSection
+                  workspaces={workspaces}
+                  categories={categories}
+                  home={home}
+                  live={live}
+                  attention={attention}
+                  onOpen={openWorkspace}
+                />
+                {inLine.length > 0 && (
+                  <>
+                    <div className="section-title">
+                      <Hourglass size={13} /> {t("home.turns.title")}
+                    </div>
+                    <div className="vstack" style={{ gap: 6 }}>
+                      {inLine.map((item) => (
+                        <button key={item.key} type="button" className="run-row" onClick={() => go(item.to)}>
+                          <item.icon size={14} className="accent-text" />
+                          <span className="vstack grow" style={{ gap: 1 }}>
+                            <span className="title truncate">{item.title}</span>
+                            <span className="meta truncate">{t("turns.waitingShort", { names: writerNames(item.behind, agents) || t("turns.someone") })}</span>
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </>
+                )}
+                {otherLive.length > 0 && (
                   <div className="section-title">
-                    <Hourglass size={13} /> {t("home.turns.title")}
+                    <TerminalSquare size={13} /> {t("home.live.title")} <span className="count">{otherLive.length}</span>
                   </div>
-                  <div className="vstack" style={{ gap: 6 }}>
-                    {inLine.map((item) => (
-                      <button key={item.key} type="button" className="run-row" onClick={() => go(item.to)}>
-                        <item.icon size={14} className="accent-text" />
-                        <span className="vstack grow" style={{ gap: 1 }}>
-                          <span className="title truncate">{item.title}</span>
-                          <span className="meta truncate">{t("turns.waitingShort", { names: writerNames(item.behind, agents) || t("turns.someone") })}</span>
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                </>
-              )}
-              {live.length > 0 && (
-                <div className="section-title">
-                  <TerminalSquare size={13} /> {t("home.live.title")}
-                </div>
-              )}
-              {live.length > 0 && (
-                <div className="vstack" style={{ gap: 6 }}>
-                  {live.slice(0, 8).map((session) => (
+                )}
+                {otherLive.length > 0 && (
+                  <HomeList name="otherLive" items={otherLive} limit={5} row={(session) => (
                     <button
                       key={session.ptyId}
+                      data-home={session.ptyId}
                       type="button"
-                      className={`run-row${marks.get(session.ptyId)?.attention === "waiting" || session.needsInput ? " needs-you" : ""}`}
+                      className={`run-row${session.needsInput ? " needs-you" : ""}`}
                       onClick={() => {
                         if (session.origin === "agent-chat" && session.agentId && session.chatId) go({ view: "agents", agentId: session.agentId, tab: "chats", chatId: session.chatId });
                         else if (session.origin === "chat" && session.chatId) go({ view: "chat", chatId: session.chatId });
@@ -556,63 +553,124 @@ export function HomeView() {
                       </span>
                       <span className="meta">{duration(session.startedAt, null, now)}</span>
                     </button>
-                  ))}
-                </div>
-              )}
+                  )} />
+                )}
 
-              {upcoming.length > 0 && (
-                <div className="section-title">
-                  <CalendarClock size={13} /> {t("home.next.title")}
-                </div>
-              )}
-              {upcoming.length > 0 && (
-                <div className="vstack" style={{ gap: 6 }}>
-                  {upcoming.map(({ routine, at }) => (
-                    <button key={routine.id} type="button" className={`run-row${routine.failing || routine.needsInput ? " needs-you" : ""}`} onClick={() => go({ view: "routines", routineId: routine.id })}>
-                      <CalendarClock size={14} className="accent-text" />
-                      <span className="vstack grow" style={{ gap: 1 }}>
-                        <span className="title truncate">{routine.name}</span>
-                        <span className="meta truncate">
-                          {routine.agentName ?? t("home.next.missingAgent")} · {scheduleText(routine.schedule, t, routine.description)}
-                        </span>
-                      </span>
-                      <span className="meta">{time(at)}</span>
-                    </button>
-                  ))}
-                </div>
-              )}
-
-              <div className="home-clis">
-              <div className="section-title">
-                <SquareTerminal size={13} /> {t("home.clis.title")}
-                <span className="grow" />
-                <Button size="sm" variant="ghost" onClick={() => go({ view: "settings", section: "engines" })}>
-                  {t("home.clis.manage")}
-                </Button>
-              </div>
-              {available.length === 0 ? (
-                <div className="home-empty hstack" style={{ gap: 10 }}>
-                  <span className="grow">{t("home.clis.none")}</span>
-                  <Button size="sm" icon={Settings} onClick={() => go({ view: "settings", section: "engines" })}>
-                    {t("orch.openSettings")}
-                  </Button>
-                </div>
-              ) : (
-                <div className="cli-chips">
-                  {available.map((engine) => (
-                    <span
-                      key={engine.id}
-                      className="cli-chip"
-                      {...tipProps(engine.path ? (privacyOn ? maskPath(engine.path, home) : tildify(engine.path, home)) : engine.bin)}
-                    >
-                      <span className="pixel" />
-                      {engine.label}
-                    </span>
-                  ))}
-                </div>
-              )}
+                {recent.length > 0 && (
+                  <button type="button" className="home-activity" onClick={() => go({ view: "runs", filter: "all" })}>
+                    <span className="value">{recent.length}</span>
+                    <span className="label">{t.count("home.stat.runs", recent.length)}</span>
+                    <span className="grow" />
+                    <BlockBars values={runsPerDay} label={t("home.stat.runsChart")} />
+                  </button>
+                )}
               </div>
             </div>
+
+            <div>
+              <div className="home-reviews">
+                {inbox.length > 0 && (
+                  <>
+                    <div className="section-title">
+                      <History size={13} /> {t("home.review.title")} <span className="count">{inbox.length}</span>
+                      <span className="grow" />
+                      {inbox.length > 1 && (
+                        <Button size="sm" variant="ghost" icon={CheckCheck} busy={marking} onClick={() => void markAll()}>
+                          {t("home.review.markAll")}
+                        </Button>
+                      )}
+                    </div>
+                    <HomeList name="inbox" items={inbox} limit={4} row={(run) => {
+                      const to = homeReviewRoute(run, reviewTasks);
+                      return to.view === "tasks" ? (
+                        <div className="home-task" key={run.id}>
+                          <RunRow run={run} onClick={() => go(to)} />
+                          <Button data-home={`record-${run.id}`} icon={History} tip={t("home.openRun", { title: run.title })} onClick={() => go({ view: "runs", runId: run.id })} />
+                        </div>
+                      ) : <RunRow key={run.id} run={run} onClick={() => go(to)} />;
+                    }} />
+                  </>
+                )}
+
+                {copies.length > 0 && (
+                  <>
+                    <div className="section-title">
+                      <GitBranch size={13} /> {t("orch.toReview")} <span className="count">{copies.length}</span>
+                    </div>
+                    <HomeList name="copies" items={copies} limit={3} row={(copy) => {
+                      const from = workspaces.find((item) => item.id === copy.workspaceId);
+                      const engineLabel = engines.find((item) => item.id === copy.engineId)?.label ?? copy.engineId;
+                      return (
+                        <button key={copy.id} type="button" className="run-row" onClick={() => go({ view: "orchestrator", copyId: copy.id })}>
+                          <GitBranch size={14} className="accent-text" />
+                          <span className="vstack grow" style={{ gap: 1 }}>
+                            <span className="title truncate">{copy.name}</span>
+                            <span className="meta truncate">
+                              {engineLabel}
+                              {from ? ` · ${from.name}` : ""}
+                            </span>
+                          </span>
+                          <span className="meta">{t("orch.review")}</span>
+                        </button>
+                      );
+                    }} />
+                  </>
+                )}
+              </div>
+              <div className="home-upcoming">
+                {upcoming.length > 0 && (
+                  <div className="section-title">
+                    <CalendarClock size={13} /> {t("home.next.title")}
+                  </div>
+                )}
+                {upcoming.length > 0 && (
+                  <div className="vstack" style={{ gap: 6 }}>
+                    {upcoming.map(({ routine, at }) => (
+                      <button key={routine.id} data-home={`routine-${routine.id}`} type="button" className={`run-row${routine.failing || routine.needsInput ? " needs-you" : ""}`} onClick={() => go({ view: "routines", routineId: routine.id })}>
+                        <CalendarClock size={14} className="accent-text" />
+                        <span className="vstack grow" style={{ gap: 1 }}>
+                          <span className="title truncate">{routine.name}</span>
+                          <span className="meta truncate">
+                            {routine.agentName ?? t("home.next.missingAgent")} · {scheduleText(routine.schedule, t, routine.description)}
+                          </span>
+                        </span>
+                        <span className="meta">{time(at)}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+          <div className="home-clis">
+            <div className="section-title">
+              <SquareTerminal size={13} /> {t("home.clis.title")}
+              <span className="grow" />
+              <Button size="sm" variant="ghost" onClick={() => go({ view: "settings", section: "engines" })}>
+                {t("home.clis.manage")}
+              </Button>
+            </div>
+            {available.length === 0 ? (
+              <div className="home-empty hstack" style={{ gap: 10 }}>
+                <span className="grow">{t("home.clis.none")}</span>
+                <Button size="sm" icon={Settings} onClick={() => go({ view: "settings", section: "engines" })}>
+                  {t("orch.openSettings")}
+                </Button>
+              </div>
+            ) : (
+              <div className="cli-chips">
+                {available.map((engine) => (
+                  <span
+                    key={engine.id}
+                    className="cli-chip"
+                    {...tipProps(engine.path ? (privacyOn ? maskPath(engine.path, home) : tildify(engine.path, home)) : engine.bin)}
+                  >
+                    <span className="pixel" />
+                    {engine.label}
+                  </span>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       </div>

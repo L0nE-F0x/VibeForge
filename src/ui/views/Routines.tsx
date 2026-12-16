@@ -1,11 +1,13 @@
-import { AlertTriangle, CalendarClock, GitBranch, GitMerge, History, Hourglass, MessageCircleQuestion, Pause, Pencil, Play, Plus, Power, Save, Trash2, X } from "lucide-react";
+import { AlertTriangle, CalendarClock, ChevronDown, ChevronRight, GitBranch, GitMerge, History, Hourglass, MessageCircleQuestion, Pause, Pencil, Play, Plus, Power, Save, Trash2, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { RoutineView, Schedule, SchedulePreview } from "../../shared/api.js";
 import { fireTime } from "../../shared/text.js";
 import { call, useAgents, useAppInfo, useRoutines } from "../api.js";
 import { applyToast } from "../apply-note.js";
 import { forgetDraft, useDraftState } from "../drafts.js";
-import { Button, Chip, Empty, Field, Input, Notice, PageSub, SecretNote, Segmented, Select, Sheet, StatusChip, TextArea, TimeAgo, Toggle } from "../components/ui.js";
+import { Button, Chip, Empty, Field, Input, Notice, PageSub, SecretNote, Segmented, Select, Sheet, Spinner, StatusChip, TextArea, TimeAgo, Toggle } from "../components/ui.js";
+import { useNarrowStage } from "../components/SidePanel.js";
+import { maskBranch, maskSecrets, usePrivacy, useShownPath } from "../privacy.js";
 import { Rich } from "../i18n/Rich.js";
 import { activeFilterLabels, ListBar, NoMatch, PickMark, useList, type ListLabels, type ListRules } from "../components/ListTools.js";
 import { matchesQuery, nameOrder, timeOf, type ListSpec } from "../list-view.js";
@@ -17,7 +19,7 @@ import { writerNames } from "../components/Occupancy.js";
 import { LoadFailed, UnreadableFiles, useUnreadableOf } from "../components/LoadState.js";
 import { changesFor } from "../changes-text.js";
 import { scheduleText } from "../schedule-text.js";
-import { shortcutKeys } from "../shortcuts.js";
+import { isShortcut, shortcutKeys } from "../shortcuts.js";
 
 const CRON_PRESETS: Array<{ label: Key; expr: string }> = [
   { label: "routines.preset.weekdays", expr: "0 9 * * 1-5" },
@@ -37,7 +39,10 @@ const ROUTINE_LIST: ListSpec<RoutineFilter, RoutineSort> = {
 
 export function RoutinesView({ route }: { route: Extract<Route, { view: "routines" }> }) {
   const t = useT();
-  const { go } = useNav();
+  const { go, replace } = useNav();
+  const narrow = useNarrowStage();
+  const { active: privateMode } = usePrivacy();
+  const shownPath = useShownPath();
   const { push } = useToast();
   const deleted = useDeleted();
   const deletedMany = useDeletedMany();
@@ -49,11 +54,6 @@ export function RoutinesView({ route }: { route: Extract<Route, { view: "routine
   const [editing, setEditing] = useState<RoutineView | "new" | null>(null);
   const [busyCopy, setBusyCopy] = useState<string | null>(null);
   const list = routines.data ?? [];
-
-  useEffect(() => {
-    if (!route.routineId) return;
-    document.getElementById(`routine-${route.routineId}`)?.scrollIntoView({ block: "center", behavior: "smooth" });
-  }, [route.routineId, list.length]);
 
   const [runNow] = useAction(async (routine: RoutineView, now: boolean = false) => {
     const result = await call("routines.runNow", routine.id, undefined, now);
@@ -119,6 +119,19 @@ export function RoutinesView({ route }: { route: Extract<Route, { view: "routine
   const view = useList(ROUTINE_LIST, list, rules, (routine) => routine.id);
   const { selection } = view;
   const picked = selection.picked;
+  const current = view.shown.find((item) => item.id === route.routineId) ?? (narrow ? undefined : view.shown[0]);
+  // A link from Home can point outside the saved filter. Reveal the target once, without
+  // clearing a search as the user types or undoing a filter applied inside this view.
+  const [reveal, setReveal] = useState(route.routineId);
+  useEffect(() => {
+    if (!reveal || !routines.loaded) return;
+    if (list.some((item) => item.id === reveal) && !view.shown.some((item) => item.id === reveal)) view.clear();
+    setReveal(undefined);
+  }, [reveal, routines.loaded, list, view]);
+  const target = current?.id === route.routineId ? current?.id : undefined;
+  useEffect(() => {
+    if (target) document.getElementById(`routine-${target}`)?.scrollIntoView({ block: narrow ? "start" : "nearest" });
+  }, [target, narrow]);
   const labels: ListLabels<RoutineFilter, RoutineSort> = {
     filters: { on: t("routines.filter.on"), paused: t("routines.paused"), running: t("routines.running"), failing: t("routines.filter.failing"), problem: t("routines.filter.problem") },
     sorts: { name: t("list.sort.name"), next: t("routines.sort.next"), last: t("routines.sort.last"), agent: t("list.sort.agent") },
@@ -149,6 +162,155 @@ export function RoutinesView({ route }: { route: Extract<Route, { view: "routine
     selection.setSelecting(false);
   }, t("routines.deleteFailed"));
 
+  const details = (routine: RoutineView) => (
+    <aside key={routine.id} className="routine-detail card" aria-label={routine.name}>
+      <div className="hstack">
+        <h2 className="grow">{routine.name}</h2>
+        <Button size="sm" variant="ghost" icon={Trash2} onClick={() => void remove(routine)} tip={t("routines.delete")} />
+      </div>
+      <div className="routine-info">
+        <span>{routine.agentName ?? t("routines.missingAgent")}{routine.workspaceName && ` · ${routine.workspaceName}`}</span>
+        <span className="hstack wrap">
+          <CalendarClock size={14} className="accent-text" />
+          {scheduleText(routine.schedule, t, routine.description)}
+          {!routine.enabled && <Chip>{t("routines.paused")}</Chip>}
+        </span>
+        {routine.enabled && routine.nextFires.length > 0 && (
+          <span className="faint">{t("routines.nextList", { times: routine.nextFires.slice(0, 2).map((when) => fireTime(when, t.language)).join(" · ") })}</span>
+        )}
+      </div>
+      <div className="hstack wrap">
+        <Button size="sm" icon={Pencil} onClick={() => setEditing(routine)}>{t("common.edit")}</Button>
+        {routine.lastRun && (
+          <Button size="sm" icon={History} onClick={() => go({ view: "runs", runId: routine.lastRun!.id, filter: "all" })}>
+            {t("routines.lastRun")}
+          </Button>
+        )}
+        <Button size="sm" icon={Play} disabled={routine.stillRunning || Boolean(routine.waiting)} onClick={() => void runNow(routine)}>
+          {t("routines.runNow")}
+        </Button>
+      </div>
+      {routine.needsInput && routine.lastRun && (
+        <div style={{ marginTop: 10 }}>
+          <Notice tone="warn" icon={MessageCircleQuestion}>
+            <div className="hstack wrap">
+              <span className="grow">{t("routines.questionNote")}</span>
+              <Button size="sm" variant="primary" onClick={() => go({ view: "runs", runId: routine.lastRun!.id, filter: "live" })}>
+                {t("routines.answerQuestion")}
+              </Button>
+            </div>
+          </Notice>
+        </div>
+      )}
+      {routine.stillRunning && routine.skippedSlots && routine.skippedSlots.runId === routine.lastRun?.id && (
+        <div style={{ marginTop: 10 }}>
+          <Notice tone="warn" icon={Hourglass}>
+            {t.count("routines.skippedNote", routine.skippedSlots.count)}
+          </Notice>
+        </div>
+      )}
+      {routine.copy && !routine.copyOwned && (
+        <div style={{ marginTop: 10 }}>
+          <Notice tone="warn" icon={GitBranch}>
+            <div className="hstack wrap">
+              <span className="grow">
+                <Rich text={t("routines.copyUntrusted", { path: shownPath(routine.copy.path) })} />
+              </span>
+              {!routine.stillRunning && (
+                <Button size="sm" variant="ghost" icon={X} busy={busyCopy === `discard:${routine.id}`} onClick={() => void discardCopy(routine)}>
+                  {t("tasks.forgetCopy")}
+                </Button>
+              )}
+            </div>
+          </Notice>
+        </div>
+      )}
+      {routine.copy && routine.copyOwned && (
+        <div style={{ marginTop: 10 }}>
+          <Notice tone="accent" icon={GitBranch}>
+            <div className="hstack wrap">
+              <span className="grow">
+                <Rich text={t("tasks.copyNote", { branch: privateMode ? maskBranch(routine.copy.branch) : routine.copy.branch, workspace: routine.workspaceName ?? shownPath(routine.copy.repo) })} />
+              </span>
+              {!routine.stillRunning && (
+                <>
+                  <Button size="sm" variant="primary" icon={GitMerge} busy={busyCopy === `apply:${routine.id}`} tip={t("tasks.applyTip")} onClick={() => void applyCopy(routine)}>
+                    {t("tasks.apply", { workspace: routine.workspaceName ?? shownPath(routine.copy.repo) })}
+                  </Button>
+                  <Button size="sm" variant="ghost" icon={Trash2} busy={busyCopy === `discard:${routine.id}`} onClick={() => void discardCopy(routine)}>
+                    {t("tasks.discardCopy")}
+                  </Button>
+                </>
+              )}
+            </div>
+          </Notice>
+        </div>
+      )}
+      {routine.waiting && (
+        <div style={{ marginTop: 10 }}>
+          <Notice tone="accent" icon={Hourglass}>
+            <div className="hstack wrap">
+              <span className="grow">{t("turns.routineWaiting", { names: writerNames(routine.waiting.behind, agents) || t("turns.someone") })}</span>
+              <Button size="sm" icon={Play} tip={t("turns.anywayTip")} onClick={() => void runNow(routine, true)}>
+                {t("turns.anyway")}
+              </Button>
+              <Button size="sm" variant="ghost" icon={X} onClick={() => void stopWaiting(routine)}>
+                {t("turns.stopWaiting")}
+              </Button>
+            </div>
+          </Notice>
+        </div>
+      )}
+      {!routine.waiting && !routine.stillRunning && !routine.isolated && routine.writers.length > 0 && (
+        <div className="faint" style={{ marginTop: 8, fontSize: "var(--fs-sm)" }}>
+          {t(routine.shareCheckout ? "turns.routineShares" : "turns.routineWillWait", { names: writerNames(routine.writers, agents) })}
+        </div>
+      )}
+      {(routine.issues.length > 0 || routine.lastMissedAt || routine.failing) && (
+        <div className="vstack" style={{ gap: 6, marginTop: 10 }}>
+          {routine.failing && (
+            <Notice tone="bad" icon={AlertTriangle}>
+              {t("routines.failing", { count: routine.failStreak })}
+            </Notice>
+          )}
+          {routine.issues.map((issue) => (
+            <Notice key={issue} tone="bad" icon={AlertTriangle}>
+              {coreText(issue)}
+            </Notice>
+          ))}
+          {routine.lastMissedAt && (
+            <Notice tone="warn">
+              {t("routines.missed", { when: new Date(routine.lastMissedAt).toLocaleString(t.language) })}
+            </Notice>
+          )}
+        </div>
+      )}
+      {routine.recentRuns.length > 0 && (
+        <div className="vstack" style={{ gap: 4, marginTop: 16 }}>
+          <h3>{t("routines.recentRuns")}</h3>
+          {routine.recentRuns.map((run) => (
+            <button
+              key={run.id}
+              type="button"
+              className="run-row"
+              style={{ padding: "6px 8px" }}
+              onClick={() => go({ view: "runs", runId: run.id, filter: "all" })}
+            >
+              <StatusChip status={run.status} exitCode={run.exitCode} result={run.result} origin={run.origin} cutOff={run.cutOff} />
+              <span className="meta truncate grow">
+                <TimeAgo iso={run.endedAt ?? run.startedAt} />
+                {run.changes ? ` · ${changesFor(run.changes, t)}` : ""}
+                {routine.skippedSlots?.runId === run.id ? ` · ${t.count("routines.skipped", routine.skippedSlots.count)}` : ""}
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
+      <h3 className="routine-prompt-title">{t("routines.prompt")}</h3>
+      <div className="routine-prompt">{privateMode ? maskSecrets(routine.prompt) : routine.prompt}</div>
+    </aside>
+  );
+
   return (
     <div className="main">
       <div className="page-head">
@@ -163,8 +325,8 @@ export function RoutinesView({ route }: { route: Extract<Route, { view: "routine
           </Button>
         )}
       </div>
-      <div className="page-body">
-        <div className="vstack page-narrow" style={{ gap: 10, maxWidth: 980 }}>
+      <div className="page-body routines-page">
+        <div className="vstack page-narrow routine-board">
           <LoadFailed query={routines} />
           <UnreadableFiles kind="routine" reload={routines.reload} />
           {routines.loaded && !routines.error && !unreadableFiles && list.length === 0 && (
@@ -207,188 +369,94 @@ export function RoutinesView({ route }: { route: Extract<Route, { view: "routine
             />
           )}
           {list.length > 0 && view.shown.length === 0 && <NoMatch hasQuery={view.hasQuery} filters={activeFilterLabels(view, labels)} onClear={view.clear} />}
-          <div className="vstack" style={{ gap: 10 }} onKeyDown={selection.onKeyDown}>
-          {view.shown.map((routine) => {
-            const isPicked = selection.isPicked(routine.id);
-            return (
-            <div
-              key={routine.id}
-              id={`routine-${routine.id}`}
-              className={`card${routine.failing || routine.needsInput ? " needs-you" : ""}${selection.selecting ? " pickable" : ""}`}
-              style={!selection.selecting && route.routineId === routine.id ? { borderColor: "var(--sel-line)" } : undefined}
-              // While Select is on, the whole card picks it; its own buttons are put away until Done.
-              role={selection.selecting ? "button" : undefined}
-              tabIndex={selection.selecting ? 0 : undefined}
-              aria-pressed={selection.selecting ? isPicked : undefined}
-              onClick={selection.selecting ? () => selection.toggle(routine.id) : undefined}
-              onKeyDown={(event) => {
-                if (selection.selecting && (event.key === "Enter" || (event.key === " "))) {
-                  event.preventDefault();
-                  selection.toggle(routine.id);
-                }
-              }}
-            >
-              <div className="hstack">
-                {selection.selecting ? <PickMark picked={isPicked} /> : <CalendarClock size={16} className={routine.enabled ? "accent-text" : "faint"} />}
-                <div className="vstack grow" style={{ gap: 1 }}>
-                  <div className="hstack">
-                    <h3 className="truncate">{routine.name}</h3>
-                    {!routine.enabled && <Chip>{t("routines.paused")}</Chip>}
-                    {routine.needsInput ? <Chip tone="warn">{t("status.question")}</Chip> : routine.stillRunning ? <Chip tone="accent">{t("routines.running")}</Chip> : null}
-                    {routine.isolated && <Chip icon={GitBranch} tone={routine.copy ? "accent" : undefined} title={routine.copy?.branch}>{t("tasks.copyChip")}</Chip>}
-                  </div>
-                  <span className="faint truncate">
-                    {routine.agentName ?? t("routines.missingAgent")} · {scheduleText(routine.schedule, t, routine.description)}
-                    {routine.enabled && routine.nextFires[0] ? ` · ${t("routines.nextAt", { time: fireTime(routine.nextFires[0], t.language) })}` : ""}
-                  </span>
+          {view.shown.length > 0 && (
+            <div className={narrow || selection.selecting ? "routine-layout single" : "routine-layout"}>
+              <div className="routine-list" onKeyDown={(event) => {
+                selection.onKeyDown(event);
+                if (!isShortcut("list.move", event) || !(event.target instanceof HTMLButtonElement) || !event.target.matches(".routine-pick")) return;
+                const rows = [...event.currentTarget.querySelectorAll<HTMLButtonElement>(".routine-pick")];
+                const at = rows.indexOf(event.target);
+                const next = event.key === "Home" ? rows[0] : event.key === "End" ? rows.at(-1) : rows[at + (event.key === "ArrowDown" ? 1 : -1)];
+                event.preventDefault();
+                if (!next || next === event.target) return;
+                next.focus();
+                if (!selection.selecting && !narrow) next.click();
+              }}>
+                <div className="routine-head" aria-hidden>
+                  <span>{t("rail.routines")} · {view.shown.length}</span>
+                  <span>{t("routines.sortShort.last")}</span>
+                  <span>{t("routines.sortShort.next")}</span>
                 </div>
-                {!selection.selecting && <Toggle checked={routine.enabled} onChange={(on) => void toggle(routine, on)} />}
+                {view.shown.map((routine) => {
+                  const selected = !selection.selecting && routine.id === current?.id;
+                  const last = routine.lastRun;
+                  const problem = routine.failing || routine.issues.length > 0 || routine.lastMissedAt;
+                  const Icon = narrow ? (selected ? ChevronDown : ChevronRight) : CalendarClock;
+                  const next = routine.enabled ? fireTime(routine.nextFires[0], t.language) || "—" : t("routines.paused");
+                  const pause = routine.enabled ? t("routines.pause") : t("routines.turnOn");
+                  return (
+                    <div key={routine.id} id={`routine-${routine.id}`}>
+                      <div className={`routine-row${selected ? " selected" : ""}`}>
+                        <button
+                          type="button"
+                          className="routine-pick"
+                          aria-current={(!narrow && selected) || undefined}
+                          aria-expanded={narrow && !selection.selecting ? selected : undefined}
+                          aria-pressed={selection.selecting ? selection.isPicked(routine.id) : undefined}
+                          onClick={() => {
+                            if (selection.selecting) selection.toggle(routine.id);
+                            else replace({ view: "routines", routineId: narrow && selected ? undefined : routine.id });
+                          }}
+                        >
+                          <span className="hstack">
+                            {selection.selecting ? <PickMark picked={selection.isPicked(routine.id)} /> : (
+                              <Icon size={15} className={routine.enabled ? "accent-text" : "faint"} />
+                            )}
+                            <span className="vstack grow">
+                              <strong className="truncate" title={routine.name}>{routine.name}</strong>
+                              <span className="hstack">
+                                <span className="faint truncate">{routine.agentName ?? t("routines.missingAgent")}</span>
+                                {routine.isolated && <Chip icon={GitBranch} tone={routine.copy ? "accent" : undefined}>{t("tasks.copyChip")}</Chip>}
+                                {problem && <AlertTriangle size={14} color="var(--yellow)" aria-label={t(routine.failing ? "routines.filter.failing" : "routines.filter.problem")} />}
+                              </span>
+                            </span>
+                          </span>
+                          <span className="routine-last">
+                            {routine.needsInput ? <Chip tone="warn">{t("status.question")}</Chip> : last ? <StatusChip {...last} /> : "—"}
+                            {last && <span className="faint truncate"><TimeAgo iso={last.endedAt ?? last.startedAt} /></span>}
+                          </span>
+                          <span className={`routine-next${routine.enabled ? "" : " faint"}`}>
+                            {routine.waiting ? <><Hourglass size={12} /> {t("turns.waitingShort", { names: writerNames(routine.waiting.behind, agents) || t("turns.someone") })}</> : next}
+                          </span>
+                        </button>
+                        {!selection.selecting && (
+                          <div className="routine-actions">
+                            <Button size="sm" variant="ghost" icon={Play} tip={t("routines.runNow")} aria-label={`${t("routines.runNow")} · ${routine.name}`}
+                              disabled={routine.stillRunning || Boolean(routine.waiting)} onClick={() => void runNow(routine)} />
+                            <Button size="sm" variant="ghost" icon={routine.enabled ? Pause : Power} tip={pause}
+                              aria-label={`${pause} · ${routine.name}`} onClick={() => void toggle(routine, !routine.enabled)} />
+                          </div>
+                        )}
+                      </div>
+                      {narrow && selected && details(routine)}
+                    </div>
+                  );
+                })}
               </div>
-              {routine.needsInput && routine.lastRun && !selection.selecting && (
-                <div style={{ marginTop: 10 }}>
-                  <Notice tone="warn" icon={MessageCircleQuestion}>
-                    <div className="hstack wrap">
-                      <span className="grow">{t("routines.questionNote")}</span>
-                      <Button size="sm" variant="primary" onClick={() => go({ view: "runs", runId: routine.lastRun!.id, filter: "live" })}>
-                        {t("routines.answerQuestion")}
-                      </Button>
-                    </div>
-                  </Notice>
-                </div>
-              )}
-              {routine.stillRunning && routine.skippedSlots && routine.skippedSlots.runId === routine.lastRun?.id && !selection.selecting && (
-                <div style={{ marginTop: 10 }}>
-                  <Notice tone="warn" icon={Hourglass}>
-                    {t.count("routines.skippedNote", routine.skippedSlots.count)}
-                  </Notice>
-                </div>
-              )}
-              {routine.copy && !routine.copyOwned && !selection.selecting && (
-                <div style={{ marginTop: 10 }}>
-                  <Notice tone="warn" icon={GitBranch}>
-                    <div className="hstack wrap">
-                      <span className="grow">
-                        <Rich text={t("routines.copyUntrusted", { path: routine.copy.path })} />
-                      </span>
-                      {!routine.stillRunning && (
-                        <Button size="sm" variant="ghost" icon={X} busy={busyCopy === `discard:${routine.id}`} onClick={() => void discardCopy(routine)}>
-                          {t("tasks.forgetCopy")}
-                        </Button>
-                      )}
-                    </div>
-                  </Notice>
-                </div>
-              )}
-              {routine.copy && routine.copyOwned && !selection.selecting && (
-                <div style={{ marginTop: 10 }}>
-                  <Notice tone="accent" icon={GitBranch}>
-                    <div className="hstack wrap">
-                      <span className="grow">
-                        <Rich text={t("tasks.copyNote", { branch: routine.copy.branch, workspace: routine.workspaceName ?? routine.copy.repo })} />
-                      </span>
-                      {!routine.stillRunning && (
-                        <>
-                          <Button size="sm" variant="primary" icon={GitMerge} busy={busyCopy === `apply:${routine.id}`} tip={t("tasks.applyTip")} onClick={() => void applyCopy(routine)}>
-                            {t("tasks.apply", { workspace: routine.workspaceName ?? "" })}
-                          </Button>
-                          <Button size="sm" variant="ghost" icon={Trash2} busy={busyCopy === `discard:${routine.id}`} onClick={() => void discardCopy(routine)}>
-                            {t("tasks.discardCopy")}
-                          </Button>
-                        </>
-                      )}
-                    </div>
-                  </Notice>
-                </div>
-              )}
-              {routine.waiting && !selection.selecting && (
-                <div style={{ marginTop: 10 }}>
-                  <Notice tone="accent" icon={Hourglass}>
-                    <div className="hstack wrap">
-                      <span className="grow">{t("turns.routineWaiting", { names: writerNames(routine.waiting.behind, agents) || t("turns.someone") })}</span>
-                      <Button size="sm" icon={Play} tip={t("turns.anywayTip")} onClick={() => void runNow(routine, true)}>
-                        {t("turns.anyway")}
-                      </Button>
-                      <Button size="sm" variant="ghost" icon={X} onClick={() => void stopWaiting(routine)}>
-                        {t("turns.stopWaiting")}
-                      </Button>
-                    </div>
-                  </Notice>
-                </div>
-              )}
-              {!routine.waiting && !routine.stillRunning && !routine.isolated && routine.writers.length > 0 && (
-                <div className="faint" style={{ marginTop: 8, fontSize: "var(--fs-sm)" }}>
-                  {t(routine.shareCheckout ? "turns.routineShares" : "turns.routineWillWait", { names: writerNames(routine.writers, agents) })}
-                </div>
-              )}
-              {(routine.issues.length > 0 || routine.lastMissedAt || routine.failing) && (
-                <div className="vstack" style={{ gap: 6, marginTop: 10 }}>
-                  {routine.failing && (
-                    <Notice tone="bad" icon={AlertTriangle}>
-                      {t("routines.failing", { count: routine.failStreak })}
-                    </Notice>
-                  )}
-                  {routine.issues.map((issue) => (
-                    <Notice key={issue} tone="bad" icon={AlertTriangle}>
-                      {coreText(issue)}
-                    </Notice>
-                  ))}
-                  {routine.lastMissedAt && (
-                    <Notice tone="warn">
-                      {t("routines.missed", { when: new Date(routine.lastMissedAt).toLocaleString(t.language) })}
-                    </Notice>
-                  )}
-                </div>
-              )}
-              {!selection.selecting && routine.recentRuns.length > 0 && (
-                <div className="vstack" style={{ gap: 4, marginTop: 10 }}>
-                  <span className="faint" style={{ fontSize: "var(--fs-sm)" }}>{t("routines.recentRuns")}</span>
-                  {routine.recentRuns.map((run) => (
-                    <button
-                      key={run.id}
-                      type="button"
-                      className="run-row"
-                      style={{ padding: "6px 8px" }}
-                      onClick={() => go({ view: "runs", runId: run.id, filter: "all" })}
-                    >
-                      <StatusChip status={run.status} exitCode={run.exitCode} result={run.result} origin={run.origin} cutOff={run.cutOff} />
-                      <span className="meta truncate grow">
-                        <TimeAgo iso={run.endedAt ?? run.startedAt} />
-                        {run.changes ? ` · ${changesFor(run.changes, t)}` : ""}
-                        {routine.skippedSlots?.runId === run.id ? ` · ${t.count("routines.skipped", routine.skippedSlots.count)}` : ""}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              )}
-              {!selection.selecting && (
-              <div className="hstack wrap" style={{ marginTop: 12 }}>
-                <Button size="sm" icon={Play} disabled={routine.stillRunning || Boolean(routine.waiting)} onClick={() => void runNow(routine)}>
-                  {t("routines.runNow")}
-                </Button>
-                <Button size="sm" icon={Pencil} onClick={() => setEditing(routine)}>
-                  {t("common.edit")}
-                </Button>
-                {routine.lastRun && (
-                  <Button size="sm" icon={History} onClick={() => go({ view: "runs", runId: routine.lastRun!.id, filter: "all" })}>
-                    {t("routines.lastRun")}
-                  </Button>
-                )}
-                <span className="grow" />
-                <Button size="sm" variant="ghost" icon={Trash2} onClick={() => void remove(routine)} title={t("routines.delete")} />
-              </div>
-              )}
+              {!narrow && !selection.selecting && current && details(current)}
             </div>
-            );
-          })}
-          </div>
+          )}
         </div>
       </div>
-      {editing && <RoutineEditor routine={editing === "new" ? null : editing} onClose={() => setEditing(null)} />}
+      {editing && <RoutineEditor routine={editing === "new" ? null : editing} onClose={() => setEditing(null)} onSaved={(routineId) => {
+        replace({ view: "routines", routineId });
+        setReveal(routineId);
+      }} />}
     </div>
   );
 }
 
-function RoutineEditor({ routine, onClose }: { routine: RoutineView | null; onClose: () => void }) {
+function RoutineEditor({ routine, onClose, onSaved }: { routine: RoutineView | null; onClose: () => void; onSaved: (id: string) => void }) {
   const t = useT();
   const { push } = useToast();
   const agents = useAgents().data ?? [];
@@ -419,7 +487,10 @@ function RoutineEditor({ routine, onClose }: { routine: RoutineView | null; onCl
   const setEnabled = (next: boolean) => setForm((prev) => ({ ...prev, enabled: next }));
   const setTimeoutMinutes = (next: number | null) => setForm((prev) => ({ ...prev, timeoutMinutes: next }));
   const setIsolated = (next: boolean) => setForm((prev) => ({ ...prev, isolated: next }));
-  const [preview, setPreview] = useState<SchedulePreview | null>(null);
+  // Only the preview for the current input can enable Save or show a validation error.
+  const [checked, setChecked] = useState<{ schedule: Schedule; result: SchedulePreview | null }>();
+  const preview = checked?.schedule === schedule ? checked.result : undefined;
+  const [retry, setRetry] = useState(0);
   const agent = agents.find((item) => item.id === agentId);
   const validTimeout = timeoutMinutes === null || (Number.isInteger(timeoutMinutes) && timeoutMinutes >= 5 && timeoutMinutes <= 7 * 24 * 60);
 
@@ -427,18 +498,19 @@ function RoutineEditor({ routine, onClose }: { routine: RoutineView | null; onCl
     let cancelled = false;
     const timer = setTimeout(() => {
       void call("routines.preview", schedule)
-        .then((next) => !cancelled && setPreview(next))
-        .catch(() => undefined);
+        .then((next) => !cancelled && setChecked({ schedule, result: next }))
+        .catch(() => !cancelled && setChecked({ schedule, result: null }));
     }, 150);
     return () => {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [schedule]);
+  }, [schedule, retry]);
 
   const [save, saving] = useAction(async () => {
-    await call("routines.save", { id: routine?.id, name, agentId, schedule, prompt, notify, enabled, timeoutMinutes, isolated, shareCheckout });
+    const saved = await call("routines.save", { id: routine?.id, name, agentId, schedule, prompt, notify, enabled, timeoutMinutes, isolated, shareCheckout });
     forgetDraft(draftKey);
+    onSaved(saved.id);
     push("success", routine ? t("routines.saved") : t("routines.created"), preview?.next[0] ? t("routines.nextToast", { time: fireTime(preview.next[0], t.language) }) : undefined);
     onClose();
   }, t("routines.saveFailed"));
@@ -489,7 +561,7 @@ function RoutineEditor({ routine, onClose }: { routine: RoutineView | null; onCl
                 </div>
               </>
             ) : (
-              <div className="hstack">
+              <div className="hstack wrap">
                 <Input
                   type="number"
                   min={5}
@@ -508,7 +580,9 @@ function RoutineEditor({ routine, onClose }: { routine: RoutineView | null; onCl
               </div>
             )}
             <div className="card" style={{ padding: "9px 12px" }}>
-              {preview?.valid ? (
+              {preview === undefined ? <Spinner /> : preview === null ? (
+                <Button size="sm" onClick={() => { setChecked(undefined); setRetry(retry + 1); }}>{t("common.tryAgain")}</Button>
+              ) : preview.valid ? (
                 <div className="vstack" style={{ gap: 4 }}>
                   <strong>{scheduleText(schedule, t, preview.description)}</strong>
                   <span className="faint">{t("routines.nextList", { times: preview.next.map((when) => fireTime(when, t.language)).join("  ·  ") })}</span>
@@ -528,7 +602,7 @@ function RoutineEditor({ routine, onClose }: { routine: RoutineView | null; onCl
           <Toggle checked={notify} onChange={setNotify} label={t("routines.notify")} />
         </div>
         <Field label={t("routines.timeout")} hint={t("routines.timeoutHint")}>
-          <div className="hstack">
+          <div className="hstack wrap">
             <Input
               type="number"
               min={5}

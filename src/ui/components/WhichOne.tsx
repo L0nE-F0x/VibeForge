@@ -25,7 +25,7 @@ export const WHICH_ONE: Array<{ want: Key; places: Place[] }> = [
   { want: "whichOne.chat", places: [{ view: "chat" }] },
   { want: "whichOne.code", places: [{ view: "code" }] },
   { want: "whichOne.watch", places: [{ view: "code" }, { view: "settings", section: "appearance" }] },
-  { want: "whichOne.tasks", places: [{ view: "tasks" }] },
+  { want: "whichOne.tasks", places: [{ view: "home" }, { view: "tasks" }] },
   { want: "whichOne.routines", places: [{ view: "routines" }] },
   { want: "whichOne.agents", places: [{ view: "agents" }, { view: "skills" }] },
   { want: "whichOne.maestro", places: [{ view: "orchestrator" }] },

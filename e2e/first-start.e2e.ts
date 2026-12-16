@@ -10,7 +10,7 @@ test("an empty profile opens every view, in English and German, and asks nothing
   const app = await launchApp();
 
   await app.waitFor(`document.querySelector(".stage .main, .stage .view") !== null`, { what: "Home" });
-  const views = await app.eval<string[]>(`[...document.querySelectorAll("nav.rail > button.rail-btn[aria-label]")].map((b) => b.getAttribute("aria-label"))`);
+  const views = await app.eval<string[]>(`[...document.querySelectorAll("nav.rail .rail-views > button.rail-btn[aria-label]")].map((b) => b.getAttribute("aria-label"))`);
   expect(views).toEqual(expect.arrayContaining(["Home", "Code", "Viby", "Agents", "Tasks", "Runs"]));
   for (const view of views) {
     await app.go(view);

@@ -1,13 +1,14 @@
 import { FolderOpen, MessageSquarePlus, MessagesSquare, Trash2 } from "lucide-react";
 import { Fragment, useEffect, useRef, useState } from "react";
-import { dayHeading, tildify } from "../../shared/text.js";
+import { dayHeading } from "../../shared/text.js";
 import type { ChatView as Chat } from "../../shared/api.js";
-import { call, useAppInfo, useChats, useEngines, useSettings } from "../api.js";
+import { call, useChats, useEngines, useSettings } from "../api.js";
 import { activeFilterLabels, NoMatch, PickMark } from "../components/ListTools.js";
 import { SessionPane } from "../components/Session.js";
 import { SidePanel, StripItem } from "../components/SidePanel.js";
 import { LoadFailed } from "../components/LoadState.js";
 import { Button, Chip, Input, ShortAgo, Skeleton } from "../components/ui.js";
+import { useShownPath } from "../privacy.js";
 import { tipProps } from "../components/Tooltip.js";
 import { useAction, useConfirm, useDeleted, useDropMissing, useNav, type Route } from "../state.js";
 import { EngineSelect } from "./Agents.js";
@@ -23,7 +24,7 @@ export function ChatView({ route }: { route: Extract<Route, { view: "chat" }> })
   const all = chatList.data ?? [];
   const engines = useEngines().data ?? [];
   const settings = useSettings().data;
-  const home = useAppInfo().data?.home ?? "";
+  const shownPath = useShownPath();
   const [engine, setEngine] = useState("");
   const [renaming, setRenaming] = useState(false);
   const [title, setTitle] = useState("");
@@ -212,7 +213,9 @@ export function ChatView({ route }: { route: Extract<Route, { view: "chat" }> })
             chat && (
               <>
                 {chat.live && <Chip tone="accent">{engineLabel(chat.engine)}</Chip>}
-                <Button size="sm" icon={FolderOpen} title={`${t("chat.openScratch")} · ${tildify(chat.cwd, home)}`} onClick={() => void call("app.openPath", chat.cwd)} />
+                <Button size="sm" icon={FolderOpen} aria-label={t("chat.openScratch")} tip={`${t("chat.openScratch")} · ${shownPath(chat.cwd)}`} onClick={() => void call("app.openPath", chat.cwd)}>
+                  <span className="chat-scratch-label">{t("chat.scratch")}</span>
+                </Button>
               </>
             )
           }

@@ -16,8 +16,26 @@
   padding: 12px 0 0;
   gap: 3px;
   z-index: 2;
+  min-height: 0;
+}
+
+/* Only the destinations scroll. The switcher and call controls stay put. */
+.rail-views {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: inherit;
+  width: 100%;
+  min-height: 0;
   overflow-y: auto;
-  scrollbar-width: none;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-2) transparent;
+  overscroll-behavior: contain;
+}
+
+.rail-views .rail-btn {
+  flex: none;
 }
 
 .rail-logo {
@@ -157,10 +175,11 @@
 }
 
 .rail-foot {
-  position: sticky;
-  bottom: 0;
-  z-index: 2;
+  flex: none;
   width: 100%;
+  max-height: 70%;
+  overflow-y: auto;
+  scrollbar-width: thin;
   margin-top: auto;
   padding: 6px 0 10px;
   background: var(--bg-dark);
@@ -169,6 +188,20 @@
   flex-direction: column;
   align-items: center;
   gap: 3px;
+}
+
+.rail-foot [aria-current="page"]::before {
+  content: "";
+  position: absolute;
+  inset: 8px auto 8px -8px;
+  width: 3px;
+  background: var(--gradient);
+}
+
+@media (max-height: 850px) {
+  .rail, .rail-foot { gap: 1px; padding-block: 5px; }
+  .rail-logo { margin-bottom: 4px; }
+  .rail-btn { padding-block: 4px; gap: 2px; }
 }
 
 .live-pulse {

@@ -2,6 +2,10 @@
 
 What's next. What shipped is in `CHANGELOG.md` (3.36.0, 2026-12-16, is the latest release), and what has been verified, and how, is in `status.md`.
 
+## Unreleased
+
+- [x] [Resume a project, review a task and check schedules](../README.md#pick-up-where-you-left-off) from Home, show run outcomes and keep navigation within reach in tiled windows.
+
 ## Shipped in 3.36.0
 
 - [x] [A page for each task](../README.md) with its CLI's answer, the files it changed, its terminal and a box to reply, in place of the panel over the board.
