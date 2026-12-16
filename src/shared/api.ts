@@ -161,6 +161,8 @@ import type {
   SendResult,
   SkillInput,
   StorageSummary,
+  TaskAnswer,
+  TaskSaid,
   TaskInput,
   TaskView,
   TermSize,
@@ -303,6 +305,8 @@ export type {
   SkillInput,
   TaskInput,
   TalkState,
+  TaskAnswer,
+  TaskSaid,
   TaskStatus,
   TaskView,
   TermSize,
@@ -717,7 +721,12 @@ export interface DeskMethods {
   "tasks.cancelWait": (id: string) => TaskView;
   /** A finished run as a To do task for another agent. Nothing starts until Execute. */
   "tasks.handOff": (runId: string, agentId: string) => TaskView;
-  "tasks.continue": (id: string, size?: TermSize) => Launched;
+  /** Pick the task's last session back up; `followUp` is typed in and sent once it is ready. */
+  "tasks.continue": (id: string, size?: TermSize, followUp?: string) => Launched;
+  /** Words for the CLI that is open in a task. One that is asking something gets nothing; `asking` says what. */
+  "tasks.say": (id: string, text: string) => TaskSaid;
+  /** What the task's CLI said last; null before it has said anything. */
+  "tasks.answer": (id: string) => TaskAnswer | null;
   "tasks.stop": (id: string) => TaskView;
   "tasks.setStatus": (id: string, status: TaskStatus) => TaskView;
   /** Everything an isolated task's copy changed since it started, as a patch, with its list of files as Apply sees them. */
@@ -762,7 +771,7 @@ export interface DeskMethods {
   /** Runs whose title, prompt, transcript or folder hold the words typed, best first, with a snippet. */
   "runs.search": (text: string, limit?: number) => RunHit[];
   /** `saved` is the patch frozen when the run ended. `now` reads the folder as it is. */
-  "runs.diff": (id: string, source?: "saved" | "now") => string;
+  "runs.diff": (id: string, source?: "saved" | "now" | "own") => string;
   /** A finished run as Markdown for an issue or a pull request (src/core/run-markdown.ts). */
   "runs.markdown": (id: string) => string;
   /** Preview which files will be restored vs. left alone if putting files back as before this run. */

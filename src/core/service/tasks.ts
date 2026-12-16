@@ -10,9 +10,20 @@ import type { Task, TaskStatus, Workspace, WorkspaceCopySetup } from "../types.j
 import { isSafeId } from "../slug.js";
 import type { Bin } from "../trash.js";
 import { applyCopyFiles, copyBranch, copyPatch, copyReview, folderInCopy, leftInCopy, lockCopy, ownedCopyPath, patchFiles, prepareCopy, removeCopy, repoRoot, unlockCopy, type ApplyResult, type CopyOwner, type CopyReview, type WorkingCopy } from "../worktrees.js";
-import { BLOCKER_TEXT, type Deleted, type Launched, type Queued, type TaskInput, type TaskView, type TermSize } from "./types.js";
+import { LOCAL_ENGINE_ID } from "../../shared/local.js";
+import { cleanText, screenTail } from "../agent-talk.js";
+import { isRunInCopy } from "../snapshots.js";
+import { replyLogFor } from "../replies.js";
+import { sessionIdFromArgs } from "../session-ids.js";
+import { detectWaitingPrompt, numberedMenuOpen } from "../../shared/orchestrator-intel.js";
+import { BLOCKER_TEXT, type Deleted, type Launched, type Queued, type TaskAnswer, type TaskInput, type TaskSaid, type TaskView, type TermSize } from "./types.js";
 import type { ServiceCore } from "./core.js";
 import type { FolderTurns } from "./turns.js";
+
+/** How much of the end of a screen stands in for an answer. */
+const ANSWER_LINES = 40;
+/** How long after typing into a CLI that was asking its screen is read again. */
+const LOOK_AGAIN_MS = 1200;
 
 /** Tasks: a title and a body an agent executes in a workspace, then waits for review. */
 export class TaskDesk {
@@ -76,10 +87,12 @@ export class TaskDesk {
   }
 
   saveTask(input: TaskInput): TaskView {
-    const title = input.title?.trim() ?? "";
-    if (!title) throw new Error("Give the task a title.");
     const now = this.core.now();
     const existing = input.id ? this.core.store.getTask(input.id) : null;
+    // Deleted while someone was still writing in it: a save must not bring it back as another task.
+    if (input.id && !existing) throw new Error("That task no longer exists.");
+    const title = (input.title ?? existing?.title ?? "").trim();
+    if (!title) throw new Error("Give the task a title.");
     const task: Task = existing
       ? {
           ...existing,
@@ -362,6 +375,97 @@ export class TaskDesk {
       },
     );
     return { cwd, setupCommand, warnings };
+  }
+
+  // ---------------------------------------------------------------- a task's open CLI
+
+  /** What a terminal is asking, when Enter there would answer it: a permission menu, a trust screen. */
+  private async questionOn(ptyId: string): Promise<string | null> {
+    const screen = (await this.core.options.host.screen?.(ptyId).catch(() => "")) ?? "";
+    return detectWaitingPrompt(screen) ?? (numberedMenuOpen(screen) ? "A menu is open." : null);
+  }
+
+  /**
+   * Words for the CLI that is open in a task, typed in and entered. One that sits on a question gets
+   * nothing, as Enter would pick whatever its menu has highlighted: the question comes back instead,
+   * for the person to answer in the terminal.
+   */
+  async say(id: string, text: string): Promise<TaskSaid> {
+    const task = this.core.store.getTask(id);
+    if (!task) throw new Error("That task no longer exists.");
+    const ptyId = this.livePty(task);
+    if (!ptyId) throw new Error("That CLI isn't running any more.");
+    const asking = await this.questionOn(ptyId);
+    if (asking) {
+      this.markAsking(ptyId, true);
+      return { asking };
+    }
+    this.core.paneInput(ptyId, "\r", "person");
+    await this.core.options.host.send(ptyId, text);
+    return { asking: null };
+  }
+
+  private markAsking(ptyId: string, asking: boolean): void {
+    const session = this.core.live.get(ptyId);
+    if (!session || Boolean(session.needsInput) === asking) return;
+    this.core.live.set(ptyId, { ...session, needsInput: asking });
+    this.core.emit("live");
+  }
+
+  /** A task's CLI went quiet or got going: quiet on a question, it needs the person, and isn't done. */
+  async look(ptyId: string): Promise<void> {
+    const session = this.core.live.get(ptyId);
+    if (session?.origin !== "task") return;
+    const asking = !session.working && Boolean(await this.questionOn(ptyId));
+    // Back at work while its screen was read: it isn't asking any more.
+    this.markAsking(ptyId, asking && !this.core.live.get(ptyId)?.working);
+  }
+
+  private readonly looks = new Map<string, ReturnType<typeof setTimeout>>();
+
+  /** Something was typed into a CLI that was asking: look again once its screen has had time to change. */
+  onPaneInput(ptyId: string): void {
+    const session = this.core.live.get(ptyId);
+    if (session?.origin !== "task" || !session.needsInput) return;
+    clearTimeout(this.looks.get(ptyId));
+    const timer = setTimeout(() => {
+      this.looks.delete(ptyId);
+      void this.look(ptyId);
+    }, LOOK_AGAIN_MS);
+    timer.unref?.();
+    this.looks.set(ptyId, timer);
+  }
+
+  /**
+   * What the task's CLI said last: its newest finished answer from its own log, else the end of its
+   * screen for a CLI whose log VibeForge can't read. Null before it has said anything. Only a session
+   * that was given this task counts, as another CLI may have worked in the same folder since.
+   */
+  async answer(id: string): Promise<TaskAnswer | null> {
+    const task = this.core.store.getTask(id);
+    if (!task) throw new Error("That task no longer exists.");
+    const runs = task.runIds.map((runId) => this.core.store.getRun(runId)).filter((run) => run !== null);
+    const last = runs[runs.length - 1];
+    if (!last) return null;
+    const bin = last.engine === LOCAL_ENGINE_ID ? last.localHarness : (this.core.store.readEngineRows().find((row) => row.id === last.engine)?.bin ?? last.engine);
+    const kind = bin ? replyLogFor(last.engine === LOCAL_ENGINE_ID ? bin : last.engine, bin) : null;
+    if (kind) {
+      if (!this.core.options.host.lastReply) return null;
+      const session = sessionIdFromArgs(this.core.exactResume(last));
+      // A copy is this task's alone. In a shared folder it must be the session this run was in, or one given these words.
+      const words = isRunInCopy(last.cwd, this.core.options.dataRoot) ? undefined : cleanText(last.prompt).slice(0, 300);
+      if (words === "" && !session) return null;
+      // From the first run on this CLI: one picked back up goes on in the session that run started.
+      const since = Date.parse((runs.find((run) => run.engine === last.engine) ?? last).startedAt) - 5000;
+      const until = last.endedAt ? Date.parse(last.endedAt) : undefined;
+      const reply = await this.core.options.host.lastReply({ kind, cwd: last.cwd, since, of: { session, words, until } }).catch(() => null);
+      const text = reply?.trim() ? cleanText(reply) : "";
+      return text ? { text, fromScreen: false } : null;
+    }
+    const ptyId = this.core.ptyByRun.get(last.id);
+    const screen = ptyId ? ((await this.core.options.host.screen?.(ptyId).catch(() => "")) ?? "") : last.dir ? safeRead(() => readRunText(last.dir, RUN_FILES.transcript)) : "";
+    const text = cleanText(screenTail(screen, ANSWER_LINES));
+    return text ? { text, fromScreen: true } : null;
   }
 
   /** Everything the task's separate copy changed since it started, as a patch, with its list of files. */

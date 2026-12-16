@@ -1,0 +1,491 @@
+/* ------------------------------------------------------------------ a task's page, with the others beside it */
+
+.task-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.task-group:not(:first-child) .list-day {
+  margin-top: 8px;
+}
+
+.task-row .meta {
+  display: block;
+}
+
+.run-row.task-row .title {
+  font-weight: 560;
+  color: var(--fg-2);
+}
+
+/* Open, or finished or waiting since you last looked: its name stands out. */
+.run-row.task-row:is(.is-wanted, [aria-current="true"]) .title {
+  font-weight: 650;
+  color: var(--fg);
+}
+
+.task-page {
+  container: task-page / inline-size;
+}
+
+.task-page > .page-head {
+  padding-left: 18px;
+}
+
+.task-facts {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  white-space: nowrap;
+  /* Cut at the edge, with room for the pixel's glow. */
+  overflow: clip;
+  overflow-clip-margin: 12px;
+}
+
+/* The state is always whole. The branch gives way first (it is whole in its tip and on Changes),
+   then the names, which "Who and where" and the list have too. */
+.task-facts > * {
+  flex: none;
+}
+
+.task-facts > .branch {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* A wrapper for keys only: what is in it is laid out as if it weren't there. */
+.contents {
+  display: contents;
+}
+
+.task-titles {
+  container-type: inline-size;
+}
+
+@container (max-width: 380px) {
+  .task-facts > .branch {
+    display: none;
+  }
+}
+
+@container (max-width: 300px) {
+  .task-facts > :not(.task-mood) {
+    display: none;
+  }
+}
+
+.task-facts > * + *::before {
+  content: "·";
+  margin: 0 7px;
+  color: var(--fg-3);
+}
+
+.task-facts svg {
+  vertical-align: -1px;
+}
+
+.task-facts .ws-state {
+  margin-left: 2px;
+}
+
+.tab-count {
+  color: var(--fg-3);
+  font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.task-notes {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 22px 0;
+}
+
+.task-notes .notice {
+  align-items: center;
+}
+
+/* ------------------------------------------------------------------ overview */
+
+/* What came of it on the left, who and where on the right; one under the other when there's no room. */
+.task-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 26px 32px;
+  max-width: 1180px;
+}
+
+@container task-page (min-width: 860px) {
+  .task-columns {
+    grid-template-columns: minmax(0, 1fr) 270px;
+  }
+}
+
+.task-main,
+.task-aside {
+  display: flex;
+  flex-direction: column;
+  gap: 26px;
+  min-width: 0;
+}
+
+.task-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.task-section-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 32px;
+  padding-bottom: 5px;
+  border-bottom: 1px solid var(--line);
+}
+
+.task-section h2 {
+  margin: 0;
+  font-size: var(--fs-md);
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+.task-nothing {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  color: var(--fg-3);
+}
+
+.task-nothing .link {
+  color: var(--accent);
+}
+
+.task-nothing .link:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.task-aside-note {
+  margin: 0 0 8px;
+}
+
+/* Long text, its foot fading where it was cut. */
+.clip-body {
+  overflow: hidden;
+}
+
+.clip.is-cut .clip-body {
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 64px), transparent);
+}
+
+.clip-more {
+  margin-top: 8px;
+  color: var(--accent);
+  font-size: var(--fs-sm);
+  font-weight: 560;
+}
+
+.clip-more:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+/* ------------------------------------------------------------------ changed files */
+
+.task-files {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line);
+}
+
+.task-file {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 12px;
+  text-align: left;
+  min-width: 0;
+}
+
+.task-file + .task-file,
+.task-files > .column-more {
+  border-top: 1px solid var(--line);
+}
+
+.task-file:is(:hover, :focus-visible) {
+  background: var(--hover-fill);
+}
+
+.task-file-mark {
+  flex: none;
+  width: 12px;
+  color: var(--yellow);
+  font-size: var(--fs-sm);
+  font-weight: 700;
+}
+
+.task-file-mark.added {
+  color: var(--green);
+}
+
+.task-file-mark.deleted {
+  color: var(--red);
+}
+
+/* A long path loses its folders first, so the file's own name stays readable. */
+.task-file-path {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  color: var(--fg);
+}
+
+.task-file-path > * {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.task-file-path .dir {
+  flex: 0 1 auto;
+  color: var(--fg-3);
+}
+
+.task-file-path > :last-child {
+  flex: none;
+  max-width: 100%;
+}
+
+.change-blocks {
+  flex: none;
+  display: inline-flex;
+  gap: 2px;
+}
+
+.change-blocks i {
+  width: 6px;
+  height: 6px;
+  background: var(--line-2);
+}
+
+.change-blocks i.add {
+  background: var(--green);
+}
+
+.change-blocks i.del {
+  background: var(--red);
+}
+
+/* ------------------------------------------------------------------ the task as written, and who does it */
+
+.brief-fields,
+.setup-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.input.brief-title {
+  height: 40px;
+  font-family: var(--font-display);
+  font-size: var(--fs-lg);
+  font-weight: 600;
+}
+
+.textarea.brief-body {
+  min-height: 220px;
+  resize: none;
+  overflow: hidden;
+  line-height: 1.6;
+}
+
+.task-dates {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding-top: 4px;
+  color: var(--fg-3);
+  font-size: var(--fs-sm);
+}
+
+.task-runs {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.task-runs .run-row {
+  padding: 8px 10px;
+}
+
+/* ------------------------------------------------------------------ session and changes */
+
+.task-session {
+  position: relative;
+}
+
+.task-mic {
+  position: absolute;
+  right: 18px;
+  bottom: 10px;
+  opacity: 0.35;
+  transition: opacity 0.12s;
+}
+
+.task-mic:is(:hover, :focus-within) {
+  opacity: 1;
+}
+
+.task-changes .review-files {
+  max-height: 220px;
+}
+
+@container (min-width: 720px) {
+  /* The box at the page's foot takes its share of the height. */
+  .task-changes .review-files {
+    max-height: calc(100vh - 340px);
+  }
+}
+
+/* ------------------------------------------------------------------ what a CLI wrote, to read (components/Prose.tsx) */
+
+.prose {
+  max-width: 78ch;
+  color: var(--fg);
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+
+.prose > * {
+  margin: 0;
+}
+
+.prose > * + * {
+  margin-top: 11px;
+}
+
+.prose > .prose-head {
+  font-family: var(--font-display);
+  font-size: var(--fs-lg);
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+.prose > * + .prose-head {
+  margin-top: 20px;
+}
+
+.prose > .prose-head.small {
+  font-size: var(--fs-md);
+}
+
+.prose > .prose-head + * {
+  margin-top: 7px;
+}
+
+.prose p,
+.prose blockquote,
+.prose .prose-item {
+  white-space: pre-line;
+}
+
+.prose code {
+  padding: 1px 4px;
+  border: 1px solid var(--line);
+  background: var(--fill);
+  font-family: var(--font-mono);
+  font-size: 0.94em;
+}
+
+.prose pre {
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  background: var(--bg-dark);
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+  line-height: 1.55;
+  white-space: pre;
+  overflow-x: auto;
+}
+
+.prose ul {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 0;
+  list-style: none;
+}
+
+.prose li {
+  display: flex;
+  gap: 10px;
+}
+
+.prose-item {
+  min-width: 0;
+}
+
+/* A square pixel for a bullet. */
+.prose-dot {
+  flex: none;
+  width: 4px;
+  height: 4px;
+  margin: 0.7em 2px 0 4px;
+  background: var(--accent);
+}
+
+.prose-n {
+  flex: none;
+  min-width: 20px;
+  color: var(--fg-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.prose blockquote {
+  padding-left: 12px;
+  border-left: 2px solid var(--line-2);
+  color: var(--fg-2);
+}
+
+.prose hr {
+  height: 1px;
+  border: 0;
+  background: var(--line);
+}
+
+.prose-table {
+  overflow-x: auto;
+}
+
+.prose table {
+  border-collapse: collapse;
+  font-size: var(--fs-sm);
+}
+
+.prose :is(th, td) {
+  padding: 5px 10px;
+  border: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+}
+
+.prose th {
+  background: var(--fill);
+  font-weight: 650;
+}
+
+.prose-link {
+  display: inline;
+  color: var(--accent);
+  font: inherit;
+  text-align: left;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}

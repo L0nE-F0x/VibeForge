@@ -6,7 +6,7 @@ import type { RunFiles } from "../runs.js";
 import type { ExecuteBlocker } from "../tasks.js";
 import type { AgentTier, Routine, RunMeta, RunOrigin, Schedule, Settings, Task, ChatRecord, VibyWebKeyService } from "../types.js";
 import type { Writer } from "../checkout.js";
-import type { ReplyLog } from "../replies.js";
+import type { ReplyLog, ReplyOf } from "../replies.js";
 import type { SessionLog } from "../session-ids.js";
 import type {
   LeftAloneReason,
@@ -52,8 +52,12 @@ export interface DeskHost {
   foreground?(ptyId: string): Promise<{ known: boolean; argv: string[] | null; cwd: string | null }>;
   /** The answer to a prompt sent at or after `since`, from the CLI's own session log; null on abort or timeout. */
   watchReply?(opts: { kind: ReplyLog; cwd: string; since: number; words: string; signal: AbortSignal }): Promise<string | null>;
-  /** The CLI's latest finished answer in `cwd`, from its own session log, if it left one since `since`. */
-  lastReply?(opts: { kind: ReplyLog; cwd: string; since: number; words?: string }): Promise<string | null>;
+  /**
+   * The CLI's latest finished answer in `cwd`, from its own session log, if it left one since `since`.
+   * With `of`, the newest answer in one run's own session, and null when it can't be told which that
+   * is: another CLI's answer in the same folder is never given instead.
+   */
+  lastReply?(opts: { kind: ReplyLog; cwd: string; since: number; words?: string; of?: ReplyOf }): Promise<string | null>;
   /** The session logs a CLI has written in `cwd` since `since`, with when each last changed (core/session-ids.ts). */
   sessionLogs?(opts: { kind: ReplyLog; cwd: string; since: number }): Promise<SessionLog[]>;
   /** The sub-agents a CLI started in a folder, from the logs it keeps of them (ZERG MODE). */
@@ -221,8 +225,9 @@ export interface RoutineInput {
 }
 
 export interface TaskInput {
+  /** The task to change; what isn't given stays as it is. Without one, a new task is written. */
   id?: string;
-  title: string;
+  title?: string;
   body?: string;
   agentId?: string | null;
   workspaceId?: string | null;
@@ -276,6 +281,19 @@ export interface TaskView extends Task {
   writers: Writer[];
   /** Execute waiting for the workspace, and who it waits for. */
   waiting: Waiting | null;
+}
+
+/** What came of sending words to a task's open CLI. */
+export interface TaskSaid {
+  /** What it is asking, when it sits on a question that Enter would answer: nothing was sent. */
+  asking: string | null;
+}
+
+/** What a task's CLI said last. */
+export interface TaskAnswer {
+  text: string;
+  /** VibeForge can't read this CLI's log, so this is the end of its screen. */
+  fromScreen: boolean;
 }
 
 export interface ChatView extends ChatRecord {

@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
+  asksFor,
   claudeConfigRoots,
   claudeLogCwd,
   claudeProjectDir,
@@ -23,8 +24,10 @@ import {
   startsTurn,
   type LogRow,
   type ReplyLog,
+  type ReplyOf,
   type Turn,
 } from "../src/core/replies.js";
+import { sessionIdOf } from "../src/core/session-ids.js";
 import { codexDelegated, codexThread } from "../src/core/swarm-logs.js";
 
 // These run in Electron's main process, which relays every terminal byte, for as long as an
@@ -204,8 +207,22 @@ async function inCwd(files: string[], cwd: string, cwdOf: (head: string) => stri
   return files.filter((file) => cwdOk.get(file));
 }
 
-/** The session logs `kind` may have written in `cwd` since `since`; `cwdOk` remembers which files were checked. */
-async function logFiles(opts: { kind: ReplyLog; home: string; cwd: string; since: number }, cwdOk: Map<string, boolean>): Promise<string[]> {
+const DAY_MS = 24 * 60 * 60 * 1000;
+/** The most of Codex's day folders looked through for one run. */
+const MAX_DAYS = 366;
+
+/** A moment in every day from `since` to `until`, both included. */
+function daysBetween(since: number, until: number): number[] {
+  const days: number[] = [];
+  for (let at = since; at < until && days.length < MAX_DAYS; at += DAY_MS) days.push(at);
+  return [...days, until];
+}
+
+/**
+ * The session logs `kind` may have written in `cwd` since `since`; `cwdOk` remembers which files were
+ * checked. Codex keeps its logs by day: today's and yesterday's are looked in, or with `until` every day up to it.
+ */
+async function logFiles(opts: { kind: ReplyLog; home: string; cwd: string; since: number }, cwdOk: Map<string, boolean>, until?: number): Promise<string[]> {
   const elsewhere = (file: string) => cwdOk.get(file) === false;
   if (opts.kind === "kimi") {
     const files: string[] = [];
@@ -254,8 +271,9 @@ async function logFiles(opts: { kind: ReplyLog; home: string; cwd: string; since
     }
     return inCwd(files, opts.cwd, claudeLogCwd, cwdOk);
   }
-  const now = new Date();
-  const days = [now, new Date(now.getTime() - 24 * 60 * 60 * 1000)].map((date) => codexDayDir(opts.home, date));
+  const now = Date.now();
+  const dates = until === undefined ? [now, now - DAY_MS] : daysBetween(opts.since, until);
+  const days = dates.map((date) => codexDayDir(opts.home, new Date(date)));
   const files: string[] = [];
   for (const dir of new Set(days)) files.push(...(await recentJsonl(dir, opts.since, "rollout-", elsewhere)));
   const own: string[] = [];
@@ -390,7 +408,8 @@ export async function grokSessions(home: string, cwd: string, since: number): Pr
  * The CLI's latest finished answer in `cwd`, from the session log written to most recently since
  * `since` (preferring one matching `words` when multiple sessions run in `cwd`). Null when there is none yet.
  */
-export async function lastReply(opts: { kind: ReplyLog; home: string; cwd: string; since: number; words?: string }): Promise<string | null> {
+export async function lastReply(opts: { kind: ReplyLog; home: string; cwd: string; since: number; words?: string; of?: ReplyOf }): Promise<string | null> {
+  if (opts.of) return replyOf({ ...opts, of: opts.of });
   if (opts.kind === "opencode") {
     const rows = await opencodeRowsForCwd(opts.home, opts.cwd, opts.since);
     return lastReplyIn("opencode", rows, "", opts.words ?? "");
@@ -437,6 +456,51 @@ export async function lastReply(opts: { kind: ReplyLog; home: string; cwd: strin
   const tail = newTail();
   await follow(sorted[0].file, tail, KEEP_BYTES);
   return lastReplyIn(opts.kind, rowsIn(tail), "", opts.words ?? "");
+}
+
+/** Sessions in one folder looked through for the one that was asked, the likeliest first. */
+const ASKED_SESSIONS = 8;
+/** Prompts without an answer looked past: what a CLI's own background work reports comes in as prompts too. */
+const PROMPTS_BACK = 12;
+/** How much of a log's start is read for its first prompt: an agent's brief and memory come before the task. */
+const ASKED_HEAD_BYTES = 512 * 1024;
+
+/**
+ * The end of a session's log, after the prompts its start holds. A task is often one prompt and hours
+ * of work: without its prompt, the end of a long log is a turn that never began and has no answer.
+ */
+async function sessionRows(kind: ReplyLog, file: string): Promise<LogRow[]> {
+  const tail = newTail();
+  await follow(file, tail, KEEP_BYTES);
+  const rows = rowsIn(tail);
+  const prompts = (from: LogRow[]) => from.filter((row) => startsTurn(kind, row));
+  const kept = new Set(prompts(rows).map((row) => JSON.stringify(row)));
+  const start = prompts(logRows((await readStart(file, ASKED_HEAD_BYTES)) ?? ""));
+  return [...start.filter((row) => !kept.has(JSON.stringify(row))), ...rows];
+}
+
+/** The newest finished answer in one run's session; null when none is known to be that run's. */
+async function replyOf(opts: { kind: ReplyLog; home: string; cwd: string; since: number; of: ReplyOf }): Promise<string | null> {
+  const { kind, home, cwd, since, of } = opts;
+  if (kind === "opencode") {
+    const rows = await opencodeRowsForCwd(home, cwd, since);
+    if (!of.words) return lastReplyIn(kind, rows, "", "", PROMPTS_BACK);
+    const asked = rows.find((row) => asksFor(kind, row, of.words!) && Number(row.time) >= since);
+    return asked ? opencodeTurn(rows, Number(asked.time)).reply?.trim() || null : null;
+  }
+  const sessions =
+    kind === "grok"
+      ? (await grokSessions(home, cwd, since)).map(({ session, at }) => ({ id: path.basename(session), at, files: ["chat_history.jsonl", "events.jsonl"].map((name) => path.join(session, name)) }))
+      : await Promise.all((await logFiles({ kind, home, cwd, since }, new Map(), of.until ?? Date.now())).map(async (file) => ({ id: sessionIdOf(kind, file), at: await mtime(file), files: [file] })));
+  const end = of.until ?? Number.MAX_SAFE_INTEGER;
+  sessions.sort((a, b) => Math.abs(a.at - end) - Math.abs(b.at - end));
+  const read = async (files: string[]) => Promise.all(files.map((file) => sessionRows(kind, file)));
+  const exact = of.session ? sessions.find((item) => item.id === of.session) : undefined;
+  for (const { files } of exact ? [exact] : sessions.slice(0, ASKED_SESSIONS)) {
+    const [log, events = []] = await read(files);
+    if (exact || !of.words || log.some((row) => asksFor(kind, row, of.words!))) return lastReplyIn(kind, log, events, "", PROMPTS_BACK);
+  }
+  return null;
 }
 
 /**

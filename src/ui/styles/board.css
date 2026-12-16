@@ -4,7 +4,8 @@
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: repeat(4, minmax(180px, 1fr));
+  /* TaskBoard.tsx sets the columns: one with nothing in it is narrower. */
+  grid-template-columns: var(--board-columns, repeat(4, minmax(180px, 1fr)));
   gap: 12px;
   padding: 14px 16px 16px;
   overflow: auto;
@@ -21,14 +22,21 @@
 .column {
   display: flex;
   flex-direction: column;
+  min-width: 0;
   min-height: 0;
-  border-radius: 0;
   background: var(--bg-dark);
   border: 1px solid var(--line);
+  transition: background 0.15s, border-color 0.15s;
+}
+
+.column.is-empty {
+  background: transparent;
+  border-style: dashed;
 }
 
 .column.drop {
   border-color: var(--hover-line);
+  border-style: solid;
   background: color-mix(in srgb, var(--accent) 5%, var(--bg-dark));
 }
 
@@ -46,6 +54,16 @@
   color: var(--fg-2);
 }
 
+.column.is-empty .column-head {
+  color: var(--fg-3);
+}
+
+.column-count {
+  color: var(--fg-3);
+  font-weight: 560;
+  font-variant-numeric: tabular-nums;
+}
+
 .column-body {
   flex: 1;
   min-height: 60px;
@@ -53,19 +71,39 @@
   padding: 0 8px 10px;
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 8px;
 }
 
+.column-empty {
+  padding: 4px;
+  color: var(--fg-3);
+  font-size: var(--fs-sm);
+}
+
+/* The rest of a long column, list or section. */
+.column-more {
+  flex: none;
+  padding: 7px 10px;
+  color: var(--fg-3);
+  font-size: var(--fs-sm);
+  text-align: left;
+}
+
+.column-more:is(:hover, :focus-visible) {
+  color: var(--accent);
+}
+
+/* ------------------------------------------------------------------ a card */
+
 .task-card {
+  position: relative;
+  flex: none;
   display: flex;
   flex-direction: column;
-  gap: 7px;
-  padding: 10px 11px;
-  border-radius: 0;
+  gap: 8px;
+  padding: 11px 12px 10px;
   border: 1px solid var(--line);
   background: var(--bg);
-  text-align: left;
-  width: 100%;
   cursor: pointer;
   transition: border-color 0.12s, background 0.12s, box-shadow 0.15s;
 }
@@ -75,18 +113,210 @@
   background: color-mix(in srgb, var(--accent) 6%, var(--bg));
 }
 
-.task-card:focus-visible {
+.task-card:has(.title:focus-visible) {
   border-color: var(--focus-line);
+  background: var(--focus-fill);
 }
 
-.task-card.live {
+.task-card.mood-working {
   border-color: var(--sel-line);
 }
 
 /* Picked while the board's Select is on. */
-.task-card[aria-pressed="true"] {
+.task-card.is-picked {
   background: var(--sel-fill);
   border-color: var(--sel-line);
+}
+
+.task-card-top {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.task-card-top > svg {
+  margin-top: 2px;
+}
+
+.task-card-top .ws-state {
+  margin-top: 6px;
+}
+
+.task-card .title {
+  flex: 1;
+  min-width: 0;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  text-align: left;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--fg);
+}
+
+.task-card .title:focus-visible {
+  outline: none;
+}
+
+.task-card.mood-done .title {
+  color: var(--fg-2);
+  font-weight: 560;
+  -webkit-line-clamp: 2;
+}
+
+.task-who {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--fg-3);
+  font-size: var(--fs-sm);
+}
+
+.task-who .avatar {
+  width: 16px;
+  height: 16px;
+}
+
+.task-who .avatar svg {
+  width: 11px;
+  height: 11px;
+}
+
+.task-who .is-missing {
+  font-style: italic;
+}
+
+.task-sep {
+  flex: none;
+  width: 3px;
+  height: 3px;
+  background: var(--fg-3);
+  opacity: 0.6;
+}
+
+.task-copy {
+  flex: none;
+  display: inline-flex;
+  color: var(--fg-3);
+}
+
+.task-copy.is-made {
+  color: var(--accent);
+}
+
+.task-card-foot {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  min-height: 24px;
+  font-size: var(--fs-sm);
+}
+
+.task-card-foot > .btn,
+.task-quick {
+  margin-left: auto;
+}
+
+/* Marking one done from the board: there when you reach for it. */
+.task-quick {
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+
+.task-card:is(:hover, :focus-within) .task-quick {
+  opacity: 1;
+}
+
+/* ------------------------------------------------------------------ what a task is up to */
+
+.task-mood {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  color: var(--fg-2);
+}
+
+.task-mood.working,
+.task-mood.asking {
+  color: var(--accent);
+}
+
+.task-mood.blocked {
+  color: var(--yellow);
+}
+
+.task-mood.wrong {
+  color: var(--red);
+}
+
+.task-mood:is(.done, .ready) {
+  color: var(--fg-3);
+}
+
+.task-when {
+  color: var(--fg-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.task-when::before {
+  content: " · ";
+  white-space: pre;
+}
+
+/* The pixel beside it, in the colours and the breathing a workspace's has (terminals.css, glow.css). */
+.task-mark:is(.ready, .queued) {
+  background: none;
+  box-shadow: inset 0 0 0 1px var(--fg-3);
+}
+
+.task-mark.queued {
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.task-mark.blocked {
+  background: none;
+  box-shadow: inset 0 0 0 1px var(--yellow);
+}
+
+.task-mark.review {
+  background: var(--green);
+}
+
+.task-mark.wrong {
+  background: var(--red);
+}
+
+.task-mark.done {
+  background: color-mix(in srgb, var(--fg-3) 55%, transparent);
+  box-shadow: none;
+  animation: none;
+}
+
+.change-stat {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  color: var(--fg-3);
+  font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.change-stat b {
+  margin-left: 6px;
+  font-weight: 560;
+}
+
+.change-stat .add {
+  color: var(--green);
+}
+
+.change-stat .del {
+  color: var(--red);
 }
 
 /* The board's search, Filter and sort, and Select, over its columns. */
@@ -98,29 +328,4 @@
 /* Select is on: a card is picked, not opened, and drags nowhere. */
 .board.picking .task-card {
   cursor: default;
-}
-
-.task-card .task-pick {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-}
-
-/* The title, and the pixel saying its run wants you or finished out of sight. */
-.task-card .task-title {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.task-card .task-title .ws-state {
-  flex: none;
-  margin-top: 5px;
-}
-
-.task-card .title {
-  font-weight: 600;
-  color: var(--fg);
-  line-height: 1.35;
 }

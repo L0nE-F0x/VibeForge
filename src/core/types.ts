@@ -575,7 +575,7 @@ export interface LiveSession {
   talk?: TalkState | null;
   /** The Orchestrator started it: Code gives it a pane in its workspace. */
   orchestrated?: boolean;
-  /** A routine run whose turn ended asking the person a question, left open for them. */
+  /** A routine run whose turn ended asking the person a question, left open for them; or a task's CLI quiet on a menu. */
   needsInput?: boolean;
   /** Local model id when launched through the Local AI engine. */
   localModel?: string | null;

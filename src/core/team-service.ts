@@ -29,7 +29,7 @@ import type { ApplyResult, CopyReview } from "./worktrees.js";
 import type { Writer } from "./checkout.js";
 import type { MemoryProposal } from "../shared/memory.js";
 import type { Swarm } from "../shared/swarm.js";
-import type { AgentInput, ChatView, Deleted, DeskOptions, Launched, Queued, RememberResult, RoutineInput, RoutineView, RunBundle, RunHit, RestorePick, RunRestorePreview, RunRestoreResult, RunRestoreUndoResult, RunView, SchedulePreview, SendResult, SkillInput, StorageSummary, RunUpkeep, TaskInput, TaskView, TermSize, WorkspaceSummary } from "./service/types.js";
+import type { AgentInput, ChatView, Deleted, DeskOptions, Launched, Queued, RememberResult, RoutineInput, RoutineView, RunBundle, RunHit, RestorePick, RunRestorePreview, RunRestoreResult, RunRestoreUndoResult, RunView, SchedulePreview, SendResult, SkillInput, StorageSummary, RunUpkeep, TaskAnswer, TaskInput, TaskSaid, TaskView, TermSize, WorkspaceSummary } from "./service/types.js";
 
 /** How long what Settings → Local AI could start here (the programs on PATH, the scripts in ~/AI) is taken as still so. */
 const LOCAL_SERVER_LOOKUP_MS = 5000;
@@ -643,6 +643,7 @@ export class TeamService extends ServiceCore {
   override paneInput(ptyId: string, data: string, from: PaneInputFrom): void {
     if (from === "person") this.messages.onHumanInput(ptyId, data);
     this.routines.onPaneInput(ptyId, data);
+    this.tasks.onPaneInput(ptyId);
   }
 
   override personTyping(ptyId: string): boolean {
@@ -669,6 +670,14 @@ export class TeamService extends ServiceCore {
 
   setTaskStatus(id: string, status: TaskStatus): TaskView {
     return this.tasks.setTaskStatus(id, status);
+  }
+
+  taskSay(id: string, text: string): Promise<TaskSaid> {
+    return this.tasks.say(id, text);
+  }
+
+  taskAnswer(id: string): Promise<TaskAnswer | null> {
+    return this.tasks.answer(id);
   }
 
   taskCopyDiff(id: string): Promise<CopyReview> {
@@ -759,7 +768,7 @@ export class TeamService extends ServiceCore {
     return this.runs.continueRun(id, size, followUp);
   }
 
-  runDiff(id: string, source: "saved" | "now" = "saved"): Promise<string> {
+  runDiff(id: string, source: "saved" | "now" | "own" = "saved"): Promise<string> {
     return this.runs.runDiff(id, source);
   }
 
@@ -801,6 +810,7 @@ export class TeamService extends ServiceCore {
   onPtyActivity(ptyId: string, working: boolean): void {
     this.shellRuns.onPtyActivity(ptyId, working);
     this.orchestrator.onActivity(ptyId, working);
+    void this.tasks.look(ptyId);
     if (!working) {
       void this.messages.pump();
       void this.agyQuota.quiet(ptyId);

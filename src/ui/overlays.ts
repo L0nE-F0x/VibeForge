@@ -81,7 +81,7 @@ function inTerminal(target: EscapeEvent["target"]): boolean {
 
 /**
  * Escape closes the top overlay and nothing under it. False when it wasn't one for us. In a
- * terminal (a task sheet's live CLI) Escape is the program's: Claude Code stops on it. There
+ * terminal (a live CLI in a dialog) Escape is the program's: Claude Code stops on it. There
  * Shift+Escape closes the overlay instead; a terminal sends the same byte for both, so no CLI
  * can be waiting for Shift+Escape, and Omarchy binds only Super+Escape.
  */

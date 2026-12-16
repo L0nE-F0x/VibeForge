@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useState } from "react";
 import type { ReviewFile } from "../shared/api.js";
 
-// Which files of a copy go in on Apply. A task's sheet, a run's Changes tab and Viby's copy sheet
+// Which files of a copy go in on Apply. A task's page, a run's Changes tab and Viby's copy sheet
 // share it, so each ticks, unticks and sends the same way. The list comes from the main process
 // (src/core/worktrees.ts copyReview), paired into renames the way Apply pairs them.
 

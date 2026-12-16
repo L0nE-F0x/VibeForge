@@ -6,6 +6,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+## [3.36.0] - 2026-12-16
+
+### Added
+
+- **Read a task's result without opening its terminal.** A task's **Overview** shows what the CLI said last and the files it changed, with line counts. VibeForge reads the answer from the CLI's own log for Claude Code, Codex, Grok Build, Kimi Code, Copilot CLI and OpenCode, and shows the end of the screen for the others.
+- **Reply from the task.** The box at the bottom of a task sends your message to its open CLI. On a finished task it continues with what you type, in the same session when that CLI can resume one. If the CLI is showing a permission question or a menu, nothing is sent: its terminal opens for you to answer, and your message stays in the box.
+- **Create and execute** on a new task, and **Execute** on cards that are ready to start.
+
+### Changed
+
+- **A task opens on a page of its own** instead of a panel over the board, with the other tasks listed beside it. **Overview**, **Live session** and **Changes** are tabs. <kbd>Esc</kbd> goes back to the board, and <kbd>Shift</kbd>+<kbd>Esc</kbd> does from the task's terminal.
+- **Cards say what an agent is doing.** A running task shows **Working**, **Went quiet** or **Waiting for you** instead of only "Running". Empty columns take less room.
+- Titles that a CLI wrote as Markdown ("# Task: …") are shown without the marks.
+- Edits to a task save by themselves, and only what you changed, so a change Viby or another computer makes meanwhile is kept. Unsaved edits left from an earlier version wait for **Save** or **Discard**.
+- **Discard copy** moved to the task's **⋯** menu.
+
 ## [3.35.0] - 2026-12-16
 
 ### Added
@@ -1887,7 +1903,8 @@ curl -fsSL https://vibe-forge.net/install | bash
 
 The installer now installs the newest release rather than the latest commit.
 
-[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.35.0...HEAD
+[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.36.0...HEAD
+[3.36.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.36.0
 [3.35.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.35.0
 [3.34.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.34.0
 [3.33.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.33.0
