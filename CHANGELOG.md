@@ -24,6 +24,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 - Supported shortcuts and Enter reach the selected window on Lua-based Hyprland even in GTK apps that ignored the virtual keyboard.
 - **Ask for everything** no longer labels an ordinary computer action as high risk just because it waits for **Go**.
 
+### Security
+
+- Builds from source now use `semver` 7.8.6 in Electron’s download tool.
+
 ## [3.34.0] - 2026-12-16
 
 ### Added
