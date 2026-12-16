@@ -14,6 +14,7 @@ import {
   GitCompare,
   Info,
   ListRestart,
+  LayoutList,
   MoreHorizontal,
   RefreshCw,
   RotateCcw,
@@ -41,7 +42,7 @@ import { Button, Chip, Empty, MenuButton, Modal, Notice, Skeleton, StatusChip, T
 import { Rich } from "../i18n/Rich.js";
 import { useT, type Key, type Translator } from "../i18n/index.js";
 import { coreText } from "../core-text.js";
-import { useShownPath } from "../privacy.js";
+import { maskSecrets, usePrivacy, useShownPath } from "../privacy.js";
 import { changesFor } from "../changes-text.js";
 import { shortcutKeys } from "../shortcuts.js";
 
@@ -53,8 +54,8 @@ export const ORIGIN_KEY: Record<RunView["origin"], Key> = {
   chat: "origin.chat",
 };
 
-type Tab = "session" | "changes" | "prompt" | "transcript" | "details";
-const TABS: readonly Tab[] = ["session", "changes", "prompt", "transcript", "details"];
+type Tab = "overview" | "session" | "changes" | "prompt" | "transcript" | "details";
+const TABS: readonly Tab[] = ["overview", "session", "changes", "prompt", "transcript", "details"];
 const isTab = (value: unknown): value is Tab => TABS.includes(value as Tab);
 
 /** Compact syntax-coloured diff view (used for conflict diffs in dialogs). */
@@ -354,6 +355,50 @@ function RestoreConfirmModal({
   );
 }
 
+/** A bounded excerpt of this run's own saved files. No CLI log lookup or live folder diff. */
+export function transcriptEnd(text: string): string {
+  const end = text.trimEnd().slice(-4000);
+  return end.split("\n").slice(-16).join("\n").trim();
+}
+
+/** Use only the saved short status, excluding git command headings and the diffstat. */
+export function runPaths(snapshot: string): string[] {
+  const block = snapshot.split("git status --short\n", 2)[1]?.split("\n\n", 1)[0] ?? "";
+  return block.split("\n").filter((line) => /^[ MADRCU?!T]{2} .+/.test(line));
+}
+
+function RunOverview({ transcript, snapshot, changes, show }: { transcript: string; snapshot: string; changes: string | null; show: (tab: Tab) => void }) {
+  const t = useT();
+  const { active } = usePrivacy();
+  const excerpt = transcriptEnd(active ? maskSecrets(transcript) : transcript);
+  const paths = !active && changes && changes !== "No changes" ? runPaths(snapshot) : [];
+  return (
+    <div className="page-body">
+      <div className="vstack page-narrow run-overview">
+        <section className="task-section">
+          <div className="task-section-head">
+            <h2 className="grow">{t("run.transcriptEnd")}</h2>
+            <Button size="sm" icon={ScrollText} onClick={() => show("transcript")}>{t("run.tab.transcript")}</Button>
+          </div>
+          {excerpt ? <pre className="pre">{excerpt}</pre> : <Notice>{t("run.noTranscript")}</Notice>}
+        </section>
+        <section className="task-section">
+          <div className="task-section-head">
+            <h2 className="grow">{changesFor(changes, t) || t("run.tab.changes")}</h2>
+            <Button size="sm" icon={GitCompare} onClick={() => show("changes")}>{t("run.tab.changes")}</Button>
+          </div>
+          {paths.length > 0 && (
+            <>
+              <div className="faint">{t("run.treeAtExit")}</div>
+              <pre className="pre">{paths.slice(0, 12).join("\n")}{paths.length > 12 && "\n…"}</pre>
+            </>
+          )}
+        </section>
+      </div>
+    </div>
+  );
+}
+
 const RUNNING_TOPICS: Topic[] = ["runs", "live", "working"];
 const DONE_TOPICS: Topic[] = ["runs"];
 
@@ -382,7 +427,9 @@ export function RunDetail({
   const engines = useEngines().data ?? [];
   const shownPath = useShownPath();
   // Each run reopens on the tab it was last read on.
-  const [tab, setTab] = usePlace<Tab>("run.tab", runId, "session", isTab);
+  const finished = bundle.data && bundle.data.run.status !== "running" && !bundle.data.run.live;
+  const [savedTab, setTab] = usePlace<Tab>("run.tab", runId, finished && bundle.data?.files.transcript.trim() ? "overview" : "session", isTab);
+  const tab = !finished && savedTab === "overview" ? "session" : savedTab;
   // On a narrow tile the header's secondary buttons keep their icons and tooltips, so the title has room.
   const narrow = useNarrowStage();
   const run = bundle.data?.run;
@@ -561,6 +608,7 @@ export function RunDetail({
         value={tab}
         onChange={setTab}
         tabs={[
+          ...(finished ? [{ value: "overview" as const, label: t("tasks.tab.overview"), icon: LayoutList }] : []),
           { value: "session", label: run.live ? t("run.tab.live") : t("run.tab.screen"), icon: TerminalSquare },
           { value: "changes", label: t("run.tab.changes"), icon: GitCompare },
           { value: "prompt", label: t("run.tab.prompt"), icon: FileText },
@@ -578,6 +626,7 @@ export function RunDetail({
           <Notice tone={run.status === "failed" ? "bad" : "warn"}>{coreText(run.error)}</Notice>
         </div>
       )}
+      {tab === "overview" && <RunOverview key={run.id} transcript={files.transcript} snapshot={files.git} changes={run.changes} show={setTab} />}
       <PtyInView ptyId={tab === "session" && run.live ? run.ptyId : null} />
       {tab === "session" &&
         (run.live && run.ptyId ? (

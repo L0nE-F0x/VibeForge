@@ -7,7 +7,7 @@ import { activeFilterLabels, ListBar, NoMatch, useListOver, useListView, type Li
 import { ORIGIN_KEY, RunDetail } from "../components/RunDetail.js";
 import { SidePanel, StripItem } from "../components/SidePanel.js";
 import { LoadFailed } from "../components/LoadState.js";
-import { Button, Empty, Segmented, Skeleton } from "../components/ui.js";
+import { Button, Empty, RunMark, runOutcome, Segmented, Skeleton } from "../components/ui.js";
 import { matchesQuery, nameOrder, runWentWrong, timeOf, type ListSpec } from "../list-view.js";
 import { useAction, useConfirm, useNav, type Route, type RunFilter } from "../state.js";
 import { markKeyboardNavigation } from "../overlays.js";
@@ -194,11 +194,14 @@ export function RunsView({ route }: { route: Extract<Route, { view: "runs" }> })
         }
         strip={
           <>
-            {view.ordered.slice(0, 14).map((run) => (
-              <StripItem key={run.id} label={run.title} selected={run.id === selected} onClick={() => go({ view: "runs", runId: run.id, filter })}>
-                <span className={`dot ${run.status}`} />
-              </StripItem>
-            ))}
+            {view.ordered.slice(0, 14).map((run) => {
+              const { tone, label } = runOutcome(run, t);
+              return (
+                <StripItem key={run.id} label={`${run.title} · ${label}`} selected={run.id === selected} onClick={() => go({ view: "runs", runId: run.id, filter })}>
+                  <RunMark tone={tone} />
+                </StripItem>
+              );
+            })}
           </>
         }
       >

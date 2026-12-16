@@ -740,3 +740,61 @@
 .home-clis:not(:first-child) > .section-title:first-child {
   margin-top: 22px;
 }
+
+/* A returning desk leaves room above the fold for both projects and decisions. */
+.home-return .home-hero { padding-block: 18px 22px; }
+.home-return .home-when { margin-top: 12px; }
+.home-return .home-actions { margin-top: 16px; }
+.home-return .home-graph { top: 12px; }
+.home-hero .wordmark { max-width: 100%; height: auto; }
+.home-actions .btn { max-width: 100%; }
+.home-actions .btn:first-child { max-width: min(100%, 340px); }
+.home-actions .btn kbd { flex: none; }
+.home-grid > div { min-width: 0; }
+.home-grid .section-title { color: var(--fg-2); }
+.home-grid .section-title svg { color: var(--accent); }
+.home-grid .section-title .btn { letter-spacing: normal; }
+.home-list { gap: 6px; }
+.home-list .column-more { padding-block: 3px; }
+.home-task { display: flex; }
+.home-task .run-row { flex: 1; min-width: 0; }
+.home-task .btn { height: auto; margin-left: -1px; }
+.home-task .run-row:is(:hover, :focus-visible) { z-index: 1; }
+.home-grid > div > div:empty { display: none; }
+.home-grid > div > div:not(:empty) + div:not(:empty) { margin-top: 22px; }
+.home-grid.home-wide { grid-template-columns: minmax(0, 1fr); }
+.home-wide .workspace-tiles { grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); }
+
+@media (max-height: 760px) {
+  .home-return .home-hero { padding-block: 4px 14px; }
+  .home-return .home-actions { margin-top: 12px; }
+  .home-return .home-grid { margin-top: 16px; }
+  .home-return .wordmark { width: 315px; }
+}
+
+@container stage (max-width: 930px) {
+  .home-grid { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 16px; }
+  .home-actions .btn { padding-inline: 8px; }
+  .home-status { font-size: 18px; }
+}
+
+@container stage (max-width: 700px) {
+  .home-grid, .home-steps, .home-later { grid-template-columns: minmax(0, 1fr); }
+  .home-grid { gap: 0; reading-flow: grid-rows; }
+  .home-grid > div { display: contents; }
+  .home-grid > div > div:not(:empty) { margin-bottom: 22px; }
+  .home-grid > div > div:not(:empty) + div:not(:empty) { margin-top: 0; }
+  .home-projects { order: 1; }
+  .home-upcoming { order: 2; }
+  .home-hero .home-drift { opacity: 0.2; }
+  .home-actions .btn kbd { display: none; }
+  .home-step { border-right: none; border-bottom: 1px solid var(--line); }
+  .home-steps .home-step:last-child { border-bottom: none; }
+  .home-activity .block-bars { width: 34%; }
+}
+
+.run-row .outcome-bad { color: var(--red); }
+.run-row .outcome-warn { color: var(--yellow); }
+.run-row .outcome-accent { color: var(--accent); }
+.run-overview { gap: 24px; }
+.run-overview .pre { white-space: pre-wrap; overflow-wrap: anywhere; }

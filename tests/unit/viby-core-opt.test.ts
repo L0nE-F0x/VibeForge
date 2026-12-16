@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   buildLocalBrainMessages,
   clearLocalCapabilityCache,
@@ -786,7 +786,9 @@ describe("Wave 2 Core Viby: inspect 1MB async range reads, web article/cache, ex
     ctxCopy.svc.addWorkspace(repo);
     ctxCopy.svc.saveSettings({ orchestrator: { ...ctxCopy.svc.getSettings().orchestrator, mode: "never" } });
     await ctxCopy.svc.orchestratorAsk("work on demo");
-    await new Promise((r) => setTimeout(r, 80));
-    expect(ctxCopy.svc.orchestratorView().copies?.some((c) => c.id === "demo-3")).toBe(true);
+    // The automatic turn creates the worktree asynchronously, including on a busy CI host.
+    await vi.waitFor(() => {
+      expect(ctxCopy.svc.orchestratorView().copies?.some((c) => c.id === "demo-3")).toBe(true);
+    }, { timeout: 3000 });
   });
 });

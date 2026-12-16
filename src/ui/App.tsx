@@ -415,16 +415,21 @@ function Rail() {
   const hide = (view: RailView) => void call("settings.save", { rail: { order: rail?.order ?? [], hidden: [...(rail?.hidden ?? []), view] } });
 
   // One marker for the open view, which slides from button to button instead of jumping.
-  const navRef = useRef<HTMLElement>(null);
-  const [marker, setMarker] = useState<{ box: { left: number; top: number; height: number } | null; glides: boolean }>({ box: null, glides: false });
+  const viewsRef = useRef<HTMLDivElement>(null);
+  const [marker, setMarker] = useState<{ box: { top: number; height: number } | null; glides: boolean }>({ box: null, glides: false });
   useLayoutEffect(() => {
-    const nav = navRef.current;
+    const nav = viewsRef.current;
     if (!nav) return;
     const place = () => {
       const current = nav.querySelector<HTMLElement>('.rail-btn[aria-current="page"]');
-      const box = current ? { left: current.offsetLeft - 7, top: current.offsetTop + 9, height: current.offsetHeight - 18 } : null;
+      if (current) {
+        const bottom = current.offsetTop + current.offsetHeight;
+        if (current.offsetTop < nav.scrollTop) nav.scrollTop = current.offsetTop;
+        else if (bottom > nav.scrollTop + nav.clientHeight) nav.scrollTop = bottom - nav.clientHeight;
+      }
+      const box = current ? { top: current.offsetTop + 9, height: current.offsetHeight - 18 } : null;
       setMarker((prev) =>
-        prev.box?.left === box?.left && prev.box?.top === box?.top && prev.box?.height === box?.height
+        prev.box?.top === box?.top && prev.box?.height === box?.height
           ? prev
           : // The first placement lands in place; after that it glides.
             { box, glides: prev.box !== null && box !== null },
@@ -470,37 +475,39 @@ function Rail() {
   };
 
   return (
-    <nav ref={navRef} className="rail" aria-label={t("app.views")}>
-      <span className={`rail-marker${marker.glides ? " glides" : ""}`} style={marker.box ? { transform: `translate(${marker.box.left}px, ${marker.box.top}px)`, height: marker.box.height } : { opacity: 0 }} aria-hidden />
+    <nav className="rail" aria-label={t("app.views")}>
       <button type="button" className="rail-logo" aria-label={t("switcher.title")} {...tipProps(t("switcher.title"), { kbd: shortcutKeys("app.switcher"), side: "right" })} onClick={() => window.dispatchEvent(new Event(OPEN_SWITCHER_EVENT))}>
         <Logo size={22} />
       </button>
-      {visible.map((item, index) => {
-        const count = badge(item.view);
-        const marks = attentionFor(item.view);
-        const tip = [t(item.tip), count > 0 ? badgeTip(item.view, count) : "", marks.length ? marksTip(marks) : ""].filter(Boolean).join(" · ");
-        return (
-          <button
-            key={item.view}
-            type="button"
-            className={`rail-btn${marks.some((mark) => mark.attention === "waiting") ? " wants-you" : ""}`}
-            aria-current={route.view === item.view ? "page" : undefined}
-            aria-label={t(item.label)}
-            aria-description={marks.length ? marksTip(marks) : undefined}
-            {...tipProps(tip, { kbd: index < 9 ? numberedKeys("app.views", index + 1) : undefined, side: "right" })}
-            onClick={() => open(item.view)}
-            onContextMenu={(event) => {
-              event.preventDefault();
-              setViewMenu({ view: item.view, anchor: event.currentTarget });
-            }}
-          >
-            <item.icon size={19} strokeWidth={1.9} />
-            <span>{t(item.label)}</span>
-            {count > 0 && <span className="rail-badge">{count > 99 ? "99+" : count}</span>}
-            <RailDot marks={marks} />
-          </button>
-        );
-      })}
+      <div className="rail-views" ref={viewsRef}>
+        <span className={`rail-marker${marker.glides ? " glides" : ""}`} style={marker.box ? { transform: `translateY(${marker.box.top}px)`, height: marker.box.height } : { opacity: 0 }} aria-hidden />
+        {visible.map((item, index) => {
+          const count = badge(item.view);
+          const marks = attentionFor(item.view);
+          const tip = [t(item.tip), count > 0 ? badgeTip(item.view, count) : "", marks.length ? marksTip(marks) : ""].filter(Boolean).join(" · ");
+          return (
+            <button
+              key={item.view}
+              type="button"
+              className={`rail-btn${marks.some((mark) => mark.attention === "waiting") ? " wants-you" : ""}`}
+              aria-current={route.view === item.view ? "page" : undefined}
+              aria-label={t(item.label)}
+              aria-description={marks.length ? marksTip(marks) : undefined}
+              {...tipProps(tip, { kbd: index < 9 ? numberedKeys("app.views", index + 1) : undefined, side: "right" })}
+              onClick={() => open(item.view)}
+              onContextMenu={(event) => {
+                event.preventDefault();
+                setViewMenu({ view: item.view, anchor: event.currentTarget });
+              }}
+            >
+              <item.icon size={19} strokeWidth={1.9} />
+              <span>{t(item.label)}</span>
+              {count > 0 && <span className="rail-badge">{count > 99 ? "99+" : count}</span>}
+              <RailDot marks={marks} />
+            </button>
+          );
+        })}
+      </div>
       <div className="rail-foot">
         {privacyOn && (
           <button

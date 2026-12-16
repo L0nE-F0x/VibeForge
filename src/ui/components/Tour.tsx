@@ -2,6 +2,8 @@ import {
   ArrowLeft,
   ArrowRight,
   Bot,
+  CalendarClock,
+  Sparkles,
   Bug,
   FolderOpen,
   Play,
@@ -192,7 +194,7 @@ const FULL_STEPS: Step[] = [
     title: "tour.home.title",
     body: "tour.home.body",
     route: { view: "home" },
-    target: [".home-page", ".stage"],
+    target: [".home-grid", ".home-page", ".stage"],
     side: "right",
     icon: House,
   },
@@ -272,6 +274,15 @@ const FULL_STEPS: Step[] = [
     icon: Bot,
   },
   {
+    id: "skills",
+    title: "tour.skills.title",
+    body: "tour.skills.body",
+    route: { view: "skills" },
+    target: [".skill-assignments", LIST_PANEL],
+    side: "bottom",
+    icon: Sparkles,
+  },
+  {
     id: "chat",
     title: "tour.chat.title",
     body: "tour.chat.body",
@@ -288,6 +299,15 @@ const FULL_STEPS: Step[] = [
     target: [".board", ".stage"],
     side: "bottom",
     icon: KanbanSquare,
+  },
+  {
+    id: "routines",
+    title: "tour.routines.title",
+    body: "tour.routines.body",
+    route: { view: "routines" },
+    target: [".routine-list", ".routine-board"],
+    side: "right",
+    icon: CalendarClock,
   },
   {
     id: "maestro",
@@ -465,14 +485,24 @@ export function Tour({ kind = "short", onClose }: { kind?: TourKind; onClose: ()
 
   // Open the step's view, then follow its target while the view loads and the window resizes.
   useEffect(() => {
-    if (step.route && route.view !== step.route.view) go(step.route);
+    if (step.route && route.view !== step.route.view) {
+      setHole(null);
+      go(step.route);
+      return;
+    }
     if (centered || !step.target) {
       setHole(null);
       return;
     }
+    let revealed: HTMLElement | null = null;
     const measure = () => {
       const node = findTarget(step.target);
       if (!node) return;
+      // A return to Home may be scrolled past the target. Reveal each new target once.
+      if (node !== revealed) {
+        node.scrollIntoView({ block: "nearest", inline: "nearest" });
+        revealed = node;
+      }
       const rect = node.getBoundingClientRect();
       const next = { top: rect.top - PAD, left: rect.left - PAD, width: rect.width + PAD * 2, height: rect.height + PAD * 2, step: index };
       // Keep the spotlight inside the window so its rounded edge stays visible.
@@ -490,7 +520,7 @@ export function Tour({ kind = "short", onClose }: { kind?: TourKind; onClose: ()
       window.removeEventListener("resize", measure);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [index]);
+  }, [index, route.view]);
 
   // A card that grows after it was placed (the guided step, once a folder is picked) is placed again.
   const [cardHeight, setCardHeight] = useState(0);
@@ -549,8 +579,8 @@ export function Tour({ kind = "short", onClose }: { kind?: TourKind; onClose: ()
   return createPortal(
     <div ref={rootRef} className={cx("tour", centered && "is-centered")} role="dialog" aria-modal aria-label={t("tour.label")}>
       <div
-        className={cx("tour-hole", (centered || missing || !hole) && "is-empty")}
-        style={hole && !centered && !missing ? { top: hole.top, left: hole.left, width: hole.width, height: hole.height } : undefined}
+        className={cx("tour-hole", (centered || missing || hole?.step !== index) && "is-empty")}
+        style={hole?.step === index && !centered && !missing ? { top: hole.top, left: hole.left, width: hole.width, height: hole.height } : undefined}
       />
       {step.id === "welcome" ? (
         <Welcome kind={kind} onStart={() => move(1)} onSkip={onClose} />

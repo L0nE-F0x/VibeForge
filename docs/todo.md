@@ -1,6 +1,10 @@
 # To do
 
-What's next. What shipped is in `CHANGELOG.md` (3.36.0, 2026-12-16, is the latest release), and what has been verified, and how, is in `status.md`.
+What's next. What shipped is in `CHANGELOG.md` (3.37.0, 2026-12-16, is the latest release), and what has been verified, and how, is in `status.md`.
+
+## Shipped in 3.37.0
+
+- [x] [Resume a project, review a task and check schedules](../README.md#pick-up-where-you-left-off) from Home, show run outcomes and keep navigation within reach in tiled windows.
 
 ## Shipped in 3.36.0
 

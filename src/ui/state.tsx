@@ -15,7 +15,7 @@ export type Route =
   | { view: "agents"; agentId?: string; tab?: AgentTab; chatId?: string }
   | { view: "code"; workspaceId?: string; ptyId?: string }
   | { view: "chat"; chatId?: string }
-  | { view: "tasks"; taskId?: string }
+  | { view: "tasks"; taskId?: string; ptyId?: string }
   | { view: "routines"; routineId?: string }
   | { view: "skills"; skillId?: string }
   | { view: "runs"; runId?: string; filter?: RunFilter }
@@ -183,11 +183,21 @@ export function routeForRun(run: Pick<RunView, "id" | "origin" | "agentId" | "ch
   return { view: "runs", runId: run.id };
 }
 
+/** A task page follows the latest run. Never substitute it for a different historical record. */
+export function homeReviewRoute(run: Pick<RunView, "id" | "origin" | "taskId" | "status">, reviewTasks: ReadonlyMap<string, string | undefined>): Route {
+  if (run.origin === "task" && run.status !== "running" && run.taskId && reviewTasks.get(run.taskId) === run.id) {
+    return { view: "tasks", taskId: run.taskId };
+  }
+  return { view: "runs", runId: run.id };
+}
+
 /** Where a terminal that wants you is: its chat, its task, its pane in Code, or its run. */
 export function routeForMark(mark: AttentionMark, stillLive: boolean): Route {
   if (mark.origin === "agent-chat" && mark.agentId && mark.chatId) return { view: "agents", agentId: mark.agentId, tab: "chats", chatId: mark.chatId };
   if (mark.origin === "chat" && mark.chatId) return { view: "chat", chatId: mark.chatId };
-  if (mark.origin === "task" && mark.taskId) return { view: "tasks", taskId: mark.taskId };
+  if (mark.origin === "task" && mark.taskId) {
+    return { view: "tasks", taskId: mark.taskId, ptyId: stillLive && mark.attention === "waiting" ? mark.ptyId : undefined };
+  }
   if (mark.workspaceId && (mark.origin === null || mark.origin === "code")) return { view: "code", workspaceId: mark.workspaceId, ptyId: stillLive ? mark.ptyId : undefined };
   if (mark.runId) return { view: "runs", runId: mark.runId };
   return mark.workspaceId ? { view: "code", workspaceId: mark.workspaceId } : { view: "home" };

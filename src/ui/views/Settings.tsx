@@ -255,6 +255,9 @@ export function SettingsView({ route }: { route: Extract<Route, { view: "setting
       <div className="page-head">
         <SettingsIcon size={17} className="accent-text" />
         <h1 className="grow">{t("settings.title")}</h1>
+        <Select className="settings-picker" value={here} aria-label={t("settings.sections")} onChange={(event) => jump(event.target.value)}>
+          {SETTINGS_SECTIONS.map((section) => <option key={section.id} value={section.id}>{t(section.label)}</option>)}
+        </Select>
         <PrivacyPill />
         <span className={`sub truncate${privacyOn ? " privacy-masked" : ""}`}>
           {t("settings.savedTo", { path: info ? (privacyOn ? maskPath(info.configRoot, info.home) : tildify(info.configRoot, info.home)) : "…" })}

@@ -5,6 +5,7 @@ import {
   Brain,
   Check,
   CheckCheck,
+  ChevronDown,
   FolderOpen,
   FolderPlus,
   History,
@@ -27,9 +28,9 @@ import { useShownPath } from "../privacy.js";
 import { autosaveDue, oneLine } from "../autosave.js";
 import { forgetDraft, useDraftState } from "../drafts.js";
 import { SessionPane } from "../components/Session.js";
-import { SidePanel, StripItem } from "../components/SidePanel.js";
+import { SidePanel, StripItem, useNarrowStage } from "../components/SidePanel.js";
 import { LoadFailed, UnreadableFiles, useUnreadableOf } from "../components/LoadState.js";
-import { Avatar, Button, Chip, Empty, Field, Input, Modal, Notice, SecretNote, Segmented, Select, StatusDot, Tabs, TextArea, TimeAgo, Toggle } from "../components/ui.js";
+import { Avatar, Button, Chip, Empty, Field, Input, Modal, Notice, SecretNote, Segmented, Select, Sheet, StatusDot, Tabs, TextArea, TimeAgo, Toggle } from "../components/ui.js";
 import { ListBar, NoMatch, PickMark, activeFilterLabels, useList, type ListLabels, type ListRules } from "../components/ListTools.js";
 import { matchesQuery, nameOrder, timeOf, type ListSpec } from "../list-view.js";
 import { deleteEach, useAction, useConfirm, useDeleted, useDeletedMany, useDropMissing, useNav, useToast, type AgentTab, type Route } from "../state.js";
@@ -243,7 +244,7 @@ export function AgentsView({ route }: { route: Extract<Route, { view: "agents" }
   }, t("library.setFailed"));
 
   return (
-    <div className="view split-list">
+    <div className="view split-list agents-view">
       <SidePanel
         id="agents"
         title={t("agents.title")}
@@ -310,6 +311,7 @@ export function AgentsView({ route }: { route: Extract<Route, { view: "agents" }
                 {selection.selecting ? <PickMark picked={selection.isPicked(agent.id)} /> : <Avatar name={agent.name} />}
                 <span className="vstack grow" style={{ gap: 0 }}>
                   <span className="row-title truncate">{agent.name}</span>
+                  {agent.goodAt && <span className="agent-specialty truncate-2" title={agent.goodAt}>{agent.goodAt}</span>}
                   <span className="row-sub truncate" style={engine && !engine.available ? { color: "var(--red)" } : undefined}>
                     {engine?.label ?? agent.engine}
                     {engine && !engine.available ? ` · ${t("common.missing")}` : ""}
@@ -592,6 +594,9 @@ function ChatsTab({ agent, chats, chatId }: { agent: Agent; chats: ChatView[]; c
   const { go } = useNav();
   const confirm = useConfirm();
   const chat = chats.find((item) => item.id === chatId) ?? null;
+  const narrow = useNarrowStage();
+  const [browsing, setBrowsing] = useState(false);
+  useEffect(() => setBrowsing(false), [agent.id, narrow]);
   const { list, labels, bar, waiting: chatWants } = useChatList(AGENT_CHAT_LIST, chats, (gone) => {
     if (gone.some((item) => item.id === chatId)) go({ view: "agents", agentId: agent.id, tab: "chats" });
   });
@@ -613,75 +618,95 @@ function ChatsTab({ agent, chats, chatId }: { agent: Agent; chats: ChatView[]; c
     deleted(t("common.deletedNamed", { name: target.title }), result);
   }, t("agents.deleteChatFailed"));
 
+  const openChat = (id?: string) => {
+    setBrowsing(false);
+    go({ view: "agents", agentId: agent.id, tab: "chats", chatId: id });
+  };
+  const browser = (
+    <>
+      {bar}
+      <div className="list-scroll" onKeyDown={selection.onKeyDown}>
+        {!selection.selecting && (
+          <button type="button" className="row" aria-current={!chat || undefined} onClick={() => openChat()}>
+            <MessageSquarePlus size={15} className="accent-text" />
+            <span className="row-title">{t("agents.newChat")}</span>
+          </button>
+        )}
+        {chats.length > 0 && <div className="list-label">{t("agents.recent")}</div>}
+        {chats.length > 0 && list.shown.length === 0 && <NoMatch hasQuery={list.hasQuery} filters={activeFilterLabels(list, labels)} onClear={list.clear} />}
+        {list.shown.map((item) => {
+          const picked = selection.isPicked(item.id);
+          const open = () => (selection.selecting ? selection.toggle(item.id) : openChat(item.id));
+          return (
+            <div
+              key={item.id}
+              className={`row${chatWants(item.id) ? " needs-you" : ""}`}
+              aria-current={(!selection.selecting && item.id === chat?.id) || undefined}
+              aria-pressed={selection.selecting ? picked : undefined}
+              role="button"
+              tabIndex={0}
+              onClick={open}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" || (selection.selecting && event.key === " ")) {
+                  event.preventDefault();
+                  open();
+                }
+              }}
+            >
+              {selection.selecting ? <PickMark picked={picked} /> : <span className={`dot ${item.live ? "running" : item.lastRun?.status ?? ""}`} />}
+              <span className="vstack grow" style={{ gap: 0 }}>
+                <span className="row-title truncate">{item.title}</span>
+                <span className="row-sub">
+                  <TimeAgo iso={item.updatedAt} />
+                </span>
+              </span>
+              {!selection.selecting && (
+                <span className="row-actions">
+                  <Button size="sm" variant="ghost" icon={Trash2} title={t("agents.deleteChat")} onClick={(event) => { event.stopPropagation(); void remove(item); }} />
+                </span>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </>
+  );
+
   return (
     <div style={{ display: "flex", flex: 1, minHeight: 0 }}>
-      <SidePanel
-        id="agent-chats"
-        scrollKey={`agent-chats:${agent.id}`}
-        title={t("agents.chats")}
-        primary={false}
-        defaultWidth={240}
-        min={180}
-        max={420}
-        strip={
-          <>
-            <StripItem label={t("agents.newChat")} selected={!chat} onClick={() => go({ view: "agents", agentId: agent.id, tab: "chats" })}>
-              <MessageSquarePlus size={16} />
-            </StripItem>
-            {list.ordered.slice(0, 12).map((item) => (
-              <StripItem key={item.id} label={item.title} selected={item.id === chat?.id} onClick={() => go({ view: "agents", agentId: agent.id, tab: "chats", chatId: item.id })} badge={chatWants(item.id) ? <span className="ws-state waiting in-strip" /> : undefined}>
-                <span className={`dot ${item.live ? "running" : item.lastRun?.status ?? ""}`} />
+      {narrow ? browsing && (
+        <Sheet width={360} label={t("agents.chats")} onClose={() => setBrowsing(false)}>
+          <div className="page-head">
+            <h1 className="grow truncate">{t("agents.chats")} · {agent.name}</h1>
+            <Button size="sm" variant="ghost" icon={X} tip={t("common.close")} onClick={() => setBrowsing(false)} />
+          </div>
+          {browser}
+        </Sheet>
+      ) : (
+        <SidePanel
+          id="agent-chats"
+          scrollKey={`agent-chats:${agent.id}`}
+          title={t("agents.chats")}
+          primary={false}
+          defaultWidth={240}
+          min={180}
+          max={420}
+          strip={
+            <>
+              <StripItem label={t("agents.newChat")} selected={!chat} onClick={() => openChat()}>
+                <MessageSquarePlus size={16} />
               </StripItem>
-            ))}
-          </>
-        }
-      >
-        {bar}
-        <div className="list-scroll" onKeyDown={selection.onKeyDown}>
-          {!selection.selecting && (
-            <button type="button" className="row" aria-current={!chat || undefined} onClick={() => go({ view: "agents", agentId: agent.id, tab: "chats" })}>
-              <MessageSquarePlus size={15} className="accent-text" />
-              <span className="row-title">{t("agents.newChat")}</span>
-            </button>
-          )}
-          {chats.length > 0 && <div className="list-label">{t("agents.recent")}</div>}
-          {chats.length > 0 && list.shown.length === 0 && <NoMatch hasQuery={list.hasQuery} filters={activeFilterLabels(list, labels)} onClear={list.clear} />}
-          {list.shown.map((item) => {
-            const picked = selection.isPicked(item.id);
-            const open = () => (selection.selecting ? selection.toggle(item.id) : go({ view: "agents", agentId: agent.id, tab: "chats", chatId: item.id }));
-            return (
-                <div
-                  key={item.id}
-                  className={`row${chatWants(item.id) ? " needs-you" : ""}`}
-                  aria-current={(!selection.selecting && item.id === chat?.id) || undefined}
-                  aria-pressed={selection.selecting ? picked : undefined}
-                  role="button"
-                  tabIndex={0}
-                  onClick={open}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter" || (selection.selecting && event.key === " ")) {
-                      event.preventDefault();
-                      open();
-                    }
-                  }}
-                >
-                  {selection.selecting ? <PickMark picked={picked} /> : <span className={`dot ${item.live ? "running" : item.lastRun?.status ?? ""}`} />}
-                  <span className="vstack grow" style={{ gap: 0 }}>
-                    <span className="row-title truncate">{item.title}</span>
-                    <span className="row-sub">
-                      <TimeAgo iso={item.updatedAt} />
-                    </span>
-                  </span>
-                  {!selection.selecting && (
-                    <span className="row-actions">
-                      <Button size="sm" variant="ghost" icon={Trash2} title={t("agents.deleteChat")} onClick={(event) => { event.stopPropagation(); void remove(item); }} />
-                    </span>
-                  )}
-                </div>
-            );
-          })}
-        </div>
-      </SidePanel>
+              {list.ordered.slice(0, 12).map((item) => (
+                <StripItem key={item.id} label={item.title} selected={item.id === chat?.id} onClick={() => openChat(item.id)} badge={chatWants(item.id) ? <span className="ws-state waiting in-strip" /> : undefined}>
+                  <span className={`dot ${item.live ? "running" : item.lastRun?.status ?? ""}`} />
+                </StripItem>
+              ))}
+            </>
+          }
+        >
+          {browser}
+        </SidePanel>
+      )}
       <SessionPane
         key={chat?.id ?? "new"}
         chat={chat}
@@ -690,7 +715,12 @@ function ChatsTab({ agent, chats, chatId }: { agent: Agent; chats: ChatView[]; c
         onCreated={(created) => go({ view: "agents", agentId: agent.id, tab: "chats", chatId: created.id })}
         placeholder={t("agents.placeholder", { name: agent.name })}
         slim
-        head={<span className="row-title truncate">{chat?.title ?? t("agents.newChat")}</span>}
+        head={narrow ? (
+          <Button size="sm" className="chat-picker" aria-haspopup="dialog" icon={MessagesSquare} tip={t("agents.chats")} onClick={() => setBrowsing(true)}>
+            <span className="truncate">{chat?.title ?? t("agents.newChat")}</span>
+            <ChevronDown size={12} />
+          </Button>
+        ) : <span className="row-title truncate">{chat?.title ?? t("agents.newChat")}</span>}
         empty={{
           icon: Bot,
           title: t("agents.chatEmpty.title", { name: agent.name }),

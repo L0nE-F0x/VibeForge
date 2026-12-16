@@ -218,7 +218,7 @@ export function VibyRailButton({ inVibyTab, onOpen }: { inVibyTab: boolean; onOp
       onClick={opens ? onOpen : toggle}
     >
       <LiveVibySprite mood={callMood(current)} size={19} active={current.on} />
-      <span>{current.on ? t("call.railOn") : t("viby.rail")}</span>
+      <span>{current.on ? t("call.railOn") : opens ? t("viby.rail") : t("phone.call.start")}</span>
       {current.on && <RailCallMeter phase={current.phase} />}
     </button>
   );

@@ -276,7 +276,10 @@ describe("attention", () => {
 
   it("opens each waiter where it waits", () => {
     const base = { ptyId: "p", attention: "waiting" as const, label: "x", agentId: null, chatId: null, taskId: null, routineId: null, runId: "r1", since: 0 };
-    expect(routeForMark({ ...base, origin: "task", taskId: "fix", workspaceId: "ws" }, true)).toEqual({ view: "tasks", taskId: "fix" });
+    const task = { ...base, origin: "task" as const, taskId: "fix", workspaceId: "ws" };
+    expect(routeForMark(task, true)).toEqual({ view: "tasks", taskId: "fix", ptyId: "p" });
+    expect(routeForMark(task, false)).toEqual({ view: "tasks", taskId: "fix" });
+    expect(routeForMark({ ...task, attention: "done" }, true)).toEqual({ view: "tasks", taskId: "fix" });
     expect(routeForMark({ ...base, origin: null, workspaceId: "ws" }, true)).toEqual({ view: "code", workspaceId: "ws", ptyId: "p" });
     expect(routeForMark({ ...base, origin: "code", workspaceId: "ws" }, false)).toEqual({ view: "code", workspaceId: "ws", ptyId: undefined });
     expect(routeForMark({ ...base, origin: "routine", routineId: "daily", workspaceId: null }, true)).toEqual({ view: "runs", runId: "r1" });

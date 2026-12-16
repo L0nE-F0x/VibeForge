@@ -1,0 +1,212 @@
+/* Only the selected schedule needs its prompt, run history and copy controls. */
+.routines-page {
+  display: flex;
+  padding: 14px 18px 18px;
+}
+
+.routine-board {
+  gap: 12px;
+  width: 100%;
+  max-width: 1360px;
+  min-width: 0;
+}
+
+.routine-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(338px, 1fr);
+  min-height: 0;
+  gap: 16px;
+}
+
+.routine-layout.single {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.routine-list {
+  --cols: minmax(0, 1fr) minmax(92px, 21%) minmax(94px, 23%);
+  --actions: 68px;
+  min-width: 0;
+  overflow: auto;
+  container: routine / inline-size;
+}
+
+.routine-head,
+.routine-pick {
+  display: grid;
+  grid-template-columns: var(--cols);
+  align-items: center;
+  gap: 8px;
+  padding: 10px;
+}
+
+.routine-head {
+  color: var(--fg-3);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  padding-right: calc(10px + var(--actions));
+  position: sticky;
+  top: 0;
+  background: var(--bg);
+  border-bottom: 1px solid var(--line);
+  z-index: 1;
+}
+
+.routine-list > div[id] {
+  scroll-margin-top: 40px;
+}
+
+.routine-row {
+  display: flex;
+  border: 1px solid transparent;
+  border-bottom-color: var(--line);
+  color: var(--fg);
+}
+
+.routine-row:has(:focus-visible) {
+  border-color: var(--focus-line);
+}
+
+.routine-row:hover {
+  background: var(--fill);
+}
+
+.routine-row.selected,
+.routine-row:has([aria-pressed="true"]) {
+  border-color: var(--sel-line);
+  background: color-mix(in srgb, var(--accent) 9%, transparent);
+  box-shadow: inset 3px 0 var(--accent);
+}
+
+.routine-pick {
+  background: transparent;
+  border: 0;
+  color: inherit;
+  cursor: pointer;
+  min-width: 0;
+  flex: 1;
+  text-align: start;
+}
+
+.routine-pick .vstack,
+.routine-last {
+  gap: 4px;
+}
+
+.routine-pick .hstack {
+  gap: 6px;
+  min-width: 0;
+}
+
+.routine-pick svg {
+  flex: none;
+}
+
+.routine-last {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  color: var(--fg-3);
+}
+
+.routine-next,
+.routine-pick .faint,
+.routine-info {
+  font-size: var(--fs-sm);
+}
+
+.routine-next,
+.routine-last .chip,
+.routine-pick .chip {
+  overflow-wrap: anywhere;
+  white-space: normal;
+  max-width: 100%;
+}
+
+.routine-actions {
+  display: flex;
+  align-items: center;
+  width: var(--actions);
+  justify-content: center;
+  gap: 4px;
+}
+
+.routine-detail {
+  overflow: auto;
+  overflow-wrap: anywhere;
+  max-height: 100%;
+  padding: 16px;
+}
+
+.routine-detail h2 {
+  font-size: var(--fs-lg);
+  line-height: 1.3;
+  margin: 0;
+}
+
+.routine-info {
+  display: grid;
+  gap: 6px;
+  margin: 4px 0 14px;
+  color: var(--fg-2);
+}
+
+.routine-detail .notice .hstack > .grow {
+  flex-basis: 100%;
+}
+
+.routine-detail .btn {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+  height: auto;
+  min-height: 26px;
+}
+
+.routine-detail .routine-prompt-title {
+  margin-top: 18px;
+}
+
+.routine-prompt {
+  margin-top: 6px;
+  user-select: text;
+  white-space: pre-wrap;
+  padding: 10px 12px;
+  font-size: var(--fs-sm);
+  color: var(--fg-2);
+  line-height: 1.65;
+  background: var(--bg-deep);
+  border-left: 2px solid var(--line-2);
+}
+
+@container routine (max-width: 560px) {
+  .routine-list > div[id] {
+    scroll-margin-top: 0;
+  }
+
+  .routine-head {
+    display: none;
+  }
+
+  .routine-pick {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 5px;
+  }
+
+  .routine-last {
+    align-items: end;
+    max-width: 110px;
+  }
+
+  .routine-next {
+    grid-column: 1 / -1;
+    padding-left: 21px;
+    color: var(--fg-2);
+  }
+
+  .routine-actions {
+    width: 40px;
+    flex-direction: column;
+  }
+}

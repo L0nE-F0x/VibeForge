@@ -284,11 +284,11 @@ async function main() {
   await until(`Boolean(document.querySelector("nav.rail") && document.querySelector(".stage .main, .stage .view"))`, "the first view");
 
   step("every view in the rail opens");
-  const views = await page(`[...document.querySelectorAll("nav.rail > button.rail-btn[aria-label]")].map((button) => button.getAttribute("aria-label"))`);
+  const views = await page(`[...document.querySelectorAll("nav.rail .rail-views > button.rail-btn[aria-label]")].map((button) => button.getAttribute("aria-label"))`);
   if (views.length < 5) fail(`only ${views.length} views in the rail`);
   for (const [index, label] of views.entries()) {
-    await page(`document.querySelectorAll("nav.rail > button.rail-btn[aria-label]")[${index}].click(), true`);
-    await until(`document.querySelectorAll("nav.rail > button.rail-btn[aria-label]")[${index}].getAttribute("aria-current") === "page"`, `${label} to be current`);
+    await page(`document.querySelectorAll("nav.rail .rail-views > button.rail-btn[aria-label]")[${index}].click(), true`);
+    await until(`document.querySelectorAll("nav.rail .rail-views > button.rail-btn[aria-label]")[${index}].getAttribute("aria-current") === "page"`, `${label} to be current`);
     await until(`!document.querySelector(".stage .skeleton.is-page") && Boolean(document.querySelector(".stage .main, .stage .view, .stage .code-main, .stage .empty"))`, `${label} to render`);
     const crashed = await page(`document.querySelector(".stage")?.innerText.includes("This view hit a problem") ?? false`);
     if (crashed) fail(`${label} crashed`);
