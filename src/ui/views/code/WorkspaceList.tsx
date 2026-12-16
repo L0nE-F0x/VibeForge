@@ -462,7 +462,8 @@ export function WorkspaceList({
               </StripItem>
             )}
             {stripped.map((workspace) => {
-              const inSplit = isSplit && splitIds.includes(workspace.id);
+              const splitPos = isSplit ? splitIds.indexOf(workspace.id) : -1;
+              const inSplit = splitPos >= 0;
               return (
                 <StripItem
                   key={workspace.id}
@@ -473,6 +474,7 @@ export function WorkspaceList({
                   badge={<WorkspaceState mark={workspaceMark(workspace.id, live, attention)} count={liveCount(workspace.id)} strip />}
                 >
                   <span className="strip-initials">{workspace.name.slice(0, 2).toUpperCase()}</span>
+                  {inSplit && <span className={`ws-split-badge${workspace.id === currentId ? " is-focused" : ""}`} aria-hidden>{splitPos + 1}</span>}
                 </StripItem>
               );
             })}

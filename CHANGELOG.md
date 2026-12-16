@@ -6,6 +6,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+## [3.34.0] - 2026-12-16
+
+### Added
+
+- **Watch four workspaces in a 2×2 grid.** In **Code**, open one workspace and hold **Ctrl** while you click up to three more. Two stay side by side. A third gets the whole bottom row, and a fourth shares it. Drag either divider to resize, or use the toolbar to put them all in one row. **Ctrl**-click a workspace again to hide it without stopping its terminals.
+- **Tile terminals in one project.** With three or four panes open in a single workspace, click **Tile terminals** in the toolbar. The same sessions move into two rows and VibeForge saves the layout.
+
 ## [3.33.0] - 2026-12-15
 
 ### Added
@@ -1858,7 +1865,8 @@ curl -fsSL https://vibe-forge.net/install | bash
 
 The installer now installs the newest release rather than the latest commit.
 
-[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.33.0...HEAD
+[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.34.0...HEAD
+[3.34.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.34.0
 [3.33.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.33.0
 [3.32.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.32.0
 [3.31.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.31.1

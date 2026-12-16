@@ -8,6 +8,16 @@ export function panesOf(node: LayoutNode): PaneNode[] {
   return node.kind === "pane" ? [node] : [...panesOf(node.a), ...panesOf(node.b)];
 }
 
+/** Reuse each pane exactly once, in keyboard order. A third pane gets the whole bottom row. */
+export function tilePanes(layout: LayoutNode): LayoutNode {
+  const panes = panesOf(layout);
+  if (panes.length !== 3 && panes.length !== 4) return layout;
+  const row = (a: PaneNode, b: PaneNode): LayoutNode => ({ kind: "split", dir: "row", ratio: 0.5, a, b });
+  const top = row(panes[0], panes[1]);
+  const bottom = panes.length === 4 ? row(panes[2], panes[3]) : panes[2];
+  return { kind: "split", dir: "col", ratio: 0.5, a: top, b: bottom };
+}
+
 export function replacePane(node: LayoutNode, id: string, next: LayoutNode): LayoutNode {
   if (node.kind === "pane") return node.id === id ? next : node;
   return { ...node, a: replacePane(node.a, id, next), b: replacePane(node.b, id, next) };
