@@ -203,6 +203,7 @@ export interface Ear {
   close(): void;
   /** Audio of the current utterance while someone is still speaking; empty otherwise. */
   peek?: () => Buffer;
+  pendingFinal?: () => Buffer | undefined;
   /** Tell the speech segmenter whether a plan is actively waiting for a short Go/Cancel reply. */
   setWaiting?: (waiting: boolean) => void;
   /** Whether the underlying recorder process has spawned and is capturing audio. */
@@ -656,6 +657,21 @@ export class Voice {
     return modelBackend(active.model) === "sherpa" ? Boolean(active.sherpa.cli) : Boolean(active.server || active.cli);
   }
 
+  /** Use only an idle, already loaded recognizer. transcribeLive uses the same
+   * trimming, inference and cleanup as words(), without a CLI or file fallback. */
+  async prepareTranscript(pcm: Buffer, prompt: string): Promise<(Dictation & { sttVia: string }) | null> {
+    if (this.serverUses || this.dictating || (!this.sherpaWorker && !this.server)) return null;
+    const active = this.resolveActiveModel();
+    const worker = this.sherpaWorker ?? this.server;
+    if (!worker || worker.model !== active.model || worker.language !== active.language) return null;
+    const seconds = pcm.length / BYTES_PER_SECOND;
+    if (seconds < MIN_SECONDS || peakLoudness(pcm) < SILENCE_RMS) return null;
+    const start = Date.now();
+    const text = await this.transcribeLive(pcm, prompt);
+    if (!text || (this.sherpaWorker ?? this.server) !== worker) return null;
+    return { text, seconds, tookMs: Date.now() - start, empty: null, sttVia: this.sherpaWorker ? "sherpa-onnx" : "whisper-server" };
+  }
+
   /**
    * Fast partial words while someone is still speaking in a call: asks whichever warm recognizer
    * (`sherpa-onnx` stdio worker or `whisper-server`) is already loaded and idle, without writing
@@ -835,6 +851,7 @@ export class Voice {
         this.closeEar(ear);
         this.opts.log.info("Voice: the call's microphone closed");
       },
+      pendingFinal: () => ear.deaf || this.recording ? undefined : ear.segmenter.pendingFinal(),
       peek: () => (ear.deaf || this.recording ? Buffer.alloc(0) : ear.segmenter.peek()),
       setWaiting: (waiting) => ear.segmenter.setWaiting(waiting),
       get ready() {

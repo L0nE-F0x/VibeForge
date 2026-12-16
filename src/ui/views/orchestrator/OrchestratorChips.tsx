@@ -482,6 +482,59 @@ const StepChip = memo(function StepChip({ step, lookups }: { step: OrchestratorS
   );
 });
 
+/** A question is answered over the original request. There is no write to the terminal. */
+function CrewMessage({ note }: { note: MaestroNote }) {
+  const t = useT();
+  const { crew, answer } = note;
+  const [edit, setEdit] = useState<string>();
+  const [rejected, setRejected] = useState(false);
+  const value = edit ?? crew?.draft ?? "";
+  const [respond, busy] = useAction(async (action: "send" | "dismiss" | "auto" | "pause" | "draft") => {
+    if (!crew) return;
+    const ok = await call("orchestrator.crew", crew.id, action, action === "send" ? value : undefined);
+    setRejected(!ok);
+    if (ok && action === "draft") setEdit(undefined);
+  }, t("orch.failed"));
+  return (
+    <div className="orch-crew vstack">
+      <span dir="auto">{note.reply}</span>
+      {answer && <span className="crew-answer" dir="auto">{t(answer.by === "viby" ? "orch.crew.advice" : "orch.crew.person")} · {answer.text}</span>}
+      {!answer && !crew?.pending && note.kind === "question" && <span className="faint">{t("orch.crew.closed")}</span>}
+      {crew?.pending && (
+        <>
+          <input
+            className="input" aria-label={t("orch.crew.reply")} placeholder={t("orch.crew.reply")} maxLength={1200}
+            value={value} onChange={event => { setEdit(event.target.value); setRejected(false); }}
+            onKeyDown={event => event.stopPropagation()}
+          />
+          <div className="viby-chips">
+            <button type="button" className="viby-chip action" disabled={busy || !value.trim()} onClick={() => void respond("send")}>
+              <CornerDownLeft size={12} />{t("common.send")}
+            </button>
+            {crew.canDraft && <button type="button" className="viby-chip" disabled={busy || crew.drafting || !!edit?.trim()} onClick={() => void respond("draft")}>
+              <Sparkles size={12} />{t(crew.drafting ? "orch.crew.drafting" : "orch.crew.draft")}
+            </button>}
+            <button type="button" className="viby-chip" disabled={busy} onClick={() => void respond("dismiss")}>{t("common.dismiss")}</button>
+          </div>
+          {!crew.canDraft && <span className="faint crew-hint">{t("orch.crew.manual")}</span>}
+          {crew.canDraft && crew.failed && <span className="orch-warn">{t("orch.crew.failed")}</span>}
+        </>
+      )}
+      {crew && (crew.canDraft || crew.auto) && (
+        <div className="viby-chips">
+          <button type="button" className="viby-chip" disabled={busy || (!crew.auto && !!edit?.trim() && crew.pending)}
+            aria-pressed={crew.auto} onClick={() => void respond(crew.auto ? "pause" : "auto")}>
+            {crew.auto ? <Square size={11} /> : <MessagesSquare size={12} />}
+            {t(crew.auto ? "orch.crew.pause" : "orch.crew.auto")}
+          </button>
+          <span className="faint crew-hint">{t("orch.crew.scope")} {crew.review && t("orch.crew.review")}</span>
+        </div>
+      )}
+      {rejected && <span className="orch-warn">{t("orch.crew.rejected")}</span>}
+    </div>
+  );
+}
+
 /** Proactive CLI note turn rendered under Viby's avatar. */
 export const NoteTurnView = memo(function NoteTurnView({ note, lookups }: { note: MaestroNote; lookups?: OrchestratorLookups }) {
   const t = useT();
@@ -501,6 +554,7 @@ export const NoteTurnView = memo(function NoteTurnView({ note, lookups }: { note
   }, t("orch.failed"));
   const running = resolved.liveByPtyId.has(note.ptyId);
   const copy = note.copyId ? resolved.copiesById.get(note.copyId) : undefined;
+  const report = note.kind === "status" || note.kind === "question";
   const freeTrust = note.kind === "waiting" && running && !approved && isFreeWaitingPrompt(note.reply ?? undefined);
 
   return (
@@ -510,13 +564,14 @@ export const NoteTurnView = memo(function NoteTurnView({ note, lookups }: { note
       </span>
       <div className="vstack grow" style={{ gap: 6, minWidth: 0 }}>
         <span className="orch-said">
-          {t(note.kind === "finished" ? "orch.note.finished" : note.kind === "waiting" ? "orch.note.waiting" : "orch.note.ended", {
+          {t(note.kind === "status" ? "orch.crew.status" : note.kind === "question" ? "orch.crew.question" : note.kind === "finished" ? "orch.note.finished" : note.kind === "waiting" ? "orch.note.waiting" : "orch.note.ended", {
             engine: note.engine,
             workspace: note.workspace,
           })}
           {note.changes && <span className="faint"> · {coreText(note.changes)}</span>}
         </span>
-        {(running || copy || note.reply) && (
+        {report && <CrewMessage note={note} />}
+        {(running || copy || (!report && note.reply)) && (
           <div className="viby-chips">
             {freeTrust && (
               <button type="button" className="viby-chip action" disabled={approving} onClick={() => void approveTrust()}>
@@ -550,7 +605,7 @@ export const NoteTurnView = memo(function NoteTurnView({ note, lookups }: { note
                 <span>{t("orch.review")}</span>
               </button>
             )}
-            {note.reply && (
+            {!report && note.reply && (
               <button type="button" className="viby-chip" onClick={(event) => setReplyAnchor(replyAnchor ? null : event.currentTarget)}>
                 <MessageSquare size={11} />
                 <span className="truncate" style={{ maxWidth: 240 }}>

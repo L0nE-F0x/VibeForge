@@ -446,6 +446,7 @@ function handlers(ctx: MainContext, parts: IpcParts): Handlers {
     "orchestrator.deleteThread": (threadId) => s().orchestratorDeleteThread(String(threadId ?? "")),
     "orchestrator.readMemory": () => s().orchestratorReadMemory(),
     "orchestrator.writeMemory": (text) => s().orchestratorWriteMemory(String(text ?? "")),
+    "orchestrator.crew": (id, action, text) => s().orchestrator.crew.respond(id, action, text),
     "orchestrator.run": (turnId) => s().orchestratorRun(String(turnId ?? "")),
     "orchestrator.cancel": (turnId) => s().orchestratorCancel(String(turnId ?? "")),
     "orchestrator.editStep": (turnId, stepId, patch) => s().orchestratorEditStep(String(turnId ?? ""), String(stepId ?? ""), patch && typeof patch === "object" ? patch : {}),
@@ -672,7 +673,7 @@ export async function answerTalk(
   request: TalkRequest,
   gone: AbortSignal,
   limiter: TalkRateLimiter = limiterFor(ctx),
-  security?: Pick<SecurityController, "controlSocketPolicy" | "isRemotePaused" | "audit">,
+  security?: Pick<SecurityController, "controlSocketPolicy" | "isRemotePaused" | "audit"> & Partial<Pick<SecurityController, "isLocked">>,
 ): Promise<unknown> {
   if (!ctx.service) return { ok: false, error: "VibeForge is still starting." };
   if (security) {
@@ -685,7 +686,7 @@ export async function answerTalk(
       security.audit({ category: "control-socket", action: request.op, outcome: "denied", summary: `Blocked control socket "${request.op}" (voice-only policy).` });
       return { ok: false, error: SECURITY_ERRORS.controlVoiceOnly };
     }
-    if (security.isRemotePaused()) {
+    if (security.isRemotePaused() || (request.op === "viby" && security.isLocked?.())) {
       security.audit({ category: "control-socket", action: request.op, outcome: "denied", summary: `Blocked control socket "${request.op}" while locked.` });
       return { ok: false, error: SECURITY_ERRORS.remotePaused };
     }
@@ -694,7 +695,7 @@ export async function answerTalk(
   if (pty) {
     const expected = ctx.service.ptyTokens.get(pty);
     const given = request.ptyToken ?? "";
-    if (!expected || given.length !== expected.length || !timingSafeEqual(Buffer.from(given), Buffer.from(expected))) {
+    if (!expected || Buffer.byteLength(given) !== Buffer.byteLength(expected) || !timingSafeEqual(Buffer.from(given), Buffer.from(expected))) {
       // Charge bad/unregistered tokens to the outside bucket so probing is rate-limited too.
       limiter.take(null);
       security?.audit({ category: "control-socket", action: request.op, outcome: "denied", summary: `Rejected control socket "${request.op}" with invalid terminal token.` });
@@ -710,7 +711,10 @@ export async function answerTalk(
   }
   let answer: unknown;
   if (request.op === "who") answer = { ok: true, ...ctx.service.whoIsHere(pty) };
-  else if (request.op === "tell") answer = await ctx.service.tell({ fromPty: pty, to: request.to, text: request.text, wait: request.wait, timeoutMs: request.timeoutMs, gone });
+  else if (request.op === "viby") {
+    if (!pty) return { ok: false, error: "A live terminal is required." };
+    answer = await ctx.service.orchestrator.crew.receive(pty, request.kind, request.text, request.timeoutMs, gone);
+  } else if (request.op === "tell") answer = await ctx.service.tell({ fromPty: pty, to: request.to, text: request.text, wait: request.wait, timeoutMs: request.timeoutMs, gone });
   else if (request.op === "apply") answer = await ctx.service.applyHandedTask({ fromPty: pty, task: request.task });
   else if (request.op === "remember") answer = await ctx.service.rememberFromPty({ fromPty: pty, text: request.text });
   else answer = await ctx.service.handTask({ fromPty: pty, agent: request.agent, text: request.text, title: request.title, start: request.start, wait: request.wait, timeoutMs: request.timeoutMs, gone });

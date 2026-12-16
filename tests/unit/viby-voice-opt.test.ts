@@ -120,7 +120,9 @@ process.stdin.on("data", (chunk) => {
       expect(voice.lastSttMetrics()?.sttVia).toBe("sherpa-onnx");
       const live = await voice.transcribeLive(Buffer.concat([silence(0.5), tone(0.6)]), "Names that may come up: VibeForge.");
       expect(live).toBe("open tasks");
-      expect(fs.readFileSync(seenFormats, "utf8").trim().split("\n")).toEqual(["pcm", "pcm"]);
+      expect(await voice.prepareTranscript(tone(1), "")).toMatchObject({ text: "open tasks", seconds: 1, sttVia: "sherpa-onnx" });
+      expect(await voice.prepareTranscript(silence(1), "")).toBeNull();
+      expect(fs.readFileSync(seenFormats, "utf8").trim().split("\n")).toEqual(["pcm", "pcm", "pcm"]);
     } finally {
       voice.dispose();
     }

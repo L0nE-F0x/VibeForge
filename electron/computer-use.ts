@@ -4,6 +4,8 @@ import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import type { WebContents } from "electron";
+import { pointerDisplay, tryWaylandPointer, type PointerOp } from "./wayland-pointer.js";
+import { closeDesktopOcr, DesktopOcr } from "./desktop-ocr.js";
 import {
   appendComputerHint,
   buildDotoolInput,
@@ -121,6 +123,7 @@ export interface ComputerDriverOptions {
   resizeImageImpl?: ResizeImageFn;
   hyprSocketPath?: string | null;
   uinputPool?: UinputPool;
+  desktopOcr?: DesktopOcr | null;
   dragStepDelayMs?: number;
   env?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
@@ -199,21 +202,26 @@ class FrameOcr {
 }
 
 async function readVisibleTextFromPpm(
-  execText: ExecFileFn,
   execBuf: ExecFileBufferFn,
   tess: string,
   ppm: Buffer,
-  locale = "en",
+  languages: string,
+  worker: DesktopOcr | null,
+  checkInput?: () => void,
 ): Promise<RecognizedFrame | null> {
   const pre = preprocessPpmForOcr(ppm);
   if (!pre) return null;
-  const languages = await resolveOcrLanguages(execText, tess, locale);
-  const ocr = await execBuf(tess, ["stdin", "stdout", "--oem", "1", "-l", languages, "--psm", "11", "tsv"], {
-    input: pre.pgm,
-    env: { OMP_THREAD_LIMIT: "1" },
-  }).catch(() => null);
-  if (!ocr) return null;
-  const rawLabels = ocrLabels(ocr.stdout.toString("utf8"), pre.width, pre.height);
+  let text = await worker?.read(pre.pgm, languages);
+  if (text == null) {
+    checkInput?.();
+    const ocr = await execBuf(tess, ["stdin", "stdout", "--oem", "1", "-l", languages, "--psm", "11", "tsv"], {
+      input: pre.pgm,
+      env: { OMP_THREAD_LIMIT: "1" },
+    }).catch(() => null);
+    if (!ocr) return null;
+    text = ocr.stdout.toString("utf8");
+  }
+  const rawLabels = ocrLabels(text, pre.width, pre.height);
   const labels = pre.scaleFactor > 1 ? scaleVisibleLabels(rawLabels, 1 / pre.scaleFactor) : rawLabels;
   return { labels, width: pre.rawWidth, height: pre.rawHeight };
 }
@@ -425,6 +433,7 @@ export function closeUinputPools(): void {
  * any idle `/dev/uinput` helper processes. Invoked on Emergency Lockdown and app quit.
  */
 export function purgeComputerCaptures(dataRoot: string): void {
+  closeDesktopOcr();
   closeUinputPools();
   const dir = captureDir(dataRoot);
   try {
@@ -491,9 +500,11 @@ export class UinputPool {
     this.child = child;
     activeUinputPools.add(this);
     child.stderr?.on("data", (chunk: Buffer | string) => {
+      if (child !== this.child) return;
       this.stderrBuf = (this.stderrBuf + chunk.toString()).slice(-1200);
     });
     child.stdout?.on("data", (chunk: Buffer | string) => {
+      if (child !== this.child) return;
       this.stdoutBuf += chunk.toString();
       let nl = this.stdoutBuf.indexOf("\n");
       while (nl !== -1) {
@@ -507,17 +518,18 @@ export class UinputPool {
         nl = this.stdoutBuf.indexOf("\n");
       }
     });
-    child.on("error", (err) => {
+    const failed = (err: Error) => {
+      if (child !== this.child) return;
+      this.failPending(err);
+      this.close();
+    };
+    child.stdin?.on("error", failed);
+    child.on("error", failed);
+    child.on("exit", (code, signal) => {
+      if (child !== this.child) return;
       this.child = null;
       this.readyPromise = null;
-      this.failPending(err);
-    });
-    child.on("exit", (code, signal) => {
-      if (this.child === child) {
-        this.child = null;
-        this.readyPromise = null;
-        activeUinputPools.delete(this);
-      }
+      activeUinputPools.delete(this);
       if (this.idleTimer) {
         clearTimeout(this.idleTimer);
         this.idleTimer = null;
@@ -572,11 +584,21 @@ export class UinputPool {
     });
   }
 
-  send(cmd: UinputPoolCommand): Promise<void> {
+  /** Register the virtual device without sending input. */
+  async prepare(): Promise<void> {
+    try {
+      await this.ensureStarted();
+    } catch {
+      // send() still handles device failures and fallback selection.
+    }
+  }
+
+  send(cmd: UinputPoolCommand, checkInput?: () => void): Promise<void> {
     const run = async () => {
       await this.ensureStarted();
       const child = this.child;
       if (!child?.stdin || child.stdin.destroyed) throw new Error("uinput helper stdin unavailable.");
+      checkInput?.();
       const payload = `${JSON.stringify(cmd)}\n`;
       const replyPromise = this.nextLine(COMMAND_TIMEOUT_MS);
       child.stdin.write(payload);
@@ -1244,7 +1266,7 @@ export class HyprlandWaylandDriver implements ComputerUseDriver {
   // A text lookup pins follow-up input, but does not scope the next screenshot.
   private lastLabelAddress?: string;
   private readonly ocr = new FrameOcr();
-  private readonly sharedPool: { pool: UinputPool | null };
+  private readonly sharedPool: { pool: UinputPool | null; ocr: DesktopOcr | null };
 
   newSession(): ComputerUseDriver {
     return new HyprlandWaylandDriver(this.opts, this.sharedPool);
@@ -1252,7 +1274,7 @@ export class HyprlandWaylandDriver implements ComputerUseDriver {
 
   constructor(
     private readonly opts: ComputerDriverOptions,
-    sharedPool?: { pool: UinputPool | null },
+    sharedPool?: { pool: UinputPool | null; ocr: DesktopOcr | null },
   ) {
     this.appUi = new AppUiDriver(opts);
     this.exec = opts.execFileImpl ?? defaultExecFile;
@@ -1263,7 +1285,10 @@ export class HyprlandWaylandDriver implements ComputerUseDriver {
     this.env = opts.env ?? process.env;
     // Use Hyprland UNIX socket in production or when explicitly supplied via hyprSocketPath.
     this.useSocket = opts.hyprSocketPath !== undefined ? Boolean(opts.hyprSocketPath) : !opts.execFileImpl;
-    this.sharedPool = sharedPool ?? { pool: null };
+    this.sharedPool = sharedPool ?? {
+      pool: null,
+      ocr: opts.desktopOcr !== undefined ? opts.desktopOcr : opts.execFileImpl || opts.execFileBufferImpl ? null : DesktopOcr.system(),
+    };
   }
 
   private pkgMgr(): PackageManager | null {
@@ -1460,6 +1485,11 @@ export class HyprlandWaylandDriver implements ComputerUseDriver {
     return point;
   }
 
+  private pointerDisplay(): string | null {
+    if (this.opts.execFileImpl || this.opts.hyprSocketPath !== undefined) return null;
+    return pointerDisplay(this.env, this.hyprSockPath());
+  }
+
   private getUinputPool(py: string): UinputPool | null {
     if (this.opts.uinputPool) return this.opts.uinputPool;
     if (this.opts.execFileImpl) return null;
@@ -1477,7 +1507,7 @@ export class HyprlandWaylandDriver implements ComputerUseDriver {
   async capabilities(): Promise<ComputerUseCapabilities> {
     const hasHypr = Boolean(this.bin("hyprctl"));
     const hasGrim = Boolean(this.bin("grim"));
-    const hasPointer = hasHypr && ((Boolean(this.bin("python3")) && this.uinputOk()) || Boolean(this.bin("ydotool")) || Boolean(this.bin("dotool")));
+    const hasPointer = hasHypr && (Boolean(this.pointerDisplay()) || (Boolean(this.bin("python3")) && this.uinputOk()) || Boolean(this.bin("ydotool")) || Boolean(this.bin("dotool")));
     const hasKeyboard = Boolean(this.bin("wtype")) || Boolean(this.bin("ydotool")) || Boolean(this.bin("dotool"));
     return {
       platform: this.opts.platform ?? process.platform,
@@ -1593,13 +1623,18 @@ export class HyprlandWaylandDriver implements ComputerUseDriver {
     if (locate && tess && execBuf) {
       const ppmArgs = [...geomArgs, "-t", "ppm", "-"];
       checkInput?.();
-      const ppm = await execBuf(grim, ppmArgs).catch(() => null);
+      const worker = tess === "/usr/bin/tesseract" ? this.sharedPool.ocr : null;
+      const capture = execBuf(grim, ppmArgs).catch(() => null);
+      const languages = await resolveOcrLanguages(this.exec, tess, locale);
+      checkInput?.();
+      worker?.prepare(languages);
+      const ppm = await capture;
       checkInput?.();
       // Fall back to PNG for unsupported PPM/pipe commands. A revoked grant or an
       // ambiguous label must propagate instead of silently taking a second snapshot.
       const ocrOut = ppm && await this.ocr.read(ppm.stdout, tess, locale, () =>
-        readVisibleTextFromPpm(this.exec, execBuf, tess, ppm.stdout, locale),
-      ).catch(() => null);
+        readVisibleTextFromPpm(execBuf, tess, ppm.stdout, languages, worker, checkInput),
+      );
       if (ocrOut) {
         usedPpmFastPath = true;
         rawWidth = ocrOut.width;
@@ -1749,7 +1784,12 @@ export class HyprlandWaylandDriver implements ComputerUseDriver {
     };
   }
 
-  private async pointerOp(op: "click" | "double-click" | "right-click" | "scroll-v" | "scroll-h", arg?: number): Promise<void> {
+  private async pointerOp(op: PointerOp, position: () => Promise<void>, checkInput?: () => void, arg?: number): Promise<void> {
+    checkInput?.();
+    const display = this.pointerDisplay();
+    if (display && await tryWaylandPointer(display, position, checkInput, op, arg)) return;
+    await position();
+    checkInput?.();
     const py = this.bin("python3");
     const uinputReady = Boolean(py && this.uinputOk());
     const ydo = this.bin("ydotool");
@@ -1768,10 +1808,20 @@ export class HyprlandWaylandDriver implements ComputerUseDriver {
     if (py && uinputReady) {
       const pool = this.getUinputPool(py);
       if (pool) {
+        let denied = false;
         try {
-          await pool.send({ op, ...(arg !== undefined ? { arg } : {}) });
+          await pool.send({ op, ...(arg !== undefined ? { arg } : {}) }, () => {
+            // A failed check at the front of the queue must never select a fallback device.
+            try {
+              checkInput?.();
+            } catch (error) {
+              denied = true;
+              throw error;
+            }
+          });
           return;
         } catch (err) {
+          if (denied) throw err;
           pool.close();
           failures.push(errorDetails(err));
         }
@@ -1786,6 +1836,7 @@ export class HyprlandWaylandDriver implements ComputerUseDriver {
       }
     }
 
+    checkInput?.();
     if (ydo) {
       let lastArgs: string[] = ["click", "0xC0"];
       try {
@@ -1813,6 +1864,7 @@ export class HyprlandWaylandDriver implements ComputerUseDriver {
     }
 
     if (dotool) {
+      checkInput?.();
       try {
         await this.exec(dotool, [], { input: buildDotoolPointerInput(op, arg) });
         return;
@@ -1836,9 +1888,37 @@ export class HyprlandWaylandDriver implements ComputerUseDriver {
     const combo = action === "key" ? validateKeyCombo(value) : null;
     if (action === "key" && !combo) throw new Error("Unsupported action.");
 
+    const expected = this.focusedAddress ?? this.lastLabelAddress ?? this.frame?.window?.address;
+    const beforeInput = async () => {
+      if (expected) await this.verifyFocus(expected);
+      checkInput?.();
+    };
+    // GTK can see the right keysym from wtype but ignore its synthetic keycode
+    // for shortcuts and Enter. On Lua Hyprland, send application keys directly
+    // to the pinned window. Never replay a possibly delivered key on error.
+    const socket = combo && expected && this.hyprMode === "lua" ? this.hyprSockPath() : null;
+    if (socket && expected && /^0x[0-9a-f]+$/i.test(expected) && combo &&
+        combo.modifiers.every(m => m === "ctrl" || m === "shift") &&
+        (/^(Return|Escape|BackSpace|Tab|Delete|Home|End|Left|Right|Up|Down|Prior|Next)$/.test(combo.key) ||
+          (combo.modifiers.includes("ctrl") && /^[a-z0-9]$/.test(combo.key)))) {
+      const mods = combo.modifiers.join(" ").toUpperCase();
+      const send = async (state: "down" | "up") => {
+        const command = `dispatch hl.dsp.send_key_state({ window = "address:${expected}", mods = "${mods}", key = "${combo.key}", state = "${state}" })`;
+        const reply = await hyprSocketRequest(socket, command);
+        if (reply.trim() !== "ok") throw new Error("Hyprland could not confirm the key event.");
+      };
+      await beforeInput();
+      try {
+        await send("down");
+      } finally {
+        await send("up");
+      }
+      return;
+    }
+
     // Hyprland can match compositor bindings by physical keycode. wtype assigns
     // code 1 to its first keysym, so even Super+Space can fire Super+Escape.
-    // Keep text and application keys on wtype, but never retry Super through it.
+    // Use wtype for text, but never retry Super through it.
     const shortcut = combo?.modifiers.includes("super");
     const wtype = shortcut ? null : this.bin("wtype");
     const hyprctl = shortcut ? this.bin("hyprctl") : null;
@@ -1859,11 +1939,6 @@ export class HyprlandWaylandDriver implements ComputerUseDriver {
     }
 
     const failures: string[] = [];
-    const beforeInput = async () => {
-      const expected = this.focusedAddress ?? this.lastLabelAddress ?? this.frame?.window?.address;
-      if (expected) await this.verifyFocus(expected);
-      checkInput?.();
-    };
     if (wtype) {
       const args = buildWtypeArgs(action, value);
       if (!args) throw new Error("Unsupported action.");
@@ -1945,6 +2020,7 @@ export class HyprlandWaylandDriver implements ComputerUseDriver {
     prompt: string,
     options: string | undefined,
     checkInput?: () => void,
+    needsButton = true,
   ): Promise<{ logical: { x: number; y: number }; frameOrigin: HyprOrigin | null } | null> {
     const targetId = computerTargetId(target);
     const parsedLabel = parseComputerLabel(target, options);
@@ -1955,7 +2031,14 @@ export class HyprlandWaylandDriver implements ComputerUseDriver {
       if (!el) throw new Error(`No captured element matched id:${targetId}. Take a fresh screenshot first.`);
       coords = el;
     } else if (parsedLabel) {
-      const fresh = await this.captureDesktop(this.focusedAddress ?? this.lastLabelAddress ?? source?.window?.address, true, checkInput);
+      // Device registration and OCR both take tens of milliseconds on a cold
+      // start. Finish both before the final focus, scale and permission checks.
+      checkInput?.();
+      const python = needsButton && !this.pointerDisplay() && this.uinputOk() ? this.bin("python3") : null;
+      const [fresh] = await Promise.all([
+        this.captureDesktop(this.focusedAddress ?? this.lastLabelAddress ?? source?.window?.address, true, checkInput),
+        python ? this.getUinputPool(python)?.prepare() : undefined,
+      ]);
       coords = uniqueLabel(fresh.labels, parsedLabel.label, parsedLabel);
       source = fresh.frame;
     }
@@ -2039,10 +2122,11 @@ export class HyprlandWaylandDriver implements ComputerUseDriver {
       if (!hyprctl && !this.hyprSockPath()) {
         throw missingToolError("pointer control", 'missing binary "hyprctl"', "Install Hyprland or run inside a Hyprland session.");
       }
-      const resolved = await this.resolveDesktopTarget(hyprctl ?? "hyprctl", req.target, req.prompt, req.options, checkInput);
+      const resolved = await this.resolveDesktopTarget(hyprctl ?? "hyprctl", req.target, req.prompt, req.options, checkInput, req.action !== "move");
       if (!resolved) throw new Error("Unsupported action.");
-      await this.positionPointer(hyprctl ?? "hyprctl", resolved.logical, checkInput, resolved.frameOrigin);
-      if (req.action !== "move") await this.pointerOp(req.action);
+      const position = () => this.positionPointer(hyprctl ?? "hyprctl", resolved.logical, checkInput, resolved.frameOrigin);
+      if (req.action === "move") await position();
+      else await this.pointerOp(req.action, position, checkInput);
       return describeComputerStep(req);
     }
     if (req.action === "scroll") {
@@ -2051,20 +2135,21 @@ export class HyprlandWaylandDriver implements ComputerUseDriver {
       const address = this.focusedAddress ?? this.lastLabelAddress ?? this.frame?.window?.address;
       const hasExplicitTarget = hasComputerPoint(req.target);
       if (hasExplicitTarget && !hyprctl && !this.hyprSockPath()) throw new Error("Unsupported action.");
-      if ((hyprctl || this.hyprSockPath()) && hasExplicitTarget) {
-        const resolved = await this.resolveDesktopTarget(hyprctl ?? "hyprctl", req.target, "", req.options, checkInput);
-        if (resolved) {
-          await this.positionPointer(hyprctl ?? "hyprctl", resolved.logical, checkInput, resolved.frameOrigin);
+      const position = async () => {
+        if ((hyprctl || this.hyprSockPath()) && hasExplicitTarget) {
+          const resolved = await this.resolveDesktopTarget(hyprctl ?? "hyprctl", req.target, "", req.options, checkInput);
+          if (resolved) {
+            await this.positionPointer(hyprctl ?? "hyprctl", resolved.logical, checkInput, resolved.frameOrigin);
+          }
+        } else if ((hyprctl || this.hyprSockPath()) && address) {
+          // On Hyprland the wheel goes to the window under the pointer.
+          const { at, size } = await this.verifyFocus(address);
+          const center = { x: at[0] + Math.floor(size[0] / 2), y: at[1] + Math.floor(size[1] / 2) };
+          await this.positionPointer(hyprctl ?? "hyprctl", center, checkInput, { x: at[0], y: at[1] });
         }
-      } else if ((hyprctl || this.hyprSockPath()) && address) {
-        // On Hyprland the wheel goes to the window under the pointer.
-        const { at, size } = await this.verifyFocus(address);
-        const center = { x: at[0] + Math.floor(size[0] / 2), y: at[1] + Math.floor(size[1] / 2) };
-        await this.positionPointer(hyprctl ?? "hyprctl", center, checkInput, { x: at[0], y: at[1] });
-      }
-      checkInput?.();
+      };
       const signed = scroll.direction === "up" || scroll.direction === "right" ? scroll.amount : -scroll.amount;
-      await this.pointerOp(scroll.direction === "left" || scroll.direction === "right" ? "scroll-h" : "scroll-v", signed);
+      await this.pointerOp(scroll.direction === "left" || scroll.direction === "right" ? "scroll-h" : "scroll-v", position, checkInput, signed);
       return describeComputerStep(req);
     }
     if (req.action === "drag") {
@@ -2174,11 +2259,7 @@ export class HyprlandWaylandDriver implements ComputerUseDriver {
       }
       if (req.action === "type" && computerStepIssue(req)) throw new Error("Unsupported action.");
       if (req.action === "type" && hasComputerPoint(req.target)) {
-        if (!hyprctl && !this.hyprSockPath()) throw new Error("Unsupported action.");
-        const resolved = await this.resolveDesktopTarget(hyprctl ?? "hyprctl", req.target, "", req.options, checkInput);
-        if (!resolved) throw new Error("Unsupported action.");
-        await this.positionPointer(hyprctl ?? "hyprctl", resolved.logical, checkInput, resolved.frameOrigin);
-        await this.pointerOp("click");
+        await this.act({ ...req, action: "click", prompt: "" }, checkInput);
       }
       const opts = parseOptions(req.options);
       if (req.action === "type" && opts.bool("clear")) {

@@ -391,7 +391,9 @@ function Rail() {
   const update = useUpdate().data;
   const waiting = update?.available && update.latest ? update.latest.version : null;
   const inbox = useInbox().data ?? [];
-  const copies = useOrchestrator().data?.copies?.length ?? 0;
+  const orch = useOrchestrator().data;
+  const copies = orch?.copies?.length ?? 0;
+  const questions = orch?.turns.filter(turn => turn.note?.crew?.pending).length ?? 0;
   const tasks = useTasks().data ?? [];
   const live = useLive().data ?? [];
   const ptyAttention = usePtyAttention();
@@ -457,13 +459,13 @@ function Rail() {
     view === "tasks"
       ? t.count("rail.tip.tasksReview", count, { count })
       : view === "orchestrator"
-        ? t.count("orch.reviewCount", count, { count })
+        ? [copies && t.count("orch.reviewCount", copies, { count: copies }), questions && t("orch.crew.pending", { count: questions })].filter(Boolean).join(" · ")
         : t.count("home.status.review", count, { count }).replaceAll("**", "");
 
   const badge = (view: ViewName): number => {
     if (view === "runs") return inbox.length;
     if (view === "tasks") return review;
-    if (view === "orchestrator") return copies;
+    if (view === "orchestrator") return copies + questions;
     return 0;
   };
 

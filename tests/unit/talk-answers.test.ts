@@ -10,6 +10,7 @@ describe("the answers vibeforge tell|who|task|apply|remember read", () => {
   it("are what the team service returns", () => {
     // `who` gets ok: true added in electron/main.ts; a window still starting refuses any request.
     expectTypeOf<({ ok: true } & WhoResult) | TalkRefusal>().toExtend<TalkAnswers["who"]>();
+    expectTypeOf<Awaited<ReturnType<TeamService["orchestrator"]["crew"]["receive"]>>>().toExtend<TalkAnswers["viby"]>();
     expectTypeOf<TellResult>().toExtend<TalkAnswers["tell"]>();
     expectTypeOf<TaskResult>().toExtend<TalkAnswers["task"]>();
     expectTypeOf<Awaited<ReturnType<TeamService["applyHandedTask"]>>>().toExtend<TalkAnswers["apply"]>();

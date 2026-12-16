@@ -1,6 +1,11 @@
 # To do
 
-What's next. What shipped is in `CHANGELOG.md` (3.34.0, 2026-12-16, is the latest release), and what has been verified, and how, is in `status.md`.
+What's next. What shipped is in `CHANGELOG.md` (3.35.0, 2026-12-16, is the latest release), and what has been verified, and how, is in `status.md`.
+
+## Shipped in 3.35.0
+
+- [x] [Answer a CLI during its turn](../README.md#answer-a-running-cli) with progress reports, scoped questions, manual replies, drafts and opt-in automatic advice.
+- [x] [Handle short desktop commands locally](viby-performance.md), keep OCR ready between lookups, use Hyprland’s virtual pointer and begin speech recognition during pauses.
 
 ## Next up
 
@@ -13,6 +18,8 @@ What's next. What shipped is in `CHANGELOG.md` (3.34.0, 2026-12-16, is the lates
 - [ ] **Maybe later:** the desktop voice key (Super+Alt+V) straight to Viby, and a per-workspace strip in Code (the Running list in Viby covers Stop all for now).
 
 ## Only checked with stand-ins
+
+- Exercise live CLI advice with signed-in Claude Code and Codex planners, a real Local AI model and a paired phone. The desktop scenario uses a stand-in planner and the real control socket.
 
 - **Workspace sync between two real machines** (2.19.0): on a local network, over Tailscale, and with Omarchy's firewall opened by the command Settings → Sync shows. Everything else about it runs against two real Syncthings on one machine.
 - **One phone page for two real computers** (2.21.0): a real phone, over Tailscale, with the desktop and the laptop both shared. Driven so far between two local ports in headless Chrome; a tailnet's names are covered by unit tests only. Settings → Phone's address and QR code were checked against the laptop's real Tailscale (a renamed machine, #98), and the desktop's page was opened over the tailnet at phone size. **Scan its QR code** inside the page has never run: it needs Chrome on Android (the camera and its barcode reader), which no desktop Chrome has. The phone camera opening Settings → Phone's QR code is the same link the tests open, but hasn't been pointed at a real screen.
@@ -28,7 +35,7 @@ These work against fake CLIs, synthetic audio and the hidden test window. Nothin
 - The 2.8.1 Start at login fix across a real login. A real login found the missing icon; the fix was checked against a stand-in tray host.
 - Settings → Storage's first upkeep on a large real run folder.
 - A task in its own copy on a repository Claude Code hasn't trusted yet.
-- **Viby's computer use with real clicks and keys** (3.9.0): a click, scroll, drag or typing on a real Hyprland desktop through the app, and a real planner choosing coordinates from a screenshot. Screenshots and the window list were taken for real outside the app; the actions ran only against a stand-in driver and VibeForge's own window.
+- **Viby on a physical Hyprland desktop.** Check clicks, scrolling and dragging through the installed app, and a real planner choosing a target from a screenshot. [Isolated checks](viby-performance.md) cover a nested Hyprland session with real capture, virtual clicks and wheel events, GTK shortcuts, typing and submission. The built app exercises clicks and typing in its own window.
 - **Local AI against a real model server** (3.12.0): Ollama, `llama.cpp` and LM Studio found, connected and planned with by Viby, OpenCode, Claude Code and Codex each coding on one, and a server on another machine over the home network or Tailscale. Built against stand-in HTTP servers and the real CLIs' flags; `status.md` lists exactly what was checked. 3.15.0's **Run a server** was driven with the real `llama-server` in router mode; Ollama and LM Studio starting from it are still to try.
 - **3.16.0 with real CLIs.** A real Claude Code, Codex, Grok Build or Copilot cut off by a quit, a crash or an update and picked back up with **Continue its session**; a real CLI proposing a line with `vibeforge remember`; a routine on a real CLI ending by itself, or stopping on a real question; Antigravity in a routine ending at its time limit. All of these ran against stand-in CLIs that write the same session logs, in the built app or through the service. The update's restart waiting for CLIs to finish their turn has no automated test yet.
 - **Putting files back on a large real repository** (3.16.0): how long the start and end snapshots take on a big working tree, and a real `git gc` and `git push` beside the hidden refs. Checked so far with real git on small repositories in tests.

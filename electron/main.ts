@@ -148,6 +148,7 @@ const security = new SecurityController({
   pushLockState: (state) => send("security-lock", state),
   closeRemoteScreens: (reason) => remote.closeAllScreens(reason),
   onLockChanged: (locked) => {
+    ctx.service?.orchestrator.crew.setLocked(locked);
     if (locked) {
       // Hide native WebContentsView immediately so it can never paint above <LockScreen />.
       dock.hide();

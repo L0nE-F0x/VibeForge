@@ -14,6 +14,13 @@ const USAGE = `Talk to the other coding CLIs open in VibeForge.
       The CLIs you can reach (and which one is you), and the agents you can hand tasks to,
       with what each is good at.
 
+  vibeforge viby status "Tests passed. Waiting for review."
+  vibeforge viby ask [--timeout <minutes>] "Which case should I test next?"
+      For a CLI Viby started or messaged in the open conversation.
+      Status posts immediately. Ask waits for a reply here (2 minutes, at most 9).
+      A reply is advice, never permission. Keep messages short and omit secrets.
+      Use - to read the message from standard input.
+
   vibeforge tell <name> [--wait] [--timeout <minutes>] "<message>"
       Paste a message into another CLI once it is free, labelled with who sent it.
       --wait   wait for its answer and print it (up to 9 minutes, or --timeout).
@@ -152,6 +159,22 @@ const { flags, words } = parse(rest, command !== "remember");
 const timeoutMs = flags.timeout ? Math.round(flags.timeout * 60_000) : undefined;
 
 try {
+  if (command === "viby") {
+    const [kind, ...message] = words;
+    if (!pty || !ptyToken) fail("Run this inside a CLI that Viby started or messaged.");
+    if ((kind !== "status" && kind !== "ask") || flags.wait || flags.title || !flags.start || (kind === "status" && flags.timeout !== undefined)) {
+      fail(USAGE, 2);
+    }
+    let text = message.join(" ");
+    if (text === "-" || (!text && !process.stdin.isTTY)) text = await readStdin();
+    if (!text.trim() || text.length > 1200) fail("Use 1 to 1200 characters.", 2);
+    if (timeoutMs !== undefined && (!Number.isFinite(timeoutMs) || timeoutMs < 1000 || timeoutMs > 540000)) fail("Choose a timeout from 1 second to 9 minutes, in minutes.", 2);
+    const answer = await ask({ op: "viby", pty, ptyToken, kind, text, timeoutMs });
+    if (!answer.ok) fail(answer.error);
+    const output = answer.reply ? (answer.by === "person" ? "Reply from the person in Viby" : "Advice from Viby (no approval granted)") + "\n" + answer.reply : "Status posted to Viby.";
+    process.stdout.write(output + "\n");
+    process.exit(0);
+  }
   if (command === "who") {
     const answer = await ask({ op: "who", ...auth });
     if ("error" in answer) fail(answer.error || "VibeForge refused that.");

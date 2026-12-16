@@ -142,6 +142,10 @@ export function buildPhoneOrchestrator(input: PhoneOrchestratorInput): PhoneOrch
     ...(input.settings ? { settings: input.settings } : {}),
   };
   const turns = input.view.turns.slice(-PHONE_TURNS).map((turn): PhoneTurn => {
+    if (turn.note?.crew) {
+      const { crew: _crew, ...note } = turn.note;
+      return { ...turn, note } as PhoneTurn;
+    }
     if (!turn.steps) return turn as PhoneTurn;
     // A plan's own new workspaces count as there for its later steps, as on the desktop's card.
     const checked = withPlannedWorkspaces(context, turn.steps);

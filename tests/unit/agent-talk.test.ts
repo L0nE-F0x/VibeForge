@@ -1213,7 +1213,7 @@ describe("a lead and its team", () => {
     const argv = ctx.spawns.at(-1)!.argv;
     // The lead's commands by name, never the whole launcher (which also uninstalls and goes back).
     const noteAt = argv.indexOf("--append-system-prompt") + 1;
-    expect(argv.slice(1, noteAt)).toEqual(["--allowedTools", ...["tell", "who", "task", "apply", "remember", "help"].map((command) => `Bash(vibeforge ${command}:*)`), "--append-system-prompt"]);
+    expect(argv.slice(1, noteAt)).toEqual(["--allowedTools", ...["tell", "who", "task", "apply", "remember", "viby status", "viby ask", "help"].map((command) => `Bash(vibeforge ${command}:*)`), "--append-system-prompt"]);
     const note = argv[noteAt];
     expect(note).toContain("you lead in this workspace");
     expect(note).toContain("- helper: Helper, Argy. Good at: small, well-defined edits. Cheap and fast.");

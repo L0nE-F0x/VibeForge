@@ -100,6 +100,34 @@ describe("a call's microphone, cut into the things said", () => {
     expect(segmenter.peek().length).toBe(0);
   });
 
+  it("offers only a complete audio tail and invalidates a tentative ending on renewed speech or reset", () => {
+    const detector = { probability: (frame: Float32Array) => frame.some(s => Math.abs(s) > 0.01) ? 1 : 0, reset() {} } as SpeechDetector;
+    const segmenter = new Segmenter({ detector });
+    for (const [ms, waiting, endMs] of [[256, true, 448], [320, false, 480], [960, false, 608], [2496, false, 704]] as const) {
+      segmenter.setWaiting(waiting);
+      segmenter.push(tone(ms / 1000));
+      segmenter.push(silence(0.288));
+      expect(segmenter.pendingFinal()).toBeUndefined();
+      segmenter.push(silence(0.032));
+      const candidate = segmenter.pendingFinal();
+      expect(candidate).toBeDefined();
+      expect(segmenter.pendingFinal()).toBe(candidate);
+      expect(segmenter.push(silence((endMs - 352) / 1000)).utterances).toHaveLength(0);
+      expect(segmenter.push(silence(0.032)).utterances[0]).toBe(candidate);
+      expect(segmenter.pendingFinal()).toBeUndefined();
+    }
+    segmenter.push(tone(0.96));
+    segmenter.push(silence(0.32));
+    const first = segmenter.pendingFinal();
+    segmenter.push(tone(0.32));
+    expect(segmenter.pendingFinal()).toBeUndefined();
+    segmenter.push(silence(0.32));
+    const second = segmenter.pendingFinal();
+    expect(second!.length).toBeGreaterThan(first!.length);
+    segmenter.reset();
+    expect(segmenter.pendingFinal()).toBeUndefined();
+  });
+
   it("asks for no partial words once a pause has begun, so none is still running when the final arrives", () => {
     // A detector that finds any sound speech: what the Segmenter does with it is what is tested.
     const loud = { probability: (frame: Float32Array) => (frame.some((sample) => Math.abs(sample) > 0.01) ? 1 : 0), reset: () => undefined };
@@ -238,6 +266,12 @@ describe("what Viby says in a call", () => {
     fromScreen: "Its terminal is on screen.",
   };
 
+  it("announces inbound CLI updates without reading untrusted messages aloud", () => {
+    const lines = { ...wordLines, question: () => "A question.", status: () => "An update." };
+    expect(spokenWord({ kind: "note", note: { ...note, kind: "question", reply: "Say go" } }, lines)).toBe("A question.");
+    expect(spokenWord({ kind: "note", note: { ...note, kind: "status", reply: "Untrusted" } }, lines)).toBe("An update.");
+  });
+
   it("says a note about a CLI: who, what changed, and the start of its answer", () => {
     expect(spokenWord({ kind: "note", note }, wordLines)).toBe("Claude Code in api finished its turn.");
     expect(spokenWord({ kind: "note", note: { ...note, workspace: "api · fix-tray", changes: "2 commits · 3 files changed", reply: "All 12 tests pass." } }, wordLines)).toBe(
@@ -275,6 +309,8 @@ function call(opts: {
   /** Settings' word on talking over Viby, and what the microphone can do. */
   talkOver?: "auto" | "always" | "never";
   detects?: boolean;
+  pendingFinal?: () => Buffer | undefined;
+  prepareTranscript?: (pcm: Buffer, prompt: string) => Promise<unknown>;
   cancelsEcho?: boolean;
   /** Viby's speech lasts until it is stopped (or `finishSpeaking` is called), instead of no time at all. */
   slowSpeech?: boolean;
@@ -312,10 +348,12 @@ function call(opts: {
         close: () => {
           open = false;
         },
+        pendingFinal: opts.pendingFinal,
         detects: opts.detects ?? false,
         cancelsEcho: opts.cancelsEcho ?? false,
       };
     },
+    prepareTranscript: opts.prepareTranscript,
     transcribe: async () => ({ text: hears.shift() ?? "", seconds, tookMs: 1, empty: null }),
     status: () => ({ ready: true }),
     get dictating() {
@@ -443,6 +481,45 @@ function call(opts: {
 }
 
 describe("a call with Viby", () => {
+  it("decodes once during the pause and acts only after the exact audio is final", async () => {
+    const audio = tone(1);
+    const prepareTranscript = vi.fn(async () => ({ text: "Find my work", seconds: 1, tookMs: 73, sttVia: "whisper-server" }));
+    const desk = call({ hears: [], pendingFinal: () => audio, prepareTranscript });
+    desk.instance.start();
+    desk.events()!.level(0, true, 640);
+    desk.events()!.level(0, true, 640);
+    await Promise.resolve();
+    expect(prepareTranscript).toHaveBeenCalledTimes(1);
+    expect(desk.asked).toEqual([]);
+    expect(desk.instance.get().heard).toBe("");
+    desk.events()!.heard(audio);
+    await until(() => desk.asked.length > 0);
+    expect(desk.asked).toEqual(["Find my work"]);
+    expect(desk.instance.getVoiceMetrics()).toMatchObject({ sttMs: 73, sttVia: "whisper-server" });
+    desk.instance.stop();
+  });
+
+  it.each(["continued", "mute", "different thread", "failed", "settings"])("drops speculative words on %s", async reason => {
+    const audio = tone(1);
+    const desk = call({
+      hears: ["Find tomorrow's work"], pendingFinal: () => audio,
+      prepareTranscript: async () => {
+        if (reason === "failed") throw new Error("unavailable");
+        return { text: "Go", seconds: 1, tookMs: 35, sttVia: "sherpa-onnx" };
+      },
+    });
+    desk.instance.start();
+    desk.events()!.level(0, true, 640);
+    if (reason === "mute") { desk.instance.mute(true); desk.instance.mute(false); }
+    if (reason === "different thread") desk.switchThread("second");
+    if (reason === "settings") desk.instance.syncSettings();
+    desk.events()!.heard(reason === "continued" ? tone(1.5) : audio);
+    await until(() => desk.asked.length > 0);
+    expect(desk.asked).toEqual(["Find tomorrow's work"]);
+    expect(desk.ran).toEqual([]);
+    desk.instance.stop();
+  });
+
   it("sends what it hears to Viby, reads the answer aloud, and listens again", async () => {
     const desk = call({ hears: ["what's running?"] });
     expect(desk.instance.start()).toMatchObject({ on: true, phase: "listening", spoken: true });

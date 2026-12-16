@@ -82,3 +82,37 @@ test("Viby resolves nearby plain text and skips covered iframe controls and invi
   await choose("Frame tab", "frame");
   expect(app.pageErrors).toEqual([]);
 });
+
+test("one Go runs a local sequence against controls as they appear", async () => {
+  const app = await launchApp({
+    settings: { orchestrator: { engine: "claude", mode: "plan" }, computerUse: { on: true, app: { see: true, pointer: true, keys: true } } },
+    standins: { claude: { plans: [] } },
+  });
+  await app.go("Viby");
+  await app.waitFor('document.activeElement === document.querySelector(".viby-view textarea")', { what: "Viby's input" });
+  await app.eval(`(() => {
+    const panel = document.createElement("section");
+    panel.style.cssText = "position:fixed;left:120px;top:100px;background:white;z-index:1000000";
+    panel.innerHTML = "<button>Show filter</button>";
+    panel.firstChild.onclick = event => {
+      if (!event.isTrusted) return;
+      panel.innerHTML = '<input id="filter-value" aria-label="Filter rows"><button>Use filter</button>';
+      panel.lastChild.onclick = e => {
+        if (e.isTrusted) document.body.dataset.filtered = panel.firstChild.value;
+      };
+    };
+    document.body.append(panel);
+    return true;
+  })()`);
+  await app.type('click Show filter then type "April" into Filter rows then click Use filter in VibeForge');
+  await app.key("Enter");
+  await app.waitFor('Boolean(document.querySelector(".viby-confirm"))', { what: "one Go card" });
+  expect(await app.eval('Boolean(document.getElementById("filter-value"))')).toBe(false);
+  const review = await app.text(".viby-confirm");
+  expect(review).toContain("April");
+  expect(review).not.toMatch(/high risk|I made it from what I read/i);
+  await app.click({ name: "Go", within: ".viby-confirm" });
+  await app.waitFor('document.body.dataset.filtered === "April"', { what: "filter applied with a real click" });
+  expect(app.standin("claude").calls().filter(c => c.mode === "plan")).toEqual([]);
+  expect(app.pageErrors).toEqual([]);
+});

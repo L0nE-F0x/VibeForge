@@ -251,7 +251,11 @@ export type OrchestratorProblem = "noEngine" | "failed" | "unreadable" | "timeou
 
 /** A word from VibeForge itself about a CLI Maestro started or told: its turn ended, it closed, or it is blocked on a prompt. */
 export interface MaestroNote {
-  kind: "finished" | "ended" | "waiting";
+  kind: "finished" | "ended" | "waiting" | "status" | "question";
+  /** A reply returned on the asking terminal's socket. */
+  answer?: { by: "viby" | "person"; text: string };
+  /** Live desktop controls only. Never saved or used as authorization. */
+  crew?: { id: string; auto: boolean; canDraft: boolean; pending: boolean; drafting: boolean; draft?: string; failed?: boolean; review: boolean };
   ptyId: string;
   runId: string | null;
   /** "Claude Code", and where: "VibeForge · fix-tray". */

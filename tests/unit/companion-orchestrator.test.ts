@@ -32,6 +32,19 @@ function step(patch: Partial<NonNullable<OrchestratorTurn["steps"]>[number]>) {
 }
 
 describe("the Orchestrator on the phone", () => {
+  it("shows crew messages on the phone without exposing a pending draft or live reply controls", () => {
+    const note = {
+      kind: "question" as const, ptyId: "pty-2", runId: null, engine: "Claude Code", workspace: "shop", workspaceId: "shop",
+      copyId: null, changes: null, reply: "What needs testing?",
+      crew: { id: "q1", pending: true, drafting: false, canDraft: true, draft: "Private edit", review: true, auto: false },
+    };
+    const turns: OrchestratorTurn[] = [{ id: "q1", at: "", from: "vibeforge", text: "", note }];
+    const phone = buildPhoneOrchestrator({ view: { engineId: "claude", engineReady: true, mode: "plan", thinking: false, turns }, engines, workspaces, live: [], hear: false });
+    expect(phone.turns[0].note?.reply).toBe("What needs testing?");
+    expect(phone.turns[0].note?.crew).toBeUndefined();
+    expect(note.crew.draft).toBe("Private edit");
+  });
+
   it("checks a plan's new workspace, effort and copy steps as the desktop's card does", () => {
     const copy = { id: "fix-tray", turnId: "t0", stepId: "s0", engineId: "claude", prompt: "", name: "fix-tray", workspaceId: "shop", openedWorkspaceId: "shop-cart", at: "", path: "/x", branch: "vibeforge/fix-tray", base: "abc", repo: "/work/shop" };
     const turns: OrchestratorTurn[] = [
