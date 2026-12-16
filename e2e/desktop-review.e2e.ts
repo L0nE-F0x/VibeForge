@@ -162,13 +162,16 @@ test("resume keeps a shell and its output across compact chats, skill assignment
   await app.terminal(shell.ptyId).waitForText("BEFORE-21");
   await app.go("Agents");
   await app.waitFor('document.querySelector(".agent-specialty")?.innerText.includes("Review keyboard access")', { what: "the agent's specialty" });
-  await resize(app, 860, 650);
+  await resize(app, 520, 580);
   await app.waitFor('!!document.querySelector(".chat-picker")', { what: "the compact chat menu" });
+  const fits = 'document.querySelector(".stage").scrollWidth <= document.querySelector(".stage").clientWidth';
+  await app.waitFor(fits, { what: "an agent chat within the tile" });
   await app.eval('document.querySelector(".chat-picker").focus()');
   await app.key("Enter");
   await app.click({ name: /Look at the links/, within: ".sheet .list-scroll" });
   await app.waitFor('!document.querySelector(".sheet") && document.querySelector(".chat-picker")?.innerText.includes("Look at the links")', { what: "the named chat" });
   await app.go("Skills");
+  await app.waitFor(`${fits} && document.querySelector(".skill-assignments")?.offsetWidth > 100`, { what: "the skill and its assignments within the tile" });
   await app.click({ name: /Installed on.*Arden/, within: ".page-head" });
   await app.waitFor('document.activeElement?.classList.contains("section-title")', { what: "focus on Installed on" });
   await app.key("Tab");

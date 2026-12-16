@@ -244,7 +244,7 @@ export function AgentsView({ route }: { route: Extract<Route, { view: "agents" }
   }, t("library.setFailed"));
 
   return (
-    <div className="view split-list">
+    <div className="view split-list agents-view">
       <SidePanel
         id="agents"
         title={t("agents.title")}

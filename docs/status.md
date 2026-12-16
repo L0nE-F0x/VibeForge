@@ -12,7 +12,7 @@ Every change runs `npm test` (2,700+ tests, including the real PTY host driven w
 
 The built app ran in isolated Electron profiles with example Git projects, stand-in CLIs and a real Bash shell. The [desktop scenarios](../e2e/desktop-review.e2e.ts) cover a task with two results, a question after leaving a task on Overview, Back with eight workspaces, a failed routine among twenty schedules, individual and bulk pause, compact chat and skill navigation, and the Voice section in Settings. The same shell accepted input and retained its output after switching views and resizing.
 
-Manual checks covered first launch, quiet and busy Home, one and twenty routines, the collapsed Runs list, light and dark themes, and windows down to 520 × 580. Both tours were driven in all seven languages at 1360 × 880. The Settings page was checked at 520 and 860 pixels wide. The website’s eight screenshot tabs were checked between 320 and 1440 pixels. Remote used the unpaired view, synthetic UI states and a loopback companion. A second physical desktop and a live voice call remain untested for this change.
+Manual checks covered first launch, quiet and busy Home, one and twenty routines, the collapsed Runs list, light and dark themes, and windows down to 520 × 580. Both tours were driven in all seven languages at 1360 × 880. Settings was checked at 520 and 860 pixels wide. Home, Routines, Agents and Skills were also checked with populated lists in all seven languages from 520 to 1400 pixels wide. The website’s eight screenshot tabs were checked between 320 and 1440 pixels. Remote used the unpaired view, synthetic UI states and a loopback companion. A second physical desktop and a live voice call remain untested for this change.
 
 ## What has been checked
 

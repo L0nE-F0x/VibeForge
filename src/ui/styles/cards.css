@@ -428,6 +428,32 @@
   border-left-color: var(--accent);
 }
 
+/* With the chat list in a picker, the composer fits beside just one collapsed strip. */
+.stage > .skills-view,
+.stage > .agents-view:has(.chat-picker) {
+  --screen-floor: 440px;
+}
+
+/* The autosave explanation must leave space for the skill name and assignments. */
+.skills-view .save-state {
+  max-width: 42%;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+@container stage (max-width: 640px) {
+  .skills-view .form-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .skills-view .page-head {
+    padding-inline: 12px;
+    gap: 6px;
+  }
+}
+
 .agent-specialty {
   color: var(--fg-2);
   font-size: var(--fs-sm);

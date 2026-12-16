@@ -4,7 +4,8 @@ import { useEffect, useRef } from "react";
 import type { Skill } from "../../shared/api.js";
 import { call, useAgents, useSkills } from "../api.js";
 import { activeFilterLabels, ListBar, NoMatch, PickMark, useList, type ListLabels, type ListRules } from "../components/ListTools.js";
-import { SidePanel, StripItem } from "../components/SidePanel.js";
+import { tipProps } from "../components/Tooltip.js";
+import { SidePanel, StripItem, useNarrowStage } from "../components/SidePanel.js";
 import { LoadFailed, UnreadableFiles, useUnreadableOf } from "../components/LoadState.js";
 import { forgetDraft, useDraftState } from "../drafts.js";
 import { Button, Empty, Field, Input, Notice, SecretNote, TextArea, Toggle } from "../components/ui.js";
@@ -87,7 +88,7 @@ export function SkillsView({ route }: { route: Extract<Route, { view: "skills" }
   }, t("library.setFailed"));
 
   return (
-    <div className="view split-list">
+    <div className="view split-list skills-view">
       <SidePanel
         id="skills"
         title={t("skills.title")}
@@ -211,6 +212,7 @@ function SkillEditor({ skill }: { skill: Skill | null }) {
     go(next ? { view: "skills", skillId: next.id } : { view: "skills" });
     deleted(t("skills.deleted", { name: skill.name }), result);
   }, t("skills.deleteFailed"));
+  const narrow = useNarrowStage();
   const assignments = useRef<HTMLDivElement>(null);
   const installed = skill ? agents.filter((agent) => agent.skills.includes(skill.id)).map((agent) => agent.name) : [];
   const [install] = useAction(async (agentId: string, on: boolean) => {
@@ -226,7 +228,7 @@ function SkillEditor({ skill }: { skill: Skill | null }) {
         <div className="vstack grow" style={{ gap: 2 }}>
           <h1 className="truncate">{skill ? skill.name : t("skills.new")}</h1>
           {skill && (
-            <button className="skill-assignments hstack" type="button" onClick={() => {
+            <button className="skill-assignments hstack" type="button" {...tipProps(t("skills.savedBody"))} onClick={() => {
               assignments.current?.focus({ preventScroll: true });
               assignments.current?.scrollIntoView({ block: "start" });
             }}>
@@ -239,7 +241,7 @@ function SkillEditor({ skill }: { skill: Skill | null }) {
         </div>
         {skill && <Button size="sm" variant="ghost" icon={Trash2} busy={removing} onClick={() => void remove()} title={t("skills.delete")} />}
         {skill ? (
-          <SaveState dirty={dirty} saving={saving} note={`${t("common.saved")} · ${t("skills.savedBody")}`} />
+          <SaveState dirty={dirty} saving={saving} note={narrow ? undefined : `${t("common.saved")} · ${t("skills.savedBody")}`} />
         ) : (
           <Button variant="primary" icon={Save} busy={saving} disabled={!name.trim()} kbd={shortcutKeys("form.save")} tip={t("skills.create")} onClick={() => void save()}>
             {t("skills.create")}
