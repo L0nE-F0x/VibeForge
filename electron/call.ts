@@ -862,6 +862,8 @@ export class Call {
         finished: (who) => words.say("orch.note.finished", who),
         ended: (who) => words.say("orch.note.ended", who),
         waiting: (who) => words.say("orch.note.waiting", who),
+        question: (who) => words.say("orch.crew.question", who),
+        status: (who) => words.say("orch.crew.status", who),
         says: (reply) => words.say("call.itSays", { reply }),
         changes: (summary) => words.coreText(summary),
         more: words.say("call.readMore"),

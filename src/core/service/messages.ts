@@ -56,6 +56,7 @@ export class MessageDesk {
   constructor(
     private readonly core: ServiceCore,
     tasks: TaskDesk,
+    private readonly events?: { stopped: (pty: string) => void; typed: (pty: string) => void },
   ) {
     this.roster = new Roster(core);
     this.answers = new Answers(core, this.roster, () => this.ensureTimer(), (from, to, reply) => this.forward(from, to, reply));
@@ -106,7 +107,7 @@ export class MessageDesk {
    * `fromPerson`: words a person sent through Maestro. They go in as typed, with no sender line, and
    * aren't CLIs talking to each other: that setting and the message limit don't apply to them.
    */
-  tell(input: { fromPty: string | null; to: string; text: string; wait?: boolean; timeoutMs?: number; gone?: AbortSignal; fromPerson?: boolean }): Promise<TellResult> {
+  tell(input: { fromPty: string | null; to: string; text: string; wait?: boolean; timeoutMs?: number; gone?: AbortSignal; fromPerson?: boolean; onSent?: () => void }): Promise<TellResult> {
     const person = Boolean(input.fromPerson) && !input.fromPty;
     if (!person && !this.settings().on) return Promise.resolve({ ok: false, error: "Agents talking to each other is turned off in VibeForge's Settings." });
     const list = this.list();
@@ -176,6 +177,7 @@ export class MessageDesk {
             : null,
         // With --wait, an answer settles it, unless it went in as a draft (the limit or an approval prompt stopped Enter).
         delivered: (draft, reason) => {
+          if (!draft) input.onSent?.();
           done.abort();
           if (draft || !input.wait) {
             finish({ ok: true, to: to.handle, delivered: draft ? "draft" : "sent", note: draft ? (reason === "prompt" ? promptNote() : reason === "introduce" ? introduceNote() : note()) : undefined });
@@ -327,6 +329,7 @@ export class MessageDesk {
   onHumanInput(ptyId: string, data: string): void {
     const typed = typedIn(data);
     if (!typed) return;
+    this.events?.typed(ptyId);
     const changed = this.delivery.personTyped(ptyId, typed);
     this.handed.personTyped(ptyId);
     if (changed) this.core.emit("live");
@@ -337,8 +340,13 @@ export class MessageDesk {
     return this.delivery.personTyping(ptyId);
   }
 
+  stopped(ptyId: string): boolean {
+    return this.delivery.isStopped(ptyId);
+  }
+
   /** Stop: nothing more goes to or from this terminal until a person types in it. */
   stop(ptyId: string): void {
+    this.events?.stopped(ptyId);
     this.delivery.stop(ptyId);
     this.answers.stop(ptyId);
     this.reviews.stop(ptyId);

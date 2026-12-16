@@ -244,6 +244,10 @@ describe("listening on the control socket", () => {
       },
     } as never;
 
+    const req = { op: "viby", pty: "pty-authed", ptyToken: "good-token", kind: "ask", text: "Which test?" } as const;
+    const gone = new AbortController().signal;
+    const security = { controlSocketPolicy: () => "full" as const, isRemotePaused: () => false, isLocked: () => true, audit: vi.fn() };
+    expect(await answerTalk(ctx, req, gone, undefined, security)).toMatchObject({ ok: false });
     const unregistered = await answerTalk(ctx, { op: "who", pty: "pty-live" }, new AbortController().signal);
     expect(unregistered).toMatchObject({ ok: false, error: expect.stringMatching(/session|token|active/i) });
 
@@ -254,6 +258,7 @@ describe("listening on the control socket", () => {
     }
     expect(results.slice(0, 9).every((r) => (r as { ok: boolean }).ok)).toBe(true);
     expect(results[9]).toMatchObject({ ok: false, error: expect.stringMatching(/Too many/i) });
+    expect(await answerTalk(ctx, { ...req, ptyToken: "é".repeat(req.ptyToken.length) }, gone)).toMatchObject({ ok: false });
     expect(await answerTalk(ctx, { op: "who", pty: "pty-authed", ptyToken: "good-token" }, new AbortController().signal)).toMatchObject({ ok: true });
   });
 });

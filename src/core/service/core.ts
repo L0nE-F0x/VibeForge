@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { newCompanionToken, normalizeCompanion, shellForegroundEngine } from "../companion.js";
-import { instructionArgs, launchOptionArgs, planLaunch, resumeArgsFromTranscript, withAvailability } from "../engines.js";
+import { newCompanionToken, normalizeCompanion } from "../companion.js";
+import { instructionArgs, launchOptionArgs, planLaunch, programOf, resumeArgsFromTranscript, withAvailability } from "../engines.js";
 import { hasSettings, launchKind, openingCommand, SWARM_COMMAND, swarmWay, typesCommands, withSwarmWords, withUltracode } from "../../shared/launch-options.js";
 import { type OpeningLine, type OpeningOutcome, typeOpening, TYPED_START } from "./typed-start.js";
 import { LOCAL_ENGINE_ID, cleanLocalModel, localEngineSpec, normalizeLocalUrl, type ConcreteLocalHarness, type LocalServerProbe } from "../local.js";
@@ -684,13 +684,15 @@ export class ServiceCore {
   onPtyProgram(_ptyId: string, _argv: string[] | null, _cwd: string | null = null): void {}
 
   /** Re-reads a shell pane's foreground right now so stale 1 s poll state never lets keys or text hit bare bash. */
-  async refreshShellForeground(ptyId: string): Promise<boolean> {
+  async refreshShellForeground(ptyId: string, sameCli = false): Promise<boolean> {
     const session = this.live.get(ptyId);
     if (!session) return false;
     if (session.kind !== "shell" || !this.options.host.foreground) return true;
     const seen = await this.options.host.foreground(ptyId).catch(() => ({ known: false, argv: null, cwd: null }));
     if (!seen.known) return false;
-    if (shellForegroundEngine(seen, this.store.readEngineRows()) === "cli") return true;
+    // A linked conversation belongs to the CLI and folder that were there when it began.
+    const engine = seen.argv?.length && programOf(seen.argv, this.store.readEngineRows()).engineId;
+    if (engine && (!sameCli || (engine === session.programEngineId && seen.cwd === session.programCwd))) return true;
     this.onPtyProgram(ptyId, seen.argv, seen.cwd);
     return false;
   }

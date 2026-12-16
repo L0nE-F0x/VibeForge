@@ -8,6 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ### Added
 
+- **Answer a CLI while it works.** A CLI Viby started or messaged can post progress with `vibeforge viby status` or ask a question with `vibeforge viby ask`. Reply in Viby, edit a draft or enable **Auto-reply** for that CLI. The answer returns directly to the waiting command.
 - **Give Viby up to four actions in one request.** Try `press Control F then type "April" in the Notes window`. Viby handles short English sequences in one named window, VibeForge or the Browser Dock locally. Your **Computer use** permissions and approval mode still apply.
 - **Click and scroll on Hyprland without extra input tools.** Viby uses the compositor’s virtual pointer when available. **Click and scroll** still needs your permission.
 

@@ -50,7 +50,10 @@ export class TeamService extends ServiceCore {
   private readonly shellRuns = new ShellRecorder(this);
   private readonly sessions = new SessionTracker(this);
   private readonly swarmWatch = new SwarmWatch(this, (runId) => this.sessions.sessionId(runId));
-  private readonly messages = new MessageDesk(this, this.tasks);
+  private readonly messages = new MessageDesk(this, this.tasks, {
+    stopped: pty => this.orchestrator.crew.disconnect(pty),
+    typed: pty => this.orchestrator.crew.personTyped(pty),
+  });
   private readonly agyQuota = new AgyQuotaWatch(this);
   private readonly routines = new RoutineDesk(this, this.turns, this.tasks, this.messages);
   readonly orchestrator = new OrchestratorDesk(this, this.workspaces, this.messages, this.tasks, this.routines, this.runs, this.library, this.chats);
@@ -138,6 +141,11 @@ export class TeamService extends ServiceCore {
   override saveSettings(patch: Parameters<ServiceCore["saveSettings"]>[0]): Settings {
     const before = this.store.readSettings();
     const next = super.saveSettings(patch);
+    if (!next.agentTalk.on || next.security.controlSocketPolicy !== "full" ||
+        next.security.strictOffline !== before.security.strictOffline ||
+        JSON.stringify(next.security.protectedPaths) !== JSON.stringify(before.security.protectedPaths) ||
+        next.orchestrator.engine !== before.orchestrator.engine || next.orchestrator.model !== before.orchestrator.model ||
+        JSON.stringify(next.local) !== JSON.stringify(before.local)) this.orchestrator.crew.reset();
     if (patch.local || patch.orchestrator) this.followLocalMode(before, next);
     return next;
   }
@@ -787,6 +795,7 @@ export class TeamService extends ServiceCore {
 
   override onPtyProgram(ptyId: string, argv: string[] | null, cwd: string | null = null): void {
     this.shellRuns.onPtyProgram(ptyId, argv, cwd);
+    this.orchestrator.crew.recheck(ptyId);
   }
 
   onPtyActivity(ptyId: string, working: boolean): void {
@@ -805,6 +814,7 @@ export class TeamService extends ServiceCore {
 
   override async onPtyExit(ptyId: string, exitCode: number | null, signal: number | null, error: string | null = null): Promise<void> {
     const session = this.live.get(ptyId);
+    this.orchestrator.crew.disconnect(ptyId);
     await super.onPtyExit(ptyId, exitCode, signal, error);
     // After the run is written, so what it changed is known.
     if (!this.closed) this.orchestrator.onExit(session);

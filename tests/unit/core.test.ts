@@ -167,6 +167,8 @@ describe("engines", () => {
       "Bash(vibeforge task:*)",
       "Bash(vibeforge apply:*)",
       "Bash(vibeforge remember:*)",
+      "Bash(vibeforge viby status:*)",
+      "Bash(vibeforge viby ask:*)",
       "Bash(vibeforge help:*)",
       "--append-system-prompt",
       "x",

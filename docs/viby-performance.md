@@ -22,6 +22,23 @@ VIBY_OCR_BENCH=1 npm test -- tests/unit/viby-targeting.test.ts -t 'compares cold
 
 On calls, an idle local recognizer can start work after 320 ms of deep quiet during a short utterance. In detector tests this gave it a 128–384 ms head start. This measures when work can begin. The actual time saved depends on the microphone, speech pattern and model. Viby still waits for the original end-of-speech signal and uses a tentative transcript only for the exact final audio in the same conversation.
 
+## CLI progress reports on Omarchy, 2026-12-16
+
+In three launches of the built app with fresh scratch profiles, a stand-in planner started a Bash test runner through Viby. Each terminal sent eight reports to its own running window. The median for the first report was **82.7 ms** across three launches. The remaining 21 reports had a median of **36.3 ms** and ranged from 33.1 to 42.8 ms. The coverage suite was running in parallel.
+
+The interval starts just before invoking the launcher and ends when the command returns after VibeForge accepts the report. It includes starting the command, authenticating the terminal, saving the message and receiving the socket response. The test also checked that the last report appeared in Viby. Rendering and any later model reply fall outside this timing.
+
+To repeat, use the isolated app and test runner from `e2e/viby-crew.e2e.ts`. Replace its shell script with the loop below, wait for eight lines in the scratch home’s `bench` file and the eighth message in Viby, and subtract the two timestamps on each line to get seconds.
+
+```bash
+for n in {1..8}
+do
+  before=$EPOCHREALTIME
+  vibeforge viby status "Test group $n passed." || exit 1
+  echo "$before $EPOCHREALTIME" >> "$HOME/bench"
+done
+```
+
 ## Desktop targeting and request latency on 2026-12-15
 
 The starting snapshot included the uncommitted Viby changes on top of `688f8c9`, including the PPM pipeline, indexed controls, context cache and local command handling. The table compares that snapshot with the next optimization pass on the same machine. Each cell is the median of three runs with Node 26.14.0 and Tesseract 5.5.5. The run order was before/after, after/before, before/after.

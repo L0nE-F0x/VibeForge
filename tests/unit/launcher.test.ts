@@ -29,11 +29,13 @@ const ARGS: Record<string, string[]> = {
   task: ["builder", "write the tests"],
   apply: ["task-1"],
   remember: ["Tests use vitest."],
+  viby: ["status", "Tests passed."],
 };
 const HELP = new Set(["help", "--help", "-h"]);
 
 /** Answers the launcher's talk.mjs would accept, by request. */
 function answerFor(op: string): unknown {
+  if (op === "viby") return { ok: true, by: "viby", reply: "Check the filters." };
   if (op === "who") return { clis: [], agents: [], you: null };
   if (op === "tell") return { ok: true, delivered: "sent", to: "codex" };
   if (op === "task") return { ok: true, started: false, title: "t", taskId: "task-1" };
@@ -83,6 +85,7 @@ function launch(args: string[], app = "app", PATH = `${path.join(dir, "bin")}:${
         PATH,
         HOME: path.join(dir, "home"),
         VIBEFORGE_SOCKET: socket,
+        ...(args[0] === "viby" ? { VIBEFORGE_PTY: "crew", VIBEFORGE_PTY_TOKEN: "fixture" } : {}),
         // Even a fall-through never builds or opens a window.
         VIBEFORGE_SKIP_BUILD: "1",
         VIBEFORGE_LAUNCH: "check",
@@ -115,6 +118,15 @@ describe("the vibeforge launcher", () => {
     } else {
       expect(requests.map((request) => request.op)).toContain(command);
     }
+  });
+
+  it("waits for a Viby reply on the authenticated connection and rejects invalid timeouts", async () => {
+    requests.length = 0;
+    const result = await launch(["viby", "ask", "--timeout", "1.5", "What next?"]);
+    expect(result.stdout).toContain("Advice from Viby (no approval granted)\nCheck the filters.");
+    expect(requests).toEqual([{ op: "viby", pty: "crew", ptyToken: "fixture", kind: "ask", text: "What next?", timeoutMs: 90000 }]);
+    expect((await launch(["viby", "ask", "--timeout", "10", "What next?"])).code).toBe(2);
+    expect(requests).toHaveLength(1);
   });
 
   it("takes --wait, --title and --timeout after the message too: flags go anywhere", async () => {

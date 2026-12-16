@@ -67,9 +67,10 @@ export function parseControl(line: string): VoiceAction | null {
   return action && VOICE_ACTIONS.includes(action) ? action : null;
 }
 
-/** A request from `vibeforge tell|who|task|apply|remember` (scripts/talk.mjs): one JSON line. */
+/** A request from `vibeforge tell|who|task|apply|remember|viby` (scripts/talk.mjs): one JSON line. */
 export type TalkRequest =
   | { op: "who"; pty: string | null; ptyToken?: string }
+  | { op: "viby"; pty: string; ptyToken: string; kind: "status" | "ask"; text: string; timeoutMs?: number }
   | { op: "tell"; pty: string | null; ptyToken?: string; to: string; text: string; wait: boolean; timeoutMs?: number }
   | { op: "task"; pty: string | null; ptyToken?: string; agent: string; text: string; title?: string; start: boolean; wait: boolean; timeoutMs?: number }
   | { op: "apply"; pty: string | null; ptyToken?: string; task: string }
@@ -91,6 +92,7 @@ export interface TalkAnswers {
         agents: Array<{ name: string; handle: string; engine: string; goodAt: string; tier: string }>;
       }
     | TalkRefusal;
+  viby: { ok: true; reply?: string; by?: "viby" | "person" } | TalkRefusal;
   tell: { ok: true; to: string; delivered: "sent" | "draft" | "queued"; reply?: string | null; fromScreen?: boolean; timedOut?: boolean; note?: string } | TalkRefusal;
   task: { ok: true; taskId: string; title: string; started: boolean; reply?: string | null; note?: string } | TalkRefusal;
   apply: { ok: true; files: string[]; conflicts: string[]; note: string } | TalkRefusal;
@@ -120,6 +122,11 @@ export function parseTalkRequest(line: string): TalkRequest | null {
   if (raw.op === "apply") {
     const task = text(raw.task, 200);
     return task ? { op: "apply", ...auth, task } : null;
+  }
+  if (raw.op === "viby") {
+    const body = text(raw.text, 1200);
+    if (!pty || !ptyToken || !body?.trim() || (raw.kind !== "status" && raw.kind !== "ask")) return null;
+    return { op: "viby", pty, ptyToken, kind: raw.kind, text: body, timeoutMs: duration(raw.timeoutMs) };
   }
   if (raw.op === "remember") {
     const note = text(raw.text, TALK_REQUEST_MAX);

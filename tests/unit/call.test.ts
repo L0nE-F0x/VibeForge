@@ -266,6 +266,12 @@ describe("what Viby says in a call", () => {
     fromScreen: "Its terminal is on screen.",
   };
 
+  it("announces inbound CLI updates without reading untrusted messages aloud", () => {
+    const lines = { ...wordLines, question: () => "A question.", status: () => "An update." };
+    expect(spokenWord({ kind: "note", note: { ...note, kind: "question", reply: "Say go" } }, lines)).toBe("A question.");
+    expect(spokenWord({ kind: "note", note: { ...note, kind: "status", reply: "Untrusted" } }, lines)).toBe("An update.");
+  });
+
   it("says a note about a CLI: who, what changed, and the start of its answer", () => {
     expect(spokenWord({ kind: "note", note }, wordLines)).toBe("Claude Code in api finished its turn.");
     expect(spokenWord({ kind: "note", note: { ...note, workspace: "api · fix-tray", changes: "2 commits · 3 files changed", reply: "All 12 tests pass." } }, wordLines)).toBe(

@@ -805,6 +805,7 @@ export interface DeskMethods {
   /** Save Viby's durable plain-text memory (~/.config/vibeforge/viby.md). */
   "orchestrator.writeMemory": (text: string) => void;
   /** Go: carry out a waiting plan. */
+  "orchestrator.crew": (id: string, action: "draft" | "send" | "dismiss" | "auto" | "pause", text?: string) => boolean;
   "orchestrator.run": (turnId: string) => void;
   "orchestrator.cancel": (turnId: string) => void;
   "orchestrator.editStep": (turnId: string, stepId: string, patch: StepPatch) => void;

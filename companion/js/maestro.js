@@ -387,7 +387,7 @@ function noteNode(note) {
   const said = el(
     "span",
     { class: "orch-said" },
-    t(note.kind === "finished" ? "orch.note.finished" : note.kind === "waiting" ? "orch.note.waiting" : "orch.note.ended", { engine: note.engine, workspace: note.workspace }),
+    t(note.kind === "question" ? "orch.crew.question" : note.kind === "status" ? "orch.crew.status" : note.kind === "finished" ? "orch.note.finished" : note.kind === "waiting" ? "orch.note.waiting" : "orch.note.ended", { engine: note.engine, workspace: note.workspace }),
     note.changes ? el("span", { class: "faint" }, ` · ${note.changes}`) : null,
   );
   const open = running
@@ -396,7 +396,8 @@ function noteNode(note) {
       ? el("button", { class: "ghost small-btn", type: "button", "data-act": "open", disabled: state.busy, onclick: () => openSession({ ptyId: "", runId: /** @type {string} */ (note.runId) }) }, t("phone.orchOpen"))
       : null;
   const reply = note.reply ? el("span", { class: "orch-prompt-text" }, note.reply) : null;
-  return el("div", { class: "orch-turn from-vibeforge orch-note" }, whoMark(), el("div", { class: "orch-body" }, said, reply, open ? el("div", { class: "orch-step-actions" }, open) : null));
+  const answer = note.answer ? el("span", { class: "orch-prompt-text" }, t(note.answer.by === "viby" ? "orch.crew.advice" : "orch.crew.person") + " · " + note.answer.text) : null;
+  return el("div", { class: "orch-turn from-vibeforge orch-note" }, whoMark(), el("div", { class: "orch-body" }, said, reply, answer, open ? el("div", { class: "orch-step-actions" }, open) : null));
 }
 
 /** @param {Blob} file @returns {Promise<string | null>} */

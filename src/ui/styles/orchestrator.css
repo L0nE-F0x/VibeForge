@@ -948,6 +948,18 @@ button.viby-chip:disabled {
   color: var(--fg-2);
 }
 
+.orch-crew {
+  gap: 7px;
+  min-width: 0;
+  padding-left: 12px;
+  border-left: 2px solid var(--accent);
+  overflow-wrap: anywhere;
+}
+.orch-crew input { width: 100%; min-width: 0; }
+.orch-crew .crew-answer { color: var(--accent); }
+.orch-crew .crew-hint { font-size: var(--fs-xs); flex: 1 1 200px; }
+.orch-crew .viby-chip[aria-pressed="true"] { color: var(--accent); border-color: currentColor; }
+
 .viby-chip.running-pill {
   gap: 6px;
 }

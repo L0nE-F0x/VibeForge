@@ -569,6 +569,8 @@ export interface WordLines {
   /** "{engine} in {workspace} finished its turn.", "… closed.", and "… is waiting on you:" */
   finished: (who: { engine: string; workspace: string }) => string;
   ended: (who: { engine: string; workspace: string }) => string;
+  status?: (who: { engine: string; workspace: string }) => string;
+  question?: (who: { engine: string; workspace: string }) => string;
   waiting?: (who: { engine: string; workspace: string }) => string;
   /** "It says: {reply}" */
   says: (reply: string) => string;
@@ -591,6 +593,8 @@ export function spokenWord(word: VibyWord, lines: WordLines, brief = false): str
   if (word.kind === "hangup" || word.kind === "problem") return "";
   if (word.kind === "note") {
     const who = { engine: word.note.engine, workspace: aloud(word.note.workspace) };
+    // Announce who spoke without reading arbitrary terminal text aloud.
+    if (word.note.kind === "question" || word.note.kind === "status") return lines[word.note.kind]?.(who) ?? "";
     if (word.note.kind === "waiting") {
       const head = lines.waiting ? lines.waiting(who) : `${who.engine} in ${who.workspace} is waiting for you.`;
       return word.note.reply ? `${head} ${word.note.reply}` : head;
