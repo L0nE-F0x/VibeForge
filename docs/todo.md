@@ -1,10 +1,11 @@
 # To do
 
-What's next. What shipped is in `CHANGELOG.md` (3.34.0, 2026-12-16, is the latest release), and what has been verified, and how, is in `status.md`.
+What's next. What shipped is in `CHANGELOG.md` (3.35.0, 2026-12-16, is the latest release), and what has been verified, and how, is in `status.md`.
 
-## Ready for release
+## Shipped in 3.35.0
 
 - [x] [Answer a CLI during its turn](../README.md#answer-a-running-cli) with progress reports, scoped questions, manual replies, drafts and opt-in automatic advice.
+- [x] [Handle short desktop commands locally](viby-performance.md), keep OCR ready between lookups, use Hyprland’s virtual pointer and begin speech recognition during pauses.
 
 ## Next up
 

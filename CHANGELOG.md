@@ -6,9 +6,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+## [3.35.0] - 2026-12-16
+
 ### Added
 
-- **Answer a CLI while it works.** A CLI Viby started or messaged can post progress with `vibeforge viby status` or ask a question with `vibeforge viby ask`. Reply in Viby, edit a draft or enable **Auto-reply** for that CLI. The answer returns directly to the waiting command.
+- **Answer a CLI while it works.** A CLI Viby started or messaged can post progress with `vibeforge viby status` or ask a question with `vibeforge viby ask`. Reply in Viby, edit a draft or enable **Auto-reply** for that CLI. The answer returns directly to the waiting command. Auto-reply is off by default. With **Ask for everything**, you send each draft yourself.
 - **Give Viby up to four actions in one request.** Try `press Control F then type "April" in the Notes window`. Viby handles short English sequences in one named window, VibeForge or the Browser Dock locally. Your **Computer use** permissions and approval mode still apply.
 - **Click and scroll on Hyprland without extra input tools.** Viby uses the compositor’s virtual pointer when available. **Click and scroll** still needs your permission.
 
@@ -1881,7 +1883,8 @@ curl -fsSL https://vibe-forge.net/install | bash
 
 The installer now installs the newest release rather than the latest commit.
 
-[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.34.0...HEAD
+[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.35.0...HEAD
+[3.35.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.35.0
 [3.34.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.34.0
 [3.33.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.33.0
 [3.32.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.32.0
