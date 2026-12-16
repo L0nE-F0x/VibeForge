@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { isDirectory } from "../fsx.js";
-import { diffSince } from "../vcs.js";
+import { diffSince, leaveOutUntouched } from "../vcs.js";
 import { plainPrompt } from "../preamble.js";
 import { readRunFiles, RUN_FILES, type RunFiles } from "../runs.js";
 import { repairBlankCapture } from "../restore-screen.js";
@@ -203,13 +203,19 @@ export class RunDesk {
    * The patch for a run. Once the run has ended and diff.patch is on disk, that file is what
    * comes back: it is the tree at the moment the run ended. `now` reads the folder as it is.
    */
-  async runDiff(id: string, source: "saved" | "now" = "saved"): Promise<string> {
+  /**
+   * What a run changed: the patch saved when it ended ("saved"), the folder as it is now ("now"), or
+   * what is the run's own so far ("own"): while it is open, without files that were already changed
+   * when it started and still are just that, as the saved patch leaves them out too.
+   */
+  async runDiff(id: string, source: "saved" | "now" | "own" = "saved"): Promise<string> {
     const run = this.core.store.getRun(id);
     if (!run) throw new Error("That run no longer exists.");
     if (source !== "now" && run.status !== "running" && run.dir) {
       if (hasRunFile(run.dir, RUN_FILES.patch)) return readRunText(run.dir, RUN_FILES.patch);
     }
-    return diffSince(run.cwd, run.gitStart);
+    const patch = await diffSince(run.cwd, run.gitStart);
+    return source === "own" ? leaveOutUntouched(patch, run.cwd, await this.core.dirtyAtStart.get(id)) : patch;
   }
 
   /** A finished run as Markdown for an issue or a pull request: the prompt, how it ended, its patch. */

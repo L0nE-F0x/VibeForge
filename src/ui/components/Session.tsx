@@ -38,6 +38,7 @@ export function Composer({
   onEscape,
   voiceWords,
   canSendEmpty,
+  quietEmpty,
   onDropFiles,
 }: {
   placeholder: string;
@@ -45,6 +46,8 @@ export function Composer({
   busy?: boolean;
   disabled?: boolean;
   canSendEmpty?: boolean;
+  /** With nothing typed the button can still be pressed, but it isn't the page's main one. */
+  quietEmpty?: boolean;
   onDropFiles?: (files: File[]) => boolean | undefined;
   hint?: ReactNode;
   leading?: ReactNode;
@@ -208,7 +211,7 @@ export function Composer({
           }}
         />
         <MicButton target={dictation.target} disabled={disabled} />
-        <Button variant="primary" icon={ArrowUp} busy={busy} disabled={disabled || (!text.trim() && !canSendEmpty)} onClick={() => void submit()} title={t("common.sendEnter", { label: sendLabel ?? t("common.send") })}>
+        <Button variant={quietEmpty && !text.trim() ? undefined : "primary"} icon={ArrowUp} busy={busy} disabled={disabled || (!text.trim() && !canSendEmpty)} onClick={() => void submit()} title={t("common.sendEnter", { label: sendLabel ?? t("common.send") })}>
           {sendLabel ?? t("common.send")}
         </Button>
       </div>
@@ -226,7 +229,7 @@ export function Composer({
 // ------------------------------------------------------------------ session pane
 
 /** The final screen of a finished run, loaded from its run folder. */
-function RunReplay({ runId }: { runId: string }) {
+export function RunReplay({ runId }: { runId: string }) {
   const t = useT();
   // Its files are large and don't change once it has ended: not polled, and not kept once it is closed (as in RunDetail).
   const bundle = useQuery(`run:${runId}`, ["runs"], () => call("runs.get", runId), { keep: false, poll: false });

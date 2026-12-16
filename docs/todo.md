@@ -1,6 +1,10 @@
 # To do
 
-What's next. What shipped is in `CHANGELOG.md` (3.35.0, 2026-12-16, is the latest release), and what has been verified, and how, is in `status.md`.
+What's next. What shipped is in `CHANGELOG.md` (3.36.0, 2026-12-16, is the latest release), and what has been verified, and how, is in `status.md`.
+
+## Shipped in 3.36.0
+
+- [x] [A page for each task](../README.md) with its CLI's answer, the files it changed, its terminal and a box to reply, in place of the panel over the board.
 
 ## Shipped in 3.35.0
 
@@ -19,6 +23,7 @@ What's next. What shipped is in `CHANGELOG.md` (3.35.0, 2026-12-16, is the lates
 
 ## Only checked with stand-ins
 
+- **The task page with a real CLI in the app**: the answer, a reply to an open CLI, a continued session and the hold on a permission menu ran with a stand-in. The reader behind the answer was run on real Claude Code logs, outside the app.
 - Exercise live CLI advice with signed-in Claude Code and Codex planners, a real Local AI model and a paired phone. The desktop scenario uses a stand-in planner and the real control socket.
 
 - **Workspace sync between two real machines** (2.19.0): on a local network, over Tailscale, and with Omarchy's firewall opened by the command Settings → Sync shows. Everything else about it runs against two real Syncthings on one machine.

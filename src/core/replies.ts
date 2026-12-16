@@ -396,6 +396,16 @@ export function opencodeTurn(log: LogInput, since: number, words = ""): Turn {
 /** Which engines leave a log VibeForge can read replies from. */
 export type ReplyLog = "claude" | "codex" | "grok" | "kimi" | "copilot" | "opencode";
 
+/** Which run's answer is wanted from a folder that several sessions of one CLI may have worked in. */
+export interface ReplyOf {
+  /** The session the run was in, when that is known. */
+  session?: string | null;
+  /** Else a session that was sent all of these words; without them, any session in the folder will do. */
+  words?: string;
+  /** When the run ended (ms): sessions written to around then are looked at first. Not given while it is open. */
+  until?: number;
+}
+
 export function replyLogFor(engineId: string, bin: string): ReplyLog | null {
   const name = `${engineId} ${path.basename(bin)}`.toLowerCase();
   if (/\bclaude\b/.test(name)) return "claude";
@@ -436,8 +446,11 @@ function turnFor(kind: ReplyLog, log: LogInput, events: LogInput, since: number,
   return grokTurn(log, events, since, words);
 }
 
-/** The answer of the last turn that has finished in one CLI's log (`events` is Grok Build's second file). */
-export function lastReplyIn(kind: ReplyLog, log: LogInput, events: LogInput = "", words = ""): string | null {
+/**
+ * The answer of the last turn that has finished in one CLI's log (`events` is Grok Build's second
+ * file), looking at the `back` newest prompts.
+ */
+export function lastReplyIn(kind: ReplyLog, log: LogInput, events: LogInput = "", words = "", back = 2): string | null {
   const starts = promptTimes(kind, kind === "grok" ? events : log);
   if (words) {
     for (const since of starts.slice(-4).reverse()) {
@@ -446,7 +459,7 @@ export function lastReplyIn(kind: ReplyLog, log: LogInput, events: LogInput = ""
     }
   }
   // The newest turn may still be going; then the one before it is the latest answer.
-  for (const since of starts.slice(-2).reverse()) {
+  for (const since of starts.slice(-back).reverse()) {
     const turn = turnFor(kind, log, events, since);
     if (turn.reply?.trim()) return turn.reply.trim();
   }
@@ -465,6 +478,21 @@ export function startsTurn(kind: ReplyLog, row: LogRow): boolean {
   if (kind === "copilot") return copilotPromptText(row) !== null;
   if (kind === "opencode") return row.type === "user";
   return row.type === "turn_started" || (row.type === "user" && !row.synthetic_reason);
+}
+
+/** Every text in a row of a log, however deep. */
+function textsIn(value: unknown): string[] {
+  if (typeof value === "string") return [value];
+  return value && typeof value === "object" ? Object.values(value).flatMap(textsIn) : [];
+}
+
+/**
+ * Whether a row is a prompt that holds all of `words`. Stricter than `mentions`, which is for words
+ * that were just spoken: two tasks can begin alike and ask for different things.
+ */
+export function asksFor(kind: ReplyLog, row: LogRow, words: string): boolean {
+  const said = squash(words);
+  return Boolean(said) && startsTurn(kind, row) && textsIn(row).some((text) => squash(text).includes(said));
 }
 
 // ------------------------------------------------------------------ what gets said

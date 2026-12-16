@@ -39,6 +39,12 @@ export function resumeArgsFor(kind: ReplyLog, id: string): string[] | null {
   return null;
 }
 
+/** The session that resume arguments name ("--resume <id>", "resume <id>", "--resume=<id>"), or null. */
+export function sessionIdFromArgs(args: readonly string[] | null | undefined): string | null {
+  const id = args?.at(-1)?.replace(/^--[\w-]+=/, "") ?? "";
+  return SESSION_ID.test(id) ? id : null;
+}
+
 /** A live run of a CLI whose session log is being looked for. */
 export interface TrackedRun {
   runId: string;

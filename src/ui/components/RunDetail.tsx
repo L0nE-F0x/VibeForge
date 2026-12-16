@@ -106,7 +106,7 @@ function ChangesTab({ run, snapshot, patchSaved }: { run: RunView; snapshot: str
   const { push } = useToast();
   const tasks = useTasks().data ?? [];
   const task = run.taskId ? tasks.find((item) => item.id === run.taskId) : undefined;
-  // The last run of a task in its own copy shows the copy itself, as the task's sheet does: the
+  // The last run of a task in its own copy shows the copy itself, as the task's page does: the
   // files Apply would bring in, renames paired the same way, from every run in it.
   const copy = task?.copy;
   if (task && copy && task.copyOwned && run.id === task.lastRun?.id && !task.lastRun?.live && run.status !== "running") return <CopyChanges run={run} task={task} copy={copy} />;
