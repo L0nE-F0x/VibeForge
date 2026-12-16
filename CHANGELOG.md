@@ -6,17 +6,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+## [3.37.0] - 2026-12-16
+
 ### Changed
 
-- Home puts waiting questions, your last workspace and finished work first. Open the latest result of a task in Review to see its answer and files, or use its history button for the exact run.
-- Routines shows the last result and next run together. Run or pause a schedule on its row and open its details to check the prompt, history, branch and target workspace.
-- Runs opens finished sessions with a transcript on **Overview** on first visit. It shows the final lines and a file summary. Your last tab is remembered.
-- Agents shows specialties and a chat picker in small windows. Skills links to the agents using a skill. Settings keeps a section picker on narrow screens. Chat labels its scratch folder, and the rail says **Call** on the Viby page.
+- **Home** puts your last workspace, waiting questions and finished work first. Choose **Resume** to return to your project. A session that needs a reply appears once under **Waiting for you** and opens directly in its terminal.
+- Under **Needs review**, open the latest result of a task in Review to see its answer and changed files together. The history button opens that exact run. Older results still open their own runs.
+- **Routines** shows the last result and next run on each row, alongside **Run now** and **Pause**. Select a routine to check its prompt, history, branch and target workspace. In a narrow window, the details open below the row.
+- In **Runs**, finished sessions with a transcript open on **Overview** the first time you visit. Read the final lines and a summary of file changes. When you return, your last tab stays selected.
+- **Agents** shows what each agent is good at and offers a chat picker in small windows. In **Skills**, choose **Installed on** under the skill name to see who uses it.
+- **Settings** keeps a section picker in narrow windows. **Chat** labels its scratch folder. On the Viby page, the button that starts a voice call now says **Call**.
 
 ### Fixed
 
-- The rail keeps its footer clear of the view list and reveals the selected view on short screens.
-- Runs with nonzero exits have a warning symbol and an outcome label. Opening a valid schedule no longer flashes an invalid expression while its preview loads.
+- The rail scrolls above its footer and keeps the selected view visible in short windows.
+- Runs with nonzero exit codes have a warning symbol and an outcome label, including in the collapsed list.
+- Opening a valid schedule no longer flashes an error while its preview loads.
 
 ## [3.36.0] - 2026-12-16
 
@@ -1915,7 +1920,8 @@ curl -fsSL https://vibe-forge.net/install | bash
 
 The installer now installs the newest release rather than the latest commit.
 
-[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.36.0...HEAD
+[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.37.0...HEAD
+[3.37.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.37.0
 [3.36.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.36.0
 [3.35.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.35.0
 [3.34.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.34.0
