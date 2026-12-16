@@ -252,6 +252,53 @@
   display: flex;
 }
 
+/* Leave room for the collapsed list and two terminals even on a narrow desktop tile. */
+.stage > .view:has(.workspace-stage.is-grid) {
+  --screen-floor: 440px;
+}
+
+@container stage (max-width: 559px) {
+  .code-toolbar {
+    gap: 4px;
+    padding-inline: 8px;
+  }
+
+  .code-toolbar .ws-single-label {
+    display: none;
+  }
+}
+
+/* Two across, then a full-width third or a second pair. The middle tracks hold the dividers. */
+.workspace-stage.is-grid {
+  display: grid;
+}
+
+.workspace-col[data-grid-slot="1"] { grid-area: 1 / 1; }
+.workspace-col[data-grid-slot="2"] { grid-area: 1 / 3; }
+.workspace-col[data-grid-slot="3"] { grid-area: 3 / 1 / 4 / -1; }
+.workspace-col[data-grid-slot="4"] { grid-area: 3 / 3; }
+.workspace-stage[data-grid-size="4"] .workspace-col[data-grid-slot="3"] { grid-column-end: 2; }
+
+.workspace-stage.is-grid .ws-divider {
+  grid-area: 1 / 2;
+}
+
+.workspace-stage[data-grid-size="4"] .ws-divider:not(.horizontal) {
+  grid-row-end: -1;
+}
+
+.workspace-stage.is-grid .ws-divider.horizontal {
+  grid-area: 2 / 1 / 3 / -1;
+  height: 1px;
+  width: auto;
+  cursor: row-resize;
+}
+
+.ws-count {
+  color: var(--accent);
+  font-size: var(--fs-xs);
+}
+
 .workspace-col {
   flex: 1;
   min-width: 0;
@@ -263,6 +310,13 @@
 
 .workspace-stage.is-split .canvas {
   padding: 8px;
+}
+
+.workspace-stage.is-split .canvas > .empty {
+  min-width: 0;
+  padding: 12px;
+  overflow: auto;
+  justify-content: safe center;
 }
 
 .workspace-col-head {
@@ -336,6 +390,7 @@
   width: 1px;
   background: var(--line);
   cursor: col-resize;
+  touch-action: none;
   z-index: 3;
 }
 
@@ -357,8 +412,17 @@
   transition: background 0.12s;
 }
 
+.ws-divider.horizontal::before {
+  inset: -4px 0;
+}
+
+.ws-divider.horizontal::after {
+  width: 100%;
+  height: 2px;
+}
+
 .ws-divider:hover::after,
-.ws-divider.dragging::after {
+.ws-divider:active::after {
   background: var(--accent);
 }
 
@@ -372,6 +436,15 @@
   border: 1px solid var(--sel-line);
   background: color-mix(in srgb, var(--sel-fill) 75%, transparent);
   color: var(--accent);
+}
+
+.strip-item .ws-split-badge {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  width: 12px;
+  height: 12px;
+  font-size: 9px;
 }
 
 .ws-split-badge.is-focused {

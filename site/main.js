@@ -735,6 +735,7 @@ function setupPausing() {
 const CAPTIONS = [
   ["Home", "Live terminals, waiting CLIs, diffs to review and upcoming scheduled runs."],
   ["Code", "Tiled shells and coding CLIs alongside your file tree and browser. After a restart, a pane where a CLI was working offers to continue its session."],
+  ["Grid", "Ctrl-click up to three more workspaces in Code. The numbers match the list. Drag a divider to resize or choose Single view to keep just one on screen."],
   ["ZERG MODE", "Grok Build started four sub-agents. Each gets a panel with its task, its steps and its reasoning, and they pull back when the last one is done."],
   ["Tasks", "Queue tasks to run in separate git worktrees, then review the changes file by file and apply the files you tick."],
   ["Viby", "Here Viby plans on a local model. It fixed a button from a screenshot and ran the tests, and now a plan waits for Go: Codex on Ultra, and Antigravity CLI as a swarm."],

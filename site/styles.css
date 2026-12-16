@@ -2323,10 +2323,12 @@ h2 {
   }
 }
 
-/* side: two workspaces in one view (src/ui/views/Code.tsx) */
+/* Workspace grid in Code */
 
 .art-side {
-  gap: 9px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px 10px;
 }
 
 .sd-col {
@@ -2337,9 +2339,9 @@ h2 {
   gap: 7px;
 }
 
-.sd-col + .sd-col {
-  padding-left: 9px;
-  border-left: 1px solid var(--sel-line);
+.sd-col:last-child .sd-head b {
+  background: var(--accent);
+  color: var(--bg);
 }
 
 .sd-head {
@@ -2782,6 +2784,7 @@ h2 {
 }
 
 .sc-pane {
+  min-width: 0;
   position: relative;
   display: flex;
   flex-direction: column;
@@ -3993,14 +3996,17 @@ h2 {
   transition: color 0.2s, background 0.2s, border-color 0.2s;
 }
 
-/* Four tabs across a phone: the words carry it, the icons step aside. */
-@media (max-width: 520px) {
+/* Keep all six screenshot labels readable on small screens. */
+@media (max-width: 760px) {
   .tour-tabs {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 6px;
   }
 
   .tour-tabs button {
-    padding: 0 11px;
+    justify-content: center;
+    padding: 0 4px;
   }
 
   .tour-tabs button svg {
@@ -5025,7 +5031,7 @@ html:not(.reveal-ready) .reveal {
   }
 
   .tour-tabs button {
-    padding: 0 12px;
+    font-size: 11px;
   }
 
   .cta {
@@ -5162,6 +5168,8 @@ html:not(.reveal-ready) .reveal {
 }
 
 .v-to {
+  overflow: hidden;
+  text-overflow: ellipsis;
   color: var(--fg-3);
   flex: 1;
   white-space: nowrap;

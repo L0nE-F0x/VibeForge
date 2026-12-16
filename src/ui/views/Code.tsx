@@ -1,4 +1,4 @@
-import { Columns2, FolderPlus, Maximize2, PanelRight, Play, Rows2, Square, SquareTerminal, TerminalSquare, X } from "lucide-react";
+import { Columns2, Columns3, FolderPlus, Grid2X2, Maximize2, PanelRight, Play, Rows2, Square, SquareTerminal, TerminalSquare, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { LiveSession, Workspace, WorkspaceFile } from "../../shared/api.js";
 import { shellQuote, tildify } from "../../shared/text.js";
@@ -18,13 +18,11 @@ import { MicButton, setDictationTarget, useDictationTarget, type DictationTarget
 import {
   addWorkspaceToSplit,
   EMPTY_SPLIT,
-  equalWeights,
   focusSplitWorkspace,
   MAX_SPLIT_WORKSPACES,
   openSideBySide,
   reconcileSplit,
   removeFromSplit,
-  resizeSplitColumns,
   selectSingleWorkspace,
   toggleWorkspaceInSplit,
   visibleWorkspaceIds,
@@ -38,6 +36,7 @@ import { SplitView } from "./code/SplitView.js";
 import { useCodeShortcuts } from "./code/useCodeShortcuts.js";
 import { isCodingCli, useWorkspacePanes } from "./code/useWorkspacePanes.js";
 import { WorkspaceList } from "./code/WorkspaceList.js";
+import { WorkspaceStage } from "./code/WorkspaceStage.js";
 
 // Code mode: the workspace list, each workspace's panes of terminals, and the files and browser
 // panel beside them. The pieces live in ./code/; this puts them together.
@@ -77,8 +76,7 @@ export function CodeView({ active, route }: { active: boolean; route: Extract<Ro
   const splitRef = useRef(splitState);
   splitRef.current = splitState;
   const [dragPane, setDragPane] = useState<{ workspaceId: string; paneId: string } | null>(null);
-  const [draggingDivider, setDraggingDivider] = useState<number | null>(null);
-  const stageRef = useRef<HTMLDivElement>(null);
+  const [columnsOnly, setColumnsOnly] = useState(false);
   const [branchFor, setBranchFor] = useState<Workspace | null>(null);
   const [copySetupFor, setCopySetupFor] = useState<Workspace | null>(null);
   const ptyAttention = usePtyAttention();
@@ -90,6 +88,8 @@ export function CodeView({ active, route }: { active: boolean; route: Extract<Ro
     [visibleIds, workspaces],
   );
   const isSplit = visibleWorkspaces.length >= 2;
+  const canGrid = visibleIds.length >= 3;
+  const grid = canGrid && !columnsOnly;
   const currentId = splitState.currentId;
   const current = workspaces.find((item) => item.id === currentId) ?? visibleWorkspaces[0] ?? null;
   // The view stays mounted so terminals survive mode switches, but nothing starts until it is opened.
@@ -138,6 +138,8 @@ export function CodeView({ active, route }: { active: boolean; route: Extract<Ro
     fontSize: settings?.terminalFontSize ?? 13,
   });
   const { layouts, runtime, focus, zoomed, terminals } = panes;
+  const currentLayout = current && layouts[current.id];
+  const paneTotal = !isSplit && currentLayout ? panesOf(currentLayout).length : 0;
 
   // The shell's session watch flags CLIs that go quiet out of sight; it needs to know what's shown.
   useEffect(() => setWorkspaceInView(active ? (current?.id ?? null) : null), [active, current?.id]);
@@ -409,42 +411,9 @@ export function CodeView({ active, route }: { active: boolean; route: Extract<Ro
     if (current) applySplit(selectSingleWorkspace(current.id));
   }
 
-  const startColDrag = (dividerIndex: number, event: React.PointerEvent) => {
-    const stage = stageRef.current;
-    if (!stage) return;
-    const width = stage.getBoundingClientRect().width;
-    if (width < 40) return;
-    event.preventDefault();
-    const startX = event.clientX;
-    const startWeights = [...splitRef.current.weights];
-    setDraggingDivider(dividerIndex);
-    const move = (moveEvent: PointerEvent) => {
-      const deltaFraction = (moveEvent.clientX - startX) / width;
-      setSplitState((prev) => {
-        const next = { ...prev, weights: resizeSplitColumns(startWeights, dividerIndex, deltaFraction) };
-        splitRef.current = next;
-        return next;
-      });
-    };
-    const up = () => {
-      setDraggingDivider(null);
-      window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", up);
-      window.removeEventListener("pointercancel", up);
-    };
-    window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", up);
-    window.addEventListener("pointercancel", up);
-  };
-
-  const resetColWeights = () => {
-    setSplitState((prev) => {
-      if (prev.splitIds.length < 2) return prev;
-      const next = { ...prev, weights: equalWeights(prev.splitIds.length) };
-      splitRef.current = next;
-      return next;
-    });
-  };
+  function resizeColumns(weights: number[]) {
+    setSplitState((prev) => (prev.splitIds.length === weights.length ? { ...prev, weights } : prev));
+  }
 
   function openedBranch(file: WorkspaceFile) {
     setBranchFor(null);
@@ -507,8 +476,19 @@ export function CodeView({ active, route }: { active: boolean; route: Extract<Ro
               </div>
               <PrivacyPill />
               {isSplit && (
-                <Button size="sm" variant="ghost" icon={Square} tip={t("code.singleViewTip")} onClick={exitSplit}>
-                  {t("code.singleView")}
+                <span className="ws-count mono" {...tipProps(t("shortcuts.sideBySide"), { kbd: t("shortcuts.ctrlClick") })}>
+                  {visibleIds.length}/{MAX_SPLIT_WORKSPACES}
+                </span>
+              )}
+              {canGrid && (
+                <Button size="sm" variant="ghost" icon={grid ? Columns3 : Grid2X2} tip={t(grid ? "code.workspaceColumns" : "code.workspaceGrid")} onClick={() => setColumnsOnly(!columnsOnly)} />
+              )}
+              {(paneTotal === 3 || paneTotal === 4) && (
+                <Button size="sm" variant="ghost" icon={Grid2X2} tip={t("code.tileTerminals")} onClick={() => panes.tileTerminals(current.id)} />
+              )}
+              {isSplit && (
+                <Button size="sm" variant="ghost" icon={Square} aria-label={t("code.singleView")} tip={t("code.singleViewTip")} onClick={exitSplit}>
+                  <span className="ws-single-label">{t("code.singleView")}</span>
                 </Button>
               )}
               <MicButton size="sm" target={toolbarMic.target} hint={t("code.dictate")} disabled={!layouts[current.id]} />
@@ -520,7 +500,7 @@ export function CodeView({ active, route }: { active: boolean; route: Extract<Ro
             </div>
 
             <div className="code-work">
-              <div ref={stageRef} className={`workspace-stage${isSplit ? " is-split" : ""}`}>
+              <WorkspaceStage ids={visibleIds} grid={grid} weights={splitState.weights} onWeights={resizeColumns}>
                 {workspaces.map((workspace) => {
                   const layout = layouts[workspace.id];
                   const splitIndex = visibleIds.indexOf(workspace.id);
@@ -535,6 +515,7 @@ export function CodeView({ active, route }: { active: boolean; route: Extract<Ro
                       key={workspace.id}
                       className={`workspace-col${isSplit && isFocusedWorkspace ? " is-focused" : ""}`}
                       data-workspace-col={workspace.id}
+                      data-grid-slot={grid && visible ? splitIndex + 1 : undefined}
                       style={visible ? (isSplit ? { flex: `${weight} 1 0px`, order: splitIndex * 2 } : undefined) : { display: "none" }}
                       onMouseDown={(event) => {
                         if (isSplit && !isFocusedWorkspace && !(event.target as HTMLElement).closest(".ws-col-actions")) {
@@ -637,18 +618,7 @@ export function CodeView({ active, route }: { active: boolean; route: Extract<Ro
                     </div>
                   );
                 })}
-                {isSplit &&
-                  visibleWorkspaces.slice(0, -1).map((workspace, index) => (
-                    <div
-                      key={`ws-div-${workspace.id}-${visibleWorkspaces[index + 1].id}`}
-                      className={`ws-divider${draggingDivider === index ? " dragging" : ""}`}
-                      style={{ order: index * 2 + 1 }}
-                      onPointerDown={(event) => startColDrag(index, event)}
-                      onDoubleClick={resetColWeights}
-                      {...tipProps(t("split.resize"))}
-                    />
-                  ))}
-              </div>
+              </WorkspaceStage>
               {side.open && <CodeSide panel={side} workspace={current} active={active} onInsert={insertPath} />}
             </div>
           </div>

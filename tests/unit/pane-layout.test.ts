@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { LayoutNode } from "../../src/shared/api.js";
-import { computeSplitLayout, movePane, panesOf, placeSession, reattachPanes, removePane, setRatioAt, spanCss, unzoomForFocus, type PaneNode } from "../../src/ui/pane-layout.js";
+import { computeSplitLayout, movePane, panesOf, placeSession, reattachPanes, removePane, setRatioAt, spanCss, tilePanes, unzoomForFocus, type PaneNode } from "../../src/ui/pane-layout.js";
 
 const pane = (id: string): LayoutNode => ({ kind: "pane", id, launch: { type: "shell" } });
 const split = (dir: "row" | "col", a: LayoutNode, b: LayoutNode, ratio = 0.5): LayoutNode => ({ kind: "split", dir, ratio, a, b });
@@ -9,6 +9,20 @@ const ids = (node: LayoutNode) => panesOf(node).map((item) => item.id);
 describe("pane layout", () => {
   // [ a | [ b / c ] ]
   const layout = split("row", pane("a"), split("col", pane("b"), pane("c")), 0.4);
+
+  it("tiles three or four terminals in keyboard order and never drops extra panes", () => {
+    const [a, b, c] = panesOf(layout);
+    expect(tilePanes(layout)).toEqual(split("col", split("row", a, b), c));
+    const four = split("row", layout, pane("d"));
+    const grid = tilePanes(four);
+    expect(grid).toEqual(split("col", split("row", a, b), split("row", c, pane("d"))));
+    const original = panesOf(four);
+    for (const [index, item] of panesOf(grid).entries()) expect(item).toBe(original[index]);
+    const five = split("col", four, pane("e"));
+    expect(tilePanes(five)).toBe(five);
+    const two = split("row", a, b, 0.4);
+    expect(tilePanes(two)).toBe(two);
+  });
 
   it("swaps two panes when one is dropped on the other's centre", () => {
     const moved = movePane(layout, "a", "c", "center");

@@ -108,6 +108,27 @@
   background: var(--hover-fill);
 }
 
+.tour-workspace-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  font-size: var(--fs-xs);
+}
+
+.tour-workspace-grid > div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px;
+  background: var(--bg-dark);
+  border: 1px solid var(--line);
+}
+
+.tour-workspace-grid > div:last-child {
+  background: var(--sel-fill);
+  border-color: var(--sel-line);
+}
+
 .tour-keys {
   display: flex;
   flex-direction: column;

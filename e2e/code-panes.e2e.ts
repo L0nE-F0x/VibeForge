@@ -87,3 +87,30 @@ test("split, type, close one pane, and the layout comes back after a restart", a
 
   expect(app.pageErrors).toEqual([]);
 });
+
+test("tile four terminals in a single workspace without replacing any shell", async () => {
+  const app = await launchApp();
+  const folder = app.repo("weather", { "README.md": "Forecast\n" });
+  const { lastWorkspaceId: id } = await app.call<{ lastWorkspaceId: string }>("workspaces.add", folder);
+  await app.go("Code");
+  await app.click({ name: "New terminal", role: "button", within: ".stage" });
+  for (let count = 1; count <= 4; count++) {
+    if (count > 1) await app.key("Ctrl+Shift+D");
+    await app.waitFor(async () => (await shellsIn(app, id)).length === count, { what: `${count} shells` });
+  }
+  const before = await panes(app);
+  const focus = await focusedPane(app);
+  const shells = (await shellsIn(app, id)).map((shell) => shell.ptyId).sort();
+  await app.click({ name: "Tile terminals", role: "button" });
+  await app.waitFor(`new Set([...document.querySelectorAll(".pane-slot")].map(el => el.getBoundingClientRect().top)).size === 2`, { what: "two rows" });
+  const saved = await app.waitFor(async () => {
+    const layout = await app.call<Layout>("layouts.get", id);
+    return layout?.kind === "split" && layout.dir === "col" ? layout : null;
+  }, { what: "the tiled layout to be saved" });
+  const row = { dir: "row", a: "shell", b: "shell" };
+  expect(shape(saved)).toEqual({ dir: "col", a: row, b: row });
+  expect(await panes(app)).toEqual(before);
+  expect(await focusedPane(app)).toBe(focus);
+  expect((await shellsIn(app, id)).map((shell) => shell.ptyId).sort()).toEqual(shells);
+  expect(app.pageErrors).toEqual([]);
+});

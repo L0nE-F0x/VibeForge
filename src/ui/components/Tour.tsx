@@ -6,7 +6,7 @@ import {
   FolderOpen,
   Play,
   CircleDot,
-  Columns2,
+  Grid2X2,
   Compass,
   FolderPlus,
   History,
@@ -90,6 +90,20 @@ interface Step {
 
 const LIST_PANEL = ".view.split-list > .list-panel-slot > .list-panel";
 const CODE_MAIN = [".code-view .code-main", ".code-view > .empty"];
+
+/** The numbers match the sidebar and the headers in Code. No workspace needs to be open. */
+function WorkspaceGridExample() {
+  return (
+    <div className="tour-workspace-grid mono" aria-hidden>
+      {["weather", "wind", "rain", "snow"].map((name, i) => (
+        <div key={name}>
+          <span className={`ws-split-badge${i === 3 ? " is-focused" : ""}`}>{i + 1}</span>
+          {name}
+        </div>
+      ))}
+    </div>
+  );
+}
 
 /** The tour that opens on first start: six cards, then a CLI started in a folder of yours. */
 const SHORT_STEPS: Step[] = [
@@ -213,7 +227,8 @@ const FULL_STEPS: Step[] = [
     route: { view: "code" },
     target: [".code-view > .list-panel-slot > .list-panel"],
     side: "right",
-    icon: Columns2,
+    icon: Grid2X2,
+    extra: { content: WorkspaceGridExample, width: CARD_W },
     keys: [
       [shortcutKeys("code.prevPane"), "shortcuts.prevPane"],
       [shortcutKeys("code.nextPane"), "shortcuts.nextPane"],

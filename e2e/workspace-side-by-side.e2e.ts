@@ -34,11 +34,11 @@ async function clickRow(app: App, title: string, opts: { ctrl?: boolean; right?:
   await app.send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button, buttons: 0, modifiers, clickCount: 1 });
 }
 
-/** Visible workspace column ids in visual left-to-right order (respecting CSS flex order). */
+/** Visible workspace ids in reading order, independent of sidebar order. */
 const visibleColumns = (app: App) =>
   app.eval<string[]>(`(() => {
     const cols = [...document.querySelectorAll(".workspace-col[data-workspace-col]")].filter((el) => el.getClientRects().length > 0);
-    cols.sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left);
+    cols.sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top || a.getBoundingClientRect().left - b.getBoundingClientRect().left);
     return cols.map((el) => el.getAttribute("data-workspace-col"));
   })()`);
 
@@ -144,5 +144,83 @@ test("view two workspaces side by side via Ctrl+Click, right-click menu, and Sel
   await app.click({ name: "Single view", role: "button" });
   await app.waitFor(async () => (await visibleColumns(app)).length === 1, { what: "Single view to collapse split" });
 
+  expect(app.pageErrors).toEqual([]);
+});
+
+test("four branches of one project fit in Code and a fifth leaves the four terminals alone", async () => {
+  const app = await launchApp({ size: { width: 1280, height: 800 } });
+  const project = app.repo("weather", { "README.md": "Forecast\n" });
+  const names = ["weather", "wind", "rain", "snow", "fog"];
+  const ids: string[] = [];
+  for (const name of names) {
+    const dir = path.join(path.dirname(project), name);
+    if (dir !== project) app.git(project, "worktree", "add", "-q", "-b", name, dir);
+    const { lastWorkspaceId: id } = await app.call<{ lastWorkspaceId: string }>("workspaces.add", dir);
+    ids.push(id);
+    await app.call("layouts.save", id, { kind: "pane", id: `pane-${name}`, launch: { type: "shell" } });
+  }
+  await app.call("workspaces.select", ids[0]);
+  await app.go("Code");
+  await app.waitFor(async () => (await visibleColumns(app)).join() === ids[0], { what: "weather alone" });
+  for (const name of names.slice(1, 4)) await clickRow(app, name, { ctrl: true });
+  await app.waitFor(`document.querySelectorAll(".workspace-col-head").length === 4`, { what: "four workspaces" });
+  const terminals = await app.waitFor(async () => {
+    const live = await app.call<Live[]>("live.list");
+    return live.length === 4 ? live : null;
+  }, { what: "four live shells" });
+  for (const shell of terminals) await app.terminal(shell.ptyId).waitForText("$");
+  await clickRow(app, "fog", { ctrl: true });
+  await app.waitFor(`document.querySelector(".toasts")?.innerText.includes("Up to 4 workspaces")`, { what: "the four-workspace limit" });
+  expect(await app.eval(`[...document.querySelectorAll(".workspace-row[data-split-slot]")].map(row => row.dataset.splitSlot).sort()`)).toEqual(["1", "2", "3", "4"]);
+  const bounds = () => app.eval<DOMRect[]>(`[...document.querySelectorAll(".workspace-col-head")]
+    .sort((a,b) => Number(a.firstChild.textContent) - Number(b.firstChild.textContent))
+    .map(head => head.parentElement.getBoundingClientRect().toJSON())`);
+  const [a, b, c, d] = await bounds();
+  expect([a.top, c.top, a.left, b.left]).toEqual([b.top, d.top, c.left, d.left]);
+  expect(b.left).toBeGreaterThanOrEqual(a.right);
+  expect(c.top).toBeGreaterThanOrEqual(a.bottom);
+  expect(d.right).toBeLessThanOrEqual(1280);
+  expect(d.bottom).toBeLessThanOrEqual(800);
+  expect(await visibleColumns(app)).toEqual(ids.slice(0, 4));
+  expect(await app.text(".ws-count")).toBe("4/4");
+
+  // Drag each divider away from the crossing, then restore that axis with a double-click.
+  for (const horizontal of [true, false]) {
+    const x = horizontal ? a.left + 40 : a.right + 0.5;
+    const y = horizontal ? a.bottom + 0.5 : a.top + 80;
+    const moved = { x: horizontal ? x : x + 36, y: horizontal ? y + 36 : y };
+    const axis = horizontal ? "height" : "width";
+    await app.send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", buttons: 1, clickCount: 1 });
+    await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...moved, button: "left", buttons: 1 });
+    await app.send("Input.dispatchMouseEvent", { type: "mouseReleased", ...moved, button: "left", buttons: 0, clickCount: 1 });
+    await app.waitFor(async () => (await bounds())[0][axis] > a[axis] + 30, { what: `increase ${axis}` });
+    await app.send("Input.dispatchMouseEvent", { type: "mousePressed", ...moved, button: "left", buttons: 1, clickCount: 2 });
+    await app.send("Input.dispatchMouseEvent", { type: "mouseReleased", ...moved, button: "left", buttons: 0, clickCount: 2 });
+    await app.waitFor(async () => (await bounds())[0][axis] === a[axis], { what: `restore ${axis}` });
+  }
+  await app.click({ name: "Show workspaces in one row", role: "button" });
+  await app.waitFor(async () => (await bounds()).every((box) => box.top === a.top), { what: "four columns" });
+  await app.click({ name: "Show workspaces in a grid", role: "button" });
+  await app.waitFor(async () => (await bounds())[3].top === d.top, { what: "grid restored" });
+  await focusColumnTerminal(app, ids[3]);
+  await app.type("echo lower right | tr a-z A-Z\n");
+  await app.terminal(terminals.find((s) => s.workspaceId === ids[3])!.ptyId).waitForText("LOWER RIGHT");
+  await app.key("Ctrl+Shift+]");
+  await app.waitFor(`document.querySelector('.workspace-col.is-focused')?.dataset.workspaceCol === "${ids[0]}"`, { what: "cycle from fourth to first" });
+
+  // On a narrow desktop tile the strip still identifies all four, with no need to pan.
+  await app.send("Emulation.setDeviceMetricsOverride", { width: 520, height: 690, mobile: false, deviceScaleFactor: 1 });
+  await app.waitFor(`document.querySelectorAll(".strip-item .ws-split-badge").length === 4`, { what: "four numbered strip buttons" });
+  expect((await bounds())[3].right).toBeLessThanOrEqual(520);
+  await app.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, mobile: false, deviceScaleFactor: 1 });
+  await clickRow(app, "wind", { ctrl: true });
+  await app.waitFor(`document.querySelectorAll(".workspace-col-head").length === 3`, { what: "three workspaces" });
+  const [left, right, bottom] = await bounds();
+  expect(bottom.left).toBe(left.left);
+  expect(bottom.right).toBe(right.right);
+  expect(bottom.top).toBeGreaterThanOrEqual(left.bottom);
+  await app.click({ name: "Single view", role: "button" });
+  await app.waitFor(async () => (await visibleColumns(app)).join() === ids[0], { what: "back to weather" });
+  expect((await app.call<Live[]>("live.list")).map((s) => s.ptyId).sort()).toEqual(terminals.map((s) => s.ptyId).sort());
   expect(app.pageErrors).toEqual([]);
 });
