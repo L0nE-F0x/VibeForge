@@ -210,3 +210,17 @@
     flex-direction: column;
   }
 }
+
+/* Beside the list while no routine is open: the welcome screen, from the top of the page down. */
+.routine-layout:has(> .welcome) {
+  flex: 1;
+}
+
+.routine-layout > .welcome {
+  border-left: 1px solid var(--line);
+}
+
+.routine-layout > .welcome > .welcome-inner {
+  margin-block: 0;
+  padding-block: 36px;
+}

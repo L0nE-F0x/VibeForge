@@ -30,7 +30,7 @@ export type ViewName = Route["view"];
 interface Nav {
   route: Route;
   go: (route: Route) => void;
-  /** Switch to a view where you left it: the same agent, chat, task or run. */
+  /** Switch to a view where you left it: the same agent, chat, task or run. From inside it, back to its overview. */
   open: (view: ViewName) => void;
   /** Go somewhere without leaving the current place in the history. */
   replace: (route: Route) => void;
@@ -43,6 +43,16 @@ const NavContext = createContext<Nav | null>(null);
 function pushRoute(prev: Route[], route: Route): Route[] {
   if (JSON.stringify(prev[prev.length - 1]) === JSON.stringify(route)) return prev;
   return [...prev.slice(-30), route];
+}
+
+/** In each view with a list, what names the thing that is open. With none, the view shows its overview (components/Welcome.tsx). */
+const OPEN_ITEM = { agents: "agentId", chat: "chatId", tasks: "taskId", routines: "routineId", skills: "skillId", runs: "runId" } as const;
+
+/** The same view with nothing open in it. A view without a list, or one already on its overview, stays as it is. */
+export function overviewOf(route: Route): Route {
+  const item = OPEN_ITEM[route.view as keyof typeof OPEN_ITEM];
+  if (!item || !(route as Record<string, unknown>)[item]) return route;
+  return (route.view === "runs" && route.filter ? { view: "runs", filter: route.filter } : { view: route.view }) as Route;
 }
 
 const VIEWS: ViewName[] = ["home", "agents", "code", "chat", "tasks", "routines", "skills", "runs", "orchestrator", "remote", "settings"];
@@ -63,7 +73,8 @@ function readLeft(saved: unknown): Array<[ViewName, Route]> {
 }
 
 /**
- * Point the next window start at Home while preserving where each other view was left.
+ * Point the next window start at Home while preserving where each other view was left. A view with a
+ * list still opens on its overview then, as on any start (see loadNav).
  * Called right before restarting for an update so the window opens on the Home screen.
  */
 export function openHomeOnNextStart(
@@ -103,14 +114,35 @@ export function landOnHomeAfterUpdate(
   return Boolean(previous && previous !== version);
 }
 
-/** Where the last session was: the open view and where each view was left. */
-function loadNav(): { route: Route; left: Array<[ViewName, Route]> } {
+/** Set for as long as this window lives: a reload or unlocking VibeForge finds it, a new start doesn't. */
+const STARTED_KEY = "vf.started";
+
+/**
+ * Where the window opens: the view that was open, and where each view was left. After a reload (a
+ * page that crashed) or App Lock, that is the very agent, run or task you were on. A new start opens
+ * the same view, but on its overview: nobody lands inside something they didn't choose this time.
+ */
+export function loadNav(
+  storage: Pick<Storage, "getItem"> | null = typeof localStorage === "undefined" ? null : localStorage,
+  session: Pick<Storage, "getItem"> | null = typeof sessionStorage === "undefined" ? null : sessionStorage,
+): { route: Route; left: Array<[ViewName, Route]> } {
   try {
-    const saved = JSON.parse(localStorage.getItem(NAV_KEY) ?? "null") as { route?: unknown; left?: unknown } | null;
-    return { route: isRoute(saved?.route) ? saved.route : { view: "home" }, left: readLeft(saved) };
+    const saved = JSON.parse(storage?.getItem(NAV_KEY) ?? "null") as { route?: unknown; left?: unknown } | null;
+    const place = { route: isRoute(saved?.route) ? saved.route : ({ view: "home" } as Route), left: readLeft(saved) };
+    if (session?.getItem(STARTED_KEY)) return place;
+    return { route: overviewOf(place.route), left: place.left.map(([view, route]) => [view, overviewOf(route)]) };
   } catch {
     return { route: { view: "home" }, left: [] };
   }
+}
+
+/**
+ * Where a rail button (or its Ctrl+number) leads: where the view was left, or, when you are in it
+ * already, its overview.
+ */
+export function viewRoute(view: ViewName, here: Route, left: ReadonlyMap<ViewName, Route>): Route {
+  if (here.view === view && view in OPEN_ITEM) return overviewOf(here);
+  return left.get(view) ?? ({ view } as Route);
 }
 
 export function NavProvider({ children }: { children: ReactNode }) {
@@ -121,6 +153,13 @@ export function NavProvider({ children }: { children: ReactNode }) {
   const route = history.stack[history.stack.length - 1];
   // Code stays mounted and keeps its own workspace, so it isn't remembered here.
   const left = useRef(new Map<ViewName, Route>(saved.current.left));
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(STARTED_KEY, "1");
+    } catch {
+      /* storage can be unavailable; a reload then opens overviews too */
+    }
+  }, []);
   useLayoutEffect(() => {
     if (route.view !== "code") left.current.set(route.view, route);
     try {
@@ -129,14 +168,14 @@ export function NavProvider({ children }: { children: ReactNode }) {
       /* storage can be unavailable; the next launch opens Home */
     }
   }, [route]);
-  const visit = useCallback((next: Route) => {
+  const visit = useCallback((to: (here: Route) => Route) => {
     setHistory((prev) => {
-      const stack = pushRoute(prev.stack, next);
+      const stack = pushRoute(prev.stack, to(prev.stack[prev.stack.length - 1]));
       return stack === prev.stack ? prev : { stack, ahead: [] };
     });
   }, []);
-  const go = visit;
-  const open = useCallback((view: ViewName) => visit(left.current.get(view) ?? ({ view } as Route)), [visit]);
+  const go = useCallback((next: Route) => visit(() => next), [visit]);
+  const open = useCallback((view: ViewName) => visit((here) => viewRoute(view, here, left.current)), [visit]);
   const replace = useCallback((next: Route) => setHistory((prev) => ({ ...prev, stack: [...prev.stack.slice(0, -1), next] })), []);
   const back = useCallback(
     () =>

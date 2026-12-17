@@ -6,6 +6,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+## [3.39.0] - 2026-12-18
+
+### Added
+
+- **An overview in Agents, Skills, Routines and Runs.** With nothing open, each view says what it's for, gives you its main button and lists what matters now: agents with runs to review, chats to pick up, skills no agent has yet, routines that went wrong or are up next, live runs. With nothing made yet, it offers ideas to start from. **Chat** lists recent chats under its message box, and **Tasks** explains itself while the board is empty.
+- **Back to the overview.** Choose the icon of the view you're in again, press its <kbd>Ctrl</kbd>+number, or choose the view's name above its list.
+
+### Changed
+
+- Agents, Skills, Routines and Runs no longer open an item you didn't choose. While VibeForge stays open, each view keeps the item you had open. After a restart, VibeForge opens the view you were in on its overview. Notifications, search, Home and Viby still go straight to the item.
+- Opening **Runs** no longer marks the first run as reviewed. Choose **Review** on its overview to start.
+- Chat's message box puts the engine on its own line in a narrow window.
+
 ## [3.38.0] - 2026-12-18
 
 ### Added
@@ -1933,7 +1946,8 @@ curl -fsSL https://vibe-forge.net/install | bash
 
 The installer now installs the newest release rather than the latest commit.
 
-[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.38.0...HEAD
+[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.39.0...HEAD
+[3.39.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.39.0
 [3.38.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.38.0
 [3.37.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.37.0
 [3.36.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.36.0

@@ -252,7 +252,8 @@ export class App {
     const deadline = Date.now() + 15_000;
     let url: string | undefined;
     while (!url) {
-      url = this.output.match(/Debugger listening on (ws:\/\/\S+)/)?.[1];
+      // The last one: after a restart the output still holds the address of the process that is gone.
+      url = [...this.output.matchAll(/Debugger listening on (ws:\/\/\S+)/g)].at(-1)?.[1];
       if (url) break;
       if (Date.now() > deadline) throw new Error("The main process's inspector never said where it listens.");
       await sleep(50);

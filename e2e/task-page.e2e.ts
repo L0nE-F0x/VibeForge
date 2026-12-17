@@ -42,9 +42,9 @@ test("a task from New task to Done, on its own page", async () => {
   await app.call("workspaces.add", repo);
   await app.call("agents.save", { name: "Ember", brief: "Builds things.", engine: "claude", places: [repo] });
 
-  // New task opens a blank page; nothing can be created without a title.
+  // Before the first task, the button is on the welcome screen. It opens a blank page; nothing can be created without a title.
   await app.go("Tasks");
-  await app.click({ name: "New task", role: "button", within: ".page-head" });
+  await app.click({ name: "New task", role: "button", within: ".welcome" });
   await app.waitFor(`document.activeElement?.matches(".brief-title")`, { what: "the title box, ready to type" });
   expect(await app.eval(`[...document.querySelectorAll(".page-head .btn")].filter((b) => /Create/.test(b.innerText)).every((b) => b.disabled)`)).toBe(true);
   await app.type("Add save slots");

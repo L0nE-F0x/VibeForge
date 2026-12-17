@@ -1,4 +1,4 @@
-import { PanelLeftClose, PanelLeftOpen } from "lucide-react";
+import { PanelLeftClose, PanelLeftOpen, type LucideIcon } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useT } from "../i18n/index.js";
 import { markKeyboardNavigation, pushOverlay } from "../overlays.js";
@@ -148,9 +148,29 @@ function save(id: string, state: PanelState): void {
   }
 }
 
+/** The way back to a view's overview (components/Welcome.tsx) from something opened in it. */
+export interface Overview {
+  /** On screen now: nothing in the view is open. */
+  shown: boolean;
+  go: () => void;
+  /** The collapsed strip's button for it. Left out where the strip has one of its own (Chat's New chat, the Tasks board). */
+  icon?: LucideIcon;
+}
+
+/** A view's name in its header, which leads back to its overview. */
+export function ViewTitle({ title, overview }: { title: ReactNode; overview: Overview }) {
+  const t = useT();
+  return (
+    <button type="button" className="view-title truncate" aria-current={overview.shown || undefined} onClick={overview.go} {...tipProps(overview.shown ? undefined : t("panel.overview"))}>
+      {title}
+    </button>
+  );
+}
+
 export function SidePanel({
   id,
   title,
+  overview,
   actions,
   children,
   strip,
@@ -164,6 +184,7 @@ export function SidePanel({
 }: {
   id: string;
   title: ReactNode;
+  overview?: Overview;
   /** The header's controls name the list well enough (Runs' Review/Live/All): the title is for screen readers only. */
   quietTitle?: boolean;
   actions?: ReactNode;
@@ -307,12 +328,20 @@ export function SidePanel({
               onClick={() => (narrow ? setFloating(true) : update({ collapsed: false }))}
             />
           </div>
-          <div className="list-strip">{strip}</div>
+          <div className="list-strip">
+            {overview?.icon && (
+              <StripItem label={t("panel.overview")} selected={overview.shown} onClick={overview.go}>
+                <overview.icon size={16} />
+              </StripItem>
+            )}
+            {strip}
+          </div>
         </>
       ) : (
         <>
           <div className="list-head">
-            <h2 className={quietTitle ? "visually-hidden" : "grow truncate"}>{title}</h2>
+            <h2 className={quietTitle ? "visually-hidden" : "grow truncate"}>{overview && !quietTitle ? <ViewTitle title={title} overview={overview} /> : title}</h2>
+            {quietTitle && overview?.icon && <Button variant="ghost" size="sm" icon={overview.icon} tip={t("panel.overview")} aria-current={overview.shown || undefined} onClick={overview.go} />}
             {quietTitle ? <span className="grow hstack">{actions}</span> : actions}
             <Button
               variant="ghost"

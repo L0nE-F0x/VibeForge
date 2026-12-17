@@ -109,9 +109,11 @@ test("twenty routines, one failed result, correct pause and bulk actions, and in
   });
   const audit = await save("Audit links");
   await app.go("Routines");
-  await app.waitFor(async () => (await app.text(".routine-detail")).includes("Inspect Audit links"), { what: "one schedule selected" });
+  await app.waitFor('!!document.querySelector(".routine-layout > .welcome") && !document.querySelector(".routine-detail")', { what: "no schedule opened by itself" });
   for (let i = 1; i <= 19; i++) await save("Check " + i);
   await app.waitFor('document.querySelectorAll(".routine-row").length === 20', { what: "twenty schedules" });
+  await app.click({ name: /Audit links/, within: ".routine-list" });
+  await app.waitFor(async () => (await app.text(".routine-detail")).includes("Inspect Audit links"), { what: "the schedule picked" });
   await app.eval('document.querySelector(".routine-pick").focus()');
   await app.key("ArrowDown");
   await app.waitFor('document.querySelector(".routine-detail .routine-prompt")?.innerText === "Inspect Check 1"', { what: "next routine by keyboard" });
@@ -162,6 +164,7 @@ test("resume keeps a shell and its output across compact chats, skill assignment
   await app.terminal(shell.ptyId).waitForText("BEFORE-21");
   await app.go("Agents");
   await app.waitFor('document.querySelector(".agent-specialty")?.innerText.includes("Review keyboard access")', { what: "the agent's specialty" });
+  await app.click({ name: /Arden/, within: ".list-scroll" });
   await resize(app, 520, 580);
   await app.waitFor('!!document.querySelector(".chat-picker")', { what: "the compact chat menu" });
   const fits = 'document.querySelector(".stage").scrollWidth <= document.querySelector(".stage").clientWidth';
@@ -171,6 +174,8 @@ test("resume keeps a shell and its output across compact chats, skill assignment
   await app.click({ name: /Look at the links/, within: ".sheet .list-scroll" });
   await app.waitFor('!document.querySelector(".sheet") && document.querySelector(".chat-picker")?.innerText.includes("Look at the links")', { what: "the named chat" });
   await app.go("Skills");
+  await app.waitFor(`${fits} && !!document.querySelector(".welcome")`, { what: "the Skills overview within the tile" });
+  await app.click({ name: "Check links", within: ".list-strip" });
   await app.waitFor(`${fits} && document.querySelector(".skill-assignments")?.offsetWidth > 100`, { what: "the skill and its assignments within the tile" });
   await app.click({ name: /Installed on.*Arden/, within: ".page-head" });
   await app.waitFor('document.activeElement?.classList.contains("section-title")', { what: "focus on Installed on" });

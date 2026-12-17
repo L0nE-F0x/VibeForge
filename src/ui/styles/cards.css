@@ -231,6 +231,48 @@
   justify-content: center;
 }
 
+/* Nothing chosen yet: what the view is for, its main action and a few shortcuts (components/Welcome.tsx). */
+.welcome {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  overflow: auto;
+}
+
+/* In the middle while it fits, and scrolled from its top when it doesn't. */
+.welcome-inner {
+  width: min(600px, 100%);
+  margin: auto;
+  padding: 28px 24px 8vh;
+}
+
+.welcome .empty {
+  padding: 0 0 8px;
+}
+
+.welcome .empty p {
+  max-width: 500px;
+  text-wrap: pretty;
+}
+
+.welcome-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+}
+
+.welcome-list .section-title {
+  margin: 20px 0 2px;
+  color: var(--fg-2);
+}
+
+/* As wide as the message box above it. */
+.session-start > .welcome-list {
+  width: min(760px, 100%);
+}
+
 .notice {
   display: flex;
   align-items: flex-start;
@@ -430,7 +472,8 @@
 
 /* With the chat list in a picker, the composer fits beside just one collapsed strip. */
 .stage > .skills-view,
-.stage > .agents-view:has(.chat-picker) {
+.stage > .agents-view:has(.chat-picker),
+.stage > .split-list:has(> .welcome, .session-start) {
   --screen-floor: 440px;
 }
 

@@ -1,19 +1,21 @@
 import { Users, Plus, RefreshCw, Save, Sparkles, Trash2 } from "lucide-react";
 import { LibraryConflicts, SyncMark, SyncSwitch, useLibrary, useSyncReady } from "../components/LibrarySync.js";
-import { useEffect, useRef } from "react";
-import type { Skill } from "../../shared/api.js";
+import { useRef } from "react";
+import type { Agent, Skill } from "../../shared/api.js";
 import { call, useAgents, useSkills } from "../api.js";
 import { activeFilterLabels, ListBar, NoMatch, PickMark, useList, type ListLabels, type ListRules } from "../components/ListTools.js";
 import { tipProps } from "../components/Tooltip.js";
 import { SidePanel, StripItem, useNarrowStage } from "../components/SidePanel.js";
 import { LoadFailed, UnreadableFiles, useUnreadableOf } from "../components/LoadState.js";
-import { forgetDraft, useDraftState } from "../drafts.js";
-import { Button, Empty, Field, Input, Notice, SecretNote, TextArea, Toggle } from "../components/ui.js";
+import { forgetDraft, readDraft, seedDraft, useDraftState } from "../drafts.js";
+import { Welcome, WelcomeList, WelcomeRow } from "../components/Welcome.js";
+import { Button, Field, Input, Notice, SecretNote, TextArea, Toggle } from "../components/ui.js";
 import { matchesQuery, nameOrder, type ListSpec } from "../list-view.js";
 import { deleteEach, useAction, useDeleted, useDeletedMany, useDropMissing, useNav, useToast, type Route } from "../state.js";
 import { SaveState, useAutosave, useSaveShortcut } from "./Agents.js";
 import { shortcutKeys } from "../shortcuts.js";
-import { useT } from "../i18n/index.js";
+import { Rich } from "../i18n/Rich.js";
+import { useT, type Translator } from "../i18n/index.js";
 
 const TEMPLATE = `## When
 Use this when …
@@ -28,13 +30,31 @@ Use this when …
 - Anything that pushes, publishes, deletes, spends or sends.
 `;
 
+const NEW_SKILL_DRAFT = "skill:new";
+/** Skills to start from when there are none: opened as a new skill, to change before it is created. */
+const IDEAS = ["notes", "review", "bug"] as const;
+type SkillIdea = (typeof IDEAS)[number];
+const IDEA_NAME: Record<SkillIdea, string> = { notes: "release-notes", review: "code-review", bug: "bug-report" };
+
+function ideaForm(t: Translator, id: SkillIdea): { name: string; description: string; body: string } {
+  return { name: IDEA_NAME[id], description: t(`welcome.skills.idea.${id}.description`), body: t(`welcome.skills.idea.${id}.body`) };
+}
+
+/** Whether an unsaved new skill holds anything the person wrote: more than the outline, or an idea left as it was. */
+function ownSkillDraft(t: Translator): boolean {
+  const draft = readDraft<{ name: string; description: string; body: string }>(NEW_SKILL_DRAFT);
+  if (!draft) return false;
+  const same = (from: { name: string; description: string; body: string }) => draft.name === from.name && draft.description === from.description && draft.body === from.body;
+  return !same({ name: "", description: "", body: TEMPLATE }) && !IDEAS.some((id) => same(ideaForm(t, id)));
+}
+
 type SkillFilter = "used" | "unused" | "undescribed";
 type SkillSort = "name" | "agents";
 const SKILL_LIST: ListSpec<SkillFilter, SkillSort> = { key: "skills", filters: ["used", "unused", "undescribed"], sorts: ["name", "agents"], defaultSort: "name" };
 
 export function SkillsView({ route }: { route: Extract<Route, { view: "skills" }> }) {
   const t = useT();
-  const { go, replace } = useNav();
+  const { go } = useNav();
   const deleted = useDeleted();
   const deletedMany = useDeletedMany();
   const skills = useSkills();
@@ -48,10 +68,6 @@ export function SkillsView({ route }: { route: Extract<Route, { view: "skills" }
   // A list that couldn't be read says so, and isn't taken for "no skills" (nor drops the one asked for).
   const unreadable = skills.error !== null && skills.data === undefined;
   useDropMissing(skills.loaded && !unreadable, Boolean(route.skillId) && !creating && !selected, { view: "skills" });
-
-  useEffect(() => {
-    if (!route.skillId && list.length) replace({ view: "skills", skillId: list[0].id });
-  }, [route.skillId, list, replace]);
 
   // ------------------------------------------------ search, filter, sort, select
   const usedBy = (skill: Skill) => agents.filter((agent) => agent.skills.includes(skill.id)).length;
@@ -73,10 +89,7 @@ export function SkillsView({ route }: { route: Extract<Route, { view: "skills" }
     const picked = selection.picked;
     if (!picked.length) return;
     const { gone, deleted: undo, error } = await deleteEach(picked, (skill) => call("skills.delete", skill.id));
-    if (selected && gone.includes(selected)) {
-      const left = view.shown.find((skill) => !gone.includes(skill)) ?? list.find((skill) => !gone.includes(skill));
-      go(left ? { view: "skills", skillId: left.id } : { view: "skills" });
-    }
+    if (selected && gone.includes(selected)) go({ view: "skills" });
     if (gone.length === 1) deleted(t("skills.deleted", { name: gone[0].name }), undo[0]);
     else deletedMany(t.count("skills.deletedMany", gone.length), undo);
     if (error) throw error;
@@ -87,21 +100,32 @@ export function SkillsView({ route }: { route: Extract<Route, { view: "skills" }
     for (const skill of selection.picked) if (Boolean(library?.skills[skill.id]?.on) === pickedSync) await call("sync.setSkill", skill.id, !pickedSync);
   }, t("library.setFailed"));
 
+  const startNew = () => {
+    // An idea looked at and left as it was isn't a draft worth coming back to.
+    if (!ownSkillDraft(t)) forgetDraft(NEW_SKILL_DRAFT);
+    go({ view: "skills", skillId: "new" });
+  };
+  const startFrom = (idea: SkillIdea) => {
+    seedDraft(NEW_SKILL_DRAFT, ideaForm(t, idea));
+    go({ view: "skills", skillId: "new" });
+  };
+
   return (
     <div className="view split-list skills-view">
       <SidePanel
         id="skills"
         title={t("skills.title")}
+        overview={{ icon: Sparkles, shown: !route.skillId, go: () => go({ view: "skills" }) }}
         actions={
           <>
-            <Button size="sm" icon={Plus} onClick={() => go({ view: "skills", skillId: "new" })}>
+            <Button size="sm" icon={Plus} onClick={startNew}>
               {t("common.new")}
             </Button>
           </>
         }
         strip={
           <>
-            <StripItem label={t("skills.new")} onClick={() => go({ view: "skills", skillId: "new" })}>
+            <StripItem label={t("skills.new")} onClick={startNew}>
               <Plus size={16} />
             </StripItem>
             {view.ordered.map((skill) => (
@@ -156,20 +180,54 @@ export function SkillsView({ route }: { route: Extract<Route, { view: "skills" }
       </SidePanel>
       {creating || selected ? (
         <SkillEditor key={selected?.id ?? "new"} skill={creating ? null : selected} />
-      ) : unreadable ? null : (
-        <Empty
-          icon={Sparkles}
-          title={t("skills.empty.title")}
-          actions={
-            <Button variant="primary" icon={Plus} onClick={() => go({ view: "skills", skillId: "new" })}>
-              {t("skills.write")}
-            </Button>
-          }
-        >
-          {t("skills.empty.body")}
-        </Empty>
+      ) : route.skillId || !skills.loaded || unreadable ? null : (
+        <SkillsWelcome skills={list} agents={agents} onNew={startNew} onIdea={startFrom} />
       )}
     </div>
+  );
+}
+
+/** Skills with none of them open: the ones no agent has, the ones most agents have, or a few to start from when there are none. */
+function SkillsWelcome({ skills, agents, onNew, onIdea }: { skills: Skill[]; agents: Agent[]; onNew: () => void; onIdea: (idea: SkillIdea) => void }) {
+  const t = useT();
+  const { go } = useNav();
+  const collator = nameOrder(t.language);
+  const byName = [...skills].sort((a, b) => collator.compare(a.name, b.name));
+  const on = (skill: Skill) => agents.filter((agent) => agent.skills.includes(skill.id));
+  const kept = ownSkillDraft(t);
+  const open = (skill: Skill) => go({ view: "skills", skillId: skill.id });
+  return (
+    <Welcome
+      icon={Sparkles}
+      title={t("welcome.skills.title")}
+      body={<Rich text={t("welcome.skills.body")} />}
+      actions={
+        <Button variant="primary" icon={Plus} onClick={onNew}>
+          {kept ? t("welcome.continueDraft") : t("skills.write")}
+        </Button>
+      }
+    >
+      {skills.length === 0 && !kept && (
+        <WelcomeList
+          title={t("welcome.ideas")}
+          items={IDEAS}
+          row={(id) => <WelcomeRow key={id} icon={<Sparkles size={14} className="accent-text" />} title={IDEA_NAME[id]} meta={t(`welcome.skills.idea.${id}.description`)} onClick={() => onIdea(id)} />}
+        />
+      )}
+      {/* With no agents, every skill is on none of them and saying so helps nobody. */}
+      {agents.length > 0 && (
+        <WelcomeList
+          title={t("welcome.skills.unused")}
+          items={byName.filter((skill) => on(skill).length === 0)}
+          row={(skill) => <WelcomeRow key={skill.id} icon={<Sparkles size={14} className="accent-text" />} title={skill.name} meta={skill.description || t("common.noDescription")} onClick={() => open(skill)} />}
+        />
+      )}
+      <WelcomeList
+        title={t("welcome.skills.used")}
+        items={byName.filter((skill) => on(skill).length > 0).sort((a, b) => on(b).length - on(a).length)}
+        row={(skill) => <WelcomeRow key={skill.id} icon={<Sparkles size={14} className="accent-text" />} title={skill.name} meta={on(skill).map((agent) => agent.name).join(", ")} onClick={() => open(skill)} />}
+      />
+    </Welcome>
   );
 }
 
@@ -178,9 +236,8 @@ function SkillEditor({ skill }: { skill: Skill | null }) {
   const { go } = useNav();
   const { push } = useToast();
   const deleted = useDeleted();
-  const skills = useSkills();
   const agents = useAgents().data ?? [];
-  const [form, setForm] = useDraftState(skill ? `skill:${skill.id}` : "skill:new", {
+  const [form, setForm] = useDraftState(skill ? `skill:${skill.id}` : NEW_SKILL_DRAFT, {
     name: skill?.name ?? "",
     description: skill?.description ?? "",
     body: skill?.body ?? TEMPLATE,
@@ -196,7 +253,7 @@ function SkillEditor({ skill }: { skill: Skill | null }) {
     const saved = await call("skills.save", { id: skill?.id, name: name.trim(), description, body });
     if (!skill) {
       push("success", t("skills.created"), t("skills.savedBody"));
-      forgetDraft("skill:new");
+      forgetDraft(NEW_SKILL_DRAFT);
       go({ view: "skills", skillId: saved.id });
     }
   }, t("skills.saveFailed"));
@@ -207,9 +264,7 @@ function SkillEditor({ skill }: { skill: Skill | null }) {
     if (!skill) return;
     cancelAutosave();
     const result = await call("skills.delete", skill.id);
-    // Straight to one that is left: the list hasn't reloaded yet, so "the first one" would be this one.
-    const next = (skills.data ?? []).find((item) => item.id !== skill.id);
-    go(next ? { view: "skills", skillId: next.id } : { view: "skills" });
+    go({ view: "skills" });
     deleted(t("skills.deleted", { name: skill.name }), result);
   }, t("skills.deleteFailed"));
   const narrow = useNarrowStage();

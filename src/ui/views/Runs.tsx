@@ -1,4 +1,4 @@
-import { CheckCheck, Eye, EyeOff, History, Square } from "lucide-react";
+import { CheckCheck, Eye, EyeOff, History, MessagesSquare, Square, SquareTerminal } from "lucide-react";
 import { Fragment, useEffect, useRef, useState } from "react";
 import type { RunView } from "../../shared/api.js";
 import { dayHeading, dayKey } from "../../shared/text.js";
@@ -7,12 +7,14 @@ import { activeFilterLabels, ListBar, NoMatch, useListOver, useListView, type Li
 import { ORIGIN_KEY, RunDetail } from "../components/RunDetail.js";
 import { SidePanel, StripItem } from "../components/SidePanel.js";
 import { LoadFailed } from "../components/LoadState.js";
-import { Button, Empty, RunMark, runOutcome, Segmented, Skeleton } from "../components/ui.js";
+import { Welcome, WelcomeList } from "../components/Welcome.js";
+import { Button, RunMark, runOutcome, Segmented, Skeleton } from "../components/ui.js";
 import { matchesQuery, nameOrder, runWentWrong, timeOf, type ListSpec } from "../list-view.js";
 import { useAction, useConfirm, useNav, type Route, type RunFilter } from "../state.js";
 import { markKeyboardNavigation } from "../overlays.js";
-import { isShortcut } from "../shortcuts.js";
+import { isShortcut, shortcutKeys } from "../shortcuts.js";
 import { RunRow, runLabel } from "./Home.js";
+import { Rich } from "../i18n/Rich.js";
 import { useT } from "../i18n/index.js";
 
 type RunFacet = "unread" | "changes" | "failed";
@@ -133,12 +135,6 @@ export function RunsView({ route }: { route: Extract<Route, { view: "runs" }> })
     if (now.mounted && now.filter === "review" && now.selected === from) replace({ view: "runs", filter: "review" });
   }, t("runs.markAllFailed"));
 
-  // Coming to review: the first run waiting is already open.
-  const first = filter === "review" && loaded && !selected ? shownRuns[0]?.id : undefined;
-  useEffect(() => {
-    if (first) replace({ view: "runs", runId: first, filter: "review" });
-  }, [first, replace]);
-
   // The run after this one in the list, or before it at the end of the list.
   const at = shownRuns.findIndex((run) => run.id === selected);
   const step = (by: number) => {
@@ -178,6 +174,7 @@ export function RunsView({ route }: { route: Extract<Route, { view: "runs" }> })
       <SidePanel
         id="runs"
         title={t("runs.title")}
+        overview={{ icon: History, shown: !selected, go: () => go({ view: "runs", filter }) }}
         quietTitle
         actions={
           <>
@@ -272,11 +269,50 @@ export function RunsView({ route }: { route: Extract<Route, { view: "runs" }> })
           onPrev={prevWaiting && prevWaiting.id !== nextWaiting?.id ? () => go({ view: "runs", runId: prevWaiting.id, filter }) : undefined}
           onNext={nextWaiting ? () => go({ view: "runs", runId: nextWaiting.id, filter }) : undefined}
         />
-      ) : (
-        <Empty icon={History} title={t("runs.empty.title")}>
-          {t("runs.empty.body")}
-        </Empty>
+      ) : !all.data || !inbox.data ? null : (
+        <RunsWelcome runs={all.data} waiting={inbox.data} filter={filter} first={filter === "review" ? shownRuns.find((run) => !run.openedAt)?.id : undefined} onShowAll={() => setFilter("all")} />
       )}
     </div>
+  );
+}
+
+/** Runs with none of them open: start reviewing, what is running, and what went wrong or ran last. */
+function RunsWelcome({ runs, waiting, filter, first, onShowAll }: { runs: RunView[]; waiting: RunView[]; filter: RunFilter; first?: string; onShowAll: () => void }) {
+  const t = useT();
+  const { go } = useNav();
+  const newest = [...waiting].sort((a, b) => b.startedAt.localeCompare(a.startedAt));
+  // The one at the top of the list as it is sorted and filtered there, else the newest.
+  const start = first ?? newest[0]?.id;
+  const open = (run: RunView, where: RunFilter) => go({ view: "runs", runId: run.id, filter: where });
+  return (
+    <Welcome
+      icon={History}
+      title={t("welcome.runs.title")}
+      body={<Rich text={t(runs.length ? "welcome.runs.body" : "welcome.runs.none")} />}
+      actions={
+        start ? (
+          <Button variant="primary" icon={Eye} kbd={filter === "review" ? shortcutKeys("runs.next") : undefined} tip={t("welcome.runs.reviewTip")} onClick={() => go({ view: "runs", runId: start, filter: "review" })}>
+            {t.count("welcome.runs.review", waiting.length)}
+          </Button>
+        ) : runs.length === 0 ? (
+          <>
+            <Button variant="primary" icon={SquareTerminal} onClick={() => go({ view: "code" })}>
+              {t("welcome.runs.code")}
+            </Button>
+            <Button icon={MessagesSquare} onClick={() => go({ view: "chat" })}>
+              {t("home.setup.chat.go")}
+            </Button>
+          </>
+        ) : filter !== "all" ? (
+          <Button icon={History} onClick={onShowAll}>
+            {t("welcome.runs.showAll")}
+          </Button>
+        ) : undefined
+      }
+    >
+      <WelcomeList title={t("home.live.title")} items={runs.filter((run) => run.live)} row={(run) => <RunRow key={run.id} run={run} compact onClick={() => open(run, "live")} />} />
+      <WelcomeList title={t("runs.filter.failed")} items={newest.filter(runWentWrong)} row={(run) => <RunRow key={run.id} run={run} compact onClick={() => open(run, "review")} />} />
+      {waiting.length === 0 && <WelcomeList title={t("agents.recent")} items={runs.filter((run) => !run.live)} row={(run) => <RunRow key={run.id} run={run} compact onClick={() => open(run, "all")} />} />}
+    </Welcome>
   );
 }

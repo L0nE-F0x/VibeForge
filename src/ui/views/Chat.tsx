@@ -7,9 +7,11 @@ import { activeFilterLabels, NoMatch, PickMark } from "../components/ListTools.j
 import { SessionPane } from "../components/Session.js";
 import { SidePanel, StripItem } from "../components/SidePanel.js";
 import { LoadFailed } from "../components/LoadState.js";
+import { WelcomeList, WelcomeRow } from "../components/Welcome.js";
 import { Button, Chip, Input, ShortAgo, Skeleton } from "../components/ui.js";
 import { useShownPath } from "../privacy.js";
 import { tipProps } from "../components/Tooltip.js";
+import { timeOf } from "../list-view.js";
 import { useAction, useConfirm, useDeleted, useDropMissing, useNav, type Route } from "../state.js";
 import { EngineSelect } from "./Agents.js";
 import { CHAT_LIST, useChatList } from "./chat-list.js";
@@ -79,12 +81,15 @@ export function ChatView({ route }: { route: Extract<Route, { view: "chat" }> })
   }, t("chat.engineFailed"));
 
   const engineLabel = (id: string) => engines.find((item) => item.id === id)?.label ?? id;
+  const asks = (item: Chat) => waiting(item.id);
+  const recent = [...all].sort((a, b) => Number(asks(b)) - Number(asks(a)) || Number(b.live) - Number(a.live) || timeOf(b.updatedAt) - timeOf(a.updatedAt));
 
   return (
     <div className="view split-list">
       <SidePanel
         id="chat"
         title={t("chat.title")}
+        overview={{ shown: !route.chatId, go: () => go({ view: "chat" }) }}
         actions={
           <>
             <Button size="sm" icon={MessageSquarePlus} onClick={() => go({ view: "chat" })}>
@@ -230,6 +235,25 @@ export function ChatView({ route }: { route: Extract<Route, { view: "chat" }> })
             // Claude Code's folder-trust question is worth a sentence only when it's the one picked.
             body: (chat?.engine ?? engine) === "claude" ? `${t("chat.empty.body")} ${t("chat.empty.claudeTrust")}` : t("chat.empty.body"),
           }}
+          below={
+            !chat && (
+              <WelcomeList
+                title={t("welcome.recent")}
+                items={recent}
+                row={(item) => (
+                  <WelcomeRow
+                    key={item.id}
+                    icon={<span className={`dot ${item.live ? "running" : item.lastRun?.status ?? ""}`} />}
+                    title={item.title}
+                    meta={asks(item) ? `${engineLabel(item.engine)} · ${t("status.question")}` : item.live ? `${engineLabel(item.engine)} · ${t("session.live")}` : engineLabel(item.engine)}
+                    end={<ShortAgo iso={item.updatedAt} />}
+                    wants={Boolean(asks(item))}
+                    onClick={() => go({ view: "chat", chatId: item.id })}
+                  />
+                )}
+              />
+            )
+          }
         />
       </div>
     </div>

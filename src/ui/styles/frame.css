@@ -318,6 +318,28 @@
   letter-spacing: -0.01em;
 }
 
+/* The view's name leads back to its overview. */
+.view-title {
+  max-width: 100%;
+  padding: 3px 7px;
+  margin: 0 -7px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.view-title:hover:not([aria-current]) {
+  background: var(--hover-fill);
+}
+
+.view-title[aria-current] {
+  cursor: default;
+}
+
 .list-scroll {
   flex: 1;
   min-height: 0;

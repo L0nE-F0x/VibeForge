@@ -5,6 +5,8 @@
 import { expect, test } from "vitest";
 import { launchApp } from "./driver/app.js";
 
+/** A welcome screen on the page. Code keeps its own while another view is open, hidden. */
+const shownWelcome = `[...document.querySelectorAll(".stage .welcome")].some((node) => node.offsetParent !== null)`;
 const REASON = "EACCES: permission denied, scandir '/home/someone/.config/vibeforge/agents'";
 
 test("agents and tasks that can't be read say so, keep what's there, and come back with Try again", async () => {
@@ -21,16 +23,19 @@ test("agents and tasks that can't be read say so, keep what's there, and come ba
   expect(agents).toContain(REASON);
   expect(agents).toContain("This doesn't mean there's nothing here");
   expect(agents).not.toContain("No agents yet");
+  // Nor does the welcome screen offer to make a first one.
+  expect(await app.eval(shownWelcome)).toBe(false);
 
   await app.go("Tasks");
   await app.waitFor(`[...document.querySelectorAll(".stage .load-failed")].some((n) => n.innerText.includes("Couldn't read your tasks."))`, { what: "the in-place error in Tasks" });
   expect(await app.text()).not.toContain("Nothing queued.");
+  expect(await app.eval(shownWelcome)).toBe(false);
 
-  // Readable again: Try again reads the board, and an empty one says so.
+  // Readable again: Try again reads the board, and an empty one says what it is for.
   await app.refuse([]);
   await app.click({ name: "Try again", role: "button", within: ".stage .load-failed" });
   await app.waitFor(`!document.querySelector(".stage .load-failed")`, { what: "the Tasks error to go" });
-  expect(await app.text()).toContain("Nothing queued.");
+  await app.waitFor(shownWelcome, { what: "the welcome screen of an empty board" });
 
   // Agents may still show its error, or may have read again on its own (the 30-second refresh):
   // either way, one press of its Try again, if it is there, brings Atlas back.

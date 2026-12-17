@@ -8,6 +8,7 @@ import type { TalkTarget } from "../components/TalkMenu.js";
 import { tipProps } from "../components/Tooltip.js";
 import { shellNumber } from "../components/WorkspaceState.js";
 import { Button, Empty } from "../components/ui.js";
+import { Welcome } from "../components/Welcome.js";
 import { cliCommand, START_CLI_EVENT, type StartCliDetail } from "../first-run.js";
 import { useT } from "../i18n/index.js";
 import { panesOf, type PaneNode } from "../pane-layout.js";
@@ -446,17 +447,16 @@ export function CodeView({ active, route }: { active: boolean; route: Extract<Ro
         />
 
         {!current ? (
-          <Empty
+          <Welcome
             icon={SquareTerminal}
             title={t("code.empty.title")}
+            body={t("code.empty.body")}
             actions={
               <Button variant="primary" icon={FolderPlus} onClick={() => void addWorkspace()}>
                 {t("code.empty.action")}
               </Button>
             }
-          >
-            {t("code.empty.body")}
-          </Empty>
+          />
         ) : (
           <div className="code-main">
             <div className="code-toolbar">
