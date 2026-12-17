@@ -53,6 +53,14 @@ export function startSchedules(
       });
   };
   timers.timeout(tick, 3000);
+  // Viby's reminders keep their own time from here on, and say what was missed while VibeForge was closed.
+  timers.timeout(() => {
+    try {
+      ctx.service?.orchestrator.reminders.look();
+    } catch (error) {
+      log.error(`Reminders: ${describeError(error)}`);
+    }
+  }, 3000);
   timers.interval(tick, TICK_MS);
   // Compress finished runs and apply Settings → Storage: shortly after start, then a few times a day.
   const upkeep = () =>

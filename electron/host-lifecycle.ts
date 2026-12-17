@@ -5,6 +5,7 @@ import { whichBin } from "../src/core/engines.js";
 import type { ComputerUseDriver } from "../src/core/computer-use.js";
 import { describeError } from "../src/core/log.js";
 import { PLAN_NAMES } from "../src/core/plans.js";
+import { alertWords } from "../src/shared/reminders.js";
 import type { DeskHost } from "../src/core/team-service.js";
 import { gitHead, snapshotGit } from "../src/core/vcs.js";
 import type { Dock } from "./dock.js";
@@ -76,6 +77,20 @@ export function deskHost(
     logWarn: (line) => log.warn(line),
     // The core speaks English; its notes are put in the window's language here.
     notify: (note) => notify({ ...note, body: words.coreText(note.body) }),
+    reminder: ({ reminder, workspace }) => {
+      const said = alertWords(reminder, new Date(), words.language, (key, vars) => words.say(key, vars));
+      if (ctx.service?.getSettings().notify) {
+        notify({
+          title: workspace ? `Viby · ${workspace}` : "Viby",
+          body: `${said.head}\n${said.asked}`,
+          route: { view: "orchestrator" },
+          onCard: true,
+          // The time itself, or a snooze they asked for: it stays until it is seen.
+          urgent: !reminder.alert?.lead,
+        });
+      }
+      return `${said.head}\n\n${said.asked}`;
+    },
     finished: (run) => send("run-finished", run),
     snapshotGit: (cwd, startHead) => snapshotGit(cwd, 5000, startHead),
     gitHead: (cwd) => gitHead(cwd),

@@ -740,7 +740,7 @@ const CAPTIONS = [
   ["Tasks", "Open a task to read what its agent said and which files it changed. Reply to ask for more, or review the changes and apply the files you tick."],
   ["Routines", "Audit links exited with an error. Select Build a release draft to check the target workspace and branch before applying a change."],
   ["Runs", "Open Audit links to see what went wrong. The end of the transcript points to two broken links. The full transcript and final screen are one tab away."],
-  ["Viby", "Claude Code can fix the links while Codex checks keyboard navigation in another copy. Edit the plan or choose Go. Call starts a voice conversation."],
+  ["Viby", "Claude Code can fix the links while Codex checks keyboard navigation in another copy. Edit the plan or choose Go. React to an answer to show Viby what you like. The bell counts down to your next reminder."],
 ];
 
 function setupTour() {

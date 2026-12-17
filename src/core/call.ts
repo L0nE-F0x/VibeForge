@@ -1,6 +1,6 @@
 import { requestBody } from "../shared/orchestrator-intent.js";
 import { answerForms, CANCEL_WORDS, GO_WORDS, plainWords } from "../shared/plan-answer.js";
-import type { OrchestratorTurn, PlanConfirmed, VibyWord } from "../shared/orchestrator.js";
+import { isAside, type OrchestratorTurn, type PlanConfirmed, type VibyWord } from "../shared/orchestrator.js";
 import { teammateSummary } from "../shared/orchestrator-intel.js";
 import { speakable } from "./replies.js";
 import { floatFrame, VAD_FRAME, VAD_FRAME_BYTES, VAD_FRAME_MS, type SpeechDetector } from "./vad.js";
@@ -538,14 +538,14 @@ export function answerTo(turns: readonly OrchestratorTurn[]): OrchestratorTurn |
   return (
     turns
       .slice(asked + 1)
-      .filter((turn) => turn.from === "vibeforge" && !turn.note)
+      .filter((turn) => turn.from === "vibeforge" && !isAside(turn))
       .at(-1) ?? null
   );
 }
 
 /** The plan that a spoken "go" or "cancel" answers: only when no newer non-note turn came after it. */
 export function waitingPlan(turns: readonly OrchestratorTurn[]): OrchestratorTurn | null {
-  const latest = turns.findLast((turn) => !turn.note);
+  const latest = turns.findLast((turn) => !isAside(turn));
   return latest?.plan === "waiting" ? latest : null;
 }
 
@@ -591,6 +591,8 @@ const aloud = (text: string) => text.replace(/\s+·\s+/g, ", ");
  */
 export function spokenWord(word: VibyWord, lines: WordLines, brief = false): string {
   if (word.kind === "hangup" || word.kind === "problem") return "";
+  // Its lines are said as sentences.
+  if (word.kind === "reminder") return word.text.replace(/([.!?…。！？])?\s*\n+\s*/g, (_match, end?: string) => `${end ?? "."} `);
   if (word.kind === "note") {
     const who = { engine: word.note.engine, workspace: aloud(word.note.workspace) };
     // Announce who spoke without reading arbitrary terminal text aloud.

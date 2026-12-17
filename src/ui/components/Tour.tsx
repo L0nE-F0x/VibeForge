@@ -1,4 +1,5 @@
 import {
+  BellRing,
   ArrowLeft,
   ArrowRight,
   Bot,
@@ -327,6 +328,15 @@ const FULL_STEPS: Step[] = [
     target: [".viby-composer-wrap", ".viby-view"],
     side: "top",
     icon: ImagePlus,
+  },
+  {
+    id: "reminders",
+    title: "tour.reminders.title",
+    body: "tour.reminders.body",
+    route: { view: "orchestrator" },
+    target: [".viby-top .reminder-pill", ".viby-top"],
+    side: "bottom",
+    icon: BellRing,
   },
   {
     id: "call",

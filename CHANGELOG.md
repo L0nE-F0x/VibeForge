@@ -6,6 +6,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+## [3.38.0] - 2026-12-18
+
+### Added
+
+- **Ask Viby to remind you.** Say *"let me know when we're getting close, two hours and one hour before"* or *"remind me in 40 minutes to check the build"*. When it's time, a card shows over any view with the project, when you asked and a live countdown, along with a desktop notification, a chime and a line from Viby (spoken on a call). Choose **Open project**, **Snooze**, **Got it** or **Done**. The card stays until you answer it, also after a restart.
+- **A bell at the top of Viby** counts down to your next reminder. Open it to see, change, finish or delete reminders, or to add one by hand.
+- **React to Viby's answers** with 👍 ❤️ 😂 😕 or 👎. Viby takes your reactions into account in later answers. After 😕 or 👎 you can say what it should do differently. **Viby memory** lists what it learned, and you can remove any of it.
+- On the phone page, react to Viby's answers and finish or snooze a reminder that has come due.
+
+### Changed
+
+- Viby is told the current date and time with each request.
+
 ## [3.37.0] - 2026-12-16
 
 ### Changed
@@ -1920,7 +1933,8 @@ curl -fsSL https://vibe-forge.net/install | bash
 
 The installer now installs the newest release rather than the latest commit.
 
-[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.37.0...HEAD
+[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.38.0...HEAD
+[3.38.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.38.0
 [3.37.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.37.0
 [3.36.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.36.0
 [3.35.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.35.0

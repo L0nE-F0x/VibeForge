@@ -81,6 +81,8 @@ export interface PhoneOrchestrator {
   activeThreadId?: string;
   threads?: OrchestratorThreadSummary[];
   hasMemory?: boolean;
+  /** Reminders whose time has come and that nobody has answered yet, for the buttons under Viby's word about them. */
+  ringing?: string[];
 }
 
 export interface PhoneOrchestratorInput {
@@ -123,6 +125,7 @@ export function buildPhoneOrchestrator(input: PhoneOrchestratorInput): PhoneOrch
       orchestrated: Boolean(item.orchestrated),
     })),
     copies: (input.view.copies ?? []).map((item) => ({ id: item.id, name: item.name, branch: item.branch, workspace: names.get(item.workspaceId) ?? item.workspaceId })),
+    reminders: (input.view.reminders ?? []).filter((item) => !item.doneAt).map(({ id, text, due, leads }) => ({ id, text, due, leads })),
     ...(input.agents ? { agents: input.agents } : {}),
     ...(input.skills ? { skills: input.skills } : {}),
     ...(input.tasks
@@ -166,6 +169,7 @@ export function buildPhoneOrchestrator(input: PhoneOrchestratorInput): PhoneOrch
       }),
     };
   });
+  const ringing = (input.view.reminders ?? []).filter((item) => item.alert && !item.doneAt).map((item) => item.id);
   // The Orchestrator's own first, then oldest first (TeamPanel on the desktop).
   const running = [...coding]
     .sort((a, b) => Number(Boolean(b.orchestrated)) - Number(Boolean(a.orchestrated)) || a.startedAt.localeCompare(b.startedAt))
@@ -201,6 +205,7 @@ export function buildPhoneOrchestrator(input: PhoneOrchestratorInput): PhoneOrch
     ...(input.view.activeThreadId ? { activeThreadId: input.view.activeThreadId } : {}),
     ...(input.view.threads?.length ? { threads: input.view.threads } : {}),
     ...(input.view.hasMemory ? { hasMemory: true } : {}),
+    ...(ringing.length ? { ringing } : {}),
   };
 }
 

@@ -31,7 +31,9 @@ import {
   isReadOnlyStep,
   keySequenceFor,
   lookingLine,
+  isAside,
   normalizeMemoryAction,
+  normalizeReminderAction,
   normalizeComputerAction,
   computerUseBlocked,
   parseComputerSurface,
@@ -80,6 +82,10 @@ import { VibyDiagnostics, formatDiagnosticsLogLine, type VibyTurnOutcome, type V
 import { inventoryQuestion, mayTryLocal, replacementCli } from "../../shared/orchestrator-reflex.js";
 import { discussionOnly, informationOnly, namedWorker, requestedWorker, strayWorker } from "../../shared/orchestrator-intent.js";
 import { planAnswer } from "../../shared/plan-answer.js";
+import { type ReactionRecord, type VibyReaction, isReaction, REACTION_NOTE_LIMIT } from "../../shared/reactions.js";
+import { alertWords, parseLeads, parseReminderTime, type VibyReminder } from "../../shared/reminders.js";
+import { cutText, fireTime } from "../../shared/text.js";
+import { fill } from "../companion-text.js";
 import { speakable } from "../replies.js";
 import { en } from "../../ui/i18n/en.js";
 import { findSherpa } from "../sherpa.js";
@@ -148,6 +154,7 @@ import {
   formatLiveUpdate,
   formatMemoryUpdate,
   formatSettingsUpdate,
+  formatTasteUpdate,
   hasCommit,
   isInside,
   libraryFingerprint,
@@ -155,6 +162,7 @@ import {
   liveSectionFingerprints,
   liveStateFingerprint,
   memoryFingerprint,
+  nowLine,
   oneLine,
   START_SIZE,
   tildify,
@@ -178,8 +186,10 @@ import {
 import { vibyLocalModel, vibyPlanner } from "../../shared/local.js";
 import { KEYRING_TOKEN_SENTINEL, SECURITY_ERRORS } from "../../shared/security.js";
 import { cleanWebUrl, isWebKeyService, normalizeWebAction, vibyWeb, webKeyFor } from "../../shared/web.js";
-import { forgetOldWebFindings, SeenAddresses, stillFromReading, visibleTurn, type ConversationTurn } from "./orchestrator-reading.js";
+import { forgetOldWebFindings, readLately, SeenAddresses, stillFromReading, visibleTurn, type ConversationTurn } from "./orchestrator-reading.js";
 import { hasClaudeSearchResult, plannerSearches, runWebStep, webHttp, type WebCliRunner, type WebHttp, type WebStepDeps } from "../web.js";
+import { readReactions, readTaste, saveReaction } from "./reactions.js";
+import { ReminderDesk } from "./reminders.js";
 import type { RoutineDesk } from "./routines.js";
 import type { RunDesk } from "./runs.js";
 import type { TaskDesk } from "./tasks.js";
@@ -202,6 +212,10 @@ const READ_KEEP = 20_000;
 const RECAP_TURNS = 6;
 /** Brief cache window for planner context snapshots; invalidated immediately on state-mutating change events. */
 const CONTEXT_TTL_MS = 1500;
+/** How long a snooze lasts when nobody said. */
+const SNOOZE_MS = 10 * 60_000;
+/** A reminder's time this recently gone was still ahead when the person asked. */
+const JUST_GONE_MS = 2 * 60_000;
 /** Maximum back-to-back lookup/inspect/web rounds Viby runs automatically before answering. */
 const MAX_INSPECT_ROUNDS = 6;
 /** Debounce delay before persisting thread snapshot copies on rapid turn/step updates. */
@@ -262,6 +276,8 @@ interface Conversation {
   libraryKey?: string;
   /** Viby durable memory (~/.config/vibeforge/viby.md) fingerprint from the previous turn. */
   memoryKey?: string;
+  /** Fingerprint of what the planner was told of the person's reactions. */
+  tasteKey?: string;
   turns: ConversationTurn[];
 }
 
@@ -494,6 +510,7 @@ export class OrchestratorDesk {
   private startingAsk = false;
   private activity: OrchestratorActivity | null = null;
   readonly diagnostics = new VibyDiagnostics();
+  readonly reminders: ReminderDesk;
   private runEpoch = 0;
   private readonly runningPlans = new Map<string, Promise<void>>();
   /** Models each planner listed, kept for this run of VibeForge. */
@@ -591,6 +608,12 @@ export class OrchestratorDesk {
       planner: () => this.crewPlanner(),
       draft: (text, signal, planner) => this.draftCrew(text, signal, planner),
     });
+    this.reminders = new ReminderDesk(core, {
+      rang: (reminder) => this.reminderRang(reminder),
+      changed: () => {
+        this.cachedContext = null;
+      },
+    });
     this.core.onChange((topics) => {
       if (topics.some((topic) => CONTEXT_INVALIDATING_TOPICS.has(topic))) {
         this.cachedContext = null;
@@ -628,6 +651,7 @@ export class OrchestratorDesk {
       ...(conv.settingsKey !== undefined ? { settingsKey: conv.settingsKey } : {}),
       ...(conv.libraryKey !== undefined ? { libraryKey: conv.libraryKey } : {}),
       ...(conv.memoryKey !== undefined ? { memoryKey: conv.memoryKey } : {}),
+      ...(conv.tasteKey !== undefined ? { tasteKey: conv.tasteKey } : {}),
       turns: conv.turns,
     };
   }
@@ -655,6 +679,7 @@ export class OrchestratorDesk {
       ...(typeof saved?.settingsKey === "string" ? { settingsKey: saved.settingsKey } : {}),
       ...(typeof saved?.libraryKey === "string" ? { libraryKey: saved.libraryKey } : {}),
       ...(typeof saved?.memoryKey === "string" ? { memoryKey: saved.memoryKey } : {}),
+      ...(typeof saved?.tasteKey === "string" ? { tasteKey: saved.tasteKey } : {}),
       turns,
     };
   }
@@ -828,6 +853,7 @@ export class OrchestratorDesk {
       activeThreadId: this.conversation.id,
       threads: listThreadSummaries(this.threadsDir, this.toSaved(this.conversation), this.threadSummaries),
       hasMemory: Boolean(boundedVibyMemory(this.core.options.configRoot)),
+      reminders: this.reminders.list(),
       ...(localContextWarning ? { localContextWarning } : {}),
     };
   }
@@ -858,6 +884,7 @@ export class OrchestratorDesk {
     }
     if (step.kind === "verify") return context.workspaces.find((item) => item.id === step.workspaceId)?.name || step.asked || step.prompt;
     if (step.kind === "memory") return step.asked || "Viby memory";
+    if (step.kind === "reminder") return step.prompt || step.asked;
     if (step.kind === "lookup") return step.asked || step.prompt;
     if (step.kind === "web") {
       if (step.action !== "fetch") return step.asked || step.prompt;
@@ -941,6 +968,18 @@ export class OrchestratorDesk {
   }
 
   /** A local inventory answer needs no Git probes, planner settings, or terminal text. */
+  /** The reminders still to come, the soonest first, as the planner and a step's checks take them. */
+  private remindersForPlan(workspaces: ReadonlyMap<string, string>): NonNullable<PlanContext["reminders"]> {
+    return this.reminders
+      .list()
+      .filter((item) => !item.doneAt)
+      .slice(0, 30)
+      .map((item) => {
+        const workspace = item.workspaceId && workspaces.get(item.workspaceId);
+        return { id: item.id, text: item.text, due: item.due, leads: item.leads, ...(workspace ? { workspace } : {}), ...(item.alert ? { showing: true } : {}) };
+      });
+  }
+
   private inventoryContext(kind: string): PlanContext {
     const ctx: PlanContext = { workspaces: [], engines: [], running: [] };
     try {
@@ -1019,7 +1058,10 @@ export class OrchestratorDesk {
     const all = this.core.store.readSettings();
     const availableThemes = this.listThemesCached();
     const projectsFolder = this.projectsFolder(all.orchestrator, workspacesRaw);
+    const reminders = this.remindersForPlan(names);
     return {
+      now: this.core.now().getTime(),
+      ...(reminders.length ? { reminders } : {}),
       workspaces,
       engines: listedEngines.map(engineForPlan),
       ...(defaultEngine ? { defaultEngine } : {}),
@@ -1236,6 +1278,8 @@ export class OrchestratorDesk {
     const defaultPick = this.core.effectiveDefaultEngine();
     const defaultEngine = defaultPick && availableById.get(defaultPick) ? defaultPick : undefined;
     const memory = boundedVibyMemory(this.core.options.configRoot);
+    const reminders = this.remindersForPlan(names);
+    const taste = readTaste(this.core.options.configRoot);
     const projectsFolder = this.projectsFolder(allSettings.orchestrator, workspacesRaw);
     return {
       workspaces,
@@ -1250,6 +1294,9 @@ export class OrchestratorDesk {
       ...(chats.length ? { chats } : {}),
       ...(runs.length ? { runs } : {}),
       ...(memory ? { memory } : {}),
+      ...(reminders.length ? { reminders } : {}),
+      ...(taste.length ? { taste } : {}),
+      now: this.core.now().getTime(),
       ...(unreadable.length ? { unreadable } : {}),
       projectsFolder,
       settings: this.buildSettingsContext(allSettings, rows, listedEngines, projectsFolder),
@@ -1531,7 +1578,7 @@ export class OrchestratorDesk {
     if (signal.aborted) return;
     contextMs = Date.now() - contextStartedAt;
     const history = this.conversation.turns.slice(0, -1);
-    const previous = history.findLast(t => !t.note);
+    const previous = history.findLast(t => !isAside(t));
     // A silent barge-in leaves the previous question without a reply. The interrupted CLI may
     // never have saved it. Keep it separate from this turn's words and approval decisions.
     const interrupted = previous?.from === "you" ? oneLine(previous.text, 1200) : "";
@@ -1550,6 +1597,7 @@ export class OrchestratorDesk {
     const currentLibrarySections = librarySectionFingerprints(context);
     const currentLibraryKey = libraryFingerprint(context);
     const currentMemoryKey = memoryFingerprint(context.memory ?? "");
+    const currentTasteKey = memoryFingerprint((context.taste ?? []).join("\n"));
     const switchedEngine = Boolean(this.conversation.engineId && this.conversation.engineId !== engineId);
     const plannerKind = engineId === LOCAL_ENGINE_ID ? "local" : brainKind(engine!.row);
     const workspacesChanged = Boolean(
@@ -1573,6 +1621,7 @@ export class OrchestratorDesk {
         settingsKey: currentSettingsKey,
         libraryKey: currentLibraryKey,
         memoryKey: currentMemoryKey,
+        tasteKey: currentTasteKey,
       };
     }
     const settingsChanged = Boolean(
@@ -1594,6 +1643,9 @@ export class OrchestratorDesk {
     const settingsLine = settingsChanged && context.settings ? formatSettingsUpdate(context.settings, this.lastSettingsLines) : "";
     const libraryLine = libraryChanged ? formatLibraryUpdate(context, this.lastLibrarySections) : "";
     const memoryLine = memoryChanged ? formatMemoryUpdate(context.memory ?? "") : "";
+    // A session from before reactions has no key: it is told of them once there are some.
+    const tasteChanged = this.conversation.begun && (this.conversation.tasteKey === undefined ? Boolean(context.taste?.length) : this.conversation.tasteKey !== currentTasteKey);
+    const tasteLine = tasteChanged ? formatTasteUpdate(context.taste ?? []) : "";
     const work = this.ensureWorkDir();
     // Codex reads the schema from a file (static, memoized once per instance).
     const schemaFile = plannerKind === "codex" ? this.ensurePlanSchemaFile(work) : path.join(work, "plan-schema.json");
@@ -1611,6 +1663,8 @@ export class OrchestratorDesk {
         return `${n.engine} in ${n.workspace} (${n.ptyId}) ${n.kind}${summary}`;
       });
     const notesLine = recentNotes.length ? `(Recent announcements you spoke: ${recentNotes.join("; ")}.)` : "";
+    const reminded = history.slice(lastUserIdx + 1).filter((t) => t.reminderId).slice(-3);
+    const remindedLine = reminded.length ? `(Reminders that just came up: ${reminded.map((t) => `${t.reminderId} ${JSON.stringify(oneLine(t.text, 160))}`).join("; ")}.)` : "";
     const lastResult = previous?.plan && previous.plan !== "waiting" && previous.steps?.length
       ? `(Most recent plan: ${previous.plan}. ${previous.steps
           .slice(-6)
@@ -1664,9 +1718,11 @@ export class OrchestratorDesk {
               liveLine,
             ]
           : [
+              nowLine(this.core.now()),
               here,
               recentFocus,
               notesLine,
+              remindedLine,
               lastResult,
               interrupted ? `(Previous unanswered request, interrupted: ${JSON.stringify(interrupted)}. Use only for a continuation or correction. The new message takes precedence.)` : "",
               worker && interrupted ? `(For this request the person selected ${worker.agentId ? `agent ${worker.agentId}` : `CLI ${worker.engineId}`}. Keep their planner and default settings.)` : "",
@@ -1678,6 +1734,7 @@ export class OrchestratorDesk {
               usesDelta ? settingsLine : "",
               usesDelta ? libraryLine : "",
               usesDelta ? memoryLine : "",
+              usesDelta ? tasteLine : "",
             ]
       )
         .filter(Boolean)
@@ -1845,6 +1902,7 @@ export class OrchestratorDesk {
     this.conversation.settingsKey = currentSettingsKey;
     this.conversation.libraryKey = currentLibraryKey;
     this.conversation.memoryKey = currentMemoryKey;
+    this.conversation.tasteKey = currentTasteKey;
     this.lastLiveSections = currentLiveSections;
     this.lastLibrarySections = currentLibrarySections;
     this.lastSettingsLines = context.settings ? formatSettingsRules(context.settings, { slim: true }) : null;
@@ -2296,7 +2354,7 @@ export class OrchestratorDesk {
   private recap(words: string): string {
     const said = this.conversation.turns
       .slice(0, -1)
-      .filter((turn) => turn.text && !turn.note)
+      .filter((turn) => turn.text && !isAside(turn))
       .slice(-RECAP_TURNS)
       .map((turn) => `${turn.from === "you" ? "The person" : "You"}: ${oneLine(turn.text, 400)}`);
     if (!said.length) return words;
@@ -2478,6 +2536,7 @@ export class OrchestratorDesk {
       ...(loaded.settingsKey !== undefined ? { settingsKey: loaded.settingsKey } : {}),
       ...(loaded.libraryKey !== undefined ? { libraryKey: loaded.libraryKey } : {}),
       ...(loaded.memoryKey !== undefined ? { memoryKey: loaded.memoryKey } : {}),
+      ...(loaded.tasteKey !== undefined ? { tasteKey: loaded.tasteKey } : {}),
       turns: loaded.turns,
     };
     this.save(true);
@@ -2542,7 +2601,7 @@ export class OrchestratorDesk {
     if (!trimmed || this.thinking || !mayTryLocal(trimmed)) return { handled: false };
     const startedAt = Date.now();
     const turns = this.conversation.turns;
-    const latestNonNote = turns.findLast((turn) => !turn.note);
+    const latestNonNote = turns.findLast((turn) => !isAside(turn));
     const anyWaiting = [...turns].reverse().find((turn) => turn.plan === "waiting" && turn.steps?.length);
     const waitingForWord = latestNonNote?.plan === "waiting" && latestNonNote.steps?.length ? latestNonNote : undefined;
     const explicitSlash = /^\/(?:go|cancel)(?:\s|$)/i.test(trimmed);
@@ -2593,6 +2652,11 @@ export class OrchestratorDesk {
       }
     }
     if (!reflex) return { handled: false };
+    // Found without looking at what is here; the reminder names the workspace in front.
+    if (reflex.kind === "steps" && reflex.tag === "remind") {
+      context = this.reflexContext();
+      reflex = resolveLocalReflex(trimmed, context, currentLooking, Boolean(waitingPlan)) ?? reflex;
+    }
     if (looking !== undefined) this.looking = looking;
     if (reflex.kind === "plan-go" && waitingPlan) {
       void this.run(waitingPlan.id).catch(() => undefined);
@@ -2670,7 +2734,8 @@ export class OrchestratorDesk {
     const trustHeld = reflex.tag === "trust" && mode !== "never" && !explicitTrust && isHighRiskStep(steps[0], context);
     const explicitSlashRemember = reflex.tag === "remember" && /^\/remember\s/i.test(trimmed) && mode !== "plan";
     const readsBeforeInput = reflex.tag === "computer" && steps.slice(0, -1).some(item => item.target.startsWith("label:"));
-    const fromReading = !steps.every(isReadOnlyStep) && stillFromReading(steps, trimmed, this.conversation.turns, isReadOnlyStep);
+    // A reminder taken word for word from what they just said owes nothing to a page read earlier.
+    const fromReading = reflex.tag !== "remind" && !steps.every(isReadOnlyStep) && stillFromReading(steps, trimmed, this.conversation.turns, isReadOnlyStep);
     const autoRuns =
       !trustHeld &&
       (steps.every(isReadOnlyStep) ||
@@ -2704,6 +2769,8 @@ export class OrchestratorDesk {
             ? (words?.reviewed ?? "Marked all runs reviewed.")
             : reflex.tag === "remember"
               ? (words?.remembered?.(reflex.label) ?? `Remembered in Viby memory: ${reflex.label}`)
+              : reflex.tag === "remind"
+                ? "Reminder set."
               : reflex.tag === "trust"
                 ? `Answered ${reflex.label}'s question.`
                 : reflex.tag === "routine-pause"
@@ -2778,7 +2845,7 @@ export class OrchestratorDesk {
       else answered.text = `Clicked “${reflex.label}”.`;
     } else if (reflex.tag === "read") {
       answered.text = steps[0].reply || `Read ${reflex.label}.`;
-    } else if (reflex.tag === "workbench" || reflex.tag === "settings" || reflex.tag === "routine") {
+    } else if (reflex.tag === "workbench" || reflex.tag === "settings" || reflex.tag === "routine" || reflex.tag === "remind") {
       answered.text = steps[0].result || reply;
     } else if (direct) answered.text = steps[0].result || `Started ${reflex.label}.`;
     const metric = {
@@ -2846,6 +2913,11 @@ export class OrchestratorDesk {
           clean.branch = branchFromPrompt(nextPrompt);
         }
       }
+    }
+    if (current.kind === "reminder" && clean.schedule) {
+      // Kept as a moment, like the planner's: "in 10 minutes" is from when it was typed.
+      const due = parseReminderTime(clean.schedule, this.core.now());
+      if (due) clean.schedule = due.toISOString();
     }
     const nextStep: OrchestratorStep = { ...current, ...clean };
     if (nextStep.kind === "settings") {
@@ -3379,6 +3451,10 @@ export class OrchestratorDesk {
       this.carryOutMemoryStep(step);
       return;
     }
+    if (step.kind === "reminder") {
+      this.carryOutReminderStep(turn, step);
+      return;
+    }
     if (step.kind === "computer") {
       const computer = this.computerFor(turn);
       if (!computer) throw new Error("Desktop computer control is not available on this display session.");
@@ -3746,6 +3822,137 @@ export class OrchestratorDesk {
     throw new Error(`Verification failed (${String(lastCode ?? "?")}): ${command}.`);
   }
 
+  private carryOutReminderStep(turn: OrchestratorTurn, step: OrchestratorStep): void {
+    const action = normalizeReminderAction(step.action, Boolean(step.target)) ?? "create";
+    const now = this.core.now();
+    const set = (due: Date) => {
+      step.schedule = due.toISOString();
+      step.result = `Reminder set for ${fireTime(step.schedule, "en", now.getTime())}.`;
+    };
+    if (action === "done") {
+      this.reminders.done(step.target);
+      step.result = "Reminder finished.";
+      return;
+    }
+    if (action === "delete") {
+      step.undo = this.reminders.remove(step.target).undo;
+      step.result = "Reminder deleted.";
+      return;
+    }
+    let due = step.schedule?.trim() ? parseReminderTime(step.schedule, now) : null;
+    // "In 20 seconds", said to a planner that took longer than that to answer, is now.
+    if (due && due <= now && now.getTime() - due.getTime() < JUST_GONE_MS) due = new Date(now.getTime() + 1000);
+    if (step.schedule?.trim() && !due) throw new Error("Pick a time that is still to come.");
+    if (action === "snooze") {
+      const until = due ?? new Date(now.getTime() + SNOOZE_MS);
+      this.reminders.snooze(step.target, until);
+      set(until);
+      return;
+    }
+    const leads = parseLeads(step.options);
+    if (!leads) throw new Error("Say how long before it to remind you, like 2h or 30 minutes.");
+    if (action === "edit") {
+      const changed = this.reminders.edit(step.target, {
+        ...(step.prompt.trim() ? { text: step.prompt } : {}),
+        ...(due ? { due } : {}),
+        ...(parseOptions(step.options).has("before") ? { leads } : {}),
+        ...(step.workspaceId ? { workspaceId: step.workspaceId } : {}),
+      });
+      set(new Date(changed.due));
+      return;
+    }
+    if (!due) throw new Error("Pick a time that is still to come.");
+    const made = this.reminders.create({
+      text: step.prompt,
+      due,
+      leads,
+      asked: oneLine(this.askedFor(turn), 300),
+      ...(step.workspaceId ? { workspaceId: step.workspaceId } : {}),
+      threadId: this.conversation.id,
+    });
+    step.target = made.id;
+    set(due);
+  }
+
+  /** A reminder made or changed by hand, in Viby's list. */
+  saveReminder(input: { id?: unknown; text?: unknown; due?: unknown; leads?: unknown; workspaceId?: unknown } | null | undefined): VibyReminder {
+    const due = new Date(String(input?.due ?? ""));
+    const picked = Array.isArray(input?.leads) ? input.leads.filter((lead): lead is number => typeof lead === "number" && lead >= 0) : [];
+    const leads = parseLeads(`before=${picked.map(Math.round).join(",")}`);
+    if (!leads) throw new Error("Say how long before it to remind you, like 2h or 30 minutes.");
+    const workspaceId = typeof input?.workspaceId === "string" && this.core.workspaceById(input.workspaceId) ? input.workspaceId : "";
+    const values = { text: String(input?.text ?? ""), due, leads, workspaceId };
+    return typeof input?.id === "string" && input.id ? this.reminders.edit(input.id, values) : this.reminders.create(values);
+  }
+
+  /** A reminder came due: said in the conversation and in a call, as well as on the desktop. */
+  private reminderRang(reminder: VibyReminder): void {
+    const workspace = (reminder.workspaceId && this.core.workspaceById(reminder.workspaceId)?.name) || null;
+    let text = "";
+    try {
+      text = this.core.options.host.reminder?.({ reminder, workspace }) ?? "";
+    } catch (error) {
+      this.core.options.host.logWarn?.(`Reminder notification: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    if (!text) {
+      const said = alertWords(reminder, this.core.now(), "en", (key, vars) => fill(en[key], vars));
+      text = `${said.head}\n\n${said.asked}`;
+    }
+    this.conversation.turns.push({ id: turnId(), at: this.core.now().toISOString(), from: "vibeforge", by: "Viby", text, reminderId: reminder.id });
+    this.save();
+    this.onCall?.({ kind: "reminder", text });
+  }
+
+  /**
+   * What the person thought of one of Viby's answers (null takes it back), with what they want
+   * instead if they said. Kept on the turn, and apart from it for the planner to learn from.
+   */
+  react(id: string, reaction: VibyReaction | null, note?: string): void {
+    if (reaction !== null && !isReaction(reaction)) throw new Error("That isn't one of the reactions.");
+    const turn = this.conversation.turns.find((item) => item.id === id && item.from === "vibeforge" && !item.note);
+    if (!turn) throw new Error("That answer is gone.");
+    const configRoot = this.core.options.configRoot;
+    if (reaction === null) {
+      saveReaction(configRoot, id, null);
+      delete turn.reaction;
+    } else {
+      const before = readReactions(configRoot).find((item) => item.turnId === id);
+      const wanted = note === undefined ? (before?.reaction === reaction ? before.note : undefined) : cutText(note.trim(), REACTION_NOTE_LIMIT) || undefined;
+      // An answer soon after Viby read a page or a file may repeat it, so its words aren't kept for the rules.
+      const fromReading = madeFromReading(turn) || readLately(this.conversation.turns.slice(0, this.conversation.turns.indexOf(turn) + 1));
+      const asked = turn.reminderId ? "" : oneLine(this.askedFor(turn), 200);
+      const did = [...new Set((turn.steps ?? []).filter((step) => step.state === "done").map((step) => step.kind))];
+      const record: ReactionRecord = {
+        turnId: id,
+        at: this.core.now().toISOString(),
+        reaction,
+        ...(asked ? { asked } : {}),
+        ...(fromReading ? { fromReading } : turn.text.trim() ? { said: oneLine(turn.text, 300) } : {}),
+        ...(did.length ? { did } : {}),
+        ...(wanted ? { note: wanted } : {}),
+      };
+      saveReaction(configRoot, id, record);
+      turn.reaction = reaction;
+    }
+    this.cachedContext = null;
+    this.save();
+  }
+
+  listReactions(): ReactionRecord[] {
+    return readReactions(this.core.options.configRoot);
+  }
+
+  /** Forget what Viby learned from one reaction, wherever the answer it was given to is now. */
+  forgetReaction(id: string): void {
+    if (this.conversation.turns.some((item) => item.id === id && item.reaction)) {
+      this.react(id, null);
+      return;
+    }
+    saveReaction(this.core.options.configRoot, id, null);
+    this.cachedContext = null;
+    this.core.emit("orchestrator");
+  }
+
   private carryOutMemoryStep(step: OrchestratorStep): void {
     const action = normalizeMemoryAction(step.action, Boolean(step.prompt.trim())) ?? "append";
     const configRoot = this.core.options.configRoot;
@@ -4079,6 +4286,7 @@ export class OrchestratorDesk {
   }
 
   close(): void {
+    this.reminders.close();
     this.crew.close();
     this.flushThreadSnapshot();
     this.forgetTold();

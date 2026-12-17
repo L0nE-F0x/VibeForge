@@ -21,6 +21,7 @@ import { isStaleChunk, markUpdated, preloadWhenIdle } from "./update-state.js";
 import { OPEN_SWITCHER_EVENT, Switcher } from "./components/Switcher.js";
 import { markWho, markWhere, SessionWatch } from "./watch.js";
 import { MainNotices } from "./notices.js";
+import { ReminderCards } from "./reminders.js";
 import { CallBar, TOGGLE_CALL_EVENT, VibyRailButton } from "./call.js";
 import { mouseDictateButton, VoiceLayer } from "./voice.js";
 import { Button, ConfirmDialog, Empty, Logo, Menu, Popover, Segmented, Skeleton, Toasts } from "./components/ui.js";
@@ -296,6 +297,7 @@ function Shell() {
       <CallBar />
       <SessionWatch />
       <MainNotices />
+      <ReminderCards />
       {switcher && <Switcher onClose={() => setSwitcher(false)} />}
       {orchestrator && <OrchestratorBar onClose={closeOrchestrator} />}
       {lockdown && <LockdownModal onClose={() => setLockdown(false)} />}

@@ -14,6 +14,7 @@ import type { StepPatch } from "./orchestrator.js";
 import type { PlanSummary } from "./plans.js";
 import { BYTES_PER_SECOND, MAX_SECONDS } from "./voice.js";
 import type { en } from "../ui/i18n/en.js";
+import { isReaction, type VibyReaction } from "../shared/reactions.js";
 import type { PhoneCallState } from "./companion-call.js";
 import { isPhoneKey, type PhoneKeyName, type ScreenChoice } from "./companion-keys.js";
 import { acceptWebSocket, rejectUpgrade } from "./ws-frame.js";
@@ -121,6 +122,10 @@ export interface OrchestratorActions {
   deleteThread?(threadId: string): void;
   readMemory?(): string;
   writeMemory?(text: string): void;
+  /** What the person thought of an answer; null takes it back. */
+  react?(turnId: string, reaction: VibyReaction | null): void;
+  /** Answer a reminder that came due: finish it, or put it off this many minutes. */
+  reminder?(id: string, answer: "done" | number): void;
 }
 
 /** A refusal the phone shows: a `phone.*` sentence, sent in the phone's language. */
@@ -656,6 +661,9 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, opts:
     patch?: unknown;
     engine?: unknown;
     mode?: unknown;
+    reaction?: unknown;
+    reminderId?: unknown;
+    snooze?: unknown;
     key?: unknown;
   };
   stillServing(served);
@@ -767,7 +775,7 @@ async function callRequest(
 /** The Orchestrator's buttons: say something, Stop, New, Go, Cancel, threads, memory, a step changed or left out, and the view's header. */
 async function orchestratorPost(
   action: string,
-  body: { text?: unknown; images?: unknown; turnId?: unknown; stepId?: unknown; threadId?: unknown; patch?: unknown; engine?: unknown; mode?: unknown },
+  body: { text?: unknown; images?: unknown; turnId?: unknown; stepId?: unknown; threadId?: unknown; patch?: unknown; engine?: unknown; mode?: unknown; reaction?: unknown; reminderId?: unknown; snooze?: unknown },
   desk: OrchestratorActions,
 ): Promise<void> {
   const turnId = text(body.turnId, 80);
@@ -808,7 +816,15 @@ async function orchestratorPost(
   else if (action === "cancel") desk.cancel(needTurn());
   else if (action === "step") desk.editStep(needTurn(), needStep(), stepPatch(body.patch));
   else if (action === "remove") desk.removeStep(needTurn(), needStep());
-  else if (action === "settings") {
+  else if (action === "react") {
+    if (body.reaction !== null && !isReaction(body.reaction)) throw new CompanionHttpError("phone.error.invalid", 400);
+    desk.react?.(needTurn(), body.reaction);
+  } else if (action === "reminder") {
+    const id = text(body.reminderId, 80);
+    const snooze = typeof body.snooze === "number" && body.snooze >= 1 && body.snooze <= 24 * 60 ? body.snooze : 0;
+    if (!id || (body.snooze !== undefined && !snooze)) throw new CompanionHttpError("phone.error.invalid", 400);
+    desk.reminder?.(id, snooze || "done");
+  } else if (action === "settings") {
     const engine = text(body.engine, 80);
     const rawMode = typeof body.mode === "string" ? body.mode.trim().toLowerCase() : "";
     const mode: OrchestratorMode | undefined =

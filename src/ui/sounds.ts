@@ -14,6 +14,7 @@ const GROUP: Record<Cue, "voice" | "attention" | "finished" | "routines"> = {
   voiceStop: "voice",
   voiceCancel: "voice",
   attention: "attention",
+  reminder: "attention",
   finished: "finished",
   failed: "finished",
   routine: "routines",
@@ -192,9 +193,11 @@ export function cue(name: Cue): void {
     play(name, current.volume);
     return;
   }
-  if (!current.inFront && document.hasFocus()) return;
+  // A reminder was asked for, for this moment: it isn't held back for being in front, or for another chime.
+  const asked = name === "reminder";
+  if (!asked && !current.inFront && document.hasFocus()) return;
   const now = Date.now();
-  if (now - lastEvent < GAP_MS) return;
+  if (!asked && now - lastEvent < GAP_MS) return;
   lastEvent = now;
   void doNotDisturb().then((dnd) => {
     if (!dnd) play(name, current.volume);

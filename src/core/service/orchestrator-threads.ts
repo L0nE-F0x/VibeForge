@@ -124,6 +124,7 @@ export interface SavedConversation {
   settingsKey?: string;
   libraryKey?: string;
   memoryKey?: string;
+  tasteKey?: string;
   turns: OrchestratorTurn[];
 }
 
@@ -287,6 +288,7 @@ export function loadSavedThread(threadsDir: string, id: string): SavedConversati
     ...(typeof saved.settingsKey === "string" ? { settingsKey: saved.settingsKey } : {}),
     ...(typeof saved.libraryKey === "string" ? { libraryKey: saved.libraryKey } : {}),
     ...(typeof saved.memoryKey === "string" ? { memoryKey: saved.memoryKey } : {}),
+    ...(typeof saved.tasteKey === "string" ? { tasteKey: saved.tasteKey } : {}),
     turns: saved.turns,
   };
 }

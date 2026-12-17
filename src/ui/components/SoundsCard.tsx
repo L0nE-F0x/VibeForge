@@ -20,7 +20,7 @@ function levelOf(volume: number): Level {
 
 const GROUPS: Array<{ key: "voice" | "attention" | "finished" | "routines"; label: Key; cues: Cue[] }> = [
   { key: "voice", label: "sounds.voice", cues: ["voiceStart", "voiceStop"] },
-  { key: "attention", label: "sounds.attention", cues: ["attention"] },
+  { key: "attention", label: "sounds.attention", cues: ["attention", "reminder"] },
   { key: "finished", label: "sounds.finished", cues: ["finished", "failed"] },
   { key: "routines", label: "sounds.routines", cues: ["routine"] },
 ];

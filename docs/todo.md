@@ -1,6 +1,10 @@
 # To do
 
-What's next. What shipped is in `CHANGELOG.md` (3.37.0, 2026-12-16, is the latest release), and what has been verified, and how, is in `status.md`.
+What's next. What shipped is in `CHANGELOG.md` (3.38.0, 2026-12-18, is the latest release), and what has been verified, and how, is in `status.md`.
+
+## Shipped in 3.38.0
+
+- [x] [Reminders from Viby](../README.md#reminders) with a card over any view, a desktop notification and a chime, and [reactions](../README.md#reactions) to its answers that it learns from.
 
 ## Shipped in 3.37.0
 
@@ -26,6 +30,8 @@ What's next. What shipped is in `CHANGELOG.md` (3.37.0, 2026-12-16, is the lates
 - [ ] **Maybe later:** the desktop voice key (Super+Alt+V) straight to Viby, and a per-workspace strip in Code (the Running list in Viby covers Stop all for now).
 
 ## Only checked with stand-ins
+
+- **Viby's reminders and reactions**: a real planner working out a deadline in another time zone and setting the alerts, a reminder's notification and chime on the real desktop, one that comes due while the computer sleeps, and a real planner changing its answers after a few reactions. The scenarios use a stand-in planner and a hidden window.
 
 - **The task page with a real CLI in the app**: the answer, a reply to an open CLI, a continued session and the hold on a permission menu ran with a stand-in. The reader behind the answer was run on real Claude Code logs, outside the app.
 - Exercise live CLI advice with signed-in Claude Code and Codex planners, a real Local AI model and a paired phone. The desktop scenario uses a stand-in planner and the real control socket.

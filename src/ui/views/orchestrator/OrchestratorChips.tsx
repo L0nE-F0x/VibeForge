@@ -1,5 +1,6 @@
 import {
   ArrowUpRight,
+  BellRing,
   BookOpen,
   Bot,
   Check,
@@ -35,7 +36,7 @@ import { coreText } from "../../core-text.js";
 import { useT } from "../../i18n/index.js";
 import { VIEWS } from "../../rail.js";
 import { isRoute, useAction, useNav } from "../../state.js";
-import { LeaveBar, shortBranch } from "./shared.js";
+import { LeaveBar, otherStepKey, reminderTimes, shortBranch } from "./shared.js";
 
 /** Pre-indexed O(1) lookup maps built once in ConversationStream so chips avoid per-item store hooks & linear scans. */
 export interface OrchestratorLookups {
@@ -445,6 +446,25 @@ const StepChip = memo(function StepChip({ step, lookups }: { step: OrchestratorS
         <span className="viby-chip settled">
           <BookOpen size={11} />
           <span className="truncate">{step.result ? coreText(step.result) : step.asked || t("orch.memoryTitle")}</span>
+        </span>
+        {step.undo && (
+          <button type="button" className="viby-chip" onClick={() => void undo()}>
+            <RotateCcw size={11} />
+            <span>{t("common.undo")}</span>
+          </button>
+        )}
+      </>
+    );
+  }
+
+  if (step.kind === "reminder") {
+    const gone = step.action === "done" || step.action === "delete";
+    const times = gone ? "" : reminderTimes(step, t.language, (list) => t("reminder.alsoBefore", { times: list }));
+    return (
+      <>
+        <span className="viby-chip settled reminder-chip">
+          <BellRing size={11} />
+          <span className="truncate">{[gone ? t(otherStepKey(step)) : "", step.prompt || step.asked, times].filter(Boolean).join(" · ")}</span>
         </span>
         {step.undo && (
           <button type="button" className="viby-chip" onClick={() => void undo()}>

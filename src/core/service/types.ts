@@ -1,5 +1,6 @@
 import path from "node:path";
 import type { AuditEvent } from "../../shared/security.js";
+import type { VibyReminder } from "../../shared/reminders.js";
 import { cutText } from "../../shared/text.js";
 import type { ComputerUseDriver } from "../computer-use.js";
 import type { RunFiles } from "../runs.js";
@@ -69,6 +70,11 @@ export interface DeskHost {
   record(ptyId: string, runDir: string | null): Promise<void>;
   resolveBin(bin: string): string | null;
   notify(note: { title: string; body: string; runId?: string; taskId?: string; routineId?: string }): void;
+  /**
+   * One of Viby's reminders came due: shows it on the desktop, and answers with what it says, in the
+   * window's language, for the conversation and a call.
+   */
+  reminder?(item: { reminder: VibyReminder; workspace: string | null }): string;
   /** Request a finished or failed sound for a run outside a muted workspace. */
   finished?(run: { runId: string; origin: RunOrigin; outcome: "ok" | "failed" | "stopped" }): void;
   snapshotGit(cwd: string, startHead: string | null): Promise<string>;

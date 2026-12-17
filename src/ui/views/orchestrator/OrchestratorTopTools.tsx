@@ -5,6 +5,7 @@ import { tipProps } from "../../components/Tooltip.js";
 import { Button, Input, Popover, Sheet } from "../../components/ui.js";
 import { useT } from "../../i18n/index.js";
 import { useAction, useDeleted, useNav, useToast } from "../../state.js";
+import { LearnedReactions } from "./Reactions.js";
 import { isCodingCli, LeaveBar } from "./shared.js";
 
 /** Header chip listing all active coding CLIs, with quick jump & per-CLI or all-Viby stop. */
@@ -338,6 +339,7 @@ export function VibyMemorySheet({ onClose }: { onClose: () => void }) {
             {t("common.save")}
           </Button>
         </div>
+        <LearnedReactions />
       </div>
     </Sheet>
   );

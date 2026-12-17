@@ -34,7 +34,7 @@ import type {
 import { isAntigravity } from "../../shared/antigravity.js";
 import { cleanModel, effortForModel, plannerEfforts, modelOwnEffort, type PlannerModel } from "../../shared/launch-options.js";
 import { LOCAL_ENGINE_ID, isLocalConfigured, vibyLocalModel, vibyPlannerPatch } from "../../shared/local.js";
-import { brainKind, CONFIRMED_KEY, canOrchestrate, plannerFor } from "../../shared/orchestrator.js";
+import { brainKind, CONFIRMED_KEY, canOrchestrate, isAside, plannerFor } from "../../shared/orchestrator.js";
 import { call, useEngines, useLive, useOrchestrator, useSettings, useWorkspaces } from "../api.js";
 import { CallButton, CallMeterCells, callMood, LiveVibySprite, useCall, useCallToggle, useUnreadSaid, workingLineText } from "../call.js";
 import { useAntigravityPlannerCheck } from "../components/AntigravityNote.js";
@@ -52,6 +52,8 @@ import { CopyList, CopySheet } from "./OrchestratorCopies.js";
 import { NoteTurnView, type OrchestratorLookups, OrchestratorLookupsContext, TurnChips } from "./orchestrator/OrchestratorChips.js";
 import { WaitingConfirm } from "./orchestrator/OrchestratorConfirm.js";
 import { MemoryButton, RemoteButton, RunningPill, ThreadsButton, VibyMemorySheet } from "./orchestrator/OrchestratorTopTools.js";
+import { ReactionRow } from "./orchestrator/Reactions.js";
+import { ReminderButton } from "./orchestrator/Reminders.js";
 import { isCodingCli, LeaveBar } from "./orchestrator/shared.js";
 import { ATTACH_VIBY_IMAGE_EVENT, hasQueuedVibyAttachments, VibyComposer } from "./orchestrator/VibyComposer.js";
 
@@ -264,6 +266,7 @@ export function OrchestratorView() {
         <PlannerModelLabel engineId={engineId} locked={callState.on} />
         <span className="grow" />
         <RunningPill />
+        <ReminderButton />
         <RemoteButton />
         {copies.length > 0 && (
           <button
@@ -478,6 +481,7 @@ export function OrchestratorBar({ onClose }: { onClose: () => void }) {
             <PlannerModelLabel engineId={engineId} locked={callState.on} />
             <span className="grow" />
             <RunningPill />
+            <ReminderButton />
             <RemoteButton />
             {copies.length > 0 && (
               <button
@@ -1031,7 +1035,7 @@ function ConversationStream({
   if (initialLastId.current === undefined && view) initialLastId.current = turns.at(-1)?.id ?? null;
   const newestVibyId = useMemo(() => {
     for (let i = turns.length - 1; i >= 0; i -= 1) {
-      if (turns[i].from === "vibeforge" && !turns[i].note) return turns[i].id;
+      if (turns[i].from === "vibeforge" && !isAside(turns[i])) return turns[i].id;
     }
     return null;
   }, [turns]);
@@ -1292,6 +1296,7 @@ const TurnView = memo(function TurnView({
         )}
         <TurnChips turn={turn} />
         {turn.steps && turn.plan === "waiting" && <WaitingConfirm turn={turn} callOn={callOn} />}
+        {!running && !turn.problem && !isAside(turn) && <ReactionRow turn={turn} />}
       </div>
     </div>
   );

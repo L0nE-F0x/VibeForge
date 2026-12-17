@@ -415,7 +415,9 @@ describe("the Orchestrator in the service", () => {
     expect(plan).toMatchObject({ text: "Starting Argy in shop on blah.", plan: "waiting" });
     expect(plan.steps?.[0]).toMatchObject({ engineId: "argy", workspaceId: workspace.id, branch: "blah", state: "planned" });
     expect(ctx.spawns).toHaveLength(0);
-    expect(ctx.calls[0].argv.slice(0, 3)).toEqual(["/usr/bin/argy", "-p", "Start Argy in the shop workspace on a branch called blah and do A, B and C"]);
+    expect(ctx.calls[0].argv.slice(0, 2)).toEqual(["/usr/bin/argy", "-p"]);
+    // The time goes ahead of the words: the planner has no clock.
+    expect(ctx.calls[0].argv[2]).toMatch(/^\(Now: \w+ \d{4}-\d\d-\d\d \d\d:\d\d, .*UTC[+-]\d\d:\d\d\.\)\nStart Argy in the shop workspace on a branch called blah and do A, B and C$/);
     expect(ctx.calls[0].argv.at(-2)).toBe("-s");
     expect(ctx.calls[0].cwd).toBe(path.join(ctx.dataRoot, "orchestrator", "work"));
 
@@ -1141,7 +1143,7 @@ describe("the Orchestrator in the service", () => {
     const schemaFile = calls[0][calls[0].indexOf("--output-schema") + 1];
     expect(JSON.parse(fs.readFileSync(schemaFile, "utf8")).required).toEqual(["say", "steps", "hangup", "confirmWaiting"]);
     expect(calls[1].slice(1, 3)).toEqual(["exec", "resume"]);
-    expect(calls[1].slice(-3)).toEqual(["--", "thread-9", "still there?"]);
+    expect(calls[1].slice(-3)).toEqual(["--", "thread-9", expect.stringMatching(/^\(Now: .*\)\nstill there\?$/)]);
     expect(ctx.svc.orchestratorView().turns.map((turn) => turn.text)).toEqual(["hi", "Hello.", "still there?", "Still here."]);
     await ctx.svc.orchestratorAsk("and now?");
     expect(ctx.svc.orchestratorView().turns.at(-1)).toMatchObject({ problem: "signIn", detail: "unexpected status 401 Unauthorized" });
@@ -1897,7 +1899,7 @@ describe("Viby across the window", () => {
     const workspace = ctx.svc.addWorkspace(ctx.place).workspaces[0];
     await ctx.svc.orchestratorAsk("what is this one doing?", { view: "code", workspaceId: workspace.id });
     const text = ctx.calls[0].argv[ctx.calls[0].argv.indexOf("-p") + 1];
-    expect(text).toBe(`(In front of the person right now: the Code view, workspace "${workspace.name}".)\nwhat is this one doing?`);
+    expect(text.replace(/^\(Now: .*\)\n/, "")).toBe(`(In front of the person right now: the Code view, workspace "${workspace.name}".)\nwhat is this one doing?`);
     expect(ctx.svc.orchestratorView().turns[0]).toMatchObject({ from: "you", text: "what is this one doing?" });
     ctx.svc.close();
   });
