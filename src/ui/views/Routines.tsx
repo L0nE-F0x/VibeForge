@@ -1,19 +1,20 @@
 import { AlertTriangle, CalendarClock, ChevronDown, ChevronRight, GitBranch, GitMerge, History, Hourglass, MessageCircleQuestion, Pause, Pencil, Play, Plus, Power, Save, Trash2, X } from "lucide-react";
 import { useEffect, useState } from "react";
-import type { RoutineView, Schedule, SchedulePreview } from "../../shared/api.js";
+import type { Agent, RoutineView, Schedule, SchedulePreview } from "../../shared/api.js";
 import { fireTime } from "../../shared/text.js";
 import { call, useAgents, useAppInfo, useRoutines } from "../api.js";
 import { applyToast } from "../apply-note.js";
-import { forgetDraft, useDraftState } from "../drafts.js";
-import { Button, Chip, Empty, Field, Input, Notice, PageSub, SecretNote, Segmented, Select, Sheet, Spinner, StatusChip, TextArea, TimeAgo, Toggle } from "../components/ui.js";
-import { useNarrowStage } from "../components/SidePanel.js";
+import { forgetDraft, readDraft, seedDraft, useDraftState } from "../drafts.js";
+import { Welcome, WelcomeList, WelcomeRow } from "../components/Welcome.js";
+import { Button, Chip, Field, Input, Notice, PageSub, runOutcome, SecretNote, Segmented, Select, Sheet, Spinner, StatusChip, TextArea, TimeAgo, Toggle } from "../components/ui.js";
+import { useNarrowStage, ViewTitle } from "../components/SidePanel.js";
 import { maskBranch, maskSecrets, usePrivacy, useShownPath } from "../privacy.js";
 import { Rich } from "../i18n/Rich.js";
 import { activeFilterLabels, ListBar, NoMatch, PickMark, useList, type ListLabels, type ListRules } from "../components/ListTools.js";
-import { matchesQuery, nameOrder, timeOf, type ListSpec } from "../list-view.js";
+import { matchesQuery, nameOrder, runWentWrong, timeOf, type ListSpec } from "../list-view.js";
 import { deleteEach, useAction, useConfirm, useDeleted, useDeletedMany, useNav, useToast, type Route } from "../state.js";
 import { useSaveShortcut } from "./Agents.js";
-import { useT, type Key } from "../i18n/index.js";
+import { useT, type Key, type Translator } from "../i18n/index.js";
 import { coreText } from "../core-text.js";
 import { writerNames } from "../components/Occupancy.js";
 import { LoadFailed, UnreadableFiles, useUnreadableOf } from "../components/LoadState.js";
@@ -27,6 +28,36 @@ const CRON_PRESETS: Array<{ label: Key; expr: string }> = [
   { label: "routines.preset.hourly", expr: "0 * * * *" },
   { label: "routines.preset.mondays", expr: "0 10 * * 1" },
 ];
+
+const NEW_ROUTINE_DRAFT = "routine:new";
+/** Routines to start from when there are none. None of them changes a file. */
+const IDEAS = [
+  { id: "morning", expr: "0 9 * * 1-5" },
+  { id: "deps", expr: "0 10 * * 1" },
+  { id: "tests", expr: "0 18 * * *" },
+] as const;
+type RoutineIdea = (typeof IDEAS)[number];
+
+/** A new routine's form before anything is written in it. */
+const blankRoutine = (agents: Agent[]) => ({
+  name: "",
+  agentId: agents.find((agent) => agent.allowRoutines)?.id ?? agents[0]?.id ?? "",
+  schedule: { kind: "cron", expr: "0 9 * * 1-5" } as Schedule,
+  prompt: "",
+  notify: true,
+  enabled: true,
+  // A new routine gets 2 hours; a saved one keeps its own, none included.
+  timeoutMinutes: 120 as number | null,
+  isolated: false,
+  shareCheckout: false,
+});
+
+/** Whether an unsaved new routine holds anything the person wrote: more than an idea left as it was. */
+function ownRoutineDraft(t: Translator): boolean {
+  const draft = readDraft<{ name?: string; prompt?: string }>(NEW_ROUTINE_DRAFT);
+  if (!draft || !`${draft.name ?? ""}${draft.prompt ?? ""}`.trim()) return false;
+  return !IDEAS.some(({ id }) => draft.name === t(`welcome.routines.idea.${id}.name`) && draft.prompt === t(`welcome.routines.idea.${id}.prompt`));
+}
 
 type RoutineFilter = "on" | "paused" | "running" | "failing" | "problem";
 type RoutineSort = "name" | "next" | "last" | "agent";
@@ -119,10 +150,12 @@ export function RoutinesView({ route }: { route: Extract<Route, { view: "routine
   const view = useList(ROUTINE_LIST, list, rules, (routine) => routine.id);
   const { selection } = view;
   const picked = selection.picked;
-  const current = view.shown.find((item) => item.id === route.routineId) ?? (narrow ? undefined : view.shown[0]);
+  // The one open stays open while a search or filter leaves it out of the list, as in the other views.
+  const current = list.find((item) => item.id === route.routineId);
   // A link from Home can point outside the saved filter. Reveal the target once, without
   // clearing a search as the user types or undoing a filter applied inside this view.
   const [reveal, setReveal] = useState(route.routineId);
+  useEffect(() => setReveal(route.routineId), [route.routineId]);
   useEffect(() => {
     if (!reveal || !routines.loaded) return;
     if (list.some((item) => item.id === reveal) && !view.shown.some((item) => item.id === reveal)) view.clear();
@@ -161,6 +194,25 @@ export function RoutinesView({ route }: { route: Extract<Route, { view: "routine
     if (error) throw error;
     selection.setSelecting(false);
   }, t("routines.deleteFailed"));
+
+  const startNew = () => {
+    // An idea looked at and left as it was isn't a draft worth coming back to.
+    if (!ownRoutineDraft(t)) forgetDraft(NEW_ROUTINE_DRAFT);
+    setEditing("new");
+  };
+  const startFrom = (idea: RoutineIdea) => {
+    seedDraft(NEW_ROUTINE_DRAFT, {
+      ...blankRoutine(agents),
+      name: t(`welcome.routines.idea.${idea.id}.name`),
+      prompt: t(`welcome.routines.idea.${idea.id}.prompt`),
+      schedule: { kind: "cron", expr: idea.expr } as Schedule,
+    });
+    setEditing("new");
+  };
+  const none = routines.loaded && !routines.error && !unreadableFiles && list.length === 0;
+  // Beside the list, until one is picked. In a narrow window the list has the whole width and says the same.
+  const beside = view.shown.length > 0 && !narrow && !selection.selecting && !current;
+  const welcome = <RoutinesWelcome routines={list} agents={agents} onNew={startNew} onIdea={startFrom} />;
 
   const details = (routine: RoutineView) => (
     <aside key={routine.id} className="routine-detail card" aria-label={routine.name}>
@@ -316,11 +368,14 @@ export function RoutinesView({ route }: { route: Extract<Route, { view: "routine
       <div className="page-head">
         <CalendarClock size={17} className="accent-text" />
         <div className="vstack grow" style={{ gap: 0 }}>
-          <h1>{t("rail.routines")}</h1>
+          <h1 className="hstack">
+            <ViewTitle title={t("rail.routines")} overview={{ shown: !current, go: () => go({ view: "routines" }) }} />
+          </h1>
           <PageSub text={t("routines.sub")} />
         </div>
-        {!(routines.loaded && list.length === 0) && (
-          <Button variant="primary" icon={Plus} disabled={agents.length === 0} onClick={() => setEditing("new")} title={agents.length ? undefined : t("routines.needAgent")}>
+        {/* The welcome screen has this button too, with more about it. */}
+        {!none && !beside && (
+          <Button variant="primary" icon={Plus} disabled={agents.length === 0} onClick={startNew} title={agents.length ? undefined : t("routines.needAgent")}>
             {t("routines.new")}
           </Button>
         )}
@@ -329,23 +384,7 @@ export function RoutinesView({ route }: { route: Extract<Route, { view: "routine
         <div className="vstack page-narrow routine-board">
           <LoadFailed query={routines} />
           <UnreadableFiles kind="routine" reload={routines.reload} />
-          {routines.loaded && !routines.error && !unreadableFiles && list.length === 0 && (
-            <Empty
-              icon={CalendarClock}
-              title={t("routines.empty.title")}
-              actions={
-                agents.length ? (
-                  <Button variant="primary" icon={Plus} onClick={() => setEditing("new")}>
-                    {t("routines.new")}
-                  </Button>
-                ) : (
-                  <Button onClick={() => go({ view: "agents" })}>{t("routines.needAgent")}</Button>
-                )
-              }
-            >
-              {t("routines.empty.body")}
-            </Empty>
-          )}
+          {none && welcome}
           {list.length > 0 && (
             <ListBar
               list={view}
@@ -444,6 +483,7 @@ export function RoutinesView({ route }: { route: Extract<Route, { view: "routine
                 })}
               </div>
               {!narrow && !selection.selecting && current && details(current)}
+              {beside && welcome}
             </div>
           )}
         </div>
@@ -456,24 +496,92 @@ export function RoutinesView({ route }: { route: Extract<Route, { view: "routine
   );
 }
 
+/** Routines with none of them open: the ones that need a look, what runs now or next, or a few to start from when there are none. */
+function RoutinesWelcome({ routines, agents, onNew, onIdea }: { routines: RoutineView[]; agents: Agent[]; onNew: () => void; onIdea: (idea: RoutineIdea) => void }) {
+  const t = useT();
+  const { go } = useNav();
+  const kept = ownRoutineDraft(t);
+  const failed = (routine: RoutineView) => Boolean(routine.lastRun && !routine.stillRunning && runWentWrong(routine.lastRun));
+  const trouble = routines.filter((routine) => routine.needsInput || routine.failing || routine.issues.length > 0 || routine.lastMissedAt || failed(routine));
+  const why = (routine: RoutineView) =>
+    routine.needsInput
+      ? t("status.question")
+      : routine.failing
+        ? t("routines.failing", { count: routine.failStreak })
+        : routine.issues.length
+          ? coreText(routine.issues[0])
+          : failed(routine)
+            ? `${t("routines.lastRun")}: ${runOutcome(routine.lastRun!, t).label}`
+            : t("routines.missed", { when: new Date(routine.lastMissedAt!).toLocaleString(t.language) });
+  const running = routines.filter((routine) => routine.stillRunning && !routine.needsInput);
+  const next = routines.filter((routine) => routine.enabled && routine.nextFires[0]).sort((a, b) => timeOf(a.nextFires[0]) - timeOf(b.nextFires[0]));
+  const row = (routine: RoutineView, meta: string | undefined, icon: "trouble" | "running" | "next") => (
+    <WelcomeRow
+      key={routine.id}
+      icon={icon === "running" ? <span className="dot running" aria-hidden /> : icon === "trouble" ? <AlertTriangle size={14} color="var(--yellow)" style={{ flex: "none" }} /> : <CalendarClock size={14} className="accent-text" style={{ flex: "none" }} />}
+      title={routine.name}
+      meta={meta}
+      wants={icon === "trouble" && routine.needsInput}
+      end={icon === "next" ? fireTime(routine.nextFires[0], t.language) : undefined}
+      onClick={() => go({ view: "routines", routineId: routine.id })}
+    />
+  );
+  return (
+    <Welcome
+      icon={CalendarClock}
+      title={t("welcome.routines.title")}
+      body={<Rich text={t("welcome.routines.body")} />}
+      actions={
+        agents.length ? (
+          <Button variant="primary" icon={Plus} onClick={onNew}>
+            {kept ? t("welcome.continueDraft") : t("routines.new")}
+          </Button>
+        ) : (
+          <Button variant="primary" onClick={() => go({ view: "agents" })}>
+            {t("routines.needAgent")}
+          </Button>
+        )
+      }
+    >
+      {routines.length === 0 && agents.length > 0 && !kept && (
+        <WelcomeList
+          title={t("welcome.ideas")}
+          items={IDEAS}
+          row={(idea) => (
+            <WelcomeRow key={idea.id} icon={<CalendarClock size={14} className="accent-text" style={{ flex: "none" }} />} title={t(`welcome.routines.idea.${idea.id}.name`)} meta={scheduleText({ kind: "cron", expr: idea.expr }, t)} onClick={() => onIdea(idea)} />
+          )}
+        />
+      )}
+      <WelcomeList title={t("routines.filter.problem")} items={trouble} row={(routine) => row(routine, why(routine), "trouble")} />
+      <WelcomeList title={t("home.live.title")} items={running} row={(routine) => row(routine, routine.agentName ?? undefined, "running")} />
+      <WelcomeList title={t("home.next.title")} items={next} row={(routine) => row(routine, routine.agentName ?? undefined, "next")} />
+    </Welcome>
+  );
+}
+
 function RoutineEditor({ routine, onClose, onSaved }: { routine: RoutineView | null; onClose: () => void; onSaved: (id: string) => void }) {
   const t = useT();
   const { push } = useToast();
   const agents = useAgents().data ?? [];
   // Esc or the close button puts an unsaved edit aside for next time; Cancel throws it away.
-  const draftKey = routine ? `routine:${routine.id}` : "routine:new";
-  const [form, setForm, discard] = useDraftState(draftKey, {
-    name: routine?.name ?? "",
-    agentId: routine?.agentId ?? agents.find((agent) => agent.allowRoutines)?.id ?? agents[0]?.id ?? "",
-    schedule: routine?.schedule ?? ({ kind: "cron", expr: "0 9 * * 1-5" } as Schedule),
-    prompt: routine?.prompt ?? "",
-    notify: routine?.notify ?? true,
-    enabled: routine?.enabled ?? true,
-    // A new routine gets 2 hours; a saved one keeps its own, none included.
-    timeoutMinutes: routine ? routine.timeoutMinutes : (120 as number | null),
-    isolated: routine?.isolated ?? false,
-    shareCheckout: routine?.shareCheckout ?? false,
-  });
+  const draftKey = routine ? `routine:${routine.id}` : NEW_ROUTINE_DRAFT;
+  const blank = blankRoutine(agents);
+  const [form, setForm, discard] = useDraftState(
+    draftKey,
+    routine
+      ? {
+          name: routine.name,
+          agentId: routine.agentId ?? blank.agentId,
+          schedule: routine.schedule,
+          prompt: routine.prompt,
+          notify: routine.notify,
+          enabled: routine.enabled,
+          timeoutMinutes: routine.timeoutMinutes,
+          isolated: routine.isolated ?? false,
+          shareCheckout: routine.shareCheckout ?? false,
+        }
+      : blank,
+  );
   const { name, agentId, schedule, prompt, notify, enabled } = form;
   // Drafts kept before 2.0 / 3.16 have neither `shareCheckout` nor `timeoutMinutes` / `isolated`.
   const timeoutMinutes = form.timeoutMinutes === undefined ? 120 : form.timeoutMinutes;

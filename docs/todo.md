@@ -1,6 +1,10 @@
 # To do
 
-What's next. What shipped is in `CHANGELOG.md` (3.38.0, 2026-12-18, is the latest release), and what has been verified, and how, is in `status.md`.
+What's next. What shipped is in `CHANGELOG.md` (3.39.0, 2026-12-18, is the latest release), and what has been verified, and how, is in `status.md`.
+
+## Shipped in 3.39.0
+
+- [x] [An overview in Agents, Skills, Routines and Runs](../README.md#start-from-an-overview) in place of an item you didn't choose, recent chats under Chat's message box, and a way back to the overview from anything open.
 
 ## Shipped in 3.38.0
 

@@ -734,6 +734,7 @@ function setupPausing() {
 
 const CAPTIONS = [
   ["Home", "Resume atlas-docs, answer Indigo’s question or open the latest task for review. The history button opens that exact run."],
+  ["Agents", "Open Agents and you see who needs you: Indigo has a question, and Arden and Cedar have runs to review. Skills, Routines and Runs start with an overview like this too."],
   ["Code", "Tiled shells and coding CLIs alongside your file tree and browser. After a restart, a pane where a CLI was working offers to continue its session."],
   ["Grid", "Ctrl-click up to three more workspaces in Code. The numbers match the list. Drag a divider to resize or choose Single view to keep just one on screen."],
   ["ZERG MODE", "Grok Build started four sub-agents. Each gets a panel with its task, its steps and its reasoning, and they pull back when the last one is done."],

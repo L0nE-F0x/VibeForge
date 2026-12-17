@@ -36,6 +36,7 @@ export function TaskSide({ list, openId }: { list: TaskListView; openId: string 
     <SidePanel
       id="tasks"
       title={t("tasks.title")}
+      overview={{ shown: false, go: () => go({ view: "tasks" }) }}
       defaultWidth={290}
       actions={
         <>

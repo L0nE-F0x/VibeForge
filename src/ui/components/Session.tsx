@@ -248,6 +248,7 @@ export function SessionPane({
   tools,
   leading,
   slim,
+  below,
   active = true,
   newKey,
 }: {
@@ -267,6 +268,8 @@ export function SessionPane({
   leading?: ReactNode;
   /** A shorter header, under a page that has its own. */
   slim?: boolean;
+  /** Under the message box while nothing has run yet: chats to go back to. */
+  below?: ReactNode;
   active?: boolean;
 }) {
   const t = useT();
@@ -429,6 +432,7 @@ export function SessionPane({
               {empty.body}
             </Empty>
             {composer}
+            {below}
           </div>
         )}
       </div>

@@ -361,13 +361,13 @@ export function Avatar({ name, size }: { name: string; size?: "lg" }) {
   );
 }
 
-export function Empty({ icon: Icon, title, children, actions }: { icon: LucideIcon; title: ReactNode; children?: ReactNode; actions?: ReactNode }) {
+export function Empty({ icon: Icon, title, titleId, children, actions }: { icon: LucideIcon; title: ReactNode; titleId?: string; children?: ReactNode; actions?: ReactNode }) {
   return (
     <div className="empty">
       <div className="empty-icon">
         <Icon size={24} strokeWidth={1.8} />
       </div>
-      <h2>{title}</h2>
+      <h2 id={titleId}>{title}</h2>
       {children && <p>{children}</p>}
       {actions && <div className="actions">{actions}</div>}
     </div>

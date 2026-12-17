@@ -26,11 +26,12 @@ import { dayKey, listText } from "../../shared/text.js";
 import { call, useAgents, useChats, useEngines, useInbox, useLive, useQuery, useSettings, useSkills } from "../api.js";
 import { useShownPath } from "../privacy.js";
 import { autosaveDue, oneLine } from "../autosave.js";
-import { forgetDraft, useDraftState } from "../drafts.js";
+import { forgetDraft, readDraft, seedDraft, useDraftState } from "../drafts.js";
 import { SessionPane } from "../components/Session.js";
 import { SidePanel, StripItem, useNarrowStage } from "../components/SidePanel.js";
 import { LoadFailed, UnreadableFiles, useUnreadableOf } from "../components/LoadState.js";
-import { Avatar, Button, Chip, Empty, Field, Input, Modal, Notice, SecretNote, Segmented, Select, Sheet, StatusDot, Tabs, TextArea, TimeAgo, Toggle } from "../components/ui.js";
+import { Avatar, Button, Chip, Empty, Field, Input, Modal, Notice, SecretNote, Segmented, Select, Sheet, ShortAgo, StatusDot, Tabs, TextArea, TimeAgo, Toggle } from "../components/ui.js";
+import { Welcome, WelcomeList, WelcomeRow } from "../components/Welcome.js";
 import { ListBar, NoMatch, PickMark, activeFilterLabels, useList, type ListLabels, type ListRules } from "../components/ListTools.js";
 import { matchesQuery, nameOrder, timeOf, type ListSpec } from "../list-view.js";
 import { deleteEach, useAction, useConfirm, useDeleted, useDeletedMany, useDropMissing, useNav, useToast, type AgentTab, type Route } from "../state.js";
@@ -39,7 +40,8 @@ import { isShortcut } from "../shortcuts.js";
 import { RunRow } from "./Home.js";
 import { AGENT_CHAT_LIST, useChatList } from "./chat-list.js";
 import { EngineStandIn, LibraryConflicts, SyncMark, SyncSwitch, WaitingFolders, useLibrary, useSyncReady } from "../components/LibrarySync.js";
-import { useT } from "../i18n/index.js";
+import { Rich } from "../i18n/Rich.js";
+import { useT, type Translator } from "../i18n/index.js";
 
 /** Save on Ctrl+S while a form is on screen. */
 export function useSaveShortcut(save: () => void, enabled: boolean): void {
@@ -149,7 +151,7 @@ const AGENT_LIST: ListSpec<AgentFilter, AgentSort> = { key: "agents", filters: [
 
 export function AgentsView({ route }: { route: Extract<Route, { view: "agents" }> }) {
   const t = useT();
-  const { go, replace } = useNav();
+  const { go } = useNav();
   const confirm = useConfirm();
   const deleted = useDeleted();
   const deletedMany = useDeletedMany();
@@ -171,9 +173,6 @@ export function AgentsView({ route }: { route: Extract<Route, { view: "agents" }
   const chatAttention = useChatAttention();
   const wants = (agentId: string) => [...chatAttention.values()].some((mark) => mark.agentId === agentId && mark.attention === "waiting");
 
-  useEffect(() => {
-    if (!route.agentId && list.length > 0) replace({ view: "agents", ...agentPlace(list[0].id) });
-  }, [route.agentId, list, replace]);
   // Each agent keeps the tab (and chat) it was left on; a link that names no tab lands there too.
   const tab = route.tab ?? (route.agentId ? agentPlace(route.agentId).tab : "chats");
   const chatId = route.tab ? route.chatId : route.agentId ? agentPlace(route.agentId).chatId : undefined;
@@ -227,11 +226,7 @@ export function AgentsView({ route }: { route: Extract<Route, { view: "agents" }
     }
     const { gone, deleted: undo, error } = await deleteEach(picked, (agent) => call("agents.delete", agent.id));
     for (const agent of gone) forget(AGENT_SCOPE, agent.id);
-    if (selected && gone.includes(selected)) {
-      // Straight to one that is left: the list hasn't reloaded yet.
-      const left = view.shown.find((agent) => !gone.includes(agent)) ?? list.find((agent) => !gone.includes(agent));
-      go(left ? { view: "agents", ...agentPlace(left.id) } : { view: "agents" });
-    }
+    if (selected && gone.includes(selected)) go({ view: "agents" });
     if (gone.length === 1) deleted(t("common.deletedNamed", { name: gone[0].name }), undo[0]);
     else deletedMany(t.count("agents.deletedMany", gone.length), undo);
     if (error) throw error;
@@ -243,19 +238,30 @@ export function AgentsView({ route }: { route: Extract<Route, { view: "agents" }
     for (const agent of selection.picked) if (Boolean(library?.agents[agent.id]?.on) === pickedSync) await call("sync.setAgent", agent.id, !pickedSync);
   }, t("library.setFailed"));
 
+  const startNew = () => {
+    // A template looked at and left as it was isn't a draft worth coming back to.
+    if (!ownAgentDraft(t)) forgetDraft(NEW_AGENT_DRAFT);
+    setCreating(true);
+  };
+  const startFrom = (template: AgentTemplate) => {
+    seedDraft(NEW_AGENT_DRAFT, { ...BLANK_AGENT, ...templateText(t, template) });
+    setCreating(true);
+  };
+
   return (
     <div className="view split-list agents-view">
       <SidePanel
         id="agents"
         title={t("agents.title")}
+        overview={{ icon: Bot, shown: !route.agentId, go: () => go({ view: "agents" }) }}
         actions={
-          <Button size="sm" icon={Plus} onClick={() => setCreating(true)} tip={t("agents.newTip")}>
+          <Button size="sm" icon={Plus} onClick={startNew} tip={t("agents.newTip")}>
             {t("common.new")}
           </Button>
         }
         strip={
           <>
-            <StripItem label={t("agents.empty.action")} onClick={() => setCreating(true)}>
+            <StripItem label={t("agents.empty.action")} onClick={startNew}>
               <Plus size={16} />
             </StripItem>
             {view.ordered.map((agent) => (
@@ -336,18 +342,8 @@ export function AgentsView({ route }: { route: Extract<Route, { view: "agents" }
       </SidePanel>
       {selected ? (
         <AgentDetail key={selected.id} agent={selected} tab={tab} chatId={chatId} />
-      ) : unreadable ? null : (
-        <Empty
-          icon={Bot}
-          title={t("agents.empty.title")}
-          actions={
-            <Button variant="primary" icon={Plus} onClick={() => setCreating(true)}>
-              {t("agents.empty.action")}
-            </Button>
-          }
-        >
-          {t("agents.empty.body")}
-        </Empty>
+      ) : route.agentId || !agents.loaded || unreadable ? null : (
+        <AgentsWelcome agents={list} chats={chats} unreadOf={unreadOf} proposed={proposedCounts} onNew={startNew} onTemplate={startFrom} />
       )}
       {creating && (
         <NewAgent
@@ -384,6 +380,104 @@ function FolderList({ places, onRemove }: { places: string[]; onRemove?: (place:
 }
 
 const NEW_AGENT_DRAFT = "agent:new";
+const BLANK_AGENT = { name: "", brief: "", engine: "", places: [] as string[], allowRoutines: true, goodAt: "" };
+const TEMPLATES = ["builder", "reviewer", "fixer", "tester"] as const;
+type AgentTemplate = (typeof TEMPLATES)[number];
+
+function templateText(t: Translator, id: AgentTemplate): { name: string; goodAt: string; brief: string } {
+  return { name: t(`agents.template.${id}.name`), goodAt: t(`agents.template.${id}.goodAt`), brief: t(`agents.template.${id}.brief`) };
+}
+
+/** Whether an unsaved new agent holds anything the person put there: more than a template's text and the engine filled in for them. */
+function ownAgentDraft(t: Translator): boolean {
+  const draft = readDraft<Partial<typeof BLANK_AGENT>>(NEW_AGENT_DRAFT);
+  if (!draft) return false;
+  if (draft.places?.length) return true;
+  const text = [draft.name, draft.goodAt, draft.brief].map((part) => part ?? "");
+  if (!text.join("").trim()) return false;
+  return !TEMPLATES.some((id) => {
+    const from = templateText(t, id);
+    return [from.name, from.goodAt, from.brief].every((part, index) => part === text[index]);
+  });
+}
+
+/** Agents with none of them open: who wants something, the chats to go back to, or the templates when there are no agents yet. */
+function AgentsWelcome({
+  agents,
+  chats,
+  unreadOf,
+  proposed,
+  onNew,
+  onTemplate,
+}: {
+  agents: Agent[];
+  chats: ChatView[];
+  unreadOf: (agentId: string) => number;
+  proposed: Record<string, number>;
+  onNew: () => void;
+  onTemplate: (template: AgentTemplate) => void;
+}) {
+  const t = useT();
+  const { go } = useNav();
+  const marks = useChatAttention();
+  const named = new Map(agents.map((agent) => [agent.id, agent]));
+  const talks = chats
+    .filter((chat) => chat.agentId && named.has(chat.agentId))
+    .sort((a, b) => Number(b.live) - Number(a.live) || timeOf(b.updatedAt) - timeOf(a.updatedAt));
+  const asks = (chat: ChatView) => marks.get(chat.id)?.attention === "waiting";
+  const openChat = (chat: ChatView) => go({ view: "agents", agentId: chat.agentId!, tab: "chats", chatId: chat.id });
+  const waiting = [
+    ...talks.filter(asks).map((chat) => ({ key: chat.id, agent: named.get(chat.agentId!)!, title: chat.title, meta: t("status.question"), asks: true, open: () => openChat(chat) })),
+    ...agents.flatMap((agent) => {
+      const runs = unreadOf(agent.id);
+      const lines = proposed[agent.id] ?? 0;
+      return [
+        ...(runs ? [{ key: `${agent.id}:runs`, agent, title: agent.name, meta: t.count("home.status.review", runs).replaceAll("**", ""), asks: false, open: () => go({ view: "agents", agentId: agent.id, tab: "runs" }) }] : []),
+        ...(lines ? [{ key: `${agent.id}:memory`, agent, title: agent.name, meta: t.count("agents.proposedCount", lines), asks: false, open: () => go({ view: "agents", agentId: agent.id, tab: "memory" }) }] : []),
+      ];
+    }),
+  ];
+  const recent = talks.filter((chat) => !asks(chat));
+  const kept = ownAgentDraft(t);
+
+  return (
+    <Welcome
+      icon={Bot}
+      title={t("welcome.agents.title")}
+      body={<Rich text={t("welcome.agents.body")} />}
+      actions={
+        <Button variant="primary" icon={Plus} onClick={onNew}>
+          {kept ? t("welcome.continueDraft") : t("agents.empty.action")}
+        </Button>
+      }
+    >
+      {agents.length === 0 && !kept && (
+        <WelcomeList
+          title={t("agents.templates")}
+          items={TEMPLATES}
+          limit={TEMPLATES.length}
+          row={(id) => <WelcomeRow key={id} icon={<Avatar name={t(`agents.template.${id}.name`)} />} title={t(`agents.template.${id}.label`)} meta={t(`agents.template.${id}.goodAt`)} onClick={() => onTemplate(id)} />}
+        />
+      )}
+      <WelcomeList title={t("home.waiting.title")} items={waiting} row={(item) => <WelcomeRow key={item.key} icon={<Avatar name={item.agent.name} />} title={item.title} meta={item.asks ? `${item.agent.name} · ${item.meta}` : item.meta} wants={item.asks} onClick={item.open} />} />
+      <WelcomeList
+        title={t("welcome.recent")}
+        items={recent}
+        row={(chat) => {
+          const agent = named.get(chat.agentId!)!;
+          return <WelcomeRow key={chat.id} icon={<Avatar name={agent.name} />} title={chat.title} meta={chat.live ? `${agent.name} · ${t("session.live")}` : agent.name} end={<ShortAgo iso={chat.updatedAt} />} onClick={() => openChat(chat)} />;
+        }}
+      />
+      {talks.length === 0 && (
+        <WelcomeList
+          title={t("welcome.agents.start")}
+          items={agents}
+          row={(agent) => <WelcomeRow key={agent.id} icon={<Avatar name={agent.name} />} title={agent.name} meta={agent.goodAt || undefined} onClick={() => go({ view: "agents", agentId: agent.id, tab: "chats" })} />}
+        />
+      )}
+    </Welcome>
+  );
+}
 
 function NewAgent({ onClose, onCreated }: { onClose: () => void; onCreated: (agent: Agent) => void }) {
   const t = useT();
@@ -392,7 +486,7 @@ function NewAgent({ onClose, onCreated }: { onClose: () => void; onCreated: (age
   const settings = useSettings().data;
   const available = engines.filter((engine) => engine.available);
   // Kept as a draft, as a new task, skill or routine is: Esc or a click outside doesn't lose a long brief.
-  const [form, setForm] = useDraftState(NEW_AGENT_DRAFT, { name: "", brief: "", engine: "", places: [] as string[], allowRoutines: true, goodAt: "" });
+  const [form, setForm] = useDraftState(NEW_AGENT_DRAFT, BLANK_AGENT);
   const { name, brief, engine, places, allowRoutines } = form;
   const goodAt = form.goodAt ?? "";
   const setName = (next: string) => setForm((prev) => ({ ...prev, name: next }));
@@ -468,20 +562,13 @@ function NewAgent({ onClose, onCreated }: { onClose: () => void; onCreated: (age
       )}
       <Field label={t("agents.templates")}>
         <div className="hstack wrap" style={{ gap: 6 }}>
-          {(["builder", "reviewer", "fixer", "tester"] as const).map((id) => (
+          {TEMPLATES.map((id) => (
             <Button
               key={id}
               size="sm"
               variant="ghost"
               icon={Sparkles}
-              onClick={() =>
-                setForm((prev) => ({
-                  ...prev,
-                  name: t(`agents.template.${id}.name`),
-                  goodAt: t(`agents.template.${id}.goodAt`),
-                  brief: t(`agents.template.${id}.brief`),
-                }))
-              }
+              onClick={() => setForm((prev) => ({ ...prev, ...templateText(t, id) }))}
             >
               {t(`agents.template.${id}.label`)}
             </Button>
@@ -946,7 +1033,6 @@ function SettingsTab({ agent }: { agent: Agent }) {
   const { push } = useToast();
   const confirm = useConfirm();
   const deleted = useDeleted();
-  const others = (useAgents().data ?? []).filter((item) => item.id !== agent.id);
   const running = (useLive().data ?? []).some((session) => session.agentId === agent.id && session.runId);
   const engines = useEngines().data ?? [];
   const [form, setForm] = useDraftState(`agent:${agent.id}:settings`, { name: agent.name, engine: agent.engine, allow: agent.allowRoutines, goodAt: agent.goodAt, tier: agent.tier });
@@ -974,8 +1060,7 @@ function SettingsTab({ agent }: { agent: Agent }) {
     }
     cancelAutosave();
     const result = await call("agents.delete", agent.id);
-    // Straight to one that is left: the list hasn't reloaded yet, so "the first one" would be this one.
-    go(others[0] ? { view: "agents", ...agentPlace(others[0].id) } : { view: "agents" });
+    go({ view: "agents" });
     forget(AGENT_SCOPE, agent.id);
     deleted(t("common.deletedNamed", { name: agent.name }), result);
   }, t("agents.deleteFailed"));

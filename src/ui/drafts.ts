@@ -33,8 +33,8 @@ function keepDraft(key: string, value: unknown): void {
   }
 }
 
-/** Keep `value` as the draft under `key`: a message box opened next starts from it. */
-export function seedDraft(key: string, value: string): void {
+/** Keep `value` as the draft under `key`: a form or message box opened next starts from it. */
+export function seedDraft<T>(key: string, value: T): void {
   keepDraft(key, value);
 }
 

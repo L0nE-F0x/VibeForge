@@ -1,4 +1,4 @@
-import { CheckCircle2, GitBranch, KanbanSquare, Play, Plus } from "lucide-react";
+import { Bot, CheckCircle2, FolderPlus, GitBranch, KanbanSquare, Play, Plus } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type DragEvent, type MouseEvent, type RefObject } from "react";
 import type { LiveSession, TaskStatus, TaskView } from "../../../shared/api.js";
 import { useTaskAttention, type Attention } from "../../attention.js";
@@ -6,7 +6,9 @@ import { call, useAgents, useLive, useSettings, useTasks, useWorkspaces } from "
 import { activeFilterLabels, ListBar, NoMatch, PickMark, toolsWanted } from "../../components/ListTools.js";
 import { LoadFailed, UnreadableFiles } from "../../components/LoadState.js";
 import { tipProps } from "../../components/Tooltip.js";
+import { Welcome, WelcomeList, WelcomeRow } from "../../components/Welcome.js";
 import { Avatar, Button, cx } from "../../components/ui.js";
+import { Rich } from "../../i18n/Rich.js";
 import { useT } from "../../i18n/index.js";
 import { mayTakeFocus } from "../../overlays.js";
 import { useAction, useNav, useToast } from "../../state.js";
@@ -81,6 +83,8 @@ export function TaskBoard({ list, unreadable, place }: { list: TaskListView; unr
   };
 
   const columns = COLUMNS.map((column) => ({ ...column, items: view.shown.filter((task) => task.status === column.status) }));
+  // With tasks, the board is this view's overview. Before the first one, four empty columns explain nothing.
+  const welcome = tasks.loaded && !unreadable && all.length === 0;
   return (
     <div className="main">
       <div className="page-head">
@@ -89,9 +93,11 @@ export function TaskBoard({ list, unreadable, place }: { list: TaskListView; unr
           <h1>{t("tasks.title")}</h1>
           <span className="sub">{t("tasks.sub")}</span>
         </div>
-        <Button variant="primary" icon={Plus} onClick={write}>
-          {t("tasks.new")}
-        </Button>
+        {!welcome && (
+          <Button variant="primary" icon={Plus} onClick={write}>
+            {t("tasks.new")}
+          </Button>
+        )}
       </div>
       {toolsWanted(all.length, view.narrowed, view.changed, selection.selecting) && (
         <div className="board-tools">
@@ -101,69 +107,99 @@ export function TaskBoard({ list, unreadable, place }: { list: TaskListView; unr
       )}
       <LoadFailed query={tasks} />
       <UnreadableFiles kind="task" reload={tasks.reload} />
-      {/* A column with nothing in it steps back, so the ones with work get the width. */}
-      <div
-        ref={board}
-        className={cx("board", selection.selecting && "picking")}
-        style={{ "--board-columns": columns.map((column) => (column.items.length ? "minmax(220px, 1fr)" : "minmax(150px, 0.45fr)")).join(" ") } as React.CSSProperties}
-        onKeyDown={selection.onKeyDown}
-      >
-        {columns.map(({ status, label, items }) => {
-          const cut = status === "done" && !allDone && !view.narrowed && !selection.selecting && items.length > DONE_SHOWN + 2;
-          const shown = cut ? items.slice(0, DONE_SHOWN) : items;
-          return (
-            <section
-              key={status}
-              className={cx("column", `is-${status}`, !items.length && "is-empty", dropTarget === status && "drop")}
-              aria-label={t(label)}
-              onDragOver={(event) => {
-                if (status === "running" || !event.dataTransfer.types.includes(TASK_MIME)) return;
-                event.preventDefault();
-                setDropTarget(status);
-              }}
-              onDragLeave={(event) => {
-                if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropTarget((prev) => (prev === status ? null : prev));
-              }}
-              onDrop={(event) => void onDrop(status, event)}
-            >
-              <div className="column-head">
-                {t(label)}
-                <span className="column-count">{items.length}</span>
-                <span className="grow" />
-                {status === "todo" && <Button size="sm" variant="ghost" icon={Plus} title={t("tasks.new")} onClick={write} />}
-              </div>
-              <div className="column-body">
-                {items.length === 0 && (
-                  <div className="column-empty">
-                    {/* Narrowed, an empty column only means nothing here matches; unread, nothing is known. */}
-                    {view.narrowed || unreadable ? "—" : t(`tasks.empty.${status}`)}
-                  </div>
-                )}
-                {shown.map((task) => (
-                  <TaskCard
-                    key={task.id}
-                    task={task}
-                    session={sessionOf(task, live)}
-                    mark={attention.get(task.id) ?? null}
-                    picked={selection.selecting ? selection.isPicked(task.id) : undefined}
-                    onOpen={() => (selection.selecting ? selection.toggle(task.id) : go({ view: "tasks", taskId: task.id }))}
-                  />
-                ))}
-                {cut && (
-                  <button type="button" className="column-more" onClick={() => {
-                      place.current.allDone = true;
-                      setAllDone(true);
-                    }}
-                  >
-                    {t("tasks.showAllCount", { count: items.length })}
-                  </button>
-                )}
-              </div>
-            </section>
-          );
-        })}
-      </div>
+      {welcome ? (
+        <TasksWelcome onNew={write} />
+      ) : (
+        // A column with nothing in it steps back, so the ones with work get the width.
+        <div
+          ref={board}
+          className={cx("board", selection.selecting && "picking")}
+          style={{ "--board-columns": columns.map((column) => (column.items.length ? "minmax(220px, 1fr)" : "minmax(150px, 0.45fr)")).join(" ") } as React.CSSProperties}
+          onKeyDown={selection.onKeyDown}
+        >
+          {columns.map(({ status, label, items }) => {
+            const cut = status === "done" && !allDone && !view.narrowed && !selection.selecting && items.length > DONE_SHOWN + 2;
+            const shown = cut ? items.slice(0, DONE_SHOWN) : items;
+            return (
+              <section
+                key={status}
+                className={cx("column", `is-${status}`, !items.length && "is-empty", dropTarget === status && "drop")}
+                aria-label={t(label)}
+                onDragOver={(event) => {
+                  if (status === "running" || !event.dataTransfer.types.includes(TASK_MIME)) return;
+                  event.preventDefault();
+                  setDropTarget(status);
+                }}
+                onDragLeave={(event) => {
+                  if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropTarget((prev) => (prev === status ? null : prev));
+                }}
+                onDrop={(event) => void onDrop(status, event)}
+              >
+                <div className="column-head">
+                  {t(label)}
+                  <span className="column-count">{items.length}</span>
+                  <span className="grow" />
+                  {status === "todo" && <Button size="sm" variant="ghost" icon={Plus} title={t("tasks.new")} onClick={write} />}
+                </div>
+                <div className="column-body">
+                  {items.length === 0 && (
+                    <div className="column-empty">
+                      {/* Narrowed, an empty column only means nothing here matches; unread, nothing is known. */}
+                      {view.narrowed || unreadable ? "—" : t(`tasks.empty.${status}`)}
+                    </div>
+                  )}
+                  {shown.map((task) => (
+                    <TaskCard
+                      key={task.id}
+                      task={task}
+                      session={sessionOf(task, live)}
+                      mark={attention.get(task.id) ?? null}
+                      picked={selection.selecting ? selection.isPicked(task.id) : undefined}
+                      onOpen={() => (selection.selecting ? selection.toggle(task.id) : go({ view: "tasks", taskId: task.id }))}
+                    />
+                  ))}
+                  {cut && (
+                    <button type="button" className="column-more" onClick={() => {
+                        place.current.allDone = true;
+                        setAllDone(true);
+                      }}
+                    >
+                      {t("tasks.showAllCount", { count: items.length })}
+                    </button>
+                  )}
+                </div>
+              </section>
+            );
+          })}
+        </div>
+      )}
     </div>
+  );
+}
+
+/** Tasks before the first one: what they are for, and what is still missing to run one. */
+function TasksWelcome({ onNew }: { onNew: () => void }) {
+  const t = useT();
+  const { go } = useNav();
+  const agents = useAgents();
+  const workspaces = useWorkspaces();
+  const missing = [
+    ...(agents.data?.length === 0 ? [{ id: "agent", icon: Bot, title: t("home.setup.agent.go"), meta: t("home.setup.agent.body"), open: () => go({ view: "agents" }) }] : []),
+    ...(workspaces.data?.workspaces.length === 0 ? [{ id: "folder", icon: FolderPlus, title: t("code.empty.action"), meta: t("home.setup.workspace.body"), open: () => go({ view: "code" }) }] : []),
+  ];
+  return (
+    <Welcome
+      icon={KanbanSquare}
+      title={t("welcome.tasks.title")}
+      body={<Rich text={t("welcome.tasks.body")} />}
+      actions={
+        <Button variant="primary" icon={Plus} onClick={onNew}>
+          {t("tasks.new")}
+        </Button>
+      }
+    >
+      <WelcomeList title={t("welcome.tasks.need")} items={missing} row={(item) => <WelcomeRow key={item.id} icon={<item.icon size={15} className="accent-text" />} title={item.title} meta={item.meta} onClick={item.open} />} />
+    </Welcome>
   );
 }
 

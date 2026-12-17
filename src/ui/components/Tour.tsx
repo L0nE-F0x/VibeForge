@@ -92,7 +92,7 @@ interface Step {
 }
 
 const LIST_PANEL = ".view.split-list > .list-panel-slot > .list-panel";
-const CODE_MAIN = [".code-view .code-main", ".code-view > .empty"];
+const CODE_MAIN = [".code-view .code-main", ".code-view > .welcome"];
 
 /** The numbers match the sidebar and the headers in Code. No workspace needs to be open. */
 function WorkspaceGridExample() {
@@ -139,7 +139,7 @@ const SHORT_STEPS: Step[] = [
     title: "first.tour.tasks.title",
     body: "first.tour.tasks.body",
     route: { view: "tasks" },
-    target: [".board", ".stage"],
+    target: [".board", ".main > .welcome", ".stage"],
     side: "bottom",
     icon: KanbanSquare,
   },
@@ -213,7 +213,7 @@ const FULL_STEPS: Step[] = [
     title: "tour.panes.title",
     body: "tour.panes.body",
     route: { view: "code" },
-    target: [".code-view .code-work", ".code-view .empty"],
+    target: [".code-view .code-work", ".code-view .welcome", ".code-view .empty"],
     side: "left",
     icon: Move,
     keys: [
@@ -243,7 +243,7 @@ const FULL_STEPS: Step[] = [
     body: "tour.record.body",
     route: { view: "code" },
     // With no terminal open yet (a first run), the empty workspace says the same thing: point at that.
-    target: [".code-view .pane.focused .pane-head", ".code-view .pane-head", ".code-view .empty"],
+    target: [".code-view .pane.focused .pane-head", ".code-view .pane-head", ".code-view .welcome", ".code-view .empty"],
     side: "bottom",
     icon: CircleDot,
   },
@@ -252,7 +252,7 @@ const FULL_STEPS: Step[] = [
     title: "tour.together.title",
     body: "tour.together.body",
     route: { view: "code" },
-    target: [".code-view .pane.focused .pane-actions", ".code-view .pane-actions", ".code-view .pane-head", ".code-view .empty"],
+    target: [".code-view .pane.focused .pane-actions", ".code-view .pane-actions", ".code-view .pane-head", ".code-view .welcome", ".code-view .empty"],
     side: "bottom",
     icon: Send,
   },
@@ -279,8 +279,8 @@ const FULL_STEPS: Step[] = [
     title: "tour.skills.title",
     body: "tour.skills.body",
     route: { view: "skills" },
-    target: [".skill-assignments", LIST_PANEL],
-    side: "bottom",
+    target: [LIST_PANEL],
+    side: "right",
     icon: Sparkles,
   },
   {
@@ -297,7 +297,7 @@ const FULL_STEPS: Step[] = [
     title: "tour.tasks.title",
     body: "tour.tasks.body",
     route: { view: "tasks" },
-    target: [".board", ".stage"],
+    target: [".board", ".main > .welcome", ".stage"],
     side: "bottom",
     icon: KanbanSquare,
   },

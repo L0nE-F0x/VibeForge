@@ -3996,11 +3996,11 @@ h2 {
   transition: color 0.2s, background 0.2s, border-color 0.2s;
 }
 
-/* Two rows keep every screenshot reachable without horizontal scrolling. */
-@media (max-width: 1040px) {
+/* Three rows of three keep every screenshot reachable without horizontal scrolling. */
+@media (max-width: 1120px) {
   .tour-tabs {
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 6px;
   }
 
@@ -4019,12 +4019,6 @@ h2 {
     font-size: 11px;
     padding: 0 1px;
     letter-spacing: -0.03em;
-  }
-}
-
-@media (max-width: 355px) {
-  .tour-tabs {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
