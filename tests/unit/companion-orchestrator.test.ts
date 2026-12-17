@@ -70,6 +70,23 @@ describe("the Orchestrator on the phone", () => {
     expect(phone.turns[1].note).toMatchObject({ kind: "finished", engine: "Claude Code" });
   });
 
+  it("says which reminders are waiting for an answer, and checks a plan's reminder step against the ones there are", () => {
+    const reminder = (id: string, patch = {}) => ({ id, text: id, due: "2999-01-01T10:00:00.000Z", leads: [0], fired: [], askedAt: "2026-12-18T10:00:00.000Z", ...patch });
+    const alert = { at: "2026-12-18T11:00:00.000Z", lead: 0 };
+    const reminders = [reminder("tea", { alert }), reminder("later"), reminder("over", { alert, doneAt: "2026-12-18T11:01:00.000Z" })];
+    const snooze = (id: string, target: string) => step({ id, kind: "reminder", action: "snooze", engineId: "", workspaceId: "", branch: "", prompt: "", target, asked: target });
+    const turns: OrchestratorTurn[] = [
+      { id: "t1", at: "", from: "vibeforge", text: "Now: tea", reminderId: "tea", reaction: "up" },
+      { id: "t2", at: "", from: "vibeforge", text: "", plan: "waiting", steps: [snooze("s1", "tea"), snooze("s2", "over")] },
+    ];
+    const view = { engineId: "claude", engineReady: true, mode: "plan" as const, thinking: false, turns };
+    const phone = buildPhoneOrchestrator({ view: { ...view, reminders }, engines, workspaces, live: [], hear: false });
+    expect(phone.ringing).toEqual(["tea"]);
+    expect(phone.turns[0]).toMatchObject({ reminderId: "tea", reaction: "up" });
+    expect(phone.turns[1].steps?.map((item) => item.issue)).toEqual([null, "reminder"]);
+    expect(buildPhoneOrchestrator({ view, engines, workspaces, live: [], hear: false })).not.toHaveProperty("ringing");
+  });
+
   it("sends a copy-setup step with what it changes, so the phone's card can show the command before Go", () => {
     const turns: OrchestratorTurn[] = [
       {
@@ -313,6 +330,30 @@ describe("the phone page's Orchestrator routes", () => {
         ["remove", "t2", "s1"],
         ["settings", { engine: "claude", mode: "go" }],
         ["settings", { mode: "never" }],
+      ]);
+    } finally {
+      await http.close();
+    }
+  });
+
+  it("passes on a reaction and the answer to a reminder, and refuses ones there aren't", async () => {
+    const calls: unknown[][] = [];
+    const orchestrator = desk({ react: (...args) => void calls.push(["react", ...args]), reminder: (...args) => void calls.push(["reminder", ...args]) });
+    const { http, post } = await server(orchestrator);
+    try {
+      expect((await post("/api/orchestrator/react", { turnId: "t1", reaction: "heart" })).status).toBe(200);
+      expect((await post("/api/orchestrator/react", { turnId: "t1", reaction: null })).status).toBe(200);
+      expect((await post("/api/orchestrator/react", { turnId: "t1", reaction: "pizza" })).status).toBe(400);
+      expect((await post("/api/orchestrator/react", { turnId: "t1" })).status).toBe(400);
+      expect((await post("/api/orchestrator/react", { reaction: "up" })).status).toBe(400);
+      expect((await post("/api/orchestrator/reminder", { reminderId: "r1" })).status).toBe(200);
+      expect((await post("/api/orchestrator/reminder", { reminderId: "r1", snooze: 10 })).status).toBe(200);
+      for (const body of [{}, { reminderId: "r1", snooze: 0 }, { reminderId: "r1", snooze: "10" }, { reminderId: "r1", snooze: 1e9 }]) expect((await post("/api/orchestrator/reminder", body)).status).toBe(400);
+      expect(calls).toEqual([
+        ["react", "t1", "heart"],
+        ["react", "t1", null],
+        ["reminder", "r1", "done"],
+        ["reminder", "r1", 10],
       ]);
     } finally {
       await http.close();

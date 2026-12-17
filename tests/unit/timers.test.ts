@@ -52,7 +52,7 @@ describe("what runs on a clock", () => {
       palette: {} as never,
     });
     ctx.service = service as never;
-    const lines = () => log.tail(20).map((line) => line.replace(/^\S+ /, ""));
+    const lines = () => log.tail(60).map((line) => line.replace(/^\S+ /, ""));
     return { ctx, lines };
   }
 
@@ -60,6 +60,7 @@ describe("what runs on a clock", () => {
     vi.useFakeTimers();
     const calls: string[] = [];
     const { ctx, lines } = setUp({
+      orchestrator: { reminders: { look: () => calls.push("reminders") } },
       tick: async () => {
         calls.push("tick");
         return [{ routineId: "nightly", error: "no such CLI" }, { routineId: "ok", error: null }];
@@ -74,7 +75,7 @@ describe("what runs on a clock", () => {
     await vi.advanceTimersByTimeAsync(2999);
     expect(calls).toEqual([]);
     await vi.advanceTimersByTimeAsync(1);
-    expect(calls).toEqual(["tick"]);
+    expect(calls).toEqual(["tick", "reminders"]);
     await vi.advanceTimersByTimeAsync(TICK_MS);
     expect(calls.filter((call) => call === "tick").length).toBeGreaterThanOrEqual(2);
     await vi.advanceTimersByTimeAsync(2 * 60 * 1000);
@@ -91,6 +92,13 @@ describe("what runs on a clock", () => {
     vi.useFakeTimers();
     const quiet = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const { ctx, lines } = setUp({
+      orchestrator: {
+        reminders: {
+          look: () => {
+            throw new Error("not a list");
+          },
+        },
+      },
       tick: async () => {
         throw new Error("index locked");
       },
@@ -104,6 +112,7 @@ describe("what runs on a clock", () => {
     timers.dispose();
     quiet.mockRestore();
     expect(lines().some((line) => line.startsWith("ERROR Routine scheduler: index locked"))).toBe(true);
+    expect(lines().some((line) => line.startsWith("ERROR Reminders: not a list"))).toBe(true);
     expect(lines().some((line) => line.startsWith("WARN  Run upkeep: disk full"))).toBe(true);
   });
 });

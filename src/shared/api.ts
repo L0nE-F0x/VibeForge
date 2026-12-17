@@ -215,6 +215,8 @@ import type { VoiceAction } from "../core/control.js";
 import type { ModelChoice, SpeechPhase, VoiceChoice } from "../core/voice.js";
 import type { BranchList } from "../core/branches.js";
 import type { Cue } from "./chimes.js";
+import type { ReactionRecord, VibyReaction } from "./reactions.js";
+import type { VibyReminder } from "./reminders.js";
 import type { WorkspaceFile, WorkspacePatch } from "../core/workspaces.js";
 import type {
   Looking,
@@ -256,6 +258,7 @@ export type { ApplyResult, CopyReview, ReviewFile, WorkingCopy, BranchList };
 import type { Deleted } from "../core/team-service.js";
 
 export type { Deleted };
+export type { VibyReminder };
 
 export type {
   Agent,
@@ -813,6 +816,19 @@ export interface DeskMethods {
   "orchestrator.readMemory": () => string;
   /** Save Viby's durable plain-text memory (~/.config/vibeforge/viby.md). */
   "orchestrator.writeMemory": (text: string) => void;
+  /** What the person thought of one of Viby's answers (null takes it back), and what they want instead. */
+  "orchestrator.react": (turnId: string, reaction: VibyReaction | null, note?: string) => void;
+  /** Every reaction Viby learns from, newest first. */
+  "orchestrator.reactions": () => ReactionRecord[];
+  "orchestrator.forgetReaction": (turnId: string) => void;
+  /** Make a reminder, or (with an id) change one. `due` is an ISO time, `leads` the minutes ahead to alert at too. */
+  "reminders.save": (input: { id?: string; text: string; due: string; leads: number[]; workspaceId?: string }) => VibyReminder;
+  /** Put a reminder's alert away for this many minutes. */
+  "reminders.snooze": (id: string, minutes: number) => void;
+  /** Put the alert away. Later ones still come; after the last, the reminder is done. */
+  "reminders.dismiss": (id: string) => void;
+  "reminders.done": (id: string) => void;
+  "reminders.delete": (id: string) => Deleted;
   /** Go: carry out a waiting plan. */
   "orchestrator.crew": (id: string, action: "draft" | "send" | "dismiss" | "auto" | "pause", text?: string) => boolean;
   "orchestrator.run": (turnId: string) => void;

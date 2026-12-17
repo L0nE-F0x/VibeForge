@@ -383,6 +383,8 @@ export function orchestratorFor(wire: Pick<CompanionWire, "service" | "canHear" 
     },
     readMemory: () => service.orchestratorReadMemory(),
     writeMemory: (text) => service.orchestratorWriteMemory(text),
+    react: (turnId, reaction) => service.orchestrator.react(turnId, reaction),
+    reminder: (id, answer) => void (answer === "done" ? service.orchestrator.reminders.done(id) : service.orchestrator.reminders.snooze(id, new Date(Date.now() + answer * 60_000))),
     settings: (patch) => {
       const current = service.getSettings().orchestrator;
       if (patch.mode === "never" && current.mode !== "never" && wire.isStepUpActive?.()) {

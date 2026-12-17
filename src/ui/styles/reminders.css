@@ -1,0 +1,217 @@
+/* Viby's reminders: the card over any view when one comes due, and the list behind the bell. */
+
+.reminder-cards {
+  position: fixed;
+  top: 14px;
+  right: 16px;
+  z-index: 86;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(420px, calc(100vw - 32px));
+  max-height: calc(100vh - 28px);
+  overflow-y: auto;
+}
+
+.reminder-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px;
+  background: var(--bg-raised);
+  border: 1px solid var(--accent);
+  border-left-width: 4px;
+  box-shadow: var(--shadow);
+  animation: reminder-in 0.28s cubic-bezier(0.2, 0.9, 0.3, 1.2);
+}
+
+@keyframes reminder-in {
+  from {
+    opacity: 0;
+    transform: translateY(-14px);
+  }
+}
+
+.reminder-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--fg-2);
+  font-size: var(--fs-xs);
+}
+
+.reminder-bell {
+  flex: none;
+  color: var(--accent);
+  transform-origin: 50% 10%;
+  animation: reminder-ring 0.9s ease-in-out 3;
+}
+
+@keyframes reminder-ring {
+  0%,
+  100% {
+    transform: rotate(0);
+  }
+  20%,
+  60% {
+    transform: rotate(14deg);
+  }
+  40%,
+  80% {
+    transform: rotate(-14deg);
+  }
+}
+
+.reminder-count {
+  flex: none;
+  font-size: 17px;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+
+.reminder-text {
+  font-size: 15px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.reminder-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.reminder-pill .mono {
+  font-variant-numeric: tabular-nums;
+}
+
+.reminder-pill.ringing {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.viby-chip.reminder-chip {
+  max-width: 100%;
+}
+
+.viby-threads-popover.reminder-list {
+  width: min(460px, calc(100vw - 48px));
+  max-width: none;
+}
+
+.reminder-row-text {
+  overflow-wrap: anywhere;
+}
+
+.reminder-foot {
+  margin: 0;
+  padding: 8px 0 0;
+}
+
+.reminder-form {
+  gap: 10px;
+  padding: 8px 0;
+}
+
+.reminder-leads {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.reminder-leads legend {
+  padding: 0 0 4px;
+}
+
+.reminder-leads .viby-chip.on {
+  color: var(--fg);
+  border-color: var(--accent);
+}
+
+/* The reactions under an answer: there to be found, quiet until they are wanted. */
+.reactions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.reaction-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.reaction {
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 24px;
+  padding: 0;
+  font-size: 13px;
+  line-height: 1;
+  background: transparent;
+  border: 1px solid transparent;
+  cursor: pointer;
+  opacity: 0.45;
+  filter: grayscale(1);
+  transition: opacity 0.12s, filter 0.12s, background 0.12s, border-color 0.12s;
+}
+
+.orch-turn:hover .reaction,
+.reaction-row:focus-within .reaction {
+  opacity: 0.8;
+}
+
+.reaction:hover,
+.reaction:focus-visible,
+.reaction[aria-pressed="true"] {
+  opacity: 1;
+  filter: none;
+}
+
+.reaction:hover {
+  background: var(--hover-fill);
+}
+
+.reaction:focus-visible {
+  outline: none;
+  border-color: var(--focus-line);
+}
+
+.reaction[aria-pressed="true"] {
+  background: var(--fill);
+  border-color: var(--accent);
+}
+
+.reaction-note {
+  gap: 6px;
+  max-width: 520px;
+}
+
+.learned-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 220px;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.learned-list li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .reminder-card,
+  .reminder-bell {
+    animation: none;
+  }
+}

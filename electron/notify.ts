@@ -11,13 +11,17 @@ export interface Note extends NoteTarget {
   silent?: boolean;
   /** On the desktop even while VibeForge is in use (Settings' test button). */
   always?: boolean;
+  /** The window shows this one itself (a reminder's card), so nothing is added to it while it is in use. */
+  onCard?: boolean;
+  /** Stays on the desktop until it is answered. */
+  urgent?: boolean;
 }
 
 export type Notify = (note: Note) => void;
 
 /** Builds notify-send arguments, ending flags with `--` before user/run text. */
-export function notifySendArgs(note: Pick<Note, "title" | "body">): string[] {
-  return ["-a", "VibeForge", "--", note.title, note.body];
+export function notifySendArgs(note: Pick<Note, "title" | "body" | "urgent">): string[] {
+  return ["-a", "VibeForge", ...(note.urgent ? ["-u", "critical"] : []), "--", note.title, note.body];
 }
 
 /**
@@ -36,6 +40,7 @@ export function desktopNotifier(
     const locked = Boolean(security?.isLocked() ?? ctx.isLocked());
     const win = ctx.win;
     const inUse = !locked && Boolean(win && !win.isDestroyed() && win.isVisible() && win.isFocused());
+    if (inUse && note.onCard) return;
     const inWindow = noteInWindow(note, inUse);
     if (inWindow) {
       ctx.notice(inWindow);
@@ -49,7 +54,13 @@ export function desktopNotifier(
       // VibeForge plays its own sounds, so the desktop's would be a second one for the same moment.
       const silent = note.silent === true || Boolean(ctx.service?.getSettings().sounds.on);
       // The icon in the theme's colours, the one the tray and the launcher show too.
-      const notification = new Notification({ title: shown.title, body: shown.body, icon: ctx.brandIcon ?? ctx.iconPath, silent });
+      const notification = new Notification({
+        title: shown.title,
+        body: shown.body,
+        icon: ctx.brandIcon ?? ctx.iconPath,
+        silent,
+        ...(note.urgent ? { urgency: "critical" as const, timeoutType: "never" as const } : {}),
+      });
       notifications.add(notification);
       notification.on("click", () => {
         ctx.focusWindow();
@@ -60,7 +71,7 @@ export function desktopNotifier(
       notification.show();
       return;
     }
-    const child = spawn("notify-send", notifySendArgs(shown), { stdio: "ignore", detached: true });
+    const child = spawn("notify-send", notifySendArgs({ ...shown, urgent: note.urgent }), { stdio: "ignore", detached: true });
     child.on("error", () => undefined);
     child.unref();
   };

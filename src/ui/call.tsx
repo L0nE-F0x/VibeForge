@@ -48,6 +48,8 @@ export function workingLineText(activity: OrchestratorActivity | null | undefine
       return t("orch.work.verify", { target });
     case "memory":
       return t("orch.work.memory", { target });
+    case "reminder":
+      return t("orch.work.reminder", { target });
     case "computer":
       return t("orch.work.computer", { target });
     case "start":

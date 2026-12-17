@@ -1,6 +1,9 @@
 import { createContext, useMemo } from "react";
 import type { LiveSession, OrchestratorStep, StepIssue, Workspace } from "../../../shared/api.js";
 import { plannedId, withModels, type PlanContext } from "../../../shared/orchestrator.js";
+import { normalizeReminderAction } from "../../../shared/orchestrator-actions.js";
+import { parseLeads, spanInWords } from "../../../shared/reminders.js";
+import { fireTime } from "../../../shared/text.js";
 import { useAgents, useChats, useEngines, useLive, useOrchestrator, useRoutines, useSkills, useTasks, useWorkspaces } from "../../api.js";
 import type { Key } from "../../i18n/index.js";
 
@@ -20,6 +23,7 @@ export function usePlanContext(): { context: PlanContext; ready: boolean } {
   const view = useOrchestrator().data;
   const copies = view?.copies;
   const codexModels = view?.codexModels;
+  const reminders = view?.reminders;
   const agents = useAgents().data;
   const skills = useSkills().data;
   const tasks = useTasks().data;
@@ -47,6 +51,7 @@ export function usePlanContext(): { context: PlanContext; ready: boolean } {
         branch: item.branch,
         workspace: (item.workspaceId && names.get(item.workspaceId)) || item.workspaceId,
       })),
+      reminders: (reminders ?? []).filter((item) => !item.doneAt).map(({ id, text, due, leads }) => ({ id, text, due, leads })),
       ...(agents ? { agents: agents.map((a) => ({ id: a.id, name: a.name, engine: a.engine, places: a.places, skills: a.skills })) } : {}),
       ...(skills ? { skills: skills.map((s) => ({ id: s.id, name: s.name, description: s.description })) } : {}),
       ...(tasks
@@ -63,7 +68,7 @@ export function usePlanContext(): { context: PlanContext; ready: boolean } {
       ...(routines ? { routines: routines.map((r) => ({ id: r.id, name: r.name, schedule: r.description, enabled: r.enabled, agentId: r.agentId })) } : {}),
       ...(chats ? { chats: chats.map((c) => ({ id: c.id, title: c.title, engine: c.engine, agentId: c.agentId, live: c.live })) } : {}),
     };
-  }, [workspaces, engines, live, copies, codexModels, agents, skills, tasks, routines, chats]);
+  }, [workspaces, engines, live, copies, codexModels, reminders, agents, skills, tasks, routines, chats]);
   return { context, ready };
 }
 
@@ -78,6 +83,7 @@ const ISSUE_KEY: Record<StepIssue, Key> = {
   copy: "orch.issue.copy",
   schedule: "orch.issue.schedule",
   name: "orch.issue.name",
+  reminder: "orch.issue.reminder",
 };
 
 export function issueKey(step: OrchestratorStep, issue: StepIssue): Key {
@@ -94,7 +100,15 @@ export function issueKey(step: OrchestratorStep, issue: StepIssue): Key {
   if (step.kind === "show" && issue === "workspace") return "orch.issue.show";
   // A setting Viby won't change says why (the step's `asked`), not "say what it should do".
   if (step.kind === "settings" && issue === "prompt") return "orch.issue.setting";
+  if (step.kind === "reminder" && issue === "schedule") return "orch.issue.reminderTime";
   return ISSUE_KEY[issue];
+}
+
+/** When a reminder step alerts: "Sat 15:59, also 2 hours, 1 hour before". Empty when the step names no time. */
+export function reminderTimes(step: OrchestratorStep, language: string, also: (times: string) => string): string {
+  const when = fireTime(step.schedule, language) || step.schedule || "";
+  const leads = (parseLeads(step.options) ?? []).filter((lead) => lead > 0);
+  return [when, leads.length ? also(leads.map((lead) => spanInWords(lead * 60_000, language)).join(", ")) : ""].filter(Boolean).join(" · ");
 }
 
 /** What a non-start step will do. */
@@ -107,6 +121,10 @@ export function otherStepKey(step: OrchestratorStep): Key {
   if (step.kind === "verify") return "orch.verify";
   if (step.kind === "computer") return "orch.computer";
   if (step.kind === "memory") return act === "clear" ? "orch.memoryClear" : act === "set" ? "orch.memorySet" : "orch.memoryAppend";
+  if (step.kind === "reminder") {
+    const what = normalizeReminderAction(step.action, Boolean(step.target));
+    return what === "edit" ? "orch.reminderEdit" : what === "snooze" ? "orch.reminderSnooze" : what === "done" ? "orch.reminderDone" : what === "delete" ? "orch.reminderDelete" : "orch.reminderNew";
+  }
   if (step.kind === "key") return "orch.key";
   if (step.kind === "workbench") return "orch.workbench";
   if (step.kind === "settings") return "orch.settings";

@@ -8,6 +8,7 @@ import { cleanQuery, fuzzyMatchName, numbersMatch, squashName } from "./orchestr
 import { discussionOnly, exactItem, namedWorker, requestBody } from "./orchestrator-intent.js";
 import { normalizeSettingsSection } from "./orchestrator-settings.js";
 import { planAnswer } from "./plan-answer.js";
+import { parseRemindMe } from "./reminders.js";
 import type { Looking, OrchestratorStepKind, PlanContext } from "./orchestrator.js";
 
 export interface ReflexRawStep {
@@ -21,6 +22,7 @@ export interface ReflexRawStep {
   task?: string;
   prompt?: string;
   status?: string;
+  schedule?: string;
   options?: string;
 }
 
@@ -36,6 +38,7 @@ export type LocalReflex =
         | "undo"
         | "reviewed"
         | "remember"
+        | "remind"
         | "stop-all"
         | "diagnostics"
         | "trust"
@@ -632,6 +635,18 @@ const CJK_SHOW = /^(?:(?:打开|显示)\s*(.+)|(.+?)\s*(?:を開いて|を表示
 const REMEMBER_INTERROGATIVE = /^(?:when|what|where|why|how|who|which|if|whether)\b/i;
 const REMEMBER_COMPOUND_IMPERATIVE = /(?:,|;|\band\b)\s*(?:then\s+)?(?:start|launch|open|run|tell|ask|fix|stop|create|delete|switch|show|check)\b/i;
 
+/** "Remind me in 20 minutes to check the build": one thing at one plain time, about the workspace in front. */
+function remindReflex(text: string, context: PlanContext, looking?: Looking | null): LocalReflex | null {
+  const found = parseRemindMe(text, new Date(context.now ?? Date.now()));
+  if (!found) return null;
+  return {
+    kind: "steps",
+    tag: "remind",
+    label: found.text,
+    rawSteps: [{ kind: "reminder", action: "create", prompt: found.text, schedule: found.due.toISOString(), ...(looking?.workspaceId ? { workspace: looking.workspaceId } : {}) }],
+  };
+}
+
 /** Reject obvious planner requests before doing any asynchronous context work. */
 export function mayTryLocal(text: string): boolean {
   const trimmed = text.trim();
@@ -656,6 +671,8 @@ export function mayTryLocal(text: string): boolean {
     const rest = clean.replace(/^(?:remember(?:\s+that)?[:,\s]+|note(?:\s+that[:,\s]+|:\s*))/i, "").trim();
     return Boolean(rest) && !REMEMBER_INTERROGATIVE.test(rest) && !REMEMBER_COMPOUND_IMPERATIVE.test(rest);
   }
+
+  if (/^remind\s+me\b/i.test(clean)) return parseRemindMe(clean, new Date()) !== null;
 
   // Scoped computer use (may include `and press enter` for `type`)
   if (directComputerAction(clean)) return true;
@@ -715,6 +732,7 @@ export function resolveLocalReflex(
         rawSteps: [{ kind: "memory", action: "append", prompt: arg }],
       };
     }
+    if (cmd === "remind" && arg) return remindReflex(`remind me ${arg.replace(/^me\s+/i, "")}`, context, looking);
     if (cmd === "stop-all" && !arg) {
       const own = context.running.filter((r) => r.orchestrated);
       if (!own.length) return null;
@@ -801,6 +819,8 @@ export function resolveLocalReflex(
     }
     return null;
   }
+
+  if (/^remind\s+me\b/i.test(stripped)) return remindReflex(stripped, context, looking);
 
   // Single-intent undo & mark-reviewed reflexes (including multilingual undo)
   if (MULTILINGUAL_UNDO.test(stripped)) {

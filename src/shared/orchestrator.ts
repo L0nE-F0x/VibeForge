@@ -13,6 +13,7 @@ import {
   normalizeAgentAction,
   normalizeChatAction,
   normalizeMemoryAction,
+  normalizeReminderAction,
   normalizeRoutineStepAction,
   normalizeRunAction,
   normalizeSkillAction,
@@ -26,6 +27,8 @@ import {
 import { inspectsQuotas, keySequenceFor, parseWorkbenchAction } from "./orchestrator-intel.js";
 import { inspectsSettings, resolveSettingsStep, type PlanSettingsContext, type SettingsDetail } from "./orchestrator-settings.js";
 import { computerStepIssue } from "./computer-use.js";
+import type { VibyReaction } from "./reactions.js";
+import { parseLeads, parseReminderTime, type VibyReminder } from "./reminders.js";
 import { webStepIssue } from "./web.js";
 
 export * from "./computer-use.js";
@@ -58,6 +61,7 @@ export * from "./web.js";
  * talk: coordinate live CLIs (start review loop, send draft between panes, stop talk, start held handed-out tasks).
  * verify: run a test/build/lint check in a workspace or copy and auto-nudge a live CLI to fix failures.
  * memory: append, set, or clear Viby's own durable plain-text memory (~/.config/vibeforge/viby.md).
+ * reminder: create, edit, snooze, finish or delete a reminder that alerts the person at a time (src/shared/reminders.ts).
  */
 export type OrchestratorStepKind =
   | "start"
@@ -83,6 +87,7 @@ export type OrchestratorStepKind =
   | "talk"
   | "verify"
   | "memory"
+  | "reminder"
   | "computer"
   | "web";
 
@@ -111,6 +116,7 @@ export const STEP_KINDS: readonly OrchestratorStepKind[] = [
   "talk",
   "verify",
   "memory",
+  "reminder",
   "computer",
   "web",
 ];
@@ -122,7 +128,7 @@ export const NEEDS_GO: readonly OrchestratorStepKind[] = ["stop", "apply", "disc
 export const ONLY_LOOKS: readonly OrchestratorStepKind[] = ["show", "read", "inspect"];
 
 /** Why a step can't run as it stands; the plan card asks the person to fix it. */
-export type StepIssue = "workspace" | "engine" | "engineMissing" | "target" | "prompt" | "effort" | "folder" | "copy" | "schedule" | "name";
+export type StepIssue = "workspace" | "engine" | "engineMissing" | "target" | "prompt" | "effort" | "folder" | "copy" | "schedule" | "name" | "reminder";
 
 /** A workspace a plan makes, until its step has run: later steps name it by this id. */
 export const PLANNED_PREFIX = "new:";
@@ -274,6 +280,8 @@ export interface MaestroNote {
 export type VibyWord =
   | { kind: "note"; note: MaestroNote }
   | { kind: "read"; engine: string; workspace: string; reply: string; all: boolean; fromScreen: boolean }
+  /** A reminder came due, in the person's language. */
+  | { kind: "reminder"; text: string }
   | { kind: "problem" }
   | { kind: "hangup" };
 
@@ -330,6 +338,10 @@ export interface OrchestratorTurn {
   images?: string[];
   /** VibeForge's own word about a CLI, not the planner's answer. */
   note?: MaestroNote;
+  /** A reminder that came due (its id): VibeForge's own word too, with what it said in `text`. */
+  reminderId?: string;
+  /** What the person thought of this answer. */
+  reaction?: VibyReaction;
   /** Inline inspections or lookups Viby carried out while forming this answer. */
   checks?: OrchestratorCheck[];
   /** A plan: steps, and where it is. "replaced" is a plan the next answer took over. */
@@ -358,6 +370,11 @@ export interface OrchestratorTurn {
   detail?: string;
 }
 
+/** Whether a turn is VibeForge speaking up by itself, rather than part of the back and forth with the planner. */
+export function isAside(turn: Pick<OrchestratorTurn, "note" | "reminderId">): boolean {
+  return Boolean(turn.note || turn.reminderId);
+}
+
 export interface OrchestratorView {
   /** The engine that plans, and whether it is on this machine. */
   engineId: string;
@@ -379,6 +396,8 @@ export interface OrchestratorView {
   threads?: OrchestratorThreadSummary[];
   /** Whether ~/.config/vibeforge/viby.md currently holds non-empty memory. */
   hasMemory?: boolean;
+  /** Viby's reminders, the ones showing an alert first, then the soonest. */
+  reminders?: VibyReminder[];
   /** Set when Local Viby is active and the server's reported context window is smaller than the rules need. */
   localContextWarning?: { contextLength: number; neededTokens: number } | null;
 }
@@ -552,6 +571,12 @@ export interface PlanContext {
   projectsFolder?: string;
   /** Viby's own durable plain-text memory (~/.config/vibeforge/viby.md). */
   memory?: string;
+  /** Reminders not done yet, soonest first. */
+  reminders?: Array<{ id: string; text: string; due: string; leads: number[]; workspace?: string; showing?: boolean }>;
+  /** What the person thought of earlier answers, a line each (src/shared/reactions.ts). */
+  taste?: string[];
+  /** The time the plan is made or checked at, in milliseconds; the clock's when left out. */
+  now?: number;
   /** Agents, skills, routines or tasks that are there but couldn't be read, each as why: not missing, so not to be made again. */
   unreadable?: string[];
   /** Viby's own settings, voice/STT models, and VibeForge configuration. */
@@ -925,6 +950,17 @@ export function stepIssue(step: OrchestratorStep, context: PlanContext): StepIss
     if (step.workspaceId) return context.workspaces.some((item) => item.id === step.workspaceId) ? null : "workspace";
     if (step.target) return context.running.some((item) => item.id === step.target) ? null : "target";
     return "workspace";
+  }
+  if (step.kind === "reminder") {
+    const action = normalizeReminderAction(step.action, Boolean(step.target));
+    if (!action) return "prompt";
+    if (action !== "create" && !context.reminders?.some((item) => item.id === step.target)) return "reminder";
+    if (action === "create" && !step.prompt.trim()) return "prompt";
+    if (action === "done" || action === "delete") return null;
+    if (!step.schedule?.trim()) return action === "create" ? "schedule" : null;
+    const now = context.now ?? Date.now();
+    const due = parseReminderTime(step.schedule, new Date(now));
+    return due && due.getTime() > now && parseLeads(step.options) ? null : "schedule";
   }
   if (step.kind === "memory") {
     const action = normalizeMemoryAction(step.action, Boolean(step.prompt.trim()));

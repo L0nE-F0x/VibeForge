@@ -339,7 +339,7 @@ function paintPlanner() {
 function paintTurns() {
   const orch = /** @type {PhoneOrchestrator} */ (state.orch);
   // A plan card names CLIs, workspaces and running terminals, so it is redrawn when those change.
-  const context = JSON.stringify([orch.engines, orch.workspaces, orch.copies, orch.running.map((item) => [item.ptyId, item.label]), [...pendingSteps]]);
+  const context = JSON.stringify([orch.engines, orch.workspaces, orch.copies, orch.running.map((item) => [item.ptyId, item.label]), [...pendingSteps], orch.ringing ?? []]);
   const seen = new Set();
   /** @type {HTMLElement | null} */
   let previous = null;
@@ -517,7 +517,45 @@ function turnNode(turn) {
       ? el("span", { class: "orch-said" }, saidText(turn))
       : null;
   const checks = turn.checks?.length ? el("div", { class: "orch-checks" }, turn.checks.map((check) => checkNode(check))) : null;
-  return el("div", { class: "orch-turn from-vibeforge" }, whoMark(), el("div", { class: "orch-body" }, said, checks, turn.steps ? planCard(turn) : null));
+  return el("div", { class: "orch-turn from-vibeforge" }, whoMark(), el("div", { class: "orch-body" }, said, checks, turn.steps ? planCard(turn) : null, turn.reminderId ? reminderButtons(turn.reminderId) : turn.problem || turn.plan === "running" ? null : reactionRow(turn)));
+}
+
+/** The reactions, as on the desktop (REACTION_EMOJI in src/shared/reactions.ts). @type {Record<NonNullable<PhoneTurn["reaction"]>, string>} */
+const REACTIONS = { up: "👍", heart: "❤️", laugh: "😂", confused: "😕", down: "👎" };
+
+/** What the person thought of an answer: a tap sets it, another takes it back. @param {PhoneTurn} turn */
+function reactionRow(turn) {
+  return el(
+    "div",
+    { class: "reactions", role: "group", "aria-label": t("reaction.label") },
+    Object.entries(REACTIONS).map(([reaction, emoji]) =>
+      el(
+        "button",
+        {
+          class: "reaction",
+          type: "button",
+          "aria-pressed": String(turn.reaction === reaction),
+          "aria-label": t(`reaction.${reaction}`),
+          disabled: state.busy,
+          onclick: () => void withBusy(() => post("/api/orchestrator/react", { turnId: turn.id, reaction: turn.reaction === reaction ? null : reaction })),
+        },
+        emoji,
+      ),
+    ),
+  );
+}
+
+/** Under Viby's word that a reminder is due, until it is answered here or on the computer. @param {string} reminderId */
+function reminderButtons(reminderId) {
+  if (!state.orch?.ringing?.includes(reminderId)) return null;
+  /** @param {object} answer */
+  const answer = (answer) => void withBusy(() => post("/api/orchestrator/reminder", { reminderId, ...answer }));
+  return el(
+    "div",
+    { class: "orch-step-actions" },
+    el("button", { class: "ghost small-btn", type: "button", disabled: state.busy, onclick: () => answer({}) }, t("reminder.done")),
+    el("button", { class: "ghost small-btn", type: "button", disabled: state.busy, onclick: () => answer({ snooze: 10 }) }, t("reminder.snoozeTen")),
+  );
 }
 
 async function askOrch() {

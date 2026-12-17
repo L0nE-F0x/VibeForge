@@ -2,9 +2,10 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { localStamp } from "../../shared/reminders.js";
 import { cutText } from "../../shared/text.js";
 import { runGit } from "../git.js";
-import { formatSettingsRules, plannerLibrary, type OrchestratorStep, type PlanContext, type PlanSettingsContext } from "../orchestrator.js";
+import { TASTE_HEADING, formatSettingsRules, plannerLibrary, type OrchestratorStep, type PlanContext, type PlanSettingsContext } from "../orchestrator.js";
 import type { ApplyResult } from "../worktrees.js";
 
 /** The size a terminal starts at before its pane in Code resizes it. */
@@ -181,6 +182,7 @@ export interface LibrarySectionFingerprints {
   tasks: string;
   chats: string;
   runs: string;
+  reminders: string;
 }
 
 const shortHash = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 12);
@@ -195,6 +197,7 @@ export function librarySectionFingerprints(context: PlanContext): LibrarySection
     tasks: shortHash(lib.tasks || empty),
     chats: shortHash(lib.chats || empty),
     runs: shortHash(lib.runs || empty),
+    reminders: shortHash(lib.reminders || empty),
   };
 }
 
@@ -202,7 +205,7 @@ export function librarySectionFingerprints(context: PlanContext): LibrarySection
 export function libraryFingerprint(context: PlanContext): string {
   // Store only a digest in the conversation, never a second copy of the library.
   const s = librarySectionFingerprints(context);
-  return createHash("sha256").update(`${s.agents}:${s.skills}:${s.routines}:${s.tasks}:${s.chats}:${s.runs}`).digest("hex").slice(0, 16);
+  return createHash("sha256").update(`${s.agents}:${s.skills}:${s.routines}:${s.tasks}:${s.chats}:${s.runs}:${s.reminders}`).digest("hex").slice(0, 16);
 }
 
 export function formatLibraryUpdate(context: PlanContext, prev?: LibrarySectionFingerprints | null): string {
@@ -216,6 +219,7 @@ export function formatLibraryUpdate(context: PlanContext, prev?: LibrarySectionF
     ["tasks", "Tasks:", lib.tasks || empty],
     ["chats", "Chats:", lib.chats || empty],
     ["runs", "Recent runs:", lib.runs || empty],
+    ["reminders", "Reminders:", lib.reminders || empty],
   ];
   const body: string[] = [];
   for (const [key, header, content] of sections) {
@@ -236,6 +240,23 @@ export function memoryFingerprint(memory: string): string {
 
 export function formatMemoryUpdate(memory: string): string {
   return `(Updated Viby memory (~/.config/vibeforge/viby.md):\n${memory.trim() || "(empty)"})`;
+}
+
+/** The person reacted to an answer since this session was last told: the whole of it again, as it is short. */
+export function formatTasteUpdate(taste: readonly string[]): string {
+  return `(${TASTE_HEADING}\n${taste.length ? taste.join("\n") : "(none now)"})`;
+}
+
+/**
+ * The time, ahead of every request: the planner has no clock, and a resumed session may be days old.
+ * The weekday and offset save it working them out.
+ */
+export function nowLine(now: Date): string {
+  const offset = -now.getTimezoneOffset();
+  const two = (value: number) => String(value).padStart(2, "0");
+  const utc = `UTC${offset < 0 ? "-" : "+"}${two(Math.floor(Math.abs(offset) / 60))}:${two(Math.abs(offset) % 60)}`;
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  return `(Now: ${now.toLocaleDateString("en", { weekday: "long" })} ${localStamp(now)}, ${zone ? `${zone}, ` : ""}${utc}.)`;
 }
 
 /** Parse optional `:start[-end]` or `#Lstart[-Lend]` line-range suffix from an inspect file path. */

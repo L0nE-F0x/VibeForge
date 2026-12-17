@@ -521,6 +521,8 @@ if (!app.requestSingleInstanceLock()) {
     void clearOldDownloadCopies({ profile: app.getPath("userData"), clearCache: () => session.defaultSession.clearCache(), log });
     const stopThemeWatch = watchOmarchyTheme(refreshPalette);
     const stopConfigWatch = watchConfig(roots.configRoot, (topics) => {
+      // A reminder written into the file by hand is waited for too.
+      if (topics.includes("orchestrator")) ctx.service?.orchestrator.reminders.look();
       ctx.service?.emit(...topics);
       if (topics.includes("settings")) refreshPalette();
     });
@@ -547,6 +549,7 @@ if (!app.requestSingleInstanceLock()) {
     });
     timers.interval(() => void security.checkIdle(), 15_000);
     const onResume = () => {
+      ctx.service?.orchestrator.reminders.look();
       if (!security.isRemotePaused()) void ctx.service?.tick().catch(() => undefined);
     };
     // macOS and Windows only: on Linux the session watch above hears the screen lock.

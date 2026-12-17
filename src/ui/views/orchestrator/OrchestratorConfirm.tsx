@@ -26,12 +26,13 @@ import {
   type PlanContext,
   type SettingsDetail,
 } from "../../../shared/orchestrator.js";
+import { localStamp } from "../../../shared/reminders.js";
 import { call, useEngines, useLive, useOrchestrator, useWorkspaces } from "../../api.js";
 import { tipProps } from "../../components/Tooltip.js";
 import { Button, Chip, Select } from "../../components/ui.js";
 import { useT, type Key } from "../../i18n/index.js";
 import { useAction } from "../../state.js";
-import { issueKey, otherStepKey, sessionLabel, shortBranch, usePlanContext } from "./shared.js";
+import { issueKey, otherStepKey, reminderTimes, sessionLabel, shortBranch, usePlanContext } from "./shared.js";
 
 const SURFACE_BADGE: Record<ComputerSurface, string> = {
   desktop: "Desktop",
@@ -244,6 +245,8 @@ export function PendingStepSummary({ step, context = null }: { step: Orchestrato
     text = [t(otherStepKey(step)), step.asked].filter(Boolean).join(" · ");
   } else if (step.kind === "computer") {
     text = `${t("orch.computer")} · ${describeComputerStep(step)}`;
+  } else if (step.kind === "reminder") {
+    text = [t(otherStepKey(step)), step.prompt || step.asked, reminderTimes(step, t.language, (times) => t("reminder.alsoBefore", { times }))].filter(Boolean).join(" · ");
   } else if (
     step.kind === "agent" ||
     step.kind === "skill" ||
@@ -492,6 +495,24 @@ export function EditableStepRow({
         </span>
       </div>
     );
+  } else if (step.kind === "reminder") {
+    const timed = step.action !== "done" && step.action !== "delete";
+    controls = (
+      <div className="orch-step-line">
+        <strong>{t(otherStepKey(step))}</strong>
+        {step.target && <span className="truncate">{step.asked}</span>}
+        {timed && (
+          <InlineField
+            value={step.schedule && !Number.isNaN(Date.parse(step.schedule)) ? localStamp(step.schedule) : (step.schedule ?? "")}
+            label={t("reminder.when")}
+            tip={t("reminder.whenTip")}
+            width={150}
+            onDone={(schedule) => void edit({ schedule })}
+          />
+        )}
+        {timed && <span className="faint small">{reminderTimes(step, t.language, (times) => t("reminder.alsoBefore", { times }))}</span>}
+      </div>
+    );
   } else {
     controls = (
       <div className="orch-step-line">
@@ -511,6 +532,7 @@ export function EditableStepRow({
     step.kind === "shell" ||
     step.kind === "verify" ||
     (step.kind === "memory" && step.action !== "clear") ||
+    (step.kind === "reminder" && (step.action === "create" || step.action === "edit")) ||
     (step.kind === "task" && Boolean(step.name || step.action === "create" || step.action === "create-run" || step.action === "edit" || step.action === "continue")) ||
     (step.kind === "routine" && (step.action === "create" || step.action === "edit")) ||
     (step.kind === "agent" && (step.action === "create" || step.action === "edit" || step.action === "memory-set" || step.action === "memory-append")) ||

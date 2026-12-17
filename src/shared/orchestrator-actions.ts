@@ -186,7 +186,7 @@ export function isCronExprValid(expr: string): boolean {
   );
 }
 
-function parseClockTime(raw: string): { hour: number; minute: number } | null {
+export function parseClockTime(raw: string): { hour: number; minute: number } | null {
   const text = raw.trim().toLowerCase();
   if (text === "midnight") return { hour: 0, minute: 0 };
   if (text === "noon") return { hour: 12, minute: 0 };
@@ -373,6 +373,18 @@ export type ChatAction = "create" | "send" | "continue" | "stop" | "rename" | "s
 export type RunAction = "continue" | "stop" | "mark-reviewed" | "mark-unreviewed" | "mark-all-reviewed" | "handoff" | "copy-markdown" | "tidy";
 export type TalkAction = "review" | "send-draft" | "stop" | "start-tasks";
 export type MemoryStepAction = "append" | "set" | "clear";
+export type ReminderStepAction = "create" | "edit" | "snooze" | "done" | "delete";
+
+export function normalizeReminderAction(rawAction: string | undefined, hasTarget: boolean): ReminderStepAction | null {
+  const key = squash(rawAction ?? "");
+  if (!key) return hasTarget ? "edit" : "create";
+  if (/^(?:create|add|new|set|remind|schedule)$/.test(key)) return "create";
+  if (/^(?:edit|change|update|move|reschedule|rename)$/.test(key)) return "edit";
+  if (/^(?:snooze|later|postpone|delay)$/.test(key)) return "snooze";
+  if (/^(?:done|complete|finish|finished|dismiss|cancel|stop)$/.test(key)) return "done";
+  if (/^(?:delete|remove)$/.test(key)) return "delete";
+  return null;
+}
 
 export function normalizeMemoryAction(rawAction: string | undefined, hasPrompt: boolean): MemoryStepAction | null {
   const key = squash(rawAction ?? "");
@@ -583,6 +595,7 @@ export function isDestructiveStepAction(kind: string, action: string | undefined
     return normalized === "stop" || normalized === "tidy";
   }
   if (kind === "talk") return normalizeTalkAction(act) === "start-tasks";
+  if (kind === "reminder") return Boolean(act) && normalizeReminderAction(act, true) === "delete";
   if (kind === "memory") {
     const normalized = act ? normalizeMemoryAction(act, true) : null;
     return normalized === "set" || normalized === "clear";

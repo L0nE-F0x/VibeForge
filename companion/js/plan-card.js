@@ -35,9 +35,16 @@ const ISSUE_KEYS = {
   copy: "orch.issue.copy",
   schedule: "orch.issue.schedule",
   name: "orch.issue.name",
+  reminder: "orch.issue.reminder",
 };
 /** The word for each kind of step that isn't a start (which shows its CLI and workspace instead). @type {Record<string, string>} */
 const KIND_KEYS = { tell: "orch.tell", stop: "orch.close", show: "orch.show", read: "orch.read", apply: "orch.applyStep", discard: "orch.discard" };
+
+/** A reminder's time as the phone writes times. @param {string | undefined} schedule */
+function reminderWhen(schedule) {
+  const at = new Date(schedule || "");
+  return Number.isNaN(at.getTime()) ? schedule || "" : at.toLocaleString(document.documentElement.lang || undefined, { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+}
 
 /**
  * What a copy-setup step changes (copySetupChange in src/shared/copy-setup.ts), line by line, so
@@ -97,6 +104,7 @@ function otherStepKey(step) {
   if (step.kind === "verify") return "orch.verify";
   if (step.kind === "computer") return "orch.computer";
   if (step.kind === "memory") return act === "clear" ? "orch.memoryClear" : act === "set" ? "orch.memorySet" : "orch.memoryAppend";
+  if (step.kind === "reminder") return act === "edit" ? "orch.reminderEdit" : act === "snooze" ? "orch.reminderSnooze" : act === "done" ? "orch.reminderDone" : act === "delete" ? "orch.reminderDelete" : "orch.reminderNew";
   if (step.kind === "key") return "orch.key";
   if (step.kind === "workbench") return "orch.workbench";
   if (step.kind === "settings") return "orch.settings";
@@ -163,6 +171,7 @@ function issueKey(step, issue) {
   if (step.kind === "show" && issue === "workspace") return "orch.issue.show";
   // A setting Viby won't change says why (the step's `asked`), not "say what it should do".
   if (step.kind === "settings" && issue === "prompt") return "orch.issue.setting";
+  if (step.kind === "reminder" && issue === "schedule") return "orch.issue.reminderTime";
   return ISSUE_KEYS[issue] || "orch.fixFirst";
 }
 /** A plan's own new workspace, as later steps in it name it until it is made. */
@@ -260,6 +269,7 @@ function stepNode(turn, step, editable) {
     step.kind === "run" ||
     step.kind === "talk" ||
     step.kind === "memory" ||
+    step.kind === "reminder" ||
     step.kind === "computer"
   ) {
     // A key step says which key goes in, not only where: "yes" and Ctrl+C read the same otherwise.
@@ -268,7 +278,9 @@ function stepNode(turn, step, editable) {
         ? [step.name, step.asked].filter(Boolean).join(" · ")
         : step.kind === "key"
           ? [step.prompt, step.asked].filter(Boolean).join(" · ")
-          : step.asked || step.name || step.prompt;
+          : step.kind === "reminder"
+            ? [step.asked || (editable ? "" : step.prompt), reminderWhen(step.schedule)].filter(Boolean).join(" · ")
+            : step.asked || step.name || step.prompt;
     main.append(el("div", { class: "orch-step-line" }, el("strong", {}, t(otherStepKey(step))), el("span", { class: "orch-target" }, what)));
     if (step.copySetup) main.append(copySetupLines(step.copySetup, !editable));
     if (step.details?.length) main.append(settingsDetailLines(step.details));
@@ -285,6 +297,7 @@ function stepNode(turn, step, editable) {
     step.kind === "shell" ||
     step.kind === "verify" ||
     (step.kind === "memory" && step.action !== "clear") ||
+    (step.kind === "reminder" && (step.action === "create" || step.action === "edit")) ||
     (step.kind === "task" && Boolean(step.name || step.action === "create" || step.action === "create-run" || step.action === "edit" || step.action === "continue")) ||
     (step.kind === "routine" && (step.action === "create" || step.action === "edit")) ||
     (step.kind === "agent" && (step.action === "create" || step.action === "edit" || step.action === "memory-set" || step.action === "memory-append")) ||

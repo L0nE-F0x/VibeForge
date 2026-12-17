@@ -3,9 +3,9 @@
 // can't (no PipeWire); otherwise the main process renders each one here, once, to a small WAV file
 // and plays it with pw-play, so Chromium's audio service never starts for a chime.
 
-export type Cue = "voiceStart" | "voiceStop" | "voiceCancel" | "attention" | "finished" | "failed" | "routine";
+export type Cue = "voiceStart" | "voiceStop" | "voiceCancel" | "attention" | "reminder" | "finished" | "failed" | "routine";
 
-export const CUES: Cue[] = ["voiceStart", "voiceStop", "voiceCancel", "attention", "finished", "failed", "routine"];
+export const CUES: Cue[] = ["voiceStart", "voiceStop", "voiceCancel", "attention", "reminder", "finished", "failed", "routine"];
 
 export function isCue(value: unknown): value is Cue {
   return typeof value === "string" && (CUES as string[]).includes(value);
@@ -41,6 +41,13 @@ export const SHAPES: Record<Cue, Note[]> = {
   attention: [
     { freq: 784, to: 523, at: 0, length: 0.16, wave: "triangle" },
     { freq: 784, to: 523, at: 0.2, length: 0.22, wave: "triangle" },
+  ],
+  // A small bell, rung twice: something you asked to be told.
+  reminder: [
+    { freq: 1047, at: 0, length: 0.3, level: 0.8 },
+    { freq: 1397, at: 0.12, length: 0.36, level: 0.8 },
+    { freq: 1047, at: 0.5, length: 0.3, level: 0.8 },
+    { freq: 1397, at: 0.62, length: 0.6 },
   ],
   // A warm rising chord, the last note ringing: done.
   finished: [

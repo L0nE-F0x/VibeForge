@@ -59,8 +59,8 @@ const PHONE_PREFIXES = ["phone.", "plans.", "orch."] as const;
 
 /**
  * The window's words the page shares, one by one: the Orchestrator's name in the rail, the buttons
- * it shares with the window (Save on Viby's memory, Delete on a conversation), what dictation says
- * on the desktop too, and what Viby says when the planner heard a yes.
+ * it shares with the window (Save on Viby's memory, Delete on a conversation, the reactions and a
+ * reminder's answers), what dictation says on the desktop too, and what Viby says when the planner heard a yes.
  */
 const PHONE_KEYS: readonly Key[] = [
   "rail.orchestrator",
@@ -69,6 +69,14 @@ const PHONE_KEYS: readonly Key[] = [
   "common.delete",
   "common.notOnPath",
   "common.save",
+  "reaction.label",
+  "reaction.up",
+  "reaction.heart",
+  "reaction.laugh",
+  "reaction.confused",
+  "reaction.down",
+  "reminder.done",
+  "reminder.snoozeTen",
   "voice.listening",
   "voice.transcribing",
   "voice.empty.silent",

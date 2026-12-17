@@ -170,6 +170,7 @@ const SLASH_COMMANDS: ReadonlyArray<{ cmd: string; insert: string; hint: string;
   { cmd: "/undo", insert: "/undo", hint: "Restore last delete", immediate: true },
   { cmd: "/review", insert: "/review", hint: "Mark all runs reviewed", immediate: true },
   { cmd: "/remember", insert: "/remember ", hint: "Save note to viby.md" },
+  { cmd: "/remind", insert: "/remind me ", hint: "Remind me in 20 minutes to…" },
   { cmd: "/stop-all", insert: "/stop-all", hint: "Stop Viby's running CLIs", immediate: true },
   { cmd: "/diagnostics", insert: "/diagnostics", hint: "Show Viby diagnostics & issues", immediate: true },
   { cmd: "/trust", insert: "/trust", hint: "Approve folder-trust prompt", immediate: true },

@@ -419,6 +419,14 @@ describe("the phone page's words", () => {
     expect(de["voice.listening"]).toBe("Hört zu");
     const shared = [
       "rail.orchestrator",
+      "reaction.confused",
+      "reaction.down",
+      "reaction.heart",
+      "reaction.label",
+      "reaction.laugh",
+      "reaction.up",
+      "reminder.done",
+      "reminder.snoozeTen",
       "common.cancel",
       "common.close",
       "common.delete",

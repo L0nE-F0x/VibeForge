@@ -543,6 +543,9 @@ export function classifyStepRisk(step: OrchestratorStep, context: PlanContext | 
       ? { risk: "high", category: "unsafe-shell", reason: "Sets a workspace's copy setup command" }
       : { risk: "high", category: "outward-or-privilege", reason: "Brings more files or folders into a workspace's copies" };
   }
+  if (step.kind === "reminder") {
+    return { risk: "low", category: "safe-action", reason: "Keeps a reminder for the person" };
+  }
   if (step.kind === "start") {
     if (!step.prompt.trim()) {
       return { risk: "low", category: "safe-action", reason: "Opens a CLI without running edits" };

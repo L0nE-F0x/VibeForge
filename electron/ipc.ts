@@ -24,6 +24,7 @@ import type { Notify } from "./notify.js";
 import type { Stats } from "./stats.js";
 import type { Sync } from "./sync.js";
 import { isSyncMode } from "../src/core/sync/protocol.js";
+import { isReaction } from "../src/shared/reactions.js";
 import { adoptShellPath, omarchyDoNotDisturb, openPath, osDescription } from "./system.js";
 import type { Call } from "./call.js";
 import type { PhoneLine } from "./phone-call.js";
@@ -448,6 +449,14 @@ function handlers(ctx: MainContext, parts: IpcParts): Handlers {
     "orchestrator.deleteThread": (threadId) => s().orchestratorDeleteThread(String(threadId ?? "")),
     "orchestrator.readMemory": () => s().orchestratorReadMemory(),
     "orchestrator.writeMemory": (text) => s().orchestratorWriteMemory(String(text ?? "")),
+    "orchestrator.react": (turnId, reaction, note) => s().orchestrator.react(String(turnId ?? ""), isReaction(reaction) ? reaction : null, typeof note === "string" ? note : undefined),
+    "orchestrator.reactions": () => s().orchestrator.listReactions(),
+    "orchestrator.forgetReaction": (turnId) => s().orchestrator.forgetReaction(String(turnId ?? "")),
+    "reminders.save": (input) => s().orchestrator.saveReminder(input),
+    "reminders.snooze": (id, minutes) => void s().orchestrator.reminders.snooze(String(id ?? ""), new Date(Date.now() + Math.max(1, Math.min(7 * 24 * 60, Number(minutes) || 10)) * 60_000)),
+    "reminders.dismiss": (id) => void s().orchestrator.reminders.dismiss(String(id ?? "")),
+    "reminders.done": (id) => void s().orchestrator.reminders.done(String(id ?? "")),
+    "reminders.delete": (id) => s().orchestrator.reminders.remove(String(id ?? "")),
     "orchestrator.crew": (id, action, text) => s().orchestrator.crew.respond(id, action, text),
     "orchestrator.run": (turnId) => s().orchestratorRun(String(turnId ?? "")),
     "orchestrator.cancel": (turnId) => s().orchestratorCancel(String(turnId ?? "")),

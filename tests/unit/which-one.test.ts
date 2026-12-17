@@ -21,8 +21,8 @@ const plain = (text: string) =>
 describe("which one do I use", () => {
   it("fits one screen", () => {
     expect(WHICH_ONE.length).toBeGreaterThanOrEqual(8);
-    // The tour's card and Help's sheet were looked at with thirteen rows in an 880 px tall window, in German and French too.
-    expect(WHICH_ONE.length).toBeLessThanOrEqual(13);
+    // The tour's card and Help's sheet were looked at with fourteen rows in an 880 px tall window, in German and French too.
+    expect(WHICH_ONE.length).toBeLessThanOrEqual(14);
     expect(new Set(WHICH_ONE.map((row) => row.want)).size).toBe(WHICH_ONE.length);
   });
 
