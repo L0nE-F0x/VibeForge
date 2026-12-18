@@ -6,6 +6,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+## [3.40.1] - 2026-12-18
+
+### Fixed
+
+- **Viby's Planned by menu** lists each CLI once. A CLI you saved with its own model and effort, such as *Claude Code · opus xhigh*, no longer shows up there as a planner of its own: pick the CLI, then its model and effort in the menus beside it. The saved CLI still starts in workspaces as before. The same goes for **Settings → Viby**, the phone and the planners Viby offers to switch to.
+
 ## [3.40.0] - 2026-12-18
 
 ### Changed
@@ -1965,7 +1971,8 @@ curl -fsSL https://vibe-forge.net/install | bash
 
 The installer now installs the newest release rather than the latest commit.
 
-[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.40.0...HEAD
+[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.40.1...HEAD
+[3.40.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.40.1
 [3.40.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.40.0
 [3.39.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.39.0
 [3.38.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.38.0

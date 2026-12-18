@@ -1,6 +1,10 @@
 # To do
 
-What's next. What shipped is in `CHANGELOG.md` (3.40.0, 2026-12-18, is the latest release), and what has been verified, and how, is in `status.md`.
+What's next. What shipped is in `CHANGELOG.md` (3.40.1, 2026-12-18, is the latest release), and what has been verified, and how, is in `status.md`.
+
+## Shipped in 3.40.1
+
+- [x] Viby's **Planned by** menu lists each CLI once, without the CLIs saved with their own model and effort, on the desktop, in Settings → Viby and on the phone.
 
 ## Shipped in 3.40.0
 

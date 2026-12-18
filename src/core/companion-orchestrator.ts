@@ -1,8 +1,8 @@
 import { copySetupChange, type CopySetupChange } from "../shared/copy-setup.js";
 import { isCodingSession } from "./companion.js";
 import {
-  canOrchestrate,
   orchestratorVoiceWords,
+  plannerChoices,
   stepIssue,
   withModels,
   withPlannedWorkspaces,
@@ -194,7 +194,7 @@ export function buildPhoneOrchestrator(input: PhoneOrchestratorInput): PhoneOrch
     ...(input.view.activity ? { activity: input.view.activity } : {}),
     earlier: Math.max(0, input.view.turns.length - turns.length),
     turns,
-    planners: input.engines.filter((item) => canOrchestrate(item)).map((item) => ({ id: item.id, label: item.label, available: item.available })),
+    planners: plannerChoices(input.engines, input.view.engineId).map((item) => ({ id: item.id, label: item.label, available: item.available })),
     engines: input.engines.map((item) => ({ id: item.id, label: item.label, available: item.available })),
     workspaces: input.workspaces.map((item) => ({ id: item.id, name: item.name })),
     running,
