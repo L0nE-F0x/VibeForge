@@ -14,6 +14,9 @@ import {
   buildHyprFallbackFocusSelector,
   buildHyprFocusSelector,
   buildHyprKeyStateRequest,
+  FRAME_CHANGED_PIXELS,
+  frameChange,
+  SAW_ON_SCREEN,
   buildWtypeArgs,
   buildYdotoolKeyArgs,
   hyprKeyPress,
@@ -1254,6 +1257,14 @@ interface HyprFrame {
  * (hyprlang and 0.56+ Lua dispatch), `grim` (PPM stdin fast path for locate), optional `tesseract`,
  * `wtype`/`ydotool`/`dotool`, and pooled `/dev/uinput`.
  */
+/** Between the two pictures that tell whether a window sits still before Viby acts in it. */
+const WATCH_STILL_MS = 40;
+/** When to look again after acting, in ms: most windows answer within the first two. */
+const WATCH_AFTER_MS = [50, 120, 250, 450];
+
+/** A window's picture just before Viby acts in it, or "moving" for one that changes on its own. */
+type WindowWatch = { shot: () => Promise<Buffer | null>; before: Buffer; onScreen: boolean } | "moving" | null;
+
 export class HyprlandWaylandDriver implements ComputerUseDriver {
   private readonly appUi: AppUiDriver;
   private readonly exec: ExecFileFn;
@@ -1531,18 +1542,19 @@ export class HyprlandWaylandDriver implements ComputerUseDriver {
     return parseHyprctlClients(stdout || "[]");
   }
 
-  async screenshot(opts: { surface?: ComputerSurface; target?: string } = {}): Promise<ScreenshotResult> {
+  async screenshot(opts: { surface?: ComputerSurface; target?: string; read?: boolean } = {}): Promise<ScreenshotResult> {
     const surface = opts.surface ?? "desktop";
     if (surface === "app" || surface === "browser") return this.appUi.screenshot(surface);
-    return this.captureDesktop(opts.target || this.focusedAddress);
+    return this.captureDesktop(opts.target || this.focusedAddress, false, undefined, opts.read !== false);
   }
 
-  private captureDesktop(target?: string): Promise<ScreenshotResult>;
+  private captureDesktop(target?: string, locate?: false, checkInput?: () => void, readText?: boolean): Promise<ScreenshotResult>;
   private captureDesktop(target: string | undefined, locate: true, checkInput?: () => void): Promise<{ frame: HyprFrame; labels: VisibleLabel[] }>;
   private async captureDesktop(
     target?: string,
     locate = false,
     checkInput?: () => void,
+    readText = true,
   ): Promise<ScreenshotResult | { frame: HyprFrame; labels: VisibleLabel[] }> {
     const grim = this.bin("grim");
     const hyprctl = this.bin("hyprctl");
@@ -1572,7 +1584,11 @@ export class HyprlandWaylandDriver implements ComputerUseDriver {
       !cropWin.workspace ||
       monitor.workspace === cropWin.workspace ||
       (Boolean(monitor.specialWorkspace) && cropWin.workspace === monitor.specialWorkspace);
-    if (cropWin && (!monitor || cropWin.hidden || (locate && !cropWin.focused) || !workspaceVisible)) {
+    // A window on another workspace can still be looked at on its own (grim -T, 27 ms here): to
+    // read it or press keys in it, without switching. Its picture is measured from its own corner,
+    // and a click from it checks that the window is in front first, as for any window.
+    const elsewhere = Boolean(cropWin && !locate && !workspaceVisible && !cropWin.hidden && cropWin.stableId && monitor);
+    if (cropWin && !elsewhere && (!monitor || cropWin.hidden || (locate && !cropWin.focused) || !workspaceVisible)) {
       throw new Error("The target window changed. Check the desktop and try again.");
     }
     const scale = monitor?.scale ?? 1;
@@ -1601,7 +1617,9 @@ export class HyprlandWaylandDriver implements ComputerUseDriver {
           : undefined;
 
     const geomArgs: string[] = [];
-    if (clampedRect) {
+    if (elsewhere && cropWin?.stableId) {
+      geomArgs.push("-T", cropWin.stableId);
+    } else if (clampedRect) {
       geomArgs.push("-g", `${clampedRect.x},${clampedRect.y} ${clampedRect.width}x${clampedRect.height}`);
     } else if (cropWin) {
       geomArgs.push("-g", `${cropWin.at[0]},${cropWin.at[1]} ${cropWin.size[0]}x${cropWin.size[1]}`);
@@ -1609,7 +1627,7 @@ export class HyprlandWaylandDriver implements ComputerUseDriver {
       geomArgs.push("-o", activeMon.name);
     }
     // grim otherwise selects the highest scale of all connected displays.
-    if (monitor) geomArgs.push("-s", String(scale));
+    if (monitor && !elsewhere) geomArgs.push("-s", String(scale));
 
     let rawWidth = defaultRawWidth;
     let rawHeight = defaultRawHeight;
@@ -1654,6 +1672,7 @@ export class HyprlandWaylandDriver implements ComputerUseDriver {
       try {
         checkInput?.();
         await this.exec(grim, args).catch((err) => {
+          if (elsewhere && cropWin) throw new Error(`Couldn't look at "${cropWin.title || cropWin.class}" on workspace ${cropWin.workspace} without switching to it. Switch to it, then ask again.`);
           throw wrapExecError(grim, args, err);
         });
         if (fs.existsSync(outPath)) {
@@ -1667,7 +1686,7 @@ export class HyprlandWaylandDriver implements ComputerUseDriver {
             plannerHeight = dims.height;
           }
           const recognize = async () => {
-            if (!tess) return [];
+            if (!tess || !readText) return [];
             const read = () => readVisibleText(this.exec, tess, outPath, locale, rawWidth, rawHeight);
             if (!dims) return read();
             const result = await this.ocr.read(pngBuf, tess, locale, async () => ({ ...dims, labels: await read() }));
@@ -1741,6 +1760,9 @@ export class HyprlandWaylandDriver implements ComputerUseDriver {
     const ocrText = ocrLines.join("\n").slice(0, 3000);
     const details = [
       `Surface: desktop (Hyprland${targetWin ? ` — window "${targetWin.title}" [${targetWin.class}]` : ""})`,
+      ...(elsewhere && cropWin
+        ? [`This window is on workspace ${cropWin.workspace}, not on screen. A key step can press keys in it without switching; focus it before clicking.`]
+        : []),
       ...(monitors.length
         ? [
             `Monitors: ${monitors
@@ -1917,6 +1939,57 @@ export class HyprlandWaylandDriver implements ComputerUseDriver {
     const up = await request(key, "up");
     if (down !== "ok" || up !== "ok") throw new Error("Hyprland could not confirm the key event.");
     return target;
+  }
+
+  /**
+   * Two pictures of a window 40 ms apart, just before Viby acts in it, kept in memory only:
+   * whether it sits still, so a change afterwards can be put down to the action. The window at
+   * `address`, else the one in front; null where it can't be pictured on its own.
+   */
+  private async watchWindow(hyprctl: string | null, address?: string): Promise<WindowWatch> {
+    const grim = this.bin("grim");
+    const execBuf = this.execBuf;
+    if (!grim || !execBuf) return null;
+    let win: DesktopWindowInfo | undefined;
+    let shown: Set<string>;
+    try {
+      const [windows, monitors] = await Promise.all([this.listWindows(), this.listMonitors(hyprctl)]);
+      win = address ? windows.find((w) => w.address === address) : windows.find((w) => w.focused);
+      shown = new Set(monitors.flatMap((m) => (m.workspace ? [m.workspace] : [])));
+    } catch {
+      return null;
+    }
+    const id = win?.stableId;
+    if (!win || !id) return null;
+    const shot = () => execBuf(grim, ["-T", id, "-t", "ppm", "-"]).then((out) => out.stdout, () => null);
+    const first = await shot();
+    if (!first) return null;
+    await new Promise((resolve) => setTimeout(resolve, WATCH_STILL_MS));
+    const second = await shot();
+    const moved = second ? frameChange(first, second) : null;
+    if (!second || moved === null) return null;
+    if (moved > FRAME_CHANGED_PIXELS) return "moving";
+    return { shot, before: second, onScreen: !win.hidden && shown.has(win.workspace) };
+  }
+
+  /**
+   * After acting: what the window showed, said at the end of the step's result, so neither the
+   * person nor the planner takes "pressed" for "it worked". Stops at the first change, after half
+   * a second at the latest. A sound, or a change in another window, can't be seen here.
+   */
+  private async sawChange(watch: WindowWatch): Promise<string> {
+    if (watch === "moving") return ` ${SAW_ON_SCREEN.moving}`;
+    if (!watch) return "";
+    let waited = 0;
+    for (const at of WATCH_AFTER_MS) {
+      await new Promise((resolve) => setTimeout(resolve, at - waited));
+      waited = at;
+      const now = await watch.shot();
+      const moved = now ? frameChange(watch.before, now) : null;
+      if (moved === null) return "";
+      if (moved > FRAME_CHANGED_PIXELS) return ` ${SAW_ON_SCREEN.changed}`;
+    }
+    return ` ${watch.onScreen ? SAW_ON_SCREEN.same : SAW_ON_SCREEN.hidden}`;
   }
 
   /** Types text or presses a key. For a key, the window Hyprland delivered it to, when it did. */
@@ -2153,9 +2226,13 @@ export class HyprlandWaylandDriver implements ComputerUseDriver {
       const resolved = await this.resolveDesktopTarget(hyprctl ?? "hyprctl", req.target, req.prompt, req.options, checkInput, req.action !== "move");
       if (!resolved) throw new Error("Unsupported action.");
       const position = () => this.positionPointer(hyprctl ?? "hyprctl", resolved.logical, checkInput, resolved.frameOrigin);
-      if (req.action === "move") await position();
-      else await this.pointerOp(req.action, position, checkInput);
-      return describeComputerStep(req);
+      if (req.action === "move") {
+        await position();
+        return describeComputerStep(req);
+      }
+      const watch = req.watch ? await this.watchWindow(hyprctl, this.focusedAddress ?? this.frame?.window?.address) : null;
+      await this.pointerOp(req.action, position, checkInput);
+      return `${describeComputerStep(req)}${await this.sawChange(watch)}`;
     }
     if (req.action === "scroll") {
       const scroll = parseComputerScroll(req.prompt || req.target);
@@ -2285,9 +2362,14 @@ export class HyprlandWaylandDriver implements ComputerUseDriver {
         const window = keyStepWindow(req);
         const named = window ? this.resolveWindowOrThrow(window, await this.listWindows()) : null;
         const keys = (req.prompt || req.target).trim();
+        // Super shortcuts and media keys act outside the window, so it can't show whether they worked.
+        const combo = validateKeyCombo(keys);
+        const outside = !combo || combo.modifiers.includes("super") || /^XF86/i.test(combo.key);
+        const watch = outside || !req.watch ? null : await this.watchWindow(hyprctl, named?.address ?? this.focusedAddress);
         const delivered = await this.keyboardOp("key", keys, checkInput, named);
         const shown = delivered ? delivered.title || delivered.class : "";
-        return shown ? `Key ${keys} in ${shown}.` : describeComputerStep(req);
+        const seen = await this.sawChange(watch);
+        return shown ? `Key ${keys} in ${shown}.${seen}` : `${describeComputerStep(req)}${seen}`;
       }
       if (req.action === "type" && computerStepIssue(req)) throw new Error("Unsupported action.");
       if (req.action === "type" && hasComputerPoint(req.target)) {
@@ -2299,11 +2381,13 @@ export class HyprlandWaylandDriver implements ComputerUseDriver {
         await this.keyboardOp("key", "BackSpace", checkInput);
       }
       const value = req.action === "type" ? req.prompt : req.prompt || req.target;
+      const watch = req.watch ? await this.watchWindow(hyprctl, this.focusedAddress) : null;
       await this.keyboardOp(req.action, value, checkInput);
       if (req.action === "type" && opts.bool("submit")) {
         await this.keyboardOp("key", "Return", checkInput);
       }
-      return req.action === "type" ? "Typed text." : describeComputerStep(req);
+      const seen = await this.sawChange(watch);
+      return req.action === "type" ? `Typed text.${seen}` : `${describeComputerStep(req)}${seen}`;
     }
     throw new Error("Unsupported action.");
   }

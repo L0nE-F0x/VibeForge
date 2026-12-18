@@ -37,6 +37,9 @@ import {
   matchDesktopWindow,
   matchDesktopWindowDetailed,
   desktopWindowsLine,
+  windowToLookAt,
+  frameChange,
+  SAW_ON_SCREEN,
   monitorLogicalSize,
   parseHyprConfigProvider,
   parseHyprctlClients,
@@ -1762,4 +1765,206 @@ it("tells the planner the open windows only for a request about the desktop, the
   }
   expect(desktopWindowsLine("try again", windows, true)).not.toBe("");
   expect(desktopWindowsLine("press F8", [])).toBe("");
+});
+
+it("looks at a window on another workspace on its own, without switching, and won't click from that picture until it's in front", async () => {
+  const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  const grim: string[][] = [];
+  const dispatched: string[] = [];
+  let grimFails = false;
+  const obs = { address: "0x20", class: "com.obsproject.Studio", title: "OBS 33.0.3 - Scenes: ApexForge", workspace: { name: "2" }, at: [0, 0], size: [2048, 1152], stableId: "18000034", focusHistoryID: 2 };
+  const game = { address: "0x40", class: "mistrunner-jam", title: "Mistrunner Jam Edition", workspace: { name: "4" }, at: [0, 0], size: [2048, 1152], stableId: "18000040", focusHistoryID: 0 };
+  const driver = new HyprlandWaylandDriver({
+    dataRoot: tempDir(),
+    hyprSocketPath: "",
+    env: {},
+    getAppWebContents: () => null,
+    getBrowserWebContents: () => null,
+    resolveBin: (b) => (["hyprctl", "grim", "python3"].includes(b) ? `/usr/bin/${b}` : null),
+    uinputWritable: () => true,
+    execFileImpl: async (file, args) => {
+      if (file.endsWith("hyprctl") && args[1] === "clients") return { stdout: JSON.stringify([obs, game]), stderr: "" };
+      if (file.endsWith("hyprctl") && args[1] === "monitors") {
+        return { stdout: JSON.stringify([{ name: "DP-1", width: 2560, height: 1440, x: 0, y: 0, scale: 1.25, focused: true, activeWorkspace: { name: "4" } }]), stderr: "" };
+      }
+      if (file.endsWith("hyprctl") && args[1] === "activewindow") return { stdout: JSON.stringify(game), stderr: "" };
+      if (file.endsWith("hyprctl") && args[0] === "dispatch") dispatched.push(args.join(" "));
+      if (file.endsWith("grim")) {
+        grim.push(args);
+        if (grimFails) throw new Error("compositor doesn't support ext-image-copy-capture");
+        fs.writeFileSync(args[args.length - 1], png);
+      }
+      return { stdout: "", stderr: "" };
+    },
+  });
+  const shot = await driver.screenshot({ surface: "desktop", target: "com.obsproject.Studio" });
+  // One window, by Hyprland's id for it: no region of the screen, which shows the game.
+  expect(grim[0].slice(0, 2)).toEqual(["-T", "18000034"]);
+  expect(grim[0]).not.toContain("-g");
+  expect(shot.summary).toBe('Captured window "OBS 33.0.3 - Scenes: ApexForge"');
+  expect(shot.details).toContain("This window is on workspace 2, not on screen.");
+  // A click read from it waits for OBS to be in front: nothing is pressed on the game.
+  await expect(driver.act({ action: "click", surface: "desktop", target: "500,250", prompt: "" })).rejects.toThrow(/focus|changed/i);
+  expect(dispatched.filter((line) => /movecursor|click/.test(line))).toEqual([]);
+  // The window in front is still looked at as a region of the screen.
+  await driver.screenshot({ surface: "desktop", target: "mistrunner-jam" });
+  expect(grim[1]).toContain("-g");
+  // A compositor that can't show one window says so, in words that say what to do.
+  grimFails = true;
+  await expect(driver.screenshot({ surface: "desktop", target: "com.obsproject.Studio" })).rejects.toThrow(
+    'Couldn\'t look at "OBS 33.0.3 - Scenes: ApexForge" on workspace 2 without switching to it. Switch to it, then ask again.',
+  );
+  // Without Hyprland's id, as before: it changed.
+  const { stableId: _gone, ...noId } = obs;
+  void _gone;
+  const old = new HyprlandWaylandDriver({
+    dataRoot: tempDir(), hyprSocketPath: "", env: {}, getAppWebContents: () => null, getBrowserWebContents: () => null,
+    resolveBin: (b) => (["hyprctl", "grim"].includes(b) ? `/usr/bin/${b}` : null),
+    execFileImpl: async (file, args) => {
+      if (file.endsWith("hyprctl") && args[1] === "clients") return { stdout: JSON.stringify([noId, game]), stderr: "" };
+      if (file.endsWith("hyprctl") && args[1] === "monitors") return { stdout: JSON.stringify([{ name: "DP-1", width: 2560, height: 1440, x: 0, y: 0, scale: 1.25, focused: true, activeWorkspace: { name: "4" } }]), stderr: "" };
+      return { stdout: "", stderr: "" };
+    },
+  });
+  await expect(old.screenshot({ surface: "desktop", target: "com.obsproject.Studio" })).rejects.toThrow("The target window changed");
+});
+
+it("looks at the window a request names first, else the one in front, but not VibeForge itself", () => {
+  const win = (address: string, title: string, cls: string, focused = false) =>
+    ({ address, title, class: cls, workspace: "1", at: [0, 0] as [number, number], size: [100, 100] as [number, number], focused });
+  const obs = win("0x2", "OBS 33.0.3 - Scenes: ApexForge", "com.obsproject.Studio");
+  const game = win("0x3", "Mistrunner Jam Edition", "mistrunner-jam", true);
+  const viby = win("0x4", "VibeForge", "vibeforge");
+  expect(windowToLookAt("switch the OBS scene, keep mistrunner in front", [obs, game, viby])?.address).toBe("0x2");
+  expect(windowToLookAt("is mistrunner paused? then switch the OBS scene", [obs, game, viby])?.address).toBe("0x3");
+  expect(windowToLookAt("click the Play button", [obs, game, viby])?.address).toBe("0x3");
+  expect(windowToLookAt("click the Play button", [obs, { ...game, focused: false }, { ...viby, focused: true }])).toBeNull();
+  // "OBS" fits a tool called "ApexForge OBS" too: OBS's own title starts with it.
+  const tool = win("0x1", "ApexForge OBS", "apexforge-obs");
+  expect(windowToLookAt("switch the OBS scene", [tool, obs, game, viby])?.address).toBe("0x2");
+  expect(windowToLookAt("switch the OBS scene", [tool, obs, win("0x7", "OBS remote", "obs-remote"), game])).toBeNull();
+  // Two Chrome windows and neither in front: which one is meant isn't known.
+  const chrome = (address: string, focused = false) => win(address, "Docs - Google Chrome", "google-chrome", focused);
+  expect(windowToLookAt("scroll down in Chrome", [chrome("0x5"), chrome("0x6"), viby])).toBeNull();
+  expect(windowToLookAt("scroll down in Chrome", [chrome("0x5"), chrome("0x6", true), viby])?.address).toBe("0x6");
+});
+
+it("skips reading a window's text when asked to, for a planner that gets the picture", async () => {
+  // 4×3 pixels, a real PNG header.
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAQAAAADCAIAAAA7ljmRAAAAEElEQVR4nGNQcEiAIwacHACspwkB4oYiNgAAAABJRU5ErkJggg==", "base64");
+  const read: string[] = [];
+  const obs = { address: "0x20", class: "com.obsproject.Studio", title: "OBS 33.0.3", workspace: { name: "2" }, at: [0, 0], size: [800, 600], focusHistoryID: 0 };
+  const driver = new HyprlandWaylandDriver({
+    dataRoot: tempDir(),
+    hyprSocketPath: "",
+    env: {},
+    getAppWebContents: () => null,
+    getBrowserWebContents: () => null,
+    resolveBin: (b) => (["hyprctl", "grim", "tesseract"].includes(b) ? `/usr/bin/${b}` : null),
+    execFileImpl: async (file, args) => {
+      if (file.endsWith("hyprctl") && args[1] === "clients") return { stdout: JSON.stringify([obs]), stderr: "" };
+      if (file.endsWith("hyprctl") && args[1] === "monitors") {
+        return { stdout: JSON.stringify([{ name: "DP-1", width: 2560, height: 1440, x: 0, y: 0, scale: 1, focused: true, activeWorkspace: { name: "2" } }]), stderr: "" };
+      }
+      if (file.endsWith("hyprctl") && args[1] === "activewindow") return { stdout: JSON.stringify(obs), stderr: "" };
+      if (file.endsWith("grim")) fs.writeFileSync(args[args.length - 1], png);
+      if (file.endsWith("tesseract")) {
+        read.push(args.join(" "));
+        return { stdout: args.includes("--list-langs") ? "List of available languages (1):\neng\n" : "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n", stderr: "" };
+      }
+      return { stdout: "", stderr: "" };
+    },
+  });
+  await driver.screenshot({ surface: "desktop", target: "0x20", read: false });
+  expect(read).toEqual([]);
+  await driver.screenshot({ surface: "desktop", target: "0x20" });
+  expect(read.some((call) => call.endsWith("tsv"))).toBe(true);
+});
+
+/** A PPM picture of `width`×`height` in one grey, with a `box`×`box` white square at the top left. */
+function ppm(width: number, height: number, box = 0): Buffer {
+  const head = Buffer.from(`P6\n${width} ${height}\n255\n`, "latin1");
+  const pixels = Buffer.alloc(width * height * 3, 40);
+  for (let y = 0; y < box; y += 1) pixels.fill(255, (y * width) * 3, (y * width + box) * 3);
+  return Buffer.concat([head, pixels]);
+}
+
+it("counts every changed pixel between two pictures, so a small icon counts and a blinking caret doesn't", () => {
+  const plain = ppm(400, 300);
+  expect(frameChange(plain, ppm(400, 300))).toBe(0);
+  // A 12×12 mute icon in a 400×300 window: 144 pixels, past the 64 a caret could make.
+  expect(frameChange(plain, ppm(400, 300, 12))).toBe(144);
+  expect(frameChange(plain, ppm(400, 300, 6))).toBe(36);
+  expect(frameChange(plain, ppm(401, 300))).toBe(Number.POSITIVE_INFINITY);
+  expect(frameChange(plain, Buffer.from("not a picture"))).toBeNull();
+});
+
+it("says what it saw in a window after a key: a change, nothing on screen, can't tell off screen or in a moving one", async () => {
+  const dir = tempDir();
+  const sockPath = path.join(dir, ".socket.sock");
+  const game = { address: "0x40", class: "mistrunner-jam", title: "Mistrunner Jam Edition", workspace: { name: "4" }, focusHistoryID: 0, stableId: "40" };
+  const obs = { address: "0x20", class: "com.obsproject.Studio", title: "OBS 33.0.3", workspace: { name: "2" }, focusHistoryID: 3, stableId: "20" };
+  const server = net.createServer(conn => {
+    conn.on("data", data => {
+      const cmd = data.toString();
+      if (cmd === "status") conn.end("configProvider: lua\n");
+      else if (cmd === "j/clients") conn.end(JSON.stringify([obs, game]));
+      else if (cmd === "j/activewindow") conn.end(JSON.stringify(game));
+      else if (cmd === "j/monitors") conn.end(JSON.stringify([{ name: "DP-1", width: 2560, height: 1440, x: 0, y: 0, scale: 1, focused: true, activeWorkspace: { name: "4" } }]));
+      else conn.end("ok");
+    });
+  });
+  await new Promise<void>(resolve => server.listen(sockPath, resolve));
+  // What each window shows at each picture Viby takes of it, the last one from then on.
+  const shows: Record<string, Buffer[]> = {};
+  const looked: string[][] = [];
+  try {
+    const driver = new HyprlandWaylandDriver({
+      dataRoot: dir, hyprSocketPath: sockPath, env: {}, getAppWebContents: () => null, getBrowserWebContents: () => null,
+      resolveBin: b => ["hyprctl", "wtype", "grim"].includes(b) ? b : null,
+      execFileImpl: async () => ({ stdout: "", stderr: "" }),
+      execFileBufferImpl: async (bin, args) => {
+        looked.push([bin, ...args]);
+        const frames = shows[args[1]] ?? [];
+        return { stdout: (frames.length > 1 ? frames.shift() : frames[0]) ?? Buffer.alloc(0), stderr: "" };
+      },
+    });
+    const act = (prompt: string, target = "", watch = true) => driver.act({ surface: "desktop", action: "key", prompt, target, options: "surface=desktop", watch });
+    const still = ppm(200, 100);
+    const muted = ppm(200, 100, 12);
+
+    // The game in front shows its mute icon after F8.
+    shows["40"] = [still, still, muted];
+    expect(await act("F8")).toBe(`Key F8 in Mistrunner Jam Edition. ${SAW_ON_SCREEN.changed}`);
+    // Pictures of that one window only, piped to Viby, never saved.
+    expect(looked.every((call) => call.join(" ") === "grim -T 40 -t ppm -")).toBe(true);
+
+    // Nothing changes: said only for a window on screen.
+    shows["40"] = [still];
+    expect(await act("F8")).toBe(`Key F8 in Mistrunner Jam Edition. ${SAW_ON_SCREEN.same}`);
+
+    // OBS on another workspace stops drawing, as Qt windows do there: no "nothing changed".
+    shows["20"] = [still];
+    expect(await act("KP_1", "com.obsproject.Studio")).toBe(`Key KP_1 in OBS 33.0.3. ${SAW_ON_SCREEN.hidden}`);
+    // But a change it does draw there counts.
+    shows["20"] = [still, still, muted];
+    expect(await act("KP_1", "com.obsproject.Studio")).toBe(`Key KP_1 in OBS 33.0.3. ${SAW_ON_SCREEN.changed}`);
+
+    // A game that keeps moving can't show whether a key worked.
+    shows["40"] = [still, muted, still];
+    expect(await act("F8")).toBe(`Key F8 in Mistrunner Jam Edition. ${SAW_ON_SCREEN.moving}`);
+
+    // A media key or a Super shortcut acts outside the window: no pictures.
+    looked.length = 0;
+    await act("XF86AudioMute");
+    // Without a keyboard device here it can't send Super+Return; it didn't look either way.
+    await act("Super+Return").catch(() => undefined);
+    expect(looked).toEqual([]);
+
+    // Without See allowed on the desktop, Viby doesn't picture the window at all.
+    expect(await act("F8", "", false)).toBe("Key F8 in Mistrunner Jam Edition.");
+    expect(looked).toEqual([]);
+  } finally {
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
 });

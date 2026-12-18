@@ -354,3 +354,19 @@ describe("Centralized risk classification and approval policy", () => {
     expect(shouldAutoRunPlan([offStep], withLocal(false), { mode: "go" })).toBe(true);
   });
 });
+
+it("counts an F-key or a numpad key as named however speech writes it, but never a bare digit for the keypad", () => {
+  const key = (prompt: string) => step({ kind: "computer", action: "key", prompt, options: "surface=desktop" });
+  for (const said of ["press numpad 1 in OBS", "use numpad one for the scene", "hit 1 on my numpad", "keypad 1 please", "press numpad1"]) {
+    expect(isPersonLedComputerStep(key("KP_1"), said), said).toBe(true);
+  }
+  for (const said of ["press 1 in OBS", "switch to scene one", "numpad 2", "the number pad is broken"]) {
+    expect(isPersonLedComputerStep(key("KP_1"), said), said).toBe(false);
+  }
+  for (const said of ["press F8", "press F eight to mute", "hit F 8"]) expect(isPersonLedComputerStep(key("F8"), said), said).toBe(true);
+  expect(isPersonLedComputerStep(key("F18"), "press F eighteen")).toBe(true);
+  expect(isPersonLedComputerStep(key("F8"), "mute the game")).toBe(false);
+  expect(isPersonLedComputerStep(key("KP_Enter"), "press enter on the numpad")).toBe(true);
+  expect(isPersonLedComputerStep(key("KP_Enter"), "press enter")).toBe(false);
+  expect(isPersonLedComputerStep(key("KP_Enter"), "press numpad enter")).toBe(true);
+});

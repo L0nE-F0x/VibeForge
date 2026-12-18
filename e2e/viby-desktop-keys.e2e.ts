@@ -2,7 +2,9 @@
 // OBS scene while a game stays in front, then "Workspace 4, press F8 to mute the audio." A
 // stand-in Hyprland on a scratch socket plays the desktop. Every other way a key could leave the
 // app (python3 on /dev/uinput, ydotool, wtype, dotool, hyprctl) is a stand-in that only writes
-// its name down, so the scenario never presses a key on the desktop of whoever runs it.
+// its name down, so the scenario never presses a key on the desktop of whoever runs it. grim is a
+// stand-in that hands back a tiny picture of the window it was asked for (3.42.0): the game shows
+// a mute icon once F8 reached it.
 
 import fs from "node:fs";
 import net from "node:net";
@@ -14,9 +16,21 @@ import { launchApp } from "./driver/app.js";
 const runtime = fs.mkdtempSync(path.join(os.tmpdir(), "vfh-"));
 const socketPath = path.join(runtime, "hypr", "e2e", ".socket.sock");
 const fallbacks = path.join(runtime, "fallbacks.log");
+const looks = path.join(runtime, "grim.log");
+// 4×3 pixels: grim's picture of one window.
+const PICTURE = "iVBORw0KGgoAAAANSUhEUgAAAAQAAAADCAIAAAA7ljmRAAAAEElEQVR4nGNQcEiAIwacHACspwkB4oYiNgAAAABJRU5ErkJggg==";
+/** A 64×48 picture in grey, with a 12×12 white mute icon in its corner when `muted`. */
+function ppm(muted: boolean): Buffer {
+  const pixels = Buffer.alloc(64 * 48 * 3, 40);
+  for (let y = 0; muted && y < 12; y += 1) pixels.fill(255, y * 64 * 3, (y * 64 + 12) * 3);
+  return Buffer.concat([Buffer.from("P6\n64 48\n255\n", "latin1"), pixels]);
+}
+const still = path.join(runtime, "still.ppm");
+const muted = path.join(runtime, "muted.ppm");
+const gameMuted = path.join(runtime, "game-muted");
 const sent: string[] = [];
-const game = { address: "0x40", class: "mistrunner-jam", title: "Mistrunner Jam Edition", workspace: { id: 4, name: "4" }, at: [0, 0], size: [2560, 1440], mapped: true, hidden: false, focusHistoryID: 0 };
-const obs = { address: "0x20", class: "com.obsproject.Studio", title: "OBS 33.0.3 - Profile: ApexForge - Scenes: ApexForge", workspace: { id: 2, name: "2" }, at: [0, 0], size: [2560, 1440], mapped: true, hidden: false, focusHistoryID: 2 };
+const game = { address: "0x40", class: "mistrunner-jam", title: "Mistrunner Jam Edition", workspace: { id: 4, name: "4" }, at: [0, 0], size: [2560, 1440], mapped: true, hidden: false, focusHistoryID: 0, stableId: "18000040" };
+const obs = { address: "0x20", class: "com.obsproject.Studio", title: "OBS 33.0.3 - Profile: ApexForge - Scenes: ApexForge", workspace: { id: 2, name: "2" }, at: [0, 0], size: [2560, 1440], mapped: true, hidden: false, focusHistoryID: 2, stableId: "18000020" };
 const tool = { address: "0x10", class: "apexforge-obs", title: "ApexForge OBS", workspace: { id: 1, name: "1" }, at: [0, 0], size: [1280, 1440], mapped: true, hidden: false, focusHistoryID: 3 };
 let workspace = "3";
 
@@ -29,6 +43,7 @@ const server = net.createServer((conn) => {
     else if (cmd === "j/monitors") conn.end(JSON.stringify([{ name: "DP-1", width: 2560, height: 1440, x: 0, y: 0, scale: 1, focused: true, activeWorkspace: { id: Number(workspace), name: workspace } }]));
     else {
       if (cmd.startsWith("dispatch")) sent.push(cmd);
+      if (cmd.includes('"address:0x40"') && cmd.includes('key = "F8", state = "down"')) fs.writeFileSync(gameMuted, "");
       const ws = /workspace = "(\d+)"/.exec(cmd);
       if (ws) workspace = ws[1];
       conn.end("ok");
@@ -38,6 +53,8 @@ const server = net.createServer((conn) => {
 
 beforeAll(async () => {
   fs.mkdirSync(path.dirname(socketPath), { recursive: true });
+  fs.writeFileSync(still, ppm(false));
+  fs.writeFileSync(muted, ppm(true));
   await new Promise<void>((resolve) => server.listen(socketPath, resolve));
 });
 afterAll(async () => {
@@ -69,7 +86,18 @@ test("Viby presses numpad 1 in OBS without leaving the game, then switches works
         ],
       },
     },
-    programs: Object.fromEntries(["python3", "ydotool", "wtype", "dotool", "hyprctl", "grim"].map((name) => [name, logOnly])),
+    programs: {
+      ...Object.fromEntries(["python3", "ydotool", "wtype", "dotool", "hyprctl"].map((name) => [name, logOnly])),
+      // No text to read in a 4×3 picture.
+      tesseract: "exit 1",
+      // A look saves a PNG; watching a window around an action pipes PPM pictures to Viby ("-").
+      grim: [
+        `echo "$*" >> '${looks}'; for last; do :; done`,
+        `if [ "$last" != "-" ]; then echo '${PICTURE}' | base64 -d > "$last"`,
+        `elif [ "$2" = 18000040 ] && [ -f '${gameMuted}' ]; then cat '${muted}'`,
+        `else cat '${still}'; fi`,
+      ].join("\n"),
+    },
     env: { XDG_RUNTIME_DIR: runtime, HYPRLAND_INSTANCE_SIGNATURE: "e2e", WAYLAND_DISPLAY: "wayland-e2e", XDG_SESSION_TYPE: "wayland" },
   });
   workspace = "4";
@@ -83,12 +111,27 @@ test("Viby presses numpad 1 in OBS without leaving the game, then switches works
   expect(sent).toEqual(keyStates("0x20", "code:87"));
   expect(workspace).toBe("4");
   await app.waitFor(async () => (await app.text(".viby-view")).includes("Key KP_1 in OBS 33.0.3"), { what: "where the key went, in the steps" });
+  // OBS is on another workspace, where it doesn't draw: Viby can't tell, and doesn't say "nothing".
+  await app.waitFor(async () => (await app.text(".viby-view")).includes("It isn't on screen, so I can't tell from the screen whether that worked."), {
+    what: "what Viby saw in OBS",
+  });
+  // Viby looked at OBS on workspace 2 before asking, without switching, and the planner got the
+  // picture with the request: one planning call.
+  expect(fs.readFileSync(looks, "utf8").trim().split("\n")[0]).toMatch(/^-T 18000020 /);
+  expect(app.standin("claude").calls().filter((call) => call.mode === "plan").map((call) => call.images)).toEqual([1]);
+  await app.waitFor(async () => (await app.text(".viby-view")).includes("Checked OBS 33.0.3"), { what: "the look on the answer" });
 
   sent.length = 0;
   workspace = "3";
   await app.type("Workspace 4, press F8 to mute the audio.");
   await app.key("Enter");
-  await app.waitFor(async () => (await app.text(".viby-view")).includes("Pressed F8 in Mistrunner Jam Edition."), { what: "the reply naming the game", timeoutMs: 20_000 });
+  // The game in front showed its mute icon, and Viby says something changed: not that it's muted.
+  await app.waitFor(async () => (await app.text(".viby-view")).includes("Pressed F8 in Mistrunner Jam Edition. Something in it changed on screen."), {
+    what: "the reply naming the game and what Viby saw",
+    timeoutMs: 20_000,
+  });
+  // Pictures around the key were piped to Viby, never saved.
+  expect(fs.readFileSync(looks, "utf8")).toContain("-T 18000040 -t ppm -");
   expect(sent[0]).toContain('workspace = "4"');
   expect(sent.slice(1)).toEqual(keyStates("0x40", "F8"));
   // The planner wasn't asked: one planning call, for the OBS request.

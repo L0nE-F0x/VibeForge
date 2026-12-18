@@ -113,7 +113,9 @@ describe("computer use independent of planner and model", () => {
     if (engine === "local") expect(calls[1]).toContain("image_url");
     if (["local", "grok", "agy"].includes(engine)) expect(calls.at(-1)).not.toMatch(/image_url|Saved screenshot:|Captured screen image/);
     await until(() => last().plan === "done");
-    expect(captures).toHaveLength(1);
+    // Viby looked at Notes before asking (3.42.0), then this planner asked to look again anyway.
+    expect(calls[0]).toMatch(/\(Before you answer, VibeForge looked at \\?"Notebook — April/);
+    expect(captures).toHaveLength(2);
     expect(moves).toHaveLength(2);
     expect(moves[1]).toContain("2120, y = 70");
     expect(input).toEqual([["ydotool", "click", "0xC0"]]);
@@ -149,7 +151,8 @@ describe("computer use independent of planner and model", () => {
     };
     await svc.orchestratorAsk("Check the screen and click the button");
     expect(calls).toBe(2);
-    expect(captures).toHaveLength(1);
+    // Viby's own look at the window in front before asking, then the planner's.
+    expect(captures).toHaveLength(2);
     expect(moves).toEqual([]);
     expect(input).toEqual([]);
   });

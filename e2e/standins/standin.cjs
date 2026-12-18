@@ -49,14 +49,14 @@ const matches = (pattern, text) => !pattern || new RegExp(pattern, "i").test(tex
 const planning = argv.includes("--print") || argv.includes("-p");
 const streamed = planning && argv[argv.indexOf("--input-format") + 1] === "stream-json";
 
-/** Answers one planning message with the first plan whose `match` finds the person's words. */
-function answerPlan(said) {
+/** Answers one planning message with the first plan whose `match` finds the person's words. `images`: how many pictures came with it. */
+function answerPlan(said, images = 0) {
   // The planner's message ends with what the person said; the desk before it names everything else.
   const tail = said.slice(-600);
   const plan = (script().plans ?? []).find((item) => matches(item.match, tail));
   // "$HOME" in a plan is the home the app gave its CLIs: the test's scratch home.
   const structured = JSON.parse(JSON.stringify(plan?.structured ?? { say: "Stand-in answer.", steps: [] }).replaceAll("$HOME", (process.env.HOME ?? "").replace(/["\\]/g, "")));
-  log({ mode: "plan", tail: tail.slice(-200), plan: plan?.match ?? null });
+  log({ mode: "plan", tail: tail.slice(-200), plan: plan?.match ?? null, images });
   process.stdout.write(
     `${JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "", structured_output: structured, session_id: "00000000-0000-4000-8000-000000000001" })}\n`,
   );
@@ -79,7 +79,11 @@ if (streamed) {
       }
       if (message?.type !== "user") continue;
       const content = message.message?.content;
-      answerPlan(typeof content === "string" ? content : (content ?? []).filter((part) => part.type === "text").map((part) => part.text).join("\n"));
+      const parts = typeof content === "string" ? [] : (content ?? []);
+      answerPlan(
+        typeof content === "string" ? content : parts.filter((part) => part.type === "text").map((part) => part.text).join("\n"),
+        parts.filter((part) => part.type === "image").length,
+      );
     }
   });
   process.stdin.on("end", () => process.exit(0));

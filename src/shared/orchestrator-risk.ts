@@ -200,13 +200,31 @@ const SPOKEN_PUNCT_ALIASES: Record<string, readonly string[]> = {
 const SHELL_CONTROL_PUNCT = /[;|&<>`$\\(){}[\]]/g;
 const EXPLICIT_NEWLINE_WORDS = /\b(?:newline|new line|line break|multiline|multi-line|(?:press|hit|and|with)\s+(?:enter|return))\b/i;
 
+const NUMBER_WORDS = [
+  "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen",
+  "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen", "twenty", "twenty one", "twenty two", "twenty three", "twenty four",
+];
+const PAD_WORDS = [["numpad"], ["num", "pad"], ["number", "pad"], ["keypad"], ["key", "pad"]];
+const PAD_KEYS: Record<string, readonly string[]> = { KP_Enter: ["enter"], KP_Add: ["plus", "add"], KP_Subtract: ["minus", "subtract"], KP_Multiply: ["times", "multiply"], KP_Divide: ["divide", "slash"], KP_Decimal: ["dot", "point", "decimal"] };
+
 function keyTokenSequences(key: string): string[][] {
   const aliases = SPOKEN_KEY_ALIASES[key];
   if (aliases) return aliases.map((a) => a.split(" "));
-  const fKey = /^F([1-9]|1[0-2])$/i.exec(key);
+  // As speech-to-text writes them too: "F8", "F 8", "F eight".
+  const fKey = /^F([1-9]|1\d|2[0-4])$/i.exec(key);
   if (fKey) {
     const n = fKey[1];
-    return [[`f${n}`], ["f", n]];
+    return [[`f${n}`], ["f", n], ["f", ...NUMBER_WORDS[Number(n)].split(" ")]];
+  }
+  // "numpad 1", "numpad one", "keypad 1", "1 on my numpad": never a bare "1", the number row's.
+  const pad = /^KP_(\d)$/.exec(key);
+  const padNames = pad ? [pad[1], NUMBER_WORDS[Number(pad[1])]] : (PAD_KEYS[key] ?? null);
+  if (padNames) {
+    return padNames.flatMap((name) => [
+      ...(pad ? [[`numpad${name}`]] : []),
+      ...PAD_WORDS.map((words) => [...words, name]),
+      ...["my", "the"].flatMap((whose) => PAD_WORDS.map((words) => [name, "on", whose, ...words])),
+    ]);
   }
   const lower = key.toLowerCase();
   if (/^[a-z0-9]$/.test(lower)) return [[lower]];
