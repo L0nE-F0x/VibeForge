@@ -1,4 +1,5 @@
 import { ArrowLeft, ArrowLeftRight, ArrowRight, ArrowUpDown, Bell, BellOff, Columns2, Copy, FileDiff, FolderOpen, FolderPlus, FolderTree, GitBranch, Laptop, Maximize2, MoreHorizontal, Pencil, Plus, Tag, Trash2, X } from "lucide-react";
+import { stripMarks } from "../../strip-marks.js";
 import { Fragment, useEffect, useRef, useState } from "react";
 import type { SyncShare, Workspace, WorkspaceCategory } from "../../../shared/api.js";
 import { tildify } from "../../../shared/text.js";
@@ -256,6 +257,7 @@ export function WorkspaceList({
   const counts = filterCounts(tabWorkspaces, facts, view.filters, query);
   // Folded to its strip there is no search or filter to see, so the strip only follows the sort and grouping.
   const stripped = view.sort === "manual" && view.group === "none" ? tabWorkspaces : viewWorkspaces(tabWorkspaces, facts, { ...view, filters: [] }, "", t.language);
+  const stripLetters = stripMarks(stripped.map((workspace) => workspace.name));
   // Reordering changes your manual order when flat/unfiltered; dragging onto a category tab works anytime outside Select.
   const canReorder = !narrowed && view.sort === "manual" && view.group === "none" && !selecting;
   const canDrag = (canReorder || categories.length > 0) && !selecting;
@@ -461,7 +463,7 @@ export function WorkspaceList({
                 <Laptop size={16} className="accent-text" />
               </StripItem>
             )}
-            {stripped.map((workspace) => {
+            {stripped.map((workspace, index) => {
               const splitPos = isSplit ? splitIds.indexOf(workspace.id) : -1;
               const inSplit = splitPos >= 0;
               return (
@@ -473,7 +475,7 @@ export function WorkspaceList({
                   onClick={(event) => (event.ctrlKey || event.metaKey ? onToggleSideBySide(workspace) : onSelect(workspace))}
                   badge={<WorkspaceState mark={workspaceMark(workspace.id, live, attention)} count={liveCount(workspace.id)} strip />}
                 >
-                  <span className="strip-initials">{workspace.name.slice(0, 2).toUpperCase()}</span>
+                  <span className="strip-initials">{stripLetters[index]}</span>
                   {inSplit && <span className={`ws-split-badge${workspace.id === currentId ? " is-focused" : ""}`} aria-hidden>{splitPos + 1}</span>}
                 </StripItem>
               );

@@ -7,10 +7,25 @@ import { Empty, cx } from "./ui.js";
 // Code share it; Chat puts the same lists under its message box (see Session.tsx). The lists stay
 // short on purpose: everything else is one click away in the view's own list.
 
-export function Welcome({ icon, title, body, actions, children }: { icon: LucideIcon; title: ReactNode; body: ReactNode; actions?: ReactNode; children?: ReactNode }) {
+export function Welcome({
+  icon,
+  title,
+  body,
+  actions,
+  children,
+  below,
+}: {
+  icon: LucideIcon;
+  title: ReactNode;
+  body: ReactNode;
+  actions?: ReactNode;
+  children?: ReactNode;
+  /** Under a list rather than beside it: part of the page, not a scrolling area of its own. */
+  below?: boolean;
+}) {
   const id = useId();
   return (
-    <section className="welcome" aria-labelledby={id}>
+    <section className={cx("welcome", below && "below")} aria-labelledby={id}>
       <div className="welcome-inner">
         <Empty icon={icon} title={title} titleId={id} actions={actions}>
           {body}
@@ -21,8 +36,23 @@ export function Welcome({ icon, title, body, actions, children }: { icon: Lucide
   );
 }
 
-/** One short list on a welcome screen. With nothing in it, it isn't there; with more than it shows, its heading says how many. */
-export function WelcomeList<T>({ title, items, limit = 3, row }: { title: string; items: readonly T[]; limit?: number; row: (item: T) => ReactNode }) {
+/**
+ * One short list on a welcome screen. With nothing in it, it isn't there; with more than it shows,
+ * its heading says how many, and `more` (where the list has nowhere else to be seen) shows the rest.
+ */
+export function WelcomeList<T>({
+  title,
+  items,
+  limit = 3,
+  row,
+  more,
+}: {
+  title: string;
+  items: readonly T[];
+  limit?: number;
+  row: (item: T) => ReactNode;
+  more?: { label: string; onClick: () => void };
+}) {
   const id = useId();
   if (!items.length) return null;
   return (
@@ -32,6 +62,11 @@ export function WelcomeList<T>({ title, items, limit = 3, row }: { title: string
         {items.length > limit && <span className="count">{items.length}</span>}
       </h3>
       {items.slice(0, limit).map(row)}
+      {more && items.length > limit && (
+        <button type="button" className="welcome-more" onClick={more.onClick}>
+          {more.label}
+        </button>
+      )}
     </div>
   );
 }

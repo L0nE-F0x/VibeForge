@@ -5,11 +5,12 @@ import type { Agent, Skill } from "../../shared/api.js";
 import { call, useAgents, useSkills } from "../api.js";
 import { activeFilterLabels, ListBar, NoMatch, PickMark, useList, type ListLabels, type ListRules } from "../components/ListTools.js";
 import { tipProps } from "../components/Tooltip.js";
-import { SidePanel, StripItem, useNarrowStage } from "../components/SidePanel.js";
+import { SidePanel, StripItem, StripMark } from "../components/SidePanel.js";
+import { stripMarks } from "../strip-marks.js";
 import { LoadFailed, UnreadableFiles, useUnreadableOf } from "../components/LoadState.js";
 import { forgetDraft, readDraft, seedDraft, useDraftState } from "../drafts.js";
 import { Welcome, WelcomeList, WelcomeRow } from "../components/Welcome.js";
-import { Button, Field, Input, Notice, SecretNote, TextArea, Toggle } from "../components/ui.js";
+import { Avatar, Button, Field, Input, Notice, SecretNote, TextArea, Toggle } from "../components/ui.js";
 import { matchesQuery, nameOrder, type ListSpec } from "../list-view.js";
 import { deleteEach, useAction, useDeleted, useDeletedMany, useDropMissing, useNav, useToast, type Route } from "../state.js";
 import { SaveState, useAutosave, useSaveShortcut } from "./Agents.js";
@@ -100,6 +101,7 @@ export function SkillsView({ route }: { route: Extract<Route, { view: "skills" }
     for (const skill of selection.picked) if (Boolean(library?.skills[skill.id]?.on) === pickedSync) await call("sync.setSkill", skill.id, !pickedSync);
   }, t("library.setFailed"));
 
+  const stripLetters = stripMarks(view.ordered.map((skill) => skill.name));
   const startNew = () => {
     // An idea looked at and left as it was isn't a draft worth coming back to.
     if (!ownSkillDraft(t)) forgetDraft(NEW_SKILL_DRAFT);
@@ -128,9 +130,9 @@ export function SkillsView({ route }: { route: Extract<Route, { view: "skills" }
             <StripItem label={t("skills.new")} onClick={startNew}>
               <Plus size={16} />
             </StripItem>
-            {view.ordered.map((skill) => (
+            {view.ordered.map((skill, index) => (
               <StripItem key={skill.id} label={skill.name} selected={skill.id === selected?.id} onClick={() => go({ view: "skills", skillId: skill.id })}>
-                <Sparkles size={15} />
+                <StripMark mark={stripLetters[index]} />
               </StripItem>
             ))}
           </>
@@ -267,7 +269,6 @@ function SkillEditor({ skill }: { skill: Skill | null }) {
     go({ view: "skills" });
     deleted(t("skills.deleted", { name: skill.name }), result);
   }, t("skills.deleteFailed"));
-  const narrow = useNarrowStage();
   const assignments = useRef<HTMLDivElement>(null);
   const installed = skill ? agents.filter((agent) => agent.skills.includes(skill.id)).map((agent) => agent.name) : [];
   const [install] = useAction(async (agentId: string, on: boolean) => {
@@ -296,16 +297,17 @@ function SkillEditor({ skill }: { skill: Skill | null }) {
         </div>
         {skill && <Button size="sm" variant="ghost" icon={Trash2} busy={removing} onClick={() => void remove()} title={t("skills.delete")} />}
         {skill ? (
-          <SaveState dirty={dirty} saving={saving} note={narrow ? undefined : `${t("common.saved")} · ${t("skills.savedBody")}`} />
+          <SaveState dirty={dirty} saving={saving} />
         ) : (
           <Button variant="primary" icon={Save} busy={saving} disabled={!name.trim()} kbd={shortcutKeys("form.save")} tip={t("skills.create")} onClick={() => void save()}>
             {t("skills.create")}
           </Button>
         )}
       </div>
-      <div className="page-body">
-        <div className="vstack page-narrow" style={{ gap: 14 }}>
-          <div className="form-grid">
+      <div className="page-body skill-page">
+        {/* The text on the left, who has it on the right; in a narrow window, who has it comes first. */}
+        <div className={skill ? "skill-columns" : "vstack page-narrow"} style={skill ? undefined : { gap: 14 }}>
+          <div className="form-grid skill-fields">
             <Field label={t("common.name")}>
               <Input autoFocus={!skill} value={name} placeholder="release-notes" onChange={(event) => setName(event.target.value)} />
             </Field>
@@ -313,24 +315,32 @@ function SkillEditor({ skill }: { skill: Skill | null }) {
               <Input value={description} placeholder={t("skills.descriptionPlaceholder")} onChange={(event) => setDescription(event.target.value)} />
             </Field>
           </div>
-          <Field label="SKILL.md" hint={t("skills.bodyHint")}>
-            <TextArea code value={body} style={{ minHeight: 340 }} onChange={(event) => setBody(event.target.value)} />
-          </Field>
-          <SecretNote />
+          <div className="vstack skill-text" style={{ gap: 10 }}>
+            <Field label="SKILL.md" hint={t("skills.bodyHint")}>
+              <TextArea code className="skill-body" value={body} onChange={(event) => setBody(event.target.value)} />
+            </Field>
+            <SecretNote />
+          </div>
           {skill && (
-            <>
-              <SyncSwitch kind="skill" id={skill.id} />
+            <aside className="skill-aside" aria-label={t("skills.installedOn")}>
               <LibraryConflicts kind="skill" id={skill.id} />
-              <div ref={assignments} className="section-title" tabIndex={-1}>{t("skills.installedOn")}</div>
-              {agents.length === 0 && <Notice>{t("agents.none")}</Notice>}
-              <div className="vstack" style={{ gap: 6 }}>
-                {agents.map((agent) => (
-                  <div key={agent.id} className="card hstack" style={{ padding: "8px 12px" }}>
-                    <Toggle label={agent.name} checked={agent.skills.includes(skill.id)} onChange={(on) => void install(agent.id, on)} />
-                  </div>
-                ))}
+              <div className="vstack" style={{ gap: 8 }}>
+                <div ref={assignments} className="section-title" tabIndex={-1}>
+                  {t("skills.installedOn")}
+                </div>
+                {agents.length === 0 && <Notice>{t("agents.none")}</Notice>}
+                <div className="skill-agents">
+                  {agents.map((agent) => (
+                    <div key={agent.id} className="skill-agent">
+                      <Avatar name={agent.name} />
+                      <Toggle label={agent.name} checked={agent.skills.includes(skill.id)} onChange={(on) => void install(agent.id, on)} />
+                    </div>
+                  ))}
+                </div>
+                {agents.length > 0 && <p className="faint skill-aside-note">{t("skills.savedBody")}</p>}
               </div>
-            </>
+              <SyncSwitch kind="skill" id={skill.id} compact />
+            </aside>
           )}
         </div>
       </div>

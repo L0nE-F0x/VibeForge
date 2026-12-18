@@ -122,6 +122,30 @@
   letter-spacing: 0.02em;
 }
 
+/* The state of a lettered item: a dot or a mark in its lower corner. */
+.strip-status {
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  display: grid;
+  place-items: center;
+  line-height: 0;
+}
+
+.strip-status .dot {
+  width: 6px;
+  height: 6px;
+}
+
+.strip-status svg {
+  width: 11px;
+  height: 11px;
+}
+
+.strip-status .ws-state {
+  margin: 0;
+}
+
 .strip-live {
   position: absolute;
   top: 2px;

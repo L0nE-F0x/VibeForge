@@ -28,7 +28,7 @@ import { useShownPath } from "../privacy.js";
 import { autosaveDue, oneLine } from "../autosave.js";
 import { forgetDraft, readDraft, seedDraft, useDraftState } from "../drafts.js";
 import { SessionPane } from "../components/Session.js";
-import { SidePanel, StripItem, useNarrowStage } from "../components/SidePanel.js";
+import { SidePanel, StripItem } from "../components/SidePanel.js";
 import { LoadFailed, UnreadableFiles, useUnreadableOf } from "../components/LoadState.js";
 import { Avatar, Button, Chip, Empty, Field, Input, Modal, Notice, SecretNote, Segmented, Select, Sheet, ShortAgo, StatusDot, Tabs, TextArea, TimeAgo, Toggle } from "../components/ui.js";
 import { Welcome, WelcomeList, WelcomeRow } from "../components/Welcome.js";
@@ -681,9 +681,10 @@ function ChatsTab({ agent, chats, chatId }: { agent: Agent; chats: ChatView[]; c
   const { go } = useNav();
   const confirm = useConfirm();
   const chat = chats.find((item) => item.id === chatId) ?? null;
-  const narrow = useNarrowStage();
+  // The chats are a menu on the conversation's title, not a column of their own: with the agents
+  // beside it, a third column left the conversation too little room.
   const [browsing, setBrowsing] = useState(false);
-  useEffect(() => setBrowsing(false), [agent.id, narrow]);
+  useEffect(() => setBrowsing(false), [agent.id]);
   const { list, labels, bar, waiting: chatWants } = useChatList(AGENT_CHAT_LIST, chats, (gone) => {
     if (gone.some((item) => item.id === chatId)) go({ view: "agents", agentId: agent.id, tab: "chats" });
   });
@@ -759,9 +760,11 @@ function ChatsTab({ agent, chats, chatId }: { agent: Agent; chats: ChatView[]; c
     </>
   );
 
+  const recent = [...chats].sort((a, b) => Number(chatWants(b.id)) - Number(chatWants(a.id)) || Number(b.live) - Number(a.live) || timeOf(b.updatedAt) - timeOf(a.updatedAt));
+
   return (
     <div style={{ display: "flex", flex: 1, minHeight: 0 }}>
-      {narrow ? browsing && (
+      {browsing && (
         <Sheet width={360} label={t("agents.chats")} onClose={() => setBrowsing(false)}>
           <div className="page-head">
             <h1 className="grow truncate">{t("agents.chats")} · {agent.name}</h1>
@@ -769,30 +772,6 @@ function ChatsTab({ agent, chats, chatId }: { agent: Agent; chats: ChatView[]; c
           </div>
           {browser}
         </Sheet>
-      ) : (
-        <SidePanel
-          id="agent-chats"
-          scrollKey={`agent-chats:${agent.id}`}
-          title={t("agents.chats")}
-          primary={false}
-          defaultWidth={240}
-          min={180}
-          max={420}
-          strip={
-            <>
-              <StripItem label={t("agents.newChat")} selected={!chat} onClick={() => openChat()}>
-                <MessageSquarePlus size={16} />
-              </StripItem>
-              {list.ordered.slice(0, 12).map((item) => (
-                <StripItem key={item.id} label={item.title} selected={item.id === chat?.id} onClick={() => openChat(item.id)} badge={chatWants(item.id) ? <span className="ws-state waiting in-strip" /> : undefined}>
-                  <span className={`dot ${item.live ? "running" : item.lastRun?.status ?? ""}`} />
-                </StripItem>
-              ))}
-            </>
-          }
-        >
-          {browser}
-        </SidePanel>
       )}
       <SessionPane
         key={chat?.id ?? "new"}
@@ -802,12 +781,32 @@ function ChatsTab({ agent, chats, chatId }: { agent: Agent; chats: ChatView[]; c
         onCreated={(created) => go({ view: "agents", agentId: agent.id, tab: "chats", chatId: created.id })}
         placeholder={t("agents.placeholder", { name: agent.name })}
         slim
-        head={narrow ? (
+        head={chats.length ? (
           <Button size="sm" className="chat-picker" aria-haspopup="dialog" icon={MessagesSquare} tip={t("agents.chats")} onClick={() => setBrowsing(true)}>
             <span className="truncate">{chat?.title ?? t("agents.newChat")}</span>
             <ChevronDown size={12} />
           </Button>
-        ) : <span className="row-title truncate">{chat?.title ?? t("agents.newChat")}</span>}
+        ) : <span className="row-title truncate">{t("agents.newChat")}</span>}
+        below={
+          !chat && (
+            <WelcomeList
+              title={t("welcome.recent")}
+              items={recent}
+              more={{ label: t("list.showAll"), onClick: () => setBrowsing(true) }}
+              row={(item) => (
+                <WelcomeRow
+                  key={item.id}
+                  icon={<span className={`dot ${item.live ? "running" : item.lastRun?.status ?? ""}`} />}
+                  title={item.title}
+                  meta={chatWants(item.id) ? t("status.question") : item.live ? t("session.live") : undefined}
+                  end={<ShortAgo iso={item.updatedAt} />}
+                  wants={chatWants(item.id)}
+                  onClick={() => openChat(item.id)}
+                />
+              )}
+            />
+          )
+        }
         empty={{
           icon: Bot,
           title: t("agents.chatEmpty.title", { name: agent.name }),

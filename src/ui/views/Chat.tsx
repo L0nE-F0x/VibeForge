@@ -5,7 +5,8 @@ import type { ChatView as Chat } from "../../shared/api.js";
 import { call, useChats, useEngines, useSettings } from "../api.js";
 import { activeFilterLabels, NoMatch, PickMark } from "../components/ListTools.js";
 import { SessionPane } from "../components/Session.js";
-import { SidePanel, StripItem } from "../components/SidePanel.js";
+import { SidePanel, StripItem, StripMark } from "../components/SidePanel.js";
+import { stripMarks } from "../strip-marks.js";
 import { LoadFailed } from "../components/LoadState.js";
 import { WelcomeList, WelcomeRow } from "../components/Welcome.js";
 import { Button, Chip, Input, ShortAgo, Skeleton } from "../components/ui.js";
@@ -82,6 +83,7 @@ export function ChatView({ route }: { route: Extract<Route, { view: "chat" }> })
 
   const engineLabel = (id: string) => engines.find((item) => item.id === id)?.label ?? id;
   const asks = (item: Chat) => waiting(item.id);
+  const stripLetters = stripMarks(list.ordered.slice(0, 14).map((item) => item.title));
   const recent = [...all].sort((a, b) => Number(asks(b)) - Number(asks(a)) || Number(b.live) - Number(a.live) || timeOf(b.updatedAt) - timeOf(a.updatedAt));
 
   return (
@@ -102,9 +104,9 @@ export function ChatView({ route }: { route: Extract<Route, { view: "chat" }> })
             <StripItem label={t("agents.newChat")} selected={!chat} onClick={() => go({ view: "chat" })}>
               <MessageSquarePlus size={16} />
             </StripItem>
-            {list.ordered.slice(0, 14).map((item) => (
+            {list.ordered.slice(0, 14).map((item, index) => (
               <StripItem key={item.id} label={item.title} selected={item.id === chat?.id} onClick={() => go({ view: "chat", chatId: item.id })} badge={waiting(item.id) ? <span className="ws-state waiting in-strip" /> : undefined}>
-                <span className={`dot ${item.live ? "running" : item.lastRun?.status ?? ""}`} />
+                <StripMark mark={stripLetters[index]} status={<span className={`dot ${item.live ? "running" : item.lastRun?.status ?? ""}`} />} />
               </StripItem>
             ))}
           </>

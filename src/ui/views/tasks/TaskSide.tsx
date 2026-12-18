@@ -5,7 +5,8 @@ import { useTaskAttention, type Attention } from "../../attention.js";
 import { useAgents, useLive, useTasks } from "../../api.js";
 import { activeFilterLabels, ListBar, NoMatch, PickMark } from "../../components/ListTools.js";
 import { LoadFailed, UnreadableFiles } from "../../components/LoadState.js";
-import { SidePanel, StripItem } from "../../components/SidePanel.js";
+import { SidePanel, StripItem, StripMark } from "../../components/SidePanel.js";
+import { stripMarks } from "../../strip-marks.js";
 import { Button, cx } from "../../components/ui.js";
 import { useT } from "../../i18n/index.js";
 import { useNav } from "../../state.js";
@@ -32,6 +33,8 @@ export function TaskSide({ list, openId }: { list: TaskListView; openId: string 
     items: view.shown.filter((task) => task.status === status),
   })).filter((group) => group.items.length);
 
+  const stripTasks = groups.flatMap((group) => group.items).slice(0, 14);
+  const stripLetters = stripMarks(stripTasks.map((task) => shownTitle(task.title)));
   return (
     <SidePanel
       id="tasks"
@@ -51,12 +54,9 @@ export function TaskSide({ list, openId }: { list: TaskListView; openId: string 
           <StripItem label={t("tasks.backToBoard")} onClick={() => go({ view: "tasks" })}>
             <KanbanSquare size={15} />
           </StripItem>
-          {groups
-            .flatMap((group) => group.items)
-            .slice(0, 14)
-            .map((task) => (
-              <StripTask key={task.id} task={task} session={sessionOf(task, live)} open={task.id === openId} />
-            ))}
+          {stripTasks.map((task, index) => (
+            <StripTask key={task.id} task={task} mark={stripLetters[index]} session={sessionOf(task, live)} open={task.id === openId} />
+          ))}
         </>
       }
     >
@@ -101,12 +101,12 @@ export function TaskSide({ list, openId }: { list: TaskListView; openId: string 
   );
 }
 
-function StripTask({ task, session, open }: { task: TaskView; session: LiveSession | null; open: boolean }) {
+function StripTask({ task, mark, session, open }: { task: TaskView; mark: string; session: LiveSession | null; open: boolean }) {
   const { go } = useNav();
   const mood = useMood(task, session);
   return (
     <StripItem label={shownTitle(task.title)} selected={open} onClick={() => go({ view: "tasks", taskId: task.id })}>
-      <MoodMark mood={mood} />
+      <StripMark mark={mark} status={<MoodMark mood={mood} />} />
     </StripItem>
   );
 }

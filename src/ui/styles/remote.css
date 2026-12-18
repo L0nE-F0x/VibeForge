@@ -34,6 +34,11 @@
   min-width: 0;
 }
 
+/* The buttons keep their size; the machine tabs give way and scroll. */
+.remote-bar-actions {
+  flex: none;
+}
+
 .remote-tabs::-webkit-scrollbar {
   display: none;
 }

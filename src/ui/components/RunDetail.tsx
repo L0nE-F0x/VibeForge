@@ -45,6 +45,8 @@ import { coreText } from "../core-text.js";
 import { maskSecrets, usePrivacy, useShownPath } from "../privacy.js";
 import { changesFor } from "../changes-text.js";
 import { shortcutKeys } from "../shortcuts.js";
+import { tipProps } from "./Tooltip.js";
+import { leafFolder } from "../workspace-view.js";
 
 export const ORIGIN_KEY: Record<RunView["origin"], Key> = {
   "agent-chat": "origin.agent-chat",
@@ -526,8 +528,11 @@ export function RunDetail({
     <div className="main">
       <div className="page-head">
         <div className="vstack grow" style={{ gap: 1 }}>
-          <div className="hstack">
-            <h1 className="truncate">{run.title}</h1>
+          <h1 className="truncate" {...tipProps(run.title)}>
+            {run.title}
+          </h1>
+          {/* How it ended on the second line, so the title has the width beside the buttons. */}
+          <div className="sub run-head-sub">
             <StatusChip status={run.status} exitCode={run.exitCode} result={run.result} origin={run.origin} cutOff={run.cutOff} />
             {isLocalRun && (
               <Chip tone="accent" title={run.localModel ?? undefined}>
@@ -535,10 +540,13 @@ export function RunDetail({
               </Chip>
             )}
             {run.changes && <Chip icon={FileDiff}>{changesFor(run.changes, t)}</Chip>}
-          </div>
-          <div className="sub truncate">
-            {t(ORIGIN_KEY[run.origin])} · {engineSummary} · <span className="mono">{shownPath(run.cwd)}</span> · {t("run.started")}{" "}
-            <TimeAgo iso={run.startedAt} /> · <Elapsed start={run.startedAt} end={run.endedAt} />
+            <span className="truncate">
+              {t(ORIGIN_KEY[run.origin])} · {engineSummary} ·{" "}
+              <span className="mono" {...tipProps(shownPath(run.cwd))}>
+                {leafFolder(shownPath(run.cwd))}
+              </span>{" "}
+              · {t("run.started")} <TimeAgo iso={run.startedAt} /> · <Elapsed start={run.startedAt} end={run.endedAt} />
+            </span>
           </div>
         </div>
         {canOpenElsewhere && !embedded && (

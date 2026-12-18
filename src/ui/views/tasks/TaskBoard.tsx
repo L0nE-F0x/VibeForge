@@ -91,7 +91,9 @@ export function TaskBoard({ list, unreadable, place }: { list: TaskListView; unr
         <KanbanSquare size={17} className="accent-text" />
         <div className="vstack grow" style={{ gap: 0 }}>
           <h1>{t("tasks.title")}</h1>
-          <span className="sub">{t("tasks.sub")}</span>
+          <span className="sub truncate" {...tipProps(t("tasks.sub"))}>
+            {t("tasks.sub")}
+          </span>
         </div>
         {!welcome && (
           <Button variant="primary" icon={Plus} onClick={write}>
@@ -114,7 +116,7 @@ export function TaskBoard({ list, unreadable, place }: { list: TaskListView; unr
         <div
           ref={board}
           className={cx("board", selection.selecting && "picking")}
-          style={{ "--board-columns": columns.map((column) => (column.items.length ? "minmax(220px, 1fr)" : "minmax(150px, 0.45fr)")).join(" ") } as React.CSSProperties}
+          style={{ "--board-columns": columns.map((column) => (column.items.length ? "minmax(220px, 1fr)" : "minmax(140px, 0.4fr)")).join(" ") } as React.CSSProperties}
           onKeyDown={selection.onKeyDown}
         >
           {columns.map(({ status, label, items }) => {

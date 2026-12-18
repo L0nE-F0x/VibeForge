@@ -3533,7 +3533,7 @@ export class OrchestratorDesk {
       // A saved agent works only in its allowed folders, as it does when started from Chat or a task.
       const agent = step.agentId ? this.core.store.getAgent(step.agentId) : null;
       if (step.agentId && !agent) throw new Error("That agent no longer exists.");
-      if (agent && agent.engine !== step.engineId) throw new Error("Pick an engine.");
+      if (agent && agent.engine !== step.engineId) throw new Error("Pick a CLI.");
       if (agent && !cwdAllowed(workspace.path, agent.places)) throw new Error(`${agent.name} is not allowed in ${workspace.name}.`);
       let workspaceId = workspace.id;
       let copyOf: { path: string; of: string } | null = null;

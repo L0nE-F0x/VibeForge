@@ -11,11 +11,22 @@
   overflow: auto;
 }
 
-/* A narrow tile: two columns over two rows, instead of a board that slides sideways. */
+/* A narrow tile: the columns one under the other, each as tall as its cards, and the board
+   scrolls. Two side by side left each card too narrow for its title. */
 @container stage (max-width: 800px) {
   .board {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    grid-auto-rows: minmax(220px, 1fr);
+    grid-template-columns: minmax(0, 1fr);
+    grid-auto-rows: auto;
+    align-content: start;
+  }
+
+  /* Each column as tall as its cards: squeezed to the board's height, they would overlap. */
+  .board .column {
+    min-height: auto;
+  }
+
+  .board .column-body {
+    overflow: visible;
   }
 }
 
@@ -29,9 +40,16 @@
   transition: background 0.15s, border-color 0.15s;
 }
 
+/* A column with nothing in it is as tall as its heading and one line, not the whole board. */
 .column.is-empty {
+  align-self: start;
   background: transparent;
   border-style: dashed;
+}
+
+.column.is-empty .column-body {
+  flex: none;
+  min-height: 0;
 }
 
 .column.drop {

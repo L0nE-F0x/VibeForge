@@ -739,7 +739,7 @@ const CAPTIONS = [
   ["Grid", "Ctrl-click up to three more workspaces in Code. The numbers match the list. Drag a divider to resize or choose Single view to keep just one on screen."],
   ["ZERG MODE", "Grok Build started four sub-agents. Each gets a panel with its task, its steps and its reasoning, and they pull back when the last one is done."],
   ["Tasks", "Open a task to read what its agent said and which files it changed. Reply to ask for more, or review the changes and apply the files you tick."],
-  ["Routines", "Audit links exited with an error. Select Build a release draft to check the target workspace and branch before applying a change."],
+  ["Routines", "Each schedule shows whose it is. Audit links exited with an error. Select Build a release draft to check the target workspace and branch before applying a change."],
   ["Runs", "Open Audit links to see what went wrong. The end of the transcript points to two broken links. The full transcript and final screen are one tab away."],
   ["Viby", "Claude Code can fix the links while Codex checks keyboard navigation in another copy. Edit the plan or choose Go. React to an answer to show Viby what you like. The bell counts down to your next reminder."],
 ];

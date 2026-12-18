@@ -2,7 +2,8 @@ import { Monitor, ShieldAlert } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import type { RemoteDeskPayload, RemoteMachine, RemoteOrchestratorPayload, SyncMachine } from "../../shared/api.js";
 import { call, useRemoteMachines, useSettings, useSync } from "../api.js";
-import { Notice, Skeleton } from "../components/ui.js";
+import { Notice, ShortAgo, Skeleton, cx } from "../components/ui.js";
+import { Welcome, WelcomeList, WelcomeRow } from "../components/Welcome.js";
 import { useT } from "../i18n/index.js";
 import { Rich } from "../i18n/Rich.js";
 import { usePrivacy } from "../privacy.js";
@@ -10,7 +11,7 @@ import { useDropMissing, useNav, useToast, type Route } from "../state.js";
 import { pollWhileShown } from "../visible-poll.js";
 import { queueVibyAttachment } from "./orchestrator/VibyComposer.js";
 import { RemoteCanvas } from "./remote/RemoteCanvas.js";
-import { AddMachineForm, RemoteMachineBar, shownMachineName } from "./remote/RemoteMachineBar.js";
+import { AddMachineForm, RemoteMachineBar, remoteStateLabel, shownMachineName } from "./remote/RemoteMachineBar.js";
 import { RemoteSideDrawer, type RemoteDrawerTab } from "./remote/RemoteSideDrawer.js";
 
 const DRAWER_STORAGE_KEY = "vf.remoteDrawerOpen";
@@ -60,13 +61,10 @@ export function RemoteView({
 
   const requestedId = route?.machineId;
   const matched = requestedId ? machines.find((m) => m.id === requestedId) : undefined;
-  const selected = matched ?? machines[0] ?? null;
+  // Nothing opens by itself: a machine's screen connects once you choose it.
+  const selected = matched ?? null;
 
-  useDropMissing(
-    loaded && machines.length > 0,
-    Boolean(requestedId && !matched),
-    { view: "remote", machineId: machines[0]?.id },
-  );
+  useDropMissing(loaded && machines.length > 0, Boolean(requestedId && !matched), { view: "remote" });
 
   const [drawerOpen, setDrawerOpen] = useState<boolean>(initialDrawerOpen);
   const [drawerTab, setDrawerTab] = useState<RemoteDrawerTab>("sessions");
@@ -170,6 +168,8 @@ export function RemoteView({
         <div className="main">
           <Skeleton page rows={5} />
         </div>
+      ) : machines.length > 0 && !selected ? (
+        <RemoteWelcome machines={machines} onOpen={selectMachine} />
       ) : machines.length === 0 || !selected ? (
         <div className="remote-empty-wrap">
           <div className="remote-empty-inner vstack" style={{ gap: 20 }}>
@@ -216,6 +216,36 @@ export function RemoteView({
           />
         </div>
       )}
+    </div>
+  );
+}
+
+/** Remote with no machine chosen: the paired machines, the ones with something going on first. */
+function RemoteWelcome({ machines, onOpen }: { machines: readonly RemoteMachine[]; onOpen: (machineId: string) => void }) {
+  const t = useT();
+  const { active: privacyOn } = usePrivacy();
+  const rank = (machine: RemoteMachine) => (machine.state === "waiting" ? 0 : machine.state === "working" ? 1 : machine.state === "offline" || machine.state === "unpaired" ? 3 : 2);
+  const sorted = [...machines].sort((a, b) => rank(a) - rank(b) || (b.lastSeenAt ?? "").localeCompare(a.lastSeenAt ?? ""));
+  return (
+    <div className="main">
+      <Welcome icon={Monitor} title={t("remote.welcomeTitle")} body={t("remote.welcomeBody")}>
+        <WelcomeList
+          title={t("remote.welcomeList")}
+          items={sorted}
+          limit={8}
+          row={(machine) => (
+            <WelcomeRow
+              key={machine.id}
+              icon={<span className={cx("remote-dot", machine.state)} aria-hidden />}
+              title={<span className={cx(privacyOn && "privacy-masked")}>{shownMachineName(machine.name, privacyOn)}</span>}
+              meta={remoteStateLabel(machine, t)}
+              end={machine.lastSeenAt ? <ShortAgo iso={machine.lastSeenAt} /> : undefined}
+              wants={machine.state === "waiting"}
+              onClick={() => onOpen(machine.id)}
+            />
+          )}
+        />
+      </Welcome>
     </div>
   );
 }

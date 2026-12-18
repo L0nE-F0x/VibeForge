@@ -6,6 +6,25 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+## [3.40.0] - 2026-12-18
+
+### Changed
+
+- **Agents** are two columns instead of three. An agent's chats are in a menu on the conversation's title, at any window width. With no chat open, the three latest show under the message box, and **Show all** lists the rest.
+- **Skills** show **Installed on** beside the skill's text, with each agent's picture and switch, and **Sync with my other machines** below it. In a narrow window it comes before the text. The note about when agents pick up a change moved there from the header.
+- **Folded lists** show two or three letters from each item's name instead of the same icon or a bare dot. No two items in a list share letters, and the item's state sits in a corner. This applies to Skills, Chat, Runs, Tasks and Code. Agents keep their pictures.
+- **A run's header** gives its title the first line and puts how it ended on the line below. The folder shows by its name; point at it for the whole path. In a narrow window, **Hand off**, **Previous** and **Next to review** keep only their icons.
+- **Tabs that don't fit** show only their icon, with their name in a tooltip, on an agent's page, a run's, a task's and Remote's side panel. The open tab keeps its name.
+- **Routines** show each routine's agent beside its name. **Run now** and **Pause** are written out where there is room. In a narrow window, the overview follows the list.
+- **Tasks**: an empty column on the board is only as tall as its heading. In a narrow window the columns stack one under the other.
+- **Remote** opens on your paired computers instead of on the first one. A computer's screen connects when you choose it. Choose **Remote** again to get back to the list.
+- VibeForge says **CLI** where it used to say engine: **Settings → Coding CLIs**, the agent form, Chat and messages. The text under **Routines** says when a routine runs in plain words.
+
+### Fixed
+
+- In a narrow window, Runs, an agent's page and Remote no longer scroll sideways, and an agent's **New chat** button is no longer cut off.
+- On a narrow board, a full column no longer covers the column below it.
+
 ## [3.39.0] - 2026-12-18
 
 ### Added
@@ -1946,7 +1965,8 @@ curl -fsSL https://vibe-forge.net/install | bash
 
 The installer now installs the newest release rather than the latest commit.
 
-[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.39.0...HEAD
+[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.40.0...HEAD
+[3.40.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.40.0
 [3.39.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.39.0
 [3.38.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.38.0
 [3.37.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.37.0

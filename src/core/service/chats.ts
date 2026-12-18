@@ -102,7 +102,7 @@ export class ChatDesk {
   setChatEngine(id: string, engineId: string): ChatView {
     const chat = this.core.store.getChat(id);
     if (!chat) throw new Error("That chat no longer exists.");
-    if (chat.agentId) throw new Error("An agent chat uses the agent's engine.");
+    if (chat.agentId) throw new Error("An agent chat uses the agent's CLI.");
     this.core.requireEngine(engineId);
     const next = { ...chat, engine: engineId, updatedAt: this.core.now().toISOString() };
     this.core.store.writeChat(next);

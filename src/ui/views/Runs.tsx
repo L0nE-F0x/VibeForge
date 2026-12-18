@@ -5,7 +5,8 @@ import { dayHeading, dayKey } from "../../shared/text.js";
 import { call, useDebounced, useEngines, useInbox, useQuery } from "../api.js";
 import { activeFilterLabels, ListBar, NoMatch, useListOver, useListView, type ListLabels, type ListRules } from "../components/ListTools.js";
 import { ORIGIN_KEY, RunDetail } from "../components/RunDetail.js";
-import { SidePanel, StripItem } from "../components/SidePanel.js";
+import { SidePanel, StripItem, StripMark } from "../components/SidePanel.js";
+import { stripMarks } from "../strip-marks.js";
 import { LoadFailed } from "../components/LoadState.js";
 import { Welcome, WelcomeList } from "../components/Welcome.js";
 import { Button, RunMark, runOutcome, Segmented, Skeleton } from "../components/ui.js";
@@ -136,6 +137,7 @@ export function RunsView({ route }: { route: Extract<Route, { view: "runs" }> })
   }, t("runs.markAllFailed"));
 
   // The run after this one in the list, or before it at the end of the list.
+  const stripLetters = stripMarks(view.ordered.slice(0, 14).map((run) => run.title));
   const at = shownRuns.findIndex((run) => run.id === selected);
   const step = (by: number) => {
     const next = shownRuns[at + by] ?? (at < 0 ? shownRuns[0] : undefined);
@@ -170,7 +172,7 @@ export function RunsView({ route }: { route: Extract<Route, { view: "runs" }> })
   }, []);
 
   return (
-    <div className="view split-list">
+    <div className="view split-list runs-view">
       <SidePanel
         id="runs"
         title={t("runs.title")}
@@ -191,11 +193,11 @@ export function RunsView({ route }: { route: Extract<Route, { view: "runs" }> })
         }
         strip={
           <>
-            {view.ordered.slice(0, 14).map((run) => {
+            {view.ordered.slice(0, 14).map((run, index) => {
               const { tone, label } = runOutcome(run, t);
               return (
                 <StripItem key={run.id} label={`${run.title} · ${label}`} selected={run.id === selected} onClick={() => go({ view: "runs", runId: run.id, filter })}>
-                  <RunMark tone={tone} />
+                  <StripMark mark={stripLetters[index]} status={<RunMark tone={tone} />} />
                 </StripItem>
               );
             })}

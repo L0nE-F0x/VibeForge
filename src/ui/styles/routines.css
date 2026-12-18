@@ -132,6 +132,41 @@
   gap: 4px;
 }
 
+.routine-action-label {
+  display: none;
+}
+
+/* With room, Run now and Pause say what they do. */
+@container routine (min-width: 720px) {
+  .routine-head,
+  .routine-actions {
+    --actions: 196px;
+  }
+
+  .routine-actions {
+    justify-content: flex-end;
+    padding-right: 8px;
+  }
+
+  .routine-action-label {
+    display: inline;
+  }
+}
+
+.routine-who {
+  flex: none;
+  display: grid;
+}
+
+.routine-who .avatar {
+  width: 26px;
+  height: 26px;
+}
+
+.routine-who.off {
+  opacity: 0.5;
+}
+
 .routine-detail {
   overflow: auto;
   overflow-wrap: anywhere;

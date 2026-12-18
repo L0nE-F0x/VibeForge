@@ -1062,7 +1062,7 @@ export async function carryOutSettingsStep(deps: EntityStepDeps, step: Orchestra
     }
     const rows = deps.core.store.readEngineRows();
     const next = rows.filter((r) => r.id !== action.id);
-    if (next.length === rows.length) throw new Error(`There is no engine called "${action.id}".`);
+    if (next.length === rows.length) throw new Error(`There is no CLI called "${action.id}".`);
     deps.core.saveEngines(next);
     step.result = `Removed coding CLI ${action.id}.`;
     return;

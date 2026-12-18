@@ -375,6 +375,18 @@ export function SidePanel({
 }
 
 /** A compact button for a collapsed strip: an avatar, initials or icon with a tooltip. */
+/** A folded list's item as letters from its name (see strip-marks.ts), with its state in a corner. */
+export function StripMark({ mark, status }: { mark: string; status?: ReactNode }) {
+  return (
+    <>
+      <span className="strip-initials" aria-hidden>
+        {mark}
+      </span>
+      {status && <span className="strip-status">{status}</span>}
+    </>
+  );
+}
+
 export function StripItem({
   label,
   selected,

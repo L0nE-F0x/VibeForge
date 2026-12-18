@@ -326,6 +326,23 @@ describe("Pairing, Sync Tailscale discovery, #pair= single-paste, and Streamer M
     expect(offlineHtml).toContain("Remote connections are blocked while Strict Offline Mode is on.");
   });
 
+  it("opens on the paired machines, without connecting to one, until one is chosen", () => {
+    const machines = [makeMachine({ id: "rm_1", name: "studio-arch" }), makeMachine({ id: "rm_2", name: "thinkpad", state: "waiting", waitingCount: 1 })];
+    const html = renderToStaticMarkup(wrapProviders(<RemoteView initialMachines={machines} initialDesk={makeDeskPayload()} initialOrchestrator={makeOrchestratorPayload()} />));
+    expect(html).toContain("Choose a computer");
+    expect(html).toContain("Paired computers");
+    // The one waiting for you comes first, and nothing of either desk is shown yet.
+    const overview = html.slice(html.indexOf("Paired computers"));
+    expect(overview.indexOf("thinkpad")).toBeLessThan(overview.indexOf("studio-arch"));
+    expect(html).not.toContain("remote-workspace");
+    expect(html).not.toContain("SecretProject");
+    expect(html).not.toContain('aria-selected="true"');
+
+    const masked = renderToStaticMarkup(wrapProviders(<RemoteView initialMachines={machines} />, true));
+    expect(masked).not.toContain("studio-arch");
+    expect(masked).not.toContain("thinkpad");
+  });
+
   it("masks machine names, .ts.net URLs, workspace paths, and terminal/Viby secrets in Streamer Mode with zero hover-reveal CSS", () => {
     expect(maskMachineName("studio-arch")).toBe("••••••");
     const machine = makeMachine();
@@ -335,6 +352,7 @@ describe("Pairing, Sync Tailscale discovery, #pair= single-paste, and Streamer M
     const visibleHtml = renderToStaticMarkup(
       wrapProviders(
         <RemoteView
+          route={{ view: "remote", machineId: machine.id }}
           initialMachines={[machine]}
           initialDesk={desk}
           initialOrchestrator={orch}
@@ -348,6 +366,7 @@ describe("Pairing, Sync Tailscale discovery, #pair= single-paste, and Streamer M
     const maskedHtml = renderToStaticMarkup(
       wrapProviders(
         <RemoteView
+          route={{ view: "remote", machineId: machine.id }}
           initialMachines={[machine]}
           initialDesk={desk}
           initialOrchestrator={orch}
