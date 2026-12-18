@@ -243,15 +243,59 @@ export function Tabs<T extends string>({
   tabs: Array<{ value: T; label: ReactNode; icon?: LucideIcon; badge?: ReactNode }>;
   onChange: (value: T) => void;
 }) {
+  // When the names don't fit, the tabs not open show only their icon, and their name as a tooltip.
+  const list = useRef<HTMLDivElement>(null);
+  const [compact, setCompact] = useState(false);
+  const full = useRef(0);
+  const fit = useCallback(() => {
+    const node = list.current;
+    if (!node) return;
+    setCompact((was) => {
+      if (!was) {
+        full.current = node.scrollWidth;
+        return node.scrollWidth > node.clientWidth + 1;
+      }
+      return node.clientWidth < full.current;
+    });
+  }, []);
+  // A different set of tabs, or a renamed one, is measured again with its names shown.
+  const names = tabs.map((tab) => (typeof tab.label === "string" ? tab.label : tab.value)).join("\n");
+  useLayoutEffect(() => {
+    setCompact(false);
+    full.current = 0;
+  }, [names]);
+  useLayoutEffect(fit, [fit, compact, names]);
+  useEffect(() => {
+    const node = list.current;
+    if (!node || typeof ResizeObserver === "undefined") return;
+    const watch = new ResizeObserver(fit);
+    watch.observe(node);
+    return () => watch.disconnect();
+  }, [fit]);
   return (
-    <div className="tabs" role="tablist" onKeyDown={(event) => moveChoice(event, tabs, value, onChange)}>
-      {tabs.map((tab) => (
-        <button key={tab.value} type="button" role="tab" className="tab" aria-selected={value === tab.value} tabIndex={value === tab.value ? 0 : -1} onClick={() => onChange(tab.value)}>
-          {tab.icon && <tab.icon size={14} />}
-          {tab.label}
-          {tab.badge}
-        </button>
-      ))}
+    <div ref={list} className={cx("tabs", compact && "compact")} role="tablist" onKeyDown={(event) => moveChoice(event, tabs, value, onChange)}>
+      {tabs.map((tab) => {
+        // Only a tab with a written name can lose it to a tooltip and still be named for a screen reader.
+        const name = typeof tab.label === "string" ? tab.label : undefined;
+        const short = compact && value !== tab.value && Boolean(tab.icon) && Boolean(name);
+        return (
+          <button
+            key={tab.value}
+            type="button"
+            role="tab"
+            className="tab"
+            aria-selected={value === tab.value}
+            aria-label={short ? name : undefined}
+            tabIndex={value === tab.value ? 0 : -1}
+            onClick={() => onChange(tab.value)}
+            {...tipProps(short ? name : undefined)}
+          >
+            {tab.icon && <tab.icon size={14} />}
+            {!short && tab.label}
+            {tab.badge}
+          </button>
+        );
+      })}
     </div>
   );
 }

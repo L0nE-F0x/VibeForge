@@ -240,6 +240,16 @@
   overflow: auto;
 }
 
+/* Under a list that has the width: part of the page, which scrolls as one. */
+.welcome.below {
+  flex: none;
+  overflow: visible;
+}
+
+.welcome.below .welcome-inner {
+  padding-bottom: 24px;
+}
+
 /* In the middle while it fits, and scrolled from its top when it doesn't. */
 .welcome-inner {
   width: min(600px, 100%);
@@ -271,6 +281,21 @@
 /* As wide as the message box above it. */
 .session-start > .welcome-list {
   width: min(760px, 100%);
+}
+
+.welcome-more {
+  align-self: flex-start;
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+
+.welcome-more:hover {
+  text-decoration: underline;
 }
 
 .notice {
@@ -472,18 +497,145 @@
 
 /* With the chat list in a picker, the composer fits beside just one collapsed strip. */
 .stage > .skills-view,
-.stage > .agents-view:has(.chat-picker),
+.stage > .agents-view,
+.stage > .runs-view,
 .stage > .split-list:has(> .welcome, .session-start) {
   --screen-floor: 440px;
 }
 
-/* The autosave explanation must leave space for the skill name and assignments. */
-.skills-view .save-state {
-  max-width: 42%;
+/* A skill: its text on the left, the agents that have it on the right. In a narrow window, those come first. */
+/* A run's header: how it ended, where and when, under its title. */
+/* One line: the chips come first and shorten last; where and when gives way before them. */
+.run-head-sub {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
   overflow: hidden;
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
+}
+
+.run-head-sub > .truncate {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.run-head-sub .chip {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* A narrow tile keeps how it ended; the model and the changes have their own tabs. */
+@container stage (max-width: 559px) {
+  .run-head-sub .chip ~ .chip {
+    display: none;
+  }
+}
+
+.skill-page {
+  container: skill-page / inline-size;
+}
+
+.skill-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-areas: "fields" "aside" "text";
+  gap: 18px 32px;
+  max-width: 1180px;
+  margin: 0 auto;
+}
+
+@container skill-page (min-width: 820px) {
+  .skill-columns {
+    grid-template-columns: minmax(0, 1fr) 250px;
+    grid-template-areas: "fields aside" "text aside";
+    grid-template-rows: auto 1fr;
+  }
+
+  .skill-aside {
+    position: sticky;
+    top: 0;
+    align-self: start;
+  }
+}
+
+.skill-fields {
+  grid-area: fields;
+}
+
+.skill-text {
+  grid-area: text;
+  min-width: 0;
+}
+
+.skill-aside {
+  grid-area: aside;
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  min-width: 0;
+}
+
+.skill-aside .section-title {
+  margin: 0;
+}
+
+/* Grows with what is written, so a long skill scrolls with the page instead of inside a box. */
+.skill-body {
+  min-height: 340px;
+  field-sizing: content;
+}
+
+.skill-agents {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line);
+}
+
+.skill-agent {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px;
+  min-width: 0;
+}
+
+.skill-agent + .skill-agent {
+  border-top: 1px solid var(--line);
+}
+
+.skill-agent .toggle {
+  flex: 1;
+  min-width: 0;
+  justify-content: space-between;
+  flex-direction: row-reverse;
+}
+
+.skill-aside-note {
+  margin: 0;
+  font-size: var(--fs-sm);
+}
+
+.sync-off {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: var(--fs-sm);
+}
+
+.sync-off .link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  cursor: pointer;
+}
+
+.sync-off .link:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 
 @container stage (max-width: 640px) {

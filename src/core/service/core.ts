@@ -493,7 +493,7 @@ export class ServiceCore {
       throw new Error("Local AI needs a connected server, a model, and OpenCode, Claude Code, or Codex installed.");
     }
     const row = this.store.readEngineRows().find((item) => item.id === engineId);
-    throw new Error(row ? `${row.label} (${row.bin}) is not on PATH.` : `There is no engine called "${engineId}".`);
+    throw new Error(row ? `${row.label} (${row.bin}) is not on PATH.` : `There is no CLI called "${engineId}".`);
   }
 
   engineMissingText(engineId: string): string {
@@ -501,7 +501,7 @@ export class ServiceCore {
       return "Local AI is not ready (check server, model, and OpenCode/Claude/Codex).";
     }
     const row = this.store.readEngineRows().find((item) => item.id === engineId);
-    return row ? `${row.label} (${row.bin}) is not on PATH.` : `The engine "${engineId}" is not configured.`;
+    return row ? `${row.label} (${row.bin}) is not on PATH.` : `The CLI "${engineId}" is not configured.`;
   }
 
   workspaceById(id: string | null | undefined): Workspace | null {

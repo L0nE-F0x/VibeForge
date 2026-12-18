@@ -34,7 +34,8 @@ export function SyncMark({ item }: { item: LibraryItemView | undefined }) {
 }
 
 /** The switch on an agent's or skill's page. */
-export function SyncSwitch({ kind, id }: { kind: "agent" | "skill"; id: string }) {
+/** `compact`: beside other things, where a switch that can't be used yet is one line, not a card. */
+export function SyncSwitch({ kind, id, compact }: { kind: "agent" | "skill"; id: string; compact?: boolean }) {
   const t = useT();
   const { go } = useNav();
   const { ready, reason } = useSyncReady();
@@ -49,8 +50,20 @@ export function SyncSwitch({ kind, id }: { kind: "agent" | "skill"; id: string }
       : item?.on
         ? t(kind === "agent" ? "library.onAgent" : "library.onSkill")
         : t(kind === "agent" ? "library.offAgent" : "library.offSkill");
+  if (compact && !ready)
+    return (
+      <div className="sync-off">
+        <span>{t("library.switch")}</span>
+        <span className="faint">
+          {hint}{" "}
+          <button type="button" className="link" onClick={() => go({ view: "settings", section: "sync" })}>
+            {t("library.openSettings")}
+          </button>
+        </span>
+      </div>
+    );
   return (
-    <div className="card vstack" style={{ gap: 6 }}>
+    <div className={compact ? "vstack" : "card vstack"} style={{ gap: 6 }}>
       <Field hint={hint}>
         <div className="hstack" style={{ alignItems: "center" }}>
           <span className="grow">

@@ -49,6 +49,9 @@ describe("a view's rail button", () => {
     expect(viewRoute("runs", RUN, left)).toEqual({ view: "runs", filter: "live" });
     const overview: Route = { view: "agents" };
     expect(viewRoute("agents", overview, left)).toBe(overview);
+    // Remote too: its machines' list, not the first one's screen.
+    expect(viewRoute("remote", { view: "remote", machineId: "rm_1" }, left)).toEqual({ view: "remote" });
+    expect(loadNav(saved({ view: "remote", machineId: "rm_1" }), store({})).route).toEqual({ view: "remote" });
   });
 
   it("leaves views without a list alone", () => {

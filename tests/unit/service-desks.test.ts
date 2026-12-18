@@ -138,7 +138,7 @@ describe("chats", () => {
     expect(() => ctx.svc.setChatEngine(chat.id, "gone")).toThrow(/not on PATH/);
     const agent = await agentIn(ctx);
     const agentChat = ctx.svc.createChat({ agentId: agent.id });
-    expect(() => ctx.svc.setChatEngine(agentChat.id, "pasty")).toThrow(/agent's engine/);
+    expect(() => ctx.svc.setChatEngine(agentChat.id, "pasty")).toThrow(/agent's CLI/);
     ctx.svc.close();
   });
 

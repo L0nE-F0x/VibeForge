@@ -371,7 +371,7 @@ export const BLOCKER_TEXT: Record<ExecuteBlocker | "engine-missing", string> = {
   "missing-agent": "Assign an agent first.",
   "missing-workspace": "Pick a workspace first.",
   "outside-places": "That workspace is not one of the agent's allowed folders.",
-  "engine-missing": "The agent's engine is not on PATH.",
+  "engine-missing": "The agent's CLI is not on PATH.",
 };
 
 export function normalizePlaces(places: readonly string[]): string[] {

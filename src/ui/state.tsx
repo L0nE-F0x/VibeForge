@@ -46,7 +46,7 @@ function pushRoute(prev: Route[], route: Route): Route[] {
 }
 
 /** In each view with a list, what names the thing that is open. With none, the view shows its overview (components/Welcome.tsx). */
-const OPEN_ITEM = { agents: "agentId", chat: "chatId", tasks: "taskId", routines: "routineId", skills: "skillId", runs: "runId" } as const;
+const OPEN_ITEM = { agents: "agentId", chat: "chatId", tasks: "taskId", routines: "routineId", skills: "skillId", runs: "runId", remote: "machineId" } as const;
 
 /** The same view with nothing open in it. A view without a list, or one already on its overview, stays as it is. */
 export function overviewOf(route: Route): Route {

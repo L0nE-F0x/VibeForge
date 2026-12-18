@@ -6,7 +6,7 @@ import { call, useAgents, useAppInfo, useRoutines } from "../api.js";
 import { applyToast } from "../apply-note.js";
 import { forgetDraft, readDraft, seedDraft, useDraftState } from "../drafts.js";
 import { Welcome, WelcomeList, WelcomeRow } from "../components/Welcome.js";
-import { Button, Chip, Field, Input, Notice, PageSub, runOutcome, SecretNote, Segmented, Select, Sheet, Spinner, StatusChip, TextArea, TimeAgo, Toggle } from "../components/ui.js";
+import { Avatar, Button, Chip, Field, Input, Notice, PageSub, runOutcome, SecretNote, Segmented, Select, Sheet, Spinner, StatusChip, TextArea, TimeAgo, Toggle } from "../components/ui.js";
 import { useNarrowStage, ViewTitle } from "../components/SidePanel.js";
 import { maskBranch, maskSecrets, usePrivacy, useShownPath } from "../privacy.js";
 import { Rich } from "../i18n/Rich.js";
@@ -430,7 +430,7 @@ export function RoutinesView({ route }: { route: Extract<Route, { view: "routine
                   const selected = !selection.selecting && routine.id === current?.id;
                   const last = routine.lastRun;
                   const problem = routine.failing || routine.issues.length > 0 || routine.lastMissedAt;
-                  const Icon = narrow ? (selected ? ChevronDown : ChevronRight) : CalendarClock;
+                  const Icon = selected ? ChevronDown : ChevronRight;
                   const next = routine.enabled ? fireTime(routine.nextFires[0], t.language) || "—" : t("routines.paused");
                   const pause = routine.enabled ? t("routines.pause") : t("routines.turnOn");
                   return (
@@ -448,8 +448,17 @@ export function RoutinesView({ route }: { route: Extract<Route, { view: "routine
                           }}
                         >
                           <span className="hstack">
-                            {selection.selecting ? <PickMark picked={selection.isPicked(routine.id)} /> : (
+                            {selection.selecting ? (
+                              <PickMark picked={selection.isPicked(routine.id)} />
+                            ) : narrow ? (
                               <Icon size={15} className={routine.enabled ? "accent-text" : "faint"} />
+                            ) : routine.agentName ? (
+                              // Whose schedule it is tells rows apart better than the same calendar on each.
+                              <span className={routine.enabled ? "routine-who" : "routine-who off"}>
+                                <Avatar name={routine.agentName} />
+                              </span>
+                            ) : (
+                              <CalendarClock size={15} className="faint" />
                             )}
                             <span className="vstack grow">
                               <strong className="truncate" title={routine.name}>{routine.name}</strong>
@@ -470,10 +479,15 @@ export function RoutinesView({ route }: { route: Extract<Route, { view: "routine
                         </button>
                         {!selection.selecting && (
                           <div className="routine-actions">
+                            {/* Named where the table has room for it; an icon with a tooltip where it hasn't. */}
                             <Button size="sm" variant="ghost" icon={Play} tip={t("routines.runNow")} aria-label={`${t("routines.runNow")} · ${routine.name}`}
-                              disabled={routine.stillRunning || Boolean(routine.waiting)} onClick={() => void runNow(routine)} />
+                              disabled={routine.stillRunning || Boolean(routine.waiting)} onClick={() => void runNow(routine)}>
+                              <span className="routine-action-label" aria-hidden>{t("routines.runNow")}</span>
+                            </Button>
                             <Button size="sm" variant="ghost" icon={routine.enabled ? Pause : Power} tip={pause}
-                              aria-label={`${pause} · ${routine.name}`} onClick={() => void toggle(routine, !routine.enabled)} />
+                              aria-label={`${pause} · ${routine.name}`} onClick={() => void toggle(routine, !routine.enabled)}>
+                              <span className="routine-action-label" aria-hidden>{pause}</span>
+                            </Button>
                           </div>
                         )}
                       </div>
@@ -486,6 +500,8 @@ export function RoutinesView({ route }: { route: Extract<Route, { view: "routine
               {beside && welcome}
             </div>
           )}
+          {/* In a narrow window the list has the width, and the overview follows it. */}
+          {narrow && view.shown.length > 0 && !current && !selection.selecting && <RoutinesWelcome routines={list} agents={agents} onNew={startNew} onIdea={startFrom} below />}
         </div>
       </div>
       {editing && <RoutineEditor routine={editing === "new" ? null : editing} onClose={() => setEditing(null)} onSaved={(routineId) => {
@@ -497,7 +513,20 @@ export function RoutinesView({ route }: { route: Extract<Route, { view: "routine
 }
 
 /** Routines with none of them open: the ones that need a look, what runs now or next, or a few to start from when there are none. */
-function RoutinesWelcome({ routines, agents, onNew, onIdea }: { routines: RoutineView[]; agents: Agent[]; onNew: () => void; onIdea: (idea: RoutineIdea) => void }) {
+function RoutinesWelcome({
+  routines,
+  agents,
+  onNew,
+  onIdea,
+  below,
+}: {
+  routines: RoutineView[];
+  agents: Agent[];
+  onNew: () => void;
+  onIdea: (idea: RoutineIdea) => void;
+  /** Under the list, whose header has New routine already. */
+  below?: boolean;
+}) {
   const t = useT();
   const { go } = useNav();
   const kept = ownRoutineDraft(t);
@@ -528,11 +557,12 @@ function RoutinesWelcome({ routines, agents, onNew, onIdea }: { routines: Routin
   );
   return (
     <Welcome
+      below={below}
       icon={CalendarClock}
       title={t("welcome.routines.title")}
       body={<Rich text={t("welcome.routines.body")} />}
       actions={
-        agents.length ? (
+        below ? undefined : agents.length ? (
           <Button variant="primary" icon={Plus} onClick={onNew}>
             {kept ? t("welcome.continueDraft") : t("routines.new")}
           </Button>

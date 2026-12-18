@@ -364,7 +364,7 @@ const FULL_STEPS: Step[] = [
     title: "tour.remote.title",
     body: "tour.remote.body",
     route: { view: "remote" },
-    target: [".remote-empty-inner", ".stage"],
+    target: [".remote-empty-inner", ".remote-view .welcome", ".stage"],
     side: "left",
     icon: Monitor,
   },

@@ -30,7 +30,7 @@ export class LibraryDesk {
     if (!name) throw new Error("Give the agent a name.");
     if (!input.brief?.trim()) throw new Error("Write a brief for the agent.");
     const engineId = input.engine?.trim() ?? "";
-    if (!engineId) throw new Error("Pick an engine.");
+    if (!engineId) throw new Error("Pick a CLI.");
     // One that is there but can't be read says so, rather than "no longer exists".
     const existing = input.id ? this.core.store.readAgent(input.id) : null;
     if (input.id && !existing) throw new Error("That agent no longer exists.");

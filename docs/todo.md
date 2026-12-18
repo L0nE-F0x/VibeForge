@@ -1,6 +1,10 @@
 # To do
 
-What's next. What shipped is in `CHANGELOG.md` (3.39.0, 2026-12-18, is the latest release), and what has been verified, and how, is in `status.md`.
+What's next. What shipped is in `CHANGELOG.md` (3.40.0, 2026-12-18, is the latest release), and what has been verified, and how, is in `status.md`.
+
+## Shipped in 3.40.0
+
+- [x] [Tidier detail panels](../README.md#start-from-an-overview): an agent in two columns with its chats behind the chat's title, a skill's agents beside its text, folded lists with letters, run and agent headers that fit a narrow window, Routines with each agent's picture and named buttons, a board that stacks, Remote that waits for you to choose a computer, and **CLI** in place of engine.
 
 ## Shipped in 3.39.0
 

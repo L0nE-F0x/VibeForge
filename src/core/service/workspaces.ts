@@ -332,7 +332,7 @@ export class WorkspaceDesk {
     const run = this.core.store.getRun(runId);
     if (!run) throw new Error("That run no longer exists.");
     const row = this.core.store.readEngineRows().find((item) => item.id === run.engine);
-    if (!row) throw new Error("That CLI is no longer in Settings → Engines.");
+    if (!row) throw new Error("That CLI is no longer in Settings → Coding CLIs.");
     const resume = this.core.exactResume(run, row) ?? row.continueArgs ?? [];
     if (!resume.length) throw new Error(`${row.label} has no way to pick a session back up.`);
     return resumeCommand(row.bin, run.argv, resume, replyLogFor(row.id, row.bin));
