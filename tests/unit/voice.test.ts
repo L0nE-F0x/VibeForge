@@ -21,18 +21,21 @@ import {
   isEnglishOnly,
   isModelFile,
   listenLanguage,
+  MAX_SECONDS,
   meterLevel,
   MODEL_CATALOG,
   modelBackend,
   modelSupportsLanguage,
   peakLoudness,
   pickModel,
+  pieceSeconds,
   planRecorder,
   rms,
   scanPiperVoices,
   scanVoiceModels,
   serverArgs,
   SILENCE_RMS,
+  splitAtPauses,
   wavFile,
   whisperAudioCtx,
 } from "../../src/core/voice.js";
@@ -149,6 +152,76 @@ describe("voice: audio", () => {
     expect(wav.readUInt16LE(34)).toBe(16);
     expect(wav.readUInt32LE(40)).toBe(pcm.length);
     expect(wav.subarray(44).equals(pcm)).toBe(true);
+  });
+});
+
+describe("voice: long recordings", () => {
+  it("lets a dictation run for 15 minutes", () => {
+    expect(MAX_SECONDS).toBe(15 * 60);
+  });
+
+  it("gives Parakeet a minute at a time and every other model half a minute", () => {
+    expect(pieceSeconds("/m/parakeet-tdt-0.6b-v2-int8")).toBe(60);
+    expect(pieceSeconds("/m/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8")).toBe(60);
+    expect(pieceSeconds("/m/ggml-large-v3-turbo-q5_0.bin")).toBe(30);
+    expect(pieceSeconds("/m/moonshine-base-en-int8")).toBe(30);
+    expect(pieceSeconds("/m/canary-180m-flash-int8")).toBe(30);
+    expect(pieceSeconds("/m/something-new")).toBe(30);
+  });
+
+  it("leaves a recording that fits in one piece whole", () => {
+    const pcm = tone(29.9, 0.3);
+    const pieces = splitAtPauses(pcm, 30);
+    expect(pieces).toHaveLength(1);
+    expect(pieces[0].equals(pcm)).toBe(true);
+    // Half a sample at the end is dropped.
+    expect(splitAtPauses(Buffer.concat([pcm, Buffer.alloc(1)]), 30)[0].length).toBe(pcm.length);
+  });
+
+  it("cuts a long one in its pauses, each piece no longer than allowed, and loses nothing", () => {
+    // Four sentences of 12, 9, 14 and 11 s with pauses of 0.6, 1 and 0.4 s between them.
+    const said = [tone(12, 0.3), tone(0.6, 0), tone(9, 0.3), tone(1, 0), tone(14, 0.3), tone(0.4, 0), tone(11, 0.3)];
+    const pcm = Buffer.concat(said);
+    const pieces = splitAtPauses(pcm, 25);
+    expect(Buffer.concat(pieces).equals(pcm)).toBe(true);
+    for (const piece of pieces) expect(piece.length).toBeLessThanOrEqual(25 * BYTES_PER_SECOND);
+    // Every cut is inside a pause, never in a sentence.
+    const pauses: Array<[number, number]> = [];
+    let at = 0;
+    for (const part of said) {
+      if (rms(part) === 0) pauses.push([at, at + part.length]);
+      at += part.length;
+    }
+    let cut = 0;
+    for (const piece of pieces.slice(0, -1)) {
+      cut += piece.length;
+      expect(pauses.some(([from, to]) => cut > from && cut < to)).toBe(true);
+    }
+    // The first piece takes two sentences and ends late in the 1 s pause (21.6–22.6 s), as long as it can be.
+    expect(pieces.map((piece) => Math.round((piece.length / BYTES_PER_SECOND) * 10) / 10)).toEqual([22.5, 14.4, 11.1]);
+  });
+
+  it("still cuts where nobody pauses, at the quietest moment in reach", () => {
+    // 70 s with no pause at all, only a softer half second at 25 s.
+    const pcm = Buffer.concat([tone(25, 0.5), tone(0.5, 0.05), tone(44.5, 0.5)]);
+    const pieces = splitAtPauses(pcm, 30);
+    expect(Buffer.concat(pieces).equals(pcm)).toBe(true);
+    for (const piece of pieces) expect(piece.length).toBeLessThanOrEqual(30 * BYTES_PER_SECOND);
+    expect(pieces.length).toBeGreaterThanOrEqual(3);
+    // The first cut can fall anywhere from 15 to 30 s and takes the softer stretch.
+    const first = pieces[0].length / BYTES_PER_SECOND;
+    expect(first).toBeGreaterThan(25);
+    expect(first).toBeLessThan(25.5);
+  });
+
+  it("cuts 15 minutes in well under a second", () => {
+    const minute = Buffer.concat([tone(5, 0.3), tone(0.5, 0)]);
+    const pcm = Buffer.concat(Array.from({ length: Math.ceil(MAX_SECONDS / 5.5) }, () => minute));
+    const started = performance.now();
+    const pieces = splitAtPauses(pcm, 30);
+    expect(performance.now() - started).toBeLessThan(1000);
+    expect(pieces.length).toBeGreaterThanOrEqual(30);
+    expect(Buffer.concat(pieces).length).toBe(pcm.length);
   });
 });
 

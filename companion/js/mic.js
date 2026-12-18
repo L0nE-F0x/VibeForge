@@ -12,8 +12,8 @@ import { t } from "./words.js";
 
 /** A press shorter than this is a tap: it keeps listening until the next tap (MIC_TAP_MS on the desktop). */
 const MIC_TAP_MS = 350;
-/** A recording stops by itself after this long, as on the computer. */
-const MIC_MAX_SECONDS = 180;
+/** A recording stops by itself after this long, as on the computer: 15 minutes (MAX_SECONDS there). */
+const MIC_MAX_SECONDS = 900;
 /** What whisper takes: 16 kHz mono. */
 const HEAR_RATE = 16000;
 const METER_CELLS = 10;
@@ -25,7 +25,7 @@ const EMPTY_HEARD = { short: "phone.micShort", silent: "voice.empty.silent", not
  * @property {"starting" | "recording" | "hearing"} phase
  * @property {boolean} latched
  * @property {boolean} finish
- * @property {Float32Array[]} chunks
+ * @property {Downsampler | null} pcm What has been said so far, already 16 kHz, so a long recording stays small.
  * @property {number} length
  * @property {number} level
  * @property {AudioContext | null} ctx
@@ -137,7 +137,7 @@ export function loudness(samples) {
 function micBegin() {
   if (mic) return;
   /** @type {Recording} */
-  const mine = { phase: "starting", latched: false, finish: false, chunks: [], length: 0, level: 0, ctx: null, stream: null, source: null, node: null, timer: 0, upload: null, base: state.base, token: state.token };
+  const mine = { phase: "starting", latched: false, finish: false, pcm: null, length: 0, level: 0, ctx: null, stream: null, source: null, node: null, timer: 0, upload: null, base: state.base, token: state.token };
   micSaid = { text: "", until: 0 };
   try {
     // Made inside the tap itself, or iOS keeps it silent.
@@ -160,8 +160,10 @@ function micBegin() {
       }
       mine.source = ctx.createMediaStreamSource(mine.stream);
       mine.node = new AudioWorkletNode(ctx, "vibeforge-mic");
+      const pcm = new Downsampler(ctx.sampleRate);
+      mine.pcm = pcm;
       mine.node.port.onmessage = (event) => {
-        mine.chunks.push(event.data);
+        pcm.push(event.data);
         mine.length += event.data.length;
         mine.level = loudness(event.data);
       };
@@ -237,30 +239,102 @@ export function hearTimeout(bytes) {
 }
 
 /**
+ * The microphone's samples turned into what whisper wants as they arrive: 16 kHz mono signed 16-bit,
+ * each output sample the average of the input it covers. At 48 kHz that keeps 2 bytes for every 12
+ * the browser hands over, so 15 minutes is under 30 MB on the phone. No more than MIC_MAX_SECONDS is kept.
+ */
+export class Downsampler {
+  /** @param {number} rate The microphone's sample rate. */
+  constructor(rate) {
+    this.ratio = rate / HEAR_RATE;
+    /** Input samples pushed so far. */
+    this.length = 0;
+    /** Output samples made so far. */
+    this.made = 0;
+    /** Input from sample `base` on, not yet used up. */
+    this.base = 0;
+    this.pending = new Float32Array(0);
+    /** @type {Int16Array[]} */
+    this.done = [];
+    this.batch = new Int16Array(HEAR_RATE);
+    this.filled = 0;
+    this.max = HEAR_RATE * MIC_MAX_SECONDS;
+  }
+
+  /** @param {Float32Array} samples */
+  push(samples) {
+    const keep = this.pending;
+    this.pending = new Float32Array(keep.length + samples.length);
+    this.pending.set(keep);
+    this.pending.set(samples, keep.length);
+    this.length += samples.length;
+    this.drain(false);
+  }
+
+  /**
+   * Makes every output sample whose input has all arrived; at the end (`last`), the rest, the
+   * final one from what there is.
+   * @param {boolean} last
+   */
+  drain(last) {
+    const count = Math.min(Math.floor(this.length / this.ratio), this.max);
+    while (this.made < count) {
+      const i = this.made;
+      const start = Math.floor(i * this.ratio);
+      const end = Math.min(this.length, Math.max(start + 1, Math.floor((i + 1) * this.ratio)));
+      // More input may still raise `end`: wait for it, unless this is the end.
+      if (!last && Math.max(start + 1, Math.floor((i + 1) * this.ratio)) > this.length) break;
+      let sum = 0;
+      for (let j = start; j < end; j += 1) sum += this.pending[j - this.base];
+      const value = Math.max(-1, Math.min(1, sum / (end - start)));
+      this.batch[this.filled] = value < 0 ? value * 0x8000 : value * 0x7fff;
+      this.filled += 1;
+      if (this.filled === this.batch.length) {
+        this.done.push(this.batch);
+        this.batch = new Int16Array(HEAR_RATE);
+        this.filled = 0;
+      }
+      this.made += 1;
+    }
+    // Let go of input no later output sample reads.
+    const next = Math.min(this.length, Math.floor(this.made * this.ratio));
+    if (next > this.base) {
+      this.pending = this.pending.slice(next - this.base);
+      this.base = next;
+    }
+  }
+
+  /** Everything, as one 16 kHz recording. */
+  finish() {
+    this.drain(true);
+    const out = new Int16Array(this.made);
+    let at = 0;
+    for (const part of this.done) {
+      out.set(part, at);
+      at += part.length;
+    }
+    out.set(this.batch.subarray(0, this.filled), at);
+    return out;
+  }
+}
+
+/**
  * The recording as whisper wants it: 16 kHz mono signed 16-bit, each output sample the average of the input it covers.
+ * The cap is checked every 200 ms, so a recording that reached it runs a little over: the computer takes MIC_MAX_SECONDS exactly.
  * @param {Float32Array[]} chunks
  * @param {number} length
  * @param {number} rate
  */
 export function toPcm(chunks, length, rate) {
-  const all = new Float32Array(length);
+  const pcm = new Downsampler(rate);
   let at = 0;
   for (const chunk of chunks) {
-    all.set(chunk.subarray(0, Math.min(chunk.length, length - at)), at);
-    at += chunk.length;
+    if (at >= length) break;
+    const part = chunk.subarray(0, Math.min(chunk.length, length - at));
+    pcm.push(part);
+    at += part.length;
   }
-  const ratio = rate / HEAR_RATE;
-  // The cap is checked every 200 ms, so a recording that reached it runs a little over: the computer takes three minutes exactly.
-  const out = new Int16Array(Math.min(Math.floor(length / ratio), HEAR_RATE * MIC_MAX_SECONDS));
-  for (let i = 0; i < out.length; i += 1) {
-    const start = Math.floor(i * ratio);
-    const end = Math.min(length, Math.max(start + 1, Math.floor((i + 1) * ratio)));
-    let sum = 0;
-    for (let j = start; j < end; j += 1) sum += all[j];
-    const value = Math.max(-1, Math.min(1, sum / (end - start)));
-    out[i] = value < 0 ? value * 0x8000 : value * 0x7fff;
-  }
-  return out;
+  return pcm.finish();
 }
 
 /**
@@ -288,7 +362,7 @@ async function micFinish() {
   closeMic(mine);
   paintMic();
   try {
-    const pcm = toPcm(mine.chunks, mine.length, /** @type {AudioContext} */ (mine.ctx).sampleRate);
+    const pcm = mine.pcm ? mine.pcm.finish() : new Int16Array(0);
     const upload = new AbortController();
     mine.upload = upload;
     const limit = window.setTimeout(() => upload.abort(), hearTimeout(pcm.byteLength));

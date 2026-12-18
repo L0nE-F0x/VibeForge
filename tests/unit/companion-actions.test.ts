@@ -304,6 +304,8 @@ describe("an action from the phone on a link that stalls", () => {
     expect(hearTimeout(32_000)).toBe(60_000);
     // Three minutes of 16 kHz speech, 5.76 MB: 50 KB/s up, plus half a minute for whisper.
     expect(hearTimeout(16_000 * 2 * 180)).toBe(145_200);
+    // Fifteen minutes, 28.8 MB: just over ten minutes, which the computer waits for the upload too.
+    expect(hearTimeout(16_000 * 2 * 900)).toBe(606_000);
   });
 });
 

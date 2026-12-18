@@ -3,6 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExter
 import { DEFAULT_DICTATE_KEYS, DICTATE_BUTTONS, dictateKeysLabel, vocabularyPrompt } from "../shared/dictation.js";
 import { typedIn } from "../shared/terminal-input.js";
 import type { VoiceState } from "../shared/api.js";
+import { MAX_SECONDS } from "../shared/voice-catalog.js";
 import { call, on, useAgents, useEngines, useQuery, useRoutines, useSettings } from "./api.js";
 import { Button } from "./components/ui.js";
 import { boxOf, type Box } from "./floating.js";
@@ -508,8 +509,10 @@ export function VoiceLayer() {
           const agentId = target.agentId?.() ?? null;
           if (agentId) lastSpoken = agentId;
           offerSend(target, ending.via);
-          if (!focused()) inform("info", say("voice.pastedInto", { target: target.label }), result.text);
         }
+        // It ran to the limit and stopped by itself: say so, or the talking after it seems lost.
+        if (result.full) inform("info", say("voice.full", { minutes: MAX_SECONDS / 60 }), say("voice.fullBody"));
+        else if (ending.place === "focus" && !focused()) inform("info", say("voice.pastedInto", { target: target.label }), result.text);
       } catch (error) {
         setSession(null);
         const message = error instanceof Error ? error.message : String(error);

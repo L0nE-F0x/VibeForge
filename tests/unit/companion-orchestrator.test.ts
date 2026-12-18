@@ -450,9 +450,9 @@ describe("the phone page's Orchestrator routes", () => {
       expect(answer.status).toBe(200);
       expect(await answer.json()).toEqual({ text: "Start Claude in shop.", empty: null });
       expect(heard[0].equals(speech)).toBe(true);
-      expect(HEAR_MAX).toBe(180 * 32_000);
-      // The page checks its cap five times a second: at 48 kHz it stopped at 5,764,436 bytes, and the speech was lost.
-      const over = Buffer.alloc(5_764_436, 3);
+      expect(HEAR_MAX).toBe(15 * 60 * 32_000);
+      // The page checks its cap five times a second, so a recording can run a moment over it; it is cut to the cap, not lost.
+      const over = Buffer.alloc(HEAR_MAX + 4436, 3);
       expect((await send(over)).status).toBe(200);
       expect(heard[1].equals(over.subarray(0, HEAR_MAX))).toBe(true);
       expect(heard).toHaveLength(2);
@@ -474,21 +474,84 @@ describe("the phone page's Orchestrator routes", () => {
     }
   });
 
-  it("sends the computer no more than three minutes of the phone's speech", () => {
+  /** The page's own Downsampler and toPcm, with the constants they use, run here without a browser. */
+  function phonePcm() {
     const page = fs.readFileSync(path.join(import.meta.dirname, "../../companion/js/mic.js"), "utf8");
     const constants = page.match(/^const (MIC_MAX_SECONDS|HEAR_RATE) = .*$/gm) ?? [];
+    const downsampler = page.match(/^(?:export )?class Downsampler \{[\s\S]*?^}$/m)?.[0]?.replace(/^export /, "");
     const toPcm = page.match(/^(?:export )?function toPcm\([\s\S]*?^}$/m)?.[0]?.replace(/^export /, "");
     expect(constants).toHaveLength(2);
+    expect(downsampler).toBeTruthy();
     expect(toPcm).toBeTruthy();
-    const make = new Function(`${constants.join("\n")}\n${toPcm}\nreturn toPcm;`)() as (chunks: Float32Array[], length: number, rate: number) => Int16Array;
-    // 48 kHz, stopped by the page's timer a moment after three minutes.
-    const length = 2_882_218 * 3;
+    type Downsampler = { push(samples: Float32Array): void; finish(): Int16Array };
+    return new Function(`${constants.join("\n")}\n${downsampler}\n${toPcm}\nreturn { Downsampler, toPcm };`)() as {
+      Downsampler: new (rate: number) => Downsampler;
+      toPcm: (chunks: Float32Array[], length: number, rate: number) => Int16Array;
+    };
+  }
+
+  /** What the page did before 3.43, in one go over the whole recording: the reference the streaming version must match. */
+  function wholePcm(chunks: Float32Array[], length: number, rate: number, cap: number): Int16Array {
+    const all = new Float32Array(length);
+    let at = 0;
+    for (const chunk of chunks) {
+      all.set(chunk.subarray(0, Math.min(chunk.length, length - at)), at);
+      at += chunk.length;
+    }
+    const ratio = rate / 16_000;
+    const out = new Int16Array(Math.min(Math.floor(length / ratio), cap));
+    for (let i = 0; i < out.length; i += 1) {
+      const start = Math.floor(i * ratio);
+      const end = Math.min(length, Math.max(start + 1, Math.floor((i + 1) * ratio)));
+      let sum = 0;
+      for (let j = start; j < end; j += 1) sum += all[j];
+      const value = Math.max(-1, Math.min(1, sum / (end - start)));
+      out[i] = value < 0 ? value * 0x8000 : value * 0x7fff;
+    }
+    return out;
+  }
+
+  it("sends the computer no more than fifteen minutes of the phone's speech", () => {
+    const { toPcm } = phonePcm();
+    // 48 kHz, stopped by the page's timer a moment after fifteen minutes.
+    const length = (15 * 60 * 16_000 + 2218) * 3;
     const chunks: Float32Array[] = [];
-    for (let at = 0; at < length; at += 4096) chunks.push(new Float32Array(4096).fill(0.25));
-    const pcm = make(chunks, length, 48_000);
+    for (let at = 0; at < length; at += 4096) chunks.push(new Float32Array(Math.min(4096, length - at)).fill(0.25));
+    const pcm = toPcm(chunks, length, 48_000);
     expect(pcm.byteLength).toBe(HEAR_MAX);
     expect(pcm[pcm.length - 1]).toBe(Math.trunc(0.25 * 0x7fff));
-    expect(make([new Float32Array(48_000).fill(0.25)], 48_000, 48_000).length).toBe(16_000);
+    expect(toPcm([new Float32Array(48_000).fill(0.25)], 48_000, 48_000).length).toBe(16_000);
+  });
+
+  it("turns the phone's samples into 16 kHz as they arrive, exactly as it did all at once", () => {
+    const { Downsampler, toPcm } = phonePcm();
+    // Speech-like samples at the rates phones run at, in the worklet's batches of 1024 and in odd ones.
+    for (const rate of [48_000, 44_100, 24_000, 16_000, 8_000]) {
+      for (const batch of [1024, 997]) {
+        const length = Math.round(rate * 2.37);
+        const chunks: Float32Array[] = [];
+        for (let at = 0; at < length; at += batch) {
+          const chunk = new Float32Array(Math.min(batch, length - at));
+          for (let i = 0; i < chunk.length; i += 1) chunk[i] = Math.sin((at + i) / 7) * 0.6 + Math.sin((at + i) / 41) * 0.3;
+          chunks.push(chunk);
+        }
+        const expected = wholePcm(chunks, length, rate, 16_000 * 15 * 60);
+        const live = new Downsampler(rate);
+        for (const chunk of chunks) live.push(chunk);
+        expect(Array.from(live.finish()), `${rate} Hz in batches of ${batch}`).toEqual(Array.from(expected));
+        expect(Array.from(toPcm(chunks, length, rate))).toEqual(Array.from(expected));
+      }
+    }
+  });
+
+  it("holds only the 16 kHz recording while the phone listens, not the browser's samples", () => {
+    const { Downsampler } = phonePcm();
+    const live = new Downsampler(48_000) as unknown as { push(samples: Float32Array): void; pending: Float32Array };
+    // A minute at 48 kHz in the worklet's batches: what waits to be turned into 16 kHz stays tiny.
+    for (let at = 0; at < 48_000 * 60; at += 1024) {
+      live.push(new Float32Array(1024).fill(0.1));
+      expect(live.pending.length).toBeLessThan(1024 + 3);
+    }
   });
 
   it("serves the mic's worklet as a script from the page itself", async () => {

@@ -512,6 +512,8 @@ export interface Dictation {
   tookMs: number;
   /** Why nothing came back: a stray tap, a silent mic, or whisper heard no words. */
   empty: "short" | "silent" | "nothing" | null;
+  /** The recording ran to the limit (MAX_SECONDS) and stopped there by itself. */
+  full?: boolean;
 }
 
 export interface CompanionStatus {

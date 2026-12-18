@@ -40,10 +40,12 @@ import {
   modelFiles,
   peakLoudness,
   pickModel,
+  pieceSeconds,
   planRecorder,
   rms,
   serverArgs,
   SILENCE_RMS,
+  splitAtPauses,
   trimSilence,
   wavFile,
   whisperThreads,
@@ -194,6 +196,8 @@ interface Recording {
   exited: Promise<void>;
   timer: NodeJS.Timeout;
   error: string | null;
+  /** It ran to MAX_SECONDS and the microphone was closed. */
+  full: boolean;
 }
 
 /** The microphone held open for a call. */
@@ -314,6 +318,10 @@ export class Voice {
       appRoot?: string;
       /** For tests: how long whisper-server is kept unused. */
       serverIdleMs?: number;
+      /** A recording reached MAX_SECONDS and its microphone closed: the window finishes it, as if the key had been let go. */
+      full?: () => void;
+      /** For tests: how long a recording may run, in seconds. */
+      maxSeconds?: number;
       /** True when Strict Offline Mode is enabled (blocks model/runtime downloads). */
       offline?: () => boolean;
     },
@@ -531,6 +539,7 @@ export class Voice {
     if (!recorder) throw new Error("No recorder found. VibeForge records with pw-record (PipeWire), parec or arecord.");
 
     const child = spawn(recorder.argv[0], recorder.argv.slice(1), { stdio: ["ignore", "pipe", "pipe"] });
+    const limit = this.opts.maxSeconds ?? MAX_SECONDS;
     const recording: Recording = {
       child,
       chunks: [],
@@ -538,9 +547,15 @@ export class Voice {
       startedAt: Date.now(),
       lastLevelAt: 0,
       exited: new Promise((resolve) => child.once("close", () => resolve())),
-      // At the limit the microphone closes; what was said so far is still transcribed on stop.
-      timer: setTimeout(() => child.kill("SIGTERM"), MAX_SECONDS * 1000),
+      // At the limit the microphone closes and the window is told to finish; what was said is still transcribed on stop.
+      timer: setTimeout(() => {
+        recording.full = true;
+        child.kill("SIGTERM");
+        this.opts.log.info(`Voice: recording stopped at its limit of ${limit} s`);
+        this.opts.full?.();
+      }, limit * 1000),
       error: null,
+      full: false,
     };
     this.recording = recording;
     let stderr = "";
@@ -593,7 +608,7 @@ export class Voice {
     const stoppedAt = Date.now();
     const pcm = await this.endRecording(recording);
     const seconds = pcm.length / BYTES_PER_SECOND;
-    const result = (empty: Dictation["empty"], text = ""): Dictation => ({ text, seconds, tookMs: Date.now() - stoppedAt, empty });
+    const result = (empty: Dictation["empty"], text = ""): Dictation => ({ text, seconds, tookMs: Date.now() - stoppedAt, empty, ...(recording.full ? { full: true } : {}) });
 
     if (recording.error && pcm.length === 0) {
       this.opts.state({ phase: "idle", level: 0, seconds: 0, speech: null });
@@ -718,7 +733,11 @@ export class Voice {
     }
   }
 
-  /** What whisper or sherpa-onnx heard in `pcm`, tidied. */
+  /**
+   * What whisper or sherpa-onnx heard in `pcm`, tidied. A recording longer than the model takes
+   * well at once (pieceSeconds) is cut at its pauses and heard piece by piece; quiet pieces are skipped.
+   * `timeoutMs` is for each piece.
+   */
   private async words(pcm: Buffer, prompt: string, seconds: number, since: number, from: string, timeoutMs: number): Promise<string> {
     // Cancel any in-flight live partial immediately so the final utterance does not queue behind it.
     this.liveAbort?.abort();
@@ -728,33 +747,50 @@ export class Voice {
     this.checkReady({ model: active.model, server: active.server, cli: active.cli, sherpa: active.sherpa.cli }, false, true);
     const model = active.model!;
     const trimmed = trimSilence(pcm, 100, 0.45);
-    const trimmedSeconds = trimmed.length / BYTES_PER_SECOND;
-    let via: string;
-    let raw: string;
-    if (modelBackend(model) === "sherpa") {
-      const result = await this.viaSherpa(model, active.language, trimmed, prompt, timeoutMs);
-      via = result.via;
-      raw = result.raw;
-    } else if (active.server) {
-      try {
-        via = "whisper-server";
-        raw = await this.viaServer(active.server, model, active.language, trimmed, prompt, timeoutMs);
-      } catch (error) {
-        if (!active.cli) throw error;
-        this.opts.log.warn(`Voice: whisper-server failed (${describeError(error).split("\n")[0]}), falling back to whisper-cli`);
-        this.stopServer();
-        via = "whisper-cli";
-        raw = await this.viaCli(active.cli, model, active.language, trimmed, prompt, trimmedSeconds, timeoutMs);
-      }
-    } else {
-      via = "whisper-cli";
-      raw = await this.viaCli(active.cli as string, model, active.language, trimmed, prompt, trimmedSeconds, timeoutMs);
+    const pieces = splitAtPauses(trimmed, pieceSeconds(model));
+    const said: string[] = [];
+    let via = "";
+    // After whisper-server fails once, the rest of the pieces go straight to whisper-cli.
+    let server = active.server;
+    for (const whole of pieces) {
+      const piece = pieces.length > 1 ? trimSilence(whole, 100, 0.45) : whole;
+      if (pieces.length > 1 && peakLoudness(piece) < SILENCE_RMS) continue;
+      const heard = await this.hear(model, active.language, piece, prompt, timeoutMs, server, active.cli);
+      via = heard.via;
+      if (via === "whisper-cli") server = null;
+      const text = cleanTranscript(heard.raw);
+      if (text) said.push(text);
     }
-    const text = cleanTranscript(raw);
+    const text = said.join(" ");
     const sttMs = Date.now() - since;
     this.lastStt = { sttMs, sttVia: via };
-    this.opts.log.info(`Voice: ${seconds.toFixed(1)} s${from} transcribed in ${(sttMs / 1000).toFixed(1)} s by ${via} with ${path.basename(model)}`);
+    const split = pieces.length > 1 ? ` in ${pieces.length} pieces` : "";
+    this.opts.log.info(`Voice: ${seconds.toFixed(1)} s${from} transcribed in ${(sttMs / 1000).toFixed(1)} s by ${via || "nothing (all quiet)"} with ${path.basename(model)}${split}`);
     return text;
+  }
+
+  /** One stretch of speech through the model's runtime: sherpa-onnx, or whisper-server with whisper-cli behind it. */
+  private async hear(
+    model: string,
+    language: string,
+    pcm: Buffer,
+    prompt: string,
+    timeoutMs: number,
+    server: string | null,
+    cli: string | null,
+  ): Promise<{ via: string; raw: string }> {
+    if (modelBackend(model) === "sherpa") return this.viaSherpa(model, language, pcm, prompt, timeoutMs);
+    const seconds = pcm.length / BYTES_PER_SECOND;
+    if (server) {
+      try {
+        return { via: "whisper-server", raw: await this.viaServer(server, model, language, pcm, prompt, timeoutMs) };
+      } catch (error) {
+        if (!cli) throw error;
+        this.opts.log.warn(`Voice: whisper-server failed (${describeError(error).split("\n")[0]}), falling back to whisper-cli`);
+        this.stopServer();
+      }
+    }
+    return { via: "whisper-cli", raw: await this.viaCli(cli as string, model, language, pcm, prompt, seconds, timeoutMs) };
   }
 
   // ---------------------------------------------------------------- a call's microphone
