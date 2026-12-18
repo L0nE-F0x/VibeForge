@@ -407,6 +407,19 @@ export function canOrchestrate(row: Pick<EngineRow, "id" | "bin">): boolean {
   return brainKind(row) !== null;
 }
 
+/**
+ * The planners a Viby picker lists: one per CLI. An engine saved to start the same CLI with its
+ * arguments already set ("Claude Code · opus xhigh", runs `claude --model opus --effort xhigh`) is
+ * a launch variant for workspaces: the planner menu picks the CLI, and the model and effort menus
+ * beside it do the rest. A variant stays listed while it is the planner already picked, so the pick
+ * still shows, and when no plain row of that CLI is here, so it can still plan.
+ */
+export function plannerChoices<T extends Pick<EngineRow, "id" | "bin"> & { args?: readonly string[] }>(engines: readonly T[], picked = ""): T[] {
+  const usable = engines.filter((engine) => canOrchestrate(engine));
+  const plain = new Set(usable.filter((engine) => !engine.args?.length).map((engine) => brainKind(engine)));
+  return usable.filter((engine) => engine.id === picked || !engine.args?.length || !plain.has(brainKind(engine)));
+}
+
 export type BrainKind = "grok" | "claude" | "codex" | "agy" | "local";
 
 /**

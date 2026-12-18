@@ -55,6 +55,7 @@ import {
   brainKind,
   canOrchestrate,
   KNOWN_MODELS,
+  plannerChoices,
   PLAN_SCHEMA,
   STEP_KINDS,
   STRICT_PLAN_SCHEMA,
@@ -1312,8 +1313,8 @@ export class OrchestratorDesk {
     const planner = this.planner(all, listedEngines);
     const localBrain = all.local.enabled ? this.core.localBrainConfig() : null;
     const availableById = new Map(listedEngines.map((item) => [item.id, item.available]));
-    const availablePlanners = rows
-      .filter((row) => canOrchestrate(row))
+    // One per CLI, as the planner menus list them: variants with a model or effort set are for launches.
+    const availablePlanners = plannerChoices(rows, all.orchestrator.engine)
       .map((row) => {
         const kind = brainKind(row);
         const models = (kind && KNOWN_MODELS[kind]) ?? this.models.get(row.id) ?? [];

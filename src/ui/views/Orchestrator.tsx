@@ -34,7 +34,7 @@ import type {
 import { isAntigravity } from "../../shared/antigravity.js";
 import { cleanModel, effortForModel, plannerEfforts, modelOwnEffort, type PlannerModel } from "../../shared/launch-options.js";
 import { LOCAL_ENGINE_ID, isLocalConfigured, vibyLocalModel, vibyPlannerPatch } from "../../shared/local.js";
-import { brainKind, CONFIRMED_KEY, canOrchestrate, isAside, plannerFor } from "../../shared/orchestrator.js";
+import { brainKind, CONFIRMED_KEY, isAside, plannerChoices, plannerFor } from "../../shared/orchestrator.js";
 import { call, useEngines, useLive, useOrchestrator, useSettings, useWorkspaces } from "../api.js";
 import { CallButton, CallMeterCells, callMood, LiveVibySprite, useCall, useCallToggle, useUnreadSaid, workingLineText } from "../call.js";
 import { useAntigravityPlannerCheck } from "../components/AntigravityNote.js";
@@ -734,9 +734,8 @@ function ModelPopover({
   const t = useT();
   const antigravityCheck = useAntigravityPlannerCheck();
   const localReady = Boolean(local.enabled && isLocalConfigured(local));
-  const planners = engines
-    .filter((item) => canOrchestrate(item))
-    .map((item) => (item.id === LOCAL_ENGINE_ID ? { ...item, available: localReady } : item));
+  // One row per CLI: model and effort have their own menus (plannerChoices).
+  const planners = plannerChoices(engines, current.engine).map((item) => (item.id === LOCAL_ENGINE_ID ? { ...item, available: localReady } : item));
   if (local.enabled && !planners.some((item) => item.id === LOCAL_ENGINE_ID)) {
     planners.push({ id: LOCAL_ENGINE_ID, label: t("local.title"), bin: LOCAL_ENGINE_ID, args: [], available: localReady, path: null, local: true });
   }

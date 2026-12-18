@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { brainArgs, canOrchestrate, cleanBranch, emptyPromise, lookingLine, matchName, orchestratorRules, plannedId, plannerFor, readBrainOutput, readsAll, resolvePlan, routineAction, sessionGone, showView, signedOut, stepIssue, withPlannedWorkspaces, type PlanContext, type VibyWord } from "../../src/core/orchestrator.js";
+import { brainArgs, canOrchestrate, cleanBranch, emptyPromise, lookingLine, matchName, orchestratorRules, plannedId, plannerChoices, plannerFor, readBrainOutput, readsAll, resolvePlan, routineAction, sessionGone, showView, signedOut, stepIssue, withPlannedWorkspaces, type PlanContext, type VibyWord } from "../../src/core/orchestrator.js";
 import { agyModels, grokModels, plannerEnv, spawnBrain, type BrainRun } from "../../src/core/service/orchestrator.js";
 import type { EngineRow } from "../../src/core/types.js";
 import { setup, started, tempDir, until } from "./fixtures/service-harness.js";
@@ -140,6 +140,24 @@ describe("the Orchestrator's plans", () => {
     expect(plannerFor("", [agy])).toBe("");
     expect(plannerFor("", [agy, ...here(["claude"])])).toBe("claude");
     expect(plannerFor("agy", [agy, ...here(["claude"])])).toBe("agy");
+  });
+
+  it("lists one planner per CLI, leaving out engines saved with a model or effort already set", () => {
+    const row = (id: string, bin: string, args: string[] = []) => ({ id, label: id, bin, args, available: true });
+    const engines = [
+      row("claude", "claude"),
+      row("codex", "codex"),
+      row("agy", "agy"),
+      row("kimi", "kimi"),
+      row("agy-orchestrator", "agy", ["--model", "gemini-pro-orchestrator"]),
+      row("vl-claude-opus-xhigh", "claude", ["--model", "opus", "--effort", "xhigh"]),
+      row("vl-claude-sonnet-high", "claude", ["--model", "sonnet", "--effort", "high"]),
+    ];
+    expect(plannerChoices(engines).map((item) => item.id)).toEqual(["claude", "codex", "agy"]);
+    // A variant someone already picked as the planner stays, so the menu still shows the pick.
+    expect(plannerChoices(engines, "vl-claude-sonnet-high").map((item) => item.id)).toEqual(["claude", "codex", "agy", "vl-claude-sonnet-high"]);
+    // With no plain row of that CLI, its saved rows are the only way to plan with it.
+    expect(plannerChoices([row("my-claude", "/opt/bin/claude", ["--verbose"]), row("grok", "grok")]).map((item) => item.id)).toEqual(["my-claude", "grok"]);
   });
 
   it("lists the models Grok Build and Antigravity print", () => {

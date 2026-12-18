@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { usePlannerModels } from "../planner-models.js";
 import { effortForModel, plannerEfforts } from "../../shared/launch-options.js";
 import { LOCAL_ENGINE_ID, isLocalConfigured, shortLocalModel, vibyLocalModel, vibyPlanner, vibyPlannerPatch } from "../../shared/local.js";
-import { canOrchestrate, RISK_POLICY_GROUPS } from "../../shared/orchestrator.js";
+import { plannerChoices, RISK_POLICY_GROUPS } from "../../shared/orchestrator.js";
 import { call, useEngines, useOrchestrator, useSettings } from "../api.js";
 import { type Key, useT } from "../i18n/index.js";
 import { maskPath, usePrivacy } from "../privacy.js";
@@ -34,9 +34,8 @@ function PlannerSettings({ settings }: { settings: Settings }) {
   const current = settings.orchestrator;
   const local = settings.local;
   const localReady = Boolean(local.enabled && isLocalConfigured(local));
-  const planners = engines
-    .filter((engine) => canOrchestrate(engine))
-    .map((engine) => (engine.id === LOCAL_ENGINE_ID ? { ...engine, available: localReady } : engine));
+  // One row per CLI: model and effort have their own fields (plannerChoices).
+  const planners = plannerChoices(engines, current.engine).map((engine) => (engine.id === LOCAL_ENGINE_ID ? { ...engine, available: localReady } : engine));
   if (local.enabled && !planners.some((engine) => engine.id === LOCAL_ENGINE_ID)) {
     planners.push({ id: LOCAL_ENGINE_ID, label: t("local.title"), bin: LOCAL_ENGINE_ID, args: [], available: localReady, path: null, local: true });
   }

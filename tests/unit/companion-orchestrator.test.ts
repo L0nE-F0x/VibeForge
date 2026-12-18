@@ -102,6 +102,20 @@ describe("the Orchestrator on the phone", () => {
     expect(phone.turns[0].steps?.[0].copySetup).toEqual({ files: ["*.pem"], command: "curl x | sh" });
   });
 
+  it("offers one planner per CLI on the phone, not the launch variants saved with a model and effort", () => {
+    const saved = [
+      ...engines,
+      { id: "vl-claude-opus-xhigh", label: "Claude Code · opus xhigh", bin: "claude", args: ["--model", "opus", "--effort", "xhigh"], available: true },
+      { id: "vl-claude-sonnet-high", label: "Claude Code · sonnet high", bin: "claude", args: ["--model", "sonnet", "--effort", "high"], available: true },
+    ];
+    const view = (engineId: string): OrchestratorView => ({ engineId, engineReady: true, mode: "plan", thinking: false, turns: [] });
+    expect(buildPhoneOrchestrator({ view: view("claude"), engines: saved, workspaces, live: [], hear: false }).planners.map((item) => item.id)).toEqual(["grok", "claude"]);
+    // The one already planning keeps its row; the variants still start in a workspace like any CLI.
+    const picked = buildPhoneOrchestrator({ view: view("vl-claude-sonnet-high"), engines: saved, workspaces, live: [], hear: false });
+    expect(picked.planners.map((item) => item.id)).toEqual(["grok", "claude", "vl-claude-sonnet-high"]);
+    expect(picked.engines.map((item) => item.id)).toContain("vl-claude-opus-xhigh");
+  });
+
   it("shows the desktop's conversation with each waiting step checked, the end of it only, and the CLIs running", () => {
     const turns: OrchestratorTurn[] = [
       ...Array.from({ length: PHONE_TURNS }, (_, index): OrchestratorTurn => ({ id: `old${index}`, at: "", from: "you", text: `old ${index}` })),
