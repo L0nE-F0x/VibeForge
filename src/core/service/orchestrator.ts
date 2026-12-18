@@ -3,7 +3,8 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { desktopWindowsLine, type ComputerUseDriver } from "../computer-use.js";
+import { desktopWindowsLine, windowToLookAt, type ComputerUseDriver, type ScreenshotResult } from "../computer-use.js";
+import { scrubSecrets } from "../../shared/secret-scrub.js";
 import { parseOptions } from "../../shared/orchestrator-actions.js";
 import { computerGrantsFor } from "../../shared/computer-use.js";
 import { createEarlySayState, extractEarlySayDelta } from "../../shared/orchestrator-repair.js";
@@ -502,6 +503,17 @@ export function planKey(steps: readonly OrchestratorStep[]): string {
 /** Whether a plan came from what Viby read: in its own turn, or carried over from a plan that did (decision D1). */
 function madeFromReading(turn: OrchestratorTurn): boolean {
   return Boolean(turn.checks?.length || turn.fromReading || turn.confirmed === "read");
+}
+
+/** `work`, or a rejection once `ms` pass. The work itself isn't stopped. */
+function withTimeout<T>(work: Promise<T>, ms: number): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  return Promise.race([
+    work,
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error("slow")), ms);
+    }),
+  ]).finally(() => clearTimeout(timer));
 }
 
 export class OrchestratorDesk {
@@ -1652,8 +1664,12 @@ export class OrchestratorDesk {
     const schemaFile = plannerKind === "codex" ? this.ensurePlanSchemaFile(work) : path.join(work, "plan-schema.json");
     // Said ahead of every request, not in the rules: a resumed session may not read those again.
     const here = lookingLine(looking, context, copies);
-    const windowsLine = await this.openWindowsLine(words, history);
+    // Made before the planner is asked: a look taken now and the steps that follow share one view
+    // of the desktop, so a click read from the picture lands where the picture shows.
+    const chainTurn: OrchestratorTurn = { id: turnId(), at: this.core.now().toISOString(), from: "vibeforge", text: "" };
+    const desk = await this.lookAtDesktop(words, history, chainTurn, plannerKind);
     if (signal.aborted) return;
+    const windowsLine = desk.line;
     const recentFocus = recentFocusLine(history, context, looking);
     const lastUserIdx = history.findLastIndex((t) => t.from === "you");
     const recentNotes = history
@@ -1723,6 +1739,7 @@ export class OrchestratorDesk {
           : [
               nowLine(this.core.now()),
               here,
+              desk.look,
               windowsLine,
               recentFocus,
               notesLine,
@@ -1821,7 +1838,7 @@ export class OrchestratorDesk {
       return runResult;
     };
     const initialText = (switchedEngine || workspacesChanged) && !this.conversation.begun ? this.recap(words) : words;
-    let run = await turn(initialText, context, true);
+    let run = await turn(initialText, context, true, desk.images);
     if (signal.aborted) return;
     if (!run) {
       outcome = "noEngine";
@@ -1834,7 +1851,7 @@ export class OrchestratorDesk {
     // reminded of what was said lately.
     if (!signal.aborted && !run.timedOut && this.conversation.begun && !output.plan && (run.code !== 0 || output.error) && sessionGone(`${output.error}\n${run.stderr}\n${run.stdout}`)) {
       this.conversation = { ...this.conversation, sessionId: randomUUID(), begun: false, initialRules: undefined, liveKey: undefined };
-      const retried = await turn(this.recap(words), context, true);
+      const retried = await turn(this.recap(words), context, true, desk.images);
       if (retried) {
         run = retried;
         output = readBrainOutput(run.stdout);
@@ -1853,6 +1870,7 @@ export class OrchestratorDesk {
         ].join("\n"),
         context,
         true,
+        desk.images,
       );
       if (retried) {
         run = retried;
@@ -1975,8 +1993,7 @@ export class OrchestratorDesk {
       }
     }
     if (signal.aborted) return;
-    const checks: OrchestratorCheck[] = [];
-    const chainTurn: OrchestratorTurn = { id: turnId(), at: this.core.now().toISOString(), from: "vibeforge", text: "" };
+    const checks: OrchestratorCheck[] = desk.check ? [desk.check] : [];
     const executedChainSteps: OrchestratorStep[] = [];
     const chainSummaries: string[] = [];
     const seenChecks = new Set<string>();
@@ -3395,30 +3412,60 @@ export class OrchestratorDesk {
   }
 
   /**
-   * The open desktop windows for a request about the desktop, when Viby may look at it: listed
-   * from the compositor in a few milliseconds, they save the planner a turn spent looking and the
-   * guess of a window by a name several share. Never waits long for a slow desktop.
+   * For a request about the desktop, when Viby may look at it: the open windows, and a picture of
+   * the window it is about, taken before the planner is asked. Listing takes a few milliseconds and
+   * a picture tens of them (one on another workspace too, without switching), where a planner turn
+   * spent looking first took seconds (a median 5 s in the founder's log, 2026-12-18). A planner
+   * that reads no pictures gets the text Viby read in it instead, which takes about a second
+   * longer. Never waits long for a slow desktop.
    */
-  private async openWindowsLine(words: string, history: readonly ConversationTurn[]): Promise<string> {
+  private async lookAtDesktop(
+    words: string,
+    history: readonly ConversationTurn[],
+    turn: OrchestratorTurn,
+    plannerKind: string | null,
+  ): Promise<{ line: string; look: string; images: SavedPromptImage[]; check?: OrchestratorCheck }> {
+    const none = { line: "", look: "", images: [] };
     const driver = this.core.options.host.computer;
-    if (!driver || computerUseBlocked(this.core.store.readSettings().computerUse, "desktop", "see")) return "";
+    const blocked = () => computerUseBlocked(this.core.store.readSettings().computerUse, "desktop", "see");
+    if (!driver || blocked()) return none;
     const followsDesktop = history
       .slice(-3)
-      .some((turn) => turn.steps?.some((step) => step.kind === "computer" && parseComputerSurface(step.options, step.target) === "desktop"));
-    let timer: NodeJS.Timeout | undefined;
+      .some((item) => item.steps?.some((step) => step.kind === "computer" && parseComputerSurface(step.options, step.target) === "desktop"));
+    const windows = await withTimeout(Promise.resolve().then(() => driver.listWindows()), 500).catch(() => null);
+    const line = windows ? desktopWindowsLine(words, windows, followsDesktop) : "";
+    const target = line && windows ? windowToLookAt(words, windows) : null;
+    if (!target) return { ...none, line };
+    // A planner that gets the picture reads it itself: reading its text first would add about a
+    // second (Tesseract on a 2560×1440 window), and a click by name still finds its label then.
+    const readsPictures = plannerKind !== "grok" && plannerKind !== "agy" && plannerKind !== "local";
+    let shot: ScreenshotResult;
     try {
-      const windows = await Promise.race([
-        driver.listWindows(),
-        new Promise<never>((_, reject) => {
-          timer = setTimeout(() => reject(new Error("slow")), 500);
-        }),
-      ]);
-      return desktopWindowsLine(words, windows, followsDesktop);
+      const looker = this.computerFor(turn) ?? driver;
+      shot = await withTimeout(Promise.resolve().then(() => looker.screenshot({ surface: "desktop", target: target.address, read: !readsPictures })), 2500);
     } catch {
-      return "";
-    } finally {
-      clearTimeout(timer);
+      return { ...none, line };
     }
+    if (blocked()) {
+      if (shot.path) fs.rmSync(shot.path, { force: true });
+      return { ...none, line };
+    }
+    // Sent without being asked for, so scrubbed as the window list is.
+    const name = scrubSecrets(target.title || target.class);
+    const textOnly = !readsPictures || !shot.path;
+    const seen = scrubSecrets(shot.details.replace(/^Saved screenshot: .*$/m, "").trim());
+    const look = `(Before you answer, VibeForge looked at "${oneLine(name, 80)}" [${target.class}] just now${textOnly ? "" : ", in the attached picture"}. Use it rather than an inspect step, unless you need another window:\n${seen})`;
+    let images: SavedPromptImage[] = [];
+    if (!textOnly) {
+      try {
+        const base64 = plannerKind === "codex" ? "" : fs.readFileSync(shot.path).toString("base64");
+        images = [{ filename: path.basename(shot.path), path: shot.path, mediaType: shot.mediaType ?? "image/png", base64 }];
+      } catch {
+        images = [];
+      }
+    }
+    const check: OrchestratorCheck = { id: `look-${turn.id}`, kind: "inspect", label: oneLine(name, 60), summary: shot.summary, details: shot.details.slice(0, 6000), seen: [] };
+    return { line, look, images, check };
   }
 
   private computerFor(turn: OrchestratorTurn): ComputerUseDriver | undefined {

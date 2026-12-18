@@ -2,7 +2,8 @@
 // OBS scene while a game stays in front, then "Workspace 4, press F8 to mute the audio." A
 // stand-in Hyprland on a scratch socket plays the desktop. Every other way a key could leave the
 // app (python3 on /dev/uinput, ydotool, wtype, dotool, hyprctl) is a stand-in that only writes
-// its name down, so the scenario never presses a key on the desktop of whoever runs it.
+// its name down, so the scenario never presses a key on the desktop of whoever runs it. grim is a
+// stand-in that hands back a tiny picture, as of the window it was asked for (3.42.0).
 
 import fs from "node:fs";
 import net from "node:net";
@@ -14,9 +15,12 @@ import { launchApp } from "./driver/app.js";
 const runtime = fs.mkdtempSync(path.join(os.tmpdir(), "vfh-"));
 const socketPath = path.join(runtime, "hypr", "e2e", ".socket.sock");
 const fallbacks = path.join(runtime, "fallbacks.log");
+const looks = path.join(runtime, "grim.log");
+// 4×3 pixels: grim's picture of one window.
+const PICTURE = "iVBORw0KGgoAAAANSUhEUgAAAAQAAAADCAIAAAA7ljmRAAAAEElEQVR4nGNQcEiAIwacHACspwkB4oYiNgAAAABJRU5ErkJggg==";
 const sent: string[] = [];
 const game = { address: "0x40", class: "mistrunner-jam", title: "Mistrunner Jam Edition", workspace: { id: 4, name: "4" }, at: [0, 0], size: [2560, 1440], mapped: true, hidden: false, focusHistoryID: 0 };
-const obs = { address: "0x20", class: "com.obsproject.Studio", title: "OBS 33.0.3 - Profile: ApexForge - Scenes: ApexForge", workspace: { id: 2, name: "2" }, at: [0, 0], size: [2560, 1440], mapped: true, hidden: false, focusHistoryID: 2 };
+const obs = { address: "0x20", class: "com.obsproject.Studio", title: "OBS 33.0.3 - Profile: ApexForge - Scenes: ApexForge", workspace: { id: 2, name: "2" }, at: [0, 0], size: [2560, 1440], mapped: true, hidden: false, focusHistoryID: 2, stableId: "18000020" };
 const tool = { address: "0x10", class: "apexforge-obs", title: "ApexForge OBS", workspace: { id: 1, name: "1" }, at: [0, 0], size: [1280, 1440], mapped: true, hidden: false, focusHistoryID: 3 };
 let workspace = "3";
 
@@ -69,7 +73,12 @@ test("Viby presses numpad 1 in OBS without leaving the game, then switches works
         ],
       },
     },
-    programs: Object.fromEntries(["python3", "ydotool", "wtype", "dotool", "hyprctl", "grim"].map((name) => [name, logOnly])),
+    programs: {
+      ...Object.fromEntries(["python3", "ydotool", "wtype", "dotool", "hyprctl"].map((name) => [name, logOnly])),
+      // No text to read in a 4×3 picture.
+      tesseract: "exit 1",
+      grim: `echo "$*" >> '${looks}'; for last; do :; done; echo '${PICTURE}' | base64 -d > "$last"`,
+    },
     env: { XDG_RUNTIME_DIR: runtime, HYPRLAND_INSTANCE_SIGNATURE: "e2e", WAYLAND_DISPLAY: "wayland-e2e", XDG_SESSION_TYPE: "wayland" },
   });
   workspace = "4";
@@ -83,6 +92,11 @@ test("Viby presses numpad 1 in OBS without leaving the game, then switches works
   expect(sent).toEqual(keyStates("0x20", "code:87"));
   expect(workspace).toBe("4");
   await app.waitFor(async () => (await app.text(".viby-view")).includes("Key KP_1 in OBS 33.0.3"), { what: "where the key went, in the steps" });
+  // Viby looked at OBS on workspace 2 before asking, without switching, and the planner got the
+  // picture with the request: one planning call.
+  expect(fs.readFileSync(looks, "utf8").trim().split("\n")[0]).toMatch(/^-T 18000020 /);
+  expect(app.standin("claude").calls().filter((call) => call.mode === "plan").map((call) => call.images)).toEqual([1]);
+  await app.waitFor(async () => (await app.text(".viby-view")).includes("Checked OBS 33.0.3"), { what: "the look on the answer" });
 
   sent.length = 0;
   workspace = "3";

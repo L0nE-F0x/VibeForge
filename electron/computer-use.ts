@@ -1531,18 +1531,19 @@ export class HyprlandWaylandDriver implements ComputerUseDriver {
     return parseHyprctlClients(stdout || "[]");
   }
 
-  async screenshot(opts: { surface?: ComputerSurface; target?: string } = {}): Promise<ScreenshotResult> {
+  async screenshot(opts: { surface?: ComputerSurface; target?: string; read?: boolean } = {}): Promise<ScreenshotResult> {
     const surface = opts.surface ?? "desktop";
     if (surface === "app" || surface === "browser") return this.appUi.screenshot(surface);
-    return this.captureDesktop(opts.target || this.focusedAddress);
+    return this.captureDesktop(opts.target || this.focusedAddress, false, undefined, opts.read !== false);
   }
 
-  private captureDesktop(target?: string): Promise<ScreenshotResult>;
+  private captureDesktop(target?: string, locate?: false, checkInput?: () => void, readText?: boolean): Promise<ScreenshotResult>;
   private captureDesktop(target: string | undefined, locate: true, checkInput?: () => void): Promise<{ frame: HyprFrame; labels: VisibleLabel[] }>;
   private async captureDesktop(
     target?: string,
     locate = false,
     checkInput?: () => void,
+    readText = true,
   ): Promise<ScreenshotResult | { frame: HyprFrame; labels: VisibleLabel[] }> {
     const grim = this.bin("grim");
     const hyprctl = this.bin("hyprctl");
@@ -1572,7 +1573,11 @@ export class HyprlandWaylandDriver implements ComputerUseDriver {
       !cropWin.workspace ||
       monitor.workspace === cropWin.workspace ||
       (Boolean(monitor.specialWorkspace) && cropWin.workspace === monitor.specialWorkspace);
-    if (cropWin && (!monitor || cropWin.hidden || (locate && !cropWin.focused) || !workspaceVisible)) {
+    // A window on another workspace can still be looked at on its own (grim -T, 27 ms here): to
+    // read it or press keys in it, without switching. Its picture is measured from its own corner,
+    // and a click from it checks that the window is in front first, as for any window.
+    const elsewhere = Boolean(cropWin && !locate && !workspaceVisible && !cropWin.hidden && cropWin.stableId && monitor);
+    if (cropWin && !elsewhere && (!monitor || cropWin.hidden || (locate && !cropWin.focused) || !workspaceVisible)) {
       throw new Error("The target window changed. Check the desktop and try again.");
     }
     const scale = monitor?.scale ?? 1;
@@ -1601,7 +1606,9 @@ export class HyprlandWaylandDriver implements ComputerUseDriver {
           : undefined;
 
     const geomArgs: string[] = [];
-    if (clampedRect) {
+    if (elsewhere && cropWin?.stableId) {
+      geomArgs.push("-T", cropWin.stableId);
+    } else if (clampedRect) {
       geomArgs.push("-g", `${clampedRect.x},${clampedRect.y} ${clampedRect.width}x${clampedRect.height}`);
     } else if (cropWin) {
       geomArgs.push("-g", `${cropWin.at[0]},${cropWin.at[1]} ${cropWin.size[0]}x${cropWin.size[1]}`);
@@ -1609,7 +1616,7 @@ export class HyprlandWaylandDriver implements ComputerUseDriver {
       geomArgs.push("-o", activeMon.name);
     }
     // grim otherwise selects the highest scale of all connected displays.
-    if (monitor) geomArgs.push("-s", String(scale));
+    if (monitor && !elsewhere) geomArgs.push("-s", String(scale));
 
     let rawWidth = defaultRawWidth;
     let rawHeight = defaultRawHeight;
@@ -1654,6 +1661,7 @@ export class HyprlandWaylandDriver implements ComputerUseDriver {
       try {
         checkInput?.();
         await this.exec(grim, args).catch((err) => {
+          if (elsewhere && cropWin) throw new Error(`Couldn't look at "${cropWin.title || cropWin.class}" on workspace ${cropWin.workspace} without switching to it. Switch to it, then ask again.`);
           throw wrapExecError(grim, args, err);
         });
         if (fs.existsSync(outPath)) {
@@ -1667,7 +1675,7 @@ export class HyprlandWaylandDriver implements ComputerUseDriver {
             plannerHeight = dims.height;
           }
           const recognize = async () => {
-            if (!tess) return [];
+            if (!tess || !readText) return [];
             const read = () => readVisibleText(this.exec, tess, outPath, locale, rawWidth, rawHeight);
             if (!dims) return read();
             const result = await this.ocr.read(pngBuf, tess, locale, async () => ({ ...dims, labels: await read() }));
@@ -1741,6 +1749,9 @@ export class HyprlandWaylandDriver implements ComputerUseDriver {
     const ocrText = ocrLines.join("\n").slice(0, 3000);
     const details = [
       `Surface: desktop (Hyprland${targetWin ? ` — window "${targetWin.title}" [${targetWin.class}]` : ""})`,
+      ...(elsewhere && cropWin
+        ? [`This window is on workspace ${cropWin.workspace}, not on screen. A key step can press keys in it without switching; focus it before clicking.`]
+        : []),
       ...(monitors.length
         ? [
             `Monitors: ${monitors

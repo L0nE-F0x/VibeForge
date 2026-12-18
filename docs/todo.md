@@ -1,6 +1,10 @@
 # To do
 
-What's next. What shipped is in `CHANGELOG.md` (3.41.0, 2026-12-18, is the latest release), and what has been verified, and how, is in `status.md`.
+What's next. What shipped is in `CHANGELOG.md` (3.42.0, 2026-12-18, is the latest release), and what has been verified, and how, is in `status.md`.
+
+## Shipped in 3.42.0
+
+- [x] [Viby looks first](viby-performance.md#computer-use-on-omarchy): for a request about a desktop window, the planner gets a picture of it with the request, also of a window on another workspace, instead of taking a turn to look.
 
 ## Shipped in 3.41.0
 
@@ -42,6 +46,7 @@ What's next. What shipped is in `CHANGELOG.md` (3.41.0, 2026-12-18, is the lates
   - **Speaking up, the rest.** Session-log reply watching covers Claude Code, Codex, Grok Build, Kimi Code, Copilot CLI, and OpenCode, preferring prompt-matched sessions when several run in the same folder. Other CLIs (Cursor Agent, Antigravity, etc.) get a completion word after 20 s of work or via `inspect` reading their screen.
   - **Quicker answers, the rest.** 3.9.0 keeps Claude Code running between turns (for two minutes after the last); Grok Build, Codex and Antigravity CLI still start for each turn.
 - [ ] **Local AI over Google Colab + Pi harness** (founder, 2026-12-08; full plan in `docs/local-ai-colab-plan.md`). Add **Pi** as a 4th Local AI coding harness (alongside OpenCode, Claude Code and Codex), fix remote-server polish gaps (raise non-loopback `probeLocalServer` timeout for Tailscale DERP / tunneled servers and parse vLLM's `max_model_len`), ship a ready-to-upload Google Colab `.ipynb` notebook (Tailscale userspace networking + `tailscale serve` with Ollama / vLLM for Google AI Ultra CCUs), and decide whether optional keyring-sealed Bearer token auth is needed beyond Tailscale.
+- [ ] **Viby as quick on the desktop as OpenAI's live computer use** (founder, 2026-12-18). Step 1, looking first, shipped in 3.42.0. Next: Viby compares the window before and after each action and says whether anything changed. First, find out whether a window on a hidden workspace keeps repainting, since otherwise “nothing changed” would be wrong. Then it watches the window a few times a second during a task, in memory only, and a faster model on an always-running session plans desktop steps, chosen in Settings.
 - [ ] **Muse as a planner**, later (founder, 2026-11-07).
 - [ ] **Maybe later:** the desktop voice key (Super+Alt+V) straight to Viby, and a per-workspace strip in Code (the Running list in Viby covers Stop all for now).
 

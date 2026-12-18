@@ -16,6 +16,8 @@ export interface DesktopWindowInfo {
   pinned?: boolean;
   fullscreen?: number | boolean;
   monitor?: number;
+  /** Hyprland's id for the window in other programs, such as grim's `-T` for one window anywhere. */
+  stableId?: string;
   at: [number, number];
   size: [number, number];
   focused: boolean;
@@ -70,7 +72,8 @@ export interface ComputerUseDriver {
   /** Per-plan focus and capture state. Never persist a desktop handle in a conversation. */
   newSession?(): ComputerUseDriver;
   capabilities(): Promise<ComputerUseCapabilities>;
-  screenshot(opts?: { surface?: ComputerSurface; target?: string }): Promise<ScreenshotResult>;
+  /** `read: false` skips reading the picture's text, for a planner that gets the picture itself. */
+  screenshot(opts?: { surface?: ComputerSurface; target?: string; read?: boolean }): Promise<ScreenshotResult>;
   listWindows(): Promise<DesktopWindowInfo[]>;
   act(req: ComputerActionRequest, checkInput?: () => void): Promise<string>;
 }
@@ -134,6 +137,7 @@ function parseHyprClientRow(row: unknown, forceFocused = false): DesktopWindowIn
     ...(r.pinned === true ? { pinned: true } : {}),
     ...(typeof r.fullscreen === "number" || typeof r.fullscreen === "boolean" ? { fullscreen: r.fullscreen } : {}),
     ...(typeof r.monitor === "number" ? { monitor: r.monitor } : {}),
+    ...(typeof r.stableId === "string" && /^[\da-f]{1,16}$/i.test(r.stableId) ? { stableId: r.stableId } : {}),
     class: typeof r.class === "string" ? r.class : "",
     title: typeof r.title === "string" ? r.title : "",
     workspace: wsName,
@@ -391,6 +395,36 @@ export function desktopWindowsLine(words: string, windows: readonly DesktopWindo
     return `"${short}" [${w.class}] ws=${w.workspace || "?"} ${w.address}${w.focused ? " (active)" : ""}`;
   });
   return `(Open desktop windows: ${shown.join("; ")}${windows.length > shown.length ? `; and ${windows.length - shown.length} more` : ""}. Name a window by its class in brackets, or by its address when two share a class.)`;
+}
+
+/**
+ * The window a request about the desktop is about, to look at before the planner answers: the one
+ * named first in the words ("switch the OBS scene" → OBS), else the window in front, unless that is
+ * VibeForge itself, where the person is typing. Null when a name fits several windows and none of
+ * them is in front, or nothing fits.
+ */
+export function windowToLookAt(words: string, windows: readonly DesktopWindowInfo[]): DesktopWindowInfo | null {
+  const said = words.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  let first = Infinity;
+  let named: DesktopWindowInfo[] = [];
+  for (const w of windows) {
+    const names = new Set(windowCallNames(w));
+    const at = said.findIndex((word) => names.has(word));
+    if (at < 0 || at > first) continue;
+    if (at < first) named = [];
+    first = at;
+    named.push(w);
+  }
+  if (named.length === 1) return named[0];
+  if (named.length) {
+    // "OBS" fits OBS Studio ("OBS 33.0.3 - …") and a tool called "ApexForge OBS": an app's own name
+    // leads its title. Still unsure: none, and the planner picks from the list.
+    const word = said[first];
+    const leading = named.filter((w) => (w.title.toLowerCase().split(/[^\p{L}\p{N}]+/u).find(Boolean) ?? "") === word);
+    return named.find((w) => w.focused) ?? (leading.length === 1 ? leading[0] : null);
+  }
+  const front = windows.find((w) => w.focused);
+  return front && !/^vibeforge$/i.test(front.class) ? front : null;
 }
 
 export function formatAmbiguousWindowError(query: string, ambiguous: readonly DesktopWindowInfo[]): string {

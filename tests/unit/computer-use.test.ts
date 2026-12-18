@@ -37,6 +37,7 @@ import {
   matchDesktopWindow,
   matchDesktopWindowDetailed,
   desktopWindowsLine,
+  windowToLookAt,
   monitorLogicalSize,
   parseHyprConfigProvider,
   parseHyprctlClients,
@@ -1762,4 +1763,118 @@ it("tells the planner the open windows only for a request about the desktop, the
   }
   expect(desktopWindowsLine("try again", windows, true)).not.toBe("");
   expect(desktopWindowsLine("press F8", [])).toBe("");
+});
+
+it("looks at a window on another workspace on its own, without switching, and won't click from that picture until it's in front", async () => {
+  const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  const grim: string[][] = [];
+  const dispatched: string[] = [];
+  let grimFails = false;
+  const obs = { address: "0x20", class: "com.obsproject.Studio", title: "OBS 33.0.3 - Scenes: ApexForge", workspace: { name: "2" }, at: [0, 0], size: [2048, 1152], stableId: "18000034", focusHistoryID: 2 };
+  const game = { address: "0x40", class: "mistrunner-jam", title: "Mistrunner Jam Edition", workspace: { name: "4" }, at: [0, 0], size: [2048, 1152], stableId: "18000040", focusHistoryID: 0 };
+  const driver = new HyprlandWaylandDriver({
+    dataRoot: tempDir(),
+    hyprSocketPath: "",
+    env: {},
+    getAppWebContents: () => null,
+    getBrowserWebContents: () => null,
+    resolveBin: (b) => (["hyprctl", "grim", "python3"].includes(b) ? `/usr/bin/${b}` : null),
+    uinputWritable: () => true,
+    execFileImpl: async (file, args) => {
+      if (file.endsWith("hyprctl") && args[1] === "clients") return { stdout: JSON.stringify([obs, game]), stderr: "" };
+      if (file.endsWith("hyprctl") && args[1] === "monitors") {
+        return { stdout: JSON.stringify([{ name: "DP-1", width: 2560, height: 1440, x: 0, y: 0, scale: 1.25, focused: true, activeWorkspace: { name: "4" } }]), stderr: "" };
+      }
+      if (file.endsWith("hyprctl") && args[1] === "activewindow") return { stdout: JSON.stringify(game), stderr: "" };
+      if (file.endsWith("hyprctl") && args[0] === "dispatch") dispatched.push(args.join(" "));
+      if (file.endsWith("grim")) {
+        grim.push(args);
+        if (grimFails) throw new Error("compositor doesn't support ext-image-copy-capture");
+        fs.writeFileSync(args[args.length - 1], png);
+      }
+      return { stdout: "", stderr: "" };
+    },
+  });
+  const shot = await driver.screenshot({ surface: "desktop", target: "com.obsproject.Studio" });
+  // One window, by Hyprland's id for it: no region of the screen, which shows the game.
+  expect(grim[0].slice(0, 2)).toEqual(["-T", "18000034"]);
+  expect(grim[0]).not.toContain("-g");
+  expect(shot.summary).toBe('Captured window "OBS 33.0.3 - Scenes: ApexForge"');
+  expect(shot.details).toContain("This window is on workspace 2, not on screen.");
+  // A click read from it waits for OBS to be in front: nothing is pressed on the game.
+  await expect(driver.act({ action: "click", surface: "desktop", target: "500,250", prompt: "" })).rejects.toThrow(/focus|changed/i);
+  expect(dispatched.filter((line) => /movecursor|click/.test(line))).toEqual([]);
+  // The window in front is still looked at as a region of the screen.
+  await driver.screenshot({ surface: "desktop", target: "mistrunner-jam" });
+  expect(grim[1]).toContain("-g");
+  // A compositor that can't show one window says so, in words that say what to do.
+  grimFails = true;
+  await expect(driver.screenshot({ surface: "desktop", target: "com.obsproject.Studio" })).rejects.toThrow(
+    'Couldn\'t look at "OBS 33.0.3 - Scenes: ApexForge" on workspace 2 without switching to it. Switch to it, then ask again.',
+  );
+  // Without Hyprland's id, as before: it changed.
+  const { stableId: _gone, ...noId } = obs;
+  void _gone;
+  const old = new HyprlandWaylandDriver({
+    dataRoot: tempDir(), hyprSocketPath: "", env: {}, getAppWebContents: () => null, getBrowserWebContents: () => null,
+    resolveBin: (b) => (["hyprctl", "grim"].includes(b) ? `/usr/bin/${b}` : null),
+    execFileImpl: async (file, args) => {
+      if (file.endsWith("hyprctl") && args[1] === "clients") return { stdout: JSON.stringify([noId, game]), stderr: "" };
+      if (file.endsWith("hyprctl") && args[1] === "monitors") return { stdout: JSON.stringify([{ name: "DP-1", width: 2560, height: 1440, x: 0, y: 0, scale: 1.25, focused: true, activeWorkspace: { name: "4" } }]), stderr: "" };
+      return { stdout: "", stderr: "" };
+    },
+  });
+  await expect(old.screenshot({ surface: "desktop", target: "com.obsproject.Studio" })).rejects.toThrow("The target window changed");
+});
+
+it("looks at the window a request names first, else the one in front, but not VibeForge itself", () => {
+  const win = (address: string, title: string, cls: string, focused = false) =>
+    ({ address, title, class: cls, workspace: "1", at: [0, 0] as [number, number], size: [100, 100] as [number, number], focused });
+  const obs = win("0x2", "OBS 33.0.3 - Scenes: ApexForge", "com.obsproject.Studio");
+  const game = win("0x3", "Mistrunner Jam Edition", "mistrunner-jam", true);
+  const viby = win("0x4", "VibeForge", "vibeforge");
+  expect(windowToLookAt("switch the OBS scene, keep mistrunner in front", [obs, game, viby])?.address).toBe("0x2");
+  expect(windowToLookAt("is mistrunner paused? then switch the OBS scene", [obs, game, viby])?.address).toBe("0x3");
+  expect(windowToLookAt("click the Play button", [obs, game, viby])?.address).toBe("0x3");
+  expect(windowToLookAt("click the Play button", [obs, { ...game, focused: false }, { ...viby, focused: true }])).toBeNull();
+  // "OBS" fits a tool called "ApexForge OBS" too: OBS's own title starts with it.
+  const tool = win("0x1", "ApexForge OBS", "apexforge-obs");
+  expect(windowToLookAt("switch the OBS scene", [tool, obs, game, viby])?.address).toBe("0x2");
+  expect(windowToLookAt("switch the OBS scene", [tool, obs, win("0x7", "OBS remote", "obs-remote"), game])).toBeNull();
+  // Two Chrome windows and neither in front: which one is meant isn't known.
+  const chrome = (address: string, focused = false) => win(address, "Docs - Google Chrome", "google-chrome", focused);
+  expect(windowToLookAt("scroll down in Chrome", [chrome("0x5"), chrome("0x6"), viby])).toBeNull();
+  expect(windowToLookAt("scroll down in Chrome", [chrome("0x5"), chrome("0x6", true), viby])?.address).toBe("0x6");
+});
+
+it("skips reading a window's text when asked to, for a planner that gets the picture", async () => {
+  // 4×3 pixels, a real PNG header.
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAQAAAADCAIAAAA7ljmRAAAAEElEQVR4nGNQcEiAIwacHACspwkB4oYiNgAAAABJRU5ErkJggg==", "base64");
+  const read: string[] = [];
+  const obs = { address: "0x20", class: "com.obsproject.Studio", title: "OBS 33.0.3", workspace: { name: "2" }, at: [0, 0], size: [800, 600], focusHistoryID: 0 };
+  const driver = new HyprlandWaylandDriver({
+    dataRoot: tempDir(),
+    hyprSocketPath: "",
+    env: {},
+    getAppWebContents: () => null,
+    getBrowserWebContents: () => null,
+    resolveBin: (b) => (["hyprctl", "grim", "tesseract"].includes(b) ? `/usr/bin/${b}` : null),
+    execFileImpl: async (file, args) => {
+      if (file.endsWith("hyprctl") && args[1] === "clients") return { stdout: JSON.stringify([obs]), stderr: "" };
+      if (file.endsWith("hyprctl") && args[1] === "monitors") {
+        return { stdout: JSON.stringify([{ name: "DP-1", width: 2560, height: 1440, x: 0, y: 0, scale: 1, focused: true, activeWorkspace: { name: "2" } }]), stderr: "" };
+      }
+      if (file.endsWith("hyprctl") && args[1] === "activewindow") return { stdout: JSON.stringify(obs), stderr: "" };
+      if (file.endsWith("grim")) fs.writeFileSync(args[args.length - 1], png);
+      if (file.endsWith("tesseract")) {
+        read.push(args.join(" "));
+        return { stdout: args.includes("--list-langs") ? "List of available languages (1):\neng\n" : "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n", stderr: "" };
+      }
+      return { stdout: "", stderr: "" };
+    },
+  });
+  await driver.screenshot({ surface: "desktop", target: "0x20", read: false });
+  expect(read).toEqual([]);
+  await driver.screenshot({ surface: "desktop", target: "0x20" });
+  expect(read.some((call) => call.endsWith("tsv"))).toBe(true);
 });

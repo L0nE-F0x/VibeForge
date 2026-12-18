@@ -6,6 +6,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+## [3.42.0] - 2026-12-18
+
+### Added
+
+- **Viby looks at the window before its planner answers.** When you ask Viby to do something in a desktop window and **Settings → Computer use** lets it see the desktop, Viby takes a picture of the window you named, or of the one in front, and sends it with your request. The planner can act in its first answer instead of first taking a turn to look, which took about five seconds with Claude Code. On Hyprland, a window on another workspace is pictured without switching to it. Grok Build, Antigravity and Local AI get the text Viby read in the picture instead. The answer shows **Checked** and the window's name; choose it for the details.
+
+### Changed
+
+- **A key Viby chose or text it wrote waits for Go after it has looked.** Now that the planner sees the window, this applies to more desktop requests under **Ask only for risky actions**, as it already did after any look: what's on the screen may tell Viby where to click, never what to press or type. Clicks, and keys or text you said yourself, still run at once.
+- ***“Numpad one”*, *“1 on my numpad”* and *“F eight”* count as naming that key**, so a key you asked for this way runs at once after Viby has looked.
+
 ## [3.41.0] - 2026-12-18
 
 ### Fixed
@@ -1990,7 +2001,8 @@ curl -fsSL https://vibe-forge.net/install | bash
 
 The installer now installs the newest release rather than the latest commit.
 
-[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.41.0...HEAD
+[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.42.0...HEAD
+[3.42.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.42.0
 [3.41.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.41.0
 [3.40.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.40.1
 [3.40.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.40.0
