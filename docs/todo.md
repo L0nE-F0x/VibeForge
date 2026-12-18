@@ -1,6 +1,6 @@
 # To do
 
-What's next. What shipped is in `CHANGELOG.md` (3.43.0, 2026-12-18, is the latest release), and what has been verified, and how, is in `status.md`.
+What's next. What shipped is in `CHANGELOG.md` (3.43.0, 2026-12-19, is the latest release), and what has been verified, and how, is in `status.md`.
 
 ## Shipped in 3.43.0
 
