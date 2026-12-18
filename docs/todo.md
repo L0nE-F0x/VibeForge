@@ -1,6 +1,10 @@
 # To do
 
-What's next. What shipped is in `CHANGELOG.md` (3.40.1, 2026-12-18, is the latest release), and what has been verified, and how, is in `status.md`.
+What's next. What shipped is in `CHANGELOG.md` (3.41.0, 2026-12-18, is the latest release), and what has been verified, and how, is in `status.md`.
+
+## Shipped in 3.41.0
+
+- [x] [Keys that arrive on Omarchy](viby-performance.md#computer-use-on-omarchy): F8, number and numpad keys reach games and OBS as themselves. Viby can press a key in another window without switching to it, verifies workspace switches, sees the open windows when you ask for something on the desktop, and runs *“workspace 4, press F8”* at once.
 
 ## Shipped in 3.40.1
 

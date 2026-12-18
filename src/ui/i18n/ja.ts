@@ -2452,6 +2452,7 @@ export const ja: Catalog = {
   "orch.runTidy": "ストレージを整理",
   "orch.talk": "エージェント間連携",
   "core.orchHyprKey": "Hyprland でキー入力を確認できませんでした。",
+  "core.orchKeyElsewhere": "切り替えずに「{window}」でキーを押せるのは、Lua 設定の Hyprland だけです。先にそのウィンドウを前面に出してから、キーを頼んでください。",
   "core.orchHyprPointer": "Hyprland でポインター操作を確認できませんでした。",
   "core.orchBadAction": "未対応の操作です。",
   "core.orchNotMade": "前のステップで必要な項目が作成されませんでした。",

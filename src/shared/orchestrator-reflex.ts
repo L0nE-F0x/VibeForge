@@ -283,6 +283,84 @@ function parseWorkspaceNumber(raw: string): number {
   return idx >= 0 ? idx + 1 : 0;
 }
 
+const NUMBER_WORDS = [
+  "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve",
+  "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen", "twenty",
+];
+
+function spokenNumber(raw: string): number | null {
+  const text = raw.trim().toLowerCase();
+  if (/^\d{1,2}$/.test(text)) return Number(text);
+  const twenty = /^twenty[ -](one|two|three|four)$/.exec(text);
+  if (twenty) return 20 + NUMBER_WORDS.indexOf(twenty[1]);
+  const at = NUMBER_WORDS.indexOf(text);
+  return at >= 0 ? at : null;
+}
+
+/**
+ * A key as people say it: "F8", "F eight", "the F8 key", "numpad one", "1 on my numpad", "Ctrl+S".
+ * Speech-to-text writes F-keys and the keypad in words. Null for anything else.
+ */
+export function spokenKey(raw: string): string | null {
+  const text = raw.trim().replace(/^the\s+/i, "").replace(/\s+(?:key|button)$/i, "").trim();
+  const pad =
+    /^(?:num(?:ber)?\s*pad|key\s*pad|kp)[\s_-]*(\w+)$/i.exec(text) ??
+    /^(?:(?:the\s+)?(?:number|key|digit)\s+)?(\w+)\s+on\s+(?:my|the)\s+(?:num(?:ber)?\s*pad|key\s*pad)$/i.exec(text);
+  if (pad) {
+    const digit = spokenNumber(pad[1]);
+    return digit !== null && digit <= 9 ? `KP_${digit}` : null;
+  }
+  const fn = /^f[\s-]?(\d{1,2}|[a-z]+(?:[ -][a-z]+)?)$/i.exec(text);
+  if (fn) {
+    const n = spokenNumber(fn[1]);
+    return n !== null && n >= 1 && n <= 24 ? `F${n}` : null;
+  }
+  return validateKeyCombo(text) ? text : null;
+}
+
+/**
+ * Desktop requests said plainly, as in the founder's session of 2026-12-18 ("go to workspace four",
+ * "press F8", "workspace 4, press F8 to mute the audio"): run at once, without the planner. A
+ * numbered workspace is the desktop's unless a VibeForge workspace has that number in its name. Only
+ * an F-key or a keypad key goes at once, to the window in front: "press ctrl+Q" or "press Escape"
+ * could close whatever that is, and wait for the planner. Why a key is pressed ("to mute the
+ * audio") is the person's, not the key's.
+ */
+function plainDesktopAction(body: string, context: PlanContext): LocalReflex | null {
+  const text = body
+    .replace(/^(?:(?:okay|ok|alright|all right|right|now|so|yeah|yes|please|and|then|hey viby|viby)[,.!]?\s+)+/i, "")
+    .replace(/(?:\s+(?:now|again|please|for me|once))+$/i, "")
+    .trim();
+  const workspaceClause = /^(?:(?:go|switch|move|jump|take me|bring me|head)\s+(?:back\s+)?to\s+)?(?:the\s+)?(?:desktop\s+)?workspace\s+(?:number\s+)?(\w+)/i;
+  const pressClause = /^(?:press|hit|tap|push)\s+(.+?)(?:\s+(?:to|so|so that|in order to|which|that will)\s+.+)?$/i;
+  const desktopWorkspace = (raw: string): number | null => {
+    const n = spokenNumber(raw);
+    if (n === null || n < 1 || n > 10) return null;
+    const named = new RegExp(`(?:^|[^\\p{L}\\p{N}])(?:${n}|${NUMBER_WORDS[n]})(?:$|[^\\p{L}\\p{N}])`, "iu");
+    const taken = context.workspaces.some((w) => named.test(w.name));
+    return taken ? null : n;
+  };
+  const switchStep = (n: number) => ({ kind: "computer" as const, action: "key", prompt: `Super+${n % 10}`, options: "surface=desktop,hyprWorkspace=true" });
+  const harmless = (key: string | null) => (key && /^(?:F(?:[1-9]|1\d|2[0-4])|KP_\w+)$/.test(key) ? key : null);
+  const keyStep = (key: string) => ({ kind: "computer" as const, action: "key", prompt: key, options: "surface=desktop" });
+
+  const ws = workspaceClause.exec(text);
+  if (ws) {
+    const n = desktopWorkspace(ws[1]);
+    if (!n) return null;
+    const rest = text.slice(ws[0].length).replace(/^(?:\s*,\s*|\s+)(?:and\s+)?(?:then\s+)?/i, "").trim();
+    // Said only "go to workspace 4": "workspace 4" alone could be a question about it.
+    if (!rest) return /^(?:go|switch|move|jump|take me|bring me|head)\b/i.test(text) ? { kind: "steps", tag: "computer", label: `workspace ${n}`, rawSteps: [switchStep(n)] } : null;
+    const press = pressClause.exec(rest);
+    const key = harmless(press ? spokenKey(press[1]) : null);
+    if (!key) return null;
+    return { kind: "steps", tag: "computer", label: key, rawSteps: [switchStep(n), keyStep(key)] };
+  }
+  const press = pressClause.exec(text);
+  const key = harmless(press ? spokenKey(press[1]) : null);
+  return key ? { kind: "steps", tag: "computer", label: key, rawSteps: [keyStep(key)] } : null;
+}
+
 const VAGUE_TYPE_WORD = /^(?:this|that|it|something|anything|here|there|my|the)$/i;
 const COMPUTER_PREFIX = /^(?:focus|switch to|scroll|press|type|click|double[ -]click|right[ -]click|move|maximize|maximise|fullscreen|unfullscreen|toggle fullscreen|close)\b/i;
 
@@ -676,6 +754,8 @@ export function mayTryLocal(text: string): boolean {
 
   // Scoped computer use (may include `and press enter` for `type`)
   if (directComputerAction(clean)) return true;
+  // The workspaces' names are checked when it runs.
+  if (plainDesktopAction(clean, { workspaces: [] } as unknown as PlanContext)) return true;
 
   if (/\b(?:and|then|also)\b/i.test(clean)) return false;
   if (/^(?:start|launch)\b.+\bto\s+\S+/i.test(clean)) return false;
@@ -829,6 +909,9 @@ export function resolveLocalReflex(
   if (/^(?:mark all(?: runs)? reviewed|clear review inbox|mark everything reviewed)$/.test(lower)) {
     return { kind: "steps", tag: "reviewed", label: "Mark all runs reviewed", rawSteps: [{ kind: "workbench", prompt: "mark-reviewed" }] };
   }
+
+  const plain = plainDesktopAction(stripped, context);
+  if (plain) return plain;
 
   const direct = directAction(stripped, context, looking);
   if (direct) return direct;

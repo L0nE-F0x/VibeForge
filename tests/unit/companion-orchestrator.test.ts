@@ -556,7 +556,7 @@ describe("the phone working the desktop's Orchestrator", () => {
       await ask();
       expect(calls).toEqual([]);
       expect(await go()).toEqual(["done", "done"]);
-      expect(calls.splice(0)).toEqual([["ydotool", "key", "125:1", "57:1", "57:0", "125:0"], ["wtype", "--", "Notes"]]);
+      expect(calls.splice(0)).toEqual([["ydotool", "key", "125:1", "57:1", "57:0", "125:0"], ["wtype", "-s", "10", "--", "Notes"]]);
       expect(audit).toEqual(["desktop:key", "desktop:type"]);
 
       // wtype can still type into the previous window if the launcher fails.

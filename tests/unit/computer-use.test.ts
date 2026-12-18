@@ -24,6 +24,7 @@ import {
   buildHyprFallbackFocusSelector,
   buildHyprFocusSelector,
   buildWtypeArgs,
+  hyprKeyPress,
   buildYdotoolKeyArgs,
   clampWindowToMonitor,
   escapeHyprRegex,
@@ -35,6 +36,7 @@ import {
   isHyprLuaDispatchError,
   matchDesktopWindow,
   matchDesktopWindowDetailed,
+  desktopWindowsLine,
   monitorLogicalSize,
   parseHyprConfigProvider,
   parseHyprctlClients,
@@ -54,6 +56,7 @@ import {
   computerUseBlocked,
   describeComputerGrants,
   describeComputerStep,
+  keyStepWindow,
   holdsForGo,
   isReadOnlyComputerAction,
   normalizeComputerAction,
@@ -167,15 +170,15 @@ describe("Computer-use shared parsers and validation", () => {
     expect(matchDesktopWindow("firefx", clients)?.address).toBe("0xaaa");
     expect(matchDesktopWindow("0xbbb", clients)?.address).toBe("0xbbb");
 
-    expect(buildWtypeArgs("type", "hello; rm -rf /")).toEqual(["--", "hello; rm -rf /"]);
-    expect(buildWtypeArgs("key", "Ctrl+Shift+T")).toEqual(["-M", "ctrl", "-M", "shift", "-k", "t", "-m", "shift", "-m", "ctrl"]);
-    expect(buildWtypeArgs("key", "Super+1")).toEqual(["-M", "logo", "-k", "1", "-m", "logo"]);
-    expect(buildWtypeArgs("key", "Super+Shift+Return")).toEqual(["-M", "logo", "-M", "shift", "-k", "Return", "-m", "shift", "-m", "logo"]);
-    expect(buildWtypeArgs("key", "Ctrl+.")).toEqual(["-M", "ctrl", "-k", "period", "-m", "ctrl"]);
-    expect(buildWtypeArgs("key", "Ctrl+-")).toEqual(["-M", "ctrl", "-k", "minus", "-m", "ctrl"]);
-    expect(buildWtypeArgs("key", "Ctrl+/")).toEqual(["-M", "ctrl", "-k", "slash", "-m", "ctrl"]);
-    expect(buildWtypeArgs("key", "Ctrl+,")).toEqual(["-M", "ctrl", "-k", "comma", "-m", "ctrl"]);
-    expect(buildWtypeArgs("key", "Ctrl+_")).toEqual(["-M", "ctrl", "-k", "underscore", "-m", "ctrl"]);
+    expect(buildWtypeArgs("type", "hello; rm -rf /")).toEqual(["-s", "10", "--", "hello; rm -rf /"]);
+    expect(buildWtypeArgs("key", "Ctrl+Shift+T")).toEqual(["-s", "10", "-M", "ctrl", "-M", "shift", "-k", "t", "-m", "shift", "-m", "ctrl"]);
+    expect(buildWtypeArgs("key", "Super+1")).toEqual(["-s", "10", "-M", "logo", "-k", "1", "-m", "logo"]);
+    expect(buildWtypeArgs("key", "Super+Shift+Return")).toEqual(["-s", "10", "-M", "logo", "-M", "shift", "-k", "Return", "-m", "shift", "-m", "logo"]);
+    expect(buildWtypeArgs("key", "Ctrl+.")).toEqual(["-s", "10", "-M", "ctrl", "-k", "period", "-m", "ctrl"]);
+    expect(buildWtypeArgs("key", "Ctrl+-")).toEqual(["-s", "10", "-M", "ctrl", "-k", "minus", "-m", "ctrl"]);
+    expect(buildWtypeArgs("key", "Ctrl+/")).toEqual(["-s", "10", "-M", "ctrl", "-k", "slash", "-m", "ctrl"]);
+    expect(buildWtypeArgs("key", "Ctrl+,")).toEqual(["-s", "10", "-M", "ctrl", "-k", "comma", "-m", "ctrl"]);
+    expect(buildWtypeArgs("key", "Ctrl+_")).toEqual(["-s", "10", "-M", "ctrl", "-k", "underscore", "-m", "ctrl"]);
     expect(buildWtypeArgs("key", "invalid;key")).toBeNull();
     expect(UINPUT_HELPER_SCRIPT).toContain('struct.pack("=HHHH80sI"');
     expect(UINPUT_HELPER_SCRIPT).toContain('struct.pack("=qqHHi"');
@@ -343,8 +346,10 @@ describe("Computer-use Electron drivers (Hyprland, X11, AppUI, Fallback)", () =>
     expect(calls.some((c) => c.file === "/usr/bin/hyprctl" && c.args.join(" ") === "dispatch movecursor 260 200")).toBe(true);
     expect(calls.some((c) => c.file === "/usr/bin/python3" && c.args[0] === "-I" && c.args[3] === "click")).toBe(true);
     expect(calls.some((c) => c.file === "/usr/bin/python3" && c.args[0] === "-I" && c.args[3] === "scroll-v" && c.args[4] === "-2")).toBe(true);
-    expect(calls.some((c) => c.file === "/usr/bin/wtype" && c.args[0] === "--" && c.args[1] === "hello")).toBe(true);
-    expect(calls.some((c) => c.file === "/usr/bin/wtype" && c.args.includes("-M") && c.args.includes("l"))).toBe(true);
+    expect(calls.some((c) => c.file === "/usr/bin/wtype" && c.args.join(" ") === "-s 10 -- hello")).toBe(true);
+    // A key goes through a real keyboard device, with the keycodes apps read: Ctrl (29) + L (38).
+    expect(calls.some((c) => c.file === "/usr/bin/python3" && c.args[3] === "key" && c.args.slice(5).join(" ") === "29:1 38:1 38:0 29:0")).toBe(true);
+    expect(calls.some((c) => c.file === "/usr/bin/wtype" && c.args.includes("-M"))).toBe(false);
 
     // App UI & Browser Dock work directly through WebContents capture & input events
     const appShot = await driver.screenshot({ surface: "app" });
@@ -407,7 +412,7 @@ describe("Computer-use Electron drivers (Hyprland, X11, AppUI, Fallback)", () =>
           };
         }
         if (file.endsWith("hyprctl") && args[1] === "monitors") {
-          return { stdout: JSON.stringify([{ name: "DP-1", width: 2560, height: 1440, x: 0, y: 0, scale: 1.25, focused: true }]), stderr: "" };
+          return { stdout: JSON.stringify([{ name: "DP-1", width: 2560, height: 1440, x: 0, y: 0, scale: 1.25, focused: true, activeWorkspace: { id: 1, name: "1" } }]), stderr: "" };
         }
         if (file.endsWith("hyprctl") && args[0] === "dispatch") {
           if (args[1].includes("hl.dsp.focus({ window")) focused = true;
@@ -638,11 +643,12 @@ describe("Computer-use Electron drivers (Hyprland, X11, AppUI, Fallback)", () =>
       uinputWritable: () => true,
       execFileImpl: async (file, args) => {
         calls.push([file, ...args]);
+        if (args[1] === "monitors") return { stdout: JSON.stringify([{ name: "DP-1", width: 2560, height: 1440, x: 0, y: 0, scale: 1, focused: true, activeWorkspace: { name: "6" } }]), stderr: "" };
         return { stdout: args[0] === "status" ? "configProvider: lua" : "ok", stderr: "" };
       },
     });
     const key = (prompt: string) => driver.act({ action: "key", surface: "desktop", target: "", prompt });
-    await key("Super+6");
+    expect(await key("Super+6")).toBe("Switched to workspace 6.");
     await key("Super+Space");
     for (const letter of "wha") await key(letter);
     await driver.act({ action: "type", surface: "desktop", target: "", prompt: "Super+Space" });
@@ -652,9 +658,11 @@ describe("Computer-use Electron drivers (Hyprland, X11, AppUI, Fallback)", () =>
     expect(calls).toEqual([
       ["hyprctl", "status"],
       ["hyprctl", "dispatch", 'hl.dsp.focus({ workspace = "6" })'],
+      ["hyprctl", "-j", "monitors"],
       [...helper, "125:1", "57:1", "57:0", "125:0"],
-      ["wtype", "-k", "w"], ["wtype", "-k", "h"], ["wtype", "-k", "a"],
-      ["wtype", "--", "Super+Space"],
+      // Plain keys too go with the keycodes apps read (W, H, A); text stays with wtype.
+      [...helper, "17:1", "17:0"], [...helper, "35:1", "35:0"], [...helper, "30:1", "30:0"],
+      ["wtype", "-s", "10", "--", "Super+Space"],
       [...helper, "42:1", "125:1", "28:1", "28:0", "125:0", "42:0"],
     ]);
   });
@@ -718,6 +726,9 @@ describe("Computer-use Electron drivers (Hyprland, X11, AppUI, Fallback)", () =>
     fs.writeFileSync(fakeWtype, "#!/bin/sh\necho 'stdout Lua diagnostic'\necho 'stderr modifier failure' >&2\nexit 7\n", { mode: 0o755 });
     const realExecDriver = new HyprlandWaylandDriver({
       dataRoot,
+      // Never this machine's own Hyprland: a key would reach a real window.
+      hyprSocketPath: "",
+      env: {},
       getAppWebContents: () => null,
       getBrowserWebContents: () => null,
       resolveBin: (b) => (b === "wtype" ? fakeWtype : null),
@@ -1123,10 +1134,10 @@ describe("Computer-use P0/P1/P2 upgrades (DOM/HiDPI, PPM OCR, SoM ids, rotated/s
     expect(validateKeyCombo("VolumeUp")).toEqual({ modifiers: [], key: "XF86AudioRaiseVolume" });
     expect(validateKeyCombo("PlayPause")).toEqual({ modifiers: [], key: "XF86AudioPlay" });
 
-    expect(buildWtypeArgs("key", "Ctrl++")).toEqual(["-M", "ctrl", "-k", "plus", "-m", "ctrl"]);
-    expect(buildWtypeArgs("key", "Ctrl+=")).toEqual(["-M", "ctrl", "-k", "equal", "-m", "ctrl"]);
-    expect(buildWtypeArgs("key", "CapsLock")).toEqual(["-k", "Caps_Lock"]);
-    expect(buildWtypeArgs("type", "line1\nline2\r\nline3\rline4")).toEqual(["--", "line1", "-k", "Return", "--", "line2", "-k", "Return", "--", "line3", "-k", "Return", "--", "line4"]);
+    expect(buildWtypeArgs("key", "Ctrl++")).toEqual(["-s", "10", "-M", "ctrl", "-k", "plus", "-m", "ctrl"]);
+    expect(buildWtypeArgs("key", "Ctrl+=")).toEqual(["-s", "10", "-M", "ctrl", "-k", "equal", "-m", "ctrl"]);
+    expect(buildWtypeArgs("key", "CapsLock")).toEqual(["-s", "10", "-k", "Caps_Lock"]);
+    expect(buildWtypeArgs("type", "line1\nline2\r\nline3\rline4")).toEqual(["-s", "10", "--", "line1", "-k", "Return", "--", "line2", "-k", "Return", "--", "line3", "-k", "Return", "--", "line4"]);
     expect(buildWtypeArgs("type", "bad\x00text")).toBeNull();
 
     expect(buildYdotoolKeyArgs("key", "Ctrl++")).toEqual(["key", "29:1", "42:1", "13:1", "13:0", "42:0", "29:0"]);
@@ -1196,6 +1207,7 @@ describe("Computer-use P0/P1/P2 upgrades (DOM/HiDPI, PPM OCR, SoM ids, rotated/s
 
     const driver = new HyprlandWaylandDriver({
       dataRoot,
+      hyprSocketPath: "",
       dragStepDelayMs: 0,
       getAppWebContents: () => wc,
       getBrowserWebContents: () => wc,
@@ -1575,7 +1587,7 @@ for line in sys.stdin:
     expect(wlShot.details).toContain('[#1] (100,50) "Open"');
     await wl.act({ action: "click", surface: "desktop", target: "id:1", prompt: "" });
     await wl.act({ action: "type", surface: "desktop", target: "", prompt: "hello" });
-    expect(wlCalls).toEqual(expect.arrayContaining(["wlrctl toplevel focus title:Terminal", "wlrctl pointer move 100 50", "wlrctl pointer click left", "wtype -- hello"]));
+    expect(wlCalls).toEqual(expect.arrayContaining(["wlrctl toplevel focus title:Terminal", "wlrctl pointer move 100 50", "wlrctl pointer click left", "wtype -s 10 -- hello"]));
   });
 });
 
@@ -1621,8 +1633,133 @@ it("sends paired application keys directly to the verified Lua Hyprland window a
     win.address = "0x32";
     await expect(key("Enter")).rejects.toThrow("No open window");
     expect(keys).toHaveLength(6);
-    expect(cli).toEqual([["wtype", "--", "April"]]);
+    expect(cli).toEqual([["wtype", "-s", "10", "--", "April"]]);
   } finally {
     await new Promise<void>(resolve => server.close(() => resolve()));
   }
+});
+
+
+// The founder's session of 2026-12-18: F8 sent to Mistrunner (an Electron game reading
+// KeyboardEvent.code) never muted it, and OBS never took its numpad hotkey. wtype's keys carry a
+// keycode of wtype's own, and a lone one never reached Chromium at all.
+it("names keys the way Hyprland finds them in the keyboard's own keymap", () => {
+  expect(hyprKeyPress("F8")).toEqual({ mods: [], key: "F8", fallback: "code:74" });
+  // With Num Lock off Hyprland can't find KP_1 by name: it goes by keycode.
+  expect(hyprKeyPress("KP_1")).toEqual({ mods: [], key: "code:87", fallback: null });
+  expect(hyprKeyPress("numpad 1")).toBeNull();
+  expect(validateKeyCombo("numpad1")).toEqual({ modifiers: [], key: "KP_1" });
+  expect(hyprKeyPress("Numpad1")?.key).toBe("code:87");
+  expect(hyprKeyPress("KP_Add")).toEqual({ mods: [], key: "KP_Add", fallback: "code:86" });
+  expect(hyprKeyPress("Ctrl+Shift+s")).toEqual({ mods: ["CTRL", "SHIFT"], key: "s", fallback: "code:39" });
+  expect(hyprKeyPress("Alt+F4")?.mods).toEqual(["ALT"]);
+  expect(hyprKeyPress("Ctrl++")).toEqual({ mods: ["CTRL", "SHIFT"], key: "equal", fallback: "code:21" });
+  expect(hyprKeyPress("-")).toEqual({ mods: [], key: "minus", fallback: "code:20" });
+  expect(hyprKeyPress("F20")?.key).toBe("F20");
+  // Super chords and media keys are the compositor's own.
+  expect(hyprKeyPress("Super+4")).toBeNull();
+  expect(hyprKeyPress("XF86AudioMute")).toBeNull();
+  // A key step names the window it goes to in target; a key alone in target is the older form.
+  expect(keyStepWindow({ action: "key", prompt: "KP_1", target: "com.obsproject.Studio" })).toBe("com.obsproject.Studio");
+  expect(keyStepWindow({ action: "key", prompt: "", target: "F8" })).toBe("");
+  expect(keyStepWindow({ action: "key", prompt: "F8", target: "F8" })).toBe("");
+  expect(describeComputerStep({ action: "key", prompt: "KP_1", target: "OBS" })).toBe("Key KP_1 in OBS");
+});
+
+it("presses a key in the active window, or in a named one without moving there, with Hyprland's real keycodes", async () => {
+  const dir = tempDir();
+  const sockPath = path.join(dir, ".socket.sock");
+  const sent: string[] = [];
+  const cli: string[][] = [];
+  const game = { address: "0x40", class: "mistrunner-jam", title: "Mistrunner Jam Edition", workspace: { name: "4" }, focusHistoryID: 0 };
+  const obs = { address: "0x20", class: "com.obsproject.Studio", title: "OBS 33.0.3 - Profile: ApexForge - Scenes: ApexForge", workspace: { name: "2" }, focusHistoryID: 3 };
+  const tool = { address: "0x10", class: "apexforge-obs", title: "ApexForge OBS", workspace: { name: "1" }, focusHistoryID: 4 };
+  let workspace = "3";
+  let unknownNames = false;
+  const server = net.createServer(conn => {
+    conn.on("data", data => {
+      const cmd = data.toString();
+      if (cmd === "status") conn.end("configProvider: lua\n");
+      else if (cmd === "j/clients") conn.end(JSON.stringify([tool, obs, game]));
+      else if (cmd === "j/activewindow") conn.end(JSON.stringify(workspace === "4" ? game : {}));
+      else if (cmd === "j/monitors") conn.end(JSON.stringify([{ name: "DP-1", width: 2560, height: 1440, x: 0, y: 0, scale: 1, focused: true, activeWorkspace: { name: workspace } }]));
+      else if (cmd.includes("send_key_state")) {
+        sent.push(cmd);
+        conn.end(unknownNames && !cmd.includes('key = "code:') ? "error: =[C]:-1: send_key_state: key not found" : "ok");
+      } else {
+        const ws = /workspace = "(\d+)"/.exec(cmd);
+        if (ws) workspace = ws[1];
+        conn.end("ok");
+      }
+    });
+  });
+  await new Promise<void>(resolve => server.listen(sockPath, resolve));
+  try {
+    const driver = new HyprlandWaylandDriver({
+      dataRoot: dir, hyprSocketPath: sockPath, env: {}, getAppWebContents: () => null, getBrowserWebContents: () => null,
+      resolveBin: b => ["hyprctl", "wtype"].includes(b) ? b : null,
+      execFileImpl: async (bin, args) => { cli.push([bin, ...args]); return { stdout: "", stderr: "" }; },
+    });
+    const act = (prompt: string, target = "") => driver.act({ surface: "desktop", action: "key", prompt, target, options: "surface=desktop" });
+    const pair = (address: string, mods: string, key: string) => ["down", "up"].map(state =>
+      `dispatch hl.dsp.send_key_state({ window = "address:${address}", mods = "${mods}", key = "${key}", state = "${state}" })`);
+
+    // Workspace 4, then F8: the game in front gets F8 itself, and the result says where it went.
+    expect(await act("Super+4")).toBe("Switched to workspace 4.");
+    expect(await act("F8")).toBe("Key F8 in Mistrunner Jam Edition.");
+    expect(sent).toEqual(pair("0x40", "", "F8"));
+
+    // Numpad 1 in OBS: it reaches OBS on workspace 2 while the game stays in front.
+    expect(await act("KP_1", "com.obsproject.Studio")).toBe("Key KP_1 in OBS 33.0.3 - Profile: ApexForge - Scenes: ApexForge.");
+    expect(sent.slice(2)).toEqual(pair("0x20", "", "code:87"));
+    expect(workspace).toBe("4");
+
+    // A name Hyprland doesn't find pressed nothing: the keycode goes instead, and is released.
+    unknownNames = true;
+    sent.length = 0;
+    await act("F8");
+    expect(sent).toEqual([pair("0x40", "", "F8")[0], ...pair("0x40", "", "code:74")]);
+
+    // Nothing went through wtype, whose keys games and OBS read as other keys.
+    expect(cli.filter(([bin]) => bin === "wtype")).toEqual([]);
+  } finally {
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});
+
+it("prefers a window whose name now holds the word over one that held it when it opened", () => {
+  const win = (address: string, title: string, cls: string, initialTitle?: string) =>
+    ({ address, title, class: cls, ...(initialTitle ? { initialTitle } : {}), workspace: "1", at: [0, 0] as [number, number], size: [100, 100] as [number, number], focused: false });
+  // As in the founder's session: the browser had opened on an OBS page and moved on since.
+  const tool = win("0x1", "ApexForge OBS", "apexforge-obs");
+  const browser = win("0x2", "Your games · OpenGame - Google Chrome", "google-chrome", "OBS remote - Google Chrome");
+  const studio = win("0x3", "OBS 33.0.3 - Profile: ApexForge - Scenes: ApexForge", "com.obsproject.Studio");
+  expect(matchDesktopWindowDetailed("obs", [tool, browser, studio]).ambiguous.map((w) => w.address)).toEqual(["0x1", "0x3"]);
+  expect(matchDesktopWindow("obs", [browser, studio])?.address).toBe("0x3");
+  // A whole word beats part of one: "obs" is in "obsproject", but "OBS" is the tool's own word.
+  expect(matchDesktopWindow("obs", [win("0x4", "Studio", "com.obsproject.Studio"), tool])?.address).toBe("0x1");
+  expect(matchDesktopWindow("com.obsproject.Studio", [tool, browser, studio])?.address).toBe("0x3");
+});
+
+it("tells the planner the open windows only for a request about the desktop, the window in front first, titles scrubbed", () => {
+  const win = (address: string, title: string, cls: string, workspace: string, focused = false) =>
+    ({ address, title, class: cls, workspace, at: [0, 0] as [number, number], size: [100, 100] as [number, number], focused });
+  const windows = [
+    win("0x1", "Your games · OpenGame - Google Chrome", "google-chrome", "1"),
+    win("0x2", "OBS 33.0.3 - Profile: ApexForge - Scenes: ApexForge", "com.obsproject.Studio", "2"),
+    win("0x3", "Mistrunner Jam Edition", "mistrunner-jam", "4", true),
+    win("0x4", "token ghp_abcdefghijklmnopqrstuvwxyz0123456789 - Notes", "notes", "5"),
+  ];
+  const line = desktopWindowsLine("Workspace 4, press F8 to mute the audio.", windows);
+  expect(line.startsWith('(Open desktop windows: "Mistrunner Jam Edition" [mistrunner-jam] ws=4 0x3 (active); "Your games')).toBe(true);
+  expect(line).toContain('[com.obsproject.Studio] ws=2 0x2');
+  expect(line).not.toContain("ghp_abcdefghijklmnopqrstuvwxyz0123456789");
+  // A window called by name: its class, or a word in capitals in its title.
+  for (const words of ["bring up OBS", "is mistrunner still running?", "go to Chrome"]) expect(desktopWindowsLine(words, windows), words).not.toBe("");
+  // VibeForge's own workspaces and terminals, or a common word that happens to be in a title, aren't the desktop.
+  for (const words of ["open the Atlas workspace", "type yes in the Claude terminal", "which games are in the jam?", "what's new in this edition?", "start Codex in my new profile"]) {
+    expect(desktopWindowsLine(words, windows), words).toBe("");
+  }
+  expect(desktopWindowsLine("try again", windows, true)).not.toBe("");
+  expect(desktopWindowsLine("press F8", [])).toBe("");
 });

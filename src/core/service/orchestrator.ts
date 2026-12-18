@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { ComputerUseDriver } from "../computer-use.js";
+import { desktopWindowsLine, type ComputerUseDriver } from "../computer-use.js";
 import { parseOptions } from "../../shared/orchestrator-actions.js";
 import { computerGrantsFor } from "../../shared/computer-use.js";
 import { createEarlySayState, extractEarlySayDelta } from "../../shared/orchestrator-repair.js";
@@ -1652,6 +1652,8 @@ export class OrchestratorDesk {
     const schemaFile = plannerKind === "codex" ? this.ensurePlanSchemaFile(work) : path.join(work, "plan-schema.json");
     // Said ahead of every request, not in the rules: a resumed session may not read those again.
     const here = lookingLine(looking, context, copies);
+    const windowsLine = await this.openWindowsLine(words, history);
+    if (signal.aborted) return;
     const recentFocus = recentFocusLine(history, context, looking);
     const lastUserIdx = history.findLastIndex((t) => t.from === "you");
     const recentNotes = history
@@ -1721,6 +1723,7 @@ export class OrchestratorDesk {
           : [
               nowLine(this.core.now()),
               here,
+              windowsLine,
               recentFocus,
               notesLine,
               remindedLine,
@@ -2840,7 +2843,7 @@ export class OrchestratorDesk {
       else if (last.action === "scroll") answered.text = `Scrolled ${reflex.label}.`;
       else if (last.action === "type") answered.text = "Typed the text.";
       else if (last.action === "key" && parseOptions(last.options).bool("hyprWorkspace")) answered.text = last.result || "Couldn’t verify the workspace switch.";
-      else if (last.action === "key") answered.text = `Sent ${last.prompt}.`;
+      else if (last.action === "key") answered.text = /^Key .+ in .+\.$/.test(last.result ?? "") ? last.result!.replace(/^Key /, "Pressed ") : `Sent ${last.prompt}.`;
       else if (last.action === "right-click") answered.text = `Right-clicked “${reflex.label}”.`;
       else if (last.action === "double-click") answered.text = `Double-clicked “${reflex.label}”.`;
       else answered.text = `Clicked “${reflex.label}”.`;
@@ -3391,6 +3394,33 @@ export class OrchestratorDesk {
     };
   }
 
+  /**
+   * The open desktop windows for a request about the desktop, when Viby may look at it: listed
+   * from the compositor in a few milliseconds, they save the planner a turn spent looking and the
+   * guess of a window by a name several share. Never waits long for a slow desktop.
+   */
+  private async openWindowsLine(words: string, history: readonly ConversationTurn[]): Promise<string> {
+    const driver = this.core.options.host.computer;
+    if (!driver || computerUseBlocked(this.core.store.readSettings().computerUse, "desktop", "see")) return "";
+    const followsDesktop = history
+      .slice(-3)
+      .some((turn) => turn.steps?.some((step) => step.kind === "computer" && parseComputerSurface(step.options, step.target) === "desktop"));
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      const windows = await Promise.race([
+        driver.listWindows(),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error("slow")), 500);
+        }),
+      ]);
+      return desktopWindowsLine(words, windows, followsDesktop);
+    } catch {
+      return "";
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   private computerFor(turn: OrchestratorTurn): ComputerUseDriver | undefined {
     const driver = this.core.options.host.computer;
     let session = this.computerSessions.get(turn);
@@ -3475,7 +3505,7 @@ export class OrchestratorDesk {
         throw new Error("Blocked by Protected Paths in Settings → Security.");
       }
       const surface = parseComputerSurface(step.options, step.target);
-      const requiredGrants = computerGrantsFor(action, step.target, surface);
+      const requiredGrants = computerGrantsFor(action, step.target, surface, step.prompt);
       const checkInput = () => {
         if (signal?.aborted || this.runEpoch !== epoch) throw new Error("That plan is gone.");
         const grants = this.core.store.readSettings().computerUse;
@@ -3506,7 +3536,7 @@ export class OrchestratorDesk {
           const nextAction = normalizeComputerAction(next.action || next.prompt);
           if (!nextAction) throw new Error("Unsupported action.");
           const nextSurface = parseComputerSurface(next.options, next.target);
-          for (const grant of computerGrantsFor(nextAction, next.target, nextSurface)) {
+          for (const grant of computerGrantsFor(nextAction, next.target, nextSurface, next.prompt)) {
             const blocked = computerUseBlocked(settings.computerUse, nextSurface, grant);
             if (blocked) throw new Error(blocked);
           }

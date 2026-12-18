@@ -2451,6 +2451,7 @@ export const pt: Catalog = {
   "orch.runTidy": "Limpar armazenamento",
   "orch.talk": "Conversa entre agentes",
   "core.orchHyprKey": "O Hyprland não conseguiu confirmar o evento de teclado.",
+  "core.orchKeyElsewhere": "Só o Hyprland com configuração Lua consegue pressionar uma tecla em “{window}” sem mudar para essa janela. Traga a janela para a frente primeiro e depois peça a tecla.",
   "core.orchHyprPointer": "O Hyprland não conseguiu confirmar a ação do ponteiro.",
   "core.orchBadAction": "Ação não suportada.",
   "core.orchNotMade": "A etapa anterior não terminou de criar o que esta etapa precisa.",

@@ -2451,6 +2451,7 @@ export const de: Catalog = {
   "orch.runTidy": "Speicher aufräumen",
   "orch.talk": "Agenten-Austausch",
   "core.orchHyprKey": "Hyprland konnte die Tasteneingabe nicht bestätigen.",
+  "core.orchKeyElsewhere": "Nur Hyprland mit Lua-Konfiguration kann eine Taste in „{window}“ drücken, ohne dorthin zu wechseln. Hol das Fenster zuerst nach vorn und bitte dann um die Taste.",
   "core.orchHyprPointer": "Hyprland konnte die Zeigereingabe nicht bestätigen.",
   "core.orchBadAction": "Nicht unterstützte Aktion.",
   "core.orchNotMade": "Der vorherige Schritt hat nicht erstellt, was dieser Schritt braucht.",
