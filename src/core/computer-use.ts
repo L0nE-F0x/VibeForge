@@ -66,6 +66,11 @@ export interface ComputerActionRequest {
   target: string;
   prompt: string;
   options?: string;
+  /**
+   * Whether the driver may picture the window just before and after acting, in memory only, to say
+   * whether it changed: only where See is allowed, since acting itself needs other grants.
+   */
+  watch?: boolean;
 }
 
 export interface ComputerUseDriver {
@@ -425,6 +430,56 @@ export function windowToLookAt(words: string, windows: readonly DesktopWindowInf
   }
   const front = windows.find((w) => w.focused);
   return front && !/^vibeforge$/i.test(front.class) ? front : null;
+}
+
+/** A PPM picture's size and where its pixels start, or null for anything else. */
+function readPpm(frame: Buffer): { width: number; height: number; start: number } | null {
+  const head = /^P6\s+(\d+)\s+(\d+)\s+255\s/.exec(frame.subarray(0, 40).toString("latin1"));
+  if (!head) return null;
+  const width = Number(head[1]);
+  const height = Number(head[2]);
+  const start = head[0].length;
+  return width > 0 && height > 0 && frame.length >= start + width * height * 3 ? { width, height, start } : null;
+}
+
+/**
+ * How many pixels differ between two PPM pictures of a window, by more than a little in colour:
+ * every pixel, since a mute icon is a few hundred of millions. Infinity when its size changed,
+ * null when either isn't a picture. A full window takes about 15 ms.
+ */
+export function frameChange(before: Buffer, after: Buffer): number | null {
+  const a = readPpm(before);
+  const b = readPpm(after);
+  if (!a || !b) return null;
+  if (a.width !== b.width || a.height !== b.height) return Number.POSITIVE_INFINITY;
+  const end = a.start + a.width * a.height * 3;
+  if (before.subarray(a.start, end).equals(after.subarray(b.start, b.start + a.width * a.height * 3))) return 0;
+  let moved = 0;
+  for (let i = a.start, j = b.start; i < end; i += 3, j += 3) {
+    const diff = Math.abs(before[i] - after[j]) + Math.abs(before[i + 1] - after[j + 1]) + Math.abs(before[i + 2] - after[j + 2]);
+    if (diff > 48) moved += 1;
+  }
+  return moved;
+}
+
+/** More changed pixels than a text caret blinking: the window changed. */
+export const FRAME_CHANGED_PIXELS = 64;
+
+/**
+ * What Viby saw in a window after acting in it, said at the end of the step's result. "Nothing"
+ * only for a window on screen: on another workspace a Qt window such as OBS stops drawing, so its
+ * picture can't change even when the key worked (checked on Hyprland 0.57, 2026-12-18).
+ */
+export const SAW_ON_SCREEN = {
+  changed: "Something in it changed on screen.",
+  same: "Nothing in it changed on screen within half a second.",
+  hidden: "It isn't on screen, so I can't tell from the screen whether that worked.",
+  moving: "It keeps changing on its own, so I can't tell from the screen whether that worked.",
+} as const;
+
+/** The sentence about what Viby saw at the end of a step's result, or "". */
+export function sawOnScreen(result: string | null | undefined): string {
+  return Object.values(SAW_ON_SCREEN).find((said) => result?.endsWith(said)) ?? "";
 }
 
 export function formatAmbiguousWindowError(query: string, ambiguous: readonly DesktopWindowInfo[]): string {

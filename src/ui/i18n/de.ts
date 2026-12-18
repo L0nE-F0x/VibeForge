@@ -2128,7 +2128,7 @@ export const de: Catalog = {
   "cu.app": "VibeForge-Fenster",
   "cu.browser": "Browser in Code",
   "cu.desktop": "Ganzer Desktop",
-  "cu.desktopHint": "Ganzer Desktop umfasst alle offenen Fenster. Mit Sehen schickt Viby dem Planer ein Bild des Fensters, um das es geht, und der Planer kann weitere anfordern. Viby findet Bedienelemente anhand ihres Namens lokal.",
+  "cu.desktopHint": "Ganzer Desktop umfasst alle offenen Fenster. Mit Sehen schickt Viby dem Planer ein Bild des Fensters, um das es geht, und der Planer kann weitere anfordern. Viby vergleicht außerdem ein Fenster vor und nach einer Aktion darin, nur im Arbeitsspeicher. Viby findet Bedienelemente anhand ihres Namens lokal.",
   "orch.lookup": "Nachsehen",
   "orch.taskRun": "Aufgabe ausführen",
   "orch.taskNew": "Neue Aufgabe",

@@ -11,6 +11,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 ### Added
 
 - **Viby looks at the window before its planner answers.** When you ask Viby to do something in a desktop window and **Settings → Computer use** lets it see the desktop, Viby takes a picture of the window you named, or of the one in front, and sends it with your request. The planner can act in its first answer instead of first taking a turn to look, which took about five seconds with Claude Code. On Hyprland, a window on another workspace is pictured without switching to it. Grok Build, Antigravity and Local AI get the text Viby read in the picture instead. The answer shows **Checked** and the window's name; choose it for the details.
+- **Viby says what it saw after acting.** After a key, click or typing on the desktop on Hyprland, Viby compares the window just before and just after. Its result then ends with *“Something in it changed on screen.”* or *“Nothing in it changed on screen within half a second.”*, so “pressed” isn't mistaken for “it worked”. It says it can't tell for a window that keeps changing on its own, such as a game in motion. It also can't tell for a window on another workspace that showed no change: OBS and other Qt apps stop drawing there. Viby's planner is told to ask rather than repeat an action that changed nothing. The pictures stay in memory and are taken only where **See** is allowed. Super shortcuts and media keys act outside the window, so they aren't checked.
 
 ### Changed
 

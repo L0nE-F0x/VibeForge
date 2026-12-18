@@ -2128,7 +2128,7 @@ export const pt: Catalog = {
   "cu.app": "Janela do VibeForge",
   "cu.browser": "Navegador no Code",
   "cu.desktop": "Área de trabalho inteira",
-  "cu.desktopHint": "Área de trabalho inteira inclui todas as janelas abertas. Com Ver, o Viby envia ao planejador uma imagem da janela sobre a qual você pede algo, e o planejador pode pedir mais. O Viby encontra os controles pelo nome no seu computador.",
+  "cu.desktopHint": "Área de trabalho inteira inclui todas as janelas abertas. Com Ver, o Viby envia ao planejador uma imagem da janela sobre a qual você pede algo, e o planejador pode pedir mais. O Viby também compara uma janela antes e depois de agir nela, só na memória. O Viby encontra os controles pelo nome no seu computador.",
   "orch.lookup": "Procurar",
   "orch.taskRun": "Executar tarefa",
   "orch.taskNew": "Nova tarefa",

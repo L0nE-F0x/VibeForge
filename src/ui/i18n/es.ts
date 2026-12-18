@@ -2128,7 +2128,7 @@ export const es: Catalog = {
   "cu.app": "Ventana de VibeForge",
   "cu.browser": "Navegador en Code",
   "cu.desktop": "Todo el escritorio",
-  "cu.desktopHint": "Todo el escritorio incluye todas las ventanas abiertas. Con Ver, Viby envía al planificador una imagen de la ventana sobre la que preguntas, y el planificador puede pedir más. Viby localiza los controles por nombre en tu equipo.",
+  "cu.desktopHint": "Todo el escritorio incluye todas las ventanas abiertas. Con Ver, Viby envía al planificador una imagen de la ventana sobre la que preguntas, y el planificador puede pedir más. Viby también compara una ventana antes y después de actuar en ella, solo en memoria. Viby localiza los controles por nombre en tu equipo.",
   "orch.lookup": "Buscar",
   "orch.taskRun": "Ejecutar tarea",
   "orch.taskNew": "Tarea nueva",

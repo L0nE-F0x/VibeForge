@@ -2129,7 +2129,7 @@ export const fr: Catalog = {
   "cu.app": "Fenêtre de VibeForge",
   "cu.browser": "Navigateur dans Code",
   "cu.desktop": "Tout le bureau",
-  "cu.desktopHint": "Tout le bureau inclut toutes les fenêtres ouvertes. Avec Voir, Viby envoie au planificateur une image de la fenêtre dont vous parlez, et le planificateur peut en demander d’autres. Viby repère les commandes par leur nom sur votre ordinateur.",
+  "cu.desktopHint": "Tout le bureau inclut toutes les fenêtres ouvertes. Avec Voir, Viby envoie au planificateur une image de la fenêtre dont vous parlez, et le planificateur peut en demander d’autres. Viby compare aussi une fenêtre avant et après y avoir agi, en mémoire uniquement. Viby repère les commandes par leur nom sur votre ordinateur.",
   "orch.lookup": "Rechercher",
   "orch.taskRun": "Lancer la tâche",
   "orch.taskNew": "Nouvelle tâche",

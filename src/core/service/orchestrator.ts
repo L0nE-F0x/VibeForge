@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { desktopWindowsLine, windowToLookAt, type ComputerUseDriver, type ScreenshotResult } from "../computer-use.js";
+import { desktopWindowsLine, sawOnScreen, windowToLookAt, type ComputerUseDriver, type ScreenshotResult } from "../computer-use.js";
 import { scrubSecrets } from "../../shared/secret-scrub.js";
 import { parseOptions } from "../../shared/orchestrator-actions.js";
 import { computerGrantsFor } from "../../shared/computer-use.js";
@@ -2853,17 +2853,19 @@ export class OrchestratorDesk {
     if (failedSteps) answered.text = steps.find(step => step.error)?.error || "The action failed.";
     else if (reflex.tag === "computer") {
       const last = steps.at(-1)!;
+      // What Viby saw in the window afterwards, when it could look.
+      const saw = sawOnScreen(last.result) ? ` ${sawOnScreen(last.result)}` : "";
       if (last.action === "focus-window") answered.text = `Focused ${reflex.label}.`;
       else if (last.action === "move-window-workspace") answered.text = last.result || `Moved ${reflex.label}.`;
       else if (last.action === "toggle-fullscreen") answered.text = last.result || `Toggled fullscreen for ${reflex.label}.`;
       else if (last.action === "close-window") answered.text = last.result || `Closed ${reflex.label}.`;
       else if (last.action === "scroll") answered.text = `Scrolled ${reflex.label}.`;
-      else if (last.action === "type") answered.text = "Typed the text.";
+      else if (last.action === "type") answered.text = `Typed the text.${saw}`;
       else if (last.action === "key" && parseOptions(last.options).bool("hyprWorkspace")) answered.text = last.result || "Couldn’t verify the workspace switch.";
-      else if (last.action === "key") answered.text = /^Key .+ in .+\.$/.test(last.result ?? "") ? last.result!.replace(/^Key /, "Pressed ") : `Sent ${last.prompt}.`;
-      else if (last.action === "right-click") answered.text = `Right-clicked “${reflex.label}”.`;
-      else if (last.action === "double-click") answered.text = `Double-clicked “${reflex.label}”.`;
-      else answered.text = `Clicked “${reflex.label}”.`;
+      else if (last.action === "key") answered.text = /^Key .+ in .+\.$/.test(last.result ?? "") ? last.result!.replace(/^Key /, "Pressed ") : `Sent ${last.prompt}.${saw}`;
+      else if (last.action === "right-click") answered.text = `Right-clicked “${reflex.label}”.${saw}`;
+      else if (last.action === "double-click") answered.text = `Double-clicked “${reflex.label}”.${saw}`;
+      else answered.text = `Clicked “${reflex.label}”.${saw}`;
     } else if (reflex.tag === "read") {
       answered.text = steps[0].reply || `Read ${reflex.label}.`;
     } else if (reflex.tag === "workbench" || reflex.tag === "settings" || reflex.tag === "routine" || reflex.tag === "remind") {
@@ -3601,6 +3603,7 @@ export class OrchestratorDesk {
         target: step.target,
         prompt: step.prompt,
         ...(step.options ? { options: step.options } : {}),
+        watch: !computerUseBlocked(this.core.store.readSettings().computerUse, surface, "see"),
       }, checkInput);
       return;
     }

@@ -2129,7 +2129,7 @@ export const zh: Catalog = {
   "cu.app": "VibeForge 窗口",
   "cu.browser": "Code 中的浏览器",
   "cu.desktop": "整个桌面",
-  "cu.desktopHint": "整个桌面包括所有打开的窗口。开启“查看”后，Viby 会把你所说窗口的图片发给规划器，规划器也可以再要更多截图。Viby 在本机按名称查找控件。",
+  "cu.desktopHint": "整个桌面包括所有打开的窗口。开启“查看”后，Viby 会把你所说窗口的图片发给规划器，规划器也可以再要更多截图。Viby 还会在操作前后比较窗口，图片只留在内存中。Viby 在本机按名称查找控件。",
   "orch.lookup": "查找",
   "orch.taskRun": "运行任务",
   "orch.taskNew": "新建任务",

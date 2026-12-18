@@ -6,7 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { expect, it } from "vitest";
 import type { BrainRun } from "../../src/core/service/orchestrator.js";
-import type { ComputerActionRequest, DesktopWindowInfo } from "../../src/core/computer-use.js";
+import { SAW_ON_SCREEN, type ComputerActionRequest, type DesktopWindowInfo } from "../../src/core/computer-use.js";
 import { setup } from "./fixtures/service-harness.js";
 
 const window = (address: string, title: string, cls: string, workspace: string, focused = false): DesktopWindowInfo => ({
@@ -25,7 +25,7 @@ const WINDOWS = [
   window("0x40", "Mistrunner Jam Edition", "mistrunner-jam", "4", true),
 ];
 
-function viby(desktopSee = true, desktopPointer = true, plan: Record<string, unknown> = { say: "Pressed KP_1 in OBS.", steps: [] }) {
+function viby(desktopSee = true, desktopPointer = true, plan: Record<string, unknown> = { say: "Pressed KP_1 in OBS.", steps: [] }, saw = "") {
   const ctx = setup();
   const file = path.join(ctx.configRoot, "engines.json");
   const engines = JSON.parse(fs.readFileSync(file, "utf8")) as { engines: unknown[] };
@@ -61,7 +61,7 @@ function viby(desktopSee = true, desktopPointer = true, plan: Record<string, unk
     act: async (req) => {
       acted.push(req);
       if (req.prompt === "Super+4") return "Switched to workspace 4.";
-      return `Key ${req.prompt} in Mistrunner Jam Edition.`;
+      return `Key ${req.prompt} in Mistrunner Jam Edition.${saw}`;
     },
   };
   // As the app does: a request goes to the local shortcuts first, then to the planner.
@@ -123,4 +123,16 @@ it("asks for Click and scroll as well before a key goes to a window it names, as
   const front = viby(true, false, { say: "Pressing F8.", steps: [{ ...obsKey, prompt: "F8", target: "" }] });
   await front.say("Mute the game with its own shortcut, please.");
   expect(front.acted.map((req) => req.prompt)).toEqual(["F8"]);
+});
+
+it("says what it saw in the window after a key said plainly, so a muted game isn't taken for granted", async () => {
+  for (const saw of [SAW_ON_SCREEN.changed, SAW_ON_SCREEN.same, SAW_ON_SCREEN.moving]) {
+    const ctx = viby(true, true, undefined, ` ${saw}`);
+    expect(await ctx.say("Workspace 4, press F8.")).toEqual({ handled: true, reply: `Pressed F8 in Mistrunner Jam Edition. ${saw}` });
+    // Allowed to picture the window only because See is on for the desktop.
+    expect(ctx.acted.map((req) => req.watch)).toEqual([true, true]);
+  }
+  const blind = viby(false);
+  await blind.say("Workspace 4, press F8.");
+  expect(blind.acted.map((req) => req.watch)).toEqual([false, false]);
 });

@@ -38,6 +38,8 @@ import {
   matchDesktopWindowDetailed,
   desktopWindowsLine,
   windowToLookAt,
+  frameChange,
+  SAW_ON_SCREEN,
   monitorLogicalSize,
   parseHyprConfigProvider,
   parseHyprctlClients,
@@ -1877,4 +1879,92 @@ it("skips reading a window's text when asked to, for a planner that gets the pic
   expect(read).toEqual([]);
   await driver.screenshot({ surface: "desktop", target: "0x20" });
   expect(read.some((call) => call.endsWith("tsv"))).toBe(true);
+});
+
+/** A PPM picture of `width`×`height` in one grey, with a `box`×`box` white square at the top left. */
+function ppm(width: number, height: number, box = 0): Buffer {
+  const head = Buffer.from(`P6\n${width} ${height}\n255\n`, "latin1");
+  const pixels = Buffer.alloc(width * height * 3, 40);
+  for (let y = 0; y < box; y += 1) pixels.fill(255, (y * width) * 3, (y * width + box) * 3);
+  return Buffer.concat([head, pixels]);
+}
+
+it("counts every changed pixel between two pictures, so a small icon counts and a blinking caret doesn't", () => {
+  const plain = ppm(400, 300);
+  expect(frameChange(plain, ppm(400, 300))).toBe(0);
+  // A 12×12 mute icon in a 400×300 window: 144 pixels, past the 64 a caret could make.
+  expect(frameChange(plain, ppm(400, 300, 12))).toBe(144);
+  expect(frameChange(plain, ppm(400, 300, 6))).toBe(36);
+  expect(frameChange(plain, ppm(401, 300))).toBe(Number.POSITIVE_INFINITY);
+  expect(frameChange(plain, Buffer.from("not a picture"))).toBeNull();
+});
+
+it("says what it saw in a window after a key: a change, nothing on screen, can't tell off screen or in a moving one", async () => {
+  const dir = tempDir();
+  const sockPath = path.join(dir, ".socket.sock");
+  const game = { address: "0x40", class: "mistrunner-jam", title: "Mistrunner Jam Edition", workspace: { name: "4" }, focusHistoryID: 0, stableId: "40" };
+  const obs = { address: "0x20", class: "com.obsproject.Studio", title: "OBS 33.0.3", workspace: { name: "2" }, focusHistoryID: 3, stableId: "20" };
+  const server = net.createServer(conn => {
+    conn.on("data", data => {
+      const cmd = data.toString();
+      if (cmd === "status") conn.end("configProvider: lua\n");
+      else if (cmd === "j/clients") conn.end(JSON.stringify([obs, game]));
+      else if (cmd === "j/activewindow") conn.end(JSON.stringify(game));
+      else if (cmd === "j/monitors") conn.end(JSON.stringify([{ name: "DP-1", width: 2560, height: 1440, x: 0, y: 0, scale: 1, focused: true, activeWorkspace: { name: "4" } }]));
+      else conn.end("ok");
+    });
+  });
+  await new Promise<void>(resolve => server.listen(sockPath, resolve));
+  // What each window shows at each picture Viby takes of it, the last one from then on.
+  const shows: Record<string, Buffer[]> = {};
+  const looked: string[][] = [];
+  try {
+    const driver = new HyprlandWaylandDriver({
+      dataRoot: dir, hyprSocketPath: sockPath, env: {}, getAppWebContents: () => null, getBrowserWebContents: () => null,
+      resolveBin: b => ["hyprctl", "wtype", "grim"].includes(b) ? b : null,
+      execFileImpl: async () => ({ stdout: "", stderr: "" }),
+      execFileBufferImpl: async (bin, args) => {
+        looked.push([bin, ...args]);
+        const frames = shows[args[1]] ?? [];
+        return { stdout: (frames.length > 1 ? frames.shift() : frames[0]) ?? Buffer.alloc(0), stderr: "" };
+      },
+    });
+    const act = (prompt: string, target = "", watch = true) => driver.act({ surface: "desktop", action: "key", prompt, target, options: "surface=desktop", watch });
+    const still = ppm(200, 100);
+    const muted = ppm(200, 100, 12);
+
+    // The game in front shows its mute icon after F8.
+    shows["40"] = [still, still, muted];
+    expect(await act("F8")).toBe(`Key F8 in Mistrunner Jam Edition. ${SAW_ON_SCREEN.changed}`);
+    // Pictures of that one window only, piped to Viby, never saved.
+    expect(looked.every((call) => call.join(" ") === "grim -T 40 -t ppm -")).toBe(true);
+
+    // Nothing changes: said only for a window on screen.
+    shows["40"] = [still];
+    expect(await act("F8")).toBe(`Key F8 in Mistrunner Jam Edition. ${SAW_ON_SCREEN.same}`);
+
+    // OBS on another workspace stops drawing, as Qt windows do there: no "nothing changed".
+    shows["20"] = [still];
+    expect(await act("KP_1", "com.obsproject.Studio")).toBe(`Key KP_1 in OBS 33.0.3. ${SAW_ON_SCREEN.hidden}`);
+    // But a change it does draw there counts.
+    shows["20"] = [still, still, muted];
+    expect(await act("KP_1", "com.obsproject.Studio")).toBe(`Key KP_1 in OBS 33.0.3. ${SAW_ON_SCREEN.changed}`);
+
+    // A game that keeps moving can't show whether a key worked.
+    shows["40"] = [still, muted, still];
+    expect(await act("F8")).toBe(`Key F8 in Mistrunner Jam Edition. ${SAW_ON_SCREEN.moving}`);
+
+    // A media key or a Super shortcut acts outside the window: no pictures.
+    looked.length = 0;
+    await act("XF86AudioMute");
+    // Without a keyboard device here it can't send Super+Return; it didn't look either way.
+    await act("Super+Return").catch(() => undefined);
+    expect(looked).toEqual([]);
+
+    // Without See allowed on the desktop, Viby doesn't picture the window at all.
+    expect(await act("F8", "", false)).toBe("Key F8 in Mistrunner Jam Edition.");
+    expect(looked).toEqual([]);
+  } finally {
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
 });

@@ -2142,7 +2142,7 @@ export const en = {
   "cu.app": "VibeForge's window",
   "cu.browser": "Browser in Code",
   "cu.desktop": "Whole desktop",
-  "cu.desktopHint": "Whole desktop includes all open windows. With See on, Viby sends the planner a picture of the window you ask about, and the planner can ask for more. Viby finds controls by name locally.",
+  "cu.desktopHint": "Whole desktop includes all open windows. With See on, Viby sends the planner a picture of the window you ask about, and the planner can ask for more. Viby also compares a window before and after acting in it, in memory only. Viby finds controls by name locally.",
   "orch.lookup": "Look up",
   "orch.taskRun": "Run task",
   "orch.taskNew": "New task",
