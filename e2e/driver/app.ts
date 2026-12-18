@@ -49,6 +49,8 @@ export interface LaunchOptions {
   engines?: unknown[];
   /** Stand-in CLIs, by the name they are run as. */
   standins?: Record<string, Standin>;
+  /** Other programs on the app's PATH, by name: each a shell script, found before the system's own. */
+  programs?: Record<string, string>;
   env?: Record<string, string>;
   size?: { width: number; height: number };
   language?: string;
@@ -614,6 +616,9 @@ export async function launchApp(opts: LaunchOptions = {}, context?: TestContext)
     fs.symlinkSync(STANDIN, path.join(scripts, `${name}.cjs`));
     const quote = (text: string) => `'${text.replace(/'/g, `'\\''`)}'`;
     fs.writeFileSync(path.join(paths.bin, name), `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(path.join(scripts, `${name}.cjs`))} ${quote(name)} ${quote(paths.standins)} "$@"\n`, { mode: 0o755 });
+  }
+  for (const [name, script] of Object.entries(opts.programs ?? {})) {
+    fs.writeFileSync(path.join(paths.bin, name), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
   }
   const app = new App(paths, opts);
   let failed = false;

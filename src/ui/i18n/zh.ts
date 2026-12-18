@@ -2452,6 +2452,7 @@ export const zh: Catalog = {
   "orch.runTidy": "清理存储空间",
   "orch.talk": "智能体协作",
   "core.orchHyprKey": "Hyprland 无法确认按键事件。",
+  "core.orchKeyElsewhere": "只有使用 Lua 配置的 Hyprland 才能在不切换的情况下在“{window}”中按键。请先把该窗口切到前台，再让我按键。",
   "core.orchHyprPointer": "Hyprland 无法确认指针操作。",
   "core.orchBadAction": "不支持该操作。",
   "core.orchNotMade": "上一步未能创建这一步所需的内容。",

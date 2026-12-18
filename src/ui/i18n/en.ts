@@ -2465,6 +2465,7 @@ export const en = {
   "orch.runTidy": "Tidy storage",
   "orch.talk": "Agent talk",
   "core.orchHyprKey": "Hyprland could not confirm the key event.",
+  "core.orchKeyElsewhere": "Only Hyprland with a Lua config can press a key in \"{window}\" without switching to it. Focus that window first, then ask for the key.",
   "core.orchHyprPointer": "Hyprland could not confirm pointer input.",
   "core.orchBadAction": "Unsupported action.",
   "core.orchNotMade": "That earlier step did not finish creating what this step needs.",

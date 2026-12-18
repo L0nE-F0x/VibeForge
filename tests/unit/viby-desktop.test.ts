@@ -279,7 +279,8 @@ describe("computer use independent of planner and model", () => {
     expect((await ask("Viby, switch to Omachi workspace three.")).reply).toBe("Switched to workspace 3.");
     await ask("press Control L in the Notes window");
     await ask('type "  April.md  " in the Notes window');
-    expect(input).toEqual([["wtype", "-M", "ctrl", "-k", "l", "-m", "ctrl"], ["wtype", "--", "  April.md  "]]);
+    // Keys go through the keyboard device, whose keycodes apps read; text through wtype.
+    expect(input).toEqual([["ydotool", "key", "29:1", "38:1", "38:0", "29:0"], ["wtype", "-s", "10", "--", "  April.md  "]]);
     expect(audit.join(" ")).not.toContain("April.md");
     expect(captures).toHaveLength(0);
     configure(false);
@@ -292,7 +293,7 @@ describe("computer use independent of planner and model", () => {
     expect(await ask('press Control F then type "April" in the Notes window and press Enter')).toMatchObject({ handled: true });
     expect(last().steps?.map(s => s.state)).toEqual(["done", "done", "done"]);
     expect(moves).toEqual(['hl.dsp.focus({ window = "address:0x12" })']);
-    expect(input).toEqual([["wtype", "-M", "ctrl", "-k", "f", "-m", "ctrl"], ["wtype", "--", "April"], ["wtype", "-k", "Return"]]);
+    expect(input).toEqual([["ydotool", "key", "29:1", "33:1", "33:0", "29:0"], ["wtype", "-s", "10", "--", "April"], ["ydotool", "key", "28:1", "28:0"]]);
     expect(planner).not.toHaveBeenCalled();
     expect(captures).toHaveLength(0);
   });
@@ -413,8 +414,15 @@ describe("computer use independent of planner and model", () => {
 
   it("leaves vague, hypothetical, or compound actions for conversation", () => {
     for (const words of ["what if I click Send in the Notes window?", "press ctrl+Q", "click 10,50 in the Browser Dock",
-      "click Next and type yes in the Notes window", "click that", "switch to workspace 4", "type this in the Notes window"]) {
+      "click Next and type yes in the Notes window", "click that", "type this in the Notes window", "press Escape",
+      "workspace 4", "press Escape on workspace 4", "workspace 4, press ctrl+Q"]) {
       expect(resolveLocalReflex(words, { engines: [], running: [], workspaces: [] }), words).toBeNull();
     }
+    // A numbered workspace is the desktop's, unless one of VibeForge's has that number in its name.
+    const desktop = (words: string, workspaces: Array<{ id: string; name: string }> = []) =>
+      resolveLocalReflex(words, { engines: [], running: [], workspaces } as never);
+    expect(desktop("switch to workspace 4")).toMatchObject({ rawSteps: [{ action: "key", prompt: "Super+4" }] });
+    expect(desktop("switch to workspace 4", [{ id: "m", name: "Mistrunner 4" }])).toBeNull();
+    expect(desktop("go to workspace four", [{ id: "m", name: "Season Four" }])).toBeNull();
   });
 });

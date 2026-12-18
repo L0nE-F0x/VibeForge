@@ -2,6 +2,7 @@ import path from "node:path";
 import type { PackageManager } from "../shared/computer.js";
 import { validateKeyCombo, type ComputerActionKind, type ComputerSurface } from "../shared/computer-use.js";
 import { fuzzyMatchNameDetailed, numbersMatch } from "../shared/orchestrator-fuzzy.js";
+import { scrubSecrets } from "../shared/secret-scrub.js";
 
 export interface DesktopWindowInfo {
   address: string;
@@ -263,6 +264,10 @@ function windowNames(w: DesktopWindowInfo): string[] {
   return out;
 }
 
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 function preferVisible(matches: DesktopWindowInfo[]): DesktopWindowInfo[] {
   if (matches.length <= 1) return matches;
   const visible = matches.filter((w) => !w.hidden);
@@ -306,23 +311,31 @@ export function matchDesktopWindowDetailed(
   // Compute aliases once for this snapshot. The same window may change title/class before the next lookup.
   const names = new Map<DesktopWindowInfo, string[]>();
   const aliases: DesktopWindowInfo[] = [];
-  const contains: DesktopWindowInfo[] = [];
+  // Partial matches, best first: a whole word of what the window is called now ("OBS" in
+  // "OBS 33.0.3 - Profile…"), part of a word of it ("obsproject"), then only what it was called
+  // when it opened (a browser that has since moved to another page).
+  const contains: DesktopWindowInfo[][] = [[], [], []];
+  const word = new RegExp(`(?:^|[^\\p{L}\\p{N}])${escapeRegex(lower)}(?:$|[^\\p{L}\\p{N}])`, "u");
   for (const win of windows) {
     const labels = windowNames(win);
     names.set(win, labels);
-    let partial = false;
+    const now = new Set([win.title, win.class, ...labels.filter((name) => name !== win.initialTitle && name !== win.initialClass)]);
+    let rank = Infinity;
     for (const name of labels) {
       const folded = name.toLowerCase();
       if (folded === lower) {
         aliases.push(win);
+        rank = -1;
         break;
       }
-      if (folded.includes(lower) && numbersMatch(lower, folded)) partial = true;
+      if (!folded.includes(lower) || !numbersMatch(lower, folded)) continue;
+      rank = Math.min(rank, !now.has(name) ? 2 : word.test(folded) ? 0 : 1);
     }
-    if (partial) contains.push(win);
+    if (rank >= 0 && rank < Infinity) contains[rank].push(win);
   }
   if (aliases.length) return resolveTier(aliases);
-  if (contains.length) return resolveTier(contains);
+  const best = contains.find((tier) => tier.length);
+  if (best) return resolveTier(best);
 
   const visible = windows.filter((w) => !w.hidden);
   const pool = visible.length > 0 ? visible : windows;
@@ -340,6 +353,44 @@ export function matchDesktopWindowDetailed(
  */
 export function matchDesktopWindow(query: string, windows: readonly DesktopWindowInfo[]): DesktopWindowInfo | null {
   return matchDesktopWindowDetailed(query, windows).match;
+}
+
+// Words of a request about the desktop. Not "open", "type" or a bare "workspace": those are
+// everyday words for VibeForge's own workspaces and terminals.
+const DESKTOP_WORDS =
+  /\b(?:(?:desktop |omarchy |hyprland )?workspace (?:number )?(?:\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)|windows?|desktop|screen|press(?:es|ing)?|hotkeys?|shortcuts?|click|scroll|focus|mute|unmute|volume|scenes?|numpad|keypad|full ?screen|minimi[sz]e|maximi[sz]e|f(?:[1-9]|1\d|2[0-4]))\b/i;
+const NOT_A_NAME = new Set(["com", "org", "net", "app", "desktop", "studio", "client", "default", "the", "your", "new", "tab", "home", "page", "untitled", "profile", "window"]);
+
+/**
+ * Words a person would call a window by: the parts of its class of four letters or more ("jam" in
+ * "mistrunner-jam" is too common a word), and the capitals of its title ("OBS", "VLC"). Other
+ * title words are too often common words ("Jam", "Edition", "games").
+ */
+function windowCallNames(w: DesktopWindowInfo): string[] {
+  const parts = [w.class, w.initialClass ?? ""].flatMap((name) => name.toLowerCase().split(/[^\p{L}\p{N}]+/u)).filter((part) => part.length >= 4);
+  const title = (w.title || "").split(/[^\p{L}\p{N}]+/u).filter((part) => part.length >= 3 && /^\p{Lu}+$/u.test(part));
+  return [...parts, ...title.map((part) => part.toLowerCase())].filter((part) => !NOT_A_NAME.has(part));
+}
+
+/**
+ * The open desktop windows, said ahead of a request about the desktop so the planner can name the
+ * right window by its class or address in the same turn, instead of a turn spent looking or a
+ * guess that fits several (in the founder's session, "obs" fit three windows). `always` is for a
+ * follow-up to a plan that worked the desktop ("try again"). The window in front comes first.
+ * Titles go through the secret scrub.
+ */
+export function desktopWindowsLine(words: string, windows: readonly DesktopWindowInfo[], always = false): string {
+  if (!windows.length) return "";
+  const said = new Set(words.toLowerCase().split(/[^\p{L}\p{N}]+/u));
+  const named = windows.some((w) => windowCallNames(w).some((part) => said.has(part)));
+  if (!always && !named && !DESKTOP_WORDS.test(words)) return "";
+  const ordered = [...windows.filter((w) => w.focused), ...windows.filter((w) => !w.focused)];
+  const shown = ordered.slice(0, 12).map((w) => {
+    const title = scrubSecrets((w.title || w.class).replace(/\s+/g, " ").trim());
+    const short = title.length > 70 ? `${title.slice(0, 69)}…` : title;
+    return `"${short}" [${w.class}] ws=${w.workspace || "?"} ${w.address}${w.focused ? " (active)" : ""}`;
+  });
+  return `(Open desktop windows: ${shown.join("; ")}${windows.length > shown.length ? `; and ${windows.length - shown.length} more` : ""}. Name a window by its class in brackets, or by its address when two share a class.)`;
 }
 
 export function formatAmbiguousWindowError(query: string, ambiguous: readonly DesktopWindowInfo[]): string {
@@ -520,6 +571,14 @@ const WTYPE_KEYSYM: Record<string, string> = {
 };
 
 /**
+ * wtype hands the compositor a keymap of its own, then the keys. Chromium and Electron drop a key
+ * that arrives before they have read that keymap, so "hello" typed as "ello" and a lone F8 never
+ * arrived (measured in a headless Sway, 2026-12-18). Any pause between the two lets them read it
+ * first: 1 ms was enough in 8 of 8 tries.
+ */
+const WTYPE_SETTLE = ["-s", "10"];
+
+/**
  * Builds an argv list (never a shell string) for `wtype`.
  * Translates `"super"` to `wtype`'s `"logo"` modifier, punctuation chars to XKB keysym names,
  * and splits multiline text on `\r?\n` / `\r` into alternating `-- <line>` and `-k Return`.
@@ -527,9 +586,9 @@ const WTYPE_KEYSYM: Record<string, string> = {
 export function buildWtypeArgs(mode: "type" | "key", value: string): string[] | null {
   if (mode === "type") {
     if (!value || value.length > 2000 || value.includes("\0")) return null;
-    if (!/[\r\n]/.test(value)) return ["--", value];
+    if (!/[\r\n]/.test(value)) return [...WTYPE_SETTLE, "--", value];
     const lines = value.replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n");
-    const args: string[] = [];
+    const args: string[] = [...WTYPE_SETTLE];
     for (let i = 0; i < lines.length; i += 1) {
       if (lines[i]) args.push("--", lines[i]);
       if (i + 1 < lines.length) args.push("-k", "Return");
@@ -540,11 +599,40 @@ export function buildWtypeArgs(mode: "type" | "key", value: string): string[] | 
   if (!combo) return null;
   const mods = combo.modifiers.map((mod) => WTYPE_MODIFIER[mod]);
   const key = WTYPE_KEYSYM[combo.key] ?? combo.key;
-  const args: string[] = [];
+  const args: string[] = [...WTYPE_SETTLE];
   for (const mod of mods) args.push("-M", mod);
   args.push("-k", key);
   for (const mod of [...mods].reverse()) args.push("-m", mod);
   return args;
+}
+
+/**
+ * A key combo as Hyprland's `send_key_state` takes it. Hyprland looks the key up in the keyboard's
+ * own keymap, so the app gets the real keycode: a key from wtype carries a keycode of wtype's own,
+ * which games, OBS hotkeys and web pages reading `KeyboardEvent.code` take for another key (F8
+ * arrived as "Escape", or not at all). A keypad digit goes by its keycode: with Num Lock off
+ * Hyprland can't find `KP_1` by name. `fallback` is the keycode form, for a name Hyprland doesn't
+ * find. Super chords and media keys belong to the compositor, not a window: null.
+ */
+export function hyprKeyPress(value: string): { mods: string[]; key: string; fallback: string | null } | null {
+  const combo = validateKeyCombo(value);
+  if (!combo || combo.modifiers.includes("super") || combo.key.startsWith("XF86")) return null;
+  const mods: string[] = combo.modifiers.map((mod) => mod.toUpperCase());
+  // "+" and "_" are Shift with = and - on the keyboards these keycodes describe.
+  let base = combo.key;
+  if (base === "+" || base === "_") {
+    if (!mods.includes("SHIFT")) mods.push("SHIFT");
+    base = base === "+" ? "=" : "-";
+  }
+  const code = EVDEV_KEYCODE[base];
+  const fallback = code === undefined ? null : `code:${code + 8}`;
+  const key = /^KP_(?:\d|Decimal)$/.test(base) && fallback ? fallback : (WTYPE_KEYSYM[base] ?? base);
+  return { mods, key, fallback: fallback === key ? null : fallback };
+}
+
+/** One `send_key_state` request on Lua Hyprland's socket: the key down or up in one window. */
+export function buildHyprKeyStateRequest(address: string, mods: readonly string[], key: string, state: "down" | "up"): string {
+  return `dispatch hl.dsp.send_key_state({ window = "address:${address}", mods = "${mods.join(" ")}", key = "${key}", state = "${state}" })`;
 }
 
 const EVDEV_MODIFIER: Record<"ctrl" | "alt" | "shift" | "super", number> = {
@@ -620,6 +708,34 @@ const EVDEV_KEYCODE: Record<string, number> = {
   F10: 68,
   F11: 87,
   F12: 88,
+  F13: 183,
+  F14: 184,
+  F15: 185,
+  F16: 186,
+  F17: 187,
+  F18: 188,
+  F19: 189,
+  F20: 190,
+  F21: 191,
+  F22: 192,
+  F23: 193,
+  F24: 194,
+  KP_7: 71,
+  KP_8: 72,
+  KP_9: 73,
+  KP_Subtract: 74,
+  KP_4: 75,
+  KP_5: 76,
+  KP_6: 77,
+  KP_Add: 78,
+  KP_1: 79,
+  KP_2: 80,
+  KP_3: 81,
+  KP_0: 82,
+  KP_Decimal: 83,
+  KP_Enter: 96,
+  KP_Divide: 98,
+  KP_Multiply: 55,
   Print: 99,
   Home: 102,
   Up: 103,
@@ -700,6 +816,13 @@ const DOTOOL_KEY: Record<string, string> = {
   XF86AudioNext: "nextsong",
   XF86AudioPrev: "previoussong",
   XF86AudioStop: "stopcd",
+  ...Object.fromEntries(Array.from({ length: 10 }, (_, digit) => [`KP_${digit}`, `kp${digit}`])),
+  KP_Enter: "kpenter",
+  KP_Add: "kpplus",
+  KP_Subtract: "kpminus",
+  KP_Multiply: "kpasterisk",
+  KP_Divide: "kpslash",
+  KP_Decimal: "kpdot",
 };
 
 /**

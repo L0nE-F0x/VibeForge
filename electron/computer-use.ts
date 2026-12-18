@@ -13,8 +13,10 @@ import {
   buildHyprDispatchArgs,
   buildHyprFallbackFocusSelector,
   buildHyprFocusSelector,
+  buildHyprKeyStateRequest,
   buildWtypeArgs,
   buildYdotoolKeyArgs,
+  hyprKeyPress,
   clampWindowToMonitor,
   findWindowMonitor,
   formatAmbiguousWindowError,
@@ -57,6 +59,7 @@ import {
   computerStepIssue,
   computerTargetId,
   describeComputerStep,
+  keyStepWindow,
   hasComputerPoint,
   parseComputerCoordinates,
   parseComputerDrag,
@@ -1881,7 +1884,43 @@ export class HyprlandWaylandDriver implements ComputerUseDriver {
     throw new Error(appendComputerHint(failures.join("\n"), fallbackHint));
   }
 
-  private async keyboardOp(action: "type" | "key", value: string, checkInput?: () => void): Promise<void> {
+  /**
+   * A key pressed through Lua Hyprland's `send_key_state`, straight to one window with the
+   * keyboard's real keycode (hyprKeyPress): the window named, else the one input is pinned to,
+   * else the active one. It reaches a window on another workspace without moving there, and leaves
+   * the focus where it is. Null when Hyprland can't take it this way, and the caller sends the key
+   * another way. A press Hyprland didn't confirm is never sent again another way.
+   */
+  private async hyprKeyToWindow(value: string, named: DesktopWindowInfo | null, pinned: string | undefined, checkInput?: () => void): Promise<DesktopWindowInfo | null> {
+    const press = hyprKeyPress(value);
+    const socket = press ? this.hyprSockPath() : null;
+    if (!press || !socket) return null;
+    const hyprctl = this.bin("hyprctl");
+    if ((await this.detectHyprMode(hyprctl ?? "hyprctl")) !== "lua") return null;
+    const target = named ?? (pinned ? await this.verifyFocus(pinned) : await this.activeWindow(hyprctl));
+    if (!target || !/^0x[0-9a-f]+$/i.test(target.address)) return null;
+    checkInput?.();
+    // A request that fails says so in its reply: a key is never sent twice another way.
+    const request = (key: string, state: "down" | "up") =>
+      hyprSocketRequest(socket, buildHyprKeyStateRequest(target.address, press.mods, key, state)).then(
+        (reply) => reply.trim(),
+        (err: unknown) => `error: ${errorDetails(err)}`,
+      );
+    let key = press.key;
+    let down = await request(key, "down");
+    // A name Hyprland didn't find pressed nothing, so its keycode can go instead.
+    if (down !== "ok" && press.fallback && /key not found/i.test(down)) {
+      key = press.fallback;
+      down = await request(key, "down");
+    }
+    // Always released, so a key that went down never stays held.
+    const up = await request(key, "up");
+    if (down !== "ok" || up !== "ok") throw new Error("Hyprland could not confirm the key event.");
+    return target;
+  }
+
+  /** Types text or presses a key. For a key, the window Hyprland delivered it to, when it did. */
+  private async keyboardOp(action: "type" | "key", value: string, checkInput?: () => void, named: DesktopWindowInfo | null = null): Promise<DesktopWindowInfo | null> {
     if (action === "type") {
       if (!value || value.length > 2000 || value.includes("\0")) throw new Error("Unsupported action.");
     }
@@ -1893,35 +1932,20 @@ export class HyprlandWaylandDriver implements ComputerUseDriver {
       if (expected) await this.verifyFocus(expected);
       checkInput?.();
     };
-    // GTK can see the right keysym from wtype but ignore its synthetic keycode
-    // for shortcuts and Enter. On Lua Hyprland, send application keys directly
-    // to the pinned window. Never replay a possibly delivered key on error.
-    const socket = combo && expected && this.hyprMode === "lua" ? this.hyprSockPath() : null;
-    if (socket && expected && /^0x[0-9a-f]+$/i.test(expected) && combo &&
-        combo.modifiers.every(m => m === "ctrl" || m === "shift") &&
-        (/^(Return|Escape|BackSpace|Tab|Delete|Home|End|Left|Right|Up|Down|Prior|Next)$/.test(combo.key) ||
-          (combo.modifiers.includes("ctrl") && /^[a-z0-9]$/.test(combo.key)))) {
-      const mods = combo.modifiers.join(" ").toUpperCase();
-      const send = async (state: "down" | "up") => {
-        const command = `dispatch hl.dsp.send_key_state({ window = "address:${expected}", mods = "${mods}", key = "${combo.key}", state = "${state}" })`;
-        const reply = await hyprSocketRequest(socket, command);
-        if (reply.trim() !== "ok") throw new Error("Hyprland could not confirm the key event.");
-      };
-      await beforeInput();
-      try {
-        await send("down");
-      } finally {
-        await send("up");
-      }
-      return;
+    if (action === "key") {
+      const delivered = await this.hyprKeyToWindow(value, named, expected, checkInput);
+      if (delivered) return delivered;
+      // Another way only reaches the focused window.
+      if (named) throw new Error(`Only Hyprland with a Lua config can press a key in "${named.title || named.class}" without switching to it. Focus that window first, then ask for the key.`);
     }
 
     // Hyprland can match compositor bindings by physical keycode. wtype assigns
     // code 1 to its first keysym, so even Super+Space can fire Super+Escape.
-    // Use wtype for text, but never retry Super through it.
+    // Keys go through a real keyboard device first, as apps read their keycodes;
+    // wtype stays first for text. Never retry Super through wtype.
     const shortcut = combo?.modifiers.includes("super");
     const wtype = shortcut ? null : this.bin("wtype");
-    const hyprctl = shortcut ? this.bin("hyprctl") : null;
+    const hyprctl = action === "key" ? this.bin("hyprctl") : null;
     const python = hyprctl && this.uinputOk() ? this.bin("python3") : null;
     // The helper accepts ydotool's numeric key events. Pick only one device for
     // a Super chord: a replay after a partial failure could undo a toggle.
@@ -1939,33 +1963,37 @@ export class HyprlandWaylandDriver implements ComputerUseDriver {
     }
 
     const failures: string[] = [];
-    if (wtype) {
+    const viaWtype = async (): Promise<boolean> => {
+      if (!wtype) return false;
       const args = buildWtypeArgs(action, value);
       if (!args) throw new Error("Unsupported action.");
       await beforeInput();
       try {
         await this.exec(wtype, args);
-        return;
+        return true;
       } catch (err) {
         failures.push((action === "type" ? typingFailure(wtype, err) : wrapExecError(wtype, args, err)).message);
+        return false;
       }
-    }
-
-    if (ydo) {
-      const args = buildYdotoolKeyArgs(action, value);
-      if (args) {
-        await beforeInput();
-        try {
-          if (python && hyprctl) {
-            await this.exec(python, ["-I", "-c", UINPUT_HELPER_SCRIPT, "key", hyprctl, ...args.slice(1)]);
-          } else {
-            await this.exec(ydo, args);
-          }
-          return;
-        } catch (err) {
-          failures.push((action === "type" ? typingFailure(ydo, err) : wrapExecError(ydo, args, err)).message);
+    };
+    const viaDevice = async (): Promise<boolean> => {
+      const args = ydo ? buildYdotoolKeyArgs(action, value) : null;
+      if (!ydo || !args) return false;
+      await beforeInput();
+      try {
+        if (python && hyprctl) {
+          await this.exec(python, ["-I", "-c", UINPUT_HELPER_SCRIPT, "key", hyprctl, ...args.slice(1)]);
+        } else {
+          await this.exec(ydo, args);
         }
+        return true;
+      } catch (err) {
+        failures.push((action === "type" ? typingFailure(ydo, err) : wrapExecError(ydo, args, err)).message);
+        return false;
       }
+    };
+    for (const attempt of action === "key" ? [viaDevice, viaWtype] : [viaWtype, viaDevice]) {
+      if (await attempt()) return null;
     }
 
     if (dotool) {
@@ -1974,7 +2002,7 @@ export class HyprlandWaylandDriver implements ComputerUseDriver {
         await beforeInput();
         try {
           await this.exec(dotool, [], { input });
-          return;
+          return null;
         } catch (err) {
           failures.push((action === "type" ? typingFailure(dotool, err) : wrapExecError(dotool, [], err)).message);
         }
@@ -2245,17 +2273,21 @@ export class HyprlandWaylandDriver implements ComputerUseDriver {
           this.focusedAddress = undefined;
           this.lastLabelAddress = undefined;
           this.frame = undefined;
-          if (parseOptions(req.options).bool("hyprWorkspace")) {
-            for (const ms of [0, 30, 80, 150]) {
-              if (ms) await new Promise((resolve) => setTimeout(resolve, ms));
-              const active = (await this.listMonitors(hyprctl)).find((m) => m.focused);
-              if (active?.workspace === ws) return `Switched to workspace ${ws}.`;
-              checkInput?.();
-            }
-            return `Requested workspace ${ws}. I couldn’t verify the switch.`;
+          // Said only once Hyprland shows it: a key that follows goes to that workspace's window.
+          for (const ms of [0, 30, 80, 150, 300]) {
+            if (ms) await new Promise((resolve) => setTimeout(resolve, ms));
+            const active = (await this.listMonitors(hyprctl)).find((m) => m.focused);
+            if (active?.workspace === ws) return `Switched to workspace ${ws}.`;
+            checkInput?.();
           }
-          return `Switched to workspace ${ws}.`;
+          return `Requested workspace ${ws}. I couldn’t verify the switch.`;
         }
+        const window = keyStepWindow(req);
+        const named = window ? this.resolveWindowOrThrow(window, await this.listWindows()) : null;
+        const keys = (req.prompt || req.target).trim();
+        const delivered = await this.keyboardOp("key", keys, checkInput, named);
+        const shown = delivered ? delivered.title || delivered.class : "";
+        return shown ? `Key ${keys} in ${shown}.` : describeComputerStep(req);
       }
       if (req.action === "type" && computerStepIssue(req)) throw new Error("Unsupported action.");
       if (req.action === "type" && hasComputerPoint(req.target)) {
@@ -2652,6 +2684,9 @@ export class X11Driver implements ComputerUseDriver {
     if (req.action === "key") {
       const combo = validateKeyCombo(req.prompt || req.target);
       if (!combo) throw new Error("Unsupported action.");
+      // Keys reach the focused window here: a key step that names one focuses it first.
+      const window = keyStepWindow(req);
+      if (window) await this.act({ ...req, action: "focus-window", target: window, prompt: "" }, checkInput);
       const spec = [...combo.modifiers, combo.key].join("+");
       await this.exec(xdo, ["key", "--clearmodifiers", spec]);
       return describeComputerStep(req);
@@ -2910,6 +2945,9 @@ export class GenericWaylandDriver implements ComputerUseDriver {
         });
       };
       if (req.action === "key") {
+        // Keys reach the focused window here: a key step that names one focuses it first.
+        const window = keyStepWindow(req);
+        if (window) await this.act({ ...req, action: "focus-window", target: window, prompt: "" }, checkInput);
         await send("key", req.prompt || req.target);
         return describeComputerStep(req);
       }

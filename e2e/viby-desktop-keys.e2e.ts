@@ -1,0 +1,100 @@
+// The founder's requests of 2026-12-18 on Omarchy, typed into Viby in the built app: numpad 1 for an
+// OBS scene while a game stays in front, then "Workspace 4, press F8 to mute the audio." A
+// stand-in Hyprland on a scratch socket plays the desktop. Every other way a key could leave the
+// app (python3 on /dev/uinput, ydotool, wtype, dotool, hyprctl) is a stand-in that only writes
+// its name down, so the scenario never presses a key on the desktop of whoever runs it.
+
+import fs from "node:fs";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { afterAll, beforeAll, expect, test } from "vitest";
+import { launchApp } from "./driver/app.js";
+
+const runtime = fs.mkdtempSync(path.join(os.tmpdir(), "vfh-"));
+const socketPath = path.join(runtime, "hypr", "e2e", ".socket.sock");
+const fallbacks = path.join(runtime, "fallbacks.log");
+const sent: string[] = [];
+const game = { address: "0x40", class: "mistrunner-jam", title: "Mistrunner Jam Edition", workspace: { id: 4, name: "4" }, at: [0, 0], size: [2560, 1440], mapped: true, hidden: false, focusHistoryID: 0 };
+const obs = { address: "0x20", class: "com.obsproject.Studio", title: "OBS 33.0.3 - Profile: ApexForge - Scenes: ApexForge", workspace: { id: 2, name: "2" }, at: [0, 0], size: [2560, 1440], mapped: true, hidden: false, focusHistoryID: 2 };
+const tool = { address: "0x10", class: "apexforge-obs", title: "ApexForge OBS", workspace: { id: 1, name: "1" }, at: [0, 0], size: [1280, 1440], mapped: true, hidden: false, focusHistoryID: 3 };
+let workspace = "3";
+
+const server = net.createServer((conn) => {
+  conn.on("data", (data) => {
+    const cmd = data.toString();
+    if (cmd === "status") conn.end("configProvider: lua\n");
+    else if (cmd === "j/clients") conn.end(JSON.stringify([tool, obs, game]));
+    else if (cmd === "j/activewindow") conn.end(JSON.stringify(workspace === "4" ? game : {}));
+    else if (cmd === "j/monitors") conn.end(JSON.stringify([{ name: "DP-1", width: 2560, height: 1440, x: 0, y: 0, scale: 1, focused: true, activeWorkspace: { id: Number(workspace), name: workspace } }]));
+    else {
+      if (cmd.startsWith("dispatch")) sent.push(cmd);
+      const ws = /workspace = "(\d+)"/.exec(cmd);
+      if (ws) workspace = ws[1];
+      conn.end("ok");
+    }
+  });
+});
+
+beforeAll(async () => {
+  fs.mkdirSync(path.dirname(socketPath), { recursive: true });
+  await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+});
+afterAll(async () => {
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+  fs.rmSync(runtime, { recursive: true, force: true });
+});
+
+const logOnly = `echo "$(basename "$0") $*" >> '${fallbacks}'; exit 1`;
+const keyStates = (address: string, key: string) =>
+  ["down", "up"].map((state) => `dispatch hl.dsp.send_key_state({ window = "address:${address}", mods = "", key = "${key}", state = "${state}" })`);
+
+test("Viby presses numpad 1 in OBS without leaving the game, then switches workspace and presses F8 at once, with real keycodes", async () => {
+  const app = await launchApp({
+    settings: {
+      orchestrator: { engine: "claude", mode: "go" },
+      computerUse: { on: true, desktop: { see: true, pointer: true, keys: true } },
+    },
+    standins: {
+      claude: {
+        plans: [
+          {
+            // Answers only if the open windows came with the request, as OBS's class is named there.
+            match: String.raw`\[com\.obsproject\.Studio\] ws=2 0x20[\s\S]*numpad 1`,
+            structured: {
+              say: "Pressing numpad 1 in OBS.",
+              steps: [{ kind: "computer", action: "key", prompt: "KP_1", target: "com.obsproject.Studio", options: "surface=desktop" }],
+            },
+          },
+        ],
+      },
+    },
+    programs: Object.fromEntries(["python3", "ydotool", "wtype", "dotool", "hyprctl", "grim"].map((name) => [name, logOnly])),
+    env: { XDG_RUNTIME_DIR: runtime, HYPRLAND_INSTANCE_SIGNATURE: "e2e", WAYLAND_DISPLAY: "wayland-e2e", XDG_SESSION_TYPE: "wayland" },
+  });
+  workspace = "4";
+  await app.go("Viby");
+  await app.waitFor('document.activeElement === document.querySelector(".viby-view textarea")', { what: "Viby's input" });
+
+  await app.type("Use numpad 1 to switch the OBS scene, but keep the game in front.");
+  await app.key("Enter");
+  await app.waitFor(() => sent.length >= 2, { what: "numpad 1 to reach OBS", timeoutMs: 20_000 });
+  // OBS reads the keypad's own keycode (code:87 is KP_1 with Num Lock off), and the game stays in front.
+  expect(sent).toEqual(keyStates("0x20", "code:87"));
+  expect(workspace).toBe("4");
+  await app.waitFor(async () => (await app.text(".viby-view")).includes("Key KP_1 in OBS 33.0.3"), { what: "where the key went, in the steps" });
+
+  sent.length = 0;
+  workspace = "3";
+  await app.type("Workspace 4, press F8 to mute the audio.");
+  await app.key("Enter");
+  await app.waitFor(async () => (await app.text(".viby-view")).includes("Pressed F8 in Mistrunner Jam Edition."), { what: "the reply naming the game", timeoutMs: 20_000 });
+  expect(sent[0]).toContain('workspace = "4"');
+  expect(sent.slice(1)).toEqual(keyStates("0x40", "F8"));
+  // The planner wasn't asked: one planning call, for the OBS request.
+  expect(app.standin("claude").calls().filter((call) => call.mode === "plan")).toHaveLength(1);
+
+  // No key went any other way.
+  expect(fs.existsSync(fallbacks) ? fs.readFileSync(fallbacks, "utf8") : "").toBe("");
+  expect(app.pageErrors).toEqual([]);
+});

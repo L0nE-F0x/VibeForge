@@ -162,6 +162,24 @@ const NAMED_KEYS: Record<string, string> = {
   xf86audiostop: "XF86AudioStop",
   audiostop: "XF86AudioStop",
   mediastop: "XF86AudioStop",
+  // The numeric keypad: apps and OBS hotkeys tell these apart from the number row.
+  ...Object.fromEntries(
+    Array.from({ length: 10 }, (_, digit) => [`kp_${digit}`, `numpad${digit}`, `numpad_${digit}`, `keypad${digit}`].map((name) => [name, `KP_${digit}`])).flat(),
+  ),
+  kp_enter: "KP_Enter",
+  numpadenter: "KP_Enter",
+  kp_add: "KP_Add",
+  numpadadd: "KP_Add",
+  numpadplus: "KP_Add",
+  kp_subtract: "KP_Subtract",
+  numpadsubtract: "KP_Subtract",
+  numpadminus: "KP_Subtract",
+  kp_multiply: "KP_Multiply",
+  numpadmultiply: "KP_Multiply",
+  kp_divide: "KP_Divide",
+  numpaddivide: "KP_Divide",
+  kp_decimal: "KP_Decimal",
+  numpaddecimal: "KP_Decimal",
 };
 
 const squash = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, "");
@@ -296,7 +314,7 @@ export function validateKeyCombo(raw: string | undefined): { modifiers: Array<"c
   const tail = parts[parts.length - 1];
   const lower = tail.toLowerCase();
   if (Object.hasOwn(NAMED_KEYS, lower)) return { modifiers, key: NAMED_KEYS[lower] };
-  if (/^f([1-9]|1[0-2])$/i.test(tail)) return { modifiers, key: tail.toUpperCase() };
+  if (/^f([1-9]|1\d|2[0-4])$/i.test(tail)) return { modifiers, key: tail.toUpperCase() };
   if (/^[a-z0-9.,/_=+\[\]\\;'`-]$/.test(lower)) return { modifiers, key: lower };
   return null;
 }
@@ -358,6 +376,16 @@ export function computerStepIssue(step: { action?: string; target?: string; prom
   return null;
 }
 
+/**
+ * The window a desktop key step is pressed in, when it names one: `prompt` holds the keys and
+ * `target` the window ("F8" in "mistrunner-jam"). A key alone in `target` is the older form.
+ */
+export function keyStepWindow(step: { action?: string; target?: string; prompt?: string }): string {
+  const target = (step.target ?? "").trim();
+  if (!target || !validateKeyCombo(step.prompt) || validateKeyCombo(target)) return "";
+  return hasComputerPoint(target) ? "" : target;
+}
+
 export function describeComputerStep(step: { action?: string; target?: string; prompt?: string; options?: string }): string {
   const action = normalizeComputerAction(step.action || step.prompt);
   const surface = parseComputerSurface(step.options, step.target);
@@ -397,7 +425,10 @@ export function describeComputerStep(step: { action?: string; target?: string; p
     const into = id !== null ? ` in [#${id}]` : lbl ? ` in “${lbl}”` : "";
     return `Type "${preview}"${into}${surfSuffix}`;
   }
-  if (action === "key") return `Key ${(step.prompt || step.target || "").trim()}${surfSuffix}`;
+  if (action === "key") {
+    const window = keyStepWindow(step);
+    return `Key ${(step.prompt || step.target || "").trim()}${window ? ` in ${window}` : ""}${surfSuffix}`;
+  }
   return `Wait ${(step.prompt || step.target || "500ms").trim()}`;
 }
 
@@ -415,7 +446,7 @@ export function computerGrantFor(action: ComputerActionKind): ComputerGrantKind 
  * All grants required at runtime for a computer step: e.g. `type` targeting a labeled control
  * requires `keys` (typing), `pointer` (click-to-focus), and `see` (live label lookup).
  */
-export function computerGrantsFor(action: ComputerActionKind, target?: string, surface: ComputerSurface = "desktop"): ComputerGrantKind[] {
+export function computerGrantsFor(action: ComputerActionKind, target?: string, surface: ComputerSurface = "desktop", prompt?: string): ComputerGrantKind[] {
   const grants: ComputerGrantKind[] = [];
   const add = (grant: ComputerGrantKind | null) => {
     if (grant && !grants.includes(grant)) grants.push(grant);
@@ -423,6 +454,8 @@ export function computerGrantsFor(action: ComputerActionKind, target?: string, s
   add(computerGrantFor(action));
   const hasLabel = Boolean(computerLabel(target));
   if (action === "type" && hasComputerPoint(target)) add("pointer");
+  // A key in a named window: where it can't be sent there, that window is focused first.
+  if (action === "key" && surface === "desktop" && keyStepWindow({ target, prompt })) add("pointer");
   // Electron rechecks the live DOM before using an indexed control from a prior screenshot.
   if (hasLabel || (surface !== "desktop" && computerTargetId(target) !== null)) add("see");
   return grants;

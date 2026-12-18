@@ -328,7 +328,7 @@ it("applies the requested Wayland field, clear and submit in order, and stops af
   });
   const type = { ...click, action: "type", target: "20,40", prompt: "demo", options: "clear=true,submit=true" } as const;
   await driver.act(type);
-  expect(input).toEqual(["ydotool mousemove -a -x 20 -y 40", "ydotool click 0xC0", "wtype -M ctrl -k a -m ctrl", "wtype -k BackSpace", "wtype -- demo", "wtype -k Return"]);
+  expect(input).toEqual(["ydotool mousemove -a -x 20 -y 40", "ydotool click 0xC0", "wtype -s 10 -M ctrl -k a -m ctrl", "wtype -s 10 -k BackSpace", "wtype -s 10 -- demo", "wtype -s 10 -k Return"]);
   input.length = 0;
   await expect(driver.act(type, () => { if (input.length >= 2) throw new Error("revoked"); })).rejects.toThrow("revoked");
   expect(input).toHaveLength(2);

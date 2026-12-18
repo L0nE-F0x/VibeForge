@@ -6,6 +6,25 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+## [3.41.0] - 2026-12-18
+
+### Fixed
+
+- **Keys Viby presses on Omarchy arrive as those keys.** F8, number keys and numpad keys used to reach games and OBS as other keys, or not at all, while Viby said it had pressed them, so a game didn't mute and OBS didn't change scenes. On Hyprland, Viby now asks Hyprland to press the key, and Hyprland finds it in your own keyboard layout. When it can't, keys go through the keyboard device before the typing tool. The first letter of typed text is no longer sometimes lost.
+- **"Switched to workspace 4"** appears only when the desktop is on workspace 4. Otherwise Viby says it asked for the switch but couldn't confirm it.
+- **A window name that fits several windows**: a window whose name has that word now comes before one that only had it when it opened, such as a browser that has since moved to another page.
+
+### Added
+
+- **Press a key in another window without leaving yours.** Ask Viby to use a scene hotkey in OBS and it presses it in OBS while your game stays in front, on Hyprland with a Lua config, as Omarchy uses.
+- **Numpad keys.** Say *“press numpad 1”* or *“press 1 on my numpad”*. Plans can use the keypad's keys, and F13 to F24.
+- **Said plainly, done at once.** *“Workspace 4, press F8”*, *“press F eight”* and *“go to workspace four”* run right away, without waiting for the planner. Only F-keys and keypad keys go at once: other keys could close the window in front, so the planner looks at them first. A numbered workspace is the desktop's unless one of your VibeForge workspaces has that number in its name.
+- **Viby knows which windows are open** when you ask it to do something on the desktop, if **Settings → Computer use** lets it see the desktop. Its planner can then pick the window you mean by name, without first taking a turn to look.
+
+### Changed
+
+- **Viby says where a key went**, such as *“Pressed F8 in Mistrunner Jam Edition.”* Its planner is told to report the key and the window, and not an effect such as a muted game unless a screenshot shows it, and not to press a toggle again unasked.
+
 ## [3.40.1] - 2026-12-18
 
 ### Fixed
@@ -1971,7 +1990,8 @@ curl -fsSL https://vibe-forge.net/install | bash
 
 The installer now installs the newest release rather than the latest commit.
 
-[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.40.1...HEAD
+[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.41.0...HEAD
+[3.41.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.41.0
 [3.40.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.40.1
 [3.40.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.40.0
 [3.39.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.39.0
