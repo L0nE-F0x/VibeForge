@@ -1,6 +1,10 @@
 # To do
 
-What's next. What shipped is in `CHANGELOG.md` (3.42.0, 2026-12-18, is the latest release), and what has been verified, and how, is in `status.md`.
+What's next. What shipped is in `CHANGELOG.md` (3.43.0, 2026-12-18, is the latest release), and what has been verified, and how, is in `status.md`.
+
+## Shipped in 3.43.0
+
+- [x] Dictation runs for up to 15 minutes, on the desktop and the phone, heard in pieces cut at its pauses, and finishes by itself at the limit with a note (founder, 2026-12-18: it stopped at 2:59).
 
 ## Shipped in 3.42.0
 

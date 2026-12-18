@@ -24,6 +24,10 @@ export function makeVoice(ctx: MainContext, security?: Pick<SecurityController, 
     settings: () => ctx.svc().getSettings().voice,
     resolveBin: (bin) => whichBin(bin),
     state: (state) => send("voice", state),
+    // At the limit the window finishes the recording, as if the dictate key had been let go.
+    full: () => send("voice-command", { action: "stop" }),
+    // For the end-to-end tests: a limit of a few seconds instead of 15 minutes.
+    ...(Number(process.env.VIBEFORGE_VOICE_MAX_SECONDS) > 0 ? { maxSeconds: Number(process.env.VIBEFORGE_VOICE_MAX_SECONDS) } : {}),
     changed: () => send("changed", ["voice"]),
     speaking: () => send("changed", ["voice"]),
     // Settings' language, or the desktop's: a voice in it is preferred.

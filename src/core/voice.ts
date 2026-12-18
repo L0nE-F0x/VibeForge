@@ -17,8 +17,6 @@ export * from "../shared/voice-catalog.js";
 /** whisper.cpp wants 16 kHz mono; the recorder is asked for exactly that as signed 16-bit PCM. */
 export const SAMPLE_RATE = 16_000;
 export const BYTES_PER_SECOND = SAMPLE_RATE * 2;
-/** A recording stops by itself after this long, in case a key-up never arrives. */
-export const MAX_SECONDS = 180;
 /** Shorter than this is a stray tap of the key, not speech. */
 export const MIN_SECONDS = 0.4;
 /** Loudest 50 ms stretch (RMS, 0–1) below which a recording is treated as silence. Whisper invents words for silence. */
@@ -233,6 +231,55 @@ export function trimSilence(pcm: Buffer, padMs = 160, minSeconds = 0.8): Buffer 
   const start = Math.max(0, first - padFrames) * frameBytes;
   const end = Math.min(alignedLen, (last + 1 + padFrames) * frameBytes);
   return pcm.subarray(start, end);
+}
+
+/**
+ * `pcm` (16 kHz mono s16le) cut into pieces no longer than `maxSeconds`, for recognizers that do
+ * worse, or fail, on a long stretch at once. Each cut falls in the quietest quarter second of the
+ * second half of its piece, so it lands in a pause between words. One piece when it already fits.
+ */
+export function splitAtPauses(pcm: Buffer, maxSeconds: number): Buffer[] {
+  const length = pcm.length - (pcm.length % 2);
+  const maxBytes = Math.floor((maxSeconds * BYTES_PER_SECOND) / 2) * 2;
+  if (maxBytes <= 0 || length <= maxBytes) return [pcm.subarray(0, length)];
+  const frame = BYTES_PER_SECOND / 100; // 10 ms
+  const frames = Math.floor(length / frame);
+  const energy = new Float64Array(frames);
+  for (let f = 0; f < frames; f += 1) {
+    let sum = 0;
+    for (let at = f * frame; at < (f + 1) * frame; at += 2) {
+      const sample = pcm.readInt16LE(at);
+      sum += sample * sample;
+    }
+    energy[f] = sum;
+  }
+  const window = 25; // 250 ms
+  const pieces: Buffer[] = [];
+  let start = 0;
+  while (length - start > maxBytes) {
+    const lo = Math.ceil((start + maxBytes / 2) / frame);
+    const hi = Math.floor((start + maxBytes) / frame) - window;
+    let cut = start + maxBytes;
+    if (hi >= lo) {
+      let run = 0;
+      for (let f = lo; f < lo + window; f += 1) run += energy[f];
+      let best = Number.POSITIVE_INFINITY;
+      let bestAt = hi;
+      for (let f = lo; f <= hi; f += 1) {
+        // The latest of equally quiet stretches, so pieces stay as long as allowed.
+        if (run <= best) {
+          best = run;
+          bestAt = f;
+        }
+        if (f + window < frames) run += energy[f + window] - energy[f];
+      }
+      cut = (bestAt + Math.floor(window / 2)) * frame;
+    }
+    pieces.push(pcm.subarray(start, cut));
+    start = cut;
+  }
+  pieces.push(pcm.subarray(start, length));
+  return pieces;
 }
 
 /** A WAV file around raw 16 kHz mono s16le, for whisper. */

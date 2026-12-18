@@ -34,6 +34,9 @@ export const HEAR_MAX = MAX_SECONDS * BYTES_PER_SECOND;
 /** A recording that ran a moment past the cap is cut to it; one this long is not speech. */
 export const HEAR_READ_MAX = HEAR_MAX + 10 * BYTES_PER_SECOND;
 
+/** How long the longest request, a whole recording from the phone, may take to arrive. */
+export const HEAR_UPLOAD_MS = 10 * 60_000;
+
 export interface SessionPayload {
   ptyId: string | null;
   runId: string | null;
@@ -1050,8 +1053,9 @@ export function startCompanionHttp(opts: CompanionHttpOptions & { host?: string 
     activeBridges.set(bridge, entry.deviceId);
   });
   // Bound slow or idle connections before pairing. The longest request is a phone recording
-  // (HEAR_READ_MAX, about 6 MB): two minutes lets it through on a slow mobile link (~400 kbit/s).
-  server.requestTimeout = 120_000;
+  // (HEAR_READ_MAX, about 29 MB for 15 minutes): ten minutes lets it through on a slow mobile link
+  // (~400 kbit/s). Headers still have to arrive within 15 s.
+  server.requestTimeout = HEAR_UPLOAD_MS;
   server.headersTimeout = 15_000;
   server.maxConnections = 64;
   const host = opts.host ?? "127.0.0.1";

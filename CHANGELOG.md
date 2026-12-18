@@ -6,6 +6,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+## [3.43.0] - 2026-12-18
+
+### Changed
+
+- **Dictation runs for up to 15 minutes instead of 3**, with the dictate key, a mic or the phone. A long recording is turned into text in pieces cut at your pauses, a minute at a time for Parakeet and half a minute for the other models. On 12.6 minutes of speech, Parakeet failed with an error when given it all at once, and needed 1.6 GB of memory in 1-minute pieces instead of 3.7 GB in 3-minute ones, with the same words. In the app, Parakeet turned those 12.6 minutes into text in 15 seconds.
+
+### Fixed
+
+- **Whisper and Moonshine no longer lose words in a long dictation.** They now get at most half a minute at once. Before, Whisper dropped words past its own 30-second window, and Moonshine wrote nonsense past about half a minute. On the 12.6-minute test, Whisper base.en's errors went from 31% in 3-minute pieces to 17%, and Moonshine's from more errors than there were words to 17%. A long silence in the middle of a dictation isn't sent to the model, which could make up words for it.
+- **A dictation that reaches the limit finishes by itself.** It used to stop listening at 2:59 while the bar still said Listening, so anything said after that was lost without a word. Now the words said until then land in the box or terminal, and a note says the limit was reached.
+- **The phone keeps a long recording small.** It converts the sound to 16 kHz as it records. Fifteen minutes takes under 30 MB, where three minutes used to take over 70 MB before sending.
+
 ## [3.42.0] - 2026-12-18
 
 ### Added
@@ -2002,7 +2014,8 @@ curl -fsSL https://vibe-forge.net/install | bash
 
 The installer now installs the newest release rather than the latest commit.
 
-[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.42.0...HEAD
+[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.43.0...HEAD
+[3.43.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.43.0
 [3.42.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.42.0
 [3.41.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.41.0
 [3.40.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.40.1

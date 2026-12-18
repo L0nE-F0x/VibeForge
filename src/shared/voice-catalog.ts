@@ -4,6 +4,12 @@
 
 export type VoiceBackend = "whisper" | "sherpa";
 
+/**
+ * A dictation stops by itself after this long, in case a key-up never arrives: 15 minutes. The
+ * window then finishes it as if the key had been let go, and the phone page does the same.
+ */
+export const MAX_SECONDS = 15 * 60;
+
 /** What a downloaded file must be to be kept: its exact size and SHA-256, as Hugging Face lists them. */
 export interface PinnedFile {
   bytes: number;
@@ -319,6 +325,18 @@ export function modelSupportsLanguage(model: string, language: string): boolean 
   if (base.includes("canary-180m")) return (CANARY_FLASH_LANGUAGES as readonly string[]).includes(code);
   if (base.includes("parakeet-tdt") && base.includes("v3")) return (PARAKEET_V3_LANGUAGES as readonly string[]).includes(code);
   return true;
+}
+
+/**
+ * The longest stretch of a recording `model` is given at once. A longer recording is cut at its
+ * pauses (splitAtPauses) and each piece is turned into words in turn. Measured on 12.6 minutes of
+ * synthetic speech (2026-12-18): Whisper drops words past its own 30 s window (47 % of words wrong
+ * in one go, 31 % in 3-minute pieces, 17 % in 30 s pieces), Moonshine produces nonsense past about
+ * half a minute, and Parakeet stops with an error on the whole clip. Parakeet got the same
+ * words in 1-minute pieces as in 3-minute ones, with 1.6 GB of memory instead of 3.7 GB.
+ */
+export function pieceSeconds(model: string): number {
+  return fileBaseName(model).toLowerCase().includes("parakeet-tdt") ? 60 : 30;
 }
 
 /**

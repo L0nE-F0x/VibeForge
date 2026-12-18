@@ -2,7 +2,7 @@ import { Copy, Download, FolderOpen, Keyboard, Mic, Square, Volume2 } from "luci
 import { useRef, useState } from "react";
 import type { DownloadKind, VoiceSettings, VoiceStatus } from "../../shared/api.js";
 import { tildify } from "../../shared/text.js";
-import { isEnglishOnly, modelBackend, type ModelChoice } from "../../shared/voice-catalog.js";
+import { isEnglishOnly, MAX_SECONDS, modelBackend, type ModelChoice } from "../../shared/voice-catalog.js";
 import { call, useAgents, useAppInfo, useSettings } from "../api.js";
 import { coreText } from "../core-text.js";
 import { LANGUAGES, useT, type Key } from "../i18n/index.js";
@@ -192,7 +192,7 @@ export function VoiceCard() {
           />
         </Field>
 
-        <Field label={t("voice.try")} hint={<Rich text={t("voice.tryHint", { keys: dictateKeys })} />}>
+        <Field label={t("voice.try")} hint={<Rich text={t("voice.tryHint", { keys: dictateKeys, minutes: MAX_SECONDS / 60 })} />}>
           {status.ready ? <TryIt /> : <Chip tone="warn">{t("voice.notReady")}</Chip>}
         </Field>
       </div>
