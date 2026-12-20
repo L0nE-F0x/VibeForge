@@ -35,8 +35,8 @@ test("persists Skydive computer-use settings and stops an active Viby turn on Do
 
   // Switch Action pace to Fastest, then toggle both Skydive safety/highlight options off.
   await app.waitFor(
-    '(() => { const btn = [...document.querySelectorAll(".computer-use-card button")].find((el) => el.textContent?.trim() === "Fastest"); return Boolean(btn && !btn.disabled); })()',
-    { what: "Action pace buttons enabled in UI" },
+    '(() => { const card = document.querySelector(".computer-use-card"); const btn = card && [...card.querySelectorAll("button")].find((el) => el.textContent?.trim() === "Fastest"); return Boolean(btn && !btn.disabled && card.textContent?.includes("OCR:")); })()',
+    { what: "Action pace buttons enabled and readiness settled in UI" },
   );
   await app.click({ name: "Fastest" });
   await app.waitFor(async () => (await cu()).pace === "fastest", { what: "Action pace saved as fastest" });

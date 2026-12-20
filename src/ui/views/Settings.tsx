@@ -1,8 +1,8 @@
 import { Activity, ArrowDown, ArrowUp, AudioLines, Bell, Bug, Check, Compass, Cpu, Download, FolderOpen, HardDrive, Keyboard, Laptop, LifeBuoy, Lightbulb, MessagesSquare, Mic, Minus, MousePointerClick, PanelLeft, Palette as PaletteIcon, Pencil, Plus, RefreshCw, Save, Server, Settings as SettingsIcon, ShieldCheck, Power, Smartphone, SquareTerminal, Stethoscope, Trash2, Undo2, Volume2, X } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Engine, EngineRow, Settings } from "../../shared/api.js";
 import { joinArgs, splitArgs, tildify } from "../../shared/text.js";
-import { call, useActivity, useAppInfo, useEngines, useSettings, useSync, useUpdate } from "../api.js";
+import { call, useActivity, useAppInfo, useEngines, useSecurityStatus, useSettings, useSync, useUpdate } from "../api.js";
 import { Credit, environmentText, issueUrl, SHOW_SHORTCUTS_EVENT, useCopyDiagnostics } from "../components/Help.js";
 import { checkedAt, installText, showGoBack, showUpdate, updateStatus } from "../components/Update.js";
 import { LANGUAGES, systemLanguageName } from "../i18n/index.js";
@@ -163,11 +163,10 @@ export function SettingsView({ route }: { route: Extract<Route, { view: "setting
   const { active: privacyOn } = usePrivacy();
   const { withStepUp } = useStepUp();
   const body = useRef<HTMLDivElement>(null);
-  const layout = useRef<HTMLDivElement>(null);
-  const pinned = useRef<{ id: string; stop: () => void } | null>(null);
   const [here, setHere] = useState<string>(SETTINGS_SECTIONS[0].id);
   const { push } = useToast();
   const settings = useSettings();
+  const securityStatus = useSecurityStatus();
   const syncView = useSync().data;
   const engines = useEngines();
   const info = useAppInfo().data;
@@ -210,69 +209,18 @@ export function SettingsView({ route }: { route: Extract<Route, { view: "setting
     );
   };
 
-  const clearPinned = useCallback(() => {
-    pinned.current?.stop();
-    pinned.current = null;
-  }, []);
-  useEffect(() => clearPinned, [clearPinned]);
-
-  const jumpTo = useCallback((id: string, behavior: ScrollBehavior) => {
-    clearPinned();
-    const scroller = body.current;
-    const align = (how: ScrollBehavior) => {
-      const target = document.getElementById(sectionAnchor(id));
-      const box = body.current;
-      if (!target || !box) return;
-      const top = Math.max(0, target.offsetTop - 12);
-      if (how === "instant") box.scrollTop = top;
-      else box.scrollTo({ top, behavior: how });
-    };
-    align(behavior);
-    setHere(id);
-    if (!scroller) return;
-    const content = layout.current;
-    let lastTop = document.getElementById(sectionAnchor(id))?.offsetTop ?? 0;
-    const observer =
-      content && typeof ResizeObserver !== "undefined"
-        ? new ResizeObserver(() => {
-            const target = document.getElementById(sectionAnchor(id));
-            if (!target) return;
-            const nextTop = target.offsetTop;
-            if (nextTop === lastTop) return;
-            lastTop = nextTop;
-            align("instant");
-          })
-        : null;
-    if (content && observer) observer.observe(content);
-    const stop = () => {
-      clearTimeout(timer);
-      observer?.disconnect();
-      scroller.removeEventListener("wheel", cancel);
-      scroller.removeEventListener("touchstart", cancel);
-      scroller.removeEventListener("pointerdown", cancel);
-    };
-    const cancel = () => {
-      stop();
-      if (pinned.current?.stop === stop) pinned.current = null;
-    };
-    const timer = setTimeout(cancel, 1500);
-    scroller.addEventListener("wheel", cancel, { passive: true });
-    scroller.addEventListener("touchstart", cancel, { passive: true });
-    scroller.addEventListener("pointerdown", cancel, { passive: true });
-    pinned.current = { id, stop };
-  }, [clearPinned]);
-
-  // A link to a section (Ctrl+K, the rail's menu, voice) lands on it once, then the page is yours.
-  const ready = Boolean(current);
+  // Wait for security posture alongside settings so PosturePanel doesn't expand above lower sections after jump.
+  const ready = Boolean(current) && (securityStatus.loaded || Boolean(securityStatus.error));
   useEffect(() => {
     if (!ready || !route.section) return;
-    jumpTo(route.section, "instant");
+    const target = document.getElementById(sectionAnchor(route.section));
+    if (target && body.current) body.current.scrollTop = target.offsetTop - 12;
+    setHere(route.section);
     replace({ view: "settings" });
-  }, [ready, route.section, replace, jumpTo]);
+  }, [ready, route.section, replace]);
 
   // The section list follows the page: the last heading above the top third of the view.
   const follow = () => {
-    if (pinned.current) return;
     const scroller = body.current;
     if (!scroller) return;
     const line = scroller.getBoundingClientRect().top + scroller.clientHeight / 3;
@@ -285,10 +233,14 @@ export function SettingsView({ route }: { route: Extract<Route, { view: "setting
     if (scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 4) current = SETTINGS_SECTIONS[SETTINGS_SECTIONS.length - 1].id;
     setHere((prev) => (prev === current ? prev : current));
   };
-  const jump = (id: string) => jumpTo(id, "smooth");
+  const jump = (id: string) => {
+    const target = document.getElementById(sectionAnchor(id));
+    if (target && body.current) body.current.scrollTo({ top: target.offsetTop - 12, behavior: "smooth" });
+    setHere(id);
+  };
 
-  // Until settings are read: a stand-in page, or why they couldn't be, never a blank page.
-  if (!current) {
+  // Until settings and security posture are read: a stand-in page, or why settings couldn't be, never a blank page.
+  if (!ready || !current) {
     return (
       <div className="main" data-viby-off-limits>
         <div className="page-head">
@@ -314,7 +266,7 @@ export function SettingsView({ route }: { route: Extract<Route, { view: "setting
         </span>
       </div>
       <div className="page-body settings-body" ref={body} onScroll={follow}>
-        <div className="settings-layout" ref={layout}>
+        <div className="settings-layout">
         <nav className="settings-toc" aria-label={t("settings.sections")}>
           {SETTINGS_SECTIONS.map((section) => (
             <button key={section.id} type="button" aria-current={here === section.id ? "true" : undefined} onClick={() => jump(section.id)}>
