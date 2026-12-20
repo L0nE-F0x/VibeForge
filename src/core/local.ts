@@ -141,6 +141,17 @@ function routedContext(args: unknown): number | null {
   return null;
 }
 
+/**
+ * What a failed request to the local server says. A redirect is never followed (`redirect: "error"`):
+ * Local AI talks only to the address the person entered, never wherever that server points next.
+ */
+function fetchFailure(err: unknown): string {
+  const cause = err instanceof Error ? (err as Error & { cause?: unknown }).cause : undefined;
+  const why = `${err instanceof Error ? err.message : String(err)} ${cause instanceof Error ? cause.message : String(cause ?? "")}`;
+  if (/redirect/i.test(why)) return "The server answered with a redirect to another address, which Local AI doesn't follow. Enter the address it really answers on.";
+  return err instanceof Error ? err.message : String(err);
+}
+
 async function fetchJsonSafe(
   targetUrl: string,
   timeoutMs: number,
@@ -150,6 +161,7 @@ async function fetchJsonSafe(
     const res = await fetchFn(targetUrl, {
       method: "GET",
       headers: { accept: "application/json" },
+      redirect: "error",
       signal: AbortSignal.timeout(timeoutMs),
     });
     const serverHeader = res.headers.get("server") ?? "";
@@ -163,7 +175,7 @@ async function fetchJsonSafe(
       return { ok: false, status: res.status, data: null, serverHeader, error: "Invalid JSON response" };
     }
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = fetchFailure(err);
     const timeout = err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError");
     return {
       ok: false,
@@ -740,6 +752,8 @@ export async function runLocalBrain(req: LocalBrainRequest, fetchFn: typeof fetc
       method: "POST",
       headers: { "content-type": "application/json", accept: "text/event-stream, application/json" },
       body: JSON.stringify(payload),
+      // The conversation goes to the address entered in Settings → Local AI, and nowhere it redirects.
+      redirect: "error",
       signal: controller.signal,
     });
 
@@ -817,7 +831,7 @@ export async function runLocalBrain(req: LocalBrainRequest, fetchFn: typeof fetc
   } catch (err) {
     if (timedOut) return { code: null, stdout: "", stderr: "Timed out waiting for local server.", timedOut: true };
     if (req.signal.aborted) return { code: null, stdout: "", stderr: "", timedOut: false };
-    return { code: 1, stdout: "", stderr: err instanceof Error ? err.message : String(err), timedOut: false };
+    return { code: 1, stdout: "", stderr: fetchFailure(err), timedOut: false };
   } finally {
     clearTimeout(timer);
     req.signal.removeEventListener("abort", onParentAbort);

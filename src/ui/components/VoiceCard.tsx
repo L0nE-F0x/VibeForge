@@ -10,7 +10,7 @@ import { Rich } from "../i18n/Rich.js";
 import { useAction, useToast } from "../state.js";
 import { MicButton, useDictateKeys, useDictationTarget, useVoiceStatus } from "../voice.js";
 import { VoiceKeys } from "./VoiceKeys.js";
-import { Button, Chip, Field, Notice, Select, Toggle } from "./ui.js";
+import { Button, Chip, Field, Notice, Select, Toggle, type FieldControl } from "./ui.js";
 
 // Settings → Voice: speech-to-text, dictate keys and buttons, Viby's voice, and the desktop
 // keybinding that reaches VibeForge from anywhere.
@@ -35,7 +35,7 @@ function StatusRow({ ok, label, detail, children }: { ok: boolean; label: string
 }
 
 /** One catalog as a list to pick from and a Download button, with the progress of whatever is downloading. */
-function Downloads({ status, kind, items, hint }: { status: VoiceStatus; kind: DownloadKind; items: Array<{ id: string; mb: number; path: string | null; tip: string }>; hint: string }) {
+function Downloads({ status, kind, items, hint, id }: { status: VoiceStatus; kind: DownloadKind; items: Array<{ id: string; mb: number; path: string | null; tip: string }>; hint: string; id?: string }) {
   const t = useT();
   const [start] = useAction(async (id: string) => call("voice.download", kind, id), t("voice.downloadFailed"));
   const download = status.download;
@@ -45,7 +45,7 @@ function Downloads({ status, kind, items, hint }: { status: VoiceStatus; kind: D
   return (
     <div className="vstack" style={{ gap: 8 }}>
       <div className="hstack" style={{ gap: 6, maxWidth: 560 }}>
-        <Select value={picked} onChange={(event) => setPicked(event.target.value)} disabled={Boolean(download)}>
+        <Select id={id} value={picked} onChange={(event) => setPicked(event.target.value)} disabled={Boolean(download)}>
           {items.map((item) => (
             <option key={item.id} value={item.id}>
               {item.id} · {item.mb} MB · {item.tip}
@@ -81,6 +81,8 @@ function Downloads({ status, kind, items, hint }: { status: VoiceStatus; kind: D
     </div>
   );
 }
+// A Field labels its list like a plain Select.
+(Downloads as FieldControl).fieldName = "id";
 
 /** Dictate into a scratch line, to see how well the model does before trusting it with a prompt. */
 function TryIt() {
@@ -226,7 +228,7 @@ export function VoiceCard() {
           </Field>
           <Field label={t("voice.voice")} hint={t("voice.voiceHint")}>
             <div className="hstack" style={{ gap: 6 }}>
-              <Select value={status.voices.includes(voice.speaker) ? voice.speaker : ""} onChange={(event) => void patch({ speaker: event.target.value })} disabled={!status.voices.length}>
+              <Select value={status.voices.includes(voice.speaker) ? voice.speaker : ""} aria-label={t("voice.voice")} onChange={(event) => void patch({ speaker: event.target.value })} disabled={!status.voices.length}>
                 <option value="">{status.speaker && !status.voices.includes(voice.speaker) ? t("voice.voiceAutoNamed", { name: basename(status.speaker).replace(/\.onnx$/, "") }) : t("voice.voiceAuto")}</option>
                 {status.voices.map((file) => (
                   <option key={file} value={file}>

@@ -1,5 +1,6 @@
 # Weekly update pull requests: one for the npm minor and patch versions, one for the GitHub
-# Actions pins (ci.yml and release.yml pin each action to a commit). A new major version comes on
+# Actions pins (every workflow pins each action to a commit), and one for the Android widget's
+# Gradle plugins and libraries (android-widget/). A new major version comes on
 # its own, since each needs its own look, except Vite's and Vitest's, which only work as a set. A
 # version has to be a week old first, so a bad publish is usually caught and pulled before it gets here.
 version: 2
@@ -36,3 +37,16 @@ updates:
         patterns: ["*"]
     commit-message:
       prefix: ci
+
+  - package-ecosystem: gradle
+    directory: /android-widget
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      widget:
+        patterns: ["*"]
+        update-types: [minor, patch]
+    commit-message:
+      prefix: chore(widget)

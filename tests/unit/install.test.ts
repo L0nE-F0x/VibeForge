@@ -627,6 +627,56 @@ describe("the installer with ready-made builds", () => {
     expect(fs.existsSync(path.join(foreign, "keep"))).toBe(true);
   });
 
+  it("refuses --purge-app on a git repository or an Electron project that isn't VibeForge, and asks first on a terminal before removing a checkout", () => {
+    const purgeHome = path.join(dir, "home-purge-guard");
+    fs.mkdirSync(purgeHome, { recursive: true });
+    const folder = (name: string, files: Record<string, string>) => {
+      const at = path.join(dir, "purge-guard", name);
+      for (const [file, text] of Object.entries(files)) {
+        fs.mkdirSync(path.dirname(path.join(at, file)), { recursive: true });
+        fs.writeFileSync(path.join(at, file), text);
+      }
+      return at;
+    };
+    // A home folder kept as a dotfiles repository, set as VIBEFORGE_HOME by mistake; someone's own
+    // app; an Electron project built with vite-plugin-electron, which also writes dist-electron/main.js.
+    const dotfiles = folder("dotfiles", { ".git/HEAD": "ref: refs/heads/main\n", ".bashrc": "alias ll='ls -l'\n" });
+    const otherRepo = folder("other-repo", { ".git/HEAD": "ref: refs/heads/main\n", "package.json": JSON.stringify({ name: "not-vibeforge", version: "1.0.0" }) });
+    const electronApp = folder("electron-app", { "package.json": JSON.stringify({ name: "my-electron-app" }), "dist-electron/main.js": "" });
+    for (const target of [dotfiles, otherRepo, electronApp]) {
+      const refused = install(["--purge-app"], { home: purgeHome, env: { VIBEFORGE_HOME: target } });
+      expect(refused.status, target).not.toBe(0);
+      expect(refused.out).toContain("is not a VibeForge copy. Refusing to remove it.");
+      expect(fs.existsSync(path.join(target, "package.json")) || fs.existsSync(path.join(target, ".bashrc")), target).toBe(true);
+    }
+
+    // A git checkout of VibeForge (an install from before versions/) goes, without a question when
+    // there is no terminal to ask in (piped from curl)...
+    const checkout = () => folder(`checkout-${crypto.randomUUID()}`, { ".git/HEAD": "ref: refs/heads/main\n", "package.json": `{\n  "name": "vibeforge",\n  "version": "3.7.0"\n}\n` });
+    const piped = checkout();
+    const removed = install(["--purge-app"], { home: purgeHome, env: { VIBEFORGE_HOME: piped } });
+    expect(removed.status, removed.out).toBe(0);
+    expect(fs.existsSync(piped)).toBe(false);
+
+    // ...and on a terminal only once the person says yes.
+    const onTerminal = (target: string, answer: string) =>
+      spawnSync("script", ["-qec", `bash '${path.join(repo, "scripts", "install.sh")}' --purge-app`, "/dev/null"], {
+        encoding: "utf8",
+        input: `${answer}\n`,
+        timeout: 20_000,
+        env: { HOME: purgeHome, PATH: `${stubs}:/usr/bin:/bin`, VIBEFORGE_HOME: target, TERM: "dumb" },
+      });
+    const kept = checkout();
+    const no = onTerminal(kept, "n");
+    expect(`${no.stdout}${no.stderr}`).toContain("is a git checkout of VibeForge: anything in it that is not pushed goes too. Remove it? [y/N]");
+    expect(`${no.stdout}${no.stderr}`).toContain("Nothing was removed.");
+    expect(fs.existsSync(path.join(kept, ".git"))).toBe(true);
+    const gone = checkout();
+    const yes = onTerminal(gone, "y");
+    expect(`${yes.stdout}${yes.stderr}`).toContain("Removed the app files");
+    expect(fs.existsSync(gone)).toBe(false);
+  });
+
   it("tailors missing-package hints to apt-get on Debian/Ubuntu systems without pacman", () => {
     const aptHome = path.join(dir, "home-apt");
     const aptBin = path.join(dir, "apt-bin");

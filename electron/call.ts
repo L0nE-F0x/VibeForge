@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { answerTo, CALL_SILENCE_MS, callWord, echoMatch, phantom, joinSpeech, unfinishedSpeech, quickNav, speechBegan, spokenAnswer, spokenWord, TALK_OVER_MS, waitingPlan } from "../src/core/call.js";
+import { answerTo, CALL_SILENCE_MS, callWord, echoMatch, phantom, joinSpeech, unfinishedSpeech, quickNav, speechBegan, spokenAnswer, spokenGo, spokenWord, TALK_OVER_MS, waitingPlan } from "../src/core/call.js";
 import { describeError, type LogFile } from "../src/core/log.js";
 import type { MainText } from "../src/core/main-text.js";
 import { orchestratorVoiceWords } from "../src/core/orchestrator.js";
@@ -8,6 +8,7 @@ import type { TeamService } from "../src/core/team-service.js";
 import type { TalkOver } from "../src/core/types.js";
 import type { CallPhase, CallState } from "../src/shared/api.js";
 import { CONFIRMED_KEY, type Looking, type VibyWord } from "../src/shared/orchestrator.js";
+import { classifyPlanRisk } from "../src/shared/orchestrator-risk.js";
 import { BYTES_PER_SECOND } from "../src/core/voice.js";
 import { vocabularyPrompt } from "../src/shared/dictation.js";
 import type { Speaker } from "./speech.js";
@@ -777,6 +778,30 @@ export class Call {
       // Only asked Viby to stop talking, which talking over it did; or answered a plan that isn't there.
       if (word === "hush" || (over && word && !plan)) return;
       if (plan && word === "go") {
+        const binding = spokenGo(plan, text, { over: Boolean(over), began: speechBegan(heardAt, dictation.seconds, silenceMs) });
+        if (binding === "again") {
+          // Begun before this card was up, or a "mhm" said over Viby: it wasn't a go to this plan (M-19).
+          this.opts.log.info("Call: a go begun before the plan was shown, or a backchannel over Viby, not taken");
+          await this.say(this.opts.words.say("call.goAgain"));
+          return;
+        }
+        if (binding === "check") {
+          // Only a "mhm" or an "okay": Viby decides as the box does, with what is here now. A plan
+          // with a risky step keeps waiting for a go said on purpose.
+          const held = this.opts.words.say(CONFIRMED_KEY.risky);
+          if (service.orchestratorQuickAct) {
+            const acted = await service.orchestratorQuickAct(text, this.opts.looking(), { going: this.opts.words.say("call.going"), held, cancelled: this.opts.words.say("call.cancelled") });
+            if (!live() || !sameInput()) return;
+            if (acted.handled) {
+              if (acted.reply) await this.say(acted.reply);
+              return;
+            }
+          }
+          if (classifyPlanRisk(plan.steps ?? [], null) === "high") {
+            await this.say(held);
+            return;
+          }
+        }
         // The plan runs on its card as if Go were pressed; a step that fails says so there.
         void service.orchestratorRun(plan.id).catch((error: unknown) => this.opts.log.warn(`Call: the plan did not run: ${describeError(error)}`));
         await this.say(this.opts.words.say("call.going"));

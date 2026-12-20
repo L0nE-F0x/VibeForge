@@ -36,7 +36,7 @@ import { cleanModel, effortForModel, plannerEfforts, modelOwnEffort, type Planne
 import { LOCAL_ENGINE_ID, isLocalConfigured, vibyLocalModel, vibyPlannerPatch } from "../../shared/local.js";
 import { brainKind, CONFIRMED_KEY, isAside, plannerChoices, plannerFor } from "../../shared/orchestrator.js";
 import { call, useEngines, useLive, useOrchestrator, useSettings, useWorkspaces } from "../api.js";
-import { CallButton, CallMeterCells, callMood, LiveVibySprite, useCall, useCallToggle, useUnreadSaid, workingLineText } from "../call.js";
+import { CallButton, CallMeterCells, callMood, LiveVibySprite, useCall, useCallControl, useCallToggle, useUnreadSaid, workingLineText } from "../call.js";
 import { useAntigravityPlannerCheck } from "../components/AntigravityNote.js";
 import { VibySprite } from "../components/Pixel.js";
 import { tipProps } from "../components/Tooltip.js";
@@ -55,6 +55,7 @@ import { MemoryButton, RemoteButton, RunningPill, ThreadsButton, VibyMemorySheet
 import { ReactionRow } from "./orchestrator/Reactions.js";
 import { ReminderButton } from "./orchestrator/Reminders.js";
 import { isCodingCli, LeaveBar } from "./orchestrator/shared.js";
+import { useShownBranch, useShownText } from "../privacy.js";
 import { ATTACH_VIBY_IMAGE_EVENT, hasQueuedVibyAttachments, VibyComposer } from "./orchestrator/VibyComposer.js";
 
 // Viby: a voice-call-first panel where the call is the whole panel, words land live as spoken,
@@ -261,7 +262,7 @@ export function OrchestratorView() {
   );
 
   return (
-    <div className={`view viby-view${callState.on ? " in-call" : ""}`}>
+    <div className={`view viby-view${callState.on ? " in-call" : ""}`} data-viby-off-limits>
       <div className="viby-top">
         <PlannerModelLabel engineId={engineId} locked={callState.on} />
         <span className="grow" />
@@ -302,8 +303,8 @@ export function OrchestratorView() {
             <div className="hstack wrap" style={{ gap: 8 }}>
               <span className="grow">
                 {t("orch.localSmallContext", {
-                  ctx: view.localContextWarning.contextLength.toLocaleString(),
-                  needed: view.localContextWarning.neededTokens.toLocaleString(),
+                  ctx: view.localContextWarning.contextLength.toLocaleString(t.language),
+                  needed: view.localContextWarning.neededTokens.toLocaleString(t.language),
                 })}
               </span>
               <Button size="sm" onClick={() => go({ view: "settings", section: "local" })}>
@@ -516,8 +517,8 @@ export function OrchestratorBar({ onClose }: { onClose: () => void }) {
               <div className="hstack wrap" style={{ gap: 8 }}>
                 <span className="grow">
                   {t("orch.localSmallContext", {
-                    ctx: view.localContextWarning.contextLength.toLocaleString(),
-                    needed: view.localContextWarning.neededTokens.toLocaleString(),
+                    ctx: view.localContextWarning.contextLength.toLocaleString(t.language),
+                    needed: view.localContextWarning.neededTokens.toLocaleString(t.language),
                   })}
                 </span>
                 <Button
@@ -900,6 +901,8 @@ function LiveCallDock({
   onToggleTyping: () => void;
 }) {
   const t = useT();
+  const shownText = useShownText();
+  const control = useCallControl();
   const mood = callMood(callState);
   const muted = Boolean(callState.muted);
   // The call bar is hidden in this tab, so a line nobody read aloud (an error above all) shows here.
@@ -909,7 +912,7 @@ function LiveCallDock({
       ? t("call.state.speaking")
       : mood === "thinking"
         ? activity?.label
-          ? workingLineText(activity, t)
+          ? shownText(workingLineText(activity, t))
           : t("call.state.thinking")
         : muted
           ? t("call.muted")
@@ -926,22 +929,22 @@ function LiveCallDock({
         {(mood === "speaking" || mood === "thinking") && callState.talkOver && !muted && (
           <span className="faint small truncate">{t("call.talkOverHint")}</span>
         )}
-        {callState.phase === "listening" && unread && <span className="faint small truncate">{callState.said}</span>}
+        {callState.phase === "listening" && unread && <span className="faint small truncate">{shownText(callState.said)}</span>}
         <span className="grow" />
         {callState.phase === "thinking" && (
-          <Button size="sm" variant="ghost" icon={Square} onClick={() => void call("orchestrator.stopThinking")}>
+          <Button size="sm" variant="ghost" icon={Square} onClick={() => control("orchestrator.stopThinking")}>
             {t("orch.stop")}
           </Button>
         )}
         {callState.phase === "speaking" && (
-          <Button size="sm" variant="ghost" icon={Square} onClick={() => void call("voice.silence")}>
+          <Button size="sm" variant="ghost" icon={Square} onClick={() => control("voice.silence")}>
             {t("voice.silence")}
           </Button>
         )}
-        <Button size="sm" variant={muted ? "primary" : "ghost"} icon={muted ? Mic : MicOff} onClick={() => void call("call.mute")}>
+        <Button size="sm" variant={muted ? "primary" : "ghost"} icon={muted ? Mic : MicOff} onClick={() => control("call.mute")}>
           {muted ? t("call.unmute") : t("call.mute")}
         </Button>
-        <Button size="sm" variant="danger" icon={PhoneOff} tip={t("call.hangUpTip")} onClick={() => void call("call.stop")}>
+        <Button size="sm" variant="danger" icon={PhoneOff} tip={t("call.hangUpTip")} onClick={() => control("call.stop")}>
           {t("call.hangUp")}
         </Button>
         <Button size="sm" variant="ghost" icon={Keyboard} pressed={typingOpen} tip={t("orch.typeToggle")} onClick={onToggleTyping} />
@@ -977,6 +980,7 @@ function ConversationStream({
   compact?: boolean;
 }) {
   const t = useT();
+  const shownText = useShownText();
   const { go } = useNav();
   const engines = useEngines().data ?? [];
   const workspaces = useWorkspaces().data?.workspaces ?? [];
@@ -1127,7 +1131,7 @@ function ConversationStream({
               <span className="orch-said">
                 {callState.liveHeard ? (
                   <>
-                    {callState.liveHeard}
+                    {shownText(callState.liveHeard)}
                     <i className="viby-caret" aria-hidden />
                   </>
                 ) : (
@@ -1147,7 +1151,7 @@ function ConversationStream({
               </span>
               <div className="viby-work-line grow">
                 <Spinner />
-                <span className="truncate">{workingLineText(view.activity, t)}</span>
+                <span className="truncate">{shownText(workingLineText(view.activity, t))}</span>
                 <ElapsedTimer active />
               </div>
               <Button size="sm" variant="ghost" icon={Square} onClick={() => void stop()}>
@@ -1247,12 +1251,17 @@ const TurnView = memo(function TurnView({
   revealLive: boolean;
 }) {
   const t = useT();
+  // Stop ends a plan being carried out too, not only the thinking before it.
+  const [stopPlan, stopping] = useAction(async () => call("orchestrator.stopThinking"), t("orch.failed"));
+  // Streamer Mode: what was said either way can name folders, keys or addresses.
+  const shownText = useShownText();
+  const shownBranch = useShownBranch();
 
   if (turn.from === "you") {
     return (
       <div className="orch-turn from-you">
         {turn.images && turn.images.length > 0 && <TurnImages images={turn.images} />}
-        {turn.text && <span className="orch-said">{turn.text}</span>}
+        {turn.text && <span className="orch-said">{shownText(turn.text)}</span>}
       </div>
     );
   }
@@ -1265,7 +1274,7 @@ const TurnView = memo(function TurnView({
   const runningStep = running ? turn.steps?.find((step) => step.state === "running") : undefined;
   const progress = running ? runningPlanProgress(turn.steps) : null;
   const stepActivity: OrchestratorActivity | null =
-    activity ?? (runningStep ? { kind: runningStep.kind, label: runningStep.name || runningStep.branch || runningStep.asked || "" } : null);
+    activity ?? (runningStep ? { kind: runningStep.kind, label: runningStep.name || shownBranch(runningStep.branch) || runningStep.asked || "" } : null);
 
   return (
     <div className="orch-turn from-vibeforge">
@@ -1276,10 +1285,10 @@ const TurnView = memo(function TurnView({
         {turn.problem ? (
           <span className="orch-problem-text">
             <CircleAlert size={13} /> {t(PROBLEM_KEY[turn.problem], { engine: engineLabel })}
-            {turn.detail && <span className="orch-detail mono">{turn.detail}</span>}
+            {turn.detail && <span className="orch-detail mono">{shownText(turn.detail)}</span>}
           </span>
         ) : (
-          turn.text && <SpokenText text={turn.confirmed ? t(CONFIRMED_KEY[turn.confirmed]) : turn.text} active={revealLive} callState={callState} />
+          turn.text && <SpokenText text={turn.confirmed ? t(CONFIRMED_KEY[turn.confirmed]) : shownText(turn.text)} active={revealLive} callState={callState} />
         )}
         {running && (
           <div className="viby-work-line">
@@ -1289,8 +1298,11 @@ const TurnView = memo(function TurnView({
                 {progress.current}/{progress.total}
               </span>
             )}
-            <span className="truncate">{workingLineText(stepActivity, t)}</span>
+            <span className="truncate">{shownText(workingLineText(stepActivity, t))}</span>
             <ElapsedTimer active />
+            <Button size="sm" variant="ghost" icon={Square} busy={stopping} onClick={() => void stopPlan()}>
+              {t("orch.stop")}
+            </Button>
           </div>
         )}
         <TurnChips turn={turn} />

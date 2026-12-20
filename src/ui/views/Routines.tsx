@@ -1,10 +1,10 @@
 import { AlertTriangle, CalendarClock, ChevronDown, ChevronRight, GitBranch, GitMerge, History, Hourglass, MessageCircleQuestion, Pause, Pencil, Play, Plus, Power, Save, Trash2, X } from "lucide-react";
 import { useEffect, useState } from "react";
-import type { Agent, RoutineView, Schedule, SchedulePreview } from "../../shared/api.js";
+import type { Agent, RoutineInput, RoutineView, Schedule, SchedulePreview } from "../../shared/api.js";
 import { fireTime } from "../../shared/text.js";
 import { call, useAgents, useAppInfo, useRoutines } from "../api.js";
 import { applyToast } from "../apply-note.js";
-import { forgetDraft, readDraft, seedDraft, useDraftState } from "../drafts.js";
+import { forgetDraft, readDraft, seedDraft, useDraftEdits, type EditRules } from "../drafts.js";
 import { Welcome, WelcomeList, WelcomeRow } from "../components/Welcome.js";
 import { Avatar, Button, Chip, Field, Input, Notice, PageSub, runOutcome, SecretNote, Segmented, Select, Sheet, Spinner, StatusChip, TextArea, TimeAgo, Toggle } from "../components/ui.js";
 import { useNarrowStage, ViewTitle } from "../components/SidePanel.js";
@@ -13,7 +13,7 @@ import { Rich } from "../i18n/Rich.js";
 import { activeFilterLabels, ListBar, NoMatch, PickMark, useList, type ListLabels, type ListRules } from "../components/ListTools.js";
 import { matchesQuery, nameOrder, runWentWrong, timeOf, type ListSpec } from "../list-view.js";
 import { deleteEach, useAction, useConfirm, useDeleted, useDeletedMany, useNav, useToast, type Route } from "../state.js";
-import { useSaveShortcut } from "./Agents.js";
+import { RestoredNote, useSaveShortcut } from "./Agents.js";
 import { useT, type Key, type Translator } from "../i18n/index.js";
 import { coreText } from "../core-text.js";
 import { writerNames } from "../components/Occupancy.js";
@@ -86,8 +86,18 @@ export function RoutinesView({ route }: { route: Extract<Route, { view: "routine
   const [busyCopy, setBusyCopy] = useState<string | null>(null);
   const list = routines.data ?? [];
 
+  // Routines being started: Run now (and Start anyway) wait until the first click has gone through,
+  // so a double click doesn't start the same routine twice.
+  const [starting, setStarting] = useState<ReadonlySet<string>>(() => new Set());
   const [runNow] = useAction(async (routine: RoutineView, now: boolean = false) => {
-    const result = await call("routines.runNow", routine.id, undefined, now);
+    setStarting((prev) => new Set(prev).add(routine.id));
+    const result = await call("routines.runNow", routine.id, undefined, now).finally(() =>
+      setStarting((prev) => {
+        const next = new Set(prev);
+        next.delete(routine.id);
+        return next;
+      }),
+    );
     if ("queued" in result) push("info", t("turns.queued", { names: result.behind.join(", ") }), t("turns.queuedBody"));
     else push("success", t("routines.started", { name: routine.name }), t("routines.startedBody"));
     return result;
@@ -111,7 +121,7 @@ export function RoutinesView({ route }: { route: Extract<Route, { view: "routine
     setBusyCopy(`apply:${routine.id}`);
     try {
       const result = await call("routines.applyCopy", routine.id);
-      const toast = applyToast(t, result, routine.workspaceName ?? routine.copy?.repo ?? "", home);
+      const toast = applyToast(t, result, routine.workspaceName ?? shownPath(routine.copy?.repo ?? ""), home, privateMode);
       push(toast.tone, toast.title, toast.body);
     } finally {
       setBusyCopy(null);
@@ -238,7 +248,7 @@ export function RoutinesView({ route }: { route: Extract<Route, { view: "routine
             {t("routines.lastRun")}
           </Button>
         )}
-        <Button size="sm" icon={Play} disabled={routine.stillRunning || Boolean(routine.waiting)} onClick={() => void runNow(routine)}>
+        <Button size="sm" icon={Play} busy={starting.has(routine.id)} disabled={starting.has(routine.id) || routine.stillRunning || Boolean(routine.waiting)} onClick={() => void runNow(routine)}>
           {t("routines.runNow")}
         </Button>
       </div>
@@ -278,7 +288,7 @@ export function RoutinesView({ route }: { route: Extract<Route, { view: "routine
         </div>
       )}
       {routine.copy && routine.copyOwned && (
-        <div style={{ marginTop: 10 }}>
+        <div style={{ marginTop: 10 }} data-viby-off-limits>
           <Notice tone="accent" icon={GitBranch}>
             <div className="hstack wrap">
               <span className="grow">
@@ -303,7 +313,7 @@ export function RoutinesView({ route }: { route: Extract<Route, { view: "routine
           <Notice tone="accent" icon={Hourglass}>
             <div className="hstack wrap">
               <span className="grow">{t("turns.routineWaiting", { names: writerNames(routine.waiting.behind, agents) || t("turns.someone") })}</span>
-              <Button size="sm" icon={Play} tip={t("turns.anywayTip")} onClick={() => void runNow(routine, true)}>
+              <Button size="sm" icon={Play} tip={t("turns.anywayTip")} busy={starting.has(routine.id)} disabled={starting.has(routine.id)} onClick={() => void runNow(routine, true)}>
                 {t("turns.anyway")}
               </Button>
               <Button size="sm" variant="ghost" icon={X} onClick={() => void stopWaiting(routine)}>
@@ -481,7 +491,7 @@ export function RoutinesView({ route }: { route: Extract<Route, { view: "routine
                           <div className="routine-actions">
                             {/* Named where the table has room for it; an icon with a tooltip where it hasn't. */}
                             <Button size="sm" variant="ghost" icon={Play} tip={t("routines.runNow")} aria-label={`${t("routines.runNow")} · ${routine.name}`}
-                              disabled={routine.stillRunning || Boolean(routine.waiting)} onClick={() => void runNow(routine)}>
+                              disabled={starting.has(routine.id) || routine.stillRunning || Boolean(routine.waiting)} onClick={() => void runNow(routine)}>
                               <span className="routine-action-label" aria-hidden>{t("routines.runNow")}</span>
                             </Button>
                             <Button size="sm" variant="ghost" icon={routine.enabled ? Pause : Power} tip={pause}
@@ -504,7 +514,8 @@ export function RoutinesView({ route }: { route: Extract<Route, { view: "routine
           {narrow && view.shown.length > 0 && !current && !selection.selecting && <RoutinesWelcome routines={list} agents={agents} onNew={startNew} onIdea={startFrom} below />}
         </div>
       </div>
-      {editing && <RoutineEditor routine={editing === "new" ? null : editing} onClose={() => setEditing(null)} onSaved={(routineId) => {
+      {/* The routine as it is now, so a Pause or an edit made meanwhile shows in the open editor. */}
+      {editing && <RoutineEditor routine={editing === "new" ? null : (list.find((item) => item.id === editing.id) ?? editing)} onClose={() => setEditing(null)} onSaved={(routineId) => {
         replace({ view: "routines", routineId });
         setReveal(routineId);
       }} />}
@@ -589,6 +600,41 @@ function RoutinesWelcome({
   );
 }
 
+/** What a routine's editor holds: the routine as the form shows it. */
+type RoutineFields = ReturnType<typeof blankRoutine>;
+
+/** The routine as its form shows it. */
+function routineFields(routine: RoutineView, blank: RoutineFields): RoutineFields {
+  return {
+    name: routine.name,
+    agentId: routine.agentId ?? blank.agentId,
+    schedule: routine.schedule,
+    prompt: routine.prompt,
+    notify: routine.notify,
+    enabled: routine.enabled,
+    timeoutMinutes: routine.timeoutMinutes,
+    isolated: routine.isolated ?? false,
+    shareCheckout: routine.shareCheckout ?? false,
+  };
+}
+
+/** Name and prompt count as changed the way the core keeps them (trimmed), or a stray space would keep a draft. */
+const ROUTINE_RULES: EditRules<RoutineFields> = {
+  name: (value, saved) => value.trim() !== saved,
+  prompt: (value, saved) => value.trimEnd() !== saved,
+};
+
+/**
+ * As `routines.save` takes it. A new routine sends everything. One that exists sends what the core
+ * always asks for (name, agent, schedule, prompt, as the form shows them) and, of the rest, only what
+ * was changed: a Pause from the list or Viby's edit meanwhile stays as it is.
+ */
+export function routineInput(id: string | undefined, fields: RoutineFields, changed: Partial<RoutineFields>): RoutineInput {
+  const { name, agentId, schedule, prompt } = fields;
+  if (!id) return { ...fields };
+  return { ...changed, id, name, agentId, schedule, prompt };
+}
+
 function RoutineEditor({ routine, onClose, onSaved }: { routine: RoutineView | null; onClose: () => void; onSaved: (id: string) => void }) {
   const t = useT();
   const { push } = useToast();
@@ -596,35 +642,21 @@ function RoutineEditor({ routine, onClose, onSaved }: { routine: RoutineView | n
   // Esc or the close button puts an unsaved edit aside for next time; Cancel throws it away.
   const draftKey = routine ? `routine:${routine.id}` : NEW_ROUTINE_DRAFT;
   const blank = blankRoutine(agents);
-  const [form, setForm, discard] = useDraftState(
-    draftKey,
-    routine
-      ? {
-          name: routine.name,
-          agentId: routine.agentId ?? blank.agentId,
-          schedule: routine.schedule,
-          prompt: routine.prompt,
-          notify: routine.notify,
-          enabled: routine.enabled,
-          timeoutMinutes: routine.timeoutMinutes,
-          isolated: routine.isolated ?? false,
-          shareCheckout: routine.shareCheckout ?? false,
-        }
-      : blank,
-  );
-  const { name, agentId, schedule, prompt, notify, enabled } = form;
+  // Only what is changed is held, over the routine as it is now (see useDraftEdits).
+  const form = useDraftEdits<RoutineFields>(draftKey, routine ? routineFields(routine, blank) : blank, ROUTINE_RULES);
+  const { name, agentId, schedule, prompt, notify, enabled } = form.fields;
   // Drafts kept before 2.0 / 3.16 have neither `shareCheckout` nor `timeoutMinutes` / `isolated`.
-  const timeoutMinutes = form.timeoutMinutes === undefined ? 120 : form.timeoutMinutes;
-  const isolated = form.isolated ?? false;
-  const shareCheckout = form.shareCheckout ?? false;
-  const setName = (next: string) => setForm((prev) => ({ ...prev, name: next }));
-  const setAgentId = (next: string) => setForm((prev) => ({ ...prev, agentId: next }));
-  const setSchedule = (next: Schedule) => setForm((prev) => ({ ...prev, schedule: next }));
-  const setPrompt = (next: string) => setForm((prev) => ({ ...prev, prompt: next }));
-  const setNotify = (next: boolean) => setForm((prev) => ({ ...prev, notify: next }));
-  const setEnabled = (next: boolean) => setForm((prev) => ({ ...prev, enabled: next }));
-  const setTimeoutMinutes = (next: number | null) => setForm((prev) => ({ ...prev, timeoutMinutes: next }));
-  const setIsolated = (next: boolean) => setForm((prev) => ({ ...prev, isolated: next }));
+  const timeoutMinutes = form.fields.timeoutMinutes === undefined ? 120 : form.fields.timeoutMinutes;
+  const isolated = form.fields.isolated ?? false;
+  const shareCheckout = form.fields.shareCheckout ?? false;
+  const setName = (next: string) => form.set({ name: next });
+  const setAgentId = (next: string) => form.set({ agentId: next });
+  const setSchedule = (next: Schedule) => form.set({ schedule: next });
+  const setPrompt = (next: string) => form.set({ prompt: next });
+  const setNotify = (next: boolean) => form.set({ notify: next });
+  const setEnabled = (next: boolean) => form.set({ enabled: next });
+  const setTimeoutMinutes = (next: number | null) => form.set({ timeoutMinutes: next });
+  const setIsolated = (next: boolean) => form.set({ isolated: next });
   // Only the preview for the current input can enable Save or show a validation error.
   const [checked, setChecked] = useState<{ schedule: Schedule; result: SchedulePreview | null }>();
   const preview = checked?.schedule === schedule ? checked.result : undefined;
@@ -646,7 +678,7 @@ function RoutineEditor({ routine, onClose, onSaved }: { routine: RoutineView | n
   }, [schedule, retry]);
 
   const [save, saving] = useAction(async () => {
-    const saved = await call("routines.save", { id: routine?.id, name, agentId, schedule, prompt, notify, enabled, timeoutMinutes, isolated, shareCheckout });
+    const saved = await call("routines.save", routineInput(routine?.id, { ...form.fields, timeoutMinutes, isolated, shareCheckout }, form.changed));
     forgetDraft(draftKey);
     onSaved(saved.id);
     push("success", routine ? t("routines.saved") : t("routines.created"), preview?.next[0] ? t("routines.nextToast", { time: fireTime(preview.next[0], t.language) }) : undefined);
@@ -663,6 +695,13 @@ function RoutineEditor({ routine, onClose, onSaved }: { routine: RoutineView | n
         <Button variant="ghost" size="sm" icon={X} tip={t("common.close")} kbd={shortcutKeys("overlay.close")} onClick={onClose} />
       </div>
       <div className="page-body vstack" style={{ gap: 16 }}>
+        {/* Left from an earlier visit: shown first, and saved only once the person says so. */}
+        {routine && form.restored && (
+          <RestoredNote text={t("routines.restoredNote")} saving={saving} canSave={ready && !saving} onSave={() => {
+            form.keep();
+            void save();
+          }} onDiscard={form.discard} />
+        )}
         <div className="form-grid">
           <Field label={t("common.name")}>
             <Input autoFocus={!routine} value={name} placeholder={t("routines.namePlaceholder")} onChange={(event) => setName(event.target.value)} />
@@ -768,7 +807,7 @@ function RoutineEditor({ routine, onClose, onSaved }: { routine: RoutineView | n
         </Field>
         {!isolated && (
           <Field hint={t("turns.takeTurnsHint")}>
-            <Toggle checked={!shareCheckout} onChange={(on) => setForm((prev) => ({ ...prev, shareCheckout: !on }))} label={t("turns.takeTurns")} />
+            <Toggle checked={!shareCheckout} onChange={(on) => form.set({ shareCheckout: !on })} label={t("turns.takeTurns")} />
           </Field>
         )}
       </div>
@@ -777,7 +816,7 @@ function RoutineEditor({ routine, onClose, onSaved }: { routine: RoutineView | n
         <Button
           variant="ghost"
           onClick={() => {
-            discard();
+            form.discard();
             onClose();
           }}
         >

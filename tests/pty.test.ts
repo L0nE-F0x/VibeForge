@@ -151,8 +151,18 @@ async function startHost(runtime?: { command: string; env: NodeJS.ProcessEnv }):
   return host;
 }
 
+/** Processes a test let go of on purpose (a host whose parent it killed): gone after it, whatever happened. */
+const strays: number[] = [];
+
 afterEach(async () => {
   await Promise.all(hosts.splice(0).map((host) => host.close()));
+  for (const pid of strays.splice(0)) {
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {
+      /* gone, as it should be */
+    }
+  }
 });
 
 function tempDir(): string {
@@ -575,6 +585,149 @@ describe("pty host", () => {
     expect(host.exitOf(pty)).toBeDefined();
     expect(fs.readFileSync(path.join(dir, "transcript.txt"), "utf8")).toContain("HUP-42");
   });
+
+  it("keeps the end of a long line the cursor waits after when the pane shrinks (M-13)", async () => {
+    const host = await startHost();
+    const text =
+      "Review notes on the changes in /tmp/a-rather-long-scratch-folder/data/worktrees/update-three-files-8b2557 (paths are from the top of its git repository): - src/app.ts:1 (`export const count = 2;`) Check count value.";
+    // A CLI waiting with its cursor right after a long wrapped line, as one does below its answer.
+    const argv = ["/bin/bash", "--norc", "--noprofile", "-c", `printf 'Standing by.\\r\\n%s' '${text}'; sleep 30`];
+    const pty = String((await host.request({ op: "spawn", cwd: tempDir(), argv, cols: 100, rows: 30 })).ptyId);
+    await host.until(async () => String((await host.request({ op: "snapshot", ptyId: pty })).plain).includes("Check count value."));
+    for (const cols of [91, 60]) {
+      await host.request({ op: "resize", ptyId: pty, cols, rows: 30 });
+      const snap = await host.request({ op: "snapshot", ptyId: pty });
+      expect(snap.cols).toBe(cols);
+      // Every character is still there, the wrapped rows read back as the one line.
+      expect(String(snap.plain)).toContain(text);
+    }
+    await host.request({ op: "kill", ptyId: pty });
+  });
+
+  it("keeps sizes a terminal can sensibly be", async () => {
+    const host = await startHost();
+    const pty = String((await host.request({ op: "spawn", cwd: tempDir(), argv: ["/bin/sh", "-c", "sleep 30"], cols: 100_000, rows: 1e9 })).ptyId);
+    expect(await host.request({ op: "snapshot", ptyId: pty })).toMatchObject({ cols: 1000, rows: 500 });
+    await host.request({ op: "resize", ptyId: pty, cols: 1e12, rows: -4 });
+    expect(await host.request({ op: "snapshot", ptyId: pty })).toMatchObject({ cols: 1000, rows: 2 });
+    await host.request({ op: "kill", ptyId: pty });
+  });
+
+  it("shows a pane that opens just after its terminal ended what it printed (L-51)", async () => {
+    const host = await startHost();
+    const pty = String((await host.request({ op: "spawn", cwd: tempDir(), argv: ["/bin/bash", "--norc", "--noprofile", "-c", "echo err-$((40+2)); exit 3"] })).ptyId);
+    await host.until(() => Boolean(host.exitOf(pty)));
+    const snap = await host.request({ op: "snapshot", ptyId: pty });
+    expect(snap).toMatchObject({ ok: true, alive: false });
+    expect(String(snap.ansi)).toContain("err-42");
+    expect(String(snap.plain)).toContain("err-42");
+    // The number of its last output, so the pane plays nothing it held on top of that screen.
+    expect(Number(snap.seq)).toBeGreaterThan(0);
+  });
+
+  it("gives a CLI its first prompt as one paste once it reads pasted text, however long it takes to start (L-49)", async () => {
+    const host = await startHost();
+    const dir = tempDir();
+    const cli = path.join(dir, "slow-cli.cjs");
+    // Silent for four seconds, then reads raw keys with bracketed paste on, as a coding CLI does,
+    // and shows everything it was given.
+    fs.writeFileSync(
+      cli,
+      `setTimeout(() => {
+  process.stdin.setRawMode(true);
+  if (process.argv[2] === "paste") process.stdout.write("\\x1b[?2004h");
+  process.stdout.write("READY> ");
+  let got = "";
+  process.stdin.on("data", (chunk) => {
+    got += chunk;
+    if (got.includes("\\r")) setTimeout(() => process.stdout.write("\\r\\nGOT=" + JSON.stringify(got) + "\\r\\n"), 400);
+  });
+}, 4000);
+`,
+    );
+    const pty = String((await host.request({ op: "spawn", cwd: dir, argv: [process.execPath, cli, "paste"], pasteInput: "first line\nsecond line" })).ptyId);
+    await host.until(async () => /GOT=/.test(await host.screen(pty)), 15_000);
+    const got = JSON.parse((await host.screen(pty)).match(/GOT=(".*")/)![1]);
+    expect(got).toBe("\x1b[200~first line\nsecond line\x1b[201~\r");
+    await host.request({ op: "kill", ptyId: pty });
+  }, 25_000);
+
+  it("gives a CLI that never turns bracketed paste on its prompt as one line, once it has started and held still (L-49)", async () => {
+    const host = await startHost();
+    const dir = tempDir();
+    const cli = path.join(dir, "plain-cli.cjs");
+    fs.writeFileSync(
+      cli,
+      `setTimeout(() => {
+  process.stdin.setRawMode(true);
+  process.stdout.write("READY> ");
+  let got = "";
+  process.stdin.on("data", (chunk) => {
+    got += chunk;
+    if (got.includes("\\r")) setTimeout(() => process.stdout.write("\\r\\nGOT=" + JSON.stringify(got) + "\\r\\n"), 400);
+  });
+}, 4000);
+`,
+    );
+    const started = Date.now();
+    const pty = String((await host.request({ op: "spawn", cwd: dir, argv: [process.execPath, cli], pasteInput: "first line\n  second line" })).ptyId);
+    await host.until(async () => /GOT=/.test(await host.screen(pty)), 15_000);
+    // One Enter for the whole prompt, not one per line, each a message of its own; and nothing
+    // typed while it was still silent.
+    expect(JSON.parse((await host.screen(pty)).match(/GOT=(".*")/)![1])).toBe("first line second line\r");
+    expect(Date.now() - started).toBeGreaterThan(6000);
+    await host.request({ op: "kill", ptyId: pty });
+  }, 25_000);
+
+  it("ends, and writes its terminals' files, when the window's process dies while a terminal prints (M-23)", async () => {
+    const dir = tempDir();
+    const runDir = tempDir();
+    // The window's process, standing in: it starts the host and a terminal that prints every
+    // 50 ms, says which processes those are, and is then killed outright.
+    const parent = path.join(dir, "parent.cjs");
+    fs.writeFileSync(
+      parent,
+      `const { spawn } = require("node:child_process");
+// A hard limit, so a host that failed to notice its parent go never outlives the test.
+const host = spawn("timeout", ["-s", "KILL", "25", process.execPath, ${JSON.stringify(path.join(__dirname, "..", "electron", "pty-host.cjs"))}], { stdio: ["pipe", "pipe", "pipe"] });
+host.stderr.resume();
+require("node:readline").createInterface({ input: host.stdout }).on("line", (line) => {
+  const msg = JSON.parse(line);
+  if (msg.event === "ready") host.stdin.write(JSON.stringify({ op: "spawn", reqId: "1", cwd: ${JSON.stringify(dir)}, runDir: ${JSON.stringify(runDir)}, argv: ["/bin/bash", "--norc", "--noprofile", "-c", "while :; do echo TICK-$RANDOM; sleep 0.05; done"] }) + "\\n");
+  if (msg.event === "ready") process.stdout.write(JSON.stringify({ timeout: host.pid, host: msg.pid }) + "\\n");
+  if (msg.reqId === "1") process.stdout.write(JSON.stringify({ pty: msg.pid }) + "\\n");
+});
+`,
+    );
+    const middle = spawn(process.execPath, [parent], { stdio: ["ignore", "pipe", "ignore"] });
+    strays.push(middle.pid!);
+    const said = await new Promise<{ timeout: number; host: number; pty: number }>((resolve, reject) => {
+      const heard: Record<string, number> = {};
+      readline.createInterface({ input: middle.stdout }).on("line", (line) => {
+        Object.assign(heard, JSON.parse(line));
+        for (const pid of Object.values(heard)) if (!strays.includes(pid)) strays.push(pid, -pid);
+        if (heard.pty) resolve(heard as { timeout: number; host: number; pty: number });
+      });
+      middle.once("exit", () => reject(new Error("the stand-in parent ended early")));
+    });
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      middle.kill("SIGKILL");
+      const start = Date.now();
+      while (alive(said.host) && Date.now() - start < 10_000) await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(alive(said.host)).toBe(false);
+      expect(alive(said.pty)).toBe(false);
+      expect(fs.readFileSync(path.join(runDir, "terminal.ansi"), "utf8")).toContain("TICK-");
+    } finally {
+      for (const pid of [said.host, said.timeout, -said.pty, said.pty]) {
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch {
+          /* gone, as it should be */
+        }
+      }
+    }
+  }, 20_000);
 
   it("reports a program's own exit code and rejects unknown requests", async () => {
     const host = await startHost();

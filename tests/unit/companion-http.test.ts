@@ -147,7 +147,7 @@ describe("stopping the phone page", () => {
       await delay(30);
       await within(2000, stopCompanion());
       expect(await quitting).toHaveProperty("error");
-      expect(companionStatus()).toEqual({ listening: false, url: null, error: null, unsigned: 0 });
+      expect(companionStatus()).toEqual({ listening: false, url: null, error: null, unsigned: 0, codeExpiresAt: null });
     } finally {
       polling.agent.destroy();
       waiting.agent.destroy();
@@ -840,6 +840,86 @@ describe("what the phone page sends over a slow link", () => {
     expect((await ask("https://studio.ts.net/js/desk.js")).body).toBe("live https://studio.ts.net/js/desk.js");
   });
 
+  // Audit L-44: one page load never mixes the computer's files with the phone's older copy.
+  it("keeps each page's modules from where the page came from, and opens a live page again whole from the copy", async () => {
+    const vm = await import("node:vm");
+    const sw = fs.readFileSync(path.join(import.meta.dirname, "../../companion/sw.js"), "utf8");
+    type Res = { ok: boolean; status: number; body: string; clone(): unknown };
+    const res = (body: string, status = 200): Res => ({ ok: status < 400, status, body, clone() { return this; } });
+    const store = new Map<string, Res>([
+      ["https://studio.ts.net/", res("cached page")],
+      ["https://studio.ts.net/js/api.js", res("cached api")],
+      ["https://studio.ts.net/js/desk.js", res("cached desk")],
+    ]);
+    const handlers: Record<string, (e: unknown) => void> = {};
+    const fetched: string[] = [];
+    let down = false;
+    const reopened: string[] = [];
+    const context = {
+      URL,
+      AbortController,
+      Date,
+      Response,
+      setTimeout,
+      clearTimeout,
+      fetch: async (req: { url: string }) => {
+        fetched.push(req.url);
+        return down && req.url.endsWith(".js") ? res("bad gateway", 502) : res(`live ${req.url}`);
+      },
+      caches: {
+        open: async () => ({
+          match: async (req: { url: string }) => store.get(req.url),
+          put: async (req: { url: string }, value: Res) => { store.set(req.url, value); },
+          delete: async (req: { url: string }) => store.delete(req.url),
+        }),
+      },
+      self: {
+        location: { origin: "https://studio.ts.net" },
+        skipWaiting: () => Promise.resolve(),
+        clients: {
+          claim: () => Promise.resolve(),
+          matchAll: async () => [],
+          openWindow: async () => null,
+          get: async (id: string) => ({ url: "https://studio.ts.net/", navigate: async () => { reopened.push(id); } }),
+        },
+        addEventListener: (name: string, fn: (e: unknown) => void) => { handlers[name] = fn; },
+      },
+    };
+    vm.runInNewContext(sw, context);
+    const ask = (url: string, client: string, mode = "cors") =>
+      new Promise<{ body: string; status: number }>((resolve) => {
+        handlers.fetch({
+          request: { method: "GET", mode, url },
+          ...(mode === "navigate" ? { resultingClientId: client, clientId: "" } : { clientId: client }),
+          respondWith: (p: Promise<{ body: string; status: number }>) => p.then(resolve),
+        });
+      });
+
+    // The page comes from the computer; the computer stops answering before its modules.
+    expect((await ask("https://studio.ts.net/", "c1", "navigate")).body).toBe("live https://studio.ts.net/");
+    down = true;
+    const api = await ask("https://studio.ts.net/js/api.js", "c1");
+    // Not the older copy under the newer page: that page opens again instead, and the copy gets
+    // back the page this load had replaced in it.
+    expect(api.status).toBe(502);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(reopened).toEqual(["c1"]);
+    expect(store.get("https://studio.ts.net/")?.body).toBe("cached page");
+
+    // Opened again, it comes whole from the copy, page and modules, without waiting on the computer.
+    fetched.length = 0;
+    expect((await ask("https://studio.ts.net/", "c2", "navigate")).body).toBe("cached page");
+    expect((await ask("https://studio.ts.net/js/api.js", "c2")).body).toBe("cached api");
+    expect((await ask("https://studio.ts.net/js/desk.js", "c2")).body).toBe("cached desk");
+    expect(fetched).toEqual([]);
+
+    // The computer is back: a new page loads live, while the open one keeps to its copy.
+    down = false;
+    expect((await ask("https://studio.ts.net/", "c3", "navigate")).body).toBe("live https://studio.ts.net/");
+    expect((await ask("https://studio.ts.net/js/desk.js", "c3")).body).toBe("live https://studio.ts.net/js/desk.js");
+    expect((await ask("https://studio.ts.net/js/api.js", "c2")).body).toBe("cached api");
+  });
+
   it("rejects origins with credentials/paths in peerOrigin and rate-limits repeated failed /api/pair attempts", async () => {
     const { peerOrigin } = await import("../../src/core/companion-http.js");
     expect(peerOrigin("http://evil@127.0.0.1:4318", "127.0.0.1:4318")).toBeNull();
@@ -928,6 +1008,179 @@ describe("what the phone page sends over a slow link", () => {
       expect(missRes.status).toBe(404);
     } finally {
       await server.close();
+    }
+  });
+});
+
+/** A request whose body arrives in two parts: `between` runs after the first has reached the server. */
+function slowPost(port: number, route: string, headers: Record<string, string>, first: string, rest: string, between: () => void, gapMs = 80) {
+  return new Promise<{ status: number; body: string }>((resolve, reject) => {
+    const req = http.request(
+      { host: "127.0.0.1", port, path: route, method: "POST", headers: { Host: `127.0.0.1:${port}`, "Content-Length": String(Buffer.byteLength(first + rest)), ...headers } },
+      (res) => {
+        let body = "";
+        res.setEncoding("utf8");
+        res.on("data", (chunk: string) => {
+          body += chunk;
+        });
+        res.on("end", () => resolve({ status: res.statusCode ?? 0, body }));
+      },
+    );
+    req.on("error", reject);
+    req.write(first);
+    setTimeout(() => {
+      between();
+      req.end(rest);
+    }, gapMs);
+  });
+}
+
+describe("pairing, and requests still arriving when something changes (audit L-17, L-18, L-19)", () => {
+  it("writes one audit line a minute for wrong pairing codes, not one each, and the rest when the page stops", async () => {
+    const token = newCompanionToken();
+    const audit: Array<{ action: string; outcome: string; summary: string }> = [];
+    const server = await startCompanionHttp({ port: 0, token, root: tempDir(), icon: null, actions: actions(), onAudit: (event) => audit.push(event) });
+    const base = `http://127.0.0.1:${server.port}`;
+    const statuses: number[] = [];
+    try {
+      for (let i = 0; i < 40; i++) statuses.push((await fetch(`${base}/api/pair`, { method: "POST", body: JSON.stringify({ token: "wrong" }) })).status);
+      expect(statuses.filter((status) => status === 401)).toHaveLength(12);
+      expect(statuses.filter((status) => status === 429)).toHaveLength(28);
+      // The first is written at once; the other 39 wait for the minute to end.
+      expect(audit).toEqual([{ category: "phone", action: "pair", outcome: "failed", summary: "Phone pairing failed (wrong code)." }]);
+    } finally {
+      await server.close();
+    }
+    expect(audit).toHaveLength(2);
+    expect(audit[1]).toMatchObject({ action: "pair", outcome: "denied", summary: "Phone pairing failed: 11 wrong codes, 28 attempts rate-limited in the last minute." });
+  });
+
+  it("counts wrong codes per tailnet person behind Tailscale Serve, so one person's guesses don't shut out another", async () => {
+    const token = newCompanionToken();
+    const server = await startCompanionHttp({ port: 0, token, root: tempDir(), icon: null, actions: actions() });
+    const desktop = "studio.tail1234.ts.net";
+    const pair = (code: string, headers: Record<string, string>, host = desktop) =>
+      request(server.port, "/api/pair", { method: "POST", host, headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify({ token: code }) });
+    try {
+      for (let i = 0; i < 12; i++) expect((await pair("wrong", { "Tailscale-User-Login": "mallory@example.com" })).status).toBe(401);
+      expect((await pair("wrong", { "Tailscale-User-Login": "mallory@example.com" })).status).toBe(429);
+      // Everyone behind Serve comes from 127.0.0.1, yet another person still pairs.
+      expect((await pair(token, { "Tailscale-User-Login": "alice@example.com" })).status).toBe(200);
+      // Without a tailnet name the header counts for nothing: the address is what's limited.
+      for (let i = 0; i < 12; i++) expect((await pair("wrong", { "Tailscale-User-Login": `fake${i}@example.com` }, `127.0.0.1:${server.port}`)).status).toBe(401);
+      expect((await pair("wrong", { "Tailscale-User-Login": "fake99@example.com" }, `127.0.0.1:${server.port}`)).status).toBe(429);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("gives up on a pairing body that never finishes arriving", async () => {
+    const token = newCompanionToken();
+    const server = await startCompanionHttp({ port: 0, token, root: tempDir(), icon: null, actions: actions(), pairBodyMs: 150 });
+    try {
+      const reply = await within(
+        3000,
+        new Promise<{ head: string; closed: boolean }>((resolve, reject) => {
+          const socket = net.connect(server.port, "127.0.0.1", () => {
+            socket.write(`POST /api/pair HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\nContent-Type: application/json\r\nContent-Length: 60\r\n\r\n{"token":"vf_`);
+          });
+          let head = "";
+          socket.on("data", (data) => {
+            head += String(data);
+          });
+          socket.on("close", () => resolve({ head: head.split("\r\n")[0] ?? "", closed: true }));
+          socket.on("error", reject);
+        }),
+      );
+      expect(reply).toEqual({ head: "HTTP/1.1 408 Request Timeout", closed: true });
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("asks again after a slow body whether VibeForge locked, the phone went read-only or was removed", async () => {
+    const token = newCompanionToken();
+    let paused = false;
+    let readOnly = false;
+    const key = newDeviceKey();
+    const devices: CompanionDevice[] = [{ id: "phone1abcd", hash: deviceKeyHash(key), name: "iPhone", addedAt: "" }];
+    const sent: string[] = [];
+    const server = await startCompanionHttp({
+      port: 0,
+      token,
+      root: tempDir(),
+      icon: null,
+      paused: () => paused,
+      readOnly: () => readOnly,
+      devices: { find: (given) => deviceFor(devices, given), count: () => devices.length, add: () => newDeviceKey(), has: (id) => devices.some((device) => device.id === id) },
+      actions: actions({
+        send: async (input) => {
+          sent.push(input.text);
+          return { working: false, ptyId: "p", runId: "r" };
+        },
+      }),
+    });
+    const headers = { Authorization: `Bearer ${key}`, "Content-Type": "application/json" };
+    const body = JSON.stringify({ ptyId: "p", text: "rm -rf build" });
+    const half = Math.floor(body.length / 2);
+    try {
+      expect((await slowPost(server.port, "/api/send", headers, body.slice(0, half), body.slice(half), () => undefined)).status).toBe(200);
+      expect(sent).toEqual(["rm -rf build"]);
+
+      const locked = await slowPost(server.port, "/api/send", headers, body.slice(0, half), body.slice(half), () => {
+        paused = true;
+      });
+      expect(locked.status).toBe(423);
+      paused = false;
+
+      const watching = await slowPost(server.port, "/api/send", headers, body.slice(0, half), body.slice(half), () => {
+        readOnly = true;
+      });
+      expect(watching.status).toBe(403);
+      readOnly = false;
+
+      const removed = await slowPost(server.port, "/api/send", headers, body.slice(0, half), body.slice(half), () => {
+        devices.length = 0;
+      });
+      expect(removed.status).toBe(401);
+      // None of the three reached the terminal.
+      expect(sent).toEqual(["rm -rf build"]);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("tells the person each time a device pairs, and names the oldest one signed out at 20", async () => {
+    const port = await freePort();
+    const token = newCompanionToken();
+    const existing: CompanionDevice[] = Array.from({ length: 20 }, (_, i) => ({ id: `old${i}abcdef`, hash: deviceKeyHash(newDeviceKey()), name: `Phone ${i}`, addedAt: "" }));
+    let settings = { companion: { enabled: true, port, token, nudges: [], devices: existing }, language: "en", sync: { name: "Studio" } };
+    const paired = vi.fn();
+    const wire = {
+      service: {
+        getSettings: () => settings,
+        saveSettings: (patch: { companion: Partial<typeof settings.companion> }) => {
+          settings = { ...settings, companion: { ...settings.companion, ...patch.companion } };
+        },
+      },
+      supervisor: {},
+      root: tempDir(),
+      icon: null,
+      log: () => undefined,
+      plans: async () => null,
+      hear: async () => ({ text: "", empty: "short", seconds: 0 }),
+      canHear: () => false,
+      paired,
+    } as unknown as CompanionWire;
+    try {
+      await within(2000, syncCompanion(wire));
+      const reply = await fetch(`http://127.0.0.1:${port}/api/pair`, { method: "POST", headers: { "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)" }, body: JSON.stringify({ token }) });
+      expect(reply.status).toBe(200);
+      expect(paired).toHaveBeenCalledExactlyOnceWith("iPhone", ["Phone 0"]);
+      expect(settings.companion.devices).toHaveLength(20);
+      expect(settings.companion.devices.map((device) => device.name)).not.toContain("Phone 0");
+    } finally {
+      await stopCompanion();
     }
   });
 });

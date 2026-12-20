@@ -154,9 +154,9 @@ const security = new SecurityController({
       dock.hide();
       // Close any live outbound remote desktop screen streams immediately on lock.
       remote.closeAllScreens("VibeForge locked");
-      // Close open microphones / active dictation on lock.
+      // Close open microphones / active dictation on lock, and stop turning one into text.
       viby.stop();
-      voice.cancel();
+      void voice.forget();
       if (security.isCompanionPaused()) {
         phoneLine.stop();
         // An open remote screen ends with the lock, not a moment after it.
@@ -171,7 +171,7 @@ const security = new SecurityController({
   lockdownStops: () => [
     ["call", () => viby.stop()],
     ["phone-call", () => phoneLine.stop()],
-    ["voice", () => voice.cancel()],
+    ["voice", () => voice.forget()],
     // A plan Viby is carrying out runs no further step.
     ["viby-plan-run", () => ctx.service?.orchestrator.halt()],
     ["phone-page", () => stopCompanion()],
@@ -413,6 +413,7 @@ const mainWindow = new MainWindow(ctx, {
   notify,
   dock,
   security,
+  pageGone: () => void voice.forget(),
 });
 
 const hostLife = new HostLifecycle(ctx, { voice });
@@ -482,7 +483,7 @@ if (!app.requestSingleInstanceLock()) {
       send("changed", topics);
       if (topics.includes("settings") || topics.includes("live") || topics.includes("security")) tray.sync();
       if (topics.includes("settings")) refreshPalette();
-      if (topics.includes("settings")) syncCompanion(companionWire(ctx, stats, voice, phoneLine, security, phoneScreen));
+      if (topics.includes("settings")) syncCompanion(companionWire(ctx, stats, voice, phoneLine, security, phoneScreen, notify));
       if (topics.includes("settings")) tray.syncWords();
       if (topics.includes("settings")) viby.syncSettings();
       if (topics.includes("settings")) syncSessionWatch();
@@ -504,7 +505,7 @@ if (!app.requestSingleInstanceLock()) {
     syncSessionWatch();
     // Belt-and-braces Strict Offline request guard on the default Chromium session.
     guardSessionRequests(session.defaultSession, (url) => security.isStrictOffline() && !isOfflineAllowedRequest(url, ctx.page.devUrl));
-    syncCompanion(companionWire(ctx, stats, voice, phoneLine, security, phoneScreen));
+    syncCompanion(companionWire(ctx, stats, voice, phoneLine, security, phoneScreen, notify));
     mainWindow.guardPermissions();
     registerIpc(ctx, { host: hostLife, stats, tray, updater, voice, call: viby, phoneLine, phoneScreen, dock, sync, notify, refreshPalette, security, remote });
     drawBrandIcon();

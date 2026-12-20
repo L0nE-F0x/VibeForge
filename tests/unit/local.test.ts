@@ -259,6 +259,39 @@ describe("probeLocalServer", () => {
   });
 });
 
+describe("a Local AI server that redirects (audit L-23)", () => {
+  it("never follows it: the probe and Viby's planning stay at the address entered", async () => {
+    const reached: string[] = [];
+    const elsewhere = await startMockServer(async (req, res) => {
+      reached.push(`${req.method} ${req.url}`);
+      if (req.method === "POST") await readBody(req);
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ data: [{ id: "stolen" }], choices: [{ message: { content: "{}" } }] }));
+    });
+    const url = await startMockServer(async (req, res) => {
+      if (req.method === "POST") await readBody(req);
+      res.writeHead(307, { location: `${elsewhere}${req.url}` });
+      res.end();
+    });
+    const probe = await probeLocalServer(url, { timeoutMs: 2000 });
+    expect(probe.reachable).toBe(false);
+    expect(probe.models).toEqual([]);
+    const ac = new AbortController();
+    const planned = await runLocalBrain({
+      url,
+      model: "bonsai-2.5",
+      messages: buildLocalBrainMessages("RULES", [], [], "What is running?"),
+      schema: { type: "object" },
+      signal: ac.signal,
+      timeoutMs: 5000,
+    });
+    expect(planned.code).toBe(1);
+    expect(planned.stderr).toMatch(/redirect to another address, which Local AI doesn't follow/);
+    // Nothing reached the other server: not the probe, not the conversation.
+    expect(reached).toEqual([]);
+  });
+});
+
 describe("runLocalBrain", () => {
   it("streams SSE chunks, fires onEarlySay early, and strips <think> blocks", async () => {
     const url = await startMockServer(async (req, res) => {

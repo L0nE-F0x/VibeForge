@@ -9,6 +9,13 @@ const floors: Record<string, number> = {
   'electron/scrollback-file.cjs': 93,
   'electron/unexpected.ts': 99,
   'electron/computer.ts': 86,
+  // The main process's riskiest files, a little under their coverage on 2026-12-20 (the audit's
+  // run: computer-use 84.2, security 86.2, voice 81.9, companion 66.3, ipc 32.6), so they only go up.
+  'electron/computer-use.ts': 81,
+  'electron/security.ts': 83,
+  'electron/voice.ts': 79,
+  'electron/companion.ts': 63,
+  'electron/ipc.ts': 30,
   'src/core/activity.ts': 68,
   'src/core/agent-talk.ts': 99,
   'src/core/autostart.ts': 99,
@@ -109,9 +116,9 @@ export default defineConfig({
     pool: 'forks',
     fileParallelism: true,
     maxWorkers: 4,
-    // `npm run coverage`: what the tests reach. The core (storage, scheduler, the service) and the
-    // code shared with the window have floors; the window and the main process are covered by the
-    // smoke test instead.
+    // `npm run coverage`: what the tests reach. The core (storage, scheduler, the service), the
+    // code shared with the window and the main process have floors; the window, and the main
+    // process's start-up, window and terminal host, are covered by the smoke and end-to-end tests.
     coverage: {
       provider: 'v8',
       include: ['src/**/*.{ts,tsx}', 'electron/**/*.{ts,cjs}'],
@@ -121,6 +128,9 @@ export default defineConfig({
       thresholds: {
         'src/core/**': { lines: 85 },
         'src/shared/**': { lines: 85 },
+        // 73.4% of its lines on 2026-12-20 (main.ts, window.ts and pty-host.cjs run only in the
+        // smoke and end-to-end tests): it can only go up from here.
+        'electron/**': { lines: 71 },
         ...Object.fromEntries(Object.entries(floors).map(([file, lines]) => [file, { lines }])),
       },
     },

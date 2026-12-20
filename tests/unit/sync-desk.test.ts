@@ -500,6 +500,50 @@ describe("sync desk", () => {
     expect(a.engine.foldersNow.map((folder) => folder.path).sort()).toEqual([link, docs.path, site.path, code.path].sort());
   });
 
+  it("changes nothing in the engine when its state.json can't be read, and starts again once it can", async () => {
+    // Audit 2026-12-20, L-7: an empty state from a failed read unpaired everything.
+    const { a } = await paired();
+    const site = workspace(a, "Site");
+    await a.desk.share(site.id, B, { mode: "two", filesOnly: false });
+    const devices = structuredClone(a.engine.devicesNow);
+    const folders = structuredClone(a.engine.foldersNow);
+    const file = path.join(a.dataRoot, "sync", "state.json");
+    const good = fs.readFileSync(file, "utf8");
+    fs.writeFileSync(file, good.slice(0, 25));
+    a.desk.detach();
+    await expect(a.desk.attach(a.engine)).rejects.toThrow(/state\.json can't be read \(.*\), so Sync changes nothing until it reads again\./);
+    expect(a.engine.devicesNow).toEqual(devices);
+    expect(a.engine.foldersNow).toEqual(folders);
+    expect(fs.readFileSync(file, "utf8")).toBe(good.slice(0, 25));
+    fs.writeFileSync(file, good);
+    a.desk.detach();
+    await a.desk.attach(a.engine);
+    expect(a.engine.foldersNow.map((folder) => folder.path)).toContain(site.path);
+    expect(a.engine.devicesNow.map((device) => device.id)).toContain(B);
+  });
+
+  it("syncs a repository whose .git sends git elsewhere, runs no git in it, and says so once", async () => {
+    // Audit 2026-12-20, H-5: a synced .git/commondir sends git to another folder's settings and hooks.
+    const { execFileSync } = await import("node:child_process");
+    const { a } = await paired();
+    const site = workspace(a, "Site");
+    const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+    execFileSync("git", ["init", "-q", "-b", "main"], { cwd: site.path, stdio: "pipe", env });
+    const elsewhere = path.join(temp(), "elsewhere.git");
+    execFileSync("git", ["init", "-q", "--bare", elsewhere], { stdio: "pipe", env });
+    const config = fs.readFileSync(path.join(elsewhere, "config"), "utf8");
+    fs.writeFileSync(path.join(site.path, ".git", "commondir"), `${elsewhere}\n`);
+    await a.desk.share(site.id, B, { mode: "two", filesOnly: false });
+    expect(a.engine.foldersNow.map((folder) => folder.path)).toContain(site.path);
+    expect(a.notes.filter((note) => note.includes("commondir points git at another folder, so VibeForge runs no git there"))).toHaveLength(1);
+    // prepareRepo would have written its settings into the other folder's config.
+    expect(fs.readFileSync(path.join(elsewhere, "config"), "utf8")).toBe(config);
+    a.desk.detach();
+    await a.desk.attach(a.engine);
+    expect(a.notes.filter((note) => note.includes("runs no git there"))).toHaveLength(1);
+    expect(fs.readFileSync(path.join(elsewhere, "config"), "utf8")).toBe(config);
+  });
+
   it("unpairs the other machine too, with a last note", async () => {
     const { a, b } = await paired();
     const site = workspace(a, "Site");

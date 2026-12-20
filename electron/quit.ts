@@ -17,6 +17,11 @@ const CLOSE_WAIT_MS = 3000;
 
 /** How long a quit waits for ephemeral Browser Dock data to clear before going on. */
 const DOCK_CLEAR_MS = 3000;
+/**
+ * How long a quit waits for the phone's Remote Screen (wayvnc) to end: asked, then killed after
+ * 1.5 s. Without the wait, a wayvnc slow to go outlived VibeForge, still sharing the screen.
+ */
+const SCREEN_STOP_MS = 4000;
 
 export class Quit {
   private shutdownDone = false;
@@ -31,7 +36,7 @@ export class Quit {
       dock?: { clearData(): Promise<void> };
       isDockEphemeral?: () => boolean;
       disposeSecurity?: () => void;
-      disposeScreen?: () => void;
+      disposeScreen?: () => void | Promise<void>;
       disposeRemote?: () => void;
     },
   ) {}
@@ -89,11 +94,15 @@ export class Quit {
             if (!cleared) log.warn("Ephemeral browser dock data did not clear in time; quitting without waiting for it");
           })
         : Promise.resolve();
+    const screen = this.parts.disposeScreen
+      ? settleWithin(Promise.resolve().then(() => this.parts.disposeScreen?.()), SCREEN_STOP_MS, (error) => log.warn(`The Remote Screen did not stop cleanly: ${describeError(error)}`)).then((ended) => {
+          if (!ended) log.warn("The Remote Screen did not stop in time; quitting without waiting for it");
+        })
+      : Promise.resolve();
     this.parts.disposeSecurity?.();
-    this.parts.disposeScreen?.();
     this.parts.disposeRemote?.();
     this.parts.voice.dispose();
-    await Promise.all([phone, sync, dockClear, this.stopTerminals()]);
+    await Promise.all([phone, sync, dockClear, screen, this.stopTerminals()]);
     if (!ctx.service) return;
     ctx.service.shutdown();
     // A task deleted moments ago still has its copy's branch to drop: give git a moment for it.

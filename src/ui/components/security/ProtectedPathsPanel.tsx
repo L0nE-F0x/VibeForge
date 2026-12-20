@@ -2,6 +2,7 @@ import { FolderLock, Plus, RotateCcw, ShieldAlert, X } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { DEFAULT_PROTECTED_PATHS, normalizeProtectedPathList } from "../../../shared/security.js";
 import { useT } from "../../i18n/index.js";
+import { useShownPath } from "../../privacy.js";
 import { Button, Input, Notice } from "../ui.js";
 
 export function ProtectedPathsPanel({
@@ -13,6 +14,10 @@ export function ProtectedPathsPanel({
 }) {
   const t = useT();
   const [draft, setDraft] = useState("");
+  // Streamer Mode: a path someone added can name a project or a client, so it is masked; the
+  // built-in ones (keys, .env files) say nothing about the person and stay readable.
+  const shownPath = useShownPath();
+  const shown = (item: string) => ((DEFAULT_PROTECTED_PATHS as readonly string[]).includes(item) ? item : shownPath(item));
 
   const add = (event: FormEvent) => {
     event.preventDefault();
@@ -70,11 +75,11 @@ export function ProtectedPathsPanel({
         <div className="security-path-list">
           {paths.map((item) => (
             <span key={item} className="security-path-chip mono">
-              <span>{item}</span>
+              <span>{shown(item)}</span>
               <button
                 type="button"
                 className="security-path-remove"
-                aria-label={t("security.paths.remove", { path: item })}
+                aria-label={t("security.paths.remove", { path: shown(item) })}
                 onClick={() => remove(item)}
               >
                 <X size={11} />

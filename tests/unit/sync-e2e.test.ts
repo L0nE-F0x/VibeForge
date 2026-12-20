@@ -124,6 +124,8 @@ async function machine(name: string, base: string): Promise<Machine> {
     onEvent: (event) => desk.onEvent(event),
     onExit: (why) => void (made.logs as string[]).push(why),
   });
+  // Stopped after the tests even when a check below fails, or the other machine doesn't start (audit N-2).
+  started.push(engine);
   // Its interface is a socket file only this user can reach, not a port anyone on the machine can.
   expect(fs.statSync(path.join(desk.engineHome, "gui.sock")).isSocket()).toBe(true);
   expect(fs.statSync(desk.engineHome).mode & 0o777).toBe(0o700);
@@ -150,6 +152,9 @@ function git(cwd: string, ...args: string[]): string {
 const read = (file: string) => fs.readFileSync(file, "utf8");
 const copies = (dir: string): string[] => fs.readdirSync(dir, { recursive: true, encoding: "utf8" }).filter((name) => name.includes(".sync-conflict-") && !name.startsWith(`.git${path.sep}objects`));
 
+/** Every Syncthing started, whether or not its machine was set up in full. */
+const started: Array<{ stop: () => Promise<unknown> }> = [];
+
 describe.skipIf(!have)("workspace sync between two machines, with the real Syncthing", () => {
   let base = "";
   let a: Machine;
@@ -160,11 +165,14 @@ describe.skipIf(!have)("workspace sync between two machines, with the real Synct
 
   beforeAll(async () => {
     base = fs.mkdtempSync(path.join(os.tmpdir(), "vibeforge-sync-"));
-    [a, b] = await Promise.all([machine("Desk", base), machine("Lap", base)]);
+    // Both finish starting before a failure is reported, so the cleanup after it finds and stops both.
+    const made = await Promise.allSettled([machine("Desk", base), machine("Lap", base)]);
+    for (const result of made) if (result.status === "rejected") throw result.reason;
+    [a, b] = made.map((result) => (result as PromiseFulfilledResult<Machine>).value);
   }, 90_000);
 
   afterAll(async () => {
-    await Promise.all([a?.engine.stop(), b?.engine.stop()]);
+    await Promise.all(started.map((engine) => engine.stop().catch(() => undefined)));
     a?.desk.detach();
     b?.desk.detach();
     fs.rmSync(base, { recursive: true, force: true });

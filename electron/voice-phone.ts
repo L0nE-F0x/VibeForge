@@ -3,8 +3,10 @@ import path from "node:path";
 import { app } from "electron";
 import { controlSocketPath } from "../src/core/control.js";
 import { whichBin } from "../src/core/engines.js";
+import type { MainText } from "../src/core/main-text.js";
 import type { CompanionWire } from "./companion.js";
 import type { MainContext } from "./main-context.js";
+import type { Note, Notify } from "./notify.js";
 import type { PhoneLine } from "./phone-call.js";
 import type { PhoneScreen } from "./phone-screen.js";
 import type { SecurityController } from "./security.js";
@@ -48,8 +50,9 @@ export function companionWire(
   stats: Pick<Stats, "planSummary">,
   voice: Pick<Voice, "transcribe" | "canTranscribe">,
   line?: PhoneLine,
-  security?: Pick<SecurityController, "resolveCompanionToken" | "isCompanionReadOnly" | "isCompanionPaused" | "isStepUpActive" | "audit">,
+  security?: Pick<SecurityController, "resolveCompanionToken" | "isCompanionReadOnly" | "isCompanionPaused" | "isStepUpActive" | "audit" | "isStrictOffline">,
   screen?: PhoneScreen,
+  notify?: Notify,
 ): CompanionWire {
   return {
     service: ctx.svc(),
@@ -68,9 +71,24 @@ export function companionWire(
           resolveToken: (stored) => security.resolveCompanionToken(stored),
           readOnly: () => security.isCompanionReadOnly(),
           paused: () => security.isCompanionPaused(),
+          offline: () => security.isStrictOffline(),
           isStepUpActive: () => security.isStepUpActive(),
           onAudit: (event) => void security.audit(event),
         }
       : {}),
+    ...(notify ? { paired: (name: string, dropped: string[]) => notify(pairedNote(ctx.words, name, dropped)) } : {}),
+  };
+}
+
+/**
+ * What a new pairing says, whatever Settings → Notifications says about runs: on the desktop while
+ * VibeForge is in the background, as a note inside it while you use it, and redacted while it is
+ * locked (notify.ts). A click opens Settings → Phone & remote, where the device can be removed.
+ */
+export function pairedNote(words: Pick<MainText, "say">, name: string, dropped: string[]): Note {
+  return {
+    title: words.say("main.phonePaired"),
+    body: dropped.length ? words.say("main.phonePairedDropped", { name, oldest: dropped.join(", ") }) : words.say("main.phonePairedBody", { name }),
+    route: { view: "settings", section: "phone" },
   };
 }

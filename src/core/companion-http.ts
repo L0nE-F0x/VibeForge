@@ -221,6 +221,13 @@ export interface CompanionHttpOptions {
   paused?: () => boolean;
   /** Optional local security audit sink for phone pairings, commands, and policy denials. */
   onAudit?: (event: Omit<AuditEvent, "id" | "at">) => void;
+  /** How long a pairing request's body may take (PAIR_BODY_MS); shorter in tests. */
+  pairBodyMs?: number;
+  /**
+   * Pairing codes expire (Settings → Security & privacy): while this says yes, the code pairs nothing
+   * and opens nothing as a key. Keys paired phones already have go on working.
+   */
+  codeExpired?: () => boolean;
 }
 
 export interface CompanionHttp {
@@ -252,27 +259,46 @@ function said(value: unknown, max: number): string {
   return typeof value === "string" ? cleanText(value).slice(0, max) : "";
 }
 
-/** A body of at most `max` bytes, refused before reading when it says it is longer. Only the first `keep` are kept. */
-async function readRaw(req: http.IncomingMessage, max: number, keep = max): Promise<Buffer> {
+/** How long a pairing request's body may take to arrive: a few bytes, sent before anyone is known. */
+export const PAIR_BODY_MS = 10_000;
+
+/**
+ * A body of at most `max` bytes, refused before reading when it says it is longer. Only the first
+ * `keep` are kept. With `withinMs`, a body still arriving after that long is given up on (408), so a
+ * sender trickling bytes can't hold a connection open.
+ */
+async function readRaw(req: http.IncomingMessage, max: number, keep = max, withinMs = 0): Promise<Buffer> {
   if (Number(req.headers["content-length"]) > max) throw new CompanionHttpError("phone.error.tooLarge", 413);
-  const chunks: Buffer[] = [];
-  let size = 0;
-  let kept = 0;
-  for await (const chunk of req) {
-    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    size += buf.length;
-    if (size > max) throw new CompanionHttpError("phone.error.tooLarge", 413);
-    if (kept < keep) {
-      const part = buf.subarray(0, keep - kept);
-      chunks.push(part);
-      kept += part.length;
+  const read = async (): Promise<Buffer> => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    let kept = 0;
+    for await (const chunk of req) {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      size += buf.length;
+      if (size > max) throw new CompanionHttpError("phone.error.tooLarge", 413);
+      if (kept < keep) {
+        const part = buf.subarray(0, keep - kept);
+        chunks.push(part);
+        kept += part.length;
+      }
     }
+    return Buffer.concat(chunks);
+  };
+  if (withinMs <= 0) return read();
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new CompanionHttpError("phone.error.failed", 408)), withinMs);
+  });
+  try {
+    return await Promise.race([read(), late]);
+  } finally {
+    clearTimeout(timer);
   }
-  return Buffer.concat(chunks);
 }
 
-async function readBody(req: http.IncomingMessage, max = BODY_MAX): Promise<unknown> {
-  const raw = await readRaw(req, max);
+async function readBody(req: http.IncomingMessage, max = BODY_MAX, withinMs = 0): Promise<unknown> {
+  const raw = await readRaw(req, max, max, withinMs);
   if (raw.length === 0) return {};
   let parsed: unknown;
   try {
@@ -386,9 +412,17 @@ interface Served {
   paired: boolean;
   /** Counts a request that came through a tailnet name without Tailscale's sign-in header. */
   unsigned(): void;
-  /** Limits per-IP `/api/pair` brute force attempts and concurrent `/api/orchestrator/hear` transcriptions. */
-  pairLimited(ip: string): boolean;
-  pairResult(ip: string, ok: boolean): void;
+  /**
+   * Limits wrong pairing codes per sender (`pairer`), and across all of them, and concurrent
+   * `/api/orchestrator/hear` transcriptions.
+   */
+  pairLimited(who: string): boolean;
+  pairResult(who: string, ok: boolean): void;
+  /**
+   * Counts a wrong, rate-limited or expired pairing code; the audit log gets one line a minute, not
+   * one each.
+   */
+  pairDenied(why: boolean | "expired"): void;
   hearSlot<T>(job: () => Promise<T>): Promise<T>;
   /** Issues a single-use short-lived WebSocket ticket for `/api/screen/ws`, for the phone (`deviceId`) that asked. */
   issueScreenTicket(entry: { output?: string; quality?: number; deviceId: string }): string;
@@ -451,12 +485,47 @@ export function connectSources(host: string | undefined): string {
   return LOOPBACK.test((host ?? "").trim().toLowerCase()) ? "'self' http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*" : "'self'";
 }
 
+/**
+ * Who is trying pairing codes, for the limit on wrong ones. Behind Tailscale Serve every request
+ * comes from 127.0.0.1, so one person's wrong codes would shut everyone else out: the tailnet person
+ * Serve names (it drops a copy a client sends) is counted instead, and anything else by its address.
+ */
+export function pairer(req: Pick<http.IncomingMessage, "headers"> & { socket: { remoteAddress?: string } }): string {
+  const login = req.headers["tailscale-user-login"];
+  const name = typeof login === "string" ? login.trim().toLowerCase().slice(0, 200) : "";
+  return name && tailnetHost(req.headers.host) ? `login:${name}` : `ip:${req.socket.remoteAddress ?? "unknown"}`;
+}
+
+/** An audit line for wrong, rate-limited and expired pairing codes since the last one. */
+export function pairingSummary(failed: number, limited: number, expired = 0): string {
+  if (failed === 1 && !limited && !expired) return "Phone pairing failed (wrong code).";
+  if (!failed && limited === 1 && !expired) return "Phone pairing rate-limited.";
+  if (!failed && !limited && expired === 1) return "Phone pairing refused: the pairing code had expired.";
+  const parts = [
+    ...(failed ? [`${failed} wrong ${failed === 1 ? "code" : "codes"}`] : []),
+    ...(expired ? [`${expired} expired ${expired === 1 ? "code" : "codes"}`] : []),
+    ...(limited ? [`${limited} ${limited === 1 ? "attempt" : "attempts"} rate-limited`] : []),
+  ];
+  return `Phone pairing failed: ${parts.join(", ")} in the last minute.`;
+}
+
 /** Thrown once the server is stopping: the request gets no answer, its connection is cut. */
 class Stopping extends Error {}
 
 /** A body has been read, so the reply would act now: not on a server that is going away. */
 function stillServing(served: Served): void {
   if (served.stopping()) throw new Stopping();
+}
+
+/** A request that would change something, refused in Read-only Phone Mode, with its audit line. */
+function refuseReadOnly(pathname: string, opts: CompanionHttpOptions): never {
+  opts.onAudit?.({
+    category: "phone",
+    action: pathname.slice("/api/".length) || "post",
+    outcome: "denied",
+    summary: `Blocked phone ${pathname} in read-only mode.`,
+  });
+  throw new CompanionHttpError("phone.error.readOnly", 403);
 }
 
 async function handle(req: http.IncomingMessage, res: http.ServerResponse, opts: CompanionHttpOptions, served: Served): Promise<void> {
@@ -532,27 +601,56 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, opts:
   const given = bearerToken(req.headers.authorization);
   // A paired phone's own key; or, until the first phone pairs with a key, the code (phones paired before 3.6.3).
   const device = opts.devices ? opts.devices.find(given) : null;
-  const known = opts.devices ? Boolean(device) || (opts.devices.count() === 0 && tokenMatches(opts.token, given)) : tokenMatches(opts.token, given);
+  // The code as a key, for a phone from before keys: never once it has expired.
+  const codeOpens = (): boolean => tokenMatches(opts.token, given) && !opts.codeExpired?.();
+  const keyOpens = (found: CompanionDevice | null): boolean => (opts.devices ? Boolean(found) || (opts.devices.count() === 0 && codeOpens()) : codeOpens());
+  const known = keyOpens(device);
+  /** The key still opens the page: its phone hasn't been removed, nor the code replaced by a phone's own key. */
+  const knownNow = (): boolean => keyOpens(opts.devices ? opts.devices.find(given) : null);
   if (opts.paused?.()) {
     // Refused whoever asks. Counted rather than written down one by one: a phone left polling, or
     // anyone at all sending requests with no key, would otherwise push everything else out of the log.
     served.pausedDenied(known);
     throw new CompanionHttpError("phone.error.locked", 423);
   }
+  /**
+   * A body has been read, so the reply would act now. Reading one can take minutes (a recording on a
+   * slow link): VibeForge may have locked since, the phone been removed or Read-only Phone Mode
+   * turned on. Each is asked again, so nothing is done on what was allowed when the request began.
+   */
+  const recheck = (write: boolean): void => {
+    stillServing(served);
+    if (opts.paused?.()) {
+      served.pausedDenied(true);
+      throw new CompanionHttpError("phone.error.locked", 423);
+    }
+    if (!knownNow()) throw new CompanionHttpError("phone.pairLead", 401);
+    if (write && opts.readOnly?.()) refuseReadOnly(url.pathname, opts);
+  };
   if (method === "POST" && url.pathname === "/api/pair") {
-    const ip = req.socket.remoteAddress ?? "unknown";
-    if (served.pairLimited(ip)) {
-      opts.onAudit?.({ category: "phone", action: "pair", outcome: "denied", summary: "Phone pairing rate-limited." });
+    const who = pairer(req);
+    if (served.pairLimited(who)) {
+      served.pairDenied(true);
       throw new CompanionHttpError("phone.error.wrongCode", 429);
     }
-    const body = (await readBody(req, PAIR_MAX)) as { token?: unknown };
+    // Before anyone is known: a few bytes, and only a few seconds to send them.
+    const body = (await readBody(req, PAIR_MAX, opts.pairBodyMs ?? PAIR_BODY_MS)) as { token?: unknown };
     stillServing(served);
+    if (opts.paused?.()) {
+      served.pausedDenied(false);
+      throw new CompanionHttpError("phone.error.locked", 423);
+    }
     if (!tokenMatches(opts.token, text(body.token, 80))) {
-      served.pairResult(ip, false);
-      opts.onAudit?.({ category: "phone", action: "pair", outcome: "failed", summary: "Phone pairing failed (wrong code)." });
+      served.pairResult(who, false);
+      served.pairDenied(false);
       throw new CompanionHttpError("phone.error.wrongCode", 401);
     }
-    served.pairResult(ip, true);
+    // The right code, past its time: not a guess, so not counted as one, but written down all the same.
+    if (opts.codeExpired?.()) {
+      served.pairDenied("expired");
+      throw new CompanionHttpError("phone.error.codeExpired", 410);
+    }
+    served.pairResult(who, true);
     // The phone gets a key of its own: the code stays something to pair with, not a key.
     const devName = deviceName(req.headers["user-agent"]);
     const key = opts.devices ? opts.devices.add(devName) : undefined;
@@ -578,7 +676,8 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, opts:
   if (method === "POST" && url.pathname === "/api/screen/ticket") {
     if (!opts.actions.screen) throw new CompanionHttpError("phone.error.notFound", 404);
     const raw = (await readBody(req, PAIR_MAX)) as { output?: unknown; quality?: unknown };
-    stillServing(served);
+    // Watching is allowed in Read-only Phone Mode; a phone removed or a lock meanwhile is not.
+    recheck(false);
     // Off in Settings → Phone: no ticket, and nothing on the computer is even looked at.
     const status = screenServed(opts) ? await opts.actions.screen.status() : screenOffStatus();
     if (!status.available) {
@@ -593,15 +692,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, opts:
     sendJson(res, 200, { ...status, ticket, readOnly: Boolean(opts.readOnly?.()) });
     return;
   }
-  if (method === "POST" && opts.readOnly?.()) {
-    opts.onAudit?.({
-      category: "phone",
-      action: url.pathname.slice("/api/".length) || "post",
-      outcome: "denied",
-      summary: `Blocked phone ${url.pathname} in read-only mode.`,
-    });
-    throw new CompanionHttpError("phone.error.readOnly", 403);
-  }
+  if (method === "POST" && opts.readOnly?.()) refuseReadOnly(url.pathname, opts);
   if (method === "GET" && url.pathname === "/api/plans") {
     sendJson(res, 200, { plans: await opts.actions.plans() }, req);
     return;
@@ -635,14 +726,14 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, opts:
     return;
   }
   if (url.pathname === "/api/call" || url.pathname.startsWith("/api/call/")) {
-    await callRequest(req, res, method, url, opts.actions.call, served, opts.onAudit);
+    await callRequest(req, res, method, url, opts.actions.call, () => recheck(true), opts.onAudit);
     return;
   }
   if (method !== "POST") throw new CompanionHttpError("phone.error.notFound", 404);
   if (url.pathname === "/api/orchestrator/hear") {
     const result = await served.hearSlot(async () => {
       const pcm = await readRaw(req, HEAR_READ_MAX, HEAR_MAX);
-      stillServing(served);
+      recheck(true);
       return opts.actions.hear(pcm);
     });
     sendJson(res, 200, result);
@@ -669,7 +760,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, opts:
     snooze?: unknown;
     key?: unknown;
   };
-  stillServing(served);
+  recheck(true);
   if (url.pathname.startsWith("/api/orchestrator/")) {
     const action = url.pathname.slice("/api/orchestrator/".length);
     await orchestratorPost(action, body, opts.actions.orchestrator);
@@ -731,7 +822,8 @@ async function callRequest(
   method: string,
   url: URL,
   line: PhoneCallActions | undefined,
-  served: Served,
+  /** After a body: still serving, not locked, the phone still paired and not read-only. */
+  recheck: () => void,
   onAudit?: (event: Omit<AuditEvent, "id" | "at">) => void,
 ): Promise<void> {
   if (!line) throw new CompanionHttpError("phone.callUnavailable", 404);
@@ -750,13 +842,13 @@ async function callRequest(
   if (method !== "POST") throw new CompanionHttpError("phone.error.notFound", 404);
   if (action === "hear") {
     const pcm = await readRaw(req, HEAR_READ_MAX, HEAR_MAX);
-    stillServing(served);
+    recheck();
     line.heard(pcm);
     sendJson(res, 200, line.view());
     return;
   }
   const body = (await readBody(req, PAIR_MAX)) as { on?: unknown; id?: unknown };
-  stillServing(served);
+  recheck();
   if (action === "start") {
     const startedCall = line.start();
     onAudit?.({ category: "phone", action: "call.start", outcome: "ok", summary: "Phone started Viby call." });
@@ -885,7 +977,37 @@ export function startCompanionHttp(opts: CompanionHttpOptions & { host?: string 
   const SCREEN_TICKET_MAX = 32;
   const PAIR_WINDOW_MS = 60_000;
   const PAIR_LIMIT = 12;
+  // Wrong codes from everyone together, a minute: a ceiling on guessing however the senders are told apart.
+  const PAIR_LIMIT_ALL = 120;
+  const pairAll = { count: 0, resetAt: 0 };
   const HEAR_LIMIT = 2;
+  // Wrong, rate-limited and expired pairing codes since the last line about them in the audit log.
+  const pairing: { at: number; failed: number; limited: number; expired: number; timer: NodeJS.Timeout | null } = { at: 0, failed: 0, limited: 0, expired: 0, timer: null };
+  const writePairing = (): void => {
+    if (pairing.timer) clearTimeout(pairing.timer);
+    pairing.timer = null;
+    if (!pairing.failed && !pairing.limited && !pairing.expired) return;
+    const outcome = pairing.limited || pairing.expired ? "denied" : "failed";
+    opts.onAudit?.({ category: "phone", action: "pair", outcome, summary: pairingSummary(pairing.failed, pairing.limited, pairing.expired) });
+    pairing.at = Date.now();
+    pairing.failed = 0;
+    pairing.limited = 0;
+    pairing.expired = 0;
+  };
+  const pairDenied = (why: boolean | "expired"): void => {
+    if (why === "expired") pairing.expired += 1;
+    else if (why) pairing.limited += 1;
+    else pairing.failed += 1;
+    if (pairing.timer) return;
+    // The first in a while is written at once; the rest of the minute's, together once it is over.
+    const wait = pairing.at + PAIR_WINDOW_MS - Date.now();
+    if (wait <= 0) {
+      writePairing();
+      return;
+    }
+    pairing.timer = setTimeout(writePairing, wait);
+    pairing.timer.unref?.();
+  };
   // Requests refused while locked, since the last line about them in the audit log.
   const PAUSED_AUDIT_EVERY_MS = 60_000;
   const refused = { at: 0, count: 0, unknown: 0 };
@@ -950,25 +1072,32 @@ export function startCompanionHttp(opts: CompanionHttpOptions & { host?: string 
       unsigned: () => {
         unsigned += 1;
       },
-      pairLimited: (ip) => {
+      pairLimited: (who) => {
         const now = Date.now();
-        const entry = pairFailures.get(ip);
+        if (now < pairAll.resetAt && pairAll.count >= PAIR_LIMIT_ALL) return true;
+        const entry = pairFailures.get(who);
         if (!entry || now >= entry.resetAt) return false;
         return entry.count >= PAIR_LIMIT;
       },
-      pairResult: (ip, ok) => {
+      pairResult: (who, ok) => {
         if (ok) {
-          pairFailures.delete(ip);
+          pairFailures.delete(who);
           return;
         }
         const now = Date.now();
-        const entry = pairFailures.get(ip);
-        if (!entry || now >= entry.resetAt) pairFailures.set(ip, { count: 1, resetAt: now + PAIR_WINDOW_MS });
+        if (now >= pairAll.resetAt) {
+          pairAll.count = 0;
+          pairAll.resetAt = now + PAIR_WINDOW_MS;
+        }
+        pairAll.count += 1;
+        const entry = pairFailures.get(who);
+        if (!entry || now >= entry.resetAt) pairFailures.set(who, { count: 1, resetAt: now + PAIR_WINDOW_MS });
         else entry.count += 1;
         if (pairFailures.size > 200) {
           for (const [k, v] of pairFailures) if (now >= v.resetAt) pairFailures.delete(k);
         }
       },
+      pairDenied,
       hearSlot: async (job) => {
         if (hearing >= HEAR_LIMIT) throw new CompanionHttpError("phone.error.failed", 429);
         hearing += 1;
@@ -991,8 +1120,8 @@ export function startCompanionHttp(opts: CompanionHttpOptions & { host?: string 
       const known = error instanceof CompanionHttpError;
       const status = known ? error.status : served.paired ? 400 : 500;
       const extra = known ? error.extra : undefined;
-      // What is left of a body too large to read is not read: the connection ends with the reply.
-      if (status === 413) res.setHeader("Connection", "close");
+      // What is left of a body too large, or too slow, to read is not read: the connection ends with the reply.
+      if (status === 413 || status === 408) res.setHeader("Connection", "close");
       const language = languageOf(req, opts);
       const text = await (known || served.paired ? errorText(error, language) : phoneSay(language, "phone.error.failed")).catch(() => "Something went wrong.");
       if (!res.headersSent) sendJson(res, status, { error: text, ...extra });
@@ -1071,6 +1200,8 @@ export function startCompanionHttp(opts: CompanionHttpOptions & { host?: string 
         close: () =>
           new Promise((done) => {
             stopping = true;
+            // The last minute's wrong codes still get their line.
+            writePairing();
             screenTickets.clear();
             for (const bridge of [...activeBridges.keys()]) bridge.dispose();
             activeBridges.clear();

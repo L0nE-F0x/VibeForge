@@ -3,10 +3,11 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { desktopWindowsLine, sawOnScreen, windowToLookAt, type ComputerUseDriver, type ScreenshotResult } from "../computer-use.js";
+import { desktopWindowsLine, matchDesktopWindow, sawOnScreen, windowToLookAt, type ComputerUseDriver, type DesktopWindowInfo, type ScreenshotResult } from "../computer-use.js";
 import { scrubSecrets } from "../../shared/secret-scrub.js";
-import { parseOptions } from "../../shared/orchestrator-actions.js";
-import { computerGrantsFor } from "../../shared/computer-use.js";
+import { normalizeTaskStepAction, parseOptions } from "../../shared/orchestrator-actions.js";
+import { computerActionPresses, computerGrantsFor, describeComputerStep, isOwnWindow, keyStepWindow, OFF_LIMITS_MESSAGE, type ComputerActionKind } from "../../shared/computer-use.js";
+import { classifyPlanRisk, isComputerInputStep } from "../../shared/orchestrator-risk.js";
 import { createEarlySayState, extractEarlySayDelta } from "../../shared/orchestrator-repair.js";
 import { isCodingCli } from "../checkout.js";
 import { withAvailability } from "../engines.js";
@@ -83,7 +84,7 @@ import { cwdAllowed } from "../places.js";
 import { VibyDiagnostics, formatDiagnosticsLogLine, type VibyTurnOutcome, type VibyVoiceMetrics } from "./orchestrator-diagnostics.js";
 import { inventoryQuestion, mayTryLocal, replacementCli } from "../../shared/orchestrator-reflex.js";
 import { discussionOnly, informationOnly, namedWorker, requestedWorker, strayWorker } from "../../shared/orchestrator-intent.js";
-import { planAnswer } from "../../shared/plan-answer.js";
+import { isDeliberateGo, planAnswer } from "../../shared/plan-answer.js";
 import { type ReactionRecord, type VibyReaction, isReaction, REACTION_NOTE_LIMIT } from "../../shared/reactions.js";
 import { alertWords, parseLeads, parseReminderTime, type VibyReminder } from "../../shared/reminders.js";
 import { cutText, fireTime } from "../../shared/text.js";
@@ -501,6 +502,14 @@ export function planKey(steps: readonly OrchestratorStep[]): string {
 }
 
 /** Whether a plan came from what Viby read: in its own turn, or carried over from a plan that did (decision D1). */
+/** The window a desktop step acts in, as the plan names it; "" for one that acts where focus is. */
+function windowNamedBy(step: OrchestratorStep, action: ComputerActionKind): string {
+  if (action === "focus-window" || action === "close-window" || action === "toggle-fullscreen") return (step.target || step.prompt || "").trim();
+  if (action === "move-window-workspace") return (step.target ?? "").trim();
+  if (action === "key") return keyStepWindow(step);
+  return "";
+}
+
 function madeFromReading(turn: OrchestratorTurn): boolean {
   return Boolean(turn.checks?.length || turn.fromReading || turn.confirmed === "read");
 }
@@ -961,7 +970,12 @@ export class OrchestratorDesk {
     if (cached && now - cached.at < GIT_REPO_CACHE_MS && (cached.git || !fs.existsSync(path.join(key, ".git")))) return cached.git;
     // A live-state refresh can arrive during a slow Git probe. Share it, but never let an
     // older probe write back into the cache after a workspaces event cleared the entry.
-    const entry: GitRepoEntry = { at: now, git: isGitRepo(folder, undefined, batch).catch(() => false) };
+    // Only a repository with a commit can have a copy: one just made with `git init` works in the
+    // folder itself, so a start there is told apart (and waits for Go) when it is planned (M-21).
+    const probe = isGitRepo(folder, undefined, batch)
+      .then(async (repo) => repo && (await hasCommit(folder)))
+      .catch(() => false);
+    const entry: GitRepoEntry = { at: now, git: probe };
     this.gitRepoCache.set(key, entry);
     entry.git = await entry.git;
     return entry.git;
@@ -1246,6 +1260,7 @@ export class OrchestratorDesk {
         isolated: item.isolated,
         ...(item.copy ? { hasCopy: true } : {}),
         ...(item.waiting ? { waiting: true } : {}),
+        ...(item.askedBy ? { askedBy: item.askedBy } : {}),
       }));
     const routines = readable(() => (this.routines ? this.routines.listRoutines() : [])).map((item) => ({
       id: item.id,
@@ -1682,6 +1697,9 @@ export class OrchestratorDesk {
         return `${n.engine} in ${n.workspace} (${n.ptyId}) ${n.kind}${summary}`;
       });
     const notesLine = recentNotes.length ? `(Recent announcements you spoke: ${recentNotes.join("; ")}.)` : "";
+    // Window titles and a CLI's words are written by programs and pages, not the person: what the
+    // planner is told of them counts as read, as a screen it looked at does (M-18, decision D1).
+    const untrackedRead = Boolean(windowsLine) || history.slice(lastUserIdx + 1).slice(-4).some((t) => Boolean(t.note?.reply) && t.note?.kind !== "question" && t.note?.kind !== "status");
     const reminded = history.slice(lastUserIdx + 1).filter((t) => t.reminderId).slice(-3);
     const remindedLine = reminded.length ? `(Reminders that just came up: ${reminded.map((t) => `${t.reminderId} ${JSON.stringify(oneLine(t.text, 160))}`).join("; ")}.)` : "";
     const lastResult = previous?.plan && previous.plan !== "waiting" && previous.steps?.length
@@ -2017,11 +2035,13 @@ export class OrchestratorDesk {
       const observeSteps = steps.slice(observeStart);
       if (!observeSteps.length || observeSteps.some(step => step.after)) break;
       const leading = steps.slice(0, observeStart);
+      if (leading.length > 0) await this.checkComputerTargets(leading, chainTurn);
+      if (signal.aborted) return;
       if (
         leading.length > 0 &&
         !(
           !question && leading.every((step) => !step.after && (step.kind === "computer" || step.kind === "show" || step.kind === "workbench")) &&
-          shouldAutoRunPlan(leading, currentContext, { mode, fromReading: checks.length > 0 || stillFromReading(leading, words, this.conversation.turns, isReadOnlyStep), said: words })
+          shouldAutoRunPlan(leading, currentContext, { mode, fromReading: checks.length > 0 || stillFromReading(leading, words, this.conversation.turns, isReadOnlyStep, untrackedRead), said: words })
         )
       ) {
         break;
@@ -2224,6 +2244,7 @@ export class OrchestratorDesk {
       return;
     }
     await this.markDirty(steps);
+    await this.checkComputerTargets(steps, chainTurn);
     if (signal.aborted) return;
     const inPlaceDirty = steps.some(step => step.kind === "start" && !step.branch && step.prompt.trim() && step.dirty);
     // The same steps as a waiting plan made from what Viby read are still made from it: returned
@@ -2240,7 +2261,7 @@ export class OrchestratorDesk {
     // code-writing / destructive actions stay guarded (decision D1).
     // What it read stays with the planner after the turn it read it in: for the person's next few
     // messages a step they don't name themselves is still made from it.
-    const lingering = !checks.length && !carried && stillFromReading(steps, words, this.conversation.turns, isReadOnlyStep);
+    const lingering = !checks.length && !carried && stillFromReading(steps, words, this.conversation.turns, isReadOnlyStep, untrackedRead);
     const readSomething = checks.length > 0 || Boolean(carried) || lingering;
     // A page whose address came from neither the person nor anything read waits for their Go (unless they never want to be asked).
     const { mode } = this.settings();
@@ -2319,17 +2340,20 @@ export class OrchestratorDesk {
     const steps = waiting.steps ?? [];
     let why: Exclude<PlanConfirmed, "ran"> | null = null;
     await this.markDirty(steps);
+    await this.checkComputerTargets(steps, waiting);
     const context = withPlannedWorkspaces(await this.context(), steps);
     const inPlaceDirty = steps.some(step => step.kind === "start" && !step.branch && step.prompt.trim() && step.dirty);
     const mode = this.settings().mode;
-    const directGo = planAnswer(words) === "go";
+    // "Mhm" or "okay" answers a plan that only does low-risk things; a risky one takes a word said on purpose (M-19).
+    const risky = inPlaceDirty || classifyPlanRisk(steps, context) === "high";
+    const directGo = planAnswer(words) === "go" && (!risky || isDeliberateGo(words));
     if (steps.some((step) => stepIssue(step, context))) {
       why = "fix";
     } else if (mode === "never" || directGo) {
       why = null;
     } else if (checks.length > 0 || opensUnseenPage(steps, this.seenAddresses([words, this.askedFor(waiting)]))) {
       why = "read";
-    } else if (inPlaceDirty || steps.some((step) => isHighRiskStep(step, context))) {
+    } else if (risky) {
       why = "risky";
     } else if (
       madeFromReading(waiting) &&
@@ -2345,7 +2369,12 @@ export class OrchestratorDesk {
       void this.run(waiting.id, !directGo && mode !== "never").catch(() => undefined);
       return true;
     }
-    // The same plan again, newest, so a spoken "go" finds it; still waiting for the person's own Go.
+    this.holdWaiting(waiting, why, checks, hangup);
+    return true;
+  }
+
+  /** The same plan again, newest, so a spoken "go" finds it; still waiting for the person's own Go, with why. */
+  private holdWaiting(waiting: OrchestratorTurn, why: Exclude<PlanConfirmed, "ran">, checks: OrchestratorCheck[], hangup: boolean): void {
     for (const item of this.conversation.turns) if (item.plan === "waiting") item.plan = "replaced";
     const fromReading = why === "read" || madeFromReading(waiting);
     const renewed = this.answer({
@@ -2353,12 +2382,11 @@ export class OrchestratorDesk {
       confirmed: why,
       ...(checks.length ? { checks } : {}),
       ...(fromReading ? { fromReading: true } : {}),
-      steps: structuredClone(steps),
+      steps: structuredClone(waiting.steps ?? []),
       plan: "waiting",
       ...(hangup ? { hangup: true } : {}),
     });
     this.inheritComputerSession(waiting, renewed);
-    return true;
   }
 
   /** What the person said that led to this turn: their last words before it. */
@@ -2470,15 +2498,42 @@ export class OrchestratorDesk {
     return choicesFor(listed);
   }
 
-  /** Stop waiting for the planning CLI's answer. `silent` skips adding a "Stopped." card when speech barges in to replace it. */
+  /**
+   * Stop waiting for the planning CLI's answer, and stop a plan that is being carried out: its
+   * remaining steps don't run (M-20). CLIs it already started keep running. `silent` skips adding a
+   * "Stopped." card when speech barges in to replace it.
+   */
   stopThinking(silent = false): void {
-    if (!this.thinking) return;
+    if (!this.thinking) {
+      this.stopRunningPlans();
+      return;
+    }
     this.thinking.abort();
     if (!this.conversation.begun) this.conversation.sessionId = randomUUID();
     this.thinking = null;
     this.activity = null;
     if (!silent) this.answer({ text: "", problem: "stopped" });
     this.save();
+  }
+
+  /**
+   * Ends the plans being carried out: what they were doing stops at the next check (a computer step
+   * checks before each input), and every step not yet done is skipped, as a cancelled plan's are.
+   */
+  private stopRunningPlans(): boolean {
+    const running = this.conversation.turns.filter((turn) => turn.plan === "running");
+    if (!running.length && !this.runningPlans.size) return false;
+    this.runEpoch += 1;
+    for (const ac of this.activeVerifies) ac.abort();
+    this.activeVerifies.clear();
+    for (const ptyId of [...this.chainWaiters.keys()]) this.settleChainWaiters(ptyId, false);
+    for (const turn of running) {
+      turn.plan = "cancelled";
+      for (const step of turn.steps ?? []) if (step.state === "planned" || step.state === "running") step.state = "skipped";
+    }
+    this.activity = null;
+    this.save();
+    return true;
   }
 
   private cancelInFlight(): void {
@@ -2609,6 +2664,8 @@ export class OrchestratorDesk {
     looking?: Looking | null,
     words?: {
       going?: string;
+      /** Said when a plan with a risky step heard only a "mhm" or an "okay": it still waits for go. */
+      held?: string;
       cancelled?: string;
       newThread?: string;
       undone?: string;
@@ -2680,6 +2737,21 @@ export class OrchestratorDesk {
     }
     if (looking !== undefined) this.looking = looking;
     if (reflex.kind === "plan-go" && waitingPlan) {
+      // "Mhm", "okay" or "sure" (said, or made of a breath by speech-to-text) answers a plan that only
+      // does low-risk things. One with a risky step stays waiting for a word said on purpose (M-19).
+      if (!isDeliberateGo(trimmed)) {
+        const steps = waitingPlan.steps ?? [];
+        await this.markDirty(steps);
+        const planContext = withPlannedWorkspaces(await this.context(), steps);
+        if (this.runEpoch !== epoch) return { handled: true };
+        const inPlaceDirty = steps.some((step) => step.kind === "start" && !step.branch && step.prompt.trim() && step.dirty);
+        if (waitingPlan.plan === "waiting" && (inPlaceDirty || classifyPlanRisk(steps, planContext) === "high")) {
+          this.conversation.turns.push({ id: turnId(), at: this.core.now().toISOString(), from: "you", text: trimmed });
+          this.holdWaiting(waitingPlan, "risky", [], false);
+          this.save();
+          return { handled: true, reply: words?.held ?? en[CONFIRMED_KEY.risky] };
+        }
+      }
       void this.run(waitingPlan.id).catch(() => undefined);
       return { handled: true, reply: words?.going ?? "On it." };
     }
@@ -2748,6 +2820,8 @@ export class OrchestratorDesk {
         return { handled: true, reply: msg };
       }
     }
+    await this.checkComputerTargets(steps);
+    if (this.runEpoch !== epoch) return { handled: true };
     const mode = this.settings().mode;
     // An explicit /trust answers a trust question, even when the planner would have to ask.
     const asking = reflex.tag === "trust" ? context.running.find((item) => item.id === steps[0].target) : undefined;
@@ -3053,7 +3127,9 @@ export class OrchestratorDesk {
     const epoch = this.runEpoch;
     turn.plan = "running";
     this.save();
-    let wavePtys: Array<{ ptyId: string; startSeq: number }> = [];
+    // Each terminal a later step waits on, with the run it was on then: once it is gone, that run's end says how it went.
+    let wavePtys: Array<{ ptyId: string; startSeq: number; runId: string | null }> = [];
+    const runOf = (item: OrchestratorStep, ptyId: string) => item.runId || this.core.live.get(ptyId)?.runId || null;
     // Track every opened copy/workspace per start step so parallel starts in the same repo don't overwrite each other.
     const openedList: Array<{ source: string; opened: string; ptyId: string; branch: string; consumedByVerify?: boolean }> = [];
     const bindOpenedForStep = (targetStep: OrchestratorStep): void => {
@@ -3107,12 +3183,13 @@ export class OrchestratorDesk {
         const waitingOn = [...wavePtys];
         wavePtys = [];
         const settled = await Promise.all(
-          waitingOn.map(({ ptyId, startSeq }) => this.waitForChainedPty(ptyId, epoch, turn, { sinceSeq: startSeq })),
+          waitingOn.map(({ ptyId, startSeq, runId }) => this.waitForChainedPty(ptyId, epoch, turn, { sinceSeq: startSeq, runId })),
         );
         if (this.runEpoch !== epoch || !this.conversation.turns.includes(turn)) return;
         if (!settled.every(Boolean)) {
           if (step.kind === "computer") computerFailed = true;
           step.state = "skipped";
+          step.error = en["core.orchAfterSkipped"];
           prevOk = false;
           this.save();
           continue;
@@ -3176,8 +3253,9 @@ export class OrchestratorDesk {
                 await this.carryOut(turn, item, epoch, auto, undefined, context);
                 item.state = "done";
               } catch (error) {
-                item.state = "failed";
-                item.error = error instanceof Error ? error.message : String(error);
+                // Stopped while it ran: it didn't fail, it was stopped.
+                item.state = this.runEpoch !== epoch ? "skipped" : "failed";
+                item.error = this.runEpoch !== epoch ? null : error instanceof Error ? error.message : String(error);
               }
             }),
           );
@@ -3187,7 +3265,7 @@ export class OrchestratorDesk {
             if (item.state === "done" && producedPty) {
               if (!wavePtys.some((w) => w.ptyId === producedPty)) {
                 const startSeq = item.kind === "tell" ? preSeqs[b] : 0;
-                wavePtys.push({ ptyId: producedPty, startSeq });
+                wavePtys.push({ ptyId: producedPty, startSeq, runId: runOf(item, producedPty) });
               }
               const source = sourceWorkspaces[b];
               if (source) {
@@ -3214,7 +3292,7 @@ export class OrchestratorDesk {
         prevOk = true;
         const producedPty = step.ptyId || (step.kind === "tell" ? step.target : null);
         if (producedPty) {
-          const entry = { ptyId: producedPty, startSeq: step.kind === "tell" ? preSeq : 0 };
+          const entry = { ptyId: producedPty, startSeq: step.kind === "tell" ? preSeq : 0, runId: runOf(step, producedPty) };
           if (step.after) wavePtys = [entry];
           else if (!wavePtys.some((w) => w.ptyId === producedPty)) wavePtys.push(entry);
           if (sourceWorkspaceId) {
@@ -3222,8 +3300,9 @@ export class OrchestratorDesk {
           }
         }
       } catch (error) {
-        step.state = "failed";
-        step.error = error instanceof Error ? error.message : String(error);
+        // Stopped while it ran: it didn't fail, it was stopped.
+        step.state = this.runEpoch !== epoch ? "skipped" : "failed";
+        step.error = this.runEpoch !== epoch ? null : error instanceof Error ? error.message : String(error);
         if (step.kind === "computer") computerFailed = true;
         if (step.after) wavePtys = [];
         prevOk = false;
@@ -3273,16 +3352,24 @@ export class OrchestratorDesk {
   /** CLIs that never got their job (openingDone): a step that follows on from them has nothing to build on. */
   private readonly unreached = new Set<string>();
 
+  /**
+   * Whether a CLI that ended finished its work: it quit by itself with exit code 0, no signal and no
+   * error. One that crashed, was killed (out of memory), failed or was stopped didn't, so a step that
+   * builds on it doesn't run (M-24). A signal counts whatever the exit code says.
+   */
+  private endedClean(runId: string | null | undefined): boolean {
+    const run = runId ? this.core.store.getRun(runId) : null;
+    return Boolean(run && !run.stopRequested && run.exitCode === 0 && run.signal == null && !run.error);
+  }
+
   private waitForChainedPty(
     ptyId: string,
     epoch: number,
     turn: OrchestratorTurn,
-    opts?: { sinceSeq?: number; requireStart?: boolean },
+    opts?: { sinceSeq?: number; requireStart?: boolean; runId?: string | null },
   ): Promise<boolean> {
     if (!this.core.isLive(ptyId)) {
-      const session = this.core.live.get(ptyId);
-      const run = session?.runId ? this.core.store.getRun(session.runId) : null;
-      return Promise.resolve(!run?.stopRequested);
+      return Promise.resolve(this.endedClean(opts?.runId ?? this.core.live.get(ptyId)?.runId));
     }
     if (this.unreached.has(ptyId)) return Promise.resolve(false);
     const sinceSeq = opts?.sinceSeq;
@@ -3470,6 +3557,66 @@ export class OrchestratorDesk {
     return { line, look, images, check };
   }
 
+  /**
+   * What VibeForge itself knows about a plan's computer steps before it is shown or run (H-1, M-17):
+   * a press, typing or keys aimed at one of its own controls is marked off-limits (it waits for Go,
+   * and is refused when it runs), and a desktop step that acts in a named window is pinned to the
+   * window that name fits now, which its card then shows. Local and quick; nothing of it goes to the
+   * planner. `turn` is the one whose screen session found the controls (`id:N`).
+   */
+  private async checkComputerTargets(steps: readonly OrchestratorStep[], turn?: OrchestratorTurn): Promise<void> {
+    const computerSteps = steps.filter((step) => step.kind === "computer" && step.state === "planned");
+    const driver = this.core.options.host.computer;
+    if (!computerSteps.length || !driver) return;
+    const session = turn && this.computerSessions.get(turn);
+    // The plan's own session knows the ids its last screenshot gave; any driver can tell the rest.
+    const looker = session?.refuses ? session : driver;
+    let windows: DesktopWindowInfo[] | null | undefined;
+    // The window an earlier step put in front: what is typed, pressed or clicked after it goes there
+    // (the driver stops a step if focus moved), so the gate knows whether a terminal could get it.
+    let inFront: OrchestratorStep["window"];
+    for (const step of computerSteps) {
+      const action = normalizeComputerAction(step.action || step.prompt);
+      if (!action) continue;
+      const surface = parseComputerSurface(step.options, step.target);
+      delete step.offLimits;
+      if (surface === "app" && looker.refuses) {
+        const request = { action, surface, target: step.target, prompt: step.prompt, ...(step.options ? { options: step.options } : {}) };
+        const reason = await withTimeout(looker.refuses(request), 500).catch(() => null);
+        if (reason) step.offLimits = reason;
+      }
+      if (surface !== "desktop") continue;
+      const named = windowNamedBy(step, action);
+      const typed = action === "type" || action === "key";
+      if (typed && !isComputerInputStep(step)) {
+        // A workspace switch: what is in front after it isn't known yet.
+        delete step.window;
+        inFront = undefined;
+        continue;
+      }
+      if (!named) {
+        if (!inFront && typed) {
+          // Typing and keys with no window named go to the one in front: pinned, so the gate knows it
+          // and the step stops if another comes to the front before it runs (M-17).
+          windows ??= await withTimeout(Promise.resolve().then(() => driver.listWindows()), 500).catch(() => null);
+          const front = windows?.find((item) => item.focused);
+          if (front) inFront = { address: front.address, title: front.title, class: front.class };
+        }
+        if (inFront && action !== "focus-window") step.window = inFront;
+        else delete step.window;
+      } else {
+        windows ??= await withTimeout(Promise.resolve().then(() => driver.listWindows()), 500).catch(() => null);
+        const match = windows ? matchDesktopWindow(named, windows, { acting: true }) : null;
+        if (match) step.window = { address: match.address, title: match.title, class: match.class };
+        else delete step.window;
+        step.asked = describeComputerStep(step);
+        inFront = action === "focus-window" || action === "key" ? step.window : undefined;
+      }
+      // VibeForge's own window, reached through the desktop: its controls are off-limits there too.
+      if (step.window && isOwnWindow(step.window.class) && computerActionPresses(action)) step.offLimits = OFF_LIMITS_MESSAGE;
+    }
+  }
+
   private computerFor(turn: OrchestratorTurn): ComputerUseDriver | undefined {
     const driver = this.core.options.host.computer;
     let session = this.computerSessions.get(turn);
@@ -3597,10 +3744,27 @@ export class OrchestratorDesk {
       if (action === "key" && parseOptions(step.options).bool("hyprWorkspace") && (await computer.capabilities()).compositor !== "hyprland") {
         throw new Error("Desktop computer control is not available on this display session.");
       }
+      // VibeForge's own window reached through the desktop is refused as its app surface is (H-1).
+      if (surface === "desktop" && step.window && isOwnWindow(step.window.class) && computerActionPresses(action)) throw new Error(OFF_LIMITS_MESSAGE);
+      // The window the card showed, and no other: gone, or now showing something else, it fails (M-17).
+      let target = step.target;
+      const pinned = surface === "desktop" ? step.window : undefined;
+      if (pinned && windowNamedBy(step, action)) {
+        const now = await computer.listWindows().catch(() => [] as DesktopWindowInfo[]);
+        const same = now.find((item) => item.address === pinned.address);
+        if (!same || same.class !== pinned.class || same.title !== pinned.title) throw new Error("The target window changed. Check the desktop and try again.");
+        // "address:" keeps it a window name: a bare 0x20 reads as a point (0 by 20) to a key step.
+        target = `address:${same.address}`;
+      } else if (pinned && isComputerInputStep(step)) {
+        // Typing or keys for the window in front: another one in front now would get them instead.
+        const now = await computer.listWindows().catch(() => null);
+        const front = now?.find((item) => item.focused);
+        if (front && front.address !== pinned.address) throw new Error("The target window changed. Check the desktop and try again.");
+      }
       step.result = await computer.act({
         action,
         surface,
-        target: step.target,
+        target,
         prompt: step.prompt,
         ...(step.options ? { options: step.options } : {}),
         watch: !computerUseBlocked(this.core.store.readSettings().computerUse, surface, "see"),
@@ -3634,8 +3798,12 @@ export class OrchestratorDesk {
           if (opened) copyOf = { path: opened.path, of: workspace.path };
           this.save();
         } else {
-          step.branch = "";
+          // Planned for a copy of its own, but the repository has nothing committed to copy (M-21):
+          // never run it in the folder itself instead. The person decides that.
+          throw new Error(en["core.orchNoCopy"]);
         }
+      } else if (step.branch.trim()) {
+        throw new Error(en["core.orchNoCopy"]);
       }
       step.openedWorkspaceId = workspaceId;
       const thread = this.conversation.id;
@@ -3727,6 +3895,12 @@ export class OrchestratorDesk {
       return;
     }
     if (step.kind === "task") {
+      // A task a CLI handed out starts with the person's Go, never by itself (M-25): checked again
+      // here, as the task is now, whatever the plan was told about it. "Never ask" is their choice.
+      const act = normalizeTaskStepAction(step.action, Boolean(step.target), false);
+      if (auto && this.settings().mode !== "never" && (act === "run" || act === "run-now") && this.core.store.getTask(step.target)?.askedBy) {
+        throw new Error(en["core.orchHandedOutTask"]);
+      }
       await carryOutTaskStep(this.entityDeps(), turn, step, formatApplyResult);
       return;
     }
@@ -3788,7 +3962,12 @@ export class OrchestratorDesk {
       });
       if (!sent.ok) throw new Error(sent.error);
       this.followTo(session?.workspaceId, step.target);
+      // Typed in but not sent (an approval prompt or the limit on CLIs messaging each other stopped
+      // Enter): the step isn't done, and a step after it mustn't act as if it were (L-46).
+      if (sent.delivered === "draft") throw new Error(sent.note || en["core.orchTellDraft"]);
       this.hearBack(step.target, step.prompt);
+      // Busy now: it goes in when the CLI is free, which the card says rather than "sent".
+      if (sent.delivered === "queued" && sent.note) step.result = sent.note;
       return;
     }
     if (step.kind === "read") {
@@ -4318,7 +4497,7 @@ export class OrchestratorDesk {
     this.ptyTurnSeq.delete(session.ptyId);
     this.lastWaitingNote.delete(session.ptyId);
     const run = session.runId ? this.core.store.getRun(session.runId) : null;
-    this.settleChainWaiters(session.ptyId, !run?.stopRequested);
+    this.settleChainWaiters(session.ptyId, this.endedClean(session.runId));
     if (!session.orchestrated) return;
     this.workingSince.delete(session.ptyId);
     this.lastNote.delete(session.ptyId);

@@ -414,13 +414,14 @@ export class PhoneScreen implements ScreenActions {
     });
   }
 
-  dispose(): void {
+  /** Stops sharing: resolves once wayvnc has gone (asked, then killed after STOP_GRACE_MS). */
+  dispose(): Promise<void> {
     if (this.idleTimer) {
       clearTimeout(this.idleTimer);
       this.idleTimer = null;
     }
     this.switchListeners.clear();
-    void this.stopWayvnc();
+    const stopped = this.stopWayvnc();
     if (this.dir) {
       try {
         fs.rmSync(this.dir, { recursive: true, force: true });
@@ -429,6 +430,7 @@ export class PhoneScreen implements ScreenActions {
       }
       this.dir = null;
     }
+    return stopped;
   }
 
   private baseDir(): string {
@@ -459,6 +461,16 @@ export class PhoneScreen implements ScreenActions {
         if (Number.isInteger(pid) && pid > 1 && commandLineOf(pid).includes(dir)) {
           process.kill(pid, "SIGTERM");
           this.opts.log.info("Phone screen: stopped a wayvnc left over from an earlier VibeForge");
+          // One that ignores the request would go on sharing the screen: it is killed after the
+          // grace, if that process number still names the folder (it isn't someone else's by then).
+          const kill = setTimeout(() => {
+            try {
+              if (commandLineOf(pid).includes(dir)) process.kill(pid, "SIGKILL");
+            } catch {
+              /* gone */
+            }
+          }, STOP_GRACE_MS);
+          kill.unref();
         }
       } catch {
         /* no record of one, or it is already gone */
@@ -618,8 +630,7 @@ export class PhoneScreen implements ScreenActions {
         }
       }, STOP_GRACE_MS);
       giveUp = setTimeout(gone, STOP_GIVE_UP_MS);
-      killTimer.unref();
-      giveUp.unref();
+      // Not unref'd: a quit or a test that waits for nothing else still sends the SIGKILL.
     });
   }
 }

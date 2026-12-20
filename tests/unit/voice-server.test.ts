@@ -35,8 +35,11 @@ const alive = (pid: number) => {
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** A Voice whose whisper-server is a stand-in that answers after `answerMs` and writes its pid down. */
-function voice(opts: { idleMs: number; answerMs: number; cliOnly?: string }) {
+/**
+ * A Voice whose whisper-server is a stand-in that answers after `answerMs` and writes its pid down.
+ * It starts listening after `startMs`, as a real one does once its model has loaded.
+ */
+function voice(opts: { idleMs: number; answerMs: number; cliOnly?: string; startMs?: number }) {
   const dataRoot = tempDir();
   const bin = tempDir();
   const pidFile = path.join(bin, "pid");
@@ -47,11 +50,12 @@ function voice(opts: { idleMs: number; answerMs: number; cliOnly?: string }) {
 const http = require("node:http");
 require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
 const port = Number(process.argv[process.argv.indexOf("--port") + 1]);
-http.createServer((req, res) => {
+const server = http.createServer((req, res) => {
   if (req.url === "/health") return res.end("ok");
   req.resume();
   req.on("end", () => setTimeout(() => res.end(JSON.stringify({ text: "hello there" })), ${opts.answerMs}));
-}).listen(port, "127.0.0.1");
+});
+setTimeout(() => server.listen(port, "127.0.0.1"), ${opts.startMs ?? 0});
 `,
     { mode: 0o755 },
   );
@@ -88,6 +92,47 @@ describe("whisper-server's lifetime", () => {
       expect(alive(server)).toBe(false);
     } finally {
       instance.dispose();
+    }
+  });
+
+  it("isn't stopped by the idle time while it is still starting (M-6)", async () => {
+    // The idle time passes several times while the model loads: the dictation waiting for it still
+    // gets its words, instead of waiting for a server that was stopped under it.
+    const { instance } = voice({ idleMs: 150, answerMs: 0, startMs: 900 });
+    try {
+      const began = Date.now();
+      expect((await instance.transcribe(speech())).text).toBe("hello there");
+      expect(Date.now() - began).toBeLessThan(15_000);
+    } finally {
+      instance.dispose();
+    }
+  });
+
+  it("lets whoever waits for a start know at once when it is stopped while it loads (M-6)", async () => {
+    const { instance, pid } = voice({ idleMs: 60_000, answerMs: 0, startMs: 30_000 });
+    const words = instance.transcribe(speech()).then(
+      () => "heard",
+      (error: Error) => error.message,
+    );
+    let server = 0;
+    try {
+      for (const end = Date.now() + 15_000; Date.now() < end; await sleep(20)) {
+        try {
+          server = pid();
+          break;
+        } catch {
+          /* not started yet */
+        }
+      }
+      expect(server).toBeGreaterThan(0);
+      // A quit while it loads: SIGTERM leaves no exit code, only a signal, and that is stopped too.
+      const stoppedAt = Date.now();
+      instance.dispose();
+      expect(await words).toMatch(/whisper-server/);
+      expect(Date.now() - stoppedAt).toBeLessThan(2000);
+    } finally {
+      instance.dispose();
+      if (server && alive(server)) process.kill(server, "SIGKILL");
     }
   });
 

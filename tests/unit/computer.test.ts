@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { probeComputer, probeComputerUseReadiness } from "../../electron/computer.js";
+import { probeComputer, probeComputerUseReadiness, runFor } from "../../electron/computer.js";
 import type { Engine } from "../../src/core/types.js";
 import { COMPUTER_PARTS, computerText, desktopName, installLine, packageManagerOf, parseVersion } from "../../src/shared/computer.js";
 import { de } from "../../src/ui/i18n/de.js";
@@ -197,5 +197,41 @@ describe("This computer", () => {
     expect(diagMissing).toContain("screen=missing");
     const diagNone = computerText({ clis: [], parts: [], packageManager: null, checkedAt: "2026-01-01T00:00:00Z" }).join("\n");
     expect(diagNone).not.toContain("Computer use");
+  });
+});
+
+describe("asking a program its version", () => {
+  const alive = (pid: number) => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  it("gives back what it printed on both streams", async () => {
+    const said = await runFor("/bin/sh", ["-c", "echo 'tool 1.2.3'; echo warning >&2"]);
+    expect(said).toBe("tool 1.2.3\n\nwarning\n");
+    expect(await runFor(path.join(os.tmpdir(), "vf-no-such-program"), ["--version"])).toBe("\n");
+  });
+
+  it("ends at its time limit with whatever it started, even a helper holding its output open (L-29)", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vibeforge-version-"));
+    const pidFile = path.join(dir, "helper");
+    let helper = 0;
+    try {
+      const began = Date.now();
+      // Prints its version, then starts a helper that hangs on to stdout, and hangs itself.
+      const said = await runFor("/bin/sh", ["-c", `echo 'tool 9.8.7'; sleep 30 & echo $! > ${JSON.stringify(pidFile)}; wait`], 400);
+      expect(Date.now() - began).toBeLessThan(3000);
+      expect(said).toContain("tool 9.8.7");
+      helper = Number(fs.readFileSync(pidFile, "utf8"));
+      for (const end = Date.now() + 3000; alive(helper) && Date.now() < end; ) await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(alive(helper)).toBe(false);
+    } finally {
+      if (helper && alive(helper)) process.kill(helper, "SIGKILL");
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

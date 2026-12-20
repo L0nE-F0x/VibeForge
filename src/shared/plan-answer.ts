@@ -84,6 +84,24 @@ export const CANCEL_WORDS: readonly string[] = [
   ...["取消", "不", "不要", "算了", "停"],
 ];
 
+/**
+ * Yes-words people also say just to show they're listening ("mhm", "okay", "sure", "sounds good"),
+ * and ones speech-to-text makes of a breath. They still answer a plan that only does low-risk
+ * things, but never one with a step that waits for Go: that takes a word said on purpose ("go",
+ * "run it", "do it", "proceed" and their translations) or the Go button (M-19).
+ */
+export const SOFT_GO_WORDS: readonly string[] = [
+  ...["yes", "yeah", "yep", "yup", "ok", "okay", "sure", "carry on", "sounds good", "looks good", "uh huh", "mhm"],
+  ...["ja"],
+  ...["sí", "si", "vale", "de acuerdo"],
+  ...["oui", "d'accord"],
+  ...["sim"],
+  ...["はい", "お願い", "オーケー"],
+  ...["好", "好的", "可以", "是"],
+];
+
+const SOFT = new Set(SOFT_GO_WORDS.map(plainWords));
+
 const ANSWER_OF = new Map<string, PlanAnswer>([...GO_WORDS.map((word) => [plainWords(word), "go"] as const), ...CANCEL_WORDS.map((word) => [plainWords(word), "cancel"] as const)]);
 
 /** Longer than this, it's a request for Viby, not an answer to the card ("go and also fix the tests"). */
@@ -126,11 +144,25 @@ export function answerForms(said: string): string[] {
   return forms;
 }
 
-/** Go or cancel, when what was said is only an answer to a waiting plan; null for anything else. */
-export function planAnswer(said: string): PlanAnswer | null {
+/** The form of what was said that answered, and the answer; null for anything else. */
+function answered(said: string): { form: string; answer: PlanAnswer } | null {
   for (const form of answerForms(said)) {
     const answer = ANSWER_OF.get(form);
-    if (answer) return answer;
+    if (answer) return { form, answer };
   }
   return null;
+}
+
+/** Go or cancel, when what was said is only an answer to a waiting plan; null for anything else. */
+export function planAnswer(said: string): PlanAnswer | null {
+  return answered(said)?.answer ?? null;
+}
+
+/**
+ * A go said on purpose: "go", "run it", "do it", "yes do it", "/go", never only "mhm", "okay",
+ * "sure" or "ok thanks". What a plan with a risky step takes, short of the Go button.
+ */
+export function isDeliberateGo(said: string): boolean {
+  const found = answered(said);
+  return found?.answer === "go" && !SOFT.has(found.form);
 }

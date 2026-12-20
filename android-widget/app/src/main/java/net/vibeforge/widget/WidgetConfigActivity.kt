@@ -348,7 +348,9 @@ class WidgetConfigActivity : Activity() {
         // Nothing that isn't an address is kept: the widget would only fail on it later.
         if (url == null) {
             say(
-                if (address.contains("tailscale")) {
+                if (AddressRules.isPlainHttpElsewhere(address)) {
+                    "The widget only connects over https, so its key can't be read on the way. Type the computer's Tailscale name, like apexforgelaptop."
+                } else if (address.contains("tailscale")) {
                     "That is the command for the computer's own terminal, not its address. Type the computer's Tailscale name here, like apexforgelaptop."
                 } else {
                     "That doesn't look like a computer's address. Type its Tailscale name, like apexforgelaptop."

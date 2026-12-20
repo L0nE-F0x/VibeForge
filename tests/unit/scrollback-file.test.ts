@@ -53,6 +53,25 @@ describe("a terminal's scrollback file", () => {
     expect(fs.readFileSync(path.join(dir, "scrollback.txt"), "utf8").endsWith("END\n")).toBe(true);
   });
 
+  it("starts at a whole character when the cut falls inside one (L-53)", () => {
+    const say = vi.fn();
+    const s = sink();
+    scrollback.openScrollback(s, say);
+    // "€" is three bytes: one byte of filler puts the cut one byte into a "€".
+    const tail = "€".repeat(Math.floor(scrollback.MAX_SCROLLBACK_BYTES / 3) + 10);
+    const text = `ab${tail}`;
+    fs.writeSync(s.scrollFd!, text);
+    s.scrollBytes = Buffer.byteLength(text);
+    const cutAt = Buffer.byteLength(text) - scrollback.MAX_SCROLLBACK_BYTES;
+    expect((cutAt - 2) % 3).not.toBe(0);
+    scrollback.trimScrollback(s, say);
+    const kept = fs.readFileSync(path.join(dir, "scrollback.txt"));
+    expect(kept.toString("utf8").includes("\uFFFD")).toBe(false);
+    expect(kept.toString("utf8").startsWith("€")).toBe(true);
+    expect(s.scrollBytes).toBe(kept.length);
+    expect(say).not.toHaveBeenCalled();
+  });
+
   it("stays whole when the cut fails partway (a full disk), and keeps taking output", () => {
     const said: string[] = [];
     const say = (kind: string, text: string) => said.push(`${kind}: ${text}`);

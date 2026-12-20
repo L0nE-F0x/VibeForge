@@ -3,7 +3,7 @@ import path from "node:path";
 import { isDirectory } from "./fsx.js";
 import { runGit } from "./git.js";
 import { isPathInside } from "./places.js";
-import { withRepoLock } from "./worktrees.js";
+import { forgetMissing, isInsideReal, withRepoLock } from "./worktrees.js";
 
 /**
  * A second checkout of a branch, as its own folder next to the repository's main worktree.
@@ -92,12 +92,17 @@ async function worktrees(cwd: string): Promise<WorktreeRow[]> {
   return rows;
 }
 
+/** The folder VibeForge opens a repository's branches in, beside its main worktree. */
+function checkoutRoot(main: string): string {
+  return path.join(path.dirname(main), `${path.basename(main)}.worktrees`);
+}
+
 /**
  * Where a new checkout goes: `<parent>/<repo>.worktrees/<branch>`. A slash in the branch name
  * becomes a folder, and the result has to stay inside that directory.
  */
 function checkoutDir(main: string, branch: string): string {
-  const root = path.join(path.dirname(main), `${path.basename(main)}.worktrees`);
+  const root = checkoutRoot(main);
   const parts = branch.split("/");
   if (parts.some((part) => part === "" || part === "." || part === "..")) throw new Error("That branch name is not valid.");
   fs.mkdirSync(root, { recursive: true });
@@ -172,8 +177,13 @@ async function addCheckout(folder: string, main: string, branch: string): Promis
   let trees = await worktrees(folder);
   let found = trees.find((row) => row.branch === branch);
   if (found && !isDirectory(found.path)) {
-    // A checkout deleted by hand leaves its registration, and git then refuses the branch.
-    await git(["worktree", "prune"], folder);
+    // A checkout deleted by hand leaves its registration, and git then refuses the branch. Only
+    // one in the folder VibeForge opens branches in is forgotten, and only that one: a worktree
+    // elsewhere may be on a drive that isn't mounted right now, and forgetting it loses its index,
+    // HEAD and reflog for good.
+    if (!isInsideReal(checkoutRoot(main), found.path)) throw new Error(`${branch} is checked out in ${found.path}, which isn't there any more. If that folder is gone for good, run git worktree prune in the repository, then open the branch again.`);
+    const stale = path.resolve(found.path);
+    await forgetMissing(folder, (missing) => path.resolve(missing) === stale);
     trees = await worktrees(folder);
     found = trees.find((row) => row.branch === branch);
   }

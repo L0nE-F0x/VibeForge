@@ -593,6 +593,7 @@ export class SecurityController {
     if (prev.security.companionPauseWhenLocked !== next.security.companionPauseWhenLocked) {
       changes.push(`companionPauseWhenLocked=${next.security.companionPauseWhenLocked}`);
     }
+    if (prev.security.companionCodeExpires !== next.security.companionCodeExpires) changes.push(`companionCodeExpires=${next.security.companionCodeExpires}`);
     if (prev.security.pauseRemoteWhenLocked !== next.security.pauseRemoteWhenLocked) {
       changes.push(`pauseRemoteWhenLocked=${next.security.pauseRemoteWhenLocked}`);
     }

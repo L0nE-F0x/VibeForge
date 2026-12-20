@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The widget's key travels over https only: the phone page is reached through Tailscale's https
+     (tailscale serve). Plain http is allowed only to this phone itself, which is what adb reverse
+     gives a test build. AddressRules.kt holds the same rule, so an address is refused before any
+     connection is tried (audit L-21). -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">127.0.0.1</domain>
+        <domain includeSubdomains="false">localhost</domain>
+        <domain includeSubdomains="false">::1</domain>
+    </domain-config>
+</network-security-config>

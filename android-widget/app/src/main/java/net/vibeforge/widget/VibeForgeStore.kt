@@ -79,7 +79,8 @@ object VibeForgeStore {
     /**
      * A computer's address as someone typed it, made whole: https when no scheme was given, and a
      * bare name ("laptop") completed with the tailnet of a computer already here. Null for what
-     * can't be an address at all: a command pasted by mistake, anything with a space, no host.
+     * can't be an address at all: a command pasted by mistake, anything with a space, no host, or
+     * plain http to another computer (see AddressRules).
      */
     fun cleanAddress(context: Context, raw: String): String? {
         var text = raw.trim().trimEnd('/')
@@ -104,7 +105,10 @@ object VibeForgeStore {
             val scheme = parsed.scheme?.lowercase()
             if (scheme != "http" && scheme != "https") return null
             val authority = parsed.encodedAuthority.orEmpty()
-            if (authority.isEmpty()) null else "$scheme://$authority"
+            if (authority.isEmpty()) return null
+            val whole = "$scheme://$authority"
+            // The widget's key only travels over https (plain http only to this phone itself).
+            if (AddressRules.isSecure(whole)) whole else null
         } catch (_: Exception) {
             null
         }

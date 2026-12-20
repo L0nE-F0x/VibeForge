@@ -59,6 +59,25 @@ describe("quitting", () => {
     expect(app.quit).toHaveBeenCalledTimes(1);
   });
 
+  it("waits for the Remote Screen to stop before quitting, but not for ever (L-28)", async () => {
+    app.removeAllListeners();
+    app.quit.mockClear();
+    const steps: string[] = [];
+    let screenGone: () => void = () => undefined;
+    const disposeScreen = vi.fn(() => new Promise<void>((resolve) => (screenGone = resolve)));
+    const service = { lookForSessions: async () => undefined, prepareShutdown: vi.fn(), whenIdle: async () => undefined, shutdown: vi.fn(), disposeLocalServer: vi.fn(), close: vi.fn(async () => void steps.push("closed")) };
+    const ctx = { log: { warn: vi.fn() }, supervisor: { shutdown: async () => void steps.push("terminals stopped") }, service, quitting: false } as never;
+    new Quit(ctx, { voice: { dispose: vi.fn() }, disposeScreen }).handleEvents();
+    willQuit();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(disposeScreen).toHaveBeenCalledTimes(1);
+    expect(steps).toEqual(["terminals stopped"]);
+    screenGone();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(steps).toEqual(["terminals stopped", "closed"]);
+    expect(app.quit).toHaveBeenCalledTimes(1);
+  });
+
   it("quits the usual way when the system shuts down, asking it to wait", async () => {
     app.removeAllListeners();
     powerMonitor.removeAllListeners();

@@ -53,7 +53,11 @@ export interface WebHttpRequest {
   method?: "GET" | "POST";
   headers?: Record<string, string>;
   body?: string;
-  /** A search service the person set up on their own network (SearXNG) may be local. */
+  /**
+   * A search service the person set up on their own network (SearXNG) may be local: its own address
+   * only. A redirect to anywhere else (another host, port or scheme, but for https on the same
+   * host) is checked like any other page.
+   */
   allowPrivate?: boolean;
   signal?: AbortSignal;
   timeoutMs?: number;
@@ -128,6 +132,12 @@ export const webHttp: WebHttp = async (request) => {
   let method = request.method ?? "GET";
   let body = request.body;
   let headers = request.headers ?? {};
+  let configured: URL | null = null;
+  try {
+    configured = request.allowPrivate ? new URL(request.url) : null;
+  } catch {
+    configured = null;
+  }
   for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
     let parsed: URL;
     try {
@@ -137,10 +147,11 @@ export const webHttp: WebHttp = async (request) => {
     }
     if (parsed.protocol !== "https:" && parsed.protocol !== "http:") throw new WebError("Only http and https pages can be read.");
     if (parsed.username || parsed.password) throw new WebError("Addresses with a user name or password in them aren't opened.");
-    if (!request.allowPrivate && !cleanWebUrl(url).url) throw new WebError("That address is this machine or the local network, which a web step never reads.");
+    const mayBePrivate = configured !== null && sameService(parsed, configured);
+    if (!mayBePrivate && !cleanWebUrl(url).url) throw new WebError("That address is this machine or the local network, which a web step never reads.");
     const left = deadline - Date.now();
     if (left <= 0) throw new WebError("The page took too long to answer.");
-    const answer = await requestOnce(parsed, method, headers, body, request.allowPrivate === true, request.signal, left, maxBytes);
+    const answer = await requestOnce(parsed, method, headers, body, mayBePrivate, request.signal, left, maxBytes);
     if (answer.status >= 300 && answer.status < 400 && answer.location) {
       const next = new URL(answer.location, parsed);
       // A key was given to one site: a redirect elsewhere goes on without it.
@@ -157,8 +168,13 @@ export const webHttp: WebHttp = async (request) => {
   throw new WebError("The page redirected too many times.");
 };
 
+/** The search service the person set up: its own origin, or the same host moved up to https. */
+function sameService(url: URL, configured: URL): boolean {
+  return url.origin === configured.origin || (url.protocol === "https:" && url.hostname === configured.hostname);
+}
+
 /** A request's headers without the ones that say who is asking: a search service's key, a login, a cookie. */
-function withoutCredentials(headers: Record<string, string>): Record<string, string> {
+export function withoutCredentials(headers: Record<string, string>): Record<string, string> {
   return Object.fromEntries(Object.entries(headers).filter(([name]) => !/^(?:authorization|proxy-authorization|cookie)$|token|key|secret/i.test(name)));
 }
 

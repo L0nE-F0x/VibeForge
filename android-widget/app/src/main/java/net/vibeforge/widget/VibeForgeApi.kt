@@ -99,6 +99,16 @@ sealed class FetchResult {
 }
 
 object VibeForgeApi {
+    /**
+     * The key is never put on a plain-http connection to another computer: an address saved by an
+     * older version that allowed http fails here with a note, before anything is sent (audit L-21).
+     */
+    private fun requireSecure(baseUrl: String) {
+        if (!AddressRules.isSecure(baseUrl)) {
+            throw ApiHttpException(0, false, "This address isn't https, so the widget won't send its key there. Edit the computer and type its Tailscale name.")
+        }
+    }
+
     val networkExecutor = Executors.newCachedThreadPool()
     private val fetchExecutor = Executors.newCachedThreadPool()
 
@@ -279,6 +289,7 @@ object VibeForgeApi {
         ifNoneMatch: String? = null,
         timeoutMs: Int = 8_000,
     ): FetchResult {
+        requireSecure(baseUrl)
         val endpoint = URL("${baseUrl.trimEnd('/')}$path")
         val conn = (endpoint.openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
@@ -335,6 +346,7 @@ object VibeForgeApi {
         payload: JSONObject,
         timeoutMs: Int = 10_000,
     ): JSONObject {
+        requireSecure(baseUrl)
         val endpoint = URL("${baseUrl.trimEnd('/')}$path")
         val bytes = payload.toString().toByteArray(Charsets.UTF_8)
         val conn = (endpoint.openConnection() as HttpURLConnection).apply {

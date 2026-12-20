@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { writeJson } from "../fsx.js";
 import { unreadable } from "../store/library.js";
 
 /**
@@ -20,4 +21,20 @@ export function readRecords<T>(file: string, valid: (value: unknown) => value is
   } catch {
     return [];
   }
+}
+
+/**
+ * Saves `list` (entries that pass `valid`) to `file`, keeping the entries already in it that don't:
+ * one a newer VibeForge wrote in a form this version can't read stays through a save here instead
+ * of being dropped. A file that doesn't parse is set aside by `writeJson`, as before.
+ */
+export function writeRecords<T>(file: string, list: readonly T[], valid: (value: unknown) => value is T): void {
+  let kept: unknown[] = [];
+  try {
+    const old = JSON.parse(fs.readFileSync(file, "utf8")) as unknown;
+    if (Array.isArray(old)) kept = old.filter((item) => !valid(item));
+  } catch {
+    /* none there, or one that doesn't parse */
+  }
+  writeJson(file, [...kept, ...list]);
 }

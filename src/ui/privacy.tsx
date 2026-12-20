@@ -7,6 +7,7 @@ import { tipProps } from "./components/Tooltip.js";
 import { useT } from "./i18n/index.js";
 import { shortcutKeys } from "./shortcuts.js";
 import { useToast } from "./state.js";
+import { useStepUp } from "./step-up.js";
 
 // ------------------------------------------------------------------ pure masking helpers
 
@@ -83,6 +84,21 @@ export function useShownPath(): (value: string) => string {
   return useCallback((value: string) => (active ? maskPath(value, home) : tildify(value, home)), [active, home]);
 }
 
+/** How to show a git branch on screen: as it is, or masked while Privacy / Streamer Mode is on. */
+export function useShownBranch(): (branch: string | null | undefined) => string {
+  const { active } = usePrivacy();
+  return useCallback((branch: string | null | undefined) => (active ? maskBranch(branch) : (branch ?? "")), [active]);
+}
+
+/**
+ * How to show text a CLI, Viby or a person wrote (an answer, a brief, a message, a command line):
+ * as it is, or with secrets, home folders and private addresses masked while Privacy / Streamer Mode is on.
+ */
+export function useShownText(): (text: string) => string {
+  const { active } = usePrivacy();
+  return useCallback((text: string) => (active ? maskSecrets(text) : text), [active]);
+}
+
 // ------------------------------------------------------------------ context & provider
 
 interface PrivacyContextValue {
@@ -107,6 +123,7 @@ const PrivacyContext = createContext<PrivacyContextValue>(DEFAULT_PRIVACY);
 export function PrivacyProvider({ children }: { children: ReactNode }) {
   const t = useT();
   const { push, fail } = useToast();
+  const { confirmStepUp } = useStepUp();
   const active = useSettings().data?.security.privacyMode ?? false;
 
   useEffect(() => {
@@ -119,6 +136,8 @@ export function PrivacyProvider({ children }: { children: ReactNode }) {
 
   const setActive = useCallback(
     async (next: boolean) => {
+      // Off shows what it masks: confirmed first where Step-Up Auth is on, as every loosening is.
+      if (!next && !(await confirmStepUp("loosen-security"))) return;
       try {
         await call("settings.save", { security: { privacyMode: next } });
         if (next) push("info", t("privacy.enabledToast"), t("privacy.enabledBody"));
@@ -127,7 +146,7 @@ export function PrivacyProvider({ children }: { children: ReactNode }) {
         fail(error, t("settings.saveFailed"));
       }
     },
-    [push, fail, t],
+    [push, fail, t, confirmStepUp],
   );
 
   const toggle = useCallback(() => setActive(!active), [active, setActive]);

@@ -3,6 +3,7 @@ import { call, useAppInfo } from "../../api.js";
 import { applyToast } from "../../apply-note.js";
 import type { CopyPick } from "../../copy-pick.js";
 import { useT } from "../../i18n/index.js";
+import { usePrivacy } from "../../privacy.js";
 import { useAction, useConfirm, useDeleted, useNav, useToast } from "../../state.js";
 import type { TaskForm, useTaskForm } from "./task-form.js";
 
@@ -40,6 +41,7 @@ export function useTaskActions({ task, form, size, pick, reloadChanges, onStarte
   const confirm = useConfirm();
   const deleted = useDeleted();
   const home = useAppInfo().data?.home ?? "";
+  const { active: hidden } = usePrivacy();
   const workspace = form.workspace;
 
   const [save, saving] = useAction(async () => {
@@ -76,7 +78,7 @@ export function useTaskActions({ task, form, size, pick, reloadChanges, onStarte
   const [applyCopy, applying] = useAction(async () => {
     if (!workspace) return;
     const result = await call("tasks.applyCopy", task.id, pick.skip);
-    const toast = applyToast(t, result, workspace.name, home);
+    const toast = applyToast(t, result, workspace.name, home, hidden);
     push(toast.tone, toast.title, toast.body);
     // The copy stays: the review shows what is left, with what just went in marked applied.
     if (result.stayed || result.conflicts.length || result.left) reloadChanges();

@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { instructionArgs, normalizeEngineRows, planLaunch, programOf, resumeArgsFromTranscript, seedEngines, whichBin, withAvailability } from "../../src/core/engines.js";
+import { codexHasInstructions, instructionArgs, normalizeEngineRows, planLaunch, programOf, resumeArgsFromTranscript, seedEngines, whichBin, withAvailability } from "../../src/core/engines.js";
 import { listDir } from "../../src/core/files.js";
 import { cwdAllowed, isPathInside } from "../../src/core/places.js";
 import { buildPreamble, MEMORY_NOTE, memoryForPrompt, taskPrompt } from "../../src/core/preamble.js";
@@ -147,6 +147,23 @@ describe("engines", () => {
     // Dollar signs are the prompt's own text, not replacement patterns.
     const dollars = "Print $$ and $HOME, solve $$x^2$$, split on $'\\n', keep $& and $` and $1";
     expect(planLaunch(claude, "/bin/claude", { prompt: dollars }).argv).toEqual(["/bin/claude", dollars]);
+  });
+
+  it("looks for Codex's own instructions in the home folder it is given, not the person's (audit 2026-12-20, L-33)", () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "vf-codex-home-"));
+    const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), "vf-codex-env-"));
+    fs.writeFileSync(path.join(elsewhere, "config.toml"), 'developer_instructions = "theirs"\n');
+    const row = { id: "codex", label: "Codex", bin: "codex", args: [] };
+    // Given a home, CODEX_HOME doesn't lead it anywhere else.
+    expect(codexHasInstructions(home, { CODEX_HOME: elsewhere })).toBe(false);
+    expect(codexHasInstructions(undefined, { CODEX_HOME: elsewhere })).toBe(true);
+    expect(instructionArgs(row, "x", { home })).toEqual(["-c", 'developer_instructions="x"']);
+    fs.mkdirSync(path.join(home, ".codex"));
+    fs.writeFileSync(path.join(home, ".codex", "config.toml"), "developer_instructions = 'mine'\n");
+    expect(codexHasInstructions(home, { CODEX_HOME: elsewhere })).toBe(true);
+    expect(instructionArgs(row, "x", { home })).toEqual([]);
+    fs.rmSync(home, { recursive: true, force: true });
+    fs.rmSync(elsewhere, { recursive: true, force: true });
   });
 
   it("adds instructions where a CLI takes them, before the words that resume a session", () => {

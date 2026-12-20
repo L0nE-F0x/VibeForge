@@ -346,7 +346,47 @@ interface Toaster {
   push: (kind: ToastKind, title: string, body?: string, action?: ToastAction, extra?: ToastExtra) => number;
   dismiss: (id: number) => void;
   fail: (error: unknown, title?: string) => void;
+  /**
+   * Holds every toast's timer while the pointer is on the stack or the keys are in it (`why` says
+   * which), so one isn't taken away while it is being read or its button reached; let go, each runs
+   * out what it had left.
+   */
+  hold: (why: "pointer" | "focus", on: boolean) => void;
 }
+
+/** How many toasts are on screen at once. */
+export const MAX_TOASTS = 5;
+
+/** What a toast loses least: one to report that stays, then one with a button (Undo), then a problem, then any other. */
+function keepRank(toast: Toast): number {
+  if (toast.stay) return 3;
+  if (toast.action || toast.more?.length) return 2;
+  return toast.kind === "error" ? 1 : 0;
+}
+
+/**
+ * The toasts with `next` added. Past `max`, the oldest of those that matter least goes first: six
+ * "saved" notes in a row don't push out an Undo, a "Continue all" or a problem to report. The new
+ * one always shows.
+ */
+export function addToast(list: readonly Toast[], next: Toast, max = MAX_TOASTS): Toast[] {
+  const kept = [...list];
+  while (kept.length >= max) {
+    let drop = 0;
+    for (let index = 1; index < kept.length; index++) if (keepRank(kept[index]) < keepRank(kept[drop])) drop = index;
+    kept.splice(drop, 1);
+  }
+  return [...kept, next];
+}
+
+/** How long a toast stays: a problem or one with a button long enough to reach it; one to report until closed. */
+export function toastTime(kind: ToastKind, action: ToastAction | undefined, extra?: ToastExtra): number | null {
+  if (extra?.stay) return null;
+  return kind === "error" || action ? 9000 : 4500;
+}
+
+/** At least this long left after the pointer or the keys leave the stack, so a toast doesn't vanish the moment they do. */
+const AFTER_HOLD_MS = 1500;
 
 // Two contexts: the actions never change, so the many components that raise toasts don't
 // re-render when one comes or goes. Only <Toasts> reads the list.
@@ -356,17 +396,70 @@ const ToastListContext = createContext<Toast[]>([]);
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([]);
   const seq = useRef(0);
-  const dismiss = useCallback((id: number) => setToasts((prev) => prev.filter((toast) => toast.id !== id)), []);
+  // Each toast's timer: what it has left, and the running timeout unless the stack is held.
+  const timers = useRef(new Map<number, { left: number; since: number; handle: ReturnType<typeof setTimeout> | null }>());
+  const holding = useRef(new Set<string>());
+  const dismiss = useCallback((id: number) => {
+    const timer = timers.current.get(id);
+    if (timer?.handle) clearTimeout(timer.handle);
+    timers.current.delete(id);
+    setToasts((prev) => prev.filter((toast) => toast.id !== id));
+  }, []);
+  const run = useCallback(
+    (id: number, ms: number) => {
+      const timer = { left: ms, since: Date.now(), handle: null as ReturnType<typeof setTimeout> | null };
+      if (!holding.current.size) timer.handle = setTimeout(() => dismiss(id), ms);
+      timers.current.set(id, timer);
+    },
+    [dismiss],
+  );
+  const hold = useCallback(
+    (why: string, on: boolean) => {
+      const was = holding.current.size > 0;
+      if (on) holding.current.add(why);
+      else holding.current.delete(why);
+      const now = holding.current.size > 0;
+      if (was === now) return;
+      for (const [id, timer] of timers.current) {
+        if (now && timer.handle) {
+          clearTimeout(timer.handle);
+          timer.handle = null;
+          timer.left -= Date.now() - timer.since;
+        } else if (!now && !timer.handle) {
+          timer.left = Math.max(timer.left, AFTER_HOLD_MS);
+          timer.since = Date.now();
+          timer.handle = setTimeout(() => dismiss(id), timer.left);
+        }
+      }
+    },
+    [dismiss],
+  );
+  useEffect(
+    () => () => {
+      for (const timer of timers.current.values()) if (timer.handle) clearTimeout(timer.handle);
+    },
+    [],
+  );
   const push = useCallback(
     (kind: ToastKind, title: string, body?: string, action?: ToastAction, extra?: ToastExtra) => {
       seq.current += 1;
       const id = seq.current;
-      setToasts((prev) => [...prev.slice(-4), { id, kind, title, body, action, ...extra }]);
-      // A toast with a button stays long enough to reach it; a problem to report stays until closed.
-      if (!extra?.stay) setTimeout(() => dismiss(id), kind === "error" ? 9000 : action ? 9000 : 4500);
+      setToasts((prev) => {
+        const next = addToast(prev, { id, kind, title, body, action, ...extra });
+        // One pushed out goes with its timer.
+        for (const gone of prev) {
+          if (next.includes(gone)) continue;
+          const timer = timers.current.get(gone.id);
+          if (timer?.handle) clearTimeout(timer.handle);
+          timers.current.delete(gone.id);
+        }
+        return next;
+      });
+      const ms = toastTime(kind, action, extra);
+      if (ms !== null) run(id, ms);
       return id;
     },
-    [dismiss],
+    [run],
   );
   // Ctrl+Z takes the newest toast's action (Undo) while it's up, unless you're typing somewhere.
   const latest = useRef<Toast | undefined>(undefined);
@@ -387,7 +480,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     return () => window.removeEventListener("keydown", onKey);
   }, [dismiss]);
   const fail = useCallback((error: unknown, title = translate("common.failed")) => push("error", title, errorText(error)), [push]);
-  const actions = useMemo(() => ({ push, dismiss, fail }), [push, dismiss, fail]);
+  const actions = useMemo(() => ({ push, dismiss, fail, hold }), [push, dismiss, fail, hold]);
   return (
     <ToastContext.Provider value={actions}>
       <ToastListContext.Provider value={toasts}>{children}</ToastListContext.Provider>

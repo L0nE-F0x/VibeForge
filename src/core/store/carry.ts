@@ -12,10 +12,18 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
 
+/**
+ * Sets `field` as a plain field of `target`, whatever it is called: assigning `__proto__` would
+ * change the object's prototype instead (and the field would never be written back).
+ */
+function setOwn(target: Record<string, unknown>, field: string, value: unknown): void {
+  Object.defineProperty(target, field, { value, enumerable: true, writable: true, configurable: true });
+}
+
 /** The shape of `value`: every field, each object in it followed into. Lists count as one value. */
 export function shapeOf(value: Record<string, unknown>): Shape {
   const shape: Shape = {};
-  for (const [field, inner] of Object.entries(value)) shape[field] = isRecord(inner) ? shapeOf(inner) : true;
+  for (const [field, inner] of Object.entries(value)) setOwn(shape as Record<string, unknown>, field, isRecord(inner) ? shapeOf(inner) : true);
   return shape;
 }
 
@@ -28,9 +36,11 @@ export function carryUnknown<T extends Record<string, unknown>>(known: T, raw: u
   if (!isRecord(raw)) return known;
   const out: Record<string, unknown> = { ...known };
   for (const [field, value] of Object.entries(raw)) {
-    const inner = shape[field];
+    // Own fields only, on both sides: a future field named `constructor` or `toString` is unknown
+    // here, not one every object already has.
+    const inner = Object.hasOwn(shape, field) ? shape[field] : undefined;
     if (inner === undefined) {
-      if (!(field in out)) out[field] = value;
+      if (!Object.hasOwn(out, field)) setOwn(out, field, value);
     } else if (inner !== true && isRecord(out[field])) {
       out[field] = carryUnknown(out[field] as Record<string, unknown>, value, inner);
     }

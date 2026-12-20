@@ -29,6 +29,11 @@ export class MainWindow {
       notify: Notify;
       dock: Pick<Dock, "dispose">;
       security?: Pick<SecurityController, "isLocked" | "onCloseToTray">;
+      /**
+       * The page went (a crash, a reload): what only it could finish ends with it. A dictation it
+       * was recording would otherwise keep the microphone open, and the next one never start.
+       */
+      pageGone?: () => void;
     },
   ) {}
 
@@ -155,12 +160,16 @@ export class MainWindow {
     /** The question about a hung page, while it is up. */
     let hung: AbortController | null = null;
     // Notices wait for the page that loads next.
-    win.webContents.on("did-start-loading", () => ctx.pageGone());
+    win.webContents.on("did-start-loading", () => {
+      ctx.pageGone();
+      this.parts.pageGone?.();
+    });
     win.webContents.on("render-process-gone", (_event, details) => {
       const level = pageGoneLevel(details.reason, ctx.quitting || win.isDestroyed());
       if (level === "error") log.error(`The window's page stopped: ${details.reason} (exit code ${details.exitCode})`);
       else if (level === "info") log.info(`The window's page ended: ${details.reason}`);
       ctx.pageGone();
+      this.parts.pageGone?.();
       hung?.abort();
       if (ctx.quitting || win.isDestroyed()) return;
       const step = recovery.gone(details.reason);

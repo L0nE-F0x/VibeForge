@@ -6,6 +6,7 @@ import { describeError } from "../src/core/log.js";
 import type { MethodArgs, TrayWaiter } from "../src/shared/api.js";
 import { attentionFrom, trayHostAnswer } from "./guards.js";
 import type { MainContext } from "./main-context.js";
+import { maskForStream } from "./notify.js";
 import { TrayIcon, type TrayState } from "./tray.js";
 import { watchTrayHost } from "./tray-host.js";
 
@@ -124,11 +125,13 @@ export class TrayController {
   private state(): TrayState {
     const settings = this.ctx.service!.getSettings();
     const isLocked = Boolean(this.security?.isLocked() ?? this.ctx.isLocked());
+    // The menu can be opened on a shared screen: Streamer Mode masks who is waiting as the window does.
+    const streaming = Boolean(settings.security?.privacyMode);
     return {
       language: this.ctx.words.language,
       live: isLocked ? 0 : this.ctx.service!.liveCount(),
       waiting: isLocked ? 0 : this.waiting,
-      waiters: isLocked ? [] : this.waiters.map((waiter) => waiter.label),
+      waiters: isLocked ? [] : this.waiters.map((waiter) => (streaming ? maskForStream(waiter.label) : waiter.label)),
       sounds: settings.sounds.on,
       notify: settings.notify,
       autostart: readAutostart(this.autostartPath),

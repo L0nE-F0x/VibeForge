@@ -3,7 +3,7 @@ name: Release
 # Pushing a version tag publishes its GitHub Release, with the notes taken word for word from
 # that version's section of CHANGELOG.md (scripts/release-notes.mjs). The in-app Update shows them.
 #
-# Only a commit on main whose CI passed (test, typecheck, lint and smoke) is published. A tag with
+# Only a commit on main whose CI passed (test, typecheck, lint, smoke and e2e) is published. A tag with
 # a hyphen (v2.14.0-rc.1) is a pre-release, and a fix to an older line (2.12.3 after 2.13.0) is
 # published too; neither becomes "latest", which is what the installer and the in-app Update take.
 # Each release carries scripts/install.sh, ready-made builds for linux-x64 and linux-arm64 (from
@@ -77,9 +77,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           # CI starts when the commit lands on main, so it may still be running: wait up to 30 minutes.
+          # e2e is the built app driven through its user journeys (CONTRIBUTING.md, "End-to-end tests"):
+          # a commit whose journeys failed is never published, whatever the other checks say.
           for attempt in $(seq 60); do
             waiting=""
-            for check in test typecheck lint smoke; do
+            for check in test typecheck lint smoke e2e; do
               state="$(gh api "repos/$GITHUB_REPOSITORY/commits/$COMMIT/check-runs?check_name=$check&filter=latest&per_page=100" --jq '
                 [.check_runs[] | select(.app.slug == "github-actions")] as $runs
                 | if ($runs | length) == 0 then "missing"
@@ -96,7 +98,7 @@ jobs:
               esac
             done
             if [ -z "$waiting" ]; then
-              echo "test, typecheck, lint and smoke passed on $COMMIT."
+              echo "test, typecheck, lint, smoke and e2e passed on $COMMIT."
               exit 0
             fi
             echo "Waiting for:$waiting (attempt $attempt)"
@@ -143,6 +145,8 @@ jobs:
             assets/electron-*-linux-x64.tar.zst
             assets/syncthing-*-linux-x64.tar.zst
             notes.md
+            packaging/aur/PKGBUILD
+            scripts/aur-pkgbuild.sh
           if-no-files-found: error
           retention-days: 7
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -190,6 +194,23 @@ jobs:
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-checksums: assets/SHA256SUMS
+      # The AUR PKGBUILD with this release's real checksums (the repository copy says SKIP, as it is
+      # written before the build), kept with the run for whoever publishes it to the AUR. It is not
+      # part of the release, and a failure here never holds the release back.
+      - name: The AUR PKGBUILD for this release
+        continue-on-error: true
+        run: |
+          mkdir -p aur
+          bash scripts/aur-pkgbuild.sh packaging/aur/PKGBUILD assets/SHA256SUMS "$GITHUB_REF_NAME" > aur/PKGBUILD.new
+          mv aur/PKGBUILD.new aur/PKGBUILD
+          grep -E '^(pkgver|sha256sums_)' aur/PKGBUILD
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        continue-on-error: true
+        with:
+          name: aur-pkgbuild
+          path: aur/PKGBUILD
+          if-no-files-found: warn
+          retention-days: 90
       # Latest only when no published release is newer. Published releases, not tags: a stray tag
       # that never became a release (its checks failed, and the tag ruleset keeps it) can't keep
       # every later release from becoming the one the installer and the in-app Update take.

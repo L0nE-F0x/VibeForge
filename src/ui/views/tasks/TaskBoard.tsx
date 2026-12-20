@@ -11,6 +11,7 @@ import { Avatar, Button, cx } from "../../components/ui.js";
 import { Rich } from "../../i18n/Rich.js";
 import { useT } from "../../i18n/index.js";
 import { mayTakeFocus } from "../../overlays.js";
+import { useShownBranch } from "../../privacy.js";
 import { useAction, useNav, useToast } from "../../state.js";
 import { ChangeStat, MoodMark, MoodText, useMood } from "./pieces.js";
 import type { TaskListView } from "./task-list.js";
@@ -207,6 +208,7 @@ function TasksWelcome({ onNew }: { onNew: () => void }) {
 
 function TaskCard({ task, session, mark, picked, onOpen }: { task: TaskView; session: LiveSession | null; mark: Attention | null; picked: boolean | undefined; onOpen: () => void }) {
   const t = useT();
+  const shownBranch = useShownBranch();
   const { push } = useToast();
   const agents = useAgents().data ?? [];
   const workspaces = useWorkspaces().data?.workspaces ?? [];
@@ -255,7 +257,7 @@ function TaskCard({ task, session, mark, picked, onOpen }: { task: TaskView; ses
         <span className="task-sep" />
         <span className={cx("truncate", !workspace && "is-missing")}>{workspace?.name ?? t("tasks.noWorkspace")}</span>
         {task.isolated && (
-          <span className={cx("task-copy", task.copy && "is-made")} role="img" aria-label={t("tasks.copyChip")} {...tipProps(task.copy ? `${t("tasks.copyChip")} · ${task.copy.branch}` : t("tasks.copyChip"))}>
+          <span className={cx("task-copy", task.copy && "is-made")} role="img" aria-label={t("tasks.copyChip")} {...tipProps(task.copy ? `${t("tasks.copyChip")} · ${shownBranch(task.copy.branch)}` : t("tasks.copyChip"))}>
             <GitBranch size={12} />
           </span>
         )}

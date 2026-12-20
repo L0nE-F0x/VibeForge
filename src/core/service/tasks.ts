@@ -33,6 +33,11 @@ export class TaskDesk {
    * start a second CLI in the same copy.
    */
   private readonly launching = new Set<string>();
+  /**
+   * Tasks whose copy is being applied or discarded. Execute, Continue, a second Apply or Discard,
+   * or a delete then would start a CLI in a copy that is about to go, or remove it twice.
+   */
+  private readonly settling = new Set<string>();
 
   constructor(
     private readonly core: ServiceCore,
@@ -115,6 +120,7 @@ export class TaskDesk {
     const task = this.core.store.getTask(id);
     const file = this.core.store.pathOf("task", id);
     if (!task || !file) throw new Error("That task no longer exists.");
+    if (this.settling.has(id)) throw new Error("Wait for this task's Apply or Discard to finish.");
     if (task.status === "running") await this.stopTask(id);
     this.turns.cancel("task", id);
     // Its copy goes with it, and comes back on Undo; the branch goes once Undo has passed. A copy
@@ -126,7 +132,7 @@ export class TaskDesk {
     const locked = copy && owned?.real && trusted ? await lockCopy(copy, this.owner(id)).catch(() => false) : false;
     let bin: Bin;
     try {
-      bin = this.core.trash.stash(owned?.real ? [file, owned.real] : [file], copy && owned && trusted ? { kind: "copy", taskId: id, copy } : undefined);
+      bin = this.core.trash.stash(owned?.real ? [file, owned.real] : [file], copy && owned && trusted ? { kind: "copy", taskId: id, copy } : undefined, { keepIfTaken: owned?.real ? [owned.real] : [] });
     } catch (error) {
       if (copy && locked) await unlockCopy(copy, this.owner(id)).catch(() => undefined);
       throw error;
@@ -136,6 +142,7 @@ export class TaskDesk {
       bin,
       () => {
         if (copy && locked) void unlockCopy(copy, this.owner(id)).catch(() => undefined);
+        this.sayKeptAside(task, bin);
         this.core.emit("tasks");
       },
       copy && owned
@@ -206,6 +213,7 @@ export class TaskDesk {
     const task = this.core.store.getTask(id);
     if (!task) throw new Error("That task no longer exists.");
     if ((task.status === "running" && this.taskLive(task)) || this.launching.has(id)) throw new Error("This task is already running.");
+    if (this.settling.has(id)) throw new Error("Wait for this task's Apply or Discard to finish.");
     const blocker = this.taskBlocker(task);
     if (blocker) throw new Error(BLOCKER_TEXT[blocker]);
     return task;
@@ -251,13 +259,16 @@ export class TaskDesk {
       continuedFrom: continueSession && previous ? previous.id : null,
       ...size,
     });
-    const current = this.core.store.getTask(id) ?? task;
-    this.core.store.writeTask({
-      ...current,
-      status: "running",
-      runIds: [...current.runIds, launched.runId],
-      updatedAt: this.core.now().toISOString(),
-    });
+    // Deleted while its CLI was starting: the run stands on its own, and the task isn't written back.
+    const current = this.core.store.getTask(id);
+    if (current) {
+      this.core.store.writeTask({
+        ...current,
+        status: "running",
+        runIds: [...current.runIds, launched.runId],
+        updatedAt: this.core.now().toISOString(),
+      });
+    }
     this.core.emit("tasks");
     return launched;
   }
@@ -268,7 +279,10 @@ export class TaskDesk {
     this.turns.cancel("task", id);
     const runId = task.runIds[task.runIds.length - 1];
     if (runId) await this.core.stopRun(runId);
-    const next = { ...markStopped(this.core.store.getTask(id) ?? task), updatedAt: this.core.now().toISOString() };
+    // Deleted while its run was stopping: not written back.
+    const current = this.core.store.getTask(id);
+    if (!current) throw new Error("That task no longer exists.");
+    const next = { ...markStopped(current), updatedAt: this.core.now().toISOString() };
     this.core.store.writeTask(next);
     this.core.emit("tasks");
     return this.taskView(next);
@@ -370,8 +384,9 @@ export class TaskDesk {
       "This task's copy names another repository, so it was left alone.",
       workspace.copySetup,
       (copy) => {
-        const current = this.core.store.getTask(task.id) ?? task;
-        this.core.store.writeTask({ ...current, copy, updatedAt: this.core.now().toISOString() });
+        // A task deleted meanwhile isn't brought back to hold it: its copy is still in the worktrees folder.
+        const current = this.core.store.getTask(task.id);
+        if (current) this.core.store.writeTask({ ...current, copy, updatedAt: this.core.now().toISOString() });
       },
     );
     return { cwd, setupCommand, warnings };
@@ -500,25 +515,46 @@ export class TaskDesk {
   async applyCopy(id: string, skip?: readonly string[]): Promise<ApplyResult> {
     const task = this.core.store.getTask(id);
     if (!task) throw new Error("That task no longer exists.");
-    if (!task.copy) throw new Error("This task has no separate copy.");
-    if (this.taskLive(task)) throw new Error("Stop the task before applying its changes.");
-    if (!(await this.repoTrusted(task, task.copy))) throw new Error("This task's copy names another repository, so it was left alone.");
-    const patch = await copyPatch(task.copy, this.owner(id));
-    const offline = Boolean(this.core.options.host.isStrictOffline?.() || this.core.store.readSettings().security.strictOffline);
-    const { result, applied } = await applyCopyFiles(task.copy, patch, { skip, offline });
-    // Files left unticked keep the copy, as conflicts and files git ignores do, until it is discarded.
-    const left = result.conflicts.length || result.stayed ? [] : await leftInCopy(task.copy);
-    if (left.length) result.left = { folder: task.copy.path, files: left };
-    const current = this.core.store.getTask(id) ?? task;
-    if (!result.conflicts.length && !result.stayed && !left.length) {
-      await removeCopy(task.copy, this.owner(id));
-      this.core.store.writeTask({ ...current, copy: null, status: "done", updatedAt: this.core.now().toISOString() });
-    } else if (current.copy && path.resolve(current.copy.path) === path.resolve(task.copy.path)) {
-      this.core.store.writeTask({ ...current, copy: { ...current.copy, applied }, updatedAt: this.core.now().toISOString() });
+    const copy = task.copy;
+    if (!copy) throw new Error("This task has no separate copy.");
+    if (this.taskLive(task) || this.launching.has(id)) throw new Error("Stop the task before applying its changes.");
+    return this.settleCopy(id, async () => {
+      if (!(await this.repoTrusted(task, copy))) throw new Error("This task's copy names another repository, so it was left alone.");
+      const patch = await copyPatch(copy, this.owner(id));
+      const offline = Boolean(this.core.options.host.isStrictOffline?.() || this.core.store.readSettings().security.strictOffline);
+      const { result, applied } = await applyCopyFiles(copy, patch, { skip, offline });
+      // Files left unticked keep the copy, as conflicts and files git ignores do, until it is discarded.
+      const left = result.conflicts.length || result.stayed ? [] : await leftInCopy(copy);
+      if (left.length) result.left = { folder: copy.path, files: left };
+      const current = this.core.store.getTask(id);
+      if (!result.conflicts.length && !result.stayed && !left.length) {
+        await removeCopy(copy, this.owner(id));
+        if (current) this.core.store.writeTask({ ...current, copy: null, status: "done", updatedAt: this.core.now().toISOString() });
+      } else if (current?.copy && path.resolve(current.copy.path) === path.resolve(copy.path)) {
+        this.core.store.writeTask({ ...current, copy: { ...current.copy, applied }, updatedAt: this.core.now().toISOString() });
+      }
+      this.core.emit("tasks");
+      if (result.pulled) this.core.emit("workspaces");
+      return result;
+    });
+  }
+
+  /** One Apply or Discard of a task's copy at a time, and none while its CLI is starting (see `settling`). */
+  private async settleCopy<T>(id: string, job: () => Promise<T>): Promise<T> {
+    if (this.settling.has(id)) throw new Error("Wait for this task's Apply or Discard to finish.");
+    this.settling.add(id);
+    try {
+      return await job();
+    } finally {
+      this.settling.delete(id);
     }
-    this.core.emit("tasks");
-    if (result.pulled) this.core.emit("workspaces");
-    return result;
+  }
+
+  /** Undo found a new copy in the old one's folder: the old one's files were kept beside it, and the person is told where. */
+  private sayKeptAside(task: Task, bin: Bin): void {
+    for (const { at } of bin.keptAside ?? []) {
+      this.core.options.host.notify({ title: task.title, body: `The copy couldn't go back to its folder, as a new copy is there now. Its files are in ${at}.`, taskId: task.id });
+    }
   }
 
   /**
@@ -529,7 +565,12 @@ export class TaskDesk {
   async discardCopy(id: string): Promise<Deleted> {
     const task = this.core.store.getTask(id);
     if (!task) throw new Error("That task no longer exists.");
-    if (this.taskLive(task)) throw new Error("Stop the task before discarding its copy.");
+    if (this.taskLive(task) || this.launching.has(id)) throw new Error("Stop the task before discarding its copy.");
+    return this.settleCopy(id, () => this.discardNow(task));
+  }
+
+  private async discardNow(task: Task): Promise<Deleted> {
+    const id = task.id;
     const copy = task.copy;
     const owned = copy ? ownedCopyPath(this.owner(id), copy.path) : null;
     const trusted = copy && owned ? await this.repoTrusted(task, copy) : false;
@@ -537,17 +578,20 @@ export class TaskDesk {
     const locked = copy && owned?.real && trusted ? await lockCopy(copy, this.owner(id)).catch(() => false) : false;
     let bin: Bin;
     try {
-      bin = this.core.trash.stash(owned?.real ? [owned.real] : [], copy && owned && trusted ? { kind: "copy", taskId: id, copy } : undefined);
+      bin = this.core.trash.stash(owned?.real ? [owned.real] : [], copy && owned && trusted ? { kind: "copy", taskId: id, copy } : undefined, { keepIfTaken: owned?.real ? [owned.real] : [] });
     } catch (error) {
       if (copy && locked) await unlockCopy(copy, this.owner(id)).catch(() => undefined);
       throw error;
     }
-    this.core.store.writeTask({ ...(this.core.store.getTask(id) ?? task), copy: null, updatedAt: this.core.now().toISOString() });
+    // A task deleted while its copy was being locked isn't written back.
+    const current = this.core.store.getTask(id);
+    if (current) this.core.store.writeTask({ ...current, copy: null, updatedAt: this.core.now().toISOString() });
     this.core.emit("tasks");
     const deleted = this.core.keepForUndo(
       bin,
       (restored) => {
         if (copy && locked) void unlockCopy(copy, this.owner(id)).catch(() => undefined);
+        this.sayKeptAside(task, bin);
         const now = this.core.store.getTask(id);
         // Only into a task that hasn't made a new copy since, and only once its folder is back.
         const back = copy !== null && now !== null && !now.copy && (!owned?.real || restored.includes(owned.real));

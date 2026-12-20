@@ -2,7 +2,7 @@ import { ArrowUp, Mic, Square, X } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { DEFAULT_DICTATE_KEYS, DICTATE_BUTTONS, dictateKeysLabel, vocabularyPrompt } from "../shared/dictation.js";
 import { typedIn } from "../shared/terminal-input.js";
-import type { VoiceState } from "../shared/api.js";
+import type { Dictation, VoiceState } from "../shared/api.js";
 import { MAX_SECONDS } from "../shared/voice-catalog.js";
 import { call, on, useAgents, useEngines, useQuery, useRoutines, useSettings } from "./api.js";
 import { Button } from "./components/ui.js";
@@ -299,6 +299,9 @@ const EMPTY_KEYS: Record<"short" | "silent" | "nothing", Key> = {
 
 const say = (key: Key, vars?: Vars) => translate(key, vars);
 
+/** What the main process says when Cancel, a lock or the page going ended a transcription (electron/voice.ts). */
+const CANCELLED = "Dictation cancelled.";
+
 // ------------------------------------------------------------------ the layer
 
 /**
@@ -306,7 +309,7 @@ const say = (key: Key, vars?: Vars) => translate(key, vars);
  * the shell.
  */
 export function VoiceLayer() {
-  const { push, fail } = useToast();
+  const { push, fail, dismiss } = useToast();
   const { go } = useNav();
   const status = useVoiceStatus();
   const settings = useSettings().data;
@@ -457,6 +460,111 @@ export function VoiceLayer() {
     );
   }, [begin, deliver, ensureReady, fail, go, inform, resolveAgent]);
 
+  /** The toast offering Try again for a kept dictation: one at a time, the latest. */
+  const retryToast = useRef<number | null>(null);
+
+  /**
+   * Hear a kept dictation again (Try again). Its words go where the first try's would have, or
+   * onto the clipboard when part of them is already there (`copy`).
+   */
+  const again = useCallback((retryId: string, ending: Session, copy: boolean) => {
+    if (session || busy.current) {
+      inform("info", say("voice.retryBusy"));
+      return;
+    }
+    if (retryToast.current !== null) dismiss(retryToast.current);
+    retryToast.current = null;
+    const gen = generation;
+    setSession({ ...ending, finishing: true, latched: false });
+    void (async () => {
+      try {
+        const result = await call("voice.retry", retryId);
+        if (generation !== gen) return;
+        setSession(null);
+        await landRef.current(result, ending, copy);
+      } catch (error) {
+        if (generation !== gen) return;
+        setSession(null);
+        const message = error instanceof Error ? error.message : String(error);
+        if (message.includes(CANCELLED)) return;
+        if (focused()) fail(error, say("voice.failed"));
+        else inform("error", say("voice.failed"), message);
+      } finally {
+        if (generation === gen) setSession(null);
+      }
+    })();
+  }, [dismiss, fail, inform]);
+
+  /** What a dictation heard, put where it belongs, with a word on anything that went wrong. */
+  const land = useCallback(
+    async (result: Dictation, ending: Session, copy = false) => {
+      // None of it could be heard: the audio is kept, and Try again hears it once more.
+      if (result.failed) {
+        cue("voiceCancel");
+        const body = result.micStopped ? `${say("voice.micStopped")}: ${result.micStopped}. ${result.failed}` : result.failed;
+        if (!focused() || !result.retryId) {
+          inform("error", say("voice.failed"), body);
+          return;
+        }
+        const retryId = result.retryId;
+        retryToast.current = push("error", say("voice.failed"), body, undefined, {
+          more: [{ label: say("common.tryAgain"), run: () => again(retryId, ending, false), notUndo: true }],
+          note: say("voice.keptNote"),
+          stay: true,
+        });
+        return;
+      }
+      if (result.empty) {
+        cue("voiceCancel");
+        inform("info", result.micStopped ? `${say("voice.micStopped")}: ${result.micStopped}` : say(EMPTY_KEYS[result.empty]));
+        return;
+      }
+      // Heard again after part of it was already put in: the whole of it goes on the clipboard.
+      if (copy) {
+        await call("app.copyText", result.text);
+        inform("info", say("voice.copiedWhole"), result.text);
+        return;
+      }
+      // The box can be replaced while whisper works. With nothing left to put the words in,
+      // keep them on the clipboard. The desktop key always has its agent.
+      let target = ending.target;
+      if (ending.place === "focus" && !onScreen(target)) {
+        if (!onScreen(lastTarget)) {
+          await call("app.copyText", result.text);
+          inform("info", say("voice.targetGone"), result.text);
+          return;
+        }
+        target = lastTarget;
+      }
+      target.insert(result.text);
+      if (ending.place === "focus") {
+        const agentId = target.agentId?.() ?? null;
+        if (agentId) lastSpoken = agentId;
+        offerSend(target, ending.via);
+      }
+      if (result.gaps && result.retryId) {
+        // Part of it couldn't be heard: what was heard is in, marked where it wasn't.
+        const retryId = result.retryId;
+        const title = translate.count("voice.gaps", result.gaps);
+        if (focused())
+          retryToast.current = push("info", title, say("voice.gapsBody"), undefined, {
+            more: [{ label: say("common.tryAgain"), run: () => again(retryId, ending, true), notUndo: true }],
+            note: say("voice.keptNote"),
+            stay: true,
+          });
+        else inform("info", title, say("voice.gapsBody"));
+      }
+      // It stopped by itself, at the limit or because the microphone went: say so, or the talking
+      // after it seems lost.
+      if (result.micStopped) inform("info", say("voice.micStopped"), `${result.micStopped}. ${say("voice.micStoppedBody")}`);
+      else if (result.full) inform("info", say("voice.full", { minutes: MAX_SECONDS / 60 }), say("voice.fullBody"));
+      else if (!result.gaps && ending.place === "focus" && !focused()) inform("info", say("voice.pastedInto", { target: target.label }), result.text);
+    },
+    [again, inform, push],
+  );
+  const landRef = useRef(land);
+  landRef.current = land;
+
   const finish = useCallback(() => {
     const ending = session;
     if (!ending || ending.finishing) return;
@@ -488,45 +596,23 @@ export function VoiceLayer() {
         const result = await call("voice.stop", prompt);
         if (generation !== gen) return;
         setSession(null);
-        if (result.empty) {
-          cue("voiceCancel");
-          inform("info", say(EMPTY_KEYS[result.empty]));
-          return;
-        }
-        // The box can be replaced while whisper works. With nothing left to put the words in,
-        // keep them on the clipboard. The desktop key always has its agent.
-        let target = ending.target;
-        if (ending.place === "focus" && !onScreen(target)) {
-          if (!onScreen(lastTarget)) {
-            await call("app.copyText", result.text);
-            inform("info", say("voice.targetGone"), result.text);
-            return;
-          }
-          target = lastTarget;
-        }
-        target.insert(result.text);
-        if (ending.place === "focus") {
-          const agentId = target.agentId?.() ?? null;
-          if (agentId) lastSpoken = agentId;
-          offerSend(target, ending.via);
-        }
-        // It ran to the limit and stopped by itself: say so, or the talking after it seems lost.
-        if (result.full) inform("info", say("voice.full", { minutes: MAX_SECONDS / 60 }), say("voice.fullBody"));
-        else if (ending.place === "focus" && !focused()) inform("info", say("voice.pastedInto", { target: target.label }), result.text);
+        await land(result, ending);
       } catch (error) {
+        if (generation !== gen) return;
         setSession(null);
         const message = error instanceof Error ? error.message : String(error);
-        if (message.includes("Nothing is being recorded")) return;
+        if (message.includes("Nothing is being recorded") || message.includes(CANCELLED)) return;
         if (focused()) fail(error, say("voice.failed"));
         else inform("error", say("voice.failed"), message);
       } finally {
         if (generation === gen) setSession(null);
       }
     })();
-  }, [fail, inform]);
+  }, [land, fail, inform]);
 
+  // Esc, the Cancel button or the desktop key: drops a recording, or stops turning one into text.
   const cancel = useCallback(() => {
-    if (!session || session.finishing) return;
+    if (!session) return;
     generation += 1;
     setSession(null);
     cue("voiceCancel");
@@ -576,7 +662,7 @@ export function VoiceLayer() {
     const isDictate = (event: KeyboardEvent) => !capturingKeys && isShortcut("voice.dictate", event);
     const down = (event: KeyboardEvent) => {
       if (capturingKeys) return;
-      if (isShortcut("voice.cancel", event) && session && !session.finishing) {
+      if (isShortcut("voice.cancel", event) && session) {
         event.preventDefault();
         event.stopPropagation();
         holding = false;
@@ -779,15 +865,14 @@ function ListeningBar({
         </span>
       )}
       {!transcribing && (
-        <>
-          <Button size="sm" variant="primary" icon={Square} onClick={onStop}>
-            {t("voice.stop")}
-          </Button>
-          <Button size="sm" variant="ghost" onClick={onCancel} tip={t("voice.cancelTip")}>
-            {t("common.cancel")}
-          </Button>
-        </>
+        <Button size="sm" variant="primary" icon={Square} onClick={onStop}>
+          {t("voice.stop")}
+        </Button>
       )}
+      {/* While it is turned into text too: a long dictation takes a while, and may be the wrong one. */}
+      <Button size="sm" variant="ghost" onClick={onCancel} tip={t(transcribing ? "voice.cancelTranscribingTip" : "voice.cancelTip")}>
+        {t("common.cancel")}
+      </Button>
     </div>
   );
 }

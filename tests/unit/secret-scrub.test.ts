@@ -22,6 +22,35 @@ function tempDir(): string {
 /** Assemble synthetic test tokens at runtime so secret scanners never flag fixture literals. */
 const fakeToken = (...parts: string[]) => parts.join("");
 
+describe("colour codes inside a secret (audit L-16)", () => {
+  const value = fakeToken("Zq7", "Kp2Lm9", "Xw4Rt8", "Vb1Nc6");
+  const key = fakeToken("ghp_", "0123456789abcdefghij", "ABCDEFGHIJ");
+  // Five ways a terminal colours what a CLI printed.
+  const cases: Array<[string, string, string]> = [
+    ["a value coloured after =", `OPENAI_API_KEY=\x1b[33m${value}\x1b[0m`, `OPENAI_API_KEY=\x1b[33m${REDACTED}\x1b[0m`],
+    ["a coloured name, then : and the value", `\x1b[32mAPI_TOKEN\x1b[0m: ${value}`, `\x1b[32mAPI_TOKEN\x1b[0m: ${REDACTED}`],
+    ["jq's coloured JSON", `\x1b[1;39m{\x1b[0m\x1b[34;1m"api_key"\x1b[0m\x1b[1;39m:\x1b[0;32m"${value}"\x1b[0m\x1b[1;39m}\x1b[0m`, `\x1b[1;39m{\x1b[0m\x1b[34;1m"api_key"\x1b[0m\x1b[1;39m:\x1b[0;32m"${REDACTED}"\x1b[0m\x1b[1;39m}\x1b[0m`],
+    ["httpie's coloured header", `\x1b[36mAuthorization\x1b[39m: \x1b[33mBearer ${value}\x1b[39m`, `\x1b[36mAuthorization\x1b[39m: \x1b[33mBearer ${REDACTED}\x1b[39m`],
+    ["a token coloured partway", `token ${key.slice(0, 14)}\x1b[1m${key.slice(14)}\x1b[22m done`, `token ${REDACTED}\x1b[1m\x1b[22m done`],
+  ];
+
+  it.each(cases)("redacts %s, keeping the colour codes", (_name, text, expected) => {
+    const out = scrubSecrets(text);
+    expect(out).toBe(expected);
+    expect(out).not.toContain(value);
+    expect(out).not.toContain(key.slice(14));
+    // Scrubbing what was scrubbed changes nothing.
+    expect(scrubSecrets(out)).toBe(out);
+    expect(containsSecret(text)).toBe(true);
+  });
+
+  it("leaves coloured output without secrets exactly as it was", () => {
+    for (const text of ["\x1b[32m✓\x1b[0m 12 tests passed", "\x1b[1mPORT\x1b[22m=\x1b[33m3000\x1b[0m", "\x1b[2K\x1b[1G\x1b[36mtoken\x1b[39m usage: 1200", "\x1b[34;1m\"tokens\"\x1b[0m: \x1b[0;39m42\x1b[0m"]) {
+      expect(scrubSecrets(text), JSON.stringify(text)).toBe(text);
+    }
+  });
+});
+
 describe("secret scrubber regex precision", () => {
   it("redacts API keys, provider tokens, headers, URLs, PEM private keys, and .env secrets", () => {
     const pem = [

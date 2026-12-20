@@ -392,7 +392,13 @@ describe("Viby on the web", () => {
 describe("a plan made from what Viby read, in the messages after", () => {
   const webOn = (ctx: ReturnType<typeof withWebPlanner>) => ctx.svc.getSettings().orchestrator.web?.on;
   const lastPlan = (ctx: ReturnType<typeof withWebPlanner>) => ctx.svc.orchestratorView().turns.at(-1)?.plan;
-  const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+  // Until no plan is still running: a fixed 20 ms was sometimes too short on a busy runner, and
+  // "lets go after the person's next few messages" then read a plan still running as not done.
+  const settle = async (ctx: ReturnType<typeof withWebPlanner>) => {
+    const deadline = Date.now() + 5000;
+    do await new Promise((resolve) => setTimeout(resolve, 20));
+    while (ctx.svc.orchestratorView().turns.some((turn) => turn.plan === "running") && Date.now() < deadline);
+  };
 
   it("still waits for Go when the step comes back reworded on a thanks", async () => {
     const ctx = withWebPlanner([
@@ -404,7 +410,7 @@ describe("a plan made from what Viby read, in the messages after", () => {
     expect(lastPlan(ctx)).toBe("waiting");
 
     await ctx.svc.orchestratorAsk("thanks");
-    await settle();
+    await settle(ctx);
     expect(lastPlan(ctx)).toBe("waiting");
     expect(ctx.svc.orchestratorView().turns.at(-1)?.fromReading).toBe(true);
     expect(webOn(ctx)).toBe(true);
@@ -420,7 +426,7 @@ describe("a plan made from what Viby read, in the messages after", () => {
     const quiet = withWebPlanner(structuredClone(answers));
     await quiet.svc.orchestratorAsk("what are my settings?");
     await quiet.svc.orchestratorAsk("great, thanks");
-    await settle();
+    await settle(quiet);
     expect(lastPlan(quiet)).toBe("waiting");
     expect(webOn(quiet)).toBe(true);
     quiet.svc.close();
@@ -428,7 +434,7 @@ describe("a plan made from what Viby read, in the messages after", () => {
     const asked = withWebPlanner(structuredClone(answers));
     await asked.svc.orchestratorAsk("what are my settings?");
     await asked.svc.orchestratorAsk("turn web access off");
-    await settle();
+    await settle(asked);
     expect(lastPlan(asked)).toBe("done");
     expect(webOn(asked)).toBe(false);
     asked.svc.close();
@@ -444,7 +450,7 @@ describe("a plan made from what Viby read, in the messages after", () => {
     slipped.host.show = () => undefined;
     await slipped.svc.orchestratorAsk("what are my settings?");
     await slipped.svc.orchestratorAsk("show me the runs instead");
-    await settle();
+    await settle(slipped);
     expect(lastPlan(slipped)).toBe("waiting");
     expect(webOn(slipped)).toBe(true);
     slipped.svc.close();
@@ -454,24 +460,32 @@ describe("a plan made from what Viby read, in the messages after", () => {
     plain.host.show = () => undefined;
     await plain.svc.orchestratorAsk("what are my settings?");
     await plain.svc.orchestratorAsk("show me the runs instead");
-    await settle();
+    await settle(plain);
     expect(lastPlan(plain)).toBe("done");
     plain.svc.close();
   });
 
-  it("lets go after the person's next few messages", async () => {
+  it("holds on while the planner still has what it read, and lets go in a new conversation (M-18)", async () => {
+    const off = { say: "Turning web access off.", steps: [{ kind: "settings", target: "web access", prompt: "off" }] };
     const ctx = withWebPlanner([
       { say: "", steps: [{ kind: "inspect", prompt: "settings" }] },
       { say: "All as you left it.", steps: [] },
       { say: "Sure.", steps: [] },
       { say: "Sure.", steps: [] },
       { say: "Sure.", steps: [] },
-      { say: "Turning web access off.", steps: [{ kind: "settings", target: "web access", prompt: "off" }] },
+      off,
+      structuredClone(off),
     ]);
     await ctx.svc.orchestratorAsk("what are my settings?");
     for (const said of ["nice", "good", "fine"]) await ctx.svc.orchestratorAsk(said);
     await ctx.svc.orchestratorAsk("thanks");
-    await settle();
+    await settle(ctx);
+    expect(lastPlan(ctx)).toBe("waiting");
+    expect(webOn(ctx)).toBe(true);
+    // A new conversation is a new planner session, with nothing read in it.
+    ctx.svc.orchestratorClear();
+    await ctx.svc.orchestratorAsk("thanks");
+    await settle(ctx);
     expect(lastPlan(ctx)).toBe("done");
     expect(webOn(ctx)).toBe(false);
     ctx.svc.close();

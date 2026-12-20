@@ -81,6 +81,12 @@ export interface ComputerUseDriver {
   screenshot(opts?: { surface?: ComputerSurface; target?: string; read?: boolean }): Promise<ScreenshotResult>;
   listWindows(): Promise<DesktopWindowInfo[]>;
   act(req: ComputerActionRequest, checkInput?: () => void): Promise<string>;
+  /**
+   * Why this step would be refused as it stands, or null: a press, typing or keys aimed at one of
+   * VibeForge's own controls (Settings, approvals, review copies, dialogs, terminals, Viby's box).
+   * Asked when a plan is made, and sends nothing; `act` refuses the same again when the step runs.
+   */
+  refuses?(req: ComputerActionRequest): Promise<string | null>;
 }
 
 /**
@@ -291,11 +297,15 @@ export interface DesktopWindowMatchResult {
 /**
  * Matches a desktop window by address, exact title/class, web-app/reverse-DNS alias,
  * substring, or fuzzy/phonetic match, preferring visible windows over hidden ones and
- * returning ambiguous candidates when multiple windows match equally.
+ * returning ambiguous candidates when multiple windows match equally. For a step that acts in the
+ * window (`acting`: focus, close, move, fullscreen, keys), only the address, the exact title or
+ * class, an alias, or a whole word of what it is called now will do: "obs" never means "Jobs at
+ * Acme" (M-17).
  */
 export function matchDesktopWindowDetailed(
   query: string,
   windows: readonly DesktopWindowInfo[],
+  opts: { acting?: boolean } = {},
 ): DesktopWindowMatchResult {
   const trimmed = query.trim();
   if (!trimmed || !windows.length) return { match: null, ambiguous: [] };
@@ -343,6 +353,7 @@ export function matchDesktopWindowDetailed(
     if (rank >= 0 && rank < Infinity) contains[rank].push(win);
   }
   if (aliases.length) return resolveTier(aliases);
+  if (opts.acting) return contains[0].length ? resolveTier(contains[0]) : { match: null, ambiguous: [] };
   const best = contains.find((tier) => tier.length);
   if (best) return resolveTier(best);
 
@@ -360,8 +371,8 @@ export function matchDesktopWindowDetailed(
 /**
  * Finds an unambiguous desktop window by address, class, title, alias, or fuzzy/phonetic match.
  */
-export function matchDesktopWindow(query: string, windows: readonly DesktopWindowInfo[]): DesktopWindowInfo | null {
-  return matchDesktopWindowDetailed(query, windows).match;
+export function matchDesktopWindow(query: string, windows: readonly DesktopWindowInfo[], opts: { acting?: boolean } = {}): DesktopWindowInfo | null {
+  return matchDesktopWindowDetailed(query, windows, opts).match;
 }
 
 // Words of a request about the desktop. Not "open", "type" or a bare "workspace": those are
@@ -394,10 +405,16 @@ export function desktopWindowsLine(words: string, windows: readonly DesktopWindo
   const named = windows.some((w) => windowCallNames(w).some((part) => said.has(part)));
   if (!always && !named && !DESKTOP_WORDS.test(words)) return "";
   const ordered = [...windows.filter((w) => w.focused), ...windows.filter((w) => !w.focused)];
+  // A title is what a page or program chose to call itself: quoted as data (JSON string escapes),
+  // so a `"` or `]` in it can't end the entry and make up windows of its own (M-17).
+  const quoted = (text: string) => {
+    const clean = text.replace(/\p{Cc}+/gu, " ").replace(/\s+/g, " ").trim();
+    return JSON.stringify(clean.length > 70 ? `${clean.slice(0, 69)}…` : clean);
+  };
+  // Class, workspace and address are names the compositor gives: only their plain characters.
+  const plain = (text: string) => text.replace(/[^\p{L}\p{N}._:@+-]+/gu, "").slice(0, 40);
   const shown = ordered.slice(0, 12).map((w) => {
-    const title = scrubSecrets((w.title || w.class).replace(/\s+/g, " ").trim());
-    const short = title.length > 70 ? `${title.slice(0, 69)}…` : title;
-    return `"${short}" [${w.class}] ws=${w.workspace || "?"} ${w.address}${w.focused ? " (active)" : ""}`;
+    return `${quoted(scrubSecrets(w.title || w.class))} [${plain(w.class)}] ws=${plain(w.workspace) || "?"} ${plain(w.address)}${w.focused ? " (active)" : ""}`;
   });
   return `(Open desktop windows: ${shown.join("; ")}${windows.length > shown.length ? `; and ${windows.length - shown.length} more` : ""}. Name a window by its class in brackets, or by its address when two share a class.)`;
 }

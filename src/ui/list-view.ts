@@ -109,9 +109,12 @@ export function viewCounts<T, F extends string>(
   return counts as Record<F, number> & { all: number };
 }
 
-/** A run that failed, timed out, was cut off, or exited with an error: what "Last run went wrong" and "Went wrong" keep. */
-export function runWentWrong(run: { status: string; exitCode: number | null; result?: string | null; origin?: string | null; cutOff?: string | null }): boolean {
-  return run.status === "failed" || (run.status === "exited" && Boolean(run.exitCode)) || run.result === "timeout" || run.result === "failed" || isCutOffRun(run);
+/**
+ * A run that failed, timed out, was cut off, or exited with an error or by a signal (a crash, the
+ * out-of-memory killer): what "Last run went wrong" and "Went wrong" keep.
+ */
+export function runWentWrong(run: { status: string; exitCode: number | null; signal?: number | null; result?: string | null; origin?: string | null; cutOff?: string | null }): boolean {
+  return run.status === "failed" || (run.status === "exited" && (Boolean(run.exitCode) || Boolean(run.signal))) || run.result === "timeout" || run.result === "failed" || isCutOffRun(run);
 }
 
 /** Epoch ms of an ISO time, 0 when there is none: what "recent" sorts compare. */

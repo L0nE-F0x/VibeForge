@@ -83,4 +83,19 @@ class PwaLauncherTest {
         )
         assertNull(PwaLauncher.pickHandler(onlyBrowsers, browsers, "net.vibeforge.widget"))
     }
+
+    @Test
+    fun neverHandsThePageToAnAppThatIsNotAWebApk() {
+        // An app installed to claim the computer's address gets nothing: the browser opens it (audit L-21).
+        val catcher = PwaLauncher.Candidate("com.example.wrapper", "com.example.wrapper.ViewActivity")
+        val lookalike = PwaLauncher.Candidate("com.example.webapkstealer", "com.example.webapkstealer.Main")
+        val suffixed = PwaLauncher.Candidate("com.example.webapk", "com.example.webapk.Main")
+        assertNull(PwaLauncher.pickHandler(listOf(catcher), browsers, "net.vibeforge.widget"))
+        assertNull(PwaLauncher.pickHandler(listOf(catcher, lookalike, suffixed), browsers, "net.vibeforge.widget"))
+        val webApk = PwaLauncher.Candidate(
+            packageName = "org.chromium.webapk.a91f3c2d8e_v2",
+            activityName = "org.chromium.webapk.shell_apk.h2o.H2OTransparentLauncherActivity",
+        )
+        assertEquals(webApk, PwaLauncher.pickHandler(listOf(catcher, lookalike, webApk), browsers, "net.vibeforge.widget"))
+    }
 }

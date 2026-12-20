@@ -6,7 +6,8 @@ name: Nightly
 #     well as CI's, each on the newest patch of Node 22, 24 and 26;
 #   - the ready-made build packed, installed and smoke-tested on x64 and arm64, as release.yml does;
 #   - the dependencies as `npm update` would move them, built and tested in the runner's copy.
-# A scheduled run that fails opens an issue labelled nightly-failure, or comments on the open one.
+# A scheduled run that fails opens an issue labelled nightly-failure, or comments on the open one;
+# the next scheduled run that passes closes it, saying which run did.
 # Run it by hand before a release: gh workflow run nightly.yml --ref <branch>
 on:
   schedule:
@@ -184,3 +185,29 @@ jobs:
             gh label create nightly-failure --repo "$GITHUB_REPOSITORY" --color b60205 --description "The nightly checks failed" --force
             gh issue create --repo "$GITHUB_REPOSITORY" --title "Nightly checks failed" --label nightly-failure --body "$body"
           fi
+
+  # A scheduled run that passed after a failed one: the open nightly-failure issue is closed with a
+  # link to this run, so an open issue always means main is red tonight. The next failure opens a
+  # new one.
+  close:
+    name: close the nightly-failure issue after a green night
+    needs: [test, release-build, drift]
+    if: ${{ success() && github.event_name == 'schedule' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Close the open nightly-failure issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          open="$(gh issue list --repo "$GITHUB_REPOSITORY" --label nightly-failure --state open --json number --jq '.[].number')"
+          if [ -z "$open" ]; then
+            echo "No nightly-failure issue is open."
+            exit 0
+          fi
+          for number in $open; do
+            gh issue close "$number" --repo "$GITHUB_REPOSITORY" --reason completed --comment "The nightly checks on main passed on $(date -u +%F): unit tests, release build and dependency drift. $RUN_URL"
+          done

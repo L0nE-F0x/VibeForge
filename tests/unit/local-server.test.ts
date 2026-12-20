@@ -433,6 +433,19 @@ describe("probeLocalServer on a llama-server router", () => {
 // ------------------------------------------------------------------ through the service
 
 describe("the service's Local AI server", () => {
+  it("looks for llama-server programs in the service's home folder, not the person's (audit 2026-12-20, L-33)", async () => {
+    const { setup } = await import("./fixtures/service-harness.js");
+    const ctx = setup();
+    try {
+      fs.mkdirSync(path.join(ctx.home, "AI"));
+      fs.writeFileSync(path.join(ctx.home, "AI", "llama-server-test"), "#!/bin/sh\n# Test build\nexit 0\n", { mode: 0o755 });
+      const programs = ctx.svc.localServerView().programs;
+      expect(programs.map((item) => item.full)).toEqual([path.join(ctx.home, "AI", "llama-server-test")]);
+    } finally {
+      ctx.svc.close();
+    }
+  });
+
   it("keeps the rest of the server settings on a partial save, and follows Local mode when asked", async () => {
     const { setup } = await import("./fixtures/service-harness.js");
     const ctx = setup();

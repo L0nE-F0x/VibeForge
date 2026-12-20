@@ -155,10 +155,13 @@ export function iconSvg(colors: IconColors): string {
  * The app launcher's icons in the theme's colours. Only the ones scripts/install.sh made are
  * touched, and only while its launcher entry names its own icon: an entry or icon put there some
  * other way is someone else's and stays as it is. Files already right aren't written again.
- * Returns the files written.
+ * A copy started on folders of its own (VIBEFORGE_CONFIG or VIBEFORGE_DATA: a dev copy, a trial
+ * beside the installed app, the smoke test) leaves the launcher in the real home alone: it belongs
+ * to the VibeForge on the usual folders. Returns the files written.
  */
-export function refreshLauncherIcons(colors: IconColors, home = os.homedir()): string[] {
-  const share = path.join(home, ".local", "share");
+export function refreshLauncherIcons(colors: IconColors, home?: string, env: NodeJS.ProcessEnv = process.env): string[] {
+  if (home === undefined && (env.VIBEFORGE_CONFIG || env.VIBEFORGE_DATA)) return [];
+  const share = path.join(home ?? os.homedir(), ".local", "share");
   const hicolor = path.join(share, "icons", "hicolor");
   const big = path.join(hicolor, "512x512", "apps", "vibeforge.png");
   let entry: string;

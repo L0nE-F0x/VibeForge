@@ -6,6 +6,7 @@ import { call } from "../../api.js";
 import { Prose } from "../../components/Prose.js";
 import { Button, Chip, cx, Skeleton, STATUS_KEY, TimeAgo } from "../../components/ui.js";
 import { useT } from "../../i18n/index.js";
+import { useShownText } from "../../privacy.js";
 import { runWentWrong } from "../../list-view.js";
 import { useNav, useToast } from "../../state.js";
 import { BriefFields, SetupFields } from "./fields.js";
@@ -71,6 +72,7 @@ function Section({ title, side, children, className }: { title: ReactNode; side?
 function Answer({ task, run, mood, name, session, onTab }: { task: TaskView; run: RunView; mood: TaskMood; name: string; session: LiveSession | null; onTab: (tab: TaskTab) => void }) {
   const t = useT();
   const { push } = useToast();
+  const shownText = useShownText();
   const working = mood === "working";
   // Asked for again each time it stops, also when it stopped before it was ever seen working.
   const answer = useFollowed(run.id, `${run.status}:${mood}:${working ? "" : (session?.quietAt ?? "")}`, () => call("tasks.answer", task.id));
@@ -95,10 +97,10 @@ function Answer({ task, run, mood, name, session, onTab }: { task: TaskView; run
           {answer.data!.fromScreen ? (
             <>
               <p className="faint task-aside-note">{t("tasks.answerScreen")}</p>
-              <pre className="pre">{text}</pre>
+              <pre className="pre">{shownText(text)}</pre>
             </>
           ) : (
-            <Prose text={text} />
+            <Prose text={shownText(text)} />
           )}
         </Clip>
       ) : (
@@ -117,6 +119,7 @@ const FILE_MARK: Record<ChangedFile["status"], string> = { added: "A", deleted: 
 
 function Files({ files, error, note, live, onTab }: { files: ChangedFile[] | null; error: string | null; note: string | null; live: boolean; onTab: (tab: TaskTab) => void }) {
   const t = useT();
+  const shownText = useShownText();
   const added = files?.reduce((sum, file) => sum + file.added, 0) ?? 0;
   const removed = files?.reduce((sum, file) => sum + file.removed, 0) ?? 0;
   const rest = (files?.length ?? 0) - FILES_SHOWN;
@@ -141,7 +144,7 @@ function Files({ files, error, note, live, onTab }: { files: ChangedFile[] | nul
       }
     >
       {error && !files ? (
-        <div className="task-nothing">{error}</div>
+        <div className="task-nothing">{shownText(error)}</div>
       ) : files === null ? (
         <Skeleton rows={2} />
       ) : files.length === 0 ? (
@@ -149,13 +152,15 @@ function Files({ files, error, note, live, onTab }: { files: ChangedFile[] | nul
       ) : (
         <div className="task-files">
           {files.slice(0, rest === 1 ? FILES_SHOWN + 1 : FILES_SHOWN).map((file) => {
-            const cut = file.path.lastIndexOf("/") + 1;
+            // Inside the repository, as git names it; a home folder or a secret in a name is masked in Streamer Mode.
+            const path = shownText(file.path);
+            const cut = path.lastIndexOf("/") + 1;
             return (
               <button key={file.path} type="button" className="task-file" onClick={() => onTab("changes")}>
                 <span className={cx("task-file-mark", file.status)}>{FILE_MARK[file.status]}</span>
                 <span className="task-file-path">
-                  <span className="dir">{file.path.slice(0, cut)}</span>
-                  <span>{file.path.slice(cut)}</span>
+                  <span className="dir">{path.slice(0, cut)}</span>
+                  <span>{path.slice(cut)}</span>
                 </span>
                 {!file.binary && (
                   <span className="change-stat">
@@ -181,6 +186,7 @@ function Files({ files, error, note, live, onTab }: { files: ChangedFile[] | nul
 /** The task as it was written: to read once it has run, to write before. */
 function Brief({ task, form, never }: { task: TaskView; form: TaskForm; never: boolean }) {
   const t = useT();
+  const shownText = useShownText();
   const [editing, setEditing] = useState(never);
   // Once it has run it is read more than written.
   useEffect(() => setEditing(never), [never]);
@@ -203,7 +209,7 @@ function Brief({ task, form, never }: { task: TaskView; form: TaskForm; never: b
         <BriefFields form={form} autoFocus />
       ) : (
         <Clip max={240}>
-          {form.fields.body.trim() ? <Prose text={form.fields.body} /> : <div className="task-nothing">{t("tasks.briefNone", { title: task.title })}</div>}
+          {form.fields.body.trim() ? <Prose text={shownText(form.fields.body)} /> : <div className="task-nothing">{t("tasks.briefNone", { title: task.title })}</div>}
         </Clip>
       )}
     </Section>
@@ -249,7 +255,7 @@ function RunList({ runs }: { runs: RunView[] }) {
                   <ChangeStat text={run.changes} />
                 </span>
               </span>
-              {wrong && <Chip tone="bad">{run.status === "exited" ? t("status.exit", { code: String(run.exitCode ?? "") }) : t(STATUS_KEY[run.status])}</Chip>}
+              {wrong && <Chip tone="bad">{run.status === "exited" && !run.signal ? t("status.exit", { code: String(run.exitCode ?? "") }) : run.signal ? t("status.failed") : t(STATUS_KEY[run.status])}</Chip>}
             </button>
           );
         })}

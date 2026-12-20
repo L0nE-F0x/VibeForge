@@ -98,7 +98,7 @@ it("looks at the window a desktop request is about before asking, so one planner
   expect(text).toContain('(Before you answer, VibeForge looked at "OBS 33.0.3 - Profile: ApexForge - Scenes: ApexForge" [com.obsproject.Studio] just now, in the attached picture.');
   expect(text).toContain('[#1] (120,40) "Gameplay"');
   expect(text).not.toContain("Saved screenshot:");
-  expect(ctx.pressed).toEqual(["KP_1 → com.obsproject.Studio"]);
+  expect(ctx.pressed).toEqual(["KP_1 → address:0x20"]); // pinned to the window it planned for, by address (M-17)
   // The person sees that Viby looked, on the answer's checks.
   const turn = ctx.svc.orchestratorView().turns.at(-1);
   expect(turn?.checks?.map((check) => check.label)).toContain("OBS 33.0.3 - Profile: ApexForge - Scenes: ApexForge");
@@ -136,7 +136,7 @@ it("still waits for Go on a key the person didn't name, now that the planner has
   expect(turn?.plan).toBe("waiting");
   expect(ctx.pressed).toEqual([]);
   await ctx.svc.orchestratorRun(turn!.id);
-  expect(ctx.pressed).toEqual(["KP_1 → com.obsproject.Studio"]);
+  expect(ctx.pressed).toEqual(["KP_1 → address:0x20"]); // pinned to the window it planned for, by address (M-17)
 });
 
 it("never sends a secret in the window's title to the planner", async () => {

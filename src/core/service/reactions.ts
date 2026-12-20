@@ -3,8 +3,7 @@
 
 import path from "node:path";
 import { isReaction, tasteLines, withReaction, type ReactionRecord } from "../../shared/reactions.js";
-import { writeJson } from "../fsx.js";
-import { readRecords } from "./records.js";
+import { readRecords, writeRecords } from "./records.js";
 
 export function reactionsFile(configRoot: string): string {
   return path.join(configRoot, "viby-reactions.json");
@@ -34,7 +33,7 @@ export function readReactions(configRoot: string): ReactionRecord[] {
 /** Set this turn's reaction, or (null) take it off. */
 export function saveReaction(configRoot: string, turnId: string, next: ReactionRecord | null): void {
   const oldestFirst = readReactions(configRoot).reverse();
-  writeJson(reactionsFile(configRoot), withReaction(oldestFirst, turnId, next));
+  writeRecords(reactionsFile(configRoot), withReaction(oldestFirst, turnId, next), isRecord);
 }
 
 /** What a planning turn is told of them. A file that can't be read leaves them out rather than stopping Viby. */

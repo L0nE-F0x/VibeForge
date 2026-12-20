@@ -18,6 +18,7 @@ import { useT } from "../../i18n/index.js";
 import { mayTakeFocus } from "../../overlays.js";
 import { useNav } from "../../state.js";
 import { usePlace } from "../../remember.js";
+import { useShownBranch, useShownPath, useShownText } from "../../privacy.js";
 import { MicButton, setDictationTarget, useDictationTarget } from "../../voice.js";
 import { SaveState, useAutosave } from "../Agents.js";
 import { Overview } from "./Overview.js";
@@ -49,6 +50,10 @@ export function TaskPage({ task, session, agentsById }: { task: TaskView; sessio
   const narrow = useNarrowStage();
   const form = useTaskForm(task);
   const { fields, workspace } = form;
+  // Streamer Mode: paths, branches and what the CLI wrote are masked wherever this page shows them.
+  const shownPath = useShownPath();
+  const shownBranch = useShownBranch();
+  const shownText = useShownText();
   const fontSize = useSettings().data?.terminalFontSize ?? 13;
   const page = useRef<HTMLDivElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -120,7 +125,7 @@ export function TaskPage({ task, session, agentsById }: { task: TaskView; sessio
   // No files can mean that there is no git to tell: that isn't the same as nothing having changed.
   const place = run?.workspaceId ?? task.workspaceId;
   const repo = useQuery(files?.length === 0 && !owned && place ? `branches:${place}` : null, ["workspaces"], () => call("workspaces.branches", place!));
-  const filesNote = files?.length ? null : repo.data && !repo.data.repo ? t("run.notRepo", { path: run?.cwd ?? "" }) : (patch?.match(/^# (.+)$/m)?.[1] ?? null);
+  const filesNote = files?.length ? null : repo.data && !repo.data.repo ? t("run.notRepo", { path: shownPath(run?.cwd ?? "") }) : shownText(patch?.match(/^# (.+)$/m)?.[1] ?? "") || null;
 
   const cancelSave = useRef<() => void>(() => undefined);
   const actions = useTaskActions({
@@ -159,8 +164,8 @@ export function TaskPage({ task, session, agentsById }: { task: TaskView; sessio
             {task.blocker !== "missing-agent" && <span>{agentsById(task.agentId) ?? t("tasks.noAgent")}</span>}
             {task.blocker !== "missing-workspace" && <span>{workspace?.name ?? t("tasks.noWorkspace")}</span>}
             {branch && (
-              <span className="branch" title={branch}>
-                <GitBranch size={11} /> {branch}
+              <span className="branch" title={shownBranch(branch)}>
+                <GitBranch size={11} /> {shownBranch(branch)}
               </span>
             )}
           </div>
@@ -278,6 +283,8 @@ function HeadActions({ task, form, live, canApply, nothingToApply, pick, actions
 /** What stands in the way or needs a decision, in one place over every tab. Nothing when nothing does. */
 function Notes({ task, form, live, mood, tab, actions, onSession }: { task: TaskView; form: ReturnType<typeof useTaskForm>; live: boolean; mood: TaskMood; tab: TaskTab; actions: TaskActions; onSession: () => void }) {
   const t = useT();
+  const shownPath = useShownPath();
+  const shownText = useShownText();
   const { agents, agent, workspace, outside } = form;
   const [allow, allowing] = useAllowFolder(form);
   const notes = [
@@ -353,14 +360,14 @@ function Notes({ task, form, live, mood, tab, actions, onSession }: { task: Task
     ),
     task.lastRun?.error && !live && task.status === "review" && (
       <Notice key="error" tone={task.lastRun.status === "failed" ? "bad" : "warn"}>
-        {coreText(task.lastRun.error)}
+        {shownText(coreText(task.lastRun.error))}
       </Notice>
     ),
     task.copy && !task.copyOwned && (
       <Notice key="untrusted" tone="warn" icon={GitBranch}>
         <div className="hstack wrap">
           <span className="grow">
-            <Rich text={t("tasks.copyUntrusted", { path: task.copy.path })} />
+            <Rich text={t("tasks.copyUntrusted", { path: shownPath(task.copy.path) })} />
           </span>
           {!live && (
             <Button size="sm" variant="ghost" icon={X} busy={actions.discarding} onClick={() => void actions.discardCopy()}>
@@ -413,6 +420,8 @@ function ChangesTab({ task, run, patch, error, pick, live, workspace, ptyId }: {
   ptyId: string | null;
 }) {
   const t = useT();
+  const shownPath = useShownPath();
+  const shownBranch = useShownBranch();
   return (
     <div className="page-body vstack task-changes" style={{ gap: 12 }}>
       {live ? (
@@ -420,7 +429,7 @@ function ChangesTab({ task, run, patch, error, pick, live, workspace, ptyId }: {
       ) : (
         task.copy && task.copyOwned && (
           <span className="faint">
-            <Rich text={t("tasks.copyNote", { branch: task.copy.branch, workspace: workspace || task.copy.repo })} />
+            <Rich text={t("tasks.copyNote", { branch: shownBranch(task.copy.branch), workspace: workspace || shownPath(task.copy.repo) })} />
           </span>
         )
       )}

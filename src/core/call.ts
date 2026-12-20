@@ -1,5 +1,5 @@
 import { requestBody } from "../shared/orchestrator-intent.js";
-import { answerForms, CANCEL_WORDS, GO_WORDS, plainWords } from "../shared/plan-answer.js";
+import { answerForms, CANCEL_WORDS, GO_WORDS, isDeliberateGo, plainWords } from "../shared/plan-answer.js";
 import { isAside, type OrchestratorTurn, type PlanConfirmed, type VibyWord } from "../shared/orchestrator.js";
 import { teammateSummary } from "../shared/orchestrator-intel.js";
 import { speakable } from "./replies.js";
@@ -547,6 +547,23 @@ export function answerTo(turns: readonly OrchestratorTurn[]): OrchestratorTurn |
 export function waitingPlan(turns: readonly OrchestratorTurn[]): OrchestratorTurn | null {
   const latest = turns.findLast((turn) => !isAside(turn));
   return latest?.plan === "waiting" ? latest : null;
+}
+
+/**
+ * What a spoken go does to the plan waiting (M-19):
+ * - "again": it began before this plan was shown (it answered an older card), or it was only a
+ *   "mhm" or a "yeah" said while Viby was still talking (an answer to its words, not to the card).
+ *   The plan keeps waiting.
+ * - "run": a go said on purpose ("go", "run it", "do it"), over Viby's words too, as a person cuts in
+ *   on "Say go, or cancel.": the plan runs as if Go were pressed.
+ * - "check": only a "mhm", "okay" or "sure" once Viby was quiet: it runs only a plan with nothing in
+ *   it that waits for Go.
+ */
+export function spokenGo(plan: Pick<OrchestratorTurn, "at">, said: string, heard: { over: boolean; began: number }): "again" | "run" | "check" {
+  const shown = Date.parse(plan.at);
+  if (Number.isFinite(shown) && shown > heard.began) return "again";
+  if (isDeliberateGo(said)) return "run";
+  return heard.over ? "again" : "check";
 }
 
 /** An answer as it is said out loud: its words, and how to answer a plan that waits for Go. */

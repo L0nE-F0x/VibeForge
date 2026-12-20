@@ -216,7 +216,10 @@ export class LibraryDesk {
   saveSkill(input: SkillInput): Skill {
     const name = input.name?.trim() ?? "";
     if (!name) throw new Error("Give the skill a name.");
-    const existing = input.id ? this.core.store.getSkill(input.id) : null;
+    // One deleted meanwhile (from the list, by Viby) isn't written again as a new skill by its editor's
+    // next save; one that is there but can't be read says so, as agents and tasks do.
+    const existing = input.id ? this.core.store.readSkill(input.id) : null;
+    if (input.id && !existing) throw new Error("That skill no longer exists.");
     const skill: Skill = {
       id: existing?.id ?? this.core.freeId("skills", name, ""),
       name,

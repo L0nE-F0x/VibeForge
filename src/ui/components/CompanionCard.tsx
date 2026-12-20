@@ -45,6 +45,36 @@ function Step({ n, done, title, children }: { n: number; done: boolean; title: s
 }
 
 /** A line to paste into a terminal, with Copy beside it. */
+/** "4:12": minutes and seconds left. */
+export function codeTimeLeft(ms: number): string {
+  const seconds = Math.max(0, Math.ceil(ms / 1000));
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+}
+
+/**
+ * How long the pairing code has left while Pairing codes expire is on (Settings → Security &
+ * privacy), counted down each second: "Expires in 4:12", then "Expired".
+ */
+export function PairingCodeClock({ expiresAt, now: fixedNow }: { expiresAt: number; now?: number }) {
+  const t = useT();
+  const [now, setNow] = useState(() => fixedNow ?? Date.now());
+  const left = expiresAt - (fixedNow ?? now);
+  useEffect(() => {
+    if (fixedNow !== undefined || left <= 0) return;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [fixedNow, left <= 0]);
+  return left > 0 ? (
+    <span className="step-text" data-code-clock="running">
+      {t("companion.codeExpiresIn", { time: codeTimeLeft(left) })}
+    </span>
+  ) : (
+    <span className="step-text" style={{ color: "var(--yellow)" }} data-code-clock="expired">
+      {t("companion.codeExpired")}
+    </span>
+  );
+}
+
 function Command({ text, onCopy, label }: { text: string; onCopy: (text: string) => void; label: string }) {
   return (
     <div className="hstack">
@@ -98,6 +128,11 @@ export function CompanionCard({
   const [shown, setShown] = useState(false);
   const [qr, setQr] = useState(false);
   const [save] = useAction(async (companion: CompanionSettings) => call("settings.save", { companion }), t("companion.saveFailed"));
+  // Pair another device: five more minutes for this code, nobody signed out. Shown at once, not at the next poll.
+  const [renew, renewing] = useAction(async () => {
+    const codeExpiresAt = await call("companion.renewCode");
+    setStatus((now) => (now ? { ...now, codeExpiresAt } : now));
+  }, t("companion.renewFailed"));
 
   useEffect(() => {
     if (privacyOn) setShown(false);
@@ -155,6 +190,8 @@ export function CompanionCard({
   };
   const copy = (text: string) => void call("app.copyText", text).then(() => push("success", t("companion.copied")));
   const on = current.enabled;
+  // Strict Offline keeps the page from listening at all; its switch keeps its place for afterwards.
+  const offline = settings.security.strictOffline;
   const connected = on && reach?.tailscale === "on";
   const address = on ? (reach?.url ?? null) : null;
   // The address with the pairing code after its `#`: a phone that opens it is paired. A browser never sends that part anywhere.
@@ -168,14 +205,14 @@ export function CompanionCard({
         {t("companion.lead")}
       </p>
       {settings.security.companionReadOnly && <Notice>{t("companion.readOnlyBanner")}</Notice>}
-      {settings.security.strictOffline && <Notice tone="warn">{t("companion.offlineBanner")}</Notice>}
+      {offline && <Notice tone="warn">{t("companion.offlineBanner")}</Notice>}
       <ol className="steps">
-        <Step n={1} done={on && !status?.error} title={t("companion.step1")}>
+        <Step n={1} done={on && !offline && !status?.error} title={t("companion.step1")}>
           <div className="hstack">
             <span className="grow">
               <Toggle checked={on} onChange={(enabled) => patch({ enabled })} label={on ? t("companion.onHint") : t("companion.offHint")} />
             </span>
-            {on ? (
+            {on && !offline ? (
               <Button size="sm" icon={ExternalLink} onClick={() => void call("app.openExternal", local)}>
                 {t("companion.open")}
               </Button>
@@ -284,6 +321,14 @@ export function CompanionCard({
                       {t("companion.newCode")}
                     </Button>
                   </div>
+                  {typeof status?.codeExpiresAt === "number" ? (
+                    <div className="hstack" style={{ gap: 8 }}>
+                      <PairingCodeClock key={status.codeExpiresAt} expiresAt={status.codeExpiresAt} />
+                      <Button size="sm" icon={Smartphone} disabled={renewing} tip={t("companion.renewCodeTip")} onClick={() => void renew()}>
+                        {t("companion.renewCode")}
+                      </Button>
+                    </div>
+                  ) : null}
                   <span className="step-text">{t("companion.codeHint")}</span>
                 </div>
               ) : null}

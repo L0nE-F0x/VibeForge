@@ -119,6 +119,13 @@ export function SurfacesPanel({
             label={t("security.phone.pauseLocked")}
           />
         </Field>
+        <Field hint={t("security.phone.codeExpiresHint")}>
+          <Toggle
+            checked={security.companionCodeExpires}
+            onChange={(companionCodeExpires) => void onPatch({ companionCodeExpires })}
+            label={t("security.phone.codeExpires")}
+          />
+        </Field>
 
         <div className="security-divider" />
 

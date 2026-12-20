@@ -1,6 +1,6 @@
 import type { OrchestratorMode, Settings } from "../core/types.js";
 import type { SettingsPatch } from "./api.js";
-import type { IdleLockMinutes, SecuritySettings, StepUpAction } from "./security.js";
+import type { ControlSocketPolicy, IdleLockMinutes, SecuritySettings, StepUpAction } from "./security.js";
 
 // Which settings changes Step-Up Auth asks the passcode for. Pure and Node-free: the main process
 // checks a save against it, Viby's settings steps are refused by it (Viby holds no passcode), and
@@ -15,17 +15,34 @@ export function normalizeApprovalMode(raw: unknown, fallback: OrchestratorMode):
   return fallback;
 }
 
-/** The switches that tighten when on: turning one off loosens. */
-const TIGHT_WHEN_ON = [
+/**
+ * The switches that tighten when on: turning one off loosens. One table for Step-Up Auth, which asks
+ * the passcode before a save turns one off, and for Viby's risk classifier (orchestrator-risk.ts),
+ * where a settings step that turns one off waits for Go.
+ */
+export const TIGHT_WHEN_ON = [
   "lockOnLaunch",
   "lockOnCloseToTray",
   "lockOnSystemLock",
   "pauseRemoteWhenLocked",
+  "redactNotificationsWhenLocked",
   "companionPauseWhenLocked",
   "companionReadOnly",
+  "companionCodeExpires",
+  "dockLocalhostOnly",
+  "dockEphemeral",
   "strictOffline",
   "secretScrubbing",
+  "privacyMode",
 ] as const satisfies readonly (keyof SecuritySettings)[];
+
+/** The control socket's settings, from the most closed to the most open. */
+export const CONTROL_SOCKET_ORDER: Readonly<Record<ControlSocketPolicy, number>> = { off: 0, "voice-only": 1, full: 2 };
+
+/** Whether the control socket would let more in than it does now: Off → Voice only → Full. */
+export function controlSocketLoosened(next: ControlSocketPolicy | undefined, current: ControlSocketPolicy): boolean {
+  return next !== undefined && CONTROL_SOCKET_ORDER[next] > CONTROL_SOCKET_ORDER[current];
+}
 
 /** Whether the idle lock waits longer than before, or no longer locks at all. */
 function idleLockLoosened(next: IdleLockMinutes | undefined, current: IdleLockMinutes): boolean {
@@ -36,6 +53,8 @@ function idleLockLoosened(next: IdleLockMinutes | undefined, current: IdleLockMi
 /** Whether a patch to Security & privacy makes anything looser than it is now. */
 export function loosensSecurity(patch: Partial<SecuritySettings>, current: SecuritySettings): boolean {
   if (TIGHT_WHEN_ON.some((key) => patch[key] === false && current[key])) return true;
+  // After Emergency Lockdown turns it off, opening it again is a loosening like any other.
+  if (controlSocketLoosened(patch.controlSocketPolicy, current.controlSocketPolicy)) return true;
   if (idleLockLoosened(patch.idleLockMinutes, current.idleLockMinutes)) return true;
   // One more way to unlock.
   if (patch.systemAuthEnabled === true && !current.systemAuthEnabled) return true;

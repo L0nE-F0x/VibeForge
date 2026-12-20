@@ -76,14 +76,26 @@ if (!attach) args.push("--password-store=basic");
 // CI runners have no setuid sandbox helper.
 if (needsNoSandbox()) args.push("--no-sandbox");
 // SMOKE_HEADLESS=1 draws nowhere at all, for a run on a desktop you're using.
-if (process.env.SMOKE_HEADLESS === "1") args.push("--ozone-platform=headless");
+const headless = process.env.SMOKE_HEADLESS === "1";
+if (headless) args.push("--ozone-platform=headless");
+// Headless, it doesn't see that desktop either: no display, Hyprland or Sway socket or session bus to
+// reach it through, and a runtime folder of its own (0700, as the system's is) instead of the
+// person's, where their VibeForge's control socket, PipeWire and keyring live. With a window, it
+// keeps the display it opens on.
+const DESKTOP_ENV = ["DISPLAY", "WAYLAND_DISPLAY", "HYPRLAND_INSTANCE_SIGNATURE", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "SWAYSOCK"];
+const ownEnv = { ...process.env };
+if (headless && !attach) {
+  for (const name of DESKTOP_ENV) delete ownEnv[name];
+  ownEnv.XDG_RUNTIME_DIR = path.join(scratch, "run");
+  fs.mkdirSync(ownEnv.XDG_RUNTIME_DIR, { mode: 0o700 });
+}
 // The real config, data and cache folders stay out of reach too: the app reads plan limits, usage
 // and the login entry through them. XDG_STATE_HOME stays: mise keeps its trust record there.
 const realHome = os.homedir();
 const app = attach ? null : spawn(electron, args, {
   cwd: root,
   env: {
-    ...process.env,
+    ...ownEnv,
     HOME: home,
     XDG_CONFIG_HOME: path.join(scratch, "xdg-config"),
     XDG_DATA_HOME: path.join(scratch, "xdg-data"),

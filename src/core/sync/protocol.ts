@@ -222,6 +222,17 @@ export function ignoreLines(options: { filesOnly: boolean; rootFiles?: readonly 
           ".git/modules/**/hooks",
           ".git/modules/**/config",
           ".git/**/config.worktree",
+          // Files that send git elsewhere for all of those: `commondir` names the folder git takes
+          // settings and hooks from, `alternates` folders it reads objects from. `info` holds this
+          // machine's own excludes and attributes (attributes can name programs git runs).
+          ".git/commondir",
+          ".git/**/commondir",
+          ".git/objects/info/alternates",
+          ".git/objects/info/http-alternates",
+          ".git/**/objects/info/alternates",
+          ".git/**/objects/info/http-alternates",
+          ".git/info",
+          ".git/modules/**/info",
           // Git's locks are held for moments; synced, they would stop git on the other machine.
           ".git/*.lock",
           ".git/**/*.lock",

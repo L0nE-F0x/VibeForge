@@ -110,11 +110,55 @@ function ipv4Parts(host: string): number[] | null {
   return parts.every((part) => part >= 0 && part <= 255) ? parts : null;
 }
 
+/** An IPv6 address as its eight 16-bit groups (`::` filled in, an IPv4 tail read as two), or null. */
+function ipv6Groups(host: string): number[] | null {
+  let text = host;
+  const tail = /^(.*:)(\d{1,3}(?:\.\d{1,3}){3})$/.exec(text);
+  if (tail) {
+    const v4 = ipv4Parts(tail[2]);
+    if (!v4) return null;
+    text = `${tail[1]}${((v4[0] << 8) | v4[1]).toString(16)}:${((v4[2] << 8) | v4[3]).toString(16)}`;
+  }
+  const halves = text.split("::");
+  if (halves.length > 2) return null;
+  const side = (part: string) => (part ? part.split(":") : []);
+  const head = side(halves[0]);
+  const rest = halves.length === 2 ? side(halves[1]) : [];
+  if (![...head, ...rest].every((group) => /^[0-9a-f]{1,4}$/.test(group))) return null;
+  const missing = 8 - head.length - rest.length;
+  if (halves.length === 2 ? missing < 1 : missing !== 0) return null;
+  return [...head, ...Array<string>(halves.length === 2 ? missing : 0).fill("0"), ...rest].map((group) => Number.parseInt(group, 16));
+}
+
+/** The IPv4 address two IPv6 groups carry. */
+function embeddedV4(hi: number, lo: number): string {
+  return `${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`;
+}
+
+/** Whether an IPv6 address (its eight groups) is this machine, the local network or no public site. */
+function isPrivateIpv6(g: number[]): boolean {
+  const zero = (from: number, to: number) => g.slice(from, to).every((group) => group === 0);
+  // ::/96: unspecified, loopback and the old IPv4-compatible form. None is a public site.
+  if (zero(0, 6)) return true;
+  // ::ffff:0:0/96, IPv4-mapped: the IPv4 address it is.
+  if (zero(0, 5) && g[5] === 0xffff) return isPrivateAddress(embeddedV4(g[6], g[7]));
+  // ::ffff:0:0:0/96, IPv4-translated: never a public page's address.
+  if (zero(0, 4) && g[4] === 0xffff && g[5] === 0) return true;
+  // 64:ff9b::/96, NAT64: the IPv4 address it reaches. 64:ff9b:1::/48 is a network's own NAT64.
+  if (g[0] === 0x64 && g[1] === 0xff9b && zero(2, 6)) return isPrivateAddress(embeddedV4(g[6], g[7]));
+  if (g[0] === 0x64 && g[1] === 0xff9b && g[2] === 1) return true;
+  // 2002::/16, 6to4: the IPv4 address in its next 32 bits.
+  if (g[0] === 0x2002) return isPrivateAddress(embeddedV4(g[1], g[2]));
+  // fc00::/7 unique local, fe80::/10 link-local, fec0::/10 old site-local, ff00::/8 multicast.
+  return (g[0] & 0xfe00) === 0xfc00 || (g[0] & 0xffc0) === 0xfe80 || (g[0] & 0xffc0) === 0xfec0 || (g[0] & 0xff00) === 0xff00;
+}
+
 /**
  * Whether an IP address is this machine, its local network, or otherwise not the public internet:
  * loopback, private ranges, link-local, carrier NAT, multicast, unspecified, and the IPv6 forms of
- * those (including IPv4-mapped ones). A web step never reads these: they are the person's own
- * services (VibeForge's phone page, a local model server, a router), not public pages.
+ * those, in any spelling (IPv4-mapped and -translated, NAT64, 6to4, compressed or not). A web step
+ * never reads these: they are the person's own services (VibeForge's phone page, a local model
+ * server, a router), not public pages. An address that can't be read counts as private.
  */
 export function isPrivateAddress(address: string): boolean {
   const host = address.trim().toLowerCase().replace(/^\[|\]$/g, "").replace(/%.*$/, "");
@@ -135,18 +179,8 @@ export function isPrivateAddress(address: string): boolean {
     );
   }
   if (!host.includes(":")) return false;
-  if (host === "::" || host === "::1") return true;
-  const mapped = /^::ffff:(?:0:)?(\d{1,3}(?:\.\d{1,3}){3})$/.exec(host);
-  if (mapped) return isPrivateAddress(mapped[1]);
-  const hexMapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(host);
-  if (hexMapped) {
-    const hi = Number.parseInt(hexMapped[1], 16);
-    const lo = Number.parseInt(hexMapped[2], 16);
-    return isPrivateAddress(`${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`);
-  }
-  const first = Number.parseInt(host.split(":")[0] || "0", 16);
-  // fc00::/7 unique local, fe80::/10 link-local, ff00::/8 multicast.
-  return (first & 0xfe00) === 0xfc00 || (first & 0xffc0) === 0xfe80 || (first & 0xff00) === 0xff00;
+  const groups = ipv6Groups(host);
+  return groups ? isPrivateIpv6(groups) : true;
 }
 
 /** A host name that is never a public site: this machine or the local network by name, or a private address. */

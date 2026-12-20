@@ -47,6 +47,13 @@ export interface CompanionWire {
   readOnly?: () => boolean;
   /** Paused while VibeForge is locked (all `/api/*` except `/api/text` blocked with 423). */
   paused?: () => boolean;
+  /**
+   * Strict Offline (Settings → Security & privacy): nothing gets in either, so the page doesn't listen
+   * at all while it is on, and its switch keeps its place for when Strict Offline is turned off.
+   */
+  offline?: () => boolean;
+  /** A phone or desktop just paired, and the oldest paired devices it pushed out (at most 20 are kept). */
+  paired?: (name: string, dropped: string[]) => void;
   /** Step-Up Auth active (blocks switching Viby to `never` from the phone). */
   isStepUpActive?: () => boolean;
   /** Local security audit sink. */
@@ -61,6 +68,8 @@ let job: Promise<void> = Promise.resolve();
 let retry: NodeJS.Timeout | null = null;
 /** How long before trying again. Slow: the port is rarely freed in a hurry, and each try is logged. */
 export const LISTEN_RETRY_MS = 30_000;
+/** How many phones and desktops stay paired; the oldest is signed out by the next one. */
+export const MAX_PAIRED = 20;
 
 function enqueue(task: () => Promise<void>): Promise<void> {
   const run = job.then(task, task);
@@ -72,8 +81,11 @@ function enqueue(task: () => Promise<void>): Promise<void> {
 }
 
 export function companionStatus(): CompanionStatus {
-  return { ...status, unsigned: server?.unsigned() ?? 0 };
+  return { ...status, unsigned: server?.unsigned() ?? 0, codeExpiresAt: codeClock?.pairingCodeExpiresAt?.() ?? null };
 }
+
+/** Where the pairing code's time is kept (the service), for Settings → Phone & remote's countdown. */
+let codeClock: Pick<TeamService, "pairingCodeExpiresAt"> | null = null;
 
 /** Brings the page in line with Settings. The promise is for tests; the app doesn't wait on it. */
 export function syncCompanion(wire: CompanionWire): Promise<void> {
@@ -117,6 +129,7 @@ async function closeServer(): Promise<void> {
 
 async function apply(wire: CompanionWire): Promise<void> {
   stopRetrying();
+  codeClock = wire.service;
   const settings = wire.service.getSettings().companion;
   const url = `http://127.0.0.1:${settings.port}`;
   if (settings.enabled && !settings.token) {
@@ -124,7 +137,10 @@ async function apply(wire: CompanionWire): Promise<void> {
     wire.service.saveSettings({ companion: { enabled: true } });
     return;
   }
-  if (!settings.enabled) {
+  if (!settings.enabled || wire.offline?.()) {
+    // Off, or Strict Offline: no port, so nothing reaches the page, the Remote screen or a call.
+    // A call from the phone ends with it, rather than waiting for the phone to stop asking.
+    if (server && wire.line?.on) wire.line.stop();
     await closeServer();
     boundToken = "";
     status = { listening: false, url: null, error: null };
@@ -158,6 +174,9 @@ async function apply(wire: CompanionWire): Promise<void> {
       readOnly: wire.readOnly,
       paused: wire.paused,
       onAudit: wire.onAudit,
+      // Pairing codes expire (Settings → Security & privacy): asked at each request, as the time runs out.
+      // (A stand-in service in tests may not keep the time: then nothing expires.)
+      codeExpired: () => wire.service.pairingCodeExpired?.() ?? false,
       screenOn: () => wire.service.getSettings().companion.screen === true,
       devices: {
         find: (key) => deviceFor(wire.service.getSettings().companion.devices ?? [], key),
@@ -167,9 +186,14 @@ async function apply(wire: CompanionWire): Promise<void> {
           const key = newDeviceKey();
           const devices = wire.service.getSettings().companion.devices ?? [];
           const device = { id: randomBytes(6).toString("hex"), hash: deviceKeyHash(key), name, addedAt: new Date().toISOString() };
-          // The oldest goes once there are 20.
-          wire.service.saveSettings({ companion: { devices: [...devices, device].slice(-20) } });
-          wire.log(`Phone page: paired ${name}`);
+          // The oldest goes once there are 20, and the person is told which.
+          const all = [...devices, device];
+          const kept = all.slice(-MAX_PAIRED);
+          const dropped = all.slice(0, all.length - kept.length).map((item) => item.name || "?");
+          wire.service.saveSettings({ companion: { devices: kept } });
+          wire.log(`Phone page: paired ${name}${dropped.length ? `, signed out the oldest (${dropped.join(", ")})` : ""}`);
+          // Never silent: a device that can reach this computer now is worth knowing about.
+          wire.paired?.(name, dropped);
           return key;
         },
       },

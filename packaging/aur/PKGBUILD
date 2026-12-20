@@ -1,13 +1,16 @@
 # Maintainer: Lone Fox <https://github.com/L0nE-F0x>
-# Update checksums from release SHA256SUMS (or with `updpkgsums`) when publishing to AUR.
+# packaging/aur/PKGBUILD in the repository is written before its release is built, so its
+# checksums are SKIP. Each Release workflow run fills in that release's (scripts/aur-pkgbuild.sh)
+# and keeps the result as the run's aur-pkgbuild artifact: publish that one to the AUR.
 pkgname=vibeforge-bin
-pkgver=3.43.0
+pkgver=3.44.0
 pkgrel=1
 pkgdesc="Desktop workspace for coding CLIs (Claude Code, Codex, Grok and more) with real terminals, agents, routines, tasks and Viby"
 arch=('x86_64' 'aarch64')
 url="https://github.com/L0nE-F0x/VibeForge"
 license=('MIT')
-depends=('nodejs>=20' 'alsa-lib' 'at-spi2-core' 'gtk3' 'libdrm' 'libxss' 'mesa' 'nss')
+# No Node: the ready-made build runs its terminals on Electron's own (README, "Install").
+depends=('alsa-lib' 'at-spi2-core' 'gtk3' 'libdrm' 'libxss' 'mesa' 'nss')
 optdepends=(
   'whisper.cpp: local voice dictation and Viby calls'
   'piper-tts: local spoken replies from Viby'

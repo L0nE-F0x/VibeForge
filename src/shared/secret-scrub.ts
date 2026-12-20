@@ -419,12 +419,85 @@ function isPlainWord(value: string): boolean {
   return /^[A-Za-z][a-z]*(?:[-_.][a-z]+)*$/.test(value);
 }
 
+// A colour code inside a secret (`KEY=\x1b[33mvalue`, `\x1b[32mAPI_TOKEN\x1b[0m: value`, a key
+// coloured partway): looked for again in the text as a terminal shows it, without CSI sequences.
+const CSI = /\x1b\[[0-9;?]{0,16}[A-Za-z]/g;
+
+/**
+ * Where `shown` (`plain` scrubbed) put each [REDACTED] that `plain` didn't have: the spans of `plain`
+ * they stand for, in order, or null when the two can't be lined up. Linear but for one search per
+ * redaction, for the text that follows it.
+ */
+function redactedSpans(plain: string, shown: string): Array<[number, number]> | null {
+  const spans: Array<[number, number]> = [];
+  let i = 0;
+  let j = 0;
+  while (j < shown.length) {
+    if (i < plain.length && plain.charCodeAt(i) === shown.charCodeAt(j)) {
+      i += 1;
+      j += 1;
+      continue;
+    }
+    if (!shown.startsWith(REDACTED, j)) return null;
+    j += REDACTED.length;
+    const next = shown.indexOf(REDACTED, j);
+    const after = shown.slice(j, next < 0 ? shown.length : next);
+    // The last one is followed by the rest of the text; another, by the text up to the next.
+    const end = next < 0 ? plain.length - after.length : after ? plain.indexOf(after, i + 1) : -1;
+    if (end <= i || !plain.startsWith(after, end)) return null;
+    spans.push([i, end]);
+    i = end;
+  }
+  return i === plain.length ? spans : null;
+}
+
+/**
+ * Secrets that only read as one without the colour codes inside them, redacted in `text`: each
+ * [REDACTED] covers what it stands for, with the colour codes from inside it kept after it so the
+ * terminal's colours carry on. Text that can't be lined up comes back scrubbed without its colours.
+ */
+function scrubShown(text: string): string {
+  if (!text.includes("\x1b[")) return text;
+  const from = new Int32Array(text.length);
+  let plain = "";
+  let kept = 0;
+  let at = 0;
+  CSI.lastIndex = 0;
+  for (let csi = CSI.exec(text); csi; csi = CSI.exec(text)) {
+    for (let i = at; i < csi.index; i += 1) from[kept++] = i;
+    plain += text.slice(at, csi.index);
+    at = csi.index + csi[0].length;
+  }
+  if (!at) return text;
+  for (let i = at; i < text.length; i += 1) from[kept++] = i;
+  plain += text.slice(at);
+  const shown = scrubCore(plain);
+  if (shown === plain) return text;
+  const spans = redactedSpans(plain, shown);
+  if (!spans) return shown;
+  let out = "";
+  let last = 0;
+  for (const [start, end] of spans) {
+    const a = from[start];
+    const b = from[end - 1] + 1;
+    out += text.slice(last, a) + REDACTED + (text.slice(a, b).match(CSI) ?? []).join("");
+    last = b;
+  }
+  return out + text.slice(last);
+}
+
 /**
  * Redact API keys, provider tokens, Authorization headers, credentialed URLs, PEM private keys,
- * and secret-named .env/config assignments, replacing secrets with `[REDACTED]`.
+ * and secret-named .env/config assignments, replacing secrets with `[REDACTED]`, colour codes
+ * inside them or not.
  */
 export function scrubSecrets(text: string): string {
   if (!text) return text;
+  return scrubShown(scrubCore(text));
+}
+
+/** One pass of every pattern over the text as it is. */
+function scrubCore(text: string): string {
   let out = redactPem(text);
   out = out.replace(AUTH_HEADER, (full, prefix: string, value: string) => (isPlaceholder(value) ? full : `${prefix}${REDACTED}`));
   out = out.replace(BEARER_TOKEN, (full, prefix: string, value: string) => (isPlainWord(value) || isPlaceholder(value) ? full : `${prefix}${REDACTED}`));
@@ -476,6 +549,7 @@ export function scrubPatternSources(): Record<string, string> {
     ANSI_END,
     WRAPPED_TAIL,
     WRAP_SPLIT,
+    CSI,
   };
   const out: Record<string, string> = {};
   for (const [name, pattern] of Object.entries(patterns)) out[name] = `/${pattern.source}/${pattern.flags}`;

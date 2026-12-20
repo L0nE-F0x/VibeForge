@@ -36,6 +36,7 @@ import { coreText } from "../../core-text.js";
 import { useT } from "../../i18n/index.js";
 import { VIEWS } from "../../rail.js";
 import { isRoute, useAction, useNav } from "../../state.js";
+import { useShownBranch, useShownText } from "../../privacy.js";
 import { LeaveBar, otherStepKey, reminderTimes, shortBranch } from "./shared.js";
 
 /** Pre-indexed O(1) lookup maps built once in ConversationStream so chips avoid per-item store hooks & linear scans. */
@@ -147,6 +148,10 @@ const StepChip = memo(function StepChip({ step, lookups }: { step: OrchestratorS
   const leaveBar = useContext(LeaveBar);
   const [undo] = useAction(async () => step.undo && call("undo.delete", step.undo), t("common.undoFailed"));
   const [replyAnchor, setReplyAnchor] = useState<HTMLElement | null>(null);
+  // Streamer Mode: a branch is masked, and what was asked or answered has its secrets and home folders masked.
+  const shownBranch = useShownBranch();
+  const shownText = useShownText();
+  const branchOf = (branch: string | undefined) => (branch ? shownBranch(shortBranch(branch)) : "");
 
   const engine = lookups.enginesById.get(step.engineId);
   const workspace = lookups.workspacesById.get(step.workspaceId);
@@ -156,8 +161,8 @@ const StepChip = memo(function StepChip({ step, lookups }: { step: OrchestratorS
   const targetCopy = step.kind === "apply" || step.kind === "discard" ? lookups.copiesById.get(step.target) : undefined;
 
   if (step.state === "failed") {
-    const label = step.name || (step.branch ? shortBranch(step.branch) : "") || workspace?.name || step.asked || step.kind;
-    const errorText = step.error ? coreText(step.error) : "";
+    const label = step.name || branchOf(step.branch) || workspace?.name || shownText(step.asked) || step.kind;
+    const errorText = step.error ? shownText(coreText(step.error)) : "";
     return (
       <div className="viby-chip failed step-error selectable" {...tipProps(errorText || undefined)}>
         <CircleAlert size={11} />
@@ -171,7 +176,7 @@ const StepChip = memo(function StepChip({ step, lookups }: { step: OrchestratorS
 
   if (step.kind === "start") {
     const who = engine?.label ?? step.engineId;
-    const where = step.branch ? shortBranch(step.branch) : workspace?.name ?? step.asked;
+    const where = step.branch ? branchOf(step.branch) : (workspace?.name ?? shownText(step.asked));
     return (
       <>
         <button
@@ -204,8 +209,8 @@ const StepChip = memo(function StepChip({ step, lookups }: { step: OrchestratorS
             <Check size={11} />
             <span>
               {step.outcome === "applied"
-                ? t("orch.chip.applied", { target: shortBranch(step.branch) || workspace?.name || "" })
-                : t("orch.chip.discarded", { target: shortBranch(step.branch) || workspace?.name || "" })}
+                ? t("orch.chip.applied", { target: branchOf(step.branch) || workspace?.name || "" })
+                : t("orch.chip.discarded", { target: branchOf(step.branch) || workspace?.name || "" })}
             </span>
           </span>
         )}
@@ -218,7 +223,7 @@ const StepChip = memo(function StepChip({ step, lookups }: { step: OrchestratorS
       return (
         <span className="viby-chip settled">
           <Trash2 size={11} />
-          <span className="truncate">{step.result ? coreText(step.result) : step.asked}</span>
+          <span className="truncate">{shownText(step.result ? coreText(step.result) : step.asked)}</span>
         </span>
       );
     }
@@ -234,7 +239,7 @@ const StepChip = memo(function StepChip({ step, lookups }: { step: OrchestratorS
         }}
       >
         <FolderPlus size={11} />
-        <span className="truncate">{step.name || step.asked}</span>
+        <span className="truncate">{step.name || shownText(step.asked)}</span>
       </button>
     );
   }
@@ -293,7 +298,7 @@ const StepChip = memo(function StepChip({ step, lookups }: { step: OrchestratorS
                   </Button>
                 )}
               </div>
-              {step.reply && <pre className="viby-detail-pre mono selectable">{step.reply}</pre>}
+              {step.reply && <pre className="viby-detail-pre mono selectable">{shownText(step.reply)}</pre>}
             </div>
           </Popover>
         )}
@@ -331,7 +336,7 @@ const StepChip = memo(function StepChip({ step, lookups }: { step: OrchestratorS
         <>
           <span className="viby-chip settled">
             <Trash2 size={11} />
-            <span className="truncate">{step.result ? coreText(step.result) : step.asked}</span>
+            <span className="truncate">{shownText(step.result ? coreText(step.result) : step.asked)}</span>
           </span>
           {step.undo && (
             <button type="button" className="viby-chip" onClick={() => void undo()}>
@@ -375,7 +380,7 @@ const StepChip = memo(function StepChip({ step, lookups }: { step: OrchestratorS
   }
 
   if (step.kind === "run") {
-    const label = step.result ? coreText(step.result) : step.asked || t("orch.run");
+    const label = shownText(step.result ? coreText(step.result) : step.asked || t("orch.run"));
     return (
       <button
         type="button"
@@ -393,7 +398,7 @@ const StepChip = memo(function StepChip({ step, lookups }: { step: OrchestratorS
   }
 
   if (step.kind === "apply") {
-    const target = targetCopy?.name || step.asked;
+    const target = (targetCopy?.name ? shownBranch(targetCopy.name) : "") || shownText(step.asked);
     return (
       <span className="viby-chip settled" {...tipProps(step.result ? coreText(step.result) : undefined)}>
         <GitMerge size={11} />
@@ -403,7 +408,7 @@ const StepChip = memo(function StepChip({ step, lookups }: { step: OrchestratorS
   }
 
   if (step.kind === "discard") {
-    const target = targetCopy?.name || step.asked;
+    const target = (targetCopy?.name ? shownBranch(targetCopy.name) : "") || shownText(step.asked);
     const canUndo = Boolean(step.undo && !lookups.copiesById.has(step.target));
     return (
       <>
@@ -422,7 +427,7 @@ const StepChip = memo(function StepChip({ step, lookups }: { step: OrchestratorS
   }
 
   if (step.kind === "verify") {
-    const label = step.result ? coreText(step.result) : step.asked || step.prompt;
+    const label = shownText(step.result ? coreText(step.result) : step.asked || step.prompt);
     return (
       <button
         type="button"
@@ -445,7 +450,7 @@ const StepChip = memo(function StepChip({ step, lookups }: { step: OrchestratorS
       <>
         <span className="viby-chip settled">
           <BookOpen size={11} />
-          <span className="truncate">{step.result ? coreText(step.result) : step.asked || t("orch.memoryTitle")}</span>
+          <span className="truncate">{shownText(step.result ? coreText(step.result) : step.asked || t("orch.memoryTitle"))}</span>
         </span>
         {step.undo && (
           <button type="button" className="viby-chip" onClick={() => void undo()}>
@@ -480,7 +485,7 @@ const StepChip = memo(function StepChip({ step, lookups }: { step: OrchestratorS
     return (
       <span className="viby-chip settled">
         <Monitor size={11} />
-        <span className="truncate">{step.result ? coreText(step.result) : step.asked || t("orch.computer")}</span>
+        <span className="truncate">{shownText(step.result ? coreText(step.result) : step.asked || t("orch.computer"))}</span>
       </span>
     );
   }
@@ -497,7 +502,7 @@ const StepChip = memo(function StepChip({ step, lookups }: { step: OrchestratorS
   return (
     <span className="viby-chip settled">
       <Check size={11} />
-      <span className="truncate">{step.result ? coreText(step.result) : step.asked || step.prompt}</span>
+      <span className="truncate">{shownText(step.result ? coreText(step.result) : step.asked || step.prompt)}</span>
     </span>
   );
 });
@@ -505,6 +510,7 @@ const StepChip = memo(function StepChip({ step, lookups }: { step: OrchestratorS
 /** A question is answered over the original request. There is no write to the terminal. */
 function CrewMessage({ note }: { note: MaestroNote }) {
   const t = useT();
+  const shownText = useShownText();
   const { crew, answer } = note;
   const [edit, setEdit] = useState<string>();
   const [rejected, setRejected] = useState(false);
@@ -517,8 +523,8 @@ function CrewMessage({ note }: { note: MaestroNote }) {
   }, t("orch.failed"));
   return (
     <div className="orch-crew vstack">
-      <span dir="auto">{note.reply}</span>
-      {answer && <span className="crew-answer" dir="auto">{t(answer.by === "viby" ? "orch.crew.advice" : "orch.crew.person")} · {answer.text}</span>}
+      <span dir="auto">{shownText(note.reply ?? "")}</span>
+      {answer && <span className="crew-answer" dir="auto">{t(answer.by === "viby" ? "orch.crew.advice" : "orch.crew.person")} · {shownText(answer.text)}</span>}
       {!answer && !crew?.pending && note.kind === "question" && <span className="faint">{t("orch.crew.closed")}</span>}
       {crew?.pending && (
         <>
@@ -563,6 +569,7 @@ export const NoteTurnView = memo(function NoteTurnView({ note, lookups }: { note
   const ctxLookups = useContext(OrchestratorLookupsContext);
   const resolved = lookups ?? ctxLookups;
   const [replyAnchor, setReplyAnchor] = useState<HTMLElement | null>(null);
+  const shownText = useShownText();
   const [approved, setApproved] = useState(false);
   const [approveTrust, approving] = useAction(async () => {
     const { plain } = await call("pty.snapshot", note.ptyId);
@@ -629,7 +636,7 @@ export const NoteTurnView = memo(function NoteTurnView({ note, lookups }: { note
               <button type="button" className="viby-chip" onClick={(event) => setReplyAnchor(replyAnchor ? null : event.currentTarget)}>
                 <MessageSquare size={11} />
                 <span className="truncate" style={{ maxWidth: 240 }}>
-                  {note.reply}
+                  {shownText(note.reply)}
                 </span>
               </button>
             )}
@@ -638,7 +645,7 @@ export const NoteTurnView = memo(function NoteTurnView({ note, lookups }: { note
         {replyAnchor && note.reply && (
           <Popover anchor={replyAnchor} wide onClose={() => setReplyAnchor(null)}>
             <div className="viby-detail-popover">
-              <pre className="viby-detail-pre mono selectable">{note.reply}</pre>
+              <pre className="viby-detail-pre mono selectable">{shownText(note.reply)}</pre>
             </div>
           </Popover>
         )}

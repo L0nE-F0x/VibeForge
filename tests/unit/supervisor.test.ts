@@ -18,7 +18,12 @@ out(JSON.stringify({ event: "ready", pid: process.pid }));
 readline.createInterface({ input: process.stdin }).on("line", (line) => {
   const msg = JSON.parse(line);
   out("null");
-  if (msg.op === "spawn") out(JSON.stringify({ reqId: msg.reqId, ok: true, ptyId: "p1", pid: 42 }));
+  if (msg.op === "spawn") {
+    out(JSON.stringify({ reqId: msg.reqId, ok: true, ptyId: "p1", pid: 42 }));
+    // How node-pty reports a program killed by SIGKILL: code 0 beside the signal.
+    if (msg.argv[0] === "killed") out(JSON.stringify({ event: "exit", ptyId: "p1", exitCode: 0, signal: 9 }));
+    if (msg.argv[0] === "failed") out(JSON.stringify({ event: "exit", ptyId: "p1", exitCode: 3, signal: null }));
+  }
   else if (msg.op === "snapshot") out(JSON.stringify({ reqId: msg.reqId, ok: true, ansi: "", seq: 0, cols: 0, rows: 0, alive: false }));
   else out(JSON.stringify({ reqId: msg.reqId, ok: false, error: "No " + msg.op + " here." }));
 });
@@ -47,6 +52,24 @@ describe("the terminal host's client", () => {
     // A terminal that has ended answers without its text; the client fills that in.
     expect(await supervisor.snapshot("p1")).toEqual({ ansi: "", plain: "", seq: 0, cols: 0, rows: 0, alive: false });
     await expect(supervisor.write("p1", "x")).rejects.toThrow("No write here.");
+  });
+
+  it("passes on a program killed by a signal without the code 0 node-pty gives it", async () => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "vibeforge-supervisor-"));
+    fs.mkdirSync(path.join(dir, "electron"));
+    fs.writeFileSync(path.join(dir, "electron", "pty-host.cjs"), STAND_IN);
+    vi.stubEnv("VIBEFORGE_NODE", process.execPath);
+    supervisor = new PtySupervisor();
+    const exits: unknown[] = [];
+    supervisor.onExit.add((event) => exits.push(event));
+    await supervisor.start(dir, { ...process.env });
+    await supervisor.spawn({ cwd: dir, argv: ["killed"], runDir: null, pasteInput: null });
+    await supervisor.spawn({ cwd: dir, argv: ["failed"], runDir: null, pasteInput: null });
+    await vi.waitFor(() => expect(exits).toHaveLength(2));
+    expect(exits).toEqual([
+      { ptyId: "p1", exitCode: null, signal: 9 },
+      { ptyId: "p1", exitCode: 3, signal: null },
+    ]);
   });
 
   it("says why a host failed to start, from what it wrote to stderr", async () => {

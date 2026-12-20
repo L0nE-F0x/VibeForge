@@ -3,7 +3,10 @@ import { JsonFiles } from "./json-files.js";
 import type { ReadCache } from "./read-cache.js";
 import { isSafeId } from "../slug.js";
 import type { ChatRecord } from "../types.js";
+import { carryUnknown, type Shape } from "./carry.js";
 import { str, strList, strOrNull } from "./fields.js";
+
+const CHAT_SHAPE: Shape = { id: true, title: true, agentId: true, engine: true, cwd: true, runIds: true, createdAt: true, updatedAt: true };
 
 function normalizeChat(value: unknown): ChatRecord | null {
   if (!value || typeof value !== "object") return null;
@@ -64,16 +67,29 @@ export class Chats {
   }
 
   writeChat(chat: ChatRecord): void {
-    this.files.beforeWrite(this.chatFile());
-    const chats = this.listChats().filter((item) => item.id !== chat.id);
-    chats.push(chat);
-    this.files.write(this.chatFile(), { chats });
-    this.cache?.forget(this.chatFile());
+    this.save(chat.id, chat);
   }
 
   deleteChat(id: string): void {
-    this.files.beforeWrite(this.chatFile());
-    this.files.write(this.chatFile(), { chats: this.listChats().filter((chat) => chat.id !== id) });
-    this.cache?.forget(this.chatFile());
+    this.save(id, null);
+  }
+
+  /**
+   * Puts `next` in place of chat `id` (or, null, takes it out) and leaves every other entry as it
+   * was written: a field a newer VibeForge added, and an entry this version can't read, stay.
+   */
+  private save(id: string, next: ChatRecord | null): void {
+    const file = this.chatFile();
+    const raw = this.files.beforeWrite(file);
+    const list = Array.isArray(raw) ? raw : (raw as { chats?: unknown } | null)?.chats;
+    const chats: unknown[] = [];
+    let before: unknown;
+    for (const item of Array.isArray(list) ? list : []) {
+      if (normalizeChat(item)?.id !== id) chats.push(item);
+      else before ??= item;
+    }
+    if (next) chats.push(carryUnknown(next as unknown as Record<string, unknown>, before, CHAT_SHAPE));
+    this.files.write(file, carryUnknown({ chats }, Array.isArray(raw) ? null : raw, { chats: true }));
+    this.cache?.forget(file);
   }
 }

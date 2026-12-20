@@ -153,8 +153,12 @@ const SHORT = /^[A-Z2-7]{7}$/;
 const sectionsOf = (kind: ItemKind): readonly SectionName[] => (kind === "agent" ? AGENT_SECTIONS : SKILL_SECTIONS);
 const emptyOf = (type: SectionType): unknown => (type === "set" ? [] : type === "value" ? null : "");
 const keyOf = (name: SectionName) => (name === "places" ? (item: unknown) => (item as PortablePlace).key : (item: unknown) => String(item));
-/** A set in one order on every machine, so the same set always looks the same. */
-const sorted = <T>(name: SectionName, items: readonly T[]): T[] => [...items].sort((a, b) => keyOf(name)(a).localeCompare(keyOf(name)(b)));
+/**
+ * A set in one order on every machine, so the same set always looks the same. An agent's places are
+ * not one of these: their order is the person's ("runs start in the first folder that exists"), so
+ * they keep it, from this machine's agent and from the machine that sent them.
+ */
+const sorted = <T>(name: SectionName, items: readonly T[]): T[] => (name === "places" ? [...items] : [...items].sort((a, b) => keyOf(name)(a).localeCompare(keyOf(name)(b))));
 
 export function newSyncId(kind: ItemKind, random: () => Buffer = () => randomBytes(6)): string {
   return `vf-${kind === "agent" ? "ag" : "sk"}-${random().toString("hex").slice(0, 12)}`;

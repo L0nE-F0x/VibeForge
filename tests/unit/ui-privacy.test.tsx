@@ -5,7 +5,12 @@ import { defaultSettings } from "../../src/core/store/config.js";
 import type { AuditEvent, Workspace } from "../../src/shared/api.js";
 import { diagnosticsText } from "../../src/ui/components/Help.js";
 import { AuditLogPanel } from "../../src/ui/components/security/AuditLogPanel.js";
-import { maskAddress, maskBranch, maskCode, maskPath, maskSecrets, PrivacyPill, StaticPrivacyProvider, useShownPath } from "../../src/ui/privacy.js";
+import { maskAddress, maskBranch, maskCode, maskPath, maskSecrets, PrivacyPill, StaticPrivacyProvider, useShownBranch, useShownPath, useShownText } from "../../src/ui/privacy.js";
+import { applyToast } from "../../src/ui/apply-note.js";
+import { ProtectedPathsPanel } from "../../src/ui/components/security/ProtectedPathsPanel.js";
+import { translate, translateCount, type Key, type Translator } from "../../src/ui/i18n/index.js";
+import { EMPTY_ORCHESTRATOR_LOOKUPS, NoteTurnView } from "../../src/ui/views/orchestrator/OrchestratorChips.js";
+import { SettingsDetailLines } from "../../src/ui/views/orchestrator/OrchestratorConfirm.js";
 import { ConfirmProvider, NavProvider, ToastProvider } from "../../src/ui/state.js";
 import { FilesPanel } from "../../src/ui/views/code/FilesPanel.js";
 import { HomeWorkspacesSection } from "../../src/ui/views/Home.js";
@@ -14,6 +19,20 @@ import { HomeWorkspacesSection } from "../../src/ui/views/Home.js";
 function Shown({ path }: { path: string }) {
   return <span>{useShownPath()(path)}</span>;
 }
+
+/** Shows a branch and a piece of text the way useShownBranch() and useShownText() do. */
+function ShownWords({ branch, text }: { branch: string; text: string }) {
+  return (
+    <span>
+      {useShownBranch()(branch)} | {useShownText()(text)}
+    </span>
+  );
+}
+
+const enT: Translator = Object.assign((key: Key, values?: Record<string, string | number>) => translate("en", key, values), {
+  language: "en" as const,
+  count: (base: Parameters<typeof translateCount>[1], n: number, values?: Record<string, string | number>) => translateCount("en", base, n, values),
+});
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -216,6 +235,69 @@ describe("Privacy / Streamer Mode UI rendering & CSS guarantees", () => {
     settings.security.privacyMode = false;
     const unscrubbed = await diagnosticsText(undefined, [], settings);
     expect(unscrubbed).toContain("sk-proj-abcdefghijklmnopqrstuvwxyz1234");
+  });
+
+  // Audit M-12: branches, folders and what a CLI or Viby wrote are masked in every view that shows them.
+  it("masks branches and the home folders, keys and addresses in written text", () => {
+    const text = "Pushed from /home/alice/acme-confidential with sk-ant-api03-abcdefghijklmnopqrstuvwx to 192.168.1.50";
+    const render = (active: boolean) =>
+      renderToStaticMarkup(
+        <StaticPrivacyProvider active={active}>
+          <ShownWords branch="feat/acme-launch" text={text} />
+        </StaticPrivacyProvider>,
+      );
+    expect(render(false)).toContain("feat/acme-launch");
+    expect(render(false)).toContain("sk-ant-api03");
+    const masked = render(true);
+    for (const leak of ["feat/acme-launch", "alice", "sk-ant-api03", "192.168.1.50"]) expect(masked).not.toContain(leak);
+  });
+
+  it("masks the folder and branches an Apply toast names in Streamer Mode", () => {
+    const result = { files: ["a.txt"], conflicts: [], pulled: { branch: "feat/acme-launch", upstream: "origin/feat/acme-launch" }, left: { folder: "/home/alice/copies/acme-confidential", files: ["notes/"] } };
+    const plain = applyToast(enT, { ...result, left: undefined }, "Client Portal", "/home/alice");
+    expect(plain.body).toContain("feat/acme-launch");
+    const hidden = applyToast(enT, { ...result, left: undefined }, "Client Portal", "/home/alice", true);
+    expect(hidden.body).not.toContain("acme-launch");
+    const left = applyToast(enT, result, "Client Portal", "/home/alice", true);
+    expect(left.body).not.toContain("acme-confidential");
+    expect(left.body).not.toContain("alice");
+    expect(left.body).toContain("~/••••/••••");
+  });
+
+  it("masks protected paths someone added but keeps the built-in ones readable", () => {
+    const render = (active: boolean) =>
+      renderToStaticMarkup(
+        <StaticPrivacyProvider active={active}>
+          <ProtectedPathsPanel paths={["~/.ssh", "~/Clients/acme-confidential"]} onChange={async () => undefined} />
+        </StaticPrivacyProvider>,
+      );
+    expect(render(false)).toContain("~/Clients/acme-confidential");
+    const masked = render(true);
+    expect(masked).not.toContain("acme-confidential");
+    expect(masked).toContain("~/.ssh");
+  });
+
+  it("masks folders and keys in a plan's settings lines and a CLI's reply on Viby's page", () => {
+    const lines = renderToStaticMarkup(
+      <StaticPrivacyProvider active>
+        <SettingsDetailLines details={[{ kind: "folder", value: "/home/alice/acme-confidential", was: "/home/alice/old-client" }]} />
+      </StaticPrivacyProvider>,
+    );
+    expect(lines).not.toContain("alice");
+    const note = renderToStaticMarkup(
+      <NavProvider>
+        <ToastProvider>
+          <StaticPrivacyProvider active>
+            <NoteTurnView
+              lookups={EMPTY_ORCHESTRATOR_LOOKUPS}
+              note={{ kind: "finished", ptyId: "p1", runId: null, engine: "Codex", workspace: "Client Portal", workspaceId: null, copyId: null, changes: null, reply: "Saved the key ghp_1234567890abcdefghijklmnop in /home/alice/acme-confidential" }}
+            />
+          </StaticPrivacyProvider>
+        </ToastProvider>
+      </NavProvider>,
+    );
+    expect(note).not.toContain("ghp_1234567890");
+    expect(note).not.toContain("alice");
   });
 
   it("enforces zero hover-to-reveal CSS rules on masked elements for stream safety", () => {

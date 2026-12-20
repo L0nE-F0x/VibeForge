@@ -1,4 +1,5 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
@@ -69,6 +70,50 @@ const TRANSCRIBE_TIMEOUT_MS = 120_000;
 const LIVE_PEEK_TIMEOUT_MS = 8_000;
 const SCAN_CACHE_TTL_MS = 30_000;
 const EAR_RECONNECT_MS = 400;
+/**
+ * A dictation that couldn't all be turned into text keeps its audio, in memory only, for Try
+ * again: this long, and this many at most (15 minutes of speech is about 29 MB).
+ */
+const KEPT_MS = 60 * 60 * 1000;
+const KEPT_MAX = 3;
+/** Where a piece of a long dictation couldn't be heard. */
+export const GAP_MARK = "[…]";
+/** What stop() and retry() say when Cancel, a lock or the page going ended the transcription. */
+export const CANCELLED = "Dictation cancelled.";
+/** Temporary audio and hotword folders older than this were left by a VibeForge that crashed. */
+const STALE_TEMP_MS = 60 * 60 * 1000;
+
+/** Whether a child process is still running: one ended by a signal has no exit code, only a signal. */
+function running(child: ChildProcess | null | undefined): child is ChildProcess {
+  return Boolean(child) && child!.exitCode === null && child!.signalCode === null;
+}
+
+/**
+ * Removes what a VibeForge that crashed left of its temporary audio (whisper-cli's WAVs) and
+ * Parakeet hotword lists: folders of this user's, older than an hour, so none in use is touched.
+ */
+export function sweepVoiceTemp(dir = os.tmpdir(), now = Date.now()): number {
+  let names: string[];
+  try {
+    names = fs.readdirSync(dir);
+  } catch {
+    return 0;
+  }
+  let removed = 0;
+  for (const name of names) {
+    if (!/^vibeforge-(?:voice|hotwords)-/.test(name)) continue;
+    const folder = path.join(dir, name);
+    try {
+      const stat = fs.lstatSync(folder);
+      if (!stat.isDirectory() || (process.getuid && stat.uid !== process.getuid()) || now - stat.mtimeMs < STALE_TEMP_MS) continue;
+      fs.rmSync(folder, { recursive: true, force: true });
+      removed += 1;
+    } catch {
+      /* gone already, or not ours to remove */
+    }
+  }
+  return removed;
+}
 
 /**
  * Checks Linux /proc to verify that a loopback listening TCP port belongs to `pid` or one of its
@@ -140,6 +185,8 @@ interface Server {
   model: string;
   language: string;
   ready: Promise<void>;
+  /** It answers /health: until then it is loading, and the idle timer leaves it be. */
+  readyDone: boolean;
   verifiedPid: number;
   verifiedPort: number;
 }
@@ -151,8 +198,20 @@ interface SherpaWorker {
   ready: Promise<void>;
   readyDone: boolean;
   hotwordsDir: string | null;
+  /** The names it listens out for (Parakeet's hotwords), fixed when it starts. */
+  hotwords: string[];
+  /** Its model takes hotwords at all (a NeMo transducer: Parakeet). */
+  usesHotwords: boolean;
   queue: Promise<void>;
-  send: (pcm: Buffer, timeoutMs?: number) => Promise<string>;
+  /** `abandon`: on a timeout its late answer is dropped instead of the worker being killed. */
+  send: (pcm: Buffer, timeoutMs?: number, abandon?: boolean) => Promise<string>;
+}
+
+/** A dictation's audio kept for Try again (KEPT_MS). */
+interface Kept {
+  pcm: Buffer;
+  prompt: string;
+  timer: NodeJS.Timeout;
 }
 
 export async function unpackSherpaArchive(archiveFile: string, destDir: string, arch: string): Promise<void> {
@@ -198,6 +257,8 @@ interface Recording {
   error: string | null;
   /** It ran to MAX_SECONDS and the microphone was closed. */
   full: boolean;
+  /** The recorder stopped by itself (the microphone went), and what it said. */
+  ended: string | null;
 }
 
 /** The microphone held open for a call. */
@@ -293,6 +354,12 @@ export class Voice {
   private downloadError: string | null = null;
   private scanCache: VoiceScanCache | null = null;
   private liveAbort: AbortController | null = null;
+  /** The dictation being turned into text: Cancel, a lock or the page going aborts it. */
+  private transcription: AbortController | null = null;
+  /** Dictations kept for Try again, by id. */
+  private readonly kept = new Map<string, Kept>();
+  /** The last dictation's names, for Parakeet's hotwords while the next one is warming up. */
+  private lastPrompt = "";
   private lastStt: { sttMs: number; sttVia: string } | null = null;
   readonly speaker: Speaker;
 
@@ -318,7 +385,12 @@ export class Voice {
       appRoot?: string;
       /** For tests: how long whisper-server is kept unused. */
       serverIdleMs?: number;
-      /** A recording reached MAX_SECONDS and its microphone closed: the window finishes it, as if the key had been let go. */
+      /** For tests: how long a live peek may take before it is let go (LIVE_PEEK_TIMEOUT_MS). */
+      peekTimeoutMs?: number;
+      /**
+       * A recording ended by itself (it reached MAX_SECONDS, or the microphone stopped): the window
+       * finishes it, as if the key had been let go, and what was recorded is turned into text.
+       */
       full?: () => void;
       /** For tests: how long a recording may run, in seconds. */
       maxSeconds?: number;
@@ -327,6 +399,8 @@ export class Voice {
     },
   ) {
     this.speaker = new Speaker({ log: opts.log, resolveBin: opts.resolveBin, speaking: opts.speaking });
+    // A crash mid-transcription leaves someone's voice in /tmp; the next start takes it away.
+    sweepVoiceTemp();
   }
 
   // ---------------------------------------------------------------- what is here
@@ -529,7 +603,10 @@ export class Voice {
   // ---------------------------------------------------------------- recording
 
   start(): void {
-    if (this.recording) return;
+    // A recording still open that nothing will finish (the window that started it is gone): it is
+    // dropped and this one starts afresh, rather than this start doing nothing and that audio
+    // going into whatever box is focused later.
+    if (this.recording) this.dropRecording(this.recording);
     // Talking over an answer silences it.
     this.speaker.stop();
     if (this.transcribing) throw new Error("Still turning the last recording into text.");
@@ -556,6 +633,7 @@ export class Voice {
       }, limit * 1000),
       error: null,
       full: false,
+      ended: null,
     };
     this.recording = recording;
     let stderr = "";
@@ -566,8 +644,16 @@ export class Voice {
       recording.error = describeError(error);
     });
     child.on("close", (code, signal) => {
-      // Stopping sends SIGTERM; anything else ending it early is a problem with the microphone.
-      if (this.recording === recording && !signal && code !== 0) recording.error = stderr.trim().split("\n").pop() || `${recorder.label} exited with code ${code}`;
+      // Stopping and the limit end it on purpose. Anything else is the microphone going (unplugged,
+      // PipeWire restarting): the window is told at once and finishes the recording, so what was
+      // said up to then is still turned into text.
+      if (this.recording !== recording || recording.full) return;
+      const said = stderr.trim().split("\n").pop() || (signal ? `${recorder.label} was stopped (${signal})` : `${recorder.label} exited with code ${code}`);
+      recording.ended = said;
+      recording.error = recording.error ?? said;
+      clearTimeout(recording.timer);
+      this.opts.log.warn(`Voice: the recorder stopped by itself after ${(recording.bytes / BYTES_PER_SECOND).toFixed(1)} s: ${said}`);
+      this.opts.full?.();
     });
     child.stdout?.on("data", (data: Buffer) => {
       recording.chunks.push(data);
@@ -579,26 +665,54 @@ export class Voice {
     });
     this.opts.state({ phase: "recording", level: 0, seconds: 0, speech: null });
     this.opts.log.info(`Voice: recording with ${recorder.label}`);
-    // Loading a model takes a moment; do it while the person talks.
-    this.warmRecognizer(status);
+    // Loading a model takes a moment; do it while the person talks, with the names the last
+    // dictation listened for (the same ones, usually).
+    this.warmRecognizer(status, this.lastPrompt);
+  }
+
+  /** Ends a recording nothing will finish, without waiting for it or keeping its audio. */
+  private dropRecording(recording: Recording): void {
+    clearTimeout(recording.timer);
+    if (this.recording === recording) this.recording = null;
+    if (running(recording.child)) recording.child.kill("SIGTERM");
+    this.opts.log.info(`Voice: dropped a recording left open after ${(recording.bytes / BYTES_PER_SECOND).toFixed(1)} s`);
   }
 
   private async endRecording(recording: Recording): Promise<Buffer> {
     clearTimeout(recording.timer);
-    if (recording.child.exitCode === null && recording.child.signalCode === null) recording.child.kill("SIGTERM");
+    if (running(recording.child)) recording.child.kill("SIGTERM");
     await Promise.race([recording.exited, new Promise((resolve) => setTimeout(resolve, 2000))]);
     // pw-record can end mid-sample; whisper wants whole ones.
     const pcm = Buffer.concat(recording.chunks);
     return pcm.subarray(0, pcm.length - (pcm.length % 2));
   }
 
+  /** Drops the recording, and stops turning the last one into text (Cancel while it works, a lock). */
   async cancel(): Promise<void> {
+    const transcription = this.transcription;
+    if (transcription) {
+      this.transcription = null;
+      this.transcribing = false;
+      transcription.abort();
+      this.opts.log.info("Voice: transcription cancelled");
+      this.opts.state({ phase: "idle", level: 0, seconds: 0, speech: null });
+    }
     const recording = this.recording;
     if (!recording) return;
     this.recording = null;
     await this.endRecording(recording);
     this.opts.log.info(`Voice: recording cancelled after ${(recording.bytes / BYTES_PER_SECOND).toFixed(1)} s`);
     this.opts.state({ phase: "idle", level: 0, seconds: 0, speech: null });
+  }
+
+  /**
+   * Cancel, and let go of every dictation kept for Try again: VibeForge locked, or the window's
+   * page went (a crash or a reload), so nobody is there to finish or retry one.
+   */
+  async forget(): Promise<void> {
+    for (const kept of this.kept.values()) clearTimeout(kept.timer);
+    this.kept.clear();
+    await this.cancel();
   }
 
   async stop(prompt = ""): Promise<Dictation> {
@@ -608,7 +722,8 @@ export class Voice {
     const stoppedAt = Date.now();
     const pcm = await this.endRecording(recording);
     const seconds = pcm.length / BYTES_PER_SECOND;
-    const result = (empty: Dictation["empty"], text = ""): Dictation => ({ text, seconds, tookMs: Date.now() - stoppedAt, empty, ...(recording.full ? { full: true } : {}) });
+    const extra: Pick<Dictation, "full" | "micStopped"> = { ...(recording.full ? { full: true } : {}), ...(recording.ended ? { micStopped: recording.ended } : {}) };
+    const result = (empty: Dictation["empty"], text = ""): Dictation => ({ text, seconds, tookMs: Date.now() - stoppedAt, empty, ...extra });
 
     if (recording.error && pcm.length === 0) {
       this.opts.state({ phase: "idle", level: 0, seconds: 0, speech: null });
@@ -625,18 +740,68 @@ export class Voice {
       return result("silent");
     }
 
+    this.lastPrompt = prompt;
+    return this.hearDictation(pcm, prompt, stoppedAt, extra);
+  }
+
+  /** A dictation kept after part or all of it couldn't be heard, heard again. */
+  async retry(id: string): Promise<Dictation> {
+    const kept = this.kept.get(id);
+    if (!kept) throw new Error("That recording is no longer kept. Dictate it again.");
+    if (this.transcribing) throw new Error("Still turning the last recording into text.");
+    return this.hearDictation(kept.pcm, kept.prompt, Date.now(), {}, id);
+  }
+
+  /**
+   * A dictation's words. One piece that can't be heard (a timeout, whisper-server restarting) no
+   * longer loses the rest: what was heard comes back with GAP_MARK where it wasn't, and the audio
+   * is kept for Try again (retryId), as it is when none of it could be heard (`failed`).
+   */
+  private async hearDictation(pcm: Buffer, prompt: string, since: number, extra: Pick<Dictation, "full" | "micStopped">, retryId?: string): Promise<Dictation> {
+    const seconds = pcm.length / BYTES_PER_SECOND;
+    const abort = new AbortController();
+    this.transcription = abort;
     this.transcribing = true;
     this.opts.state({ phase: "transcribing", level: 0, seconds, speech: null });
     try {
-      const text = await this.words(pcm, prompt, seconds, stoppedAt, "", TRANSCRIBE_TIMEOUT_MS);
-      return result(text ? null : "nothing", text);
+      const heard = await this.words(pcm, prompt, seconds, since, "", TRANSCRIBE_TIMEOUT_MS, abort.signal);
+      if (abort.signal.aborted) throw new Error(CANCELLED);
+      const done: Dictation = { text: heard.text, seconds, tookMs: Date.now() - since, empty: heard.text ? null : "nothing", ...extra };
+      if (!heard.gaps) {
+        if (retryId) this.unkeep(retryId);
+        return done;
+      }
+      return { ...done, gaps: heard.gaps, retryId: this.keep(pcm, prompt, retryId) };
     } catch (error) {
-      this.opts.log.warn(`Voice: transcription failed: ${describeError(error).split("\n")[0]}`);
-      throw error;
+      if (abort.signal.aborted) throw new Error(CANCELLED);
+      const why = describeError(error).split("\n")[0];
+      this.opts.log.warn(`Voice: transcription failed: ${why}`);
+      return { text: "", seconds, tookMs: Date.now() - since, empty: null, ...extra, failed: why, retryId: this.keep(pcm, prompt, retryId) };
     } finally {
-      this.transcribing = false;
-      this.opts.state({ phase: "idle", level: 0, seconds: 0, speech: null });
+      if (this.transcription === abort) {
+        this.transcription = null;
+        this.transcribing = false;
+        this.opts.state({ phase: "idle", level: 0, seconds: 0, speech: null });
+      }
     }
+  }
+
+  /** Keeps a dictation's audio for Try again, in memory: its id. */
+  private keep(pcm: Buffer, prompt: string, id: string = randomUUID()): string {
+    const before = this.kept.get(id);
+    if (before) clearTimeout(before.timer);
+    this.kept.delete(id);
+    while (this.kept.size >= KEPT_MAX) this.unkeep(this.kept.keys().next().value!);
+    const timer = setTimeout(() => this.kept.delete(id), KEPT_MS);
+    timer.unref();
+    this.kept.set(id, { pcm, prompt, timer });
+    return id;
+  }
+
+  private unkeep(id: string): void {
+    const kept = this.kept.get(id);
+    if (kept) clearTimeout(kept.timer);
+    this.kept.delete(id);
   }
 
   /**
@@ -657,8 +822,8 @@ export class Voice {
     }
     const timeoutMs = source === "call" ? Math.max(20_000, Math.min(120_000, Math.round(seconds * 5000))) : TRANSCRIBE_TIMEOUT_MS;
     try {
-      const text = await this.words(audio, prompt, seconds, startedAt, from, timeoutMs);
-      return result(text ? null : "nothing", text);
+      const heard = await this.words(audio, prompt, seconds, startedAt, from, timeoutMs);
+      return { ...result(heard.text ? null : "nothing", heard.text), ...(heard.gaps ? { gaps: heard.gaps } : {}) };
     } catch (error) {
       this.opts.log.warn(`Voice: transcription${from} failed: ${describeError(error).split("\n")[0]}`);
       throw error;
@@ -699,10 +864,12 @@ export class Voice {
     if (trimmed.length / BYTES_PER_SECOND < MIN_SECONDS || peakLoudness(trimmed) < SILENCE_RMS) return "";
 
     const worker = this.sherpaWorker;
-    if (worker && worker.readyDone && worker.child.exitCode === null) {
+    if (worker && worker.readyDone && running(worker.child)) {
       this.serverUses += 1;
       try {
-        const job = worker.queue.then(() => worker.send(trimmed, LIVE_PEEK_TIMEOUT_MS));
+        // A peek that takes too long is let go, not the warm worker with it: the next final would
+        // have to load the model again.
+        const job = worker.queue.then(() => worker.send(trimmed, this.opts.peekTimeoutMs ?? LIVE_PEEK_TIMEOUT_MS, true));
         worker.queue = job.then(
           () => undefined,
           () => undefined,
@@ -717,7 +884,7 @@ export class Voice {
     }
 
     const server = this.server;
-    if (!server || server.port <= 0 || !server.child || server.child.exitCode !== null) return "";
+    if (!server || server.port <= 0 || !running(server.child)) return "";
     const bin = this.whisper().server;
     if (!bin) return "";
     const abort = new AbortController();
@@ -738,7 +905,7 @@ export class Voice {
    * well at once (pieceSeconds) is cut at its pauses and heard piece by piece; quiet pieces are skipped.
    * `timeoutMs` is for each piece.
    */
-  private async words(pcm: Buffer, prompt: string, seconds: number, since: number, from: string, timeoutMs: number): Promise<string> {
+  private async words(pcm: Buffer, prompt: string, seconds: number, since: number, from: string, timeoutMs: number, signal?: AbortSignal): Promise<{ text: string; gaps: number }> {
     // Cancel any in-flight live partial immediately so the final utterance does not queue behind it.
     this.liveAbort?.abort();
     this.liveAbort = null;
@@ -750,23 +917,38 @@ export class Voice {
     const pieces = splitAtPauses(trimmed, pieceSeconds(model));
     const said: string[] = [];
     let via = "";
+    let tried = 0;
+    let gaps = 0;
+    let first: unknown = null;
     // After whisper-server fails once, the rest of the pieces go straight to whisper-cli.
     let server = active.server;
-    for (const whole of pieces) {
+    for (const [index, whole] of pieces.entries()) {
+      if (signal?.aborted) throw new Error(CANCELLED);
       const piece = pieces.length > 1 ? trimSilence(whole, 100, 0.45) : whole;
       if (pieces.length > 1 && peakLoudness(piece) < SILENCE_RMS) continue;
-      const heard = await this.hear(model, active.language, piece, prompt, timeoutMs, server, active.cli);
-      via = heard.via;
-      if (via === "whisper-cli") server = null;
-      const text = cleanTranscript(heard.raw);
-      if (text) said.push(text);
+      tried += 1;
+      try {
+        const heard = await this.hear(model, active.language, piece, prompt, timeoutMs, server, active.cli, signal);
+        via = heard.via;
+        if (via === "whisper-cli") server = null;
+        const text = cleanTranscript(heard.raw);
+        if (text) said.push(text);
+      } catch (error) {
+        if (signal?.aborted) throw new Error(CANCELLED);
+        // One piece lost is marked where it was; the others are still heard.
+        gaps += 1;
+        first ??= error;
+        said.push(GAP_MARK);
+        this.opts.log.warn(`Voice: piece ${index + 1} of ${pieces.length}${from} could not be heard: ${describeError(error).split("\n")[0]}`);
+      }
     }
+    if (tried > 0 && gaps === tried) throw first;
     const text = said.join(" ");
     const sttMs = Date.now() - since;
     this.lastStt = { sttMs, sttVia: via };
-    const split = pieces.length > 1 ? ` in ${pieces.length} pieces` : "";
+    const split = pieces.length > 1 ? ` in ${pieces.length} pieces${gaps ? `, ${gaps} not heard` : ""}` : "";
     this.opts.log.info(`Voice: ${seconds.toFixed(1)} s${from} transcribed in ${(sttMs / 1000).toFixed(1)} s by ${via || "nothing (all quiet)"} with ${path.basename(model)}${split}`);
-    return text;
+    return { text, gaps };
   }
 
   /** One stretch of speech through the model's runtime: sherpa-onnx, or whisper-server with whisper-cli behind it. */
@@ -778,19 +960,21 @@ export class Voice {
     timeoutMs: number,
     server: string | null,
     cli: string | null,
+    signal?: AbortSignal,
   ): Promise<{ via: string; raw: string }> {
     if (modelBackend(model) === "sherpa") return this.viaSherpa(model, language, pcm, prompt, timeoutMs);
     const seconds = pcm.length / BYTES_PER_SECOND;
     if (server) {
       try {
-        return { via: "whisper-server", raw: await this.viaServer(server, model, language, pcm, prompt, timeoutMs) };
+        return { via: "whisper-server", raw: await this.viaServer(server, model, language, pcm, prompt, timeoutMs, signal) };
       } catch (error) {
-        if (!cli) throw error;
+        // Cancelled: nothing falls back.
+        if (!cli || signal?.aborted) throw error;
         this.opts.log.warn(`Voice: whisper-server failed (${describeError(error).split("\n")[0]}), falling back to whisper-cli`);
         this.stopServer();
       }
     }
-    return { via: "whisper-cli", raw: await this.viaCli(cli as string, model, language, pcm, prompt, seconds, timeoutMs) };
+    return { via: "whisper-cli", raw: await this.viaCli(cli as string, model, language, pcm, prompt, seconds, timeoutMs, signal) };
   }
 
   // ---------------------------------------------------------------- a call's microphone
@@ -986,7 +1170,7 @@ export class Voice {
   private ensureServer(bin: string, model: string, language: string): Promise<void> {
     this.touchServer();
     const current = this.server;
-    if (current && current.model === model && current.language === language && (!current.child || current.child.exitCode === null)) return current.ready;
+    if (current && current.model === model && current.language === language && (!current.child || running(current.child))) return current.ready;
     this.stopServer();
     const server: Server = {
       child: null as unknown as ChildProcess,
@@ -994,6 +1178,7 @@ export class Voice {
       model,
       language,
       ready: Promise.resolve(),
+      readyDone: false,
       verifiedPid: 0,
       verifiedPort: 0,
     };
@@ -1017,7 +1202,10 @@ export class Voice {
       const started = Date.now();
       this.opts.log.info(`Voice: starting whisper-server with ${path.basename(model)}`);
       while (Date.now() - started < SERVER_READY_MS) {
-        if (child.exitCode !== null) throw new Error(`whisper-server stopped: ${stderr.trim().split("\n").pop() ?? `exit code ${child.exitCode}`}`);
+        // Stopped while it loads (the idle timer, a quit, another model): a SIGTERM leaves no exit
+        // code, only a signal, and a server replaced is no longer this one's to wait for.
+        if (this.server !== server) throw new Error("whisper-server start cancelled.");
+        if (!running(child)) throw new Error(`whisper-server stopped: ${stderr.trim().split("\n").pop() || `exit ${server.child?.exitCode ?? server.child?.signalCode}`}`);
         // Wait until the listening socket belongs to this child before trusting /health.
         if (process.platform === "linux" && (!child.pid || !pidOwnsLoopbackPort(child.pid, server.port))) {
           await new Promise((resolve) => setTimeout(resolve, 150));
@@ -1031,6 +1219,7 @@ export class Voice {
             }
             server.verifiedPid = child.pid ?? 0;
             server.verifiedPort = server.port;
+            server.readyDone = true;
             this.opts.log.info(`Voice: whisper-server ready in ${((Date.now() - started) / 1000).toFixed(1)} s`);
             return;
           }
@@ -1052,7 +1241,10 @@ export class Voice {
   private ensureSherpaWorker(model: string, language: string, prompt = ""): Promise<SherpaWorker> {
     this.touchServer();
     const current = this.sherpaWorker;
-    if (current && current.model === model && current.language === language && current.child.exitCode === null) {
+    // The warm worker is used as long as it listens out for every name asked for: one started
+    // without them (warming up before the names were known) would drop them unheard.
+    const wanted = prompt ? extractVocabularyTerms(prompt, 30) : [];
+    if (current && current.model === model && current.language === language && running(current.child) && (!current.usesHotwords || wanted.every((term) => current.hotwords.includes(term)))) {
       return current.ready.then(() => current);
     }
     if (process.env.VIBEFORGE_SHERPA_NO_SERVER === "1") return Promise.reject(new Error("sherpa-onnx worker disabled"));
@@ -1071,8 +1263,8 @@ export class Voice {
     this.stopServer();
     let hotwordsDir: string | null = null;
     let hotwordsFile: string | undefined;
-    if (spec.kind === "nemo_transducer" && prompt) {
-      const content = sherpaHotwordsContent(extractVocabularyTerms(prompt, 30));
+    if (spec.kind === "nemo_transducer" && wanted.length) {
+      const content = sherpaHotwordsContent(wanted);
       if (content) {
         try {
           hotwordsDir = fs.mkdtempSync(path.join(os.tmpdir(), "vibeforge-hotwords-"));
@@ -1138,7 +1330,7 @@ export class Voice {
       if (this.sherpaWorker === worker) this.sherpaWorker = null;
       failAll(new Error(`sherpa-onnx worker exited (${code ?? "?"}): ${stderr.trim().split("\n").pop() ?? ""}`));
     });
-    const nextLine = (timeoutMs: number): Promise<string> => {
+    const nextLine = (timeoutMs: number, abandon = false): Promise<string> => {
       if (queuedLines.length) return Promise.resolve(queuedLines.shift()!);
       if (closedError) return Promise.reject(closedError);
       return new Promise<string>((resolve, reject) => {
@@ -1153,11 +1345,18 @@ export class Voice {
           },
         };
         const timer = setTimeout(() => {
-          const idx = waiters.indexOf(entry);
-          if (idx >= 0) waiters.splice(idx, 1);
-          // Its answer would still come, and be taken as the next request's: the worker goes, and the
-          // next request starts a fresh one.
-          child.kill("SIGKILL");
+          if (abandon) {
+            // A peek: its answer still comes, in its turn, and is dropped there. The warm worker
+            // stays, so the next final doesn't load the model again.
+            entry.resolve = () => undefined;
+            entry.reject = () => undefined;
+          } else {
+            const idx = waiters.indexOf(entry);
+            if (idx >= 0) waiters.splice(idx, 1);
+            // Its answer would still come, and be taken as the next request's: the worker goes, and the
+            // next request starts a fresh one.
+            child.kill("SIGKILL");
+          }
           reject(new Error("sherpa-onnx worker timed out."));
         }, timeoutMs);
         waiters.push(entry);
@@ -1173,13 +1372,15 @@ export class Voice {
       ready: Promise.resolve(),
       readyDone: false,
       hotwordsDir,
+      hotwords: spec.kind === "nemo_transducer" ? wanted : [],
+      usesHotwords: spec.kind === "nemo_transducer",
       queue: Promise.resolve(),
-      send: async (pcm: Buffer, timeoutMs = TRANSCRIBE_TIMEOUT_MS) => {
+      send: async (pcm: Buffer, timeoutMs = TRANSCRIBE_TIMEOUT_MS, abandon = false) => {
         const frame = Buffer.allocUnsafe(4 + pcm.length);
         frame.writeUInt32LE(pcm.length, 0);
         pcm.copy(frame, 4);
         await new Promise<void>((resolve, reject) => child.stdin!.write(frame, (err) => (err ? reject(err) : resolve())));
-        const line = await nextLine(timeoutMs);
+        const line = await nextLine(timeoutMs, abandon);
         const parsed = JSON.parse(line) as { ok?: boolean; text?: unknown; error?: unknown };
         if (!parsed.ok) throw new Error(`sherpa-onnx: ${String(parsed.error ?? "failed")}`);
         return typeof parsed.text === "string" ? parsed.text : "";
@@ -1203,11 +1404,17 @@ export class Voice {
   private touchServer(): void {
     if (this.idleTimer) clearTimeout(this.idleTimer);
     this.idleTimer = setTimeout(() => {
-      // A recording (up to three minutes), an answer on its way or a call still needs it.
-      if (this.recording || this.serverUses > 0 || this.ear) this.touchServer();
+      // A recording (up to 15 minutes), an answer on its way or a call still needs it, and one still
+      // loading is about to be used: stopped then, whoever waits for it waited for nothing.
+      if (this.recording || this.serverUses > 0 || this.ear || this.loading()) this.touchServer();
       else this.stopServer();
     }, this.opts.serverIdleMs ?? SERVER_IDLE_MS);
     this.idleTimer.unref();
+  }
+
+  /** A warm recognizer is starting and hasn't said it is ready yet. */
+  private loading(): boolean {
+    return Boolean((this.server && !this.server.readyDone) || (this.sherpaWorker && !this.sherpaWorker.readyDone));
   }
 
   private stopServer(): void {
@@ -1215,10 +1422,10 @@ export class Voice {
     this.liveAbort = null;
     const server = this.server;
     this.server = null;
-    if (server?.child && server.child.exitCode === null) server.child.kill("SIGTERM");
+    if (running(server?.child)) server.child.kill("SIGTERM");
     const worker = this.sherpaWorker;
     this.sherpaWorker = null;
-    if (worker?.child && worker.child.exitCode === null) worker.child.kill("SIGTERM");
+    if (running(worker?.child)) worker.child.kill("SIGTERM");
     if (worker?.hotwordsDir) {
       fs.rmSync(worker.hotwordsDir, { recursive: true, force: true });
       worker.hotwordsDir = null;
@@ -1236,7 +1443,7 @@ export class Voice {
   ): Promise<string> {
     await this.ensureServer(bin, model, language);
     const server = this.server;
-    if (!server || server.port <= 0 || !server.child || server.child.exitCode !== null) {
+    if (!server || server.port <= 0 || !running(server.child)) {
       throw new Error("whisper-server is not running.");
     }
     if (
@@ -1278,7 +1485,9 @@ export class Voice {
     prompt: string,
     seconds?: number,
     timeoutMs = TRANSCRIBE_TIMEOUT_MS,
+    signal?: AbortSignal,
   ): Promise<string> {
+    if (signal?.aborted) throw new Error(CANCELLED);
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vibeforge-voice-"));
     const file = path.join(dir, "speech.wav");
     try {
@@ -1289,6 +1498,8 @@ export class Voice {
         let stdout = "";
         let stderr = "";
         const timer = setTimeout(() => child.kill("SIGKILL"), timeoutMs);
+        // Cancelled: the audio's folder goes as soon as whisper-cli has.
+        signal?.addEventListener("abort", () => child.kill("SIGKILL"), { once: true });
         child.stdout?.on("data", (data: Buffer) => (stdout += data.toString()));
         child.stderr?.on("data", (data: Buffer) => (stderr = (stderr + data.toString()).slice(-4000)));
         child.on("error", reject);
@@ -1491,6 +1702,10 @@ export class Voice {
       this.ear = null;
     }
     this.download?.abort.abort();
+    this.transcription?.abort();
+    this.transcription = null;
+    for (const kept of this.kept.values()) clearTimeout(kept.timer);
+    this.kept.clear();
     if (this.idleTimer) clearTimeout(this.idleTimer);
     this.stopServer();
     this.speaker.dispose();

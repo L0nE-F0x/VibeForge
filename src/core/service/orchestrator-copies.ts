@@ -337,5 +337,7 @@ function readCopy(value: unknown): MaestroCopy | null {
     ...(seeded.length ? { seeded } : {}),
     ...(applied.length ? { applied } : {}),
   };
+  // A `base` that isn't a commit id is kept, so Discard can still remove the copy: reading its
+  // changes or applying them refuses it before it reaches git (see stageCopy in worktrees.ts).
   return copy.id && copy.workspaceId && copy.path && copy.branch && copy.base && copy.repo ? copy : null;
 }

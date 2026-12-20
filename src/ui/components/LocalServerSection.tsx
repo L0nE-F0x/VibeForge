@@ -6,7 +6,7 @@ import type { LocalServerLaunch, LocalServerSettings } from "../../core/types.js
 import { call, useQuery } from "../api.js";
 import { useT, type Key } from "../i18n/index.js";
 import { useAction } from "../state.js";
-import { Button, Chip, Field, Input, Notice, Select, Toggle } from "./ui.js";
+import { Button, Chip, Field, Input, Notice, Select, Toggle, type FieldControl } from "./ui.js";
 
 /** How many of its last lines the card shows when opened. */
 const SHOWN_LINES = 60;
@@ -37,7 +37,7 @@ const kindUrl = (kind: LocalServerLaunch) => `http://127.0.0.1:${LOCAL_SERVER_PO
 const PRESET_URLS = new Set((["llamacpp", "ollama", "lmstudio"] as const).map(kindUrl));
 
 /** A text setting saved when you leave the box (or press Enter), not on every key. */
-function SavedInput({ value, onSave, ...rest }: { value: string; onSave: (value: string) => void; placeholder?: string; className?: string }) {
+function SavedInput({ value, onSave, ...rest }: { value: string; onSave: (value: string) => void; placeholder?: string; className?: string; id?: string }) {
   const [draft, setDraft] = useState(value);
   useEffect(() => setDraft(value), [value]);
   return (
@@ -57,6 +57,8 @@ function SavedInput({ value, onSave, ...rest }: { value: string; onSave: (value:
     />
   );
 }
+// A Field labels it like a plain Input.
+(SavedInput as FieldControl).fieldName = "id";
 
 /** Settings → Local AI → Run a server: start and stop llama.cpp, Ollama, LM Studio or a command of your own. */
 export function LocalServerSection({ local, save }: { local: LocalSettings; save: (patch: NonNullable<SettingsPatch["local"]>) => Promise<unknown> }) {

@@ -61,9 +61,26 @@ interface ActiveRoutineRun {
   questionNotified: boolean;
 }
 
+/** What a tick decided for one routine, and why it couldn't start when it tried. */
+type TickResult = { routineId: string; decision: TickDecision; error?: string };
+
+/** A routine's start that failed, and the run that start saved for it, if it got that far (a spawn that failed). */
+class RoutineStartFailed extends Error {
+  constructor(
+    message: string,
+    readonly runId: string | null,
+  ) {
+    super(message);
+  }
+}
+
 /** Routines: scheduled prompts for an agent, fired by `tick`. */
 export class RoutineDesk {
   private readonly activeRuns = new Map<string, ActiveRoutineRun>();
+  /** Routines being started now: a second Run now, or a due slot coming meanwhile, never starts one twice. */
+  private readonly launching = new Set<string>();
+  /** The tick under way. The clock's tick and the one after a resume never decide the same slot twice. */
+  private ticking: Promise<TickResult[]> | null = null;
 
   constructor(
     private readonly core: ServiceCore,
@@ -223,7 +240,9 @@ export class RoutineDesk {
     const locked = copy && owned?.real && trusted ? await lockCopy(copy, owner).catch(() => false) : false;
     let bin: Bin;
     try {
-      bin = this.core.trash.stash(owned?.real ? [file, owned.real] : [file], copy && owned && trusted ? { kind: "copy", taskId: owner.taskId, copy } : undefined);
+      bin = this.core.trash.stash(owned?.real ? [file, owned.real] : [file], copy && owned && trusted ? { kind: "copy", taskId: owner.taskId, copy } : undefined, {
+        keepIfTaken: owned?.real ? [owned.real] : [],
+      });
     } catch (error) {
       if (copy && locked) await unlockCopy(copy, owner).catch(() => undefined);
       throw error;
@@ -233,6 +252,7 @@ export class RoutineDesk {
       bin,
       () => {
         if (copy && locked) void unlockCopy(copy, owner).catch(() => undefined);
+        this.sayKeptAside(routine, bin);
         this.core.emit("routines");
       },
       copy && owned ? () => (this.core.store.getRoutine(id) ? undefined : removeCopy(copy, owner, trusted).catch(() => undefined)) : undefined,
@@ -258,13 +278,15 @@ export class RoutineDesk {
     const { result, applied } = await applyCopyFiles(routine.copy, patch, { offline });
     const left = result.conflicts.length ? [] : await leftInCopy(routine.copy);
     if (left.length) result.left = { folder: routine.copy.path, files: left };
-    const current = this.core.store.getRoutine(id) ?? routine;
+    // Only the routine's record of its copy is written: an edit made while Apply ran stands, and a
+    // routine deleted meanwhile isn't brought back.
+    const current = this.core.store.getRoutine(id);
     if (!result.conflicts.length && !left.length) {
       await removeCopy(routine.copy, owner);
-      this.core.store.writeRoutine({ ...current, copy: null });
-    } else if (current.copy && path.resolve(current.copy.path) === path.resolve(routine.copy.path)) {
+      this.core.store.writeRoutineState(id, { copy: null });
+    } else if (current?.copy && path.resolve(current.copy.path) === path.resolve(routine.copy.path)) {
       // The copy stays, and remembers what came in: the next Apply leaves that be.
-      this.core.store.writeRoutine({ ...current, copy: { ...current.copy, applied } });
+      this.core.store.writeRoutineState(id, { copy: { ...current.copy, applied } });
     }
     this.core.emit("routines");
     if (result.pulled) this.core.emit("workspaces");
@@ -284,20 +306,25 @@ export class RoutineDesk {
     const locked = copy && owned?.real && trusted ? await lockCopy(copy, owner).catch(() => false) : false;
     let bin: Bin;
     try {
-      bin = this.core.trash.stash(owned?.real ? [owned.real] : [], copy && owned && trusted ? { kind: "copy", taskId: owner.taskId, copy } : undefined);
+      // A copy the routine made again before Undo (it ran since) keeps its folder: the old one's files
+      // are then kept beside it, never thrown away with the bin.
+      bin = this.core.trash.stash(owned?.real ? [owned.real] : [], copy && owned && trusted ? { kind: "copy", taskId: owner.taskId, copy } : undefined, {
+        keepIfTaken: owned?.real ? [owned.real] : [],
+      });
     } catch (error) {
       if (copy && locked) await unlockCopy(copy, owner).catch(() => undefined);
       throw error;
     }
-    this.core.store.writeRoutine({ ...(this.core.store.getRoutine(id) ?? routine), copy: null });
+    this.core.store.writeRoutineState(id, { copy: null });
     this.core.emit("routines");
     const deleted = this.core.keepForUndo(
       bin,
       (restored) => {
         if (copy && locked) void unlockCopy(copy, owner).catch(() => undefined);
+        this.sayKeptAside(routine, bin);
         const now = this.core.store.getRoutine(id);
         const back = copy !== null && now !== null && !now.copy && (!owned?.real || restored.includes(owned.real));
-        if (back) this.core.store.writeRoutine({ ...now, copy });
+        if (back) this.core.store.writeRoutineState(id, { copy });
         else if (copy && owned && !now && restored.length) void removeCopy(copy, owner, trusted).catch(() => undefined);
         this.core.emit("routines");
       },
@@ -309,6 +336,13 @@ export class RoutineDesk {
         : undefined,
     );
     return copy && !owned ? { ...deleted, copyLeft: true } : deleted;
+  }
+
+  /** Undo found a new copy in the old one's folder: the old one's files were kept beside it, and the person is told where. */
+  private sayKeptAside(routine: Routine, bin: Bin): void {
+    for (const { at } of bin.keptAside ?? []) {
+      this.core.options.host.notify({ title: routine.name, body: `The copy couldn't go back to its folder, as a new copy is there now. Its files are in ${at}.`, routineId: routine.id });
+    }
   }
 
   setRoutineEnabled(id: string, enabled: boolean): Routine {
@@ -332,7 +366,7 @@ export class RoutineDesk {
     const decision = decideRunNow({
       allowRoutines: agent.allowRoutines,
       engineAvailable: Boolean(engine),
-      previousStillRunning: this.routineStillRunning(routine.id),
+      previousStillRunning: this.routineStillRunning(routine.id) || this.launching.has(routine.id),
     });
     if (!decision.ok) {
       throw new Error(
@@ -350,8 +384,7 @@ export class RoutineDesk {
   cancelWait(id: string): void {
     const waited = this.turns.waiting("routine", id);
     this.turns.cancel("routine", id);
-    const routine = this.core.store.getRoutine(id);
-    if (waited && routine) this.core.store.writeRoutine({ ...routine, lastFiredAt: this.core.now().toISOString() });
+    if (waited) this.core.store.writeRoutineState(id, { lastFiredAt: this.core.now().toISOString() });
     this.core.emit("routines");
   }
 
@@ -360,6 +393,21 @@ export class RoutineDesk {
    * its turn there when sharing the checkout.
    */
   private async fire(id: string, scheduledAt: string | null, size: TermSize, now = false): Promise<Launched | Queued> {
+    // One start of a routine at a time, whoever asks: Run now pressed twice, or a due slot coming
+    // while Run now starts it, launches it once. The slot is left for the next tick, which finds it running.
+    if (this.launching.has(id)) {
+      if (scheduledAt) return { queued: true, behind: [] };
+      throw new Error("The previous run of this routine is still going.");
+    }
+    this.launching.add(id);
+    try {
+      return await this.fireOnce(id, scheduledAt, size, now);
+    } finally {
+      this.launching.delete(id);
+    }
+  }
+
+  private async fireOnce(id: string, scheduledAt: string | null, size: TermSize, now: boolean): Promise<Launched | Queued> {
     const found = this.core.store.getRoutine(id);
     const agent = found ? this.core.store.getAgent(found.agentId) : null;
     if (!found || !agent) throw new Error("That routine no longer exists.");
@@ -377,20 +425,17 @@ export class RoutineDesk {
     }
     if (found.isolated) {
       this.turns.cancel("routine", id);
-      if (scheduledAt) this.core.store.writeRoutine({ ...found, lastFiredAt: scheduledAt });
+      // As in the folder's turn below: a slot is only started for a routine still on, still allowed,
+      // not running, and whose slot nobody used up while this one was decided.
+      if (scheduledAt && this.slotGone(found, agent, scheduledAt)) return { queued: true, behind: [] };
+      if (scheduledAt && !this.core.store.writeRoutineState(id, { lastFiredAt: scheduledAt })) return { queued: true, behind: [] };
       return this.launchRoutine(found, agent, size);
     }
     return this.turns.withFolderLock(cwd, async () => {
       const routine = this.core.store.getRoutine(id);
       const currentAgent = routine ? this.core.store.getAgent(routine.agentId) : null;
       if (!routine || !currentAgent) return { queued: true, behind: [] };
-      if (
-        scheduledAt &&
-        (!routine.enabled ||
-          !currentAgent.allowRoutines ||
-          this.routineStillRunning(id) ||
-          firedAtOrAfter(routine.lastFiredAt, new Date(scheduledAt)))
-      ) {
+      if (scheduledAt && this.slotGone(routine, currentAgent, scheduledAt)) {
         this.turns.cancel("routine", id);
         return { queued: true, behind: [] };
       }
@@ -414,9 +459,14 @@ export class RoutineDesk {
       }
       this.turns.cancel("routine", id);
       // Use up the slot first so a failed start never hot-loops on every tick.
-      if (scheduledAt) this.core.store.writeRoutine({ ...routine, lastFiredAt: scheduledAt });
+      if (scheduledAt && !this.core.store.writeRoutineState(id, { lastFiredAt: scheduledAt })) return { queued: true, behind: [] };
       return this.launchRoutine(routine, currentAgent, size);
     });
+  }
+
+  /** A due slot that is no longer this routine's to start: paused, disallowed, running, or used up meanwhile. */
+  private slotGone(routine: Routine, agent: Agent, scheduledAt: string): boolean {
+    return !routine.enabled || !agent.allowRoutines || this.routineStillRunning(routine.id) || firedAtOrAfter(routine.lastFiredAt, new Date(scheduledAt));
   }
 
   /**
@@ -432,12 +482,14 @@ export class RoutineDesk {
   /** A due slot that failed to start after waiting for its folder. */
   private failedStart(routine: Routine, agent: Agent, message: string, scheduledAt: string): void {
     const current = this.core.store.getRoutine(routine.id);
-    if (current?.lastFiredAt !== scheduledAt) {
-      this.core.store.writeRoutine({ ...(current ?? routine), lastFiredAt: scheduledAt });
+    // Deleted while it waited: nothing to record it against.
+    if (!current) return;
+    if (current.lastFiredAt !== scheduledAt) {
+      this.core.store.writeRoutineState(routine.id, { lastFiredAt: scheduledAt });
       this.core.emit("routines");
     }
     const latest = this.core.store.queryRuns({ routineId: routine.id, limit: 1 })[0];
-    if (!latest || latest.startedAt < scheduledAt) this.recordFailedStart(routine, agent, message);
+    if (!latest || latest.startedAt < scheduledAt) this.recordFailedStart(current, agent, message);
     // A spawn that failed has its run already.
     else this.core.notifyFinished(latest);
   }
@@ -478,7 +530,20 @@ export class RoutineDesk {
     }
   }
 
-  async tick(now: Date = this.core.now()): Promise<Array<{ routineId: string; decision: TickDecision; error?: string }>> {
+  /**
+   * Decide every routine's slot. One tick at a time: a tick asked for while one runs (the clock's,
+   * and the one after a resume from sleep) gets that one's answer instead of deciding again.
+   */
+  tick(now: Date = this.core.now()): Promise<TickResult[]> {
+    if (this.ticking) return this.ticking;
+    const run = this.tickOnce(now).finally(() => {
+      if (this.ticking === run) this.ticking = null;
+    });
+    this.ticking = run;
+    return run;
+  }
+
+  private async tickOnce(now: Date): Promise<TickResult[]> {
     await this.core.settled;
     this.pruneInactive();
     if (this.activeRuns.size) {
@@ -487,8 +552,12 @@ export class RoutineDesk {
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
     await this.enforceTimeouts(now);
-    const results: Array<{ routineId: string; decision: TickDecision; error?: string }> = [];
-    for (const routine of this.core.store.listRoutines()) {
+    const results: TickResult[] = [];
+    for (const { id } of this.core.store.listRoutines()) {
+      // Read again for each decision: an earlier routine's start can wait (on its folder, on a launch),
+      // and a pause, an edit or a delete made meanwhile must stand. One deleted meanwhile is skipped.
+      const routine = this.core.store.getRoutine(id);
+      if (!routine) continue;
       const agent = routine.agentId ? this.core.store.getAgent(routine.agentId) : null;
       const engine = agent
         ? (() => {
@@ -510,14 +579,17 @@ export class RoutineDesk {
         previousEndedAt: last?.endedAt ?? null,
         lastRunStartedAt: last?.startedAt ?? null,
       });
-      results.push({ routineId: routine.id, decision });
+      const result: TickResult = { routineId: routine.id, decision };
+      results.push(result);
+      // Everything written below is the scheduler's own record (writeRoutineState): never the
+      // routine's file, and nothing for a routine that is gone.
       if (decision.action === "skip" && decision.reason === "still-running" && decision.scheduledAt) {
         this.recordSkipped(routine, decision.scheduledAt, last);
       } else if (decision.action === "miss") {
         // Already queued behind a busy CLI: keep its wait instead of marking it missed while waiting.
         if (this.turns.waiting("routine", routine.id)) continue;
         if (routine.lastMissedAt !== decision.scheduledAt) {
-          this.core.store.writeRoutine({ ...routine, lastMissedAt: decision.scheduledAt, lastFiredAt: decision.scheduledAt });
+          this.core.store.writeRoutineState(routine.id, { lastMissedAt: decision.scheduledAt, lastFiredAt: decision.scheduledAt });
           this.core.emit("routines");
         }
       } else if (decision.action === "fire" && agent) {
@@ -526,22 +598,23 @@ export class RoutineDesk {
         // A slot written off as missed, and saved as fired, runs late after all (a routine that
         // fires rarely): it is given back first, and no longer shown as missed.
         if (routine.lastMissedAt === decision.scheduledAt) {
-          this.core.store.writeRoutine({ ...routine, lastMissedAt: null, lastFiredAt: new Date(Date.parse(decision.scheduledAt) - 1).toISOString() });
+          this.core.store.writeRoutineState(routine.id, { lastMissedAt: null, lastFiredAt: new Date(Date.parse(decision.scheduledAt) - 1).toISOString() });
         }
-        const runsBefore = new Set(this.core.store.queryRuns({ routineId: routine.id, limit: 5 }).map((run) => run.id));
         try {
           await this.fire(routine.id, decision.scheduledAt, {});
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
-          results[results.length - 1].error = message;
-          // A spawn failure has already recorded its run; a missing folder or CLI fails before
-          // there is one, so record it here or the slot would pass with nothing to show for it.
-          if (this.core.store.getRoutine(routine.id)?.lastFiredAt !== decision.scheduledAt) {
-            this.core.store.writeRoutine({ ...(this.core.store.getRoutine(routine.id) ?? routine), lastFiredAt: decision.scheduledAt });
+          result.error = message;
+          // Deleted while it started: nothing to record it against.
+          const current = this.core.store.getRoutine(routine.id);
+          if (current) {
+            if (current.lastFiredAt !== decision.scheduledAt) this.core.store.writeRoutineState(routine.id, { lastFiredAt: decision.scheduledAt });
+            // A spawn failure has already recorded its run, and says which; a missing folder or CLI fails
+            // before there is one, so record it here or the slot would pass with nothing to show for it.
+            const recorded = error instanceof RoutineStartFailed && error.runId ? this.core.store.getRun(error.runId) : null;
+            if (recorded) this.core.notifyFinished(recorded);
+            else this.recordFailedStart(current, agent, message);
           }
-          const recorded = this.core.store.queryRuns({ routineId: routine.id, limit: 5 }).find((run) => !runsBefore.has(run.id));
-          if (!recorded) this.recordFailedStart(routine, agent, message);
-          else this.core.notifyFinished(recorded);
         }
         this.core.emit("routines");
       }
@@ -568,6 +641,7 @@ export class RoutineDesk {
     let workingCopy: { path: string; of: string } | null = null;
     let setupCommand: string | null = null;
     let setupNotes: string[] = [];
+    let made: WorkingCopy | null = null;
     if (routine.isolated) {
       const previous = await this.freshCopyFor(routine, agent);
       const prepared = await this.tasks.ensureCopy(
@@ -579,7 +653,7 @@ export class RoutineDesk {
         // Its workspace's "when a copy is made" setting, as a task's copy has.
         workspace?.copySetup,
         (copy) => {
-          this.core.store.writeRoutine({ ...(this.core.store.getRoutine(routine.id) ?? routine), copy });
+          this.core.store.writeRoutineState(routine.id, { copy });
           this.core.emit("routines");
         },
         protectedPaths,
@@ -588,24 +662,39 @@ export class RoutineDesk {
       setupCommand = prepared.setupCommand;
       setupNotes = prepared.warnings;
       workingCopy = { path: cwd, of: folder };
+      if (prepared.created) made = prepared.copy;
     }
     const target = this.core.resolveLaunchTarget({ engineId: agent.engine, fromAgent: true });
     const engine = this.core.requireEngine(target.engineId, { model: target.model });
     const promptText = this.core.preambleFor(agent, routine.prompt, null, workingCopy);
-    const launched = await this.core.launch({
-      origin: "routine",
-      title: `${agent.name} · ${routine.name}`,
-      engine,
-      cwd,
-      prompt: routine.prompt,
-      promptText,
-      agentId: agent.id,
-      routineId: routine.id,
-      ...(workspace ? { workspaceId: workspace.id } : {}),
-      setupCommand,
-      setupNotes,
-      ...size,
-    });
+    // Deleted while its copy was made: it isn't started for nobody, and the copy made just now goes.
+    if (!this.core.store.getRoutine(routine.id)) {
+      if (made) await removeCopy(made, this.copyOwner(routine.id)).catch(() => undefined);
+      throw new Error("That routine no longer exists.");
+    }
+    const before = new Set(this.core.store.queryRuns({ routineId: routine.id, limit: 5 }).map((run) => run.id));
+    let launched: Launched;
+    try {
+      launched = await this.core.launch({
+        origin: "routine",
+        title: `${agent.name} · ${routine.name}`,
+        engine,
+        cwd,
+        prompt: routine.prompt,
+        promptText,
+        agentId: agent.id,
+        routineId: routine.id,
+        ...(workspace ? { workspaceId: workspace.id } : {}),
+        setupCommand,
+        setupNotes,
+        ...size,
+      });
+    } catch (error) {
+      // A spawn that failed has saved its run. Only this start can have made it (one start of a
+      // routine at a time, see `launching`), so the failure names that run and no other.
+      const recorded = this.core.store.queryRuns({ routineId: routine.id, limit: 5 }).find((run) => !before.has(run.id));
+      throw new RoutineStartFailed(error instanceof Error ? error.message : String(error), recorded?.id ?? null);
+    }
     this.watchLaunched(launched.runId, launched.ptyId, routine, promptText);
     return launched;
   }
@@ -628,7 +717,7 @@ export class RoutineDesk {
       // Couldn't read it: keep it as it is.
       return copy;
     }
-    this.core.store.writeRoutine({ ...(this.core.store.getRoutine(routine.id) ?? routine), copy: null });
+    this.core.store.writeRoutineState(routine.id, { copy: null });
     this.core.emit("routines");
     return null;
   }
@@ -837,7 +926,7 @@ export class RoutineDesk {
     const runId = this.openRunOf(routine.id) ?? last?.id ?? "";
     const before = routine.skippedSlots;
     const count = before && before.runId === runId ? before.count + 1 : 1;
-    this.core.store.writeRoutine({ ...routine, lastFiredAt: scheduledAt, skippedSlots: { runId, count, lastAt: scheduledAt } });
+    this.core.store.writeRoutineState(routine.id, { lastFiredAt: scheduledAt, skippedSlots: { runId, count, lastAt: scheduledAt } });
     this.core.emit("routines");
   }
 

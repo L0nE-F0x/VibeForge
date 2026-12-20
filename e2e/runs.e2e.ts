@@ -135,10 +135,13 @@ test("putting a real-folder run's files back leaves later edits alone and can be
   await app.key("Escape");
 
   app.openGate("undo-run");
+  // Finished and its closing snapshot taken: that is written a moment after the run reads as
+  // finished, and an edit made before it would count as the run's own (the "1 file will be left
+  // alone" below then read 0, now and then).
   const done = await app.waitFor(async () => {
     const bundle = await app.call<Bundle>("runs.get", started.runId);
-    return bundle.run.status !== "running" ? bundle : null;
-  }, { what: "the run to finish" });
+    return bundle.run.status !== "running" && bundle.restore === "ready" ? bundle : null;
+  }, { what: "the run to finish and its closing snapshot to be taken" });
 
   fs.writeFileSync(path.join(repo, "keep.txt"), "edited after run\n");
 

@@ -128,11 +128,17 @@ export function Field({
   const extra = more ?? split?.rest;
   let control = children;
   let labelFor: string | undefined;
-  if (Children.count(children) === 1 && isValidElement<{ id?: string }>(children)) {
+  let labelId: string | undefined;
+  if (Children.count(children) === 1 && isValidElement<{ id?: string; "aria-label"?: string; "aria-labelledby"?: string }>(children)) {
     const type = children.type;
-    if (type === Input || type === TextArea || type === Select || type === "input" || type === "textarea" || type === "select") {
+    const named = typeof type === "string" ? undefined : (type as FieldControl).fieldName;
+    if (type === Input || type === TextArea || type === Select || type === "input" || type === "textarea" || type === "select" || named === "id") {
       labelFor = children.props.id || autoId;
       if (!children.props.id) control = cloneElement(children, { id: labelFor });
+    } else if (named === "labelledby" && label && !children.props["aria-label"] && !children.props["aria-labelledby"]) {
+      // A switch or a set of choices has no element a <label> can point at: the label names it instead.
+      labelId = `${autoId}-label`;
+      control = cloneElement(children, { "aria-labelledby": labelId });
     }
   }
   return (
@@ -143,7 +149,9 @@ export function Field({
             {label}
           </label>
         ) : (
-          <span className="field-label">{label}</span>
+          <span className="field-label" id={labelId}>
+            {label}
+          </span>
         ))}
       {control}
       {error ? (
@@ -171,6 +179,12 @@ export const TextArea = forwardRef<HTMLTextAreaElement, TextareaHTMLAttributes<H
   },
 );
 
+/**
+ * A component a Field can name, besides Input, TextArea and Select: "id" when it hands an `id` on to
+ * its own <select> or <input>, "labelledby" when it takes `aria-labelledby` (a Toggle, a Segmented).
+ */
+export type FieldControl = { fieldName?: "id" | "labelledby" };
+
 export function Select({ className, children, ...rest }: SelectHTMLAttributes<HTMLSelectElement>) {
   return (
     <select className={cx("select", className)} {...rest}>
@@ -179,29 +193,49 @@ export function Select({ className, children, ...rest }: SelectHTMLAttributes<HT
   );
 }
 
-export function Toggle({ checked, onChange, label, disabled }: { checked: boolean; onChange: (value: boolean) => void; label?: ReactNode; disabled?: boolean }) {
+export function Toggle({
+  checked,
+  onChange,
+  label,
+  disabled,
+  "aria-label": ariaLabel,
+  "aria-labelledby": labelledBy,
+}: {
+  checked: boolean;
+  onChange: (value: boolean) => void;
+  label?: ReactNode;
+  disabled?: boolean;
+  /** Its name to a screen reader when it shows no label of its own (a row whose title says what it switches). */
+  "aria-label"?: string;
+  "aria-labelledby"?: string;
+}) {
   return (
     <label className="toggle" style={disabled ? { opacity: 0.5, cursor: "default" } : undefined}>
-      <input type="checkbox" checked={checked} disabled={disabled} onChange={(event) => onChange(event.target.checked)} />
+      <input type="checkbox" checked={checked} disabled={disabled} aria-label={ariaLabel} aria-labelledby={labelledBy} onChange={(event) => onChange(event.target.checked)} />
       <span className="track" />
       {label && <span>{label}</span>}
     </label>
   );
 }
+(Toggle as FieldControl).fieldName = "labelledby";
 
 export function Segmented<T extends string>({
   value,
   options,
   onChange,
   disabled,
+  "aria-label": ariaLabel,
+  "aria-labelledby": labelledBy,
 }: {
   value: T;
   options: Array<{ value: T; label: ReactNode; icon?: LucideIcon }>;
   onChange: (value: T) => void;
   disabled?: boolean;
+  "aria-label"?: string;
+  "aria-labelledby"?: string;
 }) {
   return (
-    <div className="segmented" role="group" onKeyDown={(event) => moveChoice(event, options, value, onChange)}>
+    <div className="segmented" role="group" aria-label={ariaLabel} aria-labelledby={labelledBy} onKeyDown={(event) => moveChoice(event, options, value, onChange)}>
       {options.map((option, index) => (
         <button
           key={option.value}
@@ -218,6 +252,7 @@ export function Segmented<T extends string>({
     </div>
   );
 }
+(Segmented as FieldControl).fieldName = "labelledby";
 
 /** ←/→ (and Home/End) move a tab row or a segmented choice, as the keyboard expects of both. */
 function moveChoice<T>(event: React.KeyboardEvent<HTMLElement>, options: Array<{ value: T }>, value: T, onChange: (value: T) => void): void {
@@ -328,13 +363,15 @@ export const STATUS_KEY: Record<RunStatus, Key> = {
 interface Outcome {
   status: RunStatus;
   exitCode?: number | null;
+  /** Ended by a signal (a crash, the out-of-memory killer), whatever code came with it. */
+  signal?: number | null;
   result?: RoutineRunResult | null;
   origin?: RunOrigin | null;
   cutOff?: CutOff | null;
 }
 
 /** The same outcome in a full chip, a list and a collapsed strip. An exit alone isn't success. */
-export function runOutcome({ status, exitCode, result, origin, cutOff }: Outcome, t: Translator): { tone: "accent" | "ok" | "warn" | "bad"; label: string } {
+export function runOutcome({ status, exitCode, signal, result, origin, cutOff }: Outcome, t: Translator): { tone: "accent" | "ok" | "warn" | "bad"; label: string } {
   if (status === "running" && result === "question") return { tone: "warn", label: t("status.question") };
   if (status === "running") return { tone: "accent", label: t("status.running") };
   if (result === "timeout") return { tone: "bad", label: t("status.timeout") };
@@ -343,6 +380,7 @@ export function runOutcome({ status, exitCode, result, origin, cutOff }: Outcome
   if (isCutOffRun({ status, result, origin, cutOff })) return { tone: "bad", label: t("status.cutoff") };
   if (status === "failed" || (result === "failed" && !exitCode)) return { tone: "bad", label: t("status.failed") };
   if (status === "stopped") return { tone: "warn", label: t("status.stopped") };
+  if (signal) return { tone: "bad", label: t("status.failed") };
   if (exitCode) return { tone: "bad", label: t("status.exit", { code: String(exitCode) }) };
   return { tone: "ok", label: t("status.exited") };
 }
@@ -862,10 +900,17 @@ export function Toasts() {
   const toasts = useToastList();
   const failures = useLoadFailures();
   const unreadable = useUnreadableFiles().data ?? NO_FILES;
-  const { dismiss } = useToast();
+  const { dismiss, hold } = useToast();
   const dock = useDockArea();
   const ref = useRef<HTMLDivElement>(null);
-  // The stack sits bottom right, or just left of the browser dock when it would land on it.
+  const said = useToastAnnouncement(toasts);
+  // Gone from the screen while the pointer or the keys were in the stack: nothing holds the timers any more.
+  const empty = toasts.length === 0;
+  useEffect(() => {
+    if (!empty) return;
+    hold("pointer", false);
+    hold("focus", false);
+  }, [empty, hold]);
   const [place, setPlace] = useState<{ right: number; box: Box | null }>({ right: TOAST_EDGE, box: null });
   useLayoutEffect(() => {
     const node = ref.current;
@@ -882,13 +927,32 @@ export function Toasts() {
   // With no room beside the dock, the stack lands on it and the dock steps aside.
   useLayer(place.box);
   return createPortal(
-    <div ref={ref} className="toasts" aria-live="polite" style={place.right !== TOAST_EDGE ? { right: place.right } : undefined}>
+    <>
+      {/* Read out once each, from regions that are always there: a toast is said when it comes, and
+          not again by a live stack around it. A problem interrupts; the rest waits its turn. */}
+      <div className="visually-hidden" aria-live="polite">
+        {said && said.kind !== "error" && <span key={said.id}>{said.text}</span>}
+      </div>
+      <div className="visually-hidden" aria-live="assertive">
+        {said?.kind === "error" && <span key={said.id}>{said.text}</span>}
+      </div>
+      <div
+        ref={ref}
+        className="toasts"
+        style={place.right !== TOAST_EDGE ? { right: place.right } : undefined}
+        onPointerEnter={() => hold("pointer", true)}
+        onPointerLeave={() => hold("pointer", false)}
+        onFocus={() => hold("focus", true)}
+        onBlur={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget as Node | null)) hold("focus", false);
+        }}
+      >
       <UnreadableFiles files={unreadable} />
       <LoadProblems />
       {toasts.map((toast) => {
         const Icon = toast.kind === "error" ? XCircle : toast.kind === "success" ? CheckCircle2 : Info;
         return (
-          <div key={toast.id} className={cx("toast", toast.kind)} role={toast.kind === "error" ? "alert" : "status"}>
+          <div key={toast.id} className={cx("toast", toast.kind)}>
             <Icon size={16} className="toast-icon" />
             <div className="grow">
               <div className="toast-title">{toast.title}</div>
@@ -922,9 +986,23 @@ export function Toasts() {
           </div>
         );
       })}
-    </div>,
+      </div>
+    </>,
     document.body,
   );
+}
+
+/** The newest toast, to be read out: set as each one arrives, so one going away doesn't say an older one again. */
+function useToastAnnouncement(toasts: readonly { id: number; kind: string; title: string; body?: string }[]): { id: number; kind: string; text: string } | null {
+  const [said, setSaid] = useState<{ id: number; kind: string; text: string } | null>(null);
+  const last = useRef(0);
+  useEffect(() => {
+    const newest = toasts.reduce<(typeof toasts)[number] | null>((found, toast) => (toast.id > (found?.id ?? last.current) ? toast : found), null);
+    if (!newest) return;
+    last.current = newest.id;
+    setSaid({ id: newest.id, kind: newest.kind, text: newest.body ? `${newest.title}. ${newest.body}` : newest.title });
+  }, [toasts]);
+  return said;
 }
 
 export function ConfirmDialog() {
@@ -938,10 +1016,11 @@ export function ConfirmDialog() {
       onClose={() => settle(false)}
       footer={
         <>
-          <Button variant="ghost" onClick={() => settle(false)}>
+          {/* What can't be undone isn't one Enter away: a danger question starts on Cancel. */}
+          <Button variant="ghost" onClick={() => settle(false)} autoFocus={Boolean(request.danger)}>
             {t("common.cancel")}
           </Button>
-          <Button variant={request.danger ? "danger" : "primary"} onClick={() => settle(true)} autoFocus>
+          <Button variant={request.danger ? "danger" : "primary"} onClick={() => settle(true)} autoFocus={!request.danger}>
             {request.confirm ?? t("common.continue")}
           </Button>
         </>

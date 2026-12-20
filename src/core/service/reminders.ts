@@ -6,9 +6,8 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { MAX_REMINDERS, REMINDER_TEXT_LIMIT, nextAlertAt, passedLeads, ring, sortReminders, type VibyReminder } from "../../shared/reminders.js";
 import { cutText } from "../../shared/text.js";
-import { writeJson } from "../fsx.js";
 import type { ServiceCore } from "./core.js";
-import { readRecords } from "./records.js";
+import { readRecords, writeRecords } from "./records.js";
 import type { Deleted } from "./types.js";
 
 /** The longest wait before the clock is looked at again: a computer that slept, or whose time was changed, is caught up with by then. */
@@ -76,7 +75,7 @@ export class ReminderDesk {
   private change(next: (list: VibyReminder[]) => VibyReminder[]): void {
     const old = this.core.now().getTime() - KEEP_DONE_MS;
     const list = next(readRecords(this.file, isReminder)).filter((item) => !item.doneAt || Date.parse(item.doneAt) > old);
-    writeJson(this.file, list);
+    writeRecords(this.file, list, isReminder);
     this.on.changed();
     this.core.emit("orchestrator");
     this.plan(list);

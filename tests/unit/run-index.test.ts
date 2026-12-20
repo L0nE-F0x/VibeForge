@@ -126,3 +126,32 @@ function storeWithRuns(titles: string[]): Store {
   });
   return store;
 }
+
+describe("the run index when the runs folder can't be listed (audit 2026-12-20, L-13)", () => {
+  it("keeps every row while it can't, and drops a run's only once its folder is truly gone", () => {
+    const { configRoot, dataRoot, id } = dataWithRun();
+    const runs = path.join(dataRoot, "runs");
+    const store = new Store(configRoot, dataRoot);
+    try {
+      fs.chmodSync(runs, 0o000);
+      let blocked = true;
+      try {
+        fs.readdirSync(runs);
+        blocked = false; // Run as root: permissions don't stop it, so there is nothing to show here.
+      } catch {
+        /* as expected */
+      }
+      store.reindex();
+      fs.chmodSync(runs, 0o700);
+      if (blocked) expect(store.getRun(id)?.title).toBe("Notes");
+      expect(store.queryRuns({ routineId: "daily" }).map((run) => run.id)).toEqual([id]);
+      // Gone for real: the row goes too.
+      fs.rmSync(path.join(runs), { recursive: true, force: true });
+      store.reindex();
+      expect(store.queryRuns({ routineId: "daily" })).toEqual([]);
+    } finally {
+      if (fs.existsSync(runs)) fs.chmodSync(runs, 0o700);
+      store.close();
+    }
+  });
+});

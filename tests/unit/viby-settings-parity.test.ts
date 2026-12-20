@@ -768,6 +768,7 @@ const DELIBERATELY_EXCLUDED_SETTINGS: Record<string, string> = {
   "companion.token": "Phone pairing secret (sealed in OS keyring); never exposed to or edited by Viby.",
   "companion.devices": "Authenticated paired phone device hashes; user-only device management.",
   "companion.screen": "Remote Screen hands a paired phone the whole desktop (keyboard, mouse, lock, shut down); user-only in Settings → Phone.",
+  "security.companionCodeExpires": "How long a pairing code works is part of pairing, which stays user-only (Settings → Security & privacy).",
   "orchestrator.web.key": "3.24.0's one web search key, moved into orchestrator.web.keys on first read; never exposed to or edited by Viby.",
   "orchestrator.web.keys": "Each web search service's own API key (sealed in OS keyring); never exposed to or edited by Viby.",
   "orchestrator.web.url": "SearXNG address, where Viby's searches are sent: user-only, so nothing Viby reads can redirect its searches.",
@@ -948,8 +949,9 @@ describe("Viby ↔ Settings panel parity", () => {
       ...Object.keys(defaultSettings()),
       "autostart",
     ]);
+    // Tracked: Viby can change it, or it is deliberately the person's own.
     const trackedSecurityFields = new Set(
-      Object.keys(CONTROLLABLE_SETTINGS)
+      [...Object.keys(CONTROLLABLE_SETTINGS), ...Object.keys(DELIBERATELY_EXCLUDED_SETTINGS)]
         .filter((k) => k.startsWith("security."))
         .map((k) => k.slice("security.".length)),
     );

@@ -210,6 +210,26 @@ describe.skipIf(asRoot)("what runs in the background", () => {
   });
 });
 
+describe("a skill deleted while its editor is open", () => {
+  // Audit L-39: the editor's next save (a debounced autosave) doesn't write it again as a new skill.
+  it("isn't brought back by a save to its id, and one that can't be read isn't overwritten", () => {
+    const ctx = setup();
+    const skill = ctx.svc.saveSkill({ name: "Tests", description: "", body: "Run them." });
+    ctx.svc.deleteSkill(skill.id);
+    expect(() => ctx.svc.saveSkill({ id: skill.id, name: "Tests", body: "Run them twice." })).toThrow("That skill no longer exists.");
+    expect(ctx.svc.listSkills().some((item) => item.id === skill.id)).toBe(false);
+    expect(matchCoreText("That skill no longer exists.")).toBeTruthy();
+    // A new one (no id) is still made.
+    expect(ctx.svc.saveSkill({ name: "Tests", body: "Run them." }).name).toBe("Tests");
+    if (!asRoot) {
+      const other = ctx.svc.saveSkill({ name: "Lint", body: "Lint it." });
+      lock(path.join(ctx.configRoot, "skills", other.id, "SKILL.md"));
+      expect(() => ctx.svc.saveSkill({ id: other.id, name: "Lint", body: "Changed." })).toThrow(/SKILL\.md: VibeForge isn't allowed to/);
+    }
+    ctx.svc.close();
+  });
+});
+
 function task(id: string, runIds: string[]): Task {
   return { id, title: id, body: "", status: "review", agentId: null, workspaceId: null, runIds, isolated: false, copy: null, shareCheckout: false, sourceRunId: null, askedBy: null, createdAt: "", updatedAt: "" };
 }

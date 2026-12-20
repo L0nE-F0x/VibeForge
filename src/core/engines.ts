@@ -83,7 +83,9 @@ export function mergeEngineRows(saved: readonly EngineRow[], revision: number): 
   const seeds = seedEngines();
   const from = Number.isFinite(revision) && revision >= 1 ? revision : 1;
   let rows = [...saved];
-  let changed = from !== ENGINE_SEED_REVISION;
+  // A file from a newer VibeForge is already past every revision this one knows: nothing to catch
+  // up, and its number stays its own.
+  let changed = from < ENGINE_SEED_REVISION;
   for (let rev = from + 1; rev <= ENGINE_SEED_REVISION; rev += 1) {
     let insertAt: number | null = null;
     if (rev === 3) {
@@ -102,7 +104,7 @@ export function mergeEngineRows(saved: readonly EngineRow[], revision: number): 
       changed = true;
     }
   }
-  return { rows, revision: ENGINE_SEED_REVISION, changed };
+  return { rows, revision: Math.max(from, ENGINE_SEED_REVISION), changed };
 }
 
 function stringList(value: unknown): string[] | undefined {
@@ -263,11 +265,15 @@ export function resumeArgsFromTranscript(row: EngineRow, transcript: string): st
   return null;
 }
 
-/** Codex's own config.toml, if it sets `developer_instructions` (which `-c` would replace). */
-function codexHasInstructions(): boolean {
-  const home = process.env.CODEX_HOME || path.join(os.homedir(), ".codex");
+/**
+ * Codex's own config.toml, if it sets `developer_instructions` (which `-c` would replace). A home
+ * folder handed in (a test's) is the one looked in, whatever CODEX_HOME says; otherwise CODEX_HOME,
+ * then the person's own.
+ */
+export function codexHasInstructions(home?: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  const dir = home ? path.join(home, ".codex") : env.CODEX_HOME || path.join(os.homedir(), ".codex");
   try {
-    return /^\s*developer_instructions\s*=/m.test(fs.readFileSync(path.join(home, "config.toml"), "utf8"));
+    return /^\s*developer_instructions\s*=/m.test(fs.readFileSync(path.join(dir, "config.toml"), "utf8"));
   } catch {
     return false;
   }
@@ -289,9 +295,9 @@ export const LEAD_COMMANDS = ["tell", "who", "task", "apply", "remember", "viby 
  * VibeForge holds its tasks itself under Ask first. It goes first, because `--allowedTools` takes
  * every word up to the next option.
  */
-export function instructionArgs(row: EngineRow, text: string, opts: { allowVibeforge?: boolean; codexOwn?: () => boolean } = {}): string[] {
+export function instructionArgs(row: EngineRow, text: string, opts: { allowVibeforge?: boolean; codexOwn?: () => boolean; home?: string } = {}): string[] {
   const name = `${row.id} ${path.basename(row.bin)}`.toLowerCase();
-  const codexOwn = opts.codexOwn ?? codexHasInstructions;
+  const codexOwn = opts.codexOwn ?? (() => codexHasInstructions(opts.home));
   if (/\bclaude\b/.test(name)) return [...(opts.allowVibeforge ? ["--allowedTools", ...LEAD_COMMANDS.map((command) => `Bash(vibeforge ${command}:*)`)] : []), "--append-system-prompt", text];
   if (/\bgrok\b/.test(name)) return ["--rules", text];
   // -c takes TOML, and a JSON string is a TOML basic string.

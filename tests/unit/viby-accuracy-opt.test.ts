@@ -130,6 +130,7 @@ function makeSettings(over: Partial<PlanSettingsContext> = {}): PlanSettingsCont
       controlSocketPolicy: "full",
       companionReadOnly: false,
       companionPauseWhenLocked: false,
+      companionCodeExpires: false,
       dockEphemeral: false,
       dockLocalhostOnly: false,
       strictOffline: false,
@@ -624,7 +625,9 @@ describe("6. Settings parity, slim prompt budget, stepIssue(inspect:search), and
     const startClaude = makeStep({ kind: "start", engineId: "claude", workspaceId: "ws1", target: "", prompt: "refactor auth" });
     expect(namedInWords(startClaude, "open Claude in VibeForge")).toBe(true);
     expect(namedInWords(startClaude, "thanks")).toBe(false);
-    expect(namedInWords(makeStep({ kind: "tell", target: "pty-1", prompt: "secret" }), "ask Claude to check")).toBe(true);
+    // A tell carries its message: naming the CLI isn't enough, the message must be the person's (M-18).
+    expect(namedInWords(makeStep({ kind: "tell", target: "pty-1", prompt: "secret" }), "ask Claude to check")).toBe(false);
+    expect(namedInWords(makeStep({ kind: "tell", target: "pty-1", prompt: "Please check the failing tests." }), "ask Claude to check the failing tests")).toBe(true);
     expect(namedInWords(makeStep({ kind: "task", action: "create", name: "ReleasePrep", target: "" }), "create ReleasePrep")).toBe(true);
     expect(namedInWords(makeStep({ kind: "show", view: "routines", target: "" }), "open routines")).toBe(true);
 

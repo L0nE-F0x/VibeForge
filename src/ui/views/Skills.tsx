@@ -1,19 +1,19 @@
 import { Users, Plus, RefreshCw, Save, Sparkles, Trash2 } from "lucide-react";
 import { LibraryConflicts, SyncMark, SyncSwitch, useLibrary, useSyncReady } from "../components/LibrarySync.js";
 import { useRef } from "react";
-import type { Agent, Skill } from "../../shared/api.js";
+import type { Agent, Skill, SkillInput } from "../../shared/api.js";
 import { call, useAgents, useSkills } from "../api.js";
 import { activeFilterLabels, ListBar, NoMatch, PickMark, useList, type ListLabels, type ListRules } from "../components/ListTools.js";
 import { tipProps } from "../components/Tooltip.js";
 import { SidePanel, StripItem, StripMark } from "../components/SidePanel.js";
 import { stripMarks } from "../strip-marks.js";
 import { LoadFailed, UnreadableFiles, useUnreadableOf } from "../components/LoadState.js";
-import { forgetDraft, readDraft, seedDraft, useDraftState } from "../drafts.js";
+import { forgetDraft, readDraft, seedDraft, useDraftEdits, type EditRules } from "../drafts.js";
 import { Welcome, WelcomeList, WelcomeRow } from "../components/Welcome.js";
 import { Avatar, Button, Field, Input, Notice, SecretNote, TextArea, Toggle } from "../components/ui.js";
 import { matchesQuery, nameOrder, type ListSpec } from "../list-view.js";
 import { deleteEach, useAction, useDeleted, useDeletedMany, useDropMissing, useNav, useToast, type Route } from "../state.js";
-import { SaveState, useAutosave, useSaveShortcut } from "./Agents.js";
+import { RestoredNote, SaveState, useAutosave, useSaveShortcut } from "./Agents.js";
 import { shortcutKeys } from "../shortcuts.js";
 import { Rich } from "../i18n/Rich.js";
 import { useT, type Translator } from "../i18n/index.js";
@@ -41,12 +41,20 @@ function ideaForm(t: Translator, id: SkillIdea): { name: string; description: st
   return { name: IDEA_NAME[id], description: t(`welcome.skills.idea.${id}.description`), body: t(`welcome.skills.idea.${id}.body`) };
 }
 
+/** What a skill's editor holds. */
+type SkillFields = { name: string; description: string; body: string };
+
+/** A new skill's form before anything is written in it. */
+const BLANK_SKILL: SkillFields = { name: "", description: "", body: TEMPLATE };
+
 /** Whether an unsaved new skill holds anything the person wrote: more than the outline, or an idea left as it was. */
 function ownSkillDraft(t: Translator): boolean {
-  const draft = readDraft<{ name: string; description: string; body: string }>(NEW_SKILL_DRAFT);
-  if (!draft) return false;
+  const held = readDraft<Partial<SkillFields>>(NEW_SKILL_DRAFT);
+  if (!held) return false;
+  // Only what was changed is kept (see useDraftEdits): the rest is still the outline.
+  const draft = { ...BLANK_SKILL, ...held };
   const same = (from: { name: string; description: string; body: string }) => draft.name === from.name && draft.description === from.description && draft.body === from.body;
-  return !same({ name: "", description: "", body: TEMPLATE }) && !IDEAS.some((id) => same(ideaForm(t, id)));
+  return !same(BLANK_SKILL) && !IDEAS.some((id) => same(ideaForm(t, id)));
 }
 
 type SkillFilter = "used" | "unused" | "undescribed";
@@ -85,10 +93,13 @@ export function SkillsView({ route }: { route: Extract<Route, { view: "skills" }
     sorts: { name: t("list.sort.name"), agents: t("skills.sort.agents") },
     sortChips: { name: t("list.sortShort.name"), agents: t("skills.sortShort.agents") },
   };
+  // The open skill's editor: deleting it from the list stops it saving, or its next save would bring it back.
+  const cancelEditorSave = useRef<() => void>(() => undefined);
   // Deleting is undone from the toast, so nothing asks first.
   const [deletePicked, deleting] = useAction(async () => {
     const picked = selection.picked;
     if (!picked.length) return;
+    if (selected && picked.includes(selected)) cancelEditorSave.current();
     const { gone, deleted: undo, error } = await deleteEach(picked, (skill) => call("skills.delete", skill.id));
     if (selected && gone.includes(selected)) go({ view: "skills" });
     if (gone.length === 1) deleted(t("skills.deleted", { name: gone[0].name }), undo[0]);
@@ -181,7 +192,7 @@ export function SkillsView({ route }: { route: Extract<Route, { view: "skills" }
         </div>
       </SidePanel>
       {creating || selected ? (
-        <SkillEditor key={selected?.id ?? "new"} skill={creating ? null : selected} />
+        <SkillEditor key={selected?.id ?? "new"} skill={creating ? null : selected} cancelSave={cancelEditorSave} />
       ) : route.skillId || !skills.loaded || unreadable ? null : (
         <SkillsWelcome skills={list} agents={agents} onNew={startNew} onIdea={startFrom} />
       )}
@@ -233,34 +244,49 @@ function SkillsWelcome({ skills, agents, onNew, onIdea }: { skills: Skill[]; age
   );
 }
 
-function SkillEditor({ skill }: { skill: Skill | null }) {
+/** Name and description count as changed the way the core keeps them (trimmed), so a stray space doesn't keep an autosave going. */
+const SKILL_RULES: EditRules<SkillFields> = {
+  name: (value, saved) => value.trim() !== saved,
+  description: (value, saved) => value.trim() !== saved,
+  body: (value, saved) => value.trim() !== saved,
+};
+
+/**
+ * As `skills.save` takes it. A new skill sends everything; one that exists sends its name (the core
+ * always asks for it) and, of the rest, only what was changed, so an edit made elsewhere meanwhile stays.
+ */
+export function skillInput(id: string | undefined, fields: SkillFields, changed: Partial<SkillFields>): SkillInput {
+  if (!id) return { name: fields.name.trim(), description: fields.description, body: fields.body };
+  return { ...changed, id, name: fields.name.trim() };
+}
+
+function SkillEditor({ skill, cancelSave }: { skill: Skill | null; cancelSave: { current: () => void } }) {
   const t = useT();
   const { go } = useNav();
   const { push } = useToast();
   const deleted = useDeleted();
   const agents = useAgents().data ?? [];
-  const [form, setForm] = useDraftState(skill ? `skill:${skill.id}` : NEW_SKILL_DRAFT, {
-    name: skill?.name ?? "",
-    description: skill?.description ?? "",
-    body: skill?.body ?? TEMPLATE,
-  });
-  const { name, description, body } = form;
-  const setName = (next: string) => setForm((prev) => ({ ...prev, name: next }));
-  const setDescription = (next: string) => setForm((prev) => ({ ...prev, description: next }));
-  const setBody = (next: string) => setForm((prev) => ({ ...prev, body: next }));
-  // Compared as the core keeps them (trimmed), so a stray space doesn't keep an autosave going.
-  const dirty = !skill || name.trim() !== skill.name || description.trim() !== skill.description || body.trim() !== skill.body;
+  // Only what is changed is held, over the skill as it is now (see useDraftEdits).
+  const form = useDraftEdits<SkillFields>(skill ? `skill:${skill.id}` : NEW_SKILL_DRAFT, skill ? { name: skill.name, description: skill.description, body: skill.body } : BLANK_SKILL, SKILL_RULES);
+  const { name, description, body } = form.fields;
+  const setName = (next: string) => form.set({ name: next });
+  const setDescription = (next: string) => form.set({ description: next });
+  const setBody = (next: string) => form.set({ body: next });
+  const dirty = !skill || form.dirty;
+  // A change left from an earlier visit waits for Save: the skill may have changed since.
+  const restored = Boolean(skill) && form.restored;
 
   const [save, saving] = useAction(async () => {
-    const saved = await call("skills.save", { id: skill?.id, name: name.trim(), description, body });
+    const saved = await call("skills.save", skillInput(skill?.id, form.fields, form.changed));
     if (!skill) {
       push("success", t("skills.created"), t("skills.savedBody"));
       forgetDraft(NEW_SKILL_DRAFT);
       go({ view: "skills", skillId: saved.id });
-    }
+    } else form.saved();
   }, t("skills.saveFailed"));
   // An existing skill saves itself as you edit; a new one is made by Create.
-  const cancelAutosave = useAutosave(form, Boolean(skill) && dirty, Boolean(name.trim()) && !saving, () => void save());
+  const cancelAutosave = useAutosave(form.fields, Boolean(skill) && dirty, Boolean(name.trim()) && !saving && !restored, () => void save());
+  cancelSave.current = cancelAutosave;
   useSaveShortcut(() => void save(), !skill && Boolean(name.trim()) && !saving);
   const [remove, removing] = useAction(async () => {
     if (!skill) return;
@@ -305,6 +331,14 @@ function SkillEditor({ skill }: { skill: Skill | null }) {
         )}
       </div>
       <div className="page-body skill-page">
+        {restored && (
+          <div style={{ maxWidth: 1180, margin: "0 auto 14px" }}>
+            <RestoredNote text={t("skills.restoredNote")} saving={saving} canSave={Boolean(name.trim()) && !saving} onSave={() => {
+              form.keep();
+              void save();
+            }} onDiscard={form.discard} />
+          </div>
+        )}
         {/* The text on the left, who has it on the right; in a narrow window, who has it comes first. */}
         <div className={skill ? "skill-columns" : "vstack page-narrow"} style={skill ? undefined : { gap: 14 }}>
           <div className="form-grid skill-fields">
