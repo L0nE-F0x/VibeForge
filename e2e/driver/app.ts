@@ -1,6 +1,7 @@
 // Starts the built VibeForge for an end-to-end test and drives it the way a person would: with its
-// own scratch config, data, home and Electron profile, stand-in CLIs on a scratch PATH, no network,
-// and a fixed window size, time zone and language. See CONTRIBUTING.md ("End-to-end tests").
+// own scratch config, data, home, runtime folder and Electron profile, stand-in CLIs on a scratch
+// PATH that holds none of the machine's coding CLIs (system-path.ts), no network, no desktop, and a
+// fixed window size, time zone and language. See CONTRIBUTING.md ("End-to-end tests").
 //
 //   const app = await launchApp({ standins: { claude: { plans: [...] } } });
 //   await app.go("Viby");
@@ -19,6 +20,7 @@ import type { Readable, Writable } from "node:stream";
 import { expect, onTestFinished, type TestContext } from "vitest";
 import { type CdpEvent, evaluated, InspectorCdp, PipeCdp } from "./cdp.js";
 import { needsNoSandbox, shortTmp } from "../../scripts/test-electron.mjs";
+import { SESSION_TRIPWIRES, systemBin } from "./system-path.js";
 
 export const ROOT = path.resolve(import.meta.dirname, "..", "..");
 const ELECTRON = path.join(ROOT, "node_modules", "electron", "dist", "electron");
@@ -34,8 +36,12 @@ const GIT_IDENTITY = {
   GIT_AUTHOR_DATE: "2026-01-01T12:00:00Z",
   GIT_COMMITTER_DATE: "2026-01-01T12:00:00Z",
 };
-/** What the person's own environment may hand the app: a display and a runtime folder, nothing of theirs. */
-const PASSED_THROUGH = ["DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR", "TMPDIR", "CI", "GITHUB_ACTIONS"];
+/** What the person's own environment may hand the app: nothing of theirs. */
+const PASSED_THROUGH = ["TMPDIR", "CI", "GITHUB_ACTIONS"];
+/** And with a window on their screen (E2E_HEADLESS=0), the display it opens on. */
+const PASSED_THROUGH_WINDOWED = ["DISPLAY", "XAUTHORITY"];
+/** What makes a scenario's env a desktop session: it then gets {@link SESSION_TRIPWIRES}. */
+const SESSION_ENV = ["HYPRLAND_INSTANCE_SIGNATURE", "WAYLAND_DISPLAY", "DISPLAY", "SWAYSOCK"];
 
 export type Plan = { match?: string; structured: { say: string; steps: unknown[]; [key: string]: unknown } };
 export type Turn = { match?: string; say?: string[]; files?: Record<string, string>; gate?: string; /** Draw a spinner while it waits at the gate, so it counts as working. */ busy?: boolean; after?: string[]; exit?: number; /** Wait at its prompt after the turn instead of exiting. */ stay?: boolean; /** Ms between `after` lines. */ pace?: number };
@@ -67,6 +73,12 @@ export type Paths = {
   data: string;
   profile: string;
   bin: string;
+  /** Links to the machine's own programs, minus its coding CLIs and desktop tools (system-path.ts). */
+  system: string;
+  /** XDG_RUNTIME_DIR: short, as sockets go there, and the person's own is never handed over. */
+  runtime: string;
+  /** SHELL: bash without the system's profile (see launchApp). */
+  shell: string;
   standins: string;
   evidence: string;
 };
@@ -110,7 +122,10 @@ const FIND = `(spec) => {
   const scope = spec.within ? document.querySelector(spec.within) : document;
   if (!scope) return null;
   const want = spec.name;
-  const said = (el) => [el.getAttribute("aria-label"), (el.innerText ?? el.textContent ?? "").replace(/\\s+/g, " ").trim(), el.getAttribute("title"), el.getAttribute("placeholder")].filter(Boolean);
+  const squash = (text) => (text ?? "").replace(/\\s+/g, " ").trim();
+  // The name a screen reader gives it: aria-label, the elements aria-labelledby points at, a <label for>, its text, title or placeholder.
+  const labelledBy = (el) => (el.getAttribute("aria-labelledby") ?? "").split(/\\s+/).filter(Boolean).map((id) => squash(document.getElementById(id)?.textContent)).join(" ");
+  const said = (el) => [el.getAttribute("aria-label"), labelledBy(el), ...[...(el.labels ?? [])].map((label) => squash(label.textContent)), squash(el.innerText ?? el.textContent), el.getAttribute("title"), el.getAttribute("placeholder")].filter(Boolean);
   const fits = (text) => (typeof want === "string" ? text === want : new RegExp(want.source, want.flags).test(text));
   const shown = (el) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== "hidden";
   return [...scope.querySelectorAll(selector)].find((el) => shown(el) && !el.disabled && el.getAttribute("aria-disabled") !== "true" && said(el).some(fits)) ?? null;
@@ -179,7 +194,7 @@ export class App {
     if (needsNoSandbox()) args.push("--no-sandbox");
     if (headless) args.push("--ozone-platform=headless");
     const env: NodeJS.ProcessEnv = {};
-    for (const key of PASSED_THROUGH) if (process.env[key] !== undefined) env[key] = process.env[key];
+    for (const key of [...PASSED_THROUGH, ...(headless ? [] : PASSED_THROUGH_WINDOWED)]) if (process.env[key] !== undefined) env[key] = process.env[key];
     // Chromium's lock socket lives in TMPDIR: a long one stops the app at start.
     if (env.TMPDIR) env.TMPDIR = shortTmp(env.TMPDIR);
     Object.assign(env, {
@@ -188,14 +203,17 @@ export class App {
       XDG_DATA_HOME: path.join(paths.root, "xdg-data"),
       XDG_CACHE_HOME: path.join(paths.root, "xdg-cache"),
       XDG_STATE_HOME: path.join(paths.root, "xdg-state"),
-      // The stand-ins first; then Node (the terminal host runs on it) and the system, and nothing
-      // from the person's home, where their real CLIs live.
-      PATH: [paths.bin, path.dirname(process.execPath), "/usr/local/bin", "/usr/bin", "/bin"].join(path.delimiter),
+      XDG_RUNTIME_DIR: paths.runtime,
+      // The stand-ins first; then the system's programs without its coding CLIs or desktop tools,
+      // and Node, and nothing from the person's home, where their real CLIs live.
+      PATH: [paths.bin, paths.system].join(path.delimiter),
       VIBEFORGE_CONFIG: paths.config,
       VIBEFORGE_DATA: paths.data,
       VIBEFORGE_DEBUG: "pipe",
-      VIBEFORGE_NODE: process.execPath,
-      SHELL: "/bin/bash",
+      // The terminal host runs on Electron's own Node, as it does for everyone. E2E_HOST_NODE=1 puts
+      // it on the Node running the tests instead (or E2E_HOST_NODE=/path/to/node on that one).
+      ...hostNode(),
+      SHELL: paths.shell,
       TERM: "xterm-256color",
       TZ: "UTC",
       LANG: "C.UTF-8",
@@ -369,6 +387,19 @@ export class App {
 
   /** Click what a person would call by this name, with the mouse, where it is drawn. */
   async click(spec: Spec, { timeoutMs = 10_000 }: { timeoutMs?: number } = {}): Promise<void> {
+    await this.press(spec, timeoutMs);
+    if (spec.role !== "textbox") return;
+    // A box clicked a moment after the view changed (a tab switched, a terminal let go) now and then
+    // ends with nothing focused, about one run in eight: no caret, so a person clicks again. So does this.
+    const focused = `(() => { const el = (${FIND})(${specJson(spec)}); return Boolean(el && (document.activeElement === el || el.contains(document.activeElement))); })()`;
+    for (let attempt = 0; attempt < 3 && !(await this.eval<boolean>(focused)); attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      if (!(await this.eval<boolean>(focused))) await this.press(spec, timeoutMs);
+    }
+  }
+
+  /** One press and release of the mouse at the middle of the control, once it is on screen and not covered. */
+  private async press(spec: Spec, timeoutMs: number): Promise<void> {
     const label = `${spec.role ?? "control"} "${String(spec.name)}"${spec.within ? ` in ${spec.within}` : ""}`;
     const point = await this.waitFor(
       `(() => {
@@ -572,6 +603,13 @@ export class App {
   }
 }
 
+/** VIBEFORGE_NODE for the app, when E2E_HOST_NODE asks for a Node other than Electron's own. */
+function hostNode(): { VIBEFORGE_NODE?: string } {
+  const wanted = process.env.E2E_HOST_NODE;
+  if (!wanted || wanted === "0") return {};
+  return { VIBEFORGE_NODE: wanted === "1" ? process.execPath : wanted };
+}
+
 function testName(context?: TestContext): string {
   const name = context?.task.name ?? expect.getState().currentTestName ?? "app";
   return slug(name);
@@ -590,6 +628,9 @@ export async function launchApp(opts: LaunchOptions = {}, context?: TestContext)
   }
   fs.mkdirSync(OUT, { recursive: true });
   const root = fs.mkdtempSync(path.join(OUT, `${testName(context)}-`));
+  // Outside the scenario's folder, which is kept and uploaded when it fails: the links would bring
+  // the machine's programs along, and a socket's path has to stay short.
+  const scratch = fs.mkdtempSync(path.join(shortTmp(os.tmpdir()), "vfe-"));
   const paths: Paths = {
     root,
     home: path.join(root, "home"),
@@ -597,12 +638,33 @@ export async function launchApp(opts: LaunchOptions = {}, context?: TestContext)
     data: path.join(root, "data"),
     profile: path.join(root, "profile"),
     bin: path.join(root, "bin"),
+    system: systemBin(path.join(scratch, "bin")),
+    runtime: path.join(scratch, "run"),
+    shell: path.join(scratch, "shell", "bash"),
     standins: path.join(root, "standins"),
     evidence: path.join(root, "evidence"),
   };
+  fs.mkdirSync(paths.runtime, { mode: 0o700 });
+  // At start the app asks $SHELL, as a login shell, for its PATH and puts that first, so CLIs
+  // installed through mise are found. Arch's /etc/profile would put /usr/bin back that way, coding
+  // CLIs and all: the app's login shell here is bash without the system's profile or the scratch
+  // home's. Terminals start /bin/bash itself (defaultShell), profile and all.
+  fs.mkdirSync(path.dirname(paths.shell));
+  fs.writeFileSync(paths.shell, `#!/bin/sh\nexec /bin/bash --noprofile --norc "$@"\n`, { mode: 0o755 });
   for (const dir of [paths.home, paths.config, paths.bin, paths.standins]) fs.mkdirSync(dir, { recursive: true });
-  // The same short prompt everywhere, without the machine's user or host name.
-  fs.writeFileSync(path.join(paths.home, ".bash_profile"), "PS1='e2e:\\W\\$ '\n");
+  // The same short prompt everywhere, without the machine's user or host name. And the PATH the app
+  // gave the terminal, without the system folders Arch's /etc/profile adds back (coding CLIs and
+  // all): the app's PATH already holds their other programs.
+  fs.writeFileSync(
+    path.join(paths.home, ".bash_profile"),
+    [
+      "PS1='e2e:\\W\\$ '",
+      "e2e_path=; e2e_sep=; IFS=:",
+      'for e2e_part in $PATH; do case "$e2e_part" in /usr/local/sbin | /usr/local/bin | /usr/sbin | /usr/bin | /sbin | /bin) ;; *) e2e_path="$e2e_path$e2e_sep$e2e_part"; e2e_sep=: ;; esac; done',
+      'unset IFS; PATH="$e2e_path"; unset e2e_path e2e_sep e2e_part',
+      "",
+    ].join("\n"),
+  );
   fs.writeFileSync(path.join(paths.home, ".gitconfig"), "[user]\n\tname = E2E Tester\n\temail = e2e@example.invalid\n[init]\n\tdefaultBranch = main\n[commit]\n\tgpgsign = false\n");
   fs.writeFileSync(path.join(paths.config, "settings.json"), JSON.stringify({ ...QUIET, language: opts.language ?? "en", ...opts.settings }, null, 2));
   if (opts.engines) fs.writeFileSync(path.join(paths.config, "engines.json"), JSON.stringify({ engines: opts.engines }, null, 2));
@@ -617,6 +679,14 @@ export async function launchApp(opts: LaunchOptions = {}, context?: TestContext)
     const quote = (text: string) => `'${text.replace(/'/g, `'\\''`)}'`;
     fs.writeFileSync(path.join(paths.bin, name), `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(path.join(scripts, `${name}.cjs`))} ${quote(name)} ${quote(paths.standins)} "$@"\n`, { mode: 0o755 });
   }
+  // A scenario that plays a desktop session: every way out to a real one fails and is written
+  // down, unless the scenario brings its own stand-in for it (its programs, just below).
+  if (SESSION_ENV.some((key) => opts.env?.[key])) {
+    const tripped = path.join(paths.root, "desktop-tripwires.log");
+    for (const name of SESSION_TRIPWIRES) {
+      fs.writeFileSync(path.join(paths.bin, name), `#!/bin/sh\necho "$(basename "$0") $*" >> '${tripped}'\nexit 1\n`, { mode: 0o755 });
+    }
+  }
   for (const [name, script] of Object.entries(opts.programs ?? {})) {
     fs.writeFileSync(path.join(paths.bin, name), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
   }
@@ -626,6 +696,7 @@ export async function launchApp(opts: LaunchOptions = {}, context?: TestContext)
     failed = task.result?.state === "fail";
     if (failed) await app.evidence(`the test failed: ${task.result?.errors?.map((error) => error.message).join("\n") ?? ""}`);
     await app.stop();
+    fs.rmSync(scratch, { recursive: true, force: true });
     if (!failed && process.env.E2E_KEEP !== "1") fs.rmSync(root, { recursive: true, force: true });
     else fs.rmSync(path.join(root, "profile"), { recursive: true, force: true });
   });

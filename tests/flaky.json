@@ -12,7 +12,7 @@
       "file": "e2e/runs.e2e.ts",
       "test": "a CLI that floods its terminal and exits keeps its last line on screen and in the transcript",
       "node": "22",
-      "reason": "The same Node 22 libuv end-of-output loss as the pty host test above, seen from the window: run end to end, it hasn't yet had a CI run on Node 22",
+      "reason": "The same Node 22 libuv end-of-output loss as the pty host test above, seen from the window. CI's e2e job runs on Node 22, and until the 2026-12-20 audit fixes the e2e app's terminal host ran on that Node (VIBEFORGE_NODE), so this did run on libuv 1.51 there. The host now runs on Electron's own Node, as shipped (E2E_HOST_NODE=1 puts it back on the runner's), so that cause no longer applies: take the entry off once the weekly report shows two clean weeks",
       "link": "https://github.com/L0nE-F0x/VibeForge/pull/137"
     }
   ]

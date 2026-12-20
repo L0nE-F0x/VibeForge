@@ -27,10 +27,11 @@ env:
 # weekly report (flaky-report.yml) reads. When something fails, its evidence is uploaded too: the
 # smoke test's screenshot, page and logs, and each failed end-to-end scenario's folder.
 jobs:
-  # The terminal host and the build run on each person's own Node, so the tests run on every line
-  # they may have: 22, 24, and 26 (the current LTS) with the coverage floors (vitest.config.mts),
-  # which were measured there. Node 20.19, which the installer still accepts, is past its end of
-  # life, and vitest 5 doesn't run on it. The two real Syncthings of sync-e2e take about a minute
+  # A build from source runs on each person's own Node, so the tests run on every line it may be:
+  # 22, 24, and 26 (the current LTS) with the coverage floors (vitest.config.mts), which were
+  # measured there. Nothing older: package.json's engines and the installer's source build need
+  # 22.12 or later, and Node 20 is past its end of life. (A ready-made install needs no Node: its
+  # terminal host runs on Electron's own.) The two real Syncthings of sync-e2e take about a minute
   # and a half, so they run once, in the next job, instead of on every version.
   test-node:
     name: test (Node ${{ matrix.node }})
@@ -150,6 +151,35 @@ jobs:
             echo "::error::Install scripts not approved in package.json's allowScripts: $pending. Review them, then run npm approve-scripts."
             exit 1
           fi
+
+  # The Android widget's unit tests (android-widget/app/src/test: the pairing link, which
+  # addresses it accepts, which apps may open the phone page), on the JVM: no emulator or device. Every pull request runs
+  # them, so a change there is never first tried on a phone. The SDK platform comes with the
+  # ubuntu-24.04 image; sdkmanager adds it if a newer image doesn't have it.
+  widget:
+    name: widget
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Android SDK platform 35
+        run: |
+          if [ ! -d "$ANDROID_HOME/platforms/android-35" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-35" >/dev/null
+          fi
+      # Gradle as used locally; the repository has no wrapper.
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with:
+          gradle-version: 8.11.1
+      - name: The widget's unit tests
+        working-directory: android-widget
+        run: gradle testDebugUnitTest --no-daemon -Pkotlin.compiler.execution.strategy=in-process
 
   typecheck:
     name: typecheck
