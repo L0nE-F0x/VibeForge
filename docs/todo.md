@@ -1,6 +1,12 @@
 # To do
 
-What's next. What shipped is in `CHANGELOG.md` (3.44.0, 2026-12-20, is the latest release), and what has been verified, and how, is in `status.md`.
+What's next. What shipped is in `CHANGELOG.md` (3.45.0, 2026-12-20, is the latest release), and what has been verified, and how, is in `status.md`.
+
+## Shipped in 3.45.0
+
+- [x] Opt-in **Allow full Viby self-control** in **Settings → Viby** (off by default, Step-Up gated, high security posture risk, reset by **Emergency Lockdown**, Viby can only disable it).
+- [x] First-class Antigravity CLI 1.5.32 **Orchestrator mode** (separate **Planner** and **Executor** models and effort levels) on saved **Agents**, in **Code** and **Chat**, in **Runs**, and in **Viby** (including pre-launch editing).
+- [x] Skydive-style Omarchy computer use: persistent Wayland virtual pointer pooling, spatial diff feedback, desktop OCR `[#N]` indexing, full-res region `zoom`, `switch-workspace`, `wait-for`, `scroll` with `until=label:`, `wl-copy` auto-paste with clipboard restore, **Action pace**, **Pause when you move the mouse**, **Highlight actions on screen**, double-<kbd>Esc</kbd> stop pill, local multimodal vision with text-only fallback, Browser Dock/app look-ahead, up to 10 inspect rounds, and one-shot autonomous recovery.
 
 ## Shipped in 3.44.0
 
@@ -61,7 +67,7 @@ From an independent audit of 3.43.0 on 2026-12-20; the CHANGELOG's 3.44.0 sectio
   - **Speaking up, the rest.** Session-log reply watching covers Claude Code, Codex, Grok Build, Kimi Code, Copilot CLI, and OpenCode, preferring prompt-matched sessions when several run in the same folder. Other CLIs (Cursor Agent, Antigravity, etc.) get a completion word after 20 s of work or via `inspect` reading their screen.
   - **Quicker answers, the rest.** 3.9.0 keeps Claude Code running between turns (for two minutes after the last); Grok Build, Codex and Antigravity CLI still start for each turn.
 - [ ] **Local AI over Google Colab + Pi harness** (founder, 2026-12-08; full plan in `docs/local-ai-colab-plan.md`). Add **Pi** as a 4th Local AI coding harness (alongside OpenCode, Claude Code and Codex), fix remote-server polish gaps (raise non-loopback `probeLocalServer` timeout for Tailscale DERP / tunneled servers and parse vLLM's `max_model_len`), ship a ready-to-upload Google Colab `.ipynb` notebook (Tailscale userspace networking + `tailscale serve` with Ollama / vLLM for Google AI Ultra CCUs), and decide whether optional keyring-sealed Bearer token auth is needed beyond Tailscale.
-- [ ] **Viby as quick on the desktop as OpenAI's live computer use** (founder, 2026-12-18). Steps 1 and 2 shipped in 3.42.0 (looking first, and saying what changed after acting). Unreleased adds persistent Wayland virtual pointer pooling, spatial diff boxes, desktop OCR `[#N]` indexing, full-res region `zoom`, `switch-workspace`, `wait-for`, `scroll until=label:`, `wl-copy` auto-paste with clipboard restore, pace/mouse-override/highlight settings, double-<kbd>Esc</kbd> stop pill, local multimodal vision with text-only fallback, Browser Dock/app look-ahead, and one-shot recovery. Next: verify those on a real physical Hyprland desktop, watch windows continuously a few times a second in memory, and give hidden Qt windows (such as OBS) another signal beyond frames.
+- [ ] **Viby as quick on the desktop as OpenAI's live computer use** (founder, 2026-12-18). Steps 1 and 2 shipped in 3.42.0 (looking first, and saying what changed after acting). 3.45.0 adds persistent Wayland virtual pointer pooling, spatial diff boxes, desktop OCR `[#N]` indexing, full-res region `zoom`, `switch-workspace`, `wait-for`, `scroll until=label:`, `wl-copy` auto-paste with clipboard restore, pace/mouse-override/highlight settings, double-<kbd>Esc</kbd> stop pill, local multimodal vision with text-only fallback, Browser Dock/app look-ahead, and one-shot recovery. Next: verify those on a real physical Hyprland desktop, watch windows continuously a few times a second in memory, and give hidden Qt windows (such as OBS) another signal beyond frames.
 - [ ] **Muse as a planner**, later (founder, 2026-11-07).
 - [ ] **Maybe later:** the desktop voice key (Super+Alt+V) straight to Viby, and a per-workspace strip in Code (the Running list in Viby covers Stop all for now).
 

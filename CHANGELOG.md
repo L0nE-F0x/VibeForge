@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+## [3.45.0] - 2026-12-20
+
 ### Added
 
 - **Opt-in full Viby self-control.** A new switch in **Settings → Viby**, **Allow full Viby self-control**, is off by default and requires your Step-Up passcode when Step-Up Auth is on. Turning it on lets Viby edit its own settings (including switching its planner to Antigravity), change **Computer use** switches and preferences, update **Security & privacy** settings (passcodes, pairing tokens, keyring secrets and audit deletion stay user-only), change **Remote screen**, and click or type anywhere in VibeForge's own window. Security posture reports high risk while it is on, and **Emergency Lockdown** resets it back to off. Viby can turn it off for you, never on.
@@ -2098,7 +2100,8 @@ curl -fsSL https://vibe-forge.net/install | bash
 
 The installer now installs the newest release rather than the latest commit.
 
-[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.44.0...HEAD
+[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.45.0...HEAD
+[3.45.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.45.0
 [3.44.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.44.0
 [3.43.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.43.0
 [3.42.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.42.0
