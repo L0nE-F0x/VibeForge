@@ -8,6 +8,17 @@ Every change runs `npm test` (2,700+ tests, including the real PTY host driven w
 
 **CLI coordination in 3.35.0.** A real terminal and control socket in the isolated build ran `vibeforge viby status` and two `ask` commands during one run. A stand-in planner drafted an answer, the desktop edited and sent it, then Viby answered the follow-up automatically. The service tests cover an existing CLI receiving a queued message, concurrent callers, cancellation, approval modes, offline restrictions, stale drafts, limits and the phone view. Both tours and the full question and reply scenario passed in all seven languages. The website card fit widths of 320, 390 and 1440 pixels. [Status timings](viby-performance.md#cli-progress-reports-on-omarchy-2026-12-16) include launcher startup and the authenticated socket round trip. Local mock endpoints exercised the installed Claude Code and Codex argument restrictions with scratch profiles. The Codex check found that global instructions survive its config switch, so those profiles use manual replies. No signed-in model or live phone participated.
 
+## Fixes from the 2026-12-20 audit (not yet released)
+
+These are the fixes listed under Unreleased in the changelog. They were checked in this worktree with stand-in CLIs, a stand-in Hyprland, scratch profiles and no display, session bus or real Hyprland socket. The test run had memory caps.
+
+- **Checks:** the full suite passed: 3,096 tests in 249 files, including the two-Syncthing scenario, with the coverage floors held. The typecheck, lint, build and headless smoke test passed. All 52 end-to-end scenarios in 29 files passed.
+- **New scenarios:** [viby-off-limits](../e2e/viby-off-limits.e2e.ts), [security-switches](../e2e/security-switches.e2e.ts) (including **Pairing codes expire after 5 minutes** and **Pair another device**), [task-copy-safety](../e2e/task-copy-safety.e2e.ts), [routine-draft](../e2e/routine-draft.e2e.ts), [routine-state-unreadable](../e2e/routine-state-unreadable.e2e.ts), [dictation-resilience](../e2e/dictation-resilience.e2e.ts) and [test-isolation](../e2e/test-isolation.e2e.ts). The last one shows that a scenario's app only finds its stand-in CLIs and has no display or Hyprland socket.
+- **OBS keys:** a window is now pinned to the one Viby planned for. In the [OBS scenario](../e2e/viby-desktop-keys.e2e.ts), numpad 1 still reaches OBS by its window address while the game stays in front.
+- **Phone widget:** its 14 unit tests passed, including the ones that refuse plain `http` away from this machine and never hand the page to an app that isn't its web app. It wasn't installed on a phone.
+- **Not checked:** a real desktop and GPU, real coding CLIs, a real phone, and the founder's own use.
+- **Test driver:** a click on a text box straight after a tab change sometimes left nothing focused, about one run in eight. The driver now clicks again, as a person would.
+
 ## Long dictation in 3.43.0
 
 The founder's log showed dictations stopping at the 3-minute limit four times in two days, at 179.3 to 180.0 s. For a test, Piper's en_GB Alba voice read 2,063 words of the README: 12.6 minutes of speech. The share of words wrong, by piece length, outside the app:
@@ -93,6 +104,9 @@ Manual checks covered first launch, quiet and busy Home, one and twenty routines
 - Local AI with Codex requires a server that implements OpenAI `/v1/responses` (current Ollama, LM Studio, or recent `llama.cpp`); older servers or proxies that only serve `/v1/chat/completions` work with OpenCode or Claude Code instead.
 - Local models with small default context windows (such as Ollama's 4K default) can silently truncate the start of Viby's rules or long agent preambles; VibeForge warns in Settings → Local AI and Viby when a server reports too small a context window.
 - Allowed folders are a policy in the prompt, not a sandbox.
+- The smoke test and the end-to-end scenarios run headless, so what depends on a real GPU and compositor (WebGL terminals, the tray hiding and showing the window under Hyprland) is only checked by hand. Check it on the real desktop with an isolated profile after each Electron update.
+- Dictated text still goes to the clipboard in full when it can't be typed, and nothing outside the window shows that dictation is on.
+- Apply runs even while a coding CLI is working in the same folder. Each file is checked again right before it's written, and one that changed is left alone and named.
 - A first prompt passed on a CLI's command line can be read by other user accounts on the same computer (`ps`, `/proc`) while that CLI runs.
 - No token counts from Cursor Agent or Crush: neither keeps per-call counts that can be added up.
 - Turning the tray off applies from the next start. Electron names every tray item `chrome_status_icon_1`, so a pin can also catch another Electron app's icon.

@@ -6,6 +6,70 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+### Added
+
+- **Pairing codes can expire.** A new switch in **Settings → Security & privacy**, **Pairing codes expire after 5 minutes**, is off by default. When it's on, a new phone or desktop can pair only within 5 minutes of the code being made, and **Settings → Phone & remote** counts the time down. **Pair another device** gives the same code 5 more minutes without signing anyone out. Devices already paired stay paired. With Step-Up Auth on, turning it off asks for your passcode.
+
+### Changed
+
+- **Typed commands sent with Enter, Ctrl+C, and answers to a CLI's approval prompt wait for Go.** Typed text that would run as a command is checked like one. Keys and text for a game, OBS or another window without a terminal, and for the Browser Dock, still go at once.
+- **"Mhm", "okay" or "sounds good" no longer approve a risky plan.** They still run a plan that only looks; for anything risky, say "go" or press Go.
+- **What Viby read on a page or screen keeps counting for the whole conversation**, so text it read can't later be typed or sent as if you'd said it.
+- **Starting a task another CLI handed out, or a start prompt beginning with / or !, waits for Go.**
+
+### Fixed
+
+- **Viby's computer use can't press VibeForge's own controls**: Settings, Apply and Discard, confirmations, terminals and its own box. Before, a planner could click Never ask in Settings without asking, under Ask only for risky actions. Now such a step waits for Go and is refused even then, in every approval level.
+- **Stop now ends a plan that's being carried out**, skipping the steps left.
+- **A step chained after a CLI runs only if that CLI finished cleanly**; one that crashed or was stopped skips the rest, and says why.
+- **A step aimed at a desktop window names the window on its card**, and stops if that window has gone or another came to the front. A short name must match a whole word: "obs" no longer means a page called "Jobs at Acme".
+- **A folder counts as a git project for a copy only once it has a commit**; a step that can't make its copy stops instead of working in the folder.
+- **Apply never deletes or moves your uncommitted work.** When a copy renamed a folder, or put a folder where you had a file, Apply used to remove your unsaved changes there and still say they were kept. Now it leaves your file where it is and names it, and the copy stays.
+- **Applying only some files carries edits into files you renamed** since the copy started, instead of dropping them.
+- **A file you save while Apply runs is left as you saved it.** Apply checks each file right before writing it; one that changed is named and the copy stays.
+- **Apply and Put files back write each file whole or not at all**, so a crash or a full disk can't leave half a file.
+- **Bringing a copy's work in by fast-forward never overwrites a file git ignores.**
+- **A file name that isn't valid text is left alone and named** instead of being written under a different name.
+- **VibeForge no longer forgets your own worktrees on a drive that's unplugged.** It only tidies registrations inside its own folders.
+- **Undo after Discard keeps the old copy's files** when the task or routine has run again since, beside the new copy, and says where.
+- **A copy stays when it holds files that copy setup brought along and the agent then edited**, so that work isn't thrown away.
+- **Apply and Discard can't run at the same time as each other, or while the CLI is still starting.**
+- **Routines no longer run twice, or come back after being paused or deleted** while a check was underway. Pressing Run now twice starts one run.
+- **If routine-state.json or Sync's state.json can't be read, VibeForge says so and saves nothing over it**, instead of treating it as empty and losing every routine's history.
+- **Sync no longer carries git settings that could send git to another folder.** A synced repository that has one is still synced, but VibeForge runs no git in it and says so.
+- **An agent's folders keep the order you gave them** through Sync.
+- **Saving keeps settings from a newer VibeForge** in engines.json, chats, reactions and reminders.
+- **Viby never deletes a saved conversation it can't read** when it trims old ones.
+- **Strict Offline turns the phone page off completely**: nothing listens, Remote screen and phone calls end, and Settings → Phone & remote says so. It used to keep answering on the network.
+- **You get a notification when a new phone or desktop pairs.** At most 20 stay paired; the oldest is signed out first.
+- **With Step-Up Auth on, the passcode is also asked** before Streamer Mode, a Browser Dock guard or hiding notifications while locked is turned off, or the control socket is opened up again.
+- **Streamer Mode also covers desktop notifications and the tray menu**, hiding secrets, paths, tailnet names and private addresses there.
+- **Secret scrubbing finds secrets that have terminal colour codes inside them.**
+- **Viby's web access refuses local addresses in every IPv6 spelling**, and a redirect from your SearXNG to another local address. Local AI no longer follows redirects.
+- **Phone pairing is harder to flood**, and a pairing request that sends its body too slowly is cut off.
+- **Editing a routine, an agent or a skill saves only what you changed**, so a routine paused in the meantime stays paused when you save. An editor reopened with changes you never saved says so, with Save and Discard.
+- **Deleting skills while one is open no longer brings it back** as a copy.
+- **Streamer Mode also hides details on the Tasks page and board, in Run details, Viby's conversation, plan card and chips, copy notes, Apply messages and the Protected paths list.**
+- **An Undo or a problem is no longer pushed off screen by a burst of notes.** Notes wait while you point at them or focus them, and screen readers hear each one once. Confirming something destructive starts on Cancel.
+- **Controls in Settings, Agents, Ctrl+K and Remote have names for screen readers.** Numbers follow the app's language.
+- **The Cloud/Local switch, Ctrl+K's Local and New conversation, call buttons, hiding a rail view, finishing the tour and Test notification say when they fail**, instead of doing nothing.
+- **Run now is turned off while a routine is starting or running.**
+- **Viby's Stop shows while a plan runs**, and a step on something kept off limits says so plainly.
+- **The phone page never mixes old and new files after an update**, and the image remove button is bigger.
+- **Routine schedules read naturally in Japanese**, such as 平日 09:00 for weekdays at 9, instead of a word-for-word rendering.
+- **A run that was killed (out of memory, a crash) shows as failed**, with the failure sound and "ended by signal N", instead of as finished.
+- **A terminal keeps the end of a long line when you make it narrower.** The line the cursor was on used to lose its end.
+- **A pane opened just after its terminal ended shows its last output**, instead of an empty screen.
+- **A copy's first prompt arrives in its CLI as one paste**, instead of line by line.
+- **Dictation keeps what it heard when part of it can't be turned into text**, marks the gap with […] and offers Try again. The recording is kept in memory for an hour for that, never on disk.
+- **Cancel works while speech is being turned into text**, and a microphone that stops partway finishes the dictation and says so.
+- **Locking VibeForge stops a dictation that's being turned into text.** Reloading or a crash of the window no longer leaves the microphone recording.
+- **Quitting waits for Remote screen to stop**, and the terminal host stops by itself when VibeForge is gone instead of running on.
+- **Settings → Usage and activity says when plan limits are asked for**: at most every 3 minutes on its own, or every 20 seconds when you press Refresh.
+- **`vibeforge --purge-app` removes only a VibeForge install.** It now needs the installer's mark, or a VibeForge source checkout, and asks first before removing a git checkout when run from a terminal.
+- **The Arch package no longer depends on Node.js**; the ready-made build never needed it.
+- **The Android widget opens the phone page only in its installed web app**, never in another app that claims the computer's address, and connects only over https. An address saved with plain http is refused with a note to type the computer's Tailscale name. (Needs a new widget release to reach phones.)
+
 ## [3.43.0] - 2026-12-19
 
 ### Changed

@@ -2,6 +2,16 @@
 
 What's next. What shipped is in `CHANGELOG.md` (3.43.0, 2026-12-19, is the latest release), and what has been verified, and how, is in `status.md`.
 
+## Done, not yet released (2026-12-20 audit)
+
+From an independent audit of 3.43.0 on 2026-12-20; the CHANGELOG's Unreleased section says what changed for people.
+
+- [x] Apply keeps uncommitted work through folder renames and file/folder clashes, carries edits into renamed files, leaves a file saved during Apply alone, and writes each file whole.
+- [x] Viby's computer use can't press VibeForge's own controls; typed commands with Enter, Ctrl+C and answers to approval prompts wait for Go; "mhm" never approves a risky plan; Stop ends a running plan; `cat .e*` is classed risky up front.
+- [x] Routines don't run twice or come back after a pause; unreadable `routine-state.json` and Sync `state.json` are kept, not overwritten; Sync never carries `.git/commondir`.
+- [x] Strict Offline stops the phone page; new pairings notify; more switches ask for the Step-Up passcode; Streamer Mode covers notifications, the tray and the Tasks page; secret scrubbing sees colour codes; CodeQL and real AUR checksums.
+- [x] The release waits for the end-to-end suite; tests can't reach the real desktop or leave programs running.
+
 ## Shipped in 3.43.0
 
 - [x] Dictation runs for up to 15 minutes, on the desktop and the phone, heard in pieces cut at its pauses, and finishes by itself at the limit with a note (founder, 2026-12-18: it stopped at 2:59).
@@ -87,15 +97,10 @@ These work against fake CLIs, synthetic audio and the hidden test window. Nothin
 
 From the 2026-12-07 audit (everything else in it shipped in 3.25.0):
 
-- [ ] **The Android widget's link handler** trusts any non-browser app that claims the computer's address (`PwaLauncher.pickHandler`). Needs its own APK release.
+- [ ] **Release the Android widget** with the 2026-12-20 audit fixes (WebAPK-only links, https only). The code is done; phones get it with the next widget-v release.
 - [ ] **A run is credited with edits that arrived by Sync** while it ran, and putting its files back would take them too.
 - [ ] **Some tests still read the developer's own folders** through defaults: `~/Projects` (Viby's lookup), `~/AI` and `~/.lmstudio` (the Local AI card), `~/.codex/config.toml`.
-- [ ] **Viby's risk class for a command** still uses the old plain-mention check (`textReferencesProtectedPath`), so `cat .e*` is classed low-risk and then refused when it runs: safe, but the card could say so up front.
 - [ ] **Pooled tokens**: days merge by each machine's own local date, and the "waiting" note shows only when nobody is pooled yet.
-- [ ] **Secret scrubbing** doesn't see a key with colour codes inside it.
-- [ ] **Code scanning** (CodeQL) isn't set up on the repository, and the AUR package's checksums are still `SKIP`.
-
-- [ ] **File names that aren't UTF-8** still go through UTF-8 text when Apply lists what changed. Rare; their content is now carried byte for byte.
 
 ## Parked
 
