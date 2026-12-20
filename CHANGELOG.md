@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+## [3.44.0] - 2026-12-20
+
 ### Added
 
 - **Pairing codes can expire.** A new switch in **Settings → Security & privacy**, **Pairing codes expire after 5 minutes**, is off by default. When it's on, a new phone or desktop can pair only within 5 minutes of the code being made, and **Settings → Phone & remote** counts the time down. **Pair another device** gives the same code 5 more minutes without signing anyone out. Devices already paired stay paired. With Step-Up Auth on, turning it off asks for your passcode.
@@ -2078,7 +2080,8 @@ curl -fsSL https://vibe-forge.net/install | bash
 
 The installer now installs the newest release rather than the latest commit.
 
-[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.43.0...HEAD
+[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.44.0...HEAD
+[3.44.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.44.0
 [3.43.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.43.0
 [3.42.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.42.0
 [3.41.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.41.0

@@ -1,10 +1,10 @@
 # To do
 
-What's next. What shipped is in `CHANGELOG.md` (3.43.0, 2026-12-19, is the latest release), and what has been verified, and how, is in `status.md`.
+What's next. What shipped is in `CHANGELOG.md` (3.44.0, 2026-12-20, is the latest release), and what has been verified, and how, is in `status.md`.
 
-## Done, not yet released (2026-12-20 audit)
+## Shipped in 3.44.0
 
-From an independent audit of 3.43.0 on 2026-12-20; the CHANGELOG's Unreleased section says what changed for people.
+From an independent audit of 3.43.0 on 2026-12-20; the CHANGELOG's 3.44.0 section says what changed for people.
 
 - [x] Apply keeps uncommitted work through folder renames and file/folder clashes, carries edits into renamed files, leaves a file saved during Apply alone, and writes each file whole.
 - [x] Viby's computer use can't press VibeForge's own controls; typed commands with Enter, Ctrl+C and answers to approval prompts wait for Go; "mhm" never approves a risky plan; Stop ends a running plan; `cat .e*` is classed risky up front.
