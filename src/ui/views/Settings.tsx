@@ -231,13 +231,15 @@ export function SettingsView({ route }: { route: Extract<Route, { view: "setting
     setHere(id);
     if (!scroller) return;
     const content = layout.current;
-    let lastHeight = content?.offsetHeight ?? 0;
+    let lastTop = document.getElementById(sectionAnchor(id))?.offsetTop ?? 0;
     const observer =
       content && typeof ResizeObserver !== "undefined"
         ? new ResizeObserver(() => {
-            const nextHeight = content.offsetHeight;
-            if (nextHeight === lastHeight) return;
-            lastHeight = nextHeight;
+            const target = document.getElementById(sectionAnchor(id));
+            if (!target) return;
+            const nextTop = target.offsetTop;
+            if (nextTop === lastTop) return;
+            lastTop = nextTop;
             align("instant");
           })
         : null;
