@@ -62,6 +62,9 @@ export function Switcher({ onClose }: { onClose: () => void }) {
   const orchestrator = useOrchestrator().data;
   const themes = useThemes();
   const [pickTheme] = useAction(async (theme: string) => call("settings.save", { theme }), t("settings.saveFailed"));
+  const [setLocal] = useAction(async (active: boolean) => call("settings.save", { local: { active } }), t("settings.saveFailed"));
+  const [clearViby] = useAction(async () => call("orchestrator.clear"), t("orch.failed"));
+  const [pickThread] = useAction(async (id: string) => call("orchestrator.selectThread", id), t("orch.failed"));
   const [query, setQuery] = useState("");
   const words = useDebounced(query.trim(), 140);
   // One entry per text typed: not kept once the search moves on.
@@ -100,7 +103,7 @@ export function Switcher({ onClose }: { onClose: () => void }) {
         kind: "switcher.vibyThread",
         icon: MessagesSquare,
         act: () => {
-          void call("orchestrator.selectThread", thread.id);
+          void pickThread(thread.id);
           go({ view: "orchestrator" });
         },
       })),
@@ -133,7 +136,7 @@ export function Switcher({ onClose }: { onClose: () => void }) {
         act: () => go({ view: "settings", section: section.id }),
       })),
       { id: "shortcuts", title: t("shortcuts.title"), kind: "switcher.setting", icon: Keyboard, act: () => window.dispatchEvent(new Event(SHOW_SHORTCUTS_EVENT)) },
-      { id: "new:viby", title: t("switcher.newViby"), kind: "switcher.action", icon: Sparkles, act: () => { void call("orchestrator.clear"); go({ view: "orchestrator" }); } },
+      { id: "new:viby", title: t("switcher.newViby"), kind: "switcher.action", icon: Sparkles, act: () => { void clearViby(); go({ view: "orchestrator" }); } },
       ...(local?.enabled
         ? [
             !isLocalConfigured(local)
@@ -148,7 +151,7 @@ export function Switcher({ onClose }: { onClose: () => void }) {
                   }),
                   kind: "switcher.action" as const,
                   icon: local.active ? Cloud : Laptop,
-                  act: () => void call("settings.save", { local: { active: !local.active } }),
+                  act: () => void setLocal(!local.active),
                 },
           ]
         : []),
@@ -159,7 +162,7 @@ export function Switcher({ onClose }: { onClose: () => void }) {
       { id: `theme:${FOLLOW}`, title: `${t("switcher.theme")} · ${t("settings.followOmarchy")}`, sub: themes?.system?.name, kind: "switcher.theme", icon: Palette, act: () => void pickTheme(FOLLOW) },
       ...(themes?.themes ?? []).map((theme): Item => ({ id: `theme:${theme.id}`, title: `${t("switcher.theme")} · ${theme.name}`, kind: "switcher.theme", icon: Palette, act: () => void pickTheme(theme.id) })),
     ];
-  }, [agents, chats, workspaces, orchestrator?.threads, tasks, routines, skills, themes, rail, local, settings, engines, home, privacyOn, t, go, open, pickTheme]);
+  }, [agents, chats, workspaces, orchestrator?.threads, tasks, routines, skills, themes, rail, local, settings, engines, home, privacyOn, t, go, open, pickTheme, setLocal, clearViby, pickThread]);
 
   const shown = useMemo(() => {
     // Nothing typed: what you were just in comes first (recent chats, workspaces, agents, open
@@ -247,12 +250,13 @@ export function Switcher({ onClose }: { onClose: () => void }) {
             onChange={(event) => setQuery(event.target.value)}
             onKeyDown={onKey}
             role="combobox"
+            aria-label={t("switcher.title")}
             aria-expanded
             aria-controls="switcher-list"
             aria-activedescendant={listed[active] ? `switcher-${active}` : undefined}
           />
         </div>
-        <div className="switcher-list" id="switcher-list" role="listbox" ref={list}>
+        <div className="switcher-list" id="switcher-list" role="listbox" aria-label={t("switcher.title")} ref={list}>
           {listed.length === 0 && <div className="faint switcher-empty">{t("switcher.nothing")}</div>}
           {listed.map((item, index) => (
             <div

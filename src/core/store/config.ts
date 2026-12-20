@@ -234,6 +234,24 @@ function carryWorkspaces(file: WorkspaceFile, raw: unknown): Record<string, unkn
   return carryUnknown({ ...file, workspaces } as Record<string, unknown>, Array.isArray(raw) ? null : raw, WORKSPACE_FILE_SHAPE);
 }
 
+/** The fields engines.json has in this version, and each CLI's row in it. */
+const ENGINE_FILE_SHAPE: Shape = { engines: true, seedRevision: true };
+const ENGINE_ROW_SHAPE: Shape = { id: true, label: true, bin: true, args: true, promptArgs: true, continueArgs: true };
+
+/** engines.json for `rows`, with what the saved one (`raw`) held that this version doesn't know: in the file, and in each row by its id. */
+function carryEngines(rows: readonly EngineRow[], revision: number, raw: unknown): Record<string, unknown> {
+  const savedList = raw && typeof raw === "object" ? (Array.isArray(raw) ? raw : (raw as { engines?: unknown }).engines) : null;
+  const saved = new Map<string, unknown>();
+  if (Array.isArray(savedList)) {
+    for (const item of savedList) {
+      const id = item && typeof item === "object" ? (item as { id?: unknown }).id : null;
+      if (typeof id === "string" && !saved.has(id.trim())) saved.set(id.trim(), item);
+    }
+  }
+  const engines = rows.map((row) => carryUnknown(row as unknown as Record<string, unknown>, saved.get(row.id), ENGINE_ROW_SHAPE));
+  return carryUnknown({ engines, seedRevision: revision }, Array.isArray(raw) ? null : raw, ENGINE_FILE_SHAPE);
+}
+
 function isLayoutNode(value: unknown, depth = 0): value is LayoutNode {
   if (!value || typeof value !== "object" || depth > 12) return false;
   const node = value as Record<string, unknown>;
@@ -393,7 +411,9 @@ export class Config {
     const saved = normalizeEngineRows(raw);
     const revision = !Array.isArray(raw) && typeof raw.seedRevision === "number" ? raw.seedRevision : 1;
     const merged = mergeEngineRows(saved, revision);
-    if (merged.changed && read.state === "ok") this.files.write(file, { engines: merged.rows, seedRevision: merged.revision }, 0o600);
+    // Caught up only from an older file, keeping what this version doesn't know. One a newer
+    // VibeForge wrote (a higher seedRevision) is never rewritten just by reading it.
+    if (merged.changed && read.state === "ok" && revision <= ENGINE_SEED_REVISION) this.files.write(file, carryEngines(merged.rows, merged.revision, raw), 0o600);
     return merged.rows;
   }
 
@@ -402,7 +422,8 @@ export class Config {
     const raw = this.files.beforeWrite(file) as { seedRevision?: unknown } | null;
     const revision = raw && typeof raw.seedRevision === "number" ? raw.seedRevision : ENGINE_SEED_REVISION;
     const normalized = normalizeEngineRows(rows);
-    this.files.write(file, { engines: normalized, seedRevision: revision }, 0o600);
+    // A field in a row (or in the file) that a newer VibeForge added is kept through the save.
+    this.files.write(file, carryEngines(normalized, revision, raw), 0o600);
     this.cache.put(file, normalized);
   }
 

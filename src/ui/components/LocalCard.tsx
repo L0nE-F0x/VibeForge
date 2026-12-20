@@ -214,6 +214,7 @@ export function LocalCard() {
                 <div className="hstack" style={{ gap: 6 }}>
                   <Input
                     className="mono grow"
+                    aria-label={t("local.url")}
                     value={urlInput}
                     placeholder={t("local.urlPlaceholder")}
                     onChange={(event) => setUrlInput(event.target.value)}
@@ -270,6 +271,7 @@ export function LocalCard() {
                   <Input
                     className="mono"
                     autoFocus
+                    aria-label={t("local.model")}
                     value={modelInput}
                     placeholder={t("local.modelPlaceholder")}
                     onChange={(event) => setModelInput(event.target.value)}
@@ -297,6 +299,7 @@ export function LocalCard() {
                 ) : (
                   <Select
                     value={local.model}
+                    aria-label={t("local.model")}
                     onChange={(event) => {
                       if (event.target.value === OTHER) {
                         skipModelBlurRef.current = false;
@@ -330,6 +333,7 @@ export function LocalCard() {
               <div className="vstack" style={{ gap: 6 }}>
                 <Select
                   value={local.harness}
+                  aria-label={t("local.harness")}
                   onChange={(event) => void save({ harness: event.target.value as LocalHarness })}
                 >
                   <option value="auto">{t("local.harnessAuto")}</option>
@@ -358,6 +362,7 @@ export function LocalCard() {
               <div className="vstack" style={{ gap: 6 }}>
                 <Select
                   value={local.viby === "cloud" ? VIBY_CLOUD : local.vibyModel}
+                  aria-label={t("local.vibyRoute")}
                   onChange={(event) => {
                     const picked = event.target.value;
                     // Cloud keeps the local model picked for Viby: it is still used when Local is Viby's own planner.
@@ -405,7 +410,7 @@ export function LocalCard() {
 
           {effectiveContext !== null && effectiveContext < MIN_COMFORTABLE_CONTEXT && (
             <Notice tone="warn" icon={AlertTriangle}>
-              {t("local.smallContext", { ctx: effectiveContext.toLocaleString() })}
+              {t("local.smallContext", { ctx: effectiveContext.toLocaleString(t.language) })}
             </Notice>
           )}
 

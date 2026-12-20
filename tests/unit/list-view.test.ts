@@ -142,6 +142,9 @@ describe("list views", () => {
     expect(runWentWrong({ status: "failed", exitCode: null })).toBe(true);
     expect(runWentWrong({ status: "exited", exitCode: 2 })).toBe(true);
     expect(runWentWrong({ status: "exited", exitCode: 0 })).toBe(false);
+    // Killed by a signal (out of memory, a crash): node-pty says code 0, or the supervisor says none.
+    expect(runWentWrong({ status: "exited", exitCode: 0, signal: 9 })).toBe(true);
+    expect(runWentWrong({ status: "exited", exitCode: null, signal: 11 })).toBe(true);
     expect(runWentWrong({ status: "stopped", exitCode: null })).toBe(false);
     expect(runWentWrong({ status: "running", exitCode: null })).toBe(false);
     expect(timeOf(null)).toBe(0);

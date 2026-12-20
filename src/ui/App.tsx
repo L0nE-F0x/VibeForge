@@ -136,15 +136,16 @@ export function App() {
       <NavProvider>
         <ToastProvider>
           <ConfirmProvider>
-            <PrivacyProvider>
-              <StepUpProvider>
+            {/* Step-Up outside Privacy: turning Streamer Mode off asks the passcode where Step-Up Auth is on. */}
+            <StepUpProvider>
+              <PrivacyProvider>
                 <Shell />
                 <Toasts />
                 <ConfirmDialog />
                 <StepUpModal />
                 <TooltipLayer />
-              </StepUpProvider>
-            </PrivacyProvider>
+              </PrivacyProvider>
+            </StepUpProvider>
           </ConfirmProvider>
         </ToastProvider>
       </NavProvider>
@@ -154,7 +155,7 @@ export function App() {
 
 function Shell() {
   const { route, go, open, back, forward } = useNav();
-  const { push } = useToast();
+  const { push, fail } = useToast();
   const { toggle: togglePrivacy } = usePrivacy();
   useEffect(() => preloadWhenIdle(Object.values(VIEW_FILES)), []);
   const [switcher, setSwitcher] = useState(false);
@@ -218,7 +219,7 @@ function Shell() {
         void togglePrivacyRef.current();
       },
       "app.lockdown": () => setLockdown(true),
-      "app.devtools": () => void call("app.toggleDevTools"),
+      "app.devtools": () => void call("app.toggleDevTools").catch((error: unknown) => fail(error)),
     } satisfies Record<ShortcutIdIn<"app">, ShortcutAction>;
     const onKey = (event: KeyboardEvent) => runShortcut(event, actions, overlayOpen);
     // A mouse's side buttons: back and forward, wherever the pointer is (terminals included).
@@ -327,6 +328,7 @@ function Shell() {
 
 /** The welcome tour (first launch, or replayed from Help) and the shortcut sheet. */
 function Guides() {
+  const { fail } = useToast();
   const settings = useSettings().data;
   const appPath = useAppInfo().data?.appPath ?? "";
   const [tour, setTour] = useState<TourKind | null>(null);
@@ -361,8 +363,8 @@ function Guides() {
 
   const closeTour = useCallback(() => {
     setTour(null);
-    void call("settings.save", { tourDone: true });
-  }, []);
+    void call("settings.save", { tourDone: true }).catch((error: unknown) => fail(error, translateNow("settings.saveFailed")));
+  }, [fail]);
   const closeShortcuts = useCallback(() => setShortcuts(false), []);
 
   return (
@@ -388,6 +390,7 @@ const MARKS_NAMED = 2;
 
 function Rail() {
   const t = useT();
+  const { fail } = useToast();
   const { route, go, open } = useNav();
   const { active: privacyOn, toggle: togglePrivacy } = usePrivacy();
   const update = useUpdate().data;
@@ -414,7 +417,7 @@ function Rail() {
   const engines = useEngines().data ?? [];
   const viby = settingsData ? vibyUse(settingsData, engines, t).label : "";
   const { visible } = railViews(rail);
-  const hide = (view: RailView) => void call("settings.save", { rail: { order: rail?.order ?? [], hidden: [...(rail?.hidden ?? []), view] } });
+  const hide = (view: RailView) => void call("settings.save", { rail: { order: rail?.order ?? [], hidden: [...(rail?.hidden ?? []), view] } }).catch((error: unknown) => fail(error, t("settings.saveFailed")));
 
   // One marker for the open view, which slides from button to button instead of jumping.
   const viewsRef = useRef<HTMLDivElement>(null);
@@ -544,7 +547,7 @@ function Rail() {
                 go({ view: "settings", section: "local" });
                 return;
               }
-              void call("settings.save", { local: { active: !local.active } });
+              void call("settings.save", { local: { active: !local.active } }).catch((error: unknown) => fail(error, t("settings.saveFailed")));
             }}
           >
             {local.active ? <Laptop size={19} strokeWidth={1.9} className="accent-text" /> : <Cloud size={19} strokeWidth={1.9} />}

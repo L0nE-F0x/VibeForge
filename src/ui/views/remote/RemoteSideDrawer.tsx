@@ -274,6 +274,13 @@ function RemoteSessionsPane({
     () => (desk?.workspaces ?? []).filter((ws) => ws.sessions.length > 0),
     [desk],
   );
+  // In Streamer Mode another computer's workspaces go by number: their names stay hidden, and their
+  // paths, masked, would all read the same, so the picker and the list could no longer tell them apart.
+  const shownWorkspace = (id: string, name: string) => {
+    if (!privacyOn) return name;
+    const at = (desk?.workspaces ?? []).findIndex((ws) => ws.id === id);
+    return t("remote.workspaceNumber", { n: at + 1 });
+  };
 
   const toggleExpand = (session: DeskSession) => {
     const id = sessionIdentity(session);
@@ -311,13 +318,13 @@ function RemoteSessionsPane({
                 <Button size="sm" variant="ghost" icon={X} tip={t("common.close")} onClick={() => setLauncherOpen(false)} />
               </div>
               <Select
-                aria-label="Workspace"
+                aria-label={t("tasks.workspace")}
                 value={launchWorkspaceId}
                 onChange={(e) => setLaunchWorkspaceId(e.target.value)}
               >
                 {desk.workspaces.map((ws) => (
                   <option key={ws.id} value={ws.id}>
-                    {privacyOn ? maskPath(ws.folder || ws.path) : ws.name}
+                    {shownWorkspace(ws.id, ws.name)}
                   </option>
                 ))}
               </Select>
@@ -374,7 +381,7 @@ function RemoteSessionsPane({
           <div key={ws.id} className="remote-ws-block vstack" style={{ gap: 6 }}>
             <div className="remote-ws-head hstack" style={{ gap: 6 }}>
               <strong className={cx("truncate", privacyOn && "privacy-masked")} style={{ fontSize: "var(--fs-sm)" }}>
-                {privacyOn ? maskPath(ws.folder || ws.path) : ws.name}
+                {shownWorkspace(ws.id, ws.name)}
               </strong>
               <span className={cx("mono faint truncate", privacyOn && "privacy-masked")} style={{ fontSize: "var(--fs-xs)" }}>
                 {privacyOn ? maskPath(ws.folder || ws.path) : ws.folder}

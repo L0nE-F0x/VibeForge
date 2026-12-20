@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LogFile } from "../../src/core/log.js";
 import { defaultSettings } from "../../src/core/store/config.js";
 import { TeamService } from "../../src/core/team-service.js";
-import { KEYRING_TOKEN_SENTINEL, SECURITY_ERRORS, type LockState } from "../../src/shared/security.js";
+import { KEYRING_TOKEN_SENTINEL, PAIRING_CODE_MS, SECURITY_ERRORS, type LockState } from "../../src/shared/security.js";
 
 const mockNotifications: Array<{ title: string; body: string; emitClick(): void }> = [];
 const mockTrays: Array<{ tip: string; menu: Array<{ label?: string; enabled?: boolean; type?: string; click?: () => void }> }> = [];
@@ -69,11 +69,13 @@ const { SystemAuth } = await import("../../electron/system-auth.js");
 const { SecurityController, filterEventWhileLocked, isDevToolsInput, isIpcAllowedWhileLocked, isPersonInput } = await import("../../electron/security.js");
 const { answerTalk, createIpcDispatcher } = await import("../../electron/ipc.js");
 const { listenControl } = await import("../../electron/control.js");
-const { orchestratorFor } = await import("../../electron/companion.js");
+const { companionStatus, orchestratorFor, stopCompanion, syncCompanion } = await import("../../electron/companion.js");
+const { companionWire, pairedNote } = await import("../../electron/voice-phone.js");
 const { guardComputerUseDriver } = await import("../../electron/computer-use.js");
 const { Dock } = await import("../../electron/dock.js");
 const { guardSessionRequests, isLocalDockSubresource, isOfflineAllowedRequest } = await import("../../electron/guards.js");
-const { desktopNotifier } = await import("../../electron/notify.js");
+const { desktopNotifier, maskForStream } = await import("../../electron/notify.js");
+const { TrayController } = await import("../../electron/tray-controller.js");
 const { TrayIcon } = await import("../../electron/tray.js");
 const { Updater } = await import("../../electron/updater.js");
 const { Voice } = await import("../../electron/voice.js");
@@ -920,6 +922,86 @@ describe("surface guards: control socket, tray, notify, dock, offline, computer-
     expect(lockdowns).toBe(1);
   });
 
+  it("says each new pairing on the desktop (redacted while locked) and opens Settings → Phone & remote", () => {
+    const h = makeHarness();
+    const words = { say: (key: string, vars?: Record<string, string | number>) => `${key}${vars ? ` ${JSON.stringify(vars)}` : ""}` };
+    expect(pairedNote(words as never, "iPhone", [])).toEqual({
+      title: "main.phonePaired",
+      body: 'main.phonePairedBody {"name":"iPhone"}',
+      route: { view: "settings", section: "phone" },
+    });
+    expect(pairedNote(words as never, "Android (Pixel 9)", ["Phone 0"]).body).toBe('main.phonePairedDropped {"name":"Android (Pixel 9)","oldest":"Phone 0"}');
+    // Wired through companionWire to the desktop notifier: away from the window it is a desktop
+    // notification, and while locked it says only that there is new activity.
+    let locked = false;
+    const notify = desktopNotifier(h.ctx, { isLocked: () => locked, shouldRedactNotifications: () => true });
+    const wire = companionWire(h.ctx, { planSummary: async () => null }, { transcribe: async () => ({ text: "", empty: "short" as const }), canTranscribe: () => false } as never, undefined, h.security, undefined, notify);
+    wire.paired?.("iPhone", []);
+    expect(mockNotifications.at(-1)).toMatchObject({ title: "main.phonePaired" });
+    locked = true;
+    wire.paired?.("iPhone", []);
+    expect(mockNotifications.at(-1)).toMatchObject({ title: "VibeForge", body: "New activity — unlock VibeForge to view." });
+  });
+
+  it("masks what notifications and the tray say while Streamer Mode is on, as the window does (audit L-25)", () => {
+    const token = ["sk-ant-api03-", "1234567890abcdefABCDEF"].join("");
+    expect(maskForStream(`Claude finished in /home/alice/Projects/secret-repo on desk.tail1234.ts.net (192.168.1.20), key ${token}`)).toBe(
+      "Claude finished in /••••/•••• on ••••••••.ts.net (•••.•••.•••.•••), key [REDACTED]",
+    );
+    expect(maskForStream("Saved ~/Projects/acme/notes.md")).toBe("Saved ~/••••/••••");
+    // Words, loopback and web addresses stay as they are.
+    expect(maskForStream("Claude finished · 3 files changed, see http://127.0.0.1:5173/ or https://example.com/docs")).toBe(
+      "Claude finished · 3 files changed, see http://127.0.0.1:5173/ or https://example.com/docs",
+    );
+
+    const h = makeHarness();
+    const notify = desktopNotifier(h.ctx, { isLocked: () => false, shouldRedactNotifications: () => true });
+    const note = { title: "Finished on desk.tail1234.ts.net", body: "Edited /home/alice/Projects/secret-repo/.env" };
+    notify(note);
+    expect(mockNotifications.at(-1)).toMatchObject(note);
+    h.service.saveSettings({ security: { privacyMode: true } });
+    notify(note);
+    expect(mockNotifications.at(-1)).toMatchObject({ title: "Finished on ••••••••.ts.net", body: "Edited /••••/••••" });
+    // In the window's own notes too, when the window is in use.
+    const notices: unknown[] = [];
+    (h.ctx as unknown as { notice: (shown: unknown) => void }).notice = (shown) => notices.push(shown);
+    h.ctx.win = { isDestroyed: () => false, isVisible: () => true, isFocused: () => true, isMinimized: () => false, webContents: { send: () => undefined } } as never;
+    notify(note);
+    expect(notices).toHaveLength(1);
+    expect(JSON.stringify(notices)).not.toMatch(/tail1234|alice|secret-repo/);
+
+    // The tray's list of who is waiting.
+    const ctx = Object.assign(Object.create(h.ctx), { palette: { accent: "#ff5500", accent2: "#ffaa00", darkerBackground: "#000000" } });
+    const tray = new TrayController(ctx, () => undefined, () => undefined, { isLocked: () => false, lock: () => undefined });
+    (tray as unknown as { autostartPath: string }).autostartPath = path.join(scratch, "autostart", "vibeforge.desktop");
+    h.service.saveSettings({ tray: true });
+    tray.attention({ count: 1, waiters: [{ label: "Claude · /home/alice/Projects/secret-repo", route: null }] });
+    expect(JSON.stringify(mockTrays.at(-1)?.menu)).toContain("Claude · /••••/••••");
+    expect(JSON.stringify(mockTrays.at(-1)?.menu)).not.toContain("alice");
+    h.service.saveSettings({ security: { privacyMode: false } });
+    tray.sync();
+    expect(JSON.stringify(mockTrays.at(-1)?.menu)).toContain("Claude · /home/alice/Projects/secret-repo");
+  });
+
+  it("Pair another device gives the current code 5 more minutes, from the window only, and writes it down", async () => {
+    const h = makeHarness();
+    await h.dispatch("settings.save", { companion: { enabled: true } });
+    const code = h.service.getSettings().companion.token;
+    // Off, there is nothing to renew.
+    await expect(h.dispatch("companion.renewCode")).rejects.toThrow(/don't expire/);
+    await h.dispatch("settings.save", { security: { companionCodeExpires: true } });
+    h.advanceMs(6 * 60_000);
+    expect(h.service.pairingCodeExpired()).toBe(true);
+    const until = await h.dispatch("companion.renewCode");
+    expect(until).toBe(h.service.now().getTime() + PAIRING_CODE_MS);
+    expect(h.service.pairingCodeExpired()).toBe(false);
+    // The same code, and nobody signed out.
+    expect(h.service.getSettings().companion.token).toBe(code);
+    expect(h.security.auditList({ category: "phone" }).find((event) => event.action === "renew-code")).toMatchObject({ outcome: "ok", summary: "Gave the pairing code 5 more minutes (Pair another device)." });
+    // Not while locked: only the person at the unlocked window.
+    expect(isIpcAllowedWhileLocked("companion.renewCode")).toBe(false);
+  });
+
   it("redacts desktop notifications and blocks openNote navigation while locked", () => {
     const h = makeHarness();
     const sent: unknown[][] = [];
@@ -1120,6 +1202,68 @@ describe("surface guards: control socket, tray, notify, dock, offline, computer-
     paused = false;
     expect(await guarded.act({ surface: "desktop", action: "click", target: "10,10", prompt: "" })).toBe("clicked");
     expect(audited).toEqual(["screenshot:desktop:denied", "desktop:click:denied", "desktop:click:ok"]);
+  });
+
+  it("keeps the phone page, its Remote screen and a phone's call closed while Strict Offline is on, and opens the page again after", async () => {
+    const h = makeHarness();
+    const port = await new Promise<number>((resolve, reject) => {
+      const probe = net.createServer();
+      probe.once("error", reject);
+      probe.listen(0, "127.0.0.1", () => {
+        const address = probe.address();
+        probe.close(() => resolve(address && typeof address === "object" ? address.port : 0));
+      });
+    });
+    h.service.saveSettings({ companion: { enabled: true, port, screen: true } });
+    const token = h.service.getSettings().companion.token;
+    let callsEnded = 0;
+    const line = {
+      on: true,
+      canTalk: () => false,
+      stop: () => {
+        callsEnded += 1;
+      },
+    };
+    // The wiring main.ts makes, with the real SecurityController behind it.
+    const wire = () =>
+      companionWire(h.ctx, { planSummary: async () => null }, { transcribe: async () => ({ text: "", empty: "short" as const }), canTranscribe: () => false } as never, line as never, h.security);
+    const desk = () => fetch(`http://127.0.0.1:${port}/api/desk`, { headers: { Authorization: `Bearer ${token}` } });
+    /** A Remote screen upgrade, as a phone opens one: what the computer answers, or the socket error. */
+    const upgrade = () =>
+      new Promise<string>((resolve) => {
+        const socket = net.connect(port, "127.0.0.1", () => {
+          socket.write(`GET /api/screen/ws?ticket=x HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n`);
+        });
+        socket.once("data", (data) => {
+          resolve(String(data).split("\r\n")[0] ?? "");
+          socket.destroy();
+        });
+        socket.once("error", (error: NodeJS.ErrnoException) => resolve(error.code ?? error.message));
+      });
+    try {
+      await syncCompanion(wire());
+      expect(companionStatus()).toMatchObject({ listening: true, url: `http://127.0.0.1:${port}` });
+      expect((await desk()).status).toBe(200);
+      expect(await upgrade()).toMatch(/^HTTP\/1\.1 (?:401|404)/);
+
+      h.service.saveSettings({ security: { strictOffline: true } });
+      await syncCompanion(wire());
+      expect(companionStatus()).toMatchObject({ listening: false, url: null, error: null });
+      expect(callsEnded).toBe(1);
+      // Nothing answers: no page, no API with a paired key, no screen upgrade.
+      await expect(desk()).rejects.toThrow();
+      expect(await upgrade()).toBe("ECONNREFUSED");
+      // Settings changing again while offline keep it closed.
+      await syncCompanion(wire());
+      expect(companionStatus().listening).toBe(false);
+
+      h.service.saveSettings({ security: { strictOffline: false } });
+      await syncCompanion(wire());
+      expect(companionStatus().listening).toBe(true);
+      expect((await desk()).status).toBe(200);
+    } finally {
+      await stopCompanion();
+    }
   });
 
   it("scrubs secrets in CJS scrollback-file persistence while keeping benign env output intact", () => {

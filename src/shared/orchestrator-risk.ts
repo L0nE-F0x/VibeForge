@@ -2,7 +2,7 @@
 // Pure and Node-free so the main process, Settings UI, and unit tests share one source of truth.
 
 import type { OrchestratorMode } from "../core/types.js";
-import { isReadOnlyComputerAction, normalizeComputerAction, validateKeyCombo, type ComputerActionKind } from "./computer-use.js";
+import { isReadOnlyComputerAction, mayHoldTerminal, normalizeComputerAction, parseComputerSurface, validateKeyCombo, type ComputerActionKind } from "./computer-use.js";
 import { copySetupChange, copySetupNeedsGo } from "./copy-setup.js";
 import {
   isDestructiveStepAction,
@@ -18,6 +18,7 @@ import {
 import { openingCommand } from "./launch-options.js";
 import { answersWithoutGo, isLoopbackUrl, isSafeShellCommand, keySequenceFor, parseWorkbenchAction } from "./orchestrator-intel.js";
 import { resolveSettingsStep } from "./orchestrator-settings.js";
+import { controlSocketLoosened, TIGHT_WHEN_ON } from "./step-up.js";
 import type { OrchestratorStep, OrchestratorStepKind, PlanContext } from "./orchestrator.js";
 import {
   copyPatternTouchesProtectedPure,
@@ -25,7 +26,6 @@ import {
   globTouchesProtectedPure,
   matchProtectedPathPure,
   textReferencesProtectedPath,
-  type ControlSocketPolicy,
 } from "./security.js";
 
 export type StepRisk = "read" | "low" | "high";
@@ -55,7 +55,7 @@ export interface StepRiskAssessment {
 export interface ApprovalPolicyInput {
   mode: OrchestratorMode;
   fromReading?: boolean;
-  /** What the person said for this plan; typing and key shortcuts after a read must come from it. */
+  /** What the person said for this plan: what Viby types, and the keys it presses, must come from it. */
   said?: string;
   inPlaceDirty?: boolean;
 }
@@ -163,8 +163,9 @@ const MODIFIER_WORDS: Record<"ctrl" | "alt" | "shift" | "super", readonly string
   super: ["super", "windows", "win", "meta", "cmd", "command", "hyper", "mod"],
 };
 
+// Only the key's own names: "search" says what to do, not that Enter is pressed (L-47).
 const SPOKEN_KEY_ALIASES: Record<string, readonly string[]> = {
-  Return: ["enter", "return", "search"],
+  Return: ["enter", "return"],
   Escape: ["escape", "esc"],
   Tab: ["tab"],
   space: ["space", "spacebar"],
@@ -197,7 +198,6 @@ const SPOKEN_PUNCT_ALIASES: Record<string, readonly string[]> = {
   "`": ["backtick", "grave"],
 };
 
-const SHELL_CONTROL_PUNCT = /[;|&<>`$\\(){}[\]]/g;
 const EXPLICIT_NEWLINE_WORDS = /\b(?:newline|new line|line break|multiline|multi-line|(?:press|hit|and|with)\s+(?:enter|return))\b/i;
 
 const NUMBER_WORDS = [
@@ -294,13 +294,32 @@ function chordNamedInSaid(combo: { modifiers: ReadonlyArray<"ctrl" | "alt" | "sh
   return false;
 }
 
+/** Lower case with runs of white space as one space: what typed text and the person's words are compared on. */
+function exactish(text: string): string {
+  return text.normalize("NFKC").toLowerCase().replace(/\s+/g, " ").trim();
+}
+
+/** Whether `said` holds `typed` with the same characters, case and spacing aside, and as whole words: "hell" isn't in "hello". */
+export function saidExactly(typed: string, said: string): boolean {
+  const want = exactish(typed);
+  const heard = exactish(said);
+  if (!want) return false;
+  const wordy = /[\p{L}\p{N}]/u;
+  for (let at = heard.indexOf(want); at >= 0; at = heard.indexOf(want, at + 1)) {
+    const before = at > 0 ? heard[at - 1] : "";
+    const after = heard[at + want.length] ?? "";
+    if ((!wordy.test(want[0]) || !wordy.test(before)) && (!wordy.test(want[want.length - 1]) || !wordy.test(after))) return true;
+  }
+  return false;
+}
+
 /**
- * Whether a computer step, planned after Viby looked at the screen, is led by what the person said
- * rather than by what Viby saw. Pointing, focusing and waiting only act where the person sent Viby,
- * so they count. Typed text counts only when the person said those words (without injected newlines,
- * shell/control punctuation, or unrequested `submit=true`/`clear=true`); a key or shortcut counts
- * only when the person explicitly named that key/chord (never scattered prose words, and sensitive
- * chords like Ctrl+V/Ctrl+Shift+V/Ctrl+Q/Alt+F4 always wait for Go after reading).
+ * Whether a computer step is led by what the person said rather than by what Viby saw or the planner
+ * made up. Pointing, focusing and waiting only act where the person sent Viby, so they count. Typed
+ * text counts only when the person said exactly those characters, case and spacing aside ("rm rf" is
+ * not `rm -rf /`), without injected newlines or unrequested `submit=true`/`clear=true`; a key or
+ * shortcut counts only when the person explicitly named that key/chord (never scattered prose words,
+ * and sensitive chords like Ctrl+V/Ctrl+Shift+V/Ctrl+Q/Alt+F4 always wait for Go).
  */
 export function isPersonLedComputerStep(step: OrchestratorStep, said: string): boolean {
   if (step.kind !== "computer") return false;
@@ -320,12 +339,7 @@ export function isPersonLedComputerStep(step: OrchestratorStep, said: string): b
     if (opts.bool("clear") === true && !/\b(?:clear|replace|overwrite|erase)\b/i.test(said)) {
       return false;
     }
-    const puncts = raw.match(SHELL_CONTROL_PUNCT);
-    if (puncts && !puncts.every((ch) => said.includes(ch))) {
-      return false;
-    }
-    const typed = plainWords(raw);
-    return typed.trim().length > 0 && plainWords(said).includes(typed);
+    return saidExactly(raw, said);
   }
   if (action === "key") {
     const combo = validateKeyCombo(step.prompt || step.target);
@@ -506,6 +520,86 @@ function destructiveCategory(step: OrchestratorStep): RiskCategory {
   return "delete";
 }
 
+/** Keys that answer a CLI's question: Enter, y, or a menu's number (the number row's or the keypad's). */
+const ANSWER_KEYS = /^(?:Return|KP_Enter|y|[1-9]|KP_[1-9])$/;
+
+/** Whether a coding CLI in the window is waiting on a question that needs the person's Go (a command, an edit). */
+function approvalWaiting(context: PlanContext | null): boolean {
+  return Boolean(context?.running.some((item) => item.waiting && !answersWithoutGo(item.waiting)));
+}
+
+/**
+ * What typing or keys carry, whatever window gets them: the same as the step they could stand in
+ * for (H-6). Ctrl+C interrupts like a CLI's Ctrl+C. Enter, y or a number answers a CLI's question
+ * while one waits on an approval. Typed text that is sent (a newline in it, or `submit=true`) could
+ * run as a command in a terminal, so it is checked as a shell step is, and a slash command or shell
+ * escape as a tell is. Null when the input carries nothing more than a low-risk step.
+ */
+function computerInputRisk(step: OrchestratorStep, action: ComputerActionKind, context: PlanContext | null, protectedPaths: readonly string[]): StepRiskAssessment | null {
+  // The Browser Dock is a web page of its own: what is typed there can't reach a terminal or a CLI's
+  // prompt, and Enter in it does what clicking the page's own button does.
+  const surface = parseComputerSurface(step.options, step.target);
+  if (surface === "browser") return null;
+  // Typing in a window VibeForge pinned that holds no terminal (a notes app, a browser) can't run a
+  // command or answer a CLI either. Not knowing the window, it is checked.
+  if (surface === "desktop" && step.window && !mayHoldTerminal(step.window.class)) return null;
+  if (action === "key") {
+    const combo = validateKeyCombo(step.prompt || step.target);
+    if (!combo) return null;
+    if (combo.key === "c" && combo.modifiers.length === 1 && combo.modifiers[0] === "ctrl") {
+      return { risk: "high", category: "stop", reason: "Ctrl+C can interrupt a running program" };
+    }
+    if (!combo.modifiers.length && ANSWER_KEYS.test(combo.key) && approvalWaiting(context)) {
+      return { risk: "high", category: "approval-prompt", reason: "Could answer a CLI's approval prompt" };
+    }
+    return null;
+  }
+  if (action !== "type") return null;
+  const text = step.prompt ?? "";
+  if (/^\s*(?:[1-9]|y|yes)\s*$/i.test(text) && approvalWaiting(context)) {
+    return { risk: "high", category: "approval-prompt", reason: "Could answer a CLI's approval prompt" };
+  }
+  // Each newline presses Enter on the line before it; `submit=true` presses it after the last.
+  const lines = text.split(/\r\n|\r|\n/);
+  const sent = parseOptions(step.options).bool("submit") === true ? lines : lines.slice(0, -1);
+  for (const line of sent.map((item) => item.trim()).filter(Boolean)) {
+    if (/^[!/]/.test(line)) {
+      return { risk: "high", category: "outward-or-privilege", reason: "Types a slash command or shell escape and presses Enter" };
+    }
+    if (textReferencesProtectedPath(line, protectedPaths)) {
+      return { risk: "high", category: "outward-or-privilege", reason: "Types a command that names a Protected Path and presses Enter" };
+    }
+    if (!isSafeShellCommand(line)) {
+      return { risk: "high", category: "unsafe-shell", reason: "Types text and presses Enter: it could run as a command" };
+    }
+  }
+  return null;
+}
+
+/**
+ * Whether typing or keys must be the person's own words to run without Go: everywhere but a desktop
+ * window VibeForge pinned that holds no terminal (a game, OBS, a notes app), where Viby may pick the
+ * game's own shortcut. A window it doesn't know is checked.
+ */
+export function needsPersonsWords(step: OrchestratorStep): boolean {
+  return parseComputerSurface(step.options, step.target) !== "desktop" || mayHoldTerminal(step.window?.class);
+}
+
+/**
+ * Whether a computer step types or presses keys: what it sends must be the person's own (H-6).
+ * Super and a digit isn't typed into anything: it switches the desktop workspace (Hyprland carries it
+ * out as that).
+ */
+export function isComputerInputStep(step: OrchestratorStep): boolean {
+  if (step.kind !== "computer") return false;
+  const action = normalizeComputerAction(step.action || step.prompt);
+  if (action === "key") {
+    const combo = validateKeyCombo(step.prompt || step.target);
+    return !(combo && combo.modifiers.length === 1 && combo.modifiers[0] === "super" && /^[0-9]$/.test(combo.key));
+  }
+  return action === "type";
+}
+
 /**
  * Classifies a single planned step into `"read"`, `"low"`, or `"high"` risk with a category
  * and explanation. Every approval gate in Viby delegates here.
@@ -519,6 +613,10 @@ export function classifyStepRisk(step: OrchestratorStep, context: PlanContext | 
     if (textReferencesProtectedPath(`${step.target ?? ""} ${step.prompt ?? ""}`, protectedPaths)) {
       return { risk: "high", category: "outward-or-privilege", reason: "Computer-use step references a Protected Path" };
     }
+    // VibeForge found it aims at one of its own controls: it waits, and is refused when it runs (H-1).
+    if (step.offLimits) {
+      return { risk: "high", category: "outward-or-privilege", reason: "Aims at one of VibeForge's own controls, which computer use never presses" };
+    }
     if (isCloseWindowComputerStep(step)) {
       return { risk: "high", category: "stop", reason: "Closes a desktop window" };
     }
@@ -529,6 +627,8 @@ export function classifyStepRisk(step: OrchestratorStep, context: PlanContext | 
     if (isReadOnlyComputerAction(action)) {
       return { risk: "read", category: "read-only", reason: "Reads screen or window list" };
     }
+    const input = action ? computerInputRisk(step, action, context, protectedPaths) : null;
+    if (input) return input;
     if (action && LOW_RISK_COMPUTER_ACTIONS.includes(action)) {
       return { risk: "low", category: "computer-use", reason: `Direct UI action (${action}) on a granted surface` };
     }
@@ -571,6 +671,10 @@ export function classifyStepRisk(step: OrchestratorStep, context: PlanContext | 
     if (openingCommand(step.prompt)) {
       return { risk: "high", category: "outward-or-privilege", reason: "Starts a CLI with one of its own commands" };
     }
+    // As in a tell: a CLI takes a first prompt that starts with ! or / as a shell escape or one of its commands (L-54).
+    if (/^[!/]/.test(step.prompt.trimStart())) {
+      return { risk: "high", category: "outward-or-privilege", reason: "Shell escape or slash command as a CLI's first prompt" };
+    }
     if (step.branch) {
       return { risk: "low", category: "safe-action", reason: "Runs in an isolated branch review copy" };
     }
@@ -578,6 +682,14 @@ export function classifyStepRisk(step: OrchestratorStep, context: PlanContext | 
   }
   if (reachesFurther(step)) {
     return { risk: "high", category: "outward-or-privilege", reason: "Expands agent, routine, skill, chat, or memory instructions" };
+  }
+  // A task a CLI handed out waits for a person to start it (Ask first, or past the limits): Viby
+  // starting it is the person's call too, as `talk start-tasks` is (M-25).
+  if (step.kind === "task" && normalizeTaskStepAction(step.action, Boolean(step.target), false) === "run") {
+    const task = context?.tasks?.find((item) => item.id === step.target);
+    if (task?.askedBy) {
+      return { risk: "high", category: "outward-or-privilege", reason: "Starts a task another CLI handed out" };
+    }
   }
   if (step.kind === "tell") {
     if (/^[!/]/.test(step.prompt.trimStart())) {
@@ -678,30 +790,20 @@ export function classifyStepRisk(step: OrchestratorStep, context: PlanContext | 
     if (action.op === "security-patch") {
       const p = action.patch;
       const cur = context?.settings?.security;
-      const socketOrder: Record<ControlSocketPolicy, number> = { off: 0, "voice-only": 1, full: 2 };
-      const loosensSocket =
-        p.controlSocketPolicy !== undefined &&
-        (cur === undefined ? p.controlSocketPolicy !== "off" : socketOrder[p.controlSocketPolicy] > socketOrder[cur.controlSocketPolicy]);
+      const loosensSocket = p.controlSocketPolicy !== undefined && (cur === undefined ? p.controlSocketPolicy !== "off" : controlSocketLoosened(p.controlSocketPolicy, cur.controlSocketPolicy));
       const loosensIdle =
         p.idleLockMinutes !== undefined &&
         (p.idleLockMinutes === 0 || cur === undefined || (cur.idleLockMinutes > 0 && p.idleLockMinutes > cur.idleLockMinutes));
+      // Step-Up's table (step-up.ts), counted whatever the setting is now: the plan may run after it changed.
+      // A few switches wait for Go whichever way they go.
       if (
-        p.privacyMode === false ||
-        p.secretScrubbing === false ||
+        TIGHT_WHEN_ON.some((key) => p[key] === false) ||
         loosensSocket ||
-        p.companionReadOnly === false ||
-        p.companionPauseWhenLocked === false ||
+        loosensIdle ||
         p.dockEphemeral !== undefined ||
-        p.dockLocalhostOnly === false ||
         p.strictOffline !== undefined ||
         p.lockEnabled !== undefined ||
-        p.lockOnLaunch === false ||
-        p.lockOnCloseToTray === false ||
-        p.lockOnSystemLock === false ||
-        loosensIdle ||
         p.systemAuthEnabled !== undefined ||
-        p.pauseRemoteWhenLocked === false ||
-        p.redactNotificationsWhenLocked === false ||
         p.stepUpAuth === false
       ) {
         return { risk: "high", category: "broad-settings", reason: "Changes security, privacy, lock, or network-isolation settings" };
@@ -776,9 +878,31 @@ export function classifyStepRisk(step: OrchestratorStep, context: PlanContext | 
   return { risk: "low", category: "safe-action", reason: "Non-destructive step" };
 }
 
+/**
+ * The plan's steps with typing that a later Enter sends marked `submit=true`, so typing a command
+ * and pressing Enter as a step of its own is checked as the command it sends (H-6).
+ */
+export function withSentTyping(steps: readonly OrchestratorStep[]): OrchestratorStep[] {
+  return steps.map((step, index) => {
+    if (step.kind !== "computer" || normalizeComputerAction(step.action || step.prompt) !== "type") return step;
+    if (parseOptions(step.options).bool("submit") === true) return step;
+    for (const next of steps.slice(index + 1)) {
+      if (next.kind !== "computer") continue;
+      const action = normalizeComputerAction(next.action || next.prompt);
+      if (action === "type") break;
+      if (action !== "key") continue;
+      const combo = validateKeyCombo(next.prompt || next.target);
+      if (combo && !combo.modifiers.length && (combo.key === "Return" || combo.key === "KP_Enter")) {
+        return { ...step, options: [step.options?.trim(), "submit=true"].filter(Boolean).join(",") };
+      }
+    }
+    return step;
+  });
+}
+
 export function classifyPlanRisk(steps: readonly OrchestratorStep[], context: PlanContext | null = null): StepRisk {
   let highest: StepRisk = "read";
-  for (const step of steps) {
+  for (const step of withSentTyping(steps)) {
     const { risk } = classifyStepRisk(step, context);
     if (RISK_ORDER[risk] > RISK_ORDER[highest]) highest = risk;
     if (highest === "high") return "high";
@@ -801,11 +925,15 @@ export function shouldAutoRunPlan(steps: readonly OrchestratorStep[], context: P
   if (opts.mode === "plan") return false;
   // opts.mode === "go" ("ask only for risky actions")
   if (opts.inPlaceDirty) return false;
-  if (steps.some((step) => isHighRiskStep(step, context))) return false;
+  if (withSentTyping(steps).some((step) => isHighRiskStep(step, context))) return false;
+  const said = opts.said ?? "";
+  // Typing and keys carry what they contain, read or not: where they could reach a terminal, a web
+  // page or VibeForge itself, the text typed and the keys pressed are the person's own words, or the
+  // step waits for Go (H-6).
+  if (steps.some((step) => isComputerInputStep(step) && needsPersonsWords(step) && !isPersonLedComputerStep(step, said))) return false;
   if (!opts.fromReading) return true;
   // Screen/UI inspection -> low-risk computer-use actions the person asked for run in one turn.
   // What Viby read may say where to click, never what to type or which shortcut to press, and other
   // steps steered by inspected content (a workspace, a coding CLI, ...) keep decision D1.
-  const said = opts.said ?? "";
   return steps.every((step) => isReadOnlyStep(step) || (isLowRiskComputerStep(step) && isPersonLedComputerStep(step, said)));
 }

@@ -946,6 +946,24 @@ describe("a call with Viby", () => {
     expect(terse.spoken).toEqual([]);
   });
 
+  it("runs a risky plan only on a go said on purpose, never on an 'okay' (M-19)", async () => {
+    const plan = turn({
+      text: "I'll delete Notes.",
+      plan: "waiting",
+      steps: [{ id: "s1", kind: "agent", action: "delete", target: "a1", engineId: "", workspaceId: "", branch: "", prompt: "", asked: "", state: "planned", error: null, ptyId: null, openedWorkspaceId: null }],
+    });
+    const desk = call({ hears: ["delete the notes agent", "Okay.", "Go."], talkOver: "always", cancelsEcho: true, detects: true, answer: (_text, list) => void list.push(plan) });
+    desk.instance.start();
+    await desk.say();
+    await desk.say();
+    expect(desk.ran).toEqual([]);
+    // Still waiting: it says why, or asks for the go again.
+    expect(["core.orchConfirmedRisky", "call.goAgain"]).toContain(desk.spoken.at(-1));
+    await desk.say();
+    expect(desk.ran).toEqual([plan.id]);
+    expect(desk.spoken.at(-1)).toBe("Going.");
+  });
+
   it("joins incomplete clauses before routing and clears partial requests at mute and hangup", async () => {
     const desk = call({ hears: ["Use Code X.", "in Garden to", "fix API.md.", "tell Ada to", "show tasks", "start Codex in", "what's running?"] });
     desk.instance.start();

@@ -40,6 +40,16 @@ describe("the last English, translated", () => {
     expect(scheduleText({ kind: "cron", expr: "0 18 * * *" }, translator("en"))).toBe("At 06:00 PM");
     expect(scheduleText({ kind: "cron", expr: "0 18 * * *" }, translator("de"))).toBe("Um 18:00");
     expect(scheduleText({ kind: "cron", expr: "not cron" }, translator("de"), "fallback")).toBe("fallback");
+    // Japanese reads the presets' and Viby's shapes as people say them, not cronstrue's "次において実施…".
+    const ja = translator("ja");
+    expect(scheduleText({ kind: "cron", expr: "0 9 * * 1-5" }, ja)).toBe("平日 09:00");
+    expect(scheduleText({ kind: "cron", expr: "0 18 * * *" }, ja)).toBe("毎日 18:00");
+    expect(scheduleText({ kind: "cron", expr: "0 10 * * 1" }, ja)).toBe("毎週月曜日 10:00");
+    expect(scheduleText({ kind: "cron", expr: "0 10 * * 0,6" }, ja)).toBe("毎週土曜日と日曜日 10:00");
+    expect(scheduleText({ kind: "cron", expr: "30 7 * * 1,3,5" }, ja)).toBe("毎週月曜日・水曜日・金曜日 07:30");
+    expect(scheduleText({ kind: "cron", expr: "0 8 * * 2-4" }, ja)).toBe("毎週火曜日から木曜日 08:00");
+    expect(scheduleText({ kind: "cron", expr: "0 * * * *" }, ja)).toBe("毎時");
+    expect(scheduleText({ kind: "cron", expr: "0 9 1 * *" }, ja)).not.toContain("毎週");
   });
 
   it("puts the core's notification bodies, the menu and plan alerts in the chosen language", async () => {

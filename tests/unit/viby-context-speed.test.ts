@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import * as git from "../../src/core/git.js";
+import * as utils from "../../src/core/service/orchestrator-utils.js";
 import * as vcs from "../../src/core/vcs.js";
 import * as worktrees from "../../src/core/worktrees.js";
 import { setup, tempDir, until } from "./fixtures/service-harness.js";
@@ -28,11 +29,13 @@ it("builds a cold inventory without Git subprocesses for plain folders and sees 
   expect(await svc.orchestrator.context()).toBe(cold);
   expect(run).not.toHaveBeenCalled();
 
+  // Only a repository with a commit counts: a copy can't be made from one just made with `git init` (M-21).
   execFileSync("git", ["init", "-q", dirs[2]]);
+  execFileSync("git", ["-C", dirs[2], "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "first"]);
+  execFileSync("git", ["init", "-q", dirs[3]]);
   const updated = await svc.orchestrator.context(true);
   expect(updated.workspaces.filter((w) => w.git).map((w) => w.name)).toEqual(["workspace-2"]);
-  expect(run).toHaveBeenCalledTimes(1);
-  expect(run.mock.calls[0][1]?.cwd).toBe(dirs[2]);
+  expect(new Set(run.mock.calls.map((call) => call[1]?.cwd))).toEqual(new Set([dirs[2], dirs[3]]));
 });
 
 it("checks physical parents, gitfiles, bare layouts and explicit Git directories with Git itself", async () => {
@@ -77,6 +80,7 @@ it("overlaps terminal and repository reads, shares a pending probe and ignores l
   let finish!: (value: boolean) => void;
   const pending = new Promise<boolean>((resolve) => { finish = resolve; });
   const probe = vi.spyOn(vcs, "isGitRepo").mockResolvedValue(false).mockReturnValueOnce(pending);
+  vi.spyOn(utils, "hasCommit").mockResolvedValue(true);
   const first = svc.orchestrator.context();
   expect(screen).toHaveBeenCalledTimes(1);
   expect(svc.orchestrator.context()).toBe(first);

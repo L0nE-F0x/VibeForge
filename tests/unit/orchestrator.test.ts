@@ -168,7 +168,7 @@ describe("the Orchestrator's plans", () => {
   it("tells the planning CLI what is here and that it never picks an engine itself", () => {
     const rules = orchestratorRules(context);
     expect(rules).toContain("- VibeForge (~/Projects/VibeForge)");
-    expect(rules).toContain("- Notes (~/notes, not a git repository)");
+    expect(rules).toContain("- Notes (~/notes, no git commit)");
     expect(rules).toContain("- grok: Grok Build");
     expect(rules).not.toContain("Kimi");
     expect(rules).toContain("- pty-4: Codex in Dune (~/Projects/Dune), waiting for input");

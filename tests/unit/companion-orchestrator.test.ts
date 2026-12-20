@@ -474,6 +474,40 @@ describe("the phone page's Orchestrator routes", () => {
     }
   });
 
+  /** The page's own uploadOnceMore, run here without a browser. */
+  function phoneUpload() {
+    const page = fs.readFileSync(path.join(import.meta.dirname, "../../companion/js/mic.js"), "utf8");
+    const source = page.match(/^export async function uploadOnceMore\([\s\S]*?^}$/m)?.[0]?.replace(/^export /, "");
+    expect(source).toBeTruthy();
+    return new Function(`${source}\nreturn uploadOnceMore;`)() as (send: () => Promise<string>, signal: AbortSignal, wanted: () => boolean, pauseMs?: number) => Promise<string>;
+  }
+
+  it("sends a dictation from the phone once more when its upload dropped, but not after Cancel (M-4)", async () => {
+    const uploadOnceMore = phoneUpload();
+    let tries = 0;
+    const flaky = async () => {
+      tries += 1;
+      if (tries === 1) throw new TypeError("Failed to fetch");
+      return "heard";
+    };
+    expect(await uploadOnceMore(flaky, new AbortController().signal, () => true, 1)).toBe("heard");
+    expect(tries).toBe(2);
+    // Twice dropped: the second failure is the one reported.
+    tries = 0;
+    const down = async () => {
+      tries += 1;
+      throw new TypeError(`Failed to fetch ${tries}`);
+    };
+    await expect(uploadOnceMore(down, new AbortController().signal, () => true, 1)).rejects.toThrow("Failed to fetch 2");
+    // Cancelled, timed out, or another dictation started: no second try.
+    const cancelled = new AbortController();
+    cancelled.abort();
+    tries = 0;
+    await expect(uploadOnceMore(down, cancelled.signal, () => true, 1)).rejects.toThrow("Failed to fetch 1");
+    tries = 0;
+    await expect(uploadOnceMore(down, new AbortController().signal, () => false, 1)).rejects.toThrow("Failed to fetch 1");
+  });
+
   /** The page's own Downsampler and toPcm, with the constants they use, run here without a browser. */
   function phonePcm() {
     const page = fs.readFileSync(path.join(import.meta.dirname, "../../companion/js/mic.js"), "utf8");

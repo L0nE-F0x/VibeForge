@@ -122,6 +122,16 @@ function tightenSqliteModes(index: string): void {
   }
 }
 
+/** False when `<data>/runs` is there but can't be read, so what it lists can't be told apart from nothing. */
+function runsListed(dataRoot: string): boolean {
+  try {
+    fs.readdirSync(path.join(dataRoot, "runs"));
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT";
+  }
+}
+
 /**
  * Every run's meta.json, mirrored in SQLite (`<data>/index.sqlite`) so runs can be listed, filtered
  * and searched without opening each folder. The folders stay the truth: the index is built again
@@ -218,9 +228,12 @@ export class RunIndex {
     const known = new Set((this.db.prepare("SELECT id FROM runs").all() as Array<{ id: string }>).map((row) => row.id));
     const dirs = listRunDirs(this.dataRoot);
     const onDisk = new Set(dirs.map((dir) => path.basename(dir)));
+    // A runs folder that is there but can't be listed right now (a disk error, permissions while a
+    // backup restores) lists nothing: that isn't every run deleted, so no row is dropped for it.
+    const listed = runsListed(this.dataRoot);
     const stale: string[] = [];
     for (const id of known) {
-      if (!onDisk.has(id)) stale.push(id);
+      if (listed && !onDisk.has(id)) stale.push(id);
     }
     const fresh: RunMeta[] = [];
     for (const dir of dirs) {

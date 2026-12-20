@@ -16,6 +16,7 @@ import { notePtyInput } from "../voice.js";
 import { usePalette, xtermTheme } from "../theme.js";
 import { t as translate, useT } from "../i18n/index.js";
 import { WebglPool, type GlUser } from "../webgl-pool.js";
+import { PaneFeed } from "../terminal-feed.js";
 
 export const PATH_MIME = "application/x-vibeforge-path";
 /** Under Chromium's limit of WebGL contexts per page; the other terminals draw with the DOM. */
@@ -75,6 +76,9 @@ function baseOptions(fontFamily: string, fontSize: number): ITerminalOptions {
     smoothScrollDuration: 0,
     customGlyphs: true,
     rescaleOverlappingGlyphs: true,
+    // As the host's mirror does (pty-host.cjs newMirror): a pane that shrinks keeps the end of a
+    // long line the cursor waits after, and a snapshot taken later shows the same screen.
+    reflowCursorLine: true,
   };
 }
 
@@ -435,58 +439,46 @@ export const LiveTerminal = forwardRef<TerminalHandle, LiveProps>(function LiveT
       return () => term.textarea?.removeEventListener("focus", handler);
     })() : () => undefined;
 
-    // Buffer live output until the snapshot is on screen, then replay only what came after it.
-    let seen = -1;
-    const queue: Array<{ data: string; first: number; seq: number }> = [];
-    const offData = onPtyData(ptyId, (event) => {
-      if (seen < 0) {
-        queue.push(event);
-        return;
-      }
-      if (event.seq <= seen) return;
-      seen = event.seq;
-      term.write(event.data);
-    });
-    const offExit = onPtyExit(ptyId, (info) => {
-      if (disposed) return;
-      const how = info.signal ? translate("pane.exitSignal", { signal: info.signal }) : translate("pane.exitCode", { code: info.exitCode ?? "?" });
-      term.write(`\r\n\x1b[2m[${how}]\x1b[0m\r\n`);
-      setEnded(how);
-      onExitRef.current?.(info);
-    });
-
-    void document.fonts
+    // Live output waits until the snapshot is on screen, then only what came after it is played;
+    // the exit line comes after all of it (terminal-feed.ts).
+    const fontReady = document.fonts
       .load(`${size}px "${family}"`)
       .catch(() => undefined)
       .then(() => {
+        if (!disposed) term.options.fontFamily = baseOptions(family, size).fontFamily;
+      });
+    const feed = new PaneFeed({
+      write: (data, done) => term.write(data, done),
+      reset: () => term.reset(),
+      snapshot: () => fontReady.then(() => call("pty.snapshot", ptyId)),
+      attached: () => {
         if (disposed) return;
-        term.options.fontFamily = baseOptions(family, size).fontFamily;
-        return call("pty.snapshot", ptyId);
-      })
-      .then((snap) => {
-        if (disposed || !snap) return;
-        if (snap.ansi) term.write(snap.ansi);
-        if (!snap.alive) {
-          setEnded("ended");
-          seen = Number.MAX_SAFE_INTEGER;
-          return;
-        }
-        seen = snap.seq;
-        for (const event of queue) {
-          if (event.seq <= seen) continue;
-          seen = event.seq;
-          term.write(event.data);
-        }
-        queue.length = 0;
         refit();
         if (autoFocus && mayTakeFocus(host)) term.focus();
-      })
-      .catch(() => {
-        if (!disposed) setEnded("ended");
-      });
+      },
+      ended: (info) => {
+        if (disposed) return;
+        if (!info) {
+          setEnded("ended");
+          return;
+        }
+        const how = info.signal ? translate("pane.exitSignal", { signal: info.signal }) : translate("pane.exitCode", { code: info.exitCode ?? "?" });
+        term.write(`\r\n\x1b[2m[${how}]\x1b[0m\r\n`);
+        setEnded(how);
+        onExitRef.current?.(info);
+      },
+      later: (run, ms) => {
+        const timer = window.setTimeout(run, ms);
+        return () => window.clearTimeout(timer);
+      },
+    });
+    const offData = onPtyData(ptyId, (event) => feed.data(event));
+    const offExit = onPtyExit(ptyId, (info) => feed.exited(info));
+    feed.start();
 
     return () => {
       disposed = true;
+      feed.dispose();
       cancelAnimationFrame(frame);
       window.clearTimeout(settle);
       refitRef.current = () => undefined;

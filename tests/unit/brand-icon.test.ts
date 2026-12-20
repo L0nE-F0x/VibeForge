@@ -122,4 +122,20 @@ describe("the launcher's icons", () => {
     expect(refreshLauncherIcons(tokyo, none.home)).toEqual([]);
     expect(fs.readFileSync(none.big, "utf8")).toBe("the old logo");
   });
+
+  it("leaves the real home's launcher to the VibeForge on the usual folders, not a copy on folders of its own", () => {
+    const own = installed();
+    const real = os.homedir;
+    try {
+      os.homedir = () => own.home;
+      // A dev copy or a trial beside the installed app, started with VIBEFORGE_CONFIG / VIBEFORGE_DATA.
+      expect(refreshLauncherIcons(tokyo, undefined, { VIBEFORGE_CONFIG: "/tmp/dev/config" })).toEqual([]);
+      expect(refreshLauncherIcons(tokyo, undefined, { VIBEFORGE_DATA: "/tmp/dev/data" })).toEqual([]);
+      expect(fs.readFileSync(own.big, "utf8")).toBe("the old logo");
+      // The installed app, on the usual folders, repaints it.
+      expect(refreshLauncherIcons(tokyo, undefined, {}).sort()).toEqual([own.big, own.small, own.svg].sort());
+    } finally {
+      os.homedir = real;
+    }
+  });
 });

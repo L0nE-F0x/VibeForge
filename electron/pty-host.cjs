@@ -24,10 +24,30 @@ const FLUSH_MS = 6;
 const PASTE_QUIET_MS = 700;
 const PASTE_FIRST_OUTPUT_MS = 3000;
 const PASTE_MAX_WAIT_MS = 20000;
+/**
+ * A CLI that never turns bracketed paste on (a custom one reading lines) gets its first prompt
+ * once it has printed something and then held still this long.
+ */
+const PASTE_SETTLED_MS = 3000;
 const ENTER_AFTER_PASTE_MS = 150;
 /** How often a copy's terminal is checked for its setup command having handed over to the CLI. */
 const SETUP_POLL_MS = 150;
-const EXIT_SETTLE_MS = 120;
+/**
+ * The largest terminal a pane may ask for. Far past any screen (a 4K monitor at a tiny font is
+ * about 640 by 220), and small enough that a bad size can't make a mirror allocate gigabytes.
+ */
+const MAX_COLS = 1000;
+const MAX_ROWS = 500;
+/**
+ * How long an ended terminal's last screen is kept, for a pane that opens just after it ended (a
+ * CLI that refused a flag, an update run offline): without it the pane showed only the exit line.
+ */
+const ENDED_KEEP_MS = 30_000;
+/**
+ * However a quit goes (a terminal that won't end, a parent gone mid-write), the host is gone by
+ * this long after it began: the steps before it wait at most about ten seconds.
+ */
+const EXIT_DEADLINE_MS = 12_000;
 // Stop hangs up at once, then asks (SIGTERM) and insists (SIGKILL) after these.
 const STOP_TERM_MS = 1500;
 const STOP_KILL_MS = 4000;
@@ -63,8 +83,12 @@ const PAUSED_LOOK_MS = 15;
  * @property {string} text
  * @property {NodeJS.Timeout | undefined} quietTimer
  * @property {NodeJS.Timeout | undefined} capTimer
+ * @property {NodeJS.Timeout | undefined} settleTimer
  * @property {boolean} done
  * @property {boolean} waiting Still waiting for a copy's setup command to hand over to the CLI.
+ * @property {boolean} capped The longest wait is over: deliver whatever the program is doing.
+ * @property {boolean} settled A CLI printed something and has held still since (PASTE_SETTLED_MS).
+ * @property {boolean} shell The program is a shell: its first lines are commands, each with its Enter.
  * @property {() => void} deliver
  */
 
@@ -103,12 +127,20 @@ const PAUSED_LOOK_MS = 15;
  *   pauseTimer: NodeJS.Timeout | undefined,
  *   gone: boolean,
  *   exitWaiters?: Array<() => void>,
+ *   closing?: Promise<void>,
  *   programKey?: string,
  * }} Session
  */
 
+/**
+ * What an ended terminal left on its screen, for a pane that attaches just after (ENDED_KEEP_MS).
+ * @typedef {{ ansi: string, plain: string, seq: number, cols: number, rows: number, timer: NodeJS.Timeout }} EndedScreen
+ */
+
 /** @type {Map<string, Session>} */
 const sessions = new Map();
+/** @type {Map<string, EndedScreen>} */
+const ended = new Map();
 /** Stopped terminals whose leader has exited, while what they left behind is still being stopped. */
 /** @type {Set<Promise<void>>} */
 const draining = new Set();
@@ -116,11 +148,29 @@ const draining = new Set();
 let defaultScrubSecrets = false;
 
 /**
+ * The window's end of the pipes has closed (its process died): nothing more is written to it, and
+ * the host ends its terminals and goes. Writing on would only raise EPIPE again and again, and
+ * each one reported on stderr, the same broken pipe, raised another: a host left spinning at full
+ * CPU that never reached its exit, with no terminal's final screen written.
+ */
+let parentGone = false;
+
+/**
  * @param {PtyLine} message
  * @param {(error?: Error | null) => void} [written]
  */
 function send(message, written) {
-  process.stdout.write(`${JSON.stringify(message)}\n`, written);
+  if (parentGone) {
+    // Nobody reads it, but what waits on the write (flow control) still hears it is done.
+    if (written) setImmediate(written);
+    return;
+  }
+  try {
+    process.stdout.write(`${JSON.stringify(message)}\n`, written);
+  } catch {
+    parentGone = true;
+    if (written) setImmediate(written);
+  }
 }
 
 /**
@@ -135,7 +185,11 @@ function reply(msg, body) {
 
 /** @param {...unknown} parts */
 function log(...parts) {
-  process.stderr.write(`${parts.join(" ")}\n`);
+  try {
+    process.stderr.write(`${parts.join(" ")}\n`);
+  } catch {
+    /* nobody is reading stderr any more */
+  }
 }
 
 /** Trouble that repeats with every chunk (a full disk) goes in the log once a minute. */
@@ -161,6 +215,29 @@ function signalGroup(pid, signal) {
       /* already gone */
     }
   }
+}
+
+/**
+ * A headless copy of a terminal's screen. The line the cursor is on reflows on a resize like the
+ * others: xterm leaves it alone by default (a shell redraws its own prompt), and a CLI waiting
+ * below a long wrapped line lost the characters cut off at the new width, so the snapshot, the
+ * text Viby reads and the run's saved screen all missed words the pane itself still showed.
+ * @param {number} cols
+ * @param {number} rows
+ */
+function newMirror(cols, rows) {
+  return new Terminal({ cols, rows, scrollback: SCROLLBACK_LINES, allowProposedApi: true, reflowCursorLine: true });
+}
+
+/**
+ * A size a pane asked for, within what a terminal can sensibly be.
+ * @param {unknown} value
+ * @param {number} fallback
+ * @param {number} most
+ */
+function sizeOf(value, fallback, most) {
+  const asked = Math.floor(Number(value)) || fallback;
+  return Math.min(most, Math.max(2, asked));
 }
 
 // ------------------------------------------------------------------ scrollback file
@@ -243,7 +320,7 @@ function startRecording(session, runDir, scrubSecrets) {
             resolve();
             return;
           }
-          const mirror = new Terminal({ cols: session.cols, rows: session.rows, scrollback: SCROLLBACK_LINES, allowProposedApi: true });
+          const mirror = newMirror(session.cols, session.rows);
           const serializer = new SerializeAddon();
           mirror.loadAddon(serializer);
           /** @type {Omit<Sink, keyof CaptureState>} */
@@ -326,25 +403,39 @@ function pasteSafe(text) {
  * @param {Session} session
  * @param {string} text
  * @param {boolean} [enter]
- * @param {boolean} [fromSpawn]
+ * @param {boolean} [lines] Without bracketed paste, type each line with its own Enter: only for
+ *   a shell's first commands. Anything else gets one line, so an early line can't send half a
+ *   prompt as a message of its own, or end a CLI and leave the rest to the shell behind it.
  */
-function sendText(session, text, enter = true, fromSpawn = false) {
+function sendText(session, text, enter = true, lines = false) {
   if (session.exited) return;
   const clean = pasteSafe(text);
   if (session.mirror.modes.bracketedPasteMode) {
     writeInput(session, `\x1b[200~${clean}\x1b[201~`);
     if (enter) setTimeout(() => writeInput(session, "\r"), ENTER_AFTER_PASTE_MS);
   } else {
-    // Without bracketed paste, a multi-line send becomes several Enters; collapse newlines to spaces so an early line can't exit a CLI into bash.
-    const flat = fromSpawn ? clean.replace(/\n/g, "\r") : clean.replace(/\s*\n+\s*/g, " ");
+    const flat = lines ? clean.replace(/\n/g, "\r") : clean.replace(/\s*\n+\s*/g, " ");
     writeInput(session, enter ? `${flat}\r` : flat);
   }
+}
+
+/** Programs whose first lines are commands, each run on its own Enter. */
+const SHELLS = new Set(["sh", "bash", "dash", "zsh", "fish", "ksh", "mksh", "tcsh", "csh", "nu", "xonsh", "elvish", "osh", "ysh", "pwsh"]);
+
+/**
+ * Whether the terminal runs a shell itself (a workspace terminal), not a CLI: a shell given a
+ * command with -c is running that command, and a copy's setup wrapper is one of those.
+ * @param {Session} session
+ */
+function runsShell(session) {
+  return SHELLS.has(path.basename(session.argv[0] || "").replace(/^-/, "")) && !session.argv.includes("-c");
 }
 
 /** @param {Paste} paste */
 function clearPasteTimers(paste) {
   clearTimeout(paste.quietTimer);
   clearTimeout(paste.capTimer);
+  clearTimeout(paste.settleTimer);
 }
 
 /** This host's own command line: what a terminal's process shows between fork and exec. */
@@ -383,26 +474,48 @@ function beforeCli(session) {
 
 /**
  * Hold a first prompt until the program is ready for it: until it has printed something and then
- * gone quiet, or a cap. Through a setup wrapper, that wait starts only once the CLI itself has
- * started: what the setup command prints, and how long it is quiet, says nothing about the CLI.
+ * gone quiet, or a cap. A CLI is ready once it has also turned bracketed paste on, its sign that
+ * it reads pasted text now, or once it has held still for longer (PASTE_SETTLED_MS); one that is
+ * silent while it starts is never typed into, as one silent for over three seconds was, each line
+ * of the prompt then going in as a message of its own. Through a setup wrapper, that wait starts
+ * only once the CLI itself has started: what the setup command prints, and how long it is quiet,
+ * says nothing about the CLI.
  * @param {Session} session
  * @param {string} text
  */
 function armPaste(session, text) {
+  const shell = runsShell(session);
+  let looking = false;
   const deliver = () => {
-    if (paste.done || session.exited) return;
-    paste.done = true;
-    clearPasteTimers(paste);
-    session.paste = null;
-    session.mirror.write("", () => sendText(session, paste.text, true, true));
+    if (paste.done || session.exited || looking) return;
+    looking = true;
+    // The screen's modes as of everything printed so far, not as of the last piece parsed.
+    captureSynced(session).then(
+      () => {
+        looking = false;
+        if (paste.done || session.exited) return;
+        // Not ready yet: the next output looks again (notePasteActivity), or holding still, or the cap.
+        if (!shell && !paste.capped && !paste.settled && !session.mirror.modes.bracketedPasteMode) return;
+        paste.done = true;
+        clearPasteTimers(paste);
+        session.paste = null;
+        sendText(session, paste.text, true, shell);
+      },
+      () => {
+        looking = false;
+      },
+    );
   };
   /** @type {Paste} */
-  const paste = { text, quietTimer: undefined, capTimer: undefined, done: false, waiting: false, deliver };
+  const paste = { text, quietTimer: undefined, capTimer: undefined, settleTimer: undefined, done: false, waiting: false, capped: false, settled: false, shell, deliver };
   session.paste = paste;
   const startTimers = () => {
     paste.waiting = false;
     paste.quietTimer = setTimeout(deliver, PASTE_FIRST_OUTPUT_MS);
-    paste.capTimer = setTimeout(deliver, PASTE_MAX_WAIT_MS);
+    paste.capTimer = setTimeout(() => {
+      paste.capped = true;
+      deliver();
+    }, PASTE_MAX_WAIT_MS);
   };
   if (!startsThroughSetup(session) || !ownCmdline) {
     startTimers();
@@ -426,6 +539,12 @@ function notePasteActivity(session) {
   if (!paste || paste.done || paste.waiting) return;
   clearTimeout(paste.quietTimer);
   paste.quietTimer = setTimeout(paste.deliver, PASTE_QUIET_MS);
+  if (paste.shell) return;
+  clearTimeout(paste.settleTimer);
+  paste.settleTimer = setTimeout(() => {
+    paste.settled = true;
+    paste.deliver();
+  }, PASTE_SETTLED_MS);
 }
 
 // ------------------------------------------------------------------ output batching
@@ -556,8 +675,8 @@ const ALLOWED_SPAWN_ENV = new Set([
 /** @param {Extract<PtyRequest, { op: "spawn" }>} msg */
 function spawnSession(msg) {
   const argv = Array.isArray(msg.argv) && msg.argv.length ? msg.argv.map(String) : [process.env.SHELL || "/bin/bash"];
-  const cols = Math.max(2, Number(msg.cols) || 120);
-  const rows = Math.max(2, Number(msg.rows) || 32);
+  const cols = sizeOf(msg.cols, 120, MAX_COLS);
+  const rows = sizeOf(msg.rows, 32, MAX_ROWS);
   const runDir = typeof msg.runDir === "string" && msg.runDir ? msg.runDir : null;
   const id = crypto.randomUUID();
   const ptyToken = crypto.randomBytes(24).toString("hex");
@@ -589,7 +708,7 @@ function spawnSession(msg) {
     },
     log,
   });
-  const mirror = new Terminal({ cols, rows, scrollback: SCROLLBACK_LINES, allowProposedApi: true });
+  const mirror = newMirror(cols, rows);
   const serializer = new SerializeAddon();
   mirror.loadAddon(serializer);
   /** @type {Omit<Session, keyof CaptureState>} */
@@ -652,10 +771,9 @@ function spawnSession(msg) {
     if (!session.flushTimer) session.flushTimer = setTimeout(() => flush(session), FLUSH_MS);
     throttle(session);
   };
-  term.onExit(({ exitCode, signal }) => {
-    // node-pty can report the exit before the last bytes are read; give them a moment.
-    setTimeout(() => finish(session, exitCode, signal), EXIT_SETTLE_MS);
-  });
+  // node-pty reports the exit once the pty's stream has closed, and the tail has handed over what
+  // was left in it by then (or keeps it while a snapshot holds the output: finish waits for that).
+  term.onExit(({ exitCode, signal }) => finish(session, exitCode, signal));
 
   if (typeof msg.pasteInput === "string" && msg.pasteInput.trim()) armPaste(session, msg.pasteInput);
   return session;
@@ -689,15 +807,38 @@ function finish(session, exitCode, signal) {
   if (session.paste) clearPasteTimers(session.paste);
   flush(session);
   // A recording in progress is written before the exit is reported, so its run finds its files.
-  stopRecording(session)
+  session.closing = stopRecording(session)
     .then(() => /** @type {Promise<void>} */ (new Promise((resolve) => closeSink(session, resolve))))
     .then(() => {
+      keepEndedScreen(session);
       send({ event: "exit", ptyId: session.id, exitCode: exitCode ?? null, signal: signal || null });
       sessions.delete(session.id);
       session.mirror.dispose();
       const waiters = session.exitWaiters || [];
       for (const wake of waiters) wake();
     });
+}
+
+/**
+ * The screen an ended terminal left, kept for a while for a pane that attaches late (the mirror
+ * has caught up: closeSink waited for it).
+ * @param {Session} session
+ */
+function keepEndedScreen(session) {
+  try {
+    const timer = setTimeout(() => ended.delete(session.id), ENDED_KEEP_MS);
+    timer.unref();
+    ended.set(session.id, {
+      ansi: liveScreen(session, SCROLLBACK_LINES),
+      plain: recentText(session, 160),
+      seq: session.seq,
+      cols: session.cols,
+      rows: session.rows,
+      timer,
+    });
+  } catch (error) {
+    say("ended", messageOf(error));
+  }
 }
 
 /** @param {Session} session */
@@ -829,8 +970,8 @@ async function handle(msg) {
     case "resize": {
       const session = sessions.get(msg.ptyId);
       if (session && !session.exited) {
-        const cols = Math.max(2, Number(msg.cols) | 0);
-        const rows = Math.max(2, Number(msg.rows) | 0);
+        const cols = sizeOf(msg.cols, 2, MAX_COLS);
+        const rows = sizeOf(msg.rows, 2, MAX_ROWS);
         if (cols !== session.cols || rows !== session.rows) {
           session.cols = cols;
           session.rows = rows;
@@ -872,7 +1013,11 @@ async function handle(msg) {
     case "snapshot": {
       const session = sessions.get(msg.ptyId);
       if (!session || session.exited) {
-        reply(msg, { ok: true, ansi: "", seq: 0, cols: 0, rows: 0, alive: false });
+        // Ending now: its last screen is kept once its files are written.
+        if (session?.closing) await session.closing;
+        const last = ended.get(msg.ptyId);
+        if (last) reply(msg, { ok: true, ansi: last.ansi, plain: last.plain, seq: last.seq, cols: last.cols, rows: last.rows, alive: false });
+        else reply(msg, { ok: true, ansi: "", seq: 0, cols: 0, rows: 0, alive: false });
         return;
       }
       // The screen and the number it is sent with must agree: output that reached the mirror
@@ -1095,10 +1240,23 @@ rl.on("line", (line) => {
     });
 });
 
+let leaving = false;
+
 function exitAfterShutdown() {
+  if (leaving) return;
+  leaving = true;
+  // No promise involved: whatever holds up the steps below, this still ends the host.
+  setTimeout(() => process.exit(0), EXIT_DEADLINE_MS);
   shutdown().finally(() => setTimeout(() => process.exit(0), 50));
 }
 
+// The window's process died: its end of stdout is gone (EPIPE). Its end of stdin closing says the
+// same, but the host doesn't wait for that.
+process.stdout.on("error", () => {
+  parentGone = true;
+  exitAfterShutdown();
+});
+process.stderr.on("error", () => undefined);
 process.stdin.on("end", exitAfterShutdown);
 process.on("SIGTERM", exitAfterShutdown);
 // The terminal VibeForge was started from closing: end the sessions properly (their run files

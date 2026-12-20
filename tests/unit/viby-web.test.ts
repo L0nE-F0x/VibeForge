@@ -17,6 +17,7 @@ import {
   UNTRUSTED_NOTE,
   WEB_USER_AGENT,
   webHttp,
+  withoutCredentials,
   type WebHttp,
   type WebHttpRequest,
   type WebStepDeps,
@@ -88,6 +89,21 @@ describe("web step addresses and actions", () => {
     expect(isPrivateAddress("2606:4700:4700::1111")).toBe(false);
     expect(isPrivateAddress("::ffff:7f00:1")).toBe(true);
     expect(isPrivateHostname("github.com")).toBe(false);
+  });
+
+  it("reads every spelling of an IPv6 address that reaches this machine or the local network (audit L-15)", () => {
+    // As the URL parser leaves them: the embedded IPv4 is in hex by then.
+    for (const raw of ["http://[::ffff:0:127.0.0.1]/", "http://[::127.0.0.1]/", "http://[64:ff9b::a00:1]/", "http://[64:ff9b::10.0.0.1]/", "http://[64:ff9b:1::8.8.8.8]/", "http://[fec0::1]/", "http://[2002:7f00:1::]/", "http://[2002:c0a8:101::1]/", "http://[::]/", "http://[0:0:0:0:0:0:0:1]/", "http://[::0.0.0.1]/"]) {
+      expect(cleanWebUrl(raw), raw).toMatchObject({ url: null, problem: "private" });
+    }
+    for (const address of ["::ffff:0:7f00:1", "::7f00:1", "64:ff9b::a00:1", "64:ff9b::192.168.1.1", "fec0::1", "feff::1", "2002:7f00:1::", "2002:a9fe:a9fe::1", "0:0:0:0:0:ffff:7f00:1", "::ffff:10.0.0.1", "fe80::1%eth0", "not:an:address::x"]) {
+      expect(isPrivateAddress(address), address).toBe(true);
+    }
+    // Public sites keep working, through NAT64 and 6to4 too.
+    for (const address of ["2606:4700:4700::1111", "64:ff9b::808:808", "64:ff9b::8.8.8.8", "2002:808:808::1", "::ffff:8.8.8.8", "2a00:1450:4001:80b::200e"]) {
+      expect(isPrivateAddress(address), address).toBe(false);
+    }
+    expect(cleanWebUrl("http://[2606:4700:4700::1111]/")).toMatchObject({ problem: null });
   });
 
   it("knows when a web step can't run as written", () => {
@@ -708,7 +724,33 @@ describe("webHttp", () => {
     expect(seen[0].referer).toBeUndefined();
   });
 
+  it("lets the person's own search service be local, but not a redirect from it to elsewhere on the network (audit L-15)", async () => {
+    const elsewhere: string[] = [];
+    const other = http.createServer((req, res) => {
+      elsewhere.push(req.url ?? "");
+      res.end("router admin");
+    });
+    await new Promise<void>((resolve) => other.listen(0, "127.0.0.1", resolve));
+    const otherUrl = `http://127.0.0.1:${(other.address() as { port: number }).port}`;
+    const url = await serve((req, res) => {
+      if (req.url === "/away") res.writeHead(302, { Location: `${otherUrl}/admin` }).end();
+      else if (req.url === "/lan") res.writeHead(302, { Location: "http://10.0.0.1/admin" }).end();
+      else res.end("results");
+    });
+    try {
+      await expect(webHttp({ url: `${url}/away`, allowPrivate: true })).rejects.toThrow(/this machine or the local network/);
+      await expect(webHttp({ url: `${url}/lan`, allowPrivate: true })).rejects.toThrow(/this machine or the local network/);
+      expect(elsewhere).toEqual([]);
+      expect((await webHttp({ url: `${url}/search`, allowPrivate: true })).body).toBe("results");
+    } finally {
+      await new Promise<void>((resolve) => other.close(() => resolve()));
+    }
+  });
+
   it("doesn't carry a search service's key along when it is sent on to another site", async () => {
+    // Another site is a public one, which a loopback test can't stand in for: the headers it would get.
+    expect(withoutCredentials({ Accept: "application/json", "X-Subscription-Token": "BSAkey", Authorization: "Bearer tvly-key", Cookie: "a=b" })).toEqual({ Accept: "application/json" });
+
     const elsewhere: http.IncomingHttpHeaders[] = [];
     const other = http.createServer((req, res) => {
       elsewhere.push(req.headers);
@@ -727,10 +769,9 @@ describe("webHttp", () => {
     });
     const headers = { Accept: "application/json", "X-Subscription-Token": "BSAkey", Authorization: "Bearer tvly-key" };
     try {
-      expect((await webHttp({ url: `${url}/away`, allowPrivate: true, headers })).body).toBe("there");
-      expect(elsewhere[0]["x-subscription-token"]).toBeUndefined();
-      expect(elsewhere[0].authorization).toBeUndefined();
-      expect(elsewhere[0].accept).toBe("application/json");
+      // On this machine the redirect elsewhere isn't followed at all.
+      await expect(webHttp({ url: `${url}/away`, allowPrivate: true, headers })).rejects.toThrow(/this machine or the local network/);
+      expect(elsewhere).toEqual([]);
       // The same site keeps it.
       expect((await webHttp({ url: `${url}/stay`, allowPrivate: true, headers })).body).toBe("here");
       expect(same[0]["x-subscription-token"]).toBe("BSAkey");

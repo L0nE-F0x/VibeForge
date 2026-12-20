@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { readJson, writeJson } from "../fsx.js";
+import { writeFileAtomic } from "../fsx.js";
 import { deviceId, hostPort, isSyncMode, type SyncMode } from "./protocol.js";
 
 // What this machine has agreed to sync and with whom: `<data>/sync/state.json`. It is the wish; the
@@ -80,23 +80,86 @@ export function normalizeState(raw: unknown): SyncState {
   return { machines, shares, stopped, ignored: [...new Set(ignored)] };
 }
 
+function stampOf(file: string): string | null {
+  try {
+    const stat = fs.statSync(file);
+    return `${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * `state.json`, read once and kept while it doesn't change. One that is there but can't be read (cut short, a hand edit
+ * half done, a disk error) is never taken for "nothing paired": the desk would then unpair every
+ * machine and stop every share to match. It serves what it held when it last read correctly this
+ * session (empty if it never did), says why (`unreadable`), and nothing is saved over it until it
+ * reads again; the desk changes nothing in the engine meanwhile.
+ */
 export class SyncStateFile {
   private cached: SyncState | null = null;
+  /** Why the file can't be read, while it can't. */
+  private problem: string | null = null;
+  /** The file as it was last read or written (inode, size, times), to see a change made by hand. */
+  private stamp: string | null = null;
 
   constructor(private readonly file: string) {}
 
   read(): SyncState {
-    this.cached ??= normalizeState(readJson<unknown>(this.file, null));
-    return this.cached;
+    // Read again only when the file changed since, or couldn't be read: a fix is seen at once.
+    const stamp = stampOf(this.file);
+    if (this.cached && !this.problem && stamp === this.stamp) return this.cached;
+    const loaded = this.load();
+    this.stamp = stamp;
+    if (loaded) this.cached = loaded;
+    return this.cached ?? emptyState();
+  }
+
+  /** Why `state.json` can't be read right now; null when it reads, or isn't there. */
+  unreadable(): string | null {
+    this.read();
+    return this.problem;
+  }
+
+  /** The file's state, or null when it is there and can't be read (`problem` says why). */
+  private load(): SyncState | null {
+    let text: string;
+    try {
+      text = fs.readFileSync(this.file, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        this.problem = null;
+        // Gone while VibeForge runs: what it held stays the wish until the next save writes it again.
+        return this.cached ?? emptyState();
+      }
+      this.problem = error instanceof Error ? error.message : String(error);
+      return null;
+    }
+    let value: unknown;
+    try {
+      value = text.trim() ? JSON.parse(text) : undefined;
+    } catch (error) {
+      this.problem = error instanceof Error ? error.message : String(error);
+      return null;
+    }
+    if (!value || typeof value !== "object") {
+      this.problem = text.trim() ? "It doesn't hold a JSON object or list." : "The file is empty.";
+      return null;
+    }
+    this.problem = null;
+    return normalizeState(value);
   }
 
   write(next: SyncState): SyncState {
+    const problem = this.unreadable();
+    if (problem) throw new Error(`${path.basename(this.file)} can't be read (${problem}), so nothing was saved over it.`);
     const clean = normalizeState(next);
     const dir = path.dirname(this.file);
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     fs.chmodSync(dir, 0o700);
-    writeJson(this.file, clean, { mode: 0o600 });
+    writeFileAtomic(this.file, `${JSON.stringify(clean, null, 2)}\n`, { mode: 0o600 });
     this.cached = clean;
+    this.stamp = stampOf(this.file);
     return clean;
   }
 

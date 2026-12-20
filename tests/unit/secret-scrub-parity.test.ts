@@ -57,6 +57,10 @@ describe("the terminal host's copy of the scrubber", () => {
       (s: string) => `{"token": "${s}", "n": 1}`,
       (s: string) => `+const secret = "${s}";`,
       (s: string) => `\x1b[31m${s}\x1b[0m`,
+      // Colour codes inside: between name, separator and value, and partway through the value.
+      (s: string) => `\x1b[32mAPI_TOKEN\x1b[0m: \x1b[33m${s}\x1b[0m`,
+      (s: string) => `OPENAI_API_KEY=${s.slice(0, 5)}\x1b[1m${s.slice(5)}\x1b[22m`,
+      (s: string) => `\x1b[34;1m"api_key"\x1b[0m\x1b[1;39m:\x1b[0;32m"${s}"\x1b[0m`,
       (s: string) => `curl -u admin:${s} https://example.com --token ${s}`,
       (s: string) => `Authorization: Bearer ${s}`,
       (s: string) => `url?access_token=${s}&x=1`,

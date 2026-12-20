@@ -206,26 +206,43 @@ export function saveThreadSnapshot(threadsDir: string, conv: SavedConversation):
   const title = conv.title || deriveThreadTitle(conv.turns);
   const updatedAt = conv.turns.at(-1)?.at || conv.updatedAt;
   writeJson(file, { ...conv, title, updatedAt });
-  if (isNew) pruneThreads(threadsDir);
+  if (isNew) pruneThreads(threadsDir, conv.id);
 }
 
-function pruneThreads(threadsDir: string): void {
+/**
+ * Keeps the newest MAX_THREADS conversations that can be read, removing older ones. One that can't
+ * be read (cut short, a hand edit, a disk error) or has no date is never counted or removed: once
+ * it sorted as the oldest and went first, before a person could see what it was. Neither is the one
+ * just saved, nor anything that isn't a plain file.
+ */
+function pruneThreads(threadsDir: string, keep: string): void {
   let entries: string[];
   try {
-    entries = fs.readdirSync(threadsDir).filter((name) => name.endsWith(".json"));
+    entries = fs.readdirSync(threadsDir).filter((name) => name.endsWith(".json") && name !== `${keep}.json`);
   } catch {
     return;
   }
-  if (entries.length <= MAX_THREADS) return;
-  const withTime = entries
-    .map((name) => {
-      const full = path.join(threadsDir, name);
-      const saved = readJson<Partial<SavedConversation> | null>(full, null);
-      return { full, updatedAt: typeof saved?.updatedAt === "string" ? saved.updatedAt : "" };
-    })
-    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-  for (const old of withTime.slice(MAX_THREADS)) {
-    fs.rmSync(old.full, { force: true });
+  if (entries.length < MAX_THREADS) return;
+  const dated: Array<{ full: string; updatedAt: string }> = [];
+  for (const name of entries) {
+    const full = path.join(threadsDir, name);
+    try {
+      if (!fs.lstatSync(full).isFile()) continue;
+      const saved = JSON.parse(fs.readFileSync(full, "utf8")) as Partial<SavedConversation> | null;
+      if (!saved || typeof saved !== "object" || typeof saved.updatedAt !== "string" || !saved.updatedAt || !Array.isArray(saved.turns)) continue;
+      dated.push({ full, updatedAt: saved.updatedAt });
+    } catch {
+      // Unreadable: left where it is, and not counted.
+    }
+  }
+  dated.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  // The one just saved is one of the MAX_THREADS kept.
+  for (const old of dated.slice(MAX_THREADS - 1)) {
+    try {
+      if (fs.lstatSync(old.full).isFile()) fs.rmSync(old.full, { force: true });
+    } catch {
+      /* already gone */
+    }
   }
 }
 

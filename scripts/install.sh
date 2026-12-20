@@ -89,6 +89,8 @@ RUNTIME_DIR=""
 MISSING_LIBS=""
 # $DEST as it was given, before normalize_dest made it a real path.
 DEST_GIVEN=""
+# 1 when this was started from a terminal, so a person is there to be asked (set by the last line).
+ASK_TTY=0
 
 ember=$'\033[38;2;255;107;53m'
 amber=$'\033[38;2;252;163;17m'
@@ -298,11 +300,30 @@ set_proto() {
   fi
 }
 
+# True when $DEST is a VibeForge copy --purge-app may remove: the installer's own folder (it holds
+# $MARK), or one from before versions/, a ready-made copy or a git checkout whose package.json is
+# VibeForge's. A git repository or an Electron project of someone's own (a home folder kept as a
+# dotfiles repository, set as VIBEFORGE_HOME by mistake) is not.
+is_vibeforge_copy() {
+  [[ -e "$DEST/$MARK" ]] && return 0
+  [[ "$(json_field "$DEST/package.json" name)" == vibeforge ]] || return 1
+  [[ -e "$DEST/.git" || -f "$DEST/dist-electron/main.js" ]]
+}
+
 uninstall() {
-  local purge="${1:-0}"
+  local purge="${1:-0}" answer=""
   normalize_dest
-  if ((purge)) && [[ -e "$DEST" && ! -d "$DEST/.git" && ! -e "$DEST/$MARK" && ! -f "$DEST/dist-electron/main.js" ]]; then
+  if ((purge)) && [[ -e "$DEST" ]] && ! is_vibeforge_copy; then
     die "$DEST exists but is not a VibeForge copy. Refusing to remove it."
+  fi
+  # A git checkout can hold work that is nowhere else: asked on a terminal, the person says yes first.
+  if ((purge && ASK_TTY)) && [[ -e "$DEST/.git" && ! -e "$DEST/$MARK" ]]; then
+    printf '%s is a git checkout of VibeForge: anything in it that is not pushed goes too. Remove it? [y/N] ' "$DEST"
+    read -r answer </dev/tty || answer=""
+    case "$answer" in
+      y | Y | yes | Yes | YES) ;;
+      *) die "Nothing was removed." ;;
+    esac
   fi
   if ((purge)); then
     step "Removing VibeForge app files, command, launcher entry and login entry"
@@ -1051,5 +1072,7 @@ say_done() {
 }
 
 # Inside, standard input is /dev/null: under `curl … | bash` it is the rest of this script, which
-# a prompt (mise's, once) would swallow.
+# a prompt (mise's, once) would swallow. Started from a terminal, the one question asked (removing a
+# git checkout with --purge-app) is read from it.
+if [[ -t 0 ]]; then ASK_TTY=1; fi
 main "$@" </dev/null

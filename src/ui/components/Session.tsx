@@ -413,7 +413,7 @@ export function SessionPane({
           <>
             <RunReplay runId={last.id} />
             <div className="session-bar">
-              <StatusChip status={last.status} exitCode={last.exitCode} />
+              <StatusChip status={last.status} exitCode={last.exitCode} signal={last.signal} />
               <span className="grow truncate muted">
                 {ended[0]}
                 <TimeAgo iso={last.endedAt ?? last.startedAt} />

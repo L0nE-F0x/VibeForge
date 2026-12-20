@@ -11,7 +11,7 @@ import { useStepUp } from "../step-up.js";
 import type { OrchestratorSettings, Settings, SettingsPatch } from "../../shared/api.js";
 import { isAntigravity } from "../../shared/antigravity.js";
 import { AntigravityPlannerNotice, useAntigravityPlannerCheck } from "./AntigravityNote.js";
-import { Field, Input, Notice, Segmented, Select, Toggle } from "./ui.js";
+import { Field, Input, Notice, Segmented, Select, Toggle, type FieldControl } from "./ui.js";
 
 const OTHER = "\u0000other";
 
@@ -193,7 +193,7 @@ function FolderInput({ value, placeholder, readOnly, onChange }: { value: string
  * The planner's model: its default, the ones it lists (asked for the first time the list is
  * opened, since Grok Build and Antigravity ask their own service), or a name typed in.
  */
-function ModelPick({ listed, loading, load, value, defaultLabel, onChange }: { listed: string[]; loading: boolean; load: () => void; value: string; defaultLabel?: string; onChange: (model: string) => void }) {
+function ModelPick({ listed, loading, load, value, defaultLabel, onChange, id }: { listed: string[]; loading: boolean; load: () => void; value: string; defaultLabel?: string; onChange: (model: string) => void; id?: string }) {
   const t = useT();
   const [typing, setTyping] = useState(false);
   const [typed, setTyped] = useState(value);
@@ -202,6 +202,7 @@ function ModelPick({ listed, loading, load, value, defaultLabel, onChange }: { l
   if (typing) {
     return (
       <Input
+        id={id}
         className="mono"
         autoFocus
         value={typed}
@@ -231,6 +232,7 @@ function ModelPick({ listed, loading, load, value, defaultLabel, onChange }: { l
   }
   return (
     <Select
+      id={id}
       value={value}
       onFocus={load}
       onPointerDown={load}
@@ -254,3 +256,5 @@ function ModelPick({ listed, loading, load, value, defaultLabel, onChange }: { l
     </Select>
   );
 }
+// A Field labels it like a plain Select.
+(ModelPick as FieldControl).fieldName = "id";

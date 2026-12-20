@@ -174,6 +174,11 @@ export class TeamService extends ServiceCore {
   /** What could be started here, looked up at most every few seconds: the card asks again with every line a running server prints. */
   private localServerFound: { at: number; found: LocalServerView["found"]; programs: LocalServerView["programs"] } | null = null;
 
+  /** The home folder local programs are looked for in: the person's own, unless a test gives another. */
+  private get home(): string {
+    return this.options.home ?? os.homedir();
+  }
+
   private localServerLookup(): Pick<LocalServerView, "found" | "programs"> {
     const kept = this.localServerFound;
     if (kept && Date.now() - kept.at < LOCAL_SERVER_LOOKUP_MS) return kept;
@@ -183,16 +188,16 @@ export class TeamService extends ServiceCore {
       found: {
         llamacpp: Boolean(resolve("llama-server")),
         ollama: Boolean(resolve("ollama")),
-        lmstudio: Boolean(resolve("lms") ?? resolve(path.join(os.homedir(), ".lmstudio", "bin", "lms"))),
+        lmstudio: Boolean(resolve("lms") ?? resolve(path.join(this.home, ".lmstudio", "bin", "lms"))),
       },
-      programs: listLlamaServerPrograms(os.homedir()),
+      programs: listLlamaServerPrograms(this.home),
     };
     return this.localServerFound;
   }
 
   localServerView(): LocalServerView {
     const local = this.store.readSettings().local;
-    const worked = localServerPlan(local.server, local.url, this.options.host.resolveBin, os.homedir());
+    const worked = localServerPlan(local.server, local.url, this.options.host.resolveBin, this.home);
     const { found, programs } = this.localServerLookup();
     return { state: this.localServer.view(), plan: worked.plan, problem: worked.problem, found, programs };
   }
@@ -201,7 +206,7 @@ export class TeamService extends ServiceCore {
     // A program installed since the card last looked is found by pressing Start.
     this.localServerFound = null;
     const local = this.store.readSettings().local;
-    const worked = localServerPlan(local.server, local.url, this.options.host.resolveBin, os.homedir());
+    const worked = localServerPlan(local.server, local.url, this.options.host.resolveBin, this.home);
     if (worked.plan) await this.localServer.start(worked.plan);
     else this.localServer.refuse(worked.problem);
     return this.localServerView();

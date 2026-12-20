@@ -58,6 +58,8 @@ import {
 import { whichBin } from "../src/core/engines.js";
 import { packageManagerOf, type PackageManager } from "../src/shared/computer.js";
 import {
+  APP_OFF_LIMITS_SELECTOR,
+  computerActionPresses,
   computerLabel,
   computerStepIssue,
   computerTargetId,
@@ -70,6 +72,7 @@ import {
   parseComputerScroll,
   parseComputerWaitMs,
   parseComputerWorkspaceSpec,
+  OFF_LIMITS_MESSAGE,
   validateKeyCombo,
   type ComputerSurface,
 } from "../src/shared/computer-use.js";
@@ -680,10 +683,89 @@ export function hyprSocketRequest(socketPath: string, command: string, timeoutMs
   });
 }
 
+/**
+ * Script helpers for VibeForge's own controls that computer use never presses (H-1): whether a node
+ * sits inside one, across shadow roots and same-origin frames. `OFF_LIMITS` is null on the browser
+ * surface, where a page's own markup means nothing to VibeForge.
+ */
+function offLimitsHelpers(offLimits: string | null): string {
+  return `
+  const OFF_LIMITS = ${JSON.stringify(offLimits)};
+  function inOffLimits(node) {
+    if (!OFF_LIMITS) return false;
+    let hops = 0;
+    while (node && hops++ < 32) {
+      if (node.nodeType === 1 && node.closest(OFF_LIMITS)) return true;
+      const root = node.getRootNode && node.getRootNode();
+      if (root && root.host) { node = root.host; continue; }
+      let frame = null;
+      try { frame = node.ownerDocument && node.ownerDocument.defaultView && node.ownerDocument.defaultView.frameElement; } catch {}
+      node = frame || null;
+    }
+    return false;
+  }
+  function deepAt(x, y) {
+    let el = document.elementFromPoint(x, y);
+    let ox = 0, oy = 0;
+    for (let i = 0; i < 8 && el; i++) {
+      if (el.shadowRoot) {
+        const inner = el.shadowRoot.elementFromPoint(x - ox, y - oy);
+        if (inner && inner !== el) { el = inner; continue; }
+      }
+      if (el.tagName === "IFRAME") {
+        try {
+          const r = el.getBoundingClientRect();
+          const doc = el.contentDocument;
+          const nx = ox + r.left + el.clientLeft, ny = oy + r.top + el.clientTop;
+          const inner = doc && doc.elementFromPoint(x - nx, y - ny);
+          if (inner) { el = inner; ox = nx; oy = ny; continue; }
+        } catch {}
+      }
+      break;
+    }
+    return el;
+  }
+  function deepFocus() {
+    let el = document.activeElement;
+    for (let i = 0; i < 8 && el; i++) {
+      if (el.shadowRoot && el.shadowRoot.activeElement) { el = el.shadowRoot.activeElement; continue; }
+      if (el.tagName === "IFRAME") {
+        try { const inner = el.contentDocument && el.contentDocument.activeElement; if (inner) { el = inner; continue; } } catch {}
+      }
+      break;
+    }
+    return el;
+  }`;
+}
+
+/** Whether the point (CSS pixels) lands on one of VibeForge's own off-limits controls, or nothing at all. */
+/** Starts every script that asks whether input would land on an off-limits control: a fake page in a test answers it. */
+export const OFF_LIMITS_PROBE = "/* viby:off-limits-probe */";
+
+function offLimitsAtScript(offLimits: string, x: number, y: number): string {
+  return `${OFF_LIMITS_PROBE}(() => {${offLimitsHelpers(offLimits)}
+  const el = deepAt(${Math.round(x)}, ${Math.round(y)});
+  return !el || inOffLimits(el);
+})()`;
+}
+
+/**
+ * Whether typing or keys would go to one of VibeForge's own off-limits controls: the control with
+ * focus is in one, or a dialog is open (Enter there confirms it, wherever focus is).
+ */
+function offLimitsFocusScript(offLimits: string): string {
+  return `${OFF_LIMITS_PROBE}(() => {${offLimitsHelpers(offLimits)}
+  const el = deepFocus();
+  if (el && el !== document.body && el !== document.documentElement && inOffLimits(el)) return true;
+  return Boolean(document.querySelector('[aria-modal="true"]'));
+})()`;
+}
+
 // Shared DOM walker covering open Shadow DOM + same-origin iframes (up to 4000 nodes / 15ms budget),
 // aria-labelledby, input[submit|button|reset], icon img[alt]/svg title, rich roles & states, and
-// fixed occlusion checking for label-wrapped controls.
-const DOM_WALK_PREAMBLE = `
+// fixed occlusion checking for label-wrapped controls. On VibeForge's own window it marks the
+// controls computer use never presses.
+const domWalkPreamble = (offLimits: string | null) => `${offLimitsHelpers(offLimits)}
   const INTERACTIVE = 'button, a[href], input:not([type="hidden"]), textarea, select, summary, [contenteditable="true"], [role="button"], [role="tab"], [role="menuitem"], [role="checkbox"], [role="switch"], [role="option"], [role="link"], [role="textbox"], [role="searchbox"], [role="combobox"], [role="radio"], [role="slider"], [role="treeitem"]';
   const vw = window.innerWidth || 0;
   const vh = window.innerHeight || 0;
@@ -822,6 +904,7 @@ const DOM_WALK_PREAMBLE = `
           if (val) item.value = val.slice(0, 60);
         }
         if (el === root.activeElement) item.focused = true;
+        if (inOffLimits(el)) item.offLimits = true;
         if (items.length >= limit) {
           truncated = true;
           return items;
@@ -833,8 +916,8 @@ const DOM_WALK_PREAMBLE = `
   }
 `;
 
-export const DOM_SNAPSHOT_SCRIPT = `(() => {
-  ${DOM_WALK_PREAMBLE}
+const snapshotScript = (offLimits: string | null) => `(() => {
+  ${domWalkPreamble(offLimits)}
   const all = collectControls(600);
   // Prioritize focused controls, inputs/buttons/tabs, and reading order; cap snapshot to 100 indexed controls.
   const rank = (it) => (it.focused ? 0 : ["button", "input", "textarea", "select"].includes(it.tag) || ["button", "tab", "textbox", "searchbox", "combobox", "checkbox", "switch"].includes(it.role || "") ? 1 : 2);
@@ -842,11 +925,13 @@ export const DOM_SNAPSHOT_SCRIPT = `(() => {
   prioritized.sort((a, b) => Math.floor(a.y / 12) - Math.floor(b.y / 12) || a.x - b.x);
   return { title: document.title || "", url: location.origin + location.pathname, vw, vh, items: prioritized, truncated: truncated || all.length > prioritized.length };
 })()`;
+export const DOM_SNAPSHOT_SCRIPT = snapshotScript(null);
+const APP_SNAPSHOT_SCRIPT = snapshotScript(APP_OFF_LIMITS_SELECTOR);
 
-function findControlsScript(near?: string): string {
+function findControlsScript(near?: string, offLimits: string | null = null): string {
   const anchor = near?.trim().replace(/\s+/g, " ").normalize("NFC").toLowerCase();
   return `(() => {
-    ${DOM_WALK_PREAMBLE}
+    ${domWalkPreamble(offLimits)}
     const items = collectControls(1000${anchor ? ", " + JSON.stringify(anchor) : ""});
     return { vw, vh, items, anchors, truncated };
   })()`;
@@ -867,6 +952,8 @@ interface DomControlItem {
   expanded?: boolean;
   value?: string;
   focused?: boolean;
+  /** Inside one of VibeForge's own controls that computer use never presses (app surface only). */
+  offLimits?: boolean;
 }
 
 interface DomSnapshot {
@@ -889,6 +976,7 @@ interface IndexedElement {
   tag?: string;
   role?: string;
   inputType?: string;
+  offLimits?: boolean;
 }
 
 interface AppSurfaceFrame {
@@ -949,6 +1037,7 @@ function formatDomControlLine(id: number, item: DomControlItem): string {
   if (item.selected !== undefined) states.push(`selected=${item.selected}`);
   if (item.expanded !== undefined) states.push(`expanded=${item.expanded}`);
   if (item.focused) states.push("focused");
+  if (item.offLimits) states.push("off-limits: VibeForge's own control, never pressed by computer use");
   if (item.value) states.push(`value=${JSON.stringify(item.value)}`);
   const stateSuffix = states.length ? ` (${states.join(", ")})` : "";
   return `- [#${id}] [${kind}] "${item.label}" at (${item.x}, ${item.y}) [${item.w}x${item.h}]${stateSuffix}`;
@@ -994,6 +1083,28 @@ export class AppUiDriver {
     };
   }
 
+  /** The control-finding script for a surface: on VibeForge's own window it marks the off-limits ones. */
+  private findScript(surface: "app" | "browser", near?: string): string {
+    if (surface === "app") return findControlsScript(near, APP_OFF_LIMITS_SELECTOR);
+    return near ? findControlsScript(near) : DOM_FIND_CONTROLS_SCRIPT;
+  }
+
+  /**
+   * Refuses a press at this point of VibeForge's own window when it lands on one of its off-limits
+   * controls (or nothing can be told there). Looked up live, right before the input goes in, so a
+   * dialog that opened since the plan was made is caught too.
+   */
+  private async refuseOffLimitsAt(wc: WebContentsLike, point: { x: number; y: number }): Promise<void> {
+    const off = await wc.executeJavaScript<boolean>(offLimitsAtScript(APP_OFF_LIMITS_SELECTOR, point.x, point.y)).catch(() => true);
+    if (off !== false) throw new Error(OFF_LIMITS_MESSAGE);
+  }
+
+  /** Refuses typing or keys in VibeForge's own window while they'd go to an off-limits control. */
+  private async refuseOffLimitsFocus(wc: WebContentsLike): Promise<void> {
+    const off = await wc.executeJavaScript<boolean>(offLimitsFocusScript(APP_OFF_LIMITS_SELECTOR)).catch(() => true);
+    if (off !== false) throw new Error(OFF_LIMITS_MESSAGE);
+  }
+
   private async resolveTargetPoint(
     wc: WebContentsLike,
     surface: "app" | "browser",
@@ -1001,17 +1112,19 @@ export class AppUiDriver {
     prompt: string,
     options: string | undefined,
     checkInput?: () => void,
+    press = false,
   ): Promise<{ x: number; y: number } | null> {
     const targetId = computerTargetId(target);
     const parsedLabel = parseComputerLabel(target, options);
+    const guard = press && surface === "app";
     if (targetId !== null || parsedLabel) {
       const url = wc.getURL?.();
       const frame = this.frames.get(surface);
       const captured = targetId !== null ? frame?.elements.get(targetId) : undefined;
       const stale = () => new Error(`No captured element matched id:${targetId}. Take a fresh screenshot first.`);
       if (targetId !== null && (!captured || frame?.url !== url)) throw stale();
-      const script = parsedLabel?.near ? findControlsScript(parsedLabel.near) : DOM_FIND_CONTROLS_SCRIPT;
-      const dom = await wc.executeJavaScript<DomSnapshot>(script);
+      if (guard && captured?.offLimits) throw new Error(OFF_LIMITS_MESSAGE);
+      const dom = await wc.executeJavaScript<DomSnapshot>(this.findScript(surface, parsedLabel?.near));
       checkInput?.();
       if (this.targetContents(surface) !== wc || wc.getURL?.() !== url) throw new Error("That view is not open right now.");
       let item: VisibleLabel;
@@ -1029,11 +1142,45 @@ export class AppUiDriver {
       if (![item.x, item.y, dom.vw, dom.vh].every(Number.isInteger) || item.x < 0 || item.y < 0 || item.x >= dom.vw || item.y >= dom.vh) {
         throw new Error("That view is not open right now.");
       }
+      if (guard && (item as DomControlItem).offLimits) throw new Error(OFF_LIMITS_MESSAGE);
+      if (guard) await this.refuseOffLimitsAt(wc, item);
       return { x: item.x, y: item.y };
     }
     const coords = parseComputerCoordinates(target || prompt);
-    if (coords) return this.mapPlannerCoords(surface, coords, options);
-    return null;
+    if (!coords) return null;
+    const point = this.mapPlannerCoords(surface, coords, options);
+    if (guard) await this.refuseOffLimitsAt(wc, point);
+    return point;
+  }
+
+  /**
+   * Why VibeForge refuses this step as it stands, or null: a press, typing or keys aimed at one of
+   * VibeForge's own off-limits controls. Asked when a plan is made, so the card waits and says so;
+   * nothing is sent. Not knowing is null here: the same check runs again when the step does.
+   */
+  async refuses(req: ComputerActionRequest): Promise<string | null> {
+    if (req.surface !== "app" || !computerActionPresses(req.action)) return null;
+    const wc = this.opts.getAppWebContents();
+    if (!wc || wc.isDestroyed?.()) return null;
+    try {
+      if (req.action === "key" || (req.action === "type" && !req.target)) {
+        await this.refuseOffLimitsFocus(wc);
+        return null;
+      }
+      const target = req.action === "drag" ? "" : req.target;
+      if (req.action === "drag") {
+        const drag = parseComputerDrag(req.target || req.prompt);
+        if (!drag) return null;
+        for (const point of [{ x: drag.fromX, y: drag.fromY }, { x: drag.toX, y: drag.toY }]) {
+          await this.refuseOffLimitsAt(wc, this.mapPlannerCoords("app", point, req.options));
+        }
+        return null;
+      }
+      await this.resolveTargetPoint(wc, "app", target, req.action === "type" ? "" : req.prompt, req.options, undefined, true);
+      return null;
+    } catch (error) {
+      return error instanceof Error && error.message === OFF_LIMITS_MESSAGE ? OFF_LIMITS_MESSAGE : null;
+    }
   }
 
   async screenshot(surface: "app" | "browser"): Promise<ScreenshotResult> {
@@ -1041,7 +1188,7 @@ export class AppUiDriver {
     const url = wc.getURL?.();
     const [img, dom] = await Promise.all([
       wc.capturePage(),
-      wc.executeJavaScript<DomSnapshot>(DOM_SNAPSHOT_SCRIPT).catch(() => null),
+      wc.executeJavaScript<DomSnapshot>(surface === "app" ? APP_SNAPSHOT_SCRIPT : DOM_SNAPSHOT_SCRIPT).catch(() => null),
     ]);
     if (img.isEmpty()) throw new Error("That view is not open right now.");
     if (this.targetContents(surface) !== wc || wc.getURL?.() !== url) throw new Error("That view is not open right now.");
@@ -1073,7 +1220,7 @@ export class AppUiDriver {
     for (let i = 0; i < items.length && i < 100; i += 1) {
       const it = items[i];
       const id = i + 1;
-      elements.set(id, { id, label: it.label, x: it.x, y: it.y, w: it.w, h: it.h, tag: it.tag, role: it.role, inputType: it.inputType });
+      elements.set(id, { id, label: it.label, x: it.x, y: it.y, w: it.w, h: it.h, tag: it.tag, role: it.role, inputType: it.inputType, ...(it.offLimits ? { offLimits: true } : {}) });
     }
     this.frames.set(surface, {
       url,
@@ -1126,8 +1273,9 @@ export class AppUiDriver {
     if (req.surface === "app") this.opts.focusAppWindow?.();
     checkInput?.();
     if (req.action === "move" || req.action === "click" || req.action === "double-click" || req.action === "right-click") {
-      const coords = await this.resolveTargetPoint(wc, req.surface, req.target, req.prompt, req.options, checkInput);
+      const coords = await this.resolveTargetPoint(wc, req.surface, req.target, req.prompt, req.options, checkInput, req.action !== "move");
       if (!coords) throw new Error("Unsupported action.");
+      checkInput?.();
       wc.sendInputEvent({ type: "mouseMove", x: coords.x, y: coords.y });
       if (req.action !== "move") {
         const button = req.action === "right-click" ? "right" : "left";
@@ -1143,6 +1291,11 @@ export class AppUiDriver {
       if (!drag) throw new Error("Unsupported action.");
       const from = this.mapPlannerCoords(req.surface, { x: drag.fromX, y: drag.fromY }, req.options);
       const to = this.mapPlannerCoords(req.surface, { x: drag.toX, y: drag.toY }, req.options);
+      if (req.surface === "app") {
+        await this.refuseOffLimitsAt(wc, from);
+        await this.refuseOffLimitsAt(wc, to);
+        checkInput?.();
+      }
       const points = interpolateDragPoints(from, to, 8);
       const stepDelay = this.opts.dragStepDelayMs ?? 8;
       wc.sendInputEvent({ type: "mouseMove", x: from.x, y: from.y });
@@ -1189,12 +1342,17 @@ export class AppUiDriver {
     if (req.action === "type") {
       if (computerStepIssue(req)) throw new Error("Unsupported action.");
       if (req.target) {
-        const focusPt = await this.resolveTargetPoint(wc, req.surface, req.target, "", req.options, checkInput);
+        const focusPt = await this.resolveTargetPoint(wc, req.surface, req.target, "", req.options, checkInput, true);
         if (focusPt) {
           wc.sendInputEvent({ type: "mouseMove", x: focusPt.x, y: focusPt.y });
           wc.sendInputEvent({ type: "mouseDown", x: focusPt.x, y: focusPt.y, button: "left", clickCount: 1 });
           wc.sendInputEvent({ type: "mouseUp", x: focusPt.x, y: focusPt.y, button: "left", clickCount: 1 });
         }
+      }
+      // Where the keys would land, looked at after any click: never a terminal, Viby's own box or a dialog.
+      if (req.surface === "app") {
+        await this.refuseOffLimitsFocus(wc);
+        checkInput?.();
       }
       const opts = parseOptions(req.options);
       if (opts.bool("clear")) {
@@ -1221,6 +1379,10 @@ export class AppUiDriver {
     if (req.action === "key") {
       const combo = validateKeyCombo(req.prompt || req.target);
       if (!combo) throw new Error("Unsupported action.");
+      if (req.surface === "app") {
+        await this.refuseOffLimitsFocus(wc);
+        checkInput?.();
+      }
       const keyCode = ELECTRON_KEY_CODE[combo.key] ?? combo.key;
       const modifiers = combo.modifiers.map((m) => ELECTRON_MODIFIER[m]);
       wc.sendInputEvent({ type: "keyDown", keyCode, modifiers });
@@ -1511,8 +1673,9 @@ export class HyprlandWaylandDriver implements ComputerUseDriver {
     return this.sharedPool.pool;
   }
 
+  /** The window a step acts in: by address, exact name or a whole word of it, never part of a word (M-17). */
   private resolveWindowOrThrow(query: string, windows: readonly DesktopWindowInfo[]): DesktopWindowInfo {
-    const { match, ambiguous } = matchDesktopWindowDetailed(query, windows);
+    const { match, ambiguous } = matchDesktopWindowDetailed(query, windows, { acting: true });
     if (match) return match;
     if (ambiguous.length > 1) throw new Error(formatAmbiguousWindowError(query, ambiguous));
     throw new Error("No open window matched that name.");
@@ -2155,6 +2318,11 @@ export class HyprlandWaylandDriver implements ComputerUseDriver {
     return { logical, frameOrigin: source?.window ? origin : null };
   }
 
+  /** VibeForge's own controls are off-limits to computer use: asked when a plan is made (H-1). */
+  refuses(req: ComputerActionRequest): Promise<string | null> {
+    return req.surface === "app" ? this.appUi.refuses(req) : Promise.resolve(null);
+  }
+
   async act(req: ComputerActionRequest, checkInput?: () => void): Promise<string> {
     if (req.surface === "app" || req.surface === "browser") return this.appUi.act(req, checkInput);
     if (req.action === "screenshot") return (await this.screenshot({ surface: "desktop", target: req.target })).summary;
@@ -2644,6 +2812,11 @@ export class X11Driver implements ComputerUseDriver {
     };
   }
 
+  /** VibeForge's own controls are off-limits to computer use: asked when a plan is made (H-1). */
+  refuses(req: ComputerActionRequest): Promise<string | null> {
+    return req.surface === "app" ? this.appUi.refuses(req) : Promise.resolve(null);
+  }
+
   async act(req: ComputerActionRequest, checkInput?: () => void): Promise<string> {
     if (req.surface === "app" || req.surface === "browser") return this.appUi.act(req, checkInput);
     if (req.action === "screenshot") return (await this.screenshot({ surface: "desktop", target: req.target })).summary;
@@ -2663,7 +2836,7 @@ export class X11Driver implements ComputerUseDriver {
     }
     if (req.action === "focus-window") {
       const wins = await this.listWindows();
-      const res = matchDesktopWindowDetailed(req.target || req.prompt, wins);
+      const res = matchDesktopWindowDetailed(req.target || req.prompt, wins, { acting: true });
       if (res.ambiguous.length > 1) throw new Error(formatAmbiguousWindowError(req.target || req.prompt, res.ambiguous));
       if (!res.match) throw new Error("No open window matched that name.");
       checkInput?.();
@@ -2922,6 +3095,11 @@ export class GenericWaylandDriver implements ComputerUseDriver {
     return parseComputerCoordinates(target || prompt);
   }
 
+  /** VibeForge's own controls are off-limits to computer use: asked when a plan is made (H-1). */
+  refuses(req: ComputerActionRequest): Promise<string | null> {
+    return req.surface === "app" ? this.appUi.refuses(req) : Promise.resolve(null);
+  }
+
   async act(req: ComputerActionRequest, checkInput?: () => void): Promise<string> {
     if (req.surface === "app" || req.surface === "browser") return this.appUi.act(req, checkInput);
     if (req.action === "screenshot") return (await this.screenshot({ surface: "desktop", target: req.target })).summary;
@@ -2940,7 +3118,7 @@ export class GenericWaylandDriver implements ComputerUseDriver {
         throw missingToolError("window focus", 'missing binary "wlrctl"', installHintFor(["wlrctl"], this.pkgMgr()));
       }
       const wins = await this.listWindows();
-      const res = matchDesktopWindowDetailed(req.target || req.prompt, wins);
+      const res = matchDesktopWindowDetailed(req.target || req.prompt, wins, { acting: true });
       if (res.ambiguous.length > 1) throw new Error(formatAmbiguousWindowError(req.target || req.prompt, res.ambiguous));
       if (!res.match) throw new Error("No open window matched that name.");
       checkInput?.();
@@ -3087,6 +3265,11 @@ export class UnsupportedPlatformDriver implements ComputerUseDriver {
     throw new Error("Desktop computer control is not available on this display session.");
   }
 
+  /** VibeForge's own controls are off-limits to computer use: asked when a plan is made (H-1). */
+  refuses(req: ComputerActionRequest): Promise<string | null> {
+    return req.surface === "app" ? this.appUi.refuses(req) : Promise.resolve(null);
+  }
+
   async act(req: ComputerActionRequest, checkInput?: () => void): Promise<string> {
     if (req.surface === "app" || req.surface === "browser") return this.appUi.act(req, checkInput);
     throw new Error("Desktop computer control is not available on this display session.");
@@ -3123,6 +3306,7 @@ export function guardComputerUseDriver(
   return {
     ...(driver.newSession ? { newSession: () => guardComputerUseDriver(driver.newSession!(), hooks) } : {}),
     capabilities: () => driver.capabilities(),
+    ...(driver.refuses ? { refuses: (req: ComputerActionRequest) => driver.refuses!(req) } : {}),
     listWindows: async () => {
       if (hooks.isPaused()) {
         closeUinputPools();

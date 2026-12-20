@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -12,9 +12,40 @@ import type { LogFile } from "../../src/core/log.js";
 
 const scratch: string[] = [];
 const screens: PhoneScreen[] = [];
+/** Every program a screen started through a test's spawn: the stand-in wayvncs, lockers and the like. */
+const started: ChildProcess[] = [];
+
+/** Keep a program a screen started, to end it with its test. */
+function track(child: ChildProcess): ChildProcess {
+  started.push(child);
+  return child;
+}
+
+/**
+ * End a program the screen started, and whatever it started in turn: its process group when it
+ * leads one (a detached start), else the program itself. A stubborn stand-in ignores the screen's
+ * SIGTERM, and the SIGKILL the screen sends after it doesn't keep this test file running, so
+ * without this one outlived every full run (audit L-34, L-56).
+ */
+async function end(child: ChildProcess): Promise<void> {
+  if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
+  const gone = new Promise((resolve) => child.once("exit", resolve));
+  try {
+    process.kill(-child.pid, "SIGKILL");
+  } catch {
+    try {
+      process.kill(child.pid, "SIGKILL");
+    } catch {
+      return;
+    }
+  }
+  await Promise.race([gone, new Promise((resolve) => setTimeout(resolve, 5000))]);
+  if (child.exitCode === null && child.signalCode === null) throw new Error(`A program the screen started (pid ${child.pid}) outlived its test, even after SIGKILL.`);
+}
 
 afterEach(async () => {
   for (const screen of screens.splice(0)) screen.dispose();
+  await Promise.all(started.splice(0).map(end));
   // A stand-in wayvnc asked to leave writes its last line as it goes, into the folder being removed:
   // each try looks at the folder afresh, until the stand-in is gone and nothing new turns up in it.
   for (const dir of scratch.splice(0)) {
@@ -83,7 +114,7 @@ function makeScreen(extra: Partial<PhoneScreenOptions> & { stubborn?: boolean } 
     env: { WAYLAND_DISPLAY: "wayland-1" },
     which: (bin) => (bin === "wayvnc" ? wayvnc : null),
     spawn: ((cmd: string, args: string[], options: object) =>
-      spawn(cmd, args, { ...options, env: { ...process.env, STANDIN_LOG: log, ...(stubborn ? { STANDIN_STUBBORN: "1" } : {}) } })) as unknown as typeof spawn,
+      track(spawn(cmd, args, { ...options, env: { ...process.env, STANDIN_LOG: log, ...(stubborn ? { STANDIN_STUBBORN: "1" } : {}) } }))) as unknown as typeof spawn,
     ...opts,
   });
   screens.push(screen);
@@ -161,6 +192,19 @@ describe("the phone's Remote Screen: wayvnc", () => {
     expect(fs.readdirSync(runtimeDir)).toEqual([]);
   }, 15_000);
 
+  it("lets a quit wait until a wayvnc that won't leave has been killed (L-28)", async () => {
+    const { screen } = makeScreen({ stubborn: true });
+    const opened = await screen.open("DP-1");
+    const folder = path.dirname((opened.target as { path: string }).path);
+    const pid = Number(fs.readFileSync(path.join(folder, "wayvnc.pid"), "utf8"));
+    opened.release();
+    const began = Date.now();
+    await screen.dispose();
+    // Asked, ignored, killed after the grace: gone by the time the quit goes on.
+    expect(alive(pid)).toBe(false);
+    expect(Date.now() - began).toBeLessThan(5000);
+  }, 15_000);
+
   it("clears out what a VibeForge that crashed left behind: its folder, and the wayvnc still running from it", async () => {
     const dir = tempDir();
     const runtimeDir = path.join(dir, "run");
@@ -193,6 +237,26 @@ describe("the phone's Remote Screen: wayvnc", () => {
       bystander.kill("SIGKILL");
     }
   });
+
+  it("kills a left-over wayvnc that ignores the request to leave (L-28)", async () => {
+    const dir = tempDir();
+    const runtimeDir = path.join(dir, "run");
+    const gone = spawn(process.execPath, ["-e", ""]);
+    await new Promise((resolve) => gone.once("exit", resolve));
+    const stale = path.join(runtimeDir, `vibeforge-screen-${gone.pid}`);
+    fs.mkdirSync(stale, { recursive: true });
+    const orphan = spawn(process.execPath, ["-e", "process.on('SIGTERM', () => undefined); setInterval(() => undefined, 1000)", path.join(stale, "wayvnc-1.sock")], { stdio: "ignore" });
+    try {
+      // Up and ignoring SIGTERM before the sweep, so the request really is ignored.
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      fs.writeFileSync(path.join(stale, "wayvnc.pid"), String(orphan.pid));
+      const exited = new Promise((resolve) => orphan.once("exit", (_code, signal) => resolve(signal)));
+      screens.push(new PhoneScreen({ log: quietLog(), runtimeDir, env: {}, which: () => null }));
+      expect(await Promise.race([exited, new Promise((resolve) => setTimeout(() => resolve("still running"), 6000))])).toBe("SIGKILL");
+    } finally {
+      orphan.kill("SIGKILL");
+    }
+  }, 15_000);
 });
 
 describe("the phone's Remote Screen: the desktop's own commands", () => {
@@ -271,7 +335,7 @@ describe("the phone's Remote Screen: the desktop's own commands", () => {
         which: (bin) => (bin === "loginctl" || bin === "systemctl" ? `/usr/bin/${bin}` : null),
         spawn: ((cmd: string, args: string[], options: object) => {
           ran.push([cmd, ...args]);
-          return script === null ? spawn(path.join(os.tmpdir(), "vf-no-such-command"), [], options) : spawn(process.execPath, ["-e", script], options);
+          return track(script === null ? spawn(path.join(os.tmpdir(), "vf-no-such-command"), [], options) : spawn(process.execPath, ["-e", script], options));
         }) as unknown as typeof spawn,
       });
       screens.push(screen);

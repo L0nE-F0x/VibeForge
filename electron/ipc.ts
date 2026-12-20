@@ -265,6 +265,11 @@ function handlers(ctx: MainContext, parts: IpcParts): Handlers {
     "files.unreadable": () => s().unreadableFiles(),
     "files.restoreSaved": (file) => s().restoreSavedCopy(file),
     "companion.status": () => companionStatus(),
+    "companion.renewCode": () => {
+      const until = s().pairingCodeRenew();
+      security?.audit({ category: "phone", action: "renew-code", outcome: "ok", summary: "Gave the pairing code 5 more minutes (Pair another device)." });
+      return until;
+    },
     "companion.reach": async () => {
       const port = s().getSettings().companion.port;
       return { ...(await phoneReach(port)), command: serveCommand(port) };
@@ -500,6 +505,7 @@ function handlers(ctx: MainContext, parts: IpcParts): Handlers {
     "voice.start": () => voice.start(),
     "voice.stop": (prompt) => voice.stop(typeof prompt === "string" ? prompt.slice(0, 1000) : ""),
     "voice.cancel": () => voice.cancel(),
+    "voice.retry": (id) => voice.retry(typeof id === "string" ? id : ""),
     "voice.download": (kind, id) => voice.startDownload(kind === "voice" ? "voice" : kind === "sherpa" ? "sherpa" : "model", String(id)),
     "voice.stopDownload": () => voice.stopDownload(),
     "voice.speak": (text) => {

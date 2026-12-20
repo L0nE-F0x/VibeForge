@@ -3,7 +3,7 @@ import { useState } from "react";
 import type { TalkState } from "../../shared/api.js";
 import { call } from "../api.js";
 import { useT } from "../i18n/index.js";
-import { useDeleted, useToast } from "../state.js";
+import { deleteEach, useDeleted, useDeletedMany, useToast } from "../state.js";
 import { tipProps } from "./Tooltip.js";
 import { Button, Menu, Popover, type MenuItem } from "./ui.js";
 
@@ -164,6 +164,7 @@ function StartChip({ ptyId, tasks }: { ptyId: string; tasks: TalkState["toStart"
   const t = useT();
   const { push, fail } = useToast();
   const deleted = useDeleted();
+  const deletedMany = useDeletedMany();
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const start = async (ids: string[] | null) => {
     try {
@@ -173,12 +174,12 @@ function StartChip({ ptyId, tasks }: { ptyId: string; tasks: TalkState["toStart"
       fail(error, t("talk.failed"));
     }
   };
+  // One toast for them all, whose Undo brings every one back: one each would push each other (and any Undo) out.
   const discard = async () => {
-    try {
-      for (const task of tasks) deleted(t("common.deletedNamed", { name: task.title }), await call("tasks.delete", task.taskId));
-    } catch (error) {
-      fail(error, t("talk.failed"));
-    }
+    const { gone, deleted: undo, error } = await deleteEach(tasks, (task) => call("tasks.delete", task.taskId));
+    if (gone.length === 1) deleted(t("common.deletedNamed", { name: gone[0].title }), undo[0]);
+    else deletedMany(t.count("tasks.deletedMany", gone.length), undo);
+    if (error) fail(error, t("talk.failed"));
   };
   const only = tasks.length === 1 ? tasks[0] : null;
   // One task is named in the heading; several are listed, each to start on its own.

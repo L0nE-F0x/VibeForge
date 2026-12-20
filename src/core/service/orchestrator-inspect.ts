@@ -206,13 +206,14 @@ export async function inspectOrchestratorStep(deps: InspectDeps, step: Orchestra
       const [statusOut, logOut, statOut, entries, branchList, fullDiff] = await Promise.all([
         gitIn(["status", "--short", "--branch"], ws.path),
         gitIn(["log", "-n", "5", "--oneline"], ws.path),
-        gitIn(["diff", "--stat"], ws.path),
+        // Look-only: never a repository's own external diff or textconv program (runGit adds these too).
+        gitIn(["diff", "--no-ext-diff", "--no-textconv", "--stat"], ws.path),
         fs.promises
           .readdir(ws.path, { withFileTypes: true })
           .then((list) => list.filter((e) => !e.name.startsWith(".")).slice(0, 40).map((e) => (e.isDirectory() ? `${e.name}/` : e.name)))
           .catch(() => [] as string[]),
         wantsBranches ? deps.workspaces.listBranches(ws.id).catch(() => null) : Promise.resolve(null),
-        wantsDiff ? gitIn(["diff"], ws.path) : Promise.resolve(null),
+        wantsDiff ? gitIn(["diff", "--no-ext-diff", "--no-textconv"], ws.path) : Promise.resolve(null),
       ]);
       if (statusOut.code === 0) {
         statusOk = true;

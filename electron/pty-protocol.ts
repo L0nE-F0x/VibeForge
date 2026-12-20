@@ -53,7 +53,10 @@ export interface PtyAnswers {
   kill: Done;
   record: Done;
   scrub: Done;
-  /** A terminal that has ended answers with an empty screen, `alive: false` and no `plain`. */
+  /**
+   * A terminal that has ended answers with `alive: false`: with the screen it left for a little
+   * while after (and the seq of its last output), then with an empty one and no `plain`.
+   */
   snapshot: Omit<PtySnapshot, "plain"> & { plain?: string };
   /** `ready`: its CLI has started and takes pasted text. */
   screen: { plain: string; alive: boolean; ready?: boolean };

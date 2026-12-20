@@ -7,7 +7,7 @@ import { hasSettings, launchKind, openingCommand, SWARM_COMMAND, swarmWay, types
 import { type OpeningLine, type OpeningOutcome, typeOpening, TYPED_START } from "./typed-start.js";
 import { LOCAL_ENGINE_ID, cleanLocalModel, localEngineSpec, normalizeLocalUrl, type ConcreteLocalHarness, type LocalServerProbe } from "../local.js";
 import { isLoopbackLocalUrl, normalizeLocalServer, normalizeVibyRoute, vibyLocalModel } from "../../shared/local.js";
-import { normalizeSecuritySettings } from "../../shared/security.js";
+import { normalizeSecuritySettings, PAIRING_CODE_MS } from "../../shared/security.js";
 import type { SettingsPatch } from "../../shared/api.js";
 import { isDirectory, readJson, readText, writeFileAtomic } from "../fsx.js";
 import { scrubRunDir, scrubSecrets } from "../secret-scrub.js";
@@ -114,6 +114,38 @@ export class ServiceCore {
 
   now(): Date {
     return this.options.now();
+  }
+
+  /**
+   * When the pairing code's time began, in this run of the app: the code was made, or Pairing codes
+   * expire was turned on. Kept in memory only, so after a restart the code counts as expired until a
+   * new one is made.
+   */
+  private pairingCodeFrom = 0;
+
+  /** When the pairing code stops working (ms), or null while Pairing codes expire is off. */
+  pairingCodeExpiresAt(): number | null {
+    if (!this.store.readSettings().security.companionCodeExpires) return null;
+    return this.pairingCodeFrom ? this.pairingCodeFrom + PAIRING_CODE_MS : 0;
+  }
+
+  /** The pairing code is past its time: it pairs nothing, and opens nothing as a key. */
+  pairingCodeExpired(): boolean {
+    const at = this.pairingCodeExpiresAt();
+    return at !== null && this.now().getTime() >= at;
+  }
+
+  /**
+   * Pair another device: the code on show gets five minutes from now, as a new code would, without
+   * making one, so no paired device is signed out. Only while Pairing codes expire is on, and only
+   * from the window (the person at this computer). Returns when the code stops working.
+   */
+  pairingCodeRenew(): number {
+    const settings = this.store.readSettings();
+    if (!settings.security.companionCodeExpires) throw new Error("Pairing codes don't expire, so there is nothing to renew.");
+    if (!settings.companion.enabled || !settings.companion.token) throw new Error("Turn on the phone page first.");
+    this.pairingCodeFrom = this.now().getTime();
+    return this.pairingCodeFrom + PAIRING_CODE_MS;
   }
 
   /**
@@ -326,7 +358,10 @@ export class ServiceCore {
       next.companion = normalizeCompanion({ ...current.companion, ...companionPatch });
       // A new code (the old one cleared) unpairs every phone: each pairs again with the new one.
       if (companionPatch.token === "" && current.companion.token) next.companion.devices = [];
-      if (next.companion.enabled && !next.companion.token) next.companion.token = newCompanionToken();
+      if (next.companion.enabled && !next.companion.token) {
+        next.companion.token = newCompanionToken();
+        this.pairingCodeFrom = this.now().getTime();
+      }
     }
     if (localPatch) {
       // Viby's own route (local.viby) stays as it was saved: switching coding to Local or back never moves Viby.
@@ -336,6 +371,8 @@ export class ServiceCore {
     }
     if (securityPatch) {
       next.security = normalizeSecuritySettings({ ...current.security, ...securityPatch });
+      // Turned on, the code on show gets its five minutes from now.
+      if (next.security.companionCodeExpires && !current.security.companionCodeExpires) this.pairingCodeFrom = this.now().getTime();
     }
     this.store.writeSettings(next);
     const postureTouched = Boolean(
@@ -823,8 +860,8 @@ export class ServiceCore {
       promptFile: preamblePath,
       instructions: input.instructions
         ? {
-            argv: instructionArgs(input.engine.row, input.instructions, { allowVibeforge: input.allowVibeforge }),
-            record: instructionArgs(input.engine.row, "{VibeForge note}", { allowVibeforge: input.allowVibeforge }),
+            argv: instructionArgs(input.engine.row, input.instructions, { allowVibeforge: input.allowVibeforge, home: this.options.home }),
+            record: instructionArgs(input.engine.row, "{VibeForge note}", { allowVibeforge: input.allowVibeforge, home: this.options.home }),
           }
         : null,
       options: launchArgs,
@@ -1067,7 +1104,7 @@ export class ServiceCore {
             ? "failed"
             : finished.status === "stopped" || finished.result === "stuck"
               ? "stopped"
-              : finished.status === "failed" || (finished.exitCode && finished.exitCode !== 0)
+              : finished.status === "failed" || endedBadly(finished)
                 ? "failed"
                 : "ok",
       });
@@ -1101,10 +1138,10 @@ export class ServiceCore {
             ? "stopped"
             : run.status === "failed" && run.exitCode === null
               ? `couldn't start: ${run.error ?? "unknown error"}`
-              : run.exitCode && run.exitCode !== 0
-                ? `exited with code ${run.exitCode}`
-                : run.result === "failed" && run.signal !== null
-                  ? `ended by signal ${run.signal}`
+              : run.signal
+                ? `ended by signal ${run.signal}`
+                : run.exitCode && run.exitCode !== 0
+                  ? `exited with code ${run.exitCode}`
                   : "finished";
     // Said once, on the run that makes it a streak; Routines and Home keep it lit after that.
     const streak = run.routineId ? failStreak(this.store.queryRuns({ routineId: run.routineId, limit: ROUTINE_FAILING + 1 })) : 0;
@@ -1406,7 +1443,17 @@ export class ServiceCore {
 function routineExitResult(run: RunMeta, status: "exited" | "stopped", exitCode: number | null, signal: number | null, error: string | null): RoutineRunResult | undefined {
   if (error) return "cutoff";
   if (status !== "exited") return run.result === "question" ? undefined : (run.result ?? undefined);
+  // A signal first: node-pty reports a CLI killed by one (out of memory, a crash) with code 0.
+  if (signal) return "failed";
   if (exitCode === 0) return "finished";
-  if ((exitCode !== null && exitCode !== 0) || signal !== null) return "failed";
+  if (exitCode !== null) return "failed";
   return undefined;
+}
+
+/**
+ * A program that ended by itself, but not well: an error code, or a signal (a crash, the out-of-
+ * memory killer), which node-pty reports beside a code of 0.
+ */
+function endedBadly(run: Pick<RunMeta, "exitCode" | "signal">): boolean {
+  return Boolean(run.signal) || Boolean(run.exitCode);
 }

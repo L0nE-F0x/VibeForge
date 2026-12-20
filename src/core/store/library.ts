@@ -12,6 +12,7 @@ import { appliedFiles, type WorkingCopy } from "../worktrees.js";
 import type { Agent, AgentTier, LibraryKind, Routine, Schedule, Skill, Task, TaskStatus, UnreadableItem } from "../types.js";
 import { carryUnknown, formatVersion, type Shape } from "./carry.js";
 import { bool, fromHome, str, strList, strOrNull } from "./fields.js";
+import { JsonFiles } from "./json-files.js";
 import type { ReadCache } from "./read-cache.js";
 
 export const MEMORY_STARTER =
@@ -187,6 +188,20 @@ function routineState(routine: Routine): RoutineState {
   return { lastFiredAt: routine.lastFiredAt, lastMissedAt: routine.lastMissedAt, skippedSlots: routine.skippedSlots, copy: routine.copy };
 }
 
+/** routine-state.json's records, by routine id; empty for anything that isn't one. */
+function parseStates(value: unknown): Record<string, RoutineState> {
+  const list = value && typeof value === "object" ? (value as { routines?: unknown }).routines : null;
+  // A null prototype, so a routine id can never reach Object.prototype.
+  const out: Record<string, RoutineState> = Object.create(null);
+  if (!list || typeof list !== "object" || Array.isArray(list)) return out;
+  for (const [id, entry] of Object.entries(list)) {
+    if (!isSafeId(id) || !entry || typeof entry !== "object") continue;
+    const record = entry as Record<string, unknown>;
+    out[id] = { lastFiredAt: strOrNull(record.lastFiredAt), lastMissedAt: strOrNull(record.lastMissedAt), skippedSlots: skippedSlots(record.skippedSlots), copy: workingCopy(record.copy) };
+  }
+  return out;
+}
+
 /** Every field a task's file has in this version; anything else in it is carried through a save. */
 const TASK_SHAPE: Shape = {
   ...({
@@ -348,11 +363,14 @@ export class Library {
   private readonly cache: ReadCache;
   /** Where the scheduler's own record of each routine is kept (see ROUTINE_STATE). */
   private readonly stateFile: string;
+  /** routine-state.json goes through these, as settings.json does: one that can't be read is never saved over. */
+  private readonly files: JsonFiles;
 
-  constructor(configRoot: string, cache: ReadCache, dataRoot: string = configRoot) {
+  constructor(configRoot: string, cache: ReadCache, dataRoot: string = configRoot, files: JsonFiles = new JsonFiles()) {
     this.configRoot = configRoot;
     this.cache = cache;
     this.stateFile = path.join(dataRoot, ROUTINE_STATE_FILE);
+    this.files = files;
   }
 
   // ---------------------------------------------------------------- agents
@@ -497,8 +515,8 @@ export class Library {
     const routine = this.cache.read(file, () => normalizeRoutine(id, readYaml(file)));
     if (!routine) return null;
     // The scheduler's record, once there is one: the file's own fields are from before 3.17.1.
-    const kept = this.readStates()[id];
-    return kept ? { ...routine, ...kept } : routine;
+    const states = this.readStates();
+    return Object.hasOwn(states, id) ? { ...routine, ...states[id] } : routine;
   }
 
   /** As readRoutine, with null for one that can't be read too. */
@@ -513,6 +531,9 @@ export class Library {
    */
   writeRoutine(routine: Routine): void {
     const file = path.join(this.configRoot, "routines", `${routine.id}.yaml`);
+    // The record first: when routine-state.json can't be read the save is refused whole, rather
+    // than leaving a schedule changed with the slot it had used up forgotten.
+    this.writeState(routine.id, routineState(routine));
     const raw = savedYaml(file);
     const own = routineOwn(routine);
     const saved = raw && typeof raw === "object" && !Array.isArray(raw) ? normalizeRoutine(routine.id, raw) : null;
@@ -520,35 +541,45 @@ export class Library {
       writeFileAtomic(file, yamlText(carryUnknown(own, raw, ROUTINE_SHAPE)));
       this.cache.forget(file);
     }
-    this.writeState(routine.id, routineState(routine));
   }
 
-  /** The scheduler's record of every routine; empty when there is none yet or it can't be read. */
+  /**
+   * Save only the scheduler's record of a routine (ROUTINE_STATE), never its file, on top of what
+   * is saved now. What the scheduler decided while it waited (on a folder, on a launch) can't undo
+   * a pause, an edit or a delete made meanwhile. Nothing is written for a routine that is gone (or
+   * can't be read): null then. Throws, as any state write does, when routine-state.json can't be read.
+   */
+  writeRoutineState(id: string, patch: Partial<RoutineState>): Routine | null {
+    const routine = this.getRoutine(id);
+    if (!routine) return null;
+    const state = routineState(routine);
+    for (const key of ROUTINE_STATE) if (Object.hasOwn(patch, key)) Object.assign(state, { [key]: patch[key] });
+    this.writeState(id, state);
+    return { ...routine, ...state };
+  }
+
+  /**
+   * The scheduler's record of every routine; empty when there is none yet. One that is there but
+   * can't be read (cut short, a hand edit half done, a disk error) serves the copy from when it last
+   * read correctly, and is never saved over: the window names it (JsonFiles), as it does settings.json.
+   * Saving over it would lose each isolated routine's copy, and with it Apply and Discard.
+   */
   private readStates(): Record<string, RoutineState> {
     return this.cache.read(this.stateFile, () => {
-      let value: unknown;
-      try {
-        value = JSON.parse(fs.readFileSync(this.stateFile, "utf8"));
-      } catch {
-        return {};
-      }
-      const list = value && typeof value === "object" ? (value as { routines?: unknown }).routines : null;
-      if (!list || typeof list !== "object" || Array.isArray(list)) return {};
-      const out: Record<string, RoutineState> = {};
-      for (const [id, entry] of Object.entries(list)) {
-        if (!isSafeId(id) || !entry || typeof entry !== "object") continue;
-        const record = entry as Record<string, unknown>;
-        out[id] = { lastFiredAt: strOrNull(record.lastFiredAt), lastMissedAt: strOrNull(record.lastMissedAt), skippedSlots: skippedSlots(record.skippedSlots), copy: workingCopy(record.copy) };
-      }
-      return out;
+      const read = this.files.read(this.stateFile);
+      // A file removed by hand starts again empty; only one that can't be read serves its last good copy.
+      return parseStates(read.state === "ok" ? read.value : read.state === "unreadable" ? read.saved : null);
     });
   }
 
   private writeState(id: string, state: RoutineState): void {
-    const states = this.readStates();
-    if (JSON.stringify(states[id]) === JSON.stringify(state)) return;
+    const saved = this.readStates();
+    if (Object.hasOwn(saved, id) && JSON.stringify(saved[id]) === JSON.stringify(state)) return;
+    // Read again as it is on disk now: throws when it can't be read, so nothing is saved over it.
+    const raw = this.files.beforeWrite(this.stateFile);
+    const states = parseStates(raw);
     states[id] = state;
-    writeFileAtomic(this.stateFile, `${JSON.stringify({ version: 1, routines: states }, null, 2)}\n`);
+    this.files.write(this.stateFile, { version: 1, routines: states });
     this.cache.forget(this.stateFile);
   }
 

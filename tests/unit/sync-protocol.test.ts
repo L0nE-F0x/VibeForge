@@ -129,7 +129,9 @@ describe("sync: folders", () => {
       "(?d)DerivedDataCache",
       "(?d).claude/worktrees",
     ];
-    const git = [".git/worktrees", ".git/hooks", ".git/config", ".git/modules/**/hooks", ".git/modules/**/config", ".git/**/config.worktree", ".git/*.lock", ".git/**/*.lock", ".git/gc.pid"];
+    // What redirects git to settings, hooks or objects elsewhere (commondir, alternates, info/) never syncs either (audit 2026-12-20, H-5).
+    const redirects = [".git/commondir", ".git/**/commondir", ".git/objects/info/alternates", ".git/objects/info/http-alternates", ".git/**/objects/info/alternates", ".git/**/objects/info/http-alternates", ".git/info", ".git/modules/**/info"];
+    const git = [".git/worktrees", ".git/hooks", ".git/config", ".git/modules/**/hooks", ".git/modules/**/config", ".git/**/config.worktree", ...redirects, ".git/*.lock", ".git/**/*.lock", ".git/gc.pid"];
     const full = ignoreLines({ filesOnly: false });
     expect(full).toEqual([...always, "*.sync-conflict-*", ...git]);
     // The same with nothing at its root to go by, and with a root that says nothing.

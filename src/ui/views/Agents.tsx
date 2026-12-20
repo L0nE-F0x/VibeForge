@@ -11,11 +11,13 @@ import {
   History,
   MessageSquarePlus,
   MessagesSquare,
+  Pencil,
   Plus,
   RefreshCw,
   Settings2,
   Sparkles,
   Trash2,
+  Undo2,
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -26,11 +28,11 @@ import { dayKey, listText } from "../../shared/text.js";
 import { call, useAgents, useChats, useEngines, useInbox, useLive, useQuery, useSettings, useSkills } from "../api.js";
 import { useShownPath } from "../privacy.js";
 import { autosaveDue, oneLine } from "../autosave.js";
-import { forgetDraft, readDraft, seedDraft, useDraftState } from "../drafts.js";
+import { forgetDraft, readDraft, seedDraft, useDraftEdits, useDraftState, useLeftDraft, useSavedAway, type EditRules } from "../drafts.js";
 import { SessionPane } from "../components/Session.js";
 import { SidePanel, StripItem } from "../components/SidePanel.js";
 import { LoadFailed, UnreadableFiles, useUnreadableOf } from "../components/LoadState.js";
-import { Avatar, Button, Chip, Empty, Field, Input, Modal, Notice, SecretNote, Segmented, Select, Sheet, ShortAgo, StatusDot, Tabs, TextArea, TimeAgo, Toggle } from "../components/ui.js";
+import { Avatar, Button, Chip, Empty, Field, Input, Modal, Notice, SecretNote, Segmented, Select, Sheet, ShortAgo, StatusDot, Tabs, TextArea, TimeAgo, Toggle, type FieldControl } from "../components/ui.js";
 import { Welcome, WelcomeList, WelcomeRow } from "../components/Welcome.js";
 import { ListBar, NoMatch, PickMark, activeFilterLabels, useList, type ListLabels, type ListRules } from "../components/ListTools.js";
 import { matchesQuery, nameOrder, timeOf, type ListSpec } from "../list-view.js";
@@ -98,16 +100,39 @@ export function useAutosave(value: unknown, dirty: boolean, ready: boolean, save
   };
 }
 
+/**
+ * Changes left from an earlier visit, maybe long ago: said first, with Save and Discard. Until one
+ * is pressed (or the person goes on writing) the editor doesn't save them on its own, so they can't
+ * land over a change made since.
+ */
+export function RestoredNote({ text, saving, canSave, onSave, onDiscard }: { text: string; saving: boolean; canSave: boolean; onSave: () => void; onDiscard: () => void }) {
+  const t = useT();
+  return (
+    <Notice tone="warn" icon={Pencil}>
+      <div className="hstack wrap restored-note">
+        <span className="grow">{text}</span>
+        <Button size="sm" icon={Check} busy={saving} disabled={!canSave} onClick={onSave}>
+          {t("common.save")}
+        </Button>
+        <Button size="sm" variant="ghost" icon={Undo2} onClick={onDiscard}>
+          {t("common.discard")}
+        </Button>
+      </div>
+    </Notice>
+  );
+}
+
 /** Where an autosaving editor is: saving, waiting to save, or saved (with what that means). */
 export function SaveState({ dirty, saving, note }: { dirty: boolean; saving: boolean; note?: ReactNode }) {
   const t = useT();
   return <span className="faint save-state">{saving ? t("common.saving") : dirty ? t("common.unsaved") : (note ?? t("common.saved"))}</span>;
 }
 
-export function EngineSelect({ engines, value, onChange, allowMissing }: { engines: Engine[]; value: string; onChange: (id: string) => void; allowMissing?: string }) {
+export function EngineSelect({ engines, value, onChange, allowMissing, id }: { engines: Engine[]; value: string; onChange: (id: string) => void; allowMissing?: string; id?: string }) {
   const t = useT();
   return (
-    <Select value={value} onChange={(event) => onChange(event.target.value)}>
+    // Named by its Field's label when it has one (the id), else as what it picks: the CLI.
+    <Select id={id} aria-label={id ? undefined : t("common.engine")} value={value} onChange={(event) => onChange(event.target.value)}>
       {!value && <option value="">{t("agents.pickEngine")}</option>}
       {engines
         .filter((engine) => engine.available || engine.id === allowMissing)
@@ -120,6 +145,8 @@ export function EngineSelect({ engines, value, onChange, allowMissing }: { engin
     </Select>
   );
 }
+// A Field labels it like a plain Select.
+(EngineSelect as FieldControl).fieldName = "id";
 
 // ------------------------------------------------------------------ view
 
@@ -830,18 +857,36 @@ function EditorShell({ children, dirty, saving, note }: { children: ReactNode; d
 
 function BriefTab({ agent }: { agent: Agent }) {
   const t = useT();
-  const [brief, setBrief] = useDraftState(`agent:${agent.id}:brief`, agent.brief);
+  const key = `agent:${agent.id}:brief`;
+  const [brief, setBrief, discard] = useDraftState(key, agent.brief);
+  const [left, settle] = useLeftDraft(key);
+  const savedAway = useSavedAway(key);
   const [save, saving] = useAction(async () => {
     await call("agents.save", { ...agent, brief });
+    savedAway();
   }, t("agents.briefFailed"));
   // Compared as the core keeps it (trailing space trimmed), or a trailing space would never count as saved.
   const dirty = brief.trimEnd() !== agent.brief;
-  useAutosave(brief, dirty, !saving && Boolean(brief.trim()), () => void save());
+  // A brief left from an earlier visit waits for Save: it may be older than the brief as it is now.
+  const restored = left && dirty;
+  useAutosave(brief, dirty, !restored && !saving && Boolean(brief.trim()), () => void save());
   return (
     <EditorShell dirty={dirty} saving={saving} note={`${t("common.saved")} · ${t("agents.briefSavedBody")}`}>
+      {restored && (
+        <RestoredNote text={t("agents.restoredNote")} saving={saving} canSave={Boolean(brief.trim()) && !saving} onSave={() => {
+          settle();
+          void save();
+        }} onDiscard={() => {
+          settle();
+          discard();
+        }} />
+      )}
       <Notice icon={BookOpen}>{t("agents.briefNote")}</Notice>
       <LibraryConflicts kind="agent" id={agent.id} />
-      <TextArea value={brief} placeholder={t("agents.briefPlaceholder")} style={{ minHeight: 320 }} onChange={(event) => setBrief(event.target.value)} />
+      <TextArea value={brief} aria-label={t("agents.brief")} placeholder={t("agents.briefPlaceholder")} style={{ minHeight: 320 }} onChange={(event) => {
+        settle();
+        setBrief(event.target.value);
+      }} />
       <SecretNote />
     </EditorShell>
   );
@@ -928,12 +973,18 @@ function MemoryTab({ agent }: { agent: Agent }) {
   const { push } = useToast();
   const memory = useQuery(`memory:${agent.id}`, ["agents"], () => call("agents.readMemory", agent.id), { what: "load.memory" });
   const proposals = useProposals(agent.id);
-  const [text, setText] = useDraftState<string | null>(memory.data === undefined ? null : `agent:${agent.id}:memory`, memory.data ?? null);
+  const key = memory.data === undefined ? null : `agent:${agent.id}:memory`;
+  const [text, setText, discard] = useDraftState<string | null>(key, memory.data ?? null);
+  const [left, settle] = useLeftDraft(key);
+  const savedAway = useSavedAway(key);
   const [save, saving] = useAction(async () => {
     await call("agents.writeMemory", agent.id, text ?? "");
+    savedAway();
     await memory.reload();
   }, t("agents.memoryFailed"));
   const dirty = text !== null && text !== memory.data;
+  // Memory left from an earlier visit waits for Save: lines kept or written since would be lost under it.
+  const restored = left && dirty;
   // Lines added on disk under unsaved edits (a kept proposal, a note from Viby) join the edits, so saving them doesn't drop those lines.
   const seenMemory = useRef(memory.data);
   useEffect(() => {
@@ -942,7 +993,7 @@ function MemoryTab({ agent }: { agent: Agent }) {
     if (before === undefined || memory.data === undefined || before === memory.data) return;
     setText((prev) => (prev === null || prev === before ? prev : withAppendedLines(before, memory.data ?? "", prev)));
   }, [memory.data, setText]);
-  useAutosave(text, dirty, !saving, () => void save());
+  useAutosave(text, dirty, !restored && !saving, () => void save());
   const deleted = useDeleted();
   const [keep, keeping] = useAction(async (ids: string[]) => {
     const { lines } = await call("agents.keepProposals", agent.id, ids);
@@ -958,11 +1009,23 @@ function MemoryTab({ agent }: { agent: Agent }) {
   if (text === null) return <LoadFailed query={memory} />;
   return (
     <EditorShell dirty={dirty} saving={saving} note={`${t("common.saved")} · ${t("agents.memoryStored")}`}>
+      {restored && (
+        <RestoredNote text={t("agents.restoredNote")} saving={saving} canSave={!saving} onSave={() => {
+          settle();
+          void save();
+        }} onDiscard={() => {
+          settle();
+          discard();
+        }} />
+      )}
       <Notice icon={Brain}>{t("agents.memoryNote")}</Notice>
       <LoadFailed query={proposals} what="load.proposals" />
       <ProposedMemory agentName={agent.name} proposals={proposals.data ?? []} busy={keeping || dropping} onKeep={(ids) => void keep(ids)} onDrop={(ids) => void drop(ids)} />
       <LibraryConflicts kind="agent" id={agent.id} />
-      <TextArea code value={text} style={{ minHeight: 320 }} onChange={(event) => setText(event.target.value)} />
+      <TextArea code value={text} aria-label={t("agents.tab.memory")} style={{ minHeight: 320 }} onChange={(event) => {
+        settle();
+        setText(event.target.value);
+      }} />
       <SecretNote />
     </EditorShell>
   );
@@ -992,7 +1055,7 @@ function SkillsTab({ agent }: { agent: Agent }) {
               <strong>{skill.name}</strong>
               <span className="faint truncate">{skill.description || t("common.noDescription")}</span>
             </span>
-            <Toggle checked={agent.skills.includes(skill.id)} onChange={(on) => void toggle(skill.id, on)} />
+            <Toggle checked={agent.skills.includes(skill.id)} aria-label={skill.name} onChange={(on) => void toggle(skill.id, on)} />
           </div>
         ))}
       </div>
@@ -1026,6 +1089,32 @@ function FoldersTab({ agent }: { agent: Agent }) {
   );
 }
 
+/** An agent's Settings tab as its form shows it. */
+type AgentSettings = { name: string; engine: string; allow: boolean; goodAt: string; tier: AgentTier };
+
+function settingsOf(agent: Agent): AgentSettings {
+  return { name: agent.name, engine: agent.engine, allow: agent.allowRoutines, goodAt: agent.goodAt, tier: agent.tier };
+}
+
+/** Compared as the core keeps them, so a stray space doesn't keep an autosave going. */
+const SETTINGS_RULES: EditRules<AgentSettings> = {
+  name: (value, saved) => value.trim() !== saved,
+  goodAt: (value, saved) => oneLine(value ?? "") !== saved,
+  tier: (value, saved) => (value ?? "") !== saved,
+};
+
+/** The agent as `agents.save` takes it: as it is now, with only what was changed in Settings over it. */
+export function agentWithSettings(agent: Agent, changed: Partial<AgentSettings>): Agent {
+  return {
+    ...agent,
+    ...(changed.name !== undefined ? { name: changed.name.trim() } : {}),
+    ...(changed.engine !== undefined ? { engine: changed.engine } : {}),
+    ...(changed.allow !== undefined ? { allowRoutines: changed.allow } : {}),
+    ...(changed.goodAt !== undefined ? { goodAt: changed.goodAt ?? "" } : {}),
+    ...(changed.tier !== undefined ? { tier: changed.tier ?? "" } : {}),
+  };
+}
+
 function SettingsTab({ agent }: { agent: Agent }) {
   const t = useT();
   const { go } = useNav();
@@ -1034,23 +1123,26 @@ function SettingsTab({ agent }: { agent: Agent }) {
   const deleted = useDeleted();
   const running = (useLive().data ?? []).some((session) => session.agentId === agent.id && session.runId);
   const engines = useEngines().data ?? [];
-  const [form, setForm] = useDraftState(`agent:${agent.id}:settings`, { name: agent.name, engine: agent.engine, allow: agent.allowRoutines, goodAt: agent.goodAt, tier: agent.tier });
-  const { name, engine, allow, goodAt, tier } = form;
-  const setName = (next: string) => setForm((prev) => ({ ...prev, name: next }));
-  const setEngine = (next: string) => setForm((prev) => ({ ...prev, engine: next }));
-  const setAllow = (next: boolean) => setForm((prev) => ({ ...prev, allow: next }));
-  const setGoodAt = (next: string) => setForm((prev) => ({ ...prev, goodAt: next }));
-  const setTier = (next: AgentTier) => setForm((prev) => ({ ...prev, tier: next }));
-  const dirty =
-    name.trim() !== agent.name || engine !== agent.engine || allow !== agent.allowRoutines || oneLine(goodAt ?? "") !== agent.goodAt || (tier ?? "") !== agent.tier;
+  // Only what is changed is held, over the agent as it is now: a rename or a new engine from Viby
+  // or another computer shows here, and the next save doesn't undo it (see useDraftEdits).
+  const form = useDraftEdits(`agent:${agent.id}:settings`, settingsOf(agent), SETTINGS_RULES);
+  const { name, engine, allow, goodAt, tier } = form.fields;
+  const setName = (next: string) => form.set({ name: next });
+  const setEngine = (next: string) => form.set({ engine: next });
+  const setAllow = (next: boolean) => form.set({ allow: next });
+  const setGoodAt = (next: string) => form.set({ goodAt: next });
+  const setTier = (next: AgentTier) => form.set({ tier: next });
+  const dirty = form.dirty;
   const engineRow = useMemo(() => engines.find((item) => item.id === engine), [engines, engine]);
 
   const [save, saving] = useAction(async () => {
-    await call("agents.save", { ...agent, name: name.trim(), engine, allowRoutines: allow, goodAt: goodAt ?? "", tier: tier ?? "" });
+    const changed = form.changed;
+    await call("agents.save", agentWithSettings(agent, changed));
+    form.saved();
     // A new engine is worth a word; the rest just saves.
-    if (engine !== agent.engine) push("success", t("agents.updated"), t("agents.engineFromNext", { engine: engineRow?.label ?? engine }));
+    if (changed.engine !== undefined && changed.engine !== agent.engine) push("success", t("agents.updated"), t("agents.engineFromNext", { engine: engineRow?.label ?? changed.engine }));
   }, t("common.saveFailed"));
-  const cancelAutosave = useAutosave(form, dirty, !saving && Boolean(name.trim()), () => void save());
+  const cancelAutosave = useAutosave(form.fields, dirty, !form.restored && !saving && Boolean(name.trim()), () => void save());
   const [remove, removing] = useAction(async () => {
     // Deleting is undone from the toast. Only a running session asks first: stopping it can't be undone.
     if (running) {
@@ -1067,6 +1159,12 @@ function SettingsTab({ agent }: { agent: Agent }) {
   return (
     <div className="page-body">
       <div className="vstack page-narrow" style={{ gap: 16 }}>
+        {form.restored && (
+          <RestoredNote text={t("agents.restoredNote")} saving={saving} canSave={Boolean(name.trim()) && !saving} onSave={() => {
+            form.keep();
+            void save();
+          }} onDiscard={form.discard} />
+        )}
         <SyncSwitch kind="agent" id={agent.id} />
         <LibraryConflicts kind="agent" id={agent.id} />
         <div className="form-grid">

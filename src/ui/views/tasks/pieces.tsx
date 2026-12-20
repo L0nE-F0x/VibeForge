@@ -47,7 +47,7 @@ export function MoodText({ task, mood, session, precise }: { task: TaskView; moo
       </span>
     );
   if (mood === "asking") return <>{t("tasks.mood.asking")}</>;
-  const label = mood === "wrong" && run ? (run.status === "exited" ? t("status.exit", { code: String(run.exitCode ?? "") }) : t(STATUS_KEY[run.status])) : mood === "ready" ? t("tasks.mood.ready") : mood === "done" ? t("tasks.col.done") : t("tasks.mood.review");
+  const label = mood === "wrong" && run ? (run.status === "exited" && !run.signal ? t("status.exit", { code: String(run.exitCode ?? "") }) : run.signal ? t("status.failed") : t(STATUS_KEY[run.status])) : mood === "ready" ? t("tasks.mood.ready") : mood === "done" ? t("tasks.col.done") : t("tasks.mood.review");
   return (
     <>
       {label}

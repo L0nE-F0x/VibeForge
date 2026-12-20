@@ -42,7 +42,7 @@ import { Button, Chip, Empty, MenuButton, Modal, Notice, Skeleton, StatusChip, T
 import { Rich } from "../i18n/Rich.js";
 import { useT, type Key, type Translator } from "../i18n/index.js";
 import { coreText } from "../core-text.js";
-import { maskSecrets, usePrivacy, useShownPath } from "../privacy.js";
+import { maskSecrets, usePrivacy, useShownBranch, useShownPath, useShownText } from "../privacy.js";
 import { changesFor } from "../changes-text.js";
 import { shortcutKeys } from "../shortcuts.js";
 import { tipProps } from "./Tooltip.js";
@@ -118,6 +118,8 @@ function ChangesTab({ run, snapshot, patchSaved }: { run: RunView; snapshot: str
 
 function RunChanges({ run, snapshot, patchSaved, push }: { run: RunView; snapshot: string; patchSaved: boolean; push: ReturnType<typeof useToast>["push"] }) {
   const t = useT();
+  const shownPath = useShownPath();
+  const shownText = useShownText();
   const [diff, setDiff] = useState<{ text: string; source: "saved" | "now" } | null>(null);
   const [load, loading] = useAction(async (source: "saved" | "now") => {
     setDiff({ text: await call("runs.diff", run.id, source), source });
@@ -134,7 +136,7 @@ function RunChanges({ run, snapshot, patchSaved, push }: { run: RunView; snapsho
     <div className="page-body vstack" style={{ gap: 14 }}>
       {run.status === "running" && <Notice icon={Info}>{t("run.diffLater")}</Notice>}
       {notRepo ? (
-        <Notice>{t("run.notRepo", { path: run.cwd })}</Notice>
+        <Notice>{t("run.notRepo", { path: shownPath(run.cwd) })}</Notice>
       ) : !snapshot && run.status !== "running" && !saved ? (
         <Notice>{t("run.noSnapshot")}</Notice>
       ) : null}
@@ -159,7 +161,7 @@ function RunChanges({ run, snapshot, patchSaved, push }: { run: RunView; snapsho
             <span className="faint">{diffCaption(run, saved, diff?.source ?? null, t)}</span>
           </div>
           {diff !== null && <DiffReview text={diff.text} reviewKey={run.id} workspaceId={run.workspaceId} folder={run.cwd} preferredPtyId={run.live ? run.ptyId : null} />}
-          {snapshot && (diff === null || !diff.text.trim()) && <pre className="pre">{snapshot.trim()}</pre>}
+          {snapshot && (diff === null || !diff.text.trim()) && <pre className="pre">{shownText(snapshot.trim())}</pre>}
         </div>
       )}
     </div>
@@ -171,8 +173,11 @@ function CopyChanges({ run, task, copy }: { run: RunView; task: TaskView; copy: 
   const { push } = useToast();
   const deleted = useDeleted();
   const home = useAppInfo().data?.home ?? "";
+  const { active: hidden } = usePrivacy();
+  const shownPath = useShownPath();
+  const shownBranch = useShownBranch();
   const workspaces = useWorkspaces().data?.workspaces ?? [];
-  const workspaceName = workspaces.find((item) => item.id === task.workspaceId)?.name ?? copy.repo;
+  const workspaceName = workspaces.find((item) => item.id === task.workspaceId)?.name ?? shownPath(copy.repo);
   const [review, setReview] = useState<CopyReview | null>(null);
   const [load, loading] = useAction(async () => setReview(await call("tasks.copyDiff", task.id)), t("run.diffFailed"));
   useEffect(() => {
@@ -182,7 +187,7 @@ function CopyChanges({ run, task, copy }: { run: RunView; task: TaskView; copy: 
   const pick = useCopyPick(review?.files);
   const [applyCopy, applying] = useAction(async () => {
     const result = await call("tasks.applyCopy", task.id, pick.skip);
-    const toast = applyToast(t, result, workspaceName, home);
+    const toast = applyToast(t, result, workspaceName, home, hidden);
     push(toast.tone, toast.title, toast.body);
     if (result.stayed || result.conflicts.length || result.left) void load();
   }, t("tasks.applyFailed"));
@@ -206,9 +211,9 @@ function CopyChanges({ run, task, copy }: { run: RunView; task: TaskView; copy: 
           <span className="faint">{t("run.diffCopy")}</span>
         </div>
         <Notice tone="accent" icon={GitBranch}>
-          <div className="hstack wrap">
+          <div className="hstack wrap" data-viby-off-limits>
             <span className="grow">
-              <Rich text={t("tasks.copyNote", { branch: copy.branch, workspace: workspaceName })} />
+              <Rich text={t("tasks.copyNote", { branch: shownBranch(copy.branch), workspace: workspaceName })} />
             </span>
             <CopyApplyButton pick={pick} workspace={workspaceName} tip={t("tasks.applyTip")} busy={applying} onApply={() => void applyCopy()} />
             <Button size="sm" variant="ghost" icon={Trash2} busy={discarding} onClick={() => void discardCopy()}>
@@ -428,6 +433,7 @@ export function RunDetail({
   });
   const engines = useEngines().data ?? [];
   const shownPath = useShownPath();
+  const shownText = useShownText();
   // Each run reopens on the tab it was last read on.
   const finished = bundle.data && bundle.data.run.status !== "running" && !bundle.data.run.live;
   const [savedTab, setTab] = usePlace<Tab>("run.tab", runId, finished && bundle.data?.files.transcript.trim() ? "overview" : "session", isTab);
@@ -533,7 +539,7 @@ export function RunDetail({
           </h1>
           {/* How it ended on the second line, so the title has the width beside the buttons. */}
           <div className="sub run-head-sub">
-            <StatusChip status={run.status} exitCode={run.exitCode} result={run.result} origin={run.origin} cutOff={run.cutOff} />
+            <StatusChip status={run.status} exitCode={run.exitCode} signal={run.signal} result={run.result} origin={run.origin} cutOff={run.cutOff} />
             {isLocalRun && (
               <Chip tone="accent" title={run.localModel ?? undefined}>
                 {run.localModel ? `${t("pane.local")} · ${shortLocalModel(run.localModel)}` : t("pane.local")}
@@ -669,7 +675,7 @@ export function RunDetail({
                 </Button>
                 <span className="faint">{t("run.transcriptNote")}</span>
               </div>
-              <pre className="pre">{files.transcript}</pre>
+              <pre className="pre">{shownText(files.transcript)}</pre>
             </>
           ) : run.status === "running" && run.live && run.ptyId ? (
             <TranscriptSoFar ptyId={run.ptyId} />
@@ -686,15 +692,16 @@ export function RunDetail({
                 ["run.detail.id", run.id],
                 ["run.detail.origin", t(ORIGIN_KEY[run.origin])],
                 ["run.detail.engine", engine?.label ?? run.engine],
-                ["run.detail.command", run.argv.join(" ")],
-                ["run.detail.folder", run.cwd],
+                // Streamer Mode masks the folders, and a secret or home folder in the command line.
+                ["run.detail.command", shownText(run.argv.join(" "))],
+                ["run.detail.folder", shownPath(run.cwd)],
                 ["run.detail.started", new Date(run.startedAt).toLocaleString(t.language)],
                 ["run.detail.ended", run.endedAt ? new Date(run.endedAt).toLocaleString(t.language) : "—"],
                 ["run.detail.exit", run.signal ? t("pane.exitSignal", { signal: run.signal }) : String(run.exitCode ?? "—")],
                 ["run.detail.gitStart", run.gitStart ?? "—"],
                 ["run.detail.savedDiff", files.patchSaved ? "diff.patch" : "—"],
                 ["run.detail.continues", run.continuedFrom ?? "—"],
-                ["run.detail.runFolder", run.dir],
+                ["run.detail.runFolder", shownPath(run.dir)],
               ] as Array<[Key, string]>
             ).map(([label, value]) => (
               <div key={label}>

@@ -347,6 +347,26 @@ function joinDictation(before, said) {
   return /\s$/.test(before) ? before + said : `${before} ${said}`;
 }
 
+/**
+ * A recording's upload, sent once more if the connection dropped on the way (the phone switching
+ * Wi-Fi, waking up): the recording is still here, and saying it all again is what the person would
+ * otherwise have to do. Cancel or the time limit (`signal`), or a newer dictation, means no second try.
+ * @param {() => Promise<Response>} send
+ * @param {AbortSignal} signal
+ * @param {() => boolean} wanted
+ * @param {number} [pauseMs]
+ */
+export async function uploadOnceMore(send, signal, wanted, pauseMs = 700) {
+  try {
+    return await send();
+  } catch (err) {
+    if (signal.aborted || !wanted()) throw err;
+    await new Promise((resolve) => setTimeout(resolve, pauseMs));
+    if (signal.aborted || !wanted()) throw err;
+    return send();
+  }
+}
+
 async function micFinish() {
   const mine = mic;
   if (!mine || mine.phase === "hearing") return;
@@ -368,7 +388,8 @@ async function micFinish() {
     const limit = window.setTimeout(() => upload.abort(), hearTimeout(pcm.byteLength));
     let response;
     try {
-      response = await fetch(`${mine.base}/api/orchestrator/hear`, { method: "POST", headers: { Authorization: `Bearer ${mine.token}`, "Content-Type": "application/octet-stream" }, body: pcm, signal: upload.signal });
+      const send = () => fetch(`${mine.base}/api/orchestrator/hear`, { method: "POST", headers: { Authorization: `Bearer ${mine.token}`, "Content-Type": "application/octet-stream" }, body: pcm, signal: upload.signal });
+      response = await uploadOnceMore(send, upload.signal, () => mic === mine);
     } catch {
       // Cancel let go of it: nothing to say.
       if (mic !== mine) return;

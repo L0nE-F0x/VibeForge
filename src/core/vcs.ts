@@ -3,13 +3,18 @@ import fs from "node:fs";
 import path from "node:path";
 import { HISTORY_REVS, runGit, type GitResult } from "./git.js";
 import { diffHeaderTarget } from "../shared/review.js";
+import { redirectedGitAbove, redirectedText } from "./sync/git-guard.js";
 
 /**
  * Every git call here is read-only. `--no-optional-locks` keeps status from touching the index
  * while an agent works; `color.ui=never` keeps escape codes out even when someone's git config
- * says `color.ui = always`.
+ * says `color.ui = always`. A repository whose `.git` names another folder for its settings
+ * (`.git/commondir`, which an ordinary repository never has and Sync could once bring) is left
+ * alone, as no repository: git there would take that folder's settings and hooks.
  */
-function execGit(args: readonly string[], cwd: string, timeoutMs: number, maxBuffer = 8 * 1024 * 1024): Promise<GitResult> {
+async function execGit(args: readonly string[], cwd: string, timeoutMs: number, maxBuffer = 8 * 1024 * 1024): Promise<GitResult> {
+  const redirected = cwd ? await redirectedGitAbove(cwd) : null;
+  if (redirected) return { code: 128, stdout: "", stderr: `fatal: not a git repository: ${redirectedText(redirected)}`, timedOut: false, missing: false, truncated: false };
   return runGit(
     ["--no-optional-locks", "-c", "color.ui=never", "-c", "diff.mnemonicPrefix=false", "-c", "diff.noprefix=false", "-c", "core.quotePath=false", ...args],
     { cwd, timeoutMs: Math.max(1, timeoutMs), maxBuffer },

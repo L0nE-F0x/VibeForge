@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import { installHintFor } from "../src/core/computer-use.js";
 import { whichBin } from "../src/core/engines.js";
@@ -31,10 +31,47 @@ export interface ComputerInputs {
 }
 
 const VERSION_MS = 3000;
+/** What a probe keeps of its output: a version is in the first lines. */
+const OUTPUT_MAX = 64 * 1024;
 
-function runFor(bin: string, args: string[]): Promise<string> {
+/**
+ * Runs `bin args` and gives back what it printed, within `timeoutMs`. The program leads a process
+ * group of its own, and the whole group is killed at the time limit: a CLI whose `--version`
+ * starts a helper that hangs (and holds the output open) no longer keeps the probe, or itself,
+ * running after it.
+ */
+export function runFor(bin: string, args: string[], timeoutMs = VERSION_MS): Promise<string> {
   return new Promise((resolve) => {
-    execFile(bin, args, { timeout: VERSION_MS, encoding: "utf8", env: { ...process.env, NO_COLOR: "1" } }, (_error, stdout, stderr) => resolve(`${stdout ?? ""}\n${stderr ?? ""}`));
+    const out = { stdout: "", stderr: "" };
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve(`${out.stdout}\n${out.stderr}`);
+    };
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(bin, args, { detached: true, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, NO_COLOR: "1" } });
+    } catch {
+      resolve("");
+      return;
+    }
+    const keep = (stream: "stdout" | "stderr") => (data: Buffer) => {
+      if (out[stream].length < OUTPUT_MAX) out[stream] = (out[stream] + data.toString("utf8")).slice(0, OUTPUT_MAX);
+    };
+    child.stdout?.on("data", keep("stdout"));
+    child.stderr?.on("data", keep("stderr"));
+    child.once("error", finish);
+    child.once("close", finish);
+    const timer = setTimeout(() => {
+      try {
+        if (child.pid) process.kill(-child.pid, "SIGKILL");
+      } catch {
+        /* already gone */
+      }
+      finish();
+    }, timeoutMs);
   });
 }
 

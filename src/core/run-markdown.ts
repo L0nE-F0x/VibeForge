@@ -10,7 +10,7 @@ export const MARKDOWN_TAIL = 6_000;
 export const MARKDOWN_PATCH = 40_000;
 
 export interface RunMarkdownInput {
-  run: Pick<RunMeta, "id" | "title" | "engine" | "cwd" | "prompt" | "startedAt" | "endedAt" | "status" | "exitCode" | "changes" | "error">;
+  run: Pick<RunMeta, "id" | "title" | "engine" | "cwd" | "prompt" | "startedAt" | "endedAt" | "status" | "exitCode" | "changes" | "error"> & Partial<Pick<RunMeta, "signal">>;
   engineLabel: string | null;
   agentName: string | null;
   /** What was typed, for a CLI started by hand (its run has no prompt of its own). */
@@ -64,6 +64,8 @@ function result(run: RunMarkdownInput["run"]): string {
   if (run.status === "running") return "still running";
   if (run.status === "stopped") return "stopped";
   if (run.status === "failed") return run.error ? `failed: ${run.error}` : "failed";
+  // A signal ended it (a crash, the out-of-memory killer), whatever code came with it.
+  if (run.signal) return `ended by signal ${run.signal}`;
   return run.exitCode === 0 || run.exitCode === null ? "finished" : `exited with code ${run.exitCode}`;
 }
 

@@ -7,6 +7,10 @@ import { noteOwnDelete } from "./fsx.js";
 export interface Bin {
   token: string;
   moved: Array<{ from: string; to: string }>;
+  /** Moved paths that hold someone's work: kept beside where they were if Undo finds that place taken. */
+  keep?: string[];
+  /** Set by Undo: where each of `keep` went because its place was taken (a new copy made there since). */
+  keptAside?: Array<{ from: string; at: string }>;
 }
 
 /**
@@ -91,8 +95,11 @@ export class Trash {
     return settled;
   }
 
-  /** Move each existing path into a new bin. Paths that don't exist are skipped. */
-  stash(paths: string[], settle?: unknown): Bin {
+  /**
+   * Move each existing path into a new bin. Paths that don't exist are skipped. Those in
+   * `keepIfTaken` are never thrown away by an Undo that can't put them back (see restore).
+   */
+  stash(paths: string[], settle?: unknown, options: { keepIfTaken?: readonly string[] } = {}): Bin {
     const token = randomUUID();
     const dir = path.join(this.root, token);
     const moved: Bin["moved"] = [];
@@ -117,15 +124,36 @@ export class Trash {
       fs.rmSync(dir, { recursive: true, force: true });
       throw error;
     }
-    const bin = { token, moved };
+    const keep = moved.filter((item) => options.keepIfTaken?.some((wanted) => path.resolve(wanted) === path.resolve(item.from))).map((item) => item.from);
+    const bin: Bin = { token, moved, ...(keep.length ? { keep } : {}) };
     this.open.set(token, bin);
     return bin;
   }
 
-  /** Put a bin's files back where they were, and say which went back. A path taken again in the meantime is left alone. */
+  /**
+   * Put a bin's files back where they were, and say which went back. A path taken again in the
+   * meantime is left alone. What it held goes with the bin, unless it is one of the bin's `keep`:
+   * that is moved beside the place it can't go back to, and `bin.keptAside` says where.
+   */
   restore(bin: Bin): string[] {
     const restored = restoreMoves(bin.moved);
-    this.drop(bin);
+    const asides: Array<{ from: string; at: string }> = [];
+    let stuck = false;
+    for (const { from, to } of bin.moved) {
+      if (restored.includes(from) || !bin.keep?.includes(from) || !fs.existsSync(to)) continue;
+      const at = freeAside(from);
+      try {
+        move(to, at);
+        asides.push({ from, at });
+      } catch {
+        // Still in the bin: the bin stays on disk, and says so, rather than be thrown away with it.
+        asides.push({ from, at: to });
+        stuck = true;
+      }
+    }
+    if (asides.length) bin.keptAside = asides;
+    if (stuck) this.open.delete(bin.token);
+    else this.drop(bin);
     return restored;
   }
 
@@ -133,6 +161,15 @@ export class Trash {
   drop(bin: Bin): void {
     this.open.delete(bin.token);
     this.discard(path.join(this.root, bin.token));
+  }
+}
+
+/** A free name beside `from` for what can't go back to it: `<name>.kept-<date>`, then -2, -3… */
+function freeAside(from: string): string {
+  const stamp = new Date().toISOString().slice(0, 19).replace(/[-:]/g, "").replace("T", "-");
+  for (let count = 1; ; count += 1) {
+    const at = `${from}.kept-${stamp}${count > 1 ? `-${count}` : ""}`;
+    if (!fs.existsSync(at)) return at;
   }
 }
 

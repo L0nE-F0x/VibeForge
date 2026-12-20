@@ -29,6 +29,11 @@ function claudeSession(app: App, cwd: string, id: string) {
       if (answered) row(agent, { type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: toolId, content: "ok" }] } });
     },
     finishes: (agent: string, text: string) => says(agent, [{ type: "text", text }], "end_turn"),
+    /** As if every sub-agent so far had last written `ms` ago: VibeForge takes a log's last change as when its agent ended. */
+    endedAgo(ms: number) {
+      const then = new Date(Date.now() - ms);
+      for (const file of fs.readdirSync(folder)) if (file.endsWith(".jsonl")) fs.utimesSync(path.join(folder, file), then, then);
+    },
   };
 }
 
@@ -106,8 +111,10 @@ test("a swarm deploys around its CLI, can be read, put away and shown, and pulls
   await app.waitFor(`!document.querySelector(".swarm-tile")`, { what: "the panels to pull back" });
   expect(await app.eval(`document.querySelector(".stage .xterm").dataset.same`)).toBe("yes");
 
-  // A second swarm deploys by itself, without the first's, and pulls back by itself.
-  await new Promise((resolve) => setTimeout(resolve, 9500));
+  // A second swarm deploys by itself, without the first's, and pulls back by itself. A sub-agent
+  // starts a new swarm when it starts more than 9 s (HOLD_MS) after the last one ended: the first
+  // swarm ended "10 s ago" instead of this test waiting that long.
+  session.endedAgo(10_000);
   session.start("b1", "second wave", "One more look.");
   await app.waitFor(async () => (await tiles(app)).join() === "second wave", { what: "only the new one's panel" });
   session.finishes("b1", "Nothing left.");
@@ -138,6 +145,8 @@ test("with ZERG MODE off nothing changes; switching it on in Settings brings the
   const { repo } = await openClaude(app, "quiet");
   const session = claudeSession(app, repo, "31111111-2222-4333-8444-555555555555");
   session.start("d1", "lone drone", "Look around.");
+  // The one fixed wait in the suite: that nothing shows can only be seen by giving it time to. With
+  // the switch on, a panel shows within a look (0.7 s) and a render; 2.5 s is several of those.
   await new Promise((resolve) => setTimeout(resolve, 2500));
   expect(await app.eval(`document.querySelectorAll(".swarm-tile, .swarm-chip").length`)).toBe(0);
   await app.key("Ctrl+,");

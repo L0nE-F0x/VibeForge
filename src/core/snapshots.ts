@@ -5,6 +5,7 @@ import path from "node:path";
 import { isDirectory, readJson, writeJson } from "./fsx.js";
 import { runGit, runGitBytes, type GitBytesResult, type GitResult } from "./git.js";
 import { isPathInside } from "./places.js";
+import { replaceFile } from "./replace-file.js";
 import { RUN_FILES } from "./runs.js";
 import { isSafeId } from "./slug.js";
 import type { RunMeta } from "./types.js";
@@ -1237,12 +1238,13 @@ function removeEntry(repo: string, rel: string): boolean {
 /**
  * Write a snapshot's blob to `rel` as raw bytes. A folder standing there is removed only when it
  * holds nothing but empty folders: the snapshot says a file belongs there, so the folder wasn't.
+ * The bytes take the name only once they are all on disk (see replaceFile): a full disk leaves the
+ * file as it was, and it is then left alone and listed, not truncated.
  */
 async function writeTreeBlob(repo: string, rel: string, mode: string, oid: string): Promise<boolean> {
   const place = locate(repo, rel);
   if (!place || place.parents === "blocked") return false;
   const target = place.full;
-  const link = mode === "120000";
   const read = await snapGitBytes(["cat-file", "blob", oid], repo);
   if (read.code !== 0) return false;
   try {
@@ -1251,20 +1253,7 @@ async function writeTreeBlob(repo: string, rel: string, mode: string, oid: strin
       if (!removeEmptyTree(target)) return false;
       stat = null;
     }
-    fs.mkdirSync(path.dirname(target), { recursive: true });
-    if (stat?.isSymbolicLink() || (stat && link)) fs.rmSync(target, { force: true });
-    if (link) {
-      fs.symlinkSync(read.stdout, target);
-      return true;
-    }
-    const executable = mode === "100755";
-    fs.writeFileSync(target, read.stdout, { mode: executable ? 0o777 : 0o666 });
-    if (stat?.isFile()) {
-      const bits = stat.mode & 0o777;
-      const wanted = executable ? bits | ((bits & 0o444) >> 2) : bits & ~0o111;
-      if (wanted !== bits) fs.chmodSync(target, wanted);
-    }
-    return true;
+    return replaceFile(target, mode, read.stdout, stat) === "written";
   } catch {
     return false;
   }

@@ -453,9 +453,74 @@ function isPlainWord(value) {
   return /^[A-Za-z][a-z]*(?:[-_.][a-z]+)*$/.test(value);
 }
 
+const CSI = /\x1b\[[0-9;?]{0,16}[A-Za-z]/g;
+
+/**
+ * @param {string} plain
+ * @param {string} shown
+ * @returns {Array<[number, number]> | null}
+ */
+function redactedSpans(plain, shown) {
+  /** @type {Array<[number, number]>} */
+  const spans = [];
+  let i = 0;
+  let j = 0;
+  while (j < shown.length) {
+    if (i < plain.length && plain.charCodeAt(i) === shown.charCodeAt(j)) {
+      i += 1;
+      j += 1;
+      continue;
+    }
+    if (!shown.startsWith(REDACTED, j)) return null;
+    j += REDACTED.length;
+    const next = shown.indexOf(REDACTED, j);
+    const after = shown.slice(j, next < 0 ? shown.length : next);
+    const end = next < 0 ? plain.length - after.length : after ? plain.indexOf(after, i + 1) : -1;
+    if (end <= i || !plain.startsWith(after, end)) return null;
+    spans.push([i, end]);
+    i = end;
+  }
+  return i === plain.length ? spans : null;
+}
+
+/**
+ * @param {string} text
+ * @returns {string}
+ */
+function scrubShown(text) {
+  if (!text.includes("\x1b[")) return text;
+  const from = new Int32Array(text.length);
+  let plain = "";
+  let kept = 0;
+  let at = 0;
+  CSI.lastIndex = 0;
+  for (let csi = CSI.exec(text); csi; csi = CSI.exec(text)) {
+    for (let i = at; i < csi.index; i += 1) from[kept++] = i;
+    plain += text.slice(at, csi.index);
+    at = csi.index + csi[0].length;
+  }
+  if (!at) return text;
+  for (let i = at; i < text.length; i += 1) from[kept++] = i;
+  plain += text.slice(at);
+  const shown = scrubCore(plain);
+  if (shown === plain) return text;
+  const spans = redactedSpans(plain, shown);
+  if (!spans) return shown;
+  let out = "";
+  let last = 0;
+  for (const [start, end] of spans) {
+    const a = from[start];
+    const b = from[end - 1] + 1;
+    out += text.slice(last, a) + REDACTED + (text.slice(a, b).match(CSI) ?? []).join("");
+    last = b;
+  }
+  return out + text.slice(last);
+}
+
 /**
  * Redact API keys, provider tokens, Authorization headers, credentialed URLs, PEM private keys,
- * and secret-named .env/config assignments, replacing secrets with `[REDACTED]`.
+ * and secret-named .env/config assignments, replacing secrets with `[REDACTED]`, colour codes
+ * inside them or not.
  */
 /**
  * @param {string} text
@@ -463,6 +528,14 @@ function isPlainWord(value) {
  */
 function scrubSecrets(text) {
   if (!text) return text;
+  return scrubShown(scrubCore(text));
+}
+
+/**
+ * @param {string} text
+ * @returns {string}
+ */
+function scrubCore(text) {
   let out = redactPem(text);
   out = out.replace(AUTH_HEADER, (full, prefix, value) => (isPlaceholder(value) ? full : `${prefix}${REDACTED}`));
   out = out.replace(BEARER_TOKEN, (full, prefix, value) => (isPlainWord(value) || isPlaceholder(value) ? full : `${prefix}${REDACTED}`));
@@ -509,6 +582,7 @@ function scrubPatternSources() {
     ANSI_END,
     WRAPPED_TAIL,
     WRAP_SPLIT,
+    CSI,
   };
   /** @type {Record<string, string>} */
   const out = {};
@@ -709,11 +783,16 @@ function trimScrollback(sink, say, io = fs) {
     } finally {
       fs.closeSync(fd);
     }
-    io.writeFileSync(temp, buffer, { mode: 0o600 });
+    // A cut in the middle of a character would start the file with a broken one (a replacement
+    // mark in every reader): it starts at the next whole character instead.
+    let from = 0;
+    while (from < 3 && from < keep && (buffer[from] & 0xc0) === 0x80) from += 1;
+    const kept = buffer.subarray(from);
+    io.writeFileSync(temp, kept, { mode: 0o600 });
     io.renameSync(temp, file);
     // The open descriptor still writes to the file that was replaced: the new one takes over.
     sink.scrollFd = fs.openSync(file, "a", 0o600);
-    sink.scrollBytes = keep;
+    sink.scrollBytes = kept.length;
     sink.trimAfter = undefined;
     try {
       fs.closeSync(writing);

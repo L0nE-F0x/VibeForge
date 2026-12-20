@@ -514,6 +514,14 @@ export interface Dictation {
   empty: "short" | "silent" | "nothing" | null;
   /** The recording ran to the limit (MAX_SECONDS) and stopped there by itself. */
   full?: boolean;
+  /** The microphone stopped by itself partway (unplugged, PipeWire restarting): what it said. */
+  micStopped?: string;
+  /** Pieces of a long dictation that couldn't be heard; each is marked […] in `text`. */
+  gaps?: number;
+  /** None of it could be turned into text: why. */
+  failed?: string;
+  /** Its audio is kept (in memory, for a while) for voice.retry: with gaps, or when it failed. */
+  retryId?: string;
 }
 
 export interface CompanionStatus {
@@ -526,6 +534,11 @@ export interface CompanionStatus {
    * header: Tailscale Funnel (the page open to the internet), or a tagged device.
    */
   unsigned?: number;
+  /**
+   * While Pairing codes expire is on (Settings → Security & privacy): when the code stops pairing
+   * (ms since 1970; in the past once it has expired). Null while it is off.
+   */
+  codeExpiresAt?: number | null;
 }
 
 /** How a phone reaches the phone page, as this computer's Tailscale tells it. */
@@ -643,6 +656,11 @@ export interface DeskMethods {
   "files.restoreSaved": (file: string) => void;
   /** Whether the phone page is listening, and why not when it failed to bind. */
   "companion.status": () => CompanionStatus;
+  /**
+   * Pair another device (Pairing codes expire on): the current code gets five more minutes, nobody is
+   * signed out. Returns when it stops working (ms). The window's own button; Viby and phones can't.
+   */
+  "companion.renewCode": () => number;
   /** Where a phone can open the page, asked of this computer's Tailscale. Nothing is changed. */
   "companion.reach": () => PhoneReach;
   /** Whether wayvnc and a supported Wayland compositor are ready for phone Remote Screen. */
@@ -876,6 +894,8 @@ export interface DeskMethods {
   /** Stops recording and returns the words. `prompt` names things whisper should expect. */
   "voice.stop": (prompt?: string) => Dictation;
   "voice.cancel": () => void;
+  /** Hear a kept dictation (Dictation.retryId) again. */
+  "voice.retry": (id: string) => Dictation;
   "voice.download": (kind: DownloadKind, id: string) => void;
   "voice.stopDownload": () => void;
   /** Reads a sample phrase aloud in Viby's voice. */

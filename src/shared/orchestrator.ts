@@ -121,12 +121,6 @@ export const STEP_KINDS: readonly OrchestratorStepKind[] = [
   "web",
 ];
 
-/** The steps that always require explicit approval unless Never ask is enabled. */
-export const NEEDS_GO: readonly OrchestratorStepKind[] = ["stop", "apply", "discard"];
-
-/** The steps that change nothing: a plan made only of these goes at once, whatever Settings says. */
-export const ONLY_LOOKS: readonly OrchestratorStepKind[] = ["show", "read", "inspect"];
-
 /** Why a step can't run as it stands; the plan card asks the person to fix it. */
 export type StepIssue = "workspace" | "engine" | "engineMissing" | "target" | "prompt" | "effort" | "folder" | "copy" | "schedule" | "name" | "reminder";
 
@@ -205,6 +199,17 @@ export interface OrchestratorStep {
   options?: string;
   /** Deep-link route extras for `show` steps (e.g. agentId, tab, taskId, routineId, skillId, chatId, runId, section). */
   route?: Record<string, string>;
+  /**
+   * computer: why Viby's computer use won't press what this step aims at, found by VibeForge when the
+   * plan was made (one of its own controls: Settings, approvals, review copies, a confirmation, a
+   * terminal, Viby's box). Never from the planner. The step waits for Go, and is refused when it runs.
+   */
+  offLimits?: string;
+  /**
+   * computer, on the desktop: the window a step that acts in a named window was matched to when the
+   * plan was made, shown on the card. The step fails if that window is gone or now shows another title.
+   */
+  window?: { address: string; title: string; class: string };
 }
 
 /** The views a show step can open: the window's own names for them. */
@@ -562,6 +567,8 @@ export interface PlanContext {
     isolated?: boolean;
     hasCopy?: boolean;
     waiting?: boolean;
+    /** A CLI handed it out (which one): starting it is the person's call (it waits for Go). */
+    askedBy?: string;
   }>;
   /** Scheduled routines. */
   routines?: Array<{

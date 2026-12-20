@@ -9,6 +9,7 @@ import { Button } from "./components/ui.js";
 import { useT, type Translator } from "./i18n/index.js";
 import { cue } from "./sounds.js";
 import { useNav, useToast } from "./state.js";
+import { useShownText } from "./privacy.js";
 import { shortcutKeys } from "./shortcuts.js";
 import { useBarLayer } from "./voice.js";
 
@@ -193,6 +194,15 @@ export function useCallToggle(): () => void {
   }, [t, go, push, fail]);
 }
 
+/** What a call's buttons ask for (Stop, Silence, Mute, Hang up). */
+export type CallControl = "call.mute" | "call.stop" | "voice.silence" | "orchestrator.stopThinking";
+
+/** A call control's click: it asks for `method`, and a toast says so when that fails instead of nothing happening. */
+export function useCallControl(): (method: CallControl) => void {
+  const { fail } = useToast();
+  return useCallback((method: CallControl) => void call(method).catch((error: unknown) => fail(error)), [fail]);
+}
+
 /**
  * Viby's one door in the rail, from any view. It opens the quick bar, where you type what to start or
  * press Call; in Viby's own tab (where the bar has nothing to add) it starts the call; on a call it
@@ -271,6 +281,9 @@ export function CallBar() {
   const t = useT();
   const { route, go } = useNav();
   const { push } = useToast();
+  const control = useCallControl();
+  // Streamer Mode: what was heard and said can name folders, keys or addresses.
+  const shownText = useShownText();
   const current = useCall();
   const ref = useRef<HTMLDivElement>(null);
   const unread = useUnreadSaid(current);
@@ -329,26 +342,26 @@ export function CallBar() {
       {phase === "hearing" && !muted && <CallMeterCells />}
       <button type="button" className="listening-text listening-jump" onClick={() => go({ view: "orchestrator" })}>
         <strong>{phase === "thinking" ? <CallThinkingLabel fallback={stateLabel} /> : stateLabel}</strong>
-        {phase === "hearing" && current.liveHeard && <span className="faint truncate"> {current.liveHeard}</span>}
-        {(phase === "thinking" || phase === "transcribing") && (current.liveHeard || current.heard) && <span className="faint truncate"> {current.liveHeard || current.heard}</span>}
-        {(phase === "speaking" || (phase === "listening" && unread)) && current.said && <span className="faint truncate"> {current.said}</span>}
+        {phase === "hearing" && current.liveHeard && <span className="faint truncate"> {shownText(current.liveHeard)}</span>}
+        {(phase === "thinking" || phase === "transcribing") && (current.liveHeard || current.heard) && <span className="faint truncate"> {shownText(current.liveHeard || current.heard)}</span>}
+        {(phase === "speaking" || (phase === "listening" && unread)) && current.said && <span className="faint truncate"> {shownText(current.said)}</span>}
         {greeting && <span className="faint truncate"> {t("call.listeningHint")}</span>}
       </button>
       {phase === "thinking" && (
-        <Button size="sm" variant="ghost" icon={Square} onClick={() => void call("orchestrator.stopThinking")}>
+        <Button size="sm" variant="ghost" icon={Square} onClick={() => control("orchestrator.stopThinking")}>
           {t("orch.stop")}
         </Button>
       )}
       {phase === "speaking" && (
-        <Button size="sm" variant="ghost" icon={Square} onClick={() => void call("voice.silence")}>
+        <Button size="sm" variant="ghost" icon={Square} onClick={() => control("voice.silence")}>
           {t("voice.silence")}
         </Button>
       )}
       {(phase === "speaking" || phase === "thinking") && current.talkOver && !muted && <span className="faint small">{t("call.talkOverHint")}</span>}
-      <Button size="sm" variant={muted ? "primary" : "ghost"} icon={muted ? Mic : MicOff} onClick={() => void call("call.mute")}>
+      <Button size="sm" variant={muted ? "primary" : "ghost"} icon={muted ? Mic : MicOff} onClick={() => control("call.mute")}>
         {muted ? t("call.unmute") : t("call.mute")}
       </Button>
-      <Button size="sm" variant="ghost" icon={PhoneOff} tip={t("call.hangUpTip")} onClick={() => void call("call.stop")}>
+      <Button size="sm" variant="ghost" icon={PhoneOff} tip={t("call.hangUpTip")} onClick={() => control("call.stop")}>
         {t("call.hangUp")}
       </Button>
     </div>

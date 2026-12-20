@@ -78,6 +78,11 @@ export interface SecuritySettings {
   controlSocketPolicy: ControlSocketPolicy;
   companionReadOnly: boolean;
   companionPauseWhenLocked: boolean;
+  /**
+   * Pairing codes expire (off by default): a new phone or desktop can pair only within
+   * PAIRING_CODE_MS of the code being made, or of this being turned on. Paired devices stay paired.
+   */
+  companionCodeExpires: boolean;
   dockEphemeral: boolean;
   dockLocalhostOnly: boolean;
   strictOffline: boolean;
@@ -188,6 +193,9 @@ export interface AuditQuery {
   limit?: number;
 }
 
+/** How long a pairing code works once made, while Pairing codes expire is on. */
+export const PAIRING_CODE_MS = 5 * 60_000;
+
 export function defaultSecuritySettings(): SecuritySettings {
   return {
     lockEnabled: false,
@@ -204,6 +212,7 @@ export function defaultSecuritySettings(): SecuritySettings {
     controlSocketPolicy: "full",
     companionReadOnly: false,
     companionPauseWhenLocked: false,
+    companionCodeExpires: false,
     dockEphemeral: false,
     dockLocalhostOnly: false,
     strictOffline: false,
@@ -256,6 +265,7 @@ export function normalizeSecuritySettings(value: unknown, defaults: SecuritySett
     controlSocketPolicy: normalizeControlSocketPolicy(raw.controlSocketPolicy, defaults.controlSocketPolicy),
     companionReadOnly: asBool(raw.companionReadOnly, defaults.companionReadOnly),
     companionPauseWhenLocked: asBool(raw.companionPauseWhenLocked, defaults.companionPauseWhenLocked),
+    companionCodeExpires: asBool(raw.companionCodeExpires, defaults.companionCodeExpires),
     dockEphemeral: asBool(raw.dockEphemeral, defaults.dockEphemeral),
     dockLocalhostOnly: asBool(raw.dockLocalhostOnly, defaults.dockLocalhostOnly),
     strictOffline: asBool(raw.strictOffline, defaults.strictOffline),

@@ -4,7 +4,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { Store } from "../../src/core/store.js";
-import { carryUnknown, formatVersion, shapeOf } from "../../src/core/store/carry.js";
+import { carryUnknown, formatVersion, shapeOf, type Shape } from "../../src/core/store/carry.js";
 import { SETTINGS_VERSION } from "../../src/core/store/config.js";
 import { AGENT_VERSION } from "../../src/core/store/library.js";
 import type { Agent } from "../../src/core/types.js";
@@ -120,5 +120,63 @@ describe("agent.yaml through a save", () => {
     store.writeAgent({ ...(read as Agent), brief: "Review the diff, then the tests." });
     expect(parse(fs.readFileSync(file, "utf8"))).toMatchObject({ version: 2, brief: "Review the diff, then the tests.", effort: "high", hooks: { before: ["lint"] } });
     expect(store.getAgent("reviewer")?.brief).toBe("Review the diff, then the tests.");
+  });
+});
+
+describe("fields named like what every object has (audit 2026-12-20, L-13)", () => {
+  it("are carried as plain fields, and never reach Object.prototype", () => {
+    const raw = JSON.parse('{"a":1,"__proto__":{"polluted":true},"constructor":"keep me","toString":"me too"}');
+    const out = carryUnknown({ a: 2 } as Record<string, unknown>, raw, { a: true });
+    expect(JSON.parse(JSON.stringify(out))).toEqual({ a: 2, constructor: "keep me", toString: "me too", ["__proto__"]: { polluted: true } });
+    expect(Object.hasOwn(out, "__proto__")).toBe(true);
+    expect(Object.getPrototypeOf(out)).toBe(Object.prototype);
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+    // A known nested section named `constructor` in the shape is still followed into, and only when it is the shape's own.
+    expect(carryUnknown({ constructor: { x: 1 } } as Record<string, unknown>, { constructor: { x: 2, y: 3 } }, { constructor: { x: true } } as Shape)).toEqual({ constructor: { x: 1, y: 3 } });
+  });
+});
+
+describe("engines.json from a newer VibeForge (audit 2026-12-20, L-10)", () => {
+  const newer = {
+    engines: [
+      { id: "claude", label: "Claude Code", bin: "claude", args: [], futureField: { x: 1 } },
+      { id: "mine", label: "Mine", bin: "mine", args: ["--a"], env: { K: "v" } },
+    ],
+    seedRevision: 99,
+    futureTop: true,
+  };
+
+  it("is left as it is by a read", () => {
+    const store = open();
+    const file = path.join(store.configRoot, "engines.json");
+    const text = `${JSON.stringify(newer, null, 2)}\n`;
+    fs.writeFileSync(file, text);
+    expect(store.readEngineRows().map((row) => row.id)).toEqual(["claude", "mine"]);
+    expect(fs.readFileSync(file, "utf8")).toBe(text);
+  });
+
+  it("keeps its revision and every field this version doesn't know through a save", () => {
+    const store = open();
+    const file = path.join(store.configRoot, "engines.json");
+    fs.writeFileSync(file, JSON.stringify(newer));
+    const rows = store.readEngineRows();
+    store.writeEngineRows([{ ...rows[0], label: "Claude" }, rows[1]]);
+    const saved = JSON.parse(fs.readFileSync(file, "utf8"));
+    expect(saved.seedRevision).toBe(99);
+    expect(saved.futureTop).toBe(true);
+    expect(saved.engines[0]).toMatchObject({ id: "claude", label: "Claude", futureField: { x: 1 } });
+    expect(saved.engines[1]).toMatchObject({ id: "mine", env: { K: "v" } });
+  });
+
+  it("an older one is still caught up, and keeps its unknown fields", () => {
+    const store = open();
+    const file = path.join(store.configRoot, "engines.json");
+    fs.writeFileSync(file, JSON.stringify({ ...newer, seedRevision: 1 }));
+    const ids = store.readEngineRows().map((row) => row.id);
+    expect(ids).toEqual(expect.arrayContaining(["claude", "mine", "muse", "agy"]));
+    const saved = JSON.parse(fs.readFileSync(file, "utf8"));
+    expect(saved.seedRevision).toBeGreaterThan(1);
+    expect(saved.futureTop).toBe(true);
+    expect(saved.engines.find((row: { id: string }) => row.id === "mine").env).toEqual({ K: "v" });
   });
 });

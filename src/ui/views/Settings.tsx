@@ -185,6 +185,7 @@ export function SettingsView({ route }: { route: Extract<Route, { view: "setting
   }, [current]);
 
   const [patch] = useAction(async (next: Partial<Settings>) => call("settings.save", next), t("settings.saveFailed"));
+  const [testNotify] = useAction(async () => call("app.notify", { title: "VibeForge", body: t("settings.testNotifyBody"), always: true }));
   const [recheck, rechecking] = useAction(async () => {
     const found = await call("engines.recheck");
     push("success", t("settings.rechecked"), t("settings.recheckedBody", { found: found.filter((engine) => engine.available).length, total: found.length }));
@@ -240,7 +241,7 @@ export function SettingsView({ route }: { route: Extract<Route, { view: "setting
   // Until settings are read: a stand-in page, or why they couldn't be, never a blank page.
   if (!current) {
     return (
-      <div className="main">
+      <div className="main" data-viby-off-limits>
         <div className="page-head">
           <SettingsIcon size={17} className="accent-text" />
           <h1 className="grow">{t("settings.title")}</h1>
@@ -251,7 +252,7 @@ export function SettingsView({ route }: { route: Extract<Route, { view: "setting
   }
 
   return (
-    <div className="main">
+    <div className="main" data-viby-off-limits>
       <div className="page-head">
         <SettingsIcon size={17} className="accent-text" />
         <h1 className="grow">{t("settings.title")}</h1>
@@ -375,7 +376,7 @@ export function SettingsView({ route }: { route: Extract<Route, { view: "setting
             <span className="grow">
               <Toggle checked={current.notify} onChange={(notify) => void patch({ notify })} label={t("settings.notify")} />
             </span>
-            <Button size="sm" onClick={() => void call("app.notify", { title: "VibeForge", body: t("settings.testNotifyBody"), always: true })}>
+            <Button size="sm" onClick={() => void testNotify()}>
               {t("settings.testNotify")}
             </Button>
           </div>

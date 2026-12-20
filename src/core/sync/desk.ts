@@ -5,6 +5,7 @@ import { slugify } from "../slug.js";
 import type { LiveSession, Workspace } from "../types.js";
 import type { PeerUsageInput, UsageLocalSnapshot } from "../usage.js";
 import { ConflictStore, copiesIn, walkCopies, type ConflictRecord, type FoundCopy } from "./conflicts.js";
+import { redirectedGitDir, redirectedText } from "./git-guard.js";
 import { hideSyncFiles, inHistory, mergeSaved, prepareRepo, repoKind, rescueRepo, type MergeResult } from "./git-rescue.js";
 import { DELETE_GRACE_MS, LibrarySync, type ItemKind, type LibraryHost, type LibraryView, type Peer } from "./library.js";
 import { buildLink, cleanName, cleanSyncRemoteUrl, readLink, safeHint, settleWithLink, writeLink, type LinkOffer } from "./link.js";
@@ -101,6 +102,8 @@ export class SyncDesk {
   private readonly gitPending = new Set<string>();
   private readonly timers = new Map<string, NodeJS.Timeout>();
   private readonly told = new Set<string>();
+  /** Shares already said to have a `.git` that sends git elsewhere (gitRedirected). */
+  private readonly gitWarned = new Set<string>();
   private live: Record<string, string[]> = {};
   /** Shares whose folder is missing here, or can't be written to. */
   private readonly missing = new Set<string>();
@@ -202,6 +205,10 @@ export class SyncDesk {
   private async reconcile(): Promise<void> {
     const engine = this.engine;
     if (!engine) return;
+    // Never toward a state that couldn't be read: taken for empty, it would unpair every machine
+    // and stop every share. Sync waits instead, and Settings → Sync says why.
+    const problem = this.stateFile.unreadable();
+    if (problem) throw new Error(`${path.join(this.dataRoot, "sync", "state.json")} can't be read (${problem}), so Sync changes nothing until it reads again.`);
     const state = this.stateFile.read();
     this.named = this.host.machineName();
     await engine.setName(this.named);
@@ -227,8 +234,9 @@ export class SyncDesk {
       }
       try {
         this.writeIgnores(share);
-        if (!share.filesOnly) await prepareRepo(share.path);
-        else await hideSyncFiles(share.path);
+        // A repository sent elsewhere for git's settings still syncs; VibeForge only runs no git in it.
+        if (!share.filesOnly && !this.gitRedirected(share)) await prepareRepo(share.path);
+        else if (share.filesOnly) await hideSyncFiles(share.path);
       } catch (error) {
         // A folder that can't be written to (read-only, a permissions mistake) doesn't sync without
         // its ignore lines, and doesn't stop the others: it shows as an error until it can be.
@@ -499,6 +507,25 @@ export class SyncDesk {
     await this.handleCopies(share, dirs.flatMap((dir) => copiesIn(dir)));
   }
 
+  /**
+   * Whether a shared repository's `.git` sends git to another folder for its settings, hooks or
+   * objects (git-guard.ts), which only the other machine could have put there now that Sync leaves
+   * those files out. VibeForge then runs no git in it, and says so once.
+   */
+  private gitRedirected(share: ShareRecord): boolean {
+    const file = redirectedGitDir(share.path, { alternates: true });
+    if (!file) {
+      this.gitWarned.delete(share.folderId);
+      return false;
+    }
+    if (!this.gitWarned.has(share.folderId)) {
+      this.gitWarned.add(share.folderId);
+      this.host.log(`Sync: ${share.name}: ${redirectedText(file)}`);
+      this.notifyShare(share, { title: share.name, body: redirectedText(file) });
+    }
+    return true;
+  }
+
   private notifyShare(share: ShareRecord, note: { title: string; body: string }): void {
     if (this.host.workspaces().some((workspace) => workspace.muted && path.resolve(workspace.path) === share.path)) return;
     this.host.notify(note);
@@ -506,7 +533,9 @@ export class SyncDesk {
 
   private async handleCopies(share: ShareRecord, copies: FoundCopy[]): Promise<void> {
     let fresh: ConflictRecord | null = null;
-    const repo = !share.filesOnly && repoKind(share.path) === "repo";
+    // Git's own copies are sorted out only in a repository whose git is its own: otherwise each copy
+    // stays for the person, as any file's does.
+    const repo = !share.filesOnly && repoKind(share.path) === "repo" && !this.gitRedirected(share);
     let gitSettled = true;
     if (repo && this.engine) {
       const status = await this.engine.folderStatus(share.folderId).catch(() => null);

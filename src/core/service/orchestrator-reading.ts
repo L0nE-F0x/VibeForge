@@ -8,6 +8,7 @@
 
 import { createHash } from "node:crypto";
 import type { OrchestratorStep, OrchestratorTurn } from "../../shared/orchestrator.js";
+import { isComputerInputStep, isPersonLedComputerStep, needsPersonsWords, saidExactly } from "../../shared/orchestrator-risk.js";
 import { addressesIn, addressWrittenIn, cleanWebUrl, comparableUrl } from "../../shared/web.js";
 
 /** How far back an address counts as read lately (turns: the person's and Viby's). */
@@ -160,8 +161,12 @@ export class SeenAddresses {
   }
 }
 
-/** How many of the person's messages after a reading a plan can still count as made from it. */
-export const READING_LINGERS = 3;
+/**
+ * How many of the person's messages after a reading a plan can still count as made from it: all of
+ * them in the conversation, for the planner's session keeps what it read for as long as it lasts
+ * (M-18). A new conversation starts a new session.
+ */
+export const READING_LINGERS = Number.POSITIVE_INFINITY;
 
 /** Recent answers and requests interrupted after a web reading, before the current message, newest first. */
 function lately(turns: readonly ConversationTurn[], messages: number): ConversationTurn[] {
@@ -174,9 +179,12 @@ function lately(turns: readonly ConversationTurn[], messages: number): Conversat
   return out;
 }
 
-/** Whether Viby read something (a screen, a file, a page, a lookup) in answer to one of the person's last few messages before this one. */
+/**
+ * Whether Viby read something (a screen, a file, a page, a lookup, a window's title or a CLI's words)
+ * in answer to one of the person's earlier messages in this conversation.
+ */
 export function readLately(turns: readonly ConversationTurn[], messages = READING_LINGERS): boolean {
-  return lately(turns, messages).some((turn) => Boolean(turn.checks?.length || turn.pendingWeb));
+  return lately(turns, messages).some((turn) => Boolean(turn.checks?.length || turn.pendingWeb || turn.fromReading));
 }
 
 /**
@@ -225,9 +233,13 @@ const KIND_VERB_SYNONYMS: Partial<Record<OrchestratorStep["kind"], string>> = {
  * `settings localmode off`; "thanks" names nothing.
  */
 export function namedInWords(step: OrchestratorStep, words: string): boolean {
+  // What Viby types, the keys it presses and what it tells a CLI carry what is in them: naming the
+  // step ("type it in the terminal", "ask Claude") doesn't make its words the person's (M-18).
+  if (isComputerInputStep(step)) return isPersonLedComputerStep(step, words);
+  if (step.kind === "tell") return contentInWords(step.prompt, words);
+  if (step.kind === "key") return saidExactly(step.prompt, words);
   const said = namingWords(words);
   if (!said.size) return false;
-  if (step.kind === "tell" && /\bask\b/i.test(words)) return true;
   const verb = /^[\p{L}-]{1,24}$/u.test(step.prompt.trim()) ? step.prompt : "";
   const of = namingWords(
     [
@@ -248,6 +260,31 @@ export function namedInWords(step: OrchestratorStep, words: string): boolean {
 }
 
 /**
+ * Whether what a step tells a CLI comes from the person's words. A CLI is told in sentences the planner
+ * may put its own way, so a prose word counts when the person said it (or a form of it) and short or
+ * everyday words don't count at all; anything with a symbol in it (a flag, a path, a pipe, a URL) must
+ * be exactly as they said it, case and spacing aside.
+ */
+function contentInWords(content: string, words: string): boolean {
+  const fold = (text: string) => text.normalize("NFKC").toLowerCase().replace(/\s+/g, " ").trim();
+  const heard = fold(words);
+  const said = namingWords(words);
+  const tokens = fold(content).split(" ").map((token) => token.replace(/^[("'“‘[]+|[)"'”’\].,!?:;]+$/gu, "")).filter(Boolean);
+  if (!tokens.length) return false;
+  return tokens.every((token) => {
+    if (!/^[\p{L}\p{N}]+(?:['’-][\p{L}\p{N}]+)*$/u.test(token)) return heard.includes(token);
+    const own = namingWords(token);
+    if (!own.size) return true;
+    for (const mine of own) {
+      let found = false;
+      for (const word of said) if (mine === word || mine.includes(word) || word.includes(mine)) found = true;
+      if (!found) return false;
+    }
+    return true;
+  });
+}
+
+/**
  * Whether a plan with no reading of its own is still made from what Viby read (decision D1). What
  * it read stays in the planner's mind after the turn it read it in, so a step it led to can come
  * back later, reworded. For the person's next few messages after a reading, a plan that changes
@@ -262,9 +299,18 @@ export function stillFromReading(
   words: string,
   turns: readonly OrchestratorTurn[],
   readOnly: (step: OrchestratorStep) => boolean,
+  /** The planner was just shown something it didn't look up: a CLI's words, window titles (M-18). */
+  readNow = false,
 ): boolean {
   const changing = steps.filter((step) => !readOnly(step));
-  if (!changing.length || !readLately(turns)) return false;
+  if (!changing.length || !(readNow || readLately(turns))) return false;
   if (asksNothing(words)) return true;
+  // What a step types, presses or tells a CLI carries words: after a reading they are the person's (M-18).
+  if (changing.some((step) => carriesWords(step) && !namedInWords(step, words))) return true;
   return heldBackLately(turns) && changing.some((step) => !namedInWords(step, words));
+}
+
+/** A step whose words could reach a CLI, a terminal or VibeForge: not a game's shortcut in its own window. */
+function carriesWords(step: OrchestratorStep): boolean {
+  return (isComputerInputStep(step) && needsPersonsWords(step)) || step.kind === "tell" || step.kind === "key";
 }

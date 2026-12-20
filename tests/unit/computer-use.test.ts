@@ -10,6 +10,7 @@ import {
   GenericWaylandDriver,
   guardComputerUseDriver,
   HyprlandWaylandDriver,
+  OFF_LIMITS_PROBE,
   purgeComputerCaptures,
   UinputPool,
   UnsupportedPlatformDriver,
@@ -282,8 +283,9 @@ describe("Computer-use Electron drivers (Hyprland, X11, AppUI, Fallback)", () =>
     const events: Array<{ type?: string; x?: number; y?: number; keyCode?: string }> = [];
     const wc: WebContentsLike = {
       capturePage: async () => ({ isEmpty: () => false, toPNG: () => pngStub, getSize: () => ({ width: 800, height: 600 }) }),
-      executeJavaScript: async () =>
-        ({
+      // Nothing on this page is off-limits: the probe for VibeForge's own controls says no.
+      executeJavaScript: async (code: string) =>
+        (code.startsWith(OFF_LIMITS_PROBE) ? false : {
           title: "VibeForge",
           url: "http://localhost:5173",
           vw: 800,
@@ -913,15 +915,16 @@ describe("Viby orchestrator multimodal screen inspection + single-turn observe-t
       {
         say: "Searched.",
         steps: [
-          { kind: "computer", action: "click", target: "300,40", options: "surface=desktop" },
-          { kind: "computer", action: "type", prompt: "lofi beats", options: "surface=desktop" },
-          { kind: "computer", action: "key", prompt: "Enter", options: "surface=desktop" },
+          { kind: "computer", action: "click", target: "300,40", options: "surface=browser" },
+          { kind: "computer", action: "type", prompt: "lofi beats", options: "surface=browser" },
+          { kind: "computer", action: "key", prompt: "Enter", options: "surface=browser" },
         ],
       },
     ];
     ctx.svc.orchestrator.runner = async () => ok(JSON.stringify({ session_id: "s-said", structured_output: answers.shift() }));
 
-    await ctx.svc.orchestratorAsk("search YouTube for lofi beats");
+    // The person names Enter: "search" alone isn't a name for it (L-47).
+    await ctx.svc.orchestratorAsk("search YouTube for lofi beats and press enter");
     const last = ctx.svc.orchestratorView().turns.at(-1)!;
     for (let i = 0; i < 40 && ctx.svc.orchestratorView().turns.find((t) => t.id === last.id)?.plan !== "done"; i += 1) {
       await new Promise((r) => setTimeout(r, 15));

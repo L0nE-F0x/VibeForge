@@ -31,6 +31,7 @@ import { call, useEngines, useLive, useOrchestrator, useWorkspaces } from "../..
 import { tipProps } from "../../components/Tooltip.js";
 import { Button, Chip, Select } from "../../components/ui.js";
 import { useT, type Key } from "../../i18n/index.js";
+import { usePrivacy, useShownBranch, useShownPath, useShownText } from "../../privacy.js";
 import { useAction } from "../../state.js";
 import { issueKey, otherStepKey, reminderTimes, sessionLabel, shortBranch, usePlanContext } from "./shared.js";
 
@@ -62,15 +63,17 @@ export function WaitingConfirm({ turn, callOn }: { turn: OrchestratorTurn; callO
   const blocked = ready ? steps.filter((step) => stepIssue(step, context)).length : 0;
   // A warning beside a direct input does not make the whole plan high risk.
   const hasHighRisk = useMemo(() => steps.some((step) => classifyStepRisk(step, ready ? context : null).risk === "high"), [steps, ready, context]);
+  // A step aimed at one of VibeForge's own controls is said plainly: it won't be pressed, not merely "high risk".
+  const offLimits = steps.some((step) => step.offLimits);
   const [editing, setEditing] = useState(false);
   const showEditor = editing || blocked > 0;
 
   return (
     <div className="viby-confirm">
-      {(turn.fromReading || hasHighRisk) && (
+      {(turn.fromReading || hasHighRisk || offLimits) && (
         <div className="viby-confirm-foot" style={{ borderTop: 0, borderBottom: "1px solid var(--line)" }}>
           <AlertTriangle size={13} className="orch-warn" style={{ flex: "none" }} />
-          <span className="orch-warn grow">{turn.fromReading ? t("core.orchConfirmedRead") : t("orch.riskHighTitle")}</span>
+          <span className="orch-warn grow">{turn.fromReading ? t("core.orchConfirmedRead") : offLimits ? t("core.computerOffLimits") : t("orch.riskHighTitle")}</span>
         </div>
       )}
       {!showEditor ? (
@@ -206,6 +209,8 @@ export function StepPreviewLines({ step, withPrompt = true }: { step: Orchestrat
 
 export function PendingStepSummary({ step, context = null }: { step: OrchestratorStep; context?: PlanContext | null }) {
   const t = useT();
+  // Streamer Mode: the branch a step names is masked like every other branch.
+  const shownBranch = useShownBranch();
   const engines = useEngines().data ?? [];
   const workspaces = useWorkspaces().data?.workspaces ?? [];
   const live = useLive().data ?? [];
@@ -223,14 +228,14 @@ export function PendingStepSummary({ step, context = null }: { step: Orchestrato
     text = [
       engine?.label ?? step.engineId,
       workspace?.name ?? step.asked,
-      step.branch ? shortBranch(step.branch) : t("orch.inPlace"),
+      step.branch ? shownBranch(shortBranch(step.branch)) : t("orch.inPlace"),
       step.model,
       effort && t("orch.effortIs", { effort }),
     ]
       .filter(Boolean)
       .join(" · ");
   } else if (step.kind === "apply" || step.kind === "discard") {
-    text = `${step.kind === "apply" ? t("orch.applyStep") : t("orch.discard")} · ${targetCopy?.name ?? step.asked}`;
+    text = `${step.kind === "apply" ? t("orch.applyStep") : t("orch.discard")} · ${targetCopy ? shownBranch(targetCopy.name) : step.asked}`;
   } else if (step.kind === "stop") {
     text = `${t("orch.close")} · ${sessionLabel(target, workspaces) || step.asked}`;
   } else if (step.kind === "workspace") {
@@ -343,6 +348,8 @@ const DETAIL_KEY: Record<SettingsDetail["kind"], Key> = {
  */
 export function SettingsDetailLines({ details }: { details: SettingsDetail[] }) {
   const t = useT();
+  // A folder, an address or a command line: home folders, private addresses and keys are masked in Streamer Mode.
+  const shownText = useShownText();
   if (!details.length) return null;
   return (
     <dl className="orch-copy-setup">
@@ -350,8 +357,8 @@ export function SettingsDetailLines({ details }: { details: SettingsDetail[] }) 
         <div key={`${line.kind}-${index}`}>
           <dt>{t(DETAIL_KEY[line.kind])}</dt>
           <dd className={line.value ? "mono" : undefined}>
-            {line.value || t("orch.detail.none")}
-            {line.was !== undefined && <span className="orch-detail-was">{t("orch.detail.was", { value: line.was || t("orch.detail.none") })}</span>}
+            {shownText(line.value) || t("orch.detail.none")}
+            {line.was !== undefined && <span className="orch-detail-was">{t("orch.detail.was", { value: shownText(line.was) || t("orch.detail.none") })}</span>}
           </dd>
         </div>
       ))}
@@ -371,6 +378,10 @@ export function EditableStepRow({
   issue: StepIssue | null;
 }) {
   const t = useT();
+  // Streamer Mode: a folder or branch is shown masked and can't be edited until it is off.
+  const { active: privacyOn } = usePrivacy();
+  const shownPath = useShownPath();
+  const shownBranch = useShownBranch();
   const engines = useEngines().data ?? [];
   const workspaces = useWorkspaces().data?.workspaces ?? [];
   const live = useLive().data ?? [];
@@ -404,7 +415,15 @@ export function EditableStepRow({
       <div className="orch-step-line">
         <strong>{t("orch.makeWorkspace")}</strong>
         <InlineField value={step.name ?? ""} label={t("orch.workspaceName")} width={140} onDone={(name) => void edit({ name })} />
-        <InlineField value={step.folder ?? ""} label={t("orch.folder")} tip={t("orch.folderTip")} mono width={230} onDone={(folder) => void edit({ folder })} />
+        <InlineField
+          value={step.folder ?? ""}
+          shown={privacyOn ? shownPath(step.folder ?? "") : undefined}
+          label={t("orch.folder")}
+          tip={t("orch.folderTip")}
+          mono
+          width={230}
+          onDone={(folder) => void edit({ folder })}
+        />
         <label className="orch-check" {...tipProps(t("orch.gitInitTip"))}>
           <input type="checkbox" checked={Boolean(step.git)} onChange={(event) => void edit({ git: event.target.checked })} />
           {t("orch.gitInit")}
@@ -436,7 +455,7 @@ export function EditableStepRow({
             </option>
           ))}
         </Select>
-        <BranchField value={step.branch} onDone={(branch) => void edit({ branch })} />
+        <BranchField value={step.branch} shown={privacyOn ? shownBranch(step.branch) : undefined} onDone={(branch) => void edit({ branch })} />
         <ModelField engine={engine} value={step.model ?? ""} onDone={(model) => void edit({ model })} />
         <EffortPick engine={engine} models={codexModels} step={step} onChange={(effort) => void edit({ effort })} />
         <label className="orch-check" {...tipProps(t("orch.swarmTip"))}>
@@ -517,7 +536,7 @@ export function EditableStepRow({
     controls = (
       <div className="orch-step-line">
         <strong>{step.kind === "apply" ? t("orch.applyStep") : step.kind === "discard" ? t("orch.discard") : step.kind === "stop" ? t("orch.close") : step.kind}</strong>
-        <span className="truncate">{targetCopy?.name || sessionLabel(target, workspaces) || step.asked || step.prompt}</span>
+        <span className="truncate">{(targetCopy ? shownBranch(targetCopy.name) : "") || sessionLabel(target, workspaces) || step.asked || step.prompt}</span>
       </div>
     );
   }
@@ -582,6 +601,7 @@ export function EditableStepRow({
 
 function InlineField({
   value,
+  shown,
   label,
   tip,
   mono,
@@ -589,6 +609,8 @@ function InlineField({
   onDone,
 }: {
   value: string;
+  /** Shown instead of the value, read-only (Streamer Mode masks a folder this way). */
+  shown?: string;
   label: string;
   tip?: string;
   mono?: boolean;
@@ -610,6 +632,9 @@ function InlineField({
     const timer = setTimeout(() => doneRef.current(trimmed), 250);
     return () => clearTimeout(timer);
   }, [text, value]);
+  if (shown !== undefined) {
+    return <input className={`orch-field privacy-masked${mono ? " mono" : ""}`} style={width ? { width } : undefined} value={shown} aria-label={label} readOnly {...(tip ? tipProps(tip) : {})} />;
+  }
   return (
     <input
       className={`orch-field${mono ? " mono" : ""}`}
@@ -636,7 +661,7 @@ function InlineField({
   );
 }
 
-function BranchField({ value, onDone }: { value: string; onDone: (branch: string) => void }) {
+function BranchField({ value, shown, onDone }: { value: string; shown?: string; onDone: (branch: string) => void }) {
   const t = useT();
   const [branch, setBranch] = useState(value);
   useEffect(() => setBranch(value), [value]);
@@ -644,8 +669,9 @@ function BranchField({ value, onDone }: { value: string; onDone: (branch: string
     <label className="orch-branch" {...tipProps(t("orch.branchTip"))}>
       <GitBranch size={12} />
       <input
-        className="mono"
-        value={branch}
+        className={shown !== undefined ? "mono privacy-masked" : "mono"}
+        value={shown ?? branch}
+        readOnly={shown !== undefined}
         aria-label={t("orch.branch")}
         placeholder={t("orch.noBranch")}
         onChange={(event) => setBranch(event.target.value)}

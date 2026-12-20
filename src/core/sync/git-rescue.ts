@@ -1,7 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
+import { readPlainFile, removeInside, writeFileAtomic } from "../fsx.js";
 import { HISTORY_REVS, HOLDING_REFS, runGit } from "../git.js";
 import { withRepoLock } from "../worktrees.js";
+import { redirectedGitDir, redirectedText } from "./git-guard.js";
 import { conflictName } from "./protocol.js";
 
 // A synced workspace's `.git` travels with it, so the branch, the commits and the stash arrive on
@@ -20,6 +22,11 @@ interface GitRun {
 }
 
 function git(args: readonly string[], cwd: string, input?: string): Promise<GitRun> {
+  // Never in a repository whose `.git` names another folder for its settings, hooks or objects
+  // (git-guard.ts): those could be the other machine's. Asked again for every call, as each comes
+  // after a wait in which more can arrive.
+  const redirected = redirectedGitDir(cwd, { alternates: true });
+  if (redirected) return Promise.reject(new Error(redirectedText(redirected)));
   // No hooks, fsmonitor, or pathspec globbing: this runs on repo data from another machine.
   return runGit(["--literal-pathspecs", "-c", "core.quotePath=false", "-c", "color.ui=never", ...args], {
     cwd,
@@ -75,16 +82,51 @@ export async function hideSyncFiles(root: string): Promise<void> {
     if (where.code !== 0 || !where.stdout.trim()) return;
     file = path.resolve(root, where.stdout.trim());
   }
-  let text = "";
-  try {
-    text = fs.readFileSync(file, "utf8");
-  } catch {
-    /* none yet */
+  // The file, and the folders on the way to it, as they are: a link there (a paired machine could
+  // have left one) is never written through, and the file is left as it is.
+  const folder = path.dirname(file);
+  // `.git` itself is a real folder (repoKind): from there on down nothing is taken on trust.
+  const shared = kind === "repo" ? path.join(root, ".git") : folder;
+  for (let dir = folder; ; dir = path.dirname(dir)) {
+    const stat = lstatOf(dir);
+    if (stat && !stat.isDirectory()) return;
+    if (dir === shared || path.dirname(dir) === dir) break;
   }
-  const missing = EXCLUDES.filter((line) => !text.split("\n").includes(line));
+  const stat = lstatOf(file);
+  if (stat && !stat.isFile()) return;
+  const text = stat ? readPlainFile(file, 1024 * 1024) : "";
+  // There, but not read whole (too large, or it went): left alone.
+  if (text === null && (stat?.size ?? 0) > 0) return;
+  const before = text ?? "";
+  const missing = EXCLUDES.filter((line) => !before.split("\n").includes(line));
   if (!missing.length) return;
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, `${text}${text && !text.endsWith("\n") ? "\n" : ""}${missing.join("\n")}\n`);
+  writeFileAtomic(file, `${before}${before && !before.endsWith("\n") ? "\n" : ""}${missing.join("\n")}\n`, {
+    mode: stat ? stat.mode & 0o777 : 0o644,
+    ...(kind === "repo" ? { within: shared } : {}),
+  });
+}
+
+function lstatOf(file: string): fs.Stats | null {
+  try {
+    return fs.lstatSync(file);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Whether every folder between `root` and `file` (git's name for it, with "/") is a real folder,
+ * or not there yet: false when one is a link or a file, which git or a removal would go through.
+ */
+function throughFolders(root: string, file: string): boolean {
+  let dir = root;
+  for (const part of file.split("/").slice(0, -1)) {
+    dir = path.join(dir, part);
+    const stat = lstatOf(dir);
+    if (!stat) return true;
+    if (!stat.isDirectory()) return false;
+  }
+  return true;
 }
 
 export interface Rescue {
@@ -385,12 +427,13 @@ async function settle(root: string, commit: string): Promise<string[]> {
   const present: string[] = [];
   const missing = new Set<string>();
   for (const file of paths) {
-    try {
-      const stat = fs.lstatSync(path.join(root, file));
-      if (stat.isFile()) present.push(file);
-    } catch {
-      missing.add(file);
-    }
+    // Only files reached through real folders inside the workspace: a folder that is a link (one
+    // the other machine committed, say) could lead anywhere on this machine, and nothing behind it
+    // is read, removed or put back.
+    if (!throughFolders(root, file)) continue;
+    const stat = lstatOf(path.join(root, file));
+    if (!stat) missing.add(file);
+    else if (stat.isFile()) present.push(file);
   }
   const work = new Map<string, string>();
   if (present.length) {
@@ -413,8 +456,10 @@ async function settle(root: string, commit: string): Promise<string[]> {
       if (norm && norm === inTheirs && norm !== inOurs) matchesTheirs = true;
     }
     if (!matchesTheirs) continue;
+    // Looked at again just before: the folders on the way can have changed while git worked.
+    if (!throughFolders(root, file)) continue;
     if (inOurs === "none") {
-      fs.rmSync(path.join(root, file), { force: true });
+      removeInside(path.join(root, file), root);
       settled.push(file);
     } else if ((await git(["restore", "--source=HEAD", "--worktree", "--", file], root)).code === 0) {
       settled.push(file);

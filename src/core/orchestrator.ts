@@ -406,7 +406,7 @@ export const TASTE_HEADING =
 
 /** What the planning CLI is told each turn: its job, the steps it may give, and what is here right now. */
 export function orchestratorRules(context: PlanContext): string {
-  const workspaces = context.workspaces.length ? context.workspaces.map((item) => `- ${item.name} (${item.folder}${item.git ? "" : ", not a git repository"})`).join("\n") : "- none yet";
+  const workspaces = context.workspaces.length ? context.workspaces.map((item) => `- ${item.name} (${item.folder}${item.git ? "" : ", no git commit"})`).join("\n") : "- none yet";
   const engines = context.engines.filter((item) => item.available);
   const engineList = engines.length
     ? engines

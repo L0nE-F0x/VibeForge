@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
 
 /**
  * Git flags applied to every command VibeForge runs: disable repository-controlled hooks
@@ -31,7 +31,22 @@ export const HOLDING_REFS: readonly string[] = ["refs/heads", "refs/tags"];
 /** Leading global git options that take a separate value argument before the subcommand. */
 const VALUE_GLOBAL_OPTS = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--exec-path", "--config-env"]);
 
-/** Prepend hardened global flags and disable external diff / textconv on diff, show, and `log -p`. */
+/**
+ * Subcommands that can run a repository's own programs while only reading: an external diff
+ * (`diff.external`) and textconv filters (`diff.<driver>.textconv`, picked by `.gitattributes`).
+ * `log` runs textconv for -S, -G and -L as well as for patches, and `blame` and `grep` take it too,
+ * so each always gets the flags that turn them off.
+ */
+const NO_EXT_DIFF: ReadonlyMap<string, readonly string[]> = new Map([
+  ["diff", ["--no-ext-diff", "--no-textconv"]],
+  ["show", ["--no-ext-diff", "--no-textconv"]],
+  ["log", ["--no-ext-diff", "--no-textconv"]],
+  ["blame", ["--no-textconv"]],
+  ["annotate", ["--no-textconv"]],
+  ["grep", ["--no-textconv"]],
+]);
+
+/** Prepend hardened global flags and disable external diff / textconv on diff, show, log, blame and grep. */
 export function hardenGitArgs(args: readonly string[]): string[] {
   const head: string[] = ["--no-pager", ...HARDENED_GIT_ARGS];
   let subIndex = -1;
@@ -52,16 +67,8 @@ export function hardenGitArgs(args: readonly string[]): string[] {
   const rest = args.slice(subIndex + 1);
   const endOpts = rest.indexOf("--");
   const subOpts = endOpts >= 0 ? rest.slice(0, endOpts) : rest;
-  const wantsNoExtDiff =
-    sub === "diff" ||
-    sub === "show" ||
-    (sub === "log" && subOpts.some((opt) => opt === "-p" || opt === "--patch" || opt === "-u" || /^-[A-Za-z]*p/.test(opt)));
-
-  if (!wantsNoExtDiff) return [...head, ...args];
-
-  const extra: string[] = [];
-  if (!subOpts.includes("--no-ext-diff")) extra.push("--no-ext-diff");
-  if (!subOpts.includes("--no-textconv")) extra.push("--no-textconv");
+  const extra = (NO_EXT_DIFF.get(sub) ?? []).filter((flag) => !subOpts.includes(flag));
+  if (!extra.length) return [...head, ...args];
   return [...head, ...args.slice(0, subIndex + 1), ...extra, ...rest];
 }
 
@@ -89,6 +96,24 @@ export interface GitResult {
   timedOut: boolean;
   missing: boolean;
   truncated: boolean;
+}
+
+/** How long git has to tidy up after SIGTERM (its own `*.lock` files) before it is killed. */
+export const GIT_STOP_GRACE_MS = 2_000;
+
+/**
+ * Stop a git that ran too long or said too much: SIGTERM first, so it removes the `index.lock` or
+ * `HEAD.lock` it holds as it would on Ctrl+C, and SIGKILL only if it is still there after a grace
+ * period. A SIGKILL straight away leaves the lock behind, and the next git in that repository fails.
+ */
+function stop(child: ChildProcess): void {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  child.kill("SIGTERM");
+  const late = setTimeout(() => {
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+  }, GIT_STOP_GRACE_MS);
+  late.unref?.();
+  child.once("exit", () => clearTimeout(late));
 }
 
 /** Spawn `git` with hardened flags, no interactive prompts, optional stdin/timeout/maxBuffer. */
@@ -119,18 +144,20 @@ export function runGitBytes(args: readonly string[], options: GitRunOptions = {}
       timeoutMs && timeoutMs > 0
         ? setTimeout(() => {
             timedOut = true;
-            child.kill("SIGKILL");
+            stop(child);
           }, timeoutMs)
         : null;
 
     child.stdout.on("data", (chunk: Buffer) => {
+      // Already cut off and being stopped: the rest isn't kept.
+      if (truncated) return;
       const cap = options.maxBuffer;
       if (cap !== undefined && totalBytes + chunk.length > cap) {
         const room = Math.max(0, cap - totalBytes);
         if (room > 0) chunks.push(chunk.subarray(0, room));
         totalBytes = cap;
         truncated = true;
-        child.kill("SIGKILL");
+        stop(child);
         return;
       }
       chunks.push(chunk);

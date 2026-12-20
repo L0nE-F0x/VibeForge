@@ -51,6 +51,40 @@ describe("sync: what is saved", () => {
   });
 });
 
+describe("sync: a state.json that can't be read", () => {
+  // Taken for empty, it made the desk unpair every machine and stop every share (audit 2026-12-20, L-7).
+  it("is kept, never saved over, and serves what it held when it last read", () => {
+    const file = path.join(temp(), "sync", "state.json");
+    const store = new SyncStateFile(file);
+    store.write(state([{}]));
+    expect(store.read().machines).toHaveLength(1);
+    const good = fs.readFileSync(file, "utf8");
+    fs.writeFileSync(file, good.slice(0, 30));
+    expect(store.unreadable()).toMatch(/JSON/);
+    expect(store.read().machines).toHaveLength(1);
+    expect(() => store.update((next) => ({ ...next, machines: [] }))).toThrow("state.json can't be read (");
+    expect(fs.readFileSync(file, "utf8")).toBe(good.slice(0, 30));
+    // Started again with it still broken: nothing paired is shown, and still nothing is written.
+    const fresh = new SyncStateFile(file);
+    expect(fresh.unreadable()).not.toBeNull();
+    expect(() => fresh.write(emptyState())).toThrow(/nothing was saved over it/);
+    fs.writeFileSync(file, "");
+    expect(fresh.unreadable()).toBe("The file is empty.");
+    // Fixed by hand: read and written again as usual.
+    fs.writeFileSync(file, good);
+    expect(fresh.unreadable()).toBeNull();
+    expect(fresh.read().machines[0].id).toBe(B);
+    fresh.write(emptyState());
+    expect(fresh.read()).toEqual(emptyState());
+  });
+
+  it("is only empty when there is no file", () => {
+    const store = new SyncStateFile(path.join(temp(), "sync", "state.json"));
+    expect(store.unreadable()).toBeNull();
+    expect(store.read()).toEqual(emptyState());
+  });
+});
+
 describe("sync: the note two machines keep between them", () => {
   it("says what this machine shares with that one, what it stopped and what runs here", () => {
     const mine = state([{ mode: "send", filesOnly: true, rev: 3 }, { machineId: A }], { stopped: { "vf-ws-eeeeeeeeeeee": B, "vf-ws-ffffffffffff": A } });

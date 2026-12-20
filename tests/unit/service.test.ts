@@ -696,10 +696,17 @@ describe("routines", () => {
     const agent = await ctx.svc.saveAgent({ name: "Notes", brief: "b", engine: "argy", places: [ctx.place], allowRoutines: true });
     const routine = ctx.svc.saveRoutine({ name: "Sig", agentId: agent.id, schedule: { kind: "every", minutes: 60 }, prompt: "p" });
     const first = started(await ctx.svc.runRoutineNow(routine.id));
-    await ctx.svc.onPtyExit(first.ptyId, null, 9);
+    // The shape the terminal host really sends for `kill -9` (node-pty reports code 0 beside the signal).
+    await ctx.svc.onPtyExit(first.ptyId, 0, 9);
     expect(ctx.svc.getRun(first.runId).run).toMatchObject({ status: "exited", result: "failed" });
     expect(ctx.notes.at(-1)?.body).toMatch(/^ended by signal 9/);
+    expect(ctx.ended.at(-1)).toMatchObject({ runId: first.runId, outcome: "failed" });
     expect(ctx.svc.listRoutines()[0].failStreak).toBe(1);
+    // The same for a run that isn't a routine's: its sound says it went wrong.
+    const chat = ctx.svc.createChat({ agentId: agent.id });
+    const sent = await ctx.svc.sendChat(chat.id, "Write it");
+    await ctx.svc.onPtyExit(sent.ptyId, 0, 11);
+    expect(ctx.ended.at(-1)).toMatchObject({ runId: sent.runId, outcome: "failed" });
     // ctx.place isn't in a git repository: a separate copy is refused as it's saved, not at run time.
     expect(() => ctx.svc.saveRoutine({ name: "Copy", agentId: agent.id, schedule: { kind: "every", minutes: 60 }, prompt: "p", isolated: true })).toThrow(/git repository/);
     ctx.svc.close();

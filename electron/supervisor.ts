@@ -238,10 +238,13 @@ export class PtySupervisor {
       };
       for (const handler of this.onData) handler(event);
     } else if (msg.event === "exit") {
+      const signal = typeof msg.signal === "number" && msg.signal > 0 ? msg.signal : null;
       const event: PtyExit = {
         ptyId: String(msg.ptyId),
-        exitCode: typeof msg.exitCode === "number" ? msg.exitCode : null,
-        signal: typeof msg.signal === "number" && msg.signal > 0 ? msg.signal : null,
+        // node-pty reports a program killed by a signal (a crash, the out-of-memory killer) with
+        // code 0 beside it; it gave no code, and 0 would read as success.
+        exitCode: signal === null && typeof msg.exitCode === "number" ? msg.exitCode : null,
+        signal,
       };
       for (const handler of this.onExit) handler(event);
     } else if (msg.event === "program") {

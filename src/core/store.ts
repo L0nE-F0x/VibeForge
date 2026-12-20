@@ -37,7 +37,7 @@ export class Store {
     const cache = new ReadCache();
     this.cache = cache;
     this.config = new Config(configRoot, cache, this.files);
-    this.library = new Library(configRoot, cache, dataRoot);
+    this.library = new Library(configRoot, cache, dataRoot, this.files);
     this.chats = new Chats(dataRoot, cache, this.files);
   }
 
@@ -223,6 +223,11 @@ export class Store {
 
   writeRoutine(routine: Routine): void {
     this.library.writeRoutine(routine);
+  }
+
+  /** Only the scheduler's record of a routine (when it fired, missed, skipped, its copy); null when the routine is gone. */
+  writeRoutineState(id: string, patch: Partial<Pick<Routine, "lastFiredAt" | "lastMissedAt" | "skippedSlots" | "copy">>): Routine | null {
+    return this.library.writeRoutineState(id, patch);
   }
 
   deleteRoutine(id: string): void {

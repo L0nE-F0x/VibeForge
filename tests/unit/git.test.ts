@@ -72,15 +72,21 @@ describe("hardened git runner", () => {
       "a.txt",
     ]);
 
-    // Non-patch log and explicit -- -p file arguments don't need diff suppression injected into paths.
+    // Every log gets them (-S, -G and -L run textconv too), always before `--`, never among the paths.
     expect(hardenGitArgs(["log", "--oneline", "--", "-p"])).toEqual([
       "--no-pager",
       ...HARDENED_GIT_ARGS,
       "log",
+      "--no-ext-diff",
+      "--no-textconv",
       "--oneline",
       "--",
       "-p",
     ]);
+    expect(hardenGitArgs(["blame", "--porcelain", "a.txt"])).toEqual(["--no-pager", ...HARDENED_GIT_ARGS, "blame", "--no-textconv", "--porcelain", "a.txt"]);
+    expect(hardenGitArgs(["grep", "-n", "x"])).toEqual(["--no-pager", ...HARDENED_GIT_ARGS, "grep", "--no-textconv", "-n", "x"]);
+    // Not added twice when a caller already asks.
+    expect(hardenGitArgs(["diff", "--no-textconv", "--stat"])).toEqual(["--no-pager", ...HARDENED_GIT_ARGS, "diff", "--no-ext-diff", "--no-textconv", "--stat"]);
 
     // Missing git binary reports ENOENT cleanly.
     const missing = await runGit(["--version"], { env: { PATH: "/nonexistent-vibeforge-bin" } });
@@ -98,6 +104,34 @@ describe("hardened git runner", () => {
     const bigShow = await runGit(["show", "HEAD:big.txt"], { cwd: root, maxBuffer: 64 });
     expect(bigShow.truncated).toBe(true);
     expect(bigShow.stdout.length).toBeLessThanOrEqual(64);
+  });
+
+  it("never runs a repository's textconv program for log -S, log -G, blame or grep", async () => {
+    const { runGit } = await import("../../src/core/git.js");
+    const repo = makeTempDir();
+    sysGit(repo, "init", "-q", "-b", "main");
+    const ran = path.join(repo, "..", `${path.basename(repo)}-textconv-ran`);
+    tempDirs.push(ran);
+    const textconv = path.join(repo, "..", `${path.basename(repo)}-textconv.sh`);
+    tempDirs.push(textconv);
+    fs.writeFileSync(textconv, `#!/bin/sh\ntouch "${ran}"\ncat "$1"\n`, { mode: 0o755 });
+    fs.writeFileSync(path.join(repo, ".gitattributes"), "*.txt diff=conv\n");
+    fs.writeFileSync(path.join(repo, "a.txt"), "needle\n");
+    sysGit(repo, "add", "-A");
+    sysGit(repo, "commit", "-qm", "init");
+    sysGit(repo, "config", "diff.conv.textconv", textconv);
+    fs.writeFileSync(path.join(repo, "a.txt"), "needle\nmore\n");
+
+    // Proof that the program would run without the flags.
+    execFileSync("git", ["log", "-S", "needle", "--oneline"], { cwd: repo, stdio: "pipe" });
+    expect(fs.existsSync(ran)).toBe(true);
+    fs.rmSync(ran);
+
+    for (const args of [["log", "-S", "needle", "--oneline"], ["log", "-G", "needle", "--oneline"], ["blame", "a.txt"], ["grep", "-n", "needle"], ["diff"], ["show", "HEAD"]]) {
+      const result = await runGit(args, { cwd: repo });
+      expect(result.code, args.join(" ")).toBe(0);
+      expect(fs.existsSync(ran), args.join(" ")).toBe(false);
+    }
   });
 
   it("never executes repo core.fsmonitor, post-checkout hooks, or diff.external across VibeForge callers", async () => {

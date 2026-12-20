@@ -4,6 +4,7 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { fallbackSocketDir, prepareSocketDir } from "../src/core/control.js";
+import { writeFileAtomic } from "../src/core/fsx.js";
 import { FoldedLines, syncthingKind } from "../src/core/log.js";
 import { lockDown } from "../src/core/sync/protocol.js";
 import type { EngineDevice, EngineEvent, EngineFolder, EngineFolderStatus, SyncEngine } from "../src/core/sync/types.js";
@@ -167,8 +168,9 @@ export class Syncthing implements SyncEngine {
       const made = await run(options.binary, ["generate", `--home=${options.home}`, "--no-port-probing"], env);
       if (made.code !== 0 || !fs.existsSync(config)) throw new Error(`Syncthing could not make its settings: ${made.text.trim().split("\n").pop() ?? ""}`);
     }
-    // Before every start, so nothing in the file can make it reach outside.
-    fs.writeFileSync(config, lockDown(fs.readFileSync(config, "utf8"), { listen: options.listen, discovery: options.discovery, discoveryPort: options.discoveryPort }), { mode: 0o600 });
+    // Before every start, so nothing in the file can make it reach outside. Through a temp file and
+    // a rename: a crash in the middle leaves the old settings, not half a file Syncthing won't start on.
+    writeFileAtomic(config, lockDown(fs.readFileSync(config, "utf8"), { listen: options.listen, discovery: options.discovery, discoveryPort: options.discoveryPort }), { mode: 0o600 });
 
     // Its home holds its keys: only this user, whatever the folder was made with.
     fs.chmodSync(options.home, 0o700);

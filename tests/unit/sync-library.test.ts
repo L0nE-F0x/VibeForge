@@ -233,6 +233,28 @@ describe("two machines", () => {
     expect(b.store.getSkill("private")).toBeNull();
   });
 
+  it("keeps an agent's folders in the person's order, here and on the other machine", async () => {
+    // Runs start in the first folder that exists: sorting them by name moved where runs start
+    // (audit 2026-12-20, M-11).
+    const a = machine(A, "Laptop");
+    const b = machine(B, "Desktop");
+    const site = workspace(a, "Zebra");
+    const notes = workspace(a, "Apple");
+    agent(a, { name: "Dev", places: [site, notes] });
+    const thereSite = workspace(b, "Zebra", path.join(b.home, "work", "Zebra"));
+    const thereNotes = workspace(b, "Apple", path.join(b.home, "work", "Apple"));
+    turnOn(a, "agent", "dev");
+    expect(a.store.getAgent("dev")?.places).toEqual([site, notes]);
+    await settle(a, b);
+    expect(a.store.getAgent("dev")?.places).toEqual([site, notes]);
+    expect(b.store.getAgent("dev")?.places).toEqual([thereSite, thereNotes]);
+    // Reordered on the other machine: the new order comes back.
+    b.store.writeAgent({ ...b.store.getAgent("dev")!, places: [thereNotes, thereSite] });
+    await settle(a, b);
+    expect(a.store.getAgent("dev")?.places).toEqual([notes, site]);
+    expect(b.store.getAgent("dev")?.places).toEqual([thereNotes, thereSite]);
+  });
+
   it("waits for a workspace that isn't on the other machine, and takes it once it is", async () => {
     const a = machine(A, "Laptop");
     const b = machine(B, "Desktop");

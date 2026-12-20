@@ -377,6 +377,42 @@ export function computerStepIssue(step: { action?: string; target?: string; prom
 }
 
 /**
+ * VibeForge's own controls that Viby's computer use never presses, types into or sends keys to, in
+ * any approval mode and after Go too (H-1): Settings (the approval level among them), Viby's own
+ * panel and box (its Go and Cancel), review copies (Apply, Discard), every dialog (a Delete or Trust
+ * confirmation), menus (Delete, Discard copy), notices (Undo) and terminal panes. Viby has steps of
+ * its own for all of these, which show the person what they do and wait for Go where the risk asks
+ * for it. A container is marked with `data-viby-off-limits`; terminals, dialogs, menus and notices
+ * are known by their own markup.
+ */
+export const APP_OFF_LIMITS_SELECTOR = '[data-viby-off-limits], .term, .xterm, [aria-modal="true"], [role="menu"], .toasts';
+
+/** Said when a computer step aims at one of those controls. It has a `core.*` key, so the window shows it translated. */
+export const OFF_LIMITS_MESSAGE =
+  "Viby doesn't press VibeForge's own controls with computer use (Settings, approvals, Apply, Discard or Undo, confirmations, terminals or its own box). Do it yourself, or ask Viby for it as a step of its own.";
+
+/** Whether a computer action presses, types or sends keys: the ones an off-limits control refuses. Pointing and scrolling don't. */
+// Windows a command can be typed into: terminal emulators, editors with a terminal panel, and
+// VibeForge itself (its terminals). Matched as a word of the window's class.
+const TERMINAL_HOSTS =
+  /(?:^|[^a-z0-9])(?:alacritty|kitty|foot(?:client)?|ghostty|wezterm|konsole|terminal|terminator|tilix|xterm|u?rxvt|st(?:-256color)?|terminology|sakura|termite|contour|rio|warp|tabby|hyper|console|kgx|blackbox|ptyxis|cool-retro-term|vibeforge|code(?:-oss)?|codium|vscodium|cursor|zed|windsurf|jetbrains-[a-z]+|neovide|emacs|gvim)(?:$|[^a-z0-9])/i;
+
+/** Whether a window may hold a terminal a typed command would run in. Not knowing the window is a yes. */
+export function mayHoldTerminal(windowClass: string | undefined): boolean {
+  const cls = windowClass?.trim() ?? "";
+  return !cls || TERMINAL_HOSTS.test(cls);
+}
+
+/** Whether a desktop window is VibeForge's own, whose controls computer use doesn't press (H-1). */
+export function isOwnWindow(windowClass: string | undefined): boolean {
+  return /^vibeforge$/i.test(windowClass?.trim() ?? "");
+}
+
+export function computerActionPresses(action: ComputerActionKind | null): boolean {
+  return action === "click" || action === "double-click" || action === "right-click" || action === "drag" || action === "type" || action === "key";
+}
+
+/**
  * The window a desktop key step is pressed in, when it names one: `prompt` holds the keys and
  * `target` the window ("F8" in "mistrunner-jam"). A key alone in `target` is the older form.
  */
@@ -386,23 +422,31 @@ export function keyStepWindow(step: { action?: string; target?: string; prompt?:
   return hasComputerPoint(target) ? "" : target;
 }
 
-export function describeComputerStep(step: { action?: string; target?: string; prompt?: string; options?: string }): string {
+/** A window as the card names it: its title and class when the plan pinned one, else the words the plan used. */
+function windowName(asked: string, window?: { title: string; class: string }): string {
+  if (!window) return asked;
+  const title = window.title.replace(/\s+/g, " ").trim();
+  const short = title.length > 60 ? `${title.slice(0, 59)}…` : title;
+  return short ? `“${short}” [${window.class}]` : `[${window.class}]`;
+}
+
+export function describeComputerStep(step: { action?: string; target?: string; prompt?: string; options?: string; window?: { title: string; class: string } }): string {
   const action = normalizeComputerAction(step.action || step.prompt);
   const surface = parseComputerSurface(step.options, step.target);
   if (!action) return step.action || step.prompt || "computer";
   const surfSuffix = surface === "desktop" ? "" : ` · ${surface}`;
   if (action === "screenshot") return `Screenshot${surfSuffix}`;
   if (action === "windows") return "Desktop windows";
-  if (action === "focus-window") return `Focus window ${(step.target || step.prompt || "").trim()}`;
+  if (action === "focus-window") return `Focus window ${windowName((step.target || step.prompt || "").trim(), step.window)}`;
   if (action === "move-window-workspace") {
     const ws = (step.prompt || parseOptions(step.options).str("workspace") || "").trim();
-    return `Move window ${(step.target ?? "").trim()} to workspace ${ws}`;
+    return `Move window ${windowName((step.target ?? "").trim(), step.window)} to workspace ${ws}`;
   }
   if (action === "toggle-fullscreen") {
-    const win = (step.target || step.prompt || "").trim();
+    const win = windowName((step.target || step.prompt || "").trim(), step.window);
     return win ? `Toggle fullscreen ${win}` : "Toggle fullscreen";
   }
-  if (action === "close-window") return `Close window ${(step.target || step.prompt || "").trim()}`;
+  if (action === "close-window") return `Close window ${windowName((step.target || step.prompt || "").trim(), step.window)}`;
   if (action === "click" || action === "double-click" || action === "right-click" || action === "move") {
     const coords = parseComputerCoordinates(step.target || step.prompt);
     const label = action === "move" ? "Move cursor" : action === "double-click" ? "Double-click" : action === "right-click" ? "Right-click" : "Click";
@@ -427,7 +471,7 @@ export function describeComputerStep(step: { action?: string; target?: string; p
   }
   if (action === "key") {
     const window = keyStepWindow(step);
-    return `Key ${(step.prompt || step.target || "").trim()}${window ? ` in ${window}` : ""}${surfSuffix}`;
+    return `Key ${(step.prompt || step.target || "").trim()}${window ? ` in ${windowName(window, step.window)}` : ""}${surfSuffix}`;
   }
   return `Wait ${(step.prompt || step.target || "500ms").trim()}`;
 }
@@ -496,5 +540,6 @@ export function describeComputerGrants(grants: ComputerUseGrants | undefined): s
     const allowed = [g.see ? "see" : "", g.pointer ? "click/scroll" : "", g.keys ? "type/keys" : ""].filter(Boolean);
     return `${surface}: ${allowed.length ? allowed.join(", ") : "nothing"}`;
   };
-  return `Computer use allowed by the person (only they change it, in Settings → Computer use; you can't): ${place("app")}; ${place("browser")}; ${place("desktop")}. Plan only what is allowed; if they ask for more, say where they can allow it.`;
+  const own = grants.app.pointer || grants.app.keys ? " In VibeForge's own window, Settings, your own panel and box, Apply/Discard, dialogs, menus, notices and terminals are off-limits: use a step of yours for those." : "";
+  return `Computer use allowed by the person (only they change it, in Settings → Computer use; you can't): ${place("app")}; ${place("browser")}; ${place("desktop")}. Plan only what is allowed; if they ask for more, say where they can allow it.${own}`;
 }

@@ -6,7 +6,9 @@ import type { BrainRun } from "../../src/core/service/orchestrator.js";
 import { defaultSettings } from "../../src/core/store/config.js";
 import type { SettingsPatch } from "../../src/shared/api.js";
 import type { AuditEvent } from "../../src/shared/security.js";
-import { loosensSecurity, normalizeApprovalMode, stepUpActionsForPatch } from "../../src/shared/step-up.js";
+import { classifyStepRisk } from "../../src/shared/orchestrator-risk.js";
+import { resolveSettingsStep } from "../../src/shared/orchestrator-settings.js";
+import { loosensSecurity, normalizeApprovalMode, stepUpActionsForPatch, TIGHT_WHEN_ON } from "../../src/shared/step-up.js";
 import { setup as setupService } from "./fixtures/service-harness.js";
 
 function locked() {
@@ -49,6 +51,47 @@ describe("what Step-Up Auth asks the passcode for", () => {
     expect(needs({ security: { systemAuthEnabled: false } })).toEqual([]);
     // Turning the lock itself off stays its own action, and both are asked for together.
     expect(needs({ security: { lockEnabled: false, lockOnLaunch: false } })).toEqual(["disable-lock", "loosen-security"]);
+  });
+
+  it("asks before the control socket opens again, a Browser Dock guard or Streamer Mode goes off, or locked notifications show names (audit L-14)", () => {
+    const tight = locked();
+    tight.security.controlSocketPolicy = "off";
+    tight.security.dockLocalhostOnly = true;
+    tight.security.dockEphemeral = true;
+    tight.security.redactNotificationsWhenLocked = true;
+    tight.security.privacyMode = true;
+    // Emergency Lockdown leaves the socket Off: Voice only or Full again is a loosening.
+    expect(needs({ security: { controlSocketPolicy: "full" } }, tight)).toEqual(["loosen-security"]);
+    expect(needs({ security: { controlSocketPolicy: "voice-only" } }, tight)).toEqual(["loosen-security"]);
+    const voice = locked();
+    voice.security.controlSocketPolicy = "voice-only";
+    expect(needs({ security: { controlSocketPolicy: "full" } }, voice)).toEqual(["loosen-security"]);
+    expect(needs({ security: { controlSocketPolicy: "off" } }, voice)).toEqual([]);
+    expect(needs({ security: { controlSocketPolicy: "voice-only" } }, voice)).toEqual([]);
+    tight.security.companionCodeExpires = true;
+    for (const key of ["dockLocalhostOnly", "dockEphemeral", "redactNotificationsWhenLocked", "privacyMode", "companionCodeExpires"] as const) {
+      expect(needs({ security: { [key]: false } }, tight), key).toEqual(["loosen-security"]);
+      expect(needs({ security: { [key]: true } }, tight), key).toEqual([]);
+    }
+  });
+
+  it("is the same table Viby's risk classifier waits for Go on", () => {
+    const security = locked().security;
+    security.controlSocketPolicy = "off";
+    const context = (now = security) => ({ engines: [], settings: { security: now } }) as never;
+    const risk = (target: string, value: string, now = security) =>
+      classifyStepRisk({ id: "s1", kind: "settings", engineId: "", workspaceId: "", branch: "", prompt: value, target } as never, context(now)).risk;
+    // Pairing codes stay the person's own: Viby can't change how long they last.
+    expect(risk("security.companionCodeExpires", "off")).toBe("low");
+    expect(resolveSettingsStep({ id: "s1", kind: "settings", engineId: "", workspaceId: "", branch: "", prompt: "off", target: "security.companionCodeExpires" } as never, context()).action).toBeNull();
+    for (const key of TIGHT_WHEN_ON.filter((name) => name !== "companionCodeExpires")) {
+      expect(risk(`security.${key}`, "off"), key).toBe("high");
+      // Counted whatever the switch is now: the plan may run after it was turned on again.
+      expect(risk(`security.${key}`, "off", { ...security, [key]: false }), key).toBe("high");
+    }
+    expect(risk("security.controlSocketPolicy", "full")).toBe("high");
+    expect(risk("security.privacyMode", "on")).toBe("low");
+    expect(risk("security.secretScrubbing", "on")).toBe("low");
   });
 
   it("asks before a protected path is removed or the list reset, and not when one is added", () => {

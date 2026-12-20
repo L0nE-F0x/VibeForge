@@ -47,6 +47,7 @@ describe("a run as Markdown", () => {
     expect(text).toContain("```text\nadd a test\n```");
     expect(text).toContain("- **Result:** failed: claude is not on PATH.");
     expect(runMarkdown(base({}, { exitCode: 2 }))).toContain("exited with code 2");
+    expect(runMarkdown(base({}, { exitCode: 0, signal: 9 }))).toContain("- **Result:** ended by signal 9");
   });
 
   it("falls back to git's summary when no patch was saved, and leaves out what is empty", () => {

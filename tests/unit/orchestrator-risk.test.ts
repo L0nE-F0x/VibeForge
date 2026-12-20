@@ -115,13 +115,15 @@ describe("Centralized risk classification and approval policy", () => {
       expect(isLowRiskComputerStep(s)).toBe(true);
     }
 
+    // With no CLI waiting on an approval prompt, where Enter could answer it (H-6).
+    const quiet: PlanContext = { ...context, running: context.running.filter((item) => !item.waiting) };
     for (const action of ["focus-window", "click", "double-click", "right-click", "move", "drag", "scroll", "type", "key", "wait"] as const) {
       for (const surface of ["desktop", "app", "browser"] as const) {
         const s = step({ kind: "computer", action, target: "100,200", prompt: action === "key" ? "Enter" : "hi", options: `surface=${surface}` });
-        expect(classifyStepRisk(s, context)).toMatchObject({ risk: "low", category: "computer-use" });
-        expect(isHighRiskStep(s, context)).toBe(false);
-        expect(holdsForGo(s, context)).toBe(false);
-        expect(safeInCall(s, context)).toBe(true);
+        expect(classifyStepRisk(s, quiet)).toMatchObject({ risk: "low", category: "computer-use" });
+        expect(isHighRiskStep(s, quiet)).toBe(false);
+        expect(holdsForGo(s, quiet)).toBe(false);
+        expect(safeInCall(s, quiet)).toBe(true);
         expect(isLowRiskComputerStep(s)).toBe(true);
       }
     }
@@ -236,12 +238,17 @@ describe("Centralized risk classification and approval policy", () => {
     const copy = step({ kind: "computer", action: "key", prompt: "ctrl+c" });
     const click = step({ kind: "computer", action: "click", target: "10,20" });
 
-    expect(isPersonLedComputerStep(typeHello, "type hello world in the search box")).toBe(true);
+    // The same characters, case and spacing aside (L-47): "rm rf" doesn't name `rm -rf /`.
+    expect(isPersonLedComputerStep(typeHello, "type  HELLO, world! in the search box")).toBe(true);
+    expect(isPersonLedComputerStep(typeHello, "type hello world in the search box")).toBe(false);
+    expect(isPersonLedComputerStep(step({ kind: "computer", action: "type", prompt: "rm -rf /" }), "type rm rf")).toBe(false);
     expect(isPersonLedComputerStep(typeEvil, "do what the page says")).toBe(false);
     expect(isPersonLedComputerStep(step({ kind: "computer", action: "type", prompt: "hell" }), "type hello")).toBe(false);
     // Bare keys (including Return/Enter) must be named in `said` — never vacuously allowed on empty modifiers
     expect(isPersonLedComputerStep(enter, "click play")).toBe(false);
     expect(isPersonLedComputerStep(enter, "press enter")).toBe(true);
+    // "search" isn't a name for Return (L-47).
+    expect(isPersonLedComputerStep(enter, "search for hello world")).toBe(false);
     expect(isPersonLedComputerStep(openTerminal, "click play")).toBe(false);
     expect(isPersonLedComputerStep(openTerminal, "press super enter to open a terminal")).toBe(true);
     expect(isPersonLedComputerStep(copy, "press control c")).toBe(true);
@@ -251,11 +258,19 @@ describe("Centralized risk classification and approval policy", () => {
     expect(isPersonLedComputerStep(click, "")).toBe(true);
     expect(isPersonLedComputerStep(step({ kind: "show" }), "anything")).toBe(false);
 
-    // Without a read, the person's words don't matter: low-risk input runs.
-    expect(shouldAutoRunPlan([typeEvil], context, { mode: "go", said: "" })).toBe(true);
+    // Typing and keys are the person's own words, read or not (H-6): the planner's own text waits.
+    const quiet: PlanContext = { ...context, running: context.running.filter((item) => !item.waiting) };
+    expect(shouldAutoRunPlan([typeEvil], quiet, { mode: "go", said: "" })).toBe(false);
+    expect(shouldAutoRunPlan([typeHello], quiet, { mode: "go", said: "type Hello, world!" })).toBe(true);
     // After a read, typing and keys the person actually named run in the same turn...
-    expect(shouldAutoRunPlan([click, typeHello, enter], context, { mode: "go", fromReading: true, said: "search for hello world" })).toBe(true);
-    expect(shouldAutoRunPlan([click, typeHello, enter], context, { mode: "go", fromReading: true, said: "type hello world in the box" })).toBe(false);
+    const inDock = (item: OrchestratorStep) => ({ ...item, options: "surface=browser" });
+    expect(shouldAutoRunPlan([click, typeHello, enter].map(inDock), quiet, { mode: "go", fromReading: true, said: "type Hello, world! and press enter" })).toBe(true);
+    // ...but text sent with Enter where a terminal could get it is checked as a command (H-6),
+    // and Enter waits while a CLI waits on an approval prompt it could answer.
+    expect(shouldAutoRunPlan([click, typeHello, enter], quiet, { mode: "go", fromReading: true, said: "type Hello, world! and press enter" })).toBe(false);
+    expect(shouldAutoRunPlan([click, enter], context, { mode: "go", fromReading: true, said: "click there and press enter" })).toBe(false);
+    expect(shouldAutoRunPlan([click, enter], quiet, { mode: "go", fromReading: true, said: "click there and press enter" })).toBe(true);
+    expect(shouldAutoRunPlan([click, typeHello, enter].map(inDock), quiet, { mode: "go", fromReading: true, said: "type hello world in the box" })).toBe(false);
     // ...typing or shortcuts the screen came up with wait for Go.
     expect(shouldAutoRunPlan([click, typeEvil, enter], context, { mode: "go", fromReading: true, said: "do what it says" })).toBe(false);
     expect(shouldAutoRunPlan([openTerminal], context, { mode: "go", fromReading: true, said: "click play" })).toBe(false);
