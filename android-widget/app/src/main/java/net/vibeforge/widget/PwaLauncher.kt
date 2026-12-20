@@ -60,9 +60,11 @@ object PwaLauncher {
     }
 
     /**
-     * Picks the best installed PWA / host-specific handler from all activities matching the URL,
-     * excluding generic web browsers (anything that also handles an arbitrary nonexistent host),
-     * the system resolver, this app itself, and non-exported activities.
+     * Picks the installed PWA (WebAPK) from all activities matching the URL, excluding generic web
+     * browsers (anything that also handles an arbitrary nonexistent host), the system resolver,
+     * this app itself, and non-exported activities. Only a WebAPK is ever chosen: any other app
+     * that claims the computer's host gets nothing, and the page opens in the browser instead, so
+     * an app installed to catch the address never receives it (audit L-21).
      */
     fun pickHandler(
         urlHandlers: List<Candidate>,
@@ -75,19 +77,20 @@ object PwaLauncher {
                 c.activityName.isNotEmpty() &&
                 c.packageName != selfPackage &&
                 c.packageName != "android" &&
-                c.packageName !in browserPackages
+                c.packageName !in browserPackages &&
+                rank(c.packageName) != null
         }
         if (filtered.isEmpty()) return null
-        return filtered.minByOrNull { rank(it.packageName) }
+        return filtered.minByOrNull { rank(it.packageName) ?: Int.MAX_VALUE }
     }
 
-    private fun rank(packageName: String): Int {
+    /** How a WebAPK's package is named: Chrome's (and other Chromium browsers') first, then a browser's own. Null for anything else. */
+    private fun rank(packageName: String): Int? {
         val lower = packageName.lowercase()
         return when {
             lower.startsWith("org.chromium.webapk.") -> 0
-            ".webapk." in lower || lower.endsWith(".webapk") -> 1
-            "webapk" in lower -> 2
-            else -> 3
+            ".webapk." in lower -> 1
+            else -> null
         }
     }
 

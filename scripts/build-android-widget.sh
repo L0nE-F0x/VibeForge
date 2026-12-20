@@ -56,7 +56,8 @@ fs.writeFileSync(file, [`sdk.dir=${sdkDir}`, ...kept].join("\n") + "\n", { mode:
 ' "$SDK_ROOT" "$WIDGET_DIR"
 
 cd "$WIDGET_DIR"
-gradle assembleRelease --no-daemon
+# The widget's unit tests run first: a build whose tests fail is never made (audit L-21).
+gradle testDebugUnitTest assembleRelease --no-daemon
 
 # The APK stays in the build folder: it is installed on the phone on its own, never shipped in the app.
 APK_SRC="$WIDGET_DIR/app/build/outputs/apk/release/app-release.apk"
