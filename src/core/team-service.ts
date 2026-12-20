@@ -1,3 +1,4 @@
+import type { AgyOrchestratorConfig } from "../shared/launch-options.js";
 import { type AgyQuota, AgyQuotaWatch } from "./service/agy-quota.js";
 import { ServiceCore, type PaneInputFrom } from "./service/core.js";
 import { LibraryDesk } from "./service/library.js";
@@ -381,7 +382,7 @@ export class TeamService extends ServiceCore {
     return this.workspaces.reopenInShell(ptyId, runId);
   }
 
-  startEngine(opts: { workspaceId: string; engineId: string; prompt?: string; continueSession?: boolean; paneId?: string; continueRun?: string } & TermSize): Promise<Launched> {
+  startEngine(opts: { workspaceId: string; engineId: string; prompt?: string; continueSession?: boolean; paneId?: string; continueRun?: string; agyOrchestrator?: AgyOrchestratorConfig | null } & TermSize): Promise<Launched> {
     return this.workspaces.startEngine(opts);
   }
 
@@ -448,6 +449,11 @@ export class TeamService extends ServiceCore {
 
   orchestratorStopThinking(silent = false): void {
     this.orchestrator.stopThinking(silent);
+  }
+
+  /** Stops Viby thinking and halts any running plan (used by Double-Esc and the floating Stop pill). */
+  orchestratorAbortRun(): void {
+    this.orchestrator.halt();
   }
 
   orchestratorQuickShow(target: string, rawSaid: string, sayText: (label: string) => string): Promise<string | null> {
@@ -703,7 +709,7 @@ export class TeamService extends ServiceCore {
     return this.chats.listChats(filter);
   }
 
-  createChat(input: { agentId?: string | null; engine?: string; prompt?: string }): ChatView {
+  createChat(input: { agentId?: string | null; engine?: string; prompt?: string; agyOrchestrator?: AgyOrchestratorConfig | null }): ChatView {
     return this.chats.createChat(input);
   }
 
@@ -713,6 +719,10 @@ export class TeamService extends ServiceCore {
 
   setChatEngine(id: string, engineId: string): ChatView {
     return this.chats.setChatEngine(id, engineId);
+  }
+
+  setChatLaunchOptions(id: string, agyOrchestrator: AgyOrchestratorConfig | null): ChatView {
+    return this.chats.setChatLaunchOptions(id, agyOrchestrator);
   }
 
   deleteChat(id: string): Promise<Deleted> {

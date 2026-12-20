@@ -3,7 +3,20 @@ import fs from "node:fs";
 import path from "node:path";
 import { newCompanionToken, normalizeCompanion } from "../companion.js";
 import { instructionArgs, launchOptionArgs, planLaunch, programOf, resumeArgsFromTranscript, withAvailability } from "../engines.js";
-import { hasSettings, launchKind, openingCommand, SWARM_COMMAND, swarmWay, typesCommands, withSwarmWords, withUltracode } from "../../shared/launch-options.js";
+import {
+  agyOrchestratorSettingsPatch,
+  hasSettings,
+  launchKind,
+  normalizeAgyOrchestrator,
+  openingCommand,
+  SWARM_COMMAND,
+  swarmWay,
+  typesCommands,
+  withAgySettings,
+  withSwarmWords,
+  withUltracode,
+  type AgyOrchestratorConfig,
+} from "../../shared/launch-options.js";
 import { type OpeningLine, type OpeningOutcome, typeOpening, TYPED_START } from "./typed-start.js";
 import { LOCAL_ENGINE_ID, cleanLocalModel, localEngineSpec, normalizeLocalUrl, type ConcreteLocalHarness, type LocalServerProbe } from "../local.js";
 import { isLoopbackLocalUrl, normalizeLocalServer, normalizeVibyRoute, vibyLocalModel } from "../../shared/local.js";
@@ -351,8 +364,14 @@ export class ServiceCore {
     const current = this.store.readSettings();
     const { companion: companionPatch, local: localPatch, security: securityPatch, ...rest } = patch;
     const next: Settings = { ...current, ...rest };
-    // A Viby settings patch written before web access existed (or by a caller that leaves it out) keeps it as it was.
-    if (rest.orchestrator && rest.orchestrator.web === undefined) next.orchestrator = { ...rest.orchestrator, web: current.orchestrator.web };
+    // A Viby settings patch written before web access or fullControl existed (or by a caller that leaves them out) keeps them as they were.
+    if (rest.orchestrator) {
+      next.orchestrator = {
+        ...rest.orchestrator,
+        web: rest.orchestrator.web === undefined ? current.orchestrator.web : rest.orchestrator.web,
+        fullControl: rest.orchestrator.fullControl === undefined ? Boolean(current.orchestrator.fullControl) : Boolean(rest.orchestrator.fullControl),
+      };
+    }
     // A partial phone-page patch must not drop the pairing code or the saved nudges.
     if (companionPatch) {
       next.companion = normalizeCompanion({ ...current.companion, ...companionPatch });
@@ -818,6 +837,8 @@ export class ServiceCore {
     /** The model and reasoning effort to start the CLI with, where it takes them (launchOptionArgs). */
     model?: string;
     effort?: string;
+    /** Antigravity CLI Orchestrator mode (Planner + Executor). */
+    agyOrchestrator?: AgyOrchestratorConfig | null;
     /** Start it on the job with a swarm of sub-agents, each CLI in its own way (swarmWay). */
     swarm?: boolean;
     /** How a first prompt that starts with the CLI's own command went in, once it has. */
@@ -841,18 +862,25 @@ export class ServiceCore {
     const opening = input.continueSession || input.resumeArgs?.length ? null : this.openingFor(row, way === "command", promptText);
     const preambleBody = this.store.readSettings().security.secretScrubbing ? scrubSecrets(promptText ?? "") : (promptText ?? "");
     writeFileAtomic(preamblePath, preambleBody);
+    const agyOrch = launchKind(row) === "agy" ? normalizeAgyOrchestrator(input.agyOrchestrator) : undefined;
     const options = [
       ...(input.engine.extraArgs ?? []),
       ...launchOptionArgs(input.engine.row, {
         ...(input.engine.row.id === LOCAL_ENGINE_ID ? {} : { model: input.model }),
         effort: input.effort,
+        agyOrchestrator: agyOrch,
       }),
     ];
     // Claude Code's ultracode goes into the settings it is given anyway, its own saved ones or Local mode's.
     const ultracode = way === "ultracode";
     const savedSettings = ultracode && hasSettings(row.args);
-    const launchRow = savedSettings ? { ...row, args: withUltracode(row.args) } : row;
-    const launchArgs = ultracode && !savedSettings ? withUltracode(options) : options;
+    let launchRow = savedSettings ? { ...row, args: withUltracode(row.args) } : row;
+    let launchArgs = ultracode && !savedSettings ? withUltracode(options) : options;
+    const agyPatch = agyOrch ? agyOrchestratorSettingsPatch(agyOrch) : null;
+    if (agyPatch) {
+      if (hasSettings(launchRow.args)) launchRow = { ...launchRow, args: withAgySettings(launchRow.args, agyPatch) };
+      else launchArgs = withAgySettings(launchArgs, agyPatch);
+    }
     const plan = planLaunch(launchRow, input.engine.binPath, {
       prompt: opening ? null : promptText,
       continueSession: input.continueSession,
@@ -925,6 +953,7 @@ export class ServiceCore {
       ...(input.resumeArgs?.length ? { resumeArgs: input.resumeArgs } : {}),
       ...(input.engine.harness ? { localHarness: input.engine.harness } : {}),
       ...(input.engine.localModel ? { localModel: input.engine.localModel } : {}),
+      ...(agyOrch ? { agyOrchestrator: agyOrch } : {}),
     };
     this.store.saveRun(meta);
     let spawned: { ptyId: string; pid: number; ptyToken?: string };

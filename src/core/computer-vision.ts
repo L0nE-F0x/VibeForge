@@ -1,3 +1,5 @@
+import { deflateSync } from "node:zlib";
+
 export interface VisibleLabelSpan {
   text: string;
   x: number;
@@ -546,4 +548,54 @@ export function preprocessPpmForOcr(ppm: Buffer): PreprocessedOcrImage | null {
     inverted,
     scaleFactor,
   };
+}
+
+const PNG_CRC_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n += 1) {
+    let c = n;
+    for (let k = 0; k < 8; k += 1) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    table[n] = c >>> 0;
+  }
+  return table;
+})();
+
+function pngChunk(type: string, data: Buffer): Buffer {
+  const len = Buffer.alloc(4);
+  len.writeUInt32BE(data.length, 0);
+  const tag = Buffer.from(type, "ascii");
+  let crc = 0xffffffff;
+  for (const buf of [tag, data]) {
+    for (let i = 0; i < buf.length; i += 1) crc = PNG_CRC_TABLE[(crc ^ buf[i]) & 0xff] ^ (crc >>> 8);
+  }
+  const crcBuf = Buffer.alloc(4);
+  crcBuf.writeUInt32BE((crc ^ 0xffffffff) >>> 0, 0);
+  return Buffer.concat([len, tag, data, crcBuf]);
+}
+
+/** Pure-Node RGB P6 PPM -> PNG encoder (zero external binaries needed for cropped desktop zoom). */
+export function ppmToPng(ppm: Buffer): Buffer | null {
+  const header = parsePpmP6(ppm);
+  if (!header) return null;
+  const { width, height, dataOffset } = header;
+  const rowBytes = width * 3;
+  const raw = Buffer.allocUnsafe(height * (rowBytes + 1));
+  let dst = 0;
+  for (let y = 0; y < height; y += 1) {
+    raw[dst] = 0; // filter type None
+    dst += 1;
+    const src = dataOffset + y * rowBytes;
+    ppm.copy(raw, dst, src, src + rowBytes);
+    dst += rowBytes;
+  }
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 2; // RGB color type
+  ihdr[10] = 0;
+  ihdr[11] = 0;
+  ihdr[12] = 0;
+  const signature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  return Buffer.concat([signature, pngChunk("IHDR", ihdr), pngChunk("IDAT", deflateSync(raw, { level: 1 })), pngChunk("IEND", Buffer.alloc(0))]);
 }

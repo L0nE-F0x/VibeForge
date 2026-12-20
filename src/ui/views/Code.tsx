@@ -7,6 +7,8 @@ import { setPtyInView, setWorkspaceInView, usePtyAttention } from "../attention.
 import type { TalkTarget } from "../components/TalkMenu.js";
 import { tipProps } from "../components/Tooltip.js";
 import { shellNumber } from "../components/WorkspaceState.js";
+import { launchKind, type AgyOrchestratorConfig } from "../../shared/launch-options.js";
+import { AgyOrchestratorPicker } from "../components/AgyOrchestratorPicker.js";
 import { Button, Empty } from "../components/ui.js";
 import { Welcome } from "../components/Welcome.js";
 import { cliCommand, START_CLI_EVENT, type StartCliDetail } from "../first-run.js";
@@ -80,6 +82,7 @@ export function CodeView({ active, route }: { active: boolean; route: Extract<Ro
   const [columnsOnly, setColumnsOnly] = useState(false);
   const [branchFor, setBranchFor] = useState<Workspace | null>(null);
   const [copySetupFor, setCopySetupFor] = useState<Workspace | null>(null);
+  const [agyOrchChoice, setAgyOrchChoice] = useState<AgyOrchestratorConfig | null>(null);
   const ptyAttention = usePtyAttention();
 
   const workspaceIds = useMemo(() => new Set(workspaces.map((item) => item.id)), [workspaces]);
@@ -567,11 +570,35 @@ export function CodeView({ active, route }: { active: boolean; route: Extract<Ro
                                 {/* The CLIs found on this machine, one click each instead of a shell and typing. */}
                                 {engines
                                   .filter((engine) => engine.available)
-                                  .map((engine) => (
-                                    <Button key={engine.id} icon={Play} tip={t("code.startEngine", { engine: engine.label })} onClick={() => panes.openFirst(workspace, { type: "engine", engineId: engine.id })}>
-                                      {engine.label}
-                                    </Button>
-                                  ))}
+                                  .map((engine) => {
+                                    const isAgy = launchKind(engine) === "agy";
+                                    return (
+                                      <span key={engine.id} className="hstack" style={{ gap: 4 }}>
+                                        <Button
+                                          icon={Play}
+                                          tip={t("code.startEngine", { engine: engine.label })}
+                                          onClick={() =>
+                                            panes.openFirst(workspace, {
+                                              type: "engine",
+                                              engineId: engine.id,
+                                              ...(isAgy && agyOrchChoice?.enabled ? { agyOrchestrator: agyOrchChoice } : {}),
+                                            })
+                                          }
+                                        >
+                                          {engine.label}
+                                        </Button>
+                                        {isAgy && (
+                                          <AgyOrchestratorPicker
+                                            variant="compact"
+                                            engine={engine}
+                                            value={agyOrchChoice}
+                                            onChange={setAgyOrchChoice}
+                                            testId="code-empty-agy-orch"
+                                          />
+                                        )}
+                                      </span>
+                                    );
+                                  })}
                               </>
                             }
                           >

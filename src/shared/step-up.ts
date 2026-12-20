@@ -81,6 +81,9 @@ export function stepUpActionsForPatch(patch: SettingsPatch, current: Settings): 
     const next = normalizeApprovalMode(patch.orchestrator.mode, current.orchestrator.mode);
     if (next === "never" && current.orchestrator.mode !== "never") required.add("viby-never-ask");
   }
+  if (patch.orchestrator?.fullControl === true && !current.orchestrator.fullControl) {
+    required.add("viby-full-control");
+  }
   if (patch.companion && patch.companion.enabled === true && !current.companion.enabled) {
     required.add("enable-companion");
   }

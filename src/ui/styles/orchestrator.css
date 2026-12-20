@@ -1183,3 +1183,127 @@ button.viby-chip:disabled {
   margin: 0 auto;
   border-radius: var(--radius-sm);
 }
+
+/* Antigravity Orchestrator mode picker (form & compact popover). */
+.agy-orch-card {
+  padding: 12px 14px;
+}
+
+.agy-orch-role {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.agy-orch-role-label {
+  min-width: 68px;
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  color: var(--fg-2);
+}
+
+.agy-orch-role-controls {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.agy-orch-compact {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.agy-orch-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 260px;
+  white-space: nowrap;
+}
+
+.agy-orch-trigger.is-active {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
+  color: var(--accent);
+}
+
+.agy-orch-popover {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 0;
+  z-index: 60;
+  width: min(360px, calc(100vw - 32px));
+  padding: 12px;
+  box-shadow: 0 12px 28px color-mix(in srgb, #000 32%, transparent);
+}
+
+.orch-step-line .agy-orch-popover,
+.pane-hint .agy-orch-popover {
+  top: calc(100% + 6px);
+  bottom: auto;
+}
+
+/* Non-blocking floating status pill while Viby controls the screen. */
+.viby-acting-pill-wrap {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 18px;
+  z-index: 1200;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+  padding: 0 16px;
+}
+
+.viby-acting-pill {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  max-width: min(640px, 100%);
+  padding: 8px 12px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--accent) 50%, var(--line));
+  background: color-mix(in srgb, var(--bg-raised) 94%, transparent);
+  box-shadow: 0 10px 28px color-mix(in srgb, #000 36%, transparent);
+  backdrop-filter: blur(8px);
+  font-size: var(--fs-sm);
+}
+
+.viby-acting-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--accent);
+  box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 60%, transparent);
+  animation: viby-acting-pulse 1.4s ease-out infinite;
+}
+
+@keyframes viby-acting-pulse {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 55%, transparent);
+  }
+  70% {
+    box-shadow: 0 0 0 7px transparent;
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+.viby-acting-label {
+  font-weight: 600;
+  color: var(--fg);
+  max-width: 240px;
+}
+
+.viby-acting-hint {
+  color: var(--fg-3);
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+}

@@ -1,4 +1,5 @@
 import type { DictateButton, DictateKeys, SendButton } from "../shared/dictation.js";
+import type { AgyOrchestratorConfig } from "../shared/launch-options.js";
 import type { SecuritySettings } from "../shared/security.js";
 import type { WorkingCopy } from "./worktrees.js";
 
@@ -69,6 +70,8 @@ export interface Agent {
   /** One line for a lead deciding whom to hand work to: "small, well-defined edits", "icons and images". */
   goodAt: string;
   tier: AgentTier;
+  /** Optional Antigravity CLI Orchestrator mode (Planner + Executor models and efforts). */
+  agyOrchestrator?: AgyOrchestratorConfig;
   createdAt: string;
   updatedAt: string;
 }
@@ -186,6 +189,8 @@ export interface RunMeta {
   resumeArgs?: string[] | null;
   /** It ended because VibeForge closed: quit, restarted for an update, or went down without quitting. */
   cutOff?: CutOff | null;
+  /** Optional Antigravity CLI Orchestrator mode configuration used when this run launched. */
+  agyOrchestrator?: AgyOrchestratorConfig;
 }
 
 export type CutOff = "quit" | "update" | "crash";
@@ -341,6 +346,12 @@ export interface OrchestratorSettings {
   engine: string;
   /** "plan": ask before everything; "go": ask only for risky actions (default); "never": never ask. */
   mode: OrchestratorMode;
+  /**
+   * Explicit opt-in full Viby self-control (off by default). When true, Viby may edit its own
+   * settings, Computer use permissions, Security & privacy settings, and interact anywhere inside
+   * VibeForge's own window. Only the person can turn it on (Step-Up gated when active).
+   */
+  fullControl?: boolean;
   /** A model for that CLI to plan with; empty keeps its own default. */
   model: string;
   /** Reasoning effort for the planning CLI ("low", "medium", "high"…); omitted/empty uses "low". */
@@ -396,6 +407,8 @@ export interface ComputerUseGrant {
  * Viby's computer use. Off until a person turns it on; then each place has its own grants. Whether
  * allowed actions wait for Go follows `orchestrator.mode`.
  */
+export type ComputerUsePace = "fastest" | "balanced" | "careful";
+
 export interface ComputerUseSettings {
   on: boolean;
   /** VibeForge's own window. */
@@ -404,6 +417,12 @@ export interface ComputerUseSettings {
   browser: ComputerUseGrant;
   /** The whole desktop: every window that's open. */
   desktop: ComputerUseGrant;
+  /** Action pacing for settle delays and drag smoothness (default "balanced"). */
+  pace?: ComputerUsePace;
+  /** Pause desktop computer use immediately if the physical mouse moves away (default true). */
+  pauseOnMouseMove?: boolean;
+  /** Show subtle non-blocking action highlights in VibeForge and the Browser Dock (default true). */
+  highlightActions?: boolean;
 }
 
 /** How far CLIs may go on their own when they talk to each other. */
@@ -531,11 +550,13 @@ export interface ChatRecord {
   engine: string;
   cwd: string;
   runIds: string[];
+  /** Optional Antigravity CLI Orchestrator mode configuration for plain Antigravity chats. */
+  agyOrchestrator?: AgyOrchestratorConfig;
   createdAt: string;
   updatedAt: string;
 }
 
-export type PaneLaunch = { type: "shell" } | { type: "engine"; engineId: string };
+export type PaneLaunch = { type: "shell" } | { type: "engine"; engineId: string; agyOrchestrator?: AgyOrchestratorConfig };
 
 export type LayoutNode =
   | { kind: "pane"; id: string; launch: PaneLaunch }

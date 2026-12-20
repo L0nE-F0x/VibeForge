@@ -69,11 +69,12 @@ export interface RiskPolicyGroup {
 export const READ_ONLY_STEP_KINDS: readonly OrchestratorStepKind[] = ["show", "read", "inspect", "lookup", "web"];
 
 /** Computer-use observation actions that do not inject input. */
-export const READ_ONLY_COMPUTER_ACTIONS: readonly ComputerActionKind[] = ["screenshot", "windows"];
+export const READ_ONLY_COMPUTER_ACTIONS: readonly ComputerActionKind[] = ["screenshot", "zoom", "windows", "wait-for"];
 
 /** Computer-use input/focus actions considered low-risk on user-granted surfaces. */
 export const LOW_RISK_COMPUTER_ACTIONS: readonly ComputerActionKind[] = [
   "focus-window",
+  "switch-workspace",
   "click",
   "double-click",
   "right-click",
@@ -786,6 +787,12 @@ export function classifyStepRisk(step: OrchestratorStep, context: PlanContext | 
         return { risk: "low", category: "safe-action", reason: "Adds Protected Paths (No-Touch Zones)" };
       }
       return { risk: "high", category: "broad-settings", reason: "Removes, replaces, or resets Protected Paths (No-Touch Zones)" };
+    }
+    if (action.op === "computer-use-patch") {
+      if (action.expands) {
+        return { risk: "high", category: "broad-settings", reason: "Expands Computer use permissions or relaxes mouse takeover guard" };
+      }
+      return { risk: "low", category: "safe-action", reason: "Tightens Computer use permissions or adjusts pacing/highlights" };
     }
     if (action.op === "security-patch") {
       const p = action.patch;

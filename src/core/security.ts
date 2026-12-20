@@ -337,8 +337,9 @@ export function evaluatePosture(input: PostureInput): PostureSummary {
   const pairedMachines = input.pairedMachines ?? 0;
   const sec = settings.security;
 
-  const vibySurface: PostureSurface =
-    settings.orchestrator.mode === "never"
+  const vibySurface: PostureSurface = settings.orchestrator.fullControl
+    ? { id: "viby", settingsSection: "orchestrator", active: true, level: "high", detailKey: "security.posture.viby.fullControl" }
+    : settings.orchestrator.mode === "never"
       ? { id: "viby", settingsSection: "orchestrator", active: true, level: "high", detailKey: "security.posture.viby.never" }
       : settings.orchestrator.mode === "go"
         ? { id: "viby", settingsSection: "orchestrator", active: true, level: "elevated", detailKey: "security.posture.viby.go" }
@@ -405,6 +406,7 @@ export function evaluatePosture(input: PostureInput): PostureSummary {
 
   const lockdownActive =
     settings.orchestrator.mode === "plan" &&
+    !settings.orchestrator.fullControl &&
     !settings.orchestrator.web?.on &&
     !cu.on &&
     !settings.companion.enabled &&

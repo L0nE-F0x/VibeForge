@@ -1938,7 +1938,7 @@ it("says what it saw in a window after a key: a change, nothing on screen, can't
 
     // The game in front shows its mute icon after F8.
     shows["40"] = [still, still, muted];
-    expect(await act("F8")).toBe(`Key F8 in Mistrunner Jam Edition. ${SAW_ON_SCREEN.changed}`);
+    expect(await act("F8")).toMatch(/^Key F8 in Mistrunner Jam Edition\. Something in it changed on screen\. \(\d+% in \d+,\d+–\d+,\d+\)$/);
     // Pictures of that one window only, piped to Viby, never saved.
     expect(looked.every((call) => call.join(" ") === "grim -T 40 -t ppm -")).toBe(true);
 
@@ -1951,7 +1951,7 @@ it("says what it saw in a window after a key: a change, nothing on screen, can't
     expect(await act("KP_1", "com.obsproject.Studio")).toBe(`Key KP_1 in OBS 33.0.3. ${SAW_ON_SCREEN.hidden}`);
     // But a change it does draw there counts.
     shows["20"] = [still, still, muted];
-    expect(await act("KP_1", "com.obsproject.Studio")).toBe(`Key KP_1 in OBS 33.0.3. ${SAW_ON_SCREEN.changed}`);
+    expect(await act("KP_1", "com.obsproject.Studio")).toMatch(/^Key KP_1 in OBS 33\.0\.3\. Something in it changed on screen\. \(\d+% in \d+,\d+–\d+,\d+\)$/);
 
     // A game that keeps moving can't show whether a key worked.
     shows["40"] = [still, muted, still];

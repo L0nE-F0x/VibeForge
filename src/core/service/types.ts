@@ -1,5 +1,6 @@
 import path from "node:path";
 import type { AuditEvent } from "../../shared/security.js";
+import type { AgyOrchestratorConfig } from "../../shared/launch-options.js";
 import type { VibyReminder } from "../../shared/reminders.js";
 import { cutText } from "../../shared/text.js";
 import type { ComputerUseDriver } from "../computer-use.js";
@@ -205,6 +206,7 @@ export interface AgentInput {
   allowRoutines?: boolean;
   goodAt?: string;
   tier?: AgentTier;
+  agyOrchestrator?: AgyOrchestratorConfig | null;
 }
 
 export interface SkillInput {

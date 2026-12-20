@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { normalizeAgyOrchestrator } from "../shared/launch-options.js";
 import { readJson, readText, writeJson } from "./fsx.js";
 import { hasRunFile, readRunText } from "./run-storage.js";
 import { isSafeId } from "./slug.js";
@@ -139,6 +140,18 @@ export function normalizeRun(value: unknown): RunMeta | null {
       return args?.length ? { resumeArgs: args } : {};
     })(),
     ...(CUT_OFFS.includes(record.cutOff as CutOff) ? { cutOff: record.cutOff as CutOff } : {}),
+    ...(() => {
+      let raw = record.agyOrchestrator;
+      if (typeof raw === "string" && raw) {
+        try {
+          raw = JSON.parse(raw);
+        } catch {
+          raw = undefined;
+        }
+      }
+      const agyOrchestrator = normalizeAgyOrchestrator(raw);
+      return agyOrchestrator ? { agyOrchestrator } : {};
+    })(),
   };
 }
 

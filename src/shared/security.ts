@@ -13,6 +13,7 @@ export type StepUpAction =
   | "disable-lock"
   | "enable-desktop-computer-use"
   | "viby-never-ask"
+  | "viby-full-control"
   | "enable-companion"
   | "sync-pair"
   | "edit-engines"

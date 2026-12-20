@@ -6,6 +6,24 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+### Added
+
+- **Opt-in full Viby self-control.** A new switch in **Settings → Viby**, **Allow full Viby self-control**, is off by default and requires your Step-Up passcode when Step-Up Auth is on. Turning it on lets Viby edit its own settings (including switching its planner to Antigravity), change **Computer use** switches and preferences, update **Security & privacy** settings (passcodes, pairing tokens, keyring secrets and audit deletion stay user-only), change **Remote screen**, and click or type anywhere in VibeForge's own window. Security posture reports high risk while it is on, and **Emergency Lockdown** resets it back to off. Viby can turn it off for you, never on.
+- **Antigravity Orchestrator mode (Planner + Executor).** Configure separate **Planner** (model and effort) and **Executor** (model and effort) roles for Antigravity CLI 1.5.32 (`gemini-pro-orchestrator-neon` / `gemini-pro-orchestrator`, passing flat `--settings` without conflicting `--effort` flags). Available on saved **Agents**, manual launches in **Code** and **Chat**, and inside **Viby** (including pre-launch editing on the approval card).
+- **Skydive-style Omarchy computer use.** Adds persistent Wayland virtual pointer pooling, spatial diff feedback (`Something in it changed on screen. (N% in x1,y1–x2,y2)`), desktop OCR `[#N]` element indexing (`id:N`), full-resolution region `zoom` with coordinate remapping, `switch-workspace`, `wait-for` (`change`, `label:`, `window:`), `scroll` with `until=label:`, fast `wl-copy` auto-paste with clipboard restore (using `Ctrl+Shift+V` in terminals and `Ctrl+V` elsewhere), **Action pace** (`Fastest`, `Balanced`, `Careful`), **Pause when you move the mouse** (stops immediately on >35 px physical pointer movement), **Highlight actions on screen** (in-window non-blocking ring), global double-<kbd>Esc</kbd> stop with a floating status pill, local multimodal vision with JPEG media-type support, Browser Dock and VibeForge look-ahead capture, up to 10 inspect rounds, and one-shot autonomous recovery after transient computer-use failures.
+
+### Changed
+
+- **Viby's planner rules stay tighter and clearer** while documenting Antigravity Orchestrator options, Skydive computer-use actions and opt-in full self-control.
+- **Text-only local models keep OCR labels** when falling back after rejecting a look-ahead or inspection screenshot, and never receive local disk paths in place of inline images.
+
+### Fixed
+
+- **Autonomous recovery re-evaluates the recovered plan** on the next round instead of falling through to stale observation steps.
+- **`scroll` with `until=label:` enforces the See grant** both for the current step and look-ahead validation.
+- **Pairing code expiry stays user-only by default** unless **Allow full Viby self-control** is explicitly enabled.
+- **Antigravity model discovery strips `\r` spinner frames** and accepts both tabs and multi-space column gaps.
+
 ## [3.44.0] - 2026-12-20
 
 ### Added

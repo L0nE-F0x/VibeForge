@@ -6,8 +6,10 @@ import type { StepIssue } from "./orchestrator.js";
 
 export const COMPUTER_ACTIONS = [
   "screenshot",
+  "zoom",
   "windows",
   "focus-window",
+  "switch-workspace",
   "move-window-workspace",
   "toggle-fullscreen",
   "close-window",
@@ -20,6 +22,7 @@ export const COMPUTER_ACTIONS = [
   "type",
   "key",
   "wait",
+  "wait-for",
 ] as const;
 
 export type ComputerActionKind = (typeof COMPUTER_ACTIONS)[number];
@@ -32,6 +35,9 @@ const ACTION_ALIASES: Record<string, ComputerActionKind> = {
   capture: "screenshot",
   snapshot: "screenshot",
   grab: "screenshot",
+  zoom: "zoom",
+  zoomin: "zoom",
+  crop: "zoom",
   windows: "windows",
   listwindows: "windows",
   openwindows: "windows",
@@ -40,6 +46,9 @@ const ACTION_ALIASES: Record<string, ComputerActionKind> = {
   focusapp: "focus-window",
   switchwindow: "focus-window",
   activatewindow: "focus-window",
+  switchworkspace: "switch-workspace",
+  workspace: "switch-workspace",
+  gotoworkspace: "switch-workspace",
   movewindowworkspace: "move-window-workspace",
   movewindow: "move-window-workspace",
   movetoworkspace: "move-window-workspace",
@@ -80,6 +89,7 @@ const ACTION_ALIASES: Record<string, ComputerActionKind> = {
   wait: "wait",
   sleep: "wait",
   pause: "wait",
+  waitfor: "wait-for",
 };
 
 const MODIFIER_ALIASES: Record<string, "ctrl" | "alt" | "shift" | "super"> = {
@@ -190,7 +200,7 @@ export function normalizeComputerAction(raw: string | undefined): ComputerAction
 }
 
 export function isReadOnlyComputerAction(action: ComputerActionKind | null): boolean {
-  return action === "screenshot" || action === "windows";
+  return action === "screenshot" || action === "zoom" || action === "windows" || action === "wait-for";
 }
 
 function surfaceName(value: string): ComputerSurface | undefined {
@@ -347,6 +357,22 @@ export function computerStepIssue(step: { action?: string; target?: string; prom
   const surface = opts?.str("surface");
   if (surface !== undefined && !surfaceName(surface)) return "target";
   if (action === "screenshot" || action === "windows" || action === "toggle-fullscreen") return null;
+  if (action === "zoom") {
+    const spec = (opts?.str("region") || step.prompt || (step.target && !surfaceName(step.target) ? step.target : "") || "center").trim().toLowerCase();
+    const named = /^(?:top[-_ ]?left|top[-_ ]?right|bottom[-_ ]?left|bottom[-_ ]?right|center|middle|top|bottom|left|right)$/.test(spec);
+    const rect = /^\d+\s*,\s*\d+\s*(?:,| )\s*\d+\s*(?:,|x)\s*\d+$/.test(spec);
+    const range = /^\d+\s*,\s*\d+\s*(?:\.\.|->|-|to)\s*\d+\s*,\s*\d+$/.test(spec);
+    return named || rect || range ? null : "prompt";
+  }
+  if (action === "wait-for") {
+    const cond = (step.prompt || opts?.str("condition") || opts?.str("for") || step.target || "").trim();
+    if (/^change$/i.test(cond) || /^(?:label|window):\s*\S+/i.test(cond)) return null;
+    return "prompt";
+  }
+  if (action === "switch-workspace") {
+    if (parseComputerSurface(step.options, step.target) !== "desktop") return "target";
+    return parseComputerWorkspaceSpec(step.target || step.prompt || opts?.str("workspace")) ? null : "prompt";
+  }
   if (action === "focus-window" || action === "close-window") return (step.target || step.prompt || "").trim() ? null : "target";
   if (action === "move-window-workspace") {
     if (!(step.target ?? "").trim()) return "target";
@@ -436,7 +462,19 @@ export function describeComputerStep(step: { action?: string; target?: string; p
   if (!action) return step.action || step.prompt || "computer";
   const surfSuffix = surface === "desktop" ? "" : ` · ${surface}`;
   if (action === "screenshot") return `Screenshot${surfSuffix}`;
+  if (action === "zoom") {
+    const region = (parseOptions(step.options).str("region") || step.prompt || "center").trim();
+    return `Zoom ${region}${surfSuffix}`;
+  }
   if (action === "windows") return "Desktop windows";
+  if (action === "switch-workspace") {
+    const ws = (step.target || step.prompt || parseOptions(step.options).str("workspace") || "").trim();
+    return `Switch to workspace ${ws}`;
+  }
+  if (action === "wait-for") {
+    const cond = (step.prompt || parseOptions(step.options).str("condition") || step.target || "change").trim();
+    return `Wait for ${cond}${surfSuffix}`;
+  }
   if (action === "focus-window") return `Focus window ${windowName((step.target || step.prompt || "").trim(), step.window)}`;
   if (action === "move-window-workspace") {
     const ws = (step.prompt || parseOptions(step.options).str("workspace") || "").trim();
@@ -480,7 +518,7 @@ export function describeComputerStep(step: { action?: string; target?: string; p
 export type ComputerGrantKind = "see" | "pointer" | "keys";
 
 export function computerGrantFor(action: ComputerActionKind): ComputerGrantKind | null {
-  if (action === "screenshot" || action === "windows") return "see";
+  if (action === "screenshot" || action === "zoom" || action === "windows" || action === "wait-for") return "see";
   if (action === "type" || action === "key") return "keys";
   if (action === "wait") return null;
   return "pointer";
@@ -490,7 +528,13 @@ export function computerGrantFor(action: ComputerActionKind): ComputerGrantKind 
  * All grants required at runtime for a computer step: e.g. `type` targeting a labeled control
  * requires `keys` (typing), `pointer` (click-to-focus), and `see` (live label lookup).
  */
-export function computerGrantsFor(action: ComputerActionKind, target?: string, surface: ComputerSurface = "desktop", prompt?: string): ComputerGrantKind[] {
+export function computerGrantsFor(
+  action: ComputerActionKind,
+  target?: string,
+  surface: ComputerSurface = "desktop",
+  prompt?: string,
+  options?: string,
+): ComputerGrantKind[] {
   const grants: ComputerGrantKind[] = [];
   const add = (grant: ComputerGrantKind | null) => {
     if (grant && !grants.includes(grant)) grants.push(grant);
@@ -502,8 +546,11 @@ export function computerGrantsFor(action: ComputerActionKind, target?: string, s
   if (action === "key" && surface === "desktop" && keyStepWindow({ target, prompt })) add("pointer");
   // Electron rechecks the live DOM before using an indexed control from a prior screenshot.
   if (hasLabel || (surface !== "desktop" && computerTargetId(target) !== null)) add("see");
+  if (action === "scroll" && /^label:\s*.+$/i.test(parseOptions(options).str("until") ?? "")) add("see");
   return grants;
 }
+
+export type ComputerUsePace = "fastest" | "balanced" | "careful";
 
 /** The person's computer-use settings, as Settings → Computer use keeps them. */
 export interface ComputerUseGrants {
@@ -511,6 +558,9 @@ export interface ComputerUseGrants {
   app: Record<ComputerGrantKind, boolean>;
   browser: Record<ComputerGrantKind, boolean>;
   desktop: Record<ComputerGrantKind, boolean>;
+  pace?: ComputerUsePace;
+  pauseOnMouseMove?: boolean;
+  highlightActions?: boolean;
 }
 
 // The grid's own labels in Settings → Computer use, so the message names the switch to turn on.
@@ -520,7 +570,7 @@ const GRANT_LABELS: Record<ComputerGrantKind, string> = { see: "See", pointer: "
 
 /**
  * Why Viby may not do this, or null when it may. Only a person turns these on, in Settings →
- * Computer use: Viby can't change them itself.
+ * Computer use (unless the person opted into full Viby self-control in Settings → Viby).
  */
 export function computerUseBlocked(grants: ComputerUseGrants | undefined, surface: ComputerSurface, grant: ComputerGrantKind | null): string | null {
   if (!grants?.on) return "Computer use is off. A person can turn it on in Settings → Computer use.";
@@ -531,15 +581,20 @@ export function computerUseBlocked(grants: ComputerUseGrants | undefined, surfac
 }
 
 /** One line for the planner: what it may do on the screen right now. */
-export function describeComputerGrants(grants: ComputerUseGrants | undefined): string {
-  if (!grants?.on) {
-    return "Computer use: OFF. Don't plan `computer` steps or screen/windows/app-ui/browser-ui inspects; if the person asks for one, say a person can turn it on in Settings → Computer use. You can't change this setting yourself.";
-  }
+export function describeComputerGrants(grants: ComputerUseGrants | undefined, fullControl = false): string {
   const place = (surface: ComputerSurface) => {
-    const g = grants[surface];
+    const g = grants![surface];
     const allowed = [g.see ? "see" : "", g.pointer ? "click/scroll" : "", g.keys ? "type/keys" : ""].filter(Boolean);
     return `${surface}: ${allowed.length ? allowed.join(", ") : "nothing"}`;
   };
+  if (fullControl) {
+    const cuSummary = grants?.on ? `${place("app")}; ${place("browser")}; ${place("desktop")}` : "OFF";
+    const prefs = grants ? ` (pace=${grants.pace ?? "balanced"}, pauseOnMouseMove=${grants.pauseOnMouseMove === false ? "off" : "on"}, highlightActions=${grants.highlightActions === false ? "off" : "on"})` : "";
+    return `Full Viby self-control: ON (explicitly enabled by the person). You may change your own settings (including approval mode, planner, Antigravity), Computer use switches and preferences, Security & privacy settings (except passcodes/tokens/keyring/audit deletion), and Remote Screen. Computer use right now: ${cuSummary}${prefs}. You may also click, scroll, type, and press keys anywhere in VibeForge's own window.`;
+  }
+  if (!grants?.on) {
+    return "Computer use: OFF. Don't plan `computer` steps or screen/windows/app-ui/browser-ui inspects; if the person asks for one, say a person can turn it on in Settings → Computer use. You can't change this setting yourself.";
+  }
   const own = grants.app.pointer || grants.app.keys ? " In VibeForge's own window, Settings, your own panel and box, Apply/Discard, dialogs, menus, notices and terminals are off-limits: use a step of yours for those." : "";
   return `Computer use allowed by the person (only they change it, in Settings → Computer use; you can't): ${place("app")}; ${place("browser")}; ${place("desktop")}. Plan only what is allowed; if they ask for more, say where they can allow it.${own}`;
 }

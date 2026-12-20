@@ -200,6 +200,7 @@ export function useWorkspacePanes({
                 paneId: pane.id,
                 continueSession: opts.continueSession || Boolean(continueRun),
                 ...(continueRun ? { continueRun } : {}),
+                ...(pane.launch.agyOrchestrator ? { agyOrchestrator: pane.launch.agyOrchestrator } : {}),
                 ...size,
               });
         if (!stillThere()) {

@@ -1,4 +1,5 @@
 import path from "node:path";
+import type { AgyOrchestratorConfig } from "../../shared/launch-options.js";
 import { openBranchCheckout, readBranches, type BranchList } from "../branches.js";
 import { normalizeCopySetup } from "../copy-setup.js";
 import { isDirectory } from "../fsx.js";
@@ -397,6 +398,8 @@ export class WorkspaceDesk {
       setupNotes?: readonly string[];
       model?: string;
       effort?: string;
+      /** Antigravity CLI Orchestrator mode (Planner + Executor). */
+      agyOrchestrator?: AgyOrchestratorConfig | null;
       /** Start it on the job with a swarm of sub-agents, each CLI in its own way (swarmWay). */
       swarm?: boolean;
       onOpening?: (outcome: OpeningOutcome, command: string) => void;
@@ -442,6 +445,7 @@ export class WorkspaceDesk {
       setupNotes: opts.setupNotes,
       model: target.model,
       effort: opts.effort,
+      agyOrchestrator: opts.agyOrchestrator ?? agent?.agyOrchestrator,
       swarm: opts.swarm,
       onOpening: opts.onOpening,
       cols: opts.cols,

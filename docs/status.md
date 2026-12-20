@@ -8,6 +8,14 @@ Every change runs `npm test` (2,700+ tests, including the real PTY host driven w
 
 **CLI coordination in 3.35.0.** A real terminal and control socket in the isolated build ran `vibeforge viby status` and two `ask` commands during one run. A stand-in planner drafted an answer, the desktop edited and sent it, then Viby answered the follow-up automatically. The service tests cover an existing CLI receiving a queued message, concurrent callers, cancellation, approval modes, offline restrictions, stale drafts, limits and the phone view. Both tours and the full question and reply scenario passed in all seven languages. The website card fit widths of 320, 390 and 1440 pixels. [Status timings](viby-performance.md#cli-progress-reports-on-omarchy-2026-12-16) include launcher startup and the authenticated socket round trip. Local mock endpoints exercised the installed Claude Code and Codex argument restrictions with scratch profiles. The Codex check found that global instructions survive its config switch, so those profiles use manual replies. No signed-in model or live phone participated.
 
+## Unreleased: full Viby self-control, Antigravity Orchestrator, and Skydive computer use
+
+These changes sit under `[Unreleased]` on top of 3.44.0 (2026-12-20).
+
+- **For real:** verified Antigravity CLI 1.5.32's live Orchestrator contract (`agy models`, `agy -p "/model"`, `agy -p "/config"`): entry models `gemini-pro-orchestrator-neon` and `gemini-pro-orchestrator`, flat `--settings` strings (`{"orchestrator":{"planner":"gemini-4-neon-xhigh","executor":"gemini-helium-xhigh"}}`), and no `--effort` alongside orchestrator entry models. Note Helium slugs have no `-4-` segment (`gemini-helium-{low,medium,high,xhigh}`).
+- **Only with stand-ins or tests:** opt-in **Allow full Viby self-control**, Antigravity Orchestrator pickers/persistence across Agents, Code, Chat and Viby, and Skydive desktop features (`WaylandPointerPool`, `zoom`, `wait-for`, `scroll until=label:`, `wl-copy` paste/restore, physical pointer override, spatial diff reporting, action highlight ring, double-<kbd>Esc</kbd> abort, local multimodal look-ahead/fallback, one-shot recovery) are exercised against simulated Hyprland, stand-in CLIs and headless Electron scratch profiles.
+- **Not checked yet:** physical mouse override, `wl-copy` paste, live Wayland virtual pointer pooling, and a live Antigravity Orchestrator coding session on a real Hyprland desktop.
+
 ## Fixes from the 2026-12-20 audit in 3.44.0
 
 These are the fixes listed under 3.44.0 in the changelog. They were checked in this worktree with stand-in CLIs, a stand-in Hyprland, scratch profiles and no display, session bus or real Hyprland socket. The test run had memory caps.

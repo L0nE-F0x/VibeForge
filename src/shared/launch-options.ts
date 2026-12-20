@@ -74,9 +74,232 @@ const AGY_EFFORT_SUFFIX = /-(low|medium|high|xhigh|max)$/;
 
 /**
  * Antigravity's models without levels. Given `--effort` beside one, agy 1.5 starts on another model
- * altogether (checked 2026-12-14), so the level is left out to keep the model asked for.
+ * altogether (checked 2026-12-14 & 2026-12-20 on 1.5.32), so the level is left out. Matches both
+ * `gemini-pro-orchestrator` and `gemini-pro-orchestrator-neon`.
  */
-const AGY_NO_EFFORT = /-orchestrator$/;
+const AGY_NO_EFFORT = /-orchestrator(?:-[a-z0-9]+)?$/;
+
+export interface AgyOrchestratorRole {
+  /** Family base id (e.g. `gemini-4-neon`, `gemini-helium`, `gemini-4-carbon`, `gemini-4-hydrogen`). */
+  model: string;
+  /** Reasoning effort level (`low`, `medium`, `high`, `xhigh`, `max`). */
+  effort?: string;
+}
+
+/**
+ * Antigravity CLI Orchestrator mode (plan-and-execute): pairs a Planner model + effort with a
+ * faster Executor model + effort, passed via `--model <entry>` and `--settings '{"orchestrator":{"planner":"...","executor":"..."}}'`.
+ */
+export interface AgyOrchestratorConfig {
+  enabled: boolean;
+  planner?: AgyOrchestratorRole;
+  executor?: AgyOrchestratorRole;
+}
+
+export interface AgyModelFamily {
+  id: string;
+  label: string;
+  efforts: readonly string[];
+}
+
+/** Exact verified model families from `agy 1.5.32 models` (2026-12-20). Note: Helium has no `-4-`. */
+export const AGY_ORCHESTRATOR_FAMILIES: readonly AgyModelFamily[] = [
+  { id: "gemini-4-neon", label: "Gemini Neon", efforts: ["low", "medium", "high", "xhigh"] },
+  { id: "gemini-4-carbon", label: "Gemini Carbon", efforts: ["low", "medium", "high"] },
+  { id: "gemini-helium", label: "Gemini Helium", efforts: ["low", "medium", "high", "xhigh"] },
+  { id: "gemini-4-hydrogen", label: "Gemini Hydrogen", efforts: ["low", "medium", "high", "xhigh"] },
+  { id: "claude-opus-5-5", label: "Claude Opus 5.5", efforts: ["low", "medium", "high"] },
+  { id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5", efforts: ["low", "medium", "high"] },
+];
+
+export const AGY_ORCHESTRATOR_DEFAULTS: { planner: AgyOrchestratorRole; executor: AgyOrchestratorRole } = {
+  planner: { model: "gemini-4-neon", effort: "xhigh" },
+  executor: { model: "gemini-helium", effort: "xhigh" },
+};
+
+const AGY_FAMILY_ALIASES: Record<string, string> = {
+  neon: "gemini-4-neon",
+  "gemini-neon": "gemini-4-neon",
+  "gemini4neon": "gemini-4-neon",
+  carbon: "gemini-4-carbon",
+  "gemini-carbon": "gemini-4-carbon",
+  "gemini4carbon": "gemini-4-carbon",
+  helium: "gemini-helium",
+  "gemini-4-helium": "gemini-helium",
+  "gemini4helium": "gemini-helium",
+  hydrogen: "gemini-4-hydrogen",
+  "gemini-hydrogen": "gemini-4-hydrogen",
+  "gemini4hydrogen": "gemini-4-hydrogen",
+  opus: "claude-opus-5-5",
+  "claude-opus": "claude-opus-5-5",
+  sonnet: "claude-sonnet-5-5",
+  "claude-sonnet": "claude-sonnet-5-5",
+};
+
+const AGY_EFFORT_ORDER = ["low", "medium", "high", "xhigh", "max"] as const;
+
+function agyFamilyLabel(id: string): string {
+  const known = AGY_ORCHESTRATOR_FAMILIES.find((item) => item.id === id);
+  if (known) return known.label;
+  return id
+    .split("-")
+    .filter(Boolean)
+    .map((part) => (part.length === 1 ? part.toUpperCase() : part[0].toUpperCase() + part.slice(1)))
+    .join(" ");
+}
+
+/**
+ * Group raw `agy models` IDs into base families with available efforts plus orchestrator entry IDs,
+ * merging over the verified baseline catalog so pickers stay complete even before live discovery runs.
+ */
+export function parseAgyModelCatalog(listed: readonly string[] = []): { families: AgyModelFamily[]; orchestratorModels: string[] } {
+  const byId = new Map<string, Set<string>>();
+  for (const base of AGY_ORCHESTRATOR_FAMILIES) {
+    byId.set(base.id, new Set(base.efforts));
+  }
+  const orchestratorModels = new Set<string>();
+  for (const raw of listed) {
+    const id = cleanModel(raw);
+    if (!id) continue;
+    if (AGY_NO_EFFORT.test(id)) {
+      orchestratorModels.add(id);
+      continue;
+    }
+    const suffix = AGY_EFFORT_SUFFIX.exec(id);
+    const family = suffix ? id.slice(0, -suffix[0].length) : id;
+    const set = byId.get(family) ?? new Set<string>();
+    if (suffix) set.add(suffix[1]);
+    byId.set(family, set);
+  }
+  const families: AgyModelFamily[] = [...byId.entries()].map(([id, efforts]) => ({
+    id,
+    label: agyFamilyLabel(id),
+    efforts: AGY_EFFORT_ORDER.filter((level) => efforts.has(level)),
+  }));
+  return { families, orchestratorModels: [...orchestratorModels] };
+}
+
+function normalizeAgyRole(raw: unknown): AgyOrchestratorRole | undefined {
+  if (typeof raw === "string") {
+    const trimmed = raw.trim().toLowerCase();
+    if (!trimmed) return undefined;
+    const [modelPart, effortPart] = trimmed.split(/[:\s]+/);
+    const clean = cleanModel(modelPart);
+    if (!clean) return undefined;
+    const suffix = AGY_EFFORT_SUFFIX.exec(clean);
+    const rawBase = suffix ? clean.slice(0, -suffix[0].length) : clean;
+    const model = AGY_FAMILY_ALIASES[rawBase] ?? rawBase;
+    const effRaw = (effortPart ?? suffix?.[1] ?? "").trim().toLowerCase();
+    const effort = FLAGS.agy.efforts.includes(effRaw) ? effRaw : undefined;
+    return effort ? { model, effort } : { model };
+  }
+  if (!raw || typeof raw !== "object") return undefined;
+  const rec = raw as { model?: unknown; effort?: unknown };
+  const rawModel = typeof rec.model === "string" ? rec.model.trim().toLowerCase() : "";
+  const clean = cleanModel(rawModel);
+  if (!clean) return undefined;
+  const suffix = AGY_EFFORT_SUFFIX.exec(clean);
+  const rawBase = suffix ? clean.slice(0, -suffix[0].length) : clean;
+  const model = AGY_FAMILY_ALIASES[rawBase] ?? rawBase;
+  const effRaw = typeof rec.effort === "string" ? rec.effort.trim().toLowerCase() : (suffix?.[1] ?? "");
+  const effort = FLAGS.agy.efforts.includes(effRaw) ? effRaw : undefined;
+  return effort ? { model, effort } : { model };
+}
+
+/** Validate and normalize an Antigravity Orchestrator configuration; returns `undefined` when off/unset. */
+export function normalizeAgyOrchestrator(raw: unknown): AgyOrchestratorConfig | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const rec = raw as { enabled?: unknown; planner?: unknown; executor?: unknown };
+  if (rec.enabled !== true) return undefined;
+  const planner = normalizeAgyRole(rec.planner);
+  const executor = normalizeAgyRole(rec.executor);
+  return {
+    enabled: true,
+    ...(planner ? { planner } : {}),
+    ...(executor ? { executor } : {}),
+  };
+}
+
+/** Compose a role's family + effort into the flat ID expected by `agy 1.5.32 --settings`. */
+export function agyRoleModelId(role: AgyOrchestratorRole | undefined): string {
+  if (!role) return "";
+  const base = cleanModel(role.model);
+  if (!base) return "";
+  const effort = (role.effort ?? "").trim().toLowerCase();
+  if (AGY_EFFORT_SUFFIX.test(base) || !effort || !FLAGS.agy.efforts.includes(effort)) return base;
+  return `${base}-${effort}`;
+}
+
+/** Pick the verified `--model` orchestrator entry matching the planner role. */
+export function agyOrchestratorEntryModel(config: AgyOrchestratorConfig, availableOrchestrators?: readonly string[]): string {
+  const plannerBase = cleanModel(config.planner?.model).replace(AGY_EFFORT_SUFFIX, "");
+  const suffixMatch = plannerBase.includes("neon") ? "neon" : plannerBase.includes("argon") ? "argon" : "";
+  if (availableOrchestrators?.length) {
+    if (suffixMatch) {
+      const exact = availableOrchestrators.find((id) => id.endsWith(`-orchestrator-${suffixMatch}`));
+      if (exact) return exact;
+    }
+    const base = availableOrchestrators.find((id) => id.endsWith("-orchestrator"));
+    if (base) return base;
+    return availableOrchestrators[0];
+  }
+  if (suffixMatch === "neon") return "gemini-pro-orchestrator-neon";
+  if (suffixMatch === "argon") return "gemini-pro-orchestrator-argon";
+  return "gemini-pro-orchestrator";
+}
+
+/** Build the exact flat `--settings` JSON object verified on `agy 1.5.32`. */
+export function agyOrchestratorSettingsPatch(config: AgyOrchestratorConfig | null | undefined): Record<string, unknown> | null {
+  if (!config?.enabled) return null;
+  const planner = agyRoleModelId(config.planner);
+  const executor = agyRoleModelId(config.executor);
+  if (!planner && !executor) return null;
+  return {
+    orchestrator: {
+      ...(planner ? { planner } : {}),
+      ...(executor ? { executor } : {}),
+    },
+  };
+}
+
+/** Merge a JSON object into `--settings`, preserving any existing inline JSON keys (parallels `withUltracode`). */
+export function withAgySettings(saved: readonly string[], patch: Record<string, unknown>): string[] {
+  const args = saved.flatMap((arg) => (arg.startsWith("--settings=") ? ["--settings", arg.slice("--settings=".length)] : [arg]));
+  const at = args.indexOf("--settings");
+  if (at < 0 || at + 1 >= args.length) return [...args, "--settings", JSON.stringify(patch)];
+  try {
+    const own = JSON.parse(args[at + 1]) as unknown;
+    if (!own || typeof own !== "object" || Array.isArray(own)) return [...args];
+    const merged: Record<string, unknown> = { ...(own as Record<string, unknown>) };
+    for (const [key, value] of Object.entries(patch)) {
+      const prev = merged[key];
+      if (value && typeof value === "object" && !Array.isArray(value) && prev && typeof prev === "object" && !Array.isArray(prev)) {
+        merged[key] = { ...(prev as Record<string, unknown>), ...(value as Record<string, unknown>) };
+      } else {
+        merged[key] = value;
+      }
+    }
+    return [...args.slice(0, at + 1), JSON.stringify(merged), ...args.slice(at + 2)];
+  } catch {
+    return [...args];
+  }
+}
+
+/** Compact human summary for chips, headers, and planner context (e.g. `Orchestrator · Neon xhigh → Helium xhigh`). */
+export function formatAgyOrchestratorSummary(config: AgyOrchestratorConfig | undefined): string {
+  if (!config?.enabled) return "";
+  const short = (role: AgyOrchestratorRole | undefined) => {
+    if (!role?.model) return "default";
+    const name = agyFamilyLabel(role.model).replace(/^Gemini\s+/i, "");
+    return role.effort ? `${name} ${role.effort}` : name;
+  };
+  return `Orchestrator · ${short(config.planner)} → ${short(config.executor)}`;
+}
+
+/** Deep structural comparison for normalized Antigravity Orchestrator configs. */
+export function sameAgyOrchestrator(a: AgyOrchestratorConfig | undefined, b: AgyOrchestratorConfig | undefined): boolean {
+  return JSON.stringify(normalizeAgyOrchestrator(a) ?? null) === JSON.stringify(normalizeAgyOrchestrator(b) ?? null);
+}
 
 /**
  * The model and effort Antigravity CLI is given. Its model ids carry their own effort
@@ -259,10 +482,17 @@ export function effortForModel(row: Pick<EngineRow, "id" | "bin">, model: string
  * is left out, so a step that names one can never start it with an option it refuses. `args` are the
  * CLI's own saved ones, which these come after.
  */
-export function launchOptionArgs(row: Pick<EngineRow, "id" | "bin"> & { args?: readonly string[] }, opts: { model?: string; effort?: string }): string[] {
+export function launchOptionArgs(
+  row: Pick<EngineRow, "id" | "bin"> & { args?: readonly string[] },
+  opts: { model?: string; effort?: string; agyOrchestrator?: AgyOrchestratorConfig | null },
+): string[] {
   const kind = launchKind(row);
   if (!kind) return [];
   const flags = FLAGS[kind];
+  if (kind === "agy" && opts.agyOrchestrator?.enabled) {
+    // Orchestrator mode sets effort per role inside `--settings`; never pass standalone `--effort`.
+    return flags.model(agyOrchestratorEntryModel(opts.agyOrchestrator));
+  }
   const cleaned = cleanModel(opts.model);
   const asked = (opts.effort ?? "").trim().toLowerCase();
   const taken = flags.effort && flags.efforts.includes(asked) ? asked : "";

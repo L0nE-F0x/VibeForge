@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { appendMemoryBullets, type MemoryProposal, memoryBullet, prepareMemoryLine, PROPOSALS_PER_RUN, PROPOSALS_WAITING_MAX } from "../../shared/memory.js";
+import { launchKind, normalizeAgyOrchestrator } from "../../shared/launch-options.js";
 import { dayKey } from "../../shared/text.js";
 import { isDirectory } from "../fsx.js";
 import { describeError } from "../log.js";
@@ -42,11 +43,21 @@ export class LibraryDesk {
       if (existing?.places.includes(place)) continue;
       if (!isDirectory(place)) throw new Error(`This folder does not exist: ${place}`);
     }
+    const engineRow = this.core.store.readEngineRows().find((row) => row.id === engineId);
+    const isAgy = Boolean(engineRow && launchKind(engineRow) === "agy");
+    const agyOrchestrator = isAgy
+      ? input.agyOrchestrator === undefined
+        ? existing?.engine === engineId
+          ? normalizeAgyOrchestrator(existing.agyOrchestrator)
+          : undefined
+        : normalizeAgyOrchestrator(input.agyOrchestrator)
+      : undefined;
     const now = this.core.now().toISOString();
     const agent: Agent = {
       id: existing?.id ?? this.core.freeId("agents", name, "", (id) => this.core.store.queryRuns({ agentId: id, limit: 1 }).length > 0),
       name,
       engine: engineId,
+      ...(agyOrchestrator ? { agyOrchestrator } : {}),
       brief: input.brief.trimEnd(),
       memoryFile: "memory.md",
       places,

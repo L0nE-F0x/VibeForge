@@ -4,6 +4,7 @@ import path from "node:path";
 import { isCodingCli } from "../checkout.js";
 import { isDirectory } from "../fsx.js";
 import { matchProtectedPath } from "../protected-paths.js";
+import { parseComputerSurface, parseOptions } from "../../shared/orchestrator.js";
 import {
   computerUseBlocked,
   detectWaitingPrompt,
@@ -54,8 +55,15 @@ export interface InspectDeps {
  */
 export async function inspectOrchestratorStep(deps: InspectDeps, step: OrchestratorStep): Promise<{ summary: string; details: string; imagePath?: string; blocked?: boolean }> {
   // An explicit screen target such as "Settings" is a window name, never a settings query.
-  if (step.action && ["windows", "screen", "desktop", "app-ui", "browser-ui"].includes(step.action)) {
-    const surface = step.action === "app-ui" ? "app" : step.action === "browser-ui" ? "browser" : "desktop";
+  if (step.action && ["windows", "screen", "desktop", "app-ui", "browser-ui", "zoom"].includes(step.action)) {
+    const surface =
+      step.action === "app-ui"
+        ? "app"
+        : step.action === "browser-ui"
+          ? "browser"
+          : step.action === "zoom"
+            ? parseComputerSurface(step.options, step.target)
+            : "desktop";
     const denied = () => {
       const details = computerUseBlocked(deps.core.store.readSettings().computerUse, surface, "see");
       return details ? { summary: "Not allowed to look at the screen.", details, blocked: true } : null;
@@ -82,7 +90,9 @@ export async function inspectOrchestratorStep(deps: InspectDeps, step: Orchestra
           : "No desktop windows reported.",
       };
     }
-    const shot = await driver.screenshot({ surface, ...(step.target ? { target: step.target } : {}) });
+    const region = parseOptions(step.options).str("region") || (step.action === "zoom" ? step.prompt || "center" : "") || undefined;
+    const target = step.target && !/^(?:desktop|screen|monitor|app|browser)$/i.test(step.target) ? step.target : undefined;
+    const shot = await driver.screenshot({ surface, ...(target ? { target } : {}), ...(region ? { region } : {}) });
     return denied() ?? { summary: shot.summary, details: shot.details, imagePath: shot.path };
   }
 

@@ -5,7 +5,7 @@
 import type { EngineRow, LocalHarness, LocalServerLaunch, OrchestratorMode, VibyWebSearch } from "../core/types.js";
 import { dictateKeysLabel, parseDictateKeys, type DictateKeys } from "./dictation.js";
 import { cleanModel, startEfforts } from "./launch-options.js";
-import { describeComputerGrants, type ComputerUseGrants } from "./computer-use.js";
+import { describeComputerGrants, type ComputerUseGrants, type ComputerUsePace } from "./computer-use.js";
 import { parseOptions } from "./orchestrator-actions.js";
 import { cleanQuery, fuzzyMatchName } from "./orchestrator-fuzzy.js";
 import { isLoopbackUrl } from "./orchestrator-intel.js";
@@ -29,6 +29,8 @@ export interface PlanSettingsContext {
     /** Explicit planner id in settings ("" when automatic). */
     pickedEngine: string;
     mode: OrchestratorMode;
+    /** Explicit opt-in full Viby self-control (off by default). */
+    fullControl?: boolean;
     /** Whether spoken/status replies stay terse on auto-running steps. */
     terse?: boolean;
     model: string;
@@ -253,7 +255,7 @@ export function formatSettingsRules(settings: PlanSettingsContext, options?: { s
     ? `${onOff(app.sounds.on)} (${Math.round(app.sounds.volume * 100)}%)`
     : `${onOff(app.sounds.on)} (${Math.round(app.sounds.volume * 100)}%; voice=${onOff(app.sounds.voice)}, attention=${onOff(app.sounds.attention)}, finished=${onOff(app.sounds.finished)}, routines=${onOff(app.sounds.routines)}, inFront=${onOff(app.sounds.inFront)})`;
   const talkDetail = `${onOff(app.agentTalk.on)} (handOff=${app.agentTalk.handOff}, lead=${app.agentTalk.lead || "none"}, leadApplies=${onOff(app.agentTalk.leadApplies)}, maxMessages=${app.agentTalk.maxMessages}, reviewRounds=${app.agentTalk.reviewRounds}, maxWorking=${app.agentTalk.maxWorking}, maxHandOffs=${app.agentTalk.maxHandOffs})`;
-  const phoneDetail = `${onOff(app.companion.enabled)}${app.companion.nudges !== undefined ? ` (nudges=${app.companion.nudges.length ? app.companion.nudges.join(" | ") : "none"})` : ""}${app.companion.screen !== undefined ? `, remoteScreen=${onOff(app.companion.screen)} (user-only in Settings → Phone)` : ""}`;
+  const phoneDetail = `${onOff(app.companion.enabled)}${app.companion.nudges !== undefined ? ` (nudges=${app.companion.nudges.length ? app.companion.nudges.join(" | ") : "none"})` : ""}${app.companion.screen !== undefined ? `, remoteScreen=${onOff(app.companion.screen)}${viby.fullControl ? "" : " (user-only in Settings → Phone)"}` : ""}`;
   // The machine's name and the server's address go with a look at the settings, not with every turn.
   const syncDetail = slim ? onOff(app.sync.enabled) : `${onOff(app.sync.enabled)} (name=${app.sync.name || "hostname"})`;
   const localUrl = local ? (slim ? localServerPlace(local.url) : local.url || "unset") : "";
@@ -267,7 +269,7 @@ export function formatSettingsRules(settings: PlanSettingsContext, options?: { s
     : "";
 
   return [
-    `- Viby (you): planner=${viby.planner || "none"}${viby.pickedEngine ? "" : " (auto)"}, model=${viby.model || "default"}, effort=${viby.effort || "low (default)"}, mode=${viby.mode} (${approvalLabel}), terse=${viby.terse === false ? "off" : "on"}, projectsFolder=${viby.projectsFolder || "~/Projects"}${viby.web ? `, web=${viby.web.on ? `on (search: ${viby.web.search}${viby.web.canSearch ? "" : ", unavailable with this planner: only fetch works"})` : viby.web.offline ? "off (Strict Offline Mode)" : "off"}` : ""}; available planners: ${planners || "none"}`,
+    `- Viby (you): planner=${viby.planner || "none"}${viby.pickedEngine ? "" : " (auto)"}, model=${viby.model || "default"}, effort=${viby.effort || "low (default)"}, mode=${viby.mode} (${approvalLabel}), fullControl=${onOff(Boolean(viby.fullControl))}, terse=${viby.terse === false ? "off" : "on"}, projectsFolder=${viby.projectsFolder || "~/Projects"}${viby.web ? `, web=${viby.web.on ? `on (search: ${viby.web.search}${viby.web.canSearch ? "" : ", unavailable with this planner: only fetch works"})` : viby.web.offline ? "off (Strict Offline Mode)" : "off"}` : ""}; available planners: ${planners || "none"}`,
     `- Voice & STT: ${voice.ready ? "ready" : "not ready"}, activeModel=${voice.activeModel || "none"} (setting: ${voice.pickedModel || "auto"}, language=${listens}, runtimes: ${runtimes}); installed STT models: [${installedModels}]${slim ? `; recommended STT: parakeet-tdt-0.6b-v3-int8 (inspect "voice" for all ${MODEL_CATALOG.length} models & ${VOICE_CATALOG.length} voices)` : `; downloadable STT catalog: [${catalogList}]`}`,
     `- Viby's voice & controls: talkBack=${onOff(voice.talkBack)}, talkOver=${voice.talkOver}, speaker=${voice.activeSpeaker || "none"} (setting: ${voice.pickedSpeaker || "auto"}, installed voices: [${installedVoices}]${slim ? "" : `; downloadable voices: [${voiceCatalogList}]`}),${voice.keys ? ` dictateKeys=${dictateKeysLabel(voice.keys)},` : ""}${slim ? "" : ` mouseButton=${voice.mouseButton}, sendButton=${voice.sendButton},`} desktopAgent=${voice.agent || "last"}`,
     `- App settings: defaultEngine=${app.defaultEngine || "none"}, shell=${app.defaultShell}, theme=${app.theme}${app.availableThemes?.length ? ` (themes: ${app.availableThemes.slice(0, themeLimit).join(", ")})` : ""}, language=${app.language},${slim ? "" : ` font="${app.terminalFontFamily}" ${app.terminalFontSize}px,`} terminalPassthrough=${onOff(Boolean(app.terminalPassthrough))}, zergMode=${onOff(Boolean(app.zergMode))}, notify=${onOff(app.notify)}, sounds=${soundsDetail},${slim ? "" : ` tray=${onOff(app.tray)} (closeToTray=${onOff(app.closeToTray)}${app.autostart !== undefined ? `, autostart=${onOff(app.autostart)}` : ""}),`} usage=${onOff(app.usage)}${app.poolUsage !== undefined ? `, poolUsage=${onOff(app.poolUsage)}` : ""}, planLimits=${onOff(app.planLimits)}, quotaAlerts=${onOff(app.quotaAlerts)}, activity=${app.activity}, checkUpdates=${onOff(app.checkUpdates)}, agentTalk=${talkDetail}, phone=${phoneDetail}, sync=${syncDetail}, keepRuns=${app.keepRuns.days || "forever"}d/${app.keepRuns.maxMb || "unlimited"}MB${railDetail}`,
@@ -284,13 +286,13 @@ export function formatSettingsRules(settings: PlanSettingsContext, options?: { s
       : []),
     ...(security
       ? [
-          `- Security & privacy: streamerMode=${onOff(security.privacyMode)} (privacyMode), secretScrubbing=${onOff(security.secretScrubbing)}, controlSocketPolicy=${security.controlSocketPolicy}, companionReadOnly=${onOff(security.companionReadOnly)}, companionPauseWhenLocked=${onOff(security.companionPauseWhenLocked)}, dockEphemeral=${onOff(security.dockEphemeral)}, dockLocalhostOnly=${onOff(security.dockLocalhostOnly)}, strictOffline=${onOff(security.strictOffline)}, protectedPaths=[${security.protectedPaths.join(", ") || "none"}]`,
+          `- Security & privacy: streamerMode=${onOff(security.privacyMode)} (privacyMode), secretScrubbing=${onOff(security.secretScrubbing)}, controlSocketPolicy=${security.controlSocketPolicy}, companionReadOnly=${onOff(security.companionReadOnly)}, companionPauseWhenLocked=${onOff(security.companionPauseWhenLocked)}, companionCodeExpires=${onOff(security.companionCodeExpires)}, dockEphemeral=${onOff(security.dockEphemeral)}, dockLocalhostOnly=${onOff(security.dockLocalhostOnly)}, strictOffline=${onOff(security.strictOffline)}, protectedPaths=[${security.protectedPaths.join(", ") || "none"}]`,
           slim
             ? `- App Lock & Step-Up: lockEnabled=${onOff(security.lockEnabled)}, stepUpAuth=${onOff(security.stepUpAuth)}`
             : `- App Lock & Step-Up: lockEnabled=${onOff(security.lockEnabled)}, lockOnLaunch=${onOff(security.lockOnLaunch)}, lockOnCloseToTray=${onOff(security.lockOnCloseToTray)}, lockOnSystemLock=${onOff(security.lockOnSystemLock)}, idleLockMinutes=${security.idleLockMinutes ? `${security.idleLockMinutes}m` : "off"}, systemAuthEnabled=${onOff(security.systemAuthEnabled)}, pauseRemoteWhenLocked=${onOff(security.pauseRemoteWhenLocked)}, redactNotificationsWhenLocked=${onOff(security.redactNotificationsWhenLocked)}, stepUpAuth=${onOff(security.stepUpAuth)}`,
         ]
       : []),
-    `- ${describeComputerGrants(viby.computer)}`,
+    `- ${describeComputerGrants(viby.computer, Boolean(viby.fullControl))}`,
     ...(slim ? ['  (Use an `inspect` step with prompt "settings" or "voice" for downloadable STT/voice catalogs, sounds/font/tray/lock details, and full themes.)'] : []),
   ];
 }
@@ -302,6 +304,7 @@ export function settingsFingerprint(settings: PlanSettingsContext | undefined): 
   return JSON.stringify([
     viby.planner,
     viby.mode,
+    Boolean(viby.fullControl),
     viby.terse !== false,
     viby.model,
     viby.effort,
@@ -543,11 +546,27 @@ export type SettingsAction =
       model?: string;
       effort?: string;
       mode?: OrchestratorMode;
+      /** Only `false` may be planned by Viby: enabling fullControl stays user-only in Settings → Viby. */
+      fullControl?: boolean;
       terse?: boolean;
       projectsFolder?: string;
       /** Web access on or off (Settings → Viby → Web access). */
       web?: boolean;
       webSearch?: VibyWebSearch;
+      summary: string;
+    }
+  | {
+      op: "computer-use-patch";
+      patch: {
+        on?: boolean;
+        app?: Partial<{ see: boolean; pointer: boolean; keys: boolean }>;
+        browser?: Partial<{ see: boolean; pointer: boolean; keys: boolean }>;
+        desktop?: Partial<{ see: boolean; pointer: boolean; keys: boolean }>;
+        pace?: ComputerUsePace;
+        pauseOnMouseMove?: boolean;
+        highlightActions?: boolean;
+      };
+      expands?: boolean;
       summary: string;
     }
   | {
@@ -899,8 +918,67 @@ export function resolveSettingsStep(
   const folderArg = (input.folder ?? "").trim();
   const opts = parseOptions(input.options);
 
-  // Computer use permissions stay user-only in Settings → Computer use: Viby can never grant or edit them.
-  if (/^(?:computeruse|computer|screenpermissions?|desktopcomputeruse|appcomputeruse|browsercomputeruse)/.test(key)) {
+  const fullControl = Boolean(context.settings?.viby?.fullControl);
+
+  // Computer use permissions stay user-only in Settings → Computer use unless the person opted into full Viby self-control.
+  const cuMatch = /^(?:computeruse|computer|screenpermissions?|desktopcomputeruse|appcomputeruse|browsercomputeruse)(.*)$/.exec(key);
+  if (cuMatch) {
+    if (!fullControl) {
+      return { action: null, issue: "prompt", asked: rawTarget || "computerUse" };
+    }
+    const sub = key.replace(/^(?:computeruse|computer|screenpermissions?)/, "");
+    if (/^(?:pace|speed)$/.test(sub)) {
+      const clean = squash(value);
+      const pace: ComputerUsePace | null =
+        clean === "fastest" || clean === "fast"
+          ? "fastest"
+          : clean === "balanced" || clean === "default" || clean === "normal"
+            ? "balanced"
+            : clean === "careful" || clean === "slow"
+              ? "careful"
+              : null;
+      if (!pace) return { action: null, issue: "prompt", asked: value || "computerUse.pace" };
+      const summary = `Computer use pace · ${pace}`;
+      return { action: { op: "computer-use-patch", patch: { pace }, expands: false, summary }, issue: null, asked: summary };
+    }
+    if (/^(?:pauseonmousemove|mousemoveoverride|humanoverride)$/.test(sub)) {
+      const flag = parseBool(value);
+      if (flag === null) return { action: null, issue: "prompt", asked: value || "computerUse.pauseOnMouseMove" };
+      const summary = `Pause on mouse move · ${flag ? "on" : "off"}`;
+      return { action: { op: "computer-use-patch", patch: { pauseOnMouseMove: flag }, expands: !flag, summary }, issue: null, asked: summary };
+    }
+    if (/^(?:highlightactions|highlights|actionhighlights)$/.test(sub)) {
+      const flag = parseBool(value);
+      if (flag === null) return { action: null, issue: "prompt", asked: value || "computerUse.highlightActions" };
+      const summary = `Highlight actions · ${flag ? "on" : "off"}`;
+      return { action: { op: "computer-use-patch", patch: { highlightActions: flag }, expands: false, summary }, issue: null, asked: summary };
+    }
+    const surfaceGrant = /^(app|browser|desktop)(?:computeruse)?(see|pointer|click|scroll|keys|type|keyboard)?$/.exec(sub);
+    if (surfaceGrant) {
+      const surface = surfaceGrant[1] as "app" | "browser" | "desktop";
+      const rawGrant = surfaceGrant[2];
+      const grantKey: "see" | "pointer" | "keys" | null = !rawGrant
+        ? null
+        : rawGrant === "see"
+          ? "see"
+          : rawGrant === "pointer" || rawGrant === "click" || rawGrant === "scroll"
+            ? "pointer"
+            : "keys";
+      const flag = parseBool(value) ?? (squash(value) === "all" ? true : squash(value) === "none" ? false : null);
+      if (flag === null) return { action: null, issue: "prompt", asked: value || rawTarget };
+      const part = grantKey ? { [grantKey]: flag } : { see: flag, pointer: flag, keys: flag };
+      const summary = `Computer use · ${surface}${grantKey ? `.${grantKey}` : ""} · ${flag ? "on" : "off"}`;
+      return { action: { op: "computer-use-patch", patch: { [surface]: part }, expands: flag, summary }, issue: null, asked: summary };
+    }
+    if (sub === "" || sub === "on" || sub === "enabled") {
+      const flag = parseBool(value) ?? (squash(value) === "all" ? true : squash(value) === "none" ? false : null);
+      if (flag === null) return { action: null, issue: "prompt", asked: value || "computerUse" };
+      const patch = squash(value) === "all"
+        ? { on: true, app: { see: true, pointer: true, keys: true }, browser: { see: true, pointer: true, keys: true }, desktop: { see: true, pointer: true, keys: true } }
+        : { on: flag };
+      const summary = `Computer use · ${squash(value) === "all" ? "all on" : flag ? "on" : "off"}`;
+      return { action: { op: "computer-use-patch", patch, expands: flag, summary }, issue: null, asked: summary };
+    }
     return { action: null, issue: "prompt", asked: rawTarget || "computerUse" };
   }
 
@@ -908,9 +986,25 @@ export function resolveSettingsStep(
   if (
     key === "security" ||
     /^(?:security)?(?:passcode|pin|passphrase|lockdown|safemode|keyring|auditlog)$/.test(key) ||
-    /^(?:companiontoken|phonetoken|pairingcode|companiondevices|paireddevices|pairedphones|companionscreen|phonescreen|remotescreen)$/.test(key)
+    /^(?:companiontoken|phonetoken|pairingcode|companiondevices|paireddevices|pairedphones)$/.test(key) ||
+    (!fullControl && /^(?:companionscreen|phonescreen|remotescreen)$/.test(key))
   ) {
     return { action: null, issue: "prompt", asked: rawTarget || "security" };
+  }
+
+  if (/^(?:companionscreen|phonescreen|remotescreen)$/.test(key)) {
+    const flag = parseBool(value);
+    if (flag === null) return { action: null, issue: "prompt", asked: value || "companion.screen" };
+    const summary = `Remote screen · ${flag ? "on" : "off"}`;
+    return { action: { op: "app-patch", patch: { companion: { screen: flag } }, networkOn: flag, summary }, issue: null, asked: summary };
+  }
+
+  // Viby can only turn full self-control off; turning it on always stays user-only in Settings → Viby.
+  if (/^(?:viby|vibey|maestro|orchestrator)?(?:fullcontrol|fullselfcontrol|selfcontrol)$/.test(key)) {
+    const flag = parseBool(value);
+    if (flag !== false) return { action: null, issue: "prompt", asked: rawTarget || "viby.fullControl" };
+    const summary = "Viby full self-control · off";
+    return { action: { op: "viby", fullControl: false, summary }, issue: null, asked: summary };
   }
 
   // 0. Security & privacy settings (approval/risk policy holds weakening/broad changes for Go;
@@ -958,6 +1052,14 @@ export function resolveSettingsStep(
     if (flag === null) return { action: null, issue: "prompt", asked: value || "companionPauseWhenLocked" };
     const summary = `Pause Phone while locked · ${flag ? "on" : "off"}`;
     return { action: { op: "security-patch", patch: { companionPauseWhenLocked: flag }, summary }, issue: null, asked: summary };
+  }
+
+  if (/^(?:companioncodeexpires|pairingcodeexpires|expiringcodes|expiringpairingcodes)$/.test(secKey)) {
+    if (!fullControl) return { action: null, issue: "prompt", asked: rawTarget || "companionCodeExpires" };
+    const flag = parseBool(value);
+    if (flag === null) return { action: null, issue: "prompt", asked: value || "companionCodeExpires" };
+    const summary = `Pairing codes expire after 5 minutes · ${flag ? "on" : "off"}`;
+    return { action: { op: "security-patch", patch: { companionCodeExpires: flag }, summary }, issue: null, asked: summary };
   }
 
   if (/^(?:dockephemeral|ephemeraldock|ephemeralbrowserdock)$/.test(secKey)) {
@@ -1238,13 +1340,13 @@ export function resolveSettingsStep(
     }
 
     if (effort) {
-      const targetEngineId = engine ?? context.settings?.viby.planner ?? "";
+      const targetEngineId = engine ?? context.settings?.viby?.planner ?? "";
       if (targetEngineId === LOCAL_ID) {
         return { action: null, issue: "effort", asked: effort };
       }
       const row = context.engines.find((e) => e.id === targetEngineId);
       if (row?.bin !== undefined) {
-        const levels = startEfforts({ ...row, bin: row.bin }, model ?? (engine === undefined ? context.settings?.viby.model : ""));
+        const levels = startEfforts({ ...row, bin: row.bin }, model ?? (engine === undefined ? context.settings?.viby?.model : ""));
         if (levels.length && !levels.includes(effort)) {
           return { action: null, issue: "effort", asked: effort };
         }

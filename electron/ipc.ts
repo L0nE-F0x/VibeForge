@@ -388,6 +388,7 @@ function handlers(ctx: MainContext, parts: IpcParts): Handlers {
     "chats.create": (input) => s().createChat(input),
     "chats.rename": (id, title) => s().renameChat(id, title),
     "chats.setEngine": (id, engine) => s().setChatEngine(id, engine),
+    "chats.setLaunchOptions": (id, agyOrchestrator) => s().setChatLaunchOptions(String(id ?? ""), agyOrchestrator ?? null),
     "chats.delete": (id) => s().deleteChat(id),
     "undo.delete": (token) => {
       const tok = String(token ?? "");
@@ -447,6 +448,7 @@ function handlers(ctx: MainContext, parts: IpcParts): Handlers {
       ctx.service?.orchestratorLooking(ctx.looking);
     },
     "orchestrator.stopThinking": () => s().orchestratorStopThinking(),
+    "orchestrator.abortRun": () => s().orchestratorAbortRun(),
     "orchestrator.models": (engineId) => s().orchestrator.modelChoices(String(engineId ?? "")),
     "orchestrator.clear": () => s().orchestratorClear(),
     "orchestrator.selectThread": (threadId) => s().orchestratorSelectThread(String(threadId ?? "")),

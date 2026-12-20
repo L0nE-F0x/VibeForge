@@ -46,7 +46,7 @@ export function defaultSettings(): Settings {
     keepRuns: { days: 0, maxMb: 0 },
     companion: defaultCompanion(),
     agentTalk: { on: true, maxMessages: DEFAULT_MAX_MESSAGES, reviewRounds: 1, lead: "", handOff: "ask", maxWorking: 3, maxHandOffs: 4, leadApplies: false },
-    orchestrator: { engine: "", mode: "go", model: "", projectsFolder: "", terse: true, web: { ...DEFAULT_VIBY_WEB } },
+    orchestrator: { engine: "", mode: "go", fullControl: false, model: "", projectsFolder: "", terse: true, web: { ...DEFAULT_VIBY_WEB } },
     local: {
       enabled: false,
       active: false,
@@ -63,6 +63,9 @@ export function defaultSettings(): Settings {
       app: { see: true, pointer: true, keys: true },
       browser: { see: true, pointer: true, keys: true },
       desktop: { see: true, pointer: false, keys: false },
+      pace: "balanced",
+      pauseOnMouseMove: true,
+      highlightActions: true,
     },
     sync: { enabled: false, name: "" },
     security: defaultSecuritySettings(),
@@ -257,7 +260,10 @@ function isLayoutNode(value: unknown, depth = 0): value is LayoutNode {
   const node = value as Record<string, unknown>;
   if (node.kind === "pane") {
     const launch = node.launch as Record<string, unknown> | undefined;
-    return typeof node.id === "string" && !!launch && (launch.type === "shell" || (launch.type === "engine" && typeof launch.engineId === "string"));
+    if (typeof node.id !== "string" || !launch) return false;
+    if (launch.type === "shell") return true;
+    if (launch.type !== "engine" || typeof launch.engineId !== "string") return false;
+    return launch.agyOrchestrator === undefined || (typeof launch.agyOrchestrator === "object" && launch.agyOrchestrator !== null);
   }
   if (node.kind === "split") {
     return (
@@ -354,6 +360,7 @@ export class Config {
         return {
           engine: str(raw.orchestrator?.engine).trim() || defaults.orchestrator.engine,
           mode,
+          fullControl: bool(raw.orchestrator?.fullControl, defaults.orchestrator.fullControl ?? false),
           model: cleanModel(str(raw.orchestrator?.model)),
           projectsFolder: str(raw.orchestrator?.projectsFolder).trim().slice(0, 500),
           terse: bool(raw.orchestrator?.terse, defaults.orchestrator.terse ?? true),
@@ -368,11 +375,15 @@ export class Config {
           return { see: bool(g.see, fallback.see), pointer: bool(g.pointer, fallback.pointer), keys: bool(g.keys, fallback.keys) };
         };
         const cu = raw.computerUse;
+        const pace = cu?.pace === "fastest" || cu?.pace === "careful" ? cu.pace : "balanced";
         return {
           on: bool(cu?.on, defaults.computerUse.on),
           app: grant(cu?.app, defaults.computerUse.app),
           browser: grant(cu?.browser, defaults.computerUse.browser),
           desktop: grant(cu?.desktop, defaults.computerUse.desktop),
+          pace,
+          pauseOnMouseMove: bool(cu?.pauseOnMouseMove, defaults.computerUse.pauseOnMouseMove ?? true),
+          highlightActions: bool(cu?.highlightActions, defaults.computerUse.highlightActions ?? true),
         };
       })(),
       sync: {

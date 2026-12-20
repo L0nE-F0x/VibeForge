@@ -604,6 +604,9 @@ export class SecurityController {
       changes.push(`protectedPaths(${next.security.protectedPaths.length})`);
     }
     if (prev.orchestrator.mode !== next.orchestrator.mode) changes.push(`viby=${next.orchestrator.mode}`);
+    if (Boolean(prev.orchestrator.fullControl) !== Boolean(next.orchestrator.fullControl)) {
+      changes.push(`vibyFullControl=${Boolean(next.orchestrator.fullControl)}`);
+    }
     if (prev.orchestrator.web?.on !== next.orchestrator.web?.on || prev.orchestrator.web?.search !== next.orchestrator.web?.search) {
       changes.push(`vibyWeb=${next.orchestrator.web?.on ? (next.orchestrator.web?.search ?? "planner") : "off"}`);
     }
@@ -662,6 +665,7 @@ export class SecurityController {
           orchestrator: {
             ...current.orchestrator,
             mode: "plan",
+            fullControl: false,
             ...(current.orchestrator.web ? { web: { ...current.orchestrator.web, on: false } } : {}),
           },
           computerUse: {

@@ -4,7 +4,7 @@ import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import type { WebContents } from "electron";
-import { pointerDisplay, tryWaylandPointer, type PointerOp } from "./wayland-pointer.js";
+import { closeWaylandPointerPools, pointerDisplay, tryPooledWaylandPointer, type PointerOp } from "./wayland-pointer.js";
 import { closeDesktopOcr, DesktopOcr } from "./desktop-ocr.js";
 import {
   appendComputerHint,
@@ -14,8 +14,12 @@ import {
   buildHyprFallbackFocusSelector,
   buildHyprFocusSelector,
   buildHyprKeyStateRequest,
+  cropPpmRegion,
   FRAME_CHANGED_PIXELS,
+  formatFrameChange,
   frameChange,
+  frameChangeRegion,
+  HumanOverrideError,
   SAW_ON_SCREEN,
   buildWtypeArgs,
   buildYdotoolKeyArgs,
@@ -33,8 +37,10 @@ import {
   parseHyprConfigProvider,
   parseHyprctlActiveWindow,
   parseHyprctlClients,
+  parseHyprctlCursorPos,
   parseHyprctlMonitors,
   parseHyprWorkspaceShortcut,
+  parseZoomRegion,
   screenshotToLogicalCoords,
   UINPUT_HELPER_SCRIPT,
   UINPUT_POOLED_HELPER_SCRIPT,
@@ -49,6 +55,7 @@ import {
 } from "../src/core/computer-use.js";
 import {
   ocrLabels,
+  ppmToPng,
   preprocessPpmForOcr,
   readPngDimensions,
   scaleVisibleLabels,
@@ -75,6 +82,7 @@ import {
   OFF_LIMITS_MESSAGE,
   validateKeyCombo,
   type ComputerSurface,
+  type ComputerUsePace,
 } from "../src/shared/computer-use.js";
 import { parseOptions } from "../src/shared/orchestrator-actions.js";
 import type { AuditEvent } from "../src/shared/security.js";
@@ -91,6 +99,7 @@ export interface NativeImageLike {
   toPNG(): Buffer;
   toJPEG?(quality: number): Buffer;
   resize?(options: { width?: number; height?: number; quality?: "good" | "better" | "best" }): NativeImageLike;
+  crop?(rect: { x: number; y: number; width: number; height: number }): NativeImageLike;
   getSize(): { width: number; height: number };
 }
 
@@ -137,6 +146,10 @@ export interface ComputerDriverOptions {
   env?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
   uinputWritable?: () => boolean;
+  allowOwnControls?: () => boolean;
+  pauseOnMouseMove?: () => boolean;
+  highlightActions?: () => boolean;
+  actionPace?: () => ComputerUsePace;
 }
 
 const OCR_LANGUAGES: Record<string, string> = {
@@ -444,6 +457,7 @@ export function closeUinputPools(): void {
 export function purgeComputerCaptures(dataRoot: string): void {
   closeDesktopOcr();
   closeUinputPools();
+  closeWaylandPointerPools();
   const dir = captureDir(dataRoot);
   try {
     if (!fs.existsSync(dir)) return;
@@ -1083,9 +1097,38 @@ export class AppUiDriver {
     };
   }
 
-  /** The control-finding script for a surface: on VibeForge's own window it marks the off-limits ones. */
+  private ownAllowed(): boolean {
+    return Boolean(this.opts.allowOwnControls?.());
+  }
+
+  private paceScale(): number {
+    const pace = this.opts.actionPace?.() ?? "balanced";
+    return pace === "fastest" ? 0.5 : pace === "careful" ? 1.75 : 1;
+  }
+
+  /** Non-intrusive fixed highlight ring + pill inside the target webContents, auto-removed in 700ms. */
+  private highlightAt(wc: WebContentsLike, x: number, y: number, label: string): void {
+    if (!this.opts.highlightActions?.()) return;
+    const safeX = Math.round(x);
+    const safeY = Math.round(y);
+    const safeLabel = JSON.stringify(label.slice(0, 40));
+    const script = `(() => {
+      const host = document.createElement("div");
+      host.style.cssText = "position:fixed;left:${safeX}px;top:${safeY}px;width:28px;height:28px;margin:-14px 0 0 -14px;border:2px solid var(--accent,#7aa2f7);border-radius:999px;background:color-mix(in srgb,var(--accent,#7aa2f7) 18%,transparent);box-shadow:0 0 0 4px color-mix(in srgb,var(--accent,#7aa2f7) 22%,transparent);pointer-events:none;z-index:2147483647;transition:opacity 240ms ease,transform 240ms ease;";
+      const pill = document.createElement("span");
+      pill.textContent = ${safeLabel};
+      pill.style.cssText = "position:absolute;left:50%;top:-24px;transform:translateX(-50%);padding:1px 6px;border-radius:999px;background:#111827cc;color:#fff;font:600 10px/1.4 system-ui,sans-serif;white-space:nowrap;pointer-events:none;";
+      host.appendChild(pill);
+      (document.body || document.documentElement).appendChild(host);
+      setTimeout(() => { host.style.opacity = "0"; host.style.transform = "scale(1.35)"; }, 460);
+      setTimeout(() => host.remove(), 720);
+    })()`;
+    void wc.executeJavaScript(script).catch(() => undefined);
+  }
+
+  /** The control-finding script for a surface: on VibeForge's own window it marks the off-limits ones unless full self-control is on. */
   private findScript(surface: "app" | "browser", near?: string): string {
-    if (surface === "app") return findControlsScript(near, APP_OFF_LIMITS_SELECTOR);
+    if (surface === "app" && !this.ownAllowed()) return findControlsScript(near, APP_OFF_LIMITS_SELECTOR);
     return near ? findControlsScript(near) : DOM_FIND_CONTROLS_SCRIPT;
   }
 
@@ -1116,7 +1159,7 @@ export class AppUiDriver {
   ): Promise<{ x: number; y: number } | null> {
     const targetId = computerTargetId(target);
     const parsedLabel = parseComputerLabel(target, options);
-    const guard = press && surface === "app";
+    const guard = press && surface === "app" && !this.ownAllowed();
     if (targetId !== null || parsedLabel) {
       const url = wc.getURL?.();
       const frame = this.frames.get(surface);
@@ -1159,7 +1202,7 @@ export class AppUiDriver {
    * nothing is sent. Not knowing is null here: the same check runs again when the step does.
    */
   async refuses(req: ComputerActionRequest): Promise<string | null> {
-    if (req.surface !== "app" || !computerActionPresses(req.action)) return null;
+    if (this.ownAllowed() || req.surface !== "app" || !computerActionPresses(req.action)) return null;
     const wc = this.opts.getAppWebContents();
     if (!wc || wc.isDestroyed?.()) return null;
     try {
@@ -1183,12 +1226,13 @@ export class AppUiDriver {
     }
   }
 
-  async screenshot(surface: "app" | "browser"): Promise<ScreenshotResult> {
+  async screenshot(surface: "app" | "browser", opts: { region?: string } = {}): Promise<ScreenshotResult> {
     const wc = this.targetContents(surface);
     const url = wc.getURL?.();
+    const snapScript = surface === "app" && !this.ownAllowed() ? APP_SNAPSHOT_SCRIPT : DOM_SNAPSHOT_SCRIPT;
     const [img, dom] = await Promise.all([
       wc.capturePage(),
-      wc.executeJavaScript<DomSnapshot>(surface === "app" ? APP_SNAPSHOT_SCRIPT : DOM_SNAPSHOT_SCRIPT).catch(() => null),
+      wc.executeJavaScript<DomSnapshot>(snapScript).catch(() => null),
     ]);
     if (img.isEmpty()) throw new Error("That view is not open right now.");
     if (this.targetContents(surface) !== wc || wc.getURL?.() !== url) throw new Error("That view is not open right now.");
@@ -1197,14 +1241,26 @@ export class AppUiDriver {
     const rawSize = img.getSize();
     const logicalWidth = dom?.vw && dom.vw > 0 ? dom.vw : rawSize.width;
     const logicalHeight = dom?.vh && dom.vh > 0 ? dom.vh : rawSize.height;
+    const cropCss = opts.region ? parseZoomRegion(opts.region, logicalWidth, logicalHeight) : null;
 
     let plannerImg = img;
-    const longEdge = Math.max(rawSize.width, rawSize.height);
-    if (longEdge > PLANNER_MAX_EDGE && typeof img.resize === "function") {
+    if (cropCss && typeof img.crop === "function") {
+      const sx = rawSize.width / logicalWidth;
+      const sy = rawSize.height / logicalHeight;
+      plannerImg = img.crop({
+        x: Math.max(0, Math.round(cropCss.x * sx)),
+        y: Math.max(0, Math.round(cropCss.y * sy)),
+        width: Math.max(1, Math.min(rawSize.width - Math.round(cropCss.x * sx), Math.round(cropCss.width * sx))),
+        height: Math.max(1, Math.min(rawSize.height - Math.round(cropCss.y * sy), Math.round(cropCss.height * sy))),
+      });
+    }
+    const croppedSize = plannerImg.getSize();
+    const longEdge = Math.max(croppedSize.width, croppedSize.height);
+    if (longEdge > PLANNER_MAX_EDGE && typeof plannerImg.resize === "function") {
       const ratio = PLANNER_MAX_EDGE / longEdge;
-      plannerImg = img.resize({
-        width: Math.max(1, Math.round(rawSize.width * ratio)),
-        height: Math.max(1, Math.round(rawSize.height * ratio)),
+      plannerImg = plannerImg.resize({
+        width: Math.max(1, Math.round(croppedSize.width * ratio)),
+        height: Math.max(1, Math.round(croppedSize.height * ratio)),
         quality: "better",
       });
     }
@@ -1216,23 +1272,35 @@ export class AppUiDriver {
     const outPath = saveCaptureFile(this.opts.dataRoot, imageBuf, ext);
 
     const elements = new Map<number, IndexedElement>();
-    const items = dom?.items ?? [];
+    const rawItems = dom?.items ?? [];
+    const items = cropCss
+      ? rawItems.filter((it) => it.x >= cropCss.x && it.y >= cropCss.y && it.x <= cropCss.x + cropCss.width && it.y <= cropCss.y + cropCss.height)
+      : rawItems;
     for (let i = 0; i < items.length && i < 100; i += 1) {
       const it = items[i];
       const id = i + 1;
       elements.set(id, { id, label: it.label, x: it.x, y: it.y, w: it.w, h: it.h, tag: it.tag, role: it.role, inputType: it.inputType, ...(it.offLimits ? { offLimits: true } : {}) });
     }
-    this.frames.set(surface, {
-      url,
-      imageWidth: plannerSize.width,
-      imageHeight: plannerSize.height,
-      logicalWidth,
-      logicalHeight,
-      elements,
-    });
+    if (!cropCss) {
+      this.frames.set(surface, {
+        url,
+        imageWidth: plannerSize.width,
+        imageHeight: plannerSize.height,
+        logicalWidth,
+        logicalHeight,
+        elements,
+      });
+    } else {
+      const prev = this.frames.get(surface);
+      if (prev && prev.url === url) {
+        prev.elements = elements;
+      } else {
+        this.frames.set(surface, { url, imageWidth: rawSize.width, imageHeight: rawSize.height, logicalWidth, logicalHeight, elements });
+      }
+    }
 
     const lines = [
-      `Surface: ${surface} (${plannerSize.width}x${plannerSize.height}${plannerSize.width !== logicalWidth || plannerSize.height !== logicalHeight ? ` px / ${logicalWidth}x${logicalHeight} CSS` : ""})`,
+      `Surface: ${surface} (${plannerSize.width}x${plannerSize.height}${cropCss ? ` zoomed ${cropCss.x},${cropCss.y} ${cropCss.width}x${cropCss.height} CSS` : plannerSize.width !== logicalWidth || plannerSize.height !== logicalHeight ? ` px / ${logicalWidth}x${logicalHeight} CSS` : ""})`,
       `Saved screenshot: ${outPath}`,
     ];
     if (dom) {
@@ -1253,7 +1321,9 @@ export class AppUiDriver {
       rawHeight: rawSize.height,
       mediaType,
       surface,
-      summary: `Captured ${surface} (${plannerSize.width}x${plannerSize.height})`,
+      summary: cropCss
+        ? `Zoomed ${surface} region (${cropCss.width}x${cropCss.height} @ ${cropCss.x},${cropCss.y})`
+        : `Captured ${surface} (${plannerSize.width}x${plannerSize.height})`,
       details: lines.join("\n"),
     };
   }
@@ -1261,10 +1331,49 @@ export class AppUiDriver {
   async act(req: ComputerActionRequest, checkInput?: () => void): Promise<string> {
     if (req.surface !== "app" && req.surface !== "browser") throw new Error("Unsupported action.");
     if (req.action === "screenshot") return (await this.screenshot(req.surface)).summary;
+    if (req.action === "zoom") {
+      const region = (parseOptions(req.options).str("region") || req.prompt || req.target || "center").trim();
+      return (await this.screenshot(req.surface, { region })).summary;
+    }
     if (req.action === "wait") {
       const ms = parseComputerWaitMs(req.prompt || req.target) ?? 500;
       await new Promise((resolve) => setTimeout(resolve, ms));
       return `Waited ${ms}ms.`;
+    }
+    if (req.action === "wait-for") {
+      const wcWait = this.targetContents(req.surface);
+      const opts = parseOptions(req.options);
+      const cond = (req.prompt || opts.str("condition") || opts.str("for") || req.target || "").trim();
+      const timeoutMs = Math.max(100, Math.min(15_000, opts.num("timeout") ?? 5_000));
+      const deadline = Date.now() + timeoutMs;
+      if (/^change$/i.test(cond)) {
+        const baseline = (await wcWait.capturePage()).toPNG();
+        while (Date.now() < deadline) {
+          checkInput?.();
+          await new Promise((resolve) => setTimeout(resolve, 100));
+          checkInput?.();
+          const next = (await wcWait.capturePage()).toPNG();
+          if (!next.equals(baseline)) return `Observed change in ${req.surface}.`;
+        }
+        throw new Error(`Timed out waiting for change in ${req.surface} after ${timeoutMs}ms.`);
+      }
+      const labelMatch = /^label:\s*(.+)$/i.exec(cond);
+      if (labelMatch) {
+        const wanted = labelMatch[1].trim();
+        while (Date.now() < deadline) {
+          checkInput?.();
+          const dom = await wcWait.executeJavaScript<DomSnapshot>(this.findScript(req.surface));
+          try {
+            const hit = uniqueLabel(dom.items, wanted);
+            return `Found "${hit.label}" at (${hit.x}, ${hit.y}).`;
+          } catch {
+            /* keep polling until timeout */
+          }
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        throw new Error(`Timed out waiting for "${wanted}" in ${req.surface} after ${timeoutMs}ms.`);
+      }
+      throw new Error("Unsupported action.");
     }
     const wc = this.targetContents(req.surface);
     const seen = this.views.get(req.surface);
@@ -1276,6 +1385,7 @@ export class AppUiDriver {
       const coords = await this.resolveTargetPoint(wc, req.surface, req.target, req.prompt, req.options, checkInput, req.action !== "move");
       if (!coords) throw new Error("Unsupported action.");
       checkInput?.();
+      this.highlightAt(wc, coords.x, coords.y, req.action);
       wc.sendInputEvent({ type: "mouseMove", x: coords.x, y: coords.y });
       if (req.action !== "move") {
         const button = req.action === "right-click" ? "right" : "left";
@@ -1291,13 +1401,14 @@ export class AppUiDriver {
       if (!drag) throw new Error("Unsupported action.");
       const from = this.mapPlannerCoords(req.surface, { x: drag.fromX, y: drag.fromY }, req.options);
       const to = this.mapPlannerCoords(req.surface, { x: drag.toX, y: drag.toY }, req.options);
-      if (req.surface === "app") {
+      if (req.surface === "app" && !this.ownAllowed()) {
         await this.refuseOffLimitsAt(wc, from);
         await this.refuseOffLimitsAt(wc, to);
         checkInput?.();
       }
+      this.highlightAt(wc, from.x, from.y, "drag");
       const points = interpolateDragPoints(from, to, 8);
-      const stepDelay = this.opts.dragStepDelayMs ?? 8;
+      const stepDelay = this.opts.dragStepDelayMs ?? Math.round(8 * this.paceScale());
       wc.sendInputEvent({ type: "mouseMove", x: from.x, y: from.y });
       wc.sendInputEvent({ type: "mouseDown", x: from.x, y: from.y, button: "left", clickCount: 1 });
       try {
@@ -1309,6 +1420,7 @@ export class AppUiDriver {
       } finally {
         wc.sendInputEvent({ type: "mouseUp", x: to.x, y: to.y, button: "left", clickCount: 1 });
       }
+      this.highlightAt(wc, to.x, to.y, "drop");
       return describeComputerStep(req);
     }
     if (req.action === "scroll") {
@@ -1336,6 +1448,27 @@ export class AppUiDriver {
       const px = scroll.amount * 80;
       const deltaY = scroll.direction === "up" ? px : scroll.direction === "down" ? -px : 0;
       const deltaX = scroll.direction === "left" ? px : scroll.direction === "right" ? -px : 0;
+      const opts = parseOptions(req.options);
+      const untilRaw = opts.str("until") ?? "";
+      const untilLabel = /^label:\s*(.+)$/i.exec(untilRaw)?.[1]?.trim() ?? "";
+      if (untilLabel) {
+        const maxTicks = Math.max(1, Math.min(20, Math.round(opts.num("maxTicks") ?? 8)));
+        const waitMs = Math.round(140 * this.paceScale());
+        for (let tick = 0; tick <= maxTicks; tick += 1) {
+          checkInput?.();
+          const dom = await wc.executeJavaScript<DomSnapshot>(this.findScript(req.surface));
+          try {
+            const hit = uniqueLabel(dom.items, untilLabel);
+            return `Scrolled until "${hit.label}" appeared at (${hit.x}, ${hit.y}).`;
+          } catch {
+            /* keep scrolling */
+          }
+          if (tick === maxTicks) break;
+          wc.sendInputEvent({ type: "mouseWheel", x: coords.x, y: coords.y, deltaX, deltaY });
+          await new Promise((resolve) => setTimeout(resolve, waitMs));
+        }
+        throw new Error(`Scrolled ${maxTicks} times without finding "${untilLabel}".`);
+      }
       wc.sendInputEvent({ type: "mouseWheel", x: coords.x, y: coords.y, deltaX, deltaY });
       return describeComputerStep(req);
     }
@@ -1344,13 +1477,14 @@ export class AppUiDriver {
       if (req.target) {
         const focusPt = await this.resolveTargetPoint(wc, req.surface, req.target, "", req.options, checkInput, true);
         if (focusPt) {
+          this.highlightAt(wc, focusPt.x, focusPt.y, "type");
           wc.sendInputEvent({ type: "mouseMove", x: focusPt.x, y: focusPt.y });
           wc.sendInputEvent({ type: "mouseDown", x: focusPt.x, y: focusPt.y, button: "left", clickCount: 1 });
           wc.sendInputEvent({ type: "mouseUp", x: focusPt.x, y: focusPt.y, button: "left", clickCount: 1 });
         }
       }
-      // Where the keys would land, looked at after any click: never a terminal, Viby's own box or a dialog.
-      if (req.surface === "app") {
+      // Where the keys would land, looked at after any click: never a terminal, Viby's own box or a dialog (unless full self-control is on).
+      if (req.surface === "app" && !this.ownAllowed()) {
         await this.refuseOffLimitsFocus(wc);
         checkInput?.();
       }
@@ -1379,7 +1513,7 @@ export class AppUiDriver {
     if (req.action === "key") {
       const combo = validateKeyCombo(req.prompt || req.target);
       if (!combo) throw new Error("Unsupported action.");
-      if (req.surface === "app") {
+      if (req.surface === "app" && !this.ownAllowed()) {
         await this.refuseOffLimitsFocus(wc);
         checkInput?.();
       }
@@ -1439,6 +1573,7 @@ export class HyprlandWaylandDriver implements ComputerUseDriver {
   private hyprMode: HyprConfigProvider | null = null;
   private focusedAddress?: string;
   private frame?: HyprFrame;
+  private lastCommandedCursor?: { x: number; y: number };
   // A text lookup pins follow-up input, but does not scope the next screenshot.
   private lastLabelAddress?: string;
   private readonly ocr = new FrameOcr();
@@ -1603,6 +1738,75 @@ export class HyprlandWaylandDriver implements ComputerUseDriver {
     return active && { x: active.x, y: active.y, scale: active.scale, frame };
   }
 
+  private paceScale(): number {
+    const pace = this.opts.actionPace?.() ?? "balanced";
+    return pace === "fastest" ? 0.5 : pace === "careful" ? 1.75 : 1;
+  }
+
+  private async cursorPos(hyprctl: string | null): Promise<{ x: number; y: number } | null> {
+    if (!hyprctl && !this.hyprSockPath()) return null;
+    const raw = await this.hyprQuery(hyprctl, "j/cursorpos", ["-j", "cursorpos"]);
+    return raw ? parseHyprctlCursorPos(raw) : null;
+  }
+
+  /** Throws `HumanOverrideError` immediately if physical pointer moved >35px from our last commanded position. */
+  private async checkHumanOverride(hyprctl: string | null): Promise<void> {
+    if (!this.opts.pauseOnMouseMove?.() || !this.lastCommandedCursor) return;
+    const pos = await this.cursorPos(hyprctl);
+    if (!pos) return;
+    if (Math.hypot(pos.x - this.lastCommandedCursor.x, pos.y - this.lastCommandedCursor.y) > 35) {
+      throw new HumanOverrideError();
+    }
+  }
+
+  private async switchWorkspaceInternal(hyprctl: string, ws: string, checkInput?: () => void): Promise<string> {
+    checkInput?.();
+    await this.hyprDispatch(hyprctl, { kind: "workspace", workspace: ws });
+    this.focusedAddress = undefined;
+    this.lastLabelAddress = undefined;
+    this.frame = undefined;
+    // Said only once Hyprland shows it: a key that follows goes to that workspace's window.
+    for (const ms of [0, 30, 80, 150, 300]) {
+      if (ms) await new Promise((resolve) => setTimeout(resolve, ms));
+      const active = (await this.listMonitors(hyprctl)).find((m) => m.focused);
+      if (active?.workspace === ws) return `Switched to workspace ${ws}.`;
+      checkInput?.();
+    }
+    return `Requested workspace ${ws}. I couldn’t verify the switch.`;
+  }
+
+  /**
+   * Fast clipboard auto-paste via `wl-copy` + `Ctrl+Shift+v` (terminals) or `Ctrl+v`, restoring
+   * the previous clipboard afterward. Returns `false` if `wl-copy` is unavailable or fails before pasting.
+   */
+  private async pasteText(text: string, hyprctl: string | null, checkInput?: () => void): Promise<boolean> {
+    const wlCopy = this.bin("wl-copy");
+    if (!wlCopy) return false;
+    const wlPaste = this.bin("wl-paste");
+    const expected = this.focusedAddress ?? this.lastLabelAddress ?? this.frame?.window?.address;
+    if (expected) await this.verifyFocus(expected);
+    checkInput?.();
+    const prevClip = wlPaste ? await this.exec(wlPaste, ["--no-newline"]).then((r) => r.stdout, () => null) : null;
+    try {
+      await this.exec(wlCopy, [], { input: text });
+    } catch {
+      return false;
+    }
+    try {
+      const active = await this.activeWindow(hyprctl).catch(() => null);
+      const isTerminal = /(?:ghostty|kitty|alacritty|foot|wezterm|konsole|gnome-terminal|xterm|tmux|tilix|st)/i.test(active?.class ?? "");
+      await this.keyboardOp("key", isTerminal ? "Ctrl+Shift+v" : "Ctrl+v", checkInput);
+      await new Promise((resolve) => setTimeout(resolve, Math.round(80 * this.paceScale())));
+    } finally {
+      if (prevClip !== null && prevClip.length > 0) {
+        await this.exec(wlCopy, [], { input: prevClip }).catch(() => undefined);
+      } else {
+        await this.exec(wlCopy, ["--clear"]).catch(() => undefined);
+      }
+    }
+    return true;
+  }
+
   /** Moving the pointer can itself change focus. Check the destination before pressing a button. */
   private async positionPointer(
     hyprctl: string,
@@ -1612,6 +1816,7 @@ export class HyprlandWaylandDriver implements ComputerUseDriver {
   ): Promise<void> {
     checkInput?.();
     await this.hyprDispatch(hyprctl, { kind: "movecursor", ...point });
+    this.lastCommandedCursor = { x: Math.round(point.x), y: Math.round(point.y) };
     const crop = origin?.frame?.window;
     const address = this.focusedAddress ?? crop?.address ?? (origin ? (this.lastLabelAddress ?? this.frame?.window?.address) : undefined);
     if (address) {
@@ -1705,19 +1910,20 @@ export class HyprlandWaylandDriver implements ComputerUseDriver {
     return parseHyprctlClients(stdout || "[]");
   }
 
-  async screenshot(opts: { surface?: ComputerSurface; target?: string; read?: boolean } = {}): Promise<ScreenshotResult> {
+  async screenshot(opts: { surface?: ComputerSurface; target?: string; read?: boolean; region?: string } = {}): Promise<ScreenshotResult> {
     const surface = opts.surface ?? "desktop";
-    if (surface === "app" || surface === "browser") return this.appUi.screenshot(surface);
-    return this.captureDesktop(opts.target || this.focusedAddress, false, undefined, opts.read !== false);
+    if (surface === "app" || surface === "browser") return this.appUi.screenshot(surface, opts.region ? { region: opts.region } : undefined);
+    return this.captureDesktop(opts.target || this.focusedAddress, false, undefined, opts.read !== false, opts.region);
   }
 
-  private captureDesktop(target?: string, locate?: false, checkInput?: () => void, readText?: boolean): Promise<ScreenshotResult>;
-  private captureDesktop(target: string | undefined, locate: true, checkInput?: () => void): Promise<{ frame: HyprFrame; labels: VisibleLabel[] }>;
+  private captureDesktop(target?: string, locate?: false, checkInput?: () => void, readText?: boolean, region?: string): Promise<ScreenshotResult>;
+  private captureDesktop(target: string | undefined, locate: true, checkInput?: () => void, readText?: boolean, region?: string): Promise<{ frame: HyprFrame; labels: VisibleLabel[] }>;
   private async captureDesktop(
     target?: string,
     locate = false,
     checkInput?: () => void,
     readText = true,
+    region?: string,
   ): Promise<ScreenshotResult | { frame: HyprFrame; labels: VisibleLabel[] }> {
     const grim = this.bin("grim");
     const hyprctl = this.bin("hyprctl");
@@ -1802,9 +2008,43 @@ export class HyprlandWaylandDriver implements ComputerUseDriver {
 
     // Fast zero-disk PPM stdin pipeline for `locate` when buffer execution is available.
     let usedPpmFastPath = false;
+    let zoomRect: { x: number; y: number; width: number; height: number } | null = null;
     const locale = this.opts.language?.();
     const execBuf = this.execBuf;
-    if (locate && tess && execBuf) {
+    const wantCursor = !locate && (Boolean(this.hyprSockPath()) || Boolean(region) || Boolean(this.opts.pauseOnMouseMove?.()));
+    const cursor = wantCursor ? await this.cursorPos(hyprctl) : null;
+    if (!locate && region && execBuf) {
+      const ppmArgs = [...geomArgs, "-t", "ppm", "-"];
+      checkInput?.();
+      const ppm = await execBuf(grim, ppmArgs).catch(() => null);
+      const pre = ppm ? preprocessPpmForOcr(ppm.stdout) : null;
+      const wanted = pre ? parseZoomRegion(region, pre.rawWidth, pre.rawHeight) : null;
+      const cropped = ppm && wanted ? cropPpmRegion(ppm.stdout, wanted) : null;
+      if (pre && cropped) {
+        usedPpmFastPath = true;
+        zoomRect = cropped.region;
+        rawWidth = pre.rawWidth;
+        rawHeight = pre.rawHeight;
+        plannerWidth = cropped.region.width;
+        plannerHeight = cropped.region.height;
+        const worker = tess === "/usr/bin/tesseract" ? this.sharedPool.ocr : null;
+        if (tess && readText) {
+          const languages = await resolveOcrLanguages(this.exec, tess, locale);
+          worker?.prepare(languages);
+          const ocrOut = await readVisibleTextFromPpm(execBuf, tess, cropped.ppm, languages, worker, checkInput);
+          if (ocrOut) {
+            labels = ocrOut.labels.map((item) => ({
+              ...item,
+              x: item.x + cropped.region.x,
+              y: item.y + cropped.region.y,
+            }));
+          }
+        }
+        const pngBuf = ppmToPng(cropped.ppm);
+        if (pngBuf) outPath = saveCaptureFile(this.opts.dataRoot, pngBuf, ".png");
+      }
+    }
+    if (!usedPpmFastPath && locate && tess && execBuf) {
       const ppmArgs = [...geomArgs, "-t", "ppm", "-"];
       checkInput?.();
       const worker = tess === "/usr/bin/tesseract" ? this.sharedPool.ocr : null;
@@ -1916,13 +2156,14 @@ export class HyprlandWaylandDriver implements ComputerUseDriver {
     const plannerScaleX = rawWidth && plannerWidth ? plannerWidth / rawWidth : 1;
     const plannerScaleY = rawHeight && plannerHeight ? plannerHeight / rawHeight : 1;
     const ocrLines = labels.slice(0, 100).map((item, idx) => {
-      const px = Math.round(item.x * plannerScaleX);
-      const py = Math.round(item.y * plannerScaleY);
+      const px = zoomRect ? Math.round(item.x - zoomRect.x) : Math.round(item.x * plannerScaleX);
+      const py = zoomRect ? Math.round(item.y - zoomRect.y) : Math.round(item.y * plannerScaleY);
       return `[#${idx + 1}] (${px},${py}) ${JSON.stringify(item.label)}`;
     });
     const ocrText = ocrLines.join("\n").slice(0, 3000);
     const details = [
-      `Surface: desktop (Hyprland${targetWin ? ` — window "${targetWin.title}" [${targetWin.class}]` : ""})`,
+      `Surface: desktop (Hyprland${targetWin ? ` — window "${targetWin.title}" [${targetWin.class}]` : ""}${zoomRect ? ` — zoom ${zoomRect.x},${zoomRect.y} ${zoomRect.width}x${zoomRect.height}` : ""})`,
+      ...(cursor ? [`Cursor: (${cursor.x}, ${cursor.y})`] : []),
       ...(elsewhere && cropWin
         ? [`This window is on workspace ${cropWin.workspace}, not on screen. A key step can press keys in it without switching; focus it before clicking.`]
         : []),
@@ -1967,7 +2208,11 @@ export class HyprlandWaylandDriver implements ComputerUseDriver {
       rawHeight,
       mediaType,
       surface: "desktop",
-      summary: targetWin ? `Captured window "${targetWin.title}"` : `Captured desktop screen (${windows.length} window${windows.length === 1 ? "" : "s"})`,
+      summary: zoomRect
+        ? `Zoomed desktop region (${zoomRect.width}x${zoomRect.height} @ ${zoomRect.x},${zoomRect.y})`
+        : targetWin
+          ? `Captured window "${targetWin.title}"`
+          : `Captured desktop screen (${windows.length} window${windows.length === 1 ? "" : "s"})`,
       details,
     };
   }
@@ -1975,7 +2220,7 @@ export class HyprlandWaylandDriver implements ComputerUseDriver {
   private async pointerOp(op: PointerOp, position: () => Promise<void>, checkInput?: () => void, arg?: number): Promise<void> {
     checkInput?.();
     const display = this.pointerDisplay();
-    if (display && await tryWaylandPointer(display, position, checkInput, op, arg)) return;
+    if (display && await tryPooledWaylandPointer(display, position, checkInput, op, arg)) return;
     await position();
     checkInput?.();
     const py = this.bin("python3");
@@ -2143,14 +2388,16 @@ export class HyprlandWaylandDriver implements ComputerUseDriver {
   private async sawChange(watch: WindowWatch): Promise<string> {
     if (watch === "moving") return ` ${SAW_ON_SCREEN.moving}`;
     if (!watch) return "";
+    const scale = this.paceScale();
     let waited = 0;
-    for (const at of WATCH_AFTER_MS) {
+    for (const rawAt of WATCH_AFTER_MS) {
+      const at = Math.round(rawAt * scale);
       await new Promise((resolve) => setTimeout(resolve, at - waited));
       waited = at;
       const now = await watch.shot();
-      const moved = now ? frameChange(watch.before, now) : null;
-      if (moved === null) return "";
-      if (moved > FRAME_CHANGED_PIXELS) return ` ${SAW_ON_SCREEN.changed}`;
+      const report = now ? frameChangeRegion(watch.before, now) : null;
+      if (!report) return "";
+      if (report.changedPixels > FRAME_CHANGED_PIXELS) return ` ${formatFrameChange(report)}`;
     }
     return ` ${watch.onScreen ? SAW_ON_SCREEN.same : SAW_ON_SCREEN.hidden}`;
   }
@@ -2326,6 +2573,10 @@ export class HyprlandWaylandDriver implements ComputerUseDriver {
   async act(req: ComputerActionRequest, checkInput?: () => void): Promise<string> {
     if (req.surface === "app" || req.surface === "browser") return this.appUi.act(req, checkInput);
     if (req.action === "screenshot") return (await this.screenshot({ surface: "desktop", target: req.target })).summary;
+    if (req.action === "zoom") {
+      const region = (parseOptions(req.options).str("region") || req.prompt || "center").trim();
+      return (await this.screenshot({ surface: "desktop", target: req.target, region })).summary;
+    }
     if (req.action === "windows") {
       const wins = await this.listWindows();
       return `${wins.length} window${wins.length === 1 ? "" : "s"} open.`;
@@ -2336,6 +2587,63 @@ export class HyprlandWaylandDriver implements ComputerUseDriver {
       return `Waited ${ms}ms.`;
     }
     const hyprctl = this.bin("hyprctl");
+    if (req.action === "wait-for") {
+      const opts = parseOptions(req.options);
+      const cond = (req.prompt || opts.str("condition") || opts.str("for") || req.target || "").trim();
+      const timeoutMs = Math.max(100, Math.min(15_000, opts.num("timeout") ?? 5_000));
+      const deadline = Date.now() + timeoutMs;
+      const winMatch = /^window:\s*(.+)$/i.exec(cond);
+      if (winMatch) {
+        const query = winMatch[1].trim();
+        while (Date.now() < deadline) {
+          checkInput?.();
+          await this.checkHumanOverride(hyprctl);
+          const res = matchDesktopWindowDetailed(query, await this.listWindows());
+          if (res.match) return `Window "${res.match.title || res.match.class}" appeared.`;
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        throw new Error(`Timed out waiting for window "${query}" after ${timeoutMs}ms.`);
+      }
+      const labelMatch = /^label:\s*(.+)$/i.exec(cond);
+      if (labelMatch) {
+        const wanted = labelMatch[1].trim();
+        while (Date.now() < deadline) {
+          checkInput?.();
+          await this.checkHumanOverride(hyprctl);
+          try {
+            const fresh = await this.captureDesktop(this.focusedAddress ?? this.frame?.window?.address, true, checkInput);
+            const hit = uniqueLabel(fresh.labels, wanted);
+            return `Found "${hit.label}" on screen.`;
+          } catch (err) {
+            if (err instanceof HumanOverrideError) throw err;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        throw new Error(`Timed out waiting for "${wanted}" on screen after ${timeoutMs}ms.`);
+      }
+      if (/^change$/i.test(cond)) {
+        const watch = await this.watchWindow(hyprctl, this.focusedAddress ?? this.frame?.window?.address);
+        if (!watch || watch === "moving") throw new Error("Couldn't watch that window for changes.");
+        while (Date.now() < deadline) {
+          checkInput?.();
+          await this.checkHumanOverride(hyprctl);
+          await new Promise((resolve) => setTimeout(resolve, 100));
+          const now = await watch.shot();
+          const report = now ? frameChangeRegion(watch.before, now) : null;
+          if (report && report.changedPixels > FRAME_CHANGED_PIXELS) return formatFrameChange(report);
+        }
+        throw new Error(`Timed out waiting for screen change after ${timeoutMs}ms.`);
+      }
+      throw new Error("Unsupported action.");
+    }
+    if (req.action === "switch-workspace") {
+      if (!hyprctl && !this.hyprSockPath()) {
+        throw missingToolError("workspace switch", 'missing binary "hyprctl"', "Install Hyprland or run inside a Hyprland session.");
+      }
+      const ws = parseComputerWorkspaceSpec(req.target || req.prompt || parseOptions(req.options).str("workspace"));
+      if (!ws) throw new Error("Unsupported action.");
+      return this.switchWorkspaceInternal(hyprctl ?? "hyprctl", ws, checkInput);
+    }
     if (req.action === "focus-window") {
       if (!hyprctl && !this.hyprSockPath()) {
         throw missingToolError("window focus", 'missing binary "hyprctl"', "Install Hyprland or run inside a Hyprland session.");
@@ -2393,6 +2701,7 @@ export class HyprlandWaylandDriver implements ComputerUseDriver {
       }
       const resolved = await this.resolveDesktopTarget(hyprctl ?? "hyprctl", req.target, req.prompt, req.options, checkInput, req.action !== "move");
       if (!resolved) throw new Error("Unsupported action.");
+      await this.checkHumanOverride(hyprctl);
       const position = () => this.positionPointer(hyprctl ?? "hyprctl", resolved.logical, checkInput, resolved.frameOrigin);
       if (req.action === "move") {
         await position();
@@ -2422,7 +2731,30 @@ export class HyprlandWaylandDriver implements ComputerUseDriver {
         }
       };
       const signed = scroll.direction === "up" || scroll.direction === "right" ? scroll.amount : -scroll.amount;
-      await this.pointerOp(scroll.direction === "left" || scroll.direction === "right" ? "scroll-h" : "scroll-v", position, checkInput, signed);
+      const op: PointerOp = scroll.direction === "left" || scroll.direction === "right" ? "scroll-h" : "scroll-v";
+      const opts = parseOptions(req.options);
+      const untilLabel = /^label:\s*(.+)$/i.exec(opts.str("until") ?? "")?.[1]?.trim() ?? "";
+      if (untilLabel) {
+        const maxTicks = Math.max(1, Math.min(20, Math.round(opts.num("maxTicks") ?? 8)));
+        const waitMs = Math.round(160 * this.paceScale());
+        for (let tick = 0; tick <= maxTicks; tick += 1) {
+          checkInput?.();
+          await this.checkHumanOverride(hyprctl);
+          try {
+            const fresh = await this.captureDesktop(this.focusedAddress ?? this.frame?.window?.address, true, checkInput);
+            const hit = uniqueLabel(fresh.labels, untilLabel);
+            return `Scrolled until "${hit.label}" appeared.`;
+          } catch (err) {
+            if (err instanceof HumanOverrideError) throw err;
+          }
+          if (tick === maxTicks) break;
+          await this.pointerOp(op, position, checkInput, signed);
+          await new Promise((resolve) => setTimeout(resolve, waitMs));
+        }
+        throw new Error(`Scrolled ${maxTicks} times without finding "${untilLabel}".`);
+      }
+      await this.checkHumanOverride(hyprctl);
+      await this.pointerOp(op, position, checkInput, signed);
       return describeComputerStep(req);
     }
     if (req.action === "drag") {
@@ -2472,7 +2804,7 @@ export class HyprlandWaylandDriver implements ComputerUseDriver {
         }
       }
 
-      const stepDelay = this.opts.dragStepDelayMs ?? 12;
+      const stepDelay = this.opts.dragStepDelayMs ?? Math.round(12 * this.paceScale());
       for (const bin of [ydo, dotool]) {
         if (!bin) continue;
         const button = (down: boolean) =>
@@ -2491,7 +2823,9 @@ export class HyprlandWaylandDriver implements ComputerUseDriver {
         try {
           for (const pt of points) {
             checkInput?.();
+            await this.checkHumanOverride(hyprctl);
             await this.hyprDispatch(hyprctl ?? "hyprctl", { kind: "movecursor", ...pt });
+            this.lastCommandedCursor = { x: Math.round(pt.x), y: Math.round(pt.y) };
             if (stepDelay > 0) await new Promise((r) => setTimeout(r, stepDelay));
           }
         } catch (err) {
@@ -2513,19 +2847,7 @@ export class HyprlandWaylandDriver implements ComputerUseDriver {
       if (req.action === "key") {
         const ws = parseHyprWorkspaceShortcut(req.prompt || req.target);
         if (ws && (hyprctl || this.hyprSockPath())) {
-          checkInput?.();
-          await this.hyprDispatch(hyprctl ?? "hyprctl", { kind: "workspace", workspace: ws });
-          this.focusedAddress = undefined;
-          this.lastLabelAddress = undefined;
-          this.frame = undefined;
-          // Said only once Hyprland shows it: a key that follows goes to that workspace's window.
-          for (const ms of [0, 30, 80, 150, 300]) {
-            if (ms) await new Promise((resolve) => setTimeout(resolve, ms));
-            const active = (await this.listMonitors(hyprctl)).find((m) => m.focused);
-            if (active?.workspace === ws) return `Switched to workspace ${ws}.`;
-            checkInput?.();
-          }
-          return `Requested workspace ${ws}. I couldn’t verify the switch.`;
+          return this.switchWorkspaceInternal(hyprctl ?? "hyprctl", ws, checkInput);
         }
         const window = keyStepWindow(req);
         const named = window ? this.resolveWindowOrThrow(window, await this.listWindows()) : null;
@@ -2550,7 +2872,15 @@ export class HyprlandWaylandDriver implements ComputerUseDriver {
       }
       const value = req.action === "type" ? req.prompt : req.prompt || req.target;
       const watch = req.watch ? await this.watchWindow(hyprctl, this.focusedAddress) : null;
-      await this.keyboardOp(req.action, value, checkInput);
+      const pasteOpt = req.action === "type" ? opts.str("paste")?.toLowerCase() : undefined;
+      const wantsPaste =
+        req.action === "type" &&
+        (pasteOpt === "true" ||
+          pasteOpt === "1" ||
+          pasteOpt === "on" ||
+          (pasteOpt !== "false" && pasteOpt !== "0" && pasteOpt !== "off" && (value.length > 80 || value.includes("\n") || /[^\x20-\x7e]/.test(value))));
+      const pasted = wantsPaste ? await this.pasteText(value, hyprctl, checkInput) : false;
+      if (!pasted) await this.keyboardOp(req.action, value, checkInput);
       if (req.action === "type" && opts.bool("submit")) {
         await this.keyboardOp("key", "Return", checkInput);
       }
@@ -2721,9 +3051,9 @@ export class X11Driver implements ComputerUseDriver {
     return wins;
   }
 
-  async screenshot(opts: { surface?: ComputerSurface; target?: string } = {}): Promise<ScreenshotResult> {
+  async screenshot(opts: { surface?: ComputerSurface; target?: string; region?: string } = {}): Promise<ScreenshotResult> {
     const surface = opts.surface ?? "desktop";
-    if (surface === "app" || surface === "browser") return this.appUi.screenshot(surface);
+    if (surface === "app" || surface === "browser") return this.appUi.screenshot(surface, opts.region ? { region: opts.region } : undefined);
     const wins = await this.listWindows();
     const imp = this.bin("import");
     const scrot = this.bin("scrot");
@@ -3017,9 +3347,9 @@ export class GenericWaylandDriver implements ComputerUseDriver {
     return wins;
   }
 
-  async screenshot(opts: { surface?: ComputerSurface; target?: string } = {}): Promise<ScreenshotResult> {
+  async screenshot(opts: { surface?: ComputerSurface; target?: string; region?: string } = {}): Promise<ScreenshotResult> {
     const surface = opts.surface ?? "desktop";
-    if (surface === "app" || surface === "browser") return this.appUi.screenshot(surface);
+    if (surface === "app" || surface === "browser") return this.appUi.screenshot(surface, opts.region ? { region: opts.region } : undefined);
     const grim = this.bin("grim");
     if (!grim) throw missingToolError("screenshot", 'missing binary "grim"', installHintFor(["grim"], this.pkgMgr()));
     const outPath = capturePath(this.opts.dataRoot, ".png");
@@ -3260,8 +3590,8 @@ export class UnsupportedPlatformDriver implements ComputerUseDriver {
     return [];
   }
 
-  async screenshot(opts: { surface?: ComputerSurface } = {}): Promise<ScreenshotResult> {
-    if (opts.surface === "app" || opts.surface === "browser") return this.appUi.screenshot(opts.surface);
+  async screenshot(opts: { surface?: ComputerSurface; region?: string } = {}): Promise<ScreenshotResult> {
+    if (opts.surface === "app" || opts.surface === "browser") return this.appUi.screenshot(opts.surface, opts.region ? { region: opts.region } : undefined);
     throw new Error("Desktop computer control is not available on this display session.");
   }
 
@@ -3310,12 +3640,14 @@ export function guardComputerUseDriver(
     listWindows: async () => {
       if (hooks.isPaused()) {
         closeUinputPools();
+        closeWaylandPointerPools();
         hooks.onAudit?.({ category: "computer-use", action: "windows", outcome: "denied", summary: "Blocked computer-use window list while VibeForge is locked." });
         throw new Error("Paused while VibeForge is locked.");
       }
       const windows = await driver.listWindows();
       if (hooks.isPaused()) {
         closeUinputPools();
+        closeWaylandPointerPools();
         throw new Error("Paused while VibeForge is locked.");
       }
       return windows;
@@ -3324,6 +3656,7 @@ export function guardComputerUseDriver(
       const surface = opts?.surface ?? "desktop";
       if (hooks.isPaused()) {
         closeUinputPools();
+        closeWaylandPointerPools();
         hooks.onAudit?.({ category: "computer-use", action: `screenshot:${surface}`, outcome: "denied", summary: `Blocked ${surface} screenshot while VibeForge is locked.` });
         throw new Error("Paused while VibeForge is locked.");
       }
@@ -3332,6 +3665,7 @@ export function guardComputerUseDriver(
         result = await driver.screenshot(opts);
         if (hooks.isPaused()) {
           closeUinputPools();
+          closeWaylandPointerPools();
           if (result.path) fs.rmSync(result.path, { force: true });
           throw new Error("Paused while VibeForge is locked.");
         }
@@ -3347,6 +3681,7 @@ export function guardComputerUseDriver(
       const label = `${req.surface}:${req.action}`;
       if (hooks.isPaused()) {
         closeUinputPools();
+        closeWaylandPointerPools();
         hooks.onAudit?.({ category: "computer-use", action: label, outcome: "denied", summary: `Blocked computer-use ${label} while VibeForge is locked.` });
         throw new Error("Paused while VibeForge is locked.");
       }
@@ -3354,6 +3689,7 @@ export function guardComputerUseDriver(
         const result = await driver.act(req, () => {
           if (hooks.isPaused()) {
             closeUinputPools();
+            closeWaylandPointerPools();
             throw new Error("Paused while VibeForge is locked.");
           }
           checkInput?.();

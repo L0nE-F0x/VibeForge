@@ -257,6 +257,7 @@ export class TaskDesk {
       taskId: task.id,
       workspaceId: workspace.id,
       continuedFrom: continueSession && previous ? previous.id : null,
+      agyOrchestrator: agent.agyOrchestrator,
       ...size,
     });
     // Deleted while its CLI was starting: the run stands on its own, and the task isn't written back.

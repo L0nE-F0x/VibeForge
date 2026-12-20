@@ -11,6 +11,7 @@ export const STEP_UP_ACTION_KEY: Record<StepUpAction, Key> = {
   "disable-lock": "stepUp.action.disable-lock",
   "enable-desktop-computer-use": "stepUp.action.enable-desktop-computer-use",
   "viby-never-ask": "stepUp.action.viby-never-ask",
+  "viby-full-control": "stepUp.action.viby-full-control",
   "enable-companion": "stepUp.action.enable-companion",
   "sync-pair": "stepUp.action.sync-pair",
   "edit-engines": "stepUp.action.edit-engines",
