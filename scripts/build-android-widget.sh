@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds the Android home-screen widget (android-widget/) into android-widget/build/vibeforge-widget.apk.
-# Needs the Android SDK (ANDROID_HOME, else ~/.local/share/android-sdk), Java 21 and gradle 8.11.1
+# Needs the Android SDK (ANDROID_HOME, else ~/.local/share/android-sdk), Java 21 and gradle 9.6.1
 # (found through mise). Not part of the app or its release (scripts/pack-release.mjs leaves it out).
 #
 #   VIBEFORGE_WIDGET_URL=https://desktop.tail1234.ts.net scripts/build-android-widget.sh
@@ -25,13 +25,14 @@ if command -v mise >/dev/null 2>&1; then
     export JAVA_HOME="$JAVA_FOUND"
     export PATH="$JAVA_HOME/bin:$PATH"
   fi
-  GRADLE_BASE="$(mise where gradle@8.11.1 2>/dev/null || true)"
+  GRADLE_VERSION="9.6.1"
+  GRADLE_BASE="$(mise where "gradle@${GRADLE_VERSION}" 2>/dev/null || true)"
   if [ -z "$GRADLE_BASE" ]; then
-    GRADLE_BASE="$(find "$HOME/.local/share/mise/installs" -maxdepth 2 -type d -path '*gradle*' 2>/dev/null | sort -r | head -n 1 || true)"
+    GRADLE_BASE="$(find "$HOME/.local/share/mise/installs" -maxdepth 2 -type d -path '*gradle*' 2>/dev/null | sort -V | tail -n 1 || true)"
   fi
   if [ -n "$GRADLE_BASE" ]; then
-    if [ -d "$GRADLE_BASE/gradle-8.11.1/bin" ]; then
-      export GRADLE_HOME="$GRADLE_BASE/gradle-8.11.1"
+    if [ -d "$GRADLE_BASE/gradle-${GRADLE_VERSION}/bin" ]; then
+      export GRADLE_HOME="$GRADLE_BASE/gradle-${GRADLE_VERSION}"
     else
       export GRADLE_HOME="$GRADLE_BASE"
     fi

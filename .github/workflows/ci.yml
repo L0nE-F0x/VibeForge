@@ -176,7 +176,7 @@ jobs:
       # Gradle as used locally; the repository has no wrapper.
       - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
         with:
-          gradle-version: 8.11.1
+          gradle-version: 9.6.1
       - name: The widget's unit tests
         working-directory: android-widget
         run: gradle testDebugUnitTest --no-daemon -Pkotlin.compiler.execution.strategy=in-process
