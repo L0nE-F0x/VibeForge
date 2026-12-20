@@ -5,7 +5,7 @@
 import { copySetupChange } from "./copy-setup.js";
 import type { EngineRow, OrchestratorMode } from "../core/types.js";
 import type { en } from "../ui/i18n/en.js";
-import { launchKind, startEfforts, type PlannerModel } from "./launch-options.js";
+import { launchKind, startEfforts, type AgyOrchestratorConfig, type PlannerModel } from "./launch-options.js";
 import {
   inspectsProblems,
   inspectsStorage,
@@ -161,6 +161,8 @@ export interface OrchestratorStep {
   /** start: the model and reasoning effort it starts with; empty keeps the CLI's own. */
   model?: string;
   effort?: string;
+  /** start / agent: Antigravity CLI Orchestrator mode (Planner + Executor). */
+  agyOrchestrator?: AgyOrchestratorConfig;
   /** start: on the job with a swarm of sub-agents, each CLI in its own way (launch-options.ts swarmWay). */
   swarm?: boolean;
   /** start, on a branch: files changed in the workspace and not committed, which the copy won't have. */
@@ -256,7 +258,7 @@ export interface MaestroCopy {
 /** The fields a plan card can change on a step before Go. */
 export type StepPatch = Partial<
   Pick<OrchestratorStep, "engineId" | "agentId" | "workspaceId" | "branch" | "prompt" | "target" | "model" | "effort" | "swarm" | "name" | "folder" | "git" | "description" | "schedule" | "status" | "options">
->;
+> & { agyOrchestrator?: AgyOrchestratorConfig | null };
 
 export type OrchestratorProblem = "noEngine" | "failed" | "unreadable" | "timeout" | "stopped" | "signIn";
 
@@ -552,6 +554,7 @@ export interface PlanContext {
     skills?: string[];
     allowRoutines?: boolean;
     tier?: string;
+    agyOrchestrator?: string;
   }>;
   /** Reusable skills (SKILL.md know-how attached to agents). */
   skills?: Array<{ id: string; name: string; description?: string; agents?: string[] }>;

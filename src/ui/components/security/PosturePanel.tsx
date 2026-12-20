@@ -30,6 +30,7 @@ const DETAIL_KEYS: Readonly<Record<string, Key>> = {
   "security.posture.viby.plan": "security.posture.viby.plan",
   "security.posture.viby.go": "security.posture.viby.go",
   "security.posture.viby.never": "security.posture.viby.never",
+  "security.posture.viby.fullControl": "security.posture.viby.fullControl",
   "security.posture.computerUse.off": "security.posture.computerUse.off",
   "security.posture.computerUse.appOnly": "security.posture.computerUse.appOnly",
   "security.posture.computerUse.desktopSee": "security.posture.computerUse.desktopSee",

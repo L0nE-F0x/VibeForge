@@ -26,6 +26,7 @@ import {
 } from "lucide-react";
 import { memo, useEffect, useRef, useState } from "react";
 import type { CopyReview, RunRestoreAvailability, RunRestorePreview, RunRestoreUndoResult, RunView, TaskView, Topic } from "../../shared/api.js";
+import { formatAgyOrchestratorSummary } from "../../shared/launch-options.js";
 import { LOCAL_ENGINE_ID, shortLocalModel } from "../../shared/local.js";
 import { duration } from "../../shared/text.js";
 import { call, useAgents, useAppInfo, useEngines, useNow, useQuery, useTasks, useWorkspaces } from "../api.js";
@@ -545,6 +546,7 @@ export function RunDetail({
                 {run.localModel ? `${t("pane.local")} · ${shortLocalModel(run.localModel)}` : t("pane.local")}
               </Chip>
             )}
+            {run.agyOrchestrator?.enabled && <Chip tone="accent">{formatAgyOrchestratorSummary(run.agyOrchestrator)}</Chip>}
             {run.changes && <Chip icon={FileDiff}>{changesFor(run.changes, t)}</Chip>}
             <span className="truncate">
               {t(ORIGIN_KEY[run.origin])} · {engineSummary} ·{" "}

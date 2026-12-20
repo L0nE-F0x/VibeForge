@@ -77,8 +77,8 @@ export interface ComputerUseDriver {
   /** Per-plan focus and capture state. Never persist a desktop handle in a conversation. */
   newSession?(): ComputerUseDriver;
   capabilities(): Promise<ComputerUseCapabilities>;
-  /** `read: false` skips reading the picture's text, for a planner that gets the picture itself. */
-  screenshot(opts?: { surface?: ComputerSurface; target?: string; read?: boolean }): Promise<ScreenshotResult>;
+  /** `read: false` skips reading the picture's text, for a planner that gets the picture itself. `region` zooms/crops full-res. */
+  screenshot(opts?: { surface?: ComputerSurface; target?: string; read?: boolean; region?: string }): Promise<ScreenshotResult>;
   listWindows(): Promise<DesktopWindowInfo[]>;
   act(req: ComputerActionRequest, checkInput?: () => void): Promise<string>;
   /**
@@ -459,24 +459,180 @@ function readPpm(frame: Buffer): { width: number; height: number; start: number 
   return width > 0 && height > 0 && frame.length >= start + width * height * 3 ? { width, height, start } : null;
 }
 
+/** Thrown immediately when physical pointer motion shows the person took back control. */
+export const HUMAN_OVERRIDE_MESSAGE = "Paused — you moved the mouse.";
+
+export class HumanOverrideError extends Error {
+  constructor(message = HUMAN_OVERRIDE_MESSAGE) {
+    super(message);
+    this.name = "HumanOverrideError";
+  }
+}
+
+export interface FrameChangeReport {
+  changedPixels: number;
+  totalPixels: number;
+  percent: number;
+  width: number;
+  height: number;
+  bbox: { x1: number; y1: number; x2: number; y2: number } | null;
+}
+
+/**
+ * Parses `hyprctl -j cursorpos` JSON output (`{"x":123,"y":456}`), or null when malformed.
+ */
+export function parseHyprctlCursorPos(rawJson: string): { x: number; y: number } | null {
+  try {
+    const parsed = JSON.parse(rawJson) as { x?: unknown; y?: unknown } | null;
+    if (!parsed || typeof parsed.x !== "number" || typeof parsed.y !== "number") return null;
+    if (!Number.isFinite(parsed.x) || !Number.isFinite(parsed.y)) return null;
+    return { x: Math.round(parsed.x), y: Math.round(parsed.y) };
+  } catch {
+    return null;
+  }
+}
+
+export interface ZoomRegion {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/**
+ * Resolves a named quadrant (`top-left`, `top-right`, `bottom-left`, `bottom-right`, `center`,
+ * `top`, `bottom`, `left`, `right`), `x,y,w,h`, `x,y wxh`, or `x1,y1..x2,y2` into a clamped rect.
+ */
+export function parseZoomRegion(spec: string | undefined, width: number, height: number): ZoomRegion | null {
+  const maxW = Math.floor(width);
+  const maxH = Math.floor(height);
+  if (maxW < 16 || maxH < 16) return null;
+  const raw = (spec ?? "").trim().toLowerCase();
+  if (!raw) return null;
+  const halfW = Math.max(16, Math.round(maxW / 2));
+  const halfH = Math.max(16, Math.round(maxH / 2));
+  const clamp = (x: number, y: number, w: number, h: number): ZoomRegion | null => {
+    const rx = Math.max(0, Math.min(maxW - 16, Math.round(x)));
+    const ry = Math.max(0, Math.min(maxH - 16, Math.round(y)));
+    const rw = Math.max(16, Math.min(maxW - rx, Math.round(w)));
+    const rh = Math.max(16, Math.min(maxH - ry, Math.round(h)));
+    return rw >= 16 && rh >= 16 ? { x: rx, y: ry, width: rw, height: rh } : null;
+  };
+  const named = raw.replace(/[\s_]+/g, "-");
+  if (named === "top-left") return clamp(0, 0, halfW, halfH);
+  if (named === "top-right") return clamp(maxW - halfW, 0, halfW, halfH);
+  if (named === "bottom-left") return clamp(0, maxH - halfH, halfW, halfH);
+  if (named === "bottom-right") return clamp(maxW - halfW, maxH - halfH, halfW, halfH);
+  if (named === "center" || named === "middle") return clamp(Math.round(maxW * 0.25), Math.round(maxH * 0.25), halfW, halfH);
+  if (named === "top") return clamp(0, 0, maxW, halfH);
+  if (named === "bottom") return clamp(0, maxH - halfH, maxW, halfH);
+  if (named === "left") return clamp(0, 0, halfW, maxH);
+  if (named === "right") return clamp(maxW - halfW, 0, halfW, maxH);
+  const range = /^(\d+)\s*,\s*(\d+)\s*(?:\.\.|->|-|to)\s*(\d+)\s*,\s*(\d+)$/.exec(raw);
+  if (range) {
+    const [x1, y1, x2, y2] = range.slice(1).map(Number);
+    if (x2 <= x1 || y2 <= y1) return null;
+    return clamp(x1, y1, x2 - x1, y2 - y1);
+  }
+  const rect = /^(\d+)\s*,\s*(\d+)\s*(?:,| )\s*(\d+)\s*(?:,|x)\s*(\d+)$/.exec(raw);
+  if (rect) {
+    const [x, y, w, h] = rect.slice(1).map(Number);
+    if (w <= 0 || h <= 0) return null;
+    return clamp(x, y, w, h);
+  }
+  return null;
+}
+
+/** Crops a binary P6 PPM buffer to the clamped `region`, returning a fresh valid P6 PPM buffer. */
+export function cropPpmRegion(ppm: Buffer, region: ZoomRegion): { ppm: Buffer; region: ZoomRegion } | null {
+  const src = readPpm(ppm);
+  if (!src) return null;
+  const x = Math.max(0, Math.min(src.width - 1, Math.round(region.x)));
+  const y = Math.max(0, Math.min(src.height - 1, Math.round(region.y)));
+  const width = Math.max(1, Math.min(src.width - x, Math.round(region.width)));
+  const height = Math.max(1, Math.min(src.height - y, Math.round(region.height)));
+  const header = Buffer.from(`P6\n${width} ${height}\n255\n`, "ascii");
+  const out = Buffer.allocUnsafe(header.length + width * height * 3);
+  header.copy(out, 0);
+  const rowBytes = width * 3;
+  const srcStride = src.width * 3;
+  let dst = header.length;
+  for (let row = 0; row < height; row += 1) {
+    const srcStart = src.start + (y + row) * srcStride + x * 3;
+    ppm.copy(out, dst, srcStart, srcStart + rowBytes);
+    dst += rowBytes;
+  }
+  return { ppm: out, region: { x, y, width, height } };
+}
+
+/**
+ * Computes changed pixel count, percentage, and tight bounding box between two P6 PPM frames.
+ * Returns `null` if either buffer is not a valid P6 PPM image.
+ */
+export function frameChangeRegion(before: Buffer, after: Buffer): FrameChangeReport | null {
+  const a = readPpm(before);
+  const b = readPpm(after);
+  if (!a || !b) return null;
+  const totalPixels = a.width * a.height;
+  if (a.width !== b.width || a.height !== b.height) {
+    return {
+      changedPixels: Number.POSITIVE_INFINITY,
+      totalPixels,
+      percent: 100,
+      width: a.width,
+      height: a.height,
+      bbox: { x1: 0, y1: 0, x2: Math.max(0, b.width - 1), y2: Math.max(0, b.height - 1) },
+    };
+  }
+  const end = a.start + totalPixels * 3;
+  if (before.subarray(a.start, end).equals(after.subarray(b.start, b.start + totalPixels * 3))) {
+    return { changedPixels: 0, totalPixels, percent: 0, width: a.width, height: a.height, bbox: null };
+  }
+  let moved = 0;
+  let x1 = a.width;
+  let y1 = a.height;
+  let x2 = -1;
+  let y2 = -1;
+  for (let y = 0; y < a.height; y += 1) {
+    const rowOff = y * a.width * 3;
+    for (let x = 0; x < a.width; x += 1) {
+      const i = a.start + rowOff + x * 3;
+      const j = b.start + rowOff + x * 3;
+      const diff = Math.abs(before[i] - after[j]) + Math.abs(before[i + 1] - after[j + 1]) + Math.abs(before[i + 2] - after[j + 2]);
+      if (diff > 48) {
+        moved += 1;
+        if (x < x1) x1 = x;
+        if (y < y1) y1 = y;
+        if (x > x2) x2 = x;
+        if (y > y2) y2 = y;
+      }
+    }
+  }
+  const percent = totalPixels > 0 ? Math.min(100, Math.max(moved > 0 ? 1 : 0, Math.round((moved / totalPixels) * 100))) : 0;
+  return {
+    changedPixels: moved,
+    totalPixels,
+    percent,
+    width: a.width,
+    height: a.height,
+    bbox: moved > 0 ? { x1, y1, x2, y2 } : null,
+  };
+}
+
+/** Formats a spatial frame-change report starting with `SAW_ON_SCREEN.changed`. */
+export function formatFrameChange(report: FrameChangeReport): string {
+  if (!report.bbox || !Number.isFinite(report.changedPixels)) return SAW_ON_SCREEN.changed;
+  return `${SAW_ON_SCREEN.changed} (${report.percent}% in ${report.bbox.x1},${report.bbox.y1}–${report.bbox.x2},${report.bbox.y2})`;
+}
+
 /**
  * How many pixels differ between two PPM pictures of a window, by more than a little in colour:
  * every pixel, since a mute icon is a few hundred of millions. Infinity when its size changed,
  * null when either isn't a picture. A full window takes about 15 ms.
  */
 export function frameChange(before: Buffer, after: Buffer): number | null {
-  const a = readPpm(before);
-  const b = readPpm(after);
-  if (!a || !b) return null;
-  if (a.width !== b.width || a.height !== b.height) return Number.POSITIVE_INFINITY;
-  const end = a.start + a.width * a.height * 3;
-  if (before.subarray(a.start, end).equals(after.subarray(b.start, b.start + a.width * a.height * 3))) return 0;
-  let moved = 0;
-  for (let i = a.start, j = b.start; i < end; i += 3, j += 3) {
-    const diff = Math.abs(before[i] - after[j]) + Math.abs(before[i + 1] - after[j + 1]) + Math.abs(before[i + 2] - after[j + 2]);
-    if (diff > 48) moved += 1;
-  }
-  return moved;
+  const report = frameChangeRegion(before, after);
+  return report ? report.changedPixels : null;
 }
 
 /** More changed pixels than a text caret blinking: the window changed. */
@@ -496,7 +652,12 @@ export const SAW_ON_SCREEN = {
 
 /** The sentence about what Viby saw at the end of a step's result, or "". */
 export function sawOnScreen(result: string | null | undefined): string {
-  return Object.values(SAW_ON_SCREEN).find((said) => result?.endsWith(said)) ?? "";
+  if (!result) return "";
+  const exact = Object.values(SAW_ON_SCREEN).find((said) => result.endsWith(said));
+  if (exact) return exact;
+  const escaped = SAW_ON_SCREEN.changed.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const spatial = new RegExp(`${escaped}(?: \\(\\d+% in \\d+,\\d+[–-]\\d+,\\d+\\))?$`).exec(result);
+  return spatial ? spatial[0] : "";
 }
 
 export function formatAmbiguousWindowError(query: string, ambiguous: readonly DesktopWindowInfo[]): string {

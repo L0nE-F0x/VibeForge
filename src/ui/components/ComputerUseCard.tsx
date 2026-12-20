@@ -1,11 +1,11 @@
 import { AlertTriangle, Check, Copy } from "lucide-react";
-import type { ComputerUseGrant, ComputerUseSettings } from "../../shared/api.js";
+import type { ComputerUseGrant, ComputerUsePace, ComputerUseSettings } from "../../shared/api.js";
 import type { ComputerUseReadinessKey, PackageManager } from "../../shared/computer.js";
 import { call, useQuery, useSettings } from "../api.js";
 import { useT } from "../i18n/index.js";
 import { useAction, useToast } from "../state.js";
 import { useStepUp } from "../step-up.js";
-import { Button, Field, Toggle } from "./ui.js";
+import { Button, Field, Segmented, Toggle } from "./ui.js";
 
 const PLACES = ["app", "browser", "desktop"] as const;
 const GRANTS = ["see", "pointer", "keys"] as const;
@@ -134,6 +134,34 @@ export function ComputerUseCard() {
         </div>
       )}
       <span className="hint">{t("cu.desktopHint")}</span>
+      <div className="vstack" style={{ gap: 10, paddingTop: 6, borderTop: "1px solid var(--line)", opacity: current.on ? 1 : 0.5 }}>
+        <Field label={t("cu.paceLabel")} hint={t("cu.paceHint")}>
+          <Segmented<ComputerUsePace>
+            value={current.pace ?? "balanced"}
+            disabled={!current.on}
+            onChange={(pace) => void save({ ...current, pace })}
+            options={[
+              { value: "fastest", label: t("cu.paceFastest") },
+              { value: "balanced", label: t("cu.paceBalanced") },
+              { value: "careful", label: t("cu.paceCareful") },
+            ]}
+          />
+        </Field>
+        <Field label={t("cu.pauseOnMouseMoveLabel")} hint={t("cu.pauseOnMouseMoveHint")}>
+          <Toggle
+            checked={current.pauseOnMouseMove !== false}
+            disabled={!current.on}
+            onChange={(pauseOnMouseMove) => void save({ ...current, pauseOnMouseMove })}
+          />
+        </Field>
+        <Field label={t("cu.highlightActionsLabel")} hint={t("cu.highlightActionsHint")}>
+          <Toggle
+            checked={current.highlightActions !== false}
+            disabled={!current.on}
+            onChange={(highlightActions) => void save({ ...current, highlightActions })}
+          />
+        </Field>
+      </div>
     </div>
   );
 }

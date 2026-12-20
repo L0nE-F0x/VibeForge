@@ -3,7 +3,8 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { desktopWindowsLine, matchDesktopWindow, sawOnScreen, windowToLookAt, type ComputerUseDriver, type DesktopWindowInfo, type ScreenshotResult } from "../computer-use.js";
+import { formatAgyOrchestratorSummary, launchKind, normalizeAgyOrchestrator } from "../../shared/launch-options.js";
+import { desktopWindowsLine, HUMAN_OVERRIDE_MESSAGE, HumanOverrideError, matchDesktopWindow, sawOnScreen, windowToLookAt, type ComputerUseDriver, type DesktopWindowInfo, type ScreenshotResult } from "../computer-use.js";
 import { scrubSecrets } from "../../shared/secret-scrub.js";
 import { normalizeTaskStepAction, parseOptions } from "../../shared/orchestrator-actions.js";
 import { computerActionPresses, computerGrantsFor, describeComputerStep, isOwnWindow, keyStepWindow, OFF_LIMITS_MESSAGE, type ComputerActionKind } from "../../shared/computer-use.js";
@@ -220,7 +221,7 @@ const SNOOZE_MS = 10 * 60_000;
 /** A reminder's time this recently gone was still ahead when the person asked. */
 const JUST_GONE_MS = 2 * 60_000;
 /** Maximum back-to-back lookup/inspect/web rounds Viby runs automatically before answering. */
-const MAX_INSPECT_ROUNDS = 6;
+const MAX_INSPECT_ROUNDS = 10;
 /** Debounce delay before persisting thread snapshot copies on rapid turn/step updates. */
 const THREAD_SNAPSHOT_DEBOUNCE_MS = 1500;
 /** Topics that actually mutate PlanContext state (plain "orchestrator" turn saves and "swarm" do not). */
@@ -1105,6 +1106,7 @@ export class OrchestratorDesk {
           planner: "",
           pickedEngine: all.orchestrator.engine,
           mode: all.orchestrator.mode,
+          fullControl: Boolean(all.orchestrator.fullControl),
           terse: all.orchestrator.terse !== false,
           model: all.orchestrator.model,
           effort: all.orchestrator.effort ?? "",
@@ -1235,6 +1237,7 @@ export class OrchestratorDesk {
       ...(item.skills.length ? { skills: item.skills.map((sid) => skillNames.get(sid) ?? sid) } : {}),
       allowRoutines: item.allowRoutines,
       ...(item.tier ? { tier: item.tier } : {}),
+      ...(item.agyOrchestrator?.enabled ? { agyOrchestrator: formatAgyOrchestratorSummary(item.agyOrchestrator) } : {}),
     }));
     const skills = rawSkills.map((item) => {
       const attached = rawAgents.filter((a) => a.skills.includes(item.id)).map((a) => a.name);
@@ -1397,6 +1400,7 @@ export class OrchestratorDesk {
         planner,
         pickedEngine: all.orchestrator.engine,
         mode: all.orchestrator.mode,
+        fullControl: Boolean(all.orchestrator.fullControl),
         terse: all.orchestrator.terse !== false,
         model:
           planner === LOCAL_ENGINE_ID
@@ -1744,9 +1748,10 @@ export class OrchestratorDesk {
       const rules = keepPromptCache ? this.conversation.initialRules! : orchestratorRules(ctx);
       if (!this.conversation.begun) capturedInitialRules = rules;
       const turnImages = [...(includeImages ? savedImages : []), ...extraImages];
-      const extraImageLine = extraImages.length
+      const extraImageLine = extraImages.length && plannerKind !== "local"
         ? `(Captured screen image${extraImages.length === 1 ? "" : "s"} saved on disk: ${extraImages.map((img) => img.path).join(", ")})`
         : "";
+      const deskLook = textOnlyScreen ? desk.look.replace(", in the attached picture", "") : desk.look;
       const prefix = (
         followUp
           ? [
@@ -1757,7 +1762,7 @@ export class OrchestratorDesk {
           : [
               nowLine(this.core.now()),
               here,
-              desk.look,
+              deskLook,
               windowsLine,
               recentFocus,
               notesLine,
@@ -1855,8 +1860,13 @@ export class OrchestratorDesk {
       plannerMs += Date.now() - pStartedAt;
       return runResult;
     };
+    let textOnlyScreen = plannerKind === "grok" || plannerKind === "agy";
     const initialText = (switchedEngine || workspacesChanged) && !this.conversation.begun ? this.recap(words) : words;
     let run = await turn(initialText, context, true, desk.images);
+    if (!signal.aborted && run && desk.images.length && rejectedScreenImage(run)) {
+      textOnlyScreen = true;
+      run = await turn(initialText, context, false, []);
+    }
     if (signal.aborted) return;
     if (!run) {
       outcome = "noEngine";
@@ -1954,7 +1964,6 @@ export class OrchestratorDesk {
     }
     let currentContext = context;
     let blockedObservation = "";
-    let textOnlyScreen = plannerKind === "grok" || plannerKind === "agy";
     // Apply to every answer, including repairs and the answer following an inspection.
     // Never convert a saved agent, an engine-specific model, or a live terminal to another worker.
     const interpret = (raw: RawPlan) => {
@@ -2024,6 +2033,7 @@ export class OrchestratorDesk {
     const seenAddresses = this.seenAddresses([words]);
     seenAddresses.wrote(plan.say, plan.steps, steps);
     const epoch = this.runEpoch;
+    let recoveryUsed = false;
     // Observe-then-act loop (up to MAX_INSPECT_ROUNDS): executes leading instant actions
     // (such as focus-window/show) + trailing lookup/inspect steps and feeds findings and
     // screenshots back to the planner in the same turn.
@@ -2058,6 +2068,7 @@ export class OrchestratorDesk {
       lastViewCheck = viewCheck;
       if (leading.length > 0) {
         chainTurn.steps = steps;
+        let recovered = false;
         for (let i = 0; i < leading.length; i += 1) {
           const step = leading[i];
           step.state = "running";
@@ -2071,6 +2082,60 @@ export class OrchestratorDesk {
             if (signal.aborted) return;
             step.state = "failed";
             step.error = error instanceof Error ? error.message : String(error);
+            const isHumanOverride = error instanceof HumanOverrideError || step.error === HUMAN_OVERRIDE_MESSAGE;
+            if (isHumanOverride) {
+              step.error = HUMAN_OVERRIDE_MESSAGE;
+            } else if (
+              !recoveryUsed &&
+              round < MAX_INSPECT_ROUNDS - 1 &&
+              step.kind === "computer" &&
+              !/not allowed|off-limits|Computer use is off|Paused while VibeForge is locked|missing binary|Install with:/i.test(step.error)
+            ) {
+              const recSurface = parseComputerSurface(step.options, step.target);
+              const driver = this.computerFor(chainTurn);
+              if (driver && !computerUseBlocked(this.core.store.readSettings().computerUse, recSurface, "see")) {
+                recoveryUsed = true;
+                this.setActivity(null);
+                const shot = await driver.screenshot({ surface: recSurface }).catch(() => null);
+                if (shot && !signal.aborted) {
+                  const mediaType = shot.mediaType ?? (/\.jpe?g$/i.test(shot.path) ? "image/jpeg" : "image/png");
+                  const recImages: SavedPromptImage[] = textOnlyScreen || !shot.path
+                    ? []
+                    : (() => {
+                        try {
+                          return [{ filename: path.basename(shot.path), path: shot.path, mediaType, base64: plannerKind === "codex" ? "" : fs.readFileSync(shot.path).toString("base64") }];
+                        } catch {
+                          return [];
+                        }
+                      })();
+                  const recPrompt = [
+                    `[Recovery after failed step]`,
+                    `Failed step: ${step.asked || step.kind}`,
+                    `Error: ${step.error}`,
+                    `Fresh screen state:\n${shot.details.replace(/^Saved screenshot: .*$/gm, "").trim()}`,
+                    `Adjust your target or action and retry once for the person's request ("${words}"), or explain in say with steps: [] if you cannot proceed safely.`,
+                  ].join("\n\n");
+                  let recTurn = await turn(recPrompt, currentContext, false, recImages, true);
+                  if (!signal.aborted && recTurn && recImages.length && rejectedScreenImage(recTurn)) {
+                    textOnlyScreen = true;
+                    recTurn = await turn(recPrompt, currentContext, false, [], true);
+                  }
+                  if (recTurn?.code === 0 && !signal.aborted && !recTurn.timedOut) {
+                    const recOut = readBrainOutput(recTurn.stdout);
+                    if (recOut.sessionId) this.conversation.sessionId = recOut.sessionId;
+                    if (recOut.plan && !recOut.error) {
+                      executedChainSteps.push(step);
+                      chainSummaries.push(`Failed ${step.asked || step.kind}: ${step.error}`);
+                      ({ plan, steps } = interpret(recOut.plan));
+                      unknownKinds = droppedKinds(plan.steps);
+                      seenAddresses.wrote(plan.say, plan.steps, steps);
+                      recovered = true;
+                      break;
+                    }
+                  }
+                }
+              }
+            }
             this.setActivity(null);
             const remaining = steps.slice(i + 1).map((pending) => ({ ...pending, state: "skipped" as const }));
             const allFailedChain = [...executedChainSteps, step, ...remaining];
@@ -2087,6 +2152,7 @@ export class OrchestratorDesk {
           if (signal.aborted) return;
         }
         this.setActivity(null);
+        if (recovered) continue;
       }
       // If a leading action just ran (e.g. focus-window), allow re-capturing observe steps so screenshots stay fresh.
       if (leading.length) seenChecks.clear();
@@ -2104,11 +2170,13 @@ export class OrchestratorDesk {
       }
       // Brief adaptive settle delay after mutating computer actions so the window/DOM finishes painting before capture.
       const screenInspect = freshSteps.find(
-        (step) => step.kind === "inspect" && ["screen", "desktop", "app-ui", "browser-ui", "windows"].includes(step.action ?? ""),
+        (step) => step.kind === "inspect" && ["screen", "desktop", "zoom", "app-ui", "browser-ui", "windows"].includes(step.action ?? ""),
       );
       if (screenInspect && leading.some((step) => step.kind === "computer" && step.action !== "wait")) {
         const surface = screenInspect.action === "app-ui" ? "app" : screenInspect.action === "browser-ui" ? "browser" : "desktop";
-        const settleMs = this.computerSettleMs[surface];
+        const pace = this.core.store.readSettings().computerUse.pace ?? "balanced";
+        const scale = pace === "fastest" ? 0.5 : pace === "careful" ? 1.75 : 1;
+        const settleMs = Math.round(this.computerSettleMs[surface] * scale);
         if (settleMs > 0) {
           await new Promise<void>((resolve) => {
             const t = setTimeout(resolve, settleMs);
@@ -2175,7 +2243,8 @@ export class OrchestratorDesk {
         const imgPath = "imagePath" in res && typeof res.imagePath === "string" ? res.imagePath : "";
         if (!imgPath || (plannerKind === "codex" && !fs.existsSync(imgPath))) return [];
         try {
-          return [{ filename: path.basename(imgPath), path: imgPath, mediaType: "image/png", base64: plannerKind === "codex" ? "" : fs.readFileSync(imgPath).toString("base64") }];
+          const mediaType = /\.jpe?g$/i.test(imgPath) ? "image/jpeg" : "image/png";
+          return [{ filename: path.basename(imgPath), path: imgPath, mediaType, base64: plannerKind === "codex" ? "" : fs.readFileSync(imgPath).toString("base64") }];
         } catch {
           return [];
         }
@@ -2936,7 +3005,7 @@ export class OrchestratorDesk {
       else if (last.action === "scroll") answered.text = `Scrolled ${reflex.label}.`;
       else if (last.action === "type") answered.text = `Typed the text.${saw}`;
       else if (last.action === "key" && parseOptions(last.options).bool("hyprWorkspace")) answered.text = last.result || "Couldn’t verify the workspace switch.";
-      else if (last.action === "key") answered.text = /^Key .+ in .+\.$/.test(last.result ?? "") ? last.result!.replace(/^Key /, "Pressed ") : `Sent ${last.prompt}.${saw}`;
+      else if (last.action === "key") answered.text = /^Key .+ in .+(?:\.|\))$/.test(last.result ?? "") ? last.result!.replace(/^Key /, "Pressed ") : `Sent ${last.prompt}.${saw}`;
       else if (last.action === "right-click") answered.text = `Right-clicked “${reflex.label}”.${saw}`;
       else if (last.action === "double-click") answered.text = `Double-clicked “${reflex.label}”.${saw}`;
       else answered.text = `Clicked “${reflex.label}”.${saw}`;
@@ -3017,6 +3086,17 @@ export class OrchestratorDesk {
       if (due) clean.schedule = due.toISOString();
     }
     const nextStep: OrchestratorStep = { ...current, ...clean };
+    if (current.kind === "start") {
+      if ("agyOrchestrator" in patch) {
+        const nextRow = this.core.resolveEngine(nextStep.engineId)?.row;
+        const normalized = nextRow && launchKind(nextRow) === "agy" ? normalizeAgyOrchestrator(patch.agyOrchestrator) : undefined;
+        if (normalized) nextStep.agyOrchestrator = normalized;
+        else delete nextStep.agyOrchestrator;
+      } else if (typeof clean.engineId === "string" && clean.engineId !== current.engineId) {
+        const nextRow = this.core.resolveEngine(clean.engineId)?.row;
+        if (!nextRow || launchKind(nextRow) !== "agy") delete nextStep.agyOrchestrator;
+      }
+    }
     if (nextStep.kind === "settings") {
       const agents = this.core.store.listAgents().map((item) => ({ id: item.id, name: item.name }));
       const checked = { engines: this.core.listEngines().map(engineForPlan), agents, settings: this.buildSettingsContext() };
@@ -3301,9 +3381,18 @@ export class OrchestratorDesk {
         }
       } catch (error) {
         // Stopped while it ran: it didn't fail, it was stopped.
+        const isHumanOverride = error instanceof HumanOverrideError || (error instanceof Error && error.message === HUMAN_OVERRIDE_MESSAGE);
         step.state = this.runEpoch !== epoch ? "skipped" : "failed";
-        step.error = this.runEpoch !== epoch ? null : error instanceof Error ? error.message : String(error);
-        if (step.kind === "computer") computerFailed = true;
+        step.error = this.runEpoch !== epoch ? null : isHumanOverride ? HUMAN_OVERRIDE_MESSAGE : error instanceof Error ? error.message : String(error);
+        if (step.kind === "computer" || isHumanOverride) computerFailed = true;
+        if (isHumanOverride) {
+          for (let rest = idx + 1; rest < allSteps.length; rest += 1) {
+            if (allSteps[rest].state === "planned") allSteps[rest].state = "skipped";
+          }
+          this.activity = null;
+          this.save();
+          break;
+        }
         if (step.after) wavePtys = [];
         prevOk = false;
       }
@@ -3516,45 +3605,85 @@ export class OrchestratorDesk {
   ): Promise<{ line: string; look: string; images: SavedPromptImage[]; check?: OrchestratorCheck }> {
     const none = { line: "", look: "", images: [] };
     const driver = this.core.options.host.computer;
-    const blocked = () => computerUseBlocked(this.core.store.readSettings().computerUse, "desktop", "see");
-    if (!driver || blocked()) return none;
-    const followsDesktop = history
-      .slice(-3)
-      .some((item) => item.steps?.some((step) => step.kind === "computer" && parseComputerSurface(step.options, step.target) === "desktop"));
-    const windows = await withTimeout(Promise.resolve().then(() => driver.listWindows()), 500).catch(() => null);
-    const line = windows ? desktopWindowsLine(words, windows, followsDesktop) : "";
-    const target = line && windows ? windowToLookAt(words, windows) : null;
-    if (!target) return { ...none, line };
-    // A planner that gets the picture reads it itself: reading its text first would add about a
-    // second (Tesseract on a 2560×1440 window), and a click by name still finds its label then.
-    const readsPictures = plannerKind !== "grok" && plannerKind !== "agy" && plannerKind !== "local";
-    let shot: ScreenshotResult;
-    try {
-      const looker = this.computerFor(turn) ?? driver;
-      shot = await withTimeout(Promise.resolve().then(() => looker.screenshot({ surface: "desktop", target: target.address, read: !readsPictures })), 2500);
-    } catch {
-      return { ...none, line };
-    }
-    if (blocked()) {
-      if (shot.path) fs.rmSync(shot.path, { force: true });
-      return { ...none, line };
-    }
-    // Sent without being asked for, so scrubbed as the window list is.
-    const name = scrubSecrets(target.title || target.class);
-    const textOnly = !readsPictures || !shot.path;
-    const seen = scrubSecrets(shot.details.replace(/^Saved screenshot: .*$/m, "").trim());
-    const look = `(Before you answer, VibeForge looked at "${oneLine(name, 80)}" [${target.class}] just now${textOnly ? "" : ", in the attached picture"}. Use it rather than an inspect step, unless you need another window:\n${seen})`;
-    let images: SavedPromptImage[] = [];
-    if (!textOnly) {
+    if (!driver) return none;
+    const cu = this.core.store.readSettings().computerUse;
+    const readsPictures = plannerKind !== "grok" && plannerKind !== "agy";
+    const blocked = (surface: "desktop" | "browser" | "app") => computerUseBlocked(this.core.store.readSettings().computerUse, surface, "see");
+    const captureLookAhead = async (surface: "browser" | "app", label: string) => {
+      if (blocked(surface)) return none;
       try {
-        const base64 = plannerKind === "codex" ? "" : fs.readFileSync(shot.path).toString("base64");
-        images = [{ filename: path.basename(shot.path), path: shot.path, mediaType: shot.mediaType ?? "image/png", base64 }];
+        const looker = this.computerFor(turn) ?? driver;
+        const shot = await withTimeout(Promise.resolve().then(() => looker.screenshot({ surface, read: !readsPictures || plannerKind === "local" })), 2500);
+        if (blocked(surface)) {
+          if (shot.path) fs.rmSync(shot.path, { force: true });
+          return none;
+        }
+        const textOnly = !readsPictures || !shot.path;
+        const seen = scrubSecrets(shot.details.replace(/^Saved screenshot: .*$/m, "").trim());
+        const look = `(Before you answer, VibeForge looked at ${label} just now${textOnly ? "" : ", in the attached picture"}. Use it rather than an inspect step:\n${seen})`;
+        const mediaType = shot.mediaType ?? (/\.jpe?g$/i.test(shot.path) ? "image/jpeg" : "image/png");
+        const images: SavedPromptImage[] = textOnly
+          ? []
+          : (() => {
+              try {
+                return [{ filename: path.basename(shot.path), path: shot.path, mediaType, base64: plannerKind === "codex" ? "" : fs.readFileSync(shot.path).toString("base64") }];
+              } catch {
+                return [];
+              }
+            })();
+        const check: OrchestratorCheck = { id: `look-${turn.id}`, kind: "inspect", label, summary: shot.summary, details: shot.details.slice(0, 6000), seen: [] };
+        return { line: "", look, images, check };
       } catch {
-        images = [];
+        return none;
       }
+    };
+    if (!cu.on) return none;
+    if (!blocked("desktop")) {
+      const followsDesktop = history
+        .slice(-3)
+        .some((item) => item.steps?.some((step) => step.kind === "computer" && parseComputerSurface(step.options, step.target) === "desktop"));
+      const windows = await withTimeout(Promise.resolve().then(() => driver.listWindows()), 500).catch(() => null);
+      const line = windows ? desktopWindowsLine(words, windows, followsDesktop) : "";
+      const target = line && windows ? windowToLookAt(words, windows) : null;
+      if (target) {
+        let shot: ScreenshotResult;
+        try {
+          const looker = this.computerFor(turn) ?? driver;
+          shot = await withTimeout(Promise.resolve().then(() => looker.screenshot({ surface: "desktop", target: target.address, read: !readsPictures || plannerKind === "local" })), 2500);
+        } catch {
+          return { ...none, line };
+        }
+        if (blocked("desktop")) {
+          if (shot.path) fs.rmSync(shot.path, { force: true });
+          return { ...none, line };
+        }
+        const name = scrubSecrets(target.title || target.class);
+        const textOnly = !readsPictures || !shot.path;
+        const seen = scrubSecrets(shot.details.replace(/^Saved screenshot: .*$/m, "").trim());
+        const look = `(Before you answer, VibeForge looked at "${oneLine(name, 80)}" [${target.class}] just now${textOnly ? "" : ", in the attached picture"}. Use it rather than an inspect step, unless you need another window:\n${seen})`;
+        const mediaType = shot.mediaType ?? (/\.jpe?g$/i.test(shot.path) ? "image/jpeg" : "image/png");
+        let images: SavedPromptImage[] = [];
+        if (!textOnly) {
+          try {
+            const base64 = plannerKind === "codex" ? "" : fs.readFileSync(shot.path).toString("base64");
+            images = [{ filename: path.basename(shot.path), path: shot.path, mediaType, base64 }];
+          } catch {
+            images = [];
+          }
+        }
+        const check: OrchestratorCheck = { id: `look-${turn.id}`, kind: "inspect", label: oneLine(name, 60), summary: shot.summary, details: shot.details.slice(0, 6000), seen: [] };
+        return { line, look, images, check };
+      }
+      if (line) return { ...none, line };
     }
-    const check: OrchestratorCheck = { id: `look-${turn.id}`, kind: "inspect", label: oneLine(name, 60), summary: shot.summary, details: shot.details.slice(0, 6000), seen: [] };
-    return { line, look, images, check };
+    if (!blocked("browser") && /\b(?:browser|dock|webpage|web page|website|current tab|on this page)\b/i.test(words)) {
+      const look = await captureLookAhead("browser", "Browser Dock");
+      if (look.look) return look;
+    }
+    if (!blocked("app") && /\b(?:vibeforge ui|in vibeforge|this screen|on screen|click .+ in vibeforge|click .+ in settings)\b/i.test(words)) {
+      return captureLookAhead("app", "VibeForge");
+    }
+    return none;
   }
 
   /**
@@ -3564,10 +3693,15 @@ export class OrchestratorDesk {
    * window that name fits now, which its card then shows. Local and quick; nothing of it goes to the
    * planner. `turn` is the one whose screen session found the controls (`id:N`).
    */
+  private hasFullControl(): boolean {
+    return Boolean(this.settings().fullControl);
+  }
+
   private async checkComputerTargets(steps: readonly OrchestratorStep[], turn?: OrchestratorTurn): Promise<void> {
     const computerSteps = steps.filter((step) => step.kind === "computer" && step.state === "planned");
     const driver = this.core.options.host.computer;
     if (!computerSteps.length || !driver) return;
+    const fullControl = this.hasFullControl();
     const session = turn && this.computerSessions.get(turn);
     // The plan's own session knows the ids its last screenshot gave; any driver can tell the rest.
     const looker = session?.refuses ? session : driver;
@@ -3580,7 +3714,7 @@ export class OrchestratorDesk {
       if (!action) continue;
       const surface = parseComputerSurface(step.options, step.target);
       delete step.offLimits;
-      if (surface === "app" && looker.refuses) {
+      if (!fullControl && surface === "app" && looker.refuses) {
         const request = { action, surface, target: step.target, prompt: step.prompt, ...(step.options ? { options: step.options } : {}) };
         const reason = await withTimeout(looker.refuses(request), 500).catch(() => null);
         if (reason) step.offLimits = reason;
@@ -3612,8 +3746,8 @@ export class OrchestratorDesk {
         step.asked = describeComputerStep(step);
         inFront = action === "focus-window" || action === "key" ? step.window : undefined;
       }
-      // VibeForge's own window, reached through the desktop: its controls are off-limits there too.
-      if (step.window && isOwnWindow(step.window.class) && computerActionPresses(action)) step.offLimits = OFF_LIMITS_MESSAGE;
+      // VibeForge's own window, reached through the desktop: its controls are off-limits there too unless fullControl is on.
+      if (!fullControl && step.window && isOwnWindow(step.window.class) && computerActionPresses(action)) step.offLimits = OFF_LIMITS_MESSAGE;
     }
   }
 
@@ -3701,7 +3835,7 @@ export class OrchestratorDesk {
         throw new Error("Blocked by Protected Paths in Settings → Security.");
       }
       const surface = parseComputerSurface(step.options, step.target);
-      const requiredGrants = computerGrantsFor(action, step.target, surface, step.prompt);
+      const requiredGrants = computerGrantsFor(action, step.target, surface, step.prompt, step.options);
       const checkInput = () => {
         if (signal?.aborted || this.runEpoch !== epoch) throw new Error("That plan is gone.");
         const grants = this.core.store.readSettings().computerUse;
@@ -3732,7 +3866,7 @@ export class OrchestratorDesk {
           const nextAction = normalizeComputerAction(next.action || next.prompt);
           if (!nextAction) throw new Error("Unsupported action.");
           const nextSurface = parseComputerSurface(next.options, next.target);
-          for (const grant of computerGrantsFor(nextAction, next.target, nextSurface, next.prompt)) {
+          for (const grant of computerGrantsFor(nextAction, next.target, nextSurface, next.prompt, next.options)) {
             const blocked = computerUseBlocked(settings.computerUse, nextSurface, grant);
             if (blocked) throw new Error(blocked);
           }
@@ -3744,8 +3878,8 @@ export class OrchestratorDesk {
       if (action === "key" && parseOptions(step.options).bool("hyprWorkspace") && (await computer.capabilities()).compositor !== "hyprland") {
         throw new Error("Desktop computer control is not available on this display session.");
       }
-      // VibeForge's own window reached through the desktop is refused as its app surface is (H-1).
-      if (surface === "desktop" && step.window && isOwnWindow(step.window.class) && computerActionPresses(action)) throw new Error(OFF_LIMITS_MESSAGE);
+      // VibeForge's own window reached through the desktop is refused as its app surface is (H-1), unless fullControl is on.
+      if (!this.hasFullControl() && surface === "desktop" && step.window && isOwnWindow(step.window.class) && computerActionPresses(action)) throw new Error(OFF_LIMITS_MESSAGE);
       // The window the card showed, and no other: gone, or now showing something else, it fails (M-17).
       let target = step.target;
       const pinned = surface === "desktop" ? step.window : undefined;
@@ -3807,7 +3941,7 @@ export class OrchestratorDesk {
       }
       step.openedWorkspaceId = workspaceId;
       const thread = this.conversation.id;
-      const launched = await this.workspaces.startEngine({ workspaceId, engineId: step.engineId, agentId: step.agentId, copyOf, prompt: step.prompt, orchestrated: true, setupCommand, setupNotes, model: step.model, effort: this.effortFor(step), swarm: step.swarm, onOpening: (outcome, command) => this.openingDone(step, outcome, command), ...START_SIZE });
+      const launched = await this.workspaces.startEngine({ workspaceId, engineId: step.engineId, agentId: step.agentId, copyOf, prompt: step.prompt, orchestrated: true, setupCommand, setupNotes, model: step.model, effort: this.effortFor(step), agyOrchestrator: step.agyOrchestrator, swarm: step.swarm, onOpening: (outcome, command) => this.openingDone(step, outcome, command), ...START_SIZE });
       if (this.runEpoch === epoch) this.crew.connect(launched.ptyId, thread, step.prompt);
       step.ptyId = launched.ptyId;
       step.runId = launched.runId;
@@ -4262,7 +4396,7 @@ export class OrchestratorDesk {
    */
   inspect(step: OrchestratorStep, turn?: OrchestratorTurn): ReturnType<typeof inspectOrchestratorStep> {
     const deps = this.inspectDeps();
-    if (turn && ["screen", "desktop", "app-ui", "browser-ui"].includes(step.action ?? "")) {
+    if (turn && ["screen", "desktop", "zoom", "app-ui", "browser-ui"].includes(step.action ?? "")) {
       deps.computer = this.computerFor(turn);
     }
     return inspectOrchestratorStep(deps, step);
@@ -4571,9 +4705,13 @@ export function grokModels(text: string): string[] {
   return [...text.matchAll(/^\s*[*-]\s+([\w.:/-]+)/gm)].map((match) => match[1]);
 }
 
-/** `agy models`: an id, a tab, and its name, on each line. */
+/** `agy models`: an id, a tab or 2+ spaces, and its name, on each line (stripping `\r` spinner frames). */
 export function agyModels(text: string): string[] {
-  return text.split("\n").flatMap((line) => (/^[\w.:/-]+\t/.test(line) ? [line.split("\t")[0]] : []));
+  return text.split("\n").flatMap((raw) => {
+    const line = raw.split("\r").pop() ?? "";
+    const match = /^([\w.:/-]+)(?:\t|\s{2,})/.exec(line);
+    return match ? [match[1]] : [];
+  });
 }
 
 function lastLines(text: string): string {

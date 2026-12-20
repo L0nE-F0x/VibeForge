@@ -2,7 +2,7 @@ import { Activity, ArrowDown, ArrowUp, AudioLines, Bell, Bug, Check, Compass, Cp
 import { useEffect, useRef, useState } from "react";
 import type { Engine, EngineRow, Settings } from "../../shared/api.js";
 import { joinArgs, splitArgs, tildify } from "../../shared/text.js";
-import { call, useActivity, useAppInfo, useEngines, useSettings, useSync, useUpdate } from "../api.js";
+import { call, useActivity, useAppInfo, useEngines, useSecurityStatus, useSettings, useSync, useUpdate } from "../api.js";
 import { Credit, environmentText, issueUrl, SHOW_SHORTCUTS_EVENT, useCopyDiagnostics } from "../components/Help.js";
 import { checkedAt, installText, showGoBack, showUpdate, updateStatus } from "../components/Update.js";
 import { LANGUAGES, systemLanguageName } from "../i18n/index.js";
@@ -166,6 +166,7 @@ export function SettingsView({ route }: { route: Extract<Route, { view: "setting
   const [here, setHere] = useState<string>(SETTINGS_SECTIONS[0].id);
   const { push } = useToast();
   const settings = useSettings();
+  const securityStatus = useSecurityStatus();
   const syncView = useSync().data;
   const engines = useEngines();
   const info = useAppInfo().data;
@@ -208,8 +209,8 @@ export function SettingsView({ route }: { route: Extract<Route, { view: "setting
     );
   };
 
-  // A link to a section (Ctrl+K, the rail's menu, voice) lands on it once, then the page is yours.
-  const ready = Boolean(current);
+  // Wait for security posture alongside settings so PosturePanel doesn't expand above lower sections after jump.
+  const ready = Boolean(current) && (securityStatus.loaded || Boolean(securityStatus.error));
   useEffect(() => {
     if (!ready || !route.section) return;
     const target = document.getElementById(sectionAnchor(route.section));
@@ -238,8 +239,8 @@ export function SettingsView({ route }: { route: Extract<Route, { view: "setting
     setHere(id);
   };
 
-  // Until settings are read: a stand-in page, or why they couldn't be, never a blank page.
-  if (!current) {
+  // Until settings and security posture are read: a stand-in page, or why settings couldn't be, never a blank page.
+  if (!ready || !current) {
     return (
       <div className="main" data-viby-off-limits>
         <div className="page-head">

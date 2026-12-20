@@ -124,6 +124,20 @@ function PlannerSettings({ settings }: { settings: Settings }) {
         <Field label={t("orch.terseLabel")} hint={t("orch.terseHint")}>
           <Toggle checked={current.terse !== false} onChange={(terse) => void save({ orchestrator: { ...current, terse } })} />
         </Field>
+        <Field label={t("orch.fullControlLabel")} hint={t("orch.fullControlHint")}>
+          <Toggle
+            checked={Boolean(current.fullControl)}
+            onChange={(fullControl) => {
+              void (async () => {
+                if (fullControl && !current.fullControl) {
+                  const ok = await confirmStepUp("viby-full-control");
+                  if (!ok) return;
+                }
+                await save({ orchestrator: { ...current, fullControl } });
+              })();
+            }}
+          />
+        </Field>
         <Field
           label={t("orch.projectsFolder")}
           hint={t("orch.projectsFolderHint", { folder: privacyOn ? maskPath(view?.projectsFolder ?? "~/Projects") : (view?.projectsFolder ?? "~/Projects") })}
@@ -136,6 +150,7 @@ function PlannerSettings({ settings }: { settings: Settings }) {
           />
         </Field>
       </div>
+      {current.fullControl && <Notice tone="warn">{t("orch.fullControlWarning")}</Notice>}
       {isAntigravity(selectedEngine) && <AntigravityPlannerNotice />}
       {localMode && (
         <Notice>

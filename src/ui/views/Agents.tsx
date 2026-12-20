@@ -22,6 +22,8 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useChatAttention } from "../attention.js";
+import { formatAgyOrchestratorSummary, launchKind, sameAgyOrchestrator, type AgyOrchestratorConfig } from "../../shared/launch-options.js";
+import { AgyOrchestratorPicker } from "../components/AgyOrchestratorPicker.js";
 import type { Agent, AgentTier, ChatView, Engine } from "../../shared/api.js";
 import { type MemoryProposal, withAppendedLines } from "../../shared/memory.js";
 import { dayKey, listText } from "../../shared/text.js";
@@ -407,7 +409,15 @@ function FolderList({ places, onRemove }: { places: string[]; onRemove?: (place:
 }
 
 const NEW_AGENT_DRAFT = "agent:new";
-const BLANK_AGENT = { name: "", brief: "", engine: "", places: [] as string[], allowRoutines: true, goodAt: "" };
+const BLANK_AGENT: { name: string; brief: string; engine: string; places: string[]; allowRoutines: boolean; goodAt: string; agyOrchestrator: AgyOrchestratorConfig | null } = {
+  name: "",
+  brief: "",
+  engine: "",
+  places: [],
+  allowRoutines: true,
+  goodAt: "",
+  agyOrchestrator: null,
+};
 const TEMPLATES = ["builder", "reviewer", "fixer", "tester"] as const;
 type AgentTemplate = (typeof TEMPLATES)[number];
 
@@ -514,11 +524,14 @@ function NewAgent({ onClose, onCreated }: { onClose: () => void; onCreated: (age
   const available = engines.filter((engine) => engine.available);
   // Kept as a draft, as a new task, skill or routine is: Esc or a click outside doesn't lose a long brief.
   const [form, setForm] = useDraftState(NEW_AGENT_DRAFT, BLANK_AGENT);
-  const { name, brief, engine, places, allowRoutines } = form;
+  const { name, brief, engine, places, allowRoutines, agyOrchestrator } = form;
   const goodAt = form.goodAt ?? "";
+  const selectedEngineRow = engines.find((item) => item.id === engine) ?? null;
+  const isAgyEngine = Boolean(selectedEngineRow && launchKind(selectedEngineRow) === "agy");
   const setName = (next: string) => setForm((prev) => ({ ...prev, name: next }));
   const setBrief = (next: string) => setForm((prev) => ({ ...prev, brief: next }));
   const setEngine = (next: string) => setForm((prev) => ({ ...prev, engine: next }));
+  const setAgyOrchestrator = (next: AgyOrchestratorConfig | null) => setForm((prev) => ({ ...prev, agyOrchestrator: next }));
   const setPlaces = (update: (prev: string[]) => string[]) => setForm((prev) => ({ ...prev, places: update(prev.places) }));
   const setAllowRoutines = (next: boolean) => setForm((prev) => ({ ...prev, allowRoutines: next }));
 
@@ -539,6 +552,7 @@ function NewAgent({ onClose, onCreated }: { onClose: () => void; onCreated: (age
       engine,
       places,
       allowRoutines,
+      ...(isAgyEngine && agyOrchestrator ? { agyOrchestrator } : {}),
       ...(goodAt.trim() ? { goodAt: goodAt.trim() } : {}),
     });
     forgetDraft(NEW_AGENT_DRAFT);
@@ -610,6 +624,15 @@ function NewAgent({ onClose, onCreated }: { onClose: () => void; onCreated: (age
           <EngineSelect engines={engines} value={engine} onChange={setEngine} />
         </Field>
       </div>
+      {isAgyEngine && (
+        <AgyOrchestratorPicker
+          variant="form"
+          engine={selectedEngineRow}
+          value={agyOrchestrator}
+          onChange={setAgyOrchestrator}
+          testId="agent-new-agy-orch"
+        />
+      )}
       <Field label={t("agents.brief")} hint={t("agents.briefHint")}>
         <TextArea value={brief} placeholder={t("agents.briefPlaceholder")} style={{ minHeight: 150 }} onChange={(event) => setBrief(event.target.value)} />
       </Field>
@@ -650,6 +673,7 @@ function AgentDetail({ agent, tab, chatId }: { agent: Agent; tab: AgentTab; chat
           <h1 className="truncate">{agent.name}</h1>
           <div className="sub truncate">
             {engine?.label ?? agent.engine}
+            {agent.agyOrchestrator?.enabled ? ` · ${formatAgyOrchestratorSummary(agent.agyOrchestrator)}` : ""}
             {engine && !engine.available && <span style={{ color: "var(--red)" }}> {t("common.notOnPath")}</span>} · {t.count("agents.folderCount", agent.places.length)} ·{" "}
             {t.count("agents.skillCount", agent.skills.length)}
             {agent.allowRoutines ? "" : ` · ${t("agents.routinesOff")}`}
@@ -1090,10 +1114,10 @@ function FoldersTab({ agent }: { agent: Agent }) {
 }
 
 /** An agent's Settings tab as its form shows it. */
-type AgentSettings = { name: string; engine: string; allow: boolean; goodAt: string; tier: AgentTier };
+type AgentSettings = { name: string; engine: string; allow: boolean; goodAt: string; tier: AgentTier; agyOrchestrator: AgyOrchestratorConfig | null };
 
 function settingsOf(agent: Agent): AgentSettings {
-  return { name: agent.name, engine: agent.engine, allow: agent.allowRoutines, goodAt: agent.goodAt, tier: agent.tier };
+  return { name: agent.name, engine: agent.engine, allow: agent.allowRoutines, goodAt: agent.goodAt, tier: agent.tier, agyOrchestrator: agent.agyOrchestrator ?? null };
 }
 
 /** Compared as the core keeps them, so a stray space doesn't keep an autosave going. */
@@ -1101,17 +1125,20 @@ const SETTINGS_RULES: EditRules<AgentSettings> = {
   name: (value, saved) => value.trim() !== saved,
   goodAt: (value, saved) => oneLine(value ?? "") !== saved,
   tier: (value, saved) => (value ?? "") !== saved,
+  agyOrchestrator: (value, saved) => !sameAgyOrchestrator(value ?? undefined, saved ?? undefined),
 };
 
 /** The agent as `agents.save` takes it: as it is now, with only what was changed in Settings over it. */
-export function agentWithSettings(agent: Agent, changed: Partial<AgentSettings>): Agent {
+export function agentWithSettings(agent: Agent, changed: Partial<AgentSettings>): Omit<Agent, "agyOrchestrator"> & { agyOrchestrator?: AgyOrchestratorConfig | null } {
+  const { agyOrchestrator: existingOrch, ...rest } = agent;
   return {
-    ...agent,
+    ...rest,
     ...(changed.name !== undefined ? { name: changed.name.trim() } : {}),
     ...(changed.engine !== undefined ? { engine: changed.engine } : {}),
     ...(changed.allow !== undefined ? { allowRoutines: changed.allow } : {}),
     ...(changed.goodAt !== undefined ? { goodAt: changed.goodAt ?? "" } : {}),
     ...(changed.tier !== undefined ? { tier: changed.tier ?? "" } : {}),
+    ...(changed.agyOrchestrator !== undefined ? { agyOrchestrator: changed.agyOrchestrator } : existingOrch ? { agyOrchestrator: existingOrch } : {}),
   };
 }
 
@@ -1126,14 +1153,16 @@ function SettingsTab({ agent }: { agent: Agent }) {
   // Only what is changed is held, over the agent as it is now: a rename or a new engine from Viby
   // or another computer shows here, and the next save doesn't undo it (see useDraftEdits).
   const form = useDraftEdits(`agent:${agent.id}:settings`, settingsOf(agent), SETTINGS_RULES);
-  const { name, engine, allow, goodAt, tier } = form.fields;
+  const { name, engine, allow, goodAt, tier, agyOrchestrator } = form.fields;
   const setName = (next: string) => form.set({ name: next });
   const setEngine = (next: string) => form.set({ engine: next });
   const setAllow = (next: boolean) => form.set({ allow: next });
   const setGoodAt = (next: string) => form.set({ goodAt: next });
   const setTier = (next: AgentTier) => form.set({ tier: next });
+  const setAgyOrchestrator = (next: AgyOrchestratorConfig | null) => form.set({ agyOrchestrator: next });
   const dirty = form.dirty;
   const engineRow = useMemo(() => engines.find((item) => item.id === engine), [engines, engine]);
+  const isAgyEngine = Boolean(engineRow && launchKind(engineRow) === "agy");
 
   const [save, saving] = useAction(async () => {
     const changed = form.changed;
@@ -1179,6 +1208,15 @@ function SettingsTab({ agent }: { agent: Agent }) {
           <Notice tone="accent">{t("agents.switching", { engine: engineRow?.label ?? engine })}</Notice>
         )}
         {engine === agent.engine && <EngineStandIn agentId={agent.id} />}
+        {isAgyEngine && (
+          <AgyOrchestratorPicker
+            variant="form"
+            engine={engineRow}
+            value={agyOrchestrator}
+            onChange={setAgyOrchestrator}
+            testId="agent-settings-agy-orch"
+          />
+        )}
         <Toggle checked={allow} onChange={setAllow} label={t("agents.allowRoutines")} />
         <div className="form-grid">
           <Field label={t("agents.goodAt")} hint={t("agents.goodAtHint")}>

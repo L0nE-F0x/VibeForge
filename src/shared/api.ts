@@ -1,6 +1,7 @@
 // The contract between the renderer and the main process. The renderer calls
 // `call("agents.list")`; the main process implements every key of DeskMethods.
-import type { PlannerModel } from "./launch-options.js";
+import type { AgyOrchestratorConfig, AgyOrchestratorRole, PlannerModel } from "./launch-options.js";
+export type { AgyOrchestratorConfig, AgyOrchestratorRole };
 import type { MemoryProposal } from "./memory.js";
 import type { ComputerFacts } from "./computer.js";
 import type { Swarm } from "./swarm.js";
@@ -192,6 +193,7 @@ import type {
   VibyWebSearch,
   ComputerUseSettings,
   ComputerUseGrant,
+  ComputerUsePace,
   CutOff,
   SoundSettings,
   TalkState,
@@ -324,6 +326,7 @@ export type {
   VibyWebSearch,
   ComputerUseSettings,
   ComputerUseGrant,
+  ComputerUsePace,
   SoundSettings,
   VoiceSettings,
   WorkspaceFile,
@@ -764,9 +767,10 @@ export interface DeskMethods {
   "tasks.discardCopy": (id: string) => Deleted;
 
   "chats.list": (filter?: { agentId?: string | null }) => ChatView[];
-  "chats.create": (input: { agentId?: string | null; engine?: string; prompt?: string }) => ChatView;
+  "chats.create": (input: { agentId?: string | null; engine?: string; prompt?: string; agyOrchestrator?: AgyOrchestratorConfig | null }) => ChatView;
   "chats.rename": (id: string, title: string) => ChatView;
   "chats.setEngine": (id: string, engine: string) => ChatView;
+  "chats.setLaunchOptions": (id: string, agyOrchestrator: AgyOrchestratorConfig | null) => ChatView;
   "chats.delete": (id: string) => Deleted;
   /** Put back what a delete removed, while its Undo is still offered. */
   "undo.delete": (token: string) => void;
@@ -778,7 +782,7 @@ export interface DeskMethods {
   "code.shell": (opts: { workspaceId?: string; cwd?: string; command?: string; paneId?: string; continueRun?: string } & TermSize) => { ptyId: string; reopenFailed?: string };
   /** Type the command that reopens a cut-off run's session into this Code shell, at its prompt. */
   "code.reopen": (ptyId: string, runId: string) => void;
-  "code.engine": (opts: { workspaceId: string; engineId: string; prompt?: string; continueSession?: boolean; paneId?: string; continueRun?: string } & TermSize) => Launched;
+  "code.engine": (opts: { workspaceId: string; engineId: string; prompt?: string; continueSession?: boolean; paneId?: string; continueRun?: string; agyOrchestrator?: AgyOrchestratorConfig | null } & TermSize) => Launched;
 
   "runs.list": (query?: RunQuery) => RunView[];
   "runs.inbox": () => RunView[];
@@ -822,6 +826,8 @@ export interface DeskMethods {
   /** Where the person is in the window now, for Viby: said whenever it changes. */
   "app.looking": (looking: Looking | null) => void;
   "orchestrator.stopThinking": () => void;
+  /** Stops Viby thinking and halts any running plan (used by Double-Esc and the floating Stop pill). */
+  "orchestrator.abortRun": () => void;
   /** The models a planning CLI offers (Claude Code's aliases, or what Grok Build and Antigravity list). */
   "orchestrator.models": (engineId: string) => PlannerModel[];
   /** Start a new conversation (archiving non-empty turns to threads). */

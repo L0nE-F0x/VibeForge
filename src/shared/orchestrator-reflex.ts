@@ -461,6 +461,22 @@ function singleComputerAction(body: string): LocalReflex | null {
       submit = true;
     }
   }
+  const scrollUntil = /^scroll (up|down|left|right) (?:to|until) (.+)$/i.exec(core);
+  if (scrollUntil) {
+    const restSyntax = computerSyntax(scrollUntil[2]);
+    if (!/[,;?!"“”\r\n]|\b(?:and|then|also|while|not|never|don['’]?t)\b/i.test(restSyntax) && !TEMPORAL_OR_CONDITIONAL.test(restSyntax)) {
+      const dir = scrollUntil[1].toLowerCase();
+      const target = controlLabel(scrollUntil[2].trim());
+      if (target) {
+        return {
+          kind: "steps",
+          tag: "computer",
+          label: `scroll ${dir} to ${target}`,
+          rawSteps: [{ kind: "computer", action: "scroll", prompt: `${dir} 3`, options: `surface=desktop,until=label:${JSON.stringify(target)}` }],
+        };
+      }
+    }
+  }
   const syntax = computerSyntax(core);
   if (/[,;?!"“”\r\n]|\b(?:and|then|also|while|not|never|don['’]?t)\b/i.test(syntax) || TEMPORAL_OR_CONDITIONAL.test(syntax)) return null;
 
@@ -471,7 +487,7 @@ function singleComputerAction(body: string): LocalReflex | null {
     return { kind: "steps", tag: "computer", label: target, rawSteps: [{ kind: "computer", action: "focus-window", target, options: "surface=desktop" }] };
   }
 
-  const moveWs = /^move (?:the )?(.+?) window to (?:(?:omarchy|omachi|omarki|ohmarchy|hyprland|desktop)\s+)?workspace (?:number )?(10|[1-9]|[a-z]+)$/i.exec(core);
+  const moveWs = /^move (?:the )?(.+?)(?: window)? to (?:(?:omarchy|omachi|omarki|ohmarchy|hyprland|desktop)\s+)?workspace (?:number )?(10|[1-9]|[a-z]+)$/i.exec(core);
   if (moveWs) {
     const digit = parseWorkspaceNumber(moveWs[2]);
     if (!digit) return null;
@@ -585,7 +601,7 @@ function directAction(body: string, context: PlanContext, looking?: Looking | nu
 
   const start = /^(?:start|launch|open)\s+(.+?)\s+(?:in (.+)|here)$/i.exec(body);
   if (start) {
-    if (/\bto\s+\S+/i.test(start[1]) || (start[2] && /\bto\s+\S+/i.test(start[2]))) return null;
+    if (/\b(?:to\s+\S+|orchestrator|planner|executor)\b/i.test(start[1]) || (start[2] && /\b(?:to\s+\S+|orchestrator|planner|executor)\b/i.test(start[2]))) return null;
     const worker = namedWorker(start[1], context);
     const workspace = start[2] && !/^(?:this workspace|here)$/i.test(start[2])
       ? launchWorkspace(start[2], context.workspaces)

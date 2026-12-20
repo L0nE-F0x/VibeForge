@@ -1,4 +1,5 @@
 import path from "node:path";
+import { normalizeAgyOrchestrator } from "../../shared/launch-options.js";
 import { JsonFiles } from "./json-files.js";
 import type { ReadCache } from "./read-cache.js";
 import { isSafeId } from "../slug.js";
@@ -6,7 +7,7 @@ import type { ChatRecord } from "../types.js";
 import { carryUnknown, type Shape } from "./carry.js";
 import { str, strList, strOrNull } from "./fields.js";
 
-const CHAT_SHAPE: Shape = { id: true, title: true, agentId: true, engine: true, cwd: true, runIds: true, createdAt: true, updatedAt: true };
+const CHAT_SHAPE: Shape = { id: true, title: true, agentId: true, engine: true, agyOrchestrator: true, cwd: true, runIds: true, createdAt: true, updatedAt: true };
 
 function normalizeChat(value: unknown): ChatRecord | null {
   if (!value || typeof value !== "object") return null;
@@ -16,11 +17,13 @@ function normalizeChat(value: unknown): ChatRecord | null {
   const runIds = strList(record.runIds);
   const legacy = strOrNull(record.runId);
   if (legacy && !runIds.includes(legacy)) runIds.push(legacy);
+  const agyOrchestrator = normalizeAgyOrchestrator(record.agyOrchestrator);
   return {
     id,
     title: str(record.title) || "Chat",
     agentId: strOrNull(record.agentId),
     engine: str(record.engine),
+    ...(agyOrchestrator ? { agyOrchestrator } : {}),
     cwd: str(record.cwd),
     runIds,
     createdAt: str(record.createdAt),

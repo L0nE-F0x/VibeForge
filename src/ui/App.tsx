@@ -180,6 +180,13 @@ function Shell() {
   lockEnabledRef.current = Boolean(settingsData?.security.lockEnabled);
   const togglePrivacyRef = useRef(togglePrivacy);
   togglePrivacyRef.current = togglePrivacy;
+  const orchView = useOrchestrator().data;
+  const runningComputerStep = orchView?.turns.find((turn) => turn.plan === "running")?.steps?.find((step) => step.kind === "computer" && step.state === "running");
+  const isComputerRunning = orchView?.activity?.kind === "computer" || Boolean(runningComputerStep);
+  const actingLabel = (orchView?.activity?.kind === "computer" ? orchView.activity.label : runningComputerStep?.asked) || "";
+  const canAbortVibyRef = useRef(false);
+  canAbortVibyRef.current = Boolean(orchView?.thinking || isComputerRunning);
+  const lastEscRef = useRef(0);
 
   // What the person does in the window, for App Lock's idle timer (the window's own refreshes don't count).
   useActivityPings(Boolean(settingsData?.security.lockEnabled));
@@ -221,7 +228,20 @@ function Shell() {
       "app.lockdown": () => setLockdown(true),
       "app.devtools": () => void call("app.toggleDevTools").catch((error: unknown) => fail(error)),
     } satisfies Record<ShortcutIdIn<"app">, ShortcutAction>;
-    const onKey = (event: KeyboardEvent) => runShortcut(event, actions, overlayOpen);
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey) {
+        const now = performance.now();
+        if (canAbortVibyRef.current && now - lastEscRef.current <= 450) {
+          lastEscRef.current = 0;
+          event.preventDefault();
+          void call("orchestrator.abortRun").catch(() => undefined);
+          push("info", translateNow("viby.stoppedToast"));
+          return;
+        }
+        lastEscRef.current = now;
+      }
+      runShortcut(event, actions, overlayOpen);
+    };
     // A mouse's side buttons: back and forward, wherever the pointer is (terminals included).
     const onMouse = (event: MouseEvent) => {
       if (event.button !== 3 && event.button !== 4) return;
@@ -299,6 +319,25 @@ function Shell() {
       <SessionWatch />
       <MainNotices />
       <ReminderCards />
+      {isComputerRunning && (
+        <div className="viby-acting-pill-wrap" role="status" aria-live="polite" data-testid="viby-acting-pill">
+          <div className="viby-acting-pill">
+            <span className="viby-acting-dot" aria-hidden />
+            <span className="viby-acting-label truncate">{actingLabel || translateNow("orch.computer")}</span>
+            <span className="viby-acting-hint">{translateNow("viby.actingPillHint")}</span>
+            <Button
+              size="sm"
+              variant="danger"
+              onClick={() => {
+                void call("orchestrator.abortRun").catch(() => undefined);
+                push("info", translateNow("viby.stoppedToast"));
+              }}
+            >
+              {translateNow("viby.actingPillStop")}
+            </Button>
+          </div>
+        </div>
+      )}
       {switcher && <Switcher onClose={() => setSwitcher(false)} />}
       {orchestrator && <OrchestratorBar onClose={closeOrchestrator} />}
       {lockdown && <LockdownModal onClose={() => setLockdown(false)} />}

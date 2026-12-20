@@ -685,6 +685,7 @@ export class RoutineDesk {
         agentId: agent.id,
         routineId: routine.id,
         ...(workspace ? { workspaceId: workspace.id } : {}),
+        agyOrchestrator: agent.agyOrchestrator,
         setupCommand,
         setupNotes,
         ...size,

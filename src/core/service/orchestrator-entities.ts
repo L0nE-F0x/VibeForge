@@ -2,6 +2,7 @@ import { isAntigravity } from "../../shared/antigravity.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { parseAgyOrchestratorFromOptions } from "../orchestrator.js";
 import { effortForModel } from "../../shared/launch-options.js";
 import { copySetupChange, copySetupNeedsGo } from "../../shared/copy-setup.js";
 import { isDirectory } from "../fsx.js";
@@ -216,6 +217,9 @@ export async function carryOutAgentStep(deps: EntityStepDeps, turn: Orchestrator
     const allowRoutines = opts.bool("allowRoutines") ?? opts.bool("routines") ?? true;
     const goodAt = (step.description?.trim() || opts.str("goodAt") || "").trim();
     const tier = parseAgentTier(opts.str("tier")) ?? "";
+    const engineBin = deps.core.store.readEngineRows().find((r) => r.id === step.engineId)?.bin ?? "";
+    const agyFromOpts = parseAgyOrchestratorFromOptions(step.options, step.engineId, engineBin);
+    const agyOrchestrator = step.agyOrchestrator ?? (agyFromOpts.set ? agyFromOpts.value ?? null : undefined);
     const saved = deps.library.saveAgent({
       name: (step.name ?? "").trim(),
       engine: step.engineId,
@@ -225,6 +229,7 @@ export async function carryOutAgentStep(deps: EntityStepDeps, turn: Orchestrator
       allowRoutines,
       goodAt,
       tier,
+      ...(agyOrchestrator !== undefined ? { agyOrchestrator } : {}),
     });
     step.target = saved.id;
     step.result = `Created agent ${saved.name}.${await syncOption(deps, "agent", saved.id, opts)}`;
@@ -305,16 +310,21 @@ export async function carryOutAgentStep(deps: EntityStepDeps, turn: Orchestrator
           : opts.str("goodAt")
         : existing.goodAt;
   const tier = opts.has("tier") ? (parseAgentTier(opts.str("tier")) ?? existing.tier) : existing.tier;
+  const nextEngine = step.engineId || existing.engine;
+  const nextEngineBin = deps.core.store.readEngineRows().find((r) => r.id === nextEngine)?.bin ?? "";
+  const agyFromOpts = parseAgyOrchestratorFromOptions(step.options, nextEngine, nextEngineBin);
+  const agyOrchestrator = step.agyOrchestrator ?? (agyFromOpts.set ? agyFromOpts.value ?? null : undefined);
   const saved = deps.library.saveAgent({
     id: existing.id,
     name: step.name?.trim() || existing.name,
-    engine: step.engineId || existing.engine,
+    engine: nextEngine,
     brief: step.prompt.trim() || existing.brief,
     places,
     skills,
     allowRoutines,
     goodAt,
     tier,
+    ...(agyOrchestrator !== undefined ? { agyOrchestrator } : {}),
   });
   step.result = `Updated agent ${saved.name}.${await syncOption(deps, "agent", saved.id, opts)}`;
 }
@@ -871,6 +881,7 @@ export async function carryOutSettingsStep(deps: EntityStepDeps, step: Orchestra
   );
   const action = resolved.action;
   if (!action) throw new Error("Unsupported settings change.");
+  const fullControl = Boolean(deps.core.getSettings().orchestrator.fullControl);
   const stepUpActive = Boolean(
     deps.core.options.host.isStepUpActive?.() ??
       (() => {
@@ -878,12 +889,42 @@ export async function carryOutSettingsStep(deps: EntityStepDeps, step: Orchestra
         return s.lockEnabled && s.stepUpAuth;
       })(),
   );
+  const effectiveStepUp = !fullControl && stepUpActive;
   const offline = Boolean(deps.core.options.host.isStrictOffline?.() || deps.core.getSettings().security.strictOffline);
 
+  if (action.op === "computer-use-patch") {
+    if (!fullControl) {
+      throw new Error("Only you can change Computer use settings unless full Viby self-control is enabled in Settings → Viby.");
+    }
+    const cu = deps.core.getSettings().computerUse;
+    const next = {
+      ...cu,
+      ...(action.patch.on !== undefined ? { on: action.patch.on } : {}),
+      ...(action.patch.app ? { app: { ...cu.app, ...action.patch.app } } : {}),
+      ...(action.patch.browser ? { browser: { ...cu.browser, ...action.patch.browser } } : {}),
+      ...(action.patch.desktop ? { desktop: { ...cu.desktop, ...action.patch.desktop } } : {}),
+      ...(action.patch.pace !== undefined ? { pace: action.patch.pace } : {}),
+      ...(action.patch.pauseOnMouseMove !== undefined ? { pauseOnMouseMove: action.patch.pauseOnMouseMove } : {}),
+      ...(action.patch.highlightActions !== undefined ? { highlightActions: action.patch.highlightActions } : {}),
+    };
+    deps.core.saveSettings({ computerUse: next });
+    deps.core.options.host.audit?.({
+      category: "computer-use",
+      action: "viby.computer-use-settings",
+      outcome: "ok",
+      summary: `Viby updated ${action.summary}.`,
+    });
+    step.result = `Updated ${action.summary}.`;
+    return;
+  }
+
   if (action.op === "viby") {
+    if (action.fullControl === true) {
+      throw new Error("Only you can enable full Viby self-control in Settings → Viby.");
+    }
     const all = deps.core.getSettings();
     const current = all.orchestrator;
-    if (stepUpActive && action.mode === "never" && current.mode !== "never") {
+    if (effectiveStepUp && action.mode === "never" && current.mode !== "never") {
       deps.core.options.host.audit?.({
         category: "viby",
         action: "settings.viby-never-ask",
@@ -902,8 +943,9 @@ export async function carryOutSettingsStep(deps: EntityStepDeps, step: Orchestra
       const nextMode = action.mode ?? current.mode;
       const nextProjectsFolder = action.projectsFolder !== undefined ? action.projectsFolder : current.projectsFolder;
       const nextTerse = action.terse ?? (current.terse ?? true);
+      const nextFullControl = action.fullControl === false ? false : Boolean(current.fullControl);
       deps.core.saveSettings({
-        orchestrator: { ...current, mode: nextMode, projectsFolder: nextProjectsFolder, terse: nextTerse, web: nextWeb(current, action) },
+        orchestrator: { ...current, mode: nextMode, fullControl: nextFullControl, projectsFolder: nextProjectsFolder, terse: nextTerse, web: nextWeb(current, action) },
         local: { viby: "local", ...(action.model !== undefined ? { vibyModel: action.model } : {}) },
       });
       step.result = `Updated ${action.summary}.`;
@@ -911,8 +953,8 @@ export async function carryOutSettingsStep(deps: EntityStepDeps, step: Orchestra
     }
     const nextEngine = action.engine !== undefined ? action.engine : (current.engine || activePlanner);
     const changedEngine = action.engine !== undefined && action.engine !== (current.engine || activePlanner);
-    // Antigravity as planner stays a person's own pick in Settings (clause b gray area: src/shared/antigravity.ts).
-    if (changedEngine && isAntigravity(context.engines.find((e) => e.id === nextEngine))) {
+    // Antigravity as planner stays a person's own pick in Settings unless full Viby self-control is on (src/shared/antigravity.ts).
+    if (changedEngine && !fullControl && isAntigravity(context.engines.find((e) => e.id === nextEngine))) {
       throw new Error(
         "Only you can pick Antigravity as my planner, in Settings → Viby: Viby's multi-step planning loop is a gray area under Google's Antigravity terms (clause b), though enforcement only affects Antigravity access with an appeal path.",
       );
@@ -940,6 +982,7 @@ export async function carryOutSettingsStep(deps: EntityStepDeps, step: Orchestra
       orchestrator: {
         engine: nextEngine,
         mode: nextMode,
+        fullControl: action.fullControl === false ? false : Boolean(current.fullControl),
         model: savedModel,
         projectsFolder: nextProjectsFolder,
         terse: nextTerse,
@@ -1031,7 +1074,7 @@ export async function carryOutSettingsStep(deps: EntityStepDeps, step: Orchestra
   }
 
   if (action.op === "engine-save") {
-    if (stepUpActive) {
+    if (effectiveStepUp) {
       deps.core.options.host.audit?.({
         category: "engines",
         action: "viby.engine-save",
@@ -1051,7 +1094,7 @@ export async function carryOutSettingsStep(deps: EntityStepDeps, step: Orchestra
   }
 
   if (action.op === "engine-remove") {
-    if (stepUpActive) {
+    if (effectiveStepUp) {
       deps.core.options.host.audit?.({
         category: "engines",
         action: "viby.engine-remove",
@@ -1070,7 +1113,7 @@ export async function carryOutSettingsStep(deps: EntityStepDeps, step: Orchestra
 
   if (action.op === "security-patch") {
     const current = deps.core.getSettings().security;
-    if (stepUpActive && ((action.patch.lockEnabled === false && current.lockEnabled) || (action.patch.stepUpAuth === false && current.stepUpAuth))) {
+    if (effectiveStepUp && ((action.patch.lockEnabled === false && current.lockEnabled) || (action.patch.stepUpAuth === false && current.stepUpAuth))) {
       deps.core.options.host.audit?.({
         category: "auth",
         action: "viby.disable-lock",
@@ -1079,8 +1122,8 @@ export async function carryOutSettingsStep(deps: EntityStepDeps, step: Orchestra
       });
       throw new Error("Confirm your passcode to make this change.");
     }
-    // Viby holds no passcode: what the window would ask it for, Viby can't do.
-    if (stepUpActive && loosensSecurity(action.patch, current)) {
+    // Viby holds no passcode: what the window would ask it for, Viby can't do unless fullControl is on.
+    if (effectiveStepUp && loosensSecurity(action.patch, current)) {
       deps.core.options.host.audit?.({
         category: "auth",
         action: "viby.loosen-security",
@@ -1124,7 +1167,7 @@ export async function carryOutSettingsStep(deps: EntityStepDeps, step: Orchestra
       const drop = new Set(action.paths);
       nextPaths = currentPaths.filter((item) => !drop.has(item));
     }
-    if (stepUpActive && loosensSecurity({ protectedPaths: nextPaths }, deps.core.getSettings().security)) {
+    if (effectiveStepUp && loosensSecurity({ protectedPaths: nextPaths }, deps.core.getSettings().security)) {
       deps.core.options.host.audit?.({
         category: "auth",
         action: "viby.loosen-security",
@@ -1179,7 +1222,7 @@ export async function carryOutSettingsStep(deps: EntityStepDeps, step: Orchestra
           throw new Error("Blocked by Protected Paths in Settings → Security.");
         }
       }
-      if (stepUpActive && stepUpActionsForPatch({ local: loc }, current).has("edit-local-server")) {
+      if (effectiveStepUp && stepUpActionsForPatch({ local: loc }, current).has("edit-local-server")) {
         deps.core.options.host.audit?.({
           category: "viby",
           action: "viby.local-server",
@@ -1197,12 +1240,24 @@ export async function carryOutSettingsStep(deps: EntityStepDeps, step: Orchestra
       merged.keepRuns = { ...current.keepRuns, ...(v as Partial<Settings["keepRuns"]>) };
     } else if (k === "companion" && v && typeof v === "object") {
       const comp = v as Partial<Settings["companion"]>;
-      if (stepUpActive && comp.enabled === true && !current.companion.enabled) {
+      if (comp.screen !== undefined && !fullControl) {
+        throw new Error("Only you can change Remote Screen unless full Viby self-control is enabled in Settings → Viby.");
+      }
+      if (effectiveStepUp && comp.enabled === true && !current.companion.enabled) {
         deps.core.options.host.audit?.({
           category: "phone",
           action: "viby.enable-companion",
           outcome: "denied",
           summary: "Blocked Viby from enabling Phone Companion while Step-Up Auth is active.",
+        });
+        throw new Error("Confirm your passcode to make this change.");
+      }
+      if (effectiveStepUp && comp.screen === true && !current.companion.screen) {
+        deps.core.options.host.audit?.({
+          category: "phone",
+          action: "viby.enable-remote-screen",
+          outcome: "denied",
+          summary: "Blocked Viby from enabling Remote Screen while Step-Up Auth is active.",
         });
         throw new Error("Confirm your passcode to make this change.");
       }

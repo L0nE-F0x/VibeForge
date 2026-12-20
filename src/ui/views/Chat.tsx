@@ -1,6 +1,8 @@
 import { FolderOpen, MessageSquarePlus, MessagesSquare, Trash2 } from "lucide-react";
 import { Fragment, useEffect, useRef, useState } from "react";
 import { dayHeading } from "../../shared/text.js";
+import { formatAgyOrchestratorSummary, launchKind, type AgyOrchestratorConfig } from "../../shared/launch-options.js";
+import { AgyOrchestratorPicker } from "../components/AgyOrchestratorPicker.js";
 import type { ChatView as Chat } from "../../shared/api.js";
 import { call, useChats, useEngines, useSettings } from "../api.js";
 import { activeFilterLabels, NoMatch, PickMark } from "../components/ListTools.js";
@@ -29,6 +31,7 @@ export function ChatView({ route }: { route: Extract<Route, { view: "chat" }> })
   const settings = useSettings().data;
   const shownPath = useShownPath();
   const [engine, setEngine] = useState("");
+  const [agyOrchChoice, setAgyOrchChoice] = useState<AgyOrchestratorConfig | null>(null);
   const [renaming, setRenaming] = useState(false);
   const [title, setTitle] = useState("");
   const skipBlurRef = useRef(false);
@@ -80,6 +83,15 @@ export function ChatView({ route }: { route: Extract<Route, { view: "chat" }> })
     if (chat) await call("chats.setEngine", chat.id, next);
     else setEngine(next);
   }, t("chat.engineFailed"));
+  const [setLaunchOrch] = useAction(async (next: AgyOrchestratorConfig | null) => {
+    if (chat && !chat.live) await call("chats.setLaunchOptions", chat.id, next);
+    else setAgyOrchChoice(next);
+  }, t("chat.engineFailed"));
+  const activeEngineId = chat?.engine ?? engine;
+  const activeEngineRow = engines.find((item) => item.id === activeEngineId) ?? null;
+  const isAgyActive = Boolean(activeEngineRow && launchKind(activeEngineRow) === "agy");
+  const activeAgyOrch = chat ? (chat.agyOrchestrator ?? null) : agyOrchChoice;
+  const activeAgySummary = chat?.agyOrchestrator?.enabled ? formatAgyOrchestratorSummary(chat.agyOrchestrator) : "";
 
   const engineLabel = (id: string) => engines.find((item) => item.id === id)?.label ?? id;
   const asks = (item: Chat) => waiting(item.id);
@@ -161,7 +173,7 @@ export function ChatView({ route }: { route: Extract<Route, { view: "chat" }> })
         <SessionPane
           key={chat?.id ?? "new"}
           chat={chat}
-          create={(text) => call("chats.create", { engine, prompt: text })}
+          create={(text) => call("chats.create", { engine, prompt: text, ...(isAgyActive && agyOrchChoice?.enabled ? { agyOrchestrator: agyOrchChoice } : {}) })}
           newKey="chat"
           onCreated={(created) => go({ view: "chat", chatId: created.id })}
           placeholder={t("chat.placeholder", { engine: engineLabel(chat?.engine ?? engine) })}
@@ -220,6 +232,7 @@ export function ChatView({ route }: { route: Extract<Route, { view: "chat" }> })
             chat && (
               <>
                 {chat.live && <Chip tone="accent">{engineLabel(chat.engine)}</Chip>}
+                {chat.live && activeAgySummary && <Chip tone="accent">{activeAgySummary}</Chip>}
                 <Button size="sm" icon={FolderOpen} aria-label={t("chat.openScratch")} tip={`${t("chat.openScratch")} · ${shownPath(chat.cwd)}`} onClick={() => void call("app.openPath", chat.cwd)}>
                   <span className="chat-scratch-label">{t("chat.scratch")}</span>
                 </Button>
@@ -227,8 +240,17 @@ export function ChatView({ route }: { route: Extract<Route, { view: "chat" }> })
             )
           }
           leading={
-            <div className="composer-engine">
-              <EngineSelect engines={engines} value={chat?.engine ?? engine} onChange={(next) => void switchEngine(next)} allowMissing={chat?.engine} />
+            <div className="composer-engine hstack" style={{ gap: 6 }}>
+              <EngineSelect engines={engines} value={activeEngineId} onChange={(next) => void switchEngine(next)} allowMissing={chat?.engine} />
+              {isAgyActive && !chat?.live && (
+                <AgyOrchestratorPicker
+                  variant="compact"
+                  engine={activeEngineRow}
+                  value={activeAgyOrch}
+                  onChange={(next) => void setLaunchOrch(next)}
+                  testId="chat-agy-orch"
+                />
+              )}
             </div>
           }
           empty={{

@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { launchKind, normalizeAgyOrchestrator, type AgyOrchestratorConfig } from "../../shared/launch-options.js";
 import { isDirectory } from "../fsx.js";
 import { cwdAllowed, isPathInside } from "../places.js";
 import { plainPrompt } from "../preamble.js";
@@ -49,7 +50,7 @@ export class ChatDesk {
   }
 
   /** `prompt`, the chat's first message, names its scratch folder; without one it is `chat`. */
-  createChat(input: { agentId?: string | null; engine?: string; prompt?: string }): ChatView {
+  createChat(input: { agentId?: string | null; engine?: string; prompt?: string; agyOrchestrator?: AgyOrchestratorConfig | null }): ChatView {
     const now = this.core.now().toISOString();
     if (input.agentId) {
       const agent = this.core.store.getAgent(input.agentId);
@@ -72,7 +73,8 @@ export class ChatDesk {
     }
     const target = this.core.resolveLaunchTarget({ engineId: input.engine });
     const engineId = target.engineId;
-    this.core.requireEngine(engineId, { model: target.model });
+    const engine = this.core.requireEngine(engineId, { model: target.model });
+    const agyOrchestrator = launchKind(engine.row) === "agy" ? normalizeAgyOrchestrator(input.agyOrchestrator) : undefined;
     const scratchRoot = path.join(this.core.options.dataRoot, "scratch");
     const id = this.uniqueChatId(input.prompt ? scratchName(input.prompt) : "chat", scratchRoot);
     const chat: ChatRecord = {
@@ -80,6 +82,7 @@ export class ChatDesk {
       title: DEFAULT_CHAT_TITLE,
       agentId: null,
       engine: engineId,
+      ...(agyOrchestrator ? { agyOrchestrator } : {}),
       cwd: path.join(scratchRoot, id),
       runIds: [],
       createdAt: now,
@@ -103,8 +106,34 @@ export class ChatDesk {
     const chat = this.core.store.getChat(id);
     if (!chat) throw new Error("That chat no longer exists.");
     if (chat.agentId) throw new Error("An agent chat uses the agent's CLI.");
-    this.core.requireEngine(engineId);
-    const next = { ...chat, engine: engineId, updatedAt: this.core.now().toISOString() };
+    const engine = this.core.requireEngine(engineId);
+    const agyOrchestrator = launchKind(engine.row) === "agy" ? chat.agyOrchestrator : undefined;
+    const { agyOrchestrator: _prev, ...rest } = chat;
+    const next: ChatRecord = {
+      ...rest,
+      engine: engineId,
+      ...(agyOrchestrator ? { agyOrchestrator } : {}),
+      updatedAt: this.core.now().toISOString(),
+    };
+    this.core.store.writeChat(next);
+    this.core.emit("chats");
+    return this.chatView(next);
+  }
+
+  setChatLaunchOptions(id: string, agyOrchestrator: AgyOrchestratorConfig | null): ChatView {
+    const chat = this.core.store.getChat(id);
+    if (!chat) throw new Error("That chat no longer exists.");
+    if (chat.agentId) throw new Error("An agent chat uses the agent's CLI.");
+    const lastId = chat.runIds[chat.runIds.length - 1];
+    if (lastId && this.core.ptyByRun.has(lastId)) throw new Error("Stop the live chat before changing launch options.");
+    const row = this.core.store.readEngineRows().find((item) => item.id === chat.engine);
+    const nextOrch = row && launchKind(row) === "agy" ? normalizeAgyOrchestrator(agyOrchestrator) : undefined;
+    const { agyOrchestrator: _prev, ...rest } = chat;
+    const next: ChatRecord = {
+      ...rest,
+      ...(nextOrch ? { agyOrchestrator: nextOrch } : {}),
+      updatedAt: this.core.now().toISOString(),
+    };
     this.core.store.writeChat(next);
     this.core.emit("chats");
     return this.chatView(next);
@@ -281,6 +310,7 @@ export class ChatDesk {
       agentId: agent?.id ?? null,
       chatId: chat.id,
       continuedFrom: previous?.id ?? null,
+      agyOrchestrator: agent ? agent.agyOrchestrator : chat.agyOrchestrator,
       ...opts.size,
     });
   }

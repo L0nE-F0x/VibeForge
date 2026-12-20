@@ -2,6 +2,8 @@ import { GripVertical, Maximize2, Minimize2, Play, RotateCcw, TerminalSquare, X 
 import { memo, useRef, useState } from "react";
 import type { Engine, PaneLaunch, TalkState, Workspace } from "../../../shared/api.js";
 import { call } from "../../api.js";
+import { formatAgyOrchestratorSummary, launchKind, type AgyOrchestratorConfig } from "../../../shared/launch-options.js";
+import { AgyOrchestratorPicker } from "../../components/AgyOrchestratorPicker.js";
 import { SwarmChip, SwarmStage } from "../../components/Swarm.js";
 import { LiveTerminal, type TerminalHandle } from "../../components/Terminal.js";
 import { TalkButton, TalkChip, type TalkTarget } from "../../components/TalkMenu.js";
@@ -127,8 +129,10 @@ export const PaneView = memo(function PaneView({
   const t = useT();
   const state = runtime?.state ?? "idle";
   const [zone, setZone] = useState<DropZone | null>(null);
+  const [agyOrchChoice, setAgyOrchChoice] = useState<AgyOrchestratorConfig | null>(null);
   const terminalRef = useRef<TerminalHandle | null>(null);
   const engine = pane.launch.type === "engine" ? engines.find((item) => item.id === (pane.launch as { engineId: string }).engineId) : null;
+  const activeAgySummary = pane.launch.type === "engine" ? formatAgyOrchestratorSummary(pane.launch.agyOrchestrator) : "";
   const isLocalPane = Boolean(engine?.local || (pane.launch.type === "engine" && (pane.launch as { engineId: string }).engineId === "local"));
   const title = pane.launch.type === "shell" ? `${t("common.shell")}${shellNumber ? ` ${shellNumber}` : ""}` : (engine?.label ?? (pane.launch as { engineId: string }).engineId);
   // A shell running something shows that instead: `claude` typed at the prompt reads "Claude Code".
@@ -145,8 +149,9 @@ export const PaneView = memo(function PaneView({
   const hint = showShellHint({ shell: pane.launch.type === "shell", fresh: Boolean(runtime?.fresh), live: state === "live", program });
   const found = hint ? engines.filter((item) => item.available) : [];
   const startFromHint = (item: Engine) => {
-    if (item.local) {
-      onStart({ type: "engine", engineId: item.id });
+    const isAgy = launchKind(item) === "agy";
+    if (item.local || (isAgy && agyOrchChoice?.enabled)) {
+      onStart({ type: "engine", engineId: item.id, ...(isAgy && agyOrchChoice?.enabled ? { agyOrchestrator: agyOrchChoice } : {}) });
       terminalRef.current?.focus();
       return;
     }
@@ -187,6 +192,7 @@ export const PaneView = memo(function PaneView({
         )}
         <span className="pane-title truncate">{shown}</span>
         {isLocalPane && <span className="chip accent">{t("pane.local")}</span>}
+        {activeAgySummary && <span className="chip accent truncate">{activeAgySummary}</span>}
         {shown !== title && <span className="pane-sub truncate">{title}</span>}
         {alsoHere.length > 0 && (
           <span className="pane-sub truncate" {...tipProps(t("occupancy.paneTip"))}>
@@ -267,9 +273,20 @@ export const PaneView = memo(function PaneView({
             <div className="pane-hint">
               <span className="pane-hint-text">{found.length ? t("first.hint.pick") : t("first.hint.none")}</span>
               {found.map((item) => (
-                <Button key={item.id} size="sm" icon={Play} tip={item.local ? t("code.startEngine", { engine: item.label }) : t("first.hint.tip", { command: cliCommand(item) })} onClick={() => startFromHint(item)}>
-                  {item.label}
-                </Button>
+                <span key={item.id} className="hstack" style={{ gap: 4 }}>
+                  <Button size="sm" icon={Play} tip={item.local ? t("code.startEngine", { engine: item.label }) : t("first.hint.tip", { command: cliCommand(item) })} onClick={() => startFromHint(item)}>
+                    {item.label}
+                  </Button>
+                  {launchKind(item) === "agy" && (
+                    <AgyOrchestratorPicker
+                      variant="compact"
+                      engine={item}
+                      value={agyOrchChoice}
+                      onChange={setAgyOrchChoice}
+                      testId={`pane-agy-orch-${pane.id}`}
+                    />
+                  )}
+                </span>
               ))}
             </div>
           )}

@@ -12,7 +12,8 @@ import {
   parseComputerSurface,
   type ComputerSurface,
 } from "../../../shared/computer-use.js";
-import { cleanModel, launchKind, type PlannerModel, startEffort, startEfforts, takesModel } from "../../../shared/launch-options.js";
+import { cleanModel, formatAgyOrchestratorSummary, launchKind, type PlannerModel, startEffort, startEfforts, takesModel } from "../../../shared/launch-options.js";
+import { AgyOrchestratorPicker } from "../../components/AgyOrchestratorPicker.js";
 import { copySetupChange, type CopySetupChange } from "../../../shared/copy-setup.js";
 import {
   classifyStepRisk,
@@ -287,6 +288,9 @@ export function PendingStepSummary({ step, context = null }: { step: Orchestrato
       <Chip tone={caution ? "warn" : "accent"} icon={caution ? AlertTriangle : undefined}>
         {text}
       </Chip>
+      {step.kind === "start" && step.agyOrchestrator?.enabled && (
+        <span className="chip accent">{formatAgyOrchestratorSummary(step.agyOrchestrator)}</span>
+      )}
       {step.kind === "start" && step.swarm && (
         <span className="chip" {...tipProps(t("orch.swarmTip"))}>
           <Network size={11} />
@@ -458,6 +462,15 @@ export function EditableStepRow({
         <BranchField value={step.branch} shown={privacyOn ? shownBranch(step.branch) : undefined} onDone={(branch) => void edit({ branch })} />
         <ModelField engine={engine} value={step.model ?? ""} onDone={(model) => void edit({ model })} />
         <EffortPick engine={engine} models={codexModels} step={step} onChange={(effort) => void edit({ effort })} />
+        {engine && launchKind(engine) === "agy" && (
+          <AgyOrchestratorPicker
+            variant="compact"
+            engine={engine}
+            value={step.agyOrchestrator ?? null}
+            onChange={(agyOrchestrator) => void edit({ agyOrchestrator })}
+            testId={`viby-step-agy-orch-${step.id}`}
+          />
+        )}
         <label className="orch-check" {...tipProps(t("orch.swarmTip"))}>
           <input type="checkbox" checked={Boolean(step.swarm)} onChange={(event) => void edit({ swarm: event.target.checked })} />
           {t("orch.swarm")}

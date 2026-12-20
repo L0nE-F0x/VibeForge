@@ -216,6 +216,10 @@ const desktopComputer = guardComputerUseDriver(
     getAppWebContents: () => (ctx.win && !ctx.win.isDestroyed() ? ctx.win.webContents : null),
     getBrowserWebContents: () => dock.activeWebContents(),
     focusAppWindow: () => focusWindow(),
+    allowOwnControls: () => Boolean(ctx.service?.getSettings().orchestrator.fullControl),
+    pauseOnMouseMove: () => ctx.service?.getSettings().computerUse.pauseOnMouseMove !== false,
+    highlightActions: () => ctx.service?.getSettings().computerUse.highlightActions !== false,
+    actionPace: () => ctx.service?.getSettings().computerUse.pace ?? "balanced",
   }),
   {
     isPaused: () => security.isRemotePaused(),
