@@ -3,7 +3,7 @@
 // preferences, How it works, Forget this phone, and About with ApexForge credit.
 
 import { linkCode } from "./address.js";
-import { checkCode, forget, keyFrom } from "./api.js";
+import { checkCode, clientVersion, forget, keyFrom, reloadApp, withBusy } from "./api.js";
 import { wordmark } from "./art.js";
 import { forgetSeen } from "./buzz.js";
 import { computerChip, severalComputers } from "./computers.js";
@@ -202,6 +202,28 @@ export function homePage() {
         icon("chevron", 16),
       ),
       el("div", { class: "section-label" }, t("phone.about")),
+      el(
+        "div",
+        { class: "card home-forget home-reload" },
+        el("div", { class: "home-reload-head" }, el("span", { class: "title" }, t("phone.reloadApp")), el("span", { class: "small faint mono" }, `v${clientVersion()}`)),
+        el("p", { class: "small muted" }, t("phone.reloadAppHint")),
+        el(
+          "button",
+          {
+            class: "ghost",
+            type: "button",
+            onclick: (event) => {
+              const btn = /** @type {HTMLButtonElement} */ (event.currentTarget);
+              btn.disabled = true;
+              void withBusy(() => reloadApp()).finally(() => {
+                btn.disabled = false;
+              });
+            },
+          },
+          icon("refresh", 15),
+          t("phone.reloadApp"),
+        ),
+      ),
       el(
         "div",
         { class: "card home-forget" },

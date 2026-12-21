@@ -55,12 +55,13 @@ function followKeyboard() {
 
 let keyboardWasOpen = false;
 
+let frame = 0;
+const trackKeyboard = () => {
+  cancelAnimationFrame(frame);
+  frame = requestAnimationFrame(followKeyboard);
+};
+window.addEventListener("resize", trackKeyboard);
 if (window.visualViewport) {
-  let frame = 0;
-  const trackKeyboard = () => {
-    cancelAnimationFrame(frame);
-    frame = requestAnimationFrame(followKeyboard);
-  };
   window.visualViewport.addEventListener("resize", trackKeyboard);
   window.visualViewport.addEventListener("scroll", trackKeyboard);
 }

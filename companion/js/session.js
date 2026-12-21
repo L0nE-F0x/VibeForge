@@ -127,9 +127,10 @@ export function sessionPage() {
     { class: "keys", hidden: true, role: "group", "aria-label": t("phone.keys") },
     KEY_ROW.map(([key, label, name]) => el("button", { class: "ghost key", type: "button", "data-key": key, "aria-label": t(name), onclick: () => void pressKey(key) }, label)),
   );
-  parts.screen.addEventListener("scroll", () => {
-    const pre = parts.screen;
-    parts.stick = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 28;
+  const screenNode = parts.screen;
+  screenNode.addEventListener("scroll", () => {
+    if (parts.screen !== screenNode) return;
+    parts.stick = screenNode.scrollHeight - screenNode.scrollTop - screenNode.clientHeight < 28;
     jumpBtn.hidden = parts.stick;
   });
   return el(

@@ -1833,6 +1833,8 @@ export const fr: Catalog = {
   "phone.forget": "Oublier ce téléphone",
   "phone.forgetHint": "Déconnecte ce téléphone. Les autres continuent de fonctionner ; un nouveau code sur l'ordinateur les déconnecte tous.",
   "phone.forgetConfirm": "Oublier ce téléphone ? Il lui faudra de nouveau le code d'appairage.",
+  "phone.reloadApp": "Recharger l'application",
+  "phone.reloadAppHint": "Récupère la dernière interface mobile depuis votre ordinateur sans perdre l'appairage.",
   "phone.pairLeadNamed": "Entrez le code d'appairage de Réglages → Téléphone sur {name}.",
   "phone.computers": "Ordinateurs",
   "phone.computerShown": "Affiché",

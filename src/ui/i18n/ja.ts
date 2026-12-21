@@ -1833,6 +1833,8 @@ export const ja: Catalog = {
   "phone.forget": "この電話を忘れる",
   "phone.forgetHint": "この電話をサインアウトします。ほかの電話はそのまま使えます。コンピュータで新しいコードを作るとすべてサインアウトします。",
   "phone.forgetConfirm": "この電話を忘れますか？もう一度ペアリングコードが必要になります。",
+  "phone.reloadApp": "アプリを再読み込み",
+  "phone.reloadAppHint": "ペアリングを維持したまま、コンピューターから最新のモバイル画面を取得します。",
   "phone.pairLeadNamed": "{name} の 設定 → 電話 にあるペアリングコードを入れてください。",
   "phone.computers": "コンピュータ",
   "phone.computerShown": "表示中",

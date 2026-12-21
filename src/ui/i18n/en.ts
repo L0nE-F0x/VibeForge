@@ -1846,6 +1846,8 @@ export const en = {
   "phone.forget": "Forget this phone",
   "phone.forgetHint": "Signs this phone out. Other phones keep working; a new code on the computer signs them all out.",
   "phone.forgetConfirm": "Forget this phone? It will need the pairing code again.",
+  "phone.reloadApp": "Reload app",
+  "phone.reloadAppHint": "Fetch the latest phone interface from your computer without losing your pairing.",
   "phone.pairLeadNamed": "Enter the pairing code from Settings → Phone on {name}.",
   "phone.computers": "Computers",
   "phone.computerShown": "Showing",

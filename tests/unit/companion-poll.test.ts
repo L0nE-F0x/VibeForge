@@ -23,8 +23,11 @@ function line(kind: "const" | "let", name: string): string {
 type Answer = { ms: number; status?: number; body?: unknown; etag?: string; text?: string };
 
 /** The page's own poll, run on its own against a link that answers as slowly as `answer` says. */
-function pagePoll(answer: (route: string, headers: Record<string, string>) => Answer, opts: { plans?: boolean } = {}) {
+function pagePoll(answer: (route: string, headers: Record<string, string>) => Answer, opts: { plans?: boolean; clientVersion?: string } = {}) {
   const fetches: Array<{ route: string; at: number; aborted: boolean }> = [];
+  const swMessages: unknown[] = [];
+  let swUpdates = 0;
+  const sessionStore = new Map<string, string>();
   let open = 0;
   let most = 0;
   const started = Date.now();
@@ -73,16 +76,40 @@ function pagePoll(answer: (route: string, headers: Record<string, string>) => An
     `function computers() { return [{ url: "", token: "vf_test", name: "" }, { url: "https://laptop.tail1234.ts.net", token: "vfd_laptop", name: "" }]; }`,
     `function micCancel() {}`,
     `function forgetSeen() {}`,
+    ...(opts.clientVersion !== undefined ? [`const CLIENT_VERSION = ${JSON.stringify(opts.clientVersion)};`] : [line("const", "CLIENT_VERSION")]),
     ...["POLL_MS", "POLL_SLOWEST_MS", "POLL_TIMEOUT_MS", "GATEWAY_DOWN", "seen", "RELOADED_KEY"].map((name) => line("const", name)),
     ...["polling", "pollAgain", "pollStop", "pollFailures", "version"].map((name) => line("let", name)),
-    ...["call", "refresh", "poll", "schedule", "loadPlans", "pageIdle", "checkVersion", "ownVersion", "reloadOnce", "withBusy", "showComputer"].map(pick),
-    `globalThis.page = { refresh, withBusy, showComputer, state: () => ({ desk: state.desk, plans: state.plans, error: state.error, actionError: state.actionError, pollFailures, updates, reloads }), setView(next) { state.view = next; show(); void refresh(); }, set(patch) { Object.assign(state, patch); } };`,
+    ...["call", "refresh", "poll", "schedule", "loadPlans", "pageIdle", "checkVersion", "ownVersion", "notifyWorkerForceLive", "reloadOnce", "reloadApp", "withBusy", "showComputer"].map(pick),
+    `globalThis.page = { refresh, withBusy, showComputer, reloadApp, state: () => ({ desk: state.desk, plans: state.plans, error: state.error, actionError: state.actionError, pollFailures, updates, reloads }), setView(next) { state.view = next; show(); void refresh(); }, set(patch) { Object.assign(state, patch); } };`,
   ].join("\n");
   const context = vm.createContext({
     window: {
       setTimeout: (run: () => void, ms: number) => setTimeout(run, ms),
       clearTimeout: (id: NodeJS.Timeout) => clearTimeout(id),
       location: { reload: () => vm.runInContext("reloads += 1", context) },
+    },
+    sessionStorage: {
+      getItem: (key: string) => sessionStore.get(key) ?? null,
+      setItem: (key: string, val: string) => {
+        sessionStore.set(key, val);
+      },
+      removeItem: (key: string) => {
+        sessionStore.delete(key);
+      },
+    },
+    navigator: {
+      serviceWorker: {
+        controller: {
+          postMessage: (msg: unknown) => {
+            swMessages.push(msg);
+          },
+        },
+        getRegistration: async () => ({
+          update: async () => {
+            swUpdates += 1;
+          },
+        }),
+      },
     },
     fetch,
     AbortController,
@@ -92,11 +119,12 @@ function pagePoll(answer: (route: string, headers: Record<string, string>) => An
     refresh(): Promise<void>;
     withBusy(task: () => Promise<unknown>): Promise<unknown>;
     showComputer(url: string): void;
+    reloadApp(): Promise<void>;
     setView(view: string): void;
     set(patch: Record<string, unknown>): void;
     state(): { desk: unknown; plans: unknown; error: string; actionError: string; pollFailures: number; updates: number; reloads: number };
   };
-  return { page: handle, fetches, most: () => most, open: () => open };
+  return { page: handle, fetches, swMessages, swUpdates: () => swUpdates, sessionStore, most: () => most, open: () => open };
 }
 
 describe("the phone page's poll", () => {
@@ -279,7 +307,7 @@ describe("the phone page's poll", () => {
 
   it("loads the page again once the computer runs another version, but never over words still being typed", async () => {
     let version = "2.15.0";
-    const link = pagePoll(() => ({ ms: 50, body: { workspaces: [], version } }));
+    const link = pagePoll(() => ({ ms: 50, body: { workspaces: [], version } }), { clientVersion: "2.15.0" });
     void link.page.refresh();
     await vi.advanceTimersByTimeAsync(100);
     version = "2.16.0";
@@ -293,7 +321,7 @@ describe("the phone page's poll", () => {
 
   it("never loads the page again over pictures waiting to go to Viby", async () => {
     let version = "2.15.0";
-    const link = pagePoll(() => ({ ms: 50, body: { workspaces: [], version } }));
+    const link = pagePoll(() => ({ ms: 50, body: { workspaces: [], version } }), { clientVersion: "2.15.0" });
     void link.page.refresh();
     await vi.advanceTimersByTimeAsync(100);
     version = "2.16.0";
@@ -304,6 +332,39 @@ describe("the phone page's poll", () => {
     link.page.set({ orchImages: [] });
     await vi.advanceTimersByTimeAsync(2200);
     expect(link.page.state().reloads).toBeGreaterThan(0);
+  });
+
+  it("auto-reloads on the very first poll when booted from an older cached PWA copy, and only once per version", async () => {
+    const link = pagePoll(() => ({ ms: 50, body: { workspaces: [], version: "9.9.9" } }));
+    void link.page.refresh();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(link.page.state().reloads).toBe(1);
+    expect(link.swMessages).toEqual([{ type: "force-live" }]);
+    expect(link.sessionStore.get("vibeforge-reloaded-for")).toBe("9.9.9");
+    // A second poll seeing the same newer version does not reload-loop.
+    await vi.advanceTimersByTimeAsync(4200);
+    expect(link.page.state().reloads).toBe(1);
+  });
+
+  it("manually reloads only when the origin computer answers, resetting the worker and reload guard", async () => {
+    let online = false;
+    const link = pagePoll((route) => (route === "/" ? { ms: 20, status: online ? 200 : 503 } : { ms: 20 }));
+    link.sessionStore.set("vibeforge-reloaded-for", "4.1.1");
+
+    const offlineTry = link.page.reloadApp().catch((err: Error) => err.message);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(await offlineTry).toBe("phone.offline");
+    expect(link.page.state().reloads).toBe(0);
+    expect(link.sessionStore.get("vibeforge-reloaded-for")).toBe("4.1.1");
+
+    online = true;
+    const onlineTry = link.page.reloadApp();
+    await vi.advanceTimersByTimeAsync(50);
+    await onlineTry;
+    expect(link.swMessages).toEqual([{ type: "force-live" }]);
+    expect(link.swUpdates()).toBe(1);
+    expect(link.sessionStore.has("vibeforge-reloaded-for")).toBe(false);
+    expect(link.page.state().reloads).toBe(1);
   });
 
   it("asks the computer on show at its own address, and never reloads for another computer's version", async () => {

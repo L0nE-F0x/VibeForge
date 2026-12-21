@@ -31,10 +31,17 @@ const ACTION_TIMEOUT_MS = 60_000;
 const GATEWAY_DOWN = [502, 503, 504];
 /** The last answer to each read, by its ETag: the computer answers 304 when nothing changed, and this stands in. @type {Map<string, { etag: string, body: any }>} */
 const seen = new Map();
-/** The app version the page was loaded from: written into the page, or (by a computer too old for that) its first answer. */
+/** The app version bundled into this phone page, so a cached offline boot still detects newer desktop releases. */
+const CLIENT_VERSION = "4.1.1";
+/** The app version the page was loaded from: written into the page, or bundled in this module. */
 let version = "";
 /** The version the page last loaded itself again for, so a page that came back the same doesn't try forever. */
 const RELOADED_KEY = "vibeforge-reloaded-for";
+
+/** The client version bundled into this phone page. */
+export function clientVersion() {
+  return CLIENT_VERSION;
+}
 
 /**
  * The computer's answer, read as JSON. A refusal throws with what it said; a link that fails throws `offline`.
@@ -300,13 +307,28 @@ export function pageIdle() {
 function checkVersion(next) {
   // Only the computer this page was loaded from: another of yours may well run another version.
   if (state.base || typeof next !== "string" || !next) return;
-  if (!version) version = ownVersion() || next;
+  if (!version) version = ownVersion() || CLIENT_VERSION;
   if (next !== version && pageIdle()) reloadOnce(next);
 }
 
 function ownVersion() {
   if (typeof document === "undefined") return "";
   return document.querySelector('meta[name="vibeforge-version"]')?.getAttribute("content") || "";
+}
+
+/** Tells the active service worker to bypass its offline fallback window and checks for an updated worker. */
+function notifyWorkerForceLive() {
+  if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) return null;
+  try {
+    navigator.serviceWorker.controller?.postMessage({ type: "force-live" });
+  } catch {
+    // Ignore if the worker is between states.
+  }
+  try {
+    return navigator.serviceWorker.getRegistration?.().then((reg) => reg?.update?.()).catch(() => undefined) ?? null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -321,6 +343,32 @@ function reloadOnce(next) {
   } catch {
     // Nowhere to remember it: load again as before.
   }
+  notifyWorkerForceLive();
+  window.location.reload();
+}
+
+/**
+ * Manually fetches fresh app files from the origin computer without losing pairing. Probes the
+ * origin computer first so tapping while offline preserves the cached offline RambleVibes shell.
+ */
+export async function reloadApp() {
+  const abort = new AbortController();
+  const limit = window.setTimeout(() => abort.abort(), POLL_TIMEOUT_MS);
+  try {
+    const response = await fetch("/", { cache: "no-store", signal: abort.signal });
+    if (!response.ok) throw new Error("offline");
+  } catch {
+    throw Object.assign(new Error(t("phone.offline")), { offline: true });
+  } finally {
+    window.clearTimeout(limit);
+  }
+  try {
+    sessionStorage.removeItem(RELOADED_KEY);
+  } catch {
+    // Ignore restricted sessionStorage.
+  }
+  const updated = notifyWorkerForceLive();
+  if (updated) await updated;
   window.location.reload();
 }
 
