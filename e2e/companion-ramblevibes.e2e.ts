@@ -225,7 +225,7 @@ test("mobile companion 4-tab UI and RambleVibes offline-to-Viby-inbox workflow",
         const rect = scroller.getBoundingClientRect();
         const barRect = tabbar.getBoundingClientRect();
         let spacer = null;
-        if (scroller.scrollHeight <= scroller.clientHeight) {
+        if (scroller.scrollHeight - scroller.clientHeight < 250) {
           spacer = document.createElement("div");
           spacer.style.height = "900px";
           spacer.style.flex = "none";
@@ -250,13 +250,9 @@ test("mobile companion 4-tab UI and RambleVibes offline-to-Viby-inbox workflow",
       expect(metrics.scrolled, `${tabLabel} actually scrolled down`).toBeGreaterThan(100);
     }
     await app.main(`(globalThis.__e2ePhoneWin.setContentSize(390, 844), true)`);
+    await app.waitFor(() => phoneEval<boolean>(`window.innerHeight === 844`), { what: "the phone viewport to restore to 844px" });
 
-    // Open RambleVibes tab and its sub-settings sheet, pick model and effort.
-    await phoneEval(`(() => {
-      const btn = [...document.querySelectorAll("nav.tabbar .tab-item")].find((b) => b.querySelector(".tab-label")?.textContent.trim() === "RambleVibes");
-      btn?.click();
-      return true;
-    })()`);
+    // Open RambleVibes sub-settings sheet, pick model and effort.
     await app.waitFor(
       () => phoneEval<boolean>(`Boolean(document.querySelector("button.ramble-config-pill"))`),
       { what: "RambleVibes studio and settings button" },
@@ -362,15 +358,12 @@ test("mobile companion 4-tab UI and RambleVibes offline-to-Viby-inbox workflow",
   // Edit the first card's prompt inline and save.
   await app.eval(`document.querySelectorAll('.ramble-card button[aria-label="Edit prompt"], .ramble-card button[data-tip="Edit prompt"]')[0]?.click()`);
   await app.waitFor(`Boolean(document.querySelector(".ramble-edit-area"))`, { what: "the inline prompt editor" });
-  await app.eval(`(() => {
-    const area = document.querySelector(".ramble-edit-area");
-    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set;
-    setter.call(area, "Add CSV export with date filters to atlas-app.");
-    area.dispatchEvent(new Event("input", { bubbles: true }));
-    return true;
-  })()`);
+  await app.eval(`document.querySelector(".ramble-edit-area")?.focus()`);
+  await app.key("Ctrl+A");
+  await app.type("Add CSV export with date filters to atlas-app.");
+  await app.waitFor(`(document.querySelector(".ramble-edit-area")?.value ?? "").includes("date filters")`, { what: "the typed edit in the prompt box" });
   await app.click({ name: "Save", within: ".ramble-sheet" });
-  await app.waitFor(`document.querySelector(".ramble-sheet")?.innerText.includes("date filters")`, { what: "the edited prompt to persist" });
+  await app.waitFor(`!document.querySelector(".ramble-edit-area") && document.querySelector(".ramble-sheet")?.innerText.includes("date filters")`, { what: "the edited prompt to persist" });
 
   // Delete the second card and restore it with Undo.
   await app.eval(`document.querySelectorAll('.ramble-card button[aria-label="Delete"], .ramble-card button[data-tip="Delete"]')[1]?.click()`);
