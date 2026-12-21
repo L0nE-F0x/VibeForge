@@ -16,6 +16,7 @@ import {
   RefreshCw,
   Settings2,
   Sparkles,
+  SquareTerminal,
   Trash2,
   Undo2,
   X,
@@ -24,10 +25,10 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useChatAttention } from "../attention.js";
 import { formatAgyOrchestratorSummary, launchKind, sameAgyOrchestrator, type AgyOrchestratorConfig } from "../../shared/launch-options.js";
 import { AgyOrchestratorPicker } from "../components/AgyOrchestratorPicker.js";
-import type { Agent, AgentTier, ChatView, Engine } from "../../shared/api.js";
+import type { Agent, AgentTier, ChatView, Engine, LiveSession } from "../../shared/api.js";
 import { type MemoryProposal, withAppendedLines } from "../../shared/memory.js";
 import { dayKey, listText } from "../../shared/text.js";
-import { call, useAgents, useChats, useEngines, useInbox, useLive, useQuery, useSettings, useSkills } from "../api.js";
+import { call, useAgents, useChats, useEngines, useInbox, useLive, useQuery, useSettings, useSkills, useWorkspaces } from "../api.js";
 import { useShownPath } from "../privacy.js";
 import { autosaveDue, oneLine } from "../autosave.js";
 import { forgetDraft, readDraft, seedDraft, useDraftEdits, useDraftState, useLeftDraft, useSavedAway, type EditRules } from "../drafts.js";
@@ -43,6 +44,7 @@ import { forget, recall, remember } from "../remember.js";
 import { isShortcut } from "../shortcuts.js";
 import { RunRow } from "./Home.js";
 import { AGENT_CHAT_LIST, useChatList } from "./chat-list.js";
+import { AgentLaunchDialog } from "./code/AgentLaunchDialog.js";
 import { EngineStandIn, LibraryConflicts, SyncMark, SyncSwitch, WaitingFolders, useLibrary, useSyncReady } from "../components/LibrarySync.js";
 import { Rich } from "../i18n/Rich.js";
 import { useT, type Translator } from "../i18n/index.js";
@@ -153,7 +155,7 @@ export function EngineSelect({ engines, value, onChange, allowMissing, id }: { e
 // ------------------------------------------------------------------ view
 
 const AGENT_SCOPE = "agents.tab";
-const AGENT_TABS: readonly AgentTab[] = ["chats", "brief", "memory", "skills", "folders", "runs", "settings"];
+const AGENT_TABS: readonly AgentTab[] = ["brief", "memory", "skills", "folders", "runs", "settings", "chats"];
 
 function isAgentPlace(value: unknown): value is { tab: AgentTab; chatId?: string } {
   const place = value as { tab?: unknown; chatId?: unknown } | null;
@@ -161,12 +163,12 @@ function isAgentPlace(value: unknown): value is { tab: AgentTab; chatId?: string
 }
 
 /**
- * Where an agent was left: its tab, and the chat last open on its Chats tab (kept while on another
- * tab, so going back to Chats finds it). A new one starts on Chats.
+ * Where an agent was left: its tab, and the chat last open on its legacy Chats tab (kept while on
+ * another tab). An agent opens on Brief by default so Code is the primary home for live sessions.
  */
 function agentPlace(agentId: string): { agentId: string; tab: AgentTab; chatId?: string } {
   const place = recall(AGENT_SCOPE, agentId, isAgentPlace);
-  return { agentId, tab: place?.tab ?? "chats", chatId: place?.tab === "chats" ? place.chatId : undefined };
+  return { agentId, tab: place?.tab ?? "brief", chatId: place?.tab === "chats" ? place.chatId : undefined };
 }
 
 /** The chat last open on an agent's Chats tab. */
@@ -202,8 +204,8 @@ export function AgentsView({ route }: { route: Extract<Route, { view: "agents" }
   const chatAttention = useChatAttention();
   const wants = (agentId: string) => [...chatAttention.values()].some((mark) => mark.agentId === agentId && mark.attention === "waiting");
 
-  // Each agent keeps the tab (and chat) it was left on; a link that names no tab lands there too.
-  const tab = route.tab ?? (route.agentId ? agentPlace(route.agentId).tab : "chats");
+  // Each agent keeps the tab (and chat) it was left on; a link that names no tab lands on Brief.
+  const tab = route.tab ?? (route.agentId ? agentPlace(route.agentId).tab : "brief");
   const chatId = route.tab ? route.chatId : route.agentId ? agentPlace(route.agentId).chatId : undefined;
   useEffect(() => {
     if (route.agentId && selected) remember(AGENT_SCOPE, route.agentId, { tab, chatId: tab === "chats" ? chatId : lastChat(route.agentId) });
@@ -211,10 +213,16 @@ export function AgentsView({ route }: { route: Extract<Route, { view: "agents" }
 
   // ------------------------------------------------ search, filter, sort, select
   const engineOf = (agent: Agent) => engines.find((item) => item.id === agent.engine);
-  const chatLive = (agentId: string) => chats.some((chat) => chat.agentId === agentId && chat.live);
+  const codeLive = (agentId: string) => sessions.some((session) => session.agentId === agentId && !session.chatId);
+  const chatLive = (agentId: string) => codeLive(agentId) || chats.some((chat) => chat.agentId === agentId && chat.live);
   const unreadOf = (agentId: string) => inbox.filter((run) => run.agentId === agentId).length;
-  // Its latest chat, else when it was last changed.
-  const activeAt = (agent: Agent) => Math.max(timeOf(agent.updatedAt), ...chats.filter((chat) => chat.agentId === agent.id).map((chat) => timeOf(chat.updatedAt)));
+  // Its latest Code session or chat, else when it was last changed.
+  const activeAt = (agent: Agent) =>
+    Math.max(
+      timeOf(agent.updatedAt),
+      ...sessions.filter((s) => s.agentId === agent.id).map((s) => timeOf(s.startedAt)),
+      ...chats.filter((chat) => chat.agentId === agent.id).map((chat) => timeOf(chat.updatedAt)),
+    );
   const collator = nameOrder(t.language);
   const rules: ListRules<Agent, AgentFilter, AgentSort> = {
     test: (filter, agent) => {
@@ -299,7 +307,7 @@ export function AgentsView({ route }: { route: Extract<Route, { view: "agents" }
                 label={agent.name}
                 selected={agent.id === selected?.id}
                 onClick={() => go({ view: "agents", ...agentPlace(agent.id) })}
-                badge={wants(agent.id) ? <span className="ws-state waiting in-strip" /> : chats.some((chat) => chat.agentId === agent.id && chat.live) ? <span className="strip-live" /> : undefined}
+                badge={wants(agent.id) ? <span className="ws-state waiting in-strip" /> : chatLive(agent.id) ? <span className="strip-live" /> : undefined}
               >
                 <Avatar name={agent.name} />
               </StripItem>
@@ -372,14 +380,14 @@ export function AgentsView({ route }: { route: Extract<Route, { view: "agents" }
       {selected ? (
         <AgentDetail key={selected.id} agent={selected} tab={tab} chatId={chatId} />
       ) : route.agentId || !agents.loaded || unreadable ? null : (
-        <AgentsWelcome agents={list} chats={chats} unreadOf={unreadOf} proposed={proposedCounts} onNew={startNew} onTemplate={startFrom} />
+        <AgentsWelcome agents={list} chats={chats} sessions={sessions} unreadOf={unreadOf} proposed={proposedCounts} onNew={startNew} onTemplate={startFrom} />
       )}
       {creating && (
         <NewAgent
           onClose={() => setCreating(false)}
           onCreated={(agent) => {
             setCreating(false);
-            go({ view: "agents", agentId: agent.id, tab: "chats" });
+            go({ view: "agents", agentId: agent.id, tab: "brief" });
           }}
         />
       )}
@@ -442,6 +450,7 @@ function ownAgentDraft(t: Translator): boolean {
 function AgentsWelcome({
   agents,
   chats,
+  sessions,
   unreadOf,
   proposed,
   onNew,
@@ -449,6 +458,7 @@ function AgentsWelcome({
 }: {
   agents: Agent[];
   chats: ChatView[];
+  sessions: LiveSession[];
   unreadOf: (agentId: string) => number;
   proposed: Record<string, number>;
   onNew: () => void;
@@ -458,6 +468,7 @@ function AgentsWelcome({
   const { go } = useNav();
   const marks = useChatAttention();
   const named = new Map(agents.map((agent) => [agent.id, agent]));
+  const liveInCode = sessions.filter((s) => s.agentId && named.has(s.agentId) && !s.chatId && s.workspaceId);
   const talks = chats
     .filter((chat) => chat.agentId && named.has(chat.agentId))
     .sort((a, b) => Number(b.live) - Number(a.live) || timeOf(b.updatedAt) - timeOf(a.updatedAt));
@@ -498,6 +509,23 @@ function AgentsWelcome({
       )}
       <WelcomeList title={t("home.waiting.title")} items={waiting} row={(item) => <WelcomeRow key={item.key} icon={<Avatar name={item.agent.name} />} title={item.title} meta={item.asks ? `${item.agent.name} · ${item.meta}` : item.meta} wants={item.asks} onClick={item.open} />} />
       <WelcomeList
+        title={t("agents.liveInCode")}
+        items={liveInCode}
+        row={(session) => {
+          const agent = named.get(session.agentId!)!;
+          return (
+            <WelcomeRow
+              key={session.ptyId}
+              icon={<Avatar name={agent.name} />}
+              title={agent.name}
+              meta={session.title}
+              end={<ShortAgo iso={session.startedAt} />}
+              onClick={() => go({ view: "code", workspaceId: session.workspaceId!, ptyId: session.ptyId })}
+            />
+          );
+        }}
+      />
+      <WelcomeList
         title={t("welcome.recent")}
         items={recent}
         row={(chat) => {
@@ -505,11 +533,11 @@ function AgentsWelcome({
           return <WelcomeRow key={chat.id} icon={<Avatar name={agent.name} />} title={chat.title} meta={chat.live ? `${agent.name} · ${t("session.live")}` : agent.name} end={<ShortAgo iso={chat.updatedAt} />} onClick={() => openChat(chat)} />;
         }}
       />
-      {talks.length === 0 && (
+      {talks.length === 0 && liveInCode.length === 0 && (
         <WelcomeList
           title={t("welcome.agents.start")}
           items={agents}
-          row={(agent) => <WelcomeRow key={agent.id} icon={<Avatar name={agent.name} />} title={agent.name} meta={agent.goodAt || undefined} onClick={() => go({ view: "agents", agentId: agent.id, tab: "chats" })} />}
+          row={(agent) => <WelcomeRow key={agent.id} icon={<Avatar name={agent.name} />} title={agent.name} meta={agent.goodAt || undefined} onClick={() => go({ view: "agents", agentId: agent.id, tab: "brief" })} />}
         />
       )}
     </Welcome>
@@ -659,11 +687,17 @@ function AgentDetail({ agent, tab, chatId }: { agent: Agent; tab: AgentTab; chat
   const t = useT();
   const { go } = useNav();
   const engines = useEngines().data ?? [];
+  const workspaces = useWorkspaces().data?.workspaces ?? [];
+  const agents = useAgents().data ?? [];
+  const sessions = useLive().data ?? [];
   const engine = engines.find((item) => item.id === agent.engine);
   const chats = useChats(agent.id).data ?? [];
+  const liveCode = sessions.filter((session) => session.agentId === agent.id && !session.chatId && session.workspaceId);
   const runs = useQuery(`runs:agent:${agent.id}`, ["runs"], () => call("runs.list", { agentId: agent.id, limit: AGENT_RUNS }));
   const proposals = useProposals(agent.id).data ?? [];
+  const [openingCode, setOpeningCode] = useState(false);
   const setTab = (next: AgentTab) => go({ view: "agents", agentId: agent.id, tab: next, chatId: next === "chats" ? (chatId ?? lastChat(agent.id)) : undefined });
+  const showChatsTab = chats.length > 0 || tab === "chats";
 
   return (
     <div className="main">
@@ -679,18 +713,22 @@ function AgentDetail({ agent, tab, chatId }: { agent: Agent; tab: AgentTab; chat
             {agent.allowRoutines ? "" : ` · ${t("agents.routinesOff")}`}
           </div>
         </div>
-        {/* The Chats tab has its own New chat row; elsewhere this is the way back to talking. */}
-        {tab !== "chats" && (
-          <Button icon={MessageSquarePlus} variant="primary" onClick={() => go({ view: "agents", agentId: agent.id, tab: "chats" })}>
-            {t("agents.newChat")}
+        {liveCode.length > 0 && (
+          <Button
+            icon={SquareTerminal}
+            onClick={() => go({ view: "code", workspaceId: liveCode[0].workspaceId!, ptyId: liveCode[0].ptyId })}
+          >
+            {t("agents.jumpToCode")}
           </Button>
         )}
+        <Button icon={SquareTerminal} variant="primary" onClick={() => setOpeningCode(true)}>
+          {t("agents.openInCode")}
+        </Button>
       </div>
       <Tabs
         value={tab}
         onChange={setTab}
         tabs={[
-          { value: "chats", label: t("agents.chats"), icon: MessagesSquare, badge: chats.some((chat) => chat.live) ? <span className="dot running" /> : undefined },
           { value: "brief", label: t("agents.brief"), icon: BookOpen },
           {
             value: "memory",
@@ -704,30 +742,85 @@ function AgentDetail({ agent, tab, chatId }: { agent: Agent; tab: AgentTab; chat
           },
           { value: "skills", label: t("skills.title"), icon: Sparkles, badge: agent.skills.length ? <Chip>{agent.skills.length}</Chip> : undefined },
           { value: "folders", label: t("agents.folders"), icon: FolderOpen },
-          { value: "runs", label: t("runs.title"), icon: History },
+          { value: "runs", label: t("runs.title"), icon: History, badge: liveCode.length > 0 ? <span className="dot running" /> : undefined },
           { value: "settings", label: t("settings.title"), icon: Settings2 },
+          ...(showChatsTab
+            ? [{ value: "chats" as AgentTab, label: t("agents.chats"), icon: MessagesSquare, badge: chats.some((chat) => chat.live) ? <span className="dot running" /> : undefined }]
+            : []),
         ]}
       />
-      {tab === "chats" && <ChatsTab agent={agent} chats={chats} chatId={chatId} />}
+      {tab === "chats" && <ChatsTab agent={agent} chats={chats} chatId={chatId} onOpenCode={() => setOpeningCode(true)} />}
       {tab === "brief" && <BriefTab agent={agent} />}
       {tab === "memory" && <MemoryTab agent={agent} />}
       {tab === "skills" && <SkillsTab agent={agent} />}
       {tab === "folders" && <FoldersTab agent={agent} />}
       {tab === "runs" && (
         <div className="page-body">
-          <div className="vstack page-narrow" style={{ gap: 6 }}>
-            {runs.data?.length === 0 && <Notice>{t("runs.none")}</Notice>}
-            {runs.data?.map((run) => <RunRow key={run.id} run={run} onClick={() => go({ view: "runs", runId: run.id, filter: "all" })} />)}
-            {(runs.data?.length ?? 0) >= AGENT_RUNS && <div className="list-cut faint">{t("runs.cutElsewhere", { count: AGENT_RUNS })}</div>}
+          <div className="vstack page-narrow" style={{ gap: 10 }}>
+            {liveCode.length > 0 && (
+              <div className="vstack" style={{ gap: 6 }} data-testid="agent-live-code">
+                <div className="list-label">{t("agents.liveInCode")}</div>
+                {liveCode.map((session) => {
+                  const wsName = workspaces.find((w) => w.id === session.workspaceId)?.name ?? session.cwd;
+                  return (
+                    <button
+                      key={session.ptyId}
+                      type="button"
+                      className="card row"
+                      onClick={() => go({ view: "code", workspaceId: session.workspaceId!, ptyId: session.ptyId })}
+                    >
+                      <StatusDot status="running" title={t("pane.running")} />
+                      <span className="vstack grow" style={{ gap: 1, textAlign: "left" }}>
+                        <strong className="truncate">{wsName}</strong>
+                        <span className="row-sub truncate">{session.program || session.title}</span>
+                      </span>
+                      <Chip tone="accent">{t("agents.jumpToCode")}</Chip>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+            <div className="vstack" style={{ gap: 6 }}>
+              {runs.data?.length === 0 && liveCode.length === 0 && <Notice>{t("runs.none")}</Notice>}
+              {runs.data?.map((run) => {
+                const liveMatch = liveCode.find((s) => s.runId === run.id);
+                return (
+                  <RunRow
+                    key={run.id}
+                    run={run}
+                    onClick={() =>
+                      liveMatch
+                        ? go({ view: "code", workspaceId: liveMatch.workspaceId!, ptyId: liveMatch.ptyId })
+                        : go({ view: "runs", runId: run.id, filter: "all" })
+                    }
+                  />
+                );
+              })}
+              {(runs.data?.length ?? 0) >= AGENT_RUNS && <div className="list-cut faint">{t("runs.cutElsewhere", { count: AGENT_RUNS })}</div>}
+            </div>
           </div>
         </div>
       )}
       {tab === "settings" && <SettingsTab agent={agent} />}
+      {openingCode && (
+        <AgentLaunchDialog
+          request={{ agent }}
+          workspaces={workspaces}
+          agents={agents}
+          engines={engines}
+          live={sessions}
+          onClose={() => setOpeningCode(false)}
+          onLaunched={(outcome) => {
+            setOpeningCode(false);
+            go({ view: "code", workspaceId: outcome.workspaceId, ptyId: outcome.ptyId });
+          }}
+        />
+      )}
     </div>
   );
 }
 
-function ChatsTab({ agent, chats, chatId }: { agent: Agent; chats: ChatView[]; chatId?: string }) {
+function ChatsTab({ agent, chats, chatId, onOpenCode }: { agent: Agent; chats: ChatView[]; chatId?: string; onOpenCode: () => void }) {
   const t = useT();
   const { go } = useNav();
   const confirm = useConfirm();
@@ -814,7 +907,18 @@ function ChatsTab({ agent, chats, chatId }: { agent: Agent; chats: ChatView[]; c
   const recent = [...chats].sort((a, b) => Number(chatWants(b.id)) - Number(chatWants(a.id)) || Number(b.live) - Number(a.live) || timeOf(b.updatedAt) - timeOf(a.updatedAt));
 
   return (
-    <div style={{ display: "flex", flex: 1, minHeight: 0 }}>
+    <div style={{ display: "flex", flexDirection: "column", flex: 1, minHeight: 0 }}>
+      <div style={{ padding: "8px 14px 0" }}>
+        <Notice icon={SquareTerminal}>
+          <div className="hstack wrap" style={{ gap: 8 }}>
+            <span className="grow">{t("agents.legacyChatsNote")}</span>
+            <Button size="sm" icon={SquareTerminal} onClick={onOpenCode}>
+              {t("agents.openInCode")}
+            </Button>
+          </div>
+        </Notice>
+      </div>
+      <div style={{ display: "flex", flex: 1, minHeight: 0 }}>
       {browsing && (
         <Sheet width={360} label={t("agents.chats")} onClose={() => setBrowsing(false)}>
           <div className="page-head">
@@ -864,6 +968,7 @@ function ChatsTab({ agent, chats, chatId }: { agent: Agent; chats: ChatView[]; c
           body: t("agents.chatEmpty.body"),
         }}
       />
+      </div>
     </div>
   );
 }

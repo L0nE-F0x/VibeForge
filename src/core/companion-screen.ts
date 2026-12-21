@@ -166,6 +166,7 @@ export interface ScreenBridgeOptions {
   readOnly: () => boolean;
   paused: () => boolean;
   onAudit?: (event: Omit<AuditEvent, "id" | "at">) => void;
+  onLog?: (line: string) => void;
   onDone?: () => void;
   /** A sentence from the computer (why a command was refused or failed), in the phone's language where the app knows it. */
   say?: (message: string) => Promise<string>;
@@ -303,6 +304,8 @@ export class ScreenBridge {
     } catch (error) {
       // With another monitor already asked for, that one is tried next instead of giving up here.
       if (this.disposed || this.queued) return;
+      const detail = error instanceof Error ? error.message : String(error);
+      this.opts.onLog?.(`Phone screen: attach failed: ${detail.split("\n")[0].slice(0, 200)}`);
       const message = await this.words(error);
       if (this.disposed || this.queued) return;
       this.opts.ws.sendJson({ type: "error", message });

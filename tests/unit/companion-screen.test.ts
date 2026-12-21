@@ -23,7 +23,7 @@ import {
   type ScreenActions,
   type ScreenStatus,
 } from "../../src/core/companion-screen.js";
-import { RFB_ENC_TIGHT, RFB_SEC_NONE } from "../../src/core/rfb-client.js";
+import { RfbClient, RFB_ENC_TIGHT, RFB_SEC_NONE } from "../../src/core/rfb-client.js";
 import { encodeClientWsFrame, WS_OP_BINARY, WS_OP_TEXT } from "../../src/core/ws-frame.js";
 import { setup } from "./fixtures/service-harness.js";
 
@@ -1015,6 +1015,126 @@ describe("Remote Screen as Settings → Phone wires it (electron/companion.ts)",
       expect(orchestratorFor({ service: ctx.svc, canHear: () => false, log: () => undefined }).view().screen).toBeUndefined();
     } finally {
       await ctx.svc.close();
+    }
+  });
+
+  it("times out a stalled RFB handshake instead of hanging forever", async () => {
+    const server = net.createServer(() => {
+      // Accept the socket and intentionally send nothing to simulate a stalled wayvnc handshake.
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as net.AddressInfo).port;
+    const client = new RfbClient(
+      { host: "127.0.0.1", port },
+      {
+        onResize: () => undefined,
+        onJpeg: () => undefined,
+        onFill: () => undefined,
+        onCopy: () => undefined,
+        onRgba: () => undefined,
+        onCommit: () => undefined,
+      },
+    );
+    try {
+      await expect(client.connect(80)).rejects.toThrow("Timed out connecting to wayvnc");
+    } finally {
+      client.close();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it("logs rejected screen upgrades without leaking tickets and logs attach failures", async () => {
+    const logs: string[] = [];
+    const screen: ScreenActions = {
+      status: async () => OPEN_STATUS,
+      open: async () => {
+        throw new Error("wayvnc boom");
+      },
+    };
+    const token = newCompanionToken();
+    const server = await startCompanionHttp({
+      port: 0,
+      token,
+      root: "companion",
+      icon: null,
+      actions: stubActions(screen),
+      onLog: (line) => logs.push(line),
+    });
+    try {
+      const secretTicket = "super-secret-ticket-value";
+      const rejected = await openRawWs(server.port, `/api/screen/ws?ticket=${secretTicket}`);
+      expect(rejected.status).toBe(401);
+      rejected.socket.destroy();
+      expect(logs.some((line) => line.includes("refused connection") && line.includes("401"))).toBe(true);
+      expect(logs.some((line) => line.includes(secretTicket))).toBe(false);
+
+      const ticket = await ticketFor(server.port, token);
+      const ws = await openRawWs(server.port, `/api/screen/ws?ticket=${encodeURIComponent(ticket)}`);
+      expect(ws.status).toBe(101);
+      await new Promise((r) => setTimeout(r, 80));
+      ws.socket.destroy();
+      expect(logs.some((line) => line.includes("attach failed") && line.includes("wayvnc boom"))).toBe(true);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("reports screen availability on /api/desk and logs unavailable tickets and malformed upgrades", async () => {
+    const logs: string[] = [];
+    let avail = false;
+    const screen: ScreenActions = {
+      status: async () => (avail ? OPEN_STATUS : { ...OPEN_STATUS, available: false, reason: "no-wayvnc" }),
+      open: async () => {
+        throw new Error("unused");
+      },
+    };
+    const token = newCompanionToken();
+    const server = await startCompanionHttp({
+      port: 0,
+      token,
+      root: "companion",
+      icon: null,
+      actions: stubActions(screen),
+      screenAvailable: () => avail,
+      onLog: (line) => logs.push(line),
+    });
+    try {
+      const offDesk = await httpReq(server.port, "/api/desk", { token });
+      expect(offDesk.json.screen).toBe(false);
+
+      const noTicket = await httpReq(server.port, "/api/screen/ticket", { method: "POST", token, body: "{}" });
+      expect(noTicket.json.available).toBe(false);
+      expect(logs.some((line) => line.includes("ticket unavailable") && line.includes("no-wayvnc"))).toBe(true);
+
+      avail = true;
+      const onDesk = await httpReq(server.port, "/api/desk", { token });
+      expect(onDesk.json.screen).toBe(true);
+
+      const ticket = await ticketFor(server.port, token);
+      // Malformed upgrade (bad version header) should return 400 and be logged without leaking the ticket.
+      const bad = await new Promise<{ status: number }>((resolve, reject) => {
+        const sock = net.createConnection({ host: "127.0.0.1", port: server.port });
+        let data = "";
+        sock.on("connect", () => {
+          sock.write(
+            `GET /api/screen/ws?ticket=${encodeURIComponent(ticket)} HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\nUpgrade:  websocket \r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 99\r\n\r\n`,
+          );
+        });
+        sock.on("data", (chunk: Buffer) => {
+          data += chunk.toString("utf8");
+          if (data.includes("\r\n\r\n")) {
+            const status = Number(/^HTTP\/1\.1 (\d+)/.exec(data)?.[1] ?? 0);
+            sock.destroy();
+            resolve({ status });
+          }
+        });
+        sock.on("error", reject);
+      });
+      expect(bad.status).toBe(400);
+      expect(logs.some((line) => line.includes("refused connection") && line.includes("400"))).toBe(true);
+      expect(logs.some((line) => line.includes(ticket))).toBe(false);
+    } finally {
+      await server.close();
     }
   });
 });

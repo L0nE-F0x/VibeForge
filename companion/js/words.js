@@ -85,6 +85,9 @@ const FALLBACK = {
   "phone.ramble.sendToViby": "Send to Viby",
   "phone.reloadApp": "Reload app",
   "phone.reloadAppHint": "Fetch the latest phone interface from your computer without losing your pairing.",
+  "phone.screen.open": "Screen",
+  "phone.screen.title": "Remote screen",
+  "phone.screen.timedOut": "Timed out connecting to the screen. Check Tailscale and try again.",
   "common.close": "Close",
   "common.cancel": "Cancel",
 };

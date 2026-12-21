@@ -813,7 +813,37 @@ export interface DeskMethods {
   "code.shell": (opts: { workspaceId?: string; cwd?: string; command?: string; paneId?: string; continueRun?: string } & TermSize) => { ptyId: string; reopenFailed?: string };
   /** Type the command that reopens a cut-off run's session into this Code shell, at its prompt. */
   "code.reopen": (ptyId: string, runId: string) => void;
-  "code.engine": (opts: { workspaceId: string; engineId: string; prompt?: string; continueSession?: boolean; paneId?: string; continueRun?: string; agyOrchestrator?: AgyOrchestratorConfig | null } & TermSize) => Launched;
+  "code.engine": (
+    opts: {
+      workspaceId: string;
+      engineId: string;
+      agentId?: string;
+      prompt?: string;
+      continueSession?: boolean;
+      paneId?: string;
+      continueRun?: string;
+      model?: string;
+      effort?: string;
+      cliMode?: string;
+      swarm?: boolean;
+      orchestrated?: boolean;
+      agyOrchestrator?: AgyOrchestratorConfig | null;
+    } & TermSize,
+  ) => Launched;
+  "code.startInCopy": (
+    opts: {
+      workspaceId: string;
+      engineId?: string;
+      agentId?: string;
+      branch?: string;
+      prompt?: string;
+      model?: string;
+      effort?: string;
+      cliMode?: string;
+      agyOrchestrator?: AgyOrchestratorConfig | null;
+      swarm?: boolean;
+    } & TermSize,
+  ) => Launched & { workspaceId: string; copyId: string; branch: string };
 
   "runs.list": (query?: RunQuery) => RunView[];
   "runs.inbox": () => RunView[];

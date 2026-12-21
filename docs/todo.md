@@ -1,6 +1,20 @@
 # To do
 
-What's next. What shipped is in `CHANGELOG.md` (4.1.0, 2026-12-21, is the latest release), and what has been verified, and how, is in `status.md`.
+What's next. What shipped is in `CHANGELOG.md` (4.2.0, 2026-12-21, is the latest release), and what has been verified, and how, is in `status.md`.
+
+## Shipped in 4.2.0
+
+- [x] **Unified saved agents inside the Code panel** ([design](agent-sessions-in-code-panel.md)): launch saved agents directly from Code's empty screen (one-click allowed-agent buttons + **Start with agent…**), right-clicking any CLI button, the toolbar, workspace right-click/`⋯` menu, fresh-shell hint bar, and **Agents → Open in Code**. Shared launch dialog supports in-place vs new review copy, explicit folder-access consent, already-running jump guard, opening message, CLI override, model, effort, mode, Antigravity Orchestrator, and Swarm (ZERG MODE). Pane layouts keep `agentId` + launch options across Restart/Continue, `cwdAllowed` is enforced in `startEngine`, Claude `allowVibeforge` flags work for saved agents, Phone launches open in Code, Agents defaults to **Brief** with live Code sessions at the top of **Runs**, and older chats stay readable on a trailing **Chats** tab.
+- [x] **Antigravity Orchestrator effort fix**: fixed `asPlan()` dropping `cliMode`/`plannerModel`/`plannerEffort`/`executorModel`/`executorEffort`, added snake_case repair, applied generic `effort` to both roles on `agy-orchestrator`, stripped conflicting Via Lattea flags, matched `agy models` display labels on readback with 12 s timeout + one retry + explicit mismatch warnings.
+- [x] **Phone Remote screen hardening & prominent buttons**: handshake and first-frame timeouts, `GET /api/screen` diagnostics on `1006` disconnects, 30 s ticket TTL, trimmed `Upgrade` header parsing, refusal logging, and labeled **Remote screen** / **Screen** buttons on **Home**, **Desk**, and **Viby**.
+
+## Shipped in 4.1.2
+
+- [x] Full-screen centered **Home** landing screen and edge-to-edge fullscreen PWA display on mobile companion.
+
+## Shipped in 4.1.1
+
+- [x] Vertical scrolling fix across all mobile companion panels, cached-boot auto-reload, and manual **Reload app** button in companion Settings.
 
 ## Shipped in 4.1.0
 

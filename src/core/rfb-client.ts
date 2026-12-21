@@ -224,57 +224,77 @@ export class RfbClient {
   }
 
   async connect(timeoutMs = 6000): Promise<void> {
-    const socket = await new Promise<net.Socket>((resolve, reject) => {
-      const s = "path" in this.target ? net.createConnection(this.target.path) : net.createConnection({ host: this.target.host, port: this.target.port });
-      const timer = setTimeout(() => {
-        s.destroy();
-        reject(new Error("Timed out connecting to wayvnc"));
+    let handshakeTimer: NodeJS.Timeout | undefined;
+    let timedOut = false;
+    const timeoutError = new Error("Timed out connecting to wayvnc");
+    let activeSocket: net.Socket | null = null;
+    const deadline = new Promise<never>((_, reject) => {
+      handshakeTimer = setTimeout(() => {
+        timedOut = true;
+        activeSocket?.destroy();
+        reject(timeoutError);
       }, timeoutMs);
-      s.once("connect", () => {
-        clearTimeout(timer);
-        if (!("path" in this.target)) s.setNoDelay(true);
-        resolve(s);
-      });
-      s.once("error", (err) => {
-        clearTimeout(timer);
-        reject(err);
-      });
     });
-    if (this.closed) {
-      socket.destroy();
-      return;
-    }
-    this.socket = socket;
-    this.reader = new ByteReader(socket);
+    const run = async (): Promise<void> => {
+      const socket = await new Promise<net.Socket>((resolve, reject) => {
+        const s = "path" in this.target ? net.createConnection(this.target.path) : net.createConnection({ host: this.target.host, port: this.target.port });
+        activeSocket = s;
+        s.once("connect", () => {
+          if (!("path" in this.target)) s.setNoDelay(true);
+          resolve(s);
+        });
+        s.once("error", (err) => {
+          reject(err);
+        });
+      });
+      if (this.closed || timedOut) {
+        socket.destroy();
+        return;
+      }
+      this.socket = socket;
+      this.reader = new ByteReader(socket);
 
-    const version = (await this.reader.read(12)).toString("ascii");
-    if (!version.startsWith("RFB ")) throw new Error("Local screen server did not speak RFB");
-    this.write(Buffer.from("RFB 003.008\n", "ascii"));
+      const version = (await this.reader.read(12)).toString("ascii");
+      if (!version.startsWith("RFB ")) throw new Error("Local screen server did not speak RFB");
+      this.write(Buffer.from("RFB 003.008\n", "ascii"));
 
-    const count = await this.reader.u8();
-    if (count === 0) {
-      const len = await this.reader.u32();
-      const reason = (await this.reader.read(Math.min(len, 1024))).toString("utf8");
-      throw new Error(`wayvnc refused connection: ${reason}`);
-    }
-    const types = await this.reader.read(count);
-    if (!types.includes(RFB_SEC_NONE)) {
-      throw new Error(`Unexpected local VNC security types (${[...types].join(", ")})`);
-    }
-    this.write(Buffer.from([RFB_SEC_NONE]));
-    const secResult = await this.reader.u32();
-    if (secResult !== 0) {
-      throw new Error("wayvnc authentication failed");
-    }
+      const count = await this.reader.u8();
+      if (count === 0) {
+        const len = await this.reader.u32();
+        const reason = (await this.reader.read(Math.min(len, 1024))).toString("utf8");
+        throw new Error(`wayvnc refused connection: ${reason}`);
+      }
+      const types = await this.reader.read(count);
+      if (!types.includes(RFB_SEC_NONE)) {
+        throw new Error(`Unexpected local VNC security types (${[...types].join(", ")})`);
+      }
+      this.write(Buffer.from([RFB_SEC_NONE]));
+      const secResult = await this.reader.u32();
+      if (secResult !== 0) {
+        throw new Error("wayvnc authentication failed");
+      }
 
-    // ClientInit (shared = 1) -> ServerInit
-    this.write(Buffer.from([1]));
-    this.width = await this.reader.u16();
-    this.height = await this.reader.u16();
-    checkSize(this.width, this.height);
-    await this.reader.read(16); // server pixel format (replaced below)
-    const nameLen = await this.reader.u32();
-    this.desktopName = (await this.reader.read(Math.min(nameLen, 4096))).toString("utf8");
+      // ClientInit (shared = 1) -> ServerInit
+      this.write(Buffer.from([1]));
+      this.width = await this.reader.u16();
+      this.height = await this.reader.u16();
+      checkSize(this.width, this.height);
+      await this.reader.read(16); // server pixel format (replaced below)
+      const nameLen = await this.reader.u32();
+      this.desktopName = (await this.reader.read(Math.min(nameLen, 4096))).toString("utf8");
+    };
+    try {
+      await Promise.race([run(), deadline]);
+    } catch (error) {
+      if (timedOut) {
+        this.close();
+        throw timeoutError;
+      }
+      throw error;
+    } finally {
+      clearTimeout(handshakeTimer);
+    }
+    if (this.closed) return;
 
     this.sendPixelFormat();
     this.sendEncodings();

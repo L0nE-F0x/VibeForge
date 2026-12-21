@@ -1,6 +1,6 @@
-import { GripVertical, Maximize2, Minimize2, Play, RotateCcw, TerminalSquare, X } from "lucide-react";
+import { Bot, GripVertical, Maximize2, Minimize2, Play, RotateCcw, TerminalSquare, X } from "lucide-react";
 import { memo, useRef, useState } from "react";
-import type { Engine, PaneLaunch, TalkState, Workspace } from "../../../shared/api.js";
+import type { Agent, Engine, PaneLaunch, TalkState, Workspace } from "../../../shared/api.js";
 import { call } from "../../api.js";
 import { formatAgyOrchestratorSummary, launchKind, type AgyOrchestratorConfig } from "../../../shared/launch-options.js";
 import { AgyOrchestratorPicker } from "../../components/AgyOrchestratorPicker.js";
@@ -8,7 +8,7 @@ import { SwarmChip, SwarmStage } from "../../components/Swarm.js";
 import { LiveTerminal, type TerminalHandle } from "../../components/Terminal.js";
 import { TalkButton, TalkChip, type TalkTarget } from "../../components/TalkMenu.js";
 import { tipProps } from "../../components/Tooltip.js";
-import { Button } from "../../components/ui.js";
+import { Avatar, Button } from "../../components/ui.js";
 import { useT } from "../../i18n/index.js";
 import type { DropZone, PaneNode } from "../../pane-layout.js";
 import { cliCommand, isTyping, showShellHint } from "../../first-run.js";
@@ -54,11 +54,15 @@ export interface PaneActions {
   reopen: (workspace: Workspace, pane: PaneNode) => void;
   /** Stop offering that session. */
   letGo: (paneId: string) => void;
+  /** Open the saved-agent launch dialog for this workspace/pane. */
+  startAgent?: (workspace: Workspace, pane: PaneNode) => void;
 }
 
 interface PaneProps {
   workspace: Workspace;
   pane: PaneNode;
+  agent?: Agent | null;
+  hasAgents?: boolean;
   runtime: Runtime | undefined;
   /** The run this pane is recording, if any. */
   runId: string | null;
@@ -108,6 +112,8 @@ export function samePaneProps(prev: PaneProps, next: PaneProps): boolean {
 export const PaneView = memo(function PaneView({
   workspace,
   pane,
+  agent,
+  hasAgents,
   runtime,
   runId,
   program,
@@ -134,9 +140,13 @@ export const PaneView = memo(function PaneView({
   const engine = pane.launch.type === "engine" ? engines.find((item) => item.id === (pane.launch as { engineId: string }).engineId) : null;
   const activeAgySummary = pane.launch.type === "engine" ? formatAgyOrchestratorSummary(pane.launch.agyOrchestrator) : "";
   const isLocalPane = Boolean(engine?.local || (pane.launch.type === "engine" && (pane.launch as { engineId: string }).engineId === "local"));
-  const title = pane.launch.type === "shell" ? `${t("common.shell")}${shellNumber ? ` ${shellNumber}` : ""}` : (engine?.label ?? (pane.launch as { engineId: string }).engineId);
+  const engineName = pane.launch.type === "engine" ? (engine?.label ?? pane.launch.engineId) : "";
+  const title = pane.launch.type === "shell" ? `${t("common.shell")}${shellNumber ? ` ${shellNumber}` : ""}` : (agent?.name ?? engineName);
+  const paneEffort = pane.launch.type === "engine" ? pane.launch.effort : undefined;
+  const paneCliMode = pane.launch.type === "engine" ? pane.launch.cliMode : undefined;
+  const paneSwarm = pane.launch.type === "engine" && Boolean(pane.launch.swarm);
   // A shell running something shows that instead: `claude` typed at the prompt reads "Claude Code".
-  const shown = state === "live" && program ? program : title;
+  const shown = state === "live" && program && !agent ? program : title;
   const onFocus = () => actions.focus(workspace, pane);
   const onStart = (launch: PaneLaunch, continueSession?: boolean) => actions.start(workspace, pane, launch, continueSession);
   const onClose = () => actions.close(workspace, pane);
@@ -190,8 +200,17 @@ export const PaneView = memo(function PaneView({
         ) : (
           <span className="dot" role="img" aria-label={t("pane.idle")} {...tipProps(t("pane.idle"))} />
         )}
+        {agent && (
+          <span className="pane-avatar" aria-hidden>
+            <Avatar name={agent.name} />
+          </span>
+        )}
         <span className="pane-title truncate">{shown}</span>
+        {agent && engineName && <span className="chip truncate">{engineName}</span>}
         {isLocalPane && <span className="chip accent">{t("pane.local")}</span>}
+        {paneEffort && <span className="chip">{paneEffort}</span>}
+        {paneCliMode && <span className="chip">{paneCliMode}</span>}
+        {paneSwarm && <span className="chip accent">{t("code.agentLaunch.swarmShort")}</span>}
         {activeAgySummary && <span className="chip accent truncate">{activeAgySummary}</span>}
         {shown !== title && <span className="pane-sub truncate">{title}</span>}
         {alsoHere.length > 0 && (
@@ -288,6 +307,11 @@ export const PaneView = memo(function PaneView({
                   )}
                 </span>
               ))}
+              {hasAgents && actions.startAgent && (
+                <Button size="sm" variant="ghost" icon={Bot} onClick={() => actions.startAgent?.(workspace, pane)}>
+                  {t("code.startWithAgent")}
+                </Button>
+              )}
             </div>
           )}
           <SwarmStage ptyId={runtime.ptyId}>

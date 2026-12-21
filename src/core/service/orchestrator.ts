@@ -3,7 +3,19 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { describeCliCapabilities, formatAgyOrchestratorSummary, launchKind, normalizeAgyOrchestrator, validateLaunchConfig } from "../../shared/launch-options.js";
+import {
+  describeCliCapabilities,
+  formatAgyOrchestratorSummary,
+  isAgyOrchestratorRow,
+  launchKind,
+  normalizeAgyOrchestrator,
+  parseAgyLaunchScreen,
+  resolveAgyOrchestratorLaunch,
+  validateLaunchConfig,
+  verifyAgyLaunchConfig,
+  type AgyModelEntry,
+  type AgyOrchestratorConfig,
+} from "../../shared/launch-options.js";
 import { desktopWindowsLine, HUMAN_OVERRIDE_MESSAGE, HumanOverrideError, matchDesktopWindow, sawOnScreen, windowToLookAt, type ComputerUseDriver, type DesktopWindowInfo, type ScreenshotResult } from "../computer-use.js";
 import { scrubSecrets } from "../../shared/secret-scrub.js";
 import { normalizeTaskStepAction, parseOptions } from "../../shared/orchestrator-actions.js";
@@ -599,6 +611,10 @@ export class OrchestratorDesk {
   chainMaxWaitMs = 15 * 60_000;
   /** Time before checking whether a newly started CLI is stuck on a folder-trust/permission prompt. */
   firstPromptMs = 8000;
+  /** Post-launch Antigravity model/effort verification window and poll interval. */
+  agyVerifyTimeoutMs = 12000;
+  agyVerifyPollMs = 150;
+  private readonly agyVerifyControllers = new Set<AbortController>();
 
   constructor(
     private readonly core: ServiceCore,
@@ -1043,10 +1059,14 @@ export class OrchestratorDesk {
   /** Codex's models here with the effort levels each takes, read again for each plan (Codex keeps the list itself). */
   private codexList: PlannerModel[] = [];
 
-  /** Cached raw `agy models` IDs already loaded via `modelChoices`, never spawning inside `buildContext`. */
+  /** Cached raw `agy models` IDs already loaded via `modelChoices` across any Antigravity row, never spawning inside `buildContext`. */
   private agyCatalog(listedEngines: readonly Engine[]): string[] {
-    const agy = listedEngines.find((row) => row.available && launchKind(row) === "agy");
-    return agy ? (this.models.get(agy.id) ?? []) : [];
+    for (const row of listedEngines) {
+      if (!row.available || launchKind(row) !== "agy") continue;
+      const cached = this.models.get(row.id);
+      if (cached?.length) return cached;
+    }
+    return this.core.getAgyCatalog().map((entry) => entry.id);
   }
 
   /** Lightweight name-only snapshot for 0ms single-entity reflexes (no Git probes, host.screen IPC, or voice scans). */
@@ -1249,7 +1269,9 @@ export class OrchestratorDesk {
       ...(item.skills.length ? { skills: item.skills.map((sid) => skillNames.get(sid) ?? sid) } : {}),
       allowRoutines: item.allowRoutines,
       ...(item.tier ? { tier: item.tier } : {}),
-      ...(item.agyOrchestrator?.enabled ? { agyOrchestrator: formatAgyOrchestratorSummary(item.agyOrchestrator) } : {}),
+      ...(item.agyOrchestrator?.enabled
+        ? { agyOrchestrator: formatAgyOrchestratorSummary(item.agyOrchestrator), agyOrchestratorConfig: item.agyOrchestrator }
+        : {}),
     }));
     const skills = rawSkills.map((item) => {
       const attached = rawAgents.filter((a) => a.skills.includes(item.id)).map((a) => a.name);
@@ -2592,8 +2614,19 @@ export class OrchestratorDesk {
     const cached = this.models.get(engineId);
     if (cached) return choicesFor(cached);
     const work = this.ensureWorkDir();
-    const run = await this.runner([engine.binPath, ...engine.row.args, "models"], work, new AbortController().signal, MODELS_TIMEOUT_MS);
-    const listed = kind === "grok" ? grokModels(run.stdout) : agyModels(run.stdout);
+    // `agy` refuses `models` when row flags like `--model` or `--effort` precede the subcommand.
+    const argv = kind === "agy" ? [engine.binPath, "models"] : [engine.binPath, ...engine.row.args, "models"];
+    const run = await this.runner(argv, work, new AbortController().signal, MODELS_TIMEOUT_MS);
+    if (kind === "agy") {
+      const entries = agyModelEntries(run.stdout);
+      const ids = entries.map((item) => item.id);
+      if (ids.length) {
+        this.models.set(engineId, ids);
+        this.core.setAgyCatalog(entries);
+      }
+      return choicesFor(ids);
+    }
+    const listed = grokModels(run.stdout);
     if (listed.length) this.models.set(engineId, listed);
     return choicesFor(listed);
   }
@@ -3179,6 +3212,11 @@ export class OrchestratorDesk {
   }
 
   // ---------------------------------------------------------------- copies
+
+  /** Make a review copy for a Code launch outside a Viby plan (reuses MaestroCopies's worktree safety checks). */
+  makeCopy(input: { turnId: string; stepId: string; engineId: string; prompt: string; branch: string; workspace: Workspace }) {
+    return this.copies.make(input);
+  }
 
   /** A step's copy: everything it changed, as Apply would bring it in, with its list of files. */
   copyDiff(copyId: string): Promise<CopyReview> {
@@ -3946,14 +3984,24 @@ export class OrchestratorDesk {
       if (step.issueDetail) throw new Error(step.issueDetail);
       const chosenEngine = this.core.resolveEngine(step.engineId);
       if (!chosenEngine) throw new Error(step.engineId ? `The CLI "${step.engineId}" is not configured.` : "Pick a CLI.");
+      const requestedEffort = this.effortFor(step);
+      const resolvedAgy = resolveAgyOrchestratorLaunch(chosenEngine.row, {
+        explicit: step.agyOrchestrator,
+        agentOrch: agent?.agyOrchestrator,
+        model: step.model,
+        effort: requestedEffort,
+      });
       const check = validateLaunchConfig(chosenEngine.row, {
         model: step.model,
-        effort: this.effortFor(step),
+        effort: requestedEffort,
         cliMode: step.cliMode,
-        agyOrchestrator: step.agyOrchestrator,
+        agyOrchestrator: resolvedAgy.agyOrchestrator,
         agyCatalog: this.models.get(chosenEngine.row.id),
       });
       if (!check.ok) throw new Error(check.reason);
+      if (launchKind(chosenEngine.row) === "agy" && this.core.getAgyCatalog().length === 0 && (resolvedAgy.agyOrchestrator?.enabled || isAgyOrchestratorRow(chosenEngine.row))) {
+        await this.modelChoices(chosenEngine.row.id).catch(() => []);
+      }
       if (agent && !cwdAllowed(workspace.path, agent.places)) throw new Error(`${agent.name} is not allowed in ${workspace.name}.`);
       let workspaceId = workspace.id;
       let copyOf: { path: string; of: string } | null = null;
@@ -3982,12 +4030,32 @@ export class OrchestratorDesk {
       }
       step.openedWorkspaceId = workspaceId;
       const thread = this.conversation.id;
-      const launched = await this.workspaces.startEngine({ workspaceId, engineId: step.engineId, agentId: step.agentId, copyOf, prompt: step.prompt, orchestrated: true, setupCommand, setupNotes, model: step.model, effort: this.effortFor(step), cliMode: step.cliMode, agyOrchestrator: step.agyOrchestrator, swarm: step.swarm, onOpening: (outcome, command) => this.openingDone(step, outcome, command), ...START_SIZE });
+      const launched = await this.workspaces.startEngine({ workspaceId, engineId: step.engineId, agentId: step.agentId, copyOf, prompt: step.prompt, orchestrated: true, setupCommand, setupNotes, model: step.model, effort: resolvedAgy.effort, cliMode: step.cliMode, agyOrchestrator: resolvedAgy.agyOrchestrator, swarm: step.swarm, onOpening: (outcome, command) => this.openingDone(step, outcome, command), ...START_SIZE });
       if (this.runEpoch === epoch) this.crew.connect(launched.ptyId, thread, step.prompt);
       step.ptyId = launched.ptyId;
       step.runId = launched.runId;
       this.followTo(workspaceId, launched.ptyId);
       this.watchFirstPrompt(launched.ptyId);
+      if (
+        launchKind(chosenEngine.row) === "agy" &&
+        this.core.options.host.screen &&
+        (resolvedAgy.agyOrchestrator?.enabled || step.model || resolvedAgy.effort)
+      ) {
+        void this.verifyAgyLaunch({
+          step,
+          workspaceId,
+          copyOf,
+          setupCommand,
+          setupNotes,
+          thread,
+          epoch,
+          requested: {
+            model: step.model,
+            effort: resolvedAgy.effort,
+            agyOrchestrator: resolvedAgy.agyOrchestrator,
+          },
+        }).catch(() => undefined);
+      }
       return;
     }
     if (step.kind === "inspect") {
@@ -4517,6 +4585,109 @@ export class OrchestratorDesk {
     return row ? startEffort({ ...row, ...withModels(row, this.codexList) }, step) : (step.effort ?? "");
   }
 
+  private waitVerifyPoll(ms: number, signal: AbortSignal): Promise<void> {
+    if (signal.aborted) return Promise.resolve();
+    return new Promise((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", done);
+        resolve();
+      };
+      const timer = setTimeout(done, ms);
+      timer.unref?.();
+      signal.addEventListener("abort", done, { once: true });
+    });
+  }
+
+  private async pollAgyLaunchScreen(
+    ptyId: string,
+    requested: { model?: string; effort?: string; agyOrchestrator?: AgyOrchestratorConfig | null },
+    signal: AbortSignal,
+  ): Promise<ReturnType<typeof verifyAgyLaunchConfig>> {
+    const deadline = Date.now() + this.agyVerifyTimeoutMs;
+    const screenFn = this.core.options.host.screen;
+    if (!screenFn) return { status: "pending" };
+    let last: ReturnType<typeof verifyAgyLaunchConfig> = { status: "pending" };
+    while (!signal.aborted) {
+      const screen = await screenFn(ptyId).catch(() => "");
+      if (signal.aborted) return { status: "pending" };
+      if (screen) {
+        const result = verifyAgyLaunchConfig(requested, parseAgyLaunchScreen(screen));
+        last = result;
+        if (result.status !== "pending") return result;
+      }
+      if (!this.core.isLive(ptyId) || Date.now() >= deadline) return last;
+      await this.waitVerifyPoll(this.agyVerifyPollMs, signal);
+    }
+    return { status: "pending" };
+  }
+
+  /**
+   * Read back Antigravity's real status bar / `/model` state after launch. On a mismatch, refresh
+   * the `agy models` label cache and retry once; if the mismatch persists, record it on the step
+   * and warn both Viby and the person explicitly instead of ignoring a silent fallback.
+   */
+  private async verifyAgyLaunch(input: {
+    step: OrchestratorStep;
+    workspaceId: string;
+    copyOf: { path: string; of: string } | null;
+    setupCommand: string | null;
+    setupNotes: string[];
+    thread: string;
+    epoch: number;
+    requested: { model?: string; effort?: string; agyOrchestrator?: AgyOrchestratorConfig | null };
+  }): Promise<void> {
+    const controller = new AbortController();
+    this.agyVerifyControllers.add(controller);
+    try {
+      const { step, requested, epoch } = input;
+      const firstPtyId = step.ptyId;
+      if (!firstPtyId) return;
+      let result = await this.pollAgyLaunchScreen(firstPtyId, requested, controller.signal);
+      if (controller.signal.aborted || this.runEpoch !== epoch) return;
+      if (result.status === "mismatch" && this.core.isLive(firstPtyId)) {
+        this.models.delete(step.engineId);
+        await this.modelChoices(step.engineId).catch(() => []);
+        if (controller.signal.aborted || this.runEpoch !== epoch) return;
+        await this.core.killPty(firstPtyId).catch(() => undefined);
+        const relaunched = await this.workspaces.startEngine({
+          workspaceId: input.workspaceId,
+          engineId: step.engineId,
+          agentId: step.agentId,
+          copyOf: input.copyOf,
+          prompt: step.prompt,
+          orchestrated: true,
+          setupCommand: input.setupCommand,
+          setupNotes: input.setupNotes,
+          model: step.model,
+          effort: requested.effort,
+          cliMode: step.cliMode,
+          agyOrchestrator: requested.agyOrchestrator,
+          swarm: step.swarm,
+          onOpening: (outcome, command) => this.openingDone(step, outcome, command),
+          ...START_SIZE,
+        });
+        if (this.runEpoch === epoch) this.crew.connect(relaunched.ptyId, input.thread, step.prompt);
+        step.ptyId = relaunched.ptyId;
+        step.runId = relaunched.runId;
+        this.followTo(input.workspaceId, relaunched.ptyId);
+        this.watchFirstPrompt(relaunched.ptyId);
+        this.save();
+        result = await this.pollAgyLaunchScreen(relaunched.ptyId, requested, controller.signal);
+        if (controller.signal.aborted || this.runEpoch !== epoch) return;
+      }
+      if (result.status === "mismatch") {
+        const warning = `Antigravity started with a different configuration than requested: ${result.summary}`;
+        step.result = warning;
+        this.core.options.host.logWarn?.(warning);
+        this.answer({ text: warning });
+        this.save();
+      }
+    } finally {
+      this.agyVerifyControllers.delete(controller);
+    }
+  }
+
   /** A CLI that didn't take the command it was to start with: that is said, not passed over. */
   private openingDone(step: OrchestratorStep, outcome: OpeningOutcome, command: string): void {
     if ((outcome !== "plain" && outcome !== "lost") || !step.ptyId) return;
@@ -4727,6 +4898,8 @@ export class OrchestratorDesk {
     this.forgetTold();
     for (const ac of this.activeVerifies) ac.abort();
     this.activeVerifies.clear();
+    for (const ac of this.agyVerifyControllers) ac.abort();
+    this.agyVerifyControllers.clear();
     for (const timer of this.firstPromptTimers.values()) clearTimeout(timer);
     this.firstPromptTimers.clear();
     for (const timer of this.chainTimers.values()) clearTimeout(timer);
@@ -4746,13 +4919,20 @@ export function grokModels(text: string): string[] {
   return [...text.matchAll(/^\s*[*-]\s+([\w.:/-]+)/gm)].map((match) => match[1]);
 }
 
-/** `agy models`: an id, a tab or 2+ spaces, and its name, on each line (stripping `\r` spinner frames). */
-export function agyModels(text: string): string[] {
+/** `agy models`: an id, a tab or 2+ spaces, and its display label (stripping `\r` spinner frames). */
+export function agyModelEntries(text: string): AgyModelEntry[] {
   return text.split("\n").flatMap((raw) => {
-    const line = raw.split("\r").pop() ?? "";
-    const match = /^([\w.:/-]+)(?:\t|\s{2,})/.exec(line);
-    return match ? [match[1]] : [];
+    const line = (raw.split("\r").pop() ?? "").trim();
+    const match = /^([\w.:/-]+)(?:\t+|\s{2,})(.+)$/.exec(line);
+    if (!match) return [];
+    const label = match[2].trim();
+    return label ? [{ id: match[1], label }] : [];
   });
+}
+
+/** `agy models`: model ids only (column 1). */
+export function agyModels(text: string): string[] {
+  return agyModelEntries(text).map((entry) => entry.id);
 }
 
 function lastLines(text: string): string {

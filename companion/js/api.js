@@ -32,7 +32,7 @@ const GATEWAY_DOWN = [502, 503, 504];
 /** The last answer to each read, by its ETag: the computer answers 304 when nothing changed, and this stands in. @type {Map<string, { etag: string, body: any }>} */
 const seen = new Map();
 /** The app version bundled into this phone page, so a cached offline boot still detects newer desktop releases. */
-const CLIENT_VERSION = "4.1.2";
+const CLIENT_VERSION = "4.2.0";
 /** The app version the page was loaded from: written into the page, or bundled in this module. */
 let version = "";
 /** The version the page last loaded itself again for, so a page that came back the same doesn't try forever. */
@@ -96,7 +96,7 @@ export async function call(path, options = {}) {
     if (own && base === state.base) forget();
     throw Object.assign(new Error(body.error || t("phone.pairLead")), { unpaired: true });
   }
-  if (!response.ok) throw Object.assign(new Error(body.error || options.refused || t("phone.error.failed")), { working: body.working === true });
+  if (!response.ok) throw Object.assign(new Error(body.error || options.refused || t("phone.error.failed")), { working: body.working === true, status: response.status });
   const etag = method === "GET" ? response.headers?.get?.("ETag") : null;
   if (etag && own && base === state.base) seen.set(path, { etag, body });
   return body;
@@ -292,7 +292,7 @@ async function loadPlans() {
 export function pageIdle() {
   const focused = typeof document === "undefined" ? null : document.activeElement;
   if (focused && /^(INPUT|TEXTAREA|SELECT)$/.test(focused.tagName)) return false;
-  if (state.busy || state.orchDraft.trim() || state.orchImages.length) return false;
+  if (state.busy || state.screenOpen || state.callOpen || state.orchDraft.trim() || state.orchImages.length) return false;
   if (typeof rambleBusy === "function" && rambleBusy()) return false;
   for (const box of [parts.prompt, parts.box]) if (box?.isConnected && box.value.trim()) return false;
   const phase = parts.mic?.dataset.phase;

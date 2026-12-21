@@ -1,5 +1,9 @@
-import type { AgyOrchestratorConfig } from "../shared/launch-options.js";
+import { resolveAgyOrchestratorLaunch, validateLaunchConfig, type AgyOrchestratorConfig } from "../shared/launch-options.js";
 import type { RambleDistillInput, RambleItem, RambleItemPatch, RambleMeta } from "../shared/rambles.js";
+import { isDirectory } from "./fsx.js";
+import { cwdAllowed } from "./places.js";
+import { hasCommit } from "./service/orchestrator-utils.js";
+import { isGitRepo } from "./vcs.js";
 import { type AgyQuota, AgyQuotaWatch } from "./service/agy-quota.js";
 import { ServiceCore, type PaneInputFrom } from "./service/core.js";
 import { LibraryDesk } from "./service/library.js";
@@ -386,8 +390,94 @@ export class TeamService extends ServiceCore {
     return this.workspaces.reopenInShell(ptyId, runId);
   }
 
-  startEngine(opts: { workspaceId: string; engineId: string; agentId?: string; prompt?: string; continueSession?: boolean; paneId?: string; continueRun?: string; agyOrchestrator?: AgyOrchestratorConfig | null } & TermSize): Promise<Launched> {
+  startEngine(
+    opts: {
+      workspaceId: string;
+      engineId: string;
+      agentId?: string;
+      prompt?: string;
+      continueSession?: boolean;
+      paneId?: string;
+      continueRun?: string;
+      model?: string;
+      effort?: string;
+      cliMode?: string;
+      swarm?: boolean;
+      orchestrated?: boolean;
+      agyOrchestrator?: AgyOrchestratorConfig | null;
+    } & TermSize,
+  ): Promise<Launched> {
     return this.workspaces.startEngine(opts);
+  }
+
+  async startInCopy(
+    opts: {
+      workspaceId: string;
+      engineId?: string;
+      agentId?: string;
+      branch?: string;
+      prompt?: string;
+      model?: string;
+      effort?: string;
+      cliMode?: string;
+      agyOrchestrator?: AgyOrchestratorConfig | null;
+      swarm?: boolean;
+    } & TermSize,
+  ): Promise<Launched & { workspaceId: string; copyId: string; branch: string }> {
+    await this.settled;
+    const workspace = this.workspaceById(opts.workspaceId);
+    if (!workspace) throw new Error("Open a workspace first.");
+    if (!isDirectory(workspace.path)) throw new Error(`The workspace folder is gone: ${workspace.path}`);
+    const agent = opts.agentId ? this.store.getAgent(opts.agentId) : null;
+    if (opts.agentId && !agent) throw new Error("That agent no longer exists.");
+    if (agent && !cwdAllowed(workspace.path, agent.places)) throw new Error(`${agent.name} is not allowed in ${workspace.name}.`);
+    // Validate launch options before creating a worktree so bad input leaves no orphan copy behind.
+    const explicitOverride = Boolean(agent && opts.engineId && opts.engineId !== agent.engine);
+    const chosenEngineId = opts.engineId || agent?.engine || "";
+    const target = this.resolveLaunchTarget({ engineId: chosenEngineId, fromAgent: Boolean(agent && !explicitOverride), model: opts.model });
+    const engine = this.requireEngine(target.engineId, { model: target.model });
+    const resolvedAgy = resolveAgyOrchestratorLaunch(engine.row, {
+      explicit: opts.agyOrchestrator,
+      agentOrch: agent?.agyOrchestrator,
+      model: target.model,
+      effort: opts.effort,
+    });
+    const check = validateLaunchConfig(engine.row, {
+      model: target.model,
+      effort: opts.effort,
+      cliMode: opts.cliMode,
+      agyOrchestrator: resolvedAgy.agyOrchestrator,
+    });
+    if (!check.ok) throw new Error(check.reason);
+    if (!(await isGitRepo(workspace.path).catch(() => false)) || !(await hasCommit(workspace.path))) {
+      throw new Error("A review copy needs a git repository with at least one commit.");
+    }
+    const copy = await this.orchestrator.makeCopy({
+      turnId: "",
+      stepId: "",
+      engineId: target.engineId,
+      prompt: opts.prompt?.trim() ?? "",
+      branch: opts.branch?.trim() || agent?.name || target.engineId || "agent",
+      workspace,
+    });
+    const launched = await this.workspaces.startEngine({
+      workspaceId: copy.openedWorkspaceId,
+      engineId: opts.engineId ?? "",
+      agentId: opts.agentId,
+      copyOf: { path: copy.path, of: workspace.path },
+      prompt: opts.prompt,
+      setupCommand: copy.setupCommand,
+      setupNotes: copy.setupNotes,
+      model: opts.model,
+      effort: opts.effort,
+      cliMode: opts.cliMode,
+      agyOrchestrator: opts.agyOrchestrator,
+      swarm: opts.swarm,
+      orchestrated: true,
+      cols: opts.cols,
+      rows: opts.rows,
+    });
+    return { ...launched, workspaceId: copy.openedWorkspaceId, copyId: copy.id, branch: copy.branch };
   }
 
   // ---------------------------------------------------------------- the Orchestrator
@@ -768,9 +858,30 @@ export class TeamService extends ServiceCore {
     return this.chats.sendChat(id, text, size);
   }
 
-  /** Start an agent in a workspace it is allowed to use, with its brief. */
-  launchAgent(workspaceId: string, agentId: string, prompt: string | null, size: TermSize = {}): Promise<SendResult> {
-    return this.chats.launchAgent(workspaceId, agentId, prompt, size);
+  /** Start an agent in a Code pane in a workspace it is allowed to use, with its brief and full Code features. */
+  async launchAgent(workspaceId: string, agentId: string, prompt: string | null, size: TermSize = {}): Promise<SendResult> {
+    await this.settled;
+    const workspace = this.workspaceById(workspaceId);
+    if (!workspace) throw new Error("That workspace is gone.");
+    if (!isDirectory(workspace.path)) throw new Error(`The workspace folder is gone: ${workspace.path}`);
+    const agent = this.store.getAgent(agentId);
+    if (!agent) throw new Error("That agent no longer exists.");
+    if (!cwdAllowed(workspace.path, agent.places)) throw new Error(`${agent.name} is not allowed in ${workspace.name}.`);
+    const cwd = path.resolve(workspace.path);
+    const already = this.listLive().find((session) => {
+      if (session.agentId !== agent.id) return false;
+      return session.workspaceId === workspace.id || path.resolve(session.cwd) === cwd;
+    });
+    if (already) throw new Error(`${agent.name} is already running in ${workspace.name}.`);
+    const launched = await this.workspaces.startEngine({
+      workspaceId,
+      engineId: "",
+      agentId,
+      prompt: prompt?.trim() ?? "",
+      orchestrated: true,
+      ...size,
+    });
+    return { chatId: "", runId: launched.runId, ptyId: launched.ptyId, started: true, note: null };
   }
 
   continueChat(id: string, size: TermSize = {}): Promise<SendResult> {

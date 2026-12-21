@@ -35,8 +35,9 @@ describe("Viby pre-launch CLI configuration & saved-agent engine overrides", () 
     });
     expect(ok).toEqual({ ok: true });
 
-    // Single-model effort or model on agy-orchestrator is rejected loudly.
-    expect(validateLaunchConfig(agy, { orchestratorMode: true, effort: "xhigh" }).ok).toBe(false);
+    // Generic effort alone on agy-orchestrator applies to both planner and executor; invalid effort or single model is rejected loudly.
+    expect(validateLaunchConfig(agy, { orchestratorMode: true, effort: "xhigh" }).ok).toBe(true);
+    expect(validateLaunchConfig(agy, { orchestratorMode: true, effort: "bogus" }).ok).toBe(false);
     expect(validateLaunchConfig(agy, { orchestratorMode: true, model: "gemini-4-neon" }).ok).toBe(false);
 
     // Unknown mode on claude / agy is rejected.
@@ -129,8 +130,8 @@ describe("Viby pre-launch CLI configuration & saved-agent engine overrides", () 
     expect(spawned.argv).toContain("gemini-pro-orchestrator-neon");
     expect(spawned.argv).not.toContain("--effort");
     expect(spawned.argv).toContain("--settings");
-    expect(spawned.argv.join(" ")).toContain('"planner":"gemini-4-neon-xhigh"');
-    expect(spawned.argv.join(" ")).toContain('"executor":"gemini-helium-xhigh"');
+    expect(spawned.argv.join(" ")).toContain('"planner":"Gemini Neon (XHigh)"');
+    expect(spawned.argv.join(" ")).toContain('"executor":"Gemini Helium (XHigh)"');
     expect(spawned.pasteInput).toContain("Own architecture and tests.");
     expect(spawned.pasteInput).toContain("Always verify coverage.");
     expect(spawned.pasteInput).toContain("Prefers sharp radii.");
@@ -146,6 +147,22 @@ describe("Viby pre-launch CLI configuration & saved-agent engine overrides", () 
     expect(badSteps[0].issueDetail).toContain("Antigravity");
     expect(stepIssue(badSteps[0], ctx)).toBe("prompt");
     expect(stepValidationError(badSteps[0], ctx)).toContain("Antigravity");
+
+    // Generic effort alone on agy-orchestrator resolves both planner and executor to that effort.
+    const genericEffortSteps = resolvePlan(
+      {
+        say: "Both xhigh.",
+        steps: [{ kind: "start", engine: "agy-orchestrator", workspace: path.basename(wsDir), prompt: "Plan it", effort: "xhigh" }],
+      },
+      ctx,
+    );
+    expect(genericEffortSteps[0].agyOrchestrator).toEqual({
+      enabled: true,
+      planner: { model: "gemini-4-neon", effort: "xhigh" },
+      executor: { model: "gemini-helium", effort: "xhigh" },
+    });
+    expect(genericEffortSteps[0].effort).toBe("");
+    expect(stepValidationError(genericEffortSteps[0], ctx)).toBeNull();
 
     // Default orchestrator row without explicit planner/executor/model/effort picks AGY_ORCHESTRATOR_DEFAULTS
     const defaultOrchSteps = resolvePlan(

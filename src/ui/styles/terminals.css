@@ -615,6 +615,32 @@
   min-width: 0;
 }
 
+.pane-head .pane-avatar {
+  flex: none;
+  display: inline-flex;
+}
+
+.pane-head .pane-avatar .avatar {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+}
+
+.pane-head .pane-avatar .avatar svg {
+  width: 12px;
+  height: 12px;
+}
+
+[data-testid="code-empty-agents"] .avatar {
+  width: 18px;
+  height: 18px;
+}
+
+[data-testid="code-empty-agents"] .avatar svg {
+  width: 13px;
+  height: 13px;
+}
+
 .pane-head .pane-title {
   font-weight: 600;
   color: var(--fg);

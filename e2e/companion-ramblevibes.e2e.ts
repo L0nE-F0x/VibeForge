@@ -206,10 +206,64 @@ test("mobile companion 4-tab UI and RambleVibes offline-to-Viby-inbox workflow",
     await checkNoOverflow(360, 780, true);
     await phoneEval(`(localStorage.removeItem("vibeforge-large-text"), document.documentElement.classList.remove("large-text"), true)`);
 
+    // Verify prominent Remote screen buttons appear on Home, Desk, and Viby when screen is enabled on /api/desk and fit with zero overflow.
+    await phoneEval(`(() => {
+      const btn = [...document.querySelectorAll("nav.tabbar .tab-item")].find((b) => b.querySelector(".tab-label")?.textContent.trim() === "Desk");
+      btn?.click();
+      return true;
+    })()`);
+    await app.waitFor(() => phoneEval<boolean>(`Boolean(document.querySelector("button.brand-home-btn"))`), { what: "Desk header logo button" });
+    await phoneEval(`(document.querySelector("button.brand-home-btn").click(), true)`);
+    await app.waitFor(() => phoneEval<boolean>(`document.body.dataset.view === "home"`), { what: "back on Home for screen button check" });
+    await phoneEval(`(() => {
+      const btn = document.querySelector(".home-screen-btn");
+      if (btn) btn.hidden = false;
+      return true;
+    })()`);
+    const homeScreenText = await phoneEval<string>(`document.querySelector(".home-screen-btn")?.innerText?.trim() ?? ""`);
+    expect(homeScreenText).toContain("Remote screen");
+    await app.waitFor(() => phoneEval<boolean>(`document.documentElement.scrollWidth <= window.innerWidth + 1`), { what: "no overflow on Home with Remote screen button" });
+    await phoneEval(`(document.querySelector(".home-landing .home-enter").click(), true)`);
+    await app.waitFor(() => phoneEval<boolean>(`document.body.dataset.view === "desk"`), { what: "back on Desk for screen chip check" });
+    await phoneEval(`(() => {
+      const btn = document.querySelector(".screen-top-btn");
+      if (btn) btn.hidden = false;
+      return true;
+    })()`);
+    expect(await phoneEval<string>(`document.querySelector(".screen-top-btn")?.innerText?.trim() ?? ""`)).toContain("Screen");
+    await app.waitFor(() => phoneEval<boolean>(`document.documentElement.scrollWidth <= window.innerWidth + 1`), { what: "no overflow on Desk with Screen button" });
+    await phoneEval(`(() => {
+      const btn = [...document.querySelectorAll("nav.tabbar .tab-item")].find((b) => b.querySelector(".tab-label")?.textContent.trim() === "Viby");
+      btn?.click();
+      return true;
+    })()`);
+    await app.waitFor(() => phoneEval<boolean>(`Boolean(document.querySelector(".composer-tools .screen-open"))`), { what: "Viby composer Screen button" });
+    await phoneEval(`(() => {
+      const btn = document.querySelector(".composer-tools .screen-open");
+      if (btn) btn.hidden = false;
+      return true;
+    })()`);
+    expect(await phoneEval<string>(`document.querySelector(".composer-tools .screen-open")?.innerText?.trim() ?? ""`)).toContain("Screen");
+    await app.main(`(globalThis.__e2ePhoneWin.setContentSize(360, 780), true)`);
+    await app.waitFor(() => phoneEval<boolean>(`window.innerWidth === 360 && document.documentElement.scrollWidth <= window.innerWidth + 1`), {
+      what: "no overflow on Viby with labeled Screen button at 360px",
+    });
+    await phoneEval(`(document.documentElement.classList.add("large"), true)`);
+    await app.waitFor(() => phoneEval<boolean>(`document.documentElement.scrollWidth <= window.innerWidth + 1`), {
+      what: "no overflow on Viby with labeled Screen button and large text at 360px",
+    });
+    await phoneEval(`(document.documentElement.classList.remove("large"), true)`);
+
     // Settings tab displays the bundled PWA version and manual Reload app button cleanly.
+    await phoneEval(`(() => {
+      const btn = [...document.querySelectorAll("nav.tabbar .tab-item")].find((b) => b.querySelector(".tab-label")?.textContent.trim() === "Settings");
+      btn?.click();
+      return true;
+    })()`);
+    await app.waitFor(() => phoneEval<boolean>(`document.body.innerText.includes("Reload app")`), { what: "Settings tab to render Reload app button" });
     const settingsText = await phoneEval<string>(`document.body.innerText`);
     expect(settingsText).toContain("Reload app");
-    expect(settingsText).toContain("v4.1.2");
+    expect(settingsText).toContain("v4.2.0");
 
     // Regression check: every scrollable panel stays bounded above the tab bar and actually scrolls vertically on compact phone screens.
     await app.main(`(globalThis.__e2ePhoneWin.setContentSize(360, 420), true)`);

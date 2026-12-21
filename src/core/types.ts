@@ -588,7 +588,18 @@ export interface ChatRecord {
   updatedAt: string;
 }
 
-export type PaneLaunch = { type: "shell" } | { type: "engine"; engineId: string; agyOrchestrator?: AgyOrchestratorConfig };
+export type PaneLaunch =
+  | { type: "shell" }
+  | {
+      type: "engine";
+      engineId: string;
+      agentId?: string;
+      model?: string;
+      effort?: string;
+      cliMode?: string;
+      swarm?: boolean;
+      agyOrchestrator?: AgyOrchestratorConfig;
+    };
 
 export type LayoutNode =
   | { kind: "pane"; id: string; launch: PaneLaunch }
@@ -612,6 +623,10 @@ export interface LiveSession {
   program?: string | null;
   /** The engine behind `program`, when it is one of the coding CLIs. */
   programEngineId?: string | null;
+  /** The engine id for a `kind === "run"` session so Code pane adoption keeps the exact CLI (even when `title` starts with an agent name). */
+  engineId?: string;
+  /** Optional launch options carried on a live run so adopted Code panes preserve them across Restart/Continue. */
+  launchOptions?: { model?: string; effort?: string; cliMode?: string; swarm?: boolean; agyOrchestrator?: AgyOrchestratorConfig };
   /** The folder `program` runs in. */
   programCwd?: string | null;
   /** The Code pane it was started for. */

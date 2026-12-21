@@ -231,12 +231,16 @@ export interface CompanionHttpOptions {
    * started and no screen session stays open. Left out, the screen is served whenever there is one.
    */
   screenOn?: () => boolean;
+  /** Whether Remote Screen is supported and enabled, surfaced on `/api/desk` so Home and Desk can show its button immediately. */
+  screenAvailable?: () => boolean;
   /** When true, only monitoring GET endpoints and /api/pair are permitted; mutating POSTs return 403. */
   readOnly?: () => boolean;
   /** When true (e.g. App Lock active with pause enabled), all /api/* except /api/text return 423. */
   paused?: () => boolean;
   /** Optional local security audit sink for phone pairings, commands, and policy denials. */
   onAudit?: (event: Omit<AuditEvent, "id" | "at">) => void;
+  /** Optional secret-free operational log sink (for rejected screen upgrades and attach errors). */
+  onLog?: (line: string) => void;
   /** How long a pairing request's body may take (PAIR_BODY_MS); shorter in tests. */
   pairBodyMs?: number;
   /**
@@ -679,7 +683,8 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, opts:
   }
   served.paired = true;
   if (method === "GET" && url.pathname === "/api/desk") {
-    sendJson(res, 200, { ...opts.actions.desk(), readOnly: Boolean(opts.readOnly?.()), version: opts.version ?? "", computer: opts.computer?.() ?? "" }, req);
+    const screen = opts.screenAvailable ? Boolean(opts.screenAvailable()) : screenServed(opts);
+    sendJson(res, 200, { ...opts.actions.desk(), readOnly: Boolean(opts.readOnly?.()), version: opts.version ?? "", computer: opts.computer?.() ?? "", screen }, req);
     return;
   }
   if (method === "GET" && url.pathname === "/api/screen") {
@@ -697,6 +702,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, opts:
     // Off in Settings → Phone: no ticket, and nothing on the computer is even looked at.
     const status = screenServed(opts) ? await opts.actions.screen.status() : screenOffStatus();
     if (!status.available) {
+      opts.onLog?.(`Phone screen: ticket unavailable (${status.reason ?? "unavailable"})`);
       sendJson(res, 200, { ...status, readOnly: Boolean(opts.readOnly?.()) });
       return;
     }
@@ -1053,7 +1059,7 @@ export function startCompanionHttp(opts: CompanionHttpOptions & { host?: string 
   /** Each open screen session, with the paired phone (its id; "" for the pairing code alone) it belongs to. */
   const activeBridges = new Map<ScreenBridge, string>();
   const upgradedSockets = new Set<Duplex>();
-  const SCREEN_TICKET_TTL_MS = 15_000;
+  const SCREEN_TICKET_TTL_MS = 30_000;
   const SCREEN_TICKET_MAX = 32;
   const PAIR_WINDOW_MS = 60_000;
   const PAIR_LIMIT = 12;
@@ -1210,43 +1216,51 @@ export function startCompanionHttp(opts: CompanionHttpOptions & { host?: string 
   server.on("upgrade", (req, socket, head) => {
     upgradedSockets.add(socket);
     socket.once("close", () => upgradedSockets.delete(socket));
+    const url = new URL(req.url || "/", "http://127.0.0.1");
+    const isScreenWs = url.pathname === "/api/screen/ws";
+    const reject = (status: number, reason: string) => {
+      if (isScreenWs) opts.onLog?.(`Phone screen: refused connection (${status}: ${reason})`);
+      rejectUpgrade(socket, status, reason);
+    };
     if (stopping || !hostAllowed(req.headers.host)) {
-      rejectUpgrade(socket, 403, "Host not allowed.");
+      reject(403, "Host not allowed.");
       return;
     }
     if (req.headers["tailscale-funnel-request"] !== undefined) {
       unsigned += 1;
-      rejectUpgrade(socket, 403, "Tailscale Funnel is blocked.");
+      reject(403, "Tailscale Funnel is blocked.");
       return;
     }
     if (opts.paused?.()) {
-      rejectUpgrade(socket, 423, "VibeForge is locked.");
+      reject(423, "VibeForge is locked.");
       return;
     }
-    const url = new URL(req.url || "/", "http://127.0.0.1");
-    if (url.pathname !== "/api/screen/ws" || !opts.actions.screen) {
-      rejectUpgrade(socket, 404, "Not found.");
+    if (!isScreenWs || !opts.actions.screen) {
+      reject(404, "Not found.");
       return;
     }
     if (!screenServed(opts)) {
-      rejectUpgrade(socket, 403, "Remote Screen is turned off.");
+      reject(403, "Remote Screen is turned off.");
       return;
     }
     const origin = typeof req.headers.origin === "string" ? req.headers.origin.trim().toLowerCase() : "";
     const hostHeader = (req.headers.host ?? "").trim().toLowerCase();
     if (origin && origin !== `https://${hostHeader}` && origin !== `http://${hostHeader}` && !peerOrigin(origin, req.headers.host)) {
-      rejectUpgrade(socket, 403, "Origin not allowed.");
+      reject(403, "Origin not allowed.");
       return;
     }
     const ticket = url.searchParams.get("ticket") || "";
     const entry = ticket ? screenTickets.get(ticket) : undefined;
     if (ticket) screenTickets.delete(ticket);
     if (!entry || Date.now() >= entry.expiresAt || !stillPaired(entry.deviceId)) {
-      rejectUpgrade(socket, 401, "Screen ticket expired or invalid.");
+      reject(401, "Screen ticket expired or invalid.");
       return;
     }
     const ws = acceptWebSocket(req, socket, head);
-    if (!ws) return;
+    if (!ws) {
+      opts.onLog?.("Phone screen: refused connection (400: Invalid WebSocket upgrade request.)");
+      return;
+    }
     const language = languageOf(req, opts);
     const bridge = new ScreenBridge({
       ws,
@@ -1256,6 +1270,7 @@ export function startCompanionHttp(opts: CompanionHttpOptions & { host?: string 
       readOnly: () => Boolean(opts.readOnly?.()),
       paused: () => Boolean(opts.paused?.()),
       onAudit: opts.onAudit,
+      onLog: opts.onLog,
       onDone: () => activeBridges.delete(bridge),
       say: (message) => phoneCoreText(language, message),
     });

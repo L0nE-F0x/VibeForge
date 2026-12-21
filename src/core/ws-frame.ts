@@ -338,7 +338,7 @@ export function acceptWebSocket(
   handlers: WsHandlers = {},
   opts: { keepalive?: boolean } = {},
 ): WsConnection | null {
-  const upgrade = String(req.headers.upgrade ?? "").toLowerCase();
+  const upgrade = String(req.headers.upgrade ?? "").trim().toLowerCase();
   const version = String(req.headers["sec-websocket-version"] ?? "").trim();
   const key = String(req.headers["sec-websocket-key"] ?? "").trim();
   if (upgrade !== "websocket" || version !== "13" || !key) {

@@ -32,8 +32,8 @@ describe("what Viby plans", () => {
   it("is told every level Codex has, and which of its models go that far", () => {
     const rules = orchestratorRules(context);
     expect(rules).toContain("- codex: Codex (effort: minimal, low, medium, high, xhigh, max, ultra, persistent; by model: gpt-6.3-astra (its own default) up to persistent, gpt-6-luna up to max)");
-    // Antigravity Orchestrator advertises its planner/executor models and modes rather than standalone effort.
-    expect(rules).toContain("- agy-orchestrator: Antigravity Orchestrator (orchestrator mode; orchestrator planner/executor models:");
+    // Antigravity Orchestrator advertises generic effort (both roles) and separate planner/executor models and modes.
+    expect(rules).toContain("- agy-orchestrator: Antigravity Orchestrator (orchestrator mode (generic effort applies to both planner and executor; plannerEffort/executorEffort set them separately); orchestrator planner/executor models:");
     expect(rules).toContain("swarm (true whenever the person asks for swarm mode");
   });
 
@@ -41,8 +41,16 @@ describe("what Viby plans", () => {
     expect(stepIssue(start({ engine: "codex", effort: "ultra", prompt: "Build it" }), context)).toBeNull();
     expect(stepIssue(start({ engine: "codex", model: "gpt-6-luna", effort: "max", prompt: "Build it" }), context)).toBeNull();
     expect(stepIssue(start({ engine: "codex", model: "gpt-6-luna", effort: "ultra", prompt: "Build it" }), context)).toBe("effort");
-    // Antigravity's orchestrator model takes no effort: given one, agy would start another model.
-    expect(stepIssue(start({ engine: "agy-orchestrator", effort: "high", prompt: "Build it" }), context)).toBe("effort");
+    // Antigravity's orchestrator applies generic effort to both planner and executor (never standalone --effort), and rejects unsupported levels.
+    const agyOrchHigh = start({ engine: "agy-orchestrator", effort: "high", prompt: "Build it" });
+    expect(stepIssue(agyOrchHigh, context)).toBeNull();
+    expect(agyOrchHigh.effort).toBe("");
+    expect(agyOrchHigh.agyOrchestrator).toMatchObject({
+      enabled: true,
+      planner: { effort: "high" },
+      executor: { effort: "high" },
+    });
+    expect(stepIssue(start({ engine: "agy-orchestrator", effort: "ultra", prompt: "Build it" }), context)).toBe("effort");
   });
 
   it("preserves the swarm switch when repairing a planner response with quoted booleans", () => {

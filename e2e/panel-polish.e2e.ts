@@ -69,6 +69,7 @@ test("each list's detail side fits, from a wide window to a narrow one", { timeo
   await app.go("Agents");
   await app.click({ name: /Ada/, within: ".list-scroll" });
   await heading(app, "Ada", "Ada");
+  await app.click({ name: "Chats", role: "tab", within: ".main" });
   await app.waitFor('[...document.querySelectorAll(".stage .list-panel")].filter((panel) => panel.offsetParent).length === 1', { what: "the agent list as the only list" });
   await app.waitFor('document.querySelectorAll(".session-start .welcome-list .run-row").length === 3', { what: "three recent chats under the message box" });
   await app.click({ name: "Show all", within: ".session-start" });

@@ -407,6 +407,7 @@ function handlers(ctx: MainContext, parts: IpcParts): Handlers {
 
     "code.shell": (opts) => s().startShell(opts),
     "code.engine": (opts) => s().startEngine(opts),
+    "code.startInCopy": (opts) => s().startInCopy(opts),
     "code.reopen": (ptyId, runId) => s().reopenInShell(String(ptyId), String(runId)),
 
     "runs.list": (query) => s().listRuns(query ?? {}),

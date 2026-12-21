@@ -39,6 +39,10 @@ const QUALITY_KEY = "vibeforge-screen-quality";
 const RETRY_LIMIT = 5;
 /** How long the page may be in the background before the screen session is closed (the computer stops its wayvnc). */
 const AWAY_CLOSE_MS = 20_000;
+/** Timeout waiting for the WebSocket upgrade handshake to finish over Tailscale or mobile data. */
+const WS_CONNECT_TIMEOUT_MS = 10_000;
+/** Timeout waiting for the first resize/commit frame after the WebSocket opens. */
+const FIRST_FRAME_TIMEOUT_MS = 12_000;
 /** Close codes that mean the session is over for a reason retrying won't change (src/core/companion-screen.ts). */
 const CLOSE_LOCKED = 4023;
 const CLOSE_SCREEN_OFF = 4024;
@@ -71,11 +75,16 @@ const CLOSE_UNPAIRED = 4025;
  * @property {boolean} closed
  * @property {WebSocket | null} ws
  * @property {number} retryTimer
+ * @property {number} connectTimer
+ * @property {number} frameTimer
  * @property {number} retryDelay
  * @property {number} retries Tries in a row that failed.
+ * @property {boolean} gotFrame True once at least one frame/resize arrived on the current socket.
+ * @property {string} lastError Most recent error detail shown while retrying.
  * @property {number} awayTimer
  * @property {boolean} away Closed because the page went to the background; picked up again when it is back.
  * @property {() => void} onVisibility
+ * @property {() => void} onOnline
  * @property {number} statsTimer
  * @property {number} raf
  * @property {boolean} dirty
@@ -144,7 +153,7 @@ export function screenOpen() {
 }
 
 export function canScreen() {
-  return Boolean(state.orch?.screen);
+  return Boolean(state.desk?.screen ?? state.orch?.screen);
 }
 
 /** Crisp monitor SVG icon (16×16). */
@@ -190,7 +199,7 @@ function iconPath(d) {
   return svg;
 }
 
-/** The Screen icon button for the Viby panel (sits right beside Call). */
+/** The Screen button for the Viby panel (sits right beside Call). */
 export function screenButton() {
   return el(
     "button",
@@ -203,6 +212,7 @@ export function screenButton() {
       onclick: () => openScreen(),
     },
     iconMonitor(),
+    el("span", {}, t("phone.screen.open")),
   );
 }
 
@@ -279,11 +289,16 @@ export function openScreen() {
     closed: false,
     ws: null,
     retryTimer: 0,
+    connectTimer: 0,
+    frameTimer: 0,
     retryDelay: 1000,
     retries: 0,
+    gotFrame: false,
+    lastError: "",
     awayTimer: 0,
     away: false,
     onVisibility: () => undefined,
+    onOnline: () => undefined,
     statsTimer: 0,
     raf: 0,
     dirty: false,
@@ -342,6 +357,7 @@ export function openScreen() {
   };
 
   active = s;
+  state.screenOpen = true;
   buildExtraKeys(s);
   wireGestures(s);
   wireKeyboard(s);
@@ -446,9 +462,13 @@ export function openScreen() {
       return;
     }
     void keepAwake(s);
-    if (s.away) retryNow(s);
+    if (s.away || !s.connected) retryNow(s);
   };
   document.addEventListener("visibilitychange", s.onVisibility);
+  s.onOnline = () => {
+    if (active === s && !s.closed && !s.connected) retryNow(s);
+  };
+  window.addEventListener("online", s.onOnline);
 
   void keepAwake(s);
   void connect(s);
@@ -470,12 +490,15 @@ export function closeScreen() {
   if (!s || s.closed) return;
   s.closed = true;
   active = null;
+  state.screenOpen = false;
   window.clearTimeout(s.retryTimer);
+  clearConnTimers(s);
   window.clearTimeout(s.awayTimer);
   window.clearTimeout(s.toastTimer);
   window.clearInterval(s.statsTimer);
   window.cancelAnimationFrame(s.raf);
   document.removeEventListener("visibilitychange", s.onVisibility);
+  window.removeEventListener("online", s.onOnline);
   window.removeEventListener("resize", s.onResizeWin);
   window.visualViewport?.removeEventListener("resize", s.onResizeWin);
   window.removeEventListener("popstate", s.onPopState);
@@ -497,13 +520,56 @@ export function closeScreen() {
   update();
 }
 
+/** @param {ScreenSession} s */
+function clearConnTimers(s) {
+  window.clearTimeout(s.connectTimer);
+  s.connectTimer = 0;
+  window.clearTimeout(s.frameTimer);
+  s.frameTimer = 0;
+}
+
+/** @param {ScreenSession} s */
+function closeSocket(s) {
+  const prev = s.ws;
+  s.ws = null;
+  if (!prev) return;
+  try {
+    prev.close(1000, "reconnect");
+  } catch {
+    /* ignore */
+  }
+}
+
+/** Mark the stream live once the first resize or commit frame has actually arrived. @param {ScreenSession} s */
+function markReady(s) {
+  window.clearTimeout(s.frameTimer);
+  s.frameTimer = 0;
+  if (s.gotFrame) return;
+  s.gotFrame = true;
+  s.connected = true;
+  s.retries = 0;
+  s.retryDelay = 1000;
+  s.lastError = "";
+  s.overlay.hidden = true;
+  paintHud(s);
+}
+
 /** @param {ScreenSession} s @param {string} [output] */
 async function connect(s, output) {
   if (s.closed || s.away) return;
   window.clearTimeout(s.retryTimer);
+  clearConnTimers(s);
+  closeSocket(s);
+  s.gotFrame = false;
   s.connected = false;
   paintHud(s);
-  showStatusCard(s, s.desktopW ? t("phone.screen.reconnecting") : t("phone.screen.connecting"), "", true);
+  showStatusCard(
+    s,
+    s.desktopW || s.retries > 0 ? t("phone.screen.reconnecting") : t("phone.screen.connecting"),
+    s.lastError,
+    true,
+    s.retries > 0,
+  );
   try {
     const res = /** @type {ScreenInfo} */ (
       await call("/api/screen/ticket", {
@@ -527,13 +593,33 @@ async function connect(s, output) {
     ws.binaryType = "arraybuffer";
     s.ws = ws;
 
+    s.connectTimer = window.setTimeout(() => {
+      if (s.closed || s.away || s.ws !== ws || ws.readyState === WebSocket.OPEN) return;
+      s.ws = null;
+      try {
+        ws.close(1000, "timeout");
+      } catch {
+        /* ignore */
+      }
+      s.lastError = t("phone.screen.timedOut");
+      scheduleReconnect(s, s.lastError);
+    }, WS_CONNECT_TIMEOUT_MS);
+
     ws.onopen = () => {
       if (s.closed || s.ws !== ws) return;
-      s.connected = true;
-      s.retryDelay = 1000;
-      s.retries = 0;
-      s.overlay.hidden = true;
-      paintHud(s);
+      window.clearTimeout(s.connectTimer);
+      s.connectTimer = 0;
+      s.frameTimer = window.setTimeout(() => {
+        if (s.closed || s.away || s.ws !== ws || s.gotFrame) return;
+        s.ws = null;
+        try {
+          ws.close(1000, "frame-timeout");
+        } catch {
+          /* ignore */
+        }
+        s.lastError = t("phone.screen.timedOut");
+        scheduleReconnect(s, s.lastError);
+      }, FIRST_FRAME_TIMEOUT_MS);
     };
     ws.onmessage = (event) => {
       if (s.closed || s.ws !== ws) return;
@@ -546,6 +632,7 @@ async function connect(s, output) {
     };
     ws.onclose = (ev) => {
       if (s.closed || s.ws !== ws) return;
+      clearConnTimers(s);
       s.ws = null;
       s.connected = false;
       paintHud(s);
@@ -553,21 +640,49 @@ async function connect(s, output) {
       const over =
         ev.code === CLOSE_LOCKED ? t("phone.error.locked") : ev.code === CLOSE_SCREEN_OFF ? t("phone.screen.offBody") : ev.code === CLOSE_UNPAIRED ? t("phone.screen.unpaired") : "";
       if (over) {
+        s.lastError = over;
         showStatusCard(s, t("phone.screen.disconnected"), over, false);
         return;
       }
-      scheduleReconnect(s, ev.reason || t("phone.screen.reconnecting"));
+      const why = ev.reason || s.lastError || t("phone.screen.reconnecting");
+      if (ev.reason) s.lastError = ev.reason;
+      if (!s.gotFrame && ev.code === 1006 && !ev.reason && !s.lastError) {
+        void call("/api/screen", { timeout: 5000, computer: s.computer })
+          .then((info) => {
+            if (s.closed || s.away || s.ws) return;
+            if (info && info.available === false) {
+              s.info = /** @type {ScreenInfo} */ (info);
+              showUnavailableCard(s, s.info);
+              return;
+            }
+            scheduleReconnect(s, why);
+          })
+          .catch((probeErr) => {
+            if (s.closed || s.away || s.ws) return;
+            if (probeErr?.unpaired || probeErr?.status === 423) {
+              s.lastError = probeErr.message;
+              showStatusCard(s, t("phone.screen.disconnected"), probeErr.message, false);
+              return;
+            }
+            scheduleReconnect(s, probeErr?.message || why);
+          });
+        return;
+      }
+      scheduleReconnect(s, why);
     };
     ws.onerror = () => {
       /* onclose handles retry */
     };
   } catch (err) {
     if (s.closed) return;
-    if (err.unpaired) {
+    clearConnTimers(s);
+    if (err.unpaired || err.status === 423) {
+      s.lastError = err.message;
       showStatusCard(s, t("phone.screen.disconnected"), err.message, false);
       return;
     }
-    scheduleReconnect(s, err.message || t("phone.screen.reconnecting"));
+    s.lastError = err.message || t("phone.screen.reconnecting");
+    scheduleReconnect(s, s.lastError);
   }
 }
 
@@ -576,6 +691,10 @@ function retryNow(s) {
   s.away = false;
   s.retries = 0;
   s.retryDelay = 1000;
+  s.lastError = "";
+  window.clearTimeout(s.retryTimer);
+  clearConnTimers(s);
+  closeSocket(s);
   void connect(s);
 }
 
@@ -611,6 +730,7 @@ function handleBinary(s, bytes) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const op = bytes[0];
   if (op === OP_RESIZE && bytes.length >= 5) {
+    markReady(s);
     const w = view.getUint16(1);
     const h = view.getUint16(3);
     s.paintQueue = s.paintQueue.then(() => {
@@ -687,6 +807,7 @@ function handleBinary(s, bytes) {
     return;
   }
   if (op === OP_COMMIT) {
+    markReady(s);
     s.paintQueue = s.paintQueue.then(() => {
       if (s.closed) return;
       s.frames += 1;
@@ -730,6 +851,7 @@ function handleText(s, raw) {
       flashToast(s, typeof msg.message === "string" && msg.message ? msg.message : t("phone.error.failed"));
     }
   } else if (msg.type === "error" && typeof msg.message === "string") {
+    if (!s.gotFrame) s.lastError = msg.message;
     flashToast(s, msg.message);
   }
 }
@@ -1695,8 +1817,8 @@ function paintMoreSheet(s) {
   s.moreBody.replaceChildren(...blocks);
 }
 
-/** @param {ScreenSession} s @param {string} title @param {string} detail @param {boolean} spinning */
-function showStatusCard(s, title, detail, spinning) {
+/** @param {ScreenSession} s @param {string} title @param {string} detail @param {boolean} spinning @param {boolean} [allowRetry] */
+function showStatusCard(s, title, detail, spinning, allowRetry = false) {
   s.overlay.hidden = false;
   s.overlay.replaceChildren(
     el(
@@ -1708,7 +1830,7 @@ function showStatusCard(s, title, detail, spinning) {
         "div",
         { class: "actions" },
         el("button", { class: "ghost", type: "button", onclick: () => closeScreen() }, t("phone.back")),
-        !spinning ? el("button", { class: "btn", type: "button", onclick: () => retryNow(s) }, t("phone.screen.retry")) : null,
+        !spinning || allowRetry ? el("button", { class: "btn", type: "button", onclick: () => retryNow(s) }, t("phone.screen.retry")) : null,
       ),
     ),
   );

@@ -3,7 +3,7 @@
 // of the page on show. The shapes come from the desktop's own types, for checking only: nothing
 // from src/ reaches the phone.
 
-/** @typedef {import("../../src/core/companion.js").DeskPayload} DeskPayload */
+/** @typedef {import("../../src/core/companion.js").DeskPayload & { screen?: boolean }} DeskPayload */
 /** @typedef {import("../../src/core/companion.js").DeskWorkspace} DeskWorkspace */
 /** @typedef {import("../../src/core/companion.js").DeskSession} DeskSession */
 /** @typedef {import("../../src/core/companion-http.js").SessionPayload} SessionPayload */
@@ -129,6 +129,8 @@ const token = shown.token;
  * @property {string} orchDraft What is typed or dictated for the Orchestrator, kept while the page shows something else.
  * @property {string[]} orchImages Pasted or picked image data URLs queued with the next Orchestrator message.
  * @property {string} focusTurn A plan a link asked to see (`?turn=`): brought into view once the Orchestrator shows it.
+ * @property {boolean} screenOpen True while the Remote Screen overlay is open so auto-reload never interrupts it.
+ * @property {boolean} callOpen True while a live Viby call is active so auto-reload never interrupts it.
  */
 
 /** @type {State} */
@@ -149,6 +151,8 @@ export const state = {
   orchDraft: "",
   orchImages: [],
   focusTurn: "",
+  screenOpen: false,
+  callOpen: false,
 };
 
 /**
@@ -164,6 +168,8 @@ export const state = {
  * @property {HTMLDivElement} computerList
  * @property {HTMLParagraphElement} buzzNote
  * @property {HTMLButtonElement} buzz
+ * @property {HTMLButtonElement} homeScreen
+ * @property {HTMLButtonElement} deskScreen
  * @property {HTMLDivElement} plans
  * @property {string | null} plansKey
  * @property {HTMLDivElement} list

@@ -174,10 +174,12 @@ async function apply(wire: CompanionWire): Promise<void> {
       readOnly: wire.readOnly,
       paused: wire.paused,
       onAudit: wire.onAudit,
+      onLog: wire.log,
       // Pairing codes expire (Settings → Security & privacy): asked at each request, as the time runs out.
       // (A stand-in service in tests may not keep the time: then nothing expires.)
       codeExpired: () => wire.service.pairingCodeExpired?.() ?? false,
       screenOn: () => wire.service.getSettings().companion.screen === true,
+      screenAvailable: () => Boolean(wire.screen?.supported()) && wire.service.getSettings().companion.screen === true,
       devices: {
         find: (key) => deviceFor(wire.service.getSettings().companion.devices ?? [], key),
         count: () => (wire.service.getSettings().companion.devices ?? []).length,

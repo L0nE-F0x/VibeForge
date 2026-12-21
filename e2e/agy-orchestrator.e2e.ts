@@ -130,8 +130,8 @@ sleep 30
   const argvLine = fs.readFileSync(agyLog, "utf8").trim().split("\n").at(-1)!;
   expect(argvLine).toContain("--model gemini-pro-orchestrator-neon");
   expect(argvLine).not.toContain("--effort");
-  expect(argvLine).toContain('"planner":"gemini-4-neon-xhigh"');
-  expect(argvLine).toContain('"executor":"gemini-helium-xhigh"');
+  expect(argvLine).toContain('"planner":"Gemini 4 Neon (XHigh)"');
+  expect(argvLine).toContain('"executor":"Gemini Helium (XHigh)"');
 
   // 4. Viby plan card: summary chip & pre-launch edit on OrchestratorConfirm.
   await follow("open-route", { route: { view: "orchestrator" } });

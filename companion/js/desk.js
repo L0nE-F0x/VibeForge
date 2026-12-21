@@ -6,6 +6,7 @@ import { brandMark, planMark } from "./art.js";
 import { bar, el } from "./dom.js";
 import { icon } from "./nav.js";
 import { setView, update } from "./pages.js";
+import { canScreen, openScreen } from "./screen.js";
 import { openLaunch, openSession } from "./session.js";
 import { BUZZ_KEY, computerLabel, computers, PLANS_KEY, parts, plansOpen, RUNS_KEY, state, tuckFinished } from "./state.js";
 import { ago, language, span, stateLabel, t } from "./words.js";
@@ -28,6 +29,19 @@ export function deskPage() {
     icon("chevronDown", 14),
   );
   parts.deskDot = statusDot;
+  parts.deskScreen = el(
+    "button",
+    {
+      class: "chip-action screen-top-btn",
+      type: "button",
+      hidden: !canScreen(),
+      "aria-label": t("phone.screen.open"),
+      title: t("phone.screen.openTip"),
+      onclick: () => openScreen(),
+    },
+    icon("monitor", 15),
+    el("span", {}, t("phone.screen.open")),
+  );
   parts.buzz = el(
     "button",
     {
@@ -58,6 +72,7 @@ export function deskPage() {
       ),
       machinePill,
       el("span", { class: "grow" }),
+      parts.deskScreen,
       parts.buzz,
     ),
     el("div", { class: "desk-scroll" }, parts.deskSummary, parts.plans, parts.list),
@@ -66,6 +81,7 @@ export function deskPage() {
 
 export function updateDesk() {
   const ask = typeof Notification !== "undefined" && Notification.permission === "default" && localStorage.getItem(BUZZ_KEY) !== "0";
+  if (parts.deskScreen) parts.deskScreen.hidden = !canScreen();
   if (parts.buzz) parts.buzz.hidden = !ask;
   if (parts.deskDot) {
     const offline = Boolean(state.error && !state.desk);

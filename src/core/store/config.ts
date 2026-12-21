@@ -263,6 +263,11 @@ function isLayoutNode(value: unknown, depth = 0): value is LayoutNode {
     if (typeof node.id !== "string" || !launch) return false;
     if (launch.type === "shell") return true;
     if (launch.type !== "engine" || typeof launch.engineId !== "string") return false;
+    if (launch.agentId !== undefined && typeof launch.agentId !== "string") return false;
+    if (launch.model !== undefined && typeof launch.model !== "string") return false;
+    if (launch.effort !== undefined && typeof launch.effort !== "string") return false;
+    if (launch.cliMode !== undefined && typeof launch.cliMode !== "string") return false;
+    if (launch.swarm !== undefined && typeof launch.swarm !== "boolean") return false;
     return launch.agyOrchestrator === undefined || (typeof launch.agyOrchestrator === "object" && launch.agyOrchestrator !== null);
   }
   if (node.kind === "split") {

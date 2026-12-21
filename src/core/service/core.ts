@@ -10,6 +10,8 @@ import {
   launchKind,
   normalizeAgyOrchestrator,
   openingCommand,
+  resolveAgyOrchestratorLaunch,
+  stripArgsEffort,
   stripArgsModel,
   SWARM_COMMAND,
   swarmWay,
@@ -17,6 +19,7 @@ import {
   withAgySettings,
   withSwarmWords,
   withUltracode,
+  type AgyModelEntry,
   type AgyOrchestratorConfig,
 } from "../../shared/launch-options.js";
 import { type OpeningLine, type OpeningOutcome, typeOpening, TYPED_START } from "./typed-start.js";
@@ -95,6 +98,15 @@ export class ServiceCore {
   readonly gitAtStart = new Map<string, string>();
   private readonly localProbeCache = new Map<string, LocalServerProbe>();
   private readonly knownLocalModels = new Set<string>();
+  private agyCatalogEntries: AgyModelEntry[] = [];
+
+  getAgyCatalog(): readonly AgyModelEntry[] {
+    return this.agyCatalogEntries;
+  }
+
+  setAgyCatalog(entries: readonly AgyModelEntry[]): void {
+    this.agyCatalogEntries = [...entries];
+  }
   /** Per live run: the files already changed when it started, so its own changes can be told apart. */
   readonly dirtyAtStart = new Map<string, Promise<DirtyFiles | null>>();
   readonly trash: Trash;
@@ -873,12 +885,21 @@ export class ServiceCore {
     const opening = input.continueSession || input.resumeArgs?.length ? null : this.openingFor(row, way === "command", promptText);
     const preambleBody = this.store.readSettings().security.secretScrubbing ? scrubSecrets(promptText ?? "") : (promptText ?? "");
     writeFileAtomic(preamblePath, preambleBody);
-    const agyOrch = launchKind(row) === "agy" ? normalizeAgyOrchestrator(input.agyOrchestrator) : undefined;
+    const isAgy = launchKind(row) === "agy";
+    const resolvedAgy = isAgy
+      ? resolveAgyOrchestratorLaunch(row, {
+          explicit: input.agyOrchestrator,
+          model: input.model,
+          effort: input.effort,
+        })
+      : { agyOrchestrator: undefined, effort: input.effort };
+    const agyOrch = isAgy ? normalizeAgyOrchestrator(resolvedAgy.agyOrchestrator) : undefined;
+    const effectiveEffort = resolvedAgy.effort;
     const options = [
       ...(input.engine.extraArgs ?? []),
       ...launchOptionArgs(input.engine.row, {
         ...(input.engine.row.id === LOCAL_ENGINE_ID ? {} : { model: input.model }),
-        effort: input.effort,
+        effort: effectiveEffort,
         cliMode: input.cliMode,
         agyOrchestrator: agyOrch,
       }),
@@ -888,24 +909,31 @@ export class ServiceCore {
     const savedSettings = ultracode && hasSettings(row.args);
     let launchRow = savedSettings ? { ...row, args: withUltracode(row.args) } : row;
     let launchArgs = ultracode && !savedSettings ? withUltracode(options) : options;
-    const agyPatch = agyOrch ? agyOrchestratorSettingsPatch(agyOrch) : null;
+    if (isAgy) {
+      const overridesModel = Boolean(agyOrch?.enabled || input.model?.trim() || launchArgs.includes("--model"));
+      const overridesEffort = Boolean(agyOrch?.enabled || effectiveEffort?.trim() || launchArgs.includes("--effort") || overridesModel);
+      if (overridesModel && argsModel(launchRow.args)) launchRow = { ...launchRow, args: stripArgsModel(launchRow.args) };
+      if (overridesEffort) launchRow = { ...launchRow, args: stripArgsEffort(launchRow.args) };
+    }
+    const agyPatch = agyOrch ? agyOrchestratorSettingsPatch(agyOrch, this.agyCatalogEntries) : null;
     if (agyPatch) {
-      // Custom orchestrator rows (e.g. `agy --model gemini-pro-orchestrator-neon`) carry `--model`; strip it so our verified entry model never duplicates `--model`.
-      if (argsModel(launchRow.args)) launchRow = { ...launchRow, args: stripArgsModel(launchRow.args) };
       if (hasSettings(launchRow.args)) launchRow = { ...launchRow, args: withAgySettings(launchRow.args, agyPatch) };
       else launchArgs = withAgySettings(launchArgs, agyPatch);
     }
+    const instArgv =
+      input.instructions || input.allowVibeforge
+        ? instructionArgs(input.engine.row, input.instructions ?? "", { allowVibeforge: input.allowVibeforge, home: this.options.home })
+        : [];
+    const instRecord =
+      input.instructions || input.allowVibeforge
+        ? instructionArgs(input.engine.row, input.instructions ? "{VibeForge note}" : "", { allowVibeforge: input.allowVibeforge, home: this.options.home })
+        : [];
     const plan = planLaunch(launchRow, input.engine.binPath, {
       prompt: opening ? null : promptText,
       continueSession: input.continueSession,
       resumeArgs: input.resumeArgs,
       promptFile: preamblePath,
-      instructions: input.instructions
-        ? {
-            argv: instructionArgs(input.engine.row, input.instructions, { allowVibeforge: input.allowVibeforge, home: this.options.home }),
-            record: instructionArgs(input.engine.row, "{VibeForge note}", { allowVibeforge: input.allowVibeforge, home: this.options.home }),
-          }
-        : null,
+      instructions: instArgv.length ? { argv: instArgv, record: instRecord } : null,
       options: launchArgs,
     });
     const pasteInput = opening ? null : (plan.pasteInput ?? input.pasteAfter ?? null);
@@ -993,6 +1021,13 @@ export class ServiceCore {
     }
     if (spawned.ptyToken) this.ptyTokens.set(spawned.ptyId, spawned.ptyToken);
     this.ptyByRun.set(id, spawned.ptyId);
+    const liveLaunchOptions = {
+      ...(input.model?.trim() ? { model: input.model.trim() } : {}),
+      ...(effectiveEffort?.trim() ? { effort: effectiveEffort.trim() } : {}),
+      ...(input.cliMode?.trim() ? { cliMode: input.cliMode.trim() } : {}),
+      ...(input.swarm ? { swarm: true } : {}),
+      ...(agyOrch?.enabled ? { agyOrchestrator: agyOrch } : {}),
+    };
     this.live.set(spawned.ptyId, {
       ptyId: spawned.ptyId,
       runId: id,
@@ -1007,6 +1042,8 @@ export class ServiceCore {
       taskId: meta.taskId,
       workspaceId: meta.workspaceId,
       routineId: meta.routineId,
+      engineId: input.engine.row.id,
+      ...(Object.keys(liveLaunchOptions).length ? { launchOptions: liveLaunchOptions } : {}),
       ...(input.paneId ? { paneId: input.paneId } : {}),
       ...(input.orchestrated ? { orchestrated: true } : {}),
       ...(input.engine.localModel ? { localModel: input.engine.localModel } : {}),
