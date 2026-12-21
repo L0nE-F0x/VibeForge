@@ -5,6 +5,7 @@
 import { forgetSeen, watch } from "./buzz.js";
 import { micCancel } from "./mic.js";
 import { show, update } from "./pages.js";
+import { maybeAutoSyncRambles, rambleBusy } from "./rambles.js";
 import { COMPUTER_KEY, computers, nameComputer, parts, saveComputer, state } from "./state.js";
 import { loadWords, t, wordsLoaded } from "./words.js";
 
@@ -251,6 +252,7 @@ async function poll() {
     pollFailures = 0;
     // The words didn't come when the page opened: now that the computer answers, ask again.
     if (!wordsLoaded()) void loadWords().then((ok) => ok && pageIdle() && show());
+    if (typeof maybeAutoSyncRambles === "function") maybeAutoSyncRambles();
   } catch (err) {
     if (mine !== state.ticket) return;
     state.error = err.message;
@@ -284,6 +286,7 @@ export function pageIdle() {
   const focused = typeof document === "undefined" ? null : document.activeElement;
   if (focused && /^(INPUT|TEXTAREA|SELECT)$/.test(focused.tagName)) return false;
   if (state.busy || state.orchDraft.trim() || state.orchImages.length) return false;
+  if (typeof rambleBusy === "function" && rambleBusy()) return false;
   for (const box of [parts.prompt, parts.box]) if (box?.isConnected && box.value.trim()) return false;
   const phase = parts.mic?.dataset.phase;
   return !phase || phase === "idle";

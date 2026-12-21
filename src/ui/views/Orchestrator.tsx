@@ -52,6 +52,7 @@ import { CopyList, CopySheet } from "./OrchestratorCopies.js";
 import { NoteTurnView, type OrchestratorLookups, OrchestratorLookupsContext, TurnChips } from "./orchestrator/OrchestratorChips.js";
 import { WaitingConfirm } from "./orchestrator/OrchestratorConfirm.js";
 import { MemoryButton, RemoteButton, RunningPill, ThreadsButton, VibyMemorySheet } from "./orchestrator/OrchestratorTopTools.js";
+import { RambleInboxButton, RambleInboxSheet } from "./orchestrator/RambleInbox.js";
 import { ReactionRow } from "./orchestrator/Reactions.js";
 import { ReminderButton } from "./orchestrator/Reminders.js";
 import { isCodingCli, LeaveBar } from "./orchestrator/shared.js";
@@ -173,6 +174,7 @@ export function OrchestratorView() {
   const [clear] = useAction(async () => call("orchestrator.clear"), t("orch.failed"));
   const [reviewAnchor, setReviewAnchor] = useState<HTMLElement | null>(null);
   const [memoryOpen, setMemoryOpen] = useState(false);
+  const [rambleOpen, setRambleOpen] = useState(false);
   // Typing and calling sit side by side: the message box is open whenever there is no call.
   const [typingOpen, setTypingOpen] = useState(() => !callState.on || Boolean(readDraft<string>(DRAFT_KEY)?.trim()) || hasQueuedVibyAttachments());
   const voiceReady = voiceStatus ? voiceStatus.ready : null;
@@ -281,6 +283,7 @@ export function OrchestratorView() {
           </button>
         )}
         <ThreadsButton />
+        <RambleInboxButton count={view?.rambleCount ?? 0} onOpen={() => setRambleOpen(true)} />
         <MemoryButton hasMemory={view?.hasMemory} onOpen={() => setMemoryOpen(true)} />
         {!callState.on && turns.length > 0 && (
           <Button size="sm" variant="ghost" icon={RotateCcw} tip={t("orch.newTip")} onClick={() => void clear()}>
@@ -297,6 +300,7 @@ export function OrchestratorView() {
         </Popover>
       )}
       {memoryOpen && <VibyMemorySheet onClose={() => setMemoryOpen(false)} />}
+      {rambleOpen && <RambleInboxSheet onClose={() => setRambleOpen(false)} />}
       {engineId === LOCAL_ENGINE_ID && view?.localContextWarning && (
         <div style={{ padding: "0 14px 8px" }}>
           <Notice tone="warn">
@@ -420,6 +424,7 @@ export function OrchestratorBar({ onClose }: { onClose: () => void }) {
   const box = useRef<HTMLDivElement>(null);
   const [reviewAnchor, setReviewAnchor] = useState<HTMLElement | null>(null);
   const [memoryOpen, setMemoryOpen] = useState(false);
+  const [rambleOpen, setRambleOpen] = useState(false);
   useOverlay(true);
   useOverlayStack(box, onClose);
   const engineId = view?.engineId ?? plannerFor(settings?.orchestrator.engine ?? "", engines) ?? settings?.orchestrator.engine ?? "";
@@ -464,6 +469,7 @@ export function OrchestratorBar({ onClose }: { onClose: () => void }) {
             <span className="grow" />
             <CallButton />
             <ThreadsButton />
+            <RambleInboxButton count={view?.rambleCount ?? 0} onOpen={() => setRambleOpen(true)} />
             <MemoryButton hasMemory={view?.hasMemory} onOpen={() => setMemoryOpen(true)} />
             <Button
               size="sm"
@@ -535,6 +541,7 @@ export function OrchestratorBar({ onClose }: { onClose: () => void }) {
           </div>
         )}
         {memoryOpen && <VibyMemorySheet onClose={() => setMemoryOpen(false)} />}
+      {rambleOpen && <RambleInboxSheet onClose={() => setRambleOpen(false)} />}
         <LeaveBar.Provider value={onClose}>
           <ConversationStream view={view} callState={callState} compact />
           <VibyComposer

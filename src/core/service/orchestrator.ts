@@ -239,6 +239,7 @@ const CONTEXT_INVALIDATING_TOPICS: ReadonlySet<Topic> = new Set<Topic>([
   "unreadable",
   "security",
   "voice",
+  "rambles",
 ]);
 /** Steps that only read, carried out at once in a turn with their findings handed back to the planner. */
 const OBSERVE_KINDS: ReadonlySet<string> = new Set(["lookup", "inspect", "web"]);
@@ -586,6 +587,8 @@ export class OrchestratorDesk {
   onEarlySay: ((say: string) => void) | null = null;
   /** Optional privacy-safe numeric-only voice metrics callback from main-process Call. */
   voiceMetricsProvider: (() => VibyVoiceMetrics | null) | null = null;
+  /** Supplies waiting RambleVibes inbox count & short summaries without coupling OrchestratorDesk to RambleDesk. */
+  rambleSummaryProvider: (() => { count: number; items: Array<{ title: string; targetName: string; targetKind: "existing" | "new" | "general" }> }) | null = null;
   /** Adaptive post-action settle delay (ms) before re-capturing screen/UI after mutating computer steps. */
   computerSettleMs: { app: number; browser: number; desktop: number } = { app: 32, browser: 32, desktop: 150 };
   /** Quiet time before a chained `after: true` step considers the previous PTY turn settled. */
@@ -879,6 +882,7 @@ export class OrchestratorDesk {
       threads: listThreadSummaries(this.threadsDir, this.toSaved(this.conversation), this.threadSummaries),
       hasMemory: Boolean(boundedVibyMemory(this.core.options.configRoot)),
       reminders: this.reminders.list(),
+      ...(this.rambleSummaryProvider ? { rambleCount: this.rambleSummaryProvider().count } : {}),
       ...(localContextWarning ? { localContextWarning } : {}),
     };
   }
@@ -1319,6 +1323,7 @@ export class OrchestratorDesk {
     const defaultEngine = defaultPick && availableById.get(defaultPick) ? defaultPick : undefined;
     const memory = boundedVibyMemory(this.core.options.configRoot);
     const reminders = this.remindersForPlan(names);
+    const rambles = this.rambleSummaryProvider?.().items ?? [];
     const taste = readTaste(this.core.options.configRoot);
     const projectsFolder = this.projectsFolder(allSettings.orchestrator, workspacesRaw);
     return {
@@ -1339,6 +1344,7 @@ export class OrchestratorDesk {
       ...(runs.length ? { runs } : {}),
       ...(memory ? { memory } : {}),
       ...(reminders.length ? { reminders } : {}),
+      ...(rambles.length ? { rambles } : {}),
       ...(taste.length ? { taste } : {}),
       now: this.core.now().getTime(),
       ...(unreadable.length ? { unreadable } : {}),

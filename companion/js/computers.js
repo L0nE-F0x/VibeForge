@@ -4,7 +4,7 @@
 
 import { readAddress } from "./address.js";
 import { call, checkCode, keyFrom, showComputer, withBusy } from "./api.js";
-import { codeField, el } from "./dom.js";
+import { codeField, confirmDialog, el } from "./dom.js";
 import { setView, update } from "./pages.js";
 import { computerLabel, computers, nameComputer, parts, removeComputer, saveComputer, state } from "./state.js";
 import { t } from "./words.js";
@@ -87,10 +87,17 @@ function computerRow(computer) {
             class: "ghost danger small-btn",
             type: "button",
             onclick: () => {
-              if (!window.confirm(t("phone.computerRemoveConfirm", { name: computerLabel(computer) }))) return;
-              removeComputer(computer.url);
-              if (shown) showComputer("");
-              else paintComputers();
+              void confirmDialog({
+                title: t("phone.computerRemove"),
+                message: t("phone.computerRemoveConfirm", { name: computerLabel(computer) }),
+                confirmLabel: t("phone.computerRemove"),
+                danger: true,
+              }).then((ok) => {
+                if (!ok) return;
+                removeComputer(computer.url);
+                if (shown) showComputer("");
+                else paintComputers();
+              });
             },
           },
           t("phone.computerRemove"),

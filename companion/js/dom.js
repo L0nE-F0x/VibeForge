@@ -140,3 +140,49 @@ export function editingIn(node) {
   const active = document.activeElement;
   return Boolean(active && node.contains(active) && active.matches("input, textarea"));
 }
+
+/**
+ * Mobile-native confirmation bottom sheet replacing blocking `window.confirm` popups.
+ * Resolves `true` when confirmed, `false` when cancelled or dismissed.
+ * @param {{ title: string, message: string, confirmLabel?: string, danger?: boolean }} opts
+ * @returns {Promise<boolean>}
+ */
+export function confirmDialog(opts) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (/** @type {boolean} */ result) => {
+      if (settled) return;
+      settled = true;
+      backdrop.remove();
+      resolve(result);
+    };
+    const cancelBtn = el("button", { class: "ghost", type: "button", onclick: () => finish(false) }, t("common.cancel"));
+    const okBtn = el(
+      "button",
+      { class: opts.danger ? "btn danger-fill" : "btn", type: "button", onclick: () => finish(true) },
+      opts.confirmLabel || t("phone.confirm"),
+    );
+    const dialog = el(
+      "div",
+      { class: "confirm-sheet", role: "alertdialog", "aria-modal": "true", "aria-label": opts.title },
+      el("h2", { class: "confirm-title" }, opts.title),
+      el("p", { class: "muted confirm-msg" }, opts.message),
+      el("div", { class: "confirm-actions" }, cancelBtn, okBtn),
+    );
+    const backdrop = el(
+      "div",
+      {
+        class: "confirm-backdrop",
+        onclick: (event) => {
+          if (event.target === backdrop) finish(false);
+        },
+        onkeydown: (event) => {
+          if (event.key === "Escape") finish(false);
+        },
+      },
+      dialog,
+    );
+    document.body.append(backdrop);
+    cancelBtn.focus();
+  });
+}

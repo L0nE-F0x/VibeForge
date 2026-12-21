@@ -5,9 +5,10 @@
 
 import { call, post, withBusy } from "./api.js";
 import { brandMark } from "./art.js";
-import { editingIn, el, sheet } from "./dom.js";
+import { confirmDialog, editingIn, el, sheet } from "./dom.js";
 import { callButton, paintCallButton } from "./call.js";
 import { micParts, paintMic } from "./mic.js";
+import { icon } from "./nav.js";
 import { setView, update } from "./pages.js";
 import { pendingSteps, planCard, sizePrompts } from "./plan-card.js";
 import { paintScreenButton, screenButton } from "./screen.js";
@@ -46,18 +47,32 @@ export function maestroPage() {
   parts.threadsOpen = el(
     "button",
     {
-      class: "ghost top-action",
+      class: "icon-btn",
       type: "button",
+      "aria-label": t("orch.threads"),
+      title: t("orch.threads"),
       onclick: () => {
         paintThreads();
         parts.threadsSheet.open();
       },
     },
-    t("orch.threads"),
+    icon("history", 18),
   );
   parts.threadsList = el("div", { class: "stack" });
   parts.threadsKey = null;
   parts.threadsSheet = sheet(t("orch.threads"), parts.threadsList);
+  parts.rambleInboxOpen = el(
+    "button",
+    {
+      class: "icon-btn ramble-nav-btn",
+      type: "button",
+      hidden: true,
+      "aria-label": t("orch.ramble.title"),
+      title: t("orch.ramble.title"),
+      onclick: () => setView("rambles"),
+    },
+    icon("inbox", 18),
+  );
   parts.memoryOpen = el(
     "button",
     { class: "ghost orch-setup-row", type: "button", onclick: () => void openMemorySheet() },
@@ -67,11 +82,17 @@ export function maestroPage() {
   parts.memoryBox = el("textarea", { class: "orch-memory-area", placeholder: t("orch.memoryPlaceholder"), "aria-label": t("orch.memoryTitle") });
   parts.memorySave = el("button", { class: "btn", type: "button", onclick: () => void saveMemorySheet() }, t("common.save"));
   parts.memorySheet = sheet(t("orch.memoryTitle"), el("p", { class: "small faint" }, t("orch.memoryHint")), parts.memoryBox, el("div", { class: "actions" }, parts.memorySave));
-  parts.newTalk = el("button", { class: "ghost top-action", type: "button", title: t("orch.newTip"), onclick: () => void newTalk() }, t("orch.new"));
-  // Who plans and how much it asks, on one line under the bar; they are changed in a sheet, so a
-  // narrow phone keeps its room for the conversation.
+  parts.newTalk = el(
+    "button",
+    { class: "icon-btn", type: "button", "aria-label": t("orch.new"), title: t("orch.newTip"), onclick: () => void newTalk() },
+    icon("plus", 18),
+  );
   parts.setupText = el("span", { class: "grow orch-setup-text" });
-  parts.setupOpen = el("button", { class: "ghost orch-running-open orch-setup-open", type: "button", "aria-label": t("orch.settings"), onclick: () => parts.setupSheet.open() }, parts.setupText, el("span", { class: "chev", "aria-hidden": "true" }));
+  parts.setupOpen = el(
+    "button",
+    { class: "icon-btn", type: "button", "aria-label": t("orch.settings"), title: t("orch.settings"), onclick: () => parts.setupSheet.open() },
+    icon("sliders", 18),
+  );
   parts.setupSheet = sheet(
     t("orch.settings"),
     el("label", { class: "orch-planner-field" }, t("orch.planner"), parts.planner),
@@ -138,26 +159,45 @@ export function maestroPage() {
   parts.orchAttach = el(
     "button",
     {
-      class: "ghost small-btn orch-attach",
+      class: "icon-btn orch-attach",
       type: "button",
       title: t("orch.attachImage"),
       "aria-label": t("orch.attachImage"),
       onclick: () => parts.orchImageInput.click(),
     },
-    t("orch.attachImage"),
+    icon("image", 18),
   );
   paintOrchImages();
   micParts();
   parts.screenOpen = screenButton();
   parts.callOpen = callButton();
-  parts.say = el("button", { class: "btn", type: "button", onclick: () => void askOrch() }, t("phone.send"));
+  parts.say = el("button", { class: "btn send-btn", type: "button", onclick: () => void askOrch() }, t("phone.send"));
   return el(
     "section",
     { class: "fit orch" },
-    el("div", { class: "top orch-top" }, el("button", { class: "back", type: "button", onclick: () => setView("desk") }, t("phone.back")), el("h1", { class: "grow orch-title" }, el("span", { class: "orch-title-mark", "aria-hidden": "true" }, brandMark()), t("orch.title")), el("div", { class: "orch-top-actions" }, parts.threadsOpen, parts.newTalk)),
-    el("div", { class: "orch-head" }, parts.setupOpen, parts.runningOpen),
+    el(
+      "div",
+      { class: "top orch-top" },
+      el("span", { class: "orch-title-mark", "aria-hidden": "true" }, brandMark()),
+      el("div", { class: "orch-title-stack grow" }, el("h1", { class: "orch-title" }, t("orch.title")), parts.setupText),
+      el("div", { class: "orch-top-actions" }, parts.rambleInboxOpen, parts.threadsOpen, parts.newTalk, parts.setupOpen),
+    ),
+    parts.runningOpen,
     parts.turns,
-    el("div", { class: "card stack composer orch-composer" }, parts.orchImageInput, parts.orchImageStrip, parts.micNote, parts.box, el("div", { class: "actions" }, parts.orchAttach, parts.mic, parts.screenOpen, parts.callOpen, parts.say)),
+    el(
+      "div",
+      { class: "card stack composer orch-composer" },
+      parts.orchImageInput,
+      parts.orchImageStrip,
+      parts.micNote,
+      parts.box,
+      el(
+        "div",
+        { class: "composer-bar" },
+        el("div", { class: "composer-tools" }, parts.orchAttach, parts.mic, parts.screenOpen, parts.callOpen),
+        parts.say,
+      ),
+    ),
     parts.setupSheet,
     parts.runningSheet,
     parts.threadsSheet,
@@ -186,6 +226,13 @@ export function updateMaestro() {
   parts.memoryOpen.classList.toggle("on", Boolean(orch?.hasMemory));
   parts.setupOpen.disabled = !orch;
   parts.setupText.textContent = orch ? `${engineLabel(orch.engineId)} · ${t(`orch.mode.${orch.mode}`)}` : t("orch.settings");
+  if (parts.rambleInboxOpen) {
+    const count = orch?.rambleCount || 0;
+    parts.rambleInboxOpen.hidden = count <= 0;
+    parts.rambleInboxOpen.classList.toggle("has-items", count > 0);
+    parts.rambleInboxOpen.setAttribute("aria-label", count > 0 ? tCount("orch.ramble.count", count) : t("orch.ramble.title"));
+    parts.rambleInboxOpen.dataset.count = count > 99 ? "99+" : String(count);
+  }
   paintRunning();
   paintThreads();
   parts.orchLoading.hidden = Boolean(orch);
@@ -637,7 +684,14 @@ function paintRunning() {
  * @param {PhoneRunning} item
  */
 async function stopOne(item) {
-  if (!window.confirm(item.stop === "interrupt" ? t("phone.askInterrupt") : t("phone.askStop"))) return;
+  const isInterrupt = item.stop === "interrupt";
+  const ok = await confirmDialog({
+    title: isInterrupt ? t("phone.interrupt") : t("orch.stopOne"),
+    message: isInterrupt ? t("phone.askInterrupt") : t("phone.askStop"),
+    confirmLabel: isInterrupt ? t("phone.interrupt") : t("orch.stopOne"),
+    danger: true,
+  });
+  if (!ok) return;
   await withBusy(() => post("/api/stop", { ptyId: item.ptyId }));
 }
 
@@ -646,6 +700,12 @@ async function stopOne(item) {
  * @param {PhoneRunning[]} own
  */
 async function stopAll(own) {
-  if (!window.confirm(`${tCount("orch.stopAllTitle", own.length)}\n\n${t("orch.stopAllBody")}`)) return;
+  const ok = await confirmDialog({
+    title: tCount("orch.stopAllTitle", own.length),
+    message: t("orch.stopAllBody"),
+    confirmLabel: t("orch.stopAll"),
+    danger: true,
+  });
+  if (!ok) return;
   await withBusy(() => Promise.all(own.map((item) => post("/api/stop", { ptyId: item.ptyId }))));
 }

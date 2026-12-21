@@ -1,4 +1,5 @@
 import type { AgyOrchestratorConfig } from "../shared/launch-options.js";
+import type { RambleDistillInput, RambleItem, RambleItemPatch, RambleMeta } from "../shared/rambles.js";
 import { type AgyQuota, AgyQuotaWatch } from "./service/agy-quota.js";
 import { ServiceCore, type PaneInputFrom } from "./service/core.js";
 import { LibraryDesk } from "./service/library.js";
@@ -13,6 +14,7 @@ import { SwarmWatch } from "./service/swarms.js";
 import { FolderTurns, type SavedTurn } from "./service/turns.js";
 import { MessageDesk, type TaskResult, type TellResult, type WhoResult } from "./service/messages.js";
 import { OrchestratorDesk } from "./service/orchestrator.js";
+import { RambleDesk } from "./service/rambles.js";
 import os from "node:os";
 import path from "node:path";
 import { detectLocalRuntimes, probeLocalServer, LOCAL_ENGINE_ID, normalizeLocalUrl, type LocalRuntimeStatus, type LocalServerProbe } from "./local.js";
@@ -58,12 +60,14 @@ export class TeamService extends ServiceCore {
   private readonly agyQuota = new AgyQuotaWatch(this);
   private readonly routines = new RoutineDesk(this, this.turns, this.tasks, this.messages);
   readonly orchestrator = new OrchestratorDesk(this, this.workspaces, this.messages, this.tasks, this.routines, this.runs, this.library, this.chats);
+  readonly rambles = new RambleDesk(this, this.orchestrator);
 
   /** The Local AI server started from Settings → Local AI → Run a server. */
   private readonly localServer: LocalServerRunner;
 
   constructor(options: DeskOptions) {
     super(options);
+    this.orchestrator.rambleSummaryProvider = () => ({ count: this.rambles.count(), items: this.rambles.summaries(10) });
     // Each live CLI's exact session, read from its own log, so a close can't lose which one it was.
     this.sessions.start();
     this.swarmWatch.start();
@@ -428,6 +432,36 @@ export class TeamService extends ServiceCore {
 
   orchestratorModels(engineId: string): Promise<string[]> {
     return this.orchestrator.listModels(engineId);
+  }
+
+  // ---------------------------------------------------------------- ramblevibes
+
+  listRambles(): RambleItem[] {
+    return this.rambles.list();
+  }
+
+  rambleMeta(canHear: boolean): Promise<RambleMeta> {
+    return this.rambles.meta(canHear);
+  }
+
+  distillRamble(input: RambleDistillInput): Promise<{ items: RambleItem[]; duplicate?: boolean }> {
+    return this.rambles.distill(input);
+  }
+
+  updateRamble(id: string, patch: RambleItemPatch): RambleItem {
+    return this.rambles.update(id, patch);
+  }
+
+  deleteRamble(id: string): Deleted {
+    return this.rambles.remove(id);
+  }
+
+  clearRambles(): Deleted {
+    return this.rambles.clear();
+  }
+
+  sendRambleToViby(id: string): { text: string; deleted: Deleted } {
+    return this.rambles.sendToViby(id);
   }
 
   async localStatus(url?: string): Promise<LocalRuntimeStatus> {

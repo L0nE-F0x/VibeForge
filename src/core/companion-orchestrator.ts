@@ -83,6 +83,8 @@ export interface PhoneOrchestrator {
   hasMemory?: boolean;
   /** Reminders whose time has come and that nobody has answered yet, for the buttons under Viby's word about them. */
   ringing?: string[];
+  /** Number of distilled RambleVibes prompts waiting in Viby's inbox. */
+  rambleCount?: number;
 }
 
 export interface PhoneOrchestratorInput {
@@ -206,6 +208,7 @@ export function buildPhoneOrchestrator(input: PhoneOrchestratorInput): PhoneOrch
     ...(input.view.threads?.length ? { threads: input.view.threads } : {}),
     ...(input.view.hasMemory ? { hasMemory: true } : {}),
     ...(ringing.length ? { ringing } : {}),
+    ...(typeof input.view.rambleCount === "number" && input.view.rambleCount > 0 ? { rambleCount: input.view.rambleCount } : {}),
   };
 }
 

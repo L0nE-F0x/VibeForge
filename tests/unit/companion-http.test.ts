@@ -554,7 +554,7 @@ describe("the phone page's own files", () => {
         icons: Array<{ src: string; sizes: string; type: string; purpose?: string }>;
       };
       expect(manifest.id).toBe("/");
-      expect(manifest.display).toBe("fullscreen");
+      expect(manifest.display).toBe("standalone");
       expect(manifest.launch_handler?.client_mode).toContain("focus-existing");
       expect(manifest.icons.some((entry) => entry.purpose === "any" && entry.sizes === "512x512")).toBe(true);
       expect(manifest.icons.some((entry) => entry.purpose === "maskable" && entry.sizes === "512x512")).toBe(true);

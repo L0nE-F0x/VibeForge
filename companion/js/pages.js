@@ -1,6 +1,6 @@
 // @ts-check
-// Which page is on show: building it when the page changes, and bringing it up to date after a
-// poll or an action without touching what is being typed.
+// Which page is on show: building it when the page changes, rendering the persistent bottom
+// navigation bar on top-level mobile tabs, and bringing the active page up to date in place.
 
 import { refresh, showComputer } from "./api.js";
 import { computersPage, scanCancel, updateComputers } from "./computers.js";
@@ -9,6 +9,8 @@ import { el } from "./dom.js";
 import { homePage, pairPage } from "./home.js";
 import { maestroPage, updateMaestro } from "./maestro.js";
 import { micCancel } from "./mic.js";
+import { TAB_VIEWS, tabBar } from "./nav.js";
+import { pendingRambleCount, ramblesPage, updateRambles } from "./rambles.js";
 import { launchPage, sessionPage, updateLaunch, updateSession } from "./session.js";
 import { computers, parts, setParts, state } from "./state.js";
 import { t } from "./words.js";
@@ -16,34 +18,64 @@ import { t } from "./words.js";
 /** @typedef {import("./state.js").Parts} Parts */
 /** @typedef {import("./state.js").View} View */
 
-/** The same page the desk and the website credit. */
 const APEXFORGE = "https://ame-apexforge.org/";
 const app = /** @type {HTMLElement} */ (document.querySelector("#app"));
+
+/** @type {(HTMLElement & { setBadges: (info: { desk?: "waiting" | "working" | "", viby?: number, rambles?: number }) => void }) | null} */
+let activeTabBar = null;
+
+/** Updates bottom navigation badges without rebuilding any view. */
+export function updateBadges() {
+  if (!activeTabBar) return;
+  let waiting = false;
+  let working = false;
+  for (const ws of state.desk?.workspaces ?? []) {
+    for (const item of ws.sessions ?? []) {
+      if (item.state === "waiting") waiting = true;
+      else if (item.state === "working") working = true;
+    }
+  }
+  const waitingPlans = (state.orch?.turns ?? []).filter((turn) => turn.plan === "waiting").length;
+  const vibyCount = waitingPlans + (state.orch?.rambleCount || 0);
+  activeTabBar.setBadges({
+    desk: waiting ? "waiting" : working ? "working" : "",
+    viby: vibyCount,
+    rambles: pendingRambleCount(),
+  });
+}
 
 /** Builds the page for the current view from scratch. Only a change of view does this. */
 export function show() {
   state.ticket += 1;
-  // The mic belongs to the Orchestrator's box: leaving the page puts it down.
   if (state.view !== "maestro") micCancel();
-  // And the camera to the list of computers.
   if (state.view !== "computers") scanCancel();
-  // The install offer only shows on the code and the landing page (app.css), never over a text box.
-  document.body.dataset.view = state.token || state.view === "computers" ? state.view : "pair";
+  const effectiveView = state.token || state.view === "computers" || state.view === "rambles" ? state.view : "pair";
+  document.body.dataset.view = effectiveView;
   setParts(/** @type {Parts} */ ({}));
   parts.banner = banner();
-  app.replaceChildren(parts.banner, page(), credit());
+  const showTabs = Boolean((state.token || effectiveView === "rambles") && TAB_VIEWS.has(effectiveView));
+  activeTabBar = showTabs ? tabBar(effectiveView, (next) => setView(next)) : null;
+  document.body.classList.toggle("has-tabs", showTabs);
+  const children = [parts.banner, page()];
+  if (activeTabBar) children.push(activeTabBar);
+  else if (effectiveView === "pair") children.push(credit());
+  app.replaceChildren(...children);
   update();
 }
 
 /** Brings the page on show up to date without touching what is being typed. */
 export function update() {
-  // What an action ran into comes first: it is what the person just did.
   const said = state.actionError || state.error;
   parts.banner.hidden = !said;
   if (parts.bannerText.textContent !== said) parts.bannerText.textContent = said;
   parts.bannerClose.hidden = !state.actionError;
+  updateBadges();
   if (state.view === "computers") {
     updateComputers();
+    return;
+  }
+  if (state.view === "rambles") {
+    updateRambles();
     return;
   }
   if (!state.token || state.view === "pair") {
@@ -56,10 +88,6 @@ export function update() {
   else if (state.view === "maestro") updateMaestro();
 }
 
-/**
- * What went wrong, read out as it appears. An action's error has a close button; the poll's own goes
- * away by itself once the computer answers again.
- */
 function banner() {
   parts.bannerText = el("span", { class: "banner-text" });
   parts.bannerClose = el(
@@ -82,8 +110,8 @@ function banner() {
 
 /** @param {View} next */
 export function setView(next) {
-  // Without a code for the computer on show there is only the page that asks for it, and the list of computers.
-  const resolved = state.token || next === "computers" ? next : "pair";
+  // RambleVibes works offline even before pairing so ideas are never lost on the road.
+  const resolved = state.token || next === "computers" || next === "rambles" ? next : "pair";
   if (resolved !== state.view && typeof window !== "undefined" && window.history?.pushState) {
     window.history.pushState({ view: resolved, sessionQuery: { ...state.sessionQuery } }, "");
   }
@@ -105,7 +133,7 @@ export function listenHistory() {
       };
     }
     const candidate = /** @type {View | undefined} */ (entry?.view);
-    const next = candidate && (state.token || candidate === "computers") ? candidate : state.token ? "desk" : "pair";
+    const next = candidate && (state.token || candidate === "computers" || candidate === "rambles") ? candidate : state.token ? "desk" : "pair";
     if (next === state.view) return;
     state.view = next;
     show();
@@ -114,7 +142,7 @@ export function listenHistory() {
 }
 
 /** The pages a link may name with `?view=`. */
-const LINK_VIEWS = /** @type {Record<string, View>} */ ({ desk: "desk", maestro: "maestro", viby: "maestro", home: "home", computers: "computers" });
+const LINK_VIEWS = /** @type {Record<string, View>} */ ({ desk: "desk", maestro: "maestro", viby: "maestro", rambles: "rambles", ramblevibes: "rambles", home: "home", settings: "home", computers: "computers" });
 
 /**
  * A link that opens the page at one place on the computer it came from: a session
@@ -158,6 +186,7 @@ export function followLink(href) {
 
 function page() {
   if (state.view === "computers") return computersPage();
+  if (state.view === "rambles") return ramblesPage();
   if (state.view === "pair" || !state.token) return pairPage();
   if (state.view === "home") return homePage();
   if (state.view === "launch") return launchPage();
@@ -166,7 +195,6 @@ function page() {
   return deskPage();
 }
 
-/** "Created by ApexForge", the same credit as the desk and the website. */
 function credit() {
   const [before, after = ""] = t("phone.credit").split("{name}");
   return el(

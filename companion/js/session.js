@@ -1,9 +1,10 @@
 // @ts-check
-// Starting someone in a workspace, and one session close up: its screen, the next instruction,
-// and Stop.
+// Starting someone in a workspace, and one session close up: maximized terminal viewport,
+// floating jump-to-bottom control, clean choice cards, compact key bar, and sleek composer.
 
 import { post, withBusy } from "./api.js";
-import { el } from "./dom.js";
+import { confirmDialog, el } from "./dom.js";
+import { icon } from "./nav.js";
 import { setView } from "./pages.js";
 import { parts, state } from "./state.js";
 import { stateLabel, t } from "./words.js";
@@ -11,7 +12,7 @@ import { stateLabel, t } from "./words.js";
 /** @typedef {import("./state.js").SessionQuery} SessionQuery */
 /** @typedef {import("./state.js").View} View */
 
-/** Where a session's Back goes: the desk, or the Orchestrator it was opened from. @type {View} */
+/** @type {View} */
 let sessionBack = "desk";
 let launchWorkspace = "";
 
@@ -29,7 +30,6 @@ export function openLaunch(workspaceId) {
   setView("launch");
 }
 
-/** Agents allowed in the workspace, then each CLI on its own. Values are "agent:<id>" or "engine:<id>". */
 function launchChoices() {
   const agents = (state.desk?.agents ?? []).filter((agent) => agent.workspaceIds.includes(launchWorkspace));
   const engines = state.desk?.engines ?? [];
@@ -40,9 +40,9 @@ export function launchPage() {
   const workspace = (state.desk?.workspaces ?? []).find((item) => item.id === launchWorkspace);
   const { agents, engines } = launchChoices();
   const back = el("button", { class: "back", type: "button", onclick: () => setView("desk") }, t("phone.back"));
-  const top = el("div", { class: "top" }, back, el("h1", {}, workspace?.name || t("phone.start")));
+  const top = el("div", { class: "top" }, back, el("h1", { class: "grow" }, workspace?.name || t("phone.start")));
   if (!agents.length && !engines.length) {
-    return el("section", {}, top, el("div", { class: "card muted" }, t("phone.nobodyHere")));
+    return el("section", {}, top, el("div", { class: "card empty-card" }, el("p", { class: "small muted" }, t("phone.nobodyHere"))));
   }
   const select = el(
     "select",
@@ -55,7 +55,7 @@ export function launchPage() {
   parts.start = el("button", { class: "btn", type: "button", onclick: () => void startAgent(select.value, prompt) }, t("phone.start"));
   return el(
     "section",
-    { class: "fit" },
+    { class: "fit launch-view" },
     top,
     agents.length ? null : el("p", { class: "small faint" }, t("phone.cliOnly")),
     el("div", { class: "card stack composer" }, el("label", {}, t("phone.who"), select), el("label", {}, t("phone.firstPrompt"), prompt), parts.start),
@@ -90,12 +90,36 @@ export function sessionPage() {
   parts.title = el("h1", { class: "grow" }, t("phone.session"));
   parts.px = el("span", { class: "px", hidden: true, "aria-hidden": "true" });
   parts.pill = el("span", { class: "pill", hidden: true });
-  parts.meta = el("p", { class: "small muted", hidden: true });
+  parts.meta = el("p", { class: "small muted session-topbar-meta", hidden: true });
   parts.screen = el("pre", { class: "screen" }, t("phone.loading"));
   parts.stick = true;
-  parts.prompt = el("textarea", { id: "prompt", placeholder: t("phone.next") });
-  parts.send = el("button", { class: "btn", type: "button", onclick: () => void sendText(parts.prompt.value) }, t("phone.send"));
-  parts.stop = el("button", { class: "ghost", type: "button", hidden: true, onclick: () => void stopSession() }, t("phone.stop"));
+  const jumpBtn = el(
+    "button",
+    {
+      class: "jump-bottom",
+      type: "button",
+      hidden: true,
+      "aria-label": t("phone.jumpBottom"),
+      title: t("phone.jumpBottom"),
+      onclick: () => {
+        parts.stick = true;
+        parts.screen.scrollTop = parts.screen.scrollHeight;
+        jumpBtn.hidden = true;
+      },
+    },
+    icon("arrowDown", 16),
+  );
+  parts.prompt = el("textarea", { id: "prompt", rows: "1", placeholder: t("phone.next") });
+  parts.send = el(
+    "button",
+    { class: "btn send-btn", type: "button", onclick: () => void sendText(parts.prompt.value) },
+    t("phone.send"),
+  );
+  parts.stop = el(
+    "button",
+    { class: "ghost danger small-btn", type: "button", hidden: true, onclick: () => void stopSession() },
+    t("phone.stop"),
+  );
   parts.choices = el("div", { class: "card stack choices", hidden: true });
   parts.choicesKey = null;
   parts.keys = el(
@@ -103,20 +127,27 @@ export function sessionPage() {
     { class: "keys", hidden: true, role: "group", "aria-label": t("phone.keys") },
     KEY_ROW.map(([key, label, name]) => el("button", { class: "ghost key", type: "button", "data-key": key, "aria-label": t(name), onclick: () => void pressKey(key) }, label)),
   );
-  // Follow the end of the screen unless the person scrolled up to read.
   parts.screen.addEventListener("scroll", () => {
     const pre = parts.screen;
-    parts.stick = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 24;
+    parts.stick = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 28;
+    jumpBtn.hidden = parts.stick;
   });
   return el(
     "section",
-    { class: "fit" },
-    el("div", { class: "top" }, el("button", { class: "back", type: "button", onclick: () => { state.session = null; setView(sessionBack); } }, t("phone.back")), parts.title, parts.px, parts.pill),
-    parts.meta,
-    parts.screen,
+    { class: "fit session-view" },
+    el(
+      "div",
+      { class: "top session-top" },
+      el("button", { class: "back", type: "button", onclick: () => { state.session = null; setView(sessionBack); } }, t("phone.back")),
+      el("div", { class: "session-head-copy grow" }, parts.title, parts.meta),
+      parts.px,
+      parts.pill,
+      parts.stop,
+    ),
+    el("div", { class: "screen-wrap" }, parts.screen, jumpBtn),
     parts.choices,
     parts.keys,
-    el("div", { class: "card stack composer" }, parts.prompt, el("div", { class: "actions" }, parts.send, parts.stop)),
+    el("div", { class: "composer session-composer" }, parts.prompt, parts.send),
   );
 }
 
@@ -181,20 +212,16 @@ async function sendText(text) {
   if (sent) from.prompt.value = "";
 }
 
-/** The keys under a live CLI's screen: what it is, what the button shows, and its name for a screen reader. @type {Array<[string, string, string]>} */
+/** @type {Array<[string, string, string]>} */
 const KEY_ROW = [
   ["up", "↑", "phone.key.up"],
   ["down", "↓", "phone.key.down"],
-  ["enter", "Enter", "phone.key.enter"],
+  ["enter", "↵", "phone.key.enter"],
   ["esc", "Esc", "phone.key.esc"],
   ["tab", "Tab", "phone.key.tab"],
 ];
 
-/**
- * What the CLI is asking, as one button per answer: tapping one is pressing its number (or y/n) at the computer.
- * Rebuilt only when the answers change, so a poll doesn't take a button from under a finger.
- * @param {Array<{ key: string, label: string }>} choices
- */
+/** @param {Array<{ key: string, label: string }>} choices */
 function showChoices(choices) {
   const key = JSON.stringify(choices);
   if (key !== parts.choicesKey) {
@@ -215,10 +242,7 @@ function showChoices(choices) {
   for (const button of parts.choices.querySelectorAll("button")) button.disabled = state.busy;
 }
 
-/**
- * A key pressed in the CLI's terminal, as at the computer: an answer to its menu, or Enter, Esc, an arrow.
- * @param {string} key
- */
+/** @param {string} key */
 async function pressKey(key) {
   const ptyId = state.session?.ptyId;
   if (!ptyId) return;
@@ -228,8 +252,14 @@ async function pressKey(key) {
 
 async function stopSession() {
   if (!state.session?.ptyId) return;
-  const ask = state.session.stop === "interrupt" ? t("phone.askInterrupt") : t("phone.askStop");
-  if (!window.confirm(ask)) return;
+  const isInterrupt = state.session.stop === "interrupt";
+  const ok = await confirmDialog({
+    title: isInterrupt ? t("phone.interrupt") : t("phone.stop"),
+    message: isInterrupt ? t("phone.askInterrupt") : t("phone.askStop"),
+    confirmLabel: isInterrupt ? t("phone.interrupt") : t("phone.stop"),
+    danger: true,
+  });
+  if (!ok) return;
   const ptyId = state.session.ptyId;
   await withBusy(() => post("/api/stop", { ptyId }));
 }

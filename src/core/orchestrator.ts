@@ -551,6 +551,16 @@ export function orchestratorRules(context: PlanContext): string {
     ...(chats ? ["", "Chats:", chats] : []),
     ...(runs ? ["", "Recent runs:", runs] : []),
     ...(reminders ? ["", "Reminders:", reminders] : []),
+    ...(context.rambles?.length
+      ? [
+          "",
+          `RambleVibes inbox (${context.rambles.length} waiting):`,
+          ...context.rambles.map((item) => {
+            const where = item.targetKind === "existing" ? `existing: ${item.targetName}` : item.targetKind === "new" ? `new: ${item.targetName}` : "general";
+            return `- ${JSON.stringify(item.title)} [${where}]`;
+          }),
+        ]
+      : []),
     ...(context.taste?.length ? ["", TASTE_HEADING, ...context.taste] : []),
     ...(context.memory?.trim() ? ["", "Your saved memory (~/.config/vibeforge/viby.md):", context.memory.trim()] : []),
     ...(context.unreadable?.length

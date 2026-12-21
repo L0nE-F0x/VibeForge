@@ -479,6 +479,12 @@ function handlers(ctx: MainContext, parts: IpcParts): Handlers {
     "orchestrator.applyCopy": (copyId, skip) => s().orchestratorApplyCopy(String(copyId ?? ""), fileList(skip)),
     "orchestrator.discardCopy": (copyId) => s().orchestratorDiscardCopy(String(copyId ?? "")),
 
+    "rambles.list": () => s().listRambles(),
+    "rambles.update": (id, patch) => s().updateRamble(String(id ?? ""), patch && typeof patch === "object" ? patch : {}),
+    "rambles.delete": (id) => s().deleteRamble(String(id ?? "")),
+    "rambles.clear": () => s().clearRambles(),
+    "rambles.sendToViby": (id) => s().sendRambleToViby(String(id ?? "")),
+
     "sync.view": () => sync.view(),
     "sync.install": () => sync.install(),
     "sync.addMachine": async (code) => {

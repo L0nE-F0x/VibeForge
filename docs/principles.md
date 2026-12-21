@@ -59,7 +59,7 @@ An agent has one engine. VibeForge doesn't route work between models, pick a che
 
 ## Voice stays on this machine
 
-[whisper.cpp](https://github.com/ggml-org/whisper.cpp), or sherpa-onnx for Parakeet, Canary and Moonshine, turns speech into text and [Piper](https://github.com/OHF-Voice/piper1-gpl) speaks Viby's replies, both locally. Viby is the only voice: coding CLIs don't speak. In a call, the Silero model that tells speech from other sound comes with VibeForge and runs here too, and echo is cancelled by this machine's own PipeWire. No audio is sent to a service or kept. The phone's mic records on the phone and sends the audio over your tailnet to this computer's speech model, and nowhere else.
+[whisper.cpp](https://github.com/ggml-org/whisper.cpp), or sherpa-onnx for Parakeet, Canary and Moonshine, turns speech into text and [Piper](https://github.com/OHF-Voice/piper1-gpl) speaks Viby's replies, both locally. Viby is the only voice: coding CLIs don't speak. In a call, the Silero model that tells speech from other sound comes with VibeForge and runs here too, and echo is cancelled by this machine's own PipeWire. No audio is sent to a service or kept. The phone's mic records on the phone and sends the audio over your tailnet to this computer's speech model, and nowhere else. Offline **RambleVibes** recordings stay in IndexedDB on the phone until you reconnect, when they transcribe locally on this computer and are distilled by the signed-in CLI you chose (never auto-executing; landing in Viby's inbox).
 
 ## Honest limits
 

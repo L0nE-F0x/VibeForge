@@ -246,7 +246,8 @@ export const useUnreadableItems = () => useQuery("unreadable-items", ["agents", 
 // catches edits). Sync, Viby and task events come many times a second and would keep git running back to back.
 // Not read at all while `shown` is false: Code stays mounted when another view is on screen.
 export const useWorkspaceStatus = (shown = true) => useQuery(shown ? "workspace-status" : null, ["workspaces", "runs"], () => call("workspaces.status"));
-export const useOrchestrator = () => useQuery("orchestrator", ["orchestrator", "settings", "engines", "workspaces"], () => call("orchestrator.get"), { what: "load.viby" });
+export const useOrchestrator = () => useQuery("orchestrator", ["orchestrator", "rambles", "settings", "engines", "workspaces"], () => call("orchestrator.get"), { what: "load.viby" });
+export const useRambles = () => useQuery("rambles", ["rambles", "workspaces"], () => call("rambles.list"));
 export const useInbox = () => useQuery("inbox", ["runs"], () => call("runs.inbox"), { what: "load.inbox" });
 export const useSwarms = () => useQuery("swarms", ["swarm"], () => call("swarms.list"));
 export const useLive = () => useQuery("live", ["live", "working"], () => call("live.list"));

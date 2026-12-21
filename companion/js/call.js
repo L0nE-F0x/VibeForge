@@ -115,12 +115,27 @@ export function onCall() {
   return line !== null;
 }
 
-/** The button that starts a call, for Viby's page. */
+/** Crisp phone icon button for the Viby composer bar. */
 export function callButton() {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("class", "ui-icon");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("width", "18");
+  svg.setAttribute("height", "18");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "1.85");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+  const p = document.createElementNS(ns, "path");
+  p.setAttribute("d", "M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 22 16.92Z");
+  svg.append(p);
   return el(
     "button",
-    { class: "ghost call-open", type: "button", hidden: true, title: t("phone.call.startTip"), onclick: () => startCall() },
-    t("phone.call.start"),
+    { class: "icon-btn call-open", type: "button", hidden: true, title: t("phone.call.startTip"), "aria-label": t("phone.call.start"), onclick: () => startCall() },
+    svg,
   );
 }
 

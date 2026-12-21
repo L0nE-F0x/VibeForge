@@ -1,6 +1,11 @@
 # To do
 
-What's next. What shipped is in `CHANGELOG.md` (4.0.0, 2026-12-21, is the latest release), and what has been verified, and how, is in `status.md`.
+What's next. What shipped is in `CHANGELOG.md` (4.1.0, 2026-12-21, is the latest release), and what has been verified, and how, is in `status.md`.
+
+## Shipped in 4.1.0
+
+- [x] Ground-up **Mobile Companion PWA** UI/UX overhaul: persistent 4-tab bottom navigation (**Desk**, **Viby**, **RambleVibes**, **Settings**), direct **Desk** launch with live machine pill, Geist UI typography + JetBrains Mono terminals, two-row workspace cards, maximized **Session** terminal view, streamlined **Viby** composer dock & full-width plan cards, bottom-sheet confirmations, and offline app-shell caching.
+- [x] **RambleVibes** (mobile companion only): offline voice/text capture stored per entry in IndexedDB with playback/WAV export, sub-settings for CLI/company, model, effort, target computer, auto-process on reconnect (default on), and audio retention, plus desktop & mobile Viby **RambleVibes** inbox with split workspace/new-project prompts, edit, Load in box, Send to Viby, and Undoable delete.
 
 ## Shipped in 4.0.0
 

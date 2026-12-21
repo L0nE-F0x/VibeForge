@@ -670,6 +670,7 @@ export type Topic =
   | "updates"
   | "voice"
   | "orchestrator"
+  | "rambles"
   | "sync"
   /** Token counts pooled from paired machines arrived, went, or were switched on or off. */
   | "usage"

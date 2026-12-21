@@ -1,0 +1,326 @@
+// End-to-end: redesigned 4-tab mobile Companion PWA + RambleVibes offline capture, CLI
+// distillation (with model/effort flags and sourceId dedup), and desktop Viby inbox handoff.
+
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, expect, test } from "vitest";
+import { launchApp } from "./driver/app.js";
+
+const tempDirs: string[] = [];
+afterEach(() => {
+  while (tempDirs.length) {
+    fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  }
+});
+
+/** A port nothing listens on, never 4737: the installed VibeForge's phone page may be there. */
+const freePort = () =>
+  new Promise<number>((resolve, reject) => {
+    const probe = net.createServer();
+    probe.once("error", reject);
+    probe.listen(0, "127.0.0.1", () => {
+      const { port } = probe.address() as net.AddressInfo;
+      probe.close(() => resolve(port));
+    });
+  });
+
+function scratchRepo(name: string): string {
+  const parent = fs.mkdtempSync(path.join(os.tmpdir(), "vf-e2e-rv-"));
+  tempDirs.push(parent);
+  const dir = path.join(parent, name);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "README.md"), `# ${name}\n`);
+  const git = (...args: string[]) =>
+    execFileSync("git", args, {
+      cwd: dir,
+      env: {
+        ...process.env,
+        GIT_AUTHOR_NAME: "E2E Tester",
+        GIT_AUTHOR_EMAIL: "e2e@example.invalid",
+        GIT_COMMITTER_NAME: "E2E Tester",
+        GIT_COMMITTER_EMAIL: "e2e@example.invalid",
+      },
+      stdio: "ignore",
+    });
+  git("init", "-b", "main");
+  git("add", "README.md");
+  git("commit", "-m", "init");
+  return dir;
+}
+
+const RAMBLE_TEXT = "For atlas-app fix the invoice parser to export CSV rows. Also start a new project called road-notes for offline client CRM notes.";
+
+test("mobile companion 4-tab UI and RambleVibes offline-to-Viby-inbox workflow", { timeout: 120_000 }, async () => {
+  const port = await freePort();
+  const wsDir = scratchRepo("atlas-app");
+  const app = await launchApp({
+    mainProcess: true,
+    engines: [{ id: "claude", label: "Claude Code", bin: "claude", args: [], promptArgs: ["{prompt}"], continueArgs: ["--continue"] }],
+    settings: {
+      companion: { enabled: true, port },
+      orchestrator: { engine: "claude", mode: "plan" },
+    },
+    standins: {
+      claude: {
+        plans: [
+          {
+            match: "invoice parser",
+            structured: {
+              say: "",
+              steps: [],
+              items: [
+                {
+                  title: "Invoice CSV export",
+                  targetKind: "existing",
+                  workspace: "atlas-app",
+                  prompt: "Add CSV export to the atlas-app invoice list.",
+                },
+                {
+                  title: "Offline client CRM",
+                  targetKind: "new",
+                  workspace: "road-notes",
+                  prompt: "Scaffold road-notes local-first client note app.",
+                },
+              ],
+            },
+          },
+          {
+            match: "Invoice CSV export",
+            structured: {
+              say: "Queued your invoice export plan.",
+              steps: [],
+            },
+          },
+        ],
+      },
+    },
+  });
+
+  await app.call("workspaces.add", wsDir);
+  await app.waitFor(async () => (await app.call<{ listening: boolean }>("companion.status")).listening, { what: "the phone companion HTTP server to listen" });
+  const token = (await app.call<{ companion: { token: string } }>("settings.get")).companion.token;
+  expect(token).toBeTruthy();
+
+  const phoneEval = <T = unknown>(js: string) =>
+    app.main<T>(`globalThis.__e2ePhoneWin.webContents.executeJavaScript(${JSON.stringify(js)})`);
+
+  // Open the real served Companion PWA in a separate phone-sized Electron window.
+  await app.main(`(async () => {
+    const { BrowserWindow } = require("electron");
+    const win = new BrowserWindow({
+      show: false,
+      width: 360,
+      height: 780,
+      useContentSize: true,
+      webPreferences: {
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        partition: "persist:e2e-phone-" + Date.now(),
+      },
+    });
+    globalThis.__e2ePhoneErrors = [];
+    win.webContents.on("console-message", (details) => {
+      if (details.level === "error") globalThis.__e2ePhoneErrors.push(details.message);
+    });
+    win.webContents.on("render-process-gone", (_e, details) => {
+      globalThis.__e2ePhoneErrors.push("render-process-gone: " + details.reason);
+    });
+    globalThis.__e2ePhoneWin = win;
+    await win.loadURL(${JSON.stringify(`http://127.0.0.1:${port}/`)});
+    return true;
+  })()`);
+
+  try {
+    await app.waitFor(
+      () => phoneEval<boolean>(`Boolean(document.querySelector(".pair-view input"))`),
+      { what: "the companion pairing screen to render" },
+    );
+
+    // Pair through the real DOM form and verify direct landing on Desk with the 4-tab bar.
+    await phoneEval(`(() => {
+      const input = document.querySelector(".pair-view input");
+      input.value = ${JSON.stringify(token)};
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      document.querySelector(".pair-view button.btn").click();
+      return true;
+    })()`);
+
+    await app.waitFor(
+      () => phoneEval<boolean>(`document.body.dataset.view === "desk" && document.querySelectorAll("nav.tabbar .tab-item").length === 4`),
+      { what: "direct landing on Desk with the 4-tab bottom navigation bar" },
+    );
+    const tabs = await phoneEval<string[]>(`[...document.querySelectorAll("nav.tabbar .tab-item")].map((b) => b.querySelector(".tab-label")?.textContent.trim() ?? "")`);
+    expect(tabs).toEqual(["Desk", "Viby", "RambleVibes", "Settings"]);
+
+    // Verify zero horizontal overflow across all four top-level tabs at 360px and 390px, plus large text.
+    const checkNoOverflow = async (width: number, height: number, largeText: boolean) => {
+      await app.main(`(globalThis.__e2ePhoneWin.setContentSize(${width}, ${height}), true)`);
+      await phoneEval(`(() => {
+        if (${String(largeText)}) localStorage.setItem("vibeforge-large-text", "1");
+        else localStorage.removeItem("vibeforge-large-text");
+        document.documentElement.classList.toggle("large-text", ${String(largeText)});
+        return true;
+      })()`);
+      for (const tabLabel of ["Desk", "Viby", "RambleVibes", "Settings"]) {
+        await phoneEval(`(() => {
+          const btn = [...document.querySelectorAll("nav.tabbar .tab-item")].find((b) => b.querySelector(".tab-label")?.textContent.trim() === ${JSON.stringify(tabLabel)});
+          btn?.click();
+          return true;
+        })()`);
+        await app.waitFor(
+          () => phoneEval<boolean>(`document.documentElement.scrollWidth <= window.innerWidth + 1`),
+          { what: `no horizontal overflow on ${tabLabel} at ${width}px (largeText=${String(largeText)})` },
+        );
+      }
+    };
+    await checkNoOverflow(360, 780, false);
+    await checkNoOverflow(390, 844, false);
+    await checkNoOverflow(360, 780, true);
+    await phoneEval(`(localStorage.removeItem("vibeforge-large-text"), document.documentElement.classList.remove("large-text"), true)`);
+
+    // Open RambleVibes tab and its sub-settings sheet, pick model and effort.
+    await phoneEval(`(() => {
+      const btn = [...document.querySelectorAll("nav.tabbar .tab-item")].find((b) => b.querySelector(".tab-label")?.textContent.trim() === "RambleVibes");
+      btn?.click();
+      return true;
+    })()`);
+    await app.waitFor(
+      () => phoneEval<boolean>(`Boolean(document.querySelector("button.ramble-config-pill"))`),
+      { what: "RambleVibes studio and settings button" },
+    );
+    await phoneEval(`(document.querySelector("button.ramble-config-pill").click(), true)`);
+    await app.waitFor(
+      () => phoneEval<boolean>(`Boolean(document.querySelector('select[aria-label="Distill with CLI"]')) && Boolean(document.querySelector('select[aria-label="Model"]'))`),
+      { what: "RambleVibes settings sheet CLI and model selectors" },
+    );
+    await phoneEval(`(() => {
+      const model = document.querySelector('select[aria-label="Model"]');
+      const first = [...model.options].find((o) => o.value && o.value !== "__custom__");
+      if (first) {
+        model.value = first.value;
+        model.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+      const effortBtn = [...document.querySelectorAll(".ramble-effort-row .pill-btn")].find((b) => b.textContent.trim() === "high");
+      effortBtn?.click();
+      // Close the bottom sheet using its close button.
+      document.querySelector(".sheet:not([hidden]) .sheet-close")?.click();
+      return true;
+    })()`);
+
+    // Switch to Text mode, enter the offline ramble, save it, and wait for distillation into Viby inbox.
+    await phoneEval(`(() => {
+      const textTab = [...document.querySelectorAll('.segmented [role="tab"]')].find((b) => b.textContent.trim() === "Text");
+      textTab?.click();
+      return true;
+    })()`);
+    await app.waitFor(
+      () => phoneEval<boolean>(`Boolean(document.querySelector("textarea.ramble-text-area"))`),
+      { what: "RambleVibes text ramble composer" },
+    );
+    await phoneEval(`(() => {
+      const area = document.querySelector("textarea.ramble-text-area");
+      area.value = ${JSON.stringify(RAMBLE_TEXT)};
+      area.dispatchEvent(new Event("input", { bubbles: true }));
+      const saveBtn = [...document.querySelectorAll(".ramble-card-studio button")].find((b) => b.textContent.trim() === "Save ramble");
+      saveBtn?.click();
+      return true;
+    })()`);
+
+    await app.waitFor(
+      () => phoneEval<boolean>(`document.body.innerText.includes("Viby inbox (2)")`),
+      { what: "RambleVibes to auto-distill and show 2 items in Viby inbox" },
+    );
+
+    // Check the phone's Viby inbox sub-tab renders both split prompts.
+    await phoneEval(`(() => {
+      const inboxTab = [...document.querySelectorAll('.segmented [role="tab"]')].find((b) => b.textContent.trim().startsWith("Viby inbox"));
+      inboxTab?.click();
+      return true;
+    })()`);
+    await app.waitFor(
+      () => phoneEval<boolean>(`document.body.innerText.includes("Invoice CSV export") && document.body.innerText.includes("Offline client CRM")`),
+      { what: "both distilled split prompts on the phone inbox tab" },
+    );
+
+    // Confirm the stand-in CLI received model/effort args if selected.
+    const distillCalls = app.standin("claude").calls().filter((c) => c.mode === "plan" && c.argv.includes("--no-session-persistence"));
+    expect(distillCalls).toHaveLength(1);
+    expect(distillCalls[0].argv).toEqual(expect.arrayContaining(["--tools", "", "--print"]));
+
+    // Verify sourceId deduplication directly over HTTP using the phone's issued device key.
+    const deviceKey = await phoneEval<string>(`localStorage.getItem("vibeforge-phone") || ""`);
+    expect(deviceKey).toBeTruthy();
+    const inboxList = await app.call<Array<{ sourceId: string }>>("rambles.list");
+    expect(inboxList).toHaveLength(2);
+    const dedupRes = await fetch(`http://127.0.0.1:${port}/api/rambles/distill`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${deviceKey}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ sourceId: inboxList[0].sourceId, transcript: RAMBLE_TEXT, engineId: "claude" }),
+    });
+    expect(dedupRes.status).toBe(200);
+    const dedupJson = (await dedupRes.json()) as { duplicate?: boolean; items: unknown[] };
+    expect(dedupJson.duplicate).toBe(true);
+    expect(dedupJson.items).toHaveLength(2);
+    expect(app.standin("claude").calls().filter((c) => c.mode === "plan" && c.argv.includes("--no-session-persistence"))).toHaveLength(1);
+
+    const phoneErrors = await app.main<string[]>(`globalThis.__e2ePhoneErrors`);
+    expect(phoneErrors).toEqual([]);
+  } finally {
+    await app.main(`(globalThis.__e2ePhoneWin?.destroy(), delete globalThis.__e2ePhoneWin, true)`).catch(() => undefined);
+  }
+
+  // Now drive the Desktop Viby RambleVibes Inbox UI end-to-end.
+  await app.go("Viby");
+  await app.waitFor(`Boolean(document.querySelector(".ramble-inbox-pill.has-items"))`, { what: "the RambleVibes inbox button with waiting count" });
+  expect(await app.text(".ramble-inbox-pill")).toContain("RambleVibes · 2");
+  await app.click({ name: /2 RambleVibes prompts waiting/, within: ".viby-view" });
+  await app.waitFor(`Boolean(document.querySelector(".ramble-sheet"))`, { what: "the desktop RambleVibes inbox sheet" });
+
+  // Both split cards and the collapsible original transcript are visible.
+  const sheetText = await app.text(".ramble-sheet");
+  expect(sheetText).toContain("Invoice CSV export");
+  expect(sheetText).toContain("atlas-app");
+  expect(sheetText).toContain("Offline client CRM");
+  expect(sheetText).toContain("New project: road-notes");
+
+  await app.eval(`document.querySelector(".ramble-transcript summary")?.click()`);
+  await app.waitFor(`document.querySelector(".ramble-sheet")?.innerText.includes("invoice parser")`, { what: "the expanded original transcript" });
+
+  // Edit the first card's prompt inline and save.
+  await app.eval(`document.querySelectorAll('.ramble-card button[aria-label="Edit prompt"], .ramble-card button[data-tip="Edit prompt"]')[0]?.click()`);
+  await app.waitFor(`Boolean(document.querySelector(".ramble-edit-area"))`, { what: "the inline prompt editor" });
+  await app.eval(`(() => {
+    const area = document.querySelector(".ramble-edit-area");
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set;
+    setter.call(area, "Add CSV export with date filters to atlas-app.");
+    area.dispatchEvent(new Event("input", { bubbles: true }));
+    return true;
+  })()`);
+  await app.click({ name: "Save", within: ".ramble-sheet" });
+  await app.waitFor(`document.querySelector(".ramble-sheet")?.innerText.includes("date filters")`, { what: "the edited prompt to persist" });
+
+  // Delete the second card and restore it with Undo.
+  await app.eval(`document.querySelectorAll('.ramble-card button[aria-label="Delete"], .ramble-card button[data-tip="Delete"]')[1]?.click()`);
+  await app.waitFor(`document.querySelectorAll(".ramble-card").length === 1`, { what: "one card removed" });
+  await app.waitFor(`document.querySelector(".toasts")?.innerText.includes("Undo")`, { what: "the Undo toast" });
+  await app.click({ name: "Undo", within: ".toasts" });
+  await app.waitFor(`document.querySelectorAll(".ramble-card").length === 2`, { what: "the deleted card restored via Undo" });
+
+  // Send the first card to Viby (hands off to Viby chat and decrements inbox count to 1).
+  await app.eval(`(() => {
+    const card = [...document.querySelectorAll(".ramble-card")].find((el) => el.innerText.includes("Invoice CSV export"));
+    const btn = [...(card?.querySelectorAll("button") ?? [])].find((b) => b.textContent.trim() === "Send to Viby");
+    btn?.click();
+    return true;
+  })()`);
+  await app.waitFor(`!document.querySelector(".ramble-sheet")`, { what: "the inbox sheet to close on send" });
+  await app.waitFor(async () => (await app.text(".viby-view")).includes("Queued your invoice export plan."), { what: "Viby to reply to the sent ramble prompt" });
+  await app.waitFor(async () => (await app.text(".ramble-inbox-pill")).includes("RambleVibes · 1"), { what: "the inbox badge count to drop to 1" });
+
+  expect(app.pageErrors).toEqual([]);
+  expect(app.blockedRequests).toEqual([]);
+});

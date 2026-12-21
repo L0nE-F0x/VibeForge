@@ -16,7 +16,8 @@
 import { refresh } from "./js/api.js";
 import { listenForInstall, offerInstall } from "./js/install.js";
 import { pairFromLink } from "./js/home.js";
-import { followLink, listenHistory, show } from "./js/pages.js";
+import { followLink, listenHistory, show, updateBadges } from "./js/pages.js";
+import { hydrateRambles, maybeAutoSyncRambles, onRambleCountChange } from "./js/rambles.js";
 import { openSession } from "./js/session.js";
 import { state, TEXT_KEY } from "./js/state.js";
 import { loadWords } from "./js/words.js";
@@ -77,6 +78,14 @@ if ("serviceWorker" in navigator) {
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") void refresh();
 });
+
+// When the phone gets connectivity back, kick off poll & RambleVibes auto-sync.
+window.addEventListener("online", () => {
+  void refresh();
+  maybeAutoSyncRambles();
+});
+onRambleCountChange(() => updateBadges());
+void hydrateRambles();
 
 const initialHref = window.location.href;
 

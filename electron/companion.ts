@@ -245,6 +245,18 @@ function actionsFor(wire: CompanionWire): CompanionActions {
     },
     plans: () => wire.plans(),
     orchestrator: orchestratorFor(wire),
+    rambles: {
+      meta: () => service.rambleMeta(wire.canHear()),
+      inbox: () => service.listRambles(),
+      distill: (input) => service.distillRamble(input),
+      update: (id, patch) => service.updateRamble(id, patch),
+      remove: (id) => {
+        service.deleteRamble(id);
+      },
+      sendToViby: (id) => {
+        service.sendRambleToViby(id);
+      },
+    },
     ...(wire.line ? { call: wire.line } : {}),
     ...(wire.screen ? { screen: wire.screen } : {}),
     hear: async (pcm) => {
