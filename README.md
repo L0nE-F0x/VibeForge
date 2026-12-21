@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <img src="site/assets/app-home.webp" alt="Home with Resume atlas-docs, a question from Indigo, four results under Needs review and the next scheduled runs." width="100%">
+  <img src="site/assets/app-home.webp" alt="Home with Resume atlas-docs, one live Ember session in northwind, four results under Needs review, and upcoming routines, with all eleven views including Browser in the rail." width="100%">
 </p>
 
 ---
@@ -127,7 +127,7 @@ Each view keeps the item you had open while VibeForge is running. To get back to
 
 Fold a list with the button at its top right and each item keeps two or three letters from its name, with its state in a corner.
 
-![Agents with none of them open. The overview says what an agent is, then lists Indigo's question, the runs to review from Arden and Cedar, and two chats to pick up.](site/assets/app-agents.webp)
+![Agents overview showing runs to review for Arden, Cedar and Ember plus Ember live in Code in northwind, with Browser in the rail.](site/assets/app-agents.webp)
 
 ### Pick up where you left off
 
@@ -135,9 +135,9 @@ Fold a list with the button at its top right and each item keeps two or three le
 - Under **Needs review**, choose the latest result of a task in Review to open the task, read the reply and inspect the files. Its history button opens that exact run. Older results and runs without a matching task open in **Runs**. Reading a result clears its unread mark. Applying files and marking a task done are separate actions.
 - In **Routines**, choose **Run now** or **Pause** on a row. Select the name to check the agent, prompt, next times and recent runs. **Last run** opens its saved record. If there’s a separate copy, check its branch and target before applying. In a narrow window the details open beneath the selected row. Use **Select** to pause, turn on or delete several routines.
 
-![Seven schedules, each with its agent's picture, last result, next run and Run now and Pause buttons. Build a release draft shows its branch, atlas-docs target, recent run and prompt.](site/assets/app-routines.webp)
+![Seven schedules, each with its agent's picture, last result, next run and Run now and Pause buttons. Build a release draft shows its Own copy badge, schedule, recent run and prompt.](site/assets/app-routines.webp)
 
-![Runs with an Exit 1 warning on Audit links. Overview shows the two broken links from the end of the transcript and no file changes.](site/assets/app-runs.webp)
+![Runs with a Failed badge on Arden · Audit links. Overview shows the two broken links from the end of the transcript and no file changes.](site/assets/app-runs.webp)
 
 ## Works with
 
@@ -197,7 +197,7 @@ In Code, the send button on a terminal's title bar does the same by hand: **Send
 
 In **Code**, open one workspace. Hold <kbd>Ctrl</kbd> and click up to three more in the list or collapsed strip. Two sit side by side. A third takes the bottom row. A fourth splits that row into two. The numbers in the list match the workspace headers, and **4/4** means the grid is full.
 
-<img src="site/assets/app-grid.webp" alt="Code with four numbered workspaces in a 2×2 grid. Three CLIs work on the weather API, forecast display and tests while a fourth writes the docs." width="100%">
+<img src="site/assets/app-grid.webp" alt="Code with four numbered workspaces in a full-width 2×2 grid. Claude Code, Codex and Grok Build work on the API, interface, tests and docs for a weather forecast." width="100%">
 
 - **Several branches of the same project** can share the grid. Use **Open another branch** in the workspace menu to give each branch its own folder. You can also choose **Open side by side** from the menu or pick two to four workspaces with **Select** and click **Side by side**.
 - Drag either divider to resize. Double-click to even it out. The toolbar button beside the count switches between the grid and one row. Click a terminal to type in it, or cycle through panes with <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>[</kbd> and <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>]</kbd>.
@@ -207,7 +207,7 @@ In **Code**, open one workspace. Hold <kbd>Ctrl</kbd> and click up to three more
 ### ZERG MODE
 
 <p align="center">
-  <img src="site/assets/app-zerg.webp" alt="VibeForge's Code in ZERG MODE: Grok Build in the top left of its pane, and around it a panel for each of its four sub-agents, showing the files they read and their reasoning. One has finished." width="100%">
+  <img src="site/assets/app-zerg.webp" alt="VibeForge's Code in ZERG MODE: Claude Code in the top left of its pane surrounded by four sub-agent panels (Query Audit, Cache Check, Client Trace and finished Test Gaps) beside the Files and Browser dock." width="100%">
 </p>
 
 Some CLIs can start sub-agents of their own: tell one to, or [ask Viby](#viby) to start it as a swarm. With **Settings → Appearance → ZERG MODE** on (it starts off), you see each of them work: the CLI's terminal pulls into the top left of its pane and a panel deploys for every sub-agent, with its name, its task, the time, and what it is reading, running, saying and thinking. Click a panel's corner to enlarge it (<kbd>Esc</kbd> puts it back), or the count in the pane's header to put them all away. They pull back by themselves once the last has finished.
