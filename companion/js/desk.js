@@ -1,13 +1,13 @@
 // @ts-check
-// The desk: every workspace with who is working, waiting or finished in it, and the plan limits
-// above them.
+// The desk: clean top bar with machine switcher & live connection dot, live status summary strip,
+// expandable plan limits, and spacious two-row workspace cards.
 
-import { brandMark, planMark, wordmark } from "./art.js";
-import { computerChip, severalComputers } from "./computers.js";
+import { brandMark, planMark } from "./art.js";
 import { bar, el } from "./dom.js";
+import { icon } from "./nav.js";
 import { setView, update } from "./pages.js";
 import { openLaunch, openSession } from "./session.js";
-import { BUZZ_KEY, PLANS_KEY, parts, plansOpen, RUNS_KEY, state, tuckFinished } from "./state.js";
+import { BUZZ_KEY, computerLabel, computers, PLANS_KEY, parts, plansOpen, RUNS_KEY, state, tuckFinished } from "./state.js";
 import { ago, language, span, stateLabel, t } from "./words.js";
 
 /** @typedef {import("./state.js").DeskWorkspace} DeskWorkspace */
@@ -17,53 +17,103 @@ import { ago, language, span, stateLabel, t } from "./words.js";
 /** @type {Record<string, string>} */
 const PLAN_NAMES = { claude: "Claude", codex: "Codex", grok: "Grok", agy: "Gemini", kimi: "Kimi", muse: "Muse" };
 
-/** The mark and the name, as one button back to the landing page. */
-function deskWordmark() {
-  return el(
-    "button",
-    { class: "wordmark-home", type: "button", "aria-label": t("phone.homeMark"), onclick: () => setView("home") },
-    brandMark(),
-    wordmark(),
-  );
-}
-
 export function deskPage() {
+  const shown = computers().find((item) => item.url === state.base) ?? computers()[0];
+  const statusDot = el("span", { class: "status-dot", "aria-hidden": "true" });
+  const machinePill = el(
+    "button",
+    { class: "machine-pill", type: "button", onclick: () => setView("computers") },
+    statusDot,
+    el("span", { class: "machine-name" }, computerLabel(shown)),
+    icon("chevronDown", 14),
+  );
+  parts.deskDot = statusDot;
   parts.buzz = el(
     "button",
-    { class: "ghost", type: "button", hidden: true, onclick: () => void Notification.requestPermission().then(() => update()) },
-    t("phone.buzz"),
+    {
+      class: "icon-btn",
+      type: "button",
+      hidden: true,
+      "aria-label": t("phone.buzz"),
+      title: t("phone.buzz"),
+      onclick: () => void Notification.requestPermission().then(() => update()),
+    },
+    icon("bell", 18),
   );
+  parts.deskSummary = el("div", { class: "desk-summary", hidden: true });
   parts.plans = el("div", {});
   parts.plansKey = null;
-  parts.list = el("div", {});
+  parts.list = el("div", { class: "desk-list" });
   parts.listKey = null;
-  const maestro = el("button", { class: "ghost maestro-open", type: "button", onclick: () => setView("maestro") }, t("rail.orchestrator"));
   return el(
     "section",
-    {},
-    el("div", { class: "top brand-top" }, deskWordmark(), parts.buzz, maestro),
-    // Whose desk this is, once there is more than one.
-    severalComputers() ? computerChip() : null,
-    parts.plans,
-    parts.list,
+    { class: "desk-view" },
+    el(
+      "div",
+      { class: "top brand-top" },
+      el(
+        "button",
+        { class: "brand-home-btn", type: "button", "aria-label": t("phone.homeMark"), onclick: () => setView("home") },
+        brandMark(),
+      ),
+      machinePill,
+      el("span", { class: "grow" }),
+      parts.buzz,
+    ),
+    el("div", { class: "desk-scroll" }, parts.deskSummary, parts.plans, parts.list),
   );
 }
 
 export function updateDesk() {
   const ask = typeof Notification !== "undefined" && Notification.permission === "default" && localStorage.getItem(BUZZ_KEY) !== "0";
-  parts.buzz.hidden = !ask;
+  if (parts.buzz) parts.buzz.hidden = !ask;
+  if (parts.deskDot) {
+    const offline = Boolean(state.error && !state.desk);
+    parts.deskDot.className = `status-dot${state.error ? " offline" : state.desk ? " online" : ""}`;
+    parts.deskDot.title = offline ? t("phone.statusOffline") : t("phone.statusOnline");
+  }
   const plansKey = JSON.stringify([state.plans, Math.floor(Date.now() / 60000)]);
   if (plansKey !== parts.plansKey) {
     parts.plansKey = plansKey;
     parts.plans.replaceChildren(...(state.plans?.providers?.length ? [plansCard(state.plans)] : []));
   }
-  if (!state.desk) return;
-  // The list has no inputs, so it is redrawn whole, but only when something on it changed (or a minute passed).
+  if (!state.desk) {
+    if (!parts.listKey) {
+      parts.listKey = "loading";
+      parts.list.replaceChildren(
+        el("div", { class: "card empty-card" }, el("span", { class: "px working", "aria-hidden": "true" }), el("p", { class: "small muted" }, t("phone.loading"))),
+      );
+    }
+    return;
+  }
+  let working = 0;
+  let waiting = 0;
+  for (const ws of state.desk.workspaces) {
+    for (const s of ws.sessions) {
+      if (s.state === "working") working += 1;
+      else if (s.state === "waiting") waiting += 1;
+    }
+  }
+  if (parts.deskSummary) {
+    parts.deskSummary.hidden = !working && !waiting;
+    parts.deskSummary.replaceChildren(
+      ...[
+        working
+          ? el("span", { class: "summary-pill working" }, el("span", { class: "px working", "aria-hidden": "true" }), t("phone.statusWorking", { count: working }))
+          : null,
+        waiting
+          ? el("span", { class: "summary-pill waiting" }, el("span", { class: "px waiting", "aria-hidden": "true" }), t("phone.statusWaiting", { count: waiting }))
+          : null,
+      ].filter(/** @return {node is HTMLSpanElement} */ (node) => Boolean(node)),
+    );
+  }
   const key = JSON.stringify([state.desk.workspaces, Math.floor(Date.now() / 60000)]);
   if (key === parts.listKey) return;
   parts.listKey = key;
   parts.list.replaceChildren(
-    ...(state.desk.workspaces.length ? state.desk.workspaces.map((workspace) => workspaceCard(workspace)) : [el("div", { class: "card muted" }, t("phone.noWorkspaces"))]),
+    ...(state.desk.workspaces.length
+      ? state.desk.workspaces.map((workspace) => workspaceCard(workspace))
+      : [el("div", { class: "card empty-card" }, icon("desk", 22), el("p", { class: "small muted" }, t("phone.noWorkspaces")))]),
   );
 }
 
@@ -77,10 +127,7 @@ function readRuns() {
   }
 }
 
-/**
- * A workspace with someone working or waiting starts open. One that is only finished starts hidden. A saved Show or Hide wins, and the landing page can leave finished work open.
- * @param {DeskWorkspace} workspace
- */
+/** @param {DeskWorkspace} workspace */
 function runsAreOpen(workspace) {
   const saved = readRuns()[workspace.id || "elsewhere"];
   if (saved === "0") return false;
@@ -94,15 +141,23 @@ function workspaceCard(workspace) {
   const key = workspace.id || "elsewhere";
   const hasSessions = workspace.sessions.length > 0;
   const open = !hasSessions || runsAreOpen(workspace);
-  const start = workspace.id ? el("button", { class: "ghost", type: "button", onclick: () => openLaunch(workspace.id) }, t("phone.start")) : null;
+  const start = workspace.id
+    ? el(
+        "button",
+        { class: "chip-action", type: "button", onclick: () => openLaunch(workspace.id) },
+        icon("plus", 14),
+        el("span", {}, t("phone.start")),
+      )
+    : null;
   /** @type {HTMLButtonElement | null} */
   const toggle = hasSessions
     ? el(
         "button",
         {
-          class: "ghost runs-toggle",
+          class: "icon-btn runs-toggle",
           type: "button",
           "aria-expanded": String(open),
+          "aria-label": open ? t("phone.plansHide") : t("phone.plansShow"),
           onclick: () => {
             const button = /** @type {HTMLButtonElement} */ (toggle);
             const next = button.getAttribute("aria-expanded") !== "true";
@@ -110,11 +165,11 @@ function workspaceCard(workspace) {
             saved[key] = next ? "1" : "0";
             localStorage.setItem(RUNS_KEY, JSON.stringify(saved));
             button.closest(".workspace")?.classList.toggle("collapsed", !next);
-            button.textContent = next ? t("phone.plansHide") : t("phone.plansShow");
             button.setAttribute("aria-expanded", String(next));
+            button.setAttribute("aria-label", next ? t("phone.plansHide") : t("phone.plansShow"));
           },
         },
-        open ? t("phone.plansHide") : t("phone.plansShow"),
+        icon("chevronDown", 16),
       )
     : null;
   return el(
@@ -122,12 +177,18 @@ function workspaceCard(workspace) {
     { class: hasSessions && !open ? "card workspace collapsed" : "card workspace" },
     el(
       "div",
-      { class: "row" },
-      el("div", { class: "grow" }, el("div", { class: "title" }, workspace.id ? workspace.name : t("phone.elsewhere")), workspace.folder ? el("div", { class: "small faint" }, workspace.folder) : null),
-      toggle,
-      start,
+      { class: "workspace-head" },
+      el(
+        "div",
+        { class: "workspace-meta" },
+        el("div", { class: "workspace-title" }, workspace.id ? workspace.name : t("phone.elsewhere")),
+        workspace.folder ? el("div", { class: "small faint mono truncate" }, workspace.folder) : null,
+      ),
+      el("div", { class: "workspace-actions" }, start, toggle),
     ),
-    hasSessions ? workspace.sessions.map((item) => sessionButton(item)) : el("p", { class: "small faint" }, t("phone.nothingRunning")),
+    hasSessions
+      ? el("div", { class: "workspace-sessions" }, workspace.sessions.map((item) => sessionButton(item)))
+      : el("p", { class: "small faint workspace-empty" }, t("phone.nothingRunning")),
   );
 }
 
@@ -140,9 +201,15 @@ function sessionButton(item) {
       type: "button",
       onclick: () => openSession({ ptyId: item.ptyId || "", runId: item.runId || "" }),
     },
-    el("div", { class: "row" }, el("span", { class: `px ${item.state}`, "aria-hidden": "true" }), el("div", { class: "grow title" }, item.title), el("span", { class: `pill ${item.state}` }, stateLabel(item.state))),
-    el("div", { class: "small muted" }, [item.detail, ago(item.endedAt || item.startedAt), item.changes].filter(Boolean).join(" · ")),
-    item.alsoHere?.length ? el("div", { class: "small faint" }, t("phone.alsoHere", { names: item.alsoHere.join(", ") })) : null,
+    el(
+      "div",
+      { class: "row session-main" },
+      el("span", { class: `px ${item.state}`, "aria-hidden": "true" }),
+      el("div", { class: "grow title truncate" }, item.title),
+      el("span", { class: `pill ${item.state}` }, stateLabel(item.state)),
+    ),
+    el("div", { class: "small muted session-sub" }, [item.detail, ago(item.endedAt || item.startedAt), item.changes].filter(Boolean).join(" · ")),
+    item.alsoHere?.length ? el("div", { class: "small faint session-also" }, t("phone.alsoHere", { names: item.alsoHere.join(", ") })) : null,
   );
 }
 
@@ -152,46 +219,50 @@ function level(percent) {
   return percent < 100 ? "warm" : "full";
 }
 
-/**
- * Plan limits, as the desktop's live popover shows them: each plan's busiest window first. Closed until opened.
- * @param {PlanSummary} summary
- */
+/** @param {PlanSummary} summary */
 function plansCard(summary) {
   const now = Date.now();
   const open = plansOpen();
   const toggle = el(
     "button",
     {
-      class: "ghost plans-toggle",
+      class: "icon-btn plans-toggle",
       type: "button",
       "aria-expanded": String(open),
+      "aria-label": open ? t("phone.plansHide") : t("phone.plansShow"),
       onclick: () => {
         const next = !plansOpen();
         localStorage.setItem(PLANS_KEY, next ? "1" : "0");
         const card = toggle.closest(".plans");
         if (card) card.classList.toggle("collapsed", !next);
-        toggle.textContent = next ? t("phone.plansHide") : t("phone.plansShow");
         toggle.setAttribute("aria-expanded", String(next));
+        toggle.setAttribute("aria-label", next ? t("phone.plansHide") : t("phone.plansShow"));
       },
     },
-    open ? t("phone.plansHide") : t("phone.plansShow"),
+    icon("chevronDown", 16),
   );
+  const peak = summary.providers.reduce((max, p) => (typeof p.percent === "number" && p.percent > max ? p.percent : max), 0);
   return el(
     "article",
     { class: open ? "card plans" : "card plans collapsed" },
-    el("div", { class: "row plans-head" }, el("div", { class: "grow title" }, t("plans.title")), toggle),
+    el(
+      "div",
+      { class: "row plans-head" },
+      el("div", { class: "grow title" }, t("plans.title")),
+      !open && peak > 0 ? el("span", { class: `small faint mono` }, `${Math.round(peak)}%`) : null,
+      toggle,
+    ),
     summary.providers.map((provider) => {
       const name = PLAN_NAMES[provider.id] || provider.id;
       let sub;
       if (provider.problem) sub = t(`plans.problem.${provider.problem}`, { cli: name });
       else if (provider.percent === null) sub = t("plans.asking");
       else {
-        const parts = [];
-        if (provider.resetsAt && Date.parse(provider.resetsAt) > now) parts.push(t("plans.resetsIn", { time: span(Date.parse(provider.resetsAt) - now) }));
-        if (provider.fullAt && Date.parse(provider.fullAt) > now) parts.push(t("plans.fullIn", { time: span(Date.parse(provider.fullAt) - now) }));
-        sub = parts.join(" · ");
+        const bits = [];
+        if (provider.resetsAt && Date.parse(provider.resetsAt) > now) bits.push(t("plans.resetsIn", { time: span(Date.parse(provider.resetsAt) - now) }));
+        if (provider.fullAt && Date.parse(provider.fullAt) > now) bits.push(t("plans.fullIn", { time: span(Date.parse(provider.fullAt) - now) }));
+        sub = bits.join(" · ");
       }
-      // One window that is the headline number already says everything.
       const only = provider.windows.length === 1 && provider.windows[0].name === provider.limiter && provider.windows[0].percent === provider.percent;
       const rows = only ? [] : provider.windows;
       const credits = /** @type {number} */ (provider.credits) > 0
@@ -209,8 +280,8 @@ function plansCard(summary) {
         ),
         provider.percent === null ? null : bar(provider.percent, "plan-bar"),
         sub ? el("div", { class: "small muted" }, sub) : null,
-        rows.map((window) =>
-          el("div", { class: `plan-window ${level(window.percent)}` }, el("span", { class: "small" }, window.name), bar(window.percent, "plan-track"), el("span", { class: "small" }, `${Math.round(window.percent)}%`)),
+        rows.map((win) =>
+          el("div", { class: `plan-window ${level(win.percent)}` }, el("span", { class: "small" }, win.name), bar(win.percent, "plan-track"), el("span", { class: "small" }, `${Math.round(win.percent)}%`)),
         ),
         credits ? el("div", { class: "small faint" }, credits) : null,
       );

@@ -1307,3 +1307,120 @@ button.viby-chip:disabled {
   font-size: var(--fs-xs);
   white-space: nowrap;
 }
+
+/* RambleVibes inbox button and sheet */
+.ramble-inbox-pill.has-items {
+  border-color: color-mix(in srgb, var(--amber) 55%, var(--line));
+  color: var(--amber);
+  background: color-mix(in srgb, var(--amber) 10%, transparent);
+}
+
+.ramble-sheet {
+  gap: 12px;
+  padding: 16px;
+}
+
+.ramble-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 36px 20px;
+  text-align: center;
+  border: 1px dashed var(--line);
+}
+
+.ramble-empty p {
+  margin: 0;
+  max-width: 34ch;
+}
+
+.ramble-list {
+  gap: 10px;
+}
+
+.ramble-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  background: var(--bg-raised);
+}
+
+.ramble-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+
+.ramble-card-title {
+  flex: 1 1 180px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ramble-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  font-size: var(--fs-xs);
+  border: 1px solid var(--line);
+  color: var(--fg-3);
+}
+
+.ramble-badge.existing {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+}
+
+.ramble-badge.is-new {
+  color: var(--amber);
+  border-color: color-mix(in srgb, var(--amber) 45%, var(--line));
+}
+
+.ramble-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+
+.ramble-card-prompt {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+  color: var(--fg-2);
+}
+
+.ramble-transcript {
+  border-top: 1px solid var(--line);
+  padding-top: 6px;
+}
+
+.ramble-transcript summary {
+  cursor: pointer;
+}
+
+.ramble-transcript p {
+  margin: 6px 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ramble-card-actions {
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.ramble-select {
+  height: 30px;
+  padding: 0 8px;
+}
+
+.ramble-edit-area {
+  width: 100%;
+  resize: vertical;
+}

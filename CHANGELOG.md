@@ -6,6 +6,24 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+## [4.1.0] - 2026-12-21
+
+A minor release featuring a ground-up **Mobile Companion PWA** UI/UX overhaul and **RambleVibes**, a mobile-only offline voice and text capture studio that auto-processes ideas into agent-legible Viby inbox prompts once reconnected.
+
+### Added
+
+- **RambleVibes (mobile companion only).** Record offline voice rambles (16 kHz mono PCM stored locally in IndexedDB, up to 15 minutes each, with inline playback and WAV export) or jot text notes even when your phone has no internet and all computers are powered off. Open the **RambleVibes** sub-settings sheet to choose which signed-in CLI/company, model, and reasoning effort will distill your rambles, plus target computer, **Auto-process on reconnect** (on by default), and **Keep audio after sending** (off by default). When reconnected, queued rambles transcribe locally on your computer's speech engine (`whisper.cpp` / `sherpa-onnx`), get distilled in a read-only tools-off turn by your chosen CLI, split automatically into existing workspaces or new project ideas, and land in the new **RambleVibes** inbox inside **Viby** (desktop and mobile) — where nothing auto-starts until you edit, **Load in box**, **Send to Viby**, or delete (with Undo).
+- **Persistent 4-tab mobile navigation bar** (**Desk**, **Viby**, **RambleVibes**, **Settings**) with live session dots, pending counts, offline service worker app-shell warm caching, and a standalone PWA display mode.
+
+### Changed
+
+- **Redesigned Mobile Companion PWA UI/UX.** Paired phones open directly onto **Desk** with a compact machine status pill, live working/waiting summary strip, collapsible plan limits, and spacious two-row workspace cards that never crush titles. Switches UI typography to Geist Variable (keeping JetBrains Mono strictly for terminals, branches, and codes), replaces blocking `window.confirm()` dialogs with mobile bottom-sheet confirmations, maximizes the **Session** terminal view with a floating jump-to-bottom control, streamlines **Viby** with a single-line header, full-width plan cards (removing negative-margin hacks), and a unified single-row composer dock fitting down to 320 px widths without wrapping.
+- **Documentation, principles, website, and all seven languages updated** (`en`, `de`, `es`, `fr`, `pt`, `ja`, `zh`), including **Which one do I use?**.
+
+### Security
+
+- **RambleVibes** honors every VibeForge principle: zero cloud API keys, local speech transcription only, distillation via your own signed-in CLI (or loopback Local AI), secret scrubbing on transcripts and distilled prompts, idempotent deduplication, owner-only `0600` persistence under `~/.config/vibeforge/rambles/inbox.json`, and full App Lock (`423`), Read-Only Mode (`403`), Strict Offline, Streamer Mode, and audit logging parity. Added `media-src 'self' blob:` to the companion CSP solely for offline audio playback.
+
 ## [4.0.0] - 2026-12-21
 
 A major release introducing a dedicated multi-tab **Browser** view as Viby's default browser surface, an optional Omarchy-style **Top rail** layout, and reworked pre-launch session configuration with saved-agent engine overrides and strict validation.
@@ -2120,7 +2138,8 @@ curl -fsSL https://vibe-forge.net/install | bash
 
 The installer now installs the newest release rather than the latest commit.
 
-[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v4.0.0...HEAD
+[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v4.1.0...HEAD
+[4.1.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.1.0
 [4.0.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.0.0
 [3.45.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.45.0
 [3.44.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.44.0

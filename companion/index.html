@@ -13,11 +13,12 @@
     <link rel="icon" href="/icons/icon-192.png" sizes="192x192" type="image/png" />
     <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" sizes="180x180" />
     <link rel="stylesheet" href="/app.css" />
-    <!-- app.js's modules, asked for at once rather than one import after another. -->
+    <!-- app.js's modules, fetched in parallel rather than sequentially. -->
     <link rel="modulepreload" href="/js/state.js" />
     <link rel="modulepreload" href="/js/words.js" />
     <link rel="modulepreload" href="/js/dom.js" />
     <link rel="modulepreload" href="/js/art.js" />
+    <link rel="modulepreload" href="/js/nav.js" />
     <link rel="modulepreload" href="/js/api.js" />
     <link rel="modulepreload" href="/js/buzz.js" />
     <link rel="modulepreload" href="/js/pages.js" />
@@ -26,6 +27,8 @@
     <link rel="modulepreload" href="/js/session.js" />
     <link rel="modulepreload" href="/js/maestro.js" />
     <link rel="modulepreload" href="/js/plan-card.js" />
+    <link rel="modulepreload" href="/js/rambles-db.js" />
+    <link rel="modulepreload" href="/js/rambles.js" />
     <link rel="modulepreload" href="/js/mic.js" />
     <link rel="modulepreload" href="/js/call.js" />
     <link rel="modulepreload" href="/js/keysyms.js" />

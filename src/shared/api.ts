@@ -239,6 +239,8 @@ import type { BranchList } from "../core/branches.js";
 import type { Cue } from "./chimes.js";
 import type { ReactionRecord, VibyReaction } from "./reactions.js";
 import type { VibyReminder } from "./reminders.js";
+import type { RambleDistillInput, RambleEngineOption, RambleItem, RambleItemPatch, RambleMeta, RambleTargetKind } from "./rambles.js";
+export type { RambleDistillInput, RambleEngineOption, RambleItem, RambleItemPatch, RambleMeta, RambleTargetKind };
 import type { WorkspaceFile, WorkspacePatch } from "../core/workspaces.js";
 import type {
   Looking,
@@ -883,6 +885,7 @@ export interface DeskMethods {
   /** Put the alert away. Later ones still come; after the last, the reminder is done. */
   "reminders.dismiss": (id: string) => void;
   "reminders.done": (id: string) => void;
+  /** Viby's reminders, the ones showing an alert first, then the soonest. */
   "reminders.delete": (id: string) => Deleted;
   /** Go: carry out a waiting plan. */
   "orchestrator.crew": (id: string, action: "draft" | "send" | "dismiss" | "auto" | "pause", text?: string) => boolean;
@@ -894,6 +897,13 @@ export interface DeskMethods {
   "orchestrator.copyDiff": (copyId: string) => CopyReview;
   "orchestrator.applyCopy": (copyId: string, skip?: string[]) => ApplyResult;
   "orchestrator.discardCopy": (copyId: string) => Deleted;
+
+  /** RambleVibes inbox: offline voice/text rambles distilled into agent-legible prompts. */
+  "rambles.list": () => RambleItem[];
+  "rambles.update": (id: string, patch: RambleItemPatch) => RambleItem;
+  "rambles.delete": (id: string) => Deleted;
+  "rambles.clear": () => Deleted;
+  "rambles.sendToViby": (id: string) => { text: string; deleted: Deleted };
 
   /** Sync between machines: this machine, the paired ones, what is shared, offered and waiting for a choice. */
   "sync.view": () => SyncView;

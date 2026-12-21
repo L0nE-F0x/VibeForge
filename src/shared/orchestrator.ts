@@ -409,6 +409,8 @@ export interface OrchestratorView {
   hasMemory?: boolean;
   /** Viby's reminders, the ones showing an alert first, then the soonest. */
   reminders?: VibyReminder[];
+  /** Number of distilled RambleVibes prompts waiting in Viby's inbox. */
+  rambleCount?: number;
   /** Set when Local Viby is active and the server's reported context window is smaller than the rules need. */
   localContextWarning?: { contextLength: number; neededTokens: number } | null;
 }
@@ -618,6 +620,8 @@ export interface PlanContext {
   memory?: string;
   /** Reminders not done yet, soonest first. */
   reminders?: Array<{ id: string; text: string; due: string; leads: number[]; workspace?: string; showing?: boolean }>;
+  /** Distilled RambleVibes prompts waiting in Viby's inbox. */
+  rambles?: Array<{ title: string; targetName: string; targetKind: "existing" | "new" | "general" }>;
   /** What the person thought of earlier answers, a line each (src/shared/reactions.ts). */
   taste?: string[];
   /** The time the plan is made or checked at, in milliseconds; the clock's when left out. */

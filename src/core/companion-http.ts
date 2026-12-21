@@ -15,6 +15,7 @@ import type { PlanSummary } from "./plans.js";
 import { BYTES_PER_SECOND, MAX_SECONDS } from "./voice.js";
 import type { en } from "../ui/i18n/en.js";
 import { isReaction, type VibyReaction } from "../shared/reactions.js";
+import { isRambleTargetKind, RAMBLE_NOTE_MAX, RAMBLE_PROMPT_MAX, RAMBLE_TITLE_MAX, RAMBLE_TRANSCRIPT_MAX, type RambleDistillInput, type RambleItem, type RambleItemPatch, type RambleMeta } from "../shared/rambles.js";
 import type { PhoneCallState } from "./companion-call.js";
 import { isPhoneKey, type PhoneKeyName, type ScreenChoice } from "./companion-keys.js";
 import { acceptWebSocket, rejectUpgrade } from "./ws-frame.js";
@@ -25,6 +26,7 @@ type PhoneKey = Extract<keyof typeof en, `phone.${string}`>;
 export const COMPANION_PROMPT_MAX = 8000;
 
 const BODY_MAX = 64_000;
+const DISTILL_BODY_MAX = 128_000;
 const ASK_BODY_MAX = 60 * 1024 * 1024;
 const PAIR_MAX = 1024;
 
@@ -83,6 +85,17 @@ export interface CompanionActions {
   screen?: ScreenActions;
   /** Speech from the phone's mic (16 kHz mono s16le), turned into words by the computer's whisper. */
   hear(pcm: Buffer): Promise<{ text: string; empty: "short" | "silent" | "nothing" | null }>;
+  /** RambleVibes: offline voice/text rambles distilled on reconnect into Viby's inbox. */
+  rambles?: RambleActions;
+}
+
+export interface RambleActions {
+  meta(): Promise<RambleMeta>;
+  inbox(): RambleItem[];
+  distill(input: RambleDistillInput): Promise<{ items: RambleItem[]; duplicate?: boolean }>;
+  update(id: string, patch: RambleItemPatch): RambleItem;
+  remove(id: string): void;
+  sendToViby(id: string): void;
 }
 
 export type { StepPatch };
@@ -161,8 +174,11 @@ const PAGES: Record<string, { name: string; type: string }> = {
   "/js/keysyms.js": { name: "js/keysyms.js", type: "text/javascript; charset=utf-8" },
   "/js/maestro.js": { name: "js/maestro.js", type: "text/javascript; charset=utf-8" },
   "/js/mic.js": { name: "js/mic.js", type: "text/javascript; charset=utf-8" },
+  "/js/nav.js": { name: "js/nav.js", type: "text/javascript; charset=utf-8" },
   "/js/pages.js": { name: "js/pages.js", type: "text/javascript; charset=utf-8" },
   "/js/plan-card.js": { name: "js/plan-card.js", type: "text/javascript; charset=utf-8" },
+  "/js/rambles-db.js": { name: "js/rambles-db.js", type: "text/javascript; charset=utf-8" },
+  "/js/rambles.js": { name: "js/rambles.js", type: "text/javascript; charset=utf-8" },
   "/js/screen.js": { name: "js/screen.js", type: "text/javascript; charset=utf-8" },
   "/js/session.js": { name: "js/session.js", type: "text/javascript; charset=utf-8" },
   "/js/state.js": { name: "js/state.js", type: "text/javascript; charset=utf-8" },
@@ -582,7 +598,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, opts:
       "Content-Type": page.type,
       "Content-Length": body.length,
       "Cache-Control": "no-store",
-      "Content-Security-Policy": `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src ${connectSources(req.headers.host)}; manifest-src 'self'; worker-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'`,
+      "Content-Security-Policy": `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src ${connectSources(req.headers.host)}; manifest-src 'self'; worker-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'`,
       // No other page may show this one in a frame and have the phone tap its buttons.
       "X-Frame-Options": "DENY",
       "X-Content-Type-Options": "nosniff",
@@ -725,19 +741,83 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, opts:
     sendJson(res, 200, { dataUrl }, req);
     return;
   }
+  if (method === "GET" && url.pathname === "/api/rambles/meta") {
+    if (!opts.actions.rambles) throw new CompanionHttpError("phone.error.notFound", 404);
+    sendJson(res, 200, await opts.actions.rambles.meta(), req);
+    return;
+  }
+  if (method === "GET" && url.pathname === "/api/rambles/inbox") {
+    if (!opts.actions.rambles) throw new CompanionHttpError("phone.error.notFound", 404);
+    sendJson(res, 200, { items: opts.actions.rambles.inbox() }, req);
+    return;
+  }
   if (url.pathname === "/api/call" || url.pathname.startsWith("/api/call/")) {
     await callRequest(req, res, method, url, opts.actions.call, () => recheck(true), opts.onAudit);
     return;
   }
   if (method !== "POST") throw new CompanionHttpError("phone.error.notFound", 404);
-  if (url.pathname === "/api/orchestrator/hear") {
+  if (url.pathname === "/api/orchestrator/hear" || url.pathname === "/api/rambles/transcribe") {
     const result = await served.hearSlot(async () => {
       const pcm = await readRaw(req, HEAR_READ_MAX, HEAR_MAX);
       recheck(true);
       return opts.actions.hear(pcm);
     });
+    if (url.pathname === "/api/rambles/transcribe") {
+      opts.onAudit?.({ category: "phone", action: "ramble.transcribe", outcome: "ok", summary: "Phone transcribed a RambleVibes recording." });
+    }
     sendJson(res, 200, result);
     return;
+  }
+  if (url.pathname.startsWith("/api/rambles/")) {
+    if (!opts.actions.rambles) throw new CompanionHttpError("phone.error.notFound", 404);
+    const action = url.pathname.slice("/api/rambles/".length);
+    const raw = (await readBody(req, action === "distill" ? DISTILL_BODY_MAX : BODY_MAX)) as Record<string, unknown>;
+    recheck(true);
+    if (action === "distill") {
+      const transcript = typeof raw.transcript === "string" ? raw.transcript.trim().slice(0, RAMBLE_TRANSCRIPT_MAX) : "";
+      if (!transcript) throw new CompanionHttpError("phone.error.empty", 400);
+      const distilled = await opts.actions.rambles.distill({
+        sourceId: text(raw.sourceId, 80),
+        transcript,
+        engineId: text(raw.engineId, 80) || undefined,
+        model: text(raw.model, 120) || undefined,
+        effort: text(raw.effort, 20) || undefined,
+        workspaceHint: text(raw.workspaceHint, 120) || undefined,
+        note: text(raw.note, RAMBLE_NOTE_MAX) || undefined,
+        recordedAt: text(raw.recordedAt, 60) || undefined,
+        durationSec: typeof raw.durationSec === "number" && Number.isFinite(raw.durationSec) ? raw.durationSec : undefined,
+      });
+      opts.onAudit?.({ category: "phone", action: "ramble.distill", outcome: "ok", summary: `Distilled RambleVibes (${distilled.items.length} prompt${distilled.items.length === 1 ? "" : "s"}).` });
+      sendJson(res, 200, { ok: true, ...distilled });
+      return;
+    }
+    const id = text(raw.id, 80);
+    if (!id) throw new CompanionHttpError("phone.error.invalid", 400);
+    if (action === "inbox/send") {
+      opts.actions.rambles.sendToViby(id);
+      opts.onAudit?.({ category: "phone", action: "ramble.sendToViby", outcome: "ok", summary: "Phone sent a RambleVibes prompt to Viby." });
+      sendJson(res, 200, { ok: true });
+      return;
+    }
+    if (action === "inbox/delete") {
+      opts.actions.rambles.remove(id);
+      opts.onAudit?.({ category: "phone", action: "ramble.delete", outcome: "ok", summary: "Phone deleted a RambleVibes inbox item." });
+      sendJson(res, 200, { ok: true });
+      return;
+    }
+    if (action === "inbox/edit") {
+      const p = raw.patch && typeof raw.patch === "object" ? (raw.patch as Record<string, unknown>) : {};
+      const patch: RambleItemPatch = {};
+      if (typeof p.title === "string") patch.title = p.title.slice(0, RAMBLE_TITLE_MAX);
+      if (typeof p.prompt === "string") patch.prompt = p.prompt.slice(0, RAMBLE_PROMPT_MAX);
+      if (isRambleTargetKind(p.targetKind)) patch.targetKind = p.targetKind;
+      if (p.workspaceId === null || typeof p.workspaceId === "string") patch.workspaceId = p.workspaceId === null ? null : p.workspaceId.slice(0, 80);
+      if (typeof p.targetName === "string") patch.targetName = p.targetName.slice(0, 120);
+      const item = opts.actions.rambles.update(id, patch);
+      sendJson(res, 200, { ok: true, item });
+      return;
+    }
+    throw new CompanionHttpError("phone.error.notFound", 404);
   }
   const body = (await readBody(req, url.pathname === "/api/orchestrator/ask" ? ASK_BODY_MAX : BODY_MAX)) as {
     ptyId?: unknown;
