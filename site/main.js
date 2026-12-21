@@ -733,15 +733,15 @@ function setupPausing() {
 // ------------------------------------------------------------------ tour
 
 const CAPTIONS = [
-  ["Home", "Resume atlas-docs, answer Indigo’s question or open the latest task for review. The history button opens that exact run."],
-  ["Agents", "Open Agents and you see who needs you: Indigo has a question, and Arden and Cedar have runs to review. Skills, Routines and Runs start with an overview like this too."],
-  ["Code", "Tiled shells and coding CLIs alongside your file tree and browser. After a restart, a pane where a CLI was working offers to continue its session."],
+  ["Home", "Resume atlas-docs, jump to live sessions, open runs to review, or check upcoming routines — with Browser right in the rail."],
+  ["Agents", "Open Agents to see runs to review for Arden, Cedar and Ember plus Ember live in Code. Click any live row to jump straight to its pane."],
+  ["Code", "Tiled shells, saved agents (Cedar running Claude Code right in Code), Start with agent…, session recovery after a restart, and your Files and Browser dock."],
   ["Grid", "Ctrl-click up to three more workspaces in Code. The numbers match the list. Drag a divider to resize or choose Single view to keep just one on screen."],
-  ["ZERG MODE", "Grok Build started four sub-agents. Each gets a panel with its task, its steps and its reasoning, and they pull back when the last one is done."],
+  ["ZERG MODE", "Claude Code started four sub-agents. Each gets a panel with its task, its steps and its reasoning, and they pull back when the last one is done."],
   ["Tasks", "Open a task to read what its agent said and which files it changed. Reply to ask for more, or review the changes and apply the files you tick."],
-  ["Routines", "Each schedule shows whose it is. Audit links exited with an error. Select Build a release draft to check the target workspace and branch before applying a change."],
+  ["Routines", "Each schedule shows whose it is. Audit links failed on its last run. Select Build a release draft to check its Own copy badge, recent run and prompt."],
   ["Runs", "Open Audit links to see what went wrong. The end of the transcript points to two broken links. The full transcript and final screen are one tab away."],
-  ["Viby", "Claude Code can fix the links while Codex checks keyboard navigation in another copy. Edit the plan or choose Go. React to an answer to show Viby what you like. The bell counts down to your next reminder."],
+  ["Viby", "Claude Code can fix the links while Codex checks keyboard navigation in another copy. Edit the plan or choose Go. React to teach Viby your preferences, and find Remote, RambleVibes and reminders in the header."],
   ["Browser", "An isolated multi-tab browser inside VibeForge (shown with the optional Top rail layout). Bookmark sites, search history, find in page, zoom, manage downloads, and let Viby browse without leaving the app."],
 ];
 
