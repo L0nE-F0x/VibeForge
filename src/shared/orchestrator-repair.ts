@@ -404,6 +404,11 @@ export function normalizePlanCandidate(value: unknown, validKinds: readonly stri
     const status = item.status !== undefined ? (asScalarString(item.status) ?? item.status) : undefined;
     const name = item.name ?? (typeof item.title === "string" ? item.title : undefined);
     const options = normalizeStepOptions(item.options, item.surface);
+    const cliMode = item.cliMode ?? (typeof item.cli_mode === "string" ? item.cli_mode : undefined);
+    const plannerModel = item.plannerModel ?? (typeof item.planner_model === "string" ? item.planner_model : undefined);
+    const plannerEffort = item.plannerEffort ?? (typeof item.planner_effort === "string" ? item.planner_effort : undefined);
+    const executorModel = item.executorModel ?? (typeof item.executor_model === "string" ? item.executor_model : undefined);
+    const executorEffort = item.executorEffort ?? (typeof item.executor_effort === "string" ? item.executor_effort : undefined);
 
     return {
       ...item,
@@ -416,6 +421,11 @@ export function normalizePlanCandidate(value: unknown, validKinds: readonly stri
       ...(status !== undefined ? { status } : {}),
       ...(name !== undefined ? { name } : {}),
       ...(options !== undefined ? { options } : {}),
+      ...(cliMode !== undefined ? { cliMode } : {}),
+      ...(plannerModel !== undefined ? { plannerModel } : {}),
+      ...(plannerEffort !== undefined ? { plannerEffort } : {}),
+      ...(executorModel !== undefined ? { executorModel } : {}),
+      ...(executorEffort !== undefined ? { executorEffort } : {}),
       ...(item.git !== undefined ? { git: asStringBool(item.git) } : {}),
       ...(item.swarm !== undefined ? { swarm: asStringBool(item.swarm) } : {}),
       ...(item.inPlace !== undefined ? { inPlace: asStringBool(item.inPlace) } : {}),

@@ -579,6 +579,8 @@ export interface PlanContext {
     allowRoutines?: boolean;
     tier?: string;
     agyOrchestrator?: string;
+    /** Structured Antigravity Orchestrator config for saved agents, used to preserve unspecified roles on partial overrides. */
+    agyOrchestratorConfig?: AgyOrchestratorConfig;
   }>;
   /** Reusable skills (SKILL.md know-how attached to agents). */
   skills?: Array<{ id: string; name: string; description?: string; agents?: string[] }>;

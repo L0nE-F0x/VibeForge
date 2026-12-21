@@ -216,7 +216,8 @@ html.keyboard #app > section {
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  max-width: min(220px, 56vw);
+  min-width: 0;
+  max-width: min(220px, 46vw);
   min-height: 36px;
   padding: 0 12px;
   border: 1px solid var(--line);
@@ -225,6 +226,14 @@ html.keyboard #app > section {
   color: var(--fg);
   font-size: 13px;
   font-weight: 560;
+}
+.screen-top-btn {
+  flex: none;
+  gap: 5px;
+  white-space: nowrap;
+  padding: 0 11px;
+  min-height: 36px;
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--line-2));
 }
 .machine-pill:active { background: var(--card-2); }
 .machine-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -963,6 +972,20 @@ html.keyboard textarea { min-height: 44px; max-height: 6.5em; }
   place-items: center;
 }
 .composer-tools .mic.live { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 20%, transparent); color: var(--amber); animation: ember-breathe 2.2s ease-in-out infinite; }
+.composer-tools .screen-open {
+  width: auto;
+  min-width: 40px;
+  padding: 0 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  border-color: var(--line-2);
+  background: var(--card-2);
+  color: var(--fg);
+}
 .composer-tools .screen-open.on { border-color: var(--accent); color: var(--amber); background: color-mix(in srgb, var(--accent) 16%, transparent); }
 
 .orch-image-strip { display: flex; flex-wrap: wrap; gap: 8px; }

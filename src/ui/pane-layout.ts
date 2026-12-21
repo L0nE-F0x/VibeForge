@@ -48,7 +48,16 @@ export function placeSession(
   const { owns, idle } = opts;
   const owner = owns ? panes.find((pane) => owns(pane.id)) : undefined;
   if (layout && owner) return { layout, paneId: owner.id };
-  const free = idle && launch.type === "engine" ? panes.find((pane) => pane.launch.type === "engine" && pane.launch.engineId === launch.engineId && idle(pane.id)) : undefined;
+  const free =
+    idle && launch.type === "engine"
+      ? panes.find(
+          (pane) =>
+            pane.launch.type === "engine" &&
+            pane.launch.engineId === launch.engineId &&
+            (pane.launch.agentId ?? "") === (launch.agentId ?? "") &&
+            idle(pane.id),
+        )
+      : undefined;
   if (layout && free) return { layout, paneId: free.id };
   const pane: PaneNode = { kind: "pane", id: opts.newId, launch };
   if (!layout) return { layout: pane, paneId: pane.id };

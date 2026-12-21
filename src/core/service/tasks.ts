@@ -10,7 +10,7 @@ import type { Task, TaskStatus, Workspace, WorkspaceCopySetup } from "../types.j
 import { isSafeId } from "../slug.js";
 import type { Bin } from "../trash.js";
 import { applyCopyFiles, copyBranch, copyPatch, copyReview, folderInCopy, leftInCopy, lockCopy, ownedCopyPath, patchFiles, prepareCopy, removeCopy, repoRoot, unlockCopy, type ApplyResult, type CopyOwner, type CopyReview, type WorkingCopy } from "../worktrees.js";
-import { launchKind, normalizeAgyOrchestrator, validateLaunchConfig } from "../../shared/launch-options.js";
+import { normalizeAgyOrchestrator, normalizeEffort, resolveAgyOrchestratorLaunch, validateLaunchConfig } from "../../shared/launch-options.js";
 import { LOCAL_ENGINE_ID } from "../../shared/local.js";
 import { cleanText, screenTail } from "../agent-talk.js";
 import { isRunInCopy } from "../snapshots.js";
@@ -102,7 +102,7 @@ export class TaskDesk {
     const launchPatch = (base?: Partial<Task>): Pick<Task, "engine" | "model" | "effort" | "cliMode" | "agyOrchestrator"> => {
       const nextEngine = input.engine === undefined ? base?.engine : input.engine?.trim() || undefined;
       const nextModel = input.model === undefined ? base?.model : input.model?.trim() || undefined;
-      const nextEffort = input.effort === undefined ? base?.effort : input.effort?.trim().toLowerCase() || undefined;
+      const nextEffort = input.effort === undefined ? base?.effort : normalizeEffort(input.effort ?? undefined) || undefined;
       const nextMode = input.cliMode === undefined ? base?.cliMode : input.cliMode?.trim() || undefined;
       const nextOrch = input.agyOrchestrator === undefined ? base?.agyOrchestrator : normalizeAgyOrchestrator(input.agyOrchestrator);
       return {
@@ -256,7 +256,13 @@ export class TaskDesk {
     const explicitOverride = Boolean(task.engine && task.engine !== agent.engine);
     const target = this.core.resolveLaunchTarget({ engineId: task.engine || agent.engine, fromAgent: !explicitOverride, model: task.model });
     const engine = this.core.requireEngine(target.engineId, { model: target.model });
-    const agyOrchestrator = task.agyOrchestrator ?? (launchKind(engine.row) === "agy" ? agent.agyOrchestrator : undefined);
+    const resolvedAgy = resolveAgyOrchestratorLaunch(engine.row, {
+      explicit: task.agyOrchestrator,
+      agentOrch: agent.agyOrchestrator,
+      model: target.model,
+      effort: task.effort,
+    });
+    const agyOrchestrator = resolvedAgy.agyOrchestrator ?? undefined;
     const check = validateLaunchConfig(engine.row, {
       model: target.model,
       effort: task.effort,
@@ -287,7 +293,7 @@ export class TaskDesk {
       workspaceId: workspace.id,
       continuedFrom: continueSession && previous ? previous.id : null,
       model: target.model,
-      effort: task.effort,
+      effort: resolvedAgy.effort || undefined,
       cliMode: task.cliMode,
       agyOrchestrator,
       ...size,

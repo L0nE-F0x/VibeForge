@@ -1,5 +1,5 @@
 import path from "node:path";
-import { launchKind, normalizeAgyOrchestrator, validateLaunchConfig } from "../../shared/launch-options.js";
+import { normalizeAgyOrchestrator, normalizeEffort, resolveAgyOrchestratorLaunch, validateLaunchConfig } from "../../shared/launch-options.js";
 import { typedIn } from "../../shared/terminal-input.js";
 import { isPathInside } from "../places.js";
 import { matchProtectedPath } from "../protected-paths.js";
@@ -195,7 +195,7 @@ export class RoutineDesk {
     }
     const nextEngine = input.engine === undefined ? existing?.engine : input.engine?.trim() || undefined;
     const nextModel = input.model === undefined ? existing?.model : input.model?.trim() || undefined;
-    const nextEffort = input.effort === undefined ? existing?.effort : input.effort?.trim().toLowerCase() || undefined;
+    const nextEffort = input.effort === undefined ? existing?.effort : normalizeEffort(input.effort ?? undefined) || undefined;
     const nextMode = input.cliMode === undefined ? existing?.cliMode : input.cliMode?.trim() || undefined;
     const nextOrch = input.agyOrchestrator === undefined ? existing?.agyOrchestrator : normalizeAgyOrchestrator(input.agyOrchestrator);
     const routine: Routine = {
@@ -678,7 +678,13 @@ export class RoutineDesk {
     const explicitOverride = Boolean(routine.engine && routine.engine !== agent.engine);
     const target = this.core.resolveLaunchTarget({ engineId: routine.engine || agent.engine, fromAgent: !explicitOverride, model: routine.model });
     const engine = this.core.requireEngine(target.engineId, { model: target.model });
-    const agyOrchestrator = routine.agyOrchestrator ?? (launchKind(engine.row) === "agy" ? agent.agyOrchestrator : undefined);
+    const resolvedAgy = resolveAgyOrchestratorLaunch(engine.row, {
+      explicit: routine.agyOrchestrator,
+      agentOrch: agent.agyOrchestrator,
+      model: target.model,
+      effort: routine.effort,
+    });
+    const agyOrchestrator = resolvedAgy.agyOrchestrator ?? undefined;
     const check = validateLaunchConfig(engine.row, {
       model: target.model,
       effort: routine.effort,
@@ -706,7 +712,7 @@ export class RoutineDesk {
         routineId: routine.id,
         ...(workspace ? { workspaceId: workspace.id } : {}),
         model: target.model,
-        effort: routine.effort,
+        effort: resolvedAgy.effort || undefined,
         cliMode: routine.cliMode,
         agyOrchestrator,
         setupCommand,

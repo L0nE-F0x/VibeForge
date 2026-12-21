@@ -197,6 +197,11 @@ export function useWorkspacePanes({
             : await call("code.engine", {
                 workspaceId: workspace.id,
                 engineId: pane.launch.engineId,
+                ...(pane.launch.agentId ? { agentId: pane.launch.agentId } : {}),
+                ...(pane.launch.model ? { model: pane.launch.model } : {}),
+                ...(pane.launch.effort ? { effort: pane.launch.effort } : {}),
+                ...(pane.launch.cliMode ? { cliMode: pane.launch.cliMode } : {}),
+                ...(pane.launch.swarm ? { swarm: true } : {}),
                 paneId: pane.id,
                 continueSession: opts.continueSession || Boolean(continueRun),
                 ...(continueRun ? { continueRun } : {}),
@@ -457,7 +462,14 @@ export function useWorkspacePanes({
       current,
       session.ptyId,
       session.runId,
-      session.kind === "shell" ? { type: "shell" } : { type: "engine", engineId: session.programEngineId || engineOfTitle(session.title) },
+      session.kind === "shell"
+        ? { type: "shell" }
+        : {
+            type: "engine",
+            engineId: session.engineId || session.programEngineId || engineOfTitle(session.title),
+            ...(session.agentId ? { agentId: session.agentId } : {}),
+            ...(session.launchOptions ?? {}),
+          },
       { focus: true },
     );
     setTimeout(() => terminals.current.get(paneId)?.focus(), 0);
@@ -473,7 +485,15 @@ export function useWorkspacePanes({
       if (!workspace) continue;
       placed.current.add(session.ptyId);
       if (Object.values(runtimeRef.current).some((state) => state.ptyId === session.ptyId)) continue;
-      const launch: PaneLaunch = session.kind === "shell" ? { type: "shell" } : { type: "engine", engineId: session.programEngineId || engineOfTitle(session.title) };
+      const launch: PaneLaunch =
+        session.kind === "shell"
+          ? { type: "shell" }
+          : {
+              type: "engine",
+              engineId: session.engineId || session.programEngineId || engineOfTitle(session.title),
+              ...(session.agentId ? { agentId: session.agentId } : {}),
+              ...(session.launchOptions ?? {}),
+            };
       if (workspace.id in layoutsRef.current) {
         showSession(workspace, session.ptyId, session.runId, launch, { focus: false });
         continue;
@@ -487,6 +507,22 @@ export function useWorkspacePanes({
     }
     // Only new sessions matter; the rest is read through refs.
   }, [live, workspaces, loadWorkspaceLayout]);
+
+  /** Open a newly launched agent session directly in a pane (first if empty, else split beside focused pane). */
+  function openAgentPane(workspace: Workspace, ptyId: string, runId: string | null, launch: PaneLaunch, opts: { replacePaneId?: string; focus?: boolean } = {}): string {
+    placed.current.add(ptyId);
+    const layout = layoutsRef.current[workspace.id];
+    if (opts.replacePaneId && layout) {
+      const existing = panesOf(layout).find((item) => item.id === opts.replacePaneId);
+      if (existing) {
+        updateLayout(workspace.id, replacePane(layout, existing.id, { ...existing, launch }));
+        patchRuntime(existing.id, { ptyId, runId, state: "live", exitText: null, fresh: false });
+        if (opts.focus ?? true) setFocus((prev) => ({ ...prev, [workspace.id]: existing.id }));
+        return existing.id;
+      }
+    }
+    return showSession(workspace, ptyId, runId, launch, { focus: opts.focus ?? true });
+  }
 
   /** The first pane of a workspace whose panes were all closed. A shell opened here is a fresh one. */
   function openFirst(workspace: Workspace, launch: PaneLaunch, opts: { command?: string } = {}): Promise<string | null> {
@@ -644,6 +680,8 @@ export function useWorkspacePanes({
     patchRuntime,
     engineOfTitle,
     openFirst,
+    openAgentPane,
+    showSession,
     newTerminal,
     closePane,
     launchHere,

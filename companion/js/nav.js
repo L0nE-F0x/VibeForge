@@ -78,6 +78,9 @@ export function icon(name, size = 20) {
   } else if (name === "laptop") {
     add("rect", { x: "3", y: "4", width: "18", height: "12", rx: "2" });
     add("line", { x1: "2", x2: "22", y1: "20", y2: "20" });
+  } else if (name === "monitor") {
+    add("rect", { x: "2.5", y: "3.5", width: "19", height: "13", rx: "2" });
+    add("path", { d: "M8.5 20.5h7M12 16.5v4" });
   } else if (name === "bell") {
     add("path", { d: "M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9" });
     add("path", { d: "M10.3 21a1.94 1.94 0 0 0 3.4 0" });

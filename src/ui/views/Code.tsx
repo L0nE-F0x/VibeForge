@@ -1,4 +1,4 @@
-import { Columns2, Columns3, FolderPlus, Grid2X2, Maximize2, PanelRight, Play, Rows2, Square, SquareTerminal, TerminalSquare, X } from "lucide-react";
+import { Bot, Columns2, Columns3, FolderPlus, Grid2X2, Maximize2, PanelRight, Play, Rows2, Square, SquareTerminal, TerminalSquare, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { LiveSession, Workspace, WorkspaceFile } from "../../shared/api.js";
 import { shellQuote, tildify } from "../../shared/text.js";
@@ -9,7 +9,7 @@ import { tipProps } from "../components/Tooltip.js";
 import { shellNumber } from "../components/WorkspaceState.js";
 import { launchKind, type AgyOrchestratorConfig } from "../../shared/launch-options.js";
 import { AgyOrchestratorPicker } from "../components/AgyOrchestratorPicker.js";
-import { Button, Empty } from "../components/ui.js";
+import { Avatar, Button, Empty, Menu, Popover } from "../components/ui.js";
 import { Welcome } from "../components/Welcome.js";
 import { cliCommand, START_CLI_EVENT, type StartCliDetail } from "../first-run.js";
 import { useT } from "../i18n/index.js";
@@ -32,6 +32,7 @@ import {
   type WorkspaceSplitState,
 } from "../workspace-split.js";
 import { BranchDialog } from "./BranchDialog.js";
+import { AgentLaunchDialog, type AgentLaunchRequest } from "./code/AgentLaunchDialog.js";
 import { CodeSide, useCodeSide } from "./code/CodeSide.js";
 import { CopySetupDialog } from "./code/CopySetupDialog.js";
 import { PaneView, type PaneActions } from "./code/PaneView.js";
@@ -43,6 +44,14 @@ import { WorkspaceStage } from "./code/WorkspaceStage.js";
 
 // Code mode: the workspace list, each workspace's panes of terminals, and the files and browser
 // panel beside them. The pieces live in ./code/; this puts them together.
+
+function folderAllowed(folder: string, places: readonly string[]): boolean {
+  const target = folder.replace(/\/+$/, "");
+  return places.some((place) => {
+    const allowed = place.replace(/\/+$/, "");
+    return target === allowed || target.startsWith(`${allowed}/`);
+  });
+}
 
 /** One object that never changes, whose members always run the latest render's functions. */
 function useStableActions<T extends object>(actions: T): T {
@@ -82,6 +91,8 @@ export function CodeView({ active, route }: { active: boolean; route: Extract<Ro
   const [columnsOnly, setColumnsOnly] = useState(false);
   const [branchFor, setBranchFor] = useState<Workspace | null>(null);
   const [copySetupFor, setCopySetupFor] = useState<Workspace | null>(null);
+  const [agentLaunch, setAgentLaunch] = useState<AgentLaunchRequest | null>(null);
+  const [cliMenu, setCliMenu] = useState<{ workspace: Workspace; engine: (typeof engines)[number]; anchor: HTMLElement } | null>(null);
   const [agyOrchChoice, setAgyOrchChoice] = useState<AgyOrchestratorConfig | null>(null);
   const ptyAttention = usePtyAttention();
 
@@ -212,7 +223,9 @@ export function CodeView({ active, route }: { active: boolean; route: Extract<Ro
 
   /** A pane as a place for dictated words: pasted into its terminal, or into the launch bar while it has none. */
   function paneTarget(workspace: Workspace, pane: PaneNode): DictationTarget {
-    const title = pane.launch.type === "shell" ? t("common.shell") : engineLabel(pane.launch.engineId);
+    const launchAgentId = pane.launch.type === "engine" ? pane.launch.agentId : undefined;
+    const agentName = launchAgentId ? agents.find((a) => a.id === launchAgentId)?.name : null;
+    const title = pane.launch.type === "shell" ? t("common.shell") : (agentName ?? engineLabel(pane.launch.engineId));
     return {
       label: `${title} · ${workspace.name}`,
       element: () => document.querySelector<HTMLElement>(`[data-pane="${CSS.escape(pane.id)}"]`),
@@ -310,7 +323,16 @@ export function CodeView({ active, route }: { active: boolean; route: Extract<Ro
     typed: (paneId) => panes.patchRuntime(paneId, { fresh: false }),
     reopen: (workspace, pane) => panes.reopenHere(workspace, pane),
     letGo: (paneId) => panes.letGoCutOff(paneId),
+    startAgent: (workspace, pane) => setAgentLaunch({ workspace, pane }),
   });
+
+  const [quickLaunchAgent] = useAction(async (workspace: Workspace, agentId: string, engineId?: string) => {
+    const agent = agents.find((item) => item.id === agentId);
+    if (!agent) return;
+    const chosenEngine = engineId || agent.engine;
+    const res = await call("code.engine", { workspaceId: workspace.id, engineId: chosenEngine, agentId: agent.id });
+    panes.openAgentPane(workspace, res.ptyId, res.runId, { type: "engine", engineId: chosenEngine, agentId: agent.id });
+  }, t("code.startFailed"));
 
   // The tour's last step and Home's "Run a CLI": a new shell in that workspace with the CLI typed
   // into it, because the person clicked that CLI. It answers with the terminal's id.
@@ -447,6 +469,7 @@ export function CodeView({ active, route }: { active: boolean; route: Extract<Ro
           onRemove={async (picked) => (await removeWorkspaces(picked)) === true}
           onBranch={setBranchFor}
           onCopySetup={setCopySetupFor}
+          onStartAgent={agents.length > 0 ? (workspace) => setAgentLaunch({ workspace }) : undefined}
         />
 
         {!current ? (
@@ -495,6 +518,9 @@ export function CodeView({ active, route }: { active: boolean; route: Extract<Ro
                 </Button>
               )}
               <MicButton size="sm" target={toolbarMic.target} hint={t("code.dictate")} disabled={!layouts[current.id]} />
+              {agents.length > 0 && (
+                <Button size="sm" variant="ghost" icon={Bot} tip={t("code.startWithAgent")} onClick={() => setAgentLaunch({ workspace: current })} />
+              )}
               <span className="toolbar-sep" />
               <Button size="sm" variant="ghost" icon={Columns2} tip={t("code.splitRight")} kbd={shortcutKeys("code.splitRight")} onClick={() => panes.newTerminal(current, "row")} />
               <Button size="sm" variant="ghost" icon={Rows2} tip={t("code.splitDown")} kbd={shortcutKeys("code.splitDown")} onClick={() => panes.newTerminal(current, "col")} />
@@ -563,43 +589,78 @@ export function CodeView({ active, route }: { active: boolean; route: Extract<Ro
                             icon={SquareTerminal}
                             title={t("code.noPanes.title")}
                             actions={
-                              <>
-                                <Button variant="primary" icon={TerminalSquare} kbd={shortcutKeys("code.splitRight")} onClick={() => panes.openFirst(workspace, { type: "shell" })}>
-                                  {t("code.newTerminal")}
-                                </Button>
-                                {/* The CLIs found on this machine, one click each instead of a shell and typing. */}
-                                {engines
-                                  .filter((engine) => engine.available)
-                                  .map((engine) => {
-                                    const isAgy = launchKind(engine) === "agy";
-                                    return (
-                                      <span key={engine.id} className="hstack" style={{ gap: 4 }}>
+                              <div className="vstack" style={{ gap: 10, alignItems: "center" }}>
+                                <div className="hstack wrap" style={{ gap: 8, justifyContent: "center" }}>
+                                  <Button variant="primary" icon={TerminalSquare} kbd={shortcutKeys("code.splitRight")} onClick={() => panes.openFirst(workspace, { type: "shell" })}>
+                                    {t("code.newTerminal")}
+                                  </Button>
+                                  {/* The CLIs found on this machine, one click each instead of a shell and typing. */}
+                                  {engines
+                                    .filter((engine) => engine.available)
+                                    .map((engine) => {
+                                      const isAgy = launchKind(engine) === "agy";
+                                      return (
+                                        <span key={engine.id} className="hstack" style={{ gap: 4 }}>
+                                          <Button
+                                            icon={Play}
+                                            tip={agents.length > 0 ? `${t("code.startEngine", { engine: engine.label })} · ${t("code.rightClickAgent")}` : t("code.startEngine", { engine: engine.label })}
+                                            onContextMenu={
+                                              agents.length > 0
+                                                ? (event) => {
+                                                    event.preventDefault();
+                                                    setCliMenu({ workspace, engine, anchor: event.currentTarget });
+                                                  }
+                                                : undefined
+                                            }
+                                            onClick={() =>
+                                              panes.openFirst(workspace, {
+                                                type: "engine",
+                                                engineId: engine.id,
+                                                ...(isAgy && agyOrchChoice?.enabled ? { agyOrchestrator: agyOrchChoice } : {}),
+                                              })
+                                            }
+                                          >
+                                            {engine.label}
+                                          </Button>
+                                          {isAgy && (
+                                            <AgyOrchestratorPicker
+                                              variant="compact"
+                                              engine={engine}
+                                              value={agyOrchChoice}
+                                              onChange={setAgyOrchChoice}
+                                              testId="code-empty-agy-orch"
+                                            />
+                                          )}
+                                        </span>
+                                      );
+                                    })}
+                                </div>
+                                {agents.length > 0 && (
+                                  <div className="hstack wrap" style={{ gap: 8, justifyContent: "center" }} data-testid="code-empty-agents">
+                                    {agents
+                                      .filter((agent) => folderAllowed(workspace.path, agent.places))
+                                      .map((agent) => (
                                         <Button
-                                          icon={Play}
-                                          tip={t("code.startEngine", { engine: engine.label })}
-                                          onClick={() =>
-                                            panes.openFirst(workspace, {
-                                              type: "engine",
-                                              engineId: engine.id,
-                                              ...(isAgy && agyOrchChoice?.enabled ? { agyOrchestrator: agyOrchChoice } : {}),
-                                            })
-                                          }
+                                          key={agent.id}
+                                          tip={t("code.startAgentInWorkspace", { agent: agent.name })}
+                                          onClick={() => void quickLaunchAgent(workspace, agent.id)}
+                                          onContextMenu={(event) => {
+                                            event.preventDefault();
+                                            setAgentLaunch({ workspace, agent });
+                                          }}
                                         >
-                                          {engine.label}
+                                          <span className="hstack" style={{ gap: 6 }}>
+                                            <Avatar name={agent.name} />
+                                            <span>{agent.name}</span>
+                                          </span>
                                         </Button>
-                                        {isAgy && (
-                                          <AgyOrchestratorPicker
-                                            variant="compact"
-                                            engine={engine}
-                                            value={agyOrchChoice}
-                                            onChange={setAgyOrchChoice}
-                                            testId="code-empty-agy-orch"
-                                          />
-                                        )}
-                                      </span>
-                                    );
-                                  })}
-                              </>
+                                      ))}
+                                    <Button icon={Bot} variant="ghost" onClick={() => setAgentLaunch({ workspace })}>
+                                      {t("code.startWithAgent")}
+                                    </Button>
+                                  </div>
+                                )}
+                              </div>
                             }
                           >
                             {t("code.noPanes.body")}
@@ -614,11 +675,14 @@ export function CodeView({ active, route }: { active: boolean; route: Extract<Ro
                               const session = live.find((item) => item.ptyId === runtime[pane.id]?.ptyId);
                               // A launched CLI is its own run; a shell has one while a CLI typed into it is recorded.
                               const runId = runtime[pane.id]?.runId ?? session?.runId ?? null;
+                              const launchAgentId = pane.launch.type === "engine" ? pane.launch.agentId : undefined;
                               return (
                                 <PaneView
                                   key={pane.id}
                                   workspace={workspace}
                                   pane={pane}
+                                  agent={launchAgentId ? (agents.find((agent) => agent.id === launchAgentId) ?? null) : null}
+                                  hasAgents={agents.length > 0}
                                   runtime={runtime[pane.id]}
                                   runId={runId}
                                   program={session?.program ?? null}
@@ -653,6 +717,52 @@ export function CodeView({ active, route }: { active: boolean; route: Extract<Ro
       </div>
       {branchFor && <BranchDialog workspace={branchFor} onClose={() => setBranchFor(null)} onOpened={openedBranch} />}
       {copySetupFor && <CopySetupDialog workspace={copySetupFor} onClose={() => setCopySetupFor(null)} />}
+      {cliMenu && (
+        <Popover anchor={cliMenu.anchor} onClose={() => setCliMenu(null)}>
+          <Menu
+            onClose={() => setCliMenu(null)}
+            items={[
+              { heading: t("code.startAgentWithCli", { engine: cliMenu.engine.label }) },
+              ...agents
+                .filter((agent) => folderAllowed(cliMenu.workspace.path, agent.places))
+                .map((agent) => ({
+                  label: agent.name,
+                  icon: Bot,
+                  onSelect: () => void quickLaunchAgent(cliMenu.workspace, agent.id, cliMenu.engine.id),
+                })),
+              "sep",
+              {
+                label: t("code.chooseAgentOptions"),
+                icon: Bot,
+                onSelect: () => setAgentLaunch({ workspace: cliMenu.workspace, engineId: cliMenu.engine.id }),
+              },
+            ]}
+          />
+        </Popover>
+      )}
+      {agentLaunch && (
+        <AgentLaunchDialog
+          request={agentLaunch}
+          workspaces={workspaces}
+          agents={agents}
+          engines={engines}
+          live={live}
+          onClose={() => setAgentLaunch(null)}
+          onLaunched={(outcome) => {
+            setAgentLaunch(null);
+            const targetWs = workspaces.find((item) => item.id === outcome.workspaceId);
+            if (targetWs && !outcome.copy) {
+              focusWorkspace(targetWs);
+              panes.openAgentPane(targetWs, outcome.ptyId, outcome.runId, outcome.launch, {
+                replacePaneId: outcome.replacedPane?.id,
+                focus: true,
+              });
+            } else {
+              go({ view: "code", workspaceId: outcome.workspaceId, ptyId: outcome.ptyId });
+            }
+          }}
+        />
+      )}
     </div>
   );
 }

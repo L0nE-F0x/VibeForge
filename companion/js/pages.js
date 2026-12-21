@@ -6,7 +6,7 @@ import { refresh, showComputer } from "./api.js";
 import { computersPage, scanCancel, updateComputers } from "./computers.js";
 import { deskPage, updateDesk } from "./desk.js";
 import { el } from "./dom.js";
-import { homePage, pairPage, settingsPage } from "./home.js";
+import { homePage, pairPage, settingsPage, updateHome } from "./home.js";
 import { maestroPage, updateMaestro } from "./maestro.js";
 import { micCancel } from "./mic.js";
 import { TAB_VIEWS, tabBar } from "./nav.js";
@@ -82,7 +82,8 @@ export function update() {
     if (parts.pair) parts.pair.disabled = state.busy;
     return;
   }
-  if (state.view === "desk") updateDesk();
+  if (state.view === "home") updateHome();
+  else if (state.view === "desk") updateDesk();
   else if (state.view === "launch") updateLaunch();
   else if (state.view === "session") updateSession();
   else if (state.view === "maestro") updateMaestro();

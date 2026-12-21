@@ -1,5 +1,5 @@
 import path from "node:path";
-import { launchKind, validateLaunchConfig, type AgyOrchestratorConfig } from "../../shared/launch-options.js";
+import { resolveAgyOrchestratorLaunch, validateLaunchConfig, type AgyOrchestratorConfig } from "../../shared/launch-options.js";
 import { openBranchCheckout, readBranches, type BranchList } from "../branches.js";
 import { normalizeCopySetup } from "../copy-setup.js";
 import { isDirectory } from "../fsx.js";
@@ -413,6 +413,10 @@ export class WorkspaceDesk {
     if (!workspace) throw new Error("Open a workspace first.");
     if (!isDirectory(workspace.path)) throw new Error(`The workspace folder is gone: ${workspace.path}`);
     const agent = opts.agentId ? this.core.store.getAgent(opts.agentId) : null;
+    if (opts.agentId && !agent) throw new Error("That agent no longer exists.");
+    if (agent && !cwdAllowed(opts.copyOf?.of ?? workspace.path, agent.places)) {
+      throw new Error(`${agent.name} is not allowed in ${workspace.name}.`);
+    }
     const explicitOverride = Boolean(agent && opts.engineId && opts.engineId !== agent.engine);
     const chosenEngineId = opts.engineId || agent?.engine || "";
     const target = this.core.resolveLaunchTarget({
@@ -421,14 +425,14 @@ export class WorkspaceDesk {
       model: opts.model,
     });
     const engine = this.core.requireEngine(target.engineId, { model: target.model });
-    const agyOrchestrator =
-      opts.agyOrchestrator === null
-        ? null
-        : opts.agyOrchestrator !== undefined
-          ? opts.agyOrchestrator
-          : launchKind(engine.row) === "agy"
-            ? agent?.agyOrchestrator
-            : undefined;
+    const resolvedAgy = resolveAgyOrchestratorLaunch(engine.row, {
+      explicit: opts.agyOrchestrator,
+      agentOrch: agent?.agyOrchestrator,
+      model: target.model,
+      effort: opts.effort,
+    });
+    const agyOrchestrator = resolvedAgy.agyOrchestrator;
+    const effort = resolvedAgy.effort;
     const check = validateLaunchConfig(engine.row, {
       model: target.model,
       effort: opts.effort,
@@ -439,7 +443,12 @@ export class WorkspaceDesk {
     const prompt = opts.prompt?.trim() ?? "";
     const continueSession = opts.continueSession || Boolean(opts.continueRun);
     const named = opts.continueRun ? this.core.store.getRun(opts.continueRun) : null;
-    const earlier = continueSession && !named ? this.core.store.queryRuns({ origin: "code", workspaceId: workspace.id, limit: 50 }).filter((run) => run.engine === engine.row.id && run.status !== "running") : [];
+    const earlier =
+      continueSession && !named
+        ? this.core.store
+            .queryRuns({ origin: "code", workspaceId: workspace.id, limit: 50 })
+            .filter((run) => run.engine === engine.row.id && run.status !== "running" && (!agent || run.agentId === agent.id))
+        : [];
     // This pane's own last session first: with two of one CLI side by side, each picks up its own.
     const previous = named?.engine === engine.row.id ? named : (earlier.find((run) => opts.paneId && run.paneId === opts.paneId) ?? earlier[0] ?? null);
     const resume = continueSession
@@ -452,25 +461,35 @@ export class WorkspaceDesk {
           ? `${agent.name} (${engine.row.label})`
           : agent.name
       : engine.row.label;
+    const talk = this.core.store.readSettings().agentTalk;
+    const paneInst = agent
+      ? talk.on
+        ? {
+            instructions: talk.lead === engine.row.id ? this.paneInstructions(engine.row.id, opts.copyOf?.of ?? workspace.path).instructions : null,
+            allowVibeforge: true,
+          }
+        : { instructions: null, allowVibeforge: false }
+      : this.paneInstructions(engine.row.id, workspace.path);
+    const openingPrompt = prompt || (agent && !continueSession ? "Read this, then wait for my first instruction." : "");
     return this.core.launch({
       origin: "code",
       title: `${titleOwner} · ${workspace.name}`,
       engine,
       cwd: workspace.path,
       prompt,
-      promptText: agent ? this.core.preambleFor(agent, prompt, null, opts.copyOf ?? null) : prompt || null,
+      promptText: agent ? (continueSession && !prompt ? null : this.core.preambleFor(agent, openingPrompt, null, opts.copyOf ?? null)) : prompt || null,
       continueSession: Boolean(continueSession && resume.native),
       resumeArgs: resume.resumeArgs,
       workspaceId: workspace.id,
       agentId: agent?.id ?? null,
       continuedFrom: previous?.id ?? null,
       paneId: opts.paneId ?? null,
-      ...(agent ? { instructions: null, allowVibeforge: Boolean(this.core.store.readSettings().agentTalk.on) } : this.paneInstructions(engine.row.id, workspace.path)),
+      ...paneInst,
       orchestrated: opts.orchestrated,
       setupCommand: opts.setupCommand,
       setupNotes: opts.setupNotes,
       model: target.model,
-      effort: opts.effort,
+      effort,
       cliMode: opts.cliMode,
       agyOrchestrator,
       swarm: opts.swarm,

@@ -1,8 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
-import { launchKind, normalizeAgyOrchestrator, validateLaunchConfig, type AgyOrchestratorConfig } from "../../shared/launch-options.js";
+import { launchKind, normalizeAgyOrchestrator, normalizeEffort, resolveAgyOrchestratorLaunch, validateLaunchConfig, type AgyOrchestratorConfig } from "../../shared/launch-options.js";
 import { isDirectory } from "../fsx.js";
-import { cwdAllowed, isPathInside } from "../places.js";
+import { isPathInside } from "../places.js";
 import { plainPrompt } from "../preamble.js";
 import { RUN_FILES } from "../runs.js";
 import { runFilePaths } from "../run-storage.js";
@@ -61,7 +61,7 @@ export class ChatDesk {
   }): ChatView {
     const now = this.core.now().toISOString();
     const model = input.model?.trim() || undefined;
-    const effort = input.effort?.trim().toLowerCase() || undefined;
+    const effort = normalizeEffort(input.effort) || undefined;
     const cliMode = input.cliMode?.trim() || undefined;
     if (input.agentId) {
       const agent = this.core.store.getAgent(input.agentId);
@@ -71,15 +71,14 @@ export class ChatDesk {
       const explicitOverride = Boolean(input.engine?.trim() && input.engine.trim() !== agent.engine);
       const target = this.core.resolveLaunchTarget({ engineId: input.engine?.trim() || agent.engine, fromAgent: !explicitOverride, model });
       const engine = this.core.requireEngine(target.engineId, { model: target.model });
-      const agyOrchestrator =
-        input.agyOrchestrator === null
-          ? undefined
-          : input.agyOrchestrator !== undefined
-            ? normalizeAgyOrchestrator(input.agyOrchestrator)
-            : launchKind(engine.row) === "agy"
-              ? agent.agyOrchestrator
-              : undefined;
-      const check = validateLaunchConfig(engine.row, { model: target.model, effort, cliMode, agyOrchestrator: input.agyOrchestrator ?? (agyOrchestrator ?? null) });
+      const resolvedAgy = resolveAgyOrchestratorLaunch(engine.row, {
+        explicit: input.agyOrchestrator,
+        agentOrch: agent.agyOrchestrator,
+        model: target.model,
+        effort,
+      });
+      const agyOrchestrator = resolvedAgy.agyOrchestrator ?? undefined;
+      const check = validateLaunchConfig(engine.row, { model: target.model, effort, cliMode, agyOrchestrator: resolvedAgy.agyOrchestrator ?? null });
       if (!check.ok && (model || effort || cliMode || input.agyOrchestrator?.enabled)) throw new Error(check.reason);
       const chat: ChatRecord = {
         id: this.uniqueChatId(`${agent.id}-chat`),
@@ -103,8 +102,13 @@ export class ChatDesk {
     const target = this.core.resolveLaunchTarget({ engineId: input.engine, model });
     const engineId = target.engineId;
     const engine = this.core.requireEngine(engineId, { model: target.model });
-    const agyOrchestrator = launchKind(engine.row) === "agy" ? normalizeAgyOrchestrator(input.agyOrchestrator) : undefined;
-    const check = validateLaunchConfig(engine.row, { model: target.model, effort, cliMode, agyOrchestrator: input.agyOrchestrator });
+    const resolvedAgy = resolveAgyOrchestratorLaunch(engine.row, {
+      explicit: input.agyOrchestrator,
+      model: target.model,
+      effort,
+    });
+    const agyOrchestrator = resolvedAgy.agyOrchestrator ?? undefined;
+    const check = validateLaunchConfig(engine.row, { model: target.model, effort, cliMode, agyOrchestrator: resolvedAgy.agyOrchestrator });
     if (!check.ok) throw new Error(check.reason);
     const scratchRoot = path.join(this.core.options.dataRoot, "scratch");
     const id = this.uniqueChatId(input.prompt ? scratchName(input.prompt) : "chat", scratchRoot);
@@ -268,37 +272,6 @@ export class ChatDesk {
     return { ...launched, chatId: chat.id, started: true, note: null };
   }
 
-  /**
-   * Start this agent in a workspace, with its brief, or type `prompt` into the session it already
-   * has there. The workspace folder has to be one of the agent's allowed folders.
-   */
-  async launchAgent(workspaceId: string, agentId: string, prompt: string | null, size: TermSize = {}): Promise<SendResult> {
-    await this.core.settled;
-    const workspace = this.core.workspaceById(workspaceId);
-    if (!workspace) throw new Error("That workspace is gone.");
-    if (!isDirectory(workspace.path)) throw new Error(`The workspace folder is gone: ${workspace.path}`);
-    const agent = this.core.store.getAgent(agentId);
-    if (!agent) throw new Error("That agent no longer exists.");
-    if (!cwdAllowed(workspace.path, agent.places)) throw new Error(`${agent.name} is not allowed in ${workspace.name}.`);
-    const cwd = path.resolve(workspace.path);
-    const already = this.core.listLive().find((session) => {
-      if (session.agentId !== agent.id) return false;
-      return session.workspaceId === workspace.id || path.resolve(session.cwd) === cwd;
-    });
-    if (already) throw new Error(`${agent.name} is already running in ${workspace.name}.`);
-    let chat = this.core.store.listChats().find((item) => item.agentId === agent.id && path.resolve(item.cwd) === cwd) ?? null;
-    if (!chat) {
-      const created = this.createChat({ agentId });
-      const stored = this.core.store.getChat(created.id);
-      if (!stored) throw new Error("The chat was not saved.");
-      chat = path.resolve(stored.cwd) === cwd ? stored : { ...stored, cwd };
-      if (chat !== stored) this.core.store.writeChat(chat);
-    }
-    const text = prompt?.trim() ?? "";
-    if (text) return this.sendChat(chat.id, text, size);
-    return this.continueChat(chat.id, size);
-  }
-
   async stopChat(id: string): Promise<void> {
     const chat = this.core.store.getChat(id);
     const lastId = chat?.runIds[chat.runIds.length - 1];
@@ -314,7 +287,13 @@ export class ChatDesk {
     const explicitOverride = Boolean(agent && chat.engineOverride && chat.engine && chat.engine !== agent.engine);
     const target = this.core.resolveLaunchTarget({ engineId: explicitOverride ? chat.engine : (agent?.engine || chat.engine), fromAgent: Boolean(agent && !explicitOverride), model: chat.model });
     const engine = this.core.requireEngine(target.engineId, { model: target.model });
-    const agyOrchestrator = chat.agyOrchestrator ?? (launchKind(engine.row) === "agy" ? agent?.agyOrchestrator : undefined);
+    const resolvedAgy = resolveAgyOrchestratorLaunch(engine.row, {
+      explicit: chat.agyOrchestrator,
+      agentOrch: agent?.agyOrchestrator,
+      model: target.model,
+      effort: chat.effort,
+    });
+    const agyOrchestrator = resolvedAgy.agyOrchestrator ?? undefined;
     const check = validateLaunchConfig(engine.row, { model: target.model, effort: chat.effort, cliMode: chat.cliMode, agyOrchestrator });
     if (!check.ok) throw new Error(check.reason);
     const previous = opts.continueSession ? this.core.store.getRun(chat.runIds[chat.runIds.length - 1] ?? "") : null;
@@ -349,7 +328,7 @@ export class ChatDesk {
       chatId: chat.id,
       continuedFrom: previous?.id ?? null,
       model: target.model,
-      effort: chat.effort,
+      effort: resolvedAgy.effort || undefined,
       cliMode: chat.cliMode,
       agyOrchestrator,
       ...opts.size,

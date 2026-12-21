@@ -298,7 +298,11 @@ export const LEAD_COMMANDS = ["tell", "who", "task", "apply", "remember", "viby 
 export function instructionArgs(row: EngineRow, text: string, opts: { allowVibeforge?: boolean; codexOwn?: () => boolean; home?: string } = {}): string[] {
   const name = `${row.id} ${path.basename(row.bin)}`.toLowerCase();
   const codexOwn = opts.codexOwn ?? (() => codexHasInstructions(opts.home));
-  if (/\bclaude\b/.test(name)) return [...(opts.allowVibeforge ? ["--allowedTools", ...LEAD_COMMANDS.map((command) => `Bash(vibeforge ${command}:*)`)] : []), "--append-system-prompt", text];
+  if (/\bclaude\b/.test(name)) {
+    const allow = opts.allowVibeforge ? ["--allowedTools", ...LEAD_COMMANDS.map((command) => `Bash(vibeforge ${command}:*)`)] : [];
+    return text ? [...allow, "--append-system-prompt", text] : allow;
+  }
+  if (!text) return [];
   if (/\bgrok\b/.test(name)) return ["--rules", text];
   // -c takes TOML, and a JSON string is a TOML basic string.
   if (/\bcodex\b/.test(name) && !codexOwn()) return ["-c", `developer_instructions=${JSON.stringify(text)}`];

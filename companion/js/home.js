@@ -10,6 +10,7 @@ import { computerChip, severalComputers } from "./computers.js";
 import { codeField, confirmDialog, el, sheet } from "./dom.js";
 import { icon } from "./nav.js";
 import { followLink, setView, update } from "./pages.js";
+import { canScreen, openScreen } from "./screen.js";
 import { BUZZ_KEY, buzzShownOn, COMPUTER_KEY, computerLabel, computers, PLANS_KEY, parts, plansOpen, saveComputer, state, TEXT_KEY, TUCK_KEY, textLarge, tuckFinished } from "./state.js";
 import { t } from "./words.js";
 
@@ -169,6 +170,17 @@ function howSheet() {
 /** Full-screen centered Home landing screen shown before entering the 4-tab companion workspace. */
 export function homePage() {
   const how = howSheet();
+  parts.homeScreen = el(
+    "button",
+    {
+      class: "ghost home-action home-screen-btn",
+      type: "button",
+      hidden: !canScreen(),
+      onclick: () => openScreen(),
+    },
+    icon("monitor", 16),
+    el("span", {}, t("phone.screen.title")),
+  );
   return el(
     "section",
     { class: "home-landing" },
@@ -183,6 +195,7 @@ export function homePage() {
         "div",
         { class: "home-actions" },
         el("button", { class: "btn home-enter", type: "button", onclick: () => setView("desk") }, t("phone.homeEnter")),
+        parts.homeScreen,
         el(
           "button",
           { class: "ghost home-action", type: "button", onclick: () => setView("rambles") },
@@ -204,6 +217,10 @@ export function homePage() {
     ),
     how,
   );
+}
+
+export function updateHome() {
+  if (parts.homeScreen) parts.homeScreen.hidden = !canScreen();
 }
 
 /** Settings tab (fourth bottom navigation item): computer switcher, preferences, reload, forget, about. */

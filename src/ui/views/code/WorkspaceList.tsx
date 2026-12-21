@@ -1,4 +1,4 @@
-import { ArrowLeft, ArrowLeftRight, ArrowRight, ArrowUpDown, Bell, BellOff, Columns2, Copy, FileDiff, FolderOpen, FolderPlus, FolderTree, GitBranch, Laptop, Maximize2, MoreHorizontal, Pencil, Plus, Tag, Trash2, X } from "lucide-react";
+import { ArrowLeft, ArrowLeftRight, ArrowRight, ArrowUpDown, Bell, BellOff, Bot, Columns2, Copy, FileDiff, FolderOpen, FolderPlus, FolderTree, GitBranch, Laptop, Maximize2, MoreHorizontal, Pencil, Plus, Tag, Trash2, X } from "lucide-react";
 import { stripMarks } from "../../strip-marks.js";
 import { Fragment, useEffect, useRef, useState } from "react";
 import type { SyncShare, Workspace, WorkspaceCategory } from "../../../shared/api.js";
@@ -64,6 +64,7 @@ export function WorkspaceList({
   onRemove,
   onBranch,
   onCopySetup,
+  onStartAgent,
 }: {
   /** Code is on screen. Hidden, the list doesn't ask git for each workspace's state every 30 s. */
   active: boolean;
@@ -88,6 +89,8 @@ export function WorkspaceList({
   onBranch: (workspace: Workspace) => void;
   /** Edit what comes along when a copy of this workspace is made. */
   onCopySetup: (workspace: Workspace) => void;
+  /** Open the saved-agent launch dialog for this workspace. */
+  onStartAgent?: (workspace: Workspace) => void;
 }) {
   const t = useT();
   const { active: privacyOn } = usePrivacy();
@@ -381,6 +384,7 @@ export function WorkspaceList({
             : [];
     return [
       ...sideBySideEntries,
+      ...(onStartAgent ? [{ label: t("code.startWithAgent"), icon: Bot, onSelect: () => onStartAgent(workspace) }, "sep" as const] : []),
       { label: t("code.openFolder"), icon: FolderOpen, onSelect: () => void call("app.openPath", workspace.path) },
       { label: t("code.openBranch"), icon: GitBranch, onSelect: () => onBranch(workspace) },
       { label: t("code.copySetup"), icon: Copy, onSelect: () => onCopySetup(workspace) },

@@ -165,6 +165,7 @@ test("resume keeps a shell and its output across compact chats, skill assignment
   await app.go("Agents");
   await app.waitFor('document.querySelector(".agent-specialty")?.innerText.includes("Review keyboard access")', { what: "the agent's specialty" });
   await app.click({ name: /Arden/, within: ".list-scroll" });
+  await app.click({ name: "Chats", role: "tab", within: ".main" });
   await resize(app, 520, 580);
   await app.waitFor('!!document.querySelector(".chat-picker")', { what: "the compact chat menu" });
   const fits = 'document.querySelector(".stage").scrollWidth <= document.querySelector(".stage").clientWidth';

@@ -86,7 +86,7 @@ export function Switcher({ onClose }: { onClose: () => void }) {
         title: agent.name,
         kind: "switcher.agent",
         icon: Bot,
-        act: () => go({ view: "agents", agentId: agent.id, tab: "chats" }),
+        act: () => go({ view: "agents", agentId: agent.id, tab: "brief" }),
       })),
       ...(workspaces ?? []).map((workspace): Item => ({
         id: `workspace:${workspace.id}`,

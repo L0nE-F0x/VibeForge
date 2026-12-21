@@ -196,6 +196,7 @@ export function startCall(opts = {}) {
     ui,
   };
   line = mine;
+  state.callOpen = true;
   document.body.append(ui.root);
   paint();
   notifyCallListeners();
@@ -477,6 +478,7 @@ function end(why, quick) {
   mine.view = mine.view ? { ...mine.view, on: false } : null;
   paint();
   line = null;
+  state.callOpen = false;
   notifyCallListeners();
   window.setTimeout(() => mine.ui.root.remove(), quick ? 600 : ENDED_SHOWN_MS);
   update();
@@ -505,7 +507,7 @@ function callScreen() {
     {
       class: "ghost small-btn call-to-screen",
       type: "button",
-      hidden: !state.orch?.screen || !openScreenCb,
+      hidden: !(state.desk?.screen ?? state.orch?.screen) || !openScreenCb,
       onclick: () => {
         setCallDocked(true);
         openScreenCb?.();
@@ -576,7 +578,7 @@ function paint() {
   ui.root.setAttribute("aria-modal", mine.docked ? "false" : "true");
   ui.full.hidden = mine.docked;
   ui.dock.hidden = !mine.docked;
-  ui.toScreen.hidden = !state.orch?.screen || !openScreenCb;
+  ui.toScreen.hidden = !(state.desk?.screen ?? state.orch?.screen) || !openScreenCb;
   ui.heard.hidden = !view?.heard;
   ui.heard.replaceChildren(el("strong", {}, `${t("phone.call.you")}: `), view?.heard ?? "");
   ui.said.hidden = !view?.said;

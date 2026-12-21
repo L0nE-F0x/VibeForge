@@ -6,6 +6,27 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+## [4.2.0] - 2026-12-21
+
+A minor release unifying saved agents directly inside the **Code** panel, fixing Antigravity **Orchestrator mode** planner and executor effort selection at launch, and hardening Phone **Remote screen** with easier-to-find buttons.
+
+### Added
+
+- **Run saved agents right inside Code.** Every saved agent can now launch directly in a **Code** pane — gaining Zerg mode, agent-to-agent talk, tiling, side-by-side workspaces, Files & Browser dock, pre-launch options (CLI override, model, effort, mode, Antigravity Orchestrator, Swarm), review copies, and cut-off session recovery.
+  - **Code empty state:** direct one-click buttons for every saved agent allowed in the workspace (right-click for options), a **Start with agent…** button, and right-clicking any CLI button to start a saved agent on that CLI.
+  - **Everywhere in Code:** **Start with agent…** in the toolbar, workspace right-click/`⋯` menu, and fresh-shell hint bar.
+  - **Shared launch dialog:** choose an agent, workspace (including unadded agent folders), explicit folder-access consent for disallowed folders, already-running jump guard, **In place** or **New review copy**, optional opening message, and launch options.
+  - **Agents panel:** opens on **Brief** with a primary **Open in Code** button (plus **Jump to Code** when live). Live Code sessions appear at the top of **Runs** with one-click jumps to Code. Older agent chats remain readable on a trailing **Chats** tab only when an agent has existing chats.
+  - **Phone & Viby parity:** agents launched from the phone companion open in Code instead of a standalone chat, and Viby prefers `start` in Code for saved-agent project work.
+- **Easier-to-find Remote screen buttons on mobile.** Added a labeled **Remote screen** button on **Home**, a **Screen** chip button on **Desk**'s header, and a visible icon+label **Screen** button in **Viby**'s composer bar (driven immediately by `/api/desk`).
+
+### Fixed
+
+- **Antigravity Orchestrator planner & executor effort at launch.** Fixed `asPlan()` in Viby silently dropping `cliMode`, `plannerModel`, `plannerEffort`, `executorModel`, and `executorEffort`, added snake_case normalization in plan repair, applied generic `effort` to both roles on `agy-orchestrator`, stripped conflicting Via Lattea `--model`/`--effort` flags, matched `agy models` display labels during post-launch verification, raised verification timeout to 12 seconds with one retry, and surfaced explicit warnings when a CLI still reports a mismatched model or effort instead of silently falling back.
+- **Phone Remote screen connection hardening.** Added explicit handshake and first-frame timeouts, a clean reconnect flow with **Try again**, `GET /api/screen` probing on `1006` socket drops so locked/unpaired/off states report their exact reason instead of hanging on *"Connecting to screen…"*, 30-second ticket TTL, trimmed `Upgrade` header parsing, and clear logs for unavailable tickets and refused upgrades.
+- **Claude `allowVibeforge` flags for saved agents in Code.** Fixed `instructionArgs` and `ServiceCore.launch` dropping Claude Code's `--allowedTools` `Bash(vibeforge ...)` flags when launching a saved agent with agent talk enabled, and passed `leadNote` when running on the lead CLI.
+- **Folder permission enforcement and pane identity in Code.** Enforced `cwdAllowed` directly inside `WorkspaceDesk.startEngine`, carried `agentId` and launch options in saved pane layouts so pane headers show the agent's avatar and name and survive Restart/Continue, and added the empty-prompt fallback (`"Read this, then wait for my first instruction."`).
+
 ## [4.1.2] - 2026-12-21
 
 A patch release restoring the mobile companion PWA's full-screen centered **Home** landing screen and edge-to-edge fullscreen display mode.
@@ -2164,7 +2185,8 @@ curl -fsSL https://vibe-forge.net/install | bash
 
 The installer now installs the newest release rather than the latest commit.
 
-[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v4.1.2...HEAD
+[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v4.2.0...HEAD
+[4.2.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.2.0
 [4.1.2]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.1.2
 [4.1.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.1.1
 [4.1.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.1.0
