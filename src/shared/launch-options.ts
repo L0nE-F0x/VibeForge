@@ -52,6 +52,27 @@ export function launchKind(row: Pick<EngineRow, "id" | "bin">): LaunchKind | nul
   return null;
 }
 
+/** A CLI's pre-launch session configuration (shared across start, task, routine, and chat). */
+export interface SessionLaunchConfig {
+  engine?: string;
+  model?: string;
+  effort?: string;
+  cliMode?: string;
+  agyOrchestrator?: AgyOrchestratorConfig;
+}
+
+/** Supported execution/permission mode values passed before the first prompt. */
+export const CLI_MODES: Partial<Record<LaunchKind, readonly string[]>> = {
+  agy: ["auto", "accept-edits", "plan"],
+  claude: ["default", "acceptEdits", "plan", "dontAsk"],
+};
+
+/** Execution/permission modes accepted by `row`, or empty when VibeForge doesn't manage them. */
+export function cliModes(row: Pick<EngineRow, "id" | "bin">): readonly string[] {
+  const kind = launchKind(row);
+  return (kind && CLI_MODES[kind]) ?? [];
+}
+
 /** The effort levels a CLI takes, lowest first; empty when it has no effort option. */
 export function effortLevels(row: Pick<EngineRow, "id" | "bin">): readonly string[] {
   const kind = launchKind(row);
@@ -111,6 +132,26 @@ export const AGY_ORCHESTRATOR_FAMILIES: readonly AgyModelFamily[] = [
   { id: "claude-opus-5-5", label: "Claude Opus 5.5", efforts: ["low", "medium", "high"] },
   { id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5", efforts: ["low", "medium", "high"] },
 ];
+
+/** Whether a CLI row is pinned to an Antigravity Orchestrator entry model in its saved `args`. */
+export function isAgyOrchestratorRow(row: Pick<EngineRow, "id" | "bin"> & { args?: readonly string[] }): boolean {
+  return launchKind(row) === "agy" && AGY_NO_EFFORT.test(argsModel(row.args));
+}
+
+/** Remove saved `--model <x>`, `--model=<x>`, or `-m <x>` flags so an explicit launch override never emits duplicates. */
+export function stripArgsModel(args: readonly string[] | undefined): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < (args ?? []).length; i += 1) {
+    const arg = args![i];
+    if ((arg === "--model" || arg === "-m") && i + 1 < args!.length) {
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("--model=")) continue;
+    out.push(arg);
+  }
+  return out;
+}
 
 export const AGY_ORCHESTRATOR_DEFAULTS: { planner: AgyOrchestratorRole; executor: AgyOrchestratorRole } = {
   planner: { model: "gemini-4-neon", effort: "xhigh" },
@@ -344,10 +385,12 @@ export function plannerEfforts(row: Pick<EngineRow, "id" | "bin">, model: string
 }
 const CODEX_COMMON: readonly string[] = ["minimal", "low", "medium", "high", "xhigh"];
 
-/** A CLI a step can start, with its saved arguments and, for Codex, its own list of models. */
+/** A CLI a step can start, with its saved arguments and, for Codex/Antigravity, its model catalog. */
 export interface StartableCli extends Pick<EngineRow, "id" | "bin"> {
   args?: readonly string[];
   models?: readonly PlannerModel[];
+  /** Live or cached raw `agy models` IDs for Antigravity rows. */
+  agyModels?: readonly string[];
 }
 
 /** The model a CLI's own saved arguments name ("--model x", "-m x", Codex's `-c model="x"`); else "". */
@@ -477,30 +520,167 @@ export function effortForModel(row: Pick<EngineRow, "id" | "bin">, model: string
   return levels.includes(asked) ? asked : "";
 }
 
+export type LaunchValidationResult =
+  | { ok: true }
+  | { ok: false; issue: "engine" | "effort" | "prompt"; reason: string };
+
 /**
- * The options that start a CLI on `model` with `effort`. A model or an effort the CLI doesn't take
- * is left out, so a step that names one can never start it with an option it refuses. `args` are the
- * CLI's own saved ones, which these come after.
+ * Strictly validate a session's pre-launch configuration so invalid engine/model/effort/mode/role
+ * combinations fail loudly with a clear message instead of silently falling back.
+ */
+export function validateLaunchConfig(
+  cli: StartableCli & { label?: string },
+  opts: {
+    model?: string;
+    effort?: string;
+    cliMode?: string;
+    orchestratorMode?: boolean;
+    agyOrchestrator?: AgyOrchestratorConfig | null;
+    rawRoles?: { planner?: string; plannerEffort?: string; executor?: string; executorEffort?: string };
+    agyCatalog?: readonly string[];
+  },
+): LaunchValidationResult {
+  const name = cli.label || cli.id;
+  const kind = launchKind(cli);
+  const mode = (opts.cliMode ?? "").trim();
+  if (mode) {
+    const supported = cliModes(cli);
+    if (!supported.length) {
+      return { ok: false, issue: "prompt", reason: `${name} does not support a pre-launch mode option.` };
+    }
+    if (!supported.includes(mode)) {
+      return { ok: false, issue: "prompt", reason: `${name} does not support mode "${mode}". Choose one of: ${supported.join(", ")}.` };
+    }
+  }
+
+  const rawRoles = opts.rawRoles;
+  const hasRawRoles = Boolean(rawRoles && (rawRoles.planner || rawRoles.plannerEffort || rawRoles.executor || rawRoles.executorEffort));
+  const orch = opts.agyOrchestrator;
+  if ((orch?.enabled || hasRawRoles) && kind !== "agy") {
+    return { ok: false, issue: "engine", reason: `${name} does not support Antigravity Orchestrator planner/executor roles.` };
+  }
+
+  const model = cleanModel(opts.model);
+  const effort = (opts.effort ?? "").trim().toLowerCase();
+  const isOrch = isAgyOrchestratorRow(cli) || Boolean(opts.orchestratorMode);
+  const modelIsOrch = kind === "agy" && Boolean(model) && AGY_NO_EFFORT.test(model);
+
+  if (isOrch && model && !AGY_NO_EFFORT.test(model) && opts.agyOrchestrator !== null) {
+    return {
+      ok: false,
+      issue: "prompt",
+      reason: `${name} is an Orchestrator CLI and cannot use single model "${model}". Set plannerModel/executorModel instead, or pick plain agy.`,
+    };
+  }
+  if ((isOrch || modelIsOrch) && effort && !orch?.enabled) {
+    return {
+      ok: false,
+      issue: "effort",
+      reason: `${name} Orchestrator mode does not accept a standalone --effort "${effort}". Set plannerEffort and executorEffort instead.`,
+    };
+  }
+
+  if (orch?.enabled && kind === "agy") {
+    const catalog = parseAgyModelCatalog(opts.agyCatalog ?? cli.agyModels);
+    const byId = new Map(catalog.families.map((fam) => [fam.id, fam]));
+    const checkRole = (label: "planner" | "executor", role: AgyOrchestratorRole | undefined, rawEffort?: string): LaunchValidationResult | null => {
+      if (rawEffort && !FLAGS.agy.efforts.includes(rawEffort.trim().toLowerCase())) {
+        return { ok: false, issue: "effort", reason: `Invalid ${label} effort "${rawEffort}" for ${name}.` };
+      }
+      if (!role?.model) return null;
+      const base = cleanModel(role.model).replace(AGY_EFFORT_SUFFIX, "");
+      const fam = byId.get(base);
+      if (!fam) {
+        return {
+          ok: false,
+          issue: "prompt",
+          reason: `Unknown ${label} model "${role.model}" for Antigravity Orchestrator. Available: ${catalog.families.map((f) => f.id).join(", ")}.`,
+        };
+      }
+      const roleEffort = (role.effort ?? "").trim().toLowerCase();
+      if (roleEffort && !fam.efforts.includes(roleEffort)) {
+        return {
+          ok: false,
+          issue: "effort",
+          reason: `${fam.label} (${fam.id}) does not support ${label} effort "${roleEffort}". Supported: ${fam.efforts.join(", ")}.`,
+        };
+      }
+      return null;
+    };
+    const pErr = checkRole("planner", orch.planner, rawRoles?.plannerEffort);
+    if (pErr) return pErr;
+    const eErr = checkRole("executor", orch.executor, rawRoles?.executorEffort);
+    if (eErr) return eErr;
+    return { ok: true };
+  }
+
+  if (effort && !startEfforts(cli, model).includes(effort)) {
+    const allowed = startEfforts(cli, model);
+    return {
+      ok: false,
+      issue: "effort",
+      reason: allowed.length
+        ? `${name} does not support effort "${effort}"${model ? ` for ${model}` : ""}. Supported: ${allowed.join(", ")}.`
+        : `${name} does not support a reasoning effort flag${model ? ` for ${model}` : ""}.`,
+    };
+  }
+  return { ok: true };
+}
+
+/** Compact one-line summary of what pre-launch options a CLI accepts, for Viby's live list and `inspect settings`. */
+export function describeCliCapabilities(cli: StartableCli & { label: string }): string {
+  const kind = launchKind(cli);
+  const parts: string[] = [];
+  const modes = cliModes(cli);
+  if (isAgyOrchestratorRow(cli)) parts.push("orchestrator mode");
+  if (kind === "agy") {
+    const catalog = parseAgyModelCatalog(cli.agyModels);
+    const familyText = catalog.families.map((f) => `${f.id} (${f.efforts.join("/")})`).join(", ");
+    if (!isAgyOrchestratorRow(cli)) parts.push(`effort: ${effortLevels(cli).join(", ")}`);
+    parts.push(`orchestrator planner/executor models: ${familyText}`);
+    const entries = catalog.orchestratorModels.length ? catalog.orchestratorModels : ["gemini-pro-orchestrator-neon", "gemini-pro-orchestrator"];
+    parts.push(`entries: ${entries.join(", ")}`);
+  } else {
+    const efforts = cli.models?.length ? effortLevels(cli) : startEfforts(cli, "");
+    if (efforts.length) {
+      const listed = (cli.models ?? []).filter((item) => item.efforts?.length);
+      const byModel = listed.length ? `; by model: ${listed.map((item) => `${item.id}${item.current ? " (its own default)" : ""} up to ${item.efforts?.at(-1)}`).join(", ")}` : "";
+      parts.push(`effort: ${efforts.join(", ")}${byModel}`);
+    }
+  }
+  if (modes.length) parts.push(`modes: ${modes.join(", ")}`);
+  return parts.join("; ");
+}
+
+/**
+ * The options that start a CLI on `model` with `effort` and optional `cliMode`. A model or an effort
+ * the CLI doesn't take is left out, so a step that names one can never start it with an option it
+ * refuses. `args` are the CLI's own saved ones, which these come after.
  */
 export function launchOptionArgs(
   row: Pick<EngineRow, "id" | "bin"> & { args?: readonly string[] },
-  opts: { model?: string; effort?: string; agyOrchestrator?: AgyOrchestratorConfig | null },
+  opts: { model?: string; effort?: string; cliMode?: string; agyOrchestrator?: AgyOrchestratorConfig | null },
 ): string[] {
   const kind = launchKind(row);
   if (!kind) return [];
   const flags = FLAGS[kind];
+  const mode = (opts.cliMode ?? "").trim();
+  const modeArgs = mode && cliModes(row).includes(mode) ? (kind === "agy" ? ["--mode", mode] : kind === "claude" ? ["--permission-mode", mode] : []) : [];
   if (kind === "agy" && opts.agyOrchestrator?.enabled) {
     // Orchestrator mode sets effort per role inside `--settings`; never pass standalone `--effort`.
-    return flags.model(agyOrchestratorEntryModel(opts.agyOrchestrator));
+    return [...flags.model(agyOrchestratorEntryModel(opts.agyOrchestrator)), ...modeArgs];
   }
   const cleaned = cleanModel(opts.model);
   const asked = (opts.effort ?? "").trim().toLowerCase();
   const taken = flags.effort && flags.efforts.includes(asked) ? asked : "";
   if (kind === "agy") {
+    if (isAgyOrchestratorRow(row)) {
+      return [...(cleaned && AGY_NO_EFFORT.test(cleaned) ? flags.model(cleaned) : []), ...modeArgs];
+    }
     // An effort alone goes with the model the saved arguments name, which may have none or carry its own.
     const saved = cleaned ? "" : argsModel(row.args);
     const { model, effort } = agyModelEffort(cleaned || saved, taken);
-    return [...(model && model !== saved ? flags.model(model) : []), ...(flags.effort && effort ? flags.effort(effort) : [])];
+    return [...(model && model !== saved ? flags.model(model) : []), ...(flags.effort && effort ? flags.effort(effort) : []), ...modeArgs];
   }
-  return [...(cleaned ? flags.model(cleaned) : []), ...(flags.effort && taken ? flags.effort(taken) : [])];
+  return [...(cleaned ? flags.model(cleaned) : []), ...(flags.effort && taken ? flags.effort(taken) : []), ...modeArgs];
 }

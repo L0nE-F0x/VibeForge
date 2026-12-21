@@ -1,4 +1,5 @@
 import path from "node:path";
+import { launchKind, normalizeAgyOrchestrator, validateLaunchConfig } from "../../shared/launch-options.js";
 import { typedIn } from "../../shared/terminal-input.js";
 import { isPathInside } from "../places.js";
 import { matchProtectedPath } from "../protected-paths.js";
@@ -192,6 +193,11 @@ export class RoutineDesk {
       const folder = this.core.firstPlace(this.core.store.getAgent(input.agentId)?.places ?? []);
       if (folder && !insideGitRepo(folder)) throw new Error("A separate copy needs the agent's folder to be in a git repository.");
     }
+    const nextEngine = input.engine === undefined ? existing?.engine : input.engine?.trim() || undefined;
+    const nextModel = input.model === undefined ? existing?.model : input.model?.trim() || undefined;
+    const nextEffort = input.effort === undefined ? existing?.effort : input.effort?.trim().toLowerCase() || undefined;
+    const nextMode = input.cliMode === undefined ? existing?.cliMode : input.cliMode?.trim() || undefined;
+    const nextOrch = input.agyOrchestrator === undefined ? existing?.agyOrchestrator : normalizeAgyOrchestrator(input.agyOrchestrator);
     const routine: Routine = {
       id: existing?.id ?? this.core.freeId("routines", name, ".yaml", (id) => this.core.store.queryRuns({ routineId: id, limit: 1 }).length > 0),
       name,
@@ -207,6 +213,11 @@ export class RoutineDesk {
       lastMissedAt: existing?.lastMissedAt ?? null,
       skippedSlots: existing?.skippedSlots ?? null,
       shareCheckout: typeof input.shareCheckout === "boolean" ? input.shareCheckout : (existing?.shareCheckout ?? false),
+      ...(nextEngine ? { engine: nextEngine } : {}),
+      ...(nextModel ? { model: nextModel } : {}),
+      ...(nextEffort ? { effort: nextEffort } : {}),
+      ...(nextMode ? { cliMode: nextMode } : {}),
+      ...(nextOrch ? { agyOrchestrator: nextOrch } : {}),
     };
     return this.saveSchedule(routine, existing);
   }
@@ -664,8 +675,17 @@ export class RoutineDesk {
       workingCopy = { path: cwd, of: folder };
       if (prepared.created) made = prepared.copy;
     }
-    const target = this.core.resolveLaunchTarget({ engineId: agent.engine, fromAgent: true });
+    const explicitOverride = Boolean(routine.engine && routine.engine !== agent.engine);
+    const target = this.core.resolveLaunchTarget({ engineId: routine.engine || agent.engine, fromAgent: !explicitOverride, model: routine.model });
     const engine = this.core.requireEngine(target.engineId, { model: target.model });
+    const agyOrchestrator = routine.agyOrchestrator ?? (launchKind(engine.row) === "agy" ? agent.agyOrchestrator : undefined);
+    const check = validateLaunchConfig(engine.row, {
+      model: target.model,
+      effort: routine.effort,
+      cliMode: routine.cliMode,
+      agyOrchestrator,
+    });
+    if (!check.ok) throw new Error(check.reason);
     const promptText = this.core.preambleFor(agent, routine.prompt, null, workingCopy);
     // Deleted while its copy was made: it isn't started for nobody, and the copy made just now goes.
     if (!this.core.store.getRoutine(routine.id)) {
@@ -685,7 +705,10 @@ export class RoutineDesk {
         agentId: agent.id,
         routineId: routine.id,
         ...(workspace ? { workspaceId: workspace.id } : {}),
-        agyOrchestrator: agent.agyOrchestrator,
+        model: target.model,
+        effort: routine.effort,
+        cliMode: routine.cliMode,
+        agyOrchestrator,
         setupCommand,
         setupNotes,
         ...size,

@@ -8,6 +8,7 @@ import { PLAN_NAMES } from "../src/core/plans.js";
 import { alertWords } from "../src/shared/reminders.js";
 import type { DeskHost } from "../src/core/team-service.js";
 import { gitHead, snapshotGit } from "../src/core/vcs.js";
+import type { AppBrowser } from "./browser.js";
 import type { Dock } from "./dock.js";
 import type { MainContext } from "./main-context.js";
 import type { Notify } from "./notify.js";
@@ -29,6 +30,7 @@ export function deskHost(
   notify: Notify,
   extras?: {
     dock?: () => Dock;
+    browser?: () => AppBrowser;
     stats?: () => Stats;
     voice?: () => Voice;
     tray?: () => { readonly autostart: boolean; setAutostart(on: boolean): void; sync(): void };
@@ -103,6 +105,8 @@ export function deskHost(
       }
     },
     dockCommand: (command) => extras?.dock?.().command(command),
+    browserOpen: (url, opts) => extras?.browser?.().openUrl(url, opts),
+    browserCommand: (command) => extras?.browser?.().command(command),
     codeWorkbench: (event) => send("code-workbench", event),
     ...(extras?.openFolder ? { openFolder: extras.openFolder } : {}),
     ...(extras?.writeClipboard ? { writeClipboard: extras.writeClipboard } : {}),

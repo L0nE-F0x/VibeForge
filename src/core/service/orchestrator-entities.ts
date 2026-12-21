@@ -421,6 +421,11 @@ export async function carryOutRoutineStep(deps: EntityStepDeps, turn: Orchestrat
       enabled: opts.bool("enabled") ?? true,
       notify: opts.bool("notify") ?? true,
       shareCheckout: opts.bool("shareCheckout") ?? false,
+      ...(step.engineId ? { engine: step.engineId } : {}),
+      ...(step.model ? { model: step.model } : {}),
+      ...(step.effort ? { effort: step.effort } : {}),
+      ...(step.cliMode ? { cliMode: step.cliMode } : {}),
+      ...(step.agyOrchestrator ? { agyOrchestrator: step.agyOrchestrator } : {}),
     });
     step.target = saved.id;
     step.result = `Created routine ${saved.name} (${formatScheduleBrief(saved.schedule)}).`;
@@ -512,6 +517,11 @@ export async function carryOutTaskStep(deps: EntityStepDeps, turn: OrchestratorT
       workspaceId: step.workspaceId || null,
       isolated,
       shareCheckout,
+      ...(step.engineId ? { engine: step.engineId } : {}),
+      ...(step.model ? { model: step.model } : {}),
+      ...(step.effort ? { effort: step.effort } : {}),
+      ...(step.cliMode ? { cliMode: step.cliMode } : {}),
+      ...(step.agyOrchestrator ? { agyOrchestrator: step.agyOrchestrator } : {}),
     });
     step.target = saved.id;
     substitutePlannedId(turn.steps, plannedId(step.id), saved.id);
@@ -609,7 +619,12 @@ export async function carryOutChatStep(deps: EntityStepDeps, turn: OrchestratorT
   if (action === "create") {
     if (step.agentId?.startsWith(PLANNED_PREFIX)) throw new Error("That earlier step did not finish creating what this step needs.");
     const created = deps.chats.createChat({
-      ...(step.agentId ? { agentId: step.agentId } : { engine: step.engineId }),
+      ...(step.agentId ? { agentId: step.agentId } : {}),
+      ...(step.engineId ? { engine: step.engineId } : {}),
+      ...(step.model ? { model: step.model } : {}),
+      ...(step.effort ? { effort: step.effort } : {}),
+      ...(step.cliMode ? { cliMode: step.cliMode } : {}),
+      ...(step.agyOrchestrator ? { agyOrchestrator: step.agyOrchestrator } : {}),
       ...(step.prompt.trim() ? { prompt: step.prompt.trim() } : {}),
     });
     if (step.name?.trim()) deps.chats.renameChat(created.id, step.name.trim());
@@ -806,14 +821,30 @@ export async function carryOutWorkbenchStep(deps: EntityStepDeps, step: Orchestr
     return;
   }
   if (action.op === "browser-open") {
-    deps.workspaces.updateWorkspace(step.workspaceId, { dockUrl: action.url });
-    deps.core.options.host.show?.({ view: "code", workspaceId: step.workspaceId }, !deps.hasCall());
-    deps.core.options.host.codeWorkbench?.({ kind: "browser-open", workspaceId: step.workspaceId, url: action.url });
-    step.result = action.url;
+    if (action.target === "dock") {
+      deps.workspaces.updateWorkspace(step.workspaceId, { dockUrl: action.url });
+      deps.core.options.host.show?.({ view: "code", workspaceId: step.workspaceId }, !deps.hasCall());
+      deps.core.options.host.codeWorkbench?.({ kind: "browser-open", workspaceId: step.workspaceId, url: action.url });
+      step.result = action.url;
+      return;
+    }
+    if (action.url) {
+      deps.core.options.host.browserOpen?.(action.url, action.newTab ? { newTab: true } : undefined);
+    }
+    deps.core.options.host.show?.({ view: "browser" }, !deps.hasCall());
+    step.result = action.url || "Opened Browser.";
     return;
   }
   if (action.op === "browser-cmd") {
-    deps.core.options.host.dockCommand?.(action.command);
+    if (action.target === "dock") {
+      if (action.command === "back" || action.command === "forward" || action.command === "reload" || action.command === "stop") {
+        deps.core.options.host.dockCommand?.(action.command);
+      }
+    } else if (deps.core.options.host.browserCommand) {
+      deps.core.options.host.browserCommand(action.command);
+    } else if (action.command === "back" || action.command === "forward" || action.command === "reload" || action.command === "stop") {
+      deps.core.options.host.dockCommand?.(action.command);
+    }
     step.result = `Browser: ${action.command}.`;
     return;
   }
@@ -1049,6 +1080,11 @@ export async function carryOutSettingsStep(deps: EntityStepDeps, step: Orchestra
 
   if (action.op === "rail") {
     const currentRail = deps.core.getSettings().rail;
+    if (action.mode === "position" && action.position) {
+      deps.core.saveSettings({ rail: { ...currentRail, position: action.position } });
+      step.result = `Updated ${action.summary}.`;
+      return;
+    }
     let order = [...currentRail.order];
     let hidden = [...currentRail.hidden];
     if (action.mode === "hide") {
@@ -1060,7 +1096,7 @@ export async function carryOutSettingsStep(deps: EntityStepDeps, step: Orchestra
       const mentioned = new Set(action.views);
       order = [...action.views, ...order.filter((v) => !mentioned.has(v))];
     }
-    deps.core.saveSettings({ rail: { order, hidden } });
+    deps.core.saveSettings({ rail: { order, hidden, position: currentRail.position } });
     step.result = `Updated ${action.summary}.`;
     return;
   }

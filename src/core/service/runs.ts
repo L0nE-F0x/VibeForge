@@ -186,6 +186,7 @@ export class RunDesk {
       routineId: run.routineId,
       workspaceId: run.workspaceId,
       continuedFrom: run.id,
+      cliMode: run.cliMode,
       agyOrchestrator: run.agyOrchestrator ?? agent?.agyOrchestrator,
       ...size,
     });

@@ -208,7 +208,7 @@ export function useCallControl(): (method: CallControl) => void {
  * press Call; in Viby's own tab (where the bar has nothing to add) it starts the call; on a call it
  * hangs up and shows how loud you are.
  */
-export function VibyRailButton({ inVibyTab, onOpen }: { inVibyTab: boolean; onOpen: () => void }) {
+export function VibyRailButton({ inVibyTab, onOpen, position = "left" }: { inVibyTab: boolean; onOpen: () => void; position?: "left" | "top" }) {
   const t = useT();
   const current = useCall();
   const toggle = useCallToggle();
@@ -226,7 +226,7 @@ export function VibyRailButton({ inVibyTab, onOpen }: { inVibyTab: boolean; onOp
       className={`rail-btn viby-btn${current.on ? " on" : ""}`}
       aria-pressed={current.on}
       aria-label={current.on ? t("call.hangUp") : inVibyTab ? t("call.start") : t("viby.railTip")}
-      {...tipProps(tip, { kbd, side: "right" })}
+      {...tipProps(tip, { kbd, side: position === "top" ? "bottom" : "right" })}
       onClick={opens ? onOpen : toggle}
     >
       <LiveVibySprite mood={callMood(current)} size={19} active={current.on} />

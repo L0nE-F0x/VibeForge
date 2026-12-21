@@ -21,6 +21,7 @@ export type Route =
   | { view: "runs"; runId?: string; filter?: RunFilter }
   | { view: "orchestrator"; copyId?: string }
   | { view: "remote"; machineId?: string }
+  | { view: "browser" }
   | { view: "settings"; section?: string };
 
 export type RunFilter = "review" | "all" | "live";
@@ -55,7 +56,7 @@ export function overviewOf(route: Route): Route {
   return (route.view === "runs" && route.filter ? { view: "runs", filter: route.filter } : { view: route.view }) as Route;
 }
 
-const VIEWS: ViewName[] = ["home", "agents", "code", "chat", "tasks", "routines", "skills", "runs", "orchestrator", "remote", "settings"];
+const VIEWS: ViewName[] = ["home", "agents", "code", "chat", "tasks", "routines", "skills", "runs", "orchestrator", "remote", "browser", "settings"];
 const NAV_KEY = "vf.nav";
 const LAST_VERSION_KEY = "vf.lastVersion";
 
@@ -271,8 +272,12 @@ function subscribeLayers(listener: () => void): () => void {
   return () => layerListeners.delete(listener);
 }
 
-/** The dock says where its live page is, or null while it has none on screen. */
-export function setDockArea(area: Box | null): void {
+let dockAreaOwner: "dock" | "browser" = "dock";
+
+/** The dock or dedicated browser says where its live page is, or null while it has none on screen. */
+export function setDockArea(area: Box | null, owner: "dock" | "browser" = "dock"): void {
+  if (area === null && dockArea !== null && dockAreaOwner !== owner) return;
+  if (area !== null) dockAreaOwner = owner;
   if (sameBox(dockArea, area)) return;
   dockArea = area;
   layersChanged();

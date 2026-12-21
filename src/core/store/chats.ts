@@ -7,7 +7,7 @@ import type { ChatRecord } from "../types.js";
 import { carryUnknown, type Shape } from "./carry.js";
 import { str, strList, strOrNull } from "./fields.js";
 
-const CHAT_SHAPE: Shape = { id: true, title: true, agentId: true, engine: true, agyOrchestrator: true, cwd: true, runIds: true, createdAt: true, updatedAt: true };
+const CHAT_SHAPE: Shape = { id: true, title: true, agentId: true, engine: true, engineOverride: true, model: true, effort: true, cliMode: true, agyOrchestrator: true, cwd: true, runIds: true, createdAt: true, updatedAt: true };
 
 function normalizeChat(value: unknown): ChatRecord | null {
   if (!value || typeof value !== "object") return null;
@@ -17,12 +17,19 @@ function normalizeChat(value: unknown): ChatRecord | null {
   const runIds = strList(record.runIds);
   const legacy = strOrNull(record.runId);
   if (legacy && !runIds.includes(legacy)) runIds.push(legacy);
+  const model = str(record.model).trim();
+  const effort = str(record.effort).trim().toLowerCase();
+  const cliMode = str(record.cliMode).trim();
   const agyOrchestrator = normalizeAgyOrchestrator(record.agyOrchestrator);
   return {
     id,
     title: str(record.title) || "Chat",
     agentId: strOrNull(record.agentId),
     engine: str(record.engine),
+    ...(record.engineOverride === true ? { engineOverride: true } : {}),
+    ...(model ? { model } : {}),
+    ...(effort ? { effort } : {}),
+    ...(cliMode ? { cliMode } : {}),
     ...(agyOrchestrator ? { agyOrchestrator } : {}),
     cwd: str(record.cwd),
     runIds,

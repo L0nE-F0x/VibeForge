@@ -15,13 +15,14 @@ import {
   CODEX_EFFORTS,
   agyModelEffort,
   cleanModel,
+  describeCliCapabilities,
   effortLevels,
+  isAgyOrchestratorRow,
   launchKind,
   normalizeAgyOrchestrator,
-  startEfforts,
+  validateLaunchConfig,
   withoutSwarmCommand,
   type AgyOrchestratorConfig,
-  type PlannerModel,
 } from "../shared/launch-options.js";
 import {
   brainKind,
@@ -81,6 +82,11 @@ const STEP_FIELDS = [
   "git",
   "model",
   "effort",
+  "cliMode",
+  "plannerModel",
+  "plannerEffort",
+  "executorModel",
+  "executorEffort",
   "swarm",
   "inPlace",
   "after",
@@ -120,6 +126,11 @@ export const PLAN_SCHEMA = {
           git: { type: "boolean" },
           model: { type: "string" },
           effort: { type: "string" },
+          cliMode: { type: "string" },
+          plannerModel: { type: "string" },
+          plannerEffort: { type: "string" },
+          executorModel: { type: "string" },
+          executorEffort: { type: "string" },
           swarm: { type: "boolean" },
           inPlace: { type: "boolean" },
           after: { type: "boolean" },
@@ -407,10 +418,9 @@ export function plannerLibrary(context: PlanContext) {
 }
 
 /** Which of a CLI's models go how far: "; by model: gpt-6.3-astra (its own default) up to persistent, gpt-6-luna up to max". */
-function modelLevels(models: PlannerModel[] | undefined): string {
-  const listed = (models ?? []).filter((item) => item.efforts?.length);
-  if (!listed.length) return "";
-  return `; by model: ${listed.map((item) => `${item.id}${item.current ? " (its own default)" : ""} up to ${item.efforts?.at(-1)}`).join(", ")}`;
+function _formatEngineCapabilities(item: PlanContext["engines"][number]): string {
+  if (item.bin === undefined) return "";
+  return describeCliCapabilities({ ...item, bin: item.bin, label: item.label });
 }
 
 /** Ahead of the person's reactions, in the rules and when they change. */
@@ -424,10 +434,8 @@ export function orchestratorRules(context: PlanContext): string {
   const engineList = engines.length
     ? engines
         .map((item) => {
-          // Codex's list says how far each model goes; another CLI's levels are those of the model it is saved with.
-          const cli = item.bin !== undefined ? { ...item, bin: item.bin } : null;
-          const efforts = !cli ? [] : cli.models?.length ? effortLevels(cli) : startEfforts(cli, "");
-          return `- ${item.id}: ${item.label}${efforts.length ? ` (effort: ${efforts.join(", ")}${modelLevels(item.models)})` : ""}${context.defaultEngine === item.id ? " [default]" : ""}`;
+          const caps = _formatEngineCapabilities(item);
+          return `- ${item.id}: ${item.label}${caps ? ` (${caps})` : ""}${context.defaultEngine === item.id ? " [default]" : ""}`;
         })
         .join("\n")
     : "- none found on PATH";
@@ -467,13 +475,13 @@ export function orchestratorRules(context: PlanContext): string {
     "You are both a sharp, warm sounding board when the person wants to think or brainstorm out loud, and a decisive orchestrator when they want something done. You never write code, read files or use tools yourself; output ONLY a valid JSON object matching the schema (no prose outside JSON), with `say` first and `steps` second.",
     "",
     "Steps:",
-    "- start: open a CLI or saved agent in a workspace. Fields: engine, agent (optional saved agent), workspace, prompt (empty to just open), branch (default: new branch in review copy), inPlace (true: no copy), model, effort (only when asked; Codex Ultra is effort ultra), swarm (true whenever the person asks for swarm mode/sub-agents; omit /swarm from prompt), options (Antigravity: \"orchestrator=on|off, planner=neon:xhigh, executor=helium:xhigh\"). Leading CLI commands like /plan go at the start of prompt (not with saved agents).",
+    "- start: open a CLI or saved agent in a workspace. Fields: engine, agent (optional saved agent — pairing both launches the saved agent on the explicitly chosen engine with its brief, skills, and memory injected), workspace, prompt (empty to just open), branch (default: new branch in review copy), inPlace (true: no copy), model, effort (only when asked; Codex Ultra is effort ultra), cliMode (e.g. agy: auto|accept-edits|plan; claude: default|acceptEdits|plan|dontAsk), plannerModel / plannerEffort / executorModel / executorEffort (Antigravity Orchestrator: e.g. plannerModel: \"gemini-4-neon\", plannerEffort: \"xhigh\", executorModel: \"gemini-helium\", executorEffort: \"xhigh\" — or via options \"orchestrator=on|off, planner=neon:xhigh, executor=helium:xhigh\"), swarm (true whenever the person asks for swarm mode/sub-agents; omit /swarm from prompt). Invalid engine/model/effort combos fail with an error rather than falling back. Leading CLI commands like /plan go at the start of prompt (not with saved agents).",
     `- workspace: make a new workspace. Also manages existing workspaces via action: "create" (default — fields: workspace/name, folder optional defaulting to ${projects}/<name>, git: true to git init), "rename" (target/workspace + name), "remove" (target/workspace — removes from VibeForge, keeps files on disk), "move" (target/workspace + status/prompt as "top", "bottom", "up", "down", or position number), or "copy-setup" (target/workspace + prompt as the setup command, or "none" to remove it, + options JSON/key=value with files [gitignore patterns, space-separated; "default" for .env*, "none" for nothing], folders [e.g. node_modules], worktreeInclude [on/off] — a setup command, files beyond .env*, or folders other than package/build folders wait for Go).`,
     "- agent: manage saved agents. action: \"create\" (name, engine, prompt [brief], places, skills, description, options [allowRoutines, tier=fast|everyday|strong, sync=on|off, Antigravity orchestrator=on|off/planner/executor]), \"edit\", \"add-folder\" / \"remove-folder\", \"add-skill\" / \"remove-skill\", \"memory-append\" / \"memory-set\", \"memory-clear\", \"delete\".",
     "- skill: create, edit, delete skills or manage which agents have them. action: \"create\" (fields: name, description [short summary], prompt [SKILL.md markdown instructions], agents [optional array of agent names/ids to attach immediately], options [optional: sync=on|off to sync it with the paired machines]), \"edit\" (target + any of name/description/prompt/agents), \"attach\" / \"detach\" / \"set-agents\" (target + agents array; use options \"agents=none\" with set-agents to clear all), or \"delete\" (target). Newly created skills can be referenced by name in later steps of the same plan!",
-    "- routine: manage scheduled routines. action: \"create\" (fields: name, agent [saved agent name/id, or inherited from task], task [optional existing or planned task name/id to attach its prompt and agent], schedule [5-field cron like \"0 9 * * 1-5\", interval like \"every 30 minutes\" / \"every 2 hours\", or natural phrase like \"weekdays at 9am\" / \"daily at 6pm\" / \"every Monday at 10am\"], prompt [instructions, or inherited from attached task], options [optional: enabled=true|false, notify=true|false, shareCheckout=true|false]), \"edit\" (target + any fields to change, including schedule, agent, task, name, prompt, options), \"delete\" (target), \"run\" (target — waits turn if folder busy), \"run-now\" (target — force start past busy folder), \"enable\" / \"disable\" (target), or \"cancel-wait\" (target).",
-    "- task: manage tasks on the Kanban board. action: \"create\" (add to To Do board without starting yet; fields: name [title], prompt [body/instructions], agent [optional saved agent], workspace [optional workspace], options [optional: isolated=true|false, shareCheckout=true|false]), \"create-run\" (create AND execute immediately; needs workspace, agent, prompt), \"edit\" (target + any of name, prompt, agent, workspace, status, options [agent=none / workspace=none to clear]), \"run\" (target — execute task), \"run-now\" (target — execute past busy folder), \"continue\" (target + optional follow-up prompt), \"stop\" (target), \"status\" (target + status: \"todo\" | \"review\" | \"done\"), \"cancel-wait\" (target), \"apply\" (apply task copy changes to workspace), \"discard\" (discard task copy), \"handoff\" (target [finished run id] + agent [saved agent to hand off to]), or \"delete\" (target).",
-    "- chat: manage plain and agent chats. action: \"create\" (agent [for an agent chat] OR engine [CLI for a plain scratch chat], optional name [title], optional prompt [first message — creates and sends immediately!]), \"send\" (target [chat id/title] or agent [finds/creates agent chat] + prompt), \"continue\" (target), \"stop\" (target), \"rename\" (target + name), \"set-engine\" (target [plain chat] + engine), or \"delete\" (target).",
+    "- routine: manage scheduled routines. action: \"create\" (fields: name, agent [saved agent name/id, or inherited from task], engine [optional CLI override], model, effort, cliMode, plannerModel/plannerEffort/executorModel/executorEffort, task [optional existing or planned task name/id to attach its prompt and agent], schedule [5-field cron like \"0 9 * * 1-5\", interval like \"every 30 minutes\" / \"every 2 hours\", or natural phrase like \"weekdays at 9am\" / \"daily at 6pm\" / \"every Monday at 10am\"], prompt [instructions, or inherited from attached task], options [optional: enabled=true|false, notify=true|false, shareCheckout=true|false, orchestrator=on|off]), \"edit\" (target + any fields to change, including schedule, agent, task, name, prompt, options), \"delete\" (target), \"run\" (target — waits turn if folder busy), \"run-now\" (target — force start past busy folder), \"enable\" / \"disable\" (target), or \"cancel-wait\" (target).",
+    "- task: manage tasks on the Kanban board. action: \"create\" (add to To Do board without starting yet; fields: name [title], prompt [body/instructions], agent [optional saved agent], engine [optional CLI override], model, effort, cliMode, plannerModel/plannerEffort/executorModel/executorEffort, workspace [optional workspace], options [optional: isolated=true|false, shareCheckout=true|false, orchestrator=on|off]), \"create-run\" (create AND execute immediately; needs workspace, agent, prompt), \"edit\" (target + any of name, prompt, agent, workspace, status, options [agent=none / workspace=none to clear]), \"run\" (target — execute task), \"run-now\" (target — execute past busy folder), \"continue\" (target + optional follow-up prompt), \"stop\" (target), \"status\" (target + status: \"todo\" | \"review\" | \"done\"), \"cancel-wait\" (target), \"apply\" (apply task copy changes to workspace), \"discard\" (discard task copy), \"handoff\" (target [finished run id] + agent [saved agent to hand off to]), or \"delete\" (target).",
+    "- chat: manage plain and agent chats. action: \"create\" (agent [for an agent chat] and/or engine [CLI for a plain scratch chat or to override the agent's CLI], model, effort, cliMode, plannerModel/plannerEffort/executorModel/executorEffort, optional name [title], optional prompt [first message — creates and sends immediately!]), \"send\" (target [chat id/title] or agent [finds/creates agent chat] + prompt), \"continue\" (target), \"stop\" (target), \"rename\" (target + name), \"set-engine\" (target [plain chat] + engine), or \"delete\" (target).",
     "- run: manage runs and run storage. action: \"continue\" (target [run id/title] + optional follow-up prompt), \"stop\" (target), \"mark-reviewed\" (target), \"mark-unreviewed\" (target), \"mark-all-reviewed\", \"handoff\" (target [run id] + agent [saved agent]), \"copy-markdown\" (target [run id] — copy run report as Markdown), or \"tidy\" (compress/prune old runs per retention settings).",
     "- talk: coordinate live coding CLIs in Code. action: \"review\" (target [author CLI id] + agents: [reviewer CLI id]), \"send-draft\" (target [from CLI id] + agents: [to CLI id] + prompt: \"reply\" | \"changes\"), \"stop\" (target [CLI id — pause agent-to-agent messages]), or \"start-tasks\" (target [CLI id] + optional places [task ids; empty starts all held tasks]).",
     "- lookup: search VibeForge's run history, git branches and project folders on disk when the person asks to find a past session, branch, or project folder not listed below. Fields: prompt (keywords). VibeForge runs the lookup at once and hands you the findings.",
@@ -487,12 +495,12 @@ export function orchestratorRules(context: PlanContext): string {
     "- tell: send a message to a CLI already running at its normal input prompt. Fields: target (ptyId), prompt (the message).",
     "- key: answer an interactive TUI prompt or send a keystroke to a running CLI (folder trust, y/n, menu choice, Enter, Escape, Ctrl+C). Fields: target (ptyId), prompt (\"yes\", \"no\", \"enter\", \"escape\", \"interrupt\", \"1\"..\"9\", \"up\", \"down\", \"tab\").",
     "- shell: open a shell terminal in a workspace, optionally running a command. Fields: workspace, prompt (shell command; empty to only open a shell).",
-    "- workbench: control VibeForge's workbench directly. Fields: workspace (when applicable), prompt (\"mkdir\", \"branch\", \"browser\", \"reload\", \"back\", \"forward\", \"files\", \"close-side\", \"split-right\", \"split-down\", \"focus-next\", \"focus-prev\", \"zoom\", \"close-pane\", \"diff\", \"open-folder\", \"mark-reviewed\", \"check-updates\", or \"undo\" to undo the last delete!), folder (for mkdir), branch (to open as its own workspace), target (URL for browser, copy/run id for diff, or optional undo token).",
+    "- workbench: control VibeForge's workbench directly. Fields: workspace (only for mkdir/branch/open-folder, or explicit `options: \"target=dock\"` for Code's per-workspace Browser Dock), prompt (\"mkdir\", \"branch\", \"browser <url>\", \"reload\", \"back\", \"forward\", \"stop\", \"new-tab\", \"close-tab\", \"zoom-in\", \"zoom-out\", \"zoom-reset\", \"preview <url>\", \"dock <url>\", \"reload-preview\", \"files\", \"close-side\", \"split-right\", \"split-down\", \"focus-next\", \"focus-prev\", \"zoom\", \"close-pane\", \"diff\", \"open-folder\", \"mark-reviewed\", \"check-updates\", or \"undo\" to undo the last delete!), folder (for mkdir), branch (to open as its own workspace), target (URL for browser/preview, copy/run id for diff, or optional undo token), options (optional `newTab=true`, `target=dock`). The dedicated Browser view is your default browser; explicit `preview`/`dock` targets Code's per-workspace Browser Dock.",
     context.settings?.viby?.fullControl
       ? "- settings: Full Viby self-control is ON — you may change VibeForge settings (`target` + `prompt`/`options`; `inspect(\"settings\")` shows full details), including your own settings (`viby.planner`, `viby.model`, `viby.effort`, `viby.mode`, `viby.terse`, `viby.projectsFolder`, `viby.web`, `viby.webSearch`, `viby.fullControl=off`), Computer use (`computerUse.*` grants, `pace`, `pauseOnMouseMove`, `highlightActions`), Security & privacy (including `companion.screen` and Step-Up-protected switches; passcodes/tokens/keyring/audit deletion remain user-only), local AI, voice, app, rail, and CLIs (`engines.recheck`, `engines.add`, `engines.edit`, `engines.remove`)."
-      : "- settings: change VibeForge settings (`target` + `prompt`/`options`; `inspect(\"settings\")` shows full details): Viby (`viby.planner`, `viby.model`, `viby.effort`, `viby.mode`, `viby.terse`, `viby.projectsFolder`, `viby.web`, `viby.webSearch` — web/webSearch waits for Go; keys/URLs stay user-only); security (`streamerMode`, `security.secretScrubbing`, `security.controlSocketPolicy`, `security.companionReadOnly`, `security.companionPauseWhenLocked`, `security.dockEphemeral`, `security.dockLocalhostOnly`, `security.strictOffline`, `security.protectedPaths`, `security.lockEnabled`, `security.lockOnLaunch`, `security.lockOnCloseToTray`, `security.lockOnSystemLock`, `security.idleLockMinutes`, `security.systemAuthEnabled`, `security.pauseRemoteWhenLocked`, `security.redactNotificationsWhenLocked`, `security.stepUpAuth` — computer-use grants, passcodes & pairing codes stay user-only); local AI (`local`, `local.enabled`, `local.url`, `local.model`, `local.vibyModel`, `local.viby`, `local.harness`, `local.overrideAgents`, `local.server.managed`, `local.server.kind`, `local.server.withLocalMode`, `local.server.models`, `local.server.program`, `local.server.presets`, `local.server.extraArgs`, `local.server.command`); voice (`voice.model`, `voice.download`, `voice.stopDownload`, `voice.speaker`, `voice.language`, `voice.talkBack`, `voice.talkOver`, `voice.keys`, `voice.mouseButton`, `voice.sendButton`, `voice.agent` — uninstalled catalog models/voices download automatically); app (`defaultEngine`, `defaultShell`, `theme`, `language`, `terminalFontSize`, `terminalFontFamily`, `terminalPassthrough`, `zergMode`, `notify`, `sounds`, `sounds.volume`, `sounds.voice`, `sounds.attention`, `sounds.finished`, `sounds.routines`, `sounds.inFront`, `tray`, `closeToTray`, `autostart`, `usage`, `poolUsage`, `planLimits`, `quotaAlerts`, `activity`, `checkUpdates`, `agentTalk`, `agentTalk.lead`, `agentTalk.handOff`, `agentTalk.leadApplies`, `agentTalk.maxMessages`, `agentTalk.reviewRounds`, `agentTalk.maxWorking`, `agentTalk.maxHandOffs`, `companion`, `companion.nudges`, `sync`, `sync.name`, `keepRuns.days`, `keepRuns.maxMb`); rail (`rail.hide`, `rail.show`, `rail.order`); CLIs (`engines.recheck`, `engines.add`, `engines.edit`, `engines.remove`).",
+      : "- settings: change VibeForge settings (`target` + `prompt`/`options`; `inspect(\"settings\")` shows full details): Viby (`viby.planner`, `viby.model`, `viby.effort`, `viby.mode`, `viby.terse`, `viby.projectsFolder`, `viby.web`, `viby.webSearch` — web/webSearch waits for Go; keys/URLs stay user-only); security (`streamerMode`, `security.secretScrubbing`, `security.controlSocketPolicy`, `security.companionReadOnly`, `security.companionPauseWhenLocked`, `security.dockEphemeral`, `security.dockLocalhostOnly`, `security.strictOffline`, `security.protectedPaths`, `security.lockEnabled`, `security.lockOnLaunch`, `security.lockOnCloseToTray`, `security.lockOnSystemLock`, `security.idleLockMinutes`, `security.systemAuthEnabled`, `security.pauseRemoteWhenLocked`, `security.redactNotificationsWhenLocked`, `security.stepUpAuth` — computer-use grants, passcodes & pairing codes stay user-only); local AI (`local`, `local.enabled`, `local.url`, `local.model`, `local.vibyModel`, `local.viby`, `local.harness`, `local.overrideAgents`, `local.server.managed`, `local.server.kind`, `local.server.withLocalMode`, `local.server.models`, `local.server.program`, `local.server.presets`, `local.server.extraArgs`, `local.server.command`); voice (`voice.model`, `voice.download`, `voice.stopDownload`, `voice.speaker`, `voice.language`, `voice.talkBack`, `voice.talkOver`, `voice.keys`, `voice.mouseButton`, `voice.sendButton`, `voice.agent` — uninstalled catalog models/voices download automatically); app (`defaultEngine`, `defaultShell`, `theme`, `language`, `terminalFontSize`, `terminalFontFamily`, `terminalPassthrough`, `zergMode`, `notify`, `sounds`, `sounds.volume`, `sounds.voice`, `sounds.attention`, `sounds.finished`, `sounds.routines`, `sounds.inFront`, `tray`, `closeToTray`, `autostart`, `usage`, `poolUsage`, `planLimits`, `quotaAlerts`, `activity`, `checkUpdates`, `agentTalk`, `agentTalk.lead`, `agentTalk.handOff`, `agentTalk.leadApplies`, `agentTalk.maxMessages`, `agentTalk.reviewRounds`, `agentTalk.maxWorking`, `agentTalk.maxHandOffs`, `companion`, `companion.nudges`, `sync`, `sync.name`, `keepRuns.days`, `keepRuns.maxMb`); rail (`rail.hide`, `rail.show`, `rail.order`, `rail.position` left|top); CLIs (`engines.recheck`, `engines.add`, `engines.edit`, `engines.remove`).",
     "- stop: close a running CLI. Fields: target (ptyId).",
-    "- show: bring something up on screen (changes nothing). Fields: target (running CLI id, view name `home|agents|code|chat|tasks|routines|skills|runs|viby|settings` to open that view, OR a specific agent, task, routine, skill, chat, copy, or run name/id to deep-link straight to it!), workspace (to open a workspace in Code), options (optional `tab=chats|brief|memory|skills|folders|runs|settings` for an agent, or `section=appearance|security|rail|defaults|together|orchestrator|local|computer-use|voice|notifications|phone|sync|tray|sounds|usage|engines|computer|files|storage|updates|help` for settings).",
+    "- show: bring something up on screen (changes nothing). Fields: target (running CLI id, view name `home|agents|code|chat|tasks|routines|skills|runs|viby|browser|settings` to open that view, OR a specific agent, task, routine, skill, chat, copy, or run name/id to deep-link straight to it!), workspace (to open a workspace in Code), options (optional `tab=chats|brief|memory|skills|folders|runs|settings` for an agent, or `section=appearance|security|rail|defaults|together|orchestrator|local|computer-use|voice|notifications|phone|sync|tray|sounds|usage|engines|computer|files|storage|updates|help` for settings).",
     "- read: read out verbatim to the person what a running CLI last answered. Fields: target (ptyId), prompt (\"all\" for the whole answer; otherwise empty).",
     "- apply: bring a copy's changes into its workspace. discard: throw a copy away. Fields: target (copyId).",
     "- Chaining: multiple steps run in order. Earlier steps that create a workspace, agent, skill, task, routine, or chat can be referenced by name in later steps of the same plan (e.g. create an agent in Step 1, attach it to a new routine in Step 2). Set `after: true` on any step that must wait for all preceding CLI terminal turns in the current wave to finish first.",
@@ -506,7 +514,7 @@ export function orchestratorRules(context: PlanContext): string {
     "- When the person says they are done with the call, thanks you and says goodbye, or asks you to end/hang up the call (such as 'you can end the call now, thank you', 'talk to you later', 'that\\'s all, bye'), set top-level `hangup: true` (alongside any final steps they asked for) and give a brief warm sign-off in `say`. Otherwise leave `hangup` false or omitted.",
     "- Corrections replace the part they correct. Preserve the task, named worker, workspace and constraints across fragments. If the thought is incomplete ask for the missing detail, with no steps. Discussion, hypotheticals, questions about how to act and requests to wait are not permission to act or to confirm a plan.",
     "- If they change a plan you just gave, give the whole corrected plan again.",
-    "- An explicit CLI (including Code X for Codex) overrides the default and earlier choices. Use that CLI id with an empty agent field. Never substitute a saved agent or another engine, or change planner/default settings for a task. For an explicitly selected agent use its own engine. Ask if unavailable or ambiguous.",
+    "- An explicit CLI (including Code X for Codex, or Antigravity Orchestrator) overrides the default and earlier choices. If no saved agent was requested, use that CLI id with an empty agent field. If a saved agent WAS requested alongside a different CLI, pass BOTH `agent` and `engine` so the agent's brief, skills and memory are injected onto that chosen engine. Never silently substitute another engine or change planner/default settings for a task. Ask if unavailable or ambiguous.",
     "- Report only observed results. Proposed steps have not succeeded yet. Batch independent reads together, use the supplied live state for simple questions, and never repeat unchanged checks.",
     "- A request may begin with a line in parentheses saying what is in front of the person right now. \"This\", \"here\", \"this one\" and \"this workspace\" mean what that line names, and so does \"it\" when nothing else was just mentioned: \"tell it to run the tests\" is a tell to the terminal in front of them, \"start Claude here\" a start in that workspace.",
     "- When they ask to switch to, open, go to or see a workspace, running CLI, view, agent, task, routine, skill, chat, or run, that is a show step.",
@@ -563,6 +571,11 @@ export interface RawStep {
   git?: boolean;
   model?: string;
   effort?: string;
+  cliMode?: string;
+  plannerModel?: string;
+  plannerEffort?: string;
+  executorModel?: string;
+  executorEffort?: string;
   swarm?: boolean;
   inPlace?: boolean;
   after?: boolean;
@@ -886,29 +899,53 @@ export function plannedFolder(name: string, folder: string | undefined, projects
   return `${(projects || "~/Projects").replace(/\/+$/, "")}/${name.trim()}`;
 }
 
+/** Extract raw planner/executor role strings for strict validation errors. */
+function parseAgyRawRoles(
+  options: string | undefined,
+  structured?: { plannerModel?: string; plannerEffort?: string; executorModel?: string; executorEffort?: string },
+): { planner?: string; plannerEffort?: string; executor?: string; executorEffort?: string } | undefined {
+  const opts = parseOptions(options);
+  const planner = (structured?.plannerModel ?? "").trim() || opts.str("plannerModel") || opts.str("planner");
+  const plannerEffort = (structured?.plannerEffort ?? "").trim().toLowerCase() || opts.str("plannerEffort");
+  const executor = (structured?.executorModel ?? "").trim() || opts.str("executorModel") || opts.str("executor");
+  const executorEffort = (structured?.executorEffort ?? "").trim().toLowerCase() || opts.str("executorEffort");
+  if (!planner && !plannerEffort && !executor && !executorEffort) return undefined;
+  return {
+    ...(planner ? { planner } : {}),
+    ...(plannerEffort ? { plannerEffort } : {}),
+    ...(executor ? { executor } : {}),
+    ...(executorEffort ? { executorEffort } : {}),
+  };
+}
+
 /**
- * Parse Antigravity Orchestrator settings from a step's `options` string (`orchestrator=on`,
- * `planner=neon:xhigh`, `executor=helium:xhigh`, or explicit `plannerModel`/`plannerEffort`/
- * `executorModel`/`executorEffort`). Returns `{ set: false }` when no orchestrator option is present.
+ * Parse Antigravity Orchestrator settings from structured step fields (`plannerModel`,
+ * `plannerEffort`, `executorModel`, `executorEffort`) and/or `options` (`orchestrator=on`,
+ * `planner=neon:xhigh`, `executor=helium:xhigh`). Returns `{ set: false }` when absent.
  */
 export function parseAgyOrchestratorFromOptions(
   options: string | undefined,
   engineId: string,
   engineBin = "",
+  structured?: { plannerModel?: string; plannerEffort?: string; executorModel?: string; executorEffort?: string },
 ): { set: boolean; value?: AgyOrchestratorConfig } {
-  if (!options?.trim() || launchKind({ id: engineId, bin: engineBin }) !== "agy") return { set: false };
   const opts = parseOptions(options);
   const rawToggle = opts.str("orchestrator") || opts.str("agyOrchestrator");
-  const hasPlanner = opts.has("planner") || opts.has("plannerModel") || opts.has("plannerEffort");
-  const hasExecutor = opts.has("executor") || opts.has("executorModel") || opts.has("executorEffort");
+  const sPlannerModel = (structured?.plannerModel ?? "").trim();
+  const sPlannerEffort = (structured?.plannerEffort ?? "").trim().toLowerCase();
+  const sExecutorModel = (structured?.executorModel ?? "").trim();
+  const sExecutorEffort = (structured?.executorEffort ?? "").trim().toLowerCase();
+  const hasPlanner = Boolean(sPlannerModel || sPlannerEffort) || opts.has("planner") || opts.has("plannerModel") || opts.has("plannerEffort");
+  const hasExecutor = Boolean(sExecutorModel || sExecutorEffort) || opts.has("executor") || opts.has("executorModel") || opts.has("executorEffort");
   if (!rawToggle && !hasPlanner && !hasExecutor) return { set: false };
+  if (launchKind({ id: engineId, bin: engineBin }) !== "agy") return { set: false };
   if (rawToggle && /^(?:off|false|0|no|disable|disabled|none)$/i.test(rawToggle)) {
     return { set: true, value: undefined };
   }
   const roleFrom = (prefix: "planner" | "executor", fallback: { model: string; effort?: string }) => {
     const shorthand = opts.str(prefix);
-    const model = opts.str(`${prefix}Model`);
-    const effort = opts.str(`${prefix}Effort`);
+    const model = (prefix === "planner" ? sPlannerModel : sExecutorModel) || opts.str(`${prefix}Model`);
+    const effort = (prefix === "planner" ? sPlannerEffort : sExecutorEffort) || opts.str(`${prefix}Effort`);
     if (model) return effort ? { model, effort } : { model };
     if (shorthand) return effort ? `${shorthand}:${effort}` : shorthand;
     if (effort) return { model: fallback.model, effort };
@@ -1150,18 +1187,35 @@ export function resolvePlan(raw: RawPlan, context: PlanContext): OrchestratorSte
       }
     } else if (kind === "start") {
       const fresh = matchName(item.workspace, planned, (entry) => [entry.name]);
-      // An explicit `agent` field or an agent named exactly comes first, so "Grok Reviewer" isn't
-      // taken for Grok Build; a CLI's own id still means that CLI.
+      const agentPool = allAgents();
       const explicitAgent = item.agent ? findAgent(item.agent) : null;
       const said = squash(item.engine ?? "");
-      const agentPool = allAgents();
-      const exactAgent =
-        explicitAgent ??
-        (said && !context.engines.some((entry) => squash(entry.id) === said) ? agentPool.find((entry) => squash(entry.id) === said || squash(entry.name) === said) : undefined);
-      const namedEngine = exactAgent ? null : matchName(item.engine, context.engines, (entry) => [entry.id, entry.label], true, { engineAliases: true });
-      const agent = exactAgent ?? (!namedEngine ? matchName(item.engine || item.target, agentPool, (entry) => [entry.id, entry.name], true) : null);
+      const isAgyOrchAlias = /^(?:agy|antigravity)[- _]?orchestrator$/i.test((item.engine ?? "").trim());
+      const agyRow = context.engines.find((entry) => entry.bin !== undefined && launchKind({ id: entry.id, bin: entry.bin }) === "agy") ?? null;
+      // When `agent` is NOT passed, an exact agent name/id in `engine` still resolves to that agent.
+      const exactAgentFromEngine =
+        !explicitAgent && !item.agent?.trim() && said && !context.engines.some((entry) => squash(entry.id) === said)
+          ? agentPool.find((entry) => squash(entry.id) === said || squash(entry.name) === said)
+          : undefined;
+      const explicitEngine =
+        item.engine?.trim() && !exactAgentFromEngine
+          ? (matchName(item.engine, context.engines, (entry) => [entry.id, entry.label], true, { engineAliases: true }) ??
+            (isAgyOrchAlias ? agyRow : null))
+          : null;
+      const agent = explicitAgent ?? exactAgentFromEngine ?? (!explicitEngine && !item.engine?.trim() ? matchName(item.target, agentPool, (entry) => [entry.id, entry.name], true) : null);
+      const engineMatchesAgentName = Boolean(
+        explicitAgent && item.engine?.trim() && !explicitEngine && (squash(item.engine) === squash(explicitAgent.name) || squash(item.engine) === squash(explicitAgent.id)),
+      );
       const fallbackEngine = !item.engine?.trim() && !agent && context.defaultEngine ? (context.engines.find((entry) => entry.id === context.defaultEngine) ?? null) : null;
-      const engineId = item.agent?.trim() && !explicitAgent ? "" : namedEngine?.id ?? (agent ? agent.engine : (fallbackEngine?.id ?? ""));
+      let engineId = "";
+      let issueDetail = "";
+      if (item.agent?.trim() && !explicitAgent) {
+        issueDetail = `Agent "${item.agent}" was not found.`;
+      } else if (item.engine?.trim() && !exactAgentFromEngine && !explicitEngine && !engineMatchesAgentName) {
+        issueDetail = `CLI "${item.engine}" is not configured.`;
+      } else {
+        engineId = explicitEngine?.id ?? (agent ? agent.engine : (fallbackEngine?.id ?? ""));
+      }
       const matchedWorkspace = fresh ?? findWorkspace(item.workspace);
       const agentWorkspaces = !matchedWorkspace && !item.workspace?.trim() && agent?.places?.length
         ? allWorkspaces().filter((entry) => agent.places?.some((place) => entry.id === place || entry.folder === place || path.basename(entry.folder) === path.basename(place)))
@@ -1173,9 +1227,30 @@ export function resolvePlan(raw: RawPlan, context: PlanContext): OrchestratorSte
       // asked to work in directly, or a CLI only opened with no work and no branch to put it on.
       const inPlace = !workspace?.git || item.inPlace === true || (!named && !prompt.trim());
       const branch = inPlace ? "" : named || branchFromPrompt(prompt);
+      const model = cleanModel(item.model);
       const effort = (item.effort ?? "").trim().toLowerCase();
-      const engineBin = namedEngine?.bin ?? context.engines.find((e) => e.id === engineId)?.bin ?? "";
-      const agyOrch = parseAgyOrchestratorFromOptions(item.options, engineId, engineBin);
+      const cliMode = (item.cliMode || parseOptions(item.options).str("mode") || "").trim();
+      const engineEntry = context.engines.find((e) => e.id === engineId);
+      const engineBin = engineEntry?.bin ?? "";
+      const agyOrch = parseAgyOrchestratorFromOptions(item.options, engineId, engineBin, item);
+      const rawOrchToggle = parseOptions(item.options).str("orchestrator") || parseOptions(item.options).str("agyOrchestrator");
+      const wantsOrchToggle = Boolean(rawOrchToggle && !/^(?:off|false|0|no|disable|disabled|none)$/i.test(rawOrchToggle));
+      if (!issueDetail && wantsOrchToggle && engineId && launchKind({ id: engineId, bin: engineBin }) !== "agy") {
+        issueDetail = "Antigravity Orchestrator options only apply to Antigravity (agy).";
+      }
+      const rawRoles = parseAgyRawRoles(item.options, item);
+      let agyValue = agyOrch.value;
+      const orchRow = Boolean(engineEntry && (engineEntry.isOrchestratorRow || (engineEntry.bin !== undefined && isAgyOrchestratorRow({ id: engineEntry.id, bin: engineEntry.bin, args: engineEntry.args }))));
+      if (!agyOrch.set && (orchRow || (isAgyOrchAlias && !explicitEngine?.isOrchestratorRow)) && !model && !effort && engineId && launchKind({ id: engineId, bin: engineBin }) === "agy") {
+        agyValue = { enabled: true, planner: { ...AGY_ORCHESTRATOR_DEFAULTS.planner }, executor: { ...AGY_ORCHESTRATOR_DEFAULTS.executor } };
+      }
+      if (!issueDetail && engineEntry?.bin !== undefined && (orchRow || isAgyOrchAlias || rawRoles || agyValue?.enabled || cliMode || model || effort)) {
+        const check = validateLaunchConfig(
+          { ...engineEntry, bin: engineEntry.bin },
+          { model, effort, cliMode, orchestratorMode: orchRow || isAgyOrchAlias, agyOrchestrator: agyValue, rawRoles, agyCatalog: engineEntry.agyModels },
+        );
+        if (!check.ok) issueDetail = check.reason;
+      }
       steps.push({
         ...base,
         workspaceId: workspace?.id ?? "",
@@ -1183,12 +1258,14 @@ export function resolvePlan(raw: RawPlan, context: PlanContext): OrchestratorSte
         ...(agent ? { agentId: agent.id } : {}),
         branch,
         prompt,
-        model: cleanModel(item.model),
+        model,
         effort,
+        ...(cliMode ? { cliMode } : {}),
         ...(item.options ? { options: item.options } : {}),
-        ...(agyOrch.value ? { agyOrchestrator: agyOrch.value } : {}),
+        ...(agyValue ? { agyOrchestrator: agyValue } : {}),
+        ...(issueDetail ? { issueDetail } : {}),
         ...(item.swarm || swarm ? { swarm: true } : {}),
-        asked: [agent?.name || item.agent || item.engine, item.workspace || workspace?.name].filter(Boolean).join(" · "),
+        asked: [agent?.name || item.agent, explicitEngine?.label || item.engine, item.workspace || workspace?.name].filter(Boolean).join(" · "),
       });
     } else if (kind === "lookup") {
       const query = (item.prompt || item.target || item.workspace || item.folder || "").trim();
@@ -1390,8 +1467,14 @@ export function resolvePlan(raw: RawPlan, context: PlanContext): OrchestratorSte
         steps.push({ ...base, action: legacyPrompt || "run", prompt: legacyPrompt, target: existing?.id ?? "", asked });
       } else if (action === "create") {
         const attachedTask = item.task ? findTask(item.task) : null;
-        const agentQuery = item.agent || item.engine || (!existing ? item.target : "") || attachedTask?.agentId || attachedTask?.agent;
-        const matchedAgent = agentQuery ? findAgent(agentQuery) : null;
+        const overrideEngine = item.engine?.trim() ? findEngine(item.engine) : null;
+        const engineAsAgent = !item.agent?.trim() && item.engine?.trim() && !overrideEngine ? findAgent(item.engine) : null;
+        const agentQuery = item.agent || (!overrideEngine && !existing ? item.target : "") || attachedTask?.agentId || attachedTask?.agent;
+        const matchedAgent = engineAsAgent ?? (agentQuery ? findAgent(agentQuery) : null);
+        const engineId = overrideEngine?.id ?? matchedAgent?.engine ?? "";
+        const engineBin = overrideEngine?.bin ?? context.engines.find((e) => e.id === engineId)?.bin ?? "";
+        const agyOrch = parseAgyOrchestratorFromOptions(item.options, engineId, engineBin, item);
+        const cliMode = (item.cliMode || parseOptions(item.options).str("mode") || "").trim();
         const name = (item.name || attachedTask?.title || "").trim();
         const schedule = (item.schedule ?? "").trim();
         const parsedSchedule = parseRoutineSchedule(schedule);
@@ -1399,9 +1482,14 @@ export function resolvePlan(raw: RawPlan, context: PlanContext): OrchestratorSte
           ...base,
           action: "create",
           name,
+          ...(overrideEngine ? { engineId: overrideEngine.id } : {}),
           ...(matchedAgent ? { agentId: matchedAgent.id } : {}),
           ...(attachedTask ? { taskId: attachedTask.id } : item.task?.trim() ? { taskId: item.task.trim() } : {}),
           schedule,
+          ...(item.model ? { model: cleanModel(item.model) } : {}),
+          ...(item.effort ? { effort: item.effort.trim().toLowerCase() } : {}),
+          ...(cliMode ? { cliMode } : {}),
+          ...(agyOrch.value ? { agyOrchestrator: agyOrch.value } : {}),
           prompt: (item.prompt ?? "").trim(),
           ...(item.options ? { options: item.options } : {}),
           asked: [name || "New routine", matchedAgent?.name || item.agent || item.engine, parsedSchedule ? schedule : ""].filter(Boolean).join(" · "),
@@ -1455,14 +1543,24 @@ export function resolvePlan(raw: RawPlan, context: PlanContext): OrchestratorSte
         });
       } else if (action === "create" || action === "create-run") {
         const workspace = findWorkspace(item.workspace);
-        const agent = findAgent(item.agent || item.engine || (!existing ? item.target : ""));
+        const overrideEngine = item.engine?.trim() ? findEngine(item.engine) : null;
+        const engineAsAgent = !item.agent?.trim() && item.engine?.trim() && !overrideEngine ? findAgent(item.engine) : null;
+        const agent = engineAsAgent ?? findAgent(item.agent || (!overrideEngine && !existing ? item.target : ""));
+        const engineId = overrideEngine?.id ?? agent?.engine ?? "";
+        const engineBin = overrideEngine?.bin ?? context.engines.find((e) => e.id === engineId)?.bin ?? "";
+        const agyOrch = parseAgyOrchestratorFromOptions(item.options, engineId, engineBin, item);
+        const cliMode = (item.cliMode || parseOptions(item.options).str("mode") || "").trim();
         const title = (item.name || item.branch || "").trim() || (item.prompt?.trim() ? branchFromPrompt(item.prompt).replace(/-/g, " ") : "");
         const step: OrchestratorStep = {
           ...base,
           action,
           workspaceId: workspace?.id ?? "",
           agentId: agent?.id ?? "",
-          engineId: agent?.engine ?? "",
+          engineId,
+          ...(item.model ? { model: cleanModel(item.model) } : {}),
+          ...(item.effort ? { effort: item.effort.trim().toLowerCase() } : {}),
+          ...(cliMode ? { cliMode } : {}),
+          ...(agyOrch.value ? { agyOrchestrator: agyOrch.value } : {}),
           name: title,
           prompt: item.prompt ?? "",
           ...(item.options ? { options: item.options } : {}),
@@ -1527,13 +1625,20 @@ export function resolvePlan(raw: RawPlan, context: PlanContext): OrchestratorSte
       const agent = explicitAgent ?? engineAsAgent;
       const action = normalizeChatAction(item.action, Boolean(existing || (item.target && normalizeChatAction(item.action, false, false) !== "create")), Boolean(item.prompt?.trim()));
       if (action === "create") {
-        const matchedEngine = agent ? null : (findEngine(item.engine) ?? (!item.engine?.trim() && context.defaultEngine ? findEngine(context.defaultEngine) : null));
-        const engineId = agent ? agent.engine : (matchedEngine?.id ?? "");
+        const matchedEngine = item.engine?.trim() ? findEngine(item.engine) : (!agent && context.defaultEngine ? findEngine(context.defaultEngine) : null);
+        const engineId = matchedEngine?.id ?? (agent ? agent.engine : "");
+        const engineBin = matchedEngine?.bin ?? context.engines.find((e) => e.id === engineId)?.bin ?? "";
+        const agyOrch = parseAgyOrchestratorFromOptions(item.options, engineId, engineBin, item);
+        const cliMode = (item.cliMode || parseOptions(item.options).str("mode") || "").trim();
         const step: OrchestratorStep = {
           ...base,
           action: "create",
           engineId,
           ...(agent ? { agentId: agent.id } : {}),
+          ...(item.model ? { model: cleanModel(item.model) } : {}),
+          ...(item.effort ? { effort: item.effort.trim().toLowerCase() } : {}),
+          ...(cliMode ? { cliMode } : {}),
+          ...(agyOrch.value ? { agyOrchestrator: agyOrch.value } : {}),
           ...(item.name ? { name: item.name } : {}),
           prompt: (item.prompt ?? "").trim(),
           asked: [item.name || agent?.name || matchedEngine?.label || item.engine || "New chat"].filter(Boolean).join(" · "),

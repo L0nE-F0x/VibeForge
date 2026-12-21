@@ -166,6 +166,11 @@ const ROUTINE_SHAPE: Shape = {
     lastMissedAt: true,
     skippedSlots: true,
     shareCheckout: true,
+    engine: true,
+    model: true,
+    effort: true,
+    cliMode: true,
+    agyOrchestrator: true,
   } satisfies Record<keyof Routine, true>),
 };
 
@@ -218,6 +223,11 @@ const TASK_SHAPE: Shape = {
     shareCheckout: true,
     sourceRunId: true,
     askedBy: true,
+    engine: true,
+    model: true,
+    effort: true,
+    cliMode: true,
+    agyOrchestrator: true,
     createdAt: true,
     updatedAt: true,
   } satisfies Record<keyof Task, true>),
@@ -293,6 +303,11 @@ export function skillDocument(skill: Skill, saved: unknown = null): string {
 function normalizeRoutine(id: string, value: unknown): Routine | null {
   if (!value || typeof value !== "object") return null;
   const record = value as Record<string, unknown>;
+  const engine = str(record.engine).trim();
+  const model = str(record.model).trim();
+  const effort = str(record.effort).trim().toLowerCase();
+  const cliMode = str(record.cliMode).trim();
+  const agyOrchestrator = normalizeAgyOrchestrator(record.agyOrchestrator);
   return {
     id,
     name: str(record.name) || id,
@@ -308,6 +323,11 @@ function normalizeRoutine(id: string, value: unknown): Routine | null {
     lastMissedAt: strOrNull(record.lastMissedAt),
     skippedSlots: skippedSlots(record.skippedSlots),
     shareCheckout: record.shareCheckout === true,
+    ...(engine ? { engine } : {}),
+    ...(model ? { model } : {}),
+    ...(effort ? { effort } : {}),
+    ...(cliMode ? { cliMode } : {}),
+    ...(agyOrchestrator ? { agyOrchestrator } : {}),
   };
 }
 
@@ -324,6 +344,11 @@ function normalizeTask(id: string, value: unknown): Task | null {
   if (!value || typeof value !== "object") return null;
   const record = value as Record<string, unknown>;
   const status = str(record.status, "todo") as TaskStatus;
+  const engine = str(record.engine).trim();
+  const model = str(record.model).trim();
+  const effort = str(record.effort).trim().toLowerCase();
+  const cliMode = str(record.cliMode).trim();
+  const agyOrchestrator = normalizeAgyOrchestrator(record.agyOrchestrator);
   return {
     id,
     title: str(record.title) || id,
@@ -337,6 +362,11 @@ function normalizeTask(id: string, value: unknown): Task | null {
     shareCheckout: record.shareCheckout === true,
     sourceRunId: strOrNull(record.sourceRunId),
     askedBy: strOrNull(record.askedBy),
+    ...(engine ? { engine } : {}),
+    ...(model ? { model } : {}),
+    ...(effort ? { effort } : {}),
+    ...(cliMode ? { cliMode } : {}),
+    ...(agyOrchestrator ? { agyOrchestrator } : {}),
     createdAt: str(record.createdAt),
     updatedAt: str(record.updatedAt),
   };

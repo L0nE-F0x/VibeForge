@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { app, clipboard, dialog, Menu, nativeImage, powerMonitor, safeStorage, session, shell } from "electron";
 import { HIDDEN_ARG } from "../src/core/autostart.js";
+import { BrowserStore } from "../src/core/browser-store.js";
 import { voiceArg } from "../src/core/control.js";
 import { defaultRoots, ensureLayout } from "../src/core/layout.js";
 import { holdFolders } from "../src/core/folder-lock.js";
@@ -19,6 +20,7 @@ import { createComputerUseDriver, guardComputerUseDriver } from "./computer-use.
 import { watchConfig } from "./config-watch.js";
 import { listenControl } from "./control.js";
 import { debugSwitch, guardSession, guardSessionRequests, guardWebContents, isOfflineAllowedRequest, secondStartArgs, type GuardableWebContents } from "./guards.js";
+import { AppBrowser } from "./browser.js";
 import { Dock } from "./dock.js";
 import { clearOldDownloadCopies } from "./download.js";
 import { deskHost, HostLifecycle } from "./host-lifecycle.js";
@@ -152,6 +154,7 @@ const security = new SecurityController({
     if (locked) {
       // Hide native WebContentsView immediately so it can never paint above <LockScreen />.
       dock.hide();
+      browser.hide();
       // Close any live outbound remote desktop screen streams immediately on lock.
       remote.closeAllScreens("VibeForge locked");
       // Close open microphones / active dictation on lock, and stop turning one into text.
@@ -188,7 +191,9 @@ const security = new SecurityController({
     }
     return paused;
   },
-  clearDockData: () => dock.clearData(),
+  clearDockData: async () => {
+    await Promise.allSettled([dock.clearData(), browser.clearData()]);
+  },
   getSystemIdleTime: () => (app.isReady() ? powerMonitor.getSystemIdleTime() : 0),
   getSessionIdleTime: () => sessionWatch.idleSeconds(),
   keyring: new Keyring({ configRoot: roots.configRoot, log, found: keyringChoice.found }),
@@ -214,7 +219,7 @@ const desktopComputer = guardComputerUseDriver(
       return choice === "system" ? app.getLocale() : choice;
     },
     getAppWebContents: () => (ctx.win && !ctx.win.isDestroyed() ? ctx.win.webContents : null),
-    getBrowserWebContents: () => dock.activeWebContents(),
+    getBrowserWebContents: () => browser.activeWebContents() ?? dock.activeWebContents(),
     focusAppWindow: () => focusWindow(),
     allowOwnControls: () => Boolean(ctx.service?.getSettings().orchestrator.fullControl),
     pauseOnMouseMove: () => ctx.service?.getSettings().computerUse.pauseOnMouseMove !== false,
@@ -229,6 +234,7 @@ const desktopComputer = guardComputerUseDriver(
 
 const host = deskHost(ctx, notify, {
   dock: () => dock,
+  browser: () => browser,
   stats: () => stats,
   voice: () => voice,
   tray: () => tray,
@@ -242,6 +248,44 @@ const host = deskHost(ctx, notify, {
   writeClipboard: (text) => clipboard.writeText(text),
   computer: desktopComputer,
 });
+const browserStore = new BrowserStore(roots.dataRoot, {
+  ephemeral: () => security.isDockEphemeral(),
+  scrubSecrets: () => Boolean(ctx.service?.getSettings().security.secretScrubbing ?? true),
+});
+const browser = new AppBrowser(
+  () => ctx.win,
+  (state) => send("browser", state),
+  browserStore,
+  undefined,
+  {
+    localhostOnly: () => security.isDockLocalhostOnly(),
+    strictOffline: () => security.isStrictOffline(),
+    ephemeral: () => security.isDockEphemeral(),
+    scrubSecrets: () => Boolean(ctx.service?.getSettings().security.secretScrubbing ?? true),
+    protectedPaths: () => ctx.service?.getSettings().security.protectedPaths ?? [],
+    onBlocked: (url, reason) => {
+      security.audit({
+        category: "policy",
+        action: reason === "protected-download" ? "browser-download-blocked" : "browser-blocked",
+        outcome: "denied",
+        summary:
+          reason === "protected-download"
+            ? `Blocked Browser download into Protected Path (${url}).`
+            : reason === "offline"
+              ? `Blocked Browser URL under Strict Offline Mode (${url}).`
+              : reason === "localhost"
+                ? `Blocked non-localhost Browser URL (${url}).`
+                : `Blocked unsupported Browser URL (${url}).`,
+      });
+    },
+    onUiAction: (action) => send("browser-action", { action }),
+    onAppShortcut: (action) => {
+      if (action === "switcher") send("open-switcher", true);
+      else if (action === "orchestrator") send("open-route", { route: { view: "orchestrator" } });
+      else if (action === "settings") send("open-view", { view: "settings" });
+    },
+  },
+);
 const dock = new Dock(
   () => ctx.win,
   (state) => send("dock", state),
@@ -375,6 +419,7 @@ const quit = new Quit(ctx, {
   voice,
   sync,
   dock,
+  browser,
   isDockEphemeral: () => security.isDockEphemeral(),
   disposeSecurity: () => security.dispose(),
   disposeScreen: () => phoneScreen.dispose(),
@@ -416,6 +461,7 @@ const mainWindow = new MainWindow(ctx, {
   quit,
   notify,
   dock,
+  browser,
   security,
   pageGone: () => void voice.forget(),
 });
@@ -492,6 +538,7 @@ if (!app.requestSingleInstanceLock()) {
       if (topics.includes("settings")) viby.syncSettings();
       if (topics.includes("settings")) syncSessionWatch();
       if (topics.includes("settings")) {
+        browser.syncPolicy();
         void supervisor.setScrubSecrets(ctx.service?.getSettings().security.secretScrubbing ?? true).catch(() => undefined);
         if (security.isStrictOffline()) remote.closeAllScreens("Strict Offline Mode");
       }
@@ -511,7 +558,7 @@ if (!app.requestSingleInstanceLock()) {
     guardSessionRequests(session.defaultSession, (url) => security.isStrictOffline() && !isOfflineAllowedRequest(url, ctx.page.devUrl));
     syncCompanion(companionWire(ctx, stats, voice, phoneLine, security, phoneScreen, notify));
     mainWindow.guardPermissions();
-    registerIpc(ctx, { host: hostLife, stats, tray, updater, voice, call: viby, phoneLine, phoneScreen, dock, sync, notify, refreshPalette, security, remote });
+    registerIpc(ctx, { host: hostLife, stats, tray, updater, voice, call: viby, phoneLine, phoneScreen, dock, browser, sync, notify, refreshPalette, security, remote });
     drawBrandIcon();
     tray.icon.recolor(ctx.palette.accent2, ctx.palette.darkerBackground, ctx.brandIcon, ctx.palette.accent);
     // Watching before the icon is made, so a bar that restarts right after (as Omarchy's does at

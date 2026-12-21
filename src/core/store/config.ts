@@ -42,7 +42,7 @@ export function defaultSettings(): Settings {
     planLimits: false,
     quotaAlerts: false,
     activity: "git",
-    rail: { order: [], hidden: [] },
+    rail: { order: [], hidden: [], position: "left" },
     keepRuns: { days: 0, maxMb: 0 },
     companion: defaultCompanion(),
     agentTalk: { on: true, maxMessages: DEFAULT_MAX_MESSAGES, reviewRounds: 1, lead: "", handOff: "ask", maxWorking: 3, maxHandOffs: 4, leadApplies: false },
@@ -338,6 +338,7 @@ export class Config {
       rail: {
         order: names(raw.rail?.order),
         hidden: names(raw.rail?.hidden),
+        position: raw.rail?.position === "top" ? "top" : "left",
       },
       keepRuns: {
         days: count(raw.keepRuns?.days, 36500, defaults.keepRuns.days),

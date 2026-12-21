@@ -1249,7 +1249,7 @@ button.viby-chip:disabled {
 /* Non-blocking floating status pill while Viby controls the screen. */
 .viby-acting-pill-wrap {
   position: fixed;
-  left: 0;
+  left: var(--rail-left);
   right: 0;
   bottom: 18px;
   z-index: 1200;

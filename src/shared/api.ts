@@ -2,6 +2,26 @@
 // `call("agents.list")`; the main process implements every key of DeskMethods.
 import type { AgyOrchestratorConfig, AgyOrchestratorRole, PlannerModel } from "./launch-options.js";
 export type { AgyOrchestratorConfig, AgyOrchestratorRole };
+import type {
+  BrowserBookmark,
+  BrowserCommand,
+  BrowserDownloadItem,
+  BrowserFindState,
+  BrowserHistoryEntry,
+  BrowserSearchEngine,
+  BrowserState,
+  BrowserTab,
+} from "./browser.js";
+export type {
+  BrowserBookmark,
+  BrowserCommand,
+  BrowserDownloadItem,
+  BrowserFindState,
+  BrowserHistoryEntry,
+  BrowserSearchEngine,
+  BrowserState,
+  BrowserTab,
+};
 import type { MemoryProposal } from "./memory.js";
 import type { ComputerFacts } from "./computer.js";
 import type { Swarm } from "./swarm.js";
@@ -342,10 +362,11 @@ export type { Workspace, WorkspaceCategory, WorkspaceCopySetup, RoutineRunResult
 export type { CutOffRun } from "../core/team-service.js";
 
 /** Partial settings patch supporting nested partial updates for `companion`, `local`, and `security`. */
-export type SettingsPatch = Partial<Omit<Settings, "companion" | "local" | "security">> & {
+export type SettingsPatch = Partial<Omit<Settings, "companion" | "local" | "security" | "rail">> & {
   companion?: Partial<Settings["companion"]>;
   local?: Partial<Omit<LocalSettings, "server">> & { server?: Partial<LocalServerSettings> };
   security?: Partial<SecuritySettings>;
+  rail?: Partial<Settings["rail"]>;
 };
 
 export interface AppInfo {
@@ -767,7 +788,15 @@ export interface DeskMethods {
   "tasks.discardCopy": (id: string) => Deleted;
 
   "chats.list": (filter?: { agentId?: string | null }) => ChatView[];
-  "chats.create": (input: { agentId?: string | null; engine?: string; prompt?: string; agyOrchestrator?: AgyOrchestratorConfig | null }) => ChatView;
+  "chats.create": (input: {
+    agentId?: string | null;
+    engine?: string;
+    prompt?: string;
+    model?: string;
+    effort?: string;
+    cliMode?: string;
+    agyOrchestrator?: AgyOrchestratorConfig | null;
+  }) => ChatView;
   "chats.rename": (id: string, title: string) => ChatView;
   "chats.setEngine": (id: string, engine: string) => ChatView;
   "chats.setLaunchOptions": (id: string, agyOrchestrator: AgyOrchestratorConfig | null) => ChatView;
@@ -944,6 +973,31 @@ export interface DeskMethods {
   "dock.capture": () => string | null;
   "dock.command": (command: "back" | "forward" | "reload" | "stop" | "devtools") => void;
 
+  /** Dedicated multi-tab Browser view (separate from Code's per-workspace Browser Dock). */
+  "browser.state": () => BrowserState;
+  "browser.show": (bounds: DockBounds) => BrowserState;
+  "browser.hide": () => void;
+  "browser.capture": () => string | null;
+  "browser.newTab": (url?: string, activate?: boolean) => BrowserState;
+  "browser.closeTab": (tabId?: string) => BrowserState;
+  "browser.activateTab": (tabId: string) => BrowserState;
+  "browser.navigate": (input: string, tabId?: string) => BrowserState;
+  "browser.command": (command: BrowserCommand, tabId?: string) => BrowserState;
+  "browser.find": (query: string, opts?: { forward?: boolean; findNext?: boolean }) => BrowserState;
+  "browser.findStop": () => BrowserState;
+  "browser.openExternal": (tabId?: string) => void;
+  "browser.bookmarks.list": () => BrowserBookmark[];
+  "browser.bookmarks.toggle": (target?: string) => BrowserState;
+  "browser.bookmarks.remove": (id: string) => BrowserState;
+  "browser.history.list": (query?: string) => BrowserHistoryEntry[];
+  "browser.history.remove": (id: string) => BrowserState;
+  "browser.history.clear": () => BrowserState;
+  "browser.downloads.cancel": (id: string) => BrowserState;
+  "browser.downloads.open": (id: string) => void;
+  "browser.downloads.showInFolder": (id: string) => void;
+  "browser.downloads.clear": () => BrowserState;
+  "browser.clearData": () => BrowserState;
+
   /** Local security state safe to read while locked (no workspace, run, path, or secret data). */
   "security.lockState": () => LockState;
   "security.status": () => SecurityStatus;
@@ -1004,6 +1058,8 @@ export interface DeskEvents {
   palette: Palette;
   "code-workbench": CodeWorkbenchEvent;
   dock: DockState;
+  browser: BrowserState;
+  "browser-action": { action: "focus-url" | "find" | "close-find" | "bookmarks" | "history" | "downloads" | "view-1" | "view-2" | "view-3" | "view-4" | "view-5" | "view-6" | "view-7" | "view-8" | "view-9" };
   "open-run": { runId: string };
   "open-workspace": { workspaceId: string };
   "open-chat": { chatId: string; agentId: string | null };

@@ -742,6 +742,7 @@ const CAPTIONS = [
   ["Routines", "Each schedule shows whose it is. Audit links exited with an error. Select Build a release draft to check the target workspace and branch before applying a change."],
   ["Runs", "Open Audit links to see what went wrong. The end of the transcript points to two broken links. The full transcript and final screen are one tab away."],
   ["Viby", "Claude Code can fix the links while Codex checks keyboard navigation in another copy. Edit the plan or choose Go. React to an answer to show Viby what you like. The bell counts down to your next reminder."],
+  ["Browser", "An isolated multi-tab browser inside VibeForge (shown with the optional Top rail layout). Bookmark sites, search history, find in page, zoom, manage downloads, and let Viby browse without leaving the app."],
 ];
 
 function setupTour() {

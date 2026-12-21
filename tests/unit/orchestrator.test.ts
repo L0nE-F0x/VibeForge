@@ -77,6 +77,11 @@ describe("the Orchestrator's plans", () => {
       "git",
       "model",
       "effort",
+      "cliMode",
+      "plannerModel",
+      "plannerEffort",
+      "executorModel",
+      "executorEffort",
       "swarm",
       "inPlace",
       "after",
@@ -1341,7 +1346,7 @@ describe("Maestro's plans, 2.16", () => {
 
   it("tells the planner what each CLI takes, what is waiting for review, and where new workspaces go", () => {
     const rules = orchestratorRules({ ...founder, running: [{ id: "pty-7", engine: "Claude Code", workspace: "VibeForge", folder: "~/x", working: true, orchestrated: true, asked: "Fix the tray.", branch: "vibeforge/fix-tray" }] });
-    expect(rules).toContain("- claude: Claude Code (effort: low, medium, high, xhigh, max)");
+    expect(rules).toContain("- claude: Claude Code (effort: low, medium, high, xhigh, max; modes: default, acceptEdits, plan, dontAsk)");
     expect(rules).toContain("- crush: Crush\n");
     expect(rules).toContain("- fix-tray: fix-tray (branch vibeforge/fix-tray), from VibeForge");
     expect(rules).toContain("in its own copy on vibeforge/fix-tray; asked: Fix the tray.");
@@ -2244,12 +2249,16 @@ describe("Viby speaks up", () => {
     const written: Array<[string, string]> = [];
     const workbenchEvents: unknown[] = [];
     const dockCmds: string[] = [];
+    const browserOpens: Array<[string, { newTab?: boolean } | undefined]> = [];
+    const browserCmds: string[] = [];
     ctx.host.screen = async () => screenText;
     ctx.host.write = async (ptyId, data) => {
       written.push([ptyId, data]);
     };
     ctx.host.codeWorkbench = (ev) => workbenchEvents.push(ev);
     ctx.host.dockCommand = (cmd) => dockCmds.push(cmd);
+    ctx.host.browserOpen = (url, opts) => browserOpens.push([url, opts]);
+    ctx.host.browserCommand = (cmd) => browserCmds.push(cmd);
     ctx.host.quotas = async () => "Plan limits:\n- Claude: 42% used (5-hour)";
     ctx.svc.orchestrator.chainSettleMs = 20;
     ctx.svc.orchestrator.firstPromptMs = 25;
@@ -2319,20 +2328,24 @@ describe("Viby speaks up", () => {
     expect(chainedTurn()?.steps?.[1].state).toBe("done");
     expect(chainedTurn()?.steps?.[1].ptyId).toBeTruthy();
 
-    // 3. Workbench steps: mkdir, browser preview URL, reload, side panel, pane split, mark-reviewed!
+    // 3. Workbench steps: mkdir, default Browser view, explicit Code Dock, pane split, mark-reviewed!
     planQueue.push({
       say: "Setting up workbench.",
       steps: [
         { kind: "workbench", workspace: workspace.name, prompt: "mkdir", folder: "src/api" },
         { kind: "workbench", workspace: workspace.name, prompt: "browser", target: "localhost:5173" },
         { kind: "workbench", prompt: "reload" },
+        { kind: "workbench", workspace: workspace.name, prompt: "dock localhost:5173" },
+        { kind: "workbench", prompt: "reload-preview" },
         { kind: "workbench", workspace: workspace.name, prompt: "split-right" },
         { kind: "workbench", prompt: "mark-reviewed" },
       ],
     });
-    await ctx.svc.orchestratorAsk("create src/api, open localhost:5173, reload, split right, and mark runs reviewed");
+    await ctx.svc.orchestratorAsk("create src/api, open localhost:5173, reload, dock it, reload preview, split right, and mark runs reviewed");
     await until(() => ctx.svc.orchestratorView().turns.at(-1)?.plan === "done");
     expect(fs.existsSync(path.join(ctx.place, "src/api"))).toBe(true);
+    expect(browserOpens).toEqual([["http://localhost:5173", undefined]]);
+    expect(browserCmds).toEqual(["reload"]);
     expect(ctx.svc.listWorkspaces().workspaces[0].dockUrl).toBe("http://localhost:5173");
     expect(dockCmds).toEqual(["reload"]);
     expect(workbenchEvents).toEqual([

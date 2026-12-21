@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { formatAgyOrchestratorSummary, launchKind, normalizeAgyOrchestrator } from "../../shared/launch-options.js";
+import { describeCliCapabilities, formatAgyOrchestratorSummary, launchKind, normalizeAgyOrchestrator, validateLaunchConfig } from "../../shared/launch-options.js";
 import { desktopWindowsLine, HUMAN_OVERRIDE_MESSAGE, HumanOverrideError, matchDesktopWindow, sawOnScreen, windowToLookAt, type ComputerUseDriver, type DesktopWindowInfo, type ScreenshotResult } from "../computer-use.js";
 import { scrubSecrets } from "../../shared/secret-scrub.js";
 import { normalizeTaskStepAction, parseOptions } from "../../shared/orchestrator-actions.js";
@@ -483,6 +483,8 @@ export function planKey(steps: readonly OrchestratorStep[]): string {
       step.target,
       step.model ?? "",
       step.effort ?? "",
+      step.cliMode ?? "",
+      step.agyOrchestrator ?? null,
       step.swarm ?? false,
       step.name ?? "",
       step.folder ?? "",
@@ -1037,6 +1039,12 @@ export class OrchestratorDesk {
   /** Codex's models here with the effort levels each takes, read again for each plan (Codex keeps the list itself). */
   private codexList: PlannerModel[] = [];
 
+  /** Cached raw `agy models` IDs already loaded via `modelChoices`, never spawning inside `buildContext`. */
+  private agyCatalog(listedEngines: readonly Engine[]): string[] {
+    const agy = listedEngines.find((row) => row.available && launchKind(row) === "agy");
+    return agy ? (this.models.get(agy.id) ?? []) : [];
+  }
+
   /** Lightweight name-only snapshot for 0ms single-entity reflexes (no Git probes, host.screen IPC, or voice scans). */
   private reflexContext(): PlanContext {
     const workspacesRaw = this.core.store.readWorkspaces().workspaces;
@@ -1305,6 +1313,7 @@ export class OrchestratorDesk {
       }));
     const allSettings = this.core.store.readSettings();
     const listedEngines = this.core.listEngines();
+    const agyCatalog = this.agyCatalog(listedEngines);
     const availableById = new Map(listedEngines.map((item) => [item.id, item.available]));
     const defaultPick = this.core.effectiveDefaultEngine();
     const defaultEngine = defaultPick && availableById.get(defaultPick) ? defaultPick : undefined;
@@ -1314,7 +1323,11 @@ export class OrchestratorDesk {
     const projectsFolder = this.projectsFolder(allSettings.orchestrator, workspacesRaw);
     return {
       workspaces,
-      engines: listedEngines.map((row) => ({ ...engineForPlan(row), ...withModels(row, this.codexList) })),
+      engines: listedEngines.map((row) => ({
+        ...engineForPlan(row),
+        ...withModels(row, this.codexList),
+        ...(launchKind(row) === "agy" && agyCatalog.length ? { agyModels: agyCatalog } : {}),
+      })),
       ...(defaultEngine ? { defaultEngine } : {}),
       running,
       copies: copies.map((item) => ({ id: item.id, name: item.name, branch: item.branch, workspace: names.get(item.workspaceId) ?? item.workspaceId })),
@@ -1478,10 +1491,22 @@ export class OrchestratorDesk {
         sync: { enabled: all.sync.enabled, name: all.sync.name },
         agentTalk: { ...all.agentTalk },
         keepRuns: { ...all.keepRuns },
-        rail: { order: [...all.rail.order], hidden: [...all.rail.hidden] },
+        rail: { order: [...all.rail.order], hidden: [...all.rail.hidden], position: all.rail.position },
         terminalPassthrough: all.terminalPassthrough,
         zergMode: all.zergMode,
       },
+      cliLaunchOptions: listedEngines
+        .filter((row) => row.available)
+        .map((row) => ({
+          id: row.id,
+          label: row.label,
+          summary: describeCliCapabilities({
+            ...row,
+            ...withModels(row, this.codexList),
+            ...(launchKind(row) === "agy" ? (() => { const ids = this.models.get(row.id); return ids?.length ? { agyModels: ids } : {}; })() : {}),
+          }),
+        }))
+        .filter((item) => item.summary),
       security: {
         ...all.security,
         protectedPaths: [...all.security.protectedPaths],
@@ -3043,7 +3068,7 @@ export class OrchestratorDesk {
     if (at < 0) throw new Error("That plan is gone.");
     const current = steps[at];
     const clean: Partial<OrchestratorStep> = {};
-    for (const key of ["engineId", "agentId", "workspaceId", "branch", "prompt", "target", "model", "effort", "name", "folder", "description", "schedule", "status", "options"] as const) {
+    for (const key of ["engineId", "agentId", "workspaceId", "branch", "prompt", "target", "model", "effort", "cliMode", "name", "folder", "description", "schedule", "status", "options"] as const) {
       if (typeof patch[key] === "string") clean[key] = patch[key];
     }
     if (typeof clean.branch === "string") clean.branch = cleanBranch(clean.branch);
@@ -3064,13 +3089,12 @@ export class OrchestratorDesk {
     }
     if (current.kind === "start") {
       if (typeof clean.engineId === "string" && clean.engineId !== current.engineId) {
-        // An attached agent overrides engineId at launch. Picking a different CLI detaches it.
-        if (current.agentId && !clean.agentId) clean.agentId = "";
         const nextEngine = this.core.resolveEngine(clean.engineId);
         const nextEffort = clean.effort ?? current.effort ?? "";
         if (nextEffort && (!nextEngine || !startEfforts({ ...nextEngine.row, ...withModels(nextEngine.row, this.codexList) }, clean.model).includes(nextEffort))) clean.effort = "";
         const nextModel = clean.model ?? current.model ?? "";
         if (nextModel && (!clean.model || (nextEngine && !takesModel(nextEngine.row)))) clean.model = "";
+        delete (clean as { issueDetail?: string }).issueDetail;
       }
       if (typeof clean.workspaceId === "string" && !current.workspaceId && !current.branch && !("branch" in clean)) {
         const nextPrompt = (clean.prompt ?? current.prompt).trim();
@@ -3086,6 +3110,7 @@ export class OrchestratorDesk {
       if (due) clean.schedule = due.toISOString();
     }
     const nextStep: OrchestratorStep = { ...current, ...clean };
+    if (current.kind === "start" && "engineId" in clean && clean.engineId !== current.engineId) delete nextStep.issueDetail;
     if (current.kind === "start") {
       if ("agyOrchestrator" in patch) {
         const nextRow = this.core.resolveEngine(nextStep.engineId)?.row;
@@ -3677,7 +3702,7 @@ export class OrchestratorDesk {
       if (line) return { ...none, line };
     }
     if (!blocked("browser") && /\b(?:browser|dock|webpage|web page|website|current tab|on this page)\b/i.test(words)) {
-      const look = await captureLookAhead("browser", "Browser Dock");
+      const look = await captureLookAhead("browser", "Browser");
       if (look.look) return look;
     }
     if (!blocked("app") && /\b(?:vibeforge ui|in vibeforge|this screen|on screen|click .+ in vibeforge|click .+ in settings)\b/i.test(words)) {
@@ -3912,7 +3937,17 @@ export class OrchestratorDesk {
       // A saved agent works only in its allowed folders, as it does when started from Chat or a task.
       const agent = step.agentId ? this.core.store.getAgent(step.agentId) : null;
       if (step.agentId && !agent) throw new Error("That agent no longer exists.");
-      if (agent && agent.engine !== step.engineId) throw new Error("Pick a CLI.");
+      if (step.issueDetail) throw new Error(step.issueDetail);
+      const chosenEngine = this.core.resolveEngine(step.engineId);
+      if (!chosenEngine) throw new Error(step.engineId ? `The CLI "${step.engineId}" is not configured.` : "Pick a CLI.");
+      const check = validateLaunchConfig(chosenEngine.row, {
+        model: step.model,
+        effort: this.effortFor(step),
+        cliMode: step.cliMode,
+        agyOrchestrator: step.agyOrchestrator,
+        agyCatalog: this.models.get(chosenEngine.row.id),
+      });
+      if (!check.ok) throw new Error(check.reason);
       if (agent && !cwdAllowed(workspace.path, agent.places)) throw new Error(`${agent.name} is not allowed in ${workspace.name}.`);
       let workspaceId = workspace.id;
       let copyOf: { path: string; of: string } | null = null;
@@ -3941,7 +3976,7 @@ export class OrchestratorDesk {
       }
       step.openedWorkspaceId = workspaceId;
       const thread = this.conversation.id;
-      const launched = await this.workspaces.startEngine({ workspaceId, engineId: step.engineId, agentId: step.agentId, copyOf, prompt: step.prompt, orchestrated: true, setupCommand, setupNotes, model: step.model, effort: this.effortFor(step), agyOrchestrator: step.agyOrchestrator, swarm: step.swarm, onOpening: (outcome, command) => this.openingDone(step, outcome, command), ...START_SIZE });
+      const launched = await this.workspaces.startEngine({ workspaceId, engineId: step.engineId, agentId: step.agentId, copyOf, prompt: step.prompt, orchestrated: true, setupCommand, setupNotes, model: step.model, effort: this.effortFor(step), cliMode: step.cliMode, agyOrchestrator: step.agyOrchestrator, swarm: step.swarm, onOpening: (outcome, command) => this.openingDone(step, outcome, command), ...START_SIZE });
       if (this.runEpoch === epoch) this.crew.connect(launched.ptyId, thread, step.prompt);
       step.ptyId = launched.ptyId;
       step.runId = launched.runId;

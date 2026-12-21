@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { launchKind, normalizeAgyOrchestrator, type AgyOrchestratorConfig } from "../../shared/launch-options.js";
+import { launchKind, normalizeAgyOrchestrator, validateLaunchConfig, type AgyOrchestratorConfig } from "../../shared/launch-options.js";
 import { isDirectory } from "../fsx.js";
 import { cwdAllowed, isPathInside } from "../places.js";
 import { plainPrompt } from "../preamble.js";
@@ -50,18 +50,47 @@ export class ChatDesk {
   }
 
   /** `prompt`, the chat's first message, names its scratch folder; without one it is `chat`. */
-  createChat(input: { agentId?: string | null; engine?: string; prompt?: string; agyOrchestrator?: AgyOrchestratorConfig | null }): ChatView {
+  createChat(input: {
+    agentId?: string | null;
+    engine?: string;
+    prompt?: string;
+    model?: string;
+    effort?: string;
+    cliMode?: string;
+    agyOrchestrator?: AgyOrchestratorConfig | null;
+  }): ChatView {
     const now = this.core.now().toISOString();
+    const model = input.model?.trim() || undefined;
+    const effort = input.effort?.trim().toLowerCase() || undefined;
+    const cliMode = input.cliMode?.trim() || undefined;
     if (input.agentId) {
       const agent = this.core.store.getAgent(input.agentId);
       if (!agent) throw new Error("That agent no longer exists.");
       const cwd = this.core.firstPlace(agent.places);
       if (!cwd) throw new Error(`None of ${agent.name}'s allowed folders exist any more.`);
+      const explicitOverride = Boolean(input.engine?.trim() && input.engine.trim() !== agent.engine);
+      const target = this.core.resolveLaunchTarget({ engineId: input.engine?.trim() || agent.engine, fromAgent: !explicitOverride, model });
+      const engine = this.core.requireEngine(target.engineId, { model: target.model });
+      const agyOrchestrator =
+        input.agyOrchestrator === null
+          ? undefined
+          : input.agyOrchestrator !== undefined
+            ? normalizeAgyOrchestrator(input.agyOrchestrator)
+            : launchKind(engine.row) === "agy"
+              ? agent.agyOrchestrator
+              : undefined;
+      const check = validateLaunchConfig(engine.row, { model: target.model, effort, cliMode, agyOrchestrator: input.agyOrchestrator ?? (agyOrchestrator ?? null) });
+      if (!check.ok && (model || effort || cliMode || input.agyOrchestrator?.enabled)) throw new Error(check.reason);
       const chat: ChatRecord = {
         id: this.uniqueChatId(`${agent.id}-chat`),
         title: DEFAULT_CHAT_TITLE,
         agentId: agent.id,
-        engine: agent.engine,
+        engine: engine.row.id,
+        ...(explicitOverride ? { engineOverride: true } : {}),
+        ...(model ? { model } : {}),
+        ...(effort ? { effort } : {}),
+        ...(cliMode ? { cliMode } : {}),
+        ...(agyOrchestrator ? { agyOrchestrator } : {}),
         cwd,
         runIds: [],
         createdAt: now,
@@ -71,10 +100,12 @@ export class ChatDesk {
       this.core.emit("chats");
       return this.chatView(chat);
     }
-    const target = this.core.resolveLaunchTarget({ engineId: input.engine });
+    const target = this.core.resolveLaunchTarget({ engineId: input.engine, model });
     const engineId = target.engineId;
     const engine = this.core.requireEngine(engineId, { model: target.model });
     const agyOrchestrator = launchKind(engine.row) === "agy" ? normalizeAgyOrchestrator(input.agyOrchestrator) : undefined;
+    const check = validateLaunchConfig(engine.row, { model: target.model, effort, cliMode, agyOrchestrator: input.agyOrchestrator });
+    if (!check.ok) throw new Error(check.reason);
     const scratchRoot = path.join(this.core.options.dataRoot, "scratch");
     const id = this.uniqueChatId(input.prompt ? scratchName(input.prompt) : "chat", scratchRoot);
     const chat: ChatRecord = {
@@ -82,6 +113,9 @@ export class ChatDesk {
       title: DEFAULT_CHAT_TITLE,
       agentId: null,
       engine: engineId,
+      ...(model ? { model } : {}),
+      ...(effort ? { effort } : {}),
+      ...(cliMode ? { cliMode } : {}),
       ...(agyOrchestrator ? { agyOrchestrator } : {}),
       cwd: path.join(scratchRoot, id),
       runIds: [],
@@ -277,8 +311,12 @@ export class ChatDesk {
   ): Promise<Launched> {
     const agent = chat.agentId ? this.core.store.getAgent(chat.agentId) : null;
     if (chat.agentId && !agent) throw new Error("This chat's agent no longer exists.");
-    const target = this.core.resolveLaunchTarget({ engineId: agent ? agent.engine : chat.engine, fromAgent: Boolean(agent) });
+    const explicitOverride = Boolean(agent && chat.engineOverride && chat.engine && chat.engine !== agent.engine);
+    const target = this.core.resolveLaunchTarget({ engineId: explicitOverride ? chat.engine : (agent?.engine || chat.engine), fromAgent: Boolean(agent && !explicitOverride), model: chat.model });
     const engine = this.core.requireEngine(target.engineId, { model: target.model });
+    const agyOrchestrator = chat.agyOrchestrator ?? (launchKind(engine.row) === "agy" ? agent?.agyOrchestrator : undefined);
+    const check = validateLaunchConfig(engine.row, { model: target.model, effort: chat.effort, cliMode: chat.cliMode, agyOrchestrator });
+    if (!check.ok) throw new Error(check.reason);
     const previous = opts.continueSession ? this.core.store.getRun(chat.runIds[chat.runIds.length - 1] ?? "") : null;
     let cwd = chat.cwd;
     if (agent) cwd = isDirectory(chat.cwd) && agent.places.some((place) => isPathInside(place, chat.cwd)) ? chat.cwd : (this.core.firstPlace(agent.places) ?? "");
@@ -310,7 +348,10 @@ export class ChatDesk {
       agentId: agent?.id ?? null,
       chatId: chat.id,
       continuedFrom: previous?.id ?? null,
-      agyOrchestrator: agent ? agent.agyOrchestrator : chat.agyOrchestrator,
+      model: target.model,
+      effort: chat.effort,
+      cliMode: chat.cliMode,
+      agyOrchestrator,
       ...opts.size,
     });
   }

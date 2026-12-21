@@ -34,6 +34,7 @@ export const WHICH_ONE: Array<{ want: Key; places: Place[] }> = [
   { want: "whichOne.together", places: [{ view: "settings", section: "together" }] },
   { want: "whichOne.runs", places: [{ view: "runs" }] },
   { want: "whichOne.phone", places: [{ view: "settings", section: "phone" }, { view: "remote" }] },
+  { want: "whichOne.browser", places: [{ view: "browser" }] },
   { want: "whichOne.sync", places: [{ view: "settings", section: "sync" }] },
   { want: "whichOne.voice", places: [{ view: "settings", section: "voice" }] },
 ];

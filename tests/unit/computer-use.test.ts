@@ -997,7 +997,7 @@ describe("Computer use is the person's to allow, place by place", () => {
     const some = { on: true, app: ALL, browser: { see: true, pointer: false, keys: false }, desktop: NONE };
     expect(computerUseBlocked(some, "app", "keys")).toBeNull();
     expect(computerUseBlocked(some, "browser", "see")).toBeNull();
-    expect(computerUseBlocked(some, "browser", "pointer")).toContain('turn on "Click and scroll" for "Browser in Code"');
+    expect(computerUseBlocked(some, "browser", "pointer")).toContain('turn on "Click and scroll" for "Browser"');
     expect(computerUseBlocked(some, "desktop", "see")).toContain('"See" for "Whole desktop"');
     // Waiting needs no grant, but still needs computer use on.
     expect(computerUseBlocked(some, "desktop", computerGrantFor("wait"))).toBeNull();

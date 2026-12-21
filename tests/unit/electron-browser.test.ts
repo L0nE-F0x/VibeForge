@@ -1,0 +1,405 @@
+import { EventEmitter } from "node:events";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import type { BrowserWindow, DownloadItem, WebContentsView, WebContentsViewConstructorOptions } from "electron";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { BrowserStore } from "../../src/core/browser-store.js";
+import { AppBrowser, type BrowserBlockedReason, type BrowserUiAction } from "../../electron/browser.js";
+
+class FakeWebContents extends EventEmitter {
+  url = "about:blank";
+  title = "";
+  destroyed = false;
+  devTools = false;
+  zoom = 1;
+  muted = false;
+  history = {
+    back: false,
+    forward: false,
+    canGoBack: () => this.history.back,
+    canGoForward: () => this.history.forward,
+    goBack: vi.fn(),
+    goForward: vi.fn(),
+  };
+  navigationHistory = this.history;
+  windowOpenHandler: ((details: { url: string }) => { action: string }) | null = null;
+  session: FakeSession;
+
+  constructor(session: FakeSession) {
+    super();
+    this.session = session;
+  }
+
+  isDestroyed() {
+    return this.destroyed;
+  }
+  getURL() {
+    return this.url;
+  }
+  getTitle() {
+    return this.title;
+  }
+  async loadURL(target: string) {
+    this.url = target;
+    this.emit("did-start-loading");
+    this.emit("did-navigate");
+    this.emit("did-stop-loading");
+  }
+  reload() {
+    this.emit("did-start-loading");
+    this.emit("did-stop-loading");
+  }
+  stop = vi.fn();
+  setAudioMuted(muted: boolean) {
+    this.muted = muted;
+  }
+  setZoomFactor(zoom: number) {
+    this.zoom = zoom;
+  }
+  setWindowOpenHandler(handler: (details: { url: string }) => { action: string }) {
+    this.windowOpenHandler = handler;
+  }
+  isDevToolsOpened() {
+    return this.devTools;
+  }
+  openDevTools() {
+    this.devTools = true;
+    this.emit("devtools-opened");
+  }
+  closeDevTools() {
+    this.devTools = false;
+    this.emit("devtools-closed");
+  }
+  findInPage = vi.fn((_query: string) => 7);
+  stopFindInPage = vi.fn();
+  capturePage = vi.fn(async () => ({
+    isEmpty: () => false,
+    toJPEG: () => Buffer.from("jpegdata"),
+  }));
+  close = vi.fn(() => {
+    this.destroyed = true;
+    this.emit("destroyed");
+  });
+}
+
+class FakeSession extends EventEmitter {
+  setPermissionRequestHandler = vi.fn();
+  setPermissionCheckHandler = vi.fn();
+  setDevicePermissionHandler = vi.fn();
+  setDisplayMediaRequestHandler = vi.fn();
+  webRequest = { onBeforeRequest: vi.fn() };
+}
+
+class FakeView {
+  visible = false;
+  bounds = { x: 0, y: 0, width: 0, height: 0 };
+  webContents: FakeWebContents | undefined;
+  options: WebContentsViewConstructorOptions;
+  constructor(session: FakeSession, options: WebContentsViewConstructorOptions) {
+    this.options = options;
+    this.webContents = new FakeWebContents(session);
+  }
+  setBackgroundColor = vi.fn();
+  setBounds(bounds: { x: number; y: number; width: number; height: number }) {
+    this.bounds = bounds;
+  }
+  setVisible(visible: boolean) {
+    this.visible = visible;
+  }
+  getVisible() {
+    return this.visible;
+  }
+}
+
+class FakeDownload extends EventEmitter {
+  constructor(
+    private readonly url: string,
+    private readonly filename: string,
+    private readonly total = 100,
+  ) {
+    super();
+  }
+  savePath = "";
+  received = 0;
+  cancelled = false;
+  getURL = () => this.url;
+  getFilename = () => this.filename;
+  getTotalBytes = () => this.total;
+  getReceivedBytes = () => this.received;
+  getSavePath = () => this.savePath;
+  setSavePath = (p: string) => {
+    this.savePath = p;
+  };
+  setSaveDialogOptions = vi.fn();
+  cancel = () => {
+    this.cancelled = true;
+  };
+}
+
+const dirs: string[] = [];
+function tempDir(): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vf-ebrowser-"));
+  dirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (dirs.length) fs.rmSync(dirs.pop()!, { recursive: true, force: true });
+});
+
+function harness(policyOverrides: Partial<ConstructorParameters<typeof AppBrowser>[4]> = {}) {
+  const dir = tempDir();
+  const store = new BrowserStore(dir, { ephemeral: policyOverrides.ephemeral });
+  const fakeSession = new FakeSession();
+  const views: FakeView[] = [];
+  const childViews: FakeView[] = [];
+  const win = {
+    isDestroyed: () => false,
+    contentView: {
+      addChildView: (view: FakeView) => childViews.push(view),
+      removeChildView: (view: FakeView) => {
+        const at = childViews.indexOf(view);
+        if (at >= 0) childViews.splice(at, 1);
+      },
+    },
+  } as unknown as BrowserWindow;
+  const states: ReturnType<AppBrowser["state"]>[] = [];
+  const blocked: Array<[string, BrowserBlockedReason]> = [];
+  const uiActions: BrowserUiAction[] = [];
+  const appShortcuts: unknown[] = [];
+  const clearSessionData = vi.fn(async () => undefined);
+  const openExternal = vi.fn(async () => undefined);
+  const openPath = vi.fn(async () => "");
+  const showItemInFolder = vi.fn();
+
+  const browser = new AppBrowser(
+    () => win,
+    (state) => states.push(state),
+    store,
+    (options) => {
+      const view = new FakeView(fakeSession, options);
+      views.push(view);
+      return view as unknown as WebContentsView;
+    },
+    {
+      onBlocked: (url, reason) => blocked.push([url, reason]),
+      onUiAction: (action) => uiActions.push(action),
+      onAppShortcut: (action) => appShortcuts.push(action),
+      clearSessionData,
+      openExternal,
+      openPath,
+      showItemInFolder,
+      ...policyOverrides,
+    },
+  );
+  return { browser, store, fakeSession, views, childViews, states, blocked, uiActions, appShortcuts, clearSessionData, openExternal, openPath, showItemInFolder, dir };
+}
+
+describe("AppBrowser (main-process dedicated Browser view)", () => {
+  it("isolates persist:browser with sandboxed webPreferences and handles tabs, navigation, bookmarks, history, zoom, and find", async () => {
+    const h = harness();
+    h.browser.show({ x: 10, y: 20, width: 800, height: 600 });
+    h.browser.navigate("https://example.com/one");
+    await Promise.resolve();
+    expect(h.views[0].options.webPreferences).toMatchObject({
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      spellcheck: false,
+      partition: "persist:browser",
+    });
+
+    const wc = h.views[0].webContents!;
+    wc.emit("page-title-updated", {}, "Example One");
+    wc.emit("page-favicon-updated", {}, ["https://example.com/favicon.ico"]);
+    expect(h.browser.activeWebContents()).toBe(wc);
+    expect(await h.browser.capture()).toBe(`data:image/jpeg;base64,${Buffer.from("jpegdata").toString("base64")}`);
+
+    // Bookmark toggle & remove
+    h.browser.toggleBookmark();
+    expect(h.browser.listBookmarks()).toHaveLength(1);
+    const bmId = h.browser.listBookmarks()[0].id;
+    h.browser.removeBookmark(bmId);
+    expect(h.browser.listBookmarks()).toHaveLength(0);
+
+    // Zoom, pin, mute, duplicate, devtools
+    h.browser.command("zoom-in");
+    expect(h.browser.state().tabs[0].zoom).toBe(1.1);
+    h.browser.command("zoom-out");
+    h.browser.command("zoom-reset");
+    expect(h.browser.state().tabs[0].zoom).toBe(1);
+    h.browser.command("toggle-mute");
+    expect(wc.muted).toBe(true);
+    h.browser.command("toggle-pin");
+    expect(h.browser.state().tabs[0].pinned).toBe(true);
+    h.browser.command("devtools");
+    expect(wc.devTools).toBe(true);
+    h.browser.command("devtools");
+    expect(wc.devTools).toBe(false);
+    h.browser.command("duplicate-tab");
+    expect(h.browser.state().tabs).toHaveLength(2);
+
+    // Back/forward/reload/stop
+    wc.history.back = true;
+    wc.history.forward = true;
+    h.browser.activateTab(h.browser.state().tabs[0].id);
+    h.browser.command("back");
+    h.browser.command("forward");
+    h.browser.command("stop");
+    expect(wc.history.goBack).toHaveBeenCalled();
+    expect(wc.history.goForward).toHaveBeenCalled();
+    expect(wc.stop).toHaveBeenCalled();
+
+    // Find in page
+    h.browser.find("needle");
+    wc.emit("found-in-page", {}, { requestId: 7, activeMatchOrdinal: 2, matches: 5 });
+    expect(h.browser.state().find).toEqual({ active: true, query: "needle", activeMatch: 2, matches: 5 });
+    h.browser.findStop();
+    expect(h.browser.state().find.active).toBe(false);
+
+    // window.open creates a new tab and returns deny
+    const winOpen = wc.windowOpenHandler!({ url: "https://example.com/two" });
+    expect(winOpen).toEqual({ action: "deny" });
+    expect(h.browser.state().tabs).toHaveLength(3);
+
+    // External open
+    await h.browser.openExternal();
+    expect(h.openExternal).toHaveBeenCalledWith("https://example.com/two");
+
+    // Closing last tab keeps one clean New Tab
+    for (const tab of [...h.browser.state().tabs]) h.browser.closeTab(tab.id);
+    expect(h.browser.state().tabs).toHaveLength(1);
+    expect(h.browser.state().tabs[0].url).toBe("");
+
+    // History filter & clear
+    expect(h.browser.listHistory("example").length).toBeGreaterThanOrEqual(1);
+    const histId = h.browser.listHistory()[0].id;
+    h.browser.removeHistory(histId);
+    h.browser.clearHistory();
+    expect(h.browser.listHistory()).toEqual([]);
+
+    h.browser.dispose();
+  });
+
+  it("enforces localhostOnly, strictOffline, scheme rejection, and syncPolicy()", async () => {
+    let localhostOnly = true;
+    let strictOffline = false;
+    const h = harness({
+      localhostOnly: () => localhostOnly,
+      strictOffline: () => strictOffline,
+    });
+    h.browser.show({ x: 0, y: 0, width: 800, height: 600 });
+
+    // Blocked external navigation under localhostOnly
+    h.browser.navigate("https://example.com");
+    expect(h.browser.state().tabs[0].error).toContain("localhost");
+    expect(h.blocked.at(-1)).toEqual(["https://example.com", "localhost"]);
+
+    // Bad scheme rejected
+    h.browser.navigate("javascript:alert(1)");
+    expect(h.blocked.at(-1)?.[1]).toBe("scheme");
+
+    // Allowed loopback works
+    h.browser.navigate("http://127.0.0.1:4173/");
+    await Promise.resolve();
+    expect(h.browser.state().tabs[0].error).toBeNull();
+
+    // will-navigate blocks non-local redirect when localhostOnly is on
+    const prevented = vi.fn();
+    h.views[0].webContents!.emit("will-navigate", { preventDefault: prevented }, "https://evil.example");
+    expect(prevented).toHaveBeenCalled();
+
+    // Switching policy off and turning strictOffline on triggers syncPolicy()
+    localhostOnly = false;
+    h.browser.navigate("https://example.com/public");
+    await Promise.resolve();
+    strictOffline = true;
+    h.browser.syncPolicy();
+    expect(h.browser.state().tabs[0].error).toContain("Strict Offline");
+    expect(h.browser.activeWebContents()).toBeNull();
+
+    h.browser.dispose();
+  });
+
+  it("handles downloads with progress, completion, cancel, open, showInFolder, and Protected Paths blocking", async () => {
+    const dir = tempDir();
+    const safeFile = path.join(dir, "guide.pdf");
+    const secretFile = path.join(os.homedir(), ".ssh", "id_rsa");
+    let saveChoice: string | null = safeFile;
+    const h = harness({
+      protectedPaths: () => ["~/.ssh"],
+      saveDownloadPath: () => saveChoice,
+    });
+    h.browser.show({ x: 0, y: 0, width: 800, height: 600 });
+    h.browser.navigate("http://127.0.0.1:3000/");
+    await Promise.resolve();
+
+    // Allowed download completes
+    const dl1 = new FakeDownload("http://127.0.0.1:3000/guide.pdf", "guide.pdf", 200);
+    h.fakeSession.emit("will-download", { preventDefault: vi.fn() }, dl1 as unknown as DownloadItem);
+    dl1.received = 100;
+    dl1.emit("updated", {}, "progressing");
+    dl1.received = 200;
+    dl1.emit("done", {}, "completed");
+    const id1 = h.browser.state().downloads[0].id;
+    expect(h.browser.state().downloads[0].state).toBe("completed");
+    await h.browser.openDownload(id1);
+    h.browser.showDownloadInFolder(id1);
+    expect(h.openPath).toHaveBeenCalledWith(safeFile);
+    expect(h.showItemInFolder).toHaveBeenCalledWith(safeFile);
+
+    // Protected path download is cancelled & audited
+    saveChoice = secretFile;
+    const dl2 = new FakeDownload("http://127.0.0.1:3000/key", "id_rsa", 100);
+    h.fakeSession.emit("will-download", { preventDefault: vi.fn() }, dl2 as unknown as DownloadItem);
+    expect(dl2.cancelled).toBe(true);
+    expect(h.browser.state().downloads[0].state).toBe("interrupted");
+    expect(h.blocked.at(-1)).toEqual([secretFile, "protected-download"]);
+
+    // Progressing download can be cancelled
+    saveChoice = path.join(dir, "big.bin");
+    const dl3 = new FakeDownload("http://127.0.0.1:3000/big.bin", "big.bin", 1000);
+    h.fakeSession.emit("will-download", { preventDefault: vi.fn() }, dl3 as unknown as DownloadItem);
+    const id3 = h.browser.state().downloads[0].id;
+    h.browser.cancelDownload(id3);
+    expect(dl3.cancelled).toBe(true);
+    expect(h.browser.state().downloads[0].state).toBe("cancelled");
+
+    h.browser.clearDownloads();
+    expect(h.browser.state().downloads).toEqual([]);
+    await h.browser.clearData();
+    expect(h.clearSessionData).toHaveBeenCalled();
+    h.browser.dispose();
+  });
+
+  it("forwards browser/app shortcuts and recovers from render-process-gone", async () => {
+    const h = harness();
+    h.browser.show({ x: 0, y: 0, width: 800, height: 600 });
+    h.browser.navigate("http://127.0.0.1:3000/");
+    await Promise.resolve();
+    const wc = h.views[0].webContents!;
+    const prevent = vi.fn();
+
+    wc.emit("before-input-event", { preventDefault: prevent }, { type: "keyDown", key: "l", control: true });
+    wc.emit("before-input-event", { preventDefault: prevent }, { type: "keyDown", key: "f", control: true });
+    wc.emit("before-input-event", { preventDefault: prevent }, { type: "keyDown", key: "h", control: true });
+    wc.emit("before-input-event", { preventDefault: prevent }, { type: "keyDown", key: "j", control: true });
+    wc.emit("before-input-event", { preventDefault: prevent }, { type: "keyDown", key: "k", control: true });
+    wc.emit("before-input-event", { preventDefault: prevent }, { type: "keyDown", key: "o", control: true, shift: true });
+    wc.emit("before-input-event", { preventDefault: prevent }, { type: "keyDown", key: ",", control: true });
+    wc.emit("before-input-event", { preventDefault: prevent }, { type: "keyDown", key: "2", control: true });
+    expect(h.uiActions).toContain("focus-url");
+    expect(h.uiActions).toContain("find");
+    expect(h.uiActions).toContain("history");
+    expect(h.uiActions).toContain("downloads");
+    expect(h.uiActions).toContain("view-2");
+    expect(h.appShortcuts).toEqual(["switcher", "orchestrator", "settings"]);
+
+    // Crash marks error and hides native view
+    wc.emit("render-process-gone");
+    expect(h.browser.state().tabs[0].error).toContain("crashed");
+    expect(h.browser.activeWebContents()).toBeNull();
+    h.browser.dispose();
+  });
+});

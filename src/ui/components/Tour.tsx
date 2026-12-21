@@ -12,6 +12,7 @@ import {
   Grid2X2,
   Compass,
   FolderPlus,
+  Globe,
   History,
   House,
   ImagePlus,
@@ -369,6 +370,15 @@ const FULL_STEPS: Step[] = [
     icon: Monitor,
   },
   {
+    id: "browser",
+    title: "tour.browser.title",
+    body: "tour.browser.body",
+    route: { view: "browser" },
+    target: [".browser-toolbar", ".browser-view", ".stage"],
+    side: "bottom",
+    icon: Globe,
+  },
+  {
     id: "room",
     title: "tour.room.title",
     body: "tour.room.body",
@@ -545,8 +555,11 @@ export function Tour({ kind = "short", onClose }: { kind?: TourKind; onClose: ()
   useLayoutEffect(() => {
     const card = cardRef.current;
     if (!card || centered || !hole || hole.step !== index) return;
-    setCardPos({ ...placeCard(hole, step.side ?? "right", { width: card.offsetWidth, height: card.offsetHeight }), step: index });
-  }, [hole, index, centered, step.side, cardHeight]);
+    const isTopRail = document.documentElement.dataset.rail === "top";
+    const onRail = Boolean(step.target?.some((sel) => sel.startsWith(".rail") || sel.includes('data-tour="help"') || sel.includes('data-tour="settings"')));
+    const side: Side = isTopRail && onRail && (step.side ?? "right") === "right" ? "bottom" : (step.side ?? "right");
+    setCardPos({ ...placeCard(hole, side, { width: card.offsetWidth, height: card.offsetHeight }), step: index });
+  }, [hole, index, centered, step.side, step.target, cardHeight]);
 
   const cardHere = cardPos?.step === index ? cardPos : null;
   // A step whose target never showed up gets a centred card with no spotlight.
