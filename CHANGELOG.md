@@ -6,6 +6,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+## [4.1.1] - 2026-12-21
+
+A patch release fixing vertical scrolling across all mobile companion panels, ensuring cached PWA boots auto-reload reliably after desktop updates, and adding a manual **Reload app** button in companion Settings.
+
+### Added
+
+- **Manual Reload app button in Mobile Companion Settings.** Shows the phone interface's bundled version (`v4.1.1`) and adds a **Reload app** button under **Settings → About** across all seven languages. Probes the origin computer first so tapping while offline preserves the cached offline **RambleVibes** app shell, and when online updates the service worker and fetches the newest interface without losing pairing.
+
+### Fixed
+
+- **Scrolling across all mobile companion panels.** Lowered the specificity of `#app > section > * { flex: none }` via `:where(...)` in `companion/app.css` and set `flex: 1 1 0` with touch momentum scrolling on `.desk-scroll`, `.orch-turns`, `.ramble-body`, `.settings-scroll`, `.screen-wrap`, and `.sheet-body` — fixing the regression in `4.1.0` where the ID-scoped rule overrode `flex: 1` and locked scrolling on **Desk**, **Viby**, **RambleVibes**, **Settings**, and **Session**. Also fixed vertical centering on short screens in the pairing view so top fields stay reachable when the keyboard opens.
+- **Reliable auto-reload from cached PWA boots.** Embeds the client version (`CLIENT_VERSION`) inside `companion/js/api.js` and adds a `force-live` service-worker reset plus `cache: "no-store"` live fetches in `companion/sw.js`, so phones that opened a cached copy while the computer was restarting still detect the newer desktop version on their first `/api/desk` poll and reload cleanly once idle.
+
 ## [4.1.0] - 2026-12-21
 
 A minor release featuring a ground-up **Mobile Companion PWA** UI/UX overhaul and **RambleVibes**, a mobile-only offline voice and text capture studio that auto-processes ideas into agent-legible Viby inbox prompts once reconnected.
@@ -2138,7 +2151,8 @@ curl -fsSL https://vibe-forge.net/install | bash
 
 The installer now installs the newest release rather than the latest commit.
 
-[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v4.1.0...HEAD
+[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v4.1.1...HEAD
+[4.1.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.1.1
 [4.1.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.1.0
 [4.0.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.0.0
 [3.45.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.45.0

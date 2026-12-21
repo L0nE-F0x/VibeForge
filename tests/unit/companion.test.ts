@@ -608,4 +608,12 @@ describe("phones paired with keys of their own (decision D18)", () => {
     // Only at the start: a browser can't be named a widget by a word inside its User-Agent.
     expect(deviceName("Mozilla/5.0 (Linux; Android 15) VibeForgeWidget/2.1.0 (Android 15; Pixel 9)")).not.toMatch(/^VibeForge widget/);
   });
+
+  it("keeps the companion PWA CLIENT_VERSION in step with package.json", () => {
+    const repo = path.resolve(import.meta.dirname, "..", "..");
+    const { version } = JSON.parse(fs.readFileSync(path.join(repo, "package.json"), "utf8")) as { version: string };
+    const api = fs.readFileSync(path.join(repo, "companion", "js", "api.js"), "utf8");
+    const match = /^const CLIENT_VERSION = "([^"]+)";$/m.exec(api);
+    expect(match?.[1]).toBe(version);
+  });
 });

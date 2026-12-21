@@ -122,9 +122,10 @@ export function maestroPage() {
   parts.turns = el("div", { class: "orch-turns" }, parts.orchLoading, parts.earlier, parts.startHere, parts.notReady, parts.turnList, parts.thinking);
   parts.stickTurns = true;
   // Follow the conversation as it grows, unless the person scrolled up to read.
-  parts.turns.addEventListener("scroll", () => {
-    const node = parts.turns;
-    parts.stickTurns = node.scrollHeight - node.scrollTop - node.clientHeight < 32;
+  const turnsNode = parts.turns;
+  turnsNode.addEventListener("scroll", () => {
+    if (parts.turns !== turnsNode) return;
+    parts.stickTurns = turnsNode.scrollHeight - turnsNode.scrollTop - turnsNode.clientHeight < 32;
   });
   parts.box = el("textarea", { id: "orch-say", placeholder: t("phone.orchPlaceholder"), "aria-label": t("orch.title") });
   parts.box.value = state.orchDraft;

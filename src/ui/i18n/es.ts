@@ -1832,6 +1832,8 @@ export const es: Catalog = {
   "phone.forget": "Olvidar este teléfono",
   "phone.forgetHint": "Cierra la sesión de este teléfono. Los demás siguen funcionando; un código nuevo en el equipo cierra la sesión de todos.",
   "phone.forgetConfirm": "¿Olvidar este teléfono? Necesitará de nuevo el código de vinculación.",
+  "phone.reloadApp": "Recargar aplicación",
+  "phone.reloadAppHint": "Obtiene la interfaz móvil más reciente desde tu equipo sin perder la vinculación.",
   "phone.pairLeadNamed": "Introduce el código de emparejamiento de Ajustes → Teléfono en {name}.",
   "phone.computers": "Equipos",
   "phone.computerShown": "En pantalla",

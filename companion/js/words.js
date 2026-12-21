@@ -83,6 +83,8 @@ const FALLBACK = {
   "phone.ramble.pause": "Pause",
   "phone.ramble.transcript": "Original transcript",
   "phone.ramble.sendToViby": "Send to Viby",
+  "phone.reloadApp": "Reload app",
+  "phone.reloadAppHint": "Fetch the latest phone interface from your computer without losing your pairing.",
   "common.close": "Close",
   "common.cancel": "Cancel",
 };

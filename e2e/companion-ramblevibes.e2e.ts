@@ -182,12 +182,77 @@ test("mobile companion 4-tab UI and RambleVibes offline-to-Viby-inbox workflow",
     await checkNoOverflow(360, 780, true);
     await phoneEval(`(localStorage.removeItem("vibeforge-large-text"), document.documentElement.classList.remove("large-text"), true)`);
 
-    // Open RambleVibes tab and its sub-settings sheet, pick model and effort.
-    await phoneEval(`(() => {
-      const btn = [...document.querySelectorAll("nav.tabbar .tab-item")].find((b) => b.querySelector(".tab-label")?.textContent.trim() === "RambleVibes");
-      btn?.click();
-      return true;
-    })()`);
+    // Settings tab displays the bundled PWA version and manual Reload app button cleanly.
+    const settingsText = await phoneEval<string>(`document.body.innerText`);
+    expect(settingsText).toContain("Reload app");
+    expect(settingsText).toContain("v4.1.1");
+
+    // Regression check: every scrollable panel stays bounded above the tab bar and actually scrolls vertically on compact phone screens.
+    await app.main(`(globalThis.__e2ePhoneWin.setContentSize(360, 420), true)`);
+    await app.waitFor(() => phoneEval<boolean>(`window.innerHeight === 420 && getComputedStyle(document.querySelector("#app")).height === "420px"`), {
+      what: "the phone viewport and #app to resize to 420px",
+    });
+    for (const [tabLabel, scrollSel] of [
+      ["Settings", ".settings-scroll"],
+      ["Desk", ".desk-scroll"],
+      ["Viby", ".orch-turns"],
+      ["RambleVibes", ".ramble-body"],
+    ] as const) {
+      await phoneEval(`(() => {
+        const btn = [...document.querySelectorAll("nav.tabbar .tab-item")].find((b) => b.querySelector(".tab-label")?.textContent.trim() === ${JSON.stringify(tabLabel)});
+        btn?.click();
+        return true;
+      })()`);
+      await app.waitFor(() => phoneEval<boolean>(`Boolean(document.querySelector(${JSON.stringify(scrollSel)}))`), {
+        what: `${scrollSel} container on ${tabLabel}`,
+      });
+      if (tabLabel === "RambleVibes") {
+        await app.waitFor(() => phoneEval<boolean>(`Boolean(document.querySelector(".ramble-card-studio"))`), {
+          what: "RambleVibes studio card to render",
+        });
+      }
+      const metrics = await phoneEval<{
+        overflowY: string;
+        bounded: boolean;
+        rectBottom: number;
+        barTop: number;
+        scrollHeight: number;
+        clientHeight: number;
+        scrolled: number;
+      }>(`(() => {
+        const scroller = document.querySelector(${JSON.stringify(scrollSel)});
+        const tabbar = document.querySelector("nav.tabbar");
+        const rect = scroller.getBoundingClientRect();
+        const barRect = tabbar.getBoundingClientRect();
+        let spacer = null;
+        if (scroller.scrollHeight - scroller.clientHeight < 250) {
+          spacer = document.createElement("div");
+          spacer.style.height = "900px";
+          spacer.style.flex = "none";
+          scroller.append(spacer);
+        }
+        scroller.scrollTop = 200;
+        const result = {
+          overflowY: getComputedStyle(scroller).overflowY,
+          bounded: rect.bottom <= barRect.top + 2 && scroller.clientHeight > 0 && scroller.clientHeight < window.innerHeight,
+          rectBottom: rect.bottom,
+          barTop: barRect.top,
+          scrollHeight: scroller.scrollHeight,
+          clientHeight: scroller.clientHeight,
+          scrolled: scroller.scrollTop,
+        };
+        if (spacer) spacer.remove();
+        scroller.scrollTop = 0;
+        return result;
+      })()`);
+      expect(metrics, `${tabLabel} scroll metrics`).toMatchObject({ overflowY: "auto", bounded: true });
+      expect(metrics.scrollHeight, `${tabLabel} scrollHeight > clientHeight`).toBeGreaterThan(metrics.clientHeight);
+      expect(metrics.scrolled, `${tabLabel} actually scrolled down`).toBeGreaterThan(100);
+    }
+    await app.main(`(globalThis.__e2ePhoneWin.setContentSize(390, 844), true)`);
+    await app.waitFor(() => phoneEval<boolean>(`window.innerHeight === 844`), { what: "the phone viewport to restore to 844px" });
+
+    // Open RambleVibes sub-settings sheet, pick model and effort.
     await app.waitFor(
       () => phoneEval<boolean>(`Boolean(document.querySelector("button.ramble-config-pill"))`),
       { what: "RambleVibes studio and settings button" },
@@ -293,15 +358,12 @@ test("mobile companion 4-tab UI and RambleVibes offline-to-Viby-inbox workflow",
   // Edit the first card's prompt inline and save.
   await app.eval(`document.querySelectorAll('.ramble-card button[aria-label="Edit prompt"], .ramble-card button[data-tip="Edit prompt"]')[0]?.click()`);
   await app.waitFor(`Boolean(document.querySelector(".ramble-edit-area"))`, { what: "the inline prompt editor" });
-  await app.eval(`(() => {
-    const area = document.querySelector(".ramble-edit-area");
-    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set;
-    setter.call(area, "Add CSV export with date filters to atlas-app.");
-    area.dispatchEvent(new Event("input", { bubbles: true }));
-    return true;
-  })()`);
+  await app.eval(`document.querySelector(".ramble-edit-area")?.focus()`);
+  await app.key("Ctrl+A");
+  await app.type("Add CSV export with date filters to atlas-app.");
+  await app.waitFor(`(document.querySelector(".ramble-edit-area")?.value ?? "").includes("date filters")`, { what: "the typed edit in the prompt box" });
   await app.click({ name: "Save", within: ".ramble-sheet" });
-  await app.waitFor(`document.querySelector(".ramble-sheet")?.innerText.includes("date filters")`, { what: "the edited prompt to persist" });
+  await app.waitFor(`!document.querySelector(".ramble-edit-area") && document.querySelector(".ramble-sheet")?.innerText.includes("date filters")`, { what: "the edited prompt to persist" });
 
   // Delete the second card and restore it with Undo.
   await app.eval(`document.querySelectorAll('.ramble-card button[aria-label="Delete"], .ramble-card button[data-tip="Delete"]')[1]?.click()`);

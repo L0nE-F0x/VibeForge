@@ -1833,6 +1833,8 @@ export const zh: Catalog = {
   "phone.forget": "忘记这部手机",
   "phone.forgetHint": "让这部手机退出。其他手机照常使用；在电脑上换新配对码会让所有手机退出。",
   "phone.forgetConfirm": "忘记这部手机？它需要重新输入配对码。",
+  "phone.reloadApp": "重新加载应用",
+  "phone.reloadAppHint": "从电脑获取最新的手机端界面，不会丢失当前配对。",
   "phone.pairLeadNamed": "在 {name} 的 设置 → 手机 中找到配对码并输入。",
   "phone.computers": "电脑",
   "phone.computerShown": "正在显示",

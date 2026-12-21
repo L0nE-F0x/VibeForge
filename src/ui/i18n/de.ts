@@ -1832,6 +1832,8 @@ export const de: Catalog = {
   "phone.forget": "Dieses Telefon vergessen",
   "phone.forgetHint": "Meldet dieses Telefon ab. Andere Telefone bleiben verbunden; ein neuer Code am Rechner meldet alle ab.",
   "phone.forgetConfirm": "Dieses Telefon vergessen? Es braucht dann wieder den Kopplungscode.",
+  "phone.reloadApp": "App neu laden",
+  "phone.reloadAppHint": "Lädt die neueste Telefon-Oberfläche von deinem Rechner, ohne die Kopplung zu verlieren.",
   "phone.pairLeadNamed": "Gib den Kopplungscode aus Einstellungen → Telefon auf {name} ein.",
   "phone.computers": "Rechner",
   "phone.computerShown": "Wird gezeigt",

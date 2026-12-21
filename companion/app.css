@@ -154,12 +154,14 @@ h1 {
 #app > .banner { flex: none; margin: 10px 14px 0; }
 
 #app > section {
-  flex: 1 1 auto;
+  flex: 1 1 0;
   min-height: 0;
   display: flex;
   flex-direction: column;
   overflow-x: hidden;
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
   padding: 0 14px calc(14px + env(safe-area-inset-bottom));
   scrollbar-width: thin;
   scrollbar-color: var(--line-2) transparent;
@@ -180,7 +182,8 @@ html.keyboard #app > section {
   overflow: hidden;
 }
 
-#app > section > * { flex: none; }
+/* Zero-specificity default so non-scrolling section children stay sized while scroll bodies keep flex: 1. */
+:where(#app > section > *) { flex: none; }
 
 /* Sticky clean headers */
 .top {
@@ -283,10 +286,12 @@ html.keyboard #app > section {
 
 /* Scrollable view bodies */
 .desk-scroll, .settings-scroll, .ramble-body {
-  flex: 1 1 auto;
+  flex: 1 1 0;
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -294,7 +299,7 @@ html.keyboard #app > section {
   scrollbar-width: thin;
   scrollbar-color: var(--line-2) transparent;
 }
-.desk-scroll > *, .settings-scroll > *, .ramble-body > * { flex: none; }
+:where(.desk-scroll > *, .settings-scroll > *, .ramble-body > *) { flex: none; }
 
 /* Persistent mobile bottom navigation bar */
 .tabbar {
@@ -546,8 +551,8 @@ html.keyboard textarea { min-height: 44px; max-height: 6.5em; }
 .chip.done { color: var(--faint); }
 
 /* ---------------------------------------------------------------- Pairing & Settings (home) */
-.pair-view { justify-content: center; }
-.pair-card { display: flex; flex-direction: column; gap: 14px; max-width: 420px; width: 100%; margin: 0 auto; padding: 20px 0; }
+.pair-view { align-items: stretch; }
+.pair-card { display: flex; flex-direction: column; gap: 14px; max-width: 420px; width: 100%; margin: auto; padding: 20px 0; }
 .brand { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; }
 .brand .wordmark { width: min(240px, 72vw); height: auto; filter: drop-shadow(0 0 18px color-mix(in srgb, var(--accent) 20%, transparent)); }
 .brand h1 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
@@ -574,6 +579,8 @@ html.keyboard textarea { min-height: 44px; max-height: 6.5em; }
 .list-row-btn:active { background: var(--card-2); }
 .home-forget { display: flex; flex-direction: column; gap: 10px; }
 .home-forget p { margin: 0; }
+.home-reload-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.home-reload-head .title { font-weight: 500; }
 .about-brand { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 20px 0 8px; text-align: center; }
 .about-brand .brand { align-items: center; }
 .about-brand .brand .wordmark { width: 148px; opacity: 0.9; }
@@ -596,7 +603,8 @@ html.keyboard textarea { min-height: 44px; max-height: 6.5em; }
   animation: rise 0.2s cubic-bezier(0.2, 0.9, 0.3, 1);
 }
 .sheet-bar h2 { min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 18px; font-weight: 660; }
-.sheet-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; padding-bottom: 12px; }
+.sheet-body { flex: 1 1 0; min-height: 0; overflow-y: auto; overflow-x: hidden; -webkit-overflow-scrolling: touch; overscroll-behavior-y: contain; display: flex; flex-direction: column; gap: 12px; padding-bottom: 12px; }
+:where(.sheet-body > *) { flex: none; }
 
 .confirm-backdrop {
   position: fixed;
@@ -703,9 +711,9 @@ html.keyboard textarea { min-height: 44px; max-height: 6.5em; }
 .session-head-copy h1 { font-size: 16px; }
 .session-topbar-meta { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-.screen-wrap { position: relative; flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; margin-bottom: 8px; }
+.screen-wrap { position: relative; flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; margin-bottom: 8px; }
 .screen {
-  flex: 1 1 auto;
+  flex: 1 1 0;
   min-height: 140px;
   font: 12px/1.46 var(--font-mono);
   white-space: pre-wrap;
@@ -715,6 +723,7 @@ html.keyboard textarea { min-height: 44px; max-height: 6.5em; }
   border-radius: var(--radius-sm);
   padding: 12px;
   overflow: auto;
+  -webkit-overflow-scrolling: touch;
   overscroll-behavior: contain;
   margin: 0;
   scrollbar-width: thin;
@@ -779,11 +788,12 @@ html.keyboard textarea { min-height: 44px; max-height: 6.5em; }
 .chev { flex: none; width: 7px; height: 7px; border-right: 2px solid currentColor; border-bottom: 2px solid currentColor; transform: rotate(-45deg); }
 
 .orch-turns {
-  flex: 1 1 auto;
+  flex: 1 1 0;
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
   display: flex;
   flex-direction: column;
   gap: 12px;

@@ -1832,6 +1832,8 @@ export const pt: Catalog = {
   "phone.forget": "Esquecer este telefone",
   "phone.forgetHint": "Desconecta este telefone. Os outros continuam funcionando; um código novo no computador desconecta todos.",
   "phone.forgetConfirm": "Esquecer este telefone? Ele vai precisar do código de pareamento de novo.",
+  "phone.reloadApp": "Recarregar aplicativo",
+  "phone.reloadAppHint": "Busca a interface móvel mais recente do seu computador sem perder o pareamento.",
   "phone.pairLeadNamed": "Digite o código de pareamento de Configurações → Telefone em {name}.",
   "phone.computers": "Computadores",
   "phone.computerShown": "Na tela",

@@ -54,13 +54,21 @@ self.addEventListener("install", (event) => {
   event.waitUntil(
     caches
       .open(COPY)
-      .then((copy) => Promise.allSettled(APP_SHELL.map((url) => copy.add(url))))
+      .then((copy) => Promise.allSettled(APP_SHELL.map((url) => copy.add(new Request(url, { cache: "no-store" })))))
       .catch(() => undefined)
       .then(() => self.skipWaiting()),
   );
 });
 
 self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim()));
+
+self.addEventListener("message", (event) => {
+  if (event.data?.type === "force-live") {
+    copyUntil = 0;
+    reopenedUntil = 0;
+    void self.skipWaiting();
+  }
+});
 
 self.addEventListener("fetch", (event) => {
   const request = event.request;
@@ -119,7 +127,7 @@ async function pageFile(request, client) {
   const limit = setTimeout(() => abort.abort(), WAIT_MS);
   let failed = null;
   try {
-    const response = await fetch(request, kept ? { signal: abort.signal } : {});
+    const response = await fetch(request, kept ? { signal: abort.signal, cache: "no-store" } : { cache: "no-store" });
     if (response.ok) {
       if (page) {
         copyUntil = 0;
