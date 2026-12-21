@@ -97,7 +97,7 @@ describe("pairing from the phone", () => {
     expect(page.state.error).toBe("phone.codeWrong");
     answer = reply(200, { ok: true });
     await page.pair(" vf_right ");
-    expect(page.state).toMatchObject({ error: "", busy: false, token: "vf_right", view: "desk" });
+    expect(page.state).toMatchObject({ error: "", busy: false, token: "vf_right", view: "home" });
     expect(stored.get("vibeforge-phone")).toBe("vf_right");
     expect(asked.at(-1)).toBe('/api/pair {"token":"vf_right"}');
     // A computer from 3.6.3 on hands the phone a key of its own, kept instead of the code (D18).
@@ -122,7 +122,7 @@ describe("pairing from the phone", () => {
     page.state.base = laptop;
     await page.pair("vf_laptop");
     expect(asked).toEqual([`${laptop}/api/pair`]);
-    expect(page.state).toMatchObject({ error: "", token: "vf_laptop", view: "desk" });
+    expect(page.state).toMatchObject({ error: "", token: "vf_laptop", view: "home" });
     expect(JSON.parse(stored.get("vibeforge-computers") ?? "[]")).toEqual([{ url: laptop, token: "vf_laptop", name: "Laptop" }]);
     // The desktop's own code is untouched.
     expect(stored.get("vibeforge-phone")).toBe("vf_desktop");

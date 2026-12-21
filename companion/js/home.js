@@ -65,7 +65,7 @@ export async function pairFromLink() {
   localStorage.setItem(COMPUTER_KEY, "");
   state.base = "";
   state.token = key;
-  state.view = "desk";
+  state.view = "home";
 }
 
 /** @param {string} code */
@@ -82,7 +82,7 @@ async function pair(code) {
     state.token = key;
     state.busy = false;
     forgetSeen();
-    setView(followLink() ? state.view : "desk");
+    setView(followLink() ? state.view : "home");
   } catch (err) {
     state.error = err.message;
     state.busy = false;
@@ -151,12 +151,12 @@ async function onBuzz(want, button) {
   }
 }
 
-export function homePage() {
-  const blocked = typeof Notification !== "undefined" && Notification.permission === "denied";
-  parts.buzzNote = el("p", { class: "small faint home-note", hidden: !blocked }, t("phone.homeBuzzBlocked"));
-  const how = sheet(
+function howSheet() {
+  return sheet(
     t("phone.homeHowTitle"),
-    el("div", { class: "card stack" },
+    el(
+      "div",
+      { class: "card stack" },
       el("p", { class: "muted lede" }, t("phone.homeLead")),
       el("p", { class: "how" }, t("phone.homeHow")),
       el("p", { class: "how" }, t("phone.homeHowMaestro")),
@@ -164,11 +164,58 @@ export function homePage() {
       el("p", { class: "small faint home-return" }, t("phone.homeReturn")),
     ),
   );
+}
+
+/** Full-screen centered Home landing screen shown before entering the 4-tab companion workspace. */
+export function homePage() {
+  const how = howSheet();
+  return el(
+    "section",
+    { class: "home-landing" },
+    el(
+      "div",
+      { class: "home-hero" },
+      el("div", { class: "brand" }, wordmark(), el("h1", {}, "VibeForge")),
+      el("p", { class: "home-kind" }, t("phone.homeKind")),
+      el("p", { class: "muted home-blurb" }, t("phone.homeBlurb")),
+      computerChip(),
+      el(
+        "div",
+        { class: "home-actions" },
+        el("button", { class: "btn home-enter", type: "button", onclick: () => setView("desk") }, t("phone.homeEnter")),
+        el(
+          "button",
+          { class: "ghost home-action", type: "button", onclick: () => setView("rambles") },
+          icon("rambles", 16),
+          el("span", {}, t("phone.ramble.title")),
+        ),
+        el(
+          "div",
+          { class: "home-secondary-row" },
+          el("button", { class: "ghost home-action", type: "button", onclick: () => how.open() }, t("phone.homeHowTitle")),
+          el(
+            "button",
+            { class: "ghost home-action", type: "button", onclick: () => setView("settings") },
+            icon("settings", 15),
+            el("span", {}, t("phone.homeSettings")),
+          ),
+        ),
+      ),
+    ),
+    how,
+  );
+}
+
+/** Settings tab (fourth bottom navigation item): computer switcher, preferences, reload, forget, about. */
+export function settingsPage() {
+  const blocked = typeof Notification !== "undefined" && Notification.permission === "denied";
+  parts.buzzNote = el("p", { class: "small faint home-note", hidden: !blocked }, t("phone.homeBuzzBlocked"));
+  const how = howSheet();
   const [before, after = ""] = t("phone.credit").split("{name}");
 
   return el(
     "section",
-    { class: "home settings-view" },
+    { class: "settings-view" },
     el("div", { class: "top" }, el("h1", { class: "grow" }, t("phone.homeSettings"))),
     el(
       "div",

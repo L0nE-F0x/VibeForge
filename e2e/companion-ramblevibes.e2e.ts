@@ -140,7 +140,7 @@ test("mobile companion 4-tab UI and RambleVibes offline-to-Viby-inbox workflow",
       { what: "the companion pairing screen to render" },
     );
 
-    // Pair through the real DOM form and verify direct landing on Desk with the 4-tab bar.
+    // Pair through the real DOM form and verify landing on the full-screen centered Home screen (no tab bar).
     await phoneEval(`(() => {
       const input = document.querySelector(".pair-view input");
       input.value = ${JSON.stringify(token)};
@@ -150,8 +150,32 @@ test("mobile companion 4-tab UI and RambleVibes offline-to-Viby-inbox workflow",
     })()`);
 
     await app.waitFor(
+      () =>
+        phoneEval<boolean>(
+          `document.body.dataset.view === "home" && Boolean(document.querySelector(".home-landing .home-enter")) && !document.querySelector("nav.tabbar") && document.documentElement.scrollWidth <= window.innerWidth + 1`,
+        ),
+      { what: "landing on the full-screen Home screen with no tab bar" },
+    );
+
+    // Tap Enter to move into Desk with the 4-tab bottom navigation bar.
+    await phoneEval(`(document.querySelector(".home-landing .home-enter").click(), true)`);
+    await app.waitFor(
       () => phoneEval<boolean>(`document.body.dataset.view === "desk" && document.querySelectorAll("nav.tabbar .tab-item").length === 4`),
-      { what: "direct landing on Desk with the 4-tab bottom navigation bar" },
+      { what: "entering Desk with the 4-tab bottom navigation bar" },
+    );
+
+    // Tapping the top-left VibeForge logo on Desk returns to the full-screen Home screen.
+    await phoneEval(`(document.querySelector("button.brand-home-btn").click(), true)`);
+    await app.waitFor(
+      () => phoneEval<boolean>(`document.body.dataset.view === "home" && !document.querySelector("nav.tabbar")`),
+      { what: "returning to Home via the top-left VibeForge logo" },
+    );
+
+    // Re-enter Desk for the 4-tab layout and scroll checks.
+    await phoneEval(`(document.querySelector(".home-landing .home-enter").click(), true)`);
+    await app.waitFor(
+      () => phoneEval<boolean>(`document.body.dataset.view === "desk" && document.querySelectorAll("nav.tabbar .tab-item").length === 4`),
+      { what: "re-entering Desk with the 4-tab bottom navigation bar" },
     );
     const tabs = await phoneEval<string[]>(`[...document.querySelectorAll("nav.tabbar .tab-item")].map((b) => b.querySelector(".tab-label")?.textContent.trim() ?? "")`);
     expect(tabs).toEqual(["Desk", "Viby", "RambleVibes", "Settings"]);
@@ -185,7 +209,7 @@ test("mobile companion 4-tab UI and RambleVibes offline-to-Viby-inbox workflow",
     // Settings tab displays the bundled PWA version and manual Reload app button cleanly.
     const settingsText = await phoneEval<string>(`document.body.innerText`);
     expect(settingsText).toContain("Reload app");
-    expect(settingsText).toContain("v4.1.1");
+    expect(settingsText).toContain("v4.1.2");
 
     // Regression check: every scrollable panel stays bounded above the tab bar and actually scrolls vertically on compact phone screens.
     await app.main(`(globalThis.__e2ePhoneWin.setContentSize(360, 420), true)`);

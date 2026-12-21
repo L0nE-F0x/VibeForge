@@ -115,11 +115,11 @@ const TABS = [
   { view: "desk", icon: "desk", labelKey: "phone.nav.desk" },
   { view: "maestro", icon: "viby", labelKey: "phone.nav.viby" },
   { view: "rambles", icon: "rambles", labelKey: "phone.nav.rambles" },
-  { view: "home", icon: "settings", labelKey: "phone.nav.settings" },
+  { view: "settings", icon: "settings", labelKey: "phone.nav.settings" },
 ];
 
 /** Views that display the persistent bottom navigation bar. */
-export const TAB_VIEWS = new Set(["desk", "maestro", "rambles", "home"]);
+export const TAB_VIEWS = new Set(["desk", "maestro", "rambles", "settings"]);
 
 /**
  * Builds the 4-tab persistent bottom navigation bar.
