@@ -43,7 +43,9 @@ export type ShortcutScope =
   /** Go to anything, while it is open (components/Switcher.tsx). */
   | "switcher"
   /** Code's workspace list, with a workspace focused (views/code/WorkspaceList.tsx). */
-  | "workspaceList";
+  | "workspaceList"
+  /** The dedicated Browser view (views/Browser.tsx). */
+  | "browser";
 
 export interface Shortcut {
   /** How the handlers and the tests name it. */
@@ -142,6 +144,22 @@ const LIST = [
   // ---------------------------------------------------------------- runs
   { id: "runs.next", keys: "J", label: "shortcuts.nextRun", group: "shortcuts.runs", scope: "runs", paused: "typing", chord: { ctrl: false, shift: false, alt: false, meta: false, key: /^j$/ } },
   { id: "runs.prev", keys: "K", label: "shortcuts.prevRun", group: "shortcuts.runs", scope: "runs", paused: "typing", chord: { ctrl: false, shift: false, alt: false, meta: false, key: /^k$/ } },
+
+  // ---------------------------------------------------------------- browser
+  // Handled directly inside BrowserView and AppBrowser's before-input-event so they never capture terminal keys.
+  { id: "browser.newTab", keys: "Ctrl+T", label: "shortcuts.browserNewTab", group: "shortcuts.browser", scope: "browser", paused: "overlay" },
+  { id: "browser.closeTab", keys: "Ctrl+W", label: "shortcuts.browserCloseTab", group: "shortcuts.browser", scope: "browser", paused: "overlay" },
+  { id: "browser.focusUrl", keys: "Ctrl+L", label: "shortcuts.browserFocusUrl", group: "shortcuts.browser", scope: "browser", paused: "overlay" },
+  { id: "browser.find", keys: "Ctrl+F", label: "shortcuts.browserFind", group: "shortcuts.browser", scope: "browser", paused: "overlay" },
+  { id: "browser.reload", keys: "Ctrl+R", label: "shortcuts.browserReload", group: "shortcuts.browser", scope: "browser", paused: "overlay" },
+  { id: "browser.nextTab", keys: "Ctrl+Tab", label: "shortcuts.browserNextTab", group: "shortcuts.browser", scope: "browser", paused: "overlay" },
+  { id: "browser.prevTab", keys: "Ctrl+Shift+Tab", label: "shortcuts.browserPrevTab", group: "shortcuts.browser", scope: "browser", paused: "overlay" },
+  { id: "browser.zoomIn", keys: "Ctrl+=", label: "shortcuts.browserZoomIn", group: "shortcuts.browser", scope: "browser", paused: "overlay" },
+  { id: "browser.zoomOut", keys: "Ctrl+-", label: "shortcuts.browserZoomOut", group: "shortcuts.browser", scope: "browser", paused: "overlay" },
+  { id: "browser.zoomReset", keys: "Ctrl+0", label: "shortcuts.browserZoomReset", group: "shortcuts.browser", scope: "browser", paused: "overlay" },
+  { id: "browser.bookmark", keys: "Ctrl+D", label: "shortcuts.browserBookmark", group: "shortcuts.browser", scope: "browser", paused: "overlay" },
+  { id: "browser.history", keys: "Ctrl+H", label: "shortcuts.browserHistory", group: "shortcuts.browser", scope: "browser", paused: "overlay" },
+  { id: "browser.downloads", keys: "Ctrl+J", label: "shortcuts.browserDownloads", group: "shortcuts.browser", scope: "browser", paused: "overlay" },
 
   // ---------------------------------------------------------------- the tour's own, while it is up
   { id: "tour.back", keys: "←", label: "common.back", group: "shortcuts.anywhere", scope: "tour", paused: "never", chord: { key: "ArrowLeft" }, offSheet: true },

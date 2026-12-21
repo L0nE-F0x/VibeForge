@@ -359,8 +359,8 @@ export function isSafeShellCommand(command: string | undefined): boolean {
 export type WorkbenchAction =
   | { op: "mkdir"; folder: string }
   | { op: "branch"; branch: string }
-  | { op: "browser-open"; url: string }
-  | { op: "browser-cmd"; command: "reload" | "back" | "forward" | "stop" }
+  | { op: "browser-open"; url: string; target?: "browser" | "dock"; newTab?: boolean }
+  | { op: "browser-cmd"; command: "reload" | "back" | "forward" | "stop" | "new-tab" | "close-tab" | "zoom-in" | "zoom-out" | "zoom-reset"; target?: "browser" | "dock" }
   | { op: "side"; tab: "files" | "browser" | "close" }
   | { op: "pane"; action: "split-right" | "split-down" | "zoom" | "close" | "focus-next" | "focus-prev" }
   | { op: "diff"; target: string }
@@ -396,12 +396,16 @@ export function normalizePreviewUrl(raw: string): string | null {
 /**
  * Parse a `workbench` step into a concrete VibeForge UI/workspace operation, or null when unclear.
  */
-export function parseWorkbenchAction(input: { action?: string; prompt?: string; target?: string; folder?: string; branch?: string }): WorkbenchAction | null {
+export function parseWorkbenchAction(input: { action?: string; prompt?: string; target?: string; folder?: string; branch?: string; options?: string }): WorkbenchAction | null {
   const action = (input.prompt || input.action || "").trim();
   const lower = action.toLowerCase().replace(/[.!]+$/g, "").trim();
   const target = (input.target ?? "").trim();
   const folder = (input.folder ?? "").trim();
   const branch = (input.branch ?? "").trim();
+  const rawOptions = (input.options ?? "").toLowerCase();
+  const wantsDock = /\btarget\s*=\s*(?:dock|preview)\b/.test(rawOptions);
+  const wantsNewTab = /\bnewtab\s*=\s*(?:true|1|yes|on)\b/.test(rawOptions);
+  const browserTarget: "browser" | "dock" = wantsDock ? "dock" : "browser";
 
   if (/^(?:undo|undo[- ]?delete|undo[- ]?last|restore[- ]?deleted)$/.test(lower)) {
     return target ? { op: "undo", token: target } : { op: "undo" };
@@ -421,12 +425,20 @@ export function parseWorkbenchAction(input: { action?: string; prompt?: string; 
     const name = branch || target;
     return name ? { op: "branch", branch: name } : null;
   }
-  if (/^(?:reload|refresh|reload[- ]?browser|refresh[- ]?browser|refresh[- ]?preview|reload[- ]?preview)$/.test(lower)) {
-    return { op: "browser-cmd", command: "reload" };
+  if (/^(?:reload[- ]?preview|refresh[- ]?preview|dock[- ]?reload|reload[- ]?dock)$/.test(lower)) {
+    return { op: "browser-cmd", command: "reload", target: "dock" };
   }
-  if (/^(?:browser[- ]?back|back)$/.test(lower)) return { op: "browser-cmd", command: "back" };
-  if (/^(?:browser[- ]?forward|forward)$/.test(lower)) return { op: "browser-cmd", command: "forward" };
-  if (/^(?:browser[- ]?stop|stop[- ]?loading)$/.test(lower)) return { op: "browser-cmd", command: "stop" };
+  if (/^(?:reload|refresh|reload[- ]?browser|refresh[- ]?browser)$/.test(lower)) {
+    return { op: "browser-cmd", command: "reload", target: browserTarget };
+  }
+  if (/^(?:browser[- ]?back|back)$/.test(lower)) return { op: "browser-cmd", command: "back", target: browserTarget };
+  if (/^(?:browser[- ]?forward|forward)$/.test(lower)) return { op: "browser-cmd", command: "forward", target: browserTarget };
+  if (/^(?:browser[- ]?stop|stop[- ]?loading)$/.test(lower)) return { op: "browser-cmd", command: "stop", target: browserTarget };
+  if (/^(?:new[- ]?tab|open[- ]?new[- ]?tab)$/.test(lower)) return { op: "browser-cmd", command: "new-tab", target: "browser" };
+  if (/^(?:close[- ]?tab)$/.test(lower)) return { op: "browser-cmd", command: "close-tab", target: "browser" };
+  if (/^(?:zoom[- ]?in|browser[- ]?zoom[- ]?in)$/.test(lower)) return { op: "browser-cmd", command: "zoom-in", target: "browser" };
+  if (/^(?:zoom[- ]?out|browser[- ]?zoom[- ]?out)$/.test(lower)) return { op: "browser-cmd", command: "zoom-out", target: "browser" };
+  if (/^(?:zoom[- ]?reset|reset[- ]?zoom|browser[- ]?zoom[- ]?reset)$/.test(lower)) return { op: "browser-cmd", command: "zoom-reset", target: "browser" };
   if (/^(?:files|open[- ]?files|show[- ]?files|side[- ]?files)$/.test(lower)) return { op: "side", tab: "files" };
   if (/^(?:close[- ]?side|hide[- ]?side|close[- ]?panel|hide[- ]?panel|close[- ]?browser|hide[- ]?browser)$/.test(lower)) {
     return { op: "side", tab: "close" };
@@ -442,18 +454,28 @@ export function parseWorkbenchAction(input: { action?: string; prompt?: string; 
   if (/^(?:diff|open[- ]?diff|show[- ]?diff|review)$/.test(lower)) {
     return target ? { op: "diff", target } : null;
   }
-  if (/^(?:browser|preview|dock|open[- ]?url|open[- ]?browser|open[- ]?preview)$/.test(lower)) {
+  if (/^(?:preview|dock|open[- ]?preview|dock[- ]?open)$/.test(lower)) {
     const url = normalizePreviewUrl(target || folder);
-    return url ? { op: "browser-open", url } : { op: "side", tab: "browser" };
+    return url ? { op: "browser-open", url, target: "dock" } : { op: "side", tab: "browser" };
   }
-  if (lower.startsWith("browser ") || lower.startsWith("preview ") || lower.startsWith("open ")) {
-    const rest = action.replace(/^(?:browser|preview|open)\s+/i, "").trim();
+  if (/^(?:browser|open[- ]?url|open[- ]?browser)$/.test(lower)) {
+    const url = normalizePreviewUrl(target || folder);
+    if (url) return { op: "browser-open", url, target: browserTarget, ...(wantsNewTab ? { newTab: true } : {}) };
+    return browserTarget === "dock" ? { op: "side", tab: "browser" } : { op: "browser-open", url: "", target: "browser" };
+  }
+  if (lower.startsWith("preview ") || lower.startsWith("dock ")) {
+    const rest = action.replace(/^(?:preview|dock)\s+/i, "").trim();
     const url = normalizePreviewUrl(rest);
-    if (url) return { op: "browser-open", url };
+    if (url) return { op: "browser-open", url, target: "dock" };
+  }
+  if (lower.startsWith("browser ") || lower.startsWith("open ")) {
+    const rest = action.replace(/^(?:browser|open)\s+/i, "").trim();
+    const url = normalizePreviewUrl(rest);
+    if (url) return { op: "browser-open", url, target: browserTarget, ...(wantsNewTab ? { newTab: true } : {}) };
   }
   const directUrl = normalizePreviewUrl(action) ?? normalizePreviewUrl(target);
   if (directUrl && (!lower || /^(?:url|http|https|localhost)/.test(lower) || directUrl === normalizePreviewUrl(action))) {
-    return { op: "browser-open", url: directUrl };
+    return { op: "browser-open", url: directUrl, target: browserTarget, ...(wantsNewTab ? { newTab: true } : {}) };
   }
   return null;
 }

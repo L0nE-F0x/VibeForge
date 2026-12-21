@@ -32,8 +32,8 @@ describe("what Viby plans", () => {
   it("is told every level Codex has, and which of its models go that far", () => {
     const rules = orchestratorRules(context);
     expect(rules).toContain("- codex: Codex (effort: minimal, low, medium, high, xhigh, max, ultra, persistent; by model: gpt-6.3-astra (its own default) up to persistent, gpt-6-luna up to max)");
-    // Its saved model has no levels, so Viby isn't told of any.
-    expect(rules).toContain("- agy-orchestrator: Antigravity Orchestrator\n");
+    // Antigravity Orchestrator advertises its planner/executor models and modes rather than standalone effort.
+    expect(rules).toContain("- agy-orchestrator: Antigravity Orchestrator (orchestrator mode; orchestrator planner/executor models:");
     expect(rules).toContain("swarm (true whenever the person asks for swarm mode");
   });
 

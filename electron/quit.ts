@@ -34,6 +34,7 @@ export class Quit {
       voice: Pick<Voice, "dispose">;
       sync?: { stop(): Promise<void> };
       dock?: { clearData(): Promise<void> };
+      browser?: { clearData(): Promise<unknown> };
       isDockEphemeral?: () => boolean;
       disposeSecurity?: () => void;
       disposeScreen?: () => void | Promise<void>;
@@ -89,9 +90,13 @@ export class Quit {
         })
       : Promise.resolve();
     const dockClear =
-      this.parts.dock && this.parts.isDockEphemeral?.()
-        ? settleWithin(this.parts.dock.clearData(), DOCK_CLEAR_MS, (error) => log.warn(`Ephemeral browser dock data did not clear cleanly: ${describeError(error)}`)).then((cleared) => {
-            if (!cleared) log.warn("Ephemeral browser dock data did not clear in time; quitting without waiting for it");
+      (this.parts.dock || this.parts.browser) && this.parts.isDockEphemeral?.()
+        ? settleWithin(
+            Promise.allSettled([this.parts.dock?.clearData(), this.parts.browser?.clearData()]),
+            DOCK_CLEAR_MS,
+            (error) => log.warn(`Ephemeral browser data did not clear cleanly: ${describeError(error)}`),
+          ).then((cleared) => {
+            if (!cleared) log.warn("Ephemeral browser data did not clear in time; quitting without waiting for it");
           })
         : Promise.resolve();
     const screen = this.parts.disposeScreen

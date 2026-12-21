@@ -1,4 +1,4 @@
-import { Activity, ArrowDown, ArrowUp, AudioLines, Bell, Bug, Check, Compass, Cpu, Download, FolderOpen, HardDrive, Keyboard, Laptop, LifeBuoy, Lightbulb, MessagesSquare, Mic, Minus, MousePointerClick, PanelLeft, Palette as PaletteIcon, Pencil, Plus, RefreshCw, Save, Server, Settings as SettingsIcon, ShieldCheck, Power, Smartphone, SquareTerminal, Stethoscope, Trash2, Undo2, Volume2, X } from "lucide-react";
+import { Activity, ArrowDown, ArrowUp, AudioLines, Bell, Bug, Check, Compass, Cpu, Download, FolderOpen, HardDrive, Keyboard, Laptop, LifeBuoy, Lightbulb, MessagesSquare, Mic, Minus, MousePointerClick, PanelLeft, PanelTop, Palette as PaletteIcon, Pencil, Plus, RefreshCw, Save, Server, Settings as SettingsIcon, ShieldCheck, Power, Smartphone, SquareTerminal, Stethoscope, Trash2, Undo2, Volume2, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { Engine, EngineRow, Settings } from "../../shared/api.js";
 import { joinArgs, splitArgs, tildify } from "../../shared/text.js";
@@ -114,10 +114,10 @@ function RailCard({ rail, onChange }: { rail: Settings["rail"]; onChange: (rail:
     const to = from + by;
     if (to < 0 || to >= next.length) return;
     [next[from], next[to]] = [next[to], next[from]];
-    onChange({ order: next, hidden: [...hidden] });
+    onChange({ order: next, hidden: [...hidden], position: rail.position });
   };
   const show = (view: RailView, on: boolean) =>
-    onChange({ order, hidden: on ? [...hidden].filter((item) => item !== view) : [...hidden, view] });
+    onChange({ order, hidden: on ? [...hidden].filter((item) => item !== view) : [...hidden, view], position: rail.position });
   return (
     <div className="card vstack" style={{ gap: 2 }}>
       <p className="faint" style={{ margin: "0 0 8px" }}>{t("settings.railHint")}</p>
@@ -291,6 +291,16 @@ export function SettingsView({ route }: { route: Extract<Route, { view: "setting
               </Select>
             </Field>
             <ThemeField value={current.theme} onChange={(theme) => void patch({ theme })} />
+            <Field label={t("settings.railPosition")} hint={t("settings.railPositionHint")}>
+              <Segmented
+                value={current.rail.position ?? "left"}
+                onChange={(position) => void patch({ rail: { ...current.rail, position } })}
+                options={[
+                  { value: "left", label: t("settings.railPosition.left"), icon: PanelLeft },
+                  { value: "top", label: t("settings.railPosition.top"), icon: PanelTop },
+                ]}
+              />
+            </Field>
             <div className="form-grid">
               <Field label={t("settings.font")}>
                 <Input value={font} onChange={(event) => setFont(event.target.value)} onBlur={() => font.trim() && font !== current.terminalFontFamily && void patch({ terminalFontFamily: font.trim() })} />

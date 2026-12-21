@@ -382,7 +382,7 @@ export class TeamService extends ServiceCore {
     return this.workspaces.reopenInShell(ptyId, runId);
   }
 
-  startEngine(opts: { workspaceId: string; engineId: string; prompt?: string; continueSession?: boolean; paneId?: string; continueRun?: string; agyOrchestrator?: AgyOrchestratorConfig | null } & TermSize): Promise<Launched> {
+  startEngine(opts: { workspaceId: string; engineId: string; agentId?: string; prompt?: string; continueSession?: boolean; paneId?: string; continueRun?: string; agyOrchestrator?: AgyOrchestratorConfig | null } & TermSize): Promise<Launched> {
     return this.workspaces.startEngine(opts);
   }
 

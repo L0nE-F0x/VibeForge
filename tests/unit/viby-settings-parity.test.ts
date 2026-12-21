@@ -253,9 +253,16 @@ const CONTROLLABLE_SETTINGS: Record<string, ControllableSettingSpec> = {
   "rail.hidden": {
     key: "rail.hide",
     sampleValue: "skills",
-    seedForInspect: (svc) => svc.saveSettings({ rail: { order: [], hidden: ["skills"] } }),
+    seedForInspect: (svc) => svc.saveSettings({ rail: { order: [], hidden: ["skills"], position: "left" } }),
     inspectExpect: /hidden\[skills\]/,
     verifyApplied: (svc) => svc.getSettings().rail.hidden.includes("skills"),
+  },
+  "rail.position": {
+    key: "rail.position",
+    sampleValue: "top",
+    seedForInspect: (svc) => svc.saveSettings({ rail: { order: [], hidden: [], position: "top" } }),
+    inspectExpect: /position\[top\]/,
+    verifyApplied: (svc) => svc.getSettings().rail.position === "top",
   },
 
   // Defaults

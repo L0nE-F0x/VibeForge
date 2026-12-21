@@ -82,6 +82,9 @@ const VIEW_ALIASES: Record<string, string> = {
   viby: "orchestrator",
   vibey: "orchestrator",
   orchestrator: "orchestrator",
+  browser: "browser",
+  web: "browser",
+  webbrowser: "browser",
   settings: "settings",
   setting: "settings",
 };
@@ -406,7 +409,7 @@ function controlTarget(input: string): { label: string; option: string } | null 
   return anchor && !/[,;]|^'|'$/.test(anchor) ? { label, option: "near=" + anchor } : null;
 }
 
-const COMPUTER_SCOPE = /^(.+) (?:on|in) (?:the )?(desktop|browser dock|vibe ?forge|[\p{L}\p{N} ._+-]{1,60} window)$/iu;
+const COMPUTER_SCOPE = /^(.+) (?:on|in) (?:the )?(desktop|browser(?: dock)?|vibe ?forge|[\p{L}\p{N} ._+-]{1,60} window)$/iu;
 const SUBMIT_SUFFIX = /\s+and\s+(?:(?:press|hit)\s+(?:enter|return)|submit)$/i;
 
 function directComputerAction(body: string): LocalReflex | null {
@@ -541,7 +544,7 @@ function singleComputerAction(body: string): LocalReflex | null {
   const scoped = COMPUTER_SCOPE.exec(core);
   if (scoped) {
     const place = scoped[2].toLowerCase();
-    const surface = place === "browser dock" ? "browser" : /^vibe ?forge$/.test(place) ? "app" : "desktop";
+    const surface = place === "browser" || place === "browser dock" ? "browser" : /^vibe ?forge$/.test(place) ? "app" : "desktop";
     const window = place.endsWith(" window") ? scoped[2].slice(0, -7).trim() : "";
     if (place.endsWith(" window") && !namedWindow(window)) return null;
     const act = (step: Omit<ReflexRawStep, "kind">, label: string, extraOpts = ""): LocalReflex => {
@@ -631,13 +634,19 @@ function workbenchReflex(lower: string, looking?: Looking | null): LocalReflex |
   if (/^(?:open|show) (?:the )?(?:files|file tree|files panel)$/.test(lower)) {
     return { kind: "steps", tag: "workbench", label: "Files", rawSteps: [{ kind: "workbench", prompt: "open-files" }] };
   }
-  if (/^(?:open|show) (?:the )?(?:browser|browser dock|preview)$/.test(lower)) {
-    return { kind: "steps", tag: "workbench", label: "Browser", rawSteps: [{ kind: "workbench", prompt: "open-browser" }] };
+  if (/^(?:open|show) (?:the )?(?:browser dock|preview)$/.test(lower)) {
+    return { kind: "steps", tag: "workbench", label: "Preview", rawSteps: [{ kind: "workbench", prompt: "open-preview" }] };
   }
-  if (/^(?:close|hide) (?:the )?(?:side panel|side|browser|browser dock|files panel)$/.test(lower)) {
+  if (/^(?:open|show) (?:the )?browser$/.test(lower)) {
+    return { kind: "steps", tag: "show", label: "Browser", rawSteps: [{ kind: "show", target: "browser" }] };
+  }
+  if (/^(?:close|hide) (?:the )?(?:side panel|side|browser dock|files panel)$/.test(lower)) {
     return { kind: "steps", tag: "workbench", label: "Close side panel", rawSteps: [{ kind: "workbench", prompt: "close-side" }] };
   }
-  if (/^(?:reload|refresh) (?:the )?(?:browser|browser dock|preview)$/.test(lower)) {
+  if (/^(?:reload|refresh) (?:the )?(?:browser dock|preview)$/.test(lower)) {
+    return { kind: "steps", tag: "workbench", label: "Reload preview", rawSteps: [{ kind: "workbench", prompt: "reload-preview" }] };
+  }
+  if (/^(?:reload|refresh) (?:the )?browser$/.test(lower)) {
     return { kind: "steps", tag: "workbench", label: "Reload browser", rawSteps: [{ kind: "workbench", prompt: "reload-browser" }] };
   }
   if (/^split(?: (?:the )?pane)? right$/.test(lower)) {

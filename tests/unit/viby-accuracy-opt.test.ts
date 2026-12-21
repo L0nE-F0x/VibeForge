@@ -409,7 +409,7 @@ describe("4. 0ms local reflexes, polite imperatives, multilingual guards, and Co
   it("handles expanded workbench, settings toggle, routine, read/stop, diagnostics, inventory, computer use, and multilingual reflexes", () => {
     // Workbench
     expect(resolveLocalReflex("open files", ctx)).toMatchObject({ tag: "workbench", rawSteps: [{ kind: "workbench", prompt: "open-files" }] });
-    expect(resolveLocalReflex("open browser", ctx)).toMatchObject({ tag: "workbench", rawSteps: [{ kind: "workbench", prompt: "open-browser" }] });
+    expect(resolveLocalReflex("open browser", ctx)).toMatchObject({ tag: "show", rawSteps: [{ kind: "show", target: "browser" }] });
     expect(resolveLocalReflex("close side panel", ctx)).toMatchObject({ tag: "workbench", rawSteps: [{ kind: "workbench", prompt: "close-side" }] });
     expect(resolveLocalReflex("reload browser", ctx)).toMatchObject({ tag: "workbench", rawSteps: [{ kind: "workbench", prompt: "reload-browser" }] });
     expect(resolveLocalReflex("split right", ctx)).toMatchObject({ tag: "workbench", rawSteps: [{ kind: "workbench", prompt: "split-right" }] });

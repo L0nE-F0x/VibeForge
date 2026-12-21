@@ -3,7 +3,7 @@
 # checksums are SKIP. Each Release workflow run fills in that release's (scripts/aur-pkgbuild.sh)
 # and keeps the result as the run's aur-pkgbuild artifact: publish that one to the AUR.
 pkgname=vibeforge-bin
-pkgver=3.45.0
+pkgver=4.0.0
 pkgrel=1
 pkgdesc="Desktop workspace for coding CLIs (Claude Code, Codex, Grok and more) with real terminals, agents, routines, tasks and Viby"
 arch=('x86_64' 'aarch64')

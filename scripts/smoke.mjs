@@ -320,6 +320,12 @@ async function main() {
   await until(`getComputedStyle(document.documentElement).getPropertyValue("--accent").trim() === "#7aa2f7"`, "Tokyo Night's accent");
   await call("settings.save", { theme: "omarchy" });
 
+  step("rail position toggles live between Top and Left");
+  await call("settings.save", { rail: { position: "top" } });
+  await until(`document.documentElement.dataset.rail === "top"`, "top rail layout");
+  await call("settings.save", { rail: { position: "left" } });
+  await until(`document.documentElement.dataset.rail === "left"`, "left rail layout");
+
   step("Ctrl+K finds things by name");
   await key("k", "KeyK", 2);
   await until(`Boolean(document.querySelector(".switcher input"))`, "the switcher");

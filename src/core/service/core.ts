@@ -5,10 +5,12 @@ import { newCompanionToken, normalizeCompanion } from "../companion.js";
 import { instructionArgs, launchOptionArgs, planLaunch, programOf, resumeArgsFromTranscript, withAvailability } from "../engines.js";
 import {
   agyOrchestratorSettingsPatch,
+  argsModel,
   hasSettings,
   launchKind,
   normalizeAgyOrchestrator,
   openingCommand,
+  stripArgsModel,
   SWARM_COMMAND,
   swarmWay,
   typesCommands,
@@ -362,8 +364,15 @@ export class ServiceCore {
 
   saveSettings(patch: SettingsPatch): Settings {
     const current = this.store.readSettings();
-    const { companion: companionPatch, local: localPatch, security: securityPatch, ...rest } = patch;
+    const { companion: companionPatch, local: localPatch, security: securityPatch, rail: railPatch, ...rest } = patch;
     const next: Settings = { ...current, ...rest };
+    if (railPatch) {
+      next.rail = {
+        order: Array.isArray(railPatch.order) ? railPatch.order : current.rail.order,
+        hidden: Array.isArray(railPatch.hidden) ? railPatch.hidden : current.rail.hidden,
+        position: railPatch.position === "top" ? "top" : railPatch.position === "left" ? "left" : current.rail.position,
+      };
+    }
     // A Viby settings patch written before web access or fullControl existed (or by a caller that leaves them out) keeps them as they were.
     if (rest.orchestrator) {
       next.orchestrator = {
@@ -837,6 +846,8 @@ export class ServiceCore {
     /** The model and reasoning effort to start the CLI with, where it takes them (launchOptionArgs). */
     model?: string;
     effort?: string;
+    /** Optional CLI execution/permission mode flag passed before the first prompt. */
+    cliMode?: string;
     /** Antigravity CLI Orchestrator mode (Planner + Executor). */
     agyOrchestrator?: AgyOrchestratorConfig | null;
     /** Start it on the job with a swarm of sub-agents, each CLI in its own way (swarmWay). */
@@ -868,6 +879,7 @@ export class ServiceCore {
       ...launchOptionArgs(input.engine.row, {
         ...(input.engine.row.id === LOCAL_ENGINE_ID ? {} : { model: input.model }),
         effort: input.effort,
+        cliMode: input.cliMode,
         agyOrchestrator: agyOrch,
       }),
     ];
@@ -878,6 +890,8 @@ export class ServiceCore {
     let launchArgs = ultracode && !savedSettings ? withUltracode(options) : options;
     const agyPatch = agyOrch ? agyOrchestratorSettingsPatch(agyOrch) : null;
     if (agyPatch) {
+      // Custom orchestrator rows (e.g. `agy --model gemini-pro-orchestrator-neon`) carry `--model`; strip it so our verified entry model never duplicates `--model`.
+      if (argsModel(launchRow.args)) launchRow = { ...launchRow, args: stripArgsModel(launchRow.args) };
       if (hasSettings(launchRow.args)) launchRow = { ...launchRow, args: withAgySettings(launchRow.args, agyPatch) };
       else launchArgs = withAgySettings(launchArgs, agyPatch);
     }
@@ -954,6 +968,7 @@ export class ServiceCore {
       ...(input.engine.harness ? { localHarness: input.engine.harness } : {}),
       ...(input.engine.localModel ? { localModel: input.engine.localModel } : {}),
       ...(agyOrch ? { agyOrchestrator: agyOrch } : {}),
+      ...(input.cliMode?.trim() ? { cliMode: input.cliMode.trim() } : {}),
     };
     this.store.saveRun(meta);
     let spawned: { ptyId: string; pid: number; ptyToken?: string };

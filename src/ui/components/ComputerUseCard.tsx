@@ -23,7 +23,7 @@ function installCommand(packages: readonly string[], manager: PackageManager | n
 
 /**
  * Settings → Computer use: whether Viby may look at and use the screen, and for each place
- * (VibeForge's window, the Browser in Code, the whole desktop) whether it may see it, click and
+ * (VibeForge's window, Browser, the whole desktop) whether it may see it, click and
  * scroll in it, or type in it. Only this card changes these: Viby's own settings steps can't.
  */
 export function ComputerUseCard() {

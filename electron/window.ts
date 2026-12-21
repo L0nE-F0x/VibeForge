@@ -3,6 +3,7 @@ import path from "node:path";
 import { app, BrowserWindow, dialog, nativeImage, session, shell } from "electron";
 import { PageErrors } from "../src/core/log.js";
 import { relaunchOptions } from "../src/core/updates.js";
+import type { AppBrowser } from "./browser.js";
 import type { Dock } from "./dock.js";
 import { guardSession, guardWebContents, isAppPage, relaunchArgs } from "./guards.js";
 import type { MainContext } from "./main-context.js";
@@ -28,6 +29,7 @@ export class MainWindow {
       quit: Pick<Quit, "ask">;
       notify: Notify;
       dock: Pick<Dock, "dispose">;
+      browser?: Pick<AppBrowser, "dispose">;
       security?: Pick<SecurityController, "isLocked" | "onCloseToTray">;
       /**
        * The page went (a crash, a reload): what only it could finish ends with it. A dictation it
@@ -137,6 +139,11 @@ export class MainWindow {
         dock.dispose();
       } catch (error) {
         log.warn(`Could not close the browser dock's pages: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      try {
+        this.parts.browser?.dispose();
+      } catch (error) {
+        log.warn(`Could not close the browser's pages: ${error instanceof Error ? error.message : String(error)}`);
       }
     });
     this.recoverPage(win);

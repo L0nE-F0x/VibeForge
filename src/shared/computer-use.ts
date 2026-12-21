@@ -565,7 +565,7 @@ export interface ComputerUseGrants {
 
 // The grid's own labels in Settings → Computer use, so the message names the switch to turn on.
 // Each has a `core.*` key, and the window shows the message in the person's language.
-const SURFACE_LABELS: Record<ComputerSurface, string> = { app: "VibeForge's window", browser: "Browser in Code", desktop: "Whole desktop" };
+const SURFACE_LABELS: Record<ComputerSurface, string> = { app: "VibeForge's window", browser: "Browser", desktop: "Whole desktop" };
 const GRANT_LABELS: Record<ComputerGrantKind, string> = { see: "See", pointer: "Click and scroll", keys: "Type and press keys" };
 
 /**

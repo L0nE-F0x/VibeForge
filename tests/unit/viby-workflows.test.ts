@@ -154,7 +154,7 @@ describe("Viby across conversation, planning and work", () => {
     expect(calls).toEqual([]);
   });
 
-  it("uses exact agent selection, then honors the CLI chosen on the card", async () => {
+  it("uses exact agent selection, then launches that agent on the CLI chosen on the card", async () => {
     const { svc, workspace, spawns, calls, last } = desk();
     const agent = await svc.saveAgent({ name: "Ada", brief: "Check docs", engine: "claude", places: [workspace.path] });
     expect((await svc.orchestratorQuickAct("start agent Ada here", { view: "code", workspaceId: workspace.id })).handled).toBe(true);
@@ -162,8 +162,9 @@ describe("Viby across conversation, planning and work", () => {
     expect(plan).toMatchObject({ plan: "waiting", steps: [{ agentId: agent.id, engineId: "claude" }] });
     svc.orchestratorEditStep(plan.id, plan.steps![0].id, { engineId: "codex" });
     await svc.orchestratorRun(plan.id);
-    expect(last().steps?.[0].agentId).toBeFalsy();
+    expect(last().steps?.[0].agentId).toBe(agent.id);
     expect(spawns[0].argv[0]).toContain("argy");
+    expect(spawns[0].argv.join(" ") + (spawns[0].pasteInput ?? "")).toContain("Check docs");
     expect(calls).toEqual([]);
   });
 

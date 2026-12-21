@@ -138,10 +138,12 @@ export interface PlanSettingsContext {
       leadApplies: boolean;
     };
     keepRuns: { days: number; maxMb: number };
-    rail?: { order: string[]; hidden: string[] };
+    rail?: { order: string[]; hidden: string[]; position?: "left" | "top" };
     terminalPassthrough?: boolean;
     zergMode?: boolean;
   };
+  /** Pre-launch capability summaries for available CLIs (shown in full `inspect settings`). */
+  cliLaunchOptions?: Array<{ id: string; label: string; summary: string }>;
   security?: SecuritySettings;
 }
 
@@ -265,7 +267,7 @@ export function formatSettingsRules(settings: PlanSettingsContext, options?: { s
       ? `${voice.pickedLanguage} (${voice.language === "en" ? "the current model only does English" : `the current model listens in ${voice.language}`})`
       : voice.language;
   const railDetail = app.rail
-    ? `, rail=order[${app.rail.order.join(", ") || "default"}] hidden[${app.rail.hidden.join(", ") || "none"}]`
+    ? `, rail=order[${app.rail.order.join(", ") || "default"}] hidden[${app.rail.hidden.join(", ") || "none"}] position[${app.rail.position ?? "left"}]`
     : "";
 
   return [
@@ -293,6 +295,9 @@ export function formatSettingsRules(settings: PlanSettingsContext, options?: { s
         ]
       : []),
     `- ${describeComputerGrants(viby.computer, Boolean(viby.fullControl))}`,
+    ...(!slim && settings.cliLaunchOptions?.length
+      ? [`- Coding CLI launch options:`, ...settings.cliLaunchOptions.map((item) => `  - ${item.id} (${item.label}): ${item.summary}`)]
+      : []),
     ...(slim ? ['  (Use an `inspect` step with prompt "settings" or "voice" for downloadable STT/voice catalogs, sounds/font/tray/lock details, and full themes.)'] : []),
   ];
 }
@@ -412,13 +417,14 @@ export function normalizeSettingsSection(raw: string): string | null {
   return SETTINGS_SECTION_IDS.has(mapped) ? mapped : null;
 }
 
-const RAIL_VIEW_NAMES = ["home", "agents", "code", "chat", "tasks", "routines", "skills", "runs", "orchestrator", "remote"] as const;
+const RAIL_VIEW_NAMES = ["home", "agents", "code", "chat", "tasks", "routines", "skills", "runs", "orchestrator", "remote", "browser"] as const;
 
-/** Resolves a spoken or typed rail view name (including aliases like `viby`, `remotescreen`, `machines`) to its canonical `RailView` id. */
+/** Resolves a spoken or typed rail view name (including aliases like `viby`, `remotescreen`, `machines`, `web`) to its canonical `RailView` id. */
 export function parseRailView(raw: string): string | null {
   const k = squash(raw);
   if (k === "viby" || k === "vibey" || k === "maestro") return "orchestrator";
   if (k === "remote" || k === "remotescreen" || k === "machines" || k === "remotemachines") return "remote";
+  if (k === "browser" || k === "web" || k === "webbrowser") return "browser";
   return RAIL_VIEW_NAMES.find((v) => v === k) ?? null;
 }
 
@@ -619,8 +625,9 @@ export type SettingsAction =
     }
   | {
       op: "rail";
-      mode: "hide" | "show" | "order";
+      mode: "hide" | "show" | "order" | "position";
       views: string[];
+      position?: "left" | "top";
       summary: string;
     }
   | {
@@ -2019,6 +2026,20 @@ export function resolveSettingsStep(
     const finalNudges = isResetWord(value) ? [] : nudges;
     const summary = finalNudges.length ? `Phone nudges · ${finalNudges.length}` : "Phone nudges · cleared";
     return { action: { op: "app-patch", patch: { companion: { nudges: finalNudges } }, summary }, issue: null, asked: summary };
+  }
+
+  if (/^(?:railposition|raillayout|railplacement|railbar|toprail|topbar)$/.test(key)) {
+    const raw = value.trim().toLowerCase();
+    let position: "left" | "top" | null = null;
+    if (key === "toprail" || key === "topbar") {
+      const flag = parseBool(value);
+      if (flag !== null) position = flag ? "top" : "left";
+    }
+    if (!position && /^(?:left|side|sidebar|vertical)$/.test(raw)) position = "left";
+    if (!position && /^(?:top|bar|horizontal|header)$/.test(raw)) position = "top";
+    if (!position) return { action: null, issue: "prompt", asked: value || "rail.position" };
+    const summary = `Rail position · ${position}`;
+    return { action: { op: "rail", mode: "position", views: [], position, summary }, issue: null, asked: summary };
   }
 
   if (/^(?:railhide|hiderail|hideview)$/.test(key)) {

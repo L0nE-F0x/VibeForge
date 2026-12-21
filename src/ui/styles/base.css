@@ -80,8 +80,16 @@
   --px-2: var(--accent);
   --px-3: color-mix(in srgb, var(--accent) 52%, #000000);
   --rail: 68px;
+  --rail-top: 48px;
+  --rail-left: var(--rail);
+  --rail-offset-top: 0px;
 
   color-scheme: dark;
+}
+
+:root[data-rail="top"] {
+  --rail-left: 0px;
+  --rail-offset-top: var(--rail-top);
 }
 
 * {

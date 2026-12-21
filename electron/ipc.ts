@@ -16,6 +16,7 @@ import type { Looking } from "../src/shared/orchestrator.js";
 import { SECURITY_ERRORS } from "../src/shared/security.js";
 import { companionStatus } from "./companion.js";
 import { phoneReach, serveCommand } from "../src/core/phone-reach.js";
+import type { AppBrowser } from "./browser.js";
 import type { Dock } from "./dock.js";
 import { isAppPage, relaunchArgs } from "./guards.js";
 import type { HostLifecycle } from "./host-lifecycle.js";
@@ -56,6 +57,7 @@ export interface IpcParts {
   /** Remote desktop screen stream readiness for Settings → Phone. */
   phoneScreen?: Pick<PhoneScreen, "status">;
   dock: Dock;
+  browser?: AppBrowser;
   sync: Sync;
   notify: Notify;
   /** Repaints the window, the page and the tray icon in the theme Settings name. */
@@ -70,7 +72,11 @@ type Handlers = { [K in Method]: (...args: MethodArgs<K>) => MethodResult<K> | P
 
 function handlers(ctx: MainContext, parts: IpcParts): Handlers {
   const { roots, log, supervisor, words, install, focusWindow } = ctx;
-  const { host, stats, tray, updater, voice, call, dock, sync, notify, refreshPalette, security, remote } = parts;
+  const { host, stats, tray, updater, voice, call, dock, browser, sync, notify, refreshPalette, security, remote } = parts;
+  const requireBrowser = (): AppBrowser => {
+    if (!browser) throw new Error("Browser view is unavailable.");
+    return browser;
+  };
   if (security && remote) {
     security.addRemoteScreenCloser((reason) => remote.closeAllScreens(reason));
   }
@@ -548,6 +554,30 @@ function handlers(ctx: MainContext, parts: IpcParts): Handlers {
     "dock.release": (workspaceId) => dock.release(String(workspaceId ?? "")),
     "dock.capture": () => dock.capture(),
     "dock.command": (command) => dock.command(command),
+
+    "browser.state": () => requireBrowser().state(),
+    "browser.show": (bounds) => requireBrowser().show(bounds),
+    "browser.hide": () => browser?.hide(),
+    "browser.capture": () => (browser ? browser.capture() : null),
+    "browser.newTab": (url, activate) => requireBrowser().newTab(typeof url === "string" ? url : "", activate !== false),
+    "browser.closeTab": (tabId) => requireBrowser().closeTab(typeof tabId === "string" ? tabId : undefined),
+    "browser.activateTab": (tabId) => requireBrowser().activateTab(String(tabId ?? "")),
+    "browser.navigate": (input, tabId) => requireBrowser().navigate(String(input ?? ""), typeof tabId === "string" ? tabId : undefined),
+    "browser.command": (command, tabId) => requireBrowser().command(command, typeof tabId === "string" ? tabId : undefined),
+    "browser.find": (query, opts) => requireBrowser().find(String(query ?? ""), opts),
+    "browser.findStop": () => requireBrowser().findStop(),
+    "browser.openExternal": (tabId) => requireBrowser().openExternal(typeof tabId === "string" ? tabId : undefined),
+    "browser.bookmarks.list": () => requireBrowser().listBookmarks(),
+    "browser.bookmarks.toggle": (target) => requireBrowser().toggleBookmark(typeof target === "string" ? target : undefined),
+    "browser.bookmarks.remove": (id) => requireBrowser().removeBookmark(String(id ?? "")),
+    "browser.history.list": (query) => requireBrowser().listHistory(typeof query === "string" ? query : ""),
+    "browser.history.remove": (id) => requireBrowser().removeHistory(String(id ?? "")),
+    "browser.history.clear": () => requireBrowser().clearHistory(),
+    "browser.downloads.cancel": (id) => requireBrowser().cancelDownload(String(id ?? "")),
+    "browser.downloads.open": (id) => requireBrowser().openDownload(String(id ?? "")),
+    "browser.downloads.showInFolder": (id) => requireBrowser().showDownloadInFolder(String(id ?? "")),
+    "browser.downloads.clear": () => requireBrowser().clearDownloads(),
+    "browser.clearData": () => requireBrowser().clearData(),
 
     "security.lockState": () =>
       security

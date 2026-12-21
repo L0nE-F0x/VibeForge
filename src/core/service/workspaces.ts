@@ -1,5 +1,5 @@
 import path from "node:path";
-import type { AgyOrchestratorConfig } from "../../shared/launch-options.js";
+import { launchKind, validateLaunchConfig, type AgyOrchestratorConfig } from "../../shared/launch-options.js";
 import { openBranchCheckout, readBranches, type BranchList } from "../branches.js";
 import { normalizeCopySetup } from "../copy-setup.js";
 import { isDirectory } from "../fsx.js";
@@ -398,7 +398,9 @@ export class WorkspaceDesk {
       setupNotes?: readonly string[];
       model?: string;
       effort?: string;
-      /** Antigravity CLI Orchestrator mode (Planner + Executor). */
+      /** Optional CLI execution/permission mode flag passed before the first prompt. */
+      cliMode?: string;
+      /** Antigravity CLI Orchestrator mode (Planner + Executor); `null` explicitly turns it off. */
       agyOrchestrator?: AgyOrchestratorConfig | null;
       /** Start it on the job with a swarm of sub-agents, each CLI in its own way (swarmWay). */
       swarm?: boolean;
@@ -411,12 +413,29 @@ export class WorkspaceDesk {
     if (!workspace) throw new Error("Open a workspace first.");
     if (!isDirectory(workspace.path)) throw new Error(`The workspace folder is gone: ${workspace.path}`);
     const agent = opts.agentId ? this.core.store.getAgent(opts.agentId) : null;
+    const explicitOverride = Boolean(agent && opts.engineId && opts.engineId !== agent.engine);
+    const chosenEngineId = opts.engineId || agent?.engine || "";
     const target = this.core.resolveLaunchTarget({
-      engineId: agent ? agent.engine : opts.engineId,
-      fromAgent: Boolean(agent),
+      engineId: chosenEngineId,
+      fromAgent: Boolean(agent && !explicitOverride),
       model: opts.model,
     });
     const engine = this.core.requireEngine(target.engineId, { model: target.model });
+    const agyOrchestrator =
+      opts.agyOrchestrator === null
+        ? null
+        : opts.agyOrchestrator !== undefined
+          ? opts.agyOrchestrator
+          : launchKind(engine.row) === "agy"
+            ? agent?.agyOrchestrator
+            : undefined;
+    const check = validateLaunchConfig(engine.row, {
+      model: target.model,
+      effort: opts.effort,
+      cliMode: opts.cliMode,
+      agyOrchestrator,
+    });
+    if (!check.ok) throw new Error(check.reason);
     const prompt = opts.prompt?.trim() ?? "";
     const continueSession = opts.continueSession || Boolean(opts.continueRun);
     const named = opts.continueRun ? this.core.store.getRun(opts.continueRun) : null;
@@ -426,9 +445,16 @@ export class WorkspaceDesk {
     const resume = continueSession
       ? this.core.resumePlan(engine, previous, workspace.path, { allowBareWithoutPrevious: true })
       : { native: false, resumeArgs: null };
+    const titleOwner = agent
+      ? target.engineId === LOCAL_ENGINE_ID
+        ? `${agent.name} · Local`
+        : explicitOverride
+          ? `${agent.name} (${engine.row.label})`
+          : agent.name
+      : engine.row.label;
     return this.core.launch({
       origin: "code",
-      title: `${agent ? (target.engineId === LOCAL_ENGINE_ID ? `${agent.name} · Local` : agent.name) : engine.row.label} · ${workspace.name}`,
+      title: `${titleOwner} · ${workspace.name}`,
       engine,
       cwd: workspace.path,
       prompt,
@@ -445,7 +471,8 @@ export class WorkspaceDesk {
       setupNotes: opts.setupNotes,
       model: target.model,
       effort: opts.effort,
-      agyOrchestrator: opts.agyOrchestrator ?? agent?.agyOrchestrator,
+      cliMode: opts.cliMode,
+      agyOrchestrator,
       swarm: opts.swarm,
       onOpening: opts.onOpening,
       cols: opts.cols,

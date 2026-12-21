@@ -1,5 +1,6 @@
 import path from "node:path";
 import type { AuditEvent } from "../../shared/security.js";
+import type { BrowserCommand } from "../../shared/browser.js";
 import type { AgyOrchestratorConfig } from "../../shared/launch-options.js";
 import type { VibyReminder } from "../../shared/reminders.js";
 import { cutText } from "../../shared/text.js";
@@ -105,6 +106,10 @@ export interface DeskHost {
   ): void;
   /** Drive the browser dock (reload, back, forward, stop). */
   dockCommand?(command: "back" | "forward" | "reload" | "stop"): void;
+  /** Open a URL in the dedicated Browser view (Viby's default browser surface). */
+  browserOpen?(url: string, opts?: { newTab?: boolean }): void;
+  /** Drive the dedicated Browser view (back, forward, reload, stop, zoom, tabs, etc.). */
+  browserCommand?(command: BrowserCommand): void;
   /** Drive Code's side panel, browser preview URL, or pane layout. */
   codeWorkbench?(
     event:
@@ -230,6 +235,16 @@ export interface RoutineInput {
   isolated?: boolean;
   /** Start even while another coding CLI is busy in the agent's folder. */
   shareCheckout?: boolean;
+  /** Optional CLI override when running with a different CLI than the agent's own. */
+  engine?: string | null;
+  /** Optional model override before the first prompt. */
+  model?: string | null;
+  /** Optional reasoning effort override before the first prompt. */
+  effort?: string | null;
+  /** Optional CLI mode override before the first prompt. */
+  cliMode?: string | null;
+  /** Optional Antigravity Orchestrator config override. */
+  agyOrchestrator?: AgyOrchestratorConfig | null;
 }
 
 export interface TaskInput {
@@ -243,6 +258,16 @@ export interface TaskInput {
   isolated?: boolean;
   /** Start even while another coding CLI is busy in the workspace. */
   shareCheckout?: boolean;
+  /** Optional CLI override when running with a different CLI than the agent's own. */
+  engine?: string | null;
+  /** Optional model override before the first prompt. */
+  model?: string | null;
+  /** Optional reasoning effort override before the first prompt. */
+  effort?: string | null;
+  /** Optional CLI mode override before the first prompt. */
+  cliMode?: string | null;
+  /** Optional Antigravity Orchestrator config override. */
+  agyOrchestrator?: AgyOrchestratorConfig | null;
 }
 
 export interface TermSize {

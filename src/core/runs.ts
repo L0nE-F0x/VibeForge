@@ -152,6 +152,7 @@ export function normalizeRun(value: unknown): RunMeta | null {
       const agyOrchestrator = normalizeAgyOrchestrator(raw);
       return agyOrchestrator ? { agyOrchestrator } : {};
     })(),
+    ...(strOrNull(record.cliMode) ? { cliMode: strOrNull(record.cliMode)! } : {}),
   };
 }
 

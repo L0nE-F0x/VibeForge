@@ -1,6 +1,12 @@
 # To do
 
-What's next. What shipped is in `CHANGELOG.md` (3.45.0, 2026-12-20, is the latest release), and what has been verified, and how, is in `status.md`.
+What's next. What shipped is in `CHANGELOG.md` (4.0.0, 2026-12-21, is the latest release), and what has been verified, and how, is in `status.md`.
+
+## Shipped in 4.0.0
+
+- [x] Dedicated multi-tab **Browser** view on the rail (`persist:browser` partition) with omnibox search/autocomplete, bookmarks, searchable history, find in page, per-tab zoom, download prompts + Protected Paths blocking, DevTools toggle, open in system browser, session restore vs Ephemeral mode, and Viby default browser routing (Code's per-workspace Browser Dock preserved).
+- [x] Optional Omarchy-style **Top rail** layout in **Settings → Appearance → Rail position** (`rail.position`), switching live without restarts and adapting views, popovers, overlays, narrow windows, all seven languages, and both tours.
+- [x] Full pre-launch CLI configuration (`plannerModel`/`plannerEffort`/`executorModel`/`executorEffort`, `cliMode`) and saved-agent engine overrides across Viby `start`/`task`/`routine`/`chat`, with live CLI capability reporting and strict error rejection instead of silent fallback.
 
 ## Shipped in 3.45.0
 

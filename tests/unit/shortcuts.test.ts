@@ -45,6 +45,7 @@ const HANDLERS: Record<ShortcutScope, string[]> = {
   tour: ["src/ui/components/Tour.tsx"],
   switcher: ["src/ui/components/Switcher.tsx"],
   workspaceList: ["src/ui/views/code/WorkspaceList.tsx"],
+  browser: ["src/ui/views/Browser.tsx"],
 };
 
 /** Every UI source file but the registry and the translations, whose sentences name keys in each language's words. */
@@ -63,8 +64,8 @@ describe("the shortcut registry", () => {
     for (const item of SHORTCUTS) {
       expect(Boolean(item.keys) !== Boolean(item.gesture), `${item.id} has keys or a gesture`).toBe(true);
       if (item.gesture) expect(item.chord, `${item.id} is a gesture`).toBeUndefined();
-      // Keys without a chord only say what the same keys do elsewhere (Ctrl+C with nothing selected).
-      if (item.keys && !item.chord) expect(SHORTCUTS.some((other) => other !== item && other.chord && other.keys === item.keys), `${item.id} shares its keys`).toBe(true);
+      // Keys without a chord only say what the same keys do elsewhere (Ctrl+C with nothing selected), or live inside the Browser view itself.
+      if (item.keys && !item.chord && item.scope !== "browser") expect(SHORTCUTS.some((other) => other !== item && other.chord && other.keys === item.keys), `${item.id} shares its keys`).toBe(true);
     }
   });
 
@@ -72,7 +73,7 @@ describe("the shortcut registry", () => {
     const onSheet = SHORTCUTS.filter((item) => !item.offSheet);
     expect(onSheet.length).toBeGreaterThan(30);
     const sheet = shortcutSheet();
-    expect(sheet.map((section) => section.group)).toEqual(["shortcuts.anywhere", "shortcuts.code", "shortcuts.terminals", "shortcuts.voice", "shortcuts.editing", "shortcuts.runs"]);
+    expect(sheet.map((section) => section.group)).toEqual(["shortcuts.anywhere", "shortcuts.code", "shortcuts.terminals", "shortcuts.voice", "shortcuts.editing", "shortcuts.runs", "shortcuts.browser"]);
     expect(sheet.flatMap((section) => section.rows.map((row) => row.id))).toEqual(onSheet.map((item) => item.id));
     const row = sheet[0].rows.find((item) => item.id === "app.shortcuts");
     expect(row).toEqual({ id: "app.shortcuts", keys: "Ctrl+Shift+/", gesture: undefined, text: "shortcuts.list" });

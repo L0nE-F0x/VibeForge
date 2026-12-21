@@ -6,6 +6,26 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+## [4.0.0] - 2026-12-21
+
+A major release introducing a dedicated multi-tab **Browser** view as Viby's default browser surface, an optional Omarchy-style **Top rail** layout, and reworked pre-launch session configuration with saved-agent engine overrides and strict validation.
+
+### Added
+
+- **Dedicated Browser view on the rail.** A full, isolated multi-tab browser (`persist:browser` partition, separate from Code's per-workspace Browser Dock) with an address/search omnibox and autocomplete, back/forward/reload/stop, pin/mute/duplicate tabs, bookmarks, searchable history, find in page, per-tab zoom, download prompts with live progress and Protected Paths enforcement, DevTools toggle, open in system browser, and session restore across restarts (unless Ephemeral mode is on). Respects Streamer Mode, secret scrubbing, Localhost-Only, Strict Offline Mode, App Lock, rail order/hide, deep links, keyboard shortcuts, and all seven languages. Code's existing per-workspace Browser Dock stays unchanged for quick dev-server previews.
+- **Optional Top rail layout.** Choose **Left** (default) or **Top** under **Settings → Appearance → Rail position** (or ask Viby via `rail.position`). Places the logo top-left, views running across the top, and Ask/Call, Cloud/Local, Live, Help, and Settings along the top right, Omarchy-style. Applies live without restart (preserving terminals, scrollback, and focus), adapts cleanly to narrow windows, light/dark themes, all seven languages, popovers, overlays, and both guided tours, and persists across restarts.
+- **Full pre-launch CLI configuration and saved-agent engine overrides in Viby.** Viby `start`, `task`, `routine`, and `chat` steps now accept full pre-launch options before the first prompt — including Antigravity Orchestrator's separate `plannerModel` + `plannerEffort` and `executorModel` + `executorEffort` (e.g. `gemini-4-neon xhigh` plans, `gemini-helium xhigh` executes) and per-CLI `cliMode` (`agy`, `claude`). Saved agents can now be launched on an explicitly chosen engine while keeping their brief, skills, and memory injected. Live CLI launch capabilities are exposed in Viby's prompt and `inspect settings`.
+
+### Changed
+
+- **Viby now uses the dedicated Browser view by default** for `browser` actions, `browser-open`, `browser-cmd` (`new-tab`, `close-tab`, `zoom-in`, `zoom-out`, `zoom-reset`), `browser-ui` inspection, and computer-use clicks/typing. Explicit `preview`/`dock` targets still route to Code's per-workspace Browser Dock for backward compatibility.
+- **Invalid engine, model, effort, mode, or orchestrator combinations now fail with a clear error** instead of silently falling back to another engine or model.
+- **In-app guidance, docs, website, and translations updated** across all seven languages (`en`, `de`, `es`, `fr`, `ja`, `pt`, `zh`), including **Which one do I use?**, the full tour (new Browser step), and the shortcuts sheet.
+
+### Security
+
+- The dedicated **Browser** view runs sandboxed with `contextIsolation: true`, `nodeIntegration: false`, strict permission/device/display handlers, safe `window.open` (new tab only for allowed `http(s)` URLs), `will-navigate`/`will-redirect` and subresource policy enforcement, Protected Paths download blocking with audit logging, and immediate hiding under App Lock.
+
 ## [3.45.0] - 2026-12-20
 
 ### Added
@@ -2100,7 +2120,8 @@ curl -fsSL https://vibe-forge.net/install | bash
 
 The installer now installs the newest release rather than the latest commit.
 
-[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v3.45.0...HEAD
+[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v4.0.0...HEAD
+[4.0.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.0.0
 [3.45.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.45.0
 [3.44.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.44.0
 [3.43.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v3.43.0

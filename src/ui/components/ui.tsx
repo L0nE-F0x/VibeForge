@@ -674,7 +674,7 @@ export function Popover({
     if (top + height > window.innerHeight - 8) top = Math.max(8, rect.top - height - 6);
     if (left + width > window.innerWidth - 8) left = window.innerWidth - width - 8;
     if (left < 8) left = 8;
-    if (rect.left < 80 && align === "start" && rect.right < 80) {
+    if (document.documentElement.dataset.rail !== "top" && rect.left < 80 && align === "start" && rect.right < 80) {
       left = rect.right + 8;
       top = Math.min(rect.top, window.innerHeight - height - 8);
     }

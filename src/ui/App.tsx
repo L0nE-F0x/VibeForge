@@ -33,6 +33,7 @@ import { ConfirmProvider, isRoute, landOnHomeAfterUpdate, NavProvider, ToastProv
 import { StepUpProvider } from "./step-up.js";
 import { overlayOpen } from "./overlays.js";
 import { numberedKeys, runShortcut, shortcutKeys, type ShortcutAction, type ShortcutIdIn } from "./shortcuts.js";
+import { BrowserView } from "./views/Browser.js";
 import { CodeView } from "./views/Code.js";
 import { HomeView } from "./views/Home.js";
 import { OPEN_ORCHESTRATOR_EVENT, OrchestratorBar, OrchestratorView } from "./views/Orchestrator.js";
@@ -174,8 +175,12 @@ function Shell() {
   workspacesRef.current = workspaces;
   const settingsData = useSettings().data;
   const rail = settingsData?.rail;
+  const railPosition: "left" | "top" = rail?.position === "top" ? "top" : "left";
   const railRef = useRef(rail);
   railRef.current = rail;
+  useLayoutEffect(() => {
+    document.documentElement.dataset.rail = railPosition;
+  }, [railPosition]);
   const lockEnabledRef = useRef(false);
   lockEnabledRef.current = Boolean(settingsData?.security.lockEnabled);
   const togglePrivacyRef = useRef(togglePrivacy);
@@ -312,7 +317,7 @@ function Shell() {
   }, [route.view, workspaceInView, codePty]);
 
   return (
-    <div className="app">
+    <div className="app" data-rail={railPosition}>
       <Guides />
       <VoiceLayer />
       <CallBar />
@@ -341,7 +346,7 @@ function Shell() {
       {switcher && <Switcher onClose={() => setSwitcher(false)} />}
       {orchestrator && <OrchestratorBar onClose={closeOrchestrator} />}
       {lockdown && <LockdownModal onClose={() => setLockdown(false)} />}
-      <Rail />
+      <Rail position={railPosition} />
       <main className="stage">
         <CrashBoundary key={route.view}>
           <Suspense fallback={<ViewLoading />}>
@@ -359,6 +364,9 @@ function Shell() {
         </CrashBoundary>
         <CrashBoundary>
           <CodeView active={route.view === "code"} route={route.view === "code" ? route : null} />
+        </CrashBoundary>
+        <CrashBoundary>
+          <BrowserView active={route.view === "browser"} />
         </CrashBoundary>
       </main>
     </div>
@@ -427,7 +435,8 @@ const MARK_PLACES: Partial<Record<ViewName, MarkPlace>> = { code: "code", agents
 /** Marks named in a rail button's tooltip before "and N more". */
 const MARKS_NAMED = 2;
 
-function Rail() {
+function Rail({ position }: { position: "left" | "top" }) {
+  const tipSide = position === "top" ? "bottom" : "right";
   const t = useT();
   const { fail } = useToast();
   const { route, go, open } = useNav();
@@ -456,34 +465,47 @@ function Rail() {
   const engines = useEngines().data ?? [];
   const viby = settingsData ? vibyUse(settingsData, engines, t).label : "";
   const { visible } = railViews(rail);
-  const hide = (view: RailView) => void call("settings.save", { rail: { order: rail?.order ?? [], hidden: [...(rail?.hidden ?? []), view] } }).catch((error: unknown) => fail(error, t("settings.saveFailed")));
+  const hide = (view: RailView) => void call("settings.save", { rail: { order: rail?.order ?? [], hidden: [...(rail?.hidden ?? []), view], position: rail?.position ?? "left" } }).catch((error: unknown) => fail(error, t("settings.saveFailed")));
 
   // One marker for the open view, which slides from button to button instead of jumping.
   const viewsRef = useRef<HTMLDivElement>(null);
-  const [marker, setMarker] = useState<{ box: { top: number; height: number } | null; glides: boolean }>({ box: null, glides: false });
+  const lastPosRef = useRef(position);
+  const [marker, setMarker] = useState<{ box: { offset: number; size: number } | null; glides: boolean }>({ box: null, glides: false });
   useLayoutEffect(() => {
     const nav = viewsRef.current;
     if (!nav) return;
+    const flipped = lastPosRef.current !== position;
+    lastPosRef.current = position;
     const place = () => {
       const current = nav.querySelector<HTMLElement>('.rail-btn[aria-current="page"]');
       if (current) {
-        const bottom = current.offsetTop + current.offsetHeight;
-        if (current.offsetTop < nav.scrollTop) nav.scrollTop = current.offsetTop;
-        else if (bottom > nav.scrollTop + nav.clientHeight) nav.scrollTop = bottom - nav.clientHeight;
+        if (position === "top") {
+          const right = current.offsetLeft + current.offsetWidth;
+          if (current.offsetLeft < nav.scrollLeft) nav.scrollLeft = current.offsetLeft;
+          else if (right > nav.scrollLeft + nav.clientWidth) nav.scrollLeft = right - nav.clientWidth;
+        } else {
+          const bottom = current.offsetTop + current.offsetHeight;
+          if (current.offsetTop < nav.scrollTop) nav.scrollTop = current.offsetTop;
+          else if (bottom > nav.scrollTop + nav.clientHeight) nav.scrollTop = bottom - nav.clientHeight;
+        }
       }
-      const box = current ? { top: current.offsetTop + 9, height: current.offsetHeight - 18 } : null;
+      const box = current
+        ? position === "top"
+          ? { offset: current.offsetLeft + 8, size: Math.max(8, current.offsetWidth - 16) }
+          : { offset: current.offsetTop + 9, size: Math.max(8, current.offsetHeight - 18) }
+        : null;
       setMarker((prev) =>
-        prev.box?.top === box?.top && prev.box?.height === box?.height
+        !flipped && prev.box?.offset === box?.offset && prev.box?.size === box?.size
           ? prev
-          : // The first placement lands in place; after that it glides.
-            { box, glides: prev.box !== null && box !== null },
+          : // First placement or layout flip lands in place; switching views glides.
+            { box, glides: !flipped && prev.box !== null && box !== null },
       );
     };
     place();
     const observer = new ResizeObserver(place);
     observer.observe(nav);
     return () => observer.disconnect();
-  }, [route.view, visible.map((item) => item.view).join()]);
+  }, [position, route.view, visible.map((item) => item.view).join()]);
 
   /** What wants you in a view: its terminals that wait or finished out of sight, waiting ones first. */
   const attentionFor = (view: ViewName): AttentionMark[] => {
@@ -520,11 +542,21 @@ function Rail() {
 
   return (
     <nav className="rail" aria-label={t("app.views")}>
-      <button type="button" className="rail-logo" aria-label={t("switcher.title")} {...tipProps(t("switcher.title"), { kbd: shortcutKeys("app.switcher"), side: "right" })} onClick={() => window.dispatchEvent(new Event(OPEN_SWITCHER_EVENT))}>
+      <button type="button" className="rail-logo" aria-label={t("switcher.title")} {...tipProps(t("switcher.title"), { kbd: shortcutKeys("app.switcher"), side: tipSide })} onClick={() => window.dispatchEvent(new Event(OPEN_SWITCHER_EVENT))}>
         <Logo size={22} />
       </button>
       <div className="rail-views" ref={viewsRef}>
-        <span className={`rail-marker${marker.glides ? " glides" : ""}`} style={marker.box ? { transform: `translateY(${marker.box.top}px)`, height: marker.box.height } : { opacity: 0 }} aria-hidden />
+        <span
+          className={`rail-marker${marker.glides ? " glides" : ""}`}
+          style={
+            marker.box
+              ? position === "top"
+                ? { transform: `translateX(${marker.box.offset}px)`, width: marker.box.size }
+                : { transform: `translateY(${marker.box.offset}px)`, height: marker.box.size }
+              : { opacity: 0 }
+          }
+          aria-hidden
+        />
         {visible.map((item, index) => {
           const count = badge(item.view);
           const marks = attentionFor(item.view);
@@ -537,7 +569,7 @@ function Rail() {
               aria-current={route.view === item.view ? "page" : undefined}
               aria-label={t(item.label)}
               aria-description={marks.length ? marksTip(marks) : undefined}
-              {...tipProps(tip, { kbd: index < 9 ? numberedKeys("app.views", index + 1) : undefined, side: "right" })}
+              {...tipProps(tip, { kbd: index < 9 ? numberedKeys("app.views", index + 1) : undefined, side: tipSide })}
               onClick={() => open(item.view)}
               onContextMenu={(event) => {
                 event.preventDefault();
@@ -559,7 +591,7 @@ function Rail() {
             className="rail-btn privacy-active"
             aria-pressed="true"
             aria-label={t("rail.privacy")}
-            {...tipProps(t("rail.tip.privacyOn"), { kbd: shortcutKeys("app.privacy"), side: "right" })}
+            {...tipProps(t("rail.tip.privacyOn"), { kbd: shortcutKeys("app.privacy"), side: tipSide })}
             onClick={() => void togglePrivacy()}
           >
             <EyeOff size={18} strokeWidth={2} className="accent-text" />
@@ -567,7 +599,7 @@ function Rail() {
             <span className="rail-dot" aria-hidden />
           </button>
         )}
-        <VibyRailButton inVibyTab={route.view === "orchestrator"} onOpen={() => window.dispatchEvent(new Event(OPEN_ORCHESTRATOR_EVENT))} />
+        <VibyRailButton position={position} inVibyTab={route.view === "orchestrator"} onOpen={() => window.dispatchEvent(new Event(OPEN_ORCHESTRATOR_EVENT))} />
         {local?.enabled && (
           <button
             type="button"
@@ -579,7 +611,7 @@ function Rail() {
                 : local.active
                   ? t("rail.tip.localMode", { viby })
                   : t("rail.tip.cloudMode", { viby }),
-              { side: "right" },
+              { side: tipSide },
             )}
             onClick={() => {
               if (!isLocalConfigured(local)) {
@@ -606,7 +638,7 @@ function Rail() {
             ]
               .filter(Boolean)
               .join(" · "),
-            { side: "right" },
+            { side: tipSide },
           )}
           onClick={(event) => setLiveAnchor(liveAnchor ? null : event.currentTarget)}
         >
@@ -619,7 +651,7 @@ function Rail() {
           className="rail-btn"
           data-tour="help"
           aria-pressed={Boolean(helpAnchor)}
-          {...tipProps(waiting ? t("rail.tip.helpUpdate", { version: waiting }) : t("rail.tip.help"), { side: "right" })}
+          {...tipProps(waiting ? t("rail.tip.helpUpdate", { version: waiting }) : t("rail.tip.help"), { side: tipSide })}
           onClick={(event) => setHelpAnchor(helpAnchor ? null : event.currentTarget)}
         >
           <CircleHelp size={19} strokeWidth={1.9} />
@@ -631,7 +663,7 @@ function Rail() {
           className="rail-btn"
           data-tour="settings"
           aria-current={route.view === "settings" ? "page" : undefined}
-          {...tipProps(t("rail.tip.settings"), { kbd: shortcutKeys("app.settings"), side: "right" })}
+          {...tipProps(t("rail.tip.settings"), { kbd: shortcutKeys("app.settings"), side: tipSide })}
           onClick={() => go({ view: "settings" })}
         >
           <SettingsIcon size={19} strokeWidth={1.9} />

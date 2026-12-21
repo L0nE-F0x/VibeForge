@@ -118,6 +118,16 @@ export interface Routine {
   skippedSlots: SkippedSlots | null;
   /** Start even while another coding CLI is busy in the agent's folder, instead of waiting a turn. */
   shareCheckout: boolean;
+  /** Optional CLI override when running this routine with a different engine than the agent's own. */
+  engine?: string;
+  /** Optional model override passed before the first prompt. */
+  model?: string;
+  /** Optional reasoning effort override passed before the first prompt. */
+  effort?: string;
+  /** Optional CLI mode override (e.g. `plan`, `accept-edits`, `auto`). */
+  cliMode?: string;
+  /** Optional Antigravity Orchestrator config override. */
+  agyOrchestrator?: AgyOrchestratorConfig;
 }
 
 export interface SkippedSlots {
@@ -144,6 +154,16 @@ export interface Task {
   sourceRunId: string | null;
   /** The CLI that handed this task out with `vibeforge task`, by name ("Claude Code"); null when a person made it. */
   askedBy: string | null;
+  /** Optional CLI override when running this task with a different engine than the agent's own. */
+  engine?: string;
+  /** Optional model override passed before the first prompt. */
+  model?: string;
+  /** Optional reasoning effort override passed before the first prompt. */
+  effort?: string;
+  /** Optional CLI mode override (e.g. `plan`, `accept-edits`, `auto`). */
+  cliMode?: string;
+  /** Optional Antigravity Orchestrator config override. */
+  agyOrchestrator?: AgyOrchestratorConfig;
   createdAt: string;
   updatedAt: string;
 }
@@ -191,6 +211,8 @@ export interface RunMeta {
   cutOff?: CutOff | null;
   /** Optional Antigravity CLI Orchestrator mode configuration used when this run launched. */
   agyOrchestrator?: AgyOrchestratorConfig;
+  /** Optional CLI execution/permission mode used when this run launched. */
+  cliMode?: string;
 }
 
 export type CutOff = "quit" | "update" | "crash";
@@ -312,8 +334,8 @@ export interface Settings {
   quotaAlerts: boolean;
   /** The contribution graph on Home: off, your commits in the workspaces, or GitHub through `gh`. */
   activity: "off" | "git" | "github";
-  /** The views in the left rail: their order, and which ones are hidden. Unknown names are ignored. */
-  rail: { order: string[]; hidden: string[] };
+  /** The views in the rail: their order, which ones are hidden, and where the rail sits ("left" default, or "top"). */
+  rail: { order: string[]; hidden: string[]; position: RailPosition };
   /** How long finished runs are kept, and how much room they may take. Zeros keep everything. */
   keepRuns: { days: number; maxMb: number };
   /** The phone page served on this machine. Off until turned on. */
@@ -543,14 +565,24 @@ export interface Workspace {
   copySetup?: WorkspaceCopySetup;
 }
 
+export type RailPosition = "left" | "top";
+
 export interface ChatRecord {
   id: string;
   title: string;
   agentId: string | null;
   engine: string;
+  /** True when an agent chat was explicitly launched on an engine different from the agent's default. */
+  engineOverride?: boolean;
   cwd: string;
   runIds: string[];
-  /** Optional Antigravity CLI Orchestrator mode configuration for plain Antigravity chats. */
+  /** Optional model override passed before the first prompt. */
+  model?: string;
+  /** Optional reasoning effort override passed before the first prompt. */
+  effort?: string;
+  /** Optional CLI execution/permission mode override. */
+  cliMode?: string;
+  /** Optional Antigravity CLI Orchestrator mode configuration. */
   agyOrchestrator?: AgyOrchestratorConfig;
   createdAt: string;
   updatedAt: string;

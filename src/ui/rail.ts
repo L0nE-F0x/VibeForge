@@ -1,4 +1,4 @@
-import { AudioLines, Bot, CalendarClock, History, House, KanbanSquare, MessagesSquare, Monitor, Sparkles, SquareTerminal, type LucideIcon } from "lucide-react";
+import { AudioLines, Bot, CalendarClock, Globe, History, House, KanbanSquare, MessagesSquare, Monitor, Sparkles, SquareTerminal, type LucideIcon } from "lucide-react";
 import type { Settings } from "../shared/api.js";
 import type { Key } from "./i18n/index.js";
 import type { ViewName } from "./state.js";
@@ -18,6 +18,7 @@ export const VIEWS: Array<{ view: RailView; label: Key; tip: Key; icon: LucideIc
   // Last, so the Ctrl+number of every view that was already there stays the same.
   { view: "orchestrator", label: "rail.orchestrator", tip: "rail.tip.orchestrator", icon: AudioLines },
   { view: "remote", label: "rail.remote", tip: "rail.tip.remote", icon: Monitor },
+  { view: "browser", label: "rail.browser", tip: "rail.tip.browser", icon: Globe },
 ];
 
 /** Code is where the terminals live, so it always stays in the rail. */

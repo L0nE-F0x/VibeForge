@@ -5,7 +5,7 @@
 import { copySetupChange } from "./copy-setup.js";
 import type { EngineRow, OrchestratorMode } from "../core/types.js";
 import type { en } from "../ui/i18n/en.js";
-import { launchKind, startEfforts, type AgyOrchestratorConfig, type PlannerModel } from "./launch-options.js";
+import { cliModes, isAgyOrchestratorRow, launchKind, validateLaunchConfig, type AgyOrchestratorConfig, type PlannerModel } from "./launch-options.js";
 import {
   inspectsProblems,
   inspectsStorage,
@@ -161,8 +161,12 @@ export interface OrchestratorStep {
   /** start: the model and reasoning effort it starts with; empty keeps the CLI's own. */
   model?: string;
   effort?: string;
-  /** start / agent: Antigravity CLI Orchestrator mode (Planner + Executor). */
+  /** start / task / routine / chat: optional CLI execution/permission mode flag. */
+  cliMode?: string;
+  /** start / agent / task / routine / chat: Antigravity CLI Orchestrator mode (Planner + Executor). */
   agyOrchestrator?: AgyOrchestratorConfig;
+  /** Explicit validation error message when a pre-launch combo is invalid (never silently falls back). */
+  issueDetail?: string;
   /** start: on the job with a swarm of sub-agents, each CLI in its own way (launch-options.ts swarmWay). */
   swarm?: boolean;
   /** start, on a branch: files changed in the workspace and not committed, which the copy won't have. */
@@ -215,7 +219,7 @@ export interface OrchestratorStep {
 }
 
 /** The views a show step can open: the window's own names for them. */
-export const SHOW_VIEWS = ["home", "agents", "code", "chat", "tasks", "routines", "skills", "runs", "orchestrator", "settings"] as const;
+export const SHOW_VIEWS = ["home", "agents", "code", "chat", "tasks", "routines", "skills", "runs", "orchestrator", "browser", "settings"] as const;
 
 /** Where the person is in the window when they speak to Viby: the view, and in Code the workspace and the terminal with focus. */
 export interface Looking {
@@ -257,7 +261,7 @@ export interface MaestroCopy {
 
 /** The fields a plan card can change on a step before Go. */
 export type StepPatch = Partial<
-  Pick<OrchestratorStep, "engineId" | "agentId" | "workspaceId" | "branch" | "prompt" | "target" | "model" | "effort" | "swarm" | "name" | "folder" | "git" | "description" | "schedule" | "status" | "options">
+  Pick<OrchestratorStep, "engineId" | "agentId" | "workspaceId" | "branch" | "prompt" | "target" | "model" | "effort" | "cliMode" | "swarm" | "name" | "folder" | "git" | "description" | "schedule" | "status" | "options">
 > & { agyOrchestrator?: AgyOrchestratorConfig | null };
 
 export type OrchestratorProblem = "noEngine" | "failed" | "unreadable" | "timeout" | "stopped" | "signIn";
@@ -500,6 +504,7 @@ export function orchestratorVoiceWords(
 
 /** A saved CLI as a plan's context in the main process has it, arguments and all (see PlanContext.engines). */
 export function engineForPlan(row: EngineRow & { available: boolean }): PlanContext["engines"][number] {
+  const modes = cliModes(row);
   return {
     id: row.id,
     label: row.label,
@@ -508,6 +513,8 @@ export function engineForPlan(row: EngineRow & { available: boolean }): PlanCont
     args: [...row.args],
     ...(row.promptArgs ? { promptArgs: [...row.promptArgs] } : {}),
     ...(row.continueArgs ? { continueArgs: [...row.continueArgs] } : {}),
+    ...(modes.length ? { modes } : {}),
+    ...(isAgyOrchestratorRow(row) ? { isOrchestratorRow: true } : {}),
   };
 }
 
@@ -523,7 +530,22 @@ export interface PlanContext {
    * arguments are there in the main process, for a settings step that edits the CLI to be shown
    * against; they are never part of what the planner is told.
    */
-  engines: Array<{ id: string; label: string; available: boolean; bin?: string; args?: string[]; promptArgs?: string[]; continueArgs?: string[]; models?: PlannerModel[] }>;
+  engines: Array<{
+    id: string;
+    label: string;
+    available: boolean;
+    bin?: string;
+    args?: string[];
+    promptArgs?: string[];
+    continueArgs?: string[];
+    models?: PlannerModel[];
+    /** Live or cached raw `agy models` IDs for Antigravity rows. */
+    agyModels?: readonly string[];
+    /** Supported pre-launch CLI modes (e.g. `auto`, `accept-edits`, `plan`). */
+    modes?: readonly string[];
+    /** True when the CLI row is pinned to an Antigravity Orchestrator entry model in its saved args. */
+    isOrchestratorRow?: boolean;
+  }>;
   /** Default CLI id when the person asks to start work without naming a specific CLI. */
   defaultEngine?: string;
   running: Array<{
@@ -702,8 +724,26 @@ function checkEngine(engineId: string, context: PlanContext): StepIssue | null {
   return null;
 }
 
+/** Return the exact human-readable validation error for an invalid pre-launch combo, or null when valid. */
+export function stepValidationError(step: OrchestratorStep, context: PlanContext): string | null {
+  if (step.issueDetail) return step.issueDetail;
+  if (step.kind === "start" || step.kind === "task" || step.kind === "routine" || step.kind === "chat") {
+    const engineId = step.engineId || (step.agentId ? context.agents?.find((a) => a.id === step.agentId)?.engine ?? "" : "");
+    const engine = engineId ? context.engines.find((item) => item.id === engineId) : undefined;
+    if (engine && engine.bin !== undefined && (step.model || step.effort || step.cliMode || step.agyOrchestrator?.enabled)) {
+      const check = validateLaunchConfig(
+        { ...engine, bin: engine.bin },
+        { model: step.model, effort: step.effort, cliMode: step.cliMode, agyOrchestrator: step.agyOrchestrator, agyCatalog: engine.agyModels },
+      );
+      if (!check.ok) return check.reason;
+    }
+  }
+  return null;
+}
+
 /** What stands in a step's way, given what's here now. */
 export function stepIssue(step: OrchestratorStep, context: PlanContext): StepIssue | null {
+  if (step.kind !== "start" && step.issueDetail) return "prompt";
   if (step.kind === "workspace") {
     const action = normalizeWorkspaceAction(step.action);
     if (!action) return "prompt";
@@ -731,8 +771,14 @@ export function stepIssue(step: OrchestratorStep, context: PlanContext): StepIss
     const engineErr = checkEngine(step.engineId, context);
     if (engineErr) return engineErr;
     const engine = context.engines.find((item) => item.id === step.engineId)!;
-    const effort = step.effort?.trim().toLowerCase();
-    if (effort && engine.bin !== undefined && !startEfforts({ ...engine, bin: engine.bin }, step.model).includes(effort)) return "effort";
+    if (engine.bin !== undefined) {
+      const check = validateLaunchConfig(
+        { ...engine, bin: engine.bin },
+        { model: step.model, effort: step.effort, cliMode: step.cliMode, agyOrchestrator: step.agyOrchestrator, agyCatalog: engine.agyModels },
+      );
+      if (!check.ok) return check.issue;
+    }
+    if (step.issueDetail) return "prompt";
     return null;
   }
   if (step.kind === "apply" || step.kind === "discard") {
@@ -810,7 +856,8 @@ export function stepIssue(step: OrchestratorStep, context: PlanContext): StepIss
   if (step.kind === "workbench") {
     const action = parseWorkbenchAction(step);
     if (!action) return "prompt";
-    if ((action.op === "branch" || action.op === "browser-open" || action.op === "open-folder") && !context.workspaces.some((item) => item.id === step.workspaceId)) return "workspace";
+    const needsWorkspace = action.op === "branch" || action.op === "open-folder" || (action.op === "browser-open" && action.target === "dock");
+    if (needsWorkspace && !context.workspaces.some((item) => item.id === step.workspaceId)) return "workspace";
     return null;
   }
   if (step.kind === "agent") {

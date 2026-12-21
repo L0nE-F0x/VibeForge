@@ -22,6 +22,7 @@ import {
   parseOptions,
   plannedId,
   stepIssue,
+  stepValidationError,
   withModels,
   withPlannedWorkspaces,
   type PlanContext,
@@ -86,7 +87,7 @@ export function WaitingConfirm({ turn, callOn }: { turn: OrchestratorTurn; callO
       ) : (
         <div className="viby-confirm-editor">
           {steps.map((step) => (
-            <EditableStepRow key={step.id} turnId={turn.id} step={step} plan={steps} issue={ready ? stepIssue(step, context) : null} />
+            <EditableStepRow key={step.id} turnId={turn.id} step={step} plan={steps} context={ready ? context : null} issue={ready ? stepIssue(step, context) : null} />
           ))}
         </div>
       )}
@@ -226,8 +227,10 @@ export function PendingStepSummary({ step, context = null }: { step: Orchestrato
   let text = "";
   if (step.kind === "start") {
     const effort = engine ? startEffort({ ...engine, ...withModels(engine, codexModels) }, step) : step.effort;
+    const savedAgentName = step.agentId ? context?.agents?.find((item) => item.id === step.agentId)?.name : undefined;
+    const label = savedAgentName && engine ? `${savedAgentName} (${engine.label})` : engine?.label ?? step.engineId;
     text = [
-      engine?.label ?? step.engineId,
+      label,
       workspace?.name ?? step.asked,
       step.branch ? shownBranch(shortBranch(step.branch)) : t("orch.inPlace"),
       step.model,
@@ -290,6 +293,9 @@ export function PendingStepSummary({ step, context = null }: { step: Orchestrato
       </Chip>
       {step.kind === "start" && step.agyOrchestrator?.enabled && (
         <span className="chip accent">{formatAgyOrchestratorSummary(step.agyOrchestrator)}</span>
+      )}
+      {step.kind === "start" && step.cliMode && (
+        <span className="chip">{step.cliMode}</span>
       )}
       {step.kind === "start" && step.swarm && (
         <span className="chip" {...tipProps(t("orch.swarmTip"))}>
@@ -374,11 +380,13 @@ export function EditableStepRow({
   turnId,
   step,
   plan,
+  context = null,
   issue,
 }: {
   turnId: string;
   step: OrchestratorStep;
   plan: OrchestratorStep[];
+  context?: PlanContext | null;
   issue: StepIssue | null;
 }) {
   const t = useT();
@@ -605,7 +613,7 @@ export function EditableStepRow({
         {step.kind === "start" && step.branch && step.dirty ? (
           <span className="orch-warn">{t.count("orch.dirty", step.dirty, { workspace: workspace?.name ?? "" })}</span>
         ) : null}
-        {issue && <span className="orch-issue">{t(issueKey(step, issue), { asked: step.asked || "?" })}</span>}
+        {issue && <span className="orch-issue">{(context && stepValidationError(step, context)) || t(issueKey(step, issue), { asked: step.asked || "?" })}</span>}
       </div>
       <Button size="sm" variant="ghost" icon={X} tip={t("orch.removeStep")} onClick={() => void remove()} />
     </div>

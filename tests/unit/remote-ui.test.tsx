@@ -221,8 +221,8 @@ afterEach(() => {
 });
 
 describe("Remote rail, routing, and Viby /open + rail settings", () => {
-  it("appends Remote at the end of VIEWS without shifting Ctrl+1..9 shortcuts for existing views", () => {
-    expect(VIEWS.at(-1)?.view).toBe("remote");
+  it("appends Remote and Browser at the end of VIEWS without shifting Ctrl+1..9 shortcuts for existing views", () => {
+    expect(VIEWS.slice(9).map((v) => v.view)).toEqual(["remote", "browser"]);
     expect(VIEWS.slice(0, 9).map((v) => v.view)).toEqual([
       "home",
       "agents",
@@ -237,7 +237,9 @@ describe("Remote rail, routing, and Viby /open + rail settings", () => {
     expect(railKey(undefined, "home")).toBe("Ctrl+1");
     expect(railKey(undefined, "orchestrator")).toBe("Ctrl+9");
     expect(railKey(undefined, "remote")).toBeNull();
+    expect(railKey(undefined, "browser")).toBeNull();
     expect(railViews(undefined).visible.map((v) => v.view)).toContain("remote");
+    expect(railViews(undefined).visible.map((v) => v.view)).toContain("browser");
   });
 
   it("validates Remote routes and teaches parseRailView about remote / remotescreen / machines", () => {

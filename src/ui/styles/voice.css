@@ -120,10 +120,10 @@
  * never covers a terminal's last lines or its prompt (and stays clear of a dictation's bar below).
  */
 .listening.call {
-  top: 5px;
+  top: calc(var(--rail-offset-top) + 5px);
   bottom: auto;
-  left: calc(var(--rail) + (100vw - var(--rail)) / 2);
-  max-width: min(760px, calc(100vw - var(--rail) - 32px));
+  left: calc(var(--rail-left) + (100vw - var(--rail-left)) / 2);
+  max-width: min(760px, calc(100vw - var(--rail-left) - 32px));
   border-color: var(--hover-line);
   animation-name: call-bar-in;
 }
@@ -170,6 +170,11 @@
   height: 2px;
   margin-top: 1px;
   background: color-mix(in srgb, var(--fg-3) 30%, transparent);
+}
+
+.app[data-rail="top"] .call-level {
+  width: 18px;
+  margin-top: 0;
 }
 
 .call-level i {
