@@ -15,7 +15,7 @@
 /** @typedef {import("../../src/core/orchestrator.js").OrchestratorCheck} OrchCheck */
 /** @typedef {import("../../src/core/plans.js").PlanSummary} PlanSummary */
 /** @typedef {import("../../src/core/plans.js").PlanProvider} PlanProvider */
-/** @typedef {"pair" | "home" | "desk" | "launch" | "session" | "maestro" | "rambles" | "computers"} View */
+/** @typedef {"pair" | "home" | "desk" | "launch" | "session" | "maestro" | "rambles" | "settings" | "computers"} View */
 /**
  * A computer this phone shows. `url` is where its page is ("https://laptop.tail1234.ts.net"), and
  * empty for the one this page was loaded from. `token` is its pairing code, empty until it is given.
@@ -135,8 +135,8 @@ const token = shown.token;
 export const state = {
   base: shown.url,
   token,
-  /** A paired phone opens straight onto the live desk. */
-  view: token ? "desk" : "pair",
+  /** A paired phone opens on the full-screen Home landing screen. */
+  view: token ? "home" : "pair",
   desk: null,
   session: null,
   sessionQuery: { ptyId: "", runId: "" },

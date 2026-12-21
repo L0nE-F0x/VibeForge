@@ -5,8 +5,8 @@
   "description": "See who is working or waiting on your computer, talk to Viby, and capture RambleVibes offline.",
   "start_url": "/",
   "scope": "/",
-  "display": "standalone",
-  "display_override": ["standalone", "fullscreen"],
+  "display": "fullscreen",
+  "display_override": ["fullscreen", "standalone"],
   "launch_handler": {
     "client_mode": ["focus-existing", "auto"]
   },

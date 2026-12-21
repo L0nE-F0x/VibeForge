@@ -6,7 +6,7 @@ import { refresh, showComputer } from "./api.js";
 import { computersPage, scanCancel, updateComputers } from "./computers.js";
 import { deskPage, updateDesk } from "./desk.js";
 import { el } from "./dom.js";
-import { homePage, pairPage } from "./home.js";
+import { homePage, pairPage, settingsPage } from "./home.js";
 import { maestroPage, updateMaestro } from "./maestro.js";
 import { micCancel } from "./mic.js";
 import { TAB_VIEWS, tabBar } from "./nav.js";
@@ -58,7 +58,7 @@ export function show() {
   document.body.classList.toggle("has-tabs", showTabs);
   const children = [parts.banner, page()];
   if (activeTabBar) children.push(activeTabBar);
-  else if (effectiveView === "pair") children.push(credit());
+  else if (effectiveView === "pair" || effectiveView === "home") children.push(credit());
   app.replaceChildren(...children);
   update();
 }
@@ -133,7 +133,7 @@ export function listenHistory() {
       };
     }
     const candidate = /** @type {View | undefined} */ (entry?.view);
-    const next = candidate && (state.token || candidate === "computers" || candidate === "rambles") ? candidate : state.token ? "desk" : "pair";
+    const next = candidate && (state.token || candidate === "computers" || candidate === "rambles") ? candidate : state.token ? "home" : "pair";
     if (next === state.view) return;
     state.view = next;
     show();
@@ -142,7 +142,7 @@ export function listenHistory() {
 }
 
 /** The pages a link may name with `?view=`. */
-const LINK_VIEWS = /** @type {Record<string, View>} */ ({ desk: "desk", maestro: "maestro", viby: "maestro", rambles: "rambles", ramblevibes: "rambles", home: "home", settings: "home", computers: "computers" });
+const LINK_VIEWS = /** @type {Record<string, View>} */ ({ desk: "desk", maestro: "maestro", viby: "maestro", rambles: "rambles", ramblevibes: "rambles", home: "home", settings: "settings", computers: "computers" });
 
 /**
  * A link that opens the page at one place on the computer it came from: a session
@@ -189,6 +189,7 @@ function page() {
   if (state.view === "rambles") return ramblesPage();
   if (state.view === "pair" || !state.token) return pairPage();
   if (state.view === "home") return homePage();
+  if (state.view === "settings") return settingsPage();
   if (state.view === "launch") return launchPage();
   if (state.view === "session") return sessionPage();
   if (state.view === "maestro") return maestroPage();

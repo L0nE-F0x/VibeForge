@@ -42,7 +42,7 @@ export function computerChip() {
 }
 
 function openComputers() {
-  cameFrom = state.view === "desk" ? "desk" : "home";
+  cameFrom = state.view === "desk" || state.view === "settings" ? state.view : "home";
   setView("computers");
 }
 

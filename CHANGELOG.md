@@ -6,6 +6,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+## [4.1.2] - 2026-12-21
+
+A patch release restoring the mobile companion PWA's full-screen centered **Home** landing screen and edge-to-edge fullscreen display mode.
+
+### Added
+
+- **Full-screen Home landing screen on mobile companion.** Paired phones open onto a centered full-screen landing page featuring a larger VibeForge wordmark, mobile companion subtitle, active computer switcher, a prominent **Enter** button into the 4-tab workspace (**Desk**, **Viby**, **RambleVibes**, **Settings**), and quick actions for **RambleVibes**, **How it works**, and **Settings**.
+
+### Changed
+
+- **Edge-to-edge fullscreen PWA display restored.** Set `display: "fullscreen"` (with `standalone` fallback) in `companion/manifest.webmanifest` so the companion fills the entire phone screen without leaving the status bar visible.
+- **VibeForge logo returns Home.** Separated **Settings** into its own `"settings"` view on the bottom tab bar and wired the top-left VibeForge logo on **Desk** to return to the full-screen **Home** landing screen.
+
 ## [4.1.1] - 2026-12-21
 
 A patch release fixing vertical scrolling across all mobile companion panels, ensuring cached PWA boots auto-reload reliably after desktop updates, and adding a manual **Reload app** button in companion Settings.
@@ -2151,7 +2164,8 @@ curl -fsSL https://vibe-forge.net/install | bash
 
 The installer now installs the newest release rather than the latest commit.
 
-[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v4.1.1...HEAD
+[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v4.1.2...HEAD
+[4.1.2]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.1.2
 [4.1.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.1.1
 [4.1.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.1.0
 [4.0.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.0.0
