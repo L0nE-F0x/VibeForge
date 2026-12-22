@@ -644,13 +644,14 @@ export class CrewChannel {
 
   /** Viby answers nobody by itself any more, until a person allows it again. Questions stay open, and who is linked stays linked. */
   endAuto(): void {
-    const thinking = [...this.work].filter(([, work]) => work.controller).map(([id]) => this.messages.message(id));
-    const were = new Set([...this.links.values()].filter((link) => link.auto).map((link) => link.pty));
+    // A draft that the person asked for is no news to them.
+    const alone = [...this.work].filter(([, work]) => work.controller && work.alone).map(([id]) => this.messages.message(id));
+    const were = [...this.links.values()].some((link) => link.auto);
     for (const link of this.links.values()) link.auto = undefined;
     this.stopThinking();
     // It was about to answer these: now they wait for the person.
-    for (const question of thinking) if (question && isOpen(question) && were.has(question.from?.ptyId ?? "")) this.hooks.needed(question);
-    if (were.size || thinking.length) this.core.emit("orchestrator");
+    for (const question of alone) if (question && isOpen(question)) this.hooks.needed(question);
+    if (were || alone.length) this.core.emit("orchestrator");
   }
 
   /** CLIs may not write to Viby any more (Settings): every link and question ends, and those who wait for an answer hear so. */

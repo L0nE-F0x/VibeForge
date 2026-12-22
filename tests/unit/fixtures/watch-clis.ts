@@ -19,6 +19,7 @@ export interface Told {
   messages: Array<Omit<PlanMessage, "age"> & { sent: string }>;
   waitingInACircle?: string[];
   planLimits?: string[];
+  copies?: Array<{ id: string; name: string; branch: string; workspace: string }>;
   canStart?: { clis: string[]; agents: string[]; workspaces: string[] };
   log: Array<{ when: string; cli?: string; what: string; detail?: string; why?: string }>;
 }

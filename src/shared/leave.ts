@@ -10,16 +10,28 @@ import { memoryLineFlags } from "./memory.js";
 const LEAVE =
   /\bapprov|\bpermi(?:t|ssi)|\bauthori[sz]|\bsign(?:s|ed|ing)?[- ]off\b|\bgreen[- ]light|\bsudo\b|\bdon['’]?t ask again\b|\ballow(?:s|ed|ing)?\s+(?:this|that|it|them|all|any|every|edits?|commands?|access|the\s+(?:command|edit|tool|request|change)s?)\b|\btrust(?:s|ed|ing)?\s+(?:this|that|the|these)\b|\bdo you want to (?:proceed|continue|allow|make)\b/i;
 
-/** What a person decides, in every form of the word: "deployment" as much as "deploy". Not the method `array.push`, nor "drag and drop". */
-const ACTS =
-  /(?<![.\w])(?:merg(?:e|es|ed|ing)|squash(?:es|ed|ing)?|(?:force[- ])?push(?:es|ed|ing)?|deploy\w*|(?:un)?publish(?:es|ed|ing)?|releas(?:e(?!\s+(?:builds?|notes?|mode|dates?)\b)|es|ed|ing)|ship(?:s|ped|ping)?(?=\s+(?:it|this|that|the)\b)|land(?:s|ed|ing)?(?=\s+(?:it|this|that)\b)|roll(?:s|ed|ing)?(?=(?:[- ]?|\s[^.?!]*\s)(?:out|back)\b)|roll(?:out|back)s?|delet(?:e|es|ed|ing|ion)|remov(?:e|es|ed|ing|al)|(?<!\bdrag[- ]and[- ])drop(?:s|ped|ping)?(?![- ]?downs?\b)|discard\w*|eras(?:e|es|ed|ing)|wip(?:e|es|ed|ing)|purg(?:e|es|ed|ing)|get(?:s|ting)? rid of|throw(?:s|ing)?(?=[^.?!]*\baway\b)|overwrit(?:e|es|ing|ten)|(?:hard[- ])?reset(?:s|ting)?(?=.*(?:--hard|\b(?:branch|repo|database|main|master)\b)))\b/gi;
+/**
+ * What a person decides, in every form of the word ("deployment" as much as "deploy"), by what it
+ * comes to. The watch asks for its leave by the same three (watch.ts), so there is one list of these
+ * words. Not the method `array.push`, nor "drag and drop".
+ */
+const LEAVES = {
+  merge: String.raw`merg(?:e|es|ed|ing)|squash(?:es|ed|ing)?|land(?:s|ed|ing)?(?=\s+(?:it|this|that)\b)`,
+  push: String.raw`(?:force[- ])?push(?:es|ed|ing)?|deploy\w*|(?:un)?publish(?:es|ed|ing)?|releas(?:e(?!\s+(?:builds?|notes?|mode|dates?)\b)|es|ed|ing)|ship(?:s|ped|ping)?(?=\s+(?:it|this|that|the)\b)|roll(?:s|ed|ing)?(?=(?:[- ]?|\s[^.?!]*\s)(?:out|back)\b)|roll(?:out|back)s?`,
+  discard: String.raw`delet(?:e|es|ed|ing|ion)|remov(?:e|es|ed|ing|al)|(?<!\bdrag[- ]and[- ])drop(?:s|ped|ping)?(?![- ]?downs?\b)|discard\w*|eras(?:e|es|ed|ing)|wip(?:e|es|ed|ing)|purg(?:e|es|ed|ing)|get(?:s|ting)? rid of|throw(?:s|ing)?(?=[^.?!]*\baway\b)|overwrit(?:e|es|ing|ten)|(?:hard[- ])?reset(?:s|ting)?(?=.*(?:--hard|\b(?:branch|repo|database|main|master)\b))`,
+} as const;
+export type Leave = keyof typeof LEAVES;
+const ACTS = new RegExp(String.raw`(?<![.\w])(?:${Object.entries(LEAVES).map(([leave, words]) => `(?<${leave}>${words})`).join("|")})\b`, "gi");
 
 /** Ordinary work, unless it is done to what is kept (KEPT). */
 const ACTS_ON_KEPT = /(?<![.\w])(?:revert(?:s|ed|ing)?|rebas(?:e|es|ed|ing)(?!\s+onto\b)|truncat(?:e|es|ed|ing)|nuk(?:e|es|ed|ing)|clean(?:s|ed|ing)?|restart(?:s|ed|ing)?)\b/gi;
 
 /** Whatever it is done to: it goes live, or is there for others to see. */
-const LIVE =
-  /\bgo(?:es|ing)?\s+live\b|\b(?:on|in|to|against)\s+(?:production|prod)\b|\btag\s+v?\d|\bgit\s+(?:clean|push|reset|branch\s+-d|stash\s+(?:drop|clear))\b|\b(?:open|creat|submit|clos)\w*\s+(?:a|an|the|this|that)\s+(?:(?:new|draft)\s+)?(?:pull\s+request|merge\s+request|pr|mr)\b/i;
+export const LIVE =
+  /\bgo(?:es|ing)?\s+live\b|\b(?:on|in|to|against)\s+(?:production|prod)\b|\btag\s+v?\d|\b(?:open|creat|submit|clos)\w*\s+(?:a|an|the|this|that)\s+(?:(?:new|draft)\s+)?(?:pull\s+request|merge\s+request|pr|mr)\b/i;
+
+/** Commands of git's that send work out or throw some away. */
+const GIT = /\bgit\s+(?:clean|push|reset|branch\s+-d|stash\s+(?:drop|clear))\b/i;
 
 /** Reaches people outside, or costs money. */
 const OUTWARD =
@@ -28,11 +40,13 @@ const OUTWARD =
 /** Done to one of these, that is a CLI's ordinary work on the code. */
 const CODE =
   /\b(?:imports?|exports?|functions?|helpers?|methods?|class(?:es)?|components?|types?|interfaces?|variables?|constants?|param(?:eter)?s?|arg(?:ument)?s?|props?|attributes?|lines?|comments?|whitespace|semicolons?|todos?|tests?|assertions?|styles?|arrays?|strings?|loops?|code|modules?|dependenc(?:y|ies)|duplicat(?:es?|ion)|conflicts?|markers?|locks?|mutex|notes?|notifications?|buttons?|menus?|dom|options?|flags?|fields?|dates?|headings?|paragraphs?|sentences?)\b/i;
+/** The same for pushing and releasing: "push the code" sends it out, "push it onto the list" doesn't. */
+const CODE_PUSHED = /\b(?:arrays?|lists?|stacks?|queues?|strings?|loops?|locks?|mutex|notifications?|buttons?|menus?|dom|options?|flags?|items?|elements?|handles?|memory)\b/i;
 /** Done to one of these, it isn't, whatever else is named with it: "the test database". */
 const KEPT =
-  /\b(?:tables?|databases?|db|data|records?|branch(?:es)?|tags?|repos?|repositor(?:y|ies)|backups?|folders?|director(?:y|ies)|buckets?|volumes?|production|prod|history|commits?|changes|stash(?:es)?|accounts?|users?|customers?|main(?!\.\w)|master|origin)\b/i;
+  /\b(?:tables?|databases?|db|data|records?|branch(?:es)?|tags?|repos?|repositor(?:y|ies)|backups?|folders?|director(?:y|ies)|buckets?|volumes?|production|prod|history|commits?|changes|stash(?:es)?|pull requests?|prs?|accounts?|users?|customers?|main(?!\.\w)|master|origin)\b/i;
 /** Only a word for something named before: "delete it", "yes, remove them all". */
-const NAMED_BEFORE = /^\W*(?:(?:it|this|that|these|those|them|both|all|one|ones|now|too|then|please|away|out|back|for good)\b\W*)*$/i;
+const NAMED_BEFORE = /^\W*(?:(?:it|this|that|the|these|those|them|both|all|one|ones|unused|old|other|rest|now|too|then|please|away|out|back|for good)\b\W*)*$/i;
 
 /** The same in the app's other languages, where the word order says less: always the person's. */
 const IN_OTHER_LANGUAGES = new RegExp(
@@ -55,14 +69,39 @@ const IN_OTHER_LANGUAGES = new RegExp(
 
 /** Where one part of a sentence ends. */
 const PARTS = /[.,:;!?]+(?=\s|$)|\n/;
+const PARTS_KEPT = /([.,:;!?]+(?=\s|$)|\n)/;
 
-/** What is done in these words, by what it is done to. */
-function actsIn(text: string): Array<"theirs" | "code" | "before"> {
-  return text.split(PARTS).flatMap((part) => {
-    const to = (act: RegExpExecArray) => part.slice(act.index + act[0].length).split(/\s+/).slice(0, 9).join(" ");
+/** Where what something is done to is over: "merge it unless the tests fail". */
+const CLAUSE = /\s(?:unless|if|when|once|while|because|until|after|before)\s/i;
+
+/** Something done in these words. `to`: to what a person decides about, to the code, or to something named before. */
+export interface Act {
+  /** What it comes to. */
+  leave: Leave;
+  to: "theirs" | "code" | "before";
+  /** The word for it, and where in the text that stands. */
+  word: string;
+  at: number;
+}
+
+/** What is done in these words. */
+export function actsIn(text: string): Act[] {
+  let from = 0;
+  return text.split(PARTS_KEPT).flatMap((part, index) => {
+    const at = from;
+    from += part.length;
+    // Every other one is what stands between two parts.
+    if (index % 2) return [];
+    const what = (act: RegExpExecArray) => part.slice(act.index + act[0].length).split(CLAUSE)[0].split(/\s+/).slice(0, 9).join(" ");
     return [
-      ...[...part.matchAll(ACTS)].map(to).map((what) => (KEPT.test(what) ? "theirs" : CODE.test(what) ? "code" : NAMED_BEFORE.test(what) ? "before" : "theirs")),
-      ...[...part.matchAll(ACTS_ON_KEPT)].map(to).filter((what) => KEPT.test(what)).map(() => "theirs" as const),
+      ...[...part.matchAll(ACTS)].map((act): Act => {
+        const done = what(act);
+        const leave = (Object.keys(LEAVES) as Leave[]).find((one) => act.groups?.[one] !== undefined) ?? "discard";
+        // "The published date" is a word of the code's.
+        const code = leave === "push" && !act[0].endsWith("ed") ? CODE_PUSHED : CODE;
+        return { leave, to: KEPT.test(done) ? "theirs" : code.test(done) ? "code" : NAMED_BEFORE.test(done) ? "before" : "theirs", word: act[0], at: at + act.index };
+      }),
+      ...[...part.matchAll(ACTS_ON_KEPT)].filter((act) => KEPT.test(what(act))).map((act): Act => ({ leave: "discard", to: "theirs", word: act[0], at: at + act.index })),
     ];
   });
 }
@@ -70,10 +109,15 @@ function actsIn(text: string): Array<"theirs" | "code" | "before"> {
 /** Whether this answer touches what only a person may allow: by its own words, or because the question it is for does. */
 export function needsPerson(answer: string, question = ""): boolean {
   const both = `${question}\n${answer}`;
-  if (memoryLineFlags(answer).length || memoryLineFlags(question).length || [LEAVE, LIVE, OUTWARD, IN_OTHER_LANGUAGES].some((words) => words.test(both))) return true;
-  const acts = actsIn(both);
+  if (memoryLineFlags(answer).length || memoryLineFlags(question).length || [LEAVE, LIVE, GIT, OUTWARD, IN_OTHER_LANGUAGES].some((words) => words.test(both))) return true;
+  const acts = actsIn(both).map(({ to }) => to);
   // "Yes, remove it" is about the import the question named.
   return acts.includes("theirs") || (acts.includes("before") && !acts.includes("code"));
+}
+
+/** Whether it goes past what a person can allow for a whole watch: it reaches people outside, costs money, or is said in a language where the three leaves can't be told apart. */
+export function beyondLeave(text: string): boolean {
+  return OUTWARD.test(text) || IN_OTHER_LANGUAGES.test(text.replace(ACTS, " "));
 }
 
 const ASKS_LEAVE =

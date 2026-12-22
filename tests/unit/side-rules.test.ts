@@ -66,7 +66,7 @@ describe("what it is told", () => {
 
   it("cuts long answers and keeps the log's newest lines", () => {
     const log = Array.from({ length: 60 }, (_, n) => ({ at: NOW - (60 - n) * MIN, what: "told" as const, name: "Codex p1", detail: `line ${n}` }));
-    const text = watchFacts({ goal: "Finish the shop", now: NOW, until: NOW + 90 * MIN, events: [{ at: NOW - 10_000, what: "finished", name: "Codex p1" }], clis: [cli("p1", { lastAnswer: "x".repeat(20_000) })], messages: [], rings: [], log });
+    const text = watchFacts({ goal: "Finish the shop", now: NOW, until: NOW + 90 * MIN, events: [{ at: NOW - 10_000, what: "finished", name: "Codex p1" }], clis: [cli("p1", { lastAnswer: "x".repeat(20_000) })], messages: [], rings: [], limits: [], log });
     const facts = JSON.parse(text);
     expect(facts.clis[0].lastAnswer.length).toBeLessThanOrEqual(1200);
     expect(facts.log).toHaveLength(25);
@@ -78,9 +78,11 @@ describe("what it is told", () => {
   });
 
   it("names the CLIs in a circle", () => {
-    const facts = JSON.parse(watchFacts({ goal: "g", now: NOW, until: NOW, events: [], clis: [cli("p1"), cli("p2")], messages: [], rings: [["p1", "p2", "gone"]], limits: "Codex: 92% of 5 hours", log: [] }));
-    expect(facts.waitingInACircle).toEqual(["Codex p1 waits for Codex p2, Codex p2 waits for gone, gone waits for Codex p1"]);
-    expect(facts.planLimits).toBe("Codex: 92% of 5 hours");
+    const ring = [{ ptyId: "p1", name: "Codex" }, { ptyId: "p2", name: "Claude Code" }, { ptyId: null, name: "gone" }];
+    const limits = [{ key: "a", name: "Codex · 5 hours", percent: 92.7, resetsAt: NOW + 40 * MIN }, { key: "b", name: "Codex · week", percent: 90, resetsAt: null }];
+    const facts = JSON.parse(watchFacts({ goal: "g", now: NOW, until: NOW, events: [], clis: [cli("p1"), cli("p2")], messages: [], rings: [ring], limits, log: [] }));
+    expect(facts.waitingInACircle).toEqual(["Codex waits for Claude Code, Claude Code waits for gone, gone waits for Codex"]);
+    expect(facts.planLimits).toEqual(["Codex · 5 hours: 92% used, starts over in 40 minutes", "Codex · week: 90% used"]);
     expect(facts.watchEndsIn).toBe("less than a minute");
   });
 });

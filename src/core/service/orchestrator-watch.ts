@@ -2,6 +2,7 @@ import { inLine, isCli, isViby, type Hold, type InboxMessage, type Party } from 
 import { launchKind } from "../../shared/launch-options.js";
 import { saysNo, promptText, promptWords } from "../../shared/prompt-menu.js";
 import { scrubSecrets } from "../../shared/secret-scrub.js";
+import { cutText } from "../../shared/text.js";
 import { WATCH_MOST, WATCH_PER_HOUR, type Watch, type WatchEntry, type WatchReport, type Watched } from "../../shared/watch.js";
 import { branchFromPrompt, stepIssue, type OrchestratorStep, type PlanContext } from "../orchestrator.js";
 import { cwdAllowed } from "../places.js";
@@ -9,7 +10,7 @@ import { PLAN_NAMES } from "../plans.js";
 import { QUOTA_STEPS } from "../quota-alerts.js";
 import { watchFoot, type CliFacts } from "../side-rules.js";
 import { isGitRepo } from "../vcs.js";
-import { BACKGROUND_MS, type MessageEnd, type SeenCli, type SeenLimit, type SeenMessage, type WatchSight } from "../watch-news.js";
+import { BACKGROUND_MS, type Condition, type MessageEnd, type SeenCli, type SeenLimit, type SeenMessage, type WatchSight } from "../watch-news.js";
 import type { ServiceCore } from "./core.js";
 import type { MessageDesk } from "./messages.js";
 import type { MaestroCopies } from "./orchestrator-copies.js";
@@ -107,9 +108,16 @@ export class WatchHands implements WatchHooks {
 
   // ---------------------------------------------------------------- looking
 
+  /** Whether it still runs in its terminal: a person can have started another CLI in the same shell. */
+  private runs(runId: string, ptyId: string): boolean {
+    const { live, store } = this.parts.core;
+    const engine = live.get(ptyId)?.programEngineId;
+    return live.has(ptyId) && (!engine || engine === (store.getRun(runId)?.engine ?? engine));
+  }
+
   async sight(watched: readonly Watched[]): Promise<WatchSight> {
-    const { core, crew, facts, messages } = this.parts;
-    const open = watched.flatMap((cli) => (cli.ptyId && core.live.has(cli.ptyId) ? [{ ...cli, ptyId: cli.ptyId }] : []));
+    const { crew, facts, messages } = this.parts;
+    const open = watched.flatMap((cli) => (cli.ptyId && this.runs(cli.runId, cli.ptyId) ? [{ ...cli, ptyId: cli.ptyId }] : []));
     const ids = open.map((cli) => cli.ptyId);
     for (const kept of this.answers.keys()) if (!ids.includes(kept)) this.answers.delete(kept);
     // They can write to Viby while it looks after them.
@@ -195,8 +203,10 @@ export class WatchHands implements WatchHooks {
   }
 
   private message(message: InboxMessage, hold: Hold | null, names: ReadonlyMap<string, string>): SeenMessage {
+    const facts = this.parts.facts.messageFacts(message, hold);
     return {
-      facts: this.parts.facts.messageFacts(message, hold),
+      // What a CLI of another project wrote isn't Viby's to read before a person has let the first one through.
+      facts: hold === "introduce" ? { ...facts, text: "(kept back until the person lets it through)" } : facts,
       from: this.end(message.from, names),
       to: this.end(message.to, names),
       toViby: isViby(message.to),
@@ -228,25 +238,33 @@ export class WatchHands implements WatchHooks {
     return { ...result, steps };
   }
 
-  /** What its steps can name: the watched CLIs, their workspaces and copies, and, where the person allowed that, what can be started there. */
+  /** What its steps can name: the watched CLIs, their workspaces and copies, and what can be started there. Without the leave for that, the person hears what Viby would start. */
   private async context(watch: Watch): Promise<PlanContext> {
-    const { facts, everything } = this.parts;
-    const context = facts.context(watch.watched.flatMap((cli) => cli.ptyId ?? []));
-    if (!watch.allowed.includes("start")) return context;
-    const { workspaces, engines, defaultEngine, agents = [] } = await everything();
+    const context = this.here(watch);
+    const { workspaces, engines, defaultEngine, agents = [] } = await this.parts.everything();
     const here = workspaces.filter((item) => context.workspaces.some((one) => one.id === item.id));
-    return { ...context, workspaces: here, engines, defaultEngine, agents: agents.filter((agent) => this.agentsFor(watch).some((one) => one.id === agent.id)) };
+    // Each copy twice: a name that fits two fits none, so a step finds a copy by its id alone. Else one that is gone would find another that is called much like it.
+    const copies = context.copies?.flatMap((copy) => [copy, copy]);
+    return { ...context, workspaces: here, copies, engines, defaultEngine, agents: agents.filter((agent) => this.agentsFor(watch).some((one) => one.id === agent.id)) };
   }
 
-  /** The folders of the workspaces its CLIs are in. */
+  /** Its CLIs that are open, and the workspaces and copies they are in. */
+  private here(watch: Watch): PlanContext {
+    return this.parts.facts.context(watch.watched.flatMap((cli) => cli.ptyId ?? []));
+  }
+
+  /** The folders of those workspaces. */
   private folders(watch: Watch): Array<{ name: string; path: string }> {
-    const { core, facts } = this.parts;
-    return facts.context(watch.watched.flatMap((cli) => cli.ptyId ?? [])).workspaces.flatMap(({ id }) => core.workspaceById(id) ?? []);
+    return this.here(watch).workspaces.flatMap(({ id }) => this.parts.core.workspaceById(id) ?? []);
   }
 
   private agentsFor(watch: Watch) {
     const folders = this.folders(watch);
     return this.parts.core.store.listAgents().filter((agent) => folders.some((folder) => cwdAllowed(folder.path, agent.places)));
+  }
+
+  copies(watch: Watch): NonNullable<PlanContext["copies"]> {
+    return this.here(watch).copies ?? [];
   }
 
   canStart(watch: Watch): { clis: string[]; agents: string[]; workspaces: string[] } {
@@ -263,6 +281,22 @@ export class WatchHands implements WatchHooks {
     return this.parts.messages.message(id)?.text ?? "";
   }
 
+  open(watch: Watch): Condition[] {
+    return this.parts.messages.askedViby().flatMap(({ id, from, text }) => {
+      const cli = watch.watched.find((one) => (from?.ptyId ? one.ptyId === from.ptyId : one.runId && one.runId === from?.runId));
+      return cli ? [{ key: `question:${id}`, what: "question" as const, name: cli.label, runId: cli.runId, detail: cutText(text, 200) }] : [];
+    });
+  }
+
+  takeBack(watch: Watch): Carried[] {
+    const { messages } = this.parts;
+    const waiting = messages.between(watch.watched.flatMap((cli) => cli.ptyId ?? [])).filter(({ message }) => isViby(message.from) && message.kind === "update" && message.state === "waiting");
+    return waiting.map(({ message }) => {
+      messages.withdraw(message.id, "viby");
+      return { what: "withdrew", ...this.partyAbout(message.to, watch), detail: message.text };
+    });
+  }
+
   async carry(step: OrchestratorStep, watch: Watch, sight: WatchSight): Promise<Carried> {
     const { core, crew, messages } = this.parts;
     const { target } = step;
@@ -276,6 +310,8 @@ export class WatchHands implements WatchHooks {
       case "talk":
         return this.talk(step, watch);
       case "key": {
+        // Stop holds for a key as it does for a message.
+        if (messages.stopped(target)) throw new Error("You stopped the messages to that CLI. They start again once you type in its terminal.");
         const menu = sight.clis.find((cli) => cli.facts.id === target)?.asks?.menu;
         if (!menu) throw new Error("It shows no menu that VibeForge can answer.");
         if (!saysNo(menu, step.prompt)) {
@@ -364,7 +400,7 @@ export class WatchHands implements WatchHooks {
 
   // ---------------------------------------------------------------- what is for the person
 
-  asks(step: OrchestratorStep, watch: Watch): ReturnType<WatchHooks["asks"]> {
+  asks(step: OrchestratorStep, watch: Watch, sight: WatchSight): ReturnType<WatchHooks["asks"]> {
     const { copies, core, messages } = this.parts;
     const { target, prompt } = step;
     const copy = () => ({ name: copies.list().find((item) => item.id === target)?.name ?? target });
@@ -377,8 +413,10 @@ export class WatchHands implements WatchHooks {
         if (step.action === "go-on") return { ask: "limit", ...this.partyAbout(message?.from ?? null, watch), detail: this.end(message?.to ?? null, this.names()).name };
         return { ask: "withdraw", ...this.partyAbout(message?.to ?? null, watch), detail: message?.text ?? "" };
       }
-      case "key":
-        return { ask: "press", ...this.about(target, watch), detail: prompt };
+      case "key": {
+        const words = sight.clis.find((cli) => cli.facts.id === target)?.asks?.words;
+        return { ask: "press", ...this.about(target, watch), detail: [words, prompt].filter(Boolean).join(" → ") };
+      }
       case "apply":
         return { ask: "merge", ...copy() };
       case "discard":

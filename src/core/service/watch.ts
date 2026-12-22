@@ -1,13 +1,14 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import type { OrchestratorStep } from "../../shared/orchestrator.js";
-import { answersWithoutGo, keySequenceFor } from "../../shared/orchestrator-intel.js";
-import { asksTrust, saysNo } from "../../shared/prompt-menu.js";
+import type { OrchestratorStep, PlanContext } from "../../shared/orchestrator.js";
+import { keySequenceFor } from "../../shared/orchestrator-intel.js";
+import { asksTrust, promptDoes, saysNo } from "../../shared/prompt-menu.js";
 import { scrubSecrets } from "../../shared/secret-scrub.js";
 import { cutText } from "../../shared/text.js";
 import {
   dealtWith,
+  isEntry,
   logged,
   readWatch,
   recentWakes,
@@ -31,7 +32,7 @@ import {
 } from "../../shared/watch.js";
 import { writeJson } from "../fsx.js";
 import { watchFacts, watchRules } from "../side-rules.js";
-import { checkDue, conditions, fingerprint, limitKey, news, promptKey, type WatchSight } from "../watch-news.js";
+import { checkDue, conditions, fingerprint, limitKey, news, promptKey, type Condition, type WatchSight } from "../watch-news.js";
 import type { ServiceCore } from "./core.js";
 import type { SideTurnFailure, SideTurnResult } from "./side-turn.js";
 
@@ -118,12 +119,18 @@ export interface WatchHooks {
   think: (turn: { rules: string; text: string; rounds: number; signal: AbortSignal }, watch: Watch) => Promise<SideTurnResult>;
   /** Carries out a step the watch allows, as Viby. Throws, saying why, when it can't be done. */
   carry: (step: OrchestratorStep, watch: Watch, sight: WatchSight) => Promise<Carried>;
+  /** The copies it may merge or discard. */
+  copies: (watch: Watch) => NonNullable<PlanContext["copies"]>;
   /** What it may start, by name. */
   canStart: (watch: Watch) => { clis: string[]; agents: string[]; workspaces: string[] };
   /** The question with this id, for judging an answer to it. */
   question: (id: string) => string;
+  /** The questions its CLIs have open with Viby, as a look would find them. */
+  open: (watch: Watch) => Condition[];
+  /** Takes back what Viby wrote to its CLIs and hasn't gone in yet. Not an answer: one of them waits for that. */
+  takeBack: (watch: Watch) => Carried[];
   /** A step the watch doesn't allow, as something for the person to decide. */
-  asks: (step: OrchestratorStep, watch: Watch) => Pick<WatchEntry, "name" | "runId" | "detail"> & { ask: WatchAsk };
+  asks: (step: OrchestratorStep, watch: Watch, sight: WatchSight) => Pick<WatchEntry, "name" | "runId" | "detail"> & { ask: WatchAsk };
   /** Something waits for the person. */
   wants: (entry: WatchEntry, watch: Watch) => void;
   /** It is over. Called again after a crash right at the end, so the same watch must not be reported twice. */
@@ -236,10 +243,12 @@ export class WatchDesk {
   change(patch: Partial<Omit<WatchInput, "engineId">>): Watch {
     const desk = this.desk;
     if (!desk) throw new Error("I'm not keeping watch right now.");
+    const now = this.nowMs();
+    // One that was opened again since the last look would be on the list twice.
+    this.found(desk, now);
     // Those that have closed, or aren't back since a restart, stay on its list.
     const watched = patch.watched ? [...desk.watched.filter((cli) => !cli.ptyId), ...this.checked(patch.watched)] : desk.watched;
     const goal = patch.goal === undefined ? desk.goal : cutText(patch.goal.trim(), 2000) || desk.goal;
-    const now = this.nowMs();
     Object.assign(desk, { goal, watched, ...(patch.until ? { until: watchEnd(patch.until, now) } : {}), ...(patch.allowed ? { allowed: [...patch.allowed] } : {}) });
     this.add({ at: now, what: "changed" });
     // What Viby made of its CLIs went by the goal and the leave it had: what is so now is looked at afresh.
@@ -408,7 +417,8 @@ export class WatchDesk {
       }
     }
     const current = conditions(sight, now);
-    const keys = new Set(current.map((condition) => condition.key));
+    // A question waits for its answer also while its CLI is away after a restart.
+    const keys = new Set([...current, ...this.hooks.open(desk)].map(({ key }) => key));
     const known = new Set(desk.known);
     const fresh = news(current, desk.afresh ? new Set() : known, now);
     desk.known = [...keys];
@@ -424,8 +434,9 @@ export class WatchDesk {
     }
   }
 
-  /** Something that happened is the person's to see to. */
+  /** Something that happened is the person's to see to, unless they have answered it by now. */
   private left(event: Event): void {
+    if (event.what === "question" && !this.hooks.open(this.desk!).some(({ key }) => key === event.key)) return;
     this.want({ ...event, at: this.nowMs(), ask: event.what as WatchEvent & WatchAsk });
   }
 
@@ -479,6 +490,7 @@ export class WatchDesk {
             messages: sight.messages.map((message) => message.facts),
             rings: sight.rings,
             limits: sight.limits,
+            ...(desk.allowed.includes("merge") || desk.allowed.includes("discard") ? { copies: this.hooks.copies(desk) } : {}),
             ...(desk.allowed.includes("start") ? { canStart: this.hooks.canStart(desk) } : {}),
             log: desk.log,
           }),
@@ -499,22 +511,29 @@ export class WatchDesk {
       return;
     }
     // These are dealt with, whatever comes of the steps: a crash halfway must not have them done twice.
-    desk.pending = desk.pending.filter((event) => !events.includes(event));
+    // One that nobody may leave stays until a step has seen to it, so that it isn't lost with a Stop or a crash.
+    desk.pending = desk.pending.filter((event) => !events.includes(event) || NEVER_LEFT.has(event.what));
     Object.assign(desk, { print: null, fails: 0, retryAt: 0 });
     desk.log = dealtWith(desk.log, (key) => key !== ASLEEP);
     this.save();
 
-    const handled = new Set<string>();
     for (const step of result.steps.slice(0, STEPS_MOST)) {
-      this.acting = this.act(desk, step, sight, handled);
+      this.acting = this.act(desk, step, sight, events);
       await this.acting.finally(() => {
         this.acting = null;
       });
       if (this.desk !== desk || this.closed) return;
+      if (this.hooks.held()) {
+        // The rest isn't done behind the lock. How things stand after it is news to Viby.
+        desk.afresh = true;
+        this.save();
+        return;
+      }
     }
     if (result.say) this.add({ at: this.nowMs(), what: "said", detail: result.say });
     // A prompt, a question or a reached limit that Viby did nothing about is the person's.
-    for (const event of events) if (event.key && NEVER_LEFT.has(event.what) && !handled.has(event.key)) this.left(event);
+    for (const event of desk.pending) if (events.includes(event)) this.left(event);
+    desk.pending = desk.pending.filter((event) => !events.includes(event));
     this.save();
   }
 
@@ -525,31 +544,35 @@ export class WatchDesk {
 
   /** What a step sees to, by the keys of what was there: a prompt, a question, or the limit of two CLIs. */
   private seenTo(step: OrchestratorStep, sight: WatchSight): string[] {
-    if (step.kind === "key") return sight.clis.filter((cli) => cli.facts.id === step.target).map(promptKey);
-    if (step.kind !== "talk") return [];
-    const message = sight.messages.find((one) => one.facts.id === step.target);
-    return message ? [`question:${step.target}`, limitKey(message)] : [];
+    const { kind, target } = step;
+    const prompts = kind === "key" || kind === "talk" ? sight.clis.filter((cli) => cli.facts.id === target).map(promptKey) : [];
+    if (kind !== "talk") return prompts;
+    // It names a message, or a CLI: that is about all that waits there.
+    const messages = sight.messages.filter(({ facts, from, to }) => [facts.id, from.ptyId, to.ptyId].includes(target));
+    return [...prompts, ...messages.flatMap((message) => [`question:${message.facts.id}`, limitKey(message)])];
   }
 
   /** One step of Viby's: done when the watch allows it, otherwise noted for the person. */
-  private async act(desk: Desk, step: OrchestratorStep, sight: WatchSight, handled: Set<string>): Promise<void> {
+  private async act(desk: Desk, step: OrchestratorStep, sight: WatchSight, events: readonly Event[]): Promise<void> {
     const at = this.nowMs();
     const keys = this.seenTo(step, sight);
-    const seenTo = () => {
-      for (const key of keys) handled.add(key);
+    const seenTo = (done: readonly string[]) => {
+      desk.pending = desk.pending.filter((event) => !event.key || !done.includes(event.key));
     };
     if (step.kind === "talk" && step.action === "person") {
       const cli = desk.watched.find((one) => one.ptyId === step.target);
-      const key = keys.find((known) => desk.known.includes(known)) ?? `person:${step.target}:${step.prompt}`;
-      handled.add(key);
+      // Named by its CLI, it is one of the things that woke Viby there, and nothing that waits for the person already.
+      const known = cli ? events.flatMap((event) => (event.key && desk.pending.includes(event) ? event.key : [])) : desk.known;
+      const key = keys.find((one) => known.includes(one)) ?? `person:${step.target}:${step.prompt}`;
+      seenTo([key]);
       this.want({ at, ask: "person", ...(cli ? { name: cli.label, runId: cli.runId } : {}), detail: step.prompt, key });
       return;
     }
     const verdict = watchVerdict(step, desk.allowed, (ptyId) => this.covers(ptyId), step.kind === "key" ? this.pressing(step, sight) : { asked: step.kind === "talk" ? this.hooks.question(step.target) : "" });
     if (!verdict.ok) {
       // What it would answer is with the question, for the person to send or not.
-      seenTo();
-      const asked = this.hooks.asks(step, desk);
+      seenTo(keys);
+      const asked = this.hooks.asks(step, desk, sight);
       this.want({ at, ...asked, key: keys.find((known) => desk.known.includes(known)) ?? `step:${step.kind}:${step.target}:${asked.detail}` });
       return;
     }
@@ -560,26 +583,28 @@ export class WatchDesk {
     // Stopped in the middle of it: that it was done is in the report all the same (see end).
     try {
       const { started, ended = [], ...entry } = await this.hooks.carry(step, desk, sight);
-      seenTo();
+      seenTo(keys);
+      desk.log = dealtWith(desk.log, (key) => !keys.includes(key));
       this.add({ at, ...entry }, desk);
       if (started) desk.watched.push(started);
       for (const cli of desk.watched) if (cli.ptyId && ended.includes(cli.ptyId)) Object.assign(cli, { ptyId: null, closed: true });
     } catch (error) {
-      this.add({ at, what: "problem", ...this.hooks.asks(step, desk), why: error instanceof Error ? error.message : String(error) }, desk);
+      this.add({ at, what: "problem", ...this.hooks.asks(step, desk, sight), why: error instanceof Error ? error.message : String(error) }, desk);
     }
     this.save();
   }
 
-  /** What a key step would answer, and how. Ending a turn or a CLI is the person's, and so is trusting a folder whose own settings may then run. */
+  /** What a key step would answer, and how. Ending a turn or a CLI is the person's, and so is trust: it holds for good, and what is in the folder may then run. */
   private pressing({ target, prompt }: OrchestratorStep, sight: WatchSight): { asked: string; refuses: boolean; theirs: boolean } {
     const seen = sight.clis.find((cli) => cli.facts.id === target);
     const menu = seen?.asks?.menu;
     const sequence = keySequenceFor(prompt);
     const ends = !sequence || Boolean(sequence.interrupts) || sequence.data === "\x1b";
     const refuses = Boolean(menu && saysNo(menu, prompt));
-    // "No" to trust closes the CLI.
-    const trust = Boolean(menu && asksTrust(menu) && (refuses || !menu.asks.some((line) => answersWithoutGo(line))));
-    return { asked: seen?.facts.prompt ?? "", refuses, theirs: ends || trust };
+    // Also the no: that closes the CLI.
+    const trust = Boolean(menu && asksTrust(menu));
+    // All of it: what Viby was shown is cut, and a long command can end with what the person has to allow.
+    return { asked: menu ? promptDoes(menu) : (seen?.facts.prompt ?? ""), refuses, theirs: ends || trust };
   }
 
   /** Viby asks to be woken at a time: when a plan limit has started over, say. */
@@ -628,8 +653,12 @@ export class WatchDesk {
 
   private end(how: WatchEnd): void {
     const desk = this.desk!;
-    // What Viby hasn't come to is the person's now. The report says so, which is word enough.
-    for (const event of desk.pending) if (event.key && NEVER_LEFT.has(event.what)) this.add({ ...event, what: "wants", ask: event.what as WatchEvent & WatchAsk });
+    const at = this.nowMs();
+    // The person sees to its CLIs now. What waits behind a prompt, say, would go in once they have answered that.
+    for (const taken of this.hooks.takeBack(desk)) this.add({ at, ...taken });
+    // What Viby hasn't come to is the person's now, also a question of a moment ago. The report says so, which is word enough.
+    const open = [...desk.pending.filter(({ what }) => what !== "question"), ...this.hooks.open(desk).map((question) => ({ at, ...question }))];
+    for (const event of open) if (event.key && NEVER_LEFT.has(event.what)) this.add({ ...event, what: "wants", ask: event.what as WatchEvent & WatchAsk });
     desk.pending = [];
     desk.ended = { how, at: Math.min(this.nowMs(), desk.until) };
     this.thinking?.abort();
@@ -643,12 +672,17 @@ export class WatchDesk {
 
   private report(desk: Desk): void {
     this.hooks.ended(desk, watchReport(desk));
+    // A step may have kept this waiting, and the person has another one by now: the file is that one's.
+    if (!this.desk) this.forget();
+    this.core.emit("orchestrator");
+  }
+
+  private forget(): void {
     try {
       fs.rmSync(watchFile(this.core.options.dataRoot), { force: true });
     } catch (error) {
-      this.core.options.host.logWarn?.(`Watch: ${error instanceof Error ? error.message : String(error)}`);
+      this.warn(error);
     }
-    this.core.emit("orchestrator");
   }
 
   // ---------------------------------------------------------------- on disk
@@ -679,19 +713,20 @@ export class WatchDesk {
     } catch {
       return null;
     }
-    const watch = readWatch(raw);
+    const now = this.nowMs();
+    const watch = readWatch(raw, now);
     if (!watch) return null;
     const rest = raw as Partial<Desk>;
     const number = (value: unknown, otherwise: number) => (typeof value === "number" && Number.isFinite(value) ? value : otherwise);
     return {
       ...watch,
-      pending: (Array.isArray(rest.pending) ? rest.pending : []).filter((event) => event && (WATCH_EVENTS as readonly string[]).includes(event.what) && typeof event.at === "number"),
+      pending: (Array.isArray(rest.pending) ? rest.pending : []).filter((event) => isEntry(event) && (WATCH_EVENTS as readonly string[]).includes(event.what)),
       known: (Array.isArray(rest.known) ? rest.known : []).filter((key) => typeof key === "string"),
       ...(rest.afresh === true ? { afresh: true } : {}),
       print: typeof rest.print === "string" ? rest.print : null,
-      seenAt: number(rest.seenAt, watch.from),
+      seenAt: Math.min(number(rest.seenAt, watch.from), now),
       fails: number(rest.fails, 0),
-      retryAt: number(rest.retryAt, 0),
+      retryAt: Math.min(number(rest.retryAt, 0), now + RETRY_MOST_MS),
       alarms: (Array.isArray(rest.alarms) ? rest.alarms : []).filter((alarm) => alarm && typeof alarm.at === "number" && typeof alarm.detail === "string").slice(0, ALARMS_MOST),
     };
   }

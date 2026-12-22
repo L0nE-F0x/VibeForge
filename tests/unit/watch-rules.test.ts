@@ -14,6 +14,7 @@ import {
   WATCH_LONGEST_MS,
   wakeAt,
   watchEnd,
+  watchNeeds,
   watchReport,
   watchVerdict,
   type Watch,
@@ -26,28 +27,27 @@ const T = Date.parse("2026-12-22T22:00:00.000Z");
 
 const step = (kind: OrchestratorStepKind, more: { action?: string; prompt?: string; target?: string } = {}) => ({ kind, prompt: "", target: "p1", ...more });
 const covers = (ptyId: string) => ptyId === "p1";
-const may = (kind: OrchestratorStepKind, more = {}, allowed: WatchExtra[] = [], interrupts = false) => watchVerdict(step(kind, more), allowed, covers, interrupts);
+const may = (kind: OrchestratorStepKind, more = {}, allowed: WatchExtra[] = [], of: Parameters<typeof watchVerdict>[3] = {}) => watchVerdict(step(kind, more), allowed, covers, of);
 
 describe("what Viby may do on a watch by itself", () => {
-  it("is to look, to write to the CLIs it looks after, and to answer them", () => {
+  it("is to look, to write to the CLIs it looks after, to answer them, and to be woken again", () => {
     expect(may("inspect", { action: "" })).toEqual({ ok: true });
-    expect(may("lookup")).toEqual({ ok: true });
     expect(may("read")).toEqual({ ok: true });
     expect(may("tell", { prompt: "The other session has the port. Use 4738." })).toEqual({ ok: true });
     expect(may("talk", { action: "answer", prompt: "Use 4738." })).toEqual({ ok: true });
-    expect(may("talk", { action: "edit", prompt: "Use 4739." })).toEqual({ ok: true });
     expect(may("talk", { action: "go-on" })).toEqual({ ok: true });
     expect(may("talk", { action: "withdraw" })).toEqual({ ok: true });
+    expect(may("reminder", { prompt: "Look at the plan's limit." })).toEqual({ ok: true });
   });
 
   it("is never anything else, unless the person allowed it", () => {
-    const fine = new Set<OrchestratorStepKind>(["inspect", "lookup", "read", "tell", "talk"]);
-    const withExtra: Partial<Record<OrchestratorStepKind, WatchExtra>> = { key: "prompts", apply: "merge", discard: "discard", start: "start", shell: "commands", verify: "commands" };
+    const fine = new Set<OrchestratorStepKind>(["inspect", "read", "tell", "talk", "reminder"]);
+    const withExtra: Partial<Record<OrchestratorStepKind, WatchExtra>> = { key: "prompts", apply: "merge", discard: "discard", start: "start" };
     for (const kind of STEP_KINDS) {
       if (fine.has(kind)) continue;
       const extra = withExtra[kind] ?? null;
       expect(may(kind), kind).toEqual({ ok: false, needs: extra });
-      // With everything allowed, only what an extra stands for goes: settings, agents and the desktop never do.
+      // With everything allowed, only what an extra stands for goes: commands, settings, agents and the desktop never do.
       expect(may(kind, {}, [...WATCH_EXTRAS]).ok, kind).toBe(extra !== null);
       // Each extra is for its own steps only.
       for (const other of WATCH_EXTRAS) if (other !== extra) expect(may(kind, {}, [other]).ok, `${kind} with ${other}`).toBe(false);
@@ -59,10 +59,23 @@ describe("what Viby may do on a watch by itself", () => {
     expect(may("key", { target: "p2", prompt: "yes" }, [...WATCH_EXTRAS])).toEqual({ ok: false, needs: null });
   });
 
-  it("never types a command to the CLI itself, and never ends a turn", () => {
+  it("is nothing else with a message either: one from another CLI isn't Viby's to change", () => {
+    for (const action of ["edit", "send", "", undefined]) expect(may("talk", { action, prompt: "Use 4739." }, [...WATCH_EXTRAS])).toEqual({ ok: false, needs: null });
+  });
+
+  it("never types a command to the CLI itself, and never presses what is the person's: what ends a turn, or trusts a folder", () => {
     for (const prompt of ["/compact", "  !rm -rf x", "/clear"]) expect(may("tell", { prompt }, [...WATCH_EXTRAS])).toEqual({ ok: false, needs: null });
     expect(may("key", { prompt: "yes" }, ["prompts"])).toEqual({ ok: true });
-    expect(may("key", { prompt: "ctrl+c" }, [...WATCH_EXTRAS], true)).toEqual({ ok: false, needs: null });
+    expect(may("key", { prompt: "ctrl+c" }, [...WATCH_EXTRAS], { theirs: true })).toEqual({ ok: false, needs: null });
+  });
+
+  it("says yes to a prompt that hands something out only with the leave for that as well, and no without", () => {
+    const asked = "$ git push origin main\nWould you like to run the following command?";
+    expect(may("key", { prompt: "yes" }, ["prompts"], { asked })).toEqual({ ok: false, needs: "push" });
+    expect(may("key", { prompt: "yes" }, ["push"], { asked })).toEqual({ ok: false, needs: "prompts" });
+    expect(may("key", { prompt: "yes" }, ["prompts", "push"], { asked })).toEqual({ ok: true });
+    expect(may("key", { prompt: "no" }, ["prompts"], { asked, refuses: true })).toEqual({ ok: true });
+    expect(may("key", { prompt: "no" }, [], { asked, refuses: true })).toEqual({ ok: false, needs: "prompts" });
   });
 
   it("never looks at the person's own screen", () => {
@@ -74,8 +87,22 @@ describe("what Viby may do on a watch by itself", () => {
     expect(may("tell", { prompt: "Looks good. Merge it and push." }, ["merge"])).toEqual({ ok: false, needs: "push" });
     expect(may("tell", { prompt: "Looks good. Merge it and push." }, ["merge", "push"])).toEqual({ ok: true });
     expect(may("talk", { action: "answer", prompt: "Yes, delete the old branch." })).toEqual({ ok: false, needs: "discard" });
-    expect(may("shell", { prompt: "git push origin main" }, ["commands"])).toEqual({ ok: false, needs: "push" });
-    expect(may("shell", { prompt: "npm test" }, ["commands"])).toEqual({ ok: true });
+    expect(may("start", { prompt: "Merge the open pull requests." }, ["start"])).toEqual({ ok: false, needs: "merge" });
+    expect(may("shell", { prompt: "npm test" }, [...WATCH_EXTRAS])).toEqual({ ok: false, needs: null });
+  });
+
+  it("answers no question that asks for the person's leave, however it is put, unless they gave it", () => {
+    const answer = (asked: string, prompt: string, allowed: WatchExtra[] = []) => may("talk", { action: "answer", prompt }, allowed, { asked });
+    // The answer alone says nothing about pushing.
+    for (const asked of ["May I push to main?", "Everything is green. Push?", "Should I deploy it now?"]) {
+      expect(answer(asked, "Yes."), asked).toEqual({ ok: false, needs: "push" });
+      expect(answer(asked, "Yes.", ["push"]), asked).toEqual({ ok: true });
+    }
+    expect(answer("Shall I merge my branch into main?", "Go ahead.", ["push"])).toEqual({ ok: false, needs: "merge" });
+    expect(answer("I want to delete the old table. OK?", "Yes.")).toEqual({ ok: false, needs: "discard" });
+    expect(answer("Do I have permission to change the schema?", "Yes.", [...WATCH_EXTRAS])).toEqual({ ok: false, needs: null });
+    expect(answer("Which port?", "I approve port 4738.", [...WATCH_EXTRAS])).toEqual({ ok: false, needs: null });
+    expect(answer("Which port?", "Use 4738.")).toEqual({ ok: true });
   });
 
   it.each<[string, WatchExtra[]]>([
@@ -104,8 +131,40 @@ describe("what Viby may do on a watch by itself", () => {
     ["Fix the merge conflicts in parser.ts, and push back if the review is wrong", []],
     ["Remove the unused import and rename the class.", []],
     ["Use the emerging pattern from the pushpin component.", []],
+    ["Start the deployment", ["push"]],
+    ["Drop the production database", ["discard"]],
+    ["Remove the old branch", ["discard"]],
+    ["Release it", ["push"]],
+    ["Push the code", ["push"]],
+    ["Run the migration on production", ["push"]],
+    ["Merge the two helper functions into one, and delete the unused one", []],
+    ["Release the lock before the callback", []],
+    ["Truncate the users table", ["discard"]],
   ])("reads %j as needing %j", (text, extras) => {
     expect(extrasIn(text)).toEqual(extras);
+  });
+
+  it.each<[string, WatchExtra[]]>([
+    ['echo "not yet" && git push origin main', ["push"]],
+    ["Never mind the old one\ngh pr merge 12", ["merge"]],
+    ["git checkout -- .", ["discard"]],
+    ["git push -f origin feat/search", ["push", "discard"]],
+    ["gh pr create --fill", ["push"]],
+    ["npm run build", []],
+  ])("takes no word in a command for a refusal: %j needs %j", (text, extras) => {
+    expect(extrasIn(text, { command: true })).toEqual(extras);
+  });
+
+  it("leaves to the person what no leave of a watch covers: it reaches people outside, or is said in another language", () => {
+    for (const prompt of ["Send the newsletter to all customers.", "Lösche die alte Tabelle.", "Supprime la branche."]) {
+      expect(may("tell", { prompt }, [...WATCH_EXTRAS]), prompt).toEqual({ ok: false, needs: null });
+      expect(may("start", { prompt }, [...WATCH_EXTRAS]), prompt).toEqual({ ok: false, needs: null });
+      expect(may("talk", { action: "answer", prompt }, [...WATCH_EXTRAS]), prompt).toEqual({ ok: false, needs: null });
+    }
+  });
+
+  it("answers a question about a CLI's own work on the code", () => {
+    expect(may("talk", { action: "answer", prompt: "Yes, remove it." }, [], { asked: "Should I remove the unused import?" })).toEqual({ ok: true });
   });
 
   it("knows the extras by name, whoever wrote them", () => {
@@ -149,11 +208,11 @@ describe("when a watch wakes Viby", () => {
 
 describe("how long a watch lasts", () => {
   it("is until the time asked for, eight hours when none was, and never more than two days", () => {
-    expect(watchEnd(new Date(T + 3 * HOUR), T)).toBe(T + 3 * HOUR);
+    expect(watchEnd(T + 3 * HOUR, T)).toBe(T + 3 * HOUR);
     expect(watchEnd(null, T)).toBe(T + WATCH_DEFAULT_MS);
-    expect(watchEnd(new Date(Number.NaN), T)).toBe(T + WATCH_DEFAULT_MS);
-    expect(watchEnd(new Date(T + 90 * HOUR), T)).toBe(T + WATCH_LONGEST_MS);
-    expect(watchEnd(new Date(T - HOUR), T)).toBe(T + MINUTE);
+    expect(watchEnd(Number.NaN, T)).toBe(T + WATCH_DEFAULT_MS);
+    expect(watchEnd(T + 90 * HOUR, T)).toBe(T + WATCH_LONGEST_MS);
+    expect(watchEnd(T - HOUR, T)).toBe(T + MINUTE);
   });
 });
 
@@ -167,7 +226,7 @@ const watch = (more: Partial<Watch> = {}): Watch => ({
     { runId: "r2", label: "Claude Code", ptyId: null },
   ],
   allowed: ["push"],
-  threadId: "t1",
+  engineId: "claude",
   log: [],
   wakes: [],
   woken: 0,
@@ -192,6 +251,23 @@ describe("the log and the report", () => {
     for (let n = 1; n <= WATCH_LOG_MOST; n += 1) log = logged(log, { at: n, what: "finished" });
     expect(log).toHaveLength(WATCH_LOG_MOST);
     expect(log[0].at).toBe(1);
+  });
+
+  it("never lets go of what still waits for the person, however much has happened since", () => {
+    let log = logged([], { at: 0, what: "finished" });
+    log = logged(log, { at: 1, what: "wants", ask: "question", name: "Codex", detail: "Which port?", key: "question:m1" });
+    for (let n = 2; n <= 2 * WATCH_LOG_MOST; n += 1) log = logged(log, { at: n, what: "finished" });
+    expect(log).toHaveLength(WATCH_LOG_MOST);
+    expect(watchNeeds({ log })).toMatchObject([{ ask: "question", detail: "Which port?" }]);
+    // Dealt with, it goes like any other line.
+    log = dealtWith(log, () => false);
+    expect(logged(log, { at: 9999, what: "finished" }).some(({ what }) => what === "wants")).toBe(false);
+  });
+
+  it("lists everything that waits for the person, also when that is a lot", () => {
+    const log = Array.from({ length: 30 }, (_, n) => ({ at: T + n, what: "wants" as const, ask: "question" as const, name: "Codex", detail: `Question ${n}?`, key: `question:${n}` }));
+    expect(watchNeeds({ log })).toHaveLength(30);
+    expect(watchReport(watch({ log })).needs.map(({ detail }) => detail)).toContain("Question 0?");
   });
 
   it("says what happened, what Viby decided and what still needs the person", () => {
@@ -245,19 +321,31 @@ describe("the log and the report", () => {
 describe("a watch from disk", () => {
   it("comes back as it was, without the terminals of last time", () => {
     const saved = watch({ log: [{ at: T, what: "finished", name: "Codex" }], wakes: [T], woken: 3, ended: { how: "time", at: T + HOUR } });
-    expect(readWatch(JSON.parse(JSON.stringify(saved)))).toEqual({ ...saved, watched: saved.watched.map((cli) => ({ ...cli, ptyId: null })) });
+    expect(readWatch(JSON.parse(JSON.stringify(saved)), T)).toEqual({ ...saved, watched: saved.watched.map((cli) => ({ ...cli, ptyId: null })) });
   });
 
   it("never allows more, or lasts longer, than a watch can", () => {
-    const read = readWatch({ ...watch(), allowed: ["push", "everything", 5], until: T + 1000 * HOUR });
+    const read = readWatch({ ...watch(), allowed: ["push", "everything", 5], until: T + 1000 * HOUR }, T);
     expect(read?.allowed).toEqual(["push"]);
     expect(read?.until).toBe(T + WATCH_LONGEST_MS);
   });
 
   it("is nothing when it makes no sense, and leaves out what doesn't", () => {
-    for (const bad of [null, "x", {}, { ...watch(), id: "" }, { ...watch(), until: "soon" }, { ...watch(), watched: "all" }, { ...watch(), goal: 5 }, { ...watch(), threadId: null }]) expect(readWatch(bad)).toBeNull();
-    const read = readWatch({ ...watch(), watched: [{ runId: 5, label: "x" }, null, { runId: "r1", label: "Codex" }], log: [null, { at: "x", what: "finished" }, { at: T, what: "stuck" }], wakes: ["x", T], woken: "many", ended: { how: 5, at: T }, allowed: "push" });
+    for (const bad of [null, "x", {}, { ...watch(), id: "" }, { ...watch(), until: "soon" }, { ...watch(), watched: "all" }, { ...watch(), goal: 5 }, { ...watch(), engineId: null }]) expect(readWatch(bad, T)).toBeNull();
+    const read = readWatch({ ...watch(), watched: [{ runId: 5, label: "x" }, null, { runId: "r1", label: "Codex" }], log: [null, { at: "x", what: "finished" }, { at: T, what: "stuck" }], wakes: ["x", T], woken: "many", ended: { how: 5, at: T }, allowed: "push" }, T);
     expect(read).toMatchObject({ watched: [{ runId: "r1", label: "Codex", ptyId: null }], log: [{ at: T, what: "stuck" }], wakes: [T], woken: 0, allowed: [] });
     expect(read?.ended).toBeUndefined();
+  });
+
+  it("has a CLI without a run as closed: nothing could find that one again", () => {
+    const read = readWatch({ ...watch(), watched: [{ runId: "", label: "Codex" }, { runId: "r1", label: "Claude Code", closed: true }, { runId: "r2", label: "Claude Code", closed: "no" }] }, T);
+    expect(read?.watched.map(({ closed }) => closed)).toEqual([true, true, undefined]);
+  });
+
+  it("has only lines that there are words for", () => {
+    const good = [{ at: T, what: "said", detail: "Done." }, { at: T, what: "wants", ask: "person", key: "k" }, { at: T, what: "problem", ask: "merge", why: "It conflicts." }, { at: T, what: "gap", since: T - HOUR }];
+    const bad = [{ at: T, what: "exploded" }, { at: T, what: "wants", key: "k" }, { at: T, what: "wants", ask: "money", key: "k" }, { at: T, what: "told", name: { a: 1 } }, { at: T, what: "told", detail: ["x"] }, { at: T, what: "gap", since: "then" }];
+    expect(readWatch({ ...watch(), log: [...good, ...bad] }, T)?.log).toEqual(good);
+    expect(readWatch({ ...watch(), ended: { how: "exploded", at: T } }, T)?.ended).toBeUndefined();
   });
 });

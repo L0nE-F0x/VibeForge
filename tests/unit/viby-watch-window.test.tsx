@@ -142,11 +142,11 @@ describe("what the strip opens to", () => {
     );
     const [waits] = html.split("3 CLIs");
     expect(lines(waits, "button")).toEqual([
-      "|10:50 PM|Claude Code · weather asks for an approval: npm run deploy|",
+      "|10:50 PM|Claude Code · weather asks in its terminal: npm run deploy|",
       "|10:50 PM|Codex · weather asks: Which database?|",
-      "|10:50 PM|Waits for your OK: merge the copy search|",
+      "|10:50 PM|Needs your OK: merge the copy search|",
     ]);
-    expect(lines(waits, "div")).toEqual(["|10:50 PM|Waits for your OK: merge the copy gone|", "|10:50 PM|Kilo · weather: Pick a colour.|"]);
+    expect(lines(waits, "div")).toEqual(["|10:50 PM|Needs your OK: merge the copy gone|", "|10:50 PM|Kilo · weather: Pick a colour.|"]);
   });
 
   it("says what Viby may do besides, and what happened last, the newest first", () => {

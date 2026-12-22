@@ -129,15 +129,15 @@ test("Viby has one CLI go on, leaves the other one's approval to the person, and
   await app.go("Viby");
   await openStrip(app);
   expect(await app.text(".watch-details")).toMatch(
-    /Claude Code · Atlas asks for an approval: .*npm run deploy[\s\S]*Codex · Atlas\s+Working[\s\S]*Nothing[\s\S]*its tests were missing\.[\s\S]*I wrote to Codex · Atlas: Now write the tests of the search page\.[\s\S]*Codex · Atlas ended its turn: The search page is there\./i,
+    /Claude Code · Atlas asks in its terminal: .*npm run deploy[\s\S]*Codex · Atlas\s+Working[\s\S]*Nothing[\s\S]*its tests were missing\.[\s\S]*I wrote to Codex · Atlas: Now write the tests of the search page\.[\s\S]*Codex · Atlas ended its turn: The search page is there\./i,
   );
-  await app.click({ name: /asks for an approval/, role: "button", within: ".watch-details" });
+  await app.click({ name: /asks in its terminal/, role: "button", within: ".watch-details" });
   await app.waitFor(`document.querySelector(".stage .pane.focused .pane-title")?.textContent === "Claude Code"`, { what: "the terminal with the approval" });
 
   await app.go("Viby");
   await app.click({ name: "Stop", role: "button", within: ".watch-strip" });
   await app.waitFor(async () => (await app.text(".viby-view")).includes("You stopped my watch."), { what: "the report" });
-  expect(await app.text(".viby-view")).toMatch(/You stopped my watch\. I looked after Claude Code, Codex in Atlas[\s\S]*Waits for you:\s+Claude Code asks for an approval: [\s\S]*What I did:\s+I wrote to Codex: Now write the tests of the search page\./);
+  expect(await app.text(".viby-view")).toMatch(/You stopped my watch\. I looked after Claude Code, Codex in Atlas[\s\S]*Waiting for you:\s+Claude Code asks in its terminal: [\s\S]*What I did:\s+I wrote to Codex: Now write the tests of the search page\./);
   expect(await strip(app)).toBe("");
   expect(fs.existsSync(path.join(app.paths.data, "watch.json"))).toBe(false);
 

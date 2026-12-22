@@ -5,9 +5,9 @@ import { fakeClis, type Cli, type CliKind } from "./fixtures/fake-clis.js";
 const KINDS = ["claude", "codex", "agy"] as const;
 
 /** A CLI in the middle of a turn that asks whether it may run a command. */
-async function asking(kind: CliKind, prompt: Parameters<Cli["show"]>[0] = "approval") {
+async function asking(kind: CliKind, prompt: Parameters<Cli["show"]>[0] = "approval", steps?: string[]) {
   const w = fakeClis();
-  const { pty, cli } = await w.start(kind);
+  const { pty, cli } = await w.start(kind, { steps });
   const { host } = w.ctx;
   cli.key("Do the work\r");
   if (prompt) cli.show(prompt);
@@ -90,6 +90,43 @@ describe("answering a CLI's prompt", () => {
     expect(keys).toEqual(["\\r refused"]);
     expect(cli.screen().rows.join("\n")).toContain("half a thought of mine");
     expect(cli.received.map(({ how }) => how)).toEqual(["idle", "approval"]);
+  });
+
+  /** Its next command, and the prompt for that one. */
+  const next = (cli: Cli) => {
+    cli.show(null);
+    cli.step();
+    cli.show("approval");
+  };
+
+  it.each(KINDS)("%s: a yes for one command never goes to the next, whose answers are the same", async (kind) => {
+    const { host, pty, cli, menu, keys, answers } = await asking(kind, "approval", ["npm test", "npm run deploy"]);
+    const look = host.look!;
+    vi.spyOn(host, "look").mockImplementationOnce(async (ptyId) => {
+      const seen = await look(ptyId);
+      // Somebody answers it between the look and the key, and the next one opens.
+      next(cli);
+      return seen;
+    });
+    await expect(answerPrompt(host, pty, menu, "yes")).rejects.toThrow("Its screen changed just then");
+    expect(keys).toEqual(["\\r refused"]);
+    expect(answers()).toEqual([]);
+    expect(cli.screen().rows.join("\n")).toContain("npm run deploy");
+  });
+
+  it("stops when the next prompt opens while it goes to the answer, wherever the highlight is there", async () => {
+    const { host, pty, cli, menu, answers } = await asking("claude", "approval", ["npm test", "npm run deploy"]);
+    const press = host.press!;
+    host.press = async (...args) => {
+      const pressed = await press(...args);
+      host.press = press;
+      next(cli);
+      cli.key("\x1b[B");
+      return pressed;
+    };
+    await expect(answerPrompt(host, pty, menu, "no")).rejects.toThrow("didn't go where it should");
+    expect(answers()).toEqual([]);
+    expect(cli.state.prompt).toBe("approval");
   });
 
   it("stops when somebody else moves the highlight", async () => {

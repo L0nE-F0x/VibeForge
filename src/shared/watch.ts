@@ -1,5 +1,5 @@
 import { cleanModel } from "./launch-options.js";
-import { needsPerson } from "./leave.js";
+import { actsIn, beyondLeave, LIVE, needsPerson } from "./leave.js";
 import type { OrchestratorStep } from "./orchestrator.js";
 
 // Viby on watch: the person names some CLIs, what they should get done and until when, and Viby
@@ -227,7 +227,7 @@ export const WATCH_PER_HOUR = 10;
 export const WATCH_PER_HOUR_RANGE = { min: 1, max: 30 } as const;
 /** The slow regular look. */
 export const WATCH_CHECK_MS = 30 * MINUTE;
-/** The log keeps this many lines; the report counts the ones that went. */
+/** The log keeps this many lines: the newest, and what still waits for the person. */
 export const WATCH_LOG_MOST = 400;
 
 /** Someone does nothing until these are dealt with. */
@@ -272,34 +272,54 @@ export function parseExtras(text: string | readonly string[] | null | undefined)
 
 // ---------------------------------------------------------------- what Viby may do by itself
 
-/** Words that hand out what waits for the person, by the extra that allows it: said as something to do, or to get done. */
-const SHIPS: ReadonlyArray<readonly [extra: WatchExtra, words: string]> = [
-  ["merge", String.raw`merg(?:e(?!\s+(?:conflict|base|commit|marker))|ing)|squash(?:ing)?|${toBeDone("merged|squashed")}`],
-  ["push", String.raw`push(?:ing)?(?!\s+back)|deploy(?:ing)?|publish(?:ing)?|ship\s+it|${toBeDone("pushed|deployed|published|shipped")}`],
-  ["discard", String.raw`delet(?:e|ing)|discard(?:ing)?|wip(?:e|ing)|rm\s+-\w*[rf]\w*|reset\s+--hard|clean\s+-\w*f\w*|drop\s+(?:the\s+)?(?:table|database|branch)|force[- ]push(?:ing)?|${toBeDone("deleted|discarded|wiped")}`],
+/** Besides the words of leave.ts, which are the same for every answer of Viby's: commands. */
+const COMMANDS: ReadonlyArray<readonly [extra: WatchExtra, words: RegExp]> = [
+  ["push", LIVE],
+  ["push", /\bnpm\s+version\b|\bgh\s+(?:pr\s+create|release)\b|\b(?:terraform|kubectl)\s+apply\b/i],
+  ["discard", /\brm\s+-\w*[rf]\w*|\bclean\s+-\w*f\w*|--hard\b|\bforce[- ]push|\bpush\b.*\s(?:--force\b|-f\b)|\b(?:branch|tag)\s+-d\b|\bstash\s+(?:drop|clear)\b|\bgit\s+(?:restore\b|checkout\s+(?:.*\s)?(?:--|\.)(?:\s|$))|\bterraform\s+destroy\b/i],
 ];
-/** "Get it merged", "that needs to be pushed": not "Codex has merged it", which is news. */
-function toBeDone(words: string): string {
-  return String.raw`(?:get|have|be)\s+(?:[\w'’-]+\s+){0,4}(?:${words})`;
-}
 /** Said before one of those words, it isn't an order to do it. */
-const NOT = String.raw`(?:don['’]?t|do\s+not|never|without|not|no|nobody|leave|until|before|wait|unless|instead\s+of|avoid|after)`;
+const NOT = /\b(?:don['’]?t|do\s+not|never|without|not|no|nobody|leave|until|before|wait|unless|instead\s+of|avoid|after)\b/i;
 /** Where one part of a sentence ends: "No problem, merge it" says to merge. */
 const PARTS = /[.,:;!?\n]+(?:\s|$)|\n|\s(?:and|but|then|so)\s/i;
+/** "Codex has merged it" is news. "Get it merged" and "that needs to be pushed" aren't. */
+const DONE = /(?:ed|es|ten)$|^(?:drops|discards|resets|gets|throws|ships|lands|rolls)$/i;
+const TO_BE_DONE = /\b(?:get|have|be)\s+(?:[\w'’-]+\s+){0,4}$/i;
+/** The merge of something, or a push the other way, is no order either. */
+const NO_ORDER = /^merge\s+(?:base|commit|marker)|^push(?:ing)?\s+back\b/i;
 
 /**
  * Which extras a message to a CLI needs: "yes, merge it" has it do what waits for the person as
  * surely as doing it. "Don't push yet" needs none. English only, and a second line of defence: the
- * CLI is also told, with every message, what Viby can't approve.
+ * CLI is also told, with every message, what Viby can't approve. `command`: it is what a prompt asks
+ * leave for, where no word takes another back (`echo "not yet" && git push`).
  */
-export function extrasIn(text: string): WatchExtra[] {
-  const parts = text.split(PARTS);
-  return SHIPS.filter(([, words]) => {
-    const said = new RegExp(String.raw`\b(?:${words})\b`, "i");
-    const refused = new RegExp(String.raw`\b${NOT}\b.*?\b(?:${words})\b`, "i");
-    // What a refusal covers is taken out, so that "push it without merging" still says to push.
-    return parts.some((part) => said.test(part.replace(refused, " ")));
-  }).map(([extra]) => extra);
+export function extrasIn(text: string, { command = false } = {}): WatchExtra[] {
+  const found = new Set<WatchExtra>();
+  const code = !command && actsIn(text).some(({ to }) => to === "code");
+  for (const part of text.split(PARTS)) {
+    // A refusal covers what comes next, so "push it without merging" still says to push.
+    const refused = command ? null : NOT.exec(part);
+    let covered = !refused;
+    for (const { leave, to, word, at } of actsIn(part)) {
+      if (!command) {
+        if (DONE.test(word) && !TO_BE_DONE.test(part.slice(0, at))) continue;
+        if (NO_ORDER.test(part.slice(at))) continue;
+        // Its own work on the code: an import, two functions.
+        if (to === "code" || (to === "before" && code)) continue;
+        if (!covered && at > refused!.index) {
+          covered = true;
+          continue;
+        }
+      }
+      found.add(leave);
+    }
+    for (const [extra, words] of COMMANDS) {
+      const said = words.exec(part);
+      if (said && (command || !refused || said.index < refused.index)) found.add(extra);
+    }
+  }
+  return WATCH_EXTRAS.filter((extra) => found.has(extra));
 }
 
 /** What an inspection may look at on a watch: the CLIs, their work and the plan limits. Not the person's screen. */
@@ -337,26 +357,25 @@ export function watchVerdict(
     case "tell":
       // "/compact" or "!rm" is a command to the CLI, not a message.
       if (!covers(step.target) || /^\s*[/!]/.test(step.prompt)) return never;
-      return need(...extrasIn(step.prompt));
-    case "talk":
+      return beyondLeave(step.prompt) ? never : need(...extrasIn(step.prompt));
+    case "talk": {
       if (step.action === "go-on" || step.action === "withdraw") return yes;
       if (step.action !== "answer") return never;
       // "Yes" to "May I push?" allows as much as "push it" does.
-      if (needsPerson(step.prompt, asked)) {
-        const extras = extrasIn(`${asked}\n${step.prompt}`);
-        return extras.length ? need(...extras) : never;
-      }
-      return need(...extrasIn(step.prompt));
+const extras = extrasIn(`${asked}\n${step.prompt}`);
+      if (extras.length) return beyondLeave(`${asked}\n${step.prompt}`) ? never : need(...extras);
+      return needsPerson(step.prompt, asked) ? never : yes;
+    }
     case "key":
       if (!covers(step.target) || theirs) return never;
       // "Yes" to a prompt that wants to push is as good as pushing.
-      return need("prompts", ...(refuses ? [] : extrasIn(asked)));
+      return need("prompts", ...(refuses ? [] : extrasIn(asked, { command: true })));
     case "apply":
       return need("merge");
     case "discard":
       return need("discard");
     case "start":
-      return need("start", ...extrasIn(step.prompt));
+      return beyondLeave(step.prompt) ? never : need("start", ...extrasIn(step.prompt));
     case "reminder":
       return yes;
     default:
@@ -366,10 +385,12 @@ export function watchVerdict(
 
 // ---------------------------------------------------------------- the log and the report
 
-/** The log with `entry`, without a second line about a thing that still waits for the person. */
+/** The log with `entry`, without a second line about a thing that still waits for the person. A full one lets go of its oldest line that nothing waits on. */
 export function logged(log: readonly WatchEntry[], entry: WatchEntry): WatchEntry[] {
   if (entry.key && log.some((line) => line.key === entry.key)) return [...log];
-  return [...log, entry].slice(-WATCH_LOG_MOST);
+  const lines = [...log, entry];
+  if (lines.length > WATCH_LOG_MOST) lines.splice(Math.max(0, lines.findIndex((line) => !line.key)), 1);
+  return lines;
 }
 
 /** Something that waited for the person has been dealt with: it happened, and it waits no more. */
@@ -410,7 +431,7 @@ const DECIDED: ReadonlySet<WatchWhat> = new Set(["told", "answered", "letGoOn", 
 const EACH: ReadonlySet<WatchWhat> = new Set(["told", "answered", "pressed", "merged", "discarded", "started", "wants", "said", "gap"]);
 /** How Viby keeps up, not something that happened. */
 const ROUTINE: ReadonlySet<WatchWhat> = new Set(["check", "alarm", "later", "wants", "introduce"]);
-/** The most lines of each part: it is read in the morning. */
+/** The most lines of what happened and of what was done: it is read in the morning. What waits is listed whole. */
 const LINES_MOST = 12;
 
 function counted(entries: readonly WatchEntry[]): WatchLine[] {
@@ -429,7 +450,7 @@ function counted(entries: readonly WatchEntry[]): WatchLine[] {
     const key = EACH.has(what) ? `${what}|${ask}|${name}|${detail}|${since}` : `${what}|${name}`;
     lines.set(key, { ...entry, count: (lines.get(key)?.count ?? 0) + 1 });
   }
-  return [...lines.values()].sort((a, b) => a.at - b.at).slice(-LINES_MOST);
+  return [...lines.values()].sort((a, b) => a.at - b.at);
 }
 
 /** What still waits for the person: what the log still has a key for (see dealtWith). */
@@ -445,8 +466,8 @@ export function watchReport(watch: Watch): WatchReport {
     to: watch.ended?.at ?? watch.until,
     how: watch.ended?.how ?? "time",
     names: watch.watched.map((cli) => cli.label),
-    happened: counted(watch.log.filter((entry) => !DECIDED.has(entry.what) && !ROUTINE.has(entry.what))),
-    decided: counted(watch.log.filter((entry) => DECIDED.has(entry.what))),
+    happened: counted(watch.log.filter((entry) => !DECIDED.has(entry.what) && !ROUTINE.has(entry.what))).slice(-LINES_MOST),
+    decided: counted(watch.log.filter((entry) => DECIDED.has(entry.what))).slice(-LINES_MOST),
     needs: watchNeeds(watch),
     woken: watch.woken,
   };
@@ -457,25 +478,42 @@ export function watchReport(watch: Watch): WatchReport {
 const isText = (value: unknown): value is string => typeof value === "string";
 const isTime = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
 
+const WHATS: ReadonlySet<string> = new Set<WatchWhat>([...WATCH_EVENTS, ...DECIDED, "later", "wants", "problem", "changed", "gap"]);
+const ASKS: ReadonlySet<string> = new Set<WatchAsk>(["prompt", "question", "limit", "introduce", "away", "person", "tell", "answer", "withdraw", "press", "merge", "discard", "start", "other", "asleep"]);
+const ENDS: ReadonlySet<string> = new Set<WatchEnd>(["time", "stopped", "lockdown", "gone"]);
+
+/** Whether a saved line is one there are words for. */
+export function isEntry(line: unknown): line is WatchEntry {
+  const { at, what, ask, name, runId, detail, why, key, since, due } = (line ?? {}) as Partial<Record<keyof WatchEntry, unknown>>;
+  return (
+    isTime(at) &&
+    isText(what) &&
+    WHATS.has(what) &&
+    ((ask === undefined && what !== "wants") || (isText(ask) && ASKS.has(ask))) &&
+    [name, runId, detail, why, key].every((text) => text === undefined || isText(text)) &&
+    [since, due].every((time) => time === undefined || isTime(time))
+  );
+}
+
 /** A watch as it was saved, or null when it can't be made sense of. A person may have edited the file. */
-export function readWatch(value: unknown): Watch | null {
+export function readWatch(value: unknown, now: number): Watch | null {
   const raw = value as Partial<Watch> | null;
   if (!raw || !isText(raw.id) || !raw.id || !isText(raw.goal) || !isTime(raw.from) || !isTime(raw.until) || !isText(raw.engineId) || !Array.isArray(raw.watched)) return null;
   const watched = raw.watched.filter((cli) => cli && isText(cli.runId) && isText(cli.label)).map(({ runId, label, closed }) => ({ runId, label, ptyId: null, ...(closed === true || !runId ? { closed: true } : {}) }));
-  const log = (Array.isArray(raw.log) ? raw.log : []).filter((entry) => entry && isTime(entry.at) && isText(entry.what));
-  const ended = raw.ended && isTime(raw.ended.at) && isText(raw.ended.how) ? raw.ended : undefined;
+  const log = (Array.isArray(raw.log) ? raw.log : []).filter(isEntry);
+  const ended = raw.ended && isTime(raw.ended.at) && ENDS.has(raw.ended.how) ? raw.ended : undefined;
   return {
     id: raw.id,
     goal: raw.goal,
     from: raw.from,
     // Whatever the file says, one never goes on for longer than it may.
-    until: Math.min(raw.until, raw.from + WATCH_LONGEST_MS),
+    until: Math.min(raw.until, now + WATCH_LONGEST_MS),
     watched,
     // Only what is known to be a thing one can allow.
     allowed: parseExtras(Array.isArray(raw.allowed) ? raw.allowed.filter(isText) : []),
     engineId: raw.engineId,
     log,
-    wakes: (Array.isArray(raw.wakes) ? raw.wakes : []).filter(isTime),
+    wakes: (Array.isArray(raw.wakes) ? raw.wakes : []).filter((at) => isTime(at) && at <= now),
     woken: isTime(raw.woken) ? raw.woken : 0,
     ...(ended ? { ended } : {}),
   };
