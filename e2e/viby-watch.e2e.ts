@@ -10,7 +10,7 @@ import { type App, launchApp, type Plan, type Standin } from "./driver/app.js";
 
 const LABELS = { claude: "Claude Code", codex: "Codex" };
 type Name = keyof typeof LABELS;
-type Session = { ptyId: string; runId: string; engineId?: string | null; programEngineId?: string | null; working?: boolean };
+type Session = { ptyId: string; runId: string | null; engineId?: string | null; programEngineId?: string | null; working?: boolean };
 
 const GOAL = "The search page is finished, with its tests";
 const WAKE_MS = 60_000;
@@ -34,20 +34,33 @@ const fromViby = (words: string) => ({ how: "idle", text: expect.stringMatching(
 const wakes = (app: App) => calls(app, "claude", "plan").length;
 
 const sessionOf = async (app: App, name: Name) => (await app.call<Session[]>("live.list")).find((item) => (item.programEngineId ?? item.engineId) === name);
+/** VibeForge has read from a CLI's own log which session it is in, so it can open that very one again. */
+const known = (app: App, name: Name) =>
+  app.waitFor(
+    async () => {
+      const runId = (await sessionOf(app, name))?.runId;
+      return runId && (await app.call<{ run: { resumeArgs?: string[] } }>("runs.get", runId)).run.resumeArgs?.length;
+    },
+    { what: `VibeForge to know ${LABELS[name]}'s session`, timeoutMs: 20_000 },
+  );
 
-/** Starts a CLI by its button in Code, in the empty workspace or in the pane that the `split` keys open. */
-async function start(app: App, name: Name, split?: string): Promise<Session> {
+/** Starts a CLI by its button in Code, in the empty workspace or in the pane that the `split` keys open. Returns its terminal. */
+async function start(app: App, name: Name, split?: string): Promise<string> {
   if (split) await app.key(split);
   await app.click({ name: LABELS[name], role: "button", within: split ? ".pane.focused .pane-hint" : ".stage" });
   await app.waitFor(() => calls(app, name, "live").length === 1, { what: `${LABELS[name]} to start` });
-  return app.waitFor(() => sessionOf(app, name), { what: `VibeForge to know ${LABELS[name]}` });
+  return (await app.waitFor(() => sessionOf(app, name), { what: `VibeForge to see ${LABELS[name]}` })).ptyId;
 }
 
-/** The form in Viby's view, with the caret in the goal. */
-async function openForm(app: App) {
-  await app.go("Viby");
-  await app.click({ name: "Keep watch", role: "button", within: ".viby-top" });
+/** The form, from the header of Viby's view or from its bar, with the caret in the goal. */
+async function openForm(app: App, within = ".viby-top") {
+  await app.click({ name: "Keep watch", role: "button", within });
   await app.waitFor(`document.activeElement?.matches(".watch-form textarea")`, { what: "the form, with the caret in the goal" });
+}
+
+async function leaveForm(app: App) {
+  await app.key("Escape");
+  await app.waitFor(`!document.querySelector(".watch-form")`, { what: "the form to close" });
 }
 
 /** Starts the watch the form has, over both CLIs. */
@@ -82,19 +95,19 @@ test("Viby has one CLI go on, leaves the other one's approval to the person, and
   });
   const claude = await start(app, "claude");
   const codex = await start(app, "codex", "Ctrl+Shift+D");
-  await app.call("pty.send", codex.ptyId, "Build the search page.");
+  await app.call("pty.send", codex, "Build the search page.");
   await app.waitForGate("build");
   await app.waitFor(async () => (await sessionOf(app, "codex"))?.working, { what: "Codex to be at work" });
 
   // The one at work is ticked. Nothing starts without a goal, nor by an Enter in it.
+  await app.go("Viby");
   await openForm(app);
   expect(await app.eval(`[...document.querySelectorAll(".watch-pick:has(:checked)")].map((row) => row.innerText)`)).toEqual([expect.stringMatching(/^Codex · Atlas/)]);
   expect(await app.eval(`[...document.querySelectorAll(".modal-foot button")].at(-1).disabled`)).toBe(true);
   await app.type(GOAL);
   await app.key("Enter");
   expect(await app.eval(`document.querySelector(".watch-form textarea").value`)).toBe(`${GOAL}\n`);
-  await app.key("Escape");
-  await app.waitFor(`!document.querySelector(".watch-form")`, { what: "the form to close" });
+  await leaveForm(app);
   expect(await strip(app)).toBe("");
 
   // What was written is still there the next time.
@@ -102,7 +115,7 @@ test("Viby has one CLI go on, leaves the other one's approval to the person, and
   expect(await app.eval(`document.querySelector(".watch-form textarea").value`)).toBe(`${GOAL}\n`);
   await startWatch(app);
 
-  await app.call("pty.send", claude.ptyId, "Put the site online.");
+  await app.call("pty.send", claude, "Put the site online.");
   await waits(app, "1 waits for you");
   app.openGate("build");
   await app.waitForGate("test", WAKE_MS);
@@ -130,12 +143,12 @@ test("Viby has one CLI go on, leaves the other one's approval to the person, and
 
   // Codex ends its next turn, and Claude Code still asks. Neither is Viby's any more.
   app.openGate("test");
-  await app.terminal(codex.ptyId).waitForText("The tests pass.");
+  await app.terminal(codex).waitForText("The tests pass.");
   await app.waitFor(async () => (await sessionOf(app, "codex"))?.working === false, { what: "Codex to be quiet", timeoutMs: 20_000 });
   expect(wakes(app)).toBe(1);
   expect(given(app, "codex")).toHaveLength(2);
   expect(given(app, "claude")).toEqual([{ how: "idle", text: "Put the site online." }]);
-  expect(await app.terminal(claude.ptyId).read()).toContain("Do you want to proceed?");
+  expect(await app.terminal(claude).read()).toContain("Do you want to proceed?");
   expect(app.pageErrors).toEqual([]);
 }, 180_000);
 
@@ -157,13 +170,13 @@ test("a watch goes on after a restart: its CLIs open again by themselves, and Vi
   });
   const claude = await start(app, "claude");
   const codex = await start(app, "codex", "Ctrl+Shift+D");
-  await app.call("pty.send", claude.ptyId, "Check the search page.");
-  await app.call("pty.send", codex.ptyId, "Build the search page.");
+  await app.call("pty.send", claude, "Check the search page.");
+  await app.call("pty.send", codex, "Build the search page.");
   await app.waitForGate("lint");
   await app.waitForGate("build");
-  for (const { runId } of [claude, codex]) {
-    await app.waitFor(async () => (await app.call<{ run: { resumeArgs?: string[] } }>("runs.get", runId)).run.resumeArgs?.length, { what: "VibeForge to know the CLI's session", timeoutMs: 20_000 });
-  }
+  await known(app, "claude");
+  await known(app, "codex");
+  await app.go("Viby");
   await openForm(app);
   await app.type(GOAL);
   await startWatch(app);
@@ -189,7 +202,7 @@ test("a watch goes on after a restart: its CLIs open again by themselves, and Vi
   expect(app.pageErrors).toEqual([]);
 }, 180_000);
 
-test("Viby's bar has the watch too: a question it leaves to the person is a click away, and the message box stays in reach", async () => {
+test("a watch from Viby's bar: a question it leaves to the person is a click away there, and the message box stays in reach", async () => {
   const question = "Which of the two designs do we keep?";
   const app = await launch({
     claude: {
@@ -200,23 +213,26 @@ test("Viby's bar has the watch too: a question it leaves to the person is a clic
   });
   const claude = await start(app, "claude");
   const codex = await start(app, "codex", "Ctrl+Shift+D");
-  await openForm(app);
+  await app.go("Home");
+  await app.key("Ctrl+Shift+O");
+  await app.waitFor(`Boolean(document.querySelector(".orch-bar"))`, { what: "Viby's bar" });
+  // Escape leaves the form, and not the bar under it.
+  await openForm(app, ".orch-bar");
+  await leaveForm(app);
+  await openForm(app, ".orch-bar");
   await app.type(GOAL);
   await startWatch(app);
-  await app.call("pty.send", claude.ptyId, "Put the site online.");
+  await app.call("pty.send", claude, "Put the site online.");
   await waits(app, "1 waits for you");
 
   // Until Viby has thought about the question, its card says who sees to it.
-  await app.call("pty.send", codex.ptyId, "Build the search page.");
+  await app.call("pty.send", codex, "Build the search page.");
   await app.waitFor(async () => (await app.text(".orch-crew")).includes("Viby is on watch and sees to this."), { what: "the card to say that Viby sees to it" });
   await waits(app, "2 wait for you");
   expect(await app.text(".orch-crew")).not.toContain("Viby is on watch");
   // The question's card and what the watch says of it count once.
   expect(await app.eval(`[...document.querySelectorAll("nav.rail .rail-btn:has(.rail-eye) .rail-badge")].map((badge) => badge.textContent)`)).toEqual(["2", "2"]);
 
-  await app.go("Home");
-  await app.key("Ctrl+Shift+O");
-  await app.waitFor(`Boolean(document.querySelector(".orch-bar .watch-head"))`, { what: "the strip in the bar" });
   await app.eval(`document.querySelector(".orch-bar .watch-head").focus()`);
   await app.key("Enter");
   await app.waitFor(`Boolean(document.querySelector(".orch-bar .watch-details"))`, { what: "the strip to open" });
