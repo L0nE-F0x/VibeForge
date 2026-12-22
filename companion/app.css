@@ -104,6 +104,7 @@ html.large .home-kind { font-size: 20px; }
 html.large .small { font-size: 14px; }
 html.large .screen { font-size: 14px; }
 html.large .sheet-bar h2 { font-size: 20px; }
+html.large .orch-watch { font-size: 15px; }
 html.large input, html.large textarea, html.large select { font-size: 18px; }
 
 button, input, textarea, select { font: inherit; color: inherit; }
@@ -830,9 +831,13 @@ html.keyboard textarea { min-height: 44px; max-height: 6.5em; }
 .orch-top-actions { display: flex; align-items: center; gap: 0; flex: none; }
 
 .orch-watch { flex: none; margin-bottom: 6px; padding: 6px 6px 6px 12px; font-size: 13px; }
-.orch-watch ul { max-height: 24vh; overflow-y: auto; margin: 6px 0 4px; padding-left: 16px; color: var(--amber); }
+.orch-watch ul { max-height: 16vh; overflow-y: auto; margin: 6px 0 4px; padding: 0 6px 0 1.25em; }
 .orch-watch ul:empty { display: none; }
 .orch-watch li { overflow-wrap: anywhere; }
+.orch-watch li::marker { color: var(--amber); }
+/* A phone on its side, or with its keyboard up, has no room for it. */
+html.keyboard .orch-watch { display: none; }
+@media (max-height: 480px) { .orch-watch { display: none; } }
 
 .orch-running-open {
   display: flex;

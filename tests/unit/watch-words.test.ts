@@ -22,7 +22,8 @@ const ENDS = Object.keys({ time: 0, stopped: 0, lockdown: 0, gone: 0 } satisfies
 
 const HOUR = 60 * 60_000;
 const NOW = new Date(2026, 9, 2, 6, 0).getTime();
-const lines: WatchEntry[] = WHATS.flatMap((what) => (what === "wants" ? [] : [{ at: NOW, what }])).concat((["wants", "problem"] as const).flatMap((what) => ASKS.map((ask) => ({ at: NOW, what, ask }))));
+/** Every line there can be. What waits for the person, and what failed, have one for each thing it can be; Viby can also fail to be woken at all. */
+const lines: WatchEntry[] = [{ at: NOW, what: "problem" }, ...WHATS.flatMap((what): WatchEntry[] => (what === "wants" || what === "problem" ? ASKS.map((ask) => ({ at: NOW, what, ask })) : [{ at: NOW, what }]))];
 
 async function wordsIn(language: string): Promise<WatchWords> {
   const text = new MainText();
