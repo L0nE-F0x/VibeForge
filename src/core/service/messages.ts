@@ -465,7 +465,7 @@ export class MessageDesk {
       dropped: (_why, how) => {
         if (how === "gone" && asks) this.notice(message, `${to.label} closed before the message went in.`);
         if (how === "person" && asks) this.notice(message, "A person took it back before it went in.");
-        if (given) for (const { id } of askedIn(message)) this.events.astray(id, "unsent");
+        if (given) this.astray(message, "unsent");
       },
     };
   }
@@ -482,10 +482,13 @@ export class MessageDesk {
 
   /** An answer that isn't its sender's to send again may not have arrived: whoever asked hears so, and may ask again. */
   private answerLost(answer: InboxMessage, how: string): void {
-    for (const question of this.inbox.answeredBy(answer.id)) {
-      this.notice(question, `${how} If you still need it, ask again.`);
-      this.events.astray(question.id, "unsure");
-    }
+    for (const question of this.inbox.answeredBy(answer.id)) this.notice(question, `${how} If you still need it, ask again.`);
+    this.astray(answer, "unsure");
+  }
+
+  /** The card of what this answers says what became of it. Not as VibeForge closes: an answer that waits goes in after the next start. */
+  private astray(answer: InboxMessage, how: "unsure" | "unsent"): void {
+    if (!this.inbox.isFrozen) for (const { id } of askedIn(answer)) this.events.astray(id, how);
   }
 
   /** What waits for the answer to a question nobody's command waits for: it comes as a message. */

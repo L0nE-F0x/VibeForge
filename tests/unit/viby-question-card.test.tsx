@@ -5,7 +5,7 @@ import { forgetDraft, seedDraft } from "../../src/ui/drafts.js";
 import { ConfirmProvider, NavProvider, ToastProvider } from "../../src/ui/state.js";
 import { OrchestratorView, THREAD_WINDOW_SIZE } from "../../src/ui/views/Orchestrator.js";
 import { fakeClis, type World } from "./fixtures/fake-clis.js";
-import { blocked, busy, DAY, HOUR, MINUTE, SECOND, talkOf, unseen, type Opened } from "./fixtures/message-clis.js";
+import { blocked, busy, DAY, got, HOUR, MINUTE, reopen, SECOND, talkOf, unseen, type Opened } from "./fixtures/message-clis.js";
 import { ask, crew, linked, turns } from "./fixtures/viby-clis.js";
 
 // The card of a CLI's question, as it is drawn. What happens as a person types, presses Enter or
@@ -149,6 +149,19 @@ describe("the card of a question whose answer got lost", () => {
     w.clock.pass(2 * DAY);
     await w.pass(SECOND);
     expect(card(w)).toContain(NEVER);
+  });
+
+  it("doesn't call an answer lost that waits for the next start as VibeForge closes", async () => {
+    const { w, one } = await answered();
+    w.ctx.svc.prepareShutdown();
+    await w.quit(one.pty);
+    await w.pass(2 * SECOND);
+    const next = await w.restart(HOUR);
+    expect(card(next)).toContain("|Which colour?|Your reply · Blue.|");
+    expect(card(next)).not.toContain("never went in");
+    const back = await reopen(next, one, "claude");
+    await next.pass(5 * SECOND);
+    expect(got(back, "Blue.")).toHaveLength(1);
   });
 
   it("says so when it was typed in and nothing shows that it arrived", async () => {
