@@ -83,6 +83,29 @@ describe("Stop", () => {
     expect(report(w)[0]).toContain("Nothing waits for you.");
   });
 
+  it("in the middle of a look: what that one sees isn't put down to the next watch", async () => {
+    const w = night();
+    const one = await open(w, "claude");
+    planner(w);
+    const warned: string[] = [];
+    w.ctx.host.logWarn = (text) => void warned.push(text);
+    let seen = () => {};
+    // The plan limits come last, and take a moment.
+    w.ctx.host.plans = () => new Promise((resolve) => (seen = () => resolve(null as never)));
+    watch(w, [one]);
+    await done(w, one);
+    const looking = desk(w).look();
+    await vi.waitFor(() => expect(looks).toHaveBeenCalled());
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    desk(w).stop();
+    watch(w, [one], { goal: "Only the tests." });
+    seen();
+    await looking;
+    expect(onWatch(w)?.log).toEqual([]);
+    expect(report(w)).toHaveLength(1);
+    expect(warned.filter((line) => line.startsWith("Watch"))).toEqual([]);
+  });
+
   it("while Viby thinks: its call is cut off, and whatever it answers after that does nothing", async () => {
     const w = night();
     const one = await open(w, "claude", { steps: ["npm test"] });
@@ -211,6 +234,32 @@ describe("a restart", () => {
     expect(onWatch(w)!.watched).toMatchObject([{ ptyId: one.pty }]);
     expect(wakes).toHaveLength(1);
     expect(woke(wakes[0])).toContain("VibeForge started again");
+  });
+
+  it("a CLI that ends because VibeForge closes hasn't closed: nobody looks at them any more, also not a look that is under way", async () => {
+    const w = night();
+    const one = await open(w, "claude");
+    planner(w);
+    watch(w, [one]);
+    await done(w, one);
+    await hours(w, 5 * MINUTE);
+    let seen = () => {};
+    const sight = WatchHands.prototype.sight;
+    looks.mockImplementationOnce(async function (this: WatchHands, watched) {
+      await new Promise<void>((resolve) => (seen = resolve));
+      return sight.call(this, watched);
+    });
+    const looking = desk(w).look();
+    w.ctx.svc.prepareShutdown("quit");
+    await w.ctx.exit(one.pty);
+    seen();
+    await looking;
+    looks.mockClear();
+    await desk(w).look();
+    expect(looks).not.toHaveBeenCalled();
+    expect(savedWatch(w)).toMatchObject({ watched: [{ runId: one.runId }] });
+    expect(savedWatch(w).watched[0].closed).toBeUndefined();
+    expect(savedWatch(w).log.map(({ what }: WatchEntry) => what)).not.toContain("closed");
   });
 
   it("between waking Viby and its answer: it is woken again, counted twice, and each step is done once", async () => {

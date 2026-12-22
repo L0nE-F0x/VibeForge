@@ -107,6 +107,38 @@ describe("a question from a CLI on the watch", () => {
     expect(told).toEqual({ watched: ["question | Which colour does the shop have?"], asked: [] });
   });
 
+  it("doesn't hide what else Viby has for the person about its CLI, nor does a prompt that waits there already", async () => {
+    const w = night();
+    const [one, other] = [await open(w, "claude", { steps: ["npm test"] }), await open(w, "codex")];
+    const person = (prompt: string) => ({ kind: "talk", action: "person", target: one.pty, prompt });
+    planner(w, ({ told }) => ({ steps: told.whatWokeYou[0].what === "asked you" ? [person("Left or right?"), person("Who pays for it?")] : [person("The page needs a name.")] }));
+    watch(w, [one, other]);
+    await hours(w, MINUTE);
+    await ask(w, one, "Left or right?");
+    await hours(w, MINUTE);
+    expect(needs(w)).toEqual(["person | Left or right?", "person | Who pays for it?"]);
+    w.type(one.pty, "Run the tests.\r");
+    await w.pass(5 * SECOND);
+    one.cli.show("approval");
+    await hours(w, 5 * MINUTE);
+    expect(needs(w)).toEqual(["person | Left or right?", "person | Who pays for it?", expect.stringMatching(/^prompt \| .*npm test/)]);
+    await busy(w, other);
+    await finish(w, other);
+    await hours(w, 5 * MINUTE);
+    expect(needs(w)).toContain("person | The page needs a name.");
+  });
+
+  it("has what Viby would answer and what it hands over besides, when it does both", async () => {
+    const w = night();
+    const one = await open(w, "claude");
+    planner(w, (wake) => ({ steps: asking(wake).flatMap(({ id }) => [{ kind: "talk", action: "answer", target: id, prompt: "Yes, push it." }, { kind: "talk", action: "person", target: one.pty, prompt: "Who pays for it?" }]) }));
+    watch(w, [one]);
+    await hours(w, MINUTE);
+    await ask(w, one, "Is the page good enough for the others?");
+    await hours(w, MINUTE);
+    expect(needs(w)).toEqual(["answer | Yes, push it.", "person | Who pays for it?"]);
+  });
+
   it("with what Viby would answer on its card, when that is the person's to say", async () => {
     for (const allowed of [[], ["push"]] as WatchExtra[][]) {
       const w = night();

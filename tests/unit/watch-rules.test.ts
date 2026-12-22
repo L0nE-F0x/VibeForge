@@ -305,6 +305,11 @@ describe("a watch from disk", () => {
     expect(read?.ended).toBeUndefined();
   });
 
+  it("has a CLI without a run as closed: nothing could find that one again", () => {
+    const read = readWatch({ ...watch(), watched: [{ runId: "", label: "Codex" }, { runId: "r1", label: "Claude Code", closed: true }, { runId: "r2", label: "Claude Code", closed: "no" }] }, T);
+    expect(read?.watched.map(({ closed }) => closed)).toEqual([true, true, undefined]);
+  });
+
   it("has only lines that there are words for", () => {
     const good = [{ at: T, what: "said", detail: "Done." }, { at: T, what: "wants", ask: "person", key: "k" }, { at: T, what: "problem", ask: "merge", why: "It conflicts." }, { at: T, what: "gap", since: T - HOUR }];
     const bad = [{ at: T, what: "exploded" }, { at: T, what: "wants", key: "k" }, { at: T, what: "wants", ask: "money", key: "k" }, { at: T, what: "told", name: { a: 1 } }, { at: T, what: "told", detail: ["x"] }, { at: T, what: "gap", since: "then" }];

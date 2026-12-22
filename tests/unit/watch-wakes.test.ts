@@ -419,6 +419,26 @@ describe("a watch that the person changes", () => {
     expect(onWatch(w)!.watched.map(({ ptyId }) => ptyId).sort()).toEqual([again.pty, two.pty].sort());
   });
 
+  it("keeps the CLIs on its list that have closed, and those that aren't open again yet", async () => {
+    let w = night();
+    const [one, two, three] = [await open(w, "claude"), await open(w, "codex"), await open(w, "agy")];
+    planner(w);
+    watch(w, [one, two, three]);
+    for (const cli of [one, two, three]) await turn(w, cli);
+    await w.quit(three.pty);
+    await hours(w, MINUTE);
+    w = await w.restart(MINUTE);
+    planner(w);
+    const back = await reopen(w, one, "claude");
+    await hours(w, MINUTE);
+    w.ctx.svc.orchestrator.changeWatch({ ptyIds: [back.pty] });
+    const state = () => Object.fromEntries(onWatch(w)!.watched.map(({ label, ptyId, closed }) => [label.split(" · ")[0], closed ? "closed" : ptyId]));
+    expect(state()).toEqual({ "Claude Code": back.pty, Codex: null, "Antigravity CLI": "closed" });
+    const late = await reopen(w, two, "codex");
+    await hours(w, MINUTE);
+    expect(state()).toMatchObject({ Codex: late.pty });
+  });
+
   it("is told at the foot of every message what its leave doesn't cover, as it is then", async () => {
     const w = night();
     const one = await open(w, "claude");
