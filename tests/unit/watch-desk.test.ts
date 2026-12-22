@@ -545,6 +545,26 @@ describe("the end of a watch", () => {
     expect(w.asked).toHaveLength(1);
   });
 
+  it.each<[string, Answer]>([
+    ["its steps", { say: "Too late", steps: [{ kind: "tell", target: "p1", prompt: "Go on." }] }],
+    ["that it failed", { why: "failed", detail: "Killed." }],
+  ])("comes with Stop also for a call whose answer (%s) comes once the next watch is on", async (_what, late) => {
+    const w = world();
+    let done: (answer: Answer) => void = () => {};
+    w.answer(() => new Promise<Answer>((resolve) => (done = resolve)));
+    const codex = w.cli("p1", "Codex", "finished");
+    w.start([codex]);
+    const passing = w.pass(MINUTE);
+    while (!w.asked.length) await new Promise((resolve) => setImmediate(resolve));
+    w.desk.stop();
+    w.start([codex], { goal: "The next one." });
+    done(late);
+    await passing;
+    expect(w.carried).toEqual([]);
+    expect(w.whats()).not.toContain("problem");
+    expect(w.whats()).not.toContain("said");
+  });
+
   /** Viby answers two questions, and is in the middle of the first when this is over. `done` ends that. */
   async function halfway() {
     const w = world();

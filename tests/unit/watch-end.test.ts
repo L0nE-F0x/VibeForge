@@ -6,7 +6,7 @@ import { watchFile } from "../../src/core/service/watch.js";
 import { watchTime } from "../../src/shared/watch-words.js";
 import type { WatchEntry } from "../../src/shared/watch.js";
 import { fakeClis, fakeClock, type World } from "./fixtures/fake-clis.js";
-import { finish, got, HOUR, MINUTE, open, reopen, SECOND, texts, type Opened } from "./fixtures/message-clis.js";
+import { finish, got, HOUR, MINUTE, open, reopen, saved, SECOND, tell, texts, type Opened } from "./fixtures/message-clis.js";
 import { hours, onWatch, planner, report, savedWatch, watch, type Wake } from "./fixtures/watch-clis.js";
 
 // How a watch ends and how it goes on, on the service itself: Stop and Emergency Lockdown at any
@@ -199,6 +199,7 @@ describe("Stop", () => {
     await w.pass(5 * SECOND);
     // Its approval is open: a message to it waits until that is answered.
     one.cli.show("approval");
+    await tell(w, other, one, "The port is 4100 now.");
     await done(w, other);
     await hours(w, 2 * MINUTE);
     expect(wakes.length).toBeGreaterThan(0);
@@ -211,6 +212,29 @@ describe("Stop", () => {
     await finish(w, one);
     await w.pass(MINUTE);
     expect(got(one, "write the docs")).toEqual([]);
+    // What the CLIs write to each other is theirs.
+    expect(report(w)[0]).not.toContain("4100");
+    expect(got(one, "The port is 4100 now.")).toHaveLength(1);
+  });
+
+  it("isn't kept from ending by what is in a CLI's box already, and can't be taken back", async () => {
+    const w = night();
+    const one = await open(w, "claude", { steps: ["npm test"] });
+    planner(w, () => ({ steps: [{ kind: "tell", target: one.pty, prompt: "Write the docs next." }] }));
+    watch(w, [one]);
+    await done(w, one);
+    // A prompt opens right after the words went into its box, before Enter.
+    const send = w.ctx.host.send.bind(w.ctx.host);
+    w.ctx.host.send = async (pty, text, enter) => {
+      w.type(one.pty, "Run the tests.\r");
+      await send(pty, text, enter);
+      one.cli.show("approval");
+    };
+    await hours(w, 2 * MINUTE);
+    expect(saved(w).map(({ text, state }) => [text, state])).toEqual([["Write the docs next.", "typing"]]);
+    desk(w).stop();
+    expect(onWatch(w)).toBeUndefined();
+    expect(report(w)).toHaveLength(1);
   });
 
   it("leaves an answer in line that Viby has given: its CLI has asked for it", async () => {

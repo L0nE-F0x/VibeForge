@@ -224,6 +224,13 @@ describe("a question from a CLI on the watch", () => {
     expect(wakes).toEqual([]);
     expect(needs(w)).toEqual([]);
     expect(told).toEqual({ watched: [], asked: ["Which port is free?"] });
+    // The watch goes on with its own, and has nothing to say about that one.
+    await busy(w, one);
+    await finish(w, one);
+    await hours(w, 2 * MINUTE);
+    expect(wakes).toHaveLength(1);
+    w.ctx.svc.orchestrator.watch.stop();
+    expect(report(w)[0]).not.toContain("Which port is free?");
   });
 });
 
