@@ -15,7 +15,7 @@ import { SoundsCard } from "../components/SoundsCard.js";
 import { StorageCard } from "../components/StorageCard.js";
 import { TalkCard } from "../components/TalkCard.js";
 import { ComputerUseCard } from "../components/ComputerUseCard.js";
-import { OrchestratorCard } from "../components/OrchestratorCard.js";
+import { OrchestratorCard, WatchCard } from "../components/OrchestratorCard.js";
 import { VibyWebCard } from "../components/VibyWebCard.js";
 import { LocalCard } from "../components/LocalCard.js";
 import { ThemeField } from "../components/ThemePicker.js";
@@ -363,6 +363,7 @@ export function SettingsView({ route }: { route: Extract<Route, { view: "setting
             <AudioLines size={13} /> {t("orch.title")}
           </div>
           <OrchestratorCard />
+          <WatchCard />
           <VibyWebCard />
 
           <div className="section-title" id="settings-local">

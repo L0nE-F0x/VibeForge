@@ -2,6 +2,7 @@ import { AudioLines, Mic, MicOff, PhoneOff, Square } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { CallState, OrchestratorActivity } from "../shared/api.js";
 import type { VibyMood } from "../shared/pixel.js";
+import type { WatchView } from "../shared/watch.js";
 import { call, on, useOrchestrator } from "./api.js";
 import { VibySprite } from "./components/Pixel.js";
 import { tipProps } from "./components/Tooltip.js";
@@ -12,6 +13,7 @@ import { useNav, useToast } from "./state.js";
 import { useShownText } from "./privacy.js";
 import { shortcutKeys } from "./shortcuts.js";
 import { useBarLayer } from "./voice.js";
+import { waiting, WatchEye, watchTip } from "./views/orchestrator/Watch.js";
 
 // A call with Viby (electron/call.ts): the microphone stays open and what is said goes to Viby
 // without waiting for Enter, so the call is started on purpose and shows for as long as it is on.
@@ -208,7 +210,7 @@ export function useCallControl(): (method: CallControl) => void {
  * press Call; in Viby's own tab (where the bar has nothing to add) it starts the call; on a call it
  * hangs up and shows how loud you are.
  */
-export function VibyRailButton({ inVibyTab, onOpen, position = "left" }: { inVibyTab: boolean; onOpen: () => void; position?: "left" | "top" }) {
+export function VibyRailButton({ inVibyTab, watch, onOpen, position = "left" }: { inVibyTab: boolean; watch?: WatchView; onOpen: () => void; position?: "left" | "top" }) {
   const t = useT();
   const current = useCall();
   const toggle = useCallToggle();
@@ -220,18 +222,23 @@ export function VibyRailButton({ inVibyTab, onOpen, position = "left" }: { inVib
   const opens = !current.on && !inVibyTab;
   const tip = current.on ? t("call.hangUpTip") : inVibyTab ? t("call.startTip") : t("viby.railTip");
   const kbd = shortcutKeys(opens ? "app.orchestrator" : "app.call");
+  const needs = watch ? waiting(watch.needs) : 0;
+  const onWatch = watch && watchTip(t, watch, needs);
   return (
     <button
       type="button"
       className={`rail-btn viby-btn${current.on ? " on" : ""}`}
       aria-pressed={current.on}
       aria-label={current.on ? t("call.hangUp") : inVibyTab ? t("call.start") : t("viby.railTip")}
-      {...tipProps(tip, { kbd, side: position === "top" ? "bottom" : "right" })}
+      aria-description={onWatch}
+      {...tipProps([tip, onWatch].filter(Boolean).join(" · "), { kbd, side: position === "top" ? "bottom" : "right" })}
       onClick={opens ? onOpen : toggle}
     >
       <LiveVibySprite mood={callMood(current)} size={19} active={current.on} />
       <span>{current.on ? t("call.railOn") : opens ? t("viby.rail") : t("phone.call.start")}</span>
       {current.on && <RailCallMeter phase={current.phase} />}
+      <WatchEye watch={watch} />
+      {needs > 0 && <span className="rail-badge">{needs}</span>}
     </button>
   );
 }

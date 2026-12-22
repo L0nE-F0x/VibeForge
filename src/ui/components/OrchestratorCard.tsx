@@ -2,13 +2,14 @@ import { useEffect, useRef, useState } from "react";
 import { usePlannerModels } from "../planner-models.js";
 import { effortForModel, plannerEfforts } from "../../shared/launch-options.js";
 import { LOCAL_ENGINE_ID, isLocalConfigured, shortLocalModel, vibyLocalModel, vibyPlanner, vibyPlannerPatch } from "../../shared/local.js";
-import { plannerChoices, RISK_POLICY_GROUPS } from "../../shared/orchestrator.js";
+import { brainKind, plannerChoices, RISK_POLICY_GROUPS } from "../../shared/orchestrator.js";
+import { normalizeWatchSettings, WATCH_PER_HOUR_RANGE, type WatchSettings } from "../../shared/watch.js";
 import { call, useEngines, useOrchestrator, useSettings } from "../api.js";
-import { type Key, useT } from "../i18n/index.js";
+import { type Key, type Translator, useT } from "../i18n/index.js";
 import { maskPath, usePrivacy } from "../privacy.js";
 import { useAction } from "../state.js";
 import { useStepUp } from "../step-up.js";
-import type { OrchestratorSettings, Settings, SettingsPatch } from "../../shared/api.js";
+import type { Engine, OrchestratorSettings, Settings, SettingsPatch } from "../../shared/api.js";
 import { isAntigravity } from "../../shared/antigravity.js";
 import { AntigravityPlannerNotice, useAntigravityPlannerCheck } from "./AntigravityNote.js";
 import { Field, Input, Notice, Segmented, Select, Toggle, type FieldControl } from "./ui.js";
@@ -34,11 +35,7 @@ function PlannerSettings({ settings }: { settings: Settings }) {
   const current = settings.orchestrator;
   const local = settings.local;
   const localReady = Boolean(local.enabled && isLocalConfigured(local));
-  // One row per CLI: model and effort have their own fields (plannerChoices).
-  const planners = plannerChoices(engines, current.engine).map((engine) => (engine.id === LOCAL_ENGINE_ID ? { ...engine, available: localReady } : engine));
-  if (local.enabled && !planners.some((engine) => engine.id === LOCAL_ENGINE_ID)) {
-    planners.push({ id: LOCAL_ENGINE_ID, label: t("local.title"), bin: LOCAL_ENGINE_ID, args: [], available: localReady, path: null, local: true });
-  }
+  const planners = plannerRows(t, settings, engines, current.engine);
   // What Viby plans with right now: Local when Local mode sends it there, else the planner picked
   // here (until one is picked, the first on this machine).
   const engineId = vibyPlanner({ local, localReady, picked: current.engine, engines: planners }) || current.engine;
@@ -66,11 +63,7 @@ function PlannerSettings({ settings }: { settings: Settings }) {
           <Select value={engineId} onChange={(event) => void pickPlanner(event.target.value)}>
             {!planners.some((engine) => engine.id === engineId) && <option value={engineId}>{engineId}</option>}
             {planners.map((engine) => (
-              <option key={engine.id} value={engine.id} disabled={!engine.available && engine.id !== engineId}>
-                {engine.id === LOCAL_ENGINE_ID ? t("local.title") : engine.label}
-                {engine.available ? "" : ` ${engine.id === LOCAL_ENGINE_ID ? t("local.notReadyShort") : t("common.notOnPath")}`}
-                {isAntigravity(engine) ? ` ${t("agy.notAdvised")}` : ""}
-              </option>
+              <PlannerOption key={engine.id} engine={engine} picked={engineId} />
             ))}
           </Select>
         </Field>
@@ -92,15 +85,7 @@ function PlannerSettings({ settings }: { settings: Settings }) {
           />
         </Field>
         <Field label={t("orch.effort")} hint={t("orch.effortHint")}>
-          <Select value={currentEffort} disabled={!levels.length && !currentEffort} onChange={(event) => saveOrchestrator({ ...current, engine: engineId, effort: event.target.value })}>
-            <option value="">{t("orch.effortLowDefault")}</option>
-            {currentEffort && !levels.includes(currentEffort) && <option value={currentEffort}>{currentEffort}</option>}
-            {levels.map((level) => (
-              <option key={level} value={level}>
-                {t("orch.effortIs", { effort: level })}
-              </option>
-            ))}
-          </Select>
+          <EffortPick value={currentEffort} levels={levels} onChange={(effort) => saveOrchestrator({ ...current, engine: engineId, effort })} />
         </Field>
         <Field label={t("orch.modeLabel")} hint={modeHint}>
           <Segmented
@@ -183,6 +168,110 @@ function PlannerSettings({ settings }: { settings: Settings }) {
     </div>
   );
 }
+
+/** Settings → Viby → On watch: what thinks while Viby keeps watch over CLIs, and how often it is woken for that. */
+export function WatchCard() {
+  const settings = useSettings().data;
+  return settings ? <WatchFields settings={settings} /> : null;
+}
+
+/** The planners that can be held to looking only, which a watch asks for (canSeal in the core), and the local model. */
+const KEEPS_WATCH: ReadonlySet<string | null> = new Set(["claude", "codex", "local"]);
+const WAKES = Array.from({ length: WATCH_PER_HOUR_RANGE.max - WATCH_PER_HOUR_RANGE.min + 1 }, (_, index) => WATCH_PER_HOUR_RANGE.min + index);
+
+function WatchFields({ settings }: { settings: Settings }) {
+  const t = useT();
+  const engines = useEngines().data ?? [];
+  const watch = normalizeWatchSettings(settings.orchestrator.watch);
+  const [save] = useAction(async (patch: Partial<WatchSettings>) => call("settings.save", { orchestrator: { ...settings.orchestrator, watch: { ...watch, ...patch } } }), t("settings.saveFailed"));
+  const [opened, setOpened] = useState("");
+  const choices = plannerRows(t, settings, engines, watch.engine).filter((engine) => KEEPS_WATCH.has(brainKind(engine)));
+  const picked = choices.find((engine) => engine.id === watch.engine);
+  const { models, loading } = usePlannerModels(picked, opened === watch.engine);
+  return (
+    <div className="card vstack" style={{ gap: 14 }}>
+      <div className="vstack" style={{ gap: 4 }}>
+        <h3>{t("settings.watch.title")}</h3>
+        <span className="faint small">{t("settings.watch.intro", { button: t("watch.ui.keep") })}</span>
+      </div>
+      <div className="form-grid">
+        <Field label={t("settings.watch.engine")} hint={t("settings.watch.engineHint")}>
+          <Select value={watch.engine} onChange={(event) => void save({ engine: event.target.value, model: "", effort: "" })}>
+            <option value="">{t("settings.watch.same")}</option>
+            {watch.engine && !picked && <option value={watch.engine}>{watch.engine}</option>}
+            {choices.map((engine) => (
+              <PlannerOption key={engine.id} engine={engine} picked={watch.engine} />
+            ))}
+          </Select>
+        </Field>
+        {/* The local model is the one its server has (Settings → Local AI). */}
+        {picked && picked.id !== LOCAL_ENGINE_ID && (
+          <>
+            <Field label={t("orch.model")} hint={t("settings.watch.modelHint")}>
+              <ModelPick
+                key={picked.id}
+                listed={models.map((item) => item.id)}
+                loading={loading}
+                load={() => setOpened(picked.id)}
+                value={watch.model}
+                onChange={(model) => void save({ model, effort: effortForModel(picked, model, watch.effort, models) })}
+              />
+            </Field>
+            <Field label={t("orch.effort")} hint={t("settings.watch.effortHint")}>
+              <EffortPick value={watch.effort} levels={plannerEfforts(picked, watch.model, models)} onChange={(effort) => void save({ effort })} />
+            </Field>
+          </>
+        )}
+        <Field label={t("settings.watch.perHour")} hint={t("settings.watch.perHourHint")}>
+          <Select value={watch.perHour} onChange={(event) => void save({ perHour: Number(event.target.value) })}>
+            {WAKES.map((count) => (
+              <option key={count} value={count}>
+                {count}
+              </option>
+            ))}
+          </Select>
+        </Field>
+      </div>
+    </div>
+  );
+}
+
+/** One row per CLI that can plan (model and effort have their own fields: plannerChoices), and the local model where there is one. */
+function plannerRows(t: Translator, { local }: Settings, engines: readonly Engine[], picked: string): Engine[] {
+  const available = Boolean(local.enabled && isLocalConfigured(local));
+  const rows = plannerChoices(engines, picked).map((engine) => (engine.id === LOCAL_ENGINE_ID ? { ...engine, available } : engine));
+  if (local.enabled && !rows.some((engine) => engine.id === LOCAL_ENGINE_ID)) {
+    rows.push({ id: LOCAL_ENGINE_ID, label: t("local.title"), bin: LOCAL_ENGINE_ID, args: [], available, path: null, local: true });
+  }
+  return rows;
+}
+
+function PlannerOption({ engine, picked }: { engine: Engine; picked: string }) {
+  const t = useT();
+  return (
+    <option value={engine.id} disabled={!engine.available && engine.id !== picked}>
+      {engine.id === LOCAL_ENGINE_ID ? t("local.title") : engine.label}
+      {engine.available ? "" : ` ${engine.id === LOCAL_ENGINE_ID ? t("local.notReadyShort") : t("common.notOnPath")}`}
+      {isAntigravity(engine) ? ` ${t("agy.notAdvised")}` : ""}
+    </option>
+  );
+}
+
+function EffortPick({ value, levels, onChange, id }: { value: string; levels: readonly string[]; onChange: (effort: string) => void; id?: string }) {
+  const t = useT();
+  return (
+    <Select id={id} value={value} disabled={!levels.length && !value} onChange={(event) => onChange(event.target.value)}>
+      <option value="">{t("orch.effortLowDefault")}</option>
+      {value && !levels.includes(value) && <option value={value}>{value}</option>}
+      {levels.map((level) => (
+        <option key={level} value={level}>
+          {t("orch.effortIs", { effort: level })}
+        </option>
+      ))}
+    </Select>
+  );
+}
+(EffortPick as FieldControl).fieldName = "id";
 
 /** A folder typed in (~ allowed), saved once the field is left. */
 function FolderInput({ value, placeholder, readOnly, onChange }: { value: string; placeholder: string; readOnly?: boolean; onChange: (folder: string) => void }) {
