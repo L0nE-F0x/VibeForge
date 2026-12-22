@@ -259,7 +259,7 @@ describe("what a CLI is doing", () => {
       if (busy === "after") svc.onPtyActivity(ptyId, true);
       await pass(10 * SECOND);
       svc.onPtyActivity(ptyId, false);
-      return svc.messages.doing(ptyId)?.doing;
+      return svc.liveForView().find((session) => session.ptyId === ptyId)?.doing?.doing;
     }
 
     it.each(["before", "after"] as const)("is ready when it only started (busy %s it is known)", async (busy) => {

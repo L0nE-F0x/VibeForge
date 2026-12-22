@@ -324,13 +324,16 @@ export function renameSavedThread(threadsDir: string, id: string, title: string,
   return false;
 }
 
-/** Saves the conversation that `change` makes a change to a turn of; it says whether it did. */
+/** Saves the conversation that `change` makes a change to a turn of. `change` says whether it did. */
 export function changeSavedTurn(threadsDir: string, change: (turn: OrchestratorTurn) => boolean): void {
   const files = fs.existsSync(threadsDir) ? fs.readdirSync(threadsDir).filter((name) => name.endsWith(".json")) : [];
   for (const name of files) {
     const file = path.join(threadsDir, name);
     const saved = readJson<Partial<SavedConversation> | null>(file, null);
-    if (Array.isArray(saved?.turns) && saved.turns.some(change)) return writeJson(file, saved);
+    if (Array.isArray(saved?.turns) && saved.turns.some(change)) {
+      writeJson(file, saved);
+      return;
+    }
   }
 }
 
