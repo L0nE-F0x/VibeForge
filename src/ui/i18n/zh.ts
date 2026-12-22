@@ -238,7 +238,7 @@ export const zh: Catalog = {
   "whichOne.tasks": "审阅任务的最新结果，选择要应用的文件",
   "whichOne.routines": "安排智能体的工作、查看上次运行结果或暂停计划",
   "whichOne.agents": "配置带有说明、记忆、技能和允许文件夹的队友，然后点击在 Code 中打开",
-  "whichOne.maestro": "说出或输入要启动、创建或修改什么，让它替你办好",
+  "whichOne.maestro": "说出或输入要启动、创建、修改或值守什么，让它替你办好",
   "whichOne.remind": "在截止时间临近或指定时刻收到提醒",
   "whichOne.call": "不用动手，直接说出来商量：先点 **吩咐**，再点 **呼叫 Viby**（`Ctrl`+`Shift`+`L`）",
   "whichOne.together": "一个 CLI 询问另一个，或把任务交给智能体：vibeforge tell、vibeforge task",

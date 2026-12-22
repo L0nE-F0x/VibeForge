@@ -1,16 +1,20 @@
 # To do
 
-What's next. What shipped is in `CHANGELOG.md` (4.3.0, 2026-12-22, is the latest release), and what has been verified, and how, is in `status.md`.
+What's next. What shipped is in `CHANGELOG.md` (4.4.0, 2026-12-22, is the latest release), and what has been verified, and how, is in `status.md`.
 
 ## Next: Viby and several CLIs at once
 
-The plan is in [viby-orchestration.md](viby-orchestration.md). Parts 1 and 2 shipped in 4.3.0.
+The plan is in [viby-orchestration.md](viby-orchestration.md). Parts 1 and 2 shipped in 4.3.0, parts 3 to 6 in 4.4.0.
 
-- [x] Questions to Viby that stay open until they are answered, also over a restart (unreleased).
-- [x] Who waits on whom, in Viby's live state, `vibeforge who` and on the pane (unreleased).
-- [x] Viby on watch, from the window and the phone page (unreleased).
-- [x] Viby's own controls for all of this: start, change or stop a watch by asking, message several CLIs at once, change or take back a waiting message (unreleased).
+- [ ] The answer at the end of a turn from a CLI in a shell that has moved to another folder meanwhile: its log is looked for in the new folder, so whoever asked isn't given it.
 - [ ] Messages during a turn for Copilot CLI, OpenCode, Kimi Code and Grok Build, once tried.
+
+## Shipped in 4.4.0
+
+- [x] Questions to Viby that stay open until they are answered, also over a restart.
+- [x] Who waits on whom, in Viby's live state, `vibeforge who` and on the pane.
+- [x] Viby on watch, from the window and the phone page.
+- [x] Viby's own controls for all of this: start, change or stop a watch by asking, message several CLIs at once, change or take back a waiting message.
 
 ## Shipped in 4.3.0
 

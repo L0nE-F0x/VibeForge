@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <img src="site/assets/app-home.webp" alt="Home with Resume atlas-docs, one live Ember session in northwind, four results under Needs review, and upcoming routines, with all eleven views including Browser in the rail." width="100%">
+  <img src="site/assets/app-home.webp" alt="Home with Resume northwind, one live Ember session, four results under Needs review with Exit 1 on Audit links, and upcoming routines." width="100%">
 </p>
 
 ---
@@ -75,7 +75,7 @@ What you want, and where to do it. **Help → Tour of every view** shows the sam
 | Review the latest task result and choose files to apply | **Home** · **Tasks** |
 | Schedule an agent’s work, check its last run or pause it | **Routines** |
 | Define a teammate with a brief, memory, skills and allowed folders, then click Open in Code | **Agents** · **Skills** |
-| Say or type what to start, make or change, and have it done | **Viby**, or <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>O</kbd> from any view |
+| Say or type what to start, make, change or [keep watch](#keep-watch) over, and have it done | **Viby**, or <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>O</kbd> from any view |
 | Be told when a deadline is close, or at a time you pick | **Viby**: *"let me know two hours before"* ([how](#reminders)) |
 | Talk it through out loud, hands-free: **Ask**, then **Call Viby** (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd>) | **Viby** answers aloud and listens again until you hang up ([how](#voice)) |
 | One CLI asking another, or handing an agent a task: `vibeforge tell`, `vibeforge task` | **Settings → Agents together**, which can also make one CLI [the lead](#agents-together) |
@@ -135,9 +135,9 @@ Fold a list with the button at its top right and each item keeps two or three le
 - Under **Needs review**, choose the latest result of a task in Review to open the task, read the reply and inspect the files. Its history button opens that exact run. Older results and runs without a matching task open in **Runs**. Reading a result clears its unread mark. Applying files and marking a task done are separate actions.
 - In **Routines**, choose **Run now** or **Pause** on a row. Select the name to check the agent, prompt, next times and recent runs. **Last run** opens its saved record. If there’s a separate copy, check its branch and target before applying. In a narrow window the details open beneath the selected row. Use **Select** to pause, turn on or delete several routines.
 
-![Seven schedules, each with its agent's picture, last result, next run and Run now and Pause buttons. Build a release draft shows its Own copy badge, schedule, recent run and prompt.](site/assets/app-routines.webp)
+![Seven schedules, each with its agent's picture, last result, next run and Run now and Pause buttons. Build a release draft shows its schedule, its separate copy with Apply to atlas-docs and Discard copy, its recent run and prompt.](site/assets/app-routines.webp)
 
-![Runs with a Failed badge on Arden · Audit links. Overview shows the two broken links from the end of the transcript and no file changes.](site/assets/app-runs.webp)
+![Runs with an Exit 1 badge on Arden · Audit links. Overview shows the two broken links from the end of the transcript and no file changes.](site/assets/app-runs.webp)
 
 ## Works with
 
@@ -206,7 +206,7 @@ In Code, the send button on a terminal's title bar does the same by hand: **Send
 
 In **Code**, open one workspace. Hold <kbd>Ctrl</kbd> and click up to three more in the list or collapsed strip. Two sit side by side. A third takes the bottom row. A fourth splits that row into two. The numbers in the list match the workspace headers, and **4/4** means the grid is full.
 
-<img src="site/assets/app-grid.webp" alt="Code with four numbered workspaces in a full-width 2×2 grid. Claude Code, Codex and Grok Build work on the API, interface, tests and docs for a weather forecast." width="100%">
+<img src="site/assets/app-grid.webp" alt="Code showing four numbered workspaces in a full-width 2×2 grid. Claude Code waits for Codex in another workspace, while Antigravity CLI writes wind tests and a second Claude Code works on the docs." width="100%">
 
 - **Several branches of the same project** can share the grid. Use **Open another branch** in the workspace menu to give each branch its own folder. You can also choose **Open side by side** from the menu or pick two to four workspaces with **Select** and click **Side by side**.
 - Drag either divider to resize. Double-click to even it out. The toolbar button beside the count switches between the grid and one row. Click a terminal to type in it, or cycle through panes with <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>[</kbd> and <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>]</kbd>.
@@ -216,7 +216,7 @@ In **Code**, open one workspace. Hold <kbd>Ctrl</kbd> and click up to three more
 ### ZERG MODE
 
 <p align="center">
-  <img src="site/assets/app-zerg.webp" alt="VibeForge's Code in ZERG MODE: Claude Code in the top left of its pane surrounded by four sub-agent panels (Query Audit, Cache Check, Client Trace and finished Test Gaps) beside the Files and Browser dock." width="100%">
+  <img src="site/assets/app-zerg.webp" alt="VibeForge Code view in ZERG MODE: Claude Code in the top left of its pane surrounded by four sub-agent panels (Query Audit, Cache Check, Client Trace and finished Test Gaps) beside the Files and Browser dock." width="100%">
 </p>
 
 Some CLIs can start sub-agents of their own: tell one to, or [ask Viby](#viby) to start it as a swarm. With **Settings → Appearance → ZERG MODE** on (it starts off), you see each of them work: the CLI's terminal pulls into the top left of its pane and a panel deploys for every sub-agent, with its name, its task, the time, and what it is reading, running, saying and thinking. Click a panel's corner to enlarge it (<kbd>Esc</kbd> puts it back), or the count in the pane's header to put them all away. They pull back by themselves once the last has finished.
@@ -408,6 +408,10 @@ Underneath it is [Syncthing](https://syncthing.net), which VibeForge carries, un
 - **The system keyring.** Where a keyring is running and unlocked (GNOME Keyring or KWallet; on Hyprland, Sway and other desktops Chromium doesn't know, VibeForge asks for it itself), the phone's pairing secret and the API key for Viby's web search service are sealed with it through Electron's `safeStorage`; without one they stay in a file only you can read, and Settings says which it is.
 
 ### Keep watch
+
+<p align="center">
+  <img src="site/assets/app-viby.webp" alt="Viby on watch until 11 PM over four CLIs, showing what should get done, that Claude Code waits for Codex, and that the wind tests pass. Asked to merge finished copies too, Viby waits for Go." width="100%">
+</p>
 
 Going to bed, or out for the afternoon? Choose **Keep watch** at the top of Viby, say what should get done, tick the CLIs, and pick until when: up to 48 hours. Viby then looks after them.
 

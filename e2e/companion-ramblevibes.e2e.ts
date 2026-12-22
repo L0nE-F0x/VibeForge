@@ -263,7 +263,7 @@ test("mobile companion 4-tab UI and RambleVibes offline-to-Viby-inbox workflow",
     await app.waitFor(() => phoneEval<boolean>(`document.body.innerText.includes("Reload app")`), { what: "Settings tab to render Reload app button" });
     const settingsText = await phoneEval<string>(`document.body.innerText`);
     expect(settingsText).toContain("Reload app");
-    expect(settingsText).toContain("v4.3.0");
+    expect(settingsText).toContain(`v${JSON.parse(fs.readFileSync("package.json", "utf8")).version}`);
 
     // Regression check: every scrollable panel stays bounded above the tab bar and actually scrolls vertically on compact phone screens.
     await app.main(`(globalThis.__e2ePhoneWin.setContentSize(360, 420), true)`);
@@ -477,6 +477,14 @@ test("mobile companion 4-tab UI and RambleVibes offline-to-Viby-inbox workflow",
   await app.key("Ctrl+A");
   await app.type("Add CSV export with date filters to atlas-app.");
   await app.waitFor(`(document.querySelector(".ramble-edit-area")?.value ?? "").includes("date filters")`, { what: "the typed edit in the prompt box" });
+  // The box fits itself to the shorter text, which moves Save: click once it stands still.
+  let top = -1;
+  const settled = async () => {
+    const before = top;
+    top = await app.eval<number>(`document.querySelector(".ramble-edit-area").getBoundingClientRect().bottom`);
+    return top === before;
+  };
+  await app.waitFor(settled, { what: "the prompt box to fit its text" });
   await app.click({ name: "Save", within: ".ramble-sheet" });
   await app.waitFor(`!document.querySelector(".ramble-edit-area") && document.querySelector(".ramble-sheet")?.innerText.includes("date filters")`, { what: "the edited prompt to persist" });
 
