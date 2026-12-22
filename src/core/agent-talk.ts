@@ -198,12 +198,15 @@ export function headOf(message: MessageWords, place = ""): string {
   return `[${place}${KIND_WORD[kind] ?? "Message"} ${id} from ${fromLabel}${about}${instead ? `, in place of ${instead}` : ""}${sent}]`;
 }
 
-/** Lines like VibeForge's own around a message: its first line, how to answer it, whose answer a command prints (scripts/talk.mjs), and what `vibeforge inbox` prints. */
+/** A line like VibeForge's own around a message: its first line, how to answer it, whose answer a command prints (scripts/talk.mjs), and what `vibeforge inbox` prints. */
 const LIKE_OURS =
-  /^([ \t]*)(?=\[(?:\d+ of \d+: |\d+ messages sent through |(?:Message|Question|Blocker|Answer|Task report|Notice|Review)\b[^\]\n]* from )|\((?:Waiting for your answer|To answer, run|To write back, run|No answer needed|[^()\n]{1,80} (?:is waiting for your answer|can't go on without this))|\d+ new messages?\b|You haven't answered yet:|Reply from the person in Viby\b|Advice from Viby\b)/gim;
+  /^(?:\[(?:\d+ of \d+: |\d+ messages sent through |(?:Message|Question|Blocker|Answer|Task report|Notice|Review)\b[^\]\n]* from )|\((?:Waiting for your answer|To answer, run|To write back, run|No answer needed|[^()\n]{1,80} (?:is waiting for your answer|can't go on without this))|\d+ new messages?\b|You haven't answered yet:|Reply from the person in Viby\b|Advice from Viby\b)/i;
+
+/** A line as it reads: wide letters are like any others, and what doesn't show isn't there. */
+const asRead = (line: string): string => line.normalize("NFKC").replace(/\p{DI}|[^\P{C}\t]/gu, "").replace(/[\s\u2800]+/g, " ").trim();
 
 /** What a CLI wrote, with "> " before each line that reads like one of VibeForge's, so nobody takes it for a message from someone else. */
-export const asSaid = (text: string): string => text.replace(LIKE_OURS, "$1> ");
+export const asSaid = (text: string): string => text.replace(/[^\n\r\u2028\u2029]+/g, (line) => (LIKE_OURS.test(asRead(line)) ? line.replace(/^[\s\p{C}\p{DI}\u2800]*/u, "$&> ") : line));
 
 /** What it says, under its first line. */
 export function bodyOf(message: MessageWords): string {

@@ -332,7 +332,8 @@ export class MessageDesk {
                     ? {
                         ...say("sent", answered.also ? `That turn read your ${answered.also.join(" and ")} too: no other answer to ${answered.also.length > 1 ? "those" : "that"} comes.` : ""),
                         ok: true,
-                        ...(answered.by ? { reply: answered.reply, by: answered.by } : { reply: answered.reply && asSaid(answered.reply) }),
+                        reply: answered.reply && asSaid(answered.reply),
+                        ...(answered.by ? { by: answered.by } : {}),
                         ...(answered.fromScreen ? { fromScreen: true } : {}),
                         ...(answered.endOfTurn ? { endOfTurn: true } : {}),
                       } as TellResult
@@ -608,7 +609,7 @@ export class MessageDesk {
       if (!answer || !inLine(answer)) continue;
       if (!take || !this.delivery.takeIn(ptyId, answer.id).length) return { id: question.id };
       this.inbox.flush();
-      return { id: question.id, by: isPerson(answer.from) ? "person" : "viby", reply: answer.text };
+      return { id: question.id, by: isPerson(answer.from) ? "person" : "viby", reply: asSaid(answer.text) };
     }
     return null;
   }
