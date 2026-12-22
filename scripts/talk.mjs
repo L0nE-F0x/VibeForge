@@ -342,7 +342,7 @@ try {
   }
   const answer = await ask({ op: "tell", ...auth, to: target, text, kind: flags.kind, re: flags.re, replace: flags.replace, wait: flags.wait, timeoutMs });
   if (!answer.ok) fail(answer.error ?? "VibeForge refused that.");
-  if (flags.replace !== undefined && !answer.id) {
+  if (flags.replace !== undefined && !answer.instead) {
     process.stderr.write("vibeforge: the VibeForge that runs is older than this command and doesn't know --replace, so your earlier message goes in too. It knows it once it is restarted.\n");
   }
   if (answer.reply) {

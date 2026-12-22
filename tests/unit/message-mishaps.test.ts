@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { personAnswers, saved, unseen } from "./fixtures/message-clis.js";
 import { got, hang, HOUR, idIn, idOf, KINDS, MINUTE, SECOND, settled, world, type MessageWorld, type Terminal } from "./fixtures/message-world.js";
 import { started, tempDir } from "./fixtures/service-harness.js";
 
@@ -681,6 +682,18 @@ describe("a question", () => {
     expect(asked()).toMatchObject({ timedOut: true, reply: null, note: expect.stringContaining("went quiet without answering this") });
   });
 
+  it("put to a CLI in a shell that has gone on in another folder gets the end of its turn, from the log where it began", async () => {
+    const { ctx, pass, cli, busy, finish, tell } = await world("claude", { shell: true, steps: 3, say: "The port is 4737." });
+    await busy();
+    const foreground = ctx.host.foreground!.bind(ctx.host);
+    const elsewhere = tempDir();
+    ctx.host.foreground = async (pty) => ({ ...(await foreground(pty)), ...(pty === cli.pty ? { cwd: elsewhere } : {}) });
+    const asked = settled(tell("Which port do we use?", { wait: true, timeoutMs: HOUR }));
+    await pass(3 * SECOND);
+    await finish();
+    expect(asked()).toMatchObject({ reply: "The port is 4737.", endOfTurn: true });
+  });
+
   it.each(["claude", "agy"] as const)("that got a turn of its own in %s has a plain answer", async (kind) => {
     const { pass, asker, busy, finish, tell } = await world(kind, { steps: 1, reply: (text) => (text.includes("Which port") ? { steps: 1, say: "The port is 4737." } : undefined) });
     await busy();
@@ -703,6 +716,96 @@ describe("a question", () => {
     await pass(6 * SECOND);
     expect(asker.cli.received).toHaveLength(1);
     expect(last(asker)).toContain("The port is 4737.");
+  });
+
+  it.each(["waits", "doesn't wait"])("that the person answers while it lies under an approval has that answer only (its command %s)", async (command) => {
+    const w = await world("codex", { steps: 12, say: "The API uses 3000." });
+    const { pass, asker, cli, busy, finish, tell, afterPaste } = w;
+    await busy();
+    afterPaste(() => cli.cli.show("approval"));
+    const wait = command === "waits";
+    const asked = settled(tell("Which port does the API use?", { wait, timeoutMs: HOUR }));
+    await pass(5 * SECOND);
+    await personAnswers(w, saved(w)[0].id, "4000.");
+    await pass(5 * SECOND);
+    cli.cli.show(null);
+    await finish();
+    await finish(asker);
+    if (wait) expect(asked()).toMatchObject({ ok: true, reply: "4000.", by: "person" });
+    expect(asker.cli.received.map((item) => item.text)).toEqual(wait ? [] : [expect.stringMatching(/ from the person to your message [\s\S]*\n4000\.$/)]);
+  });
+
+  it("that the person answers a moment after it was sent, before it goes in: the command that sent it ends", async () => {
+    const w = await world("claude");
+    const { svc, pass, asker, cli, finish, tell } = w;
+    void tell("The build is green.");
+    await pass(SECOND);
+    // Something has only just gone in there, so this one waits a moment and nobody is told yet.
+    const asked = settled(tell("Which port does the API use?"));
+    await svc.pumpMessages();
+    const { id } = saved(w).at(-1)!;
+    expect(asked()).toBeUndefined();
+    await personAnswers(w, id, "4000.");
+    expect(asked()).toMatchObject({ ok: true, id, delivered: "queued", note: "It is answered already, and the answer comes to you as a message." });
+    await finish();
+    expect(got(cli, "Which port")).toEqual([]);
+    expect(last(asker)).toContain('You asked: "Which port does the API use?"\n4000.');
+  });
+
+  it("that the person answers after its paste got lost isn't typed again", async () => {
+    const w = await world("codex", { steps: 12 });
+    const { ctx, pass, asker, cli, busy, finish, tell } = w;
+    await busy();
+    const send = ctx.host.send.bind(ctx.host);
+    let pastes = 0;
+    ctx.host.send = async (pty, text, enter) => {
+      if (pty === cli.pty && ++pastes === 1) return;
+      await send(pty, text, enter);
+    };
+    void tell("Which port does the API use?");
+    await pass(SECOND);
+    await personAnswers(w, saved(w)[0].id, "4000.");
+    await pass(10 * SECOND);
+    await finish();
+    expect(pastes).toBe(1);
+    expect(last(asker)).toContain('You asked: "Which port does the API use?"\n4000.');
+  });
+
+  it.each(["someone types there", "its CLI closes"])("that the person has answered stays that way, whatever becomes of it in the prompt: its asker hears no more when %s", async (then) => {
+    const w = await world("codex", { steps: 12 });
+    const { pass, quit, asker, cli, busy, finish, tell, afterPaste } = w;
+    await busy();
+    afterPaste(() => cli.cli.show("approval"));
+    void tell("Which port does the API use?");
+    await pass(5 * SECOND);
+    await personAnswers(w, saved(w)[0].id, "4000.");
+    await pass(5 * SECOND);
+    if (then === "its CLI closes") await quit(cli.pty);
+    else {
+      cli.cli.show(null);
+      w.type(cli.pty, "x");
+    }
+    await pass(MINUTE);
+    await finish(asker);
+    expect(asker.cli.received.map((item) => item.text)).toEqual([expect.stringContaining("4000.")]);
+  });
+
+  it("that the person answers proves nothing about another one in the same paste: whoever asked that hears that nothing shows it arrived", async () => {
+    const w = await world("codex", { steps: 12 });
+    const { pass, asker, cli, busy, between } = w;
+    const other = await w.add("claude");
+    await busy();
+    cli.cli.show("approval");
+    await pass(2 * SECOND);
+    void between(asker, cli, "Which port does the shop use?");
+    void between(other, cli, "Which database does the shop use?");
+    await pass(3 * SECOND);
+    unseen(w, cli);
+    cli.cli.show(null);
+    await pass(3 * SECOND);
+    await personAnswers(w, saved(w)[0].id, "4000.");
+    await pass(30 * SECOND);
+    expect(last(other)).toContain("It was typed into Codex, but nothing shows that it arrived.");
   });
 
   it("whose asker has closed isn't put to anybody", async () => {

@@ -605,13 +605,12 @@ export class Delivery {
     await Promise.all([...terminals].map((ptyId) => this.serve(ptyId, now)));
   }
 
-  /** Whether it may still go in as far as Settings are concerned. What Viby or the person answers isn't a message between CLIs, nor is what became of a question to Viby. */
+  /** Whether it may still go in as far as Settings are concerned. What Viby or the person answers isn't a message between CLIs, nor is what became of a question to Viby: its CLI hears that whatever is turned off. */
   private allowed({ kind, from, person, whole, re }: InboxMessage): boolean {
     if (person || whole || isPerson(from)) return true;
+    if (kind === "notice" && isViby(this.inbox.get(re?.id)?.to ?? null)) return true;
     const { agentTalk, security } = this.core.store.readSettings();
-    if (security.controlSocketPolicy !== "full") return false;
-    if (agentTalk.on || (from && !isCli(from))) return true;
-    return kind === "notice" && isViby(this.inbox.get(re?.id)?.to ?? null);
+    return security.controlSocketPolicy === "full" && (agentTalk.on || Boolean(from && !isCli(from)));
   }
 
   /** Why a message can't go any more: its CLI is gone, or the terminal runs another one (back at its shell and into a new one), a Stop, a question nobody has any more, or no messages between CLIs at all. One whose CLI is away may still go. */
@@ -992,7 +991,9 @@ export class Delivery {
   private putBack(item: Typing): void {
     const { toPty, entries, text, began } = item;
     this.typing.delete(toPty);
-    const left = entries.filter((entry) => entry.message.state !== "replaced");
+    // Viby or the person has answered it meanwhile: it isn't put to its CLI any more.
+    for (const { message } of entries) if (message.state === "typing" && message.settled) this.inbox.move(message, "withdrawn");
+    const left = entries.filter(({ message }) => message.state === "typing");
     const again = left.filter((entry) => !entry.lost && item.drawn >= READ_BY);
     const over = left.filter((entry) => !again.includes(entry));
     if (over.length) this.unsure(toPty, over, text, began);
@@ -1028,8 +1029,8 @@ export class Delivery {
     const { toPty, entries, kind } = sent;
     const session = this.core.live.get(toPty);
     const look = session ? await this.core.options.host.look?.(toPty).catch(() => null) : null;
-    // An answer of its own says so too, wherever its CLI keeps its log.
-    const answered = entries.some(({ message }) => message.settled?.how === "answer");
+    // An answer of its own says so too, wherever its CLI keeps its log. Viby's or the person's doesn't.
+    const answered = entries.some(({ message }) => this.inbox.get(message.settled?.by)?.from?.ptyId === toPty);
     const there = session ? answered || (await this.hasArrived(sent, session, look)) : false;
     // What its CLI only holds ends with that CLI: noted, so that after a restart its log is asked whether a turn got it.
     const log = session && there ? await this.logged(session, this.findOf(entries).log, sent.began) : undefined;

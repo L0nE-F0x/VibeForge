@@ -110,7 +110,9 @@ export class CrewChannel {
   /** By the question's message id. */
   private readonly work = new Map<string, Work>();
   /** The runs of the CLIs that Viby started or wrote to, the last ones only. */
-  private runs: string[];
+  private runs: string[] = [];
+  /** Their file is there and can't be read, so it isn't written over either. */
+  private unreadable = false;
   private closed = false;
 
   constructor(
@@ -118,7 +120,11 @@ export class CrewChannel {
     private readonly messages: MessageDesk,
     private readonly hooks: Hooks,
   ) {
-    this.runs = readRecords(this.runsFile, (id): id is string => typeof id === "string");
+    try {
+      this.runs = readRecords(this.runsFile, (id): id is string => typeof id === "string");
+    } catch {
+      this.unreadable = true;
+    }
   }
 
   private clean(raw: string): string | null {
@@ -156,7 +162,13 @@ export class CrewChannel {
     const runs = this.core.sessionRuns(session.runId);
     if (!runs.length || (linked ? this.runs.includes(runs[0]) : !runs.some((id) => this.runs.includes(id)))) return;
     this.runs = [...this.runs.filter((id) => !runs.includes(id)), ...(linked ? runs.slice(0, 1) : [])].slice(-KEEP_RUNS);
-    writeJson(this.runsFile, this.runs);
+    if (this.unreadable) return;
+    try {
+      writeJson(this.runsFile, this.runs);
+    } catch (error) {
+      // It is linked all the same, until VibeForge closes.
+      this.core.options.host.logWarn?.(`Which CLIs may write to Viby couldn't be saved: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
 
   /** A CLI that Viby had to do with before a restart is linked again once its session goes on, in another terminal. */
@@ -252,6 +264,7 @@ export class CrewChannel {
   /**
    * `vibeforge viby status|ask`. `more.hold` false: a question whose command doesn't wait for the
    * answer. When the wait runs out, or the command goes away, the question stays open.
+   * `more.instead`: an open question of the same CLI that this one takes the place of.
    */
   async receive(
     pty: string,
@@ -259,7 +272,7 @@ export class CrewChannel {
     raw: string,
     timeoutMs: number | undefined,
     gone: AbortSignal,
-    more: { hold?: boolean; blocker?: boolean } = {},
+    more: { hold?: boolean; blocker?: boolean; instead?: InboxMessage } = {},
   ): Promise<Result> {
     if (!this.on) return refuse(CLOSED);
     const link = this.links.get(pty) ?? this.relink(pty);
@@ -272,20 +285,30 @@ export class CrewChannel {
     this.keep(session, true);
     const text = this.clean(raw);
     if (!text) return refuse(UNFIT);
-    if (kind === "status") return this.report(link, session, text);
+    // The older one is let go of only once nothing refuses this one any more.
+    const { instead } = more;
+    const replace = () => instead && this.takeBack(instead, "You replaced this question.");
+    if (kind === "status") {
+      replace();
+      return this.report(link, session, text);
+    }
 
-    const open = this.messages.askedViby();
+    const open = this.messages.askedViby().filter((question) => question.id !== instead?.id);
     const mine = open.filter((question) => question.from?.ptyId === pty);
     // The same words again: it waits again for the question it has open, or takes the answer that is on its way.
     const again = mine.find((question) => question.text === text);
     const answered = again ? null : this.messages.answerOnItsWay(pty, text, more.hold !== false);
-    if (answered) return { ok: true, ...answered, ...(answered.reply ? {} : { timedOut: true, note: ON_ITS_WAY }) };
+    if (answered) {
+      replace();
+      return { ok: true, ...answered, ...(answered.reply ? {} : { timedOut: true, note: ON_ITS_WAY }) };
+    }
     const most = this.core.store.readSettings().agentTalk.maxMessages;
     if (!again && mine.length >= MOST_EACH) return refuse(`You have ${mine.length} questions open with Viby. Their answers come to you as messages. Take one back first: vibeforge inbox withdraw ${mine[0].id}`);
     if (!again && link.questions >= most + MOST_EACH) return refuse(`You have asked Viby ${link.questions} questions since a person last stepped in. Carry on without an answer to this one, or ask the person in your own terminal.`);
     if (!again && open.length >= MOST) return refuse("Viby has too many open questions. Try again later.");
     const question = again ?? this.messages.askViby(pty, more.blocker ? "blocker" : "question", text);
     if (!question) return refuse(CLOSED);
+    replace();
     if (!again) {
       link.latest = this.hooks.post(session, "question", text, { question: question.id }).id;
       this.consider(question, link);
@@ -324,10 +347,7 @@ export class CrewChannel {
     const old = replace === undefined ? null : this.messages.askedViby().findLast((question) => question.from?.ptyId === fromPty && (!replace || question.id === messageId(replace)));
     if (replace !== undefined && !old) return refuse(`You have no ${replace ? `question ${replace}` : "question"} open with Viby to replace. Send this one without --replace.`);
     const asks = wait || kind === "question" || kind === "blocker" || (!kind && asksSomething(text));
-    // Looked at before the older one is let go of: if this one can't go, that stays open.
-    if (old && !this.clean(text)) return refuse(UNFIT);
-    if (old) this.takeBack(old, "You replaced this question.");
-    const result = await this.receive(fromPty, asks ? "ask" : "status", text, timeoutMs, gone ?? new AbortController().signal, { hold: Boolean(wait), blocker: kind === "blocker" });
+    const result = await this.receive(fromPty, asks ? "ask" : "status", text, timeoutMs, gone ?? new AbortController().signal, { hold: Boolean(wait), blocker: kind === "blocker", ...(old ? { instead: old } : {}) });
     if (!result.ok) return result;
     const { id = "", reply = null, by, note } = result;
     return {
