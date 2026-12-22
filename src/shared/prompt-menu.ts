@@ -136,7 +136,7 @@ export function promptWords({ asks, options, at }: PromptMenu, most: number): st
 
 const YES = /^(?:yes|allow|approve|accept|proceed|continue|trust|run|confirm)\b/i;
 const NO = /^(?:no|exit|deny|reject|decline|cancel|don['’]t|do not|abort)\b/i;
-const TRUST = /\btrust\b.*\b(?:folder|director(?:y|ies)|workspace|project|repo(?:sitory)?|files|authors?)\b|\b(?:folder|directory|workspace|project)\b.*\btrust\b/i;
+const TRUST = /\btrust\b.*\b(?:folder|director(?:y|ies)|workspace|project|repo(?:sitory)?|files|authors?|hooks?)\b|\b(?:folder|directory|workspace|project|hooks?)\b.*\btrust\b/i;
 /** An answer that holds for more than this once, or that hands the approvals to somebody else. */
 const FOR_GOOD = /\b(?:always|don['’]t ask|do not ask|never ask|auto(?:matic(?:ally)?)?[ -]?(?:mode|accept|approve|run)|remember|persist|from now on|all (?:edits|commands|files|tools|future)|every ?time|(?:this|the|entire|whole) (?:session|conversation|project|chat)|bypass|yolo|full access)\b/i;
 
@@ -153,7 +153,7 @@ export function promptAnswer({ options }: PromptMenu, said: string): number {
   return -1;
 }
 
-/** Whether it asks to trust a folder, whose own settings and files may then run. */
+/** Whether it asks to trust a folder, whose own settings and files may then run, or hooks. */
 export function asksTrust({ asks, options }: PromptMenu): boolean {
   return [...asks, ...options.map(({ label }) => label)].some((line) => TRUST.test(line));
 }

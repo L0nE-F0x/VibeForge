@@ -310,6 +310,20 @@ describe("a prompt as it stands on the screen", () => {
     }
     expect(await answered("no", ["prompts"], cut)).toMatchObject({ given: ["No"], needs: [], problems: [] });
   });
+
+  it.each([
+    ["a folder", [across, " Do you trust the files in this folder?", " ~/work/shop", ""], ["Yes, proceed", "No, exit"]],
+    ["a folder whose settings run", [across, " Quick safety check: Is this a project you created or one you trust?", ""], ["Yes, I trust this folder", "No, exit"]],
+    ["a project", [across, "Do you trust the contents of this project?", ""], ["Yes, I trust this folder", "No, exit"]],
+    ["hooks", [across, "  Hooks need review", "  1 hook is new or changed.", "  Hooks can run outside the sandbox after you trust them.", "", ""], ["Review hooks", "Trust all and continue", "Continue without trusting (hooks won't run)"]],
+  ])("that asks to trust %s is the person's, a yes, a no and a number", async (_what, above, answers) => {
+    for (const prompt of ["yes", "trust", "1", "2"]) {
+      const { given, needs: left, problems } = await answered(prompt, ["prompts", "merge", "push", "discard", "start"], above, answers);
+      expect(given, prompt).toEqual([]);
+      expect(left, prompt).toHaveLength(1);
+      expect(problems, prompt).toEqual([]);
+    }
+  });
 });
 
 describe("copies", () => {

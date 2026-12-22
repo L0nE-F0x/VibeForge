@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { OrchestratorStep, PlanContext } from "../../shared/orchestrator.js";
-import { answersWithoutGo, keySequenceFor } from "../../shared/orchestrator-intel.js";
+import { keySequenceFor } from "../../shared/orchestrator-intel.js";
 import { asksTrust, promptText, saysNo } from "../../shared/prompt-menu.js";
 import { scrubSecrets } from "../../shared/secret-scrub.js";
 import { cutText } from "../../shared/text.js";
@@ -594,15 +594,15 @@ export class WatchDesk {
     this.save();
   }
 
-  /** What a key step would answer, and how. Ending a turn or a CLI is the person's, and so is trusting a folder whose own settings may then run. */
+  /** What a key step would answer, and how. Ending a turn or a CLI is the person's, and so is trust: it holds for good, and what is in the folder may then run. */
   private pressing({ target, prompt }: OrchestratorStep, sight: WatchSight): { asked: string; refuses: boolean; theirs: boolean } {
     const seen = sight.clis.find((cli) => cli.facts.id === target);
     const menu = seen?.asks?.menu;
     const sequence = keySequenceFor(prompt);
     const ends = !sequence || Boolean(sequence.interrupts) || sequence.data === "\x1b";
     const refuses = Boolean(menu && saysNo(menu, prompt));
-    // "No" to trust closes the CLI.
-    const trust = Boolean(menu && asksTrust(menu) && (refuses || !menu.asks.some((line) => answersWithoutGo(line))));
+    // Also the no: that closes the CLI.
+    const trust = Boolean(menu && asksTrust(menu));
     // All of it: what Viby was shown is cut, and a long command can end with what the person has to allow.
     return { asked: menu ? promptText(menu, Number.POSITIVE_INFINITY) : (seen?.facts.prompt ?? ""), refuses, theirs: ends || trust };
   }

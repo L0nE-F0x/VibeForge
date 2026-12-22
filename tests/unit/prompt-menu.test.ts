@@ -84,6 +84,23 @@ const question = [
   "  ↑/↓ to navigate · enter to select · esc to cancel",
 ];
 
+// Codex, when a hook is new to it, and its own menu for how much it may do.
+const hooks = ["", "  Hooks need review", "  1 hook is new or changed.", "  Hooks can run outside the sandbox after you trust them.", "", "", "› 1. Review hooks", "  2. Trust all and continue", "  3. Continue without trusting (hooks won't run)", "", "  enter confirm · esc skip"];
+const permissions = [
+  "",
+  "  Update Model Permissions",
+  "",
+  "",
+  "› 1. Ask for approval  Read and edit workspace files and run commands, with approval required for internet access or",
+  "                       edits outside the workspace",
+  "  2. Approve for me    Only ask for actions detected as potentially unsafe",
+  "  3. Full Access       Use with caution: Codex can edit files outside this workspace and access the internet without",
+  "                       approval",
+  "  4. Read Only         Read workspace files, with approval required for edits or internet access",
+  "",
+  "  enter select · esc back",
+];
+
 const read = (screen: string[]) => readPromptMenu(screen)!;
 /** The same prompt with another command in it. */
 const withCommand = (screen: string[], ...command: string[]) => {
@@ -181,13 +198,13 @@ describe("a question to trust something", () => {
   const claudes = ["", line, " Accessing workspace:", "", " ~/work/shop", "", " Quick safety check: Is this a project you created or one you trust? (Like your own code, or work from your team.)", "", " ❯ 1. Yes, I trust this folder", "   2. No, exit"];
   const codexs = ["", "  Trust this folder? Codex can read, edit, and run files here, and the project's own settings apply.", "", "› 1. Trust and continue", "  2. Exit"];
 
-  it("is one about a folder", () => {
-    for (const screen of [trust, claudes, codexs]) expect(asksTrust(read(screen)), screen.join("\n")).toBe(true);
+  it("is one about a folder, or about hooks that run from then on", () => {
+    for (const screen of [trust, claudes, codexs, hooks]) expect(asksTrust(read(screen)), screen.join("\n")).toBe(true);
     expect(asksTrust(read(["", " Do you trust the files in this folder?", "", " ❯ 1. Yes, proceed", "   2. No, exit"]))).toBe(true);
   });
 
   it("isn't an approval, or another question", () => {
-    for (const screen of [claude, codex, agy, question]) expect(asksTrust(read(screen))).toBe(false);
+    for (const screen of [claude, codex, agy, question, permissions]) expect(asksTrust(read(screen))).toBe(false);
   });
 });
 
