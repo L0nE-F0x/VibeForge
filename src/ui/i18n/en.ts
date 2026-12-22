@@ -2813,7 +2813,7 @@ export const en = {
   "watch.log.question": "{name} asked me: {detail}",
   "watch.log.late": "A message to {name} waited a long time: {detail}",
   "watch.log.limit": "{name} and {detail} reached the message limit.",
-  "watch.log.introduce": "{name} wrote to {detail} for the first time.",
+  "watch.log.introduce": "{name} asked to send {detail} its first message.",
   "watch.log.lost": "Nothing shows that my message to {name} arrived: {detail}",
   "watch.log.stuck": "{name} showed nothing new for a long time.",
   "watch.log.ring": "{name} and {detail} were waiting for each other.",

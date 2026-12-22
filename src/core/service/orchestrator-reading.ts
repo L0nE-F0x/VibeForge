@@ -242,7 +242,7 @@ export function namedInWords(step: OrchestratorStep, words: string): boolean {
   if (tells(step)) return contentInWords(step.prompt, words);
   if (step.kind === "key") return saidExactly(step.prompt, words);
   // "What does the watch say?" names it, and asks for nothing of it.
-  if (setsWatch(step)) return /\bwatch\b/i.test(words) && !/\?\s*$/.test(words) && (!step.prompt.trim() || contentInWords(step.prompt, words));
+  if (setsWatch(step)) return watchInWords(step, words);
   const said = namingWords(words);
   if (!said.size) return false;
   const verb = /^[\p{L}-]{1,24}$/u.test(step.prompt.trim()) ? step.prompt : "";
@@ -262,6 +262,17 @@ export function namedInWords(step: OrchestratorStep, words: string): boolean {
     for (const mine of of) if (mine === word || mine.includes(word) || word.includes(mine)) return true;
   }
   return false;
+}
+
+const WATCH = /\bwatch\b|\bwache\b|\bguardia\b|\bgarde\b|plantão|見守|值守/i;
+const TIME = /\d|\b(?:noon|midnight|hours?|tonight|tomorrow|morning|evening)\b/i;
+
+/** Whether a watch begins or changes by the person's words: they name it, or the time that is all it changes. Leave alone always takes a Go, for that reason and no other. */
+function watchInWords(step: OrchestratorStep, words: string): boolean {
+  const rest = Boolean(step.prompt.trim() || step.agents?.length);
+  if (!rest && !step.schedule) return true;
+  if (/\?\s*$/.test(words) || !(WATCH.test(words) || (!rest && TIME.test(words)))) return false;
+  return !step.prompt.trim() || contentInWords(step.prompt, words);
 }
 
 /** What begins a sentence that says yes or no. */

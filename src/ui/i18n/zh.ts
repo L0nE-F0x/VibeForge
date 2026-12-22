@@ -2798,7 +2798,7 @@ export const zh: Catalog = {
   "watch.log.question": "{name} 问我：{detail}",
   "watch.log.late": "发给 {name} 的消息等了很久：{detail}",
   "watch.log.limit": "{name} 和 {detail} 互发的消息达到了上限。",
-  "watch.log.introduce": "{name} 第一次给 {detail} 发了消息。",
+  "watch.log.introduce": "{name} 请求给 {detail} 发送第一条消息。",
   "watch.log.lost": "没有迹象表明我发给 {name} 的消息已送达：{detail}",
   "watch.log.stuck": "{name} 很长时间没有新进展。",
   "watch.log.ring": "{name} 和 {detail} 在互相等待。",

@@ -123,7 +123,7 @@ export function watchStepText(step: OrchestratorStep, t: Translator): string {
   const allowed = allowedBy(step.options);
   const may = allowed && `${t("watch.ui.may")}: ${allowed.map((extra) => t(`watch.ui.may.${extra}` as const)).join(", ") || t("watch.ui.nothing")}`;
   const when = fireTime(step.schedule, t.language) || step.schedule;
-  return [step.asked, when && t("watch.ui.until", { time: when }), may].filter(Boolean).join(" · ");
+  return [when && t("watch.ui.until", { time: when }), may, step.asked].filter(Boolean).join(" · ");
 }
 
 /** A tell step's "once its turn is over", or nothing: it goes in at the CLI's next step. */

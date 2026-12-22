@@ -2797,7 +2797,7 @@ export const de: Catalog = {
   "watch.log.question": "{name} hat mich gefragt: {detail}",
   "watch.log.late": "Eine Nachricht an {name} hat lange gewartet: {detail}",
   "watch.log.limit": "{name} und {detail} haben das Nachrichtenlimit erreicht.",
-  "watch.log.introduce": "{name} hat zum ersten Mal an {detail} geschrieben.",
+  "watch.log.introduce": "{name} wollte {detail} eine erste Nachricht schicken.",
   "watch.log.lost": "Nichts zeigt, dass meine Nachricht an {name} angekommen ist: {detail}",
   "watch.log.stuck": "{name} hat lange nichts Neues gezeigt.",
   "watch.log.ring": "{name} und {detail} haben aufeinander gewartet.",

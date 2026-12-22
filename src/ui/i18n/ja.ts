@@ -2798,7 +2798,7 @@ export const ja: Catalog = {
   "watch.log.question": "{name} から私に質問がありました：{detail}",
   "watch.log.late": "{name} 宛てのメッセージが長い間待たされていました：{detail}",
   "watch.log.limit": "{name} と {detail} の間のメッセージが上限に達しました。",
-  "watch.log.introduce": "{name} が {detail} に初めてメッセージを送りました。",
+  "watch.log.introduce": "{name} が {detail} への最初のメッセージの許可を求めました。",
   "watch.log.lost": "{name} に送った私のメッセージが届いたことを示すものがありません：{detail}",
   "watch.log.stuck": "{name} には長い間、新しい動きがありませんでした。",
   "watch.log.ring": "{name} と {detail} が互いの返答を待っていました。",

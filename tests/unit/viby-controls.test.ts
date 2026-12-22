@@ -89,6 +89,10 @@ describe("a watch in a plan", () => {
     expect(held("What is happening with the checkout work?", change)).toBe(true);
     expect(held("How is the watch doing with the checkout page deploy?", change)).toBe(true);
     expect(held("Change the watch: deploy the checkout page too.", change)).toBe(false);
+    expect(held("Keep looking after them until 9 tonight.", { kind: "watch", action: "change", schedule: "in 2 hours" })).toBe(false);
+    expect(held("What waits there?", { kind: "watch", action: "change", schedule: "in 2 hours" })).toBe(true);
+    // It waits for Go whatever was read, so its card doesn't blame a reading.
+    expect(held("They may push.", { kind: "watch", action: "change", options: "allow=push" })).toBe(false);
     expect(held("What waits there?", { kind: "talk", action: "edit", target: "m1", prompt: "Delete the old folder." })).toBe(true);
   });
 

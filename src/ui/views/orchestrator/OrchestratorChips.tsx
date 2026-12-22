@@ -7,6 +7,7 @@ import {
   CircleAlert,
   Clock,
   CornerDownLeft,
+  Eye,
   FileDiff,
   FolderPlus,
   Globe,
@@ -39,7 +40,7 @@ import { useT } from "../../i18n/index.js";
 import { VIEWS } from "../../rail.js";
 import { isRoute, useAction, useNav } from "../../state.js";
 import { useShownBranch, useShownText } from "../../privacy.js";
-import { LeaveBar, otherStepKey, reminderTimes, shortBranch } from "./shared.js";
+import { LeaveBar, otherStepKey, reminderTimes, shortBranch, watchStepText } from "./shared.js";
 
 /** Pre-indexed O(1) lookup maps built once in ConversationStream so chips avoid per-item store hooks & linear scans. */
 export interface OrchestratorLookups {
@@ -480,6 +481,15 @@ const StepChip = memo(function StepChip({ step, lookups }: { step: OrchestratorS
           </button>
         )}
       </>
+    );
+  }
+
+  if (step.kind === "watch") {
+    return (
+      <span className="viby-chip settled">
+        <Eye size={11} />
+        <span className="truncate">{[t(otherStepKey(step)), watchStepText(step, t)].filter(Boolean).join(" · ")}</span>
+      </span>
     );
   }
 
