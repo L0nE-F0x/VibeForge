@@ -42,7 +42,7 @@ function world(dataRoot = tempDir()) {
   let answer: (events: string[]) => Answer | Promise<Answer> = () => ({});
   /** What a step that goes ahead is in the log. */
   const deeds: Partial<Record<OrchestratorStep["kind"], WatchDeed>> = { tell: "told", talk: "answered", key: "pressed", apply: "merged", discard: "discarded", start: "started" };
-  let carry: (step: OrchestratorStep) => Carried = (step) => ({ what: deeds[step.kind]!, name: open.get(step.target)?.label, detail: step.prompt });
+  let carry: (step: OrchestratorStep) => Carried | Promise<Carried> = (step) => ({ what: deeds[step.kind]!, name: open.get(step.target)?.label, detail: step.prompt });
 
   /** What a step that waits for the person is there. */
   const asks: Partial<Record<OrchestratorStep["kind"], WatchAsk>> = { tell: "tell", talk: "answer", key: "press", apply: "merge", discard: "discard", start: "start" };
@@ -481,6 +481,31 @@ describe("the end of a watch", () => {
     expect(w.reports[0].report).toMatchObject({ how: "stopped", decided: [], woken: 1 });
     await w.pass(HOUR);
     expect(w.asked).toHaveLength(1);
+  });
+
+  /** Viby answers two questions, and is in the middle of the first when this is over. `done` ends that. */
+  async function halfway() {
+    const w = world();
+    let done = () => {};
+    w.carry((step) => new Promise((resolve) => (done = () => resolve({ what: "answered", name: "Codex", detail: step.prompt }))));
+    w.answer((woke) => ({ steps: woke.includes("asked you") ? ["m000001", "m000002"].map((target) => ({ kind: "talk", action: "answer", target, prompt: `The answer to ${target}.` })) : [] }));
+    const codex = w.cli("p1", "Codex");
+    w.start([codex]);
+    w.messages.push(question("m000001", "Which licence?"), question("m000002", "Which database?"));
+    const passing = w.pass(MINUTE);
+    while (!w.carried.length) await new Promise((resolve) => setImmediate(resolve));
+    return { w, codex, passing, done: () => done() };
+  }
+
+  it("leaves the file of a watch the person starts right after it alone", async () => {
+    const { w, passing, done } = await halfway();
+    w.desk.stop();
+    w.messages.length = 0;
+    const next = w.start([w.cli("p2", "Claude Code")], { goal: "The next one." });
+    done();
+    await passing;
+    expect(w.reports).toHaveLength(1);
+    expect(w.saved()).toMatchObject({ id: next.id, goal: "The next one." });
   });
 
   it("comes when the last of its CLIs has closed, not before", async () => {

@@ -646,12 +646,17 @@ export class WatchDesk {
 
   private report(desk: Desk): void {
     this.hooks.ended(desk, watchReport(desk));
+    // A step may have kept this waiting, and the person has another one by now: the file is that one's.
+    if (!this.desk) this.forget();
+    this.core.emit("orchestrator");
+  }
+
+  private forget(): void {
     try {
       fs.rmSync(watchFile(this.core.options.dataRoot), { force: true });
     } catch (error) {
-      this.core.options.host.logWarn?.(`Watch: ${error instanceof Error ? error.message : String(error)}`);
+      this.warn(error);
     }
-    this.core.emit("orchestrator");
   }
 
   // ---------------------------------------------------------------- on disk
