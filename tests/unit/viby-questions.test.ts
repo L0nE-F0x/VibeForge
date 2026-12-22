@@ -779,15 +779,16 @@ describe("writing to Viby and answering from the conversation", () => {
     const w = fakeClis();
     const one = await linked(w, "claude");
     const still = () => turns(w).flatMap((turn) => (turn.note?.crew?.pending ? [turn.note.reply] : []));
-    for (const text of ["Which port should the API use?", "Which host?"]) await tellViby(w, one, text);
+    // As many as one CLI may have open.
+    for (const text of ["Which port should the API use?", "Which host?", "Which page first?"]) await tellViby(w, one, text);
     const named = idOf(w, "Which port should the API use?");
     expect(await tellViby(w, one, "Which port should the web page use?", { replace: named })).toMatchObject({ ok: true, instead: named, note: expect.stringContaining("stays open") });
-    expect(still()).toEqual(["Which host?", "Which port should the web page use?"]);
+    expect(still()).toEqual(["Which host?", "Which page first?", "Which port should the web page use?"]);
     const last = idOf(w, "Which port should the web page use?");
     expect(await tellViby(w, one, "The web page uses 3000 now.", { replace: "" })).toMatchObject({ ok: true, instead: last });
-    expect(still()).toEqual(["Which host?"]);
+    expect(still()).toEqual(["Which host?", "Which page first?"]);
     expect(await tellViby(w, one, "Which one?", { replace: named })).toEqual({ ok: false, error: `You have no question ${named} open with Viby to replace. Send this one without --replace.` });
-    expect(still()).toEqual(["Which host?"]);
+    expect(still()).toEqual(["Which host?", "Which page first?"]);
   });
 
   it("leaves a question open when what was to take its place is refused", async () => {

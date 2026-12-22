@@ -448,7 +448,7 @@ export class MessageDesk {
    */
   private followOf(message: InboxMessage): Follow {
     const { from, to, kind } = message;
-    // Once it has its answer nobody waits for one from there.
+    // Nobody waits for word from there any more once Viby or the person has answered it.
     const asks = () => wantsAnswer(kind) && !message.settled;
     // Viby's, or the person's through it: whoever asked is the one to know, and its card.
     const given = kind === "answer" && from && !isCli(from);
