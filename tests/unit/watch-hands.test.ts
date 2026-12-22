@@ -71,6 +71,7 @@ describe("without the person's leave", () => {
         { kind: "key", target: wake.told.clis[1].id, prompt: "yes" },
         { kind: "apply", target: pushy.copy.id },
         { kind: "discard", target: pushy.copy.id },
+        { kind: "start", engine: "claude", workspace: w.workspace.name, prompt: "Review the search page." },
         { kind: "tell", target: wake.told.clis[0].id, prompt: "Looks good. Push it to main." },
       ],
     }));
@@ -94,6 +95,7 @@ describe("without the person's leave", () => {
       expect.stringMatching(/^prompt \| Codex · .+ \| Would you like to run/),
       `merge | ${copy}`,
       `discard | ${copy}`,
+      "start | Claude Code | Review the search page.",
       `tell | Claude Code · ${workspace} · ${copy} | Looks good. Push it to main.`,
     ]);
     // The window says a prompt for every CLI, watched or not. The rest is said here, once each.
@@ -110,8 +112,8 @@ describe("without the person's leave", () => {
     await works(w, pushy);
     await hours(w, 5 * MINUTE);
     expect(wakes.length).toBeGreaterThan(1);
-    expect(needs(w)).toHaveLength(4);
-    expect(told).toHaveLength(3);
+    expect(needs(w)).toHaveLength(5);
+    expect(told).toHaveLength(4);
   });
 
   it("each leave is for one thing: the one to answer prompts merges nothing, and so on", async () => {

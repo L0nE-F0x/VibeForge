@@ -226,11 +226,10 @@ export class WatchHands implements WatchHooks {
     return { ...result, steps };
   }
 
-  /** What its steps can name: the watched CLIs, their workspaces and copies, and, where the person allowed that, what can be started there. */
+  /** What its steps can name: the watched CLIs, their workspaces and copies, and what can be started there. Without the leave for that, the person hears what Viby would start. */
   private async context(watch: Watch): Promise<PlanContext> {
     const { facts, everything } = this.parts;
     const context = facts.context(watch.watched.flatMap((cli) => cli.ptyId ?? []));
-    if (!watch.allowed.includes("start")) return context;
     const { workspaces, engines, defaultEngine, agents = [] } = await everything();
     const here = workspaces.filter((item) => context.workspaces.some((one) => one.id === item.id));
     return { ...context, workspaces: here, engines, defaultEngine, agents: agents.filter((agent) => this.agentsFor(watch).some((one) => one.id === agent.id)) };
