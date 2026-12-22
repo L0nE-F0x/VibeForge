@@ -398,6 +398,8 @@ export class WorkspaceDesk {
       paneId?: string;
       /** The exact earlier run to pick back up (one a close cut off). */
       continueRun?: string;
+      /** Explicit CLI resume arguments (e.g. from adopting an external terminal session). */
+      resumeArgs?: string[] | null;
       orchestrated?: boolean;
       setupCommand?: string | null;
       /** What copy setup couldn't bring along, shown in the terminal before the CLI starts. */
@@ -447,23 +449,27 @@ export class WorkspaceDesk {
     });
     if (!check.ok) throw new Error(check.reason);
     const prompt = opts.prompt?.trim() ?? "";
-    const continueSession = opts.continueSession || Boolean(opts.continueRun);
+    const explicitResume = opts.resumeArgs?.length ? opts.resumeArgs : null;
+    const continueSession = opts.continueSession || Boolean(opts.continueRun) || Boolean(explicitResume);
     const named = opts.continueRun ? this.core.store.getRun(opts.continueRun) : null;
     const earlier =
-      continueSession && !named
+      continueSession && !explicitResume && !named
         ? this.core.store
             .queryRuns({ origin: "code", workspaceId: workspace.id, limit: 50 })
             .filter((run) => run.engine === engine.row.id && run.status !== "running" && (!agent || run.agentId === agent.id))
         : [];
     // This pane's own last session first: with two of one CLI side by side, each picks up its own.
     // The ones Viby started know no pane: then the latest that isn't going on in another one already.
-    const previous =
-      named?.engine === engine.row.id
+    const previous = explicitResume
+      ? null
+      : named?.engine === engine.row.id
         ? named
         : (earlier.find((run) => opts.paneId && run.paneId === opts.paneId) ?? earlier.find((run) => !this.core.continuedLive(run.id)) ?? null);
-    const resume = continueSession
-      ? this.core.resumePlan(engine, previous, workspace.path, { allowBareWithoutPrevious: true })
-      : { native: false, resumeArgs: null };
+    const resume = explicitResume
+      ? { native: true, resumeArgs: explicitResume }
+      : continueSession
+        ? this.core.resumePlan(engine, previous, workspace.path, { allowBareWithoutPrevious: true })
+        : { native: false, resumeArgs: null };
     const titleOwner = agent
       ? target.engineId === LOCAL_ENGINE_ID
         ? `${agent.name} · Local`

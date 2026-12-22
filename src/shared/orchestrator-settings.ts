@@ -33,6 +33,8 @@ export interface PlanSettingsContext {
     fullControl?: boolean;
     /** Whether spoken/status replies stay terse on auto-running steps. */
     terse?: boolean;
+    /** Whether Viby may run headless machine terminal commands (Settings → Viby). */
+    commands?: boolean;
     model: string;
     /** Explicit reasoning effort in settings ("" when using the fast "low" default). */
     effort: string;
@@ -271,7 +273,7 @@ export function formatSettingsRules(settings: PlanSettingsContext, options?: { s
     : "";
 
   return [
-    `- Viby (you): planner=${viby.planner || "none"}${viby.pickedEngine ? "" : " (auto)"}, model=${viby.model || "default"}, effort=${viby.effort || "low (default)"}, mode=${viby.mode} (${approvalLabel}), fullControl=${onOff(Boolean(viby.fullControl))}, terse=${viby.terse === false ? "off" : "on"}, projectsFolder=${viby.projectsFolder || "~/Projects"}${viby.web ? `, web=${viby.web.on ? `on (search: ${viby.web.search}${viby.web.canSearch ? "" : ", unavailable with this planner: only fetch works"})` : viby.web.offline ? "off (Strict Offline Mode)" : "off"}` : ""}; available planners: ${planners || "none"}`,
+    `- Viby (you): planner=${viby.planner || "none"}${viby.pickedEngine ? "" : " (auto)"}, model=${viby.model || "default"}, effort=${viby.effort || "low (default)"}, mode=${viby.mode} (${approvalLabel}), fullControl=${onOff(Boolean(viby.fullControl))}, terse=${viby.terse === false ? "off" : "on"}, commands=${onOff(viby.commands !== false)}, projectsFolder=${viby.projectsFolder || "~/Projects"}${viby.web ? `, web=${viby.web.on ? `on (search: ${viby.web.search}${viby.web.canSearch ? "" : ", unavailable with this planner: only fetch works"})` : viby.web.offline ? "off (Strict Offline Mode)" : "off"}` : ""}; available planners: ${planners || "none"}`,
     `- Voice & STT: ${voice.ready ? "ready" : "not ready"}, activeModel=${voice.activeModel || "none"} (setting: ${voice.pickedModel || "auto"}, language=${listens}, runtimes: ${runtimes}); installed STT models: [${installedModels}]${slim ? `; recommended STT: parakeet-tdt-0.6b-v3-int8 (inspect "voice" for all ${MODEL_CATALOG.length} models & ${VOICE_CATALOG.length} voices)` : `; downloadable STT catalog: [${catalogList}]`}`,
     `- Viby's voice & controls: talkBack=${onOff(voice.talkBack)}, talkOver=${voice.talkOver}, speaker=${voice.activeSpeaker || "none"} (setting: ${voice.pickedSpeaker || "auto"}, installed voices: [${installedVoices}]${slim ? "" : `; downloadable voices: [${voiceCatalogList}]`}),${voice.keys ? ` dictateKeys=${dictateKeysLabel(voice.keys)},` : ""}${slim ? "" : ` mouseButton=${voice.mouseButton}, sendButton=${voice.sendButton},`} desktopAgent=${voice.agent || "last"}`,
     `- App settings: defaultEngine=${app.defaultEngine || "none"}, shell=${app.defaultShell}, theme=${app.theme}${app.availableThemes?.length ? ` (themes: ${app.availableThemes.slice(0, themeLimit).join(", ")})` : ""}, language=${app.language},${slim ? "" : ` font="${app.terminalFontFamily}" ${app.terminalFontSize}px,`} terminalPassthrough=${onOff(Boolean(app.terminalPassthrough))}, zergMode=${onOff(Boolean(app.zergMode))}, notify=${onOff(app.notify)}, sounds=${soundsDetail},${slim ? "" : ` tray=${onOff(app.tray)} (closeToTray=${onOff(app.closeToTray)}${app.autostart !== undefined ? `, autostart=${onOff(app.autostart)}` : ""}),`} usage=${onOff(app.usage)}${app.poolUsage !== undefined ? `, poolUsage=${onOff(app.poolUsage)}` : ""}, planLimits=${onOff(app.planLimits)}, quotaAlerts=${onOff(app.quotaAlerts)}, activity=${app.activity}, checkUpdates=${onOff(app.checkUpdates)}, agentTalk=${talkDetail}, phone=${phoneDetail}, sync=${syncDetail}, keepRuns=${app.keepRuns.days || "forever"}d/${app.keepRuns.maxMb || "unlimited"}MB${railDetail}`,
@@ -311,6 +313,7 @@ export function settingsFingerprint(settings: PlanSettingsContext | undefined): 
     viby.mode,
     Boolean(viby.fullControl),
     viby.terse !== false,
+    viby.commands !== false,
     viby.model,
     viby.effort,
     viby.projectsFolder,
@@ -555,6 +558,7 @@ export type SettingsAction =
       /** Only `false` may be planned by Viby: enabling fullControl stays user-only in Settings → Viby. */
       fullControl?: boolean;
       terse?: boolean;
+      commands?: boolean;
       projectsFolder?: string;
       /** Web access on or off (Settings → Viby → Web access). */
       web?: boolean;
@@ -1208,9 +1212,9 @@ export function resolveSettingsStep(
     (!key && Boolean(engineArg || modelArg || effortArg)) ||
     /^(?:viby|vibey|maestro|orchestrator|self|planner)$/.test(key);
   const isVibySub =
-    /^(?:viby|vibey|maestro|orchestrator)(?:engine|planner|cli|model|effort|reasoningeffort|mode|approval|approvals|approvalmode|terse|tersereplies|concise|projectsfolder|projects|folder|web|webaccess|websearch|websearchprovider|searchprovider|browsing|internet|internetaccess)$/.test(
+    /^(?:viby|vibey|maestro|orchestrator)(?:engine|planner|cli|model|effort|reasoningeffort|mode|approval|approvals|approvalmode|terse|tersereplies|concise|commands|headlesscommands|terminalcommands|projectsfolder|projects|folder|web|webaccess|websearch|websearchprovider|searchprovider|browsing|internet|internetaccess)$/.test(
       key,
-    ) || /^(?:approval|approvals|approvalmode|terse|tersereplies|web|webaccess|websearch|websearchprovider|searchprovider|internetaccess)$/.test(key);
+    ) || /^(?:approval|approvals|approvalmode|terse|tersereplies|commands|headlesscommands|web|webaccess|websearch|websearchprovider|searchprovider|internetaccess)$/.test(key);
 
   if (isVibyRoot || isVibySub) {
     let engine: string | undefined;
@@ -1218,11 +1222,16 @@ export function resolveSettingsStep(
     let effort: string | undefined;
     let mode: OrchestratorMode | undefined;
     let terse: boolean | undefined;
+    let commands: boolean | undefined;
     let projectsFolder: string | undefined;
     let web: boolean | undefined;
     let webSearch: VibyWebSearch | undefined;
 
-    if (/(?:web|webaccess|websearch|websearchprovider|searchprovider|browsing|internet|internetaccess)$/.test(key)) {
+    if (/(?:commands|headlesscommands|terminalcommands)$/.test(key)) {
+      const onOff = parseBool(value);
+      if (onOff === null) return { action: null, issue: "prompt", asked: value || "Viby commands" };
+      commands = onOff;
+    } else if (/(?:web|webaccess|websearch|websearchprovider|searchprovider|browsing|internet|internetaccess)$/.test(key)) {
       // "viby.web: off", "viby.webSearch: brave", or "viby.web: on" + options: "search=brave".
       const onOff = parseBool(value);
       const valueProvider = normalizeWebSearch(value);
@@ -1368,6 +1377,7 @@ export function resolveSettingsStep(
       effort === undefined &&
       mode === undefined &&
       terse === undefined &&
+      commands === undefined &&
       projectsFolder === undefined &&
       web === undefined &&
       webSearch === undefined
@@ -1381,11 +1391,12 @@ export function resolveSettingsStep(
     if (effort !== undefined) parts.push(effort ? `${effort} effort` : "default effort");
     if (mode !== undefined) parts.push(`approval: ${mode === "plan" ? "ask for everything" : mode === "never" ? "never ask" : "ask only for risky"}`);
     if (terse !== undefined) parts.push(`terse replies: ${terse ? "on" : "off"}`);
+    if (commands !== undefined) parts.push(`commands: ${commands ? "on" : "off"}`);
     if (projectsFolder !== undefined) parts.push(`folder: ${projectsFolder || "auto"}`);
     if (web !== undefined) parts.push(`web access: ${web ? "on" : "off"}`);
     if (webSearch !== undefined) parts.push(`web search: ${webSearch}`);
     const summary = `Viby · ${parts.join(" · ")}`;
-    return { action: { op: "viby", engine, model, effort, mode, terse, projectsFolder, web, webSearch, summary }, issue: null, asked: summary };
+    return { action: { op: "viby", engine, model, effort, mode, terse, commands, projectsFolder, web, webSearch, summary }, issue: null, asked: summary };
   }
 
   // 2. Voice & STT model selection / download

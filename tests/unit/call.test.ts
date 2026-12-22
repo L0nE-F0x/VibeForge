@@ -1076,48 +1076,120 @@ describe("a call with Viby", () => {
     await until(() => desk.instance.get().phase === "thinking");
     desk.events()?.level(0.6, true, 320);
     desk.hear();
-    expect(desk.asked).toEqual([]);
+    await until(() => desk.asked.length === 0);
     release();
     await until(() => desk.asked.length === 1);
     expect(desk.asked).toEqual(["Actually, use Codex instead."]);
     desk.instance.stop();
   });
 
-  it("lets the person barge in while Viby is still thinking", async () => {
+  it("keeps thinking alive on raw VAD and backchannels, queues follow-ups, and stops immediately on explicit stop or correction", async () => {
     let releasePlan: (() => void) | null = null;
     let aborted = 0;
     const desk = call({
-      hears: ["start codex here", "actually use claude instead"],
+      hears: ["start codex here", "nice", "and also check the tests", "actually use claude instead"],
       detects: true,
       cancelsEcho: true,
       answer: (text, list) => {
         if (text === "start codex here") return;
+        if (text === "and also check the tests") { list.push(turn({ text: "Checking tests." })); return; }
         list.push(turn({ text: "Starting Claude." }));
       },
     });
-    const origAsk = (desk.instance as unknown as { opts: { service: () => Record<string, unknown> } }).opts.service();
-    const origFn = origAsk.orchestratorAsk as (t: string, l: unknown) => Promise<void>;
-    origAsk.orchestratorStopThinking = () => {
+    const service = (desk.instance as unknown as { opts: { service: () => Record<string, unknown> } }).opts.service();
+    const origAsk = service.orchestratorAsk as (t: string, l: unknown) => Promise<void>;
+    service.orchestratorStopThinking = () => {
       aborted += 1;
       releasePlan?.();
     };
-    origAsk.orchestratorAsk = async (text: string, looking: unknown) => {
+    service.orchestratorSteer = () => false;
+    service.orchestratorAsk = async (text: string, looking: unknown) => {
       if (text === "start codex here") {
         await new Promise<void>((resolve) => {
           releasePlan = resolve;
         });
         return;
       }
-      await origFn(text, looking);
+      await origAsk(text, looking);
     };
     desk.instance.start();
     desk.hear();
     await until(() => desk.instance.get().phase === "thinking");
-    // Barge in mid-thinking: stops the in-flight plan and listens to the corrected instruction.
+    // Raw VAD speech onset during thinking does NOT kill the task.
     desk.events()?.level(0.6, true, 320);
-    await until(() => aborted === 1 && desk.instance.get().phase === "listening");
-    await desk.say();
-    expect(desk.spoken).toEqual(["Starting Claude."]);
+    expect(aborted).toBe(0);
+    // Backchannel ("nice") is ignored without stopping the task.
+    desk.hear();
+    await until(() => desk.asked.length === 0);
+    expect(aborted).toBe(0);
+    // Follow-up comment does NOT interrupt; it queues after the current task finishes.
+    desk.hear();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(aborted).toBe(0);
+    // Correction ("actually use claude instead") DOES interrupt immediately and runs next.
+    desk.hear();
+    await until(() => aborted === 1);
+    await until(() => desk.spoken.includes("Starting Claude."));
+    expect(desk.asked).toContain("actually use claude instead");
+    desk.instance.stop();
+
+    // Explicit stop command ("stop") interrupts immediately without sending "stop" to the planner.
+    let stopAborted = 0;
+    let releaseStop!: () => void;
+    const stopDesk = call({
+      hears: ["move the session", "stop"],
+      detects: true,
+      cancelsEcho: true,
+    });
+    const stopSvc = (stopDesk.instance as unknown as { opts: { service: () => Record<string, unknown> } }).opts.service();
+    stopSvc.orchestratorStopThinking = () => {
+      stopAborted += 1;
+      releaseStop?.();
+    };
+    stopSvc.orchestratorAsk = async () => {
+      await new Promise<void>((resolve) => { releaseStop = resolve; });
+    };
+    stopDesk.instance.start();
+    stopDesk.hear();
+    await until(() => stopDesk.instance.get().phase === "thinking");
+    stopDesk.hear();
+    await until(() => stopAborted === 1 && stopDesk.instance.get().phase === "listening");
+    expect(stopDesk.asked).toEqual([]);
+    stopDesk.instance.stop();
+  });
+
+  it("handles mid-task follow-up without dropping the running turn", async () => {
+    let releasePlan!: () => void;
+    let aborted = 0;
+    const desk = call({
+      hears: ["open ghostty", "and resume in Base Reality"],
+      detects: true,
+      cancelsEcho: true,
+      answer: (text, list) => {
+        if (text === "and resume in Base Reality") list.push(turn({ text: "Resumed in Base Reality." }));
+      },
+    });
+    const service = (desk.instance as unknown as { opts: { service: () => Record<string, unknown> } }).opts.service();
+    const origAsk = service.orchestratorAsk as (t: string, l: unknown) => Promise<void>;
+    service.orchestratorStopThinking = () => { aborted += 1; releasePlan?.(); };
+    service.orchestratorSteer = () => false;
+    service.orchestratorAsk = async (text: string, looking: unknown) => {
+      if (text === "open ghostty") {
+        await new Promise<void>((resolve) => { releasePlan = resolve; });
+        return;
+      }
+      await origAsk(text, looking);
+    };
+    desk.instance.start();
+    desk.hear();
+    await until(() => desk.instance.get().phase === "thinking");
+    desk.hear();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(aborted).toBe(0);
+    releasePlan();
+    await until(() => desk.spoken.includes("Resumed in Base Reality."));
+    expect(aborted).toBe(0);
+    desk.instance.stop();
   });
 
   it("streams liveHeard while the person speaks and reports Piper's synthesized speech duration", async () => {

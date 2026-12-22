@@ -388,12 +388,13 @@ export class ServiceCore {
         position: railPatch.position === "top" ? "top" : railPatch.position === "left" ? "left" : current.rail.position,
       };
     }
-    // A Viby settings patch written before web access, fullControl or the watch existed (or by a caller that leaves them out) keeps them as they were.
+    // A Viby settings patch written before web access, commands, fullControl or the watch existed (or by a caller that leaves them out) keeps them as they were.
     if (rest.orchestrator) {
       next.orchestrator = {
         ...rest.orchestrator,
         web: rest.orchestrator.web === undefined ? current.orchestrator.web : rest.orchestrator.web,
         watch: rest.orchestrator.watch === undefined ? current.orchestrator.watch : rest.orchestrator.watch,
+        commands: rest.orchestrator.commands === undefined ? (current.orchestrator.commands ?? true) : Boolean(rest.orchestrator.commands),
         fullControl: rest.orchestrator.fullControl === undefined ? Boolean(current.orchestrator.fullControl) : Boolean(rest.orchestrator.fullControl),
       };
     }

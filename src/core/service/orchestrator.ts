@@ -19,8 +19,12 @@ import {
 import { desktopWindowsLine, HUMAN_OVERRIDE_MESSAGE, HumanOverrideError, matchDesktopWindow, sawOnScreen, windowToLookAt, type ComputerUseDriver, type DesktopWindowInfo, type ScreenshotResult } from "../computer-use.js";
 import { scrubSecrets } from "../../shared/secret-scrub.js";
 import { normalizeTaskStepAction, normalizeWatchAction, parseOptions, tellsWhenFree } from "../../shared/orchestrator-actions.js";
-import { computerActionPresses, computerGrantsFor, describeComputerStep, isOwnWindow, keyStepWindow, OFF_LIMITS_MESSAGE, type ComputerActionKind } from "../../shared/computer-use.js";
+import { computerActionPresses, computerGrantsFor, describeComputerStep, isOwnWindow, keyStepWindow, OFF_LIMITS_MESSAGE, stepCondition, type ComputerActionKind } from "../../shared/computer-use.js";
+import { classifyCommandRisk } from "../../shared/command-risk.js";
 import { classifyPlanRisk, givesWatchLeave, isComputerInputStep } from "../../shared/orchestrator-risk.js";
+import { clampCommandTimeout, CommandRunner, trimCommandOutput } from "../command-runner.js";
+import { discoverExternalSessions, matchExternalSession, quitExternalSession, resolveExternalSessionId, resumeArgsForEngine, systemProcFs } from "../external-sessions.js";
+import { buildAutoReportPrompt, distillCliReply, needsModelSummary } from "./orchestrator-report.js";
 import { createEarlySayState, extractEarlySayDelta } from "../../shared/orchestrator-repair.js";
 import { isViby, type InboxMessage } from "../../shared/inbox.js";
 import { isCodingCli } from "../checkout.js";
@@ -273,7 +277,7 @@ function opensUnseenPage(steps: readonly OrchestratorStep[], seen: SeenAddresses
 }
 
 /** How each kind of finding is introduced to the planner. */
-const FINDING_LABEL: Partial<Record<string, string>> = { lookup: "Lookup", inspect: "Inspection", web: "Web" };
+const FINDING_LABEL: Partial<Record<string, string>> = { lookup: "Lookup", inspect: "Inspection", web: "Web", command: "Command" };
 /** TTL for cached workspace git-repo checks inside buildContext(). */
 const GIT_REPO_CACHE_MS = 15_000;
 type GitRepoEntry = { at: number; git: boolean | Promise<boolean> };
@@ -542,6 +546,14 @@ function madeFromReading(turn: OrchestratorTurn): boolean {
   return Boolean(turn.checks?.length || turn.fromReading || turn.confirmed === "read");
 }
 
+const HARD_STOP_ERROR = /not allowed|off-limits|Computer use is off|Paused while VibeForge is locked|Protected Paths|Strict Offline|That plan is gone\./i;
+
+function isHardStopError(error: unknown): boolean {
+  if (error instanceof HumanOverrideError) return true;
+  const msg = error instanceof Error ? error.message : String(error);
+  return msg === HUMAN_OVERRIDE_MESSAGE || HARD_STOP_ERROR.test(msg);
+}
+
 /** `work`, or a rejection once `ms` pass. The work itself isn't stopped. */
 function withTimeout<T>(work: Promise<T>, ms: number): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
@@ -579,6 +591,11 @@ export class OrchestratorDesk {
   private readonly lastWaitingNote = new Map<string, string>();
   private readonly computerSessions = new WeakMap<OrchestratorTurn, ComputerUseDriver>();
   private readonly activeVerifies = new Set<AbortController>();
+  private readonly commandRunner = new CommandRunner();
+  private readonly assignments = new Map<string, { threadId: string; asked: string; prompt: string; lastHash?: string }>();
+  private readonly reportingPtys = new Set<string>();
+  private pendingSteer: Array<{ text: string; consumed: boolean }> = [];
+  private lastInterruptedTask: { asked: string; done: string[]; at: number } | null = null;
   private cachedContext: { at: number; promise: Promise<PlanContext> } | null = null;
   private readonly threadSummaries: ThreadSummaryCache = new Map();
   private readonly gitRepoCache = new Map<string, GitRepoEntry>();
@@ -1040,6 +1057,8 @@ export class OrchestratorDesk {
   /** Another conversation takes the place of this one, with the questions that are still open. */
   private show(next: Omit<Conversation, "turns">, turns: OrchestratorTurn[] = []): void {
     this.cancelInFlight();
+    this.assignments.clear();
+    this.reportingPtys.clear();
     this.lastLiveSections = null;
     this.lastLibrarySections = null;
     this.lastSettingsLines = null;
@@ -1153,6 +1172,8 @@ export class OrchestratorDesk {
       return copy ? copy.name : step.asked;
     }
     if (step.kind === "shell") return context.workspaces.find((item) => item.id === step.workspaceId)?.name || step.asked;
+    if (step.kind === "command") return step.asked || step.prompt || step.target || "command";
+    if (step.kind === "adopt") return step.asked || step.target || "external session";
     return step.name || step.asked || step.view || step.prompt;
   }
 
@@ -1653,6 +1674,7 @@ export class OrchestratorDesk {
         mode: all.orchestrator.mode,
         fullControl: Boolean(all.orchestrator.fullControl),
         terse: all.orchestrator.terse !== false,
+        commands: all.orchestrator.commands !== false,
         model:
           planner === LOCAL_ENGINE_ID
             ? vibyLocalModel(all.local)
@@ -1846,6 +1868,8 @@ export class OrchestratorDesk {
     let outcome: VibyTurnOutcome = "aborted";
     let stepKinds: string[] = [];
     let errorKind: string | undefined;
+    const executedChainSteps: OrchestratorStep[] = [];
+    const chainSummaries: string[] = [];
     const all = this.core.store.readSettings();
     const { engine: picked, model: chosen, effort: chosenEffort, terse } = all.orchestrator;
     const terseReplies = terse !== false;
@@ -1876,6 +1900,15 @@ export class OrchestratorDesk {
     const previous = history.findLast(t => !isAside(t));
     // A silent barge-in leaves the previous question without a reply. The interrupted CLI may
     // never have saved it. Keep it separate from this turn's words and approval decisions.
+    // Preserve completed steps from a recently interrupted task (within 60s) so corrections resume instead of restarting.
+    const interruptedTask =
+      this.lastInterruptedTask && Date.now() - this.lastInterruptedTask.at < 60_000
+        ? this.lastInterruptedTask
+        : null;
+    this.lastInterruptedTask = null;
+    const interruptedTaskLine = interruptedTask
+      ? `(Interrupted task context — original request: ${JSON.stringify(oneLine(interruptedTask.asked, 300))}; already completed: ${interruptedTask.done.join("; ")}. Keep completed work and apply the person's correction or continue.)`
+      : "";
     const interrupted = previous?.from === "you" ? oneLine(previous.text, 1200) : "";
     const discussion = discussionOnly(words);
     const question = informationOnly(words);
@@ -1960,7 +1993,7 @@ export class OrchestratorDesk {
       .slice(-4)
       .map((t) => {
         const n = t.note;
-        const summary = n.reply ? ` — "${oneLine(n.reply, 100)}"` : n.changes ? ` (${n.changes})` : "";
+        const summary = n.summary ? ` — "${oneLine(n.summary, 160)}"` : n.reply ? ` — "${oneLine(n.reply, 100)}"` : n.changes ? ` (${n.changes})` : "";
         return `${n.engine} in ${n.workspace} (${n.ptyId}) ${n.kind}${summary}`;
       });
     const notesLine = recentNotes.length ? `(Recent announcements you spoke: ${recentNotes.join("; ")}.)` : "";
@@ -2037,6 +2070,7 @@ export class OrchestratorDesk {
               watchedLine,
               lastResult,
               interrupted ? `(Previous unanswered request, interrupted: ${JSON.stringify(interrupted)}. Use only for a continuation or correction. The new message takes precedence.)` : "",
+              interruptedTaskLine,
               worker && interrupted ? `(For this request the person selected ${worker.agentId ? `agent ${worker.agentId}` : `CLI ${worker.engineId}`}. Keep their planner and default settings.)` : "",
               discussion ? "(Discussion only. Answer in say. Do not take actions, confirm a plan or end the call.)" : "",
               waitingLine,
@@ -2289,8 +2323,6 @@ export class OrchestratorDesk {
     }
     if (signal.aborted) return;
     const checks: OrchestratorCheck[] = desk.check ? [desk.check] : [];
-    const executedChainSteps: OrchestratorStep[] = [];
-    const chainSummaries: string[] = [];
     const seenChecks = new Set<string>();
     let lastViewCheck = "";
     const checkKey = (step: OrchestratorStep) => planKey([step]);
@@ -2300,16 +2332,33 @@ export class OrchestratorDesk {
     // never counts, however it comes back.
     const seenAddresses = this.seenAddresses([words]);
     seenAddresses.wrote(plan.say, plan.steps, steps);
+    const isObserveStep = (step: OrchestratorStep): boolean => {
+      if (OBSERVE_KINDS.has(step.kind)) return true;
+      if (step.kind !== "command") return false;
+      const all = this.core.store.readSettings();
+      if (all.orchestrator.commands === false || all.orchestrator.mode === "plan") return false;
+      const act = (step.action ?? "").trim().toLowerCase();
+      if (act === "stop") return false;
+      if (act === "status") return true;
+      const opts = parseOptions(step.options);
+      if (opts.bool("terminal") || opts.bool("background")) return false;
+      return (
+        classifyCommandRisk(step.prompt, {
+          protectedPaths: all.security.protectedPaths,
+          strictOffline: all.security.strictOffline,
+        }).risk === "read"
+      );
+    };
     const epoch = this.runEpoch;
     let recoveryUsed = false;
     // Observe-then-act loop (up to MAX_INSPECT_ROUNDS): executes leading instant actions
-    // (such as focus-window/show) + trailing lookup/inspect steps and feeds findings and
-    // screenshots back to the planner in the same turn.
+    // (such as focus-window/show) + trailing lookup/inspect/read-only command steps and feeds
+    // findings and screenshots back to the planner in the same turn.
     for (let round = 0; round < MAX_INSPECT_ROUNDS; round += 1) {
       if (signal.aborted || unknownKinds.length || !steps.length) break;
       if (steps.some((step) => stepIssue(step, currentContext))) break;
       const { mode } = this.settings();
-      const observeStart = steps.findLastIndex((step) => !OBSERVE_KINDS.has(step.kind)) + 1;
+      const observeStart = steps.findLastIndex((step) => !isObserveStep(step)) + 1;
       const observeSteps = steps.slice(observeStart);
       if (!observeSteps.length || observeSteps.some(step => step.after)) break;
       const leading = steps.slice(0, observeStart);
@@ -2318,7 +2367,7 @@ export class OrchestratorDesk {
       if (
         leading.length > 0 &&
         !(
-          !question && leading.every((step) => !step.after && (step.kind === "computer" || step.kind === "show" || step.kind === "workbench")) &&
+          !question && leading.every((step) => !step.after && (step.kind === "computer" || step.kind === "show" || step.kind === "workbench" || step.kind === "command")) &&
           shouldAutoRunPlan(leading, currentContext, { mode, fromReading: checks.length > 0 || stillFromReading(leading, words, this.conversation.turns, isReadOnlyStep, untrackedRead), said: words })
         )
       ) {
@@ -2337,13 +2386,36 @@ export class OrchestratorDesk {
       if (leading.length > 0) {
         chainTurn.steps = steps;
         let recovered = false;
+        let prevChanged: boolean | null = null;
+        let prevFailed = false;
         for (let i = 0; i < leading.length; i += 1) {
           const step = leading[i];
+          const cond = stepCondition(step.options);
+          if (cond === "unchanged" && prevChanged !== false) {
+            step.state = "done";
+            step.result = "Skipped (previous step already worked).";
+            executedChainSteps.push(step);
+            chainSummaries.push(`${step.asked || step.kind}: ${step.result}`);
+            continue;
+          }
+          if (cond === "failed" && !prevFailed) {
+            step.state = "done";
+            step.result = "Skipped (previous step succeeded).";
+            executedChainSteps.push(step);
+            chainSummaries.push(`${step.asked || step.kind}: ${step.result}`);
+            continue;
+          }
           step.state = "running";
           this.setActivity({ kind: step.kind, label: this.stepActivityLabel(step, currentContext) });
           try {
             await this.carryOut(chainTurn, step, epoch, mode !== "never", signal, currentContext);
             step.state = "done";
+            prevFailed = false;
+            prevChanged = step.result?.includes("Something in it changed on screen")
+              ? true
+              : step.result?.includes("Nothing in it changed on screen")
+                ? false
+                : null;
             executedChainSteps.push(step);
             chainSummaries.push(`${step.asked || step.kind}${step.result ? `: ${step.result}` : ""}`);
           } catch (error) {
@@ -2353,13 +2425,19 @@ export class OrchestratorDesk {
             const isHumanOverride = error instanceof HumanOverrideError || step.error === HUMAN_OVERRIDE_MESSAGE;
             if (isHumanOverride) {
               step.error = HUMAN_OVERRIDE_MESSAGE;
+            } else if (!isHardStopError(error) && stepCondition(leading[i + 1]?.options) === "failed") {
+              executedChainSteps.push(step);
+              chainSummaries.push(`Failed ${step.asked || step.kind}: ${step.error}`);
+              prevFailed = true;
+              prevChanged = null;
+              continue;
             } else if (
               !recoveryUsed &&
               round < MAX_INSPECT_ROUNDS - 1 &&
               step.kind === "computer" &&
               !/not allowed|off-limits|Computer use is off|Paused while VibeForge is locked|missing binary|Install with:/i.test(step.error)
             ) {
-              const recSurface = parseComputerSurface(step.options, step.target);
+              const recSurface = parseComputerSurface(step.options, step.target, step.action || step.prompt);
               const driver = this.computerFor(chainTurn);
               if (driver && !computerUseBlocked(this.core.store.readSettings().computerUse, recSurface, "see")) {
                 recoveryUsed = true;
@@ -2440,7 +2518,9 @@ export class OrchestratorDesk {
       const screenInspect = freshSteps.find(
         (step) => step.kind === "inspect" && ["screen", "desktop", "zoom", "app-ui", "browser-ui", "windows"].includes(step.action ?? ""),
       );
-      if (screenInspect && leading.some((step) => step.kind === "computer" && step.action !== "wait")) {
+      const lastLeadingComputer = [...leading].reverse().find((step) => step.kind === "computer" && step.action !== "wait");
+      const alreadyConfirmedChange = Boolean(lastLeadingComputer?.result?.includes("Something in it changed on screen"));
+      if (screenInspect && lastLeadingComputer && !alreadyConfirmedChange) {
         const surface = screenInspect.action === "app-ui" ? "app" : screenInspect.action === "browser-ui" ? "browser" : "desktop";
         const pace = this.core.store.readSettings().computerUse.pace ?? "balanced";
         const scale = pace === "fastest" ? 0.5 : pace === "careful" ? 1.75 : 1;
@@ -2463,6 +2543,10 @@ export class OrchestratorDesk {
             const seen = signal.aborted || found.failed ? [] : seenAddresses.fromWeb(found.seen, request);
             return { ...found, seen };
           }
+          if (step.kind === "command") {
+            const found = await this.observeCommandStep(step, signal);
+            return { ...found, seen: seenAddresses.fromReading(found.details) };
+          }
           const found = await (step.kind === "lookup" ? this.lookup(step.prompt) : this.inspect(step, chainTurn));
           return { ...found, seen: seenAddresses.fromReading(found.details) };
         } catch (error) {
@@ -2479,13 +2563,16 @@ export class OrchestratorDesk {
           const session = step.kind === "inspect" && step.target ? this.core.live.get(step.target) : undefined;
           return {
             id: step.id,
-            kind: step.kind as "lookup" | "inspect" | "web",
+            kind: step.kind as "lookup" | "inspect" | "web" | "command",
             label: this.stepActivityLabel(step, currentContext),
             summary: results[idx].summary,
             details: results[idx].details.slice(0, 6000),
             seen: results[idx].seen,
             ...(session ? { ptyId: session.ptyId, workspaceId: session.workspaceId } : step.workspaceId ? { workspaceId: step.workspaceId } : {}),
             ...(copy ? { copyId: copy.id } : {}),
+            ...("commandId" in results[idx] && typeof results[idx].commandId === "string"
+              ? { commandId: results[idx].commandId, running: false }
+              : {}),
           };
         }),
       );
@@ -2517,13 +2604,19 @@ export class OrchestratorDesk {
           return [];
         }
       });
+      const pendingNotes = this.pendingSteer.filter((item) => !item.consumed);
+      if (pendingNotes.length) for (const item of pendingNotes) item.consumed = true;
+      const steerLine = pendingNotes.length
+        ? pendingNotes.map((item) => `(The person also added while you worked: ${JSON.stringify(oneLine(item.text, 400))}.)`).join("\n")
+        : "";
       const screenText = () => [
         "[Findings from VibeForge]", details.replace(/^Saved screenshot: .*$/gm, ""),
         "Use the visible labels and centers from these findings. If the target is unclear, ask instead of guessing a position.",
+        ...(steerLine ? ["", steerLine] : []),
         "", guidance,
       ].join("\n");
       const findings = textOnlyScreen && results.some(res => "imagePath" in res)
-        ? screenText() : ["[Findings from VibeForge]", details, "", guidance].join("\n");
+        ? screenText() : ["[Findings from VibeForge]", details, ...(steerLine ? ["", steerLine] : []), "", guidance].join("\n");
       let followUp = await turn(findings, currentContext, false, inspectImages, true);
       // Retry only the planner input, never the steps that produced the screenshot.
       if (!signal.aborted && followUp && inspectImages.length && rejectedScreenImage(followUp)) {
@@ -2640,6 +2733,9 @@ export class OrchestratorDesk {
       void this.run(answered.id, mode !== "never");
     }
     } finally {
+      if (signal.aborted && (executedChainSteps.length > 0 || chainSummaries.length > 0)) {
+        this.lastInterruptedTask = { asked: words, done: [...chainSummaries], at: Date.now() };
+      }
       const finalOutcome: VibyTurnOutcome = signal.aborted ? "aborted" : outcome;
       const metric = {
         at: this.core.now().toISOString(),
@@ -2847,6 +2943,25 @@ export class OrchestratorDesk {
   }
 
   /**
+   * Queues a mid-task comment or follow-up spoken during an active thinking turn so the next
+   * observe-then-act round incorporates it without interrupting completed or in-progress steps.
+   * Returns false when no thinking turn is active.
+   */
+  steer(text: string): boolean {
+    const clean = text.trim();
+    if (!clean || !this.thinking) return false;
+    this.pendingSteer.push({ text: clean, consumed: false });
+    return true;
+  }
+
+  /** Returns and clears any mid-task follow-ups that were never folded into a planner round. */
+  drainUnconsumedSteer(): string[] {
+    const unconsumed = this.pendingSteer.filter((item) => !item.consumed).map((item) => item.text);
+    this.pendingSteer = [];
+    return unconsumed;
+  }
+
+  /**
    * Stop waiting for the planning CLI's answer, and stop a plan that is being carried out: its
    * remaining steps don't run (M-20). CLIs it already started keep running. `silent` skips adding a
    * "Stopped." card when speech barges in to replace it.
@@ -2874,6 +2989,7 @@ export class OrchestratorDesk {
     this.runEpoch += 1;
     for (const ac of this.activeVerifies) ac.abort();
     this.activeVerifies.clear();
+    this.commandRunner.stopAll();
     for (const ptyId of [...this.chainWaiters.keys()]) this.settleChainWaiters(ptyId, false);
     for (const turn of running) {
       turn.plan = "cancelled";
@@ -2892,6 +3008,7 @@ export class OrchestratorDesk {
     this.plannerPool.dropSession();
     for (const ac of this.activeVerifies) ac.abort();
     this.activeVerifies.clear();
+    this.commandRunner.stopAll();
     this.forgetTold();
     this.runEpoch += 1;
     // Plans waiting on a terminal to finish end now, instead of staying "running" in the old conversation.
@@ -3415,6 +3532,14 @@ export class OrchestratorDesk {
     this.save();
   }
 
+  stopCommand(id: string): boolean {
+    return this.commandRunner.stop(id);
+  }
+
+  stopAllCommands(): void {
+    this.commandRunner.stopAll();
+  }
+
   /**
    * Emergency Lockdown: stop the answer being waited for and every plan being carried out. The
    * step loop sees the new epoch and runs nothing more; steps it hadn't reached are skipped.
@@ -3422,6 +3547,7 @@ export class OrchestratorDesk {
   halt(): void {
     this.stopThinking();
     this.cancelInFlight();
+    this.commandRunner.stopAll();
     for (const turn of this.conversation.turns) {
       if (turn.plan !== "running") continue;
       turn.plan = "cancelled";
@@ -3484,6 +3610,8 @@ export class OrchestratorDesk {
     };
     const isParallelReadKind = (kind: string) => kind === "inspect" || kind === "lookup" || kind === "web" || kind === "read";
     let computerFailed = false;
+    let prevChanged: boolean | null = null;
+    let prevFailed = false;
     // Whether the step or wave before carried out: one marked `after` depends on it, so it doesn't run when
     // that failed or was skipped ("fix it, then push" must not push a fix that never started).
     let prevOk = true;
@@ -3493,9 +3621,28 @@ export class OrchestratorDesk {
       if (this.runEpoch !== epoch || !this.conversation.turns.includes(turn)) return;
       if (step.state === "done") {
         prevOk = true;
+        prevFailed = false;
+        prevChanged = step.result?.includes("Something in it changed on screen")
+          ? true
+          : step.result?.includes("Nothing in it changed on screen")
+            ? false
+            : prevChanged;
         continue;
       }
-      if ((step.after && !prevOk) || (step.kind === "computer" && computerFailed)) {
+      const cond = stepCondition(step.options);
+      if (cond === "unchanged" && prevChanged !== false) {
+        step.state = "done";
+        step.result = "Skipped (previous step already worked).";
+        this.save();
+        continue;
+      }
+      if (cond === "failed" && !prevFailed) {
+        step.state = "done";
+        step.result = "Skipped (previous step succeeded).";
+        this.save();
+        continue;
+      }
+      if ((step.after && !prevOk) || (step.kind === "computer" && computerFailed && cond !== "failed")) {
         if (step.kind === "computer") computerFailed = true;
         step.state = "skipped";
         prevOk = false;
@@ -3614,6 +3761,13 @@ export class OrchestratorDesk {
         await this.carryOut(turn, step, epoch, auto, undefined, context);
         step.state = "done";
         prevOk = true;
+        prevFailed = false;
+        if (step.kind === "computer") computerFailed = false;
+        prevChanged = step.result?.includes("Something in it changed on screen")
+          ? true
+          : step.result?.includes("Nothing in it changed on screen")
+            ? false
+            : null;
         const producedPty = step.ptyId || (step.kind === "tell" ? step.target : null);
         if (producedPty) {
           const entry = { ptyId: producedPty, startSeq: step.kind === "tell" ? preSeq : 0, runId: runOf(step, producedPty) };
@@ -3626,8 +3780,17 @@ export class OrchestratorDesk {
       } catch (error) {
         // Stopped while it ran: it didn't fail, it was stopped.
         const isHumanOverride = error instanceof HumanOverrideError || (error instanceof Error && error.message === HUMAN_OVERRIDE_MESSAGE);
+        const hardStop = isHardStopError(error);
+        const hasFallback = this.runEpoch === epoch && !hardStop && stepCondition(allSteps[idx + 1]?.options) === "failed";
         step.state = this.runEpoch !== epoch ? "skipped" : "failed";
         step.error = this.runEpoch !== epoch ? null : isHumanOverride ? HUMAN_OVERRIDE_MESSAGE : error instanceof Error ? error.message : String(error);
+        if (hasFallback) {
+          prevFailed = true;
+          prevChanged = null;
+          this.activity = null;
+          this.save();
+          continue;
+        }
         if (step.kind === "computer" || isHumanOverride) computerFailed = true;
         if (isHumanOverride) {
           for (let rest = idx + 1; rest < allSteps.length; rest += 1) {
@@ -3639,6 +3802,8 @@ export class OrchestratorDesk {
         }
         if (step.after) wavePtys = [];
         prevOk = false;
+        prevFailed = !hardStop;
+        prevChanged = null;
       }
       this.activity = null;
       if (this.runEpoch !== epoch || !this.conversation.turns.includes(turn)) return;
@@ -3647,12 +3812,21 @@ export class OrchestratorDesk {
     this.activity = null;
     if (this.runEpoch !== epoch || !this.conversation.turns.includes(turn)) return;
     turn.plan = "done";
-    const failedSteps = allSteps.filter(step => step.state === "failed" || step.state === "skipped").length;
+    const failedSteps = allSteps.filter((step, idx) => {
+      if (step.state === "skipped") return true;
+      if (step.state !== "failed") return false;
+      // A recovered failure whose immediately following `if=failed` fallback succeeded doesn't fail the plan.
+      const next = allSteps[idx + 1];
+      return !(next && stepCondition(next.options) === "failed" && next.state === "done");
+    }).length;
     if (failedSteps) {
       delete turn.hangup;
       // A planner can predict success before execution. The actual outcome takes precedence.
-      turn.text = allSteps.find(step => step.error)?.error || en["orch.fixFirst"];
+      turn.text = allSteps.find(step => step.state === "failed" && step.error)?.error || en["orch.fixFirst"];
       if (allSteps.some(s => !isReadOnlyStep(s))) this.onCall?.({ kind: "problem" });
+    } else if (!turn.text.trim() || /^done[.!]?$/i.test(turn.text.trim())) {
+      const lastComputer = [...allSteps].reverse().find((s) => s.kind === "computer" && s.state === "done" && s.result?.includes("Nothing in it changed on screen"));
+      if (lastComputer?.result) turn.text = lastComputer.result;
     }
     const metric = {
       at: this.core.now().toISOString(),
@@ -3901,7 +4075,7 @@ export class OrchestratorDesk {
     if (!blocked("desktop")) {
       const followsDesktop = history
         .slice(-3)
-        .some((item) => item.steps?.some((step) => step.kind === "computer" && parseComputerSurface(step.options, step.target) === "desktop"));
+        .some((item) => item.steps?.some((step) => step.kind === "computer" && parseComputerSurface(step.options, step.target, step.action || step.prompt) === "desktop"));
       const windows = await withTimeout(Promise.resolve().then(() => driver.listWindows()), 500).catch(() => null);
       const line = windows ? desktopWindowsLine(words, windows, followsDesktop) : "";
       const target = line && windows ? windowToLookAt(words, windows) : null;
@@ -3972,7 +4146,7 @@ export class OrchestratorDesk {
     for (const step of computerSteps) {
       const action = normalizeComputerAction(step.action || step.prompt);
       if (!action) continue;
-      const surface = parseComputerSurface(step.options, step.target);
+      const surface = parseComputerSurface(step.options, step.target, action);
       delete step.offLimits;
       if (!fullControl && surface === "app" && looker.refuses) {
         const request = { action, surface, target: step.target, prompt: step.prompt, ...(step.options ? { options: step.options } : {}) };
@@ -4094,7 +4268,7 @@ export class OrchestratorDesk {
         });
         throw new Error("Blocked by Protected Paths in Settings → Security.");
       }
-      const surface = parseComputerSurface(step.options, step.target);
+      const surface = parseComputerSurface(step.options, step.target, action);
       const requiredGrants = computerGrantsFor(action, step.target, surface, step.prompt, step.options);
       const checkInput = () => {
         if (signal?.aborted || this.runEpoch !== epoch) throw new Error("That plan is gone.");
@@ -4125,7 +4299,7 @@ export class OrchestratorDesk {
           }
           const nextAction = normalizeComputerAction(next.action || next.prompt);
           if (!nextAction) throw new Error("Unsupported action.");
-          const nextSurface = parseComputerSurface(next.options, next.target);
+          const nextSurface = parseComputerSurface(next.options, next.target, nextAction);
           for (const grant of computerGrantsFor(nextAction, next.target, nextSurface, next.prompt, next.options)) {
             const blocked = computerUseBlocked(settings.computerUse, nextSurface, grant);
             if (blocked) throw new Error(blocked);
@@ -4155,13 +4329,20 @@ export class OrchestratorDesk {
         const front = now?.find((item) => item.focused);
         if (front && front.address !== pinned.address) throw new Error("The target window changed. Check the desktop and try again.");
       }
+      const nextInPlan = turn.steps ? turn.steps[turn.steps.indexOf(step) + 1] : undefined;
+      const nextAction = nextInPlan?.kind === "computer" ? normalizeComputerAction(nextInPlan.action || nextInPlan.prompt) : null;
+      const skipIntermediateWatch =
+        nextInPlan?.kind === "computer" &&
+        stepCondition(nextInPlan.options) !== "unchanged" &&
+        ((action === "click" && (nextAction === "type" || nextAction === "click")) ||
+          (action === "type" && nextAction === "key"));
       step.result = await computer.act({
         action,
         surface,
         target,
         prompt: step.prompt,
         ...(step.options ? { options: step.options } : {}),
-        watch: !computerUseBlocked(this.core.store.readSettings().computerUse, surface, "see"),
+        watch: !skipIntermediateWatch && !computerUseBlocked(this.core.store.readSettings().computerUse, surface, "see"),
       }, checkInput);
       return;
     }
@@ -4229,6 +4410,9 @@ export class OrchestratorDesk {
       this.crew.connect(launched.ptyId, step.prompt);
       step.ptyId = launched.ptyId;
       step.runId = launched.runId;
+      if (step.prompt.trim()) {
+        this.assignments.set(launched.ptyId, { threadId: this.conversation.id, asked: oneLine(step.prompt, 240), prompt: step.prompt });
+      }
       this.followTo(workspaceId, launched.ptyId);
       this.watchFirstPrompt(launched.ptyId);
       if (
@@ -4279,6 +4463,14 @@ export class OrchestratorDesk {
       step.ptyId = launched.ptyId;
       step.openedWorkspaceId = workspace.id;
       this.followTo(workspace.id, launched.ptyId);
+      return;
+    }
+    if (step.kind === "command") {
+      await this.carryOutCommandStep(turn, step, epoch, signal);
+      return;
+    }
+    if (step.kind === "adopt") {
+      await this.carryOutAdoptStep(turn, step, epoch);
       return;
     }
     if (step.kind === "key") {
@@ -4400,6 +4592,7 @@ export class OrchestratorDesk {
       // Typed in but not sent (someone began to type there as it went in): the step isn't done, and
       // a step after it mustn't act as if it were (L-46).
       if (sent.delivered === "draft") throw new Error(sent.note || en["core.orchTellDraft"]);
+      this.assignments.set(step.target, { threadId: this.conversation.id, asked: oneLine(step.prompt, 240), prompt: step.prompt });
       this.hearBack(step.target, step.prompt);
       // Nor is it done when nothing shows that the message arrived. It isn't typed a second time.
       if (sent.delivered === "unconfirmed") throw new Error(sent.note);
@@ -5032,6 +5225,8 @@ export class OrchestratorDesk {
     this.ptyWorking.delete(session.ptyId);
     this.ptyTurnSeq.delete(session.ptyId);
     this.lastWaitingNote.delete(session.ptyId);
+    this.assignments.delete(session.ptyId);
+    this.reportingPtys.delete(session.ptyId);
     const run = session.runId ? this.core.store.getRun(session.runId) : null;
     this.settleChainWaiters(session.ptyId, this.endedClean(session.runId));
     if (!session.orchestrated) return;
@@ -5050,23 +5245,397 @@ export class OrchestratorDesk {
     if (await this.sitsOnPrompt(session.ptyId, true)) return true;
     const state = this.messages.doing(session.ptyId);
     if (answered === undefined && this.awaitsAnswer(session.ptyId)) return false;
-    const run = session.runId ? this.core.store.getRun(session.runId) : null;
-    let changes: string | null = null;
+    if (this.reportingPtys.has(session.ptyId)) return true;
+    this.reportingPtys.add(session.ptyId);
     try {
-      changes = summarizeSnapshot(await this.core.options.host.snapshotGit(session.programCwd || session.cwd, run?.gitStart ?? null));
-    } catch {
-      changes = null;
+      const run = session.runId ? this.core.store.getRun(session.runId) : null;
+      let changes: string | null = null;
+      try {
+        changes = summarizeSnapshot(await this.core.options.host.snapshotGit(session.programCwd || session.cwd, run?.gitStart ?? null));
+      } catch {
+        changes = null;
+      }
+      const rawReply = answered ?? (await this.messages.answerOf(session.ptyId, true).catch(() => ({ reply: "" }))).reply;
+      // Gone while git was asked: its exit says so instead.
+      if (!this.core.isLive(session.ptyId)) return true;
+      const cleanChanges = changes && changes !== "No changes" ? changes : null;
+      const assignment = this.assignments.get(session.ptyId);
+      const scrubOn = this.core.store.readSettings().security.secretScrubbing;
+      const fullReply = scrubOn ? scrubSecrets(rawReply) : rawReply;
+      if (assignment) {
+        const hash = `${fullReply}\0${cleanChanges ?? ""}`;
+        if (assignment.lastHash === hash) return true;
+        assignment.lastHash = hash;
+      }
+      let summary = "";
+      let asked: string | null = null;
+      if (assignment && assignment.threadId === this.conversation.id) {
+        asked = assignment.asked;
+        summary = await this.summarizeFinishedReply(assignment.asked, fullReply, cleanChanges);
+      }
+      if (!this.core.isLive(session.ptyId)) return true;
+      this.addNote(session, {
+        kind: "finished",
+        changes: cleanChanges,
+        reply: fullReply,
+        background: state?.background,
+        summary: summary || null,
+        asked,
+      });
+      return true;
+    } finally {
+      this.reportingPtys.delete(session.ptyId);
     }
-    const reply = answered ?? (await this.messages.answerOf(session.ptyId, true).catch(() => ({ reply: "" }))).reply;
-    // Gone while git was asked: its exit says so instead.
-    if (this.core.isLive(session.ptyId)) this.addNote(session, { kind: "finished", changes, reply, background: state?.background });
-    return true;
   }
 
-  private addNote(session: LiveSession, { kind, changes, reply = "", background }: Pick<MaestroNote, "kind" | "background"> & { changes?: string | null; reply?: string }): void {
+  /** Produces a concise plain-language answer for a finished CLI Viby assigned work to. */
+  private async summarizeFinishedReply(asked: string, reply: string, changes: string | null): Promise<string> {
+    const fallback = distillCliReply(reply, changes);
+    if (!needsModelSummary(reply)) return fallback;
+    const all = this.core.store.readSettings();
+    const id = this.planner(all);
+    if (!id || all.security.strictOffline && id !== LOCAL_ENGINE_ID) return fallback;
+    const { rules, text } = buildAutoReportPrompt(asked, reply, changes);
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), 12_000);
+    timer.unref();
+    try {
+      let run: BrainRun;
+      if (id === LOCAL_ENGINE_ID) {
+        const local = this.core.localBrainConfig();
+        if (!local || this.core.localBlockedOffline(local.url)) return fallback;
+        run = await this.localRunner({
+          url: local.url,
+          model: local.model,
+          messages: [{ role: "system", content: rules }, { role: "user", content: text }],
+          schema: PLAN_SCHEMA as unknown as Record<string, unknown>,
+          signal: ac.signal,
+          timeoutMs: 12_000,
+        });
+      } else {
+        const engine = this.core.resolveEngine(id);
+        if (!engine) return fallback;
+        const kind = brainKind(engine.row);
+        if (kind !== "claude" && kind !== "codex") return fallback;
+        const work = this.ensureWorkDir();
+        const args = brainArgs({ ...engine.row, args: [] }, {
+          text,
+          rules,
+          sessionId: randomUUID(),
+          resume: false,
+          model: id === all.orchestrator.engine ? all.orchestrator.model : "",
+          schemaFile: kind === "codex" ? this.ensurePlanSchemaFile(work) : undefined,
+        });
+        if (!args) return fallback;
+        if (kind === "claude") {
+          args.unshift("--no-session-persistence", "--setting-sources", "", "--disable-slash-commands", "--settings", '{"disableAllHooks":true,"autoMemoryEnabled":false}');
+        } else {
+          const disabled = ["shell_tool", "multi_agent", "view_image", "image_generation", "goals", "sleep_tool", "hooks", "apps", "plugins", "computer_use"];
+          args.splice(1, 0, "--ignore-user-config", "--ephemeral", ...disabled.flatMap((flag) => ["--disable", flag]), "--enable", "skip_host_skill_discovery", "-c", "project_doc_max_bytes=0", "-c", 'web_search="disabled"');
+        }
+        run = await this.runner([engine.binPath, ...args], work, ac.signal, 12_000);
+      }
+      if (run.code !== 0 || run.timedOut) return fallback;
+      const { plan, error } = readBrainOutput(run.stdout);
+      if (!error && plan && !plan.steps.length && !plan.confirmWaiting && !plan.hangup && plan.say.trim()) {
+        return plan.say.trim();
+      }
+      return fallback;
+    } catch {
+      return fallback;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private resolveCommandCwd(step: OrchestratorStep): string {
+    const home = this.core.options.home ?? os.homedir();
+    if (step.workspaceId) {
+      if (step.workspaceId.startsWith(PLANNED_PREFIX)) throw new Error("That workspace wasn't made.");
+      const ws = this.core.workspaceById(step.workspaceId);
+      if (!ws) throw new Error("That workspace is gone.");
+      return ws.path;
+    }
+    if (step.folder?.trim()) return path.resolve(expandHome(step.folder.trim()));
+    return home;
+  }
+
+  private formatCommandResult(res: { id: string; status: string; code: number | null; signal: string | null; output: string; error: string | null; needsTerminal?: boolean; durationMs: number }): string {
+    const head = `[${res.id}] ${res.status} (exit ${res.code ?? (res.signal ?? "?")}, ${res.durationMs} ms)`;
+    const parts = [head];
+    if (res.needsTerminal) {
+      parts.push("This command needs interactive input or a password. Re-run it with terminal=true to open it in a visible terminal.");
+    }
+    if (res.output) parts.push(res.output);
+    else if (res.error) parts.push(res.error);
+    return parts.join("\n");
+  }
+
+  private async observeCommandStep(step: OrchestratorStep, signal?: AbortSignal): Promise<{ summary: string; details: string; commandId?: string; blocked?: boolean }> {
+    const all = this.core.store.readSettings();
+    if (all.orchestrator.commands === false) {
+      return { summary: "Commands are turned off.", details: "Headless machine commands are turned off in Settings → Viby.", blocked: true };
+    }
+    const act = (step.action ?? "").trim().toLowerCase() || "run";
+    if (act === "status") {
+      const info = this.commandRunner.get(step.target);
+      if (!info) return { summary: "Command not found.", details: `No command with id "${step.target}".` };
+      if (info.result) return { summary: `${info.result.status} (exit ${info.result.code ?? "?"})`, details: this.formatCommandResult(info.result), commandId: info.id };
+      return { summary: `Running ${info.id}`, details: `${info.id} is still running: ${info.command}`, commandId: info.id };
+    }
+    const cwd = this.resolveCommandCwd(step);
+    const risk = classifyCommandRisk(step.prompt, {
+      protectedPaths: all.security.protectedPaths,
+      strictOffline: all.security.strictOffline,
+    });
+    if (risk.blocked === "protected-path" || commandTouchesProtectedPath(step.prompt, all.security.protectedPaths, { cwd })) {
+      return { summary: "Blocked by Protected Paths.", details: "Blocked by Protected Paths in Settings → Security.", blocked: true };
+    }
+    if (risk.blocked === "offline") {
+      return { summary: "Blocked while Strict Offline Mode is on.", details: "Blocked while Strict Offline Mode is on.", blocked: true };
+    }
+    if (risk.risk !== "read") {
+      return { summary: "Needs approval.", details: risk.reason, blocked: true };
+    }
+    const opts = parseOptions(step.options);
+    const timeoutMs = clampCommandTimeout(opts.num("timeout"), false);
+    const handle = this.commandRunner.run({
+      command: step.prompt,
+      cwd,
+      timeoutMs,
+      scrub: all.security.secretScrubbing,
+      signal,
+    });
+    const res = await handle.promise;
+    const summary = res.needsTerminal
+      ? "Needs interactive terminal."
+      : `${res.status === "done" ? "Exit 0" : `${res.status} (${res.code ?? res.signal ?? "?"})`} · ${oneLine(res.output || res.error || "No output", 100)}`;
+    return { summary, details: this.formatCommandResult(res), commandId: res.id };
+  }
+
+  private async carryOutCommandStep(turn: OrchestratorTurn, step: OrchestratorStep, epoch: number, signal?: AbortSignal): Promise<void> {
+    const all = this.core.store.readSettings();
+    if (all.orchestrator.commands === false) {
+      throw new Error("Headless machine commands are turned off in Settings → Viby.");
+    }
+    const act = (step.action ?? "").trim().toLowerCase() || "run";
+    if (act === "stop") {
+      const ok = this.commandRunner.stop(step.target);
+      step.result = ok ? `Stopped ${step.target}.` : `Command ${step.target} is not running.`;
+      return;
+    }
+    if (act === "status") {
+      const info = this.commandRunner.get(step.target);
+      if (!info) throw new Error(`No command with id "${step.target}".`);
+      step.result = info.result ? this.formatCommandResult(info.result) : `${info.id} is still running: ${info.command}`;
+      return;
+    }
+    const command = step.prompt.trim();
+    if (!command) throw new Error("Write a command to run.");
+    const cwd = this.resolveCommandCwd(step);
+    const risk = classifyCommandRisk(command, {
+      protectedPaths: all.security.protectedPaths,
+      strictOffline: all.security.strictOffline,
+    });
+    if (risk.blocked === "protected-path" || commandTouchesProtectedPath(command, all.security.protectedPaths, { cwd })) {
+      this.core.options.host.audit?.({
+        category: "viby",
+        action: "command",
+        outcome: "denied",
+        summary: "Blocked Viby command referencing protected path.",
+      });
+      throw new Error("Blocked by Protected Paths in Settings → Security.");
+    }
+    if (risk.blocked === "offline") {
+      throw new Error("Blocked while Strict Offline Mode is on.");
+    }
+    const opts = parseOptions(step.options);
+    if (opts.bool("terminal")) {
+      const wsId = step.workspaceId || this.core.store.readWorkspaces().workspaces.find((w) => path.resolve(w.path) === path.resolve(cwd))?.id;
+      if (!wsId) {
+        const home = this.core.options.home ?? os.homedir();
+        const fallbackWs = this.core.store.readWorkspaces().workspaces.find((w) => path.resolve(w.path) === path.resolve(home)) ?? this.core.store.readWorkspaces().workspaces[0];
+        if (!fallbackWs) throw new Error("Pick a workspace to open a visible terminal in.");
+        const wrapped = path.resolve(cwd) === path.resolve(fallbackWs.path) ? command : `cd ${JSON.stringify(cwd)} && ${command}`;
+        const launched = await this.workspaces.startShell({ workspaceId: fallbackWs.id, orchestrated: true, command: wrapped, ...START_SIZE });
+        step.ptyId = launched.ptyId;
+        step.openedWorkspaceId = fallbackWs.id;
+        this.followTo(fallbackWs.id, launched.ptyId);
+        step.result = `Opened in visible terminal (${fallbackWs.name}).`;
+        return;
+      }
+      const launched = await this.workspaces.startShell({ workspaceId: wsId, orchestrated: true, command, ...START_SIZE });
+      step.ptyId = launched.ptyId;
+      step.openedWorkspaceId = wsId;
+      this.followTo(wsId, launched.ptyId);
+      step.result = "Opened in visible terminal.";
+      return;
+    }
+    const background = Boolean(opts.bool("background"));
+    const timeoutMs = clampCommandTimeout(opts.num("timeout"), background);
+    const label = oneLine(command, 60);
+    if (background) {
+      const checkId = `cmd-${step.id}`;
+      const thread = this.conversation.id;
+      const handle = this.commandRunner.run({
+        command,
+        cwd,
+        timeoutMs,
+        scrub: all.security.secretScrubbing,
+        onDone: (res) => {
+          if (this.conversation.id !== thread) return;
+          const check = (turn.checks ?? []).find((c) => c.id === checkId);
+          if (check) {
+            check.running = false;
+            check.summary = `${res.status === "done" ? "Exit 0" : `${res.status} (${res.code ?? res.signal ?? "?"})`} · ${Math.round(res.durationMs / 1000)}s`;
+            check.details = this.formatCommandResult(res);
+          }
+          const summary = res.needsTerminal
+            ? `${label} needs an interactive terminal.`
+            : `${label} finished (${res.status}, exit ${res.code ?? res.signal ?? "?"}).`;
+          this.conversation.turns.push({
+            id: turnId(),
+            at: this.core.now().toISOString(),
+            from: "vibeforge",
+            text: `${summary}${res.output ? `\n${oneLine(res.output, 220)}` : ""}`,
+            checks: [
+              {
+                id: `${checkId}-done`,
+                kind: "command",
+                label,
+                summary: `${res.status} (exit ${res.code ?? res.signal ?? "?"})`,
+                details: this.formatCommandResult(res),
+                commandId: res.id,
+                running: false,
+              },
+            ],
+          });
+          this.save();
+          this.onCall?.({ kind: "reminder", text: summary });
+        },
+      });
+      turn.checks = [
+        ...(turn.checks ?? []),
+        {
+          id: checkId,
+          kind: "command",
+          label,
+          summary: `Running (${handle.id})`,
+          details: `Running in ${cwd}:\n${command}`,
+          commandId: handle.id,
+          running: true,
+        },
+      ];
+      step.result = `Running in background as ${handle.id}. I'll report back when it finishes.`;
+      return;
+    }
+    const handle = this.commandRunner.run({
+      command,
+      cwd,
+      timeoutMs,
+      scrub: all.security.secretScrubbing,
+      signal,
+    });
+    const res = await handle.promise;
+    if (this.runEpoch !== epoch) throw new Error("That plan is gone.");
+    const details = this.formatCommandResult(res);
+    turn.checks = [
+      ...(turn.checks ?? []),
+      {
+        id: `cmd-${step.id}`,
+        kind: "command",
+        label,
+        summary: res.needsTerminal ? "Needs terminal" : `${res.status} (exit ${res.code ?? res.signal ?? "?"})`,
+        details,
+        commandId: res.id,
+        running: false,
+      },
+    ];
+    if (res.needsTerminal) {
+      throw new Error(`Command needs interactive input or a password. Re-run with terminal=true: ${trimCommandOutput(res.output || res.error || "", 400)}`);
+    }
+    if (res.status !== "done") {
+      throw new Error(details);
+    }
+    step.result = details;
+  }
+
+  private async carryOutAdoptStep(turn: OrchestratorTurn, step: OrchestratorStep, epoch: number): Promise<void> {
+    const all = this.core.store.readSettings();
+    const computer = this.computerFor(turn) ?? this.core.options.host.computer;
+    const windows = computer ? await computer.listWindows().catch(() => []) : [];
+    const excludePids = this.core.listLive().map((s) => s.pid).filter((p): p is number => typeof p === "number" && p > 0);
+    const engineRows = this.core.store.readEngineRows();
+    const home = this.core.options.home ?? os.homedir();
+    const sessions = discoverExternalSessions({ windows, engineRows, home, excludePids });
+    const { match, ambiguous } = matchExternalSession(sessions, { target: step.target, engineId: step.engineId });
+    if (ambiguous.length) {
+      throw new Error(`More than one external session matches: ${ambiguous.map((s) => `${s.engineLabel} in ${s.window?.title || s.cwd}`).join(", ")}. Be more specific or inspect external-sessions.`);
+    }
+    if (!match) {
+      throw new Error(step.target ? `No matching external CLI session found for "${step.target}".` : "No matching external CLI session found.");
+    }
+    const protectedPaths = all.security.protectedPaths;
+    if (match.cwd && textTouchesProtectedPath(match.cwd, protectedPaths)) {
+      throw new Error("Blocked by Protected Paths in Settings → Security.");
+    }
+    let workspace = step.workspaceId ? this.core.workspaceById(step.workspaceId) : null;
+    if (!workspace && match.cwd) {
+      workspace =
+        this.core.store.readWorkspaces().workspaces.find((w) => path.resolve(w.path) === path.resolve(match.cwd)) ??
+        this.core.store.readWorkspaces().workspaces.find((w) => match.cwd.startsWith(`${path.resolve(w.path)}${path.sep}`)) ??
+        null;
+    }
+    if (!workspace) throw new Error(`Pick a VibeForge workspace to resume ${match.engineLabel} in.`);
+    if (textTouchesProtectedPath(workspace.path, protectedPaths)) {
+      throw new Error("Blocked by Protected Paths in Settings → Security.");
+    }
+    const row = engineRows.find((e) => e.id === match.engineId);
+    if (!row) throw new Error(`The CLI "${match.engineId}" is not configured in VibeForge.`);
+    const preSessionId = match.sessionId;
+    await quitExternalSession(match);
+    if (this.runEpoch !== epoch) throw new Error("That plan is gone.");
+    const postSessionId =
+      preSessionId ??
+      resolveExternalSessionId(
+        match.engineId,
+        { pid: match.pid, ppid: 0, argv: match.argv, cwd: match.cwd, startedMs: match.startedMs, openFds: [] },
+        home,
+        systemProcFs(),
+      );
+    const resumed = resumeArgsForEngine(match.engineId, postSessionId, row.continueArgs);
+    if (!resumed.resumeArgs) {
+      throw new Error(`${match.engineLabel} exited cleanly, but no resumable session ID was found.`);
+    }
+    const launched = await this.workspaces.startEngine({
+      workspaceId: workspace.id,
+      engineId: match.engineId,
+      resumeArgs: resumed.resumeArgs,
+      orchestrated: true,
+      ...START_SIZE,
+    });
+    if (this.runEpoch === epoch) this.crew.connect(launched.ptyId, `Resumed ${match.engineLabel}`);
+    step.ptyId = launched.ptyId;
+    step.runId = launched.runId;
+    step.openedWorkspaceId = workspace.id;
+    step.result = `Moved ${match.engineLabel}${postSessionId ? ` (${postSessionId.slice(0, 8)}…)` : ""} into ${workspace.name}.`;
+    this.followTo(workspace.id, launched.ptyId, true);
+  }
+
+  private addNote(
+    session: LiveSession,
+    { kind, changes, reply = "", background, summary, asked }: Pick<MaestroNote, "kind" | "background"> & {
+      changes?: string | null;
+      reply?: string;
+      summary?: string | null;
+      asked?: string | null;
+    },
+  ): void {
     const copy = session.workspaceId ? this.copies.list().find((item) => item.openedWorkspaceId === session.workspaceId) : undefined;
-    // The start of its answer: enough to know how it went, and short enough to be said in a call.
-    const said = speakable(reply, "summary");
+    // Keep full reply (scrubbed and bounded) so the panel's Full reply popover shows all of it.
+    const fullClean = this.core.store.readSettings().security.secretScrubbing ? scrubSecrets(reply) : reply;
+    const boundedReply = fullClean.length > 16_000 ? `${fullClean.slice(0, 15_999).trimEnd()}…` : fullClean;
+    const said = speakable(fullClean, "summary");
     const note: MaestroNote = {
       kind,
       ptyId: session.ptyId,
@@ -5077,6 +5646,9 @@ export class OrchestratorDesk {
       changes: changes && changes !== "No changes" ? changes : null,
       ...(said ? { reply: said } : {}),
       ...(background ? { background } : {}),
+      ...(summary && boundedReply ? { fullReply: boundedReply } : {}),
+      ...(summary ? { summary } : {}),
+      ...(asked ? { asked } : {}),
     };
     this.conversation.turns.push({ id: turnId(), at: this.core.now().toISOString(), from: "vibeforge", text: "", note });
     this.save();
@@ -5089,10 +5661,13 @@ export class OrchestratorDesk {
     this.crew.close();
     this.flushThreadSnapshot();
     this.forgetTold();
+    this.assignments.clear();
+    this.reportingPtys.clear();
     for (const ac of this.activeVerifies) ac.abort();
     this.activeVerifies.clear();
     for (const ac of this.agyVerifyControllers) ac.abort();
     this.agyVerifyControllers.clear();
+    this.commandRunner.stopAll();
     for (const timer of this.firstPromptTimers.values()) clearTimeout(timer);
     this.firstPromptTimers.clear();
     for (const timer of this.chainTimers.values()) clearTimeout(timer);

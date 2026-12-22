@@ -143,6 +143,8 @@ export function otherStepKey(step: OrchestratorStep): Key {
   if (step.kind === "web") return act === "fetch" ? "orch.webFetch" : "orch.webSearch";
   if (step.kind === "inspect") return "orch.inspect";
   if (step.kind === "shell") return "orch.shell";
+  if (step.kind === "command") return "orch.command";
+  if (step.kind === "adopt") return "orch.adopt";
   if (step.kind === "verify") return "orch.verify";
   if (step.kind === "computer") return "orch.computer";
   if (step.kind === "memory") return act === "clear" ? "orch.memoryClear" : act === "set" ? "orch.memorySet" : "orch.memoryAppend";

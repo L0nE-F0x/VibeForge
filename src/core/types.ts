@@ -386,6 +386,8 @@ export interface OrchestratorSettings {
   projectsFolder: string;
   /** Keep spoken replies ultra-short (or silent) when actions run straight away without Go. Default: true. */
   terse?: boolean;
+  /** Let Viby run headless terminal commands without opening a workspace (default true; gated by approval modes and risk checks). */
+  commands?: boolean;
   /** Viby's read-only web steps (search the web, read a page). Missing means the defaults (src/shared/web.ts). */
   web?: VibyWebSettings;
   /** What keeps watch while the person is away, and how often it may be woken. Missing means the defaults (src/shared/watch.ts). */

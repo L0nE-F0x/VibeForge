@@ -60,6 +60,7 @@ export interface BrowserState {
   history: BrowserHistoryEntry[];
   downloads: BrowserDownloadItem[];
   find: BrowserFindState;
+  fullscreen: boolean;
   ephemeral: boolean;
   localhostOnly: boolean;
   strictOffline: boolean;
@@ -85,7 +86,8 @@ export type BrowserCommand =
   | "zoom-reset"
   | "toggle-mute"
   | "toggle-pin"
-  | "duplicate-tab";
+  | "duplicate-tab"
+  | "exit-fullscreen";
 
 export const BROWSER_ZOOM_MIN = 0.5;
 export const BROWSER_ZOOM_MAX = 2.5;

@@ -2,6 +2,7 @@
 // Pure and Node-free so the main process, Settings UI, and unit tests share one source of truth.
 
 import type { OrchestratorMode } from "../core/types.js";
+import { classifyCommandRisk } from "./command-risk.js";
 import { isReadOnlyComputerAction, mayHoldTerminal, normalizeComputerAction, parseComputerSurface, validateKeyCombo, type ComputerActionKind } from "./computer-use.js";
 import { copySetupChange, copySetupNeedsGo } from "./copy-setup.js";
 import {
@@ -544,7 +545,7 @@ function approvalWaiting(context: PlanContext | null): boolean {
 function computerInputRisk(step: OrchestratorStep, action: ComputerActionKind, context: PlanContext | null, protectedPaths: readonly string[]): StepRiskAssessment | null {
   // The Browser Dock is a web page of its own: what is typed there can't reach a terminal or a CLI's
   // prompt, and Enter in it does what clicking the page's own button does.
-  const surface = parseComputerSurface(step.options, step.target);
+  const surface = parseComputerSurface(step.options, step.target, action);
   if (surface === "browser") return null;
   // Typing in a window VibeForge pinned that holds no terminal (a notes app, a browser) can't run a
   // command or answer a CLI either. Not knowing the window, it is checked.
@@ -588,7 +589,7 @@ function computerInputRisk(step: OrchestratorStep, action: ComputerActionKind, c
  * game's own shortcut. A window it doesn't know is checked.
  */
 export function needsPersonsWords(step: OrchestratorStep): boolean {
-  return parseComputerSurface(step.options, step.target) !== "desktop" || mayHoldTerminal(step.window?.class);
+  return parseComputerSurface(step.options, step.target, step.action || step.prompt) !== "desktop" || mayHoldTerminal(step.window?.class);
 }
 
 /**
@@ -746,6 +747,31 @@ export function classifyStepRisk(step: OrchestratorStep, context: PlanContext | 
     }
     return { risk: "low", category: "safe-action", reason: "Non-destructive CLI keystroke" };
   }
+  if (step.kind === "command") {
+    if (context?.settings?.viby.commands === false) {
+      return { risk: "high", category: "unsafe-shell", reason: "Headless commands are turned off in Settings → Viby" };
+    }
+    const act = (step.action ?? "").trim().toLowerCase();
+    if (act === "status") return { risk: "read", category: "read-only", reason: "Checks a running background command" };
+    if (act === "stop") return { risk: "low", category: "stop", reason: "Stops a running Viby background command" };
+    const strictOffline = Boolean(context?.settings?.security?.strictOffline);
+    const judged = classifyCommandRisk(step.prompt, { protectedPaths, strictOffline });
+    if (judged.blocked === "protected-path") {
+      return { risk: "high", category: "outward-or-privilege", reason: "Command references a Protected Path" };
+    }
+    if (judged.blocked === "offline") {
+      return { risk: "high", category: "outward-or-privilege", reason: "Blocked while Strict Offline Mode is on" };
+    }
+    if (judged.risk === "read") return { risk: "read", category: "read-only", reason: judged.reason };
+    if (judged.risk === "low") return { risk: "low", category: "safe-action", reason: judged.reason };
+    return { risk: "high", category: "unsafe-shell", reason: judged.reason };
+  }
+  if (step.kind === "adopt") {
+    if (textReferencesProtectedPath(`${step.target ?? ""} ${step.folder ?? ""}`, protectedPaths)) {
+      return { risk: "high", category: "outward-or-privilege", reason: "Adopt target references a Protected Path" };
+    }
+    return { risk: "high", category: "stop", reason: "Quits an external CLI session and resumes it in VibeForge" };
+  }
   if (step.kind === "shell" || step.kind === "verify") {
     if (textReferencesProtectedPath(step.prompt, protectedPaths)) {
       return { risk: "high", category: "outward-or-privilege", reason: "Shell command references a Protected Path" };
@@ -788,6 +814,9 @@ export function classifyStepRisk(step: OrchestratorStep, context: PlanContext | 
       // Web access reaches the network: turning it on (or pointing it at another search service) is the person's call.
       if ((action.web === true && context?.settings?.viby.web?.on !== true) || (action.webSearch !== undefined && action.webSearch !== context?.settings?.viby.web?.search)) {
         return { risk: "high", category: "broad-settings", reason: "Turns on or changes Viby's web access" };
+      }
+      if (action.commands === true && context?.settings?.viby.commands === false) {
+        return { risk: "high", category: "broad-settings", reason: "Turns on Viby's headless machine commands" };
       }
       // Another planner (or another vendor's model) gets the conversation and everything Viby is told with it.
       const viby = context?.settings?.viby;

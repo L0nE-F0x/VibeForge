@@ -742,7 +742,7 @@ const CAPTIONS = [
   ["Routines", "Each schedule shows whose it is. Audit links failed on its last run. Build a release draft worked in its own copy, so you can look at it first and then choose Apply."],
   ["Runs", "Open Audit links to see what went wrong. The end of the transcript points to two broken links. The full transcript and final screen are one tab away."],
   ["Viby", "Viby keeps watch over four CLIs until 11 PM. The strip shows what should get done, who waits for whom and what happened last. Letting Viby merge too takes your Go."],
-  ["Browser", "An isolated multi-tab browser inside VibeForge (shown with the optional Top rail layout). Bookmark sites, search history, find in page, zoom, manage downloads, and let Viby browse without leaving the app."],
+  ["Browser", "An isolated multi-tab browser inside VibeForge (shown with the optional Top rail layout). Bookmark sites, search history, find in page, zoom, watch full-screen video, manage downloads, and let Viby browse without leaving the app."],
 ];
 
 function setupTour() {

@@ -41,7 +41,7 @@ import { useT } from "../i18n/index.js";
 import { usePrivacy } from "../privacy.js";
 import { railViews } from "../rail.js";
 import { shortcutKeys } from "../shortcuts.js";
-import { dockCovered, setDockArea, useDockCovered, useNav, useOverlay, useToast } from "../state.js";
+import { dockCovered, setDockArea, useDockCovered, useNav, useOverlay, useToast, useWindowOverlayCovered, windowOverlayCovered } from "../state.js";
 
 type DrawerTab = "bookmarks" | "history" | "downloads";
 
@@ -52,6 +52,7 @@ const EMPTY_STATE: BrowserState = {
   history: [],
   downloads: [],
   find: { active: false, query: "", activeMatch: 0, matches: 0 },
+  fullscreen: false,
   ephemeral: false,
   localhostOnly: false,
   strictOffline: false,
@@ -107,7 +108,11 @@ export function BrowserView({ active }: { active: boolean }) {
   const findRef = useRef<HTMLInputElement>(null);
   const editingRef = useRef(false);
   const shownKeyRef = useRef<string | null>(null);
-  const covered = useDockCovered();
+  const dockHit = useDockCovered();
+  const windowCovered = useWindowOverlayCovered();
+  // Fullscreen video yields only to full-window overlays (modals, switcher, Viby bar, App Lock),
+  // not to non-modal floating boxes such as the voice call bar or a toast.
+  const covered = state.fullscreen ? windowCovered : dockHit;
 
   // Omnibox suggestions overlay counts as covering the native WebContentsView so it always paints cleanly above the page.
   const activeTab = useMemo(
@@ -220,13 +225,13 @@ export function BrowserView({ active }: { active: boolean }) {
       void call("browser.hide").catch(() => undefined);
       return;
     }
-    if (!dockCovered()) {
+    if (!(state.fullscreen ? windowOverlayCovered() : dockCovered())) {
       const key = `${Math.round(visibleBox.left)} ${Math.round(visibleBox.top)} ${Math.round(width)} ${Math.round(height)} ${activeTab.id} ${activeTab.url}`;
       if (shownKeyRef.current === key) return;
       shownKeyRef.current = key;
       void call("browser.show", { x: visibleBox.left, y: visibleBox.top, width, height }).catch(() => undefined);
     }
-  }, [active, activeTab?.id, activeTab?.url, activeTab?.error, covered]);
+  }, [active, activeTab?.id, activeTab?.url, activeTab?.error, covered, state.fullscreen]);
 
   useEffect(() => {
     place();
@@ -300,6 +305,11 @@ export function BrowserView({ active }: { active: boolean }) {
       const ctrl = event.ctrlKey || event.metaKey;
       const shift = event.shiftKey;
       const key = event.key.toLowerCase();
+      if (key === "escape" && state.fullscreen) {
+        event.preventDefault();
+        void call("browser.command", "exit-fullscreen").catch(() => undefined);
+        return;
+      }
       if (key === "escape" && findOpen) {
         event.preventDefault();
         setFindOpen(false);
@@ -355,7 +365,7 @@ export function BrowserView({ active }: { active: boolean }) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [active, findOpen, state.tabs, state.activeTabId, fail]);
+  }, [active, findOpen, state.fullscreen, state.tabs, state.activeTabId, fail]);
 
   const navigateTo = useCallback(
     (raw: string) => {

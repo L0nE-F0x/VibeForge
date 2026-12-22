@@ -189,6 +189,10 @@ export class AppBrowser {
   private findState: BrowserFindState = { ...EMPTY_FIND };
   private bounds: DockBounds | null = null;
   private shown = false;
+  private fullscreenTabId: string | null = null;
+  private enteredWindowFullscreen = false;
+  private sawWindowFullscreen = false;
+  private windowFsCleanup: (() => void) | null = null;
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
   private findRequestId = 0;
 
@@ -286,6 +290,7 @@ export class AppBrowser {
       history: [...this.history],
       downloads: [...this.downloads],
       find: { ...this.findState },
+      fullscreen: Boolean(this.fullscreenTabId && this.fullscreenTabId === this.activeTabId),
       ephemeral: Boolean(this.policy.ephemeral?.()),
       localhostOnly: Boolean(this.policy.localhostOnly?.()),
       strictOffline: Boolean(this.policy.strictOffline?.()),
@@ -474,6 +479,7 @@ export class AppBrowser {
       if (tab.epoch === 0 || tab.loadingEpoch !== tab.epoch) return;
       tab.loading = false;
       tab.error = `${description || "Could not load"} (${url})`;
+      if (this.fullscreenTabId === tab.id) this.leaveFullscreen(tab);
       this.syncVisibility();
       this.publish();
     });
@@ -493,6 +499,7 @@ export class AppBrowser {
       if (tab.dead) return;
       tab.loading = false;
       tab.error = "The page crashed. Reload to try again.";
+      if (this.fullscreenTabId === tab.id) this.leaveFullscreen(tab);
       this.syncVisibility();
       this.publish();
     });
@@ -509,6 +516,16 @@ export class AppBrowser {
       this.publish();
     });
 
+    contents.on("enter-html-full-screen", () => {
+      if (tab.dead) return;
+      this.enterFullscreen(tab);
+    });
+
+    contents.on("leave-html-full-screen", () => {
+      if (this.fullscreenTabId !== tab.id) return;
+      this.leaveFullscreen(tab);
+    });
+
     contents.on("before-input-event", (event, input) => {
       if (tab.dead || input.type !== "keyDown") return;
       this.handleKeyInput(event, input);
@@ -523,6 +540,7 @@ export class AppBrowser {
       tab.canGoForward = false;
       tab.devToolsOpen = false;
       tab.error = "The page closed. Reload to open it again.";
+      if (this.fullscreenTabId === tab.id) this.leaveFullscreen(tab);
       this.publish();
     });
 
@@ -540,24 +558,34 @@ export class AppBrowser {
     const alt = Boolean(input.alt);
     const key = input.key.toLowerCase();
 
+    if (key === "escape" && !ctrl && !alt && !shift && this.fullscreenTabId && this.fullscreenTabId === this.activeTabId) {
+      event.preventDefault();
+      this.exitFullscreen();
+      return;
+    }
+
     if (ctrl && !alt) {
       if (!shift && key === "t") {
         event.preventDefault();
+        if (this.fullscreenTabId) this.exitFullscreen(true);
         this.newTab("", true);
         return;
       }
       if (!shift && key === "w") {
         event.preventDefault();
+        if (this.fullscreenTabId) this.exitFullscreen(true);
         this.closeTab(this.activeTabId ?? undefined);
         return;
       }
       if (!shift && key === "l") {
         event.preventDefault();
+        if (this.fullscreenTabId) this.exitFullscreen(true);
         this.policy.onUiAction?.("focus-url");
         return;
       }
       if (!shift && key === "f") {
         event.preventDefault();
+        if (this.fullscreenTabId) this.exitFullscreen(true);
         this.policy.onUiAction?.("find");
         return;
       }
@@ -568,6 +596,7 @@ export class AppBrowser {
       }
       if (key === "tab") {
         event.preventDefault();
+        if (this.fullscreenTabId) this.exitFullscreen(true);
         this.cycleTab(shift ? -1 : 1);
         return;
       }
@@ -593,31 +622,37 @@ export class AppBrowser {
       }
       if (!shift && key === "h") {
         event.preventDefault();
+        if (this.fullscreenTabId) this.exitFullscreen(true);
         this.policy.onUiAction?.("history");
         return;
       }
       if (!shift && key === "j") {
         event.preventDefault();
+        if (this.fullscreenTabId) this.exitFullscreen(true);
         this.policy.onUiAction?.("downloads");
         return;
       }
       if (!shift && key === "k") {
         event.preventDefault();
+        if (this.fullscreenTabId) this.exitFullscreen(true);
         this.policy.onAppShortcut?.("switcher");
         return;
       }
       if (shift && key === "o") {
         event.preventDefault();
+        if (this.fullscreenTabId) this.exitFullscreen(true);
         this.policy.onAppShortcut?.("orchestrator");
         return;
       }
       if (!shift && key === ",") {
         event.preventDefault();
+        if (this.fullscreenTabId) this.exitFullscreen(true);
         this.policy.onAppShortcut?.("settings");
         return;
       }
       if (!shift && /^[1-9]$/.test(key)) {
         event.preventDefault();
+        if (this.fullscreenTabId) this.exitFullscreen(true);
         this.policy.onUiAction?.(`view-${key}` as BrowserUiAction);
         return;
       }
@@ -782,9 +817,136 @@ export class AppBrowser {
     }
   }
 
+  private windowContentBounds(win: BrowserWindow): DockBounds | null {
+    if (typeof win.getContentSize === "function") {
+      const [width, height] = win.getContentSize();
+      if (Number.isFinite(width) && Number.isFinite(height) && width >= 8 && height >= 8) {
+        return { x: 0, y: 0, width, height };
+      }
+    }
+    return this.bounds;
+  }
+
+  private detachWindowFullscreenListeners(): void {
+    this.windowFsCleanup?.();
+    this.windowFsCleanup = null;
+  }
+
+  private attachWindowFullscreenListeners(win: BrowserWindow): void {
+    this.detachWindowFullscreenListeners();
+    if (typeof win.on !== "function") return;
+    const onResize = () => this.syncVisibility();
+    const onEnter = () => {
+      this.sawWindowFullscreen = true;
+      this.syncVisibility();
+    };
+    const onLeave = () => {
+      if (this.enteredWindowFullscreen && this.sawWindowFullscreen) {
+        this.enteredWindowFullscreen = false;
+        this.sawWindowFullscreen = false;
+        this.exitFullscreen();
+        return;
+      }
+      this.syncVisibility();
+    };
+    win.on("resize", onResize);
+    win.on("enter-full-screen", onEnter);
+    win.on("leave-full-screen", onLeave);
+    this.windowFsCleanup = () => {
+      const off = typeof win.removeListener === "function" ? win.removeListener.bind(win) : typeof win.off === "function" ? win.off.bind(win) : null;
+      if (!off) return;
+      off("resize", onResize);
+      off("enter-full-screen", onEnter);
+      off("leave-full-screen", onLeave);
+    };
+  }
+
+  private exitPageFullscreen(tab: TabRecord, onSettled?: () => void): void {
+    const contents = contentsOf(tab);
+    if (!contents || typeof contents.executeJavaScript !== "function") {
+      onSettled?.();
+      return;
+    }
+    void contents
+      .executeJavaScript("document.fullscreenElement ? document.exitFullscreen().then(() => true, () => false) : false")
+      .then(() => onSettled?.())
+      .catch(() => onSettled?.());
+  }
+
+  private enterFullscreen(tab: TabRecord): void {
+    if (!this.shown || this.activeTabId !== tab.id || tab.dead || tab.error) {
+      this.exitPageFullscreen(tab);
+      return;
+    }
+    if (this.fullscreenTabId && this.fullscreenTabId !== tab.id) {
+      this.leaveFullscreen();
+    }
+    this.fullscreenTabId = tab.id;
+    if (this.findState.active) {
+      this.stopFindOnTabs();
+      this.findRequestId = 0;
+      this.findState = { ...EMPTY_FIND };
+      this.policy.onUiAction?.("close-find");
+    }
+    const win = this.window();
+    if (win && !win.isDestroyed()) {
+      this.attachWindowFullscreenListeners(win);
+      const wasFull = typeof win.isFullScreen === "function" ? win.isFullScreen() : false;
+      if (!wasFull && typeof win.setFullScreen === "function") {
+        this.enteredWindowFullscreen = true;
+        this.sawWindowFullscreen = false;
+        win.setFullScreen(true);
+      }
+    }
+    this.syncVisibility();
+    this.publish();
+  }
+
+  private leaveFullscreen(tab?: TabRecord): void {
+    if (tab && this.fullscreenTabId !== tab.id) return;
+    if (!this.fullscreenTabId) return;
+    this.fullscreenTabId = null;
+    this.detachWindowFullscreenListeners();
+    const restoreWindow = this.enteredWindowFullscreen;
+    this.enteredWindowFullscreen = false;
+    this.sawWindowFullscreen = false;
+    if (restoreWindow) {
+      const win = this.window();
+      if (win && !win.isDestroyed() && typeof win.setFullScreen === "function") {
+        win.setFullScreen(false);
+      }
+    }
+    this.syncVisibility();
+    this.publish();
+  }
+
+  private exitFullscreen(immediate = false): void {
+    const tab = this.fullscreenTabId ? this.tabs.find((t) => t.id === this.fullscreenTabId) ?? null : null;
+    if (!tab) return;
+    if (immediate) {
+      this.leaveFullscreen(tab);
+      this.exitPageFullscreen(tab);
+      return;
+    }
+    this.exitPageFullscreen(tab, () => {
+      if (this.fullscreenTabId === tab.id) this.leaveFullscreen(tab);
+    });
+  }
+
   private syncVisibility(): void {
     const active = this.activeTab();
-    const bounds = this.bounds;
+    const win = this.window();
+    const fullscreenActive = Boolean(
+      this.shown &&
+        this.fullscreenTabId &&
+        active &&
+        active.id === this.fullscreenTabId &&
+        !active.dead &&
+        !active.error &&
+        win &&
+        !win.isDestroyed(),
+    );
+    const bounds = fullscreenActive && win ? this.windowContentBounds(win) : this.bounds;
     const bigEnough = Boolean(bounds && bounds.width >= 8 && bounds.height >= 8);
     for (const tab of this.tabs) {
       const contents = contentsOf(tab);
@@ -822,6 +984,7 @@ export class AppBrowser {
       this.publish();
       return;
     }
+    if (this.fullscreenTabId === tab.id) this.exitFullscreen(true);
     tab.epoch += 1;
     const epoch = tab.epoch;
     tab.url = url;
@@ -859,6 +1022,7 @@ export class AppBrowser {
   }
 
   hide(): void {
+    if (this.fullscreenTabId) this.exitFullscreen(true);
     this.shown = false;
     this.flushSave();
     this.syncVisibility();
@@ -872,6 +1036,7 @@ export class AppBrowser {
       if (!verdict.ok) {
         active.error = verdict.error;
         active.loading = false;
+        if (this.fullscreenTabId === active.id) this.exitFullscreen(true);
         contentsOf(active)?.stop?.();
         this.policy.onBlocked?.(active.url, verdict.reason);
       }
@@ -943,6 +1108,7 @@ export class AppBrowser {
   activateTab(tabId: string): BrowserState {
     const target = this.tabs.find((t) => t.id === tabId);
     if (!target) return this.snapshot();
+    if (this.fullscreenTabId && this.fullscreenTabId !== target.id) this.exitFullscreen(true);
     this.activeTabId = target.id;
     if (this.findState.active) {
       this.stopFindOnTabs();
@@ -987,6 +1153,7 @@ export class AppBrowser {
     if (!tab) return this.snapshot();
     const trimmed = rawInput.trim();
     if (!trimmed) {
+      if (this.fullscreenTabId === tab.id) this.exitFullscreen(true);
       tab.url = "";
       tab.title = "";
       tab.favicon = null;
@@ -1013,6 +1180,10 @@ export class AppBrowser {
   }
 
   command(command: BrowserCommand, tabId?: string): BrowserState {
+    if (command === "exit-fullscreen") {
+      this.exitFullscreen();
+      return this.snapshot();
+    }
     if (command === "new-tab") return this.newTab("", true);
     if (command === "close-tab") return this.closeTab(tabId);
     const tab = this.findTab(tabId);
@@ -1205,6 +1376,7 @@ export class AppBrowser {
   }
 
   async clearData(): Promise<BrowserState> {
+    if (this.fullscreenTabId) this.leaveFullscreen();
     for (const item of this.activeDownloadItems.values()) item.cancel?.();
     this.activeDownloadItems.clear();
     for (const tab of this.tabs) this.destroyTab(tab);
@@ -1231,6 +1403,7 @@ export class AppBrowser {
   }
 
   private destroyTab(tab: TabRecord): void {
+    if (this.fullscreenTabId === tab.id) this.leaveFullscreen(tab);
     tab.dead = true;
     this.detachView(tab);
     const contents = contentsOf(tab);
@@ -1245,6 +1418,7 @@ export class AppBrowser {
   }
 
   dispose(): void {
+    if (this.fullscreenTabId) this.leaveFullscreen();
     this.flushSave();
     for (const item of this.activeDownloadItems.values()) item.cancel?.();
     this.activeDownloadItems.clear();

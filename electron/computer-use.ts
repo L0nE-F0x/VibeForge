@@ -143,6 +143,12 @@ export interface ComputerDriverOptions {
   uinputPool?: UinputPool;
   desktopOcr?: DesktopOcr | null;
   dragStepDelayMs?: number;
+  /** Hold time between Hyprland `send_key_state` down and up events (defaults to 12 ms live, 0 ms with mock exec). */
+  keyHoldMs?: number;
+  /** Settle pause after `wtype` typing so Hyprland restores the real keyboard keymap before `send_key_state`. */
+  postWtypeSettleMs?: number;
+  /** Pause after typing/pasting before pressing Return for `submit=true` so paste-burst buffers and popups settle. */
+  typeSubmitDelayMs?: number;
   env?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
   uinputWritable?: () => boolean;
@@ -257,6 +263,10 @@ function errorDetails(err: unknown): string {
 
 function missingToolError(action: string, detail: string, hint: string): Error {
   return new Error(`Desktop ${action} failed: ${detail}. ${hint}`);
+}
+
+function unsupportedSurfaceAction(action: string, surface: ComputerSurface): Error {
+  return new Error(`Unsupported action "${action}" on the ${surface} surface.`);
 }
 
 // The process message, argv and either output stream may repeat the typed text.
@@ -1329,7 +1339,7 @@ export class AppUiDriver {
   }
 
   async act(req: ComputerActionRequest, checkInput?: () => void): Promise<string> {
-    if (req.surface !== "app" && req.surface !== "browser") throw new Error("Unsupported action.");
+    if (req.surface !== "app" && req.surface !== "browser") throw unsupportedSurfaceAction(req.action, req.surface);
     if (req.action === "screenshot") return (await this.screenshot(req.surface)).summary;
     if (req.action === "zoom") {
       const region = (parseOptions(req.options).str("region") || req.prompt || req.target || "center").trim();
@@ -1373,7 +1383,8 @@ export class AppUiDriver {
         }
         throw new Error(`Timed out waiting for "${wanted}" in ${req.surface} after ${timeoutMs}ms.`);
       }
-      throw new Error("Unsupported action.");
+      if (/^window:\s*/i.test(cond)) throw unsupportedSurfaceAction("wait-for (window)", req.surface);
+      throw unsupportedSurfaceAction(req.action, req.surface);
     }
     const wc = this.targetContents(req.surface);
     const seen = this.views.get(req.surface);
@@ -1523,7 +1534,7 @@ export class AppUiDriver {
       wc.sendInputEvent({ type: "keyUp", keyCode, modifiers });
       return describeComputerStep(req);
     }
-    throw new Error("Unsupported action.");
+    throw unsupportedSurfaceAction(req.action, req.surface);
   }
 }
 
@@ -1554,9 +1565,9 @@ interface HyprFrame {
  * `wtype`/`ydotool`/`dotool`, and pooled `/dev/uinput`.
  */
 /** Between the two pictures that tell whether a window sits still before Viby acts in it. */
-const WATCH_STILL_MS = 40;
+const WATCH_STILL_MS = 25;
 /** When to look again after acting, in ms: most windows answer within the first two. */
-const WATCH_AFTER_MS = [50, 120, 250, 450];
+const WATCH_AFTER_MS = [35, 90, 180, 350];
 
 /** A window's picture just before Viby acts in it, or "moving" for one that changes on its own. */
 type WindowWatch = { shot: () => Promise<Buffer | null>; before: Buffer; onScreen: boolean } | "moving" | null;
@@ -1572,6 +1583,7 @@ export class HyprlandWaylandDriver implements ComputerUseDriver {
   private readonly useSocket: boolean;
   private hyprMode: HyprConfigProvider | null = null;
   private focusedAddress?: string;
+  private keymapDirtyFromWtype = false;
   private frame?: HyprFrame;
   private lastCommandedCursor?: { x: number; y: number };
   // A text lookup pins follow-up input, but does not scope the next screenshot.
@@ -2337,12 +2349,23 @@ export class HyprlandWaylandDriver implements ComputerUseDriver {
         (err: unknown) => `error: ${errorDetails(err)}`,
       );
     let key = press.key;
+    if (this.keymapDirtyFromWtype && key.startsWith("code:") && (!named || target.focused)) return null;
     let down = await request(key, "down");
+    // After wtype (or when a universal key like Return/BackSpace/Tab/Escape is missing),
+    // Hyprland's active seat keyboard can be stuck on a virtual keyboard keymap (e.g. fcitx5/wtype)
+    // where `code:N` silently maps to NoSymbol. Return null so keyboardOp falls through to
+    // uinput (which delivers the key and restores the real keymap) or wtype.
+    if (/key not found/i.test(down) && (this.keymapDirtyFromWtype || /^(?:Return|BackSpace|Tab|Escape)$/.test(press.key))) {
+      return null;
+    }
     // A name Hyprland didn't find pressed nothing, so its keycode can go instead.
     if (down !== "ok" && press.fallback && /key not found/i.test(down)) {
       key = press.fallback;
       down = await request(key, "down");
     }
+    // Hold briefly so TUIs and Electron apps never drop a sub-millisecond press/release pulse.
+    const holdMs = this.opts.keyHoldMs ?? (this.opts.execFileImpl ? 0 : 12);
+    if (down === "ok" && holdMs > 0) await new Promise((resolve) => setTimeout(resolve, holdMs));
     // Always released, so a key that went down never stays held.
     const up = await request(key, "up");
     if (down !== "ok" || up !== "ok") throw new Error("Hyprland could not confirm the key event.");
@@ -2418,8 +2441,13 @@ export class HyprlandWaylandDriver implements ComputerUseDriver {
     if (action === "key") {
       const delivered = await this.hyprKeyToWindow(value, named, expected, checkInput);
       if (delivered) return delivered;
-      // Another way only reaches the focused window.
-      if (named) throw new Error(`Only Hyprland with a Lua config can press a key in "${named.title || named.class}" without switching to it. Focus that window first, then ask for the key.`);
+      // Another way only reaches the focused window; allow fallback when the named window is already focused.
+      if (named) {
+        const focused = named.focused || (await this.activeWindow(this.bin("hyprctl")))?.address === named.address;
+        if (!focused) {
+          throw new Error(`Only Hyprland with a Lua config can press a key in "${named.title || named.class}" without switching to it. Focus that window first, then ask for the key.`);
+        }
+      }
     }
 
     // Hyprland can match compositor bindings by physical keycode. wtype assigns
@@ -2453,6 +2481,11 @@ export class HyprlandWaylandDriver implements ComputerUseDriver {
       await beforeInput();
       try {
         await this.exec(wtype, args);
+        if (action === "type") {
+          this.keymapDirtyFromWtype = true;
+          const settleMs = this.opts.postWtypeSettleMs ?? (this.opts.execFileImpl ? 0 : Math.round(45 * this.paceScale()));
+          if (settleMs > 0) await new Promise((resolve) => setTimeout(resolve, settleMs));
+        }
         return true;
       } catch (err) {
         failures.push((action === "type" ? typingFailure(wtype, err) : wrapExecError(wtype, args, err)).message);
@@ -2469,6 +2502,7 @@ export class HyprlandWaylandDriver implements ComputerUseDriver {
         } else {
           await this.exec(ydo, args);
         }
+        this.keymapDirtyFromWtype = false;
         return true;
       } catch (err) {
         failures.push((action === "type" ? typingFailure(ydo, err) : wrapExecError(ydo, args, err)).message);
@@ -2881,13 +2915,16 @@ export class HyprlandWaylandDriver implements ComputerUseDriver {
           (pasteOpt !== "false" && pasteOpt !== "0" && pasteOpt !== "off" && (value.length > 80 || value.includes("\n") || /[^\x20-\x7e]/.test(value))));
       const pasted = wantsPaste ? await this.pasteText(value, hyprctl, checkInput) : false;
       if (!pasted) await this.keyboardOp(req.action, value, checkInput);
-      if (req.action === "type" && opts.bool("submit")) {
+      const submitting = req.action === "type" && opts.bool("submit");
+      if (submitting) {
+        const submitDelay = this.opts.typeSubmitDelayMs ?? (this.opts.execFileImpl ? 0 : Math.round(80 * this.paceScale()));
+        if (submitDelay > 0) await new Promise((resolve) => setTimeout(resolve, submitDelay));
         await this.keyboardOp("key", "Return", checkInput);
       }
       const seen = await this.sawChange(watch);
-      return req.action === "type" ? `Typed text.${seen}` : `${describeComputerStep(req)}${seen}`;
+      return req.action === "type" ? `${submitting ? "Typed text and pressed Enter." : "Typed text."}${seen}` : `${describeComputerStep(req)}${seen}`;
     }
-    throw new Error("Unsupported action.");
+    throw unsupportedSurfaceAction(req.action, req.surface);
   }
 }
 
@@ -3278,7 +3315,7 @@ export class X11Driver implements ComputerUseDriver {
       await this.exec(xdo, ["key", "--clearmodifiers", spec]);
       return describeComputerStep(req);
     }
-    throw new Error("Desktop computer control is not available on this display session.");
+    throw unsupportedSurfaceAction(req.action, req.surface);
   }
 }
 
@@ -3556,7 +3593,7 @@ export class GenericWaylandDriver implements ComputerUseDriver {
       if (submit) await send("key", "Return");
       return "Typed text.";
     }
-    throw new Error("Unsupported action.");
+    throw unsupportedSurfaceAction(req.action, req.surface);
   }
 }
 

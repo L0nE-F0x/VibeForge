@@ -16,6 +16,8 @@ export interface DesktopWindowInfo {
   pinned?: boolean;
   fullscreen?: number | boolean;
   monitor?: number;
+  /** Compositor-reported root process id for the window (used to find CLIs running inside external terminals). */
+  pid?: number;
   /** Hyprland's id for the window in other programs, such as grim's `-T` for one window anywhere. */
   stableId?: string;
   at: [number, number];
@@ -148,6 +150,7 @@ function parseHyprClientRow(row: unknown, forceFocused = false): DesktopWindowIn
     ...(r.pinned === true ? { pinned: true } : {}),
     ...(typeof r.fullscreen === "number" || typeof r.fullscreen === "boolean" ? { fullscreen: r.fullscreen } : {}),
     ...(typeof r.monitor === "number" ? { monitor: r.monitor } : {}),
+    ...(typeof r.pid === "number" && Number.isInteger(r.pid) && r.pid > 0 ? { pid: r.pid } : {}),
     ...(typeof r.stableId === "string" && /^[\da-f]{1,16}$/i.test(r.stableId) ? { stableId: r.stableId } : {}),
     class: typeof r.class === "string" ? r.class : "",
     title: typeof r.title === "string" ? r.title : "",
@@ -844,6 +847,11 @@ const WTYPE_KEYSYM: Record<string, string> = {
  * first: 1 ms was enough in 8 of 8 tries.
  */
 const WTYPE_SETTLE = ["-s", "10"];
+/**
+ * Add a 12 ms per-keystroke delay when typing text so fast synthetic bursts stay above TUI
+ * paste-burst thresholds (such as Codex's ~8 ms detector) and a follow-up Return always submits.
+ */
+const WTYPE_TYPE_SETTLE = ["-s", "10", "-d", "12"];
 
 /**
  * Builds an argv list (never a shell string) for `wtype`.
@@ -853,9 +861,9 @@ const WTYPE_SETTLE = ["-s", "10"];
 export function buildWtypeArgs(mode: "type" | "key", value: string): string[] | null {
   if (mode === "type") {
     if (!value || value.length > 2000 || value.includes("\0")) return null;
-    if (!/[\r\n]/.test(value)) return [...WTYPE_SETTLE, "--", value];
+    if (!/[\r\n]/.test(value)) return [...WTYPE_TYPE_SETTLE, "--", value];
     const lines = value.replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n");
-    const args: string[] = [...WTYPE_SETTLE];
+    const args: string[] = [...WTYPE_TYPE_SETTLE];
     for (let i = 0; i < lines.length; i += 1) {
       if (lines[i]) args.push("--", lines[i]);
       if (i + 1 < lines.length) args.push("-k", "Return");

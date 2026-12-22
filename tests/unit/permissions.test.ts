@@ -56,15 +56,17 @@ function fakeSession() {
 }
 
 describe("what pages may use", () => {
-  it("lets every page copy to the clipboard, and only VibeForge's own page notify", () => {
+  it("lets every page copy to the clipboard and enter HTML full screen, and only VibeForge's own page notify", () => {
     expect(permissionAllowed(true, "clipboard-sanitized-write")).toBe(true);
     expect(permissionAllowed(false, "clipboard-sanitized-write")).toBe(true);
+    expect(permissionAllowed(true, "fullscreen")).toBe(true);
+    expect(permissionAllowed(false, "fullscreen")).toBe(true);
     expect(permissionAllowed(true, "notifications")).toBe(true);
     expect(permissionAllowed(false, "notifications")).toBe(false);
   });
 
   it("refuses everything else, the window's page included", () => {
-    for (const permission of ["media", "clipboard-read", "geolocation", "openExternal", "fullscreen", "midi", "hid", "fileSystem", ""]) {
+    for (const permission of ["media", "clipboard-read", "geolocation", "openExternal", "midi", "hid", "fileSystem", ""]) {
       expect(permissionAllowed(true, permission), permission).toBe(false);
       expect(permissionAllowed(false, permission), permission).toBe(false);
     }
@@ -83,6 +85,8 @@ describe("what pages may use", () => {
     expect(dockSession.askRequest(otherContents, "notifications")).toBe(false);
     expect(dockSession.askCheck(otherContents, "notifications")).toBe(false);
     expect(dockSession.askRequest(otherContents, "clipboard-sanitized-write")).toBe(true);
+    expect(dockSession.askRequest(otherContents, "fullscreen")).toBe(true);
+    expect(dockSession.askCheck(otherContents, "fullscreen")).toBe(true);
     expect(dockSession.askDevice({ deviceType: "hid" })).toBe(false);
     expect(dockSession.askDisplay()).toEqual({});
 

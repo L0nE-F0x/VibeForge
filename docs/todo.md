@@ -1,6 +1,6 @@
 # To do
 
-What's next. What shipped is in `CHANGELOG.md` (4.4.0, 2026-12-22, is the latest release), and what has been verified, and how, is in `status.md`.
+What's next. What shipped is in `CHANGELOG.md` (4.5.0, 2026-12-23, is the latest release), and what has been verified, and how, is in `status.md`.
 
 ## Next: Viby and several CLIs at once
 
@@ -8,6 +8,15 @@ The plan is in [viby-orchestration.md](viby-orchestration.md). Parts 1 and 2 shi
 
 - [ ] The answer at the end of a turn from a CLI in a shell that has moved to another folder meanwhile: its log is looked for in the new folder, so whoever asked isn't given it.
 - [ ] Messages during a turn for Copilot CLI, OpenCode, Kimi Code and Grok Build, once tried.
+
+## Shipped in 4.5.0
+
+- [x] HTML fullscreen in the built-in Browser view (`persist:browser`), plus `focus-window` desktop routing and action/surface error messages.
+- [x] Reliable Enter after typing in Ghostty / Kitty-protocol TUIs under Hyprland + fcitx5, `submit=true`/`clear=true`, conditional `if=unchanged`/`if=failed` fallbacks, and faster desktop checks.
+- [x] Mid-task voice steering on Viby calls (backchannels ignored, follow-ups steer/queue, explicit stops halt immediately).
+- [x] One-step external session move (`adopt` + `inspect external-sessions`) across supported coding CLIs.
+- [x] Headless machine commands (`command`) in Viby with fail-closed risk checks, background jobs, stop controls, interactive terminal detection, and **Settings → Viby** toggle.
+- [x] Automatic concise plain-language reports in Viby (and on calls) when a CLI Viby started or messaged finishes a turn.
 
 ## Shipped in 4.4.0
 

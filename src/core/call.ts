@@ -291,6 +291,64 @@ export class Segmenter {
  */
 export type CallWord = "go" | "cancel" | "hangup" | "hush";
 
+/** How speech heard while Viby is working on a task should be handled. */
+export type MidTaskIntent = "stop" | "correction" | "ignore" | "followup";
+
+const MID_TASK_STOP = new Set(
+  [
+    "stop", "stop that", "stop it", "stop now", "cancel", "cancel that", "abort",
+    "never mind", "nevermind", "forget it", "forget that", "hold on", "wait",
+    "wait a second", "wait a minute", "freeze", "halt", "scratch that",
+    "dont do that", "do not do that", "no stop", "okay stop", "ok stop",
+    "stopp", "abbrechen", "warte", "halt an",
+    "para", "detente", "cancelar", "espera",
+    "arrete", "annule", "attends",
+    "pare", "cancelar", "espera ai",
+    "止めて", "やめて", "停止", "取消", "キャンセル", "待って",
+    "停止", "取消", "停下来", "别做了", "算了", "等一下",
+  ].map(plainWords),
+);
+
+const MID_TASK_IGNORE = new Set(
+  [
+    "ok", "okay", "alright", "all right", "nice", "great", "good", "cool", "awesome",
+    "yeah", "yep", "yup", "yes", "mhm", "mmhmm", "uh huh", "sure", "got it",
+    "ok got it", "okay got it", "thanks", "thank you", "go ahead", "keep going",
+    "continue", "sounds good", "perfect", "right", "ah", "oh", "hmm", "hm",
+    "gut", "alles klar", "super", "danke", "verstanden", "weiter", "ja",
+    "bien", "vale", "genial", "gracias", "entendido", "sigue", "si",
+    "daccord", "super", "merci", "compris", "continue", "oui",
+    "otimo", "beleza", "obrigado", "obrigada", "entendi", "continua", "sim",
+    "了解", "わかった", "いいよ", "ありがとう", "続けて", "はい", "うん",
+    "好的", "好", "知道了", "不错", "谢谢", "继续", "嗯",
+  ].map(plainWords),
+);
+
+const MID_TASK_CORRECTION_LEAD = /^(?:no|nope|nah|actually|instead|not that|wrong|dont|don't|do not|change of plan|wait no|oh no|sorry no)\b/i;
+const MID_TASK_CORRECTION_PHRASE = /\b(?:instead|not that|wrong window|wrong workspace|wrong cli|wrong tab|use .+ instead|press .+ instead|try .+ instead|do .+ instead|switch to .+ instead|(?:wait|hold on)\s+(?:no|not|actually|instead|use|do|try|click|open))\b/i;
+
+/**
+ * Classifies transcribed speech heard while Viby is mid-task (thinking or running a plan) so
+ * comments, encouragement and follow-ups never drop unfinished work, while explicit stops and
+ * corrections still act immediately.
+ */
+export function classifyMidTaskSpeech(said: string): MidTaskIntent {
+  const cleaned = plainWords(said);
+  if (!cleaned) return "ignore";
+  const stripped = cleaned.replace(NAME, "").trim();
+  const polite = stripped.replace(POLITE_LEAD, "").replace(POLITE_TAIL, "").trim();
+  if (callWord(said) === "cancel" || MID_TASK_STOP.has(cleaned) || MID_TASK_STOP.has(stripped) || MID_TASK_STOP.has(polite)) {
+    return "stop";
+  }
+  if (MID_TASK_IGNORE.has(cleaned) || MID_TASK_IGNORE.has(stripped) || MID_TASK_IGNORE.has(polite)) {
+    return "ignore";
+  }
+  if (MID_TASK_CORRECTION_LEAD.test(stripped) || MID_TASK_CORRECTION_PHRASE.test(stripped)) {
+    return "correction";
+  }
+  return "followup";
+}
+
 const plain = plainWords;
 
 // In each language the window speaks. Whole things said, never words inside a longer sentence:
@@ -622,6 +680,10 @@ export function spokenWord(word: VibyWord, lines: WordLines, brief = false): str
     }
     const parts = [word.note.kind === "finished" ? lines.finished(who) : lines.ended(who)];
     if (word.note.background) parts.push(`${lines.background(word.note.background)}.`);
+    if (word.note.kind === "finished" && word.note.summary) {
+      parts.push(word.note.summary);
+      return parts.join(" ");
+    }
     if (word.note.changes) parts.push(`${aloud(lines.changes(word.note.changes))}.`);
     const summary = teammateSummary(word.note.reply);
     if (summary) parts.push(lines.says(summary));

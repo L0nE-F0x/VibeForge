@@ -178,6 +178,7 @@ const security = new SecurityController({
     // A plan Viby is carrying out runs no further step.
     ["viby-plan-run", () => ctx.service?.orchestrator.halt()],
     ["viby-watch", () => ctx.service?.orchestrator.watch.stop("lockdown")],
+    ["viby-commands", () => ctx.service?.orchestrator.stopAllCommands()],
     ["phone-page", () => stopCompanion()],
     ["remote-screens", () => remote.closeAllScreens("Emergency Lockdown")],
   ],

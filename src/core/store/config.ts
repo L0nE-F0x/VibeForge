@@ -47,7 +47,7 @@ export function defaultSettings(): Settings {
     keepRuns: { days: 0, maxMb: 0 },
     companion: defaultCompanion(),
     agentTalk: { on: true, maxMessages: DEFAULT_MAX_MESSAGES, reviewRounds: 1, lead: "", handOff: "ask", maxWorking: 3, maxHandOffs: 4, leadApplies: false },
-    orchestrator: { engine: "", mode: "go", fullControl: false, model: "", projectsFolder: "", terse: true, web: { ...DEFAULT_VIBY_WEB }, watch: normalizeWatchSettings(null) },
+    orchestrator: { engine: "", mode: "go", fullControl: false, model: "", projectsFolder: "", terse: true, commands: true, web: { ...DEFAULT_VIBY_WEB }, watch: normalizeWatchSettings(null) },
     local: {
       enabled: false,
       active: false,
@@ -371,6 +371,7 @@ export class Config {
           model: cleanModel(str(raw.orchestrator?.model)),
           projectsFolder: str(raw.orchestrator?.projectsFolder).trim().slice(0, 500),
           terse: bool(raw.orchestrator?.terse, defaults.orchestrator.terse ?? true),
+          commands: bool(raw.orchestrator?.commands, defaults.orchestrator.commands ?? true),
           web: normalizeVibyWeb(raw.orchestrator?.web, defaults.orchestrator.web),
           watch: normalizeWatchSettings(raw.orchestrator?.watch),
           ...(/^[a-z]{2,12}$/.test(effort) ? { effort } : {}),
