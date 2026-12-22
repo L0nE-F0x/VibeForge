@@ -257,6 +257,25 @@ describe("with the leave to answer prompts", () => {
   });
 });
 
+describe("a CLI that the person has stopped", () => {
+  it("gets nothing of Viby's, a message or a key, until they type there again", async () => {
+    const w = night();
+    const [one, other] = [await open(w, "claude", { steps: ["npm test"] }), await open(w, "codex")];
+    const wakes = planner(w, () => ({ steps: [{ kind: "key", target: one.pty, prompt: "yes" }, { kind: "tell", target: one.pty, prompt: "Go on." }] }));
+    watch(w, [one, other], { allowed: ["prompts"] });
+    w.type(one.pty, "Run the tests.\r");
+    await w.pass(5 * SECOND);
+    one.cli.show("approval");
+    w.ctx.svc.stopTalk(one.pty);
+    await works(w, other);
+    await hours(w, 2 * MINUTE);
+    expect(wakes).toHaveLength(1);
+    expect(pressed(one)).toEqual([]);
+    expect(got(one, "Go on.")).toEqual([]);
+    expect(lines(w, "problem")).toEqual([expect.stringContaining("You stopped the messages to that CLI."), expect.stringContaining("You stopped the messages to that CLI.")]);
+  });
+});
+
 describe("a prompt as it stands on the screen", () => {
   const across = "─".repeat(100);
 

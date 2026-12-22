@@ -297,6 +297,8 @@ export class WatchHands implements WatchHooks {
       case "talk":
         return this.talk(step, watch);
       case "key": {
+        // Stop holds for a key as it does for a message.
+        if (messages.stopped(target)) throw new Error("You stopped the messages to that CLI. They start again once you type in its terminal.");
         const menu = sight.clis.find((cli) => cli.facts.id === target)?.asks?.menu;
         if (!menu) throw new Error("It shows no menu that VibeForge can answer.");
         if (!saysNo(menu, step.prompt)) {
