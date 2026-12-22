@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+### Fixed
+
+- **No error in the log when VibeForge closes while a helper's task report is being put together.** The report had nobody to go to any more.
+
 ## [4.3.0] - 2026-12-22
 
 CLIs that work together no longer hold each other up: a question reaches a busy CLI while it works, and messages wait safely in line, also through a restart. With it come small fixes found while filming 4.2.0.
