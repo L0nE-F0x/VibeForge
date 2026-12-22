@@ -759,6 +759,25 @@ describe("a question", () => {
     expect(last(asker)).toContain('You asked: "Which port does the API use?"\n4000.');
   });
 
+  it.each(["someone types there", "its CLI closes"])("that the person has answered stays that way, whatever becomes of it in the prompt: its asker hears no more when %s", async (then) => {
+    const w = await world("codex", { steps: 12 });
+    const { pass, quit, asker, cli, busy, finish, tell, afterPaste } = w;
+    await busy();
+    afterPaste(() => cli.cli.show("approval"));
+    void tell("Which port does the API use?");
+    await pass(5 * SECOND);
+    await personAnswers(w, saved(w)[0].id, "4000.");
+    await pass(5 * SECOND);
+    if (then === "its CLI closes") await quit(cli.pty);
+    else {
+      cli.cli.show(null);
+      w.type(cli.pty, "x");
+    }
+    await pass(MINUTE);
+    await finish(asker);
+    expect(asker.cli.received.map((item) => item.text)).toEqual([expect.stringContaining("4000.")]);
+  });
+
   it("whose asker has closed isn't put to anybody", async () => {
     const { pass, quit, asker, cli, busy, tell } = await world("claude", { steps: 12 });
     await busy();

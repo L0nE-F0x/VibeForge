@@ -448,7 +448,8 @@ export class MessageDesk {
    */
   private followOf(message: InboxMessage): Follow {
     const { from, to, kind } = message;
-    const asks = wantsAnswer(kind);
+    // Once it has its answer nobody waits for one from there.
+    const asks = () => wantsAnswer(kind) && !message.settled;
     // Viby's, or the person's through it: whoever asked is the one to know, and its card.
     const given = kind === "answer" && from && !isCli(from);
     return {
@@ -458,13 +459,13 @@ export class MessageDesk {
         // One whose CLI closed meanwhile is told that instead (Answers).
         if (went.how === "sent" || !this.core.live.has(to.ptyId ?? "")) return;
         if (went.how === "draft") {
-          if (asks) this.notice(message, `${draftNote(went.why, to.label)} If they do, its answer comes to you.`);
-        } else if (asks) this.notice(message, `It was typed into ${to.label}, but nothing shows that it arrived. Don't send it again: if it did arrive, its answer still comes to you.`);
+          if (asks()) this.notice(message, `${draftNote(went.why, to.label)} If they do, its answer comes to you.`);
+        } else if (asks()) this.notice(message, `It was typed into ${to.label}, but nothing shows that it arrived. Don't send it again: if it did arrive, its answer still comes to you.`);
         else if (kind === "answer" && !message.made) this.notice(message, `Your answer was typed into ${to.label}, but nothing shows that it arrived. If it matters, send it again.`);
       },
       dropped: (_why, how) => {
-        if (how === "gone" && asks) this.notice(message, `${to.label} closed before the message went in.`);
-        if (how === "person" && asks) this.notice(message, "A person took it back before it went in.");
+        if (how === "gone" && asks()) this.notice(message, `${to.label} closed before the message went in.`);
+        if (how === "person" && asks()) this.notice(message, "A person took it back before it went in.");
         if (!given) return;
         for (const { id } of askedIn(message)) {
           this.events.astray(id, "unsent");
