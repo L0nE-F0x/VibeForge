@@ -34,6 +34,8 @@ export type TaskResult = { ok: true; taskId: string; title: string; started: boo
 const OUTSIDE_KEY = "outside";
 
 export class HandedTasks {
+  /** VibeForge has closed. */
+  private shut = false;
   /** Handed-out tasks and the terminal that handed each one out, which hears back from it. */
   private readonly handed = new Map<string, string>();
   /** Tasks handed out from an outside terminal (tracked while running for concurrency caps). */
@@ -456,6 +458,11 @@ export class HandedTasks {
     }
   }
 
+  /** VibeForge closes: a report still being put together goes nowhere. */
+  close(): void {
+    this.shut = true;
+  }
+
   private async sendReport(taskId: string, taskPty: string, asker: string, answered: Answered | null, ended: boolean): Promise<"person" | "answer" | null> {
     const to = this.core.live.get(asker);
     const task = this.core.store.getTask(taskId);
@@ -479,6 +486,8 @@ export class HandedTasks {
       } catch (error) {
         changesError = error instanceof Error ? error.message : String(error);
       }
+      // VibeForge closed while git was reading them: there is nobody to report to, and no store to ask.
+      if (this.shut) return null;
     }
     const reply = answered?.reply ? cleanText(answered.reply) : null;
     const agentLabel = from?.label ?? agent?.name ?? "The agent";

@@ -200,6 +200,7 @@ export class MessageDesk {
     this.stopTidying();
     this.doings.close();
     this.answers.close();
+    this.handed.close();
     this.inbox.flush();
   }
 

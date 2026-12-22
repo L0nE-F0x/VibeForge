@@ -1276,6 +1276,26 @@ describe("a lead and its team", () => {
     ctx.svc.close();
   });
 
+  it("drops a report quietly when VibeForge closes while git reads the task's changes", async () => {
+    const { ctx, sender, taskPtyOf } = await team();
+    goAhead(ctx, { leadApplies: true });
+    const handed = await ctx.svc.handTask({ fromPty: sender.ptyId, agent: "helper", text: "Change a.txt" });
+    const failed: unknown[] = [];
+    const note = (reason: unknown) => failed.push(reason);
+    process.on("unhandledRejection", note);
+    try {
+      void ctx.svc.onPtyExit(taskPtyOf(handed.ok ? handed.taskId : "")!, 0, null);
+      const { reporting } = (ctx.svc as unknown as { messages: { handed: { reporting: Map<string, number> } } }).messages.handed;
+      while (!reporting.size) await new Promise((resolve) => setImmediate(resolve));
+      await ctx.svc.close();
+      while (reporting.size) await new Promise((resolve) => setImmediate(resolve));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    } finally {
+      process.off("unhandledRejection", note);
+    }
+    expect(failed).toEqual([]);
+  });
+
   it("says when a handed-out task sits at a question for a person, and reports its answer once it comes", async () => {
     let at = AT;
     const { ctx, workspace, sender, talk, taskPtyOf } = await team({ now: () => new Date(at) });
