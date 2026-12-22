@@ -3,7 +3,7 @@ import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { BrainRun } from "../../src/core/service/orchestrator.js";
 import { fakeClis, type World } from "./fixtures/fake-clis.js";
-import { blocked, busy, DAY, finish, HOUR, inbox, KINDS, MINUTE, open, reopen, saved, savedOf, SECOND, talkOf, tell, texts, type Opened } from "./fixtures/message-clis.js";
+import { blocked, busy, DAY, finish, got, HOUR, inbox, KINDS, MINUTE, open, reopen, saved, savedOf, SECOND, talkOf, tell, texts, type Opened } from "./fixtures/message-clis.js";
 import { tempDir } from "./fixtures/service-harness.js";
 
 // What can still come of a message once it has left the line, or is about to: an answer that is
@@ -319,6 +319,23 @@ describe("vibeforge inbox", () => {
     const b3 = await reopen(last, b, "codex");
     await last.pass(MINUTE);
     expect(texts(b3)).toEqual(how === "Stop" ? [] : [expect.stringContaining("Keep the orders table")]);
+  });
+
+  it("tell changes nothing when a long answer can't be saved: the question stays open, and a later answer gets back", async () => {
+    const w = fakeClis();
+    const [a, b] = [await open(w, "claude"), await open(w, "codex", { steps: 30 })];
+    await busy(w, b);
+    const { id } = await tell(w, a, b, "Which port do you use?");
+    // A file where the folder for long messages goes, as a full disk would refuse it too.
+    const folder = path.join(w.ctx.dataRoot, "messages");
+    fs.rmSync(folder, { recursive: true, force: true });
+    fs.writeFileSync(folder, "");
+    await expect(tell(w, b, a, "8080. ".repeat(2000), { re: id })).rejects.toThrow();
+    expect(savedOf(w, id)?.settled).toBeUndefined();
+    fs.rmSync(folder);
+    await tell(w, b, a, "8080.", { re: id });
+    await w.pass(10 * SECOND);
+    expect(got(a, "8080.")).toHaveLength(1);
   });
 
   it("edit takes the note about a blanked secret away with the words that had it", async () => {

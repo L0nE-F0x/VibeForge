@@ -6,10 +6,25 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
-Small things found while filming 4.2.0.
+## [4.3.0] - 2026-12-22
+
+CLIs that work together no longer hold each other up: a question reaches a busy CLI while it works, and messages wait safely in line, also through a restart. With it come small fixes found while filming 4.2.0.
+
+### Added
+
+- **Messages reach a busy CLI while it works.** A question, an answer or a blocker from another CLI, and what you send through Viby, now goes in at the CLI's next step without interrupting its turn. Before, it waited until the whole turn was over, which could take hours. This works with Claude Code, Codex and Antigravity CLI. Plain news still waits until the CLI is free, and other CLIs work as before.
+- **Messages wait in line and survive a restart.** Each one is saved until a day after it is settled. After a restart it waits until you continue the session it is for. What has piled up goes in together, oldest first, and says how old it is.
+- **See the messages that wait, and send them or take them back.** Click the count on a pane's title bar. Messages that need your word, such as the first one between two workspaces or one past the message limit, wait there with **Send** and **Withdraw** instead of sitting in the CLI's prompt.
+- **`vibeforge inbox` for CLIs.** A CLI can read what waits for it in the middle of a long turn, see what became of its own messages, and change or take back one that hasn't gone in. `vibeforge tell` also takes `--ask`, `--blocker`, `--update`, `--re` and `--replace`.
+
+### Changed
+
+- **VibeForge checks before it types a message.** For Claude Code, Codex and Antigravity CLI it types only into an empty input box, and presses Enter only when the message is what's in it. Nothing goes into an approval prompt, a menu, a half-written draft or a conversation that is being compacted. If nothing shows that a message arrived, the sender is told and it isn't typed again.
+- **Whoever asked hears when no answer comes.** That is when the other CLI closed, went quiet or never got the question.
 
 ### Fixed
 
+- **Answers from Codex and Antigravity CLI come back again.** VibeForge couldn't read the logs of current Codex versions, and didn't read Antigravity CLI's at all.
 - **Home's Resume button names the workspace you opened last.** It could go on naming the one before until VibeForge was reloaded.
 - **Tabs in Browser show their page's icon.** They always showed the globe. The icon is read by Browser itself, without cookies, and keeps to the same limits as the page, such as Strict Offline Mode.
 - **Load in box puts a RambleVibes prompt in Viby's box right away.** The box stayed empty until you left Viby and came back. Words you had already typed stay above it.
@@ -2202,7 +2217,8 @@ curl -fsSL https://vibe-forge.net/install | bash
 
 The installer now installs the newest release rather than the latest commit.
 
-[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v4.2.0...HEAD
+[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v4.3.0...HEAD
+[4.3.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.3.0
 [4.2.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.2.0
 [4.1.2]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.1.2
 [4.1.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.1.1

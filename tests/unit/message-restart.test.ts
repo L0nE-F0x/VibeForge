@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { World } from "./fixtures/fake-clis.js";
 import { fakeClis } from "./fixtures/fake-clis.js";
 import { blocked, busy, DAY, finish, got, HOUR, inbox, KINDS, MINUTE, open, reopen, saved, savedOf, SECOND, talkOf, tell, texts, type Opened } from "./fixtures/message-clis.js";
@@ -76,6 +76,35 @@ describe("a CLI typed into a shell, after a restart", () => {
     await svc.onPtyExit(ptyId, 0, null);
     await again.pass(5 * SECOND);
     expect(texts(a2)).toEqual([expect.stringContaining("Codex closed before it answered.")]);
+  });
+
+  it("keeps what waits for it while its run takes long to record", async () => {
+    const w = fakeClis();
+    const [a, b] = [await open(w, "claude"), await open(w, "codex", { steps: 9 })];
+    await busy(w, b);
+    await tell(w, a, b, "I renamed the shop folder.");
+    const again = await w.restart(HOUR);
+    const { svc, host } = again.ctx;
+    const { ptyId } = await svc.startShell({ workspaceId: again.workspace.id });
+    // The repository is so large that git takes longer than a CLI is given to come up.
+    let ready: (head: null) => void = () => undefined;
+    const slow = new Promise<null>((resolve) => (ready = resolve));
+    host.gitHead = () => slow;
+    const timers = vi.spyOn(globalThis, "setTimeout");
+    await svc.reopenInShell(ptyId, b.runId);
+    const giveUp = timers.mock.calls.find(([, ms]) => ms === 30_000)![0] as () => void;
+    timers.mockRestore();
+    const { cwd } = svc.live.get(ptyId)!;
+    host.foreground = async () => ({ known: true, argv: ["codex"], cwd });
+    svc.onPtyProgram(ptyId, ["codex"], cwd);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    giveUp();
+    await again.pass(5 * SECOND);
+    expect(savedOf(again, saved(again)[0].id)).toMatchObject({ state: "waiting", to: { runId: b.runId } });
+    ready(null);
+    await expect.poll(() => svc.live.get(ptyId)?.runId).toBeTruthy();
+    await again.pass(SECOND);
+    expect(saved(again)[0].to.ptyId).toBe(ptyId);
   });
 
   it("isn't waited for once another CLI has been started in the shell that was to continue it", async () => {

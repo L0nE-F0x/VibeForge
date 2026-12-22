@@ -195,7 +195,7 @@ export const en = {
   "tour.record.title": "Every session is kept",
   "tour.record.body": "Type claude, codex or any other CLI in a terminal. From the moment it starts until you're back at the prompt, VibeForge records it as a run: the transcript and what changed in git. The **run** link on the pane opens it. If VibeForge closes while a CLI is working, its pane offers **Continue its session** once VibeForge is back.",
   "tour.together.title": "CLIs that ask each other",
-  "tour.together.body": "Every terminal has **vibeforge** on its PATH, so one CLI can ask another (**vibeforge tell**) or hand an agent a task in its own copy (**vibeforge task**). **Send to…** on a pane's title bar passes an answer, a selection or the changes along by hand, and can ask another CLI for a review. Two CLIs trade a set number of messages, then wait for you.",
+  "tour.together.body": "Every terminal has **vibeforge** on its PATH, so one CLI can ask another (**vibeforge tell**) or hand an agent a task in its own copy (**vibeforge task**). **Send to…** on a pane's title bar passes an answer, a selection or the changes along by hand, and can ask another CLI for a review. Two CLIs trade a set number of messages, then wait for you. Messages that wait are listed on the title bar, where you can **Send** or **Withdraw** them.",
   "tour.zerg.title": "ZERG MODE: watch a swarm",
   "tour.zerg.body": "Turn on **ZERG MODE** in **Settings → Appearance**. When a CLI starts sub-agents, its terminal pulls into the top left of its pane and a panel deploys for each one, with its name, its task and what it is thinking and doing, live. They pull back once the last has finished. Click one's corner to enlarge it.",
   "tour.agents.title": "Agents: teammates who remember",

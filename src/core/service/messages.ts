@@ -216,6 +216,8 @@ export class MessageDesk {
       ? about.flatMap(({ id }) => this.inbox.get(id) ?? []).filter((question) => question.to.ptyId === from.ptyId && isOpen(question) && (gone(question) || question.state === "typing"))
       : [];
     const asks = asksSomething(text);
+    // Before anything changes: on a full disk this fails, and then nothing is settled, taken back or answered.
+    const savedAt = person ? null : this.files.saveIfLong("messages", text);
     const kind: MessageKind = person
       ? "update"
       : input.wait
@@ -314,7 +316,7 @@ export class MessageDesk {
       const message = this.delivery.queue(
         {
           ...answer,
-          savedAt: person ? null : this.files.saveIfLong("messages", text),
+          savedAt,
           person,
           settles: settles.length > 0 || takesOver,
           onlyNews,
