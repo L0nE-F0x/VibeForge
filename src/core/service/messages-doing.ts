@@ -176,6 +176,8 @@ export class Doings {
     const run = session.runId ? this.core.store.getRun(session.runId) : null;
     // It was opened with something to do, or goes on with an earlier session.
     if (run?.prompt || run?.continuedFrom) return true;
+    // Typed into a shell with something to do: one of its arguments is several words.
+    if (this.core.shellArgv.get(session.ptyId)?.slice(1).some((arg) => /\S\s+\S/.test(arg))) return true;
     return this.hooks.wroteTo(session.ptyId, Date.parse(session.cliSince ?? session.startedAt) || 0);
   }
 

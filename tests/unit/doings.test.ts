@@ -199,6 +199,32 @@ describe("what a CLI is doing", () => {
     expect(now().doing).toBe("ready");
   });
 
+  describe("that a person types into a shell", () => {
+    /** Its command line takes the shell's foreground, and it is busy for a while: before that is known, or from then on. */
+    async function typed(argv: string[], busy: "before" | "after") {
+      const { ctx, workspace, pass } = fakeClis();
+      const { svc } = ctx;
+      const { ptyId } = await svc.startShell({ workspaceId: workspace.id });
+      svc.onHumanInput(ptyId, `${argv.join(" ")}\r`);
+      if (busy === "before") svc.onPtyActivity(ptyId, true);
+      svc.onPtyProgram(ptyId, argv, ctx.place);
+      if (busy === "after") svc.onPtyActivity(ptyId, true);
+      await pass(10 * SECOND);
+      svc.onPtyActivity(ptyId, false);
+      return svc.messages.doing(ptyId)?.doing;
+    }
+
+    it.each(["before", "after"] as const)("is ready when it only started (busy %s it is known)", async (busy) => {
+      await expect(typed(["claude"], busy)).resolves.toBe("ready");
+      await expect(typed(["claude", "--continue"], busy)).resolves.toBe("ready");
+    });
+
+    it.each(["before", "after"] as const)("has finished when it was started with something to do (busy %s it is known)", async (busy) => {
+      await expect(typed(["claude", "Fix the search"], busy)).resolves.toBe("finished");
+      await expect(typed(["node", "/usr/bin/codex", "Fix the search"], busy)).resolves.toBe("finished");
+    });
+  });
+
   it("is nothing for a shell, or a terminal that has ended", async () => {
     const { ctx, svc, pty, doings } = await world();
     const { ptyId } = await svc.startShell({ workspaceId: null } as never).catch(() => ({ ptyId: "none" }));
