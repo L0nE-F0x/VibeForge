@@ -393,6 +393,11 @@ describe("vibeforge tell", () => {
     }
   });
 
+  it("says what a report to Viby went in place of, though a report has no id itself", async () => {
+    const report = { ok: true, to: "viby", id: "", delivered: "sent", instead: "m4f2a91" } as const;
+    expect(await tell(["viby", "--replace", "The page uses 3000 now."], report)).toMatchObject({ code: 0, stdout: "Sent to viby, in place of m4f2a91.\n", stderr: "" });
+  });
+
   it("refuses two kinds, a --re without the id of a message and a --replace with something else, and sends nothing", async () => {
     const cases: Array<[string[], string]> = [
       [["codex", "--ask", "--blocker", "Which port?"], "only one of --ask, --blocker and --update"],
