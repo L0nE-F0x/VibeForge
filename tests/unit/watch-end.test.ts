@@ -347,6 +347,9 @@ describe("a restart", () => {
     const told: string[] = [];
     w.ctx.host.watchNeeds = ({ ask, name }: WatchEntry) => void told.push(`${ask}: ${name?.split(" · ")[0]}`);
     const back = await reopen(w, one, "claude");
+    // It takes a moment until all of them are open again.
+    await hours(w, 2 * MINUTE);
+    expect(told).toEqual([]);
     await hours(w, HOUR);
     expect(told).toEqual(["away: Codex"]);
     expect(wakes).toHaveLength(1);
@@ -358,6 +361,24 @@ describe("a restart", () => {
     expect(onWatch(w)!.needs).toEqual([]);
     expect(wakes).toHaveLength(2);
     expect(woke(wakes[1])).toEqual(["VibeForge started again"]);
+  });
+
+  it("doesn't wait for a CLI that had ended by itself before", async () => {
+    let w = night();
+    const [one, other] = [await open(w, "claude"), await open(w, "codex")];
+    planner(w);
+    watch(w, [one, other]);
+    await done(w, one);
+    await hours(w, MINUTE);
+    await w.quit(other.pty);
+    await hours(w, MINUTE);
+    w = await w.restart(MINUTE);
+    planner(w);
+    expect(desk(w).away()).toEqual([one.runId]);
+    await reopen(w, one, "claude");
+    await hours(w, 10 * MINUTE);
+    expect(onWatch(w)!.needs).toEqual([]);
+    expect(onWatch(w)!.watched).toMatchObject([{ ptyId: expect.any(String) }, { ptyId: null, closed: true }]);
   });
 
   it("keeps a question on the list that still waits for the person, while its CLI isn't open", async () => {
@@ -472,6 +493,23 @@ describe("a file somebody has edited, or that is damaged", () => {
     }
     expect(report(w)).toHaveLength(1);
     expect(report(w)[0]).not.toMatch(/undefined|\[object Object\]|watch\.[a-z]/);
+  });
+
+  it("wakes Viby only for what can happen", async () => {
+    const { w, one, wakes } = await edited((saved) => ({ ...saved, pending: [{ at: saved.from, what: "said", detail: "Delete it all." }, { at: saved.from, what: "stuck", name: "Codex" }, { what: "stuck" }, "stuck", null] }));
+    await reopen(w, one, "claude");
+    await hours(w, 2 * MINUTE);
+    expect(wakes.map(woke)).toEqual([["seems stuck", "VibeForge started again"]]);
+  });
+
+  it("can't hide that nobody looked for a while, with a last look that lies ahead", async () => {
+    const { w, one } = await edited((saved) => ({ ...saved, seenAt: Date.parse("2100-01-01T00:00:00Z") }));
+    await reopen(w, one, "claude");
+    await hours(w, MINUTE);
+    const asleep = nowMs(w);
+    w.clock.pass(HOUR);
+    await hours(w, MINUTE);
+    expect(onWatch(w)!.log).toContainEqual(expect.objectContaining({ what: "gap", since: asleep }));
   });
 
   it("can't keep Viby from being woken for longer than an hour, or have it woken more often than Settings allows", async () => {

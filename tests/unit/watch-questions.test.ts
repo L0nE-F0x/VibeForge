@@ -260,4 +260,18 @@ describe("a question that Viby hasn't come to when the watch ends", () => {
     await w.pass(5 * SECOND);
     expect(got(one, "4738.")).toHaveLength(1);
   });
+
+  it("isn't in the report when the person has answered it a moment before", async () => {
+    const w = night();
+    const one = await open(w, "claude");
+    planner(w);
+    watch(w, [one]);
+    await hours(w, 15 * SECOND);
+    const id = await ask(w, one, "Which port is free?");
+    await w.ctx.svc.orchestrator.watch.look();
+    expect(savedWatch(w).pending).toMatchObject([{ what: "question" }]);
+    expect(await w.ctx.svc.orchestrator.crew.respond(id, "send", "4738.")).toBe(true);
+    w.ctx.svc.orchestrator.watch.stop();
+    expect(report(w)[0]).toContain("Nothing waits for you.");
+  });
 });

@@ -238,6 +238,32 @@ describe("waking Viby", () => {
     expect(w.desk.current()!.woken).toBe(w.asked.length);
   });
 
+  it("is for one thing at a time: what happens while it thinks is for the next call, and what is the person's is said at once", async () => {
+    const w = world();
+    let done: (answer: Answer) => void = () => {};
+    w.answer(() => new Promise<Answer>((resolve) => (done = resolve)));
+    w.start([w.cli("p1", "Codex", "finished"), w.cli("p2", "Claude Code"), w.cli("p3", "Antigravity CLI")]);
+    const goesBy = async (ms: number) => {
+      for (let left = ms; left > 0; left -= 15 * SECOND) {
+        w.skip(15 * SECOND);
+        void w.desk.look();
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+    };
+    await goesBy(MINUTE);
+    expect(w.asked).toHaveLength(1);
+    w.now("p2", "finished");
+    w.now("p3", "needsYou", { prompt: "Run npm install?" });
+    await goesBy(10 * MINUTE);
+    expect(w.asked).toHaveLength(1);
+    expect(w.wanted).toMatchObject([{ ask: "prompt", name: "Antigravity CLI" }]);
+    w.answer(() => ({}));
+    done({});
+    await goesBy(MINUTE);
+    expect(w.asked).toHaveLength(2);
+    expect(w.asked[1].facts.whatWokeYou.map((event) => event.cli)).toEqual(["Claude Code"]);
+  });
+
   it("isn't needed any more when the person has seen to it first", async () => {
     const w = world();
     w.start([w.cli("p1", "Codex")]);
@@ -379,6 +405,21 @@ describe("what Viby does on a watch", () => {
     w.start([w.cli("p1", "Codex", "finished")]);
     await w.pass(MINUTE);
     expect(w.desk.current()!.log.slice(-2)).toMatchObject([{ what: "problem", ask: "tell", name: "Codex", detail: "p1 one", why: "That CLI isn't running any more." }, { what: "told", detail: "two" }]);
+  });
+
+  it("a key that is no answer isn't pressed: it is for the person", async () => {
+    const w = await finished([{ kind: "key", target: "p1", prompt: "whichever is better" }], ["prompts"]);
+    expect(w.carried).toEqual([]);
+    expect(w.wanted).toMatchObject([{ ask: "press", detail: "p1 whichever is better" }]);
+  });
+
+  it("a time to be woken at is one before the end that is still to come, and there are five of them at most", async () => {
+    const at = (ms: number) => ({ kind: "reminder" as const, prompt: "Look at the tests.", schedule: new Date(START + ms).toISOString() });
+    const none = await finished([at(-HOUR), at(0), at(8 * HOUR), { ...at(HOUR), schedule: "whenever" }, { ...at(HOUR), schedule: undefined }]);
+    expect(none.saved().alarms).toEqual([]);
+    expect(none.whats()).toEqual(["finished"]);
+    const many = await finished([7, 6, 5, 4, 3, 2, 1].map((hour) => at(hour * HOUR)));
+    expect(many.saved().alarms.map((alarm: { at: number }) => (alarm.at - START) / HOUR)).toEqual([1, 2, 3, 4, 5]);
   });
 
   it("does a few things at once at most", async () => {
@@ -548,8 +589,21 @@ describe("the end of a watch", () => {
     expect(w.asked.map((one) => one.facts.whatWokeYou.map((event) => event.what))).toEqual([["closed"]]);
     expect(w.reports).toEqual([]);
     w.open.delete("p2");
-    await w.pass(MINUTE);
+    await w.pass(15 * SECOND);
     expect(w.reports[0].report).toMatchObject({ how: "gone", names: ["Codex", "Claude Code"], happened: [{ what: "closed", name: "Codex" }, { what: "closed", name: "Claude Code" }] });
+  });
+
+  it("comes when the copy that the last of them was in has been merged", async () => {
+    const w = world();
+    w.carry(() => {
+      w.open.delete("p1");
+      return { what: "merged", name: "search", ended: ["p1"] };
+    });
+    w.answer(() => ({ steps: [{ kind: "apply", target: "copy-1" }] }));
+    w.start([w.cli("p1", "Codex", "finished")], { allowed: ["merge"] });
+    await w.pass(2 * MINUTE);
+    expect(w.asked).toHaveLength(1);
+    expect(w.reports.map(({ report }) => [report.how, report.decided.map(({ what }) => what)])).toEqual([["gone", ["merged"]]]);
   });
 
   it("a CLI the person continues is looked after again", async () => {
@@ -686,6 +740,16 @@ it("keeps secrets out of its file", async () => {
   expect(fs.readFileSync(w.file, "utf8")).not.toContain(secret);
   await w.pass(MINUTE);
   expect(w.asked).toHaveLength(1);
+  expect(fs.readFileSync(w.file, "utf8")).not.toContain(secret);
+  // Also what went wrong, and what Viby writes down for later.
+  w.carry(() => {
+    throw new Error(`Its shell says: ${secret} is wrong.`);
+  });
+  w.answer(() => ({ steps: [{ kind: "tell", target: "p1", prompt: "Go on." }, { kind: "reminder", prompt: `Try ${secret} again.`, schedule: new Date(START + HOUR).toISOString() }] }));
+  w.now("p1", "working");
+  w.now("p1", "finished");
+  await w.pass(5 * MINUTE);
+  expect(w.saved()).toMatchObject({ alarms: [{ detail: expect.stringMatching(/^Try .+ again\.$/) }], log: expect.arrayContaining([expect.objectContaining({ what: "problem", why: expect.stringContaining("Its shell says: ") })]) });
   expect(fs.readFileSync(w.file, "utf8")).not.toContain(secret);
 });
 
