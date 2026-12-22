@@ -735,6 +735,25 @@ describe("writing to Viby and answering from the conversation", () => {
     expect(still()).toEqual(["Which host?"]);
   });
 
+  it("leaves a question open when what was to take its place is refused", async () => {
+    const w = fakeClis();
+    limitOf(w, 1);
+    const one = await linked(w, "claude");
+    // With these it has asked as often as it may without the person.
+    for (const text of ["One?", "Two?", "Three?"]) {
+      const { id } = await ask(w, one, text);
+      w.ctx.svc.inboxCommand({ fromPty: one.pty, action: "withdraw", id });
+    }
+    const { id } = await ask(w, one, "Which port?");
+    expect(await tellViby(w, one, "Which host?", { replace: "" })).toMatchObject({ ok: false, error: expect.stringContaining("You have asked Viby 4 questions") });
+    expect(card(w, id)?.crew?.pending).toBe(true);
+    expect(await tellViby(w, one, "Is it in .env?", { replace: id })).toMatchObject({ ok: false, error: expect.stringContaining("Use one short line without secrets") });
+    expect(card(w, id)?.crew?.pending).toBe(true);
+    // News doesn't count as a question, so that can take its place.
+    expect(await tellViby(w, one, "The port is 4737.", { replace: "" })).toMatchObject({ ok: true, instead: id });
+    expect(card(w, id)?.crew?.pending).toBeFalsy();
+  });
+
   it("answers an open question when the person tells Viby what to say", async () => {
     const w = fakeClis();
     const one = await linked(w, "claude");
