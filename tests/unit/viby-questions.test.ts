@@ -434,6 +434,21 @@ describe("a question to Viby", () => {
     ]);
   });
 
+  it("whose answer someone's key keeps in the prompt: its card says that nothing shows it arrived", async () => {
+    const w = fakeClis();
+    const one = await linked(w, "claude");
+    const { id } = await ask(w, one, "Which port?");
+    const send = w.ctx.host.send.bind(w.ctx.host);
+    w.ctx.host.send = async (pty, text, enter) => {
+      await send(pty, text, enter);
+      if (text.includes("Use 4737.")) w.type(one.pty, "x");
+    };
+    expect(await crew(w).respond(id, "send", "Use 4737.")).toBe(true);
+    await w.pass(10 * SECOND);
+    expect(one.cli.received).toEqual([]);
+    expect(card(w, id)?.answer).toEqual({ by: "person", text: "Use 4737.", lost: "unsure" });
+  });
+
   it.each(["taken back in the pane", "dropped with its CLI"])("whose answer never went in: its card says so (%s)", async (how) => {
     const w = fakeClis();
     const one = await linked(w, "claude");

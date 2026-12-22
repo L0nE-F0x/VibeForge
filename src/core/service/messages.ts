@@ -456,6 +456,8 @@ export class MessageDesk {
       waiter: this.waiterFor(message),
       went: (went: Went) => {
         if (given && went.how === "unconfirmed") return this.answerLost(message, `${whose(from)} answer was typed in, but nothing shows that it arrived.`);
+        // Whoever is at that prompt may send it, or not.
+        if (given && went.how === "draft") for (const { id } of askedIn(message)) this.events.astray(id, "unsure");
         // One whose CLI closed meanwhile is told that instead (Answers).
         if (went.how === "sent" || !this.core.live.has(to.ptyId ?? "")) return;
         if (went.how === "draft") {
