@@ -150,6 +150,7 @@ import {
 import { inspectOrchestratorStep, lookupOrchestrator, type InspectDeps } from "./orchestrator-inspect.js";
 import {
   boundedVibyMemory,
+  changeSavedTurn,
   deleteSavedThread,
   deriveThreadTitle,
   listThreadSummaries,
@@ -659,6 +660,7 @@ export class OrchestratorDesk {
         return { id, note };
       },
       card: (question) => this.conversation.turns.find((turn) => turn.note?.question === question),
+      change: (change) => (this.conversation.turns.some(change) ? this.save() : changeSavedTurn(this.threadsDir, change)),
       save: () => this.save(),
       planner: () => this.crewPlanner(),
       think: (ask, signal, planner) => this.answerCrew(ask, signal, planner),

@@ -127,6 +127,17 @@ describe("the card of a question whose answer got lost", () => {
     expect(card(w)).toContain(NEVER);
   });
 
+  it("says so in the conversation where it was answered, also when another one is on screen by then", async () => {
+    const { w, one } = await answered();
+    const { svc } = w.ctx;
+    const then = svc.orchestratorView().activeThreadId!;
+    svc.orchestratorClear();
+    await w.quit(one.pty);
+    await w.pass(2 * SECOND);
+    svc.orchestratorSelectThread(then);
+    expect(card(w)).toContain(NEVER);
+  });
+
   it("says that it never went in when nobody continues its CLI for a week after a restart", async () => {
     let w = fakeClis();
     const id = await ask(w, await linked(w, "claude"), "Which colour?");

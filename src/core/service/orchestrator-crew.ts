@@ -67,6 +67,8 @@ interface Hooks {
   post: (session: LiveSession, kind: CrewKind, body: string, more: { question?: string; instead?: string }) => { id: string; note: MaestroNote };
   /** The card a question has there. */
   card: (question: string) => OrchestratorTurn | undefined;
+  /** Saves a change to the card that `change` makes one to, there or in an earlier conversation. */
+  change: (change: (turn: OrchestratorTurn) => boolean) => void;
   save: () => void;
   planner: () => string;
   think: (ask: CrewAsk, signal: AbortSignal, planner: string) => Promise<CrewThought | null>;
@@ -465,10 +467,11 @@ export class CrewChannel {
 
   /** An answer that isn't where its card says it is: nothing shows that it arrived ("unsure"), or it never went in ("unsent"). */
   astray(id: string, how: "unsure" | "unsent"): void {
-    const note = this.hooks.card(id)?.note;
-    if (!note?.answer) return;
-    note.answer = { ...note.answer, lost: how };
-    this.hooks.save();
+    this.hooks.change(({ note }) => {
+      if (note?.question !== id || !note.answer) return false;
+      note.answer = { ...note.answer, lost: how };
+      return true;
+    });
   }
 
   /** Nothing more goes on about this question; a command that still waits for it gets `result`. */
