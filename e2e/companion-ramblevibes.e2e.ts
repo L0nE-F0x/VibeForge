@@ -477,6 +477,14 @@ test("mobile companion 4-tab UI and RambleVibes offline-to-Viby-inbox workflow",
   await app.key("Ctrl+A");
   await app.type("Add CSV export with date filters to atlas-app.");
   await app.waitFor(`(document.querySelector(".ramble-edit-area")?.value ?? "").includes("date filters")`, { what: "the typed edit in the prompt box" });
+  // The box fits itself to the shorter text, which moves Save: click once it stands still.
+  let top = -1;
+  const settled = async () => {
+    const before = top;
+    top = await app.eval<number>(`document.querySelector(".ramble-edit-area").getBoundingClientRect().bottom`);
+    return top === before;
+  };
+  await app.waitFor(settled, { what: "the prompt box to fit its text" });
   await app.click({ name: "Save", within: ".ramble-sheet" });
   await app.waitFor(`!document.querySelector(".ramble-edit-area") && document.querySelector(".ramble-sheet")?.innerText.includes("date filters")`, { what: "the edited prompt to persist" });
 
