@@ -75,6 +75,7 @@ function world(dataRoot = tempDir()) {
       carried.push(step);
       return carry(step);
     },
+    copies: () => [],
     canStart: () => ({ clis: ["Codex"], agents: [], workspaces: ["shop"] }),
     question: (id) => messages.find((message) => message.facts.id === id)?.facts.text ?? "",
     asks: (step) => ({ ask: asks[step.kind] ?? "other", ...(open.get(step.target) ? { name: open.get(step.target)!.label } : {}), detail: [step.target, step.prompt].filter(Boolean).join(" ") }),

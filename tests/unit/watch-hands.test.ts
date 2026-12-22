@@ -322,6 +322,19 @@ describe("copies", () => {
     expect(fs.readFileSync(path.join(w.ctx.place, "a.txt"), "utf8")).toBe("one\n");
     expect(lines(w, "discarded")).toEqual(["search"]);
   });
+
+  it("are named to Viby where it may do something with them, as its steps name them", async () => {
+    for (const allowed of [["merge"], ["discard"], ["push"]] as WatchExtra[][]) {
+      const w = night();
+      repository(w);
+      const one = await copyWith(w, "search", "claude", { "a.txt": "two\n" });
+      const wakes = planner(w);
+      watch(w, [one], { allowed });
+      await works(w, one);
+      await hours(w, 2 * MINUTE);
+      expect(wakes[0].told.copies).toEqual(allowed[0] === "push" ? undefined : [{ id: one.copy.id, name: "search", branch: "vibeforge/search", workspace: w.workspace.name }]);
+    }
+  });
 });
 
 describe("a CLI it starts", () => {

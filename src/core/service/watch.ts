@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import type { OrchestratorStep } from "../../shared/orchestrator.js";
+import type { OrchestratorStep, PlanContext } from "../../shared/orchestrator.js";
 import { answersWithoutGo, keySequenceFor } from "../../shared/orchestrator-intel.js";
 import { asksTrust, saysNo } from "../../shared/prompt-menu.js";
 import { scrubSecrets } from "../../shared/secret-scrub.js";
@@ -118,6 +118,8 @@ export interface WatchHooks {
   think: (turn: { rules: string; text: string; rounds: number; signal: AbortSignal }, watch: Watch) => Promise<SideTurnResult>;
   /** Carries out a step the watch allows, as Viby. Throws, saying why, when it can't be done. */
   carry: (step: OrchestratorStep, watch: Watch, sight: WatchSight) => Promise<Carried>;
+  /** The copies it may merge or discard. */
+  copies: (watch: Watch) => NonNullable<PlanContext["copies"]>;
   /** What it may start, by name. */
   canStart: (watch: Watch) => { clis: string[]; agents: string[]; workspaces: string[] };
   /** The question with this id, for judging an answer to it. */
@@ -479,6 +481,7 @@ export class WatchDesk {
             messages: sight.messages.map((message) => message.facts),
             rings: sight.rings,
             limits: sight.limits,
+            ...(desk.allowed.includes("merge") || desk.allowed.includes("discard") ? { copies: this.hooks.copies(desk) } : {}),
             ...(desk.allowed.includes("start") ? { canStart: this.hooks.canStart(desk) } : {}),
             log: desk.log,
           }),

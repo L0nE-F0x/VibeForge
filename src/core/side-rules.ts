@@ -1,4 +1,4 @@
-import type { PlanMessage } from "../shared/orchestrator.js";
+import type { PlanContext, PlanMessage } from "../shared/orchestrator.js";
 import { localStamp } from "../shared/reminders.js";
 import { cutText } from "../shared/text.js";
 import type { Doing } from "../shared/waits.js";
@@ -102,9 +102,9 @@ export function crewFacts(input: { question: string; asker: string; job: string;
 /** What each extra lets Viby do, and what it can't without. */
 const EXTRA_WORDS: Record<WatchExtra, { may: string; not: string }> = {
   prompts: { may: 'answer an approval prompt or a question on a CLI\'s screen: kind "key", `target` = its id, `prompt` = "yes" (once, never for good), "no" or an option\'s number. Say yes only to what the goal needs and what can be undone. `prompt` in its entry is what it asks; look at its screen when that isn\'t enough', not: "answering approval prompts" },
-  merge: { may: 'bring a finished copy into its workspace: kind "apply", `target` = the copy\'s id; and tell a CLI to merge', not: "merging" },
+  merge: { may: 'bring a finished copy into its workspace: kind "apply", `target` = its id in `copies`; and tell a CLI to merge', not: "merging" },
   push: { may: "tell a CLI to push, deploy or publish", not: "pushing, deploying and publishing" },
-  discard: { may: 'throw a copy away: kind "discard", `target` = its id; and tell a CLI to delete something', not: "deleting and discarding" },
+  discard: { may: 'throw a copy away: kind "discard", `target` = its id in `copies`; and tell a CLI to delete something', not: "deleting and discarding" },
   start: { may: 'start another CLI: kind "start" with `engine` or `agent`, `workspace`, `branch` (a new one, for a copy of its own) and `prompt`. `canStart` has them', not: "starting CLIs" },
 };
 
@@ -214,6 +214,8 @@ export function watchFacts(input: {
   rings: readonly MessageEnd[][];
   /** The plan limits that are close. */
   limits: readonly SeenLimit[];
+  /** The copies it can merge or throw away, when the person allowed that. */
+  copies?: NonNullable<PlanContext["copies"]>;
   /** What it can start, by name, when the person allowed that. */
   canStart?: { clis: readonly string[]; agents: readonly string[]; workspaces: readonly string[] };
   log: readonly WatchEntry[];
@@ -229,6 +231,7 @@ export function watchFacts(input: {
     messages: messageLines(input.messages),
     ...(rings.length ? { waitingInACircle: rings } : {}),
     ...(input.limits.length ? { planLimits: input.limits.map((limit) => limitLine(limit, input.now)) } : {}),
+    ...(input.copies?.length ? { copies: input.copies } : {}),
     ...(input.canStart ? { canStart: input.canStart } : {}),
     log: entryLines(input.log.slice(-LOG_SHOWN), input.now),
   });

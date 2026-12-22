@@ -228,22 +228,29 @@ export class WatchHands implements WatchHooks {
 
   /** What its steps can name: the watched CLIs, their workspaces and copies, and what can be started there. Without the leave for that, the person hears what Viby would start. */
   private async context(watch: Watch): Promise<PlanContext> {
-    const { facts, everything } = this.parts;
-    const context = facts.context(watch.watched.flatMap((cli) => cli.ptyId ?? []));
-    const { workspaces, engines, defaultEngine, agents = [] } = await everything();
+    const context = this.here(watch);
+    const { workspaces, engines, defaultEngine, agents = [] } = await this.parts.everything();
     const here = workspaces.filter((item) => context.workspaces.some((one) => one.id === item.id));
     return { ...context, workspaces: here, engines, defaultEngine, agents: agents.filter((agent) => this.agentsFor(watch).some((one) => one.id === agent.id)) };
   }
 
-  /** The folders of the workspaces its CLIs are in. */
+  /** Its CLIs that are open, and the workspaces and copies they are in. */
+  private here(watch: Watch): PlanContext {
+    return this.parts.facts.context(watch.watched.flatMap((cli) => cli.ptyId ?? []));
+  }
+
+  /** The folders of those workspaces. */
   private folders(watch: Watch): Array<{ name: string; path: string }> {
-    const { core, facts } = this.parts;
-    return facts.context(watch.watched.flatMap((cli) => cli.ptyId ?? [])).workspaces.flatMap(({ id }) => core.workspaceById(id) ?? []);
+    return this.here(watch).workspaces.flatMap(({ id }) => this.parts.core.workspaceById(id) ?? []);
   }
 
   private agentsFor(watch: Watch) {
     const folders = this.folders(watch);
     return this.parts.core.store.listAgents().filter((agent) => folders.some((folder) => cwdAllowed(folder.path, agent.places)));
+  }
+
+  copies(watch: Watch): NonNullable<PlanContext["copies"]> {
+    return this.here(watch).copies ?? [];
   }
 
   canStart(watch: Watch): { clis: string[]; agents: string[]; workspaces: string[] } {
