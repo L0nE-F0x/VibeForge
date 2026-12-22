@@ -451,6 +451,25 @@ describe("copies", () => {
     expect(lines(w, "problem")).toEqual([expect.stringContaining("A CLI still works in this copy.")]);
   });
 
+  it("aren't taken from what a CLI left running in one either, before that has run so long that it goes on by itself", async () => {
+    const w = night();
+    repository(w);
+    const one = await copyWith(w, "search", "claude", { "a.txt": "two\n" });
+    const other = await open(w, "codex");
+    planner(w, () => ({ steps: [{ kind: "discard", target: one.copy.id }] }));
+    watch(w, [other], { allowed: ["discard"] });
+    await works(w, one);
+    one.cli.background(1);
+    await works(w, other);
+    await hours(w, 2 * MINUTE);
+    expect(lines(w, "problem")).toEqual([expect.stringContaining("A CLI still works in this copy.")]);
+    await hours(w, 10 * MINUTE);
+    await works(w, other, "And the map.\r");
+    await hours(w, 2 * MINUTE);
+    expect(lines(w, "discarded")).toEqual(["search"]);
+    expect(copies(w).list()).toEqual([]);
+  });
+
   it("are discarded with the leave for it", async () => {
     const w = night();
     repository(w);
@@ -510,6 +529,28 @@ describe("a CLI it starts", () => {
     await finish(w, newcomer);
     await hours(w, 5 * MINUTE);
     expect(wakes.at(-1)!.told.whatWokeYou.map(({ cli, what }) => `${cli}: ${what}`)).toEqual([expect.stringMatching(/^Codex · .+: finished its turn$/)]);
+  });
+
+  it.each([
+    ["claude", { cliMode: "acceptEdits", model: "opus-9", swarm: true }, ["--append-system-prompt"]],
+    ["codex", { effort: "high", swarm: true }, ["-c"]],
+    ["agy", { cliMode: "accept-edits", options: "orchestrator=on" }, ["-i"]],
+  ])("is set up as the person has it (%s): in no other mode, with no other model and as no swarm", async (engine, more, args) => {
+    const w = night();
+    const one = await open(w, "claude");
+    let start = true;
+    planner(w, () => ({ steps: start ? [{ kind: "start", engine, workspace: w.workspace.name, prompt: "Review the search page.", ...more }] : [] }));
+    watch(w, [one], { allowed: ["start"] });
+    await works(w, one);
+    const spawned = w.ctx.spawns.length;
+    await vi.waitFor(async () => {
+      await hours(w, 15 * SECOND);
+      expect(lines(w, "started")).toHaveLength(1);
+    });
+    start = false;
+    expect(w.ctx.spawns).toHaveLength(spawned + 1);
+    // What every CLI is told about the ones beside it is the only thing besides.
+    expect(w.ctx.spawns.at(-1)!.argv.filter((arg) => !arg.includes("running in a terminal in VibeForge"))).toEqual([`/usr/bin/${engine}`, ...args, "Review the search page."]);
   });
 
   it("isn't started where none of the watch's CLIs is, nor by an agent that may not work there; and Viby is shown nothing of it", async () => {

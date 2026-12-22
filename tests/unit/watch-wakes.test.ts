@@ -271,6 +271,23 @@ describe("what else happens in a night", () => {
     expect(report(w)[0]).toContain("- Claude · 5-hour: 85% of the plan limit used. · 2×");
   });
 
+  it("a plan limit that was close has started over, also while its plan can't be read", async () => {
+    const w = night();
+    const one = await open(w, "claude");
+    const wakes = planner(w);
+    watch(w, [one]);
+    const window = { name: "5-hour", percent: 91, resetsAt: new Date(nowMs(w) + HOUR).toISOString() };
+    plans(w, { id: "claude", windows: [window] });
+    await hours(w, 5 * MINUTE);
+    plans(w, { id: "claude", problem: "offline", windows: [window] });
+    await turn(w, one);
+    await hours(w, 5 * MINUTE);
+    await hours(w, HOUR);
+    await turn(w, one);
+    await hours(w, 5 * MINUTE);
+    expect(wakes.filter((wake) => woke(wake).includes("finished its turn")).map((wake) => wake.told.planLimits?.length ?? 0)).toEqual([1, 0]);
+  });
+
   it("a message waits long to go in, or for its answer", async () => {
     const w = night();
     const [one, two] = [await open(w, "claude", { steps: 400 }), await open(w, "codex", { steps: 400 })];
