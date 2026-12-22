@@ -128,6 +128,23 @@ describe("Stop", () => {
     expect(report(w)[0]).not.toContain("Too late.");
   });
 
+  it("at its time while Viby thinks: what it answers past the end isn't done", async () => {
+    const w = night();
+    const one = await open(w, "claude");
+    let answer = () => {};
+    const wakes = planner(w, () => new Promise((resolve) => (answer = () => resolve({ say: "Too late.", steps: [{ kind: "tell", target: one.pty, prompt: "Go on." }] }))));
+    watch(w, [one], { until: nowMs(w) + 2 * MINUTE });
+    await done(w, one);
+    await wokenBy(w, wakes, 1);
+    // Nobody has looked since it was over.
+    w.clock.pass(2 * MINUTE);
+    answer();
+    await hours(w, 5 * MINUTE);
+    expect(texts(one)).toEqual(["Build the search page."]);
+    expect(report(w)).toHaveLength(1);
+    expect(report(w)[0]).not.toContain("Too late.");
+  });
+
   it("in the middle of a step: that step is done and in the report, and none after it", async () => {
     const w = night();
     const one = await open(w, "claude", { steps: ["npm test"] });
@@ -287,6 +304,23 @@ describe("a restart", () => {
     expect(wakes.map(woke)).toEqual([["VibeForge started again"]]);
     expect(wakes[0].told.log.some(({ what, detail }) => what === "you wrote to it" && detail === "Write the tests next.")).toBe(true);
     expect(got(one, "Write the tests next.")).toEqual([]);
+  });
+
+  it("while Viby thinks: its call is cut off, which is no failure, and the log still has what woke it", async () => {
+    let w = night();
+    const one = await open(w, "claude");
+    let wakes = planner(w, ({ signal }) => new Promise((_answer, reject) => signal.addEventListener("abort", () => reject(new Error("Killed.")), { once: true })));
+    watch(w, [one]);
+    await done(w, one);
+    await wokenBy(w, wakes, 1);
+    const { signal } = wakes[0];
+    w = await w.restart(MINUTE);
+    expect(signal.aborted).toBe(true);
+    wakes = planner(w);
+    await reopen(w, one, "claude");
+    await hours(w, 2 * MINUTE);
+    expect(wakes.map(woke)).toEqual([["VibeForge started again"]]);
+    expect(wakes[0].told.log.map(({ what }) => what.split(";")[0])).toEqual(["finished its turn", "VibeForge started again"]);
   });
 
   it("after the end but before the report: it is given at the next start, once", async () => {

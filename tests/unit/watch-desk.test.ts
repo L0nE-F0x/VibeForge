@@ -262,6 +262,7 @@ describe("waking Viby", () => {
     await goesBy(MINUTE);
     expect(w.asked).toHaveLength(2);
     expect(w.asked[1].facts.whatWokeYou.map((event) => event.cli)).toEqual(["Claude Code"]);
+    expect(w.wanted).toHaveLength(1);
   });
 
   it("isn't needed any more when the person has seen to it first", async () => {
@@ -569,6 +570,21 @@ describe("the end of a watch", () => {
     expect(w.reports.map(({ report }) => [report.decided.map(({ detail }) => detail), report.needs.map(({ detail }) => detail)])).toEqual([[["The answer to m000001."], ["Which database?"]]]);
   });
 
+  it("isn't a close of VibeForge in the middle of a step: none after that one is done, and the rest is seen to at the next start", async () => {
+    const { w, codex, passing, done } = await halfway();
+    w.desk.close();
+    done();
+    await passing;
+    expect(w.carried).toHaveLength(1);
+    expect(w.reports).toEqual([]);
+    w.restart();
+    w.messages.shift();
+    w.cli("p1", "Codex", "ready", codex.runId);
+    w.answer(() => ({}));
+    await w.pass(2 * MINUTE);
+    expect(w.asked.at(-1)!.facts.whatWokeYou.map(({ what, detail }) => detail ?? what.split(";")[0])).toEqual(["Which database?", "VibeForge started again"]);
+  });
+
   it("leaves the file of a watch the person starts right after it alone", async () => {
     const { w, passing, done } = await halfway();
     w.desk.stop();
@@ -658,13 +674,16 @@ describe("a restart in the middle", () => {
     const codex = w.cli("p1", "Codex", "finished");
     w.start([codex]);
     w.messages.push(question("m000001", "Which database?"));
-    let file = "";
+    const files: string[] = [];
     w.carry((step) => {
-      // Killed once the first step was done and in the log.
-      if (step.kind === "talk") file = fs.readFileSync(w.file, "utf8");
+      files.push(fs.readFileSync(w.file, "utf8"));
       return { what: "told", name: "Codex", detail: step.prompt };
     });
     await w.pass(MINUTE);
+    // Killed in the middle of the first step, it isn't known whether that was done: Viby isn't woken for the same once more.
+    expect(JSON.parse(files[0]).pending).toMatchObject([{ what: "question" }]);
+    // Killed once it was done and in the log.
+    const file = files[1];
     expect(JSON.parse(file).log.at(-1)).toMatchObject({ what: "told", detail: "Go on." });
     w.restart(() => fs.writeFileSync(w.file, file));
     w.cli("p1", "Codex", "ready", codex.runId);
