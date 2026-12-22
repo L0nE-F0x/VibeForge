@@ -1,0 +1,274 @@
+/* Viby on watch: the strip above the conversation, what it opens to, the form, and the eye in the rail. */
+
+.watch-strip {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
+}
+
+/* Opened, it gives way before the message box does, down to its row, and most of the conversation before it. */
+.watch-strip:has(.watch-details) {
+  flex: 0 0.4 auto;
+  min-height: 35px;
+}
+
+.viby-top + .watch-strip {
+  border-top: 1px solid var(--line);
+}
+
+.watch-row {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px 3px 14px;
+}
+
+.watch-row > .btn {
+  flex: none;
+}
+
+.watch-head {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  font-size: var(--fs-sm);
+  color: var(--fg-2);
+  text-align: left;
+  border: 1px solid transparent;
+}
+
+.watch-head > svg {
+  flex: none;
+  color: var(--accent);
+}
+
+.watch-head:hover {
+  color: var(--fg);
+}
+
+.watch-head:focus-visible {
+  outline: none;
+  border-color: var(--focus-line);
+  background: var(--focus-fill);
+}
+
+.watch-head > .watch-chevron {
+  color: var(--fg-3);
+}
+
+.watch-head[aria-expanded="true"] > .watch-chevron {
+  transform: rotate(180deg);
+}
+
+/* One line: what doesn't fit wraps out of sight instead of being cut in the middle. */
+.watch-says {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 12px;
+  max-height: 20px;
+  line-height: 20px;
+  overflow: hidden;
+}
+
+.watch-says > * {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.watch-says > strong {
+  font-weight: 620;
+  color: var(--fg);
+}
+
+.watch-needs {
+  color: var(--accent-2);
+}
+
+.watch-details {
+  flex: 0 1 auto;
+  min-height: 0;
+  max-height: 40vh;
+  overflow-y: auto;
+  padding: 0 6px 8px;
+}
+
+/* Two columns where there is room for them, so that the log is in sight as well. */
+.watch-parts {
+  columns: 2 440px;
+  column-gap: 24px;
+  max-width: 1400px;
+}
+
+.watch-part {
+  break-inside: avoid;
+}
+
+.watch-part > .list-label {
+  margin: 0;
+  padding: 8px 8px 2px;
+}
+
+.watch-goal,
+.watch-line {
+  margin: 0;
+  padding: 3px 8px;
+  font-size: var(--fs-sm);
+  overflow-wrap: anywhere;
+}
+
+.watch-goal {
+  color: var(--fg);
+  white-space: pre-wrap;
+}
+
+.watch-line {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  color: var(--fg-2);
+}
+
+.watch-line > .viby-dot {
+  align-self: center;
+}
+
+.watch-time {
+  flex: none;
+  color: var(--fg-3);
+  font-size: var(--fs-xs);
+}
+
+/* The form behind Keep watch. */
+.watch-form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.watch-form fieldset {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.watch-form legend {
+  padding: 0 0 6px;
+}
+
+.watch-form p {
+  margin: 0;
+}
+
+.watch-form .small {
+  font-size: var(--fs-sm);
+}
+
+/* A switch and what it means stand closer than two switches. */
+.watch-form fieldset > .field {
+  gap: 1px;
+  margin-top: 4px;
+}
+
+.watch-pick > span:first-of-type {
+  flex: none;
+  max-width: 60%;
+  color: var(--fg);
+}
+
+.watch-when {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.watch-when .viby-chip.on {
+  color: var(--fg);
+  border-color: var(--accent);
+}
+
+.watch-when .input {
+  width: auto;
+}
+
+/* On Viby's buttons in the rail, across from the count. */
+.rail-eye {
+  position: absolute;
+  top: 4px;
+  left: 2px;
+  display: grid;
+  color: var(--accent);
+}
+
+.rail-eye.waiting {
+  color: var(--accent-2);
+}
+
+/* Beside Viby's face, not over it. */
+.viby-btn .rail-badge {
+  right: 0;
+}
+
+.app[data-rail="top"] .rail-eye {
+  position: static;
+}
+
+/* Here the buttons at the end of that rail are as wide as their icon alone. */
+@media (max-width: 1020px) {
+  .app[data-rail="top"] .rail-foot .viby-btn:has(.rail-eye) {
+    width: auto;
+    padding: 0 5px;
+  }
+}
+
+/* The bar's tools stand in one row: where that gets short, the eye has to do, and in the end Viby's own view. */
+@media (max-width: 720px) {
+  .orch-bar .watch-button > span {
+    display: none;
+  }
+}
+
+@media (max-width: 480px) {
+  .orch-bar .watch-button {
+    display: none;
+  }
+}
+
+/* The time needs the room more than the word beside the pencil does. */
+@media (max-width: 560px) {
+  .watch-row > .ghost > span {
+    display: none;
+  }
+}
+
+/* What waits is worth a second line, unless the window is hardly higher than the strip. */
+@media (max-width: 560px) and (min-height: 400px) {
+  .watch-says {
+    max-height: 40px;
+  }
+
+  .watch-strip:has(.watch-details) {
+    min-height: 49px;
+  }
+}
+
+/* In the lowest windows the conversation has to give up its padding too, or the message box would leave the bar. */
+@media (max-height: 260px) {
+  .orch-bar .watch-strip + .orch-turns {
+    padding-block: 0;
+  }
+}

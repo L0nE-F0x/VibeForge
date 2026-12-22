@@ -782,6 +782,8 @@ export interface ApplyOptions {
   skip?: readonly string[];
   /** Only work out what would go in and what would stay; nothing is written. */
   dryRun?: boolean;
+  /** Throws, with nothing written, when something would be left to sort out: nobody is there to do it. */
+  clean?: boolean;
   /** Strict Offline: the remote isn't asked whether the copy's commits were merged there. */
   offline?: boolean;
 }
@@ -1042,6 +1044,10 @@ async function applyPatch(copy: WorkingCopy, patch: string, stagedTree: string |
       for (const entry of brought) for (const file of entryIds(entry)) next.set(file.path, { ...file, ...wrote(file.path, file.id) });
       return [...next.values()];
     };
+    if (options.clean) {
+      const clash = unresolved.length ? unresolved : [...(await stands.merge()).stages.keys()];
+      if (clash.length) throw new Error(`This copy conflicts with its workspace in ${clash.slice(0, 3).join(", ")}${clash.length > 3 ? "…" : ""}. Nothing was applied.`);
+    }
     if (options.dryRun) return { result: { files, conflicts: unresolved, kept: [], ...counts }, applied: [] };
     if (!chosen.length) return { result: { files: [], conflicts: unresolved, kept: [], ...counts }, applied: record([], () => ({ wrote: GONE, committed: GONE })) };
     const partial = skipped.size > 0 || blocked.size > 0;

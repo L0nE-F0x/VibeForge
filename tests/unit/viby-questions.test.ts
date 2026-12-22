@@ -216,7 +216,7 @@ describe("a question to Viby", () => {
     expect(await crew(w).receive(one.pty, "status", "The schema is done.", 0, never)).toMatchObject({ ok: true });
     // One that Viby had nothing to do with still can't.
     const stranger = await again(w, other, "codex");
-    expect(await crew(w).receive(stranger.pty, "ask", "Which host?", MINUTE, never)).toMatchObject({ ok: false, error: expect.stringContaining("Viby takes messages only from CLIs it started or wrote to") });
+    expect(await crew(w).receive(stranger.pty, "ask", "Which host?", MINUTE, never)).toMatchObject({ ok: false, error: expect.stringContaining("Viby takes messages only from CLIs it started") });
   });
 
   it("closes when nobody continues its CLI for a week", async () => {
@@ -366,7 +366,7 @@ describe("a question to Viby", () => {
     w.ctx.svc.stopTalk(before.pty);
     w = await w.restart(8 * HOUR);
     const one = await again(w, before, "claude");
-    expect(await tellViby(w, one, "Which database?")).toMatchObject({ ok: false, error: expect.stringContaining("Viby takes messages only from CLIs it started or wrote to") });
+    expect(await tellViby(w, one, "Which database?")).toMatchObject({ ok: false, error: expect.stringContaining("Viby takes messages only from CLIs it started, wrote to") });
   });
 
   it("can be asked by a CLI that the person's words through Viby reach only after a restart", async () => {
@@ -527,6 +527,23 @@ describe("a question to Viby", () => {
     expect(await result).toEqual({ ok: false, error: "You took this question back." });
     crew(w).setLocked(true);
     expect(needed).not.toHaveBeenCalled();
+  });
+
+  it("is no news to the person when what is cut off is only a draft they asked for", async () => {
+    const w = fakeClis();
+    const { needed } = viby(w);
+    const signals: AbortSignal[] = [];
+    w.ctx.svc.orchestrator.runner = vi.fn((_argv, _folder, signal) => new Promise<never>(() => void signals.push(signal)));
+    const [one, two] = [await linked(w, "claude"), await linked(w, "codex")];
+    const { id: drafted } = await ask(w, one, "Which port?");
+    const { id: alone } = await ask(w, two, "Which host?");
+    await crew(w).respond(drafted, "draft");
+    await crew(w).respond(alone, "auto");
+    await vi.waitFor(() => expect(signals).toHaveLength(2));
+    needed.mockClear();
+    crew(w).setLocked(true);
+    expect(signals.map((signal) => signal.aborted)).toEqual([true, true]);
+    expect(needed.mock.calls.map((told) => JSON.stringify(told))).toEqual([expect.stringContaining("Which host?")]);
   });
 
   it("asked again in the same words while its answer waits to go in: the command prints that, and it doesn't go in as well", async () => {

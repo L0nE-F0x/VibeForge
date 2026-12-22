@@ -8,6 +8,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ### Added
 
+- **Viby can keep watch while you're away.** Choose **Keep watch** in Viby, say what should get done, tick the CLIs and pick a time. Viby is woken when one of them finishes, asks something, gets stuck or waits for another, and helps it on with a message or an answer. Merging, pushing, throwing work away, approval prompts and starting more CLIs wait for you, unless you allow them when you start the watch. The strip in Viby shows what waits for you, **Stop** ends the watch at once, and you get a short report at the end. It goes on after a restart.
+- **A watch costs only what it needs.** Looking calls no model. Viby is woken only when something happens, at most 10 times an hour. **Settings → Viby → On watch** changes that number, and which CLI, model and effort think on a watch.
+- **The watch on your phone.** Viby's page shows until when it goes and what waits for you, and has **Stop**.
 - **Questions to Viby stay open until they are answered.** `vibeforge viby ask` used to give up after 2 to 9 minutes, and the question was closed. Now the CLI carries on, and the answer from you or Viby reaches it later as a message, also in the middle of its turn. Questions outlive a new conversation and a restart. If VibeForge closed in between, the CLI has your answer once you continue its session.
 - **See who is waiting on whom.** A pane's title bar says when its CLI waits for another one, when another one waits for it, when commands it started still run, and when nothing new has come of its turn for 20 minutes. Click it to go to the other pane. Viby, Home, the phone and `vibeforge who` say the same.
 - **CLIs that wait for each other in a circle are pointed out.** None of them would go on by itself, so their panes say so in amber.

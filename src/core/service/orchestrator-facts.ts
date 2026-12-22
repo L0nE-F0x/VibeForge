@@ -1,5 +1,5 @@
 import path from "node:path";
-import { isViby, type Party } from "../../shared/inbox.js";
+import { inLine, isViby, type Hold, type InboxMessage, type Party } from "../../shared/inbox.js";
 import { scrubSecrets } from "../../shared/secret-scrub.js";
 import { VIBY } from "../../shared/waits.js";
 import { isCodingCli } from "../checkout.js";
@@ -57,12 +57,13 @@ export class VibyFacts {
   /** The CLIs of other projects that these have messages open with: who they are and what they're doing, and nothing of their work. */
   elsewhere(ptyIds: readonly string[]): CliFacts[] {
     const ends = this.met(ptyIds).flatMap(({ message }) => [message.from?.ptyId, message.to.ptyId]);
+    const handles = this.handles();
     return [...new Set(ends)].flatMap((id) => {
       const session = id && !ptyIds.includes(id) ? this.core.live.get(id) : undefined;
       const state = id ? this.messages.doing(id) : null;
       if (!session || !state) return [];
       const { engine, workspace } = this.nameOf(session);
-      return [{ id: session.ptyId, name: engine, workspace, doing: state.doing, for: Math.max(0, this.core.now().getTime() - state.since) }];
+      return [{ id: session.ptyId, name: engine, handle: handles.get(session.ptyId) ?? session.ptyId, workspace, doing: state.doing, for: Math.max(0, this.core.now().getTime() - state.since) }];
     });
   }
 
@@ -71,20 +72,31 @@ export class VibyFacts {
     return this.messages.between(ptyIds).filter(({ hold }) => hold !== "introduce");
   }
 
-  async clis(ptyIds: readonly string[]): Promise<CliFacts[]> {
+  private handles(): Map<string, string> {
+    return new Map(this.messages.list().map((cli) => [cli.ptyId, cli.handle]));
+  }
+
+  /** What a CLI last answered, by its own log. */
+  async lastAnswer(ptyId: string): Promise<string> {
+    return (await this.messages.answerOf(ptyId, true).catch(() => ({ reply: "" }))).reply;
+  }
+
+  async clis(ptyIds: readonly string[], answerOf = (ptyId: string) => this.lastAnswer(ptyId)): Promise<CliFacts[]> {
     const now = this.core.now().getTime();
+    const handles = this.handles();
     const facts = await Promise.all(
       ptyIds.map(async (id): Promise<CliFacts | null> => {
         const session = this.core.live.get(id);
         const state = this.messages.doing(id);
         if (!session || !state) return null;
         const { engine, workspace } = this.nameOf(session);
-        const { reply } = await this.messages.answerOf(id, true).catch(() => ({ reply: "" }));
+        const reply = await answerOf(id);
         const job = session.runId ? oneLine(scrubSecrets(this.core.store.getRun(session.runId)?.prompt ?? ""), 300) : "";
         const report = this.reportOf(id);
         return {
           id,
           name: engine,
+          handle: handles.get(id) ?? id,
           workspace,
           doing: state.doing,
           for: Math.max(0, now - state.since),
@@ -101,17 +113,21 @@ export class VibyFacts {
 
   /** The messages of these CLIs that wait, or whose answer does. `met`: without those a person has yet to let through. `away`: see MessageDesk.between. */
   messagesOf(ptyIds: readonly string[], { met = false, away = false } = {}): PlanMessage[] {
-    const now = this.core.now().getTime();
+    return (met ? this.met(ptyIds) : this.messages.between(ptyIds, away)).map(({ message, hold }) => this.messageFacts(message, hold));
+  }
+
+  messageFacts(message: InboxMessage, hold: Hold | null): PlanMessage {
     const end = (party: Party | null) => (party ? (isViby(party) ? VIBY : (party.ptyId ?? party.label)) : "a terminal outside VibeForge");
-    return (met ? this.met(ptyIds) : this.messages.between(ptyIds, away)).map(({ message, hold }) => ({
+    return {
       id: message.id,
       kind: message.kind,
       from: end(message.from),
       to: end(message.to),
-      age: Math.max(0, now - message.at),
+      age: Math.max(0, this.core.now().getTime() - message.at),
       waits: whatBecame(message, hold),
+      ...(inLine(message) ? { inLine: true } : {}),
       text: scrubSecrets(message.text),
-    }));
+    };
   }
 
   /** All that a step of such a turn can name: these CLIs, and the workspaces and copies they are in. */

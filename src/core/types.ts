@@ -4,6 +4,7 @@ import type { AgyOrchestratorConfig } from "../shared/launch-options.js";
 import type { SecuritySettings } from "../shared/security.js";
 import type { ProgramStatus } from "../shared/terminal-look.js";
 import type { DoingView } from "../shared/waits.js";
+import type { WatchSettings } from "../shared/watch.js";
 import type { WorkingCopy } from "./worktrees.js";
 
 export type {
@@ -387,6 +388,8 @@ export interface OrchestratorSettings {
   terse?: boolean;
   /** Viby's read-only web steps (search the web, read a page). Missing means the defaults (src/shared/web.ts). */
   web?: VibyWebSettings;
+  /** What keeps watch while the person is away, and how often it may be woken. Missing means the defaults (src/shared/watch.ts). */
+  watch?: WatchSettings;
 }
 
 /**

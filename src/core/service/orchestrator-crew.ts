@@ -75,6 +75,8 @@ interface Hooks {
   think: (ask: CrewAsk, signal: AbortSignal, planner: string) => Promise<CrewThought | null>;
   /** This question waits for the person now. `passed`: what they have to decide, when Viby says so. */
   needed: (question: InboxMessage, passed?: string) => void;
+  /** Viby keeps watch over the CLI in this terminal, and sees to this question of its there. */
+  watched: (question: InboxMessage, pty: string) => boolean;
 }
 
 /** A CLI may move on to another folder while it runs, so that isn't part of who it is. */
@@ -95,7 +97,7 @@ const refuse = (error: string) => ({ ok: false as const, error });
 const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
 const CLOSED = "Viby isn't taking messages from this CLI any more.";
 const TURNED_OFF = "Messages to Viby were turned off, so nobody will answer this.";
-const NOT_LINKED = "Viby takes messages only from CLIs it started or wrote to. Ask the person in your own terminal instead.";
+const NOT_LINKED = "Viby takes messages only from CLIs it started, wrote to or keeps watch over. Ask the person in your own terminal instead.";
 const STAYS_OPEN = "Your question stays open, and the answer comes to you as a message. Carry on with something else until then.";
 const ON_ITS_WAY = "It is answered already, and the answer comes to you as a message.";
 const UNFIT = "Use one short line without secrets, hidden characters or protected paths.";
@@ -106,7 +108,8 @@ const UNFIT = "Use one short line without secrets, hidden characters or protecte
  * asked prints the answer while it waits; after that it goes to the CLI as a message, like any
  * other. A CLI stays linked for as long as its session goes on, whatever the conversation and
  * through a restart, and is known by its terminal's token, never by a name it gives. Viby answers
- * by itself only a CLI a person has allowed that for, and never allows anything.
+ * by itself only a CLI a person has allowed that for, or put under its watch (watch.ts), and never
+ * allows anything.
  */
 export class CrewChannel {
   private readonly links = new Map<string, Link>();
@@ -154,6 +157,12 @@ export class CrewChannel {
     this.links.set(pty, { pty, token, session: identity(session), assignment: this.clean(assignment) ?? "", history: [], reports: 0, questions: 0, turns: 0, report, latest });
     this.keep(session, true);
     this.core.emit("orchestrator");
+  }
+
+  /** Viby has to do with this CLI from now on, so it may write to Viby. What is known of one it has to do with already stays. */
+  link(pty: string): void {
+    const known = this.links.get(pty);
+    if (!known || !this.current(known)) this.connect(pty, "");
   }
 
   private get runsFile(): string {
@@ -397,6 +406,7 @@ export class CrewChannel {
 
   /** A new question: Viby answers it by itself where a person allowed that, and otherwise the person hears of it. */
   private consider(question: InboxMessage, link: Link): void {
+    if (this.hooks.watched(question, link.pty)) return;
     link.questions += 1;
     if (!link.auto || !this.answerItself(question, link)) this.hooks.needed(question);
   }
@@ -458,11 +468,11 @@ export class CrewChannel {
       });
   }
 
-  /** An answer from the person's conversation with Viby. Throws when it can't go out. */
-  async answer(id: string, text: string): Promise<void> {
+  /** An answer from the person's conversation with Viby, or Viby's own on a watch, which is their leave for it. Throws when it can't go out. */
+  async answer(id: string, text: string, by: "person" | "viby"): Promise<void> {
     const answer = oneLine(text);
     if (!this.clean(answer)) throw new Error("That answer can't be sent. Keep it short, without secrets or protected paths.");
-    if (!(await this.send(id, answer, "person"))) throw new Error("That question isn't open any more.");
+    if (!(await this.send(id, answer, by))) throw new Error("That question isn't open any more.");
   }
 
   private async send(id: string, raw: string, by: "person" | "viby", may: () => boolean = () => true): Promise<boolean> {
@@ -538,7 +548,7 @@ export class CrewChannel {
         this.steppedIn(linked);
         for (const open of this.messages.askedViby()) {
           const { draft, controller } = this.workOn(open.id);
-          if (open.from?.ptyId === linked.pty && !draft && !controller) this.answerItself(open, linked);
+          if (open.from?.ptyId === linked.pty && !draft && !controller && !this.hooks.watched(open, linked.pty)) this.answerItself(open, linked);
         }
         this.hooks.save();
         return true;
@@ -590,7 +600,18 @@ export class CrewChannel {
   /** Whether Viby sees to this question by itself now, without the person. */
   answers(id: string): boolean {
     const work = this.work.get(id);
-    return Boolean(work?.controller && work.alone);
+    const question = this.messages.message(id);
+    return Boolean(work?.controller && work.alone) || Boolean(question?.from?.ptyId && isOpen(question) && this.hooks.watched(question, question.from.ptyId));
+  }
+
+  /** Viby, on watch, leaves a question to the person: with what it would answer, or what they have to decide. */
+  leave(id: string, { draft, passed }: { draft?: string; passed?: string } = {}): void {
+    if (!this.isOpen(id)) return;
+    const work = this.workOn(id);
+    if (draft && !work.draft) work.draft = this.clean(oneLine(draft)) ?? undefined;
+    if (passed) work.passed = this.clean(oneLine(passed)) ?? undefined;
+    this.hooks.save();
+    this.core.emit("working");
   }
 
   /** Commands that wait for a question nobody can answer any more end. */
@@ -623,13 +644,14 @@ export class CrewChannel {
 
   /** Viby answers nobody by itself any more, until a person allows it again. Questions stay open, and who is linked stays linked. */
   endAuto(): void {
-    const thinking = [...this.work].filter(([, work]) => work.controller).map(([id]) => this.messages.message(id));
-    const were = new Set([...this.links.values()].filter((link) => link.auto).map((link) => link.pty));
+    // A draft that the person asked for is no news to them.
+    const alone = [...this.work].filter(([, work]) => work.controller && work.alone).map(([id]) => this.messages.message(id));
+    const were = [...this.links.values()].some((link) => link.auto);
     for (const link of this.links.values()) link.auto = undefined;
     this.stopThinking();
     // It was about to answer these: now they wait for the person.
-    for (const question of thinking) if (question && isOpen(question) && were.has(question.from?.ptyId ?? "")) this.hooks.needed(question);
-    if (were.size || thinking.length) this.core.emit("orchestrator");
+    for (const question of alone) if (question && isOpen(question)) this.hooks.needed(question);
+    if (were || alone.length) this.core.emit("orchestrator");
   }
 
   /** CLIs may not write to Viby any more (Settings): every link and question ends, and those who wait for an answer hear so. */

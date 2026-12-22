@@ -15,7 +15,10 @@ import type { LiveSession } from "../../src/core/types.js";
 import { VIBY, type DoingView } from "../../src/shared/waits.js";
 import { de } from "../../src/ui/i18n/de.js";
 import { en } from "../../src/ui/i18n/en.js";
+import { fakeClis, type World } from "./fixtures/fake-clis.js";
+import { blocked, MINUTE, open, type Opened } from "./fixtures/message-clis.js";
 import { setup, tempDir, until } from "./fixtures/service-harness.js";
+import { hours, onWatch, planner, watch } from "./fixtures/watch-clis.js";
 
 function live(patch: Partial<LiveSession> & Pick<LiveSession, "ptyId" | "title" | "cwd">): LiveSession {
   return { runId: null, kind: "run", pid: 1, startedAt: "2026-11-07T10:00:00.000Z", origin: "code", agentId: null, chatId: null, taskId: null, workspaceId: null, ...patch };
@@ -886,9 +889,9 @@ describe("the phone working the desktop's Orchestrator", () => {
 
     // The view's header: another planner starts on its own default model; one that can't plan is refused.
     phone.settings({ mode: "go" });
-    expect(ctx.svc.getSettings().orchestrator).toEqual({ engine: "grok", mode: "go", model: "grok-4.7", projectsFolder: "", terse: true, fullControl: false, web: { on: false, search: "planner", url: "", key: "" } });
+    expect(ctx.svc.getSettings().orchestrator).toEqual({ engine: "grok", mode: "go", model: "grok-4.7", projectsFolder: "", terse: true, fullControl: false, web: { on: false, search: "planner", url: "", key: "" }, watch: { engine: "", model: "", effort: "", perHour: 10 } });
     phone.settings({ engine: "claude" });
-    expect(ctx.svc.getSettings().orchestrator).toEqual({ engine: "claude", mode: "go", model: "", projectsFolder: "", terse: true, fullControl: false, web: { on: false, search: "planner", url: "", key: "" } });
+    expect(ctx.svc.getSettings().orchestrator).toEqual({ engine: "claude", mode: "go", model: "", projectsFolder: "", terse: true, fullControl: false, web: { on: false, search: "planner", url: "", key: "" }, watch: { engine: "", model: "", effort: "", perHour: 10 } });
     expect(() => phone.settings({ engine: "argy" })).toThrow();
     expect(ctx.svc.getSettings().orchestrator.engine).toBe("claude");
 
@@ -957,6 +960,93 @@ describe("the phone working the desktop's Orchestrator", () => {
       expect(askCalls).toBe(1);
       expect(clicks).toEqual([{ action: "click", target: "100,200" }]);
       await ctx.svc.close();
+    }
+  });
+});
+
+describe("Viby on watch, for the phone", () => {
+  /** A watch on which a prompt, a question and a word of Viby's own wait for the person, and a CLI has closed. */
+  async function waiting(): Promise<{ w: World; cli: Opened }> {
+    const w = fakeClis();
+    const [cli, asks, gone] = [await open(w, "claude"), await open(w, "codex"), await open(w, "agy")];
+    planner(w, () => ({ steps: [{ kind: "talk", action: "person", target: "", prompt: "Which of the two layouts?" }] }));
+    watch(w, [cli, asks, gone], { until: w.clock.now().getTime() + 60 * MINUTE });
+    await hours(w, MINUTE);
+    await blocked(w, cli);
+    void w.ctx.svc.orchestrator.crew.receive(asks.pty, "ask", "Which port is free?", 5000, new AbortController().signal);
+    await w.quit(gone.pty);
+    await hours(w, MINUTE);
+    return { w, cli };
+  }
+
+  it("is on Viby's page in the phone's language, with what waits, and ends from there with its report", async () => {
+    const { w } = await waiting();
+    const { http, base, token, post } = await server(orchestratorFor({ service: w.ctx.svc, canHear: () => false, log: () => {} }), undefined, "de");
+    const page = async () => (await fetch(`${base}/api/orchestrator`, { headers: { Authorization: `Bearer ${token}` } })).json();
+    const says = (key: "prompt" | "question", name: string, detail: string) => de[`watch.needs.${key}`].replace("{name}", `${name} · ${w.workspace.name}`).replace("{detail}", detail);
+    try {
+      const { id, until } = onWatch(w)!;
+      expect((await page()).watch).toEqual({
+        id,
+        until,
+        clis: 2,
+        needs: [says("prompt", "Claude Code", "Bash command · Run touch notes.txt · touch notes.txt · Do you want to proceed?"), "Which of the two layouts?", says("question", "Codex", "Which port is free?")],
+      });
+      // Another watch than the one on show stays on.
+      const refused = await post("/api/orchestrator/stopWatch", { watchId: "w0" });
+      expect([refused.status, (await refused.json()).error]).toEqual([400, de["core.watchOff"]]);
+      expect(onWatch(w)).toBeDefined();
+      expect((await post("/api/orchestrator/stopWatch", { watchId: id })).status).toBe(200);
+      expect(onWatch(w)).toBeUndefined();
+      const over = await page();
+      expect(over).not.toHaveProperty("watch");
+      expect(over.turns.at(-1)).toMatchObject({ from: "vibeforge", watchId: id });
+    } finally {
+      await http.close();
+    }
+  });
+
+  it("tells every open page what waits, once each: a prompt and a question are there already", async () => {
+    const { w } = await waiting();
+    const { svc } = w.ctx;
+    const token = newCompanionToken();
+    const port = await freePort();
+    svc.saveSettings({ companion: { ...svc.getSettings().companion, enabled: true, port, token } });
+    await syncCompanion({ service: svc, supervisor: {}, root: tempDir(), icon: null, log: () => undefined, plans: async () => null, hear: async () => ({ text: "", empty: "short", seconds: 0 }), canHear: () => false } as unknown as CompanionWire);
+    const desk = async () => (await fetch(`http://127.0.0.1:${port}/api/desk`, { headers: { Authorization: `Bearer ${token}` } })).json();
+    try {
+      const { questions, needs } = await desk();
+      expect(questions).toHaveLength(1);
+      expect(needs).toEqual([{ at: onWatch(w)!.needs[1].at, name: "" }]);
+      svc.orchestrator.watch.stop();
+      expect(await desk()).toMatchObject({ questions: [{ engine: "Codex" }], needs: [] });
+    } finally {
+      await stopCompanion();
+    }
+  });
+
+  it("ends only for a paired phone that may act, and writes down that it did", async () => {
+    const token = newCompanionToken();
+    let [paused, readOnly] = [false, false];
+    const stopped: string[] = [];
+    const audit: Array<{ action: string; outcome: string }> = [];
+    const http = await startCompanionHttp({ port: 0, token, root: tempDir(), icon: null, actions: actions(desk({ stopWatch: (id) => void stopped.push(id) })), paused: () => paused, readOnly: () => readOnly, onAudit: (event) => audit.push(event) });
+    const stop = async (body: object, key = token) =>
+      (await fetch(`http://127.0.0.1:${http.port}/api/orchestrator/stopWatch`, { method: "POST", headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" }, body: JSON.stringify(body) })).status;
+    try {
+      expect(await stop({ watchId: "w1" }, newCompanionToken())).toBe(401);
+      paused = true;
+      expect(await stop({ watchId: "w1" })).toBe(423);
+      [paused, readOnly] = [false, true];
+      expect(await stop({ watchId: "w1" })).toBe(403);
+      readOnly = false;
+      for (const body of [{}, { watchId: 1 }, { watchId: " " }]) expect(await stop(body)).toBe(400);
+      expect(stopped).toEqual([]);
+      expect(await stop({ watchId: "w1" })).toBe(200);
+      expect(stopped).toEqual(["w1"]);
+      expect(audit.filter((event) => event.outcome === "ok").map((event) => event.action)).toEqual(["orchestrator.stopWatch"]);
+    } finally {
+      await http.close();
     }
   });
 });

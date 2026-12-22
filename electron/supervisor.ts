@@ -356,10 +356,11 @@ export class PtySupervisor {
 
   /**
    * Type Enter ("\r") or Alt+M ("\x1bm"), but only if these rows are still on the screen, one under
-   * the other with the cursor in them, and the program hasn't said it is blocked. Whether it was typed.
+   * the other with the cursor in them, and the program hasn't said it is blocked. With `menu` the
+   * rows are a prompt with its answers, and Up and Down go in as well. Whether it was typed.
    */
-  async press(ptyId: string, key: string, rows: readonly string[]): Promise<boolean> {
-    return (await this.request({ op: "press", ptyId, key, rows })).pressed === true;
+  async press(ptyId: string, key: string, rows: readonly string[], menu = false): Promise<boolean> {
+    return (await this.request({ op: "press", ptyId, key, rows, ...(menu ? { menu } : {}) })).pressed === true;
   }
 
   /** Stop every session, let the host write their files, then end it. */

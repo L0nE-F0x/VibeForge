@@ -7,14 +7,16 @@ import zlib from "node:zlib";
 import { cleanText } from "./agent-talk.js";
 import { bearerToken, deviceName, tokenMatches, type DeskPayload, type PhoneDoing } from "./companion.js";
 import type { AuditEvent, CompanionDevice, OrchestratorMode } from "./types.js";
-import type { PhoneOrchestrator } from "./companion-orchestrator.js";
+import type { PhoneOrchestrator, PhoneWatch } from "./companion-orchestrator.js";
 import { ScreenBridge, screenOffStatus, WS_CLOSE_LOCKED, WS_CLOSE_SCREEN_OFF, WS_CLOSE_UNPAIRED, type ScreenActions } from "./companion-screen.js";
 import { phoneCoreText, phoneLanguage, phoneSay, phoneWords, type PhoneLanguage } from "./companion-text.js";
+import { MainText } from "./main-text.js";
 import type { StepPatch } from "./orchestrator.js";
 import type { PlanSummary } from "./plans.js";
 import { BYTES_PER_SECOND, MAX_SECONDS } from "./voice.js";
 import type { en } from "../ui/i18n/en.js";
 import { isReaction, type VibyReaction } from "../shared/reactions.js";
+import type { WatchWords } from "../shared/watch-words.js";
 import { isRambleTargetKind, RAMBLE_NOTE_MAX, RAMBLE_PROMPT_MAX, RAMBLE_TITLE_MAX, RAMBLE_TRANSCRIPT_MAX, type RambleDistillInput, type RambleItem, type RambleItemPatch, type RambleMeta } from "../shared/rambles.js";
 import type { PhoneCallState } from "./companion-call.js";
 import { isPhoneKey, type PhoneKeyName, type ScreenChoice } from "./companion-keys.js";
@@ -149,6 +151,10 @@ export interface OrchestratorActions {
   answer?(questionId: string, text: string): Promise<void>;
   /** Close a CLI's open question without an answer. */
   dismiss?(questionId: string): Promise<void>;
+  /** Viby on watch, said with these words; null while it isn't. */
+  watch?(words: WatchWords): PhoneWatch | null;
+  /** Ends the watch with this id. Throws when it isn't on any more. */
+  stopWatch?(watchId: string): void;
 }
 
 /** A refusal the phone shows: a `phone.*` sentence, sent in the phone's language. */
@@ -740,7 +746,10 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, opts:
         if (step.result) step.result = await phoneCoreText(language, step.result);
       }
     }
-    sendJson(res, 200, view, req);
+    const words = new MainText();
+    await words.use(language, "");
+    const watch = opts.actions.orchestrator.watch?.(words.watch());
+    sendJson(res, 200, watch ? { ...view, watch } : view, req);
     return;
   }
   if (method === "GET" && url.pathname === "/api/orchestrator/memory") {
@@ -852,6 +861,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, opts:
     reminderId?: unknown;
     snooze?: unknown;
     questionId?: unknown;
+    watchId?: unknown;
     key?: unknown;
   };
   recheck(true);
@@ -961,10 +971,10 @@ async function callRequest(
   } else throw new CompanionHttpError("phone.error.notFound", 404);
 }
 
-/** The Orchestrator's buttons: say something, Stop, New, Go, Cancel, threads, memory, a step changed or left out, a CLI's question, and the view's header. */
+/** The Orchestrator's buttons: say something, Stop, New, Go, Cancel, threads, memory, a step changed or left out, a CLI's question, the end of a watch, and the view's header. */
 async function orchestratorPost(
   action: string,
-  body: { text?: unknown; images?: unknown; turnId?: unknown; stepId?: unknown; threadId?: unknown; patch?: unknown; engine?: unknown; mode?: unknown; reaction?: unknown; reminderId?: unknown; snooze?: unknown; questionId?: unknown },
+  body: { text?: unknown; images?: unknown; turnId?: unknown; stepId?: unknown; threadId?: unknown; patch?: unknown; engine?: unknown; mode?: unknown; reaction?: unknown; reminderId?: unknown; snooze?: unknown; questionId?: unknown; watchId?: unknown },
   desk: OrchestratorActions,
 ): Promise<void> {
   const turnId = text(body.turnId, 80);
@@ -1025,7 +1035,11 @@ async function orchestratorPost(
     if (words.length > ANSWER_MAX) throw new CompanionHttpError("phone.error.tooLarge", 413);
     await desk.answer?.(needQuestion(), words);
   } else if (action === "dismiss") await desk.dismiss?.(needQuestion());
-  else if (action === "settings") {
+  else if (action === "stopWatch") {
+    const watchId = text(body.watchId, 80);
+    if (!watchId) throw new CompanionHttpError("phone.error.invalid", 400);
+    desk.stopWatch?.(watchId);
+  } else if (action === "settings") {
     const engine = text(body.engine, 80);
     const rawMode = typeof body.mode === "string" ? body.mode.trim().toLowerCase() : "";
     const mode: OrchestratorMode | undefined =

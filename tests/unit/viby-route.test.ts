@@ -159,11 +159,11 @@ describe("settings.json from before local.viby (3.12.0's useForViby)", () => {
     const { store, file } = openWith(before);
     const read = store.readSettings();
     expect(read.local.viby).toBe("cloud");
-    // Web access, newer than this file, is filled in with its defaults; nothing else changes.
-    expect(read.orchestrator).toEqual({ ...before.orchestrator, fullControl: false, web: { on: false, search: "planner", url: "", key: "" } });
+    // Web access and the watch, newer than this file, are filled in with their defaults; nothing else changes.
+    expect(read.orchestrator).toEqual({ ...before.orchestrator, fullControl: false, web: { on: false, search: "planner", url: "", key: "" }, watch: { engine: "", model: "", effort: "", perHour: 10 } });
     store.writeSettings(read);
     const written = JSON.parse(fs.readFileSync(file, "utf8")) as { local: Record<string, unknown>; orchestrator: unknown };
-    expect(written.orchestrator).toEqual({ ...before.orchestrator, fullControl: false, web: { on: false, search: "planner", url: "", key: "" } });
+    expect(written.orchestrator).toEqual({ ...before.orchestrator, fullControl: false, web: { on: false, search: "planner", url: "", key: "" }, watch: { engine: "", model: "", effort: "", perHour: 10 } });
     expect(written.local).toMatchObject({ viby: "cloud", url: "http://127.0.0.1:11434", model: "qwen3:27b", vibyModel: "qwen3:8b", harness: "opencode", overrideAgents: true });
   });
 

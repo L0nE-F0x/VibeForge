@@ -30,6 +30,7 @@ import { computerStepIssue } from "./computer-use.js";
 import type { VibyReaction } from "./reactions.js";
 import { wantsAnswer, type MessageKind } from "./messages.js";
 import type { Doing } from "./waits.js";
+import type { WatchView } from "./watch.js";
 import { parseLeads, parseReminderTime, type VibyReminder } from "./reminders.js";
 import { webStepIssue } from "./web.js";
 
@@ -277,9 +278,9 @@ export interface MaestroNote {
   answer?: { by: "viby" | "person"; text: string; lost?: "unsure" | "unsent" };
   /**
    * Live desktop controls only. Never saved or used as authorization. `pending`: the question is
-   * open. `alone`: Viby sees to it now without the person. `passed`: what the person has to decide
-   * first, in Viby's words. `limited`: Viby has set about answering its CLI this often by itself and
-   * may do so no more. `away`: its CLI isn't open.
+   * open. `alone`: Viby sees to it now without the person, on watch or with Auto-reply on. `passed`:
+   * what the person has to decide first, in Viby's words. `limited`: Viby has set about answering
+   * its CLI this often by itself and may do so no more. `away`: its CLI isn't open.
    */
   crew?: { id: string; auto: boolean; canDraft: boolean; pending: boolean; drafting: boolean; alone?: boolean; draft?: string; failed?: boolean; passed?: string; limited?: number; away?: boolean; review: boolean };
   ptyId: string;
@@ -362,6 +363,8 @@ export interface OrchestratorTurn {
   note?: MaestroNote;
   /** A reminder that came due (its id): VibeForge's own word too, with what it said in `text`. */
   reminderId?: string;
+  /** The report of a watch (its id), in `text`. */
+  watchId?: string;
   /** What the person thought of this answer. */
   reaction?: VibyReaction;
   /** Inline inspections or lookups Viby carried out while forming this answer. */
@@ -393,8 +396,8 @@ export interface OrchestratorTurn {
 }
 
 /** Whether a turn is VibeForge speaking up by itself, rather than part of the back and forth with the planner. */
-export function isAside(turn: Pick<OrchestratorTurn, "note" | "reminderId">): boolean {
-  return Boolean(turn.note || turn.reminderId);
+export function isAside(turn: Pick<OrchestratorTurn, "note" | "reminderId" | "watchId">): boolean {
+  return Boolean(turn.note || turn.reminderId || turn.watchId);
 }
 
 export interface OrchestratorView {
@@ -422,6 +425,8 @@ export interface OrchestratorView {
   hasMemory?: boolean;
   /** Viby's reminders, the ones showing an alert first, then the soonest. */
   reminders?: VibyReminder[];
+  /** The watch that is on. */
+  watch?: WatchView;
   /** Number of distilled RambleVibes prompts waiting in Viby's inbox. */
   rambleCount?: number;
   /** Set when Local Viby is active and the server's reported context window is smaller than the rules need. */
@@ -549,6 +554,8 @@ export interface PlanMessage {
   age: number;
   /** What it waits for, in words. */
   waits: string;
+  /** It hasn't gone in yet, so it can still be let through or taken back. */
+  inLine?: boolean;
   text: string;
 }
 
@@ -1053,6 +1060,7 @@ export function stepIssue(step: OrchestratorStep, context: PlanContext): StepIss
       if (!context.messages?.some((item) => item.id === step.target && wantsAnswer(item.kind))) return "message";
       return step.prompt.trim() ? null : "prompt";
     }
+    if (action === "go-on" || action === "withdraw") return context.messages?.some((item) => item.id === step.target && item.inLine) ? null : "message";
     // Only a turn beside the conversation hands something to the person: here the person is the one it talks to.
     if (action === "person") return "prompt";
     if (!context.running.some((item) => item.id === step.target)) return "target";

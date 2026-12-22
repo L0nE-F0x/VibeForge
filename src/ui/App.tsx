@@ -37,6 +37,7 @@ import { BrowserView } from "./views/Browser.js";
 import { CodeView } from "./views/Code.js";
 import { HomeView } from "./views/Home.js";
 import { OPEN_ORCHESTRATOR_EVENT, OrchestratorBar, OrchestratorView } from "./views/Orchestrator.js";
+import { waitingBesides, WatchEye, watchTip } from "./views/orchestrator/Watch.js";
 
 // Home is the first screen and Code stays mounted to keep its terminals; the other views load
 // the first time they're opened, or in the first quiet moment after start (preloadWhenIdle), so an
@@ -448,6 +449,8 @@ function Rail({ position }: { position: "left" | "top" }) {
   const copies = orch?.copies?.length ?? 0;
   // The ones that wait for you: not one that Viby is answering by itself just now.
   const questions = orch?.turns.filter(({ note }) => note?.crew?.pending && !note.crew.alone).length ?? 0;
+  const watch = orch?.watch;
+  const besides = orch ? waitingBesides(orch) : 0;
   const tasks = useTasks().data ?? [];
   const live = useLive().data ?? [];
   const ptyAttention = usePtyAttention();
@@ -537,7 +540,7 @@ function Rail({ position }: { position: "left" | "top" }) {
   const badge = (view: ViewName): number => {
     if (view === "runs") return inbox.length;
     if (view === "tasks") return review;
-    if (view === "orchestrator") return copies + questions;
+    if (view === "orchestrator") return copies + questions + besides;
     return 0;
   };
 
@@ -561,7 +564,10 @@ function Rail({ position }: { position: "left" | "top" }) {
         {visible.map((item, index) => {
           const count = badge(item.view);
           const marks = attentionFor(item.view);
-          const tip = [t(item.tip), count > 0 ? badgeTip(item.view, count) : "", marks.length ? marksTip(marks) : ""].filter(Boolean).join(" · ");
+          const onWatch = item.view === "orchestrator" ? watch : undefined;
+          // What only an icon or a colour says otherwise.
+          const news = [onWatch && watchTip(t, onWatch, besides), marks.length > 0 && marksTip(marks)].filter(Boolean).join(" · ");
+          const tip = [t(item.tip), count > 0 ? badgeTip(item.view, count) : "", news].filter(Boolean).join(" · ");
           return (
             <button
               key={item.view}
@@ -569,7 +575,7 @@ function Rail({ position }: { position: "left" | "top" }) {
               className={`rail-btn${marks.some((mark) => mark.attention === "waiting") ? " wants-you" : ""}`}
               aria-current={route.view === item.view ? "page" : undefined}
               aria-label={t(item.label)}
-              aria-description={marks.length ? marksTip(marks) : undefined}
+              aria-description={news || undefined}
               {...tipProps(tip, { kbd: index < 9 ? numberedKeys("app.views", index + 1) : undefined, side: tipSide })}
               onClick={() => open(item.view)}
               onContextMenu={(event) => {
@@ -579,6 +585,7 @@ function Rail({ position }: { position: "left" | "top" }) {
             >
               <item.icon size={19} strokeWidth={1.9} />
               <span>{t(item.label)}</span>
+              <WatchEye watch={onWatch} />
               {count > 0 && <span className="rail-badge">{count > 99 ? "99+" : count}</span>}
               <RailDot marks={marks} />
             </button>
@@ -600,7 +607,7 @@ function Rail({ position }: { position: "left" | "top" }) {
             <span className="rail-dot" aria-hidden />
           </button>
         )}
-        <VibyRailButton position={position} inVibyTab={route.view === "orchestrator"} onOpen={() => window.dispatchEvent(new Event(OPEN_ORCHESTRATOR_EVENT))} />
+        <VibyRailButton position={position} inVibyTab={route.view === "orchestrator"} watch={watch} onOpen={() => window.dispatchEvent(new Event(OPEN_ORCHESTRATOR_EVENT))} />
         {local?.enabled && (
           <button
             type="button"

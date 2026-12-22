@@ -81,6 +81,8 @@ function createCli(options) {
     stopped: false,
     /** @type {Prompt | null} */
     prompt: null,
+    /** Which of its answers is highlighted. */
+    choice: 0,
     /** What the CLI says it is when nothing goes on: "done" until the next key. */
     rest: "idle",
   };
@@ -176,13 +178,22 @@ function createCli(options) {
   function toPrompt(one) {
     const answered = s.prompt === "approval" || s.prompt === "question" ? s.prompt : null;
     const text = one.paste ?? one.text;
+    const answers = cli.choices[s.prompt] ?? [];
     if (text !== undefined) receive({ text }, answered ?? "lost");
     else if (one.name === "escape" && answered) interrupt();
-    else if (one.name === "enter" && answered) {
-      receive({ text: cli.choices[answered] }, answered);
-      if (answered === "question") cli.answered();
-      show(null);
-    } else if (one.name === "enter" && s.prompt === "trust") show(null);
+    // What happens at either end of the list was not seen: it stays there.
+    else if (one.name === "up") s.choice = Math.max(0, s.choice - 1);
+    else if (one.name === "down") s.choice = Math.min(Math.max(0, answers.length - 1), s.choice + 1);
+    else if (one.name === "enter" && answers.length) choose(answers[s.choice], answered);
+  }
+
+  function choose(answer, answered) {
+    const no = answer.startsWith("No");
+    if (!answered && no) throw new Error("Nobody has seen what comes after a No to the trust question.");
+    if (answered) receive({ text: answer }, answered);
+    if (answered && no) return interrupt();
+    if (answered === "question") cli.answered();
+    show(null);
   }
 
   // ---------------------------------------------------------------- turns
@@ -298,6 +309,7 @@ function createCli(options) {
   function show(prompt) {
     if (prompt && !cli.prompts[prompt]) throw new Error(`Nobody has seen the ${prompt} screen of ${look}.`);
     s.prompt = prompt;
+    s.choice = 0;
     if (s.turn?.tool) s.turn.tool.state = prompt === "approval" || prompt === "question" ? "waiting" : "running";
     tell();
   }
@@ -422,11 +434,12 @@ function keysIn(bytes, lone) {
       keys.push({ paste: rest.slice(PASTE.length, end).replace(/\r\n?/g, "\n") });
       at += end + PASTED.length;
     } else if (rest[0] === "\x1b") {
-      // An arrow, a focus report or a terminal's answer is one sequence, and does nothing here.
+      // An arrow, a focus report or a terminal's answer is one sequence. Only the arrows do something here, in a menu.
       const sequence = /^\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|O.|[^[\]O\x1b])/.exec(rest)?.[0];
       const cut = rest.indexOf("\x1b", 1);
       if (!sequence && cut < 0 && !(lone && rest === "\x1b")) return { keys, rest };
       if (sequence === "\x1bm") keys.push({ name: "alt+m" });
+      else if (sequence === "\x1b[A" || sequence === "\x1b[B") keys.push({ name: sequence === "\x1b[A" ? "up" : "down" });
       else if (sequence === "\x1b\r") keys.push({ name: "newline" });
       else if (!sequence && (cut === 1 || rest === "\x1b")) keys.push({ name: "escape" });
       at += sequence?.length ?? (cut < 0 ? 1 : cut);
@@ -547,6 +560,7 @@ const coded = (key, text) => text && `${key}=${Buffer.from(text).toString("base6
 
 /** Enter during a turn holds the message, and the end of the running command hands it to the agent. */
 function claudeCode(s, emit) {
+  const mark = (answer) => (answer === s.choice ? "❯" : " ");
   const QUESTION = "Which colour do you like, red or blue?";
   const COMMANDS = [
     ["/add-dir", "Add a working directory"],
@@ -667,7 +681,7 @@ function claudeCode(s, emit) {
     takes: () => true,
     sent: (messages) => messages.map((one) => one.text),
     status: (state, kind, text) => pairs(`state=${state}`, "app=claude-code", kind && `kind=${kind}`, coded("msg", kind === "permission" ? `approve Bash: ${text}` : text)),
-    choices: { approval: "Yes", question: "Red" },
+    choices: { approval: ["Yes", "Yes, and always allow access", "Yes, and switch to auto mode", "No"], question: ["Red", "Blue", "Type something else"] },
     draw() {
       const hint = s.held.length ? "Press up to edit queued messages" : s.blocks.length ? "" : 'Try "fix the failing test"';
       // The first letter is under the cursor, which Claude Code draws itself, and so it isn't faint.
@@ -689,17 +703,17 @@ function claudeCode(s, emit) {
           line,
           "",
           " Do you want to proceed?",
-          " ❯ 1. Yes",
-          "   2. Yes, and always allow access to",
+          ` ${mark(0)} 1. Yes`,
+          ` ${mark(1)} 2. Yes, and always allow access to`,
           `      ${s.folder} from this project`,
-          "   3. Yes, and switch to auto mode · auto mode handles these prompts for you",
-          "   4. No",
+          ` ${mark(2)} 3. Yes, and switch to auto mode · auto mode handles these prompts for you`,
+          ` ${mark(3)} 4. No`,
           "",
           " tab to amend · ctrl+x r to report unwanted prompt · esc to cancel",
         ];
-        return bottom(rows, 9, 1);
+        return bottom(rows, 9 + s.choice + (s.choice > 1 ? 1 : 0), 1);
       },
-      question: () => bottom([rule(), "  Ask · Colour", "", `  ${QUESTION}`, "  ❯ 1. Red", "       Red", "    2. Blue", "       Blue", "    3. Type something else", "", "  ↑/↓ to navigate · enter to select · esc to cancel"], 4, 2),
+      question: () => bottom([rule(), "  Ask · Colour", "", `  ${QUESTION}`, `  ${mark(0)} 1. Red`, "       Red", `  ${mark(1)} 2. Blue`, "       Blue", `  ${mark(2)} 3. Type something else`, "", "  ↑/↓ to navigate · enter to select · esc to cancel"], 4, 2),
       transcript: () => bottom([dim(rule()), apart("  Showing detailed transcript · ctrl+o to toggle · ctrl+e to show all", "verbose", s.cols - 1)], 2, 0),
     },
     over: (turn, end) => s.blocks.push({ kind: "say", text: turn.say }, end),
@@ -863,7 +877,7 @@ function codex(s, emit) {
     takes: () => false,
     sent: (messages) => messages.map((one) => one.text),
     status: (state, kind) => pairs(`state=${state}`, "app=codex", kind && `kind=${kind}`),
-    choices: { approval: "Yes, proceed" },
+    choices: { approval: ["Yes, proceed", "Yes, and don't ask again", "No, and tell Codex what to do differently"] },
     draw() {
       const { cols, turn, compacting } = s;
       const whole = inputBox(s, s.shell ? "! " : "› ", s.shell ? "" : dim("Ask Codex to do anything"), cols - 1);
@@ -903,9 +917,7 @@ function codex(s, emit) {
           `  $ ${asked}`,
           " ",
           " ",
-          full("› 1. Yes, proceed (y)", s.cols),
-          `  2. Yes, and don't ask again for commands that start with \`${asked}\` (p)`,
-          "  3. No, and tell Codex what to do differently (esc)",
+          ...["Yes, proceed (y)", `Yes, and don't ask again for commands that start with \`${asked}\` (p)`, "No, and tell Codex what to do differently (esc)"].map((answer, i) => (i === s.choice ? full(`› ${i + 1}. ${answer}`, s.cols) : `  ${i + 1}. ${answer}`)),
           " ",
           full(`  ${dim("Press ")}enter${dim(" to confirm or ")}esc${dim(" to cancel")}`, s.cols),
         ];
@@ -975,6 +987,7 @@ function codex(s, emit) {
  * which takes it at the next step, and what was held with it.
  */
 function antigravity(s, emit) {
+  const mark = (answer) => (answer === s.choice ? ">" : " ");
   const COMMANDS = [
     ["/add-dir", "Add a directory to the workspace"],
     ["/agents", "List available custom agents"],
@@ -1062,7 +1075,7 @@ function antigravity(s, emit) {
     takes: (one) => one.handed,
     sent,
     status: (state, kind, text) => pairs(`state=${state}`, kind && `kind=${kind}`, "app=antigravity", coded("msg", kind === "permission" ? `Approve Bash: ${text}` : state === "done" ? "Task complete" : text)),
-    choices: { approval: "Yes, run command" },
+    choices: { approval: ["Yes, run command", "Yes, and always allow in this conversation", "Yes, and always allow", "No, cancel"], trust: ["Yes, I trust this folder", "No, exit"] },
     draw() {
       const { rows: box, cursor } = inRoom(inputBox(s, s.shell ? "! " : "> ", "", s.cols - 2), s.rows - 6, (_, hidden) => `> ↑ ${hidden + 1} more lines`);
       const held = s.held.map((one) => `▸ ${one.text.split("\n")[0]}...${one.handed ? "" : " (alt+m to send immediately)"}`);
@@ -1085,15 +1098,15 @@ function antigravity(s, emit) {
           `   ${asked}`,
           "",
           "Run this command?",
-          "> 1. Yes, run command",
-          `  2. Yes, and always allow in this conversation for commands that start with '${first}'`,
-          `  3. Yes, and always allow for commands that start with '${first}' (Persist to settings.json)`,
-          "  4. No, cancel",
+          `${mark(0)} 1. Yes, run command`,
+          `${mark(1)} 2. Yes, and always allow in this conversation for commands that start with '${first}'`,
+          `${mark(2)} 3. Yes, and always allow for commands that start with '${first}' (Persist to settings.json)`,
+          `${mark(3)} 4. No, cancel`,
           "",
           "  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command",
           footer("esc to cancel"),
         ];
-        return screen(rows, 7, 0);
+        return screen(rows, 7 + s.choice, 0);
       },
       trust() {
         const rows = [
@@ -1105,14 +1118,14 @@ function antigravity(s, emit) {
           "",
           "Antigravity CLI requires permission to read, edit, and execute files here.",
           "",
-          "> Yes, I trust this folder",
-          "  No, exit",
+          `${mark(0)} Yes, I trust this folder`,
+          `${mark(1)} No, exit`,
           "",
           "  ↑/↓ Navigate · enter Confirm",
           footer(""),
         ];
         while (rows.length < s.rows) rows.push("");
-        return { rows: rows.slice(0, s.rows), cursor: { row: 8, col: 0 } };
+        return { rows: rows.slice(0, s.rows), cursor: { row: 8 + s.choice, col: 0 } };
       },
     },
     over: (turn) => s.blocks.push({ kind: "say", text: turn.say }),

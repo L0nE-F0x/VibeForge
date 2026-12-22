@@ -70,8 +70,10 @@ export interface Follow {
   dropped: (why: string, how: Dropped) => void;
 }
 
-/** How a message came to leave the line without going in: its CLI closed, a person pressed Stop, took it back or turned such messages off, its sender took it back, that one closed before it had an answer, or somebody else gave the answer. */
-export type Dropped = "gone" | "stopped" | "off" | "person" | "sender" | "unasked" | "answered";
+/** How a message came to leave the line without going in: its CLI closed, a person pressed Stop, took it back or turned such messages off, its sender or Viby took it back, that one closed before it had an answer, or somebody else gave the answer. */
+export type Dropped = "gone" | "stopped" | "off" | "person" | "sender" | "viby" | "unasked" | "answered";
+/** Those who can take a waiting message back. */
+export type TakenBackBy = Extract<Dropped, "person" | "sender" | "viby">;
 
 /** A message to put in line (see Delivery.queue). */
 export interface Outgoing extends Follow {
@@ -162,6 +164,7 @@ const WHY: Record<Dropped, string> = {
   off: "Messages between CLIs were turned off.",
   person: "A person took your message back before it went in.",
   sender: "You took this message back.",
+  viby: "Viby took your message back before it went in.",
   unasked: "The CLI that asked has closed.",
   answered: "It is answered already, and the answer comes to you as a message.",
 };
@@ -467,13 +470,13 @@ export class Delivery {
     return words;
   }
 
-  /** Takes a message that still waits out of line: its sender or a person changed their mind, or `by` goes instead. False when it has gone in already. */
-  takeBack(id: string, how: "withdrawn" | "replaced", by: string | null = null, person = false): boolean {
+  /** Takes a message that still waits out of line: whoever that was changed their mind, or `by` goes instead. False when it has gone in already. */
+  takeBack(id: string, how: "withdrawn" | "replaced", by: string | null = null, who: TakenBackBy = "sender"): boolean {
     const entry = this.line.find(({ message }) => message.id === id);
     if (!entry) return false;
     this.takeOut(entry);
-    this.inbox.move(entry.message, how, by ?? (person ? WHY.person : undefined));
-    entry.follow.dropped(by ? replacedBy(by) : WHY[person ? "person" : "sender"], person ? "person" : "sender");
+    this.inbox.move(entry.message, how, by ?? (who === "sender" ? undefined : WHY[who]));
+    entry.follow.dropped(by ? replacedBy(by) : WHY[who], who);
     this.core.emit("live");
     return true;
   }
@@ -488,13 +491,26 @@ export class Delivery {
   sendNow(id: string): boolean {
     const entry = this.line.find(({ message }) => message.id === id);
     if (!entry) return false;
-    const key = pairOf(entry.message);
-    if (this.needsIntroduction(entry.message)) this.introduced.add(key);
+    if (this.needsIntroduction(entry.message)) this.introduced.add(pairOf(entry.message));
     this.inbox.sendNow(entry.message);
+    this.startOver(entry.message);
+    return true;
+  }
+
+  /** The two of this message may go on past their limit, by Viby's word on a watch. False when no limit holds it: a first message between two workspaces is always a person's to send. */
+  goOn(id: string): boolean {
+    const entry = this.line.find(({ message }) => message.id === id);
+    if (!entry || this.needsPerson(entry) !== "limit") return false;
+    this.startOver(entry.message);
+    return true;
+  }
+
+  /** The count of the two CLIs of this message begins again. */
+  private startOver(of: InboxMessage): void {
+    const key = pairOf(of);
     for (const { message } of this.line) if (pairOf(message) === key) this.inbox.limit(message, 0);
     this.counts.delete(key);
     this.core.emit("live");
-    return true;
   }
 
   private waitingAt(ptyId: string): Entry[] {
@@ -545,8 +561,9 @@ export class Delivery {
     this.answers.letGo(ptyId, by);
   }
 
+  /** Viby writes when something is to be done differently, or to go on: a busy CLI gets that at its next step, like a person's words. */
   private timing({ message }: Entry): MessageTiming {
-    return message.now || message.person ? "next" : timingOf(message.kind);
+    return message.now || message.person || isViby(message.from) ? "next" : timingOf(message.kind);
   }
 
   /** Why a person has to let this message go, if one does. `more`: messages between the same two that go in with it. */

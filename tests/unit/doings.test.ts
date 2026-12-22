@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { belowMessages } from "../../src/core/agent-talk.js";
-import { Doings, withoutClocks, type CliState } from "../../src/core/service/messages-doing.js";
+import { withoutClocks } from "../../src/core/doing-text.js";
+import { Doings, type CliState } from "../../src/core/service/messages-doing.js";
 import { Roster } from "../../src/core/service/messages-who.js";
 import { STUCK_AFTER_MS, type Doing, type Wait } from "../../src/shared/waits.js";
 import { fakeClis, type CliKind, type StartOptions } from "./fixtures/fake-clis.js";

@@ -3,8 +3,10 @@ import path from "node:path";
 import vm from "node:vm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DeskSession, PhoneDoing } from "../../src/core/companion.js";
+import type { PhoneWatch } from "../../src/core/companion-orchestrator.js";
 import { phoneWords } from "../../src/core/companion-text.js";
 import type { MaestroNote } from "../../src/shared/orchestrator.js";
+import { watchTime } from "../../src/shared/watch-words.js";
 
 const dir = path.join(import.meta.dirname, "../../companion/js");
 
@@ -554,6 +556,80 @@ describe("a CLI's question to Viby on the phone", () => {
       { type: "open", view: "maestro", ptyId: "", runId: "" },
       { type: "open", view: "", ptyId: "", runId: "r1" },
     ]);
+  });
+});
+
+describe("Viby on watch, on the phone", () => {
+  it("says until when, for how many CLIs, and what waits for the person, and nothing while it isn't on", async () => {
+    const page = `const state = { orch: {}, busy: false }; const el = (_tag, _attributes, text) => text; const parts = { watch: {}, watchText: {}, watchStop: {}, watchKey: null, watchNeeds: { replaceChildren(...items) { this.items = items; } } };
+      ({ clock, paint(watch) { state.orch.watch = watch; paintWatch(); return parts.watch.hidden ? null : [parts.watchText.textContent, ...parts.watchNeeds.items]; } })`;
+    const { clock, paint } = (await pageWords([["words.js", "clock"], ["maestro.js", "paintWatch"]], page)) as { clock(at: number): string; paint(watch?: PhoneWatch): string[] | null };
+    const now = Date.now();
+    const until = now + 8 * 60 * 60_000;
+    // The time as the report says it, with the day in front when that isn't today.
+    for (const at of [now, until, now + 24 * 60 * 60_000]) expect(clock(at)).toBe(watchTime(at, now, "en"));
+    const needs = ["Codex · shop: Should the old table go?", "Codex · api hasn't been opened again since VibeForge restarted."];
+    expect(paint()).toBeNull();
+    expect(paint({ id: "w1", until, clis: 3, needs })).toEqual([`On watch until ${clock(until)} · 3 CLIs`, ...needs]);
+    expect(paint({ id: "w1", until, clis: 1, needs: [] })).toEqual([`On watch until ${clock(until)} · 1 CLI`]);
+    expect(paint()).toBeNull();
+  });
+
+  it("ends the watch that was on show, once the person has said so", async () => {
+    const script = [
+      `const state = { busy: false, view: "maestro", orch: { watch: { id: "w1" } } }; const sent = []; let say;`,
+      `const t = (key) => key;`,
+      `function update() {} function show() {} function refresh() {}`,
+      `function confirmDialog({ message }) { sent.push(message); return new Promise((resolve) => { say = resolve; }); }`,
+      `function post(route, body) { sent.push([route, body]); return Promise.resolve({ ok: true }); }`,
+      pick("api.js", "withBusy"),
+      pick("maestro.js", "stopWatch"),
+      `globalThis.page = { stop: () => stopWatch(), say: (yes) => say(yes), state, sent };`,
+    ].join("\n");
+    const context = vm.createContext({});
+    vm.runInContext(script, context);
+    const { stop, say, state, sent } = context.page as { stop(): Promise<void>; say(yes: boolean): void; state: { orch: { watch: { id: string } } }; sent: unknown[] };
+    const kept = stop();
+    say(false);
+    await kept;
+    expect(sent.splice(0)).toEqual(["phone.watch.askStop"]);
+    const over = stop();
+    // Another one has begun on the computer while the question is open.
+    state.orch.watch = { id: "w2" };
+    say(true);
+    await over;
+    expect(sent).toEqual(["phone.watch.askStop", ["/api/orchestrator/stopWatch", { watchId: "w1" }]]);
+  });
+
+  it("gives its report without the reactions an answer has", () => {
+    const script = [
+      `const state = { orch: { engineId: "claude" } }; const words = {};`,
+      `const whoMark = () => null; const engineLabel = (id) => id; const reactionRow = () => "reactions";`,
+      `const el = (_tag, _attributes, ...children) => children.flat().filter(Boolean).join(" + ");`,
+      ...["CONFIRMED_KEY", "saidText", "turnNode"].map((name) => pick("maestro.js", name)),
+      `turnNode`,
+    ].join("\n");
+    const turnNode = vm.runInNewContext(script) as (turn: object) => string;
+    const turn = { id: "t1", from: "vibeforge", text: "My watch is over." };
+    expect(turnNode(turn)).toBe("My watch is over. + reactions");
+    expect(turnNode({ ...turn, watchId: "w1" })).toBe("My watch is over.");
+  });
+
+  it("buzzes once for what starts to wait for the person, saying who and not what", async () => {
+    const page = `let known = new Map(); let asked = new Set(); let needed = new Set(); let primed = false; const buzzed = []; const buzz = (body, { key, view }) => buzzed.push([body, key, view]);
+      (needs) => { watch({ workspaces: [], needs }); return buzzed.splice(0); }`;
+    const look = (await pageWords([["buzz.js", "watch"]], page)) as (needs?: Array<{ at: number; name: string }>) => string[][];
+    const [codex, nobody, other] = [{ at: 5, name: "Codex · shop" }, { at: 9, name: "" }, { at: 9, name: "Codex · api" }];
+    const news = "Viby on watch: something waits for you";
+    // What waited when the page opened is no news.
+    expect(look([codex])).toEqual([]);
+    expect(look([codex, nobody, other])).toEqual([[news, "watch-9-", "maestro"], [`${news} · Codex · api`, "watch-9-Codex · api", "maestro"]]);
+    expect(look([codex, nobody, other])).toEqual([]);
+    // Dealt with, and then there again.
+    expect(look([other])).toEqual([]);
+    expect(look([{ ...codex, at: 12 }, other])).toEqual([[`${news} · Codex · shop`, "watch-12-Codex · shop", "maestro"]]);
+    // The watch is over, or the computer has an older VibeForge.
+    expect(look()).toEqual([]);
   });
 });
 
