@@ -350,8 +350,8 @@ export class Inbox {
     const now = this.nowMs();
     // What one that still goes on is about stays too: a question is open again if its answer never goes in, say.
     const on = this.messages.filter(goesOn);
-    const going = new Set(on.flatMap(({ id, re, also }) => [id, re?.id, ...(also ?? []).map(({ id }) => id)]));
-    const over = ({ id, settled }: InboxMessage) => !going.has(id) && !going.has(settled?.by);
+    const going = new Set(on.flatMap(({ id, re, also }) => [id, ...(re ? [re.id] : []), ...(also ?? []).map(({ id }) => id)]));
+    const over = ({ id, settled }: InboxMessage) => !going.has(id) && !going.has(settled?.by ?? "");
     const since = (message: InboxMessage) => Math.max(message.since, message.settled?.at ?? 0);
     let kept = this.messages.filter((message) => !over(message) || now - since(message) < KEEP_MS);
     const settled = kept.filter(over).sort((a, b) => since(a) - since(b));

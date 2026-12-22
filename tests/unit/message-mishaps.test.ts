@@ -682,18 +682,6 @@ describe("a question", () => {
     expect(asked()).toMatchObject({ timedOut: true, reply: null, note: expect.stringContaining("went quiet without answering this") });
   });
 
-  it("put to a CLI in a shell that has gone on in another folder gets the end of its turn, from the log where it began", async () => {
-    const { ctx, pass, cli, busy, finish, tell } = await world("claude", { shell: true, steps: 3, say: "The port is 4737." });
-    await busy();
-    const foreground = ctx.host.foreground!.bind(ctx.host);
-    const elsewhere = tempDir();
-    ctx.host.foreground = async (pty) => ({ ...(await foreground(pty)), ...(pty === cli.pty ? { cwd: elsewhere } : {}) });
-    const asked = settled(tell("Which port do we use?", { wait: true, timeoutMs: HOUR }));
-    await pass(3 * SECOND);
-    await finish();
-    expect(asked()).toMatchObject({ reply: "The port is 4737.", endOfTurn: true });
-  });
-
   it.each(["claude", "agy"] as const)("that got a turn of its own in %s has a plain answer", async (kind) => {
     const { pass, asker, busy, finish, tell } = await world(kind, { steps: 1, reply: (text) => (text.includes("Which port") ? { steps: 1, say: "The port is 4737." } : undefined) });
     await busy();

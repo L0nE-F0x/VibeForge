@@ -148,6 +148,8 @@ describe("the card of a question whose answer got lost", () => {
     await w.pass(SECOND);
     expect(card(w)).not.toContain("never went in");
     w.clock.pass(2 * DAY);
+    // The next thing that happens to any message looks at the others too.
+    await w.ctx.svc.pumpMessages();
     await w.pass(SECOND);
     expect(card(w)).toContain(NEVER);
   });

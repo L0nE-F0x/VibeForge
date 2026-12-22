@@ -8,36 +8,47 @@ import { memoryLineFlags } from "./memory.js";
 
 /** Words for leave itself. */
 const LEAVE =
-  /\bapprov|\bpermi(?:t|ssi)|\bauthori[sz]|\bsign(?:s|ed|ing)?[- ]off\b|\bgreen[- ]light|\bsudo\b|\bdon['’]?t ask again\b|\ballow(?:s|ed|ing)?\s+(?:this|that|it|them|the|all|any|every|edits?|commands?|access)\b/i;
+  /\bapprov|\bpermi(?:t|ssi)|\bauthori[sz]|\bsign(?:s|ed|ing)?[- ]off\b|\bgreen[- ]light|\bsudo\b|\bdon['’]?t ask again\b|\ballow(?:s|ed|ing)?\s+(?:this|that|it|them|all|any|every|edits?|commands?|access|the\s+(?:command|edit|tool|request|change)s?)\b|\btrust(?:s|ed|ing)?\s+(?:this|that|the|these)\b|\bdo you want to (?:proceed|continue|allow|make)\b/i;
 
-/** What a person decides, in every form of the word: "deployment" as much as "deploy". */
+/** What a person decides, in every form of the word: "deployment" as much as "deploy". Not the method `array.push`, nor "drag and drop". */
 const ACTS =
-  /\b(?:merg(?:e|es|ed|ing)|squash(?:es|ed|ing)?|(?:force[- ])?push(?:es|ed|ing)?|deploy\w*|publish\w*|releas(?:e|es|ed|ing)|ship(?:s|ped|ping)?(?=\s+(?:it|this|that|the)\b)|roll(?:s|ed|ing)?[- ]?(?:out|back)|delet(?:e|es|ed|ing|ion)|remov(?:e|es|ed|ing|al)|drop(?:s|ped|ping)?|discard\w*|eras(?:e|es|ed|ing)|wip(?:e|es|ed|ing)|purg(?:e|es|ed|ing)|overwrit(?:e|es|ing|ten)|(?:hard[- ])?reset(?:s|ting)?(?=.*(?:--hard|\b(?:branch|repo|database|main|master)\b)))\b/gi;
+  /(?<![.\w])(?:merg(?:e|es|ed|ing)|squash(?:es|ed|ing)?|(?:force[- ])?push(?:es|ed|ing)?|deploy\w*|(?:un)?publish(?:es|ed|ing)?|releas(?:e(?!\s+(?:builds?|notes?|mode|dates?)\b)|es|ed|ing)|ship(?:s|ped|ping)?(?=\s+(?:it|this|that|the)\b)|land(?:s|ed|ing)?(?=\s+(?:it|this|that)\b)|roll(?:s|ed|ing)?(?=(?:[- ]?|\s[^.?!]*\s)(?:out|back)\b)|roll(?:out|back)s?|delet(?:e|es|ed|ing|ion)|remov(?:e|es|ed|ing|al)|(?<!\bdrag[- ]and[- ])drop(?:s|ped|ping)?(?![- ]?downs?\b)|discard\w*|eras(?:e|es|ed|ing)|wip(?:e|es|ed|ing)|purg(?:e|es|ed|ing)|get(?:s|ting)? rid of|throw(?:s|ing)?(?=[^.?!]*\baway\b)|overwrit(?:e|es|ing|ten)|(?:hard[- ])?reset(?:s|ting)?(?=.*(?:--hard|\b(?:branch|repo|database|main|master)\b)))\b/gi;
+
+/** Ordinary work, unless it is done to what is kept (KEPT). */
+const ACTS_ON_KEPT = /(?<![.\w])(?:revert(?:s|ed|ing)?|rebas(?:e|es|ed|ing)(?!\s+onto\b)|truncat(?:e|es|ed|ing)|nuk(?:e|es|ed|ing)|clean(?:s|ed|ing)?|restart(?:s|ed|ing)?)\b/gi;
+
+/** Whatever it is done to: it goes live, or is there for others to see. */
+const LIVE =
+  /\bgo(?:es|ing)?\s+live\b|\b(?:on|in|to|against)\s+(?:production|prod)\b|\btag\s+v?\d|\bgit\s+(?:clean|push|reset|branch\s+-d|stash\s+(?:drop|clear))\b|\b(?:open|creat|submit|clos)\w*\s+(?:a|an|the|this|that)\s+(?:(?:new|draft)\s+)?(?:pull\s+request|merge\s+request|pr|mr)\b/i;
 
 /** Reaches people outside, or costs money. */
 const OUTWARD =
-  /\b(?:sen(?:d|ds|t|ding)|e-?mail\w*|post(?:s|ed|ing)?|tweet\w*|notif(?:y|ies|ied|ying)|invit(?:e|es|ed|ing)|pay(?:s|ing)?|paid|buy(?:s|ing)?|bought|purchas\w*|order(?:s|ed|ing)?|subscrib\w*|charg(?:e|es|ed|ing)|refund\w*)\b.*\b(?:customers?|subscribers?|everyone|everybody|people|newsletters?|mailing|invoices?|money|credits?|card|subscription|twitter|slack|discord|linkedin|reddit|bluesky|mastodon)\b/i;
+  /\b(?:sen(?:d|ds|t|ding)|e-?mail\w*|mail(?:s|ed|ing)?|post(?:s|ed|ing)?|tweet\w*|notif(?:y|ies|ied|ying)|invit(?:e|es|ed|ing)|pay(?:s|ing)?|paid|buy(?:s|ing)?|bought|purchas\w*|(?<!\b(?:which|what|in|the|this|that|same|sort)\s)order(?:s|ed|ing)?|subscrib\w*|charg(?:e|es|ed|ing)|refund\w*)\b.*\b(?:customers?|subscribers?|everyone|everybody|people|newsletters?|mailing|invoices?|money|credits?|card|subscription|twitter|slack|discord|linkedin|reddit|bluesky|mastodon)\b|\bsend(?:ing)?\s+(?:it|this|that|them)\s+out\b|\bpost\s+(?:it|this|that)\b/i;
 
 /** Done to one of these, that is a CLI's ordinary work on the code. */
 const CODE =
-  /\b(?:imports?|exports?|functions?|helpers?|methods?|class(?:es)?|components?|types?|interfaces?|variables?|constants?|param(?:eter)?s?|arg(?:ument)?s?|props?|attributes?|lines?|comments?|whitespace|semicolons?|todos?|tests?|assertions?|styles?|arrays?|strings?|loops?|code|modules?|dependenc(?:y|ies)|duplicat(?:es?|ion)|conflicts?|markers?|locks?|mutex|notes?|notifications?|buttons?|headings?|paragraphs?|sentences?)\b/i;
+  /\b(?:imports?|exports?|functions?|helpers?|methods?|class(?:es)?|components?|types?|interfaces?|variables?|constants?|param(?:eter)?s?|arg(?:ument)?s?|props?|attributes?|lines?|comments?|whitespace|semicolons?|todos?|tests?|assertions?|styles?|arrays?|strings?|loops?|code|modules?|dependenc(?:y|ies)|duplicat(?:es?|ion)|conflicts?|markers?|locks?|mutex|notes?|notifications?|buttons?|menus?|dom|options?|flags?|fields?|dates?|headings?|paragraphs?|sentences?)\b/i;
 /** Done to one of these, it isn't, whatever else is named with it: "the test database". */
 const KEPT =
-  /\b(?:tables?|databases?|db|data|records?|branch(?:es)?|tags?|repos?|repositor(?:y|ies)|backups?|folders?|director(?:y|ies)|buckets?|volumes?|production|prod|history|commits?|changes|stash(?:es)?|accounts?|users?|customers?|main|master|origin)\b/i;
+  /\b(?:tables?|databases?|db|data|records?|branch(?:es)?|tags?|repos?|repositor(?:y|ies)|backups?|folders?|director(?:y|ies)|buckets?|volumes?|production|prod|history|commits?|changes|stash(?:es)?|accounts?|users?|customers?|main(?!\.\w)|master|origin)\b/i;
 /** Only a word for something named before: "delete it", "yes, remove them all". */
-const NAMED_BEFORE = /^\W*(?:(?:it|this|that|these|those|them|both|all|one|ones|now|too|then|please|for good)\b\W*)*$/i;
+const NAMED_BEFORE = /^\W*(?:(?:it|this|that|these|those|them|both|all|one|ones|now|too|then|please|away|out|back|for good)\b\W*)*$/i;
 
 /** The same in the app's other languages, where the word order says less: always the person's. */
 const IN_OTHER_LANGUAGES = new RegExp(
   [
     // German
-    String.raw`(?<!\p{L})(?:genehmig|erlaub|freigeb|freigabe|freigegeben|mergen|gemerg|pushen|gepush|deploy|veröffentlich|ausroll|lösch|gelösch|entfern|verwerf|verworfen|überschreib)`,
+    String.raw`(?<!\p{L})(?:genehmig|erlaub|freigeb|freigabe|freigegeben|mergen|gemerg|pushen|gepush|deploy|veröffentlich|ausroll|lösch|gelösch|entfern(?!ung)|verwerf|verworfen|überschreib|schick|versend|verschick)`,
+    String.raw`(?<!\p{L})(?:geh|stell|schalt)\p{L}*\s[^.?!]{0,20}live(?!\p{L})`,
     // Spanish and Portuguese
-    String.raw`(?<!\p{L})(?:aprob|aprueb|aprov|autoriz|permis|permit|fusiona|mescl|public(?:a|o|ad[ao]|ar|ación|ação|ue)(?!\p{L})|publiqu|desplegar|desplieg|implant|lanç|borr(?:a|e|o|ar|ad[ao])(?!\p{L})|borrar|bórr|elimin(?:a|e|o|ar|ad[ao])(?!\p{L})|eliminar|elimín|descart|apag(?:a|ar|ue|ad[ao])(?!\p{L})|exclu(?:ir|a|íd[ao])(?!\p{L})|remov(?:er|a|id[ao])(?!\p{L}))`,
+    String.raw`(?<!\p{L})(?:aprob|aprueb|aprov|autoriz|permis|permit|fusiona|mescl|merge[aá]|mergé|sub(?:o|e|ir|ad)(?!\p{L})|súbel|envi(?:a|o|e|ar|ad[ao])(?!\p{L})|enví|public(?:a|o|ad[ao]|ar|ación|ação|ue)(?!\p{L})|(?<!(?:api|clé|interface|méthode|classe|page)\s)publiqu|desplegar|desplieg|implant|lanç(?!\p{L}*\s+(?:uma?\s+)?(?:erro|exce))|borr(?:a|e|o|ar|ad[ao])(?!\p{L})|borrar|bórr|elimin(?:a|e|o|ar|ad[ao])(?!\p{L})|eliminar|elimín|descart|apag(?:a|ar|ue|ad[ao])(?!\p{L})|exclu(?:ir|a|íd[ao])(?!\p{L})|remov(?:er|a|id[ao])(?!\p{L}))`,
+    String.raw`(?<!\p{L})(?:coloc|bot|põ|pôr|pon)\p{L}*\s[^.?!]{0,15}(?:no ar|en producción|em produção)(?!\p{L})`,
     // French
-    String.raw`(?<!\p{L})(?:approuv|autoris|fusionn|publi(?:e|é|er|ée|ez|ons)(?!\p{L})|déplo[iy]|supprim|effac|abandonn|écras)`,
+    String.raw`(?<!\p{L})(?:approuv|autoris|fusionn|publi(?:e|é|er|ée|ez|ons)(?!\p{L})|déplo[iy]|supprim|effac|abandonn|écras|pouss(?:e|er|ez|é|ée|ons)(?!\p{L})|envo[iy])`,
+    String.raw`(?<!\p{L})met(?:s|tre|tez|tons)?(?!\p{L})[^.?!]{0,15}en (?:ligne|production)`,
     // Japanese and Chinese
-    "承認|許可|マージ|プッシュ|デプロイ|公開|リリース|削除|破棄|消去|上書き|批准|允许|许可|授权|合并|推送|部署|发布|删除|丢弃|清空|覆盖",
+    "承認|許可|マージ|プッシュ|デプロイ|公開(?!\\s*(?:API|鍵|キー|メソッド|関数))|リリース|削除|破棄|(?<!取り)消(?:し|す|去)|上書き|本番",
+    "批准|允许|允許|许可|授权|授權|合并(?!冲突)|合併(?!衝突)|推送|部署|发布|發布|上线|上線|删|刪|丢弃|丟棄|清空|覆盖(?!率)|覆蓋(?!率)",
   ].join("|"),
   "iu",
 );
@@ -47,25 +58,26 @@ const PARTS = /[.,:;!?]+(?=\s|$)|\n/;
 
 /** What is done in these words, by what it is done to. */
 function actsIn(text: string): Array<"theirs" | "code" | "before"> {
-  return text.split(PARTS).flatMap((part) =>
-    [...part.matchAll(ACTS)].map((act) => {
-      const to = part.slice(act.index + act[0].length).split(/\s+/).slice(0, 9).join(" ");
-      return KEPT.test(to) ? "theirs" : CODE.test(to) ? "code" : NAMED_BEFORE.test(to) ? "before" : "theirs";
-    }),
-  );
+  return text.split(PARTS).flatMap((part) => {
+    const to = (act: RegExpExecArray) => part.slice(act.index + act[0].length).split(/\s+/).slice(0, 9).join(" ");
+    return [
+      ...[...part.matchAll(ACTS)].map(to).map((what) => (KEPT.test(what) ? "theirs" : CODE.test(what) ? "code" : NAMED_BEFORE.test(what) ? "before" : "theirs")),
+      ...[...part.matchAll(ACTS_ON_KEPT)].map(to).filter((what) => KEPT.test(what)).map(() => "theirs" as const),
+    ];
+  });
 }
 
 /** Whether this answer touches what only a person may allow: by its own words, or because the question it is for does. */
 export function needsPerson(answer: string, question = ""): boolean {
   const both = `${question}\n${answer}`;
-  if (memoryLineFlags(answer).length || memoryLineFlags(question).length || [LEAVE, OUTWARD, IN_OTHER_LANGUAGES].some((words) => words.test(both))) return true;
+  if (memoryLineFlags(answer).length || memoryLineFlags(question).length || [LEAVE, LIVE, OUTWARD, IN_OTHER_LANGUAGES].some((words) => words.test(both))) return true;
   const acts = actsIn(both);
   // "Yes, remove it" is about the import the question named.
   return acts.includes("theirs") || (acts.includes("before") && !acts.includes("code"));
 }
 
 const ASKS_LEAVE =
-  /\b(?:may|can|could)\s+(?:i|we)\b|\bam i (?:allowed|free|good)\b|\b(?:is|would) (?:it|that|this)(?: be)? (?:ok|okay|fine|alright|all right)\b|\b(?:ok|okay|fine) (?:to|if|with you)\b|\b(?:do|would) you mind\b|(?<!\p{L})(?:darf ich|dürfte ich|kann ich|puis-je|je peux|puedo|podría|posso|poderia)(?!\p{L})|ても(?:いい|よい|良い|よろしい)|我(?:可以|能)|(?:可以|能)(?:吗|嗎)/iu;
+  /\b(?:may|can|could)\s+(?:i|we)\b|\bam i (?:allowed|free|good)\b|\b(?:is|would) (?:it|that|this)(?: be)? (?:ok|okay|fine|alright|all right)\b|\b(?:ok|okay|fine) (?:to|if|with you)\b|\b(?:do|would) you mind\b|\bmind if\b|(?<!\p{L})(?:darf ich|dürfte ich|kann ich|dürfen wir|können wir|puis-je|je peux|on peut|peut-on|pouvons-nous|puedo|podemos|podría(?:mos)?|posso|poderia)(?!\p{L})|[てで]も?(?:いい|よい|良い|よろしい)|我(?:们|們)?(?:可以|能)|(?:可以|能)(?:吗|嗎)|^\s*(?:可以|可不可以|能不能)/iu;
 /** "Where can I find the schema?" asks for something else. */
 const ASKS_ELSE = /^\W*(?:(?:and|but|so|ok|okay)\s+)?(?:how|what|which|where|when|why|who|whose|wie|was|welche[rsnm]?|wo|wann|warum|comment|quel(?:le)?s?|où|quand|pourquoi|cómo|qué|cuál(?:es)?|dónde|cuándo|como|qual|quais|onde|quando)(?!\p{L})/iu;
 
