@@ -363,6 +363,18 @@ describe("a question to Viby", () => {
     expect(await tellViby(w, one, "Which design is that?")).toMatchObject({ ok: true });
   });
 
+  it("can be asked also where VibeForge can't note, or read, which CLIs Viby has to do with", async () => {
+    let w = fakeClis();
+    const file = path.join(w.ctx.dataRoot, "orchestrator", "linked.json");
+    fs.mkdirSync(file, { recursive: true });
+    const one = await linked(w, "claude");
+    expect(await tellViby(w, one, "Which port?")).toMatchObject({ ok: true });
+    w = await w.restart(HOUR);
+    const other = await linked(w, "codex");
+    expect(await tellViby(w, other, "Which host?")).toMatchObject({ ok: true });
+    expect(fs.statSync(file).isDirectory()).toBe(true);
+  });
+
   it("is remembered for a day from its answer, however long it was open: its CLI hears when that is taken back", async () => {
     const w = fakeClis();
     const one = await linked(w, "claude");

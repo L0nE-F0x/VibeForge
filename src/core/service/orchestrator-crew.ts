@@ -110,7 +110,9 @@ export class CrewChannel {
   /** By the question's message id. */
   private readonly work = new Map<string, Work>();
   /** The runs of the CLIs that Viby started or wrote to, the last ones only. */
-  private runs: string[];
+  private runs: string[] = [];
+  /** Their file is there and can't be read, so it isn't written over either. */
+  private unreadable = false;
   private closed = false;
 
   constructor(
@@ -118,7 +120,11 @@ export class CrewChannel {
     private readonly messages: MessageDesk,
     private readonly hooks: Hooks,
   ) {
-    this.runs = readRecords(this.runsFile, (id): id is string => typeof id === "string");
+    try {
+      this.runs = readRecords(this.runsFile, (id): id is string => typeof id === "string");
+    } catch {
+      this.unreadable = true;
+    }
   }
 
   private clean(raw: string): string | null {
@@ -156,7 +162,13 @@ export class CrewChannel {
     const runs = this.core.sessionRuns(session.runId);
     if (!runs.length || (linked ? this.runs.includes(runs[0]) : !runs.some((id) => this.runs.includes(id)))) return;
     this.runs = [...this.runs.filter((id) => !runs.includes(id)), ...(linked ? runs.slice(0, 1) : [])].slice(-KEEP_RUNS);
-    writeJson(this.runsFile, this.runs);
+    if (this.unreadable) return;
+    try {
+      writeJson(this.runsFile, this.runs);
+    } catch (error) {
+      // It is linked all the same, until VibeForge closes.
+      this.core.options.host.logWarn?.(`Which CLIs may write to Viby couldn't be saved: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
 
   /** A CLI that Viby had to do with before a restart is linked again once its session goes on, in another terminal. */
