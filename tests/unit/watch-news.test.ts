@@ -43,6 +43,10 @@ describe("what is worth a word", () => {
     expect(whats(sight({ clis: [cli("a", "background", { since: NOW - BACKGROUND_MS })] }))).toEqual(["finished"]);
   });
 
+  it("is nothing of a CLI that the person has stopped", () => {
+    expect(whats(sight({ clis: [cli("a", "finished", { stopped: true }), cli("b", "needsYou", { stopped: true, facts: { prompt: "Run ls?" } }), cli("c", "stuck", { stopped: true })] }))).toEqual([]);
+  });
+
   it("is a question to Viby at once, and one between CLIs when it has waited long", () => {
     expect(whats(sight({ messages: [message("m000001", "answer", 0, { toViby: true, to: viby })] }))).toEqual(["question"]);
     expect(whats(sight({ messages: [message("m000001", "answer", LATE_ANSWER_MS - 1), message("m000002", "in", LATE_IN_MS - 1)] }))).toEqual([]);
@@ -51,6 +55,8 @@ describe("what is worth a word", () => {
       ["late-answer:m000001", "B", "A: Which port?"],
       ["late-in:m000002", "B", "A: Which port?"],
     ]);
+    // One to a CLI that isn't open waits for that, which is no news.
+    expect(whats(sight({ messages: [message("m000003", "away", 10 * LATE_IN_MS)] }))).toEqual([]);
   });
 
   it("is a reached limit once for the two, however many messages wait and whoever sent them", () => {
@@ -77,11 +83,12 @@ describe("news", () => {
     expect(news(later, new Set(first.map((one) => one.key)), NOW)).toHaveLength(1);
   });
 
-  it("another prompt of the same CLI is news too", () => {
-    const asked = (prompt: string) => conditions(sight({ clis: [cli("a", "needsYou", { facts: { prompt } })] }), NOW);
+  it("another prompt of the same CLI is news too, also one that asks the same as the last", () => {
+    const asked = (prompt: string, since = NOW) => conditions(sight({ clis: [cli("a", "needsYou", { since, facts: { prompt } })] }), NOW);
     const known = new Set(asked("Run ls?").map((one) => one.key));
     expect(news(asked("Run ls?"), known, NOW)).toEqual([]);
     expect(news(asked("Run rm?"), known, NOW)).toHaveLength(1);
+    expect(news(asked("Run ls?", NOW + 60_000), known, NOW)).toHaveLength(1);
   });
 });
 
@@ -93,6 +100,11 @@ describe("the slow look", () => {
     const later = sight({ clis: [cli("a", "working", { since: NOW - 7 * 3_600_000, facts: { lastAnswer: "Started.", for: 7 * 3_600_000 } })], messages: [message("m000001", "answer", 7 * 3_600_000)] });
     expect(fingerprint(later)).toBe(before);
     expect(checkDue(NOW - 8 * 3_600_000, before, later, NOW)).toBe(false);
+  });
+
+  it("doesn't look at a CLI that the person has stopped", () => {
+    const stopped = (doing: SeenCli["facts"]["doing"], lastAnswer: string) => sight({ clis: [cli("a", doing, { stopped: true, facts: { lastAnswer } })] });
+    expect(fingerprint(stopped("finished", "Done."))).toBe(fingerprint(stopped("working", "Started.")));
   });
 
   it.each<[string, WatchSight]>([

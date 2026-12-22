@@ -190,6 +190,19 @@ describe("Stop", () => {
     expect(report(w)).toEqual([expect.stringMatching(/^You stopped my watch\./)]);
   });
 
+  it("gives its report also when the window can't say it", async () => {
+    const w = night();
+    const one = await open(w, "claude");
+    planner(w);
+    w.ctx.host.watchEnded = () => {
+      throw new Error("There is no window.");
+    };
+    watch(w, [one]);
+    desk(w).stop();
+    expect(report(w)).toEqual([expect.stringMatching(/^You stopped my watch\./)]);
+    expect(savedWatch(w)).toBeNull();
+  });
+
   it("takes back what Viby wrote that hasn't gone in yet", async () => {
     const w = night();
     const [one, other] = [await open(w, "claude", { steps: ["npm test"] }), await open(w, "codex")];

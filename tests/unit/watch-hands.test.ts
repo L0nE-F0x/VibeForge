@@ -76,6 +76,30 @@ describe("starting a watch", () => {
     expect(onWatch(w)!.watched).toHaveLength(1);
   });
 
+  it("thinks with the CLI, model and effort picked for a watch, or with Viby's own, and stays with them until it is over", async () => {
+    const w = night();
+    const one = await open(w, "claude");
+    planner(w);
+    const viby = { engine: "claude", model: "opus-9", effort: "high", mode: "never" as const, projectsFolder: "" };
+    const asked = () => vi.mocked(w.ctx.svc.orchestrator.runner).mock.calls.map(([argv]) => argv);
+    const thinks = async (settings: object, begun: () => void = () => {}) => {
+      w.ctx.svc.saveSettings({ orchestrator: { ...viby, ...settings } });
+      watch(w, [one]);
+      begun();
+      const before = asked().length;
+      await works(w, one);
+      await hours(w, 2 * MINUTE);
+      w.ctx.svc.orchestrator.watch.stop();
+      expect(asked()).toHaveLength(before + 1);
+      return asked().at(-1)!;
+    };
+    const own = await thinks({ watch: { engine: "", model: "", effort: "", perHour: 10 } });
+    expect([own[0], own[own.indexOf("--model") + 1], own[own.indexOf("--effort") + 1]]).toEqual(["/usr/bin/claude", "opus-9", "high"]);
+    const picked = await thinks({ watch: { engine: "codex", model: "gpt-9", effort: "low", perHour: 10 } }, () => w.ctx.svc.saveSettings({ orchestrator: { ...viby, engine: "agy" } }));
+    expect(picked[0]).toBe("/usr/bin/codex");
+    expect(picked).toEqual(expect.arrayContaining(["gpt-9", expect.stringContaining("low")]));
+  });
+
   it("thinks without the tools, hooks and settings of its CLI: what other CLIs write is in what it reads", async () => {
     const w = night();
     const one = await open(w, "claude");

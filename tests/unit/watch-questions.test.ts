@@ -56,6 +56,17 @@ describe("a question from a CLI on the watch", () => {
     expect(told).toEqual({ watched: [], asked: [] });
   });
 
+  it("is looked at right away, not at the next look", async () => {
+    const w = night();
+    const one = await open(w, "claude");
+    planner(w);
+    watch(w, [one]);
+    await hours(w, 15 * SECOND);
+    const nudge = vi.spyOn(w.ctx.svc.orchestrator.watch, "nudge");
+    await ask(w, one, "Which port is free?");
+    expect(nudge).toHaveBeenCalledWith(one.pty);
+  });
+
   it("is printed by the command that still waits for it", async () => {
     const w = night();
     const one = await open(w, "claude");

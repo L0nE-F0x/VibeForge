@@ -74,6 +74,13 @@ describe("bringing a copy in with nobody there to sort anything out", () => {
     await expect(apply({ clean: true })).rejects.toThrow("in a.txt. Nothing was applied.");
     expect(files(repo)).toEqual(marked);
   });
+
+  it("nor beside those of another copy, though its own lines would fit", async () => {
+    const marks = "<<<<<<< workspace\nmine\n=======\nlist\n>>>>>>> list";
+    const { repo, apply } = await changed({ "a.txt": lines() }, { "a.txt": lines([10, "search"]) }, { "a.txt": lines([1, marks]) });
+    await expect(apply({ clean: true })).rejects.toThrow("in a.txt. Nothing was applied.");
+    expect(files(repo)).toEqual({ "a.txt": lines([1, marks]) });
+  });
 });
 
 describe("a run that another one goes on with", () => {

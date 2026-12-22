@@ -152,6 +152,11 @@ describe("reading a prompt's menu", () => {
     expect(readPromptMenu([])).toBeNull();
   });
 
+  it("sees none in a list whose first answers have scrolled away: what they say isn't known", () => {
+    expect(readPromptMenu(["   2. Green", " ❯ 3. Blue", "   4. Yellow"])).toBeNull();
+    expect(readPromptMenu(["   1. Red", "   2. Green", " ❯ 3. Blue"])).toMatchObject({ at: 2 });
+  });
+
   it("reads one that has a box around it, and one whose first answer isn't the highlighted one", () => {
     const boxed = ["╭──────────────────────╮", "│ Overwrite notes.md?  │", "│   1. Yes             │", "│ ❯ 2. No              │", "╰──────────────────────╯"];
     expect(read(boxed)).toMatchObject({ asks: ["Overwrite notes.md?"], options: [{ label: "Yes" }, { label: "No" }], at: 1 });
@@ -189,6 +194,12 @@ describe("whether all that it asks was read", () => {
     for (const command of ["go test ./...", "tail -n 20 app.log", 'echo "Loading..."']) expect(read(withCommand(agy, command)).whole, command).toBe(true);
   });
 
+  it("isn't for one that is longer than forty lines, however much of it there is on the screen", () => {
+    const long = (count: number) => read([line, ...Array.from({ length: count }, (_, n) => ` echo ${n}`), " Do you want to proceed?", " ❯ 1. Yes", "   2. No"]);
+    expect([long(30).whole, long(30).asks.length]).toEqual([true, 31]);
+    expect([long(60).whole, long(60).asks.length]).toEqual([false, 40]);
+  });
+
   it("isn't known of a menu with nothing above it", () => {
     expect(read([" ❯ 1. Update now", "   2. Skip"]).whole).toBe(false);
   });
@@ -201,6 +212,8 @@ describe("a question to trust something", () => {
   it("is one about a folder, or about hooks that run from then on", () => {
     for (const screen of [trust, claudes, codexs, hooks]) expect(asksTrust(read(screen)), screen.join("\n")).toBe(true);
     expect(asksTrust(read(["", " Do you trust the files in this folder?", "", " ❯ 1. Yes, proceed", "   2. No, exit"]))).toBe(true);
+    // Only its answer says so.
+    expect(asksTrust(read(["", " Its settings can run commands. How do you want to go on?", "", " ❯ 1. Yes, I trust this folder", "   2. No, exit"]))).toBe(true);
   });
 
   it("isn't an approval, or another question", () => {
