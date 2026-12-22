@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { LocalBrainRequest } from "../../src/core/local.js";
 import type { OrchestratorStep, PlanContext } from "../../src/core/orchestrator.js";
 import type { BrainRun } from "../../src/core/service/orchestrator.js";
@@ -103,6 +103,28 @@ describe("a side turn", () => {
     expect(await done).toMatchObject({ ok: true, say: "I can't tell.", looked: [{ summary: "Not found." }, { summary: "Couldn't look." }] });
     expect(said()[1]).toContain("There is nothing by that name here.");
     expect(said()[1]).toContain("The folder is gone.");
+  });
+
+  it("goes on without a look that doesn't end, and ends when it is stopped during one", async () => {
+    vi.useFakeTimers();
+    try {
+      // A disk that is gone, a pipe nobody writes to.
+      const never = () => new Promise<never>(() => undefined);
+      const looks = () => answer({ say: "", steps: [{ kind: "inspect", target: "p1" }] });
+      const { done, said } = run([looks(), answer({ say: "I can't tell.", steps: [] })], {}, never);
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(await done).toMatchObject({ ok: true, say: "I can't tell.", looked: [{ summary: "Couldn't look." }] });
+      expect(said()[1]).toContain("It took too long.");
+
+      const stop = new AbortController();
+      const looking = run([looks()], { signal: stop.signal }, never);
+      await vi.advanceTimersByTimeAsync(0);
+      stop.abort();
+      expect(await looking.done).toMatchObject({ ok: false, why: "stopped", calls: 1 });
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("keeps what it is shown within bounds, the newest first to stay", async () => {

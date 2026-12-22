@@ -3,6 +3,7 @@ import { isOpen, type InboxMessage } from "../../shared/inbox.js";
 import { asksLeave, needsPerson } from "../../shared/leave.js";
 import { asksSomething, messageId } from "../../shared/messages.js";
 import type { MaestroNote, OrchestratorTurn } from "../../shared/orchestrator.js";
+import { asSaid } from "../agent-talk.js";
 import { isCodingCli } from "../checkout.js";
 import type { TalkAnswers } from "../control.js";
 import { writeJson } from "../fsx.js";
@@ -481,7 +482,7 @@ export class CrewChannel {
       this.remember(link, by === "person" ? "Person" : "Viby", text);
       if (by === "person") this.steppedIn(link);
     }
-    this.finish(id, { ok: true, id, by, reply: text });
+    this.finish(id, { ok: true, id, by, reply: asSaid(text) });
     this.hooks.save();
     return true;
   }

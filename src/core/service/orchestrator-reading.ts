@@ -262,11 +262,15 @@ export function namedInWords(step: OrchestratorStep, words: string): boolean {
   return false;
 }
 
+/** What begins a sentence that says yes or no. */
+const YES_OR_NO = new Set(["yes", "yeah", "yep", "ok", "okay", "sure", "no", "nope", "ja", "nein", "sí", "si", "oui", "non", "sim", "não"]);
+
 /**
  * Whether what a step tells a CLI comes from the person's words. A CLI is told in sentences the planner
  * may put its own way, so a prose word counts when the person said it (or a form of it) and short or
  * everyday words don't count at all; anything with a symbol in it (a flag, a path, a pipe, a URL) must
- * be exactly as they said it, case and spacing aside.
+ * be exactly as they said it, case and spacing aside. So must a yes or a no it begins with, and all of
+ * it when it names nothing ("Go on."): there is no other word to tell whose it is.
  */
 function contentInWords(content: string, words: string): boolean {
   const fold = (text: string) => text.normalize("NFKC").toLowerCase().replace(/\s+/g, " ").trim();
@@ -274,10 +278,11 @@ function contentInWords(content: string, words: string): boolean {
   const said = namingWords(words);
   const tokens = fold(content).split(" ").map((token) => token.replace(/^[("'“‘[]+|[)"'”’\].,!?:;]+$/gu, "")).filter(Boolean);
   if (!tokens.length) return false;
-  return tokens.every((token) => {
+  const nameless = asksNothing(content);
+  return tokens.every((token, at) => {
     if (!/^[\p{L}\p{N}]+(?:['’-][\p{L}\p{N}]+)*$/u.test(token)) return heard.includes(token);
     const own = namingWords(token);
-    if (!own.size) return true;
+    if (!own.size) return (!nameless && !(at === 0 && YES_OR_NO.has(token))) || saidExactly(token, words);
     for (const mine of own) {
       let found = false;
       for (const word of said) if (mine === word || mine.includes(word) || word.includes(mine)) found = true;
