@@ -119,12 +119,14 @@ describe("answering a CLI's prompt", () => {
     const press = host.press!;
     host.press = async (...args) => {
       const pressed = await press(...args);
+      host.press = press;
       next(cli);
       cli.key("\x1b[B");
       return pressed;
     };
     await expect(answerPrompt(host, pty, menu, "no")).rejects.toThrow("didn't go where it should");
     expect(answers()).toEqual([]);
+    expect(cli.state.prompt).toBe("approval");
   });
 
   it("stops when somebody else moves the highlight", async () => {

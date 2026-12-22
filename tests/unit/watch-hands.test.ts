@@ -733,6 +733,29 @@ describe("what Viby writes", () => {
     expect(lines(w, "problem")).toEqual([expect.stringContaining("That question isn't open any more.")]);
   });
 
+  it("takes back what a CLI wrote and still waits, and never what the person did", async () => {
+    const w = night();
+    const [one, two] = [await open(w, "claude", { steps: ["npm test"] }), await open(w, "codex")];
+    const wakes = planner(w, ({ told }) => ({ steps: told.messages.map(({ id }) => ({ kind: "talk", action: "withdraw", target: id })) }));
+    watch(w, [one, two]);
+    await hours(w, 15 * SECOND);
+    w.type(one.pty, "Run the tests.\r");
+    await w.pass(5 * SECOND);
+    one.cli.show("approval");
+    await tell(w, two, one, "The list goes left.");
+    void w.ctx.svc.tell({ fromPty: null, fromPerson: true, to: one.handle, text: "And use version 17." });
+    await works(w, two);
+    await hours(w, 2 * MINUTE);
+    expect(wakes[0].told.messages.map(({ text }) => text)).toEqual(["The list goes left.", "And use version 17."]);
+    expect(lines(w, "withdrew")).toEqual([expect.stringMatching(/^Claude Code · .+ \| The list goes left\.$/)]);
+    expect(lines(w, "problem")).toEqual([expect.stringContaining("Only you can take that message back.")]);
+    w.type(one.pty, "\r");
+    await w.pass(5 * SECOND);
+    await finish(w, one);
+    await w.pass(MINUTE);
+    expect([got(one, "And use version 17."), got(one, "The list goes left.")]).toMatchObject([[{}], []]);
+  });
+
   it("is nothing for the person when it says nothing", async () => {
     const w = night();
     const told = notices(w);

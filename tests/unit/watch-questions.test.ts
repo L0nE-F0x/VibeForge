@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { WatchEntry, WatchExtra } from "../../src/shared/watch.js";
 import { fakeClis, fakeClock, type World } from "./fixtures/fake-clis.js";
-import { busy, finish, got, MINUTE, open, SECOND, type Opened } from "./fixtures/message-clis.js";
+import { busy, finish, got, MINUTE, open, SECOND, texts, type Opened } from "./fixtures/message-clis.js";
 import { hours, onWatch, planner, report, savedWatch, watch, type Wake } from "./fixtures/watch-clis.js";
 
 // A question to Viby from a CLI it keeps watch over, on the service itself: one mind sees to it,
@@ -54,6 +54,20 @@ describe("a question from a CLI on the watch", () => {
     expect(card(w, id)?.answer).toEqual({ by: "viby", text: "Use 4738: the other one has 4737." });
     expect(needs(w)).toEqual([]);
     expect(told).toEqual({ watched: [], asked: [] });
+  });
+
+  it("gets no answer with a secret or a protected path in it, whoever gives it", async () => {
+    const w = night();
+    const one = await open(w, "claude");
+    planner(w);
+    watch(w, [one]);
+    await hours(w, 15 * SECOND);
+    const id = await ask(w, one, "Which key does it take?");
+    for (const text of ["sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJ-abcdefgh_ijklmnopqrstuvwxyzABCDEFGHI-AAAAAAAA", "Look in .env."])
+      for (const by of ["viby", "person"] as const) await expect(w.ctx.svc.orchestrator.crew.answer(id, text, by)).rejects.toThrow("That answer can't be sent.");
+    await w.pass(5 * SECOND);
+    expect(card(w, id)?.answer).toBeUndefined();
+    expect(texts(one)).toEqual([]);
   });
 
   it("is looked at right away, not at the next look", async () => {
