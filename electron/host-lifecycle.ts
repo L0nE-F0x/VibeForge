@@ -5,10 +5,8 @@ import { whichBin } from "../src/core/engines.js";
 import type { ComputerUseDriver } from "../src/core/computer-use.js";
 import { describeError } from "../src/core/log.js";
 import { PLAN_NAMES } from "../src/core/plans.js";
-import type { Key } from "../src/core/companion-text.js";
-import type { MainText } from "../src/core/main-text.js";
 import { alertWords } from "../src/shared/reminders.js";
-import { watchLine, watchReportText, watchShort, type WatchWords } from "../src/shared/watch-words.js";
+import { watchLine, watchReportText, watchShort } from "../src/shared/watch-words.js";
 import type { DeskHost } from "../src/core/team-service.js";
 import { gitHead, snapshotGit } from "../src/core/vcs.js";
 import type { AppBrowser } from "./browser.js";
@@ -26,9 +24,6 @@ import type { Voice } from "./voice.js";
 // The terminal host (electron/pty-host.cjs) owns every terminal. This starts it, relays what it
 // says to the page and the core, and brings it back when it crashes, unless it keeps crashing or
 // VibeForge is quitting.
-
-/** What a watch says, in the window's language. */
-const watchWords = (words: MainText): WatchWords => ({ language: words.language, say: (key, vars) => words.say(key as Key, vars), core: (text) => words.coreText(text) });
 
 /** The core's way to the terminals, git and the desktop. */
 export function deskHost(
@@ -109,12 +104,12 @@ export function deskHost(
     },
     watchNeeds: (entry) => {
       if (!ctx.service?.getSettings().notify) return;
-      notify({ title: words.say("watch.title"), body: watchLine(entry, watchWords(words), Date.now()), route: { view: "orchestrator" } });
+      notify({ title: words.say("watch.title"), body: watchLine(entry, words.watch(), Date.now()), route: { view: "orchestrator" } });
     },
     watchEnded: (report) => {
-      const short = watchShort(report, watchWords(words));
+      const short = watchShort(report, words.watch());
       if (ctx.service?.getSettings().notify) notify({ title: words.say("watch.title"), body: short, route: { view: "orchestrator" } });
-      return { text: watchReportText(report, watchWords(words)), short };
+      return { text: watchReportText(report, words.watch()), short };
     },
     finished: (run) => send("run-finished", run),
     snapshotGit: (cwd, startHead) => snapshotGit(cwd, 5000, startHead),

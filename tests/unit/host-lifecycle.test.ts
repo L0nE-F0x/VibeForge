@@ -236,7 +236,7 @@ describe("messages between CLIs", () => {
     const host = deskHost(ctx, (() => undefined) as never);
     await host.look?.("p1");
     expect(await host.press?.("p1", "\r", ["❯ hello"])).toBe(true);
-    expect(asked).toEqual([["look", "p1"], ["press", "p1", "\r", ["❯ hello"]]]);
+    expect(asked).toEqual([["look", "p1"], ["press", "p1", "\r", ["❯ hello"], undefined]]);
     expect([host.arrived, host.turnOf]).toEqual([expect.any(Function), expect.any(Function)]);
     const told: unknown[][] = [];
     Object.assign(ctx.service!, { onPtyStatus: (...args: unknown[]) => told.push(args) });

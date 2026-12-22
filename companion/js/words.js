@@ -195,6 +195,15 @@ export function ago(iso) {
 }
 
 /**
+ * A time of day, with the day in front when that isn't today, as a watch says it (watchTime in src/shared/watch-words.ts).
+ * @param {number} at
+ */
+export function clock(at) {
+  const today = new Date(at).toDateString() === new Date().toDateString();
+  return new Date(at).toLocaleString(language, { hour: "2-digit", minute: "2-digit", ...(today ? {} : { weekday: "short" }) });
+}
+
+/**
  * What a CLI is doing, in the words its pane says on the computer (src/ui/doing-text.ts).
  * @param {import("../../src/core/companion.js").PhoneDoing | undefined} doing
  */

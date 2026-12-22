@@ -11,6 +11,8 @@ import { doingText, t } from "./words.js";
 let known = new Map();
 /** The questions that waited at the last look. @type {Set<string>} */
 let asked = new Set();
+/** What waited on Viby's watch then, by when it came up. @type {Set<number>} */
+let needed = new Set();
 let primed = false;
 
 /**
@@ -69,8 +71,14 @@ export function watch(payload) {
   for (const { id, engine, workspace } of questions) {
     if (primed && !asked.has(id)) void buzz(t("orch.crew.question", { engine, workspace }), { key: id, view: "maestro" });
   }
+  const needs = payload.needs ?? [];
+  for (const { at, name } of needs) {
+    // Who, and not what: a phone may lie where others see it.
+    if (primed && !needed.has(at)) void buzz([t("phone.watch.buzz"), name].filter(Boolean).join(" · "), { key: `watch-${at}`, view: "maestro" });
+  }
   known = next;
   asked = new Set(questions.map((question) => question.id));
+  needed = new Set(needs.map((need) => need.at));
   primed = true;
 }
 
@@ -79,4 +87,5 @@ export function forgetSeen() {
   primed = false;
   known = new Map();
   asked = new Set();
+  needed = new Set();
 }

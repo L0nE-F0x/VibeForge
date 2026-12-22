@@ -1,4 +1,5 @@
 import { changesText, type ChangeCountKey } from "../shared/changes.js";
+import type { WatchWords } from "../shared/watch-words.js";
 import { matchCoreText } from "../ui/core-match.js";
 import { en } from "../ui/i18n/en.js";
 import { catalog, fill, phoneLanguage, type Catalog, type Key, type PhoneLanguage } from "./companion-text.js";
@@ -43,6 +44,11 @@ export class MainText {
       resets: (vars) => this.say("alerts.resets", vars),
       days: (count) => this.count("alerts.days", count),
     };
+  }
+
+  /** What a watch says (src/shared/watch-words.ts). */
+  watch(): WatchWords {
+    return { language: this.current, say: (key, vars) => this.say(key as Key, vars), core: (text) => this.coreText(text) };
   }
 
   /**

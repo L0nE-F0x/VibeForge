@@ -1,5 +1,7 @@
 import { copySetupChange, type CopySetupChange } from "../shared/copy-setup.js";
 import { getsOn } from "../shared/waits.js";
+import { watchLine, type WatchWords } from "../shared/watch-words.js";
+import type { WatchView } from "../shared/watch.js";
 import { isCodingSession, phoneDoing, type PhoneDoing } from "./companion.js";
 import {
   orchestratorVoiceWords,
@@ -68,6 +70,21 @@ export interface PhoneRunning {
   stop: "end" | "interrupt";
 }
 
+/** The watch that is on. The phone can stop it; starting and changing one is for the computer. */
+export interface PhoneWatch {
+  id: string;
+  /** When it is over (ms). */
+  until: number;
+  /** How many CLIs it looks after: not the ones that have closed. */
+  clis: number;
+  /** What waits for the person, oldest first, each as a sentence in the phone's language. */
+  needs: string[];
+}
+
+export function phoneWatch({ id, until, watched, needs }: WatchView, words: WatchWords): PhoneWatch {
+  return { id, until, clis: watched.filter((cli) => !cli.closed).length, needs: needs.map((need) => watchLine(need, words, need.at)) };
+}
+
 export interface PhoneOrchestrator {
   engineId: string;
   engineReady: boolean;
@@ -98,6 +115,8 @@ export interface PhoneOrchestrator {
   ringing?: string[];
   /** Number of distilled RambleVibes prompts waiting in Viby's inbox. */
   rambleCount?: number;
+  /** Viby on watch, which the server adds in the phone's language. */
+  watch?: PhoneWatch;
 }
 
 export interface PhoneOrchestratorInput {

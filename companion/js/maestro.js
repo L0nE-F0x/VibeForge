@@ -14,7 +14,7 @@ import { pendingSteps, planCard, sizePrompt, sizePrompts } from "./plan-card.js"
 import { paintScreenButton, screenButton } from "./screen.js";
 import { openSession } from "./session.js";
 import { parts, state } from "./state.js";
-import { doingText, stateLabel, t, tCount, words } from "./words.js";
+import { clock, doingText, stateLabel, t, tCount, words } from "./words.js";
 
 /** @typedef {import("./state.js").PhoneOrchestrator} PhoneOrchestrator */
 /** @typedef {import("./state.js").PhoneTurn} PhoneTurn */
@@ -106,6 +106,11 @@ export function maestroPage() {
   parts.runningList = el("div", { class: "orch-team" });
   parts.runningKey = null;
   parts.runningSheet = sheet(t("orch.team"), parts.runningList);
+  parts.watchText = el("span", { class: "grow title" });
+  parts.watchStop = el("button", { class: "ghost small-btn", type: "button", onclick: () => void stopWatch() }, t("phone.stop"));
+  parts.watchNeeds = el("ul", {});
+  parts.watchKey = null;
+  parts.watch = el("div", { class: "card orch-watch", hidden: true }, el("div", { class: "row" }, parts.watchText, parts.watchStop), parts.watchNeeds);
   parts.orchLoading = el("p", { class: "small faint" }, t("phone.loading"));
   parts.earlier = el("p", { class: "small faint orch-earlier", hidden: true });
   parts.startBody = el("p", { class: "muted small" });
@@ -186,6 +191,7 @@ export function maestroPage() {
       el("div", { class: "orch-title-stack grow" }, el("h1", { class: "orch-title" }, t("orch.title")), parts.setupText),
       el("div", { class: "orch-top-actions" }, parts.rambleInboxOpen, parts.threadsOpen, parts.newTalk, parts.setupOpen),
     ),
+    parts.watch,
     parts.runningOpen,
     parts.turns,
     el(
@@ -237,6 +243,7 @@ export function updateMaestro() {
     parts.rambleInboxOpen.setAttribute("aria-label", count > 0 ? tCount("orch.ramble.count", count) : t("orch.ramble.title"));
     parts.rambleInboxOpen.dataset.count = count > 99 ? "99+" : String(count);
   }
+  paintWatch();
   paintRunning();
   paintThreads();
   parts.orchLoading.hidden = Boolean(orch);
@@ -628,7 +635,7 @@ function turnNode(turn) {
       ? el("span", { class: "orch-said" }, saidText(turn))
       : null;
   const checks = turn.checks?.length ? el("div", { class: "orch-checks" }, turn.checks.map((check) => checkNode(check))) : null;
-  return el("div", { class: "orch-turn from-vibeforge" }, whoMark(), el("div", { class: "orch-body" }, said, checks, turn.steps ? planCard(turn) : null, turn.reminderId ? reminderButtons(turn.reminderId) : turn.problem || turn.plan === "running" ? null : reactionRow(turn)));
+  return el("div", { class: "orch-turn from-vibeforge" }, whoMark(), el("div", { class: "orch-body" }, said, checks, turn.steps ? planCard(turn) : null, turn.reminderId ? reminderButtons(turn.reminderId) : turn.problem || turn.watchId || turn.plan === "running" ? null : reactionRow(turn)));
 }
 
 /** The reactions, as on the desktop (REACTION_EMOJI in src/shared/reactions.ts). @type {Record<NonNullable<PhoneTurn["reaction"]>, string>} */
@@ -696,6 +703,32 @@ function newTalk() {
 /** @param {{ engine?: string, mode?: string }} patch */
 function saveOrch(patch) {
   return withBusy(() => post("/api/orchestrator/settings", patch));
+}
+
+/** "On watch until 06:00 · 3 CLIs", and what waits for the person meanwhile. */
+function paintWatch() {
+  const watch = state.orch?.watch;
+  parts.watch.hidden = !watch;
+  if (!watch) return;
+  parts.watchText.textContent = tCount("phone.watch.until", watch.clis, { time: clock(watch.until) });
+  parts.watchStop.disabled = state.busy;
+  const key = JSON.stringify(watch.needs);
+  if (key === parts.watchKey) return;
+  parts.watchKey = key;
+  parts.watchNeeds.replaceChildren(...watch.needs.map((need) => el("li", {}, need)));
+}
+
+/** Ends the watch that is on show, once more asked. The computer refuses it when that one is over already. */
+async function stopWatch() {
+  const watchId = state.orch?.watch?.id;
+  const ok = await confirmDialog({
+    title: t("phone.watch.stop"),
+    message: t("phone.watch.askStop"),
+    confirmLabel: t("phone.watch.stop"),
+    danger: true,
+  });
+  if (!ok) return;
+  await withBusy(() => post("/api/orchestrator/stopWatch", { watchId }));
 }
 
 /** "Running · 3": every coding CLI on the computer, the Orchestrator's first. The list opens over the page. */
