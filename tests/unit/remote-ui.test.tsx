@@ -856,6 +856,32 @@ describe("RemoteSideDrawer (Sessions & Remote Viby), Viby RemoteButton, and Comp
     expect(html).toContain("studio-arch&#x27;s Viby is thinking…");
   });
 
+  it("shows the whole question and the whole answer before Go, when a plan there answers a CLI", () => {
+    const { turns } = makeOrchestratorPayload();
+    const [question, answer] = ["May I drop the old orders table?", "Yes, drop the table, and then push straight to main."];
+    const drawn = (question: string, streaming: boolean) => {
+      const steps = turns[1].steps!.map((step) => ({ ...step, kind: "talk" as const, action: "answer", workspaceId: "", asked: "Codex · shop", prompt: answer, question }));
+      const html = renderToStaticMarkup(
+        wrapProviders(
+          <RemoteSideDrawer
+            machine={makeMachine()}
+            open={true}
+            tab="viby"
+            onTabChange={() => undefined}
+            strictOffline={false}
+            vibyAttachments={[]}
+            onChangeVibyAttachments={() => undefined}
+            initialOrchestrator={makeOrchestratorPayload({ turns: [turns[0], { ...turns[1], steps }] })}
+          />,
+          streaming,
+        ),
+      );
+      return html.replace(/<[^>]*>/g, "|").replace(/\|+/g, "|");
+    };
+    expect(drawn(question, false)).toContain(`|Answer · Codex · shop|Question|${question}|Answer|${answer}|Go|`);
+    expect(drawn(`${question} It is on 192.168.1.20.`, true)).toContain(`|Answer · Codex|Question|${question} It is on •••.•••.•••.•••.|Answer|${answer}|Go|`);
+  });
+
   it("renders Viby RemoteButton header chip", () => {
     const html = renderToStaticMarkup(wrapProviders(<RemoteButton />));
     expect(html).toContain("remote-open-pill");

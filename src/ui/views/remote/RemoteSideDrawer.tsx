@@ -675,6 +675,21 @@ function RemoteVibyPane({
                       const stepWs = step.workspaceId
                         ? (orch.workspaces.find((w) => w.id === step.workspaceId)?.name ?? step.workspaceId)
                         : "";
+                      if (step.question) {
+                        // It goes out in the person's name: Go is pressed knowing what was asked and what is said to it.
+                        const [question, answer] = [step.question, step.prompt].map((words) => (privacyOn ? maskSecrets(words) : words));
+                        // Its CLI and its workspace, whose name is masked in Streamer Mode.
+                        const to = privacyOn ? step.asked.split(" · ")[0] : step.asked;
+                        return (
+                          <div key={step.id} className="remote-step-row vstack" style={{ gap: 4 }}>
+                            <strong>{[t("orch.answer"), to].filter(Boolean).join(" · ")}</strong>
+                            <dl className="orch-copy-setup">
+                              <div><dt>{t("orch.answerTo")}</dt><dd>{question}</dd></div>
+                              <div><dt>{t("orch.answer")}</dt><dd>{answer}</dd></div>
+                            </dl>
+                          </div>
+                        );
+                      }
                       return (
                         <div key={step.id} className="remote-step-row hstack" style={{ gap: 6 }}>
                           <span
