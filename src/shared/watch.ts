@@ -227,7 +227,7 @@ export const WATCH_PER_HOUR = 10;
 export const WATCH_PER_HOUR_RANGE = { min: 1, max: 30 } as const;
 /** The slow regular look. */
 export const WATCH_CHECK_MS = 30 * MINUTE;
-/** The log keeps this many lines; the report counts the ones that went. */
+/** The log keeps this many lines: the newest, and what still waits for the person. */
 export const WATCH_LOG_MOST = 400;
 
 /** Someone does nothing until these are dealt with. */
@@ -365,10 +365,12 @@ export function watchVerdict(
 
 // ---------------------------------------------------------------- the log and the report
 
-/** The log with `entry`, without a second line about a thing that still waits for the person. */
+/** The log with `entry`, without a second line about a thing that still waits for the person. A full one lets go of its oldest line that nothing waits on. */
 export function logged(log: readonly WatchEntry[], entry: WatchEntry): WatchEntry[] {
   if (entry.key && log.some((line) => line.key === entry.key)) return [...log];
-  return [...log, entry].slice(-WATCH_LOG_MOST);
+  const lines = [...log, entry];
+  if (lines.length > WATCH_LOG_MOST) lines.splice(Math.max(0, lines.findIndex((line) => !line.key)), 1);
+  return lines;
 }
 
 /** Something that waited for the person has been dealt with: it happened, and it waits no more. */
@@ -409,7 +411,7 @@ const DECIDED: ReadonlySet<WatchWhat> = new Set(["told", "answered", "letGoOn", 
 const EACH: ReadonlySet<WatchWhat> = new Set(["told", "answered", "pressed", "merged", "discarded", "started", "wants", "said", "gap"]);
 /** How Viby keeps up, not something that happened. */
 const ROUTINE: ReadonlySet<WatchWhat> = new Set(["check", "alarm", "later", "wants", "introduce"]);
-/** The most lines of each part: it is read in the morning. */
+/** The most lines of what happened and of what was done: it is read in the morning. What waits is listed whole. */
 const LINES_MOST = 12;
 
 function counted(entries: readonly WatchEntry[]): WatchLine[] {
@@ -428,7 +430,7 @@ function counted(entries: readonly WatchEntry[]): WatchLine[] {
     const key = EACH.has(what) ? `${what}|${ask}|${name}|${detail}|${since}` : `${what}|${name}`;
     lines.set(key, { ...entry, count: (lines.get(key)?.count ?? 0) + 1 });
   }
-  return [...lines.values()].sort((a, b) => a.at - b.at).slice(-LINES_MOST);
+  return [...lines.values()].sort((a, b) => a.at - b.at);
 }
 
 /** What still waits for the person: what the log still has a key for (see dealtWith). */
@@ -444,8 +446,8 @@ export function watchReport(watch: Watch): WatchReport {
     to: watch.ended?.at ?? watch.until,
     how: watch.ended?.how ?? "time",
     names: watch.watched.map((cli) => cli.label),
-    happened: counted(watch.log.filter((entry) => !DECIDED.has(entry.what) && !ROUTINE.has(entry.what))),
-    decided: counted(watch.log.filter((entry) => DECIDED.has(entry.what))),
+    happened: counted(watch.log.filter((entry) => !DECIDED.has(entry.what) && !ROUTINE.has(entry.what))).slice(-LINES_MOST),
+    decided: counted(watch.log.filter((entry) => DECIDED.has(entry.what))).slice(-LINES_MOST),
     needs: watchNeeds(watch),
     woken: watch.woken,
   };

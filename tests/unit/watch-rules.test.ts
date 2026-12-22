@@ -14,6 +14,7 @@ import {
   WATCH_LONGEST_MS,
   wakeAt,
   watchEnd,
+  watchNeeds,
   watchReport,
   watchVerdict,
   type Watch,
@@ -218,6 +219,23 @@ describe("the log and the report", () => {
     for (let n = 1; n <= WATCH_LOG_MOST; n += 1) log = logged(log, { at: n, what: "finished" });
     expect(log).toHaveLength(WATCH_LOG_MOST);
     expect(log[0].at).toBe(1);
+  });
+
+  it("never lets go of what still waits for the person, however much has happened since", () => {
+    let log = logged([], { at: 0, what: "finished" });
+    log = logged(log, { at: 1, what: "wants", ask: "question", name: "Codex", detail: "Which port?", key: "question:m1" });
+    for (let n = 2; n <= 2 * WATCH_LOG_MOST; n += 1) log = logged(log, { at: n, what: "finished" });
+    expect(log).toHaveLength(WATCH_LOG_MOST);
+    expect(watchNeeds({ log })).toMatchObject([{ ask: "question", detail: "Which port?" }]);
+    // Dealt with, it goes like any other line.
+    log = dealtWith(log, () => false);
+    expect(logged(log, { at: 9999, what: "finished" }).some(({ what }) => what === "wants")).toBe(false);
+  });
+
+  it("lists everything that waits for the person, also when that is a lot", () => {
+    const log = Array.from({ length: 30 }, (_, n) => ({ at: T + n, what: "wants" as const, ask: "question" as const, name: "Codex", detail: `Question ${n}?`, key: `question:${n}` }));
+    expect(watchNeeds({ log })).toHaveLength(30);
+    expect(watchReport(watch({ log })).needs.map(({ detail }) => detail)).toContain("Question 0?");
   });
 
   it("says what happened, what Viby decided and what still needs the person", () => {
