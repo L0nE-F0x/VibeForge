@@ -673,6 +673,37 @@ describe("a restart in the middle", () => {
     expect(w.asked[1].facts.whatWokeYou.map(({ what }) => what.split(";")[0])).toEqual(["asked you", "VibeForge started again"]);
   });
 
+  it("while Viby can't be woken: it doesn't begin to count again", async () => {
+    const w = world();
+    w.answer(() => ({ why: "signIn" }));
+    const codex = w.cli("p1", "Codex", "finished");
+    w.start([codex]);
+    await w.pass(7 * MINUTE);
+    expect([w.asked.length, w.wanted.length]).toEqual([2, 0]);
+    w.restart(() => w.skip(MINUTE));
+    w.cli("p1", "Codex", "ready", codex.runId);
+    // Ten minutes after the second try, not at once.
+    await w.pass(5 * MINUTE);
+    expect(w.asked).toHaveLength(2);
+    await w.pass(5 * MINUTE);
+    expect(w.asked).toHaveLength(3);
+    expect(w.wanted).toMatchObject([{ ask: "asleep", why: "Viby's CLI isn't signed in." }]);
+  });
+
+  it("right after the person changed it: Viby still looks at everything afresh for the new goal", async () => {
+    const w = world();
+    const codex = w.cli("p1", "Codex");
+    w.start([codex]);
+    w.messages.push(question("m000001", "Which database?"));
+    await w.pass(3 * MINUTE);
+    expect(w.asked).toHaveLength(1);
+    w.desk.change({ goal: "Anything goes, as long as it works." });
+    w.restart();
+    w.cli("p1", "Codex", "ready", codex.runId);
+    await w.pass(MINUTE);
+    expect(w.asked[1].facts).toMatchObject({ goal: "Anything goes, as long as it works.", whatWokeYou: [{ what: expect.stringContaining("VibeForge started again") }, { what: "asked you" }] });
+  });
+
   it("over while VibeForge was closed: the report comes at the next start, and says so", async () => {
     const w = world();
     w.start([w.cli("p1", "Codex")], { until: START + HOUR });

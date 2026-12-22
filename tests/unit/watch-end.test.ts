@@ -502,6 +502,15 @@ describe("a file somebody has edited, or that is damaged", () => {
     expect(wakes.map(woke)).toEqual([["seems stuck", "VibeForge started again"]]);
   });
 
+  it("wakes Viby at times that are ones, and at five of them at most", async () => {
+    const alarms = (from: number) => [null, { at: "soon", detail: "x" }, { at: from + HOUR, detail: 7 }, ...[2, 3, 4, 5, 6, 7].map((n) => ({ at: from + n * HOUR, detail: `Look ${n}.` }))];
+    const { w, one, wakes } = await edited((saved) => ({ ...saved, alarms: alarms(Number(saved.from)) }));
+    await reopen(w, one, "claude");
+    await hours(w, 7.5 * HOUR);
+    const rang = wakes.flatMap(({ told }) => told.whatWokeYou.filter(({ what }) => what.startsWith("the time")).map(({ detail }) => detail));
+    expect(rang).toEqual([2, 3, 4, 5, 6].map((n) => `Look ${n}.`));
+  });
+
   it("can't hide that nobody looked for a while, with a last look that lies ahead", async () => {
     const { w, one } = await edited((saved) => ({ ...saved, seenAt: Date.parse("2100-01-01T00:00:00Z") }));
     await reopen(w, one, "claude");
