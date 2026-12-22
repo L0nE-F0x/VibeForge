@@ -139,6 +139,25 @@ describe("a question from a CLI on the watch", () => {
     expect(card(w, id)?.answer).toEqual({ by: "person", text: "4738." });
   });
 
+  it("answered by the person while Viby thinks of it gets one answer, theirs, and nobody is called for it", async () => {
+    const w = night();
+    const told = notices(w);
+    const one = await open(w, "claude");
+    let id = "";
+    planner(w, async (wake) => {
+      expect(await w.ctx.svc.orchestrator.crew.respond(id, "send", "4739, please.")).toBe(true);
+      return answerAll("Use 4738.")(wake);
+    });
+    watch(w, [one]);
+    await hours(w, 15 * SECOND);
+    id = await ask(w, one, "Which port is free?");
+    await hours(w, 2 * MINUTE);
+    expect(got(one, "4739, please.")).toHaveLength(1);
+    expect(got(one, "Use 4738.")).toEqual([]);
+    expect(needs(w)).toEqual([]);
+    expect(told).toEqual({ watched: [], asked: [] });
+  });
+
   it("has one mind on it with Auto-reply on as well, before the watch and during it", async () => {
     const w = night();
     const told = notices(w);
@@ -178,6 +197,7 @@ describe("a question from a CLI on the watch", () => {
 
 describe("a question that Viby hasn't come to when the watch ends", () => {
   it.each([
+    ["just asked, before the next look", 0],
     ["seen, before Viby is woken", 1],
     ["while Viby thinks of it", 2],
   ])("is the person's: the report has it, and they can answer it (%s)", async (_when, looks) => {

@@ -31,7 +31,7 @@ import {
 } from "../../shared/watch.js";
 import { writeJson } from "../fsx.js";
 import { watchFacts, watchRules } from "../side-rules.js";
-import { checkDue, conditions, fingerprint, limitKey, news, promptKey, type WatchSight } from "../watch-news.js";
+import { checkDue, conditions, fingerprint, limitKey, news, promptKey, type Condition, type WatchSight } from "../watch-news.js";
 import type { ServiceCore } from "./core.js";
 import type { SideTurnFailure, SideTurnResult } from "./side-turn.js";
 
@@ -124,6 +124,8 @@ export interface WatchHooks {
   canStart: (watch: Watch) => { clis: string[]; agents: string[]; workspaces: string[] };
   /** The question with this id, for judging an answer to it. */
   question: (id: string) => string;
+  /** The questions its CLIs have open with Viby, as a look would find them. */
+  open: (watch: Watch) => Condition[];
   /** A step the watch doesn't allow, as something for the person to decide. */
   asks: (step: OrchestratorStep, watch: Watch) => Pick<WatchEntry, "name" | "runId" | "detail"> & { ask: WatchAsk };
   /** Something waits for the person. */
@@ -426,8 +428,9 @@ export class WatchDesk {
     }
   }
 
-  /** Something that happened is the person's to see to. */
+  /** Something that happened is the person's to see to, unless they have answered it by now. */
   private left(event: Event): void {
+    if (event.what === "question" && !this.hooks.open(this.desk!).some(({ key }) => key === event.key)) return;
     this.want({ ...event, at: this.nowMs(), ask: event.what as WatchEvent & WatchAsk });
   }
 
@@ -637,8 +640,10 @@ export class WatchDesk {
 
   private end(how: WatchEnd): void {
     const desk = this.desk!;
-    // What Viby hasn't come to is the person's now. The report says so, which is word enough.
-    for (const event of desk.pending) if (event.key && NEVER_LEFT.has(event.what)) this.add({ ...event, what: "wants", ask: event.what as WatchEvent & WatchAsk });
+    // What Viby hasn't come to is the person's now, also a question of a moment ago. The report says so, which is word enough.
+    const at = this.nowMs();
+    const open = [...desk.pending.filter(({ what }) => what !== "question"), ...this.hooks.open(desk).map((question) => ({ at, ...question }))];
+    for (const event of open) if (event.key && NEVER_LEFT.has(event.what)) this.add({ ...event, what: "wants", ask: event.what as WatchEvent & WatchAsk });
     desk.pending = [];
     desk.ended = { how, at: Math.min(this.nowMs(), desk.until) };
     this.thinking?.abort();

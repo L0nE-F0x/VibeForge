@@ -2,6 +2,7 @@ import { inLine, isCli, isViby, type Hold, type InboxMessage, type Party } from 
 import { launchKind } from "../../shared/launch-options.js";
 import { saysNo, promptText, promptWords } from "../../shared/prompt-menu.js";
 import { scrubSecrets } from "../../shared/secret-scrub.js";
+import { cutText } from "../../shared/text.js";
 import { WATCH_MOST, WATCH_PER_HOUR, type Watch, type WatchEntry, type WatchReport, type Watched } from "../../shared/watch.js";
 import { branchFromPrompt, stepIssue, type OrchestratorStep, type PlanContext } from "../orchestrator.js";
 import { cwdAllowed } from "../places.js";
@@ -9,7 +10,7 @@ import { PLAN_NAMES } from "../plans.js";
 import { QUOTA_STEPS } from "../quota-alerts.js";
 import { watchFoot, type CliFacts } from "../side-rules.js";
 import { isGitRepo } from "../vcs.js";
-import { BACKGROUND_MS, type MessageEnd, type SeenCli, type SeenLimit, type SeenMessage, type WatchSight } from "../watch-news.js";
+import { BACKGROUND_MS, type Condition, type MessageEnd, type SeenCli, type SeenLimit, type SeenMessage, type WatchSight } from "../watch-news.js";
 import type { ServiceCore } from "./core.js";
 import type { MessageDesk } from "./messages.js";
 import type { MaestroCopies } from "./orchestrator-copies.js";
@@ -265,6 +266,13 @@ export class WatchHands implements WatchHooks {
 
   question(id: string): string {
     return this.parts.messages.message(id)?.text ?? "";
+  }
+
+  open(watch: Watch): Condition[] {
+    return this.parts.messages.askedViby().flatMap(({ id, from, text }) => {
+      const cli = watch.watched.find((one) => (from?.ptyId ? one.ptyId === from.ptyId : one.runId && one.runId === from?.runId));
+      return cli ? [{ key: `question:${id}`, what: "question" as const, name: cli.label, runId: cli.runId, detail: cutText(text, 200) }] : [];
+    });
   }
 
   async carry(step: OrchestratorStep, watch: Watch, sight: WatchSight): Promise<Carried> {
