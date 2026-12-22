@@ -36,6 +36,7 @@ import type { ApplyResult, CopyReview } from "./worktrees.js";
 import type { Writer } from "./checkout.js";
 import type { MemoryProposal } from "../shared/memory.js";
 import type { Swarm } from "../shared/swarm.js";
+import { VIBY } from "../shared/waits.js";
 import type { ProgramStatus } from "../shared/terminal-look.js";
 import type { AgentInput, ChatView, Deleted, DeskOptions, Launched, Queued, RememberResult, RoutineInput, RoutineView, RunBundle, RunHit, RestorePick, RunRestorePreview, RunRestoreResult, RunRestoreUndoResult, RunView, SchedulePreview, SendResult, SkillInput, StorageSummary, RunUpkeep, TaskAnswer, TaskInput, TaskSaid, TaskView, TermSize, WorkspaceSummary } from "./service/types.js";
 
@@ -58,9 +59,16 @@ export class TeamService extends ServiceCore {
   private readonly shellRuns = new ShellRecorder(this);
   private readonly sessions = new SessionTracker(this);
   private readonly swarmWatch = new SwarmWatch(this, (runId) => this.sessions.sessionId(runId));
-  private readonly messages = new MessageDesk(this, this.tasks, {
-    stopped: pty => this.orchestrator.crew.disconnect(pty),
-    typed: pty => this.orchestrator.crew.personTyped(pty),
+  private readonly messages: MessageDesk = new MessageDesk(this, this.tasks, {
+    stopped: (pty) => this.orchestrator.crew.stop(pty),
+    typed: (pty) => this.orchestrator.crew.personTyped(pty),
+    called: (pty, by) => this.orchestrator.crew.letGo(pty, by),
+    holds: (question) => this.orchestrator.crew.waitsFor(question),
+    takeBack: (question) => this.orchestrator.crew.takeBack(question),
+    astray: (question, how) => this.orchestrator.crew.astray(question, how),
+    reached: (pty, words) => this.orchestrator.crew.connect(pty, words),
+    wroteAt: (runId) => this.sessions.wroteAt(runId),
+    changed: () => this.emit("working"),
   });
   private readonly agyQuota = new AgyQuotaWatch(this);
   private readonly routines = new RoutineDesk(this, this.turns, this.tasks, this.messages);
@@ -78,6 +86,8 @@ export class TeamService extends ServiceCore {
     this.swarmWatch.start();
     // What was waiting for its folder when VibeForge last closed waits again.
     this.turns.restore((saved) => this.resumeWait(saved));
+    // So do the questions CLIs asked Viby.
+    this.orchestrator.begin();
     this.localServer = new LocalServerRunner({
       logFile: path.join(options.dataRoot, "logs", "local-server.log"),
       pidFile: path.join(options.dataRoot, "local-server.pid.json"),
@@ -153,11 +163,11 @@ export class TeamService extends ServiceCore {
   override saveSettings(patch: Parameters<ServiceCore["saveSettings"]>[0]): Settings {
     const before = this.store.readSettings();
     const next = super.saveSettings(patch);
-    if (!next.agentTalk.on || next.security.controlSocketPolicy !== "full" ||
-        next.security.strictOffline !== before.security.strictOffline ||
-        JSON.stringify(next.security.protectedPaths) !== JSON.stringify(before.security.protectedPaths) ||
-        next.orchestrator.engine !== before.orchestrator.engine || next.orchestrator.model !== before.orchestrator.model ||
-        JSON.stringify(next.local) !== JSON.stringify(before.local)) this.orchestrator.crew.reset();
+    const { crew } = this.orchestrator;
+    // What a person allowed Viby to answer with, and under which rules.
+    const allowed = ({ security, orchestrator, local }: Settings) => JSON.stringify([security.strictOffline, security.protectedPaths, orchestrator.engine, orchestrator.model, local]);
+    if (!next.agentTalk.on || next.security.controlSocketPolicy !== "full") crew.reset();
+    else if (allowed(next) !== allowed(before)) crew.endAuto();
     if (patch.local || patch.orchestrator) this.followLocalMode(before, next);
     return next;
   }
@@ -742,7 +752,9 @@ export class TeamService extends ServiceCore {
   }
 
   tell(input: TellInput): Promise<TellResult> {
-    return this.messages.tell(input);
+    // Unless a CLI goes by that name.
+    const toViby = input.to.trim().toLowerCase() === VIBY && !this.messages.list().some((cli) => cli.handle === VIBY);
+    return toViby ? this.orchestrator.crew.told(input) : this.messages.tell(input);
   }
 
   handTask(input: { fromPty: string | null; agent: string; text: string; title?: string; start?: boolean; wait?: boolean; timeoutMs?: number; gone?: AbortSignal }): Promise<TaskResult> {
@@ -1001,6 +1013,7 @@ export class TeamService extends ServiceCore {
 
   onPtyActivity(ptyId: string, working: boolean): void {
     this.shellRuns.onPtyActivity(ptyId, working);
+    this.messages.noticed(ptyId);
     this.orchestrator.onActivity(ptyId, working);
     void this.tasks.look(ptyId);
     if (!working) {
@@ -1015,6 +1028,7 @@ export class TeamService extends ServiceCore {
     if (!session) return;
     if (status?.state !== session.status?.state) this.messages.stateChanged(ptyId);
     session.status = status;
+    this.messages.noticed(ptyId);
     this.emit("live");
   }
 

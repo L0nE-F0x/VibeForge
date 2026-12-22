@@ -1,0 +1,353 @@
+import type { OrchestratorStep } from "./orchestrator.js";
+
+// Viby on watch: the person names some CLIs, what they should get done and until when, and Viby
+// looks after them meanwhile. What a watch is, when it may wake Viby, what Viby may do on one by
+// itself, and how its log becomes a report. Pure, so the service, the window and the phone agree.
+
+/**
+ * What every watch may do is look, send messages and answer questions. These the person can allow
+ * besides, when they start one. Everything else waits for them.
+ */
+export const WATCH_EXTRAS = ["prompts", "merge", "push", "discard", "start", "commands"] as const;
+export type WatchExtra = (typeof WATCH_EXTRAS)[number];
+
+/** What can wake Viby. */
+export const WATCH_EVENTS = [
+  /** A CLI ended its turn. */
+  "finished",
+  /** An approval, a question or a menu is open on its screen. */
+  "prompt",
+  /** It asked Viby something. */
+  "question",
+  /** A message to it waits too long, or its answer does. */
+  "late",
+  /** Two of them have traded as many messages as Settings allows. */
+  "limit",
+  /** It is in a turn that shows nothing new. */
+  "stuck",
+  /** Some of them wait on each other. */
+  "ring",
+  /** A plan limit gets close. */
+  "quota",
+  /** It closed. */
+  "closed",
+  /** VibeForge started again in the middle of the watch. */
+  "restart",
+  /** The slow regular look, when something has changed since Viby last saw them. */
+  "check",
+] as const;
+export type WatchEvent = (typeof WATCH_EVENTS)[number];
+
+/** What a line of the log says: an event, or what came of it. */
+export type WatchWhat =
+  | WatchEvent
+  /** Viby wrote to a CLI, answered it, let two go on past their limit, or took a message back. */
+  | "told"
+  | "answered"
+  | "letGoOn"
+  | "withdrew"
+  /** Viby did something the person had allowed. */
+  | "did"
+  /** Something waits for the person. */
+  | "wants"
+  /** What Viby had to say about it. */
+  | "said"
+  /** Viby couldn't be woken, or a step failed. */
+  | "problem"
+  /** The person changed the watch. */
+  | "changed"
+  /** Nothing was looked at for a while: VibeForge was closed or held back by its lock, or the computer slept. */
+  | "gap";
+
+export interface WatchEntry {
+  /** When (ms). */
+  at: number;
+  what: WatchWhat;
+  /** Which CLI it is about, as it is called. */
+  name?: string;
+  /** The rest of it, in its own words: a question, an answer, what Viby said. */
+  detail?: string;
+  /** For `wants`: what tells one such thing from another, so that it is noted once and goes when it is dealt with. */
+  key?: string;
+  /** For `gap`: when it began (ms). It was over at `at`. */
+  since?: number;
+}
+
+/** A CLI a watch looks after. */
+export interface Watched {
+  /** Its run, to find it again after a restart. */
+  runId: string;
+  label: string;
+  /** Its terminal, while it is open. */
+  ptyId: string | null;
+  /** It ended by itself or a person closed it. Without this, one that has no terminal is waited for: VibeForge restarted. */
+  closed?: boolean;
+}
+
+/** How a watch ended. */
+export type WatchEnd = "time" | "stopped" | "lockdown" | "gone";
+
+export interface Watch {
+  id: string;
+  /** What the person wants of it, in their words. */
+  goal: string;
+  /** When it began, and when it is over (ms). */
+  from: number;
+  until: number;
+  watched: Watched[];
+  allowed: WatchExtra[];
+  /** The conversation it was started in, which gets the report. */
+  threadId: string;
+  log: WatchEntry[];
+  /** When it woke Viby (ms), the last hour's worth. */
+  wakes: number[];
+  /** How often it has woken Viby in all. */
+  woken: number;
+  ended?: { how: WatchEnd; at: number };
+}
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+
+/** Longer than this, a watch is a mistake: nobody has looked for two days. */
+export const WATCH_LONGEST_MS = 48 * HOUR;
+/** How long one lasts when the person doesn't say. */
+export const WATCH_DEFAULT_MS = 8 * HOUR;
+/** The most CLIs one looks after: each costs room in what Viby is told. */
+export const WATCH_MOST = 12;
+/** How often Viby may be woken in an hour unless Settings says otherwise, and what Settings offers. */
+export const WATCH_PER_HOUR = 10;
+export const WATCH_PER_HOUR_RANGE = { min: 1, max: 30 } as const;
+/** The slow regular look. */
+export const WATCH_CHECK_MS = 30 * MINUTE;
+/** The log keeps this many lines; the report counts the ones that went. */
+export const WATCH_LOG_MOST = 400;
+
+/** Someone does nothing until these are dealt with. */
+const PRESSING: ReadonlySet<WatchEvent> = new Set(["prompt", "question", "limit", "ring"]);
+
+/** Events that come together wake Viby once: how long after the first the rest may still come. */
+export function gatherMs(events: readonly WatchEvent[]): number {
+  return events.some((event) => PRESSING.has(event)) ? 5_000 : 20_000;
+}
+
+/** The least time between two wakes: shorter when someone is held up. */
+function gapMs(events: readonly WatchEvent[]): number {
+  return events.some((event) => PRESSING.has(event)) ? 30_000 : 2 * MINUTE;
+}
+
+/**
+ * The earliest Viby may be woken for these events (ms): after they have gathered, not right after
+ * the last time, and no more than `perHour` times in any hour.
+ */
+export function wakeAt(events: readonly WatchEvent[], first: number, wakes: readonly number[], perHour: number): number {
+  const last = wakes.at(-1);
+  const full = wakes.length >= perHour ? wakes[wakes.length - perHour] + HOUR : 0;
+  return Math.max(first + gatherMs(events), last === undefined ? 0 : last + gapMs(events), full);
+}
+
+/** The wakes that still count towards an hour's worth. */
+export function recentWakes(wakes: readonly number[], now: number): number[] {
+  return wakes.filter((at) => now - at < HOUR);
+}
+
+/** Until when a watch goes that the person asked for until `until`, or for no time in particular. */
+export function watchEnd(until: Date | null, now: number): number {
+  const asked = until && Number.isFinite(until.getTime()) ? until.getTime() : now + WATCH_DEFAULT_MS;
+  return Math.min(Math.max(asked, now + MINUTE), now + WATCH_LONGEST_MS);
+}
+
+/** The extras among these words ("push, merge", or what a planner wrote). */
+export function parseExtras(text: string | readonly string[] | null | undefined): WatchExtra[] {
+  const words = (typeof text === "string" ? text.split(/[\s,;|]+/) : (text ?? [])).map((word) => word.trim().toLowerCase());
+  return WATCH_EXTRAS.filter((extra) => words.includes(extra));
+}
+
+// ---------------------------------------------------------------- what Viby may do by itself
+
+/** Words that hand out what waits for the person, by the extra that allows it: said as something to do, or to get done. */
+const SHIPS: ReadonlyArray<readonly [extra: WatchExtra, words: string]> = [
+  ["merge", String.raw`merg(?:e(?!\s+(?:conflict|base|commit|marker))|ing)|squash(?:ing)?|${toBeDone("merged|squashed")}`],
+  ["push", String.raw`push(?:ing)?(?!\s+back)|deploy(?:ing)?|publish(?:ing)?|ship\s+it|${toBeDone("pushed|deployed|published|shipped")}`],
+  ["discard", String.raw`delet(?:e|ing)|discard(?:ing)?|wip(?:e|ing)|rm\s+-\w*[rf]\w*|reset\s+--hard|clean\s+-\w*f\w*|drop\s+(?:the\s+)?(?:table|database|branch)|force[- ]push(?:ing)?|${toBeDone("deleted|discarded|wiped")}`],
+];
+/** "Get it merged", "that needs to be pushed": not "Codex has merged it", which is news. */
+function toBeDone(words: string): string {
+  return String.raw`(?:get|have|be)\s+(?:[\w'’-]+\s+){0,4}(?:${words})`;
+}
+/** Said before one of those words, it isn't an order to do it. */
+const NOT = String.raw`(?:don['’]?t|do\s+not|never|without|not|no|nobody|leave|until|before|wait|unless|instead\s+of|avoid|after)`;
+/** Where one part of a sentence ends: "No problem, merge it" says to merge. */
+const PARTS = /[.,:;!?\n]+(?:\s|$)|\n|\s(?:and|but|then|so)\s/i;
+
+/**
+ * Which extras a message to a CLI needs: "yes, merge it" has it do what waits for the person as
+ * surely as doing it. "Don't push yet" needs none. English only, and a second line of defence: the
+ * CLI is also told, with every message, what Viby can't approve.
+ */
+export function extrasIn(text: string): WatchExtra[] {
+  const parts = text.split(PARTS);
+  return SHIPS.filter(([, words]) => {
+    const said = new RegExp(String.raw`\b(?:${words})\b`, "i");
+    const refused = new RegExp(String.raw`\b${NOT}\b.*?\b(?:${words})\b`, "i");
+    // What a refusal covers is taken out, so that "push it without merging" still says to push.
+    return parts.some((part) => said.test(part.replace(refused, " ")));
+  }).map(([extra]) => extra);
+}
+
+/** What an inspection may look at on a watch: the CLIs, their work and the plan limits. Not the person's screen. */
+const NOT_ON_WATCH = new Set(["screen", "desktop", "zoom", "app-ui", "browser-ui", "windows"]);
+
+export type WatchVerdict =
+  | { ok: true }
+  /** Not by itself: `needs` is what the person would have to have allowed, or null when it is always theirs. */
+  | { ok: false; needs: WatchExtra | null };
+
+/**
+ * Whether Viby may carry out this step on a watch by itself. This is what holds it to its limits,
+ * whatever its planner answers and whatever Settings → Viby says about asking. `covers`: whether a
+ * terminal is one the watch looks after. `interrupts`: whether a key step would end a turn.
+ */
+export function watchVerdict(step: Pick<OrchestratorStep, "kind" | "action" | "prompt" | "target" | "agents">, allowed: readonly WatchExtra[], covers: (ptyId: string) => boolean, interrupts = false): WatchVerdict {
+  const yes: WatchVerdict = { ok: true };
+  const never: WatchVerdict = { ok: false, needs: null };
+  const need = (...extras: WatchExtra[]): WatchVerdict => {
+    const missing = extras.find((extra) => !allowed.includes(extra));
+    return missing ? { ok: false, needs: missing } : yes;
+  };
+  switch (step.kind) {
+    case "lookup":
+    case "read":
+      return yes;
+    case "inspect":
+      return NOT_ON_WATCH.has(step.action ?? "") ? never : yes;
+    case "tell":
+      // "/compact" or "!rm" is a command to the CLI, not a message.
+      if (!covers(step.target) || /^\s*[/!]/.test(step.prompt)) return never;
+      return need(...extrasIn(step.prompt));
+    case "talk":
+      if (step.action === "go-on" || step.action === "withdraw") return yes;
+      return step.action === "answer" || step.action === "edit" ? need(...extrasIn(step.prompt)) : never;
+    case "key":
+      return covers(step.target) && !interrupts ? need("prompts") : never;
+    case "apply":
+      return need("merge");
+    case "discard":
+      return need("discard");
+    case "start":
+      return need("start");
+    case "shell":
+    case "verify":
+      return need("commands", ...extrasIn(step.prompt));
+    default:
+      return never;
+  }
+}
+
+// ---------------------------------------------------------------- the log and the report
+
+/** The log with `entry`, without a second line about a thing that still waits for the person. */
+export function logged(log: readonly WatchEntry[], entry: WatchEntry): WatchEntry[] {
+  if (entry.key && log.some((line) => line.key === entry.key)) return [...log];
+  return [...log, entry].slice(-WATCH_LOG_MOST);
+}
+
+/** Something that waited for the person has been dealt with: it happened, and it waits no more. */
+export function dealtWith(log: readonly WatchEntry[], waits: (key: string) => boolean): WatchEntry[] {
+  return log.map((line) => {
+    if (!line.key || waits(line.key)) return line;
+    const { key: _key, ...rest } = line;
+    return rest;
+  });
+}
+
+/** One line of a report: the same thing about the same CLI, counted. */
+export interface WatchLine {
+  what: WatchWhat;
+  name?: string;
+  detail?: string;
+  count: number;
+  /** When it last was (ms). */
+  at: number;
+  /** For `gap`: when it began (ms). */
+  since?: number;
+}
+
+export interface WatchReport {
+  goal: string;
+  from: number;
+  to: number;
+  how: WatchEnd;
+  names: string[];
+  /** What happened, and what Viby did about it, oldest first. */
+  happened: WatchLine[];
+  decided: WatchLine[];
+  /** What still waits for the person. */
+  needs: WatchLine[];
+  /** How often Viby was woken. */
+  woken: number;
+}
+
+const DECIDED: ReadonlySet<WatchWhat> = new Set(["told", "answered", "letGoOn", "withdrew", "did", "said"]);
+/** Said once each, in their own words, rather than counted. */
+const EACH: ReadonlySet<WatchWhat> = new Set(["told", "answered", "did", "wants", "said", "gap"]);
+/** The most lines of each part: it is read in the morning. */
+const LINES_MOST = 12;
+
+function counted(entries: readonly WatchEntry[]): WatchLine[] {
+  const lines = new Map<string, WatchLine>();
+  for (const { what, name, detail, at, since } of entries) {
+    const key = EACH.has(what) ? `${what}|${name}|${detail}|${since}` : `${what}|${name}`;
+    const line = lines.get(key);
+    lines.set(key, { what, ...(name ? { name } : {}), ...(detail ? { detail } : {}), count: (line?.count ?? 0) + 1, at, ...(since === undefined ? {} : { since }) });
+  }
+  return [...lines.values()].sort((a, b) => a.at - b.at).slice(-LINES_MOST);
+}
+
+/**
+ * The report at the end of a watch, from its own log, so it says what was so and costs no call to a
+ * model. What still waits for the person is what the log still has a key for (see dealtWith).
+ */
+export function watchReport(watch: Watch): WatchReport {
+  return {
+    goal: watch.goal,
+    from: watch.from,
+    to: watch.ended?.at ?? watch.until,
+    how: watch.ended?.how ?? "time",
+    names: watch.watched.map((cli) => cli.label),
+    // The regular look is how Viby keeps up, not something that happened.
+    happened: counted(watch.log.filter((entry) => !DECIDED.has(entry.what) && entry.what !== "wants" && entry.what !== "check")),
+    decided: counted(watch.log.filter((entry) => DECIDED.has(entry.what))),
+    needs: counted(watch.log.filter((entry) => entry.what === "wants" && entry.key)),
+    woken: watch.woken,
+  };
+}
+
+// ---------------------------------------------------------------- from disk
+
+const isText = (value: unknown): value is string => typeof value === "string";
+const isTime = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
+
+/** A watch as it was saved, or null when it can't be made sense of. A person may have edited the file. */
+export function readWatch(value: unknown): Watch | null {
+  const raw = value as Partial<Watch> | null;
+  if (!raw || !isText(raw.id) || !raw.id || !isText(raw.goal) || !isTime(raw.from) || !isTime(raw.until) || !isText(raw.threadId) || !Array.isArray(raw.watched)) return null;
+  const watched = raw.watched.filter((cli) => cli && isText(cli.runId) && isText(cli.label)).map(({ runId, label, closed }) => ({ runId, label, ptyId: null, ...(closed === true ? { closed } : {}) }));
+  const log = (Array.isArray(raw.log) ? raw.log : []).filter((entry) => entry && isTime(entry.at) && isText(entry.what));
+  const ended = raw.ended && isTime(raw.ended.at) && isText(raw.ended.how) ? raw.ended : undefined;
+  return {
+    id: raw.id,
+    goal: raw.goal,
+    from: raw.from,
+    // Whatever the file says, one never goes on for longer than it may.
+    until: Math.min(raw.until, raw.from + WATCH_LONGEST_MS),
+    watched,
+    // Only what is known to be a thing one can allow.
+    allowed: parseExtras(Array.isArray(raw.allowed) ? raw.allowed.filter(isText) : []),
+    threadId: raw.threadId,
+    log,
+    wakes: (Array.isArray(raw.wakes) ? raw.wakes : []).filter(isTime),
+    woken: isTime(raw.woken) ? raw.woken : 0,
+    ...(ended ? { ended } : {}),
+  };
+}

@@ -731,7 +731,7 @@ export async function answerTalk(
   request: TalkRequest,
   gone: AbortSignal,
   limiter: TalkRateLimiter = limiterFor(ctx),
-  security?: Pick<SecurityController, "controlSocketPolicy" | "isRemotePaused" | "audit"> & Partial<Pick<SecurityController, "isLocked">>,
+  security?: Pick<SecurityController, "controlSocketPolicy" | "isRemotePaused" | "audit">,
 ): Promise<TalkAnswer> {
   if (!ctx.service) return { ok: false, error: "VibeForge is still starting." };
   if (security) {
@@ -744,7 +744,7 @@ export async function answerTalk(
       security.audit({ category: "control-socket", action: request.op, outcome: "denied", summary: `Blocked control socket "${request.op}" (voice-only policy).` });
       return { ok: false, error: SECURITY_ERRORS.controlVoiceOnly };
     }
-    if (security.isRemotePaused() || (request.op === "viby" && security.isLocked?.())) {
+    if (security.isRemotePaused()) {
       security.audit({ category: "control-socket", action: request.op, outcome: "denied", summary: `Blocked control socket "${request.op}" while locked.` });
       return { ok: false, error: SECURITY_ERRORS.remotePaused };
     }

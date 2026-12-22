@@ -44,7 +44,7 @@ const PASSED_THROUGH_WINDOWED = ["DISPLAY", "XAUTHORITY"];
 /** What makes a scenario's env a desktop session: it then gets {@link SESSION_TRIPWIRES}. */
 const SESSION_ENV = ["HYPRLAND_INSTANCE_SIGNATURE", "WAYLAND_DISPLAY", "DISPLAY", "SWAYSOCK"];
 
-export type Plan = { match?: string; structured: { say: string; steps: unknown[]; [key: string]: unknown } };
+export type Plan = { match?: string; structured: { say: string; steps: unknown[]; [key: string]: unknown }; /** Answer only once the test opens it. */ gate?: string };
 export type Turn = { match?: string; say?: string[]; files?: Record<string, string>; gate?: string; /** Draw a spinner while it waits at the gate, so it counts as working. */ busy?: boolean; after?: string[]; exit?: number; /** Wait at its prompt after the turn instead of exiting. */ stay?: boolean; /** Ms between `after` lines. */ pace?: number };
 /** A CLI at its prompt that takes typing while it works, as the real ones do (e2e/standins/live.cjs says what each part does). */
 export type Live = {

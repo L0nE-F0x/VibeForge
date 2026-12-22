@@ -7,7 +7,7 @@ import { t } from "./words.js";
 /** What a node can hold: nodes, words and numbers, nothing for null or false, and lists of those. @typedef {Node | string | number | null | undefined | false | Child[]} Child */
 /**
  * Attributes, `class`, and `on…` listeners. Null and false leave an attribute out.
- * @typedef {{ onclick?: (event: MouseEvent) => void, onkeydown?: (event: KeyboardEvent) => void, onchange?: (event: Event) => void, [name: string]: unknown }} Attrs
+ * @typedef {{ onclick?: (event: MouseEvent) => void, onmousedown?: (event: MouseEvent) => void, onkeydown?: (event: KeyboardEvent) => void, onchange?: (event: Event) => void, [name: string]: unknown }} Attrs
  */
 
 /**

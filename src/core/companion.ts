@@ -184,6 +184,8 @@ export interface DeskPayload {
   /** The coding CLIs installed here, for starting one without an agent. */
   engines: Array<{ id: string; label: string }>;
   workspaces: DeskWorkspace[];
+  /** Questions CLIs asked Viby that wait for the person: not the ones Viby is answering by itself. */
+  questions?: Array<{ id: string; engine: string; workspace: string }>;
   /** The app's version, which the server adds: a page from another version loads itself again. */
   version?: string;
   /** What this computer is called, which the server adds: a phone that shows several tells them apart by it. */
@@ -211,6 +213,7 @@ export interface DeskInput {
   engines: Array<{ id: string; label: string; available?: boolean }>;
   live: LiveSession[];
   recent: DeskRun[];
+  questions?: DeskPayload["questions"];
   nudges: string[];
   now: number;
 }
@@ -346,5 +349,5 @@ export function buildDesk(input: DeskInput): DeskPayload {
     .sort((a, b) => a.name.localeCompare(b.name));
 
   const engines = input.engines.filter((engine) => engine.available !== false).map((engine) => ({ id: engine.id, label: engine.label }));
-  return { nudges: input.nudges, agents, engines, workspaces };
+  return { nudges: input.nudges, agents, engines, workspaces, questions: input.questions };
 }

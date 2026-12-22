@@ -9,6 +9,7 @@
 /** @typedef {import("../../src/core/companion-http.js").SessionPayload} SessionPayload */
 /** @typedef {import("../../src/core/companion-orchestrator.js").PhoneOrchestrator} PhoneOrchestrator */
 /** @typedef {import("../../src/core/companion-orchestrator.js").PhoneTurn} PhoneTurn */
+/** @typedef {import("../../src/core/companion-orchestrator.js").PhoneNote} PhoneNote */
 /** @typedef {import("../../src/core/companion-orchestrator.js").PhoneStep} PhoneStep */
 /** @typedef {import("../../src/core/companion-orchestrator.js").PhoneRunning} PhoneRunning */
 /** @typedef {import("../../src/core/orchestrator.js").OrchestratorThreadSummary} ThreadSummary */
@@ -128,6 +129,7 @@ const token = shown.token;
  * @property {PhoneOrchestrator | null} orch The Orchestrator as the page last read it (GET /api/orchestrator).
  * @property {string} orchDraft What is typed or dictated for the Orchestrator, kept while the page shows something else.
  * @property {string[]} orchImages Pasted or picked image data URLs queued with the next Orchestrator message.
+ * @property {Record<string, string>} answers What is typed under CLIs' open questions, by the question's id, kept as orchDraft is.
  * @property {string} focusTurn A plan a link asked to see (`?turn=`): brought into view once the Orchestrator shows it.
  * @property {boolean} screenOpen True while the Remote Screen overlay is open so auto-reload never interrupts it.
  * @property {boolean} callOpen True while a live Viby call is active so auto-reload never interrupts it.
@@ -150,6 +152,7 @@ export const state = {
   orch: null,
   orchDraft: "",
   orchImages: [],
+  answers: {},
   focusTurn: "",
   screenOpen: false,
   callOpen: false,

@@ -29,7 +29,7 @@ async function crewDesk(planner = "claude") {
   now += 5000;
   const crew = svc.orchestrator.crew;
   const view = () => svc.orchestratorView();
-  const link = (pty = a, assignment = "Review the search panel") => crew.connect(pty, view().activeThreadId!, assignment);
+  const link = (pty = a, assignment = "Review the search panel") => crew.connect(pty, assignment);
   const card = (pty = a) => view().turns.findLast(turn => turn.note?.ptyId === pty)?.note?.crew;
   const status = (text: string, pty = a) => crew.receive(pty, "status", text, undefined, new AbortController().signal);
   const ask = (text: string, pty = a, signal = new AbortController().signal) => crew.receive(pty, "ask", text, 5000, signal);
@@ -81,14 +81,13 @@ describe("Viby's live CLI channel", () => {
     const second = ask("Which folder?", b);
     await wait();
     await wait(b);
-    expect(await ask("Another?")).toMatchObject({ ok: false });
     const id = card()!.id;
     expect(await crew.respond(id, "send", "password=hidden")).toBe(false);
     expect(await crew.respond(card(b)!.id, "send", "Fixtures")).toBe(true);
-    expect(await second).toEqual({ ok: true, by: "person", reply: "Fixtures" });
+    expect(await second).toMatchObject({ ok: true, by: "person", reply: "Fixtures" });
     expect(card(a)?.pending).toBe(true);
     expect(await crew.respond(id, "send", "Search")).toBe(true);
-    expect(await first).toEqual({ ok: true, by: "person", reply: "Search" });
+    expect(await first).toEqual({ ok: true, id, by: "person", reply: "Search" });
     expect(await crew.respond(id, "send", "Again")).toBe(false);
     expect(runner).not.toHaveBeenCalled();
     expect(sent).toEqual([]);
@@ -96,27 +95,40 @@ describe("Viby's live CLI channel", () => {
     const saved = fs.readFileSync(path.join(dataRoot, "orchestrator/conversation.json"), "utf8");
     expect(saved).toContain("Search");
     expect(saved).not.toMatch(/"crew"|secret-pty|hidden/);
+    // It runs on in a new conversation, and can still write.
     svc.orchestratorClear();
-    expect(await status("Old conversation")).toMatchObject({ ok: false });
+    expect(await status("Still at it")).toEqual({ ok: true });
   });
 
-  it.each(["claude", "codex"])("uses a fresh %s turn with only this assignment and recent messages, requiring explicit opt-in", async planner => {
-    const { a, b, ask, status, crew, card, link, wait, runner, sent, home } = await crewDesk(planner);
+  it.each(["claude", "codex"])("uses a fresh %s turn about this CLI's own project, requiring explicit opt-in", async planner => {
+    const { svc, a, b, ask, status, crew, card, link, wait, runner, sent, home } = await crewDesk(planner);
     vi.stubEnv("CODEX_HOME", home);
+    const elsewhere = path.join(home, "elsewhere");
+    fs.mkdirSync(elsewhere);
+    const other = svc.addWorkspace(elsewhere).workspaces.at(-1)!.id;
+    const c = (await svc.startEngine({ workspaceId: other, engineId: "argy" })).ptyId;
     link(a, "Check mobile.");
-    link(b, "Other assignment");
-    await status("Unrelated message", b);
+    link(b, "Look after the server.");
+    link(c, "Other assignment");
+    await status("The server runs on port 4000", b);
+    await status("Unrelated message", c);
     await status("Unit tests passed");
     const result = ask("Which view?");
     await wait();
     expect(runner).not.toHaveBeenCalled();
     await crew.respond(card()!.id, "auto");
-    expect(await result).toEqual({ ok: true, by: "viby", reply: "The mobile view." });
+    expect(await result).toMatchObject({ ok: true, by: "viby", reply: "The mobile view." });
     const argv = runner.mock.calls[0][0];
     expect(argv).not.toContain("--custom-option");
-    expect(argv.join(" ")).not.toMatch(/--resume|Unrelated message|Other assignment/);
+    expect(argv.join(" ")).not.toMatch(/--resume|Unrelated message|Other assignment|elsewhere/);
     expect(argv).toEqual(expect.arrayContaining(planner === "claude" ? ["--strict-mcp-config", "--tools", "--no-session-persistence"] : ["--ignore-user-config", "--ephemeral", "shell_tool", "view_image", "hooks", "apps", "plugins", "computer_use", "project_doc_max_bytes=0", 'web_search="disabled"']));
-    expect(JSON.parse(argv.at(-1)!)).toEqual({ assignment: "Check mobile.", recent: ["Status: Unit tests passed"], question: "Which view?" });
+    expect(JSON.parse(argv.at(-1)!)).toMatchObject({
+      question: "Which view?",
+      itsJob: "Check mobile.",
+      recently: ["Status: Unit tests passed"],
+      clis: [{ id: a, reported: "just now: Unit tests passed" }, { id: b, reported: "just now: The server runs on port 4000" }],
+      messages: [{ kind: "question", from: a, to: "viby", text: "Which view?" }],
+    });
     expect(await ask("What else?")).toMatchObject({ ok: true, by: "viby" });
     expect(runner.mock.calls[1][0].at(-1)).toContain("Viby: The mobile view.");
     expect(card(b)?.auto).toBe(false);
@@ -170,8 +182,8 @@ describe("Viby's live CLI channel", () => {
     expect(spawns).toHaveLength(2);
   });
 
-  it("cancels on socket loss and discards late drafts even if a new question is waiting", async () => {
-    const { ask, a, link, wait, crew, card, runner } = await crewDesk();
+  it("keeps a question open when its command goes away, and each draft with its own question", async () => {
+    const { ask, a, link, wait, crew, card, runner, view, sent, svc } = await crewDesk();
     const gone = new AbortController();
     let finish!: (out: ReturnType<typeof output>) => void;
     runner.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
@@ -181,29 +193,49 @@ describe("Viby's live CLI channel", () => {
     const old = card()!.id;
     await crew.respond(old, "draft");
     gone.abort();
-    expect(await first).toMatchObject({ ok: false });
+    expect(await first).toMatchObject({ ok: true, id: old, timedOut: true, note: expect.stringContaining("stays open") });
     const second = ask("New question?");
-    await wait();
+    await until(() => card()?.id !== old);
+    const cards = () => new Map(view().turns.flatMap(turn => (turn.note?.crew ? [[turn.note.crew.id, turn.note.crew]] : [])));
     finish(output("Old answer"));
-    expect(await crew.respond(old, "send", "Too late")).toBe(false);
+    await until(() => !!cards().get(old)?.draft);
     expect(card()?.draft).toBeUndefined();
     await crew.respond(card()!.id, "dismiss");
     expect(await second).toMatchObject({ ok: false });
+    // Nobody waits for this one any more, so the answer goes in as a message.
+    expect(await crew.respond(old, "send", "The mobile one")).toBe(true);
+    await svc.pumpMessages();
+    await until(() => sent.length > 0);
+    expect(sent.at(-1)?.text.replace(/m\w+ from/, "ID from")).toBe(`[Answer ID from the person to your message ${old}, sent through VibeForge]\nYou asked: "Old question?"\nThe mobile one`);
   });
 
-  it.each(["lock", "stop", "off", "policy", "exit", "thread", "token"])("revokes a waiting question on %s", async reason => {
+  it.each(["lock", "thread"])("keeps a question open on %s, without the automatic answers", async reason => {
+    const { svc, link, ask, wait, crew, card } = await crewDesk();
+    svc.orchestrator.runner = () => new Promise(() => undefined);
+    link();
+    const result = ask("Still here?");
+    await wait();
+    const id = card()!.id;
+    await crew.respond(id, "auto");
+    expect(card()).toMatchObject({ auto: true, drafting: true });
+    if (reason === "lock") crew.setLocked(true);
+    else svc.orchestratorClear();
+    expect(card()).toMatchObject({ id, pending: true, auto: false, drafting: false });
+    expect(await crew.respond(id, "send", "In time")).toBe(true);
+    expect(await result).toMatchObject({ ok: true, reply: "In time" });
+  });
+
+  it.each(["stop", "off", "policy", "exit", "token"])("closes a waiting question on %s", async reason => {
     const { svc, a, link, ask, wait, crew, card, exit } = await crewDesk();
     link();
     const result = ask("Still here?");
     await wait();
     const id = card()!.id;
     switch (reason) {
-      case "lock": crew.setLocked(true); break;
       case "stop": svc.stopTalk(a); break;
       case "off": svc.saveSettings({ agentTalk: { ...svc.store.readSettings().agentTalk, on: false } }); break;
       case "policy": svc.saveSettings({ security: { controlSocketPolicy: "voice-only" } }); break;
       case "exit": await exit(a); break;
-      case "thread": svc.orchestratorClear(); break;
       case "token": svc.ptyTokens.set(a, "replacement"); crew.recheck(a); break;
     }
     expect(await crew.respond(id, "send", "Too late")).toBe(false);
@@ -263,21 +295,25 @@ describe("Viby's live CLI channel", () => {
     expect(runner).not.toHaveBeenCalled();
   });
 
-  it("expires a question and limits updates between real human inputs", async () => {
-    const { svc, a, link, crew, card, status } = await crewDesk();
-    svc.saveSettings({ agentTalk: { ...svc.store.readSettings().agentTalk, maxMessages: 1 } });
+  it("keeps a question open after the wait, and lets no more than the newest updates pile up", async () => {
+    const { svc, a, link, crew, card, status, view } = await crewDesk();
+    svc.saveSettings({ agentTalk: { ...svc.store.readSettings().agentTalk, maxMessages: 2 } });
     link();
     vi.useFakeTimers();
     try {
       const result = crew.receive(a, "ask", "Are you there?", 1, new AbortController().signal);
       await vi.advanceTimersByTimeAsync(1001);
-      expect(await result).toMatchObject({ ok: false, error: expect.stringMatching(/timed out/i) });
-      expect(card()?.pending).toBe(false);
+      expect(await result).toMatchObject({ ok: true, timedOut: true, id: card()?.id });
+      expect(card()?.pending).toBe(true);
     } finally {
       vi.useRealTimers();
     }
-    expect(await status("Over limit")).toMatchObject({ ok: false });
+    const reports = () => view().turns.flatMap(turn => (turn.note?.kind === "status" ? [turn.note.reply] : []));
+    for (const text of ["One", "Two", "Three", "Four"]) expect(await status(text)).toEqual({ ok: true });
+    expect(reports()).toEqual(["One", "Four"]);
     svc.onHumanInput(a, "ok\r");
-    expect(await status("New update")).toEqual({ ok: true });
+    expect(await status("Five")).toEqual({ ok: true });
+    expect(reports()).toEqual(["One", "Four", "Five"]);
+    expect(card()?.pending).toBe(false);
   });
 });

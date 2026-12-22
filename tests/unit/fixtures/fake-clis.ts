@@ -224,7 +224,7 @@ export function fakeClis(opts: WorldOptions = {}) {
   const spawnIn = host.spawn.bind(host);
   host.spawn = async (request) => {
     // As the real ids, none comes back in the world after a restart.
-    const spawned = { ...(await spawnIn(request)), ptyId: `pty-${++spawns}` };
+    const spawned = { ...(await spawnIn(request)), ptyId: `pty-${++spawns}`, ptyToken: `token-${spawns}` };
     const kind = KINDS.find((id) => id === path.basename(request.argv[0]));
     if (kind) open(spawned.ptyId, kind, request.cwd, request.argv.slice(1));
     return spawned;

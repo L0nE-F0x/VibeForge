@@ -957,7 +957,11 @@ button.viby-chip:disabled {
 }
 .orch-crew input { width: 100%; min-width: 0; }
 .orch-crew .crew-answer { color: var(--accent); }
-.orch-crew .crew-hint { font-size: var(--fs-xs); flex: 1 1 200px; }
+.orch-crew .crew-hint { font-size: var(--fs-xs); }
+.orch-crew .viby-chips .crew-hint { flex: 1 1 200px; }
+/* What the person has to decide, in Viby's words: apart from what the CLI asked. */
+.orch-crew .crew-passed { gap: 2px; padding: 7px 10px; background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.orch-crew .crew-passed .crew-hint { color: var(--accent); }
 .orch-crew .viby-chip[aria-pressed="true"] { color: var(--accent); border-color: currentColor; }
 
 .viby-chip.running-pill {

@@ -1150,6 +1150,46 @@ describe("pairing, and requests still arriving when something changes (audit L-1
     }
   });
 
+  it("takes a reply to a CLI's question only while the phone may act, and writes down that it did, not its words", async () => {
+    const token = newCompanionToken();
+    let paused = false;
+    let readOnly = false;
+    const audit: Array<{ action: string; outcome: string }> = [];
+    const taken: string[][] = [];
+    const server = await startCompanionHttp({
+      port: 0,
+      token,
+      root: tempDir(),
+      icon: null,
+      paused: () => paused,
+      readOnly: () => readOnly,
+      onAudit: (event) => audit.push(event),
+      actions: actions({ orchestrator: { answer: async (...args) => void taken.push(args), dismiss: async (...args) => void taken.push(args) } as CompanionActions["orchestrator"] }),
+    });
+    const headers = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
+    const body = JSON.stringify({ questionId: "q1", text: "Use the test port." });
+    const half = Math.floor(body.length / 2);
+    const press = async (action: "answer" | "dismiss", between: () => void = () => undefined) => (await slowPost(server.port, `/api/orchestrator/${action}`, headers, body.slice(0, half), body.slice(half), between)).status;
+    try {
+      expect(await press("answer")).toBe(200);
+      expect(await press("dismiss")).toBe(200);
+      for (const action of ["answer", "dismiss"] as const) {
+        // Changed while the reply was still arriving, and before it was sent.
+        expect(await press(action, () => (readOnly = true))).toBe(403);
+        expect(await press(action)).toBe(403);
+        readOnly = false;
+        expect(await press(action, () => (paused = true))).toBe(423);
+        expect(await press(action)).toBe(423);
+        paused = false;
+      }
+      expect(taken).toEqual([["q1", "Use the test port."], ["q1"]]);
+      expect(audit.filter((event) => event.outcome === "ok").map((event) => event.action)).toEqual(["orchestrator.answer", "orchestrator.dismiss"]);
+      expect(JSON.stringify(audit)).not.toContain("test port");
+    } finally {
+      await server.close();
+    }
+  });
+
   it("tells the person each time a device pairs, and names the oldest one signed out at 20", async () => {
     const port = await freePort();
     const token = newCompanionToken();

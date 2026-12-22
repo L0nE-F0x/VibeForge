@@ -149,6 +149,16 @@ describe("the vibeforge launcher", () => {
     expect(requests).toHaveLength(1);
   });
 
+  it("says that a question to Viby stays open once its wait is over, and isn't a failure to ask again", async () => {
+    answers = { viby: { ok: true, id: "m4f2a91", timedOut: true, note: "Your question stays open, and the answer comes to you as a message." } };
+    const result = await launch(["viby", "ask", "What next?"]);
+    expect(result).toMatchObject({ code: 3, stdout: "Viby has your question (m4f2a91). Your question stays open, and the answer comes to you as a message.\n", stderr: "" });
+    answers = { viby: { ok: true, id: "m4f2a91", by: "person", reply: "The empty list." } };
+    await expect(launch(["viby", "ask", "What next?"])).resolves.toMatchObject({ code: 0, stdout: "Reply from the person in Viby\nThe empty list.\n" });
+    answers = { viby: { ok: true } };
+    await expect(launch(["viby", "status", "Tests passed."])).resolves.toMatchObject({ code: 0, stdout: "Status posted to Viby.\n" });
+  });
+
   it("takes --wait, --title and --timeout after the message too: flags go anywhere", async () => {
     requests.length = 0;
     await launch(["tell", "codex", "Is this regex safe?", "--wait"]);

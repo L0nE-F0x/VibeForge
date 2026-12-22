@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { CUT_OFF, HELD, Inbox, inboxFile } from "../../src/core/service/messages-inbox.js";
-import type { ServiceCore } from "../../src/core/service/core.js";
+import { ServiceCore } from "../../src/core/service/core.js";
 import { cliIn } from "../../src/core/checkout.js";
 import { isSame, type InboxMessage, type Party } from "../../src/shared/inbox.js";
 import type { LiveSession } from "../../src/core/types.js";
@@ -25,6 +25,7 @@ function world(dataRoot = tempDir()) {
     now: () => new Date(at),
     options: { dataRoot, host: { logWarn: (text: string) => warned.push(text) } },
     store: { getRun: (id: string) => runs.get(id) ?? null, readSettings: () => ({ security: { secretScrubbing: scrub } }) },
+    sessionRuns: ServiceCore.prototype.sessionRuns,
   } as unknown as ServiceCore;
   /** A CLI starts in a terminal, picking up the run it continues when there is one. */
   const start = (ptyId: string, runId: string | null, continuedFrom: string | null = null) => {

@@ -258,6 +258,25 @@ describe("messages between CLIs", () => {
   });
 });
 
+describe("a CLI's question that waits for the person", () => {
+  it("is a notification that opens Viby, when notifications are on", () => {
+    const { ctx } = setUp();
+    let on = true;
+    Object.assign(ctx.service!, { getSettings: () => ({ notify: on }) });
+    Object.assign(ctx, { words: { say: (key: string, vars: Record<string, string>) => `${key} ${vars.engine} ${vars.workspace}` } });
+    const notify = vi.fn();
+    const host = deskHost(ctx, notify, {});
+    const question = { engine: "Codex", workspace: "shop", text: "May the old search go?" };
+    host.asked?.(question);
+    expect(notify).toHaveBeenLastCalledWith({ title: "orch.crew.question Codex shop", body: "May the old search go?", route: { view: "orchestrator" } });
+    host.asked?.({ ...question, passed: "Deleting it is yours to decide." });
+    expect(notify).toHaveBeenLastCalledWith(expect.objectContaining({ body: "May the old search go?\nDeleting it is yours to decide." }));
+    on = false;
+    host.asked?.(question);
+    expect(notify).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe("Viby checking for updates", () => {
   it("says what the check found, and fails when it couldn't check", async () => {
     const { ctx } = setUp();

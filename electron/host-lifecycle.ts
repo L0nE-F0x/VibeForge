@@ -97,6 +97,10 @@ export function deskHost(
       }
       return `${said.head}\n\n${said.asked}`;
     },
+    asked: ({ engine, workspace, text, passed }) => {
+      if (!ctx.service?.getSettings().notify) return;
+      notify({ title: words.say("orch.crew.question", { engine, workspace }), body: passed ? `${text}\n${passed}` : text, route: { view: "orchestrator" } });
+    },
     finished: (run) => send("run-finished", run),
     snapshotGit: (cwd, startHead) => snapshotGit(cwd, 5000, startHead),
     gitHead: (cwd) => gitHead(cwd),
