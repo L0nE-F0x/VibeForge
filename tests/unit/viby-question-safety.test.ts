@@ -55,6 +55,11 @@ async function ask(w: World, from: Opened, text: string): Promise<string> {
 async function says(w: World, words: string): Promise<void> {
   await w.ctx.svc.orchestratorAsk(words);
   await w.pass(15 * SECOND);
+  // A slow machine may still be at its plan.
+  await vi.waitFor(async () => {
+    await w.pass(SECOND);
+    expect(planned(w)?.plan).not.toBe("running");
+  }, 5000);
 }
 
 /** These files, and these folders for them. */
