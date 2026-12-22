@@ -385,7 +385,7 @@ export class WatchHands implements WatchHooks {
 
   // ---------------------------------------------------------------- what is for the person
 
-  asks(step: OrchestratorStep, watch: Watch): ReturnType<WatchHooks["asks"]> {
+  asks(step: OrchestratorStep, watch: Watch, sight: WatchSight): ReturnType<WatchHooks["asks"]> {
     const { copies, core, messages } = this.parts;
     const { target, prompt } = step;
     const copy = () => ({ name: copies.list().find((item) => item.id === target)?.name ?? target });
@@ -398,8 +398,10 @@ export class WatchHands implements WatchHooks {
         if (step.action === "go-on") return { ask: "limit", ...this.partyAbout(message?.from ?? null, watch), detail: this.end(message?.to ?? null, this.names()).name };
         return { ask: "withdraw", ...this.partyAbout(message?.to ?? null, watch), detail: message?.text ?? "" };
       }
-      case "key":
-        return { ask: "press", ...this.about(target, watch), detail: prompt };
+      case "key": {
+        const words = sight.clis.find((cli) => cli.facts.id === target)?.asks?.words;
+        return { ask: "press", ...this.about(target, watch), detail: [words, prompt].filter(Boolean).join(" → ") };
+      }
       case "apply":
         return { ask: "merge", ...copy() };
       case "discard":

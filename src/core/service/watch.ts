@@ -130,7 +130,7 @@ export interface WatchHooks {
   /** Takes back what Viby wrote to its CLIs and hasn't gone in yet. Not an answer: one of them waits for that. */
   takeBack: (watch: Watch) => Carried[];
   /** A step the watch doesn't allow, as something for the person to decide. */
-  asks: (step: OrchestratorStep, watch: Watch) => Pick<WatchEntry, "name" | "runId" | "detail"> & { ask: WatchAsk };
+  asks: (step: OrchestratorStep, watch: Watch, sight: WatchSight) => Pick<WatchEntry, "name" | "runId" | "detail"> & { ask: WatchAsk };
   /** Something waits for the person. */
   wants: (entry: WatchEntry, watch: Watch) => void;
   /** It is over. Called again after a crash right at the end, so the same watch must not be reported twice. */
@@ -572,7 +572,7 @@ export class WatchDesk {
     if (!verdict.ok) {
       // What it would answer is with the question, for the person to send or not.
       seenTo(keys);
-      const asked = this.hooks.asks(step, desk);
+      const asked = this.hooks.asks(step, desk, sight);
       this.want({ at, ...asked, key: keys.find((known) => desk.known.includes(known)) ?? `step:${step.kind}:${step.target}:${asked.detail}` });
       return;
     }
@@ -589,7 +589,7 @@ export class WatchDesk {
       if (started) desk.watched.push(started);
       for (const cli of desk.watched) if (cli.ptyId && ended.includes(cli.ptyId)) Object.assign(cli, { ptyId: null, closed: true });
     } catch (error) {
-      this.add({ at, what: "problem", ...this.hooks.asks(step, desk), why: error instanceof Error ? error.message : String(error) }, desk);
+      this.add({ at, what: "problem", ...this.hooks.asks(step, desk, sight), why: error instanceof Error ? error.message : String(error) }, desk);
     }
     this.save();
   }

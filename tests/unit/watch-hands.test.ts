@@ -185,7 +185,10 @@ describe("with the leave to answer prompts", () => {
       await hours(w, 45 * SECOND);
       if (allowed.length === 1) {
         expect(pressed(one)).toEqual([]);
-        expect(needs(w)).toEqual([expect.stringMatching(/^press \| Claude Code/)]);
+        // The person has to see what it is that Viby would say yes to.
+        expect(needs(w)).toEqual([expect.stringMatching(/^press \| Claude Code .+ \| Bash command · .+ · Do you want to proceed\? → /)]);
+        expect(needs(w)[0]).toContain(`· ${command} ·`);
+        expect(needs(w)[0].endsWith(`→ ${prompt}`)).toBe(true);
       } else {
         expect(pressed(one)).toEqual(["Yes"]);
         expect(needs(w)).toEqual([]);
