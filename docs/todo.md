@@ -8,7 +8,8 @@ The plan is in [viby-orchestration.md](viby-orchestration.md). Parts 1 and 2 shi
 
 - [x] Questions to Viby that stay open until they are answered, also over a restart (unreleased).
 - [x] Who waits on whom, in Viby's live state, `vibeforge who` and on the pane (unreleased).
-- [ ] Viby on watch, and Viby's own controls for all of this.
+- [x] Viby on watch, from the window and the phone page (unreleased).
+- [ ] Viby's own controls for all of this: start, change or stop a watch by asking, message several CLIs at once, change or take back a waiting message.
 - [ ] Messages during a turn for Copilot CLI, OpenCode, Kimi Code and Grok Build, once tried.
 
 ## Shipped in 4.3.0

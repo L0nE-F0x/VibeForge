@@ -257,6 +257,7 @@ What else it can do:
   <img src="site/assets/viby-sequence.webp" width="727" alt="Viby waiting for Go to focus Notes, press Control F and type April. The card also offers Edit and Cancel.">
 
 - **While a CLI works.** [Answer a running CLI](#answer-a-running-cli) in Viby, or let Viby answer that CLI’s questions.
+- **While you're away.** [Keep watch](#keep-watch) has Viby look after the CLIs you pick until a time you choose.
 - **It hears back.** When a CLI it started finishes a turn after real work, or closes by itself, a line in the conversation says so, with what changed, **Open in Code** and **Review**. Asking *"how's it going?"* gets an answer from what each one was asked, where it works and what is waiting for review.
 
 Planning runs at low effort unless you pick another (and Claude Code without your MCP servers), so answers come back sooner. With Claude Code planning, Viby keeps it running between messages, so a message sent within two minutes of the last doesn't wait for it to start again, and on a call the next sentence is made ready while the one before is spoken. A name speech-to-text got slightly wrong (*"Grock"*, *"Cloud Code"*, *"Star Leger"*) still finds the CLI, workspace or agent you meant; when two could fit, Viby asks. When a CLI ends a step on a question (trust this folder?), a later step that waits for it waits for the answer too, and a planner answer that comes back garbled gets one quiet retry before Viby says it couldn't read it. Picking another model keeps the effort if that model takes it, and an Antigravity model that names its own level plans at that level. If the planner's saved session is gone, or you switch to another planner, Viby starts a new session and tells it what was said last.
@@ -405,6 +406,18 @@ Underneath it is [Syncthing](https://syncthing.net), which VibeForge carries, un
 - **Strict Offline.** One switch stops everything VibeForge itself sends over the network: update checks, the GitHub graph and plan limits, model and voice downloads, Sync, Viby's web access, Apply's look at the upstream branch, and browser-pane or Local AI addresses that aren't on this computer (Viby's own planning there included). The phone page stops listening altogether, so Remote screen and phone calls end until Strict Offline is off, and Settings → Phone & remote says so. The coding CLIs you run still reach their own services, the one Viby plans with among them.
 - **The system keyring.** Where a keyring is running and unlocked (GNOME Keyring or KWallet; on Hyprland, Sway and other desktops Chromium doesn't know, VibeForge asks for it itself), the phone's pairing secret and the API key for Viby's web search service are sealed with it through Electron's `safeStorage`; without one they stay in a file only you can read, and Settings says which it is.
 
+### Keep watch
+
+Going to bed, or out for the afternoon? Choose **Keep watch** at the top of Viby, say what should get done, tick the CLIs, and pick until when: up to 48 hours. Viby then looks after them.
+
+- **What wakes it.** A CLI ends its turn, asks something, seems stuck, closes or waits in a circle with others, a message waits too long, or a plan limit gets close. Things that happen together wake it once. Every half hour it also looks whether anything changed. Looking calls no model; only waking does, at most 10 times an hour.
+- **What it does by itself.** It looks at those CLIs and their projects, writes to them and answers their questions. You can allow more for this one watch: answering approval prompts (a yes for that one time, never for good, and never for trusting a folder), merging finished copies, having CLIs push and deploy, throwing work away, and starting more CLIs. VibeForge checks every step against that, whatever Viby's approval mode says.
+- **What waits for you.** Everything else. The strip in Viby lists it, with a way to the terminal, card or copy, and you get a notification. **Change** alters the goal, the time, the CLIs or what is allowed.
+- **How it ends.** At the time you picked, when every CLI has closed, or with **Stop**, which also cuts off a call that is running. Then a report in the conversation says what waits for you, what Viby did and what happened. **Emergency Lockdown** ends a watch too.
+- **Over a restart.** The watch is saved. After a restart its CLIs are opened again and Viby tells them to go on. The report says how long nobody was looking.
+
+**Settings → Viby → On watch** picks the CLI, model and effort that think on a watch, and how often it may be woken. What Viby is told, such as the CLIs' last answers, goes to that CLI's provider, without what looks like a secret. Your phone shows the watch and has **Stop**, and starting one is for the desktop.
+
 ## Your files
 
 ```
@@ -427,6 +440,8 @@ Underneath it is [Syncthing](https://syncthing.net), which VibeForge carries, un
   runs/<stamp>_<slug>/          meta.json, preamble.md, terminal.ansi, transcript.txt, scrollback.txt, git.txt, diff.patch
                                 (the last two gzipped once the run has ended; Settings → Storage says how long runs are kept)
   worktrees/<name>/             separate copies for tasks, routines and Viby's CLIs, until Apply or Discard
+  inbox.json                    messages between CLIs that wait, and questions to Viby, until a day after they are settled
+  watch.json                    the watch that is on, with its log, until it ends
   cut-off.json                  the CLIs VibeForge's last close cut off, until each is continued or let go
   routine-state.json            when each routine last ran or missed a slot, and the copy its run works in
   run-snapshots.json            the repositories that hold run snapshots, so they can be tidied
