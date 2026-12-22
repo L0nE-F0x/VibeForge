@@ -10,7 +10,9 @@
   display: flex;
   align-items: center;
   gap: 12px;
-  max-width: min(760px, calc(100vw - 32px));
+  /* Its own width: placed from the middle, it would otherwise get only the right half of the window. */
+  width: max-content;
+  max-width: min(1040px, calc(100vw - 32px));
   padding: 8px 8px 8px 14px;
   background: var(--bg-raised);
   border: 1px solid var(--sel-line);
@@ -30,7 +32,11 @@
 
 .listening-text {
   display: flex;
+  gap: 6px;
+  /* Where the words go matters more than how to stop: the hint after it gives way first. */
+  flex: none;
   min-width: 0;
+  max-width: min(480px, 45vw);
   white-space: nowrap;
 }
 
@@ -40,6 +46,9 @@
 }
 
 .listening-keys {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: var(--fs-xs);
   white-space: nowrap;
 }
@@ -136,6 +145,8 @@
 }
 
 .listening.call .listening-text {
+  flex: 0 1 auto;
+  max-width: none;
   gap: 7px;
 }
 

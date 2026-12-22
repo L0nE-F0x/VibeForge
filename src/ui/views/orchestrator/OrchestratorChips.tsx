@@ -28,6 +28,7 @@ import {
 import { createContext, memo, useContext, useState } from "react";
 import type { Engine, LiveSession, MaestroCopy, MaestroNote, OrchestratorCheck, OrchestratorStep, OrchestratorTurn, Workspace } from "../../../shared/api.js";
 import { detectWaitingPrompt, isFreeWaitingPrompt, keySequenceFor } from "../../../shared/orchestrator.js";
+import { capitalized } from "../../../shared/text.js";
 import { call } from "../../api.js";
 import { VibySprite } from "../../components/Pixel.js";
 import { tipProps } from "../../components/Tooltip.js";
@@ -469,7 +470,7 @@ const StepChip = memo(function StepChip({ step, lookups }: { step: OrchestratorS
       <>
         <span className="viby-chip settled reminder-chip">
           <BellRing size={11} />
-          <span className="truncate">{[gone ? t(otherStepKey(step)) : "", step.prompt || step.asked, times].filter(Boolean).join(" · ")}</span>
+          <span className="truncate">{[gone ? t(otherStepKey(step)) : "", gone ? step.prompt || step.asked : capitalized(step.prompt || step.asked || "", t.language), times].filter(Boolean).join(" · ")}</span>
         </span>
         {step.undo && (
           <button type="button" className="viby-chip" onClick={() => void undo()}>

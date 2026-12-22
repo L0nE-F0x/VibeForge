@@ -5,7 +5,7 @@ import { formatRambleForViby } from "../../../shared/rambles.js";
 import { call, useRambles, useWorkspaces } from "../../api.js";
 import { tipProps } from "../../components/Tooltip.js";
 import { Button, Input, Sheet } from "../../components/ui.js";
-import { seedDraft } from "../../drafts.js";
+import { addToDraft } from "../../drafts.js";
 import { useT } from "../../i18n/index.js";
 import { useShownText } from "../../privacy.js";
 import { useAction, useDeleted, useToast } from "../../state.js";
@@ -28,7 +28,7 @@ export function RambleInboxButton({ count, onOpen }: { count: number; onOpen: ()
 }
 
 /** Slide-over sheet displaying distilled RambleVibes prompts waiting for review, edit, send, or delete. */
-export function RambleInboxSheet({ onClose }: { onClose: () => void }) {
+export function RambleInboxSheet({ onClose, onLoad }: { onClose: () => void; /** Its words went into the message box: show that. */ onLoad?: () => void }) {
   const t = useT();
   const { push, fail } = useToast();
   const deletedToast = useDeleted();
@@ -201,7 +201,8 @@ export function RambleInboxSheet({ onClose }: { onClose: () => void }) {
                           size="sm"
                           variant="ghost"
                           onClick={() => {
-                            seedDraft("orchestrator", formatRambleForViby(item));
+                            addToDraft("orchestrator", formatRambleForViby(item));
+                            onLoad?.();
                             onClose();
                           }}
                         >

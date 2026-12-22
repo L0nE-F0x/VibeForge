@@ -154,6 +154,11 @@ export function dayKey(iso: string): string {
   return `${date.getFullYear()}-${month}-${day}`;
 }
 
+/** Text as a line of its own starts it: the first letter a capital, the rest as it is. */
+export function capitalized(text: string, language?: string): string {
+  return text.charAt(0).toLocaleUpperCase(language) + text.slice(1);
+}
+
 /**
  * A heading for a day in a list: "Today", "Yesterday", the weekday within the last week, then
  * a date (with the year once it isn't this year). Worded by `Intl` in the given language.
@@ -166,9 +171,8 @@ export function dayHeading(iso: string, language: string, now = Date.now()): str
     return copy.getTime();
   };
   const back = Math.round((start(now) - start(date)) / 86_400_000);
-  const upper = (text: string) => text.charAt(0).toLocaleUpperCase(language) + text.slice(1);
-  if (back >= 0 && back < 2) return upper(new Intl.RelativeTimeFormat(language, { numeric: "auto" }).format(-back, "day"));
-  if (back > 0 && back < 7) return upper(date.toLocaleDateString(language, { weekday: "long" }));
+  if (back >= 0 && back < 2) return capitalized(new Intl.RelativeTimeFormat(language, { numeric: "auto" }).format(-back, "day"), language);
+  if (back > 0 && back < 7) return capitalized(date.toLocaleDateString(language, { weekday: "long" }), language);
   const sameYear = date.getFullYear() === new Date(now).getFullYear();
   return date.toLocaleDateString(language, { day: "numeric", month: "short", ...(sameYear ? {} : { year: "numeric" }) });
 }

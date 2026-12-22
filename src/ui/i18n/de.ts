@@ -1080,7 +1080,7 @@ export const de: Catalog = {
   "settings.quotaAlertsHint": "Einmal pro Stufe und Zeitfenster, bis es zurückgesetzt wird. Lass es aus, wenn dir Omarchys Nutzungs-Widget das schon sagt.",
   "settings.quotaAlertsNeedsNotify": "Schalte zuerst Benachrichtigungen ein.",
   // ---------------------------------------------------------------- mic toggle
-  "voice.clickToStop": "Klicke aufs Mikrofon oder auf Stopp, wenn du fertig bist · `Esc` bricht ab",
+  "voice.clickToStop": "Klicke aufs Mikrofon oder auf Fertig, wenn du fertig bist · `Esc` bricht ab",
   "code.dictate": "Ins fokussierte Terminal diktieren",
   // ---------------------------------------------------------------- shared words, more
   "common.notOnPath": "(nicht im PATH)",

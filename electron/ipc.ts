@@ -557,6 +557,7 @@ function handlers(ctx: MainContext, parts: IpcParts): Handlers {
     "pty.resize": (ptyId, cols, rows) => supervisor.resize(ptyId, cols, rows),
     "pty.snapshot": (ptyId) => supervisor.snapshot(ptyId),
     "pty.kill": (ptyId) => s().killPty(ptyId),
+    "pty.endUnused": (ptyId) => s().endUnusedShell(ptyId),
 
     "dock.show": (bounds, url, workspaceId) => dock.show(bounds, String(url ?? ""), String(workspaceId ?? "")),
     "dock.hide": (workspaceId) => dock.hide(typeof workspaceId === "string" ? workspaceId : undefined),

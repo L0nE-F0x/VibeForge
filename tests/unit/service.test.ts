@@ -938,6 +938,35 @@ describe("taking turns in a folder", () => {
     return { now: () => new Date(at), pass: (ms: number) => (at += ms) };
   };
 
+  it("ends a shell something takes the place of only when nobody used it and nothing runs in it", async () => {
+    let seen: { known: boolean; argv: string[] | null; cwd: string | null } = { known: true, argv: null, cwd: null };
+    const ctx = setup();
+    ctx.host.foreground = async () => seen;
+    const workspaceId = ctx.svc.addWorkspace(ctx.place).workspaces[0].id;
+    const shell = async () => (await ctx.svc.startShell({ workspaceId })).ptyId;
+
+    const unused = await shell();
+    // What a terminal reports by itself (it got the focus) isn't typing.
+    ctx.svc.onHumanInput(unused, "\x1b[I");
+    expect(await ctx.svc.endUnusedShell(unused)).toBe(true);
+    expect(ctx.killed).toEqual([unused]);
+
+    // Typed in from the phone, or by Viby or another CLI, whatever the window knows of it.
+    const byPerson = await shell();
+    ctx.svc.onHumanInput(byPerson, "l");
+    const byCli = await shell();
+    ctx.svc.paneInput(byCli, "ls\r", "cli");
+    const running = await shell();
+    for (const ptyId of [byPerson, byCli]) expect(await ctx.svc.endUnusedShell(ptyId)).toBe(false);
+    seen = { known: true, argv: ["argy"], cwd: ctx.place };
+    expect(await ctx.svc.endUnusedShell(running)).toBe(false);
+    // Nor when it can't be told what runs there.
+    seen = { known: false, argv: null, cwd: null };
+    expect(await ctx.svc.endUnusedShell(running)).toBe(false);
+    expect(ctx.killed).toEqual([unused]);
+    ctx.svc.close();
+  });
+
   it("detects a new repository and a later nested repository before starting a task", async () => {
     const ctx = setup();
     const agent = await agentIn(ctx);

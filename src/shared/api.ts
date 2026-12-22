@@ -1007,6 +1007,8 @@ export interface DeskMethods {
   "pty.resize": (ptyId: string, cols: number, rows: number) => void;
   "pty.snapshot": (ptyId: string) => PtySnapshot;
   "pty.kill": (ptyId: string) => void;
+  /** End a shell nothing was typed in and nothing runs in; false when it goes on. */
+  "pty.endUnused": (ptyId: string) => boolean;
 
   "dock.show": (bounds: DockBounds, url: string, workspaceId: string) => void;
   /** Hides the page. With a workspace id, that workspace stays the one back, forward and reload act on. */
