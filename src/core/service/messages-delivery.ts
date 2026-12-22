@@ -1029,8 +1029,8 @@ export class Delivery {
     const { toPty, entries, kind } = sent;
     const session = this.core.live.get(toPty);
     const look = session ? await this.core.options.host.look?.(toPty).catch(() => null) : null;
-    // An answer of its own says so too, wherever its CLI keeps its log.
-    const answered = entries.some(({ message }) => message.settled?.how === "answer");
+    // An answer of its own says so too, wherever its CLI keeps its log. Viby's or the person's doesn't.
+    const answered = entries.some(({ message }) => this.inbox.get(message.settled?.by)?.from?.ptyId === toPty);
     const there = session ? answered || (await this.hasArrived(sent, session, look)) : false;
     // What its CLI only holds ends with that CLI: noted, so that after a restart its log is asked whether a turn got it.
     const log = session && there ? await this.logged(session, this.findOf(entries).log, sent.began) : undefined;

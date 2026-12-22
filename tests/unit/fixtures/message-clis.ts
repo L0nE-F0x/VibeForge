@@ -56,7 +56,7 @@ export async function finish(w: World, one: Opened): Promise<void> {
 }
 
 /** Nothing shows that the next message arrived there: its log can't be read, and once Enter was pressed its screen doesn't say either. */
-export function unseen(w: World, one: Opened): void {
+export function unseen(w: World, one: Pick<Opened, "pty">): void {
   const { host } = w.ctx;
   const [look, press] = [host.look!.bind(host), host.press!.bind(host)];
   let pressed = false;

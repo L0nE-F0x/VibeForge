@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { personAnswers, saved } from "./fixtures/message-clis.js";
+import { personAnswers, saved, unseen } from "./fixtures/message-clis.js";
 import { got, hang, HOUR, idIn, idOf, KINDS, MINUTE, SECOND, settled, world, type MessageWorld, type Terminal } from "./fixtures/message-world.js";
 import { started, tempDir } from "./fixtures/service-harness.js";
 
@@ -776,6 +776,24 @@ describe("a question", () => {
     await pass(MINUTE);
     await finish(asker);
     expect(asker.cli.received.map((item) => item.text)).toEqual([expect.stringContaining("4000.")]);
+  });
+
+  it("that the person answers proves nothing about another one in the same paste: whoever asked that hears that nothing shows it arrived", async () => {
+    const w = await world("codex", { steps: 12 });
+    const { pass, asker, cli, busy, between } = w;
+    const other = await w.add("claude");
+    await busy();
+    cli.cli.show("approval");
+    await pass(2 * SECOND);
+    void between(asker, cli, "Which port does the shop use?");
+    void between(other, cli, "Which database does the shop use?");
+    await pass(3 * SECOND);
+    unseen(w, cli);
+    cli.cli.show(null);
+    await pass(3 * SECOND);
+    await personAnswers(w, saved(w)[0].id, "4000.");
+    await pass(30 * SECOND);
+    expect(last(other)).toContain("It was typed into Codex, but nothing shows that it arrived.");
   });
 
   it("whose asker has closed isn't put to anybody", async () => {
