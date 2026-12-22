@@ -81,6 +81,8 @@ export interface Sent {
 
 /** One turn of a CLI that takes messages in the middle of one: Claude Code, Codex and Antigravity. */
 interface LogTurn {
+  /** When its first row was written. */
+  began: number;
   /** The message that opened it, then those it took on its way. None when the CLI began it by itself, or before the rows that were read. */
   took: Sent[];
   /** What the CLI wrote in it so far, with the message each piece is from. */
@@ -89,8 +91,8 @@ interface LogTurn {
   reply: string | null;
 }
 
-function begin(turns: LogTurn[]): LogTurn {
-  const turn: LogTurn = { took: [], said: [], reply: null };
+function begin(turns: LogTurn[], began: number): LogTurn {
+  const turn: LogTurn = { began, took: [], said: [], reply: null };
   turns.push(turn);
   return turn;
 }
@@ -198,14 +200,14 @@ function claudeTurns(log: LogInput): LogTurn[] {
     if (text !== null) {
       const at = time(row);
       const before: number = open?.took.at(-1)?.at ?? Number.NaN;
-      if (!open || open.reply !== null || (row.type === "user" && !(at - before <= TOGETHER_MS))) open = begin(turns);
+      if (!open || open.reply !== null || (row.type === "user" && !(at - before <= TOGETHER_MS))) open = begin(turns, at);
       open.took.push({ at, text });
     } else if (claudeEnds(row)) {
       open = null;
     } else if (row.type === "assistant") {
       const message = row.message as { stop_reason?: unknown; id?: unknown } | undefined;
       // Another message after the answer, with no prompt in between, is a turn of Claude Code's own.
-      if (!open || (open.reply !== null && message?.id !== answer)) open = begin(turns);
+      if (!open || (open.reply !== null && message?.id !== answer)) open = begin(turns, time(row));
       const words = textBlocks(row).join("\n\n");
       if (words) open.said.push({ id: message?.id, text: words });
       if (message?.stop_reason !== "end_turn") continue;
@@ -272,11 +274,11 @@ function codexTurns(log: LogInput): LogTurn[] {
     const event = codexEvent(row);
     const sent = codexMessage(event, "user");
     const said = codexMessage(event, "agent");
-    if (event?.type === "task_started") open = begin(turns);
+    if (event?.type === "task_started") open = begin(turns, time(row));
     else if (event?.type === "turn_aborted") open = null;
     else if (sent || said || event?.type === "task_complete") {
       // Its start isn't always among the rows: an older log may lack it, and a long turn's is far back.
-      open ??= begin(turns);
+      open ??= begin(turns, time(row));
       if (sent) open.took.push({ at: time(row), text: sent.text });
       if (said && said.phase !== "commentary") open.said.push({ text: said.text });
       if (event?.type !== "task_complete") continue;
@@ -350,7 +352,7 @@ function agyTurns(log: LogInput): LogTurn[] {
     if (text !== null) {
       const at = agyTime(row);
       if (!open || stopped || at > until + AGY_SECOND) {
-        open = begin(turns);
+        open = begin(turns, at);
         stopped = false;
         until = at;
       }
@@ -359,7 +361,7 @@ function agyTurns(log: LogInput): LogTurn[] {
       // Stopped by a person, unless the model goes on after it.
       stopped = true;
     } else if (row.type === "PLANNER_RESPONSE") {
-      open ??= begin(turns);
+      open ??= begin(turns, agyTime(row));
       stopped = false;
       if (agyCalls(row)) {
         until = Number.POSITIVE_INFINITY;
@@ -682,11 +684,11 @@ export function answerTo(kind: ReplyLog, log: LogInput, events: LogInput, since:
 /**
  * The answer of the last turn that has finished in one CLI's log (`events` is Grok Build's second
  * file), looking at the `back` newest prompts. With `at` it is the turn that was under way then,
- * whatever came after it: null when that one was stopped, or still goes on.
+ * also one the CLI began by itself, whatever came after it: null when that one was stopped, or still goes on.
  */
 export function lastReplyIn(kind: ReplyLog, log: LogInput, events: LogInput = "", words = "", back = 2, at?: number): string | null {
   const turns = turnsIn(kind, log);
-  if (turns && at !== undefined) return turns.findLast(({ took }) => took.length > 0 && took[0].at <= at)?.reply?.trim() || null;
+  if (turns && at !== undefined) return turns.findLast(({ took, began }) => (took[0]?.at ?? began) <= at)?.reply?.trim() || null;
   if (turns) return newestReply(turns, words, back);
   const starts = promptTimes(kind, kind === "grok" ? events : log);
   if (at !== undefined) {

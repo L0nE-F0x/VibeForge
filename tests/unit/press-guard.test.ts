@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PressGuard } from "../../src/ui/press-guard.js";
 
-describe("presses in a list whose rows leave by themselves", () => {
+describe("presses in a list whose rows come and go by themselves", () => {
   beforeEach(() => {
     vi.useFakeTimers();
   });
@@ -71,11 +71,24 @@ describe("presses in a list whose rows leave by themselves", () => {
       row.isConnected = true;
       const guard = opened(row, next);
       row.isConnected = false;
-      guard.look([next]);
+      guard.look([next, last]);
       expect(press(guard)).toBe(false);
       vi.advanceTimersByTime(399);
-      // Drawn again meanwhile, with one more at the end: that moves nothing.
+      // Drawn again meanwhile, with nothing new in it.
       guard.look([next, last]);
+      expect(press(guard)).toBe(false);
+      vi.advanceTimersByTime(1);
+      expect(press(guard)).toBe(true);
+    }
+  });
+
+  it("don't count in the moment after something has come: a list that opened upwards has it where the last one was", () => {
+    const [row, next] = [part(), part()];
+    for (const press of WAYS) {
+      const guard = opened(row);
+      guard.look([row, next]);
+      expect(press(guard)).toBe(false);
+      vi.advanceTimersByTime(399);
       expect(press(guard)).toBe(false);
       vi.advanceTimersByTime(1);
       expect(press(guard)).toBe(true);

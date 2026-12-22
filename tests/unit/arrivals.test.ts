@@ -157,9 +157,9 @@ describe("the turn that took a message", () => {
   it("finds the answer of the turn that was under way at a moment, whatever came after it", () => {
     const answers = (seconds: number) => [CLAUDE, CODEX, AGY].map((log, index) => lastReplyIn((["claude", "codex", "agy"] as const)[index], log, "", "", 2, at(seconds)));
     expect(answers(30)).toEqual([DONE, DONE, DONE]);
-    // By then Antigravity was stopped, and later Codex too: another turn's answer isn't taken instead.
+    // By then Antigravity was stopped, and later Codex too: another turn's answer isn't taken instead. Claude Code had begun a turn by itself.
     expect(answers(100)).toEqual(["STARTED", "STARTED", null]);
-    expect(answers(200)).toEqual(["STARTED", null, null]);
+    expect(answers(200)).toEqual(["OVER", null, null]);
     expect(lastReplyIn("codex", CODEX, "", "", 2, at(-60))).toBeNull();
     // Logs that say less than where a turn begins and ends.
     const old = (seconds: number) => lastReplyIn("codex", OLDEST, "", "", 2, at(seconds));

@@ -365,12 +365,29 @@ describe("after a restart", () => {
     expect(texts(a2)).toEqual([expect.stringContaining("Codex closed before the message went in.")]);
   });
 
+  it("one that has waited for more than a week goes in all the same, once its CLI is continued", async () => {
+    const w = fakeClis();
+    const [a, b] = [await open(w, "claude"), await open(w, "codex", { steps: 9 })];
+    await blocked(w, b);
+    await tell(w, a, b, "Which port do you use?");
+    w.clock.pass(8 * DAY);
+    await w.pass(SECOND);
+    const again = await w.restart();
+    await again.ctx.svc.pumpMessages();
+    const [a2, b2] = [await reopen(again, a, "claude"), await reopen(again, b, "codex")];
+    await again.pass(MINUTE);
+    expect(texts(b2)).toEqual([expect.stringContaining("Which port do you use?")]);
+    expect(texts(a2)).not.toContainEqual(expect.stringContaining("Codex closed"));
+  });
+
   it("the asker hears so too when it was away for that week itself", async () => {
     const w = fakeClis();
     const [a, b] = [await open(w, "claude"), await open(w, "codex", { steps: 9 })];
     await blocked(w, b);
     const asked = await tell(w, a, b, "Which port do you use?");
-    const again = await w.restart(8 * DAY);
+    const again = await w.restart();
+    again.clock.pass(8 * DAY);
+    await again.ctx.svc.pumpMessages();
     const [a2, b2] = [await reopen(again, a, "claude"), await reopen(again, b, "codex")];
     await again.pass(MINUTE);
     expect(texts(b2)).toEqual([]);

@@ -126,6 +126,8 @@ interface Waiter extends WaitSpec {
   askerCli: string | null;
   /** The CLI that was asked: another one that has started in its terminal since won't answer. */
   askedCli: string | null;
+  /** Its session as it last was, for a question it read by itself: once it has closed, only that says whose log to read. */
+  session?: LiveSession;
 }
 
 /**
@@ -311,7 +313,7 @@ export class Answers {
       void watch({ kind: logKind, cwd: waiter.cwd, since: since - 2000, words: spec.words, ...exact, signal: waiter.abort.signal })
         .then(async (reply) => {
           if (reply === null) return;
-          if (spec.id) this.finishTurn(target, waiter, reply, (await this.turnOf(waiter))?.took ?? []);
+          if (spec.id) this.finishTurn(target, waiter, reply, { took: (await this.turnOf(waiter))?.took ?? [] });
           else this.finishWaiter(target, waiter, { reply, fromScreen: false, ...(waiter.midTurn ? { endOfTurn: true } : {}) });
         })
         .catch(() => undefined);
@@ -325,10 +327,11 @@ export class Answers {
     const session = this.core.live.get(target);
     if (!session || !isCodingCli(session) || (waiter.id && waiter.askedCli && cliIn(session) !== waiter.askedCli)) {
       // It may have answered right before it closed: its log is looked at only every few seconds.
-      const turn = waiter.id ? await this.turnOf(waiter) : null;
-      if (turn?.reply) return this.finishTurn(target, waiter, turn.reply, turn.took);
+      const turn = !waiter.id ? null : waiter.itself ? waiter.session && (await this.ownTurn(target, waiter, waiter.session)) : await this.turnOf(waiter);
+      if (turn?.reply) return this.finishTurn(target, waiter, turn.reply, turn);
       return this.dropWaiter(target, waiter, "That CLI isn't running any more.");
     }
+    if (waiter.itself) waiter.session = { ...session };
     // The asker has closed: there is nobody to bring an answer to.
     if (waiter.id && waiter.gaveUp && !this.askerThere(waiter)) {
       this.takeWaiter(target, waiter);
@@ -363,16 +366,26 @@ export class Answers {
         waiter.notBefore = now + LOOK_AGAIN_MS;
         return;
       }
-      const turn = waiter.itself ? { reply: await this.lastSaid(session, waiter.since), took: [] } : await this.turnOf(waiter);
-      if (turn?.reply) return this.finishTurn(target, waiter, turn.reply, turn.took);
+      const turn = waiter.itself ? await this.ownTurn(target, waiter, session) : await this.turnOf(waiter);
+      if (turn?.reply) return this.finishTurn(target, waiter, turn.reply, turn);
       // The turn that took it was stopped, and the screen shows what came after. Nor does a screen
       // say what a question in the middle of other work came to.
       if (turn || waiter.midTurn) return this.wentQuiet(waiter);
     }
     const seen = { fromScreen: true, ...(stuck ? { stuck: true } : {}) };
     const reply = cleanText(answerFromScreen(screen, waiter.sent ?? ""));
-    if (waiter.id) return this.finishTurn(target, waiter, reply, [waiter.sent ?? ""], seen);
+    if (waiter.id) return this.finishTurn(target, waiter, reply, { took: [waiter.sent ?? ""] }, seen);
     this.finishWaiter(target, waiter, { reply, ...seen });
+  }
+
+  /** The turn in which its CLI read this question by itself: how it ended, and the other questions it read in it. Those of the next turn, right after it, get that one's end. */
+  private async ownTurn(target: string, waiter: Waiter, session: LiveSession): Promise<{ reply: string; took: string[]; along: Waiter[] }> {
+    const reply = await this.lastSaid(session, waiter.since);
+    const along: Waiter[] = [];
+    for (const item of [...(this.waiting.get(target) ?? [])]) {
+      if (reply && item !== waiter && item.itself && (await this.lastSaid(session, item.since)) === reply) along.push(item);
+    }
+    return { reply, took: [], along };
   }
 
   /** The last message of this CLI's own session, for a question it read by itself. Another one's in the same folder won't do. */
@@ -403,10 +416,10 @@ export class Answers {
     if (waiter.id && waiter.forwardTo) this.unanswered({ id: waiter.id, began: waiter.began ?? "", asker: waiter.forwardTo, asked: waiter.asked ?? "That CLI", cli: waiter.askerCli }, how);
   }
 
-  /** The turn that took this question has ended with `reply`: that is for the asker's others too which it `took`, in one message. */
-  private finishTurn(target: string, waiter: Waiter, reply: string, took: readonly string[], seen: Pick<Answered, "fromScreen" | "stuck"> = { fromScreen: false }): void {
+  /** The turn that took this question has ended with `reply`: that is for the asker's others too which it `took`, or read by itself (`along`), in one message. */
+  private finishTurn(target: string, waiter: Waiter, reply: string, { took, along = [] }: { took: readonly string[]; along?: readonly Waiter[] }, seen: Pick<Answered, "fromScreen" | "stuck"> = { fromScreen: false }): void {
     const { forwardTo, askerCli } = waiter;
-    const read = (item: Waiter) => item.id && item.forwardTo === forwardTo && item.askerCli === askerCli && ((waiter.itself && item.itself) || took.some((text) => holds(text, item.words)));
+    const read = (item: Waiter) => item.id && item.forwardTo === forwardTo && item.askerCli === askerCli && (along.includes(item) || took.some((text) => holds(text, item.words)));
     const settled = (this.waiting.get(target) ?? []).filter((item) => item === waiter || read(item)).filter((item) => this.takeWaiter(target, item));
     const waiting = settled.filter((item) => !item.gaveUp);
     const others = settled.filter((item) => item.gaveUp);

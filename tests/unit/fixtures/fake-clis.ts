@@ -211,7 +211,7 @@ export function fakeClis(opts: WorldOptions = {}) {
       },
     });
     next = {};
-    const terminal: Terminal = { kind, cli, records, seen: null, changes: 0, still: 0, working: false };
+    const terminal: Terminal = { kind, cli, records, seen: [], changes: 0, still: 0, working: false };
     terminals.set(ptyId, terminal);
     const prompt = promptIn(kind, argv);
     if (prompt) {
@@ -355,7 +355,8 @@ export function fakeClis(opts: WorldOptions = {}) {
       }
       for (const watch of [...watches]) lookFor(watch);
       await flush();
-      await svc.pumpMessages();
+      // The clock of the messages stands still while nothing is on its way (see MessageDesk.pump).
+      if (svc["messages"]["timer"]) await svc.pumpMessages();
       await flush();
     }
   }

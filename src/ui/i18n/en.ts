@@ -1976,6 +1976,7 @@ export const en = {
   "alerts.days.other": "{count} days",
   "core.cliGone": "That CLI isn't running any more.",
   "core.messageGone": "That message doesn't wait any more.",
+  "core.messageChanged": "That message has changed since you read it. Read it again before you send it.",
   "core.cliOpening": "That CLI hasn't had its first message yet. Answer any question in its terminal, or try again in a moment.",
   "core.menuUnclear": "That CLI's menu has no plain yes. Choose in its terminal.",
   "core.reviewSelf": "Pick another CLI to review the changes.",

@@ -1963,6 +1963,7 @@ export const ja: Catalog = {
   "alerts.days.other": "{count} 日",
   "core.cliGone": "そのCLIはもう動いていません。",
   "core.messageGone": "そのメッセージはもう待機していません。",
+  "core.messageChanged": "そのメッセージは、読んだあとに変更されました。送信する前にもう一度読んでください。",
   "core.cliOpening": "その CLI はまだ最初のメッセージを受け取っていません。ターミナルに質問が出ていれば答えるか、少し待ってからもう一度お試しください。",
   "core.menuUnclear": "その CLI のメニューには明確な「はい」がありません。ターミナルで選んでください。",
   "core.reviewSelf": "変更をレビューする別のCLIを選んでください。",

@@ -320,7 +320,8 @@ export function WaitingMessages({ messages, max }: { messages: readonly MessageV
                 {began}
               </div>
             ) : (
-              <WholeText text={shownText(message.text)} />
+              // Drawn anew when its CLI has changed it, so that a press meant for the old text doesn't count.
+              <WholeText key={message.at} text={shownText(message.text)} />
             )}
             {message.savedAt && <div className="menu-note pane-message-rest selectable">{t("talk.restIn", { file: shownPath(message.savedAt) })}</div>}
             <div className="menu-note">{messageHold(t, message, max)}</div>
@@ -328,7 +329,7 @@ export function WaitingMessages({ messages, max }: { messages: readonly MessageV
               <div className="hstack">
                 {/* One for a CLI that is still to be continued has nowhere to go yet, and one you sent already goes in as soon as it can. */}
                 {message.hold !== "away" && !message.now && (
-                  <Button size="sm" variant={waitsForPerson(message.hold) ? "primary" : "default"} icon={Send} data-does="send" onKeyDown={guard.onKeyDown} onMouseDown={guard.onMouseDown} onClick={(event) => press(event, () => call("talk.sendNow", message.id), t("talk.failed"))}>
+                  <Button size="sm" variant={waitsForPerson(message.hold) ? "primary" : "default"} icon={Send} data-does="send" onKeyDown={guard.onKeyDown} onMouseDown={guard.onMouseDown} onClick={(event) => press(event, () => call("talk.sendNow", message.id, message.at), t("talk.failed"))}>
                     {t("common.send")}
                   </Button>
                 )}

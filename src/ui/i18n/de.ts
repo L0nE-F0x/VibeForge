@@ -1962,6 +1962,7 @@ export const de: Catalog = {
   "alerts.days.other": "{count} Tagen",
   "core.cliGone": "Diese CLI läuft nicht mehr.",
   "core.messageGone": "Diese Nachricht wartet nicht mehr.",
+  "core.messageChanged": "Diese Nachricht hat sich geändert, seit du sie gelesen hast. Lies sie noch einmal, bevor du sie sendest.",
   "core.cliOpening": "Diese CLI hat ihre erste Nachricht noch nicht bekommen. Beantworte eine offene Frage in ihrem Terminal oder versuch es gleich noch einmal.",
   "core.menuUnclear": "Das Menü dieser CLI hat kein klares Ja. Wähle in ihrem Terminal.",
   "core.reviewSelf": "Wähle eine andere CLI, um die Änderungen zu prüfen.",

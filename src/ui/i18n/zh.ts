@@ -1963,6 +1963,7 @@ export const zh: Catalog = {
   "alerts.days.other": "{count} 天",
   "core.cliGone": "该 CLI 已不再运行。",
   "core.messageGone": "这条消息已不在等待。",
+  "core.messageChanged": "这条消息在你读过之后有改动。发送前请再读一遍。",
   "core.cliOpening": "该 CLI 还没有收到第一条消息。请先在它的终端里回答问题，或稍后再试。",
   "core.menuUnclear": "该 CLI 的菜单没有明确的“是”。请在它的终端里选择。",
   "core.reviewSelf": "请选择另一个 CLI 来审查这些改动。",

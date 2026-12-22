@@ -549,20 +549,68 @@ describe("letting go", () => {
     w.inbox.move(message(w, w.inbox, "m000002"), "sent");
     // Over and done with, so it goes by itself.
     w.inbox.move(message(w, w.inbox, "m000003", { kind: "update" }), "sent");
+    // However long ago it was sent: the week is the one its CLI is away.
+    w.pass(20 * 24 * HOUR);
     w.inbox.freeze();
     w.live.clear();
     w.start("p3", "r3", "r1");
-    const again = w.open();
+    let again = w.open();
     again.link(() => null);
     w.pass(6 * 24 * HOUR);
     again.giveUp();
     expect(again.orphans()).toEqual([]);
+    // Another start in between doesn't begin the week anew.
+    again.flush();
+    again = w.open();
+    again.link(() => null);
     w.pass(2 * 24 * HOUR);
     again.giveUp();
     expect(again.get("m000001")).toMatchObject({ state: "waiting", from: { ptyId: "p3", runId: "r3" }, to: { label: "Codex", runId: null } });
     expect(again.orphans().map((item) => item.id)).toEqual(["m000002"]);
     again.prune();
     expect(again.all().map((item) => item.id)).toEqual(["m000001", "m000002"]);
+  });
+
+  it("a question stays for as long as its answer can still be taken back or get lost, and for a day after that", () => {
+    const w = two();
+    const question = message(w, w.inbox, "m000001");
+    w.inbox.move(question, "sent");
+    w.pass(3 * 24 * HOUR);
+    const answer = message(w, w.inbox, "m000002", { kind: "answer", from: w.party("p2", "Codex", "codex"), to: w.party("p1", "Claude Code", "claude") });
+    w.inbox.settle(question, "answer", answer.id);
+    // Neither the time nor the newest 200 count while the answer is in line.
+    for (let n = 0; n < 205; n += 1) w.inbox.move(message(w, w.inbox, `me${n.toString(16).padStart(5, "0")}`, { kind: "update" }), "sent");
+    w.pass(2 * 24 * HOUR);
+    w.inbox.prune();
+    expect(w.inbox.all()).toEqual([question, answer]);
+    expect(w.inbox.unsettle(answer.id)).toEqual([question]);
+    w.inbox.settle(question, "answer", answer.id);
+    w.inbox.move(answer, "sent");
+    w.pass(23 * HOUR);
+    w.inbox.prune();
+    expect(w.inbox.all()).toEqual([question, answer]);
+    w.pass(2 * HOUR);
+    w.inbox.prune();
+    expect(w.inbox.all()).toEqual([]);
+  });
+
+  it("one that was cut off stays until its CLI's log can say what became of it, or that CLI isn't coming back", () => {
+    const w = two();
+    w.inbox.move(message(w, w.inbox, "m000001", { kind: "update" }), "typing");
+    w.inbox.freeze();
+    w.live.clear();
+    // Over a long weekend.
+    w.pass(4 * 24 * HOUR);
+    const again = w.open();
+    expect(again.all()).toMatchObject([{ id: "m000001", state: "unconfirmed", why: CUT_OFF }]);
+    w.pass(6 * 24 * HOUR);
+    again.giveUp();
+    again.prune();
+    expect(again.all()).toHaveLength(1);
+    w.pass(2 * 24 * HOUR);
+    again.giveUp();
+    again.prune();
+    expect(again.all()).toEqual([]);
   });
 
   it("only the newest 200 settled ones stay", () => {

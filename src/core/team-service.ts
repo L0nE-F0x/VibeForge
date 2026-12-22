@@ -790,9 +790,9 @@ export class TeamService extends ServiceCore {
     this.messages.letGo(runIds.filter((id) => !coming.has(id)));
   }
 
-  /** A person lets a waiting message go in now. */
-  sendMessageNow(id: string): void {
-    this.messages.sendNow(id);
+  /** A person lets a waiting message go in now (see MessageDesk.sendNow). */
+  sendMessageNow(id: string, at?: number): void {
+    this.messages.sendNow(id, at);
   }
 
   /** A person takes a waiting message back. */

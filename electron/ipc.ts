@@ -551,7 +551,7 @@ function handlers(ctx: MainContext, parts: IpcParts): Handlers {
     "talk.sendDraft": (fromPty, toPty, what, selection) => s().sendDraft({ fromPty: typeof fromPty === "string" ? fromPty : null, toPty, what, selection }),
     "talk.review": (authorPty, reviewerPty) => s().startReview(authorPty, reviewerPty),
     "talk.stop": (ptyId) => s().stopTalk(ptyId),
-    "talk.sendNow": (id) => s().sendMessageNow(String(id ?? "")),
+    "talk.sendNow": (id, at) => s().sendMessageNow(String(id ?? ""), Number(at)),
     "talk.withdraw": (id) => s().withdrawMessage(String(id ?? "")),
     "talk.startTasks": (ptyId, taskIds) => s().startHeldTasks(ptyId, taskIds),
     "pty.resize": (ptyId, cols, rows) => supervisor.resize(ptyId, cols, rows),

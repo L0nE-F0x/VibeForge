@@ -660,9 +660,11 @@ describe.each(KINDS)("%s, after VibeForge was closed and opened again", (kind) =
     expect(saved(open2)).toMatchObject([{ state: "typing", text: "Which port does the shop use?" }]);
     const [a2, b2] = [await reopen(open2, a, "claude"), await reopen(open2, b, kind)];
     await open2.pass(MINUTE);
-    // Its log has the message, so its asker needn't hear anything; it is open, and gets its answer.
-    expect([a2, b2].flatMap((one) => one.cli.received)).toEqual([]);
-    expect(saved(open2)).toMatchObject([{ state: "sent" }]);
+    // Its log has the message, so its asker isn't told to ask again: only that the turn it was in is over. It is open, and gets its answer.
+    expect(b2.cli.received).toEqual([]);
+    expect(a2.cli.received).toEqual([expect.objectContaining({ text: expect.stringContaining("went quiet without answering this. Your question stays open") })]);
+    expect(saved(open2)).toMatchObject([{ state: "sent" }, { kind: "notice" }]);
+    await finish(open2, a2);
     const [{ id }] = saved(open2);
     await tell(open2, b2, a2, "4737.", { re: id });
     await open2.pass(5 * SECOND);

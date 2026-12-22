@@ -246,9 +246,9 @@ export class Delivery {
     this.shown.set(ptyId, [...(this.shown.get(ptyId) ?? []), text].slice(-SHOWN));
   }
 
-  /** Whether words a person sent through Viby still wait to go into this terminal. */
+  /** Whether words a person sent through Viby are still to go into this terminal. Not those from before a restart, which wait for that person. */
   personWaits(ptyId: string): boolean {
-    return this.onTheWay().some(({ message }) => message.person && message.to.ptyId === ptyId);
+    return this.onTheWay().some((entry) => entry.message.person && entry.message.to.ptyId === ptyId && !this.needsPerson(entry));
   }
 
   /** What keeps a waiting message in line, or one that is in the prompt already with something open over that; null for one that isn't on its way, or was only just put in line. */

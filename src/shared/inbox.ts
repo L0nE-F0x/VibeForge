@@ -62,6 +62,8 @@ export interface Party {
   workspaceId?: string | null;
   /** The terminal it was in before it closed: what it sent still counts as from there. */
   was?: string;
+  /** Since when (ms) it is away: VibeForge closed, and its session hasn't been continued yet. */
+  away?: number;
 }
 
 /** An end of a message that nothing can be sent to: VibeForge itself, or a CLI that is gone. */
@@ -145,8 +147,10 @@ export interface InboxMessage {
   why?: string;
   /** A question or blocker: how it was settled. Without, it is still open. */
   settled?: Settled;
-  /** Its CLI took its answer back then (ms): what that said before isn't an answer to it. */
+  /** Its CLI took its answer back then (ms), or that got lost: what that said before isn't an answer to it. */
   reopened?: number;
+  /** It was left in its CLI's prompt when VibeForge closed, for a person who may have deleted it. */
+  leftIn?: boolean;
   /** A question: its CLI went quiet without an answer, and whoever asked has been told so. */
   quiet?: boolean;
 }

@@ -61,7 +61,11 @@ export class Inbox {
       this.unreadable = true;
     }
     // The terminals of last time are gone, and a new one may have the same id.
-    const away = ({ was: _was, ...party }: Party): Party => ({ ...party, ptyId: null, cli: null });
+    const away = ({ was: _was, ...party }: Party): Party => {
+      // Since when is kept as well, or every further restart would start its week again.
+      if (party.runId && party.away === undefined) this.dirty = true;
+      return { ...party, ptyId: null, cli: null, ...(party.runId ? { away: party.away ?? this.nowMs() } : {}) };
+    };
     return saved.map((message) => {
       const back: InboxMessage = { ...message, from: message.from && away(message.from), to: away(message.to) };
       // A person's own words wait for them to say so again: see the hold "restart".
@@ -71,7 +75,7 @@ export class Inbox {
       // Cut off while it went in, or left in a prompt that is gone now: it may have been sent, so it is never typed again.
       if (back.state !== "typing" && back.state !== "draft") return back;
       this.dirty = true;
-      return { ...back, state: "unconfirmed", why: CUT_OFF };
+      return { ...back, ...(back.state === "draft" ? { leftIn: true } : {}), state: "unconfirmed", why: CUT_OFF };
     });
   }
 
@@ -148,6 +152,7 @@ export class Inbox {
     message.state = state;
     message.since = this.nowMs();
     if (state === "typing" || state === "read") message.wentAt = message.since;
+    if (state === "sent") delete message.leftIn;
     if (why) message.why = why;
     else delete message.why;
     this.dirty = true;
@@ -160,6 +165,7 @@ export class Inbox {
     message.at = this.nowMs();
     if (savedAt) message.savedAt = savedAt;
     else delete message.savedAt;
+    delete message.blanked;
     this.dirty = true;
   }
 
@@ -238,7 +244,7 @@ export class Inbox {
 
   /** The questions this terminal's CLI has been given and hasn't answered. Not one that was left in its prompt, for a person who may have deleted it. */
   askedOf(ptyId: string): InboxMessage[] {
-    return this.messages.filter((message) => message.to.ptyId === ptyId && gone(message) && message.state !== "draft" && isOpen(message));
+    return this.messages.filter((message) => message.to.ptyId === ptyId && gone(message) && message.state !== "draft" && !message.leftIn && isOpen(message));
   }
 
   /** Everything this terminal's CLI has sent. */
@@ -275,6 +281,7 @@ export class Inbox {
       for (const party of away) {
         if (party.ptyId || !party.runId || !chain.has(party.runId)) continue;
         Object.assign(party, { ptyId: session.ptyId, cli: cliIn(session), runId: session.runId }, name(session.ptyId) ?? {});
+        delete party.away;
         found = this.dirty = true;
       }
     }
@@ -291,9 +298,9 @@ export class Inbox {
     }
   }
 
-  /** Open questions that their CLI has and that nothing can come of any more: that CLI is gone for good, or the one that asked is. */
+  /** Open questions that their CLI has and that nothing can come of any more: that CLI is gone for good, or the one that asked is, as is a command outside VibeForge once it has stopped waiting. */
   orphans(): InboxMessage[] {
-    const over = (party: Party | null) => Boolean(party && !party.ptyId && !party.runId);
+    const over = (party: Party | null) => !party || (!party.ptyId && !party.runId);
     return this.messages.filter((message) => gone(message) && isOpen(message) && (over(message.to) || over(message.from)));
   }
 
@@ -310,8 +317,8 @@ export class Inbox {
             party.runId = session.runId;
             this.dirty = true;
           }
-          // Once its turn is over, a CLI has read what it held.
-          if (party === message.to && message.why === HELD && !session.working && Date.parse(session.quietAt ?? "") > (message.wentAt ?? 0)) {
+          // Once its turn is over, a CLI has read what it held. One that is quiet at a question of its own still holds it.
+          if (party === message.to && message.why === HELD && !session.working && session.status?.state !== "blocked" && Date.parse(session.quietAt ?? "") > (message.wentAt ?? 0)) {
             delete message.why;
             this.dirty = true;
           }
@@ -329,21 +336,23 @@ export class Inbox {
     if (this.frozen) return;
     const now = this.nowMs();
     for (const message of this.messages) {
-      if (now - message.since < KEEP_AWAY_MS || !(inLine(message) || isOpen(message))) continue;
+      if (!goesOn(message)) continue;
       // With both away, only the one it is for: the other one hears of it if it does come back.
       const party = message.to.ptyId ? message.from : message.to;
-      if (!party?.runId || party.ptyId) continue;
+      // Not before a message has waited that long itself: what the asker is told of it is written only now.
+      if (!party?.runId || party.ptyId || now - Math.max(party.away ?? 0, message.since) < KEEP_AWAY_MS) continue;
       party.runId = null;
       this.dirty = true;
     }
   }
 
-  /** Lets go of the ones that were settled a day ago. */
+  /** Lets go of the ones that were settled a day ago. A question stays for as long as its answer can still be taken back or get lost: it is open again then. */
   prune(): void {
     if (this.frozen) return;
     const now = this.nowMs();
-    const over = (message: InboxMessage) => !inLine(message) && !isOpen(message);
-    let kept = this.messages.filter((message) => !over(message) || now - message.since < KEEP_MS);
+    const going = new Set(this.messages.filter(goesOn).map(({ id }) => id));
+    const over = ({ id, settled }: InboxMessage) => !going.has(id) && !going.has(settled?.by ?? "");
+    let kept = this.messages.filter((message) => !over(message) || now - Math.max(message.since, message.settled?.at ?? 0) < KEEP_MS);
     const settled = kept.filter(over);
     if (settled.length > KEEP_MOST) {
       const old = new Set(settled.slice(0, settled.length - KEEP_MOST));
@@ -355,12 +364,15 @@ export class Inbox {
   }
 }
 
+/** Whether something is still to come of a message: it is in line, open, or to be looked up in the log of its CLI, which can still come back. */
+const goesOn = (message: InboxMessage) => inLine(message) || isOpen(message) || (message.why === CUT_OFF && Boolean(message.to.ptyId || message.to.runId));
+
 const isText = (value: unknown): value is string => typeof value === "string";
 const isTime = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
 
 function isParty(value: unknown): value is Party {
   const party = value as Partial<Party> | null;
-  return Boolean(party && isText(party.label) && (party.handle === null || isText(party.handle)) && (party.runId === null || isText(party.runId)));
+  return Boolean(party && isText(party.label) && (party.handle === null || isText(party.handle)) && (party.runId === null || isText(party.runId)) && (party.away === undefined || isTime(party.away)));
 }
 
 function isAsked(value: unknown): value is Asked {
