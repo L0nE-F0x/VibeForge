@@ -194,7 +194,8 @@ export function planCard(turn) {
   const blocked = waiting ? steps.filter((step) => step.issue).length : 0;
   const card = el(
     "div",
-    { class: `orch-plan state-${plan}` },
+    // A box keeps the focus until the tap on a button is done: the page would move under the finger as the keyboard goes.
+    { class: `orch-plan state-${plan}`, onmousedown: (event) => void (/** @type {Element} */ (event.target).closest("button") && event.preventDefault()) },
     el("div", { class: "orch-plan-head" }, el("span", { class: `chip ${PLAN_TONE[plan] || "done"}` }, t(`orch.plan.${plan}`)), el("span", { class: "small faint" }, tCount("orch.steps", steps.length))),
     steps.map((step) => stepNode(turn, step, waiting)),
   );

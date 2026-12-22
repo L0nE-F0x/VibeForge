@@ -4,6 +4,9 @@ import type { MaestroNote, OrchestratorTurn } from "../../src/shared/api.js";
 import { forgetDraft, seedDraft } from "../../src/ui/drafts.js";
 import { ConfirmProvider, NavProvider, ToastProvider } from "../../src/ui/state.js";
 import { OrchestratorView, THREAD_WINDOW_SIZE } from "../../src/ui/views/Orchestrator.js";
+import { fakeClis, type World } from "./fixtures/fake-clis.js";
+import { blocked, busy, DAY, got, HOUR, MINUTE, reopen, SECOND, talkOf, unseen, type Opened } from "./fixtures/message-clis.js";
+import { ask, crew, linked, turns } from "./fixtures/viby-clis.js";
 
 // The card of a CLI's question, as it is drawn. What happens as a person types, presses Enter or
 // waits for a draft needs a page: e2e/viby-questions.e2e.ts.
@@ -93,5 +96,108 @@ describe("the card of a question to Viby", () => {
     expect(html).toContain("Show earlier (5)");
     expect(words(html)).not.toContain("|Later 4.|");
     expect(cards(conversation(card("q"), ...later))).toHaveLength(0);
+  });
+});
+
+describe("the card of a question whose answer got lost", () => {
+  const card = (w: World) => words(conversation(...turns(w)));
+  const NEVER = "|Which colour?|Your reply · Blue.|This never went in.|";
+  const UNSURE = "|Which colour?|Your reply · Blue.|Nothing shows that this arrived.|";
+  /** Answered while its CLI waits for an approval: the answer waits too. */
+  async function answered() {
+    const w = fakeClis();
+    const one = await linked(w, "claude");
+    const id = await ask(w, one, "Which colour?");
+    await busy(w, one);
+    await blocked(w, one);
+    await crew(w).respond(id, "send", "Blue.");
+    await w.pass(2 * SECOND);
+    expect(card(w)).toContain("|Which colour?|Your reply · Blue.|");
+    expect(card(w)).not.toContain("never went in");
+    return { w, one };
+  }
+
+  it.each([
+    ["its CLI closes", (w: World, one: Opened) => w.quit(one.pty)],
+    ["the person stops that CLI's messages", ({ ctx: { svc } }: World, one: Opened) => svc.stopTalk(one.pty)],
+    ["the person takes it back", (w: World, one: Opened) => w.ctx.svc.withdrawMessage(talkOf(w, one)!.waiting[0].id)],
+  ])("says that it never went in when %s first", async (_what, lose) => {
+    const { w, one } = await answered();
+    await lose(w, one);
+    await w.pass(2 * SECOND);
+    expect(card(w)).toContain(NEVER);
+  });
+
+  it("says so in the conversation where it was answered, also when another one is on screen by then", async () => {
+    const { w, one } = await answered();
+    const { svc } = w.ctx;
+    const then = svc.orchestratorView().activeThreadId!;
+    svc.orchestratorClear();
+    await w.quit(one.pty);
+    await w.pass(2 * SECOND);
+    svc.orchestratorSelectThread(then);
+    expect(card(w)).toContain(NEVER);
+  });
+
+  it("says that it never went in when nobody continues its CLI for a week after a restart", async () => {
+    let w = fakeClis();
+    const id = await ask(w, await linked(w, "claude"), "Which colour?");
+    w = await w.restart(HOUR);
+    await crew(w).respond(id, "send", "Blue.");
+    w.clock.pass(6 * DAY);
+    await w.pass(SECOND);
+    expect(card(w)).not.toContain("never went in");
+    w.clock.pass(2 * DAY);
+    await w.pass(SECOND);
+    expect(card(w)).toContain(NEVER);
+  });
+
+  it("doesn't call an answer lost that waits for the next start as VibeForge closes", async () => {
+    const { w, one } = await answered();
+    w.ctx.svc.prepareShutdown();
+    await w.quit(one.pty);
+    await w.pass(2 * SECOND);
+    const next = await w.restart(HOUR);
+    expect(card(next)).toContain("|Which colour?|Your reply · Blue.|");
+    expect(card(next)).not.toContain("never went in");
+    const back = await reopen(next, one, "claude");
+    await next.pass(5 * SECOND);
+    expect(got(back, "Blue.")).toHaveLength(1);
+  });
+
+  it.each([
+    ["it was typed in and that is all there is to see", unseen],
+    [
+      "it was left in the prompt, for the person to send",
+      ({ ctx: { host } }: World) => {
+        host.look = undefined;
+        host.screen = async () => "The tests pass.\nDo you want to run it now?";
+      },
+    ],
+  ])("says that nothing shows it arrived when %s", async (_what, happen) => {
+    const w = fakeClis();
+    const one = await linked(w, "claude");
+    const id = await ask(w, one, "Which colour?");
+    happen(w, one);
+    await crew(w).respond(id, "send", "Blue.");
+    await w.pass(MINUTE);
+    expect(card(w)).toContain(UNSURE);
+  });
+
+  it("says that nothing shows it arrived when it stood in the prompt as the person stopped that CLI's messages", async () => {
+    const w = fakeClis();
+    const { host, svc } = w.ctx;
+    const one = await linked(w, "claude");
+    const id = await ask(w, one, "Which colour?");
+    // An approval opens over the prompt before Enter is pressed there.
+    const send = host.send.bind(host);
+    host.send = async (...args) => {
+      await send(...args);
+      one.cli.show("approval");
+    };
+    await crew(w).respond(id, "send", "Blue.");
+    await w.pass(5 * SECOND);
+    svc.stopTalk(one.pty);
+    expect(card(w)).toContain(UNSURE);
   });
 });

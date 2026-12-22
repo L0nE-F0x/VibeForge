@@ -99,11 +99,11 @@ export class VibyFacts {
     return facts.filter((one): one is CliFacts => one !== null);
   }
 
-  /** The messages of these CLIs that wait, or whose answer does. `met`: without those a person has yet to let through. */
-  messagesOf(ptyIds: readonly string[], { met = false } = {}): PlanMessage[] {
+  /** The messages of these CLIs that wait, or whose answer does. `met`: without those a person has yet to let through. `away`: see MessageDesk.between. */
+  messagesOf(ptyIds: readonly string[], { met = false, away = false } = {}): PlanMessage[] {
     const now = this.core.now().getTime();
     const end = (party: Party | null) => (party ? (isViby(party) ? VIBY : (party.ptyId ?? party.label)) : "a terminal outside VibeForge");
-    return (met ? this.met(ptyIds) : this.messages.between(ptyIds)).map(({ message, hold }) => ({
+    return (met ? this.met(ptyIds) : this.messages.between(ptyIds, away)).map(({ message, hold }) => ({
       id: message.id,
       kind: message.kind,
       from: end(message.from),

@@ -10,6 +10,7 @@ import { fakeClis, type CliKind, type StartOptions } from "./fixtures/fake-clis.
 
 const SECOND = 1000;
 const MINUTE = 60 * SECOND;
+const HOUR = 60 * MINUTE;
 
 async function world(kind: CliKind = "claude", options: StartOptions = {}) {
   const w = fakeClis();
@@ -61,6 +62,15 @@ describe.each(["claude", "codex", "agy"] as const)("what %s is doing", (kind) =>
     expect(now().doing).toBe("finished");
     expect(clock.now().getTime() - now().since).toBeLessThan(11 * SECOND);
     expect(heard).toEqual([["ready", "working"], ["working", "finished"]]);
+  });
+
+  it("is ready, not finished, when all it did was to draw its first screen", async () => {
+    const { svc, pty, now, pass } = await world(kind);
+    svc.onPtyActivity(pty, true);
+    await pass(4 * SECOND);
+    expect(now().doing).toBe("working");
+    svc.onPtyActivity(pty, false);
+    expect(now().doing).toBe("ready");
   });
 
   it("needs the person while an approval prompt is open, and says which", async () => {
@@ -152,6 +162,19 @@ describe("what a CLI is doing", () => {
     }
   });
 
+  it("isn't stuck right after the computer slept in the middle of its turn", async () => {
+    const { pty, type, now, pass, clock } = await world("claude", { steps: 9 });
+    type(pty, "Build it.\r");
+    await pass(3 * SECOND);
+    clock.pass(3 * HOUR);
+    expect(now().doing).toBe("working");
+    await pass(MINUTE);
+    expect(now().doing).toBe("working");
+    // From then on it is as with any other.
+    await pass(STUCK_AFTER_MS);
+    expect(now().doing).toBe("stuck");
+  });
+
   it("waits once its turn is over with a question open, or while it holds its turn open for one", async () => {
     const { pty, cli, now, pass, begin, waits, clock } = await world("claude", { steps: 3 });
     await begin();
@@ -222,6 +245,32 @@ describe("what a CLI is doing", () => {
     expect(now().doing).toBe("finished");
     svc.live.set(pty, { ...svc.live.get(pty)!, programEngineId: "codex", cliSince: ctx.host.look ? new Date(Date.now()).toISOString() : null, quietAt: null, working: false, status: null });
     expect(now().doing).toBe("ready");
+  });
+
+  describe("that a person types into a shell", () => {
+    /** Its command line takes the shell's foreground, and it is busy for a while: before that is known, or from then on. */
+    async function typed(argv: string[], busy: "before" | "after") {
+      const { ctx, workspace, pass } = fakeClis();
+      const { svc } = ctx;
+      const { ptyId } = await svc.startShell({ workspaceId: workspace.id });
+      svc.onHumanInput(ptyId, `${argv.join(" ")}\r`);
+      if (busy === "before") svc.onPtyActivity(ptyId, true);
+      svc.onPtyProgram(ptyId, argv, ctx.place);
+      if (busy === "after") svc.onPtyActivity(ptyId, true);
+      await pass(10 * SECOND);
+      svc.onPtyActivity(ptyId, false);
+      return svc.messages.doing(ptyId)?.doing;
+    }
+
+    it.each(["before", "after"] as const)("is ready when it only started (busy %s it is known)", async (busy) => {
+      await expect(typed(["claude"], busy)).resolves.toBe("ready");
+      await expect(typed(["claude", "--continue"], busy)).resolves.toBe("ready");
+    });
+
+    it.each(["before", "after"] as const)("has finished when it was started with something to do (busy %s it is known)", async (busy) => {
+      await expect(typed(["claude", "Fix the search"], busy)).resolves.toBe("finished");
+      await expect(typed(["node", "/usr/bin/codex", "Fix the search"], busy)).resolves.toBe("finished");
+    });
   });
 
   it("is nothing for a shell, or a terminal that has ended", async () => {

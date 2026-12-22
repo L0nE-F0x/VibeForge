@@ -485,8 +485,8 @@ export class MessageDesk {
       waiter: this.waiterFor(message),
       went: (went: Went) => {
         if (given && went.how === "unconfirmed") return this.answerLost(message, `${whose(from)} answer was typed in, but nothing shows that it arrived.`);
-        // Whoever is at that prompt may send it, or not.
-        if (given && went.how === "draft") for (const { id } of askedIn(message)) this.events.astray(id, "unsure");
+        // In the prompt, for a person to send or delete.
+        if (given && went.how === "draft") return this.astray(message, "unsure");
         // One whose CLI closed meanwhile is told that instead (Answers).
         if (went.how === "sent" || !this.core.live.has(to.ptyId ?? "")) return;
         if (went.how === "draft") {
@@ -498,10 +498,11 @@ export class MessageDesk {
         if (how === "gone" && asks()) this.notice(message, `${to.label} closed before the message went in.`);
         if (how === "person" && asks()) this.notice(message, "A person took it back before it went in.");
         if (!given) return;
+        this.astray(message, message.state === "draft" ? "unsure" : "unsent");
+        if (how !== "off") return;
         for (const { id } of askedIn(message)) {
-          this.events.astray(id, "unsent");
           const question = this.inbox.get(id);
-          if (how === "off" && question) this.notice(question, `${whose(from)} answer didn't go in: messages to Viby were turned off.`);
+          if (question) this.notice(question, `${whose(from)} answer didn't go in: messages to Viby were turned off.`);
         }
       },
     };
@@ -519,10 +520,13 @@ export class MessageDesk {
 
   /** An answer that isn't its sender's to send again may not have arrived: whoever asked hears so, and may ask again. */
   private answerLost(answer: InboxMessage, how: string): void {
-    for (const question of this.inbox.answeredBy(answer.id)) {
-      this.notice(question, `${how} If you still need it, ask again.`);
-      this.events.astray(question.id, "unsure");
-    }
+    for (const question of this.inbox.answeredBy(answer.id)) this.notice(question, `${how} If you still need it, ask again.`);
+    this.astray(answer, "unsure");
+  }
+
+  /** The card of what this answers says what became of it. Not as VibeForge closes: an answer that waits goes in after the next start. */
+  private astray(answer: InboxMessage, how: "unsure" | "unsent"): void {
+    if (!this.inbox.isFrozen) for (const { id } of askedIn(answer)) this.events.astray(id, how);
   }
 
   /** What waits for the answer to a question nobody's command waits for: it comes as a message. */
@@ -758,12 +762,12 @@ export class MessageDesk {
     this.doings.noticed(ptyId);
   }
 
-  /** The messages between these CLIs that still matter, oldest first: they wait to go in, or for their answer. */
-  between(ptyIds: readonly string[]): Array<{ message: InboxMessage; hold: Hold | null }> {
+  /** The messages between these CLIs that still matter, oldest first: they wait to go in, or for their answer. `away`: and what CLIs that VibeForge closed on, and nobody has continued yet, have asked Viby. */
+  between(ptyIds: readonly string[], away = false): Array<{ message: InboxMessage; hold: Hold | null }> {
     const theirs = (party: Party | null) => Boolean(party?.ptyId && ptyIds.includes(party.ptyId));
     return this.inbox
       .all()
-      .filter((message) => (inLine(message) || isOpen(message)) && (theirs(message.from) || theirs(message.to)))
+      .filter((message) => (inLine(message) || isOpen(message)) && (theirs(message.from) || theirs(message.to) || (away && isViby(message.to) && !message.from?.ptyId)))
       .map((message) => ({ message, hold: this.delivery.holdOf(message.id) }));
   }
 

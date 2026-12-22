@@ -1009,6 +1009,7 @@ export class TeamService extends ServiceCore {
 
   override onPtyProgram(ptyId: string, argv: string[] | null, cwd: string | null = null): void {
     this.shellRuns.onPtyProgram(ptyId, argv, cwd);
+    this.messages.noticed(ptyId);
     this.orchestrator.crew.recheck(ptyId);
   }
 
