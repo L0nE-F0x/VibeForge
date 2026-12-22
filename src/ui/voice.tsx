@@ -856,7 +856,7 @@ function ListeningBar({
       {transcribing ? <span className="spinner" /> : <VoiceMeterCells />}
       <span className="listening-text">
         <strong>{transcribing ? t("voice.transcribing") : t("voice.listening")}</strong>
-        {label && <span className="faint truncate"> → {label}</span>}
+        {label && <span className="faint truncate">→ {label}</span>}
       </span>
       <span className="listening-clock mono">{clock}</span>
       {!transcribing && (

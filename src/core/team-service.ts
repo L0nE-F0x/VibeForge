@@ -34,6 +34,7 @@ import type { WorkspaceFile, WorkspacePatch } from "./workspaces.js";
 import type { BranchList } from "./branches.js";
 import type { ApplyResult, CopyReview } from "./worktrees.js";
 import type { Writer } from "./checkout.js";
+import { typedIn } from "../shared/terminal-input.js";
 import type { MemoryProposal } from "../shared/memory.js";
 import type { Swarm } from "../shared/swarm.js";
 import type { AgentInput, ChatView, Deleted, DeskOptions, Launched, Queued, RememberResult, RoutineInput, RoutineView, RunBundle, RunHit, RestorePick, RunRestorePreview, RunRestoreResult, RunRestoreUndoResult, RunView, SchedulePreview, SendResult, SkillInput, StorageSummary, RunUpkeep, TaskAnswer, TaskInput, TaskSaid, TaskView, TermSize, WorkspaceSummary } from "./service/types.js";
@@ -774,11 +775,31 @@ export class TeamService extends ServiceCore {
     this.paneInput(ptyId, data, "person");
   }
 
+  /** Terminals something was typed in, from this window, the phone, Viby or another CLI. */
+  private readonly usedShells = new Set<string>();
+
+  /**
+   * End a shell something else takes the place of in its pane, but only an unused one: nothing was
+   * typed in it from anywhere, and nothing runs in it now. False when it goes on.
+   */
+  async endUnusedShell(ptyId: string): Promise<boolean> {
+    const session = this.live.get(ptyId);
+    if (!session) return true;
+    const unused = () => session.kind === "shell" && !this.live.get(ptyId)?.runId && !this.usedShells.has(ptyId);
+    if (!unused() || !this.options.host.foreground) return false;
+    const seen = await this.options.host.foreground(ptyId).catch(() => ({ known: false, argv: null }));
+    // Asked again: someone may have typed there meanwhile.
+    if (!seen.known || seen.argv?.length || !unused()) return false;
+    await this.killPty(ptyId);
+    return true;
+  }
+
   /** Every write into a pane: a person's counts start again; a routine hears it was answered. */
   override paneInput(ptyId: string, data: string, from: PaneInputFrom): void {
     if (from === "person") this.messages.onHumanInput(ptyId, data);
     this.routines.onPaneInput(ptyId, data);
     this.tasks.onPaneInput(ptyId);
+    if (typedIn(data)) this.usedShells.add(ptyId);
   }
 
   override personTyping(ptyId: string): boolean {
@@ -983,6 +1004,7 @@ export class TeamService extends ServiceCore {
   }
 
   override async onPtyExit(ptyId: string, exitCode: number | null, signal: number | null, error: string | null = null): Promise<void> {
+    this.usedShells.delete(ptyId);
     const session = this.live.get(ptyId);
     this.orchestrator.crew.disconnect(ptyId);
     await super.onPtyExit(ptyId, exitCode, signal, error);

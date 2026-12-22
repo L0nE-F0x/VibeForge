@@ -1077,7 +1077,7 @@ export const zh: Catalog = {
   "settings.quotaAlertsHint": "每个窗口的每个阶段只通知一次，直到窗口重置。如果 Omarchy 的用量小组件已经会提醒你，就保持关闭。",
   "settings.quotaAlertsNeedsNotify": "请先开启通知。",
   // ---------------------------------------------------------------- mic toggle
-  "voice.clickToStop": "说完后点击麦克风或“停止” · `Esc` 取消",
+  "voice.clickToStop": "说完后点击麦克风或“完成” · `Esc` 取消",
   "code.dictate": "口述到当前聚焦的终端",
   // ---------------------------------------------------------------- shared words, more
   "common.notOnPath": "（不在 PATH 中）",

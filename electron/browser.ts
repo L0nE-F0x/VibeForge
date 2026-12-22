@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { app, session, shell, WebContentsView, type BrowserWindow, type DownloadItem, type WebContents, type WebContentsViewConstructorOptions } from "electron";
+import { app, session, shell, WebContentsView, type BrowserWindow, type DownloadItem, type Session, type WebContents, type WebContentsViewConstructorOptions } from "electron";
 import type { BrowserStore } from "../src/core/browser-store.js";
 import { matchProtectedPath } from "../src/core/protected-paths.js";
 import { scrubSecrets } from "../src/core/secret-scrub.js";
@@ -62,7 +62,10 @@ interface TabRecord {
   id: string;
   url: string;
   title: string;
+  /** The page's icon as a data URL: the app's window loads no picture from the web itself. */
   favicon: string | null;
+  /** Where that icon is, or is being read from. */
+  faviconUrl: string | null;
   loading: boolean;
   canGoBack: boolean;
   canGoForward: boolean;
@@ -97,6 +100,48 @@ function httpUrl(contents: WebContents): string {
     return isBrowserUrl(url) ? url : "";
   } catch {
     return "";
+  }
+}
+
+function originOf(url: string): string {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return "";
+  }
+}
+
+/** An icon is a few KB; a page that names something bigger or slower gets the globe instead. */
+const FAVICON_MAX_BYTES = 256 * 1024;
+const FAVICON_TIMEOUT_MS = 10_000;
+
+/**
+ * A page's icon as a data URL, or null. Read through the browser's own session, so the same request
+ * rules hold for it as for the page, and without the page's cookies.
+ */
+export async function readFavicon(from: Pick<Session, "fetch"> | null | undefined, url: string): Promise<string | null> {
+  if (typeof from?.fetch !== "function") return null;
+  try {
+    const response = await from.fetch(url, { credentials: "omit", signal: AbortSignal.timeout(FAVICON_TIMEOUT_MS) });
+    const type = (response.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
+    if (!response.ok || !/^image\/[\w.+-]+$/.test(type) || !response.body) {
+      void response.body?.cancel().catch(() => undefined);
+      return null;
+    }
+    const parts: Uint8Array[] = [];
+    let size = 0;
+    const reader = response.body.getReader();
+    for (let part = await reader.read(); !part.done; part = await reader.read()) {
+      size += part.value.byteLength;
+      if (size > FAVICON_MAX_BYTES) {
+        void reader.cancel().catch(() => undefined);
+        return null;
+      }
+      parts.push(part.value);
+    }
+    return size ? `data:${type};base64,${Buffer.concat(parts).toString("base64")}` : null;
+  } catch {
+    return null;
   }
 }
 
@@ -163,6 +208,7 @@ export class AppBrowser {
         url: isBrowserUrl(item.url) ? item.url : "",
         title: item.title || "",
         favicon: null,
+        faviconUrl: null,
         loading: false,
         canGoBack: false,
         canGoForward: false,
@@ -190,6 +236,7 @@ export class AppBrowser {
       url: overrides.url && isBrowserUrl(overrides.url) ? overrides.url : "",
       title: overrides.title ?? "",
       favicon: null,
+      faviconUrl: null,
       loading: false,
       canGoBack: false,
       canGoForward: false,
@@ -372,6 +419,11 @@ export class AppBrowser {
 
     contents.on("did-navigate", () => {
       if (tab.dead) return;
+      // Another site: its own icon, if it has one, is announced after this. Never the last site's.
+      if (originOf(httpUrl(contents)) !== originOf(tab.url)) {
+        tab.favicon = null;
+        tab.faviconUrl = null;
+      }
       this.syncTabFromContents(tab, true);
       this.publish();
     });
@@ -402,10 +454,19 @@ export class AppBrowser {
       if (tab.dead) return;
       const next = Array.isArray(favicons) ? favicons.find((u) => typeof u === "string" && /^https?:\/\//i.test(u)) ?? null : null;
       if (next && this.subresourceBlocked(next)) return;
-      if (next !== tab.favicon) {
-        tab.favicon = next;
+      if (next === tab.faviconUrl) return;
+      tab.faviconUrl = next;
+      if (tab.favicon) {
+        tab.favicon = null;
         this.publish();
       }
+      if (!next) return;
+      void readFavicon(contents.session, next).then((icon) => {
+        // The tab may have closed, or moved to a page with another icon, while this one was read.
+        if (!icon || tab.dead || tab.faviconUrl !== next) return;
+        tab.favicon = icon;
+        this.publish();
+      });
     });
 
     contents.on("did-fail-load", (_event, code, description, url, isMainFrame) => {
@@ -768,6 +829,7 @@ export class AppBrowser {
     tab.committed = false;
     tab.loading = true;
     tab.favicon = null;
+    tab.faviconUrl = null;
     this.scheduleSave();
     this.syncVisibility();
     this.publish();
@@ -928,6 +990,7 @@ export class AppBrowser {
       tab.url = "";
       tab.title = "";
       tab.favicon = null;
+      tab.faviconUrl = null;
       tab.error = null;
       tab.loading = false;
       tab.epoch += 1;

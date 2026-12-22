@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { VibyReminder } from "../shared/api.js";
 import { askedWhen, countdown, nextAlertAt, spanInWords } from "../shared/reminders.js";
+import { capitalized } from "../shared/text.js";
 import { call, useNow, useOrchestrator, useWorkspaces } from "./api.js";
 import { tipProps } from "./components/Tooltip.js";
 import { Button } from "./components/ui.js";
@@ -101,7 +102,7 @@ function ReminderCard({ reminder }: { reminder: VibyReminder }) {
           {left}
         </span>
       </div>
-      <strong className="reminder-text selectable">{reminder.text}</strong>
+      <strong className="reminder-text selectable">{capitalized(reminder.text, t.language)}</strong>
       <span className="small faint">
         {t("reminder.alert.asked", asked)}
         {reminder.alert?.late ? ` ${t("reminder.late")}` : ""}

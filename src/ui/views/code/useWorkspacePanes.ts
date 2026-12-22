@@ -509,10 +509,12 @@ export function useWorkspacePanes({
   }, [live, workspaces, loadWorkspaceLayout]);
 
   /** Open a newly launched agent session directly in a pane (first if empty, else split beside focused pane). */
-  function openAgentPane(workspace: Workspace, ptyId: string, runId: string | null, launch: PaneLaunch, opts: { replacePaneId?: string; focus?: boolean } = {}): string {
+  async function openAgentPane(workspace: Workspace, ptyId: string, runId: string | null, launch: PaneLaunch, opts: { replacePaneId?: string; focus?: boolean } = {}): Promise<string> {
     placed.current.add(ptyId);
+    // Only a shell nothing was typed in gives up its place; one in use since keeps running beside it.
+    const free = Boolean(opts.replacePaneId) && (await placeFree(opts.replacePaneId as string));
     const layout = layoutsRef.current[workspace.id];
-    if (opts.replacePaneId && layout) {
+    if (free && layout) {
       const existing = panesOf(layout).find((item) => item.id === opts.replacePaneId);
       if (existing) {
         updateLayout(workspace.id, replacePane(layout, existing.id, { ...existing, launch }));
@@ -576,9 +578,25 @@ export function useWorkspacePanes({
     setZoomed((prev) => (prev[workspace.id] === pane.id ? { ...prev, [workspace.id]: null } : prev));
   }
 
-  function launchHere(workspace: Workspace, pane: PaneNode, launch: PaneLaunch, opts: { continueSession?: boolean } = {}) {
+  /**
+   * Whether something else can take this pane's place. An unused shell in it ends, as it would run on
+   * with no pane; a terminal in use goes on and keeps its pane.
+   */
+  async function placeFree(paneId: string): Promise<boolean> {
+    const state = runtimeRef.current[paneId];
+    if (state?.state !== "live" || !state.ptyId) return true;
+    if (Object.entries(runtimeRef.current).some(([id, other]) => id !== paneId && other.ptyId === state.ptyId && other.state === "live")) return true;
+    return call("pty.endUnused", state.ptyId).catch(() => false);
+  }
+
+  async function launchHere(workspace: Workspace, pane: PaneNode, launch: PaneLaunch, opts: { continueSession?: boolean } = {}): Promise<void> {
+    const free = await placeFree(pane.id);
     const layout = layoutsRef.current[workspace.id];
-    if (!layout) return;
+    if (!layout || !panesOf(layout).some((item) => item.id === pane.id)) return;
+    if (!free) {
+      void splitPane(workspace, pane.id, "row", launch);
+      return;
+    }
     const next: PaneNode = { ...pane, launch };
     updateLayout(workspace.id, replacePane(layout, pane.id, next));
     void startPane(workspace, next, { ...opts, fresh: true });

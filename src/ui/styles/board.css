@@ -245,6 +245,14 @@
   transition: opacity 0.12s;
 }
 
+/* On the card's last line, but taking no room in it: on a full one it had wrapped, invisible, onto an empty line of its own. */
+.task-card .task-quick {
+  position: absolute;
+  right: 12px;
+  bottom: 10px;
+  background: var(--bg);
+}
+
 .task-card:is(:hover, :focus-within) .task-quick {
   opacity: 1;
 }
