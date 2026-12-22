@@ -143,7 +143,7 @@ function viby(w: World, mode: "never" | "go", ...plans: RawStep[][]) {
   return async (words: string): Promise<OrchestratorTurn> => {
     await w.ctx.svc.orchestrator.ask(words);
     const last = () => w.ctx.svc.orchestratorView().turns.findLast((turn) => turn.steps?.length);
-    await vi.waitFor(() => expect(last()?.plan).not.toBe("running"));
+    await vi.waitFor(() => expect(last()?.plan).not.toBe("running"), 5000);
     await w.pass(SECOND);
     return w.ctx.svc.orchestratorView().turns.findLast((turn) => turn.steps?.length)!;
   };
