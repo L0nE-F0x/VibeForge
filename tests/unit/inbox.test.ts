@@ -582,6 +582,35 @@ describe("letting go", () => {
     expect(w.inbox.get("m000004")).toBeNull();
     expect(w.inbox.get("m000005")).not.toBeNull();
   });
+
+  it("a question that was open for long is one of the newest once it has its answer", () => {
+    const w = two();
+    const question = message(w, w.inbox, "mffffff");
+    w.inbox.move(question, "sent");
+    for (let n = 0; n < 205; n += 1) w.inbox.move(message(w, w.inbox, `m${n.toString(16).padStart(6, "0")}`, { kind: "update" }), "sent");
+    w.pass(HOUR);
+    w.inbox.settle(question, "answer");
+    w.inbox.prune();
+    expect(w.inbox.all()).toHaveLength(200);
+    expect(w.inbox.all()[0]).toBe(question);
+  });
+
+  it("a question stays for as long as its answer waits to go in: it is open again if that is taken back", () => {
+    const w = two();
+    const question = message(w, w.inbox, "m000001");
+    w.inbox.move(question, "sent");
+    const answer = message(w, w.inbox, "m000002", { kind: "answer", from: question.to, to: question.from!, re: { id: question.id } });
+    w.inbox.settle(question, "answer", answer.id);
+    w.pass(48 * HOUR);
+    w.inbox.prune();
+    expect(w.inbox.all()).toEqual([question, answer]);
+    w.inbox.move(answer, "withdrawn");
+    expect(w.inbox.unsettle(answer.id)).toEqual([question]);
+    w.inbox.settle(question, "answer", answer.id);
+    w.pass(25 * HOUR);
+    w.inbox.prune();
+    expect(w.inbox.all()).toEqual([]);
+  });
 });
 
 describe("two ends of messages", () => {
