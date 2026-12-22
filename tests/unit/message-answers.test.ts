@@ -48,7 +48,7 @@ describe("waiting for an answer", () => {
     };
     // Long only for the terminal's own bytes in it: it goes in as it is.
     const short = `${"\x07".repeat(300)}Looks fine. ${"a".repeat(7900)}`;
-    expect(await late(short)).toContain(`[Message from Codex, sent through VibeForge]\nLooks fine. ${"a".repeat(7900)}`);
+    expect(await late(short)).toMatch(new RegExp(`^\\[Answer m\\w{6} from Codex to your message m\\w{6}, sent through VibeForge\\]\\nYou asked: "Review it"\\nLooks fine\\. a{7900}$`));
     // Long once cleaned: in a file, cleaned too.
     const long = `\x07${"word ".repeat(2000)}`;
     const saved = /saved at (\S+)\. Read it first\./.exec(await late(long))?.[1] ?? "";

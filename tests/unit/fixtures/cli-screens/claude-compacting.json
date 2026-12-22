@@ -1,0 +1,32 @@
+{
+  "from": "Claude Code 2.1.354 in a sandbox: xyz typed while it compacts (120x40)",
+  "rows": [
+    "❯ /compact",
+    "",
+    "· Compacting conversation… (10s)",
+    "  ⎿  Tip: Create skills by adding .md files to .claude/skills/ in your project or ~/.claude/skills/ for skills that work",
+    "     in any project",
+    "",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "❯ xyz",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "  ⏸ manual mode on",
+    ""
+  ],
+  "solid": [
+    "❯ /compact",
+    "",
+    "· Compacting conversation… (10s)",
+    "  ⎿  Tip: Create skills by adding .md files to .claude/skills/ in your project or ~/.claude/skills/ for skills that work",
+    "     in any project",
+    "",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "❯ xyz",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "  ⏸ manual mode on",
+    ""
+  ],
+  "cursor": { "row": 7, "col": 5 },
+  "ready": true,
+  "status": null
+}

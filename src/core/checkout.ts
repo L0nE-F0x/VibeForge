@@ -42,6 +42,14 @@ export function isCodingCli(session: LiveSession): boolean {
   return session.kind === "run" || Boolean(session.programEngineId);
 }
 
+/**
+ * Which CLI is in front in a terminal: a run is its own CLI; in a shell, the coding CLI typed into
+ * it and when it started, so one that quit and another (or a new one) started there tells apart.
+ */
+export function cliIn(session: LiveSession): string {
+  return session.kind === "run" ? `run|${session.startedAt}` : `${session.programEngineId ?? ""}|${session.cliSince ?? ""}`;
+}
+
 /** The folder a session's CLI is working in. */
 export function sessionFolder(session: LiveSession): string {
   return session.programCwd || session.cwd;

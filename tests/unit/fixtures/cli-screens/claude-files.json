@@ -1,0 +1,38 @@
+{
+  "from": "Claude Code 2.1.354 in a sandbox: @ typed (120x40)",
+  "rows": [
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "❯ @",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "    + demo.txt",
+    "    + README.md",
+    "    + docs/",
+    "    + src/",
+    "    * claude (agent)              Catch-all for any task that doesn't fit a more specific age…",
+    "    * claude-code-guide (agent)   Use this agent when the user asks questions (\"Can Claude...…",
+    "    * Explore (agent)             Fast read-only search agent for locating code. Use it to fi…",
+    "    * general-purpose (agent)     General-purpose agent for researching complex questions, se…",
+    "    * Plan (agent)                Software architect agent for designing implementation plans…",
+    "    * statusline-setup (agent)    Use this agent to configure the user's Claude Code status l…",
+    ""
+  ],
+  "solid": [
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "❯ @",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "    + demo.txt",
+    "    + README.md",
+    "    + docs/",
+    "    + src/",
+    "    * claude (agent)              Catch-all for any task that doesn't fit a more specific age…",
+    "    * claude-code-guide (agent)   Use this agent when the user asks questions (\"Can Claude...…",
+    "    * Explore (agent)             Fast read-only search agent for locating code. Use it to fi…",
+    "    * general-purpose (agent)     General-purpose agent for researching complex questions, se…",
+    "    * Plan (agent)                Software architect agent for designing implementation plans…",
+    "    * statusline-setup (agent)    Use this agent to configure the user's Claude Code status l…",
+    ""
+  ],
+  "cursor": { "row": 1, "col": 3 },
+  "ready": true,
+  "status": null
+}

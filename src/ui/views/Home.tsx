@@ -13,7 +13,7 @@ import { tipProps } from "../components/Tooltip.js";
 import { shellNumber, workspaceMark, WorkspaceState } from "../components/WorkspaceState.js";
 import { useAttention, usePtyAttention, type Attention } from "../attention.js";
 import { writerNames } from "../components/Occupancy.js";
-import { markWhere, markWho } from "../watch.js";
+import { markName, markWhere } from "../watch.js";
 import { t as translate, useT } from "../i18n/index.js";
 import { Rich } from "../i18n/Rich.js";
 import { maskPath, maskSecrets, usePrivacy } from "../privacy.js";
@@ -481,7 +481,7 @@ export function HomeView() {
                         <BellRing size={14} className="accent-text" />
                         <span className="vstack grow" style={{ gap: 1 }}>
                           <span className="title truncate">{markWhere(mark, { chats, tasks, workspaces }) || mark.label}</span>
-                          <span className="meta truncate">{markWho(mark, { agents, chats, tasks, workspaces })}</span>
+                          <span className="meta truncate">{markName(t, mark, { agents, chats, tasks, workspaces })}</span>
                         </span>
                         <span className="meta">
                           <TimeAgo iso={new Date(mark.since).toISOString()} />

@@ -19,7 +19,7 @@ import { WhichOneSheet } from "./components/WhichOne.js";
 import { RestartToFinish, SHOW_UPDATE_EVENT, UpdateSheet } from "./components/Update.js";
 import { isStaleChunk, markUpdated, preloadWhenIdle } from "./update-state.js";
 import { OPEN_SWITCHER_EVENT, Switcher } from "./components/Switcher.js";
-import { markWho, markWhere, SessionWatch } from "./watch.js";
+import { markNews, markWhere, SessionWatch } from "./watch.js";
 import { MainNotices } from "./notices.js";
 import { ReminderCards } from "./reminders.js";
 import { CallBar, TOGGLE_CALL_EVENT, VibyRailButton } from "./call.js";
@@ -517,9 +517,9 @@ function Rail({ position }: { position: "left" | "top" }) {
   /** Who those are, for the tooltip: "Claude Code is waiting for you · VibeForge". */
   const marksTip = (marks: readonly AttentionMark[]): string => {
     const lines = marks.slice(0, MARKS_NAMED).map((mark) => {
-      const who = t(mark.attention === "waiting" ? "notify.waiting" : "notify.done", { label: markWho(mark, names) });
+      const news = markNews(t, mark, names);
       const where = markWhere(mark, names);
-      return where ? `${who} · ${where}` : who;
+      return where ? `${news} · ${where}` : news;
     });
     if (marks.length > MARKS_NAMED) lines.push(t("home.waiting.more", { count: marks.length - MARKS_NAMED }));
     return lines.join(" · ");

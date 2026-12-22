@@ -1,0 +1,38 @@
+{
+  "from": "Claude Code 2.1.354 in a sandbox: asks a question of its own (120x40)",
+  "rows": [
+    "❯ Ask me which colour I like.",
+    "",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "  Ask · Colour",
+    "",
+    "  Which colour do you like?",
+    "  ❯ 1. Red",
+    "       A warm colour",
+    "    2. Blue",
+    "       A cool colour",
+    "    3. Type something else",
+    "",
+    "  ↑/↓ to navigate · enter to select · esc to cancel",
+    ""
+  ],
+  "solid": [
+    "❯ Ask me which colour I like.",
+    "",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "  Ask · Colour",
+    "",
+    "  Which colour do you like?",
+    "  ❯ 1. Red",
+    "       A warm colour",
+    "    2. Blue",
+    "       A cool colour",
+    "    3. Type something else",
+    "",
+    "  ↑/↓ to navigate · enter to select · esc to cancel",
+    ""
+  ],
+  "cursor": { "row": 6, "col": 2 },
+  "ready": true,
+  "status": null
+}

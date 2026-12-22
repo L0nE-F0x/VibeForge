@@ -1,0 +1,28 @@
+{
+  "from": "Claude Code 2.1.354 in a sandbox: arrow down, so that Enter opens the list of commands (120x40)",
+  "rows": [
+    "● It is running in the background.",
+    "",
+    "✻ Worked for 0s · done 3:49 AM · 1 shell still running",
+    "",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "❯ ",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "  ⏸ manual mode on · 1 shell · enter to view tasks                                                  ◐ medium · /effort",
+    ""
+  ],
+  "solid": [
+    "● It is running in the background.",
+    "",
+    "✻ Worked for 0s · done 3:49 AM · 1 shell still running",
+    "",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "❯ ",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "  ⏸ manual mode on · 1 shell · enter to view tasks                                                  ◐ medium · /effort",
+    ""
+  ],
+  "cursor": { "row": 8, "col": 0 },
+  "ready": true,
+  "status": null
+}

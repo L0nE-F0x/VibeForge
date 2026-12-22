@@ -1,0 +1,24 @@
+{
+  "from": "Codex 0.178.0 with colours, in a sandbox: ctrl+r and ab typed (120x40)",
+  "rows": [
+    "",
+    "",
+    "",
+    "› Ask Codex to do anything",
+    "",
+    "  GPT-6-Luna default · ~/demo",
+    "  reverse-i-search: ab  no match"
+  ],
+  "solid": [
+    "",
+    "",
+    "",
+    "›",
+    "",
+    "  GPT-6-Luna default · ~/demo",
+    "                    ab  no match"
+  ],
+  "cursor": { "row": 6, "col": 22 },
+  "ready": true,
+  "status": null
+}

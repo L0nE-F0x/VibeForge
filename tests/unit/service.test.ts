@@ -505,24 +505,94 @@ describe("routines", () => {
     ctx.svc.close();
   });
 
-  it("keeps a routine open while a task it handed out is still to report back", async () => {
-    const { ctx, watches } = routineClock();
+  /** A routine's run whose first turn has just ended, while a task it handed out (or an answer) is still to come to it. */
+  const waitingRun = async (limit?: number) => {
+    const clock = routineClock();
+    const { ctx, watches, now, pass } = clock;
     const agent = await ctx.svc.saveAgent({ name: "ClaudeBot", brief: "b", engine: "claude", places: [ctx.place], allowRoutines: true });
-    const routine = ctx.svc.saveRoutine({ name: "Hands off", agentId: agent.id, schedule: { kind: "every", minutes: 60 }, prompt: "Hand it out" });
+    const routine = ctx.svc.saveRoutine({
+      name: "Hands off",
+      agentId: agent.id,
+      schedule: { kind: "every", minutes: 60 },
+      prompt: "Hand it out",
+      timeoutMinutes: limit ?? null,
+    });
     const run = started(await ctx.svc.runRoutineNow(routine.id));
-    let waiting = true;
-    ctx.svc.expectsReply = (ptyId: string) => waiting && ptyId === run.ptyId;
+    const more = { waiting: true };
+    ctx.svc.expectsReply = (ptyId: string) => more.waiting && ptyId === run.ptyId;
     await until(() => watches.length > 0);
-    const asked = watches.length;
     watches.at(-1)!.resolve("Handed the docs task to Writer; its report comes back here.");
-    await until(() => watches.length > asked);
-    expect(ctx.svc.getRun(run.runId).run.status).toBe("running");
-    // The report came and the CLI's next turn ends: now it closes.
-    waiting = false;
-    watches.at(-1)!.resolve("Writer's report is in: docs updated.");
-    await until(() => ctx.svc.getRun(run.runId).run.status === "exited");
-    expect(ctx.svc.getRun(run.runId).run).toMatchObject({ result: "finished" });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    const state = () => ctx.svc.getRun(run.runId).run;
+    expect(state().status).toBe("running");
+    const later = async (ms: number) => {
+      pass(ms);
+      await ctx.svc.tick(new Date(now()));
+    };
+    return { ...clock, run, more, state, later };
+  };
+
+  it("keeps a routine open while a task it handed out is still to report back", async () => {
+    const { ctx, watches, run, more, state, later } = await waitingRun();
+    // Its ended turn isn't watched again: that would only end at once, over and over.
+    expect(watches).toHaveLength(1);
+    await later(30 * 60_000);
+    expect(watches).toHaveLength(1);
+    expect(state().status).toBe("running");
+    // The report comes, and the turn it starts is watched by the report's own words.
+    more.waiting = false;
+    ctx.svc.paneInput(run.ptyId, "Writer finished its turn on the task you handed it.\nIts answer:\ndone\r", "cli");
+    expect(watches).toHaveLength(2);
+    expect(watches[1].words).toBe("Writer finished its turn on the task you handed it.");
+    ctx.svc.onPtyActivity(run.ptyId, true);
+    await later(5 * 60_000);
+    expect(state().status).toBe("running");
+    ctx.svc.onPtyActivity(run.ptyId, false);
+    watches[1].resolve("Writer's report is in: docs updated.");
+    await until(() => state().status === "exited");
+    expect(state()).toMatchObject({ result: "finished" });
     ctx.svc.close();
+  });
+
+  it("ends a routine that waits for nothing any more, once it's idle", async () => {
+    const { ctx, run, more, state, later } = await waitingRun();
+    more.waiting = false;
+    // Woken by a command of its own meanwhile.
+    ctx.svc.onPtyActivity(run.ptyId, true);
+    await later(30_000);
+    expect(state().status).toBe("running");
+    ctx.svc.onPtyActivity(run.ptyId, false);
+    await later(30_000);
+    expect(state()).toMatchObject({ status: "exited", result: "finished" });
+    ctx.svc.close();
+  });
+
+  it("doesn't wait for a turn that never started", async () => {
+    const { ctx, run, more, state, later } = await waitingRun();
+    more.waiting = false;
+    ctx.svc.paneInput(run.ptyId, "[Answer m4f2a91 from Codex, sent through VibeForge]\r", "cli");
+    await later(30_000);
+    expect(state().status).toBe("running");
+    await later(60_000);
+    expect(state()).toMatchObject({ status: "exited", result: "finished" });
+    ctx.svc.close();
+  });
+
+  it("doesn't count it as a failure when what a routine waits for never comes", async () => {
+    const limited = await waitingRun(60);
+    await limited.later(59 * 60_000);
+    expect(limited.state().status).toBe("running");
+    await limited.later(2 * 60_000);
+    expect(limited.state()).toMatchObject({ status: "stopped", result: "limit" });
+    expect(limited.ctx.svc.listRoutines()[0].failStreak).toBe(0);
+    limited.ctx.svc.close();
+    // Without a time limit it waits as long as for a handed-out task.
+    const open = await waitingRun();
+    await open.later(3.9 * 60 * 60_000);
+    expect(open.state().status).toBe("running");
+    await open.later(0.2 * 60 * 60_000);
+    expect(open.state()).toMatchObject({ status: "exited", result: "finished" });
+    open.ctx.svc.close();
   });
 
   it("never ends a CLI whose log it can't read on a quiet screen: it stays open until its time limit", async () => {
@@ -644,7 +714,7 @@ describe("routines", () => {
     expect(ctx.svc.getRun(run.runId).run.result ?? null).toBeNull();
     expect(ctx.svc.listRoutines()[0].needsInput).toBe(false);
     const next = watches.at(-1)!;
-    expect(next.words).toBe("");
+    expect(next.words).toMatch(/^\[Message m[0-9a-f]{6} from a terminal outside VibeForge/);
     // That turn asks again; this time Viby's key answer (a write into the pane) clears it.
     next.resolve("Staging is fine. Check production too?");
     await until(() => ctx.svc.getRun(run.runId).run.result === "question");

@@ -1,0 +1,30 @@
+{
+  "from": "Codex 0.178.0 with colours, in a sandbox: @de typed (120x40)",
+  "rows": [
+    "",
+    "",
+    "",
+    "",
+    "  enter/tab insert · esc close · ↑/↓ select · ←/→ filter",
+    "",
+    "› @de",
+    "",
+    "  GPT-6-Luna default · ~/demo",
+    ""
+  ],
+  "solid": [
+    "",
+    "",
+    "",
+    "",
+    "  enter/tab          esc         ↑/↓          ←/→",
+    "",
+    "› @de",
+    "",
+    "  GPT-6-Luna default · ~/demo",
+    ""
+  ],
+  "cursor": { "row": 6, "col": 5 },
+  "ready": true,
+  "status": null
+}

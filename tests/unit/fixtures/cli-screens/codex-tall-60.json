@@ -1,0 +1,32 @@
+{
+  "from": "Codex 0.178.0 with colours, in a sandbox: 110 words pasted into a terminal of 14 rows. No row is left below the box (60x14)",
+  "rows": [
+    "",
+    "",
+    "",
+    "› word74 word75 word76 word77 word78 word79 word80 word81  ↑",
+    "  word82 word83 word84 word85 word86 word87 word88 word89",
+    "  word90 word91 word92 word93 word94 word95 word96 word97",
+    "  word98 word99 word100 word101 word102 word103 word104",
+    "  word105 word106 word107 word108 word109 word110",
+    "",
+    "  (To answer, run: vibeforge tell Tester \"...\")",
+    ""
+  ],
+  "solid": [
+    "",
+    "",
+    "",
+    "› word74 word75 word76 word77 word78 word79 word80 word81",
+    "  word82 word83 word84 word85 word86 word87 word88 word89",
+    "  word90 word91 word92 word93 word94 word95 word96 word97",
+    "  word98 word99 word100 word101 word102 word103 word104",
+    "  word105 word106 word107 word108 word109 word110",
+    "",
+    "  (To answer, run: vibeforge tell Tester \"...\")",
+    ""
+  ],
+  "cursor": { "row": 9, "col": 47 },
+  "ready": true,
+  "status": null
+}

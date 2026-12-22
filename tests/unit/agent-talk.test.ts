@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { answerFromScreen, cleanText, Handles, messageText, reachable, resolveTarget, screenTail, SETTLE_MS, type Names } from "../../src/core/agent-talk.js";
+import { answerFromScreen, asSaid, beganWith, cleanText, draftText, Handles, messageText, reachable, resolveTarget, screenTail, SETTLE_MS, type Names } from "../../src/core/agent-talk.js";
 import { parseTalkRequest } from "../../src/core/control.js";
 import { LogFile } from "../../src/core/log.js";
 import { listenControl } from "../../electron/control.js";
@@ -10,7 +10,8 @@ import net from "node:net";
 import { grokTurn, kimiTurn, lastReplyIn } from "../../src/core/replies.js";
 import type { LiveSession } from "../../src/core/types.js";
 import { taskTitle } from "../../src/core/service/messages.js";
-import { setup, tempDir } from "./fixtures/service-harness.js";
+import { MESSAGE_ID } from "../../src/shared/messages.js";
+import { setup, tempDir, until } from "./fixtures/service-harness.js";
 
 const AT = Date.parse("2026-10-20T09:00:00Z");
 
@@ -107,17 +108,92 @@ describe("who can be reached", () => {
     expect(resolveTarget("item-2", "c", list)).toMatchObject({ ok: true, to: { ptyId: "b" } });
   });
 
-  it("labels a message with its sender and how to answer, and keeps keys out of it", () => {
-    expect(messageText({ fromLabel: "Codex", fromHandle: "codex", text: "Look at a.ts", answer: "tell" })).toBe(
-      '[Message from Codex, sent through VibeForge]\nLook at a.ts\n\n(To answer, run: vibeforge tell codex "your answer")',
+  it("labels a message with its id, its sender and how to answer", () => {
+    const base = { id: "m4f2a91", fromLabel: "Codex", fromHandle: "codex" };
+    expect(messageText({ ...base, kind: "question", text: "Is a.ts right?" })).toBe(
+      '[Question m4f2a91 from Codex, sent through VibeForge]\nIs a.ts right?\n\n(To answer, run: vibeforge tell codex --re m4f2a91 "your answer")',
     );
-    expect(messageText({ fromLabel: "Codex", fromHandle: "codex", text: "x", answer: "wait" })).toContain("is waiting for your answer");
-    expect(messageText({ fromLabel: "Codex", fromHandle: null, text: "x", answer: "none" })).toBe("From Codex:\nx");
+    expect(messageText({ ...base, kind: "update", onlyNews: true, text: "a.ts is done." })).toBe(
+      '[Message m4f2a91 from Codex, sent through VibeForge]\na.ts is done.\n\n(No answer needed. To write back, run: vibeforge tell codex "your message")',
+    );
+    // An answer says what was asked: the one who asked may have asked long ago.
+    expect(messageText({ ...base, kind: "answer", text: "Yes.", re: { id: "m0c0d0e", began: "Is a.ts right?" } })).toBe(
+      '[Answer m4f2a91 from Codex to your message m0c0d0e, sent through VibeForge]\nYou asked: "Is a.ts right?"\nYes.',
+    );
+    expect(messageText({ ...base, kind: "answer", text: "Tests pass.", re: { id: "m0c0d0e" }, endOfTurn: true })).toBe(
+      "[Answer m4f2a91 from Codex to your message m0c0d0e, sent through VibeForge]\nThe turn in which Codex read this is over. Its last message:\nTests pass.",
+    );
+    // One answer to several.
+    const also = [{ id: "m0c0d0f", began: "And b.ts?" }, { id: "m0c0d10" }];
+    expect(messageText({ ...base, kind: "answer", text: "Yes.", re: { id: "m0c0d0e", began: "Is a.ts right?" }, also })).toBe(
+      '[Answer m4f2a91 from Codex to your messages m0c0d0e, m0c0d0f and m0c0d10, sent through VibeForge]\nYou asked (m0c0d0e): "Is a.ts right?"\nYou asked (m0c0d0f): "And b.ts?"\nYes.',
+    );
+    expect(messageText({ ...base, kind: "answer", text: "> Yes.", re: { id: "m0c0d0e" }, fromScreen: true })).toContain("\nVibeForge couldn't find the answer in Codex's log, so this is the end of its screen:\n> Yes.");
+    // Only its sender can say that a message needs no answer.
+    expect(messageText({ ...base, kind: "update", text: "Please run the tests." })).toMatch(/\n\(To write back, run: vibeforge tell codex "your message"\)$/);
+    // Its age, once it is old enough to matter.
+    expect(messageText({ ...base, kind: "update", text: "x", age: 59_000 })).toMatch(/^\[Message m4f2a91 from Codex, sent through VibeForge\]\n/);
+    expect(messageText({ ...base, kind: "update", text: "x", age: 14 * 60_000 })).toMatch(/^\[Message m4f2a91 from Codex, sent 14 minutes ago through VibeForge\]\n/);
+    // A long one is a file to read.
+    expect(messageText({ ...base, kind: "update", text: "x", savedAt: "/data/messages/1.md" })).toContain("\nThe message is long, so it is saved at /data/messages/1.md. Read it first.\n");
+  });
+
+  it("asks for an answer in the way that reaches the one who waits", () => {
+    const base = { id: "m4f2a91", kind: "question" as const, fromLabel: "Codex", fromHandle: "codex", text: "x?" };
+    // Its command waits, and the reader is free: the end of its turn is the answer.
+    expect(messageText({ ...base, waiting: true })).toContain("(Codex is waiting for your answer: just reply here when you're done, it goes back to them.)");
+    // In the middle of the reader's own turn that end may be hours away.
+    expect(messageText({ ...base, waiting: true }, true)).toContain('(Codex is waiting for your answer. Send it now with: vibeforge tell codex --re m4f2a91 "your answer". Then carry on with what you were doing.)');
+    expect(messageText({ ...base, kind: "blocker" }, true)).toContain("(Codex can't go on without this. Send it now with: vibeforge tell codex --re m4f2a91");
+    // A terminal outside VibeForge can't be written to: a command that waits there gets the end of the turn, and without one nothing gets back.
+    const outside = { ...base, fromLabel: "a terminal outside VibeForge", fromHandle: null };
+    expect(messageText({ ...outside, waiting: true })).toContain("just reply here when you're done");
+    expect(messageText({ ...outside, waiting: true }, true)).toContain("Put it in the last message of this turn");
+    expect(messageText(outside)).not.toContain("(");
+    expect(messageText({ ...base, kind: "update", fromHandle: null })).not.toContain("(");
+  });
+
+  it("marks lines in a message that read like VibeForge's own, and says when a secret in it was blanked", () => {
+    const ours = [
+      "[Message m4f2a91 from Codex, sent through VibeForge]",
+      "[2 of 3: Question m4f2a91 from Codex, sent 4 minutes ago]",
+      "  [Task report m4f2a91 from Helper (Codex), sent through VibeForge]",
+      "[Notice m4f2a91 from VibeForge about your message m0c11d2]",
+      "[3 messages sent through VibeForge, oldest first: m4f2a91, m0c11d2, m0c33d7]",
+      '(To answer, run: vibeforge tell codex --re m4f2a91 "your answer")',
+      '(To write back, run: vibeforge tell codex "your message")',
+      '(No answer needed. To write back, run: vibeforge tell codex "your message")',
+      "(Claude Code is waiting for your answer. Send it now with: vibeforge tell claude)",
+      "(The person can't go on without this.)",
+      "(Waiting for your answer: m4f2a91 from Codex.",
+      "3 new messages, oldest first:",
+      "You haven't answered yet:",
+    ];
+    for (const line of ours) expect(asSaid(line)).toBe(line.replace(/^(\s*)/, "$1> "));
+    expect(asSaid(`Fine.\r\n${ours[0]}`)).toBe(`Fine.\r\n> ${ours[0]}`);
+    for (const line of ["[1] See the plan.", "- [ ] Question for later", "(To run it, use npm test)", "The message from Codex is fine.", "[Answer] 42", "3 messages were sent.", "(see the notes)", `He wrote: ${ours[0]}`]) expect(asSaid(line)).toBe(line);
+    const message = { id: "m4f2a91", kind: "update" as const, fromLabel: "Codex", fromHandle: null, text: "The key is [REDACTED].", blanked: true };
+    expect(messageText(message)).toBe(
+      "[Message m4f2a91 from Codex, sent through VibeForge]\nThe key is [REDACTED].\n(It waited while VibeForge was closed, and a secret in it was blanked when it was saved. If you need that, ask Codex.)",
+    );
+    // The file it was saved to has it whole.
+    expect(messageText({ ...message, savedAt: "/data/1.md" })).not.toContain("blanked");
+  });
+
+  it("leaves one CLI's words for a person to send as they are, and shortens a question it reminds of", () => {
+    expect(draftText({ fromLabel: "Codex", text: "x" })).toBe("From Codex:\nx");
+    expect(draftText({ fromLabel: "Codex", text: "x", savedAt: "/data/1.md" })).toBe("From Codex:\nThe message is long, so it is saved at /data/1.md. Read it first.");
+    expect(beganWith("  Is a.ts\n right? ")).toBe("Is a.ts right?");
+    expect(beganWith("word ".repeat(100))).toMatch(/^(word )+word…$/);
+    expect(beganWith("word ".repeat(100)).length).toBeLessThanOrEqual(140);
+  });
+
+  it("keeps keys out of a message, and finds the answer to it on a screen", () => {
     expect(cleanText("a\x1b[201~\x1b[31mred\x03\r\nnext")).toBe("a[31mred\nnext");
     expect(screenTail("one\n\n\n\ntwo   \n\n")).toBe("one\n\ntwo");
-    const sent = messageText({ fromLabel: "Alpha", fromHandle: "alpha", text: "What is it?", answer: "wait" });
+    const sent = messageText({ id: "m4f2a91", kind: "question", fromLabel: "Alpha", fromHandle: "alpha", text: "What is it?", waiting: true });
     // The footer wraps at 40 columns on this screen.
-    const screen = `$ beta\nold stuff\n[Message from Alpha, sent through VibeForge]\nWhat is it?\n\n(Alpha is waiting for your answer: just\nreply here when you're done, it goes back\nto them.)\nthinking\nIt is 42.\n> `;
+    const screen = `$ beta\nold stuff\n[Question m4f2a91 from Alpha, sent through VibeForge]\nWhat is it?\n\n(Alpha is waiting for your answer: just\nreply here when you're done, it goes back\nto them.)\nthinking\nIt is 42.\n> `;
     expect(answerFromScreen(screen, sent)).toBe("thinking\nIt is 42.\n>");
     expect(answerFromScreen("just the answer\n", sent)).toBe("just the answer");
   });
@@ -218,13 +294,16 @@ describe("CLIs talking through VibeForge", () => {
     const { ctx, pass, a, b } = await twoClis();
     expect(ctx.svc.whoIsHere(a.ptyId)).toMatchObject({ you: "argy", clis: [{ handle: "argy", you: true }, { handle: "pasty", you: false }] });
 
-    expect(await ctx.svc.tell({ fromPty: a.ptyId, to: "pasty", text: "Hello" })).toEqual({ ok: true, to: "pasty", delivered: "sent", note: undefined });
-    expect(ctx.sent).toEqual([{ ptyId: b.ptyId, text: '[Message from Argy, sent through VibeForge]\nHello\n\n(To answer, run: vibeforge tell argy "your answer")' }]);
+    const hello = await ctx.svc.tell({ fromPty: a.ptyId, to: "pasty", text: "Hello" });
+    expect(hello).toEqual({ ok: true, to: "pasty", id: expect.stringMatching(MESSAGE_ID), delivered: "sent" });
+    expect(ctx.sent).toEqual([
+      { ptyId: b.ptyId, text: `[Message ${hello.ok && hello.id} from Argy, sent through VibeForge]\nHello\n\n(To write back, run: vibeforge tell argy "your message")` },
+    ]);
     expect(ctx.svc.liveForView().find((item) => item.ptyId === b.ptyId)?.talk).toMatchObject({ with: ["Argy"], messages: 1, max: 8, held: false });
 
     // Busy: told at once that it's queued, delivered once it has been quiet a moment.
     ctx.svc.onPtyActivity(b.ptyId, true);
-    expect(await ctx.svc.tell({ fromPty: a.ptyId, to: "pasty", text: "Second" })).toMatchObject({ ok: true, delivered: "queued" });
+    expect(await ctx.svc.tell({ fromPty: a.ptyId, to: "pasty", text: "Second" })).toMatchObject({ ok: true, delivered: "queued", note: "Pasty is working, and your message goes in once its turn ends." });
     ctx.svc.onPtyActivity(b.ptyId, false);
     await ctx.svc.pumpMessages();
     expect(ctx.sent).toHaveLength(1);
@@ -271,16 +350,17 @@ describe("CLIs talking through VibeForge", () => {
     pass(5000);
     const asked = ctx.svc.tell({ fromPty: a.ptyId, to: "codex", text: "Review it", wait: true, timeoutMs: 10_000 });
     await ctx.svc.pumpMessages();
-    expect(watched).toEqual([{ kind: "codex", words: "Review it" }]);
+    // Looked for in Codex's log by how its first line begins, which nothing else there has.
+    expect(watched).toEqual([{ kind: "codex", words: expect.stringMatching(/^Question m[0-9a-f]{6} from$/) }]);
     pass(11_000);
     await ctx.svc.pumpMessages();
-    expect(await asked).toMatchObject({ ok: true, timedOut: true, reply: null });
-    // The answer comes later: it goes to Argy as a message.
+    expect(await asked).toMatchObject({ ok: true, delivered: "sent", timedOut: true, reply: null, note: "Codex is still working. Your question stays open, and its answer comes to you as a message." });
+    // The answer comes later: it goes to Argy as a message, with what it asked.
     answer("Looks fine.");
     await new Promise((resolve) => setTimeout(resolve, 0));
     pass(4000);
     await ctx.svc.pumpMessages();
-    expect(ctx.sent.at(-1)).toEqual({ ptyId: a.ptyId, text: expect.stringContaining("[Message from Codex, sent through VibeForge]\nLooks fine.") });
+    expect(ctx.sent.at(-1)).toEqual({ ptyId: a.ptyId, text: expect.stringMatching(new RegExp(`^\\[Answer m[0-9a-f]{6} from Codex to your message ${watched[0].words.split(" ")[1]}, sent through VibeForge\\]\\nYou asked: "Review it"\\nLooks fine\\.$`)) });
     expect(b.ptyId).not.toBe(codex.ptyId);
     ctx.svc.close();
   });
@@ -302,11 +382,11 @@ describe("CLIs talking through VibeForge", () => {
     await ctx.svc.pumpMessages();
     pass(4000);
     await ctx.svc.pumpMessages();
-    expect(ctx.sent.at(-1)).toEqual({ ptyId: a.ptyId, text: expect.stringMatching(/^\[Message from Pasty, sent through VibeForge\][\s\S]*It is 42\./) });
+    expect(ctx.sent.at(-1)).toEqual({ ptyId: a.ptyId, text: expect.stringMatching(/^\[Answer m\w{6} from Pasty to your message m\w{6}, sent through VibeForge\][\s\S]*It is 42\./) });
     ctx.svc.close();
   });
 
-  it("leaves the message past the limit as a draft, starts again when a person types, and stops on Stop", async () => {
+  it("keeps the message past the limit for a person, starts again when one types, and stops on Stop", async () => {
     const { ctx, pass, a, b } = await twoClis();
     ctx.svc.saveSettings({ agentTalk: { ...ctx.svc.getSettings().agentTalk, on: true, maxMessages: 2, reviewRounds: 1 } });
     for (const text of ["one", "two"]) {
@@ -314,16 +394,21 @@ describe("CLIs talking through VibeForge", () => {
       pass(4000);
     }
     const third = await ctx.svc.tell({ fromPty: b.ptyId, to: "argy", text: "three" });
-    expect(third).toMatchObject({ ok: true, delivered: "draft", note: expect.stringContaining("2 messages") });
-    expect(ctx.sent.at(-1)).toMatchObject({ ptyId: a.ptyId, enter: false });
-    expect(ctx.svc.liveForView().find((item) => item.ptyId === a.ptyId)?.talk).toMatchObject({ held: true });
+    expect(third).toMatchObject({ ok: true, delivered: "queued", note: expect.stringContaining("2 messages without a person stepping in, so this one waits until a person lets you go on") });
+    expect(ctx.sent).toHaveLength(2);
+    const held = { held: true, waiting: [{ id: third.ok ? third.id : "", hold: "limit", from: "Pasty", to: "Argy", began: "three" }] };
+    expect(ctx.svc.liveForView().map((item) => item.talk)).toMatchObject([held, held]);
 
     // Clicking the pane (a focus report) or moving the mouse over it isn't.
     ctx.svc.onHumanInput(a.ptyId, "\x1b[I");
     ctx.svc.onHumanInput(a.ptyId, "\x1b[<35;10;4M\x1b[O");
-    expect(ctx.svc.liveForView().find((item) => item.ptyId === a.ptyId)?.talk).toMatchObject({ held: true });
-    // Pressing Enter on it is a person stepping in.
+    await ctx.svc.pumpMessages();
+    expect(ctx.svc.liveForView().find((item) => item.ptyId === a.ptyId)?.talk).toMatchObject(held);
+    // Pressing Enter there is a person stepping in: the one that waited goes, and the next ones may.
     ctx.svc.onHumanInput(a.ptyId, "\r");
+    pass(4000);
+    await ctx.svc.pumpMessages();
+    expect(ctx.sent.at(-1)).toEqual({ ptyId: a.ptyId, text: expect.stringContaining("\nthree\n") });
     pass(4000);
     expect(await ctx.svc.tell({ fromPty: b.ptyId, to: "argy", text: "four" })).toMatchObject({ delivered: "sent" });
 
@@ -343,7 +428,7 @@ describe("CLIs talking through VibeForge", () => {
     ctx.svc.close();
   });
 
-  it("holds messages queued while the CLI was busy to the limit as they go in, not as they were queued", async () => {
+  it("holds messages queued while the CLI was busy to the limit as they go in, also when they go in together", async () => {
     const { ctx, pass, a, b } = await twoClis();
     ctx.svc.saveSettings({ agentTalk: { ...ctx.svc.getSettings().agentTalk, on: true, maxMessages: 2, reviewRounds: 1 } });
     ctx.svc.onPtyActivity(b.ptyId, true);
@@ -354,39 +439,51 @@ describe("CLIs talking through VibeForge", () => {
       pass(4000);
       await ctx.svc.pumpMessages();
     }
-    expect(ctx.sent.map((item) => [item.text.split("\n")[1], item.enter ?? true])).toEqual([
-      ["one", true],
-      ["two", true],
-      ["three", false],
-      ["four", false],
-    ]);
-    // The one waiting for an answer is told it's a draft now; nothing is watched for.
-    expect(await waiting).toMatchObject({ ok: true, delivered: "draft", note: expect.stringContaining("2 messages") });
-    expect(ctx.svc.liveForView().find((item) => item.ptyId === b.ptyId)?.talk).toMatchObject({ messages: 2, held: true, queued: 0 });
+    // Someone waits for the last one, so it is one of the two that still may go.
+    expect(ctx.sent.map((item) => item.text)).toEqual([expect.stringMatching(/^\[2 messages sent through VibeForge[\s\S]*\none\n[\s\S]*\nfour\n/)]);
+    expect(ctx.svc.liveForView().find((item) => item.ptyId === b.ptyId)?.talk).toMatchObject({
+      messages: 2,
+      held: true,
+      waiting: [
+        { began: "two", hold: "limit" },
+        { began: "three", hold: "limit" },
+      ],
+    });
+    ctx.svc.onHumanInput(b.ptyId, "\r");
+    pass(4000);
+    await ctx.svc.pumpMessages();
+    expect(ctx.sent).toHaveLength(2);
+    expect(ctx.sent[1]).toEqual({ ptyId: b.ptyId, text: expect.stringMatching(/\ntwo\n[\s\S]*\nthree\n?$/) });
+    ctx.svc.stopTalk(b.ptyId);
+    expect(await waiting).toEqual({ ok: false, error: "A person stopped this conversation." });
     ctx.svc.close();
   });
 
-  it("delivers tells and agent messages as drafts without Enter when the target pane shows an approval prompt", async () => {
+  it("types nothing into an approval prompt or a menu: the message waits until a person has answered", async () => {
     const { ctx, pass, a, b } = await twoClis();
     ctx.host.screen = async () => "Do you want to proceed?\n❯ 1. Yes\n  2. No";
-
-    const first = await ctx.svc.tell({ fromPty: a.ptyId, to: "pasty", text: "Check foo.ts" });
-    await ctx.svc.pumpMessages();
-    expect(first).toMatchObject({ ok: true, delivered: "draft", note: expect.stringMatching(/approval prompt/i) });
-    expect(ctx.sent.at(-1)).toMatchObject({ ptyId: b.ptyId, enter: false });
-
+    expect(await ctx.svc.tell({ fromPty: a.ptyId, to: "pasty", text: "Check foo.ts" })).toMatchObject({
+      ok: true,
+      delivered: "queued",
+      note: "Pasty is waiting for a person to answer something in its terminal. Your message goes in after that.",
+    });
     pass(4000);
-    const waited = await ctx.svc.tell({ fromPty: a.ptyId, to: "pasty", text: "Wait check", wait: true });
     await ctx.svc.pumpMessages();
-    expect(waited).toMatchObject({ ok: true, delivered: "draft", note: expect.stringMatching(/approval prompt/i) });
-    expect(ctx.sent.at(-1)).toMatchObject({ ptyId: b.ptyId, enter: false });
-
-    // Once the prompt clears to a normal shell/CLI prompt, delivery presses Enter again.
+    // Any menu, whatever it asks: Enter would pick its row.
+    ctx.host.screen = async () => "Update available!\n› 1. Update now\n  2. Skip";
     pass(4000);
+    await ctx.svc.pumpMessages();
+    expect(ctx.sent).toEqual([]);
+
     ctx.host.screen = async () => "pasty> ";
-    const normal = await ctx.svc.tell({ fromPty: a.ptyId, to: "pasty", text: "Continue" });
-    expect(normal).toMatchObject({ ok: true, delivered: "sent" });
-    expect(ctx.sent.at(-1)?.enter).toBeUndefined();
+    pass(4000);
+    await ctx.svc.pumpMessages();
+    expect(ctx.sent).toEqual([{ ptyId: b.ptyId, text: expect.stringContaining("\nCheck foo.ts\n") }]);
+
+    // A line that asks to sign in is no prompt: the CLI's own is open under it.
+    ctx.host.screen = async () => "Session expired. Please run /login\npasty> ";
+    pass(4000);
+    expect(await ctx.svc.tell({ fromPty: a.ptyId, to: "pasty", text: "Continue" })).toMatchObject({ ok: true, delivered: "sent" });
     ctx.svc.close();
   });
 
@@ -412,14 +509,14 @@ describe("CLIs talking through VibeForge", () => {
     ctx.svc.saveSettings({ agentTalk: { ...ctx.svc.getSettings().agentTalk, on: true, maxMessages: 1, reviewRounds: 1 } });
     await ctx.svc.tell({ fromPty: a.ptyId, to: "pasty", text: "one" });
     pass(4000);
-    expect(ctx.svc.liveForView().find((item) => item.ptyId === b.ptyId)?.talk).toMatchObject({ held: true });
+    expect(ctx.svc.liveForView().find((item) => item.ptyId === b.ptyId)?.talk).toMatchObject({ messages: 1 });
     // Cursor position, device attributes, a colour, the terminal's name, a mode, an arrow key.
     for (const reply of ["\x1b[12;40R", "\x1b[?62;22c\x1b[>0;276;0c", "\x1b]11;rgb:1e1e/1e1e/2e2e\x1b\\", "\x1bP>|xterm.js(6.0.0)\x1b\\", "\x1b[?2004;1$y", "\x1b[A", "\x1b"]) {
       ctx.svc.onHumanInput(b.ptyId, reply);
     }
-    expect(ctx.svc.liveForView().find((item) => item.ptyId === b.ptyId)?.talk).toMatchObject({ held: true });
+    expect(ctx.svc.liveForView().find((item) => item.ptyId === b.ptyId)?.talk).toMatchObject({ messages: 1 });
     // Nor do they hold messages back as if a person were halfway through typing.
-    expect(await ctx.svc.tell({ fromPty: b.ptyId, to: "argy", text: "two" })).toMatchObject({ delivered: "draft" });
+    expect(await ctx.svc.tell({ fromPty: b.ptyId, to: "argy", text: "two" })).toMatchObject({ delivered: "queued", note: expect.stringContaining("until a person lets you go on") });
 
     // Nor do they lift a Stop.
     ctx.svc.stopTalk(b.ptyId);
@@ -436,8 +533,9 @@ describe("CLIs talking through VibeForge", () => {
     const { ctx, pass, a, b } = await twoClis();
     const long = (word: string) => `${word} `.repeat(3000);
     const dir = path.join(ctx.dataRoot, "messages");
-    // Fifty long messages in a row: more than the old cap of forty, all kept.
+    // Fifty long messages in a row: more than the old cap of forty, all kept. A person looks in now and then.
     for (let n = 0; n < 50; n += 1) {
+      if (n % 5 === 0) ctx.svc.onHumanInput(a.ptyId, "\r");
       await ctx.svc.tell({ fromPty: a.ptyId, to: "pasty", text: long(`m${n}`) });
       pass(4000);
     }
@@ -454,6 +552,37 @@ describe("CLIs talking through VibeForge", () => {
     pass(4000);
     await ctx.svc.pumpMessages();
     expect(ctx.sent.at(-1)).toMatchObject({ ptyId: b.ptyId, text: expect.stringContaining(path.join(ctx.dataRoot, "messages")) });
+    ctx.svc.close();
+  });
+
+  it("keeps the patch that a task's report names for as long as the report waits", async () => {
+    let at = AT;
+    const repo = gitRepo();
+    const ctx = setup({ now: () => new Date(at) });
+    const workspace = ctx.svc.addWorkspace(repo).workspaces[0];
+    await ctx.svc.saveAgent({ name: "Helper", brief: "Help.", engine: "argy", places: [repo] });
+    goAhead(ctx);
+    const lead = await ctx.svc.startEngine({ workspaceId: workspace.id, engineId: "pasty" });
+    at += 6000;
+    expect(await ctx.svc.handTask({ fromPty: lead.ptyId, agent: "helper", text: "Add a file" })).toMatchObject({ ok: true, started: true });
+    fs.writeFileSync(path.join(ctx.spawns.at(-1)!.cwd, "new.txt"), "new\n");
+    ctx.svc.onPtyActivity(lead.ptyId, true);
+    await ctx.exit(ctx.svc.listLive().find((item) => item.taskId)!.ptyId);
+    const waits = () => ctx.svc.liveForView().find((item) => item.ptyId === lead.ptyId)?.talk?.waiting ?? [];
+    await until(() => {
+      void ctx.svc.pumpMessages();
+      return waits().length === 1;
+    });
+    const patches = () => fs.readdirSync(path.join(ctx.dataRoot, "reviews"));
+    const [patch] = patches();
+    at += 4 * 24 * 60 * 60 * 1000;
+    // Saving one looks for old ones.
+    ctx.svc["messages"]["files"].savePatch("diff --git a/a.txt b/a.txt\n+one\n");
+    expect(patches()).toContain(patch);
+    ctx.svc.onPtyActivity(lead.ptyId, false);
+    at += 4000;
+    await ctx.svc.pumpMessages();
+    expect(ctx.sent.at(-1)).toMatchObject({ ptyId: lead.ptyId, text: expect.stringContaining(patch) });
     ctx.svc.close();
   });
 
@@ -500,7 +629,8 @@ describe("CLIs talking through VibeForge", () => {
     at += 10_000;
     const b = await ctx.svc.startEngine({ workspaceId: workspace.id, engineId: "pasty" });
     at += 2000;
-    expect(await ctx.svc.tell({ fromPty: a.ptyId, to: "pasty", text: "Hi" })).toMatchObject({ delivered: "queued" });
+    const said = ctx.svc.tell({ fromPty: a.ptyId, to: "pasty", text: "Hi" });
+    await ctx.svc.pumpMessages();
     expect(ctx.sent).toEqual([]);
     // It drew its screen and went quiet: now it's ready.
     ctx.svc.onPtyActivity(b.ptyId, true);
@@ -508,6 +638,23 @@ describe("CLIs talking through VibeForge", () => {
     at += 2000;
     await ctx.svc.pumpMessages();
     expect(ctx.sent.map((item) => item.ptyId)).toEqual([b.ptyId]);
+    // Its sender heard no more of that moment than that it is there now.
+    expect(await said).toMatchObject({ delivered: "sent" });
+    ctx.svc.close();
+  });
+
+  it("tells a sender that its message goes in soon when that takes longer than a moment", async () => {
+    let at = AT;
+    const ctx = setup({ now: () => new Date(at) });
+    const workspace = ctx.svc.addWorkspace(ctx.place).workspaces[0];
+    const a = await ctx.svc.startEngine({ workspaceId: workspace.id, engineId: "argy" });
+    at += 10_000;
+    const b = await ctx.svc.startEngine({ workspaceId: workspace.id, engineId: "pasty" });
+    ctx.svc.isOpening = (ptyId: string) => ptyId === b.ptyId;
+    const said = ctx.svc.tell({ fromPty: a.ptyId, to: "pasty", text: "Hi" });
+    at += 7000;
+    await ctx.svc.pumpMessages();
+    expect(await said).toMatchObject({ delivered: "queued", note: "It goes in in a moment." });
     ctx.svc.close();
   });
 
@@ -543,11 +690,12 @@ describe("CLIs talking through VibeForge", () => {
     at += 6000;
     expect(await ctx.svc.tell({ fromPty: other.ptyId, to: "argy", text: "one" })).toMatchObject({ delivered: "sent" });
     at += 4000;
-    expect(await ctx.svc.tell({ fromPty: other.ptyId, to: "argy", text: "two" })).toMatchObject({ delivered: "draft" });
+    expect(await ctx.svc.tell({ fromPty: other.ptyId, to: "argy", text: "two" })).toMatchObject({ delivered: "queued", note: expect.stringContaining("until a person lets you go on") });
     // The person writes in the chat: the count starts again.
     expect(await ctx.svc.sendChat(chat.id, "go on")).toMatchObject({ started: false, ptyId: first.ptyId });
     at += 16_000;
-    expect(await ctx.svc.tell({ fromPty: other.ptyId, to: "argy", text: "three" })).toMatchObject({ delivered: "sent" });
+    await ctx.svc.pumpMessages();
+    expect(ctx.sent.at(-1)).toEqual({ ptyId: first.ptyId, text: expect.stringContaining("\ntwo\n") });
     ctx.svc.close();
   });
 
@@ -561,19 +709,23 @@ describe("CLIs talking through VibeForge", () => {
     const a = await ctx.svc.startEngine({ workspaceId: shop.id, engineId: "argy" });
     const b = await ctx.svc.startEngine({ workspaceId: docs.id, engineId: "pasty" });
     at += 6000;
-    // The first one goes into pasty's prompt without Enter, and says why.
+    // The first one waits, and says why.
     const first = await ctx.svc.tell({ fromPty: a.ptyId, to: "pasty", text: "one" });
-    expect(first).toMatchObject({ delivered: "draft" });
+    expect(first).toMatchObject({ delivered: "queued" });
     expect(first.ok && first.note).toContain("another workspace");
-    expect(ctx.sent.at(-1)).toMatchObject({ ptyId: b.ptyId, enter: false });
-    // A person sends it in pasty's terminal: from then on the two talk freely.
+    // Typing in either terminal is no word about the other project.
     ctx.svc.onHumanInput(b.ptyId, "\r");
     at += 16_000;
+    await ctx.svc.pumpMessages();
+    expect(ctx.sent).toEqual([]);
+    expect(ctx.svc.liveForView().find((item) => item.ptyId === b.ptyId)?.talk).toMatchObject({ held: true, waiting: [{ hold: "introduce", began: "one" }] });
+    // A person sends it: from then on the two talk freely.
+    ctx.svc.sendMessageNow(first.ok ? first.id : "");
+    await ctx.svc.pumpMessages();
+    expect(ctx.sent).toEqual([{ ptyId: b.ptyId, text: expect.stringContaining("\none\n") }]);
+    at += 16_000;
     expect(await ctx.svc.tell({ fromPty: a.ptyId, to: "pasty", text: "two" })).toMatchObject({ delivered: "sent" });
-    // Sent with Enter (the stand-in records a draft as enter: false, and a normal send without it).
-    expect(ctx.sent.at(-1)?.ptyId).toBe(b.ptyId);
-    expect(ctx.sent.at(-1)?.text).toContain("two");
-    expect(ctx.sent.at(-1)?.enter).not.toBe(false);
+    expect(ctx.sent.at(-1)).toEqual({ ptyId: b.ptyId, text: expect.stringContaining("\ntwo\n") });
     ctx.svc.close();
   });
 
@@ -899,7 +1051,7 @@ describe("a review loop and handing out tasks", () => {
     ctx.host.screen = async () => "Added b.txt with one line.\n> ";
     pass(SETTLE_MS + 100);
     const report = await nextReport(1);
-    expect(report.text).toContain('[Task report from Helper (Argy), sent through VibeForge]\nHelper (Argy) finished its turn on the task you handed it: "Add b.txt".');
+    expect(report.text).toMatch(/^\[Task report m[0-9a-f]{6} from Helper \(Argy\), sent through VibeForge\]\nHelper \(Argy\) finished its turn on the task you handed it: "Add b\.txt"\./);
     expect(report.text).toContain("Its answer:\nAdded b.txt with one line.");
     expect(report.text).toMatch(/Its changes are in \S+\.patch \(b\.txt\), made in its own copy at \S+/);
     expect(report.text).toContain("(To ask it more, run: vibeforge tell helper");
@@ -1130,7 +1282,7 @@ describe("a lead and its team", () => {
     await ctx.svc.saveAgent({ name: "Logger", brief: "b", engine: "codex", places: [workspace.path] });
     const watches: Array<(reply: string) => void> = [];
     ctx.host.watchReply = () => new Promise((resolve) => watches.push(resolve));
-    ctx.host.screen = async () => "Do you trust the contents of this directory?\n  Yes, proceed   y\n  No, quit       n";
+    ctx.host.screen = async (ptyId) => (ptyId === sender.ptyId ? "pasty> " : "Do you trust the contents of this directory?\n  Yes, proceed   y\n  No, quit       n");
     goAhead(ctx);
     pass(5000);
     const handed = await ctx.svc.handTask({ fromPty: sender.ptyId, agent: "logger", text: "Write notes/ideas.md" });
@@ -1173,7 +1325,7 @@ describe("a lead and its team", () => {
     // Argy, like Antigravity: no session log, so everything is read off its screen.
     await ctx.svc.saveAgent({ name: "Screener", brief: "b", engine: "argy", places: [workspace.path] });
     let screen = "Do you trust the contents of this project?\n> Yes, I trust this folder\n  No, exit";
-    ctx.host.screen = async () => screen;
+    ctx.host.screen = async (ptyId) => (ptyId === sender.ptyId ? "pasty> " : screen);
     goAhead(ctx);
     pass(5000);
     const handed = await ctx.svc.handTask({ fromPty: sender.ptyId, agent: "screener", text: "Write notes/ideas.md" });
@@ -1213,7 +1365,7 @@ describe("a lead and its team", () => {
     const argv = ctx.spawns.at(-1)!.argv;
     // The lead's commands by name, never the whole launcher (which also uninstalls and goes back).
     const noteAt = argv.indexOf("--append-system-prompt") + 1;
-    expect(argv.slice(1, noteAt)).toEqual(["--allowedTools", ...["tell", "who", "task", "apply", "remember", "viby status", "viby ask", "help"].map((command) => `Bash(vibeforge ${command}:*)`), "--append-system-prompt"]);
+    expect(argv.slice(1, noteAt)).toEqual(["--allowedTools", ...["tell", "who", "inbox", "task", "apply", "remember", "viby status", "viby ask", "help"].map((command) => `Bash(vibeforge ${command}:*)`), "--append-system-prompt"]);
     const note = argv[noteAt];
     expect(note).toContain("you lead in this workspace");
     expect(note).toContain("- helper: Helper, Argy. Good at: small, well-defined edits. Cheap and fast.");
@@ -1257,7 +1409,7 @@ describe("a lead and its team", () => {
     pass(5000);
     expect(await ctx.svc.tell({ fromPty: null, to: "argy", text: "First outside message" })).toMatchObject({ ok: true, delivered: "sent" });
     pass(5000);
-    expect(await ctx.svc.tell({ fromPty: null, to: "argy", text: "Second outside message" })).toMatchObject({ ok: true, delivered: "draft" });
+    expect(await ctx.svc.tell({ fromPty: null, to: "argy", text: "Second outside message" })).toMatchObject({ ok: true, delivered: "queued", note: expect.stringContaining("until a person lets you go on") });
 
     // Outside handTask respects maxWorking / maxHandOffs:
     const h1 = await ctx.svc.handTask({ fromPty: null, agent: "scoped", text: "Task one" });

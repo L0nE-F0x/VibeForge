@@ -263,7 +263,7 @@ test("mobile companion 4-tab UI and RambleVibes offline-to-Viby-inbox workflow",
     await app.waitFor(() => phoneEval<boolean>(`document.body.innerText.includes("Reload app")`), { what: "Settings tab to render Reload app button" });
     const settingsText = await phoneEval<string>(`document.body.innerText`);
     expect(settingsText).toContain("Reload app");
-    expect(settingsText).toContain("v4.2.0");
+    expect(settingsText).toContain("v4.3.0");
 
     // Regression check: every scrollable panel stays bounded above the tab bar and actually scrolls vertically on compact phone screens.
     await app.main(`(globalThis.__e2ePhoneWin.setContentSize(360, 420), true)`);

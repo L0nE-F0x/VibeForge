@@ -1,0 +1,38 @@
+{
+  "from": "Claude Code 2.1.354 in a sandbox: a command still runs after the turn (120x40)",
+  "rows": [
+    "❯ Leave a background command running.",
+    "",
+    "● Bash(sleep 50)",
+    "  ⎿  Running in the background (↓ to manage)",
+    "",
+    "● It is running in the background.",
+    "",
+    "✻ Worked for 0s · done 3:32 AM · 1 shell still running",
+    "",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "❯ ",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "  ⏸ manual mode on · 1 shell · ← for agents · ↓ to manage                                           ◐ medium · /effort",
+    ""
+  ],
+  "solid": [
+    "❯ Leave a background command running.",
+    "",
+    "● Bash(sleep 50)",
+    "  ⎿  Running in the background (↓ to manage)",
+    "",
+    "● It is running in the background.",
+    "",
+    "✻ Worked for 0s · done 3:32 AM · 1 shell still running",
+    "",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "❯ ",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "  ⏸ manual mode on · 1 shell · ← for agents · ↓ to manage                                           ◐ medium · /effort",
+    ""
+  ],
+  "cursor": { "row": 10, "col": 2 },
+  "ready": true,
+  "status": null
+}

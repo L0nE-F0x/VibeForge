@@ -285,7 +285,7 @@ export function codexHasInstructions(home?: string, env: NodeJS.ProcessEnv = pro
  * `--purge-app`, `--rollback`, and anything else starts Electron), which is why the whole of
  * `vibeforge` is not allowed.
  */
-export const LEAD_COMMANDS = ["tell", "who", "task", "apply", "remember", "viby status", "viby ask", "help"] as const;
+export const LEAD_COMMANDS = ["tell", "who", "inbox", "task", "apply", "remember", "viby status", "viby ask", "help"] as const;
 
 /**
  * Arguments that add `text` to a CLI's own instructions, for the CLIs that take some at start:

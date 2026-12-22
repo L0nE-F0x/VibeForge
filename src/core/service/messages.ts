@@ -1,13 +1,23 @@
-import { cleanText, DEFAULT_WAIT_MS, messageText, resolveTarget, screenTail, type Answer, type Reachable } from "../agent-talk.js";
+import { gone, inLine, isOpen, isSame, nameOnly, waitsForPerson, type Asked, type Hold, type InboxMessage, type MessageView, type Party } from "../../shared/inbox.js";
+import { MID_TURN } from "../../shared/input-box.js";
+import { launchKind } from "../../shared/launch-options.js";
+import { asksSomething, messageId, messageIds, timingOf, wantsAnswer, type MessageKind, type SenderKind } from "../../shared/messages.js";
+import { typedIn } from "../../shared/terminal-input.js";
+import { cutText } from "../../shared/text.js";
+import { en } from "../../ui/i18n/en.js";
+import { beganWith, cleanText, DEFAULT_WAIT_MS, draftText, logWords, MESSAGE_INLINE_MAX, resolveTarget, screenTail, type Reachable } from "../agent-talk.js";
 import { isCodingCli } from "../checkout.js";
+import { fill } from "../companion-text.js";
+import type { TalkAnswers } from "../control.js";
+import { draftNote, heldNote, inboxText, sentText, stillAsked, whatBecame } from "../inbox-text.js";
 import { replyLogFor } from "../replies.js";
 import type { TalkState } from "../types.js";
 import { patchFiles } from "../worktrees.js";
 import type { ServiceCore } from "./core.js";
-import { Answers } from "./messages-answers.js";
-import { typedIn } from "../../shared/terminal-input.js";
-import { Delivery } from "./messages-delivery.js";
+import { Answers, type LateAnswer, type NoAnswer, type WaitSpec } from "./messages-answers.js";
+import { Delivery, OUTSIDE, type Follow, type Went } from "./messages-delivery.js";
 import { SavedFiles } from "./messages-files.js";
+import { CUT_OFF, Inbox } from "./messages-inbox.js";
 import { changesOf, Reviews } from "./messages-review.js";
 import { HandedTasks, type TaskResult } from "./messages-tasks.js";
 import { Roster, type WhoResult } from "./messages-who.js";
@@ -17,29 +27,70 @@ export { findAgent, taskTitle, type TaskResult } from "./messages-tasks.js";
 export type { WhoResult } from "./messages-who.js";
 
 // CLIs talking to each other through VibeForge: `vibeforge tell` from one terminal pastes into
-// another once it is idle, `--wait` hands the answer back, Send to… leaves a draft for a person,
-// Review with… runs a review loop, and `vibeforge task` hands a task to an agent in its own copy.
-// Every message is labelled with its sender; two CLIs may trade a limited number of messages
-// before a person has to press Enter; Stop ends it. A person typing into a terminal resets its count.
+// another, at its next step when someone is held up by it and once it is free when it is news;
+// `--wait` hands the answer back, Send to… leaves a draft for a person, Review with… runs a review
+// loop, and `vibeforge task` hands a task to an agent in its own copy.
+// Every message has an id, is labelled with its sender, and is kept in a file until a day after it
+// is settled, so one that waits outlives a restart. A question stays open until it is answered. Two
+// CLIs may trade a limited number of messages before a person has to let them go on; Stop ends it.
+// A person typing into a terminal resets its count.
 //
 // MessageDesk is what the rest of the service uses. The work is in the parts beside it, each the
 // one owner of its own state, given only the other parts it needs:
 //   messages-who.ts       Roster: the CLIs that can be reached, by their handles, and the agents
-//   messages-delivery.ts  Delivery: the line of messages, the two CLIs' limit, Stop, pasting into an idle CLI
-//   messages-answers.ts   Answers: waiting for an answer, from a CLI's log or its screen, and late answers
+//   messages-inbox.ts     Inbox: every message and what became of it, saved in the data folder
+//   messages-delivery.ts  Delivery: the line of messages, the two CLIs' limit, Stop, typing into a CLI
+//   messages-answers.ts   Answers: open questions and waiting for an answer, from the CLI, its log or its screen
 //   messages-review.ts    Reviews: Review with…, round by round
 //   messages-tasks.ts     HandedTasks: `vibeforge task` and `apply`, held tasks, reports to the CLI that handed one out
 //   messages-files.ts     SavedFiles: long messages and patches, saved for a CLI to read by their path
 // The pump here takes them all a step on, every second while anything is in flight.
 
 const PUMP_MS = 1000;
+/** A CLI that hasn't moved this long after its question is followed again counts as quiet. */
+const STILL_MS = 60_000;
+/** `vibeforge inbox` names what went into its CLI's prompt this recently: a command that runs since then keeps it from being read. */
+const JUST_TYPED_MS = 30 * 60_000;
 
-export type TellResult =
-  | { ok: true; to: string; delivered: "sent" | "draft" | "queued"; reply?: string | null; fromScreen?: boolean; timedOut?: boolean; note?: string }
-  | { ok: false; error: string };
+/** What `vibeforge tell` prints, and Viby's own tell step reads. */
+export type TellResult = TalkAnswers["tell"];
+
+export interface TellInput {
+  /** The terminal it is from; null for one outside VibeForge, and for a person's words. */
+  fromPty: string | null;
+  to: string;
+  text: string;
+  /** What the sender says it is. Without, VibeForge goes by the text and by what is open between the two. */
+  kind?: SenderKind;
+  /** The id of the message it answers, or of several, with commas between them. */
+  re?: string;
+  /** The id of an earlier message of the sender's it goes instead of; empty for the last one that still waits for the same CLI. */
+  replace?: string;
+  /** Hold the result back for the answer. */
+  wait?: boolean;
+  timeoutMs?: number;
+  gone?: AbortSignal;
+  /**
+   * Words a person sent through Viby. They go in as typed, with no sender line, and aren't CLIs
+   * talking to each other: that setting and the message limit don't apply to them.
+   */
+  fromPerson?: boolean;
+  onSent?: () => void;
+}
+
+/** `vibeforge inbox` and what may follow it. */
+export interface InboxCommand {
+  fromPty: string | null;
+  action: "read" | "sent" | "edit" | "withdraw";
+  /** The message to change or take back. */
+  id?: string;
+  /** Its new words. */
+  text?: string;
+}
 
 export class MessageDesk {
   private readonly roster: Roster;
+  private readonly inbox: Inbox;
   private readonly answers: Answers;
   private readonly delivery: Delivery;
   private readonly files: SavedFiles;
@@ -51,6 +102,8 @@ export class MessageDesk {
   private again = false;
   /** Set by close(): a pass still under way ends quietly, and nothing starts another. */
   private shut = false;
+  /** CLIs' logs are being asked what became of messages from before a restart. */
+  private lookingUp = false;
   private readonly lastPromptWords = new Map<string, string>();
 
   constructor(
@@ -59,18 +112,39 @@ export class MessageDesk {
     private readonly events?: { stopped: (pty: string) => void; typed: (pty: string) => void },
   ) {
     this.roster = new Roster(core);
-    this.answers = new Answers(core, this.roster, () => this.ensureTimer(), (from, to, reply) => this.forward(from, to, reply));
-    this.delivery = new Delivery(core, this.answers);
-    this.files = new SavedFiles(core, () => [...this.delivery.texts(), ...this.answers.texts()]);
-    this.stopTidying = this.files.tidyNowAndHourly();
+    this.inbox = new Inbox(core);
+    this.answers = new Answers(
+      core,
+      this.roster,
+      this.inbox,
+      () => this.ensureTimer(),
+      (from, to, answer) => this.forward(from, to, answer),
+      ({ id, asked }, how) => {
+        const question = this.inbox.get(id);
+        if (question) this.notice(question, how === "closed" ? `${asked} closed before it answered.` : `${asked} went quiet without answering this. ${STAYS_OPEN}`);
+      },
+    );
+    this.delivery = new Delivery(core, this.roster, this.answers, this.inbox);
+    // From before a restart: they wait on, until the CLIs they are for are continued.
+    for (const message of this.inbox.all()) if (message.state === "waiting") this.delivery.adopt(message, this.followOf(message));
+    this.files = new SavedFiles(core, () => [...this.inbox.all().filter((message) => inLine(message) || isOpen(message)).map((message) => message.savedAt ?? message.text), ...this.answers.texts()]);
+    this.stopTidying = this.files.tidyNowAndHourly(() => {
+      this.inbox.prune();
+      this.inbox.flush();
+    });
     const pump = () => void this.pump();
     this.reviews = new Reviews(core, this.roster, this.delivery, this.files, pump);
-    this.handed = new HandedTasks(core, tasks, this.roster, this.delivery, this.answers, this.files, pump);
+    this.handed = new HandedTasks(core, tasks, this.roster, this.delivery, this.answers, this.files, pump, (ptyId) => this.owing(ptyId));
   }
 
-  /** Whether a task this terminal handed out is still to report back to it. */
+  /** Whether something is still to come to this terminal: the report of a task it handed out, the answer to a question, or a message in line for it. */
   expectsReport(ptyId: string): boolean {
-    return this.answers.reportingTo(ptyId) > 0;
+    return this.answers.reportingTo(ptyId) > 0 || this.handed.reportingTo(ptyId) || this.owing(ptyId).length > 0 || this.delivery.comingTo(ptyId);
+  }
+
+  /** Who still owes the CLI in this terminal an answer. */
+  private owing(ptyId: string): string[] {
+    return [...new Set([...this.answers.owing(ptyId), ...this.delivery.owing(ptyId)])];
   }
 
   close(): void {
@@ -79,6 +153,7 @@ export class MessageDesk {
     this.timer = null;
     this.stopTidying();
     this.answers.close();
+    this.inbox.flush();
   }
 
   private settings() {
@@ -103,95 +178,453 @@ export class MessageDesk {
   // ---------------------------------------------------------------- tell
 
   /** `vibeforge tell <to> "…"`: a message from one CLI (or a terminal outside VibeForge) to another. */
-  /**
-   * `fromPerson`: words a person sent through Maestro. They go in as typed, with no sender line, and
-   * aren't CLIs talking to each other: that setting and the message limit don't apply to them.
-   */
-  tell(input: { fromPty: string | null; to: string; text: string; wait?: boolean; timeoutMs?: number; gone?: AbortSignal; fromPerson?: boolean; onSent?: () => void }): Promise<TellResult> {
+  tell(input: TellInput): Promise<TellResult> {
+    const refuse = (error: string): Promise<TellResult> => Promise.resolve({ ok: false, error });
     const person = Boolean(input.fromPerson) && !input.fromPty;
-    if (!person && !this.settings().on) return Promise.resolve({ ok: false, error: "Agents talking to each other is turned off in VibeForge's Settings." });
+    if (!person && !this.settings().on) return refuse(OFF);
+    if (this.inbox.isFrozen) return refuse(CLOSING);
+    this.refresh();
     const list = this.list();
     const from = list.find((item) => item.ptyId === input.fromPty) ?? null;
-    const found = resolveTarget(input.to, from?.ptyId ?? null, list);
-    if (!found.ok) {
-      const others = found.options.length ? ` Running now: ${found.options.join(", ")}.` : " No other coding CLI is running in VibeForge.";
-      const error =
-        found.reason === "self" ? "That's you." : found.reason === "ambiguous" ? `"${input.to}" could be more than one CLI.${others}` : `No CLI called "${input.to}" is running.${others}`;
-      return Promise.resolve({ ok: false, error });
-    }
-    const to = found.to;
+    const re = messageIds(input.re) ?? [];
+    const to = this.targetOf(input.to, re, from, list);
+    if (typeof to === "string") return refuse(to);
     const text = cleanText(input.text);
-    if (!text) return Promise.resolve({ ok: false, error: "The message is empty." });
-    if (this.delivery.isStopped(to.ptyId) || (from && this.delivery.isStopped(from.ptyId))) {
-      return Promise.resolve({ ok: false, error: `A person stopped the conversation with ${from && this.delivery.isStopped(from.ptyId) ? "you" : to.label}. It starts again once they type in that terminal.` });
+    if (!text) return refuse("The message is empty.");
+    if ((to.ptyId && this.delivery.isStopped(to.ptyId)) || (from && this.delivery.isStopped(from.ptyId))) {
+      return refuse(`A person stopped the conversation with ${from && this.delivery.isStopped(from.ptyId) ? "you" : to.label}. It starts again once they type in that terminal.`);
     }
-    const firstWordLine = text.split("\n").map((line) => line.trim()).find(Boolean) ?? text.slice(0, 80);
-    this.lastPromptWords.set(to.ptyId, firstWordLine);
-    const atLimit = !person && this.delivery.atLimit(from?.ptyId ?? null, to.ptyId);
-    const answer: Answer = input.wait ? "wait" : from ? "tell" : "none";
-    const body = person ? text : messageText({ fromLabel: from?.label ?? "a terminal outside VibeForge", fromHandle: from?.handle ?? null, text, answer, savedAt: this.files.saveIfLong("messages", text) });
-    const note = () =>
-      `You and ${to.label} have sent each other ${this.settings().maxMessages} messages without a person stepping in, so this one waits in its prompt for a person to press Enter.`;
-    const promptNote = () =>
-      `${to.label} is waiting on an approval prompt, so this was placed in its prompt as a draft without pressing Enter.`;
-    const introduceNote = () =>
-      `${to.label} works in another workspace and this is your first message to it, so it waits in its prompt for a person to press Enter. Once they do, you can talk freely.`;
+    const old = input.replace === undefined ? null : this.toReplace(input.replace, from, to);
+    if (typeof old === "string") return refuse(old);
+    if (from) this.delivery.shows(from.ptyId, text);
 
+    // In place of an answer goes one to the same questions, unless it says otherwise.
+    const instead = old?.kind === "answer" && !re.length && !input.wait && !input.kind ? old : null;
+    const about: Asked[] = instead
+      ? [instead.re, ...(instead.also ?? [])].flatMap((one) => one ?? [])
+      : re.flatMap((id) => {
+          // Its reader is told which of its own messages this is about, never one of somebody else's.
+          const theirs = this.inbox.get(id);
+          if (theirs && !isSame(theirs.from, to)) return [];
+          return { id, began: (theirs && beganWith(theirs.text)) || null };
+        });
+    // The questions other CLIs have open with the sender. Only --re answers one: anything else it
+    // says may have been on its way already, or be how far it is.
+    const open = from ? this.inbox.askedOf(from.ptyId) : [];
+    // It may answer before VibeForge has seen that the question arrived.
+    const named = from
+      ? about.flatMap(({ id }) => this.inbox.get(id) ?? []).filter((question) => question.to.ptyId === from.ptyId && isOpen(question) && (gone(question) || question.state === "typing"))
+      : [];
+    const asks = asksSomething(text);
+    // Before anything changes: on a full disk this fails, and then nothing is settled, taken back or answered.
+    const savedAt = person ? null : this.files.saveIfLong("messages", text);
+    const kind: MessageKind = person
+      ? "update"
+      : input.wait
+        ? input.kind === "blocker" ? "blocker" : "question"
+        : (input.kind ?? (instead || named.length || this.answersOne(re, from, asks) ? "answer" : asks ? (old?.kind === "blocker" ? "blocker" : "question") : "update"));
+    const id = this.delivery.newId();
+    const settles = kind === "answer" ? named : [];
+    for (const question of settles) this.inbox.settle(question, "answer", id);
+    // An answer that still waits was to the same questions: this one settles them instead.
+    const takesOver = kind === "answer" && old?.state === "waiting" && this.inbox.handOver(old.id, id, about);
+    // The older one still waits: it leaves the line, and this one goes instead. One that has gone in is named by the new one.
+    const inPlace = old && !this.delivery.takeBack(old.id, "replaced", id) ? old : null;
+    if (inPlace) {
+      this.delivery.replaced(inPlace.id, id);
+      this.inbox.move(inPlace, "replaced", id);
+      this.answers.forget(inPlace.id, `You replaced this message with ${id}.`);
+    } else if (old) this.inbox.unsettle(old.id);
+    const sender = from && this.roster.party(from);
+    const answer = { kind, from: sender, to, text, re: about[0] ?? null, also: about.slice(1), instead: inPlace?.id };
+    const replaces = old ? { instead: old.id } : {};
+    // A command of the one who asked is waiting right now: it prints the answer, and nothing has to be typed anywhere.
+    if (from && to.ptyId && settles.filter((question) => this.answers.answered(to.ptyId!, from.ptyId, question.id, text)).length) {
+      this.delivery.handed({ ...answer, counts: false }, id);
+      return Promise.resolve({ ok: true, to: to.handle ?? to.label, id, delivered: "sent", ...replaces });
+    }
+    const still = person ? "" : stillAsked(to.label, open.filter((question) => isSame(question.from, to) && !settles.includes(question)).map((question) => question.id));
+
+    const question = wantsAnswer(kind);
+    const words = person ? firstLine(text) : logWords({ id, kind });
+    const later = from && question ? "Its answer comes to you as a message." : "";
+    const onlyNews = input.kind === "update";
+    const waiting = (why: Hold) =>
+      person ? personNote(why, to.label) : heldNote(why, { id, name: to.label, urgent: timingOf(kind) === "next", onlyNews, max: this.settings().maxMessages, midTurn: Boolean(to.ptyId && this.takesMidTurn(to.ptyId)) });
     return new Promise<TellResult>((resolve) => {
-      const done = new AbortController();
+      /** Listens for the command hanging up, until the message has gone in: from there on its waiter does (Answers.watchAnswer). */
+      const listening = new AbortController();
+      let over = false;
       const finish = (result: TellResult) => {
-        done.abort();
+        over = true;
+        listening.abort();
         resolve(result);
       };
-      const stillWorking = (): TellResult => ({
+      const say = (delivered: "sent" | "draft" | "queued" | "unconfirmed", ...notes: string[]): TellResult => {
+        const note = [...notes, still].filter(Boolean).join(" ");
+        return { ok: true, to: to.handle ?? to.label, id, delivered, ...replaces, ...(note ? { note } : {}) };
+      };
+      let held: Hold | null = null;
+      let sent = false;
+      /** The wait is over without an answer: its time ran out, the command hung up, or what `why` says. */
+      const stillOpen = ({ by, quiet }: NoAnswer = {}): TellResult => ({
+        ...say(
+          sent ? "sent" : "queued",
+          by
+            ? `${by} wrote to you, so this stopped waiting.`
+            : quiet
+              ? `${to.label} went quiet without answering this.`
+              : sent
+                ? `${to.label} is still working.`
+                : `${to.label} doesn't have your message yet. ${waiting(held ?? "soon")}`,
+          !from ? "" : quiet ? STAYS_OPEN : "Your question stays open, and its answer comes to you as a message.",
+        ),
         ok: true,
-        to: to.handle,
-        delivered: "sent",
         reply: null,
         timedOut: true,
-        note: from ? `${to.label} is still working. Its answer will be sent to you as a message when it's done.` : `${to.label} is still working.`,
-      });
-      const waitMs = Math.max(1000, input.timeoutMs ?? DEFAULT_WAIT_MS);
-      if (input.wait && !atLimit) {
-        if (input.gone?.aborted) finish(stillWorking());
-        else input.gone?.addEventListener("abort", () => finish(stillWorking()), { once: true, signal: done.signal });
+      } as TellResult);
+      if (input.wait) {
+        if (input.gone?.aborted) finish(stillOpen());
+        else input.gone?.addEventListener("abort", () => finish(stillOpen()), { once: true, signal: listening.signal });
       }
-      this.delivery.queue({
-        fromPty: from?.ptyId ?? null,
-        toPty: to.ptyId,
-        text: body,
-        enter: !atLimit,
-        counts: !person,
-        waiter:
-          input.wait && !atLimit
-            ? {
-                words: text.split("\n").map((line) => line.trim()).find(Boolean) ?? text.slice(0, 80),
-                deadline: this.nowMs() + waitMs,
-                done: (answered) =>
+      /** From when the command has ended: what becomes of the message then takes a message of its own. */
+      let after: Follow | null = null;
+      // A question is followed until it is answered, also when nobody holds a command open for it.
+      const waiter: WaitSpec | null =
+        input.wait || (from && question)
+          ? {
+              ...(question ? { id, began: beganWith(text), asked: to.label } : {}),
+              words,
+              deadline: this.nowMs() + (input.wait ? Math.max(1000, input.timeoutMs ?? DEFAULT_WAIT_MS) : 0),
+              over: !input.wait,
+              done: (answered, why) =>
+                finish(
                   answered
-                    ? finish({ ok: true, to: to.handle, delivered: "sent", reply: answered.reply, fromScreen: answered.fromScreen || undefined })
-                    : finish(stillWorking()),
-                dropped: (why) => finish({ ok: false, error: why }),
-                gone: input.gone,
-              }
-            : null,
-        // With --wait, an answer settles it, unless it went in as a draft (the limit or an approval prompt stopped Enter).
-        delivered: (draft, reason) => {
-          if (!draft) input.onSent?.();
-          done.abort();
-          if (draft || !input.wait) {
-            finish({ ok: true, to: to.handle, delivered: draft ? "draft" : "sent", note: draft ? (reason === "prompt" ? promptNote() : reason === "introduce" ? introduceNote() : note()) : undefined });
-          }
+                    ? {
+                        ...say("sent", answered.also ? `That turn read your ${answered.also.join(" and ")} too: no other answer to ${answered.also.length > 1 ? "those" : "that"} comes.` : ""),
+                        ok: true,
+                        reply: answered.reply,
+                        ...(answered.fromScreen ? { fromScreen: true } : {}),
+                        ...(answered.endOfTurn ? { endOfTurn: true } : {}),
+                      } as TellResult
+                    : stillOpen(why),
+                ),
+              dropped: (why) => finish({ ok: false, error: why }),
+              gone: input.gone,
+            }
+          : null;
+      const message = this.delivery.queue(
+        {
+          ...answer,
+          savedAt,
+          person,
+          settles: settles.length > 0 || takesOver,
+          onlyNews,
+          counts: !person,
+          waiter,
+          went: (went) => {
+            if (went.how !== "draft") this.lastPromptWords.set(message.to.ptyId!, words);
+            if (went.how === "sent") {
+              sent = true;
+              listening.abort();
+              input.onSent?.();
+            }
+            if (over) return after?.went?.(went);
+            if (went.how === "draft") return finish(say("draft", person ? en["core.orchTellDraft"] : draftNote(went.why, to.label), later && "If they send it, its answer comes to you as a message."));
+            if (went.how === "unconfirmed") return finish(say("unconfirmed", person ? fill(en["core.tellUnconfirmed"], { name: to.label }) : later && "If it did arrive, its answer comes to you as a message."));
+            // With --wait, the answer settles it.
+            if (!input.wait) finish(say("sent", went.midTurn ? (person ? fill(en["core.tellNextStep"], { name: to.label }) : `${to.label} is working and reads it at its next step.`) : "", later));
+          },
+          // Not now: say so at once rather than holding the sender until there's room. Nor does one that waits get anywhere while a person is needed.
+          held: (why) => {
+            held = why;
+            if (over) return;
+            if (!input.wait) finish(say("queued", waiting(why), later));
+            else if (waitsForPerson(why) || why === "away") {
+              waiter!.over = true;
+              finish(stillOpen());
+            }
+          },
+          dropped: (why, how) => {
+            if (over) return after?.dropped(why, how);
+            finish({ ok: false, error: why });
+          },
         },
-        dropped: (why) => finish({ ok: false, error: why }),
-      });
-      // Busy for now: say so at once rather than holding the sender until there's room.
-      if (!input.wait && !atLimit && !this.delivery.idle(to.ptyId)) {
-        finish({ ok: true, to: to.handle, delivered: "queued", note: `${to.label} is busy; your message goes in as soon as it's free.` });
-      }
+        id,
+      );
+      after = this.followOf(message);
       this.core.emit("live");
       void this.pump();
     });
+  }
+
+  /** Whether a message that names others with --re answers one: a question its sender was asked, or, where VibeForge doesn't know the id (any more), one that asks nothing itself. */
+  private answersOne(re: readonly string[], from: Reachable | null, asks: boolean): boolean {
+    return re.some((id) => {
+      const message = this.inbox.get(id);
+      return message ? wantsAnswer(message.kind) && Boolean(from && message.to.ptyId === from.ptyId) : !asks;
+    });
+  }
+
+  /** The CLI a message is for: by its name, or by the questions it answers (`re`), whose asker may be away. In words when there is none. */
+  private targetOf(name: string, re: readonly string[], from: Reachable | null, list: readonly Reachable[]): Party | string {
+    const found = resolveTarget(name, from?.ptyId ?? null, list);
+    const known = from ? re.flatMap((id) => this.inbox.get(id) ?? []) : [];
+    const strange = known.find((message) => message.to.ptyId !== from!.ptyId);
+    if (strange) return `${strange.id} isn't a message to you. See what you haven't answered with: vibeforge inbox`;
+    const [first] = known;
+    if (!first) {
+      if (found.ok) return this.roster.party(found.to);
+      const others = found.options.length ? ` Running now: ${found.options.join(", ")}.` : " No other coding CLI is running in VibeForge.";
+      return found.reason === "self" ? "That's you." : found.reason === "ambiguous" ? `"${name}" could be more than one CLI.${others}` : `No CLI called "${name}" is running.${others}`;
+    }
+    const other = known.find((message) => !isSame(message.from, first.from));
+    if (other) return `${first.id} is from ${first.from?.label ?? OUTSIDE} and ${other.id} is from ${other.from?.label ?? OUTSIDE}. Answer each one with a command of its own.`;
+    if (!first.from) return `${first.id} came from ${OUTSIDE}, which can't be written to. Put your answer in the last message of this turn.`;
+    const live = first.from.ptyId ? list.find((item) => item.ptyId === first.from!.ptyId) : undefined;
+    if (live) {
+      // Another CLI by that name would get an answer to something it never asked.
+      if (found.ok && found.to.ptyId !== live.ptyId) return `${first.id} is from ${live.label}. To answer it, run: vibeforge tell ${live.handle} --re ${re.join(",")} "your answer"`;
+      return this.roster.party(live);
+    }
+    // VibeForge was closed since: the answer waits until the one who asked is continued.
+    if (first.from.runId) return first.from;
+    return `${first.from.label} has closed, so nobody waits for that answer any more.`;
+  }
+
+  /**
+   * The message a new one is to go instead of: the one named, or what has replaced that since, or the
+   * sender's last one that still waits for the same CLI. In words when there is none.
+   */
+  private toReplace(id: string, from: Reachable | null, to: Party): InboxMessage | string {
+    if (!from) return "Only a CLI in VibeForge can replace a message it sent.";
+    const mine = this.inbox.sentBy(from.ptyId).filter((message) => isSame(message.to, to));
+    if (!id) return mine.findLast((message) => inLine(message) && !message.made) ?? `None of your messages to ${to.label} still waits. Send this one without --replace, or name the one it is for: --replace <id>`;
+    const wanted = messageId(id);
+    const named = mine.find((message) => message.id === wanted);
+    if (!named) return `You haven't sent ${to.label} a message ${id}. See yours with: vibeforge inbox sent`;
+    if (named.made) return `VibeForge wrote ${named.id}, so it can't be replaced. Send this one without --replace.`;
+    let last = named;
+    for (let next: InboxMessage | null | undefined = last; next; next = last.state === "replaced" ? mine.find((message) => message.id === last.why) : null) last = next;
+    if (inLine(last) || gone(last)) return last;
+    return `${last.id} never went in: ${whatBecame(last, null)}. Send this one without --replace.`;
+  }
+
+  /**
+   * Who hears what becomes of a message once no command waits for it: the CLI that sent it, when
+   * that changes what it can count on. News that got lost is seen in `vibeforge inbox sent`; a
+   * message about it would cost a turn.
+   */
+  private followOf(message: InboxMessage): Follow {
+    const { to, kind } = message;
+    const asks = wantsAnswer(kind);
+    return {
+      waiter: this.waiterFor(message),
+      went: (went: Went) => {
+        // One whose CLI closed meanwhile is told that instead (Answers).
+        if (went.how === "sent" || !this.core.live.has(to.ptyId ?? "")) return;
+        if (went.how === "draft") {
+          if (asks) this.notice(message, `${draftNote(went.why, to.label)} If they do, its answer comes to you.`);
+        } else if (asks) this.notice(message, `It was typed into ${to.label}, but nothing shows that it arrived. Don't send it again: if it did arrive, its answer still comes to you.`);
+        else if (kind === "answer" && !message.made) this.notice(message, `Your answer was typed into ${to.label}, but nothing shows that it arrived. If it matters, send it again.`);
+      },
+      dropped: (_why, how) => {
+        if (how === "gone" && asks) this.notice(message, `${to.label} closed before the message went in.`);
+        if (how === "person" && asks) this.notice(message, "A person took it back before it went in.");
+      },
+    };
+  }
+
+  /** What waits for the answer to a question nobody's command waits for: it comes as a message. */
+  private waiterFor(message: InboxMessage): WaitSpec | null {
+    if (!message.from || !wantsAnswer(message.kind)) return null;
+    return { id: message.id, began: beganWith(message.text), asked: message.to.label, words: logWords(message), deadline: 0, over: true, done: () => undefined };
+  }
+
+  // ---------------------------------------------------------------- the inbox
+
+  /** How many messages a CLI could read now with `vibeforge inbox`: those not yet typed into it. */
+  unread(ptyId: string): number {
+    return this.settings().on ? this.delivery.readableBy(ptyId) : 0;
+  }
+
+  /** `vibeforge inbox`: a CLI reads what waits for it, sees what became of its own messages, and changes or takes back one that still waits. */
+  inboxCommand(input: InboxCommand): { ok: true; text: string } | { ok: false; error: string } {
+    const refuse = (error: string) => ({ ok: false as const, error });
+    if (!this.settings().on) return refuse(OFF);
+    // What is read or taken back now would be typed all the same after the next start.
+    if (this.inbox.isFrozen) return refuse(CLOSING);
+    this.refresh();
+    const me = this.list().find((item) => item.ptyId === input.fromPty);
+    if (!me) return refuse("Only a coding CLI in a VibeForge terminal has an inbox.");
+    const now = this.nowMs();
+    if (input.action === "read") return { ok: true, text: this.readInbox(me.ptyId, now) };
+    const mine = this.inbox.sentBy(me.ptyId);
+    if (input.action === "sent") return { ok: true, text: sentText([...mine].reverse().map((message) => ({ message, hold: this.delivery.holdOf(message.id) })), now) };
+    const id = messageId(input.id);
+    const message = mine.find((item) => item.id === id);
+    if (!message) return refuse(`You haven't sent a message ${input.id ?? ""}. See yours with: vibeforge inbox sent`);
+    const edit = input.action === "edit";
+    const { label, handle } = message.to;
+    const instead = `vibeforge tell ${handle} --replace ${message.id} "…"`;
+    if (message.made) return refuse(`VibeForge wrote ${message.id}, so it can't be ${edit ? "changed" : "taken back"}. To add something, send ${label} a message of your own.`);
+    if (message.state !== "waiting") {
+      const over = `${message.id} doesn't wait any more`;
+      if (!gone(message) && message.state !== "typing") return refuse(`${over}: ${whatBecame(message, null)}.`);
+      return refuse(message.to.ptyId ? `${over}: it can't be ${edit ? "changed" : "taken back"}. If something in it is wrong, send: ${instead}` : `${over}, and ${label} isn't running.`);
+    }
+    if (!edit) {
+      this.delivery.takeBack(message.id, "withdrawn");
+      this.inbox.unsettle(message.id);
+      void this.pump();
+      return { ok: true, text: `${message.id} is taken back. ${label} hasn't seen it.` };
+    }
+    if (message.now) return refuse(`A person has sent ${message.id} as it is, so it can't be changed. You can still take it back: vibeforge inbox withdraw ${message.id}`);
+    const text = cleanText(input.text ?? "");
+    if (!text) return refuse("The message is empty.");
+    // Whether an answer is waited for was decided when it was sent.
+    const asks = asksSomething(text);
+    if ((message.kind === "question" || message.kind === "update") && !message.onlyNews && asks !== asksSomething(message.text) && asks !== wantsAnswer(message.kind)) {
+      return refuse(`${asks ? `${message.id} asks nothing, and your new text does` : `${message.id} is a question, and your new text isn't`}. Send it instead of that one: ${instead}`);
+    }
+    this.inbox.reword(message, text, this.files.saveIfLong("messages", text));
+    this.core.emit("live");
+    void this.pump();
+    return { ok: true, text: `${message.id} now says that. It still waits for ${label}.` };
+  }
+
+  /** What `vibeforge inbox` prints. The messages in it count as read from here on. */
+  private readInbox(ptyId: string, now: number): string {
+    const session = this.core.live.get(ptyId);
+    const turnBegan = Math.max(Date.parse(session?.quietAt ?? session?.cliSince ?? session?.startedAt ?? "") || 0, now - JUST_TYPED_MS);
+    // Its CLI shows it these once the command that runs now has ended: one that waits for them here would wait in vain. A person's words come without a sender, as if typed there.
+    const open = this.inbox.askedOf(ptyId);
+    const typed = this.inbox.all().filter((message) => message.to.ptyId === ptyId && !message.person && (message.state === "sent" || message.state === "typing") && (message.wentAt ?? 0) > turnBegan && !open.includes(message));
+    const messages = this.delivery.takeIn(ptyId);
+    const text = inboxText({
+      messages,
+      more: this.delivery.readableBy(ptyId),
+      typed: typed.map((message) => this.delivery.wordsOf(message)),
+      open: open.map((question) => ({ words: this.delivery.wordsOf(question), sure: question.state !== "unconfirmed" })),
+      forPerson: this.inbox.waitingFor(ptyId).filter((message) => waitsForPerson(this.delivery.holdOf(message.id))).length,
+    });
+    this.inbox.flush();
+    this.delivery.shows(ptyId, text);
+    void this.pump();
+    return text;
+  }
+
+  /** A person lets a waiting message go in now. `at`: the time of the text they saw, which its CLI may have changed since. */
+  sendNow(id: string, at?: number): void {
+    const message = this.inbox.get(id);
+    if (at !== undefined && message?.state === "waiting" && message.at !== at) throw new Error("That message has changed since you read it. Read it again before you send it.");
+    if (!this.delivery.sendNow(id)) throw new Error("That message doesn't wait any more.");
+    void this.pump();
+  }
+
+  /** A person takes a waiting message back. */
+  withdraw(id: string): void {
+    if (!this.delivery.takeBack(id, "withdrawn", null, true)) throw new Error("That message doesn't wait any more.");
+    // An answer: whoever asked hears that this one doesn't come. The end of the same turn mustn't go to them all the same.
+    for (const question of this.inbox.unsettle(id, "withdrawn")) this.notice(question, `A person took back ${question.to.label}'s answer before it went in.`);
+    void this.pump();
+  }
+
+  /** VibeForge is closing: what waits is kept for the next start, and the CLIs that end now didn't close by themselves. */
+  freeze(): void {
+    this.inbox.freeze();
+  }
+
+  /** Runs that a close cut off were picked back up, or a person let them go: messages don't wait for those any longer. */
+  letGo(runIds: readonly string[]): void {
+    this.refresh();
+    this.inbox.letGo(runIds);
+    void this.pump();
+  }
+
+  /** Lets go of the CLIs that have closed, finds the ones again that messages from before a restart are between, and follows every open question. */
+  private refresh(): void {
+    if (this.inbox.isFrozen) return;
+    this.inbox.sweep();
+    this.inbox.giveUp();
+    const found = this.inbox.link((ptyId) => this.list().find((item) => item.ptyId === ptyId) ?? null);
+    for (const question of this.inbox.orphans()) {
+      // One that is waited on is Answers' to end. And telling an asker starts another pass, which may have seen to the rest.
+      if (!isOpen(question) || this.answers.waitsFor(question.id)) continue;
+      this.inbox.settle(question, "closed");
+      this.notice(question, `${question.to.label} closed before it answered.`);
+    }
+    for (const question of this.inbox.all()) if (gone(question) && isOpen(question) && question.why !== CUT_OFF) this.followAgain(question);
+    if (!found) return;
+    void this.lookUp();
+    this.core.emit("live");
+  }
+
+  /** Nobody follows this open question any more: VibeForge was closed since it went in, or its answer was taken back. */
+  private followAgain(question: InboxMessage): void {
+    const { id, from, to, state, reopened } = question;
+    if (!to.ptyId || !from?.ptyId || this.answers.waitsFor(id)) return;
+    const since = reopened ?? question.wentAt ?? question.at;
+    this.answers.watchAnswer(
+      to.ptyId,
+      {
+        ...this.waiterFor(question)!,
+        // Its screen shows other things by now: only an answer of its own counts, or what its log has of the turn that read it.
+        midTurn: true,
+        itself: state === "read" && !reopened,
+        // Nor is its asker told a second time that no answer came.
+        logOnly: state === "unconfirmed" || state === "draft" || Boolean(question.quiet),
+        stuckMs: this.nowMs() - since + STILL_MS,
+      },
+      since,
+      from.ptyId,
+    );
+  }
+
+  /** Asks the CLIs' logs about the messages that were on their way in when VibeForge closed: one after the other, as each may have to read a long log. */
+  private async lookUp(): Promise<void> {
+    if (this.lookingUp) return;
+    this.lookingUp = true;
+    try {
+      while (!this.shut && !this.inbox.isFrozen) {
+        const message = this.inbox.all().find(({ to, why }) => to.ptyId && why === CUT_OFF);
+        if (!message) return;
+        const arrival = await this.delivery.arrivalOf(message);
+        // Replaced meanwhile, say.
+        if (message.why !== CUT_OFF || this.shut) continue;
+        if (message.person && arrival !== "taken" && arrival !== undefined) {
+          // Its CLI closed before a turn got a person's words: that person says whether they still hold, as with those that never went in.
+          this.inbox.move(message, "waiting");
+          this.delivery.adopt(message, this.followOf(message));
+        } else {
+          this.inbox.move(message, arrival === "taken" ? "sent" : "unconfirmed");
+          if (arrival !== "taken") this.tellLost(message);
+        }
+        this.core.emit("live");
+        void this.pump();
+      }
+    } finally {
+      this.lookingUp = false;
+    }
+  }
+
+  /** Whoever counts on a message that got lost as VibeForge closed hears of it: the one that asked, or that wrote the answer. What that was to settle is open again, so its asker hears when no other one can come. */
+  private tellLost(message: InboxMessage): void {
+    const nothing = "nothing shows that it arrived.";
+    const lost = `VibeForge closed as it went into ${message.to.label}, and ${nothing}`;
+    if (isOpen(message)) this.notice(message, `${lost} If you still need the answer, ask again.`);
+    else if (message.kind === "answer" && !message.made) {
+      this.inbox.unsettle(message.id);
+      this.notice(message, `${lost} If it matters, send it again.`);
+    } else for (const question of this.inbox.answeredBy(message.id)) this.notice(question, `VibeForge closed as ${question.to.label}'s answer went in, and ${nothing} If you still need it, ask again.`);
+  }
+
+  /** Whether VibeForge writes to the CLI in this terminal in the middle of a turn. */
+  private takesMidTurn(ptyId: string): boolean {
+    const session = this.core.live.get(ptyId);
+    const engine = session ? this.roster.engineOf(session) : null;
+    const kind = engine ? launchKind(engine) : null;
+    return Boolean(kind && MID_TURN[kind] && this.core.options.host.look);
   }
 
   /** Send to…: a draft from one pane into another, or review notes from a diff, for a person to read and send. */
@@ -204,6 +637,7 @@ export class MessageDesk {
       if (!text) return { sent: false };
       const saved = this.files.saveIfLong("messages", text);
       const body = saved ? `Review notes saved at ${saved}. Read them first.` : text;
+      this.delivery.leftUnsent(input.toPty, body);
       await this.core.options.host.send(input.toPty, body, false);
       return { sent: true };
     }
@@ -222,7 +656,9 @@ export class MessageDesk {
     }
     if (!text) return { sent: false };
     const saved = this.files.saveIfLong("messages", text);
-    await this.core.options.host.send(input.toPty, messageText({ fromLabel: from.label, fromHandle: null, text, answer: "none", savedAt: saved }), false);
+    const draft = draftText({ fromLabel: from.label, text, savedAt: saved });
+    this.delivery.leftUnsent(input.toPty, draft);
+    await this.core.options.host.send(input.toPty, draft, false);
     return { sent: true };
   }
 
@@ -325,12 +761,24 @@ export class MessageDesk {
 
   // ---------------------------------------------------------------- a person steps in
 
+  /** Something went into a terminal that isn't one of the messages here. */
+  touched(ptyId: string): void {
+    this.delivery.touch(ptyId);
+  }
+
+  /** The CLI in a terminal said that it does something else now (OSC 7501). */
+  stateChanged(ptyId: string): void {
+    this.delivery.stateChanged(ptyId);
+  }
+
   /** A person typed into a terminal: its counts start again, and a Stop on it is lifted. */
   onHumanInput(ptyId: string, data: string): void {
     const typed = typedIn(data);
     if (!typed) return;
     this.events?.typed(ptyId);
-    const changed = this.delivery.personTyped(ptyId, typed);
+    // A line break inside a paste, or one typed with Shift or Alt, sends nothing: only Enter does.
+    const sent = /[\r\n]/.test(typedIn(data.replace(PASTED, "").replace(/\x1b[\r\n]/g, "")));
+    const changed = this.delivery.personTyped(ptyId, typed, sent);
     this.handed.personTyped(ptyId);
     if (changed) this.core.emit("live");
   }
@@ -344,6 +792,11 @@ export class MessageDesk {
     return this.delivery.isStopped(ptyId);
   }
 
+  /** Whether words a person sent through Viby still wait to go into this terminal. */
+  personWaits(ptyId: string): boolean {
+    return this.delivery.personWaits(ptyId);
+  }
+
   /** Stop: nothing more goes to or from this terminal until a person types in it. */
   stop(ptyId: string): void {
     this.events?.stopped(ptyId);
@@ -351,6 +804,7 @@ export class MessageDesk {
     this.answers.stop(ptyId);
     this.reviews.stop(ptyId);
     this.core.emit("live");
+    void this.pump();
   }
 
   // ---------------------------------------------------------------- review with…
@@ -399,31 +853,55 @@ export class MessageDesk {
    */
   talkForEach(ptyIds: readonly string[]): Map<string, TalkState | null> {
     const out = new Map<string, TalkState | null>();
-    const busy = this.delivery.counting || this.delivery.queued || this.answers.size || this.reviews.size || this.handed.waitingToStart;
+    // With those for a CLI that is still to be continued: their sender's pane shows them.
+    const line = this.inbox.all().filter(inLine);
+    const busy = this.delivery.counting || line.length || this.answers.size || this.reviews.size || this.handed.waitingToStart;
     if (!busy) {
       for (const ptyId of ptyIds) out.set(ptyId, null);
       return out;
     }
     const list = this.list();
     const max = this.settings().maxMessages;
-    for (const ptyId of ptyIds) out.set(ptyId, this.talkOf(ptyId, list, max));
+    const waiting = line.map((message) => this.viewOf(message));
+    for (const ptyId of ptyIds) out.set(ptyId, this.talkOf(ptyId, list, max, waiting));
     return out;
   }
 
-  private talkOf(ptyId: string, list: readonly Reachable[], max: number): TalkState | null {
+  /** A message as the window lists it. */
+  private viewOf(message: InboxMessage): MessageView {
+    const { id, kind, state, from, to, at, text, savedAt } = message;
+    const hold = this.delivery.holdOf(id);
+    return {
+      id,
+      kind,
+      state,
+      hold,
+      ...(message.now ? { now: true } : {}),
+      from: from?.label ?? null,
+      to: to.label,
+      fromPty: from?.ptyId ?? null,
+      toPty: to.ptyId,
+      person: Boolean(message.person),
+      at,
+      began: beganWith(text),
+      ...(waitsForPerson(hold) ? { text: text.length > MESSAGE_INLINE_MAX ? `${cutText(text, MESSAGE_INLINE_MAX)}…` : text, ...(savedAt ? { savedAt } : {}) } : {}),
+    };
+  }
+
+  private talkOf(ptyId: string, list: readonly Reachable[], max: number, line: readonly MessageView[]): TalkState | null {
     const name = (id: string) => list.find((item) => item.ptyId === id)?.label ?? null;
     const partners = this.delivery.partnersOf(ptyId);
-    const queued = this.delivery.queuedFor(ptyId);
+    const waiting = line.filter((message) => message.toPty === ptyId || message.fromPty === ptyId);
     const waited = this.answers.waitedOn(ptyId);
     const review = this.reviews.viewFor(ptyId, name);
     const toStart = this.handed.toStart(ptyId);
-    if (!partners.size && !queued && !waited.any && !review && !toStart.length) return null;
+    if (!partners.size && !waiting.length && !waited.any && !review && !toStart.length) return null;
     return {
       with: [...partners.keys()].map(name).filter((label): label is string => Boolean(label)),
       messages: Math.max(0, ...partners.values()),
       max,
-      queued,
-      held: [...partners.values()].some((count) => count >= max),
+      waiting,
+      held: waiting.some((message) => waitsForPerson(message.hold)),
       review,
       reportsTo: waited.reportsTo ? name(waited.reportsTo) : null,
       toStart,
@@ -444,6 +922,8 @@ export class MessageDesk {
       this.again = true;
       return this.running;
     }
+    // What a pass does at once may ask for another one: that comes after it, not beside it.
+    this.running = Promise.resolve();
     const run = (async () => {
       try {
         do {
@@ -469,9 +949,11 @@ export class MessageDesk {
   /** One step for everything in flight: reviews whose author's turn ended, then messages that can go, then answers. */
   private async pass(): Promise<void> {
     const now = this.nowMs();
+    this.refresh();
     await this.reviews.step(now);
     await this.delivery.deliver(now);
     await this.answers.check(now);
+    this.inbox.flush();
   }
 
   private ensureTimer(): void {
@@ -480,21 +962,68 @@ export class MessageDesk {
     this.timer.unref?.();
   }
 
-  /** An answer that came after its sender stopped waiting: to the sender as a message. */
-  private forward(target: string, to: string, reply: string): void {
+  /** An answer that came after its sender stopped waiting: to the sender as a message. Its id. */
+  private forward(target: string, to: string, answer: LateAnswer): string | null {
     // Cleaned before it's measured and saved, as a report's answer is: a log's answer can carry a terminal's bytes.
-    const text = cleanText(reply);
-    if (!text) return;
-    const from = this.list().find((item) => item.ptyId === target);
-    this.delivery.queue({
-      fromPty: target,
-      toPty: to,
-      text: messageText({ fromLabel: from?.label ?? "The other CLI", fromHandle: from?.handle ?? null, text, answer: "tell", savedAt: this.files.saveIfLong("messages", text) }),
-      enter: true,
+    const text = cleanText(answer.reply);
+    if (!text) return null;
+    const there = this.roster.partyAt(target);
+    const asked = this.inbox.get(answer.questions[0]?.id)?.to;
+    const { id } = this.delivery.queue({
+      kind: "answer",
+      // It may have closed right after it answered.
+      from: asked && !isSame(asked, there) ? { ...asked } : (there ?? nameOnly("The other CLI")),
+      to: { ...(this.roster.partyAt(to) ?? nameOnly("The one who asked")), cli: answer.cli },
+      text,
+      savedAt: this.files.saveIfLong("messages", text),
+      re: answer.questions[0] ?? null,
+      also: answer.questions.slice(1),
+      settles: answer.questions.length > 0,
+      endOfTurn: answer.endOfTurn,
+      fromScreen: answer.fromScreen,
+      made: true,
       counts: true,
+      waiter: null,
+      dropped: () => undefined,
+    });
+    // Before anything looks at them again: they are answered, by this.
+    for (const asked of answer.questions) {
+      const question = this.inbox.get(asked.id);
+      if (question) this.inbox.settle(question, "turn", id);
+    }
+    void this.pump();
+    return id;
+  }
+
+  /** VibeForge's own word to the sender of a message, when that can't count on it. */
+  private notice(message: InboxMessage, said: string): void {
+    const to = message.from;
+    if (this.shut || this.inbox.isFrozen || !to || (!to.ptyId && !to.runId)) return;
+    this.delivery.queue({
+      kind: "notice",
+      from: nameOnly("VibeForge"),
+      to,
+      text: said,
+      re: { id: message.id, began: beganWith(message.text) },
+      counts: false,
       waiter: null,
       dropped: () => undefined,
     });
     void this.pump();
   }
+}
+
+const OFF = "Agents talking to each other is turned off in VibeForge's Settings.";
+const CLOSING = "VibeForge is closing. Its messages wait until it is open again.";
+const STAYS_OPEN = "Your question stays open: if an answer comes after all, you get it as a message.";
+
+/** Text a terminal marks as pasted. */
+const PASTED = /\x1b\[200~[\s\S]*?(?:\x1b\[201~|$)/g;
+
+const firstLine = (text: string) => text.split("\n").map((line) => line.trim()).find(Boolean) ?? text.slice(0, 80);
+
+/** What a person's own words wait for, on Viby's card: in their language, through core-match. */
+function personNote(why: Hold, name: string): string {
+  const key = { busy: "core.tellBusy", soon: "core.tellSoon", prompt: "core.tellPrompt", typing: "core.tellTyping", mode: "core.tellMode", compacting: "core.tellCompacting", limit: "core.tellBusy", introduce: "core.tellBusy", away: "core.tellBusy", restart: "core.tellBusy" } as const;
+  return fill(en[key[why]], { name });
 }

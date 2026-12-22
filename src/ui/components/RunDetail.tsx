@@ -34,7 +34,8 @@ import { applyToast } from "../apply-note.js";
 import { routeForRun, useAction, useDeleted, useNav, useToast } from "../state.js";
 import { setPtyInView } from "../attention.js";
 import { usePlace } from "../remember.js";
-import { LiveTerminal, ReplayTerminal } from "./Terminal.js";
+import { WaitingChip } from "./TalkMenu.js";
+import { LiveTerminal, ReplayTerminal, type TerminalHandle } from "./Terminal.js";
 import { useNarrowStage } from "./SidePanel.js";
 import { CopyApplyButton } from "./CopyApply.js";
 import { DiffReview } from "./DiffReviewLazy.js";
@@ -444,6 +445,8 @@ export function RunDetail({
   const run = bundle.data?.run;
   const files = bundle.data?.files;
   const restore = bundle.data?.restore ?? "missing";
+  const heading = useRef<HTMLHeadingElement>(null);
+  const terminal = useRef<TerminalHandle>(null);
   const [restorePreview, setRestorePreview] = useState<RunRestorePreview | null>(null);
 
   // Opening a finished run marks it reviewed, once per visit: "Put it back in Needs review" from
@@ -535,7 +538,7 @@ export function RunDetail({
     <div className="main">
       <div className="page-head">
         <div className="vstack grow" style={{ gap: 1 }}>
-          <h1 className="truncate" {...tipProps(run.title)}>
+          <h1 className="truncate" ref={heading} tabIndex={-1} {...tipProps(run.title)}>
             {run.title}
           </h1>
           {/* How it ended on the second line, so the title has the width beside the buttons. */}
@@ -557,6 +560,7 @@ export function RunDetail({
             </span>
           </div>
         </div>
+        {run.live && run.ptyId && <WaitingChip ptyId={run.ptyId} focusBack={() => (terminal.current ?? heading.current)?.focus()} />}
         {canOpenElsewhere && !embedded && (
           <Button size="sm" icon={ArrowUpRight} tip={narrow ? openLabel : undefined} onClick={() => go(place)}>
             {narrow ? null : openLabel}
@@ -646,7 +650,7 @@ export function RunDetail({
       <PtyInView ptyId={tab === "session" && run.live ? run.ptyId : null} />
       {tab === "session" &&
         (run.live && run.ptyId ? (
-          <LiveTerminal key={run.ptyId} ptyId={run.ptyId} autoFocus />
+          <LiveTerminal key={run.ptyId} ref={terminal} ptyId={run.ptyId} autoFocus />
         ) : (
           <ReplayTerminal ansi={files.screen || files.scrollback} />
         ))}

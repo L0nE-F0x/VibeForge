@@ -55,6 +55,32 @@ export function keyboardNavigating(now = Date.now()): boolean {
   return now < navigatingUntil;
 }
 
+/** How long after a list closed by itself Enter and Escape still count as meant for it. */
+const STRAY_KEY_MS = 1000;
+let strayUntil = 0;
+
+/**
+ * A list just closed by itself, as the last thing in it went, and gave focus back to a terminal.
+ * There the rest of a double press, or a key that is still held, could approve a CLI's command
+ * (Enter) or stop its turn (Escape), so those two go nowhere for a moment. Any other key ends that.
+ */
+export function guardStrayKeys(now = Date.now()): void {
+  strayUntil = now + STRAY_KEY_MS;
+}
+
+/** Keeps a key that was meant for the list that just closed from whatever has focus now. */
+export function takeStrayKey(event: Pick<KeyboardEvent, "key" | "repeat" | "preventDefault" | "stopPropagation">, now = Date.now()): boolean {
+  if (!strayUntil) return false;
+  // One that is held since then goes on repeating after that moment.
+  if ((event.key !== "Enter" && event.key !== "Escape") || (now >= strayUntil && !event.repeat)) {
+    strayUntil = 0;
+    return false;
+  }
+  event.preventDefault();
+  event.stopPropagation();
+  return true;
+}
+
 /**
  * Whether something may take focus on its own (a terminal or a chat box as it appears): not from
  * under a menu or dialog it isn't part of, and not while someone is moving through a list by
@@ -140,6 +166,8 @@ export function returnFocus(before: HTMLElement | null, node: HTMLElement | null
 function listen(): void {
   if (listening || typeof document === "undefined") return;
   listening = true;
+  // Before anything in the page, a terminal or the overlays' own Escape, sees the key.
+  window.addEventListener("keydown", takeStrayKey, true);
   // On the document, so the window's own capture listeners (dictation, the tour) go first, and
   // still before anything inside the overlay sees the key.
   document.addEventListener("keydown", escapeTop, true);

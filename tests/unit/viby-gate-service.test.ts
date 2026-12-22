@@ -189,8 +189,9 @@ describe("M-21: a copy needs a commit to copy", () => {
   });
 });
 
-describe("L-46: a tell that went in as a draft isn't reported as sent", () => {
-  it("fails the step with what happened, so nothing after it acts as if it were sent", async () => {
+describe("L-46: a message that hasn't gone in isn't reported as sent", () => {
+  /** Viby planned by a stand-in that answers with these steps, and argy running in a workspace. */
+  async function telling(steps: (ptyId: string, workspace: string) => object[]) {
     let at = Date.now();
     const ctx = setup({ now: () => new Date(at) });
     const file = path.join(ctx.configRoot, "engines.json");
@@ -201,21 +202,52 @@ describe("L-46: a tell that went in as a draft isn't reported as sent", () => {
     const workspace = ctx.svc.addWorkspace(ctx.place).workspaces[0];
     const running = await ctx.svc.startEngine({ workspaceId: workspace.id, engineId: "argy" });
     at += 6000;
-    ctx.host.screen = async () => "Do you want to proceed?\n❯ 1. Yes\n  2. No";
     ctx.svc.orchestrator.runner = async (): Promise<BrainRun> => ({
       code: 0,
-      stdout: JSON.stringify({ structuredOutput: { say: "Telling it.", steps: [{ kind: "tell", target: running.ptyId, prompt: "Wrap up." }] } }),
+      stdout: JSON.stringify({ structuredOutput: { say: "Telling it.", steps: steps(running.ptyId, workspace.name) } }),
       stderr: "",
       timedOut: false,
     });
-    await ctx.svc.orchestratorAsk("tell it to wrap up");
-    const turn = ctx.svc.orchestratorView().turns.at(-1)!;
-    await ctx.svc.orchestratorRun(turn.id);
+    const go = async () => {
+      await ctx.svc.orchestratorAsk("tell it to wrap up");
+      const turn = ctx.svc.orchestratorView().turns.at(-1)!;
+      return { done: ctx.svc.orchestratorRun(turn.id), steps: () => ctx.svc.orchestratorView().turns.find((item) => item.id === turn.id)!.steps! };
+    };
+    return { ctx, pty: running.ptyId, go, pass: (ms: number) => (at += ms) };
+  }
+
+  it("says what the message waits for, and types nothing into an approval prompt", async () => {
+    const { ctx, go } = await telling((ptyId) => [{ kind: "tell", target: ptyId, prompt: "Wrap up." }]);
+    ctx.host.screen = async () => "Do you want to proceed?\n❯ 1. Yes\n  2. No";
+    const plan = await go();
+    await plan.done;
+    expect(plan.steps()[0]).toMatchObject({ state: "done", result: "Argy is waiting for an answer in its terminal. The message goes in after that." });
+    expect(ctx.sent).toEqual([]);
+    ctx.svc.close();
+  });
+
+  it("holds the step after it until the message has gone in and its turn is over", async () => {
+    const { ctx, pty, go, pass } = await telling((ptyId, workspace) => [
+      { kind: "tell", target: ptyId, prompt: "Wrap up." },
+      { kind: "shell", workspace, prompt: "git status", after: true },
+    ]);
+    ctx.svc.orchestrator.chainSettleMs = 5;
+    ctx.svc.orchestrator.chainIdleMs = 20;
+    ctx.svc.onPtyActivity(pty, true);
+    const plan = await go();
+    await until(() => plan.steps()[0].state === "done");
+    expect(plan.steps()[0].result).toBe("Argy is working. The message goes in once its turn ends.");
+    // The turn it was in ends. That isn't the one it was told to take.
+    ctx.svc.onPtyActivity(pty, false);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(plan.steps()[1].state).toBe("planned");
+    pass(4000);
     await ctx.svc.pumpMessages();
-    const step = ctx.svc.orchestratorView().turns.find((item) => item.id === turn.id)?.steps?.[0];
-    expect(step?.state).toBe("failed");
-    expect(step?.error).toMatch(/draft/i);
-    expect(ctx.sent.at(-1)).toMatchObject({ ptyId: running.ptyId, enter: false });
+    expect(ctx.sent).toEqual([{ ptyId: pty, text: "Wrap up." }]);
+    ctx.svc.onPtyActivity(pty, true);
+    ctx.svc.onPtyActivity(pty, false);
+    await plan.done;
+    expect(plan.steps()[1].state).toBe("done");
     ctx.svc.close();
   });
 });

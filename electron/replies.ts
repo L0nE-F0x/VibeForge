@@ -1,48 +1,60 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { arrivalIn, showsArrival, type Arrival } from "../src/core/arrivals.js";
 import {
+  agyDir,
+  answerTo,
   asksFor,
   claudeConfigRoots,
   claudeLogCwd,
   claudeProjectDir,
-  claudeTurn,
   codexDayDir,
   codexLogCwd,
-  codexTurn,
   copilotLogCwd,
   copilotRoots,
-  copilotTurn,
   grokSessionsDir,
   grokTurn,
   kimiHomeDirs,
   kimiStateCwd,
-  kimiTurn,
   lastReplyIn,
   logRows,
+  marksTurn,
   opencodeTurn,
+  rowTime,
   startsTurn,
+  turnFor,
+  turnThatTook,
   type LogRow,
   type ReplyLog,
   type ReplyOf,
+  type TakenBy,
   type Turn,
 } from "../src/core/replies.js";
 import { sessionIdOf } from "../src/core/session-ids.js";
 import { codexDelegated, codexThread } from "../src/core/swarm-logs.js";
 
 // These run in Electron's main process, which relays every terminal byte, for as long as an
-// answer is awaited: up to half an hour, several at once. So logs are read with fs.promises, each
-// from where the last poll stopped; a log that hasn't grown keeps the turn made of it; and a
-// folder is listed again only once it has changed. Each line is parsed once, as it arrives, and
-// the rows a turn starts with are kept however much a long turn writes after them.
+// answer is awaited: up to half an hour, or all night for a question, several at once. So logs are
+// read with fs.promises, each from where the last poll stopped; a log that hasn't grown keeps the
+// turn made of it; and a folder is listed again only once it has changed. Each line is parsed
+// once, as it arrives, and the rows a turn starts and ends with are kept however much a long turn
+// writes after them.
 
 const POLL_MS = 700;
+/** The answer to a question can take hours, so after this long its logs are looked at this seldom. */
+const SLOW_AFTER_MS = 10 * 60 * 1000;
+const SLOW_POLL_MS = 5000;
 const TIMEOUT_MS = 30 * 60 * 1000;
 /** A log changed this long before the prompt may still be the session it lands in. */
 export const RECENT_MS = 10 * 60 * 1000;
 /** Existing logs are read from this far before their end, which covers a prompt written just before watching began. */
 const LOOKBACK_BYTES = 256 * 1024;
 const KEEP_BYTES = 4 * 1024 * 1024;
+/** The furthest a log is read back for something that was sent a while ago. */
+const SENT_BYTES = 16 * 1024 * 1024;
+/** A file's modified time and a log's own times can be a little behind the clock here. */
+const SLACK_MS = 1000;
 /** The start of a log, where the CLIs write the folder the session runs in. */
 const HEAD_BYTES = 32 * 1024;
 /** Codex writes its instructions and tools before the first message, some 90 KB in. */
@@ -139,14 +151,17 @@ export const newTail = (): Tail => ({ size: -1, offset: 0, rows: [], sizes: [], 
 /** The rows read so far, with the line still being written if it already reads as one. */
 export const rowsIn = (tail: Tail): LogRow[] => (tail.rest.trim() ? [...tail.rows, ...logRows(tail.rest)] : tail.rows);
 
-/** Let the oldest rows go past KEEP_BYTES, except those `keep` holds on to (a turn's prompt). */
-function trim(tail: Tail, keep: (row: LogRow) => boolean): void {
-  if (tail.bytes <= KEEP_BYTES) return;
+/** Whether to hold on to a row when older ones are let go; `next` is the row after it. */
+type Keep = (row: LogRow, next?: LogRow) => boolean;
+
+/** Let the oldest rows go past `most` bytes, except those `keep` holds on to (a turn's prompt). */
+function trim(tail: Tail, keep: Keep, most: number): void {
+  if (tail.bytes <= most) return;
   const held: LogRow[] = [];
   let at = 0;
-  for (; at < tail.rows.length && tail.bytes > KEEP_BYTES; at += 1) {
+  for (; at < tail.rows.length && tail.bytes > most; at += 1) {
     const size = tail.sizes[at];
-    if (size === 0 || keep(tail.rows[at])) held.push(tail.rows[at]);
+    if (size === 0 || keep(tail.rows[at], tail.rows[at + 1])) held.push(tail.rows[at]);
     tail.bytes -= size;
   }
   tail.rows = [...held, ...tail.rows.slice(at)];
@@ -156,9 +171,9 @@ function trim(tail: Tail, keep: (row: LogRow) => boolean): void {
 /**
  * Reads what a log gained since the last call; true when there was any. A first read starts
  * `back` bytes before the end, and so does one of a log cut shorter than before. `keep` names rows
- * to hold on to when older ones are let go.
+ * to hold on to when older ones are let go, past `most` bytes.
  */
-export async function follow(file: string, tail: Tail, back: number, keep: (row: LogRow) => boolean = () => false): Promise<boolean> {
+export async function follow(file: string, tail: Tail, back: number, keep: Keep = () => false, most = KEEP_BYTES): Promise<boolean> {
   let handle: fs.promises.FileHandle | null = null;
   try {
     handle = await fs.promises.open(file, "r");
@@ -179,7 +194,7 @@ export async function follow(file: string, tail: Tail, back: number, keep: (row:
       tail.sizes.push(line.length + 1);
       tail.bytes += line.length + 1;
     }
-    trim(tail, keep);
+    trim(tail, keep, most);
     tail.rest = bytes.subarray(end).toString("utf8");
     tail.offset += end;
     return true;
@@ -188,6 +203,24 @@ export async function follow(file: string, tail: Tail, back: number, keep: (row:
   } finally {
     await handle?.close().catch(() => undefined);
   }
+}
+
+/**
+ * Follows a log for one message: the first read goes back to when that was sent, however much was
+ * written since, and between looks only the rows `keep` names and the newest others are held on
+ * to, as it can go on for hours.
+ */
+async function followSent(file: string, tail: Tail, since: number, keep: Keep): Promise<boolean> {
+  if (tail.size >= 0) return follow(file, tail, LOOKBACK_BYTES, keep, LOOKBACK_BYTES);
+  for (let back = LOOKBACK_BYTES; ; back *= 4) {
+    Object.assign(tail, newTail());
+    await follow(file, tail, back, keep, SENT_BYTES);
+    // Without any row the end of the log is one huge one; without any time (Grok Build) nothing tells how far back this is.
+    const oldest = tail.rows.map(rowTime).find(Number.isFinite) ?? 0;
+    if (back >= Math.min(tail.size, SENT_BYTES) || (tail.rows.length && oldest < since)) break;
+  }
+  trim(tail, keep, LOOKBACK_BYTES);
+  return tail.size >= 0;
 }
 
 /** `.jsonl` files in `dir` changed lately, in listing order; `skip` leaves out files already known not to matter. */
@@ -218,11 +251,23 @@ function daysBetween(since: number, until: number): number[] {
   return [...days, until];
 }
 
+/** The last week, for Codex: a session stays in the folder of the day it began, however long it is open and however often resumed. */
+const lastWeek = (): number[] => daysBetween(Date.now() - 6 * DAY_MS, Date.now());
+
 /**
  * The session logs `kind` may have written in `cwd` since `since`; `cwdOk` remembers which files were
- * checked. Codex keeps its logs by day: today's and yesterday's are looked in, or with `until` every day up to it.
+ * checked. Codex keeps its logs by day: those of `days` are looked in, today and yesterday unless given.
  */
-async function logFiles(opts: { kind: ReplyLog; home: string; cwd: string; since: number }, cwdOk: Map<string, boolean>, until?: number): Promise<string[]> {
+async function logFiles(opts: { kind: ReplyLog; home: string; cwd: string; since: number }, cwdOk: Map<string, boolean>, days = [Date.now(), Date.now() - DAY_MS]): Promise<string[]> {
+  if (opts.kind === "agy") return (await agyLogs(opts)).files;
+  const files = await logFilesOf(opts, cwdOk, days);
+  // In a folder reached through a link, most CLIs write down where that leads.
+  const real = await fs.promises.realpath(opts.cwd).catch(() => opts.cwd);
+  return real === opts.cwd ? files : [...new Set([...files, ...(await logFilesOf({ ...opts, cwd: real }, cwdChecks(real), days))])];
+}
+
+/** Those that name exactly this folder. */
+async function logFilesOf(opts: { kind: ReplyLog; home: string; cwd: string; since: number }, cwdOk: Map<string, boolean>, days: number[]): Promise<string[]> {
   const elsewhere = (file: string) => cwdOk.get(file) === false;
   if (opts.kind === "kimi") {
     const files: string[] = [];
@@ -271,11 +316,9 @@ async function logFiles(opts: { kind: ReplyLog; home: string; cwd: string; since
     }
     return inCwd(files, opts.cwd, claudeLogCwd, cwdOk);
   }
-  const now = Date.now();
-  const dates = until === undefined ? [now, now - DAY_MS] : daysBetween(opts.since, until);
-  const days = dates.map((date) => codexDayDir(opts.home, new Date(date)));
+  const folders = days.map((day) => codexDayDir(opts.home, new Date(day)));
   const files: string[] = [];
-  for (const dir of new Set(days)) files.push(...(await recentJsonl(dir, opts.since, "rollout-", elsewhere)));
+  for (const dir of new Set(folders)) files.push(...(await recentJsonl(dir, opts.since, "rollout-", elsewhere)));
   const own: string[] = [];
   for (const file of files) {
     if (cwdOk.has(file)) {
@@ -292,6 +335,31 @@ async function logFiles(opts: { kind: ReplyLog; home: string; cwd: string; since
     if (ok) own.push(file);
   }
   return own;
+}
+
+/** The conversation an Antigravity transcript is of: `brain/<conversation>/.system_generated/logs/transcript_full.jsonl`. */
+const agyId = (file: string): string => path.basename(path.resolve(file, "../../.."));
+
+/**
+ * The Antigravity transcripts written to since `since`. They don't say which folder they are from,
+ * and Antigravity only keeps the newest conversation of each folder. So `newest` is the one it has
+ * for `cwd`, and `files` can be from any folder, except those it has for another one.
+ */
+async function agyLogs(opts: { home: string; cwd: string; since: number }): Promise<{ files: string[]; newest: string | null }> {
+  let known: Record<string, unknown> = {};
+  try {
+    known = (JSON.parse(await fs.promises.readFile(path.join(agyDir(opts.home), "cache", "last_conversations.json"), "utf8")) as Record<string, unknown> | null) ?? {};
+  } catch {
+    /* none yet, or being written: then only the words can tell */
+  }
+  const own = known[opts.cwd];
+  const elsewhere = new Set(own ? Object.values(known).filter((id) => id !== own) : []);
+  const all = (await subdirs(path.join(agyDir(opts.home), "brain")))
+    .filter((dir) => !elsewhere.has(path.basename(dir)))
+    .map((dir) => path.join(dir, ".system_generated", "logs", "transcript_full.jsonl"));
+  const changed = await Promise.all(all.map(mtime));
+  const files = all.filter((_, index) => changed[index] >= opts.since - SLACK_MS);
+  return { files, newest: files.find((file) => agyId(file) === own) ?? null };
 }
 
 /** OpenCode SQLite databases in `$XDG_DATA_HOME/opencode` (or `~/.local/share/opencode`). */
@@ -433,28 +501,28 @@ export async function lastReply(opts: { kind: ReplyLog; home: string; cwd: strin
     await follow(path.join(sorted[0].session, "events.jsonl"), events, KEEP_BYTES);
     return lastReplyIn("grok", rowsIn(history), rowsIn(events));
   }
-  const files = await logFiles(opts, new Map());
+  const agy = opts.kind === "agy" ? await agyLogs(opts) : null;
+  const files = agy?.files ?? (await logFiles(opts, new Map()));
   const times = await Promise.all(files.map(mtime));
-  const sorted = files.map((file, index) => ({ file, at: times[index] })).sort((a, b) => b.at - a.at);
-  if (!sorted.length) return null;
+  const own = (file: string) => Number(file === agy?.newest);
+  const sorted = files.map((file, index) => ({ file, at: times[index] })).sort((a, b) => own(b.file) - own(a.file) || b.at - a.at);
+  // Antigravity's can be from another folder: without the words, only this one's own when there is no other it could be.
+  let latest = agy ? (sorted.length === 1 ? agy.newest : null) : (sorted[0]?.file ?? null);
   if (opts.words) {
-    for (const item of sorted.slice(0, 4)) {
+    for (const item of agy ? sorted : sorted.slice(0, 4)) {
       const tail = newTail();
       await follow(item.file, tail, KEEP_BYTES);
-      const rows = rowsIn(tail);
-      const turn =
-        opts.kind === "claude"
-          ? claudeTurn(rows, opts.since, opts.words)
-          : opts.kind === "kimi"
-            ? kimiTurn(rows, opts.since, opts.words)
-            : opts.kind === "copilot"
-              ? copilotTurn(rows, opts.since, opts.words)
-              : codexTurn(rows, opts.since, opts.words);
+      const turn = turnFor(opts.kind, rowsIn(tail), "", opts.since, opts.words);
       if (turn.matched && turn.reply?.trim()) return turn.reply.trim();
+      if (agy && turn.matched) {
+        latest = item.file;
+        break;
+      }
     }
   }
+  if (!latest) return null;
   const tail = newTail();
-  await follow(sorted[0].file, tail, KEEP_BYTES);
+  await follow(latest, tail, KEEP_BYTES);
   return lastReplyIn(opts.kind, rowsIn(tail), "", opts.words ?? "");
 }
 
@@ -484,30 +552,41 @@ async function replyOf(opts: { kind: ReplyLog; home: string; cwd: string; since:
   const { kind, home, cwd, since, of } = opts;
   if (kind === "opencode") {
     const rows = await opencodeRowsForCwd(home, cwd, since);
-    if (!of.words) return lastReplyIn(kind, rows, "", "", PROMPTS_BACK);
+    if (!of.words) return lastReplyIn(kind, rows, "", "", PROMPTS_BACK, of.at);
     const asked = rows.find((row) => asksFor(kind, row, of.words!) && Number(row.time) >= since);
     return asked ? opencodeTurn(rows, Number(asked.time)).reply?.trim() || null : null;
   }
+  const agy = kind === "agy" ? await agyLogs({ home, cwd, since }) : null;
   const sessions =
     kind === "grok"
       ? (await grokSessions(home, cwd, since)).map(({ session, at }) => ({ id: path.basename(session), at, files: ["chat_history.jsonl", "events.jsonl"].map((name) => path.join(session, name)) }))
-      : await Promise.all((await logFiles({ kind, home, cwd, since }, new Map(), of.until ?? Date.now())).map(async (file) => ({ id: sessionIdOf(kind, file), at: await mtime(file), files: [file] })));
+      : await Promise.all(
+          (agy?.files ?? (await logFiles({ kind, home, cwd, since }, new Map(), daysBetween(since, of.until ?? Date.now())))).map(async (file) => ({ id: agy ? agyId(file) : sessionIdOf(kind, file), at: await mtime(file), files: [file] })),
+        );
   const end = of.until ?? Number.MAX_SAFE_INTEGER;
-  sessions.sort((a, b) => Math.abs(a.at - end) - Math.abs(b.at - end));
+  const newest = (item: { files: string[] }) => Number(item.files[0] === agy?.newest);
+  sessions.sort((a, b) => newest(b) - newest(a) || Math.abs(a.at - end) - Math.abs(b.at - end));
   const read = async (files: string[]) => Promise.all(files.map((file) => sessionRows(kind, file)));
   const exact = of.session ? sessions.find((item) => item.id === of.session) : undefined;
-  for (const { files } of exact ? [exact] : sessions.slice(0, ASKED_SESSIONS)) {
+  // Without words to know it by, only one of Antigravity's is sure to be of this folder.
+  const likely = agy && !of.words ? sessions.filter(newest) : sessions;
+  for (const { files } of exact ? [exact] : likely.slice(0, ASKED_SESSIONS)) {
     const [log, events = []] = await read(files);
-    if (exact || !of.words || log.some((row) => asksFor(kind, row, of.words!))) return lastReplyIn(kind, log, events, "", PROMPTS_BACK);
+    if (exact || !of.words || log.some((row) => asksFor(kind, row, of.words!))) return lastReplyIn(kind, log, events, "", PROMPTS_BACK, of.at);
   }
   return null;
 }
 
+/** How long to the next look for an answer that can take hours, `waited` ms in: often at first, seldom after ten minutes. */
+const nextLook = (waited: number): number => Math.min(SLOW_POLL_MS, POLL_MS + ((SLOW_POLL_MS - POLL_MS) * waited) / SLOW_AFTER_MS);
+
 /**
  * Waits for the answer to a prompt sent from `cwd` at or after `since`, reading the CLI's own
- * session logs as they grow. Resolves with the reply's text, or null on timeout or abort.
+ * session logs as they grow. Resolves with the reply's text, or null on timeout or abort. With
+ * `exact` only the turn that took `words` counts, and it is waited for until the abort.
  */
-export function watchReply(opts: { kind: ReplyLog; home: string; cwd: string; since: number; words: string; signal: AbortSignal }): Promise<string | null> {
+export function watchReply(opts: { kind: ReplyLog; home: string; cwd: string; since: number; words: string; exact?: boolean; signal: AbortSignal }): Promise<string | null> {
+  const { kind, since, words, exact } = opts;
   const tails = new Map<string, Tail>();
   const tailOf = (file: string): Tail => {
     const tail = tails.get(file) ?? newTail();
@@ -516,40 +595,37 @@ export function watchReply(opts: { kind: ReplyLog; home: string; cwd: string; si
   };
   const cwdOk = new Map<string, boolean>();
   const started = Date.now();
-  const parse = (rows: LogRow[]): Turn =>
-    opts.kind === "claude"
-      ? claudeTurn(rows, opts.since, opts.words)
-      : opts.kind === "kimi"
-        ? kimiTurn(rows, opts.since, opts.words)
-        : opts.kind === "copilot"
-          ? copilotTurn(rows, opts.since, opts.words)
-          : codexTurn(rows, opts.since, opts.words);
+  const parse = (rows: LogRow[], events: LogRow[] = []): Turn => (exact ? answerTo : turnFor)(kind, rows, events, since, words);
   // A turn's own prompt stays however long the turn runs: past KEEP_BYTES of tool output after it,
   // the turn could no longer be found and the wait ran to its half hour.
-  const keep = (row: LogRow) => startsTurn(opts.kind, row);
+  const keep: Keep = (row, next) => marksTurn(kind, row, next);
+  /** With `exact`, the log the words were first found in. Others can have them later: a copy of the session, or the sender's own, in the answer it gets. */
+  let asked: string | null = null;
 
-  const turnsNow = async (): Promise<Turn[]> => {
-    const turns: Turn[] = [];
-    if (opts.kind === "opencode") {
-      const rows = await opencodeRowsForCwd(opts.home, opts.cwd, opts.since);
-      if (rows.length) turns.push(opencodeTurn(rows, opts.since, opts.words));
-      return turns;
+  /** Each log's turn. `own` is false for one that can be another folder's: it counts only if it took the words. */
+  const turnsNow = async (): Promise<Array<{ log: string; turn: Turn; own: boolean }>> => {
+    if (kind === "opencode") {
+      const rows = await opencodeRowsForCwd(opts.home, opts.cwd, since);
+      return rows.length ? [{ log: kind, turn: parse(rows), own: true }] : [];
     }
-    if (opts.kind === "grok") {
+    const turns: Array<{ log: string; turn: Turn; own: boolean }> = [];
+    if (kind === "grok") {
       // Grok Build keeps the messages and the turns in two files, so each recent session reads both.
-      for (const { session } of await grokSessions(opts.home, opts.cwd, opts.since)) {
+      for (const { session } of await grokSessions(opts.home, opts.cwd, since)) {
+        if (asked && session !== asked) continue;
         const history = tailOf(path.join(session, "chat_history.jsonl"));
         const events = tailOf(path.join(session, "events.jsonl"));
         const grew = [await follow(path.join(session, "chat_history.jsonl"), history, KEEP_BYTES, keep), await follow(path.join(session, "events.jsonl"), events, KEEP_BYTES, keep)];
-        if (grew.includes(true) || !events.turn) events.turn = grokTurn(rowsIn(history), rowsIn(events), opts.since, opts.words);
-        turns.push(events.turn);
+        if (grew.includes(true) || !events.turn) events.turn = parse(rowsIn(history), rowsIn(events));
+        turns.push({ log: session, turn: events.turn, own: true });
       }
       return turns;
     }
-    for (const file of await logFiles(opts, cwdOk)) {
+    const agy = kind === "agy" && !asked ? await agyLogs(opts) : null;
+    for (const file of asked ? [asked] : (agy?.files ?? (await logFiles(opts, cwdOk, exact ? lastWeek() : undefined)))) {
       const tail = tailOf(file);
-      if (await follow(file, tail, LOOKBACK_BYTES, keep)) tail.turn = parse(rowsIn(tail));
-      if (tail.turn) turns.push(tail.turn);
+      if (exact ? await followSent(file, tail, since, keep) : await follow(file, tail, LOOKBACK_BYTES, keep)) tail.turn = parse(rowsIn(tail));
+      if (tail.turn) turns.push({ log: file, turn: tail.turn, own: !agy || file === agy.newest });
     }
     return turns;
   };
@@ -568,33 +644,97 @@ export function watchReply(opts: { kind: ReplyLog; home: string; cwd: string; si
 
     const poll = async () => {
       if (done || opts.signal.aborted) return;
-      let turns: Turn[] = [];
+      let turns: Awaited<ReturnType<typeof turnsNow>> = [];
       try {
         turns = await turnsNow();
       } catch {
         /* a log moved mid-read; the next poll looks again */
       }
       if (done) return;
+      const waited = Date.now() - started;
+      if (exact) {
+        const hit = turns.find(({ turn }) => turn.matched);
+        if (hit?.turn.reply) return finish(hit.turn.reply);
+        if (hit && !asked) {
+          asked = hit.log;
+          for (const file of tails.keys()) if (!file.startsWith(asked)) tails.delete(file);
+        }
+        timer = setTimeout(() => void poll(), nextLook(waited));
+        return;
+      }
       // The session whose prompt holds the dictated words wins; after a few seconds any prompted one will do.
-      const matched = turns.find((turn) => turn.matched && turn.reply !== null);
-      const prompted = turns.filter((turn) => turn.prompted);
-      if (matched) return finish(matched.reply);
-      const patient = !opts.words || Date.now() - started > 8000;
-      if (patient && !turns.some((turn) => turn.matched) && prompted.length === 1 && prompted[0].reply !== null) return finish(prompted[0].reply);
-      if (Date.now() - started > TIMEOUT_MS) return finish(null);
+      const matched = turns.find(({ turn }) => turn.matched && turn.reply !== null);
+      // Without words, one that can be another folder's says nothing: a second Antigravity in use can't be told from it.
+      const prompted = turns.filter(({ turn, own }) => turn.prompted && (own || Boolean(words)));
+      if (matched) return finish(matched.turn.reply);
+      const patient = !words || waited > 8000;
+      if (patient && !turns.some(({ turn }) => turn.matched) && prompted.length === 1 && prompted[0].own && prompted[0].turn.reply !== null) return finish(prompted[0].turn.reply);
+      if (waited > TIMEOUT_MS) return finish(null);
       timer = setTimeout(() => void poll(), POLL_MS);
     };
     void poll();
   });
 }
 
+/** The logs a message sent from `cwd` at or after `since` can be in, for one look: with Grok Build, each with the file that has its turns. */
+async function sentLogs(opts: { kind: ReplyLog; home: string; cwd: string; since: number }): Promise<Array<{ file: string; events?: string }>> {
+  if (opts.kind === "grok") return (await grokSessions(opts.home, opts.cwd, opts.since)).map(({ session }) => ({ file: path.join(session, "chat_history.jsonl"), events: path.join(session, "events.jsonl") }));
+  const files = await logFiles(opts, cwdChecks(opts.cwd), lastWeek());
+  const times = await Promise.all(files.map(mtime));
+  return files.filter((_, index) => times[index] >= opts.since - SLACK_MS).map((file) => ({ file }));
+}
+
+/**
+ * One look, by the CLI's own log, for the turn that took a message sent from `cwd` at or after
+ * `since`: what else it took, and its last message once it has one. Null when no log shows a turn
+ * that has the message. `words` is what only that message has.
+ */
+export async function turnOf(opts: { kind: ReplyLog; home: string; cwd: string; since: number; words: string }): Promise<TakenBy | null> {
+  const { kind, home, cwd, since, words } = opts;
+  if (kind === "opencode") return turnThatTook(kind, await opencodeRowsForCwd(home, cwd, since), [], since, words);
+  const keep: Keep = (row, next) => marksTurn(kind, row, next);
+  const rowsSince = async (file: string) => {
+    const tail = newTail();
+    await followSent(file, tail, since - SLACK_MS, keep);
+    return rowsIn(tail);
+  };
+  let found: TakenBy | null = null;
+  for (const { file, events } of await sentLogs(opts)) {
+    const turn = turnThatTook(kind, await rowsSince(file), events ? await rowsSince(events) : [], since, words);
+    if (turn?.reply) return turn;
+    found ??= turn;
+  }
+  return found;
+}
+
+/**
+ * Whether a message sent from `cwd` at or after `since` is with its CLI, by the logs that CLI has
+ * written to since: "taken" once a turn has it, "queued" while the CLI holds it, null when no log
+ * shows it. `find` is words only that message has. Each look reads those logs from the end, as far
+ * back as the message.
+ */
+export async function arrived(opts: { kind: ReplyLog; home: string; cwd: string; since: number; find: string }): Promise<Arrival | null> {
+  const { kind, home, cwd, since, find } = opts;
+  if (kind === "opencode") return arrivalIn(kind, await opencodeRowsForCwd(home, cwd, since), find, since);
+  let found: Arrival | null = null;
+  for (const { file } of await sentLogs(opts)) {
+    const tail = newTail();
+    await followSent(file, tail, since - SLACK_MS, (row) => showsArrival(kind, row));
+    const now = arrivalIn(kind, rowsIn(tail), find, since);
+    if (now === "taken") return now;
+    found ??= now;
+  }
+  return found;
+}
+
 /**
  * The session logs `kind` has written in `cwd` since `since`, each with when it last changed, so
  * the service can tell which session each live run is in (core/session-ids.ts). OpenCode keeps
- * its sessions in a database, so it has none here.
+ * its sessions in a database, and Antigravity's don't say which folder they are from, so those
+ * have none here.
  */
 export async function sessionLogs(opts: { kind: ReplyLog; home: string; cwd: string; since: number }): Promise<Array<{ file: string; mtimeMs: number }>> {
-  if (opts.kind === "opencode") return [];
+  if (opts.kind === "opencode" || opts.kind === "agy") return [];
   const files =
     opts.kind === "grok"
       ? (await grokSessions(opts.home, opts.cwd, opts.since)).map(({ session }) => path.join(session, "events.jsonl"))

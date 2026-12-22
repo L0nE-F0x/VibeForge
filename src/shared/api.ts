@@ -998,6 +998,10 @@ export interface DeskMethods {
   "talk.review": (authorPty: string, reviewerPty: string) => { changes: boolean };
   /** Stop messages to and from this terminal until a person types in it. */
   "talk.stop": (ptyId: string) => void;
+  /** Let a message that waits go in now: past the limit, as the first one between two workspaces, or before its CLI's turn ends. `at` is that of the text that was shown: its CLI may have changed it since. */
+  "talk.sendNow": (id: string, at: number) => void;
+  /** Take a message that waits back before it goes in. */
+  "talk.withdraw": (id: string) => void;
   /** Start tasks this terminal's CLI handed out that wait for a person (all of them, or the ones named). */
   "talk.startTasks": (ptyId: string, taskIds: string[] | null) => { started: number; failed: string[] };
   "pty.resize": (ptyId: string, cols: number, rows: number) => void;

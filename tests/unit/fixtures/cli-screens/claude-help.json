@@ -1,0 +1,32 @@
+{
+  "from": "Claude Code 2.1.354 in a sandbox: ? typed. A paste goes into the box and Enter sends it (120x40)",
+  "rows": [
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "❯ ",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "  ! for shell mode        esc twice to clear input           ctrl+shift+_ to undo",
+    "  / for commands          shift+tab to cycle modes           ctrl+z to suspend",
+    "  @ for file paths        ctrl+o to see full transcript      ctrl+v to paste images",
+    "  /btw for side question  ctrl+t to toggle tasks             alt+p to switch model",
+    "                          backslash (\\) then enter to add a  ctrl+s to stash prompt",
+    "                          line                               ctrl+g to edit in $EDITOR",
+    "                                                             /keybindings to customize",
+    ""
+  ],
+  "solid": [
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "❯ ",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "  ! for shell mode        esc twice to clear input           ctrl+shift+_ to undo",
+    "  / for commands          shift+tab to cycle modes           ctrl+z to suspend",
+    "  @ for file paths        ctrl+o to see full transcript      ctrl+v to paste images",
+    "  /btw for side question  ctrl+t to toggle tasks             alt+p to switch model",
+    "                          backslash (\\) then enter to add a  ctrl+s to stash prompt",
+    "                          line                               ctrl+g to edit in $EDITOR",
+    "                                                             /keybindings to customize",
+    ""
+  ],
+  "cursor": { "row": 1, "col": 2 },
+  "ready": true,
+  "status": null
+}

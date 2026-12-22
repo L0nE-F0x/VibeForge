@@ -109,6 +109,11 @@ export function isFreeWaitingPrompt(waiting: string | undefined): boolean {
   return TRUST_LINE_PATTERNS.some((pattern) => pattern.test(prompt)) || LOGIN_LINE_PATTERN.test(prompt);
 }
 
+/** Whether a detected prompt is only a line that asks to sign in ("Please run /login"): the CLI's own prompt is open under it. */
+export function isSignInLine(waiting: string): boolean {
+  return LOGIN_LINE_PATTERN.test(cleanPromptLine(waiting));
+}
+
 /**
  * Whether a plan may answer this prompt without the person's Go. `/trust` and the Trust button are the
  * person's own word and answer every trust question (isFreeWaitingPrompt).
@@ -187,6 +192,24 @@ export function numberedMenuOpen(screen: string): boolean {
   const lines = screen.split(/\r?\n/).filter((line) => line.trim()).slice(-18);
   const marked = lines.findLastIndex((line) => /^[\s│┃|]*[❯›>→▶]\s*\d+[.)]\s+\S/.test(line));
   return marked >= 0 && lines.slice(Math.max(0, marked - 3), marked + 4).some((line) => /^[\s│┃|]*\d+[.)]\s+\S/.test(line));
+}
+
+const CHOICES = [/\((?:y\/n|yes\/no)\)|\[(?:y\/n|yes\/no)\]/i, /^[\s│┃|]*[❯›>●◉→▶]\s*(?:yes|no|allow|approve|accept|deny|reject|proceed|cancel|trust)\b/i];
+
+/**
+ * Whether what asks a person something offers its answers: a menu, a marked "Yes" or "(y/n)".
+ * Without them it can also be how an answer ends ("Do you want to run it now?"), over an input box
+ * that takes text.
+ */
+export function choicesOpen(screen: string): boolean {
+  const lines = screen.split(/\r?\n/).filter((line) => line.trim()).slice(-18);
+  return numberedMenuOpen(screen) || lines.some((line) => CHOICES.some((choice) => choice.test(line)));
+}
+
+/** Whether a screen, or the end of one, asks a person something. A sign-in line alone doesn't: it can stand there for good. */
+export function asksPerson(screen: string): boolean {
+  const waiting = detectWaitingPrompt(screen);
+  return (waiting !== null && !isSignInLine(waiting)) || numberedMenuOpen(screen);
 }
 
 /**

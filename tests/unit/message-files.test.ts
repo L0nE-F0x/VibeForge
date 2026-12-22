@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { ServiceCore } from "../../src/core/service/core.js";
 import { SavedFiles } from "../../src/core/service/messages-files.js";
 import { tempDir } from "./fixtures/service-harness.js";
@@ -57,6 +57,24 @@ describe("saved message files", () => {
     expect(fs.existsSync(old)).toBe(false);
     expect(fs.existsSync(message)).toBe(false);
     expect(now().getTime()).toBeGreaterThan(0);
+  });
+
+  it("does what else is to be done hourly along with that, not when it starts", () => {
+    vi.useFakeTimers();
+    try {
+      const { saved } = files();
+      const hourly = vi.fn();
+      const stop = saved.tidyNowAndHourly(hourly);
+      vi.advanceTimersByTime(59 * 60 * 1000);
+      expect(hourly).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(61 * 60 * 1000);
+      expect(hourly).toHaveBeenCalledTimes(2);
+      stop();
+      vi.advanceTimersByTime(DAY);
+      expect(hourly).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("names binary contents in a saved patch instead of copying them in, and caps its size", () => {

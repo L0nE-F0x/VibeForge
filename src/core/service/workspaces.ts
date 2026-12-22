@@ -325,9 +325,11 @@ export class WorkspaceDesk {
     if (this.core.shellContinues.has(ptyId) || this.core.continuedLive(runId)) return;
     const command = this.reopenCommand(runId);
     this.core.shellContinues.set(ptyId, runId);
-    // A CLI that never comes up doesn't hold the shell's next Continue forever.
+    // A CLI that never comes up doesn't hold the shell's next Continue forever. One that is up is
+    // still being recorded, which takes a while in a large repository, and settles this itself.
     setTimeout(() => {
-      if (this.core.shellContinues.get(ptyId) === runId) this.core.shellContinues.delete(ptyId);
+      if (this.core.live.get(ptyId)?.programEngineId) return;
+      if (this.core.shellContinues.get(ptyId) === runId) this.core.dropContinue(ptyId);
     }, REOPEN_MS).unref?.();
     await this.core.options.host.send(ptyId, command, true);
   }

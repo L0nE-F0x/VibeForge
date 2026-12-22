@@ -8,6 +8,7 @@ import { forgetDraft, readDraft, seedDraft, useDraftState } from "../drafts.js";
 import { useAction, useNav, useToast } from "../state.js";
 import { estimateTermSize, LiveTerminal, PATH_MIME, ReplayTerminal, type TerminalHandle } from "./Terminal.js";
 import { SwarmChip, SwarmStage } from "./Swarm.js";
+import { WaitingChip } from "./TalkMenu.js";
 import { Button, Empty, StatusChip, TimeAgo } from "./ui.js";
 import { writerNames } from "./Occupancy.js";
 import { tipProps } from "./Tooltip.js";
@@ -379,6 +380,7 @@ export function SessionPane({
         {head}
         {livePty && <span className="dot running" {...tipProps(t("session.live"))} />}
         {livePty && <SwarmChip ptyId={livePty} />}
+        {livePty && <WaitingChip ptyId={livePty} focusBack={() => terminal.current?.focus()} />}
         {alsoHere.length > 0 && <span className="sub truncate">{t("occupancy.alsoHere", { names: writerNames(alsoHere, agents) })}</span>}
         <span className="grow" />
         {tools}

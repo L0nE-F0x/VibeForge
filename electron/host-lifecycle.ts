@@ -12,7 +12,7 @@ import type { AppBrowser } from "./browser.js";
 import type { Dock } from "./dock.js";
 import type { MainContext } from "./main-context.js";
 import type { Notify } from "./notify.js";
-import { lastReply, sessionLogs, watchReply } from "./replies.js";
+import { arrived, lastReply, sessionLogs, turnOf, watchReply } from "./replies.js";
 import type { SecurityController } from "./security.js";
 import { childEnv } from "./shell-env.js";
 import type { Stats } from "./stats.js";
@@ -62,8 +62,12 @@ export function deskHost(
     write: (ptyId, data) => supervisor.write(ptyId, data),
     screen: (ptyId) => supervisor.screen(ptyId),
     ready: (ptyId) => supervisor.ready(ptyId),
+    look: (ptyId) => supervisor.look(ptyId),
+    press: (ptyId, key, rows) => supervisor.press(ptyId, key, rows),
     foreground: (ptyId) => supervisor.foreground(ptyId),
     watchReply: (opts) => watchReply({ ...opts, home: os.homedir() }),
+    arrived: (opts) => arrived({ ...opts, home: os.homedir() }),
+    turnOf: (opts) => turnOf({ ...opts, home: os.homedir() }),
     lastReply: async (opts) => lastReply({ ...opts, home: os.homedir() }),
     sessionLogs: (opts) => sessionLogs({ ...opts, home: os.homedir() }),
     swarms: (query) => swarms.read(query),
@@ -296,6 +300,7 @@ export class HostLifecycle {
       ctx.service?.onPtyProgram(event.ptyId, event.argv, event.cwd);
     });
     supervisor.onActivity.add((event) => ctx.service?.onPtyActivity(event.ptyId, event.working));
+    supervisor.onStatus.add((event) => ctx.service?.onPtyStatus(event.ptyId, event.status));
     supervisor.onStall.add((stalled) => {
       if (stalled) log.warn("The terminal host is not answering; its terminals may not respond");
       else log.info("The terminal host is answering again");

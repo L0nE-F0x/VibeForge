@@ -1,0 +1,28 @@
+{
+  "from": "Antigravity CLI 1.5.32: xyz typed while it compacts. The lab kept its words only: solid is the same rows, as nothing in its box is faint (see agy-idle), and the cursor is put where agy-idle and agy-draft have it.",
+  "rows": [
+    "● Ran (touch lab.txt) (ctrl+o to expand)",
+    "",
+    "────────────────────────────────────────────────────────────",
+    "> /compact",
+    "⣻  Compacting conversation… (0s · esc to cancel)",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "> xyz",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "esc to cancel                                                                                        Gemini Helium · low"
+  ],
+  "solid": [
+    "● Ran (touch lab.txt) (ctrl+o to expand)",
+    "",
+    "────────────────────────────────────────────────────────────",
+    "> /compact",
+    "⣻  Compacting conversation… (0s · esc to cancel)",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "> xyz",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "esc to cancel                                                                                        Gemini Helium · low"
+  ],
+  "cursor": { "row": 6, "col": 5 },
+  "ready": true,
+  "status": null
+}

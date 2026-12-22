@@ -68,7 +68,7 @@ interface PaneProps {
   runId: string | null;
   /** What a shell is running in its foreground, when it isn't at its prompt. */
   program: string | null;
-  /** Its CLI went quiet out of sight and waits for you. */
+  /** Its CLI went quiet out of sight and waits for you, or a message to it does. */
   needsYou: boolean;
   /** The other coding CLIs working in the same folder. */
   alsoHere: string[];
@@ -177,14 +177,16 @@ export const PaneView = memo(function PaneView({
       <div
         className={`pane-head${canMove ? " can-move" : ""}${needsYou ? " needs-you" : ""}`}
         draggable={canMove}
+        // A menu opened from the header is part of it to React, not on screen: what happens in there isn't the header's.
         onDragStart={(event) => {
+          if (!event.currentTarget.contains(event.target as Node)) return;
           event.dataTransfer.setData(PANE_MIME, pane.id);
           event.dataTransfer.effectAllowed = "move";
           actions.drag(pane.id, workspace.id);
         }}
         onDragEnd={() => actions.drag(null)}
         onDoubleClick={(event) => {
-          if ((event.target as HTMLElement).closest("button") || !(canZoom || zoomed)) return;
+          if (!event.currentTarget.contains(event.target as Node) || (event.target as HTMLElement).closest("button") || !(canZoom || zoomed)) return;
           onZoom();
         }}
       >
@@ -236,7 +238,7 @@ export const PaneView = memo(function PaneView({
         ) : null}
         {zoomed && <span className="chip accent">{t("pane.maximized")}</span>}
         {state === "live" && runtime?.ptyId && <SwarmChip ptyId={runtime.ptyId} />}
-        {talk && runtime?.ptyId && <TalkChip ptyId={runtime.ptyId} talk={talk} />}
+        {runtime?.ptyId && <TalkChip ptyId={runtime.ptyId} talk={talk} focusBack={() => terminalRef.current?.focus()} />}
         <span className="grow" />
         <div className="pane-actions">
           {state === "live" && runtime?.ptyId && (

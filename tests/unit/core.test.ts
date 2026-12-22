@@ -181,6 +181,7 @@ describe("engines", () => {
       "--allowedTools",
       "Bash(vibeforge tell:*)",
       "Bash(vibeforge who:*)",
+      "Bash(vibeforge inbox:*)",
       "Bash(vibeforge task:*)",
       "Bash(vibeforge apply:*)",
       "Bash(vibeforge remember:*)",

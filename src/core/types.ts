@@ -1,6 +1,8 @@
 import type { DictateButton, DictateKeys, SendButton } from "../shared/dictation.js";
+import type { MessageView } from "../shared/inbox.js";
 import type { AgyOrchestratorConfig } from "../shared/launch-options.js";
 import type { SecuritySettings } from "../shared/security.js";
+import type { ProgramStatus } from "../shared/terminal-look.js";
 import type { WorkingCopy } from "./worktrees.js";
 
 export type {
@@ -450,7 +452,7 @@ export interface ComputerUseSettings {
 /** How far CLIs may go on their own when they talk to each other. */
 export interface AgentTalkSettings {
   on: boolean;
-  /** Messages between two CLIs, either way, before the next one waits for a person to press Enter. */
+  /** Messages between two CLIs, either way, before the next one waits in line until a person sends it. */
   maxMessages: number;
   /** Review rounds for Review with…: the reviewer answers, the author fixes, this many times. */
   reviewRounds: number;
@@ -637,6 +639,8 @@ export interface LiveSession {
   cliSince?: string | null;
   /** When it last went quiet after working. */
   quietAt?: string | null;
+  /** What the program here last said about itself (OSC 7501), when it says anything. */
+  status?: ProgramStatus | null;
   /** The other coding CLIs in the same folder (filled in for the window, not stored). */
   alsoHere?: Array<{ ptyId: string; label: string; agentId: string | null }>;
   /** Messages with other CLIs, while there are any (filled in for the window, not stored). */
@@ -656,9 +660,9 @@ export interface TalkState {
   /** The most messages traded with any one of them, against `max`. */
   messages: number;
   max: number;
-  /** Messages waiting to go to or from it. */
-  queued: number;
-  /** The limit was reached: the next message waits for a person to press Enter. */
+  /** Messages waiting to go to or from it, oldest first. */
+  waiting: MessageView[];
+  /** One of them waits for a person to let it go in: the limit was reached, or it is the first one between two workspaces. */
   held: boolean;
   review: { role: "author" | "reviewer"; other: string; phase: "author" | "reviewer" | "fixing"; round: number; rounds: number } | null;
   /** A task handed out by that CLI: what this one does goes back to it as a report. */

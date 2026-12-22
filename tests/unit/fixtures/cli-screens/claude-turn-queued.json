@@ -1,0 +1,40 @@
+{
+  "from": "Claude Code 2.1.354 in a sandbox: a message sent in a turn. The first letter of the faint words is under the cursor (120x40)",
+  "rows": [
+    "❯ Please think about this for a while.",
+    "",
+    "❯ [Message m4f2a91 from Tester, sent through VibeForge]",
+    "  The code word is PINEAPPLE. Keep going with what you are doing.",
+    "",
+    "  (To answer, run: vibeforge tell Tester \"...\")",
+    "  ⎿  Queued · ctrl+x ctrl+s to send now",
+    "",
+    "✽ Honking…",
+    "",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "❯ Press up to edit queued messages",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "  ⏸ manual mode on · esc to interrupt",
+    ""
+  ],
+  "solid": [
+    "❯ Please think about this for a while.",
+    "",
+    "❯ [Message m4f2a91 from Tester, sent through VibeForge]",
+    "  The code word is PINEAPPLE. Keep going with what you are doing.",
+    "",
+    "  (To answer, run: vibeforge tell Tester \"...\")",
+    "  ⎿  Queued · ctrl+x ctrl+s to send now",
+    "",
+    "✽ Honking…",
+    "",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "❯ P",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "  ⏸ manual mode on · esc to interrupt",
+    ""
+  ],
+  "cursor": { "row": 11, "col": 2 },
+  "ready": true,
+  "status": null
+}

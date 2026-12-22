@@ -1,0 +1,26 @@
+{
+  "from": "Claude Code 2.1.354 in a sandbox: 3 lines pasted (60x24)",
+  "rows": [
+    "────────────────────────────────────────────────────────────",
+    "❯ One line that is long enough to be wrapped by a box that",
+    "  is narrow",
+    "  and two",
+    "────────────────────────────────────────────────────────────",
+    "  ⏵⏵ auto mode on (shift+tab to cycle)",
+    "                                     ctrl+g to edit in Vim",
+    ""
+  ],
+  "solid": [
+    "────────────────────────────────────────────────────────────",
+    "❯ One line that is long enough to be wrapped by a box that",
+    "  is narrow",
+    "  and two",
+    "────────────────────────────────────────────────────────────",
+    "  ⏵⏵ auto mode on (shift+tab to cycle)",
+    "                                     ctrl+g to edit in Vim",
+    ""
+  ],
+  "cursor": { "row": 3, "col": 9 },
+  "ready": true,
+  "status": null
+}

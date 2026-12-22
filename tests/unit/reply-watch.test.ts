@@ -1,9 +1,9 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { lastReply, watchReply } from "../../electron/replies.js";
-import { claudeProjectDir, grokSessionsDir } from "../../src/core/replies.js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { lastReply, sessionLogs, watchReply } from "../../electron/replies.js";
+import { agyDir, claudeProjectDir, codexDayDir, grokSessionsDir } from "../../src/core/replies.js";
 
 // Temp folders stand in for the CLIs' own log folders; nothing reads the real ones.
 
@@ -45,7 +45,49 @@ function countReads() {
   return reads;
 }
 
+/**
+ * A wait for an answer, by a clock of the test's own: the looks read real files, and the time
+ * between them passes at once.
+ */
+function clocked(start: (signal: AbortSignal) => Promise<string | null>) {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  const controller = new AbortController();
+  const gaps: number[] = [];
+  let answer: string | null | undefined;
+  void start(controller.signal).then((reply) => (answer = reply));
+  /** A look is over once the next one has its time, or the wait has ended. */
+  const looked = async () => {
+    while (answer === undefined && !vi.getTimerCount()) await new Promise((resolve) => setImmediate(resolve));
+  };
+  return {
+    /** How long it was from each look to the next. */
+    gaps,
+    stop: () => controller.abort(),
+    /** What the wait came to within `ms`; undefined while it goes on. */
+    after: async (ms: number) => {
+      const end = Date.now() + ms;
+      await looked();
+      while (answer === undefined && Date.now() < end) {
+        const from = Date.now();
+        vi.advanceTimersToNextTimer();
+        gaps.push(Date.now() - from);
+        await looked();
+      }
+      return answer;
+    },
+  };
+}
+
+const MINUTE = 60_000;
+
+beforeEach(() => {
+  // Nothing here may lead to the logs of the CLIs on this computer.
+  for (const name of ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "GROK_HOME"]) vi.stubEnv(name, "");
+});
+
 afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });
 
@@ -159,5 +201,178 @@ describe("reply watchers", () => {
     const calls = opened.mock.calls.length;
     await wait(1600);
     expect(opened.mock.calls.length).toBe(calls);
+  });
+});
+
+describe("the answer to one message", () => {
+  const cwd = "/home/me/demo";
+  const question = "[Question m4f2a91 from Codex, sent through VibeForge]\nIs the login page done?";
+  /** A message that Claude Code's running turn took: it has no prompt row. */
+  const taken = (at: number, prompt: string) => ({ type: "attachment", timestamp: iso(at), attachment: { type: "queued_command", prompt, commandMode: "prompt" } });
+
+  it("is waited for as long as it takes, in a Codex session begun days ago, and another turn's is never taken for it", async () => {
+    const home = tempHome();
+    const now = Date.now();
+    const log = path.join(codexDayDir(home, new Date(now - 4 * 24 * 60 * MINUTE)), "rollout-s.jsonl");
+    const row = (type: string, payload: object) => ({ timestamp: iso(Date.now()), type, payload });
+    const event = (type: string, more: object = {}) => row("event_msg", { type, ...more });
+    const turn = (prompt: string, ...rest: object[]) => [event("task_started"), event("item_completed", { item: { type: "UserMessage", content: [{ type: "text", text: prompt }] } }), ...rest];
+    const over = (reply: string | null) => event("task_complete", { last_agent_message: reply });
+    const add = (rows: object[]) => fs.appendFileSync(log, jsonl(rows));
+    // The same words were answered once before.
+    const before = turn(question, over("Not yet.")).map((entry) => ({ ...entry, timestamp: iso(now - 24 * 60 * MINUTE) }));
+    write(log, jsonl([row("session_meta", { cwd }), ...before, ...turn("Run every check", over("Every check passes."))]));
+    const waiting = clocked((signal) => watchReply({ kind: "codex", home, cwd, since: now - 1000, words: "m4f2a91", exact: true, signal }));
+    // For words that were dictated, the only answer there is does after 8 seconds, and half an hour ends the wait.
+    expect(await waiting.after(40 * MINUTE)).toBeUndefined();
+    // Neither a turn that was stopped nor one that ended without words has answered it.
+    add(turn(question, event("turn_aborted")));
+    expect(await waiting.after(MINUTE)).toBeUndefined();
+    add(turn(question, over(null)));
+    expect(await waiting.after(MINUTE)).toBeUndefined();
+    add(turn("What is two and two?", over("FOUR")));
+    expect(await waiting.after(MINUTE)).toBeUndefined();
+    add(turn(question, over("It is done.")));
+    expect(await waiting.after(MINUTE)).toBe("It is done.");
+  });
+
+  it("is looked for often at first, and seldom after ten minutes", async () => {
+    const waiting = clocked((signal) => watchReply({ kind: "claude", home: tempHome(), cwd, since: Date.now(), words: "m4f2a91", exact: true, signal }));
+    await waiting.after(12 * MINUTE);
+    expect(waiting.gaps[0]).toBe(700);
+    expect(waiting.gaps.at(-1)).toBe(5000);
+    expect(waiting.gaps).toEqual([...waiting.gaps].sort((a, b) => a - b));
+    waiting.stop();
+    expect(await waiting.after(MINUTE)).toBeNull();
+  });
+
+  it("is read in the log that took the message, not in the sender's, which has its id in the answer it got", async () => {
+    const home = tempHome();
+    const now = Date.now();
+    const log = (name: string) => path.join(claudeProjectDir(home, cwd), `${name}.jsonl`);
+    // One on each side of it, as a folder is listed in any order.
+    write(log("a-sender"), jsonl([claudePrompt(now - MINUTE, "Ask about the login page", cwd)]));
+    write(log("m-target"), jsonl([claudePrompt(now - MINUTE, "Build the login page", cwd), taken(now, question)]));
+    write(log("z-sender"), jsonl([claudePrompt(now - MINUTE, "Ask about it too", cwd)]));
+    const waiting = clocked((signal) => watchReply({ kind: "claude", home, cwd, since: now - 1000, words: "m4f2a91", exact: true, signal }));
+    expect(await waiting.after(1000)).toBeUndefined();
+    const heard = "[Answer m9c1d20 from Claude Code to your message m4f2a91, sent through VibeForge]\nNot yet.";
+    for (const name of ["a-sender", "z-sender"]) fs.appendFileSync(log(name), jsonl([claudePrompt(Date.now(), heard, cwd), claudeAnswer(Date.now(), "Then I wait.")]));
+    expect(await waiting.after(MINUTE)).toBeUndefined();
+    fs.appendFileSync(log("m-target"), jsonl([claudeAnswer(Date.now(), "It is done.")]));
+    expect(await waiting.after(MINUTE)).toBe("It is done.");
+  });
+
+  it.each(["before the wait began", "during the wait"])("is found however much the turn wrote after the message, which came %s", async (when) => {
+    const home = tempHome();
+    const sent = Date.now() - 180 * MINUTE;
+    const log = path.join(claudeProjectDir(home, cwd), "s1.jsonl");
+    const output = Array.from({ length: 10 }, (_, n) => ({ type: "user", timestamp: iso(sent + 1000 + n), message: { role: "user", content: [{ type: "tool_result", content: "y".repeat(100_000) }] } }));
+    const asked = [taken(sent, question), ...output];
+    write(log, jsonl([claudePrompt(sent - MINUTE, "Build the login page", cwd), ...output, ...(when === "during the wait" ? [] : asked)]));
+    const waiting = clocked((signal) => watchReply({ kind: "claude", home, cwd, since: sent - 2000, words: "m4f2a91", exact: true, signal }));
+    expect(await waiting.after(1000)).toBeUndefined();
+    fs.appendFileSync(log, jsonl(when === "during the wait" ? asked : output));
+    expect(await waiting.after(1000)).toBeUndefined();
+    fs.appendFileSync(log, jsonl([...output, claudeAnswer(Date.now(), "It is done.")]));
+    expect(await waiting.after(1000)).toBe("It is done.");
+  });
+
+  it("is told apart in Grok Build's sessions too, where the end of a turn is in a second file", async () => {
+    const home = tempHome();
+    const add = (session: string, ...history: object[]) => {
+      const dir = path.join(grokSessionsDir(home, cwd), session);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.appendFileSync(path.join(dir, "chat_history.jsonl"), jsonl(history));
+      fs.appendFileSync(path.join(dir, "events.jsonl"), jsonl(["turn_started", "turn_ended"].map((type) => ({ type, ts: iso(Date.now()) }))));
+    };
+    add("m-target", { type: "user", content: question });
+    const waiting = clocked((signal) => watchReply({ kind: "grok", home, cwd, since: Date.now() - 1000, words: "m4f2a91", exact: true, signal }));
+    // That turn ended without words, and two others then hear about the message.
+    expect(await waiting.after(MINUTE)).toBeUndefined();
+    for (const name of ["a-sender", "z-sender"]) add(name, { type: "user", content: "[Answer m9c1d20 to your message m4f2a91]\nNot yet." }, { type: "assistant", content: "Then I wait." });
+    expect(await waiting.after(MINUTE)).toBeUndefined();
+    add("m-target", { type: "user", content: question }, { type: "assistant", content: "It is done." });
+    expect(await waiting.after(MINUTE)).toBe("It is done.");
+  });
+});
+
+describe("Antigravity's transcripts, which don't say what folder they are from", () => {
+  const cwd = "/home/me/demo";
+  const transcript = (home: string, id: string) => path.join(agyDir(home), "brain", id, ".system_generated", "logs", "transcript_full.jsonl");
+  /** Antigravity's own note of the newest conversation in each folder. */
+  const newest = (home: string, of: Record<string, string>) => write(path.join(agyDir(home), "cache", "last_conversations.json"), JSON.stringify(of, null, 2));
+  const step = (index: number, at: number, type: string, more: object) => ({ step_index: index, source: type === "USER_INPUT" ? "USER_EXPLICIT" : "MODEL", type, status: "DONE", created_at: iso(at), ...more });
+  const sent = (index: number, at: number, text: string) => step(index, at, "USER_INPUT", { content: `<USER_REQUEST>\n${text}\n</USER_REQUEST>` });
+  const said = (index: number, at: number, content: string) => step(index, at, "PLANNER_RESPONSE", { content });
+
+  it("give the answer of this folder's own conversation, or of the one that was sent the words, and never of another", async () => {
+    const home = tempHome();
+    const now = Date.now();
+    const ask = (more: object = {}) => lastReply({ kind: "agy", home, cwd, since: now - 5000, ...more });
+    // Not written to since: it has no part in this.
+    write(transcript(home, "c-0"), jsonl([sent(0, now, "Paint the door"), said(1, now, "The door is red.")]));
+    age(transcript(home, "c-0"));
+    write(transcript(home, "c-1"), jsonl([sent(0, now, "Fix the header"), said(1, now, "The header is fixed.")]));
+    // Nothing ties it to this folder yet but what it was sent.
+    for (const more of [{}, { words: "paint the door" }, { of: {} }, { of: { words: "Paint the door" } }]) expect(await ask(more)).toBeNull();
+    for (const more of [{ words: "fix the header" }, { of: { words: "Fix the header" } }, { of: { session: "c-1" } }]) expect(await ask(more)).toBe("The header is fixed.");
+    newest(home, { [cwd]: "c-1" });
+    for (const more of [{}, { of: {} }]) expect(await ask(more)).toBe("The header is fixed.");
+    // Another one at work, maybe an older one of this folder: the last answer can be either's.
+    write(transcript(home, "c-2"), jsonl([sent(0, now, "Fix the footer"), said(1, now, "The footer is fixed.")]));
+    for (const more of [{}, { words: "paint the door" }]) expect(await ask(more)).toBeNull();
+    for (const more of [{ words: "fix the footer" }, { of: { words: "Fix the footer" } }]) expect(await ask(more)).toBe("The footer is fixed.");
+    // One that was sent the words and is still at work: what it said last, not what another did.
+    write(transcript(home, "c-3"), jsonl([sent(0, now, "Check the links"), said(1, now, "Two are broken."), sent(2, now + 3000, "Fix the links")]));
+    expect(await ask({ words: "fix the links" })).toBe("Two are broken.");
+    // Known to be other folders', they are left out, also when they were given the same task.
+    newest(home, { [cwd]: "c-1", "/home/me/other": "c-2", "/home/me/third": "c-3" });
+    for (const more of [{}, { words: "fix the header" }]) expect(await ask(more)).toBe("The header is fixed.");
+    expect(await ask({ of: { words: "Fix the footer" } })).toBeNull();
+    // Without a folder in them, they can't say which session a terminal is in.
+    expect(await sessionLogs({ kind: "agy", home, cwd, since: now - 5000 })).toEqual([]);
+  });
+
+  it("are watched for the words, and without them only this folder's own counts", async () => {
+    const home = tempHome();
+    const now = Date.now();
+    const own = transcript(home, "c-1");
+    write(own, jsonl([sent(0, now - MINUTE, "Check the pages"), step(1, now - MINUTE, "PLANNER_RESPONSE", { tool_calls: [{ name: "run_command", args: {} }] })]));
+    write(transcript(home, "c-2"), jsonl([sent(0, now, "Something else"), said(1, now, "Something else is done.")]));
+    newest(home, { [cwd]: "c-1" });
+    const watch = (words: string) => clocked((signal) => watchReply({ kind: "agy", home, cwd, since: now - 5000, words, signal }));
+    const waiting = watch("and the footer too");
+    // For the other CLIs the only turn there is would do after 8 seconds. This one can be another folder's.
+    expect(await waiting.after(MINUTE)).toBeUndefined();
+    const ran = `Created At: ${iso(now)}\nCompleted At: ${iso(now + 9000)}\nCommand exited with code 0.`;
+    fs.appendFileSync(own, jsonl([step(2, now, "GENERIC", { content: ran }), sent(3, now + 4000, "And the footer too, please"), said(4, now + 12_000, "Pages and footer are fine.")]));
+    expect(await waiting.after(MINUTE)).toBe("Pages and footer are fine.");
+    // The other one is in use too, and may be an older one of this folder. It isn't taken for its own.
+    vi.useRealTimers();
+    expect(await watch("").after(MINUTE)).toBe("Pages and footer are fine.");
+  });
+});
+
+describe("a folder that is reached through a link", () => {
+  it("has its CLIs' logs under its real path", async () => {
+    const home = tempHome();
+    const now = Date.now();
+    const real = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "vibeforge-real-")));
+    const cwd = path.join(home, "shop");
+    fs.symlinkSync(real, cwd);
+    write(path.join(claudeProjectDir(home, real), "s1.jsonl"), jsonl([claudePrompt(now, "Fix the header", real), claudeAnswer(now + 1, "The header is fixed.")]));
+    const meta = { timestamp: iso(now), type: "session_meta", payload: { id: "s2", cwd: real } };
+    const user = { timestamp: iso(now), type: "event_msg", payload: { type: "user_message", message: "Fix the footer" } };
+    const done = { timestamp: iso(now + 1), type: "event_msg", payload: { type: "task_complete", last_agent_message: "The footer is fixed." } };
+    write(path.join(codexDayDir(home, new Date(now)), "rollout-s2.jsonl"), jsonl([meta, user, done]));
+    for (const [kind, words, answer] of [["claude", "Fix the header", "The header is fixed."], ["codex", "Fix the footer", "The footer is fixed."]] as const) {
+      const of = { kind, home, cwd, since: now - 5000 };
+      expect(await lastReply(of), kind).toBe(answer);
+      expect(await sessionLogs(of), kind).toHaveLength(1);
+      expect(await clocked((signal) => watchReply({ ...of, words, signal })).after(MINUTE), kind).toBe(answer);
+      vi.useRealTimers();
+    }
+    fs.rmSync(real, { recursive: true });
   });
 });

@@ -18,6 +18,7 @@ const { Terminal } = require("@xterm/headless");
 const { SerializeAddon } = require("@xterm/addon-serialize");
 const { SCROLLBACK_LINES, attachCapture, captureWrite, captureSynced, captureFinish, liveScreen } = require("./terminal-capture.cjs");
 const { attachTail } = require("./pty-drain.cjs");
+const { StatusRecords } = require("./program-status.cjs");
 const scrollback = require("./scrollback-file.cjs");
 
 const FLUSH_MS = 6;
@@ -64,11 +65,24 @@ const QUIET_TICKS = 3;
 const PENDING_HIGH = 8 * 1024 * 1024;
 const PENDING_LOW = 2 * 1024 * 1024;
 const PAUSED_LOOK_MS = 15;
+/**
+ * The answer to a program that asks whether this terminal knows OSC 7501. It is the only thing
+ * ever written back about it. Claude Code and Antigravity CLI ask as they start, and say nothing
+ * about themselves without it.
+ */
+const STATUS_ANSWER = "\x1b]7501;?\x1b\\";
+/** Answers a second. The answer is the question's own bytes, so a program that prints what it reads asks again for ever. */
+const MOST_ANSWERS = 10;
+/** The longest `look` and `press` wait for a frame to be whole. Codex's take up to 5 ms. */
+const FRAME_MOST_MS = 500;
+/** What `press` may type: Enter, and Alt+M, which gives Antigravity CLI a message in the middle of its turn. */
+const PRESS_KEYS = new Set(["\r", "\x1bm"]);
 
 // The messages are typed in pty-protocol.ts, which the window's side (supervisor.ts) uses too.
 /** @import { PtyAnswer, PtyLine, PtyOp, PtyRequest } from "./pty-protocol.js" */
 /** @import { Capture, CaptureState } from "./terminal-capture.cjs" */
 /** @import { Tail } from "./pty-drain.cjs" */
+/** @import { IBufferCell, IBufferLine } from "@xterm/headless" */
 
 /** @import { ScrollbackSink } from "./scrollback-file.cjs" */
 
@@ -129,6 +143,10 @@ const PAUSED_LOOK_MS = 15;
  *   exitWaiters?: Array<() => void>,
  *   closing?: Promise<void>,
  *   programKey?: string,
+ *   records: InstanceType<typeof StatusRecords>,
+ *   holder: number | null,
+ *   statusKey: string,
+ *   answers: number,
  * }} Session
  */
 
@@ -746,11 +764,19 @@ function spawnSession(msg) {
     paused: false,
     pauseTimer: undefined,
     gone: false,
+    records: new StatusRecords(),
+    holder: null,
+    statusKey: "null",
+    answers: 0,
   };
   // attachCapture adds the rest.
   const session = /** @type {Session} */ (fields);
   attachCapture(session);
-  session.onDrain = () => relieve(session);
+  session.onDrain = () => {
+    relieve(session);
+    tellStatus(session);
+  };
+  listenForStatus(session);
   scrollback.openScrollback(session, say);
   sessions.set(id, session);
 
@@ -1053,12 +1079,26 @@ async function handle(msg) {
         return;
       }
       captureSynced(session).then(
-        // Ready: the CLI itself is running (not a copy's setup command) and takes pasted text.
-        () => reply(msg, { ok: true, plain: recentText(session, 160), alive: true, ready: session.mirror.modes.bracketedPasteMode && !(startsThroughSetup(session) && beforeCli(session)) }),
+        () => reply(msg, { ok: true, plain: recentText(session, 160), alive: true, ready: takesPaste(session) }),
         (error) => reply(msg, { ok: false, error: messageOf(error) }),
       );
       return;
     }
+    case "look": {
+      const session = sessions.get(msg.ptyId);
+      // One that doesn't hold still in time is shown as it is.
+      if (session && !session.exited) await wholeFrame(session);
+      if (!session || session.exited) {
+        reply(msg, { ok: true, rows: [], solid: [], cursor: { row: 0, col: 0 }, alive: false, ready: false, status: null });
+        return;
+      }
+      const { cursorX: col, cursorY: row } = session.mirror.buffer.active;
+      reply(msg, { ok: true, ...viewport(session), cursor: { row, col }, alive: true, ready: takesPaste(session), status: session.records.current() });
+      return;
+    }
+    case "press":
+      reply(msg, { ok: true, pressed: await press(sessions.get(msg.ptyId), msg.key, msg.rows) });
+      return;
     case "list":
       reply(msg, {
         ok: true,
@@ -1165,7 +1205,166 @@ setInterval(() => {
   }
 }, ACTIVITY_TICK_MS).unref();
 
+// ------------------------------------------------------------------ looking, and typing one key
+
+/**
+ * Whether the CLI itself is running (not a copy's setup command) and takes pasted text.
+ * @param {Session} session
+ */
+function takesPaste(session) {
+  return session.mirror.modes.bracketedPasteMode && !(startsThroughSetup(session) && beforeCli(session));
+}
+
+/**
+ * Wait until the mirror shows what the terminal does: all its output so far, and a whole frame. A
+ * CLI redraws between synchronized output on and off, often in several pieces, and half a frame
+ * still shows the input box that an approval prompt is about to replace. False when it doesn't
+ * hold still in time: the program floods its output, or stopped halfway through a frame.
+ * @param {Session} session
+ */
+async function wholeFrame(session) {
+  const until = Date.now() + FRAME_MOST_MS;
+  do {
+    await captureSynced(session);
+    if (!session.pending && !session.holds && !session.mirror.modes.synchronizedOutputMode) return true;
+  } while (!session.exited && Date.now() < until);
+  return false;
+}
+
+/**
+ * A row without the blanks at its end. A no-break space stays: Claude Code writes one after the
+ * mark of its input box, and with nothing typed it is all that follows.
+ * @param {string} text
+ */
+function cutBlanks(text) {
+  let end = text.length;
+  while (text[end - 1] === " ") end -= 1;
+  return text.slice(0, end);
+}
+
+/**
+ * One row of the screen as text, and the same with its faint words blanked out. Both have as many
+ * characters up to any point, so a place in one is the same place in the other.
+ * @param {IBufferLine | undefined} line
+ * @param {IBufferCell} cell  Read into, over and over.
+ */
+function rowOf(line, cell) {
+  let row = "";
+  let solid = "";
+  // Steps over the empty second cell of a wide character, as xterm does to make a line's text.
+  for (let x = 0; line && x < line.length; x += cell.getWidth() || 1) {
+    line.getCell(x, cell);
+    const text = cell.getChars() || " ";
+    row += text;
+    solid += cell.isDim() ? " ".repeat(text.length) : text;
+  }
+  return { row: cutBlanks(row), solid: cutBlanks(solid) };
+}
+
+/**
+ * The rows on screen now, without the scrollback, each with and without its faint words.
+ * @param {Session} session
+ */
+function viewport(session) {
+  const buffer = session.mirror.buffer.active;
+  const cell = buffer.getNullCell();
+  const read = Array.from({ length: session.rows }, (_, index) => rowOf(buffer.getLine(buffer.baseY + index), cell));
+  return { rows: read.map(({ row }) => row), solid: read.map(({ solid }) => solid) };
+}
+
+/**
+ * Type a key onto the screen it is meant for: `rows` are still there, one under the other and with
+ * the cursor in them, and the program doesn't say it is blocked. An approval prompt that opened
+ * since they were read would take the Enter as a yes, and Codex shows a message that was sent with
+ * the same mark as its input box, so the rows alone don't say that the box is there. Whether it
+ * was typed.
+ * @param {Session | undefined} session
+ * @param {string} key
+ * @param {readonly string[]} rows
+ */
+async function press(session, key, rows) {
+  const wanted = rows.map((row) => row.trimEnd());
+  // Blank rows are on any screen, so they don't say it is the right one.
+  if (!session || session.exited || !PRESS_KEYS.has(key) || !wanted.some(Boolean)) return false;
+  if (!(await wholeFrame(session)) || session.exited) return false;
+  // Nothing is waited for from here to the write, so the screen that is checked is the one that gets the key.
+  if (session.records.current()?.state === "blocked") return false;
+  const shown = viewport(session).rows.map((row) => row.trimEnd());
+  const { cursorY } = session.mirror.buffer.active;
+  if (!shown.some((_, at) => at <= cursorY && cursorY < at + wanted.length && wanted.every((row, index) => row === shown[at + index]))) return false;
+  writeInput(session, key);
+  return true;
+}
+
+// ------------------------------------------------------------------ what the program says about itself
+
+/**
+ * Keep what the programs in the terminal report about themselves (OSC 7501), and answer when one
+ * asks whether anybody does. Only the session's own mirror listens: a recording has a second one,
+ * which would answer again.
+ * @param {Session} session
+ */
+function listenForStatus(session) {
+  const { parser } = session.mirror;
+  parser.registerOscHandler(7501, (data) => {
+    if (data.trim() === "?") {
+      session.answers += 1;
+      if (session.answers <= MOST_ANSWERS) writeInput(session, STATUS_ANSWER);
+    } else session.records.report(data, holderOf(session));
+    return true;
+  });
+  // A shell with prompt marks begins its next prompt.
+  parser.registerOscHandler(133, (data) => {
+    if (/^A(?:;|$)/.test(data)) session.records.prompt();
+    return false;
+  });
+  // A full reset, which xterm itself still has to do.
+  parser.registerEscHandler({ final: "c" }, () => {
+    session.records.clear();
+    return false;
+  });
+}
+
+/**
+ * Tell the window when the terminal's status is another one. This runs after each piece of output
+ * the mirror has read, not after each report: a program can report as fast as it can print.
+ * @param {Session} session
+ */
+function tellStatus(session) {
+  const status = session.records.current();
+  const key = JSON.stringify(status);
+  if (key === session.statusKey) return;
+  session.statusKey = key;
+  send({ event: "status", ptyId: session.id, status });
+}
+
+/**
+ * Who holds the terminal, for its status records: the process group of the program in front, or
+ * null for the terminal's own shell. While that can't be read (no /proc, no open files left) it is
+ * the one known last, so that no record is dropped for it.
+ * @param {Session} session
+ */
+function holderOf(session) {
+  try {
+    const group = foregroundGroup(session);
+    if (group > 0) session.holder = group === session.pid && runsShell(session) ? null : group;
+  } catch {
+    /* as above */
+  }
+  return session.holder;
+}
+
 // ------------------------------------------------------------------ foreground program
+
+/**
+ * The process group in the terminal's foreground. Linux only (/proc); throws elsewhere.
+ * @param {Session} session
+ */
+function foregroundGroup(session) {
+  const stat = fs.readFileSync(`/proc/${session.pid}/stat`, "utf8");
+  // Fields after the command name: state ppid pgrp session tty_nr tpgid ...
+  return Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[5]);
+}
 
 /**
  * The command line of whatever holds the terminal's foreground, when that isn't the process
@@ -1174,9 +1373,7 @@ setInterval(() => {
  * @returns {{ argv: string[], cwd: string | null } | null}
  */
 function readForeground(session) {
-  const stat = fs.readFileSync(`/proc/${session.pid}/stat`, "utf8");
-  // Fields after the command name: state ppid pgrp session tty_nr tpgid ...
-  const tpgid = Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[5]);
+  const tpgid = foregroundGroup(session);
   if (!(tpgid > 0) || tpgid === session.pid) return null;
   const argv = fs.readFileSync(`/proc/${tpgid}/cmdline`, "utf8").split("\0").filter(Boolean);
   if (!argv.length) return null;
@@ -1202,6 +1399,9 @@ function foreground(session) {
 setInterval(() => {
   for (const session of sessions.values()) {
     if (session.exited) continue;
+    session.answers = 0;
+    session.records.heldBy(holderOf(session));
+    tellStatus(session);
     const found = foreground(session);
     const key = found ? found.argv.join("\0") : "";
     if (key === (session.programKey || "")) continue;

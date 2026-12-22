@@ -406,10 +406,11 @@ export function computerStepIssue(step: { action?: string; target?: string; prom
  * VibeForge's own controls that Viby's computer use never presses, types into or sends keys to, in
  * any approval mode and after Go too (H-1): Settings (the approval level among them), Viby's own
  * panel and box (its Go and Cancel), review copies (Apply, Discard), every dialog (a Delete or Trust
- * confirmation), menus (Delete, Discard copy), notices (Undo) and terminal panes. Viby has steps of
- * its own for all of these, which show the person what they do and wait for Go where the risk asks
- * for it. A container is marked with `data-viby-off-limits`; terminals, dialogs, menus and notices
- * are known by their own markup.
+ * confirmation), menus (Delete, Discard copy), notices (Undo), terminal panes, and the messages that
+ * wait between CLIs (Send, Withdraw, Stop). Viby has steps of its own for these, which show the
+ * person what they do and wait for Go where the risk asks for it; only for letting a waiting message
+ * through it has none, as that is the person's. A container is marked with `data-viby-off-limits`;
+ * terminals, dialogs, menus and notices are known by their own markup.
  */
 export const APP_OFF_LIMITS_SELECTOR = '[data-viby-off-limits], .term, .xterm, [aria-modal="true"], [role="menu"], .toasts';
 

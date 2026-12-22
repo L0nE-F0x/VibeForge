@@ -1,0 +1,28 @@
+{
+  "from": "Codex 0.178.0 with colours, in a sandbox: a message of 4 lines pasted (120x40)",
+  "rows": [
+    "",
+    "",
+    "› [Message m4f2a91 from Tester, sent through VibeForge]",
+    "  The code word is PINEAPPLE. Keep going with what you are doing.",
+    "",
+    "  (To answer, run: vibeforge tell Tester \"...\")",
+    "",
+    "  GPT-6-Luna default · ~/demo",
+    ""
+  ],
+  "solid": [
+    "",
+    "",
+    "› [Message m4f2a91 from Tester, sent through VibeForge]",
+    "  The code word is PINEAPPLE. Keep going with what you are doing.",
+    "",
+    "  (To answer, run: vibeforge tell Tester \"...\")",
+    "",
+    "  GPT-6-Luna default · ~/demo",
+    ""
+  ],
+  "cursor": { "row": 5, "col": 47 },
+  "ready": true,
+  "status": null
+}

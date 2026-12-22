@@ -1,0 +1,16 @@
+{
+  "from": "Claude Code 2.1.354 in a sandbox: ctrl+o, its whole transcript (120x40)",
+  "rows": [
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "  Showing detailed transcript · ctrl+o to toggle · ctrl+e to show all                                           verbose",
+    ""
+  ],
+  "solid": [
+    "",
+    "  Showing detailed transcript · ctrl+o to toggle · ctrl+e to show all                                           verbose",
+    ""
+  ],
+  "cursor": { "row": 2, "col": 0 },
+  "ready": true,
+  "status": null
+}

@@ -2,6 +2,8 @@
 // (electron/pty-host.cjs, which reads these types through JSDoc), one object per line. Types
 // only: the host runs as plain JavaScript without a build, so nothing here may exist at run time.
 
+import type { ProgramStatus, TerminalLook } from "../src/shared/terminal-look.js";
+
 /** What the window asks the host, without the reqId the request adds. */
 export type PtyAsk =
   | { op: "spawn"; cwd: string; argv: string[]; env?: Record<string, string>; runDir: string | null; pasteInput: string | null; cols?: number; rows?: number; scrubSecrets?: boolean }
@@ -17,6 +19,10 @@ export type PtyAsk =
   | { op: "snapshot"; ptyId: string }
   /** The last lines as plain text, without serializing the scrollback. */
   | { op: "screen"; ptyId: string }
+  /** The rows on screen, which of their words are faint, the cursor, and what the program says about itself. */
+  | { op: "look"; ptyId: string }
+  /** Type Enter ("\r") or Alt+M ("\x1bm"), if these rows are still on screen, one under the other with the cursor in them, and the program isn't blocked. */
+  | { op: "press"; ptyId: string; key: string; rows: readonly string[] }
   | { op: "list" }
   | { op: "foreground"; ptyId: string }
   | { op: "shutdown" };
@@ -60,6 +66,10 @@ export interface PtyAnswers {
   snapshot: Omit<PtySnapshot, "plain"> & { plain?: string };
   /** `ready`: its CLI has started and takes pasted text. */
   screen: { plain: string; alive: boolean; ready?: boolean };
+  /** A terminal that has ended answers with `alive: false` and no rows. */
+  look: TerminalLook & { alive: boolean };
+  /** False when the key wasn't typed. */
+  press: { pressed: boolean };
   list: { ptys: Array<{ ptyId: string; pid: number; cwd: string; argv: string[] }> };
   /** `known: false` means the read failed, not that the shell is back. */
   foreground: PtyForeground & { known: boolean };
@@ -98,13 +108,20 @@ export interface PtyActivity {
   working: boolean;
 }
 
+/** What the program in a terminal says about itself changed; null once it says nothing any more. */
+export interface PtyStatus {
+  ptyId: string;
+  status: ProgramStatus | null;
+}
+
 /** What the host says on its own. "ready" comes first, once. */
 export type PtyEvent =
   | { event: "ready"; pid: number; node?: string; uv?: string }
   | ({ event: "data" } & PtyData)
   | ({ event: "exit" } & PtyExit)
   | ({ event: "program" } & PtyProgram)
-  | ({ event: "activity" } & PtyActivity);
+  | ({ event: "activity" } & PtyActivity)
+  | ({ event: "status" } & PtyStatus);
 
 /** Any line the host writes. */
 export type PtyLine = PtyEvent | PtyReply;
