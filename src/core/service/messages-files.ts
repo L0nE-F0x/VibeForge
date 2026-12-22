@@ -34,14 +34,14 @@ export class SavedFiles {
    * nothing has been saved to in days kept its files for good. `hourly` is done with it, not now.
    * Returns the stop.
    */
-  tidyNowAndHourly(hourly: () => void = () => undefined): () => void {
+  tidyNowAndHourly(hourly?: () => void): () => void {
     const tidyAll = () => {
       for (const folder of FOLDERS) this.tidy(path.join(this.core.options.dataRoot, folder));
     };
     tidyAll();
     const timer = setInterval(() => {
       tidyAll();
-      hourly();
+      hourly?.();
     }, TIDY_EVERY_MS);
     timer.unref?.();
     return () => clearInterval(timer);
