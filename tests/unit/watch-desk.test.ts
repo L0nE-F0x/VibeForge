@@ -5,7 +5,7 @@ import type { ServiceCore } from "../../src/core/service/core.js";
 import type { SideTurnResult } from "../../src/core/service/side-turn.js";
 import { WatchDesk, watchFile, type Carried, type WatchHooks, type WatchInput } from "../../src/core/service/watch.js";
 import type { SeenCli, SeenMessage, WatchSight } from "../../src/core/watch-news.js";
-import type { Watch, Watched, WatchEntry, WatchReport } from "../../src/shared/watch.js";
+import type { Watch, WatchAsk, WatchDeed, Watched, WatchEntry, WatchReport } from "../../src/shared/watch.js";
 import { tempDir } from "./fixtures/service-harness.js";
 
 // The desk that keeps watch: when it wakes Viby, what it lets Viby do, what it notes for the
@@ -40,7 +40,12 @@ function world(dataRoot = tempDir()) {
   const reports: Array<{ watch: Watch; report: WatchReport }> = [];
   let looks = 0;
   let answer: (events: string[]) => Answer | Promise<Answer> = () => ({});
-  let carry: (step: OrchestratorStep) => Carried = (step) => ({ what: step.kind === "tell" ? "told" : step.kind === "talk" ? "answered" : "did", name: open.get(step.target)?.facts.name, detail: step.prompt });
+  /** What a step that goes ahead is in the log. */
+  const deeds: Partial<Record<OrchestratorStep["kind"], WatchDeed>> = { tell: "told", talk: "answered", key: "pressed", apply: "merged", discard: "discarded", start: "started" };
+  let carry: (step: OrchestratorStep) => Carried = (step) => ({ what: deeds[step.kind]!, name: open.get(step.target)?.label, detail: step.prompt });
+
+  /** What a step that waits for the person is there. */
+  const asks: Partial<Record<OrchestratorStep["kind"], WatchAsk>> = { tell: "tell", talk: "answer", key: "press", apply: "merge", discard: "discard", start: "start" };
 
   const core = {
     now: () => new Date(at),
@@ -52,7 +57,7 @@ function world(dataRoot = tempDir()) {
   const hooks: WatchHooks = {
     find: (runId) => {
       const found = [...open.values()].find((cli) => cli.from.includes(runId));
-      return found ? { runId: found.runId, label: found.facts.name, ptyId: found.facts.id } : null;
+      return found ? { runId: found.runId, ptyId: found.facts.id } : null;
     },
     sight: async (watched) => {
       looks += 1;
@@ -70,7 +75,9 @@ function world(dataRoot = tempDir()) {
       carried.push(step);
       return carry(step);
     },
-    words: (step) => [step.kind, step.target, step.prompt].filter(Boolean).join(" "),
+    canStart: () => ({ clis: ["Codex"], agents: [], workspaces: ["shop"] }),
+    question: (id) => messages.find((message) => message.facts.id === id)?.facts.text ?? "",
+    asks: (step) => ({ ask: asks[step.kind] ?? "other", ...(open.get(step.target) ? { name: open.get(step.target)!.label } : {}), detail: [step.target, step.prompt].filter(Boolean).join(" ") }),
     wants: (entry) => void wanted.push(entry),
     ended: (watch, report) => void reports.push({ watch, report }),
     held: () => held,
@@ -88,7 +95,7 @@ function world(dataRoot = tempDir()) {
     runs += 1;
     const runId = `r${runs}`;
     const before = continues ? [continues] : [];
-    open.set(ptyId, { runId, since: at, head: "c0", facts: { id: ptyId, name, workspace: "shop", doing }, from: [runId, ...before] });
+    open.set(ptyId, { runId, label: name, since: at, head: "c0", facts: { id: ptyId, name, workspace: "shop", doing }, from: [runId, ...before] });
     return { runId, label: name, ptyId };
   };
   /** That CLI does something else from now on. */
@@ -116,7 +123,7 @@ function world(dataRoot = tempDir()) {
     carry: (next: typeof carry) => (carry = next),
     hold: (on: boolean) => (held = on),
     perHour: (count: number) => (perHour = count),
-    start: (watched: Watched[], more: Partial<WatchInput> = {}) => desk.start({ goal: "Finish the shop.", until: new Date(at + 8 * HOUR), watched, allowed: [], threadId: "t1", ...more }),
+    start: (watched: Watched[], more: Partial<WatchInput> = {}) => desk.start({ goal: "Finish the shop.", until: at + 8 * HOUR, watched, allowed: [], engineId: "claude", ...more }),
     /** Time goes by, a look every 15 seconds. */
     pass: async (ms: number) => {
       const end = at + ms;
@@ -139,7 +146,11 @@ function world(dataRoot = tempDir()) {
   };
 }
 
-const question = (id: string, text: string): SeenMessage => ({ facts: { id, kind: "question", from: "Codex", to: "Viby", age: 0, waits: "for your answer", text }, from: "p1", to: null, toViby: true, waits: "answer" });
+const codex = { ptyId: "p1", name: "Codex" };
+const claude = { ptyId: "p2", name: "Claude Code" };
+const question = (id: string, text: string): SeenMessage => ({ facts: { id, kind: "question", from: "Codex", to: "Viby", age: 0, waits: "for your answer", text }, from: codex, to: { ptyId: null, name: "Viby" }, toViby: true, waits: "answer" });
+/** One the two have reached their limit with. */
+const limited = (id: string): SeenMessage => ({ facts: { id, kind: "update", from: "Codex", to: "Claude Code", age: 0, waits: "limit", text: "x" }, from: codex, to: claude, toViby: false, waits: "limit" });
 
 describe("starting a watch", () => {
   it("needs a goal and CLIs, and there is one at a time", () => {
@@ -167,7 +178,7 @@ describe("starting a watch", () => {
     const w = world();
     w.start([w.cli("p1", "Codex", "finished")]);
     await w.pass(MINUTE);
-    w.desk.change({ goal: "Only the tests.", until: new Date(w.time() + HOUR), allowed: ["merge"] });
+    w.desk.change({ goal: "Only the tests.", until: w.time() + HOUR, allowed: ["merge"] });
     expect(w.desk.current()).toMatchObject({ goal: "Only the tests.", until: w.time() + HOUR, allowed: ["merge"] });
     await w.pass(3 * MINUTE);
     expect(w.asked.map((one) => one.facts.goal)).toEqual(["Finish the shop.", "Only the tests."]);
@@ -268,7 +279,7 @@ describe("waking Viby", () => {
     await w.pass(3 * HOUR - 8 * MINUTE);
     const tries = w.asked.map((one) => Math.round((one.at - w.asked[0].at) / MINUTE));
     expect(tries.slice(0, 5)).toEqual([0, 5, 15, 35, 75]);
-    expect(w.wanted).toEqual([{ at: expect.any(Number), what: "wants", detail: "timeout", key: "asleep" }]);
+    expect(w.wanted).toEqual([{ at: expect.any(Number), what: "wants", ask: "asleep", why: "Viby's CLI took too long to answer.", key: "asleep" }]);
     w.answer(() => ({ say: "Both are done." }));
     await w.pass(HOUR);
     expect(w.asked.at(-1)!.facts.whatWokeYou.map((event) => event.cli)).toEqual(["Codex", "Claude Code"]);
@@ -345,7 +356,7 @@ describe("what Viby does on a watch", () => {
 
   it("a CLI it may start is looked after from then on", async () => {
     const w = world();
-    w.carry((step) => ({ what: "did", name: "Claude Code", detail: step.prompt, started: w.cli("p2", "Claude Code") }));
+    w.carry((step) => ({ what: "started", name: "Claude Code", detail: step.prompt, started: w.cli("p2", "Claude Code") }));
     w.answer((events) => (events.includes("finished its turn") && w.carried.length === 0 ? { steps: [{ kind: "start", prompt: "Review it" }] } : {}));
     w.start([w.cli("p1", "Codex", "finished")], { allowed: ["start"] });
     await w.pass(MINUTE);
@@ -364,7 +375,7 @@ describe("what Viby does on a watch", () => {
     w.answer(() => ({ steps: [{ kind: "tell", target: "p1", prompt: "one" }, { kind: "tell", target: "p1", prompt: "two" }] }));
     w.start([w.cli("p1", "Codex", "finished")]);
     await w.pass(MINUTE);
-    expect(w.desk.current()!.log.slice(-2)).toMatchObject([{ what: "problem", detail: "tell p1 one: That CLI isn't running any more." }, { what: "told", detail: "two" }]);
+    expect(w.desk.current()!.log.slice(-2)).toMatchObject([{ what: "problem", ask: "tell", name: "Codex", detail: "p1 one", why: "That CLI isn't running any more." }, { what: "told", detail: "two" }]);
   });
 
   it("does a few things at once at most", async () => {
@@ -424,7 +435,7 @@ describe("what waits for the person", () => {
     const w = world();
     w.answer(() => ({ say: "I don't know." }));
     w.start([w.cli("p1", "Codex"), w.cli("p2", "Claude Code")]);
-    w.messages.push(question("m000001", "Which licence?"), { facts: { id: "m000002", kind: "update", from: "Codex", to: "Claude Code", age: 0, waits: "limit", text: "x" }, from: "p1", to: "p2", toViby: false, waits: "limit" });
+    w.messages.push(question("m000001", "Which licence?"), limited("m000002"));
     await w.pass(MINUTE);
     expect(w.wanted.map((entry) => entry.key)).toEqual(["question:m000001", "limit:p1|p2"]);
   });
@@ -433,7 +444,7 @@ describe("what waits for the person", () => {
     const w = world();
     w.answer(() => ({ steps: [{ kind: "talk", action: "answer", target: "m000001", prompt: "MIT, see LICENSE." }, { kind: "talk", action: "go-on", target: "m000002" }] }));
     w.start([w.cli("p1", "Codex"), w.cli("p2", "Claude Code")]);
-    w.messages.push(question("m000001", "Which licence?"), { facts: { id: "m000002", kind: "update", from: "Codex", to: "Claude Code", age: 0, waits: "limit", text: "x" }, from: "p1", to: "p2", toViby: false, waits: "limit" });
+    w.messages.push(question("m000001", "Which licence?"), limited("m000002"));
     await w.pass(MINUTE);
     expect(w.carried).toHaveLength(2);
     expect(w.wanted).toEqual([]);
@@ -443,7 +454,7 @@ describe("what waits for the person", () => {
 describe("the end of a watch", () => {
   it("comes at its time, with a report from the log and no call", async () => {
     const w = world();
-    w.start([w.cli("p1", "Codex")], { until: new Date(START + HOUR) });
+    w.start([w.cli("p1", "Codex")], { until: START + HOUR });
     await w.pass(HOUR + MINUTE);
     expect(w.asked).toEqual([]);
     expect(w.reports).toHaveLength(1);
@@ -532,7 +543,7 @@ describe("a restart in the middle", () => {
 
   it("over while VibeForge was closed: the report comes at the next start, and says so", async () => {
     const w = world();
-    w.start([w.cli("p1", "Codex")], { until: new Date(START + HOUR) });
+    w.start([w.cli("p1", "Codex")], { until: START + HOUR });
     await w.pass(10 * MINUTE);
     w.restart(() => w.skip(3 * HOUR));
     await w.pass(15 * SECOND);
@@ -573,7 +584,7 @@ describe("a restart in the middle", () => {
 describe("held back by the lock", () => {
   it("looks at nothing and wakes nobody, and is over at its time all the same", async () => {
     const w = world();
-    w.start([w.cli("p1", "Codex", "finished")], { until: new Date(START + 2 * HOUR) });
+    w.start([w.cli("p1", "Codex", "finished")], { until: START + 2 * HOUR });
     w.hold(true);
     await w.pass(HOUR);
     expect([w.looks(), w.asked.length]).toEqual([0, 0]);
