@@ -1,5 +1,5 @@
 // @ts-check
-// The phone buzzes when someone on the computer starts waiting, or finishes.
+// The phone buzzes when someone on the computer starts waiting, asks something, or finishes.
 
 import { buzzWanted } from "./state.js";
 import { t } from "./words.js";
@@ -9,11 +9,13 @@ import { t } from "./words.js";
 
 /** @type {Map<string, DeskSession>} */
 let known = new Map();
+/** The questions that waited at the last look. @type {Set<string>} */
+let asked = new Set();
 let primed = false;
 
 /**
  * @param {string} body
- * @param {{ key: string, ptyId: string, runId: string }} data
+ * @param {{ key: string, ptyId?: string, runId?: string, view?: string }} data What a tap on it opens.
  */
 async function buzz(body, data) {
   if (!buzzWanted()) return;
@@ -50,7 +52,12 @@ export function watch(payload) {
       void buzz(t("phone.buzzFinished", { name: previous.title }), { key, ptyId: "", runId: previous.runId || "" });
     }
   }
+  const questions = payload.questions ?? [];
+  for (const { id, engine, workspace } of questions) {
+    if (primed && !asked.has(id)) void buzz(t("orch.crew.question", { engine, workspace }), { key: id, view: "maestro" });
+  }
   known = next;
+  asked = new Set(questions.map((question) => question.id));
   primed = true;
 }
 
@@ -58,4 +65,5 @@ export function watch(payload) {
 export function forgetSeen() {
   primed = false;
   known = new Map();
+  asked = new Set();
 }

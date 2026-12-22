@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { CUT_OFF, HELD, Inbox, inboxFile } from "../../src/core/service/messages-inbox.js";
-import type { ServiceCore } from "../../src/core/service/core.js";
+import { ServiceCore } from "../../src/core/service/core.js";
 import { cliIn } from "../../src/core/checkout.js";
 import { isSame, type InboxMessage, type Party } from "../../src/shared/inbox.js";
 import type { LiveSession } from "../../src/core/types.js";
@@ -25,6 +25,7 @@ function world(dataRoot = tempDir()) {
     now: () => new Date(at),
     options: { dataRoot, host: { logWarn: (text: string) => warned.push(text) } },
     store: { getRun: (id: string) => runs.get(id) ?? null, readSettings: () => ({ security: { secretScrubbing: scrub } }) },
+    sessionRuns: ServiceCore.prototype.sessionRuns,
   } as unknown as ServiceCore;
   /** A CLI starts in a terminal, picking up the run it continues when there is one. */
   const start = (ptyId: string, runId: string | null, continuedFrom: string | null = null) => {
@@ -549,14 +550,20 @@ describe("letting go", () => {
     w.inbox.move(message(w, w.inbox, "m000002"), "sent");
     // Over and done with, so it goes by itself.
     w.inbox.move(message(w, w.inbox, "m000003", { kind: "update" }), "sent");
+    // However long ago it was sent: the week is the one its CLI is away.
+    w.pass(20 * 24 * HOUR);
     w.inbox.freeze();
     w.live.clear();
     w.start("p3", "r3", "r1");
-    const again = w.open();
+    let again = w.open();
     again.link(() => null);
     w.pass(6 * 24 * HOUR);
     again.giveUp();
     expect(again.orphans()).toEqual([]);
+    // Another start in between doesn't begin the week anew.
+    again.flush();
+    again = w.open();
+    again.link(() => null);
     w.pass(2 * 24 * HOUR);
     again.giveUp();
     expect(again.get("m000001")).toMatchObject({ state: "waiting", from: { ptyId: "p3", runId: "r3" }, to: { label: "Codex", runId: null } });

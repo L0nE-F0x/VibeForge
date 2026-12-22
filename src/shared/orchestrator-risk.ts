@@ -5,6 +5,7 @@ import type { OrchestratorMode } from "../core/types.js";
 import { isReadOnlyComputerAction, mayHoldTerminal, normalizeComputerAction, parseComputerSurface, validateKeyCombo, type ComputerActionKind } from "./computer-use.js";
 import { copySetupChange, copySetupNeedsGo } from "./copy-setup.js";
 import {
+  isAnswerStep,
   isDestructiveStepAction,
   normalizeAgentAction,
   normalizeChatAction,
@@ -16,6 +17,7 @@ import {
   parseOptions,
 } from "./orchestrator-actions.js";
 import { openingCommand } from "./launch-options.js";
+import { needsPerson } from "./leave.js";
 import { answersWithoutGo, isLoopbackUrl, isSafeShellCommand, keySequenceFor, parseWorkbenchAction } from "./orchestrator-intel.js";
 import { resolveSettingsStep } from "./orchestrator-settings.js";
 import { controlSocketLoosened, TIGHT_WHEN_ON } from "./step-up.js";
@@ -701,6 +703,14 @@ export function classifyStepRisk(step: OrchestratorStep, context: PlanContext | 
       return { risk: "high", category: "approval-prompt", reason: "CLI is waiting on an approval prompt" };
     }
     return { risk: "low", category: "cli-tell", reason: "Messages a running CLI at its normal prompt" };
+  }
+  // It goes out as the person's word, to a question whose text a CLI wrote.
+  if (isAnswerStep(step)) {
+    const question = context?.messages?.find((item) => item.id === step.target);
+    if (needsPerson(step.prompt, question?.text)) {
+      return { risk: "high", category: "approval-prompt", reason: "Answers a CLI about something only the person may allow" };
+    }
+    return { risk: "low", category: "cli-tell", reason: "Answers a question a CLI has open" };
   }
   if (step.kind === "key") {
     const action = keySequenceFor(step.prompt);

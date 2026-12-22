@@ -25,14 +25,15 @@ import {
   Trash2,
   Volume2,
 } from "lucide-react";
-import { createContext, memo, useContext, useState } from "react";
+import { createContext, memo, useContext, useEffect, useState } from "react";
 import type { Engine, LiveSession, MaestroCopy, MaestroNote, OrchestratorCheck, OrchestratorStep, OrchestratorTurn, Workspace } from "../../../shared/api.js";
 import { detectWaitingPrompt, isFreeWaitingPrompt, keySequenceFor } from "../../../shared/orchestrator.js";
 import { call } from "../../api.js";
 import { VibySprite } from "../../components/Pixel.js";
 import { tipProps } from "../../components/Tooltip.js";
-import { Button, Popover } from "../../components/ui.js";
+import { Button, Popover, TimeAgo } from "../../components/ui.js";
 import { coreText } from "../../core-text.js";
+import { forgetDraft, useDraftState } from "../../drafts.js";
 import { useT } from "../../i18n/index.js";
 import { VIEWS } from "../../rail.js";
 import { isRoute, useAction, useNav } from "../../state.js";
@@ -507,48 +508,69 @@ const StepChip = memo(function StepChip({ step, lookups }: { step: OrchestratorS
   );
 });
 
-/** A question is answered over the original request. There is no write to the terminal. */
-function CrewMessage({ note }: { note: MaestroNote }) {
+/** What a CLI wrote to Viby. A question is answered here for as long as it is open, each on its own card. */
+function CrewMessage({ note, autoSwitch }: { note: MaestroNote; autoSwitch?: boolean }) {
   const t = useT();
   const shownText = useShownText();
-  const { crew, answer } = note;
-  const [edit, setEdit] = useState<string>();
+  const { crew, answer, question } = note;
+  const open = Boolean(crew?.pending);
+  const draftKey = `viby-question:${question}`;
+  const draft = crew?.draft ?? "";
+  // What the person types is kept until the question is closed. A draft only fills a box they left alone.
+  const [text, setText, discard] = useDraftState(open ? draftKey : null, draft);
+  const typed = Boolean(text.trim()) && text !== draft;
+  useEffect(() => {
+    if (question && !open) forgetDraft(draftKey);
+  }, [question, open, draftKey]);
   const [rejected, setRejected] = useState(false);
-  const value = edit ?? crew?.draft ?? "";
   const [respond, busy] = useAction(async (action: "send" | "dismiss" | "auto" | "pause" | "draft") => {
     if (!crew) return;
-    const ok = await call("orchestrator.crew", crew.id, action, action === "send" ? value : undefined);
-    setRejected(!ok);
-    if (ok && action === "draft") setEdit(undefined);
+    // The box was emptied, or never touched: it follows Viby's drafts again.
+    if (action === "draft") discard();
+    const ok = await call("orchestrator.crew", crew.id, action, action === "send" ? text : undefined);
+    setRejected(action === "send" && !ok);
   }, t("orch.failed"));
   return (
-    <div className="orch-crew vstack">
+    <div className="orch-crew vstack" {...(open && { role: "group", "aria-label": shownText(note.reply ?? "") })}>
       <span dir="auto">{shownText(note.reply ?? "")}</span>
       {answer && <span className="crew-answer" dir="auto">{t(answer.by === "viby" ? "orch.crew.advice" : "orch.crew.person")} · {shownText(answer.text)}</span>}
-      {!answer && !crew?.pending && note.kind === "question" && <span className="faint">{t("orch.crew.closed")}</span>}
+      {answer?.lost && <span className="orch-warn">{t(answer.lost === "unsure" ? "orch.crew.unsure" : "orch.crew.unsent")}</span>}
+      {!answer && !open && note.kind === "question" && <span className="faint">{t("orch.crew.closed")}</span>}
       {crew?.pending && (
         <>
+          {crew.passed && (
+            <div className="crew-passed vstack">
+              <span className="crew-hint">{t("orch.crew.passed")}</span>
+              <span dir="auto">{shownText(crew.passed)}</span>
+            </div>
+          )}
           <input
             className="input" aria-label={t("orch.crew.reply")} placeholder={t("orch.crew.reply")} maxLength={1200}
-            value={value} onChange={event => { setEdit(event.target.value); setRejected(false); }}
-            onKeyDown={event => event.stopPropagation()}
+            value={text} onChange={event => { setText(event.target.value); setRejected(false); }}
+            onKeyDown={event => {
+              event.stopPropagation();
+              if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+              if (event.key === "Enter" && !busy && text.trim()) void respond("send");
+            }}
           />
+          {rejected && <span className="orch-warn">{t("orch.crew.rejected")}</span>}
           <div className="viby-chips">
-            <button type="button" className="viby-chip action" disabled={busy || !value.trim()} onClick={() => void respond("send")}>
+            <button type="button" className="viby-chip action" disabled={busy || !text.trim()} onClick={() => void respond("send")}>
               <CornerDownLeft size={12} />{t("common.send")}
             </button>
-            {crew.canDraft && <button type="button" className="viby-chip" disabled={busy || crew.drafting || !!edit?.trim()} onClick={() => void respond("draft")}>
+            {crew.canDraft && <button type="button" className="viby-chip" disabled={busy || crew.drafting || typed} {...tipProps(t("orch.crew.scope"))} onClick={() => void respond("draft")}>
               <Sparkles size={12} />{t(crew.drafting ? "orch.crew.drafting" : "orch.crew.draft")}
             </button>}
-            <button type="button" className="viby-chip" disabled={busy} onClick={() => void respond("dismiss")}>{t("common.dismiss")}</button>
+            <button type="button" className="viby-chip" disabled={busy} {...tipProps(t("orch.crew.dismissTip"))} onClick={() => void respond("dismiss")}>{t("orch.crew.dismiss")}</button>
           </div>
-          {!crew.canDraft && <span className="faint crew-hint">{t("orch.crew.manual")}</span>}
+          {!crew.canDraft && <span className="faint crew-hint">{crew.away ? t("orch.crew.away", { engine: note.engine }) : t("orch.crew.manual")}</span>}
           {crew.canDraft && crew.failed && <span className="orch-warn">{t("orch.crew.failed")}</span>}
+          {crew.limited && <span className="faint crew-hint">{t("orch.crew.limited", { count: crew.limited })}</span>}
         </>
       )}
-      {crew && (crew.canDraft || crew.auto) && (
+      {autoSwitch && crew && (crew.canDraft || crew.auto) && (
         <div className="viby-chips">
-          <button type="button" className="viby-chip" disabled={busy || (!crew.auto && !!edit?.trim() && crew.pending)}
+          <button type="button" className="viby-chip" disabled={busy || (!crew.auto && typed)}
             aria-pressed={crew.auto} onClick={() => void respond(crew.auto ? "pause" : "auto")}>
             {crew.auto ? <Square size={11} /> : <MessagesSquare size={12} />}
             {t(crew.auto ? "orch.crew.pause" : "orch.crew.auto")}
@@ -556,13 +578,12 @@ function CrewMessage({ note }: { note: MaestroNote }) {
           <span className="faint crew-hint">{t("orch.crew.scope")} {crew.review && t("orch.crew.review")}</span>
         </div>
       )}
-      {rejected && <span className="orch-warn">{t("orch.crew.rejected")}</span>}
     </div>
   );
 }
 
-/** Proactive CLI note turn rendered under Viby's avatar. */
-export const NoteTurnView = memo(function NoteTurnView({ note, lookups }: { note: MaestroNote; lookups?: OrchestratorLookups }) {
+/** Proactive CLI note turn rendered under Viby's avatar. `autoSwitch`: this card has its CLI's auto-reply switch. */
+export const NoteTurnView = memo(function NoteTurnView({ note, at, autoSwitch, lookups }: { note: MaestroNote; at?: string; autoSwitch?: boolean; lookups?: OrchestratorLookups }) {
   const t = useT();
   const { go } = useNav();
   const leaveBar = useContext(LeaveBar);
@@ -596,8 +617,9 @@ export const NoteTurnView = memo(function NoteTurnView({ note, lookups }: { note
             workspace: note.workspace,
           })}
           {note.changes && <span className="faint"> · {coreText(note.changes)}</span>}
+          {at && <span className="faint"> ·&nbsp;<TimeAgo iso={at} /></span>}
         </span>
-        {report && <CrewMessage note={note} />}
+        {report && <CrewMessage note={note} autoSwitch={autoSwitch} />}
         {(running || copy || (!report && note.reply)) && (
           <div className="viby-chips">
             {freeTrust && (

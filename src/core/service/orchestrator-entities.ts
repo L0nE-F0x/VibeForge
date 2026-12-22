@@ -65,6 +65,8 @@ export interface EntityStepDeps {
   copies: MaestroCopies;
   context: (fresh?: boolean) => Promise<PlanContext>;
   planner: () => string;
+  /** Answers an open question. Throws when it isn't open any more, or the answer can't go out. */
+  answer: (id: string, text: string) => Promise<void>;
   projectsFolder: () => string;
   updateWorkspacesKey: () => void;
   hasCall: () => boolean;
@@ -740,7 +742,11 @@ export async function carryOutRunStep(deps: EntityStepDeps, step: OrchestratorSt
 
 export async function carryOutTalkStep(deps: EntityStepDeps, step: OrchestratorStep): Promise<void> {
   const action = normalizeTalkAction(step.action);
-  if (!action) throw new Error("Unsupported action.");
+  if (!action || action === "person") throw new Error("Unsupported action.");
+  if (action === "answer") {
+    await deps.answer(step.target, step.prompt);
+    return;
+  }
   if (!deps.core.isLive(step.target)) throw new Error("That CLI isn't running any more.");
   if (action === "review") {
     const reviewer = step.agents?.[0];

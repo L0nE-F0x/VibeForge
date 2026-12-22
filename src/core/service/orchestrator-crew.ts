@@ -1,90 +1,199 @@
-import type { TalkAnswers } from "../control.js";
-import { isCodingCli } from "../checkout.js";
-import { textTouchesProtectedPath } from "../protected-paths.js";
-import type { LiveSession } from "../types.js";
-import { containsSecret } from "../../shared/secret-scrub.js";
-import { looksLikeSecret, memoryLineFlags } from "../../shared/memory.js";
+import path from "node:path";
+import { isOpen, type InboxMessage } from "../../shared/inbox.js";
+import { asksLeave, needsPerson } from "../../shared/leave.js";
+import { asksSomething, messageId } from "../../shared/messages.js";
 import type { MaestroNote, OrchestratorTurn } from "../../shared/orchestrator.js";
+import { isCodingCli } from "../checkout.js";
+import type { TalkAnswers } from "../control.js";
+import { writeJson } from "../fsx.js";
+import type { LiveSession } from "../types.js";
 import type { ServiceCore } from "./core.js";
+import type { MessageDesk, TellInput, TellResult } from "./messages.js";
+import { unfit } from "./orchestrator-utils.js";
+import { readRecords } from "./records.js";
 
 type Result = TalkAnswers["viby"];
 type Action = "draft" | "send" | "dismiss" | "auto" | "pause";
-type CrewNote = MaestroNote & { kind: "status" | "question" };
+type CrewKind = Extract<MaestroNote["kind"], "status" | "question">;
 
+/** A CLI that Viby started or wrote to. Only while VibeForge runs. */
 interface Link {
   pty: string;
   token: string;
   session: string;
-  thread: string;
   assignment: string;
+  /** What the two last said to each other. */
   history: string[];
-  count: number;
+  /** What it last reported, when (ms), and on which card. */
+  report?: { text: string; at: number; card: string };
+  /** Its reports, its questions, and how often Viby set about answering one by itself, since a person last wrote to it. */
+  reports: number;
+  questions: number;
+  turns: number;
+  /** The planner a person lets answer it, as crewPlanner names it. */
   auto?: string;
+  /** Its newest card in the conversation. */
   latest?: string;
-  waiting?: {
-    note: CrewNote;
-    complete: (answer: Result) => void;
-    controller?: AbortController;
-    draft?: string;
-    failed?: boolean;
-  };
 }
+
+/** What is going on about one open question. Only while VibeForge runs: the question itself is kept (Inbox). */
+interface Work {
+  /** Ends the command that asked, while it waits for the answer. */
+  complete?: (result: Result) => void;
+  /** Viby is thinking of an answer; `alone`, to give it by itself. */
+  controller?: AbortController;
+  alone?: boolean;
+  draft?: string;
+  failed?: boolean;
+  /** What the person has to decide: Viby left the question to them. */
+  passed?: string;
+  /** Viby has set about answering its CLI this often by itself, which is the most it may. */
+  limited?: number;
+}
+
+/** What Viby is told to answer a question with. */
+export interface CrewAsk {
+  question: InboxMessage;
+  ptyId: string;
+  assignment: string;
+  recent: string[];
+}
+
+/** An answer, or what the person has to decide first. */
+export type CrewThought = { say: string } | { person: string };
 
 interface Hooks {
-  thread: () => string;
-  stopped: (pty: string) => boolean;
-  post: (session: LiveSession, kind: CrewNote["kind"], body: string) => { id: string; note: CrewNote };
+  /** Puts a card in the conversation, in place of an earlier one when that is given. */
+  post: (session: LiveSession, kind: CrewKind, body: string, more: { question?: string; instead?: string }) => { id: string; note: MaestroNote };
+  /** The card a question has there. */
+  card: (question: string) => OrchestratorTurn | undefined;
   save: () => void;
   planner: () => string;
-  draft: (text: string, signal: AbortSignal, planner: string) => Promise<string | null>;
+  think: (ask: CrewAsk, signal: AbortSignal, planner: string) => Promise<CrewThought | null>;
+  /** This question waits for the person now. `passed`: what they have to decide, when Viby says so. */
+  needed: (question: InboxMessage, passed?: string) => void;
 }
 
+/** A CLI may move on to another folder while it runs, so that isn't part of who it is. */
 function identity(s: LiveSession): string {
-  return JSON.stringify([s.startedAt, s.workspaceId, s.kind === "run" ? s.runId : [s.programEngineId, s.cliSince, s.programCwd]]);
+  return JSON.stringify([s.startedAt, s.workspaceId, s.kind === "run" ? s.runId : [s.programEngineId, s.cliSince]]);
 }
 
-const refuse = (error: string): Result => ({ ok: false, error });
-const flagged = (value: string) => memoryLineFlags(value).length || /\b(?:approv(?:al|e|ed)|permission|deploy|publish|sudo|git push)\b/i.test(value);
-const CLOSED = "This Viby conversation is no longer accepting messages from this CLI.";
+/** Questions a CLI may have open with Viby at once, and all of them together. */
+const MOST_EACH = 3;
+const MOST = 12;
+/** How long `vibeforge viby ask` waits, unless told otherwise, and at most. The question stays open after that. */
+const WAIT_MS = 2 * 60 * 1000;
+const WAIT_MOST_MS = 9 * 60 * 1000;
+/** Of this many CLIs it is remembered that they may write to Viby. */
+const KEEP_RUNS = 200;
 
-/** The only return path is the authenticated socket that asked. No prompt injection into
- * a terminal, no delivery by name, and no saved conversation can restore a live link. */
+const refuse = (error: string) => ({ ok: false as const, error });
+const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
+const CLOSED = "Viby isn't taking messages from this CLI any more.";
+const TURNED_OFF = "Messages to Viby were turned off, so nobody will answer this.";
+const NOT_LINKED = "Viby takes messages only from CLIs it started or wrote to. Ask the person in your own terminal instead.";
+const STAYS_OPEN = "Your question stays open, and the answer comes to you as a message. Carry on with something else until then.";
+const ON_ITS_WAY = "It is answered already, and the answer comes to you as a message.";
+const UNFIT = "Use one short line without secrets, hidden characters or protected paths.";
+
+/**
+ * The CLIs that Viby started or wrote to can write back: a report goes on a card in the
+ * conversation, and a question stays open until Viby or the person answers it. The command that
+ * asked prints the answer while it waits; after that it goes to the CLI as a message, like any
+ * other. A CLI stays linked for as long as its session goes on, whatever the conversation and
+ * through a restart, and is known by its terminal's token, never by a name it gives. Viby answers
+ * by itself only a CLI a person has allowed that for, and never allows anything.
+ */
 export class CrewChannel {
   private readonly links = new Map<string, Link>();
-  private locked = false;
+  /** By the question's message id. */
+  private readonly work = new Map<string, Work>();
+  /** The runs of the CLIs that Viby started or wrote to, the last ones only. */
+  private runs: string[];
   private closed = false;
 
-  constructor(private readonly core: ServiceCore, private readonly hooks: Hooks) {}
+  constructor(
+    private readonly core: ServiceCore,
+    private readonly messages: MessageDesk,
+    private readonly hooks: Hooks,
+  ) {
+    this.runs = readRecords(this.runsFile, (id): id is string => typeof id === "string");
+  }
 
   private clean(raw: string): string | null {
     if (typeof raw !== "string" || raw.length > 1200 || /[\x00-\x1f\x7f-\x9f\p{Cf}\p{Zl}\p{Zp}]/u.test(raw.trim())) return null;
     const text = raw.trim();
-    if (!text || looksLikeSecret(text) || containsSecret(text) || textTouchesProtectedPath(text, this.core.store.readSettings().security.protectedPaths)) return null;
-    for (const token of this.core.ptyTokens.values()) if (token && text.includes(token)) return null;
-    return text;
+    return text && !unfit(this.core, text) ? text : null;
   }
 
-  /** Bind only after a launch or actual message delivery, never from a claimed handle. */
-  connect(pty: string, thread: string, assignment: string): void {
+  // ---------------------------------------------------------------- who is linked
+
+  /** Whether CLIs may write to Viby at all, by Settings. */
+  private get on(): boolean {
+    const { agentTalk, security } = this.core.store.readSettings();
+    return !this.closed && agentTalk.on && security.controlSocketPolicy === "full";
+  }
+
+  /** Bind only after a launch or actual message delivery, never from a claimed handle. A new assignment starts afresh; what is still open stays open. */
+  connect(pty: string, assignment: string): void {
     const session = this.core.live.get(pty);
     const token = this.core.ptyTokens.get(pty);
-    const { agentTalk, security } = this.core.store.readSettings();
-    if (!agentTalk.on || security.controlSocketPolicy !== "full" || this.hooks.stopped(pty)) return;
-    if (this.closed || this.locked || !session || !token || !isCodingCli(session) || thread !== this.hooks.thread()) return;
-    this.disconnect(pty);
-    this.links.set(pty, {
-      pty, token, thread, session: identity(session), assignment: this.clean(assignment) ?? "",
-      count: 0, history: [],
-    });
+    if (!this.on || this.messages.stopped(pty) || !session || !token || !isCodingCli(session)) return;
+    const known = this.links.get(pty);
+    const { report, latest } = known && this.current(known) ? known : {};
+    this.links.set(pty, { pty, token, session: identity(session), assignment: this.clean(assignment) ?? "", history: [], reports: 0, questions: 0, turns: 0, report, latest });
+    this.keep(session, true);
+    this.core.emit("orchestrator");
+  }
+
+  private get runsFile(): string {
+    return path.join(this.core.options.dataRoot, "orchestrator", "linked.json");
+  }
+
+  /** Remembers that this CLI may write to Viby, for when its session goes on in another terminal after a restart; or that it may not. */
+  private keep(session: LiveSession, linked: boolean): void {
+    const runs = this.core.sessionRuns(session.runId);
+    if (!runs.length || (linked ? this.runs.includes(runs[0]) : !runs.some((id) => this.runs.includes(id)))) return;
+    this.runs = [...this.runs.filter((id) => !runs.includes(id)), ...(linked ? runs.slice(0, 1) : [])].slice(-KEEP_RUNS);
+    writeJson(this.runsFile, this.runs);
+  }
+
+  /** A CLI that Viby had to do with before a restart is linked again once its session goes on, in another terminal. */
+  private relink(pty: string): Link | undefined {
+    if (!this.core.sessionRuns(this.core.live.get(pty)?.runId).some((id) => this.runs.includes(id))) return undefined;
+    this.connect(pty, "");
+    const link = this.links.get(pty);
+    const question = this.messages.askedVibyBy(pty).findLast(isOpen);
+    const card = question && this.hooks.card(question.id);
+    if (link && card?.note) {
+      link.latest = card.id;
+      card.note.ptyId = pty;
+    }
+    return link;
   }
 
   private current(link: Link): LiveSession | null {
-    const s = this.core.live.get(link.pty);
-    const settings = this.core.store.readSettings();
-    if (this.closed || this.locked || !settings.agentTalk.on || settings.security.controlSocketPolicy !== "full" ||
-        this.links.get(link.pty) !== link || this.hooks.stopped(link.pty) || link.thread !== this.hooks.thread() ||
-        this.core.ptyTokens.get(link.pty) !== link.token || !s || !isCodingCli(s) || identity(s) !== link.session) return null;
-    return s;
+    const session = this.core.live.get(link.pty);
+    if (!this.on || this.links.get(link.pty) !== link || this.messages.stopped(link.pty)) return null;
+    return session && isCodingCli(session) && this.core.ptyTokens.get(link.pty) === link.token && identity(session) === link.session ? session : null;
+  }
+
+  /** What a CLI last reported to Viby, and when (ms). */
+  reportOf(pty: string): Pick<NonNullable<Link["report"]>, "text" | "at"> | null {
+    return this.links.get(pty)?.report ?? null;
+  }
+
+  // ---------------------------------------------------------------- the conversation
+
+  private isOpen(id: string | undefined): boolean {
+    const question = this.messages.message(id);
+    return Boolean(question && isOpen(question));
+  }
+
+  /** Whether this turn is the card of a question that is still open. */
+  holds(turn: OrchestratorTurn): boolean {
+    return this.isOpen(turn.note?.question);
   }
 
   private forgetCard(turn: OrchestratorTurn): void {
@@ -97,191 +206,430 @@ export class CrewChannel {
 
   /** Keep open questions addressable even while other CLIs send updates. */
   trim(turns: OrchestratorTurn[], limit: number): void {
-    const reports = turns.filter(t => t.note?.kind === "status" || t.note?.kind === "question");
+    const reports = turns.filter((turn) => turn.note?.kind === "status" || turn.note?.kind === "question");
     if (reports.length <= 40 && turns.length <= limit) return;
-    const pending = new Set([...this.links.values()].filter(l => l.waiting).map(l => l.latest));
-    for (const t of reports.filter(t => !pending.has(t.id)).slice(0, Math.max(0, reports.length - 40))) {
-      this.forgetCard(t);
-      turns.splice(turns.indexOf(t), 1);
+    for (const turn of reports.filter((item) => !this.holds(item)).slice(0, Math.max(0, reports.length - 40))) {
+      this.forgetCard(turn);
+      turns.splice(turns.indexOf(turn), 1);
     }
     while (turns.length > limit) {
-      const index = turns.findIndex(t => !pending.has(t.id) && t.plan !== "running" && t.plan !== "waiting");
+      const index = turns.findIndex((turn) => !this.holds(turn) && turn.plan !== "running" && turn.plan !== "waiting");
       this.forgetCard(turns.splice(Math.max(0, index), 1)[0]);
     }
   }
 
-  /** Only the most recent card can control a link. Socket state never goes to disk. */
+  /** A card with its controls: an open question's, and a CLI's newest one. None of that goes to disk. */
   visible(turn: OrchestratorTurn, canDraft: () => boolean): OrchestratorTurn {
-    const note = turn.note;
+    const { note } = turn;
     if (!note || (note.kind !== "question" && note.kind !== "status")) return turn;
-    const link = this.links.get(note.ptyId);
-    if (!link || link.latest !== turn.id || !this.current(link)) return turn;
-    const w = link.waiting;
+    const question = this.messages.message(note.question);
+    const open = question && isOpen(question) ? question : null;
+    // After a restart its CLI has another terminal, or none until it is continued.
+    const pty = open ? (open.from?.ptyId ?? "") : note.ptyId;
+    const link = this.links.get(pty) ?? (open ? this.relink(pty) : undefined);
+    const linked = link && this.current(link) ? link : null;
+    if (!open && linked?.latest !== turn.id) return turn;
+    const work = open ? this.work.get(open.id) : undefined;
     const crew = {
-      id: turn.id, auto: !!link.auto, canDraft: canDraft(), pending: Boolean(w), drafting: Boolean(w?.controller), draft: w?.draft, failed: w?.failed,
+      id: open?.id ?? turn.id,
+      auto: Boolean(linked?.auto),
+      canDraft: Boolean(linked) && canDraft(),
+      pending: Boolean(open),
+      drafting: Boolean(work?.controller),
+      alone: Boolean(open && this.answers(open.id)),
+      draft: work?.draft,
+      failed: work?.failed,
+      passed: work?.passed,
+      limited: linked?.auto ? work?.limited : undefined,
+      away: Boolean(open && !pty),
       review: this.core.store.readSettings().orchestrator.mode === "plan",
     };
-    return { ...turn, note: { ...note, crew } };
+    return { ...turn, note: { ...note, ptyId: pty, crew } };
   }
 
-  async receive(pty: string, kind: "status" | "ask", raw: string, timeoutMs: number | undefined, gone: AbortSignal): Promise<Result> {
-    const link = this.links.get(pty);
-    if (!link || gone.aborted || !this.current(link) || !(await this.core.refreshShellForeground(pty, true))) return refuse(CLOSED);
+  // ---------------------------------------------------------------- a CLI writes
+
+  /**
+   * `vibeforge viby status|ask`. `more.hold` false: a question whose command doesn't wait for the
+   * answer. When the wait runs out, or the command goes away, the question stays open.
+   */
+  async receive(
+    pty: string,
+    kind: "status" | "ask",
+    raw: string,
+    timeoutMs: number | undefined,
+    gone: AbortSignal,
+    more: { hold?: boolean; blocker?: boolean } = {},
+  ): Promise<Result> {
+    if (!this.on) return refuse(CLOSED);
+    const link = this.links.get(pty) ?? this.relink(pty);
+    if (!link || gone.aborted || !this.current(link)) return refuse(NOT_LINKED);
+    if (!(await this.core.refreshShellForeground(pty, true))) return refuse(CLOSED);
     const session = this.current(link);
     if (!session || gone.aborted) return refuse(CLOSED);
+    // Its run may have been recorded only after it was linked.
+    this.keep(session, true);
     const text = this.clean(raw);
-    if (!text) return refuse("Use one short line without secrets, hidden characters or protected paths.");
-    if (link.waiting) return refuse("This CLI already has a question waiting for Viby.");
-    if (link.count >= this.core.store.readSettings().agentTalk.maxMessages) return refuse("Viby's message limit was reached. Wait for a person to send a message.");
-    if (kind === "ask" && [...this.links.values()].filter(l => l.waiting).length >= 8) return refuse("Viby has too many open questions. Try again later.");
-    link.count++;
-    const { id, note } = this.hooks.post(session, kind === "ask" ? "question" : "status", text);
-    link.latest = id;
-    if (kind === "status") {
-      this.remember(link, "Status", text);
-      this.hooks.save();
-      return { ok: true };
+    if (!text) return refuse(UNFIT);
+    if (kind === "status") return this.report(link, session, text);
+
+    const open = this.messages.askedViby();
+    const mine = open.filter((question) => question.from?.ptyId === pty);
+    // The same words again: it waits again for the question it has open, or takes the answer that is on its way.
+    const again = mine.find((question) => question.text === text);
+    const answered = again ? null : this.messages.answerOnItsWay(pty, text, more.hold !== false);
+    if (answered) return { ok: true, ...answered, ...(answered.reply ? {} : { timedOut: true, note: ON_ITS_WAY }) };
+    const most = this.core.store.readSettings().agentTalk.maxMessages;
+    if (!again && mine.length >= MOST_EACH) return refuse(`You have ${mine.length} questions open with Viby. Their answers come to you as messages. Take one back first: vibeforge inbox withdraw ${mine[0].id}`);
+    if (!again && link.questions >= most + MOST_EACH) return refuse(`You have asked Viby ${link.questions} questions since a person last stepped in. Carry on without an answer to this one, or ask the person in your own terminal.`);
+    if (!again && open.length >= MOST) return refuse("Viby has too many open questions. Try again later.");
+    const question = again ?? this.messages.askViby(pty, more.blocker ? "blocker" : "question", text);
+    if (!question) return refuse(CLOSED);
+    if (!again) {
+      link.latest = this.hooks.post(session, "question", text, { question: question.id }).id;
+      this.consider(question, link);
     }
+    const stillOpen = (note = STAYS_OPEN): Result => ({ ok: true, id: question.id, timedOut: true, note });
+    if (more.hold === false) {
+      this.hooks.save();
+      return stillOpen();
+    }
+    const work = this.workOn(question.id);
+    // A command that waited for it before has gone, or this one takes its place.
+    work.complete?.(stillOpen());
     return new Promise<Result>((resolve) => {
-      const stop = () => complete(refuse(CLOSED));
-      const ms = Math.max(1000, Math.min(timeoutMs ?? 120_000, 540_000));
-      const timer = setTimeout(() => complete(refuse("Timed out waiting for a reply from Viby.")), ms);
+      const ms = Math.max(1000, Math.min(timeoutMs ?? WAIT_MS, WAIT_MOST_MS));
+      const timer = setTimeout(() => complete(stillOpen()), ms);
       timer.unref();
-      const complete = (answer: Result) => {
-        const w = link.waiting;
-        if (w?.complete !== complete) return;
+      const left = () => complete(stillOpen());
+      const complete = (result: Result) => {
+        if (work.complete !== complete) return;
+        work.complete = undefined;
         clearTimeout(timer);
-        gone.removeEventListener("abort", stop);
-        link.waiting = undefined;
-        w.controller?.abort();
-        if (answer.ok && answer.reply && answer.by) {
-          note.answer = { text: answer.reply, by: answer.by };
-          this.remember(link, "Question", text);
-          this.remember(link, answer.by === "person" ? "Person" : "Viby", answer.reply);
-        }
-        resolve(answer);
-        this.hooks.save();
+        gone.removeEventListener("abort", left);
+        resolve(result);
+        this.core.emit("live");
       };
-      link.waiting = { note, complete };
-      gone.addEventListener("abort", stop, { once: true });
-      if (gone.aborted) stop();
-      else if (link.auto) this.startDraft(link, true);
-      else this.hooks.save();
+      work.complete = complete;
+      gone.addEventListener("abort", left, { once: true });
+      if (gone.aborted) left();
+      this.hooks.save();
     });
+  }
+
+  /** `vibeforge tell viby "…"`: a question, like `viby ask` without waiting for it, or a report. */
+  async told({ fromPty, text, kind, replace, wait, timeoutMs, gone }: TellInput): Promise<TellResult> {
+    if (!fromPty) return refuse("Only a CLI in a VibeForge terminal can write to Viby.");
+    const old = replace === undefined ? null : this.messages.askedViby().findLast((question) => question.from?.ptyId === fromPty && (!replace || question.id === messageId(replace)));
+    if (replace !== undefined && !old) return refuse(`You have no ${replace ? `question ${replace}` : "question"} open with Viby to replace. Send this one without --replace.`);
+    const asks = wait || kind === "question" || kind === "blocker" || (!kind && asksSomething(text));
+    // Looked at before the older one is let go of: if this one can't go, that stays open.
+    if (old && !this.clean(text)) return refuse(UNFIT);
+    if (old) this.takeBack(old, "You replaced this question.");
+    const result = await this.receive(fromPty, asks ? "ask" : "status", text, timeoutMs, gone ?? new AbortController().signal, { hold: Boolean(wait), blocker: kind === "blocker" });
+    if (!result.ok) return result;
+    const { id = "", reply = null, by, note } = result;
+    return {
+      ok: true,
+      to: "viby",
+      id,
+      delivered: "sent",
+      ...(old ? { instead: old.id } : {}),
+      ...(wait ? { reply, ...(reply ? {} : { timedOut: true }) } : {}),
+      ...(by ? { by } : {}),
+      ...(note ? { note } : {}),
+    };
+  }
+
+  /** The CLI that asked takes its question back, so nobody works on it any more. */
+  takeBack(question: InboxMessage, why = "You took this question back."): void {
+    this.messages.closeQuestion(question.id);
+    this.finish(question.id, refuse(why));
+  }
+
+  private report(link: Link, session: LiveSession, text: string): Result {
+    // Past the limit the newest one takes the place of the last, so a long night doesn't bury the rest.
+    const full = link.reports >= this.core.store.readSettings().agentTalk.maxMessages;
+    const card = this.hooks.post(session, "status", text, { instead: full ? link.report?.card : undefined }).id;
+    link.reports += 1;
+    link.report = { text, at: this.core.now().getTime(), card };
+    link.latest = card;
+    this.remember(link, "Status", text);
+    this.hooks.save();
+    return { ok: true };
   }
 
   private remember(link: Link, role: string, text: string): void {
-    link.history = [...link.history, role + ": " + text].slice(-6);
+    link.history = [...link.history, `${role}: ${text}`].slice(-6);
   }
 
-  /** No automatic call to a planner until a person opts this specific CLI in.
-   * A draft may only answer the socket that requested it, even if the CLI asks again. */
-  private startDraft(link: Link, automatic = false): void {
-    const w = link.waiting;
-    if (!w || w.controller) return;
-    const planner = this.hooks.planner();
-    if (!planner || (automatic && planner !== link.auto)) {
-      link.auto = undefined;
-      w.failed = true;
-      this.hooks.save();
-      return;
-    }
-    const review = this.core.store.readSettings().orchestrator.mode === "plan";
-    const controller = new AbortController();
-    w.controller = controller;
-    w.failed = false;
-    const text = JSON.stringify({
-      assignment: this.clean(link.assignment) ?? "",
-      recent: link.history.filter(line => this.clean(line)),
-      question: w.note.reply,
-    });
-    this.hooks.save();
-    void this.hooks.draft(text, controller.signal, planner).catch(() => null).then(async result => {
-      if (controller.signal.aborted || link.waiting !== w) return;
-      const draft = result && this.clean(result);
-      if (automatic && draft && !review && !flagged(draft) && !flagged(w.note.reply ?? "")) {
-        if (await this.send(link, draft, "viby", controller.signal)) return;
-      }
-      if (controller.signal.aborted || link.waiting !== w) return;
-      w.controller = undefined;
-      w.draft = draft || undefined;
-      w.failed = !draft;
-      this.hooks.save();
-    });
+  private workOn(id: string): Work {
+    const known = this.work.get(id);
+    if (known) return known;
+    const work: Work = {};
+    this.work.set(id, work);
+    return work;
   }
 
-  private async send(link: Link, raw: string, by: "person" | "viby", signal?: AbortSignal): Promise<boolean> {
-    const w = link.waiting;
-    const text = this.clean(raw);
-    if (!w || !text || !(await this.core.refreshShellForeground(link.pty, true))) return false;
-    if (link.waiting !== w || signal?.aborted || !this.current(link)) return false;
-    if (by === "viby" && (!link.auto || link.auto !== this.hooks.planner() || this.core.store.readSettings().orchestrator.mode === "plan")) return false;
-    if (by === "person") link.count = 0;
-    w.complete({ ok: true, by, reply: text });
+  /** A new question: Viby answers it by itself where a person allowed that, and otherwise the person hears of it. */
+  private consider(question: InboxMessage, link: Link): void {
+    link.questions += 1;
+    if (!link.auto || !this.answerItself(question, link)) this.hooks.needed(question);
+  }
+
+  /** Viby sets about answering this by itself, unless it has done that as often as the person lets it: then it waits for them. */
+  private answerItself(question: InboxMessage, link: Link): boolean {
+    const most = this.core.store.readSettings().agentTalk.maxMessages;
+    const free = link.turns < most;
+    this.workOn(question.id).limited = free ? undefined : most;
+    if (!free) return false;
+    link.turns += 1;
+    this.think(question, true);
     return true;
   }
 
+  // ---------------------------------------------------------------- answering
+
+  /** No automatic call to a planner until a person opts this specific CLI in. A draft may only answer the question it was made for. */
+  private think(question: InboxMessage, automatic = false): void {
+    const link = this.links.get(question.from?.ptyId ?? "");
+    const work = this.workOn(question.id);
+    if (!link || work.controller) return;
+    const planner = this.hooks.planner();
+    if (!planner || (automatic && planner !== link.auto)) {
+      link.auto = undefined;
+      work.failed = true;
+      this.hooks.save();
+      if (automatic) this.hooks.needed(question);
+      return;
+    }
+    const controller = new AbortController();
+    Object.assign(work, { controller, alone: automatic, failed: false, passed: undefined });
+    this.hooks.save();
+    this.core.emit("working");
+    const ask: CrewAsk = {
+      question,
+      ptyId: link.pty,
+      assignment: this.clean(link.assignment) ?? "",
+      recent: link.history.filter((line) => this.clean(line)),
+    };
+    const over = () => controller.signal.aborted || !this.isOpen(question.id);
+    // Whether a person still lets this planner answer by itself is looked at again right before it does.
+    const may = () => !controller.signal.aborted && this.links.get(link.pty)?.auto === this.hooks.planner() && this.core.store.readSettings().orchestrator.mode !== "plan";
+    void this.hooks
+      .think(ask, controller.signal, planner)
+      .catch(() => null)
+      .then(async (thought) => {
+        if (over()) return;
+        const draft = thought && "say" in thought ? this.clean(oneLine(thought.say)) : null;
+        if (automatic && draft && !needsPerson(draft, question.text) && !asksLeave(question.text) && (await this.send(question.id, draft, "viby", may))) return;
+        if (over()) return;
+        work.controller = undefined;
+        work.draft = draft ?? undefined;
+        work.passed = thought && "person" in thought ? (this.clean(oneLine(thought.person)) ?? undefined) : undefined;
+        work.failed = !draft && !work.passed;
+        this.hooks.save();
+        this.core.emit("working");
+        if (automatic) this.hooks.needed(question, work.passed);
+      });
+  }
+
+  /** An answer from the person's conversation with Viby. Throws when it can't go out. */
+  async answer(id: string, text: string): Promise<void> {
+    const answer = oneLine(text);
+    if (!this.clean(answer)) throw new Error("That answer can't be sent. Keep it short, without secrets or protected paths.");
+    if (!(await this.send(id, answer, "person"))) throw new Error("That question isn't open any more.");
+  }
+
+  private async send(id: string, raw: string, by: "person" | "viby", may: () => boolean = () => true): Promise<boolean> {
+    const text = this.clean(raw);
+    const pty = this.messages.message(id)?.from?.ptyId;
+    // Another CLI may run in its terminal by now: its questions close with that.
+    if (pty) await this.core.refreshShellForeground(pty, true);
+    if (!text || !may() || !this.on || !this.messages.askedViby().some((question) => question.id === id)) return false;
+    const link = this.links.get(pty ?? "");
+    const work = this.work.get(id);
+    const question = this.messages.message(id);
+    if (!question || !this.messages.answerFor(id, by, text, Boolean(work?.complete))) return false;
+    const card = this.hooks.card(id)?.note;
+    if (card) card.answer = { by, text };
+    if (link) {
+      this.remember(link, "Question", question.text);
+      this.remember(link, by === "person" ? "Person" : "Viby", text);
+      if (by === "person") this.steppedIn(link);
+    }
+    this.finish(id, { ok: true, id, by, reply: text });
+    this.hooks.save();
+    return true;
+  }
+
+  /** An answer that isn't where its card says it is: nothing shows that it arrived ("unsure"), or it never went in ("unsent"). */
+  astray(id: string, how: "unsure" | "unsent"): void {
+    const note = this.hooks.card(id)?.note;
+    if (!note?.answer) return;
+    note.answer = { ...note.answer, lost: how };
+    this.hooks.save();
+  }
+
+  /** Nothing more goes on about this question; a command that still waits for it gets `result`. */
+  private finish(id: string, result: Result): void {
+    const work = this.work.get(id);
+    if (!work) return;
+    this.work.delete(id);
+    work.controller?.abort();
+    work.complete?.(result);
+  }
+
+  /** What a person does on a card. `id` is the question's, or the card's own when nothing is asked there. */
   async respond(id: string, action: Action, text?: string): Promise<boolean> {
-    if (!id || typeof id !== "string") return false;
-    const link = [...this.links.values()].find(l => l.latest === id);
-    if (!link || !this.current(link)) return false;
-    const w = link.waiting;
+    if (!id || typeof id !== "string" || !this.on) return false;
+    const question = this.messages.askedViby().find((item) => item.id === id);
+    // Its question may have been answered while the person was on the way to a button of its card.
+    const asker = this.messages.message(id)?.from?.ptyId;
+    const link = asker ? this.links.get(asker) : [...this.links.values()].find((item) => item.latest === id);
+    const linked = link && this.current(link) ? link : null;
+    if (!question && !linked) return false;
+    const work = question ? this.workOn(question.id) : null;
     switch (action) {
-      case "send": return this.send(link, text ?? "", "person");
+      case "send":
+        return Boolean(question && (await this.send(question.id, text ?? "", "person")));
       case "dismiss":
-        if (!w) return false;
-        w.complete(refuse("The question was dismissed in Viby."));
-        return true;
-      case "pause":
-        link.auto = undefined;
-        w?.controller?.abort();
-        if (w) w.controller = undefined;
+        if (!question) return false;
+        this.messages.closeQuestion(question.id, work?.complete ? undefined : "The person closed it without an answer.");
+        this.finish(question.id, refuse("The person closed the question without an answer."));
+        if (linked) this.steppedIn(linked);
         this.hooks.save();
         return true;
-      case "auto":
-        link.auto = this.hooks.planner();
-        if (!link.auto) return false;
-        if (!w || w.draft || w.controller) this.hooks.save();
-        else this.startDraft(link, true);
+      case "pause":
+        if (!linked) return false;
+        linked.auto = undefined;
+        this.stopThinking(linked.pty);
+        this.hooks.save();
         return true;
+      case "auto": {
+        const planner = this.hooks.planner();
+        if (!linked || !planner) return false;
+        linked.auto = planner;
+        this.steppedIn(linked);
+        for (const open of this.messages.askedViby()) {
+          const { draft, controller } = this.workOn(open.id);
+          if (open.from?.ptyId === linked.pty && !draft && !controller) this.answerItself(open, linked);
+        }
+        this.hooks.save();
+        return true;
+      }
       case "draft":
-        if (!w || w.controller) return false;
-        this.startDraft(link);
+        if (!question || !linked || work?.controller) return false;
+        this.think(question);
         return true;
-      default: return false;
+      default:
+        return false;
     }
   }
 
+  /** Ends what Viby is thinking of, for one terminal or for all. The questions stay open. */
+  private stopThinking(pty?: string): void {
+    for (const [id, work] of this.work) {
+      if (!work.controller || (pty && this.messages.message(id)?.from?.ptyId !== pty)) continue;
+      work.controller.abort();
+      work.controller = undefined;
+      this.core.emit("working");
+    }
+  }
+
+  // ---------------------------------------------------------------- what else happens
+
   personTyped(pty: string): void {
     const link = this.links.get(pty);
-    if (link) link.count = 0;
+    if (link) this.steppedIn(link);
   }
 
+  /** A person has to do with this CLI again: what it may write, and Viby answer by itself, counts from here. */
+  private steppedIn(link: Link): void {
+    link.reports = link.questions = link.turns = 0;
+  }
+
+  /** `by` wants this CLI now: its commands that wait for an answer let go of its turn, so that it can read what came. */
+  letGo(pty: string, by: string): void {
+    for (const [id, work] of this.work) {
+      if (this.messages.message(id)?.from?.ptyId !== pty) continue;
+      work.complete?.({ ok: true, id, timedOut: true, note: `${by} wrote to you, so this stopped waiting. ${STAYS_OPEN}` });
+    }
+  }
+
+  /** Whether the command that asked this still waits for the answer. */
+  waitsFor(id: string): boolean {
+    return Boolean(this.work.get(id)?.complete);
+  }
+
+  /** Whether Viby sees to this question by itself now, without the person. */
+  answers(id: string): boolean {
+    const work = this.work.get(id);
+    return Boolean(work?.controller && work.alone);
+  }
+
+  /** Commands that wait for a question nobody can answer any more end. */
+  private sweep(): void {
+    this.messages.askedViby();
+    for (const id of [...this.work.keys()]) if (!this.isOpen(id)) this.finish(id, refuse(CLOSED));
+  }
+
+  /** A person pressed Stop: this CLI may write to Viby again once Viby writes to it. */
+  stop(pty: string): void {
+    const session = this.core.live.get(pty);
+    if (session) this.keep(session, false);
+    this.disconnect(pty);
+  }
+
+  /** The CLI in this terminal is gone, or is to have nothing more to do with Viby. */
   disconnect(pty: string): void {
     const link = this.links.get(pty);
-    if (!link) return;
     this.links.delete(pty);
-    link.waiting?.complete(refuse(CLOSED));
-    if (link.latest) this.core.emit("orchestrator");
+    for (const question of this.messages.askedViby()) if (question.from?.ptyId === pty) this.messages.closeQuestion(question.id);
+    this.sweep();
+    if (link?.latest) this.core.emit("orchestrator");
   }
 
+  /** Another CLI may run in this terminal now. */
   recheck(pty: string): void {
     const link = this.links.get(pty);
     if (link && !this.current(link)) this.disconnect(pty);
   }
 
+  /** Viby answers nobody by itself any more, until a person allows it again. Questions stay open, and who is linked stays linked. */
+  endAuto(): void {
+    const thinking = [...this.work].filter(([, work]) => work.controller).map(([id]) => this.messages.message(id));
+    const were = new Set([...this.links.values()].filter((link) => link.auto).map((link) => link.pty));
+    for (const link of this.links.values()) link.auto = undefined;
+    this.stopThinking();
+    // It was about to answer these: now they wait for the person.
+    for (const question of thinking) if (question && isOpen(question) && were.has(question.from?.ptyId ?? "")) this.hooks.needed(question);
+    if (were.size || thinking.length) this.core.emit("orchestrator");
+  }
+
+  /** CLIs may not write to Viby any more (Settings): every link and question ends, and those who wait for an answer hear so. */
   reset(): void {
-    for (const pty of this.links.keys()) this.disconnect(pty);
+    for (const { id } of this.messages.askedViby()) {
+      const waits = this.waitsFor(id);
+      this.messages.closeQuestion(id, waits ? undefined : TURNED_OFF);
+      this.finish(id, refuse(TURNED_OFF));
+    }
+    this.links.clear();
+    this.sweep();
+    this.core.emit("orchestrator");
   }
 
+  /** What a person allowed doesn't go on behind a locked screen. */
   setLocked(locked: boolean): void {
-    this.locked = locked;
-    if (locked) this.reset();
+    if (locked) this.endAuto();
   }
 
+  /** VibeForge closes. The questions are kept for the next start (Inbox). */
   close(): void {
     this.closed = true;
-    this.reset();
+    this.stopThinking();
+    for (const [id, work] of [...this.work]) work.complete?.({ ok: true, id, timedOut: true, note: STAYS_OPEN });
+    this.work.clear();
     this.links.clear();
   }
 }

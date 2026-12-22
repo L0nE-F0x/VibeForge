@@ -370,7 +370,9 @@ describe("after a restart", () => {
     const [a, b] = [await open(w, "claude"), await open(w, "codex", { steps: 9 })];
     await blocked(w, b);
     const asked = await tell(w, a, b, "Which port do you use?");
-    const again = await w.restart(8 * DAY);
+    const again = await w.restart();
+    again.clock.pass(8 * DAY);
+    await again.ctx.svc.pumpMessages();
     const [a2, b2] = [await reopen(again, a, "claude"), await reopen(again, b, "codex")];
     await again.pass(MINUTE);
     expect(texts(b2)).toEqual([]);

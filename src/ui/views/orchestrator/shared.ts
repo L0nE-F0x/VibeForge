@@ -1,7 +1,7 @@
 import { createContext, useMemo } from "react";
 import type { LiveSession, OrchestratorStep, StepIssue, Workspace } from "../../../shared/api.js";
 import { plannedId, withModels, type PlanContext } from "../../../shared/orchestrator.js";
-import { normalizeReminderAction } from "../../../shared/orchestrator-actions.js";
+import { isAnswerStep, normalizeReminderAction } from "../../../shared/orchestrator-actions.js";
 import { parseLeads, spanInWords } from "../../../shared/reminders.js";
 import { fireTime } from "../../../shared/text.js";
 import { useAgents, useChats, useEngines, useLive, useOrchestrator, useRoutines, useSkills, useTasks, useWorkspaces } from "../../api.js";
@@ -22,6 +22,7 @@ export function usePlanContext(): { context: PlanContext; ready: boolean } {
   const live = useLive().data;
   const view = useOrchestrator().data;
   const copies = view?.copies;
+  const messages = view?.messages;
   const codexModels = view?.codexModels;
   const reminders = view?.reminders;
   const agents = useAgents().data;
@@ -45,6 +46,7 @@ export function usePlanContext(): { context: PlanContext; ready: boolean } {
           working: Boolean(item.working),
           orchestrated: Boolean(item.orchestrated),
         })),
+      ...(messages ? { messages } : {}),
       copies: (copies ?? []).map((item) => ({
         id: item.id,
         name: item.name,
@@ -68,7 +70,7 @@ export function usePlanContext(): { context: PlanContext; ready: boolean } {
       ...(routines ? { routines: routines.map((r) => ({ id: r.id, name: r.name, schedule: r.description, enabled: r.enabled, agentId: r.agentId })) } : {}),
       ...(chats ? { chats: chats.map((c) => ({ id: c.id, title: c.title, engine: c.engine, agentId: c.agentId, live: c.live })) } : {}),
     };
-  }, [workspaces, engines, live, copies, codexModels, reminders, agents, skills, tasks, routines, chats]);
+  }, [workspaces, engines, live, messages, copies, codexModels, reminders, agents, skills, tasks, routines, chats]);
   return { context, ready };
 }
 
@@ -84,6 +86,7 @@ const ISSUE_KEY: Record<StepIssue, Key> = {
   schedule: "orch.issue.schedule",
   name: "orch.issue.name",
   reminder: "orch.issue.reminder",
+  message: "orch.issue.message",
 };
 
 export function issueKey(step: OrchestratorStep, issue: StepIssue): Key {
@@ -153,7 +156,7 @@ export function otherStepKey(step: OrchestratorStep): Key {
     return "orch.chat";
   }
   if (step.kind === "run") return act === "tidy" ? "orch.runTidy" : "orch.run";
-  if (step.kind === "talk") return "orch.talk";
+  if (step.kind === "talk") return isAnswerStep(step) ? "orch.answer" : "orch.talk";
   if (step.kind === "task") {
     if (act === "edit") return "orch.taskEdit";
     if (act === "delete") return "orch.taskDelete";

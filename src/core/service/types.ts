@@ -104,6 +104,8 @@ export interface DeskHost {
    * window's language, for the conversation and a call.
    */
   reminder?(item: { reminder: VibyReminder; workspace: string | null }): string;
+  /** A CLI's question to Viby waits for the person. `passed`: what they have to decide, when Viby left it to them. */
+  asked?(question: { engine: string; workspace: string; text: string; passed?: string }): void;
   /** Request a finished or failed sound for a run outside a muted workspace. */
   finished?(run: { runId: string; origin: RunOrigin; outcome: "ok" | "failed" | "stopped" }): void;
   snapshotGit(cwd: string, startHead: string | null): Promise<string>;

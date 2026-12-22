@@ -91,6 +91,22 @@ describe("a CLI started in a Code pane", () => {
     expect(ctx.spawns.at(-1)?.argv).toEqual(["/usr/bin/argy", "--flag", "--resume", "left-session-1"]);
     ctx.svc.close();
   });
+
+  it("continues two that Viby started side by side in a pane each, not the later one twice", async () => {
+    const ctx = setup();
+    const workspace = ctx.svc.addWorkspace(ctx.place).workspaces[0];
+    const sessions = ["first-session-1", "second-session-1"];
+    for (const session of sessions) {
+      // Viby starts it without a pane: Code shows it in one of its own choice.
+      const { ptyId, runId } = await ctx.svc.startEngine({ workspaceId: workspace.id, engineId: "argy" });
+      fs.writeFileSync(path.join(ctx.svc.getRun(runId).run.dir, "transcript.txt"), `argy --resume ${session}\n`);
+      await ctx.exit(ptyId);
+    }
+    await ctx.svc.whenIdle();
+    for (const paneId of ["left", "right"]) await ctx.svc.startEngine({ workspaceId: workspace.id, engineId: "argy", paneId, continueSession: true });
+    expect(ctx.spawns.slice(-2).map(({ argv }) => argv.at(-1)).sort()).toEqual(sessions);
+    ctx.svc.close();
+  });
 });
 
 describe("reading which session each live CLI is in", () => {

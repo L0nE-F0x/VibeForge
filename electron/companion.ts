@@ -425,6 +425,16 @@ export function orchestratorFor(wire: Pick<CompanionWire, "service" | "canHear" 
     writeMemory: (text) => service.orchestratorWriteMemory(text),
     react: (turnId, reaction) => service.orchestrator.react(turnId, reaction),
     reminder: (id, answer) => void (answer === "done" ? service.orchestrator.reminders.done(id) : service.orchestrator.reminders.snooze(id, new Date(Date.now() + answer * 60_000))),
+    answer: async (id, text) => {
+      const { crew } = service.orchestrator;
+      if (await crew.respond(id, "send", text)) return;
+      // Still open: it was the words that were refused.
+      const open = service.orchestratorCallState().turns.some((turn) => turn.note?.question === id && crew.holds(turn));
+      throw open ? new CompanionHttpError("phone.error.answerRefused", 400) : new Error("That question isn't open any more.");
+    },
+    dismiss: async (id) => {
+      if (!(await service.orchestrator.crew.respond(id, "dismiss"))) throw new Error("That question isn't open any more.");
+    },
     settings: (patch) => {
       const current = service.getSettings().orchestrator;
       if (patch.mode === "never" && current.mode !== "never" && wire.isStepUpActive?.()) {
@@ -456,6 +466,15 @@ function codingSession(service: TeamService, ptyId: string | null | undefined): 
   return live && isCodingSession(live) ? live : undefined;
 }
 
+/** The questions CLIs asked Viby that wait for the person. One it is answering by itself doesn't. */
+function questionsOf(service: TeamService): NonNullable<DeskPayload["questions"]> {
+  return service.orchestratorCallState().turns.flatMap((turn) => {
+    const { note } = service.orchestrator.crew.visible(turn, () => false);
+    if (!note?.crew?.pending || note.crew.alone) return [];
+    return [{ id: note.crew.id, engine: note.engine, workspace: note.workspace }];
+  });
+}
+
 function deskOf(service: TeamService): DeskPayload {
   const now = service.now().getTime();
   const recent = service.listRuns({
@@ -469,6 +488,7 @@ function deskOf(service: TeamService): DeskPayload {
     engines: service.listEngines().map((engine) => ({ id: engine.id, label: engine.label, available: engine.available })),
     live: service.liveForView(),
     recent: recent.map(toDeskRun),
+    questions: questionsOf(service),
     nudges: service.getSettings().companion.nudges,
     now,
   });

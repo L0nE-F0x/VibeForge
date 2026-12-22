@@ -322,7 +322,7 @@ function Shell() {
       <VoiceLayer />
       <CallBar />
       <SessionWatch />
-      <MainNotices />
+      <MainNotices vibyShown={orchestrator || (route.view === "orchestrator" && !route.copyId)} />
       <ReminderCards />
       {isComputerRunning && (
         <div className="viby-acting-pill-wrap" role="status" aria-live="polite" data-testid="viby-acting-pill">
@@ -446,7 +446,8 @@ function Rail({ position }: { position: "left" | "top" }) {
   const inbox = useInbox().data ?? [];
   const orch = useOrchestrator().data;
   const copies = orch?.copies?.length ?? 0;
-  const questions = orch?.turns.filter(turn => turn.note?.crew?.pending).length ?? 0;
+  // The ones that wait for you: not one that Viby is answering by itself just now.
+  const questions = orch?.turns.filter(({ note }) => note?.crew?.pending && !note.crew.alone).length ?? 0;
   const tasks = useTasks().data ?? [];
   const live = useLive().data ?? [];
   const ptyAttention = usePtyAttention();

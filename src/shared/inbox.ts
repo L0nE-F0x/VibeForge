@@ -62,6 +62,8 @@ export interface Party {
   workspaceId?: string | null;
   /** The terminal it was in before it closed: what it sent still counts as from there. */
   was?: string;
+  /** Since when (ms) it is away: VibeForge closed, and its session hasn't been continued yet. */
+  away?: number;
 }
 
 /** An end of a message that nothing can be sent to: VibeForge itself, or a CLI that is gone. */
@@ -69,10 +71,30 @@ export function nameOnly(label: string): Party {
   return { label, handle: null, ptyId: null, cli: null, runId: null };
 }
 
-/** Whether two ends of messages are the same CLI: in one terminal, away and to be continued from the same run, or closed in the same terminal. */
+/** Viby as one end of a message. Nothing is typed anywhere for it: a question to Viby waits here until it, or the person, answers. */
+export const VIBY_PARTY: Readonly<Party> = { label: "Viby", handle: "viby", ptyId: null, cli: "viby", runId: null };
+
+/** The person, who answers a CLI's question through Viby. */
+export const PERSON_PARTY: Readonly<Party> = { label: "the person", handle: null, ptyId: null, cli: "person", runId: null };
+
+export function isViby(party: Pick<Party, "cli"> | null): boolean {
+  return party?.cli === VIBY_PARTY.cli;
+}
+
+export function isPerson(party: Pick<Party, "cli"> | null): boolean {
+  return party?.cli === PERSON_PARTY.cli;
+}
+
+/** Whether this end is a CLI: it can close, or be away until it is continued. Viby and the person can't. */
+export function isCli(party: Pick<Party, "cli">): boolean {
+  return !isViby(party) && !isPerson(party);
+}
+
+/** Whether two ends of messages are the same: a CLI in one terminal, away and to be continued from the same run, or closed in the same terminal; or both Viby, or the person. */
 export function isSame(a: Party | null, b: Party | null): boolean {
   if (a === b) return true;
   if (!a || !b) return false;
+  if (!isCli(a) || !isCli(b)) return a.cli === b.cli;
   if (a.ptyId || b.ptyId) return a.ptyId === b.ptyId;
   if (a.runId || b.runId) return a.runId === b.runId;
   return a.was !== undefined && a.was === b.was;
@@ -128,6 +150,8 @@ export interface InboxMessage {
   fromScreen?: boolean;
   /** Its sender said that it is only news (`--update`). */
   onlyNews?: boolean;
+  /** What VibeForge says under it, when it isn't another CLI's word: Viby's, which is never the person's yes. */
+  foot?: string;
   /** Counted against the two CLIs' limit. */
   counts: boolean;
   /** Held by that limit: how many the two had traded by then. It counts on after a restart, when nothing else remembers that. */

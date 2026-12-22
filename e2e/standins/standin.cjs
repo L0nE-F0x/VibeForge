@@ -7,13 +7,14 @@
 // and <folder>/<name>.json steers it:
 //
 //   {
-//     "plans": [{ "match": "regex", "structured": { "say": "...", "steps": [...] } }],
+//     "plans": [{ "match": "regex", "structured": { "say": "...", "steps": [...] }, "gate": "name" }],
 //     "turns": [{ "match": "regex", "say": ["line", ...], "files": { "path": "text" }, "gate": "name", "busy": false, "after": ["line"], "exit": 0, "stay": false, "pace": 0 }]
 //   }
 //
 // A headless planning turn (`--print`, as VibeForge asks Claude Code to plan; with `--input-format
 // stream-json`, one answer per message on stdin until it closes) answers with the
-// first plan whose `match` finds the person's words, in Claude Code's JSON result format. Any other
+// first plan whose `match` finds the person's words, in Claude Code's JSON result format, once the
+// test has opened its `gate` if it has one. Any other
 // start is an interactive turn, the first whose `match` finds its arguments: it prints `say`; if
 // the turn has a `gate`, waits until the test opens it (<folder>/gates/<gate>), with `busy` drawing a
 // spinner meanwhile, as a CLI at work does; then writes `files`
@@ -31,7 +32,7 @@ if (!name || !folder) {
   process.exit(2);
 }
 
-/** @returns {{ plans?: Array<{ match?: string, structured: unknown }>, turns?: Array<{ match?: string, say?: string[], files?: Record<string, string>, gate?: string, busy?: boolean, after?: string[], exit?: number }> }} */
+/** @returns {{ plans?: Array<{ match?: string, structured: unknown, gate?: string }>, turns?: Array<{ match?: string, say?: string[], files?: Record<string, string>, gate?: string, busy?: boolean, after?: string[], exit?: number }> }} */
 function script() {
   try {
     return JSON.parse(fs.readFileSync(path.join(folder, `${name}.json`), "utf8"));
@@ -57,6 +58,12 @@ function answerPlan(said, images = 0) {
   // "$HOME" in a plan is the home the app gave its CLIs: the test's scratch home.
   const structured = JSON.parse(JSON.stringify(plan?.structured ?? { say: "Stand-in answer.", steps: [] }).replaceAll("$HOME", (process.env.HOME ?? "").replace(/["\\]/g, "")));
   log({ mode: "plan", tail: tail.slice(-200), plan: plan?.match ?? null, images });
+  if (plan?.gate) {
+    const gate = path.join(folder, "gates", plan.gate);
+    fs.mkdirSync(path.dirname(gate), { recursive: true });
+    fs.writeFileSync(`${gate}.waiting`, "");
+    while (!fs.existsSync(gate)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+  }
   process.stdout.write(
     `${JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "", structured_output: structured, session_id: "00000000-0000-4000-8000-000000000001" })}\n`,
   );

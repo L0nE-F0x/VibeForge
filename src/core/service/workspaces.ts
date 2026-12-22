@@ -450,7 +450,11 @@ export class WorkspaceDesk {
             .filter((run) => run.engine === engine.row.id && run.status !== "running" && (!agent || run.agentId === agent.id))
         : [];
     // This pane's own last session first: with two of one CLI side by side, each picks up its own.
-    const previous = named?.engine === engine.row.id ? named : (earlier.find((run) => opts.paneId && run.paneId === opts.paneId) ?? earlier[0] ?? null);
+    // The ones Viby started know no pane: then the latest that isn't going on in another one already.
+    const previous =
+      named?.engine === engine.row.id
+        ? named
+        : (earlier.find((run) => opts.paneId && run.paneId === opts.paneId) ?? earlier.find((run) => !this.core.continuedLive(run.id)) ?? null);
     const resume = continueSession
       ? this.core.resumePlan(engine, previous, workspace.path, { allowBareWithoutPrevious: true })
       : { native: false, resumeArgs: null };

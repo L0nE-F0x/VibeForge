@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { gone, inLine, isOpen, isSame, MESSAGE_STATES, type Asked, type InboxMessage, type MessageState, type Party, type Settled } from "../../shared/inbox.js";
+import { gone, inLine, isCli, isOpen, isSame, MESSAGE_STATES, type Asked, type InboxMessage, type MessageState, type Party, type Settled } from "../../shared/inbox.js";
 import { MESSAGE_ID, MESSAGE_KINDS } from "../../shared/messages.js";
 import { scrubSecrets } from "../../shared/secret-scrub.js";
 import { cliIn, isCodingCli } from "../checkout.js";
@@ -13,8 +13,6 @@ const KEEP_MS = 24 * 60 * 60 * 1000;
 const KEEP_AWAY_MS = 7 * 24 * 60 * 60 * 1000;
 /** Of the settled ones, only the newest this many stay. */
 const KEEP_MOST = 200;
-/** How far back a run's chain of continued sessions is followed. */
-const CHAIN = 50;
 /** Why a message found halfway in after a restart is unconfirmed: its CLI's log may still show it. */
 export const CUT_OFF = "VibeForge closed as it went in.";
 /** Its CLI had it, and held it for its next step: its log or its screen said so. */
@@ -61,7 +59,12 @@ export class Inbox {
       this.unreadable = true;
     }
     // The terminals of last time are gone, and a new one may have the same id.
-    const away = ({ was: _was, ...party }: Party): Party => ({ ...party, ptyId: null, cli: null });
+    const away = ({ was: _was, ...party }: Party): Party => {
+      if (!isCli(party)) return party;
+      // Since when is kept as well, or every further restart would start its week again.
+      if (party.runId && party.away === undefined) this.dirty = true;
+      return { ...party, ptyId: null, cli: null, ...(party.runId ? { away: party.away ?? this.nowMs() } : {}) };
+    };
     return saved.map((message) => {
       const back: InboxMessage = { ...message, from: message.from && away(message.from), to: away(message.to) };
       // A person's own words wait for them to say so again: see the hold "restart".
@@ -130,8 +133,8 @@ export class Inbox {
 
   // ---------------------------------------------------------------- one message
 
-  add(message: Omit<InboxMessage, "state" | "since">): InboxMessage {
-    const added: InboxMessage = { ...message, state: "waiting", since: this.nowMs() };
+  add(message: Omit<InboxMessage, "state" | "since">, state: MessageState = "waiting"): InboxMessage {
+    const added: InboxMessage = { ...message, state, since: this.nowMs() };
     this.messages.push(added);
     this.prune();
     this.dirty = true;
@@ -270,11 +273,11 @@ export class Inbox {
     this.linkedWith = key;
     let found = false;
     for (const session of live) {
-      const chain = new Set<string>();
-      for (let runId = session.runId; runId && !chain.has(runId) && chain.size < CHAIN; runId = this.core.store.getRun(runId)?.continuedFrom ?? null) chain.add(runId);
+      const chain = this.core.sessionRuns(session.runId);
       for (const party of away) {
-        if (party.ptyId || !party.runId || !chain.has(party.runId)) continue;
+        if (party.ptyId || !party.runId || !chain.includes(party.runId)) continue;
         Object.assign(party, { ptyId: session.ptyId, cli: cliIn(session), runId: session.runId }, name(session.ptyId) ?? {});
+        delete party.away;
         found = this.dirty = true;
       }
     }
@@ -293,7 +296,7 @@ export class Inbox {
 
   /** Open questions that their CLI has and that nothing can come of any more: that CLI is gone for good, or the one that asked is. */
   orphans(): InboxMessage[] {
-    const over = (party: Party | null) => Boolean(party && !party.ptyId && !party.runId);
+    const over = (party: Party | null) => Boolean(party && isCli(party) && !party.ptyId && !party.runId);
     return this.messages.filter((message) => gone(message) && isOpen(message) && (over(message.to) || over(message.from)));
   }
 
@@ -329,10 +332,11 @@ export class Inbox {
     if (this.frozen) return;
     const now = this.nowMs();
     for (const message of this.messages) {
-      if (now - message.since < KEEP_AWAY_MS || !(inLine(message) || isOpen(message))) continue;
+      if (!(inLine(message) || isOpen(message))) continue;
       // With both away, only the one it is for: the other one hears of it if it does come back.
-      const party = message.to.ptyId ? message.from : message.to;
-      if (!party?.runId || party.ptyId) continue;
+      const party = message.to.ptyId || !isCli(message.to) ? message.from : message.to;
+      // Not before a message has waited that long itself: what the asker is told of it is written only now.
+      if (!party?.runId || party.ptyId || now - Math.max(party.away ?? 0, message.since) < KEEP_AWAY_MS) continue;
       party.runId = null;
       this.dirty = true;
     }
@@ -343,7 +347,7 @@ export class Inbox {
     if (this.frozen) return;
     const now = this.nowMs();
     const over = (message: InboxMessage) => !inLine(message) && !isOpen(message);
-    let kept = this.messages.filter((message) => !over(message) || now - message.since < KEEP_MS);
+    let kept = this.messages.filter((message) => !over(message) || now - Math.max(message.since, message.settled?.at ?? 0) < KEEP_MS);
     const settled = kept.filter(over);
     if (settled.length > KEEP_MOST) {
       const old = new Set(settled.slice(0, settled.length - KEEP_MOST));
@@ -360,7 +364,7 @@ const isTime = (value: unknown): value is number => typeof value === "number" &&
 
 function isParty(value: unknown): value is Party {
   const party = value as Partial<Party> | null;
-  return Boolean(party && isText(party.label) && (party.handle === null || isText(party.handle)) && (party.runId === null || isText(party.runId)));
+  return Boolean(party && isText(party.label) && (party.handle === null || isText(party.handle)) && (party.runId === null || isText(party.runId)) && (party.away === undefined || isTime(party.away)));
 }
 
 function isAsked(value: unknown): value is Asked {
