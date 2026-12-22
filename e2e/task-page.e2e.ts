@@ -144,6 +144,20 @@ test("the board: Execute and Mark done on a card, a CLI's Markdown title, and th
   // Execute from the card: the board stays, and the card moves as it runs and ends.
   await app.click({ name: "Execute", role: "button", within: ".board" });
   await app.waitFor(async () => (await app.eval<string>(said(".column.is-review .task-card", "Sort the sounds"))).includes("Ready to review"), { what: "the card under Review" });
+  // Mark as done, unseen until you point at the card, never takes an empty line of its own.
+  expect(
+    await app.eval(`(() => {
+      const foot = document.querySelector(".column.is-review .task-card .task-card-foot");
+      const quick = foot.querySelector(".task-quick");
+      foot.style.width = foot.querySelector(".task-mood").getBoundingClientRect().width + 4 + "px";
+      const withIt = foot.offsetHeight;
+      quick.style.display = "none";
+      const without = foot.offsetHeight;
+      quick.style.display = "";
+      foot.style.width = "";
+      return withIt - without;
+    })()`),
+  ).toBe(0);
   expect(await app.eval(`Boolean(document.querySelector(".task-page"))`)).toBe(false);
   // The board reveals this action on hover. Wait for it to be visible before aiming at
   // the small button on a card that has just moved between columns.

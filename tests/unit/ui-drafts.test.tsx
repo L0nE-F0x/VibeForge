@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { Agent } from "../../src/shared/api.js";
-import { changedEdits, forgetDraft, heldEdits, seedDraft, useDraftEdits, useLeftDraft } from "../../src/ui/drafts.js";
+import { addToDraft, changedEdits, forgetDraft, heldEdits, readDraft, seedDraft, useDraftEdits, useLeftDraft } from "../../src/ui/drafts.js";
 import { agentWithSettings } from "../../src/ui/views/Agents.js";
 import { routineInput } from "../../src/ui/views/Routines.js";
 import { skillInput } from "../../src/ui/views/Skills.js";
@@ -91,5 +91,17 @@ describe("what an editor's save sends", () => {
     // The engine was changed elsewhere to codex; only the name was edited here.
     expect(agentWithSettings(agent, { name: " Builder 2 " })).toMatchObject({ name: "Builder 2", engine: "codex", allowRoutines: true, goodAt: "tests" });
     expect(agentWithSettings(agent, { allow: false })).toMatchObject({ name: "Builder", allowRoutines: false });
+  });
+});
+
+describe("adding to a message that is being written", () => {
+  it("starts an empty one, and goes below words already there", () => {
+    const key = "test:message:add";
+    addToDraft(key, "Export the invoices.");
+    expect(readDraft(key)).toBe("Export the invoices.");
+    seedDraft(key, "Before that: ");
+    addToDraft(key, "Export the invoices.");
+    expect(readDraft(key)).toBe("Before that:\n\nExport the invoices.");
+    forgetDraft(key);
   });
 });

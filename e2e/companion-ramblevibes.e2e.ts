@@ -410,6 +410,43 @@ test("mobile companion 4-tab UI and RambleVibes offline-to-Viby-inbox workflow",
     expect(dedupJson.items).toHaveLength(2);
     expect(app.standin("claude").calls().filter((c) => c.mode === "plan" && c.argv.includes("--no-session-persistence"))).toHaveLength(1);
 
+    // A recording being written down says so in both places: "Transcribing…" on the bar and on its
+    // card. While it is distilled only its small label takes the colour, not the whole card.
+    await phoneEval(`(async () => {
+      const { putRamble } = await import("/js/rambles-db.js");
+      await putRamble({ id: "voice-one", kind: "voice", createdAt: new Date().toISOString(), durationSec: 1, note: "Site visit", workspaceHint: "", pcm: new Uint8Array(32000).fill(7).buffer, byteLength: 32000, transcript: "", status: "offline", error: "", items: [], sentAt: null });
+      const real = window.fetch;
+      window.__steps = {};
+      window.fetch = (url, opts) => {
+        const step = ["transcribe", "distill"].find((name) => String(url).includes("/api/rambles/" + name));
+        if (!step) return real(url, opts);
+        return new Promise((resolve) => {
+          window.__steps[step] = (body) => resolve(new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } }));
+        });
+      };
+      [...document.querySelectorAll('.segmented [role="tab"]')].find((b) => /recordings/i.test(b.textContent))?.click();
+      return true;
+    })()`);
+    // Deleting the text ramble reads the store again, which brings the recording in.
+    await app.waitFor(() => phoneEval<boolean>(`Boolean(document.querySelector('.ramble-item button[aria-label="Delete"]'))`), { what: "the text ramble's card" });
+    await phoneEval(`(document.querySelector('.ramble-item button[aria-label="Delete"]').click(), true)`);
+    await app.waitFor(() => phoneEval<boolean>(`document.querySelectorAll(".ramble-item").length === 1 && document.querySelector(".ramble-item").textContent.includes("Site visit")`), { what: "the recording's card" });
+    await phoneEval(`([...document.querySelectorAll(".ramble-queue-bar button")][0]?.click(), true)`);
+    const shown = () =>
+      phoneEval<{ bar: string; pill: string; card: string }>(`(() => {
+        const card = document.querySelector(".ramble-item");
+        return { bar: document.querySelector(".ramble-queue-bar .grow")?.textContent ?? "", pill: card?.querySelector(".status-pill")?.textContent ?? "", card: card ? getComputedStyle(card).backgroundColor : "" };
+      })()`);
+    await app.waitFor(() => phoneEval<boolean>(`Boolean(window.__steps.transcribe)`), { what: "the recording to go up" });
+    await app.waitFor(async () => (await shown()).pill === "Transcribing…", { what: "the card to say Transcribing…" });
+    const writing = await shown();
+    expect(writing.bar).toBe("Transcribing…");
+    await phoneEval(`(window.__steps.transcribe({ text: "check the gutters" }), true)`);
+    await app.waitFor(async () => (await shown()).pill === "Distilling…", { what: "the card to say Distilling…" });
+    expect(await shown()).toEqual({ bar: "Distilling…", pill: "Distilling…", card: writing.card });
+    await phoneEval(`(window.__steps.distill({ ok: true, items: [] }), true)`);
+    await app.waitFor(async () => (await shown()).pill === "Sent to Viby", { what: "the recording to be sent" });
+
     const phoneErrors = await app.main<string[]>(`globalThis.__e2ePhoneErrors`);
     expect(phoneErrors).toEqual([]);
   } finally {

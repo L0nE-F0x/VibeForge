@@ -7,7 +7,7 @@ export function Rich({ text }: { text: string }) {
   let last = 0;
   for (const match of text.matchAll(pattern)) {
     if (match.index > last) parts.push(text.slice(last, match.index));
-    parts.push(match[1] !== undefined ? <strong key={match.index}>{match[1]}</strong> : <kbd key={match.index}>{match[2]}</kbd>);
+    parts.push(match[1] !== undefined ? <strong key={match.index}><Rich text={match[1]} /></strong> : <kbd key={match.index}>{match[2]}</kbd>);
     last = match.index + match[0].length;
   }
   if (last < text.length) parts.push(text.slice(last));

@@ -1094,7 +1094,7 @@ export const en = {
   "settings.quotaAlertsHint": "Once per step for each window, until it resets. Leave it off if Omarchy's usage widget already tells you.",
   "settings.quotaAlertsNeedsNotify": "Turn on notifications first.",
   // ---------------------------------------------------------------- mic toggle
-  "voice.clickToStop": "Click the mic or Stop when you're done · `Esc` cancels",
+  "voice.clickToStop": "Click the mic or Done when you're done · `Esc` cancels",
   "code.dictate": "Dictate into the focused terminal",
   // ---------------------------------------------------------------- shared words, more
   "common.notOnPath": "(not on PATH)",

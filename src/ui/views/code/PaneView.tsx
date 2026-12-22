@@ -207,21 +207,27 @@ export const PaneView = memo(function PaneView({
             <Avatar name={agent.name} />
           </span>
         )}
-        <span className="pane-title truncate">{shown}</span>
+        <span className="pane-title truncate" {...tipProps(shown === title ? "" : `${shown} · ${title}`)}>
+          {shown}
+        </span>
         {agent && engineName && <span className="chip truncate">{engineName}</span>}
         {isLocalPane && <span className="chip accent">{t("pane.local")}</span>}
         {paneEffort && <span className="chip">{paneEffort}</span>}
         {paneCliMode && <span className="chip">{paneCliMode}</span>}
         {paneSwarm && <span className="chip accent">{t("code.agentLaunch.swarmShort")}</span>}
-        {activeAgySummary && <span className="chip accent truncate">{activeAgySummary}</span>}
-        {shown !== title && <span className="pane-sub truncate">{title}</span>}
+        {activeAgySummary && (
+          <span className="chip accent truncate" {...tipProps(activeAgySummary)}>
+            <span className="truncate">{activeAgySummary}</span>
+          </span>
+        )}
+        {shown !== title && <span className="pane-sub pane-name truncate">{title}</span>}
         {alsoHere.length > 0 && (
           <span className="pane-sub truncate" {...tipProps(t("occupancy.paneTip"))}>
             {t("occupancy.alsoHere", { names: alsoHere.join(", ") })}
           </span>
         )}
         {runId && recording ? (
-          <button type="button" className="pane-run-link is-recording" onClick={() => actions.review(runId)} {...tipProps(t("first.recordingTip"))}>
+          <button type="button" className="pane-run-link is-recording" aria-label={t("first.recording")} onClick={() => actions.review(runId)} {...tipProps(t("first.recordingTip"))}>
             <span className="rec-dot" aria-hidden />
             <span className="truncate">{t("first.recording")}</span>
           </button>
@@ -294,7 +300,7 @@ export const PaneView = memo(function PaneView({
             <div className="pane-hint">
               <span className="pane-hint-text">{found.length ? t("first.hint.pick") : t("first.hint.none")}</span>
               {found.map((item) => (
-                <span key={item.id} className="hstack" style={{ gap: 4 }}>
+                <span key={item.id} className="hstack wrap" style={{ gap: 4 }}>
                   <Button size="sm" icon={Play} tip={item.local ? t("code.startEngine", { engine: item.label }) : t("first.hint.tip", { command: cliCommand(item) })} onClick={() => startFromHint(item)}>
                     {item.label}
                   </Button>

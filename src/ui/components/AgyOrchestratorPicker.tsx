@@ -1,5 +1,5 @@
 import { GitFork, X } from "lucide-react";
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useState } from "react";
 import {
   AGY_ORCHESTRATOR_DEFAULTS,
   formatAgyOrchestratorSummary,
@@ -11,7 +11,8 @@ import {
 import type { Engine } from "../../shared/api.js";
 import { useT } from "../i18n/index.js";
 import { usePlannerModels } from "../planner-models.js";
-import { Button, Chip, Field, Input, Select, Toggle } from "./ui.js";
+import { tipProps } from "./Tooltip.js";
+import { Button, Chip, Field, Input, Popover, Select, Toggle } from "./ui.js";
 
 const OTHER = "\u0000other";
 
@@ -145,8 +146,9 @@ export function AgyOrchestratorPicker({
 }: AgyOrchestratorPickerProps) {
   const t = useT();
   const uid = useId();
-  const [open, setOpen] = useState(false);
-  const rootRef = useRef<HTMLDivElement | null>(null);
+  // The button it hangs from while it is open.
+  const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+  const open = Boolean(anchor);
   const active = useMemo(() => normalizeAgyOrchestrator(value), [value]);
   const enabled = Boolean(active?.enabled);
   const { models } = usePlannerModels(engine ?? undefined, variant === "form" || open);
@@ -156,24 +158,7 @@ export function AgyOrchestratorPicker({
   const executor: AgyOrchestratorRole = active?.executor ?? AGY_ORCHESTRATOR_DEFAULTS.executor;
   const summary = active ? formatAgyOrchestratorSummary(active) : "";
 
-  useEffect(() => {
-    if (variant !== "compact" || !open) return;
-    const onDown = (event: MouseEvent) => {
-      if (rootRef.current && !rootRef.current.contains(event.target as Node)) setOpen(false);
-    };
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.stopPropagation();
-        setOpen(false);
-      }
-    };
-    window.addEventListener("mousedown", onDown);
-    window.addEventListener("keydown", onKey, true);
-    return () => {
-      window.removeEventListener("mousedown", onDown);
-      window.removeEventListener("keydown", onKey, true);
-    };
-  }, [variant, open]);
+  const close = useCallback(() => setAnchor(null), []);
 
   const toggle = (next: boolean) => {
     if (!next) onChange(null);
@@ -228,7 +213,7 @@ export function AgyOrchestratorPicker({
   }
 
   return (
-    <div className="agy-orch-compact" ref={rootRef}>
+    <div className="agy-orch-compact">
       <button
         type="button"
         className={`btn btn-sm agy-orch-trigger${enabled ? " is-active" : ""}`}
@@ -237,21 +222,24 @@ export function AgyOrchestratorPicker({
         aria-label={enabled ? summary : t("agy.orch.short")}
         disabled={disabled}
         data-testid={testId ?? "agy-orch-trigger"}
-        onClick={() => setOpen((prev) => !prev)}
+        {...(enabled ? tipProps(summary) : {})}
+        onClick={(event) => setAnchor(anchor ? null : event.currentTarget)}
       >
         <GitFork size={13} />
         <span className="truncate">{enabled ? summary : t("agy.orch.short")}</span>
       </button>
-      {open && (
-        <div
-          id={`${uid}-pop`}
-          className="agy-orch-popover card"
-          role="dialog"
-          aria-label={t("agy.orch.title")}
-          data-testid={testId ? `${testId}-popover` : "agy-orch-popover"}
-        >
-          {body}
-        </div>
+      {anchor && (
+        <Popover anchor={anchor} onClose={close}>
+          <div
+            id={`${uid}-pop`}
+            className="agy-orch-popover"
+            role="dialog"
+            aria-label={t("agy.orch.title")}
+            data-testid={testId ? `${testId}-popover` : "agy-orch-popover"}
+          >
+            {body}
+          </div>
+        </Popover>
       )}
     </div>
   );

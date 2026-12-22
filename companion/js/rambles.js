@@ -964,7 +964,7 @@ export function paintRambleView() {
             "span",
             { class: "grow small" },
             syncing
-              ? t("phone.ramble.status.distilling")
+              ? t(records.some((item) => item.status === "transcribing") ? "phone.ramble.status.transcribing" : "phone.ramble.status.distilling")
               : lastSyncError
                 ? lastSyncError
                 : connected

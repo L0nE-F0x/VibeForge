@@ -57,6 +57,22 @@ describe("workspaces", () => {
     ctx.svc.close();
   });
 
+  it("says when another workspace is the last one opened, so Home's Resume names it, and not when it is the same", async () => {
+    const ctx = setup();
+    ctx.svc.addWorkspace(ctx.place);
+    const [first] = ctx.svc.addWorkspace(tempDir()).workspaces;
+    await new Promise((resolve) => setImmediate(resolve));
+    const heard: string[] = [];
+    ctx.svc.onChange((topics) => heard.push(...topics));
+    ctx.svc.selectWorkspace(first.id);
+    await until(() => heard.includes("workspaces"));
+    heard.length = 0;
+    ctx.svc.selectWorkspace(first.id);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(heard).toEqual([]);
+    ctx.svc.close();
+  });
+
   it("stops its Code terminals and forgets its layout when a workspace is removed", async () => {
     const ctx = setup();
     const workspace = ctx.svc.addWorkspace(ctx.place).workspaces[0];
