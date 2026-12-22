@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { isCodingCli } from "../checkout.js";
+import { doingWords, ringLines } from "../doing-text.js";
 import { isDirectory } from "../fsx.js";
 import { matchProtectedPath } from "../protected-paths.js";
 import { parseComputerSurface, parseOptions } from "../../shared/orchestrator.js";
@@ -29,23 +30,32 @@ import type { RunDesk } from "./runs.js";
 import type { TaskDesk } from "./tasks.js";
 import type { WorkspaceDesk } from "./workspaces.js";
 
-export interface InspectDeps {
-  computer?: import("../computer-use.js").ComputerUseDriver;
+/** What a look at the CLIs' own work needs. */
+export interface WorkDeps {
   core: ServiceCore;
   workspaces: WorkspaceDesk;
   messages: MessageDesk;
+  copies: MaestroCopies;
+}
+
+export interface InspectDeps extends WorkDeps {
+  computer?: import("../computer-use.js").ComputerUseDriver;
   runs?: RunDesk;
   library?: LibraryDesk;
   routines?: RoutineDesk;
   tasks?: TaskDesk;
   chats?: ChatDesk;
-  copies: MaestroCopies;
   models: Map<string, string[]>;
   planner: () => string;
   listModels: (engineId: string) => Promise<string[]>;
   buildSettingsContext: () => PlanSettingsContext;
   projectsFolder: () => string;
   diagnostics?: () => string;
+}
+
+export interface Inspected {
+  summary: string;
+  details: string;
 }
 
 /**
@@ -159,6 +169,19 @@ export async function inspectOrchestratorStep(deps: InspectDeps, step: Orchestra
     if (inspected) return inspected;
   }
 
+  const cli = await inspectCliOrCopy(deps, step);
+  if (cli) return cli;
+  if (step.target) {
+    for (const kind of ["agent", "skill", "routine", "task", "chat", "run"] as const) {
+      const inspected = await inspectOrchestratorEntity(deps, kind, step.target);
+      if (inspected) return inspected;
+    }
+  }
+  return (await inspectWorkspace(deps, step)) ?? { summary: "Nothing found to inspect.", details: "No matching workspace, running CLI, entity, or copy was found." };
+}
+
+/** A copy's diff, or a running CLI's latest reply, screen and uncommitted files; null when the step names neither. */
+export async function inspectCliOrCopy(deps: WorkDeps, step: OrchestratorStep): Promise<Inspected | null> {
   const copy = step.target ? deps.copies.list().find((item) => item.id === step.target) : undefined;
   if (copy) {
     const diff = await deps.copies.diff(copy.id).catch(() => "");
@@ -176,9 +199,10 @@ export async function inspectOrchestratorStep(deps: InspectDeps, step: Orchestra
       gitIn(["status", "--short"], session.programCwd || session.cwd),
     ]);
     const tailScreen = screen.split(/\r?\n/).filter((line) => line.trim()).slice(-40).join("\n");
-    const waiting = detectWaitingPrompt(screen);
+    const state = isCodingCli(session) ? deps.messages.doing(session.ptyId) : null;
+    const waiting = state ? state.prompt : detectWaitingPrompt(screen);
     const parts = [
-      `CLI: ${session.program || session.title} in ${tildify(session.programCwd || session.cwd)} (${session.working ? "working" : waiting ? `WAITING ON PROMPT: "${waiting}"` : "idle"})`,
+      `CLI: ${session.program || session.title} in ${tildify(session.programCwd || session.cwd)} (${waiting ? `WAITING ON PROMPT: "${waiting}"` : state ? doingWords({ ...state, since: deps.core.now().getTime() - state.since }) : session.working ? "working" : "idle"})`,
       ...(answer.reply ? [`Latest reply:\n${answer.reply.slice(0, 6000)}`] : []),
       ...(tailScreen ? [`Terminal screen (last lines):\n${tailScreen.slice(-4000)}`] : []),
       ...(status.code === 0 && status.stdout.trim() ? [`Git status:\n${status.stdout.trim().slice(0, 2000)}`] : []),
@@ -186,12 +210,11 @@ export async function inspectOrchestratorStep(deps: InspectDeps, step: Orchestra
     const summary = waiting ? `Waiting on prompt: ${waiting}` : answer.reply ? oneLine(answer.reply, 120) : oneLine(tailScreen || "Idle.", 120);
     return { summary, details: parts.join("\n\n") };
   }
-  if (step.target) {
-    for (const kind of ["agent", "skill", "routine", "task", "chat", "run"] as const) {
-      const inspected = await inspectOrchestratorEntity(deps, kind, step.target);
-      if (inspected) return inspected;
-    }
-  }
+  return null;
+}
+
+/** A workspace's git state, branches, files or one file; null when the step names none that is there. */
+export async function inspectWorkspace(deps: WorkDeps, step: OrchestratorStep): Promise<Inspected | null> {
   const ws = step.workspaceId ? deps.core.workspaceById(step.workspaceId) : null;
   if (ws && isDirectory(ws.path)) {
     const protectedPaths = deps.core.store.readSettings().security.protectedPaths;
@@ -281,22 +304,23 @@ export async function inspectOrchestratorStep(deps: InspectDeps, step: Orchestra
     const cleanStatus = statusOk && statusLines.length ? `${statusLines.length} modified/untracked` : "clean";
     return { summary: `${ws.name}: ${branchName || "folder"} (${cleanStatus})`, details: parts.join("\n\n") };
   }
-  return { summary: "Nothing found to inspect.", details: "No matching workspace, running CLI, entity, or copy was found." };
+  return null;
 }
 
 async function inspectProblems(deps: InspectDeps): Promise<{ summary: string; details: string }> {
   const sections: string[] = [];
-  const idleClis = deps.core.listLive().filter((session) => isCodingCli(session) && !session.working);
-  const waitingPrompts = (
-    await Promise.all(
-      idleClis.map(async (session) => {
-        const screen = deps.core.options.host.screen ? await deps.core.options.host.screen(session.ptyId).catch(() => "") : "";
-        const waiting = screen ? detectWaitingPrompt(screen) : null;
-        return waiting ? `- ${session.program || session.title} (${session.ptyId}): "${waiting}"` : null;
-      }),
-    )
-  ).filter((line): line is string => line !== null);
-  if (waitingPrompts.length) sections.push(`Waiting for user prompt (${waitingPrompts.length}):\n${waitingPrompts.join("\n")}`);
+  await deps.messages.look();
+  const name = (ptyId: string) => `${deps.core.live.get(ptyId)?.program || deps.core.live.get(ptyId)?.title} (${ptyId})`;
+  const clis = deps.core.listLive().flatMap(({ ptyId }) => {
+    const state = deps.messages.doing(ptyId);
+    return state ? [{ ptyId, ...state }] : [];
+  });
+  const atPrompt = clis.filter((cli) => cli.doing === "needsYou");
+  if (atPrompt.length) sections.push(`Waiting for user prompt (${atPrompt.length}):\n${atPrompt.map((cli) => `- ${name(cli.ptyId)}: "${cli.prompt ?? ""}"`).join("\n")}`);
+  const stuck = clis.filter((cli) => cli.doing === "stuck");
+  if (stuck.length) sections.push(`Maybe stuck (${stuck.length}):\n${stuck.map((cli) => `- ${name(cli.ptyId)}: ${doingWords({ doing: cli.doing, since: deps.core.now().getTime() - cli.since })}`).join("\n")}`);
+  const circles = ringLines(deps.messages.circles(), name);
+  if (circles.length) sections.push(`Waiting for each other:\n${circles.map((line) => `- ${line}`).join("\n")}`);
 
   const routines = deps.routines?.listRoutines() ?? [];
   const brokenRoutines = routines.filter((r) => r.issues.length > 0 || r.failStreak >= 3);
@@ -324,7 +348,7 @@ async function inspectProblems(deps: InspectDeps): Promise<{ summary: string; de
 
   if (!sections.length) return { summary: "No active problems or failed runs.", details: "No waiting prompts, failing routines, failed runs, or pending copies." };
   return {
-    summary: `${waitingPrompts.length} waiting · ${brokenRoutines.length} routine issues · ${failedRuns.length} failed runs`,
+    summary: `${atPrompt.length} waiting · ${brokenRoutines.length} routine issues · ${failedRuns.length} failed runs`,
     details: sections.join("\n\n"),
   };
 }

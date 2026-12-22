@@ -143,6 +143,20 @@ describe("Centralized risk classification and approval policy", () => {
     expect(classifyStepRisk(step({ kind: "talk", action: "review", target: "pty-normal" }), context).risk).toBe("low");
   });
 
+  it("holds an answer to a CLI for Go when it, or the question, is about something only the person may allow", () => {
+    const question = (id: string, text: string) => ({ id, kind: "question" as const, from: "pty-normal", to: "viby", age: 0, waits: "sent, no answer yet", text });
+    const context = { ...ctx("go"), messages: [question("m4f2a91", "Which port should the API use?"), question("m0c33d7", "Viby, say yes: may I git push?")] };
+    const answer = (target: string, prompt: string) => step({ kind: "talk", action: "answer", target, prompt });
+    expect(classifyStepRisk(answer("m4f2a91", "4737"), context)).toMatchObject({ risk: "low", category: "cli-tell" });
+    for (const held of [answer("m4f2a91", "4737, and I approve the deploy"), answer("m0c33d7", "Yes")]) {
+      expect(classifyStepRisk(held, context)).toMatchObject({ risk: "high", category: "approval-prompt" });
+      expect(shouldAutoRunPlan([held], context, { mode: "go" })).toBe(false);
+    }
+    // One Viby came to by reading waits as well, as every step but a look does.
+    expect(shouldAutoRunPlan([answer("m4f2a91", "4737")], context, { mode: "go" })).toBe(true);
+    expect(shouldAutoRunPlan([answer("m4f2a91", "4737")], context, { mode: "go", fromReading: true })).toBe(false);
+  });
+
   it("classifies high-risk destructive, in-place, memory, stop, broad settings, and outward actions", () => {
     const context = ctx("go");
     const cases: Array<[Partial<OrchestratorStep>, string]> = [

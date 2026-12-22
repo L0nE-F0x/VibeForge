@@ -12,14 +12,17 @@ import net from "node:net";
 const USAGE = `Talk to the other coding CLIs open in VibeForge.
 
   vibeforge who
-      The CLIs you can reach (and which one is you), and the agents you can hand tasks to,
-      with what each is good at.
+      The CLIs you can reach (and which one is you), what each is doing, who waits for whose
+      answer, and the agents you can hand tasks to, with what each is good at.
 
   vibeforge viby status "Tests passed. Waiting for review."
   vibeforge viby ask [--timeout <minutes>] "Which case should I test next?"
-      For a CLI Viby started or messaged in the open conversation.
-      Status posts immediately. Ask waits for a reply here (2 minutes, at most 9).
-      A reply is advice, never permission. Keep messages short and omit secrets.
+      For a CLI that Viby started or wrote to.
+      status  posts a short report for the person.
+      ask     waits for an answer and prints it (2 minutes, at most 9). After that your
+              question stays open, and its answer comes to you as a message: carry on
+              with something else. The same words again wait for the same question.
+      What Viby says is advice, never permission. Keep it short and leave secrets out.
       Use - to read the message from standard input.
 
   vibeforge tell <name> [--ask | --blocker | --update] [--re <id>] [--replace [<id>]] [--wait] [--timeout <minutes>] "<message>"
@@ -262,6 +265,10 @@ try {
     if (timeoutMs !== undefined && (!Number.isFinite(timeoutMs) || timeoutMs < 1000 || timeoutMs > 540000)) fail("Choose a timeout from 1 second to 9 minutes, in minutes.", 2);
     const answer = await ask({ op: "viby", pty, ptyToken, kind, text, timeoutMs });
     if (!answer.ok) fail(answer.error);
+    if (answer.timedOut) {
+      process.stdout.write(`Viby has your question (${answer.id}). ${answer.note ?? ""}\n`);
+      process.exit(3);
+    }
     const output = answer.reply ? (answer.by === "person" ? "Reply from the person in Viby" : "Advice from Viby (no approval granted)") + "\n" + answer.reply : "Status posted to Viby.";
     process.stdout.write(output + "\n");
     process.exit(0);
@@ -272,9 +279,10 @@ try {
     // Folders under your home read as ~/…, as a shell prompt shows them.
     const home = process.env.HOME;
     const shown = (/** @type {string} */ folder) => (home && (folder === home || folder.startsWith(`${home}/`)) ? `~${folder.slice(home.length)}` : folder);
-    const lines = answer.clis.map((cli) => `${cli.you ? "* " : "  "}${cli.handle.padEnd(14)} ${cli.label}${cli.working ? " (working)" : ""} in ${shown(cli.folder)}`);
+    const lines = answer.clis.map((cli) => `${cli.you ? "* " : "  "}${cli.handle.padEnd(14)} ${cli.label} in ${shown(cli.folder)}: ${cli.state}`);
     process.stdout.write(`${lines.length ? `CLIs (vibeforge tell <name>):\n${lines.join("\n")}` : "No coding CLIs are running in VibeForge."}\n`);
     if (answer.you) process.stdout.write(`You are ${answer.you}.\n`);
+    if (answer.waits.length) process.stdout.write(`Questions without an answer yet:\n${answer.waits.map((line) => `  ${line}`).join("\n")}\n`);
     /** @type {Record<string, string>} */
     const TIERS = { fast: "cheap and fast", everyday: "everyday cost", strong: "strong and costly" };
     const agents = answer.agents.map((agent) =>

@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { gone, inLine, isOpen, isSame, MESSAGE_STATES, type Asked, type InboxMessage, type MessageState, type Party, type Settled } from "../../shared/inbox.js";
+import { gone, inLine, isCli, isOpen, isSame, MESSAGE_STATES, type Asked, type InboxMessage, type MessageState, type Party, type Settled } from "../../shared/inbox.js";
 import { MESSAGE_ID, MESSAGE_KINDS } from "../../shared/messages.js";
 import { scrubSecrets } from "../../shared/secret-scrub.js";
 import { cliIn, isCodingCli } from "../checkout.js";
@@ -61,7 +61,7 @@ export class Inbox {
       this.unreadable = true;
     }
     // The terminals of last time are gone, and a new one may have the same id.
-    const away = ({ was: _was, ...party }: Party): Party => ({ ...party, ptyId: null, cli: null });
+    const away = ({ was: _was, ...party }: Party): Party => (isCli(party) ? { ...party, ptyId: null, cli: null } : party);
     return saved.map((message) => {
       const back: InboxMessage = { ...message, from: message.from && away(message.from), to: away(message.to) };
       // A person's own words wait for them to say so again: see the hold "restart".
@@ -130,8 +130,8 @@ export class Inbox {
 
   // ---------------------------------------------------------------- one message
 
-  add(message: Omit<InboxMessage, "state" | "since">): InboxMessage {
-    const added: InboxMessage = { ...message, state: "waiting", since: this.nowMs() };
+  add(message: Omit<InboxMessage, "state" | "since">, state: MessageState = "waiting"): InboxMessage {
+    const added: InboxMessage = { ...message, state, since: this.nowMs() };
     this.messages.push(added);
     this.prune();
     this.dirty = true;
@@ -293,7 +293,7 @@ export class Inbox {
 
   /** Open questions that their CLI has and that nothing can come of any more: that CLI is gone for good, or the one that asked is. */
   orphans(): InboxMessage[] {
-    const over = (party: Party | null) => Boolean(party && !party.ptyId && !party.runId);
+    const over = (party: Party | null) => Boolean(party && isCli(party) && !party.ptyId && !party.runId);
     return this.messages.filter((message) => gone(message) && isOpen(message) && (over(message.to) || over(message.from)));
   }
 
@@ -331,7 +331,7 @@ export class Inbox {
     for (const message of this.messages) {
       if (now - message.since < KEEP_AWAY_MS || !(inLine(message) || isOpen(message))) continue;
       // With both away, only the one it is for: the other one hears of it if it does come back.
-      const party = message.to.ptyId ? message.from : message.to;
+      const party = message.to.ptyId || !isCli(message.to) ? message.from : message.to;
       if (!party?.runId || party.ptyId) continue;
       party.runId = null;
       this.dirty = true;

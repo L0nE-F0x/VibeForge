@@ -1,3 +1,5 @@
+import { memoryLineFlags } from "./memory.js";
+
 // Messages between the coding CLIs in VibeForge, and to and from Viby: the kinds there are, when
 // each goes in, its id, and how old it is in words. Pure, so the service, the window and the phone
 // say the same about one.
@@ -63,6 +65,14 @@ export function asksSomething(text: string): boolean {
     .filter(Boolean);
   const over = lines.findLast((line) => !LISTED.test(line)) ?? "";
   return [...lines.slice(-6), over].some((line) => ASKS.test(line));
+}
+
+/**
+ * Whether words touch what only a person may allow: approving, deploying, pushing, a command or a
+ * link. Viby doesn't send an answer like that, or one to a question like that, without them.
+ */
+export function needsPerson(text: string): boolean {
+  return memoryLineFlags(text).length > 0 || /\b(?:approv(?:al|e|ed)|permission|deploy|publish|sudo|git push)\b/i.test(text);
 }
 
 /** How long ago, in the words a message carries: "just now", "4 minutes", "2 hours", "3 days". */

@@ -36,6 +36,7 @@ const ISSUE_KEYS = {
   schedule: "orch.issue.schedule",
   name: "orch.issue.name",
   reminder: "orch.issue.reminder",
+  message: "orch.issue.message",
 };
 /** The word for each kind of step that isn't a start (which shows its CLI and workspace instead). @type {Record<string, string>} */
 const KIND_KEYS = { tell: "orch.tell", stop: "orch.close", show: "orch.show", read: "orch.read", apply: "orch.applyStep", discard: "orch.discard" };
@@ -458,7 +459,7 @@ function promptField(turn, step, value) {
 }
 
 /** @param {HTMLTextAreaElement} box */
-function sizePrompt(box) {
+export function sizePrompt(box) {
   box.style.height = "0px";
   box.style.height = `${Math.min(240, Math.max(44, box.scrollHeight + 2))}px`;
 }

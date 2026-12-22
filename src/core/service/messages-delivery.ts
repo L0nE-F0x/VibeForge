@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { backgroundWork, boxHolds, heldOnScreen, isCompacting, MID_TURN, pastedRows, readInputBox, timesShown, viewOpen, waitsForTurnEnd, wordsBefore, type InputBox, type MidTurn } from "../../shared/input-box.js";
-import type { Asked, Hold, InboxMessage, Party } from "../../shared/inbox.js";
+import { isCli, isViby, type Asked, type Hold, type InboxMessage, type Party } from "../../shared/inbox.js";
 import { launchKind, type LaunchKind } from "../../shared/launch-options.js";
 import { timingOf, wantsAnswer, type MessageKind, type MessageTiming } from "../../shared/messages.js";
 import { asksPerson, choicesOpen } from "../../shared/orchestrator-intel.js";
@@ -70,8 +70,10 @@ export interface Follow {
   dropped: (why: string, how: Dropped) => void;
 }
 
-/** How a message came to leave the line without going in: its CLI closed, a person pressed Stop, took it back or turned such messages off, its sender took it back, or that one closed before it had an answer. */
-export type Dropped = "gone" | "stopped" | "off" | "person" | "sender" | "unasked";
+/** How a message came to leave the line without going in: its CLI closed, a person pressed Stop, took it back or turned such messages off, its sender or Viby took it back, or that one closed before it had an answer. */
+export type Dropped = "gone" | "stopped" | "off" | "person" | "sender" | "viby" | "unasked";
+/** Those who can take a waiting message back. */
+export type TakenBackBy = Extract<Dropped, "person" | "sender" | "viby">;
 
 /** A message to put in line (see Delivery.queue). */
 export interface Outgoing extends Follow {
@@ -97,6 +99,8 @@ export interface Outgoing extends Follow {
   endOfTurn?: boolean;
   fromScreen?: boolean;
   onlyNews?: boolean;
+  /** What VibeForge says under it (InboxMessage.foot). */
+  foot?: string;
   /** Counted against the two CLIs' limit (a person's words and review steps aren't). */
   counts: boolean;
 }
@@ -160,6 +164,7 @@ const WHY: Record<Dropped, string> = {
   off: "Messages between CLIs were turned off.",
   person: "A person took your message back before it went in.",
   sender: "You took this message back.",
+  viby: "Viby took your message back before it went in.",
   unasked: "The CLI that asked has closed.",
 };
 
@@ -246,6 +251,11 @@ export class Delivery {
     this.shown.set(ptyId, [...(this.shown.get(ptyId) ?? []), text].slice(-SHOWN));
   }
 
+  /** This terminal's screen from below the last message on it: the words of a message can read like a prompt. */
+  belowMessages(ptyId: string, screen: string): string {
+    return belowMessages(screen, this.shown.get(ptyId) ?? []);
+  }
+
   /** Whether words a person sent through Viby still wait to go into this terminal. */
   personWaits(ptyId: string): boolean {
     return this.onTheWay().some(({ message }) => message.person && message.to.ptyId === ptyId);
@@ -261,6 +271,25 @@ export class Delivery {
   /** The paste this message is part of, while its key hasn't been pressed yet. */
   private typingOf(id: string): Typing | undefined {
     return [...this.typing.values()].find((item) => item.entries.some(({ message }) => message.id === id));
+  }
+
+  /** Whether the command that sent this, which hasn't gone in yet, waits for its answer. */
+  holds(id: string): boolean {
+    return this.onTheWay().some(({ message, follow }) => message.id === id && Boolean(follow.waiter && !follow.waiter.over && !follow.waiter.gone?.aborted));
+  }
+
+  /**
+   * Somebody else answered this question: it needn't go in any more, or be waited for. True when
+   * the command that asked waits, and prints the answer.
+   */
+  answered(id: string, reply: string): boolean {
+    const entry = this.line.find(({ message }) => message.id === id);
+    if (!entry) return this.answers.answeredElsewhere(id, reply);
+    const waits = this.holds(id);
+    this.takeOut(entry);
+    this.inbox.move(entry.message, "withdrawn");
+    if (waits) entry.follow.waiter!.done({ reply, fromScreen: false });
+    return waits;
   }
 
   /** The terminals `ptyId` has traded messages with since a person stepped in, and how many. */
@@ -382,7 +411,7 @@ export class Delivery {
   }
 
   private note(item: Omit<Outgoing, keyof Follow>, id: string): InboxMessage {
-    const { kind, from, to, text, savedAt, whole, made, person, re, also, settles, instead, endOfTurn, fromScreen, onlyNews, counts } = item;
+    const { kind, from, to, text, savedAt, whole, made, person, re, also, settles, instead, endOfTurn, fromScreen, onlyNews, foot, counts } = item;
     return this.inbox.add({
       id,
       kind,
@@ -402,6 +431,7 @@ export class Delivery {
       ...(endOfTurn ? { endOfTurn } : {}),
       ...(fromScreen ? { fromScreen } : {}),
       ...(onlyNews ? { onlyNews } : {}),
+      ...(foot ? { foot } : {}),
     });
   }
 
@@ -433,13 +463,13 @@ export class Delivery {
     return words;
   }
 
-  /** Takes a message that still waits out of line: its sender or a person changed their mind, or `by` goes instead. False when it has gone in already. */
-  takeBack(id: string, how: "withdrawn" | "replaced", by: string | null = null, person = false): boolean {
+  /** Takes a message that still waits out of line: whoever that was changed their mind, or `by` goes instead. False when it has gone in already. */
+  takeBack(id: string, how: "withdrawn" | "replaced", by: string | null = null, who: TakenBackBy = "sender"): boolean {
     const entry = this.line.find(({ message }) => message.id === id);
     if (!entry) return false;
     this.takeOut(entry);
-    this.inbox.move(entry.message, how, by ?? (person ? WHY.person : undefined));
-    entry.follow.dropped(by ? replacedBy(by) : WHY[person ? "person" : "sender"], person ? "person" : "sender");
+    this.inbox.move(entry.message, how, by ?? (who === "sender" ? undefined : WHY[who]));
+    entry.follow.dropped(by ? replacedBy(by) : WHY[who], who);
     this.core.emit("live");
     return true;
   }
@@ -454,13 +484,26 @@ export class Delivery {
   sendNow(id: string): boolean {
     const entry = this.line.find(({ message }) => message.id === id);
     if (!entry) return false;
-    const key = pairOf(entry.message);
-    if (this.needsIntroduction(entry.message)) this.introduced.add(key);
+    if (this.needsIntroduction(entry.message)) this.introduced.add(pairOf(entry.message));
     this.inbox.sendNow(entry.message);
+    this.startOver(entry.message);
+    return true;
+  }
+
+  /** The two of this message may go on past their limit, by Viby's word on a watch. False when no limit holds it: a first message between two workspaces is always a person's to send. */
+  goOn(id: string): boolean {
+    const entry = this.line.find(({ message }) => message.id === id);
+    if (!entry || this.needsPerson(entry) !== "limit") return false;
+    this.startOver(entry.message);
+    return true;
+  }
+
+  /** The count of the two CLIs of this message begins again. */
+  private startOver(of: InboxMessage): void {
+    const key = pairOf(of);
     for (const { message } of this.line) if (pairOf(message) === key) this.inbox.limit(message, 0);
     this.counts.delete(key);
     this.core.emit("live");
-    return true;
   }
 
   private waitingAt(ptyId: string): Entry[] {
@@ -511,8 +554,9 @@ export class Delivery {
     this.answers.letGo(ptyId, by);
   }
 
+  /** Viby writes when something is to be done differently, or to go on: a busy CLI gets that at its next step, like a person's words. */
   private timing({ message }: Entry): MessageTiming {
-    return message.now || message.person ? "next" : timingOf(message.kind);
+    return message.now || message.person || isViby(message.from) ? "next" : timingOf(message.kind);
   }
 
   /** Why a person has to let this message go, if one does. `more`: messages between the same two that go in with it. */
@@ -571,11 +615,20 @@ export class Delivery {
     await Promise.all([...terminals].map((ptyId) => this.serve(ptyId, now)));
   }
 
-  /** Why a message can't go any more: its CLI is gone, or the terminal runs another one (back at its shell and into a new one), a Stop, a question nobody has any more, or no messages between CLIs at all. One whose CLI is away may still go. */
-  private over({ kind, from, to, person, whole }: InboxMessage): Dropped | null {
+  /** Whether it may still go in as far as Settings are concerned. What Viby or the person answers isn't a message between CLIs, nor is what became of a question to Viby. */
+  private allowed({ kind, from, person, whole, re }: InboxMessage): boolean {
+    if (person || whole) return true;
     const { agentTalk, security } = this.core.store.readSettings();
-    if (!person && !whole && (!agentTalk.on || security.controlSocketPolicy !== "full")) return "off";
-    if (wantsAnswer(kind) && from && !from.ptyId && !from.runId) return "unasked";
+    if (security.controlSocketPolicy !== "full") return false;
+    if (agentTalk.on || (from && !isCli(from))) return true;
+    return kind === "notice" && isViby(this.inbox.get(re?.id)?.to ?? null);
+  }
+
+  /** Why a message can't go any more: its CLI is gone, or the terminal runs another one (back at its shell and into a new one), a Stop, a question nobody has any more, or no messages between CLIs at all. One whose CLI is away may still go. */
+  private over(message: InboxMessage): Dropped | null {
+    const { kind, from, to } = message;
+    if (!this.allowed(message)) return "off";
+    if (wantsAnswer(kind) && from && isCli(from) && !from.ptyId && !from.runId) return "unasked";
     if (!to.ptyId) return to.runId ? null : "gone";
     const session = this.core.live.get(to.ptyId);
     if (!session || !isCodingCli(session) || (to.cli !== null && cliIn(session) !== to.cli)) return "gone";
@@ -732,7 +785,7 @@ export class Delivery {
     if (busy) return { hold: "busy" };
     if (this.personTyping(ptyId)) return { hold: "typing" };
     const screen = (await host.screen?.(ptyId).catch(() => "")) ?? "";
-    const end = belowMessages(screen, this.shown.get(ptyId) ?? []);
+    const end = this.belowMessages(ptyId, screen);
     const asks = asksPerson(end);
     if (asks && choicesOpen(end)) return { hold: "prompt" };
     if (this.unsentThere(session, screen)) return { hold: "typing" };
@@ -786,6 +839,7 @@ export class Delivery {
       endOfTurn: message.endOfTurn,
       fromScreen: message.fromScreen,
       onlyNews: message.onlyNews,
+      foot: message.foot,
       age: this.nowMs() - message.at,
     };
   }

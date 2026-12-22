@@ -12,10 +12,12 @@ import {
   normalizeRoutineStepAction,
   normalizeRunAction,
   normalizeSkillAction,
+  normalizeTalkAction,
   normalizeTaskStepAction,
   parseOptions,
 } from "./orchestrator-actions.js";
 import { openingCommand } from "./launch-options.js";
+import { needsPerson } from "./messages.js";
 import { answersWithoutGo, isLoopbackUrl, isSafeShellCommand, keySequenceFor, parseWorkbenchAction } from "./orchestrator-intel.js";
 import { resolveSettingsStep } from "./orchestrator-settings.js";
 import { controlSocketLoosened, TIGHT_WHEN_ON } from "./step-up.js";
@@ -701,6 +703,17 @@ export function classifyStepRisk(step: OrchestratorStep, context: PlanContext | 
       return { risk: "high", category: "approval-prompt", reason: "CLI is waiting on an approval prompt" };
     }
     return { risk: "low", category: "cli-tell", reason: "Messages a running CLI at its normal prompt" };
+  }
+  // It goes out as the person's word, to a question whose text a CLI wrote.
+  if (step.kind === "talk" && normalizeTalkAction(step.action) === "answer") {
+    const question = context?.messages?.find((item) => item.id === step.target);
+    if (needsPerson(step.prompt) || needsPerson(question?.text ?? "")) {
+      return { risk: "high", category: "approval-prompt", reason: "Answers a CLI about something only the person may allow" };
+    }
+    return { risk: "low", category: "cli-tell", reason: "Answers a question a CLI has open" };
+  }
+  if (step.kind === "talk" && normalizeTalkAction(step.action) === "go-on") {
+    return { risk: "high", category: "outward-or-privilege", reason: "Lets a message between CLIs through that waits for the person" };
   }
   if (step.kind === "key") {
     const action = keySequenceFor(step.prompt);

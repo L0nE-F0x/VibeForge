@@ -16,7 +16,7 @@
 import { refresh } from "./js/api.js";
 import { listenForInstall, offerInstall } from "./js/install.js";
 import { pairFromLink } from "./js/home.js";
-import { followLink, listenHistory, show, updateBadges } from "./js/pages.js";
+import { followLink, listenHistory, setView, show, updateBadges } from "./js/pages.js";
 import { hydrateRambles, maybeAutoSyncRambles, onRambleCountChange } from "./js/rambles.js";
 import { openSession } from "./js/session.js";
 import { state, TEXT_KEY } from "./js/state.js";
@@ -44,8 +44,9 @@ function followKeyboard() {
   root.style.setProperty("--keyboard", `${keyboard}px`);
   const opened = keyboard > 60;
   root.classList.toggle("keyboard", opened);
-  if (opened !== keyboardWasOpen) {
+  if (opened !== keyboardWasOpen || window.innerHeight !== pageHeight) {
     keyboardWasOpen = opened;
+    pageHeight = window.innerHeight;
     const focused = document.activeElement;
     if (focused instanceof HTMLTextAreaElement || focused instanceof HTMLInputElement || focused instanceof HTMLSelectElement) {
       focused.scrollIntoView({ block: "nearest" });
@@ -54,6 +55,7 @@ function followKeyboard() {
 }
 
 let keyboardWasOpen = false;
+let pageHeight = 0;
 
 let frame = 0;
 const trackKeyboard = () => {
@@ -70,7 +72,8 @@ followKeyboard();
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.addEventListener("message", (event) => {
     if (event.data?.type !== "open" || !state.token) return;
-    openSession({ ptyId: event.data.ptyId || "", runId: event.data.runId || "" });
+    if (event.data.view === "maestro") setView("maestro");
+    else openSession({ ptyId: event.data.ptyId || "", runId: event.data.runId || "" });
   });
   void navigator.serviceWorker.register("/sw.js");
 }

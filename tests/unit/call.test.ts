@@ -261,6 +261,7 @@ describe("what Viby says in a call", () => {
     finished: (who: { engine: string; workspace: string }) => `${who.engine} in ${who.workspace} finished its turn.`,
     ended: (who: { engine: string; workspace: string }) => `${who.engine} in ${who.workspace} closed.`,
     says: (reply: string) => `It says: ${reply}`,
+    background: (count: number) => `${count} commands still run`,
     changes: (summary: string) => summary,
     more: "There is more.",
     fromScreen: "Its terminal is on screen.",
@@ -277,6 +278,7 @@ describe("what Viby says in a call", () => {
     expect(spokenWord({ kind: "note", note: { ...note, workspace: "api · fix-tray", changes: "2 commits · 3 files changed", reply: "All 12 tests pass." } }, wordLines)).toBe(
       "Claude Code in api, fix-tray finished its turn. 2 commits, 3 files changed. It says: All 12 tests pass.",
     );
+    expect(spokenWord({ kind: "note", note: { ...note, background: 2, changes: "1 file changed" } }, wordLines)).toBe("Claude Code in api finished its turn. 2 commands still run. 1 file changed.");
     expect(spokenWord({ kind: "note", note: { ...note, kind: "ended" } }, wordLines)).toBe("Claude Code in api closed.");
   });
 
@@ -415,12 +417,14 @@ function call(opts: {
     "call.opened": "Opened {name}.",
     "orch.note.finished": "{engine} in {workspace} finished its turn.",
     "orch.note.ended": "{engine} in {workspace} closed.",
+    "doing.background": "{count} command still runs",
     "call.itSays": "It says: {reply}",
     "call.readMore": "There is more.",
     "call.readScreen": "Its terminal is on screen.",
   };
   const words = {
     say: (key: string, vars: Record<string, string> = {}) => (lines[key] ?? key).replace(/\{(\w+)\}/g, (_all, name: string) => vars[name] ?? ""),
+    count: (base: string, count: number): string => words.say(base, { count: `${count}` }),
     coreText: (text: string) => text,
   };
   const instance = new Call({
@@ -596,11 +600,11 @@ describe("a call with Viby", () => {
   it("speaks up by itself when a CLI ends its turn, once nobody is talking", async () => {
     const desk = call({ hears: ["what's running?"] });
     desk.instance.start();
-    const done: VibyWord = { kind: "note", note: { ...note, reply: "All 12 tests pass." } };
+    const done: VibyWord = { kind: "note", note: { ...note, background: 1, reply: "All 12 tests pass." } };
     // Quiet: said at once, with the microphone not listened to meanwhile.
     desk.word(done);
     await until(() => desk.spoken.length === 1 && desk.deaf.at(-1) === false);
-    expect(desk.spoken).toEqual(["Claude Code in api finished its turn. It says: All 12 tests pass."]);
+    expect(desk.spoken).toEqual(["Claude Code in api finished its turn. 1 command still runs. It says: All 12 tests pass."]);
     expect(desk.deaf).toEqual([true, false]);
     expect(desk.states.map((state) => state.phase)).toContain("speaking");
     // The person is mid-sentence: it waits, and comes after the answer to what they said.

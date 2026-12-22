@@ -3,7 +3,7 @@ import os from "node:os";
 import type { PhoneLine } from "./phone-call.js";
 import type { PhoneScreen } from "./phone-screen.js";
 import { PHONE_KEYS, sameMenu, screenMenu, type PhoneKeyName } from "../src/core/companion-keys.js";
-import { buildDesk, COMPANION_RECENT_MS, deviceFor, deviceKeyHash, isCodingSession, newDeviceKey, shellForegroundEngine, tailText, type DeskPayload, type DeskRun } from "../src/core/companion.js";
+import { buildDesk, COMPANION_RECENT_MS, deviceFor, deviceKeyHash, isCodingSession, newDeviceKey, phoneDoing, shellForegroundEngine, tailText, type DeskPayload, type DeskRun } from "../src/core/companion.js";
 import { CompanionHttpError, startCompanionHttp, type CompanionActions, type CompanionHttp, type LaunchResult, type OrchestratorActions, type SessionPayload } from "../src/core/companion-http.js";
 import { buildPhoneOrchestrator, orchestratorDictationWords } from "../src/core/companion-orchestrator.js";
 import { mayTryLocal } from "../src/shared/orchestrator-reflex.js";
@@ -17,6 +17,7 @@ import type { PlanSummary } from "../src/core/plans.js";
 import type { LiveSession, RunMeta } from "../src/core/types.js";
 import type { CompanionStatus, Dictation } from "../src/shared/api.js";
 import { KEYRING_TOKEN_SENTINEL, type AuditEvent } from "../src/shared/security.js";
+import { getsOn } from "../src/shared/waits.js";
 import type { PtySupervisor } from "./supervisor.js";
 
 /** A phone has no pane to measure, so a launched agent gets a modest terminal. */
@@ -425,6 +426,16 @@ export function orchestratorFor(wire: Pick<CompanionWire, "service" | "canHear" 
     writeMemory: (text) => service.orchestratorWriteMemory(text),
     react: (turnId, reaction) => service.orchestrator.react(turnId, reaction),
     reminder: (id, answer) => void (answer === "done" ? service.orchestrator.reminders.done(id) : service.orchestrator.reminders.snooze(id, new Date(Date.now() + answer * 60_000))),
+    answer: async (id, text) => {
+      const { crew } = service.orchestrator;
+      if (await crew.respond(id, "send", text)) return;
+      // Still open: it was the words that were refused.
+      const open = service.orchestratorCallState().turns.some((turn) => turn.note?.question === id && crew.holds(turn));
+      throw open ? new CompanionHttpError("phone.error.answerRefused", 400) : new Error("That question isn't open any more.");
+    },
+    dismiss: async (id) => {
+      if (!(await service.orchestrator.crew.respond(id, "dismiss"))) throw new Error("That question isn't open any more.");
+    },
     settings: (patch) => {
       const current = service.getSettings().orchestrator;
       if (patch.mode === "never" && current.mode !== "never" && wire.isStepUpActive?.()) {
@@ -452,8 +463,18 @@ export function orchestratorFor(wire: Pick<CompanionWire, "service" | "canHear" 
 /** The live session behind `ptyId`, while a coding CLI holds it. A bare shell is never typed into from the phone. */
 function codingSession(service: TeamService, ptyId: string | null | undefined): LiveSession | undefined {
   if (!ptyId) return undefined;
-  const live = service.listLive().find((session) => session.ptyId === ptyId);
+  const live = service.liveForView().find((session) => session.ptyId === ptyId);
   return live && isCodingSession(live) ? live : undefined;
+}
+
+/** The questions CLIs asked Viby that wait for the person. One it is answering by itself doesn't. */
+function questionsOf(service: TeamService): NonNullable<DeskPayload["questions"]> {
+  return service.orchestratorCallState().turns.flatMap((turn) => {
+    const { crew } = service.orchestrator;
+    const { note } = crew.visible(turn, () => false);
+    if (!note?.crew?.pending || crew.answers(note.crew.id)) return [];
+    return [{ id: note.crew.id, engine: note.engine, workspace: note.workspace }];
+  });
 }
 
 function deskOf(service: TeamService): DeskPayload {
@@ -469,6 +490,7 @@ function deskOf(service: TeamService): DeskPayload {
     engines: service.listEngines().map((engine) => ({ id: engine.id, label: engine.label, available: engine.available })),
     live: service.liveForView(),
     recent: recent.map(toDeskRun),
+    questions: questionsOf(service),
     nudges: service.getSettings().companion.nudges,
     now,
   });
@@ -513,7 +535,8 @@ async function sessionOf(service: TeamService, supervisor: PtySupervisor, query:
     runId: run?.id ?? live?.runId ?? null,
     title,
     detail: engine && engine !== title ? engine : "",
-    state: live ? (live.working ? "working" : "waiting") : "done",
+    state: live ? (getsOn(live) ? "working" : "waiting") : "done",
+    doing: live && phoneDoing(live),
     changes: run?.changes ?? null,
     screen: tailText(screen, 160, 20_000),
     canSend: Boolean(live) || Boolean(run),

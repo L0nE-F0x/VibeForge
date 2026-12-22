@@ -1,14 +1,16 @@
 import { useSyncExternalStore } from "react";
 import type { LiveSession, RunOrigin } from "../shared/api.js";
 import { waitsForPerson } from "../shared/inbox.js";
+import { getsOn } from "../shared/waits.js";
 
 // Which coding CLIs want you, one mark per terminal: one that was working and went quiet, or sat
 // on its first screen asking something ("waiting"), or one that finished ("done"), while you
-// weren't looking at it. A message from another CLI that waits for you to send it marks the
-// terminal it is for ("waiting"), whatever the CLI there is doing. Looking at that terminal, or at
-// its chat or task, clears its mark and no other. Each mark belongs to one place, the one a click
-// on it opens: a chat (Agents or Chat), a task (Tasks), or a workspace (Code). That place's rail
-// button glows while it has a mark.
+// weren't looking at it. One that waits for another CLI's answer goes on by itself and has no
+// mark, unless they wait for each other. A message from another CLI that waits for you to send it
+// marks the terminal it is for ("waiting"), whatever the CLI there is doing. Looking at that
+// terminal, or at its chat or task, clears its mark and no other. Each mark belongs to one place,
+// the one a click on it opens: a chat (Agents or Chat), a task (Tasks), or a workspace (Code).
+// That place's rail button glows while it has a mark.
 
 export type Attention = "waiting" | "done";
 
@@ -17,6 +19,8 @@ export interface AttentionMark {
   attention: Attention;
   /** The messages to it that wait for you (their ids). Without, it is the CLI itself that does. */
   messages?: readonly string[];
+  /** Its turn is over, and this many commands it started still run. */
+  background?: number;
   label: string;
   origin: RunOrigin | null;
   workspaceId: string | null;
@@ -49,7 +53,8 @@ export function markPlace(mark: Pick<AttentionMark, "origin" | "chatId" | "agent
 
 /**
  * A CLI that opens straight onto a question (trust this folder? sign in?) never works first, so
- * it never goes quiet either. After this long on its first screen, it counts as waiting.
+ * it never goes quiet either. After this long on its first screen, it counts as waiting. So does
+ * one that has the answer it waited for and still does nothing.
  */
 export const FIRST_SCREEN_MS = 12_000;
 /** A CLI flickering between busy and quiet knocks once, not every time. */
@@ -157,20 +162,20 @@ export function usePtysInView(): ReadonlySet<string> {
 
 interface Seen {
   cli: boolean;
+  /** It got on by itself. */
   working: boolean;
-  /** It has been busy at least once, so its first screen wasn't a question. */
-  worked: boolean;
-  /** When it became a coding CLI (ms). */
-  cliSince: number;
-  /** Its first screen has been looked at already. */
-  firstChecked: boolean;
+  /** It waited for an answer that comes by itself. */
+  asks: boolean;
+  /** When it has done nothing for too long (ms): on its first screen, or since it got that answer. */
+  dueAt: number | null;
   /** A routine run whose turn ended asking the person a question. */
   needsInput: boolean;
   /** When it last made a sound (ms). */
   knockedAt: number;
   /** The messages to it that waited for you, by id. */
   messages: readonly string[];
-  mark: Omit<AttentionMark, "attention" | "messages" | "since">;
+  background?: number;
+  mark: Omit<AttentionMark, "attention" | "messages" | "background" | "since">;
 }
 
 const seen = new Map<string, Seen>();
@@ -212,7 +217,7 @@ export function trackLive(live: readonly LiveSession[], looking: Looking | null,
     if (attention === "done" && was.mark.runId && reviewed.has(was.mark.runId)) return;
     const existing = next.get(was.mark.ptyId);
     if (existing?.attention === "waiting" && attention === "waiting") return;
-    const mark: AttentionMark = { ...was.mark, attention, since: now };
+    const mark: AttentionMark = { ...was.mark, attention, background: attention === "waiting" ? was.background : undefined, since: now };
     next.set(mark.ptyId, mark);
     // A waiting CLI that ended is only "done" now; it was already heard about.
     if (existing?.attention === "waiting") return;
@@ -225,35 +230,40 @@ export function trackLive(live: readonly LiveSession[], looking: Looking | null,
   for (const session of live) {
     present.add(session.ptyId);
     const cli = isCli(session);
-    const working = Boolean(session.working);
+    const routine = session.origin === "routine";
+    const working = routine ? Boolean(session.working) : getsOn(session);
+    const asks = Boolean(session.doing?.waitsFor.some((wait) => !wait.stalled));
+    const background = !routine && session.doing?.doing === "background" ? session.doing.background : undefined;
     const needsInput = Boolean(session.needsInput);
     const before = seen.get(session.ptyId);
-    const was: Seen = before
-      ? { ...before, mark: details(session) }
-      : { cli: false, working: false, worked: false, cliSince: now, firstChecked: false, needsInput: false, knockedAt: -Infinity, messages: [], mark: details(session) };
-    if (cli && !was.cli) Object.assign(was, { worked: working, cliSince: now, firstChecked: false });
+    const was: Seen = { ...(before ?? { cli: false, working: false, asks: false, dueAt: null, needsInput: false, knockedAt: -Infinity, messages: [] }), background, mark: details(session) };
+    if (cli && !was.cli) was.dueAt = now + FIRST_SCREEN_MS;
+    if (working || !cli) was.dueAt = null;
     // Seen by you or muted: its next quiet spell can be news again.
     if (watchedOrMuted(was.mark)) was.knockedAt = -Infinity;
-    if (session.origin === "routine") {
+    if (was.dueAt !== null && now >= was.dueAt) {
+      was.dueAt = null;
+      flag(was, "waiting");
+    }
+    if (routine) {
       // A routine's run ends by itself once its turn finishes, so a quiet spell isn't news: it's
       // flagged when it stops on a question, or when its first screen sat still from the start
       // (a trust or sign-in screen VibeForge doesn't know).
-      if (needsInput && !before?.needsInput) flag(was, "waiting");
-      else if (cli && !working && !was.worked && !was.firstChecked && now - was.cliSince >= FIRST_SCREEN_MS) {
-        was.firstChecked = true;
-        flag(was, "waiting");
-      }
-      if (!needsInput && before?.needsInput && next.get(session.ptyId)?.attention === "waiting") next.delete(session.ptyId);
-    } else {
-      if (before?.cli && cli && before.working && !working) flag(was, "waiting");
-      else if (before?.cli && !cli) flag(was, "done");
-      else if (cli && !working && !was.worked && !was.firstChecked && now - was.cliSince >= FIRST_SCREEN_MS) {
-        was.firstChecked = true;
-        flag(was, "waiting");
-      }
+      if (needsInput && !was.needsInput) flag(was, "waiting");
+      if (!needsInput && was.needsInput && next.get(session.ptyId)?.attention === "waiting") next.delete(session.ptyId);
+    } else if (was.cli && !cli) flag(was, "done");
+    else if (was.cli && was.working && !working) {
+      // The answer it waited for is there, and it goes on with that in a moment.
+      if (was.asks && !asks) was.dueAt = now + FIRST_SCREEN_MS;
+      else flag(was, "waiting");
     }
-    // Busy again: whatever it was waiting for was answered.
-    if (cli && working && next.get(session.ptyId)?.attention === "waiting") next.delete(session.ptyId);
+    const own = next.get(session.ptyId);
+    if (cli && own?.attention === "waiting") {
+      // Busy again: whatever it was waiting for was answered.
+      if (working) next.delete(session.ptyId);
+      // Commands it left running have ended: the same news in other words, without another sound.
+      else if (own.background !== background) next.set(session.ptyId, { ...own, background });
+    }
     // A message that starts to wait for you is news once, also while its CLI works. Its mark goes
     // when it no longer waits.
     const messages = waitingMessages(session);
@@ -266,7 +276,7 @@ export function trackLive(live: readonly LiveSession[], looking: Looking | null,
       nextMessages.set(mark.ptyId, mark);
       if (news.length) fresh.push(mark);
     }
-    seen.set(session.ptyId, { ...was, cli, working, needsInput, worked: was.worked || (cli && working), messages });
+    seen.set(session.ptyId, { ...was, cli, working, asks, needsInput, messages });
   }
   for (const [ptyId, was] of seen) {
     if (present.has(ptyId)) continue;

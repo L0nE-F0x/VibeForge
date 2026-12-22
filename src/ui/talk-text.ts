@@ -1,31 +1,35 @@
 import type { TalkState } from "../shared/api.js";
 import { waitsForPerson, type Hold, type MessageView } from "../shared/inbox.js";
+import type { Said } from "../shared/waits.js";
 import type { Key, Translator } from "./i18n/index.js";
 
 // The words for a terminal's messages: its chip, and the list of those that wait behind it.
 
 /**
  * What the chip says; null when this CLI only has tasks to start. What waits for you comes first
- * and alone: a narrow header cuts off the end.
+ * and alone: a narrow header cuts off the end. `said` stands beside it (DoingChip): the one it names
+ * isn't named again, and nothing is left ("") when an open question is all there is to say.
  */
-export function talkText(t: Translator, talk: TalkState): string | null {
+export function talkText(t: Translator, talk: TalkState, said: Said | null = null): string | null {
   const { review, waiting } = talk;
   const forYou = waiting.filter((message) => waitsForPerson(message.hold));
   if (forYou.length) {
     const text = t.count("talk.forYou", forYou.length);
     return forYou.some((message) => message.hold === "limit") ? `${text} · ${talk.max}/${talk.max}` : text;
   }
+  const named = said && "wait" in said ? said.wait.name : null;
   const parts: string[] = [];
   if (review) {
     const step = review.role === "reviewer" ? "talk.reviewing" : review.phase === "author" ? "talk.reviewNext" : review.phase === "reviewer" ? "talk.beingReviewed" : "talk.fixing";
     parts.push(t(step, { name: review.other }));
     if (review.rounds > 1) parts.push(t("talk.round", { round: review.round, rounds: review.rounds }));
   } else if (talk.with.length) {
-    parts.push(t("talk.with", { names: talk.with.join(", "), count: talk.messages, max: talk.max }));
+    parts.push(talk.with.join() === named ? `${talk.messages}/${talk.max}` : t("talk.with", { names: talk.with.join(", "), count: talk.messages, max: talk.max }));
   } else if (talk.reportsTo) {
     parts.push(t("talk.reportsTo", { name: talk.reportsTo }));
   }
   if (waiting.length) parts.push(t.count("talk.queued", waiting.length));
+  if (!parts.length && named) return "";
   if (!parts.length && !talk.toStart.length) parts.push(t("talk.answerExpected"));
   return parts.join(" · ") || null;
 }

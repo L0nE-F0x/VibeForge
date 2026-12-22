@@ -249,12 +249,14 @@ describe("P0-5: Viby thread memoization, O(1) chip lookups, windowing & smooth S
               workspaceId: "ws1",
               copyId: "cp-1",
               changes: "2 files changed",
+              background: 2,
             }}
           />
         </OrchestratorLookupsContext.Provider>,
       ),
     );
     expect(noteHtml).toContain("Open in Code");
+    expect(noteHtml.replace(/<[^>]+>/g, "")).toContain("Claude Code in VibeForge finished its turn. · 2 commands still run · 2 files changed");
     expect(noteHtml).toContain("Review changes");
   });
 

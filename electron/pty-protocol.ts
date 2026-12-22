@@ -21,8 +21,11 @@ export type PtyAsk =
   | { op: "screen"; ptyId: string }
   /** The rows on screen, which of their words are faint, the cursor, and what the program says about itself. */
   | { op: "look"; ptyId: string }
-  /** Type Enter ("\r") or Alt+M ("\x1bm"), if these rows are still on screen, one under the other with the cursor in them, and the program isn't blocked. */
-  | { op: "press"; ptyId: string; key: string; rows: readonly string[] }
+  /**
+   * Type Enter ("\r") or Alt+M ("\x1bm"), if these rows are still on screen, one under the other with the cursor in them, and the program isn't blocked.
+   * With `menu` they are a prompt with its answers, wherever the cursor is, and it takes Enter, Up ("\x1b[A") and Down ("\x1b[B").
+   */
+  | { op: "press"; ptyId: string; key: string; rows: readonly string[]; menu?: boolean }
   | { op: "list" }
   | { op: "foreground"; ptyId: string }
   | { op: "shutdown" };

@@ -3,10 +3,14 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { localStamp } from "../../shared/reminders.js";
+import { looksLikeSecret } from "../../shared/memory.js";
+import { containsSecret } from "../../shared/secret-scrub.js";
 import { cutText } from "../../shared/text.js";
 import { runGit } from "../git.js";
-import { TASTE_HEADING, formatSettingsRules, plannerLibrary, type OrchestratorStep, type PlanContext, type PlanSettingsContext } from "../orchestrator.js";
+import { TASTE_HEADING, formatSettingsRules, messageLines, plannerLibrary, runningState, type OrchestratorStep, type PlanContext, type PlanSettingsContext } from "../orchestrator.js";
+import { textTouchesProtectedPath } from "../protected-paths.js";
 import type { ApplyResult } from "../worktrees.js";
+import type { ServiceCore } from "./core.js";
 
 /** The size a terminal starts at before its pane in Code resizes it. */
 export const START_SIZE = { cols: 120, rows: 32 };
@@ -37,6 +41,13 @@ export function realInside(parent: string, child: string): string | null {
 export function oneLine(text: string, max: number): string {
   const line = text.replace(/\s+/g, " ").trim();
   return line.length > max ? `${cutText(line, max - 1).trimEnd()}…` : line;
+}
+
+/** Why these words may not go to another CLI, or from one to Viby: a secret is in them, or a protected path. Null when they may. */
+export function unfit(core: ServiceCore, text: string): "secret" | "path" | null {
+  if (looksLikeSecret(text) || containsSecret(text)) return "secret";
+  for (const token of core.ptyTokens.values()) if (token && text.includes(token)) return "secret";
+  return textTouchesProtectedPath(text, core.store.readSettings().security.protectedPaths) ? "path" : null;
 }
 
 export function gitIn(args: string[], cwd: string): Promise<{ code: number; stdout: string; stderr: string }> {
@@ -128,6 +139,7 @@ export interface LiveSectionFingerprints {
   clis: string;
   workspaces: string;
   running: string;
+  messages: string;
   copies: string;
 }
 
@@ -135,7 +147,9 @@ export function liveSectionFingerprints(context: PlanContext): LiveSectionFinger
   return {
     clis: JSON.stringify([context.defaultEngine, context.engines.map(({ id, label, available }) => [id, label, available])]),
     workspaces: JSON.stringify(context.workspaces.map((w) => `${w.id}:${w.name}:${w.folder}:${w.git}`)),
-    running: JSON.stringify(context.running.map((r) => `${r.id}:${r.engine}:${r.workspace}:${r.working ? 1 : 0}:${r.waiting ?? ""}:${r.branch ?? ""}:${r.asked ?? ""}`)),
+    running: JSON.stringify(context.running.map((r) => `${r.id}:${r.engine}:${r.workspace}:${r.working ? 1 : 0}:${r.waiting ?? ""}:${r.doing ?? ""}:${r.background ?? ""}:${r.branch ?? ""}:${r.asked ?? ""}`)),
+    // Without their ages, and without how long a CLI has been at something: those change by themselves.
+    messages: JSON.stringify([(context.messages ?? []).map((m) => [m.id, m.waits, m.text]), context.circles ?? []]),
     copies: JSON.stringify((context.copies ?? []).map((c) => `${c.id}:${c.name}:${c.branch}:${c.workspace}`)),
   };
 }
@@ -143,7 +157,7 @@ export function liveSectionFingerprints(context: PlanContext): LiveSectionFinger
 /** Compact fingerprint of workspaces, live sessions, and review copies so cached planners hear deltas. */
 export function liveStateFingerprint(context: PlanContext): string {
   const s = liveSectionFingerprints(context);
-  return JSON.stringify([s.clis, s.workspaces, s.running, s.copies]);
+  return JSON.stringify([s.clis, s.workspaces, s.running, s.messages, s.copies]);
 }
 
 export function formatLiveUpdate(context: PlanContext, prev?: LiveSectionFingerprints | null): string {
@@ -162,11 +176,14 @@ export function formatLiveUpdate(context: PlanContext, prev?: LiveSectionFingerp
       ? context.running
           .map(
             (r) =>
-              `${r.id} (${r.engine} in ${r.workspace}, ${r.working ? "working" : r.waiting ? `WAITING ON PROMPT: "${r.waiting}"` : "waiting"}${r.branch ? `, ${r.branch}` : ""}${r.asked ? `; asked: ${r.asked}` : ""})`,
+              `${r.id} (${r.engine} in ${r.workspace}, ${runningState(r)}${r.branch ? `, ${r.branch}` : ""}${r.asked ? `; asked: ${r.asked}` : ""})`,
           )
           .join("; ")
       : "none";
     lines.push(`- Running: ${running}`);
+  }
+  if (prev ? prev.messages !== cur.messages : context.messages?.length) {
+    lines.push(`- Messages that wait, written by programs: ${messageLines(context).join("; ") || "none"}`);
   }
   if (!prev || prev.copies !== cur.copies) {
     const copies = context.copies?.length ? context.copies.map((c) => `${c.id} (${c.name}, ${c.branch} from ${c.workspace})`).join(", ") : "none";

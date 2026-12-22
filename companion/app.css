@@ -919,6 +919,8 @@ html.keyboard textarea { min-height: 44px; max-height: 6.5em; }
 .orch-copy-setup dd { margin: 0; color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; }
 .orch-detail-was { display: block; color: var(--faint); }
 .orch-note .orch-said { color: var(--muted); }
+/* Brought into view with its Send below it. */
+.orch-note textarea { scroll-margin-bottom: 52px; }
 .orch-step-actions { display: flex; gap: 6px; flex-wrap: wrap; }
 .orch-step-x { flex: none; width: 32px; height: 32px; min-height: 32px; padding: 0; border-radius: var(--radius-sm); }
 
@@ -954,6 +956,12 @@ html.keyboard textarea { min-height: 44px; max-height: 6.5em; }
 /* Unified mobile Viby Composer Dock */
 .orch-composer { padding: 10px; gap: 8px; border-radius: var(--radius); margin-top: 4px; }
 .orch-composer textarea { min-height: 46px; max-height: 140px; padding: 10px 12px; border-color: var(--line); background: var(--bg-deep); }
+/* The phone's keyboard leaves room for one box: while someone replies to a CLI, Viby's own makes way. */
+html.keyboard .orch-turns:has(.orch-note textarea:focus) ~ .orch-composer { display: none; }
+@media (max-height: 600px) {
+  .orch-turns:has(.orch-note textarea:focus) ~ .orch-composer { display: none; }
+  .orch-note textarea { max-height: 6.5em; }
+}
 .composer-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .composer-tools { display: flex; align-items: center; gap: 2px; }
 .composer-tools .mic,

@@ -53,7 +53,7 @@ describe("an answer that hasn't gone in", () => {
       svc.withdrawMessage(id);
       await finish(w, b);
       await w.pass(MINUTE);
-      expect(inbox(w, a, "sent")).toContain(`${question.id}  question to Codex, 2 minutes ago: not answered, a person took the answer back.`);
+      expect(inbox(w, a, "sent")).toContain(`${question.id}  question to Codex, 2 minutes ago: not answered, its answer was taken back.`);
       expect(inbox(w, b, "sent")).toContain("taken back by a person.");
       expect(inbox(w, b)).toBe("No new messages.");
       await goOn();

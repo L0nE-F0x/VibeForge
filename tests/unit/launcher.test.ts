@@ -53,7 +53,7 @@ function answerFor(op: string): object {
   const set = answers[op as keyof TalkAnswers];
   if (set) return set;
   if (op === "viby") return { ok: true, by: "viby", reply: "Check the filters." };
-  if (op === "who") return { clis: [], agents: [], you: null };
+  if (op === "who") return { clis: [], waits: [], agents: [], you: null };
   if (op === "tell") return SENT;
   if (op === "inbox") return { ok: true, text: "No new messages." };
   if (op === "task") return { ok: true, started: false, title: "t", taskId: "task-1" };
@@ -147,6 +147,16 @@ describe("the vibeforge launcher", () => {
     expect(requests).toEqual([{ op: "viby", pty: "crew", ptyToken: "fixture", kind: "ask", text: "What next?", timeoutMs: 90000 }]);
     expect((await launch(["viby", "ask", "--timeout", "10", "What next?"])).code).toBe(2);
     expect(requests).toHaveLength(1);
+  });
+
+  it("says that a question to Viby stays open once its wait is over, and isn't a failure to ask again", async () => {
+    answers = { viby: { ok: true, id: "m4f2a91", timedOut: true, note: "Your question stays open, and the answer comes to you as a message." } };
+    const result = await launch(["viby", "ask", "What next?"]);
+    expect(result).toMatchObject({ code: 3, stdout: "Viby has your question (m4f2a91). Your question stays open, and the answer comes to you as a message.\n", stderr: "" });
+    answers = { viby: { ok: true, id: "m4f2a91", by: "person", reply: "The empty list." } };
+    await expect(launch(["viby", "ask", "What next?"])).resolves.toMatchObject({ code: 0, stdout: "Reply from the person in Viby\nThe empty list.\n" });
+    answers = { viby: { ok: true } };
+    await expect(launch(["viby", "status", "Tests passed."])).resolves.toMatchObject({ code: 0, stdout: "Status posted to Viby.\n" });
   });
 
   it("takes --wait, --title and --timeout after the message too: flags go anywhere", async () => {

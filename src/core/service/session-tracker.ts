@@ -53,6 +53,12 @@ export class SessionTracker {
     return file && kind ? sessionIdOf(kind, file) : null;
   }
 
+  /** When a live run's own log had last been written to, at the last look (ms); null until it has been matched to one. */
+  wroteAt(runId: string): number | null {
+    const file = this.files.get(runId);
+    return file ? (this.before.get(file) ?? null) : null;
+  }
+
   private kindOf(engine: string, localHarness: string | null | undefined): ReplyLog | null {
     if (engine === LOCAL_ENGINE_ID) return localHarness ? replyLogFor(localHarness, localHarness) : null;
     const row = this.core.store.readEngineRows().find((item) => item.id === engine);

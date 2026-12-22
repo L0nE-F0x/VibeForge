@@ -334,6 +334,21 @@ describe("the phone page's poll", () => {
     expect(link.page.state().reloads).toBeGreaterThan(0);
   });
 
+  it("never loads the page again over a reply typed under a CLI's question, for as long as that is open", async () => {
+    let version = "2.15.0";
+    const link = pagePoll(() => ({ ms: 50, body: { workspaces: [], version } }), { clientVersion: "2.15.0" });
+    void link.page.refresh();
+    await vi.advanceTimersByTimeAsync(100);
+    version = "2.16.0";
+    const question = (open: boolean) => ({ turns: [{ note: { question: "q1", open } }, {}] });
+    link.page.set({ answers: { q1: "The search panel." }, orch: question(true) });
+    await vi.advanceTimersByTimeAsync(4200);
+    expect(link.page.state().reloads).toBe(0);
+    link.page.set({ orch: question(false) });
+    await vi.advanceTimersByTimeAsync(2200);
+    expect(link.page.state().reloads).toBeGreaterThan(0);
+  });
+
   it("auto-reloads on the very first poll when booted from an older cached PWA copy, and only once per version", async () => {
     const link = pagePoll(() => ({ ms: 50, body: { workspaces: [], version: "9.9.9" } }));
     void link.page.refresh();

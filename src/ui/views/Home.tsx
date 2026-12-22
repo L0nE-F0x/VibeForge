@@ -3,6 +3,7 @@ import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode
 import type { LiveSession, RunView, Workspace, WorkspaceCategory } from "../../shared/api.js";
 import { LOCAL_ENGINE_ID, shortLocalModel } from "../../shared/local.js";
 import { duration, fireTime, tildify } from "../../shared/text.js";
+import { worthSaying } from "../../shared/waits.js";
 import { call, useActivity, useAgents, useAppInfo, useChats, useEngines, useInbox, useLive, useNow, useOrchestrator, useQuery, useRoutines, useSettings, useTasks, useWorkspaces } from "../api.js";
 import { PickMark } from "../components/ListTools.js";
 import { Snippet } from "../components/Snippet.js";
@@ -21,6 +22,7 @@ import { homeReviewRoute, routeForMark, useAction, useNav, type Route } from "..
 import { usePlace } from "../remember.js";
 import { railKey, type RailView } from "../rail.js";
 import { changesFor } from "../changes-text.js";
+import { doingText } from "../doing-text.js";
 import { firstSteps, firstStepsDone, startCliIn } from "../first-run.js";
 import { scheduleText } from "../schedule-text.js";
 import { useWorkspaceCategory, workspacesInCategory } from "../workspace-view.js";
@@ -341,6 +343,7 @@ export function HomeView() {
     const key = railKey(rail, view);
     return key ? <kbd>{key.replace("+", " ")}</kbd> : null;
   };
+  const liveDoing = (session: LiveSession) => doingText(t, worthSaying(session.doing), now);
   /** A running CLI by its name; a plain shell by its number when its workspace has more than one. */
   const liveTitle = (session: (typeof live)[number]) => {
     const number = session.program ? null : shellNumber(session.ptyId, live);
@@ -541,11 +544,12 @@ export function HomeView() {
                       {session.kind === "shell" && !session.programEngineId ? (
                         <SquareTerminal size={14} className="faint" />
                       ) : (
-                        <span className={`ws-state ${session.working ? "working" : "open"}`} {...tipProps(session.working ? t("ws.working") : t("home.live.quiet"))} />
+                        <span className={`ws-state ${session.working ? "working" : "open"}`} {...tipProps(liveDoing(session) || (session.working ? t("ws.working") : t("home.live.quiet")))} />
                       )}
                       <span className="vstack grow" style={{ gap: 1 }}>
                         <span className="title truncate">{liveTitle(session)}</span>
                         <span className={`meta truncate${privacyOn ? " privacy-masked" : ""}`}>
+                          {liveDoing(session) && `${liveDoing(session)} · `}
                           {session.program ? `${privacyOn ? maskSecrets(session.title) : session.title} · ` : ""}
                           {privacyOn ? maskPath(session.cwd, home) : tildify(session.cwd, home)}
                           {session.alsoHere?.length ? ` · ${t("occupancy.alsoHere", { names: writerNames(session.alsoHere, agents) })}` : ""}

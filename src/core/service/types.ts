@@ -23,6 +23,8 @@ import type {
   RunRestoreResult,
   RunRestoreUndoResult,
 } from "../snapshots.js";
+import type { WatchEntry, WatchReport } from "../../shared/watch.js";
+import type { PlanSummary } from "../plans.js";
 import type { FoundSwarm, SwarmQuery } from "./swarms.js";
 import type { Waiting } from "./turns.js";
 
@@ -58,10 +60,11 @@ export interface DeskHost {
   /**
    * Press a key, but only if these rows are still on the screen, one under the other and with the
    * cursor in them, and the program hasn't said it is blocked: the look and the key are one step,
-   * so an approval prompt that opened in between can't take the Enter. False when the key wasn't
-   * pressed.
+   * so an approval prompt that opened in between can't take the Enter. With `menu` the rows are
+   * such a prompt, from its question to its last answer: the key is for that one and no other, and
+   * can be Up or Down as well. False when the key wasn't pressed.
    */
-  press?(ptyId: string, key: string, rows: readonly string[]): Promise<boolean>;
+  press?(ptyId: string, key: string, rows: readonly string[], menu?: boolean): Promise<boolean>;
   /** The foreground process in a shell pane right now (not the 1s poll). */
   foreground?(ptyId: string): Promise<{ known: boolean; argv: string[] | null; cwd: string | null }>;
   /**
@@ -104,6 +107,14 @@ export interface DeskHost {
    * window's language, for the conversation and a call.
    */
   reminder?(item: { reminder: VibyReminder; workspace: string | null }): string;
+  /** A CLI's question to Viby waits for the person. `passed`: what they have to decide, when Viby left it to them. */
+  asked?(question: { engine: string; workspace: string; text: string; passed?: string }): void;
+  /** Something waits for the person on Viby's watch. */
+  watchNeeds?(entry: WatchEntry): void;
+  /** Viby's watch is over: says so on the desktop, and answers with the report and one sentence for a call, in the window's language. */
+  watchEnded?(report: WatchReport): { text: string; short: string };
+  /** The lock holds back what goes on by itself (Settings → Security). */
+  remotePaused?(): boolean;
   /** Request a finished or failed sound for a run outside a muted workspace. */
   finished?(run: { runId: string; origin: RunOrigin; outcome: "ok" | "failed" | "stopped" }): void;
   snapshotGit(cwd: string, startHead: string | null): Promise<string>;
@@ -152,6 +163,8 @@ export interface DeskHost {
   checkUpdates?(): Promise<string>;
   /** Formatted plan limits and token usage summary for Viby's `inspect` step. */
   quotas?(): Promise<string>;
+  /** The plan limits as they were last read; null while Settings has them off. */
+  plans?(): Promise<PlanSummary | null>;
   /** Live voice, STT and TTS status on this machine, for Viby's context and `inspect` step. */
   voiceStatus?(): {
     ready: boolean;
@@ -214,6 +227,8 @@ export interface CutOffRun {
   taskId: string | null;
   /** Its exact session is known, so Continue reopens that one and not the folder's latest. */
   exact: boolean;
+  /** Viby keeps watch over it, which goes on: it is opened again without asking. */
+  watched?: boolean;
 }
 
 export interface DeskOptions {

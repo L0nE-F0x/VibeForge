@@ -1,4 +1,4 @@
-import type { Hold, InboxMessage } from "../shared/inbox.js";
+import { isCli, type Hold, type InboxMessage } from "../shared/inbox.js";
 import { ageWords, wantsAnswer, type MessageKind } from "../shared/messages.js";
 import { beganWith, bodyOf, headOf, messageText, type MessageWords } from "./agent-talk.js";
 
@@ -151,9 +151,9 @@ export function whatBecame(message: InboxMessage, hold: Hold | null): string {
   const to = message.to.label;
   if (message.settled) {
     const { how } = message.settled;
-    if (how === "closed") return `not answered, ${to} closed`;
+    if (how === "closed") return isCli(message.to) ? `not answered, ${to} closed` : "closed without an answer";
     if (how === "stopped") return "not answered, a person stopped this conversation";
-    if (how === "withdrawn") return "not answered, a person took the answer back";
+    if (how === "withdrawn") return "not answered, its answer was taken back";
     return how === "turn" ? "answered by the end of its turn" : "answered";
   }
   const open = wantsAnswer(message.kind) ? ", no answer yet" : "";
@@ -173,7 +173,7 @@ export function whatBecame(message: InboxMessage, hold: Hold | null): string {
     case "replaced":
       return `replaced${message.why ? ` by ${message.why}` : ""}`;
     case "withdrawn":
-      return message.why ? "taken back by a person" : "withdrawn";
+      return message.why ? `taken back by ${message.why.startsWith("Viby") ? "Viby" : "a person"}` : "withdrawn";
     case "dropped":
       return `not sent${message.why ? `: ${message.why.replace(/\.$/, "")}` : ""}`;
   }

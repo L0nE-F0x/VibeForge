@@ -6,6 +6,7 @@ import { arrived, watchReply } from "../../electron/replies.js";
 import { PtySupervisor } from "../../electron/supervisor.js";
 import { arrivalIn } from "../../src/core/arrivals.js";
 import { agyDir, answerTo, claudeProjectDir, codexDayDir, lastReplyIn, turnFor, type LogRow } from "../../src/core/replies.js";
+import { answerPrompt, openMenu } from "../../src/core/service/prompt-answer.js";
 import { backgroundWork, boxHolds, isCompacting, MID_TURN, readInputBox, timesShown } from "../../src/shared/input-box.js";
 import type { TerminalLook } from "../../src/shared/terminal-look.js";
 import { askedIn, createCli, fakeClis, promptIn, sessionLog, type Cli, type CliKind, type CliOptions, type StartOptions } from "./fixtures/fake-clis.js";
@@ -773,6 +774,27 @@ describe("what else happens to typing", () => {
     expect(cli.screen().rows.join("\n")).toMatch(/^[❯›>][ \u00a0]half$/m);
   });
 
+  it.each(KINDS)("moves the highlight of an approval in %s with the arrows, and a No ends the turn", (look) => {
+    const cli = working(look);
+    cli.show("approval");
+    const marked = () => cli.screen().rows.filter((row) => /^ ?[❯›>] \d\. /.test(row)).map((row) => row.replace(/^\W+(\d).*$/, "$1"));
+    const last = { claude: 4, codex: 3, agy: 4 }[look];
+    expect(marked()).toEqual(["1"]);
+    cli.key("\x1b[A");
+    expect(marked()).toEqual(["1"]);
+    cli.key("\x1b[B\x1b[B\x1b[A");
+    expect(marked()).toEqual(["2"]);
+    cli.key("\x1b[B".repeat(9));
+    expect(marked()).toEqual([String(last)]);
+    expect(cli.received).toHaveLength(1);
+    cli.key("\r");
+    expect(cli.received.at(-1)).toMatchObject({ text: expect.stringMatching(/^No/), how: "approval" });
+    expect(cli.state).toMatchObject({ prompt: null, working: false });
+    // The next one starts at its first answer again.
+    cli.show("approval");
+    expect(marked()).toEqual(["1"]);
+  });
+
   it.each(KINDS)("opens a list of files in %s when it ends in a name with @, and Enter picks from that", (look) => {
     const cli = cliOf(look);
     paste(cli, "The port is set in @src/app.ts");
@@ -1044,6 +1066,39 @@ describe("live.cjs in a real terminal", () => {
     await supervisor.start(path.resolve("."), { ...process.env, HOME: home });
   });
   afterAll(() => supervisor.shutdown());
+
+  it.each(["claude", "codex", "agy"] as const)("has %s answered at its prompt, one key at a time, and never presses one for another screen", async (look) => {
+    const [folder, cwd] = [tempDir(), tempDir()];
+    const live = { look, stepMs: 60_000, prompts: [{ turn: 1, step: 1, show: "approval" }, { turn: 2, step: 1, show: "approval" }] };
+    fs.writeFileSync(path.join(folder, "cli.json"), JSON.stringify({ live }));
+    const argv = [process.execPath, path.resolve("e2e/standins/live.cjs"), "cli", folder, "--verbose"];
+    const { ptyId } = await supervisor.spawn({ cwd, argv, runDir: null, pasteInput: null, cols: 100, rows: 30 });
+    const state = async () => (await supervisor.look(ptyId))?.status?.state;
+    const answers = () => {
+      const lines = fs.readFileSync(path.join(folder, "cli.calls.jsonl"), "utf8").trim().split("\n");
+      return lines.map((line) => JSON.parse(line) as Record<string, unknown>).filter((call) => call.how === "approval").map((call) => String(call.text).replace(/\W.*$/, ""));
+    };
+    const asks = () => vi.waitFor(async () => expect(await openMenu(supervisor, ptyId)).not.toBeNull(), patient).then(() => openMenu(supervisor, ptyId));
+    await vi.waitFor(async () => expect(await state()).toBe("idle"), patient);
+    await supervisor.send(ptyId, "Do the work");
+    const menu = (await asks())!;
+    expect(await state()).toBe("blocked");
+    // What sends a message isn't for a prompt, and the arrows are only for one.
+    expect(await supervisor.press(ptyId, "\r", menu.rows)).toBe(false);
+    expect(await supervisor.press(ptyId, "\x1b", menu.rows, true)).toBe(false);
+    expect(await supervisor.press(ptyId, "\x1b[B", menu.rows.map((row) => row.replace("Yes", "Sure")), true)).toBe(false);
+    expect(await supervisor.press(ptyId, "\x1b[B", ["", ""], true)).toBe(false);
+    expect(await answerPrompt(supervisor, ptyId, menu, "no")).toMatch(/^No/);
+    await vi.waitFor(() => expect(answers()).toEqual(["No"]), patient);
+    expect(await supervisor.press(ptyId, "\r", menu.rows, true)).toBe(false);
+
+    await supervisor.send(ptyId, "Do it after all");
+    expect(await answerPrompt(supervisor, ptyId, (await asks())!, "yes")).toMatch(/^Yes/);
+    await vi.waitFor(() => expect(answers()).toEqual(["No", "Yes"]), patient);
+    await vi.waitFor(async () => expect(await state()).toBe("working"), patient);
+    await supervisor.write(ptyId, "\x03\x03");
+    await vi.waitFor(async () => expect(await supervisor.look(ptyId)).toBeNull(), patient);
+  });
 
   it.each([
     ["claude", "a"],

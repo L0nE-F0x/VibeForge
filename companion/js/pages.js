@@ -36,7 +36,7 @@ export function updateBadges() {
     }
   }
   const waitingPlans = (state.orch?.turns ?? []).filter((turn) => turn.plan === "waiting").length;
-  const vibyCount = waitingPlans + (state.orch?.rambleCount || 0);
+  const vibyCount = waitingPlans + (state.desk?.questions?.length || 0) + (state.orch?.rambleCount || 0);
   activeTabBar.setBadges({
     desk: waiting ? "waiting" : working ? "working" : "",
     viby: vibyCount,

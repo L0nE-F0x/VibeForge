@@ -460,6 +460,7 @@ describe("listening on the control socket", () => {
 
     // answerTalk fails closed on a live PTY that has no registered token and enforces the limiter.
     const { answerTalk } = await import("../../electron/ipc.js");
+    const receive = vi.fn(async () => ({ ok: true, id: "m4f2a91", timedOut: true }));
     const live = new Map([["pty-live", { ptyId: "pty-live" }]]);
     const ptyTokens = new Map([["pty-authed", "good-token"]]);
     const ctx = {
@@ -471,13 +472,12 @@ describe("listening on the control socket", () => {
         tell: vi.fn(async () => ({ ok: true })),
         handTask: vi.fn(async () => ({ ok: true })),
         applyHandedTask: vi.fn(async () => ({ ok: true })),
+        orchestrator: { crew: { receive } },
       },
     } as never;
 
     const req = { op: "viby", pty: "pty-authed", ptyToken: "good-token", kind: "ask", text: "Which test?" } as const;
     const gone = new AbortController().signal;
-    const security = { controlSocketPolicy: () => "full" as const, isRemotePaused: () => false, isLocked: () => true, audit: vi.fn() };
-    expect(await answerTalk(ctx, req, gone, undefined, security)).toMatchObject({ ok: false });
     const unregistered = await answerTalk(ctx, { op: "who", pty: "pty-live" }, new AbortController().signal);
     expect(unregistered).toMatchObject({ ok: false, error: expect.stringMatching(/session|token|active/i) });
 
@@ -490,5 +490,14 @@ describe("listening on the control socket", () => {
     expect(results[9]).toMatchObject({ ok: false, error: expect.stringMatching(/Too many/i) });
     expect(await answerTalk(ctx, { ...req, ptyToken: "é".repeat(req.ptyToken.length) }, gone)).toMatchObject({ ok: false });
     expect(await answerTalk(ctx, { op: "who", pty: "pty-authed", ptyToken: "good-token" }, new AbortController().signal)).toMatchObject({ ok: true });
+
+    // A CLI can ask Viby while VibeForge is locked: the question waits for the person. Only the setting that pauses such things then keeps it out.
+    expect(receive).not.toHaveBeenCalled();
+    let paused = false;
+    const security = { controlSocketPolicy: () => "full" as const, isRemotePaused: () => paused, audit: vi.fn() };
+    expect(await answerTalk(ctx, req, gone, undefined, security)).toMatchObject({ ok: true, id: "m4f2a91" });
+    paused = true;
+    expect(await answerTalk(ctx, req, gone, undefined, security)).toEqual({ ok: false, error: SECURITY_ERRORS.remotePaused });
+    expect(receive).toHaveBeenCalledOnce();
   });
 });

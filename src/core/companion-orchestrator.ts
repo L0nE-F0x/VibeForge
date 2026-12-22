@@ -1,11 +1,13 @@
 import { copySetupChange, type CopySetupChange } from "../shared/copy-setup.js";
-import { isCodingSession } from "./companion.js";
+import { getsOn } from "../shared/waits.js";
+import { isCodingSession, phoneDoing, type PhoneDoing } from "./companion.js";
 import {
   orchestratorVoiceWords,
   plannerChoices,
   stepIssue,
   withModels,
   withPlannedWorkspaces,
+  type MaestroNote,
   type OrchestratorActivity,
   type OrchestratorStep,
   type OrchestratorThreadSummary,
@@ -21,7 +23,7 @@ import type { LiveSession, OrchestratorMode } from "./types.js";
 // (src/core/service/orchestrator.ts), with what the window works out for itself already done.
 // The phone only shows and asks; planning and carrying plans out stay on the computer.
 
-/** Turns the phone is sent: the end of the conversation. The computer keeps the rest. */
+/** Turns the phone is sent: the end of the conversation, and any question still open before it. The computer keeps the rest. */
 export const PHONE_TURNS = 40;
 /** Of an answer a read step fetched, the phone is sent this much; the computer's card has all of it. */
 export const PHONE_REPLY = 4000;
@@ -36,7 +38,17 @@ export interface PhoneStep extends OrchestratorStep {
   copySetup?: CopySetupChange;
 }
 
-export type PhoneTurn = Omit<OrchestratorTurn, "steps"> & { steps?: PhoneStep[] };
+/** A note about a CLI. A question can be answered from the phone; drafts and automatic replies stay on the computer. */
+export type PhoneNote = Omit<MaestroNote, "crew"> & {
+  /** The question still waits for a reply. */
+  open?: boolean;
+  /** What the person has to decide, in Viby's words. */
+  passed?: string;
+  /** The CLI that asked isn't open: the reply waits until it is continued. */
+  away?: boolean;
+};
+
+export type PhoneTurn = Omit<OrchestratorTurn, "steps" | "note"> & { steps?: PhoneStep[]; note?: PhoneNote };
 
 /** A coding CLI running on the computer, as the Orchestrator's Running list shows it. */
 export interface PhoneRunning {
@@ -49,6 +61,7 @@ export interface PhoneRunning {
   /** How a plan's tell or stop step names it: "Claude Code · shop · add-cart". */
   label: string;
   state: "working" | "waiting";
+  doing?: PhoneDoing;
   /** The Orchestrator started it. */
   orchestrated: boolean;
   /** "end" closes a run's own terminal; "interrupt" stops a CLI typed into a shell and leaves the shell (as the phone's Stop does). */
@@ -109,6 +122,11 @@ function cliName(session: LiveSession): string {
   return session.program || session.title.split(" · ")[0] || session.title;
 }
 
+function phoneNote({ crew, ...note }: MaestroNote): PhoneNote {
+  if (!crew?.pending) return note;
+  return { ...note, open: true, ...(crew.passed ? { passed: crew.passed } : {}), ...(crew.away ? { away: true } : {}) };
+}
+
 export function buildPhoneOrchestrator(input: PhoneOrchestratorInput): PhoneOrchestrator {
   const coding = input.live.filter(isCodingSession);
   const names = new Map(input.workspaces.map((item) => [item.id, item.name]));
@@ -126,6 +144,7 @@ export function buildPhoneOrchestrator(input: PhoneOrchestratorInput): PhoneOrch
       working: Boolean(item.working),
       orchestrated: Boolean(item.orchestrated),
     })),
+    ...(input.view.messages ? { messages: input.view.messages } : {}),
     copies: (input.view.copies ?? []).map((item) => ({ id: item.id, name: item.name, branch: item.branch, workspace: names.get(item.workspaceId) ?? item.workspaceId })),
     reminders: (input.view.reminders ?? []).filter((item) => !item.doneAt).map(({ id, text, due, leads }) => ({ id, text, due, leads })),
     ...(input.agents ? { agents: input.agents } : {}),
@@ -146,11 +165,10 @@ export function buildPhoneOrchestrator(input: PhoneOrchestratorInput): PhoneOrch
     ...(input.runs ? { runs: input.runs } : {}),
     ...(input.settings ? { settings: input.settings } : {}),
   };
-  const turns = input.view.turns.slice(-PHONE_TURNS).map((turn): PhoneTurn => {
-    if (turn.note?.crew) {
-      const { crew: _crew, ...note } = turn.note;
-      return { ...turn, note } as PhoneTurn;
-    }
+  const end = input.view.turns.length - PHONE_TURNS;
+  const sent = input.view.turns.filter((turn, at) => at >= end || turn.note?.crew?.pending);
+  const turns = sent.map((turn): PhoneTurn => {
+    if (turn.note) return { ...turn, note: phoneNote(turn.note) } as PhoneTurn;
     if (!turn.steps) return turn as PhoneTurn;
     // A plan's own new workspaces count as there for its later steps, as on the desktop's card.
     const checked = withPlannedWorkspaces(context, turn.steps);
@@ -183,7 +201,8 @@ export function buildPhoneOrchestrator(input: PhoneOrchestratorInput): PhoneOrch
         name: cliName(item),
         workspace: where || item.title,
         label: where ? `${cliName(item)} · ${where}` : item.title,
-        state: item.working ? "working" : "waiting",
+        state: getsOn(item) ? "working" : "waiting",
+        doing: phoneDoing(item),
         orchestrated: Boolean(item.orchestrated),
         stop: item.kind === "run" ? "end" : "interrupt",
       };

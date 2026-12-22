@@ -169,7 +169,7 @@ self.addEventListener("notificationclick", (event) => {
   event.waitUntil(
     (async () => {
       const all = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
-      const open = data.ptyId || data.runId ? { type: "open", ptyId: data.ptyId || "", runId: data.runId || "" } : null;
+      const open = data.view || data.ptyId || data.runId ? { type: "open", view: data.view || "", ptyId: data.ptyId || "", runId: data.runId || "" } : null;
       if (all[0]) {
         await all[0].focus();
         if (open) all[0].postMessage(open);

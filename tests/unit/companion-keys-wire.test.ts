@@ -5,6 +5,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { stopCompanion, syncCompanion, type CompanionWire } from "../../electron/companion.js";
 import { newCompanionToken } from "../../src/core/companion.js";
+import type { DoingView } from "../../src/shared/waits.js";
 
 // The phone's keys, through the computer's own wiring: what reaches the terminal, and when.
 
@@ -24,6 +25,7 @@ function freePort(): Promise<number> {
 
 interface Setup {
   kind?: "run" | "shell";
+  doing?: DoingView;
   /** What the shell runs now: a CLI, or bash once the CLI has quit. */
   foreground?: string[];
   /** The screen as each read finds it, in turn; the last one stays. */
@@ -44,6 +46,7 @@ async function computer(setup: Setup) {
     program: "claude",
     title: "Claude",
     working: false,
+    doing: setup.doing,
     chatId: null,
     agentId: null,
   };
@@ -51,7 +54,7 @@ async function computer(setup: Setup) {
     service: {
       getSettings: () => ({ companion: { enabled: true, port, token, nudges: [] }, language: "en" }),
       saveSettings: () => undefined,
-      listLive: () => [live],
+      liveForView: () => [live],
       ptyByRun: new Map([["r1", "p1"]]),
       findRun: () => null,
       getAgent: () => null,
@@ -93,6 +96,14 @@ describe("keys from the phone, on the computer", () => {
     const session = await pc.session();
     expect(session.keys).toBe(true);
     expect(session.choices.map((choice) => choice.label)).toEqual(["Yes", "Yes, and don't ask again", "No"]);
+  });
+
+  it("says what the CLI is doing, without what it asked", async () => {
+    const doing: DoingView = { doing: "waiting", since: 0, background: 0, waitsFor: [{ id: "m1", name: "Codex", at: "p2", since: 5000, began: "Which port?" }], waitedOnBy: [], ring: [] };
+    const pc = await computer({ screens: [""], doing });
+    const session = await pc.session();
+    expect(session).toMatchObject({ state: "working", doing: { kind: "waitsFor", name: "Codex", since: 5000 } });
+    expect(JSON.stringify(session)).not.toContain("Which port?");
   });
 
   it("presses the number, and nothing more when the CLI takes it at once", async () => {

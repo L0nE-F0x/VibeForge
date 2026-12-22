@@ -224,7 +224,7 @@ export function fakeClis(opts: WorldOptions = {}) {
   const spawnIn = host.spawn.bind(host);
   host.spawn = async (request) => {
     // As the real ids, none comes back in the world after a restart.
-    const spawned = { ...(await spawnIn(request)), ptyId: `pty-${++spawns}` };
+    const spawned = { ...(await spawnIn(request)), ptyId: `pty-${++spawns}`, ptyToken: `token-${spawns}` };
     const kind = KINDS.find((id) => id === path.basename(request.argv[0]));
     if (kind) open(spawned.ptyId, kind, request.cwd, request.argv.slice(1));
     return spawned;
@@ -257,12 +257,12 @@ export function fakeClis(opts: WorldOptions = {}) {
     const terminal = terminals.get(ptyId);
     return terminal ? { ...terminal.cli.screen(), ready: true, status: terminal.records.current() } : null;
   };
-  host.press = async (ptyId, key, rows) => {
+  host.press = async (ptyId, key, rows, menu) => {
     const terminal = terminals.get(ptyId);
     const wanted = rows.map((row) => row.trimEnd());
-    if (!terminal || !wanted.some(Boolean) || terminal.records.current()?.state === "blocked") return false;
+    if (!terminal || !wanted.some(Boolean) || (!menu && terminal.records.current()?.state === "blocked")) return false;
     const { rows: shown, cursor } = terminal.cli.screen();
-    const there = shown.some((_, at) => at <= cursor.row && cursor.row < at + wanted.length && wanted.every((row, i) => row === shown[at + i]?.trimEnd()));
+    const there = shown.some((_, at) => (menu || (at <= cursor.row && cursor.row < at + wanted.length)) && wanted.every((row, i) => row === shown[at + i]?.trimEnd()));
     if (there) terminal.cli.key(key);
     return there;
   };

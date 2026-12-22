@@ -9,7 +9,7 @@ import { setView, update } from "./pages.js";
 import { canScreen, openScreen } from "./screen.js";
 import { openLaunch, openSession } from "./session.js";
 import { BUZZ_KEY, computerLabel, computers, PLANS_KEY, parts, plansOpen, RUNS_KEY, state, tuckFinished } from "./state.js";
-import { ago, language, span, stateLabel, t } from "./words.js";
+import { ago, doingText, language, span, stateLabel, t } from "./words.js";
 
 /** @typedef {import("./state.js").DeskWorkspace} DeskWorkspace */
 /** @typedef {import("./state.js").DeskSession} DeskSession */
@@ -224,6 +224,7 @@ function sessionButton(item) {
       el("div", { class: "grow title truncate" }, item.title),
       el("span", { class: `pill ${item.state}` }, stateLabel(item.state)),
     ),
+    item.doing ? el("div", { class: "small session-sub" }, doingText(item.doing)) : null,
     el("div", { class: "small muted session-sub" }, [item.detail, ago(item.endedAt || item.startedAt), item.changes].filter(Boolean).join(" · ")),
     item.alsoHere?.length ? el("div", { class: "small faint session-also" }, t("phone.alsoHere", { names: item.alsoHere.join(", ") })) : null,
   );

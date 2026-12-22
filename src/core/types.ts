@@ -3,6 +3,8 @@ import type { MessageView } from "../shared/inbox.js";
 import type { AgyOrchestratorConfig } from "../shared/launch-options.js";
 import type { SecuritySettings } from "../shared/security.js";
 import type { ProgramStatus } from "../shared/terminal-look.js";
+import type { DoingView } from "../shared/waits.js";
+import type { WatchSettings } from "../shared/watch.js";
 import type { WorkingCopy } from "./worktrees.js";
 
 export type {
@@ -386,6 +388,8 @@ export interface OrchestratorSettings {
   terse?: boolean;
   /** Viby's read-only web steps (search the web, read a page). Missing means the defaults (src/shared/web.ts). */
   web?: VibyWebSettings;
+  /** What keeps watch while the person is away, and how often it may be woken. Missing means the defaults (src/shared/watch.ts). */
+  watch?: WatchSettings;
 }
 
 /**
@@ -645,6 +649,8 @@ export interface LiveSession {
   alsoHere?: Array<{ ptyId: string; label: string; agentId: string | null }>;
   /** Messages with other CLIs, while there are any (filled in for the window, not stored). */
   talk?: TalkState | null;
+  /** What the coding CLI here is doing, and who waits for whom (filled in for the window, not stored). */
+  doing?: DoingView | null;
   /** The Orchestrator started it: Code gives it a pane in its workspace. */
   orchestrated?: boolean;
   /** A routine run whose turn ended asking the person a question, left open for them; or a task's CLI quiet on a menu. */

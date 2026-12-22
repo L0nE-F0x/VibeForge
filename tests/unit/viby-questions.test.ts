@@ -1,0 +1,484 @@
+import fs from "node:fs";
+import path from "node:path";
+import { describe, expect, it, vi } from "vitest";
+import { inboxFile } from "../../src/core/service/messages-inbox.js";
+import type { InboxMessage } from "../../src/shared/inbox.js";
+import type { OrchestratorTurn } from "../../src/shared/orchestrator.js";
+import { fakeClis, type Cli, type CliKind, type StartOptions, type World } from "./fixtures/fake-clis.js";
+
+// A question to Viby stays open until it has its answer: after the command that asked stops
+// waiting, in a new conversation, and after VibeForge was closed. The CLIs are models of the real
+// ones, and the clock is moved by hand (fixtures/fake-clis.ts).
+
+const SECOND = 1000;
+const MINUTE = 60 * SECOND;
+const HOUR = 60 * MINUTE;
+
+interface Terminal {
+  pty: string;
+  cli: Cli;
+  handle: string;
+  runId: string;
+}
+
+const never = new AbortController().signal;
+
+async function open(w: World, kind: CliKind, options: StartOptions = {}): Promise<Terminal> {
+  const { pty, cli } = await w.start(kind, options);
+  await w.pass(6 * SECOND);
+  return { pty, cli, handle: w.ctx.svc.whoIsHere(pty).you!, runId: w.ctx.svc.live.get(pty)!.runId! };
+}
+
+/** Viby, planning with Claude Code, and answering with `answers` one after another. */
+function viby(w: World, ...answers: Array<{ say?: string; steps?: Array<Record<string, unknown>> }>) {
+  w.ctx.svc.saveSettings({ orchestrator: { engine: "claude", model: "", mode: "go", projectsFolder: "" } });
+  const asked: string[] = [];
+  const runner = vi.fn(async (argv: string[]) => {
+    asked.push(argv.at(-1)!);
+    const { say = "", steps = [] } = answers[Math.min(asked.length, answers.length) - 1] ?? {};
+    return { code: 0, stdout: JSON.stringify({ structured_output: { say, steps } }), stderr: "", timedOut: false };
+  });
+  w.ctx.svc.orchestrator.runner = runner;
+  const needed = vi.fn();
+  w.ctx.host.asked = needed;
+  return { asked, runner, needed };
+}
+
+/** `vibeforge viby ask`. Without `wait` its command goes away at once, as when its own wait runs out. */
+async function ask(w: World, from: Terminal, text: string, wait = false) {
+  const gone = new AbortController();
+  const result = w.ctx.svc.orchestrator.crew.receive(from.pty, "ask", text, 5 * MINUTE, gone.signal);
+  await vi.waitFor(() => expect(saved(w).some((message) => message.text === text)).toBe(true));
+  if (wait) return { result, id: idOf(w, text) };
+  gone.abort();
+  await result;
+  return { result, id: idOf(w, text) };
+}
+
+const saved = (w: World): InboxMessage[] => (fs.existsSync(inboxFile(w.ctx.dataRoot)) ? JSON.parse(fs.readFileSync(inboxFile(w.ctx.dataRoot), "utf8")) : []);
+const idOf = (w: World, text: string) => saved(w).find((message) => message.text === text)!.id;
+const turns = (w: World): OrchestratorTurn[] => w.ctx.svc.orchestratorView().turns;
+const card = (w: World, id: string) => turns(w).find((turn) => turn.note?.question === id)?.note;
+const crew = (w: World) => w.ctx.svc.orchestrator.crew;
+/** What a CLI was given that has `text` in it, whole. */
+const got = (one: Terminal, text: string) => one.cli.received.filter((item) => item.text.includes(text));
+
+/** A CLI that Viby gave its job. */
+async function linked(w: World, kind: CliKind, job = "Build the search page.", options: StartOptions = {}): Promise<Terminal> {
+  const one = await open(w, kind, options);
+  crew(w).connect(one.pty, job);
+  return one;
+}
+
+/** Told each time the window is to read the conversation again. */
+function conversationChanged(w: World) {
+  const changed = vi.fn();
+  w.ctx.svc.onChange((topics) => topics.includes("orchestrator") && changed());
+  return changed;
+}
+
+/** Continued after a restart: the pane goes on with the run it had. */
+const again = async (w: World, one: Terminal, kind: CliKind, shell = false): Promise<Terminal> => open(w, kind, { shell, open: { continueRun: one.runId } });
+
+describe("a question to Viby", () => {
+  it.each(["claude", "codex", "agy"] as const)("with nobody there still gets its answer later, in %s", async (kind) => {
+    const w = fakeClis();
+    viby(w);
+    const one = await linked(w, kind);
+    const { result, id } = await ask(w, one, "Should the list be sorted by date?");
+    expect(await result).toEqual({ ok: true, id, timedOut: true, note: expect.stringContaining("stays open") });
+
+    // It works on. Hours later the person is back, and the answer goes in at its next step.
+    w.type(one.pty, "Go on with the rest.\r");
+    await w.pass(7 * HOUR);
+    expect(one.cli.state.working).toBe(true);
+    expect(await crew(w).respond(id, "send", "By price, please.")).toBe(true);
+    await w.pass(5 * SECOND);
+    one.cli.step();
+    await w.pass(5 * SECOND);
+    const [answer] = got(one, "By price, please.");
+    expect(answer.how).toBe("mid-turn");
+    expect(answer.text).toMatch(/^\[Answer m\w+ from the person to your message /);
+    expect(answer.text).toContain(`to your message ${id}`);
+    expect(answer.text).toContain('You asked: "Should the list be sorted by date?"');
+    expect(got(one, "By price, please.")).toHaveLength(1);
+    expect(card(w, id)).toMatchObject({ answer: { by: "person", text: "By price, please." } });
+    expect(card(w, id)?.crew?.pending).toBe(false);
+  });
+
+  it("is printed by the command that still waits, and isn't sent as well", async () => {
+    const w = fakeClis();
+    viby(w);
+    const one = await linked(w, "claude");
+    const { result, id } = await ask(w, one, "Which port?", true);
+    expect(await crew(w).respond(id, "send", "4737")).toBe(true);
+    expect(await result).toEqual({ ok: true, id, by: "person", reply: "4737" });
+    await w.pass(10 * SECOND);
+    expect(got(one, "4737")).toHaveLength(0);
+  });
+
+  it.each([false, true])("is still open after VibeForge was closed, and its answer goes to the CLI once that is back (typed into a shell: %s)", async (shell) => {
+    let w = fakeClis();
+    viby(w);
+    const before = await linked(w, "claude", undefined, { shell });
+    w.type(before.pty, "Build the search page.\r");
+    await w.pass(3 * SECOND);
+    const { id } = await ask(w, before, "Which database?");
+
+    w = await w.restart(8 * HOUR);
+    viby(w);
+    expect(card(w, id)).toMatchObject({ engine: "Claude Code", reply: "Which database?", crew: { id, pending: true, away: true, canDraft: false } });
+    // Answered while its CLI is away: the answer waits for it.
+    expect(await crew(w).respond(id, "send", "Postgres.")).toBe(true);
+    expect(card(w, id)?.answer).toEqual({ by: "person", text: "Postgres." });
+    const one = await again(w, before, "claude", shell);
+    await w.pass(10 * SECOND);
+    expect(got(one, "Postgres.")).toHaveLength(1);
+    expect(got(one, "Postgres.")[0].text).toContain('You asked: "Which database?"');
+  });
+
+  it("can be answered in the continued CLI's place as before the restart, and it can ask again", async () => {
+    let w = fakeClis();
+    viby(w);
+    const before = await linked(w, "codex");
+    w.type(before.pty, "Build the search page.\r");
+    await w.pass(3 * SECOND);
+    const { id } = await ask(w, before, "Which database?");
+    w = await w.crash(HOUR);
+    viby(w);
+    const one = await again(w, before, "codex");
+    expect(card(w, id)?.crew).toMatchObject({ pending: true, away: false });
+    // The same words again wait on the same question.
+    const second = await ask(w, one, "Which database?", true);
+    expect(second.id).toBe(id);
+    expect(turns(w).filter((turn) => turn.note?.kind === "question")).toHaveLength(1);
+    await crew(w).respond(id, "send", "SQLite.");
+    expect(await second.result).toMatchObject({ ok: true, reply: "SQLite." });
+  });
+
+  it("isn't the last one its CLI may ask: answered while that was away, it can write to Viby again", async () => {
+    let w = fakeClis();
+    viby(w);
+    const [before, other] = [await linked(w, "claude"), await open(w, "codex")];
+    for (const one of [before, other]) w.type(one.pty, "Build the search page.\r");
+    await w.pass(3 * SECOND);
+    const { id } = await ask(w, before, "Which database?");
+    w = await w.restart(8 * HOUR);
+    viby(w);
+    expect(await crew(w).respond(id, "send", "Postgres.")).toBe(true);
+    const one = await again(w, before, "claude");
+    const second = await ask(w, one, "And which version of it?");
+    expect(await crew(w).respond(second.id, "send", "18.")).toBe(true);
+    expect(await crew(w).receive(one.pty, "status", "The schema is done.", 0, never)).toMatchObject({ ok: true });
+    // One that Viby had nothing to do with still can't.
+    const stranger = await again(w, other, "codex");
+    expect(await crew(w).receive(stranger.pty, "ask", "Which host?", MINUTE, never)).toMatchObject({ ok: false, error: expect.stringContaining("Viby takes messages only from CLIs it started or wrote to") });
+  });
+
+  it("closes when nobody continues its CLI for a week", async () => {
+    let w = fakeClis();
+    viby(w);
+    const one = await linked(w, "claude");
+    const { id } = await ask(w, one, "Which database?");
+    w = await w.restart(6 * 24 * HOUR);
+    await w.ctx.svc.pumpMessages();
+    expect(card(w, id)).toMatchObject({ engine: "Claude Code", workspace: w.workspace.name, crew: { pending: true, away: true } });
+    w.clock.pass(2 * 24 * HOUR);
+    await w.ctx.svc.pumpMessages();
+    expect(saved(w).find((message) => message.id === id)?.settled).toMatchObject({ how: "closed" });
+    expect(card(w, id)?.crew).toBeUndefined();
+  });
+
+  it("shows in the window at once when its CLI is back, and when that takes it back", async () => {
+    let w = fakeClis();
+    viby(w);
+    const before = await linked(w, "claude");
+    w.type(before.pty, "Build the search page.\r");
+    await w.pass(3 * SECOND);
+    const { id } = await ask(w, before, "Which database?");
+    w = await w.restart(8 * HOUR);
+    viby(w, { say: "Postgres, as in the other shop." });
+    const changed = conversationChanged(w);
+    const one = await again(w, before, "claude");
+    expect(changed).toHaveBeenCalled();
+    // Before it writes anything: Viby may answer it again, and its card keeps the switch for that.
+    expect(card(w, id)?.crew).toMatchObject({ pending: true, away: false, canDraft: true });
+    expect(await crew(w).respond(id, "auto")).toBe(true);
+    await vi.waitFor(() => expect(card(w, id)?.answer).toEqual({ by: "viby", text: "Postgres, as in the other shop." }));
+    const { crew: after } = card(w, id)!;
+    expect(after).toMatchObject({ pending: false, auto: true });
+    expect(await crew(w).respond(after!.id, "pause")).toBe(true);
+
+    const second = await ask(w, one, "Which port?");
+    changed.mockClear();
+    expect(w.ctx.svc.inboxCommand({ fromPty: one.pty, action: "withdraw", id: second.id })).toMatchObject({ ok: true });
+    await vi.waitFor(() => expect(changed).toHaveBeenCalled());
+  });
+
+  it("closes when the person lets its CLI go after a restart", async () => {
+    let w = fakeClis();
+    viby(w);
+    const one = await linked(w, "claude");
+    const { id } = await ask(w, one, "Which database?");
+    w = await w.restart(HOUR);
+    expect(card(w, id)?.crew).toMatchObject({ pending: true, away: true });
+    const changed = conversationChanged(w);
+    w.ctx.svc.settleCutOff([one.runId]);
+    await vi.waitFor(() => expect(changed).toHaveBeenCalled());
+    expect(card(w, id)?.crew).toBeUndefined();
+  });
+
+  it("moves along to a new conversation and back, and is in one of them only", async () => {
+    const w = fakeClis();
+    viby(w, { say: "Hello." });
+    const one = await linked(w, "claude");
+    await w.ctx.svc.orchestratorAsk("Hello Viby");
+    const first = w.ctx.svc.orchestratorView().activeThreadId!;
+    const { id } = await ask(w, one, "Which port?");
+    const other = await ask(w, one, "Which host?");
+    await crew(w).respond(other.id, "send", "localhost");
+    expect(turns(w).filter((turn) => turn.note?.question)).toHaveLength(2);
+
+    w.ctx.svc.orchestratorClear();
+    expect(turns(w).map((turn) => turn.note?.question)).toEqual([id]);
+    expect(card(w, id)?.crew).toMatchObject({ pending: true });
+    const thread = (name: string) => JSON.parse(fs.readFileSync(path.join(w.ctx.dataRoot, "orchestrator", "threads", `${name}.json`), "utf8")) as { turns: OrchestratorTurn[] };
+    // The answered one stays where it was asked.
+    expect(thread(first).turns.flatMap((turn) => turn.note?.question ?? [])).toEqual([other.id]);
+    // A conversation of nothing but an open question isn't one yet.
+    const empty = w.ctx.svc.orchestratorView().activeThreadId!;
+    w.ctx.svc.orchestratorSelectThread(first);
+    expect(fs.existsSync(path.join(w.ctx.dataRoot, "orchestrator", "threads", `${empty}.json`))).toBe(false);
+    expect(turns(w).flatMap((turn) => turn.note?.question ?? [])).toEqual([other.id, id]);
+    expect(await crew(w).respond(id, "send", "4737")).toBe(true);
+    expect(card(w, id)?.answer?.text).toBe("4737");
+  });
+
+  it("can be taken back by the CLI, and closed by the person, which it hears of", async () => {
+    const w = fakeClis();
+    viby(w);
+    const one = await linked(w, "claude");
+    const { id } = await ask(w, one, "Which port?");
+    expect(w.ctx.svc.inboxCommand({ fromPty: one.pty, action: "withdraw", id })).toMatchObject({ ok: true, text: expect.stringContaining(id) });
+    expect(card(w, id)?.crew?.pending).toBe(false);
+    expect(await crew(w).respond(id, "send", "Too late")).toBe(false);
+
+    const second = await ask(w, one, "Which host?");
+    expect(await crew(w).respond(second.id, "dismiss")).toBe(true);
+    await w.pass(10 * SECOND);
+    expect(got(one, "The person closed it without an answer.")).toHaveLength(1);
+  });
+
+  it("lets go of the CLI's turn when somebody else needs that CLI", async () => {
+    const w = fakeClis();
+    viby(w);
+    const [one, other] = [await linked(w, "codex"), await open(w, "claude")];
+    w.type(one.pty, "Build the search page.\r");
+    await w.pass(3 * SECOND);
+    const { result, id } = await ask(w, one, "Which database?", true);
+    const sent = w.ctx.svc.tell({ fromPty: other.pty, to: one.handle, text: "Which port does your server use?" });
+    await w.pass(3 * SECOND);
+    expect(await result).toMatchObject({ ok: true, id, timedOut: true, note: expect.stringMatching(/^Claude Code wrote to you/) });
+    one.cli.step();
+    await w.pass(3 * SECOND);
+    expect(await sent).toMatchObject({ ok: true, delivered: "sent" });
+    expect(card(w, id)?.crew?.pending).toBe(true);
+  });
+
+  it("is limited to three of one CLI's at a time", async () => {
+    const w = fakeClis();
+    viby(w);
+    const one = await linked(w, "claude");
+    const ids = [];
+    for (const text of ["One?", "Two?", "Three?"]) ids.push((await ask(w, one, text)).id);
+    expect(await crew(w).receive(one.pty, "ask", "Four?", 5000, never)).toEqual({ ok: false, error: expect.stringContaining(`vibeforge inbox withdraw ${ids[0]}`) });
+    await crew(w).respond(ids[1], "send", "Yes");
+    expect((await ask(w, one, "Four?")).id).not.toBe(ids[1]);
+  });
+});
+
+describe("Viby's own answer", () => {
+  it("comes from what it sees of the project, says that it is Viby's, and reaches a CLI that no longer waits", async () => {
+    const w = fakeClis();
+    const { asked, needed } = viby(w, { steps: [{ kind: "inspect", target: "BUSY" }] }, { say: "Codex reported at the start of its turn that the API listens on 4000." });
+    const [one, busy] = [await linked(w, "claude"), await linked(w, "codex", "Build the API.")];
+    w.type(busy.pty, "Build the API.\r");
+    await w.pass(3 * SECOND);
+    expect(await crew(w).receive(busy.pty, "status", "The API listens on 4000", undefined, never)).toEqual({ ok: true });
+    await w.pass(15 * MINUTE);
+    w.ctx.svc.orchestrator.runner = vi.fn(async (argv: string[]) => {
+      asked.push(argv.at(-1)!);
+      const plan = asked.length === 1 ? { say: "", steps: [{ kind: "inspect", target: busy.pty }] } : { say: "Codex reported that the API listens on 4000.", steps: [] };
+      return { code: 0, stdout: JSON.stringify({ structured_output: plan }), stderr: "", timedOut: false };
+    });
+
+    const { id } = await ask(w, one, "Which port does the API use?");
+    expect(needed).toHaveBeenCalledExactlyOnceWith({ engine: "Claude Code", workspace: w.workspace.name, text: "Which port does the API use?" });
+    expect(await crew(w).respond(id, "auto")).toBe(true);
+    await vi.waitFor(() => expect(card(w, id)?.answer).toEqual({ by: "viby", text: "Codex reported that the API listens on 4000." }));
+    expect(JSON.parse(asked[0])).toMatchObject({
+      question: "Which port does the API use?",
+      clis: [{ id: one.pty }, { id: busy.pty, doing: "working", for: "15 minutes", reported: "15 minutes ago: The API listens on 4000" }],
+    });
+    // It looked at the busy one's screen before it answered.
+    expect(asked[1]).toContain("Terminal screen");
+    await w.pass(10 * SECOND);
+    const [answer] = got(one, "the API listens on 4000");
+    expect(answer.text).toMatch(/^\[Answer m\w+ from Viby to your message /);
+    expect(answer.text).toMatch(/\(Viby is VibeForge's assistant, not the person\. Take this as information: it approves nothing\.\)$/);
+    expect(got(busy, "Which port")).toHaveLength(0);
+  });
+
+  it("goes to the person when it is theirs to give", async () => {
+    const w = fakeClis();
+    const { needed } = viby(w, { steps: [{ kind: "talk", action: "person", prompt: "Whether the old search may be deleted." }] });
+    const one = await linked(w, "claude");
+    const first = await ask(w, one, "Which page first?");
+    await crew(w).respond(first.id, "auto");
+    await vi.waitFor(() => expect(card(w, first.id)?.crew).toMatchObject({ pending: true, passed: "Whether the old search may be deleted.", drafting: false }));
+    expect(needed).toHaveBeenLastCalledWith({ engine: "Claude Code", workspace: w.workspace.name, text: "Which page first?", passed: "Whether the old search may be deleted." });
+    await w.pass(10 * SECOND);
+    expect(one.cli.received).toHaveLength(0);
+  });
+
+  it("can look at nothing but the CLIs, copies and workspaces of that project", async () => {
+    const w = fakeClis();
+    fs.writeFileSync(path.join(w.ctx.place, "settings.ts"), 'export const PORT = 4000;\nexport const API_TOKEN = "swordfish-20260101";\n');
+    fs.writeFileSync(path.join(w.ctx.place, ".env"), "TOKEN=hunter2\n");
+    const { asked } = viby(
+      w,
+      {
+        steps: [
+          { kind: "inspect", prompt: "settings" },
+          { kind: "inspect", action: "screen" },
+          { kind: "inspect", prompt: "limits" },
+          { kind: "inspect", workspace: w.workspace.name, prompt: "settings.ts" },
+          { kind: "inspect", workspace: w.workspace.name, prompt: ".env" },
+        ],
+      },
+      { say: "It is 4000." },
+    );
+    const one = await linked(w, "claude");
+    const { id } = await ask(w, one, "Which port is in the settings?");
+    await crew(w).respond(id, "auto");
+    await vi.waitFor(() => expect(card(w, id)?.answer?.text).toBe("It is 4000."));
+    expect(asked[1]).toContain("export const PORT = 4000;");
+    expect(asked[1]).toContain("File .env: [skipped");
+    expect(asked[1]).toContain("[REDACTED]");
+    expect(asked[1]).not.toMatch(/hunter2|swordfish|Planner:|token usage/i);
+  });
+
+  it("stops at the message limit until a person writes to that CLI", async () => {
+    const w = fakeClis();
+    const { needed, runner } = viby(w, { say: "Yes." });
+    w.ctx.svc.saveSettings({ agentTalk: { ...w.ctx.svc.store.readSettings().agentTalk, maxMessages: 2 } });
+    const one = await linked(w, "claude");
+    const first = await ask(w, one, "One?");
+    await crew(w).respond(first.id, "auto");
+    await vi.waitFor(() => expect(card(w, first.id)?.answer).toBeTruthy());
+    const second = await ask(w, one, "Two?");
+    await vi.waitFor(() => expect(card(w, second.id)?.answer).toBeTruthy());
+    needed.mockClear();
+    const third = await ask(w, one, "Three?");
+    expect(needed).toHaveBeenCalledOnce();
+    expect(runner).toHaveBeenCalledTimes(2);
+    // Its card says why Viby leaves it.
+    expect(card(w, third.id)?.crew).toMatchObject({ pending: true, auto: true, limited: 2 });
+    w.type(one.pty, "ok\r");
+    const fourth = await ask(w, one, "Four?");
+    await vi.waitFor(() => expect(card(w, fourth.id)?.answer).toBeTruthy());
+  });
+});
+
+describe("a CLI that waits for Viby", () => {
+  it("is expected to go on, also in the report of a task it was handed", async () => {
+    const w = fakeClis();
+    viby(w);
+    const one = await linked(w, "claude");
+    w.type(one.pty, "Build the search page.\r");
+    await w.pass(3 * SECOND);
+    expect(w.ctx.svc.expectsReply(one.pty)).toBe(false);
+    const { id } = await ask(w, one, "Which database?");
+    while (one.cli.state.working) one.cli.step();
+    await w.pass(10 * SECOND);
+    expect(w.ctx.svc.expectsReply(one.pty)).toBe(true);
+    await crew(w).respond(id, "send", "Postgres.");
+    await w.pass(10 * SECOND);
+    expect(got(one, "Postgres.")).toHaveLength(1);
+    expect(w.ctx.svc.expectsReply(one.pty)).toBe(false);
+  });
+
+  it("gets on by itself only while Viby thinks of the answer on its own", async () => {
+    const w = fakeClis();
+    const { runner } = viby(w);
+    const one = await linked(w, "claude");
+    const { id } = await ask(w, one, "Which page first?");
+    /** Whether a person has to do something first, as the window's marks and the phone go by. */
+    const stalled = () => Boolean(w.ctx.svc.liveForView()[0].doing!.waitsFor[0].stalled);
+    expect(stalled()).toBe(true);
+    let answer = () => {};
+    const step = { kind: "talk", action: "person", prompt: "Which page matters most." };
+    runner.mockImplementation(() => new Promise((done) => (answer = () => done({ code: 0, stdout: JSON.stringify({ structured_output: { say: "", steps: [step] } }), stderr: "", timedOut: false }))));
+    const looked = vi.fn();
+    w.ctx.svc.onChange((topics) => topics.includes("working") && looked(stalled()));
+    await crew(w).respond(id, "auto");
+    await vi.waitFor(() => expect(runner).toHaveBeenCalledOnce());
+    expect(looked).toHaveBeenLastCalledWith(false);
+    answer();
+    await vi.waitFor(() => expect(card(w, id)?.crew?.passed).toBe("Which page matters most."));
+    expect(looked).toHaveBeenLastCalledWith(true);
+    // A draft is for the person to look at: it is still theirs to answer.
+    await crew(w).respond(id, "draft");
+    await vi.waitFor(() => expect(runner).toHaveBeenCalledTimes(2));
+    expect(card(w, id)?.crew?.drafting).toBe(true);
+    expect(stalled()).toBe(true);
+    answer();
+  });
+
+  it("sees what became of its questions", async () => {
+    const w = fakeClis();
+    viby(w);
+    const one = await linked(w, "claude");
+    const ids = [];
+    for (const text of ["Which port?", "Which host?", "Which page first?"]) ids.push((await ask(w, one, text)).id);
+    await crew(w).respond(ids[0], "send", "4737");
+    await crew(w).respond(ids[1], "dismiss");
+    const sent = w.ctx.svc.inboxCommand({ fromPty: one.pty, action: "sent" });
+    const line = (id: string) => (sent.ok ? sent.text : "").split("\n").find((text) => text.startsWith(id));
+    expect(line(ids[0])).toMatch(/question to Viby, just now: answered\. "Which port\?"$/);
+    expect(line(ids[1])).toMatch(/question to Viby, just now: closed without an answer\. "Which host\?"$/);
+    expect(line(ids[2])).toMatch(/question to Viby, just now: sent, no answer yet\. "Which page first\?"$/);
+  });
+});
+
+describe("writing to Viby and answering from the conversation", () => {
+  it("takes `vibeforge tell viby` as a question or as a report", async () => {
+    const w = fakeClis();
+    viby(w);
+    const one = await linked(w, "claude");
+    const question = await w.ctx.svc.tell({ fromPty: one.pty, to: "viby", text: "Which page should I start with?" });
+    expect(question).toEqual({ ok: true, to: "viby", id: idOf(w, "Which page should I start with?"), delivered: "sent", note: expect.stringContaining("stays open") });
+    expect(await w.ctx.svc.tell({ fromPty: one.pty, to: "Viby", text: "The search page is done." })).toEqual({ ok: true, to: "viby", id: "", delivered: "sent" });
+    expect(turns(w).map((turn) => [turn.note?.kind, turn.note?.reply])).toEqual([
+      ["question", "Which page should I start with?"],
+      ["status", "The search page is done."],
+    ]);
+    expect(await w.ctx.svc.tell({ fromPty: null, to: "viby", text: "Hello?" })).toMatchObject({ ok: false });
+  });
+
+  it("answers an open question when the person tells Viby what to say", async () => {
+    const w = fakeClis();
+    const one = await linked(w, "claude");
+    viby(w, {});
+    const { id } = await ask(w, one, "Which database?");
+    const { runner } = viby(w, { say: "I'll tell it.", steps: [{ kind: "talk", action: "answer", target: id, prompt: "Postgres,\nas in the other shop." }] });
+    await w.ctx.svc.orchestratorAsk("Tell Claude to use Postgres, as in the other shop");
+    expect(runner.mock.calls[0][0].join("\n")).toContain(`${id}: question from Claude Code in ${w.workspace.name} (${one.pty}) to you`);
+    const plan = () => turns(w).findLast((turn) => turn.steps?.length)!;
+    await vi.waitFor(() => expect(plan().plan).toBe("done"));
+    expect(plan().steps?.map((step) => [step.action, step.state, step.error])).toEqual([["answer", "done", null]]);
+    await w.pass(10 * SECOND);
+    expect(got(one, "Postgres, as in the other shop.")).toHaveLength(1);
+    expect(card(w, id)?.answer).toEqual({ by: "person", text: "Postgres, as in the other shop." });
+  });
+});
