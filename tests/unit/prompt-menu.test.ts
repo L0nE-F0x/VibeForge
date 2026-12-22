@@ -269,6 +269,8 @@ describe("which answer Viby gives", () => {
       expect(says(["Edit a.ts?", `❯ 1. ${label}`, "  2. No"], "1")).toBeNull();
     }
     expect(says(claude, "1")).toBe("Yes");
+    // Codex would decide most of them by itself from then on, or all.
+    for (const answer of ["yes", "2", "3"]) expect(says(permissions, answer), answer).toBeNull();
   });
 
   it("answers a question by its number, and leaves what it can't match", () => {

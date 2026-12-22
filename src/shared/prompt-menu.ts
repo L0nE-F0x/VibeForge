@@ -138,7 +138,7 @@ const YES = /^(?:yes|allow|approve|accept|proceed|continue|trust|run|confirm)\b/
 const NO = /^(?:no|exit|deny|reject|decline|cancel|don['’]t|do not|abort)\b/i;
 const TRUST = /\btrust\b.*\b(?:folder|director(?:y|ies)|workspace|project|repo(?:sitory)?|files|authors?|hooks?)\b|\b(?:folder|directory|workspace|project|hooks?)\b.*\btrust\b/i;
 /** An answer that holds for more than this once, or that hands the approvals to somebody else. */
-const FOR_GOOD = /\b(?:always|don['’]t ask|do not ask|never ask|auto(?:matic(?:ally)?)?[ -]?(?:mode|accept|approve|run)|remember|persist|from now on|all (?:edits|commands|files|tools|future)|every ?time|(?:this|the|entire|whole) (?:session|conversation|project|chat)|bypass|yolo|full access)\b/i;
+const FOR_GOOD = /\b(?:always|don['’]t ask|do not ask|never ask|auto(?:matic(?:ally)?)?[ -]?(?:mode|accept|approve|run)|remember|persist|from now on|all (?:edits|commands|files|tools|future)|every ?time|(?:this|the|entire|whole) (?:session|conversation|project|chat)|bypass|yolo|full access|approve for me)\b/i;
 
 /** The answer that says this: "yes" for this once, "no", or its number. -1 when none does, or it would hold for good. */
 export function promptAnswer({ options }: PromptMenu, said: string): number {
