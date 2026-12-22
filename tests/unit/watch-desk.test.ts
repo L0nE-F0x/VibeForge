@@ -432,6 +432,24 @@ describe("what waits for the person", () => {
     expect(w.reports[0].report.needs).toEqual([]);
   });
 
+  it.each(["a prompt", "a question", "a limit"])("%s that Viby hands on by naming its CLI is one thing, in Viby's words", async (what) => {
+    const w = world();
+    const target = what === "a limit" ? "p2" : "p1";
+    w.answer(() => ({ steps: [{ kind: "talk", action: "person", target, prompt: "Decide whether the old search stays." }] }));
+    w.start([w.cli("p1", "Codex"), w.cli("p2", "Claude Code")], { allowed: ["prompts"] });
+    if (what === "a prompt") w.now("p1", "needsYou", { prompt: "Delete src/search?" });
+    else w.messages.push(what === "a question" ? question("m000001", "Shall the old search stay?") : limited("m000001"));
+    await w.pass(3 * MINUTE);
+    expect(w.asked).toHaveLength(1);
+    expect(w.wanted.map(({ ask, detail }) => [ask, detail])).toEqual([["person", "Decide whether the old search stays."]]);
+    // Seen to by the person, it is off the list.
+    if (what === "a prompt") w.now("p1", "working");
+    w.messages.length = 0;
+    await w.pass(15 * SECOND);
+    w.desk.stop();
+    expect(w.reports[0].report.needs).toEqual([]);
+  });
+
   it("a question or a reached limit that Viby says nothing about does too", async () => {
     const w = world();
     w.answer(() => ({ say: "I don't know." }));
@@ -496,6 +514,17 @@ describe("the end of a watch", () => {
     while (!w.carried.length) await new Promise((resolve) => setImmediate(resolve));
     return { w, codex, passing, done: () => done() };
   }
+
+  it("in the middle of a step waits for that one: the report has it, and what Viby hadn't come to waits for the person", async () => {
+    const { w, passing, done } = await halfway();
+    w.desk.stop();
+    expect(w.desk.current()).toBeNull();
+    expect(w.reports).toEqual([]);
+    done();
+    await passing;
+    expect(w.carried).toHaveLength(1);
+    expect(w.reports.map(({ report }) => [report.decided.map(({ detail }) => detail), report.needs.map(({ detail }) => detail)])).toEqual([[["The answer to m000001."], ["Which database?"]]]);
+  });
 
   it("leaves the file of a watch the person starts right after it alone", async () => {
     const { w, passing, done } = await halfway();
@@ -565,6 +594,27 @@ describe("a restart in the middle", () => {
     void w.pass(MINUTE);
     while (!w.asked.length) await new Promise((resolve) => setImmediate(resolve));
     expect(w.saved()).toMatchObject({ woken: 1, pending: [{ what: "finished" }] });
+  });
+
+  it("a crash between two steps: what was done isn't done again, and what wasn't is seen to", async () => {
+    const w = world();
+    w.answer((woke) => ({ steps: woke.includes("asked you") ? [{ kind: "tell", target: "p1", prompt: "Go on." }, ...w.messages.map(({ facts }) => ({ kind: "talk" as const, action: "answer", target: facts.id, prompt: "Postgres." }))] : [] }));
+    const codex = w.cli("p1", "Codex", "finished");
+    w.start([codex]);
+    w.messages.push(question("m000001", "Which database?"));
+    let file = "";
+    w.carry((step) => {
+      // Killed once the first step was done and in the log.
+      if (step.kind === "talk") file = fs.readFileSync(w.file, "utf8");
+      return { what: "told", name: "Codex", detail: step.prompt };
+    });
+    await w.pass(MINUTE);
+    expect(JSON.parse(file).log.at(-1)).toMatchObject({ what: "told", detail: "Go on." });
+    w.restart(() => fs.writeFileSync(w.file, file));
+    w.cli("p1", "Codex", "ready", codex.runId);
+    await w.pass(3 * MINUTE);
+    // The end of its turn has been dealt with. The question is still open, and nobody else would see to it.
+    expect(w.asked[1].facts.whatWokeYou.map(({ what }) => what.split(";")[0])).toEqual(["asked you", "VibeForge started again"]);
   });
 
   it("over while VibeForge was closed: the report comes at the next start, and says so", async () => {

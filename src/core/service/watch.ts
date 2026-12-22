@@ -502,14 +502,14 @@ export class WatchDesk {
       return;
     }
     // These are dealt with, whatever comes of the steps: a crash halfway must not have them done twice.
-    desk.pending = desk.pending.filter((event) => !events.includes(event));
+    // One that nobody may leave stays until a step has seen to it, so that it isn't lost with a Stop or a crash.
+    desk.pending = desk.pending.filter((event) => !events.includes(event) || NEVER_LEFT.has(event.what));
     Object.assign(desk, { print: null, fails: 0, retryAt: 0 });
     desk.log = dealtWith(desk.log, (key) => key !== ASLEEP);
     this.save();
 
-    const handled = new Set<string>();
     for (const step of result.steps.slice(0, STEPS_MOST)) {
-      this.acting = this.act(desk, step, sight, handled);
+      this.acting = this.act(desk, step, sight, events);
       await this.acting.finally(() => {
         this.acting = null;
       });
@@ -517,7 +517,8 @@ export class WatchDesk {
     }
     if (result.say) this.add({ at: this.nowMs(), what: "said", detail: result.say });
     // A prompt, a question or a reached limit that Viby did nothing about is the person's.
-    for (const event of events) if (event.key && NEVER_LEFT.has(event.what) && !handled.has(event.key)) this.left(event);
+    for (const event of desk.pending) if (events.includes(event)) this.left(event);
+    desk.pending = desk.pending.filter((event) => !events.includes(event));
     this.save();
   }
 
@@ -528,30 +529,34 @@ export class WatchDesk {
 
   /** What a step sees to, by the keys of what was there: a prompt, a question, or the limit of two CLIs. */
   private seenTo(step: OrchestratorStep, sight: WatchSight): string[] {
-    if (step.kind === "key") return sight.clis.filter((cli) => cli.facts.id === step.target).map(promptKey);
-    if (step.kind !== "talk") return [];
-    const message = sight.messages.find((one) => one.facts.id === step.target);
-    return message ? [`question:${step.target}`, limitKey(message)] : [];
+    const { kind, target } = step;
+    const prompts = kind === "key" || kind === "talk" ? sight.clis.filter((cli) => cli.facts.id === target).map(promptKey) : [];
+    if (kind !== "talk") return prompts;
+    // It names a message, or a CLI: that is about all that waits there.
+    const messages = sight.messages.filter(({ facts, from, to }) => [facts.id, from.ptyId, to.ptyId].includes(target));
+    return [...prompts, ...messages.flatMap((message) => [`question:${message.facts.id}`, limitKey(message)])];
   }
 
   /** One step of Viby's: done when the watch allows it, otherwise noted for the person. */
-  private async act(desk: Desk, step: OrchestratorStep, sight: WatchSight, handled: Set<string>): Promise<void> {
+  private async act(desk: Desk, step: OrchestratorStep, sight: WatchSight, events: readonly Event[]): Promise<void> {
     const at = this.nowMs();
     const keys = this.seenTo(step, sight);
-    const seenTo = () => {
-      for (const key of keys) handled.add(key);
+    const seenTo = (done: readonly string[]) => {
+      desk.pending = desk.pending.filter((event) => !event.key || !done.includes(event.key));
     };
     if (step.kind === "talk" && step.action === "person") {
       const cli = desk.watched.find((one) => one.ptyId === step.target);
-      const key = keys.find((known) => desk.known.includes(known)) ?? `person:${step.target}:${step.prompt}`;
-      handled.add(key);
+      // Named by its CLI, it is one of the things that woke Viby there, and nothing that waits for the person already.
+      const known = cli ? events.flatMap((event) => (event.key && desk.pending.includes(event) ? event.key : [])) : desk.known;
+      const key = keys.find((one) => known.includes(one)) ?? `person:${step.target}:${step.prompt}`;
+      seenTo([key]);
       this.want({ at, ask: "person", ...(cli ? { name: cli.label, runId: cli.runId } : {}), detail: step.prompt, key });
       return;
     }
     const verdict = watchVerdict(step, desk.allowed, (ptyId) => this.covers(ptyId), step.kind === "key" ? this.pressing(step, sight) : { asked: step.kind === "talk" ? this.hooks.question(step.target) : "" });
     if (!verdict.ok) {
       // What it would answer is with the question, for the person to send or not.
-      seenTo();
+      seenTo(keys);
       const asked = this.hooks.asks(step, desk);
       this.want({ at, ...asked, key: keys.find((known) => desk.known.includes(known)) ?? `step:${step.kind}:${step.target}:${asked.detail}` });
       return;
@@ -563,7 +568,8 @@ export class WatchDesk {
     // Stopped in the middle of it: that it was done is in the report all the same (see end).
     try {
       const { started, ended = [], ...entry } = await this.hooks.carry(step, desk, sight);
-      seenTo();
+      seenTo(keys);
+      desk.log = dealtWith(desk.log, (key) => !keys.includes(key));
       this.add({ at, ...entry }, desk);
       if (started) desk.watched.push(started);
       for (const cli of desk.watched) if (cli.ptyId && ended.includes(cli.ptyId)) Object.assign(cli, { ptyId: null, closed: true });
