@@ -740,6 +740,25 @@ describe("a question", () => {
     expect(last(asker)).toContain('You asked: "Which port does the API use?"\n4000.');
   });
 
+  it("that the person answers after its paste got lost isn't typed again", async () => {
+    const w = await world("codex", { steps: 12 });
+    const { ctx, pass, asker, cli, busy, finish, tell } = w;
+    await busy();
+    const send = ctx.host.send.bind(ctx.host);
+    let pastes = 0;
+    ctx.host.send = async (pty, text, enter) => {
+      if (pty === cli.pty && ++pastes === 1) return;
+      await send(pty, text, enter);
+    };
+    void tell("Which port does the API use?");
+    await pass(SECOND);
+    await personAnswers(w, saved(w)[0].id, "4000.");
+    await pass(10 * SECOND);
+    await finish();
+    expect(pastes).toBe(1);
+    expect(last(asker)).toContain('You asked: "Which port does the API use?"\n4000.');
+  });
+
   it("whose asker has closed isn't put to anybody", async () => {
     const { pass, quit, asker, cli, busy, tell } = await world("claude", { steps: 12 });
     await busy();

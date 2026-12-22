@@ -991,7 +991,9 @@ export class Delivery {
   private putBack(item: Typing): void {
     const { toPty, entries, text, began } = item;
     this.typing.delete(toPty);
-    const left = entries.filter((entry) => entry.message.state !== "replaced");
+    // Viby or the person has answered it meanwhile: it isn't put to its CLI any more.
+    for (const { message } of entries) if (message.state === "typing" && message.settled) this.inbox.move(message, "withdrawn");
+    const left = entries.filter(({ message }) => message.state === "typing");
     const again = left.filter((entry) => !entry.lost && item.drawn >= READ_BY);
     const over = left.filter((entry) => !again.includes(entry));
     if (over.length) this.unsure(toPty, over, text, began);
