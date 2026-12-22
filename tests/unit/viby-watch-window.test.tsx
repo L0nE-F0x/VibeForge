@@ -2,10 +2,11 @@ import type { ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { defaultSettings } from "../../src/core/store/config.js";
-import type { LiveSession, MaestroNote, OrchestratorTurn, OrchestratorView as View } from "../../src/shared/api.js";
+import type { Engine, LiveSession, MaestroNote, OrchestratorTurn, OrchestratorView as View } from "../../src/shared/api.js";
 import type { DoingView } from "../../src/shared/waits.js";
-import { WATCH_EXTRAS, WATCH_MOST, type WatchEntry, type WatchLine, type WatchView } from "../../src/shared/watch.js";
+import { normalizeWatchSettings, WATCH_EXTRAS, WATCH_MOST, type WatchEntry, type WatchLine, type WatchSettings, type WatchView } from "../../src/shared/watch.js";
 import { VibyRailButton } from "../../src/ui/call.js";
+import { WatchCard } from "../../src/ui/components/OrchestratorCard.js";
 import { forgetDraft, seedDraft } from "../../src/ui/drafts.js";
 import { StaticPrivacyProvider } from "../../src/ui/privacy.js";
 import { ConfirmProvider, NavProvider, ToastProvider } from "../../src/ui/state.js";
@@ -15,12 +16,13 @@ import { WatchButton, WatchDetails, WatchForm, WatchStrip, waitingBesides } from
 // Viby on watch in the window, as it is drawn. What a click does, and a whole watch in the built
 // app: e2e/viby-watch.e2e.ts.
 
-const here = vi.hoisted(() => ({ orchestrator: { data: {} as unknown }, live: { data: [] as unknown[] }, settings: { data: {} as unknown } }));
+const here = vi.hoisted(() => ({ orchestrator: { data: {} as unknown }, live: { data: [] as unknown[] }, settings: { data: {} as unknown }, engines: { data: [] as unknown[] } }));
 vi.mock("../../src/ui/api.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../src/ui/api.js")>()),
   useOrchestrator: () => here.orchestrator,
   useLive: () => here.live,
   useSettings: () => here.settings,
+  useEngines: () => here.engines,
   useWorkspaces: () => ({ data: { workspaces: [{ id: "ws", name: "weather" }] } }),
 }));
 // A dialog is drawn into the page's body, and there is no page here.
@@ -276,5 +278,38 @@ describe("the other places that show a watch", () => {
   it("have no Keep watch while one is on", () => {
     expect(drawn(<WatchButton />, viby())).toContain('aria-label="Keep watch"');
     expect(drawn(<WatchButton />, viby({ watch: watch() }))).toBe("");
+  });
+});
+
+describe("Settings → Viby → On watch", () => {
+  const engine = (id: string, label: string, patch: Partial<Engine> = {}): Engine => ({ id, label, bin: id, args: [], available: true, path: `/usr/bin/${id}`, ...patch });
+  function card(picked: Partial<WatchSettings> = {}) {
+    const settings = defaultSettings();
+    here.engines.data = [engine("claude", "Claude Code"), engine("codex", "Codex", { available: false }), engine("grok", "Grok Build"), engine("agy", "Antigravity CLI")];
+    here.settings.data = { ...settings, local: { ...settings.local, enabled: true }, orchestrator: { ...settings.orchestrator, watch: normalizeWatchSettings(picked) } };
+    return drawn(<WatchCard />, viby());
+  }
+  /** Its fields, each with what it offers. */
+  const fields = (html: string) => Object.fromEntries([...html.matchAll(/class="field-label"[^>]*>(.*?)<.*?<select[^>]*>(.*?)<\/select>/gs)].map(([, label, options]) => [label, words(options).split("|").filter(Boolean)]));
+  const chosen = (html: string) => [...html.matchAll(/<option[^>]*selected=""[^>]*>([^<]*)/g)].map(([, text]) => text);
+
+  it("offers what can be held to looking only, and up to thirty wakes an hour", () => {
+    const html = card();
+    expect(fields(html)).toEqual({
+      "What thinks on a watch": ["Same as Viby", "Claude Code", "Codex (not on PATH)", "Local AI (not set up)"],
+      "Wakes an hour, at most": Array.from({ length: 30 }, (_, index) => String(index + 1)),
+    });
+    expect(chosen(html)).toEqual(["Same as Viby", "10"]);
+  });
+
+  it("asks for a model and an effort once a CLI is picked", () => {
+    expect(Object.keys(fields(card({ engine: "claude" })))).toEqual(["What thinks on a watch", "Model", "Effort", "Wakes an hour, at most"]);
+    expect(chosen(card({ engine: "claude", model: "opus", perHour: 4 }))).toEqual(["Claude Code", "opus", expect.stringMatching(/^Low/), "4"]);
+    // The local server has its one model.
+    expect(Object.keys(fields(card({ engine: "local" })))).toEqual(["What thinks on a watch", "Wakes an hour, at most"]);
+  });
+
+  it("shows a CLI that is gone, as long as it is picked", () => {
+    expect(chosen(card({ engine: "claude-old" }))[0]).toBe("claude-old");
   });
 });

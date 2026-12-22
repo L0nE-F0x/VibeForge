@@ -103,8 +103,8 @@ function Strip({ watch }: { watch: WatchView }) {
           <ChevronDown size={13} className="watch-chevron" />
         </button>
         {open && (
-          <Button size="sm" variant="ghost" icon={Pencil} data-viby-off-limits onClick={() => setChanging(true)}>
-            {t("watch.ui.change")}
+          <Button size="sm" variant="ghost" icon={Pencil} tip={t("watch.ui.changeTitle")} aria-label={t("watch.ui.change")} data-viby-off-limits onClick={() => setChanging(true)}>
+            <span>{t("watch.ui.change")}</span>
           </Button>
         )}
         <Button size="sm" icon={Square} busy={stopping} tip={t("watch.ui.stopTip")} data-viby-off-limits onClick={() => void stop()}>

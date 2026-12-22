@@ -585,9 +585,9 @@ function Rail({ position }: { position: "left" | "top" }) {
             >
               <item.icon size={19} strokeWidth={1.9} />
               <span>{t(item.label)}</span>
+              <WatchEye watch={onWatch} />
               {count > 0 && <span className="rail-badge">{count > 99 ? "99+" : count}</span>}
               <RailDot marks={marks} />
-              <WatchEye watch={onWatch} />
             </button>
           );
         })}

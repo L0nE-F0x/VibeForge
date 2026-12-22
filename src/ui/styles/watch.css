@@ -1,13 +1,17 @@
 /* Viby on watch: the strip above the conversation, what it opens to, the form, and the eye in the rail. */
 
-/* It gives way before the message box does: opened, it scrolls in what room there is. */
 .watch-strip {
-  flex: 0 1 auto;
+  flex: none;
   display: flex;
   flex-direction: column;
-  min-height: 35px;
   border-bottom: 1px solid var(--line);
   background: color-mix(in srgb, var(--accent) 6%, transparent);
+}
+
+/* Opened, it gives way before the message box does, down to its row, and most of the conversation before it. */
+.watch-strip:has(.watch-details) {
+  flex: 0 0.4 auto;
+  min-height: 35px;
 }
 
 .viby-top + .watch-strip {
@@ -205,7 +209,7 @@
 .rail-eye {
   position: absolute;
   top: 4px;
-  left: 4px;
+  left: 2px;
   display: grid;
   color: var(--accent);
 }
@@ -214,8 +218,21 @@
   color: var(--accent-2);
 }
 
+/* Beside Viby's face, not over it. */
+.viby-btn .rail-badge {
+  right: 0;
+}
+
 .app[data-rail="top"] .rail-eye {
   position: static;
+}
+
+/* Here the buttons at the end of that rail are as wide as their icon alone. */
+@media (max-width: 1020px) {
+  .app[data-rail="top"] .rail-foot .viby-btn:has(.rail-eye) {
+    width: auto;
+    padding: 0 5px;
+  }
 }
 
 /* The bar's tools stand in one row: where that gets short, the eye has to do, and in the end Viby's own view. */
@@ -231,9 +248,27 @@
   }
 }
 
+/* The time needs the room more than the word beside the pencil does. */
+@media (max-width: 560px) {
+  .watch-row > .ghost > span {
+    display: none;
+  }
+}
+
 /* What waits is worth a second line, unless the window is hardly higher than the strip. */
 @media (max-width: 560px) and (min-height: 400px) {
   .watch-says {
     max-height: 40px;
+  }
+
+  .watch-strip:has(.watch-details) {
+    min-height: 49px;
+  }
+}
+
+/* In the lowest windows the conversation has to give up its padding too, or the message box would leave the bar. */
+@media (max-height: 260px) {
+  .orch-bar .watch-strip + .orch-turns {
+    padding-block: 0;
   }
 }
