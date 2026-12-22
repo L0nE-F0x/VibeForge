@@ -8,6 +8,7 @@ import { scrubSecrets } from "../../shared/secret-scrub.js";
 import { cutText } from "../../shared/text.js";
 import {
   dealtWith,
+  isEntry,
   logged,
   readWatch,
   recentWakes,
@@ -698,19 +699,20 @@ export class WatchDesk {
     } catch {
       return null;
     }
-    const watch = readWatch(raw);
+    const now = this.nowMs();
+    const watch = readWatch(raw, now);
     if (!watch) return null;
     const rest = raw as Partial<Desk>;
     const number = (value: unknown, otherwise: number) => (typeof value === "number" && Number.isFinite(value) ? value : otherwise);
     return {
       ...watch,
-      pending: (Array.isArray(rest.pending) ? rest.pending : []).filter((event) => event && (WATCH_EVENTS as readonly string[]).includes(event.what) && typeof event.at === "number"),
+      pending: (Array.isArray(rest.pending) ? rest.pending : []).filter((event) => isEntry(event) && (WATCH_EVENTS as readonly string[]).includes(event.what)),
       known: (Array.isArray(rest.known) ? rest.known : []).filter((key) => typeof key === "string"),
       ...(rest.afresh === true ? { afresh: true } : {}),
       print: typeof rest.print === "string" ? rest.print : null,
-      seenAt: number(rest.seenAt, watch.from),
+      seenAt: Math.min(number(rest.seenAt, watch.from), now),
       fails: number(rest.fails, 0),
-      retryAt: number(rest.retryAt, 0),
+      retryAt: Math.min(number(rest.retryAt, 0), now + RETRY_MOST_MS),
       alarms: (Array.isArray(rest.alarms) ? rest.alarms : []).filter((alarm) => alarm && typeof alarm.at === "number" && typeof alarm.detail === "string").slice(0, ALARMS_MOST),
     };
   }

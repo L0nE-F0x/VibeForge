@@ -456,25 +456,42 @@ export function watchReport(watch: Watch): WatchReport {
 const isText = (value: unknown): value is string => typeof value === "string";
 const isTime = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
 
+const WHATS: ReadonlySet<string> = new Set<WatchWhat>([...WATCH_EVENTS, ...DECIDED, "later", "wants", "problem", "changed", "gap"]);
+const ASKS: ReadonlySet<string> = new Set<WatchAsk>(["prompt", "question", "limit", "introduce", "away", "person", "tell", "answer", "withdraw", "press", "merge", "discard", "start", "other", "asleep"]);
+const ENDS: ReadonlySet<string> = new Set<WatchEnd>(["time", "stopped", "lockdown", "gone"]);
+
+/** Whether a saved line is one there are words for. */
+export function isEntry(line: unknown): line is WatchEntry {
+  const { at, what, ask, name, runId, detail, why, key, since, due } = (line ?? {}) as Partial<Record<keyof WatchEntry, unknown>>;
+  return (
+    isTime(at) &&
+    isText(what) &&
+    WHATS.has(what) &&
+    ((ask === undefined && what !== "wants") || (isText(ask) && ASKS.has(ask))) &&
+    [name, runId, detail, why, key].every((text) => text === undefined || isText(text)) &&
+    [since, due].every((time) => time === undefined || isTime(time))
+  );
+}
+
 /** A watch as it was saved, or null when it can't be made sense of. A person may have edited the file. */
-export function readWatch(value: unknown): Watch | null {
+export function readWatch(value: unknown, now: number): Watch | null {
   const raw = value as Partial<Watch> | null;
   if (!raw || !isText(raw.id) || !raw.id || !isText(raw.goal) || !isTime(raw.from) || !isTime(raw.until) || !isText(raw.engineId) || !Array.isArray(raw.watched)) return null;
   const watched = raw.watched.filter((cli) => cli && isText(cli.runId) && isText(cli.label)).map(({ runId, label, closed }) => ({ runId, label, ptyId: null, ...(closed === true || !runId ? { closed: true } : {}) }));
-  const log = (Array.isArray(raw.log) ? raw.log : []).filter((entry) => entry && isTime(entry.at) && isText(entry.what));
-  const ended = raw.ended && isTime(raw.ended.at) && isText(raw.ended.how) ? raw.ended : undefined;
+  const log = (Array.isArray(raw.log) ? raw.log : []).filter(isEntry);
+  const ended = raw.ended && isTime(raw.ended.at) && ENDS.has(raw.ended.how) ? raw.ended : undefined;
   return {
     id: raw.id,
     goal: raw.goal,
     from: raw.from,
     // Whatever the file says, one never goes on for longer than it may.
-    until: Math.min(raw.until, raw.from + WATCH_LONGEST_MS),
+    until: Math.min(raw.until, now + WATCH_LONGEST_MS),
     watched,
     // Only what is known to be a thing one can allow.
     allowed: parseExtras(Array.isArray(raw.allowed) ? raw.allowed.filter(isText) : []),
     engineId: raw.engineId,
     log,
-    wakes: (Array.isArray(raw.wakes) ? raw.wakes : []).filter(isTime),
+    wakes: (Array.isArray(raw.wakes) ? raw.wakes : []).filter((at) => isTime(at) && at <= now),
     woken: isTime(raw.woken) ? raw.woken : 0,
     ...(ended ? { ended } : {}),
   };

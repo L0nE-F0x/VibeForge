@@ -1,0 +1,415 @@
+import fs from "node:fs";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { MessageDesk } from "../../src/core/service/messages.js";
+import { WatchHands } from "../../src/core/service/orchestrator-watch.js";
+import { watchFile } from "../../src/core/service/watch.js";
+import { watchTime } from "../../src/shared/watch-words.js";
+import type { WatchEntry } from "../../src/shared/watch.js";
+import { fakeClis, fakeClock, type World } from "./fixtures/fake-clis.js";
+import { finish, got, HOUR, MINUTE, open, reopen, SECOND, texts, type Opened } from "./fixtures/message-clis.js";
+import { hours, onWatch, planner, report, savedWatch, watch, type Wake } from "./fixtures/watch-clis.js";
+
+// How a watch ends and how it goes on, on the service itself: Stop and Emergency Lockdown at any
+// moment, a restart or a crash at any other, and the lock that holds everything back. The CLIs are
+// models of the real ones, the planner answers what the test says, and the clock is moved by hand.
+
+const looks = vi.spyOn(WatchHands.prototype, "sight");
+afterEach(() => void looks.mockClear());
+
+const night = () => fakeClis({ clock: fakeClock("2026-10-01T22:00:00Z") });
+const desk = (w: World) => w.ctx.svc.orchestrator.watch;
+const nowMs = (w: World) => w.clock.now().getTime();
+const woke = ({ told }: Wake) => told.whatWokeYou.map(({ what }) => what.split(";")[0]);
+
+/** A CLI that has ended its turn: that wakes Viby. */
+async function done(w: World, one: Opened, prompt = "Build the search page.\r"): Promise<void> {
+  w.type(one.pty, prompt);
+  await w.pass(5 * SECOND);
+  await finish(w, one);
+}
+
+/** Looks until Viby has been woken this often, without waiting for what it answers. */
+async function wokenBy(w: World, wakes: readonly Wake[], count: number): Promise<void> {
+  for (let n = 0; n < 40 && wakes.length < count; n += 1) {
+    await w.pass(5 * SECOND);
+    void desk(w).look();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  expect(wakes).toHaveLength(count);
+}
+
+/** Everything the CLIs got, and every look and call, over the next hours: nothing. */
+async function silence(w: World, wakes: readonly Wake[], ...clis: Opened[]): Promise<void> {
+  const before = [wakes.length, looks.mock.calls.length, ...clis.map((one) => texts(one).length)];
+  await hours(w, HOUR);
+  expect([wakes.length, looks.mock.calls.length, ...clis.map((one) => texts(one).length)]).toEqual(before);
+}
+
+describe("Stop", () => {
+  it.each([
+    ["Stop", () => undefined, "You stopped my watch."],
+    ["Emergency Lockdown", () => "lockdown" as const, "Emergency Lockdown ended my watch."],
+  ])("with %s it is over at once: nothing is looked at, asked or typed any more, the file is gone, and another one can begin", async (_name, how, words) => {
+    const w = night();
+    const one = await open(w, "claude");
+    const wakes = planner(w, () => ({ steps: [{ kind: "tell", target: one.pty, prompt: "Write the tests next." }] }));
+    watch(w, [one]);
+    await done(w, one);
+    await hours(w, MINUTE);
+    expect(got(one, "Write the tests next.")).toHaveLength(1);
+    await finish(w, one);
+    expect(savedWatch(w)).not.toBeNull();
+    desk(w).stop(how());
+    expect(onWatch(w)).toBeUndefined();
+    expect(savedWatch(w)).toBeNull();
+    expect(report(w)).toEqual([expect.stringMatching(new RegExp(`^${words}`))]);
+    await silence(w, wakes, one);
+    expect(report(w)).toHaveLength(1);
+
+    watch(w, [one], { goal: "Only the tests." });
+    expect(onWatch(w)).toMatchObject({ goal: "Only the tests.", needs: [], log: [] });
+    expect(savedWatch(w)).toMatchObject({ goal: "Only the tests." });
+  });
+
+  it("before the first look: nothing was looked at, and it is over", async () => {
+    const w = night();
+    const one = await open(w, "claude");
+    const wakes = planner(w);
+    await done(w, one);
+    watch(w, [one]);
+    desk(w).stop();
+    await silence(w, wakes, one);
+    expect(looks).not.toHaveBeenCalled();
+    expect(report(w)[0]).toContain("Nothing waits for you.");
+  });
+
+  it("while Viby thinks: its call is cut off, and whatever it answers after that does nothing", async () => {
+    const w = night();
+    const one = await open(w, "claude", { steps: ["npm test"] });
+    let answer = () => {};
+    const wakes = planner(w, () => new Promise((resolve) => (answer = () => resolve({ say: "Too late.", steps: [{ kind: "tell", target: one.pty, prompt: "Go on." }, { kind: "key", target: one.pty, prompt: "yes" }] }))));
+    watch(w, [one], { allowed: ["prompts"] });
+    w.type(one.pty, "Run the tests.\r");
+    await w.pass(5 * SECOND);
+    one.cli.show("approval");
+    await wokenBy(w, wakes, 1);
+    expect(onWatch(w)?.thinking).toBe(true);
+    desk(w).stop();
+    expect(wakes[0].signal.aborted).toBe(true);
+    answer();
+    await silence(w, wakes, one);
+    expect(one.cli.state.prompt).toBe("approval");
+    // The prompt is still there, and Viby won't answer it now.
+    expect(report(w)).toHaveLength(1);
+    expect(report(w)[0]).toMatch(/Waits for you:\n\n- Claude Code asks for an approval: .*npm test/);
+    expect(report(w)[0]).not.toContain("Too late.");
+  });
+
+  it("in the middle of a step: that step is done and in the report, and none after it", async () => {
+    const w = night();
+    const one = await open(w, "claude", { steps: ["npm test"] });
+    const wakes = planner(w, () => ({ say: "All good.", steps: [{ kind: "key", target: one.pty, prompt: "yes" }, { kind: "tell", target: one.pty, prompt: "And then the docs." }] }));
+    const press = w.ctx.host.press!;
+    let let_go = () => {};
+    const pressing = new Promise<void>((begun) => {
+      w.ctx.host.press = async (...args) => {
+        begun();
+        await new Promise<void>((resolve) => (let_go = resolve));
+        return press(...args);
+      };
+    });
+    watch(w, [one], { allowed: ["prompts"] });
+    w.type(one.pty, "Run the tests.\r");
+    await w.pass(5 * SECOND);
+    one.cli.show("approval");
+    await wokenBy(w, wakes, 1);
+    await pressing;
+    desk(w).stop();
+    expect(onWatch(w)).toBeUndefined();
+    expect(report(w)).toEqual([]);
+    let_go();
+    await vi.waitFor(() => expect(report(w)).toHaveLength(1));
+    expect(one.cli.state.prompt).toBeNull();
+    expect(report(w)[0]).toMatch(/What I did:\n\n- I answered the prompt of Claude Code: .*npm test.* → Yes/);
+    expect(report(w)[0]).toContain("Nothing waits for you.");
+    expect(report(w)[0]).not.toContain("All good.");
+    await silence(w, wakes, one);
+    expect(got(one, "And then the docs.")).toEqual([]);
+    expect(savedWatch(w)).toBeNull();
+  });
+
+  it("right before the end gives one report, the one for Stop", async () => {
+    const w = night();
+    const one = await open(w, "claude");
+    const wakes = planner(w);
+    watch(w, [one], { until: nowMs(w) + HOUR });
+    await hours(w, HOUR - SECOND);
+    desk(w).stop();
+    desk(w).stop();
+    await silence(w, wakes, one);
+    expect(report(w)).toEqual([expect.stringMatching(/^You stopped my watch\./)]);
+  });
+});
+
+describe("a restart", () => {
+  it.each(["restart", "crash"] as const)("(%s) before the first look: the watch is on, and what there is to see is seen then", async (how) => {
+    let w = night();
+    let one = await open(w, "claude");
+    planner(w);
+    await done(w, one);
+    watch(w, [one]);
+    w = await w[how](MINUTE);
+    const wakes = planner(w);
+    expect(onWatch(w)).toMatchObject({ goal: "The search page is done and its tests pass.", watched: [{ ptyId: null }] });
+    one = await reopen(w, one, "claude");
+    await hours(w, 2 * MINUTE);
+    expect(onWatch(w)!.watched).toMatchObject([{ ptyId: one.pty }]);
+    expect(wakes).toHaveLength(1);
+    expect(woke(wakes[0])).toContain("VibeForge started again");
+  });
+
+  it("between waking Viby and its answer: it is woken again, counted twice, and each step is done once", async () => {
+    let w = night();
+    let one = await open(w, "claude", { say: "The search page is there. Its tests are missing." });
+    let wakes = planner(w, () => new Promise(() => undefined));
+    watch(w, [one]);
+    await done(w, one);
+    await wokenBy(w, wakes, 1);
+    w = await w.crash(MINUTE);
+    wakes = planner(w, (wake) => ({ steps: [{ kind: "tell", target: wake.told.clis[0].id, prompt: "Write the tests next." }].filter(() => woke(wake).includes("VibeForge started again")) }));
+    one = await reopen(w, one, "claude");
+    await hours(w, 5 * MINUTE);
+    // The end of its turn is what it was before the crash, and Viby has that in the log and in its last answer.
+    expect(wakes[0].told).toMatchObject({ clis: [{ lastAnswer: "The search page is there. Its tests are missing." }] });
+    expect(wakes[0].told.log.map(({ what }) => what.split(";")[0])).toEqual(["finished its turn", "VibeForge started again"]);
+    expect(got(one, "Write the tests next.")).toHaveLength(1);
+    expect(onWatch(w)!.woken).toBe(1 + wakes.length);
+
+    // The step was done: another crash doesn't do it again.
+    w = await w.crash(MINUTE);
+    wakes = planner(w);
+    one = await reopen(w, one, "claude");
+    await hours(w, 5 * MINUTE);
+    expect(wakes.map(woke)).toEqual([["VibeForge started again"]]);
+    expect(wakes[0].told.log.some(({ what, detail }) => what === "you wrote to it" && detail === "Write the tests next.")).toBe(true);
+    expect(got(one, "Write the tests next.")).toEqual([]);
+  });
+
+  it("after the end but before the report: it is given at the next start, once", async () => {
+    let w = night();
+    const one = await open(w, "claude", { steps: ["npm test"] });
+    const wakes = planner(w, () => ({ steps: [{ kind: "key", target: one.pty, prompt: "yes" }] }));
+    let begun = false;
+    w.ctx.host.press = () => {
+      begun = true;
+      return new Promise(() => undefined);
+    };
+    watch(w, [one], { allowed: ["prompts"] });
+    w.type(one.pty, "Run the tests.\r");
+    await w.pass(5 * SECOND);
+    one.cli.show("approval");
+    await wokenBy(w, wakes, 1);
+    await vi.waitFor(() => expect(begun).toBe(true));
+    // The report waits for the step, and VibeForge is killed meanwhile.
+    desk(w).stop();
+    expect(report(w)).toEqual([]);
+    w = await w.crash(MINUTE);
+    expect(onWatch(w)).toBeUndefined();
+    expect(report(w)).toEqual([expect.stringMatching(/^You stopped my watch\./)]);
+    expect(savedWatch(w)).toBeNull();
+    w = await w.restart(MINUTE);
+    expect(report(w)).toHaveLength(1);
+  });
+
+  it("with the end passed while VibeForge was closed: the report comes at once, and says when nobody looked", async () => {
+    let w = night();
+    const one = await open(w, "claude");
+    planner(w);
+    const from = nowMs(w);
+    watch(w, [one], { until: from + 2 * HOUR });
+    await hours(w, HOUR);
+    const closed = nowMs(w);
+    w = await w.restart(6 * HOUR);
+    const wakes = planner(w);
+    await desk(w).look();
+    expect(onWatch(w)).toBeUndefined();
+    const at = (time: number) => watchTime(time, from + 2 * HOUR, "en");
+    expect(report(w)).toHaveLength(1);
+    expect(report(w)[0]).toMatch(/^My watch is over\./);
+    expect(report(w)[0]).toContain(`from ${at(from)} to ${at(from + 2 * HOUR)}`);
+    expect(report(w)[0]).toContain(`Nobody looked from ${at(closed)} to ${at(from + 2 * HOUR)}.`);
+    await hours(w, HOUR);
+    expect(wakes).toEqual([]);
+  });
+
+  it("with a CLI that nobody opens again: the person hears of it once, and Viby isn't called for it", async () => {
+    let w = night();
+    const [one, other] = [await open(w, "claude"), await open(w, "codex")];
+    planner(w);
+    watch(w, [one, other]);
+    await hours(w, MINUTE);
+    w = await w.restart(MINUTE);
+    const wakes = planner(w);
+    const told: string[] = [];
+    w.ctx.host.watchNeeds = ({ ask, name }: WatchEntry) => void told.push(`${ask}: ${name?.split(" · ")[0]}`);
+    const back = await reopen(w, one, "claude");
+    await hours(w, HOUR);
+    expect(told).toEqual(["away: Codex"]);
+    expect(wakes).toHaveLength(1);
+    expect(onWatch(w)!.needs).toMatchObject([{ ask: "away" }]);
+    expect(onWatch(w)!.watched.map(({ ptyId }) => ptyId)).toEqual([back.pty, null]);
+    // Opened after all, it is off the list, and Viby hears that it is back.
+    await reopen(w, other, "codex");
+    await hours(w, 5 * MINUTE);
+    expect(onWatch(w)!.needs).toEqual([]);
+    expect(wakes).toHaveLength(2);
+    expect(woke(wakes[1])).toEqual(["VibeForge started again"]);
+  });
+
+  it("doesn't cut short a watch that the person has made longer", async () => {
+    let w = night();
+    const one = await open(w, "claude");
+    planner(w);
+    watch(w, [one], { until: nowMs(w) + 47 * HOUR });
+    // Two days are the most from the moment they say so, not from when it began.
+    w.clock.pass(46 * HOUR);
+    const until = nowMs(w) + 20 * HOUR;
+    w.ctx.svc.orchestrator.changeWatch({ until });
+    w = await w.restart(4 * HOUR);
+    expect(onWatch(w)?.until).toBe(until);
+  });
+
+  it("finds a CLI again under the run it goes on with, also after the next restart", async () => {
+    let w = night();
+    let one = await open(w, "codex");
+    planner(w);
+    watch(w, [one]);
+    const first = one.runId;
+    for (let n = 0; n < 2; n += 1) {
+      await done(w, one);
+      await hours(w, 5 * MINUTE);
+      w = await w.restart(MINUTE);
+      planner(w);
+      one = await reopen(w, one, "codex");
+      await hours(w, MINUTE);
+      expect(onWatch(w)!.watched).toMatchObject([{ ptyId: one.pty, runId: one.runId }]);
+    }
+    expect(one.runId).not.toBe(first);
+  });
+});
+
+describe("a file somebody has edited, or that is damaged", () => {
+  /** A watch over one CLI, and what is made of its file while VibeForge is closed. */
+  async function edited(change: (saved: Record<string, unknown>) => unknown, allowed: Parameters<typeof watch>[2] = {}) {
+    let w = night();
+    const one = await open(w, "claude");
+    planner(w);
+    watch(w, [one], allowed);
+    await hours(w, MINUTE);
+    const text = change(savedWatch(w));
+    fs.writeFileSync(watchFile(w.ctx.dataRoot), typeof text === "string" ? text : JSON.stringify(text));
+    // A crash, because closing would write the file once more.
+    w = await w.crash(MINUTE);
+    const wakes = planner(w);
+    return { w, one, wakes };
+  }
+
+  it("allows nothing that isn't one of the five, and is over two days from now at the latest", async () => {
+    const { w } = await edited((saved) => ({ ...saved, allowed: ["everything", "push", "shell", 7, "push"], until: Number(saved.from) + 10 * 365 * 24 * HOUR }));
+    expect(onWatch(w)).toMatchObject({ allowed: ["push"] });
+    expect(onWatch(w)!.until - nowMs(w)).toBe(48 * HOUR);
+  });
+
+  it.each<[string, (saved: Record<string, unknown>) => unknown]>([
+    ["cut off in the middle", (saved) => JSON.stringify(saved).slice(0, 200)],
+    ["empty", () => ""],
+    ["something else", () => ({ hello: "there" })],
+    ["without its CLIs", (saved) => ({ ...saved, watched: null })],
+    ["without an end", (saved) => ({ ...saved, until: "tomorrow" })],
+  ])("%s: no watch is on, nothing is done, and a new one can begin", async (_what, change) => {
+    const { w, one, wakes } = await edited(change);
+    expect(onWatch(w)).toBeUndefined();
+    const back = await reopen(w, one, "claude");
+    await silence(w, wakes, back);
+    watch(w, [back]);
+    expect(onWatch(w)).toBeDefined();
+  });
+
+  it.each<[string, (saved: Record<string, unknown>) => unknown]>([
+    ["a log with lines nobody writes", (saved) => ({ ...saved, log: [{ at: 1, what: "exploded" }, { at: "x", what: "told" }, null, { at: 2, what: "wants", ask: "money", key: "k", detail: "Pay up." }] })],
+    ["an end nobody knows", (saved) => ({ ...saved, ended: { how: "exploded", at: Number(saved.from) + MINUTE } })],
+    ["lists that are none", (saved) => ({ ...saved, log: 7, pending: "x", known: { a: 1 }, alarms: null, wakes: "many" })],
+    ["names that are objects", (saved) => ({ ...saved, log: [{ at: 1, what: "told", name: { a: 1 }, detail: ["x"] }] })],
+  ])("%s: it goes on or is over, but VibeForge starts, and what is shown has words", async (_what, change) => {
+    const { w } = await edited(change);
+    if (onWatch(w)) {
+      expect(JSON.stringify(onWatch(w))).not.toContain("undefined");
+      desk(w).stop();
+    }
+    expect(report(w)).toHaveLength(1);
+    expect(report(w)[0]).not.toMatch(/undefined|\[object Object\]|watch\.[a-z]/);
+  });
+
+  it("can't keep Viby from being woken for longer than an hour, or have it woken more often than Settings allows", async () => {
+    const far = Date.parse("2100-01-01T00:00:00Z");
+    const { w, one, wakes } = await edited((saved) => ({ ...saved, wakes: Array(20).fill(far), retryAt: far }));
+    const back = await reopen(w, one, "claude");
+    await done(w, back);
+    await hours(w, HOUR + MINUTE);
+    expect(wakes).toHaveLength(1);
+  });
+});
+
+describe("behind the lock, with what goes on by itself paused", () => {
+  it("nothing goes on: no look, no call, nothing typed; the end still comes, and the time is in the report", async () => {
+    const w = night();
+    const one = await open(w, "claude");
+    const wakes = planner(w, () => ({ steps: [{ kind: "tell", target: one.pty, prompt: "Go on." }] }));
+    let locked = false;
+    w.ctx.host.remotePaused = () => locked;
+    const from = nowMs(w);
+    watch(w, [one], { until: from + 3 * HOUR });
+    await hours(w, HOUR);
+    locked = true;
+    const since = nowMs(w);
+    await done(w, one);
+    await silence(w, wakes, one);
+    expect(wakes).toEqual([]);
+
+    // Unlocked, it goes on with what has happened meanwhile.
+    locked = false;
+    await hours(w, 5 * MINUTE);
+    expect(wakes).toHaveLength(1);
+    expect(got(one, "Go on.")).toHaveLength(1);
+    locked = true;
+    const again = nowMs(w);
+    await hours(w, 2 * HOUR);
+    expect(onWatch(w)).toBeUndefined();
+    const at = (time: number) => watchTime(time, from + 3 * HOUR, "en");
+    expect(report(w)[0]).toMatch(/^My watch is over\./);
+    expect(report(w)[0]).toContain(`Nobody looked from ${at(since)} to `);
+    expect(report(w)[0]).toContain(`Nobody looked from ${at(again)} to ${at(from + 3 * HOUR)}.`);
+  });
+
+  it("locked while Viby thinks: what it answers isn't done, and it is asked again later", async () => {
+    const w = night();
+    const one = await open(w, "claude");
+    let locked = false;
+    w.ctx.host.remotePaused = () => locked;
+    let answer = () => {};
+    const wakes = planner(w, () => new Promise((resolve) => (answer = () => resolve({ steps: [{ kind: "tell", target: one.pty, prompt: "Go on." }] }))));
+    watch(w, [one]);
+    await done(w, one);
+    await wokenBy(w, wakes, 1);
+    locked = true;
+    answer();
+    await hours(w, 30 * MINUTE);
+    expect(got(one, "Go on.")).toEqual([]);
+    locked = false;
+    await wokenBy(w, wakes, 2);
+    expect(woke(wakes[1])).toEqual(["finished its turn"]);
+    answer();
+    await hours(w, MINUTE);
+    expect(got(one, "Go on.")).toHaveLength(1);
+  });
+});

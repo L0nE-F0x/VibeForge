@@ -271,19 +271,26 @@ describe("the log and the report", () => {
 describe("a watch from disk", () => {
   it("comes back as it was, without the terminals of last time", () => {
     const saved = watch({ log: [{ at: T, what: "finished", name: "Codex" }], wakes: [T], woken: 3, ended: { how: "time", at: T + HOUR } });
-    expect(readWatch(JSON.parse(JSON.stringify(saved)))).toEqual({ ...saved, watched: saved.watched.map((cli) => ({ ...cli, ptyId: null })) });
+    expect(readWatch(JSON.parse(JSON.stringify(saved)), T)).toEqual({ ...saved, watched: saved.watched.map((cli) => ({ ...cli, ptyId: null })) });
   });
 
   it("never allows more, or lasts longer, than a watch can", () => {
-    const read = readWatch({ ...watch(), allowed: ["push", "everything", 5], until: T + 1000 * HOUR });
+    const read = readWatch({ ...watch(), allowed: ["push", "everything", 5], until: T + 1000 * HOUR }, T);
     expect(read?.allowed).toEqual(["push"]);
     expect(read?.until).toBe(T + WATCH_LONGEST_MS);
   });
 
   it("is nothing when it makes no sense, and leaves out what doesn't", () => {
-    for (const bad of [null, "x", {}, { ...watch(), id: "" }, { ...watch(), until: "soon" }, { ...watch(), watched: "all" }, { ...watch(), goal: 5 }, { ...watch(), engineId: null }]) expect(readWatch(bad)).toBeNull();
-    const read = readWatch({ ...watch(), watched: [{ runId: 5, label: "x" }, null, { runId: "r1", label: "Codex" }], log: [null, { at: "x", what: "finished" }, { at: T, what: "stuck" }], wakes: ["x", T], woken: "many", ended: { how: 5, at: T }, allowed: "push" });
+    for (const bad of [null, "x", {}, { ...watch(), id: "" }, { ...watch(), until: "soon" }, { ...watch(), watched: "all" }, { ...watch(), goal: 5 }, { ...watch(), engineId: null }]) expect(readWatch(bad, T)).toBeNull();
+    const read = readWatch({ ...watch(), watched: [{ runId: 5, label: "x" }, null, { runId: "r1", label: "Codex" }], log: [null, { at: "x", what: "finished" }, { at: T, what: "stuck" }], wakes: ["x", T], woken: "many", ended: { how: 5, at: T }, allowed: "push" }, T);
     expect(read).toMatchObject({ watched: [{ runId: "r1", label: "Codex", ptyId: null }], log: [{ at: T, what: "stuck" }], wakes: [T], woken: 0, allowed: [] });
     expect(read?.ended).toBeUndefined();
+  });
+
+  it("has only lines that there are words for", () => {
+    const good = [{ at: T, what: "said", detail: "Done." }, { at: T, what: "wants", ask: "person", key: "k" }, { at: T, what: "problem", ask: "merge", why: "It conflicts." }, { at: T, what: "gap", since: T - HOUR }];
+    const bad = [{ at: T, what: "exploded" }, { at: T, what: "wants", key: "k" }, { at: T, what: "wants", ask: "money", key: "k" }, { at: T, what: "told", name: { a: 1 } }, { at: T, what: "told", detail: ["x"] }, { at: T, what: "gap", since: "then" }];
+    expect(readWatch({ ...watch(), log: [...good, ...bad] }, T)?.log).toEqual(good);
+    expect(readWatch({ ...watch(), ended: { how: "exploded", at: T } }, T)?.ended).toBeUndefined();
   });
 });
