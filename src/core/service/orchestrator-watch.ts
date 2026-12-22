@@ -275,6 +275,15 @@ export class WatchHands implements WatchHooks {
     });
   }
 
+  takeBack(watch: Watch): Carried[] {
+    const { messages } = this.parts;
+    const waiting = messages.between(watch.watched.flatMap((cli) => cli.ptyId ?? [])).filter(({ message }) => isViby(message.from) && message.kind === "update" && message.state === "waiting");
+    return waiting.map(({ message }) => {
+      messages.withdraw(message.id, "viby");
+      return { what: "withdrew", ...this.partyAbout(message.to, watch), detail: message.text };
+    });
+  }
+
   async carry(step: OrchestratorStep, watch: Watch, sight: WatchSight): Promise<Carried> {
     const { core, crew, messages } = this.parts;
     const { target } = step;

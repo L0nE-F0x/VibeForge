@@ -79,6 +79,7 @@ function world(dataRoot = tempDir()) {
     canStart: () => ({ clis: ["Codex"], agents: [], workspaces: ["shop"] }),
     question: (id) => messages.find((message) => message.facts.id === id)?.facts.text ?? "",
     open: () => messages.filter((message) => message.toViby).map(({ facts, from }) => ({ key: `question:${facts.id}`, what: "question" as const, name: from.name, detail: facts.text })),
+    takeBack: () => [],
     asks: (step) => ({ ask: asks[step.kind] ?? "other", ...(open.get(step.target) ? { name: open.get(step.target)!.label } : {}), detail: [step.target, step.prompt].filter(Boolean).join(" ") }),
     wants: (entry) => void wanted.push(entry),
     ended: (watch, report) => void reports.push({ watch, report }),

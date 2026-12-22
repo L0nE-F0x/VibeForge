@@ -1,6 +1,5 @@
 import fs from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { MessageDesk } from "../../src/core/service/messages.js";
 import { WatchHands } from "../../src/core/service/orchestrator-watch.js";
 import { watchFile } from "../../src/core/service/watch.js";
 import { watchTime } from "../../src/shared/watch-words.js";
@@ -148,6 +147,51 @@ describe("Stop", () => {
     desk(w).stop();
     await silence(w, wakes, one);
     expect(report(w)).toEqual([expect.stringMatching(/^You stopped my watch\./)]);
+  });
+
+  it("takes back what Viby wrote that hasn't gone in yet", async () => {
+    const w = night();
+    const [one, other] = [await open(w, "claude", { steps: ["npm test"] }), await open(w, "codex")];
+    const wakes = planner(w, () => ({ steps: [{ kind: "tell", target: one.pty, prompt: "Stop the tests and write the docs." }] }));
+    watch(w, [one, other]);
+    w.type(one.pty, "Run the tests.\r");
+    await w.pass(5 * SECOND);
+    // Its approval is open: a message to it waits until that is answered.
+    one.cli.show("approval");
+    await done(w, other);
+    await hours(w, 2 * MINUTE);
+    expect(wakes.length).toBeGreaterThan(0);
+    expect(got(one, "write the docs")).toEqual([]);
+    desk(w).stop();
+    expect(report(w)[0]).toContain("- I took back a message to Claude Code: Stop the tests and write the docs.");
+    // The person is back, answers the prompt, and the CLI works for them again.
+    w.type(one.pty, "\r");
+    await w.pass(5 * SECOND);
+    await finish(w, one);
+    await w.pass(MINUTE);
+    expect(got(one, "write the docs")).toEqual([]);
+  });
+
+  it("leaves an answer in line that Viby has given: its CLI has asked for it", async () => {
+    const w = night();
+    const one = await open(w, "claude", { steps: ["npm test"] });
+    planner(w, ({ told }) => ({ steps: told.messages.filter(({ to }) => to === "viby").map(({ id }) => ({ kind: "talk", action: "answer", target: id, prompt: "Take 4100." })) }));
+    watch(w, [one]);
+    await hours(w, MINUTE);
+    w.type(one.pty, "Run the tests.\r");
+    await w.pass(5 * SECOND);
+    await w.ctx.svc.orchestrator.crew.receive(one.pty, "ask", "Which port is free?", undefined, new AbortController().signal, { hold: false });
+    one.cli.show("approval");
+    await hours(w, 2 * MINUTE);
+    expect(onWatch(w)!.log).toContainEqual(expect.objectContaining({ what: "answered", detail: "Take 4100." }));
+    desk(w).stop();
+    expect(report(w)[0]).toContain("- I answered Claude Code: Take 4100.");
+    expect(report(w)[0]).not.toContain("took back");
+    expect(got(one, "4100")).toEqual([]);
+    w.type(one.pty, "\r");
+    await w.pass(5 * SECOND);
+    await finish(w, one);
+    expect(got(one, "4100")).toHaveLength(1);
   });
 });
 

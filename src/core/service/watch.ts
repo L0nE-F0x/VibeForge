@@ -127,6 +127,8 @@ export interface WatchHooks {
   question: (id: string) => string;
   /** The questions its CLIs have open with Viby, as a look would find them. */
   open: (watch: Watch) => Condition[];
+  /** Takes back what Viby wrote to its CLIs and hasn't gone in yet. Not an answer: one of them waits for that. */
+  takeBack: (watch: Watch) => Carried[];
   /** A step the watch doesn't allow, as something for the person to decide. */
   asks: (step: OrchestratorStep, watch: Watch) => Pick<WatchEntry, "name" | "runId" | "detail"> & { ask: WatchAsk };
   /** Something waits for the person. */
@@ -641,8 +643,10 @@ export class WatchDesk {
 
   private end(how: WatchEnd): void {
     const desk = this.desk!;
-    // What Viby hasn't come to is the person's now, also a question of a moment ago. The report says so, which is word enough.
     const at = this.nowMs();
+    // The person sees to its CLIs now. What waits behind a prompt, say, would go in once they have answered that.
+    for (const taken of this.hooks.takeBack(desk)) this.add({ at, ...taken });
+    // What Viby hasn't come to is the person's now, also a question of a moment ago. The report says so, which is word enough.
     const open = [...desk.pending.filter(({ what }) => what !== "question"), ...this.hooks.open(desk).map((question) => ({ at, ...question }))];
     for (const event of open) if (event.key && NEVER_LEFT.has(event.what)) this.add({ ...event, what: "wants", ask: event.what as WatchEvent & WatchAsk });
     desk.pending = [];
