@@ -162,7 +162,6 @@ export class Inbox {
     if (this.frozen) return;
     message.text = text;
     message.at = this.nowMs();
-    delete message.blanked;
     if (savedAt) message.savedAt = savedAt;
     else delete message.savedAt;
     delete message.blanked;

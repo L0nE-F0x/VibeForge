@@ -1,11 +1,12 @@
 import { createContext, useMemo } from "react";
 import type { LiveSession, OrchestratorStep, StepIssue, Workspace } from "../../../shared/api.js";
 import { plannedId, withModels, type PlanContext } from "../../../shared/orchestrator.js";
-import { isAnswerStep, normalizeReminderAction } from "../../../shared/orchestrator-actions.js";
+import { isAnswerStep, normalizeReminderAction, normalizeTalkAction, normalizeWatchAction, tellsWhenFree } from "../../../shared/orchestrator-actions.js";
 import { parseLeads, spanInWords } from "../../../shared/reminders.js";
 import { fireTime } from "../../../shared/text.js";
 import { useAgents, useChats, useEngines, useLive, useOrchestrator, useRoutines, useSkills, useTasks, useWorkspaces } from "../../api.js";
-import type { Key } from "../../i18n/index.js";
+import { allowedBy } from "../../../shared/watch.js";
+import type { Key, Translator } from "../../i18n/index.js";
 
 /** Put the bar away when a chip inside it jumps to a pane in Code. */
 export const LeaveBar = createContext<(() => void) | null>(null);
@@ -25,6 +26,7 @@ export function usePlanContext(): { context: PlanContext; ready: boolean } {
   const messages = view?.messages;
   const codexModels = view?.codexModels;
   const reminders = view?.reminders;
+  const watch = view?.watch;
   const agents = useAgents().data;
   const skills = useSkills().data;
   const tasks = useTasks().data;
@@ -47,6 +49,7 @@ export function usePlanContext(): { context: PlanContext; ready: boolean } {
           orchestrated: Boolean(item.orchestrated),
         })),
       ...(messages ? { messages } : {}),
+      ...(watch ? { watch: { goal: watch.goal, until: watch.until, allowed: watch.allowed, over: watch.watched.flatMap((cli) => cli.ptyId ?? []), needs: watch.needs.length } } : {}),
       copies: (copies ?? []).map((item) => ({
         id: item.id,
         name: item.name,
@@ -70,7 +73,7 @@ export function usePlanContext(): { context: PlanContext; ready: boolean } {
       ...(routines ? { routines: routines.map((r) => ({ id: r.id, name: r.name, schedule: r.description, enabled: r.enabled, agentId: r.agentId })) } : {}),
       ...(chats ? { chats: chats.map((c) => ({ id: c.id, title: c.title, engine: c.engine, agentId: c.agentId, live: c.live })) } : {}),
     };
-  }, [workspaces, engines, live, messages, copies, codexModels, reminders, agents, skills, tasks, routines, chats]);
+  }, [workspaces, engines, live, messages, copies, codexModels, reminders, watch, agents, skills, tasks, routines, chats]);
   return { context, ready };
 }
 
@@ -103,7 +106,7 @@ export function issueKey(step: OrchestratorStep, issue: StepIssue): Key {
   if (step.kind === "show" && issue === "workspace") return "orch.issue.show";
   // A setting Viby won't change says why (the step's `asked`), not "say what it should do".
   if (step.kind === "settings" && issue === "prompt") return "orch.issue.setting";
-  if (step.kind === "reminder" && issue === "schedule") return "orch.issue.reminderTime";
+  if ((step.kind === "reminder" || step.kind === "watch") && issue === "schedule") return "orch.issue.reminderTime";
   return ISSUE_KEY[issue];
 }
 
@@ -112,6 +115,25 @@ export function reminderTimes(step: OrchestratorStep, language: string, also: (t
   const when = fireTime(step.schedule, language) || step.schedule || "";
   const leads = (parseLeads(step.options) ?? []).filter((lead) => lead > 0);
   return [when, leads.length ? also(leads.map((lead) => spanInWords(lead * 60_000, language)).join(", ")) : ""].filter(Boolean).join(" · ");
+}
+
+/** Which CLIs a watch step is about, until when, and what it lets Viby do: read before Go. */
+export function watchStepText(step: OrchestratorStep, t: Translator): string {
+  if (normalizeWatchAction(step.action, false) === "stop") return "";
+  const allowed = allowedBy(step.options);
+  const may = allowed && `${t("watch.ui.may")}: ${allowed.map((extra) => t(`watch.ui.may.${extra}` as const)).join(", ") || t("watch.ui.nothing")}`;
+  const when = fireTime(step.schedule, t.language) || step.schedule;
+  return [step.asked, when && t("watch.ui.until", { time: when }), may].filter(Boolean).join(" · ");
+}
+
+/** A tell step's "once its turn is over", or nothing: it goes in at the CLI's next step. */
+export function tellWhen(step: OrchestratorStep, t: Translator): string {
+  return tellsWhenFree(step) ? t("orch.whenFree") : "";
+}
+
+/** Whether a talk step puts words of its own into a message: they are shown, and can be changed, before Go. */
+export function hasMessageWords(step: OrchestratorStep): boolean {
+  return isAnswerStep(step) || (step.kind === "talk" && normalizeTalkAction(step.action) === "edit");
 }
 
 /** What a non-start step will do. */
@@ -156,7 +178,14 @@ export function otherStepKey(step: OrchestratorStep): Key {
     return "orch.chat";
   }
   if (step.kind === "run") return act === "tidy" ? "orch.runTidy" : "orch.run";
-  if (step.kind === "talk") return isAnswerStep(step) ? "orch.answer" : "orch.talk";
+  if (step.kind === "talk") {
+    const what = normalizeTalkAction(step.action);
+    return what === "answer" ? "orch.answer" : what === "edit" ? "orch.messageEdit" : what === "withdraw" ? "orch.messageBack" : what === "go-on" ? "orch.messageGo" : "orch.talk";
+  }
+  if (step.kind === "watch") {
+    const what = normalizeWatchAction(step.action, false);
+    return what === "stop" ? "orch.watchStop" : what === "change" ? "watch.ui.changeTitle" : "watch.ui.keep";
+  }
   if (step.kind === "task") {
     if (act === "edit") return "orch.taskEdit";
     if (act === "delete") return "orch.taskDelete";

@@ -18,7 +18,7 @@ import {
 } from "../../shared/launch-options.js";
 import { desktopWindowsLine, HUMAN_OVERRIDE_MESSAGE, HumanOverrideError, matchDesktopWindow, sawOnScreen, windowToLookAt, type ComputerUseDriver, type DesktopWindowInfo, type ScreenshotResult } from "../computer-use.js";
 import { scrubSecrets } from "../../shared/secret-scrub.js";
-import { normalizeTaskStepAction, parseOptions } from "../../shared/orchestrator-actions.js";
+import { normalizeTaskStepAction, normalizeWatchAction, parseOptions, tellsWhenFree } from "../../shared/orchestrator-actions.js";
 import { computerActionPresses, computerGrantsFor, describeComputerStep, isOwnWindow, keyStepWindow, OFF_LIMITS_MESSAGE, type ComputerActionKind } from "../../shared/computer-use.js";
 import { classifyPlanRisk, isComputerInputStep } from "../../shared/orchestrator-risk.js";
 import { createEarlySayState, extractEarlySayDelta } from "../../shared/orchestrator-repair.js";
@@ -102,7 +102,7 @@ import { isDeliberateGo, planAnswer } from "../../shared/plan-answer.js";
 import { type ReactionRecord, type VibyReaction, isReaction, REACTION_NOTE_LIMIT } from "../../shared/reactions.js";
 import { alertWords, parseLeads, parseReminderTime, type VibyReminder } from "../../shared/reminders.js";
 import { cutText, fireTime } from "../../shared/text.js";
-import type { Watch, WatchReport, WatchRequest } from "../../shared/watch.js";
+import { allowedBy, watchNeeds, type Watch, type WatchReport, type WatchRequest } from "../../shared/watch.js";
 import { watchReportText, watchShort, type WatchWords } from "../../shared/watch-words.js";
 import { fill } from "../companion-text.js";
 import { speakable } from "../replies.js";
@@ -951,6 +951,11 @@ export class OrchestratorDesk {
     this.watch.start({ goal, until, watched: this.hands.watched(ptyIds), allowed, engineId });
   }
 
+  changeWatch({ ptyIds, ...patch }: Partial<WatchRequest>): void {
+    this.watch.change({ ...patch, ...(ptyIds ? { watched: this.hands.watched(ptyIds, this.watch.current()?.watched) } : {}) });
+  }
+
+  /** The watch as the planning CLI is told of it. */
   private watchForPlan(): Pick<PlanContext, "watch"> {
     const on = this.watch.current();
     if (!on) return {};
@@ -958,16 +963,12 @@ export class OrchestratorDesk {
     return { watch: { goal, until, allowed, over: on.watched.flatMap((cli) => cli.ptyId ?? []), needs: watchNeeds(on).length } };
   }
 
-  changeWatch({ ptyIds, ...patch }: Partial<WatchRequest>): void {
-    this.watch.change({ ...patch, ...(ptyIds ? { watched: this.hands.watched(ptyIds, this.watch.current()?.watched) } : {}) });
-  }
-
   /** The same by a plan. The leave it gives is the person's, so it takes their Go. */
   private carryOutWatchStep(step: OrchestratorStep, auto: boolean): void {
     const on = this.watch.current();
     const action = normalizeWatchAction(step.action, false);
     if (action === "stop") {
-      if (!on) throw new Error("I'm not keeping watch right now.");
+      if (!on) throw new Error(en["core.watchOff"]);
       this.watch.stop();
       return;
     }
@@ -1130,6 +1131,7 @@ export class OrchestratorDesk {
     if (step.kind === "verify") return context.workspaces.find((item) => item.id === step.workspaceId)?.name || step.asked || step.prompt;
     if (step.kind === "memory") return step.asked || "Viby memory";
     if (step.kind === "reminder") return step.prompt || step.asked;
+    if (step.kind === "watch") return step.asked;
     if (step.kind === "lookup") return step.asked || step.prompt;
     if (step.kind === "web") {
       if (step.action !== "fetch") return step.asked || step.prompt;

@@ -14,6 +14,7 @@ import {
   normalizeRunAction,
   normalizeSkillAction,
   normalizeTalkAction,
+  normalizeWatchAction,
   normalizeTaskStepAction,
   parseOptions,
 } from "./orchestrator-actions.js";
@@ -21,6 +22,7 @@ import { openingCommand } from "./launch-options.js";
 import { needsPerson } from "./leave.js";
 import { answersWithoutGo, isLoopbackUrl, isSafeShellCommand, keySequenceFor, parseWorkbenchAction } from "./orchestrator-intel.js";
 import { resolveSettingsStep } from "./orchestrator-settings.js";
+import { allowedBy } from "./watch.js";
 import { controlSocketLoosened, TIGHT_WHEN_ON } from "./step-up.js";
 import type { OrchestratorStep, OrchestratorStepKind, PlanContext } from "./orchestrator.js";
 import {
@@ -717,6 +719,13 @@ export function classifyStepRisk(step: OrchestratorStep, context: PlanContext | 
       return { risk: "high", category: "approval-prompt", reason: "Answers a CLI about something only the person may allow" };
     }
     return { risk: "low", category: "cli-tell", reason: "Answers a question a CLI has open" };
+  }
+  // The new words go where a tell's or an answer's would.
+  if (step.kind === "talk" && normalizeTalkAction(step.action) === "edit") {
+    if (/^[!/]/.test(step.prompt.trimStart())) return { risk: "high", category: "outward-or-privilege", reason: "Shell escape or slash command in a message" };
+    const message = context?.messages?.find((item) => item.id === step.target);
+    if (message?.kind === "answer" && needsPerson(step.prompt)) return { risk: "high", category: "approval-prompt", reason: "Answers a CLI about something only the person may allow" };
+    return { risk: "low", category: "cli-tell", reason: "Changes a message that still waits" };
   }
   if (step.kind === "talk" && normalizeTalkAction(step.action) === "go-on") {
     return { risk: "high", category: "outward-or-privilege", reason: "Lets a message between CLIs through that waits for the person" };

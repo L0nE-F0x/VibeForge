@@ -18,6 +18,7 @@ import {
   normalizeRunAction,
   normalizeSkillAction,
   normalizeTalkAction,
+  normalizeWatchAction,
   normalizeTaskStepAction,
   normalizeWorkspaceAction,
   parseOptions,

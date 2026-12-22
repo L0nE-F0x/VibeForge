@@ -257,6 +257,7 @@ What else it can do:
   <img src="site/assets/viby-sequence.webp" width="727" alt="Viby waiting for Go to focus Notes, press Control F and type April. The card also offers Edit and Cancel.">
 
 - **While a CLI works.** [Answer a running CLI](#answer-a-running-cli) in Viby, or let Viby answer that CLI’s questions.
+- **Write to several at once.** *"Tell Claude and Codex to use the new API"* sends the same message to both. Add *"when they're done"* and it waits until each one's turn is over; otherwise a busy CLI gets it at its next step. While a message from you or Viby waits you can say *"change that to the old API"* or *"take it back"*. What a CLI wrote stays as it is.
 - **While you're away.** [Keep watch](#keep-watch) has Viby look after the CLIs you pick until a time you choose.
 - **It hears back.** When a CLI it started finishes a turn after real work, or closes by itself, a line in the conversation says so, with what changed, **Open in Code** and **Review**. Asking *"how's it going?"* gets an answer from what each one was asked, where it works and what is waiting for review.
 
@@ -416,7 +417,9 @@ Going to bed, or out for the afternoon? Choose **Keep watch** at the top of Viby
 - **How it ends.** At the time you picked, when every CLI has closed, or with **Stop**, which also cuts off a call that is running. Then a report in the conversation says what waits for you, what Viby did and what happened. **Emergency Lockdown** ends a watch too.
 - **Over a restart.** The watch is saved. After a restart its CLIs are opened again and Viby tells them to go on. The report says how long nobody was looking.
 
-**Settings → Viby → On watch** picks the CLI, model and effort that think on a watch, and how often it may be woken. What Viby is told, such as the CLIs' last answers, goes to that CLI's provider, without what looks like a secret. Your phone shows the watch and has **Stop**, and starting one is for the desktop.
+**Settings → Viby → On watch** picks the CLI, model and effort that think on a watch, and how often it may be woken. What Viby is told, such as the CLIs' last answers, goes to that CLI's provider, without what looks like a secret. Your phone shows the watch and has **Stop**.
+
+You can also just ask, on the phone or in a call too: *"keep watch over Claude and Codex until 7, the search page should be done"*, *"make it 9"*, *"they may push"* or *"stop the watch"*. Allowing more always waits for **Go**, even with **Never ask**.
 
 ## Your files
 

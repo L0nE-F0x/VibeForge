@@ -1,5 +1,5 @@
 import path from "node:path";
-import { inLine, isViby, type Hold, type InboxMessage, type Party } from "../../shared/inbox.js";
+import { inLine, isCli, isViby, type Hold, type InboxMessage, type Party } from "../../shared/inbox.js";
 import { scrubSecrets } from "../../shared/secret-scrub.js";
 import { VIBY } from "../../shared/waits.js";
 import { isCodingCli } from "../checkout.js";
@@ -121,7 +121,7 @@ export class VibyFacts {
     return {
       id: message.id,
       kind: message.kind,
-      from: end(message.from),
+      from: message.person ? "the person" : end(message.from),
       to: end(message.to),
       age: Math.max(0, this.core.now().getTime() - message.at),
       waits: whatBecame(message, hold),
