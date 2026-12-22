@@ -326,6 +326,20 @@ describe("what else happens in a night", () => {
     expect(logOf(w, "lost")).toHaveLength(1);
   });
 
+  it("a CLI ends in its shell, and the person starts another one there at once: that isn't on the watch", async () => {
+    const w = night();
+    const [one, other] = [await open(w, "claude", { shell: true }), await open(w, "codex")];
+    planner(w);
+    watch(w, [one, other]);
+    await turn(w, one);
+    await hours(w, MINUTE);
+    await w.quit(one.pty);
+    w.ctx.svc.onPtyProgram(one.pty, ["codex"], w.ctx.place);
+    await hours(w, MINUTE);
+    expect(onWatch(w)!.watched).toMatchObject([{ label: expect.stringMatching(/^Claude Code/), ptyId: null, closed: true }, { ptyId: other.pty }]);
+    expect(logOf(w, "closed")).toHaveLength(1);
+  });
+
   it("in a workspace the person has muted, what waits is in the list and the report, and isn't said", async () => {
     const w = night();
     const one = await open(w, "claude");

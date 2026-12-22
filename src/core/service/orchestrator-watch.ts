@@ -108,9 +108,16 @@ export class WatchHands implements WatchHooks {
 
   // ---------------------------------------------------------------- looking
 
+  /** Whether it still runs in its terminal: a person can have started another CLI in the same shell. */
+  private runs(runId: string, ptyId: string): boolean {
+    const { live, store } = this.parts.core;
+    const engine = live.get(ptyId)?.programEngineId;
+    return live.has(ptyId) && (!engine || engine === (store.getRun(runId)?.engine ?? engine));
+  }
+
   async sight(watched: readonly Watched[]): Promise<WatchSight> {
-    const { core, crew, facts, messages } = this.parts;
-    const open = watched.flatMap((cli) => (cli.ptyId && core.live.has(cli.ptyId) ? [{ ...cli, ptyId: cli.ptyId }] : []));
+    const { crew, facts, messages } = this.parts;
+    const open = watched.flatMap((cli) => (cli.ptyId && this.runs(cli.runId, cli.ptyId) ? [{ ...cli, ptyId: cli.ptyId }] : []));
     const ids = open.map((cli) => cli.ptyId);
     for (const kept of this.answers.keys()) if (!ids.includes(kept)) this.answers.delete(kept);
     // They can write to Viby while it looks after them.
