@@ -7,7 +7,7 @@ import type { WatchEntry, WatchExtra } from "../../src/shared/watch.js";
 import { fakeClis, fakeClock, type CliKind, type World } from "./fixtures/fake-clis.js";
 import { finish, got, MINUTE, open, saved, SECOND, tell, texts, type Opened } from "./fixtures/message-clis.js";
 import { tempDir } from "./fixtures/service-harness.js";
-import { hours, onWatch, planner, report, watch, type Wake } from "./fixtures/watch-clis.js";
+import { hours, onWatch, planner, report, savedWatch, watch, type Wake } from "./fixtures/watch-clis.js";
 
 // What Viby may do on a watch, on the service itself: without the person's leave nothing happens in
 // a CLI and they hear of it, with it the thing is done, once and only as it was meant. The CLIs are
@@ -319,7 +319,7 @@ describe("a key of Viby's", () => {
   ])("says no yes to a command that %s", async (_what, command, why) => {
     const w = night();
     const one = await open(w, "claude", { steps: [command] });
-    planner(w, () => ({ steps: [{ kind: "key", target: one.pty, prompt: "yes" }] }));
+    const wakes = planner(w, () => ({ steps: [{ kind: "key", target: one.pty, prompt: "yes" }] }));
     watch(w, [one], { allowed: ["prompts"] });
     w.type(one.pty, "Do it.\r");
     await w.pass(5 * SECOND);
@@ -328,7 +328,8 @@ describe("a key of Viby's", () => {
     expect(pressed(one)).toEqual([]);
     expect(lines(w, "problem")).toEqual([expect.stringContaining(why)]);
     expect(needs(w)).toEqual([expect.stringMatching(/^prompt \| Claude Code/)]);
-    expect(JSON.stringify(onWatch(w))).not.toContain("sk-ant-api03-abcdefghij");
+    // Nor does a secret on the screen go to the CLI that Viby thinks with.
+    expect(JSON.stringify([onWatch(w), savedWatch(w), wakes.map(({ told }) => told)])).not.toContain("sk-ant-api03-abcdefghij");
   });
 
   it("isn't the person's: two CLIs that have reached their limit don't start over because of it", async () => {

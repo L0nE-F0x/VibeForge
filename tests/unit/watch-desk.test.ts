@@ -189,6 +189,20 @@ describe("starting a watch", () => {
     w.desk.stop();
     expect(() => w.desk.change({ goal: "x" })).toThrow("not keeping watch");
   });
+
+  it("changed before Viby was woken for something: that is one thing all the same, and once in the log", async () => {
+    const w = world();
+    const codex = w.cli("p1", "Codex");
+    w.start([codex]);
+    await w.pass(3 * MINUTE);
+    w.now("p1", "finished");
+    await w.pass(15 * SECOND);
+    expect(w.asked).toHaveLength(0);
+    w.desk.change({ goal: "Only the search." });
+    await w.pass(2 * MINUTE);
+    expect(w.asked.map(({ facts }) => facts.whatWokeYou.map(({ what }) => what))).toEqual([["finished its turn"]]);
+    expect(w.whats()).toEqual(["finished", "changed"]);
+  });
 });
 
 describe("waking Viby", () => {
@@ -298,6 +312,18 @@ describe("waking Viby", () => {
       await w.pass(5 * MINUTE);
     }
     expect(w.asked).toHaveLength(4);
+  });
+
+  it("isn't for what comes of Viby's own words a moment later, however long that goes on", async () => {
+    const w = world();
+    w.answer(() => ({ steps: [{ kind: "tell", target: "p1", prompt: "Write the tests." }] }));
+    w.start([w.cli("p1", "Codex", "finished")]);
+    await w.pass(MINUTE);
+    expect(w.asked).toHaveLength(1);
+    // It takes a while to begin.
+    w.now("p1", "working");
+    await w.pass(5 * HOUR);
+    expect(w.asked).toHaveLength(1);
   });
 
   it("is tried again later when it fails, with everything that has happened, and the person hears of it", async () => {
