@@ -77,6 +77,8 @@ const MOST_ANSWERS = 10;
 const FRAME_MOST_MS = 500;
 /** What `press` may type: Enter, and Alt+M, which gives Antigravity CLI a message in the middle of its turn. */
 const PRESS_KEYS = new Set(["\r", "\x1bm"]);
+/** What it may type into a menu that stands in the place of an input box: Enter, Up and Down. */
+const MENU_KEYS = new Set(["\r", "\x1b[A", "\x1b[B"]);
 
 // The messages are typed in pty-protocol.ts, which the window's side (supervisor.ts) uses too.
 /** @import { PtyAnswer, PtyLine, PtyOp, PtyRequest } from "./pty-protocol.js" */
@@ -1097,7 +1099,7 @@ async function handle(msg) {
       return;
     }
     case "press":
-      reply(msg, { ok: true, pressed: await press(sessions.get(msg.ptyId), msg.key, msg.rows) });
+      reply(msg, { ok: true, pressed: await press(sessions.get(msg.ptyId), msg.key, msg.rows, msg.menu === true) });
       return;
     case "list":
       reply(msg, {
@@ -1278,20 +1280,23 @@ function viewport(session) {
  * since they were read would take the Enter as a yes, and Codex shows a message that was sent with
  * the same mark as its input box, so the rows alone don't say that the box is there. Whether it
  * was typed.
+ * With `menu` the rows are such a prompt, from its question to its last answer, highlight included:
+ * then a program may well say it is blocked, and have its cursor anywhere.
  * @param {Session | undefined} session
  * @param {string} key
  * @param {readonly string[]} rows
+ * @param {boolean} menu
  */
-async function press(session, key, rows) {
+async function press(session, key, rows, menu) {
   const wanted = rows.map((row) => row.trimEnd());
   // Blank rows are on any screen, so they don't say it is the right one.
-  if (!session || session.exited || !PRESS_KEYS.has(key) || !wanted.some(Boolean)) return false;
+  if (!session || session.exited || !(menu ? MENU_KEYS : PRESS_KEYS).has(key) || !wanted.some(Boolean)) return false;
   if (!(await wholeFrame(session)) || session.exited) return false;
   // Nothing is waited for from here to the write, so the screen that is checked is the one that gets the key.
-  if (session.records.current()?.state === "blocked") return false;
+  if (!menu && session.records.current()?.state === "blocked") return false;
   const shown = viewport(session).rows.map((row) => row.trimEnd());
   const { cursorY } = session.mirror.buffer.active;
-  if (!shown.some((_, at) => at <= cursorY && cursorY < at + wanted.length && wanted.every((row, index) => row === shown[at + index]))) return false;
+  if (!shown.some((_, at) => (menu || (at <= cursorY && cursorY < at + wanted.length)) && wanted.every((row, index) => row === shown[at + index]))) return false;
   writeInput(session, key);
   return true;
 }

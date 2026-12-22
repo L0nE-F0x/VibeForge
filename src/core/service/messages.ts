@@ -500,7 +500,7 @@ export class MessageDesk {
       },
       dropped: (_why, how) => {
         if (how === "gone" && asks()) this.notice(message, `${to.label} closed before the message went in.`);
-        if (how === "person" && asks()) this.notice(message, "A person took it back before it went in.");
+        if ((how === "person" || how === "viby") && asks()) this.notice(message, `${how === "viby" ? "Viby" : "A person"} took it back before it went in.`);
         if (!given) return;
         this.astray(message, message.state === "draft" ? "unsure" : "unsent");
         if (how !== "off") return;
@@ -704,6 +704,40 @@ export class MessageDesk {
     return true;
   }
 
+  /**
+   * Viby writes to a CLI by itself, on a watch: under its own name, with what it can't approve in
+   * `foot`, and never as the person's words. `lost` when nothing shows that the CLI got it.
+   */
+  tellAsViby(ptyId: string, text: string, foot: string, lost: () => void): void {
+    this.refresh();
+    const to = this.roster.partyAt(ptyId);
+    if (!to) throw new Error("That CLI isn't running any more.");
+    if (this.core.store.readSettings().security.controlSocketPolicy !== "full") throw new Error("Settings → Security keeps VibeForge from writing to CLIs by itself.");
+    if (this.delivery.isStopped(ptyId)) throw new Error("You stopped the messages to that CLI. They start again once you type in its terminal.");
+    this.delivery.queue({
+      kind: "update",
+      from: VIBY_PARTY,
+      to,
+      text,
+      savedAt: this.files.saveIfLong("messages", text),
+      foot,
+      counts: false,
+      waiter: null,
+      went: ({ how }) => {
+        if (how !== "sent") lost();
+      },
+      dropped: () => undefined,
+    });
+    this.core.emit("live");
+    void this.pump();
+  }
+
+  /** Viby lets the two CLIs of this message go on past their limit, on a watch. */
+  letGoOn(id: string): void {
+    if (!this.delivery.goOn(id)) throw new Error("No message limit holds that message any more.");
+    void this.pump();
+  }
+
   /** A question to Viby that nobody will answer: its CLI took it back, or `said` is what that CLI hears about it. */
   closeQuestion(id: string, said?: string): void {
     const question = this.inbox.get(id);
@@ -785,12 +819,15 @@ export class MessageDesk {
     void this.pump();
   }
 
-  /** A person takes a waiting message back. */
-  withdraw(id: string): void {
-    if (!this.delivery.takeBack(id, "withdrawn", null, true)) throw new Error("That message doesn't wait any more.");
+  /** A person takes a waiting message back, or Viby does on a watch: that one never what a person wrote or began. */
+  withdraw(id: string, who: "person" | "viby" = "person"): void {
+    const message = this.inbox.get(id);
+    const by = message?.from;
+    if (who === "viby" && (message?.person || message?.whole || by?.cli === PERSON_PARTY.cli)) throw new Error("Only you can take that message back.");
+    if (!this.delivery.takeBack(id, "withdrawn", null, who)) throw new Error("That message doesn't wait any more.");
     // An answer: whoever asked hears that this one doesn't come. The end of the same turn mustn't go to them all the same.
-    const by = this.inbox.get(id)?.from ?? null;
-    for (const question of this.inbox.unsettle(id, "withdrawn")) this.notice(question, `A person took back ${isPerson(by) ? "their" : `${by?.label}'s`} answer before it went in.`);
+    const whose = isPerson(by ?? null) ? "their" : `${by?.label}'s`;
+    for (const question of this.inbox.unsettle(id, "withdrawn")) this.notice(question, `${who === "viby" ? "Viby" : "A person"} took back ${whose} answer before it went in.`);
     void this.pump();
   }
 

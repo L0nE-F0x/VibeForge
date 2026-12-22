@@ -4,7 +4,8 @@ import { isSignInLine, openPrompt } from "../../shared/orchestrator-intel.js";
 import type { TerminalLook } from "../../shared/terminal-look.js";
 import { doing, type Doing, type Seen, type Wait } from "../../shared/waits.js";
 import { cliIn, isCodingCli } from "../checkout.js";
-import type { LiveSession } from "../types.js";
+import { withoutClocks } from "../doing-text.js";
+import type { LiveSession, RunMeta } from "../types.js";
 import type { ServiceCore } from "./core.js";
 import type { Roster } from "./messages-who.js";
 
@@ -27,6 +28,8 @@ export interface CliState {
   prompt: string | null;
   /** How many commands it started still run, as far as it says. */
   background: number;
+  /** It has had no turn since it was opened: what it has finished, it finished in the session it goes on with. */
+  fresh: boolean;
 }
 
 interface Entry extends CliState {
@@ -36,9 +39,9 @@ interface Entry extends CliState {
   began: number | null;
   progressAt: number;
   lookedAt: number;
-  /** A person sent it a line. */
+  /** A person sent it a line, or it said itself that it works: what keeps it busy is a turn. */
   given: boolean;
-  /** It has had a turn. */
+  /** It has had a turn, here or in the session it goes on with. */
   worked: boolean;
   /** It went quiet, and its screen hasn't been looked at since. */
   unseen: boolean;
@@ -136,7 +139,7 @@ export class Doings {
     if (known?.cli === cli) return known;
     const now = this.nowMs();
     const since = Date.parse(session.cliSince ?? session.startedAt) || now;
-    const entry: Entry = { cli, doing: "ready", since, prompt: null, background: 0, began: null, progressAt: now, lookedAt: now, given: false, worked: Boolean(session.quietAt), unseen: false, screen: "" };
+    const entry: Entry = { cli, doing: "ready", since, prompt: null, background: 0, began: null, progressAt: now, lookedAt: now, given: false, worked: Boolean(session.quietAt), fresh: !session.quietAt, unseen: false, screen: "" };
     this.entries.set(session.ptyId, entry);
     return entry;
   }
@@ -174,12 +177,15 @@ export class Doings {
     return prompt;
   }
 
+  private runOf(session: LiveSession): RunMeta | null {
+    return session.runId ? this.core.store.getRun(session.runId) : null;
+  }
+
   /** Whether what just kept it busy was a turn, and not only its first screen being drawn. */
   private hadTurn(session: LiveSession, entry: Entry, now: number): boolean {
     if (entry.given || now - (entry.began ?? now) >= BOOT_MOST_MS) return true;
-    const run = session.runId ? this.core.store.getRun(session.runId) : null;
-    // It was opened with something to do, or goes on with an earlier session.
-    if (run?.prompt || run?.continuedFrom) return true;
+    // It was opened with something to do.
+    if (this.runOf(session)?.prompt) return true;
     // Typed into a shell with something to do: one of its arguments is several words.
     if (this.core.shellArgv.get(session.ptyId)?.slice(1).some((arg) => /\S\s+\S/.test(arg))) return true;
     return this.hooks.wroteTo(session.ptyId, Date.parse(session.cliSince ?? session.startedAt) || 0);
@@ -190,8 +196,10 @@ export class Doings {
     const now = this.nowMs();
     const working = Boolean(session.working);
     if (working && entry.began === null) Object.assign(entry, { began: now, progressAt: now, lookedAt: now });
+    if (working && session.status?.state === "working") entry.given = true;
     if (!working && entry.began !== null) {
-      entry.worked ||= this.hadTurn(session, entry, now);
+      if (this.hadTurn(session, entry, now)) entry.fresh = false;
+      entry.worked ||= !entry.fresh || Boolean(this.runOf(session)?.continuedFrom);
       Object.assign(entry, { began: null, unseen: true });
     }
     if (working || look?.quiet) entry.unseen = false;
@@ -224,20 +232,4 @@ export class Doings {
     entry.since = { working: entry.began ?? now, stuck: entry.progressAt, needsYou: now, waiting: asked[0]?.since ?? now, background: quiet, finished: quiet, ready: entry.since }[next];
     this.hooks.changed(session.ptyId, entry, before);
   }
-}
-
-/** "12s", "3m 4s", "1.5h", "12:34": time that passes says nothing about getting on. */
-const CLOCK = /\b\d+(?:[.,]\d+)?\s?(?:ms|s|sec|secs|seconds?|m|min|mins|minutes?|h|hrs?|hours?)\b|\b\d{1,2}:\d{2}(?::\d{2})?\b/g;
-/** What turns in place: Braille dots, and the stars and circles CLIs animate. */
-const SPINNER = /[\u2800-\u28ff·✢✳✶✻✽*•◦◐◓◑◒◴◷◶◵⣾⣽⣻⢿⡿⣟⣯⣷]/gu;
-
-/** A screen without what changes by itself while nothing gets done: clocks, spinners and the tips a CLI shows meanwhile. */
-export function withoutClocks(text: string): string {
-  return text
-    .split("\n")
-    .filter((line) => !/^\W*(?:Tip|Hint)s?:/i.test(line))
-    .join("\n")
-    .replace(CLOCK, "")
-    .replace(SPINNER, "")
-    .replace(/[ \t\u00a0]+/g, "");
 }

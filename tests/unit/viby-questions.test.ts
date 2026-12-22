@@ -216,7 +216,7 @@ describe("a question to Viby", () => {
     expect(await crew(w).receive(one.pty, "status", "The schema is done.", 0, never)).toMatchObject({ ok: true });
     // One that Viby had nothing to do with still can't.
     const stranger = await again(w, other, "codex");
-    expect(await crew(w).receive(stranger.pty, "ask", "Which host?", MINUTE, never)).toMatchObject({ ok: false, error: expect.stringContaining("Viby takes messages only from CLIs it started or wrote to") });
+    expect(await crew(w).receive(stranger.pty, "ask", "Which host?", MINUTE, never)).toMatchObject({ ok: false, error: expect.stringContaining("Viby takes messages only from CLIs it started") });
   });
 
   it("closes when nobody continues its CLI for a week", async () => {

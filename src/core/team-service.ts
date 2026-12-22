@@ -70,7 +70,10 @@ export class TeamService extends ServiceCore {
     astray: (question, how) => this.orchestrator.crew.astray(question, how),
     reached: (pty, words) => this.orchestrator.crew.connect(pty, words),
     wroteAt: (runId) => this.sessions.wroteAt(runId),
-    changed: () => this.emit("working"),
+    changed: (pty) => {
+      this.emit("working");
+      this.orchestrator.watch.nudge(pty);
+    },
   });
   private readonly agyQuota = new AgyQuotaWatch(this);
   private readonly routines = new RoutineDesk(this, this.turns, this.tasks, this.messages);
@@ -125,13 +128,21 @@ export class TeamService extends ServiceCore {
   override prepareShutdown(reason: CutOff = "quit"): void {
     // The CLIs are about to end, which frees their folders: nothing waiting should start now.
     this.turns.hold();
-    // Nor did they close by themselves: what waits for them waits on for the next start.
+    // Nor did they close by themselves: what waits for them waits on for the next start, and Viby looks after them again then.
     this.messages.freeze();
+    this.orchestrator.watch.close();
     this.sessions.stop();
     this.swarmWatch.stop();
     // The Local AI server VibeForge started ends with it (it holds the GPU's memory).
     void this.localServer.stop();
     super.prepareShutdown(reason);
+  }
+
+  /** The runs the last close cut off. The ones Viby keeps watch over are opened again without asking. */
+  override async cutOffRuns() {
+    const found = await super.cutOffRuns();
+    const watched = this.orchestrator.watch.away();
+    return found && { ...found, runs: found.runs.map((run) => (watched.includes(run.runId) ? { ...run, watched: true } : run)) };
   }
 
   /** The sub-agents each live CLI has started, while ZERG MODE is on. */

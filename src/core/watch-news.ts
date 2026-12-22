@@ -1,8 +1,10 @@
 import { createHash } from "node:crypto";
 import { cutText } from "../shared/text.js";
+import type { PromptMenu } from "../shared/prompt-menu.js";
 import type { Doing } from "../shared/waits.js";
 import { WATCH_CHECK_MS, type WatchEntry, type WatchEvent } from "../shared/watch.js";
 import type { PlanMessage } from "../shared/orchestrator.js";
+import { withoutClocks } from "./doing-text.js";
 import type { CliFacts } from "./side-rules.js";
 
 // What is new on a watch, from what was seen at two moments. Every condition worth a word has a key:
@@ -13,9 +15,17 @@ import type { CliFacts } from "./side-rules.js";
 export interface SeenCli {
   /** Its run, by which the watch knows it. */
   runId: string;
+  /** Its name in the log. */
+  label: string;
   facts: CliFacts;
+  /** The menu open on its screen: in one line for the log, and as it was read, so that an answer is for exactly that one. */
+  asks?: { words: string; menu: PromptMenu };
+  /** A person pressed Stop on it: it is theirs until they type in it. */
+  stopped?: boolean;
   /** When it came to be doing what it does (ms). */
   since: number;
+  /** It has had no turn since it was opened: what it has finished was over before that. */
+  fresh?: boolean;
   /** The newest commit where it works. */
   head: string | null;
 }
@@ -23,21 +33,41 @@ export interface SeenCli {
 /** A message between them that waits to go in, or a question that waits for its answer. */
 export interface SeenMessage {
   facts: PlanMessage;
-  /** The terminals at both ends. `toViby`: it is a question to Viby. */
-  from: string | null;
-  to: string | null;
+  from: MessageEnd;
+  to: MessageEnd;
+  /** It is a question to Viby. */
   toViby: boolean;
-  /** `in`: it hasn't gone in yet. `answer`: its answer hasn't come. `limit`: the two have reached their limit. */
-  waits: "in" | "answer" | "limit";
+  /**
+   * `in`: it hasn't gone in yet. `away`: nor can it, until its CLI is opened again. `answer`: its
+   * answer hasn't come. `limit`: the two have reached their limit. `introduce`: it is the first one
+   * between two workspaces.
+   */
+  waits: "in" | "away" | "answer" | "limit" | "introduce";
+}
+
+/** Who sent a message, or gets it: the terminal, while it has one, and the name in the log. The person, and a terminal outside VibeForge, have none. */
+export interface MessageEnd {
+  ptyId: string | null;
+  name: string;
+}
+
+/** A plan whose limit is close. */
+export interface SeenLimit {
+  /** Another one once the limit has started over. */
+  key: string;
+  name: string;
+  /** The share of it that is used. */
+  percent: number;
+  /** When it starts over (ms). */
+  resetsAt: number | null;
 }
 
 export interface WatchSight {
   clis: SeenCli[];
   messages: SeenMessage[];
-  /** CLIs that wait on each other, by terminal. */
-  rings: string[][];
-  /** Plan limits that are close: a key that changes when they start over, and what to say. */
-  limits: Array<{ key: string; text: string }>;
+  /** CLIs that wait on each other, one of them on the watch. */
+  rings: MessageEnd[][];
+  limits: SeenLimit[];
 }
 
 /** A message that waits longer than this to go in, or for its answer, is worth a look. */
@@ -48,9 +78,14 @@ export const BACKGROUND_MS = 10 * 60 * 1000;
 
 const short = (text: string) => createHash("sha256").update(text).digest("base64url").slice(0, 10);
 
-/** The key of a prompt on a CLI's screen, also for what Viby hands to the person about it. */
-export function promptKey(runId: string, prompt: string): string {
-  return `prompt:${runId}:${short(prompt)}`;
+/** The key of a prompt on a CLI's screen. `since`: two in a row can ask the same, and are two all the same. A clock that runs beside one makes it no other. */
+export function promptKey({ runId, facts, since }: Pick<SeenCli, "runId" | "facts" | "since">): string {
+  return `prompt:${runId}:${since}:${short(withoutClocks(facts.prompt ?? ""))}`;
+}
+
+/** The key of a limit two CLIs have reached. */
+export function limitKey(message: Pick<SeenMessage, "from" | "to">): string {
+  return `limit:${[message.from, message.to].map((end) => end.ptyId ?? end.name).sort().join("|")}`;
 }
 
 /** One condition of now. */
@@ -58,6 +93,7 @@ export interface Condition {
   key: string;
   what: WatchEvent;
   name?: string;
+  runId?: string;
   detail?: string;
 }
 
@@ -66,29 +102,37 @@ const OVER: ReadonlySet<Doing> = new Set(["finished", "background"]);
 /** Everything that is worth a word now. */
 export function conditions(sight: WatchSight, now: number): Condition[] {
   const found: Condition[] = [];
-  const nameOf = (ptyId: string | null) => sight.clis.find((cli) => cli.facts.id === ptyId)?.facts.name;
-  for (const { runId, facts, since } of sight.clis) {
-    const { doing, name } = facts;
-    if (doing === "needsYou") found.push({ key: promptKey(runId, facts.prompt ?? ""), what: "prompt", name, ...(facts.prompt ? { detail: facts.prompt } : {}) });
-    if (doing === "stuck") found.push({ key: `stuck:${runId}:${since}`, what: "stuck", name });
-    if (OVER.has(doing) && (doing === "finished" || now - since >= BACKGROUND_MS)) found.push({ key: `finished:${runId}:${since}`, what: "finished", name, ...(facts.lastAnswer ? { detail: cutText(facts.lastAnswer, 200) } : {}) });
+  const cliAt = (ptyId: string | null) => sight.clis.find((cli) => cli.facts.id === ptyId);
+  const about = (end: MessageEnd) => {
+    const runId = cliAt(end.ptyId)?.runId;
+    return { ...(end.name ? { name: end.name } : {}), ...(runId ? { runId } : {}) };
+  };
+  for (const cli of sight.clis) {
+    const { runId, label: name, facts, since, fresh, stopped } = cli;
+    const { doing, prompt, lastAnswer } = facts;
+    if (stopped) continue;
+    const who = { name, runId };
+    const asks = cli.asks?.words || prompt;
+    if (doing === "needsYou") found.push({ key: promptKey(cli), what: "prompt", ...who, ...(asks ? { detail: asks } : {}) });
+    if (doing === "stuck") found.push({ key: `stuck:${runId}:${since}`, what: "stuck", ...who });
+    if (OVER.has(doing) && !fresh && (doing === "finished" || now - since >= BACKGROUND_MS)) found.push({ key: `finished:${runId}:${since}`, what: "finished", ...who, ...(lastAnswer ? { detail: cutText(lastAnswer, 200) } : {}) });
   }
-  const pairs = new Set<string>();
-  for (const { facts, from, to, toViby, waits } of sight.messages) {
-    if (toViby) found.push({ key: `question:${facts.id}`, what: "question", name: facts.from, detail: cutText(facts.text, 200) });
+  for (const message of sight.messages) {
+    const { facts, from, to, toViby, waits } = message;
+    if (toViby) found.push({ key: `question:${facts.id}`, what: "question", ...about(from), detail: cutText(facts.text, 200) });
     else if (waits === "limit") {
-      const pair = [from ?? facts.from, to ?? facts.to].sort().join("|");
-      if (!pairs.has(pair)) found.push({ key: `limit:${pair}`, what: "limit", name: facts.from, detail: facts.to });
-      pairs.add(pair);
-    } else if (facts.age >= (waits === "in" ? LATE_IN_MS : LATE_ANSWER_MS)) {
-      found.push({ key: `late-${waits}:${facts.id}`, what: "late", name: facts.to, detail: `${facts.from}: ${cutText(facts.text, 160)}` });
+      const key = limitKey(message);
+      if (!found.some((one) => one.key === key)) found.push({ key, what: "limit", ...about(from), detail: to.name });
+    } else if (waits === "introduce") found.push({ key: `introduce:${facts.id}`, what: "introduce", ...about(from), detail: to.name });
+    else if (waits !== "away" && facts.age >= (waits === "in" ? LATE_IN_MS : LATE_ANSWER_MS)) {
+      found.push({ key: `late-${waits}:${facts.id}`, what: "late", ...about(to), detail: [from.name, cutText(facts.text, 160)].filter(Boolean).join(": ") });
     }
   }
   for (const ring of sight.rings) {
-    const names = ring.map((ptyId) => nameOf(ptyId) ?? ptyId);
-    found.push({ key: `ring:${[...ring].sort().join("|")}`, what: "ring", name: names[0], detail: names.slice(1).join(", ") });
+    const [first, ...rest] = ring;
+    found.push({ key: `ring:${ring.map((end) => end.ptyId).sort().join("|")}`, what: "ring", ...about(first), detail: rest.map((end) => end.name).join(", ") });
   }
-  for (const limit of sight.limits) found.push({ key: `quota:${limit.key}`, what: "quota", detail: limit.text });
+  for (const limit of sight.limits) found.push({ key: `quota:${limit.key}`, what: "quota", name: limit.name, detail: `${Math.floor(limit.percent)}%` });
   return found;
 }
 
@@ -104,7 +148,7 @@ export function news(now: readonly Condition[], known: ReadonlySet<string>, at: 
 export function fingerprint(sight: WatchSight): string {
   return short(
     JSON.stringify([
-      sight.clis.map(({ runId, facts, head }) => [runId, facts.doing, facts.prompt ?? "", facts.lastAnswer ?? "", head]),
+      sight.clis.map(({ runId, facts, head, stopped }) => (stopped ? [runId] : [runId, facts.doing, withoutClocks(facts.prompt ?? ""), facts.lastAnswer ?? "", head])),
       sight.messages.map(({ facts, waits }) => [facts.id, waits]).sort(),
       sight.limits.map((limit) => limit.key).sort(),
     ]),

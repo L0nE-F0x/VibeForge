@@ -388,11 +388,12 @@ export class ServiceCore {
         position: railPatch.position === "top" ? "top" : railPatch.position === "left" ? "left" : current.rail.position,
       };
     }
-    // A Viby settings patch written before web access or fullControl existed (or by a caller that leaves them out) keeps them as they were.
+    // A Viby settings patch written before web access, fullControl or the watch existed (or by a caller that leaves them out) keeps them as they were.
     if (rest.orchestrator) {
       next.orchestrator = {
         ...rest.orchestrator,
         web: rest.orchestrator.web === undefined ? current.orchestrator.web : rest.orchestrator.web,
+        watch: rest.orchestrator.watch === undefined ? current.orchestrator.watch : rest.orchestrator.watch,
         fullControl: rest.orchestrator.fullControl === undefined ? Boolean(current.orchestrator.fullControl) : Boolean(rest.orchestrator.fullControl),
       };
     }
@@ -1478,6 +1479,11 @@ export class ServiceCore {
     const note = this.readNote();
     const ids = note?.runIds.filter((id) => this.store.getRun(id)?.paneId === paneId) ?? [];
     if (ids.length) this.settleCutOff(ids);
+  }
+
+  /** The terminal that goes on with this run: the one it ran in, or the one of a run that continues it. */
+  continuing(runId: string): LiveSession | null {
+    return [...this.live.values()].find((session) => this.sessionRuns(session.runId).includes(runId)) ?? null;
   }
 
   /** This run and those whose session it goes on with, newest first. */
