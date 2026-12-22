@@ -15,6 +15,9 @@ const SLEPT_MS = 5 * LOOK_MS;
 /** Drawing its first screen takes a CLI less than this. Whatever kept it busy for longer was a turn. */
 const BOOT_MOST_MS = 30_000;
 
+/** One that does this isn't in a turn, and nothing it started is known to run. */
+const AT_REST: ReadonlySet<Doing> = new Set(["ready", "finished", "waiting", "needsYou"]);
+
 /** What a coding CLI is doing, as of the last look at it. */
 export interface CliState {
   doing: Doing;
@@ -37,6 +40,8 @@ interface Entry extends CliState {
   given: boolean;
   /** It has had a turn. */
   worked: boolean;
+  /** It went quiet, and its screen hasn't been looked at since. */
+  unseen: boolean;
   /** Its screen at the last look, without clocks and spinners. */
   screen: string;
 }
@@ -114,11 +119,10 @@ export class Doings {
 
   /** Runs only while one of them is at something that can change without a sign. */
   private plan(): void {
-    const needed = !this.shut && [...this.entries.values()].some((entry) => entry.began !== null || entry.doing === "background");
+    const changing = () => [...this.entries].filter(([, entry]) => entry.began !== null || entry.doing === "background" || entry.doing === "needsYou").map(([ptyId]) => ptyId);
+    const needed = !this.shut && changing().length > 0;
     if (needed && !this.timer) {
-      this.timer = setInterval(() => {
-        void this.look([...this.entries].filter(([, entry]) => entry.began !== null || entry.doing === "background").map(([ptyId]) => ptyId));
-      }, LOOK_MS);
+      this.timer = setInterval(() => void this.look(changing()), LOOK_MS);
       this.timer.unref();
     } else if (!needed && this.timer) {
       clearInterval(this.timer);
@@ -132,16 +136,16 @@ export class Doings {
     if (known?.cli === cli) return known;
     const now = this.nowMs();
     const since = Date.parse(session.cliSince ?? session.startedAt) || now;
-    const entry: Entry = { cli, doing: "ready", since, prompt: null, background: 0, began: null, progressAt: now, lookedAt: now, given: false, worked: Boolean(session.quietAt), screen: "" };
+    const entry: Entry = { cli, doing: "ready", since, prompt: null, background: 0, began: null, progressAt: now, lookedAt: now, given: false, worked: Boolean(session.quietAt), unseen: false, screen: "" };
     this.entries.set(session.ptyId, entry);
     return entry;
   }
 
   private async lookAt(session: LiveSession): Promise<void> {
-    const { ptyId } = session;
+    const { ptyId, working } = session;
     const { host } = this.core.options;
     const entry = this.entry(session);
-    const look = (await host.look?.(ptyId).catch(() => null)) ?? null;
+    const look = host.look ? await host.look(ptyId).catch(() => null) : null;
     const text = look ? look.rows.join("\n") : ((await host.screen?.(ptyId).catch(() => "")) ?? "");
     const current = this.core.live.get(ptyId);
     if (this.shut || !current || this.entries.get(ptyId) !== entry) return;
@@ -158,7 +162,7 @@ export class Doings {
     const kind = engine ? launchKind(engine) : null;
     entry.prompt = this.promptOn(ptyId, text, look, kind);
     entry.background = look && kind ? backgroundWork(kind, look) : 0;
-    this.settle(current, entry, this.hooks.waits(), true);
+    this.settle(current, entry, this.hooks.waits(), { quiet: !working });
   }
 
   /** What this screen asks a person. */
@@ -179,14 +183,23 @@ export class Doings {
     return this.hooks.wroteTo(session.ptyId, Date.parse(session.cliSince ?? session.startedAt) || 0);
   }
 
-  /** Takes in what is so now, and remembers since when. `looked`: its screen was just compared with what it was before. */
-  private settle(session: LiveSession, entry: Entry, waits: readonly Wait[], looked = false): void {
+  /** Takes in what is so now, and remembers since when. `look`: its screen was just compared with the last one, and it was quiet as that was read or not. */
+  private settle(session: LiveSession, entry: Entry, waits: readonly Wait[], look: { quiet: boolean } | null = null): void {
     const now = this.nowMs();
     const working = Boolean(session.working);
     if (working && entry.began === null) Object.assign(entry, { began: now, progressAt: now, lookedAt: now });
     if (!working && entry.began !== null) {
       entry.worked ||= this.hadTurn(session, entry, now);
-      entry.began = null;
+      Object.assign(entry, { began: null, unseen: true });
+    }
+    if (working || look?.quiet) entry.unseen = false;
+    // Whether its turn is over, or an approval is open, only its screen says: a moment more, and it is known.
+    if (entry.unseen) return;
+    if (!working && !entry.background && session.status?.state === "working") {
+      // One at rest that says it works has begun a turn: a moment more, and its screen moves.
+      if (AT_REST.has(entry.doing)) return;
+      // One that still says so after its turn has at least one command left.
+      entry.background = 1;
     }
     const asked = waits.filter((wait) => wait.from === session.ptyId);
     const seen: Seen = {
@@ -202,7 +215,7 @@ export class Doings {
     const found = doing(seen, now);
     const { doing: before } = entry;
     // The clock alone doesn't tell: right after the computer slept it would call every CLI at work stuck.
-    const next = found === "stuck" && before !== "stuck" && !looked ? "working" : found;
+    const next = found === "stuck" && before !== "stuck" && !look ? "working" : found;
     if (next === before) return;
     entry.doing = next;
     const quiet = Date.parse(session.quietAt ?? "") || now;

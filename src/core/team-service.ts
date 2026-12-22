@@ -64,6 +64,7 @@ export class TeamService extends ServiceCore {
     typed: (pty) => this.orchestrator.crew.personTyped(pty),
     called: (pty, by) => this.orchestrator.crew.letGo(pty, by),
     holds: (question) => this.orchestrator.crew.waitsFor(question),
+    answers: (question) => this.orchestrator.crew.answers(question),
     takeBack: (question) => this.orchestrator.crew.takeBack(question),
     astray: (question, how) => this.orchestrator.crew.astray(question, how),
     reached: (pty, words) => this.orchestrator.crew.connect(pty, words),
@@ -740,8 +741,8 @@ export class TeamService extends ServiceCore {
   /** The live sessions for the window, each with who else is in its folder. */
   liveForView(): LiveSession[] {
     const sessions = this.turns.withNeighbours();
-    const talk = this.messages.talkForEach(sessions.map((session) => session.ptyId));
-    return sessions.map((session) => ({ ...session, talk: talk.get(session.ptyId) ?? null }));
+    const more = this.messages.forWindow(sessions.map((session) => session.ptyId));
+    return sessions.map((session) => ({ ...session, ...more.get(session.ptyId) }));
   }
 
   // ---------------------------------------------------------------- agents talking

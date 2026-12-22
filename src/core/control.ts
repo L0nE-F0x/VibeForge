@@ -97,7 +97,10 @@ export interface TalkAnswers {
     | {
         ok: true;
         you: string | null;
-        clis: Array<{ handle: string; label: string; folder: string; working: boolean; you: boolean }>;
+        /** `state`: what it is doing, in words. */
+        clis: Array<{ handle: string; label: string; folder: string; state: string; you: boolean }>;
+        /** Who waits for whose answer, a line each. */
+        waits: string[];
         agents: Array<{ name: string; handle: string; engine: string; goodAt: string; tier: string }>;
       }
     | TalkRefusal;

@@ -23,6 +23,8 @@ export interface Wait {
   onItsWay: boolean;
   /** The one who asked holds its own turn open until the answer is there. */
   held: boolean;
+  /** No answer comes by itself: the one who asked was told not to count on it, or a person has to do something first. */
+  stalled: boolean;
 }
 
 /** The part of a saved message that says who waits (InboxMessage in ./inbox.ts, with its open ends named). */
@@ -35,13 +37,14 @@ export interface OpenQuestionLike {
   began: string;
   onItsWay: boolean;
   held?: boolean;
+  stalled?: boolean;
 }
 
 /** The waits in these open questions, oldest first. One from outside VibeForge, or for a CLI that is away, keeps nobody here waiting. */
 export function waitsIn(open: readonly OpenQuestionLike[]): Wait[] {
   return open
     .filter((question): question is OpenQuestionLike & { from: string; to: string } => wantsAnswer(question.kind) && Boolean(question.from && question.to))
-    .map(({ id, from, to, kind, at, began, onItsWay, held }) => ({ id, from, to, kind, since: at, began, onItsWay, held: Boolean(held) }))
+    .map(({ id, from, to, kind, at, began, onItsWay, held, stalled }) => ({ id, from, to, kind, since: at, began, onItsWay, held: Boolean(held), stalled: Boolean(stalled) }))
     .sort((a, b) => a.since - b.since);
 }
 
@@ -93,6 +96,75 @@ export type Doing = (typeof DOING)[number];
 
 /** A CLI in a turn that shows nothing new for this long is taken for stuck. A test suite or a build can take a quarter of an hour. */
 export const STUCK_AFTER_MS = 20 * 60 * 1000;
+
+/** The other end of an open question, as the window names it. */
+export interface WaitView {
+  /** The question's message id. */
+  id: string;
+  name: string;
+  /** Its terminal, or VIBY. */
+  at: string;
+  /** When it was asked (ms), and how it begins. */
+  since: number;
+  began: string;
+  /** Only a person gets the answer going. */
+  stalled?: boolean;
+}
+
+/** What a coding CLI is doing and who waits for whom, for its pane and the phone. */
+export interface DoingView {
+  doing: Doing;
+  /** Since when (ms): see CliState. */
+  since: number;
+  /** How many commands it started still run, as far as it says. */
+  background: number;
+  /** Who it waits for, and who waits for it, the longest wait first. */
+  waitsFor: WaitView[];
+  waitedOnBy: WaitView[];
+  /** The names of those it waits in a circle with, in their order: each waits for the next, and the last for it. */
+  ring: string[];
+}
+
+/**
+ * Whether a CLI gets on without a person: it is in a turn, or another one owes it an answer. Those
+ * that wait in a circle don't, nor does one whose answers only a person gets going, and one that
+ * only left commands running has ended its turn.
+ */
+export function getsOn(session: { working?: boolean; doing?: DoingView | null }): boolean {
+  const { doing } = session;
+  if (!doing) return Boolean(session.working);
+  if (doing.doing === "working" || doing.doing === "stuck") return true;
+  // One that left commands running can wait for an answer as well.
+  const waits = doing.doing === "waiting" || (doing.doing === "background" && doing.waitsFor.length > 0);
+  const stalled = doing.waitsFor.length > 0 && doing.waitsFor.every((wait) => wait.stalled);
+  return waits && !doing.ring.length && !stalled;
+}
+
+/** The one thing that is said of a CLI beside its name. `wait` is the question it is about, `last` the one in the circle that waits for this CLI. */
+export type Said =
+  | { kind: "ring"; wait: WaitView; last: string }
+  | { kind: "waitsFor" | "waitedOnBy"; wait: WaitView }
+  | { kind: "background"; count: number }
+  | { kind: "stuck"; since: number };
+
+/** The most important first; null when its other marks say enough. */
+export function worthSaying(doing: DoingView | null | undefined): Said | null {
+  if (!doing) return null;
+  const { ring, waitsFor, waitedOnBy } = doing;
+  if (ring.length) return { kind: "ring", wait: waitsFor.find((wait) => wait.name === ring[0]) ?? waitsFor[0], last: ring[ring.length - 1] };
+  if (waitsFor.length) return { kind: "waitsFor", wait: waitsFor[0] };
+  if (doing.doing === "background") return { kind: "background", count: doing.background };
+  if (doing.doing === "stuck") return { kind: "stuck", since: doing.since };
+  return waitedOnBy.length ? { kind: "waitedOnBy", wait: waitedOnBy[0] } : null;
+}
+
+/** A circle as one of those in it sees it: the others, from the one it waits for on; none when it isn't in one. */
+export function restOfRing(found: readonly string[][], id: string): string[] {
+  const ring = found.find((one) => one.includes(id));
+  if (!ring) return [];
+  const at = ring.indexOf(id);
+  return [...ring.slice(at + 1), ...ring.slice(0, at)];
+}
 
 export interface Seen {
   /** Its screen changes: it is in a turn. */

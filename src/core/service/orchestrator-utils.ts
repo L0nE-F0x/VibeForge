@@ -7,7 +7,7 @@ import { localStamp } from "../../shared/reminders.js";
 import { containsSecret } from "../../shared/secret-scrub.js";
 import { cutText } from "../../shared/text.js";
 import { runGit } from "../git.js";
-import { TASTE_HEADING, formatSettingsRules, messageLines, plannerLibrary, type OrchestratorStep, type PlanContext, type PlanSettingsContext } from "../orchestrator.js";
+import { TASTE_HEADING, formatSettingsRules, messageLines, plannerLibrary, runningState, type OrchestratorStep, type PlanContext, type PlanSettingsContext } from "../orchestrator.js";
 import { textTouchesProtectedPath } from "../protected-paths.js";
 import type { ApplyResult } from "../worktrees.js";
 import type { ServiceCore } from "./core.js";
@@ -147,9 +147,9 @@ export function liveSectionFingerprints(context: PlanContext): LiveSectionFinger
   return {
     clis: JSON.stringify([context.defaultEngine, context.engines.map(({ id, label, available }) => [id, label, available])]),
     workspaces: JSON.stringify(context.workspaces.map((w) => `${w.id}:${w.name}:${w.folder}:${w.git}`)),
-    running: JSON.stringify(context.running.map((r) => `${r.id}:${r.engine}:${r.workspace}:${r.working ? 1 : 0}:${r.waiting ?? ""}:${r.branch ?? ""}:${r.asked ?? ""}`)),
-    // Without their ages: those change by themselves.
-    messages: JSON.stringify((context.messages ?? []).map((m) => [m.id, m.waits, m.text])),
+    running: JSON.stringify(context.running.map((r) => `${r.id}:${r.engine}:${r.workspace}:${r.working ? 1 : 0}:${r.waiting ?? ""}:${r.doing ?? ""}:${r.background ?? ""}:${r.branch ?? ""}:${r.asked ?? ""}`)),
+    // Without their ages, and without how long a CLI has been at something: those change by themselves.
+    messages: JSON.stringify([(context.messages ?? []).map((m) => [m.id, m.waits, m.text]), context.circles ?? []]),
     copies: JSON.stringify((context.copies ?? []).map((c) => `${c.id}:${c.name}:${c.branch}:${c.workspace}`)),
   };
 }
@@ -176,7 +176,7 @@ export function formatLiveUpdate(context: PlanContext, prev?: LiveSectionFingerp
       ? context.running
           .map(
             (r) =>
-              `${r.id} (${r.engine} in ${r.workspace}, ${r.working ? "working" : r.waiting ? `WAITING ON PROMPT: "${r.waiting}"` : "waiting"}${r.branch ? `, ${r.branch}` : ""}${r.asked ? `; asked: ${r.asked}` : ""})`,
+              `${r.id} (${r.engine} in ${r.workspace}, ${runningState(r)}${r.branch ? `, ${r.branch}` : ""}${r.asked ? `; asked: ${r.asked}` : ""})`,
           )
           .join("; ")
       : "none";

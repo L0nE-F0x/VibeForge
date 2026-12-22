@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { crewFacts, crewRules, waitLines, watchFacts, watchFoot, watchRules, type CliFacts } from "../../src/core/side-rules.js";
+import { crewFacts, crewRules, watchFacts, watchFoot, watchRules, type CliFacts } from "../../src/core/side-rules.js";
 import type { PlanMessage } from "../../src/shared/orchestrator.js";
 import { DOING } from "../../src/shared/waits.js";
 import { extrasIn, WATCH_EXTRAS } from "../../src/shared/watch.js";
@@ -79,7 +79,7 @@ describe("what it is told", () => {
 
   it("names the CLIs in a circle", () => {
     const facts = JSON.parse(watchFacts({ goal: "g", now: NOW, until: NOW, events: [], clis: [cli("p1"), cli("p2")], messages: [], rings: [["p1", "p2", "gone"]], limits: "Codex: 92% of 5 hours", log: [] }));
-    expect(facts.waitingInACircle).toEqual(["Codex p1 waits for Codex p2 waits for gone"]);
+    expect(facts.waitingInACircle).toEqual(["Codex p1 waits for Codex p2, Codex p2 waits for gone, gone waits for Codex p1"]);
     expect(facts.planLimits).toBe("Codex: 92% of 5 hours");
     expect(facts.watchEndsIn).toBe("less than a minute");
   });
@@ -96,9 +96,4 @@ describe("what a CLI is told with every message on a watch", () => {
     // The foot is added after the check, and the check reads only Viby's own words.
     expect(extrasIn("Go on with the tests.")).toEqual([]);
   });
-});
-
-it("says who waits for whom, and for how long", () => {
-  const waits = [{ id: "m1", from: "p1", to: "p2", kind: "question" as const, since: NOW - 40 * MIN, began: "Which port?", onItsWay: false, held: true }];
-  expect(waitLines(waits, NOW, (id) => `Codex ${id}`)).toEqual(['Codex p1 has waited 40 minutes for Codex p2 (m1): "Which port?"']);
 });

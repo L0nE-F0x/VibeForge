@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { isCodingCli } from "../checkout.js";
+import { doingWords, ringLines } from "../doing-text.js";
 import { isDirectory } from "../fsx.js";
 import { matchProtectedPath } from "../protected-paths.js";
 import { parseComputerSurface, parseOptions } from "../../shared/orchestrator.js";
@@ -206,9 +207,10 @@ export async function inspectCliOrCopy(deps: WorkDeps, step: OrchestratorStep): 
       gitIn(["status", "--short"], session.programCwd || session.cwd),
     ]);
     const tailScreen = clean(screen.split(/\r?\n/).filter((line) => line.trim()).slice(-40).join("\n"));
-    const waiting = detectWaitingPrompt(screen);
+    const state = isCodingCli(session) ? deps.messages.doing(session.ptyId) : null;
+    const waiting = state ? state.prompt : detectWaitingPrompt(screen);
     const parts = [
-      `CLI: ${session.program || session.title} in ${tildify(session.programCwd || session.cwd)} (${session.working ? "working" : waiting ? `WAITING ON PROMPT: "${waiting}"` : "idle"})`,
+      `CLI: ${session.program || session.title} in ${tildify(session.programCwd || session.cwd)} (${waiting ? `WAITING ON PROMPT: "${waiting}"` : state ? doingWords({ ...state, since: deps.core.now().getTime() - state.since }) : session.working ? "working" : "idle"})`,
       ...(answer.reply ? [`Latest reply:\n${clean(answer.reply).slice(0, 6000)}`] : []),
       ...(tailScreen ? [`Terminal screen (last lines):\n${tailScreen.slice(-4000)}`] : []),
       ...(status.code === 0 && status.stdout.trim() ? [`Git status:\n${status.stdout.trim().slice(0, 2000)}`] : []),
@@ -317,17 +319,18 @@ export async function inspectWorkspace(deps: WorkDeps, step: OrchestratorStep): 
 
 async function inspectProblems(deps: InspectDeps): Promise<{ summary: string; details: string }> {
   const sections: string[] = [];
-  const idleClis = deps.core.listLive().filter((session) => isCodingCli(session) && !session.working);
-  const waitingPrompts = (
-    await Promise.all(
-      idleClis.map(async (session) => {
-        const screen = deps.core.options.host.screen ? await deps.core.options.host.screen(session.ptyId).catch(() => "") : "";
-        const waiting = screen ? detectWaitingPrompt(screen) : null;
-        return waiting ? `- ${session.program || session.title} (${session.ptyId}): "${waiting}"` : null;
-      }),
-    )
-  ).filter((line): line is string => line !== null);
-  if (waitingPrompts.length) sections.push(`Waiting for user prompt (${waitingPrompts.length}):\n${waitingPrompts.join("\n")}`);
+  await deps.messages.look();
+  const name = (ptyId: string) => `${deps.core.live.get(ptyId)?.program || deps.core.live.get(ptyId)?.title} (${ptyId})`;
+  const clis = deps.core.listLive().flatMap(({ ptyId }) => {
+    const state = deps.messages.doing(ptyId);
+    return state ? [{ ptyId, ...state }] : [];
+  });
+  const atPrompt = clis.filter((cli) => cli.doing === "needsYou");
+  if (atPrompt.length) sections.push(`Waiting for user prompt (${atPrompt.length}):\n${atPrompt.map((cli) => `- ${name(cli.ptyId)}: "${cli.prompt ?? ""}"`).join("\n")}`);
+  const stuck = clis.filter((cli) => cli.doing === "stuck");
+  if (stuck.length) sections.push(`Maybe stuck (${stuck.length}):\n${stuck.map((cli) => `- ${name(cli.ptyId)}: ${doingWords({ doing: cli.doing, since: deps.core.now().getTime() - cli.since })}`).join("\n")}`);
+  const circles = ringLines(deps.messages.circles(), name);
+  if (circles.length) sections.push(`Waiting for each other:\n${circles.map((line) => `- ${line}`).join("\n")}`);
 
   const routines = deps.routines?.listRoutines() ?? [];
   const brokenRoutines = routines.filter((r) => r.issues.length > 0 || r.failStreak >= 3);
@@ -355,7 +358,7 @@ async function inspectProblems(deps: InspectDeps): Promise<{ summary: string; de
 
   if (!sections.length) return { summary: "No active problems or failed runs.", details: "No waiting prompts, failing routines, failed runs, or pending copies." };
   return {
-    summary: `${waitingPrompts.length} waiting · ${brokenRoutines.length} routine issues · ${failedRuns.length} failed runs`,
+    summary: `${atPrompt.length} waiting · ${brokenRoutines.length} routine issues · ${failedRuns.length} failed runs`,
     details: sections.join("\n\n"),
   };
 }

@@ -1,8 +1,8 @@
 import type { PlanMessage } from "../shared/orchestrator.js";
 import { cutText } from "../shared/text.js";
-import type { Doing, Wait } from "../shared/waits.js";
+import type { Doing } from "../shared/waits.js";
 import type { WatchEntry, WatchExtra, WatchWhat } from "../shared/watch.js";
-import { spanWords, whenWords } from "./doing-text.js";
+import { ringLines, spanWords, whenWords } from "./doing-text.js";
 
 // What Viby is told in a turn beside the conversation (service/side-turn.ts): when it answers a
 // CLI's question, and when it keeps watch. The rules are VibeForge's own words; the facts are JSON,
@@ -57,11 +57,6 @@ function cliLines(clis: readonly CliFacts[]) {
 
 function messageLines(messages: readonly PlanMessage[]) {
   return messages.map(({ age, text, ...message }) => ({ ...message, sent: whenWords(age), text: cutText(text, TEXT_MOST) }));
-}
-
-/** CLIs that wait on each other, by name. */
-function ringLines(rings: readonly string[][], clis: readonly CliFacts[]) {
-  return rings.map((ring) => ring.map((id) => clis.find((cli) => cli.id === id)?.name ?? id).join(" waits for "));
 }
 
 const states = Object.entries(DOING_WORDS)
@@ -186,7 +181,7 @@ export function watchFacts(input: {
   limits?: string;
   log: readonly WatchEntry[];
 }): string {
-  const rings = ringLines(input.rings, input.clis);
+  const rings = ringLines(input.rings, (id) => input.clis.find((cli) => cli.id === id)?.name ?? id);
   return JSON.stringify({
     goal: input.goal,
     watchEndsIn: spanWords(input.until - input.now),
@@ -204,9 +199,4 @@ export function watchFoot(allowed: readonly WatchExtra[]): string {
   const not = (["merge", "push", "discard"] as const).filter((extra) => !allowed.includes(extra)).map((extra) => EXTRA_WORDS[extra].not);
   const cant = not.length ? ` It can't approve ${not.join(", ")}: that waits for the person.` : "";
   return `Viby keeps watch while the person is away.${cant}`;
-}
-
-/** The open questions among these CLIs as facts: who waits for whom, for how long. */
-export function waitLines(waits: readonly Wait[], now: number, name: (id: string) => string): string[] {
-  return waits.map((wait) => `${name(wait.from)} has waited ${spanWords(now - wait.since)} for ${name(wait.to)} (${wait.id}): "${cutText(wait.began, 140)}"`);
 }

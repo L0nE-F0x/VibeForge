@@ -53,7 +53,7 @@ function answerFor(op: string): object {
   const set = answers[op as keyof TalkAnswers];
   if (set) return set;
   if (op === "viby") return { ok: true, by: "viby", reply: "Check the filters." };
-  if (op === "who") return { clis: [], agents: [], you: null };
+  if (op === "who") return { clis: [], waits: [], agents: [], you: null };
   if (op === "tell") return SENT;
   if (op === "inbox") return { ok: true, text: "No new messages." };
   if (op === "task") return { ok: true, started: false, title: "t", taskId: "task-1" };

@@ -12,6 +12,7 @@ import { buildPhoneOrchestrator, orchestratorDictationWords, PHONE_TURNS } from 
 import type { OrchestratorTurn, OrchestratorView } from "../../src/core/orchestrator.js";
 import type { BrainRun } from "../../src/core/service/orchestrator.js";
 import type { LiveSession } from "../../src/core/types.js";
+import { VIBY, type DoingView } from "../../src/shared/waits.js";
 import { de } from "../../src/ui/i18n/de.js";
 import { en } from "../../src/ui/i18n/en.js";
 import { setup, tempDir, until } from "./fixtures/service-harness.js";
@@ -165,12 +166,13 @@ describe("the Orchestrator on the phone", () => {
       },
     ];
     const view: OrchestratorView = { engineId: "grok", engineReady: true, mode: "plan", thinking: false, turns };
+    const waits: DoingView = { doing: "waiting", since: 0, background: 0, waitsFor: [{ id: "m1", name: "Viby", at: VIBY, since: 5000, began: "Which port?" }], waitedOnBy: [], ring: [] };
     const phone = buildPhoneOrchestrator({
       view,
       engines,
       workspaces,
       live: [
-        live({ ptyId: "pty-1", kind: "shell", title: "shop", cwd: "/work/shop", workspaceId: "shop", program: "Codex", programEngineId: "codex", working: true, startedAt: "2026-11-07T09:00:00.000Z" }),
+        live({ ptyId: "pty-1", kind: "shell", title: "shop", cwd: "/work/shop", workspaceId: "shop", program: "Codex", programEngineId: "codex", working: false, doing: waits, startedAt: "2026-11-07T09:00:00.000Z" }),
         live({ ptyId: "pty-2", runId: "run-2", title: "Claude Code · shop · add-cart", cwd: "/work/shop.worktrees/add-cart", workspaceId: "shop-cart", orchestrated: true, working: false }),
         // A bare shell isn't a CLI.
         live({ ptyId: "pty-3", kind: "shell", title: "shop", cwd: "/work/shop", workspaceId: "shop" }),
@@ -194,7 +196,7 @@ describe("the Orchestrator on the phone", () => {
     // The Orchestrator's own first; a CLI typed into a shell is interrupted, a run's terminal stopped.
     expect(phone.running).toEqual([
       { ptyId: "pty-2", runId: "run-2", name: "Claude Code", workspace: "shop · add-cart", label: "Claude Code · shop · add-cart", state: "waiting", orchestrated: true, stop: "end" },
-      { ptyId: "pty-1", runId: null, name: "Codex", workspace: "shop", label: "Codex · shop", state: "working", orchestrated: false, stop: "interrupt" },
+      { ptyId: "pty-1", runId: null, name: "Codex", workspace: "shop", label: "Codex · shop", state: "working", doing: { kind: "waitsFor", name: "Viby", since: 5000 }, orchestrated: false, stop: "interrupt" },
     ]);
     expect(phone.hear).toBe(true);
     // The desk's own conversation is left as it was.

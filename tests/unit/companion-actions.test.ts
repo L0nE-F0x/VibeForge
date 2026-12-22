@@ -2,6 +2,9 @@ import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { DeskSession, PhoneDoing } from "../../src/core/companion.js";
+import { phoneWords } from "../../src/core/companion-text.js";
+import type { MaestroNote } from "../../src/shared/orchestrator.js";
 
 const dir = path.join(import.meta.dirname, "../../companion/js");
 
@@ -210,9 +213,9 @@ describe("sending the next instruction from the phone", () => {
   type Parts = { prompt: Box; stick: boolean };
 
   /** The page's own sendText() and withBusy(), with the computer's answer held until `answer`. */
-  function sending() {
+  function sending(session: Pick<DeskSession, "state" | "doing"> = { state: "waiting" }, confirm = () => true) {
     const script = [
-      `const state = { busy: false, error: "", view: "session", session: { state: "waiting", ptyId: "pa", runId: "ra" }, sessionQuery: { ptyId: "pa", runId: "ra" } };`,
+      `const state = { busy: false, error: "", view: "session", session: { ...${JSON.stringify(session)}, ptyId: "pa", runId: "ra" }, sessionQuery: { ptyId: "pa", runId: "ra" } };`,
       `let parts = { prompt: { value: "Run the tests." }, stick: false };`,
       `let answer; const sent = [];`,
       `function post(route, body) { sent.push(body); return new Promise((resolve) => { answer = resolve; }); }`,
@@ -225,14 +228,14 @@ describe("sending the next instruction from the phone", () => {
       // What tapping Send does, and what opening another session does to the page on show.
       `globalThis.page = { send: () => sendText(parts.prompt.value), open(query, next) { state.sessionQuery = query; parts = next; }, answer: (result) => answer(result), state, sent, parts: () => parts };`,
     ].join("\n");
-    const context = vm.createContext({ window: { confirm: () => true } });
+    const context = vm.createContext({ window: { confirm } });
     vm.runInContext(script, context);
     return context.page as {
       send(): Promise<void>;
       open(query: { ptyId: string; runId: string }, next: Parts): void;
       answer(result: { ptyId: string; runId: string }): void;
       state: { sessionQuery: { ptyId: string; runId: string }; busy: boolean };
-      sent: Array<{ text: string }>;
+      sent: Array<{ text: string; force: boolean }>;
       parts(): Parts;
     };
   }
@@ -249,6 +252,19 @@ describe("sending the next instruction from the phone", () => {
     expect(page.state.sessionQuery).toEqual({ ptyId: "pa2", runId: "ra" });
   });
 
+  it("asks before it goes into a CLI's turn, not when that CLI only waits for another one", async () => {
+    const confirm = vi.fn(() => false);
+    await sending({ state: "working" }, confirm).send();
+    expect(confirm).toHaveBeenCalledTimes(1);
+    const page = sending({ state: "working", doing: { kind: "waitsFor", name: "Codex", since: 0 } }, confirm);
+    const done = page.send();
+    // The computer still says no if it is in a turn after all.
+    expect(page.sent[0].force).toBe(false);
+    page.answer({ ptyId: "pa", runId: "ra" });
+    await done;
+    expect(confirm).toHaveBeenCalledTimes(1);
+  });
+
   it("leaves another session's box, and which session is on show, alone when the answer comes after a change of page", async () => {
     const page = sending();
     const box = page.parts().prompt;
@@ -263,6 +279,64 @@ describe("sending the next instruction from the phone", () => {
     expect(page.state.sessionQuery).toEqual({ ptyId: "pb", runId: "" });
     expect(box.value).toBe("");
     expect(page.state.busy).toBe(false);
+  });
+});
+
+/** The page's own words about a CLI, in English, with what else `names` and `page` take from its modules. */
+async function pageWords(names: Array<[file: string, name: string]>, page: string): Promise<unknown> {
+  const script = [
+    `const words = ${JSON.stringify(await phoneWords("en"))}; const FALLBACK = {}; const language = "en";`,
+    ...["t", "tCount", "unit", "span", "doingText"].map((name) => pick("words.js", name)),
+    ...names.map(([file, name]) => pick(file, name)),
+    page,
+  ].join("\n");
+  return vm.runInNewContext(script) as unknown;
+}
+
+describe("what a CLI on the computer is doing, on the phone", () => {
+  const ago = (minutes: number) => Date.now() - minutes * 60_000;
+
+  it("is said as in its pane on the computer", async () => {
+    const doingText = (await pageWords([], "doingText")) as (doing?: PhoneDoing) => string;
+    expect(doingText({ kind: "ring", name: "Codex", last: "Beta", since: ago(5) })).toBe("Waits for Codex, and Beta for it");
+    expect(doingText({ kind: "waitsFor", name: "Codex", since: ago(12) })).toBe("Waits for Codex · 12m");
+    expect(doingText({ kind: "waitsFor", name: "Codex", since: ago(0.5) })).toBe("Waits for Codex");
+    expect(doingText({ kind: "waitedOnBy", name: "Codex", since: ago(80) })).toBe("Codex waits for its answer · 1h 20m");
+    expect([1, 3].map((count) => doingText({ kind: "background", count }))).toEqual(["1 command still runs", "3 commands still run"]);
+    expect(doingText({ kind: "stuck", since: ago(25) })).toBe("Nothing new for 25m");
+    expect(doingText()).toBe("");
+  });
+
+  it("is on Viby's note about a turn that left commands running", async () => {
+    const stub = `const state = { orch: { running: [] }, busy: false }; const whoMark = () => ""; const el = (_tag, _attributes, ...children) => children.flat().filter(Boolean).join("");`;
+    const noteNode = (await pageWords([["maestro.js", "noteNode"]], `${stub} noteNode`)) as (note: MaestroNote) => string;
+    const note: MaestroNote = { kind: "finished", ptyId: "p1", runId: null, engine: "Codex", workspace: "api", workspaceId: null, copyId: null, changes: "1 file changed" };
+    expect(noteNode({ ...note, background: 2 })).toBe("Codex in api finished its turn. · 2 commands still run · 1 file changed");
+    expect(noteNode(note)).toBe("Codex in api finished its turn. · 1 file changed");
+  });
+
+  describe("and what the phone buzzes about", () => {
+    const [atWork, quiet]: Array<Partial<DeskSession>> = [{ state: "working" }, { state: "waiting" }];
+    const asks: Partial<DeskSession> = { state: "working", doing: { kind: "waitsFor", name: "Codex", since: 0 } };
+    /** Shows the page one look at the CLI after the other, and says what it buzzed about at each. */
+    const looks = async (...sessions: Array<Partial<DeskSession>>) => {
+      const page = `const buzzes = []; const buzz = (body) => buzzes.push(body); let known = new Map(); let primed = false; (session) => { watch({ workspaces: [{ sessions: [{ ptyId: "p1", runId: null, title: "Atlas", ...session }] }] }); return buzzes.splice(0).join(); }`;
+      const look = (await pageWords(["asks", "buzzWaiting", "watch"].map((name) => ["buzz.js", name]), page)) as (session: Partial<DeskSession>) => string;
+      return sessions.map(look);
+    };
+
+    it("is a CLI that waits for you, and one that left commands running in those words", async () => {
+      expect(await looks(atWork, quiet, quiet)).toEqual(["", "Atlas is waiting", ""]);
+      expect(await looks(atWork, { ...quiet, doing: { kind: "background", count: 2 } })).toEqual(["", "Atlas has ended its turn · 2 commands still run"]);
+    });
+
+    it("isn't one that waits for another CLI, and one that has its answer only when it doesn't go on", async () => {
+      expect(await looks(atWork, asks, quiet, atWork, quiet)).toEqual(["", "", "", "", "Atlas is waiting"]);
+      expect(await looks(asks, quiet, quiet, quiet)).toEqual(["", "", "Atlas is waiting", ""]);
+      // They wait for each other, or it has a prompt open: nothing goes on by itself.
+      expect(await looks(asks, { ...quiet, doing: { kind: "ring", name: "Codex", last: "Codex", since: 0 } })).toEqual(["", "Atlas is waiting"]);
+      expect(await looks(asks, { ...asks, state: "waiting" })).toEqual(["", "Atlas is waiting"]);
+    });
   });
 });
 

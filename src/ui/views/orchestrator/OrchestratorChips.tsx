@@ -616,6 +616,7 @@ export const NoteTurnView = memo(function NoteTurnView({ note, at, autoSwitch, l
             engine: note.engine,
             workspace: note.workspace,
           })}
+          {note.background ? <span className="faint"> · {t.count("doing.background", note.background)}</span> : null}
           {note.changes && <span className="faint"> · {coreText(note.changes)}</span>}
           {at && <span className="faint"> ·&nbsp;<TimeAgo iso={at} /></span>}
         </span>

@@ -12,8 +12,8 @@ import net from "node:net";
 const USAGE = `Talk to the other coding CLIs open in VibeForge.
 
   vibeforge who
-      The CLIs you can reach (and which one is you), and the agents you can hand tasks to,
-      with what each is good at.
+      The CLIs you can reach (and which one is you), what each is doing, who waits for whose
+      answer, and the agents you can hand tasks to, with what each is good at.
 
   vibeforge viby status "Tests passed. Waiting for review."
   vibeforge viby ask [--timeout <minutes>] "Which case should I test next?"
@@ -281,9 +281,10 @@ try {
     // Folders under your home read as ~/…, as a shell prompt shows them.
     const home = process.env.HOME;
     const shown = (/** @type {string} */ folder) => (home && (folder === home || folder.startsWith(`${home}/`)) ? `~${folder.slice(home.length)}` : folder);
-    const lines = answer.clis.map((cli) => `${cli.you ? "* " : "  "}${cli.handle.padEnd(14)} ${cli.label}${cli.working ? " (working)" : ""} in ${shown(cli.folder)}`);
+    const lines = answer.clis.map((cli) => `${cli.you ? "* " : "  "}${cli.handle.padEnd(14)} ${cli.label} in ${shown(cli.folder)}: ${cli.state}`);
     process.stdout.write(`${lines.length ? `CLIs (vibeforge tell <name>):\n${lines.join("\n")}` : "No coding CLIs are running in VibeForge."}\n`);
     if (answer.you) process.stdout.write(`You are ${answer.you}.\n`);
+    if (answer.waits.length) process.stdout.write(`Questions without an answer yet:\n${answer.waits.map((line) => `  ${line}`).join("\n")}\n`);
     /** @type {Record<string, string>} */
     const TIERS = { fast: "cheap and fast", everyday: "everyday cost", strong: "strong and costly" };
     const agents = answer.agents.map((agent) =>

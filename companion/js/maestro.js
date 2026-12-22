@@ -14,7 +14,7 @@ import { pendingSteps, planCard, sizePrompt, sizePrompts } from "./plan-card.js"
 import { paintScreenButton, screenButton } from "./screen.js";
 import { openSession } from "./session.js";
 import { parts, state } from "./state.js";
-import { stateLabel, t, tCount, words } from "./words.js";
+import { doingText, stateLabel, t, tCount, words } from "./words.js";
 
 /** @typedef {import("./state.js").PhoneOrchestrator} PhoneOrchestrator */
 /** @typedef {import("./state.js").PhoneTurn} PhoneTurn */
@@ -439,6 +439,7 @@ function noteNode(note) {
     "span",
     { class: "orch-said" },
     t(note.kind === "question" ? "orch.crew.question" : note.kind === "status" ? "orch.crew.status" : note.kind === "finished" ? "orch.note.finished" : note.kind === "waiting" ? "orch.note.waiting" : "orch.note.ended", { engine: note.engine, workspace: note.workspace }),
+    note.background ? el("span", { class: "faint" }, ` · ${tCount("doing.background", note.background)}`) : null,
     note.changes ? el("span", { class: "faint" }, ` · ${note.changes}`) : null,
   );
   const open = running
@@ -705,7 +706,7 @@ function paintRunning() {
   const running = state.orch?.running ?? [];
   const own = running.filter((item) => item.orchestrated);
   parts.runningOpen.hidden = running.length === 0;
-  const key = JSON.stringify([running, state.busy]);
+  const key = JSON.stringify([running, state.busy, Math.floor(Date.now() / 60000)]);
   if (key === parts.runningKey) return;
   parts.runningKey = key;
   const lit = running.some((item) => item.state === "working") ? "working" : "waiting";
@@ -730,6 +731,7 @@ function paintRunning() {
           { class: "grow orch-member-copy" },
           el("span", { class: "title" }, item.name, item.orchestrated ? el("span", { class: "orch-mine" }, ` · ${t("orch.mine")}`) : null),
           el("span", { class: "small muted" }, item.workspace),
+          item.doing ? el("span", { class: "small muted" }, doingText(item.doing)) : null,
         ),
         el("span", { class: `pill ${item.state}` }, stateLabel(item.state)),
       ),

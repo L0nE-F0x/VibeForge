@@ -1322,17 +1322,18 @@ export class OrchestratorDesk {
     const workspaceProbe = Promise.all(workspacesRaw.map(async ({ id, name, path }) => ({
       id, name, folder: tildify(path), git: await this.isGitRepoCached(path, batch),
     })));
-    const terminalProbe = Promise.all(
+    const now = this.core.now().getTime();
+    const terminalProbe = this.messages.look().then(() =>
       this.core
         .listLive()
         .filter(isCodingCli)
-        .map(async (session) => {
+        .map((session) => {
           const run = session.runId ? this.core.store.getRun(session.runId) : null;
           const copy = session.workspaceId ? copies.find((item) => item.openedWorkspaceId === session.workspaceId) : undefined;
           const asked = oneLine(run?.prompt ?? "", 200);
           const working = this.isWorking(session.ptyId);
-          const screen = !working && this.core.options.host.screen ? await this.core.options.host.screen(session.ptyId).catch(() => "") : "";
-          const waiting = screen ? detectWaitingPrompt(screen) : null;
+          const state = this.messages.doing(session.ptyId);
+          const waiting = !working && state?.prompt;
           return {
             id: session.ptyId,
             engineId: session.programEngineId || run?.engine,
@@ -1345,10 +1346,13 @@ export class OrchestratorDesk {
             ...(asked ? { asked } : {}),
             ...(copy ? { branch: copy.branch } : {}),
             ...(waiting ? { waiting } : {}),
+            ...(state ? { doing: state.doing, since: Math.max(0, now - state.since) } : {}),
+            ...(state?.background ? { background: state.background } : {}),
           };
         }),
     );
     const [workspaces, running, models] = await Promise.all([workspaceProbe, terminalProbe, codexModels(this.core.options.home)]);
+    const circles = this.messages.circles();
     this.codexList = models;
     // A list that can't be read is left out and named, so Viby doesn't take it for empty and make it all again.
     const unreadable: string[] = this.core.store.unreadableItems().map((file) => file.error);
@@ -1462,6 +1466,7 @@ export class OrchestratorDesk {
       ...(defaultEngine ? { defaultEngine } : {}),
       running,
       ...this.waitingMessages(),
+      ...(circles.length ? { circles } : {}),
       copies: copies.map((item) => ({ id: item.id, name: item.name, branch: item.branch, workspace: names.get(item.workspaceId) ?? item.workspaceId })),
       ...(agents.length ? { agents } : {}),
       ...(skills.length ? { skills } : {}),
@@ -1473,7 +1478,7 @@ export class OrchestratorDesk {
       ...(reminders.length ? { reminders } : {}),
       ...(rambles.length ? { rambles } : {}),
       ...(taste.length ? { taste } : {}),
-      now: this.core.now().getTime(),
+      now,
       ...(unreadable.length ? { unreadable } : {}),
       projectsFolder,
       settings: this.buildSettingsContext(allSettings, rows, listedEngines, projectsFolder),
@@ -3560,17 +3565,28 @@ export class OrchestratorDesk {
     if (!failedSteps && turn.hangup) this.onCall?.({ kind: "hangup" });
   }
 
-  private async checkChainedPtyPrompt(ptyId: string): Promise<boolean> {
-    if (!this.core.options.host.screen) return false;
-    const screen = await this.core.options.host.screen(ptyId).catch(() => "");
-    const waiting = screen ? detectWaitingPrompt(screen) : null;
-    if (!waiting) return false;
+  /** Whether a quiet CLI sits on an approval, a question or a menu. With `say`, by default for one Viby started, that gets a word, once per prompt. */
+  private async sitsOnPrompt(ptyId: string, say = Boolean(this.core.live.get(ptyId)?.orchestrated)): Promise<boolean> {
+    await this.messages.look([ptyId]);
     const session = this.core.live.get(ptyId);
-    if (session?.orchestrated && this.lastWaitingNote.get(ptyId) !== waiting) {
-      this.lastWaitingNote.set(ptyId, waiting);
-      this.addNote(session, "waiting", null, waiting);
+    const state = this.messages.doing(ptyId);
+    if (!session || state?.doing !== "needsYou" || this.isWorking(ptyId)) return false;
+    const prompt = state.prompt ?? "";
+    if (say && this.lastWaitingNote.get(ptyId) !== prompt) {
+      this.lastWaitingNote.set(ptyId, prompt);
+      this.addNote(session, { kind: "waiting", reply: prompt });
     }
     return true;
+  }
+
+  /** Whether a quiet CLI has more to do: what it was told isn't in its prompt yet, or an answer it asked for is still to come. */
+  private hasMoreToDo(ptyId: string): boolean {
+    return this.messages.personWaits(ptyId) || this.awaitsAnswer(ptyId);
+  }
+
+  /** Whether this CLI ended its turn to wait for an answer, and that is still counted on. */
+  private awaitsAnswer(ptyId: string): boolean {
+    return this.messages.doing(ptyId)?.doing === "waiting" && this.core.expectsReply(ptyId);
   }
 
   /** CLIs that never got their job (openingDone): a step that follows on from them has nothing to build on. */
@@ -3599,7 +3615,7 @@ export class OrchestratorDesk {
     const sinceSeq = opts?.sinceSeq;
     // Already transitioned working -> idle after this step launched: settle immediately without a 15s idle stall.
     if (!this.core.isOpening(ptyId) && !this.messages.personWaits(ptyId) && sinceSeq !== undefined && (this.ptyTurnSeq.get(ptyId) ?? 0) > sinceSeq && !this.isWorking(ptyId) && !this.chainTimers.has(ptyId)) {
-      return this.checkChainedPtyPrompt(ptyId).then(
+      return this.sitsOnPrompt(ptyId).then(
         (blocked) => !blocked && this.runEpoch === epoch && this.conversation.turns.includes(turn),
       );
     }
@@ -3637,14 +3653,13 @@ export class OrchestratorDesk {
           lookAgain();
           return;
         }
-        void this.checkChainedPtyPrompt(ptyId).then((blocked) => {
+        void this.sitsOnPrompt(ptyId).then((blocked) => {
           if (settled || this.isWorking(ptyId) || this.chainTimers.has(ptyId)) return;
           if (blocked) {
             done(false);
             return;
           }
-          // What it was told isn't in its prompt yet: quiet now is before that turn, not after it.
-          if (this.messages.personWaits(ptyId)) {
+          if (this.hasMoreToDo(ptyId)) {
             lookAgain();
             return;
           }
@@ -4776,17 +4791,8 @@ export class OrchestratorDesk {
     const timer = setTimeout(() => {
       this.firstPromptTimers.delete(ptyId);
       const session = this.core.live.get(ptyId);
-      if (!session || this.isWorking(ptyId) || this.workingSince.has(ptyId) || !this.core.options.host.screen) return;
-      void this.core.options.host
-        .screen(ptyId)
-        .catch(() => "")
-        .then((screen) => {
-          const prompt = detectWaitingPrompt(screen);
-          const current = this.core.live.get(ptyId);
-          if (!prompt || !current || this.isWorking(ptyId) || this.lastWaitingNote.get(ptyId) === prompt) return;
-          this.lastWaitingNote.set(ptyId, prompt);
-          this.addNote(current, "waiting", null, prompt);
-        });
+      if (!session || this.isWorking(ptyId) || this.workingSince.has(ptyId)) return;
+      void this.sitsOnPrompt(ptyId);
     }, this.firstPromptMs);
     timer.unref();
     this.firstPromptTimers.set(ptyId, timer);
@@ -4835,7 +4841,7 @@ export class OrchestratorDesk {
       const last = this.lastNote.get(ptyId);
       if (last !== undefined && now - last < NOTE_EVERY_MS) return;
       this.lastNote.set(ptyId, now);
-      return this.noteFinished(session, reply);
+      void this.noteFinished(session, reply);
     });
   }
 
@@ -4870,9 +4876,8 @@ export class OrchestratorDesk {
         const timer = setTimeout(() => {
           this.chainTimers.delete(ptyId);
           if (!this.isWorking(ptyId)) {
-            void this.checkChainedPtyPrompt(ptyId).then((blocked) => {
-              // The turn that ended is the one before what it was told: that goes in now.
-              if (this.isWorking(ptyId) || (!blocked && this.messages.personWaits(ptyId))) return;
+            void this.sitsOnPrompt(ptyId).then((blocked) => {
+              if (this.isWorking(ptyId) || (!blocked && this.hasMoreToDo(ptyId))) return;
               this.settleChainWaiters(ptyId, !blocked);
             });
           }
@@ -4897,7 +4902,13 @@ export class OrchestratorDesk {
     const last = this.lastNote.get(ptyId);
     if (last !== undefined && now - last < NOTE_EVERY_MS) return;
     this.lastNote.set(ptyId, now);
-    void this.noteFinished(session);
+    void this.noteFinished(session).then((said) => {
+      if (said || !this.core.isLive(ptyId)) return;
+      // Not over yet: its next turn goes on with this work.
+      this.lastNote.delete(ptyId);
+      if (!session.orchestrated) this.told.add(ptyId);
+      if (!this.workingSince.has(ptyId)) this.workingSince.set(ptyId, since);
+    });
   }
 
   /** A CLI Maestro started closed by itself (not stopped by a person or a step): a word, with what it changed. */
@@ -4914,11 +4925,18 @@ export class OrchestratorDesk {
     this.workingSince.delete(session.ptyId);
     this.lastNote.delete(session.ptyId);
     if (run?.stopRequested) return;
-    this.addNote(session, "ended", run?.changes ?? null);
+    this.addNote(session, { kind: "ended", changes: run?.changes });
   }
 
-  /** `answered` is its answer when that is known already; otherwise its own log is asked. */
-  private async noteFinished(session: LiveSession, answered?: string): Promise<void> {
+  /**
+   * A word about a turn that ended: what it changed and answered, or the prompt it stopped at. False
+   * when there is nothing to say yet, because it waits for an answer it asked for. `answered` is its
+   * answer when that is known already; otherwise its own log is asked.
+   */
+  private async noteFinished(session: LiveSession, answered?: string): Promise<boolean> {
+    if (await this.sitsOnPrompt(session.ptyId, true)) return true;
+    const state = this.messages.doing(session.ptyId);
+    if (answered === undefined && this.awaitsAnswer(session.ptyId)) return false;
     const run = session.runId ? this.core.store.getRun(session.runId) : null;
     let changes: string | null = null;
     try {
@@ -4928,11 +4946,11 @@ export class OrchestratorDesk {
     }
     const reply = answered ?? (await this.messages.answerOf(session.ptyId, true).catch(() => ({ reply: "" }))).reply;
     // Gone while git was asked: its exit says so instead.
-    if (!this.core.isLive(session.ptyId)) return;
-    this.addNote(session, "finished", changes, reply);
+    if (this.core.isLive(session.ptyId)) this.addNote(session, { kind: "finished", changes, reply, background: state?.background });
+    return true;
   }
 
-  private addNote(session: LiveSession, kind: MaestroNote["kind"], changes: string | null, reply = ""): void {
+  private addNote(session: LiveSession, { kind, changes, reply = "", background }: Pick<MaestroNote, "kind" | "background"> & { changes?: string | null; reply?: string }): void {
     const copy = session.workspaceId ? this.copies.list().find((item) => item.openedWorkspaceId === session.workspaceId) : undefined;
     // The start of its answer: enough to know how it went, and short enough to be said in a call.
     const said = speakable(reply, "summary");
@@ -4945,6 +4963,7 @@ export class OrchestratorDesk {
       copyId: copy?.id ?? null,
       changes: changes && changes !== "No changes" ? changes : null,
       ...(said ? { reply: said } : {}),
+      ...(background ? { background } : {}),
     };
     this.conversation.turns.push({ id: turnId(), at: this.core.now().toISOString(), from: "vibeforge", text: "", note });
     this.save();

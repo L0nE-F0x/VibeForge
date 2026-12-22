@@ -58,7 +58,7 @@ export class PhoneLine {
     private readonly opts: {
       voice: Pick<Voice, "transcribe" | "voiceFor" | "speaker">;
       service: ConstructorParameters<typeof Call>[0]["service"];
-      words: Pick<MainText, "say" | "coreText">;
+      words: Pick<MainText, "say" | "count" | "coreText">;
       log: LogFile;
       /** A call is on at the computer itself: the phone can't start one too. */
       busyAtDesk: () => boolean;

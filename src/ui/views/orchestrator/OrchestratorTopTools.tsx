@@ -1,8 +1,11 @@
 import { BookOpen, Check, FileText, History, Monitor, Pencil, Plus, Square, SquareTerminal, Trash2, X } from "lucide-react";
 import { useContext, useEffect, useState } from "react";
-import { call, useLive, useOrchestrator, useRemoteMachines, useWorkspaces } from "../../api.js";
+import type { LiveSession } from "../../../shared/api.js";
+import { worthSaying } from "../../../shared/waits.js";
+import { call, useLive, useNow, useOrchestrator, useRemoteMachines, useWorkspaces } from "../../api.js";
 import { tipProps } from "../../components/Tooltip.js";
 import { Button, Input, Popover, Sheet } from "../../components/ui.js";
+import { doingText } from "../../doing-text.js";
 import { useT } from "../../i18n/index.js";
 import { useAction, useDeleted, useNav, useToast } from "../../state.js";
 import { LearnedReactions } from "./Reactions.js";
@@ -16,6 +19,7 @@ export function RunningPill() {
   const leaveBar = useContext(LeaveBar);
   const live = useLive().data ?? [];
   const workspaces = useWorkspaces().data?.workspaces ?? [];
+  const now = useNow(20_000);
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const clis = live.filter(isCodingCli);
   const own = clis.filter((item) => item.orchestrated);
@@ -41,6 +45,7 @@ export function RunningPill() {
   };
 
   const wsName = (wsId: string | null) => (wsId ? workspaces.find((w) => w.id === wsId)?.name : undefined);
+  const doing = (item: LiveSession) => doingText(t, worthSaying(item.doing), now);
 
   return (
     <>
@@ -79,9 +84,12 @@ export function RunningPill() {
                     }}
                   >
                     <span className={`viby-dot${item.working ? " working" : ""}`} />
-                    <span className="grow truncate">
-                      {item.program || item.title}
-                      {wsName(item.workspaceId) ? ` · ${wsName(item.workspaceId)}` : ""}
+                    <span className="vstack grow" style={{ gap: 1 }}>
+                      <span className="truncate">
+                        {item.program || item.title}
+                        {wsName(item.workspaceId) ? ` · ${wsName(item.workspaceId)}` : ""}
+                      </span>
+                      {doing(item) && <span className="menu-note">{doing(item)}</span>}
                     </span>
                     {item.orchestrated && <span className="viby-tag">{t("orch.mine")}</span>}
                   </button>

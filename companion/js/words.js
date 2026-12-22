@@ -194,6 +194,21 @@ export function ago(iso) {
   return unit(Math.floor(seconds / 86400), "day");
 }
 
+/**
+ * What a CLI is doing, in the words its pane says on the computer (src/ui/doing-text.ts).
+ * @param {import("../../src/core/companion.js").PhoneDoing | undefined} doing
+ */
+export function doingText(doing) {
+  if (!doing) return "";
+  const { kind, name, last, since = 0, count = 0 } = doing;
+  const ms = Date.now() - since;
+  if (kind === "ring") return t("doing.ring", { name, last });
+  if (kind === "background") return tCount("doing.background", count);
+  if (kind === "stuck") return t("doing.stuck", { time: span(ms) });
+  const text = kind === "waitsFor" ? t("doing.waitsFor", { name }) : t("doing.waitedOnBy", { name });
+  return ms < 60_000 ? text : `${text} · ${span(ms)}`;
+}
+
 /** @param {string} state */
 export function stateLabel(state) {
   if (state === "working") return t("phone.working");

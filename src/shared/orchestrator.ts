@@ -29,6 +29,7 @@ import { inspectsSettings, resolveSettingsStep, type PlanSettingsContext, type S
 import { computerStepIssue } from "./computer-use.js";
 import type { VibyReaction } from "./reactions.js";
 import { wantsAnswer, type MessageKind } from "./messages.js";
+import type { Doing } from "./waits.js";
 import { parseLeads, parseReminderTime, type VibyReminder } from "./reminders.js";
 import { webStepIssue } from "./web.js";
 
@@ -293,6 +294,8 @@ export interface MaestroNote {
   changes: string | null;
   /** The start of what it answered, when its own log has that. */
   reply?: string | null;
+  /** How many commands it started still run, though its turn is over. */
+  background?: number;
 }
 
 /** What Viby says or does by itself while a call is on: a note about a CLI, an answer a read step fetched, or ending the call. */
@@ -589,9 +592,15 @@ export interface PlanContext {
     branch?: string;
     /** Interactive TUI prompt on screen waiting for a person (folder trust, y/n confirmation). */
     waiting?: string;
+    /** What it is doing, for how long (ms), and how many commands it started still run. */
+    doing?: Doing;
+    since?: number;
+    background?: number;
   }>;
   /** Messages between them, and to Viby, that wait to go in or for their answer, oldest first. */
   messages?: PlanMessage[];
+  /** Those of them that wait on each other in a circle, by id. */
+  circles?: string[][];
   /** Copies waiting for review (Apply or Discard). */
   copies?: Array<{ id: string; name: string; branch: string; workspace: string }>;
   /** Saved VibeForge agents (teammates with their own brief, memory, skills and engine). */

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { belowMessages } from "../../src/core/agent-talk.js";
 import { Doings, withoutClocks, type CliState } from "../../src/core/service/messages-doing.js";
 import { Roster } from "../../src/core/service/messages-who.js";
@@ -45,7 +45,7 @@ async function world(kind: CliKind = "claude", options: StartOptions = {}) {
   return { ...w, svc, pty, cli, waits, wrote, typed, heard, doings, now, pass, begin };
 }
 
-const asks = (from: string, to: string, since: number, held = false): Wait => ({ id: "m1a2b3c", from, to, kind: "question", since, began: "Which port?", onItsWay: false, held });
+const asks = (from: string, to: string, since: number, held = false): Wait => ({ id: "m1a2b3c", from, to, kind: "question", since, began: "Which port?", onItsWay: false, held, stalled: false });
 
 describe.each(["claude", "codex", "agy"] as const)("what %s is doing", (kind) => {
   it("goes from ready to working to finished", async () => {
@@ -166,6 +166,52 @@ describe("what a CLI is doing", () => {
     expect(now()).toMatchObject({ doing: "waiting", since });
     waits.pop();
     expect(now().doing).toBe("finished");
+  });
+
+  it("has at least one command left when it is quiet and says it works, though its screen counts none", async () => {
+    const { svc, pty, cli, now, pass, begin } = await world("agy", { steps: 1 });
+    await begin();
+    while (cli.state.working) cli.step();
+    svc.live.get(pty)!.status = { state: "working" };
+    await pass(10 * SECOND);
+    expect(now()).toMatchObject({ doing: "background", background: 1 });
+  });
+
+  it("has left no command running when it says it works a moment before its screen moves: a turn begins", async () => {
+    const { svc, pty, cli, now, pass, begin, heard } = await world("claude", { steps: 1 });
+    await begin();
+    while (cli.state.working) cli.step();
+    await pass(10 * SECOND);
+    heard.length = 0;
+    svc.live.set(pty, { ...svc.live.get(pty)!, status: { state: "working" } });
+    expect(now()).toMatchObject({ doing: "finished", background: 0 });
+    await pass(SECOND);
+    expect(now()).toMatchObject({ doing: "finished", background: 0 });
+    svc.live.set(pty, { ...svc.live.get(pty)!, working: true });
+    expect(now().doing).toBe("working");
+    expect(heard).toEqual([["finished", "working"]]);
+  });
+
+  it("is looked at again every minute while it can change without a sign, and not after that", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      const { ctx, svc, pty, cli, doings, begin, now } = await world("claude", { steps: 1 });
+      await begin();
+      cli.show("approval");
+      svc.live.set(pty, { ...svc.live.get(pty)!, working: false });
+      await doings.look([pty]);
+      expect(now().doing).toBe("needsYou");
+      // The prompt goes away, and nothing of that reaches VibeForge.
+      cli.show(null);
+      svc.live.get(pty)!.status = { state: "idle" };
+      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.waitFor(() => expect(now().doing).toBe("finished"));
+      const looks = vi.spyOn(ctx.host, "look");
+      await vi.advanceTimersByTimeAsync(10 * MINUTE);
+      expect(looks).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("is another one's when that is started in the same terminal", async () => {

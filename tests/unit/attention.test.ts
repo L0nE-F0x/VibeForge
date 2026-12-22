@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { LiveSession } from "../../src/shared/api.js";
 import type { Hold, MessageView } from "../../src/shared/inbox.js";
+import type { Doing, DoingView, WaitView } from "../../src/shared/waits.js";
 import {
   attentionMarks,
   clearPlace,
@@ -294,6 +295,72 @@ describe("attention", () => {
   });
 });
 
+describe("a CLI that says what it is doing", () => {
+  const codex: WaitView = { id: "m1", name: "Codex", at: "b", since: 0, began: "Which port?" };
+  const cli = (state: Doing, more: Partial<DoingView> = {}, patch: Partial<LiveSession> = {}) =>
+    session("a", "ws", { ...claude, working: state === "working", doing: { doing: state, since: 0, background: 0, waitsFor: [], waitedOnBy: [], ring: [], ...more }, ...patch });
+  const waits = () => cli("waiting", { waitsFor: [codex] });
+  const left = (background: number) => cli("background", { background });
+
+  it("has no mark while another CLI owes it an answer, and one at once when they wait for each other", () => {
+    track([cli("working")], null);
+    expect(track([waits()], null)).toEqual([]);
+    now += 10 * FIRST_SCREEN_MS;
+    expect(track([waits()], null)).toEqual([]);
+    expect(attentionMarks().size).toBe(0);
+    // Nobody else gets those going again.
+    expect(names(track([cli("waiting", { waitsFor: [codex], waitedOnBy: [codex], ring: ["Codex"] })], null))).toEqual(["a:waiting"]);
+    // Its question is answered: it goes on.
+    expect(track([cli("working")], null)).toEqual([]);
+    expect(attentionMarks().size).toBe(0);
+  });
+
+  it("has a moment to go on with the answer before it counts as waiting for you", () => {
+    const quiet = () => names(track([cli("finished")], null));
+    track([waits()], null);
+    expect(quiet()).toEqual([]);
+    track([cli("working")], null);
+    now += FIRST_SCREEN_MS;
+    expect(track([cli("working")], null)).toEqual([]);
+    track([waits()], null);
+    expect(quiet()).toEqual([]);
+    now += FIRST_SCREEN_MS;
+    expect(quiet()).toEqual(["a:waiting"]);
+    expect(quiet()).toEqual([]);
+    // The answer came in the middle of a turn: the end of that is news at once.
+    now += 10 * FIRST_SCREEN_MS;
+    track([cli("working", { waitsFor: [codex] })], null);
+    track([cli("working")], null);
+    expect(quiet()).toEqual(["a:waiting"]);
+  });
+
+  it("is marked with what it left running, in the usual words once that has ended, and heard once", () => {
+    track([cli("working")], null);
+    const [mark] = track([left(2)], null);
+    expect(mark).toMatchObject({ ptyId: "a", attention: "waiting", background: 2 });
+    expect(track([left(1)], null)).toEqual([]);
+    expect(attentionMarks().get("a")).toEqual({ ...mark, background: 1 });
+    expect(track([cli("finished")], null)).toEqual([]);
+    expect(attentionMarks().get("a")).toEqual({ ...mark, background: undefined });
+    track([cli("working")], null);
+    expect(attentionMarks().size).toBe(0);
+    // It ended with them still running: it has finished, and that is all.
+    track([left(2)], null);
+    track([], null);
+    expect([...attentionMarks().values()]).toEqual([expect.objectContaining({ attention: "done", background: undefined })]);
+  });
+
+  it("leaves a routine to its own rules", () => {
+    const routine = (state: Doing, more: Partial<DoingView> = {}, needsInput = false) => cli(state, more, { kind: "run", origin: "routine", routineId: "daily", runId: "run-1", needsInput });
+    track([routine("working")], null);
+    expect(track([routine("background", { background: 1 })], null)).toEqual([]);
+    const [mark] = track([routine("background", { background: 1 }, true)], null);
+    expect(mark).toMatchObject({ attention: "waiting", background: undefined });
+    track([routine("waiting", { waitsFor: [codex] }, true)], null);
+    expect(attentionMarks().size).toBe(1);
+  });
+});
+
 describe("a message that waits for you", () => {
   const alpha = (working: boolean, ...waiting: MessageView[]) => session("a", "ws", { ...claude, working, ...talking(...waiting) });
   const beta = (...waiting: MessageView[]) => session("b", "other", { ...claude, working: true, ...talking(...waiting) });
@@ -392,9 +459,10 @@ describe("a message that waits for you", () => {
     expect(markNews(t, mark({ messages: ["m1"] }), {})).toBe("A message for Alpha waits for you");
     expect(markNews(t, mark({ messages: ["m1", "m2"] }), {})).toBe("2 messages for Alpha wait for you");
     expect(markNews(t, mark({}), {})).toBe("Alpha is waiting for you");
+    expect(markNews(t, mark({ background: 1 }), {})).toBe("Alpha has ended its turn · 1 command still runs");
     expect(markNews(t, mark({ attention: "done" }), {})).toBe("Alpha has finished");
     // Among others: "2 are waiting for you", then who and what.
-    expect([mark({}), mark({ messages: ["m1"] }), mark({ messages: ["m1", "m2"] })].map((item) => markName(t, item, {}))).toEqual(["Alpha", "Message for Alpha", "2 messages for Alpha"]);
+    expect([mark({}), mark({ background: 2 }), mark({ messages: ["m1"] }), mark({ messages: ["m1", "m2"] })].map((item) => markName(t, item, {}))).toEqual(["Alpha", "Alpha · 2 commands still run", "Message for Alpha", "2 messages for Alpha"]);
   });
 });
 

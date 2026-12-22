@@ -31,7 +31,6 @@ export interface Reachable {
   agentName: string | null;
   workspaceId: string | null;
   cwd: string;
-  working: boolean;
 }
 
 export interface Names {
@@ -90,7 +89,6 @@ export function reachable(live: readonly LiveSession[], names: Names, handles?: 
       agentName: agent,
       workspaceId: session.workspaceId,
       cwd: sessionFolder(session),
-      working: Boolean(session.working),
     };
   });
 }

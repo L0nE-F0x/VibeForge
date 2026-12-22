@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { doing, rings, STUCK_AFTER_MS, VIBY, waitsIn, type OpenQuestionLike, type Seen } from "../../src/shared/waits.js";
+import { DOING, doing, getsOn, restOfRing, rings, STUCK_AFTER_MS, VIBY, waitsIn, worthSaying, type DoingView, type OpenQuestionLike, type Seen, type WaitView } from "../../src/shared/waits.js";
 
 const asked = (id: string, from: string | null, to: string | null, at: number, more: Partial<OpenQuestionLike> = {}): OpenQuestionLike => ({
   id,
@@ -23,8 +23,8 @@ describe("who waits for whom", () => {
       asked("m5", "a", "b", 10, { kind: "update" }),
     ]);
     expect(waits).toEqual([
-      { id: "m1", from: "b", to: VIBY, kind: "blocker", since: 100, began: "Question m1", onItsWay: true, held: false },
-      { id: "m3", from: "a", to: "b", kind: "question", since: 300, began: "Question m3", onItsWay: false, held: true },
+      { id: "m1", from: "b", to: VIBY, kind: "blocker", since: 100, began: "Question m1", onItsWay: true, held: false, stalled: false },
+      { id: "m3", from: "a", to: "b", kind: "question", since: 300, began: "Question m3", onItsWay: false, held: true, stalled: false },
     ]);
   });
 
@@ -46,6 +46,56 @@ describe("who waits for whom", () => {
     const waits = waitsIn([asked("m1", "a", "b", 1), asked("m2", "b", "a", 2)]);
     expect(rings(waits, (id) => id !== "a")).toEqual([]);
     expect(rings(waitsIn([asked("m1", "a", VIBY, 1), asked("m2", VIBY, "a", 2), asked("m3", "c", "c", 3)]), everyone)).toEqual([]);
+  });
+});
+
+describe("a circle as one of those in it sees it", () => {
+  it("starts with the one it waits for", () => {
+    const found = [["a", "b", "c"], ["p", "q"]];
+    expect(restOfRing(found, "a")).toEqual(["b", "c"]);
+    expect(restOfRing(found, "b")).toEqual(["c", "a"]);
+    expect(restOfRing(found, "q")).toEqual(["p"]);
+    expect(restOfRing(found, "x")).toEqual([]);
+  });
+});
+
+describe("whether a CLI gets on without a person", () => {
+  const view = (of: DoingView["doing"], ring: string[] = []): { working: boolean; doing: DoingView } => ({ working: false, doing: { doing: of, since: 0, background: 0, waitsFor: [], waitedOnBy: [], ring } });
+
+  it("does in a turn and while another one owes it an answer, but not in a circle or once its turn is over", () => {
+    expect(DOING.filter((one) => getsOn(view(one)))).toEqual(["working", "stuck", "waiting"]);
+    expect(getsOn(view("waiting", ["Codex"]))).toBe(false);
+  });
+
+  it("does while an answer is owed to it, also with commands of its own still running", () => {
+    const asked = view("background");
+    asked.doing.waitsFor = [{ id: "m1a2b3c", name: "Codex", at: "pty-2", since: 0, began: "Which port?" }];
+    expect(getsOn(asked)).toBe(true);
+    expect(getsOn({ doing: { ...asked.doing, doing: "needsYou" } })).toBe(false);
+  });
+
+  it("goes by its screen where nothing more is known", () => {
+    expect(getsOn({ working: true })).toBe(true);
+    expect(getsOn({ working: false, doing: null })).toBe(false);
+  });
+});
+
+describe("the one thing said of a CLI beside its name", () => {
+  const wait = (name: string): WaitView => ({ id: `m-${name}`, name, at: name, since: 0, began: "Which port?" });
+  const view = (patch: Partial<DoingView>): DoingView => ({ doing: "waiting", since: 5, background: 0, waitsFor: [], waitedOnBy: [], ring: [], ...patch });
+
+  it("is the most important one, and nothing where its other marks say enough", () => {
+    const [waitsFor, waitedOnBy] = [[wait("Notes"), wait("Codex")], [wait("Beta")]];
+    // Of its questions, the one that closes the circle.
+    expect(worthSaying(view({ waitsFor, waitedOnBy, ring: ["Codex", "Beta"] }))).toEqual({ kind: "ring", wait: waitsFor[1], last: "Beta" });
+    expect(worthSaying(view({ waitsFor, waitedOnBy, doing: "background", background: 2 }))).toEqual({ kind: "waitsFor", wait: waitsFor[0] });
+    expect(worthSaying(view({ waitedOnBy, doing: "background", background: 2 }))).toEqual({ kind: "background", count: 2 });
+    expect(worthSaying(view({ waitedOnBy, doing: "stuck" }))).toEqual({ kind: "stuck", since: 5 });
+    for (const doing of ["working", "needsYou", "finished", "ready"] as const) {
+      expect(worthSaying(view({ waitedOnBy, doing }))).toEqual({ kind: "waitedOnBy", wait: waitedOnBy[0] });
+      expect(worthSaying(view({ doing }))).toBeNull();
+    }
+    expect(worthSaying(null)).toBeNull();
   });
 });
 

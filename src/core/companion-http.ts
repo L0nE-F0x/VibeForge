@@ -5,7 +5,7 @@ import path from "node:path";
 import type { Duplex } from "node:stream";
 import zlib from "node:zlib";
 import { cleanText } from "./agent-talk.js";
-import { bearerToken, deviceName, tokenMatches, type DeskPayload } from "./companion.js";
+import { bearerToken, deviceName, tokenMatches, type DeskPayload, type PhoneDoing } from "./companion.js";
 import type { AuditEvent, CompanionDevice, OrchestratorMode } from "./types.js";
 import type { PhoneOrchestrator } from "./companion-orchestrator.js";
 import { ScreenBridge, screenOffStatus, WS_CLOSE_LOCKED, WS_CLOSE_SCREEN_OFF, WS_CLOSE_UNPAIRED, type ScreenActions } from "./companion-screen.js";
@@ -47,6 +47,7 @@ export interface SessionPayload {
   title: string;
   detail: string;
   state: "working" | "waiting" | "done";
+  doing?: PhoneDoing;
   changes: string | null;
   screen: string;
   /** False when nothing can pick this up: the session ended and left no run behind. */

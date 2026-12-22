@@ -7,7 +7,7 @@ import { confirmDialog, el } from "./dom.js";
 import { icon } from "./nav.js";
 import { setView } from "./pages.js";
 import { parts, state } from "./state.js";
-import { stateLabel, t } from "./words.js";
+import { doingText, stateLabel, t } from "./words.js";
 
 /** @typedef {import("./state.js").SessionQuery} SessionQuery */
 /** @typedef {import("./state.js").View} View */
@@ -163,7 +163,7 @@ export function updateSession() {
   parts.pill.className = `pill ${state.session.state}`;
   parts.pill.textContent = stateLabel(state.session.state);
   parts.screen.className = `screen ${state.session.state}`;
-  const meta = [state.session.detail, state.session.changes].filter(Boolean).join(" · ");
+  const meta = [doingText(state.session.doing), state.session.detail, state.session.changes].filter(Boolean).join(" · ");
   parts.meta.hidden = !meta;
   parts.meta.textContent = meta;
   parts.prompt.placeholder = state.session.state === "done" ? t("phone.nextDone") : t("phone.next");
@@ -191,7 +191,8 @@ async function sendText(text) {
   const from = parts;
   const asked = state.sessionQuery;
   let force = false;
-  if (state.session.state === "working") {
+  // One that only waits for another CLI's answer takes it; the computer says when it is in a turn after all.
+  if (state.session.state === "working" && state.session.doing?.kind !== "waitsFor") {
     if (!window.confirm(t("phone.sendAnyway"))) return;
     force = true;
   }

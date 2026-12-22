@@ -5,11 +5,13 @@ import { cwdAllowed } from "../places.js";
 import type { AgentTier, EngineRow, LiveSession } from "../types.js";
 import type { ServiceCore } from "./core.js";
 
-export interface WhoResult {
-  you: string | null;
-  clis: Array<{ handle: string; label: string; folder: string; working: boolean; you: boolean }>;
-  /** The agents `vibeforge task` can hand work to: those allowed in the asking CLI's workspace, or all from outside one. */
-  agents: Array<{ name: string; handle: string; engine: string; goodAt: string; tier: AgentTier }>;
+/** An agent `vibeforge task` can hand work to. */
+export interface Teammate {
+  name: string;
+  handle: string;
+  engine: string;
+  goodAt: string;
+  tier: AgentTier;
 }
 
 /** Who is there to talk to: the coding CLIs running in VibeForge, each by a handle that stays its own, and the agents. */
@@ -54,16 +56,8 @@ export class Roster {
     return { id, label: row?.label ?? id, bin: row?.bin ?? id };
   }
 
-  who(fromPty: string | null): WhoResult {
-    const list = this.list();
-    return {
-      you: list.find((item) => item.ptyId === fromPty)?.handle ?? null,
-      clis: list.map((item) => ({ handle: item.handle, label: item.label, folder: item.cwd, working: item.working, you: item.ptyId === fromPty })),
-      agents: this.teamFor(fromPty),
-    };
-  }
-
-  private teamFor(fromPty: string | null): WhoResult["agents"] {
+  /** The agents allowed in the workspace of the CLI in this terminal, or all of them from outside one. */
+  teamFor(fromPty: string | null): Teammate[] {
     const session = fromPty ? this.core.live.get(fromPty) : undefined;
     const folder = this.core.workspaceById(session?.workspaceId)?.path ?? null;
     const rows = this.core.store.readEngineRows();

@@ -36,16 +36,19 @@ export function markWhere(mark: AttentionMark, names: Partial<Omit<Names, "agent
   return names.workspaces?.find((workspace) => workspace.id === mark.workspaceId)?.name ?? "";
 }
 
-/** What a list of marks calls one: the CLI that wants you, or the messages to it that wait for you. */
+/** What a list of marks calls one: the CLI that wants you, with what it left running, or the messages to it that wait for you. */
 export function markName(t: Translator, mark: AttentionMark, names: Partial<Names>): string {
   const label = markWho(mark, names);
-  return mark.messages ? t.count("notify.messageFor", mark.messages.length, { label }) : label;
+  if (mark.messages) return t.count("notify.messageFor", mark.messages.length, { label });
+  return mark.background ? `${label} · ${t.count("doing.background", mark.background)}` : label;
 }
 
 /** The same as a sentence: "Claude Code is waiting for you", "A message for Claude Code waits for you". */
 export function markNews(t: Translator, mark: AttentionMark, names: Partial<Names>): string {
   const label = markWho(mark, names);
   if (mark.messages) return t.count("notify.message", mark.messages.length, { label });
+  // It may be a server, and nothing to wait for: only what is so.
+  if (mark.background) return `${t("notify.turnOver", { label })} · ${t.count("doing.background", mark.background)}`;
   return t(mark.attention === "waiting" ? "notify.waiting" : "notify.done", { label });
 }
 

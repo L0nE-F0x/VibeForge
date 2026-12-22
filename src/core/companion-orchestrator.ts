@@ -1,6 +1,7 @@
 import { copySetupChange, type CopySetupChange } from "../shared/copy-setup.js";
 import { isAnswerStep } from "../shared/orchestrator-actions.js";
-import { isCodingSession } from "./companion.js";
+import { getsOn } from "../shared/waits.js";
+import { isCodingSession, phoneDoing, type PhoneDoing } from "./companion.js";
 import {
   orchestratorVoiceWords,
   plannerChoices,
@@ -63,6 +64,7 @@ export interface PhoneRunning {
   /** How a plan's tell or stop step names it: "Claude Code · shop · add-cart". */
   label: string;
   state: "working" | "waiting";
+  doing?: PhoneDoing;
   /** The Orchestrator started it. */
   orchestrated: boolean;
   /** "end" closes a run's own terminal; "interrupt" stops a CLI typed into a shell and leaves the shell (as the phone's Stop does). */
@@ -204,7 +206,8 @@ export function buildPhoneOrchestrator(input: PhoneOrchestratorInput): PhoneOrch
         name: cliName(item),
         workspace: where || item.title,
         label: where ? `${cliName(item)} · ${where}` : item.title,
-        state: item.working ? "working" : "waiting",
+        state: getsOn(item) ? "working" : "waiting",
+        doing: phoneDoing(item),
         orchestrated: Boolean(item.orchestrated),
         stop: item.kind === "run" ? "end" : "interrupt",
       };

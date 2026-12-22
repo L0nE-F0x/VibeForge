@@ -195,6 +195,11 @@ export class Answers {
     return [...this.waiting.values()].flat().flatMap((waiter) => (waiter.id && waiter.forwardTo === asker && !waiter.logOnly && this.askerThere(waiter) ? [waiter.asked ?? "another CLI"] : []));
   }
 
+  /** Whether the answer to this question, which has gone in, is still counted on. */
+  owes(id: string): boolean {
+    return [...this.waiting.values()].flat().some((waiter) => waiter.id === id && !waiter.logOnly);
+  }
+
   /** The questions other CLIs have open with `asked`, which has been given them, oldest first. */
   openFor(asked: string): OpenQuestion[] {
     return this.inbox.askedOf(asked).flatMap(({ id, from, text }) => (from?.ptyId ? [{ asker: from.ptyId, id, began: beganWith(text) }] : []));

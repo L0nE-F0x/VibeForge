@@ -435,6 +435,33 @@ describe("a CLI that waits for Viby", () => {
     expect(w.ctx.svc.expectsReply(one.pty)).toBe(false);
   });
 
+  it("gets on by itself only while Viby thinks of the answer on its own", async () => {
+    const w = fakeClis();
+    const { runner } = viby(w);
+    const one = await linked(w, "claude");
+    const { id } = await ask(w, one, "Which page first?");
+    /** Whether a person has to do something first, as the window's marks and the phone go by. */
+    const stalled = () => Boolean(w.ctx.svc.liveForView()[0].doing!.waitsFor[0].stalled);
+    expect(stalled()).toBe(true);
+    let answer = () => {};
+    const step = { kind: "talk", action: "person", prompt: "Which page matters most." };
+    runner.mockImplementation(() => new Promise((done) => (answer = () => done({ code: 0, stdout: JSON.stringify({ structured_output: { say: "", steps: [step] } }), stderr: "", timedOut: false }))));
+    const looked = vi.fn();
+    w.ctx.svc.onChange((topics) => topics.includes("working") && looked(stalled()));
+    await crew(w).respond(id, "auto");
+    await vi.waitFor(() => expect(runner).toHaveBeenCalledOnce());
+    expect(looked).toHaveBeenLastCalledWith(false);
+    answer();
+    await vi.waitFor(() => expect(card(w, id)?.crew?.passed).toBe("Which page matters most."));
+    expect(looked).toHaveBeenLastCalledWith(true);
+    // A draft is for the person to look at: it is still theirs to answer.
+    await crew(w).respond(id, "draft");
+    await vi.waitFor(() => expect(runner).toHaveBeenCalledTimes(2));
+    expect(card(w, id)?.crew?.drafting).toBe(true);
+    expect(stalled()).toBe(true);
+    answer();
+  });
+
   it("sees what became of its questions", async () => {
     const w = fakeClis();
     viby(w);

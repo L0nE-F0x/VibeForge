@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import type { Deleted, NoteTarget, RunView } from "../shared/api.js";
+import type { Deleted, LiveSession, NoteTarget, RunView } from "../shared/api.js";
 import type { AttentionMark } from "./attention.js";
 import { call, errorText } from "./api.js";
 import { t as translate, useT } from "./i18n/index.js";
@@ -232,7 +232,7 @@ export function homeReviewRoute(run: Pick<RunView, "id" | "origin" | "taskId" | 
 }
 
 /** Where a terminal that wants you is: its chat, its task, its pane in Code, or its run. */
-export function routeForMark(mark: AttentionMark, stillLive: boolean): Route {
+export function routeForMark(mark: AttentionMark | (LiveSession & Pick<AttentionMark, "attention">), stillLive: boolean): Route {
   if (mark.origin === "agent-chat" && mark.agentId && mark.chatId) return { view: "agents", agentId: mark.agentId, tab: "chats", chatId: mark.chatId };
   if (mark.origin === "chat" && mark.chatId) return { view: "chat", chatId: mark.chatId };
   if (mark.origin === "task" && mark.taskId) {
