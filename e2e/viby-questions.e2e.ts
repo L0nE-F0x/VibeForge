@@ -144,6 +144,8 @@ test("an answer that Viby plans is on the card with its question before Go, and 
   await app.type(" Keep a copy.");
   expect(await app.text(card)).toContain(question);
   expect(given(app, "codex")).toHaveLength(1);
+  // On a slow machine Codex can still be ending its turn here, and would be given the answer in the middle of it.
+  await quiet(app);
   await app.click({ name: "Go", role: "button", within: card });
   await app.waitFor(() => given(app, "codex").length === 2, { what: "Codex to be given the answer", timeoutMs: 20_000 });
   expect(given(app, "codex")[1]).toEqual({ how: "idle", text: answer("the person", id, question, "Yes, drop it. Keep a copy.") });
