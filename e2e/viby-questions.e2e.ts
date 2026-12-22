@@ -25,6 +25,8 @@ const given = (app: App, name: string) => calls(app, name, "message").map(({ tex
 const asked = (app: App, name: string) => calls(app, name, "run").map(({ output }) => /^Viby has your question \((m\w{6})\)/.exec(String(output))?.[1]);
 const answer = (from: string, id: string | undefined, question: string, words: string) => `[Answer from ${from} to your message ${id}, sent through VibeForge]\nYou asked: "${question}"\n${words}`;
 
+/** How many questions wait for the person, as Viby's button in the rail counts them. */
+const waiting = (app: App) => app.text('nav.rail button[aria-label="Viby"] .rail-badge');
 /** What is on each question's card, from the top. */
 const cards = (app: App) => app.eval<string[]>(`[...document.querySelectorAll(".orch-crew")].map((card) => card.innerText)`);
 const OPEN_CARD = ".orch-crew:has(input)";
@@ -118,6 +120,37 @@ test("a question outlives a restart, and its CLI has the answer once its session
   expect(app.pageErrors).toEqual([]);
 });
 
+test("an answer that Viby plans is on the card with its question before Go, and goes out as the person leaves it", async () => {
+  const question = "May I drop the old orders table?";
+  const app = await launchApp({
+    settings,
+    standins: {
+      claude: { plans: [plan("Have Codex build", "Codex is on it.", start("codex", "Build the search page."))] },
+      codex: { live: { look: "codex", replies: [{ match: "^Build the search page", run: [ask(question)] }] } },
+    },
+  });
+  await tellViby(app, "Have Codex build the search page");
+  await app.waitFor(() => asked(app, "codex").length === 1, { what: "Codex to ask", timeoutMs: 20_000 });
+  const [id] = asked(app, "codex");
+  app.standin("claude").plan(plan("Tell Codex", "I'll tell it.", { kind: "talk", action: "answer", target: id, prompt: "Yes, drop it." }));
+  await app.call("settings.save", { orchestrator: { engine: "claude", mode: "plan" } });
+  await app.call("orchestrator.ask", "Tell Codex that it may");
+
+  const card = ".viby-confirm";
+  await app.waitFor(async () => /Question\s+May I drop the old orders table\?\s+Answer\s+Yes, drop it\./.test(await app.text(card)), { what: "the question and the answer above Go" });
+  await app.click({ name: "Edit", role: "button", within: card });
+  await app.click({ name: "Answer", role: "textbox", within: card });
+  await app.key("End");
+  await app.type(" Keep a copy.");
+  expect(await app.text(card)).toContain(question);
+  expect(given(app, "codex")).toHaveLength(1);
+  await app.click({ name: "Go", role: "button", within: card });
+  await app.waitFor(() => given(app, "codex").length === 2, { what: "Codex to be given the answer", timeoutMs: 20_000 });
+  expect(given(app, "codex")[1]).toEqual({ how: "idle", text: answer("the person", id, question, "Yes, drop it. Keep a copy.") });
+  expect(await cards(app)).toEqual([expect.stringContaining("Your reply · Yes, drop it. Keep a copy.")]);
+  expect(app.pageErrors).toEqual([]);
+});
+
 test("Viby answers by itself what it finds in the project, and leaves the rest to the person", async () => {
   const [port, design] = ["Which port does the API use?", "Which of the two designs do we keep?"];
   const theirs = "Which design you like better.";
@@ -149,7 +182,16 @@ test("Viby answers by itself what it finds in the project, and leaves the rest t
   // Codex's screen alone says which port it is, and Viby has looked there.
   expect(told().map((text) => text.includes("npm run api -- --port 4000"))).toEqual([false, false, true, false]);
   await app.waitFor(() => asked(app, "agy").length === 2, { what: "the second question's command to stop waiting" });
-  await reply(app, "The dark one.");
+  // It waits for the person, also while Viby writes them a draft.
+  expect(await waiting(app)).toBe("1");
+  app.standin("claude").plan({ ...plan("Which of the two designs", "The dark one."), gate: "draft" });
+  await app.click({ name: "Draft with Viby", role: "button", within: OPEN_CARD });
+  await app.waitForGate("draft");
+  expect(await app.text(OPEN_CARD)).toContain("Drafting…");
+  expect(await waiting(app)).toBe("1");
+  app.openGate("draft");
+  await app.waitFor(`document.querySelector(${JSON.stringify(`${OPEN_CARD} input`)})?.value === "The dark one."`, { what: "the draft to be in the box" });
+  await app.click({ name: "Send", role: "button", within: OPEN_CARD });
   await app.waitFor(() => given(app, "agy").length === 3, { what: "Antigravity CLI to be given the person's answer", timeoutMs: 20_000 });
   const [first, second] = asked(app, "agy");
   expect(given(app, "agy").map(({ text }) => text)).toEqual([

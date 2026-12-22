@@ -1,7 +1,8 @@
 // Scenario: a CLI asks Viby something while you are away, and you answer on the phone. The phone's page
 // is drawn again at every poll: the words you type and the box's focus, and with it the keyboard, outlast
 // that. With the keyboard up the box and its Send stay in sight. The reply reaches the command that still
-// waits for it, and a question you dismiss is closed there too.
+// waits for it, and a question you dismiss is closed there too. When you have Viby answer, the question
+// and the answer are on the card before Go, and the answer goes out as you leave it there.
 
 import fs from "node:fs";
 import net from "node:net";
@@ -21,8 +22,11 @@ const freePort = () =>
   });
 
 const BOX = ".orch-note textarea";
+/** The card of a plan that waits for Go: the question a step answers, and the box with the answer. */
+const ASKED = ".orch-plan.state-waiting .orch-asked";
+const ANSWER = ".orch-plan.state-waiting textarea";
 
-test("a CLI's question to Viby is answered from the phone, and another one dismissed", { timeout: 120_000 }, async () => {
+test("a CLI's questions to Viby are answered from the phone, by you and by a plan with Go, or dismissed", { timeout: 120_000 }, async () => {
   const port = await freePort();
   const cli = (id: string, label: string, script: string) => ({ id, label, bin: "/bin/bash", args: ["-c", script, id], promptArgs: ["{prompt}"] });
   const start = (engine: string, prompt: string) => ({ kind: "start", engine, workspace: "Atlas", prompt, inPlace: true });
@@ -31,7 +35,7 @@ test("a CLI's question to Viby is answered from the phone, and another one dismi
     settings: { companion: { enabled: true, port }, orchestrator: { engine: "claude", mode: "never" } },
     engines: [
       { id: "claude", label: "Claude Code", bin: "claude", args: [] },
-      cli("tester", "Test Runner", 'vibeforge viby ask "Which view needs a test?" > "$HOME/first"; vibeforge viby ask "Which screen size?" > "$HOME/second" 2>&1'),
+      cli("tester", "Test Runner", 'vibeforge viby ask "Which view needs a test?" > "$HOME/first"; vibeforge viby ask "Which screen size?" > "$HOME/second" 2>&1; vibeforge viby ask "May I drop the old layout?" > "$HOME/third"'),
       cli("writer", "Writer", 'vibeforge viby status "The docs build."; read -r'),
     ],
     standins: { claude: { plans: [
@@ -60,6 +64,12 @@ test("a CLI's question to Viby is answered from the phone, and another one dismi
     await send("Emulation.setDeviceMetricsOverride", { width: 360, height, deviceScaleFactor: 1, mobile: true });
     await shows(`document.querySelector("#app").offsetHeight === ${height}`, `the page to be ${height} pixels high`);
   };
+  /** With the keyboard up: all of these are in sight above it, and Viby's own box has made way. */
+  const inSight = (selectors: string[], what: string) =>
+    shows(
+      `(() => { const { top, bottom } = document.querySelector(".orch-turns").getBoundingClientRect(); return ${JSON.stringify(selectors)}.every((selector) => { const box = document.querySelector(selector).getBoundingClientRect(); return box.top >= top && box.bottom <= bottom; }) && !document.querySelector(".orch-composer").offsetHeight; })()`,
+      `${what} to be in sight above the keyboard`,
+    );
   const says = (text: string) => shows(`document.querySelector(".orch-turns")?.innerText.includes(${JSON.stringify(text)})`, `the phone to say "${text}"`);
   /** Scrolls to the first element that matches and touches its middle, once nothing covers that. */
   const tap = async (selector: string) => {
@@ -95,10 +105,7 @@ test("a CLI's question to Viby is answered from the phone, and another one dismi
 
   // The keyboard comes up, as Chrome on Android shows it: the page gets shorter.
   await size(380);
-  await shows(
-    `(() => { const { top, bottom } = document.querySelector(".orch-turns").getBoundingClientRect(); const inSight = (node) => { const box = node.getBoundingClientRect(); return box.top >= top && box.bottom <= bottom; }; return inSight(window.box) && inSight(document.querySelector('[data-act="answer"]')) && !document.querySelector(".orch-composer").offsetHeight; })()`,
-    "the box and its Send to be in sight above the keyboard",
-  );
+  await inSight([BOX, '[data-act="answer"]'], "the box and its Send");
   await send("Input.insertText", { text: " And the filters." });
   await tap('[data-act="answer"]');
   await says("Your reply · The search panel. And the filters.");
@@ -110,6 +117,24 @@ test("a CLI's question to Viby is answered from the phone, and another one dismi
   await tap('[data-act="dismiss"]');
   await says("Closed without a reply");
   await app.waitFor(() => wrote("second").includes("The person closed the question without an answer."), { what: "the CLI to hear that nobody answers" });
+
+  // You have Viby answer the last one, with Ask for everything on. It goes out in your name.
+  await says("May I drop the old layout?");
+  const { turns } = await app.call<{ turns: Array<{ note?: { question?: string; crew?: { pending: boolean } } }> }>("orchestrator.get");
+  const target = turns.find(({ note }) => note?.crew?.pending)?.note?.question;
+  app.standin("claude").plan({ match: "Tell Test Runner", structured: { say: "I'll tell it.", steps: [{ kind: "talk", action: "answer", target, prompt: "Yes, drop it." }] } });
+  await app.call("settings.save", { orchestrator: { engine: "claude", mode: "plan" } });
+  await app.call("orchestrator.ask", "Tell Test Runner that it may");
+  await shows(`document.querySelector(${JSON.stringify(ASKED)})?.innerText === "May I drop the old layout?" && document.querySelector(${JSON.stringify(ANSWER)})?.value === "Yes, drop it."`, "the question and the answer to be on the card with Go");
+  await tap(ANSWER);
+  await size(380);
+  await inSight([ASKED, ANSWER], "the question and the answer");
+  await phone(`document.activeElement.setSelectionRange(99, 99)`);
+  await send("Input.insertText", { text: " Keep a copy." });
+  expect(wrote("third")).toBe("");
+  await tap('[data-act="go"]');
+  await says("Your reply · Yes, drop it. Keep a copy.");
+  await app.waitFor(() => wrote("third") === "Reply from the person in Viby\nYes, drop it. Keep a copy.\n", { what: "the CLI to have the answer" });
   await shows(`!document.querySelector(${JSON.stringify(BOX)}) && !document.querySelector('[data-tab="maestro"] .tab-badge')?.textContent`, "nothing to wait on the phone any more");
   expect(await app.main(`globalThis.__phoneErrors`)).toEqual([]);
   expect(app.pageErrors).toEqual([]);

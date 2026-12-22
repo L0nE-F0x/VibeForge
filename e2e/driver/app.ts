@@ -496,10 +496,15 @@ export class App {
     };
   }
 
-  /** A stand-in CLI: what it was started with, and its gates. */
+  /** A stand-in CLI: what it was started with, and what it plans. */
   standin(name: string) {
     const folder = this.paths.standins;
     return {
+      /** Its plans from now on, for one that names something only the running app knows. */
+      plan: (...plans: Plan[]): void => {
+        const file = path.join(folder, `${name}.json`);
+        fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, "utf8")), plans }, null, 2));
+      },
       calls: (): Array<{ argv: string[]; cwd: string; mode: string; [key: string]: unknown }> => {
         const file = path.join(folder, `${name}.calls.jsonl`);
         if (!fs.existsSync(file)) return [];
