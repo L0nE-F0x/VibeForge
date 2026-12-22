@@ -243,7 +243,7 @@ export const en = {
   "whichOne.tasks": "Review the latest task result and choose files to apply",
   "whichOne.routines": "Schedule an agent’s work, check its last run or pause it",
   "whichOne.agents": "Define a teammate with a brief, memory, skills and allowed folders, then click Open in Code",
-  "whichOne.maestro": "Say or type what to start, make or change, and have it done",
+  "whichOne.maestro": "Say or type what to start, make, change or keep watch over, and have it done",
   "whichOne.remind": "Be told when a deadline is close, or at a time you pick",
   "whichOne.call": "Talk it through out loud, hands-free: **Ask**, then **Call Viby** (`Ctrl`+`Shift`+`L`)",
   "whichOne.together": "One CLI asking another, or handing an agent a task: vibeforge tell, vibeforge task",

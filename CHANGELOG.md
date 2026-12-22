@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+## [4.4.0] - 2026-12-22
+
+Leave your CLIs working and go to bed: Viby can keep watch over them until a time you choose. Questions stay open until they are answered, and every pane says who waits for whom.
+
 ### Added
 
 - **Viby can keep watch while you're away.** Choose **Keep watch** in Viby, say what should get done, tick the CLIs and pick a time. Viby is woken when one of them finishes, asks something, gets stuck or waits for another, and helps it on with a message or an answer. Merging, pushing, throwing work away, approval prompts and starting more CLIs wait for you, unless you allow them when you start the watch. The strip in Viby shows what waits for you, **Stop** ends the watch at once, and you get a short report at the end. It goes on after a restart.
@@ -2241,7 +2245,8 @@ curl -fsSL https://vibe-forge.net/install | bash
 
 The installer now installs the newest release rather than the latest commit.
 
-[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v4.3.0...HEAD
+[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v4.4.0...HEAD
+[4.4.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.4.0
 [4.3.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.3.0
 [4.2.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.2.0
 [4.1.2]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.1.2

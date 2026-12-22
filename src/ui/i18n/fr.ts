@@ -238,7 +238,7 @@ export const fr: Catalog = {
   "whichOne.tasks": "Relire le dernier résultat d’une tâche et choisir les fichiers à appliquer",
   "whichOne.routines": "Planifier le travail d’un agent, vérifier la dernière exécution ou le mettre en pause",
   "whichOne.agents": "Définir un coéquipier avec consignes, mémoire, skills et dossiers autorisés, puis cliquer sur Ouvrir dans Code",
-  "whichOne.maestro": "Dites ou tapez quoi lancer, créer ou changer, et laissez-le faire",
+  "whichOne.maestro": "Dites ou tapez quoi lancer, créer, changer ou surveiller, et laissez-le faire",
   "whichOne.remind": "Être prévenu quand une échéance approche ou à l’heure de votre choix",
   "whichOne.call": "En parler à voix haute, les mains libres : **Demander**, puis **Appeler Viby** (`Ctrl`+`Shift`+`L`)",
   "whichOne.together": "Une CLI qui en interroge une autre ou confie une tâche à un agent : vibeforge tell, vibeforge task",

@@ -238,7 +238,7 @@ export const ja: Catalog = {
   "whichOne.tasks": "タスクの最新の結果を確認し、適用するファイルを選ぶ",
   "whichOne.routines": "エージェントの作業を予約し、前回の実行を確認するか一時停止する",
   "whichOne.agents": "指示、メモリ、スキル、許可フォルダを設定して「Code で開く」をクリック",
-  "whichOne.maestro": "何を始める・作る・変えるかを話すか入力して、やってもらう",
+  "whichOne.maestro": "何を始める・作る・変える・見守るかを話すか入力して、やってもらう",
   "whichOne.remind": "締め切りが近づいたとき、または決めた時刻に知らせてもらう",
   "whichOne.call": "声で話しながら、手を使わずに進める：**頼む** から **Viby に電話する**（`Ctrl`+`Shift`+`L`）",
   "whichOne.together": "CLI が別の CLI に聞く、またはエージェントにタスクを渡す：vibeforge tell、vibeforge task",

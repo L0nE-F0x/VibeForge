@@ -1,6 +1,6 @@
 # Status
 
-**4.3.0**, 2026-12-22. What shipped is in [CHANGELOG.md](../CHANGELOG.md), what's next in [todo.md](todo.md), and the engineering log up to 2.13.0 in [archive/status-log.md](archive/status-log.md).
+**4.4.0**, 2026-12-22. What shipped is in [CHANGELOG.md](../CHANGELOG.md), what's next in [todo.md](todo.md), and the engineering log up to 2.13.0 in [archive/status-log.md](archive/status-log.md).
 
 Every change runs `npm test` (2,700+ tests, including the real PTY host driven with `/bin/bash` and two real Syncthings syncing with each other) on Node 22, 24 and 26, the typecheck (the TypeScript, and the terminal host, `vibeforge tell` and the phone page through JSDoc), lint, an audit of what ships, the coverage floors (85% on `src/core` and `src/shared`, and one per file), `scripts/smoke.mjs` on the built app, and the end-to-end scenarios in `e2e/` (`npm run e2e`: the built app on a scratch profile with stand-in CLIs, including a swarm in ZERG MODE, clicking a visible control by name or by nearby text, reviewing a local computer sequence and using a filter that appears after a click, tiling four workspaces or four terminals in Code, muting a workspace across restarts, Viby's Codex model and effort picker, typing and "go", a reminder set by asking that shows over another view, waits through a restart and is snoozed, finished and deleted with Undo, a reaction that the next request tells the planner about, a task read, answered and applied on its own page, a reply held back while its CLI shows a permission menu, a task's copy discarded and brought back with Undo, a CLI cut off by a quit and continued in its pane, a run's files put back and the Undo, lines an agent proposed for its memory, the review screen's partial Apply, and lists that can't be read). CI runs all of them on each pull request and on `main` (the two-Syncthing test once, on Node 26), the smoke test and the scenarios under `xvfb-run`, keeps the reports and, when something fails, a screenshot, the page and the logs, and retries a test listed in `tests/flaky.json` once while still reporting it; it also packs the ready-made build, installs it into a scratch home and runs the smoke test from there. A nightly run on `main` and on each push to a `release/` branch repeats the tests on arm64 and on Ubuntu 24.04 with the newest Node patches, packs both archives, and tries `npm update`; a weekly run lists the tests that failed or needed a re-run in an issue; the Release workflow publishes a tag only once those checks passed on its commit on `main` (since 2.16.0 in two jobs: a build with a read-only token, then a publish that attests the build), and has published every tag from 1.3.0 on, except v3.3.0, whose pack step failed on arm64 and whose changes shipped in 3.3.1. Features are then driven in the built app over CDP with a scratch profile.
 
@@ -8,14 +8,21 @@ Every change runs `npm test` (2,700+ tests, including the real PTY host driven w
 
 **CLI coordination in 3.35.0.** A real terminal and control socket in the isolated build ran `vibeforge viby status` and two `ask` commands during one run. A stand-in planner drafted an answer, the desktop edited and sent it, then Viby answered the follow-up automatically. The service tests cover an existing CLI receiving a queued message, concurrent callers, cancellation, approval modes, offline restrictions, stale drafts, limits and the phone view. Both tours and the full question and reply scenario passed in all seven languages. The website card fit widths of 320, 390 and 1440 pixels. [Status timings](viby-performance.md#cli-progress-reports-on-omarchy-2026-12-16) include launcher startup and the authenticated socket round trip. Local mock endpoints exercised the installed Claude Code and Codex argument restrictions with scratch profiles. The Codex check found that global instructions survive its config switch, so those profiles use manual replies. No signed-in model or live phone participated.
 
-## Asking Viby for a watch, and for messages (unreleased)
+## Guidance and pictures in 4.4.0
+
+- **Checks on the release itself:** all 5,008 unit tests with the coverage floors, the smoke test and the 85 end-to-end scenarios.
+- **Tour:** all 24 steps fit and point at the right place in English, German, French, Spanish, Portuguese and Japanese, in the built app.
+- **Website:** nine of the ten full-window pictures and the question card were taken again from the built app, with example projects and stand-in CLIs. **Browser** looks the same as in 4.2.0, so its picture stayed. The new card and the tour fit at 390 and 1440 px.
+- **Not checked yet:** a physical phone.
+
+## Asking Viby for a watch, and for messages in 4.4.0
 
 - **Features:** Viby starts, changes and stops a watch when you ask, writes to several CLIs at once, and changes or takes back a message that still waits. [viby-orchestration.md](viby-orchestration.md) has the design (part 6).
 - **Checks:** all 5,008 unit tests with the coverage floors, the smoke test and the 85 end-to-end scenarios, one of them new. One review found eight faults, among them two ways for a watch to get more leave without your Go. All are fixed, with tests.
 - **Tried with the real CLIs:** Claude Code 2.1.355 as Viby's planner took nine everyday sentences (tell both, change one, take one back, start, extend, allow pushing, leave one out, ask, stop) and picked the right step each time, in 2 to 4 seconds. Allowing pushes waited for **Go**.
 - **Only tested with stand-ins:** messages that arrive after an edit in a real CLI, asking from the phone or in a call, and Codex or a local model as the planner.
 
-## Viby on watch (unreleased)
+## Viby on watch in 4.4.0
 
 - **Feature:** **Keep watch** in Viby. A watch looks after the CLIs you pick until a time you choose, holds back what you gave no leave for, and ends with a report. [viby-orchestration.md](viby-orchestration.md) has the design (part 5).
 - **Checks:** all 4,990 unit tests with the coverage floors, the smoke test and the 84 end-to-end scenarios. One safety review found nine faults, such as an answer that went to another project, or a yes to a command that deletes. All are fixed, each with its own test.
@@ -23,7 +30,7 @@ Every change runs `npm test` (2,700+ tests, including the real PTY host driven w
 - **Only tested with stand-ins:** a whole night with a restart, stuck CLIs, circles, plan limits, approval prompts answered with your leave, merging, discarding and starting CLIs, the phone page, and Codex or a local model as the one that thinks.
 - **Known limit:** what Viby may not tell a CLI goes by words. It leans towards you, so now and then a harmless message waits for your OK. Every CLI is also told that Viby approves nothing.
 
-## Open questions, and who waits on whom (unreleased)
+## Open questions, and who waits on whom in 4.4.0
 
 - **Features:** a question to Viby stays open until you or Viby answers it, and the answer reaches the CLI as a message. Panes, Viby, Home, the phone page and `vibeforge who` say what each CLI is doing and who waits for whom. [viby-orchestration.md](viby-orchestration.md) has the design (parts 3 and 4).
 - **Tried with the real CLIs,** one short session each in a scratch profile: Claude Code 2.1.355 and Codex 0.178.0 asked Viby something, went on when the command stopped waiting, got the answer in the middle of their turn and used it. A second question was still open after VibeForge had been closed, and its answer went in once the session was continued. Claude Code itself planned for Viby. Claude Code then asked a busy Codex something: both panes said so, and the answer came back.
