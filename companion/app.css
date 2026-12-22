@@ -1075,7 +1075,7 @@ html.keyboard textarea { min-height: 44px; max-height: 6.5em; }
 
 .status-pill { flex: none; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 640; background: var(--card-2); color: var(--muted); white-space: nowrap; }
 .status-pill.offline { color: var(--amber); background: color-mix(in srgb, var(--amber) 14%, transparent); }
-.status-pill.transcribing, .status-distilling { color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.status-pill.transcribing, .status-pill.distilling { color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
 .status-pill.sent { color: var(--green); background: color-mix(in srgb, var(--green) 14%, transparent); }
 .status-pill.error { color: var(--bad); background: color-mix(in srgb, var(--bad) 14%, transparent); }
 

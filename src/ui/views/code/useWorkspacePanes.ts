@@ -514,7 +514,10 @@ export function useWorkspacePanes({
     const layout = layoutsRef.current[workspace.id];
     if (opts.replacePaneId && layout) {
       const existing = panesOf(layout).find((item) => item.id === opts.replacePaneId);
-      if (existing) {
+      // Only a shell nothing was typed in gives up its place; one in use since keeps running beside it.
+      const state = existing ? runtimeRef.current[existing.id] : undefined;
+      if (existing && (state?.state !== "live" || state.fresh)) {
+        endReplaced(existing.id, ptyId);
         updateLayout(workspace.id, replacePane(layout, existing.id, { ...existing, launch }));
         patchRuntime(existing.id, { ptyId, runId, state: "live", exitText: null, fresh: false });
         if (opts.focus ?? true) setFocus((prev) => ({ ...prev, [workspace.id]: existing.id }));
@@ -576,9 +579,18 @@ export function useWorkspacePanes({
     setZoomed((prev) => (prev[workspace.id] === pane.id ? { ...prev, [workspace.id]: null } : prev));
   }
 
+  /** End the terminal a pane shows, when something else is about to take its place there: it would run on with no pane. */
+  function endReplaced(paneId: string, next: string | null = null) {
+    const state = runtimeRef.current[paneId];
+    if (state?.state !== "live" || !state.ptyId || state.ptyId === next) return;
+    if (Object.entries(runtimeRef.current).some(([id, other]) => id !== paneId && other.ptyId === state.ptyId && other.state === "live")) return;
+    void call("pty.kill", state.ptyId).catch(() => undefined);
+  }
+
   function launchHere(workspace: Workspace, pane: PaneNode, launch: PaneLaunch, opts: { continueSession?: boolean } = {}) {
     const layout = layoutsRef.current[workspace.id];
     if (!layout) return;
+    endReplaced(pane.id);
     const next: PaneNode = { ...pane, launch };
     updateLayout(workspace.id, replacePane(layout, pane.id, next));
     void startPane(workspace, next, { ...opts, fresh: true });

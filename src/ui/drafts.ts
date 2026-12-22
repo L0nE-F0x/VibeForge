@@ -6,6 +6,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 const PREFIX = "vf.draft.";
 const memory = new Map<string, unknown>();
+/** What is on screen now and holds a draft, told when seedDraft puts something in it from elsewhere. */
+const watching = new Map<string, Set<(value: unknown) => void>>();
 
 function same(a: unknown, b: unknown): boolean {
   return a === b || JSON.stringify(a) === JSON.stringify(b);
@@ -33,9 +35,16 @@ function keepDraft(key: string, value: unknown): void {
   }
 }
 
-/** Keep `value` as the draft under `key`: a form or message box opened next starts from it. */
+/** Keep `value` as the draft under `key`: a form or message box starts from it, and one already open shows it. */
 export function seedDraft<T>(key: string, value: T): void {
   keepDraft(key, value);
+  for (const show of watching.get(key) ?? []) show(value);
+}
+
+/** Add `text` to the message draft under `key`, after a blank line when something is already written there. */
+export function addToDraft(key: string, text: string): void {
+  const held = readDraft<string>(key) ?? "";
+  seedDraft(key, held.trim() ? `${held.trimEnd()}\n\n${text}` : text);
 }
 
 export function forgetDraft(key: string): void {
@@ -56,6 +65,17 @@ export function forgetDraft(key: string): void {
 export function useDraftState<T>(key: string | null, base: T): [T, (next: T | ((prev: T) => T)) => void, () => void] {
   const [value, setValue] = useState<T>(() => (key ? (readDraft<T>(key) ?? base) : base));
   const seen = useRef({ key, base });
+
+  useEffect(() => {
+    if (!key) return;
+    const show = (next: unknown) => setValue(next as T);
+    const watchers = watching.get(key) ?? new Set();
+    watching.set(key, watchers.add(show));
+    return () => {
+      watchers.delete(show);
+      if (!watchers.size && watching.get(key) === watchers) watching.delete(key);
+    };
+  }, [key]);
 
   useEffect(() => {
     const was = seen.current;

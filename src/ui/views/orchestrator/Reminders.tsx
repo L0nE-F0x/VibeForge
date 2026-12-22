@@ -2,7 +2,7 @@ import { BellPlus, BellRing, Check, Pencil, Trash2 } from "lucide-react";
 import { useState } from "react";
 import type { VibyReminder } from "../../../shared/api.js";
 import { localStamp, spanInWords } from "../../../shared/reminders.js";
-import { fireTime } from "../../../shared/text.js";
+import { capitalized, fireTime } from "../../../shared/text.js";
 import { call, useOrchestrator, useWorkspaces } from "../../api.js";
 import { tipProps } from "../../components/Tooltip.js";
 import { Button, Input, Popover } from "../../components/ui.js";
@@ -84,7 +84,7 @@ function ReminderRow({ reminder, onEdit }: { reminder: VibyReminder; onEdit: () 
   return (
     <div className={`viby-thread-row reminder-row${reminder.alert ? " active" : ""}`}>
       <span className="vstack grow" style={{ gap: 2, minWidth: 0 }}>
-        <span className="reminder-row-text">{reminder.text}</span>
+        <span className="reminder-row-text">{capitalized(reminder.text, t.language)}</span>
         <span className="faint small">
           {[
             fireTime(reminder.due, t.language),

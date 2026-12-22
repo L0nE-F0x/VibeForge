@@ -600,7 +600,7 @@ export function CodeView({ active, route }: { active: boolean; route: Extract<Ro
                                     .map((engine) => {
                                       const isAgy = launchKind(engine) === "agy";
                                       return (
-                                        <span key={engine.id} className="hstack" style={{ gap: 4 }}>
+                                        <span key={engine.id} className="hstack wrap" style={{ gap: 4, justifyContent: "center" }}>
                                           <Button
                                             icon={Play}
                                             tip={agents.length > 0 ? `${t("code.startEngine", { engine: engine.label })} · ${t("code.rightClickAgent")}` : t("code.startEngine", { engine: engine.label })}

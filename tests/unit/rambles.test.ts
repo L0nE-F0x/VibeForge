@@ -641,3 +641,33 @@ describe("companion/js/rambles-db.js helpers and memory fallback", () => {
     expect(await db.listRambles()).toEqual([]);
   });
 });
+
+describe("the phone's list of CLIs", () => {
+  it("doesn't wait for one that hangs over its models, asks it once, and has them the next time", async () => {
+    const { service } = makeService((bin) => (bin === "claude" || bin === "agy" ? `/usr/bin/${bin}` : null));
+    service.saveEngines([row("claude", "claude", "Claude Code"), row("agy", "agy", "Antigravity CLI")]);
+    let asked = 0;
+    let answer: (text: string) => void = () => undefined;
+    service.orchestrator.runner = () => {
+      asked++;
+      return new Promise((resolve) => {
+        answer = (stdout) => resolve({ code: 0, stdout, stderr: "", timedOut: false } as never);
+      });
+    };
+    vi.useFakeTimers();
+    try {
+      const both = Promise.all([service.rambleMeta(true), service.rambleMeta(true)]);
+      await vi.advanceTimersByTimeAsync(4_100);
+      const [meta] = await both;
+      expect(meta.engines.find((item) => item.id === "claude")?.models.length).toBeGreaterThan(0);
+      expect(meta.engines.find((item) => item.id === "agy")).toMatchObject({ available: true, models: [] });
+      expect(asked).toBe(1);
+      answer("gemini-4-neon-high\tGemini 4 Neon (High)\n");
+      await vi.advanceTimersByTimeAsync(0);
+      expect((await service.rambleMeta(true)).engines.find((item) => item.id === "agy")?.models).toHaveLength(1);
+      expect(asked).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

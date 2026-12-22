@@ -1,6 +1,8 @@
 /* ------------------------------------------------------------------ updates */
 
 .update-notes {
+  /* The sheet scrolls when much is in it; without this the newest notes gave up all their height to the rest. */
+  flex: none;
   margin: 0;
   max-height: 220px;
   overflow: auto;

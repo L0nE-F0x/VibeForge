@@ -656,6 +656,33 @@
   min-width: 0;
 }
 
+/* A narrow pane (a 2×2 grid): what the name's tip also says goes first, so nothing is cut to "She…". */
+.pane-head {
+  container: pane-head / inline-size;
+}
+
+.pane-head .chip.truncate {
+  min-width: 0;
+  flex-shrink: 3;
+}
+
+@container pane-head (max-width: 520px) {
+  .pane-head .pane-name,
+  .pane-head .pane-run-link.is-recording .truncate {
+    display: none;
+  }
+
+  .pane-head .pane-run-link.is-recording {
+    flex: none;
+  }
+}
+
+@container pane-head (max-width: 320px) {
+  .pane-head .pane-sub {
+    display: none;
+  }
+}
+
 /* Quiet until wanted: the focused pane shows its two buttons, the others on hover. */
 .pane-head .pane-actions {
   flex: none;

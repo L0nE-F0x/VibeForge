@@ -4,7 +4,7 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { cleanModel, effortLevels, startEfforts } from "../../shared/launch-options.js";
+import { cleanModel, effortLevels, startEfforts, type PlannerModel } from "../../shared/launch-options.js";
 import { LOCAL_ENGINE_ID, vibyLocalModel } from "../../shared/local.js";
 import {
   companyForEngine,
@@ -37,6 +37,9 @@ import type { Deleted } from "./types.js";
 
 /** One distillation CLI turn gets up to 2 minutes before timing out. */
 const DISTILL_TIMEOUT_MS = 120_000;
+
+/** How long the phone's choice of CLIs waits for one CLI to list its models. The phone gives up on the whole answer after 12 s. */
+const MODELS_WAIT_MS = 4_000;
 
 interface ProcessedSource {
   sourceId: string;
@@ -84,6 +87,8 @@ export class RambleDesk {
   localRunner: LocalBrainRunner = runLocalBrain;
   private schemaWritten = false;
   private readonly inFlight = new Map<string, Promise<{ items: RambleItem[]; duplicate?: boolean }>>();
+  /** Engines being asked for their models right now (see modelsSoon). */
+  private readonly askedModels = new Map<string, Promise<PlannerModel[]>>();
 
   constructor(
     private readonly core: ServiceCore,
@@ -153,44 +158,49 @@ export class RambleDesk {
       .map((item) => ({ title: item.title, targetName: item.targetName, targetKind: item.targetKind }));
   }
 
+  /** An engine's models if it lists them within {@link MODELS_WAIT_MS}, else none. One that still hangs isn't asked again meanwhile. */
+  private modelsSoon(engineId: string): Promise<PlannerModel[]> {
+    let asked = this.askedModels.get(engineId);
+    if (!asked) {
+      asked = this.orchestrator
+        .modelChoices(engineId)
+        .catch(() => [])
+        .finally(() => this.askedModels.delete(engineId));
+      this.askedModels.set(engineId, asked);
+    }
+    let timer: NodeJS.Timeout | undefined;
+    const enough = new Promise<PlannerModel[]>((resolve) => {
+      timer = setTimeout(() => resolve([]), MODELS_WAIT_MS);
+    });
+    return Promise.race([asked, enough]).finally(() => clearTimeout(timer));
+  }
+
   async meta(canHear: boolean): Promise<RambleMeta> {
     const settings = this.core.store.readSettings();
     const listedEngines = this.core.listEngines();
     const plannerRows = plannerChoices(listedEngines, settings.orchestrator.engine);
-    const engines: RambleEngineOption[] = [];
-    for (const row of plannerRows) {
-      const kind = brainKind(row);
-      const known = kind ? KNOWN_MODELS[kind] : undefined;
-      let models = known ? known.map((id) => ({ id })) : [];
-      if (row.available && (kind === "codex" || !known)) {
-        try {
-          const discovered = await this.orchestrator.modelChoices(row.id);
+    // Asked side by side, and only for a moment each: a CLI that hangs over its list must not keep the
+    // phone from the rest. What it answers later is there the next time.
+    const engines: RambleEngineOption[] = await Promise.all(
+      plannerRows.map(async (row) => {
+        const kind = brainKind(row);
+        const known = kind ? KNOWN_MODELS[kind] : undefined;
+        let models = known ? known.map((id) => ({ id })) : [];
+        if (row.available && (kind === "codex" || !known)) {
+          const discovered = await this.modelsSoon(row.id);
           if (discovered.length) models = discovered;
-        } catch {
-          /* offline or slow CLI: leave defaults/known list */
         }
-      }
-      const efforts = [...(kind === "codex" ? startEfforts({ ...row, ...withModels(row, models) }, "") : effortLevels(row))];
-      engines.push({
-        id: row.id,
-        label: row.label,
-        company: companyForEngine(row),
-        available: row.available,
-        models,
-        efforts,
-      });
-    }
+        const efforts = [...(kind === "codex" ? startEfforts({ ...row, ...withModels(row, models) }, "") : effortLevels(row))];
+        return { id: row.id, label: row.label, company: companyForEngine(row), available: row.available, models, efforts };
+      }),
+    );
     if (settings.local.enabled) {
       const localBrain = this.core.localBrainConfig();
       const localModel = vibyLocalModel(settings.local);
       let models = localModel ? [{ id: localModel }] : [];
       if (localBrain) {
-        try {
-          const discovered = await this.orchestrator.modelChoices(LOCAL_ENGINE_ID);
-          if (discovered.length) models = discovered;
-        } catch {
-          /* keep configured model */
-        }
+        const discovered = await this.modelsSoon(LOCAL_ENGINE_ID);
+        if (discovered.length) models = discovered;
       }
       engines.push({
         id: LOCAL_ENGINE_ID,
