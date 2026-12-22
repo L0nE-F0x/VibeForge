@@ -2,6 +2,8 @@
 
 The plan for messages that reach a busy CLI in time, questions that don't expire, and Viby keeping watch while you're away. Started 2026-12-22 on 4.2.0.
 
+Parts 1 and 2 below shipped in 4.3.0. Parts 3 to 6 are still to be built, and this page describes them as planned.
+
 ## What goes wrong in 4.2.0
 
 - A message waits until the CLI it is for has finished its whole turn. With a turn of several hours, so does the question.

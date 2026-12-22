@@ -1,6 +1,21 @@
 # To do
 
-What's next. What shipped is in `CHANGELOG.md` (4.2.0, 2026-12-21, is the latest release), and what has been verified, and how, is in `status.md`.
+What's next. What shipped is in `CHANGELOG.md` (4.3.0, 2026-12-22, is the latest release), and what has been verified, and how, is in `status.md`.
+
+## Next: Viby and several CLIs at once
+
+The plan is in [viby-orchestration.md](viby-orchestration.md). Parts 1 and 2 shipped in 4.3.0.
+
+- [ ] Questions to Viby that stay open until they are answered. Today `vibeforge viby ask` gives up after 2 to 9 minutes.
+- [ ] Who waits on whom, in Viby's live state, `vibeforge who` and on the pane.
+- [ ] Viby on watch, and Viby's own controls for all of this.
+- [ ] Messages during a turn for Copilot CLI, OpenCode, Kimi Code and Grok Build, once tried.
+
+## Shipped in 4.3.0
+
+- [x] Messages between CLIs go in at the next step of a busy Claude Code, Codex or Antigravity CLI, checked before and after they are typed.
+- [x] An inbox for those messages that survives a restart, `vibeforge inbox`, and **Send** and **Withdraw** on the pane's title bar.
+- [x] Twelve small fixes found while filming 4.2.0.
 
 ## Shipped in 4.2.0
 
