@@ -97,22 +97,28 @@ export interface TalkAnswers {
     | {
         ok: true;
         you: string | null;
-        clis: Array<{ handle: string; label: string; folder: string; working: boolean; you: boolean }>;
+        /** `state`: what it is doing, in words. */
+        clis: Array<{ handle: string; label: string; folder: string; state: string; you: boolean }>;
+        /** Who waits for whose answer, a line each. */
+        waits: string[];
         agents: Array<{ name: string; handle: string; engine: string; goodAt: string; tier: string }>;
       }
     | TalkRefusal;
-  viby: { ok: true; reply?: string; by?: "viby" | "person" } | TalkRefusal;
+  /** `timedOut`: no answer yet; the question stays open under its `id`, and `note` says how the answer comes. */
+  viby: { ok: true; id?: string; reply?: string; by?: "viby" | "person"; timedOut?: boolean; note?: string } | TalkRefusal;
   tell:
     | {
         ok: true;
         to: string;
-        /** The message's own id. */
+        /** The message's own id; empty for a report to Viby, which has none. */
         id: string;
         /** "unconfirmed": it was typed in, and nothing shows that it arrived. It isn't typed again. */
         delivered: "sent" | "draft" | "queued" | "unconfirmed";
         /** The message it goes instead of. */
         instead?: string;
         reply?: string | null;
+        /** Who answered, when that isn't the CLI that was asked: Viby or the person. */
+        by?: "viby" | "person";
         fromScreen?: boolean;
         /** The CLI didn't answer the question itself: this is the last message of the turn that read it. */
         endOfTurn?: boolean;

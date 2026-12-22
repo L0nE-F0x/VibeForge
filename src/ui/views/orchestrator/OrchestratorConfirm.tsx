@@ -15,6 +15,7 @@ import {
 import { cleanModel, formatAgyOrchestratorSummary, launchKind, type PlannerModel, startEffort, startEfforts, takesModel } from "../../../shared/launch-options.js";
 import { AgyOrchestratorPicker } from "../../components/AgyOrchestratorPicker.js";
 import { copySetupChange, type CopySetupChange } from "../../../shared/copy-setup.js";
+import { isAnswerStep } from "../../../shared/orchestrator-actions.js";
 import {
   classifyStepRisk,
   keySequenceFor,
@@ -118,8 +119,9 @@ export function WaitingConfirm({ turn, callOn }: { turn: OrchestratorTurn; callO
  * are visible before Go. `withPrompt` false omits the editable prompt/key/window value already
  * shown inside `PromptBox` while keeping target and flag rows visible.
  */
-export function StepPreviewLines({ step, withPrompt = true }: { step: OrchestratorStep; withPrompt?: boolean }) {
+export function StepPreviewLines({ step, context = null, withPrompt = true }: { step: OrchestratorStep; context?: PlanContext | null; withPrompt?: boolean }) {
   const t = useT();
+  const shownText = useShownText();
   const rows: Array<{ key: string; label: string; value: string; mono: boolean }> = [];
 
   if (step.kind === "computer") {
@@ -183,6 +185,11 @@ export function StepPreviewLines({ step, withPrompt = true }: { step: Orchestrat
     }
   } else if (step.kind === "tell") {
     if (step.prompt.trim()) rows.push({ key: "tell", label: t("orch.prompt"), value: step.prompt, mono: false });
+  } else if (isAnswerStep(step)) {
+    // It goes out in the person's name: Go is pressed knowing what was asked and what is said to it.
+    const asked = context?.messages?.find((item) => item.id === step.target)?.text;
+    if (asked) rows.push({ key: "asked", label: t("orch.answerTo"), value: shownText(asked), mono: false });
+    if (withPrompt && step.prompt.trim()) rows.push({ key: "answer", label: t("orch.answer"), value: shownText(step.prompt), mono: false });
   } else if (step.kind === "web") {
     const isFetch = (step.action || "").trim().toLowerCase() === "fetch";
     const urlOrQuery = (isFetch ? step.target || step.prompt : step.prompt || step.target).trim();
@@ -281,6 +288,7 @@ export function PendingStepSummary({ step, context = null }: { step: Orchestrato
     (step.kind === "shell" && Boolean(step.prompt.trim())) ||
     (step.kind === "key" && Boolean(step.prompt.trim())) ||
     (step.kind === "tell" && Boolean(step.prompt.trim())) ||
+    isAnswerStep(step) ||
     (step.kind === "web" && Boolean((step.target || step.prompt).trim()));
   const caution = isCautionStep(step, context);
   const surfaceBadge = step.kind === "computer" ? SURFACE_BADGE[parseComputerSurface(step.options, step.target)] : null;
@@ -308,7 +316,7 @@ export function PendingStepSummary({ step, context = null }: { step: Orchestrato
       ) : null}
       {copySetup && <CopySetupLines change={copySetup} />}
       <SettingsDetailLines details={details} />
-      {hasPreview && <StepPreviewLines step={step} />}
+      {hasPreview && <StepPreviewLines step={step} context={context} />}
     </div>
   );
 }
@@ -569,6 +577,7 @@ export function EditableStepRow({
     computerEditable ||
     step.kind === "start" ||
     step.kind === "tell" ||
+    isAnswerStep(step) ||
     step.kind === "shell" ||
     step.kind === "verify" ||
     (step.kind === "memory" && step.action !== "clear") ||
@@ -594,10 +603,11 @@ export function EditableStepRow({
         {copySetup && <CopySetupLines change={copySetup} withCommand={false} />}
         <SettingsDetailLines details={step.details ?? []} />
         {step.kind === "computer" && <StepPreviewLines step={step} withPrompt={!computerEditable} />}
+        {isAnswerStep(step) && <StepPreviewLines step={step} context={context} withPrompt={false} />}
         {showPromptBox && (
           <PromptBox
             value={promptValue}
-            label={copySetup ? t("orch.copyCommand") : computerAction === "key" ? t("orch.key") : t("orch.prompt")}
+            label={copySetup ? t("orch.copyCommand") : computerAction === "key" ? t("orch.key") : isAnswerStep(step) ? t("orch.answer") : t("orch.prompt")}
             mono={promptMono}
             placeholder={copySetup ? t("orch.copyCommandUnchanged") : step.kind === "start" || step.kind === "shell" ? t("orch.promptEmpty") : undefined}
             onDone={(next) => {

@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { expect } from "vitest";
+import { expect, vi } from "vitest";
 import { inboxFile } from "../../../src/core/service/messages-inbox.js";
 import type { InboxCommand, TellInput, TellResult } from "../../../src/core/service/messages.js";
 import type { InboxMessage } from "../../../src/shared/inbox.js";
@@ -56,7 +56,7 @@ export async function finish(w: World, one: Opened): Promise<void> {
 }
 
 /** Nothing shows that the next message arrived there: its log can't be read, and once Enter was pressed its screen doesn't say either. */
-export function unseen(w: World, one: Opened): void {
+export function unseen(w: World, one: Pick<Opened, "pty">): void {
   const { host } = w.ctx;
   const [look, press] = [host.look!.bind(host), host.press!.bind(host)];
   let pressed = false;
@@ -78,6 +78,15 @@ export async function tell(w: World, from: Opened | null, to: Opened, text: stri
   const sent = w.ctx.svc.tell({ fromPty: from?.pty ?? null, to: to.handle, text, ...more });
   await w.pass(3 * SECOND);
   return { id: "", ...(await sent) } as Told;
+}
+
+/** The person has Viby answer a question that one CLI asked another. */
+export async function personAnswers({ ctx: { svc } }: Pick<World, "ctx">, id: string, text: string): Promise<void> {
+  svc.saveSettings({ orchestrator: { engine: "claude", model: "", mode: "go", projectsFolder: "" } });
+  const plan = { say: "I'll tell it.", steps: [{ kind: "talk", action: "answer", target: id, prompt: text }] };
+  svc.orchestrator.runner = async () => ({ code: 0, stdout: JSON.stringify({ structured_output: plan }), stderr: "", timedOut: false });
+  await svc.orchestratorAsk(`Tell it: ${text}`);
+  await vi.waitFor(() => expect(svc.orchestratorView().turns.findLast((turn) => turn.steps?.length)?.plan).toBe("done"));
 }
 
 /** What `vibeforge inbox` prints for this CLI. */

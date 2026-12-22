@@ -371,7 +371,10 @@ export type SkillAction = "create" | "edit" | "delete" | "attach" | "detach" | "
 export type WorkspaceAction = "create" | "rename" | "remove" | "move" | "copy-setup";
 export type ChatAction = "create" | "send" | "continue" | "stop" | "rename" | "set-engine" | "delete";
 export type RunAction = "continue" | "stop" | "mark-reviewed" | "mark-unreviewed" | "mark-all-reviewed" | "handoff" | "copy-markdown" | "tidy";
-export type TalkAction = "review" | "send-draft" | "stop" | "start-tasks";
+export type TalkAction = "review" | "send-draft" | "stop" | "start-tasks" | "answer" | "person";
+
+/** The talk actions that name a message rather than a CLI. */
+export const MESSAGE_ACTIONS: readonly TalkAction[] = ["answer"];
 export type MemoryStepAction = "append" | "set" | "clear";
 export type ReminderStepAction = "create" | "edit" | "snooze" | "done" | "delete";
 
@@ -524,7 +527,14 @@ export function normalizeTalkAction(rawAction: string | undefined): TalkAction |
   if (/^(?:senddraft|draft|sendto|forward)$/.test(key)) return "send-draft";
   if (/^(?:stop|stoptalk|pause|mute)$/.test(key)) return "stop";
   if (/^(?:starttasks|startheld|startheldtasks|approvehanded)$/.test(key)) return "start-tasks";
+  if (/^(?:answer|answerquestion|reply|respond)$/.test(key)) return "answer";
+  if (/^(?:person|asktheperson|askperson|passon)$/.test(key)) return "person";
   return null;
+}
+
+/** A step that answers a question a CLI has open, in the person's name. */
+export function isAnswerStep(step: { kind: string; action?: string }): boolean {
+  return step.kind === "talk" && normalizeTalkAction(step.action) === "answer";
 }
 
 export function parseTaskStatus(raw: string | undefined): Exclude<TaskStatus, "running"> | null {

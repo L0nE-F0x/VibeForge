@@ -6,6 +6,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+### Added
+
+- **Questions to Viby stay open until they are answered.** `vibeforge viby ask` used to give up after 2 to 9 minutes, and the question was closed. Now the CLI carries on, and the answer from you or Viby reaches it later as a message, also in the middle of its turn. Questions outlive a new conversation and a restart. If VibeForge closed in between, the CLI has your answer once you continue its session.
+- **See who is waiting on whom.** A pane's title bar says when its CLI waits for another one, when another one waits for it, when commands it started still run, and when nothing new has come of its turn for 20 minutes. Click it to go to the other pane. Viby, Home, the phone and `vibeforge who` say the same.
+- **CLIs that wait for each other in a circle are pointed out.** None of them would go on by itself, so their panes say so in amber.
+
+### Changed
+
+- **Viby answers CLIs from what is really going on.** For a draft or an automatic reply it can look at the other CLIs on the project, their messages, the files and the Git history. It only looks. Secrets and protected files stay out.
+- **What is yours to decide stays with you.** With **Auto-reply** on, Viby leaves questions about merging, pushing, publishing, deleting, spending or asking for leave to you, and the card says what you have to decide.
+- **Fewer false alarms.** A CLI that waits for another one's answer is no longer announced as waiting for you. One that left commands running says so.
+- **You can answer a CLI's question on the phone**, and a card says when an answer got lost or never went in.
+
 ### Fixed
 
 - **No error in the log when VibeForge closes while a helper's task report is being put together.** The report had nobody to go to any more.

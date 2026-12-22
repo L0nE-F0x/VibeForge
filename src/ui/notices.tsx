@@ -50,7 +50,7 @@ async function continueCutOff(asked: readonly CutOffRun[]): Promise<{ continued:
 // answering again, and errors nothing handled. Notices said while no page was there (the page that
 // crashed, say) are taken when this one loads.
 
-export function MainNotices() {
+export function MainNotices({ vibyShown }: { /** Viby's conversation is on screen, in its view or its bar. */ vibyShown: boolean }) {
   const { push, dismiss, fail } = useToast();
   const { go } = useNav();
   const copyDiagnostics = useCopyDiagnostics();
@@ -59,6 +59,8 @@ export function MainNotices() {
   copy.current = copyDiagnostics;
   const goRef = useRef(go);
   goRef.current = go;
+  const vibyShownRef = useRef(vibyShown);
+  vibyShownRef.current = vibyShown;
 
   useEffect(() => {
     // The "isn't answering" toast on screen, cleared when the host answers again.
@@ -119,6 +121,8 @@ export function MainNotices() {
       } else if (notice.id === "note") {
         // A desktop notification, said here because you're using VibeForge: Open goes where its click would.
         const to = noteRoute(notice.target);
+        // A CLI's question to Viby: it is on a card in the conversation, which is right there.
+        if (to?.view === "orchestrator" && vibyShownRef.current) return;
         push("info", notice.title, notice.body || undefined, to ? { label: t("common.open"), notUndo: true, run: () => goRef.current(to) } : undefined);
       } else if (notice.id === "memory-proposed") {
         // A nudge, not a question: the proposal waits on the agent's Memory tab either way, counted

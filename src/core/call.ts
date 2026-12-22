@@ -593,6 +593,8 @@ export interface WordLines {
   says: (reply: string) => string;
   /** A git summary ("2 commits · 3 files changed") in the person's language. */
   changes: (summary: string) => string;
+  /** "2 commands still run" */
+  background: (count: number) => string;
   /** After the start of an answer that goes on: how to hear the rest. */
   more: string;
   /** In place of an answer that could only be taken from a CLI's screen, which has more on it than the answer. */
@@ -619,6 +621,7 @@ export function spokenWord(word: VibyWord, lines: WordLines, brief = false): str
       return word.note.reply ? `${head} ${word.note.reply}` : head;
     }
     const parts = [word.note.kind === "finished" ? lines.finished(who) : lines.ended(who)];
+    if (word.note.background) parts.push(`${lines.background(word.note.background)}.`);
     if (word.note.changes) parts.push(`${aloud(lines.changes(word.note.changes))}.`);
     const summary = teammateSummary(word.note.reply);
     if (summary) parts.push(lines.says(summary));

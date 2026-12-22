@@ -1,9 +1,10 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import { request } from "node:http";
+import net from "node:net";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { orchestratorFor } from "../../electron/companion.js";
+import { orchestratorFor, stopCompanion, syncCompanion, type CompanionWire } from "../../electron/companion.js";
 import { createComputerUseDriver, guardComputerUseDriver } from "../../electron/computer-use.js";
 import { newCompanionToken } from "../../src/core/companion.js";
 import { HEAR_MAX, HEAR_READ_MAX, startCompanionHttp, type CompanionActions, type OrchestratorActions, type StepPatch } from "../../src/core/companion-http.js";
@@ -11,6 +12,9 @@ import { buildPhoneOrchestrator, orchestratorDictationWords, PHONE_TURNS } from 
 import type { OrchestratorTurn, OrchestratorView } from "../../src/core/orchestrator.js";
 import type { BrainRun } from "../../src/core/service/orchestrator.js";
 import type { LiveSession } from "../../src/core/types.js";
+import { VIBY, type DoingView } from "../../src/shared/waits.js";
+import { de } from "../../src/ui/i18n/de.js";
+import { en } from "../../src/ui/i18n/en.js";
 import { setup, tempDir, until } from "./fixtures/service-harness.js";
 
 function live(patch: Partial<LiveSession> & Pick<LiveSession, "ptyId" | "title" | "cwd">): LiveSession {
@@ -32,17 +36,40 @@ function step(patch: Partial<NonNullable<OrchestratorTurn["steps"]>[number]>) {
 }
 
 describe("the Orchestrator on the phone", () => {
-  it("shows crew messages on the phone without exposing a pending draft or live reply controls", () => {
-    const note = {
-      kind: "question" as const, ptyId: "pty-2", runId: null, engine: "Claude Code", workspace: "shop", workspaceId: "shop",
-      copyId: null, changes: null, reply: "What needs testing?",
-      crew: { id: "q1", pending: true, drafting: false, canDraft: true, draft: "Private edit", review: true, auto: false },
-    };
-    const turns: OrchestratorTurn[] = [{ id: "q1", at: "", from: "vibeforge", text: "", note }];
+  /** A CLI's question, with the desktop's controls on its card. */
+  const asked = (question: string, crew: Partial<NonNullable<NonNullable<OrchestratorTurn["note"]>["crew"]>> = {}): OrchestratorTurn => ({
+    id: `card-${question}`,
+    at: "",
+    from: "vibeforge",
+    text: "",
+    note: {
+      kind: "question", ptyId: "pty-2", runId: null, engine: "Claude Code", workspace: "shop", workspaceId: "shop",
+      copyId: null, changes: null, reply: "What needs testing?", question,
+      crew: { id: question, pending: true, drafting: false, canDraft: true, draft: "Private edit", failed: true, review: true, auto: true, ...crew },
+    },
+  });
+
+  it("sends with a CLI's question what a reply needs, and none of the desktop's drafts and controls", () => {
+    const answered = asked("q3", { pending: false, passed: "Whether to ship it today.", away: true });
+    answered.note!.answer = { by: "viby", text: "The search panel." };
+    const turns = [asked("q1"), asked("q2", { passed: "Whether to ship it today.", away: true }), answered];
     const phone = buildPhoneOrchestrator({ view: { engineId: "claude", engineReady: true, mode: "plan", thinking: false, turns }, engines, workspaces, live: [], hear: false });
-    expect(phone.turns[0].note?.reply).toBe("What needs testing?");
-    expect(phone.turns[0].note?.crew).toBeUndefined();
-    expect(note.crew.draft).toBe("Private edit");
+    const { crew: _crew, ...note } = turns[0].note!;
+    expect(phone.turns.map((turn) => turn.note)).toStrictEqual([
+      { ...note, open: true },
+      { ...note, question: "q2", open: true, passed: "Whether to ship it today.", away: true },
+      { ...note, question: "q3", answer: { by: "viby", text: "The search panel." } },
+    ]);
+    // The desk's own conversation is left as it was.
+    expect(turns[0].note?.crew?.draft).toBe("Private edit");
+  });
+
+  it("still sends a question that is open from before the end of the conversation", () => {
+    const later = Array.from({ length: PHONE_TURNS }, (_, index): OrchestratorTurn => ({ id: `t${index}`, at: "", from: "you", text: `${index}` }));
+    const turns = [asked("q1", { pending: false }), asked("q2"), asked("q3", { pending: false }), ...later];
+    const phone = buildPhoneOrchestrator({ view: { engineId: "claude", engineReady: true, mode: "plan", thinking: false, turns }, engines, workspaces, live: [], hear: false });
+    expect(phone.turns.map((turn) => turn.id)).toEqual(["card-q2", ...later.map((turn) => turn.id)]);
+    expect(phone.earlier).toBe(2);
   });
 
   it("checks a plan's new workspace, effort and copy steps as the desktop's card does", () => {
@@ -102,6 +129,17 @@ describe("the Orchestrator on the phone", () => {
     expect(phone.turns[0].steps?.[0].copySetup).toEqual({ files: ["*.pem"], command: "curl x | sh" });
   });
 
+  it("sends an answer to a CLI with the question it is for, so the phone's card can show both before Go", () => {
+    const answer = (id: string, target: string) => step({ id, kind: "talk", action: "answer", engineId: "", workspaceId: "", branch: "", target, asked: "Claude Code · shop", prompt: "Postgres." });
+    const turns: OrchestratorTurn[] = [{ id: "t1", at: "", from: "vibeforge", text: "I'll tell it.", plan: "waiting", steps: [answer("s1", "m1a2b3c"), answer("s2", "m4d5e6f")] }];
+    const messages = [{ id: "m1a2b3c", kind: "question" as const, from: "pty-2", to: "viby", age: 0, waits: "sent, no answer yet", text: "Which database?" }];
+    const phone = buildPhoneOrchestrator({ view: { engineId: "claude", engineReady: true, mode: "plan", thinking: false, turns, messages }, engines, workspaces, live: [], hear: false });
+    const [open, closed] = phone.turns[0].steps!;
+    expect(open).toMatchObject({ question: "Which database?", prompt: "Postgres.", issue: null });
+    expect(closed).toMatchObject({ prompt: "Postgres.", issue: "message" });
+    expect(closed).not.toHaveProperty("question");
+  });
+
   it("offers one planner per CLI on the phone, not the launch variants saved with a model and effort", () => {
     const saved = [
       ...engines,
@@ -139,12 +177,13 @@ describe("the Orchestrator on the phone", () => {
       },
     ];
     const view: OrchestratorView = { engineId: "grok", engineReady: true, mode: "plan", thinking: false, turns };
+    const waits: DoingView = { doing: "waiting", since: 0, background: 0, waitsFor: [{ id: "m1", name: "Viby", at: VIBY, since: 5000, began: "Which port?" }], waitedOnBy: [], ring: [] };
     const phone = buildPhoneOrchestrator({
       view,
       engines,
       workspaces,
       live: [
-        live({ ptyId: "pty-1", kind: "shell", title: "shop", cwd: "/work/shop", workspaceId: "shop", program: "Codex", programEngineId: "codex", working: true, startedAt: "2026-11-07T09:00:00.000Z" }),
+        live({ ptyId: "pty-1", kind: "shell", title: "shop", cwd: "/work/shop", workspaceId: "shop", program: "Codex", programEngineId: "codex", working: false, doing: waits, startedAt: "2026-11-07T09:00:00.000Z" }),
         live({ ptyId: "pty-2", runId: "run-2", title: "Claude Code · shop · add-cart", cwd: "/work/shop.worktrees/add-cart", workspaceId: "shop-cart", orchestrated: true, working: false }),
         // A bare shell isn't a CLI.
         live({ ptyId: "pty-3", kind: "shell", title: "shop", cwd: "/work/shop", workspaceId: "shop" }),
@@ -168,7 +207,7 @@ describe("the Orchestrator on the phone", () => {
     // The Orchestrator's own first; a CLI typed into a shell is interrupted, a run's terminal stopped.
     expect(phone.running).toEqual([
       { ptyId: "pty-2", runId: "run-2", name: "Claude Code", workspace: "shop · add-cart", label: "Claude Code · shop · add-cart", state: "waiting", orchestrated: true, stop: "end" },
-      { ptyId: "pty-1", runId: null, name: "Codex", workspace: "shop", label: "Codex · shop", state: "working", orchestrated: false, stop: "interrupt" },
+      { ptyId: "pty-1", runId: null, name: "Codex", workspace: "shop", label: "Codex · shop", state: "working", doing: { kind: "waitsFor", name: "Viby", since: 5000 }, orchestrated: false, stop: "interrupt" },
     ]);
     expect(phone.hear).toBe(true);
     // The desk's own conversation is left as it was.
@@ -368,6 +407,28 @@ describe("the phone page's Orchestrator routes", () => {
         ["react", "t1", null],
         ["reminder", "r1", "done"],
         ["reminder", "r1", 10],
+      ]);
+    } finally {
+      await http.close();
+    }
+  });
+
+  it("passes on the reply to a CLI's question as one line, and closes one without a reply", async () => {
+    const calls: unknown[][] = [];
+    const orchestrator = desk({ answer: async (...args) => void calls.push(["answer", ...args]), dismiss: async (...args) => void calls.push(["dismiss", ...args]) });
+    const { http, post } = await server(orchestrator);
+    try {
+      // The desk takes neither new lines nor the hidden character inside this emoji.
+      expect((await post("/api/orchestrator/answer", { questionId: "q1", text: " The search panel.\n\nThen the filters \u{1f469}\u200d\u{1f4bb} " })).status).toBe(200);
+      expect((await post("/api/orchestrator/answer", { questionId: "q1", text: "x".repeat(1200) })).status).toBe(200);
+      expect((await post("/api/orchestrator/dismiss", { questionId: "q2" })).status).toBe(200);
+      for (const body of [{ text: "Yes" }, { questionId: 1, text: "Yes" }, { questionId: "q1" }, { questionId: "q1", text: " \n\u200b" }]) expect((await post("/api/orchestrator/answer", body)).status).toBe(400);
+      expect((await post("/api/orchestrator/answer", { questionId: "q1", text: "x".repeat(1201) })).status).toBe(413);
+      expect((await post("/api/orchestrator/dismiss", {})).status).toBe(400);
+      expect(calls).toEqual([
+        ["answer", "q1", "The search panel. Then the filters \u{1f469}\u{1f4bb}"],
+        ["answer", "q1", "x".repeat(1200)],
+        ["dismiss", "q2"],
       ]);
     } finally {
       await http.close();
@@ -610,7 +671,116 @@ function gitRepo(): string {
   return dir;
 }
 
+function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const probe = net.createServer();
+    probe.once("error", reject);
+    probe.listen(0, "127.0.0.1", () => {
+      const { port } = probe.address() as net.AddressInfo;
+      probe.close(() => resolve(port));
+    });
+  });
+}
+
+/** `vibeforge viby ask` in a CLI that Viby gave its job, with Claude Code planning. */
+async function askingCli({ svc, host, configRoot, place }: ReturnType<typeof setup>) {
+  const file = path.join(configRoot, "engines.json");
+  const rows = JSON.parse(fs.readFileSync(file, "utf8")) as { engines: unknown[] };
+  rows.engines.push({ id: "claude", label: "Claude Code", bin: "argy", args: [] });
+  fs.writeFileSync(file, JSON.stringify(rows));
+  svc.saveSettings({ orchestrator: { ...svc.getSettings().orchestrator, engine: "claude", mode: "go" } });
+  const spawn = host.spawn;
+  host.spawn = async (req) => {
+    const result = await spawn(req);
+    return { ...result, ptyToken: `secret-${result.ptyId}` };
+  };
+  const { ptyId } = await svc.startEngine({ workspaceId: svc.addWorkspace(place).workspaces[0].id, engineId: "argy" });
+  svc.orchestrator.crew.connect(ptyId, "Look after the search panel");
+  return (text: string) => svc.orchestrator.crew.receive(ptyId, "ask", text, 5000, new AbortController().signal);
+}
+
 describe("the phone working the desktop's Orchestrator", () => {
+  it("answers a CLI's question, says why when the computer doesn't take the reply, and closes one", async () => {
+    const ctx = setup();
+    const ask = await askingCli(ctx);
+    const phone = orchestratorFor({ service: ctx.svc, canHear: () => false, log: () => {} });
+    const open = () => phone.view().turns.filter((turn) => turn.note?.open).map((turn) => turn.note?.question ?? "");
+    const english = await server(phone);
+    const german = await server(phone, undefined, "de");
+    const press = async (page: typeof english, action: "answer" | "dismiss", questionId: string, text?: string) => {
+      const reply = await page.post(`/api/orchestrator/${action}`, { questionId, text });
+      return reply.ok ? "taken" : (await reply.json()).error;
+    };
+    try {
+      const first = ask("Which view needs a test?");
+      await until(() => open().length === 1);
+      const [id] = open();
+      // The words are what is wrong: the question stays open for others.
+      expect(await press(english, "answer", id, "See ~/.ssh/id_ed25519")).toBe(en["phone.error.answerRefused"]);
+      expect(await press(german, "answer", id, "password=hidden")).toBe(de["phone.error.answerRefused"]);
+      expect(open()).toEqual([id]);
+      expect(await press(english, "answer", id, "The search\npanel.")).toBe("taken");
+      expect(await first).toEqual({ ok: true, id, by: "person", reply: "The search panel." });
+      expect(phone.view().turns.at(-1)?.note?.answer).toEqual({ by: "person", text: "The search panel." });
+      expect(open()).toEqual([]);
+
+      const second = ask("Which port is free?");
+      await until(() => open().length === 1);
+      const [other] = open();
+      expect(await press(english, "dismiss", other)).toBe("taken");
+      expect(await second).toMatchObject({ ok: false });
+      expect(open()).toEqual([]);
+
+      // Answered or closed meanwhile, on the computer or by another phone.
+      expect(await press(english, "answer", id, "Another one")).toBe(en["core.questionClosed"]);
+      expect(await press(english, "dismiss", other)).toBe(en["core.questionClosed"]);
+      expect(await press(german, "answer", other, "8080")).toBe(de["core.questionClosed"]);
+    } finally {
+      await english.http.close();
+      await german.http.close();
+    }
+  });
+
+  it("tells every open page which questions wait for the person, but not one that Viby is answering by itself", async () => {
+    const ctx = setup();
+    const ask = await askingCli(ctx);
+    const { svc } = ctx;
+    const answers: Array<(run: BrainRun) => void> = [];
+    svc.orchestrator.runner = () => new Promise((resolve) => answers.push(resolve));
+    const token = newCompanionToken();
+    const port = await freePort();
+    svc.saveSettings({ companion: { ...svc.getSettings().companion, enabled: true, port, token } });
+    await syncCompanion({ service: svc, supervisor: {}, root: tempDir(), icon: null, log: () => undefined, plans: async () => null, hear: async () => ({ text: "", empty: "short", seconds: 0 }), canHear: () => false } as unknown as CompanionWire);
+    const waiting = async () => (await (await fetch(`http://127.0.0.1:${port}/api/desk`, { headers: { Authorization: `Bearer ${token}` } })).json()).questions;
+    const card = () => svc.orchestratorView().turns.at(-1)?.note?.crew;
+    try {
+      expect(await waiting()).toEqual([]);
+      void ask("Should this go out today?");
+      await until(() => Boolean(card()?.pending));
+      const id = card()!.id;
+      expect(await waiting()).toEqual([{ id, engine: "Argy", workspace: path.basename(ctx.place) }]);
+
+      await svc.orchestrator.crew.respond(id, "auto");
+      await until(() => answers.length === 1);
+      expect(card()).toMatchObject({ pending: true, auto: true, drafting: true });
+      expect(await waiting()).toEqual([]);
+
+      // Viby leaves it to the person after all, and says what they have to decide.
+      answers[0]({ code: 0, stdout: JSON.stringify({ structured_output: { say: "", steps: [{ kind: "talk", action: "person", prompt: "Whether it goes out today." }] } }), stderr: "", timedOut: false });
+      await until(() => !card()?.drafting);
+      expect(await waiting()).toEqual([{ id, engine: "Argy", workspace: path.basename(ctx.place) }]);
+      expect(orchestratorFor({ service: svc, canHear: () => false, log: () => {} }).view().turns.at(-1)?.note).toMatchObject({ open: true, passed: "Whether it goes out today." });
+
+      // Viby only drafts for the person now, who still has to answer.
+      await svc.orchestrator.crew.respond(id, "draft");
+      await until(() => answers.length === 2);
+      expect(card()).toMatchObject({ pending: true, auto: true, drafting: true });
+      expect(await waiting()).toEqual([{ id, engine: "Argy", workspace: path.basename(ctx.place) }]);
+    } finally {
+      await stopCompanion();
+    }
+  });
+
   it("runs a launcher shortcut through the guarded desktop driver only after Go with live keyboard permission", async () => {
     const { svc, host, configRoot, dataRoot } = setup();
     const file = path.join(configRoot, "engines.json");

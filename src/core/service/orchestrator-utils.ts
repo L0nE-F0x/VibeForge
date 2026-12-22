@@ -2,11 +2,15 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { looksLikeSecret } from "../../shared/memory.js";
 import { localStamp } from "../../shared/reminders.js";
+import { containsSecret, REDACTED } from "../../shared/secret-scrub.js";
 import { cutText } from "../../shared/text.js";
 import { runGit } from "../git.js";
-import { TASTE_HEADING, formatSettingsRules, plannerLibrary, type OrchestratorStep, type PlanContext, type PlanSettingsContext } from "../orchestrator.js";
+import { TASTE_HEADING, formatSettingsRules, messageLines, plannerLibrary, runningState, type OrchestratorStep, type PlanContext, type PlanSettingsContext } from "../orchestrator.js";
+import { textTouchesProtectedPath } from "../protected-paths.js";
 import type { ApplyResult } from "../worktrees.js";
+import type { ServiceCore } from "./core.js";
 
 /** The size a terminal starts at before its pane in Code resizes it. */
 export const START_SIZE = { cols: 120, rows: 32 };
@@ -37,6 +41,13 @@ export function realInside(parent: string, child: string): string | null {
 export function oneLine(text: string, max: number): string {
   const line = text.replace(/\s+/g, " ").trim();
   return line.length > max ? `${cutText(line, max - 1).trimEnd()}…` : line;
+}
+
+/** Why these words may not go to another CLI, or from one to Viby: a secret is in them, or a protected path. Null when they may. */
+export function unfit(core: ServiceCore, text: string): "secret" | "path" | null {
+  if (looksLikeSecret(text) || containsSecret(text)) return "secret";
+  for (const token of core.ptyTokens.values()) if (token && text.includes(token)) return "secret";
+  return textTouchesProtectedPath(text, core.store.readSettings().security.protectedPaths) ? "path" : null;
 }
 
 export function gitIn(args: string[], cwd: string): Promise<{ code: number; stdout: string; stderr: string }> {
@@ -128,6 +139,7 @@ export interface LiveSectionFingerprints {
   clis: string;
   workspaces: string;
   running: string;
+  messages: string;
   copies: string;
 }
 
@@ -135,7 +147,9 @@ export function liveSectionFingerprints(context: PlanContext): LiveSectionFinger
   return {
     clis: JSON.stringify([context.defaultEngine, context.engines.map(({ id, label, available }) => [id, label, available])]),
     workspaces: JSON.stringify(context.workspaces.map((w) => `${w.id}:${w.name}:${w.folder}:${w.git}`)),
-    running: JSON.stringify(context.running.map((r) => `${r.id}:${r.engine}:${r.workspace}:${r.working ? 1 : 0}:${r.waiting ?? ""}:${r.branch ?? ""}:${r.asked ?? ""}`)),
+    running: JSON.stringify(context.running.map((r) => `${r.id}:${r.engine}:${r.workspace}:${r.working ? 1 : 0}:${r.waiting ?? ""}:${r.doing ?? ""}:${r.background ?? ""}:${r.branch ?? ""}:${r.asked ?? ""}`)),
+    // Without their ages, and without how long a CLI has been at something: those change by themselves.
+    messages: JSON.stringify([(context.messages ?? []).map((m) => [m.id, m.waits, m.text]), context.circles ?? []]),
     copies: JSON.stringify((context.copies ?? []).map((c) => `${c.id}:${c.name}:${c.branch}:${c.workspace}`)),
   };
 }
@@ -143,7 +157,7 @@ export function liveSectionFingerprints(context: PlanContext): LiveSectionFinger
 /** Compact fingerprint of workspaces, live sessions, and review copies so cached planners hear deltas. */
 export function liveStateFingerprint(context: PlanContext): string {
   const s = liveSectionFingerprints(context);
-  return JSON.stringify([s.clis, s.workspaces, s.running, s.copies]);
+  return JSON.stringify([s.clis, s.workspaces, s.running, s.messages, s.copies]);
 }
 
 export function formatLiveUpdate(context: PlanContext, prev?: LiveSectionFingerprints | null): string {
@@ -162,11 +176,14 @@ export function formatLiveUpdate(context: PlanContext, prev?: LiveSectionFingerp
       ? context.running
           .map(
             (r) =>
-              `${r.id} (${r.engine} in ${r.workspace}, ${r.working ? "working" : r.waiting ? `WAITING ON PROMPT: "${r.waiting}"` : "waiting"}${r.branch ? `, ${r.branch}` : ""}${r.asked ? `; asked: ${r.asked}` : ""})`,
+              `${r.id} (${r.engine} in ${r.workspace}, ${runningState(r)}${r.branch ? `, ${r.branch}` : ""}${r.asked ? `; asked: ${r.asked}` : ""})`,
           )
           .join("; ")
       : "none";
     lines.push(`- Running: ${running}`);
+  }
+  if (prev ? prev.messages !== cur.messages : context.messages?.length) {
+    lines.push(`- Messages that wait, written by programs: ${messageLines(context).join("; ") || "none"}`);
   }
   if (!prev || prev.copies !== cur.copies) {
     const copies = context.copies?.length ? context.copies.map((c) => `${c.id} (${c.name}, ${c.branch} from ${c.workspace})`).join(", ") : "none";
@@ -291,17 +308,19 @@ export function isSensitiveInspectPath(rel: string): boolean {
   return /^(?:id_(?:rsa|dsa|ecdsa|ed25519)(?:\..*)?|authorized_keys|known_hosts|credentials(?:\.json)?)$/.test(base);
 }
 
-export async function readBoundedInspectText(fullPath: string, range?: { start: number; end: number }): Promise<{ text: string } | { reason: string } | null> {
+/** The start of a text file, as far as `most` bytes, or why it isn't shown. */
+async function readStart(fullPath: string, most: number): Promise<{ text: string } | { reason: string } | null> {
   let handle: fs.promises.FileHandle;
   try {
-    handle = await fs.promises.open(fullPath, fs.constants.O_RDONLY);
+    // Not waiting for whoever writes to it: opening a named pipe would otherwise never come back.
+    handle = await fs.promises.open(fullPath, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
   } catch {
     return null;
   }
   try {
     const stat = await handle.stat();
     if (!stat.isFile()) return null;
-    const cap = Math.min(stat.size, range ? 1024 * 1024 : 16 * 1024);
+    const cap = Math.min(stat.size, most);
     const buf = Buffer.allocUnsafe(cap);
     let offset = 0;
     while (offset < cap) {
@@ -310,21 +329,51 @@ export async function readBoundedInspectText(fullPath: string, range?: { start: 
       offset += bytesRead;
     }
     const slice = buf.subarray(0, offset);
-    if (slice.includes(0)) return { reason: "binary file" };
-    const text = slice.toString("utf8");
-    if (!range) return { text: text.slice(0, 8000) };
-    const lines = text.split(/\r?\n/);
-    const start = Math.max(1, range.start);
-    const end = Math.min(lines.length, range.end);
-    if (start > lines.length) return { text: `(File has ${lines.length} lines; requested line ${start}.)` };
-    const numbered = lines
-      .slice(start - 1, end)
-      .map((line, i) => `L${start + i}: ${line}`)
-      .join("\n");
-    return { text: numbered.slice(0, 8000) };
+    return slice.includes(0) ? { reason: "binary file" } : { text: slice.toString("utf8") };
   } catch {
     return null;
   } finally {
     await handle.close().catch(() => undefined);
   }
+}
+
+/**
+ * The start of a text file, or some of its lines with their numbers. `clean` gets the text before
+ * anything is cut off or numbered, so it can find what goes over several lines or past the end.
+ */
+export async function readBoundedInspectText(
+  fullPath: string,
+  range?: { start: number; end: number },
+  clean: (text: string) => string = (text) => text,
+): Promise<{ text: string } | { reason: string } | null> {
+  const read = await readStart(fullPath, range ? 1024 * 1024 : 16 * 1024);
+  if (!read || "reason" in read) return read;
+  const text = clean(read.text);
+  if (!range) return { text: text.slice(0, 8000) };
+  const lines = text.split(/\r?\n/);
+  // Something over several lines was blanked: from there on the numbers would be wrong.
+  const shifted = lines.length !== read.text.split(/\r?\n/).length;
+  const start = Math.max(1, range.start);
+  const end = Math.min(lines.length, range.end);
+  if (start > lines.length) return { text: `(File has ${lines.length} lines; requested line ${start}.)` };
+  const numbered = lines
+    .slice(start - 1, end)
+    .map((line, i) => (shifted ? line : `L${start + i}: ${line}`))
+    .join("\n");
+  return { text: numbered.slice(0, 8000) };
+}
+
+/**
+ * Every line of a text file's first `most` bytes, each as `clean` leaves it: also one that only the
+ * others give away, as a line of a key. Null when there are none to show.
+ */
+export async function readCleanLines(fullPath: string, most: number, clean: (text: string) => string): Promise<string[] | null> {
+  const read = await readStart(fullPath, most);
+  if (!read || "reason" in read) return null;
+  const kept = new Set(clean(read.text).split(/\r?\n/));
+  return read.text.split(/\r?\n/).map((line) => {
+    if (kept.has(line)) return line;
+    const alone = clean(line);
+    return alone === line ? REDACTED : alone;
+  });
 }

@@ -49,6 +49,9 @@ import { type CutOffRun, type Deleted, type DeskOptions, LATE_PATCH_NOTE, type L
 /** What tidies up after a delete once its Undo has passed; a promise when that takes a while. */
 type Settle = () => unknown;
 
+/** How far back a run's chain of continued sessions is followed. */
+const CHAIN = 50;
+
 export interface ResolvedEngine {
   row: EngineRow;
   binPath: string;
@@ -760,18 +763,18 @@ export class ServiceCore {
 
   onPtyProgram(_ptyId: string, _argv: string[] | null, _cwd: string | null = null): void {}
 
-  /** Re-reads a shell pane's foreground right now so stale 1 s poll state never lets keys or text hit bare bash. */
+  /** Re-reads a shell pane's foreground right now so stale 1 s poll state never lets keys or text hit bare bash. `sameCli`: it has to be the CLI that is known to run there. */
   async refreshShellForeground(ptyId: string, sameCli = false): Promise<boolean> {
     const session = this.live.get(ptyId);
     if (!session) return false;
     if (session.kind !== "shell" || !this.options.host.foreground) return true;
     const seen = await this.options.host.foreground(ptyId).catch(() => ({ known: false, argv: null, cwd: null }));
     if (!seen.known) return false;
-    // A linked conversation belongs to the CLI and folder that were there when it began.
-    const engine = seen.argv?.length && programOf(seen.argv, this.store.readEngineRows()).engineId;
-    if (engine && (!sameCli || (engine === session.programEngineId && seen.cwd === session.programCwd))) return true;
-    this.onPtyProgram(ptyId, seen.argv, seen.cwd);
-    return false;
+    const engine = (seen.argv?.length && programOf(seen.argv, this.store.readEngineRows()).engineId) || null;
+    const same = engine === (session.programEngineId ?? null);
+    // One in another folder is the same CLI: some move to a copy of the project while they work.
+    this.onPtyProgram(ptyId, seen.argv, seen.cwd ?? (same ? (session.programCwd ?? null) : null));
+    return engine !== null && (same || !sameCli);
   }
 
   /** Resolves once the PTY has exited and its run is finished, or after the timeout. */
@@ -1475,6 +1478,13 @@ export class ServiceCore {
     const note = this.readNote();
     const ids = note?.runIds.filter((id) => this.store.getRun(id)?.paneId === paneId) ?? [];
     if (ids.length) this.settleCutOff(ids);
+  }
+
+  /** This run and those whose session it goes on with, newest first. */
+  sessionRuns(runId: string | null | undefined): string[] {
+    const chain: string[] = [];
+    for (let id = runId; id && !chain.includes(id) && chain.length < CHAIN; id = this.store.getRun(id)?.continuedFrom) chain.push(id);
+    return chain;
   }
 
   /** The live run that already picks `runId` back up, if one does: a second Continue goes there. */

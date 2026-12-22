@@ -44,7 +44,7 @@ const PASSED_THROUGH_WINDOWED = ["DISPLAY", "XAUTHORITY"];
 /** What makes a scenario's env a desktop session: it then gets {@link SESSION_TRIPWIRES}. */
 const SESSION_ENV = ["HYPRLAND_INSTANCE_SIGNATURE", "WAYLAND_DISPLAY", "DISPLAY", "SWAYSOCK"];
 
-export type Plan = { match?: string; structured: { say: string; steps: unknown[]; [key: string]: unknown } };
+export type Plan = { match?: string; structured: { say: string; steps: unknown[]; [key: string]: unknown }; /** Answer only once the test opens it. */ gate?: string };
 export type Turn = { match?: string; say?: string[]; files?: Record<string, string>; gate?: string; /** Draw a spinner while it waits at the gate, so it counts as working. */ busy?: boolean; after?: string[]; exit?: number; /** Wait at its prompt after the turn instead of exiting. */ stay?: boolean; /** Ms between `after` lines. */ pace?: number };
 /** A CLI at its prompt that takes typing while it works, as the real ones do (e2e/standins/live.cjs says what each part does). */
 export type Live = {
@@ -496,10 +496,15 @@ export class App {
     };
   }
 
-  /** A stand-in CLI: what it was started with, and its gates. */
+  /** A stand-in CLI: what it was started with, and what it plans. */
   standin(name: string) {
     const folder = this.paths.standins;
     return {
+      /** Its plans from now on, for one that names something only the running app knows. */
+      plan: (...plans: Plan[]): void => {
+        const file = path.join(folder, `${name}.json`);
+        fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, "utf8")), plans }, null, 2));
+      },
       calls: (): Array<{ argv: string[]; cwd: string; mode: string; [key: string]: unknown }> => {
         const file = path.join(folder, `${name}.calls.jsonl`);
         if (!fs.existsSync(file)) return [];

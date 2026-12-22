@@ -55,15 +55,17 @@ export function fill(text: string, vars?: Record<string, string>): string {
 }
 
 /** Groups of keys the page uses whole. */
-const PHONE_PREFIXES = ["phone.", "plans.", "orch."] as const;
+const PHONE_PREFIXES = ["phone.", "plans.", "orch.", "doing."] as const;
 
 /**
- * The window's words the page shares, one by one: the Orchestrator's name in the rail, the buttons
- * it shares with the window (Save on Viby's memory, Delete on a conversation, the reactions and a
- * reminder's answers), what dictation says on the desktop too, and what Viby says when the planner heard a yes.
+ * The window's words the page shares, one by one: the Orchestrator's name in the rail, the news of
+ * a turn that left commands running, the buttons it shares with the window (Save on Viby's memory,
+ * Delete on a conversation, the reactions and a reminder's answers), what dictation says on the
+ * desktop too, and what Viby says when the planner heard a yes.
  */
 const PHONE_KEYS: readonly Key[] = [
   "rail.orchestrator",
+  "notify.turnOver",
   "common.cancel",
   "common.close",
   "common.delete",

@@ -8,6 +8,13 @@ Every change runs `npm test` (2,700+ tests, including the real PTY host driven w
 
 **CLI coordination in 3.35.0.** A real terminal and control socket in the isolated build ran `vibeforge viby status` and two `ask` commands during one run. A stand-in planner drafted an answer, the desktop edited and sent it, then Viby answered the follow-up automatically. The service tests cover an existing CLI receiving a queued message, concurrent callers, cancellation, approval modes, offline restrictions, stale drafts, limits and the phone view. Both tours and the full question and reply scenario passed in all seven languages. The website card fit widths of 320, 390 and 1440 pixels. [Status timings](viby-performance.md#cli-progress-reports-on-omarchy-2026-12-16) include launcher startup and the authenticated socket round trip. Local mock endpoints exercised the installed Claude Code and Codex argument restrictions with scratch profiles. The Codex check found that global instructions survive its config switch, so those profiles use manual replies. No signed-in model or live phone participated.
 
+## Open questions, and who waits on whom (unreleased)
+
+- **Features:** a question to Viby stays open until you or Viby answers it, and the answer reaches the CLI as a message. Panes, Viby, Home, the phone page and `vibeforge who` say what each CLI is doing and who waits for whom. [viby-orchestration.md](viby-orchestration.md) has the design (parts 3 and 4).
+- **Tried with the real CLIs,** one short session each in a scratch profile: Claude Code 2.1.355 and Codex 0.178.0 asked Viby something, went on when the command stopped waiting, got the answer in the middle of their turn and used it. A second question was still open after VibeForge had been closed, and its answer went in once the session was continued. Claude Code itself planned for Viby. Claude Code then asked a busy Codex something: both panes said so, and the answer came back.
+- **Checks:** all 4,496 unit tests with the coverage floors, the smoke test and the 80 end-to-end scenarios. After that only the label in narrow panes and the texts changed, and what covers those ran again.
+- **Only tested with stand-ins:** Viby answering a CLI by itself, two CLIs that wait for each other in a circle, a CLI that seems stuck, commands left running, and answering from the phone page. Antigravity CLI wasn't tried, because its sign-in isn't reachable from a scratch profile.
+
 ## Messages during a turn, and an inbox, in 4.3.0
 
 - **Features:** a message goes in at the next step of a busy Claude Code, Codex or Antigravity CLI. Every message is kept in `inbox.json` and waits through a restart. [viby-orchestration.md](viby-orchestration.md) has the design and what the real CLIs do.

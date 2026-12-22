@@ -5,7 +5,7 @@ import path from "node:path";
 import type { Duplex } from "node:stream";
 import zlib from "node:zlib";
 import { cleanText } from "./agent-talk.js";
-import { bearerToken, deviceName, tokenMatches, type DeskPayload } from "./companion.js";
+import { bearerToken, deviceName, tokenMatches, type DeskPayload, type PhoneDoing } from "./companion.js";
 import type { AuditEvent, CompanionDevice, OrchestratorMode } from "./types.js";
 import type { PhoneOrchestrator } from "./companion-orchestrator.js";
 import { ScreenBridge, screenOffStatus, WS_CLOSE_LOCKED, WS_CLOSE_SCREEN_OFF, WS_CLOSE_UNPAIRED, type ScreenActions } from "./companion-screen.js";
@@ -24,6 +24,8 @@ type PhoneKey = Extract<keyof typeof en, `phone.${string}`>;
 
 /** A prompt the phone may send. Longer than this is a paste, not a nudge. */
 export const COMPANION_PROMPT_MAX = 8000;
+/** A reply to a CLI's question, as long as the desk takes one (CrewChannel). */
+const ANSWER_MAX = 1200;
 
 const BODY_MAX = 64_000;
 const DISTILL_BODY_MAX = 128_000;
@@ -45,6 +47,7 @@ export interface SessionPayload {
   title: string;
   detail: string;
   state: "working" | "waiting" | "done";
+  doing?: PhoneDoing;
   changes: string | null;
   screen: string;
   /** False when nothing can pick this up: the session ended and left no run behind. */
@@ -142,6 +145,10 @@ export interface OrchestratorActions {
   react?(turnId: string, reaction: VibyReaction | null): void;
   /** Answer a reminder that came due: finish it, or put it off this many minutes. */
   reminder?(id: string, answer: "done" | number): void;
+  /** Answer a CLI's open question, on one line. Throws why when it isn't taken. */
+  answer?(questionId: string, text: string): Promise<void>;
+  /** Close a CLI's open question without an answer. */
+  dismiss?(questionId: string): Promise<void>;
 }
 
 /** A refusal the phone shows: a `phone.*` sentence, sent in the phone's language. */
@@ -844,6 +851,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, opts:
     reaction?: unknown;
     reminderId?: unknown;
     snooze?: unknown;
+    questionId?: unknown;
     key?: unknown;
   };
   recheck(true);
@@ -953,10 +961,10 @@ async function callRequest(
   } else throw new CompanionHttpError("phone.error.notFound", 404);
 }
 
-/** The Orchestrator's buttons: say something, Stop, New, Go, Cancel, threads, memory, a step changed or left out, and the view's header. */
+/** The Orchestrator's buttons: say something, Stop, New, Go, Cancel, threads, memory, a step changed or left out, a CLI's question, and the view's header. */
 async function orchestratorPost(
   action: string,
-  body: { text?: unknown; images?: unknown; turnId?: unknown; stepId?: unknown; threadId?: unknown; patch?: unknown; engine?: unknown; mode?: unknown; reaction?: unknown; reminderId?: unknown; snooze?: unknown },
+  body: { text?: unknown; images?: unknown; turnId?: unknown; stepId?: unknown; threadId?: unknown; patch?: unknown; engine?: unknown; mode?: unknown; reaction?: unknown; reminderId?: unknown; snooze?: unknown; questionId?: unknown },
   desk: OrchestratorActions,
 ): Promise<void> {
   const turnId = text(body.turnId, 80);
@@ -973,6 +981,11 @@ async function orchestratorPost(
   const needThread = () => {
     if (!threadId) throw new CompanionHttpError("phone.error.invalid", 400);
     return threadId;
+  };
+  const needQuestion = () => {
+    const questionId = text(body.questionId, 80);
+    if (!questionId) throw new CompanionHttpError("phone.error.invalid", 400);
+    return questionId;
   };
   if (action === "ask") {
     const words = said(body.text, COMPANION_PROMPT_MAX);
@@ -1005,7 +1018,14 @@ async function orchestratorPost(
     const snooze = typeof body.snooze === "number" && body.snooze >= 1 && body.snooze <= 24 * 60 ? body.snooze : 0;
     if (!id || (body.snooze !== undefined && !snooze)) throw new CompanionHttpError("phone.error.invalid", 400);
     desk.reminder?.(id, snooze || "done");
-  } else if (action === "settings") {
+  } else if (action === "answer") {
+    // The desk takes one line without hidden characters, and phones put those into some emoji.
+    const words = said(body.text, COMPANION_PROMPT_MAX).replace(/\p{Cf}/gu, "").replace(/\s+/g, " ").trim();
+    if (!words) throw new CompanionHttpError("phone.error.empty", 400);
+    if (words.length > ANSWER_MAX) throw new CompanionHttpError("phone.error.tooLarge", 413);
+    await desk.answer?.(needQuestion(), words);
+  } else if (action === "dismiss") await desk.dismiss?.(needQuestion());
+  else if (action === "settings") {
     const engine = text(body.engine, 80);
     const rawMode = typeof body.mode === "string" ? body.mode.trim().toLowerCase() : "";
     const mode: OrchestratorMode | undefined =

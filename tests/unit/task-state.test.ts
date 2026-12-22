@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { TaskView } from "../../src/shared/api.js";
+import type { DoingView } from "../../src/shared/waits.js";
 import { changeBlocks, changedFiles, firstTab, sessionOf, shownTitle, taskMood, taskStage } from "../../src/ui/views/tasks/task-state.js";
 
 const NOW = Date.parse("2026-12-16T12:00:00Z");
@@ -17,6 +18,9 @@ describe("what a task is up to", () => {
     expect(taskMood(running, { ...session, needsInput: true }, NOW)).toBe("asking");
     expect(taskMood(running, { ...session, working: false }, NOW)).toBe("asking");
     expect(taskMood(running, { ...session, working: false, startedAt: iso(NOW - 2000) }, NOW)).toBe("working");
+    // It asked another CLI, whose answer sets it going again.
+    const doing = { doing: "waiting", since: 0, background: 0, waitsFor: [], waitedOnBy: [], ring: [] } satisfies DoingView;
+    expect(taskMood(running, { ...session, working: false, quietAt: iso(NOW - 5000), doing }, NOW)).toBe("working");
     // The list of sessions comes a moment after the task does.
     expect(taskMood(running, null, NOW)).toBe("working");
   });

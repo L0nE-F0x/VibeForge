@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { CUT_OFF, HELD, Inbox, inboxFile } from "../../src/core/service/messages-inbox.js";
-import type { ServiceCore } from "../../src/core/service/core.js";
+import { ServiceCore } from "../../src/core/service/core.js";
 import { cliIn } from "../../src/core/checkout.js";
 import { isSame, type InboxMessage, type Party } from "../../src/shared/inbox.js";
 import type { LiveSession } from "../../src/core/types.js";
@@ -25,6 +25,7 @@ function world(dataRoot = tempDir()) {
     now: () => new Date(at),
     options: { dataRoot, host: { logWarn: (text: string) => warned.push(text) } },
     store: { getRun: (id: string) => runs.get(id) ?? null, readSettings: () => ({ security: { secretScrubbing: scrub } }) },
+    sessionRuns: ServiceCore.prototype.sessionRuns,
   } as unknown as ServiceCore;
   /** A CLI starts in a terminal, picking up the run it continues when there is one. */
   const start = (ptyId: string, runId: string | null, continuedFrom: string | null = null) => {
@@ -622,6 +623,35 @@ describe("letting go", () => {
     expect(w.inbox.all()[0]).toBe(waits);
     expect(w.inbox.get("m000004")).toBeNull();
     expect(w.inbox.get("m000005")).not.toBeNull();
+  });
+
+  it("a question that was open for long is one of the newest once it has its answer", () => {
+    const w = two();
+    const question = message(w, w.inbox, "mffffff");
+    w.inbox.move(question, "sent");
+    for (let n = 0; n < 205; n += 1) w.inbox.move(message(w, w.inbox, `m${n.toString(16).padStart(6, "0")}`, { kind: "update" }), "sent");
+    w.pass(HOUR);
+    w.inbox.settle(question, "answer");
+    w.inbox.prune();
+    expect(w.inbox.all()).toHaveLength(200);
+    expect(w.inbox.all()[0]).toBe(question);
+  });
+
+  it("a question stays for as long as its answer waits to go in: it is open again if that is taken back", () => {
+    const w = two();
+    const question = message(w, w.inbox, "m000001");
+    w.inbox.move(question, "sent");
+    const answer = message(w, w.inbox, "m000002", { kind: "answer", from: question.to, to: question.from!, re: { id: question.id } });
+    w.inbox.settle(question, "answer", answer.id);
+    w.pass(48 * HOUR);
+    w.inbox.prune();
+    expect(w.inbox.all()).toEqual([question, answer]);
+    w.inbox.move(answer, "withdrawn");
+    expect(w.inbox.unsettle(answer.id)).toEqual([question]);
+    w.inbox.settle(question, "answer", answer.id);
+    w.pass(25 * HOUR);
+    w.inbox.prune();
+    expect(w.inbox.all()).toEqual([]);
   });
 });
 

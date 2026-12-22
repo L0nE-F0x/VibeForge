@@ -16,6 +16,8 @@ const LATE_ANSWER_MS = 30 * 60 * 1000;
 export type Answered = {
   reply: string | null;
   fromScreen: boolean;
+  /** Who answered for the CLI that was asked, when it didn't itself. */
+  by?: "viby" | "person";
   /** Read off the screen because the CLI never got going (it never worked, then went quiet). */
   stuck?: boolean;
   /** Not an answer the CLI gave itself: the last message of a turn that read other things besides the question. */
@@ -44,6 +46,18 @@ export interface OpenQuestion {
   asker: string;
   id: string;
   began: string;
+}
+
+/** What Answers needs of the rest. */
+export interface AnswerHooks {
+  /** Starts the once-a-second pass that checks on each waiter (see MessageDesk.pump). */
+  wake: () => void;
+  /** An answer that came after its sender stopped waiting, to the sender as a message. Returns that message's id. */
+  forward: (from: string, to: string, answer: LateAnswer) => string | null;
+  /** The CLI that was asked closed, or went quiet without an answer: the asker, which has stopped waiting, hears of it. */
+  unanswered: (question: { id: string; began: string; asker: string; asked: string; cli: string | null }, how: "closed" | "quiet") => void;
+  /** `by` wrote to `asker`: a command of its that waits for Viby's answer lets go of its turn too. */
+  called: (asker: string, by: string) => void;
 }
 
 /** An answer on its way to an asker that has stopped waiting for it. */
@@ -145,12 +159,7 @@ export class Answers {
     private readonly roster: Roster,
     /** Which questions are open. */
     private readonly inbox: Inbox,
-    /** Starts the once-a-second pass that checks on each waiter (see MessageDesk.pump). */
-    private readonly wake: () => void,
-    /** An answer that came after its sender stopped waiting, to the sender as a message. Returns that message's id. */
-    private readonly forward: (from: string, to: string, answer: LateAnswer) => string | null,
-    /** The CLI that was asked closed, or went quiet without an answer: the asker, which has stopped waiting, hears of it. */
-    private readonly unanswered: (question: { id: string; began: string; asker: string; asked: string; cli: string | null }, how: "closed" | "quiet") => void = () => undefined,
+    private readonly hooks: AnswerHooks,
   ) {}
 
   /** How many terminals are waited on. */
@@ -184,6 +193,11 @@ export class Answers {
   /** Who still owes `asker` an answer to a question: not one that was told not to count on it. */
   owing(asker: string): string[] {
     return [...this.waiting.values()].flat().flatMap((waiter) => (waiter.id && waiter.forwardTo === asker && !waiter.logOnly && this.askerThere(waiter) ? [waiter.asked ?? "another CLI"] : []));
+  }
+
+  /** Whether the answer to this question, which has gone in, is still counted on. */
+  owes(id: string): boolean {
+    return [...this.waiting.values()].flat().some((waiter) => waiter.id === id && !waiter.logOnly);
   }
 
   /** The questions other CLIs have open with `asked`, which has been given them, oldest first. */
@@ -238,6 +252,20 @@ export class Answers {
   }
 
   /**
+   * Somebody else answered this question, which its CLI has: nothing more is waited for. True when
+   * the asker's command waited and has the answer now.
+   */
+  answeredElsewhere(id: string, reply: string, by: "viby" | "person"): boolean {
+    for (const [target, list] of [...this.waiting]) {
+      const waiter = list.find((item) => item.id === id);
+      if (!waiter || !this.takeWaiter(target, waiter) || waiter.gaveUp) continue;
+      waiter.done({ reply, fromScreen: false, by });
+      return true;
+    }
+    return false;
+  }
+
+  /**
    * `by` wrote to `asker`, whose command is holding its turn open for an answer. The command ends,
    * so that the message can be read; what it waited for stays open and follows as a message.
    */
@@ -249,6 +277,7 @@ export class Answers {
         waiter.done(null, { by });
       }
     }
+    this.hooks.called(asker, by);
   }
 
   /**
@@ -306,7 +335,7 @@ export class Answers {
     );
     this.waiting.set(target, [...(this.waiting.get(target) ?? []), waiter]);
     // Checked every second from now: a CLI that never moves would otherwise never be looked at again.
-    this.wake();
+    this.hooks.wake();
     if (logKind && watch) {
       // One a person may never send has to be found by its own words, or the CLI's next answer to something else would do.
       const exact = spec.id || spec.logOnly ? { exact: true } : {};
@@ -413,7 +442,7 @@ export class Answers {
   }
 
   private tellUnanswered(waiter: Waiter, how: "closed" | "quiet"): void {
-    if (waiter.id && waiter.forwardTo) this.unanswered({ id: waiter.id, began: waiter.began ?? "", asker: waiter.forwardTo, asked: waiter.asked ?? "That CLI", cli: waiter.askerCli }, how);
+    if (waiter.id && waiter.forwardTo) this.hooks.unanswered({ id: waiter.id, began: waiter.began ?? "", asker: waiter.forwardTo, asked: waiter.asked ?? "That CLI", cli: waiter.askerCli }, how);
   }
 
   /** The turn that took this question has ended with `reply`: that is for the asker's others too which it `took`, or read by itself (`along`), in one message. */
@@ -428,7 +457,7 @@ export class Answers {
     const also = others.length ? { also: others.map((item) => item.id!) } : {};
     for (const item of waiting) item.done({ reply, ...seen, ...endOfTurn, ...also });
     const questions = others.map((item) => ({ id: item.id!, began: item.began ?? "" }));
-    const by = !waiting.length && others.length && forwardTo ? this.forward(target, forwardTo, { reply, cli: askerCli, questions, fromScreen: seen.fromScreen, ...endOfTurn }) : null;
+    const by = !waiting.length && others.length && forwardTo ? this.hooks.forward(target, forwardTo, { reply, cli: askerCli, questions, fromScreen: seen.fromScreen, ...endOfTurn }) : null;
     for (const item of settled) this.settled(item.id, "turn", by);
   }
 
@@ -458,7 +487,7 @@ export class Answers {
       this.settled(waiter.id, "turn");
       return;
     }
-    const by = this.forward(target, waiter.forwardTo, {
+    const by = this.hooks.forward(target, waiter.forwardTo, {
       reply: answered.reply,
       cli: waiter.askerCli,
       questions: waiter.id ? [{ id: waiter.id, began: waiter.began ?? "" }] : [],

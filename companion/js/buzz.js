@@ -1,19 +1,21 @@
 // @ts-check
-// The phone buzzes when someone on the computer starts waiting, or finishes.
+// The phone buzzes when someone on the computer starts waiting, asks something, or finishes.
 
 import { buzzWanted } from "./state.js";
-import { t } from "./words.js";
+import { doingText, t } from "./words.js";
 
 /** @typedef {import("./state.js").DeskPayload} DeskPayload */
 /** @typedef {import("./state.js").DeskSession} DeskSession */
 
 /** @type {Map<string, DeskSession>} */
 let known = new Map();
+/** The questions that waited at the last look. @type {Set<string>} */
+let asked = new Set();
 let primed = false;
 
 /**
  * @param {string} body
- * @param {{ key: string, ptyId: string, runId: string }} data
+ * @param {{ key: string, ptyId?: string, runId?: string, view?: string }} data What a tap on it opens.
  */
 async function buzz(body, data) {
   if (!buzzWanted()) return;
@@ -28,6 +30,15 @@ async function buzz(body, data) {
   }
 }
 
+/** @param {DeskSession} item */
+const asks = (item) => item.doing?.kind === "waitsFor" || item.doing?.kind === "ring";
+
+/** @param {DeskSession} item */
+function buzzWaiting(item) {
+  const left = item.doing?.kind === "background";
+  return left ? `${t("notify.turnOver", { label: item.title })} · ${doingText(item.doing)}` : t("phone.buzzWaiting", { name: item.title });
+}
+
 /** @param {DeskPayload} payload */
 export function watch(payload) {
   const next = new Map();
@@ -40,7 +51,11 @@ export function watch(payload) {
       if (item.ptyId) nextPtys.add(item.ptyId);
       const previous = known.get(key) || (item.ptyId ? known.get(item.ptyId) : undefined);
       if (!primed || !previous || previous.state === item.state) continue;
-      if (item.state === "waiting" && previous.state === "working") void buzz(t("phone.buzzWaiting", { name: item.title }), { key, ptyId: item.ptyId || "", runId: item.runId || "" });
+      if (item.state === "waiting" && previous.state === "working") {
+        // The answer it waited for is there, and it goes on with that in a moment: the next look tells.
+        if (asks(previous) && !asks(item)) next.set(key, { ...item, state: previous.state });
+        else void buzz(buzzWaiting(item), { key, ptyId: item.ptyId || "", runId: item.runId || "" });
+      }
       if (item.state === "done") void buzz(`${t("phone.buzzFinished", { name: item.title })}${item.changes ? ` · ${item.changes}` : ""}`, { key, ptyId: "", runId: item.runId || "" });
     }
   }
@@ -50,7 +65,12 @@ export function watch(payload) {
       void buzz(t("phone.buzzFinished", { name: previous.title }), { key, ptyId: "", runId: previous.runId || "" });
     }
   }
+  const questions = payload.questions ?? [];
+  for (const { id, engine, workspace } of questions) {
+    if (primed && !asked.has(id)) void buzz(t("orch.crew.question", { engine, workspace }), { key: id, view: "maestro" });
+  }
   known = next;
+  asked = new Set(questions.map((question) => question.id));
   primed = true;
 }
 
@@ -58,4 +78,5 @@ export function watch(payload) {
 export function forgetSeen() {
   primed = false;
   known = new Map();
+  asked = new Set();
 }

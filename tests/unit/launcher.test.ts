@@ -53,7 +53,7 @@ function answerFor(op: string): object {
   const set = answers[op as keyof TalkAnswers];
   if (set) return set;
   if (op === "viby") return { ok: true, by: "viby", reply: "Check the filters." };
-  if (op === "who") return { clis: [], agents: [], you: null };
+  if (op === "who") return { clis: [], waits: [], agents: [], you: null };
   if (op === "tell") return SENT;
   if (op === "inbox") return { ok: true, text: "No new messages." };
   if (op === "task") return { ok: true, started: false, title: "t", taskId: "task-1" };
@@ -147,6 +147,16 @@ describe("the vibeforge launcher", () => {
     expect(requests).toEqual([{ op: "viby", pty: "crew", ptyToken: "fixture", kind: "ask", text: "What next?", timeoutMs: 90000 }]);
     expect((await launch(["viby", "ask", "--timeout", "10", "What next?"])).code).toBe(2);
     expect(requests).toHaveLength(1);
+  });
+
+  it("says that a question to Viby stays open once its wait is over, and isn't a failure to ask again", async () => {
+    answers = { viby: { ok: true, id: "m4f2a91", timedOut: true, note: "Your question stays open, and the answer comes to you as a message." } };
+    const result = await launch(["viby", "ask", "What next?"]);
+    expect(result).toMatchObject({ code: 3, stdout: "Viby has your question (m4f2a91). Your question stays open, and the answer comes to you as a message.\n", stderr: "" });
+    answers = { viby: { ok: true, id: "m4f2a91", by: "person", reply: "The empty list." } };
+    await expect(launch(["viby", "ask", "What next?"])).resolves.toMatchObject({ code: 0, stdout: "Reply from the person in Viby\nThe empty list.\n" });
+    answers = { viby: { ok: true } };
+    await expect(launch(["viby", "status", "Tests passed."])).resolves.toMatchObject({ code: 0, stdout: "Status posted to Viby.\n" });
   });
 
   it("takes --wait, --title and --timeout after the message too: flags go anywhere", async () => {
@@ -383,6 +393,11 @@ describe("vibeforge tell", () => {
     }
   });
 
+  it("says what a report to Viby went in place of, though a report has no id itself", async () => {
+    const report = { ok: true, to: "viby", id: "", delivered: "sent", instead: "m4f2a91" } as const;
+    expect(await tell(["viby", "--replace", "The page uses 3000 now."], report)).toMatchObject({ code: 0, stdout: "Sent to viby, in place of m4f2a91.\n", stderr: "" });
+  });
+
   it("refuses two kinds, a --re without the id of a message and a --replace with something else, and sends nothing", async () => {
     const cases: Array<[string[], string]> = [
       [["codex", "--ask", "--blocker", "Which port?"], "only one of --ask, --blocker and --update"],
@@ -478,6 +493,8 @@ describe("vibeforge tell", () => {
       [{ reply: null, timedOut: true, note: "Its answer comes as a message." }, "Sent to codex (m4f2a91). Its answer comes as a message.", 3],
       [{ delivered: "queued", reply: null, timedOut: true }, "Waiting for codex (m4f2a91).", 3],
       [{ reply: "Port 8080." }, "Port 8080.", 0],
+      [{ reply: "Yes, push it.", by: "person" }, "Reply from the person in Viby\nYes, push it.", 0],
+      [{ reply: "Port 8080.", by: "viby" }, "Advice from Viby (no approval granted)\nPort 8080.", 0],
       [{ reply: "Port 8080.", fromScreen: true }, "Port 8080.\n\n(Read from codex's screen.)", 0],
       [{ reply: "All tests pass.", endOfTurn: true }, "All tests pass.\n\n(The last message of the turn that read your question.)", 0],
       [{ reply: "Done.", fromScreen: true, endOfTurn: true }, "Done.\n\n(Read from codex's screen.)\n\n(The last message of the turn that read your question.)", 0],

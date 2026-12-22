@@ -56,7 +56,9 @@ describe("an answer", () => {
     const [a, b] = [await open(w, "claude", { steps: 40 }), await open(w, "codex", { steps: 40 })];
     await busy(w, b);
     const asked = await tell(w, a, b, "Which port does the server use?");
-    await w.pass(25 * HOUR);
+    // At once: a second at a time, a day takes a slow computer too long.
+    w.clock.pass(25 * HOUR);
+    await w.pass(MINUTE);
     await busy(w, a);
     await blocked(w, a);
     const answer = await tell(w, b, a, "8080, I think.", { re: asked.id });

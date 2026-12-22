@@ -28,6 +28,8 @@ import { inspectsQuotas, keySequenceFor, parseWorkbenchAction } from "./orchestr
 import { inspectsSettings, resolveSettingsStep, type PlanSettingsContext, type SettingsDetail } from "./orchestrator-settings.js";
 import { computerStepIssue } from "./computer-use.js";
 import type { VibyReaction } from "./reactions.js";
+import { wantsAnswer, type MessageKind } from "./messages.js";
+import type { Doing } from "./waits.js";
 import { parseLeads, parseReminderTime, type VibyReminder } from "./reminders.js";
 import { webStepIssue } from "./web.js";
 
@@ -122,7 +124,7 @@ export const STEP_KINDS: readonly OrchestratorStepKind[] = [
 ];
 
 /** Why a step can't run as it stands; the plan card asks the person to fix it. */
-export type StepIssue = "workspace" | "engine" | "engineMissing" | "target" | "prompt" | "effort" | "folder" | "copy" | "schedule" | "name" | "reminder";
+export type StepIssue = "workspace" | "engine" | "engineMissing" | "target" | "prompt" | "effort" | "folder" | "copy" | "schedule" | "name" | "reminder" | "message";
 
 /** A workspace a plan makes, until its step has run: later steps name it by this id. */
 export const PLANNED_PREFIX = "new:";
@@ -269,10 +271,17 @@ export type OrchestratorProblem = "noEngine" | "failed" | "unreadable" | "timeou
 /** A word from VibeForge itself about a CLI Maestro started or told: its turn ended, it closed, or it is blocked on a prompt. */
 export interface MaestroNote {
   kind: "finished" | "ended" | "waiting" | "status" | "question";
-  /** A reply returned on the asking terminal's socket. */
-  answer?: { by: "viby" | "person"; text: string };
-  /** Live desktop controls only. Never saved or used as authorization. */
-  crew?: { id: string; auto: boolean; canDraft: boolean; pending: boolean; drafting: boolean; draft?: string; failed?: boolean; review: boolean };
+  /** A question: the id of its message, which is kept until it has its answer (src/shared/inbox.ts). */
+  question?: string;
+  /** Its answer, and whose it is. `lost`: nothing shows that it arrived ("unsure"), or it never went in ("unsent"). */
+  answer?: { by: "viby" | "person"; text: string; lost?: "unsure" | "unsent" };
+  /**
+   * Live desktop controls only. Never saved or used as authorization. `pending`: the question is
+   * open. `alone`: Viby sees to it now without the person. `passed`: what the person has to decide
+   * first, in Viby's words. `limited`: Viby has set about answering its CLI this often by itself and
+   * may do so no more. `away`: its CLI isn't open.
+   */
+  crew?: { id: string; auto: boolean; canDraft: boolean; pending: boolean; drafting: boolean; alone?: boolean; draft?: string; failed?: boolean; passed?: string; limited?: number; away?: boolean; review: boolean };
   ptyId: string;
   runId: string | null;
   /** "Claude Code", and where: "VibeForge · fix-tray". */
@@ -285,6 +294,8 @@ export interface MaestroNote {
   changes: string | null;
   /** The start of what it answered, when its own log has that. */
   reply?: string | null;
+  /** How many commands it started still run, though its turn is over. */
+  background?: number;
 }
 
 /** What Viby says or does by itself while a call is on: a note about a CLI, an answer a read step fetched, or ending the call. */
@@ -396,6 +407,8 @@ export interface OrchestratorView {
   /** What Viby is actively checking or carrying out right now, for the thin live status line. */
   activity?: OrchestratorActivity | null;
   turns: OrchestratorTurn[];
+  /** Messages between the CLIs, and to Viby, that wait to go in or for their answer, oldest first. */
+  messages?: PlanMessage[];
   /** Copies waiting for a person to apply or discard them, oldest first. */
   copies?: MaestroCopy[];
   /** Where a new workspace's folder goes unless a step says otherwise (Settings, or where most are). */
@@ -525,6 +538,20 @@ export function withModels(row: Pick<EngineRow, "id" | "bin">, models: PlannerMo
   return models?.length && launchKind(row) === "codex" ? { models } : {};
 }
 
+/** A message between CLIs, or one to Viby, that waits to go in or for its answer, as Viby is told of it. */
+export interface PlanMessage {
+  id: string;
+  kind: MessageKind;
+  /** Who it is from and for: a running CLI's id, "viby", or the name of one that isn't open. */
+  from: string;
+  to: string;
+  /** How long ago it was sent (ms). */
+  age: number;
+  /** What it waits for, in words. */
+  waits: string;
+  text: string;
+}
+
 export interface PlanContext {
   workspaces: Array<{ id: string; name: string; folder: string; git: boolean }>;
   /**
@@ -565,7 +592,15 @@ export interface PlanContext {
     branch?: string;
     /** Interactive TUI prompt on screen waiting for a person (folder trust, y/n confirmation). */
     waiting?: string;
+    /** What it is doing, for how long (ms), and how many commands it started still run. */
+    doing?: Doing;
+    since?: number;
+    background?: number;
   }>;
+  /** Messages between them, and to Viby, that wait to go in or for their answer, oldest first. */
+  messages?: PlanMessage[];
+  /** Those of them that wait on each other in a circle, by id. */
+  circles?: string[][];
   /** Copies waiting for review (Apply or Discard). */
   copies?: Array<{ id: string; name: string; branch: string; workspace: string }>;
   /** Saved VibeForge agents (teammates with their own brief, memory, skills and engine). */
@@ -1014,6 +1049,12 @@ export function stepIssue(step: OrchestratorStep, context: PlanContext): StepIss
   if (step.kind === "talk") {
     const action = normalizeTalkAction(step.action);
     if (!action) return "prompt";
+    if (action === "answer") {
+      if (!context.messages?.some((item) => item.id === step.target && wantsAnswer(item.kind))) return "message";
+      return step.prompt.trim() ? null : "prompt";
+    }
+    // Only a turn beside the conversation hands something to the person: here the person is the one it talks to.
+    if (action === "person") return "prompt";
     if (!context.running.some((item) => item.id === step.target)) return "target";
     if (action === "review" || action === "send-draft") {
       const other = step.agents?.[0] ?? "";

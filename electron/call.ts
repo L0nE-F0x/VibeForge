@@ -142,7 +142,7 @@ export class Call {
       looking: () => Looking | null;
       /** Optional desktop window names for STT vocabulary when computer use is enabled. */
       openWindows?: () => string[];
-      words: Pick<MainText, "say" | "coreText">;
+      words: Pick<MainText, "say" | "count" | "coreText">;
       log: LogFile;
       send: (state: CallState) => void;
       /** For tests: the pause after Viby speaks. */
@@ -891,6 +891,7 @@ export class Call {
         status: (who) => words.say("orch.crew.status", who),
         says: (reply) => words.say("call.itSays", { reply }),
         changes: (summary) => words.coreText(summary),
+        background: (count) => words.count("doing.background", count),
         more: words.say("call.readMore"),
         fromScreen: words.say("call.readScreen"),
       },

@@ -8,6 +8,7 @@ import { startCompanionHttp, type CompanionActions } from "../../src/core/compan
 import { phoneCoreText, phoneLanguage, phoneWords } from "../../src/core/companion-text.js";
 import { TeamService, type DeskHost, type SpawnRequest } from "../../src/core/team-service.js";
 import type { LiveSession } from "../../src/core/types.js";
+import type { DoingView, WaitView } from "../../src/shared/waits.js";
 
 function tempDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "vibeforge-phone-"));
@@ -123,6 +124,31 @@ describe("phone desk", () => {
     expect(isCodingSession({ kind: "shell", programEngineId: null })).toBe(false);
     expect(isCodingSession({ kind: "shell", programEngineId: "claude" })).toBe(true);
     expect(isCodingSession({ kind: "run", programEngineId: null })).toBe(true);
+  });
+
+  it("counts a CLI that waits for another one as working, and never sends what it asked", () => {
+    const wait: WaitView = { id: "m1", name: "Codex", at: "p2", since: 5000, began: "Which port does the server use?" };
+    const session = (ptyId: string, doing: Partial<DoingView>) => live({ ptyId, title: ptyId, cwd: "/work/notes", workspaceId: "notes", working: false, startedAt: `2026-10-03T0${9 - Number(ptyId[1])}:00:00.000Z`, doing: { doing: "waiting", since: 0, background: 0, waitsFor: [], waitedOnBy: [], ring: [], ...doing } });
+    const desk = buildDesk(
+      deskInput({
+        live: [
+          session("p1", { waitsFor: [wait] }),
+          session("p2", { waitsFor: [wait], ring: ["Codex", "Beta"] }),
+          session("p3", { doing: "background", background: 2, waitedOnBy: [wait] }),
+          session("p4", { doing: "stuck", since: 7000 }),
+          session("p5", { doing: "finished" }),
+        ],
+      }),
+    );
+    // Those that get on by themselves come first, as ever.
+    expect(desk.workspaces[0].sessions.map(({ title, state, doing }) => [title, state, doing])).toEqual([
+      ["p1", "working", { kind: "waitsFor", name: "Codex", since: 5000 }],
+      ["p4", "working", { kind: "stuck", since: 7000 }],
+      ["p2", "waiting", { kind: "ring", name: "Codex", last: "Beta", since: 5000 }],
+      ["p3", "waiting", { kind: "background", count: 2 }],
+      ["p5", "waiting", undefined],
+    ]);
+    expect(JSON.stringify(desk)).not.toContain("Which port");
   });
 
   it("puts a session outside every workspace at the end", () => {
@@ -417,8 +443,10 @@ describe("the phone page's words", () => {
     expect(de["orch.go"]).toBe("Los");
     expect(de["rail.orchestrator"]).toBe("Viby");
     expect(de["voice.listening"]).toBe("Hört zu");
+    expect(de["doing.waitsFor"]).toBe("Wartet auf {name}");
     const shared = [
       "rail.orchestrator",
+      "notify.turnOver",
       "reaction.confused",
       "reaction.down",
       "reaction.heart",
@@ -441,7 +469,7 @@ describe("the phone page's words", () => {
       "core.orchConfirmedRead",
       "core.orchConfirmedFix",
     ];
-    expect(Object.keys(de).filter((key) => !/^(phone|plans|orch)\./.test(key)).sort()).toEqual([...shared].sort());
+    expect(Object.keys(de).filter((key) => !/^(phone|plans|orch|doing)\./.test(key)).sort()).toEqual([...shared].sort());
     expect((await phoneWords("en"))["phone.credit"]).toBe("Created by {name}");
     for (const language of ["de", "es", "fr", "pt", "ja", "zh"] as const) {
       expect((await phoneWords(language))["phone.credit"]).toContain("{name}");

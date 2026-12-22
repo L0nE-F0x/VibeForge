@@ -1,5 +1,6 @@
 import type { LiveSession, TaskStatus, TaskView } from "../../../shared/api.js";
 import { splitPatch } from "../../../shared/review.js";
+import { getsOn } from "../../../shared/waits.js";
 import { FIRST_SCREEN_MS } from "../../attention.js";
 import type { Key } from "../../i18n/index.js";
 import { runWentWrong } from "../../list-view.js";
@@ -20,19 +21,19 @@ export const blockerKey = (blocker: NonNullable<TaskView["blocker"]>): Key => `t
 
 /**
  * Finer than the board's columns. A coding CLI stays open at its prompt once it has finished, so a
- * Running task is "working", "quiet" (it stopped writing: done, or stuck) or "asking" (it sits on a
- * question, such as whether to trust the folder).
+ * Running task is "working" (also while it waits for another CLI's answer), "quiet" (it stopped
+ * writing: done, or stuck) or "asking" (it sits on a question, such as whether to trust the folder).
  */
 export type TaskMood = "ready" | "blocked" | "queued" | "working" | "quiet" | "asking" | "review" | "wrong" | "done";
 
 type MoodTask = Pick<TaskView, "status" | "waiting" | "blocker" | "lastRun">;
-type MoodSession = Pick<LiveSession, "working" | "quietAt" | "needsInput" | "startedAt">;
+type MoodSession = Pick<LiveSession, "working" | "doing" | "quietAt" | "needsInput" | "startedAt">;
 
 export function taskMood(task: MoodTask, session: MoodSession | null | undefined, now = Date.now()): TaskMood {
   if (task.status === "running") {
     if (!session) return "working";
     if (session.needsInput) return "asking";
-    if (session.working) return "working";
+    if (getsOn(session)) return "working";
     if (session.quietAt) return "quiet";
     // It drew one screen and never worked: a question at the door.
     return now - Date.parse(session.startedAt) > FIRST_SCREEN_MS ? "asking" : "working";

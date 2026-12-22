@@ -1,5 +1,5 @@
 import { nameOnly } from "../../shared/inbox.js";
-import { cleanText, DEFAULT_WAIT_MS, sameName, taskReportText } from "../agent-talk.js";
+import { asSaid, cleanText, DEFAULT_WAIT_MS, sameName, taskReportText } from "../agent-talk.js";
 import { isCodingCli } from "../checkout.js";
 import { cwdAllowed } from "../places.js";
 import { replyLogFor } from "../replies.js";
@@ -276,7 +276,7 @@ export class HandedTasks {
                   taskId,
                   title,
                   started: true,
-                  reply: answered?.reply ?? null,
+                  reply: answered?.reply ? asSaid(answered.reply) : (answered?.reply ?? null),
                   note: !answered
                     ? `${by ? `${by} wrote to you, so this stopped waiting. ` : ""}${name} is still working on it. ${note}${reports}`
                     : awaits.length

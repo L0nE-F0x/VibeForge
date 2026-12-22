@@ -174,6 +174,7 @@ export function showComputer(url) {
   state.orchDraft = "";
   // Pictures picked for Viby were for the computer on show: like the words, they stay behind.
   state.orchImages = [];
+  state.answers = {};
   state.plans = null;
   state.error = "";
   state.actionError = "";
@@ -293,6 +294,8 @@ export function pageIdle() {
   const focused = typeof document === "undefined" ? null : document.activeElement;
   if (focused && /^(INPUT|TEXTAREA|SELECT)$/.test(focused.tagName)) return false;
   if (state.busy || state.screenOpen || state.callOpen || state.orchDraft.trim() || state.orchImages.length) return false;
+  // A reply counts for as long as its question is open.
+  if (state.orch?.turns.some(({ note }) => note?.open && note.question && state.answers[note.question]?.trim())) return false;
   if (typeof rambleBusy === "function" && rambleBusy()) return false;
   for (const box of [parts.prompt, parts.box]) if (box?.isConnected && box.value.trim()) return false;
   const phase = parts.mic?.dataset.phase;

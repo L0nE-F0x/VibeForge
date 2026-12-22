@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import path from "node:path";
 import { KEYRING_TOKEN_SENTINEL } from "../shared/security.js";
+import { getsOn, worthSaying, type Said } from "../shared/waits.js";
 import { programOf } from "./engines.js";
 import { cwdAllowed, isPathInside } from "./places.js";
 import type { CompanionDevice, CompanionSettings, EngineRow, LiveSession } from "./types.js";
@@ -151,12 +152,35 @@ export function tailText(text: string, maxLines: number, maxChars: number): stri
 
 export type DeskState = "working" | "waiting" | "done";
 
+/** What is said of a CLI beside its name, for the page to word (doingText in companion/js/words.js). Never what was asked. */
+export interface PhoneDoing {
+  kind: Said["kind"];
+  /** The other end of the question it is about. */
+  name?: string;
+  /** In a circle, the one that waits for this CLI. */
+  last?: string;
+  /** When that began (ms). */
+  since?: number;
+  /** How many commands still run. */
+  count?: number;
+}
+
+export function phoneDoing({ doing }: Pick<LiveSession, "doing">): PhoneDoing | undefined {
+  const said = worthSaying(doing);
+  if (!said) return undefined;
+  if (!("wait" in said)) return said;
+  const { wait, ...rest } = said;
+  return { ...rest, name: wait.name, since: wait.since };
+}
+
 export interface DeskSession {
   ptyId: string | null;
   runId: string | null;
   title: string;
   detail: string;
+  /** A CLI that waits for another one's answer gets on by itself, so it counts as working. */
   state: DeskState;
+  doing?: PhoneDoing;
   startedAt: string;
   endedAt: string | null;
   changes: string | null;
@@ -184,6 +208,8 @@ export interface DeskPayload {
   /** The coding CLIs installed here, for starting one without an agent. */
   engines: Array<{ id: string; label: string }>;
   workspaces: DeskWorkspace[];
+  /** Questions CLIs asked Viby that wait for the person: not the ones Viby is answering by itself. */
+  questions?: Array<{ id: string; engine: string; workspace: string }>;
   /** The app's version, which the server adds: a page from another version loads itself again. */
   version?: string;
   /** What this computer is called, which the server adds: a phone that shows several tells them apart by it. */
@@ -211,6 +237,7 @@ export interface DeskInput {
   engines: Array<{ id: string; label: string; available?: boolean }>;
   live: LiveSession[];
   recent: DeskRun[];
+  questions?: DeskPayload["questions"];
   nudges: string[];
   now: number;
 }
@@ -283,7 +310,8 @@ export function buildDesk(input: DeskInput): DeskPayload {
       runId: session.runId,
       title,
       detail: detail && detail !== title ? detail : "",
-      state: session.working ? "working" : "waiting",
+      state: getsOn(session) ? "working" : "waiting",
+      doing: phoneDoing(session),
       startedAt: session.cliSince || session.startedAt,
       endedAt: null,
       changes: null,
@@ -346,5 +374,5 @@ export function buildDesk(input: DeskInput): DeskPayload {
     .sort((a, b) => a.name.localeCompare(b.name));
 
   const engines = input.engines.filter((engine) => engine.available !== false).map((engine) => ({ id: engine.id, label: engine.label }));
-  return { nudges: input.nudges, agents, engines, workspaces };
+  return { nudges: input.nudges, agents, engines, workspaces, questions: input.questions };
 }

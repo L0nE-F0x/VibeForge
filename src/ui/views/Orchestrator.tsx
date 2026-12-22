@@ -1022,11 +1022,24 @@ function ConversationStream({
     setScrolledUp(false);
   }, [activeThreadId]);
 
-  const hiddenCount = compact ? 0 : Math.max(0, turns.length - visibleCount);
+  const from = turns.length - (compact ? 4 : visibleCount);
+  // A CLI's question is shown for as long as it is open, however much came after it, and then with its answer.
+  const asked = useRef(new Set<string>());
   const shown = useMemo(
-    () => (compact ? turns.slice(-4) : hiddenCount > 0 ? turns.slice(-visibleCount) : turns),
-    [compact, turns, hiddenCount, visibleCount],
+    () =>
+      turns.filter(({ id, note }, index) => {
+        if (note?.crew?.pending) asked.current.add(id);
+        return index >= from || asked.current.has(id);
+      }),
+    [turns, from],
   );
+  const hiddenCount = compact ? 0 : turns.length - shown.length;
+  // Auto-reply is for a CLI, not for a question: one card of each has the switch, its newest open question or else its newest card.
+  const autoSwitches = useMemo(() => {
+    const cards = new Map<string, string>();
+    for (const { id, note } of shown) if (note?.crew && (note.crew.pending || !cards.has(note.ptyId))) cards.set(note.ptyId, id);
+    return new Set(cards.values());
+  }, [shown]);
 
   // Keep scroll position steady when expanding earlier turns.
   useLayoutEffect(() => {
@@ -1059,7 +1072,7 @@ function ConversationStream({
   useEffect(() => {
     const node = scroller.current;
     if (node && stickToBottom.current) node.scrollTop = node.scrollHeight;
-  }, [turns.length, last?.plan, view?.thinking, view?.activity?.label, showLiveUser, callState.liveHeard]);
+  }, [turns.length, last?.plan, last?.note?.crew?.passed, view?.thinking, view?.activity?.label, showLiveUser, callState.liveHeard]);
 
   const handleScroll = useCallback(() => {
     const node = scroller.current;
@@ -1130,6 +1143,7 @@ function ConversationStream({
                 callState={revealLive ? callState : null}
                 callOn={turnCallOn}
                 revealLive={revealLive}
+                autoSwitch={autoSwitches.has(turn.id)}
               />
             );
           })}
@@ -1249,6 +1263,7 @@ const TurnView = memo(function TurnView({
   callState,
   callOn,
   revealLive,
+  autoSwitch,
 }: {
   turn: OrchestratorTurn;
   engineLabel: string;
@@ -1256,6 +1271,7 @@ const TurnView = memo(function TurnView({
   callState: CallState | null;
   callOn: boolean;
   revealLive: boolean;
+  autoSwitch: boolean;
 }) {
   const t = useT();
   // Stop ends a plan being carried out too, not only the thinking before it.
@@ -1273,7 +1289,7 @@ const TurnView = memo(function TurnView({
     );
   }
 
-  if (turn.note) return <NoteTurnView note={turn.note} />;
+  if (turn.note) return <NoteTurnView note={turn.note} at={turn.at} autoSwitch={autoSwitch} />;
 
   const running = turn.plan === "running";
   const speakingHere = revealLive && callState?.phase === "speaking";

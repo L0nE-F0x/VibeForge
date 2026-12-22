@@ -2,9 +2,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { isCodingCli } from "../checkout.js";
+import { doingWords, ringLines } from "../doing-text.js";
 import { isDirectory } from "../fsx.js";
 import { matchProtectedPath } from "../protected-paths.js";
 import { parseComputerSurface, parseOptions } from "../../shared/orchestrator.js";
+import { parseDiffGitHeader, unquoteGitPath } from "../../shared/review.js";
 import {
   computerUseBlocked,
   detectWaitingPrompt,
@@ -23,29 +25,45 @@ import type { ServiceCore } from "./core.js";
 import type { LibraryDesk } from "./library.js";
 import type { MessageDesk } from "./messages.js";
 import type { MaestroCopies } from "./orchestrator-copies.js";
-import { expandHome, gitIn, isSensitiveInspectPath, LOOKUP_FOLDERS, LOOKUP_WALK_MS, oneLine, parseFileAndRange, readBoundedInspectText, realInside, tildify } from "./orchestrator-utils.js";
+import { expandHome, gitIn, isSensitiveInspectPath, LOOKUP_FOLDERS, LOOKUP_WALK_MS, oneLine, parseFileAndRange, readBoundedInspectText, readCleanLines, realInside, tildify } from "./orchestrator-utils.js";
 import type { RoutineDesk } from "./routines.js";
 import type { RunDesk } from "./runs.js";
 import type { TaskDesk } from "./tasks.js";
 import type { WorkspaceDesk } from "./workspaces.js";
 
-export interface InspectDeps {
-  computer?: import("../computer-use.js").ComputerUseDriver;
+/** What a look at the CLIs' own work needs. */
+export interface WorkDeps {
   core: ServiceCore;
   workspaces: WorkspaceDesk;
   messages: MessageDesk;
+  copies: MaestroCopies;
+  /** Goes over what is found before any of it is cut off: for a look whose findings go on to others, it blanks the secrets. */
+  clean?: (text: string) => string;
+}
+
+const asItIs = (text: string) => text;
+
+/** What git prints is gone through by its form: no colours, and names as they are, whatever a repository or a person has it set up to do. */
+const PLAIN = ["-c", "color.ui=false", "-c", "color.diff=false", "-c", "color.grep=false", "-c", "color.status=false", "-c", "core.quotePath=false"];
+
+export interface InspectDeps extends WorkDeps {
+  computer?: import("../computer-use.js").ComputerUseDriver;
   runs?: RunDesk;
   library?: LibraryDesk;
   routines?: RoutineDesk;
   tasks?: TaskDesk;
   chats?: ChatDesk;
-  copies: MaestroCopies;
   models: Map<string, string[]>;
   planner: () => string;
   listModels: (engineId: string) => Promise<string[]>;
   buildSettingsContext: () => PlanSettingsContext;
   projectsFolder: () => string;
   diagnostics?: () => string;
+}
+
+export interface Inspected {
+  summary: string;
+  details: string;
 }
 
 /**
@@ -159,9 +177,25 @@ export async function inspectOrchestratorStep(deps: InspectDeps, step: Orchestra
     if (inspected) return inspected;
   }
 
+  const cli = await inspectCliOrCopy(deps, step);
+  if (cli) return cli;
+  if (step.target) {
+    for (const kind of ["agent", "skill", "routine", "task", "chat", "run"] as const) {
+      const inspected = await inspectOrchestratorEntity(deps, kind, step.target);
+      if (inspected) return inspected;
+    }
+  }
+  return (await inspectWorkspace(deps, step)) ?? { summary: "Nothing found to inspect.", details: "No matching workspace, running CLI, entity, or copy was found." };
+}
+
+/** A copy's diff, or a running CLI's latest reply, screen and uncommitted files; null when the step names neither. */
+export async function inspectCliOrCopy(deps: WorkDeps, step: OrchestratorStep): Promise<Inspected | null> {
+  const clean = deps.clean ?? asItIs;
   const copy = step.target ? deps.copies.list().find((item) => item.id === step.target) : undefined;
   if (copy) {
-    const diff = await deps.copies.diff(copy.id).catch(() => "");
+    const folder = deps.core.workspaceById(copy.openedWorkspaceId)?.path ?? copy.path;
+    const patch = await deps.copies.diff(copy.id).catch(() => "");
+    const diff = clean(readablePatch(patch, copy.path, folder, deps.core.store.readSettings().security.protectedPaths));
     const clipped = diff.length > 10_000 ? `${diff.slice(0, 10_000)}\n… (truncated)` : diff || "(no diff yet)";
     return {
       summary: `Copy ${copy.name} (${copy.branch}): ${diff ? `${diff.split("\n").length} diff lines` : "no changes yet"}`,
@@ -175,28 +209,29 @@ export async function inspectOrchestratorStep(deps: InspectDeps, step: Orchestra
       deps.core.options.host.screen ? deps.core.options.host.screen(session.ptyId).catch(() => "") : Promise.resolve(""),
       gitIn(["status", "--short"], session.programCwd || session.cwd),
     ]);
-    const tailScreen = screen.split(/\r?\n/).filter((line) => line.trim()).slice(-40).join("\n");
-    const waiting = detectWaitingPrompt(screen);
+    const tailScreen = clean(screen).split(/\r?\n/).filter((line) => line.trim()).slice(-40).join("\n");
+    const state = isCodingCli(session) ? deps.messages.doing(session.ptyId) : null;
+    const waiting = state ? state.prompt : detectWaitingPrompt(screen);
     const parts = [
-      `CLI: ${session.program || session.title} in ${tildify(session.programCwd || session.cwd)} (${session.working ? "working" : waiting ? `WAITING ON PROMPT: "${waiting}"` : "idle"})`,
-      ...(answer.reply ? [`Latest reply:\n${answer.reply.slice(0, 6000)}`] : []),
+      `CLI: ${session.program || session.title} in ${tildify(session.programCwd || session.cwd)} (${waiting ? `WAITING ON PROMPT: "${waiting}"` : state ? doingWords({ ...state, since: deps.core.now().getTime() - state.since }) : session.working ? "working" : "idle"})`,
+      ...(answer.reply ? [`Latest reply:\n${clean(answer.reply).slice(0, 6000)}`] : []),
       ...(tailScreen ? [`Terminal screen (last lines):\n${tailScreen.slice(-4000)}`] : []),
       ...(status.code === 0 && status.stdout.trim() ? [`Git status:\n${status.stdout.trim().slice(0, 2000)}`] : []),
     ];
-    const summary = waiting ? `Waiting on prompt: ${waiting}` : answer.reply ? oneLine(answer.reply, 120) : oneLine(tailScreen || "Idle.", 120);
+    const summary = waiting ? `Waiting on prompt: ${waiting}` : answer.reply ? oneLine(clean(answer.reply), 120) : oneLine(tailScreen || "Idle.", 120);
     return { summary, details: parts.join("\n\n") };
   }
-  if (step.target) {
-    for (const kind of ["agent", "skill", "routine", "task", "chat", "run"] as const) {
-      const inspected = await inspectOrchestratorEntity(deps, kind, step.target);
-      if (inspected) return inspected;
-    }
-  }
+  return null;
+}
+
+/** A workspace's git state, branches, files or one file; null when the step names none that is there. */
+export async function inspectWorkspace(deps: WorkDeps, step: OrchestratorStep): Promise<Inspected | null> {
+  const clean = deps.clean ?? asItIs;
   const ws = step.workspaceId ? deps.core.workspaceById(step.workspaceId) : null;
   if (ws && isDirectory(ws.path)) {
     const protectedPaths = deps.core.store.readSettings().security.protectedPaths;
     const searchMatch = step.action === "search" ? step.prompt.trim() : /^(?:search|grep)\s*[:=]\s*(.+)$/i.exec(step.prompt)?.[1]?.trim();
-    if (searchMatch) return searchWorkspace(ws.name, ws.path, searchMatch, protectedPaths);
+    if (searchMatch) return searchWorkspace(ws.name, ws.path, searchMatch, protectedPaths, clean);
     const treeMatch = step.action === "tree" ? (step.folder || step.prompt).trim() : /^tree(?:\s+(.+))?$/i.exec(step.prompt)?.[1]?.trim();
     if (step.action === "tree" || /^tree(?:\s|$)/i.test(step.prompt.trim())) {
       return workspaceTree(ws.name, ws.path, treeMatch && !/^tree$/i.test(treeMatch) ? treeMatch : "", protectedPaths);
@@ -213,17 +248,19 @@ export async function inspectOrchestratorStep(deps: InspectDeps, step: Orchestra
     if (!fileOnly) {
       const wantsBranches = /\bbranch(?:es)?\b/i.test(step.prompt);
       const wantsDiff = /\bdiff\b/i.test(step.prompt);
-      const [statusOut, logOut, statOut, entries, branchList, fullDiff] = await Promise.all([
-        gitIn(["status", "--short", "--branch"], ws.path),
-        gitIn(["log", "-n", "5", "--oneline"], ws.path),
+      const [statusOut, logOut, statOut, entries, branchList, fullDiff, inRepo] = await Promise.all([
+        // The workspace may be a folder of a bigger repository, whose other files aren't its own.
+        gitIn([...PLAIN, "status", "--short", "--branch", "--", "."], ws.path),
+        gitIn([...PLAIN, "log", "-n", "5", "--oneline"], ws.path),
         // Look-only: never a repository's own external diff or textconv program (runGit adds these too).
-        gitIn(["diff", "--no-ext-diff", "--no-textconv", "--stat"], ws.path),
+        gitIn([...PLAIN, "diff", "--no-ext-diff", "--no-textconv", "--stat", "--relative", "--", "."], ws.path),
         fs.promises
           .readdir(ws.path, { withFileTypes: true })
           .then((list) => list.filter((e) => !e.name.startsWith(".")).slice(0, 40).map((e) => (e.isDirectory() ? `${e.name}/` : e.name)))
           .catch(() => [] as string[]),
         wantsBranches ? deps.workspaces.listBranches(ws.id).catch(() => null) : Promise.resolve(null),
-        wantsDiff ? gitIn(["diff", "--no-ext-diff", "--no-textconv"], ws.path) : Promise.resolve(null),
+        wantsDiff ? gitIn([...PLAIN, "diff", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", "--relative", "--", "."], ws.path) : Promise.resolve(null),
+        wantsDiff ? gitIn(["rev-parse", "--show-prefix"], ws.path) : Promise.resolve(null),
       ]);
       if (statusOut.code === 0) {
         statusOk = true;
@@ -249,7 +286,7 @@ export async function inspectOrchestratorStep(deps: InspectDeps, step: Orchestra
       }
       if (statusOk) parts.push(`Git status:\n${statusLines.join("\n") || "(clean)"}`);
       if (statOut.code === 0 && statOut.stdout.trim()) parts.push(`Uncommitted diff stat:\n${statOut.stdout.trim()}`);
-      if (fullDiff && fullDiff.code === 0 && fullDiff.stdout.trim()) parts.push(`Git diff:\n${fullDiff.stdout.slice(0, 6000)}`);
+      if (fullDiff && fullDiff.code === 0 && fullDiff.stdout.trim()) parts.push(`Git diff:\n${clean(readablePatch(fullDiff.stdout, ws.path, ws.path, protectedPaths, inRepo?.stdout.trimEnd())).slice(0, 6000)}`);
       if (logOut.code === 0 && logOut.stdout.trim()) parts.push(`Recent commits:\n${logOut.stdout.trim()}`);
       if (entries.length) parts.push(`Top-level files: ${entries.join(", ")}`);
     }
@@ -272,7 +309,7 @@ export async function inspectOrchestratorStep(deps: InspectDeps, step: Orchestra
         parts.push(`File ${parsed.file}: [skipped sensitive credential/env file]`);
       } else {
         const safeFile = realInside(ws.path, path.resolve(ws.path, parsed.file));
-        const read = safeFile ? await readBoundedInspectText(safeFile, parsed.range) : null;
+        const read = safeFile ? await readBoundedInspectText(safeFile, parsed.range, clean) : null;
         if (read && "text" in read) parts.push(`File ${wantedRaw}:\n${read.text}`);
         else if (read) parts.push(`File ${parsed.file}: [skipped ${read.reason}]`);
       }
@@ -281,22 +318,23 @@ export async function inspectOrchestratorStep(deps: InspectDeps, step: Orchestra
     const cleanStatus = statusOk && statusLines.length ? `${statusLines.length} modified/untracked` : "clean";
     return { summary: `${ws.name}: ${branchName || "folder"} (${cleanStatus})`, details: parts.join("\n\n") };
   }
-  return { summary: "Nothing found to inspect.", details: "No matching workspace, running CLI, entity, or copy was found." };
+  return null;
 }
 
 async function inspectProblems(deps: InspectDeps): Promise<{ summary: string; details: string }> {
   const sections: string[] = [];
-  const idleClis = deps.core.listLive().filter((session) => isCodingCli(session) && !session.working);
-  const waitingPrompts = (
-    await Promise.all(
-      idleClis.map(async (session) => {
-        const screen = deps.core.options.host.screen ? await deps.core.options.host.screen(session.ptyId).catch(() => "") : "";
-        const waiting = screen ? detectWaitingPrompt(screen) : null;
-        return waiting ? `- ${session.program || session.title} (${session.ptyId}): "${waiting}"` : null;
-      }),
-    )
-  ).filter((line): line is string => line !== null);
-  if (waitingPrompts.length) sections.push(`Waiting for user prompt (${waitingPrompts.length}):\n${waitingPrompts.join("\n")}`);
+  await deps.messages.look();
+  const name = (ptyId: string) => `${deps.core.live.get(ptyId)?.program || deps.core.live.get(ptyId)?.title} (${ptyId})`;
+  const clis = deps.core.listLive().flatMap(({ ptyId }) => {
+    const state = deps.messages.doing(ptyId);
+    return state ? [{ ptyId, ...state }] : [];
+  });
+  const atPrompt = clis.filter((cli) => cli.doing === "needsYou");
+  if (atPrompt.length) sections.push(`Waiting for user prompt (${atPrompt.length}):\n${atPrompt.map((cli) => `- ${name(cli.ptyId)}: "${cli.prompt ?? ""}"`).join("\n")}`);
+  const stuck = clis.filter((cli) => cli.doing === "stuck");
+  if (stuck.length) sections.push(`Maybe stuck (${stuck.length}):\n${stuck.map((cli) => `- ${name(cli.ptyId)}: ${doingWords({ doing: cli.doing, since: deps.core.now().getTime() - cli.since })}`).join("\n")}`);
+  const circles = ringLines(deps.messages.circles(), name);
+  if (circles.length) sections.push(`Waiting for each other:\n${circles.map((line) => `- ${line}`).join("\n")}`);
 
   const routines = deps.routines?.listRoutines() ?? [];
   const brokenRoutines = routines.filter((r) => r.issues.length > 0 || r.failStreak >= 3);
@@ -324,7 +362,7 @@ async function inspectProblems(deps: InspectDeps): Promise<{ summary: string; de
 
   if (!sections.length) return { summary: "No active problems or failed runs.", details: "No waiting prompts, failing routines, failed runs, or pending copies." };
   return {
-    summary: `${waitingPrompts.length} waiting · ${brokenRoutines.length} routine issues · ${failedRuns.length} failed runs`,
+    summary: `${atPrompt.length} waiting · ${brokenRoutines.length} routine issues · ${failedRuns.length} failed runs`,
     details: sections.join("\n\n"),
   };
 }
@@ -371,16 +409,45 @@ function isBlockedWorkspaceRel(wsPath: string, rel: string, protectedPaths: read
   );
 }
 
-async function searchWorkspace(name: string, wsPath: string, query: string, protectedPaths: readonly string[] = []): Promise<{ summary: string; details: string }> {
-  const grep = await gitIn(["grep", "-n", "-I", "-i", "--max-count=6", "-F", "--", query], wsPath);
+/**
+ * A patch without what Viby may not read: of a file under Protected Paths, or one that holds
+ * credentials, only the name is left. `top` is where the patch's names start, `folder` the workspace,
+ * and `inRepo` the way to it in its repository ("site/").
+ */
+function readablePatch(patch: string, top: string, folder: string, protectedPaths: readonly string[], inRepo = ""): string {
+  return patch
+    .split(/^(?=diff --(?:git|cc|combined) )/m)
+    .map((block) => {
+      const header = block.split("\n", 1)[0];
+      // While a merge has conflicts, git names a file only once, and by its way from the repository's top.
+      const merging = unquoteGitPath(/^diff --(?:cc|combined) (.+)$/.exec(header)?.[1] ?? "");
+      const once = merging.startsWith(inRepo) ? merging.slice(inRepo.length) : merging;
+      const names = once ? { oldPath: once, path: once } : parseDiffGitHeader(header);
+      const blocked = names && [names.oldPath, names.path].some((file) => isBlockedWorkspaceRel(folder, path.relative(folder, path.join(top, file)).replace(/\\/g, "/"), protectedPaths));
+      return blocked ? `${names.path}: [skipped sensitive credential/env file (Protected Paths)]\n` : block;
+    })
+    .join("");
+}
+
+/** How far into a file a line that git found is looked at together with the others. */
+const SEARCHED_MOST = 4 * 1024 * 1024;
+
+async function searchWorkspace(name: string, wsPath: string, query: string, protectedPaths: readonly string[] = [], clean = asItIs): Promise<{ summary: string; details: string }> {
+  // With -z a hit is the file's name as it is, the line's number and the line, a NUL between them.
+  const grep = await gitIn([...PLAIN, "grep", "-z", "-n", "-I", "-i", "--no-column", "--no-full-name", "--max-count=6", "-F", "--", query], wsPath);
   const hits: string[] = [];
   if (grep.code === 0 || grep.code === 1) {
-    for (const line of grep.stdout.split("\n")) {
-      if (!line) continue;
-      const sep = line.indexOf(":");
-      const rel = sep > 0 ? line.slice(0, sep) : "";
-      if (rel && isBlockedWorkspaceRel(wsPath, rel, protectedPaths)) continue;
-      hits.push(oneLine(line, 180));
+    let file = "";
+    let lines: string[] | null = null;
+    for (const [, rel, number, line] of grep.stdout.matchAll(/([^\0]+)\0(\d+)\0([^\n]*)\n?/g)) {
+      if (isBlockedWorkspaceRel(wsPath, rel, protectedPaths)) continue;
+      // A line of a key can't be told from any other by itself: the whole file says.
+      if (rel !== file && clean !== asItIs) {
+        file = rel;
+        const safe = realInside(wsPath, path.resolve(wsPath, rel));
+        lines = safe ? await readCleanLines(safe, SEARCHED_MOST, clean) : null;
+      }
+      hits.push(oneLine(`${clean(rel)}:${number}:${lines?.[Number(number) - 1] ?? clean(line)}`, 180));
       if (hits.length >= 40) break;
     }
   } else {
@@ -397,12 +464,9 @@ async function searchWorkspace(name: string, wsPath: string, query: string, prot
         if (entry.isDirectory()) await walk(full, depth + 1);
         else if (entry.isFile()) {
           const safe = realInside(wsPath, full);
-          const read = safe ? await readBoundedInspectText(safe) : null;
-          if (read && "text" in read) {
-            const lines = read.text.split("\n");
-            for (let i = 0; i < lines.length && hits.length < 40; i += 1) {
-              if (lines[i].toLowerCase().includes(needle)) hits.push(`${rel}:${i + 1}:${oneLine(lines[i], 140)}`);
-            }
+          const lines = (safe ? await readCleanLines(safe, 16 * 1024, clean) : null) ?? [];
+          for (let i = 0; i < lines.length && hits.length < 40; i += 1) {
+            if (lines[i].toLowerCase().includes(needle)) hits.push(`${rel}:${i + 1}:${oneLine(lines[i], 140)}`);
           }
         }
       }
@@ -418,7 +482,7 @@ async function searchWorkspace(name: string, wsPath: string, query: string, prot
 async function workspaceTree(name: string, wsPath: string, subpath: string, protectedPaths: readonly string[] = []): Promise<{ summary: string; details: string }> {
   const cleanSub = subpath.replace(/^\/+/, "");
   const cleanSafe = cleanSub && !cleanSub.split("/").includes("..") ? cleanSub : "";
-  const gitList = await gitIn(["ls-files", ...(cleanSafe ? ["--", cleanSafe] : [])], wsPath);
+  const gitList = await gitIn([...PLAIN, "ls-files", ...(cleanSafe ? ["--", cleanSafe] : [])], wsPath);
   let paths: string[] = [];
   if (gitList.code === 0 && gitList.stdout.trim()) {
     paths = gitList.stdout

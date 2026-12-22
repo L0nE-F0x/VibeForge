@@ -36,6 +36,7 @@ const ISSUE_KEYS = {
   schedule: "orch.issue.schedule",
   name: "orch.issue.name",
   reminder: "orch.issue.reminder",
+  message: "orch.issue.message",
 };
 /** The word for each kind of step that isn't a start (which shows its CLI and workspace instead). @type {Record<string, string>} */
 const KIND_KEYS = { tell: "orch.tell", stop: "orch.close", show: "orch.show", read: "orch.read", apply: "orch.applyStep", discard: "orch.discard" };
@@ -133,7 +134,7 @@ function otherStepKey(step) {
     return "orch.chat";
   }
   if (step.kind === "run") return act === "tidy" ? "orch.runTidy" : "orch.run";
-  if (step.kind === "talk") return "orch.talk";
+  if (step.kind === "talk") return act === "answer" ? "orch.answer" : "orch.talk";
   if (step.kind === "task") {
     if (act === "edit") return "orch.taskEdit";
     if (act === "delete") return "orch.taskDelete";
@@ -151,6 +152,12 @@ function otherStepKey(step) {
   const promptAct = step.prompt.trim().toLowerCase();
   return act === "enable" || promptAct === "enable" ? "orch.routineOn" : act === "disable" || promptAct === "disable" ? "orch.routineOff" : "orch.routineRun";
 }
+
+/**
+ * It answers a question a CLI has open.
+ * @param {PhoneStep} step
+ */
+const isAnswer = (step) => step.kind === "talk" && step.action === "answer";
 
 /**
  * What stands in a step's way, in its own words.
@@ -187,7 +194,8 @@ export function planCard(turn) {
   const blocked = waiting ? steps.filter((step) => step.issue).length : 0;
   const card = el(
     "div",
-    { class: `orch-plan state-${plan}` },
+    // A box keeps the focus until the tap on a button is done: the page would move under the finger as the keyboard goes.
+    { class: `orch-plan state-${plan}`, onmousedown: (event) => void (/** @type {Element} */ (event.target).closest("button") && event.preventDefault()) },
     el("div", { class: "orch-plan-head" }, el("span", { class: `chip ${PLAN_TONE[plan] || "done"}` }, t(`orch.plan.${plan}`)), el("span", { class: "small faint" }, tCount("orch.steps", steps.length))),
     steps.map((step) => stepNode(turn, step, waiting)),
   );
@@ -284,6 +292,8 @@ function stepNode(turn, step, editable) {
     main.append(el("div", { class: "orch-step-line" }, el("strong", {}, t(otherStepKey(step))), el("span", { class: "orch-target" }, what)));
     if (step.copySetup) main.append(copySetupLines(step.copySetup, !editable));
     if (step.details?.length) main.append(settingsDetailLines(step.details));
+    // It goes out in the person's name: Go is pressed knowing what was asked.
+    if (step.question) main.append(el("span", { class: "orch-asked" }, step.question));
   } else {
     const target = orch.running.find((item) => item.ptyId === step.target);
     const kindKey = /** @type {Record<string, string>} */ (KIND_KEYS)[step.kind] || "orch.close";
@@ -294,6 +304,7 @@ function stepNode(turn, step, editable) {
     (editable && Boolean(step.copySetup)) ||
     step.kind === "start" ||
     step.kind === "tell" ||
+    isAnswer(step) ||
     step.kind === "shell" ||
     step.kind === "verify" ||
     (step.kind === "memory" && step.action !== "clear") ||
@@ -446,7 +457,7 @@ function promptField(turn, step, value) {
   const box = el("textarea", {
     class: command ? "orch-prompt mono" : "orch-prompt",
     "data-field": "prompt",
-    "aria-label": t(command ? "orch.copyCommand" : "orch.prompt"),
+    "aria-label": t(command ? "orch.copyCommand" : isAnswer(step) ? "orch.answer" : "orch.prompt"),
     placeholder: command ? t("orch.copyCommandUnchanged") : null,
   });
   box.value = value;
@@ -458,7 +469,7 @@ function promptField(turn, step, value) {
 }
 
 /** @param {HTMLTextAreaElement} box */
-function sizePrompt(box) {
+export function sizePrompt(box) {
   box.style.height = "0px";
   box.style.height = `${Math.min(240, Math.max(44, box.scrollHeight + 2))}px`;
 }

@@ -10,20 +10,23 @@ import { callButton, paintCallButton } from "./call.js";
 import { micParts, paintMic } from "./mic.js";
 import { icon } from "./nav.js";
 import { setView, update } from "./pages.js";
-import { pendingSteps, planCard, sizePrompts } from "./plan-card.js";
+import { pendingSteps, planCard, sizePrompt, sizePrompts } from "./plan-card.js";
 import { paintScreenButton, screenButton } from "./screen.js";
 import { openSession } from "./session.js";
 import { parts, state } from "./state.js";
-import { stateLabel, t, tCount, words } from "./words.js";
+import { doingText, stateLabel, t, tCount, words } from "./words.js";
 
 /** @typedef {import("./state.js").PhoneOrchestrator} PhoneOrchestrator */
 /** @typedef {import("./state.js").PhoneTurn} PhoneTurn */
+/** @typedef {import("./state.js").PhoneNote} PhoneNote */
 /** @typedef {import("./state.js").PhoneRunning} PhoneRunning */
 /** @typedef {import("./state.js").ThreadSummary} ThreadSummary */
 /** @typedef {import("./state.js").OrchCheck} OrchCheck */
 
 const MAX_ORCH_IMAGES = 4;
 const MAX_ORCH_IMAGE_BYTES = 10 * 1024 * 1024;
+/** A reply to a CLI's question, as long as the computer takes one. */
+const MAX_ANSWER = 1200;
 
 /** @param {string | null | undefined} id */
 export function engineLabel(id) {
@@ -381,24 +384,30 @@ function paintPlanner() {
 }
 
 /**
- * The conversation, one node per turn, rebuilt only when that turn changed. A plan card someone
- * is typing in waits until they leave it. Returns whether anything moved.
+ * The conversation, one node per turn, rebuilt only when that turn changed. A plan card or a
+ * question someone is typing in waits until they leave it. Returns whether anything moved.
  */
 function paintTurns() {
   const orch = /** @type {PhoneOrchestrator} */ (state.orch);
   // A plan card names CLIs, workspaces and running terminals, so it is redrawn when those change.
   const context = JSON.stringify([orch.engines, orch.workspaces, orch.copies, orch.running.map((item) => [item.ptyId, item.label]), [...pendingSteps], orch.ringing ?? []]);
-  const seen = new Set();
+  const seen = new Set(orch.turns.map((turn) => turn.id));
+  let changed = false;
+  // Turns that have gone leave first, so the others stay where they are: a node that is moved loses the focus, and with it the keyboard.
+  for (const [id, entry] of parts.orchTurns) {
+    if (seen.has(id)) continue;
+    entry.node.remove();
+    parts.orchTurns.delete(id);
+    changed = true;
+  }
   /** @type {HTMLElement | null} */
   let previous = null;
-  let changed = false;
   for (const turn of orch.turns) {
-    seen.add(turn.id);
     const key = JSON.stringify(turn) + context;
     let entry = parts.orchTurns.get(turn.id);
     let fresh = false;
-    // A card is left alone while someone types in it, unless its plan has gone ahead (or been dropped) meanwhile.
-    if (!entry || (entry.key !== key && !(turn.plan === "waiting" && editingIn(entry.node)))) {
+    // A card is left alone while someone types in it, unless its plan has gone ahead (or been dropped), or its question was answered, meanwhile.
+    if (!entry || (entry.key !== key && !((turn.plan === "waiting" || turn.note?.open) && editingIn(entry.node)))) {
       const node = turnNode(turn);
       if (entry) entry.node.replaceWith(node);
       entry = { key, node };
@@ -416,18 +425,12 @@ function paintTurns() {
     changed ||= fresh;
     previous = entry.node;
   }
-  for (const [id, entry] of parts.orchTurns) {
-    if (seen.has(id)) continue;
-    entry.node.remove();
-    parts.orchTurns.delete(id);
-    changed = true;
-  }
   return changed;
 }
 
 /**
- * VibeForge's own word about a CLI Maestro started or told: its turn ended (with the start of its answer), or it closed.
- * @param {NonNullable<PhoneTurn["note"]>} note
+ * VibeForge's own word about a CLI Maestro started or told: its turn ended (with the start of its answer), it closed, or it has something to say or ask.
+ * @param {PhoneNote} note
  */
 function noteNode(note) {
   const orch = /** @type {PhoneOrchestrator} */ (state.orch);
@@ -436,6 +439,7 @@ function noteNode(note) {
     "span",
     { class: "orch-said" },
     t(note.kind === "question" ? "orch.crew.question" : note.kind === "status" ? "orch.crew.status" : note.kind === "finished" ? "orch.note.finished" : note.kind === "waiting" ? "orch.note.waiting" : "orch.note.ended", { engine: note.engine, workspace: note.workspace }),
+    note.background ? el("span", { class: "faint" }, ` · ${tCount("doing.background", note.background)}`) : null,
     note.changes ? el("span", { class: "faint" }, ` · ${note.changes}`) : null,
   );
   const open = running
@@ -444,8 +448,70 @@ function noteNode(note) {
       ? el("button", { class: "ghost small-btn", type: "button", "data-act": "open", disabled: state.busy, onclick: () => openSession({ ptyId: "", runId: /** @type {string} */ (note.runId) }) }, t("phone.orchOpen"))
       : null;
   const reply = note.reply ? el("span", { class: "orch-prompt-text" }, note.reply) : null;
-  const answer = note.answer ? el("span", { class: "orch-prompt-text" }, t(note.answer.by === "viby" ? "orch.crew.advice" : "orch.crew.person") + " · " + note.answer.text) : null;
-  return el("div", { class: "orch-turn from-vibeforge orch-note" }, whoMark(), el("div", { class: "orch-body" }, said, reply, answer, open ? el("div", { class: "orch-step-actions" }, open) : null));
+  const answer = note.answer
+    ? [
+        el("span", { class: "orch-prompt-text" }, t(note.answer.by === "viby" ? "orch.crew.advice" : "orch.crew.person") + " · " + note.answer.text),
+        note.answer.lost ? el("span", { class: "orch-warn" }, t(note.answer.lost === "unsure" ? "orch.crew.unsure" : "orch.crew.unsent")) : null,
+      ]
+    : note.question && !note.open
+      ? el("span", { class: "small faint" }, t("orch.crew.closed"))
+      : null;
+  return el("div", { class: "orch-turn from-vibeforge orch-note" }, whoMark(), el("div", { class: "orch-body" }, said, reply, answer, note.open ? replyForm(note, open) : open ? el("div", { class: "orch-step-actions" }, open) : null));
+}
+
+/**
+ * Under a question that is still open: what Viby leaves to the person, and a box to reply in.
+ * @param {PhoneNote} note
+ * @param {HTMLElement | null} open The button to the CLI that asked.
+ */
+function replyForm(note, open) {
+  const id = /** @type {string} */ (note.question);
+  const box = el("textarea", { class: "orch-prompt", maxlength: MAX_ANSWER, "aria-label": t("orch.crew.reply"), placeholder: t("orch.crew.reply") });
+  box.value = state.answers[id] || "";
+  box.addEventListener("input", () => {
+    state.answers[id] = box.value;
+    sizePrompt(box);
+    box.scrollIntoView({ block: "nearest" });
+  });
+  const send = el("button", { class: "btn small-btn", type: "button", "data-act": "answer", disabled: state.busy, onclick: () => void sendReply(id, box, send) }, t("phone.send"));
+  const dismiss = el("button", { class: "ghost small-btn", type: "button", "data-act": "dismiss", disabled: state.busy, onclick: () => void settleQuestion(id) }, t("orch.crew.dismiss"));
+  return [
+    note.passed ? el("span", { class: "orch-problem-text" }, t("orch.crew.passed"), el("br", {}), note.passed) : null,
+    box,
+    note.away ? el("span", { class: "small faint" }, t("orch.crew.away", { engine: note.engine })) : null,
+    // The box keeps the focus until the tap is done: the page would move under the finger as the keyboard goes.
+    el("div", { class: "orch-step-actions", onmousedown: (event) => event.preventDefault() }, send, dismiss, open),
+  ];
+}
+
+/**
+ * When the computer refuses it, the banner says why and the words stay in the box.
+ * @param {string} id
+ * @param {HTMLTextAreaElement} box
+ * @param {HTMLButtonElement} send
+ */
+async function sendReply(id, box, send) {
+  const text = box.value.trim();
+  if (!text) return;
+  // The card isn't drawn again while someone types in it.
+  box.blur();
+  send.textContent = t("phone.sending");
+  if (!(await settleQuestion(id, text))) send.textContent = t("phone.send");
+}
+
+/**
+ * Answers a question, or closes it without a reply. The card shows that at once rather than at the next poll, so nothing is sent twice.
+ * @param {string} id
+ * @param {string} [text]
+ */
+function settleQuestion(id, text) {
+  return withBusy(async () => {
+    await post(`/api/orchestrator/${text ? "answer" : "dismiss"}`, { questionId: id, text });
+    delete state.answers[id];
+    const note = state.orch?.turns.find((turn) => turn.note?.question === id)?.note;
+    if (note) Object.assign(note, { open: false }, text ? { answer: { by: "person", text } } : {});
+    return true;
+  });
 }
 
 /** @param {Blob} file @returns {Promise<string | null>} */
@@ -640,7 +706,7 @@ function paintRunning() {
   const running = state.orch?.running ?? [];
   const own = running.filter((item) => item.orchestrated);
   parts.runningOpen.hidden = running.length === 0;
-  const key = JSON.stringify([running, state.busy]);
+  const key = JSON.stringify([running, state.busy, Math.floor(Date.now() / 60000)]);
   if (key === parts.runningKey) return;
   parts.runningKey = key;
   const lit = running.some((item) => item.state === "working") ? "working" : "waiting";
@@ -665,6 +731,7 @@ function paintRunning() {
           { class: "grow orch-member-copy" },
           el("span", { class: "title" }, item.name, item.orchestrated ? el("span", { class: "orch-mine" }, ` · ${t("orch.mine")}`) : null),
           el("span", { class: "small muted" }, item.workspace),
+          item.doing ? el("span", { class: "small muted" }, doingText(item.doing)) : null,
         ),
         el("span", { class: `pill ${item.state}` }, stateLabel(item.state)),
       ),

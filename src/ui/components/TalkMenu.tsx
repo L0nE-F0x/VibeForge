@@ -2,6 +2,7 @@ import { ArrowLeft, CircleStop, FileDiff, ListChecks, MessageSquareText, Message
 import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from "react";
 import type { TalkState } from "../../shared/api.js";
 import { waitsForPerson, type MessageView } from "../../shared/inbox.js";
+import { worthSaying } from "../../shared/waits.js";
 import { call, useLive } from "../api.js";
 import { useT } from "../i18n/index.js";
 import { guardStrayKeys } from "../overlays.js";
@@ -9,6 +10,7 @@ import { PressGuard } from "../press-guard.js";
 import { useShownPath, useShownText } from "../privacy.js";
 import { deleteEach, useDeleted, useDeletedMany, useToast } from "../state.js";
 import { messageHold, messageRoute, talkText } from "../talk-text.js";
+import { DoingChip } from "./DoingChip.js";
 import { tipProps } from "./Tooltip.js";
 import { Button, Menu, Popover, TimeAgo, type MenuItem } from "./ui.js";
 
@@ -156,7 +158,7 @@ interface TalkChipProps {
   focusBack: () => void;
 }
 
-/** While a CLI talks with others: with whom, how many messages, a review's step, those that wait, and Stop; and tasks it handed out that wait for Start. */
+/** What a CLI waits for. While it talks with others: with whom, how many messages, a review's step, those that wait, and Stop; and tasks it handed out that wait for Start. */
 export function TalkChip({ ptyId, talk, focusBack }: TalkChipProps) {
   return (
     <>
@@ -166,7 +168,7 @@ export function TalkChip({ ptyId, talk, focusBack }: TalkChipProps) {
   );
 }
 
-/** For a CLI outside Code (a chat, a task, a run), only while messages wait: a mark on it leads there, so you can send or withdraw them on the spot. */
+/** For a CLI outside Code (a chat, a task, a run): what it waits for, and its messages only while some wait. A mark on it leads there, so you can send or withdraw them on the spot. */
 export function WaitingChip({ ptyId, focusBack }: Omit<TalkChipProps, "talk">) {
   const talk = useLive().data?.find((session) => session.ptyId === ptyId)?.talk;
   return <TalkStatus ptyId={ptyId} talk={talk?.waiting.length ? talk : null} focusBack={focusBack} />;
@@ -227,9 +229,10 @@ function StartChip({ ptyId, tasks }: { ptyId: string; tasks: TalkState["toStart"
   );
 }
 
-/** What a terminal's messages are up to, and Stop. While some wait, a click lists them. */
+/** What a CLI waits for, what its messages are up to, and Stop. While some wait, a click lists them. */
 function TalkStatus({ ptyId, talk, focusBack }: TalkChipProps) {
   const t = useT();
+  const said = worthSaying(useLive().data?.find((session) => session.ptyId === ptyId)?.doing);
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const waiting = talk?.waiting.length ?? 0;
   useEffect(() => {
@@ -238,8 +241,9 @@ function TalkStatus({ ptyId, talk, focusBack }: TalkChipProps) {
     guardStrayKeys();
     if (document.activeElement === document.body) focusBack();
   }, [anchor, waiting, focusBack]);
-  const text = talk && talkText(t, talk);
-  if (!talk || !text) return null;
+  const doing = said && <DoingChip said={said} />;
+  const text = talk && talkText(t, talk, said);
+  if (!talk || text === null) return doing;
   const says = (
     <>
       <MessagesSquare size={11} />
@@ -247,27 +251,30 @@ function TalkStatus({ ptyId, talk, focusBack }: TalkChipProps) {
     </>
   );
   return (
-    <span className={`pane-talk${talk.held ? " is-held" : ""}`}>
-      {waiting ? (
-        <button type="button" className={`chip accent${anchor ? " is-open" : ""}`} aria-expanded={Boolean(anchor)} onClick={(event) => setAnchor(anchor ? null : event.currentTarget)} {...tipProps(t("talk.waitingTip"))}>
-          {says}
+    <>
+      {doing}
+      <span className={`pane-talk${talk.held ? " is-held" : ""}`}>
+        {waiting ? (
+          <button type="button" className={`chip accent${anchor ? " is-open" : ""}`} aria-expanded={Boolean(anchor)} onClick={(event) => setAnchor(anchor ? null : event.currentTarget)} {...tipProps(t("talk.waitingTip"))}>
+            {says}
+          </button>
+        ) : text ? (
+          <span className="chip accent" {...tipProps(t("talk.chipTip"))}>
+            {says}
+          </span>
+        ) : null}
+        {/* It drops what waits for good, so like Withdraw it is yours to press. */}
+        <button type="button" className="pane-talk-stop" data-viby-off-limits onClick={() => void call("talk.stop", ptyId)} {...tipProps(t("talk.stop"))} aria-label={t("talk.stop")}>
+          <CircleStop size={13} />
         </button>
-      ) : (
-        <span className="chip accent" {...tipProps(t("talk.chipTip"))}>
-          {says}
-        </span>
-      )}
-      {/* It drops what waits for good, so like Withdraw it is yours to press. */}
-      <button type="button" className="pane-talk-stop" data-viby-off-limits onClick={() => void call("talk.stop", ptyId)} {...tipProps(t("talk.stop"))} aria-label={t("talk.stop")}>
-        <CircleStop size={13} />
-      </button>
-      {anchor && waiting > 0 && (
-        <Popover anchor={anchor} onClose={() => setAnchor(null)}>
-          <div className="menu-head faint">{t("talk.waitingHead")}</div>
-          <WaitingMessages messages={talk.waiting} max={talk.max} />
-        </Popover>
-      )}
-    </span>
+        {anchor && waiting > 0 && (
+          <Popover anchor={anchor} onClose={() => setAnchor(null)}>
+            <div className="menu-head faint">{t("talk.waitingHead")}</div>
+            <WaitingMessages messages={talk.waiting} max={talk.max} />
+          </Popover>
+        )}
+      </span>
+    </>
   );
 }
 

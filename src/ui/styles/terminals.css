@@ -1272,17 +1272,73 @@
   margin-top: 3px;
 }
 
-/* Tasks this CLI handed out that wait for you: amber, like anything else waiting on you. */
-.pane-head .pane-start {
+/* What a CLI waits for or left running. A full header cuts this off last. What stands beside it only
+   gets the room that is left: first its messages, down to their icon and Stop, then the rest. */
+.pane-doing {
+  flex: 0 1 auto;
+  min-width: 27px;
+  max-width: 340px;
+  overflow: hidden;
+}
+
+.pane-doing + .pane-talk {
+  flex: 1000 1 0;
+  min-width: 49px;
+  max-width: max-content;
+}
+
+.pane-head:has(.pane-doing) :is(.pane-sub, .is-recording) {
+  flex: 30 1 0;
+  max-width: max-content;
+}
+
+/* Messages that wait are the other way round: you may have to send them. */
+.pane-doing:has(+ .pane-talk button.chip) {
+  flex: 1000 1 0;
+  max-width: max-content;
+}
+
+.pane-doing + .pane-talk:has(button.chip) {
+  flex: 0 1 auto;
+}
+
+/* On a page the title keeps room of its own beside them. */
+.page-head > .grow:has(~ .pane-doing) {
+  min-width: 35%;
+}
+
+.pane-doing svg {
   flex: none;
-  max-width: 180px;
+}
+
+/* No room for more than its first letters: the hourglass alone, and the words in its tip. */
+@container pane-head (max-width: 400px) {
+  .pane-doing .truncate {
+    position: absolute;
+    clip-path: inset(50%);
+  }
+}
+
+button.pane-doing {
   cursor: pointer;
+}
+
+/* Tasks this CLI handed out that wait for you, or CLIs that wait for each other: amber, like anything else waiting on you. */
+.pane-head .pane-start,
+.pane-doing.is-ring {
   color: var(--accent-2);
   border-color: color-mix(in srgb, var(--accent-2) 50%, transparent);
   background: color-mix(in srgb, var(--accent-2) 10%, transparent);
 }
 
+.pane-head .pane-start {
+  flex: none;
+  max-width: 180px;
+  cursor: pointer;
+}
+
 .pane-head .pane-start:hover,
+button.pane-doing:hover,
 .pane-talk button.chip:hover {
   color: var(--accent);
   border-color: var(--hover-line);
@@ -1290,6 +1346,7 @@
 }
 
 .pane-head .pane-start:focus-visible,
+button.pane-doing:focus-visible,
 .pane-talk button.chip:focus-visible {
   outline: none;
   border-color: var(--focus-line);

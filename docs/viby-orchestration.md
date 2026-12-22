@@ -2,7 +2,7 @@
 
 The plan for messages that reach a busy CLI in time, questions that don't expire, and Viby keeping watch while you're away. Started 2026-12-22 on 4.2.0.
 
-Parts 1 and 2 below shipped in 4.3.0. Parts 3 to 6 are still to be built, and this page describes them as planned.
+Parts 1 and 2 below shipped in 4.3.0. Parts 3 and 4 are built and come with the next version. Parts 5 and 6 are still to come, and this page describes them as planned.
 
 ## What goes wrong in 4.2.0
 

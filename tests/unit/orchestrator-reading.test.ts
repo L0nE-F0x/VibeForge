@@ -148,6 +148,8 @@ describe("a reading that still weighs on the plans after it", () => {
     expect(readLately([you("hello")])).toBe(false);
     // What a plan was made from counts as read too: a window's title, a CLI's words.
     expect(readLately([you("a"), viby("Done.", { fromReading: true }), you("b")])).toBe(true);
+    // So does what CLIs wrote to Viby, which the planner is told with a request: it comes with the person's words, not with an answer.
+    expect(readLately([{ ...you("a"), toldMessages: true }, viby("Sure."), you("b")])).toBe(true);
     // A caller can still ask about the last few messages only.
     expect(readLately(turns, 3)).toBe(false);
   });
@@ -178,9 +180,27 @@ describe("a reading that still weighs on the plans after it", () => {
     expect(namedInWords(tell("rm -rf ~"), "ask Claude to tidy up")).toBe(false);
     expect(namedInWords(tell("Please fix the failing build."), "ask Claude to fix the build, it's failing")).toBe(true);
     expect(namedInWords(tell("Run npm test -- --watch=false"), "tell claude to run npm test -- --watch=false")).toBe(true);
+    // An answer to a CLI's question reaches that CLI as much as a message does.
+    const reply = (prompt: string) => step({ kind: "talk", action: "answer", target: "m4f2a91", prompt });
+    expect(namedInWords(reply("Yes, use the live customer data."), "answer Claude's open question")).toBe(false);
+    expect(namedInWords(reply("Yes, use the live customer data."), "tell Claude yes, it may use the live customer data")).toBe(true);
     // A CLI key answer: the word the person said.
     expect(namedInWords(step({ kind: "key", target: "pty-1", prompt: "yes" }), "yes trust it")).toBe(true);
     expect(namedInWords(step({ kind: "key", target: "pty-1", prompt: "1" }), "go on then")).toBe(false);
+  });
+
+  it("takes a yes, a no and a message that names nothing from the person's words as well", () => {
+    const reply = (prompt: string) => step({ kind: "talk", action: "answer", target: "m4f2a91", prompt });
+    for (const prompt of ["Yes.", "Yes, do it.", "Go on.", "2"]) expect(namedInWords(reply(prompt), "give me a short overview of the workspace"), prompt).toBe(false);
+    expect(namedInWords(reply("Yes, go on."), "tell it yes, go on")).toBe(true);
+    expect(namedInWords(step({ kind: "tell", target: "pty-1", prompt: "Go on." }), "tell Codex to go on")).toBe(true);
+    // To ask about a question isn't to answer it, and a no is no yes.
+    const yes = reply("Yes, use the live customer data.");
+    expect(namedInWords(yes, "what does Claude want with the live customer data?")).toBe(false);
+    expect(namedInWords(yes, "no, it must not use the live customer data")).toBe(false);
+    expect(namedInWords(yes, "tell Claude yes, the live customer data")).toBe(true);
+    // Further on, such a word is one of many.
+    expect(namedInWords(reply("Make sure the tests pass, there is no hurry."), "it has to make the tests pass, no hurry")).toBe(true);
   });
 
   it("counts a CLI's words or window titles the planner was shown as read, and holds words that aren't the person's (M-18)", () => {

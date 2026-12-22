@@ -8,6 +8,7 @@
 
 import { createHash } from "node:crypto";
 import type { OrchestratorStep, OrchestratorTurn } from "../../shared/orchestrator.js";
+import { isAnswerStep } from "../../shared/orchestrator-actions.js";
 import { isComputerInputStep, isPersonLedComputerStep, needsPersonsWords, saidExactly } from "../../shared/orchestrator-risk.js";
 import { addressesIn, addressWrittenIn, cleanWebUrl, comparableUrl } from "../../shared/web.js";
 
@@ -26,6 +27,8 @@ function kept(addresses: readonly string[]): string[] {
 export interface ConversationTurn extends OrchestratorTurn {
   /** On the original request until answered. Keep only fingerprints, never the unfinished answer or web text. */
   pendingWeb?: string[];
+  /** On a request: the planner was given open messages between CLIs with it. Those are the CLIs' words. */
+  toldMessages?: boolean;
 }
 
 function fingerprint(address: string): string {
@@ -35,7 +38,7 @@ function fingerprint(address: string): string {
 /** Keep fingerprints out of both the desktop and companion transcripts. */
 export function visibleTurn(turn: ConversationTurn): OrchestratorTurn {
   if (turn.from !== "you") return turn;
-  const { pendingWeb, ...visible } = turn;
+  const { pendingWeb, toldMessages, ...visible } = turn;
   return visible;
 }
 
@@ -168,13 +171,13 @@ export class SeenAddresses {
  */
 export const READING_LINGERS = Number.POSITIVE_INFINITY;
 
-/** Recent answers and requests interrupted after a web reading, before the current message, newest first. */
+/** Recent answers, and requests that brought the planner something to read by themselves, before the current message, newest first. */
 function lately(turns: readonly ConversationTurn[], messages: number): ConversationTurn[] {
   const out: ConversationTurn[] = [];
   let passed = 0;
   for (let i = turns.length - 2; i >= 0 && passed < messages; i -= 1) {
     if (turns[i].from === "you") passed += 1;
-    if (turns[i].from === "vibeforge" || turns[i].pendingWeb) out.push(turns[i]);
+    if (turns[i].from === "vibeforge" || turns[i].pendingWeb || turns[i].toldMessages) out.push(turns[i]);
   }
   return out;
 }
@@ -184,7 +187,7 @@ function lately(turns: readonly ConversationTurn[], messages: number): Conversat
  * in answer to one of the person's earlier messages in this conversation.
  */
 export function readLately(turns: readonly ConversationTurn[], messages = READING_LINGERS): boolean {
-  return lately(turns, messages).some((turn) => Boolean(turn.checks?.length || turn.pendingWeb || turn.fromReading));
+  return lately(turns, messages).some((turn) => Boolean(turn.checks?.length || turn.pendingWeb || turn.toldMessages || turn.fromReading));
 }
 
 /**
@@ -236,7 +239,7 @@ export function namedInWords(step: OrchestratorStep, words: string): boolean {
   // What Viby types, the keys it presses and what it tells a CLI carry what is in them: naming the
   // step ("type it in the terminal", "ask Claude") doesn't make its words the person's (M-18).
   if (isComputerInputStep(step)) return isPersonLedComputerStep(step, words);
-  if (step.kind === "tell") return contentInWords(step.prompt, words);
+  if (tells(step)) return contentInWords(step.prompt, words);
   if (step.kind === "key") return saidExactly(step.prompt, words);
   const said = namingWords(words);
   if (!said.size) return false;
@@ -259,11 +262,15 @@ export function namedInWords(step: OrchestratorStep, words: string): boolean {
   return false;
 }
 
+/** What begins a sentence that says yes or no. */
+const YES_OR_NO = new Set(["yes", "yeah", "yep", "ok", "okay", "sure", "no", "nope", "ja", "nein", "sí", "si", "oui", "non", "sim", "não"]);
+
 /**
  * Whether what a step tells a CLI comes from the person's words. A CLI is told in sentences the planner
  * may put its own way, so a prose word counts when the person said it (or a form of it) and short or
  * everyday words don't count at all; anything with a symbol in it (a flag, a path, a pipe, a URL) must
- * be exactly as they said it, case and spacing aside.
+ * be exactly as they said it, case and spacing aside. So must a yes or a no it begins with, and all of
+ * it when it names nothing ("Go on."): there is no other word to tell whose it is.
  */
 function contentInWords(content: string, words: string): boolean {
   const fold = (text: string) => text.normalize("NFKC").toLowerCase().replace(/\s+/g, " ").trim();
@@ -271,10 +278,11 @@ function contentInWords(content: string, words: string): boolean {
   const said = namingWords(words);
   const tokens = fold(content).split(" ").map((token) => token.replace(/^[("'“‘[]+|[)"'”’\].,!?:;]+$/gu, "")).filter(Boolean);
   if (!tokens.length) return false;
-  return tokens.every((token) => {
+  const nameless = asksNothing(content);
+  return tokens.every((token, at) => {
     if (!/^[\p{L}\p{N}]+(?:['’-][\p{L}\p{N}]+)*$/u.test(token)) return heard.includes(token);
     const own = namingWords(token);
-    if (!own.size) return true;
+    if (!own.size) return (!nameless && !(at === 0 && YES_OR_NO.has(token))) || saidExactly(token, words);
     for (const mine of own) {
       let found = false;
       for (const word of said) if (mine === word || mine.includes(word) || word.includes(mine)) found = true;
@@ -310,7 +318,12 @@ export function stillFromReading(
   return heldBackLately(turns) && changing.some((step) => !namedInWords(step, words));
 }
 
+/** A message to a CLI: a new one, or the answer to a question it has open. */
+function tells(step: OrchestratorStep): boolean {
+  return step.kind === "tell" || isAnswerStep(step);
+}
+
 /** A step whose words could reach a CLI, a terminal or VibeForge: not a game's shortcut in its own window. */
 function carriesWords(step: OrchestratorStep): boolean {
-  return (isComputerInputStep(step) && needsPersonsWords(step)) || step.kind === "tell" || step.kind === "key";
+  return (isComputerInputStep(step) && needsPersonsWords(step)) || tells(step) || step.kind === "key";
 }

@@ -184,14 +184,22 @@ function menuAnswer(screen: string, want: "yes" | "no"): string | "none" | null 
   return want === "no" ? "\x1b" : null;
 }
 
-/**
- * Whether a numbered menu is open with one of its rows highlighted ("› 1. Update now" over "2. Skip"):
- * whatever it asks, Enter would pick that row.
- */
-export function numberedMenuOpen(screen: string): boolean {
+/** The highlighted row of a numbered menu that is open ("› 1. Update now" over "2. Skip"): whatever the menu asks, Enter would pick that. */
+function menuRow(screen: string): string | null {
   const lines = screen.split(/\r?\n/).filter((line) => line.trim()).slice(-18);
   const marked = lines.findLastIndex((line) => /^[\s│┃|]*[❯›>→▶]\s*\d+[.)]\s+\S/.test(line));
-  return marked >= 0 && lines.slice(Math.max(0, marked - 3), marked + 4).some((line) => /^[\s│┃|]*\d+[.)]\s+\S/.test(line));
+  const open = marked >= 0 && lines.slice(Math.max(0, marked - 3), marked + 4).some((line) => /^[\s│┃|]*\d+[.)]\s+\S/.test(line));
+  return open ? cleanPromptLine(lines[marked].trim()) : null;
+}
+
+/** Whether a numbered menu is open with one of its rows highlighted. */
+export function numberedMenuOpen(screen: string): boolean {
+  return menuRow(screen) !== null;
+}
+
+/** What a screen, or the end of one, asks a person, in its own words: a prompt, a sign-in, or the highlighted row of a menu. */
+export function openPrompt(screen: string): string | null {
+  return detectWaitingPrompt(screen) ?? menuRow(screen);
 }
 
 const CHOICES = [/\((?:y\/n|yes\/no)\)|\[(?:y\/n|yes\/no)\]/i, /^[\s│┃|]*[❯›>●◉→▶]\s*(?:yes|no|allow|approve|accept|deny|reject|proceed|cancel|trust)\b/i];

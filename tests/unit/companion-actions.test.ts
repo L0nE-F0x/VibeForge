@@ -2,6 +2,9 @@ import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { DeskSession, PhoneDoing } from "../../src/core/companion.js";
+import { phoneWords } from "../../src/core/companion-text.js";
+import type { MaestroNote } from "../../src/shared/orchestrator.js";
 
 const dir = path.join(import.meta.dirname, "../../companion/js");
 
@@ -210,9 +213,9 @@ describe("sending the next instruction from the phone", () => {
   type Parts = { prompt: Box; stick: boolean };
 
   /** The page's own sendText() and withBusy(), with the computer's answer held until `answer`. */
-  function sending() {
+  function sending(session: Pick<DeskSession, "state" | "doing"> = { state: "waiting" }, confirm = () => true) {
     const script = [
-      `const state = { busy: false, error: "", view: "session", session: { state: "waiting", ptyId: "pa", runId: "ra" }, sessionQuery: { ptyId: "pa", runId: "ra" } };`,
+      `const state = { busy: false, error: "", view: "session", session: { ...${JSON.stringify(session)}, ptyId: "pa", runId: "ra" }, sessionQuery: { ptyId: "pa", runId: "ra" } };`,
       `let parts = { prompt: { value: "Run the tests." }, stick: false };`,
       `let answer; const sent = [];`,
       `function post(route, body) { sent.push(body); return new Promise((resolve) => { answer = resolve; }); }`,
@@ -225,14 +228,14 @@ describe("sending the next instruction from the phone", () => {
       // What tapping Send does, and what opening another session does to the page on show.
       `globalThis.page = { send: () => sendText(parts.prompt.value), open(query, next) { state.sessionQuery = query; parts = next; }, answer: (result) => answer(result), state, sent, parts: () => parts };`,
     ].join("\n");
-    const context = vm.createContext({ window: { confirm: () => true } });
+    const context = vm.createContext({ window: { confirm } });
     vm.runInContext(script, context);
     return context.page as {
       send(): Promise<void>;
       open(query: { ptyId: string; runId: string }, next: Parts): void;
       answer(result: { ptyId: string; runId: string }): void;
       state: { sessionQuery: { ptyId: string; runId: string }; busy: boolean };
-      sent: Array<{ text: string }>;
+      sent: Array<{ text: string; force: boolean }>;
       parts(): Parts;
     };
   }
@@ -249,6 +252,19 @@ describe("sending the next instruction from the phone", () => {
     expect(page.state.sessionQuery).toEqual({ ptyId: "pa2", runId: "ra" });
   });
 
+  it("asks before it goes into a CLI's turn, not when that CLI only waits for another one", async () => {
+    const confirm = vi.fn(() => false);
+    await sending({ state: "working" }, confirm).send();
+    expect(confirm).toHaveBeenCalledTimes(1);
+    const page = sending({ state: "working", doing: { kind: "waitsFor", name: "Codex", since: 0 } }, confirm);
+    const done = page.send();
+    // The computer still says no if it is in a turn after all.
+    expect(page.sent[0].force).toBe(false);
+    page.answer({ ptyId: "pa", runId: "ra" });
+    await done;
+    expect(confirm).toHaveBeenCalledTimes(1);
+  });
+
   it("leaves another session's box, and which session is on show, alone when the answer comes after a change of page", async () => {
     const page = sending();
     const box = page.parts().prompt;
@@ -263,6 +279,64 @@ describe("sending the next instruction from the phone", () => {
     expect(page.state.sessionQuery).toEqual({ ptyId: "pb", runId: "" });
     expect(box.value).toBe("");
     expect(page.state.busy).toBe(false);
+  });
+});
+
+/** The page's own words about a CLI, in English, with what else `names` and `page` take from its modules. */
+async function pageWords(names: Array<[file: string, name: string]>, page: string): Promise<unknown> {
+  const script = [
+    `const words = ${JSON.stringify(await phoneWords("en"))}; const FALLBACK = {}; const language = "en";`,
+    ...["t", "tCount", "unit", "span", "doingText"].map((name) => pick("words.js", name)),
+    ...names.map(([file, name]) => pick(file, name)),
+    page,
+  ].join("\n");
+  return vm.runInNewContext(script) as unknown;
+}
+
+describe("what a CLI on the computer is doing, on the phone", () => {
+  const ago = (minutes: number) => Date.now() - minutes * 60_000;
+
+  it("is said as in its pane on the computer", async () => {
+    const doingText = (await pageWords([], "doingText")) as (doing?: PhoneDoing) => string;
+    expect(doingText({ kind: "ring", name: "Codex", last: "Beta", since: ago(5) })).toBe("Waits for Codex, and Beta for it");
+    expect(doingText({ kind: "waitsFor", name: "Codex", since: ago(12) })).toBe("Waits for Codex · 12m");
+    expect(doingText({ kind: "waitsFor", name: "Codex", since: ago(0.5) })).toBe("Waits for Codex");
+    expect(doingText({ kind: "waitedOnBy", name: "Codex", since: ago(80) })).toBe("Codex waits for its answer · 1h 20m");
+    expect([1, 3].map((count) => doingText({ kind: "background", count }))).toEqual(["1 command still runs", "3 commands still run"]);
+    expect(doingText({ kind: "stuck", since: ago(25) })).toBe("Nothing new for 25m");
+    expect(doingText()).toBe("");
+  });
+
+  it("is on Viby's note about a turn that left commands running", async () => {
+    const stub = `const state = { orch: { running: [] }, busy: false }; const whoMark = () => ""; const el = (_tag, _attributes, ...children) => children.flat().filter(Boolean).join("");`;
+    const noteNode = (await pageWords([["maestro.js", "noteNode"]], `${stub} noteNode`)) as (note: MaestroNote) => string;
+    const note: MaestroNote = { kind: "finished", ptyId: "p1", runId: null, engine: "Codex", workspace: "api", workspaceId: null, copyId: null, changes: "1 file changed" };
+    expect(noteNode({ ...note, background: 2 })).toBe("Codex in api finished its turn. · 2 commands still run · 1 file changed");
+    expect(noteNode(note)).toBe("Codex in api finished its turn. · 1 file changed");
+  });
+
+  describe("and what the phone buzzes about", () => {
+    const [atWork, quiet]: Array<Partial<DeskSession>> = [{ state: "working" }, { state: "waiting" }];
+    const asks: Partial<DeskSession> = { state: "working", doing: { kind: "waitsFor", name: "Codex", since: 0 } };
+    /** Shows the page one look at the CLI after the other, and says what it buzzed about at each. */
+    const looks = async (...sessions: Array<Partial<DeskSession>>) => {
+      const page = `const buzzes = []; const buzz = (body) => buzzes.push(body); let known = new Map(); let primed = false; (session) => { watch({ workspaces: [{ sessions: [{ ptyId: "p1", runId: null, title: "Atlas", ...session }] }] }); return buzzes.splice(0).join(); }`;
+      const look = (await pageWords(["asks", "buzzWaiting", "watch"].map((name) => ["buzz.js", name]), page)) as (session: Partial<DeskSession>) => string;
+      return sessions.map(look);
+    };
+
+    it("is a CLI that waits for you, and one that left commands running in those words", async () => {
+      expect(await looks(atWork, quiet, quiet)).toEqual(["", "Atlas is waiting", ""]);
+      expect(await looks(atWork, { ...quiet, doing: { kind: "background", count: 2 } })).toEqual(["", "Atlas has ended its turn · 2 commands still run"]);
+    });
+
+    it("isn't one that waits for another CLI, and one that has its answer only when it doesn't go on", async () => {
+      expect(await looks(atWork, asks, quiet, atWork, quiet)).toEqual(["", "", "", "", "Atlas is waiting"]);
+      expect(await looks(asks, quiet, quiet, quiet)).toEqual(["", "", "Atlas is waiting", ""]);
+      // They wait for each other, or it has a prompt open: nothing goes on by itself.
+      expect(await looks(asks, { ...quiet, doing: { kind: "ring", name: "Codex", last: "Codex", since: 0 } })).toEqual(["", "Atlas is waiting"]);
+      expect(await looks(asks, { ...asks, state: "waiting" })).toEqual(["", "Atlas is waiting"]);
+    });
   });
 });
 
@@ -331,6 +405,155 @@ describe("Go on a plan card from the phone", () => {
     await page.go();
     expect(page.posted).toEqual(["/api/orchestrator/step"]);
     expect(page.state).toMatchObject({ busy: false, actionError: "That plan has already been carried out." });
+  });
+});
+
+describe("a CLI's question to Viby on the phone", () => {
+  type Note = { question?: string; open?: boolean; [key: string]: unknown };
+
+  /** The page's own card and what its buttons do, with the computer's answer held until `answer` or `refuse`. */
+  function page() {
+    const script = [
+      `const state = { busy: false, actionError: "", view: "maestro", answers: { q1: " The search panel.\\n", q2: "Not sent yet." }, orch: { running: [{ ptyId: "p1", runId: "r1" }], turns: [{ note: { question: "q1", open: true } }, { note: { question: "q2", open: true } }] } };`,
+      `const sent = []; let held;`,
+      `function post(route, body) { sent.push([route, body]); return new Promise((answer, refuse) => { held = { answer, refuse }; }); }`,
+      `const t = (key, vars) => vars?.what ? key + " " + vars.what : key;`,
+      `function update() {} function show() {} function refresh() {} function sizePrompt() {} function openSession() {}`,
+      `function whoMark() { return null; }`,
+      `function el(tag, attrs, ...children) { return { value: "", textContent: "", children: children.flat().filter(Boolean), addEventListener() {}, blur() { this.left = true; }, attrs }; }`,
+      `const shown = (node) => (typeof node === "string" ? [node] : node.attrs.placeholder ? ["[" + node.value + "]"] : node.children.flatMap(shown));`,
+      pick("api.js", "withBusy"),
+      ...["MAX_ANSWER", "noteNode", "replyForm", "sendReply", "settleQuestion"].map((name) => pick("maestro.js", name)),
+      `const box = { ...el("textarea", {}), value: state.answers.q1 }; const button = { textContent: "phone.send" };`,
+      `globalThis.page = { card: (note) => shown(noteNode({ kind: "question", ptyId: "p1", runId: null, reply: "Which view?", ...note })), send: () => sendReply("q1", box, button), dismiss: () => settleQuestion("q1"), answer: () => held.answer({ ok: true }), refuse: (why) => held.refuse(new Error(why)), state, sent, box, button };`,
+    ].join("\n");
+    const context = vm.createContext({});
+    vm.runInContext(script, context);
+    return context.page as {
+      card(note: Note): string[];
+      send(): Promise<void>;
+      dismiss(): Promise<unknown>;
+      answer(): void;
+      refuse(why: string): void;
+      state: { busy: boolean; actionError: string; answers: Record<string, string>; orch: { turns: Array<{ note: Note }> } };
+      sent: Array<[string, { questionId: string; text?: string }]>;
+      box: { value: string; left?: boolean };
+      button: { textContent: string };
+    };
+  }
+
+  it("has a box with what was typed while it is open, and says what there is to decide and that its CLI isn't open", () => {
+    const { card } = page();
+    const question = ["orch.crew.question", "Which view?"];
+    const buttons = ["phone.send", "orch.crew.dismiss", "phone.orchOpen"];
+    expect(card({ question: "q2", open: true })).toEqual([...question, "[Not sent yet.]", ...buttons]);
+    expect(card({ question: "q3", open: true, passed: "Whether to ship it.", away: true })).toEqual([...question, "orch.crew.passed", "Whether to ship it.", "[]", "orch.crew.away", ...buttons]);
+    expect(card({ question: "q2", answer: { by: "viby", text: "The search panel." } })).toEqual([...question, "orch.crew.advice · The search panel.", "phone.orchOpen"]);
+    expect(card({ question: "q2" })).toEqual([...question, "orch.crew.closed", "phone.orchOpen"]);
+    // A computer with an older VibeForge doesn't say whether it is open.
+    expect(card({})).toEqual([...question, "phone.orchOpen"]);
+  });
+
+  it("sends the reply once, and shows it as answered without waiting for the next poll", async () => {
+    const { send, sent, answer, state, box, button } = page();
+    const done = send();
+    expect(sent).toEqual([["/api/orchestrator/answer", { questionId: "q1", text: "The search panel." }]]);
+    expect(state.busy).toBe(true);
+    expect(button.textContent).toBe("phone.sending");
+    expect(box.left).toBe(true);
+    answer();
+    await done;
+    expect(state.busy).toBe(false);
+    expect(state.answers).toEqual({ q2: "Not sent yet." });
+    expect(state.orch.turns.map((turn) => turn.note)).toEqual([
+      { question: "q1", open: false, answer: { by: "person", text: "The search panel." } },
+      { question: "q2", open: true },
+    ]);
+  });
+
+  it("keeps the words when the computer doesn't take them, and says why", async () => {
+    const { send, refuse, state, box, button } = page();
+    const done = send();
+    refuse("Your reply wasn't sent.");
+    await done;
+    expect(state).toMatchObject({ busy: false, actionError: "Your reply wasn't sent.", answers: { q1: " The search panel.\n" } });
+    expect(box.value).toBe(" The search panel.\n");
+    expect(button.textContent).toBe("phone.send");
+    expect(state.orch.turns[0].note.open).toBe(true);
+  });
+
+  it("sends nothing while the box is empty, and closes a question without a reply", async () => {
+    const { send, dismiss, answer, sent, state, box } = page();
+    box.value = " \n ";
+    await send();
+    expect(sent).toEqual([]);
+    const done = dismiss();
+    answer();
+    await done;
+    expect(sent.map(([route, body]) => [route, body.questionId])).toEqual([["/api/orchestrator/dismiss", "q1"]]);
+    expect(state.orch.turns[0].note).toEqual({ question: "q1", open: false });
+  });
+
+  it("stays where it is on the page while older turns drop out of the conversation: moved, its box would lose the focus", () => {
+    const script = [
+      `const kids = []; const put = [];`,
+      `const turnList = { get firstChild() { return kids[0] ?? null; }, insertBefore(node, before) { put.push(node.id); if (kids.includes(node)) kids.splice(kids.indexOf(node), 1); kids.splice(before ? kids.indexOf(before) : kids.length, 0, node); } };`,
+      `const turnNode = ({ id }) => ({ id, get nextSibling() { return kids[kids.indexOf(this) + 1] ?? null; }, remove() { kids.splice(kids.indexOf(this), 1); } });`,
+      `const state = { orch: { turns: [], running: [] } }; const parts = { orchTurns: new Map(), turnList }; const pendingSteps = new Set();`,
+      `function sizePrompts() {} function editingIn() { return false; }`,
+      pick("maestro.js", "paintTurns"),
+      `globalThis.page = { paint(...ids) { put.length = 0; state.orch.turns = ids.map((id) => ({ id })); return paintTurns(); }, shown: () => kids.map((node) => node.id), put };`,
+    ].join("\n");
+    const context = vm.createContext({});
+    vm.runInContext(script, context);
+    const { paint, shown, put } = context.page as { paint(...ids: string[]): boolean; shown(): string[]; put: string[] };
+    paint("old", "older question", "question");
+    expect(paint("older question", "question", "new")).toBe(true);
+    expect(shown()).toEqual(["older question", "question", "new"]);
+    expect(put).toEqual(["new"]);
+    expect(paint("older question", "question", "new")).toBe(false);
+  });
+
+  it("buzzes once when a question starts to wait for the person, and not for the ones there when the page opens", () => {
+    const script = [
+      `let known = new Map(); let asked = new Set(); let primed = false; const buzzed = [];`,
+      `const t = (key, vars) => key + " " + vars.engine + " " + vars.workspace;`,
+      `function buzz(body, data) { buzzed.push([body, data]); }`,
+      pick("buzz.js", "watch"),
+      `globalThis.page = { watch: (...ids) => watch({ workspaces: [], questions: ids.map((id) => ({ id, engine: "Codex", workspace: "shop" })) }), older: () => watch({ workspaces: [] }), buzzed };`,
+    ].join("\n");
+    const context = vm.createContext({});
+    vm.runInContext(script, context);
+    const { watch, older, buzzed } = context.page as { watch(...ids: string[]): void; older(): void; buzzed: unknown[] };
+    const buzz = (id: string) => ["orch.crew.question Codex shop", { key: id, view: "maestro" }];
+    watch("q1");
+    expect(buzzed).toEqual([]);
+    watch("q1", "q2");
+    watch("q1", "q2");
+    expect(buzzed).toEqual([buzz("q2")]);
+    // Viby answered one by itself for a while, and then left it to the person.
+    watch("q1");
+    watch("q1", "q2");
+    expect(buzzed).toEqual([buzz("q2"), buzz("q2")]);
+    // A computer with an older VibeForge says nothing about questions.
+    older();
+    expect(buzzed).toHaveLength(2);
+  });
+
+  it("opens Viby's conversation when its notification is tapped, as a CLI's opens that CLI", async () => {
+    const handlers: Record<string, (event: unknown) => void> = {};
+    const told: unknown[] = [];
+    const page = { focus: async () => undefined, postMessage: (message: unknown) => told.push(message) };
+    vm.runInNewContext(fs.readFileSync(path.join(dir, "../sw.js"), "utf8"), {
+      self: { addEventListener: (name: string, run: (event: unknown) => void) => { handlers[name] = run; }, clients: { matchAll: async () => [page] } },
+    });
+    const tap = (data: object) => new Promise((done) => handlers.notificationclick({ notification: { data, close() {} }, waitUntil: done }));
+    await tap({ key: "q1", view: "maestro" });
+    await tap({ key: "r1", ptyId: "", runId: "r1" });
+    expect(told).toEqual([
+      { type: "open", view: "maestro", ptyId: "", runId: "" },
+      { type: "open", view: "", ptyId: "", runId: "r1" },
+    ]);
   });
 });
 
