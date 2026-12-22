@@ -7,7 +7,7 @@
  */
 
 import path from "node:path";
-import { allowedBy, allowOption, WATCH_MOST } from "../shared/watch.js";
+import { allowedBy, allowOption, WATCH_MOST, watchEnd } from "../shared/watch.js";
 import { localStamp, parseReminderTime, spanInWords } from "../shared/reminders.js";
 import { cutText } from "../shared/text.js";
 import { VIBY } from "../shared/waits.js";
@@ -518,7 +518,7 @@ export function orchestratorRules(context: PlanContext): string {
     "- chat: manage legacy standalone/agent chats (prefer `start` in Code for saved-agent project work so the session gets Zerg mode, agent talk, tiling, and review copies). action: \"create\" (agent [for an agent chat] and/or engine [CLI for a plain scratch chat or to override the agent's CLI], model, effort, cliMode, plannerModel/plannerEffort/executorModel/executorEffort, optional name [title], optional prompt [first message — creates and sends immediately!]), \"send\" (target [chat id/title] or agent [finds/creates agent chat] + prompt), \"continue\" (target), \"stop\" (target), \"rename\" (target + name), \"set-engine\" (target [plain chat] + engine), or \"delete\" (target).",
     "- run: manage runs and run storage. action: \"continue\" (target [run id/title] + optional follow-up prompt), \"stop\" (target), \"mark-reviewed\" (target), \"mark-unreviewed\" (target), \"mark-all-reviewed\", \"handoff\" (target [run id] + agent [saved agent]), \"copy-markdown\" (target [run id] — copy run report as Markdown), or \"tidy\" (compress/prune old runs per retention settings).",
     "- talk: coordinate live coding CLIs in Code. action: \"review\" (target [author CLI id] + agents: [reviewer CLI id]), \"send-draft\" (target [from CLI id] + agents: [to CLI id] + prompt: \"reply\" | \"changes\"), \"stop\" (target [CLI id — pause agent-to-agent messages]), \"start-tasks\" (target [CLI id] + optional places [task ids; empty starts all held tasks]), \"answer\" (target [id of an open question] + prompt [the answer]; tell would leave it open), \"edit\" (target [id of a waiting message that \"can be changed\"] + prompt [its new words]), \"withdraw\" (target [id of a message that hasn't gone in]), or \"go-on\" (target [id of a message that waits for the person]; waits for Go).",
-    "- watch: keep watch over running CLIs while the person is away. action: \"start\" (agents: [CLI ids], or none for all; prompt: what should get done; schedule: until when, as for a reminder, default 8 hours, at most 48; options: \"allow=prompts,merge,push,discard,start\" with only those the person named, since those wait for Go), \"change\" (only the fields that change), or \"stop\". There is one watch at a time.",
+    "- watch: keep watch over running CLIs while the person is away. action: \"start\" (agents: [CLI ids], or none for all; prompt: what should get done; schedule: until when, as for a reminder, default 8 hours, at most 48; options: \"allow=prompts,merge,push,discard,start\" with only those the person named, since those wait for Go), \"change\" (only the fields that change), \"add\" / \"remove\" (agents), or \"stop\". There is one watch at a time.",
     "- lookup: search VibeForge's run history, git branches and project folders on disk when the person asks to find a past session, branch, or project folder not listed below. Fields: prompt (keywords). VibeForge runs the lookup at once and hands you the findings.",
     webStep,
     "- inspect: inspect a running CLI's terminal screen and latest reply (`target: ptyId`), copy diff (`target: copyId`), workspace git/file (`workspace`, optional `folder` with range like `src/app.ts:10-80`, `prompt`: status/diff/branches/path), code search (`action: \"search\"`), file tree (`action: \"tree\"`), copy overlap (`action: \"compare\"`), diagnostics (`action: \"problems\"` | `\"diagnostics\"`), screenshot (`action: \"screen\"` | `\"app-ui\"` | `\"browser-ui\"`), region zoom (`action: \"zoom\"`, `prompt`: quadrant/`x,y,w,h`, `options`: `surface=desktop|app|browser`), windows (`action: \"windows\"`), quotas (`limits`/`usage`), settings (`settings`/`security settings`/`streamer mode`/`voice`/`themes`), storage (`storage`), or entity (`action: \"agent\"|\"skill\"|\"routine\"|\"task\"|\"chat\"|\"run\"`, `target`).",
@@ -1807,7 +1807,8 @@ export function resolvePlan(raw: RawPlan, context: PlanContext): OrchestratorSte
       // Shown: who gets the answer, or whom the message is for.
       const other = action === "answer" ? message?.from : message?.to;
       const cli = context.running.find((one) => one.id === other);
-      steps.push({ ...base, action, target, asked: cli ? `${cli.engine} · ${cli.workspace}` : other || target || "talk" });
+      // What is let through is what its card shows.
+      steps.push({ ...base, action, target, ...(action === "go-on" ? { prompt: message?.text ?? "" } : {}), asked: cli ? `${cli.engine} · ${cli.workspace}` : other || target || "talk" });
     } else if (kind === "talk" && normalizeTalkAction(item.action) === "person") {
       steps.push({ ...base, action: "person", target: findRunning(item.target)?.id ?? (item.target ?? "").trim(), asked: item.target ?? "" });
     } else if (kind === "talk") {
@@ -1897,14 +1898,26 @@ export function resolvePlan(raw: RawPlan, context: PlanContext): OrchestratorSte
       const named = [item.target, ...(item.agents ?? [])].flatMap((one) => (one ?? "").split(",")).map((one) => one.trim()).filter(Boolean);
       const found = named.map((one) => ({ one, cli: findRunning(one) }));
       // With none named: all of them. A change leaves them as they are.
-      const over = found.length ? found.map(({ one, cli }) => cli?.id ?? one) : action === "start" ? context.running.map((cli) => cli.id).slice(0, WATCH_MOST) : [];
+      const ids = [...new Set(found.map(({ one, cli }) => cli?.id ?? one))];
+      const on = context.watch;
+      const how = (item.action ?? "").trim().toLowerCase();
+      // "Add" and "remove" name CLIs, not the whole watch. One that begins while another is on adds to it as well.
+      const less = Boolean(on && ids.length && /^(?:remove|delete|drop|without)/.test(how));
+      const more = Boolean(on && ids.length && !less && action === "change" && !/^(?:change|edit|update|modify|set)/.test(how));
+      const left = on && less ? on.over.filter((id) => !ids.includes(id)) : [];
+      const act: string = less ? (left.length ? "change" : "stop") : (action ?? how);
+      const over = less ? left : on && more ? [...new Set([...on.over, ...ids])] : ids.length ? ids : action === "start" ? context.running.map((cli) => cli.id).slice(0, WATCH_MOST) : [];
       const when = (item.schedule ?? "").trim();
-      const until = when ? parseReminderTime(when, new Date(context.now ?? Date.now())) : null;
-      const allowed = allowedBy(item.options);
+      const now = context.now ?? Date.now();
+      const asked = when ? parseReminderTime(when, new Date(now)) : null;
+      const until = asked && new Date(watchEnd(asked.getTime(), now));
+      // One more CLI comes under what the watch may do already: its card says so.
+      const joins = on && over.some((id) => !on.over.includes(id)) && on.allowed.length > 0;
+      const allowed = allowedBy(item.options) ?? (joins ? on.allowed : null);
       steps.push({
         ...base,
-        action: action ?? "start",
-        ...(over.length ? { agents: [...new Set(over)] } : {}),
+        action: act,
+        ...(over.length ? { agents: over } : {}),
         schedule: until ? until.toISOString() : when,
         ...(allowed ? { options: allowOption(allowed) } : {}),
         asked: over.map((id) => context.running.find((cli) => cli.id === id)).map((cli, index) => (cli ? `${cli.engine} · ${cli.workspace}` : over[index])).join(", "),
@@ -1915,7 +1928,7 @@ export function resolvePlan(raw: RawPlan, context: PlanContext): OrchestratorSte
       const found = named.map((one) => ({ one, cli: findRunning(one) }));
       const once = found.filter(({ one, cli }, index) => found.findIndex((other) => (cli ? other.cli?.id === cli.id : other.one === one)) === index);
       once.forEach(({ one, cli }, index) => {
-        steps.push({ ...base, ...(index ? { id: newStepId() } : {}), ...(item.options ? { options: item.options } : {}), target: cli?.id ?? "", asked: cli ? `${cli.engine} · ${cli.workspace}` : one });
+        steps.push({ ...base, ...(index ? { id: newStepId(), also: true } : {}), ...(item.options ? { options: item.options } : {}), target: cli?.id ?? "", asked: cli ? `${cli.engine} · ${cli.workspace}` : one });
       });
     } else if (kind === "apply" || kind === "discard") {
       const copies = context.copies ?? [];

@@ -1972,6 +1972,8 @@ export const ja: Catalog = {
   "core.questionClosed": "その質問はもう受け付けていません。",
   "core.answerUnfit": "その返信は送信できません。短くし、機密情報や保護されたパスを含めないでください。",
   "core.answerClosing": "VibeForge を終了しているため、その返信は送信されませんでした。VibeForge を開いてからもう一度送信してください。",
+  "core.messageNotYours": "このメッセージは CLI が書いたものなので、変更できるのはその CLI だけです。取り消して自分のメッセージを送ることはできます。",
+  "core.messageEmpty": "メッセージが空です。",
   "core.messageGone": "そのメッセージはもう待機していません。",
   "core.messageChanged": "そのメッセージは、読んだあとに変更されました。送信する前にもう一度読んでください。",
   "core.messageUnlimited": "そのメッセージは、もう上限で止められていません。",

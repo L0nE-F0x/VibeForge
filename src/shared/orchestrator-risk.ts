@@ -19,7 +19,7 @@ import {
   parseOptions,
 } from "./orchestrator-actions.js";
 import { openingCommand } from "./launch-options.js";
-import { needsPerson } from "./leave.js";
+import { isConsent, needsPerson } from "./leave.js";
 import { answersWithoutGo, isLoopbackUrl, isSafeShellCommand, keySequenceFor, parseWorkbenchAction } from "./orchestrator-intel.js";
 import { resolveSettingsStep } from "./orchestrator-settings.js";
 import { allowedBy } from "./watch.js";
@@ -724,7 +724,7 @@ export function classifyStepRisk(step: OrchestratorStep, context: PlanContext | 
   if (step.kind === "talk" && normalizeTalkAction(step.action) === "edit") {
     if (/^[!/]/.test(step.prompt.trimStart())) return { risk: "high", category: "outward-or-privilege", reason: "Shell escape or slash command in a message" };
     const message = context?.messages?.find((item) => item.id === step.target);
-    if (message?.kind === "answer" && needsPerson(step.prompt)) return { risk: "high", category: "approval-prompt", reason: "Answers a CLI about something only the person may allow" };
+    if (message?.kind === "answer" && (isConsent(step.prompt) || needsPerson(step.prompt, message.answers))) return { risk: "high", category: "approval-prompt", reason: "Answers a CLI about something only the person may allow" };
     return { risk: "low", category: "cli-tell", reason: "Changes a message that still waits" };
   }
   if (step.kind === "talk" && normalizeTalkAction(step.action) === "go-on") {
@@ -949,10 +949,12 @@ export function isHighRiskStep(step: OrchestratorStep, context: PlanContext | nu
   return classifyStepRisk(step, context).risk === "high";
 }
 
-/** Whether a watch step allows Viby anything that the watch which is on doesn't: to merge, say. */
-export function givesWatchLeave(step: OrchestratorStep, context: PlanContext | null): boolean {
+/** Whether a watch step allows Viby anything that the watch which is on doesn't: to merge, say, or to do for one more CLI what it may for the others. */
+export function givesWatchLeave(step: OrchestratorStep, context: Pick<PlanContext, "watch"> | null): boolean {
   if (step.kind !== "watch" || normalizeWatchAction(step.action, false) === "stop") return false;
-  return (allowedBy(step.options) ?? []).some((extra) => !context?.watch?.allowed.includes(extra));
+  const on = context?.watch;
+  const allowed = allowedBy(step.options) ?? on?.allowed ?? [];
+  return allowed.some((extra) => !on?.allowed.includes(extra)) || (allowed.length > 0 && Boolean(step.agents?.some((id) => !on?.over.includes(id))));
 }
 
 /**

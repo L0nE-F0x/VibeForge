@@ -1972,6 +1972,8 @@ export const zh: Catalog = {
   "core.questionClosed": "该问题已不再等待回答。",
   "core.answerUnfit": "无法发送该回复。请保持简短，不要包含敏感信息或受保护的路径。",
   "core.answerClosing": "VibeForge 正在关闭，该回复没有发送。请在 VibeForge 重新打开后再次发送。",
+  "core.messageNotYours": "这条消息是 CLI 写的，只有它能更改。你可以撤回它，再发送自己的消息。",
+  "core.messageEmpty": "消息是空的。",
   "core.messageGone": "这条消息已不在等待。",
   "core.messageChanged": "这条消息在你读过之后有改动。发送前请再读一遍。",
   "core.messageUnlimited": "这条消息已不再受消息上限阻拦。",

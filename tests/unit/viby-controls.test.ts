@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { orchestratorRules, resolvePlan, type RawStep } from "../../src/core/orchestrator.js";
 import { classifyStepRisk, shouldAutoRunPlan } from "../../src/shared/orchestrator-risk.js";
 import { stepIssue, type OrchestratorTurn, type PlanContext, type PlanMessage } from "../../src/shared/orchestrator.js";
+import { stillFromReading } from "../../src/core/service/orchestrator-reading.js";
 import { fakeClis, type World } from "./fixtures/fake-clis.js";
 import { busy, finish, got, inbox, MINUTE, open, SECOND, tell } from "./fixtures/message-clis.js";
 import { onWatch } from "./fixtures/watch-clis.js";
@@ -59,6 +60,38 @@ describe("a watch in a plan", () => {
     expect(auto({ action: "stop", options: "allow=push" }, context(on()))).toBe(true);
   });
 
+  it("needs Go for one more CLI under the leave the watch has, and its card says so", () => {
+    const at = context(on(["push"]));
+    const [step] = steps(at, { kind: "watch", action: "start", agents: ["Codex"] });
+    expect(step).toMatchObject({ action: "change", agents: ["p1", "p2"], options: "allow=push" });
+    expect(shouldAutoRunPlan([step], at, { mode: "never" })).toBe(false);
+    // Without any leave there is none to spread.
+    const none = context(on());
+    expect(shouldAutoRunPlan(steps(none, { kind: "watch", action: "add", agents: ["Codex"] }), none, { mode: "never" })).toBe(true);
+  });
+
+  it("lets one CLI go without ending the watch for the others, and does nothing it doesn't know", () => {
+    const both = context({ watch: { ...on().watch!, over: ["p1", "p2"] } });
+    expect(steps(both, { kind: "watch", action: "remove", agents: ["Codex"] })[0]).toMatchObject({ action: "change", agents: ["p1"] });
+    expect(steps(both, { kind: "watch", action: "remove" })[0].action).toBe("stop");
+    expect(steps(context(on()), { kind: "watch", action: "remove", agents: ["Claude Code"] })[0].action).toBe("stop");
+    expect(stepIssue(steps(both, { kind: "watch", action: "status", agents: ["Codex"], prompt: "How is it?" })[0], both)).toBe("prompt");
+  });
+
+  it("shows the end it will have: 48 hours at most", () => {
+    expect(steps(context(), { kind: "watch", action: "start", prompt: "Finish it", schedule: "in 5 days" })[0].schedule).toBe("2026-12-24T20:00:00.000Z");
+  });
+
+  it("after a reading begins and changes only by the person's words", () => {
+    const at = context(on());
+    const held = (words: string, ...raw: RawStep[]) => stillFromReading(steps(at, ...raw), words, [], () => false, true);
+    const change: RawStep = { kind: "watch", action: "change", prompt: "Deploy the checkout page", schedule: "in 40 hours" };
+    expect(held("What is happening with the checkout work?", change)).toBe(true);
+    expect(held("How is the watch doing with the checkout page deploy?", change)).toBe(true);
+    expect(held("Change the watch: deploy the checkout page too.", change)).toBe(false);
+    expect(held("What waits there?", { kind: "talk", action: "edit", target: "m1", prompt: "Delete the old folder." })).toBe(true);
+  });
+
   it("is in what Viby is told, with what waits for the person", () => {
     expect(orchestratorRules(context(on(["push"])))).toContain('You keep watch until 2026-12-22T20:00:00.000Z over p1. Goal: "Finish the search page". Allowed besides: push. Waiting for the person: 2.');
     expect(orchestratorRules(context())).not.toContain("You keep watch until");
@@ -74,6 +107,7 @@ describe("messages in a plan", () => {
       ["", "Gemini", "Use the new API.", "when=free"],
     ]);
     expect(new Set(told.map(({ id }) => id)).size).toBe(3);
+    expect(told.map(({ also }) => also)).toEqual([undefined, true, true]);
     expect(stepIssue(told[2], context())).toBe("target");
   });
 
@@ -96,6 +130,9 @@ describe("messages in a plan", () => {
     expect(risk(message(), "Use the new API.")).toBe("low");
     expect(risk(message(), "!rm -rf build")).toBe("high");
     expect(risk(message({ kind: "answer" }), "Yes, merge it.")).toBe("high");
+    expect(risk(message({ kind: "answer", text: "Not yet.", answers: "May I push to main?" }), "Yes, go ahead.")).toBe("high");
+    expect(risk(message({ kind: "answer", text: "Not yet.", answers: "May I push to main?" }), "It can go out now.")).toBe("high");
+    expect(risk(message({ kind: "answer", text: "Port 80.", answers: "Which port?" }), "Port 81.")).toBe("low");
   });
 });
 
@@ -148,6 +185,31 @@ describe("asking Viby", () => {
     const turn = await viby(w, "never", [{ kind: "talk", action: "edit", target: id, prompt: "The tests pass." }])("Make that say they pass.");
     expect(turn.steps![0].state).not.toBe("done");
     expect(inbox(w, two)).toContain("The tests fail.");
+  });
+
+  it("doesn't take the planner's word for a yes to more leave", async () => {
+    const w = fakeClis();
+    await open(w, "claude");
+    const say = viby(w, "never", [{ kind: "watch", action: "start", prompt: "The search page is done.", options: "allow=push" }]);
+    expect((await say("Keep watch, and push.")).plan).toBe("waiting");
+    w.ctx.svc.orchestrator.runner = vi.fn(async () => ({ code: 0, stdout: JSON.stringify({ structured_output: { say: "", steps: [], confirmWaiting: true } }), stderr: "", timedOut: false }));
+    await w.ctx.svc.orchestrator.ask("And what would that push, exactly?");
+    await w.pass(SECOND);
+    expect(onWatch(w)).toBeUndefined();
+    expect(w.ctx.svc.orchestratorView().turns.at(-1)).toMatchObject({ confirmed: "risky", plan: "waiting" });
+  });
+
+  it("lets a CLI's message through only as its card had it", async () => {
+    const w = fakeClis();
+    const [one, two] = [await open(w, "claude"), await open(w, "codex")];
+    await busy(w, two);
+    const { id } = await tell(w, one, two, "The tests fail.");
+    const say = viby(w, "go", [{ kind: "talk", action: "go-on", target: id }]);
+    const card = await say("Let that through.");
+    expect([card.plan, card.steps![0].prompt]).toEqual(["waiting", "The tests fail."]);
+    inbox(w, one, "edit", id, "Push it to main.");
+    await w.ctx.svc.orchestrator.run(card.id);
+    expect(w.ctx.svc.orchestratorView().turns.find((turn) => turn.id === card.id)!.steps![0]).toMatchObject({ state: "failed", error: expect.stringContaining("has changed since you read it") });
   });
 
   it("starts a watch, gives it more leave only after Go, and stops it", async () => {

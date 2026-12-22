@@ -8,7 +8,7 @@
 
 import { createHash } from "node:crypto";
 import type { OrchestratorStep, OrchestratorTurn } from "../../shared/orchestrator.js";
-import { isAnswerStep } from "../../shared/orchestrator-actions.js";
+import { isAnswerStep, normalizeTalkAction, normalizeWatchAction } from "../../shared/orchestrator-actions.js";
 import { isComputerInputStep, isPersonLedComputerStep, needsPersonsWords, saidExactly } from "../../shared/orchestrator-risk.js";
 import { addressesIn, addressWrittenIn, cleanWebUrl, comparableUrl } from "../../shared/web.js";
 
@@ -241,6 +241,8 @@ export function namedInWords(step: OrchestratorStep, words: string): boolean {
   if (isComputerInputStep(step)) return isPersonLedComputerStep(step, words);
   if (tells(step)) return contentInWords(step.prompt, words);
   if (step.kind === "key") return saidExactly(step.prompt, words);
+  // "What does the watch say?" names it, and asks for nothing of it.
+  if (setsWatch(step)) return /\bwatch\b/i.test(words) && !/\?\s*$/.test(words) && (!step.prompt.trim() || contentInWords(step.prompt, words));
   const said = namingWords(words);
   if (!said.size) return false;
   const verb = /^[\p{L}-]{1,24}$/u.test(step.prompt.trim()) ? step.prompt : "";
@@ -318,12 +320,17 @@ export function stillFromReading(
   return heldBackLately(turns) && changing.some((step) => !namedInWords(step, words));
 }
 
-/** A message to a CLI: a new one, or the answer to a question it has open. */
+/** A watch goes on with nobody there: after a reading it begins, and changes, by the person's words only. */
+function setsWatch(step: OrchestratorStep): boolean {
+  return step.kind === "watch" && normalizeWatchAction(step.action, false) !== "stop";
+}
+
+/** A message to a CLI: a new one, the answer to a question it has open, or new words for one that waits. */
 function tells(step: OrchestratorStep): boolean {
-  return step.kind === "tell" || isAnswerStep(step);
+  return step.kind === "tell" || isAnswerStep(step) || (step.kind === "talk" && normalizeTalkAction(step.action) === "edit");
 }
 
 /** A step whose words could reach a CLI, a terminal or VibeForge: not a game's shortcut in its own window. */
 function carriesWords(step: OrchestratorStep): boolean {
-  return (isComputerInputStep(step) && needsPersonsWords(step)) || tells(step) || step.kind === "key";
+  return (isComputerInputStep(step) && needsPersonsWords(step)) || tells(step) || setsWatch(step) || step.kind === "key";
 }

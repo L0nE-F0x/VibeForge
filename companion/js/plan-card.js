@@ -312,7 +312,7 @@ function stepNode(turn, step, editable) {
   } else {
     const target = orch.running.find((item) => item.ptyId === step.target);
     const kindKey = /** @type {Record<string, string>} */ (KIND_KEYS)[step.kind] || "orch.close";
-    main.append(el("div", { class: "orch-step-line" }, el("strong", {}, t(kindKey)), el("span", { class: "orch-target" }, target?.label || step.asked || t("orch.gone"))));
+    main.append(el("div", { class: "orch-step-line" }, el("strong", {}, t(kindKey)), el("span", { class: "orch-target" }, target?.label || step.asked || t("orch.gone")), step.kind === "tell" && /\bwhen\s*=\s*free\b/i.test(step.options || "") ? el("span", { class: "small faint" }, t("orch.whenFree")) : null));
   }
   // Show prompt editor for steps carrying an instruction, brief, body, or message.
   const hasPrompt =
@@ -474,7 +474,7 @@ function promptField(turn, step, value) {
   const box = el("textarea", {
     class: command ? "orch-prompt mono" : "orch-prompt",
     "data-field": "prompt",
-    "aria-label": t(command ? "orch.copyCommand" : isAnswer(step) ? "orch.answer" : "orch.prompt"),
+    "aria-label": t(command ? "orch.copyCommand" : isAnswer(step) ? "orch.answer" : step.kind === "watch" ? "watch.ui.goal" : step.kind === "talk" ? "orch.messageNew" : "orch.prompt"),
     placeholder: command ? t("orch.copyCommandUnchanged") : null,
   });
   box.value = value;

@@ -1,3 +1,4 @@
+import { scrubSecrets } from "../../shared/secret-scrub.js";
 import { gone, inLine, isCli, isOpen, isPerson, isSame, isViby, nameOnly, PERSON_PARTY, VIBY_PARTY, waitsForPerson, type Asked, type Hold, type InboxMessage, type MessageView, type Party } from "../../shared/inbox.js";
 import { MID_TURN } from "../../shared/input-box.js";
 import { launchKind } from "../../shared/launch-options.js";
@@ -820,9 +821,9 @@ export class MessageDesk {
   // ---------------------------------------------------------------- the inbox, for a person
 
   /** A person lets a waiting message go in now. `at`: the time of the text they saw, which its CLI may have changed since. */
-  sendNow(id: string, at?: number): void {
+  sendNow(id: string, at?: number, text?: string): void {
     const message = this.inbox.get(id);
-    if (at !== undefined && message?.state === "waiting" && message.at !== at) throw new Error("That message has changed since you read it. Read it again before you send it.");
+    if (message?.state === "waiting" && ((at !== undefined && message.at !== at) || (text !== undefined && scrubSecrets(message.text) !== text))) throw new Error("That message has changed since you read it. Read it again before you send it.");
     if (!this.delivery.sendNow(id)) throw new Error("That message doesn't wait any more.");
     void this.pump();
   }

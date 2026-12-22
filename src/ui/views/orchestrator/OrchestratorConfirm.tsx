@@ -192,6 +192,8 @@ export function StepPreviewLines({ step, context = null, withPrompt = true }: { 
     const asked = context?.messages?.find((item) => item.id === step.target)?.text;
     if (asked) rows.push({ key: "asked", label: t(isAnswerStep(step) ? "orch.answerTo" : "orch.messageWas"), value: shownText(asked), mono: false });
     if (withPrompt && step.prompt.trim()) rows.push({ key: "answer", label: t(isAnswerStep(step) ? "orch.answer" : "orch.messageNew"), value: shownText(step.prompt), mono: false });
+  } else if (step.kind === "talk" && step.action === "go-on") {
+    if (step.prompt.trim()) rows.push({ key: "message", label: t("orch.messageWas"), value: shownText(step.prompt), mono: false });
   } else if (step.kind === "web") {
     const isFetch = (step.action || "").trim().toLowerCase() === "fetch";
     const urlOrQuery = (isFetch ? step.target || step.prompt : step.prompt || step.target).trim();
@@ -294,6 +296,7 @@ export function PendingStepSummary({ step, context = null }: { step: Orchestrato
     (step.kind === "tell" && Boolean(step.prompt.trim())) ||
     (step.kind === "watch" && Boolean(step.prompt.trim())) ||
     hasMessageWords(step) ||
+    (step.kind === "talk" && step.action === "go-on") ||
     (step.kind === "web" && Boolean((step.target || step.prompt).trim()));
   const caution = isCautionStep(step, context);
   const surfaceBadge = step.kind === "computer" ? SURFACE_BADGE[parseComputerSurface(step.options, step.target)] : null;
@@ -578,6 +581,7 @@ export function EditableStepRow({
       <div className="orch-step-line">
         <strong>{step.kind === "apply" ? t("orch.applyStep") : step.kind === "discard" ? t("orch.discard") : step.kind === "stop" ? t("orch.close") : step.kind}</strong>
         <span className="truncate">{(targetCopy ? shownBranch(targetCopy.name) : "") || sessionLabel(target, workspaces) || step.asked || step.prompt}</span>
+        {tellWhen(step, t) && <span className="faint small">{tellWhen(step, t)}</span>}
       </div>
     );
   }
@@ -616,7 +620,7 @@ export function EditableStepRow({
         {copySetup && <CopySetupLines change={copySetup} withCommand={false} />}
         <SettingsDetailLines details={step.details ?? []} />
         {step.kind === "computer" && <StepPreviewLines step={step} withPrompt={!computerEditable} />}
-        {hasMessageWords(step) && <StepPreviewLines step={step} context={context} withPrompt={false} />}
+        {(hasMessageWords(step) || (step.kind === "talk" && step.action === "go-on")) && <StepPreviewLines step={step} context={context} withPrompt={false} />}
         {showPromptBox && (
           <PromptBox
             value={promptValue}

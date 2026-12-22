@@ -1971,6 +1971,8 @@ export const es: Catalog = {
   "core.questionClosed": "Esa pregunta ya no está abierta.",
   "core.answerUnfit": "Esa respuesta no se puede enviar. Que sea breve, sin secretos ni rutas protegidas.",
   "core.answerClosing": "VibeForge se está cerrando, así que esa respuesta no se envió. Envíala de nuevo cuando VibeForge esté abierto.",
+  "core.messageNotYours": "Ese mensaje lo escribió una CLI, así que solo ella puede cambiarlo. Puedes retirarlo y enviar el tuyo.",
+  "core.messageEmpty": "El mensaje está vacío.",
   "core.messageGone": "Ese mensaje ya no está en espera.",
   "core.messageChanged": "Ese mensaje ha cambiado desde que lo leíste. Léelo otra vez antes de enviarlo.",
   "core.messageUnlimited": "Ningún límite de mensajes retiene ya ese mensaje.",

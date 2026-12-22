@@ -117,6 +117,7 @@ export class VibyFacts {
   }
 
   messageFacts(message: InboxMessage, hold: Hold | null): PlanMessage {
+    const question = message.kind === "answer" && message.re ? this.messages.message(message.re.id)?.text : undefined;
     const end = (party: Party | null) => (party ? (isViby(party) ? VIBY : (party.ptyId ?? party.label)) : "a terminal outside VibeForge");
     return {
       id: message.id,
@@ -127,6 +128,7 @@ export class VibyFacts {
       waits: whatBecame(message, hold),
       ...(inLine(message) ? { inLine: true } : {}),
       ...(message.state === "waiting" && !message.whole && (message.person || (message.from && !isCli(message.from))) ? { ours: true } : {}),
+      ...(question ? { answers: scrubSecrets(question) } : {}),
       text: scrubSecrets(message.text),
     };
   }

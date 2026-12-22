@@ -216,6 +216,27 @@ describe("a step of Viby's plan that follows on from a CLI's work", () => {
     await w.finish();
     await vi.waitFor(() => expect(turn().steps![1].state).toBe("done"));
   });
+
+  it("gives the same message to several CLIs at once then, not to one after another", async () => {
+    const w = await world("codex", { steps: 1 });
+    const third = await w.add("agy", { steps: 9 });
+    const { orchestrator } = w.svc;
+    orchestrator.chainSettleMs = 5;
+    w.svc.saveSettings({ orchestrator: { engine: "claude", model: "", mode: "go", projectsFolder: "" } });
+    const plan = { say: "Codex first.", steps: [{ kind: "tell", target: w.cli.pty, prompt: "Move the API to another port." }, { kind: "tell", target: w.asker.pty, agents: [third.pty], prompt: "Use the other port.", after: true }] };
+    orchestrator.runner = async () => ({ code: 0, stdout: JSON.stringify({ structured_output: plan }), stderr: "", timedOut: false });
+    await w.svc.orchestratorAsk("Have codex move the API to another port, and tell the others to use the other port after that.");
+    const turn = () => w.svc.orchestratorView().turns.findLast((one) => one.steps?.length)!;
+    void w.svc.orchestratorRun(turn().id);
+    await vi.waitFor(() => expect(turn().steps![0].state).toBe("done"));
+    await w.pass(3 * SECOND);
+    expect(turn().steps!.map(({ state }) => state)).toEqual(["done", "planned", "planned"]);
+    await w.finish();
+    await vi.waitFor(() => expect(turn().steps!.map(({ state }) => state)).toEqual(["done", "done", "done"]));
+    // The first of them is still at work on it.
+    await w.pass(3 * SECOND);
+    expect(w.asker.cli.state.working).toBe(true);
+  });
 });
 
 describe("what Viby's planner is told", () => {

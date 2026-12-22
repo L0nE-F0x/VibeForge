@@ -1985,6 +1985,8 @@ export const en = {
   "core.questionClosed": "That question isn't open any more.",
   "core.answerUnfit": "That answer can't be sent. Keep it short, without secrets or protected paths.",
   "core.answerClosing": "VibeForge is closing, so that answer wasn't sent. Send it again once VibeForge is open.",
+  "core.messageNotYours": "A CLI wrote that message, so only that CLI can change it. You can take it back and send your own.",
+  "core.messageEmpty": "The message is empty.",
   "core.messageGone": "That message doesn't wait any more.",
   "core.messageChanged": "That message has changed since you read it. Read it again before you send it.",
   "core.messageUnlimited": "No message limit holds that message any more.",

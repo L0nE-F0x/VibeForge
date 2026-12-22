@@ -192,6 +192,8 @@ export interface OrchestratorStep {
   view?: string;
   /** Wait for the preceding step's terminal turn to finish before carrying this step out. */
   after?: boolean;
+  /** The same message as the step before it, to one more CLI: they go out together. */
+  also?: boolean;
   /** Sub-action for multi-operation step kinds (agent, routine, task, skill, workspace, chat, run, talk). */
   action?: string;
   /** Short description (skill description, agent goodAt). */
@@ -562,6 +564,8 @@ export interface PlanMessage {
   inLine?: boolean;
   /** The person's own words, or an answer they or Viby gave: those can be changed while they wait. */
   ours?: boolean;
+  /** An answer: the question it is for. */
+  answers?: string;
   text: string;
 }
 
@@ -1085,6 +1089,7 @@ export function stepIssue(step: OrchestratorStep, context: PlanContext): StepIss
   }
   if (step.kind === "watch") {
     const action = normalizeWatchAction(step.action, false);
+    if (!action) return "prompt";
     if (action === "stop") return null;
     if (step.schedule && Number.isNaN(Date.parse(step.schedule))) return "schedule";
     if (step.agents?.some((id) => !context.running.some((item) => item.id === id))) return "target";
