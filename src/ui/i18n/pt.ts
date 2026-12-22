@@ -2245,7 +2245,7 @@ export const pt: Catalog = {
   "orch.crew.person": "Sua resposta",
   "orch.crew.closed": "Encerrada sem resposta",
   "orch.crew.unsure": "Nada mostra que isto chegou.",
-  "orch.crew.unsent": "Isto não chegou a entrar.",
+  "orch.crew.unsent": "Isto nunca foi enviado.",
   "orch.crew.passed": "O Viby deixa isto com você",
   "orch.crew.away": "{engine} fechou junto com o VibeForge. Sua resposta entra quando você continuar a sessão.",
   "orch.crew.dismiss": "Dispensar",
