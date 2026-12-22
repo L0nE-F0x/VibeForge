@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+## [4.5.0] - 2026-12-23
+
+Operate your whole Omarchy machine faster by voice: Viby can run headless local commands, move an external terminal session into a workspace in one step, summarize finished CLIs in plain language, and stay on task when you talk mid-turn — plus reliable Enter after typing in Ghostty and HTML fullscreen in Browser.
+
 ### Added
 
 - **One-step external session move (`adopt`).** Viby can locate a coding CLI running in an external terminal (via `inspect` `external-sessions` or `adopt`), resolve its session ID across Codex, Claude, OpenCode, Copilot, Antigravity, Grok, Muse, Kimi, and Crush, quit it cleanly and verify exit, then resume it inside the chosen VibeForge workspace.
@@ -2259,7 +2263,8 @@ curl -fsSL https://vibe-forge.net/install | bash
 
 The installer now installs the newest release rather than the latest commit.
 
-[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v4.4.0...HEAD
+[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v4.5.0...HEAD
+[4.5.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.5.0
 [4.4.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.4.0
 [4.3.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.3.0
 [4.2.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.2.0

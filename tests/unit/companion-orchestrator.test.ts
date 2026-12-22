@@ -826,7 +826,7 @@ describe("the phone working the desktop's Orchestrator", () => {
       await ask();
       expect(calls).toEqual([]);
       expect(await go()).toEqual(["done", "done"]);
-      expect(calls.splice(0)).toEqual([["ydotool", "key", "125:1", "57:1", "57:0", "125:0"], ["wtype", "-s", "10", "--", "Notes"]]);
+      expect(calls.splice(0)).toEqual([["ydotool", "key", "125:1", "57:1", "57:0", "125:0"], ["wtype", "-s", "10", "-d", "12", "--", "Notes"]]);
       expect(audit).toEqual(["desktop:key", "desktop:type"]);
 
       // wtype can still type into the previous window if the launcher fails.
@@ -889,9 +889,9 @@ describe("the phone working the desktop's Orchestrator", () => {
 
     // The view's header: another planner starts on its own default model; one that can't plan is refused.
     phone.settings({ mode: "go" });
-    expect(ctx.svc.getSettings().orchestrator).toEqual({ engine: "grok", mode: "go", model: "grok-4.7", projectsFolder: "", terse: true, fullControl: false, web: { on: false, search: "planner", url: "", key: "" }, watch: { engine: "", model: "", effort: "", perHour: 10 } });
+    expect(ctx.svc.getSettings().orchestrator).toEqual({ engine: "grok", mode: "go", model: "grok-4.7", projectsFolder: "", terse: true, commands: true, fullControl: false, web: { on: false, search: "planner", url: "", key: "" }, watch: { engine: "", model: "", effort: "", perHour: 10 } });
     phone.settings({ engine: "claude" });
-    expect(ctx.svc.getSettings().orchestrator).toEqual({ engine: "claude", mode: "go", model: "", projectsFolder: "", terse: true, fullControl: false, web: { on: false, search: "planner", url: "", key: "" }, watch: { engine: "", model: "", effort: "", perHour: 10 } });
+    expect(ctx.svc.getSettings().orchestrator).toEqual({ engine: "claude", mode: "go", model: "", projectsFolder: "", terse: true, commands: true, fullControl: false, web: { on: false, search: "planner", url: "", key: "" }, watch: { engine: "", model: "", effort: "", perHour: 10 } });
     expect(() => phone.settings({ engine: "argy" })).toThrow();
     expect(ctx.svc.getSettings().orchestrator.engine).toBe("claude");
 

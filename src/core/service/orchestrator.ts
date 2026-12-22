@@ -3762,7 +3762,7 @@ export class OrchestratorDesk {
         step.state = "done";
         prevOk = true;
         prevFailed = false;
-        computerFailed = false;
+        if (step.kind === "computer") computerFailed = false;
         prevChanged = step.result?.includes("Something in it changed on screen")
           ? true
           : step.result?.includes("Nothing in it changed on screen")
@@ -4331,21 +4331,18 @@ export class OrchestratorDesk {
       }
       const nextInPlan = turn.steps ? turn.steps[turn.steps.indexOf(step) + 1] : undefined;
       const nextAction = nextInPlan?.kind === "computer" ? normalizeComputerAction(nextInPlan.action || nextInPlan.prompt) : null;
-      const needsWatch =
-        !nextInPlan ||
-        nextInPlan.kind !== "computer" ||
-        stepCondition(nextInPlan.options) === "unchanged" ||
-        nextAction === "screenshot" ||
-        nextAction === "zoom" ||
-        nextAction === "windows" ||
-        nextAction === "focus-window";
+      const skipIntermediateWatch =
+        nextInPlan?.kind === "computer" &&
+        stepCondition(nextInPlan.options) !== "unchanged" &&
+        ((action === "click" && (nextAction === "type" || nextAction === "click")) ||
+          (action === "type" && nextAction === "key"));
       step.result = await computer.act({
         action,
         surface,
         target,
         prompt: step.prompt,
         ...(step.options ? { options: step.options } : {}),
-        watch: needsWatch && !computerUseBlocked(this.core.store.readSettings().computerUse, surface, "see"),
+        watch: !skipIntermediateWatch && !computerUseBlocked(this.core.store.readSettings().computerUse, surface, "see"),
       }, checkInput);
       return;
     }
@@ -5555,7 +5552,7 @@ export class OrchestratorDesk {
       },
     ];
     if (res.needsTerminal) {
-      throw new Error(`Command needs interactive input or a password. Re-run with terminal=true.\n${trimCommandOutput(res.output || res.error || "", 400)}`);
+      throw new Error(`Command needs interactive input or a password. Re-run with terminal=true: ${trimCommandOutput(res.output || res.error || "", 400)}`);
     }
     if (res.status !== "done") {
       throw new Error(details);
@@ -5576,7 +5573,7 @@ export class OrchestratorDesk {
       throw new Error(`More than one external session matches: ${ambiguous.map((s) => `${s.engineLabel} in ${s.window?.title || s.cwd}`).join(", ")}. Be more specific or inspect external-sessions.`);
     }
     if (!match) {
-      throw new Error(`No matching external CLI session found${step.target ? ` for "${step.target}"` : ""}.`);
+      throw new Error(step.target ? `No matching external CLI session found for "${step.target}".` : "No matching external CLI session found.");
     }
     const protectedPaths = all.security.protectedPaths;
     if (match.cwd && textTouchesProtectedPath(match.cwd, protectedPaths)) {

@@ -283,7 +283,7 @@ describe("computer use independent of planner and model", () => {
     await ask("press Control L in the Notes window");
     await ask('type "  April.md  " in the Notes window');
     // Keys go through the keyboard device, whose keycodes apps read; text through wtype.
-    expect(input).toEqual([["ydotool", "key", "29:1", "38:1", "38:0", "29:0"], ["wtype", "-s", "10", "--", "  April.md  "]]);
+    expect(input).toEqual([["ydotool", "key", "29:1", "38:1", "38:0", "29:0"], ["wtype", "-s", "10", "-d", "12", "--", "  April.md  "]]);
     expect(audit.join(" ")).not.toContain("April.md");
     expect(captures).toHaveLength(0);
     configure(false);
@@ -296,7 +296,7 @@ describe("computer use independent of planner and model", () => {
     expect(await ask('press Control F then type "April" in the Notes window and press Enter')).toMatchObject({ handled: true });
     expect(last().steps?.map(s => s.state)).toEqual(["done", "done", "done"]);
     expect(moves).toEqual(['hl.dsp.focus({ window = "address:0x12" })']);
-    expect(input).toEqual([["ydotool", "key", "29:1", "33:1", "33:0", "29:0"], ["wtype", "-s", "10", "--", "April"], ["ydotool", "key", "28:1", "28:0"]]);
+    expect(input).toEqual([["ydotool", "key", "29:1", "33:1", "33:0", "29:0"], ["wtype", "-s", "10", "-d", "12", "--", "April"], ["ydotool", "key", "28:1", "28:0"]]);
     expect(planner).not.toHaveBeenCalled();
     expect(captures).toHaveLength(0);
   });

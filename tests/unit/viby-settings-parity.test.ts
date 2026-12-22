@@ -375,6 +375,13 @@ const CONTROLLABLE_SETTINGS: Record<string, ControllableSettingSpec> = {
     inspectExpect: /\bterse=off\b/,
     verifyApplied: (svc) => svc.getSettings().orchestrator.terse === false,
   },
+  "orchestrator.commands": {
+    key: "viby.commands",
+    sampleValue: "off",
+    seedForInspect: (svc) => svc.saveSettings({ orchestrator: { ...svc.getSettings().orchestrator, commands: false } }),
+    inspectExpect: /\bcommands=off\b/,
+    verifyApplied: (svc) => svc.getSettings().orchestrator.commands === false,
+  },
   "orchestrator.projectsFolder": {
     key: "viby.projectsFolder",
     sampleValue: "~/Code",
