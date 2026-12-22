@@ -1,0 +1,28 @@
+{
+  "from": "Antigravity CLI 1.5.32: a command still runs after the turn. The lab kept its words only: solid is the same rows, as nothing in its box is faint (see agy-idle), and the cursor is put where agy-idle and agy-draft have it.",
+  "rows": [
+    "● Ran (touch lab.txt) (ctrl+o to expand)",
+    "",
+    "  ⎿  Interrupted · What should Antigravity CLI do instead?",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    ">",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "  ● [10:19:09] sleep 400; echo background-finished running",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "? for shortcuts                                                                 Gemini Helium · low · 1 task(s) · /tasks"
+  ],
+  "solid": [
+    "● Ran (touch lab.txt) (ctrl+o to expand)",
+    "",
+    "  ⎿  Interrupted · What should Antigravity CLI do instead?",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    ">",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "  ● [10:19:09] sleep 400; echo background-finished running",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "? for shortcuts                                                                 Gemini Helium · low · 1 task(s) · /tasks"
+  ],
+  "cursor": { "row": 4, "col": 2 },
+  "ready": true,
+  "status": null
+}

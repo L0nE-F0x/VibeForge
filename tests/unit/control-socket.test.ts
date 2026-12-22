@@ -6,6 +6,7 @@ import net from "node:net";
 import { describe, expect, it, vi } from "vitest";
 import { answers, listenControl } from "../../electron/control.js";
 import { controlSocketPath, fallbackSocketDir, parseTalkRequest, prepareSocketDir } from "../../src/core/control.js";
+import { SENDER_KINDS } from "../../src/shared/messages.js";
 
 vi.mock("electron", () => ({
   app: { getVersion: () => "0.0.0" },
@@ -91,6 +92,22 @@ describe("the control socket's path", () => {
     fs.chmodSync(runtime, 0o755);
     expect(prepareSocketDir(controlSocketPath(data, runtime, uid), uid)).toBe(true);
     expect(mode(runtime)).toBe(0o755);
+  });
+});
+
+describe("a tell on the control socket", () => {
+  const tell = (more: object) => parseTalkRequest(JSON.stringify({ op: "tell", pty: "p1", to: "codex", text: "Which port?", wait: false, ...more }));
+
+  it("says what the message is for and which one it answers, when its sender did", () => {
+    expect(tell({})).toEqual({ op: "tell", pty: "p1", to: "codex", text: "Which port?", wait: false });
+    for (const kind of SENDER_KINDS) expect(tell({ kind })).toMatchObject({ kind, text: "Which port?" });
+    expect(tell({ re: "m4f2a91" })).toMatchObject({ re: "m4f2a91", text: "Which port?" });
+    expect(tell({ kind: "question", re: " #M4F2A91" })).toMatchObject({ kind: "question", re: "m4f2a91" });
+  });
+
+  it("is refused with a kind that isn't a sender's to give, or an id that isn't one", () => {
+    for (const kind of ["answer", "report", "review", "ask", "Question", "", null, 1, ["question"]]) expect(tell({ kind }), JSON.stringify(kind)).toBeNull();
+    for (const re of ["", "4f2a91", "m4f2a9", "m4f2a91 m0c11d2", `${" ".repeat(500)}m4f2a91`, null, 4, ["m4f2a91"]]) expect(tell({ re }), JSON.stringify(re)).toBeNull();
   });
 });
 

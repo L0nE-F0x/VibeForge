@@ -3532,7 +3532,7 @@ export class OrchestratorDesk {
     if (this.unreached.has(ptyId)) return Promise.resolve(false);
     const sinceSeq = opts?.sinceSeq;
     // Already transitioned working -> idle after this step launched: settle immediately without a 15s idle stall.
-    if (!this.core.isOpening(ptyId) && sinceSeq !== undefined && (this.ptyTurnSeq.get(ptyId) ?? 0) > sinceSeq && !this.isWorking(ptyId) && !this.chainTimers.has(ptyId)) {
+    if (!this.core.isOpening(ptyId) && !this.messages.personWaits(ptyId) && sinceSeq !== undefined && (this.ptyTurnSeq.get(ptyId) ?? 0) > sinceSeq && !this.isWorking(ptyId) && !this.chainTimers.has(ptyId)) {
       return this.checkChainedPtyPrompt(ptyId).then(
         (blocked) => !blocked && this.runEpoch === epoch && this.conversation.turns.includes(turn),
       );
@@ -3575,6 +3575,11 @@ export class OrchestratorDesk {
           if (settled || this.isWorking(ptyId) || this.chainTimers.has(ptyId)) return;
           if (blocked) {
             done(false);
+            return;
+          }
+          // What it was told isn't in its prompt yet: quiet now is before that turn, not after it.
+          if (this.messages.personWaits(ptyId)) {
+            lookAgain();
             return;
           }
           if (opts?.requireStart && sinceSeq !== undefined && (this.ptyTurnSeq.get(ptyId) ?? 0) === sinceSeq) {
@@ -4194,8 +4199,8 @@ export class OrchestratorDesk {
       const session = this.core.live.get(step.target);
       const to = session && isCodingCli(session) ? this.messages.list().find((item) => item.ptyId === step.target) : undefined;
       if (!to) throw new Error("That CLI isn't running any more.");
-      // The way every message to a CLI goes: in once it is idle and nobody is typing there, and
-      // not at all after Stop. It is checked for its CLI once more as it goes in.
+      // The way every message to a CLI goes: only into an empty prompt, at its next step when it is
+      // working, and not at all after Stop. It is checked for its CLI once more as it goes in.
       const thread = this.conversation.id;
       const sent = await this.messages.tell({
         fromPty: null, to: to.handle, text: step.prompt, fromPerson: true,
@@ -4205,12 +4210,14 @@ export class OrchestratorDesk {
       });
       if (!sent.ok) throw new Error(sent.error);
       this.followTo(session?.workspaceId, step.target);
-      // Typed in but not sent (an approval prompt or the limit on CLIs messaging each other stopped
-      // Enter): the step isn't done, and a step after it mustn't act as if it were (L-46).
+      // Typed in but not sent (someone began to type there as it went in): the step isn't done, and
+      // a step after it mustn't act as if it were (L-46).
       if (sent.delivered === "draft") throw new Error(sent.note || en["core.orchTellDraft"]);
       this.hearBack(step.target, step.prompt);
-      // Busy now: it goes in when the CLI is free, which the card says rather than "sent".
-      if (sent.delivered === "queued" && sent.note) step.result = sent.note;
+      // Nor is it done when nothing shows that the message arrived. It isn't typed a second time.
+      if (sent.delivered === "unconfirmed") throw new Error(sent.note);
+      // Waiting in line, or in the middle of a turn: the card says which, rather than "sent".
+      if (sent.note) step.result = sent.note;
       return;
     }
     if (step.kind === "read") {
@@ -4304,7 +4311,7 @@ export class OrchestratorDesk {
         const fixPrompt = `Verification command "${command}" failed (exit ${res.timedOut ? "timeout" : String(res.code ?? "?")}). Fix the failure below and stop when done:\n\n${tail || "(no output)"}`;
         const beforeSeq = this.ptyTurnSeq.get(fixerPtyId) ?? 0;
         const sent = await this.messages.tell({ fromPty: null, to: fixerHandle.handle, text: fixPrompt, fromPerson: true });
-        if (!sent.ok || sent.delivered === "draft") break;
+        if (!sent.ok || sent.delivered === "draft" || sent.delivered === "unconfirmed") break;
         const settled = await this.waitForChainedPty(fixerPtyId, epoch, turn, { sinceSeq: beforeSeq, requireStart: true });
         if (this.runEpoch !== epoch || !this.conversation.turns.includes(turn)) return;
         if (!settled) break;
@@ -4806,7 +4813,8 @@ export class OrchestratorDesk {
           this.chainTimers.delete(ptyId);
           if (!this.isWorking(ptyId)) {
             void this.checkChainedPtyPrompt(ptyId).then((blocked) => {
-              if (this.isWorking(ptyId)) return;
+              // The turn that ended is the one before what it was told: that goes in now.
+              if (this.isWorking(ptyId) || (!blocked && this.messages.personWaits(ptyId))) return;
               this.settleChainWaiters(ptyId, !blocked);
             });
           }

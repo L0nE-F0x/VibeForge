@@ -1,10 +1,11 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import path from "node:path";
 import readline from "node:readline";
-import type { PtyActivity, PtyAnswers, PtyAsk, PtyData, PtyExit, PtyLine, PtyOp, PtyProgram, PtySnapshot } from "./pty-protocol.js";
+import type { TerminalLook } from "../src/shared/terminal-look.js";
+import type { PtyActivity, PtyAnswers, PtyAsk, PtyData, PtyExit, PtyLine, PtyOp, PtyProgram, PtySnapshot, PtyStatus } from "./pty-protocol.js";
 
 // The messages themselves are in pty-protocol.ts, which the host's JSDoc reads too.
-export type { PtyActivity, PtyData, PtyExit, PtyProgram, PtySnapshot } from "./pty-protocol.js";
+export type { PtyActivity, PtyData, PtyExit, PtyProgram, PtySnapshot, PtyStatus } from "./pty-protocol.js";
 
 type Waiter = { resolve: (answer: PtyAnswers[PtyOp]) => void; reject: (error: Error) => void; timer: NodeJS.Timeout | undefined };
 
@@ -25,6 +26,8 @@ export const REQUEST_TIMEOUT_MS: Record<PtyOp, number> = {
   list: 5000,
   snapshot: 30_000,
   screen: 30_000,
+  look: 30_000,
+  press: 30_000,
   record: 30_000,
   scrub: 5000,
   // A quit gives the host its own time (shutdown below).
@@ -62,6 +65,7 @@ export class PtySupervisor {
   readonly onExit = new Set<(event: PtyExit) => void>();
   readonly onProgram = new Set<(event: PtyProgram) => void>();
   readonly onActivity = new Set<(event: PtyActivity) => void>();
+  readonly onStatus = new Set<(event: PtyStatus) => void>();
   readonly onCrash = new Set<(message: string) => void>();
   /** The host stopped answering (true), or answers again (false). */
   readonly onStall = new Set<(stalled: boolean) => void>();
@@ -257,6 +261,9 @@ export class PtySupervisor {
     } else if (msg.event === "activity") {
       const event: PtyActivity = { ptyId: String(msg.ptyId), working: msg.working === true };
       for (const handler of this.onActivity) handler(event);
+    } else if (msg.event === "status") {
+      const event: PtyStatus = { ptyId: String(msg.ptyId), status: msg.status ?? null };
+      for (const handler of this.onStatus) handler(event);
     }
   }
 
@@ -339,6 +346,20 @@ export class PtySupervisor {
   /** Whether the CLI in a terminal has started and takes pasted text. */
   async ready(ptyId: string): Promise<boolean> {
     return (await this.request({ op: "screen", ptyId })).ready === true;
+  }
+
+  /** What a terminal shows now, row by row, with its cursor and what its program says about itself; null once it has ended. */
+  async look(ptyId: string): Promise<TerminalLook | null> {
+    const { alive, rows, solid, cursor, ready, status } = await this.request({ op: "look", ptyId });
+    return alive ? { rows, solid, cursor, ready, status } : null;
+  }
+
+  /**
+   * Type Enter ("\r") or Alt+M ("\x1bm"), but only if these rows are still on the screen, one under
+   * the other with the cursor in them, and the program hasn't said it is blocked. Whether it was typed.
+   */
+  async press(ptyId: string, key: string, rows: readonly string[]): Promise<boolean> {
+    return (await this.request({ op: "press", ptyId, key, rows })).pressed === true;
   }
 
   /** Stop every session, let the host write their files, then end it. */

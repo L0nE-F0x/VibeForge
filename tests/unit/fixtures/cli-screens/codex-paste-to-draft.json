@@ -1,0 +1,24 @@
+{
+  "from": "Codex 0.178.0 with colours, in a sandbox: a message pasted behind words that were typed (120x40)",
+  "rows": [
+    "",
+    "",
+    "",
+    "› half a thought [Pasted Content 2515 chars]",
+    "",
+    "  GPT-6-Luna default · ~/demo",
+    ""
+  ],
+  "solid": [
+    "",
+    "",
+    "",
+    "› half a thought [Pasted Content 2515 chars]",
+    "",
+    "  GPT-6-Luna default · ~/demo",
+    ""
+  ],
+  "cursor": { "row": 3, "col": 44 },
+  "ready": true,
+  "status": null
+}

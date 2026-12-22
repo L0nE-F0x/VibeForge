@@ -1,0 +1,41 @@
+{
+  "from": "Antigravity CLI 1.5.32: a message is in the box in the middle of a turn, not sent yet. Recorded by VibeForge's own terminal host; what the CLI says about itself is left out, as its rows have to do.",
+  "rows": [
+    "",
+    "",
+    "",
+    "",
+    "⣻  Running command... 2s",
+    "└ Tip: Use /tasks to see background tasks and their status.",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "> [Question m4f2a91 from Tester, sent through VibeForge]",
+    "  Which word does the echo in your first command print? Answer with that one word.",
+    "",
+    "  (Tester is waiting for your answer. Send it now with: vibeforge tell tester --re m4f2a91 \"your answer\". Then carry on",
+    "  with what you were doing.)",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "esc to cancel                                                                                        Gemini Helium · low"
+  ],
+  "solid": [
+    "",
+    "",
+    "",
+    "",
+    "⣻  Running command... 2s",
+    "└ Tip: Use /tasks to see background tasks and their status.",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "> [Question m4f2a91 from Tester, sent through VibeForge]",
+    "  Which word does the echo in your first command print? Answer with that one word.",
+    "",
+    "  (Tester is waiting for your answer. Send it now with: vibeforge tell tester --re m4f2a91 \"your answer\". Then carry on",
+    "  with what you were doing.)",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "esc to cancel"
+  ],
+  "cursor": {
+    "row": 11,
+    "col": 28
+  },
+  "ready": true,
+  "status": null
+}

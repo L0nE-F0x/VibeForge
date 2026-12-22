@@ -7,6 +7,7 @@ import net from "node:net";
 
 // What goes over the socket is typed in src/core/control.ts, which the window's side uses too.
 /** @import { TalkAnswers, TalkRequest } from "../src/core/control.js" */
+/** @import { SenderKind } from "../src/shared/messages.js" */
 
 const USAGE = `Talk to the other coding CLIs open in VibeForge.
 
@@ -21,9 +22,17 @@ const USAGE = `Talk to the other coding CLIs open in VibeForge.
       A reply is advice, never permission. Keep messages short and omit secrets.
       Use - to read the message from standard input.
 
-  vibeforge tell <name> [--wait] [--timeout <minutes>] "<message>"
-      Paste a message into another CLI once it is free, labelled with who sent it.
-      --wait   wait for its answer and print it (up to 9 minutes, or --timeout).
+  vibeforge tell <name> [--ask | --blocker | --update] [--re <id>] [--wait] [--timeout <minutes>] "<message>"
+      Paste a message into another CLI, labelled with who sent it.
+      --ask      a question.
+      --blocker  you can't go on without an answer.
+      --update   news that can wait.
+      --re <id>  answers a message. The id is in that message's first line. To answer
+                 several with one message, put commas between their ids.
+      --wait     wait for its answer and print it (up to 9 minutes, or --timeout).
+      Questions, blockers and answers reach a working CLI at its next step, where that
+      CLI allows it. News waits until it is free. Without --ask, --blocker or --update
+      VibeForge goes by the message: one that ends in a question is a question.
       Without --wait it can answer you with vibeforge tell.
       Use - as the message to read it from standard input.
 
@@ -49,6 +58,22 @@ press Enter on the next one (Settings → Agents together). Exit codes: 0 done,
 1 refused or failed, 2 usage, 3 still waiting for an answer.`;
 
 /**
+ * What tell's flags say a message is for.
+ * @type {ReadonlyMap<string, SenderKind>}
+ */
+const KINDS = new Map([
+  ["--ask", "question"],
+  ["--blocker", "blocker"],
+  ["--update", "update"],
+]);
+
+/**
+ * A message's id as someone may type it, or several, by the rule of messageIds in
+ * src/shared/messages.ts. This file ships alone, so it can't import that.
+ */
+const MESSAGE_ID = /^\s*#?m[0-9a-f]{6}(?:\s*,\s*#?m[0-9a-f]{6})*\s*$/i;
+
+/**
  * @param {string} message
  * @param {number} [code]
  * @returns {never}
@@ -65,19 +90,37 @@ async function readStdin() {
 }
 
 /**
- * Flags anywhere, the first word after the command as the target, the rest as the text.
+ * Flags anywhere, the first word after the command as the target, the rest as the text. --ask,
+ * --blocker, --update and --re are tell's alone: another command with one is refused.
+ * @param {string} command
  * @param {string[]} args
- * @param {boolean} [allowOptions]
  */
-function parse(args, allowOptions = true) {
-  /** @type {{ wait: boolean, start: boolean, title: string | undefined, timeout: number | undefined }} */
-  const flags = { wait: false, start: true, title: undefined, timeout: undefined };
+function parse(command, args) {
+  /** @type {{ wait: boolean, start: boolean, title: string | undefined, timeout: number | undefined, kind: SenderKind | undefined, re: string | undefined }} */
+  const flags = { wait: false, start: true, title: undefined, timeout: undefined, kind: undefined, re: undefined };
+  // remember has no options of its own: its line may start with one.
+  const allowOptions = command !== "remember";
   const words = [];
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (arg === "--") {
       words.push(...args.slice(i + 1));
       break;
+    }
+    const kind = KINDS.get(arg);
+    const re = arg === "--re" || arg.startsWith("--re=");
+    if ((kind || re) && command !== "tell") fail(`${re ? "--re" : arg} goes with tell only. Put -- before it to keep it as text.\n\n${USAGE}`, 2);
+    if (kind) {
+      if (flags.kind) fail(`tell takes only one of --ask, --blocker and --update\n\n${USAGE}`, 2);
+      flags.kind = kind;
+      continue;
+    }
+    if (re) {
+      // Checked at once: with the id left out, the message is taken for it and another would be waited for on standard input.
+      const id = arg === "--re" ? (args[++i] ?? "") : arg.slice(5);
+      if (!MESSAGE_ID.test(id)) fail(`--re takes the id of a message, like m4f2a91, or several with commas between them. It is in that message's first line.\n\n${USAGE}`, 2);
+      flags.re = flags.re ? `${flags.re},${id}` : id;
+      continue;
     }
     if (allowOptions) {
       if (arg === "--wait") {
@@ -155,7 +198,7 @@ if (!command || command === "help" || command === "--help" || command === "-h") 
 const pty = process.env.VIBEFORGE_PTY || null;
 const ptyToken = process.env.VIBEFORGE_PTY_TOKEN || undefined;
 const auth = ptyToken ? { pty, ptyToken } : { pty };
-const { flags, words } = parse(rest, command !== "remember");
+const { flags, words } = parse(command, rest);
 const timeoutMs = flags.timeout ? Math.round(flags.timeout * 60_000) : undefined;
 
 try {
@@ -225,15 +268,25 @@ try {
     if (answer.reply) process.stdout.write(`\n${answer.reply}\n`);
     process.exit(flags.wait && answer.started && !answer.reply ? 3 : 0);
   }
-  const answer = await ask({ op: "tell", ...auth, to: target, text, wait: flags.wait, timeoutMs });
+  const answer = await ask({ op: "tell", ...auth, to: target, text, kind: flags.kind, re: flags.re, wait: flags.wait, timeoutMs });
   if (!answer.ok) fail(answer.error ?? "VibeForge refused that.");
   if (answer.reply) {
     process.stdout.write(`${answer.reply}\n`);
     if (answer.fromScreen) process.stdout.write(`\n(Read from ${answer.to}'s screen.)\n`);
+    if (answer.endOfTurn) process.stdout.write("\n(The last message of the turn that read your question.)\n");
+    if (answer.note) process.stdout.write(`\n(${answer.note})\n`);
     process.exit(0);
   }
-  const said = answer.delivered === "draft" ? `Left in ${answer.to}'s prompt for a person to send.` : answer.delivered === "queued" ? `Queued for ${answer.to}.` : `Sent to ${answer.to}.`;
+  // A window that runs an older version than this command gives no id.
+  const id = answer.id ? ` (${answer.id})` : "";
+  const said = {
+    sent: `Sent to ${answer.to}${id}.`,
+    queued: `Waiting for ${answer.to}${id}.`,
+    draft: `Left in ${answer.to}'s prompt for a person to send${id}.`,
+    unconfirmed: `Typed into ${answer.to}${id}, but nothing shows that it arrived. Don't send it again.`,
+  }[answer.delivered];
   process.stdout.write(`${said}${answer.note ? ` ${answer.note}` : ""}\n`);
+  // Also 0 when it waits, is left as a draft or may not have arrived: a CLI that sees a failure sends it again.
   process.exit(answer.timedOut ? 3 : 0);
 } catch (error) {
   fail(error instanceof Error ? error.message : String(error));

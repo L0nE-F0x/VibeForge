@@ -133,7 +133,9 @@ describe("talk: Codex's rollout log", () => {
     expect(replyLogFor("codex", "codex")).toBe("codex");
     expect(replyLogFor("grok", "grok")).toBe("grok");
     expect(replyLogFor("kimi", "kimi")).toBe("kimi");
-    expect(replyLogFor("agy", "agy")).toBeNull();
+    expect(replyLogFor("agy", "agy")).toBe("agy");
+    expect(replyLogFor("my-google", "/opt/antigravity")).toBe("agy");
+    expect(replyLogFor("aider", "aider")).toBeNull();
     expect(mentions("Please: add tests for the scheduler, thanks", "Add tests for the scheduler.")).toBe(true);
     expect(mentions("something else", "Add tests")).toBe(false);
   });

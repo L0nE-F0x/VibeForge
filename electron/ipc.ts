@@ -770,8 +770,9 @@ export async function answerTalk(
   else if (request.op === "viby") {
     if (!pty) return { ok: false, error: "A live terminal is required." };
     answer = await ctx.service.orchestrator.crew.receive(pty, request.kind, request.text, request.timeoutMs, gone);
-  } else if (request.op === "tell") answer = await ctx.service.tell({ fromPty: pty, to: request.to, text: request.text, wait: request.wait, timeoutMs: request.timeoutMs, gone });
-  else if (request.op === "apply") answer = await ctx.service.applyHandedTask({ fromPty: pty, task: request.task });
+  } else if (request.op === "tell") {
+    answer = await ctx.service.tell({ fromPty: pty, to: request.to, text: request.text, kind: request.kind, re: request.re, wait: request.wait, timeoutMs: request.timeoutMs, gone });
+  } else if (request.op === "apply") answer = await ctx.service.applyHandedTask({ fromPty: pty, task: request.task });
   else if (request.op === "remember") answer = await ctx.service.rememberFromPty({ fromPty: pty, text: request.text });
   else answer = await ctx.service.handTask({ fromPty: pty, agent: request.agent, text: request.text, title: request.title, start: request.start, wait: request.wait, timeoutMs: request.timeoutMs, gone });
   const ok = !answer || typeof answer !== "object" || (answer as { ok?: unknown }).ok !== false;

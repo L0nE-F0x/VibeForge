@@ -214,6 +214,8 @@ function StartChip({ ptyId, tasks }: { ptyId: string; tasks: TalkState["toStart"
 function TalkStatus({ ptyId, talk }: { ptyId: string; talk: TalkState }) {
   const t = useT();
   const review = talk.review;
+  // A command that waits for this CLI's answer, after the person stepped in: nothing to count.
+  if (!review && !talk.with.length && !talk.reportsTo && !talk.queued) return null;
   const round = review && review.rounds > 1 ? ` · ${t("talk.round", { round: review.round, rounds: review.rounds })}` : "";
   const text = review
     ? review.role === "reviewer"

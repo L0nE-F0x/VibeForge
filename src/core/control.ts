@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { messageIds, SENDER_KINDS, type SenderKind } from "../shared/messages.js";
 
 // The control socket: how `vibeforge --voice start` reaches the running window in a few
 // milliseconds, instead of starting a second Electron only to be handed off, and how
@@ -67,11 +68,14 @@ export function parseControl(line: string): VoiceAction | null {
   return action && VOICE_ACTIONS.includes(action) ? action : null;
 }
 
-/** A request from `vibeforge tell|who|task|apply|remember|viby` (scripts/talk.mjs): one JSON line. */
+/**
+ * A request from `vibeforge tell|who|task|apply|remember|viby` (scripts/talk.mjs): one JSON line.
+ * A tell's `kind` is what its sender says the message is for, `re` the id of the message it answers.
+ */
 export type TalkRequest =
   | { op: "who"; pty: string | null; ptyToken?: string }
   | { op: "viby"; pty: string; ptyToken: string; kind: "status" | "ask"; text: string; timeoutMs?: number }
-  | { op: "tell"; pty: string | null; ptyToken?: string; to: string; text: string; wait: boolean; timeoutMs?: number }
+  | { op: "tell"; pty: string | null; ptyToken?: string; to: string; text: string; kind?: SenderKind; re?: string; wait: boolean; timeoutMs?: number }
   | { op: "task"; pty: string | null; ptyToken?: string; agent: string; text: string; title?: string; start: boolean; wait: boolean; timeoutMs?: number }
   | { op: "apply"; pty: string | null; ptyToken?: string; task: string }
   | { op: "remember"; pty: string | null; ptyToken?: string; text: string };
@@ -93,7 +97,22 @@ export interface TalkAnswers {
       }
     | TalkRefusal;
   viby: { ok: true; reply?: string; by?: "viby" | "person" } | TalkRefusal;
-  tell: { ok: true; to: string; delivered: "sent" | "draft" | "queued"; reply?: string | null; fromScreen?: boolean; timedOut?: boolean; note?: string } | TalkRefusal;
+  tell:
+    | {
+        ok: true;
+        to: string;
+        /** The message's own id. */
+        id: string;
+        /** "unconfirmed": it was typed in, and nothing shows that it arrived. It isn't typed again. */
+        delivered: "sent" | "draft" | "queued" | "unconfirmed";
+        reply?: string | null;
+        fromScreen?: boolean;
+        /** The CLI didn't answer the question itself: this is the last message of the turn that read it. */
+        endOfTurn?: boolean;
+        timedOut?: boolean;
+        note?: string;
+      }
+    | TalkRefusal;
   task: { ok: true; taskId: string; title: string; started: boolean; reply?: string | null; note?: string } | TalkRefusal;
   apply: { ok: true; files: string[]; conflicts: string[]; note: string } | TalkRefusal;
   remember: { ok: true; agent: string; note: string; flagged: boolean; waiting: number; already?: "waiting" | "memory" } | TalkRefusal;
@@ -136,7 +155,12 @@ export function parseTalkRequest(line: string): TalkRequest | null {
   if (!body) return null;
   if (raw.op === "tell") {
     const to = text(raw.to, 200);
-    return to ? { op: "tell", ...auth, to, text: body, wait: raw.wait === true, timeoutMs: duration(raw.timeoutMs) } : null;
+    const kind = SENDER_KINDS.find((known) => known === raw.kind);
+    const re = messageIds(text(raw.re, 400))?.join(",");
+    // The command has told whoever typed a wrong one. Leaving it out here instead would pass the
+    // message on as something its sender didn't mean.
+    if (!to || (raw.kind !== undefined && !kind) || (raw.re !== undefined && !re)) return null;
+    return { op: "tell", ...auth, to, text: body, kind, re, wait: raw.wait === true, timeoutMs: duration(raw.timeoutMs) };
   }
   if (raw.op === "task") {
     const agent = text(raw.agent, 200);

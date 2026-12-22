@@ -1,0 +1,34 @@
+{
+  "from": "Antigravity CLI 1.5.32, started, nothing sent: / typed (120x40)",
+  "rows": [
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "> /",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "> /add-dir                              Add a directory to the workspace",
+    "  /agents                               List available custom agents",
+    "  /artifact                             View and review artifacts",
+    "  /btw                                  Ask a side question without interrupting the current task",
+    "  /changelog                            Show release notes and changes",
+    "   ↓ 91 more",
+    "",
+    "  ↑/↓ Navigate · enter Select · tab Complete",
+    "esc to cancel                                                                                 auto · Gemini Helium · low"
+  ],
+  "solid": [
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "> /",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "> /add-dir",
+    "  /agents",
+    "  /artifact",
+    "  /btw",
+    "  /changelog",
+    "",
+    "",
+    "  ↑/↓ Navigate · enter Select · tab Complete",
+    "esc to cancel                                                                                 auto"
+  ],
+  "cursor": { "row": 1, "col": 3 },
+  "ready": true,
+  "status": null
+}

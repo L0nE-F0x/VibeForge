@@ -1,0 +1,32 @@
+{
+  "from": "Claude Code 2.1.354 in a sandbox: /comp typed (120x40)",
+  "rows": [
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "❯ /comp",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "  ❯ /compact                    Free up context by summarizing the conversation so far",
+    "    /autocompact                Set how full the context gets before auto-summarizing",
+    "    /copy                       Copy the last response to clipboard (/copy 2 for the one before)",
+    "    /fewer-permission-prompts   Pre-approve safe read-only commands based on your usage",
+    "    /claude-api                 Build and debug apps that use the Claude API",
+    "    /security-review            Complete a security review of the pending changes on the current branch",
+    "    /workflows                  Browse running and completed workflows",
+    ""
+  ],
+  "solid": [
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "❯ /comp",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "  ❯ /compact                    Free up context by summarizing the conversation so far",
+    "    /autocompact                Set how full the context gets before auto-summarizing",
+    "    /copy                       Copy the last response to clipboard (/copy 2 for the one before)",
+    "    /fewer-permission-prompts   Pre-approve safe read-only commands based on your usage",
+    "    /claude-api                 Build and debug apps that use the Claude API",
+    "    /security-review            Complete a security review of the pending changes on the current branch",
+    "    /workflows                  Browse running and completed workflows",
+    ""
+  ],
+  "cursor": { "row": 1, "col": 7 },
+  "ready": true,
+  "status": null
+}

@@ -1,0 +1,18 @@
+{
+  "from": "Antigravity CLI 1.5.32, started, nothing sent: at its prompt. Its own words in the box are grey, not faint (120x40)",
+  "rows": [
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "? for shortcuts                                                                               auto · Gemini Helium · low"
+  ],
+  "solid": [
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "? for shortcuts                                                                               auto"
+  ],
+  "cursor": { "row": 1, "col": 2 },
+  "ready": true,
+  "status": null
+}

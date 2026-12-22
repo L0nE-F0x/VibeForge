@@ -1,0 +1,30 @@
+{
+  "from": "Antigravity CLI 1.5.32: abc typed in a turn. The lab kept its words only: solid is the same rows, as nothing in its box is faint (see agy-idle), and the cursor is put where agy-idle and agy-draft have it.",
+  "rows": [
+    "● Ran 2 commands (echo ack-pineapple · echo ack-kiwi)",
+    "● Running (sleep 7; echo three) (ctrl+o to expand)",
+    "⡿  Running command... 1s",
+    "└ Tip: Press ctrl+b to send a long task to the background.",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "> abc",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "  ● [10:19:09] sleep 400; echo background-finished running",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "esc to cancel                                                                   Gemini Helium · low · 1 task(s) · /tasks"
+  ],
+  "solid": [
+    "● Ran 2 commands (echo ack-pineapple · echo ack-kiwi)",
+    "● Running (sleep 7; echo three) (ctrl+o to expand)",
+    "⡿  Running command... 1s",
+    "└ Tip: Press ctrl+b to send a long task to the background.",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "> abc",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "  ● [10:19:09] sleep 400; echo background-finished running",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "esc to cancel                                                                   Gemini Helium · low · 1 task(s) · /tasks"
+  ],
+  "cursor": { "row": 5, "col": 5 },
+  "ready": true,
+  "status": null
+}

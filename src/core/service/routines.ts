@@ -32,6 +32,12 @@ import type { FolderTurns } from "./turns.js";
 
 /** Initial screen check delay for a routine whose CLI might open directly on a trust or login question. */
 const ROUTINE_STUCK_MS = 30_000;
+/** Words sent in find their turn in the CLI's log from this length on: "yes" is in many. */
+const WORDS_MIN = 12;
+/** A run whose turn is over waits this long at most for what is still to come to it, when its routine has no time limit: as long as a handed-out task is waited for. */
+const PARKED_MS = 4 * 60 * 60 * 1000;
+/** What went into such a run has this long to start a turn. */
+const RESUME_MS = 60_000;
 /** How many recent runs are attached to each routine view for its run list. */
 const ROUTINE_RECENT_RUNS = 5;
 
@@ -55,8 +61,13 @@ interface ActiveRoutineRun {
   pausedMs: number;
   /** The question it waits on now: when it appeared, and whether the CLI's log ended its turn with it. */
   question: { since: number; fromLog: boolean } | null;
-  /** When a line was last sent in (a person pressed Enter, or a message went in). */
+  /** When a line was last sent in (a person pressed Enter, or a message went in), and the first line of that message. */
   submittedAt: number;
+  submitted: string;
+  /** When its turn ended with something still to come to it (a task's report, an answer): no turn is watched until that goes in. */
+  parkedAt: number | null;
+  /** When that went in, until the turn it started has ended. */
+  resumedAt: number | null;
   unwatch: (() => void) | null;
   timer: NodeJS.Timeout | null;
   questionNotified: boolean;
@@ -526,14 +537,23 @@ export class RoutineDesk {
     for (const [runId, entry] of this.activeRuns) {
       if (entry.ptyId !== ptyId) continue;
       const now = this.core.now().getTime();
-      if (/[\r\n]/.test(typed)) entry.submittedAt = now;
+      // Without its words, a message to another CLI of this kind in this folder could be taken for this one.
+      const words = typed.split(/[\r\n]/).map((line) => line.trim()).find((line) => line.length >= WORDS_MIN) ?? "";
+      const sent = /[\r\n]/.test(typed);
+      if (sent) Object.assign(entry, { submittedAt: now, submitted: words });
+      if (entry.parkedAt !== null) {
+        if (!sent) break;
+        Object.assign(entry, { parkedAt: null, resumedAt: now, turnSince: now, words, quietAfter: now });
+        this.armRun(runId, false);
+        break;
+      }
       const question = entry.question;
       if (!question) break;
       this.leaveQuestion(runId, entry, now);
       // A turn that ended on a question goes on in a new turn: watch that one in the log.
       if (question.fromLog) {
         entry.turnSince = now;
-        entry.words = "";
+        entry.words = words;
       }
       entry.quietAfter = now;
       this.armRun(runId, false);
@@ -562,6 +582,7 @@ export class RoutineDesk {
       // Give any screen reader resolved by pump() a turn to inspect and schedule exit before timeout/slot checks.
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
+    await this.finishParked();
     await this.enforceTimeouts(now);
     const results: TickResult[] = [];
     for (const { id } of this.core.store.listRoutines()) {
@@ -772,6 +793,9 @@ export class RoutineDesk {
       pausedMs: 0,
       question: null,
       submittedAt: 0,
+      submitted: "",
+      parkedAt: null,
+      resumedAt: null,
       unwatch: null,
       timer: null,
       questionNotified: false,
@@ -788,25 +812,28 @@ export class RoutineDesk {
   /** When the run's time limit (or its question's) runs out, or null with no limit. */
   private deadline(entry: ActiveRoutineRun): number | null {
     const limit = this.limitMs(entry.routineId);
-    if (limit === null) return null;
+    if (limit === null) return entry.parkedAt === null ? null : entry.parkedAt + PARKED_MS;
     return entry.question ? entry.question.since + limit : entry.startedAt + entry.pausedMs + limit;
   }
 
-  /** Watch the run's turn again (from `turnSince`, its screen after `quietAfter`), and set its time limit. */
+  /** Watch the run's turn again (from `turnSince`, its screen after `quietAfter`) unless it is parked, and set its time limit. */
   private armRun(runId: string, initial: boolean): void {
     const entry = this.activeRuns.get(runId);
     if (!entry) return;
     entry.unwatch?.();
     if (entry.timer) clearTimeout(entry.timer);
     entry.timer = null;
-    entry.unwatch = this.messages.watchRoutineTurn(entry.ptyId, {
-      words: entry.words,
-      sent: entry.sent,
-      since: entry.turnSince - 1,
-      quietAfter: entry.quietAfter,
-      ...(initial ? { stuckMs: ROUTINE_STUCK_MS } : {}),
-      onTurn: (info) => this.handleTurn(runId, info),
-    });
+    entry.unwatch =
+      entry.parkedAt !== null
+        ? null
+        : this.messages.watchRoutineTurn(entry.ptyId, {
+            words: entry.words,
+            sent: entry.sent,
+            since: entry.turnSince - 1,
+            quietAfter: entry.quietAfter,
+            ...(initial ? { stuckMs: ROUTINE_STUCK_MS } : {}),
+            onTurn: (info) => this.handleTurn(runId, info),
+          });
     const deadline = this.deadline(entry);
     if (deadline === null) return;
     const delay = Math.max(10, deadline - this.core.now().getTime());
@@ -832,6 +859,7 @@ export class RoutineDesk {
     if (verdict === "question") {
       // A turn the log says ended on a question is a new question, even while an older one showed.
       if (!info.fromScreen && entry.question) this.leaveQuestion(runId, entry, now);
+      entry.resumedAt = null;
       this.enterQuestion(runId, entry, !info.fromScreen, now);
       // Keep watching: an answer that comes some other way, or the turn going on, is seen too.
       if (!info.fromScreen) {
@@ -856,21 +884,44 @@ export class RoutineDesk {
     if (entry.submittedAt > entry.turnSince && session.working) {
       if (entry.question) this.leaveQuestion(runId, entry, now);
       entry.turnSince = entry.submittedAt;
-      entry.words = "";
+      entry.words = entry.submitted;
       entry.quietAfter = now;
       this.armRun(runId, false);
       return;
     }
-    // A task it handed out still reports back here: ended now, that report would have nowhere to
-    // go. It stays open (its time limit still counts) and the report starts a turn of its own.
+    // A task it handed out still reports back here, or an answer comes: ended now, that would have
+    // nowhere to go. It stays open (its time limit still counts), and what comes starts a turn of its own.
     if (this.core.expectsReply(entry.ptyId)) {
-      entry.quietAfter = now;
-      this.armRun(runId, false);
+      this.park(runId, entry, now);
       return;
     }
+    await this.finish(runId, entry);
+  }
+
+  private async finish(runId: string, entry: ActiveRoutineRun): Promise<void> {
     this.clearActive(runId);
     await this.core.endRunWithResult(runId, { status: "exited", exitCode: 0, result: "finished" });
     await this.core.waitForExit(entry.ptyId, 200);
+  }
+
+  /** Its turn is over, and watched again that would only end at once: the next thing to go in starts the turn that is watched. */
+  private park(runId: string, entry: ActiveRoutineRun, now: number): void {
+    this.leaveQuestion(runId, entry, now);
+    entry.parkedAt = now;
+    entry.resumedAt = null;
+    this.armRun(runId, false);
+  }
+
+  /** Ends the runs that only waited for something still to come, once nothing is: it was withdrawn, or the CLI it was to come from closed. */
+  private async finishParked(): Promise<void> {
+    const now = this.core.now().getTime();
+    for (const [runId, entry] of [...this.activeRuns]) {
+      const session = this.core.live.get(entry.ptyId);
+      if (!session || session.working) continue;
+      // What went in never started a turn, so there is none to wait for.
+      if (entry.resumedAt !== null && now - entry.resumedAt >= RESUME_MS && !(Date.parse(session.quietAt ?? "") > entry.resumedAt)) this.park(runId, entry, now);
+      if (entry.parkedAt !== null && !this.core.expectsReply(entry.ptyId)) await this.finish(runId, entry);
+    }
   }
 
   /** The run waits on a question: the pane shows it, the person hears once, and its time limit pauses. */
@@ -921,18 +972,22 @@ export class RoutineDesk {
       // Not watched (it can't be told when its question came): left for the person.
       if (!entry && run.result === "question") continue;
       const limit = this.limitMs(run.routineId);
-      if (limit === null) continue;
-      const deadline = entry ? this.deadline(entry) : Date.parse(run.startedAt) + limit;
+      const deadline = entry ? this.deadline(entry) : limit === null ? null : Date.parse(run.startedAt) + limit;
       if (deadline === null || !Number.isFinite(deadline) || now.getTime() < deadline) continue;
+      if (entry && limit === null) {
+        await this.finish(run.id, entry);
+        continue;
+      }
       const stuck = Boolean(entry?.question);
+      const parked = entry ? entry.parkedAt !== null : false;
       this.clearActive(run.id);
       await this.core.endRunWithResult(
         run.id,
         stuck
           ? { status: "stopped", result: "stuck", error: "Ended after waiting on a question for its time limit." }
-          : this.readsLog(run)
+          : this.readsLog(run) && !parked
             ? { status: "stopped", result: "timeout", error: "Stopped after reaching its time limit." }
-            : // Its turn's end can't be read, so the time limit is how it ends: not a failure.
+            : // Its turn's end can't be read, or was long ago, so the time limit is how it ends: not a failure.
               { status: "stopped", result: "limit", error: "Ended at its time limit." },
       );
       await this.core.waitForExit(session.ptyId, 200);

@@ -1,0 +1,24 @@
+{
+  "from": "Codex 0.178.0 with colours, in a sandbox: Ultra effort, which has a mark of its own (120x40)",
+  "rows": [
+    "",
+    "",
+    "                                ⠁                       ⡀   ⠄           ⠄   ⠄  ⠈   ⠄   ⠈   ⠠        ⡀      ⠂ ⡀",
+    "» Ask Codex to do anything                                                          ⠁  ⠁⠈  ⢀    ⠁       ⠄",
+    "      ⠠ ⠐                                    ⢀       ⡀                         ⠄    ⠂                              ⡀",
+    "  GPT-6.3-Astra ultra · ~/demo",
+    "  ← for agents · ? for shortcuts"
+  ],
+  "solid": [
+    "",
+    "",
+    "                                ⠁                       ⡀   ⠄           ⠄   ⠄  ⠈   ⠄   ⠈   ⠠        ⡀      ⠂ ⡀",
+    "»                                                                                   ⠁  ⠁⠈  ⢀    ⠁       ⠄",
+    "      ⠠ ⠐                                    ⢀       ⡀                         ⠄    ⠂                              ⡀",
+    "  GPT-6.3-Astra ultra · ~/demo",
+    "  ← for agents · ? for shortcuts"
+  ],
+  "cursor": { "row": 3, "col": 2 },
+  "ready": true,
+  "status": null
+}

@@ -29,13 +29,23 @@ Tried on 2026-12-22 in throwaway folders on low effort, five short turns each.
 | Command left in the background | Says `1 shell still running`, and starts a turn by itself when it ends | Says `1 background terminal running`, and doesn't | Lists it under the box, and starts a turn by itself when it ends |
 | Reports its state ([OSC 7501](https://www.superlogical.com/rex/docs/build/program-status)) | Yes, once the terminal answers its question | Yes | Yes, once the terminal answers its question |
 
+Later the same day, one more short session each through VibeForge's own terminal host, core and `vibeforge` command, with the finished delivery:
+
+| | Claude Code 2.1.355 | Codex 0.178.0 | Antigravity CLI 1.5.32 |
+|---|---|---|---|
+| A question while a 9 second command ran | Read in the same turn. The answer was back 1.8 s after the command ended | Read in the same turn. The answer was back 1.5 s after it went in, with the command still running | Read in the same turn. The answer was back 3.1 s after the command ended |
+| The command | Ran to its end | Ran to its end | Ran to its end |
+| A question at an approval prompt | Nothing was typed. It went in 2.2 s after a person had answered the prompt | The same, after 1.9 s | The same, after 2 s |
+| A plain update during the turn | Went in once the turn was over | Not tried | Went in once the turn was over |
+| A question while it compacted | Not tried | Not tried | Nothing was typed. It went in 1.7 s after that was over |
+
 From their documentation only, not tried: Copilot CLI and OpenCode also read a message at the next step. Kimi Code and Grok Build keep it for later, and Enter on an empty Grok Build prompt with something waiting cancels the running turn. So VibeForge never presses Enter a second time, and every CLI outside the table keeps today's behaviour.
 
 ## What gets built
 
 Each part is a commit of its own.
 
-1. **Delivery during a turn.** A message goes in at the next step or when the CLI is free. Questions, answers, blockers and anything from you or Viby go at the next step, plain updates wait. VibeForge types only when it sees the CLI's own input box and the box is empty: never into an approval prompt, a menu, shell mode, a draft or a compaction. It pastes, looks again, and presses the key only if its own text is what's in the box. Then it looks for the message in the CLI's log or on its screen. Without proof the sender is told so, and nothing is typed again. The terminal host answers OSC 7501, so a CLI can say for itself that it's working, blocked or done.
+1. **Delivery during a turn.** A message goes in at the next step or when the CLI is free. Questions, answers, blockers and anything from you or Viby go at the next step, plain updates wait. VibeForge types only when it sees the CLI's own input box and the box is empty: never into an approval prompt, a menu, shell mode, a draft or a compaction. It pastes, looks again, and presses the key only if its own text is what's in the box. Then it looks for the message in the CLI's log or on its screen. Without proof the sender is told so, and nothing is sent again. Only a paste that something swallowed, from a CLI that has drawn its screen since and still shows an empty box, is tried once more. The terminal host answers OSC 7501, so a CLI can say for itself that it's working, blocked or done.
 2. **An inbox.** Every message has an id, a time, a kind and the message it answers, saved in `inbox.json` in VibeForge's data folder. What is waiting goes in together, oldest first, with ages. `vibeforge inbox` reads your messages during a long turn, and every other `vibeforge` command says when some are waiting. Senders and Viby can list, edit, replace and withdraw what hasn't gone in.
 3. **Questions that stay open.** When the wait ends the question doesn't, and the answer comes as a message. CLIs stay linked to Viby across conversations. Viby answers from the live state, reports and git, says that the answer is Viby's, and passes on to you what it can't establish.
 4. **Who waits on whom.** Open questions with their age, in Viby's live state, in `vibeforge who` and on the pane. Finished, background work running, waiting for an answer and stuck are four different things.

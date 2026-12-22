@@ -514,7 +514,9 @@ export class TaskDesk {
       const until = last.endedAt ? Date.parse(last.endedAt) : undefined;
       const reply = await this.core.options.host.lastReply({ kind, cwd: last.cwd, since, of: { session, words, until } }).catch(() => null);
       const text = reply?.trim() ? cleanText(reply) : "";
-      return text ? { text, fromScreen: false } : null;
+      if (text) return { text, fromScreen: false };
+      // Antigravity's logs don't say which folder they are from, so its own can't always be told: then its screen says it.
+      if (kind !== "agy") return null;
     }
     const ptyId = this.core.ptyByRun.get(last.id);
     const screen = ptyId ? ((await this.core.options.host.screen?.(ptyId).catch(() => "")) ?? "") : last.dir ? safeRead(() => readRunText(last.dir, RUN_FILES.transcript)) : "";

@@ -1,0 +1,24 @@
+{
+  "from": "Codex 0.178.0 with colours, in a sandbox: a message of 39 lines pasted (120x40)",
+  "rows": [
+    "",
+    "",
+    "",
+    "› [Pasted Content 2515 chars]",
+    "",
+    "  GPT-6-Luna default · ~/demo",
+    ""
+  ],
+  "solid": [
+    "",
+    "",
+    "",
+    "› [Pasted Content 2515 chars]",
+    "",
+    "  GPT-6-Luna default · ~/demo",
+    ""
+  ],
+  "cursor": { "row": 3, "col": 29 },
+  "ready": true,
+  "status": null
+}

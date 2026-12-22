@@ -133,10 +133,13 @@ export class Reviews {
     review.phase = "reviewer";
     this.core.emit("live");
     this.delivery.queue({
+      kind: "review",
+      whole: true,
       fromPty: null,
       toPty: review.reviewerPty,
+      fromLabel: authorLabel,
+      fromHandle: null,
       text: reviewRequestText({ authorLabel, cwd: author.programCwd || author.cwd, patchPath: file, files: patchFiles(patch), round: review.round, rounds: review.rounds }),
-      enter: true,
       counts: false,
       waiter: {
         words: "[Review request from VibeForge",
@@ -153,13 +156,16 @@ export class Reviews {
           review.round += 1;
           review.since = this.core.now().getTime();
           this.delivery.queue({
+            kind: "review",
+            whole: true,
             fromPty: null,
             toPty: review.authorPty,
+            fromLabel: reviewerLabel,
+            fromHandle: null,
             text: reviewReplyText({ reviewerLabel, reply, savedAt: this.files.saveIfLong("reviews", reply) }),
-            enter: true,
             counts: false,
             waiter: null,
-            delivered: () => {
+            went: () => {
               review.since = this.core.now().getTime();
             },
             dropped: () => this.reviews.delete(key),

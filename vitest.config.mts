@@ -6,6 +6,7 @@ import { defineConfig } from 'vitest/config';
 const floors: Record<string, number> = {
   'electron/chimes.ts': 96,
   'electron/page-recovery.ts': 99,
+  'electron/program-status.cjs': 95,
   'electron/scrollback-file.cjs': 93,
   'electron/unexpected.ts': 99,
   'electron/computer.ts': 86,

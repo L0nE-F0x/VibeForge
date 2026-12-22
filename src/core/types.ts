@@ -1,6 +1,7 @@
 import type { DictateButton, DictateKeys, SendButton } from "../shared/dictation.js";
 import type { AgyOrchestratorConfig } from "../shared/launch-options.js";
 import type { SecuritySettings } from "../shared/security.js";
+import type { ProgramStatus } from "../shared/terminal-look.js";
 import type { WorkingCopy } from "./worktrees.js";
 
 export type {
@@ -637,6 +638,8 @@ export interface LiveSession {
   cliSince?: string | null;
   /** When it last went quiet after working. */
   quietAt?: string | null;
+  /** What the program here last said about itself (OSC 7501), when it says anything. */
+  status?: ProgramStatus | null;
   /** The other coding CLIs in the same folder (filled in for the window, not stored). */
   alsoHere?: Array<{ ptyId: string; label: string; agentId: string | null }>;
   /** Messages with other CLIs, while there are any (filled in for the window, not stored). */

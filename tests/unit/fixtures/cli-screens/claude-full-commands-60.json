@@ -1,0 +1,38 @@
+{
+  "from": "Claude Code 2.1.354 full screen, in a sandbox: /compact typed (60x24)",
+  "rows": [
+    "✻ Crunched for 0s · done 3:05 AM",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "  ❯ /compact                Free up context by summarizing",
+    "                            the conversation so far",
+    "    /autocompact            Set how full the context gets",
+    "                            before auto-summarizing",
+    "────────────────────────────────────────────────────────────",
+    "❯ /compact",
+    "────────────────────────────────────────────────────────────",
+    "  ⏸ manual mode on"
+  ],
+  "solid": [
+    "✻ Crunched for 0s · done 3:05 AM",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "  ❯ /compact                Free up context by summarizing",
+    "                            the conversation so far",
+    "    /autocompact            Set how full the context gets",
+    "                            before auto-summarizing",
+    "────────────────────────────────────────────────────────────",
+    "❯ /compact",
+    "────────────────────────────────────────────────────────────",
+    "  ⏸ manual mode on"
+  ],
+  "cursor": { "row": 11, "col": 10 },
+  "ready": true,
+  "status": null
+}

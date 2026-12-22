@@ -144,7 +144,7 @@ describe("tasks.answer", () => {
   async function taskOn(engine: string) {
     const ctx = setup();
     const rows = JSON.parse(fs.readFileSync(path.join(ctx.configRoot, "engines.json"), "utf8"));
-    rows.engines.push({ id: "codex", label: "Codex", bin: "argy", args: [], promptArgs: ["{prompt}"] });
+    rows.engines.push({ id: "codex", label: "Codex", bin: "argy", args: [], promptArgs: ["{prompt}"] }, { id: "agy", label: "Antigravity CLI", bin: "argy", args: [], promptArgs: ["-i", "{prompt}"] });
     fs.writeFileSync(path.join(ctx.configRoot, "engines.json"), JSON.stringify(rows));
     const agent = await agentIn(ctx, engine);
     const workspace = ctx.svc.addWorkspace(ctx.place).workspaces[0];
@@ -175,6 +175,16 @@ describe("tasks.answer", () => {
     ctx.host.screen = async () => "codex> some screen";
     started(await ctx.svc.executeTask(task.id));
     expect(await ctx.svc.taskAnswer(task.id)).toBeNull();
+  });
+
+  it("gives the end of Antigravity's screen when none of its logs can be told to be this task's, and says so", async () => {
+    const { ctx, task } = await taskOn("agy");
+    ctx.host.lastReply = async () => null;
+    ctx.host.screen = async () => "> fix it\n\n  All lines kept now.\n";
+    started(await ctx.svc.executeTask(task.id));
+    expect(await ctx.svc.taskAnswer(task.id)).toEqual({ text: "> fix it\n\n  All lines kept now.", fromScreen: true });
+    ctx.host.lastReply = async () => "All lines kept.";
+    expect(await ctx.svc.taskAnswer(task.id)).toEqual({ text: "All lines kept.", fromScreen: false });
   });
 
   it("gives the end of the screen for a CLI whose log it can't read, and says so", async () => {

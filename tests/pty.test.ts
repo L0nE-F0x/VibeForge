@@ -1,11 +1,13 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import fs from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
-import { afterEach, describe, expect, it } from "vitest";
-import { hostRuntime } from "../electron/supervisor.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { hostRuntime, PtySupervisor } from "../electron/supervisor.js";
 import { wrapForCopy } from "../src/core/copy-setup.js";
+import type { ProgramStatus, TerminalLook } from "../src/shared/terminal-look.js";
 
 // Drives the shipped PTY host (electron/pty-host.cjs) over its JSON-lines protocol with
 // plain bash. No model CLI is started.
@@ -792,5 +794,323 @@ require("node:readline").createInterface({ input: host.stdout }).on("line", (lin
     expect(output).not.toContain("VP=fake");
     expect(output).not.toContain("VPT=fake");
     expect(output).not.toContain("VRD=/fake");
+  });
+});
+
+/** How a program asks whether the terminal knows status reports, and all the terminal answers. */
+const STATUS_QUERY = "\x1b]7501;?\x1b\\";
+/** A status report. Its rules are in tests/unit/program-status.test.ts. */
+const says = (pairs: string) => `\x1b]7501;${pairs}\x07`;
+
+/** A CLI that prints what the test gives it, keeps what is typed into it, and ends on Ctrl+C. */
+class StandInCli {
+  private static readonly SOURCE = `const fs = require("node:fs");
+if (fs.existsSync("hello")) process.stdout.write(fs.readFileSync("hello"));
+fs.rmSync("print", { force: true });
+process.stdin.setRawMode(true);
+process.stdin.on("data", (typed) => {
+  fs.appendFileSync("typed", typed);
+  if (process.argv[2] === "echo") process.stdout.write(typed);
+  if (typed.includes(3)) process.exit();
+});
+require("node:net").createServer((socket) => socket.pipe(process.stdout, { end: false })).listen("print");
+`;
+
+  private constructor(
+    private readonly host: Host,
+    private readonly dir: string,
+    readonly pty: string,
+  ) {}
+
+  /** `echo` prints back all it reads. `shell` starts a shell instead, which `run` starts the CLI in. */
+  static async start(host: Host, mode?: "echo" | "shell"): Promise<StandInCli> {
+    const dir = tempDir();
+    fs.writeFileSync(path.join(dir, "cli.cjs"), StandInCli.SOURCE);
+    const argv = mode === "shell" ? BASH : [process.execPath, "cli.cjs", mode ?? ""];
+    return new StandInCli(host, dir, String((await host.request({ op: "spawn", cwd: dir, argv, cols: 60, rows: 8 })).ptyId));
+  }
+
+  /** Start the CLI in its shell, saying `hello` first of all. */
+  async run(hello: string): Promise<void> {
+    fs.writeFileSync(path.join(this.dir, "hello"), hello);
+    await this.type(`"${process.execPath}" cli.cjs\r`);
+  }
+
+  async type(data: string): Promise<void> {
+    await this.host.request({ op: "write", ptyId: this.pty, data });
+  }
+
+  /** All that has been typed into it, from the test and from the host. */
+  typed(): string {
+    const file = path.join(this.dir, "typed");
+    return fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
+  }
+
+  /** Print these bytes; it has once this resolves. */
+  async print(text: string): Promise<void> {
+    await this.host.until(
+      () =>
+        new Promise((resolve) => {
+          const socket = net.connect(path.join(this.dir, "print"));
+          // Not listening yet: tried again.
+          socket.on("error", () => undefined);
+          socket.on("close", (failed) => resolve(!failed));
+          socket.resume();
+          socket.end(text);
+        }),
+    );
+  }
+
+  async look(): Promise<TerminalLook & { alive: boolean }> {
+    return (await this.host.request({ op: "look", ptyId: this.pty })) as unknown as TerminalLook & { alive: boolean };
+  }
+
+  /** Wait until the screen shows this. */
+  async shows(text: string): Promise<void> {
+    await this.host.until(async () => (await this.look()).rows.some((row) => row.includes(text)));
+  }
+
+  async press(key: string, rows: string[]): Promise<unknown> {
+    return (await this.host.request({ op: "press", ptyId: this.pty, key, rows })).pressed;
+  }
+
+  /** What the host said on its own about this terminal. */
+  events(name: string): Message[] {
+    return this.host.events.filter((event) => event.event === name && event.ptyId === this.pty);
+  }
+
+  statuses(): Array<ProgramStatus | null> {
+    return this.events("status").map((event) => event.status as ProgramStatus | null);
+  }
+
+  /** Wait until the host says the program is in this state, or (null) says nothing any more. */
+  async turns(state: ProgramStatus["state"] | null): Promise<void> {
+    await this.host.until(() => this.statuses().length > 0 && (this.statuses().at(-1)?.state ?? null) === state);
+  }
+}
+
+describe("what the program in a terminal says about itself", () => {
+  it("is told to a program that asks, once and with nothing added, even while the terminal is recorded", async () => {
+    const host = await startHost();
+    const cli = await StandInCli.start(host);
+    await host.request({ op: "record", ptyId: cli.pty, runDir: tempDir() });
+    await cli.print(STATUS_QUERY);
+    await host.until(() => cli.typed() !== "");
+    // The recording's own screen has read all of it by the time it stops, so a second answer would
+    // have come before the dot.
+    await host.request({ op: "record", ptyId: cli.pty, runDir: null });
+    await cli.type(".");
+    await host.until(() => cli.typed().endsWith("."));
+    expect(cli.typed()).toBe("\x1b]7501;?\x1b\\.");
+  });
+
+  it("doesn't keep answering a program that prints back what it reads", async () => {
+    const host = await startHost();
+    const cli = await StandInCli.start(host, "echo");
+    const answers = () => cli.typed().split(STATUS_QUERY).length - 1;
+    await cli.print(STATUS_QUERY);
+    // The answer is the question, so each one printed back asks again. It comes to rest all the same.
+    let before = 0;
+    await host.until(() => {
+      const now = answers();
+      const rests = now > 0 && now === before;
+      before = now;
+      return rests;
+    });
+    expect(before).toBeLessThanOrEqual(20);
+    // A program that asks later is answered again.
+    await host.until(async () => {
+      await cli.print(STATUS_QUERY);
+      return answers() > before;
+    });
+  });
+
+  it("is told when it changes, and with a look", async () => {
+    const host = await startHost();
+    const cli = await StandInCli.start(host);
+    expect((await cli.look()).status).toBeNull();
+    const working = "state=working:app=claude-code:msg=MSBzaGVsbCBzdGlsbCBydW5uaW5n";
+    await cli.print(says(working));
+    await cli.turns("working");
+    expect((await cli.look()).status).toEqual({ state: "working", app: "claude-code", msg: "1 shell still running" });
+    // No news: the same again, a part of it that says less, and a report that is dropped (a tab in its words).
+    await cli.print(says(working) + says("state=idle:id=shell") + says("state=error:msg=CQ=="));
+    await cli.print(`${says("state=blocked:kind=permission:id=shell")}ASKING`);
+    await cli.shows("ASKING");
+    expect((await cli.look()).status).toEqual({ state: "blocked", kind: "permission", app: "claude-code" });
+    await cli.print(says("state=clear"));
+    await cli.turns(null);
+    expect(cli.statuses().map((status) => status?.state ?? null)).toEqual(["working", "blocked", null]);
+    // None of it is on the screen.
+    expect((await cli.look()).rows.join("")).toBe("ASKING");
+  });
+
+  it("stands from a CLI's first moment in a shell until it ends, and its result until another program runs", async () => {
+    const host = await startHost();
+    const cli = await StandInCli.start(host, "shell");
+    // The host notices up to a second later that the CLI has started, which is no end of anything.
+    await cli.run(says("state=working"));
+    await host.until(() => Array.isArray(cli.events("program").at(-1)?.argv));
+    expect(cli.statuses()).toEqual([{ state: "working" }]);
+    await cli.type("\x03");
+    await cli.turns(null);
+    // It is still there when the shell has the terminal again.
+    await cli.run(says("state=done:app=make"));
+    await cli.turns("done");
+    await host.until(() => Array.isArray(cli.events("program").at(-1)?.argv));
+    await cli.type("\x03");
+    await host.until(() => cli.events("program").at(-1)?.argv === null);
+    expect((await cli.look()).status).toEqual({ state: "done", app: "make" });
+    await cli.type("sleep 30\r");
+    await cli.turns(null);
+    expect(cli.statuses().map((status) => status?.state ?? null)).toEqual(["working", null, "done", null]);
+  }, 20_000);
+
+  it("is over at a shell's next prompt, but for a result, and all of it at a full reset", async () => {
+    const host = await startHost();
+    const cli = await StandInCli.start(host);
+    // Neither the start of a command (OSC 133 C) nor a soft reset ends anything.
+    await cli.print(`${says("state=done:id=build")}${says("state=blocked:id=test")}\x1b]133;C\x07\x1b[!pBEFORE`);
+    await cli.shows("BEFORE");
+    expect((await cli.look()).status).toEqual({ state: "blocked" });
+    await cli.print("\x1b]133;A\x07");
+    await cli.turns("done");
+    await cli.print("\x1bc");
+    await cli.turns(null);
+    // The reset still clears the screen, as it did.
+    expect((await cli.look()).rows.join("")).toBe("");
+  });
+});
+
+describe("a look at a terminal, and a key pressed in it", () => {
+  it("shows the rows on screen, the same rows without their faint words, the cursor, and whether pasted text is taken", async () => {
+    const host = await startHost();
+    const cli = await StandInCli.start(host);
+    // More lines than fit, then a screen with an empty box, its placeholder and all sorts of characters.
+    await cli.print(`${"OLD\r\n".repeat(20)}\x1b[2J\x1b[H`);
+    await cli.print("❯\u00a0\x1b[2mTry \"fix the tests\"\x1b[22m\r\n日本\x1b[2m語\x1b[22me\u0301 \x1b[2m🙂 faint\x1b[22m end\r\n\x1b[2mall faint\x1b[22m\r\nplain   \x1b[2;7H");
+    await cli.shows("plain");
+    const { rows, solid, ...rest } = await cli.look();
+    expect(rows).toEqual(['❯\u00a0Try "fix the tests"', "日本語e\u0301 🙂 faint end", "all faint", "plain", "", "", "", ""]);
+    // Each faint character is as many spaces, so a place in one is the same place in the other.
+    expect(solid).toEqual(["❯\u00a0", "日本 e\u0301          end", "", "plain", "", "", "", ""]);
+    expect(solid[1].indexOf("end")).toBe(rows[1].indexOf("end"));
+    expect(rest).toMatchObject({ alive: true, ready: false, status: null, cursor: { row: 1, col: 6 } });
+    await cli.print("\x1b[?2004h");
+    await host.until(async () => (await cli.look()).ready);
+  });
+
+  it("presses Enter or Alt+M where the rows it is meant for are, and nothing anywhere else", async () => {
+    const host = await startHost();
+    const cli = await StandInCli.start(host);
+    const line = "─".repeat(20);
+    const box = [line, "❯ hello there", line];
+    await cli.print(`${box.join("\r\n")}\x1b[2;14H`);
+    await cli.shows("hello");
+    expect(await cli.press("\r", ["❯ hello there"])).toBe(true);
+    // Blanks at the end of a row don't count.
+    expect(await cli.press("\x1bm", box.map((row) => `${row}  `))).toBe(true);
+    for (const key of ["", "\n", "\r\r", "\x1b", "\x03", "y", "hello\r"]) expect(await cli.press(key, box), JSON.stringify(key)).toBe(false);
+    const elsewhere = [["❯ hello"], ["hello there"], ["❯ hello there", "more"], [line, line], [line, "❯ hello there", "", line], [], [""], ["", " "]];
+    for (const rows of elsewhere) expect(await cli.press("\r", rows), JSON.stringify(rows)).toBe(false);
+    // Scrolled away: no longer where a key goes.
+    await cli.print(`${"\r\n".repeat(10)}NOW`);
+    await cli.shows("NOW");
+    expect(await cli.press("\r", box)).toBe(false);
+    await cli.type(".");
+    await host.until(() => cli.typed().endsWith("."));
+    expect(cli.typed()).toBe("\r\x1bm.");
+  });
+
+  it("doesn't take a message that was sent for the box, which has the same mark in Codex", async () => {
+    const host = await startHost();
+    const cli = await StandInCli.start(host);
+    // The message stands in the transcript, and a prompt has taken the place of the box.
+    await cli.print("› hello there\r\n\r\nRun this command?\r\n› 1. Yes\r\n  2. No\x1b[4;1H");
+    await cli.shows("2. No");
+    expect(await cli.press("\r", ["› hello there"])).toBe(false);
+    // Its box again, with the same words typed once more.
+    await cli.print("\x1b[3;1H\x1b[J› hello there");
+    await host.until(async () => (await cli.look()).rows[3] === "");
+    expect(await cli.press("\r", ["› hello there"])).toBe(true);
+    await host.until(() => cli.typed() !== "");
+    expect(cli.typed()).toBe("\r");
+  });
+
+  it("presses nothing while the program says it is blocked", async () => {
+    const host = await startHost();
+    const cli = await StandInCli.start(host);
+    await cli.print(`❯ hello${says("state=blocked:kind=permission:id=tool")}`);
+    await cli.shows("hello");
+    expect(await cli.press("\r", ["❯ hello"])).toBe(false);
+    await cli.print(says("state=clear"));
+    await cli.turns(null);
+    expect(await cli.press("\r", ["❯ hello"])).toBe(true);
+    await host.until(() => cli.typed() !== "");
+    expect(cli.typed()).toBe("\r");
+  });
+
+  it("waits for the end of a frame, so a prompt that is being drawn doesn't get the key", async () => {
+    const host = await startHost();
+    const cli = await StandInCli.start(host);
+    const shown = async () => String((await host.request({ op: "screen", ptyId: cli.pty })).plain);
+    await cli.print("❯ hello");
+    await cli.shows("hello");
+    // Half a frame: the box is still there, under the first words of the prompt that replaces it.
+    await cli.print("\x1b[?2026h\r\nRun this\x1b[1;8H");
+    await host.until(async () => (await shown()).includes("Run this"));
+    const pressed = cli.press("\r", ["❯ hello"]);
+    const looked = cli.look();
+    // An answer that didn't wait would be here before this one.
+    await shown();
+    await cli.print("\x1b[2;9H command?\x1b[1;1H\x1b[2K> 1. Yes\x1b[?2026l");
+    expect(await pressed).toBe(false);
+    expect((await looked).rows.slice(0, 2)).toEqual(["> 1. Yes", "Run this command?"]);
+    // One that never ends gets no key, but can be looked at.
+    await cli.print("\x1b[?2026h\x1b[2J\x1b[HSTUCK");
+    await cli.shows("STUCK");
+    expect((await cli.look()).rows[0]).toBe("STUCK");
+    expect(await cli.press("\r", ["STUCK"])).toBe(false);
+    await cli.print("\x1b[?2026l");
+    expect(await cli.press("\r", ["STUCK"])).toBe(true);
+    await host.until(() => cli.typed() !== "");
+    expect(cli.typed()).toBe("\r");
+  });
+
+  it("finds nothing in a terminal that has ended, or never was", async () => {
+    const host = await startHost();
+    const cli = await StandInCli.start(host);
+    await cli.print(`❯ hello${says("state=working")}`);
+    await cli.shows("hello");
+    await cli.type("\x03");
+    await host.until(() => Boolean(host.exitOf(cli.pty)));
+    for (const ptyId of [cli.pty, "nope"]) {
+      expect(await host.request({ op: "look", ptyId })).toEqual({ reqId: expect.any(String), ok: true, alive: false, rows: [], solid: [], cursor: { row: 0, col: 0 }, ready: false, status: null });
+      expect(await host.request({ op: "press", ptyId, key: "\r", rows: ["❯ hello"] })).toMatchObject({ ok: true, pressed: false });
+    }
+    // Its exit is the last that is heard of it.
+    expect(host.events.filter((event) => event.ptyId === cli.pty).at(-1)).toMatchObject({ event: "exit" });
+  });
+
+  it("goes through the window's side of the host", async () => {
+    const supervisor = new PtySupervisor();
+    await supervisor.start(path.join(__dirname, ".."), { ...process.env });
+    try {
+      const statuses: unknown[] = [];
+      supervisor.onStatus.add((event) => statuses.push(event));
+      const script = "printf '\\033]7501;state=working:app=codex\\007\\033[2mSay\\033[22m hi'; read -r; printf '\\033]7501;state=clear\\007DONE'; read -r";
+      const { ptyId } = await supervisor.spawn({ cwd: tempDir(), argv: ["/bin/bash", "--norc", "--noprofile", "-c", script], runDir: null, pasteInput: null, cols: 40, rows: 3 });
+      const status = { state: "working", app: "codex" };
+      await vi.waitFor(async () => expect(await supervisor.look(ptyId)).toEqual({ rows: ["Say hi", "", ""], solid: ["    hi", "", ""], cursor: { row: 0, col: 6 }, ready: false, status }));
+      expect(await supervisor.press(ptyId, "\r", ["Say no"])).toBe(false);
+      expect(await supervisor.press(ptyId, "\r", ["Say hi"])).toBe(true);
+      await vi.waitFor(async () => expect((await supervisor.look(ptyId))?.rows).toEqual(["Say hi", "DONE", ""]));
+      expect(statuses).toEqual([{ ptyId, status }, { ptyId, status: null }]);
+      expect(await supervisor.press(ptyId, "\r", ["Say hi", "DONE"])).toBe(true);
+      await vi.waitFor(async () => expect(await supervisor.look(ptyId)).toBeNull());
+      expect(await supervisor.press(ptyId, "\r", ["DONE"])).toBe(false);
+    } finally {
+      await supervisor.shutdown();
+    }
   });
 });

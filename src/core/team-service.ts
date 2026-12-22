@@ -16,7 +16,7 @@ import { ShellRecorder } from "./service/shell-runs.js";
 import { SessionTracker } from "./service/session-tracker.js";
 import { SwarmWatch } from "./service/swarms.js";
 import { FolderTurns, type SavedTurn } from "./service/turns.js";
-import { MessageDesk, type TaskResult, type TellResult, type WhoResult } from "./service/messages.js";
+import { MessageDesk, type TaskResult, type TellInput, type TellResult, type WhoResult } from "./service/messages.js";
 import { OrchestratorDesk } from "./service/orchestrator.js";
 import { RambleDesk } from "./service/rambles.js";
 import os from "node:os";
@@ -36,6 +36,7 @@ import type { ApplyResult, CopyReview } from "./worktrees.js";
 import type { Writer } from "./checkout.js";
 import type { MemoryProposal } from "../shared/memory.js";
 import type { Swarm } from "../shared/swarm.js";
+import type { ProgramStatus } from "../shared/terminal-look.js";
 import type { AgentInput, ChatView, Deleted, DeskOptions, Launched, Queued, RememberResult, RoutineInput, RoutineView, RunBundle, RunHit, RestorePick, RunRestorePreview, RunRestoreResult, RunRestoreUndoResult, RunView, SchedulePreview, SendResult, SkillInput, StorageSummary, RunUpkeep, TaskAnswer, TaskInput, TaskSaid, TaskView, TermSize, WorkspaceSummary } from "./service/types.js";
 
 /** How long what Settings → Local AI could start here (the programs on PATH, the scripts in ~/AI) is taken as still so. */
@@ -738,7 +739,7 @@ export class TeamService extends ServiceCore {
     return this.messages.who(fromPty);
   }
 
-  tell(input: { fromPty: string | null; to: string; text: string; wait?: boolean; timeoutMs?: number; gone?: AbortSignal }): Promise<TellResult> {
+  tell(input: TellInput): Promise<TellResult> {
     return this.messages.tell(input);
   }
 
@@ -776,6 +777,7 @@ export class TeamService extends ServiceCore {
 
   /** Every write into a pane: a person's counts start again; a routine hears it was answered. */
   override paneInput(ptyId: string, data: string, from: PaneInputFrom): void {
+    this.messages.touched(ptyId);
     if (from === "person") this.messages.onHumanInput(ptyId, data);
     this.routines.onPaneInput(ptyId, data);
     this.tasks.onPaneInput(ptyId);
@@ -975,6 +977,15 @@ export class TeamService extends ServiceCore {
       void this.messages.pump();
       void this.agyQuota.quiet(ptyId);
     }
+  }
+
+  /** What the program in a terminal says about itself changed (OSC 7501); null once it says nothing any more. */
+  onPtyStatus(ptyId: string, status: ProgramStatus | null): void {
+    const session = this.live.get(ptyId);
+    if (!session) return;
+    if (status?.state !== session.status?.state) this.messages.stateChanged(ptyId);
+    session.status = status;
+    this.emit("live");
   }
 
   /** Gemini's limits as last shown by Antigravity's own `/usage` in a VibeForge terminal, or null. */

@@ -3,15 +3,15 @@ import path from "node:path";
 // Reading a CLI's own session log, and turning Markdown into spoken words for Viby.
 // A CLI's own session log says it better than its screen does: Claude Code keeps one JSONL file
 // per session under ~/.claude/projects, Codex under ~/.codex/sessions, Grok Build under
-// ~/.grok/sessions and Kimi Code under ~/.kimi-code/sessions. Pure; electron/replies.ts watches
-// the files.
+// ~/.grok/sessions, Kimi Code under ~/.kimi-code/sessions and Antigravity one per conversation
+// under ~/.gemini/antigravity-cli/brain. Pure; electron/replies.ts watches the files.
 
 export interface Turn {
   /** A prompt was sent after the time asked about. */
   prompted: boolean;
   /** The prompt mentions the words that were dictated. */
   matched: boolean;
-  /** The agent's final words for that turn, once it has finished; null while it works. */
+  /** The agent's final words for that turn, once it has finished; null while it works, and when it was stopped. */
   reply: string | null;
 }
 
@@ -21,9 +21,9 @@ const NO_TURN: Turn = { prompted: false, matched: false, reply: null };
 export type LogRow = Record<string, unknown>;
 
 /** A log as text, or as rows a caller already parsed (a watcher keeps them as the log grows). */
-type LogInput = string | readonly LogRow[];
+export type LogInput = string | readonly LogRow[];
 
-const rowsOf = (log: LogInput): readonly LogRow[] => (typeof log === "string" ? parseLines(log) : log);
+export const rowsOf = (log: LogInput): readonly LogRow[] => (typeof log === "string" ? parseLines(log) : log);
 
 /** A log's lines as rows; a line that isn't a JSON object (one still being written) is left out. */
 export function logRows(text: string): LogRow[] {
@@ -48,6 +48,12 @@ function time(row: Record<string, unknown>): number {
   return typeof row.timestamp === "string" ? Date.parse(row.timestamp) : NaN;
 }
 
+/** When a row of any of these logs was written; NaN for one that doesn't say. */
+export function rowTime(row: LogRow): number {
+  const at = row.timestamp ?? row.created_at ?? row.time ?? row.ts;
+  return typeof at === "number" ? at : Date.parse(String(at));
+}
+
 /** Lower case letters and digits only, so "Fix the build!" matches "fix the build". */
 function squash(text: string): string {
   return text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
@@ -57,6 +63,60 @@ function squash(text: string): string {
 export function mentions(prompt: string, words: string): boolean {
   const said = squash(words).split(" ").slice(0, 8).join(" ");
   return Boolean(said) && squash(prompt).includes(said);
+}
+
+/** True when `text` holds all of `words`, whatever the case and the signs between them; words that are only signs ("?") as they are. */
+export function holds(text: string, words: string): boolean {
+  const said = squash(words);
+  return said ? squash(text).includes(said) : Boolean(words.trim()) && text.includes(words.trim());
+}
+
+// ------------------------------------------------------------------ turns
+
+/** A message a CLI was sent, and when. */
+export interface Sent {
+  at: number;
+  text: string;
+}
+
+/** One turn of a CLI that takes messages in the middle of one: Claude Code, Codex and Antigravity. */
+interface LogTurn {
+  /** The message that opened it, then those it took on its way. None when the CLI began it by itself, or before the rows that were read. */
+  took: Sent[];
+  /** What the CLI wrote in it so far, with the message each piece is from. */
+  said: Array<{ id?: unknown; text: string }>;
+  /** Its last message, "" when it ended without words; null while it works, and for good when it was stopped. */
+  reply: string | null;
+}
+
+function begin(turns: LogTurn[]): LogTurn {
+  const turn: LogTurn = { took: [], said: [], reply: null };
+  turns.push(turn);
+  return turn;
+}
+
+/**
+ * The turn that took the first message sent at or after `since` that mentions `words`, whether the
+ * message opened that turn or came in on its way; without words, or when none mentions them, the
+ * turn of the first message sent since.
+ */
+function turnOf(turns: readonly LogTurn[], since: number, words: string): Turn {
+  const sent = turns.flatMap(({ took, reply }) => took.filter(({ at }) => at >= since).map(({ text }) => ({ text, reply })));
+  const hit = words ? sent.find(({ text }) => mentions(text, words)) : undefined;
+  const found = hit ?? sent[0];
+  return found ? { prompted: true, matched: Boolean(hit), reply: found.reply } : NO_TURN;
+}
+
+/** The newest answer, first one to a message that mentions `words`, in the `back` newest turns that were sent something and those the CLI began by itself since. */
+function newestReply(turns: readonly LogTurn[], words: string, back: number): string | null {
+  const newest = [...turns].reverse();
+  const sent = newest.filter(({ took }) => took.length);
+  const hit = words ? sent.slice(0, 4).find(({ took, reply }) => reply?.trim() && took.some(({ text }) => mentions(text, words))) : undefined;
+  if (hit?.reply) return hit.reply.trim();
+  // The newest turn may still be going; then the one before it is the latest answer.
+  const last = sent[back - 1];
+  const found = newest.slice(0, last ? newest.indexOf(last) + 1 : undefined).find(({ reply }) => reply?.trim());
+  return found?.reply?.trim() ?? null;
 }
 
 // ------------------------------------------------------------------ Claude Code
@@ -74,22 +134,41 @@ export function claudeProjectDir(home: string, cwd: string): string {
   return path.join(claudeConfigRoots(home)[0], "projects", cwd.replace(/[^A-Za-z0-9]/g, "-"));
 }
 
-function claudePromptText(row: Record<string, unknown>): string | null {
-  if (row.type !== "user" || row.isMeta === true || row.isSidechain === true) return null;
-  const content = (row.message as { content?: unknown } | undefined)?.content;
-  let text = "";
-  if (typeof content === "string") text = content;
-  else if (Array.isArray(content)) {
-    // Tool results come back as user rows too; only typed text is a prompt.
-    if (content.some((block) => (block as { type?: unknown })?.type === "tool_result")) return null;
-    text = content
-      .filter((block) => (block as { type?: unknown })?.type === "text")
-      .map((block) => String((block as { text?: unknown }).text ?? ""))
-      .join("\n");
+/** The text of a row from the person's side, "" when it has none. */
+function claudeSideText(row: LogRow): string {
+  // A message taken in the middle of a turn has no user row: it is attached to that turn.
+  if (row.type === "attachment") {
+    const taken = row.attachment as { type?: unknown; prompt?: unknown } | undefined;
+    return taken?.type === "queued_command" ? plainText(taken.prompt) : "";
   }
-  // Slash commands and their output are recorded as tagged user rows.
-  if (!text.trim() || /^\s*<(command-|local-command|bash-|system-reminder)/.test(text)) return null;
+  if (row.type !== "user") return "";
+  const content = (row.message as { content?: unknown } | undefined)?.content;
+  if (typeof content === "string") return content;
+  // Tool results come back as user rows too; only typed text is a prompt.
+  if (!Array.isArray(content) || content.some((block) => (block as { type?: unknown })?.type === "tool_result")) return "";
+  return content
+    .filter((block) => (block as { type?: unknown })?.type === "text")
+    .map((block) => String((block as { text?: unknown }).text ?? ""))
+    .join("\n");
+}
+
+function claudePromptText(row: LogRow): string | null {
+  // The summary after a compaction quotes earlier messages, but nobody sent it.
+  if (row.isMeta === true || row.isSidechain === true || row.isCompactSummary === true) return null;
+  const text = claudeSideText(row);
+  // Slash commands and their output are recorded as tagged user rows, and so is what background work reports.
+  if (!text.trim() || /^\s*<(command-|local-command|bash-|system-reminder|task-notification)/.test(text) || CLAUDE_STOPPED.test(text)) return null;
   return text;
+}
+
+/** What Claude Code writes when a person stops a turn. */
+const CLAUDE_STOPPED = /^\s*\[Request interrupted by user/;
+
+/** A row that ends the running turn without words: it was stopped, or it is over, or Claude Code begins one by itself. */
+function claudeEnds(row: LogRow): boolean {
+  if (row.type === "system") return row.subtype === "turn_duration";
+  const text = claudeSideText(row);
+  return CLAUDE_STOPPED.test(text) || (row.type === "user" && /^\s*<task-notification/.test(text));
 }
 
 function textBlocks(row: Record<string, unknown>): string[] {
@@ -101,40 +180,46 @@ function textBlocks(row: Record<string, unknown>): string[] {
     .filter((text) => text.trim());
 }
 
+/** Messages that had to wait go out together, each in a prompt row of its own, written this close to one another. */
+const TOGETHER_MS = 1000;
+
 /**
- * The turn that began with the first prompt at or after `since` in a Claude Code session log.
- * It has ended when an assistant row stops with "end_turn"; the reply is that message's text
- * (its blocks are written one row each), else the last text of the turn.
+ * The turns in a Claude Code session log. A prompt row begins one, except right behind another. It
+ * has ended when an assistant row stops with "end_turn"; its reply is that message's text (its
+ * blocks are written one row each), else the last text of the turn.
  */
-export function claudeTurn(log: LogInput, since: number, words = ""): Turn {
-  const rows = rowsOf(log);
-  let start = -1;
-  let matched = false;
-  for (let i = 0; i < rows.length; i++) {
-    const prompt = claudePromptText(rows[i]);
-    if (prompt === null || !(time(rows[i]) >= since)) continue;
-    if (start < 0 || (!matched && words && mentions(prompt, words))) {
-      start = i;
-      matched = Boolean(words) && mentions(prompt, words);
-      if (matched || !words) break;
+function claudeTurns(log: LogInput): LogTurn[] {
+  const turns: LogTurn[] = [];
+  let open: LogTurn | null = null;
+  let answer: unknown;
+  for (const row of rowsOf(log)) {
+    if (row.isSidechain === true) continue;
+    const text = claudePromptText(row);
+    if (text !== null) {
+      const at = time(row);
+      const before: number = open?.took.at(-1)?.at ?? Number.NaN;
+      if (!open || open.reply !== null || (row.type === "user" && !(at - before <= TOGETHER_MS))) open = begin(turns);
+      open.took.push({ at, text });
+    } else if (claudeEnds(row)) {
+      open = null;
+    } else if (row.type === "assistant") {
+      const message = row.message as { stop_reason?: unknown; id?: unknown } | undefined;
+      // Another message after the answer, with no prompt in between, is a turn of Claude Code's own.
+      if (!open || (open.reply !== null && message?.id !== answer)) open = begin(turns);
+      const words = textBlocks(row).join("\n\n");
+      if (words) open.said.push({ id: message?.id, text: words });
+      if (message?.stop_reason !== "end_turn") continue;
+      answer = message.id;
+      const last = open.said.filter(({ id }) => id === answer).map((part) => part.text);
+      open.reply = (last.join("\n\n") || (open.said.at(-1)?.text ?? "")).trim();
     }
   }
-  if (start < 0) return NO_TURN;
-  let lastText = "";
-  for (let i = start + 1; i < rows.length; i++) {
-    const row = rows[i];
-    if (claudePromptText(row) !== null) return { prompted: true, matched, reply: null }; // a new prompt before an answer
-    if (row.type !== "assistant") continue;
-    const blocks = textBlocks(row);
-    if (blocks.length) lastText = blocks.join("\n\n");
-    const message = row.message as { stop_reason?: unknown; id?: unknown } | undefined;
-    if (message?.stop_reason !== "end_turn") continue;
-    const id = message.id;
-    const same = rows.slice(start + 1, i + 1).filter((other) => other.type === "assistant" && (other.message as { id?: unknown } | undefined)?.id === id);
-    const reply = same.flatMap(textBlocks).join("\n\n").trim() || lastText.trim();
-    return { prompted: true, matched, reply: reply || "" };
-  }
-  return { prompted: true, matched, reply: null };
+  return turns;
+}
+
+/** The turn that took the first prompt at or after `since` in a Claude Code session log (see turnOf). */
+export function claudeTurn(log: LogInput, since: number, words = ""): Turn {
+  return turnOf(claudeTurns(log), since, words);
 }
 
 /** The working directory a Claude Code log was written in, from its first rows. */
@@ -161,36 +246,145 @@ export function codexLogCwd(head: string): string | null {
 }
 
 /**
- * The same for a Codex rollout log: the prompt is an event_msg "user_message", the turn ends with
- * "task_complete", and its last_agent_message (else the last "agent_message") is the reply.
+ * An event in a Codex rollout log. The "response_item" rows beside them are what the model is
+ * sent, where texts nobody typed (the folder, the date) are user messages too.
  */
-export function codexTurn(log: LogInput, since: number, words = ""): Turn {
-  const rows = rowsOf(log);
-  let start = -1;
-  let matched = false;
-  const payload = (row: Record<string, unknown>) => (row.type === "event_msg" ? (row.payload as Record<string, unknown> | undefined) : undefined);
-  for (let i = 0; i < rows.length; i++) {
-    const event = payload(rows[i]);
-    if (event?.type !== "user_message" || typeof event.message !== "string" || !(time(rows[i]) >= since)) continue;
-    if (start < 0 || (!matched && words && mentions(event.message, words))) {
-      start = i;
-      matched = Boolean(words) && mentions(event.message, words);
-      if (matched || !words) break;
-    }
-  }
-  if (start < 0) return NO_TURN;
-  let lastText = "";
-  for (let i = start + 1; i < rows.length; i++) {
-    const event = payload(rows[i]);
-    if (!event) continue;
-    if (event.type === "user_message") return { prompted: true, matched, reply: null };
-    if (event.type === "agent_message" && typeof event.message === "string") lastText = event.message;
-    if (event.type === "task_complete") {
+function codexEvent(row: LogRow): Record<string, unknown> | undefined {
+  return row.type === "event_msg" ? (row.payload as Record<string, unknown> | undefined) : undefined;
+}
+
+/** A message in a Codex event: a row of its own in older sessions, an "item_completed" in those begun with 0.178. */
+function codexMessage(event: Record<string, unknown> | undefined, from: "user" | "agent"): { text: string; phase: unknown } | null {
+  if (event?.type === `${from}_message`) return typeof event.message === "string" ? { text: event.message, phase: event.phase } : null;
+  const item = event?.type === "item_completed" ? (event.item as { type?: unknown; content?: unknown; phase?: unknown } | undefined) : undefined;
+  return item?.type === (from === "user" ? "UserMessage" : "AgentMessage") ? { text: plainText(item.content), phase: item.phase } : null;
+}
+
+/**
+ * The turns in a Codex rollout log. "task_started" opens one, and what is sent while it runs is one
+ * more user message in it. It ends with "task_complete", whose last_agent_message (else its last
+ * message that isn't a remark on the way) is the reply, or with "turn_aborted".
+ */
+function codexTurns(log: LogInput): LogTurn[] {
+  const turns: LogTurn[] = [];
+  let open: LogTurn | null = null;
+  for (const row of rowsOf(log)) {
+    const event = codexEvent(row);
+    const sent = codexMessage(event, "user");
+    const said = codexMessage(event, "agent");
+    if (event?.type === "task_started") open = begin(turns);
+    else if (event?.type === "turn_aborted") open = null;
+    else if (sent || said || event?.type === "task_complete") {
+      // Its start isn't always among the rows: an older log may lack it, and a long turn's is far back.
+      open ??= begin(turns);
+      if (sent) open.took.push({ at: time(row), text: sent.text });
+      if (said && said.phase !== "commentary") open.said.push({ text: said.text });
+      if (event?.type !== "task_complete") continue;
       const last = typeof event.last_agent_message === "string" ? event.last_agent_message : "";
-      return { prompted: true, matched, reply: (last || lastText).trim() };
+      open.reply = (last || (open.said.at(-1)?.text ?? "")).trim();
+      open = null;
     }
   }
-  return { prompted: true, matched, reply: null };
+  return turns;
+}
+
+/** The turn that took the first prompt at or after `since` in a Codex rollout log (see turnOf). */
+export function codexTurn(log: LogInput, since: number, words = ""): Turn {
+  return turnOf(codexTurns(log), since, words);
+}
+
+// ------------------------------------------------------------------ Antigravity
+
+/** Antigravity CLI's folder: `brain` has a folder for each conversation, `cache` the newest one of each working directory. */
+export function agyDir(home: string): string {
+  return path.join(home, ".gemini", "antigravity-cli");
+}
+
+/** Its rows keep whole seconds. */
+const AGY_SECOND = 1000;
+
+/** What a person sent: the text between its tags, without the notes put after it. Text a hook put in has another source. */
+function agyPromptText(row: LogRow): string | null {
+  if (row.type !== "USER_INPUT" || !String(row.source).startsWith("USER") || typeof row.content !== "string") return null;
+  return /<USER_REQUEST>([\s\S]*)<\/USER_REQUEST>/.exec(row.content)?.[1].trim() ?? row.content;
+}
+
+const agyTime = (row: LogRow) => Date.parse(String(row.created_at));
+
+/** When a tool was done (its result says so first), or never for one that went on in the background. */
+function agyDone(row: LogRow): number {
+  const done = Date.parse(/^Created At: .*\nCompleted At: (\S+)/.exec(String(row.content))?.[1] ?? "");
+  return Number.isFinite(done) ? done : Number.POSITIVE_INFINITY;
+}
+
+const agyCalls = (row: LogRow) => Array.isArray(row.tool_calls) && row.tool_calls.length > 0;
+
+/** A conversation's rows by their step. A prompt that takes a step used before was sent after the person went back to there. */
+function agySteps(log: LogInput): LogRow[] {
+  const step = (row: LogRow) => Number(row.step_index);
+  let steps: LogRow[] = [];
+  for (const row of rowsOf(log)) {
+    if (row.type === "USER_INPUT") steps = steps.filter((other) => !(step(other) >= step(row)));
+    steps.push(row);
+  }
+  return steps.sort((a, b) => step(a) - step(b) || 0);
+}
+
+/**
+ * The turns in an Antigravity transcript. No row says that a turn is over: the first response that
+ * calls no tool ends it. Nor does one say that a message was taken on the way: that shows in where
+ * it stands, right after a tool's result, and in its time, which is before that tool was done.
+ * Nothing is written when a person stops a turn while the model thinks, so a message sent after
+ * the tool was done opened the next turn.
+ */
+function agyTurns(log: LogInput): LogTurn[] {
+  const turns: LogTurn[] = [];
+  let open: LogTurn | null = null;
+  let stopped = false;
+  /** The open turn took what was sent up to then. */
+  let until = 0;
+  /** When the last of the tools called in one step was done. */
+  let done = 0;
+  for (const row of agySteps(log)) {
+    const text = agyPromptText(row);
+    if (text !== null) {
+      const at = agyTime(row);
+      if (!open || stopped || at > until + AGY_SECOND) {
+        open = begin(turns);
+        stopped = false;
+        until = at;
+      }
+      open.took.push({ at: at + AGY_SECOND - 1, text });
+    } else if (row.status === "CANCELED") {
+      // Stopped by a person, unless the model goes on after it.
+      stopped = true;
+    } else if (row.type === "PLANNER_RESPONSE") {
+      open ??= begin(turns);
+      stopped = false;
+      if (agyCalls(row)) {
+        until = Number.POSITIVE_INFINITY;
+        done = 0;
+      } else if (row.status !== "ERROR") {
+        open.reply = String(row.content ?? "").trim();
+        open = null;
+      }
+    } else if (row.type === "CHECKPOINT") {
+      // Compacted. The turn can go on after it, but a message right behind it opens one.
+      until = 0;
+    } else if (row.type === "SYSTEM_MESSAGE") {
+      // Background work reports. A turn that was stopped doesn't go on for that: what follows is another one.
+      if (stopped) open = null;
+    } else if (row.source === "MODEL") {
+      done = Math.max(done, agyDone(row));
+      until = done;
+    }
+  }
+  return turns;
+}
+
+/** The turn that took the first prompt at or after `since` in an Antigravity transcript (see turnOf). */
+export function agyTurn(log: LogInput, since: number, words = ""): Turn {
+  return turnOf(agyTurns(log), since, words);
 }
 
 // ------------------------------------------------------------------ Grok Build
@@ -394,7 +588,7 @@ export function opencodeTurn(log: LogInput, since: number, words = ""): Turn {
 }
 
 /** Which engines leave a log VibeForge can read replies from. */
-export type ReplyLog = "claude" | "codex" | "grok" | "kimi" | "copilot" | "opencode";
+export type ReplyLog = "claude" | "codex" | "grok" | "kimi" | "copilot" | "opencode" | "agy";
 
 /** Which run's answer is wanted from a folder that several sessions of one CLI may have worked in. */
 export interface ReplyOf {
@@ -411,6 +605,7 @@ export function replyLogFor(engineId: string, bin: string): ReplyLog | null {
   if (/\bclaude\b/.test(name)) return "claude";
   if (/\bcodex\b/.test(name)) return "codex";
   if (/\bgrok\b/.test(name)) return "grok";
+  if (/\bagy\b|antigravity/.test(name)) return "agy";
   if (/\bkimi\b/.test(name)) return "kimi";
   if (/\bcopilot\b/.test(name)) return "copilot";
   if (/\bopencode\b/.test(name)) return "opencode";
@@ -419,31 +614,67 @@ export function replyLogFor(engineId: string, bin: string): ReplyLog | null {
 
 // ------------------------------------------------------------------ the latest answer
 
-/** When each prompt in a log was sent (for Grok Build, when each turn started), oldest first. */
+/** The turns in a log of a CLI that takes messages in the middle of one; null for the others, which are read prompt by prompt. */
+function turnsIn(kind: ReplyLog, log: LogInput): LogTurn[] | null {
+  if (kind === "claude") return claudeTurns(log);
+  if (kind === "codex") return codexTurns(log);
+  if (kind === "agy") return agyTurns(log);
+  return null;
+}
+
+/** When each prompt in a log of one of those others was sent (for Grok Build, when each turn started), oldest first. */
 function promptTimes(kind: ReplyLog, log: LogInput): number[] {
   const rows = rowsOf(log);
   const times =
-    kind === "claude"
-      ? rows.filter((row) => claudePromptText(row) !== null).map(time)
-      : kind === "codex"
-        ? rows.filter((row) => row.type === "event_msg" && (row.payload as { type?: unknown } | undefined)?.type === "user_message").map(time)
-        : kind === "kimi"
-          ? rows.filter((row) => row.type === "turn.prompt").map((row) => Number(row.time))
-          : kind === "copilot"
-            ? rows.filter((row) => copilotPromptText(row) !== null).map(copilotTime)
-            : kind === "opencode"
-              ? rows.filter((row) => row.type === "user").map((row) => Number(row.time))
-              : rows.filter((row) => row.type === "turn_started").map((row) => Date.parse(String(row.ts ?? "")));
+    kind === "kimi"
+      ? rows.filter((row) => row.type === "turn.prompt").map((row) => Number(row.time))
+      : kind === "copilot"
+        ? rows.filter((row) => copilotPromptText(row) !== null).map(copilotTime)
+        : kind === "opencode"
+          ? rows.filter((row) => row.type === "user").map((row) => Number(row.time))
+          : rows.filter((row) => row.type === "turn_started").map((row) => Date.parse(String(row.ts ?? "")));
   return times.filter((at) => Number.isFinite(at));
 }
 
-function turnFor(kind: ReplyLog, log: LogInput, events: LogInput, since: number, words = ""): Turn {
+/** The turn of what was sent at or after `since`, in one CLI's log (`events` is Grok Build's second file). */
+export function turnFor(kind: ReplyLog, log: LogInput, events: LogInput, since: number, words = ""): Turn {
   if (kind === "claude") return claudeTurn(log, since, words);
   if (kind === "codex") return codexTurn(log, since, words);
+  if (kind === "agy") return agyTurn(log, since, words);
   if (kind === "kimi") return kimiTurn(log, since, words);
   if (kind === "copilot") return copilotTurn(log, since, words);
   if (kind === "opencode") return opencodeTurn(log, since, words);
   return grokTurn(log, events, since, words);
+}
+
+/** The turn that took a message. */
+export interface TakenBy {
+  /** All that turn was sent, the message that opened it first. */
+  took: string[];
+  /** Its last message; null while it has none, and for good when it was stopped. */
+  reply: string | null;
+}
+
+/**
+ * The turn that took all of `words`, sent at or after `since`, for a message that has to be answered
+ * itself; null when none did. Only an answer with words in it counts. A turn that was stopped has
+ * none, but the message may be sent once more, and the turn that takes it then can have one.
+ */
+export function turnThatTook(kind: ReplyLog, log: LogInput, events: LogInput, since: number, words: string): TakenBy | null {
+  const turns = turnsIn(kind, log);
+  if (!turns) {
+    const { matched, reply } = turnFor(kind, log, events, since, words);
+    return matched ? { took: [words], reply: reply || null } : null;
+  }
+  const asked = turns.filter(({ took }) => took.some(({ at, text }) => at >= since && holds(text, words)));
+  const turn = asked.find(({ reply }) => reply) ?? asked.at(-1);
+  return turn ? { took: turn.took.map(({ text }) => text), reply: turn.reply || null } : null;
+}
+
+/** The same as turnFor says it. */
+export function answerTo(kind: ReplyLog, log: LogInput, events: LogInput, since: number, words: string): Turn {
+  const turn = turnThatTook(kind, log, events, since, words);
+  return { prompted: Boolean(turn), matched: Boolean(turn), reply: turn?.reply ?? null };
 }
 
 /**
@@ -451,6 +682,8 @@ function turnFor(kind: ReplyLog, log: LogInput, events: LogInput, since: number,
  * file), looking at the `back` newest prompts.
  */
 export function lastReplyIn(kind: ReplyLog, log: LogInput, events: LogInput = "", words = "", back = 2): string | null {
+  const turns = turnsIn(kind, log);
+  if (turns) return newestReply(turns, words, back);
   const starts = promptTimes(kind, kind === "grok" ? events : log);
   if (words) {
     for (const since of starts.slice(-4).reverse()) {
@@ -467,17 +700,53 @@ export function lastReplyIn(kind: ReplyLog, log: LogInput, events: LogInput = ""
 }
 
 /**
- * A row a turn begins with: a prompt (Claude Code, Codex, Kimi Code, Copilot, OpenCode), Grok Build's turn start or a
- * message the person wrote in its history. A watcher keeps these when it lets older rows of a long
- * turn go, so the turn can still be found however much the CLI wrote after its prompt.
+ * What a row sent the CLI, for a row that is the person's side of it: a prompt, or a message that a
+ * running turn took. Null for any other, such as the output of a command that has the same words
+ * in it. `at` is NaN in Grok Build's history, which has no times.
+ */
+export function sentIn(kind: ReplyLog, row: LogRow): Sent | null {
+  const sent = (at: number, text: string | null | undefined) => (typeof text === "string" ? { at, text } : null);
+  if (kind === "claude") return sent(time(row), claudePromptText(row));
+  if (kind === "codex") return sent(time(row), codexMessage(codexEvent(row), "user")?.text);
+  if (kind === "agy") return sent(agyTime(row) + AGY_SECOND - 1, agyPromptText(row));
+  if (kind === "kimi") return sent(Number(row.time), row.type === "turn.prompt" ? plainText(row.input) : null);
+  if (kind === "copilot") return sent(copilotTime(row), copilotPromptText(row));
+  if (kind === "opencode") return sent(Number(row.time), row.type === "user" ? plainText(row.text) : null);
+  return sent(Number.NaN, isGrokPrompt(row) ? plainText(row.content) : null);
+}
+
+/**
+ * A row a turn begins with: a prompt (Claude Code, Codex, Antigravity, Kimi Code, Copilot, OpenCode;
+ * for the first three also a message their turn took on its way), Grok Build's turn start or a
+ * message the person wrote in its history.
  */
 export function startsTurn(kind: ReplyLog, row: LogRow): boolean {
-  if (kind === "claude") return claudePromptText(row) !== null;
-  if (kind === "codex") return row.type === "event_msg" && (row.payload as { type?: unknown } | undefined)?.type === "user_message";
   if (kind === "kimi") return row.type === "turn.prompt";
-  if (kind === "copilot") return copilotPromptText(row) !== null;
   if (kind === "opencode") return row.type === "user";
-  return row.type === "turn_started" || (row.type === "user" && !row.synthetic_reason);
+  if (kind === "grok") return row.type === "turn_started" || (row.type === "user" && !row.synthetic_reason);
+  return sentIn(kind, row) !== null;
+}
+
+/**
+ * A row that says what a turn took, what the CLI said in it or how it ended. A watcher keeps these
+ * when it lets older rows of a long turn go, so the turn reads the same without the rest, which is
+ * most of it. `next` is the row after it: whether an Antigravity turn took a message shows in the
+ * row before.
+ */
+export function marksTurn(kind: ReplyLog, row: LogRow, next?: LogRow): boolean {
+  if (startsTurn(kind, row)) return true;
+  if (kind === "claude") {
+    const stop = (row.message as { stop_reason?: unknown } | undefined)?.stop_reason;
+    return claudeEnds(row) || (row.type === "assistant" && (stop === "end_turn" || textBlocks(row).length > 0));
+  }
+  if (kind === "codex") {
+    const event = codexEvent(row);
+    const said = codexMessage(event, "agent");
+    return said ? said.phase !== "commentary" : /^(?:task_started|task_complete|turn_aborted)$/.test(String(event?.type));
+  }
+  if (kind !== "agy") return false;
+  const work = row.source === "MODEL" && row.status !== "CANCELED" && (row.type !== "PLANNER_RESPONSE" || agyCalls(row));
+  return !work || next?.type === "USER_INPUT";
 }
 
 /** Every text in a row of a log, however deep. */

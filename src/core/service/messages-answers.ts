@@ -1,25 +1,87 @@
-import { answerFromScreen, cleanText, SETTLE_MS } from "../agent-talk.js";
-import { isCodingCli } from "../checkout.js";
-import { replyLogFor, type ReplyLog } from "../replies.js";
+import { asksPerson, choicesOpen, numberedMenuOpen } from "../../shared/orchestrator-intel.js";
+import { answerFromScreen, belowOnScreen, cleanText, SETTLE_MS } from "../agent-talk.js";
+import { cliIn, isCodingCli } from "../checkout.js";
+import { holds, replyLogFor, type ReplyLog, type TakenBy } from "../replies.js";
+import type { LiveSession } from "../types.js";
 import type { ServiceCore } from "./core.js";
 import type { Roster } from "./messages-who.js";
 
 /** A CLI whose log should have the answer, but doesn't after this long quiet, is read from its screen. */
 const LOG_PATIENCE_MS = 30_000;
-/** An answer still not in this long after the sender stopped waiting is given up on. */
+/** An answer to something that isn't a question of its own is given up on this long after the sender stopped waiting. */
 const LATE_ANSWER_MS = 30 * 60 * 1000;
 
-/** `stuck`: read off the screen because the CLI never got going (it never worked, then went quiet). */
-export type Answered = { reply: string | null; fromScreen: boolean; stuck?: boolean };
+export type Answered = {
+  reply: string | null;
+  fromScreen: boolean;
+  /** Read off the screen because the CLI never got going (it never worked, then went quiet). */
+  stuck?: boolean;
+  /** Not an answer the CLI gave itself: the last message of a turn that read other things besides the question. */
+  endOfTurn?: boolean;
+  /** The asker's other questions which that turn read too: no other answer comes to those. */
+  also?: string[];
+};
 
-/** What waiting for an answer is for: `done` gets the answer, or null once the deadline passes. */
+/** Why a wait ends without an answer, when that isn't for its time. */
+export interface NoAnswer {
+  /** Who wrote to the one that waits. */
+  by?: string;
+  /** The CLI that has the question is quiet, and its turn gave no answer: it was stopped, most likely. */
+  quiet?: boolean;
+}
+
+/** A quiet CLI that asks a person something is looked at again this often, for whether that is over. */
+const LOOK_AGAIN_MS = 10_000;
+/** Words that only read like a prompt are an answer after all when they still stand there after this many looks, "(y/n)" after more. An open menu never is. */
+const PROMPT_LOOKS = 6;
+const CHOICE_LOOKS = 30;
+
+/** A question one CLI has open with another, which was given it. */
+export interface OpenQuestion {
+  /** The terminal that asked. */
+  asker: string;
+  id: string;
+  began: string;
+}
+
+/** An answer on its way to an asker that has stopped waiting for it. */
+export interface LateAnswer {
+  reply: string;
+  /** The questions it answers, when it was those. */
+  questions: Array<{ id: string; began: string }>;
+  endOfTurn?: boolean;
+  fromScreen?: boolean;
+  /** Which CLI asked (see cliIn): another one that runs in its terminal now isn't sent the answer. */
+  cli: string | null;
+}
+
+/**
+ * What waiting for an answer is for: `done` gets the answer, or null once the deadline passes or
+ * something else ends the wait (`why`).
+ */
 export interface WaitSpec {
-  /** The first line of what was sent, to find that prompt in the CLI's log. */
+  /** The message's id, when it is a question or a blocker: it stays open until it is answered, and only the turn that took it has the answer. */
+  id?: string;
+  /** How the question began, to remind the asker when the answer comes late. */
+  began?: string;
+  /** What the CLI that was asked is called, for when it has closed. */
+  asked?: string;
+  /** It went in in the middle of a turn, so that turn's last message isn't an answer to this alone. */
+  midTurn?: boolean;
+  /**
+   * Only the CLI's own log can say that it was answered, not its screen: nothing showed that the
+   * message arrived, a person has yet to send it, or its CLI went quiet without an answer. Its
+   * asker was told.
+   */
+  logOnly?: boolean;
+  /** Nobody waits for it any more, from the start: the answer goes to the sender as a message. */
+  over?: boolean;
+  /** Words only this message has (its id), or the first line of what was sent, to find that prompt in the CLI's log. */
   words: string;
   /** All of what was sent, to find where the answer starts on a screen. */
   sent?: string;
   deadline: number;
-  done: (answered: Answered | null) => void;
+  done: (answered: Answered | null, why?: NoAnswer) => void;
   /** The CLI went away, or (`stopped`) a person pressed Stop on it or on the sender. */
   dropped?: (why: string, stopped: boolean) => void;
   /** Aborts when the sender stops waiting early (its own tool timed out): the answer then goes to it as a message. */
@@ -45,16 +107,24 @@ interface Waiter extends WaitSpec {
   since: number;
   abort: AbortController;
   logKind: ReplyLog | null;
-  reading: boolean;
+  /** The folder its CLI works in, whose log has the answer. */
+  cwd: string;
   /** The deadline passed and the sender was told; the answer goes to `forwardTo` as a message. */
   gaveUp: boolean;
+  /** Its screen isn't read again before this (ms). */
+  notBefore?: number;
+  /** How often its screen read like a prompt for a person. */
+  prompts?: number;
   forwardTo: string | null;
+  /** The CLI in front in `forwardTo` when it asked. */
+  askerCli: string | null;
 }
 
 /**
- * Answers to what was sent: from the CLI's own log when VibeForge reads that CLI's logs, else the
- * end of its screen once it has worked and gone quiet. Past the deadline the sender is told it's
- * still going, and the answer follows as a message (or goes where `WaitSpec.after` says).
+ * Answers to what was sent: from the CLI itself when it answers a question with `vibeforge tell`,
+ * from its own log when VibeForge reads that CLI's logs, else the end of its screen once it has
+ * worked and gone quiet. Past the deadline the sender is told it's still going, and the answer
+ * follows as a message (or goes where `WaitSpec.after` says). A question stays open until then.
  */
 export class Answers {
   /** Who is waited on, by terminal. */
@@ -66,7 +136,9 @@ export class Answers {
     /** Starts the once-a-second pass that checks on each waiter (see MessageDesk.pump). */
     private readonly wake: () => void,
     /** An answer that came after its sender stopped waiting, to the sender as a message. */
-    private readonly forward: (from: string, to: string, reply: string) => void,
+    private readonly forward: (from: string, to: string, answer: LateAnswer) => void,
+    /** The CLI that was asked closed, or went quiet without an answer: the asker, which has stopped waiting, hears of it. */
+    private readonly unanswered: (question: { id: string; began: string; asker: string; asked: string; cli: string | null }, how: "closed" | "quiet") => void = () => undefined,
   ) {}
 
   /** How many terminals are waited on. */
@@ -83,9 +155,9 @@ export class Answers {
     return [...this.waiting.values()].flat().map((waiter) => waiter.sent ?? "");
   }
 
-  /** For `ptyId`'s pane: whether it's waited on, and the terminal a task it works on reports to. */
+  /** For `ptyId`'s pane: whether a command waits for it, and the terminal a task it works on reports to. */
   waitedOn(ptyId: string): { any: boolean; reportsTo: string | null } {
-    const mine = (this.waiting.get(ptyId) ?? []).filter((waiter) => !waiter.internal);
+    const mine = (this.waiting.get(ptyId) ?? []).filter((waiter) => !waiter.internal && (waiter.after || !waiter.gaveUp));
     const reporting = mine.find((waiter) => waiter.after && waiter.forwardTo);
     return { any: mine.length > 0, reportsTo: reporting?.forwardTo ?? null };
   }
@@ -95,6 +167,64 @@ export class Answers {
     let count = 0;
     for (const list of this.waiting.values()) for (const waiter of list) if (waiter.after && waiter.forwardTo === asker) count += 1;
     return count;
+  }
+
+  /** Who still owes `asker` an answer to a question: not one that was told not to count on it. */
+  owing(asker: string): string[] {
+    return [...this.waiting.values()].flat().flatMap((waiter) => (waiter.id && waiter.forwardTo === asker && !waiter.logOnly && this.askerThere(waiter) ? [waiter.asked ?? "another CLI"] : []));
+  }
+
+  /** The questions other CLIs have open with `asked`, which has been given them, oldest first. */
+  openFor(asked: string): OpenQuestion[] {
+    return (this.waiting.get(asked) ?? []).flatMap((waiter) =>
+      waiter.id && waiter.forwardTo && this.askerThere(waiter) ? [{ asker: waiter.forwardTo, id: waiter.id, began: waiter.began ?? "" }] : [],
+    );
+  }
+
+  /** The turn that took what a waiter waits for, by its CLI's log. */
+  private async turnOf(waiter: Waiter): Promise<TakenBy | null> {
+    const { turnOf } = this.core.options.host;
+    if (!waiter.logKind || !turnOf) return null;
+    return turnOf({ kind: waiter.logKind, cwd: waiter.cwd, since: waiter.since - 2000, words: waiter.words }).catch(() => null);
+  }
+
+  /** Whether the CLI that asked still runs: its terminal may have closed, or run another one by now. */
+  private askerThere(waiter: Waiter): boolean {
+    const asker = waiter.forwardTo ? this.core.live.get(waiter.forwardTo) : undefined;
+    return Boolean(asker && cliIn(asker) === waiter.askerCli);
+  }
+
+  /**
+   * `asked` answered this question of `asker` itself. True when the asker's command was waiting and
+   * has the answer now; false when it is for a message to bring.
+   */
+  answered(asker: string, asked: string, id: string, reply: string): boolean {
+    const waiter = (this.waiting.get(asked) ?? []).find((item) => item.id === id && item.forwardTo === asker);
+    if (!waiter || !this.takeWaiter(asked, waiter) || waiter.gaveUp) return false;
+    waiter.done({ reply, fromScreen: false });
+    return true;
+  }
+
+  /**
+   * `by` wrote to `asker`, whose command is holding its turn open for an answer. The command ends,
+   * so that the message can be read; what it waited for stays open and follows as a message.
+   */
+  letGo(asker: string, by: string): void {
+    for (const list of this.waiting.values()) {
+      for (const waiter of [...list]) {
+        if (waiter.forwardTo !== asker || waiter.gaveUp || waiter.internal) continue;
+        waiter.gaveUp = true;
+        waiter.done(null, { by });
+      }
+    }
+  }
+
+  /**
+   * Nothing showed that this message arrived. Its asker is told so and waits no longer; an answer
+   * in the CLI's own log still counts, what its screen shows doesn't.
+   */
+  unsure(asked: string, id: string): void {
+    for (const waiter of this.waiting.get(asked) ?? []) if (waiter.id === id) waiter.logOnly = waiter.gaveUp = true;
   }
 
   /** Stop: nothing more is waited for from `ptyId`, or for it. */
@@ -119,7 +249,17 @@ export class Answers {
     const engine = session ? this.roster.engineOf(session) : null;
     const watch = this.core.options.host.watchReply;
     const logKind = engine && watch ? replyLogFor(engine.id, engine.bin) : null;
-    const waiter: Waiter = { ...spec, since, abort: new AbortController(), logKind, reading: false, gaveUp: Boolean(spec.gone?.aborted), forwardTo };
+    const asker = forwardTo ? this.core.live.get(forwardTo) : undefined;
+    const waiter: Waiter = {
+      ...spec,
+      since,
+      abort: new AbortController(),
+      logKind,
+      cwd: session ? session.programCwd || (session.runId ? this.core.store.getRun(session.runId)?.cwd : null) || session.cwd : "",
+      gaveUp: Boolean(spec.over || spec.gone?.aborted),
+      forwardTo,
+      askerCli: asker ? cliIn(asker) : null,
+    };
     // A sender that hangs up early has stopped waiting, as if its deadline had passed. Let go of
     // once the waiter is done (takeWaiter aborts its own signal), or the sender's keeps it.
     spec.gone?.addEventListener(
@@ -134,11 +274,14 @@ export class Answers {
     this.waiting.set(target, [...(this.waiting.get(target) ?? []), waiter]);
     // Checked every second from now: a CLI that never moves would otherwise never be looked at again.
     this.wake();
-    if (logKind && session && watch) {
-      const cwd = session.programCwd || (session.runId ? this.core.store.getRun(session.runId)?.cwd : null) || session.cwd;
-      void watch({ kind: logKind, cwd, since: since - 2000, words: spec.words, signal: waiter.abort.signal })
-        .then((reply) => {
-          if (reply !== null) this.finishWaiter(target, waiter, { reply, fromScreen: false });
+    if (logKind && watch) {
+      // One a person may never send has to be found by its own words, or the CLI's next answer to something else would do.
+      const exact = spec.id || spec.logOnly ? { exact: true } : {};
+      void watch({ kind: logKind, cwd: waiter.cwd, since: since - 2000, words: spec.words, ...exact, signal: waiter.abort.signal })
+        .then(async (reply) => {
+          if (reply === null) return;
+          if (spec.id) this.finishTurn(target, waiter, reply, (await this.turnOf(waiter))?.took ?? []);
+          else this.finishWaiter(target, waiter, { reply, fromScreen: false, ...(waiter.midTurn ? { endOfTurn: true } : {}) });
         })
         .catch(() => undefined);
     }
@@ -149,23 +292,82 @@ export class Answers {
 
   private async checkWaiter(target: string, waiter: Waiter, now: number): Promise<void> {
     const session = this.core.live.get(target);
-    if (!session || !isCodingCli(session)) return this.dropWaiter(target, waiter, "That CLI isn't running any more.");
+    if (!session || !isCodingCli(session)) {
+      // It may have answered right before it closed: its log is looked at only every few seconds.
+      const turn = waiter.id ? await this.turnOf(waiter) : null;
+      if (turn?.reply) return this.finishTurn(target, waiter, turn.reply, turn.took);
+      return this.dropWaiter(target, waiter, "That CLI isn't running any more.");
+    }
+    // The asker has closed: there is nobody to bring an answer to.
+    if (waiter.id && waiter.gaveUp && !this.askerThere(waiter)) {
+      this.takeWaiter(target, waiter);
+      return;
+    }
     const quietAt = Date.parse(session.quietAt ?? "");
     const after = Math.max(waiter.since, waiter.quietAfter ?? 0);
     const quietSince = quietAt > after ? quietAt : waiter.stuckMs ? waiter.since + waiter.stuckMs : Number.NaN;
     const answered = !session.working && Number.isFinite(quietSince) && now - quietSince >= (waiter.logKind ? LOG_PATIENCE_MS : SETTLE_MS);
-    if (answered && !waiter.reading) {
-      waiter.reading = true;
-      const screen = await this.core.options.host.screen?.(target).catch(() => "");
-      const reply = cleanText(answerFromScreen(screen ?? "", waiter.sent ?? ""));
-      return this.finishWaiter(target, waiter, { reply, fromScreen: true, ...(quietAt > after ? {} : { stuck: true }) });
-    }
+    if (answered && !waiter.logOnly && now >= (waiter.notBefore ?? 0)) await this.readScreen(target, waiter, session, now, !(quietAt > after));
     if (!waiter.gaveUp && now >= waiter.deadline) {
       waiter.gaveUp = true;
       waiter.done(null);
     }
     // Its answer never came (the CLI never took the message up): stop looking, or the pane says it's waiting forever.
-    if (waiter.gaveUp && now >= waiter.deadline + (waiter.after?.forMs ?? LATE_ANSWER_MS)) this.takeWaiter(target, waiter);
+    // A question has no such end: the turn that read it can last all night.
+    if (!waiter.id && waiter.gaveUp && now >= waiter.deadline + (waiter.after?.forMs ?? LATE_ANSWER_MS)) this.takeWaiter(target, waiter);
+  }
+
+  /** Its CLI has been quiet for a while and its log gave no answer: the end of its screen may be one. */
+  private async readScreen(target: string, waiter: Waiter, session: LiveSession, now: number, stuck: boolean): Promise<void> {
+    const screen = (await this.core.options.host.screen?.(target).catch(() => "")) ?? "";
+    if (waiter.id) {
+      // The message itself can read like a prompt ("Is this safe? (yes/no)"): only what stands below it counts.
+      const below = belowOnScreen(screen, waiter.sent ?? "") ?? screen;
+      const state = session.status?.state;
+      const prompt = asksPerson(below);
+      if (prompt) waiter.prompts = (waiter.prompts ?? 0) + 1;
+      // Quiet because it asks a person something, or still at work without drawing anything: that isn't an answer to a CLI's question.
+      if (state === "blocked" || state === "working" || numberedMenuOpen(below) || (prompt && waiter.prompts! <= (choicesOpen(below) ? CHOICE_LOOKS : PROMPT_LOOKS))) {
+        waiter.notBefore = now + LOOK_AGAIN_MS;
+        return;
+      }
+      const turn = await this.turnOf(waiter);
+      if (turn?.reply) return this.finishTurn(target, waiter, turn.reply, turn.took);
+      // The turn that took it was stopped, and the screen shows what came after. Nor does a screen
+      // say what a question in the middle of other work came to.
+      if (turn || waiter.midTurn) return this.wentQuiet(waiter);
+    }
+    this.finishWaiter(target, waiter, { reply: cleanText(answerFromScreen(screen, waiter.sent ?? "")), fromScreen: true, ...(stuck ? { stuck: true } : {}) });
+  }
+
+  /** Its CLI is quiet and gave no answer. The question stays open, for the CLI to answer by itself; the asker is told not to count on it. */
+  private wentQuiet(waiter: Waiter): void {
+    if (waiter.logOnly) return;
+    waiter.logOnly = true;
+    if (!waiter.gaveUp) {
+      waiter.gaveUp = true;
+      waiter.done(null, { quiet: true });
+    } else if (waiter.forwardTo) this.tellUnanswered(waiter, "quiet");
+    this.core.emit("live");
+  }
+
+  private tellUnanswered(waiter: Waiter, how: "closed" | "quiet"): void {
+    if (waiter.id && waiter.forwardTo) this.unanswered({ id: waiter.id, began: waiter.began ?? "", asker: waiter.forwardTo, asked: waiter.asked ?? "That CLI", cli: waiter.askerCli }, how);
+  }
+
+  /** The turn that took this question has ended with `reply`: that is for the asker's others too which it `took`, in one message. */
+  private finishTurn(target: string, waiter: Waiter, reply: string, took: readonly string[]): void {
+    const { forwardTo, askerCli } = waiter;
+    const read = (item: Waiter) => item.id && item.forwardTo === forwardTo && item.askerCli === askerCli && took.some((text) => holds(text, item.words));
+    const settled = (this.waiting.get(target) ?? []).filter((item) => item === waiter || read(item)).filter((item) => this.takeWaiter(target, item));
+    const waiting = settled.filter((item) => !item.gaveUp);
+    const others = settled.filter((item) => item.gaveUp);
+    // It is an answer to this question alone when the turn had nothing else to answer.
+    const endOfTurn = (took.length ? took.length > 1 : waiter.midTurn) ? { endOfTurn: true } : {};
+    const also = others.length ? { also: others.map((item) => item.id!) } : {};
+    for (const item of waiting) item.done({ reply, fromScreen: false, ...endOfTurn, ...also });
+    if (waiting.length || !others.length || !forwardTo) return;
+    this.forward(target, forwardTo, { reply, cli: askerCli, questions: others.map((item) => ({ id: item.id!, began: item.began ?? "" })), ...endOfTurn });
   }
 
   private takeWaiter(target: string, waiter: Waiter): boolean {
@@ -190,7 +392,13 @@ export class Answers {
     }
     // The sender gave up waiting: the answer reaches it as a message instead.
     if (!waiter.forwardTo || !answered.reply?.trim()) return;
-    this.forward(target, waiter.forwardTo, answered.reply);
+    this.forward(target, waiter.forwardTo, {
+      reply: answered.reply,
+      cli: waiter.askerCli,
+      questions: waiter.id ? [{ id: waiter.id, began: waiter.began ?? "" }] : [],
+      ...(answered.endOfTurn ? { endOfTurn: true } : {}),
+      ...(answered.fromScreen ? { fromScreen: true } : {}),
+    });
   }
 
   /** The CLI went away (or, with `ended` false, a person pressed Stop): nothing more will come. */
@@ -198,6 +406,7 @@ export class Answers {
     if (!this.takeWaiter(target, waiter)) return;
     if (waiter.gaveUp) {
       if (ended) waiter.after?.ended();
+      if (ended) this.tellUnanswered(waiter, "closed");
       return;
     }
     if (waiter.dropped) waiter.dropped(why, !ended);

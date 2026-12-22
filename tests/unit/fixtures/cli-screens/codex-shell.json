@@ -1,0 +1,24 @@
+{
+  "from": "Codex 0.178.0 with colours, in a sandbox: shell mode (120x40)",
+  "rows": [
+    "",
+    "",
+    "",
+    "! ls",
+    "",
+    "  GPT-6-Luna default · ~/demo",
+    "                                                                                                             Shell mode"
+  ],
+  "solid": [
+    "",
+    "",
+    "",
+    "! ls",
+    "",
+    "  GPT-6-Luna default · ~/demo",
+    "                                                                                                             Shell mode"
+  ],
+  "cursor": { "row": 3, "col": 4 },
+  "ready": true,
+  "status": null
+}

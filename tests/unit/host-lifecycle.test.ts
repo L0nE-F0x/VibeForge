@@ -22,6 +22,7 @@ function fakeSupervisor() {
     onExit: new Set<(event: { ptyId: string; exitCode: number | null; signal: number | null }) => void>(),
     onProgram: new Set<(event: unknown) => void>(),
     onActivity: new Set<(event: unknown) => void>(),
+    onStatus: new Set<(event: unknown) => void>(),
     onCrash: new Set<(message: string) => void>(),
     onStderr: new Set<(line: string) => void>(),
     onStall: new Set<(stalled: boolean) => void>(),
@@ -221,6 +222,34 @@ describe("what every terminal starts with", () => {
     fs.symlinkSync("/elsewhere/vibeforge", path.join(bin, "vibeforge"));
     terminalEnv(ctx, "/run/vf.sock");
     expect(fs.readlinkSync(path.join(bin, "vibeforge"))).toBe(script);
+  });
+});
+
+describe("messages between CLIs", () => {
+  it("reach the terminal host, and what a program says about itself reaches the core", async () => {
+    const { ctx, supervisor } = setUp();
+    const asked: unknown[][] = [];
+    Object.assign(supervisor, {
+      look: async (...args: unknown[]) => void asked.push(["look", ...args]),
+      press: async (...args: unknown[]) => Boolean(asked.push(["press", ...args])),
+    });
+    const host = deskHost(ctx, (() => undefined) as never);
+    await host.look?.("p1");
+    expect(await host.press?.("p1", "\r", ["❯ hello"])).toBe(true);
+    expect(asked).toEqual([["look", "p1"], ["press", "p1", "\r", ["❯ hello"]]]);
+    expect([host.arrived, host.turnOf]).toEqual([expect.any(Function), expect.any(Function)]);
+    const told: unknown[][] = [];
+    Object.assign(ctx.service!, { onPtyStatus: (...args: unknown[]) => told.push(args) });
+    for (const tell of supervisor.onStatus) tell({ ptyId: "p1", status: { state: "blocked" } });
+    expect(told).toEqual([["p1", { state: "blocked" }]]);
+  });
+
+  it("keep what they are and the question they answer", async () => {
+    const { answerTalk } = await import("../../electron/ipc.js");
+    const tell = vi.fn(async () => ({ ok: true }));
+    const ctx = { service: { ptyTokens: new Map([["p1", "token"]]), tell } } as never;
+    await answerTalk(ctx, { op: "tell", pty: "p1", ptyToken: "token", to: "codex", text: "4737.", kind: "answer", re: "m4f2a91" } as never, new AbortController().signal);
+    expect(tell).toHaveBeenCalledWith(expect.objectContaining({ fromPty: "p1", kind: "answer", re: "m4f2a91" }));
   });
 });
 

@@ -1,0 +1,28 @@
+{
+  "from": "Antigravity CLI 1.5.32, started, nothing sent: a message of 4 lines pasted (60x24)",
+  "rows": [
+    "────────────────────────────────────────────────────────────",
+    "> [Message m4f2a91 from Tester, sent through VibeForge]",
+    "  The code word is PINEAPPLE. Keep going with what you are",
+    "  doing.",
+    "",
+    "  (To answer, run: vibeforge tell Tester \"...\")",
+    "────────────────────────────────────────────────── ctx 0% ──",
+    "                      auto · Gemini Helium · low",
+    ""
+  ],
+  "solid": [
+    "────────────────────────────────────────────────────────────",
+    "> [Message m4f2a91 from Tester, sent through VibeForge]",
+    "  The code word is PINEAPPLE. Keep going with what you are",
+    "  doing.",
+    "",
+    "  (To answer, run: vibeforge tell Tester \"...\")",
+    "──────────────────────────────────────────────────        ──",
+    "                      auto",
+    ""
+  ],
+  "cursor": { "row": 5, "col": 47 },
+  "ready": true,
+  "status": null
+}

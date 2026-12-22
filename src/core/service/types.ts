@@ -4,12 +4,14 @@ import type { BrowserCommand } from "../../shared/browser.js";
 import type { AgyOrchestratorConfig } from "../../shared/launch-options.js";
 import type { VibyReminder } from "../../shared/reminders.js";
 import { cutText } from "../../shared/text.js";
+import type { TerminalLook } from "../../shared/terminal-look.js";
+import type { Arrival } from "../arrivals.js";
 import type { ComputerUseDriver } from "../computer-use.js";
 import type { RunFiles } from "../runs.js";
 import type { ExecuteBlocker } from "../tasks.js";
 import type { AgentTier, Routine, RunMeta, RunOrigin, Schedule, Settings, Task, ChatRecord, VibyWebKeyService } from "../types.js";
 import type { Writer } from "../checkout.js";
-import type { ReplyLog, ReplyOf } from "../replies.js";
+import type { ReplyLog, ReplyOf, TakenBy } from "../replies.js";
 import type { SessionLog } from "../session-ids.js";
 import type {
   LeftAloneReason,
@@ -51,10 +53,35 @@ export interface DeskHost {
   screen?(ptyId: string): Promise<string>;
   /** Whether the CLI in a terminal has started (a copy's setup command is over) and takes pasted text. */
   ready?(ptyId: string): Promise<boolean>;
+  /** What a live terminal shows now, row by row, with its cursor and what its program says about itself; null once it has ended. */
+  look?(ptyId: string): Promise<TerminalLook | null>;
+  /**
+   * Press a key, but only if these rows are still on the screen, one under the other and with the
+   * cursor in them, and the program hasn't said it is blocked: the look and the key are one step,
+   * so an approval prompt that opened in between can't take the Enter. False when the key wasn't
+   * pressed.
+   */
+  press?(ptyId: string, key: string, rows: readonly string[]): Promise<boolean>;
   /** The foreground process in a shell pane right now (not the 1s poll). */
   foreground?(ptyId: string): Promise<{ known: boolean; argv: string[] | null; cwd: string | null }>;
-  /** The answer to a prompt sent at or after `since`, from the CLI's own session log; null on abort or timeout. */
-  watchReply?(opts: { kind: ReplyLog; cwd: string; since: number; words: string; signal: AbortSignal }): Promise<string | null>;
+  /**
+   * The answer to a prompt sent at or after `since`, from the CLI's own session log; null on abort or
+   * timeout. With `exact`, only the answer of the turn that took these words, however long that turn
+   * is, and never the answer to something else sent there.
+   */
+  watchReply?(opts: { kind: ReplyLog; cwd: string; since: number; words: string; exact?: boolean; signal: AbortSignal }): Promise<string | null>;
+  /**
+   * Where a message typed into a CLI since `since` is, by that CLI's own log: "taken" once a turn
+   * has it, "queued" while the CLI holds it for later, null when the log doesn't show it (yet).
+   * `find` is words only that message has, such as its id.
+   */
+  arrived?(opts: { kind: ReplyLog; cwd: string; since: number; find: string }): Promise<Arrival | null>;
+  /**
+   * One look, by the CLI's own log, at the turn that took a message typed since `since`: all that
+   * turn was sent, and its last message once it has one. Null when no log shows a turn that has it.
+   * `words` is words only that message has.
+   */
+  turnOf?(opts: { kind: ReplyLog; cwd: string; since: number; words: string }): Promise<TakenBy | null>;
   /**
    * The CLI's latest finished answer in `cwd`, from its own session log, if it left one since `since`.
    * With `of`, the newest answer in one run's own session, and null when it can't be told which that

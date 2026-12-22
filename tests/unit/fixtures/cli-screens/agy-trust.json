@@ -1,0 +1,28 @@
+{
+  "from": "Antigravity CLI 1.5.32: asks whether it may work in the folder. Where the cursor was isn't known, here it is at the end of the screen. The lab kept its words only: solid is the same rows, as nothing in its box is faint (see agy-idle), and the cursor is put where agy-idle and agy-draft have it.",
+  "rows": [
+    "Do you trust the contents of this project?",
+    "",
+    "Antigravity CLI requires permission to read, edit, and execute files here.",
+    "",
+    "> Yes, I trust this folder",
+    "  No, exit",
+    "",
+    "  ↑/↓ Navigate · enter Confirm",
+    "                                                                                              auto · Gemini Helium · low"
+  ],
+  "solid": [
+    "Do you trust the contents of this project?",
+    "",
+    "Antigravity CLI requires permission to read, edit, and execute files here.",
+    "",
+    "> Yes, I trust this folder",
+    "  No, exit",
+    "",
+    "  ↑/↓ Navigate · enter Confirm",
+    "                                                                                              auto · Gemini Helium · low"
+  ],
+  "cursor": { "row": 8, "col": 119 },
+  "ready": true,
+  "status": null
+}

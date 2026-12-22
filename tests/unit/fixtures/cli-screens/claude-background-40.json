@@ -1,0 +1,42 @@
+{
+  "from": "Claude Code 2.1.354 in a sandbox: a command still runs after the turn (40x24)",
+  "rows": [
+    "❯ Leave a background command running.",
+    "",
+    "● Bash(sleep 50)",
+    "  ⎿  Running in the background (↓…",
+    "",
+    "● It is running in the background.",
+    "",
+    "✻ Cogitated for 0s · done 3:33 AM · 1",
+    "  shell still running",
+    "",
+    "────────────────────────────────────────",
+    "❯ ",
+    "────────────────────────────────────────",
+    "  ⏸ manual mode on · 1 shell · ← for …",
+    "                    ◐ medium · /effort",
+    ""
+  ],
+  "solid": [
+    "❯ Leave a background command running.",
+    "",
+    "● Bash(sleep 50)",
+    "  ⎿  Running in the background (↓…",
+    "",
+    "● It is running in the background.",
+    "",
+    "✻ Cogitated for 0s · done 3:33 AM · 1",
+    "  shell still running",
+    "",
+    "────────────────────────────────────────",
+    "❯ ",
+    "────────────────────────────────────────",
+    "  ⏸ manual mode on · 1 shell · ← for …",
+    "                    ◐ medium · /effort",
+    ""
+  ],
+  "cursor": { "row": 11, "col": 2 },
+  "ready": true,
+  "status": null
+}

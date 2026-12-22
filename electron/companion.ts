@@ -236,6 +236,8 @@ function actionsFor(wire: CompanionWire): CompanionActions {
         if (seen.where === "shell") service.onPtyProgram(ptyId, seen.argv, seen.cwd);
         throw new Error("That session has ended.");
       }
+      // A person, from the phone: like a key pressed at the terminal.
+      service.onHumanInput(ptyId, "\x1b");
       await wire.supervisor.write(ptyId, "\x1b");
     },
     key: (input) => pressKey(service, wire.supervisor, input.ptyId, input.key),

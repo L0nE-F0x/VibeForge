@@ -49,10 +49,12 @@ export class HandedTasks {
    * once (Claude Code runs its tool calls side by side) can't get past "at most this many working".
    */
   private readonly starting = new Map<string, number>();
+  /** Reports being put together, by the terminal they go to: until one is in line nothing else shows that it is still to come. */
+  private readonly reporting = new Map<string, number>();
   /** In-flight handTask calls before `await isGitRepo` so concurrent bursts cannot slip past pre-create caps. */
   private readonly creating = new Map<string, number>();
   /** `--wait` callers, by task, until its first answer; `end` when none will come: its CLI ended, or a person pressed Stop. */
-  private readonly waitFor = new Map<string, (answered: Answered | null, end: "ended" | "stopped" | null) => void>();
+  private readonly waitFor = new Map<string, (answered: Answered | null, end: "ended" | "stopped" | null, more?: { by?: string; awaits?: string[] }) => void>();
 
   constructor(
     private readonly core: ServiceCore,
@@ -63,6 +65,8 @@ export class HandedTasks {
     private readonly files: SavedFiles,
     /** Delivers what can go now (MessageDesk.pump). */
     private readonly pump: () => void,
+    /** Who still owes the CLI in a terminal an answer (MessageDesk.owing): it goes on once that comes. */
+    private readonly owing: (ptyId: string) => string[],
   ) {}
 
   private settings() {
@@ -81,6 +85,11 @@ export class HandedTasks {
   /** A person typed in `ptyId`: its hand-offs are counted from none again. */
   personTyped(ptyId: string): void {
     this.handedSince.delete(ptyId);
+  }
+
+  /** Whether a report for this terminal is being put together: its task has answered, and nothing is in line yet. */
+  reportingTo(ptyId: string): boolean {
+    return this.reporting.has(ptyId);
   }
 
   /**
@@ -245,7 +254,7 @@ export class HandedTasks {
       return { ok: true, taskId, title, started: true, note: `${note}${reports}` };
     }
     return new Promise<TaskResult>((resolve) => {
-      this.waitFor.set(taskId, (answered, end) =>
+      this.waitFor.set(taskId, (answered, end, { by, awaits = [] } = {}) =>
         resolve(
           end === "ended"
             ? { ok: true, taskId, title, started: true, reply: null, note: `It ended before ${name} answered. ${note}` }
@@ -259,7 +268,18 @@ export class HandedTasks {
                   // Stop holds the conversation, not the task: it goes on, and nothing of it comes back here.
                   note: `A person stopped this conversation, so ${name}'s answer won't come back to you. It goes on in its own copy of ${workspace?.path ?? "the workspace"}; a person applies its changes from the task.`,
                 }
-              : { ok: true, taskId, title, started: true, reply: answered?.reply ?? null, note: answered ? note : `${name} is still working on it. ${note}${reports}` },
+              : {
+                  ok: true,
+                  taskId,
+                  title,
+                  started: true,
+                  reply: answered?.reply ?? null,
+                  note: !answered
+                    ? `${by ? `${by} wrote to you, so this stopped waiting. ` : ""}${name} is still working on it. ${note}${reports}`
+                    : awaits.length
+                      ? `${name} ended its turn to wait for an answer from ${awaits.join(" and ")}, and goes on once that comes. ${note}${reports}`
+                      : note,
+                },
         ),
       );
       this.watchReport(taskId, launched.ptyId, asker, opts);
@@ -275,17 +295,21 @@ export class HandedTasks {
 
   /** Watches a started task's first answer (from `since`, its start by default); see startHanded. */
   private watchReport(taskId: string, ptyId: string, asker: string | null, opts: { wait?: boolean; timeoutMs?: number; gone?: AbortSignal }, since?: number): void {
-    const settle = (answered: Answered | null, end: "ended" | "stopped" | null) => {
+    const settle = (answered: Answered | null, end: "ended" | "stopped" | null, more?: { by?: string; awaits?: string[] }) => {
       const waiting = this.waitFor.get(taskId);
       this.waitFor.delete(taskId);
-      waiting?.(answered, end);
+      waiting?.(answered, end, more);
     };
     this.answers.watchAnswer(
       ptyId,
       {
         words: "",
         deadline: this.nowMs() + (opts.wait ? Math.max(1000, opts.timeoutMs ?? DEFAULT_WAIT_MS) : 0),
-        done: (answered) => settle(answered, null),
+        done: (answered, why) => {
+          const awaits = answered && asker ? this.owing(ptyId) : [];
+          settle(answered, null, { by: why?.by, awaits });
+          if (awaits.length) this.watchReport(taskId, ptyId, asker, {}, this.nowMs());
+        },
         dropped: (_why, stopped) => settle(null, stopped ? "stopped" : "ended"),
         // Not waiting: the answer is a report from the start. Waiting: it becomes one if the
         // asking CLI hangs up first (its tool call timed out), as a `tell --wait` answer does.
@@ -295,11 +319,11 @@ export class HandedTasks {
         after: asker
           ? {
               answered: (answered) =>
-                void this.reportTask(taskId, ptyId, asker, answered, false).then((waiting) => {
-                  // Stuck on a question for a person: watch again, so its answer still comes back.
+                void this.reportTask(taskId, ptyId, asker, answered, false).then((goesOn) => {
+                  // Watched again, so that what it answers after that still comes back.
                   const times = this.rewatched.get(taskId) ?? 0;
-                  if (!waiting || times >= MAX_REWATCH || !this.core.live.has(ptyId)) return;
-                  this.rewatched.set(taskId, times + 1);
+                  if (!goesOn || (goesOn === "person" && times >= MAX_REWATCH) || !this.core.live.has(ptyId)) return;
+                  if (goesOn === "person") this.rewatched.set(taskId, times + 1);
                   this.watchReport(taskId, ptyId, asker, {}, this.nowMs());
                 }),
               ended: () => void this.reportTask(taskId, ptyId, asker, null, true),
@@ -417,20 +441,33 @@ export class HandedTasks {
 
   /**
    * A handed-out task's first answer (or its end), its changes and where they are, to the CLI that
-   * handed it out. True when it reported the task as waiting for a person rather than answered.
+   * handed it out. Returns what the task still waits for, when it isn't done by that: a person in its
+   * terminal, or the answer another CLI owes it.
    */
-  private async reportTask(taskId: string, taskPty: string, asker: string, answered: Answered | null, ended: boolean): Promise<boolean> {
+  private async reportTask(taskId: string, taskPty: string, asker: string, answered: Answered | null, ended: boolean): Promise<"person" | "answer" | null> {
+    this.reporting.set(asker, (this.reporting.get(asker) ?? 0) + 1);
+    try {
+      return await this.sendReport(taskId, taskPty, asker, answered, ended);
+    } finally {
+      const left = (this.reporting.get(asker) ?? 1) - 1;
+      if (left > 0) this.reporting.set(asker, left);
+      else this.reporting.delete(asker);
+    }
+  }
+
+  private async sendReport(taskId: string, taskPty: string, asker: string, answered: Answered | null, ended: boolean): Promise<"person" | "answer" | null> {
     const to = this.core.live.get(asker);
     const task = this.core.store.getTask(taskId);
-    if (!to || !isCodingCli(to) || !task || this.delivery.isStopped(asker) || this.delivery.isStopped(taskPty)) return false;
+    if (!to || !isCodingCli(to) || !task || this.delivery.isStopped(asker) || this.delivery.isStopped(taskPty)) return null;
     // Read from the screen although VibeForge reads this CLI's log: nothing came into the log, so
     // it never got going (a trust or permission question on screen, most likely). The same when it
     // never moved at all.
     const session = this.core.live.get(taskPty);
     const engine = session ? this.roster.engineOf(session) : null;
     // A CLI that never moved since it started is held up too (a trust question on screen), whether
-    // or not VibeForge reads its log: Antigravity's is read off the screen either way.
+    // or not VibeForge reads its log.
     const waiting = Boolean(!ended && answered?.fromScreen && (answered.stuck || (engine && replyLogFor(engine.id, engine.bin))));
+    const awaits = ended || waiting ? [] : this.owing(taskPty);
     const from = this.roster.list().find((item) => item.ptyId === taskPty) ?? null;
     const agent = task.agentId ? this.core.store.getAgent(task.agentId) : null;
     let patch = "";
@@ -443,8 +480,9 @@ export class HandedTasks {
       }
     }
     const reply = answered?.reply ? cleanText(answered.reply) : null;
+    const agentLabel = from?.label ?? agent?.name ?? "The agent";
     const text = taskReportText({
-      agentLabel: from?.label ?? agent?.name ?? "The agent",
+      agentLabel,
       handle: from?.handle ?? null,
       title: task.title,
       ended,
@@ -455,14 +493,15 @@ export class HandedTasks {
       copyPath: task.copy?.path ?? null,
       applyWith: this.settings().leadApplies && !ended ? task.id : null,
       waiting,
+      awaits,
       changesError,
     });
     // Counted like any message between the two: past the limit it waits in the prompt for a person
-    // (checked as it goes in, see Delivery.deliver).
-    this.delivery.queue({ fromPty: taskPty, toPty: asker, text, enter: true, counts: true, waiter: null, dropped: () => undefined });
+    // (checked as it goes in, see Delivery.needsPerson).
+    this.delivery.queue({ kind: "report", fromPty: taskPty, toPty: asker, fromLabel: agentLabel, fromHandle: from?.handle ?? null, text, counts: true, waiter: null, dropped: () => undefined });
     this.core.emit("live");
     this.pump();
-    return waiting;
+    return waiting ? "person" : awaits.length ? "answer" : null;
   }
 }
 

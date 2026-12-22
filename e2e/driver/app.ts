@@ -25,6 +25,7 @@ import { SESSION_TRIPWIRES, systemBin } from "./system-path.js";
 export const ROOT = path.resolve(import.meta.dirname, "..", "..");
 const ELECTRON = path.join(ROOT, "node_modules", "electron", "dist", "electron");
 const STANDIN = path.join(ROOT, "e2e", "standins", "standin.cjs");
+const LIVE_STANDIN = path.join(ROOT, "e2e", "standins", "live.cjs");
 /** Chromium notices that are not errors in VibeForge (as in scripts/smoke.mjs). */
 const BENIGN = [/ResizeObserver loop/];
 /** Fixed for every git repository a test makes, so hashes and dates never vary. */
@@ -45,8 +46,23 @@ const SESSION_ENV = ["HYPRLAND_INSTANCE_SIGNATURE", "WAYLAND_DISPLAY", "DISPLAY"
 
 export type Plan = { match?: string; structured: { say: string; steps: unknown[]; [key: string]: unknown } };
 export type Turn = { match?: string; say?: string[]; files?: Record<string, string>; gate?: string; /** Draw a spinner while it waits at the gate, so it counts as working. */ busy?: boolean; after?: string[]; exit?: number; /** Wait at its prompt after the turn instead of exiting. */ stay?: boolean; /** Ms between `after` lines. */ pace?: number };
-/** How one stand-in CLI behaves (e2e/standins/standin.cjs). */
-export type Standin = { plans?: Plan[]; turns?: Turn[] };
+/** A CLI at its prompt that takes typing while it works, as the real ones do (e2e/standins/live.cjs says what each part does). */
+export type Live = {
+  look: "claude" | "codex" | "agy";
+  steps?: number | string[];
+  say?: string;
+  stepMs?: number;
+  /** One per step of a turn: the step lasts until the test opens it. */
+  gates?: string[];
+  sendNow?: boolean;
+  /** The first whose `match` finds a message: words for the turn's answer, and commands it really runs, with the message's {id} and what to type to answer it ({from}). */
+  replies?: Array<{ match?: string; say?: string; run?: string[]; steps?: number | string[]; gates?: string[] }>;
+  prompts?: Array<{ turn?: number; step: number; show: "approval" | "question" | "trust" | "transcript"; gate?: string }>;
+  compactions?: Array<{ turn?: number; step: number; gate?: string }>;
+  background?: { turn?: number; count?: number; gate?: string };
+};
+/** How one stand-in CLI behaves (e2e/standins/standin.cjs, or live.cjs when it has `live`). */
+export type Standin = { plans?: Plan[]; turns?: Turn[]; live?: Live };
 
 export interface LaunchOptions {
   /** Merged over the quiet defaults below (no tray, sounds, notifications, update check or tour). */
@@ -675,7 +691,7 @@ export async function launchApp(opts: LaunchOptions = {}, context?: TestContext)
   fs.mkdirSync(scripts, { recursive: true });
   for (const [name, standin] of Object.entries(opts.standins ?? {})) {
     fs.writeFileSync(path.join(paths.standins, `${name}.json`), JSON.stringify(standin, null, 2));
-    fs.symlinkSync(STANDIN, path.join(scripts, `${name}.cjs`));
+    fs.symlinkSync(standin.live ? LIVE_STANDIN : STANDIN, path.join(scripts, `${name}.cjs`));
     const quote = (text: string) => `'${text.replace(/'/g, `'\\''`)}'`;
     fs.writeFileSync(path.join(paths.bin, name), `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(path.join(scripts, `${name}.cjs`))} ${quote(name)} ${quote(paths.standins)} "$@"\n`, { mode: 0o755 });
   }
