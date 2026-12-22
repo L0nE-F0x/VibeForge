@@ -24,7 +24,9 @@ async function works(w: World, one: Opened): Promise<void> {
 
 describe("bringing a copy in with nobody there to sort anything out", () => {
   const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false", ...args], { cwd, encoding: "utf8" });
-  const write = (root: string, files: Record<string, string>) => Object.entries(files).forEach(([name, text]) => fs.writeFileSync(path.join(root, name), text));
+  const write = (root: string, texts: Record<string, string>) => {
+    for (const [name, text] of Object.entries(texts)) fs.writeFileSync(path.join(root, name), text);
+  };
   const files = (root: string) => Object.fromEntries(fs.readdirSync(root).filter((name) => name !== ".git").sort().map((name) => [name, fs.readFileSync(path.join(root, name), "utf8")]));
 
   /** A repository with these files, a copy of it, and what was changed in each since. */
