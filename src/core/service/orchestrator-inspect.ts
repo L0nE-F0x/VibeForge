@@ -24,7 +24,7 @@ import type { ServiceCore } from "./core.js";
 import type { LibraryDesk } from "./library.js";
 import type { MessageDesk } from "./messages.js";
 import type { MaestroCopies } from "./orchestrator-copies.js";
-import { expandHome, gitIn, isSensitiveInspectPath, LOOKUP_FOLDERS, LOOKUP_WALK_MS, oneLine, parseFileAndRange, readBoundedInspectText, realInside, tildify } from "./orchestrator-utils.js";
+import { expandHome, gitIn, isSensitiveInspectPath, LOOKUP_FOLDERS, LOOKUP_WALK_MS, oneLine, parseFileAndRange, readBoundedInspectText, readCleanLines, realInside, tildify } from "./orchestrator-utils.js";
 import type { RoutineDesk } from "./routines.js";
 import type { RunDesk } from "./runs.js";
 import type { TaskDesk } from "./tasks.js";
@@ -208,7 +208,7 @@ export async function inspectCliOrCopy(deps: WorkDeps, step: OrchestratorStep): 
       deps.core.options.host.screen ? deps.core.options.host.screen(session.ptyId).catch(() => "") : Promise.resolve(""),
       gitIn(["status", "--short"], session.programCwd || session.cwd),
     ]);
-    const tailScreen = clean(screen.split(/\r?\n/).filter((line) => line.trim()).slice(-40).join("\n"));
+    const tailScreen = clean(screen).split(/\r?\n/).filter((line) => line.trim()).slice(-40).join("\n");
     const waiting = detectWaitingPrompt(screen);
     const parts = [
       `CLI: ${session.program || session.title} in ${tildify(session.programCwd || session.cwd)} (${session.working ? "working" : waiting ? `WAITING ON PROMPT: "${waiting}"` : "idle"})`,
@@ -216,7 +216,7 @@ export async function inspectCliOrCopy(deps: WorkDeps, step: OrchestratorStep): 
       ...(tailScreen ? [`Terminal screen (last lines):\n${tailScreen.slice(-4000)}`] : []),
       ...(status.code === 0 && status.stdout.trim() ? [`Git status:\n${status.stdout.trim().slice(0, 2000)}`] : []),
     ];
-    const summary = waiting ? `Waiting on prompt: ${waiting}` : answer.reply ? oneLine(answer.reply, 120) : oneLine(tailScreen || "Idle.", 120);
+    const summary = waiting ? `Waiting on prompt: ${waiting}` : answer.reply ? oneLine(clean(answer.reply), 120) : oneLine(tailScreen || "Idle.", 120);
     return { summary, details: parts.join("\n\n") };
   }
   return null;
@@ -426,14 +426,25 @@ function readablePatch(patch: string, top: string, folder: string, protectedPath
     .join("");
 }
 
+/** How far into a file a line that git found is looked at together with the others. */
+const SEARCHED_MOST = 4 * 1024 * 1024;
+
 async function searchWorkspace(name: string, wsPath: string, query: string, protectedPaths: readonly string[] = [], clean = asItIs): Promise<{ summary: string; details: string }> {
   // With -z a hit is the file's name as it is, the line's number and the line, a NUL between them.
   const grep = await gitIn([...PLAIN, "grep", "-z", "-n", "-I", "-i", "--no-column", "--no-full-name", "--max-count=6", "-F", "--", query], wsPath);
   const hits: string[] = [];
   if (grep.code === 0 || grep.code === 1) {
+    let file = "";
+    let lines: string[] | null = null;
     for (const [, rel, number, line] of grep.stdout.matchAll(/([^\0]+)\0(\d+)\0([^\n]*)\n?/g)) {
       if (isBlockedWorkspaceRel(wsPath, rel, protectedPaths)) continue;
-      hits.push(oneLine(clean(`${rel}:${number}:${line}`), 180));
+      // A line of a key can't be told from any other by itself: the whole file says.
+      if (rel !== file && clean !== asItIs) {
+        file = rel;
+        const safe = realInside(wsPath, path.resolve(wsPath, rel));
+        lines = safe ? await readCleanLines(safe, SEARCHED_MOST, clean) : null;
+      }
+      hits.push(oneLine(`${clean(rel)}:${number}:${lines?.[Number(number) - 1] ?? clean(line)}`, 180));
       if (hits.length >= 40) break;
     }
   } else {
@@ -450,12 +461,9 @@ async function searchWorkspace(name: string, wsPath: string, query: string, prot
         if (entry.isDirectory()) await walk(full, depth + 1);
         else if (entry.isFile()) {
           const safe = realInside(wsPath, full);
-          const read = safe ? await readBoundedInspectText(safe, undefined, clean) : null;
-          if (read && "text" in read) {
-            const lines = read.text.split("\n");
-            for (let i = 0; i < lines.length && hits.length < 40; i += 1) {
-              if (lines[i].toLowerCase().includes(needle)) hits.push(`${rel}:${i + 1}:${oneLine(lines[i], 140)}`);
-            }
+          const lines = (safe ? await readCleanLines(safe, 16 * 1024, clean) : null) ?? [];
+          for (let i = 0; i < lines.length && hits.length < 40; i += 1) {
+            if (lines[i].toLowerCase().includes(needle)) hits.push(`${rel}:${i + 1}:${oneLine(lines[i], 140)}`);
           }
         }
       }

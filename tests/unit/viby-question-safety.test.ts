@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { generateKeyPairSync } from "node:crypto";
+import { generateKeyPairSync, type KeyObject } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -390,21 +390,44 @@ describe("what a diff or a search shows Viby", () => {
   });
 });
 
-describe("a private key in the workspace", () => {
-  const pem = (bits: number) => generateKeyPairSync("rsa", { modulusLength: bits, privateKeyEncoding: { type: "pkcs8", format: "pem" }, publicKeyEncoding: { type: "spki", format: "pem" } }).privateKey.trim();
+describe("a private key Viby comes across", () => {
+  const pem = (key: KeyObject) => key.export({ type: "pkcs8", format: "pem" }).toString().trim();
+  const rsa = () => pem(generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey);
+  const ec = () => pem(generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey);
   /** The lines of a key between its first and its last. */
   const bodyOf = (key: string) => key.split("\n").slice(1, -1);
   const seenOf = (key: string, seen: string) => bodyOf(key).filter((line) => seen.includes(line));
 
-  it("is blanked whichever of its lines Viby looks at", async () => {
+  it("is blanked whichever lines of its file are looked at", async () => {
     const w = fakeClis();
-    const key = pem(2048);
+    const key = rsa();
     write(w.ctx.place, { "signing.ts": `export const key = \`${key}\`;\nexport const days = 30;\n`, "plan.md": "one\ntwo\nthree\n" });
     const seen = await shown(w, await linked(w, "claude"), ...["signing.ts", "signing.ts:2-40", "signing.ts:9", "signing.ts#L5-L8", "plan.md:2-3"].map((prompt) => ({ workspace: w.workspace.name, prompt })));
     expect(seenOf(key, seen)).toEqual([]);
     // What is around it is there, and lines are numbered in a file that has all of them.
     expect(seen.split("export const days = 30;")).toHaveLength(3);
     expect(seen).toContain("L2: two\nL3: three");
+  });
+
+  it.each(["in a repository", "in a folder"])("isn't found by a search %s, and what is around it is", async (where) => {
+    const w = fakeClis();
+    const key = ec();
+    write(w.ctx.place, { "signing.ts": `export const key = \`${key}\`;\r\nexport const days = 30;\r\n` });
+    if (where === "in a repository") commit(w.ctx.place);
+    const finds = [...bodyOf(key).map((line) => line.slice(0, 8)), "days"];
+    const seen = await shown(w, await linked(w, "claude"), ...finds.map((find) => ({ workspace: w.workspace.name, prompt: `search: ${find}` })));
+    expect(seenOf(key, seen)).toEqual([]);
+    expect(seen).toContain("signing.ts:6:export const days = 30;");
+  });
+
+  it("is blanked on a CLI's screen when the lines Viby sees begin in the middle of it", async () => {
+    const w = fakeClis();
+    const [one, other] = [await linked(w, "claude"), await open(w, "codex")];
+    const key = rsa();
+    w.ctx.host.screen = async () => ["$ cat signing.pem", key, ...Array.from({ length: 20 }, (_, n) => `test ${n} passed`)].join("\n");
+    const seen = await shown(w, one, { target: other.pty });
+    expect(seen).toContain("test 19 passed");
+    expect(seenOf(key, seen)).toEqual([]);
   });
 });
 

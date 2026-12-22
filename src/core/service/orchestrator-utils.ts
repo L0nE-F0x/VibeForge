@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { looksLikeSecret } from "../../shared/memory.js";
 import { localStamp } from "../../shared/reminders.js";
-import { containsSecret } from "../../shared/secret-scrub.js";
+import { containsSecret, REDACTED } from "../../shared/secret-scrub.js";
 import { cutText } from "../../shared/text.js";
 import { runGit } from "../git.js";
 import { TASTE_HEADING, formatSettingsRules, messageLines, plannerLibrary, type OrchestratorStep, type PlanContext, type PlanSettingsContext } from "../orchestrator.js";
@@ -308,15 +308,8 @@ export function isSensitiveInspectPath(rel: string): boolean {
   return /^(?:id_(?:rsa|dsa|ecdsa|ed25519)(?:\..*)?|authorized_keys|known_hosts|credentials(?:\.json)?)$/.test(base);
 }
 
-/**
- * The start of a text file, or some of its lines with their numbers. `clean` gets the text before
- * anything is cut off or numbered, so it can find what goes over several lines or past the end.
- */
-export async function readBoundedInspectText(
-  fullPath: string,
-  range?: { start: number; end: number },
-  clean: (text: string) => string = (text) => text,
-): Promise<{ text: string } | { reason: string } | null> {
+/** The start of a text file, as far as `most` bytes, or why it isn't shown. */
+async function readStart(fullPath: string, most: number): Promise<{ text: string } | { reason: string } | null> {
   let handle: fs.promises.FileHandle;
   try {
     // Not waiting for whoever writes to it: opening a named pipe would otherwise never come back.
@@ -327,7 +320,7 @@ export async function readBoundedInspectText(
   try {
     const stat = await handle.stat();
     if (!stat.isFile()) return null;
-    const cap = Math.min(stat.size, range ? 1024 * 1024 : 16 * 1024);
+    const cap = Math.min(stat.size, most);
     const buf = Buffer.allocUnsafe(cap);
     let offset = 0;
     while (offset < cap) {
@@ -336,24 +329,51 @@ export async function readBoundedInspectText(
       offset += bytesRead;
     }
     const slice = buf.subarray(0, offset);
-    if (slice.includes(0)) return { reason: "binary file" };
-    const whole = slice.toString("utf8");
-    const text = clean(whole);
-    if (!range) return { text: text.slice(0, 8000) };
-    const lines = text.split(/\r?\n/);
-    // Something over several lines was blanked: from there on the numbers would be wrong.
-    const shifted = lines.length !== whole.split(/\r?\n/).length;
-    const start = Math.max(1, range.start);
-    const end = Math.min(lines.length, range.end);
-    if (start > lines.length) return { text: `(File has ${lines.length} lines; requested line ${start}.)` };
-    const numbered = lines
-      .slice(start - 1, end)
-      .map((line, i) => (shifted ? line : `L${start + i}: ${line}`))
-      .join("\n");
-    return { text: numbered.slice(0, 8000) };
+    return slice.includes(0) ? { reason: "binary file" } : { text: slice.toString("utf8") };
   } catch {
     return null;
   } finally {
     await handle.close().catch(() => undefined);
   }
+}
+
+/**
+ * The start of a text file, or some of its lines with their numbers. `clean` gets the text before
+ * anything is cut off or numbered, so it can find what goes over several lines or past the end.
+ */
+export async function readBoundedInspectText(
+  fullPath: string,
+  range?: { start: number; end: number },
+  clean: (text: string) => string = (text) => text,
+): Promise<{ text: string } | { reason: string } | null> {
+  const read = await readStart(fullPath, range ? 1024 * 1024 : 16 * 1024);
+  if (!read || "reason" in read) return read;
+  const text = clean(read.text);
+  if (!range) return { text: text.slice(0, 8000) };
+  const lines = text.split(/\r?\n/);
+  // Something over several lines was blanked: from there on the numbers would be wrong.
+  const shifted = lines.length !== read.text.split(/\r?\n/).length;
+  const start = Math.max(1, range.start);
+  const end = Math.min(lines.length, range.end);
+  if (start > lines.length) return { text: `(File has ${lines.length} lines; requested line ${start}.)` };
+  const numbered = lines
+    .slice(start - 1, end)
+    .map((line, i) => (shifted ? line : `L${start + i}: ${line}`))
+    .join("\n");
+  return { text: numbered.slice(0, 8000) };
+}
+
+/**
+ * Every line of a text file's first `most` bytes, each as `clean` leaves it: also one that only the
+ * others give away, as a line of a key. Null when there are none to show.
+ */
+export async function readCleanLines(fullPath: string, most: number, clean: (text: string) => string): Promise<string[] | null> {
+  const read = await readStart(fullPath, most);
+  if (!read || "reason" in read) return null;
+  const kept = new Set(clean(read.text).split(/\r?\n/));
+  return read.text.split(/\r?\n/).map((line) => {
+    if (kept.has(line)) return line;
+    const alone = clean(line);
+    return alone === line ? REDACTED : alone;
+  });
 }
