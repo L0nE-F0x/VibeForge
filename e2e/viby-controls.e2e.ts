@@ -18,9 +18,6 @@ test("a watch and messages for two CLIs, by asking: more leave waits for Go, and
     standins: {
       claude: {
         plans: [
-          plan("Keep watch until", "I'll look after them.", { kind: "watch", action: "start", prompt: "The search page is finished", schedule: "in 3 hours" }),
-          plan("They may push", "Press Go for that.", { kind: "watch", action: "change", options: "allow=push" }),
-          plan("Stop the watch", "Stopped.", { kind: "watch", action: "stop" }),
           plan("Tell both", "They get it when they are done.", { kind: "tell", target: "Claude Code", agents: ["Codex"], prompt: "Use the old API.", options: "when=free" }),
         ],
         live: live("claude"),
@@ -54,6 +51,11 @@ test("a watch and messages for two CLIs, by asking: more leave waits for Go, and
   expect(given(app, "claude")[1]).toContain("Use the new API.");
   expect(given(app, "codex")).toEqual(["Build the search page."]);
 
+  app.standin("claude").plan(
+    plan("Keep watch until", "I'll look after them.", { kind: "watch", action: "start", prompt: "The search page is finished", schedule: "in 3 hours" }),
+    plan("They may push", "Press Go for that.", { kind: "watch", action: "change", options: "allow=push" }),
+    plan("Stop the watch", "Stopped.", { kind: "watch", action: "stop" }),
+  );
   await app.call("orchestrator.ask", "Keep watch until the search page is finished");
   await app.waitFor(async () => /^On watch until [\s\S]*2 CLIs/.test(await strip(app)), { what: "the watch to be on" });
   await app.call("orchestrator.ask", "They may push");
