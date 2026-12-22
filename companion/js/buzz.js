@@ -74,7 +74,7 @@ export function watch(payload) {
   const needs = payload.needs ?? [];
   for (const { at, name } of needs) {
     // Who, and not what: a phone may lie where others see it.
-    if (primed && !needed.has(at)) void buzz([t("phone.watch.buzz"), name].filter(Boolean).join(" · "), { key: `watch-${at}`, view: "maestro" });
+    if (primed && !needed.has(at)) void buzz([t("phone.watch.buzz"), name].filter(Boolean).join(" · "), { key: `watch-${at}-${name}`, view: "maestro" });
   }
   known = next;
   asked = new Set(questions.map((question) => question.id));
