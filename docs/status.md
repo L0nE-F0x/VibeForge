@@ -8,6 +8,14 @@ Every change runs `npm test` (2,700+ tests, including the real PTY host driven w
 
 **CLI coordination in 3.35.0.** A real terminal and control socket in the isolated build ran `vibeforge viby status` and two `ask` commands during one run. A stand-in planner drafted an answer, the desktop edited and sent it, then Viby answered the follow-up automatically. The service tests cover an existing CLI receiving a queued message, concurrent callers, cancellation, approval modes, offline restrictions, stale drafts, limits and the phone view. Both tours and the full question and reply scenario passed in all seven languages. The website card fit widths of 320, 390 and 1440 pixels. [Status timings](viby-performance.md#cli-progress-reports-on-omarchy-2026-12-16) include launcher startup and the authenticated socket round trip. Local mock endpoints exercised the installed Claude Code and Codex argument restrictions with scratch profiles. The Codex check found that global instructions survive its config switch, so those profiles use manual replies. No signed-in model or live phone participated.
 
+## Viby on watch (unreleased)
+
+- **Feature:** **Keep watch** in Viby. A watch looks after the CLIs you pick until a time you choose, holds back what you gave no leave for, and ends with a report. [viby-orchestration.md](viby-orchestration.md) has the design (part 5).
+- **Checks:** all 4,990 unit tests with the coverage floors, the smoke test and the 84 end-to-end scenarios. One safety review found nine faults, such as an answer that went to another project, or a yes to a command that deletes. All are fixed, each with its own test.
+- **Tried with the real CLIs:** two short watches in a scratch profile, with Claude Code 2.1.355 both working and thinking for Viby. Viby saw what was missing, had the CLI do it, left pushing to the person and gave its report. In the first one VibeForge held Viby's message back because it said "don't commit or push". That is fixed, and the second one went through.
+- **Only tested with stand-ins:** a whole night with a restart, stuck CLIs, circles, plan limits, approval prompts answered with your leave, merging, discarding and starting CLIs, the phone page, and Codex or a local model as the one that thinks.
+- **Known limit:** what Viby may not tell a CLI goes by words. It leans towards you, so now and then a harmless message waits for your OK. Every CLI is also told that Viby approves nothing.
+
 ## Open questions, and who waits on whom (unreleased)
 
 - **Features:** a question to Viby stays open until you or Viby answers it, and the answer reaches the CLI as a message. Panes, Viby, Home, the phone page and `vibeforge who` say what each CLI is doing and who waits for whom. [viby-orchestration.md](viby-orchestration.md) has the design (parts 3 and 4).
