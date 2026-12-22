@@ -56,6 +56,7 @@ import { RambleInboxButton, RambleInboxSheet } from "./orchestrator/RambleInbox.
 import { ReactionRow } from "./orchestrator/Reactions.js";
 import { ReminderButton } from "./orchestrator/Reminders.js";
 import { isCodingCli, LeaveBar } from "./orchestrator/shared.js";
+import { WatchButton, WatchStrip } from "./orchestrator/Watch.js";
 import { useShownBranch, useShownText } from "../privacy.js";
 import { ATTACH_VIBY_IMAGE_EVENT, hasQueuedVibyAttachments, VibyComposer } from "./orchestrator/VibyComposer.js";
 
@@ -269,6 +270,7 @@ export function OrchestratorView() {
         <PlannerModelLabel engineId={engineId} locked={callState.on} />
         <span className="grow" />
         <RunningPill />
+        <WatchButton />
         <ReminderButton />
         <RemoteButton />
         {copies.length > 0 && (
@@ -291,6 +293,7 @@ export function OrchestratorView() {
           </Button>
         )}
       </div>
+      <WatchStrip />
 
       {reviewAnchor && copies.length > 0 && (
         <Popover anchor={reviewAnchor} align="end" onClose={() => setReviewAnchor(null)}>
@@ -488,6 +491,7 @@ export function OrchestratorBar({ onClose }: { onClose: () => void }) {
             <PlannerModelLabel engineId={engineId} locked={callState.on} />
             <span className="grow" />
             <RunningPill />
+            <WatchButton />
             <ReminderButton />
             <RemoteButton />
             {copies.length > 0 && (
@@ -543,6 +547,7 @@ export function OrchestratorBar({ onClose }: { onClose: () => void }) {
         {memoryOpen && <VibyMemorySheet onClose={() => setMemoryOpen(false)} />}
       {rambleOpen && <RambleInboxSheet onClose={() => setRambleOpen(false)} />}
         <LeaveBar.Provider value={onClose}>
+          <WatchStrip />
           <ConversationStream view={view} callState={callState} compact />
           <VibyComposer
             placeholder={t("orch.typePlaceholder")}

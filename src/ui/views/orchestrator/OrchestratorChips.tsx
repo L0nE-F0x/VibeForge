@@ -531,7 +531,7 @@ function CrewMessage({ note, autoSwitch }: { note: MaestroNote; autoSwitch?: boo
     setRejected(action === "send" && !ok);
   }, t("orch.failed"));
   return (
-    <div className="orch-crew vstack" {...(open && { role: "group", "aria-label": shownText(note.reply ?? "") })}>
+    <div className="orch-crew vstack" data-question={question} {...(open && { role: "group", "aria-label": shownText(note.reply ?? "") })}>
       <span dir="auto">{shownText(note.reply ?? "")}</span>
       {answer && <span className="crew-answer" dir="auto">{t(answer.by === "viby" ? "orch.crew.advice" : "orch.crew.person")} · {shownText(answer.text)}</span>}
       {!answer && !open && note.kind === "question" && <span className="faint">{t("orch.crew.closed")}</span>}
@@ -565,6 +565,7 @@ function CrewMessage({ note, autoSwitch }: { note: MaestroNote; autoSwitch?: boo
           {!crew.canDraft && <span className="faint crew-hint">{crew.away ? t("orch.crew.away", { engine: note.engine }) : t("orch.crew.manual")}</span>}
           {crew.canDraft && crew.failed && <span className="orch-warn">{t("orch.crew.failed")}</span>}
           {crew.limited && <span className="faint crew-hint">{t("orch.crew.limited", { count: crew.limited })}</span>}
+          {crew.alone && !crew.drafting && <span className="faint crew-hint">{t("watch.ui.card")}</span>}
         </>
       )}
       {autoSwitch && crew && (crew.canDraft || crew.auto) && (
