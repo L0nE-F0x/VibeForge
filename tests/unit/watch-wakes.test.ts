@@ -420,7 +420,7 @@ describe("a watch that the person changes", () => {
 describe("a time Viby asks to be woken at", () => {
   it("comes when nothing else does, once, also over a restart; one after the end, or that is none, doesn't", async () => {
     let w = night();
-    let one = await open(w, "claude");
+    const one = await open(w, "claude");
     const from = nowMs(w);
     const at = (ms: number) => new Date(from + ms).toISOString();
     let steps = [
@@ -437,13 +437,29 @@ describe("a time Viby asks to be woken at", () => {
     w = await w.restart(MINUTE);
     steps = [];
     wakes = planner(w);
-    one = await reopen(w, one, "claude");
+    await reopen(w, one, "claude");
     await hours(w, 5 * MINUTE);
     const before = wakes.length;
     await hours(w, from + 3 * HOUR + MINUTE - nowMs(w));
     expect(wakes.slice(before).map((wake) => wake.told.whatWokeYou.map(({ what, detail }) => [what.split(";")[0], detail]))).toEqual([[["the time you asked to be woken at", "See whether the plan limit has started over."]]]);
     await hours(w, 3 * HOUR);
     expect(wakes).toHaveLength(before + 1);
-    void one;
+  });
+
+  it.each([
+    ["in 40 minutes", 40 * MINUTE],
+    ["the time of day, as 03:05", 3 * HOUR + 5 * MINUTE],
+  ])("can be said the way its rules say: %s", async (words, after) => {
+    const w = night();
+    const one = await open(w, "claude");
+    // The computer's clock says something else than UTC, wherever the test runs.
+    const clock = new Date(nowMs(w) + after);
+    const schedule = words.startsWith("in ") ? words : `${String(clock.getHours()).padStart(2, "0")}:${String(clock.getMinutes()).padStart(2, "0")}`;
+    const wakes = planner(w, ({ told }) => ({ steps: told.whatWokeYou.some(({ what }) => what.startsWith("finished")) ? [{ kind: "reminder", schedule, prompt: "See how far it is." }] : [] }));
+    watch(w, [one]);
+    await turn(w, one);
+    await hours(w, 4 * HOUR);
+    expect(wakes.map(woke)).toEqual([["finished its turn"], ["the time you asked to be woken at"]]);
+    expect(Math.abs(wakes[1].at - (words.startsWith("in ") ? wakes[0].at + after : clock.getTime()))).toBeLessThan(2 * MINUTE);
   });
 });

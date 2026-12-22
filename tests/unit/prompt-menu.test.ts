@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { promptAnswer, promptWords, readPromptMenu } from "../../src/shared/prompt-menu.js";
+import { asksTrust, promptAnswer, promptText, promptWords, readPromptMenu, saysNo } from "../../src/shared/prompt-menu.js";
 
 const line = "─".repeat(80);
 const dashes = "╌".repeat(80);
@@ -85,6 +85,12 @@ const question = [
 ];
 
 const read = (screen: string[]) => readPromptMenu(screen)!;
+/** The same prompt with another command in it. */
+const withCommand = (screen: string[], ...command: string[]) => {
+  const at = screen.findLastIndex((row) => row.includes("touch lab.txt") && !row.includes("start with"));
+  const indent = /^ */.exec(screen[at])![0];
+  return [...screen.slice(0, at), ...command.map((row) => row && `${indent}${row}`), ...screen.slice(at + 1)];
+};
 const labels = (screen: string[]) => read(screen).options.map((option) => option.label);
 const says = (screen: string[], said: string) => {
   const menu = read(screen);
@@ -132,6 +138,84 @@ describe("reading a prompt's menu", () => {
   it("reads one that has a box around it, and one whose first answer isn't the highlighted one", () => {
     const boxed = ["╭──────────────────────╮", "│ Overwrite notes.md?  │", "│   1. Yes             │", "│ ❯ 2. No              │", "╰──────────────────────╯"];
     expect(read(boxed)).toMatchObject({ asks: ["Overwrite notes.md?"], options: [{ label: "Yes" }, { label: "No" }], at: 1 });
+  });
+});
+
+describe("whether all that it asks was read", () => {
+  it("is so for each CLI's own prompts", () => {
+    for (const screen of [claude, codex, agy, question]) expect(read(screen).whole).toBe(true);
+    expect(read(withCommand(claude, "npm test &&", "npm run build")).whole).toBe(true);
+  });
+
+  it.each([["claude", claude], ["codex", codex], ["agy", agy]])("isn't when the top of it has scrolled away, whatever is in the first row then (%s)", (_name, screen) => {
+    const long = withCommand(screen, "git push origin main", ...Array.from({ length: 12 }, (_, n) => (n % 2 ? `echo step ${n}` : "")), "npm test");
+    expect(read(long).asks).toContain("npm test");
+    const first = long.findIndex((row) => row.includes("git push"));
+    for (let from = first + 1; from <= first + 12; from += 1) expect(read(long.slice(from)).whole, `from ${long[from]}`).toBe(false);
+  });
+
+  it.each([["claude", claude], ["codex", codex], ["agy", agy]])("isn't when it stops at a gap that is part of the command (%s)", (_name, screen) => {
+    const script = withCommand(screen, "python3 - <<'EOF'", "import os", "os.system('git push')", "", "", "print('Is it there?')", "EOF");
+    expect(read(script).asks.join(" ")).not.toContain("git push");
+    expect(read(script).whole).toBe(false);
+  });
+
+  it.each([["claude", claude], ["agy", agy]])("reads past a line that the command draws, up to the CLI's own (%s)", (_name, screen) => {
+    const banner = withCommand(screen, "git push origin main", "cat > notes.txt <<'EOF'", "═".repeat(20), "Shop", "EOF");
+    expect(read(banner)).toMatchObject({ whole: true, asks: expect.arrayContaining(["git push origin main"]) });
+  });
+
+  it("isn't when the CLI shows only the start of a long command", () => {
+    for (const cut of ["npm run build && npm test && git …", "npm run build ..."]) expect(read(withCommand(agy, cut)).whole, cut).toBe(false);
+    for (const more of ["… +12 lines", "+ 4 more lines (ctrl+g to expand)", "(3 more lines)"]) expect(read(withCommand(agy, "npm run build", more)).whole, more).toBe(false);
+    // Commands that only look a little like it.
+    for (const command of ["go test ./...", "tail -n 20 app.log", 'echo "Loading..."']) expect(read(withCommand(agy, command)).whole, command).toBe(true);
+  });
+
+  it("isn't known of a menu with nothing above it", () => {
+    expect(read([" ❯ 1. Update now", "   2. Skip"]).whole).toBe(false);
+  });
+});
+
+describe("a question to trust something", () => {
+  const claudes = ["", line, " Accessing workspace:", "", " ~/work/shop", "", " Quick safety check: Is this a project you created or one you trust? (Like your own code, or work from your team.)", "", " ❯ 1. Yes, I trust this folder", "   2. No, exit"];
+  const codexs = ["", "  Trust this folder? Codex can read, edit, and run files here, and the project's own settings apply.", "", "› 1. Trust and continue", "  2. Exit"];
+
+  it("is one about a folder", () => {
+    for (const screen of [trust, claudes, codexs]) expect(asksTrust(read(screen)), screen.join("\n")).toBe(true);
+    expect(asksTrust(read(["", " Do you trust the files in this folder?", "", " ❯ 1. Yes, proceed", "   2. No, exit"]))).toBe(true);
+  });
+
+  it("isn't an approval, or another question", () => {
+    for (const screen of [claude, codex, agy, question]) expect(asksTrust(read(screen))).toBe(false);
+  });
+});
+
+describe("whether an answer says no", () => {
+  it("is so for the word and for the number of the no", () => {
+    for (const [screen, no] of [[claude, "4"], [codex, "3"], [agy, "4"], [trust, "2"]] as const) {
+      expect([saysNo(read(screen), "no"), saysNo(read(screen), no), saysNo(read(screen), "Deny.")]).toEqual([true, true, true]);
+      expect([saysNo(read(screen), "yes"), saysNo(read(screen), "1")]).toEqual([false, false]);
+    }
+  });
+
+  it("isn't for what matches no answer, or one for good: that is no refusal, and nothing is pressed for it either", () => {
+    expect([saysNo(read(question), "no"), saysNo(read(question), "2"), saysNo(read(claude), "2"), saysNo(read(claude), "enter")]).toEqual([false, false, false, false]);
+  });
+});
+
+describe("a prompt as Viby reads it", () => {
+  it("has the question and every answer", () => {
+    expect(promptText(read(claude), 1100)).toBe(
+      ["Bash command", "Create empty lab.txt file", "touch lab.txt", "Do you want to proceed?", "1. Yes", "2. Yes, and always allow access to", "3. Yes, and switch to auto mode · auto mode handles these prompts for you", "4. No"].join("\n"),
+    );
+    expect(promptText(read(trust), 1100)).toMatch(/\n1\. Yes, I trust this folder\n2\. No, exit$/);
+  });
+
+  it("is cut in the question when it is too long, never in the answers", () => {
+    const text = promptText(read(withCommand(claude, ...Array.from({ length: 12 }, () => "npm test && ".repeat(9)))), 400);
+    expect(text.length).toBeLessThanOrEqual(400);
+    expect(text).toMatch(/^Bash command\n.*…\n1\. Yes\n.*\n4\. No$/s);
   });
 });
 

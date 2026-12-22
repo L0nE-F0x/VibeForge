@@ -14,7 +14,7 @@ export interface PromptMenu {
   /** The rows of the screen from the first word of the question to the last answer, and where on the screen that one begins. */
   rows: string[];
   end: number;
-  /** All of the question is there. False when it may go on above what was read: a long command fills the screen. */
+  /** All of the question is there. False when more of it may stand above what was read, or the CLI shows only some of it. */
   whole: boolean;
 }
 
@@ -28,8 +28,12 @@ export interface PromptOption {
 const MARK = /^([\s│┃|]*(?:[❯›>→▶]\s+|[●◉*•]\s+(?=\d)))(?:(\d{1,2})[.)]\s+)?\S/;
 /** An input box with nothing in it: no menu is open above one. */
 const EMPTY_BOX = /^[\s│┃|]*[❯›>][\s│┃|]*$/;
-/** A line across the screen, or the top of a box: what is asked begins below it. */
-const RULE = /^\s*[╭┌├]?[─━═]{8,}/;
+/** A line across the screen, or the top of a box: what is asked begins below it. From the first column on: a command's own lines are set in. */
+const RULE = /^[╭┌├]?[─━═]{8,}/;
+/** How a question begins in Codex, which draws no such line. */
+const BEGINS = /^(?:would|do) you (?:like|want) to\b|^allow\b.*\?$/i;
+/** What stands there for the rest of a long command. */
+const CUT = /…$|(?:^|\s)\.{3}$|\+\s?\d+ (?:more )?lines?\b|\b\d+ more lines?\b/i;
 const DASHED = /^[\s╌╍┄┅┈┉-]*$/;
 const blank = (row: string | undefined) => !row || /^[\s│┃|]*$/.test(row);
 const words = (row: string) => row.replace(/^[\s│┃|]+|[\s│┃|]+$/g, "");
@@ -91,13 +95,9 @@ function question(rows: readonly string[], options: number): { asks: string[]; f
   const asks: string[] = [];
   let first = options;
   let gap = 0;
-  // At the top of the screen it is all there only below an empty row.
-  let whole = options === 0 || blank(rows[0]);
-  for (let at = options - 1; at >= 0; at -= 1) {
-    if (options - at > ASKS_MOST) {
-      whole = false;
-      break;
-    }
+  // Up to the top of the screen, or for so many lines, it may go on.
+  let whole = false;
+  for (let at = options - 1; at >= 0 && options - at <= ASKS_MOST; at -= 1) {
     if (RULE.test(rows[at])) {
       whole = true;
       break;
@@ -105,7 +105,8 @@ function question(rows: readonly string[], options: number): { asks: string[]; f
     if (blank(rows[at])) {
       gap += 1;
       if (asks.length && gap > 1) {
-        whole = true;
+        // A command can have a gap like that in it.
+        whole = BEGINS.test(asks[0]);
         break;
       }
       continue;
@@ -114,7 +115,7 @@ function question(rows: readonly string[], options: number): { asks: string[]; f
     first = at;
     if (!DASHED.test(rows[at])) asks.unshift(words(rows[at]));
   }
-  return { asks, first, whole };
+  return { asks, first, whole: whole && !asks.some((row) => CUT.test(row)) };
 }
 
 /** All a menu says, with its answers in full: what it asks is cut when that is too long. */
