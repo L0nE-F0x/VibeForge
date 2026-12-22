@@ -80,6 +80,8 @@ export interface TellInput {
    * talking to each other: that setting and the message limit don't apply to them.
    */
   fromPerson?: boolean;
+  /** They are for when that CLI is done with the turn it is in, instead of its next step. */
+  whenFree?: boolean;
   onSent?: () => void;
 }
 
@@ -380,6 +382,7 @@ export class MessageDesk {
           ...answer,
           savedAt,
           person,
+          whenFree: person && input.whenFree,
           settles: settles.length > 0 || takesOver,
           onlyNews,
           counts: !person,
@@ -833,6 +836,19 @@ export class MessageDesk {
     // An answer: whoever asked hears that this one doesn't come. The end of the same turn mustn't go to them all the same.
     const whose = isPerson(by ?? null) ? "their" : `${by?.label}'s`;
     for (const question of this.inbox.unsettle(id, "withdrawn")) this.notice(question, `${who === "viby" ? "Viby" : "A person"} took back ${whose} answer before it went in.`);
+    void this.pump();
+  }
+
+  /** A person changes a message of theirs that still waits: words they sent through Viby, or an answer they or Viby gave. What a CLI wrote stays its own. */
+  edit(id: string, words: string): void {
+    const message = this.inbox.get(id);
+    if (message?.state !== "waiting") throw new Error("That message doesn't wait any more.");
+    if (message.whole || !(message.person || (message.from && !isCli(message.from)))) throw new Error("A CLI wrote that message, so only that CLI can change it. You can take it back and send your own.");
+    const text = cleanText(words);
+    if (!text) throw new Error("The message is empty.");
+    this.inbox.reword(message, text, message.person ? null : this.files.saveIfLong("messages", text));
+    this.delivery.confirmed(id);
+    this.core.emit("live");
     void this.pump();
   }
 

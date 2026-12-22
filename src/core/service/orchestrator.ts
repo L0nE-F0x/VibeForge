@@ -951,8 +951,31 @@ export class OrchestratorDesk {
     this.watch.start({ goal, until, watched: this.hands.watched(ptyIds), allowed, engineId });
   }
 
+  private watchForPlan(): Pick<PlanContext, "watch"> {
+    const on = this.watch.current();
+    if (!on) return {};
+    const { goal, until, allowed } = on;
+    return { watch: { goal, until, allowed, over: on.watched.flatMap((cli) => cli.ptyId ?? []), needs: watchNeeds(on).length } };
+  }
+
   changeWatch({ ptyIds, ...patch }: Partial<WatchRequest>): void {
     this.watch.change({ ...patch, ...(ptyIds ? { watched: this.hands.watched(ptyIds, this.watch.current()?.watched) } : {}) });
+  }
+
+  /** The same by a plan. The leave it gives is the person's, so it takes their Go. */
+  private carryOutWatchStep(step: OrchestratorStep, auto: boolean): void {
+    const on = this.watch.current();
+    const action = normalizeWatchAction(step.action, false);
+    if (action === "stop") {
+      if (!on) throw new Error("I'm not keeping watch right now.");
+      this.watch.stop();
+      return;
+    }
+    const allowed = allowedBy(step.options);
+    if (auto && allowed?.some((extra) => !on?.allowed.includes(extra))) throw new Error(en["core.watchLeave"]);
+    const until = step.schedule ? Date.parse(step.schedule) : null;
+    if (action === "change") this.changeWatch({ ...(step.prompt.trim() ? { goal: step.prompt } : {}), ...(until ? { until } : {}), ...(step.agents?.length ? { ptyIds: step.agents } : {}), ...(allowed ? { allowed } : {}) });
+    else this.startWatch({ goal: step.prompt, until, ptyIds: step.agents ?? [], allowed: allowed ?? [] });
   }
 
   /** A watch is over: its report goes into the conversation, once, and is said in a call. */
@@ -1540,6 +1563,7 @@ export class OrchestratorDesk {
       running,
       ...this.waitingMessages(),
       ...(circles.length ? { circles } : {}),
+      ...this.watchForPlan(),
       copies: copies.map((item) => ({ id: item.id, name: item.name, branch: item.branch, workspace: names.get(item.workspaceId) ?? item.workspaceId })),
       ...(agents.length ? { agents } : {}),
       ...(skills.length ? { skills } : {}),
@@ -4321,6 +4345,10 @@ export class OrchestratorDesk {
       await carryOutRunStep(this.entityDeps(), step);
       return;
     }
+    if (step.kind === "watch") {
+      this.carryOutWatchStep(step, auto);
+      return;
+    }
     if (step.kind === "talk") {
       await carryOutTalkStep(this.entityDeps(), step);
       return;
@@ -4362,7 +4390,7 @@ export class OrchestratorDesk {
       if (!to) throw new Error("That CLI isn't running any more.");
       // The way every message to a CLI goes: only into an empty prompt, at its next step when it is
       // working, and not at all after Stop. It is checked for its CLI once more as it goes in.
-      const sent = await this.messages.tell({ fromPty: null, to: to.handle, text: step.prompt, fromPerson: true, onSent: () => this.crew.connect(step.target, step.prompt) });
+      const sent = await this.messages.tell({ fromPty: null, to: to.handle, text: step.prompt, fromPerson: true, whenFree: tellsWhenFree(step), onSent: () => this.crew.connect(step.target, step.prompt) });
       if (!sent.ok) throw new Error(sent.error);
       this.followTo(session?.workspaceId, step.target);
       // Typed in but not sent (someone began to type there as it went in): the step isn't done, and

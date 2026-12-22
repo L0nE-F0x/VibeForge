@@ -126,6 +126,7 @@ export class VibyFacts {
       age: Math.max(0, this.core.now().getTime() - message.at),
       waits: whatBecame(message, hold),
       ...(inLine(message) ? { inLine: true } : {}),
+      ...(message.state === "waiting" && !message.whole && (message.person || (message.from && !isCli(message.from))) ? { ours: true } : {}),
       text: scrubSecrets(message.text),
     };
   }

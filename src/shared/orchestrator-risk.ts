@@ -668,6 +668,11 @@ export function classifyStepRisk(step: OrchestratorStep, context: PlanContext | 
   if (step.kind === "reminder") {
     return { risk: "low", category: "safe-action", reason: "Keeps a reminder for the person" };
   }
+  if (step.kind === "watch") {
+    return givesWatchLeave(step, context)
+      ? { risk: "high", category: "outward-or-privilege", reason: "Lets Viby do more by itself on a watch" }
+      : { risk: "low", category: "safe-action", reason: "Looks after running CLIs until a set time" };
+  }
   if (step.kind === "start") {
     if (!step.prompt.trim()) {
       return { risk: "low", category: "safe-action", reason: "Opens a CLI without running edits" };
@@ -935,6 +940,12 @@ export function isHighRiskStep(step: OrchestratorStep, context: PlanContext | nu
   return classifyStepRisk(step, context).risk === "high";
 }
 
+/** Whether a watch step allows Viby anything that the watch which is on doesn't: to merge, say. */
+export function givesWatchLeave(step: OrchestratorStep, context: PlanContext | null): boolean {
+  if (step.kind !== "watch" || normalizeWatchAction(step.action, false) === "stop") return false;
+  return (allowedBy(step.options) ?? []).some((extra) => !context?.watch?.allowed.includes(extra));
+}
+
 /**
  * Whether a ready plan (no stepIssue, no unknown kinds) should run straight away without
  * waiting for Go under the user's approval level.
@@ -942,6 +953,8 @@ export function isHighRiskStep(step: OrchestratorStep, context: PlanContext | nu
 export function shouldAutoRunPlan(steps: readonly OrchestratorStep[], context: PlanContext | null, opts: ApprovalPolicyInput): boolean {
   if (!steps.length) return true;
   if (steps.every(isReadOnlyStep)) return true;
+  // What Viby may do while nobody looks is the person's to say, on the card, also under "Never ask".
+  if (steps.some((step) => givesWatchLeave(step, context))) return false;
   if (opts.mode === "never") return true;
   if (opts.mode === "plan") return false;
   // opts.mode === "go" ("ask only for risky actions")
