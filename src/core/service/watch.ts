@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { OrchestratorStep, PlanContext } from "../../shared/orchestrator.js";
 import { answersWithoutGo, keySequenceFor } from "../../shared/orchestrator-intel.js";
-import { asksTrust, saysNo } from "../../shared/prompt-menu.js";
+import { asksTrust, promptText, saysNo } from "../../shared/prompt-menu.js";
 import { scrubSecrets } from "../../shared/secret-scrub.js";
 import { cutText } from "../../shared/text.js";
 import {
@@ -603,7 +603,8 @@ export class WatchDesk {
     const refuses = Boolean(menu && saysNo(menu, prompt));
     // "No" to trust closes the CLI.
     const trust = Boolean(menu && asksTrust(menu) && (refuses || !menu.asks.some((line) => answersWithoutGo(line))));
-    return { asked: seen?.facts.prompt ?? "", refuses, theirs: ends || trust };
+    // All of it: what Viby was shown is cut, and a long command can end with what the person has to allow.
+    return { asked: menu ? promptText(menu, Number.POSITIVE_INFINITY) : (seen?.facts.prompt ?? ""), refuses, theirs: ends || trust };
   }
 
   /** Viby asks to be woken at a time: when a plan limit has started over, say. */

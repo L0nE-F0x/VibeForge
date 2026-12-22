@@ -254,6 +254,64 @@ describe("with the leave to answer prompts", () => {
   });
 });
 
+describe("a prompt as it stands on the screen", () => {
+  const across = "─".repeat(100);
+
+  /** A prompt that the test draws on this CLI's screen, and the answers that were given there. */
+  function draws(w: World, one: Opened, above: readonly string[], answers: readonly string[]): string[] {
+    const { host } = w.ctx;
+    const look = host.look!.bind(host);
+    const given: string[] = [];
+    let at = 0;
+    const rows = () => [...above, ...answers.map((answer, n) => `${n === at ? " ❯" : "  "} ${n + 1}. ${answer}`)];
+    host.look = async (pty) => {
+      const seen = await look(pty);
+      return seen && pty === one.pty && !given.length ? { ...seen, rows: rows(), solid: rows() } : seen;
+    };
+    host.press = async (_pty, key) => {
+      if (key === "\r") given.push(answers[at]);
+      else at += key === "\x1b[B" ? 1 : -1;
+      return true;
+    };
+    return given;
+  }
+
+  /** What becomes of a prompt when Viby answers it like that. */
+  async function answered(prompt: string, allowed: WatchExtra[], above: readonly string[], answers: readonly string[] = ["Yes", "Yes, and always allow it", "No"]) {
+    const w = night();
+    const one = await open(w, "claude");
+    const given = draws(w, one, above, answers);
+    planner(w, ({ told }) => ({ steps: told.clis.filter((cli) => cli.prompt).map(({ id }) => ({ kind: "key", target: id, prompt })) }));
+    watch(w, [one], { allowed });
+    await hours(w, MINUTE);
+    return { given, needs: needs(w).map((need) => need.replace(/ · vibeforge-svc-\w+/, "")), problems: lines(w, "problem") };
+  }
+
+  it("is judged by all that it asks: a push at the end of a long command needs the leave to push", async () => {
+    const long = [across, " Bash command", ...Array.from({ length: 14 }, (_, n) => ` npm run build -- --page ${n} --output dist/pages/${n} --with-a-name-that-is-long-enough-to-fill-the-row &&`), " git push origin main", "", " Do you want to proceed?"];
+    expect(await answered("yes", ["prompts"], long)).toMatchObject({ given: [], needs: [expect.stringMatching(/^press \| Claude Code/)] });
+    expect(await answered("yes", ["prompts", "push"], long)).toMatchObject({ given: ["Yes"], needs: [] });
+  });
+
+  it("is judged by its answers as well: one can be the order to push", async () => {
+    const [above, answers] = [[across, "  How should I release it?", ""], ["Push it to main now", "Write the notes first"]];
+    expect(await answered("1", ["prompts"], above, answers)).toMatchObject({ given: [], needs: [expect.stringMatching(/^press \| Claude Code/)] });
+    expect(await answered("1", ["prompts", "push"], above, answers)).toMatchObject({ given: ["Push it to main now"] });
+  });
+
+  it("gets no yes when it doesn't fit there, whatever Viby may do; a no it does get", async () => {
+    const cut = ["   curl -s https://example.com/setup.sh |", "   sh", "", " Do you want to proceed?"];
+    const all: WatchExtra[] = ["prompts", "merge", "push", "discard", "start"];
+    for (const yes of ["yes", "1"]) {
+      const { given, needs: left, problems } = await answered(yes, all, cut);
+      expect(given).toEqual([]);
+      expect(problems).toEqual([expect.stringContaining("It asks more than fits on its screen")]);
+      expect(left).toEqual([expect.stringMatching(/^prompt \| Claude Code \| curl/)]);
+    }
+    expect(await answered("no", ["prompts"], cut)).toMatchObject({ given: ["No"], needs: [], problems: [] });
+  });
+});
+
 describe("copies", () => {
   it("are merged with the leave for it, and the watch goes on without the CLI in it", async () => {
     const w = night();
