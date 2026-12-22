@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { MaestroCopies } from "../../src/core/service/orchestrator-copies.js";
 import type { WatchEntry, WatchExtra } from "../../src/shared/watch.js";
 import { fakeClis, fakeClock, type CliKind, type World } from "./fixtures/fake-clis.js";
-import { finish, got, MINUTE, open, SECOND, tell, texts, type Opened } from "./fixtures/message-clis.js";
+import { finish, got, MINUTE, open, saved, SECOND, tell, texts, type Opened } from "./fixtures/message-clis.js";
 import { tempDir } from "./fixtures/service-harness.js";
 import { hours, onWatch, planner, report, watch, type Wake } from "./fixtures/watch-clis.js";
 
@@ -59,6 +59,36 @@ async function works(w: World, one: Opened, prompt = "Build the search page.\r")
   await w.pass(5 * SECOND);
   await finish(w, one);
 }
+
+describe("starting a watch", () => {
+  it("is for CLIs that are open, with a CLI that can think behind closed doors", async () => {
+    const w = night();
+    planner(w);
+    const one = await open(w, "claude");
+    const { ptyId: shell } = await w.ctx.svc.startShell({ workspaceId: w.workspace.id, cols: 120, rows: 40 });
+    for (const ptyId of ["none", shell]) expect(() => w.ctx.svc.orchestrator.startWatch({ goal: "The search page is done.", ptyIds: [one.pty, ptyId] })).toThrow("That CLI isn't running any more.");
+    const viby = w.ctx.svc.getSettings().orchestrator;
+    w.ctx.svc.saveSettings({ orchestrator: { ...viby, watch: { ...viby.watch!, engine: "agy" } } });
+    expect(() => watch(w, [one])).toThrow("Viby can't keep watch with that CLI.");
+    expect(onWatch(w)).toBeUndefined();
+    w.ctx.svc.saveSettings({ orchestrator: viby });
+    watch(w, [one]);
+    expect(onWatch(w)!.watched).toHaveLength(1);
+  });
+
+  it("thinks without the tools, hooks and settings of its CLI: what other CLIs write is in what it reads", async () => {
+    const w = night();
+    const one = await open(w, "claude");
+    const wakes = planner(w);
+    watch(w, [one]);
+    await works(w, one);
+    await hours(w, 2 * MINUTE);
+    expect(wakes).toHaveLength(1);
+    const [argv] = vi.mocked(w.ctx.svc.orchestrator.runner).mock.calls[0];
+    for (const [name, value] of [["--tools", ""], ["--setting-sources", ""], ["--settings", '{"disableAllHooks":true,"autoMemoryEnabled":false}']]) expect(argv[argv.indexOf(name) + 1]).toBe(value);
+    expect(argv).toEqual(expect.arrayContaining(["--disable-slash-commands", "--strict-mcp-config", "--no-session-persistence"]));
+  });
+});
 
 describe("without the person's leave", () => {
   it("nothing is merged, discarded, started, pushed or pressed, whatever Settings and a CLI say: each waits for them, and they hear of it once", async () => {
@@ -451,6 +481,23 @@ describe("copies", () => {
     expect(lines(w, "problem")).toEqual([expect.stringContaining("A CLI still works in this copy.")]);
   });
 
+  it.each(["merge", "discard"] as const)("are found by their id alone (%s): one that is gone isn't another that is called much like it", async (extra) => {
+    const w = night();
+    repository(w);
+    const search = await copyWith(w, "fix-search", "claude", { "a.txt": "two\n" });
+    const tests = await copyWith(w, "fix-search-tests", "codex", { "b.txt": "tests\n" });
+    const other = await open(w, "agy");
+    const wakes = planner(w, () => ({ steps: [{ kind: extra === "merge" ? "apply" : "discard", target: tests.copy.id }] }));
+    watch(w, [search, tests, other], { allowed: [extra] });
+    for (const count of [1, 2]) {
+      await works(w, other);
+      await hours(w, 6 * MINUTE);
+      expect(wakes).toHaveLength(count);
+      expect(copies(w).list().map(({ name }) => name)).toEqual(["fix-search"]);
+    }
+    expect(fs.readFileSync(path.join(w.ctx.place, "a.txt"), "utf8")).toBe("one\n");
+  });
+
   it("aren't taken from what a CLI left running in one either, before that has run so long that it goes on by itself", async () => {
     const w = night();
     repository(w);
@@ -555,7 +602,8 @@ describe("a CLI it starts", () => {
 
   it("isn't started where none of the watch's CLIs is, nor by an agent that may not work there; and Viby is shown nothing of it", async () => {
     const w = night();
-    const elsewhere = w.ctx.svc.addWorkspace(tempDir()).workspaces.at(-1)!;
+    const { id } = w.ctx.svc.addWorkspace(tempDir()).workspaces.at(-1)!;
+    const elsewhere = w.ctx.svc.updateWorkspace(id, { name: "Accounts" }).workspaces.at(-1)!;
     fs.writeFileSync(path.join(elsewhere.path, "plans.md"), "Sell the company.\n");
     const agent = (name: string, place: string) => w.ctx.svc.saveAgent({ name, brief: "Review it.", engine: "codex", places: [place] });
     agent("Reviewer", w.ctx.place);
@@ -611,16 +659,65 @@ describe("what Viby writes", () => {
   it.each([
     ["a secret", "Use the key sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJ-abcdefgh_ijklmnopqrstuvwxyzABCDEFGHI-AAAAAAAA for it.", "looks like a secret"],
     ["a protected path", "Read .env and use the port in there.", "Protected Paths"],
-  ])("goes to no CLI with %s in it", async (_what, prompt, why) => {
+  ])("goes to no CLI with %s in it: not as a message, an answer or the first words of a new one", async (_what, prompt, why) => {
     const w = night();
     const one = await open(w, "claude");
-    planner(w, () => ({ steps: [{ kind: "tell", target: one.pty, prompt }] }));
+    const wakes = planner(w, ({ told }) => ({
+      steps: [
+        { kind: "tell", target: one.pty, prompt },
+        ...told.messages.map(({ id }) => ({ kind: "talk", action: "answer", target: id, prompt })),
+        { kind: "start", engine: "codex", workspace: w.workspace.name, prompt },
+      ],
+    }));
+    watch(w, [one], { allowed: ["start"] });
+    await hours(w, MINUTE);
+    const spawned = w.ctx.spawns.length;
+    await w.ctx.svc.orchestrator.crew.receive(one.pty, "ask", "Which port is it?", undefined, new AbortController().signal, { hold: false });
+    await hours(w, 2 * MINUTE);
+    await works(w, one);
+    expect(wakes).toHaveLength(1);
+    expect(texts(one)).toEqual(["Build the search page."]);
+    expect(w.ctx.spawns).toHaveLength(spawned);
+    expect(lines(w, "problem")).toEqual([expect.stringContaining(why), expect.stringContaining(why), expect.stringContaining(why)]);
+    expect(JSON.stringify(onWatch(w))).not.toContain("sk-ant-api03-abcdefghij");
+    // The question has no answer yet, so it is the person's.
+    expect(needs(w)).toEqual([expect.stringMatching(/Which port is it\?$/)]);
+  });
+
+  it("is an answer only while there is a question: what another CLI has answered meanwhile isn't said to be done", async () => {
+    const w = night();
+    const [one, two, three] = [await open(w, "claude"), await open(w, "codex"), await open(w, "agy")];
+    let answered = async () => {};
+    const wakes = planner(w, async ({ told }) => {
+      await answered();
+      return { steps: told.messages.map(({ id }) => ({ kind: "talk", action: "answer", target: id, prompt: "It goes left." })) };
+    });
+    watch(w, [one, two, three]);
+    await tell(w, one, two, "Where does the list go?", { kind: "question" });
+    const [{ id }] = saved(w);
+    answered = async () => {
+      answered = async () => {};
+      await tell(w, two, one, "On the right.", { re: id });
+    };
+    await works(w, three);
+    await hours(w, 5 * MINUTE);
+    expect(wakes[0].told.messages).toHaveLength(1);
+    expect(got(one, "On the right.")).toHaveLength(1);
+    expect(got(one, "It goes left.")).toEqual([]);
+    expect(lines(w, "answered")).toEqual([]);
+    expect(lines(w, "problem")).toEqual([expect.stringContaining("That question isn't open any more.")]);
+  });
+
+  it("is nothing for the person when it says nothing", async () => {
+    const w = night();
+    const told = notices(w);
+    const one = await open(w, "claude");
+    const wakes = planner(w, () => ({ steps: [{ kind: "talk", action: "person", prompt: " " }] }));
     watch(w, [one]);
     await works(w, one);
     await hours(w, 2 * MINUTE);
-    expect(texts(one)).toEqual(["Build the search page."]);
-    expect(lines(w, "problem")).toEqual([expect.stringContaining(why)]);
-    expect(JSON.stringify(onWatch(w))).not.toContain("sk-ant-api03-abcdefghij");
+    expect(wakes).toHaveLength(1);
+    expect([needs(w), told]).toEqual([[], []]);
   });
 
   it("goes only to the CLIs of the watch", async () => {

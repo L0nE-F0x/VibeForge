@@ -239,7 +239,9 @@ export class WatchHands implements WatchHooks {
     const context = this.here(watch);
     const { workspaces, engines, defaultEngine, agents = [] } = await this.parts.everything();
     const here = workspaces.filter((item) => context.workspaces.some((one) => one.id === item.id));
-    return { ...context, workspaces: here, engines, defaultEngine, agents: agents.filter((agent) => this.agentsFor(watch).some((one) => one.id === agent.id)) };
+    // Each copy twice: a name that fits two fits none, so a step finds a copy by its id alone. Else one that is gone would find another that is called much like it.
+    const copies = context.copies?.flatMap((copy) => [copy, copy]);
+    return { ...context, workspaces: here, copies, engines, defaultEngine, agents: agents.filter((agent) => this.agentsFor(watch).some((one) => one.id === agent.id)) };
   }
 
   /** Its CLIs that are open, and the workspaces and copies they are in. */

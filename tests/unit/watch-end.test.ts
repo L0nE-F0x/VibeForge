@@ -517,6 +517,22 @@ describe("a file somebody has edited, or that is damaged", () => {
     return { w, one, wakes };
   }
 
+  it("isn't reported twice when VibeForge ends between its report and the end of its file", async () => {
+    let w = night();
+    const one = await open(w, "claude");
+    planner(w);
+    watch(w, [one]);
+    await hours(w, MINUTE);
+    const file = fs.readFileSync(watchFile(w.ctx.dataRoot), "utf8");
+    desk(w).stop();
+    expect(report(w)).toHaveLength(1);
+    fs.writeFileSync(watchFile(w.ctx.dataRoot), JSON.stringify({ ...JSON.parse(file), ended: { how: "stopped", at: nowMs(w) } }));
+    w = await w.crash(MINUTE);
+    expect(onWatch(w)).toBeUndefined();
+    expect(report(w)).toHaveLength(1);
+    expect(savedWatch(w)).toBeNull();
+  });
+
   it("allows nothing that isn't one of the five, and is over two days from now at the latest", async () => {
     const { w } = await edited((saved) => ({ ...saved, allowed: ["everything", "push", "shell", 7, "push"], until: Number(saved.from) + 10 * 365 * 24 * HOUR }));
     expect(onWatch(w)).toMatchObject({ allowed: ["push"] });
