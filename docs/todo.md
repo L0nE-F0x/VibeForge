@@ -6,6 +6,7 @@ What's next. What shipped is in `CHANGELOG.md` (4.4.0, 2026-12-22, is the latest
 
 The plan is in [viby-orchestration.md](viby-orchestration.md). Parts 1 and 2 shipped in 4.3.0, parts 3 to 6 in 4.4.0.
 
+- [ ] The answer at the end of a turn from a CLI in a shell that has moved to another folder meanwhile: its log is looked for in the new folder, so whoever asked isn't given it.
 - [ ] Messages during a turn for Copilot CLI, OpenCode, Kimi Code and Grok Build, once tried.
 
 ## Shipped in 4.4.0
