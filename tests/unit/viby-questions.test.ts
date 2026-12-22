@@ -2,9 +2,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { inboxFile } from "../../src/core/service/messages-inbox.js";
+import type { TellInput } from "../../src/core/service/messages.js";
 import type { InboxMessage } from "../../src/shared/inbox.js";
 import type { OrchestratorTurn } from "../../src/shared/orchestrator.js";
 import { fakeClis, type Cli, type CliKind, type StartOptions, type World } from "./fixtures/fake-clis.js";
+import { blocked, finish, unseen } from "./fixtures/message-clis.js";
+import { tempDir } from "./fixtures/service-harness.js";
 
 // A question to Viby stays open until it has its answer: after the command that asked stops
 // waiting, in a new conversation, and after VibeForge was closed. The CLIs are models of the real
@@ -75,6 +78,24 @@ function conversationChanged(w: World) {
   const changed = vi.fn();
   w.ctx.svc.onChange((topics) => topics.includes("orchestrator") && changed());
   return changed;
+}
+
+/** So many messages may go by without a person. */
+const limitOf = (w: World, maxMessages: number) => w.ctx.svc.saveSettings({ agentTalk: { ...w.ctx.svc.getSettings().agentTalk, maxMessages } });
+
+/** `vibeforge tell viby`. */
+const tellViby = (w: World, from: Terminal, text: string, more: Partial<TellInput> = {}) => w.ctx.svc.tell({ fromPty: from.pty, to: "viby", text, ...more });
+
+/** What `vibeforge inbox sent` prints. */
+function sentBy(w: World, one: Terminal): string {
+  const sent = w.ctx.svc.inboxCommand({ fromPty: one.pty, action: "sent" });
+  return sent.ok ? sent.text : sent.error;
+}
+
+/** What was open there is answered, and what waited goes in. */
+async function unblocked(w: World, one: Terminal): Promise<void> {
+  one.cli.show(null);
+  await w.pass(10 * SECOND);
 }
 
 /** Continued after a restart: the pane goes on with the run it had. */
@@ -299,6 +320,170 @@ describe("a question to Viby", () => {
     await crew(w).respond(ids[1], "send", "Yes");
     expect((await ask(w, one, "Four?")).id).not.toBe(ids[1]);
   });
+
+  it("can be asked after restarts by a CLI that Viby gave its job, though it hadn't asked anything yet", async () => {
+    let w = fakeClis();
+    let one = await linked(w, "claude");
+    w.type(one.pty, "Build the search page.\r");
+    await w.pass(3 * SECOND);
+    for (let restarts = 0; restarts < 2; restarts += 1) {
+      w = await w.restart(8 * HOUR);
+      one = await again(w, one, "claude");
+    }
+    const asked = await tellViby(w, one, "Which database?");
+    expect(asked).toMatchObject({ ok: true, delivered: "sent" });
+    expect(card(w, idOf(w, "Which database?"))?.crew).toMatchObject({ pending: true, away: false });
+  });
+
+  it("can't be asked after a restart by a CLI whose conversation the person stopped", async () => {
+    let w = fakeClis();
+    const before = await linked(w, "claude");
+    w.type(before.pty, "Build the search page.\r");
+    await w.pass(3 * SECOND);
+    w.ctx.svc.stopTalk(before.pty);
+    w = await w.restart(8 * HOUR);
+    const one = await again(w, before, "claude");
+    expect(await tellViby(w, one, "Which database?")).toMatchObject({ ok: false, error: expect.stringContaining("Viby takes messages only from CLIs it started or wrote to") });
+  });
+
+  it("can be asked by a CLI that the person's words through Viby reach only after a restart", async () => {
+    let w = fakeClis();
+    const before = await open(w, "claude", { steps: 9 });
+    w.type(before.pty, "Build the search page.\r");
+    await blocked(w, before);
+    void w.ctx.svc.tell({ fromPty: null, fromPerson: true, to: before.handle, text: "Use the new design." });
+    await w.pass(3 * SECOND);
+    const { id } = saved(w)[0];
+    w = await w.restart(8 * HOUR);
+    const one = await again(w, before, "claude");
+    expect(await tellViby(w, one, "Which design is that?")).toMatchObject({ ok: false });
+    w.ctx.svc.sendMessageNow(id);
+    await w.pass(10 * SECOND);
+    expect(got(one, "Use the new design.")).toHaveLength(1);
+    expect(await tellViby(w, one, "Which design is that?")).toMatchObject({ ok: true });
+  });
+
+  it("is remembered for a day from its answer, however long it was open: its CLI hears when that is taken back", async () => {
+    const w = fakeClis();
+    const one = await linked(w, "claude");
+    const { id } = await ask(w, one, "Which database?");
+    w.clock.pass(25 * HOUR);
+    await blocked(w, one);
+    expect(await crew(w).respond(id, "send", "Postgres.")).toBe(true);
+    expect(sentBy(w, one)).toContain(`${id}  question to Viby, 25 hours ago: answered.`);
+    w.ctx.svc.withdrawMessage(idOf(w, "Postgres."));
+    await unblocked(w, one);
+    expect(got(one, "A person took back their answer before it went in.")).toHaveLength(1);
+    expect(got(one, "Postgres.")).toEqual([]);
+  });
+
+  it("stays open while its CLI, typed into a shell, goes on in another folder, and that can still ask", async () => {
+    const w = fakeClis();
+    const one = await linked(w, "claude", undefined, { shell: true });
+    const { id } = await ask(w, one, "Which port?");
+    const elsewhere = tempDir();
+    w.ctx.host.foreground = async () => ({ known: true, argv: ["claude"], cwd: elsewhere });
+    expect(await crew(w).respond(id, "send", "Use 4737.")).toBe(true);
+    await w.pass(10 * SECOND);
+    expect(got(one, "Use 4737.")).toHaveLength(1);
+    expect(await tellViby(w, one, "And which host?")).toMatchObject({ ok: true });
+  });
+
+  it("closes when messages between CLIs are turned off, and every CLI that asked hears so once", async () => {
+    const w = fakeClis();
+    const [one, other] = [await linked(w, "claude"), await linked(w, "codex")];
+    const { id } = await ask(w, one, "Which port?");
+    const { result } = await ask(w, other, "Which host?", true);
+    w.ctx.svc.saveSettings({ agentTalk: { ...w.ctx.svc.getSettings().agentTalk, on: false } });
+    await w.pass(10 * SECOND);
+    const why = "Messages to Viby were turned off, so nobody will answer this.";
+    expect(got(one, `about your message ${id}`).map((item) => item.text)).toEqual([expect.stringContaining(why)]);
+    expect(await result).toEqual({ ok: false, error: why });
+    expect(other.cli.received).toEqual([]);
+    expect(card(w, id)?.crew).toBeUndefined();
+  });
+
+  it.each(["person", "viby"] as const)("whose answer nothing shows to have arrived: its CLI hears so, and its card says so (from the %s)", async (by) => {
+    const w = fakeClis();
+    viby(w, { say: "Use 4737." });
+    const one = await linked(w, "claude");
+    const { id } = await ask(w, one, "Which port?");
+    const { arrived, look, press } = w.ctx.host;
+    unseen(w, one);
+    expect(await crew(w).respond(id, by === "person" ? "send" : "auto", "Use 4737.")).toBe(true);
+    await vi.waitFor(() => expect(card(w, id)?.answer).toEqual({ by, text: "Use 4737." }));
+    await w.pass(30 * SECOND);
+    expect(card(w, id)?.answer).toEqual({ by, text: "Use 4737.", lost: "unsure" });
+    // Its screen can be read again.
+    Object.assign(w.ctx.host, { arrived, look, press });
+    await finish(w, one);
+    expect(got(one, `about your message ${id}`).map((item) => item.text)).toEqual([
+      expect.stringContaining(`${by === "person" ? "The person's" : "Viby's"} answer was typed in, but nothing shows that it arrived. If you still need it, ask again.`),
+    ]);
+  });
+
+  it.each(["taken back in the pane", "dropped with its CLI"])("whose answer never went in: its card says so (%s)", async (how) => {
+    const w = fakeClis();
+    const one = await linked(w, "claude");
+    const { id } = await ask(w, one, "Which port?");
+    await blocked(w, one);
+    expect(await crew(w).respond(id, "send", "Use 4737.")).toBe(true);
+    if (how.startsWith("taken back")) w.ctx.svc.withdrawMessage(idOf(w, "Use 4737."));
+    else await w.quit(one.pty);
+    await w.pass(3 * SECOND);
+    expect(card(w, id)?.answer).toEqual({ by: "person", text: "Use 4737.", lost: "unsent" });
+  });
+
+  it("taken back by its CLI ends the command that waits for it and Viby's work on it, and nobody is told of it any more", async () => {
+    const w = fakeClis();
+    const { needed } = viby(w);
+    const signals: AbortSignal[] = [];
+    w.ctx.svc.orchestrator.runner = vi.fn((_argv, _folder, signal) => new Promise<never>(() => void signals.push(signal)));
+    const one = await linked(w, "claude");
+    const { result, id } = await ask(w, one, "Which port?", true);
+    expect(await crew(w).respond(id, "auto")).toBe(true);
+    await vi.waitFor(() => expect(signals).toHaveLength(1));
+    needed.mockClear();
+    expect(w.ctx.svc.inboxCommand({ fromPty: one.pty, action: "withdraw", id })).toMatchObject({ ok: true });
+    expect(signals[0].aborted).toBe(true);
+    expect(await result).toEqual({ ok: false, error: "You took this question back." });
+    crew(w).setLocked(true);
+    expect(needed).not.toHaveBeenCalled();
+  });
+
+  it("asked again in the same words while its answer waits to go in: the command prints that, and it doesn't go in as well", async () => {
+    const w = fakeClis();
+    const { needed } = viby(w);
+    const one = await linked(w, "claude");
+    const { id } = await ask(w, one, "Which port?");
+    await blocked(w, one);
+    expect(await crew(w).respond(id, "send", "4737")).toBe(true);
+    needed.mockClear();
+    expect(await tellViby(w, one, "Which port?")).toMatchObject({ ok: true, id, note: "It is answered already, and the answer comes to you as a message." });
+    expect(await crew(w).receive(one.pty, "ask", "Which port?", MINUTE, never)).toEqual({ ok: true, id, by: "person", reply: "4737" });
+    await unblocked(w, one);
+    expect(got(one, "4737")).toEqual([]);
+    expect(turns(w).filter((turn) => turn.note?.kind === "question")).toHaveLength(1);
+    expect(needed).not.toHaveBeenCalled();
+    // Once it has the answer, the same words are a new question.
+    expect(await tellViby(w, one, "Which port?")).toMatchObject({ ok: true, id: expect.not.stringMatching(id) });
+  });
+
+  it("stays open for longer than a week while its CLI is there, through a restart too", async () => {
+    let w = fakeClis();
+    const before = await linked(w, "claude");
+    w.type(before.pty, "Build the search page.\r");
+    await w.pass(3 * SECOND);
+    const { id } = await ask(w, before, "Which database?");
+    w.clock.pass(8 * 24 * HOUR);
+    await w.pass(3 * SECOND);
+    w = await w.restart(MINUTE);
+    await w.pass(3 * SECOND);
+    const one = await again(w, before, "claude");
+    expect(await crew(w).respond(id, "send", "Postgres.")).toBe(true);
+    await w.pass(10 * SECOND);
+    expect(got(one, "Postgres.")).toHaveLength(1);
+  });
 });
 
 describe("Viby's own answer", () => {
@@ -392,6 +577,87 @@ describe("Viby's own answer", () => {
     const fourth = await ask(w, one, "Four?");
     await vi.waitFor(() => expect(card(w, fourth.id)?.answer).toBeTruthy());
   });
+
+  it("goes to as many of the questions that are open as the person allows, and the others wait for them", async () => {
+    const w = fakeClis();
+    const { runner } = viby(w, { say: "Yes." });
+    limitOf(w, 1);
+    const one = await linked(w, "claude");
+    const ids: string[] = [];
+    for (const text of ["One?", "Two?", "Three?"]) ids.push((await ask(w, one, text)).id);
+    expect(await crew(w).respond(ids[0], "auto")).toBe(true);
+    await vi.waitFor(() => expect(card(w, ids[0])?.answer).toBeTruthy());
+    expect(runner).toHaveBeenCalledOnce();
+    for (const id of ids.slice(1)) expect(card(w, id)?.crew).toMatchObject({ pending: true, drafting: false, limited: 1 });
+  });
+
+  it("isn't tried again and again when a CLI takes back what Viby left to the person and asks the next", async () => {
+    const w = fakeClis();
+    const { needed, runner } = viby(w, { steps: [{ kind: "talk", action: "person", prompt: "Whether it may be merged." }] });
+    limitOf(w, 2);
+    const one = await linked(w, "claude");
+    const askOn = async () => {
+      for (let n = 1; n <= 20; n += 1) {
+        const asked = await tellViby(w, one, `Is part ${n} ready to be merged?`);
+        if (!asked.ok) return { asked: n - 1, refused: asked.error };
+        await vi.waitFor(() => expect(card(w, asked.id)?.crew?.drafting).toBe(false));
+        w.ctx.svc.inboxCommand({ fromPty: one.pty, action: "withdraw", id: asked.id });
+      }
+      return { asked: 20 };
+    };
+    const { id } = await ask(w, one, "Which part first?");
+    await crew(w).respond(id, "auto");
+    await vi.waitFor(() => expect(card(w, id)?.crew?.passed).toBeTruthy());
+    needed.mockClear();
+    expect(await askOn()).toEqual({ asked: 5, refused: expect.stringMatching(/^You have asked Viby 5 questions since a person last stepped in\./) });
+    expect(runner).toHaveBeenCalledTimes(2);
+    expect(needed).toHaveBeenCalledTimes(5);
+    // The person is back, so it may ask again.
+    w.type(one.pty, "ok\r");
+    expect(await askOn()).toMatchObject({ asked: 5 });
+  });
+
+  it("is allowed as often again when the person stops it at the limit and lets it go on", async () => {
+    const w = fakeClis();
+    viby(w, { say: "Yes." });
+    limitOf(w, 1);
+    const one = await linked(w, "claude");
+    const first = await ask(w, one, "One?");
+    await crew(w).respond(first.id, "auto");
+    await vi.waitFor(() => expect(card(w, first.id)?.answer).toBeTruthy());
+    const second = await ask(w, one, "Two?");
+    expect(card(w, second.id)?.crew).toMatchObject({ limited: 1, drafting: false });
+    expect(await crew(w).respond(second.id, "pause")).toBe(true);
+    expect(await crew(w).respond(second.id, "auto")).toBe(true);
+    // It is at it, so the card doesn't say that this one waits for the person.
+    expect(card(w, second.id)?.crew).toMatchObject({ drafting: true, limited: undefined });
+    await vi.waitFor(() => expect(card(w, second.id)?.answer).toEqual({ by: "viby", text: "Yes." }));
+  });
+
+  it("that is left to the person in words that can't be shown: the card says that there is no draft", async () => {
+    const w = fakeClis();
+    viby(w, { steps: [{ kind: "talk", action: "person", prompt: "Whether it may read the database address from .env." }] });
+    const one = await linked(w, "claude");
+    const { id } = await ask(w, one, "Which database do I use?");
+    expect(await crew(w).respond(id, "draft")).toBe(true);
+    await vi.waitFor(() => expect(card(w, id)?.crew?.drafting).toBe(false));
+    expect(card(w, id)?.crew).toMatchObject({ pending: true, failed: true, passed: undefined, draft: undefined });
+  });
+
+  it("is stopped by a press on a card whose question was answered a moment before", async () => {
+    const w = fakeClis();
+    const { needed, runner } = viby(w, { say: "Yes." });
+    const one = await linked(w, "claude");
+    const first = await ask(w, one, "One?");
+    await crew(w).respond(first.id, "auto");
+    await vi.waitFor(() => expect(card(w, first.id)?.answer).toBeTruthy());
+    needed.mockClear();
+    // The window still has the card of the open question.
+    expect(await crew(w).respond(first.id, "pause")).toBe(true);
+    await ask(w, one, "Two?");
+    expect(needed).toHaveBeenCalledOnce();
+    expect(runner).toHaveBeenCalledOnce();
+  });
 });
 
 describe("a CLI that waits for Viby", () => {
@@ -420,8 +686,8 @@ describe("a CLI that waits for Viby", () => {
     for (const text of ["Which port?", "Which host?", "Which page first?"]) ids.push((await ask(w, one, text)).id);
     await crew(w).respond(ids[0], "send", "4737");
     await crew(w).respond(ids[1], "dismiss");
-    const sent = w.ctx.svc.inboxCommand({ fromPty: one.pty, action: "sent" });
-    const line = (id: string) => (sent.ok ? sent.text : "").split("\n").find((text) => text.startsWith(id));
+    const sent = sentBy(w, one).split("\n");
+    const line = (id: string) => sent.find((text) => text.startsWith(id));
     expect(line(ids[0])).toMatch(/question to Viby, just now: answered\. "Which port\?"$/);
     expect(line(ids[1])).toMatch(/question to Viby, just now: closed without an answer\. "Which host\?"$/);
     expect(line(ids[2])).toMatch(/question to Viby, just now: sent, no answer yet\. "Which page first\?"$/);
@@ -441,6 +707,32 @@ describe("writing to Viby and answering from the conversation", () => {
       ["status", "The search page is done."],
     ]);
     expect(await w.ctx.svc.tell({ fromPty: null, to: "viby", text: "Hello?" })).toMatchObject({ ok: false });
+  });
+
+  it("takes a question about an earlier answer for a question", async () => {
+    const w = fakeClis();
+    const one = await linked(w, "claude");
+    const { id } = await ask(w, one, "Which database?");
+    await crew(w).respond(id, "send", "Postgres.");
+    await w.pass(5 * SECOND);
+    const back = await tellViby(w, one, "Which version of Postgres?", { re: idOf(w, "Postgres.") });
+    expect(back).toMatchObject({ ok: true, id: expect.stringMatching(/^m/), note: expect.stringContaining("stays open") });
+    expect(card(w, idOf(w, "Which version of Postgres?"))).toMatchObject({ kind: "question", crew: { pending: true } });
+  });
+
+  it("puts a question or a report in the place of one that is open: the last one, or the one that is named", async () => {
+    const w = fakeClis();
+    const one = await linked(w, "claude");
+    const still = () => turns(w).flatMap((turn) => (turn.note?.crew?.pending ? [turn.note.reply] : []));
+    for (const text of ["Which port should the API use?", "Which host?"]) await tellViby(w, one, text);
+    const named = idOf(w, "Which port should the API use?");
+    expect(await tellViby(w, one, "Which port should the web page use?", { replace: named })).toMatchObject({ ok: true, instead: named, note: expect.stringContaining("stays open") });
+    expect(still()).toEqual(["Which host?", "Which port should the web page use?"]);
+    const last = idOf(w, "Which port should the web page use?");
+    expect(await tellViby(w, one, "The web page uses 3000 now.", { replace: "" })).toMatchObject({ ok: true, instead: last });
+    expect(still()).toEqual(["Which host?"]);
+    expect(await tellViby(w, one, "Which one?", { replace: named })).toEqual({ ok: false, error: `You have no question ${named} open with Viby to replace. Send this one without --replace.` });
+    expect(still()).toEqual(["Which host?"]);
   });
 
   it("answers an open question when the person tells Viby what to say", async () => {

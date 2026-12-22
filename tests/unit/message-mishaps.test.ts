@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { personAnswers, saved } from "./fixtures/message-clis.js";
 import { got, hang, HOUR, idIn, idOf, KINDS, MINUTE, SECOND, settled, world, type MessageWorld, type Terminal } from "./fixtures/message-world.js";
 import { started, tempDir } from "./fixtures/service-harness.js";
 
@@ -703,6 +704,40 @@ describe("a question", () => {
     await pass(6 * SECOND);
     expect(asker.cli.received).toHaveLength(1);
     expect(last(asker)).toContain("The port is 4737.");
+  });
+
+  it.each(["waits", "doesn't wait"])("that the person answers while it lies under an approval has that answer only (its command %s)", async (command) => {
+    const w = await world("codex", { steps: 12, say: "The API uses 3000." });
+    const { pass, asker, cli, busy, finish, tell, afterPaste } = w;
+    await busy();
+    afterPaste(() => cli.cli.show("approval"));
+    const wait = command === "waits";
+    const asked = settled(tell("Which port does the API use?", { wait, timeoutMs: HOUR }));
+    await pass(5 * SECOND);
+    await personAnswers(w, saved(w)[0].id, "4000.");
+    await pass(5 * SECOND);
+    cli.cli.show(null);
+    await finish();
+    await finish(asker);
+    if (wait) expect(asked()).toMatchObject({ ok: true, reply: "4000.", by: "person" });
+    expect(asker.cli.received.map((item) => item.text)).toEqual(wait ? [] : [expect.stringMatching(/ from the person to your message [\s\S]*\n4000\.$/)]);
+  });
+
+  it("that the person answers a moment after it was sent, before it goes in: the command that sent it ends", async () => {
+    const w = await world("claude");
+    const { svc, pass, asker, cli, finish, tell } = w;
+    void tell("The build is green.");
+    await pass(SECOND);
+    // Something has only just gone in there, so this one waits a moment and nobody is told yet.
+    const asked = settled(tell("Which port does the API use?"));
+    await svc.pumpMessages();
+    const { id } = saved(w).at(-1)!;
+    expect(asked()).toBeUndefined();
+    await personAnswers(w, id, "4000.");
+    expect(asked()).toMatchObject({ ok: true, id, delivered: "queued", note: "It is answered already, and the answer comes to you as a message." });
+    await finish();
+    expect(got(cli, "Which port")).toEqual([]);
+    expect(last(asker)).toContain('You asked: "Which port does the API use?"\n4000.');
   });
 
   it("whose asker has closed isn't put to anybody", async () => {
