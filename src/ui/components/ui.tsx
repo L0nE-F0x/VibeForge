@@ -691,15 +691,15 @@ export function Popover({
   // Opened from the keyboard (or a click, which focuses its button), focus moves into it: the first
   // menu item, else the first control. Portaled to the end of the page, it would otherwise be
   // reached only after Tab had walked the whole page. Once it is placed, since a hidden element
-  // can't take focus.
+  // can't take focus. A pane that the click brought forward has given its terminal the keys by then,
+  // where Escape would go to the CLI.
   const entered = useRef(false);
   const placed = pos !== null;
   useEffect(() => {
     const node = ref.current;
     if (!placed || entered.current || !node) return;
     entered.current = true;
-    const active = document.activeElement;
-    if (!active || !(active === anchor || anchor.contains(active))) return;
+    if (!(anchor.closest(".pane") ?? anchor).contains(document.activeElement)) return;
     const first = node.querySelector<HTMLElement>(MENU_FOCUSABLE) ?? node.querySelector<HTMLElement>(POPOVER_FOCUSABLE);
     first?.focus({ preventScroll: true });
   }, [placed, anchor]);
@@ -709,7 +709,10 @@ export function Popover({
     const node = ref.current;
     if (!node) return;
     const items = [...node.querySelectorAll<HTMLElement>(POPOVER_FOCUSABLE)].filter((item) => item.getClientRects().length > 0);
-    const at = items.indexOf(document.activeElement as HTMLElement);
+    const active = document.activeElement as HTMLElement;
+    const at = items.indexOf(active);
+    // Focus is on what isn't a control itself (a list whose focused button went): Tab goes on to the next one.
+    if (at < 0 && !event.shiftKey && items.some((item) => active.compareDocumentPosition(item) & Node.DOCUMENT_POSITION_FOLLOWING)) return;
     if (at < 0 || (event.shiftKey ? at === 0 : at === items.length - 1)) {
       event.preventDefault();
       onClose();

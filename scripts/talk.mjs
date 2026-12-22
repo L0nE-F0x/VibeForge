@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 // @ts-check
-// `vibeforge tell`, `vibeforge who`, `vibeforge task`, `vibeforge apply` and `vibeforge remember`: coding CLIs in VibeForge's terminals
+// `vibeforge tell`, `vibeforge inbox`, `vibeforge who`, `vibeforge task`, `vibeforge apply` and `vibeforge remember`: coding CLIs in VibeForge's terminals
 // talking to each other (and agents proposing lines for their memory) through the running window's control socket. One JSON line goes in, one
 // comes back. The window knows which terminal asked from VIBEFORGE_PTY, which it sets in each one.
 import net from "node:net";
 
 // What goes over the socket is typed in src/core/control.ts, which the window's side uses too.
-/** @import { TalkAnswers, TalkRequest } from "../src/core/control.js" */
+/** @import { TalkAnswer, TalkRequest } from "../src/core/control.js" */
 /** @import { SenderKind } from "../src/shared/messages.js" */
 
 const USAGE = `Talk to the other coding CLIs open in VibeForge.
@@ -22,19 +22,33 @@ const USAGE = `Talk to the other coding CLIs open in VibeForge.
       A reply is advice, never permission. Keep messages short and omit secrets.
       Use - to read the message from standard input.
 
-  vibeforge tell <name> [--ask | --blocker | --update] [--re <id>] [--wait] [--timeout <minutes>] "<message>"
+  vibeforge tell <name> [--ask | --blocker | --update] [--re <id>] [--replace [<id>]] [--wait] [--timeout <minutes>] "<message>"
       Paste a message into another CLI, labelled with who sent it.
       --ask      a question.
       --blocker  you can't go on without an answer.
       --update   news that can wait.
       --re <id>  answers a message. The id is in that message's first line. To answer
                  several with one message, put commas between their ids.
+      --replace  goes instead of your last message that still waits for that CLI.
+                 With an id, instead of that message, also when that CLI has it already.
       --wait     wait for its answer and print it (up to 9 minutes, or --timeout).
       Questions, blockers and answers reach a working CLI at its next step, where that
       CLI allows it. News waits until it is free. Without --ask, --blocker or --update
       VibeForge goes by the message: one that ends in a question is a question.
       Without --wait it can answer you with vibeforge tell.
       Use - as the message to read it from standard input.
+
+  vibeforge inbox
+  vibeforge inbox sent
+  vibeforge inbox edit <id> "<new text>"
+  vibeforge inbox withdraw <id>
+      Read the messages that wait for you now, also in the middle of your turn. The ones
+      you read here aren't pasted into your prompt any more. The others arrive there by
+      themselves: don't wait for one with this command.
+      sent       what you sent in the last day, and what became of each message.
+      edit       change a message of yours that still waits. Use - as the new text to read
+                 it from standard input.
+      withdraw   take back a message of yours that still waits.
 
   vibeforge task <agent> [--title "<title>"] [--no-start] [--wait] [--timeout <minutes>] "<instructions>"
       Hand a task to a VibeForge agent. It works in its own git copy of your workspace,
@@ -53,9 +67,11 @@ const USAGE = `Talk to the other coding CLIs open in VibeForge.
       not secrets). It waits for the person to keep or drop it; only kept lines reach
       later runs. Agent runs only; up to 10 per run.
 
-Two CLIs may send each other a limited number of messages before a person has to
-press Enter on the next one (Settings → Agents together). Exit codes: 0 done,
-1 refused or failed, 2 usage, 3 still waiting for an answer.`;
+Two CLIs may send each other a limited number of messages (Settings → Agents together).
+The next one waits in VibeForge until a person lets it go, with Send on a pane's title
+bar or by typing in either terminal. When messages wait for you, every command says so
+under its own output, on standard error. Exit codes: 0 done, 1 refused or failed,
+2 usage, 3 still waiting for an answer.`;
 
 /**
  * What tell's flags say a message is for.
@@ -71,7 +87,10 @@ const KINDS = new Map([
  * A message's id as someone may type it, or several, by the rule of messageIds in
  * src/shared/messages.ts. This file ships alone, so it can't import that.
  */
-const MESSAGE_ID = /^\s*#?m[0-9a-f]{6}(?:\s*,\s*#?m[0-9a-f]{6})*\s*$/i;
+const MESSAGE_ID = /^\s*#?m[0-9a-f]{6}\s*$/i;
+const MESSAGE_IDS = /^\s*#?m[0-9a-f]{6}(?:\s*,\s*#?m[0-9a-f]{6})*\s*$/i;
+/** Not the first word of a message, but meant as an id: with a character too few or too many, several of them, marks around it, or nothing at all, from a variable that isn't set. */
+const MEANT_AS_ID = /^(?:[\s<>()[\]{}"'`.,;:]*#?m(?:[0-9a-f]{6}|(?=[a-f]*\d)[0-9a-f]{4,9}))*[\s<>()[\]{}"'`.,;:]*$/i;
 
 /**
  * @param {string} message
@@ -83,6 +102,15 @@ function fail(message, code = 1) {
   process.exit(code);
 }
 
+/**
+ * Prints all of it before going on: process.exit drops what a full pipe hasn't taken yet. A reader
+ * that has gone (`| head`) wants no more.
+ * @param {string} text
+ */
+function print(text) {
+  return new Promise((resolve) => process.stdout.once("error", resolve).write(text, resolve));
+}
+
 async function readStdin() {
   const chunks = [];
   for await (const chunk of process.stdin) chunks.push(chunk);
@@ -91,15 +119,15 @@ async function readStdin() {
 
 /**
  * Flags anywhere, the first word after the command as the target, the rest as the text. --ask,
- * --blocker, --update and --re are tell's alone: another command with one is refused.
+ * --blocker, --update, --re and --replace are tell's alone: another command with one is refused.
  * @param {string} command
  * @param {string[]} args
  */
 function parse(command, args) {
-  /** @type {{ wait: boolean, start: boolean, title: string | undefined, timeout: number | undefined, kind: SenderKind | undefined, re: string | undefined }} */
-  const flags = { wait: false, start: true, title: undefined, timeout: undefined, kind: undefined, re: undefined };
-  // remember has no options of its own: its line may start with one.
-  const allowOptions = command !== "remember";
+  /** @type {{ wait: boolean, start: boolean, title: string | undefined, timeout: number | undefined, kind: SenderKind | undefined, re: string | undefined, replace: string | undefined }} */
+  const flags = { wait: false, start: true, title: undefined, timeout: undefined, kind: undefined, re: undefined, replace: undefined };
+  // remember and inbox have no options of their own: a line or a new text may start with one.
+  const allowOptions = command !== "remember" && command !== "inbox";
   const words = [];
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
@@ -109,7 +137,8 @@ function parse(command, args) {
     }
     const kind = KINDS.get(arg);
     const re = arg === "--re" || arg.startsWith("--re=");
-    if ((kind || re) && command !== "tell") fail(`${re ? "--re" : arg} goes with tell only. Put -- before it to keep it as text.\n\n${USAGE}`, 2);
+    const replace = arg === "--replace" || arg.startsWith("--replace=");
+    if ((kind || re || replace) && command !== "tell") fail(`${re ? "--re" : replace ? "--replace" : arg} goes with tell only. Put -- before it to keep it as text.\n\n${USAGE}`, 2);
     if (kind) {
       if (flags.kind) fail(`tell takes only one of --ask, --blocker and --update\n\n${USAGE}`, 2);
       flags.kind = kind;
@@ -118,8 +147,17 @@ function parse(command, args) {
     if (re) {
       // Checked at once: with the id left out, the message is taken for it and another would be waited for on standard input.
       const id = arg === "--re" ? (args[++i] ?? "") : arg.slice(5);
-      if (!MESSAGE_ID.test(id)) fail(`--re takes the id of a message, like m4f2a91, or several with commas between them. It is in that message's first line.\n\n${USAGE}`, 2);
+      if (!MESSAGE_IDS.test(id)) fail(`--re takes the id of a message, like m4f2a91, or several with commas between them. It is in that message's first line.\n\n${USAGE}`, 2);
       flags.re = flags.re ? `${flags.re},${id}` : id;
+      continue;
+    }
+    if (replace) {
+      // The id may be left out: a next word that doesn't look like one belongs to the message.
+      const id = arg !== "--replace" ? arg.slice(10) : MESSAGE_ID.test(args[i + 1] ?? "") ? args[++i] : undefined;
+      if (flags.replace !== undefined || (id === undefined ? MEANT_AS_ID.test(args[i + 1] ?? "-") : !MESSAGE_ID.test(id))) {
+        fail(`--replace takes the id of one message you sent, like m4f2a91, or none for the last one that still waits. See yours with: vibeforge inbox sent\n\n${USAGE}`, 2);
+      }
+      flags.replace = id ?? "";
       continue;
     }
     if (allowOptions) {
@@ -157,11 +195,18 @@ function parse(command, args) {
   return { flags, words };
 }
 
+/** How many messages wait for this CLI, by the window's answer. */
+let unread = 0;
+// Every command ends in process.exit, refused or not, so what is said under all of them is said here.
+process.on("exit", () => {
+  if (unread) process.stderr.write(`${unread === 1 ? "1 message waits for you. Read it" : `${unread} messages wait for you. Read them`} now with: vibeforge inbox\n`);
+});
+
 /**
  * One request to the window, and its answer.
  * @template {TalkRequest} R
  * @param {R} request
- * @returns {Promise<TalkAnswers[R["op"]]>}
+ * @returns {Promise<TalkAnswer<R["op"]>>}
  */
 function ask(request) {
   const socket = process.env.VIBEFORGE_SOCKET;
@@ -181,7 +226,10 @@ function ask(request) {
     });
     client.on("end", () => {
       try {
-        resolve(JSON.parse(text));
+        /** @type {TalkAnswer<R["op"]>} */
+        const answer = JSON.parse(text);
+        unread = answer.unread ?? 0;
+        resolve(answer);
       } catch {
         reject(new Error("VibeForge sent an answer that isn't JSON."));
       }
@@ -235,6 +283,20 @@ try {
     if (agents.length) process.stdout.write(`Agents (vibeforge task <name>):\n${agents.join("\n")}\n`);
     process.exit(0);
   }
+  if (command === "inbox") {
+    const [what, id = "", ...message] = words;
+    // Checked at once, as --re is: with the id left out, the new text is taken for it.
+    if ((what === "edit" || what === "withdraw") && !MESSAGE_ID.test(id)) fail(`inbox ${what} takes the id of one message you sent, like m4f2a91. See yours with: vibeforge inbox sent\n\n${USAGE}`, 2);
+    const action = !words.length ? "read" : what === "edit" || (what === "sent" && words.length === 1) || (what === "withdraw" && words.length === 2) ? what : null;
+    if (!action) fail(`inbox takes sent, edit <id> "<new text>" or withdraw <id>, or nothing to read what waits for you\n\n${USAGE}`, 2);
+    let text = message.join(" ");
+    if (action === "edit" && (text === "-" || (!text && !process.stdin.isTTY))) text = await readStdin();
+    if (action === "edit" && !text.trim()) fail(`inbox edit needs the new text\n\n${USAGE}`, 2);
+    const answer = await ask({ op: "inbox", ...auth, action, id: id || undefined, text: text || undefined });
+    if (!answer.ok) fail(answer.error ?? "VibeForge refused that.");
+    await print(`${answer.text}\n`);
+    process.exit(0);
+  }
   if (command === "apply") {
     if (!words[0]) fail(`apply needs a task id\n\n${USAGE}`, 2);
     const answer = await ask({ op: "apply", ...auth, task: words[0] });
@@ -265,20 +327,23 @@ try {
     const answer = await ask({ op: "task", ...auth, agent: target, text, title: flags.title, start: flags.start, wait: flags.wait, timeoutMs });
     if (!answer.ok) fail(answer.error ?? "VibeForge refused that.");
     process.stdout.write(`${answer.started ? "Started" : "Made"} task "${answer.title}" (${answer.taskId}).${answer.note ? ` ${answer.note}` : ""}\n`);
-    if (answer.reply) process.stdout.write(`\n${answer.reply}\n`);
+    if (answer.reply) await print(`\n${answer.reply}\n`);
     process.exit(flags.wait && answer.started && !answer.reply ? 3 : 0);
   }
-  const answer = await ask({ op: "tell", ...auth, to: target, text, kind: flags.kind, re: flags.re, wait: flags.wait, timeoutMs });
+  const answer = await ask({ op: "tell", ...auth, to: target, text, kind: flags.kind, re: flags.re, replace: flags.replace, wait: flags.wait, timeoutMs });
   if (!answer.ok) fail(answer.error ?? "VibeForge refused that.");
+  if (flags.replace !== undefined && !answer.id) {
+    process.stderr.write("vibeforge: the VibeForge that runs is older than this command and doesn't know --replace, so your earlier message goes in too. It knows it once it is restarted.\n");
+  }
   if (answer.reply) {
-    process.stdout.write(`${answer.reply}\n`);
-    if (answer.fromScreen) process.stdout.write(`\n(Read from ${answer.to}'s screen.)\n`);
-    if (answer.endOfTurn) process.stdout.write("\n(The last message of the turn that read your question.)\n");
-    if (answer.note) process.stdout.write(`\n(${answer.note})\n`);
+    await print(`${answer.reply}\n`);
+    if (answer.fromScreen) await print(`\n(Read from ${answer.to}'s screen.)\n`);
+    if (answer.endOfTurn) await print("\n(The last message of the turn that read your question.)\n");
+    if (answer.note) await print(`\n(${answer.note})\n`);
     process.exit(0);
   }
   // A window that runs an older version than this command gives no id.
-  const id = answer.id ? ` (${answer.id})` : "";
+  const id = `${answer.id ? ` (${answer.id})` : ""}${answer.instead ? `, in place of ${answer.instead}` : ""}`;
   const said = {
     sent: `Sent to ${answer.to}${id}.`,
     queued: `Waiting for ${answer.to}${id}.`,

@@ -244,12 +244,17 @@ describe("messages between CLIs", () => {
     expect(told).toEqual([["p1", { state: "blocked" }]]);
   });
 
-  it("keep what they are and the question they answer", async () => {
+  it("keep what they are and the question they answer, and say what else waits", async () => {
     const { answerTalk } = await import("../../electron/ipc.js");
     const tell = vi.fn(async () => ({ ok: true }));
-    const ctx = { service: { ptyTokens: new Map([["p1", "token"]]), tell } } as never;
-    await answerTalk(ctx, { op: "tell", pty: "p1", ptyToken: "token", to: "codex", text: "4737.", kind: "answer", re: "m4f2a91" } as never, new AbortController().signal);
+    let waiting = 0;
+    const ctx = { service: { ptyTokens: new Map([["p1", "token"]]), tell, unreadMessages: () => waiting } } as never;
+    const answer = () => answerTalk(ctx, { op: "tell", pty: "p1", ptyToken: "token", to: "codex", text: "4737.", kind: "answer", re: "m4f2a91" } as never, new AbortController().signal);
+    await expect(answer()).resolves.toEqual({ ok: true });
     expect(tell).toHaveBeenCalledWith(expect.objectContaining({ fromPty: "p1", kind: "answer", re: "m4f2a91" }));
+    // Whatever a CLI asked for, it hears of messages that wait for it.
+    waiting = 2;
+    await expect(answer()).resolves.toEqual({ ok: true, unread: 2 });
   });
 });
 

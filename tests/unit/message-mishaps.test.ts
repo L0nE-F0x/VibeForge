@@ -339,10 +339,12 @@ describe.each(KINDS)("%s: a prompt over a pasted message", (kind) => {
     await pass(2 * SECOND);
     cli.cli.step();
     await pass(SECOND);
-    expect(got(cli, "The tests pass now.")).toEqual([]);
+    // The news comes along with the question.
+    expect(got(cli, "The tests pass now.")).toEqual(["mid-turn"]);
     const { text } = cli.cli.received.find((item) => item.text.includes("Which port"))!;
-    expect(text).toContain(`Send it now with: vibeforge tell ${asker.handle} --re ${idIn(text)}`);
-    await svc.tell({ fromPty: cli.pty, to: asker.handle, text: "4737.", re: idIn(text) });
+    const id = text.match(/Question (m\w{6})/)![1];
+    expect(text).toContain(`Answer it with its own id now, then carry on with what you were doing:\nvibeforge tell ${asker.handle} --re ${id} "your answer"`);
+    await svc.tell({ fromPty: cli.pty, to: asker.handle, text: "4737.", re: id });
     await pass(SECOND);
     expect(asked()).toMatchObject({ reply: "4737." });
     await finish();
@@ -457,8 +459,9 @@ describe("one that VibeForge wrote to before", () => {
     };
     const pastes = afterPaste(() => undefined);
     const first = settled(tell("Which port do we use?"));
+    await pass(6 * SECOND);
     const second = settled(tell("And which host?"));
-    await pass(15 * SECOND);
+    await pass(9 * SECOND);
     expect([first(), second()]).toMatchObject([undefined, { delivered: "queued" }]);
     expect(pastes()).toBe(1);
     await pass(10 * SECOND);
@@ -504,7 +507,7 @@ describe("the message limit", () => {
       re = idOf(result);
       await ends();
     }
-    expect(results.slice(0, 4)).toEqual(["sent", "sent", "sent", "draft"]);
+    expect(results.slice(0, 4)).toEqual(["sent", "sent", "sent", "queued"]);
   });
 });
 
@@ -753,9 +756,9 @@ describe("a question", () => {
 });
 
 describe("a question that a person has to send", () => {
-  /** The person sends what stands in the prompt, and it is answered in the terminal, not with a command. */
-  const send = async (w: Awaited<ReturnType<typeof world>>) => {
-    w.type(w.cli.pty, "\r");
+  /** The person presses Send, and it is answered in the terminal, not with a command. */
+  const send = async (w: Awaited<ReturnType<typeof world>>, id: string) => {
+    w.svc.sendMessageNow(id);
     await w.pass(4 * SECOND);
     await w.finish();
     await w.pass(6 * SECOND);
@@ -769,8 +772,9 @@ describe("a question that a person has to send", () => {
     await w.finish();
     const asked = settled(w.tell("Which port do we use?"));
     await w.pass(6 * SECOND);
-    expect(asked()).toMatchObject({ delivered: "draft", note: expect.stringContaining("If they send it, its answer comes to you as a message.") });
-    await send(w);
+    expect(asked()).toMatchObject({ delivered: "queued", note: expect.stringContaining("this one waits until a person lets you go on. Its answer comes to you as a message.") });
+    expect(got(w.cli, "Which port")).toEqual([]);
+    await send(w, idOf(asked()));
     expect(last(w.asker)).toMatch(/You asked: "Which port do we use\?"\n[\s\S]*The port is 4737\./);
   });
 
@@ -781,10 +785,11 @@ describe("a question that a person has to send", () => {
     w.svc.saveSettings({ agentTalk: { ...w.svc.getSettings().agentTalk, on: true, handOff: "ask" } });
     const asked = settled(w.between(w.asker, far, "Which port do we use?", { wait: true, timeoutMs: HOUR }));
     await w.pass(6 * SECOND);
-    expect(asked()).toMatchObject({ delivered: "draft" });
-    // No command waits any more by the time they send it, so it isn't told that one does.
-    expect(far.cli.screen().rows.join("\n")).not.toContain("is waiting for your answer");
-    await send({ ...w, cli: far, finish: () => w.finish(far) });
+    expect(asked()).toMatchObject({ delivered: "queued", timedOut: true, reply: null });
+    await send({ ...w, cli: far, finish: () => w.finish(far) }, idOf(asked()));
+    // No command waited any more by the time they sent it, so it isn't told that one does.
+    expect(far.cli.received).toHaveLength(1);
+    expect(far.cli.received[0].text).not.toContain("is waiting for your answer");
     expect(last(w.asker)).toMatch(/You asked: "Which port do we use\?"\n[\s\S]*The port is 4737\./);
   });
 
@@ -798,7 +803,7 @@ describe("a question that a person has to send", () => {
     afterPaste(() => type(cli.pty, " "));
     cli.cli.show(null);
     await pass(20 * SECOND);
-    expect(last(asker)).toMatch(/^\[Message m\w{6} from VibeForge about your message m\w{6}\]\nYou asked: "Which port do we use\?"\n[\s\S]*waits there for them to send/);
+    expect(last(asker)).toMatch(/^\[Notice m\w{6} from VibeForge about your message m\w{6}\]\nIt began: "Which port do we use\?"\n[\s\S]*waits there for them to send/);
   });
 });
 

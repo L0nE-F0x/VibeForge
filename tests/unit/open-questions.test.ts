@@ -181,7 +181,7 @@ describe("an open question", () => {
     ctx.exit(b.ptyId);
     await pass(1000);
     await pass(4000);
-    expect(to(a.ptyId)).toEqual([expect.stringMatching(/^\[Message m\w{6} from VibeForge about your message m\w{6}\]\nYou asked: "Which port do we use\?"\nPasty closed before it answered\.$/)]);
+    expect(to(a.ptyId)).toEqual([expect.stringMatching(/^\[Notice m\w{6} from VibeForge about your message m\w{6}\]\nIt began: "Which port do we use\?"\nPasty closed before it answered\.$/)]);
     ctx.svc.close();
   });
 
@@ -222,7 +222,9 @@ describe("an open question", () => {
     expect(ctx.sent.at(-1)).toEqual({ ptyId: a.ptyId, text: expect.stringContaining("4737") });
     // Anything else past it still waits for a person.
     await pass(4000);
-    expect(await tell(a, "pasty", "Thanks.")).toMatchObject({ delivered: "draft" });
+    expect(await tell(a, "pasty", "Thanks.")).toMatchObject({ delivered: "queued", note: expect.stringContaining("until a person lets you go on") });
+    // Nor does naming that question once more get another one past it.
+    expect(await tell(b, "argy", "One more thing.", { re: asked.ok ? asked.id : "" })).toMatchObject({ delivered: "queued", note: expect.stringContaining("until a person lets you go on") });
     ctx.svc.close();
   });
 
@@ -241,12 +243,8 @@ describe("an open question", () => {
 describe("typing into a terminal", () => {
   it("doesn't take a pasted line break, or one typed with Shift, for Enter", async () => {
     const { ctx, pass, tell, a, b } = await clis();
-    ctx.svc.saveSettings({ agentTalk: { ...ctx.svc.getSettings().agentTalk, on: true, maxMessages: 1 } });
-    await tell(a, "pasty", "one");
-    await pass(4000);
-    await tell(a, "pasty", "two");
-    expect(ctx.sent.at(-1)).toMatchObject({ ptyId: b.ptyId, enter: false });
-    // The draft is still there after both of these, so nothing is pasted onto it.
+    ctx.host.screen = async () => "pasty> first\n  second";
+    // What was pasted is still there after both of these, so nothing is pasted onto it.
     for (const typed of ["\x1b[200~first\rsecond\x1b[201~", "\x1b\r"]) {
       ctx.svc.onHumanInput(b.ptyId, typed);
       await pass(MINUTE);
@@ -254,7 +252,7 @@ describe("typing into a terminal", () => {
     }
     ctx.svc.onHumanInput(b.ptyId, "\r");
     await pass(4000);
-    expect(ctx.sent.at(-1)).toEqual({ ptyId: b.ptyId, text: expect.stringContaining("\nthree\n") });
+    expect(ctx.sent).toEqual([{ ptyId: b.ptyId, text: expect.stringMatching(/\nthree\n[\s\S]*\nthree\n?$/) }]);
     ctx.svc.close();
   });
 });

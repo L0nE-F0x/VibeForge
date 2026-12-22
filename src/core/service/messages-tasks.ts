@@ -1,3 +1,4 @@
+import { nameOnly } from "../../shared/inbox.js";
 import { cleanText, DEFAULT_WAIT_MS, sameName, taskReportText } from "../agent-talk.js";
 import { isCodingCli } from "../checkout.js";
 import { cwdAllowed } from "../places.js";
@@ -496,9 +497,10 @@ export class HandedTasks {
       awaits,
       changesError,
     });
-    // Counted like any message between the two: past the limit it waits in the prompt for a person
+    // Counted like any message between the two: past the limit it waits for a person
     // (checked as it goes in, see Delivery.needsPerson).
-    this.delivery.queue({ kind: "report", fromPty: taskPty, toPty: asker, fromLabel: agentLabel, fromHandle: from?.handle ?? null, text, counts: true, waiter: null, dropped: () => undefined });
+    const back = this.roster.partyAt(asker);
+    if (back) this.delivery.queue({ kind: "report", from: from ? this.roster.party(from) : nameOnly(agentLabel), to: back, text, made: true, counts: true, waiter: null, dropped: () => undefined });
     this.core.emit("live");
     this.pump();
     return waiting ? "person" : awaits.length ? "answer" : null;

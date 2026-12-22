@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { messageIds, SENDER_KINDS, type SenderKind } from "../shared/messages.js";
+import { messageId, messageIds, SENDER_KINDS, type SenderKind } from "../shared/messages.js";
 
 // The control socket: how `vibeforge --voice start` reaches the running window in a few
 // milliseconds, instead of starting a second Electron only to be handed off, and how
@@ -68,14 +68,19 @@ export function parseControl(line: string): VoiceAction | null {
   return action && VOICE_ACTIONS.includes(action) ? action : null;
 }
 
+/** What `vibeforge inbox` does: read what waits, list what this CLI sent, change or take back one of those. */
+export const INBOX_ACTIONS = ["read", "sent", "edit", "withdraw"] as const;
+
 /**
- * A request from `vibeforge tell|who|task|apply|remember|viby` (scripts/talk.mjs): one JSON line.
- * A tell's `kind` is what its sender says the message is for, `re` the id of the message it answers.
+ * A request from `vibeforge tell|who|inbox|task|apply|remember|viby` (scripts/talk.mjs): one JSON line.
+ * A tell's `kind` is what its sender says the message is for, `re` the id of the message it answers,
+ * and `replace` the id of the one it goes instead of (empty: the last one that still waits).
  */
 export type TalkRequest =
   | { op: "who"; pty: string | null; ptyToken?: string }
   | { op: "viby"; pty: string; ptyToken: string; kind: "status" | "ask"; text: string; timeoutMs?: number }
-  | { op: "tell"; pty: string | null; ptyToken?: string; to: string; text: string; kind?: SenderKind; re?: string; wait: boolean; timeoutMs?: number }
+  | { op: "tell"; pty: string | null; ptyToken?: string; to: string; text: string; kind?: SenderKind; re?: string; replace?: string; wait: boolean; timeoutMs?: number }
+  | { op: "inbox"; pty: string | null; ptyToken?: string; action: (typeof INBOX_ACTIONS)[number]; id?: string; text?: string }
   | { op: "task"; pty: string | null; ptyToken?: string; agent: string; text: string; title?: string; start: boolean; wait: boolean; timeoutMs?: number }
   | { op: "apply"; pty: string | null; ptyToken?: string; task: string }
   | { op: "remember"; pty: string | null; ptyToken?: string; text: string };
@@ -105,6 +110,8 @@ export interface TalkAnswers {
         id: string;
         /** "unconfirmed": it was typed in, and nothing shows that it arrived. It isn't typed again. */
         delivered: "sent" | "draft" | "queued" | "unconfirmed";
+        /** The message it goes instead of. */
+        instead?: string;
         reply?: string | null;
         fromScreen?: boolean;
         /** The CLI didn't answer the question itself: this is the last message of the turn that read it. */
@@ -113,10 +120,18 @@ export interface TalkAnswers {
         note?: string;
       }
     | TalkRefusal;
+  /** `text` is all there is to print. */
+  inbox: { ok: true; text: string } | TalkRefusal;
   task: { ok: true; taskId: string; title: string; started: boolean; reply?: string | null; note?: string } | TalkRefusal;
   apply: { ok: true; files: string[]; conflicts: string[]; note: string } | TalkRefusal;
   remember: { ok: true; agent: string; note: string; flagged: boolean; waiting: number; already?: "waiting" | "memory" } | TalkRefusal;
 }
+
+/**
+ * An answer as it comes over the socket. `unread` is how many messages the CLI that asked could
+ * read now with `vibeforge inbox`; left out when there are none.
+ */
+export type TalkAnswer<Op extends TalkRequest["op"] = TalkRequest["op"]> = TalkAnswers[Op] & { unread?: number };
 
 /** The largest request line: a long message is still one line of JSON. */
 export const TALK_REQUEST_MAX = 512 * 1024;
@@ -151,16 +166,26 @@ export function parseTalkRequest(line: string): TalkRequest | null {
     const note = text(raw.text, TALK_REQUEST_MAX);
     return note !== null ? { op: "remember", ...auth, text: note } : null;
   }
+  if (raw.op === "inbox") {
+    const action = INBOX_ACTIONS.find((known) => known === raw.action);
+    const id = messageId(text(raw.id, 100));
+    const words = text(raw.text, TALK_REQUEST_MAX);
+    if (action === "read" || action === "sent") return { op: "inbox", ...auth, action };
+    if (action === "withdraw" && id) return { op: "inbox", ...auth, action, id };
+    if (action === "edit" && id && words) return { op: "inbox", ...auth, action, id, text: words };
+    return null;
+  }
   const body = text(raw.text, TALK_REQUEST_MAX);
   if (!body) return null;
   if (raw.op === "tell") {
     const to = text(raw.to, 200);
     const kind = SENDER_KINDS.find((known) => known === raw.kind);
     const re = messageIds(text(raw.re, 400))?.join(",");
+    const replace = raw.replace === "" ? "" : (messageId(text(raw.replace, 100)) ?? undefined);
     // The command has told whoever typed a wrong one. Leaving it out here instead would pass the
     // message on as something its sender didn't mean.
-    if (!to || (raw.kind !== undefined && !kind) || (raw.re !== undefined && !re)) return null;
-    return { op: "tell", ...auth, to, text: body, kind, re, wait: raw.wait === true, timeoutMs: duration(raw.timeoutMs) };
+    if (!to || (raw.kind !== undefined && !kind) || (raw.re !== undefined && !re) || (raw.replace !== undefined && replace === undefined)) return null;
+    return { op: "tell", ...auth, to, text: body, kind, re, replace, wait: raw.wait === true, timeoutMs: duration(raw.timeoutMs) };
   }
   if (raw.op === "task") {
     const agent = text(raw.agent, 200);

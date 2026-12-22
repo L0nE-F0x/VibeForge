@@ -1156,29 +1156,37 @@
 }
 
 /* Talking with another CLI: who, how far along, and Stop, next to the pane's name. */
-.pane-head .pane-talk {
+.pane-talk {
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  flex: none;
+  /* A full header takes its room from the recording chip first, then from here, down to the start
+     of the text: Stop and the pane's own buttons stay. */
+  flex: 0 0.3 auto;
+  min-width: 90px;
 }
 
-/* Short as it is ("Beta · 1/8"); several names stop at a width and trail off. */
-.pane-head .pane-talk .chip {
-  max-width: 220px;
+/* Mostly short ("Beta · 1/8"); several names stop at a width and trail off. */
+.pane-talk .chip {
+  flex: 0 1 auto;
+  max-width: 280px;
   overflow: hidden;
 }
 
-.pane-head .pane-talk-stop {
+.pane-talk .chip svg {
   flex: none;
 }
 
-.pane-head .pane-talk.is-held .chip {
+.pane-talk-stop {
+  flex: none;
+}
+
+.pane-talk.is-held .chip {
   color: var(--accent-2);
   border-color: color-mix(in srgb, var(--accent-2) 45%, transparent);
 }
 
-.pane-head .pane-talk-stop {
+.pane-talk-stop {
   display: inline-grid;
   place-items: center;
   width: 20px;
@@ -1186,8 +1194,55 @@
   color: var(--fg-3);
 }
 
-.pane-head .pane-talk-stop:hover {
+.pane-talk-stop:hover {
   color: var(--red);
+}
+
+/* While messages wait, the chip is a button that lists them. */
+.pane-talk button.chip {
+  cursor: pointer;
+}
+
+/* One of them: from whom and for whom, how old, what it says, what it waits for, and what you can do. */
+.pane-message {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 9px;
+  border-top: 1px solid var(--line);
+  color: var(--fg-2);
+  font-size: var(--fs-sm);
+}
+
+.pane-message-head {
+  display: flex;
+  gap: 10px;
+  color: var(--fg);
+}
+
+.pane-message-head .faint {
+  flex: none;
+  font-size: var(--fs-xs);
+}
+
+/* All of one you decide about, set off as a quote from what VibeForge says below it. A long one
+   scrolls by itself, so its buttons stay in reach. */
+.pane-message-text {
+  max-height: 30vh;
+  padding-left: 8px;
+  border-left: 2px solid var(--line-2);
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.pane-message-rest {
+  overflow-wrap: anywhere;
+}
+
+.pane-message .hstack {
+  gap: 6px;
+  margin-top: 3px;
 }
 
 /* Tasks this CLI handed out that wait for you: amber, like anything else waiting on you. */
@@ -1200,18 +1255,21 @@
   background: color-mix(in srgb, var(--accent-2) 10%, transparent);
 }
 
-.pane-head .pane-start:hover {
+.pane-head .pane-start:hover,
+.pane-talk button.chip:hover {
   color: var(--accent);
   border-color: var(--hover-line);
   background: var(--hover-fill);
 }
 
-.pane-head .pane-start:focus-visible {
+.pane-head .pane-start:focus-visible,
+.pane-talk button.chip:focus-visible {
   outline: none;
   border-color: var(--focus-line);
 }
 
-.pane-head .pane-start.is-open {
+.pane-head .pane-start.is-open,
+.pane-talk button.chip.is-open {
   color: var(--fg);
   border-color: var(--sel-line);
   background: var(--sel-fill);

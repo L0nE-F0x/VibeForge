@@ -301,7 +301,7 @@ describe("main-process App Lock, IPC gating, and push-event filtering", () => {
     expect(((await h.dispatch("security.lockState")) as LockState).locked).toBe(true);
 
     // Sensitive calls are refused before handler execution.
-    for (const blocked of ["settings.get", "settings.save", "app.info", "app.toggleDevTools", "app.clipboard", "app.logTail", "workspaces.list", "runs.list", "pty.write", "dock.show", "security.status", "security.auditList"]) {
+    for (const blocked of ["settings.get", "settings.save", "app.info", "app.toggleDevTools", "app.clipboard", "app.logTail", "workspaces.list", "runs.list", "pty.write", "talk.sendNow", "talk.withdraw", "dock.show", "security.status", "security.auditList"]) {
       await expect(h.dispatch(blocked)).rejects.toThrow(SECURITY_ERRORS.locked);
     }
 
@@ -311,6 +311,7 @@ describe("main-process App Lock, IPC gating, and push-event filtering", () => {
     expect(((await h.dispatch("security.lockState")) as LockState).locked).toBe(false);
     // Now normal IPCs succeed again.
     expect(await h.dispatch("settings.get")).toBeTruthy();
+    for (const method of ["talk.sendNow", "talk.withdraw"]) await expect(h.dispatch(method, "gone")).rejects.toThrow("That message doesn't wait any more.");
   });
 
   it("filters MainContext push events and holds notices while locked", () => {

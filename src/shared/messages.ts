@@ -4,9 +4,10 @@
 
 /**
  * What a message is for. A question and a blocker want an answer, an answer closes one of those,
- * an update is news. A report is what a handed-out task did, a review is Review with…'s own.
+ * an update is news. A report is what a handed-out task did, a review is Review with…'s own, and a
+ * notice is VibeForge telling a sender that it can't count on a message.
  */
-export const MESSAGE_KINDS = ["question", "answer", "blocker", "update", "report", "review"] as const;
+export const MESSAGE_KINDS = ["question", "answer", "blocker", "update", "report", "review", "notice"] as const;
 export type MessageKind = (typeof MESSAGE_KINDS)[number];
 
 /** The kinds a CLI may give its own message (`vibeforge tell --ask`, `--blocker`, `--update`). */
@@ -16,9 +17,9 @@ export type SenderKind = (typeof SENDER_KINDS)[number];
 /** When a message goes in: at the CLI's next step, so also in the middle of a turn, or once it is free. */
 export type MessageTiming = "next" | "free";
 
-/** Someone may be held up by a question, an answer or a blocker, so those go in at the next step. News waits. */
+/** Someone may be held up by a question, a blocker, an answer or the word that none will come, so those go in at the next step. News waits. */
 export function timingOf(kind: MessageKind): MessageTiming {
-  return kind === "question" || kind === "answer" || kind === "blocker" ? "next" : "free";
+  return kind === "question" || kind === "answer" || kind === "blocker" || kind === "notice" ? "next" : "free";
 }
 
 /** Whether a message of this kind stays open until it is answered. */

@@ -8,7 +8,7 @@ import { expect, test } from "vitest";
 import { type App, launchApp } from "./driver/app.js";
 
 const LABELS = { claude: "Claude Code", codex: "Codex", agy: "Antigravity CLI" };
-type Session = { ptyId: string; engineId?: string | null; programEngineId?: string | null; working?: boolean; talk?: { queued: number } | null };
+type Session = { ptyId: string; engineId?: string | null; programEngineId?: string | null; working?: boolean; talk?: { waiting: unknown[] } | null };
 
 /** Adds a workspace and opens it in Code. */
 async function openWorkspace(app: App) {
@@ -43,7 +43,7 @@ async function start(app: App, name: keyof typeof LABELS, split?: string) {
     /** Until VibeForge sees it at work, or quiet again a few seconds after its turn. */
     working: (yes: boolean) => app.waitFor(async () => Boolean((await session())?.working) === yes, { what: `${label} to be ${yes ? "working" : "quiet"}`, timeoutMs: 15_000 }),
     /** How many messages to it and from it still wait. */
-    waiting: async () => (await session())?.talk?.queued ?? 0,
+    waiting: async () => (await session())?.talk?.waiting.length ?? 0,
   };
 }
 

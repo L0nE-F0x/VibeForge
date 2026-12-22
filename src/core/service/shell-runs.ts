@@ -97,6 +97,7 @@ export class ShellRecorder {
     };
     await Promise.all([captureStartGit(), captureStartSnapshot()]);
     this.core.dirtyAtStart.set(id, dirtyFiles(cwd).catch(() => null));
+    const continued = this.takeContinue(ptyId, row.id, session.paneId ?? null);
     this.core.store.saveRun({
       id,
       origin: "code",
@@ -122,7 +123,7 @@ export class ShellRecorder {
       error: null,
       changes: null,
       gitStart,
-      ...this.takeContinue(ptyId, row.id, session.paneId ?? null),
+      ...continued,
       ...(session.paneId ? { paneId: session.paneId } : {}),
     });
     try {
@@ -130,14 +131,21 @@ export class ShellRecorder {
     } catch {
       /* the shell ended meanwhile; its exit is handled below */
     }
+    // Only now: whatever waits for the run this one picks back up finds it by this one.
+    const pickedUp = () => {
+      if (!continued.continuedFrom) return;
+      this.core.shellContinues.delete(ptyId);
+      this.core.settleCutOff([continued.continuedFrom]);
+    };
     const latest = this.core.live.get(ptyId);
     if (!latest) {
       // The terminal closed while the run was being set up: record what there is.
       await this.core.finishRun(id, { exitCode: null, signal: null, status: "stopped" });
-      return;
+      return pickedUp();
     }
     this.core.ptyByRun.set(id, ptyId);
     this.core.live.set(ptyId, { ...latest, runId: id });
+    pickedUp();
     this.core.emit("runs", "live");
   }
 
@@ -147,13 +155,12 @@ export class ShellRecorder {
    */
   private takeContinue(ptyId: string, engineId: string, paneId: string | null): { continuedFrom: string | null; resumeArgs?: string[] } {
     const runId = this.core.shellContinues.get(ptyId);
-    this.core.shellContinues.delete(ptyId);
     const previous = runId ? this.core.store.getRun(runId) : null;
     if (!runId || previous?.engine !== engineId) {
+      this.core.dropContinue(ptyId);
       if (paneId) this.core.settleCutOffInPane(paneId);
       return { continuedFrom: null };
     }
-    this.core.settleCutOff([runId]);
     const exact = this.core.exactResume(previous);
     return { continuedFrom: runId, ...(exact ? { resumeArgs: exact } : {}) };
   }

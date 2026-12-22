@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { app, clipboard, dialog, ipcMain, shell } from "electron";
-import { TalkRateLimiter, type TalkRequest } from "../src/core/control.js";
+import { TalkRateLimiter, type TalkAnswer, type TalkRequest } from "../src/core/control.js";
 import { listDir } from "../src/core/files.js";
 import { whichBin } from "../src/core/engines.js";
 import { describeError } from "../src/core/log.js";
@@ -551,6 +551,8 @@ function handlers(ctx: MainContext, parts: IpcParts): Handlers {
     "talk.sendDraft": (fromPty, toPty, what, selection) => s().sendDraft({ fromPty: typeof fromPty === "string" ? fromPty : null, toPty, what, selection }),
     "talk.review": (authorPty, reviewerPty) => s().startReview(authorPty, reviewerPty),
     "talk.stop": (ptyId) => s().stopTalk(ptyId),
+    "talk.sendNow": (id) => s().sendMessageNow(String(id ?? "")),
+    "talk.withdraw": (id) => s().withdrawMessage(String(id ?? "")),
     "talk.startTasks": (ptyId, taskIds) => s().startHeldTasks(ptyId, taskIds),
     "pty.resize": (ptyId, cols, rows) => supervisor.resize(ptyId, cols, rows),
     "pty.snapshot": (ptyId) => supervisor.snapshot(ptyId),
@@ -730,7 +732,7 @@ export async function answerTalk(
   gone: AbortSignal,
   limiter: TalkRateLimiter = limiterFor(ctx),
   security?: Pick<SecurityController, "controlSocketPolicy" | "isRemotePaused" | "audit"> & Partial<Pick<SecurityController, "isLocked">>,
-): Promise<unknown> {
+): Promise<TalkAnswer> {
   if (!ctx.service) return { ok: false, error: "VibeForge is still starting." };
   if (security) {
     const policy = security.controlSocketPolicy();
@@ -765,14 +767,15 @@ export async function answerTalk(
     security?.audit({ category: "control-socket", action: request.op, outcome: "denied", summary: `Rate-limited control socket "${request.op}".` });
     return { ok: false, error: "Too many control requests; slow down and try again in a moment." };
   }
-  let answer: unknown;
+  let answer: TalkAnswer;
   if (request.op === "who") answer = { ok: true, ...ctx.service.whoIsHere(pty) };
   else if (request.op === "viby") {
     if (!pty) return { ok: false, error: "A live terminal is required." };
     answer = await ctx.service.orchestrator.crew.receive(pty, request.kind, request.text, request.timeoutMs, gone);
   } else if (request.op === "tell") {
-    answer = await ctx.service.tell({ fromPty: pty, to: request.to, text: request.text, kind: request.kind, re: request.re, wait: request.wait, timeoutMs: request.timeoutMs, gone });
-  } else if (request.op === "apply") answer = await ctx.service.applyHandedTask({ fromPty: pty, task: request.task });
+    answer = await ctx.service.tell({ fromPty: pty, to: request.to, text: request.text, kind: request.kind, re: request.re, replace: request.replace, wait: request.wait, timeoutMs: request.timeoutMs, gone });
+  } else if (request.op === "inbox") answer = ctx.service.inboxCommand({ fromPty: pty, action: request.action, id: request.id, text: request.text });
+  else if (request.op === "apply") answer = await ctx.service.applyHandedTask({ fromPty: pty, task: request.task });
   else if (request.op === "remember") answer = await ctx.service.rememberFromPty({ fromPty: pty, text: request.text });
   else answer = await ctx.service.handTask({ fromPty: pty, agent: request.agent, text: request.text, title: request.title, start: request.start, wait: request.wait, timeoutMs: request.timeoutMs, gone });
   const ok = !answer || typeof answer !== "object" || (answer as { ok?: unknown }).ok !== false;
@@ -782,5 +785,7 @@ export async function answerTalk(
     outcome: ok ? "ok" : "failed",
     summary: `Control socket "${request.op}" ${ok ? "succeeded" : "failed"}.`,
   });
-  return answer;
+  // What waits for the CLI that asked, which scripts/talk.mjs mentions under every command but the one that reads it.
+  const unread = pty && !(request.op === "inbox" && request.action === "read") ? ctx.service.unreadMessages(pty) : 0;
+  return unread > 0 ? { ...answer, unread } : answer;
 }

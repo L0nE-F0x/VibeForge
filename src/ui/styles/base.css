@@ -183,7 +183,8 @@ button:disabled {
   *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
+    /* Not even the shortest: a menu's change to visible would still wait as it opens, and what is hidden can't take focus. */
+    transition-duration: 0s !important;
     scroll-behavior: auto !important;
   }
 }

@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { backgroundWork, boxHolds, isCompacting, MID_TURN, pastedRows, readInputBox, timesShown, viewOpen, waitsForTurnEnd, wordsBefore, type InputBox } from "../../src/shared/input-box.js";
+import { backgroundWork, boxHolds, heldOnScreen, isCompacting, MID_TURN, pastedRows, readInputBox, timesShown, viewOpen, waitsForTurnEnd, wordsBefore, type InputBox } from "../../src/shared/input-box.js";
 import type { LaunchKind } from "../../src/shared/launch-options.js";
 import type { TerminalLook } from "../../src/shared/terminal-look.js";
 
@@ -397,6 +397,9 @@ describe("what else the screen says", () => {
     const rows = ["● Working on it.", "", "▸ [Message m4f2a91 from Tester, sent through VibeForge]...", "  ⎿  Sending to agent...", "▸ [Message m7c03de from Tester, sent through VibeForge]... (alt+m to send", "  immediately)", RULE, "> ", RULE, "esc to cancel"];
     const seen = look(rows, { row: 7, col: 2 });
     expect(["m4f2a91", "m7c03de", ""].map((id) => [timesShown("agy", seen, id), waitsForTurnEnd("agy", seen, id)])).toEqual([[1, false], [1, true], [0, false]]);
+    // Neither has been read yet. One that has been stands like any other prompt.
+    const later = look(["> [Message m4f2a91 from Tester, sent through VibeForge]", "● Working on it.", "", ...rows.slice(4)], { row: 7, col: 2 });
+    expect(["m4f2a91", "m7c03de", ""].map((id) => [heldOnScreen("agy", seen, id), heldOnScreen("agy", later, id)])).toEqual([[true, false], [true, true], [false, false]]);
     // In a narrow terminal the end of the row is cut off, and with it what tells the two apart.
     const narrow = look(["● Working on it.", "", "▸ [Message m7c03de from Tester, sent th", RULE.slice(0, 40), "> ", RULE.slice(0, 40), "esc to cancel"], { row: 4, col: 2 });
     expect([timesShown("agy", narrow, "m7c03de"), waitsForTurnEnd("agy", narrow, "m7c03de")]).toEqual([1, null]);

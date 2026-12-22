@@ -323,7 +323,7 @@ export class WorkspaceDesk {
     this.core.shellContinues.set(ptyId, runId);
     // A CLI that never comes up doesn't hold the shell's next Continue forever.
     setTimeout(() => {
-      if (this.core.shellContinues.get(ptyId) === runId) this.core.shellContinues.delete(ptyId);
+      if (this.core.shellContinues.get(ptyId) === runId) this.core.dropContinue(ptyId);
     }, REOPEN_MS).unref?.();
     await this.core.options.host.send(ptyId, command, true);
   }

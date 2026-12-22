@@ -240,7 +240,7 @@ button.rail-logo:focus-visible {
   position: fixed;
   z-index: 70;
   min-width: 260px;
-  max-width: 420px;
+  max-width: min(420px, calc(100vw - 16px));
   max-height: 60vh;
   overflow: auto;
   padding: 6px;

@@ -1,5 +1,5 @@
 import { Check, CheckCircle2, ExternalLink, FileDiff, FileText, FolderPlus, GitBranch, Hourglass, KanbanSquare, MessageCircleQuestion, MoreHorizontal, Pencil, Play, Square, TerminalSquare, Trash2, Undo2, X } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type { LiveSession, RunView, TaskView } from "../../../shared/api.js";
 import { setPtyInView, setTaskInView } from "../../attention.js";
 import { call, useQuery, useSettings } from "../../api.js";
@@ -9,6 +9,7 @@ import { writerNames } from "../../components/Occupancy.js";
 import { Composer, RunReplay } from "../../components/Session.js";
 import { useNarrowStage } from "../../components/SidePanel.js";
 import { SwarmChip, SwarmStage } from "../../components/Swarm.js";
+import { WaitingChip } from "../../components/TalkMenu.js";
 import { estimateTermSize, LiveTerminal, type TerminalHandle } from "../../components/Terminal.js";
 import { Avatar, Button, cx, MenuButton, Notice, Skeleton, Tabs } from "../../components/ui.js";
 import { coreText } from "../../core-text.js";
@@ -57,6 +58,7 @@ export function TaskPage({ task, session, agentsById }: { task: TaskView; sessio
   const fontSize = useSettings().data?.terminalFontSize ?? 13;
   const page = useRef<HTMLDivElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
+  const terminal = useRef<TerminalHandle>(null);
   // The card that was clicked went with the board: the keyboard and a screen reader go on from here,
   // unless the task's terminal or something else has taken the keys.
   useEffect(() => {
@@ -172,6 +174,7 @@ export function TaskPage({ task, session, agentsById }: { task: TaskView; sessio
         </div>
         {form.dirty && <SaveState dirty saving={actions.saving} />}
         {livePty && <SwarmChip ptyId={livePty} />}
+        {livePty && <WaitingChip ptyId={livePty} focusBack={() => (terminal.current ?? heading.current)?.focus()} />}
         <HeadActions task={task} form={form} live={Boolean(livePty)} canApply={canApply} nothingToApply={Boolean(changes.data && changes.data.files?.length === 0)} pick={pick} actions={actions} narrow={narrow} />
         <MenuButton
           size="sm"
@@ -208,7 +211,7 @@ export function TaskPage({ task, session, agentsById }: { task: TaskView; sessio
       {tab === "overview" && (
         <Overview task={task} form={form} mood={mood} name={name} session={session} run={run} runs={runs.data ?? []} files={files} filesError={changes.error} filesNote={filesNote} actions={actions} onTab={show} />
       )}
-      {tab === "session" && run && (livePty ? <LiveSessionTab key={livePty} ptyId={livePty} label={shownTitle(task.title)} agentId={task.agentId} /> : <div className="session task-screen"><RunReplay runId={run.id} /></div>)}
+      {tab === "session" && run && (livePty ? <LiveSessionTab key={livePty} terminal={terminal} ptyId={livePty} label={shownTitle(task.title)} agentId={task.agentId} /> : <div className="session task-screen"><RunReplay runId={run.id} /></div>)}
       {tab === "changes" && run && (
         <ChangesTab task={task} run={run} patch={changes.data?.patch} error={changes.error} pick={owned && !livePty ? pick : null} live={Boolean(livePty)} workspace={workspace?.name ?? ""} ptyId={livePty} />
       )}
@@ -382,9 +385,8 @@ function Notes({ task, form, live, mood, tab, actions, onSession }: { task: Task
 }
 
 /** The task's CLI, the whole height of the page: typed into, dictated into, with its sub-agents around it. */
-function LiveSessionTab({ ptyId, label, agentId }: { ptyId: string; label: string; agentId: string | null }) {
+function LiveSessionTab({ terminal, ptyId, label, agentId }: { terminal: RefObject<TerminalHandle | null>; ptyId: string; label: string; agentId: string | null }) {
   const root = useRef<HTMLDivElement>(null);
-  const terminal = useRef<TerminalHandle>(null);
   const voice = useDictationTarget(() => ({
     label,
     element: () => root.current,

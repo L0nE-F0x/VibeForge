@@ -114,7 +114,9 @@ describe.each(KINDS)("%s, in the middle of a very long turn", (kind) => {
       cli.cli.step();
     }
     await pass(SECOND);
+    // Both at once: they were sent at the same moment.
     for (const result of sent) expect(result()).toMatchObject({ ok: true, delivered: "sent" });
+    expect(cli.cli.received.at(-1)?.text).toMatch(/^\[2 messages sent through VibeForge, oldest first: m\w{6}, m\w{6}\]/);
     expect(got(cli, "59. An option")).toEqual(["mid-turn"]);
     expect(got(cli, "@src/app.ts")).toEqual(["mid-turn"]);
   });
@@ -418,8 +420,9 @@ describe("a key the CLI didn't take", () => {
       return presses === 1 ? true : press(...args);
     };
     const sent = settled(tell("Which port do we use?"));
+    await pass(5 * SECOND);
     const next = settled(tell("And which host?"));
-    await pass(30 * SECOND);
+    await pass(25 * SECOND);
     expect(presses).toBe(1);
     expect(sent()).toMatchObject({ delivered: "unconfirmed" });
     expect(next()).toMatchObject({ delivered: "queued" });

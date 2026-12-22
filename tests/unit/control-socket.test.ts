@@ -1,12 +1,14 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import net from "node:net";
 import { describe, expect, it, vi } from "vitest";
 import { answers, listenControl } from "../../electron/control.js";
-import { controlSocketPath, fallbackSocketDir, parseTalkRequest, prepareSocketDir } from "../../src/core/control.js";
+import { controlSocketPath, fallbackSocketDir, parseTalkRequest, prepareSocketDir, TALK_REQUEST_MAX, TalkRateLimiter, type TalkRequest } from "../../src/core/control.js";
 import { SENDER_KINDS } from "../../src/shared/messages.js";
+import { SECURITY_ERRORS, type ControlSocketPolicy } from "../../src/shared/security.js";
+import { fakeClis, type CliKind } from "./fixtures/fake-clis.js";
 
 vi.mock("electron", () => ({
   app: { getVersion: () => "0.0.0" },
@@ -105,9 +107,219 @@ describe("a tell on the control socket", () => {
     expect(tell({ kind: "question", re: " #M4F2A91" })).toMatchObject({ kind: "question", re: "m4f2a91" });
   });
 
+  it("says which message it goes instead of: one by its id, or with an empty one the last that waits", () => {
+    expect(tell({ replace: "#M4F2A91" })).toMatchObject({ replace: "m4f2a91", text: "Which port?" });
+    expect(tell({ replace: "" })).toMatchObject({ replace: "", text: "Which port?" });
+    for (const replace of [" ", "4f2a91", "m4f2a91 m0c11d2", `${" ".repeat(100)}m4f2a91`, null, true, ["m4f2a91"]]) expect(tell({ replace }), JSON.stringify(replace)).toBeNull();
+  });
+
   it("is refused with a kind that isn't a sender's to give, or an id that isn't one", () => {
     for (const kind of ["answer", "report", "review", "ask", "Question", "", null, 1, ["question"]]) expect(tell({ kind }), JSON.stringify(kind)).toBeNull();
     for (const re of ["", "4f2a91", "m4f2a9", "m4f2a91 m0c11d2", `${" ".repeat(500)}m4f2a91`, null, 4, ["m4f2a91"]]) expect(tell({ re }), JSON.stringify(re)).toBeNull();
+  });
+});
+
+describe("an inbox request on the control socket", () => {
+  const inbox = (more: object) => parseTalkRequest(JSON.stringify({ op: "inbox", pty: "p1", ptyToken: "token", ...more }));
+  const base = { op: "inbox", pty: "p1", ptyToken: "token" };
+
+  it("reads what waits or lists what was sent, and changes or takes back one message by its id", () => {
+    expect(inbox({ action: "read" })).toEqual({ ...base, action: "read" });
+    expect(inbox({ action: "sent" })).toEqual({ ...base, action: "sent" });
+    expect(inbox({ action: "withdraw", id: " #M4F2A91" })).toEqual({ ...base, action: "withdraw", id: "m4f2a91" });
+    expect(inbox({ action: "edit", id: "m4f2a91", text: "The tests pass." })).toEqual({ ...base, action: "edit", id: "m4f2a91", text: "The tests pass." });
+  });
+
+  it("is refused with any other action, without the id of one message, or an edit without words", () => {
+    const wrong = [
+      {},
+      { action: "" },
+      { action: "delete", id: "m4f2a91" },
+      { action: ["read"] },
+      { action: "withdraw" },
+      { action: "withdraw", id: "4f2a91" },
+      { action: "withdraw", id: ["m4f2a91"] },
+      { action: "edit", text: "The tests pass." },
+      { action: "edit", id: "m4f2a91" },
+      { action: "edit", id: "m4f2a91", text: "" },
+      { action: "edit", id: "m4f2a91", text: ["The tests pass."] },
+      { action: "edit", id: "m4f2a91", text: "x".repeat(TALK_REQUEST_MAX + 1) },
+    ];
+    for (const more of wrong) expect(inbox(more), JSON.stringify(more).slice(0, 80)).toBeNull();
+  });
+});
+
+describe("the window's answer to a request", () => {
+  const auth = { pty: "p1", ptyToken: "token" };
+  const gone = new AbortController().signal;
+  /** One of each, as its command sends it. */
+  const REQUESTS: { [Op in TalkRequest["op"]]: Extract<TalkRequest, { op: Op }> } = {
+    who: { op: "who", ...auth },
+    viby: { op: "viby", ...auth, kind: "status", text: "Tests passed." },
+    tell: { op: "tell", ...auth, to: "codex", text: "Which port?", wait: false },
+    inbox: { op: "inbox", ...auth, action: "sent" },
+    task: { op: "task", ...auth, agent: "builder", text: "Write the tests.", start: true, wait: false },
+    apply: { op: "apply", ...auth, task: "task-1" },
+    remember: { op: "remember", ...auth, text: "Tests use vitest." },
+  };
+
+  /** A window whose service answers `answer` to everything, and has `waiting` messages for the CLI in p1. */
+  async function open({ answer = { ok: true } as object, waiting = 0 } = {}) {
+    const { answerTalk } = await import("../../electron/ipc.js");
+    const answered = () => vi.fn((_input: object) => answer);
+    const service = {
+      ptyTokens: new Map([[auth.pty, auth.ptyToken]]),
+      whoIsHere: vi.fn(() => ({ you: "claude", clis: [], agents: [], ...answer })),
+      orchestrator: { crew: { receive: answered() } },
+      tell: answered(),
+      inboxCommand: answered(),
+      handTask: answered(),
+      applyHandedTask: answered(),
+      rememberFromPty: answered(),
+      unreadMessages: vi.fn((pty: string) => (pty === auth.pty ? waiting : 0)),
+    };
+    const locks = { policy: "full" as ControlSocketPolicy, paused: false };
+    const audit = vi.fn();
+    const security = { controlSocketPolicy: () => locks.policy, isRemotePaused: () => locks.paused, audit };
+    const limiter = new TalkRateLimiter({ now: () => 0 });
+    return { service, locks, audit, limiter, ask: (request: TalkRequest) => answerTalk({ service } as never, request, gone, limiter, security) };
+  }
+
+  it("comes from the CLI's own inbox for vibeforge inbox, and hands no task out", async () => {
+    const { ask, service, audit } = await open({ answer: { ok: true, text: "No new messages." } });
+    expect(await ask({ op: "inbox", ...auth, action: "read" })).toEqual({ ok: true, text: "No new messages." });
+    await ask({ op: "inbox", ...auth, action: "sent" });
+    await ask({ op: "inbox", ...auth, action: "edit", id: "m4f2a91", text: "The tests pass." });
+    await ask({ op: "inbox", ...auth, action: "withdraw", id: "m4f2a91" });
+    expect(service.inboxCommand.mock.calls.map(([input]) => input)).toEqual([
+      { fromPty: "p1", action: "read" },
+      { fromPty: "p1", action: "sent" },
+      { fromPty: "p1", action: "edit", id: "m4f2a91", text: "The tests pass." },
+      { fromPty: "p1", action: "withdraw", id: "m4f2a91" },
+    ]);
+    expect(service.handTask).not.toHaveBeenCalled();
+    expect(audit.mock.calls.map(([event]) => event)).toEqual(Array.from({ length: 4 }, () => expect.objectContaining({ category: "control-socket", action: "inbox", outcome: "ok" })));
+  });
+
+  it("passes on which message a tell goes instead of", async () => {
+    const { ask, service } = await open();
+    for (const replace of [undefined, "", "m4f2a91"]) await ask({ ...REQUESTS.tell, replace });
+    expect(service.tell.mock.calls.map(([input]) => input)).toMatchObject([{ replace: undefined }, { replace: "" }, { replace: "m4f2a91" }]);
+  });
+
+  it.each(Object.values(REQUESTS))("says how many messages wait for the CLI that asked, done or refused: $op", async (request) => {
+    expect(await (await open({ waiting: 2 })).ask(request)).toMatchObject({ ok: true, unread: 2 });
+    expect(await (await open({ waiting: 1, answer: { ok: false, error: "No." } })).ask(request)).toMatchObject({ ok: false, error: "No.", unread: 1 });
+    expect(await (await open()).ask(request)).not.toHaveProperty("unread");
+  });
+
+  it("doesn't count them for the command that has just read them, or for a terminal outside VibeForge", async () => {
+    const { ask, service } = await open({ waiting: 2 });
+    expect(await ask({ op: "inbox", ...auth, action: "read" })).toEqual({ ok: true });
+    expect(await ask({ op: "who", pty: null })).not.toHaveProperty("unread");
+    expect(service.unreadMessages).not.toHaveBeenCalled();
+  });
+
+  it("refuses vibeforge inbox like the rest: control off or voice only, locked, a wrong token, or too often", async () => {
+    const { ask, service, locks, audit, limiter } = await open({ waiting: 2 });
+    const refused = async (request: TalkRequest) => {
+      const answer = await ask(request);
+      expect(audit).toHaveBeenLastCalledWith(expect.objectContaining({ category: "control-socket", action: "inbox", outcome: "denied" }));
+      return answer;
+    };
+    for (const action of ["read", "sent"] as const) {
+      const request: TalkRequest = { op: "inbox", ...auth, action };
+      locks.policy = "off";
+      expect(await refused(request)).toEqual({ ok: false, error: SECURITY_ERRORS.controlOff });
+      locks.policy = "voice-only";
+      expect(await refused(request)).toEqual({ ok: false, error: SECURITY_ERRORS.controlVoiceOnly });
+      locks.policy = "full";
+      locks.paused = true;
+      expect(await refused(request)).toEqual({ ok: false, error: SECURITY_ERRORS.remotePaused });
+      locks.paused = false;
+      expect(await refused({ ...request, ptyToken: "nekot" })).toEqual({ ok: false, error: expect.stringContaining("token isn't valid") });
+      expect(await refused({ ...request, ptyToken: undefined })).toEqual({ ok: false, error: expect.stringContaining("token isn't valid") });
+    }
+    while (limiter.take(auth.pty));
+    expect(await refused({ op: "inbox", ...auth, action: "read" })).toEqual({ ok: false, error: expect.stringContaining("Too many control requests") });
+    expect(service.inboxCommand).not.toHaveBeenCalled();
+  });
+});
+
+describe("vibeforge inbox in a CLI's terminal", () => {
+  it("is offered under its other commands while messages wait, reads them in the middle of the turn, and they aren't typed in after that", async () => {
+    const { answerTalk } = await import("../../electron/ipc.js");
+    const w = fakeClis();
+    const { svc } = w.ctx;
+    const start = async (kind: CliKind, steps: number) => {
+      const { pty, cli } = await w.start(kind, { steps });
+      svc.ptyTokens.set(pty, `token-${kind}`);
+      await w.pass(6000);
+      return { pty, cli };
+    };
+    const [claude, codex] = [await start("claude", 3), await start("codex", 12)];
+    w.type(codex.pty, "Build the whole shop.\r");
+    await w.pass(3000);
+    expect(codex.cli.state.working).toBe(true);
+
+    const socket = path.join(tempDir(), "c.sock");
+    const ctx = { service: svc } as never;
+    let policy: ControlSocketPolicy = "full";
+    const stop = listenControl(socket, { warn: () => undefined } as never, () => undefined, (request, gone) => answerTalk(ctx, request, gone), { policy: () => policy });
+    await vi.waitFor(async () => expect(await answers(socket)).toBe(true), { timeout: 10_000 });
+    /** `vibeforge …`, typed by the CLI in `pty`. */
+    const run = ({ pty }: { pty: string }, ...args: string[]) =>
+      new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve) => {
+        const child = spawn("/bin/bash", [path.join(import.meta.dirname, "..", "..", "scripts", "vibeforge"), ...args], {
+          env: { PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`, HOME: path.dirname(socket), VIBEFORGE_SOCKET: socket, VIBEFORGE_PTY: pty, VIBEFORGE_PTY_TOKEN: svc.ptyTokens.get(pty) },
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+        let stdout = "";
+        let stderr = "";
+        child.stdout.on("data", (chunk) => (stdout += chunk));
+        child.stderr.on("data", (chunk) => (stderr += chunk));
+        child.on("close", (code) => resolve({ code, stdout, stderr }));
+      });
+    try {
+      // News for a CLI that works waits for the end of its turn.
+      const first = await run(claude, "tell", "codex", "The orders table has a new column, paid_at.");
+      expect(first).toMatchObject({ code: 0, stderr: "", stdout: expect.stringMatching(/^Waiting for codex \(m[0-9a-f]{6}\)\. /) });
+      expect(await run(codex, "who")).toMatchObject({ code: 0, stdout: expect.stringContaining("You are codex."), stderr: "1 message waits for you. Read it now with: vibeforge inbox\n" });
+      // Its sender has second thoughts, twice.
+      const second = await run(claude, "tell", "codex", "--replace", "The orders table has two new columns.");
+      const id = /m[0-9a-f]{6}/.exec(second.stdout)![0];
+      expect(await run(claude, "inbox", "edit", id, "The orders table has three new columns.")).toEqual({ code: 0, stdout: `${id} now says that. It still waits for Codex.\n`, stderr: "" });
+      expect((await run(claude, "inbox", "sent")).stdout).toMatch(new RegExp(`${id}  message to Codex, just now: waiting.*"The orders table has three new columns\\."\n.*replaced by ${id}\\.`));
+      await run(claude, "tell", "codex", "The build takes 4 minutes.");
+      expect(await run(codex, "tell", "nobody", "Hello.")).toMatchObject({ code: 1, stderr: expect.stringMatching(/^vibeforge: No CLI called "nobody".*\n2 messages wait for you\. Read them now with: vibeforge inbox\n$/) });
+
+      // The answer it waits for is what it prints, not one more that waits.
+      const asked = run(codex, "tell", "claude", "--wait", "Which port?");
+      await vi.waitFor(
+        async () => {
+          await w.pass(1000);
+          expect(claude.cli.received).toHaveLength(1);
+        },
+        { timeout: 10_000 },
+      );
+      await run(claude, "tell", "codex", "--re", /m[0-9a-f]{6}/.exec(claude.cli.received[0].text)![0], "4737.");
+      expect(await asked).toEqual({ code: 0, stdout: "4737.\n", stderr: "2 messages wait for you. Read them now with: vibeforge inbox\n" });
+
+      // Voice only: nothing is read, and nothing is lost.
+      policy = "voice-only";
+      expect(await run(codex, "inbox")).toEqual({ code: 1, stdout: "", stderr: `vibeforge: ${SECURITY_ERRORS.controlVoiceOnly}\n` });
+      policy = "full";
+      const read = await run(codex, "inbox");
+      expect(read).toMatchObject({ code: 0, stderr: "" });
+      expect(read.stdout).toMatch(/^2 new messages, oldest first:\n.*three new columns.*4 minutes/s);
+      expect(await run(codex, "who")).toMatchObject({ code: 0, stderr: "" });
+      expect((await run(codex, "inbox")).stdout).toBe("No new messages.\n");
+    } finally {
+      stop();
+    }
+    while (codex.cli.state.working) codex.cli.step();
+    await w.pass(10_000);
+    expect(codex.cli.received.map(({ text }) => text)).toEqual(["Build the whole shop."]);
   });
 });
 
@@ -255,6 +467,7 @@ describe("listening on the control socket", () => {
         live,
         ptyTokens,
         whoIsHere: () => ({ you: null, clis: [], agents: [] }),
+        unreadMessages: () => 0,
         tell: vi.fn(async () => ({ ok: true })),
         handTask: vi.fn(async () => ({ ok: true })),
         applyHandedTask: vi.fn(async () => ({ ok: true })),

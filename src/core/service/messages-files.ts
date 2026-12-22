@@ -31,14 +31,18 @@ export class SavedFiles {
 
   /**
    * Tidy every folder now and then from now on, not only when another file is saved: a folder
-   * nothing has been saved to in days kept its files for good. Returns the stop.
+   * nothing has been saved to in days kept its files for good. `hourly` is done with it, not now.
+   * Returns the stop.
    */
-  tidyNowAndHourly(): () => void {
+  tidyNowAndHourly(hourly: () => void = () => undefined): () => void {
     const tidyAll = () => {
       for (const folder of FOLDERS) this.tidy(path.join(this.core.options.dataRoot, folder));
     };
     tidyAll();
-    const timer = setInterval(tidyAll, TIDY_EVERY_MS);
+    const timer = setInterval(() => {
+      tidyAll();
+      hourly();
+    }, TIDY_EVERY_MS);
     timer.unref?.();
     return () => clearInterval(timer);
   }

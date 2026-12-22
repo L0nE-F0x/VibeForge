@@ -154,6 +154,18 @@ describe("the turn that took a message", () => {
     expect(lastReplyIn("codex", CODEX, "", "the third code word is KIWI")).toBe(DONE);
   });
 
+  it("finds the answer of the turn that was under way at a moment, whatever came after it", () => {
+    const answers = (seconds: number) => [CLAUDE, CODEX, AGY].map((log, index) => lastReplyIn((["claude", "codex", "agy"] as const)[index], log, "", "", 2, at(seconds)));
+    expect(answers(30)).toEqual([DONE, DONE, DONE]);
+    // By then Antigravity was stopped, and later Codex too: another turn's answer isn't taken instead.
+    expect(answers(100)).toEqual(["STARTED", "STARTED", null]);
+    expect(answers(200)).toEqual(["STARTED", null, null]);
+    expect(lastReplyIn("codex", CODEX, "", "", 2, at(-60))).toBeNull();
+    // Logs that say less than where a turn begins and ends.
+    const old = (seconds: number) => lastReplyIn("codex", OLDEST, "", "", 2, at(seconds));
+    expect([0, 3, 5, 9].map(old)).toEqual([null, "It is fixed.", null, "FOUR"]);
+  });
+
   it("still reads Codex sessions begun before 0.178, also when they are resumed in the new version", () => {
     const over = codexEvent(5, "task_complete", { last_agent_message: null });
     const old = [

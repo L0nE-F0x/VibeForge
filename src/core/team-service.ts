@@ -16,7 +16,7 @@ import { ShellRecorder } from "./service/shell-runs.js";
 import { SessionTracker } from "./service/session-tracker.js";
 import { SwarmWatch } from "./service/swarms.js";
 import { FolderTurns, type SavedTurn } from "./service/turns.js";
-import { MessageDesk, type TaskResult, type TellInput, type TellResult, type WhoResult } from "./service/messages.js";
+import { MessageDesk, type InboxCommand, type TaskResult, type TellInput, type TellResult, type WhoResult } from "./service/messages.js";
 import { OrchestratorDesk } from "./service/orchestrator.js";
 import { RambleDesk } from "./service/rambles.js";
 import os from "node:os";
@@ -113,6 +113,8 @@ export class TeamService extends ServiceCore {
   override prepareShutdown(reason: CutOff = "quit"): void {
     // The CLIs are about to end, which frees their folders: nothing waiting should start now.
     this.turns.hold();
+    // Nor did they close by themselves: what waits for them waits on for the next start.
+    this.messages.freeze();
     this.sessions.stop();
     this.swarmWatch.stop();
     // The Local AI server VibeForge started ends with it (it holds the GPU's memory).
@@ -768,6 +770,34 @@ export class TeamService extends ServiceCore {
 
   stopTalk(ptyId: string): void {
     this.messages.stop(ptyId);
+  }
+
+  /** `vibeforge inbox`: a CLI reads what waits for it, sees what became of its own messages, changes or takes back one that waits. */
+  inboxCommand(input: InboxCommand) {
+    return this.messages.inboxCommand(input);
+  }
+
+  /** How many messages wait for this CLI that it can read with `vibeforge inbox`. */
+  unreadMessages(ptyId: string): number {
+    return this.messages.unread(ptyId);
+  }
+
+  /** Runs a close cut off were picked back up, or let go: messages for the ones let go have nowhere to go. */
+  override settleCutOff(runIds: readonly string[]): void {
+    super.settleCutOff(runIds);
+    // One that is being reopened in a shell is on its way back: its new run only begins once its CLI is up.
+    const coming = new Set(this.shellContinues.values());
+    this.messages.letGo(runIds.filter((id) => !coming.has(id)));
+  }
+
+  /** A person lets a waiting message go in now. */
+  sendMessageNow(id: string): void {
+    this.messages.sendNow(id);
+  }
+
+  /** A person takes a waiting message back. */
+  withdrawMessage(id: string): void {
+    this.messages.withdraw(id);
   }
 
   /** A person typed into a terminal (not a message from another CLI). */

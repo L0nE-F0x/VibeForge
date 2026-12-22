@@ -3,7 +3,7 @@ import { ageWords, asksSomething, messageId, MESSAGE_KINDS, timingOf, wantsAnswe
 
 describe("the kinds of messages", () => {
   it("go in at the next step when someone is held up by them, and once the CLI is free when they're news", () => {
-    expect(MESSAGE_KINDS.filter((kind) => timingOf(kind) === "next")).toEqual(["question", "answer", "blocker"]);
+    expect(MESSAGE_KINDS.filter((kind) => timingOf(kind) === "next")).toEqual(["question", "answer", "blocker", "notice"]);
     expect(MESSAGE_KINDS.filter(wantsAnswer)).toEqual(["question", "blocker"]);
   });
 

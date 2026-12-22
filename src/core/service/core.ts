@@ -1083,6 +1083,7 @@ export class ServiceCore {
     const session = this.live.get(ptyId);
     this.live.delete(ptyId);
     this.ptyTokens.delete(ptyId);
+    this.dropContinue(ptyId);
     this.shellArgv.delete(ptyId);
     this.hostWorking.delete(ptyId);
     try {
@@ -1460,6 +1461,13 @@ export class ServiceCore {
     if (!note || !runIds.some((id) => note.runIds.includes(id))) return;
     this.noteCutOff(settleCutOff(note, runIds) ?? note);
     this.emit("runs");
+  }
+
+  /** The CLI that was to pick a cut-off run back up in this shell never came up. */
+  dropContinue(ptyId: string): void {
+    const runId = this.shellContinues.get(ptyId);
+    this.shellContinues.delete(ptyId);
+    if (runId && !this.closed) this.settleCutOff([runId]);
   }
 
   /** The pane's cut-off run is let go: something else started there. */

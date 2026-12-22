@@ -43,6 +43,15 @@ describe("the answer of the session that was asked", () => {
     expect(await lastReply({ kind: "claude", home, cwd, since, of: { words } })).toBe("Fixed, with a test.");
   });
 
+  it("is the one of the turn that was under way at a moment, when that is given", async () => {
+    const home = tempHome();
+    const since = Date.now() - 60_000;
+    log(home, cwd, "task", [prompt(since + 100, words, cwd), answer(since + 200, "Found it."), prompt(since + 300, "Add a test", cwd), answer(since + 400, "Fixed, with a test.")], since + 400);
+    expect(await lastReply({ kind: "claude", home, cwd, since, of: { words, at: since + 150 } })).toBe("Found it.");
+    expect(await lastReply({ kind: "claude", home, cwd, since, of: { words, at: since + 350 } })).toBe("Fixed, with a test.");
+    expect(await lastReply({ kind: "claude", home, cwd, since, of: { words, at: since + 50 } })).toBeNull();
+  });
+
   it("is nothing when no session was asked, or the one that was hasn't answered", async () => {
     const home = tempHome();
     const since = Date.now() - 60_000;

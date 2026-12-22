@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { nameOnly } from "../../shared/inbox.js";
 import { cleanText, reviewReplyText, reviewRequestText, SETTLE_MS } from "../agent-talk.js";
 import { isCodingCli } from "../checkout.js";
 import type { TalkState } from "../types.js";
@@ -116,10 +117,10 @@ export class Reviews {
       review.phase = "author";
     }
     const patch = await changesOf(this.core, review.authorPty);
-    const list = this.roster.list();
-    const authorLabel = list.find((item) => item.ptyId === review.authorPty)?.label ?? "The other CLI";
-    const reviewerLabel = list.find((item) => item.ptyId === review.reviewerPty)?.label ?? "The reviewer";
-    if (!this.reviews.has(key)) return;
+    const from = this.roster.partyAt(review.authorPty);
+    const to = this.roster.partyAt(review.reviewerPty);
+    // Stopped, or one of the two closed while the changes were read: the next pass ends it.
+    if (!this.reviews.has(key) || !from || !to) return;
     if (!patch.trim() || patch === review.lastPatch) {
       // Nothing yet: asked before the author has changed anything, so wait for its next turn. A
       // turn that ends with nothing changed ends the review.
@@ -135,11 +136,9 @@ export class Reviews {
     this.delivery.queue({
       kind: "review",
       whole: true,
-      fromPty: null,
-      toPty: review.reviewerPty,
-      fromLabel: authorLabel,
-      fromHandle: null,
-      text: reviewRequestText({ authorLabel, cwd: author.programCwd || author.cwd, patchPath: file, files: patchFiles(patch), round: review.round, rounds: review.rounds }),
+      from: nameOnly(from.label),
+      to,
+      text: reviewRequestText({ authorLabel: from.label, cwd: author.programCwd || author.cwd, patchPath: file, files: patchFiles(patch), round: review.round, rounds: review.rounds }),
       counts: false,
       waiter: {
         words: "[Review request from VibeForge",
@@ -155,14 +154,14 @@ export class Reviews {
           review.phase = "fixing";
           review.round += 1;
           review.since = this.core.now().getTime();
+          const back = this.roster.partyAt(review.authorPty);
+          if (!back) return void this.reviews.delete(key);
           this.delivery.queue({
             kind: "review",
             whole: true,
-            fromPty: null,
-            toPty: review.authorPty,
-            fromLabel: reviewerLabel,
-            fromHandle: null,
-            text: reviewReplyText({ reviewerLabel, reply, savedAt: this.files.saveIfLong("reviews", reply) }),
+            from: nameOnly(to.label),
+            to: back,
+            text: reviewReplyText({ reviewerLabel: to.label, reply, savedAt: this.files.saveIfLong("reviews", reply) }),
             counts: false,
             waiter: null,
             went: () => {

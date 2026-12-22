@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { LiveSession } from "../../src/shared/api.js";
+import type { Hold, MessageView } from "../../src/shared/inbox.js";
 import {
   attentionMarks,
   clearPlace,
@@ -14,8 +15,9 @@ import {
   type AttentionMark,
   type Looking,
 } from "../../src/ui/attention.js";
+import { translate, translateCount, type Translator } from "../../src/ui/i18n/index.js";
 import { noteRoute, routeForMark } from "../../src/ui/state.js";
-import { markWho, whatToTell } from "../../src/ui/watch.js";
+import { markName, markNews, markWho, whatToTell } from "../../src/ui/watch.js";
 
 const session = (ptyId: string, workspaceId: string, patch: Partial<LiveSession> = {}): LiveSession => ({
   ptyId,
@@ -34,6 +36,12 @@ const session = (ptyId: string, workspaceId: string, patch: Partial<LiveSession>
 });
 
 const claude = { program: "Claude Code", programEngineId: "claude" };
+/** A message from terminal "b" to terminal "a" that waits. */
+const message = (id: string, hold: Hold | null, patch: Partial<MessageView> = {}): MessageView => ({
+  id, kind: "question", state: "waiting", hold, from: "Beta", to: "Alpha", fromPty: "b", toPty: "a", person: false, at: 0, began: "Which port?", ...patch,
+});
+/** Both ends of a message list it. */
+const talking = (...waiting: MessageView[]): Pick<LiveSession, "talk"> => ({ talk: { with: [], messages: 0, max: 8, waiting, held: true, review: null, reportsTo: null, toStart: [] } });
 const look = (ptys: string[] = [], workspaceId: string | null = null, chatId: string | null = null, taskId: string | null = null): Looking => ({ ptys: new Set(ptys), chatId, workspaceId, taskId });
 let now = 0;
 const track = (live: LiveSession[], looking: Looking | null) => {
@@ -283,6 +291,110 @@ describe("attention", () => {
     expect(routeForMark({ ...base, origin: null, workspaceId: "ws" }, true)).toEqual({ view: "code", workspaceId: "ws", ptyId: "p" });
     expect(routeForMark({ ...base, origin: "code", workspaceId: "ws" }, false)).toEqual({ view: "code", workspaceId: "ws", ptyId: undefined });
     expect(routeForMark({ ...base, origin: "routine", routineId: "daily", workspaceId: null }, true)).toEqual({ view: "runs", runId: "r1" });
+  });
+});
+
+describe("a message that waits for you", () => {
+  const alpha = (working: boolean, ...waiting: MessageView[]) => session("a", "ws", { ...claude, working, ...talking(...waiting) });
+  const beta = (...waiting: MessageView[]) => session("b", "other", { ...claude, working: true, ...talking(...waiting) });
+
+  it("marks the terminal it is for, once, also while the CLI there works, until it leaves the line", () => {
+    track([alpha(true), beta()], null);
+    // Held back by its CLI, or only just sent: nothing for you to do.
+    expect(track([alpha(true, message("m1", "busy"), message("m2", null)), beta(message("m1", "busy"), message("m2", null))], null)).toEqual([]);
+    const held = [message("m1", "limit"), message("m2", "busy")];
+    const [mark, ...more] = track([alpha(true, ...held), beta(...held)], null);
+    expect(mark).toMatchObject({ ptyId: "a", attention: "waiting", messages: ["m1"], label: "Claude Code" });
+    expect(more).toEqual([]);
+    // Its CLI going on working answers nothing, and the same message isn't news twice.
+    expect(track([alpha(true, ...held), beta(...held)], null)).toEqual([]);
+    expect(marks("code")).toEqual(["a:waiting"]);
+    // Sent, or taken back: nothing waits for you there any more.
+    expect(track([alpha(true, held[1]), beta(held[1])], null)).toEqual([]);
+    expect(marks("code")).toEqual([]);
+  });
+
+  it("marks it for your own words from before a restart too, once its CLI is continued", () => {
+    const mine = message("m1", "restart", { from: null, fromPty: null, person: true });
+    const [mark, ...more] = track([alpha(false, mine)], null);
+    expect(mark).toMatchObject({ ptyId: "a", attention: "waiting", messages: ["m1"], label: "Claude Code" });
+    expect(more).toEqual([]);
+    track([alpha(false)], null);
+    expect(attentionMarks().size).toBe(0);
+  });
+
+  it("is news again with the next message, and keeps the mark until the last one has gone", () => {
+    const [one, two] = [message("m1", "introduce"), message("m2", "introduce")];
+    track([alpha(true, one)], null);
+    const [mark] = track([alpha(true, one, two)], null);
+    expect(mark).toMatchObject({ ptyId: "a", messages: ["m1", "m2"] });
+    expect(track([alpha(true, two)], null)).toEqual([]);
+    expect(attentionMarks().get("a")).toMatchObject({ messages: ["m2"], since: mark.since });
+    track([alpha(true)], null);
+    expect(attentionMarks().size).toBe(0);
+  });
+
+  it("stays quiet in a muted workspace and in a terminal in view, and looking there clears the mark", () => {
+    const [one, two, three] = [message("m1", "limit"), message("m2", "limit"), message("m3", "limit")];
+    const muted = new Set(["ws"]);
+    expect(trackLive([alpha(true, one)], null, 1000, muted)).toEqual([]);
+    // Unmuted later: what waited there before isn't news.
+    expect(trackLive([alpha(true, one)], null, 2000)).toEqual([]);
+    expect(trackLive([alpha(true, one, two)], look(["a"], "ws"), 3000)).toEqual([]);
+    expect(attentionMarks().size).toBe(0);
+    expect(names(trackLive([alpha(true, one, two, three)], null, 4000))).toEqual(["a:waiting"]);
+    // Only the new one: the others were looked at.
+    expect(attentionMarks().get("a")?.messages).toEqual(["m3"]);
+    trackLive([alpha(true, one, two, three)], look(["a"], "ws"), 5000);
+    expect(attentionMarks().size).toBe(0);
+    expect(trackLive([alpha(true, one, two, three)], null, 6000)).toEqual([]);
+  });
+
+  it("leaves the CLI's own mark to the CLI", () => {
+    const held = message("m1", "limit");
+    track([alpha(true)], null);
+    // It went quiet, and then a message for it began to wait: two things to hear about.
+    expect(track([alpha(false)], null).map((mark) => mark.messages)).toEqual([undefined]);
+    expect(track([alpha(false, held)], null).map((mark) => mark.messages)).toEqual([["m1"]]);
+    expect(attentionMarks().get("a")?.messages).toEqual(["m1"]);
+    // The message has gone; the CLI still waits, as before.
+    expect(track([alpha(false)], null)).toEqual([]);
+    expect(attentionMarks().get("a")).toMatchObject({ attention: "waiting" });
+    expect(attentionMarks().get("a")?.messages).toBeUndefined();
+    // Busy again clears the CLI's own mark, not the message's.
+    track([alpha(false, held)], null);
+    track([alpha(true, held)], null);
+    expect(attentionMarks().get("a")?.messages).toEqual(["m1"]);
+    track([alpha(true)], null);
+    expect(attentionMarks().size).toBe(0);
+  });
+
+  it("goes with its terminal, and with the rail button's Clear", () => {
+    const held = message("m1", "introduce");
+    track([alpha(true, held)], null);
+    clearPlace("code");
+    expect(track([alpha(true, held)], null)).toEqual([]);
+    expect(attentionMarks().size).toBe(0);
+    track([alpha(true, held, message("m2", "introduce"))], null);
+    // Its CLI ended while you were away: that is what is left to say.
+    expect(names(track([], null))).toEqual(["a:done"]);
+    expect(attentionMarks().get("a")?.messages).toBeUndefined();
+  });
+
+  it("is told as a message, not as the CLI waiting", () => {
+    const t = Object.assign((key: Parameters<Translator>[0], vars?: Parameters<Translator>[1]) => translate("en", key, vars), {
+      language: "en" as const,
+      count: (base: Parameters<Translator["count"]>[0], n: number, vars?: Parameters<Translator["count"]>[2]) => translateCount("en", base, n, vars),
+    }) as Translator;
+    const mark = (patch: Partial<AttentionMark>): AttentionMark => ({
+      ptyId: "a", attention: "waiting", origin: "code", label: "Alpha", workspaceId: "ws", chatId: null, agentId: null, taskId: null, routineId: null, runId: null, since: 0, ...patch,
+    });
+    expect(markNews(t, mark({ messages: ["m1"] }), {})).toBe("A message for Alpha waits for you");
+    expect(markNews(t, mark({ messages: ["m1", "m2"] }), {})).toBe("2 messages for Alpha wait for you");
+    expect(markNews(t, mark({}), {})).toBe("Alpha is waiting for you");
+    expect(markNews(t, mark({ attention: "done" }), {})).toBe("Alpha has finished");
+    // Among others: "2 are waiting for you", then who and what.
+    expect([mark({}), mark({ messages: ["m1"] }), mark({ messages: ["m1", "m2"] })].map((item) => markName(t, item, {}))).toEqual(["Alpha", "Message for Alpha", "2 messages for Alpha"]);
   });
 });
 

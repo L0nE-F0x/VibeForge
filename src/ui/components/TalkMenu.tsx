@@ -1,11 +1,16 @@
-import { ArrowLeft, CircleStop, FileDiff, ListChecks, MessageSquareText, MessagesSquare, Play, ScanEye, Send, SquarePlus, TextSelect, Trash2 } from "lucide-react";
-import { useState } from "react";
+import { ArrowLeft, CircleStop, FileDiff, ListChecks, MessageSquareText, MessagesSquare, Play, ScanEye, Send, SquarePlus, TextSelect, Trash2, Undo2 } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from "react";
 import type { TalkState } from "../../shared/api.js";
-import { call } from "../api.js";
+import { waitsForPerson, type MessageView } from "../../shared/inbox.js";
+import { call, useLive } from "../api.js";
 import { useT } from "../i18n/index.js";
+import { guardStrayKeys } from "../overlays.js";
+import { PressGuard } from "../press-guard.js";
+import { useShownPath, useShownText } from "../privacy.js";
 import { deleteEach, useDeleted, useDeletedMany, useToast } from "../state.js";
+import { messageHold, messageRoute, talkText } from "../talk-text.js";
 import { tipProps } from "./Tooltip.js";
-import { Button, Menu, Popover, type MenuItem } from "./ui.js";
+import { Button, Menu, Popover, TimeAgo, type MenuItem } from "./ui.js";
 
 /** Another coding CLI a pane can send to: its terminal, its name, and where it is when that isn't here. */
 export interface TalkTarget {
@@ -143,17 +148,28 @@ export function TalkButton({
   );
 }
 
-/** While a CLI talks with others: with whom, how many messages, a review's step, and Stop; and tasks it handed out that wait for Start. */
-export function TalkChip({ ptyId, talk }: { ptyId: string; talk: TalkState }) {
-  const start = talk.toStart.length ? <StartChip ptyId={ptyId} tasks={talk.toStart} /> : null;
-  // Only tasks to start: nothing else to say about this terminal.
-  if (start && !talk.review && !talk.with.length && !talk.queued && !talk.reportsTo) return start;
+interface TalkChipProps {
+  ptyId: string;
+  /** Null while the CLI there isn't talking with any other. */
+  talk: TalkState | null;
+  /** The last waiting message has gone, and with it the button that had the keys: something else takes them. */
+  focusBack: () => void;
+}
+
+/** While a CLI talks with others: with whom, how many messages, a review's step, those that wait, and Stop; and tasks it handed out that wait for Start. */
+export function TalkChip({ ptyId, talk, focusBack }: TalkChipProps) {
   return (
     <>
-      {start}
-      <TalkStatus ptyId={ptyId} talk={talk} />
+      {talk && talk.toStart.length > 0 && <StartChip ptyId={ptyId} tasks={talk.toStart} />}
+      <TalkStatus ptyId={ptyId} talk={talk} focusBack={focusBack} />
     </>
   );
+}
+
+/** For a CLI outside Code (a chat, a task, a run), only while messages wait: a mark on it leads there, so you can send or withdraw them on the spot. */
+export function WaitingChip({ ptyId, focusBack }: Omit<TalkChipProps, "talk">) {
+  const talk = useLive().data?.find((session) => session.ptyId === ptyId)?.talk;
+  return <TalkStatus ptyId={ptyId} talk={talk?.waiting.length ? talk : null} focusBack={focusBack} />;
 }
 
 /**
@@ -211,39 +227,139 @@ function StartChip({ ptyId, tasks }: { ptyId: string; tasks: TalkState["toStart"
   );
 }
 
-function TalkStatus({ ptyId, talk }: { ptyId: string; talk: TalkState }) {
+/** What a terminal's messages are up to, and Stop. While some wait, a click lists them. */
+function TalkStatus({ ptyId, talk, focusBack }: TalkChipProps) {
   const t = useT();
-  const review = talk.review;
-  // A command that waits for this CLI's answer, after the person stepped in: nothing to count.
-  if (!review && !talk.with.length && !talk.reportsTo && !talk.queued) return null;
-  const round = review && review.rounds > 1 ? ` · ${t("talk.round", { round: review.round, rounds: review.rounds })}` : "";
-  const text = review
-    ? review.role === "reviewer"
-      ? t("talk.reviewing", { name: review.other })
-      : review.phase === "author"
-        ? t("talk.reviewNext", { name: review.other })
-        : review.phase === "reviewer"
-          ? t("talk.beingReviewed", { name: review.other })
-          : t("talk.fixing", { name: review.other })
-    : talk.held
-      ? t("talk.held", { names: talk.with.join(", "), max: talk.max })
-      : talk.with.length
-        ? t("talk.with", { names: talk.with.join(", "), count: talk.messages, max: talk.max })
-        : talk.reportsTo && !talk.queued
-          ? t("talk.reportsTo", { name: talk.reportsTo })
-          : t("talk.queued", { count: talk.queued });
+  const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+  const waiting = talk?.waiting.length ?? 0;
+  useEffect(() => {
+    if (!anchor || waiting) return;
+    setAnchor(null);
+    guardStrayKeys();
+    if (document.activeElement === document.body) focusBack();
+  }, [anchor, waiting, focusBack]);
+  const text = talk && talkText(t, talk);
+  if (!talk || !text) return null;
+  const says = (
+    <>
+      <MessagesSquare size={11} />
+      <span className="truncate">{text}</span>
+    </>
+  );
   return (
     <span className={`pane-talk${talk.held ? " is-held" : ""}`}>
-      <span className="chip accent" {...tipProps(t("talk.chipTip"))}>
-        <MessagesSquare size={11} />
-        <span className="truncate">
-          {text}
-          {round}
+      {waiting ? (
+        <button type="button" className={`chip accent${anchor ? " is-open" : ""}`} aria-expanded={Boolean(anchor)} onClick={(event) => setAnchor(anchor ? null : event.currentTarget)} {...tipProps(t("talk.waitingTip"))}>
+          {says}
+        </button>
+      ) : (
+        <span className="chip accent" {...tipProps(t("talk.chipTip"))}>
+          {says}
         </span>
-      </span>
-      <button type="button" className="pane-talk-stop" onClick={() => void call("talk.stop", ptyId)} {...tipProps(t("talk.stop"))} aria-label={t("talk.stop")}>
+      )}
+      {/* It drops what waits for good, so like Withdraw it is yours to press. */}
+      <button type="button" className="pane-talk-stop" data-viby-off-limits onClick={() => void call("talk.stop", ptyId)} {...tipProps(t("talk.stop"))} aria-label={t("talk.stop")}>
         <CircleStop size={13} />
       </button>
+      {anchor && waiting > 0 && (
+        <Popover anchor={anchor} onClose={() => setAnchor(null)}>
+          <div className="menu-head faint">{t("talk.waitingHead")}</div>
+          <WaitingMessages messages={talk.waiting} max={talk.max} />
+        </Popover>
+      )}
     </span>
+  );
+}
+
+/** The messages that wait to go to or from this terminal, oldest first: send one now, or take it back. */
+export function WaitingMessages({ messages, max }: { messages: readonly MessageView[]; max: number }) {
+  const t = useT();
+  const { fail } = useToast();
+  // Streamer Mode: what a CLI wrote is masked here as everywhere.
+  const shownText = useShownText();
+  const shownPath = useShownPath();
+  const [guard] = useState(() => new PressGuard());
+  const list = useRef<HTMLDivElement>(null);
+  const buttons = (does: string) => [...(list.current?.querySelectorAll<HTMLElement>(`[data-does="${does}"]`) ?? [])];
+  // What has the keys, a button or a text: what it does, and which of those it is.
+  const keys = useRef<{ does: string; at: number } | null>(null);
+  const noteKeys = () => {
+    const button = document.activeElement as HTMLElement | null;
+    const does = list.current?.contains(button) ? button?.dataset.does : undefined;
+    keys.current = does ? { does, at: buttons(does).indexOf(button!) } : null;
+  };
+  // A message that leaves takes its buttons along. The same button of the next one gets the keys,
+  // so that pressing Enter again never does the opposite.
+  useLayoutEffect(() => {
+    guard.look(list.current?.querySelectorAll("*") ?? []);
+    if (keys.current && document.activeElement === document.body) {
+      const { does, at } = keys.current;
+      const left = buttons(does);
+      (left[at] ?? left.at(-1) ?? list.current)?.focus();
+    }
+    noteKeys();
+  });
+  const press = (event: MouseEvent, act: () => Promise<void>, failed: string) => {
+    if (guard.takes(event)) act().catch((error: unknown) => fail(error, failed));
+  };
+  return (
+    <div ref={list} tabIndex={-1} onFocus={noteKeys} data-viby-off-limits>
+      {messages.map((message) => {
+        const route = messageRoute(t, message);
+        const began = shownText(message.began);
+        return (
+          <div key={message.id} className="pane-message" role="group" aria-label={route}>
+            <div className="pane-message-head">
+              <span className="grow">{route}</span>
+              <span className="faint">
+                <TimeAgo iso={new Date(message.at).toISOString()} />
+              </span>
+            </div>
+            {message.text === undefined ? (
+              <div className="truncate" {...tipProps(began)}>
+                {began}
+              </div>
+            ) : (
+              <WholeText text={shownText(message.text)} />
+            )}
+            {message.savedAt && <div className="menu-note pane-message-rest selectable">{t("talk.restIn", { file: shownPath(message.savedAt) })}</div>}
+            <div className="menu-note">{messageHold(t, message, max)}</div>
+            {message.state !== "typing" && (
+              <div className="hstack">
+                {/* One for a CLI that is still to be continued has nowhere to go yet, and one you sent already goes in as soon as it can. */}
+                {message.hold !== "away" && !message.now && (
+                  <Button size="sm" variant={waitsForPerson(message.hold) ? "primary" : "default"} icon={Send} data-does="send" onKeyDown={guard.onKeyDown} onMouseDown={guard.onMouseDown} onClick={(event) => press(event, () => call("talk.sendNow", message.id), t("talk.failed"))}>
+                    {t("common.send")}
+                  </Button>
+                )}
+                <Button size="sm" variant="ghost" icon={Undo2} data-does="withdraw" onKeyDown={guard.onKeyDown} onMouseDown={guard.onMouseDown} onClick={(event) => press(event, () => call("talk.withdraw", message.id), t("talk.withdrawFailed"))}>
+                  {t("talk.withdraw")}
+                </Button>
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+/** All that a message says, for one you decide about. A long one scrolls, and Tab stops at it then. */
+function WholeText({ text }: { text: string }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [scrolls, setScrolls] = useState(false);
+  useLayoutEffect(() => {
+    const node = ref.current;
+    if (!node) return;
+    const measure = () => setScrolls(node.scrollHeight > node.clientHeight);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [text]);
+  return (
+    <div ref={ref} className="pane-message-text selectable" tabIndex={scrolls ? 0 : -1} data-does="read">
+      {text}
+    </div>
   );
 }

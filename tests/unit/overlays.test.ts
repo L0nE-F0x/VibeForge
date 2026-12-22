@@ -1,11 +1,12 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { escapeTop, keyboardNavigating, markKeyboardNavigation, mayTakeFocus, overlayOpen, pushOverlay, topOverlay } from "../../src/ui/overlays.js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { escapeTop, guardStrayKeys, keyboardNavigating, markKeyboardNavigation, mayTakeFocus, overlayOpen, pushOverlay, takeStrayKey, topOverlay } from "../../src/ui/overlays.js";
 import { confirmSlot } from "../../src/ui/state.js";
 
 /** A keydown as the overlay stack sees it, recording what was done to it. */
-function keydown(key: string, init: { shiftKey?: boolean; defaultPrevented?: boolean; isComposing?: boolean; target?: { closest: (selector: string) => unknown } } = {}) {
+function keydown(key: string, init: { repeat?: boolean; shiftKey?: boolean; defaultPrevented?: boolean; isComposing?: boolean; target?: { closest: (selector: string) => unknown } } = {}) {
   const event = {
     key,
+    repeat: init.repeat ?? false,
     shiftKey: init.shiftKey ?? false,
     target: init.target ?? null,
     defaultPrevented: init.defaultPrevented ?? false,
@@ -150,6 +151,58 @@ describe("the overlay stack", () => {
     expect(closed).toEqual(["upper"]);
     lower();
     expect(overlayOpen()).toBe(true);
+  });
+});
+
+describe("a list that closes by itself", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    // Any other key ends it, for the next test too.
+    takeStrayKey(keydown("a"));
+    vi.useRealTimers();
+  });
+  /** Whether a key gets to the terminal that has focus now. */
+  const arrives = (key: string, repeat = false) => {
+    const event = keydown(key, { repeat });
+    const taken = takeStrayKey(event);
+    expect(event.defaultPrevented && event.stopped).toBe(taken);
+    return !taken;
+  };
+
+  it("keeps Enter and Escape from the terminal for a second, and no longer", () => {
+    expect(arrives("Enter")).toBe(true);
+    guardStrayKeys();
+    expect(arrives("Enter")).toBe(false);
+    vi.advanceTimersByTime(300);
+    expect(arrives("Escape")).toBe(false);
+    vi.advanceTimersByTime(699);
+    expect(arrives("Enter")).toBe(false);
+    vi.advanceTimersByTime(1);
+    expect(arrives("Enter")).toBe(true);
+    expect(arrives("Escape")).toBe(true);
+  });
+
+  it("keeps back a key that is held for as long as it repeats", () => {
+    guardStrayKeys();
+    for (let ms = 0; ms < 3000; ms += 30) {
+      vi.advanceTimersByTime(30);
+      expect(arrives("Enter", true)).toBe(false);
+    }
+    // Let go and pressed again, it is meant for the terminal, and so is the rest of that one.
+    expect(arrives("Enter")).toBe(true);
+    expect(arrives("Enter", true)).toBe(true);
+  });
+
+  it("lets any other key through, and what follows it", () => {
+    guardStrayKeys();
+    expect(arrives("Enter")).toBe(false);
+    expect(arrives("y")).toBe(true);
+    expect(arrives("Enter")).toBe(true);
+    guardStrayKeys();
+    expect(arrives("ArrowDown")).toBe(true);
+    expect(arrives("Enter", true)).toBe(true);
   });
 });
 

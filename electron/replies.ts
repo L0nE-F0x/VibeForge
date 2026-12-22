@@ -552,7 +552,7 @@ async function replyOf(opts: { kind: ReplyLog; home: string; cwd: string; since:
   const { kind, home, cwd, since, of } = opts;
   if (kind === "opencode") {
     const rows = await opencodeRowsForCwd(home, cwd, since);
-    if (!of.words) return lastReplyIn(kind, rows, "", "", PROMPTS_BACK);
+    if (!of.words) return lastReplyIn(kind, rows, "", "", PROMPTS_BACK, of.at);
     const asked = rows.find((row) => asksFor(kind, row, of.words!) && Number(row.time) >= since);
     return asked ? opencodeTurn(rows, Number(asked.time)).reply?.trim() || null : null;
   }
@@ -572,7 +572,7 @@ async function replyOf(opts: { kind: ReplyLog; home: string; cwd: string; since:
   const likely = agy && !of.words ? sessions.filter(newest) : sessions;
   for (const { files } of exact ? [exact] : likely.slice(0, ASKED_SESSIONS)) {
     const [log, events = []] = await read(files);
-    if (exact || !of.words || log.some((row) => asksFor(kind, row, of.words!))) return lastReplyIn(kind, log, events, "", PROMPTS_BACK);
+    if (exact || !of.words || log.some((row) => asksFor(kind, row, of.words!))) return lastReplyIn(kind, log, events, "", PROMPTS_BACK, of.at);
   }
   return null;
 }

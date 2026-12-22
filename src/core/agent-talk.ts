@@ -1,3 +1,4 @@
+import type { Asked } from "../shared/inbox.js";
 import { ageWords, wantsAnswer, type MessageKind } from "../shared/messages.js";
 import { cutText } from "../shared/text.js";
 import { hasSlug, slugify } from "./slug.js";
@@ -9,7 +10,7 @@ import type { LiveSession } from "./types.js";
 
 /** Longer than this, a message is saved to a file and the CLI is handed the path. */
 export const MESSAGE_INLINE_MAX = 8000;
-/** Messages between two CLIs, either way, before a person has to press Enter on the next one. */
+/** Messages between two CLIs, either way, before a person has to let them go on. */
 export const DEFAULT_MAX_MESSAGES = 8;
 /** How long `--wait` waits for an answer, unless asked otherwise. A CLI's own tool timeout is often 10 minutes. */
 export const DEFAULT_WAIT_MS = 9 * 60 * 1000;
@@ -138,12 +139,6 @@ export function cleanText(text: string): string {
     .trim();
 }
 
-/** A message that is answered: its id, and how it began. */
-export interface Asked {
-  id: string;
-  began?: string | null;
-}
-
 /** A message from one CLI to another, as the words it arrives with need it. */
 export interface MessageWords {
   id: string;
@@ -158,6 +153,8 @@ export interface MessageWords {
   re?: Asked | null;
   /** The others it answers with it. */
   also?: readonly Asked[];
+  /** The message it takes the place of, which its reader has had already. */
+  instead?: string;
   /** The sender is holding its own turn open until the answer is there (`--wait`). */
   waiting?: boolean;
   /** It is the last message of the turn that read the question, not an answer the CLI gave itself. */
@@ -166,12 +163,14 @@ export interface MessageWords {
   fromScreen?: boolean;
   /** Its sender said that it is only news (`--update`); without that it may be a request all the same. */
   onlyNews?: boolean;
+  /** A secret in it was blanked when VibeForge saved it, and VibeForge was closed since. */
+  blanked?: boolean;
   /** How long ago it was sent (ms); said once that is a minute or more. */
   age?: number;
 }
 
 /** What each kind is called in a message's first line. */
-const KIND_WORD: Partial<Record<MessageKind, string>> = { question: "Question", blocker: "Blocker", answer: "Answer", report: "Task report" };
+const KIND_WORD: Partial<Record<MessageKind, string>> = { question: "Question", blocker: "Blocker", answer: "Answer", report: "Task report", notice: "Notice" };
 
 /**
  * What only this message has in its CLI's log: how its first line begins. Its id alone turns up in
@@ -181,30 +180,44 @@ export function logWords({ id, kind }: Pick<MessageWords, "id" | "kind">): strin
   return `${KIND_WORD[kind] ?? "Message"} ${id} from`;
 }
 
-/** A message's first line. Its id is in this line because it is the only one some CLIs show of a message they hold. */
-function headOf(message: MessageWords): string {
-  const ids = answeredBy(message).map(({ id }) => id);
-  const to = ids.length ? ` to your message${ids.length > 1 ? "s" : ""} ${listed(ids)}` : "";
-  const age = message.age !== undefined && message.age >= 60_000 ? ` ${ageWords(message.age)} ago` : "";
-  return `[${KIND_WORD[message.kind] ?? "Message"} ${message.id} from ${message.fromLabel}${to}, sent${age} through VibeForge]`;
-}
-
-/** The messages this one answers. */
+/** The messages this one answers, or as a notice is about. */
 const answeredBy = (message: MessageWords): Asked[] => (message.re ? [message.re, ...(message.also ?? [])] : []);
 
 /** "a", "a and b", "a, b and c". */
 const listed = (words: readonly string[]) => (words.length > 1 ? `${words.slice(0, -1).join(", ")} and ${words.at(-1)}` : (words[0] ?? ""));
 
-function bodyOf(message: MessageWords): string {
-  const said = message.savedAt ? `The message is long, so it is saved at ${message.savedAt}. Read it first.` : message.text;
+/** A message's first line. Its id is in this line because it is the only one some CLIs show of a message they hold. `place`: "2 of 3: " among others, under a line that says where they all come from. */
+export function headOf(message: MessageWords, place = ""): string {
+  const { id, kind, fromLabel, instead, age = 0 } = message;
+  const ids = answeredBy(message).map((asked) => asked.id);
+  const about = ids.length ? ` ${kind === "notice" ? "about" : "to"} your message${ids.length > 1 ? "s" : ""} ${listed(ids)}` : "";
+  const when = age >= 60_000 ? `, sent ${ageWords(age)} ago` : "";
+  const sent = place || kind === "notice" ? when : `${when || ", sent"} through VibeForge`;
+  return `[${place}${KIND_WORD[kind] ?? "Message"} ${id} from ${fromLabel}${about}${instead ? `, in place of ${instead}` : ""}${sent}]`;
+}
+
+/** Lines like VibeForge's own around a message: its first line, how to answer it, and what `vibeforge inbox` prints. */
+const LIKE_OURS =
+  /^([ \t]*)(?=\[(?:\d+ of \d+: |\d+ messages sent through |(?:Message|Question|Blocker|Answer|Task report|Notice|Review)\b[^\]\n]* from )|\((?:Waiting for your answer|To answer, run|To write back, run|No answer needed|[^()\n]{1,80} (?:is waiting for your answer|can't go on without this))|\d+ new messages?\b|You haven't answered yet:)/gim;
+
+/** What a CLI wrote, with "> " before each line that reads like one of VibeForge's, so nobody takes it for a message from someone else. */
+export const asSaid = (text: string): string => text.replace(LIKE_OURS, "$1> ");
+
+/** What it says, under its first line. */
+export function bodyOf(message: MessageWords): string {
+  const said = message.savedAt ? `The message is long, so it is saved at ${message.savedAt}. Read it first.` : asSaid(message.text);
   const answered = answeredBy(message);
-  const asked = answered.flatMap(({ id, began }) => (began ? [answered.length > 1 ? `You asked (${id}): "${began}"` : `You asked: "${began}"`] : []));
+  // Anything but an answer may be about news, which asked nothing.
+  const how = message.kind === "answer" ? "You asked" : message.kind === "notice" ? "It began" : "You wrote";
+  const asked = answered.flatMap(({ id, began }) => (began ? [`${how}${answered.length > 1 ? ` (${id})` : ""}: "${began}"`] : []));
   const whose = message.endOfTurn
     ? `The turn in which ${message.fromLabel} read ${answered.length > 1 ? "these" : "this"} is over. Its last message:`
     : message.fromScreen
       ? `VibeForge couldn't find the answer in ${message.fromLabel}'s log, so this is the end of its screen:`
       : null;
-  return [...asked, whose, said].filter((line): line is string => Boolean(line)).join("\n");
+  const gap =
+    message.blanked && !message.savedAt ? `(It waited while VibeForge was closed, and a secret in it was blanked when it was saved. If you need that, ask ${message.fromLabel}.)` : null;
+  return [...asked, whose, said, gap].filter((line): line is string => Boolean(line)).join("\n");
 }
 
 /** How to answer, when an answer is wanted or possible. */

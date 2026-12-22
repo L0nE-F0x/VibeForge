@@ -1,15 +1,19 @@
 import { randomBytes } from "node:crypto";
-import { backgroundWork, boxHolds, isCompacting, MID_TURN, pastedRows, readInputBox, timesShown, viewOpen, waitsForTurnEnd, wordsBefore, type InputBox, type MidTurn } from "../../shared/input-box.js";
+import { backgroundWork, boxHolds, heldOnScreen, isCompacting, MID_TURN, pastedRows, readInputBox, timesShown, viewOpen, waitsForTurnEnd, wordsBefore, type InputBox, type MidTurn } from "../../shared/input-box.js";
+import type { Asked, Hold, InboxMessage, Party } from "../../shared/inbox.js";
 import { launchKind, type LaunchKind } from "../../shared/launch-options.js";
 import { timingOf, wantsAnswer, type MessageKind, type MessageTiming } from "../../shared/messages.js";
 import { asksPerson, choicesOpen } from "../../shared/orchestrator-intel.js";
 import type { TerminalLook } from "../../shared/terminal-look.js";
-import { belowMessages, HUMAN_DRAFT_MS, logWords, messageText, pairKey, type Asked } from "../agent-talk.js";
+import { beganWith, belowMessages, HUMAN_DRAFT_MS, logWords, MESSAGE_INLINE_MAX, pairKey, type MessageWords } from "../agent-talk.js";
 import { cliIn, isCodingCli } from "../checkout.js";
+import { batchText } from "../inbox-text.js";
+import type { Arrival } from "../arrivals.js";
 import { replyLogFor } from "../replies.js";
 import type { LiveSession } from "../types.js";
 import type { ServiceCore } from "./core.js";
 import type { Answers, WaitSpec } from "./messages-answers.js";
+import { HELD, type Inbox } from "./messages-inbox.js";
 import type { Roster } from "./messages-who.js";
 
 /** A CLI that just went quiet, was just sent something, or just said that it does something else now, isn't sent the next message straight away. */
@@ -42,27 +46,11 @@ const ARRIVE_MS = 20_000;
 const SHOWN = 4;
 /** Most senders hear only the first reason their message waits for. One that is over in a moment isn't told before this, as by then it went in or there is a better one. */
 const SOON_MS = 6000;
+/** Messages that go in together are this long at most, like one that is typed whole. */
+const TOGETHER_MOST = MESSAGE_INLINE_MAX;
 
-/** Why a person has to send a message: the two reached their limit, or they hadn't been introduced. */
-type ForPerson = "limit" | "introduce";
-/** Why a message is in a prompt without Enter: also as its CLI seemed to ask a person something there, or someone typed as it went in. */
-export type DraftReason = ForPerson | "prompt" | "typing";
-
-/** What keeps a message in line for now. */
-export type Hold =
-  /** Its CLI is working, and this message or this CLI waits for the turn to end. */
-  | "busy"
-  /** Only for a moment: the CLI is starting, just went quiet, or was just sent something. */
-  | "soon"
-  /** An approval prompt, a question, a menu or a dialog is open. */
-  | "prompt"
-  /** Somebody's half-written message is in its prompt. */
-  | "typing"
-  /** Its prompt is in shell mode, or in one of vim's modes: Enter wouldn't send there. */
-  | "mode"
-  | "compacting"
-  /** A person has to send it, and can't be handed it yet. */
-  | ForPerson;
+/** Why a message is in a prompt without Enter: its CLI seemed to ask a person something there, or someone typed as it went in. */
+export type DraftReason = "prompt" | "typing";
 
 /** What became of a message that left the line. */
 export type Went =
@@ -73,18 +61,30 @@ export type Went =
   /** It was typed, but neither the CLI's log nor its screen shows it. It is never typed again. */
   | { how: "unconfirmed" };
 
+/** What hears about a message on its way. None of it outlives VibeForge: after a restart MessageDesk gives a waiting message a new one (see adopt). */
+export interface Follow {
+  waiter: WaitSpec | null;
+  went?: (went: Went) => void;
+  /** It stays in line for now, told each time the reason changes. */
+  held?: (why: Hold) => void;
+  dropped: (why: string, how: Dropped) => void;
+}
+
+/** How a message came to leave the line without going in: its CLI closed, a person pressed Stop, took it back or turned such messages off, its sender took it back, or that one closed before it had an answer. */
+export type Dropped = "gone" | "stopped" | "off" | "person" | "sender" | "unasked";
+
 /** A message to put in line (see Delivery.queue). */
-export interface Outgoing {
+export interface Outgoing extends Follow {
   kind: MessageKind;
-  fromPty: string | null;
-  toPty: string;
-  /** Who it says it is from, and what to type to write back (null when that can't be). */
-  fromLabel: string;
-  fromHandle: string | null;
+  /** Null for a terminal outside VibeForge, and for a person's own words. */
+  from: Party | null;
+  to: Party;
   text: string;
   savedAt?: string | null;
-  /** Complete as it is: a review or VibeForge's own notice has its own first line. */
+  /** Complete as it is: a review has its own first line, and goes in alone. */
   whole?: boolean;
+  /** VibeForge wrote it in its sender's name. */
+  made?: boolean;
   /** A person's own words, sent through Viby: typed as they are, at the CLI's next step. */
   person?: boolean;
   /** The message it answers, and the others it answers with it. */
@@ -92,30 +92,22 @@ export interface Outgoing {
   also?: readonly Asked[];
   /** One of those was an open question: its asker is held up by it, so the limit doesn't keep it back. */
   settles?: boolean;
+  /** The message it takes the place of, which had gone in already. */
+  instead?: string;
   endOfTurn?: boolean;
   fromScreen?: boolean;
   onlyNews?: boolean;
   /** Counted against the two CLIs' limit (a person's words and review steps aren't). */
   counts: boolean;
-  /** Which CLI in `toPty` it is for (see cliIn), when that isn't simply the one in front now. */
-  cli?: string | null;
-  waiter: WaitSpec | null;
-  went?: (went: Went) => void;
-  /** It stays in line for now, told each time the reason changes. */
-  held?: (why: Hold) => void;
-  dropped: (why: string) => void;
 }
 
-interface Message extends Outgoing {
-  id: string;
-  /** When it was sent (ms). */
-  at: number;
-  timing: MessageTiming;
-  /** The CLI it is for: another one in that terminal by now isn't sent it. */
-  cli: string | null;
-  /** The CLI that sent it. */
-  fromCli: string | null;
+/** A message in line, with who hears about it. */
+interface Entry {
+  message: InboxMessage;
+  follow: Follow;
   hold?: Hold;
+  /** It is from before a restart. */
+  old?: boolean;
   /** It was pasted once and the box never got it. */
   lost?: boolean;
 }
@@ -132,21 +124,23 @@ interface Way {
 
 /** Pasted into a CLI's box, and the key not pressed yet. */
 interface Typing {
-  message: Message;
+  toPty: string;
+  /** The messages in this paste, oldest first. */
+  entries: Entry[];
   text: string;
   kind: LaunchKind;
   /** The CLI is working, so it reads this at its next step. */
   midTurn: boolean;
   /** What sends it: Enter, or the key that puts it into the running turn. */
   key: MidTurn["key"];
-  /** When it was pasted (ms), and how many messages with the same first line the screen showed then. */
+  /** When it was pasted (ms), and how many pastes with the same first line the screen showed then. */
   began: number;
   before: number;
   /** The screen as it was last seen (see shownBy), and how often it was seen drawn anew since the paste, or later the key. */
   shown: string;
   drawn: number;
-  /** A prompt or a menu lay over it. */
-  covered?: boolean;
+  /** What lay over it, a prompt or a compaction. */
+  covered?: Hold;
   /** How often the box was looked at since, and seen empty, or with something in it that doesn't read as the message. */
   looks: number;
   empty: number;
@@ -159,22 +153,28 @@ interface Sent extends Typing {
   at: number;
 }
 
-const GONE = "That CLI isn't running any more.";
-const STOPPED = "A person stopped this conversation.";
-const UNASKED = "The CLI that asked has closed.";
+/** For the command that sent it, when that still waits. */
+const WHY: Record<Dropped, string> = {
+  gone: "That CLI isn't running any more.",
+  stopped: "A person stopped this conversation.",
+  off: "Messages between CLIs were turned off.",
+  person: "A person took your message back before it went in.",
+  sender: "You took this message back.",
+  unasked: "The CLI that asked has closed.",
+};
 
 /**
- * Delivery: messages wait in line for their terminal. A question, an answer, a blocker or a
- * person's own words go in at the CLI's next step, also in the middle of a turn, where the CLI is
- * one that was seen to take that (MID_TURN); everything else goes in once the CLI is free. What is
- * typed is checked before and after: only into an empty input box, with the key pressed only while
- * the box holds the message, and never typed a second time. Two CLIs trade so many before the next
- * waits in the prompt for a person to press Enter, and Stop holds a terminal until a person types
- * in it.
+ * Delivery: messages wait in line for their terminal, and those that can go go in together. A
+ * question, an answer, a blocker or a person's own words go in at the CLI's next step, also in the
+ * middle of a turn, where the CLI is one that was seen to take that (MID_TURN); news comes along,
+ * or goes in once the CLI is free. What is typed is checked before and after: only into an empty
+ * input box, with the key pressed only while the box holds the message, and never typed a second
+ * time. Two CLIs trade so many before a person has to let them go on, and Stop holds a terminal
+ * until a person types in it.
  */
 export class Delivery {
-  private readonly line: Message[] = [];
-  /** By terminal: one at a time, and nothing else is typed there meanwhile. */
+  private readonly line: Entry[] = [];
+  /** By terminal: one paste at a time, and nothing else is typed there meanwhile. */
   private readonly typing = new Map<string, Typing>();
   private readonly sent: Sent[] = [];
   /** Terminals whose CLI's input box has been read: when it is gone from the screen, something took its place. */
@@ -195,21 +195,30 @@ export class Delivery {
   private readonly turned = new Map<string, number>();
   /** The last messages into and out of each terminal: their words stay on its screen for a while. */
   private readonly shown = new Map<string, string[]>();
+  /** Pairs of CLIs in different workspaces a person has let talk, by sending the first message between them. */
+  private readonly introduced = new Set<string>();
 
   constructor(
     private readonly core: ServiceCore,
     private readonly roster: Roster,
     /** Watches for the answer to a message sent with a waiter. */
     private readonly answers: Answers,
+    /** Keeps every message, and what became of it. */
+    private readonly inbox: Inbox,
   ) {}
 
   private nowMs(): number {
     return this.core.now().getTime();
   }
 
-  /** How many messages are in line or on their way in. */
+  /** The messages in line, and those being typed. */
+  private onTheWay(): Entry[] {
+    return [...this.line, ...[...this.typing.values()].flatMap((item) => item.entries)];
+  }
+
+  /** How many messages are in line for an open terminal, or on their way in. */
   get queued(): number {
-    return this.line.length + this.typing.size + this.sent.length;
+    return [...this.onTheWay(), ...this.sent.flatMap((item) => item.entries)].filter((entry) => entry.message.to.ptyId).length;
   }
 
   /** Whether any two terminals have traded messages since a person stepped in. */
@@ -217,43 +226,41 @@ export class Delivery {
     return this.counts.size > 0;
   }
 
-  /** The messages in line: a saved file one names is kept. */
-  texts(): string[] {
-    return [...this.line, ...[...this.typing.values(), ...this.sent].map((item) => item.message)].map((message) => message.savedAt ?? message.text);
-  }
-
-  /** Messages in line to or from `ptyId`. */
-  queuedFor(ptyId: string): number {
-    return [...this.line, ...[...this.typing.values()].map((item) => item.message)].filter((message) => message.toPty === ptyId || message.fromPty === ptyId).length;
-  }
-
-  /** Who still owes `asker` an answer, by the line: a question of its own is in it, or an answer to one is. Not when a person has to send that first. */
+  /** Who still owes `asker` an answer, by the line: a question of its own is in it, or an answer to one is. Not when a person has to send that first, or continue its CLI. */
   owing(asker: string): string[] {
-    return this.onTheWay().flatMap((message) => {
-      if (this.needsPerson(message)) return [];
-      if (message.toPty === asker && message.settles) return [message.fromLabel];
-      return message.fromPty === asker && message.waiter?.id ? [message.waiter.asked ?? "another CLI"] : [];
+    return this.onTheWay().flatMap((entry) => {
+      const { from, to, settles } = entry.message;
+      if (!to.ptyId || this.needsPerson(entry)) return [];
+      if (to.ptyId === asker && settles) return [from?.label ?? "another CLI"];
+      return from?.ptyId === asker && entry.follow.waiter?.id ? [to.label] : [];
     });
   }
 
   /** Whether something is about to go into this terminal, without a person sending it. */
   comingTo(ptyId: string): boolean {
-    return this.onTheWay().some((message) => message.toPty === ptyId && !this.needsPerson(message));
+    return this.onTheWay().some((entry) => entry.message.to.ptyId === ptyId && !this.needsPerson(entry));
   }
 
-  /** The CLI in this terminal sent a message, whose words are on its screen too: it ran a command with them. */
+  /** The CLI in this terminal sent a message or read some, whose words are on its screen too: it ran a command with them. */
   shows(ptyId: string, text: string): void {
     this.shown.set(ptyId, [...(this.shown.get(ptyId) ?? []), text].slice(-SHOWN));
   }
 
-  /** The messages in line, and those being typed. */
-  private onTheWay(): Message[] {
-    return [...this.line, ...[...this.typing.values()].map((item) => item.message)];
-  }
-
   /** Whether words a person sent through Viby still wait to go into this terminal. */
   personWaits(ptyId: string): boolean {
-    return this.line.some((message) => message.person && message.toPty === ptyId) || Boolean(this.typing.get(ptyId)?.message.person);
+    return this.onTheWay().some(({ message }) => message.person && message.to.ptyId === ptyId);
+  }
+
+  /** What keeps a waiting message in line, or one that is in the prompt already with something open over that; null for one that isn't on its way, or was only just put in line. */
+  holdOf(id: string): Hold | null {
+    const entry = this.line.find(({ message }) => message.id === id);
+    if (entry) return this.needsPerson(entry) ?? entry.hold ?? null;
+    return this.typingOf(id)?.covered ?? null;
+  }
+
+  /** The paste this message is part of, while its key hasn't been pressed yet. */
+  private typingOf(id: string): Typing | undefined {
+    return [...this.typing.values()].find((item) => item.entries.some(({ message }) => message.id === id));
   }
 
   /** The terminals `ptyId` has traded messages with since a person stepped in, and how many. */
@@ -280,37 +287,34 @@ export class Delivery {
   stop(ptyId: string): void {
     this.stopped.add(ptyId);
     this.forget(ptyId);
-    for (const message of [...this.line]) {
-      if (message.toPty !== ptyId && message.fromPty !== ptyId) continue;
-      this.takeOut(message);
-      message.dropped(STOPPED);
-    }
+    const theirs = ({ message }: Entry) => message.to.ptyId === ptyId || message.from?.ptyId === ptyId;
+    for (const entry of this.line.filter(theirs)) this.drop(entry, "stopped");
     // One that is in a prompt and not sent stays there: it is the person's to send or delete now.
     for (const [toPty, item] of [...this.typing]) {
-      if (toPty !== ptyId && item.message.fromPty !== ptyId) continue;
+      if (!item.entries.some(theirs)) continue;
       this.typing.delete(toPty);
-      this.leftUnsent(toPty, item.text);
-      item.message.dropped(STOPPED);
+      // What others wrote is in the same paste: it stays there for the person too, and those hear so.
+      this.nowDraft(toPty, item.entries.filter((entry) => !theirs(entry)), item.text, item.began, "typing");
+      for (const entry of item.entries.filter((one) => theirs(one) && one.message.state !== "replaced")) {
+        this.inbox.move(entry.message, "draft");
+        this.inbox.settle(entry.message, "stopped");
+        entry.follow.dropped(WHY.stopped, "stopped");
+      }
     }
   }
 
-  /** Pairs of CLIs in different workspaces a person has let talk: their first message went in as a draft and a person sent it. */
-  private readonly introduced = new Set<string>();
-  /** First messages waiting as drafts, by the terminal they wait in. */
-  private readonly introductions = new Map<string, Set<string>>();
-
   /**
-   * Under Ask first, the first message between two CLIs in different workspaces goes in as a draft
-   * for a person to send (decision D1, 2026-11-25): a CLI shouldn't start instructing one working
-   * on another project without anyone seeing it. Once a person sends one, the two talk freely.
+   * Under Ask first, a person sends the first message between two CLIs in different workspaces
+   * (decision D1, 2026-11-25): a CLI shouldn't start instructing one working on another project
+   * without anyone seeing it. Once a person has sent one, the two talk freely.
    */
-  needsIntroduction(fromPty: string | null, toPty: string): boolean {
-    if (!fromPty || this.core.store.readSettings().agentTalk.handOff !== "ask") return false;
-    const from = this.core.live.get(fromPty);
-    const to = this.core.live.get(toPty);
+  private needsIntroduction({ from, to }: InboxMessage): boolean {
+    if (this.core.store.readSettings().agentTalk.handOff !== "ask") return false;
+    const workspaceOf = (party: Party | null) => (party?.ptyId && this.core.live.get(party.ptyId)?.workspaceId) || party?.workspaceId || null;
+    const [theirs, its] = [workspaceOf(from), workspaceOf(to)];
     // Only two workspaces count: a chat or a terminal outside any workspace isn't another project.
-    if (!from?.workspaceId || !to?.workspaceId || from.workspaceId === to.workspaceId) return false;
-    return !this.introduced.has(pairKey(fromPty, toPty));
+    if (!theirs || !its || theirs === its) return false;
+    return !this.introduced.has(pairKeyOf(from, to)) && !this.inbox.haveMet(from, to);
   }
 
   /** Text goes into this prompt for a person to send: a message, or what they put there through the window ("Send to…"). */
@@ -338,12 +342,6 @@ export class Delivery {
     const after = sent ? typed.slice(Math.max(typed.lastIndexOf("\r"), typed.lastIndexOf("\n")) + 1) : typed;
     this.human.set(ptyId, { at: this.nowMs(), unsent: edited(before + after) });
     if (sent) this.drafts.delete(ptyId);
-    // Sending a first message that waited here introduces the two.
-    const waiting = this.introductions.get(ptyId);
-    if (waiting && sent) {
-      for (const key of waiting) this.introduced.add(key);
-      this.introductions.delete(ptyId);
-    }
     const lifted = this.stopped.delete(ptyId);
     return this.forget(ptyId) || lifted;
   }
@@ -351,6 +349,7 @@ export class Delivery {
   /** `ptyId`'s counts start again. True when it had any. */
   private forget(ptyId: string): boolean {
     let changed = false;
+    for (const { message } of this.line) if (message.to.ptyId === ptyId || message.from?.ptyId === ptyId) this.inbox.limit(message, 0);
     for (const key of [...this.counts.keys()]) {
       if (key.split("|").includes(ptyId)) {
         this.counts.delete(key);
@@ -360,31 +359,177 @@ export class Delivery {
     return changed;
   }
 
-  /** An id no message in line has. */
+  // ---------------------------------------------------------------- the line
+
+  /** An id no message has. */
   newId(): string {
-    return `m${randomBytes(3).toString("hex")}`;
+    for (;;) {
+      const id = `m${randomBytes(3).toString("hex")}`;
+      if (!this.inbox.get(id)) return id;
+    }
   }
 
-  /** Put a message in line for `toPty`, meant for the CLI in front there now. Its id. */
-  queue(item: Outgoing, id = this.newId()): string {
-    const cliOf = (ptyId: string | null) => {
-      const session = ptyId ? this.core.live.get(ptyId) : undefined;
-      return session ? cliIn(session) : null;
-    };
-    this.line.push({ ...item, id, at: this.nowMs(), timing: item.person ? "next" : timingOf(item.kind), cli: item.cli ?? cliOf(item.toPty), fromCli: cliOf(item.fromPty) });
-    return id;
+  /** Put a message in line for the CLI it is to. */
+  queue(item: Outgoing, id = this.newId()): InboxMessage {
+    const message = this.note(item, id);
+    this.line.push({ message, follow: item });
+    return message;
   }
 
-  /** The two CLIs or caller have traded as many messages as Settings allows without a person stepping in. */
-  atLimit(fromPty: string | null, toPty: string): boolean {
-    return (this.counts.get(pairKey(fromPty ?? "outside", toPty)) ?? 0) >= this.core.store.readSettings().agentTalk.maxMessages;
+  /** Keeps a message that its CLI has by another way than its prompt: a command of its own waited for it. */
+  handed(item: Omit<Outgoing, keyof Follow>, id: string): void {
+    this.inbox.move(this.note(item, id), "sent");
   }
 
-  /** Why a person has to send this message, if one does. */
-  private needsPerson(message: Message): ForPerson | null {
-    if (!message.counts) return null;
-    if (!message.settles && this.atLimit(message.fromPty, message.toPty)) return "limit";
-    return this.needsIntroduction(message.fromPty, message.toPty) ? "introduce" : null;
+  private note(item: Omit<Outgoing, keyof Follow>, id: string): InboxMessage {
+    const { kind, from, to, text, savedAt, whole, made, person, re, also, settles, instead, endOfTurn, fromScreen, onlyNews, counts } = item;
+    return this.inbox.add({
+      id,
+      kind,
+      at: this.nowMs(),
+      from: from && { ...from },
+      to: { ...to },
+      text,
+      counts,
+      ...(savedAt ? { savedAt } : {}),
+      ...(person ? { person } : {}),
+      ...(whole ? { whole } : {}),
+      ...(made ? { made } : {}),
+      ...(re ? { re } : {}),
+      ...(also?.length ? { also: [...also] } : {}),
+      ...(settles ? { settles } : {}),
+      ...(instead ? { instead } : {}),
+      ...(endOfTurn ? { endOfTurn } : {}),
+      ...(fromScreen ? { fromScreen } : {}),
+      ...(onlyNews ? { onlyNews } : {}),
+    });
+  }
+
+  /** A saved message is in line again: one from before a restart, or an answer to a CLI that is still away. */
+  adopt(message: InboxMessage, follow: Follow): void {
+    if (!this.onTheWay().some((entry) => entry.message === message)) this.line.push({ message, follow, old: true });
+  }
+
+  /** How many of the messages in line for this terminal its CLI may read by itself: not a person's words, a review, or one that waits for a person. */
+  readableBy(ptyId: string): number {
+    return this.withinLimit(this.mayRead(ptyId)).length;
+  }
+
+  private mayRead(ptyId: string): Entry[] {
+    return this.waitingAt(ptyId).filter((entry) => !isAlone(entry));
+  }
+
+  /**
+   * The CLI in this terminal reads what waits for it (`vibeforge inbox`), as much at once as would
+   * be typed: CLIs cut what is longer than they show their model, and what was printed counts as
+   * sent. Answers are waited for.
+   */
+  takeIn(ptyId: string): MessageWords[] {
+    const entries = this.together(this.mayRead(ptyId), false);
+    const words = entries.map((entry) => this.wordsOf(entry.message, isAwaited(entry)));
+    for (const entry of entries) this.takeOut(entry);
+    this.passed(ptyId, entries, this.nowMs(), { itself: true });
+    for (const entry of entries) this.went(entry, "read", { how: "sent", midTurn: true });
+    return words;
+  }
+
+  /** Takes a message that still waits out of line: its sender or a person changed their mind, or `by` goes instead. False when it has gone in already. */
+  takeBack(id: string, how: "withdrawn" | "replaced", by: string | null = null, person = false): boolean {
+    const entry = this.line.find(({ message }) => message.id === id);
+    if (!entry) return false;
+    this.takeOut(entry);
+    this.inbox.move(entry.message, how, by ?? (person ? WHY.person : undefined));
+    entry.follow.dropped(by ? replacedBy(by) : WHY[person ? "person" : "sender"], person ? "person" : "sender");
+    this.core.emit("live");
+    return true;
+  }
+
+  /** `id` was replaced by `by` while it is in the prompt or on its way there. It is with its CLI, or soon will be, and nobody waits for its answer any more. */
+  replaced(id: string, by: string): void {
+    const entry = [...this.typing.values(), ...this.sent].flatMap((item) => item.entries).find(({ message }) => message.id === id);
+    entry?.follow.dropped(replacedBy(by), "sender");
+  }
+
+  /** A person says to send it now: past the limit, as the first one between two workspaces, or before the turn ends. The rest between the two may follow. */
+  sendNow(id: string): boolean {
+    const entry = this.line.find(({ message }) => message.id === id);
+    if (!entry) return false;
+    const key = pairOf(entry.message);
+    if (this.needsIntroduction(entry.message)) this.introduced.add(key);
+    this.inbox.sendNow(entry.message);
+    for (const { message } of this.line) if (pairOf(message) === key) this.inbox.limit(message, 0);
+    this.counts.delete(key);
+    this.core.emit("live");
+    return true;
+  }
+
+  private waitingAt(ptyId: string): Entry[] {
+    return this.line.filter(({ message }) => message.to.ptyId === ptyId);
+  }
+
+  private takeOut(entry: Entry): void {
+    const at = this.line.indexOf(entry);
+    if (at >= 0) this.line.splice(at, 1);
+  }
+
+  /** It can't go in any more. */
+  private drop(entry: Entry, how: Dropped): void {
+    this.takeOut(entry);
+    if (entry.message.state === "replaced") return;
+    this.inbox.move(entry.message, "dropped", WHY[how]);
+    this.inbox.unsettle(entry.message.id, how === "stopped" || how === "off" ? "stopped" : "closed");
+    entry.follow.dropped(WHY[how], how);
+    this.core.emit("live");
+  }
+
+  /** It left the line, one way or another. One that was replaced on its way in stays that, whatever became of the paste it was in. */
+  private went(entry: Entry, state: "sent" | "read" | "draft" | "unconfirmed", went: Went, why?: string): void {
+    if (entry.message.state === "replaced") return;
+    this.inbox.move(entry.message, state, why);
+    entry.follow.went?.(went);
+  }
+
+  /** Notes what keeps a message in line, and tells its sender once for each reason. */
+  private hold(entry: Entry, why: Hold): void {
+    const { message } = entry;
+    if (entry.hold === why || (why === "soon" && !entry.hold && !message.person && this.nowMs() - message.at < SOON_MS)) return;
+    entry.hold = why;
+    if (why === "limit") this.inbox.limit(message, this.traded(message));
+    entry.follow.held?.(why);
+    this.core.emit("live");
+  }
+
+  /** `by` wrote to the CLI in this terminal, which holds its turn open by a command of its own that waits for an answer: that ends, so that it can read what they wrote. The answer comes as a message. */
+  private letGo(ptyId: string, { message }: Entry): void {
+    const by = message.person ? "A person" : (message.from?.label ?? "Someone");
+    for (const { message: theirs, follow } of this.onTheWay()) {
+      const { waiter } = follow;
+      if (theirs.from?.ptyId !== ptyId || !waiter || waiter.over || waiter.gone?.aborted) continue;
+      waiter.over = true;
+      waiter.done(null, { by });
+    }
+    this.answers.letGo(ptyId, by);
+  }
+
+  private timing({ message }: Entry): MessageTiming {
+    return message.now || message.person ? "next" : timingOf(message.kind);
+  }
+
+  /** Why a person has to let this message go, if one does. `more`: messages between the same two that go in with it. */
+  private needsPerson(entry: Entry, more = 0): "limit" | "introduce" | "restart" | null {
+    const { message } = entry;
+    if (message.now) return null;
+    if (message.person && entry.old) return "restart";
+    // An answer is waited for by a CLI that a person has let ask.
+    if (!message.counts || message.settles) return null;
+    if (message.to.ptyId && this.traded(message) + more >= this.core.store.readSettings().agentTalk.maxMessages) return "limit";
+    return this.needsIntroduction(message) ? "introduce" : null;
+  }
+
+  /** How many messages the two of this one have traded since a person stepped in: after a restart, what those the limit held then say. */
+  private traded(message: InboxMessage): number {
+    const pair = pairOf(message);
+    return Math.max(this.counts.get(pair) ?? 0, ...this.line.flatMap((entry) => (entry.message.limited && pairOf(entry.message) === pair ? [entry.message.limited] : [])));
   }
 
   /** A person typed something here a moment ago and hasn't sent it. */
@@ -407,115 +552,149 @@ export class Delivery {
 
   // ---------------------------------------------------------------- one pass
 
-  /** Types what can go now: one message for each terminal, the rest wait their turn. */
+  /** Types what can go now: one paste for each terminal, the rest wait their turn. */
   async deliver(now: number): Promise<void> {
-    for (const message of [...this.line]) {
-      const why = this.over(message);
-      if (!why) continue;
-      this.takeOut(message);
-      message.dropped(why);
+    for (const entry of [...this.line]) {
+      const why = this.over(entry.message);
+      if (why) this.drop(entry, why);
+      else if (!entry.message.to.ptyId) this.hold(entry, "away");
     }
     // A sender whose time is up stops waiting; its message stays in line, and an answer follows as a message.
-    for (const { waiter } of this.onTheWay()) {
+    for (const { follow } of this.onTheWay()) {
+      const { waiter } = follow;
       if (!waiter || waiter.over || now < waiter.deadline) continue;
       waiter.over = true;
       waiter.done(null);
     }
     await Promise.all(this.sent.map((item) => this.settle(item)));
-    await Promise.all([...new Set([...this.typing.keys(), ...this.line.map((message) => message.toPty)])].map((ptyId) => this.serve(ptyId, now)));
+    const terminals = new Set([...this.typing.keys(), ...this.line.flatMap((entry) => entry.message.to.ptyId ?? [])]);
+    await Promise.all([...terminals].map((ptyId) => this.serve(ptyId, now)));
   }
 
-  /** Why a message can't go any more: its CLI is gone, or the terminal runs another one (back at its shell and into a new one), or a Stop. Nor does a question whose asker is gone. */
-  private over(message: Message): string | null {
-    const session = this.core.live.get(message.toPty);
-    if (!session || !isCodingCli(session) || (message.cli !== null && cliIn(session) !== message.cli)) return GONE;
-    const from = message.fromPty ? this.core.live.get(message.fromPty) : undefined;
-    if (message.fromPty && wantsAnswer(message.kind) && (!from || cliIn(from) !== message.fromCli)) return UNASKED;
-    return this.stopped.has(message.toPty) || (message.fromPty && this.stopped.has(message.fromPty)) ? STOPPED : null;
-  }
-
-  private takeOut(message: Message): void {
-    const at = this.line.indexOf(message);
-    if (at >= 0) this.line.splice(at, 1);
-  }
-
-  /** Tells a message's sender what keeps it in line, once for each reason. */
-  private hold(message: Message, why: Hold): void {
-    if (message.hold === why || (why === "soon" && !message.hold && !message.person && this.nowMs() - message.at < SOON_MS)) return;
-    message.hold = why;
-    message.held?.(why);
-  }
-
-  /** `by` wrote to the CLI in this terminal, which holds its turn open by a command of its own that waits for an answer: that ends, so that it can read what they wrote. The answer comes as a message. */
-  private letGo(ptyId: string, message: Message): void {
-    const by = message.person ? "A person" : message.fromLabel;
-    for (const { fromPty, waiter } of this.onTheWay()) {
-      if (fromPty !== ptyId || !waiter || waiter.over || waiter.gone?.aborted) continue;
-      waiter.over = true;
-      waiter.done(null, { by });
-    }
-    this.answers.letGo(ptyId, by);
+  /** Why a message can't go any more: its CLI is gone, or the terminal runs another one (back at its shell and into a new one), a Stop, a question nobody has any more, or no messages between CLIs at all. One whose CLI is away may still go. */
+  private over({ kind, from, to, person, whole }: InboxMessage): Dropped | null {
+    const { agentTalk, security } = this.core.store.readSettings();
+    if (!person && !whole && (!agentTalk.on || security.controlSocketPolicy !== "full")) return "off";
+    if (wantsAnswer(kind) && from && !from.ptyId && !from.runId) return "unasked";
+    if (!to.ptyId) return to.runId ? null : "gone";
+    const session = this.core.live.get(to.ptyId);
+    if (!session || !isCodingCli(session) || (to.cli !== null && cliIn(session) !== to.cli)) return "gone";
+    return this.stopped.has(to.ptyId) || (from?.ptyId && this.stopped.has(from.ptyId)) ? "stopped" : null;
   }
 
   /** One terminal's turn in a pass. */
   private async serve(ptyId: string, now: number): Promise<void> {
-    const waiting = () => this.line.filter((message) => message.toPty === ptyId);
     const { busy: drawing, soon } = this.clock(ptyId, now);
     let busy = drawing;
-    // A command to the CLI itself isn't something to read in the middle of a turn.
-    const fits = (message: Message) => !busy || (message.timing === "next" && !isCommand(message));
     /** `why` nothing goes in now, or nothing more: each message's sender hears what its own waits for. */
     const wait = (why: Hold) => {
       const blocked = why === "soon" && this.core.live.get(ptyId)?.status?.state === "blocked";
-      for (const message of waiting()) this.hold(message, (busy || why === "soon" ? this.needsPerson(message) : null) ?? (fits(message) ? (blocked ? "prompt" : why) : "busy"));
+      for (const entry of this.waitingAt(ptyId)) this.hold(entry, this.needsPerson(entry) ?? (this.fits(entry, busy) ? (blocked ? "prompt" : why) : "busy"));
     };
     const typing = this.typing.get(ptyId);
     if (typing) {
-      wait((typing.covered && typing.message.hold) || "soon");
+      wait(typing.covered ?? "soon");
       return this.finishTyping(ptyId);
     }
     // Nor while the last one is still looked for: what is wrong with that one may be wrong for the next.
-    if (soon || this.sent.some((item) => item.message.toPty === ptyId)) return wait("soon");
-    const free = waiting().filter((message) => !this.needsPerson(message));
-    // A command to the CLI itself is nothing to read: no wait has to end for it.
-    const urgent = free.find((message) => message.timing === "next" && !isCommand(message));
-    /** Its turn has to end before that can go in. */
+    if (soon || this.sent.some((item) => item.toPty === ptyId)) return wait("soon");
+    const free = () => this.waitingAt(ptyId).filter((entry) => !this.needsPerson(entry));
+    /** Its turn has to end before one that someone is held up by can go in. A command to the CLI itself is nothing to read: no wait has to end for it. */
     const hurry = () => {
-      if (busy && urgent) this.letGo(ptyId, urgent);
+      const urgent = busy && free().find((entry) => this.timing(entry) === "next" && !isCommand(entry.message));
+      if (urgent) this.letGo(ptyId, urgent);
     };
-    // One for a person to send goes into the prompt once nothing else is to go in there.
-    let message = free.find(fits) ?? (busy ? undefined : waiting()[0]);
     const session = this.core.live.get(ptyId);
-    if (!message || !session) {
+    if (!session || !this.together(free(), busy).length) {
       hurry();
       return wait("busy");
     }
     const there = await this.core.refreshShellForeground(ptyId);
-    if (!this.line.includes(message)) return;
-    const gone = this.over(message) ?? (there ? null : GONE);
-    if (gone) {
-      this.takeOut(message);
-      message.dropped(gone);
-      return;
+    for (const entry of this.waitingAt(ptyId)) {
+      const why = this.over(entry.message);
+      if (why) this.drop(entry, why);
     }
+    if (!this.waitingAt(ptyId).length) return;
+    // Which program is in front there couldn't be seen just now.
+    if (!there) return wait("soon");
     const way = await this.lookFor(session, busy);
     if ("hold" in way) {
       if (way.hold === "busy") hurry();
       return wait(way.hold);
     }
-    // Its screen stands still, but by its own word it is in the middle of a turn: only what is to go in there does.
-    if (way.busy && !busy) {
-      busy = true;
-      message = free.find((one) => fits(one) && !this.over(one));
-      if (!message) return wait("busy");
-    }
-    if (!this.line.includes(message)) return;
-    const draft = this.needsPerson(message);
-    this.takeOut(message);
+    // Its screen may stand still while it is in the middle of a turn by its own word: only what is to go in there does.
+    busy = way.busy;
+    // Read off the line now: some were withdrawn, stopped or read by the CLI itself while it was looked at, or came in.
+    const batch = this.together(
+      free().filter((entry) => !this.over(entry.message)),
+      busy,
+    );
+    if (!batch.length) return wait("busy");
+    const saved = this.commit(batch);
     wait("soon");
-    if (draft || way.draft) await this.leaveDraft(message, draft ?? "prompt");
-    else if (way.seen && !isCommand(message)) await this.typeInto(message, way.seen, busy);
-    else await this.sendPlain(message);
+    if (!saved) return;
+    if (way.draft) await this.leaveDraft(ptyId, batch);
+    else if (way.seen && !isCommand(batch[0].message)) await this.typeInto(ptyId, batch, way.seen, busy);
+    else await this.sendPlain(ptyId, batch);
+  }
+
+  /** Whether a message may go in now, going by its CLI's turn. A command to the CLI itself isn't something to read in the middle of one. */
+  private fits(entry: Entry, busy: boolean): boolean {
+    return !busy || (this.timing(entry) === "next" && !isCommand(entry.message));
+  }
+
+  /**
+   * The messages that go in as one, oldest first: as many as fit, those that someone is held up by
+   * before the news, which costs no turn of its own then. A person's words go first and alone, and
+   * so does a review.
+   */
+  private together(free: readonly Entry[], busy: boolean): Entry[] {
+    const first = free.find((entry) => entry.message.person && this.fits(entry, busy)) ?? free.find((entry) => this.fits(entry, busy));
+    if (first && isAlone(first)) return [first];
+    if (!first) return [];
+    const picked: Entry[] = [];
+    let room = TOGETHER_MOST;
+    /** Pairs one of whose messages has no room and waits for the next time: what was sent after it does too. */
+    const full = new Set<string>();
+    for (const entry of this.withinLimit(free.filter((one) => !isAlone(one)))) {
+      const pair = pairOf(entry.message);
+      const size = sizeOf(entry.message);
+      if (full.has(pair)) continue;
+      if (picked.length && size > room) {
+        full.add(pair);
+        continue;
+      }
+      picked.push(entry);
+      room -= size;
+    }
+    return free.filter((entry) => picked.includes(entry));
+  }
+
+  /** Those that no person has to let go, by what each two CLIs have left of their limit: the ones someone is held up by come first. */
+  private withinLimit(entries: readonly Entry[]): Entry[] {
+    const traded = new Map<string, number>();
+    return (["next", "free"] as const)
+      .flatMap((timing) => entries.filter((entry) => this.timing(entry) === timing))
+      .filter((entry) => {
+        const pair = pairOf(entry.message);
+        if (this.needsPerson(entry, traded.get(pair))) return false;
+        if (entry.message.counts) traded.set(pair, (traded.get(pair) ?? 0) + 1);
+        return true;
+      });
+  }
+
+  /**
+   * Out of line, and noted as being typed before it is: a VibeForge that is cut off now finds them
+   * like that, and doesn't type them again. False when that can't be noted, so nothing is typed.
+   */
+  private commit(entries: readonly Entry[]): boolean {
+    for (const { message } of entries) this.inbox.move(message, "typing");
+    if (!this.inbox.flush() || this.inbox.isFrozen) {
+      for (const { message } of entries) this.inbox.move(message, "waiting");
+      return false;
+    }
+    for (const entry of entries) this.takeOut(entry);
+    return true;
   }
 
   /** Whether something can be typed here now, by what the terminal shows. */
@@ -589,76 +768,102 @@ export class Delivery {
 
   // ---------------------------------------------------------------- typing
 
-  /** `draft`: a person has yet to send it, and by then no command waits for its answer. */
-  private wordsOf(message: Message, midTurn: boolean, draft = false): string {
-    if (message.whole || message.person) return message.text;
-    const waiting = !draft && Boolean(message.waiter && !message.waiter.over && !message.waiter.gone?.aborted);
-    return messageText({ ...message, waiting, age: this.nowMs() - message.at }, midTurn);
+  /** A message as the words it arrives with need it. `awaited`: a command of its sender's waits for the answer. */
+  wordsOf(message: InboxMessage, awaited = this.answers.held(message.id)): MessageWords {
+    return {
+      id: message.id,
+      kind: message.kind,
+      fromLabel: message.from?.label ?? OUTSIDE,
+      // The name of one that is gone may be another CLI's by now. An answer finds whoever asked by the question's id.
+      fromHandle: message.from?.ptyId || wantsAnswer(message.kind) ? (message.from?.handle ?? null) : null,
+      text: message.text,
+      savedAt: message.savedAt,
+      re: message.re,
+      also: message.also,
+      instead: message.instead,
+      waiting: awaited,
+      blanked: message.blanked,
+      endOfTurn: message.endOfTurn,
+      fromScreen: message.fromScreen,
+      onlyNews: message.onlyNews,
+      age: this.nowMs() - message.at,
+    };
   }
 
-  /** What only this message has in its first line, to find it on the CLI's screen and in its log. */
-  private findOf(message: Message): { screen: string; log: string } {
+  /** `draft`: a person has yet to send it, and by then no command waits for its answer. */
+  private textOf(entries: readonly Entry[], midTurn: boolean, draft = false): string {
+    const [{ message }] = entries;
+    return message.whole || message.person ? message.text : batchText(entries.map((entry) => this.wordsOf(entry.message, !draft && isAwaited(entry))), midTurn);
+  }
+
+  /** What only this paste has, to find it on the CLI's screen, by its first line, and in its log. */
+  private findOf([{ message }]: ReadonlyArray<Pick<Entry, "message">>): { screen: string; log: string } {
     if (!message.whole && !message.person) return { screen: message.id, log: logWords(message) };
     const first = (message.text.split("\n").find((line) => line.trim()) ?? "").trim().slice(0, 60);
     return { screen: first, log: first };
   }
 
   /** Paste and Enter in one go, for a CLI whose screen VibeForge can't read, and for a command to any. */
-  private async sendPlain(message: Message): Promise<void> {
-    const text = this.wordsOf(message, false);
+  private async sendPlain(ptyId: string, entries: Entry[]): Promise<void> {
+    const text = this.textOf(entries, false);
     const began = this.nowMs();
     try {
-      await this.core.options.host.send(message.toPty, text, true);
+      await this.core.options.host.send(ptyId, text, true);
     } catch {
-      if (!this.core.live.has(message.toPty)) return message.dropped(GONE);
+      if (!this.core.live.has(ptyId)) return this.allGone(entries);
       // Without word back it may have gone in all the same.
-      this.watchLog(message, text, began);
-      message.went?.({ how: "unconfirmed" });
+      this.unsure(ptyId, entries, text, began);
       return;
     }
-    this.passed(message, text, began, false);
-    message.went?.({ how: "sent", midTurn: false });
+    this.passed(ptyId, entries, began, { text });
+    for (const entry of entries) this.went(entry, "sent", { how: "sent", midTurn: false });
   }
 
   /** Left in the prompt without Enter, for a person to read and send. */
-  private async leaveDraft(message: Message, why: DraftReason): Promise<void> {
-    const text = this.wordsOf(message, false, true);
-    if (this.needsIntroduction(message.fromPty, message.toPty) && message.fromPty) {
-      const keys = this.introductions.get(message.toPty) ?? new Set<string>();
-      keys.add(pairKey(message.fromPty, message.toPty));
-      this.introductions.set(message.toPty, keys);
-    }
+  private async leaveDraft(ptyId: string, entries: Entry[]): Promise<void> {
+    const text = this.textOf(entries, false, true);
     try {
-      await this.core.options.host.send(message.toPty, text, false);
+      await this.core.options.host.send(ptyId, text, false);
     } catch {
-      if (!this.core.live.has(message.toPty)) return message.dropped(GONE);
+      if (!this.core.live.has(ptyId)) return this.allGone(entries);
     }
-    this.lastSent.set(message.toPty, this.nowMs());
-    this.nowDraft(message, text, this.nowMs(), why);
+    this.lastSent.set(ptyId, this.nowMs());
+    this.nowDraft(ptyId, entries, text, this.nowMs(), "prompt");
+  }
+
+  /** They are in the prompt now, for a person to send or delete. */
+  private nowDraft(ptyId: string, entries: readonly Entry[], text: string, since: number, why: DraftReason): void {
+    this.leftUnsent(ptyId, text);
+    this.shows(ptyId, text);
+    this.watchLog(ptyId, entries, text, since);
+    for (const entry of entries) this.went(entry, "draft", { how: "draft", why });
     this.core.emit("live");
   }
 
-  /** It is in the prompt now, for a person to send or delete. */
-  private nowDraft(message: Message, text: string, since: number, why: DraftReason): void {
-    this.leftUnsent(message.toPty, text);
-    this.shows(message.toPty, text);
-    this.watchLog(message, text, since);
-    message.went?.({ how: "draft", why });
+  /** They may have gone in, and nothing says so. */
+  private unsure(ptyId: string, entries: readonly Entry[], text: string, since: number): void {
+    this.watchLog(ptyId, entries, text, since);
+    for (const entry of entries) this.went(entry, "unconfirmed", { how: "unconfirmed" });
+    this.core.emit("live");
   }
 
-  /** Nobody knows whether the CLI will have this message. Once it does its log says so, and an answer still gets back. A question's asker is told, and waits no longer; a review goes on when there is one. */
-  private watchLog({ waiter, toPty, fromPty }: Message, text: string, since: number): void {
-    if (waiter) this.answers.watchAnswer(toPty, { ...waiter, sent: text, logOnly: true, ...(waiter.id ? { over: true } : {}) }, since, fromPty);
+  private allGone(entries: readonly Entry[]): void {
+    for (const entry of entries) this.drop(entry, "gone");
+  }
+
+  /** Nobody knows whether the CLI will have these. Once it does its log says so, and an answer still gets back. A question's asker is told, and waits no longer; a review goes on when there is one. */
+  private watchLog(ptyId: string, entries: readonly Entry[], text: string, since: number): void {
+    const shared = isShared(entries);
+    for (const entry of entries) this.follow(ptyId, entry, since, { sent: text, shared, logOnly: true, ...(entry.follow.waiter?.id ? { over: true } : {}) });
   }
 
   /** Paste into a box that was just seen empty, or into a CLI whose box doesn't look like one VibeForge knows. The key follows once the screen shows the paste. */
-  private async typeInto(message: Message, { kind, look }: NonNullable<Way["seen"]>, midTurn: boolean): Promise<void> {
-    const { toPty } = message;
-    const words = this.wordsOf(message, midTurn);
+  private async typeInto(toPty: string, entries: Entry[], { kind, look }: NonNullable<Way["seen"]>, midTurn: boolean): Promise<void> {
+    const words = this.textOf(entries, midTurn);
     // A name with @ at the very end opens a list of files, where Enter would pick one.
     const text = /(?:^|\s)[@$]\S*$/.test(words) ? `${words} ` : words;
-    const before = timesShown(kind, look, this.findOf(message).screen);
-    this.typing.set(toPty, { message, text, kind, midTurn, key: "\r", began: this.nowMs(), before, shown: shownBy(look), drawn: 0, looks: 0, empty: 0, strange: 0 });
+    const before = timesShown(kind, look, this.findOf(entries).screen);
+    this.typing.set(toPty, { toPty, entries, text, kind, midTurn, key: "\r", began: this.nowMs(), before, shown: shownBy(look), drawn: 0, looks: 0, empty: 0, strange: 0 });
     // Without word back it may have gone in all the same: the box shows whether it did.
     await this.core.options.host.send(toPty, text, false).catch(() => undefined);
     await this.finishTyping(toPty);
@@ -668,7 +873,8 @@ export class Delivery {
   private async finishTyping(ptyId: string): Promise<void> {
     const item = this.typing.get(ptyId);
     if (!item) return;
-    const { message, kind } = item;
+    const { entries, kind } = item;
+    const { cli } = entries[0].message.to;
     const { host } = this.core.options;
     for (const most = item.looks ? item.looks + 1 : LOOKS; item.looks < most; ) {
       if (item.looks && item.looks < LOOKS) await pause(LOOK_MS);
@@ -677,20 +883,19 @@ export class Delivery {
       // Stopped while it was being looked at.
       if (this.typing.get(ptyId) !== item) return;
       const session = this.core.live.get(ptyId);
-      if (!session || (message.cli !== null && cliIn(session) !== message.cli)) {
+      if (!session || (cli !== null && cliIn(session) !== cli)) {
         this.typing.delete(ptyId);
-        message.dropped(GONE);
-        return;
+        return this.allGone(entries);
       }
       if (!look) continue;
       drawnAnew(item, look);
       const box = this.boxWith(item, session, look);
       // Something opened over the box between the paste and the key, or a compaction began: the message waits there.
       if (box.state === "none" || look.status?.state === "blocked" || isCompacting(kind, look)) {
-        item.covered = true;
+        item.covered = box.state !== "none" && look.status?.state !== "blocked" ? "compacting" : "prompt";
         // Once the box is back, the CLI has read whatever came before the key that closed this.
         item.drawn = Math.max(item.drawn, READ_BY - 1);
-        this.hold(message, box.state !== "none" && look.status?.state !== "blocked" ? "compacting" : "prompt");
+        for (const entry of entries) this.hold(entry, item.covered);
         continue;
       }
       const ours = boxHolds(kind, box, item.text);
@@ -716,10 +921,10 @@ export class Delivery {
       }
       const theirWords = Boolean(human?.unsent) || (this.touched.get(ptyId) ?? 0) >= item.began - BEFORE_MS;
       // Theirs now. Nor is Enter for a box where it would run the words as a command, or pick from a list,
-      // or for one that may hold the message twice, as the first paste came in late.
-      if (typedOver || before || box.state === "other" || (strange && (theirWords || message.lost))) {
+      // or for one that may hold a message twice, as the first paste came in late.
+      if (typedOver || before || box.state === "other" || (strange && (theirWords || entries.some((entry) => entry.lost)))) {
         this.typing.delete(ptyId);
-        return this.nowDraft(message, item.text, item.began, "typing");
+        return this.nowDraft(ptyId, entries, item.text, item.began, "typing");
       }
       const says = look.status?.state === "working";
       item.midTurn = Boolean(session.working) || (says && !backgroundWork(kind, look));
@@ -741,23 +946,25 @@ export class Delivery {
 
   /** The box never got the paste and the key was never pressed, so nothing was sent. It is tried once more; after that, or when the paste may be on its way yet, its sender is told. */
   private putBack(item: Typing): void {
-    const { message } = item;
-    this.typing.delete(message.toPty);
-    if (message.lost || item.drawn < READ_BY) {
-      this.watchLog(message, item.text, item.began);
-      message.went?.({ how: "unconfirmed" });
-      return;
+    const { toPty, entries, text, began } = item;
+    this.typing.delete(toPty);
+    const left = entries.filter((entry) => entry.message.state !== "replaced");
+    const again = left.filter((entry) => !entry.lost && item.drawn >= READ_BY);
+    const over = left.filter((entry) => !again.includes(entry));
+    if (over.length) this.unsure(toPty, over, text, began);
+    for (const entry of again) {
+      entry.lost = true;
+      this.inbox.move(entry.message, "waiting");
     }
-    message.lost = true;
-    this.line.unshift(message);
-    this.hold(message, "soon");
+    this.line.unshift(...again);
+    for (const entry of again) this.hold(entry, "soon");
   }
 
-  /** The key was pressed: the message counts as sent, and is looked for in the CLI's log and on its screen. */
+  /** The key was pressed: the messages count as sent, and are looked for in the CLI's log and on its screen. */
   private async pressed(item: Typing): Promise<void> {
-    const { message, text, began, midTurn } = item;
-    this.typing.delete(message.toPty);
-    this.passed(message, text, began, midTurn);
+    const { toPty, entries, text, began, midTurn } = item;
+    this.typing.delete(toPty);
+    this.passed(toPty, entries, began, { text, midTurn });
     const sent: Sent = { ...item, at: this.nowMs() };
     this.sent.push(sent);
     for (let tries = 0; tries < ARRIVE_LOOKS && this.sent.includes(sent); tries += 1) {
@@ -766,62 +973,118 @@ export class Delivery {
     }
   }
 
-  /** Whether the CLI has a message, by its screen or its log. */
-  private async hasArrived({ message, kind, began, before }: Typing, session: LiveSession, look: TerminalLook | null | undefined): Promise<boolean> {
-    const find = this.findOf(message);
-    return (look ? timesShown(kind, look, find.screen) > before : false) || this.inLog(session, find.log, began);
+  /** Whether the CLI has a paste, by its screen or its log. */
+  private async hasArrived({ entries, kind, began, before }: Typing, session: LiveSession, look: TerminalLook | null | undefined): Promise<boolean> {
+    const find = this.findOf(entries);
+    return (look ? timesShown(kind, look, find.screen) > before : false) || Boolean(await this.logged(session, find.log, began));
   }
 
-  /** Looks once more whether the CLI has a message; after a while without a sign it is unconfirmed. */
+  /** Looks once more whether the CLI has them; after a while without a sign they are unconfirmed. */
   private async settle(sent: Sent): Promise<void> {
-    const { message, kind } = sent;
-    const session = this.core.live.get(message.toPty);
-    const look = session ? await this.core.options.host.look?.(message.toPty).catch(() => null) : null;
-    const there = session ? await this.hasArrived(sent, session, look) : false;
+    const { toPty, entries, kind } = sent;
+    const session = this.core.live.get(toPty);
+    const look = session ? await this.core.options.host.look?.(toPty).catch(() => null) : null;
+    // An answer of its own says so too, wherever its CLI keeps its log.
+    const answered = entries.some(({ message }) => message.settled?.how === "answer");
+    const there = session ? answered || (await this.hasArrived(sent, session, look)) : false;
+    // What its CLI only holds ends with that CLI: noted, so that after a restart its log is asked whether a turn got it.
+    const log = session && there ? await this.logged(session, this.findOf(entries).log, sent.began) : undefined;
     if (!this.sent.includes(sent)) return;
     if (there) {
       this.sent.splice(this.sent.indexOf(sent), 1);
       // The CLI keeps it until its turn is over, so the other key is the one that sends into the turn.
-      const waits = look ? waitsForTurnEnd(kind, look, this.findOf(message).screen) : null;
-      if (waits && sent.key === "\r") this.swapped.delete(message.toPty);
-      else if (waits) this.swapped.add(message.toPty);
-      message.went?.({ how: "sent", midTurn: sent.midTurn && waits === false });
+      const { screen } = this.findOf(entries);
+      const waits = look ? waitsForTurnEnd(kind, look, screen) : null;
+      if (waits && sent.key === "\r") this.swapped.delete(toPty);
+      else if (waits) this.swapped.add(toPty);
+      const held = log === "queued" || (log !== "taken" && look && heldOnScreen(kind, look, screen)) ? HELD : undefined;
+      for (const entry of entries) this.went(entry, "sent", { how: "sent", midTurn: sent.midTurn && waits === false }, held);
       this.core.emit("live");
       return;
     }
     if (session && this.nowMs() - sent.at < ARRIVE_MS) return;
     this.sent.splice(this.sent.indexOf(sent), 1);
-    if (message.waiter?.id) this.answers.unsure(message.toPty, message.waiter.id);
-    message.went?.({ how: "unconfirmed" });
-    this.core.emit("live");
-  }
-
-  private async inLog(session: LiveSession, find: string, since: number): Promise<boolean> {
-    const engine = this.roster.engineOf(session);
-    const log = engine ? replyLogFor(engine.id, engine.bin) : null;
-    const { arrived } = this.core.options.host;
-    if (!log || !arrived || !find) return false;
-    const cwd = session.programCwd || (session.runId ? this.core.store.getRun(session.runId)?.cwd : null) || session.cwd;
-    return Boolean(await arrived({ kind: log, cwd, since: since - 2000, find }).catch(() => null));
-  }
-
-  /** What follows from a message going in: it counts, whoever follows that terminal hears of it, and its answer is watched for. */
-  private passed(message: Message, text: string, since: number, midTurn: boolean): void {
-    // Input like any other: a routine waiting on a question hears it was answered. It isn't a
-    // person, so the counts stand.
-    this.core.paneInput(message.toPty, `${text}\r`, "cli");
-    this.lastSent.set(message.toPty, this.nowMs());
-    this.shows(message.toPty, text);
-    if (message.counts) {
-      const key = pairKey(message.fromPty ?? "outside", message.toPty);
-      this.counts.set(key, (this.counts.get(key) ?? 0) + 1);
+    for (const entry of entries) {
+      if (entry.follow.waiter?.id) this.answers.unsure(toPty, entry.follow.waiter.id);
+      this.went(entry, "unconfirmed", { how: "unconfirmed" });
     }
-    if (message.waiter) this.answers.watchAnswer(message.toPty, { ...message.waiter, sent: text, midTurn }, since, message.fromPty);
-    // It reads this once the command it runs has ended.
-    if (midTurn && message.timing === "next") this.letGo(message.toPty, message);
     this.core.emit("live");
+  }
+
+  /** What its CLI's log says of a message that was on its way in when VibeForge closed. */
+  async arrivalOf(message: InboxMessage): Promise<Arrival | null | undefined> {
+    const session = message.to.ptyId ? this.core.live.get(message.to.ptyId) : undefined;
+    return session && this.logged(session, this.findOf([{ message }]).log, message.wentAt ?? message.at);
+  }
+
+  /** What the CLI's own log says of a message with `find` in it that it was given since `since`: null when it isn't there, undefined when there is no log to ask. */
+  private async logged(session: LiveSession, find: string, since: number): Promise<Arrival | null | undefined> {
+    const engine = this.roster.engineOf(session);
+    const kind = engine ? replyLogFor(engine.id, engine.bin) : null;
+    const { arrived } = this.core.options.host;
+    if (!kind || !arrived || !find) return undefined;
+    const cwd = session.programCwd || (session.runId ? this.core.store.getRun(session.runId)?.cwd : null) || session.cwd;
+    return arrived({ kind, cwd, since: since - 2000, find }).catch(() => null);
+  }
+
+  /**
+   * What follows from messages going in: they count, whoever follows that terminal hears of it, and
+   * their answers are watched for. `itself`: the CLI read them by its own command, so nothing was typed.
+   */
+  private passed(toPty: string, entries: readonly Entry[], since: number, { text, midTurn, itself }: { text?: string; midTurn?: boolean; itself?: boolean }): void {
+    if (text !== undefined) {
+      // Input like any other: a routine waiting on a question hears it was answered. It isn't a
+      // person, so the counts stand.
+      this.core.paneInput(toPty, `${text}\r`, "cli");
+      this.lastSent.set(toPty, this.nowMs());
+      this.shows(toPty, text);
+    }
+    const shared = isShared(entries);
+    for (const entry of entries) {
+      const { message } = entry;
+      if (message.counts) this.counts.set(pairOf(message), this.traded(message) + 1);
+      if (message.now) this.introduced.add(pairOf(message));
+      this.follow(toPty, entry, since, { sent: text, midTurn: Boolean(midTurn || itself), shared, itself });
+    }
+    // It reads this once the command it runs has ended.
+    const urgent = midTurn && entries.find((entry) => this.timing(entry) === "next");
+    if (urgent) this.letGo(toPty, urgent);
+    this.core.emit("live");
+  }
+
+  /** Waits for a message's answer from here on. A question nobody can be brought an answer to isn't open: its CLI answers it in its own window. */
+  private follow(toPty: string, { message, follow }: Entry, since: number, more: Partial<WaitSpec>): void {
+    if (message.state === "replaced") return;
+    const { from } = message;
+    // Its asker isn't back since a restart: it is waited for from then on (see MessageDesk.refresh).
+    if (follow.waiter?.id && from && !from.ptyId && from.runId) return;
+    // Its words may have changed while it waited.
+    const began = follow.waiter?.id ? { began: beganWith(message.text) } : {};
+    if (follow.waiter) this.answers.watchAnswer(toPty, { ...follow.waiter, ...began, ...more }, since, from?.ptyId ?? null);
+    else if (wantsAnswer(message.kind)) this.inbox.settle(message, "closed");
   }
 }
+
+/** Who a message is from when it comes from a terminal VibeForge didn't open. */
+export const OUTSIDE = "a terminal outside VibeForge";
+
+/** What the messages between two CLIs are counted under: their terminals, also when the sender's has closed since. */
+const pairKeyOf = (from: Party | null, to: Party) => pairKey(from ? (from.ptyId ?? from.was ?? from.runId ?? from.label) : "outside", to.ptyId ?? to.runId ?? "");
+const pairOf = ({ from, to }: InboxMessage) => pairKeyOf(from, to);
+
+/** How much of a paste, or of what `vibeforge inbox` prints, a message takes up. */
+const sizeOf = ({ savedAt, text }: InboxMessage) => (savedAt ?? text).length;
+
+const replacedBy = (id: string) => `You replaced this message with ${id}.`;
+
+/** Whether these ask their CLI for more than one thing, so that the end of the turn that read them answers none of them for certain. */
+const isShared = (entries: readonly Entry[]) => entries.filter(({ message }) => wantsAnswer(message.kind) || (message.kind === "update" && !message.onlyNews)).length > 1;
+
+/** A person's words go in by themselves, and so does a review. */
+const isAlone = ({ message }: Entry) => Boolean(message.person || message.whole);
+
+/** Whether a command holds its sender's turn open for the answer to this one. */
+const isAwaited = ({ follow: { waiter } }: Entry) => Boolean(waiter && !waiter.over && !waiter.gone?.aborted);
 
 /** A terminal and the CLI in it. */
 const boxKey = (session: LiveSession) => `${session.ptyId}|${cliIn(session)}`;
@@ -836,7 +1099,7 @@ function drawnAnew(item: Typing, look: TerminalLook): void {
 }
 
 /** A person's words that are a command to the CLI itself ("/compact", "!ls"): typed in one go, as they would, once the CLI is free. */
-const isCommand = (message: Message) => Boolean(message.person) && /^\s*[/!]/.test(message.text);
+const isCommand = (message: InboxMessage) => Boolean(message.person) && /^\s*[/!]/.test(message.text);
 
 /** What is left of typed keys once Backspace, Ctrl+W, Ctrl+U and Ctrl+C have done their work; only the end matters. */
 function edited(typed: string): string {

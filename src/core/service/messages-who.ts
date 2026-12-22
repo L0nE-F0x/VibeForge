@@ -1,4 +1,6 @@
+import type { Party } from "../../shared/inbox.js";
 import { Handles, reachable, type Reachable } from "../agent-talk.js";
+import { cliIn } from "../checkout.js";
 import { cwdAllowed } from "../places.js";
 import type { AgentTier, EngineRow, LiveSession } from "../types.js";
 import type { ServiceCore } from "./core.js";
@@ -31,6 +33,18 @@ export class Roster {
       },
       this.handles,
     );
+  }
+
+  /** One end of a message: this CLI, as it is now. */
+  party({ ptyId, label, handle }: Pick<Reachable, "ptyId" | "label" | "handle">): Party {
+    const session = this.core.live.get(ptyId);
+    return { label, handle, ptyId, cli: session ? cliIn(session) : null, runId: session?.runId ?? null, workspaceId: session?.workspaceId ?? null };
+  }
+
+  /** The same for a terminal; null when no coding CLI runs in it any more. */
+  partyAt(ptyId: string): Party | null {
+    const item = this.list().find((one) => one.ptyId === ptyId);
+    return item ? this.party(item) : null;
   }
 
   engineOf(session: LiveSession, rows: readonly EngineRow[] = this.core.store.readEngineRows()): { id: string; label: string; bin: string } | null {

@@ -1,17 +1,22 @@
 import { useSyncExternalStore } from "react";
 import type { LiveSession, RunOrigin } from "../shared/api.js";
+import { waitsForPerson } from "../shared/inbox.js";
 
 // Which coding CLIs want you, one mark per terminal: one that was working and went quiet, or sat
 // on its first screen asking something ("waiting"), or one that finished ("done"), while you
-// weren't looking at it. Looking at that terminal, or at its chat or task, clears its mark and no
-// other. Each mark belongs to one place, the one a click on it opens: a chat (Agents or Chat), a
-// task (Tasks), or a workspace (Code). That place's rail button glows while it has a mark.
+// weren't looking at it. A message from another CLI that waits for you to send it marks the
+// terminal it is for ("waiting"), whatever the CLI there is doing. Looking at that terminal, or at
+// its chat or task, clears its mark and no other. Each mark belongs to one place, the one a click
+// on it opens: a chat (Agents or Chat), a task (Tasks), or a workspace (Code). That place's rail
+// button glows while it has a mark.
 
 export type Attention = "waiting" | "done";
 
 export interface AttentionMark {
   ptyId: string;
   attention: Attention;
+  /** The messages to it that wait for you (their ids). Without, it is the CLI itself that does. */
+  messages?: readonly string[];
   label: string;
   origin: RunOrigin | null;
   workspaceId: string | null;
@@ -50,6 +55,10 @@ export const FIRST_SCREEN_MS = 12_000;
 /** A CLI flickering between busy and quiet knocks once, not every time. */
 const REFLAG_QUIET_MS = 60_000;
 
+/** The CLIs' own marks, and those of the messages to them. */
+let cliMarks: ReadonlyMap<string, AttentionMark> = new Map();
+let messageMarks: ReadonlyMap<string, AttentionMark> = new Map();
+/** Both, one per terminal: its messages while they wait for you, and its CLI's own mark again once they have gone. */
 let marks: ReadonlyMap<string, AttentionMark> = new Map();
 let workspaces: ReadonlyMap<string, Attention> = new Map();
 let chats: ReadonlyMap<string, { agentId: string | null; attention: Attention }> = new Map();
@@ -159,12 +168,17 @@ interface Seen {
   needsInput: boolean;
   /** When it last made a sound (ms). */
   knockedAt: number;
-  mark: Omit<AttentionMark, "attention" | "since">;
+  /** The messages to it that waited for you, by id. */
+  messages: readonly string[];
+  mark: Omit<AttentionMark, "attention" | "messages" | "since">;
 }
 
 const seen = new Map<string, Seen>();
 
 const isCli = (session: LiveSession) => session.kind === "run" || Boolean(session.programEngineId);
+
+/** The messages to this terminal that wait for you, by id. */
+const waitingMessages = (session: LiveSession) => (session.talk?.waiting ?? []).filter((message) => message.toPty === session.ptyId && waitsForPerson(message.hold)).map((message) => message.id);
 
 function details(session: LiveSession): Seen["mark"] {
   return {
@@ -186,7 +200,8 @@ function details(session: LiveSession): Seen["mark"] {
  * Keep following muted terminals so unmuting never replays an earlier change.
  */
 export function trackLive(live: readonly LiveSession[], looking: Looking | null, now: number = Date.now(), muted?: ReadonlySet<string>): AttentionMark[] {
-  const next = new Map(marks);
+  const next = new Map(cliMarks);
+  const nextMessages = new Map(messageMarks);
   const fresh: AttentionMark[] = [];
   const watchedOrMuted = (mark: Seen["mark"]) =>
     (mark.workspaceId !== null && muted?.has(mark.workspaceId)) ||
@@ -215,7 +230,7 @@ export function trackLive(live: readonly LiveSession[], looking: Looking | null,
     const before = seen.get(session.ptyId);
     const was: Seen = before
       ? { ...before, mark: details(session) }
-      : { cli: false, working: false, worked: false, cliSince: now, firstChecked: false, needsInput: false, knockedAt: -Infinity, mark: details(session) };
+      : { cli: false, working: false, worked: false, cliSince: now, firstChecked: false, needsInput: false, knockedAt: -Infinity, messages: [], mark: details(session) };
     if (cli && !was.cli) Object.assign(was, { worked: working, cliSince: now, firstChecked: false });
     // Seen by you or muted: its next quiet spell can be news again.
     if (watchedOrMuted(was.mark)) was.knockedAt = -Infinity;
@@ -239,12 +254,25 @@ export function trackLive(live: readonly LiveSession[], looking: Looking | null,
     }
     // Busy again: whatever it was waiting for was answered.
     if (cli && working && next.get(session.ptyId)?.attention === "waiting") next.delete(session.ptyId);
-    seen.set(session.ptyId, { ...was, cli, working, needsInput, worked: was.worked || (cli && working) });
+    // A message that starts to wait for you is news once, also while its CLI works. Its mark goes
+    // when it no longer waits.
+    const messages = waitingMessages(session);
+    const old = nextMessages.get(session.ptyId);
+    const news = watchedOrMuted(was.mark) ? [] : messages.filter((id) => !was.messages.includes(id));
+    const marked = messages.filter((id) => news.includes(id) || old?.messages?.includes(id));
+    if (!marked.length) nextMessages.delete(session.ptyId);
+    else if (news.length || marked.length !== old?.messages?.length) {
+      const mark: AttentionMark = { ...was.mark, attention: "waiting", messages: marked, since: old?.since ?? now };
+      nextMessages.set(mark.ptyId, mark);
+      if (news.length) fresh.push(mark);
+    }
+    seen.set(session.ptyId, { ...was, cli, working, needsInput, worked: was.worked || (cli && working), messages });
   }
   for (const [ptyId, was] of seen) {
     if (present.has(ptyId)) continue;
     // Routine runs already notify through ServiceCore.notifyFinished with their result.
     if (was.cli && was.mark.origin !== "routine") flag(was, "done");
+    nextMessages.delete(ptyId);
     seen.delete(ptyId);
   }
 
@@ -253,7 +281,8 @@ export function trackLive(live: readonly LiveSession[], looking: Looking | null,
     const ended = !present.has(mark.ptyId);
     if (watchedOrMuted(mark) || (looking && ended && markPlace(mark) === "code" && mark.workspaceId === looking.workspaceId)) next.delete(mark.ptyId);
   }
-  if (!sameMarks(marks, next)) commit(next);
+  for (const mark of nextMessages.values()) if (watchedOrMuted(mark)) nextMessages.delete(mark.ptyId);
+  commit(next, nextMessages);
   return fresh;
 }
 
@@ -314,26 +343,24 @@ export function marksIn(all: ReadonlyMap<string, AttentionMark>, place: MarkPlac
 }
 
 function forget(drop: (mark: AttentionMark) => boolean): void {
-  const next = new Map(marks);
-  for (const mark of marks.values()) if (drop(mark)) next.delete(mark.ptyId);
-  if (next.size !== marks.size) commit(next);
+  const kept = (from: ReadonlyMap<string, AttentionMark>) => new Map([...from].filter(([, mark]) => !drop(mark)));
+  commit(kept(cliMarks), kept(messageMarks));
 }
 
-function commit(next: ReadonlyMap<string, AttentionMark>): void {
-  marks = next;
-  workspaces = byWorkspace(next);
-  chats = byChat(next);
-  tasks = byTask(next);
+function commit(clis: ReadonlyMap<string, AttentionMark>, messages: ReadonlyMap<string, AttentionMark>): void {
+  if (sameMarks(cliMarks, clis) && sameMarks(messageMarks, messages)) return;
+  cliMarks = clis;
+  messageMarks = messages;
+  marks = new Map([...clis, ...messages]);
+  workspaces = byWorkspace(marks);
+  chats = byChat(marks);
+  tasks = byTask(marks);
   changed();
 }
 
+/** Whether both hold the same marks: one that changes is made anew. */
 function sameMarks(a: ReadonlyMap<string, AttentionMark>, b: ReadonlyMap<string, AttentionMark>): boolean {
-  if (a.size !== b.size) return false;
-  for (const [key, mark] of a) {
-    const other = b.get(key);
-    if (!other || other.attention !== mark.attention || other.since !== mark.since) return false;
-  }
-  return true;
+  return a.size === b.size && [...a].every(([ptyId, mark]) => b.get(ptyId) === mark);
 }
 
 const louder = (a: Attention | undefined, b: Attention): Attention => (a === "waiting" || b === "waiting" ? "waiting" : "done");
@@ -364,6 +391,8 @@ export function resetAttention(): void {
   seen.clear();
   awaitingReview.clear();
   reviewed.clear();
+  cliMarks = new Map();
+  messageMarks = new Map();
   marks = new Map();
   workspaces = new Map();
   chats = new Map();

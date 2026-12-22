@@ -313,11 +313,19 @@ export function timesShown(cli: LaunchKind, look: TerminalLook, find: string): n
 /** What Antigravity writes behind a message that it keeps until the turn is over, whole or cut off at the edge of a narrow terminal. */
 const KEPT = /\((?:a|al|alt|alt\+|alt\+m.*)$/;
 
+/** Where, among the messages Antigravity shows, the last one with `find` in it is that it still holds; -1 when there is none. */
+function lastHeld(shown: readonly string[], find: string): number {
+  const wanted = squeeze(find);
+  return wanted ? shown.findLastIndex((message) => message.startsWith("▸") && message.includes(wanted)) : -1;
+}
+
+/** Whether the CLI shows that it still holds this message. Only Antigravity's screen says so, and its log doesn't. */
+export const heldOnScreen = (cli: LaunchKind, look: TerminalLook, find: string): boolean => cli === "agy" && lastHeld(shownMessages(cli, look), find) >= 0;
+
 /** Whether the CLI keeps the message containing `find` in its own line until its turn is over. Null when a narrow terminal cuts off what says so. */
 export function waitsForTurnEnd(cli: LaunchKind, look: TerminalLook, find: string): boolean | null {
-  const wanted = squeeze(find);
-  const shown = cli === "agy" && wanted ? shownMessages(cli, look) : [];
-  const at = shown.findLastIndex((message) => message.startsWith("▸") && message.includes(wanted));
+  const shown = cli === "agy" ? shownMessages(cli, look) : [];
+  const at = lastHeld(shown, find);
   if (at < 0) return false;
   if (KEPT.test(shown[at])) return true;
   // One row for all that it is about to read.

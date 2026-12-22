@@ -596,6 +596,8 @@ export interface ReplyOf {
   session?: string | null;
   /** Else a session that was sent all of these words; without them, any session in the folder will do. */
   words?: string;
+  /** Only the turn that was under way then (ms). */
+  at?: number;
   /** When the run ended (ms): sessions written to around then are looked at first. Not given while it is open. */
   until?: number;
 }
@@ -679,12 +681,18 @@ export function answerTo(kind: ReplyLog, log: LogInput, events: LogInput, since:
 
 /**
  * The answer of the last turn that has finished in one CLI's log (`events` is Grok Build's second
- * file), looking at the `back` newest prompts.
+ * file), looking at the `back` newest prompts. With `at` it is the turn that was under way then,
+ * whatever came after it: null when that one was stopped, or still goes on.
  */
-export function lastReplyIn(kind: ReplyLog, log: LogInput, events: LogInput = "", words = "", back = 2): string | null {
+export function lastReplyIn(kind: ReplyLog, log: LogInput, events: LogInput = "", words = "", back = 2, at?: number): string | null {
   const turns = turnsIn(kind, log);
+  if (turns && at !== undefined) return turns.findLast(({ took }) => took.length > 0 && took[0].at <= at)?.reply?.trim() || null;
   if (turns) return newestReply(turns, words, back);
   const starts = promptTimes(kind, kind === "grok" ? events : log);
+  if (at !== undefined) {
+    const start = starts.findLast((time) => time <= at);
+    return (start !== undefined && turnFor(kind, log, events, start).reply?.trim()) || null;
+  }
   if (words) {
     for (const since of starts.slice(-4).reverse()) {
       const turn = turnFor(kind, log, events, since, words);

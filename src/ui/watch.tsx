@@ -36,6 +36,19 @@ export function markWhere(mark: AttentionMark, names: Partial<Omit<Names, "agent
   return names.workspaces?.find((workspace) => workspace.id === mark.workspaceId)?.name ?? "";
 }
 
+/** What a list of marks calls one: the CLI that wants you, or the messages to it that wait for you. */
+export function markName(t: Translator, mark: AttentionMark, names: Partial<Names>): string {
+  const label = markWho(mark, names);
+  return mark.messages ? t.count("notify.messageFor", mark.messages.length, { label }) : label;
+}
+
+/** The same as a sentence: "Claude Code is waiting for you", "A message for Claude Code waits for you". */
+export function markNews(t: Translator, mark: AttentionMark, names: Partial<Names>): string {
+  const label = markWho(mark, names);
+  if (mark.messages) return t.count("notify.message", mark.messages.length, { label });
+  return t(mark.attention === "waiting" ? "notify.waiting" : "notify.done", { label });
+}
+
 /**
  * Of what was just marked, what to tell in one note: everyone who started waiting, or else
  * everyone who finished. A task's finished run is left out: the core tells that one itself, with
@@ -98,11 +111,12 @@ export function SessionWatch() {
   useEffect(() => {
     const present = new Set((liveRef.current ?? []).map((session) => session.ptyId));
     const waiters = waiting.slice(0, 8).map((mark) => {
+      const name = markName(t, mark, names.current);
       const where = markWhere(mark, names.current);
-      return { label: where ? `${markWho(mark, names.current)} · ${where}` : markWho(mark, names.current), route: routeForMark(mark, present.has(mark.ptyId)) };
+      return { label: where ? `${name} · ${where}` : name, route: routeForMark(mark, present.has(mark.ptyId)) };
     });
     void call("app.attention", { count: waiting.length, waiters }).catch(() => undefined);
-  }, [waiting, agents, chats, workspaces, tasks]);
+  }, [waiting, agents, chats, workspaces, tasks, t]);
 
   // A mark whose workspace, chat or task was deleted has nowhere left to be cleared.
   useEffect(() => {
@@ -140,10 +154,9 @@ export function SessionWatch() {
       // while VibeForge is in the background, as a toast with Open while you're in it.
       const { kind, group } = tell;
       const first = group[0];
-      const who = group.map((mark) => markWho(mark, names.current));
       const present = new Set(live.map((session) => session.ptyId));
-      const title = group.length === 1 ? t(kind === "waiting" ? "notify.waiting" : "notify.done", { label: who[0] }) : t(kind === "waiting" ? "notify.waitingMany" : "notify.doneMany", { count: group.length });
-      const body = group.length === 1 ? markWhere(first, names.current) : listNames(t, who);
+      const title = group.length === 1 ? markNews(t, first, names.current) : t(kind === "waiting" ? "notify.waitingMany" : "notify.doneMany", { count: group.length });
+      const body = group.length === 1 ? markWhere(first, names.current) : listNames(t, group.map((mark) => markName(t, mark, names.current)));
       const to = routeForMark(first, present.has(first.ptyId));
       if (!document.hasFocus()) void call("app.notify", { title, body, route: to }).catch(() => undefined);
       else if (settingsRef.current?.notify) {

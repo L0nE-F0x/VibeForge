@@ -285,7 +285,7 @@ export function fakeClis(opts: WorldOptions = {}) {
     const { kind, words = "", of } = asked;
     const newest = logsOf(asked).sort((a, b) => b.mtimeMs - a.mtimeMs);
     const log = of?.session ? newest.find(({ session }) => session === of.session) : newest.find(({ rows }) => !of?.words || rows.some((row) => asksFor(kind, row, of.words!)));
-    return log ? lastReplyIn(kind, log.rows, [], words) : null;
+    return log ? lastReplyIn(kind, log.rows, [], words, undefined, of?.at) : null;
   };
   host.watchReply = (asked) =>
     new Promise((resolve) => {
@@ -400,10 +400,22 @@ export function fakeClis(opts: WorldOptions = {}) {
     return fakeClis({ clock, logs, place, configRoot: base.configRoot, dataRoot: base.dataRoot });
   }
 
+  /** VibeForge is killed this moment, and its CLIs with it, and is opened again after a while: the new world has what was on disk. */
+  async function crash(away = 60_000): Promise<World> {
+    const kept = `${base.dataRoot}-kept`;
+    fs.cpSync(base.dataRoot, kept, { recursive: true });
+    terminals.clear();
+    await svc.close();
+    fs.rmSync(base.dataRoot, { recursive: true, force: true });
+    fs.renameSync(kept, base.dataRoot);
+    clock.pass(away);
+    return fakeClis({ clock, logs, place, configRoot: base.configRoot, dataRoot: base.dataRoot });
+  }
+
   /** The CLI in a terminal, also one that the service started by itself. */
   const cliOf = (pty: string): Cli => terminals.get(pty)!.cli;
 
-  return { ctx: { ...base, place, exit }, clock, workspace, start, cliOf, type, pass, quit, restart };
+  return { ctx: { ...base, place, exit }, clock, workspace, start, cliOf, type, pass, quit, restart, crash };
 }
 
 export type World = ReturnType<typeof fakeClis>;
