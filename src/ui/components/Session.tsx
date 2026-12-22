@@ -138,7 +138,8 @@ export function Composer({
     const ok = await onSend(value);
     if (ok !== false) return;
     // It didn't go: put it back, here if this box is still here, and in the draft for one made since.
-    if (sentFrom) seedDraft(sentFrom, typed);
+    // Not over what has been typed in the meantime.
+    if (sentFrom && !readDraft<string>(sentFrom)) seedDraft(sentFrom, typed);
     setText((now) => (now ? now : typed));
   }
 

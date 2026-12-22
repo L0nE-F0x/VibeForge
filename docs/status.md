@@ -8,6 +8,11 @@ Every change runs `npm test` (2,700+ tests, including the real PTY host driven w
 
 **CLI coordination in 3.35.0.** A real terminal and control socket in the isolated build ran `vibeforge viby status` and two `ask` commands during one run. A stand-in planner drafted an answer, the desktop edited and sent it, then Viby answered the follow-up automatically. The service tests cover an existing CLI receiving a queued message, concurrent callers, cancellation, approval modes, offline restrictions, stale drafts, limits and the phone view. Both tours and the full question and reply scenario passed in all seven languages. The website card fit widths of 320, 390 and 1440 pixels. [Status timings](viby-performance.md#cli-progress-reports-on-omarchy-2026-12-16) include launcher startup and the authenticated socket round trip. Local mock endpoints exercised the installed Claude Code and Codex argument restrictions with scratch profiles. The Codex check found that global instructions survive its config switch, so those profiles use manual replies. No signed-in model or live phone participated.
 
+## Small fixes found while filming 4.2.0 (unreleased)
+
+- **Fixes:** listed under Unreleased in the changelog. `e2e/fits-and-follows.e2e.ts` checks them in the built app: rail labels in all seven languages at 864 px, the **Orchestrator** panel in **Code** and in Viby's plan, narrow pane titles, Home's **Resume**, **Load in box**, a tab's icon, the listening bar and the Update window. The phone and Tasks scenarios cover theirs.
+- **Not checked yet:** a physical phone, a real microphone and signed-in CLIs (stand-ins and scratch profiles were used).
+
 ## Unified saved agents in Code, Antigravity Orchestrator effort fix, and Phone Remote screen hardening in 4.2.0
 
 These changes shipped in 4.2.0 (2026-12-21) on top of 4.1.2 (2026-12-21).

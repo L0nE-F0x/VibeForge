@@ -72,8 +72,9 @@
 
 /* Labels: translations vary in length, so the longest ones end in an ellipsis instead of spilling. */
 .rail-btn > span:not(.rail-badge):not(.rail-dot) {
-  max-width: 100%;
-  padding: 0 2px;
+  /* The rail's width rather than the button's, so "Historique" and "Navigateur" keep their letters. */
+  flex: none;
+  max-width: calc(var(--rail) - 4px);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -198,7 +199,8 @@
   background: var(--gradient);
 }
 
-@media (max-height: 850px) {
+/* With every view shown, the roomy spacing needs about 880px. */
+@media (max-height: 900px) {
   .rail, .rail-foot { gap: 1px; padding-block: 5px; }
   .rail-logo { margin-bottom: 4px; }
   .rail-btn { padding-block: 4px; gap: 2px; }

@@ -300,7 +300,7 @@ export function OrchestratorView() {
         </Popover>
       )}
       {memoryOpen && <VibyMemorySheet onClose={() => setMemoryOpen(false)} />}
-      {rambleOpen && <RambleInboxSheet onClose={() => setRambleOpen(false)} />}
+      {rambleOpen && <RambleInboxSheet onClose={() => setRambleOpen(false)} onLoad={() => setTypingOpen(true)} />}
       {engineId === LOCAL_ENGINE_ID && view?.localContextWarning && (
         <div style={{ padding: "0 14px 8px" }}>
           <Notice tone="warn">

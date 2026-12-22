@@ -30,9 +30,18 @@ export function notesBlocks(markdown: string): NotesBlock[] {
   return blocks;
 }
 
-/** What a release's notes lead with: their first bold sentence, else their first line. */
+const HEADLINE_LENGTH = 180;
+
+/**
+ * What a release's notes lead with, on one line: the bold words their first paragraph or list item
+ * starts with, else its first sentence. A word in bold further on ("the **Code** panel") says nothing alone.
+ */
 export function headline(notes: string): string {
-  const bold = /\*\*(.+?)\*\*/s.exec(notes);
-  const text = bold ? bold[1] : (notes.split("\n").find((line) => line.trim()) ?? "");
-  return text.replace(/\s+/g, " ").replace(/^[-*#>\s]+/, "").trim().slice(0, 300);
+  const blocks = notesBlocks(notes);
+  const first = blocks.find((block) => block.kind !== "head") ?? blocks[0];
+  const text = first?.kind === "list" ? first.items[0] : (first?.text ?? "");
+  const lead = /^\*\*(.+?)\*\*/.exec(text)?.[1] ?? /^.*?[.!?](?=\s|$)/.exec(text)?.[0] ?? text;
+  const plain = lead.replace(/\*\*/g, "").replace(/`/g, "").trim();
+  if (plain.length <= HEADLINE_LENGTH) return plain;
+  return `${plain.slice(0, HEADLINE_LENGTH).replace(/\s+\S*$/, "")}…`;
 }

@@ -5,7 +5,7 @@ import path from "node:path";
 import type { BrowserWindow, DownloadItem, WebContentsView, WebContentsViewConstructorOptions } from "electron";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BrowserStore } from "../../src/core/browser-store.js";
-import { AppBrowser, type BrowserBlockedReason, type BrowserUiAction } from "../../electron/browser.js";
+import { AppBrowser, readFavicon, type BrowserBlockedReason, type BrowserUiAction } from "../../electron/browser.js";
 
 class FakeWebContents extends EventEmitter {
   url = "about:blank";
@@ -89,6 +89,7 @@ class FakeSession extends EventEmitter {
   setDevicePermissionHandler = vi.fn();
   setDisplayMediaRequestHandler = vi.fn();
   webRequest = { onBeforeRequest: vi.fn() };
+  fetch = vi.fn(async (_url: string, _init?: RequestInit) => new Response("icon", { headers: { "Content-Type": "image/png" } }));
 }
 
 class FakeView {
@@ -401,5 +402,62 @@ describe("AppBrowser (main-process dedicated Browser view)", () => {
     expect(h.browser.state().tabs[0].error).toContain("crashed");
     expect(h.browser.activeWebContents()).toBeNull();
     h.browser.dispose();
+  });
+});
+
+describe("a tab's icon", () => {
+  const PNG = `data:image/png;base64,${Buffer.from("icon").toString("base64")}`;
+
+  async function opened() {
+    const h = harness();
+    h.browser.show({ x: 0, y: 0, width: 800, height: 600 });
+    h.browser.navigate("https://example.com/one");
+    await Promise.resolve();
+    return { ...h, wc: h.views[0].webContents!, icon: () => h.browser.state().tabs[0].favicon };
+  }
+
+  it("is read through the browser's session, without cookies, and handed over as a picture the window may show", async () => {
+    const h = await opened();
+    h.wc.emit("page-favicon-updated", {}, ["https://example.com/favicon.ico"]);
+    expect(h.icon()).toBeNull();
+    await vi.waitFor(() => expect(h.icon()).toBe(PNG));
+    h.wc.emit("page-favicon-updated", {}, ["https://example.com/favicon.ico"]);
+    expect(h.icon()).toBe(PNG);
+    expect(h.fakeSession.fetch).toHaveBeenCalledTimes(1);
+    expect(h.fakeSession.fetch.mock.calls[0][1]).toMatchObject({ credentials: "omit" });
+  });
+
+  it("stays while you move about a site, and goes when a link leads to another", async () => {
+    const h = await opened();
+    h.wc.emit("page-favicon-updated", {}, ["https://example.com/favicon.ico"]);
+    await vi.waitFor(() => expect(h.icon()).toBe(PNG));
+    h.wc.url = "https://example.com/two";
+    h.wc.emit("did-navigate");
+    expect(h.icon()).toBe(PNG);
+    h.wc.url = "https://example.org/";
+    h.wc.emit("did-navigate");
+    expect(h.icon()).toBeNull();
+  });
+
+  it("never comes late onto another page", async () => {
+    const h = await opened();
+    let finish: (response: Response) => void = () => undefined;
+    h.fakeSession.fetch.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
+    h.wc.emit("page-favicon-updated", {}, ["https://example.com/slow.png"]);
+    h.browser.navigate("https://example.org/");
+    finish(new Response("icon", { headers: { "Content-Type": "image/png" } }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(h.icon()).toBeNull();
+  });
+
+  it("is left out when it isn't a picture, is too big, or can't be had", async () => {
+    const from = (response: () => Promise<Response>) => readFavicon({ fetch: response } as never, "https://example.com/icon");
+    const image = { "Content-Type": "image/png" };
+    expect(await from(async () => new Response("<p>no</p>", { headers: { "Content-Type": "text/html" } }))).toBeNull();
+    expect(await from(async () => new Response("gone", { status: 404, headers: image }))).toBeNull();
+    expect(await from(async () => new Response(new Uint8Array(300 * 1024), { headers: image }))).toBeNull();
+    expect(await from(async () => new Response(null, { headers: image }))).toBeNull();
+    expect(await from(async () => Promise.reject(new Error("offline")))).toBeNull();
+    expect(await readFavicon(null, "https://example.com/icon")).toBeNull();
   });
 });

@@ -1082,7 +1082,7 @@ export const ja: Catalog = {
   "settings.quotaAlertsHint": "枠ごとに各段階 1 回、リセットされるまで。Omarchy の使用量ウィジェットで通知されているならオフのままに。",
   "settings.quotaAlertsNeedsNotify": "先に通知をオンにしてください。",
   // ---------------------------------------------------------------- mic toggle
-  "voice.clickToStop": "終わったらマイクか「停止」をクリック · `Esc` で取り消し",
+  "voice.clickToStop": "終わったらマイクか「完了」をクリック · `Esc` で取り消し",
   "code.dictate": "フォーカス中のターミナルに口述",
   // ---------------------------------------------------------------- shared words, more
   "common.notOnPath": "（PATH にありません）",

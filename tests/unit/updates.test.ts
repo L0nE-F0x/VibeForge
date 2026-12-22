@@ -216,7 +216,9 @@ describe("versioned installs", () => {
   it("finds what a release's notes lead with", () => {
     expect(headline("**Updates download only what changed.** Electron stays.")).toBe("Updates download only what changed.");
     expect(headline("- **Two\nlines** after")).toBe("Two lines");
-    expect(headline("\n\n## Fixed\n- a thing")).toBe("Fixed");
+    // "Fixed" alone says nothing about a release; what was fixed does.
+    expect(headline("\n\n## Fixed\n- a thing")).toBe("a thing");
+    expect(headline("## Fixed")).toBe("Fixed");
     expect(headline("")).toBe("");
   });
 });

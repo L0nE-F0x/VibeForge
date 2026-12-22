@@ -1081,7 +1081,7 @@ export const pt: Catalog = {
   "settings.quotaAlertsHint": "Uma vez por etapa em cada janela, até ela reiniciar. Deixe desligado se o widget de uso do Omarchy já avisa você.",
   "settings.quotaAlertsNeedsNotify": "Ative as notificações primeiro.",
   // ---------------------------------------------------------------- mic toggle
-  "voice.clickToStop": "Clique no microfone ou em Parar quando terminar · `Esc` cancela",
+  "voice.clickToStop": "Clique no microfone ou em Pronto quando terminar · `Esc` cancela",
   "code.dictate": "Ditar no terminal em foco",
   // ---------------------------------------------------------------- shared words, more
   "common.notOnPath": "(fora do PATH)",
