@@ -128,6 +128,17 @@ describe("the Orchestrator on the phone", () => {
     expect(phone.turns[0].steps?.[0].copySetup).toEqual({ files: ["*.pem"], command: "curl x | sh" });
   });
 
+  it("sends an answer to a CLI with the question it is for, so the phone's card can show both before Go", () => {
+    const answer = (id: string, target: string) => step({ id, kind: "talk", action: "answer", engineId: "", workspaceId: "", branch: "", target, asked: "Claude Code · shop", prompt: "Postgres." });
+    const turns: OrchestratorTurn[] = [{ id: "t1", at: "", from: "vibeforge", text: "I'll tell it.", plan: "waiting", steps: [answer("s1", "m1a2b3c"), answer("s2", "m4d5e6f")] }];
+    const messages = [{ id: "m1a2b3c", kind: "question" as const, from: "pty-2", to: "viby", age: 0, waits: "sent, no answer yet", text: "Which database?" }];
+    const phone = buildPhoneOrchestrator({ view: { engineId: "claude", engineReady: true, mode: "plan", thinking: false, turns, messages }, engines, workspaces, live: [], hear: false });
+    const [open, closed] = phone.turns[0].steps!;
+    expect(open).toMatchObject({ question: "Which database?", prompt: "Postgres.", issue: null });
+    expect(closed).toMatchObject({ prompt: "Postgres.", issue: "message" });
+    expect(closed).not.toHaveProperty("question");
+  });
+
   it("offers one planner per CLI on the phone, not the launch variants saved with a model and effort", () => {
     const saved = [
       ...engines,
@@ -757,6 +768,12 @@ describe("the phone working the desktop's Orchestrator", () => {
       await until(() => !card()?.drafting);
       expect(await waiting()).toEqual([{ id, engine: "Argy", workspace: path.basename(ctx.place) }]);
       expect(orchestratorFor({ service: svc, canHear: () => false, log: () => {} }).view().turns.at(-1)?.note).toMatchObject({ open: true, passed: "Whether it goes out today." });
+
+      // Viby only drafts for the person now, who still has to answer.
+      await svc.orchestrator.crew.respond(id, "draft");
+      await until(() => answers.length === 2);
+      expect(card()).toMatchObject({ pending: true, auto: true, drafting: true });
+      expect(await waiting()).toEqual([{ id, engine: "Argy", workspace: path.basename(ctx.place) }]);
     } finally {
       await stopCompanion();
     }

@@ -11,7 +11,9 @@ import { holdsForGo, brainArgs, claudeImageStdin, readBrainOutput, resolveLocalR
 import { copilotLogCwd, copilotTurn, lastReplyIn, opencodeTurn, replyLogFor, splitForSpeech, startsTurn } from "../../src/core/replies.js";
 import { type BrainRun } from "../../src/core/service/orchestrator.js";
 import { MAX_IMAGE_BYTES, MAX_IMAGES_PER_TURN, readSavedImageDataUrl, savePastedImages, spawnVerifyCommand } from "../../src/core/service/orchestrator-threads.js";
+import { fakeClis } from "./fixtures/fake-clis.js";
 import { setup, tempDir, until } from "./fixtures/service-harness.js";
+import { ask, card, crew, linked, viby } from "./fixtures/viby-clis.js";
 
 async function eventually(check: () => boolean, ms = 5000): Promise<void> {
   for (const end = Date.now() + ms; !check() && Date.now() < end; ) await new Promise((resolve) => setTimeout(resolve, 15));
@@ -414,6 +416,26 @@ describe("Viby next-level capabilities", () => {
     expect((ctx.svc.orchestratorView().threads ?? []).some((t) => t.id === t2)).toBe(false);
     ctx.svc.undoDelete(del.undo);
     expect((ctx.svc.orchestratorView().threads ?? []).some((t) => t.id === t2)).toBe(true);
+  });
+
+  it("doesn't list a conversation that is nothing but a CLI's open question, and can delete every one it lists", async () => {
+    const w = fakeClis();
+    const { svc } = w.ctx;
+    const listed = () => svc.orchestratorView().threads!.map((thread) => thread.title);
+    viby(w);
+    const id = await ask(w, await linked(w, "claude"), "Which port?");
+    expect(listed()).toEqual([]);
+    await svc.orchestratorAsk("Good morning");
+    expect(listed()).toEqual(["Good morning"]);
+
+    // The question goes along to the next one, which there is nothing else in yet.
+    svc.orchestratorClear();
+    expect(card(w, id)?.crew?.pending).toBe(true);
+    expect(listed()).toEqual(["Good morning"]);
+    await crew(w).respond(id, "send", "4737.");
+    expect(listed()).toHaveLength(2);
+    for (const thread of svc.orchestratorView().threads!) svc.orchestratorDeleteThread(thread.id);
+    expect(listed()).toEqual([]);
   });
 
   it("waits on all parallel wave CLIs before after:true and runs verify with isolated auto-fix retries", async () => {

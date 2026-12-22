@@ -10,6 +10,7 @@ import { fakeClis, type CliKind, type StartOptions } from "./fixtures/fake-clis.
 
 const SECOND = 1000;
 const MINUTE = 60 * SECOND;
+const HOUR = 60 * MINUTE;
 
 async function world(kind: CliKind = "claude", options: StartOptions = {}) {
   const w = fakeClis();
@@ -59,6 +60,15 @@ describe.each(["claude", "codex", "agy"] as const)("what %s is doing", (kind) =>
     expect(now().doing).toBe("finished");
     expect(clock.now().getTime() - now().since).toBeLessThan(11 * SECOND);
     expect(heard).toEqual([["ready", "working"], ["working", "finished"]]);
+  });
+
+  it("is ready, not finished, when all it did was to draw its first screen", async () => {
+    const { svc, pty, now, pass } = await world(kind);
+    svc.onPtyActivity(pty, true);
+    await pass(4 * SECOND);
+    expect(now().doing).toBe("working");
+    svc.onPtyActivity(pty, false);
+    expect(now().doing).toBe("ready");
   });
 
   it("needs the person while an approval prompt is open, and says which", async () => {
@@ -148,6 +158,19 @@ describe("what a CLI is doing", () => {
       await pass(10 * MINUTE);
       expect(now().doing).toBe("working");
     }
+  });
+
+  it("isn't stuck right after the computer slept in the middle of its turn", async () => {
+    const { pty, type, now, pass, clock } = await world("claude", { steps: 9 });
+    type(pty, "Build it.\r");
+    await pass(3 * SECOND);
+    clock.pass(3 * HOUR);
+    expect(now().doing).toBe("working");
+    await pass(MINUTE);
+    expect(now().doing).toBe("working");
+    // From then on it is as with any other.
+    await pass(STUCK_AFTER_MS);
+    expect(now().doing).toBe("stuck");
   });
 
   it("waits once its turn is over with a question open, or while it holds its turn open for one", async () => {
