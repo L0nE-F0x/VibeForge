@@ -260,3 +260,48 @@ test("the update sheet shows the newest notes, a tab its icon, and the listening
   expect(await app.text(".update-skipped")).toContain("A minor release that puts saved agents inside the Code panel.");
   expect(app.pageErrors).toEqual([]);
 });
+
+test("an agent takes an unused shell's place, and never one something was started in from elsewhere", { timeout: 120_000 }, async () => {
+  const app = await launchApp({ size: { width: 1600, height: 864 }, engines: ENGINES, standins: { claude: { turns: [{ say: ["Ready."], stay: true }] } } });
+  const repo = app.repo("alpha", { "README.md": "alpha\n" });
+  const { workspaces } = await app.call<File>("workspaces.add", repo);
+  await app.call("agents.save", { name: "Builder", brief: "Build it.", engine: "claude", places: [repo] });
+  await app.call("workspaces.select", workspaces[0].id);
+  await app.go("Code");
+  const live = () => app.call<Array<Live & { agentId: string | null; program?: string | null }>>("live.list");
+  const openDialog = async () => {
+    await steady(app, ".pane-hint");
+    await app.click({ name: "Start with agent…", role: "button", within: ".pane-hint" });
+    await app.waitFor(`document.querySelector('[data-testid="agent-launch-agent"]')?.selectedOptions[0]?.text.includes("Builder")`, { what: "the agent picked" });
+    await steady(app, ".modal");
+  };
+
+  // Nobody used this shell: the agent takes its place and it ends.
+  await app.click({ name: "New terminal", role: "button", within: `.workspace-col[data-workspace-col="${workspaces[0].id}"]` });
+  const [unused] = await app.waitFor(async () => ((await live()).length === 1 ? await live() : null), { what: "the shell" });
+  await app.terminal(unused.ptyId).waitForText("$");
+  await openDialog();
+  await app.click({ name: "Start in Code", role: "button", within: ".modal" });
+  await app.waitFor(async () => (await live()).some((item) => item.agentId) && !(await live()).some((item) => item.ptyId === unused.ptyId), { what: "the agent in the shell's place" });
+  expect(await app.eval(`document.querySelectorAll(".pane").length`)).toBe(1);
+
+  // While the dialog is open, a CLI starts in the next shell without a key pressed in this window
+  // (from the phone, or by Viby): it keeps running, and the agent opens beside it.
+  await app.call("runs.stop", (await live())[0].runId);
+  await app.waitFor(async () => (await live()).length === 0, { what: "the agent to end" });
+  await app.click({ name: /with a shell on the right/, role: "button" });
+  const [used] = await app.waitFor(async () => ((await live()).length === 1 ? await live() : null), { what: "the second shell" });
+  await app.terminal(used.ptyId).waitForText("$");
+  await openDialog();
+  await app.call("pty.send", used.ptyId, "claude");
+  await app.waitFor(async () => Boolean((await live()).find((item) => item.ptyId === used.ptyId)?.program), { what: "the CLI in that shell" });
+  await app.click({ name: "Start in Code", role: "button", within: ".modal" });
+  const agent = await app.waitFor(async () => (await live()).find((item) => item.agentId), { what: "the agent" });
+  await app.terminal(agent.ptyId).waitForText("Ready.");
+  // The agent has the first agent's ended pane, and the shell with the CLI in it is still beside it.
+  await app.waitFor(`[...document.querySelectorAll(".pane-title")].map((el) => el.innerText).sort().join() === "Builder,Claude Code"`, { what: "the agent beside that CLI" });
+  expect(await app.eval(`document.querySelectorAll(".pane-exit").length`)).toBe(0);
+  expect((await live()).map((item) => item.ptyId).sort()).toEqual([agent.ptyId, used.ptyId].sort());
+  await app.terminal(used.ptyId).waitForText("Ready.");
+  expect(app.pageErrors).toEqual([]);
+});

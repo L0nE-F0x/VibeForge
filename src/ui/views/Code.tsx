@@ -308,7 +308,7 @@ export function CodeView({ active, route }: { active: boolean; route: Extract<Ro
       else terminals.current.delete(paneId);
     },
     exited: (paneId, text) => panes.patchRuntime(paneId, { state: "exited", exitText: text }),
-    start: (workspace, pane, launch, continueSession) => panes.launchHere(workspace, pane, launch, { continueSession }),
+    start: (workspace, pane, launch, continueSession) => void panes.launchHere(workspace, pane, launch, { continueSession }),
     close: (workspace, pane) => void panes.closePane(workspace, pane),
     review: (runId) => go({ view: "runs", runId }),
     drag: (paneId, workspaceId) => setDragPane(paneId && workspaceId ? { workspaceId, paneId } : null),
@@ -331,7 +331,7 @@ export function CodeView({ active, route }: { active: boolean; route: Extract<Ro
     if (!agent) return;
     const chosenEngine = engineId || agent.engine;
     const res = await call("code.engine", { workspaceId: workspace.id, engineId: chosenEngine, agentId: agent.id });
-    panes.openAgentPane(workspace, res.ptyId, res.runId, { type: "engine", engineId: chosenEngine, agentId: agent.id });
+    await panes.openAgentPane(workspace, res.ptyId, res.runId, { type: "engine", engineId: chosenEngine, agentId: agent.id });
   }, t("code.startFailed"));
 
   // The tour's last step and Home's "Run a CLI": a new shell in that workspace with the CLI typed
@@ -753,7 +753,7 @@ export function CodeView({ active, route }: { active: boolean; route: Extract<Ro
             const targetWs = workspaces.find((item) => item.id === outcome.workspaceId);
             if (targetWs && !outcome.copy) {
               focusWorkspace(targetWs);
-              panes.openAgentPane(targetWs, outcome.ptyId, outcome.runId, outcome.launch, {
+              void panes.openAgentPane(targetWs, outcome.ptyId, outcome.runId, outcome.launch, {
                 replacePaneId: outcome.replacedPane?.id,
                 focus: true,
               });

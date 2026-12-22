@@ -14,7 +14,7 @@ Small things found while filming 4.2.0.
 - **Tabs in Browser show their page's icon.** They always showed the globe. The icon is read by Browser itself, without cookies, and keeps to the same limits as the page, such as Strict Offline Mode.
 - **Load in box puts a RambleVibes prompt in Viby's box right away.** The box stayed empty until you left Viby and came back. Words you had already typed stay above it.
 - **The Orchestrator panel is readable everywhere.** In **Code** the terminal showed through it, and in Viby's plan card and beside **Files** its edge was cut off. Its button shows the whole choice.
-- **Starting a CLI in a new terminal's place ends that terminal.** Started with Orchestrator, with Local or from **Start with agent…**, it left the empty shell running with no pane. A terminal you have typed in is kept, and the agent opens beside it.
+- **Starting a CLI in a new terminal's place ends that terminal.** Started with Orchestrator, with Local or from **Start with agent…**, it left the empty shell running with no pane. One you have used, also from the phone or through Viby, is kept, and the CLI opens beside it.
 - **The Update window gives the newest notes their room.** With many releases in between they shrank to one line. Skipped releases say what they were about instead of a single word, and code inside bold text no longer shows its backticks.
 - **The listening bar says where your words go.** The name was cut to a few letters. Its hint now names the **Done** button beside it.
 - **The rail shows every view on a window about 860 pixels high**, and longer labels such as *Historique* are no longer cut.
