@@ -7,7 +7,8 @@ import { ConfirmProvider, NavProvider, ToastProvider } from "../../src/ui/state.
 import { EditableStepRow, WaitingConfirm } from "../../src/ui/views/orchestrator/OrchestratorConfirm.js";
 import { usePlanContext } from "../../src/ui/views/orchestrator/shared.js";
 import { fakeClis, type World } from "./fixtures/fake-clis.js";
-import { answers, ask, crew, linked, turns, viby } from "./fixtures/viby-clis.js";
+import { got, HOUR, reopen, SECOND } from "./fixtures/message-clis.js";
+import { answers, ask, card, crew, linked, turns, viby } from "./fixtures/viby-clis.js";
 
 // The card with Go of a plan that answers a CLI's question. The answer goes out in the person's
 // name, so both are on it before Go. What its buttons do needs a page (e2e/viby-questions.e2e.ts),
@@ -67,6 +68,31 @@ describe("the Go card of an answer to a CLI", () => {
     viby(w, answers({ [host]: "The one in Paris.", [port]: "4737." }), "plan");
     await w.ctx.svc.orchestratorAsk("4737, in Paris");
     expect(words(goCard(w))).toMatch(/\|Question\|Which host\?\|Answer\|The one in Paris\.\|.*\|Question\|Which port\?\|Answer\|4737\.\|/);
+  });
+
+  it("still has the question after a restart, before its CLI is continued, and Go answers it", async () => {
+    let w = fakeClis();
+    const one = await linked(w, "codex");
+    const id = await ask(w, one, "Which database?");
+    viby(w, answers({ [id]: "Postgres." }), "plan");
+    await w.ctx.svc.orchestratorAsk("Tell Codex to use Postgres");
+    w = await w.restart(HOUR);
+    expect(words(goCard(w))).toContain("|Question|Which database?|Answer|Postgres.|");
+    expect(goButton(goCard(w))).not.toContain("disabled");
+    await w.ctx.svc.orchestratorRun(waiting(w).id);
+    expect(card(w, id)?.answer).toEqual({ by: "person", text: "Postgres." });
+    const back = await reopen(w, one, "codex");
+    await w.pass(5 * SECOND);
+    expect(got(back, "Postgres.")).toHaveLength(1);
+  });
+
+  it("can be for a question from before a restart, whose CLI isn't continued yet", async () => {
+    let w = fakeClis();
+    const id = await ask(w, await linked(w, "codex"), "Which database?");
+    w = await w.restart(HOUR);
+    viby(w, answers({ [id]: "Postgres." }), "plan");
+    await w.ctx.svc.orchestratorAsk("Tell Codex to use Postgres");
+    expect(words(goCard(w))).toContain("|Answer · Codex|Question|Which database?|Answer|Postgres.|");
   });
 
   it("offers no Go once the question was answered on its own card, and says why", async () => {

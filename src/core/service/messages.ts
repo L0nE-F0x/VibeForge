@@ -695,12 +695,12 @@ export class MessageDesk {
     this.doings.noticed(ptyId);
   }
 
-  /** The messages between these CLIs that still matter, oldest first: they wait to go in, or for their answer. */
-  between(ptyIds: readonly string[]): Array<{ message: InboxMessage; hold: Hold | null }> {
+  /** The messages between these CLIs that still matter, oldest first: they wait to go in, or for their answer. `away`: and what CLIs that VibeForge closed on, and nobody has continued yet, have asked Viby. */
+  between(ptyIds: readonly string[], away = false): Array<{ message: InboxMessage; hold: Hold | null }> {
     const theirs = (party: Party | null) => Boolean(party?.ptyId && ptyIds.includes(party.ptyId));
     return this.inbox
       .all()
-      .filter((message) => (inLine(message) || isOpen(message)) && (theirs(message.from) || theirs(message.to)))
+      .filter((message) => (inLine(message) || isOpen(message)) && (theirs(message.from) || theirs(message.to) || (away && isViby(message.to) && !message.from?.ptyId)))
       .map((message) => ({ message, hold: this.delivery.holdOf(message.id) }));
   }
 

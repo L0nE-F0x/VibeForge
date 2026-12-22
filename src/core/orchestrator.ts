@@ -1786,7 +1786,7 @@ export function resolvePlan(raw: RawPlan, context: PlanContext): OrchestratorSte
       const target = (item.target ?? "").trim();
       const message = context.messages?.find((one) => one.id === target);
       const from = context.running.find((one) => one.id === message?.from);
-      steps.push({ ...base, action: normalizeTalkAction(item.action) ?? "", target, asked: from ? `${from.engine} · ${from.workspace}` : target || "talk" });
+      steps.push({ ...base, action: normalizeTalkAction(item.action) ?? "", target, asked: from ? `${from.engine} · ${from.workspace}` : message?.from || target || "talk" });
     } else if (kind === "talk" && normalizeTalkAction(item.action) === "person") {
       steps.push({ ...base, action: "person", target: findRunning(item.target)?.id ?? (item.target ?? "").trim(), asked: item.target ?? "" });
     } else if (kind === "talk") {

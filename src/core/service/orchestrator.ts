@@ -966,9 +966,9 @@ export class OrchestratorDesk {
     else if (!text || !this.messages.answerFor(id, "person", text)) throw new Error("That question isn't open any more.");
   }
 
-  /** The messages of the CLIs here that wait, or whose answer does, when there are any. */
+  /** The messages of the CLIs here that wait, or whose answer does, when there are any, and the questions of those that nobody has continued yet. */
   private waitingMessages(): Pick<PlanContext, "messages"> {
-    const messages = this.facts.messagesOf([...this.core.live.values()].filter(isCodingCli).map((session) => session.ptyId));
+    const messages = this.facts.messagesOf([...this.core.live.values()].filter(isCodingCli).map((session) => session.ptyId), { away: true });
     return messages.length ? { messages } : {};
   }
 
