@@ -302,7 +302,12 @@ export function actsElsewhere(command: string): boolean {
 }
 
 /** Said right before one of those words, it isn't an order to do it: "don't push", "without merging". Not "don't forget to push", nor a "don't" about something else. */
-const NOT = /\b(?:don['’]?t|do\s+not|never|not|without|no\s+need|no|nobody|leave|until|before|instead\s+of|avoid)(?:\s+(?:to|the|a|an|any|anything|ever|even|yet|you|we|it|this|that|your))*\s*$/i;
+const NOT = /\b(?:(?:is|are|was|were|does|did|should|must|need)n['’]t|don['’]?t|do\s+not|never|not|without|no\s+need|no|nobody|leave|until|before|instead\s+of|avoid)(?:\s+(?:to|the|a|an|any|anything|ever|even|yet|you|we|it|this|that|your))*\s*$/i;
+/** "Don't commit, push or merge": one "don't" for all of them. Not in "don't worry, push it or merge it". */
+const NOT_ANY = /\b(don['’]?t|do\s+not|never|without|no\s+need\s+to|not)\s+(?!worry|wait|hesitate|forget|stop|bother|mind|panic|hold|be\b)((?:[\w'’-]+(?:\s+[\w'’-]+){0,2},\s*){0,4}?)([\w'’-]+(?:\s+[\w'’-]+){0,2}),?\s+(?:or|nor)\s+/gi;
+const eachRefused = (text: string) => text.replace(NOT_ANY, (_all, not: string, first: string, last: string) => `${[...first.split(","), last].map((one) => one.trim()).filter(Boolean).map((one) => `${not} ${one}`).join(". ")}. ${not} `);
+/** "Pushing waits for the person", "leave the merge to them": said of who does it. */
+const THEIRS = /\b(?:waits?|stays?|left|leave|up|decides?|belongs?)\b(?:\s+[\w'’]+){0,4}\s+(?:the person|them)\b|\bthe person\b(?:\s+[\w'’]+){0,3}\s+decides?\b/i;
 /** Where one part of a sentence ends: "No problem, merge it" says to merge. */
 const PARTS = /([.,:;!?]+(?:\s|$)|\n|\s[—–-]+\s|[()→]|\s(?:and|but|then|so)\s)/i;
 const PAST = /(?:ed|ten)$/i;
@@ -320,9 +325,9 @@ const NO_ORDER = /^merge\s+(?:base|marker)|^push(?:ing)?\s+back(?=\s+(?:if|when|
  * CLI is also told, with every message, what Viby can't approve. `command`: it is what a prompt asks
  * leave for, where no word takes another back (`echo "not yet" && git push`).
  */
-export function extrasIn(text: string, { command = false } = {}): WatchExtra[] {
+export function extrasIn(text: string, { command: asCommand = false } = {}): WatchExtra[] {
   const found = new Set<WatchExtra>();
-  if (command) {
+  if (asCommand) {
     // A narrow terminal breaks a command where it likes: between two words, or in the middle of one.
     for (const whole of [text.replace(/\s+/g, " "), text.replace(/\n/g, "")]) {
       for (const { leave } of actsIn(whole)) found.add(leave);
@@ -330,13 +335,15 @@ export function extrasIn(text: string, { command = false } = {}): WatchExtra[] {
     }
     return WATCH_EXTRAS.filter((extra) => found.has(extra));
   }
-  const code = actsIn(text).some(({ to }) => to === "code");
+  const words = eachRefused(text);
+  const code = actsIn(words).some(({ to }) => to === "code");
   let news = false;
-  const parts = text.split(PARTS);
+  const parts = words.split(PARTS);
   for (let index = 0; index < parts.length; index += 2) {
     const part = parts[index];
     // "Codex has pushed its branch and merged main": one "has" for both.
     if (index && !/and/i.test(parts[index - 1])) news = false;
+    if (THEIRS.test(part)) continue;
     for (const { leave, to, word, at } of actsIn(part)) {
       const before = part.slice(0, at);
       if (PAST.test(word)) {
@@ -348,9 +355,9 @@ export function extrasIn(text: string, { command = false } = {}): WatchExtra[] {
       found.add(leave);
     }
   }
-  const line = text.replace(/\s+/g, " ");
-  for (const [extra, words] of COMMANDS) {
-    const said = words.exec(line);
+  const line = words.replace(/\s+/g, " ");
+  for (const [extra, command] of COMMANDS) {
+    const said = command.exec(line);
     if (said && !NOT.test(line.slice(0, said.index))) found.add(extra);
   }
   return WATCH_EXTRAS.filter((extra) => found.has(extra));

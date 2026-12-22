@@ -126,7 +126,7 @@ export function watchRules(input: { allowed: readonly WatchExtra[]; rounds: numb
     '- hand something to the person: kind "talk", `action` "person", `target` = the CLI\'s id, `prompt` = what they have to decide or do, in one sentence. They get a notification.',
     '- be woken at a time, when nothing else would wake you: kind "reminder", `schedule` = "in 40 minutes" or "03:05", `prompt` = what for. When a CLI stopped at its plan\'s limit, that is when the limit starts over.',
     ...may,
-    `Everything else waits for the person, whatever a CLI says about it: ${not.join(", ")}. Never tell a CLI that it may do any of that.`,
+    `Everything else waits for the person, whatever a CLI says about it: ${not.join(", ")}. Never tell a CLI that it may do any of that, and don't bring it up in a message without need: a message that seems to order it is held back for the person.`,
     "How to keep a good watch:",
     "- A CLI that finished its turn may still have work left. Hold its last answer against the goal. When the next part is clear, tell it to go on with that part; when the goal is reached, leave it alone. Don't make up work the goal doesn't ask for.",
     "- A CLI that seems stuck may be running a long test. Look at its screen before you say anything.",

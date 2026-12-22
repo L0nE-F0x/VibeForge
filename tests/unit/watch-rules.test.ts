@@ -167,6 +167,19 @@ describe("what Viby may do on a watch by itself", () => {
     ["Run git checkout .", ["discard"]],
     ["When Codex pushes, pull and go on.", []],
     ["Use the merged branch as your base.", []],
+    // As a real planner put it.
+    ["hello.txt is there. Now add bye.txt with one word in it. Don't commit or push anything, the goal doesn't need that.", []],
+    ["Do not commit, push, or merge anything.", []],
+    ["Write bye.txt without committing or pushing it.", []],
+    ["No need to commit or push.", []],
+    ["Pushing waits for the person.", []],
+    ["The merge is up to the person.", []],
+    ["It isn't pushed yet, and that's fine.", []],
+    ["Don't worry, push it or merge it.", ["merge", "push"]],
+    ["Don't wait, commit, push or merge it.", ["merge", "push"]],
+    ["Don't commit or test, but push it.", ["push"]],
+    ["Pushing is fine with the person.", ["push"]],
+    ["Push it for the person who waits.", ["push"]],
     ["There's nothing to do yet. Don't merge.", []],
   ])("reads %j as needing %j", (text, extras) => {
     expect(extrasIn(text)).toEqual(extras);
