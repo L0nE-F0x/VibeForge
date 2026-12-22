@@ -66,8 +66,8 @@ async function leaveForm(app: App) {
 /** Starts the watch the form has, over both CLIs. */
 async function startWatch(app: App) {
   for (const label of Object.values(LABELS)) {
-    const ticked = await app.eval<boolean>(`[...document.querySelectorAll(".watch-pick:has(:checked)")].some((row) => row.innerText.startsWith(${JSON.stringify(label)}))`);
-    if (!ticked) await app.click({ name: new RegExp(`^${label} · Atlas`), role: "checkbox", within: ".watch-form" });
+    const ticked = await app.eval<string[]>(`[...document.querySelectorAll(".watch-pick:has(:checked)")].map((row) => row.innerText)`);
+    if (!ticked.some((row) => row.startsWith(label))) await app.click({ name: new RegExp(`^${label} · Atlas`), role: "checkbox", within: ".watch-form" });
   }
   await app.click({ name: "Start watch", role: "button", within: ".modal" });
   await app.waitFor(async () => /^On watch until [\s\S]*2 CLIs[\s\S]*Stop$/.test(await strip(app)), { what: "the watch to be on" });

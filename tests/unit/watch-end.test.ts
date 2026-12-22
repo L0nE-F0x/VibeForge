@@ -40,9 +40,12 @@ async function wokenBy(w: World, wakes: readonly Wake[], count: number): Promise
 
 /** Everything the CLIs got, and every look and call, over the next hours: nothing. */
 async function silence(w: World, wakes: readonly Wake[], ...clis: Opened[]): Promise<void> {
-  const before = [wakes.length, looks.mock.calls.length, ...clis.map((one) => texts(one).length)];
+  // Of this world: the watch of an earlier test may still be looking.
+  const looked = () => looks.mock.contexts.filter((hands) => hands === (w.ctx.svc.orchestrator as unknown as { hands: WatchHands }).hands).length;
+  const now = () => [wakes.length, looked(), ...clis.map((one) => texts(one).length)];
+  const before = now();
   await hours(w, HOUR);
-  expect([wakes.length, looks.mock.calls.length, ...clis.map((one) => texts(one).length)]).toEqual(before);
+  expect(now()).toEqual(before);
 }
 
 describe("Stop", () => {

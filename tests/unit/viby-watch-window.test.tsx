@@ -224,7 +224,7 @@ describe("the form that starts a watch", () => {
 
   it("says what holds a watch back in Settings, only when it does", () => {
     const [talk, lock] = ["“Let CLIs message each other” is off in Settings → Agents together, so these CLIs can't write back to Viby.", "“Pause remote & autonomous triggers while locked” is on in Settings → Security & privacy, so the watch rests while VibeForge is locked."];
-    const said = () => words(form()).replaceAll("&amp;", "&").replaceAll("&#x27;", "'");
+    const said = () => words(form()).replaceAll("&#x27;", "'").replaceAll("&amp;", "&");
     expect(said()).not.toMatch(/Let CLIs|while locked/);
     const { agentTalk, security, ...rest } = defaultSettings();
     here.settings.data = { ...rest, agentTalk: { ...agentTalk, on: false }, security: { ...security, pauseRemoteWhenLocked: true } };
