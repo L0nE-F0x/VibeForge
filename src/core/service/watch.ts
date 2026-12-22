@@ -243,10 +243,12 @@ export class WatchDesk {
   change(patch: Partial<Omit<WatchInput, "engineId">>): Watch {
     const desk = this.desk;
     if (!desk) throw new Error("I'm not keeping watch right now.");
+    const now = this.nowMs();
+    // One that was opened again since the last look would be on the list twice.
+    this.found(desk, now);
     // Those that have closed, or aren't back since a restart, stay on its list.
     const watched = patch.watched ? [...desk.watched.filter((cli) => !cli.ptyId), ...this.checked(patch.watched)] : desk.watched;
     const goal = patch.goal === undefined ? desk.goal : cutText(patch.goal.trim(), 2000) || desk.goal;
-    const now = this.nowMs();
     Object.assign(desk, { goal, watched, ...(patch.until ? { until: watchEnd(patch.until, now) } : {}), ...(patch.allowed ? { allowed: [...patch.allowed] } : {}) });
     this.add({ at: now, what: "changed" });
     // What Viby made of its CLIs went by the goal and the leave it had: what is so now is looked at afresh.

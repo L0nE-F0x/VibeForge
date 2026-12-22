@@ -389,6 +389,22 @@ describe("a watch that the person changes", () => {
     expect(waits(w)).toHaveLength(1);
   });
 
+  it("has a CLI once that was continued a moment ago and is picked again", async () => {
+    const w = night();
+    const [one, two] = [await open(w, "claude"), await open(w, "codex")];
+    planner(w);
+    watch(w, [one, two]);
+    await turn(w, one);
+    await hours(w, MINUTE);
+    await w.quit(one.pty);
+    await hours(w, MINUTE);
+    expect(onWatch(w)!.watched).toMatchObject([{ closed: true }, { ptyId: two.pty }]);
+    const again = await reopen(w, one, "claude");
+    w.ctx.svc.orchestrator.changeWatch({ ptyIds: [again.pty, two.pty] });
+    await hours(w, 5 * MINUTE);
+    expect(onWatch(w)!.watched.map(({ ptyId }) => ptyId).sort()).toEqual([again.pty, two.pty].sort());
+  });
+
   it("is told at the foot of every message what its leave doesn't cover, as it is then", async () => {
     const w = night();
     const one = await open(w, "claude");
