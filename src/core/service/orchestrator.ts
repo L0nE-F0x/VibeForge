@@ -689,7 +689,7 @@ export class OrchestratorDesk {
       brain: (engineId) => this.watchBrain(engineId),
       deps: (context) => this.sideTurnDeps(context),
       everything: () => this.context(true),
-      start: (step) => this.carryOutStep({ id: turnId(), at: core.now().toISOString(), from: "vibeforge", text: "", steps: [step] }, step),
+      start: (step, signal) => this.carryOutStep({ id: turnId(), at: core.now().toISOString(), from: "vibeforge", text: "", steps: [step] }, step, this.runEpoch, false, signal),
       lost: (ptyId, detail) => this.watch.lost(ptyId, detail),
       ended: (watch, report) => this.watchOver(watch, report),
     });
@@ -4190,6 +4190,11 @@ export class OrchestratorDesk {
         }
       } else if (step.branch.trim()) {
         throw new Error(en["core.orchNoCopy"]);
+      }
+      // Stopped while the copy was being made, by Emergency Lockdown for one: no CLI starts after that.
+      if (signal?.aborted || this.runEpoch !== epoch) {
+        if (step.copyId) await this.copies.discard(step.copyId).catch(() => undefined);
+        throw new Error("That plan is gone.");
       }
       step.openedWorkspaceId = workspaceId;
       const launched = await this.workspaces.startEngine({ workspaceId, engineId: step.engineId, agentId: step.agentId, copyOf, prompt: step.prompt, orchestrated: true, setupCommand, setupNotes, model: step.model, effort: resolvedAgy.effort, cliMode: step.cliMode, agyOrchestrator: resolvedAgy.agyOrchestrator, swarm: step.swarm, onOpening: (outcome, command) => this.openingDone(step, outcome, command), ...START_SIZE });

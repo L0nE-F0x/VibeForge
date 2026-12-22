@@ -22,6 +22,8 @@ export interface PromptOption {
   /** Its number, in a menu that has them. */
   number: number | null;
   label: string;
+  /** What stands under it: the rest of a long answer, or a word about it. */
+  more?: string;
 }
 
 /** The highlighted answer: Claude Code's ❯, Codex's ›, others' >, and Gemini's ●, which without a number begins something the CLI says. */
@@ -87,6 +89,13 @@ function menuAt(rows: readonly string[], marked: number, column: number, number:
   // What goes on with the last answer starts further right than the answers do.
   while (number !== null && !blank(rows[last + 1]) && rows[last + 1].search(/[^\s│┃|]/) > column) last += 1;
   const { asks, first, whole } = question(rows, places[0]);
+  // "Yes, allow reading from here" can go on with "during this session" in the next line.
+  if (number !== null) {
+    options.forEach((one, index) => {
+      const below = rows.slice(places[index] + 1, places[index + 1] ?? last + 1).map(words).filter(Boolean).join(" ");
+      if (below) one.more = below;
+    });
+  }
   return { asks, options, at: places.indexOf(marked), rows: rows.slice(first, last + 1), end: places.at(-1)!, whole };
 }
 
@@ -120,7 +129,7 @@ function question(rows: readonly string[], options: number): { asks: string[]; f
 
 /** All a menu says, with its answers in full: what it asks is cut when that is too long. */
 export function promptText({ asks, options }: PromptMenu, most: number): string {
-  const answers = options.map(({ number, label }, at) => `${number ?? at + 1}. ${label}`).join("\n");
+  const answers = options.map(({ number, label, more }, at) => `${number ?? at + 1}. ${label}${more ? ` ${more}` : ""}`).join("\n");
   const asked = asks.join("\n");
   const room = Math.max(0, most - answers.length - 1);
   return [asked.length > room ? `${cutText(asked, Math.max(0, room - 1)).trimEnd()}…` : asked, answers].filter(Boolean).join("\n");
@@ -138,12 +147,12 @@ const YES = /^(?:yes|allow|approve|accept|proceed|continue|trust|run|confirm)\b/
 const NO = /^(?:no|exit|deny|reject|decline|cancel|don['’]t|do not|abort)\b/i;
 const TRUST = /\btrust\b.*\b(?:folder|director(?:y|ies)|workspace|project|repo(?:sitory)?|files|authors?|hooks?)\b|\b(?:folder|directory|workspace|project|hooks?)\b.*\btrust\b/i;
 /** An answer that holds for more than this once, or that hands the approvals to somebody else. */
-const FOR_GOOD = /\b(?:always|don['’]t ask|do not ask|never ask|auto(?:matic(?:ally)?)?[ -]?(?:mode|accept|approve|run)|remember|persist|from now on|all (?:edits|commands|files|tools|future)|every ?time|(?:this|the|entire|whole) (?:session|conversation|project|chat)|bypass|yolo|full access|approve for me)\b/i;
+const FOR_GOOD = /\b(?:always|don['’]t ask|do not ask|never ask|auto(?:matic(?:ally)?)?[ -]?(?:mode|accept|approve|run)|remember|persist|from now on|in (?:the )?future|all (?:edits|commands|files|tools|future)|every ?time|(?:this|the|entire|whole) (?:session|conversation|project|chat)|bypass|yolo|full access|approve for me)\b/i;
 
 /** The answer that says this: "yes" for this once, "no", or its number. -1 when none does, or it would hold for good. */
 export function promptAnswer({ options }: PromptMenu, said: string): number {
   const word = said.trim().toLowerCase().replace(/[.!]+$/, "");
-  const once = ({ label }: PromptOption) => !FOR_GOOD.test(label);
+  const once = ({ label, more = "" }: PromptOption) => !FOR_GOOD.test(`${label} ${more}`);
   if (/^\d{1,2}$/.test(word)) {
     const at = options.findIndex((option, index) => (option.number ?? index + 1) === Number(word));
     return at >= 0 && once(options[at]) ? at : -1;
@@ -170,7 +179,7 @@ export function promptDoes(menu: PromptMenu): string {
 
 /** Whether it asks to trust a folder, whose own settings and files may then run, or hooks. */
 export function asksTrust({ asks, options }: PromptMenu): boolean {
-  return [...asks, ...options.map(({ label }) => label)].some((line) => TRUST.test(line));
+  return [...asks, ...options.map(({ label, more = "" }) => `${label} ${more}`)].some((line) => TRUST.test(line));
 }
 
 /** Whether that answer says no. */

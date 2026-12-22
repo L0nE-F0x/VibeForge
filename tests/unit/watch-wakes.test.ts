@@ -308,7 +308,7 @@ describe("what else happens in a night", () => {
     expect(wakes.map((wake) => wake.told.whatWokeYou.map(({ what, cli, detail }) => [what.split(";")[0], cli!.split(" · ")[0], detail!.replace(/ · [^:]+/, "")]))).toEqual([[["has waited long for this", "Codex", "Claude Code: The list goes left."]]]);
   });
 
-  it("two wait for each other: Viby hears of the circle, and one answer of its own lets both go on", async () => {
+  it("two wait for each other: Viby hears of the circle, and leaves both to the person", async () => {
     const w = night();
     // The first words between two workspaces wait for the person, so neither gets the other's question.
     const elsewhere = w.ctx.svc.addWorkspace(tempDir()).workspaces.at(-1)!.id;
@@ -326,10 +326,9 @@ describe("what else happens in a night", () => {
     expect(first.sort()).toEqual([expect.stringMatching(/^introduce: Claude Code/), expect.stringMatching(/^introduce: Codex/)]);
     // Until then what they wrote isn't for Viby's planner either.
     expect(JSON.stringify(wakes[0].told)).not.toMatch(/Where does the (?:list|map) go/);
-    expect(got(one, "The list goes left.")).toHaveLength(1);
-    await finish(w, one);
+    // It hasn't read the question, so it answers none, and lets nothing through by answering.
     await hours(w, 5 * MINUTE);
-    expect(waits(w)).toEqual([expect.stringMatching(/^introduce: Claude Code/)]);
+    expect([...got(one, "The list goes left."), ...got(two, "The list goes left.")]).toEqual([]);
   });
 
   it("nothing shows that Viby's message arrived: it hears so, and it isn't typed twice", async () => {

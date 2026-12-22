@@ -32,7 +32,7 @@ import {
 } from "../../shared/watch.js";
 import { writeJson } from "../fsx.js";
 import { watchFacts, watchRules } from "../side-rules.js";
-import { checkDue, conditions, fingerprint, limitKey, news, promptKey, type Condition, type WatchSight } from "../watch-news.js";
+import { checkDue, conditions, fingerprint, limitKey, news, promptKey, type Condition, type MessageEnd, type WatchSight } from "../watch-news.js";
 import type { ServiceCore } from "./core.js";
 import type { SideTurnFailure, SideTurnResult } from "./side-turn.js";
 
@@ -117,8 +117,8 @@ export interface WatchHooks {
   sight: (watched: readonly Watched[]) => Promise<WatchSight>;
   /** Wakes Viby. The steps it answers with name only what is there. */
   think: (turn: { rules: string; text: string; rounds: number; signal: AbortSignal }, watch: Watch) => Promise<SideTurnResult>;
-  /** Carries out a step the watch allows, as Viby. Throws, saying why, when it can't be done. */
-  carry: (step: OrchestratorStep, watch: Watch, sight: WatchSight) => Promise<Carried>;
+  /** Carries out a step the watch allows, as Viby. Throws, saying why, when it can't be done. `signal`: the watch was stopped meanwhile, and nothing new may begin. */
+  carry: (step: OrchestratorStep, watch: Watch, sight: WatchSight, signal: AbortSignal) => Promise<Carried>;
   /** The copies it may merge or discard. */
   copies: (watch: Watch) => NonNullable<PlanContext["copies"]>;
   /** What it may start, by name. */
@@ -167,6 +167,7 @@ export class WatchDesk {
   private waking: Promise<void> | null = null;
   /** The step of Viby's that is being carried out. */
   private acting: Promise<void> | null = null;
+  private stopping: AbortController | null = null;
   private looking: Promise<void> | null = null;
   private timer: NodeJS.Timeout | null = null;
   /** The next look comes early: something happened. */
@@ -202,7 +203,9 @@ export class WatchDesk {
 
   /** The runs it looks after that were open when VibeForge closed: they are opened again without asking. */
   away(): string[] {
-    return this.desk?.watched.filter((cli) => !cli.ptyId && !cli.closed).map((cli) => cli.runId) ?? [];
+    // One that ran out meanwhile opens nothing.
+    if (!this.desk || this.desk.ended || this.nowMs() >= this.desk.until) return [];
+    return this.desk.watched.filter((cli) => !cli.ptyId && !cli.closed).map((cli) => cli.runId);
   }
 
   covers(ptyId: string): boolean {
@@ -568,7 +571,7 @@ export class WatchDesk {
       this.want({ at, ask: "person", ...(cli ? { name: cli.label, runId: cli.runId } : {}), detail: step.prompt, key });
       return;
     }
-    const verdict = watchVerdict(step, desk.allowed, (ptyId) => this.covers(ptyId), step.kind === "key" ? this.pressing(step, sight) : { asked: step.kind === "talk" ? this.hooks.question(step.target) : "" });
+    const verdict = watchVerdict(step, desk.allowed, (ptyId) => this.covers(ptyId), this.judged(step, sight));
     if (!verdict.ok) {
       // What it would answer is with the question, for the person to send or not.
       seenTo(keys);
@@ -580,9 +583,11 @@ export class WatchDesk {
       this.later(desk, step, at);
       return;
     }
+    const stopping = new AbortController();
+    this.stopping = stopping;
     // Stopped in the middle of it: that it was done is in the report all the same (see end).
     try {
-      const { started, ended = [], ...entry } = await this.hooks.carry(step, desk, sight);
+      const { started, ended = [], ...entry } = await this.hooks.carry(step, desk, sight, stopping.signal);
       seenTo(keys);
       desk.log = dealtWith(desk.log, (key) => !keys.includes(key));
       this.add({ at, ...entry }, desk);
@@ -592,6 +597,18 @@ export class WatchDesk {
       this.add({ at, what: "problem", ...this.hooks.asks(step, desk, sight), why: error instanceof Error ? error.message : String(error) }, desk);
     }
     this.save();
+  }
+
+  /** What a step is judged by, besides its own words. */
+  private judged(step: OrchestratorStep, sight: WatchSight): { asked?: string; refuses?: boolean; theirs?: boolean; ours?: boolean } {
+    if (step.kind === "key") return this.pressing(step, sight);
+    if (step.kind === "tell") return { asked: sight.clis.find((cli) => cli.facts.id === step.target)?.facts.lastAnswer ?? "" };
+    if (step.kind !== "talk") return {};
+    const message = sight.messages.find(({ facts }) => facts.id === step.target);
+    const covered = (end?: MessageEnd) => Boolean(end?.ptyId && this.covers(end.ptyId));
+    // A first message between two projects is the person's, whatever is done with it, and an answer goes only to a CLI on the watch.
+    const ours = message !== undefined && message.waits !== "introduce" && (covered(message.from) || (step.action !== "answer" && covered(message.to)));
+    return { asked: this.hooks.question(step.target), ours };
   }
 
   /** What a key step would answer, and how. Ending a turn or a CLI is the person's, and so is trust: it holds for good, and what is in the folder may then run. */
@@ -662,6 +679,7 @@ export class WatchDesk {
     desk.pending = [];
     desk.ended = { how, at: Math.min(this.nowMs(), desk.until) };
     this.thinking?.abort();
+    this.stopping?.abort();
     // Saved first: a crash before the report is given gives it at the next start.
     this.save();
     this.desk = null;

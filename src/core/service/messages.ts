@@ -809,6 +809,11 @@ export class MessageDesk {
       .map((message) => ({ message, hold: this.delivery.holdOf(message.id) }));
   }
 
+  /** What Viby wrote that hasn't gone in, to whichever CLI. */
+  waitingFromViby(): InboxMessage[] {
+    return this.inbox.all().filter((message) => isViby(message.from) && message.state === "waiting");
+  }
+
   // ---------------------------------------------------------------- the inbox, for a person
 
   /** A person lets a waiting message go in now. `at`: the time of the text they saw, which its CLI may have changed since. */

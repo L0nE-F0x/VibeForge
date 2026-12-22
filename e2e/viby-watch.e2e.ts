@@ -128,6 +128,7 @@ test("Viby has one CLI go on, leaves the other one's approval to the person, and
   expect(await app.eval(`Boolean(document.querySelector("nav.rail [aria-description^='Viby is on watch until'][aria-description$='1 waits for you'] .rail-eye.waiting"))`)).toBe(true);
   await app.go("Viby");
   await openStrip(app);
+  await app.waitFor(async () => /Codex · Atlas\s+Working/.test(await app.text(".watch-details")), { what: "Codex to be at work again" });
   expect(await app.text(".watch-details")).toMatch(
     /Claude Code · Atlas asks in its terminal: .*npm run deploy[\s\S]*Codex · Atlas\s+Working[\s\S]*Nothing[\s\S]*its tests were missing\.[\s\S]*I wrote to Codex · Atlas: Now write the tests of the search page\.[\s\S]*Codex · Atlas ended its turn: The search page is there\./i,
   );

@@ -24,15 +24,16 @@ export async function openMenu(host: Pick<DeskHost, "look">, ptyId: string): Pro
  * was meant, a row at a time, and Enter follows once it is there. Each key goes in only while
  * exactly what was read last is still on the screen, so another prompt, or the input box that came
  * back, never gets it. Nothing is pressed for an answer that holds for more than this once.
- * The answer it gave, in the CLI's words. Throws, saying why, when it gave none.
+ * `signal` stops it before the next key. The answer it gave, in the CLI's words. Throws, saying why, when it gave none.
  */
-export async function answerPrompt(host: Pick<DeskHost, "look" | "press">, ptyId: string, asked: PromptMenu, said: string): Promise<string> {
+export async function answerPrompt(host: Pick<DeskHost, "look" | "press">, ptyId: string, asked: PromptMenu, said: string, signal?: AbortSignal): Promise<string> {
   let menu = await openMenu(host, ptyId);
   if (!menu || !same(asked, menu)) throw new Error("It doesn't ask that any more.");
   const to = promptAnswer(menu, said);
   if (to < 0) throw new Error("It offers no answer like that for just this once.");
   for (;;) {
     const here: PromptMenu = menu;
+    if (signal?.aborted) throw new Error("The watch was over, so nothing was answered.");
     const key = here.at === to ? ENTER : here.at < to ? DOWN : UP;
     if (!(await host.press?.(ptyId, key, here.rows, true).catch(() => false))) throw new Error("Its screen changed just then, so nothing was answered.");
     let after: PromptMenu | null = here;

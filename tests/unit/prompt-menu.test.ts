@@ -237,7 +237,7 @@ describe("whether an answer says no", () => {
 describe("a prompt as Viby reads it", () => {
   it("has the question and every answer", () => {
     expect(promptText(read(claude), 1100)).toBe(
-      ["Bash command", "Create empty lab.txt file", "touch lab.txt", "Do you want to proceed?", "1. Yes", "2. Yes, and always allow access to", "3. Yes, and switch to auto mode · auto mode handles these prompts for you", "4. No"].join("\n"),
+      ["Bash command", "Create empty lab.txt file", "touch lab.txt", "Do you want to proceed?", "1. Yes", "2. Yes, and always allow access to ~/work/shop from this project", "3. Yes, and switch to auto mode · auto mode handles these prompts for you", "4. No"].join("\n"),
     );
     expect(promptText(read(trust), 1100)).toMatch(/\n1\. Yes, I trust this folder\n2\. No, exit$/);
   });

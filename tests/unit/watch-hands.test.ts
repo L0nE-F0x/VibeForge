@@ -511,7 +511,7 @@ describe("copies", () => {
     await hours(w, 2 * MINUTE);
     expect(one.cli.state.working).toBe(true);
     expect(copies(w).list()).toHaveLength(1);
-    expect(lines(w, "problem")).toEqual([expect.stringContaining("A CLI still works in this copy.")]);
+    expect(lines(w, "problem")).toEqual([expect.stringContaining("Something is still open in this copy")]);
   });
 
   it.each(["merge", "discard"] as const)("are found by their id alone (%s): one that is gone isn't another that is called much like it", async (extra) => {
@@ -542,7 +542,7 @@ describe("copies", () => {
     one.cli.background(1);
     await works(w, other);
     await hours(w, 2 * MINUTE);
-    expect(lines(w, "problem")).toEqual([expect.stringContaining("A CLI still works in this copy.")]);
+    expect(lines(w, "problem")).toEqual([expect.stringContaining("Something is still open in this copy")]);
     await hours(w, 10 * MINUTE);
     await works(w, other, "And the map.\r");
     await hours(w, 2 * MINUTE);

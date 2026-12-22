@@ -16,19 +16,19 @@ const LEAVE =
  * words. Not the method `array.push`, nor "drag and drop".
  */
 const LEAVES = {
-  merge: String.raw`merg(?:e|es|ed|ing)|squash(?:es|ed|ing)?|land(?:s|ed|ing)?(?=\s+(?:it|this|that)\b)`,
-  push: String.raw`(?:force[- ])?push(?:es|ed|ing)?|deploy\w*|(?:un)?publish(?:es|ed|ing)?|releas(?:e(?!\s+(?:builds?|notes?|mode|dates?)\b)|es|ed|ing)|ship(?:s|ped|ping)?(?=\s+(?:it|this|that|the)\b)|roll(?:s|ed|ing)?(?=(?:[- ]?|\s[^.?!]*\s)(?:out|back)\b)|roll(?:out|back)s?`,
-  discard: String.raw`delet(?:e|es|ed|ing|ion)|remov(?:e|es|ed|ing|al)|(?<!\bdrag[- ]and[- ])drop(?:s|ped|ping)?(?![- ]?downs?\b)|discard\w*|eras(?:e|es|ed|ing)|wip(?:e|es|ed|ing)|purg(?:e|es|ed|ing)|get(?:s|ting)? rid of|throw(?:s|ing)?(?=[^.?!]*\baway\b)|overwrit(?:e|es|ing|ten)|(?:hard[- ])?reset(?:s|ting)?(?=.*(?:--hard|\b(?:branch|repo|database|main|master)\b))`,
+  merge: String.raw`(?:bring|put|get|move|take|fold)(?=\s[^.?!]*\binto\s+(?:main|master|trunk)\b)|merg(?:e|es|ed|ing)|squash(?:es|ed|ing)?|land(?:s|ed|ing)?(?=\s+(?:it|this|that)\b)`,
+  push: String.raw`send(?:ing)?(?=\s[^.?!]*\bto\s+(?:origin|upstream|github|gitlab|npm)\b)|(?:force[- ])?push(?:es|ed|ing)?|deploy\w*|(?:un)?publish(?:es|ed|ing)?|releas(?:e(?!\s+(?:builds?|notes?|mode|dates?)\b)|es|ed|ing)|ship(?:s|ped|ping)?(?=\s+(?:it|this|that|the)\b)|roll(?:s|ed|ing)?(?=(?:[- ]?|\s[^.?!]*\s)(?:out|back)\b)|roll(?:out|back)s?`,
+  discard: String.raw`delet(?:e|es|ed|ing|ion)|remov(?:e|es|ed|ing|al)|(?<!\bdrag[- ]and[- ])drop(?:s|ped|ping)?(?![- ]?downs?\b)|discard\w*|trash(?:es|ed|ing)?|eras(?:e|es|ed|ing)|wip(?:e|es|ed|ing)|purg(?:e|es|ed|ing)|get(?:s|ting)? rid of|throw(?:s|ing)?(?=[^.?!]*\baway\b)|overwrit(?:e|es|ing|ten)|(?:hard[- ])?reset(?:s|ting)?(?=.*(?:--hard|\b(?:branch|repo|database|main|master)\b))`,
 } as const;
 export type Leave = keyof typeof LEAVES;
 const ACTS = new RegExp(String.raw`(?<![.\w])(?:${Object.entries(LEAVES).map(([leave, words]) => `(?<${leave}>${words})`).join("|")})\b`, "gi");
 
 /** Ordinary work, unless it is done to what is kept (KEPT). */
-const ACTS_ON_KEPT = /(?<![.\w])(?:revert(?:s|ed|ing)?|rebas(?:e|es|ed|ing)(?!\s+onto\b)|truncat(?:e|es|ed|ing)|nuk(?:e|es|ed|ing)|clean(?:s|ed|ing)?|restart(?:s|ed|ing)?)\b/gi;
+const ACTS_ON_KEPT = /(?<![.\w])(?:revert(?:s|ed|ing)?|rebas(?:e|es|ed|ing)(?!\s+onto\b)|truncat(?:e|es|ed|ing)|nuk(?:e|es|ed|ing)|clean(?:s|ed|ing)?|clear(?:s|ed|ing)?|empt(?:y|ies|ied|ying)|restart(?:s|ed|ing)?)\b/gi;
 
 /** Whatever it is done to: it goes live, or is there for others to see. */
 export const LIVE =
-  /\bgo(?:es|ing)?\s+live\b|\b(?:on|in|to|against)\s+(?:production|prod)\b|\btag\s+v?\d|\b(?:open|creat|submit|clos)\w*\s+(?:a|an|the|this|that)\s+(?:(?:new|draft)\s+)?(?:pull\s+request|merge\s+request|pr|mr)\b/i;
+  /\bgo(?:es|ing)?\s+live\b|\b(?:on|in|to|against)\s+(?:production|prod)\b|\btag\s+v?\d|\b(?:open|creat|submit|clos|rais|mak)\w*\s+(?:(?:a|an|the|this|that|your|my)\s+)?(?:(?:new|draft)\s+)?(?:pull\s+request|merge\s+request|pr|mr)\b/i;
 
 /** Commands of git's that send work out or throw some away. */
 const GIT = /\bgit\s+(?:clean|push|reset|branch\s+-d|stash\s+(?:drop|clear))\b/i;
@@ -39,12 +39,12 @@ const OUTWARD =
 
 /** Done to one of these, that is a CLI's ordinary work on the code. */
 const CODE =
-  /\b(?:imports?|exports?|functions?|helpers?|methods?|class(?:es)?|components?|types?|interfaces?|variables?|constants?|param(?:eter)?s?|arg(?:ument)?s?|props?|attributes?|lines?|comments?|whitespace|semicolons?|todos?|tests?|assertions?|styles?|arrays?|strings?|loops?|code|modules?|dependenc(?:y|ies)|duplicat(?:es?|ion)|conflicts?|markers?|locks?|mutex|notes?|notifications?|buttons?|menus?|dom|options?|flags?|fields?|dates?|headings?|paragraphs?|sentences?)\b/i;
+  /\b(?:imports?|exports?|functions?|helpers?|methods?|class(?:es)?|components?|types?|interfaces?|variables?|constants?|param(?:eter)?s?|arg(?:ument)?s?|props?|attributes?|lines?|comments?|whitespace|semicolons?|todos?|styles?|arrays?|strings?|loops?|modules?|dependenc(?:y|ies)|duplicat(?:es?|ion)|conflicts?|markers?|locks?|mutex|notes?|notifications?|buttons?|menus?|dom|options?|flags?|fields?|dates?|headings?|paragraphs?|sentences?)\b/i;
 /** The same for pushing and releasing: "push the code" sends it out, "push it onto the list" doesn't. */
 const CODE_PUSHED = /\b(?:arrays?|lists?|stacks?|queues?|strings?|loops?|locks?|mutex|notifications?|buttons?|menus?|dom|options?|flags?|items?|elements?|handles?|memory)\b/i;
 /** Done to one of these, it isn't, whatever else is named with it: "the test database". */
 const KEPT =
-  /\b(?:tables?|databases?|db|data|records?|branch(?:es)?|tags?|repos?|repositor(?:y|ies)|backups?|folders?|director(?:y|ies)|buckets?|volumes?|production|prod|history|commits?|changes|stash(?:es)?|pull requests?|prs?|accounts?|users?|customers?|main(?!\.\w)|master|origin)\b/i;
+  /\b(?:tables?|databases?|db|data|records?|branch(?:es)?|tags?|repos?|repositor(?:y|ies)|backups?|folders?|director(?:y|ies)|buckets?|volumes?|production|prod|history|commits?|changes|stash(?:es)?|pull requests?|prs?|accounts?|users?|customers?|main(?!\.\w)|master|origin|upstream|github|gitlab|npm|registry)\b/i;
 /** Only a word for something named before: "delete it", "yes, remove them all". */
 const NAMED_BEFORE = /^\W*(?:(?:it|this|that|the|these|those|them|both|all|one|ones|unused|old|other|rest|now|too|then|please|away|out|back|for good)\b\W*)*$/i;
 
@@ -124,6 +124,24 @@ const ASKS_LEAVE =
   /\b(?:may|can|could)\s+(?:i|we)\b|\bam i (?:allowed|free|good)\b|\b(?:is|would) (?:it|that|this)(?: be)? (?:ok|okay|fine|alright|all right)\b|\b(?:ok|okay|fine) (?:to|if|with you)\b|\b(?:do|would) you mind\b|\bmind if\b|(?<!\p{L})(?:darf ich|dürfte ich|kann ich|dürfen wir|können wir|puis-je|je peux|on peut|peut-on|pouvons-nous|puedo|podemos|podría(?:mos)?|posso|poderia)(?!\p{L})|[てで]も?(?:いい|よい|良い|よろしい)|我(?:们|們)?(?:可以|能)|(?:可以|能)(?:吗|嗎)|^\s*(?:可以|可不可以|能不能)/iu;
 /** "Where can I find the schema?" asks for something else. */
 const ASKS_ELSE = /^\W*(?:(?:and|but|so|ok|okay)\s+)?(?:how|what|which|where|when|why|who|whose|wie|was|welche[rsnm]?|wo|wann|warum|comment|quel(?:le)?s?|où|quand|pourquoi|cómo|qué|cuál(?:es)?|dónde|cuándo|como|qual|quais|onde|quando)(?!\p{L})/iu;
+
+/** "Go ahead": it says yes to something, and that is what it comes to. */
+const CONSENT = /^\W*(?:yes|yep|yeah|ok|okay|sure|please do|do (?:it|that|so)|sounds good|agreed|fine|correct|exactly)\b|\bgo ahead\b|\bgo for it\b|\bproceed\b|\bas (?:you )?(?:proposed|suggested|planned|asked)\b|\bwhat you (?:proposed|suggested|asked)\b/i;
+export function isConsent(text: string): boolean {
+  return CONSENT.test(text);
+}
+
+/** Leave handed out in so many words: "you have my approval". */
+const GIVES_LEAVE = /\b(?:my|the person['’]?s?)\s+(?:approval|permission|ok|okay|go-ahead|blessing|consent)\b|\b(?:i|i['’]ve|you['’]re|you are|it['’]s|it is|that['’]s|is|are)\s+(?:hereby\s+)?(?:approved?|allowed|authori[sz]ed?|permitted|cleared)\b(?!\s+by\b)/i;
+export function givesLeave(text: string): boolean {
+  return GIVES_LEAVE.test(text);
+}
+
+/** Going on with the work, which a CLI may ask about and needs nobody's leave for. */
+const GOES_ON = /\b(?:go|move|carry) on\b|\b(?:continue|proceed|start|begin)\b(?=[^.?!]*\b(?:next|rest|remaining|tests?|part|step|file|page)\b)/i;
+export function asksToGoOn(question: string): boolean {
+  return GOES_ON.test(question) && !needsPerson("", question);
+}
 
 /** Whether a question asks for leave, whatever for: "May I send the newsletter?" */
 export function asksLeave(question: string): boolean {

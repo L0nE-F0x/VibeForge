@@ -1,5 +1,5 @@
 import { cleanModel } from "./launch-options.js";
-import { actsIn, beyondLeave, LIVE, needsPerson } from "./leave.js";
+import { actsIn, asksLeave, asksToGoOn, beyondLeave, givesLeave, isConsent, LIVE, needsPerson } from "./leave.js";
 import type { OrchestratorStep } from "./orchestrator.js";
 
 // Viby on watch: the person names some CLIs, what they should get done and until when, and Viby
@@ -275,18 +275,30 @@ export function parseExtras(text: string | readonly string[] | null | undefined)
 /** Besides the words of leave.ts, which are the same for every answer of Viby's: commands. */
 const COMMANDS: ReadonlyArray<readonly [extra: WatchExtra, words: RegExp]> = [
   ["push", LIVE],
-  ["push", /\bnpm\s+version\b|\bgh\s+(?:pr\s+create|release)\b|\b(?:terraform|kubectl)\s+apply\b/i],
-  ["discard", /\brm\s+-\w*[rf]\w*|\bclean\s+-\w*f\w*|--hard\b|\bforce[- ]push|\bpush\b.*\s(?:--force\b|-f\b)|\b(?:branch|tag)\s+-d\b|\bstash\s+(?:drop|clear)\b|\bgit\s+(?:restore\b|checkout\s+(?:.*\s)?(?:--|\.)(?:\s|$))|\bterraform\s+destroy\b/i],
+  ["push", /\bnpm\s+version\b|\bgh\s+(?:pr\s+create|release|repo|workflow)\b|\b(?:terraform|kubectl)\s+apply\b|--prod(?:uction)?\b|\b(?:vercel|netlify)\s+\S/i],
+  [
+    "discard",
+    /(?:^|[\s;&|("'`])(?:rm|unlink|shred|dropdb|mkfs\S*)\s+\S|\btruncate\s+-|\bprune\b|\bclean\s+-\w*f\w*|--hard\b|\bforce[- ]push|\bpush\b.*\s(?:--force\S*|-f\b)|\b(?:branch|tag)\s+-d\b|\bstash\s+(?:drop|clear)\b|\bgit\s+(?:restore\b|(?:checkout|switch)\s+(?:.*\s)?(?:--|\.|-f|--force)(?:\s|$))|\bterraform\s+destroy\b/i,
+  ],
 ];
-/** Said before one of those words, it isn't an order to do it. */
-const NOT = /\b(?:don['’]?t|do\s+not|never|without|not|no|nobody|leave|until|before|wait|unless|instead\s+of|avoid|after)\b/i;
+/** It acts as somebody else, or on another computer: nothing a watch has a leave for. */
+const ELSEWHERE = /(?:^|[\s;&|("'`])(?:sudo|doas|pkexec|su|ssh|scp|sftp|rsync)\s+\S/i;
+export function actsElsewhere(command: string): boolean {
+  return ELSEWHERE.test(command.replace(/\s+/g, " "));
+}
+
+/** Said right before one of those words, it isn't an order to do it: "don't push", "without merging". Not "don't forget to push", nor a "don't" about something else. */
+const NOT = /\b(?:don['’]?t|do\s+not|never|not|without|no\s+need|no|nobody|leave|until|before|instead\s+of|avoid)(?:\s+(?:to|the|a|an|any|anything|ever|even|yet|you|we|it|this|that|your))*\s*$/i;
 /** Where one part of a sentence ends: "No problem, merge it" says to merge. */
-const PARTS = /[.,:;!?\n]+(?:\s|$)|\n|\s(?:and|but|then|so)\s/i;
-/** "Codex has merged it" is news. "Get it merged" and "that needs to be pushed" aren't. */
-const DONE = /(?:ed|es|ten)$|^(?:drops|discards|resets|gets|throws|ships|lands|rolls)$/i;
-const TO_BE_DONE = /\b(?:get|have|be)\s+(?:[\w'’-]+\s+){0,4}$/i;
+const PARTS = /([.,:;!?]+(?:\s|$)|\n|\s[—–-]+\s|[()→]|\s(?:and|but|then|so)\s)/i;
+const PAST = /(?:ed|ten)$/i;
+/** "Codex has merged it" and "the merged branch" are news. "It is merged", said of what should be, isn't. */
+const NEWS = /\b(?:has|had|was|were|already|just)(?:\s+(?!to\b)[\w'’]+){0,2}\s*$|\b(?:i|we|you|they)(?:\s+have|['’]ve)(?:\s+(?!to\b)[\w'’]+)?\s*$/i;
+const ADJECTIVE = /\b(?:the|a|an|your|its|any|this|that)\s*$/i;
+/** "When Codex pushes": somebody else does it. */
+const THEY_DO = /(?:es|s)$/i;
 /** The merge of something, or a push the other way, is no order either. */
-const NO_ORDER = /^merge\s+(?:base|commit|marker)|^push(?:ing)?\s+back\b/i;
+const NO_ORDER = /^merge\s+(?:base|marker)|^push(?:ing)?\s+back(?=\s+(?:if|when|on)\b|\W*$)/i;
 
 /**
  * Which extras a message to a CLI needs: "yes, merge it" has it do what waits for the person as
@@ -296,30 +308,43 @@ const NO_ORDER = /^merge\s+(?:base|commit|marker)|^push(?:ing)?\s+back\b/i;
  */
 export function extrasIn(text: string, { command = false } = {}): WatchExtra[] {
   const found = new Set<WatchExtra>();
-  const code = !command && actsIn(text).some(({ to }) => to === "code");
-  for (const part of text.split(PARTS)) {
-    // A refusal covers what comes next, so "push it without merging" still says to push.
-    const refused = command ? null : NOT.exec(part);
-    let covered = !refused;
+  if (command) {
+    // A narrow terminal breaks a command where it likes: between two words, or in the middle of one.
+    for (const whole of [text.replace(/\s+/g, " "), text.replace(/\n/g, "")]) {
+      for (const { leave } of actsIn(whole)) found.add(leave);
+      for (const [extra, words] of COMMANDS) if (words.test(whole)) found.add(extra);
+    }
+    return WATCH_EXTRAS.filter((extra) => found.has(extra));
+  }
+  const code = actsIn(text).some(({ to }) => to === "code");
+  let news = false;
+  const parts = text.split(PARTS);
+  for (let index = 0; index < parts.length; index += 2) {
+    const part = parts[index];
+    // "Codex has pushed its branch and merged main": one "has" for both.
+    if (index && !/and/i.test(parts[index - 1])) news = false;
     for (const { leave, to, word, at } of actsIn(part)) {
-      if (!command) {
-        if (DONE.test(word) && !TO_BE_DONE.test(part.slice(0, at))) continue;
-        if (NO_ORDER.test(part.slice(at))) continue;
-        // Its own work on the code: an import, two functions.
-        if (to === "code" || (to === "before" && code)) continue;
-        if (!covered && at > refused!.index) {
-          covered = true;
-          continue;
-        }
-      }
+      const before = part.slice(0, at);
+      if (PAST.test(word)) {
+        news ||= NEWS.test(before) && !/\buntil\b/i.test(before);
+        if (news || ADJECTIVE.test(before)) continue;
+      } else if (THEY_DO.test(word)) continue;
+      // Its own work on the code: an import, two functions.
+      if (NO_ORDER.test(part.slice(at)) || to === "code" || (to === "before" && code) || NOT.test(before)) continue;
       found.add(leave);
     }
-    for (const [extra, words] of COMMANDS) {
-      const said = words.exec(part);
-      if (said && (command || !refused || said.index < refused.index)) found.add(extra);
-    }
+  }
+  const line = text.replace(/\s+/g, " ");
+  for (const [extra, words] of COMMANDS) {
+    const said = words.exec(line);
+    if (said && !NOT.test(line.slice(0, said.index))) found.add(extra);
   }
   return WATCH_EXTRAS.filter((extra) => found.has(extra));
+}
+
+/** The questions at the end of what a CLI last said: what a "go ahead" to it is about. */
+function questionsIn(answer: string): string {
+  return (answer.slice(-1500).match(/[^.?!\n]*\?/g) ?? []).join("\n");
 }
 
 /** What an inspection may look at on a watch: the CLIs, their work and the plan limits. Not the person's screen. */
@@ -333,21 +358,30 @@ export type WatchVerdict =
 /**
  * Whether Viby may carry out this step on a watch by itself. This is what holds it to its limits,
  * whatever its planner answers and whatever Settings → Viby says about asking. `covers`: whether a
- * terminal is one the watch looks after. `asked`: the question an answer is for, or what the prompt
- * says that a key step answers. `refuses`: whether that key says no. `theirs`: whether it is the
+ * terminal is one the watch looks after. `asked`: the question an answer is for, what the CLI last
+ * said to which a message goes, or what the prompt says that a key step answers. `ours`: whether the
+ * message that a talk step names is one Viby may see to: a watched CLI's, and not kept back. `refuses`: whether that key says no. `theirs`: whether it is the
  * person's in any case.
  */
 export function watchVerdict(
   step: Pick<OrchestratorStep, "kind" | "action" | "prompt" | "target">,
   allowed: readonly WatchExtra[],
   covers: (ptyId: string) => boolean,
-  { asked = "", refuses = false, theirs = false }: { asked?: string; refuses?: boolean; theirs?: boolean } = {},
+  { asked = "", refuses = false, theirs = false, ours = true }: { asked?: string; refuses?: boolean; theirs?: boolean; ours?: boolean } = {},
 ): WatchVerdict {
   const yes: WatchVerdict = { ok: true };
   const never: WatchVerdict = { ok: false, needs: null };
   const need = (...extras: WatchExtra[]): WatchVerdict => {
     const missing = extras.find((extra) => !allowed.includes(extra));
     return missing ? { ok: false, needs: missing } : yes;
+  };
+  /** What these words to a CLI come to, with the question they are for. */
+  const says = (words: string, question = ""): WatchVerdict => {
+    const both = `${question}\n${words}`;
+    if (beyondLeave(both) || givesLeave(words)) return never;
+    const extras = extrasIn(both);
+    if (extras.length) return need(...extras);
+    return asksLeave(question) && !asksToGoOn(question) ? never : yes;
   };
   switch (step.kind) {
     case "read":
@@ -357,17 +391,18 @@ export function watchVerdict(
     case "tell":
       // "/compact" or "!rm" is a command to the CLI, not a message.
       if (!covers(step.target) || /^\s*[/!]/.test(step.prompt)) return never;
-      return beyondLeave(step.prompt) ? never : need(...extrasIn(step.prompt));
+      // "Yes, go ahead" is an answer to what it asked at the end of its turn.
+      return isConsent(step.prompt) ? says(step.prompt, questionsIn(asked)) : says(step.prompt);
     case "talk": {
+      if (!ours) return never;
       if (step.action === "go-on" || step.action === "withdraw") return yes;
       if (step.action !== "answer") return never;
       // "Yes" to "May I push?" allows as much as "push it" does.
-const extras = extrasIn(`${asked}\n${step.prompt}`);
-      if (extras.length) return beyondLeave(`${asked}\n${step.prompt}`) ? never : need(...extras);
-      return needsPerson(step.prompt, asked) ? never : yes;
+      const verdict = says(step.prompt, asked);
+      return verdict.ok && !extrasIn(`${asked}\n${step.prompt}`).length && needsPerson(step.prompt, asked) ? never : verdict;
     }
     case "key":
-      if (!covers(step.target) || theirs) return never;
+      if (!covers(step.target) || theirs || (!refuses && actsElsewhere(asked))) return never;
       // "Yes" to a prompt that wants to push is as good as pushing.
       return need("prompts", ...(refuses ? [] : extrasIn(asked, { command: true })));
     case "apply":
@@ -375,7 +410,7 @@ const extras = extrasIn(`${asked}\n${step.prompt}`);
     case "discard":
       return need("discard");
     case "start":
-      return beyondLeave(step.prompt) ? never : need("start", ...extrasIn(step.prompt));
+      return beyondLeave(step.prompt) || givesLeave(step.prompt) ? never : need("start", ...extrasIn(step.prompt));
     case "reminder":
       return yes;
     default:

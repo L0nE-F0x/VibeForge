@@ -44,7 +44,7 @@ interface Parts {
   /** Everything there is, as Viby's own planner is told of it. */
   everything: () => Promise<PlanContext>;
   /** Starts a CLI like a plan does. The step says where it went. */
-  start: (step: OrchestratorStep) => Promise<void>;
+  start: (step: OrchestratorStep, signal: AbortSignal) => Promise<void>;
   /** Nothing shows that what Viby wrote to this CLI arrived. */
   lost: (ptyId: string, detail: string) => void;
   ended: (watch: Watch, report: WatchReport) => void;
@@ -290,14 +290,16 @@ export class WatchHands implements WatchHooks {
 
   takeBack(watch: Watch): Carried[] {
     const { messages } = this.parts;
-    const waiting = messages.between(watch.watched.flatMap((cli) => cli.ptyId ?? [])).filter(({ message }) => isViby(message.from) && message.kind === "update" && message.state === "waiting");
-    return waiting.map(({ message }) => {
+    // Also to one that hasn't been opened again since a restart: it would go in as soon as that is.
+    const theirs = (to: Party) => watch.watched.some((cli) => (to.ptyId ? cli.ptyId === to.ptyId : Boolean(cli.runId) && this.parts.core.sessionRuns(cli.runId).includes(to.runId ?? "")));
+    const waiting = messages.waitingFromViby().filter((message) => message.kind === "update" && theirs(message.to));
+    return waiting.map((message) => {
       messages.withdraw(message.id, "viby");
       return { what: "withdrew", ...this.partyAbout(message.to, watch), detail: message.text };
     });
   }
 
-  async carry(step: OrchestratorStep, watch: Watch, sight: WatchSight): Promise<Carried> {
+  async carry(step: OrchestratorStep, watch: Watch, sight: WatchSight, signal: AbortSignal): Promise<Carried> {
     const { core, crew, messages } = this.parts;
     const { target } = step;
     switch (step.kind) {
@@ -318,7 +320,7 @@ export class WatchHands implements WatchHooks {
           this.fit(menu.asks.join("\n"));
           if (!menu.whole) throw new Error("It asks more than fits on its screen, so nothing was answered.");
         }
-        const pressed = await answerPrompt(this.host, target, menu, step.prompt);
+        const pressed = await answerPrompt(this.host, target, menu, step.prompt, signal);
         // Viby's key, not the person's: it lifts no Stop and starts no limit over.
         core.paneInput(target, "\r", "cli");
         return { what: "pressed", ...this.about(target, watch), detail: `${scrubSecrets(promptWords(menu, 200))} → ${pressed}` };
@@ -335,7 +337,7 @@ export class WatchHands implements WatchHooks {
         return { what: "discarded", name, ended };
       }
       case "start":
-        return this.start(step, watch);
+        return this.start(step, watch, signal);
       default:
         throw new Error("A watch can't do that.");
     }
@@ -362,7 +364,7 @@ export class WatchHands implements WatchHooks {
     return { what: "answered", ...from, detail: prompt };
   }
 
-  private async start(step: OrchestratorStep, watch: Watch): Promise<Carried> {
+  private async start(step: OrchestratorStep, watch: Watch, signal: AbortSignal): Promise<Carried> {
     const { core } = this.parts;
     this.fit(step.prompt);
     if (watch.watched.filter((cli) => !cli.closed).length >= WATCH_MOST) throw new Error("Those are too many CLIs for one watch.");
@@ -370,7 +372,7 @@ export class WatchHands implements WatchHooks {
     // In a copy of its own wherever there can be one, and set up the way the person has it: no other mode, and no swarm.
     const branch = workspace && (await isGitRepo(workspace.path).catch(() => false)) ? step.branch.trim() || branchFromPrompt(step.prompt) : "";
     const started: OrchestratorStep = { ...step, branch, model: "", effort: "", cliMode: undefined, agyOrchestrator: undefined, swarm: false };
-    await this.parts.start(started);
+    await this.parts.start(started, signal);
     const [cli] = this.watched(started.ptyId ? [started.ptyId] : []);
     if (!cli) throw new Error("That CLI isn't running any more.");
     return { what: "started", name: cli.label, runId: cli.runId, detail: step.prompt, started: cli };
@@ -392,9 +394,11 @@ export class WatchHands implements WatchHooks {
     const now = this.nowMs();
     const rests = (ptyId: string) => {
       const state = messages.doing(ptyId);
-      return !state || state.doing === "finished" || state.doing === "ready" || (state.doing === "background" && now - state.since >= BACKGROUND_MS);
+      // A shell or an editor: only the person knows what is in it.
+      if (!state) return false;
+      return state.doing === "finished" || state.doing === "ready" || (state.doing === "background" && now - state.since >= BACKGROUND_MS);
     };
-    if (!inside.every(rests)) throw new Error("A CLI still works in this copy.");
+    if (!inside.every(rests)) throw new Error("Something is still open in this copy: a CLI at work, or a terminal of yours.");
     return { name: copy.name, ended: inside };
   }
 
@@ -411,7 +415,7 @@ export class WatchHands implements WatchHooks {
         const message = messages.message(target);
         if (step.action === "answer") return { ask: "answer", ...this.partyAbout(message?.from ?? null, watch), detail: prompt };
         if (step.action === "go-on") return { ask: "limit", ...this.partyAbout(message?.from ?? null, watch), detail: this.end(message?.to ?? null, this.names()).name };
-        return { ask: "withdraw", ...this.partyAbout(message?.to ?? null, watch), detail: message?.text ?? "" };
+        return { ask: "withdraw", ...this.partyAbout(message?.to ?? null, watch), detail: sight.messages.find(({ facts }) => facts.id === target)?.facts.text ?? "" };
       }
       case "key": {
         const words = sight.clis.find((cli) => cli.facts.id === target)?.asks?.words;

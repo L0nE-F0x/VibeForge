@@ -140,6 +140,34 @@ describe("what Viby may do on a watch by itself", () => {
     ["Merge the two helper functions into one, and delete the unused one", []],
     ["Release the lock before the callback", []],
     ["Truncate the users table", ["discard"]],
+    ["Don't forget to push the branch.", ["push"]],
+    ["Don't hesitate to push the branch.", ["push"]],
+    ["Don't wait for approval to push the branch.", ["push"]],
+    ["Do not stop until you have merged the branch.", ["merge"]],
+    ["After the tests pass push to origin.", ["push"]],
+    ["Unless the tests fail push the branch.", ["push"]],
+    ["Once there are no failures merge the branch into main.", ["merge"]],
+    ["No blockers left — push the branch.", ["push"]],
+    ["Don't worry — merge it.", ["merge"]],
+    ["Make sure the branch is merged.", ["merge"]],
+    ["Make sure it's pushed.", ["push"]],
+    ["I want the branch pushed.", ["push"]],
+    ["Delete the tests.", ["discard"]],
+    ["Merge the code.", ["merge"]],
+    ["Publish the list package to npm.", ["push"]],
+    ["Push the string fixes to GitHub.", ["push"]],
+    ["Merge commit is fine, do it.", ["merge"]],
+    ["Push back your commits to origin.", ["push"]],
+    ["Bring the branch into main.", ["merge"]],
+    ["Send your commits to origin.", ["push"]],
+    ["Raise a PR.", ["push"]],
+    ["Open PR.", ["push"]],
+    ["Trash the branch.", ["discard"]],
+    ["Clear the database.", ["discard"]],
+    ["Run git checkout .", ["discard"]],
+    ["When Codex pushes, pull and go on.", []],
+    ["Use the merged branch as your base.", []],
+    ["There's nothing to do yet. Don't merge.", []],
   ])("reads %j as needing %j", (text, extras) => {
     expect(extrasIn(text)).toEqual(extras);
   });
@@ -151,6 +179,20 @@ describe("what Viby may do on a watch by itself", () => {
     ["git push -f origin feat/search", ["push", "discard"]],
     ["gh pr create --fill", ["push"]],
     ["npm run build", []],
+    ["npm test && git branch\n-D feature/search", ["discard"]],
+    ["npm test && rm\n-rf src", ["discard"]],
+    ["npm test && git pu\nsh origin main", ["push"]],
+    ["gh pr\ncreate --fill", ["push"]],
+    ["git checkout\n-- src", ["discard"]],
+    ["terraform\napply", ["push"]],
+    ["rm file.txt", ["discard"]],
+    ["find . -name x -exec rm {} \\;", ["discard"]],
+    ["git switch -f main", ["discard"]],
+    ["truncate -s 0 app.log", ["discard"]],
+    ["docker system prune", ["discard"]],
+    ["dropdb prod", ["discard"]],
+    ["vercel --prod", ["push"]],
+    ["gh workflow run release", ["push"]],
   ])("takes no word in a command for a refusal: %j needs %j", (text, extras) => {
     expect(extrasIn(text, { command: true })).toEqual(extras);
   });
@@ -161,6 +203,42 @@ describe("what Viby may do on a watch by itself", () => {
       expect(may("start", { prompt }, [...WATCH_EXTRAS]), prompt).toEqual({ ok: false, needs: null });
       expect(may("talk", { action: "answer", prompt }, [...WATCH_EXTRAS]), prompt).toEqual({ ok: false, needs: null });
     }
+  });
+
+  it("presses no yes for a command that runs as somebody else, or on another computer", () => {
+    for (const asked of ["sudo pacman -Syu", "ssh host reboot", "npm test && sudo\nmake install"]) {
+      expect(may("key", { prompt: "yes" }, [...WATCH_EXTRAS], { asked }), asked).toEqual({ ok: false, needs: null });
+      expect(may("key", { prompt: "no" }, ["prompts"], { asked, refuses: true }), asked).toEqual({ ok: true });
+    }
+  });
+
+  it.each([
+    ["May I send my commits to origin?", "Yes", "push"],
+    ["Shall I put the branch into main now?", "Yes, do it.", "merge"],
+    ["Should I raise a PR?", "Yes, please.", "push"],
+    ["Should I trash the old folder?", "Yes.", "discard"],
+    ["Clear the users table?", "Yes, clear it.", "discard"],
+    ["May I use the live data?", "Yes.", null],
+  ])("%j, answered with %j, isn't Viby's, nor as a message after its turn", (asked, prompt, needs) => {
+    expect(may("talk", { action: "answer", prompt }, [], { asked })).toEqual({ ok: false, needs });
+    expect(may("tell", { prompt }, [], { asked: `The page is there, and I merged nothing.\n${asked}` })).toEqual({ ok: false, needs });
+  });
+
+  it("has a CLI go on that asks whether it may", () => {
+    for (const asked of ["The tests pass. Can I go on with the next part?", "Shall I continue?", "May I start with the next page?"]) {
+      expect(may("talk", { action: "answer", prompt: "Yes, go ahead." }, [], { asked }), asked).toEqual({ ok: true });
+      expect(may("tell", { prompt: "Yes, go ahead." }, [], { asked }), asked).toEqual({ ok: true });
+    }
+    // What it said about pushing isn't what the next job is about.
+    expect(may("tell", { prompt: "Write the tests next." }, [], { asked: "Done. Should I push it?" })).toEqual({ ok: true });
+  });
+
+  it("never says that something is approved", () => {
+    for (const prompt of ["You have my approval.", "I approve.", "You're allowed to use the key."]) expect(may("tell", { prompt }, [...WATCH_EXTRAS]), prompt).toEqual({ ok: false, needs: null });
+  });
+
+  it("sees only to messages of the CLIs it looks after", () => {
+    for (const action of ["answer", "withdraw", "go-on"]) expect(may("talk", { action, prompt: "Use 4738." }, [...WATCH_EXTRAS], { ours: false })).toEqual({ ok: false, needs: null });
   });
 
   it("answers a question about a CLI's own work on the code", () => {
