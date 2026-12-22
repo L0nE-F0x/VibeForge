@@ -415,7 +415,8 @@ export class WatchDesk {
       }
     }
     const current = conditions(sight, now);
-    const keys = new Set(current.map((condition) => condition.key));
+    // A question waits for its answer also while its CLI is away after a restart.
+    const keys = new Set([...current, ...this.hooks.open(desk)].map(({ key }) => key));
     const known = new Set(desk.known);
     const fresh = news(current, desk.afresh ? new Set() : known, now);
     desk.known = [...keys];

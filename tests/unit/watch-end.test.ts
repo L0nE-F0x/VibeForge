@@ -310,6 +310,36 @@ describe("a restart", () => {
     expect(woke(wakes[1])).toEqual(["VibeForge started again"]);
   });
 
+  it("keeps a question on the list that still waits for the person, while its CLI isn't open", async () => {
+    let w = night();
+    const [one, other] = [await open(w, "claude"), await open(w, "codex")];
+    planner(w);
+    watch(w, [one, other]);
+    // Two that have done something: a CLI without a run can't be continued.
+    await done(w, one);
+    await done(w, other);
+    await hours(w, 5 * MINUTE);
+    await w.ctx.svc.orchestrator.crew.receive(other.pty, "ask", "Which port is free?", undefined, new AbortController().signal, { hold: false });
+    await hours(w, MINUTE);
+    const waits = () => onWatch(w)!.needs.map(({ ask, detail }) => [ask, detail].filter(Boolean).join(": "));
+    expect(waits()).toEqual(["question: Which port is free?"]);
+    w = await w.restart(MINUTE);
+    const wakes = planner(w);
+    const told: string[] = [];
+    w.ctx.host.watchNeeds = ({ ask }) => void told.push(ask ?? "");
+    await reopen(w, one, "claude");
+    await hours(w, 10 * MINUTE);
+    expect(waits()).toEqual(["question: Which port is free?", "away"]);
+    // Opened after all, its question is the same one, and nobody is told of it twice.
+    await reopen(w, other, "codex");
+    await hours(w, 10 * MINUTE);
+    expect(waits()).toEqual(["question: Which port is free?"]);
+    expect(told).toEqual(["away"]);
+    expect(wakes.flatMap(woke)).toEqual(["VibeForge started again", "VibeForge started again"]);
+    desk(w).stop();
+    expect(report(w)[0]).toContain("asks: Which port is free?");
+  });
+
   it("doesn't cut short a watch that the person has made longer", async () => {
     let w = night();
     const one = await open(w, "claude");
