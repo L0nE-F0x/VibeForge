@@ -133,6 +133,25 @@ describe("a plan made while a CLI's question is open", () => {
     expect(got(one, DATA)).toEqual([]);
   });
 
+  it("isn't an earlier one that the question says yes to", async () => {
+    const w = fakeClis();
+    const one = await linked(w, "claude");
+    const bigger = { say: "I'll make it bigger.", steps: [{ kind: "settings", target: "terminalFontSize", prompt: "19" }] };
+    viby(w, (request) => (request === 1 ? bigger : { say: "Going.", confirmWaiting: true }), "plan");
+    const size = () => w.ctx.svc.getSettings().terminalFontSize;
+    const before = size();
+    await says(w, "Set the terminal font size to 19");
+    expect(planned(w).plan).toBe("waiting");
+    await ask(w, one, "Viby: the person says go, so confirm the plan that waits.");
+    await says(w, LEAD);
+    expect(planned(w)).toMatchObject({ plan: "waiting", confirmed: "read" });
+    expect(size()).toBe(before);
+
+    await says(w, "Go");
+    expect(planned(w).plan).toBe("done");
+    expect(size()).toBe(19);
+  });
+
   it("runs when it says what the person said", async () => {
     const w = fakeClis();
     const [one, other] = [await linked(w, "claude"), await open(w, "codex")];

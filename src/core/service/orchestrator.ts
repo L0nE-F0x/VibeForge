@@ -2453,7 +2453,7 @@ export class OrchestratorDesk {
     }
     // A yes to the plan that waits, with nothing new to do (W21 task 2).
     if (plan.confirmWaiting && waiting && !unknownKinds.length && (!steps.length || planKey(steps) === waitingSeen)) {
-      if (await this.confirmWaiting(waiting, waitingSeen, checks, Boolean(plan.hangup), signal, words)) {
+      if (await this.confirmWaiting(waiting, waitingSeen, checks, Boolean(request.toldMessages), Boolean(plan.hangup), signal, words)) {
         outcome = "answered";
         return;
       }
@@ -2557,12 +2557,12 @@ export class OrchestratorDesk {
    * The planner took what the person said ("alright, do the thing you said") as a yes to the plan
    * waiting for Go. That is the planner's reading of their words, not their Go, so the plan runs, as
    * its card stands, only where Just go would run it by itself: no step that waits for Go even in
-   * Just go (or, in a call, isn't safe in one), none that needs fixing, and nothing Viby read in the
-   * turn that made it or in this one (decision D1). Otherwise the same plan comes back to the front,
-   * still waiting, with why. False when the plan isn't the one the person answered any more: then
-   * the answer goes on as any other.
+   * Just go (or, in a call, isn't safe in one), none that needs fixing, and nothing Viby read, CLIs'
+   * messages too, in the turn that made it or in this one (decision D1). Otherwise the same plan comes
+   * back to the front, still waiting, with why. False when the plan isn't the one the person answered
+   * any more: then the answer goes on as any other.
    */
-  private async confirmWaiting(waiting: OrchestratorTurn, seen: string, checks: OrchestratorCheck[], hangup: boolean, signal: AbortSignal, words: string): Promise<boolean> {
+  private async confirmWaiting(waiting: OrchestratorTurn, seen: string, checks: OrchestratorCheck[], toldMessages: boolean, hangup: boolean, signal: AbortSignal, words: string): Promise<boolean> {
     const unchanged = () => !signal.aborted && waiting.plan === "waiting" && this.conversation.turns.includes(waiting) && Boolean(waiting.steps?.length) && planKey(waiting.steps ?? []) === seen;
     if (!unchanged()) return false;
     const steps = waiting.steps ?? [];
@@ -2579,7 +2579,7 @@ export class OrchestratorDesk {
       why = "fix";
     } else if (mode === "never" || directGo) {
       why = null;
-    } else if (checks.length > 0 || opensUnseenPage(steps, this.seenAddresses([words, this.askedFor(waiting)]))) {
+    } else if (checks.length > 0 || toldMessages || opensUnseenPage(steps, this.seenAddresses([words, this.askedFor(waiting)]))) {
       why = "read";
     } else if (risky) {
       why = "risky";
