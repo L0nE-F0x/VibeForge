@@ -958,11 +958,11 @@ html.keyboard textarea { min-height: 44px; max-height: 6.5em; }
 /* Unified mobile Viby Composer Dock */
 .orch-composer { padding: 10px; gap: 8px; border-radius: var(--radius); margin-top: 4px; }
 .orch-composer textarea { min-height: 46px; max-height: 140px; padding: 10px 12px; border-color: var(--line); background: var(--bg-deep); }
-/* The phone's keyboard leaves room for one box: while someone replies to a CLI, Viby's own makes way. */
-html.keyboard .orch-turns:has(.orch-note textarea:focus) ~ .orch-composer { display: none; }
+/* The phone's keyboard leaves room for one box: while someone replies to a CLI or changes a plan, Viby's own makes way. */
+html.keyboard .orch-turns:has(:is(.orch-note, .orch-plan) textarea:focus) ~ .orch-composer { display: none; }
 @media (max-height: 600px) {
-  .orch-turns:has(.orch-note textarea:focus) ~ .orch-composer { display: none; }
-  .orch-note textarea { max-height: 6.5em; }
+  .orch-turns:has(:is(.orch-note, .orch-plan) textarea:focus) ~ .orch-composer { display: none; }
+  :is(.orch-note, .orch-plan) textarea { max-height: 6.5em; }
 }
 .composer-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .composer-tools { display: flex; align-items: center; gap: 2px; }
