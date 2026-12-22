@@ -605,13 +605,12 @@ export class Delivery {
     await Promise.all([...terminals].map((ptyId) => this.serve(ptyId, now)));
   }
 
-  /** Whether it may still go in as far as Settings are concerned. What Viby or the person answers isn't a message between CLIs, nor is what became of a question to Viby. */
+  /** Whether it may still go in as far as Settings are concerned. What Viby or the person answers isn't a message between CLIs, nor is what became of a question to Viby: its CLI hears that whatever is turned off. */
   private allowed({ kind, from, person, whole, re }: InboxMessage): boolean {
     if (person || whole || isPerson(from)) return true;
+    if (kind === "notice" && isViby(this.inbox.get(re?.id)?.to ?? null)) return true;
     const { agentTalk, security } = this.core.store.readSettings();
-    if (security.controlSocketPolicy !== "full") return false;
-    if (agentTalk.on || (from && !isCli(from))) return true;
-    return kind === "notice" && isViby(this.inbox.get(re?.id)?.to ?? null);
+    return security.controlSocketPolicy === "full" && (agentTalk.on || Boolean(from && !isCli(from)));
   }
 
   /** Why a message can't go any more: its CLI is gone, or the terminal runs another one (back at its shell and into a new one), a Stop, a question nobody has any more, or no messages between CLIs at all. One whose CLI is away may still go. */

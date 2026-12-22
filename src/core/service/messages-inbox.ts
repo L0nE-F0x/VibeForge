@@ -346,9 +346,9 @@ export class Inbox {
   prune(): void {
     if (this.frozen) return;
     const now = this.nowMs();
-    const waiting = new Set(this.messages.filter(inLine).map(({ id }) => id));
-    // A question whose answer still waits is open again if that never goes in.
-    const over = (message: InboxMessage) => !inLine(message) && !isOpen(message) && !waiting.has(message.settled?.by ?? "");
+    // What one that still waits is about: a question is open again if its answer never goes in, say.
+    const about = new Set(this.messages.filter(inLine).flatMap(({ re, also }) => [re?.id, ...(also ?? []).map(({ id }) => id)]));
+    const over = (message: InboxMessage) => !inLine(message) && !isOpen(message) && !about.has(message.id);
     const since = (message: InboxMessage) => Math.max(message.since, message.settled?.at ?? 0);
     let kept = this.messages.filter((message) => !over(message) || now - since(message) < KEEP_MS);
     const settled = kept.filter(over).sort((a, b) => since(a) - since(b));

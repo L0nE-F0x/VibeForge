@@ -465,7 +465,12 @@ export class MessageDesk {
       dropped: (_why, how) => {
         if (how === "gone" && asks) this.notice(message, `${to.label} closed before the message went in.`);
         if (how === "person" && asks) this.notice(message, "A person took it back before it went in.");
-        if (given) for (const { id } of askedIn(message)) this.events.astray(id, "unsent");
+        if (!given) return;
+        for (const { id } of askedIn(message)) {
+          this.events.astray(id, "unsent");
+          const question = this.inbox.get(id);
+          if (how === "off" && question) this.notice(question, `${whose(from)} answer didn't go in: messages to Viby were turned off.`);
+        }
       },
     };
   }

@@ -389,12 +389,12 @@ describe("a question to Viby", () => {
     expect(await tellViby(w, one, "And which host?")).toMatchObject({ ok: true });
   });
 
-  it("closes when messages between CLIs are turned off, and every CLI that asked hears so once", async () => {
+  it.each(["Agents together", "the control socket"])("closes when a person turns %s off, and every CLI that asked hears so once", async (what) => {
     const w = fakeClis();
     const [one, other] = [await linked(w, "claude"), await linked(w, "codex")];
     const { id } = await ask(w, one, "Which port?");
     const { result } = await ask(w, other, "Which host?", true);
-    w.ctx.svc.saveSettings({ agentTalk: { ...w.ctx.svc.getSettings().agentTalk, on: false } });
+    w.ctx.svc.saveSettings(what === "Agents together" ? { agentTalk: { ...w.ctx.svc.getSettings().agentTalk, on: false } } : { security: { controlSocketPolicy: "off" } });
     await w.pass(10 * SECOND);
     const why = "Messages to Viby were turned off, so nobody will answer this.";
     expect(got(one, `about your message ${id}`).map((item) => item.text)).toEqual([expect.stringContaining(why)]);
@@ -432,6 +432,34 @@ describe("a question to Viby", () => {
     else await w.quit(one.pty);
     await w.pass(3 * SECOND);
     expect(card(w, id)?.answer).toEqual({ by: "person", text: "Use 4737.", lost: "unsent" });
+  });
+
+  it("closed while its CLI was away for days: that hears so once its session goes on", async () => {
+    let w = fakeClis();
+    const before = await linked(w, "claude");
+    w.type(before.pty, "Build the search page.\r");
+    await w.pass(3 * SECOND);
+    await ask(w, before, "Which port?");
+    w = await w.restart(HOUR);
+    w.ctx.svc.saveSettings({ agentTalk: { ...w.ctx.svc.getSettings().agentTalk, on: false } });
+    w = await w.restart(48 * HOUR);
+    const one = await again(w, before, "claude");
+    await w.pass(10 * SECOND);
+    expect(got(one, "Messages to Viby were turned off, so nobody will answer this.")).toHaveLength(1);
+  });
+
+  it("whose answer from Viby still waits when a person turns the control socket off: its CLI hears that this doesn't come", async () => {
+    const w = fakeClis();
+    viby(w, { say: "Use 4737." });
+    const one = await linked(w, "claude");
+    const { id } = await ask(w, one, "Which port?");
+    await blocked(w, one);
+    expect(await crew(w).respond(id, "auto")).toBe(true);
+    await vi.waitFor(() => expect(card(w, id)?.answer).toBeTruthy());
+    w.ctx.svc.saveSettings({ security: { controlSocketPolicy: "off" } });
+    await unblocked(w, one);
+    expect(one.cli.received.map((item) => item.text)).toEqual([expect.stringMatching(new RegExp(`about your message ${id}\\][\\s\\S]*Viby's answer didn't go in: messages to Viby were turned off\\.$`))]);
+    expect(card(w, id)?.answer).toEqual({ by: "viby", text: "Use 4737.", lost: "unsent" });
   });
 
   it("taken back by its CLI ends the command that waits for it and Viby's work on it, and nobody is told of it any more", async () => {
