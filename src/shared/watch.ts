@@ -338,15 +338,14 @@ export function watchVerdict(
       // "/compact" or "!rm" is a command to the CLI, not a message.
       if (!covers(step.target) || /^\s*[/!]/.test(step.prompt)) return never;
       return need(...extrasIn(step.prompt));
-    case "talk":
+    case "talk": {
       if (step.action === "go-on" || step.action === "withdraw") return yes;
       if (step.action !== "answer") return never;
       // "Yes" to "May I push?" allows as much as "push it" does.
-      if (needsPerson(asked) || needsPerson(step.prompt)) {
-        const extras = extrasIn(`${asked}\n${step.prompt}`);
-        return extras.length ? need(...extras) : never;
-      }
-      return need(...extrasIn(step.prompt));
+      const extras = extrasIn(`${asked}\n${step.prompt}`);
+      if (extras.length) return need(...extras);
+      return needsPerson(asked) || needsPerson(step.prompt) ? never : yes;
+    }
     case "key":
       if (!covers(step.target) || theirs) return never;
       // "Yes" to a prompt that wants to push is as good as pushing.

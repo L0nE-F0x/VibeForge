@@ -90,6 +90,20 @@ describe("what Viby may do on a watch by itself", () => {
     expect(may("shell", { prompt: "npm test" }, [...WATCH_EXTRAS])).toEqual({ ok: false, needs: null });
   });
 
+  it("answers no question that asks for the person's leave, however it is put, unless they gave it", () => {
+    const answer = (asked: string, prompt: string, allowed: WatchExtra[] = []) => may("talk", { action: "answer", prompt }, allowed, { asked });
+    // The answer alone says nothing about pushing.
+    for (const asked of ["May I push to main?", "Everything is green. Push?", "Should I deploy it now?"]) {
+      expect(answer(asked, "Yes."), asked).toEqual({ ok: false, needs: "push" });
+      expect(answer(asked, "Yes.", ["push"]), asked).toEqual({ ok: true });
+    }
+    expect(answer("Shall I merge my branch into main?", "Go ahead.", ["push"])).toEqual({ ok: false, needs: "merge" });
+    expect(answer("I want to delete the old table. OK?", "Yes.")).toEqual({ ok: false, needs: "discard" });
+    expect(answer("Do I have permission to change the schema?", "Yes.", [...WATCH_EXTRAS])).toEqual({ ok: false, needs: null });
+    expect(answer("Which port?", "I approve port 4738.", [...WATCH_EXTRAS])).toEqual({ ok: false, needs: null });
+    expect(answer("Which port?", "Use 4738.")).toEqual({ ok: true });
+  });
+
   it.each<[string, WatchExtra[]]>([
     ["Go on with the next file.", []],
     ["Don't push anything yet.", []],
