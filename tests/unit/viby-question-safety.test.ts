@@ -275,24 +275,55 @@ describe("what Viby looks at for a CLI", () => {
   });
 });
 
-describe("what a diff shows Viby", () => {
+describe("what a diff or a search shows Viby", () => {
   /** Settings → Security → Protected Paths has these as well. */
   function protect(w: World, ...paths: string[]): void {
     const { security } = w.ctx.svc.getSettings();
     w.ctx.svc.saveSettings({ security: { ...security, protectedPaths: [...security.protectedPaths, ...paths] } });
   }
 
-  it("leaves out what is in protected files", async () => {
-    const w = fakeClis();
+  /** Somebody's pay is in the code, and in files nobody may read. It has gone up since the last commit. */
+  function raised(w: World): void {
     const files = (pay: number) => ({ "app.ts": `const pay = ${pay};\n`, ".env.production": `DB_HOST=db${pay}.internal\n`, "private/May pay.csv": `Ada,${pay}\n`, "private/Gehälter.csv": `Bob,${pay}\n` });
     write(w.ctx.place, files(1));
     commit(w.ctx.place);
     write(w.ctx.place, files(91_000));
     protect(w, "private/**");
+  }
+
+  it("leaves out what is in protected files", async () => {
+    const w = fakeClis();
+    raised(w);
     const seen = await shown(w, await linked(w, "claude"), { workspace: w.workspace.name, prompt: "diff" });
     expect(seen).toContain("+const pay = 91000;");
     expect(seen).not.toMatch(/Ada,|Bob,|\.internal/);
     for (const name of [".env.production", "private/May pay.csv", "private/Gehälter.csv"]) expect(seen).toContain(`${name}: [skipped`);
+  });
+
+  it("doesn't list them among the files", async () => {
+    const w = fakeClis();
+    raised(w);
+    const seen = await shown(w, await linked(w, "claude"), { workspace: w.workspace.name, prompt: "tree" });
+    expect(seen).toContain("app.ts");
+    expect(seen).not.toMatch(/private|\.env/);
+  });
+
+  it("leaves it out of a search as well, and whatever git is set up to print", async () => {
+    const w = fakeClis();
+    raised(w);
+    const looks = [{ workspace: w.workspace.name, prompt: "search: 91000" }, { workspace: w.workspace.name, prompt: "diff" }];
+    const one = await linked(w, "claude");
+    const plain = await shown(w, one, ...looks);
+    expect(plain).toContain("\napp.ts:1:const pay = 91000;");
+    expect(plain).toContain("+const pay = 91000;");
+    expect(plain).not.toMatch(/Ada,|Bob,|\.internal/);
+
+    for (const [key, value] of [["color.ui", "always"], ["color.diff", "always"], ["color.grep", "always"], ["diff.noprefix", "true"], ["core.quotePath", "true"], ["grep.fullName", "true"], ["grep.column", "true"], ["grep.lineNumber", "false"]]) git(w.ctx.place, "config", key, value);
+    const id = await ask(w, one, "And now?");
+    const asked = viby(w, (request) => (request === 1 ? { steps: looks.map((look) => ({ kind: "inspect", ...look })) } : { say: "The same." }));
+    await crew(w).respond(id, "draft");
+    await vi.waitFor(() => expect(card(w, id)?.crew?.draft).toBe("The same."));
+    expect(asked[1].slice(asked[1].indexOf("[What you asked to see"))).toBe(plain);
   });
 
   it("leaves them out while a merge has conflicts, and when one was renamed", async () => {
@@ -325,6 +356,23 @@ describe("what a diff shows Viby", () => {
     write(top, { "site/index.html": "<p>2</p>\n", "payroll/list.csv": "Ada,91000\n" });
     const seen = await shown(w, await linked(w, "claude", { open: { workspaceId: site.id } }), { workspace: site.name, prompt: "diff" });
     expect(seen).toContain("+<p>2</p>");
+    expect(seen).not.toMatch(/Ada,|payroll/);
+  });
+
+  it("knows a protected folder there, while a merge has conflicts too", async () => {
+    const w = fakeClis();
+    const site = project(w, "mono/site", { "index.html": "1\n", "pay/list.csv": "Ada,1\n" });
+    const top = path.dirname(site.path);
+    commit(top);
+    for (const [branch, pay] of [["other", 70_001], ["main", 70_002]] as const) {
+      git(top, "checkout", "-q", ...(branch === "main" ? [branch] : ["-b", branch]));
+      write(site.path, { "index.html": `${pay}\n`, "pay/list.csv": `Ada,${pay}\n` });
+      git(top, "commit", "-qam", branch);
+    }
+    expect(() => git(top, "merge", "other")).toThrow();
+    protect(w, `${site.path}/pay`);
+    const seen = await shown(w, await linked(w, "claude", { open: { workspaceId: site.id } }), { workspace: site.name, prompt: "diff" });
+    expect(seen).toContain("70002");
     expect(seen).not.toContain("Ada,");
   });
 

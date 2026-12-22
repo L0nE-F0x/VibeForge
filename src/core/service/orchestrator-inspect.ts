@@ -42,6 +42,9 @@ export interface WorkDeps {
 
 const asItIs = (text: string) => text;
 
+/** What git prints is gone through by its form: no colours, and names as they are, whatever a repository or a person has it set up to do. */
+const PLAIN = ["-c", "color.ui=false", "-c", "color.diff=false", "-c", "color.grep=false", "-c", "color.status=false", "-c", "core.quotePath=false"];
+
 export interface InspectDeps extends WorkDeps {
   computer?: import("../computer-use.js").ComputerUseDriver;
   runs?: RunDesk;
@@ -243,18 +246,19 @@ export async function inspectWorkspace(deps: WorkDeps, step: OrchestratorStep): 
     if (!fileOnly) {
       const wantsBranches = /\bbranch(?:es)?\b/i.test(step.prompt);
       const wantsDiff = /\bdiff\b/i.test(step.prompt);
-      const [statusOut, logOut, statOut, entries, branchList, fullDiff] = await Promise.all([
-        gitIn(["status", "--short", "--branch"], ws.path),
-        gitIn(["log", "-n", "5", "--oneline"], ws.path),
-        // Look-only: never a repository's own external diff or textconv program (runGit adds these too).
+      const [statusOut, logOut, statOut, entries, branchList, fullDiff, inRepo] = await Promise.all([
         // The workspace may be a folder of a bigger repository, whose other files aren't its own.
-        gitIn(["diff", "--no-ext-diff", "--no-textconv", "--stat", "--relative", "--", "."], ws.path),
+        gitIn([...PLAIN, "status", "--short", "--branch", "--", "."], ws.path),
+        gitIn([...PLAIN, "log", "-n", "5", "--oneline"], ws.path),
+        // Look-only: never a repository's own external diff or textconv program (runGit adds these too).
+        gitIn([...PLAIN, "diff", "--no-ext-diff", "--no-textconv", "--stat", "--relative", "--", "."], ws.path),
         fs.promises
           .readdir(ws.path, { withFileTypes: true })
           .then((list) => list.filter((e) => !e.name.startsWith(".")).slice(0, 40).map((e) => (e.isDirectory() ? `${e.name}/` : e.name)))
           .catch(() => [] as string[]),
         wantsBranches ? deps.workspaces.listBranches(ws.id).catch(() => null) : Promise.resolve(null),
-        wantsDiff ? gitIn(["-c", "core.quotePath=false", "diff", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", "--relative", "--", "."], ws.path) : Promise.resolve(null),
+        wantsDiff ? gitIn([...PLAIN, "diff", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", "--relative", "--", "."], ws.path) : Promise.resolve(null),
+        wantsDiff ? gitIn(["rev-parse", "--show-prefix"], ws.path) : Promise.resolve(null),
       ]);
       if (statusOut.code === 0) {
         statusOk = true;
@@ -280,7 +284,7 @@ export async function inspectWorkspace(deps: WorkDeps, step: OrchestratorStep): 
       }
       if (statusOk) parts.push(`Git status:\n${statusLines.join("\n") || "(clean)"}`);
       if (statOut.code === 0 && statOut.stdout.trim()) parts.push(`Uncommitted diff stat:\n${statOut.stdout.trim()}`);
-      if (fullDiff && fullDiff.code === 0 && fullDiff.stdout.trim()) parts.push(`Git diff:\n${clean(readablePatch(fullDiff.stdout, ws.path, ws.path, protectedPaths)).slice(0, 6000)}`);
+      if (fullDiff && fullDiff.code === 0 && fullDiff.stdout.trim()) parts.push(`Git diff:\n${clean(readablePatch(fullDiff.stdout, ws.path, ws.path, protectedPaths, inRepo?.stdout.trimEnd())).slice(0, 6000)}`);
       if (logOut.code === 0 && logOut.stdout.trim()) parts.push(`Recent commits:\n${logOut.stdout.trim()}`);
       if (entries.length) parts.push(`Top-level files: ${entries.join(", ")}`);
     }
@@ -404,16 +408,18 @@ function isBlockedWorkspaceRel(wsPath: string, rel: string, protectedPaths: read
 
 /**
  * A patch without what Viby may not read: of a file under Protected Paths, or one that holds
- * credentials, only the name is left. `top` is where the patch's names start, `folder` the workspace.
+ * credentials, only the name is left. `top` is where the patch's names start, `folder` the workspace,
+ * and `inRepo` the way to it in its repository ("site/").
  */
-function readablePatch(patch: string, top: string, folder: string, protectedPaths: readonly string[]): string {
+function readablePatch(patch: string, top: string, folder: string, protectedPaths: readonly string[], inRepo = ""): string {
   return patch
     .split(/^(?=diff --(?:git|cc|combined) )/m)
     .map((block) => {
       const header = block.split("\n", 1)[0];
-      // While a merge has conflicts, git names a file only once.
-      const merging = /^diff --(?:cc|combined) (.+)$/.exec(header)?.[1];
-      const names = merging ? { oldPath: unquoteGitPath(merging), path: unquoteGitPath(merging) } : parseDiffGitHeader(header);
+      // While a merge has conflicts, git names a file only once, and by its way from the repository's top.
+      const merging = unquoteGitPath(/^diff --(?:cc|combined) (.+)$/.exec(header)?.[1] ?? "");
+      const once = merging.startsWith(inRepo) ? merging.slice(inRepo.length) : merging;
+      const names = once ? { oldPath: once, path: once } : parseDiffGitHeader(header);
       const blocked = names && [names.oldPath, names.path].some((file) => isBlockedWorkspaceRel(folder, path.relative(folder, path.join(top, file)).replace(/\\/g, "/"), protectedPaths));
       return blocked ? `${names.path}: [skipped sensitive credential/env file (Protected Paths)]\n` : block;
     })
@@ -421,15 +427,13 @@ function readablePatch(patch: string, top: string, folder: string, protectedPath
 }
 
 async function searchWorkspace(name: string, wsPath: string, query: string, protectedPaths: readonly string[] = [], clean = asItIs): Promise<{ summary: string; details: string }> {
-  const grep = await gitIn(["grep", "-n", "-I", "-i", "--max-count=6", "-F", "--", query], wsPath);
+  // With -z a hit is the file's name as it is, the line's number and the line, a NUL between them.
+  const grep = await gitIn([...PLAIN, "grep", "-z", "-n", "-I", "-i", "--no-column", "--no-full-name", "--max-count=6", "-F", "--", query], wsPath);
   const hits: string[] = [];
   if (grep.code === 0 || grep.code === 1) {
-    for (const line of grep.stdout.split("\n")) {
-      if (!line) continue;
-      const sep = line.indexOf(":");
-      const rel = sep > 0 ? line.slice(0, sep) : "";
-      if (rel && isBlockedWorkspaceRel(wsPath, rel, protectedPaths)) continue;
-      hits.push(oneLine(clean(line), 180));
+    for (const [, rel, number, line] of grep.stdout.matchAll(/([^\0]+)\0(\d+)\0([^\n]*)\n?/g)) {
+      if (isBlockedWorkspaceRel(wsPath, rel, protectedPaths)) continue;
+      hits.push(oneLine(clean(`${rel}:${number}:${line}`), 180));
       if (hits.length >= 40) break;
     }
   } else {
@@ -467,7 +471,7 @@ async function searchWorkspace(name: string, wsPath: string, query: string, prot
 async function workspaceTree(name: string, wsPath: string, subpath: string, protectedPaths: readonly string[] = []): Promise<{ summary: string; details: string }> {
   const cleanSub = subpath.replace(/^\/+/, "");
   const cleanSafe = cleanSub && !cleanSub.split("/").includes("..") ? cleanSub : "";
-  const gitList = await gitIn(["ls-files", ...(cleanSafe ? ["--", cleanSafe] : [])], wsPath);
+  const gitList = await gitIn([...PLAIN, "ls-files", ...(cleanSafe ? ["--", cleanSafe] : [])], wsPath);
   let paths: string[] = [];
   if (gitList.code === 0 && gitList.stdout.trim()) {
     paths = gitList.stdout
