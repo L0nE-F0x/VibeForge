@@ -256,7 +256,7 @@ describe("P0-5: Viby thread memoization, O(1) chip lookups, windowing & smooth S
       ),
     );
     expect(noteHtml).toContain("Open in Code");
-    expect(noteHtml.replace(/<[^>]+>/g, "")).toContain("Claude Code in VibeForge finished its turn. · 2 commands still run · 2 files changed");
+    expect(noteHtml.split(/<[^>]+>/).join("")).toContain("Claude Code in VibeForge finished its turn. · 2 commands still run · 2 files changed");
     expect(noteHtml).toContain("Review changes");
   });
 
