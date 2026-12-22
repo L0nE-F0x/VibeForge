@@ -371,10 +371,11 @@ export type SkillAction = "create" | "edit" | "delete" | "attach" | "detach" | "
 export type WorkspaceAction = "create" | "rename" | "remove" | "move" | "copy-setup";
 export type ChatAction = "create" | "send" | "continue" | "stop" | "rename" | "set-engine" | "delete";
 export type RunAction = "continue" | "stop" | "mark-reviewed" | "mark-unreviewed" | "mark-all-reviewed" | "handoff" | "copy-markdown" | "tidy";
-export type TalkAction = "review" | "send-draft" | "stop" | "start-tasks" | "answer" | "go-on" | "withdraw" | "person";
+export type TalkAction = "review" | "send-draft" | "stop" | "start-tasks" | "answer" | "edit" | "go-on" | "withdraw" | "person";
 
 /** The talk actions that name a message rather than a CLI. */
-export const MESSAGE_ACTIONS: readonly TalkAction[] = ["answer", "go-on", "withdraw"];
+export const MESSAGE_ACTIONS: readonly TalkAction[] = ["answer", "edit", "go-on", "withdraw"];
+export type WatchStepAction = "start" | "change" | "stop";
 export type MemoryStepAction = "append" | "set" | "clear";
 export type ReminderStepAction = "create" | "edit" | "snooze" | "done" | "delete";
 
@@ -528,6 +529,7 @@ export function normalizeTalkAction(rawAction: string | undefined): TalkAction |
   if (/^(?:stop|stoptalk|pause|mute)$/.test(key)) return "stop";
   if (/^(?:starttasks|startheld|startheldtasks|approvehanded)$/.test(key)) return "start-tasks";
   if (/^(?:answer|answerquestion|reply|respond)$/.test(key)) return "answer";
+  if (/^(?:edit|editmessage|change|reword|rewrite)$/.test(key)) return "edit";
   if (/^(?:goon|letgoon|carryon|sendnow|letthrough)$/.test(key)) return "go-on";
   if (/^(?:withdraw|takeback|retract|unsend)$/.test(key)) return "withdraw";
   if (/^(?:person|asktheperson|askperson|passon)$/.test(key)) return "person";
@@ -537,6 +539,20 @@ export function normalizeTalkAction(rawAction: string | undefined): TalkAction |
 /** A step that answers a question a CLI has open, in the person's name. */
 export function isAnswerStep(step: { kind: string; action?: string }): boolean {
   return step.kind === "talk" && normalizeTalkAction(step.action) === "answer";
+}
+
+/** `on`: there is a watch already, and only ever one: whoever starts another means that one. */
+export function normalizeWatchAction(rawAction: string | undefined, on: boolean): WatchStepAction | null {
+  const key = squash(rawAction ?? "");
+  if (/^(?:stop|end|cancel|off|finish|done|delete|remove)$/.test(key)) return "stop";
+  if (/^(?:change|edit|update|extend|modify|set)$/.test(key)) return "change";
+  if (!key || /^(?:start|begin|create|new|add|on|keep)$/.test(key)) return on ? "change" : "start";
+  return null;
+}
+
+/** Whether a tell step is for when its CLI is done with the turn it is in ("when=free"). */
+export function tellsWhenFree(step: { kind: string; options?: string }): boolean {
+  return step.kind === "tell" && /^(?:free|done|idle|finished|later|afterturn|turnend)$/.test(squash(parseOptions(step.options).str("when") ?? ""));
 }
 
 export function parseTaskStatus(raw: string | undefined): Exclude<TaskStatus, "running"> | null {

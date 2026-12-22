@@ -1,5 +1,4 @@
 import { copySetupChange, type CopySetupChange } from "../shared/copy-setup.js";
-import { isAnswerStep } from "../shared/orchestrator-actions.js";
 import { getsOn } from "../shared/waits.js";
 import { watchLine, type WatchWords } from "../shared/watch-words.js";
 import type { WatchView } from "../shared/watch.js";
@@ -39,7 +38,7 @@ export interface PhoneStep extends OrchestratorStep {
   runId: string | null;
   /** A workspace copy-setup step: what it changes, for the card to show before Go. */
   copySetup?: CopySetupChange;
-  /** A step that answers a CLI's question: that question, while it is open. */
+  /** A step about a message: that message, or the question it answers. */
   question?: string;
 }
 
@@ -200,7 +199,7 @@ export function buildPhoneOrchestrator(input: PhoneOrchestratorInput): PhoneOrch
         const opened = step.ptyId ? coding.find((item) => item.ptyId === step.ptyId) : undefined;
         const reply = step.reply && step.reply.length > PHONE_REPLY ? { reply: `${step.reply.slice(0, PHONE_REPLY).trimEnd()}…` } : {};
         const copySetup = copySetupChange(step);
-        const question = isAnswerStep(step) ? input.view.messages?.find((item) => item.id === step.target)?.text : undefined;
+        const question = step.kind !== "talk" ? undefined : step.action === "go-on" ? step.prompt : input.view.messages?.find((item) => item.id === step.target)?.text;
         return {
           ...step,
           ...reply,

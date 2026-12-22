@@ -747,8 +747,9 @@ export async function carryOutTalkStep(deps: EntityStepDeps, step: OrchestratorS
     await deps.answer(step.target, step.prompt);
     return;
   }
-  if (action === "go-on") return deps.messages.sendNow(step.target);
+  if (action === "go-on") return deps.messages.sendNow(step.target, undefined, step.prompt); // As its card had it: its CLI may have changed it since.
   if (action === "withdraw") return deps.messages.withdraw(step.target);
+  if (action === "edit") return deps.messages.edit(step.target, step.prompt);
   if (!deps.core.isLive(step.target)) throw new Error("That CLI isn't running any more.");
   if (action === "review") {
     const reviewer = step.agents?.[0];

@@ -18,9 +18,9 @@ import {
 } from "../../shared/launch-options.js";
 import { desktopWindowsLine, HUMAN_OVERRIDE_MESSAGE, HumanOverrideError, matchDesktopWindow, sawOnScreen, windowToLookAt, type ComputerUseDriver, type DesktopWindowInfo, type ScreenshotResult } from "../computer-use.js";
 import { scrubSecrets } from "../../shared/secret-scrub.js";
-import { normalizeTaskStepAction, parseOptions } from "../../shared/orchestrator-actions.js";
+import { normalizeTaskStepAction, normalizeWatchAction, parseOptions, tellsWhenFree } from "../../shared/orchestrator-actions.js";
 import { computerActionPresses, computerGrantsFor, describeComputerStep, isOwnWindow, keyStepWindow, OFF_LIMITS_MESSAGE, type ComputerActionKind } from "../../shared/computer-use.js";
-import { classifyPlanRisk, isComputerInputStep } from "../../shared/orchestrator-risk.js";
+import { classifyPlanRisk, givesWatchLeave, isComputerInputStep } from "../../shared/orchestrator-risk.js";
 import { createEarlySayState, extractEarlySayDelta } from "../../shared/orchestrator-repair.js";
 import { isViby, type InboxMessage } from "../../shared/inbox.js";
 import { isCodingCli } from "../checkout.js";
@@ -102,7 +102,7 @@ import { isDeliberateGo, planAnswer } from "../../shared/plan-answer.js";
 import { type ReactionRecord, type VibyReaction, isReaction, REACTION_NOTE_LIMIT } from "../../shared/reactions.js";
 import { alertWords, parseLeads, parseReminderTime, type VibyReminder } from "../../shared/reminders.js";
 import { cutText, fireTime } from "../../shared/text.js";
-import type { Watch, WatchReport, WatchRequest } from "../../shared/watch.js";
+import { allowedBy, watchNeeds, type Watch, type WatchReport, type WatchRequest } from "../../shared/watch.js";
 import { watchReportText, watchShort, type WatchWords } from "../../shared/watch-words.js";
 import { fill } from "../companion-text.js";
 import { speakable } from "../replies.js";
@@ -955,6 +955,31 @@ export class OrchestratorDesk {
     this.watch.change({ ...patch, ...(ptyIds ? { watched: this.hands.watched(ptyIds, this.watch.current()?.watched) } : {}) });
   }
 
+  /** The watch as the planning CLI is told of it. */
+  private watchForPlan(): Pick<PlanContext, "watch"> {
+    const on = this.watch.current();
+    if (!on) return {};
+    const { goal, until, allowed } = on;
+    return { watch: { goal, until, allowed, over: on.watched.flatMap((cli) => cli.ptyId ?? []), needs: watchNeeds(on).length } };
+  }
+
+  /** The same by a plan. The leave it gives is the person's, so it takes their Go. */
+  private carryOutWatchStep(step: OrchestratorStep, auto: boolean): void {
+    const on = this.watch.current();
+    const action = normalizeWatchAction(step.action, false);
+    if (action === "stop") {
+      if (!on) throw new Error(en["core.watchOff"]);
+      this.watch.stop();
+      return;
+    }
+    if (!action) throw new Error("Unsupported action.");
+    if (auto && givesWatchLeave(step, this.watchForPlan())) throw new Error(en["core.watchLeave"]);
+    const allowed = allowedBy(step.options);
+    const until = step.schedule ? Date.parse(step.schedule) : null;
+    if (action === "change") this.changeWatch({ ...(step.prompt.trim() ? { goal: step.prompt } : {}), ...(until ? { until } : {}), ...(step.agents?.length ? { ptyIds: step.agents } : {}), ...(allowed ? { allowed } : {}) });
+    else this.startWatch({ goal: step.prompt, until, ptyIds: step.agents ?? [], allowed: allowed ?? [] });
+  }
+
   /** A watch is over: its report goes into the conversation, once, and is said in a call. */
   private watchOver({ id }: Watch, report: WatchReport): void {
     if (this.conversation.turns.some((turn) => turn.watchId === id)) return;
@@ -1107,6 +1132,7 @@ export class OrchestratorDesk {
     if (step.kind === "verify") return context.workspaces.find((item) => item.id === step.workspaceId)?.name || step.asked || step.prompt;
     if (step.kind === "memory") return step.asked || "Viby memory";
     if (step.kind === "reminder") return step.prompt || step.asked;
+    if (step.kind === "watch") return step.asked;
     if (step.kind === "lookup") return step.asked || step.prompt;
     if (step.kind === "web") {
       if (step.action !== "fetch") return step.asked || step.prompt;
@@ -1540,6 +1566,7 @@ export class OrchestratorDesk {
       running,
       ...this.waitingMessages(),
       ...(circles.length ? { circles } : {}),
+      ...this.watchForPlan(),
       copies: copies.map((item) => ({ id: item.id, name: item.name, branch: item.branch, workspace: names.get(item.workspaceId) ?? item.workspaceId })),
       ...(agents.length ? { agents } : {}),
       ...(skills.length ? { skills } : {}),
@@ -2659,7 +2686,7 @@ export class OrchestratorDesk {
     const directGo = planAnswer(words) === "go" && (!risky || isDeliberateGo(words));
     if (steps.some((step) => stepIssue(step, context))) {
       why = "fix";
-    } else if (mode === "never" || directGo) {
+    } else if ((mode === "never" && !steps.some((step) => givesWatchLeave(step, context))) || directGo) {
       why = null;
     } else if (checks.length > 0 || toldMessages || opensUnseenPage(steps, this.seenAddresses([words, this.askedFor(waiting)]))) {
       why = "read";
@@ -3508,7 +3535,7 @@ export class OrchestratorDesk {
       // Batch consecutive independent steps in the current wave: `start`, `tell` (distinct targets),
       // `stop` (distinct targets), `verify` (distinct workspaces), and read-only (`inspect`/`lookup`/`web`/`read`).
       const canBatchStart = step.kind === "start" && !step.after && !step.workspaceId.startsWith(PLANNED_PREFIX);
-      const canBatchTell = step.kind === "tell" && !step.after && Boolean(step.target);
+      const canBatchTell = step.kind === "tell" && Boolean(step.target);
       const canBatchStop = step.kind === "stop" && !step.after && Boolean(step.target);
       const canBatchVerify = step.kind === "verify" && !step.workspaceId.startsWith(PLANNED_PREFIX);
       const canBatchRead = isParallelReadKind(step.kind) && !step.after;
@@ -3518,7 +3545,8 @@ export class OrchestratorDesk {
         const seenWorkspaces = new Set<string>(step.workspaceId ? [step.workspaceId] : []);
         for (let look = idx + 1; look < allSteps.length; look += 1) {
           const next = allSteps[look];
-          if (next.state === "done" || next.after) break;
+          // The same message to one more CLI waited for the same turns as the first.
+          if (next.state === "done" || (next.after && !(canBatchTell && next.also))) break;
           if (canBatchStart) {
             if (next.kind !== "start" || next.workspaceId.startsWith(PLANNED_PREFIX) || stepIssue(next, context)) break;
           } else if (canBatchTell) {
@@ -4321,6 +4349,10 @@ export class OrchestratorDesk {
       await carryOutRunStep(this.entityDeps(), step);
       return;
     }
+    if (step.kind === "watch") {
+      this.carryOutWatchStep(step, auto);
+      return;
+    }
     if (step.kind === "talk") {
       await carryOutTalkStep(this.entityDeps(), step);
       return;
@@ -4362,7 +4394,7 @@ export class OrchestratorDesk {
       if (!to) throw new Error("That CLI isn't running any more.");
       // The way every message to a CLI goes: only into an empty prompt, at its next step when it is
       // working, and not at all after Stop. It is checked for its CLI once more as it goes in.
-      const sent = await this.messages.tell({ fromPty: null, to: to.handle, text: step.prompt, fromPerson: true, onSent: () => this.crew.connect(step.target, step.prompt) });
+      const sent = await this.messages.tell({ fromPty: null, to: to.handle, text: step.prompt, fromPerson: true, whenFree: tellsWhenFree(step), onSent: () => this.crew.connect(step.target, step.prompt) });
       if (!sent.ok) throw new Error(sent.error);
       this.followTo(session?.workspaceId, step.target);
       // Typed in but not sent (someone began to type there as it went in): the step isn't done, and

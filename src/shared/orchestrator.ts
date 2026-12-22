@@ -18,6 +18,7 @@ import {
   normalizeRunAction,
   normalizeSkillAction,
   normalizeTalkAction,
+  normalizeWatchAction,
   normalizeTaskStepAction,
   normalizeWorkspaceAction,
   parseOptions,
@@ -61,7 +62,8 @@ export * from "./web.js";
  * skill: create, edit, delete skills and attach/detach agents.
  * chat: create, send messages to, continue, stop, rename, switch CLI, or delete plain/agent chats.
  * run: continue, stop, mark reviewed/unreviewed, hand off a run, or tidy run storage.
- * talk: coordinate live CLIs (start review loop, send draft between panes, stop talk, start held handed-out tasks).
+ * talk: coordinate live CLIs (start review loop, send draft between panes, stop talk, start held handed-out tasks, answer a question, change a waiting message, let it go or take it back).
+ * watch: keep watch over running CLIs while the person is away (src/shared/watch.ts), change that watch, or end it.
  * verify: run a test/build/lint check in a workspace or copy and auto-nudge a live CLI to fix failures.
  * memory: append, set, or clear Viby's own durable plain-text memory (~/.config/vibeforge/viby.md).
  * reminder: create, edit, snooze, finish or delete a reminder that alerts the person at a time (src/shared/reminders.ts).
@@ -88,6 +90,7 @@ export type OrchestratorStepKind =
   | "chat"
   | "run"
   | "talk"
+  | "watch"
   | "verify"
   | "memory"
   | "reminder"
@@ -117,6 +120,7 @@ export const STEP_KINDS: readonly OrchestratorStepKind[] = [
   "chat",
   "run",
   "talk",
+  "watch",
   "verify",
   "memory",
   "reminder",
@@ -188,6 +192,8 @@ export interface OrchestratorStep {
   view?: string;
   /** Wait for the preceding step's terminal turn to finish before carrying this step out. */
   after?: boolean;
+  /** The same message as the step before it, to one more CLI: they go out together. */
+  also?: boolean;
   /** Sub-action for multi-operation step kinds (agent, routine, task, skill, workspace, chat, run, talk). */
   action?: string;
   /** Short description (skill description, agent goodAt). */
@@ -202,7 +208,7 @@ export interface OrchestratorStep {
   places?: string[];
   /** Skill ids attached to an agent step. */
   skills?: string[];
-  /** Agent ids attached to a skill step, or secondary target PTY id for a talk step. */
+  /** Agent ids attached to a skill step, the secondary target PTY id of a talk step, or the terminals a watch step covers. */
   agents?: string[];
   /** Raw options string ("notify=false, shareCheckout=true, isolated=true, tier=strong"). */
   options?: string;
@@ -556,6 +562,10 @@ export interface PlanMessage {
   waits: string;
   /** It hasn't gone in yet, so it can still be let through or taken back. */
   inLine?: boolean;
+  /** The person's own words, or an answer they or Viby gave: those can be changed while they wait. */
+  ours?: boolean;
+  /** An answer: the question it is for. */
+  answers?: string;
   text: string;
 }
 
@@ -608,6 +618,8 @@ export interface PlanContext {
   messages?: PlanMessage[];
   /** Those of them that wait on each other in a circle, by id. */
   circles?: string[][];
+  /** The watch Viby keeps: over which of them (by id), until when (ms), and how many things wait for the person. */
+  watch?: Pick<WatchView, "goal" | "until" | "allowed"> & { over: string[]; needs: number };
   /** Copies waiting for review (Apply or Discard). */
   copies?: Array<{ id: string; name: string; branch: string; workspace: string }>;
   /** Saved VibeForge agents (teammates with their own brief, memory, skills and engine). */
@@ -1061,6 +1073,11 @@ export function stepIssue(step: OrchestratorStep, context: PlanContext): StepIss
       return step.prompt.trim() ? null : "prompt";
     }
     if (action === "go-on" || action === "withdraw") return context.messages?.some((item) => item.id === step.target && item.inLine) ? null : "message";
+    // What a CLI wrote stays its own.
+    if (action === "edit") {
+      if (!context.messages?.some((item) => item.id === step.target && item.inLine && item.ours)) return "message";
+      return step.prompt.trim() ? null : "prompt";
+    }
     // Only a turn beside the conversation hands something to the person: here the person is the one it talks to.
     if (action === "person") return "prompt";
     if (!context.running.some((item) => item.id === step.target)) return "target";
@@ -1069,6 +1086,16 @@ export function stepIssue(step: OrchestratorStep, context: PlanContext): StepIss
       if (!other || other === step.target || !context.running.some((item) => item.id === other)) return "target";
     }
     return null;
+  }
+  if (step.kind === "watch") {
+    const action = normalizeWatchAction(step.action, false);
+    if (!action) return "prompt";
+    if (action === "stop") return null;
+    if (step.schedule && Number.isNaN(Date.parse(step.schedule))) return "schedule";
+    if (step.agents?.some((id) => !context.running.some((item) => item.id === id))) return "target";
+    if (action === "change") return null;
+    if (!step.agents?.length) return "target";
+    return step.prompt.trim() ? null : "prompt";
   }
   if (step.kind === "verify") {
     if (!step.prompt.trim()) return "prompt";

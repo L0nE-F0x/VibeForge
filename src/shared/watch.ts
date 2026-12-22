@@ -270,6 +270,20 @@ export function parseExtras(text: string | readonly string[] | null | undefined)
   return WATCH_EXTRAS.filter((extra) => words.includes(extra));
 }
 
+/**
+ * What a `watch` step lets Viby do besides, by its options ("allow=prompts,push"; "allow=none" for
+ * nothing more). Null when they don't say. Only what stands right behind `allow` counts.
+ */
+export function allowedBy(options: string | undefined): WatchExtra[] | null {
+  const said = /\ballow(?:ed)?["']?\s*[=:]\s*([^=:;}\]]*)/i.exec(options ?? "");
+  return said && parseExtras(said[1].toLowerCase().match(/[a-z]+/g) ?? []);
+}
+
+/** The same as a step keeps it. */
+export function allowOption(extras: readonly WatchExtra[]): string {
+  return `allow=${extras.join(",") || "none"}`;
+}
+
 // ---------------------------------------------------------------- what Viby may do by itself
 
 /** Besides the words of leave.ts, which are the same for every answer of Viby's: commands. */

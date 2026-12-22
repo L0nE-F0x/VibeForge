@@ -8,6 +8,13 @@ Every change runs `npm test` (2,700+ tests, including the real PTY host driven w
 
 **CLI coordination in 3.35.0.** A real terminal and control socket in the isolated build ran `vibeforge viby status` and two `ask` commands during one run. A stand-in planner drafted an answer, the desktop edited and sent it, then Viby answered the follow-up automatically. The service tests cover an existing CLI receiving a queued message, concurrent callers, cancellation, approval modes, offline restrictions, stale drafts, limits and the phone view. Both tours and the full question and reply scenario passed in all seven languages. The website card fit widths of 320, 390 and 1440 pixels. [Status timings](viby-performance.md#cli-progress-reports-on-omarchy-2026-12-16) include launcher startup and the authenticated socket round trip. Local mock endpoints exercised the installed Claude Code and Codex argument restrictions with scratch profiles. The Codex check found that global instructions survive its config switch, so those profiles use manual replies. No signed-in model or live phone participated.
 
+## Asking Viby for a watch, and for messages (unreleased)
+
+- **Features:** Viby starts, changes and stops a watch when you ask, writes to several CLIs at once, and changes or takes back a message that still waits. [viby-orchestration.md](viby-orchestration.md) has the design (part 6).
+- **Checks:** all 5,008 unit tests with the coverage floors, the smoke test and the 85 end-to-end scenarios, one of them new. One review found eight faults, among them two ways for a watch to get more leave without your Go. All are fixed, with tests.
+- **Tried with the real CLIs:** Claude Code 2.1.355 as Viby's planner took nine everyday sentences (tell both, change one, take one back, start, extend, allow pushing, leave one out, ask, stop) and picked the right step each time, in 2 to 4 seconds. Allowing pushes waited for **Go**.
+- **Only tested with stand-ins:** messages that arrive after an edit in a real CLI, asking from the phone or in a call, and Codex or a local model as the planner.
+
 ## Viby on watch (unreleased)
 
 - **Feature:** **Keep watch** in Viby. A watch looks after the CLIs you pick until a time you choose, holds back what you gave no leave for, and ends with a report. [viby-orchestration.md](viby-orchestration.md) has the design (part 5).

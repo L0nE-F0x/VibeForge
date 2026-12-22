@@ -133,6 +133,8 @@ export interface InboxMessage {
   savedAt?: string;
   /** A person's own words, sent through Viby: typed as they are. */
   person?: boolean;
+  /** They are for when its CLI is done with the turn it is in, not for its next step. */
+  whenFree?: boolean;
   /** Complete as it is, with a first line of its own: VibeForge's own notes and Review with…. */
   whole?: boolean;
   /** VibeForge wrote it in its sender's name: a task's report, or the end of a turn that goes back as an answer. That CLI can't change it or take it back. */

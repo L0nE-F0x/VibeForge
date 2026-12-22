@@ -87,8 +87,9 @@ export interface Outgoing extends Follow {
   whole?: boolean;
   /** VibeForge wrote it in its sender's name. */
   made?: boolean;
-  /** A person's own words, sent through Viby: typed as they are, at the CLI's next step. */
+  /** A person's own words, sent through Viby: typed as they are, at the CLI's next step, or once its turn has ended. */
   person?: boolean;
+  whenFree?: boolean;
   /** The message it answers, and the others it answers with it. */
   re?: Asked | null;
   also?: readonly Asked[];
@@ -418,7 +419,7 @@ export class Delivery {
   }
 
   private note(item: Omit<Outgoing, keyof Follow>, id: string): InboxMessage {
-    const { kind, from, to, text, savedAt, whole, made, person, re, also, settles, instead, endOfTurn, fromScreen, onlyNews, foot, counts } = item;
+    const { kind, from, to, text, savedAt, whole, made, person, whenFree, re, also, settles, instead, endOfTurn, fromScreen, onlyNews, foot, counts } = item;
     return this.inbox.add({
       id,
       kind,
@@ -429,6 +430,7 @@ export class Delivery {
       counts,
       ...(savedAt ? { savedAt } : {}),
       ...(person ? { person } : {}),
+      ...(whenFree ? { whenFree } : {}),
       ...(whole ? { whole } : {}),
       ...(made ? { made } : {}),
       ...(re ? { re } : {}),
@@ -497,6 +499,12 @@ export class Delivery {
     return true;
   }
 
+  /** A person has just said anew what this message of theirs is to say: it doesn't wait for them any more, as one from before a restart does. */
+  confirmed(id: string): void {
+    const entry = this.line.find(({ message }) => message.id === id);
+    if (entry) entry.old = false;
+  }
+
   /** The two of this message may go on past their limit, by Viby's word on a watch. False when no limit holds it: a first message between two workspaces is always a person's to send. */
   goOn(id: string): boolean {
     const entry = this.line.find(({ message }) => message.id === id);
@@ -563,6 +571,7 @@ export class Delivery {
 
   /** Viby writes when something is to be done differently, or to go on: a busy CLI gets that at its next step, like a person's words. */
   private timing({ message }: Entry): MessageTiming {
+    if (message.whenFree && !message.now) return "free";
     return message.now || message.person || isViby(message.from) ? "next" : timingOf(message.kind);
   }
 

@@ -48,6 +48,17 @@ function reminderWhen(schedule) {
 }
 
 /**
+ * Which CLIs a watch step is about, until when, and what it lets Viby do: read before Go, as on the desktop (watchStepText).
+ * @param {PhoneStep} step
+ */
+function watchText(step) {
+  if (step.action === "stop") return "";
+  const allowed = step.options ? step.options.replace(/^allow=/, "").split(",").filter((extra) => extra && extra !== "none") : null;
+  const may = allowed && `${t("watch.ui.may")}: ${allowed.map((extra) => t(`watch.ui.may.${extra}`)).join(", ") || t("watch.ui.nothing")}`;
+  return [step.asked, step.schedule ? t("watch.ui.until", { time: reminderWhen(step.schedule) }) : "", may].filter(Boolean).join(" · ");
+}
+
+/**
  * What a copy-setup step changes (copySetupChange in src/shared/copy-setup.ts), line by line, so
  * Go is pressed knowing the command every new copy runs and what it brings along. While the plan
  * can still be changed the command is in the box below instead.
@@ -134,7 +145,8 @@ function otherStepKey(step) {
     return "orch.chat";
   }
   if (step.kind === "run") return act === "tidy" ? "orch.runTidy" : "orch.run";
-  if (step.kind === "talk") return act === "answer" ? "orch.answer" : "orch.talk";
+  if (step.kind === "talk") return act === "answer" ? "orch.answer" : act === "edit" ? "orch.messageEdit" : act === "withdraw" ? "orch.messageBack" : act === "go-on" ? "orch.messageGo" : "orch.talk";
+  if (step.kind === "watch") return act === "stop" ? "orch.watchStop" : act === "change" ? "watch.ui.changeTitle" : "watch.ui.keep";
   if (step.kind === "task") {
     if (act === "edit") return "orch.taskEdit";
     if (act === "delete") return "orch.taskDelete";
@@ -178,7 +190,7 @@ function issueKey(step, issue) {
   if (step.kind === "show" && issue === "workspace") return "orch.issue.show";
   // A setting Viby won't change says why (the step's `asked`), not "say what it should do".
   if (step.kind === "settings" && issue === "prompt") return "orch.issue.setting";
-  if (step.kind === "reminder" && issue === "schedule") return "orch.issue.reminderTime";
+  if ((step.kind === "reminder" || step.kind === "watch") && issue === "schedule") return "orch.issue.reminderTime";
   return ISSUE_KEYS[issue] || "orch.fixFirst";
 }
 /** A plan's own new workspace, as later steps in it name it until it is made. */
@@ -278,6 +290,7 @@ function stepNode(turn, step, editable) {
     step.kind === "talk" ||
     step.kind === "memory" ||
     step.kind === "reminder" ||
+    step.kind === "watch" ||
     step.kind === "computer"
   ) {
     // A key step says which key goes in, not only where: "yes" and Ctrl+C read the same otherwise.
@@ -288,7 +301,9 @@ function stepNode(turn, step, editable) {
           ? [step.prompt, step.asked].filter(Boolean).join(" · ")
           : step.kind === "reminder"
             ? [step.asked || (editable ? "" : step.prompt), reminderWhen(step.schedule)].filter(Boolean).join(" · ")
-            : step.asked || step.name || step.prompt;
+            : step.kind === "watch"
+              ? watchText(step)
+              : step.asked || step.name || step.prompt;
     main.append(el("div", { class: "orch-step-line" }, el("strong", {}, t(otherStepKey(step))), el("span", { class: "orch-target" }, what)));
     if (step.copySetup) main.append(copySetupLines(step.copySetup, !editable));
     if (step.details?.length) main.append(settingsDetailLines(step.details));
@@ -297,7 +312,7 @@ function stepNode(turn, step, editable) {
   } else {
     const target = orch.running.find((item) => item.ptyId === step.target);
     const kindKey = /** @type {Record<string, string>} */ (KIND_KEYS)[step.kind] || "orch.close";
-    main.append(el("div", { class: "orch-step-line" }, el("strong", {}, t(kindKey)), el("span", { class: "orch-target" }, target?.label || step.asked || t("orch.gone"))));
+    main.append(el("div", { class: "orch-step-line" }, el("strong", {}, t(kindKey)), el("span", { class: "orch-target" }, target?.label || step.asked || t("orch.gone")), step.kind === "tell" && /\bwhen\s*=\s*free\b/i.test(step.options || "") ? el("span", { class: "small faint" }, t("orch.whenFree")) : null));
   }
   // Show prompt editor for steps carrying an instruction, brief, body, or message.
   const hasPrompt =
@@ -305,6 +320,8 @@ function stepNode(turn, step, editable) {
     step.kind === "start" ||
     step.kind === "tell" ||
     isAnswer(step) ||
+    (step.kind === "talk" && step.action === "edit") ||
+    (step.kind === "watch" && step.action !== "stop") ||
     step.kind === "shell" ||
     step.kind === "verify" ||
     (step.kind === "memory" && step.action !== "clear") ||
@@ -457,7 +474,7 @@ function promptField(turn, step, value) {
   const box = el("textarea", {
     class: command ? "orch-prompt mono" : "orch-prompt",
     "data-field": "prompt",
-    "aria-label": t(command ? "orch.copyCommand" : isAnswer(step) ? "orch.answer" : "orch.prompt"),
+    "aria-label": t(command ? "orch.copyCommand" : isAnswer(step) ? "orch.answer" : step.kind === "watch" ? "watch.ui.goal" : step.kind === "talk" ? "orch.messageNew" : "orch.prompt"),
     placeholder: command ? t("orch.copyCommandUnchanged") : null,
   });
   box.value = value;

@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { buildDesk, bearerToken, defaultCompanion, deviceFor, deviceKeyHash, deviceName, isCodingSession, newCompanionToken, newDeviceKey, normalizeCompanion, normalizeNudges, shellForegroundEngine, tailText, tokenMatches, type DeskInput } from "../../src/core/companion.js";
+import { WATCH_EXTRAS } from "../../src/shared/watch.js";
 import { GLYPHS, MARK, PLAN_MARKS } from "../../src/shared/pixel.js";
 import { startCompanionHttp, type CompanionActions } from "../../src/core/companion-http.js";
 import { phoneCoreText, phoneLanguage, phoneWords } from "../../src/core/companion-text.js";
@@ -462,6 +463,17 @@ describe("the phone page's words", () => {
       "common.save",
       "voice.listening",
       "voice.transcribing",
+      "watch.ui.keep",
+      "watch.ui.changeTitle",
+      "watch.ui.goal",
+      "watch.ui.may",
+      "watch.ui.nothing",
+      "watch.ui.until",
+      "watch.ui.may.prompts",
+      "watch.ui.may.merge",
+      "watch.ui.may.push",
+      "watch.ui.may.discard",
+      "watch.ui.may.start",
       "voice.empty.silent",
       "voice.empty.nothing",
       "core.orchConfirmedRan",
@@ -484,6 +496,8 @@ describe("the phone page's words", () => {
     for (const file of files) {
       for (const match of fs.readFileSync(path.join(folder, file), "utf8").matchAll(/\b(t|tCount)\(\s*"([^"]+)"/g)) asked.add(match[1] === "tCount" ? `${match[2]}.other` : match[2]);
     }
+    // And those it picks: the names of a watch step, and what a watch may do.
+    for (const key of ["watch.ui.keep", "watch.ui.changeTitle", "watch.ui.goal", ...WATCH_EXTRAS.map((extra) => `watch.ui.may.${extra}`)]) asked.add(key);
     expect(asked.size).toBeGreaterThan(100);
     for (const language of ["en", "de", "ja"] as const) {
       const words = await phoneWords(language);

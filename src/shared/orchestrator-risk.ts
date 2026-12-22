@@ -14,13 +14,15 @@ import {
   normalizeRunAction,
   normalizeSkillAction,
   normalizeTalkAction,
+  normalizeWatchAction,
   normalizeTaskStepAction,
   parseOptions,
 } from "./orchestrator-actions.js";
 import { openingCommand } from "./launch-options.js";
-import { needsPerson } from "./leave.js";
+import { isConsent, needsPerson } from "./leave.js";
 import { answersWithoutGo, isLoopbackUrl, isSafeShellCommand, keySequenceFor, parseWorkbenchAction } from "./orchestrator-intel.js";
 import { resolveSettingsStep } from "./orchestrator-settings.js";
+import { allowedBy } from "./watch.js";
 import { controlSocketLoosened, TIGHT_WHEN_ON } from "./step-up.js";
 import type { OrchestratorStep, OrchestratorStepKind, PlanContext } from "./orchestrator.js";
 import {
@@ -668,6 +670,11 @@ export function classifyStepRisk(step: OrchestratorStep, context: PlanContext | 
   if (step.kind === "reminder") {
     return { risk: "low", category: "safe-action", reason: "Keeps a reminder for the person" };
   }
+  if (step.kind === "watch") {
+    return givesWatchLeave(step, context)
+      ? { risk: "high", category: "outward-or-privilege", reason: "Lets Viby do more by itself on a watch" }
+      : { risk: "low", category: "safe-action", reason: "Looks after running CLIs until a set time" };
+  }
   if (step.kind === "start") {
     if (!step.prompt.trim()) {
       return { risk: "low", category: "safe-action", reason: "Opens a CLI without running edits" };
@@ -712,6 +719,13 @@ export function classifyStepRisk(step: OrchestratorStep, context: PlanContext | 
       return { risk: "high", category: "approval-prompt", reason: "Answers a CLI about something only the person may allow" };
     }
     return { risk: "low", category: "cli-tell", reason: "Answers a question a CLI has open" };
+  }
+  // The new words go where a tell's or an answer's would.
+  if (step.kind === "talk" && normalizeTalkAction(step.action) === "edit") {
+    if (/^[!/]/.test(step.prompt.trimStart())) return { risk: "high", category: "outward-or-privilege", reason: "Shell escape or slash command in a message" };
+    const message = context?.messages?.find((item) => item.id === step.target);
+    if (message?.kind === "answer" && (isConsent(step.prompt) || needsPerson(step.prompt, message.answers))) return { risk: "high", category: "approval-prompt", reason: "Answers a CLI about something only the person may allow" };
+    return { risk: "low", category: "cli-tell", reason: "Changes a message that still waits" };
   }
   if (step.kind === "talk" && normalizeTalkAction(step.action) === "go-on") {
     return { risk: "high", category: "outward-or-privilege", reason: "Lets a message between CLIs through that waits for the person" };
@@ -935,6 +949,14 @@ export function isHighRiskStep(step: OrchestratorStep, context: PlanContext | nu
   return classifyStepRisk(step, context).risk === "high";
 }
 
+/** Whether a watch step allows Viby anything that the watch which is on doesn't: to merge, say, or to do for one more CLI what it may for the others. */
+export function givesWatchLeave(step: OrchestratorStep, context: Pick<PlanContext, "watch"> | null): boolean {
+  if (step.kind !== "watch" || normalizeWatchAction(step.action, false) === "stop") return false;
+  const on = context?.watch;
+  const allowed = allowedBy(step.options) ?? on?.allowed ?? [];
+  return allowed.some((extra) => !on?.allowed.includes(extra)) || (allowed.length > 0 && Boolean(step.agents?.some((id) => !on?.over.includes(id))));
+}
+
 /**
  * Whether a ready plan (no stepIssue, no unknown kinds) should run straight away without
  * waiting for Go under the user's approval level.
@@ -942,6 +964,8 @@ export function isHighRiskStep(step: OrchestratorStep, context: PlanContext | nu
 export function shouldAutoRunPlan(steps: readonly OrchestratorStep[], context: PlanContext | null, opts: ApprovalPolicyInput): boolean {
   if (!steps.length) return true;
   if (steps.every(isReadOnlyStep)) return true;
+  // What Viby may do while nobody looks is the person's to say, on the card, also under "Never ask".
+  if (steps.some((step) => givesWatchLeave(step, context))) return false;
   if (opts.mode === "never") return true;
   if (opts.mode === "plan") return false;
   // opts.mode === "go" ("ask only for risky actions")
