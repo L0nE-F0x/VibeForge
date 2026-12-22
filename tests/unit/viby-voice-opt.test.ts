@@ -249,8 +249,7 @@ describe("P0-2: low-latency PipeWire, persistent pw-play, 2-Piper cap, early-say
     const dir = tempDir();
     const voiceFile = path.join(dir, "amy.onnx");
     const playerLog = path.join(dir, "player-spawns.log");
-    const piperActiveFile = path.join(dir, "piper-active.log");
-    const piperMaxFile = path.join(dir, "piper-max.log");
+    const piperLog = path.join(dir, "piper.log");
     fs.writeFileSync(voiceFile, "onnx");
     fs.writeFileSync(`${voiceFile}.json`, JSON.stringify({ audio: { sample_rate: 16_000 } }));
 
@@ -259,14 +258,8 @@ describe("P0-2: low-latency PipeWire, persistent pw-play, 2-Piper cap, early-say
       fakePiper,
       `#!${process.execPath}
 const fs = require("node:fs");
-const activeFile = ${JSON.stringify(piperActiveFile)};
-const maxFile = ${JSON.stringify(piperMaxFile)};
-const bump = (delta) => {
-  const cur = (fs.existsSync(activeFile) ? Number(fs.readFileSync(activeFile, "utf8")) : 0) + delta;
-  fs.writeFileSync(activeFile, String(Math.max(0, cur)));
-  const max = fs.existsSync(maxFile) ? Number(fs.readFileSync(maxFile, "utf8")) : 0;
-  if (cur > max) fs.writeFileSync(maxFile, String(cur));
-};
+// A line for each start and end: two at once can't lose each other's, as with one shared count.
+const bump = (delta) => fs.appendFileSync(${JSON.stringify(piperLog)}, delta + "\\n");
 bump(1);
 let cleaned = false;
 const leave = () => { if (!cleaned) { cleaned = true; bump(-1); } };
@@ -317,7 +310,10 @@ process.stdin.on("end", () => {
       // One single pw-play spawn received all 3 chunks (3 * 3200 = 9600 bytes)!
       expect(lines).toHaveLength(2);
       expect(lines[1]).toBe("bytes=9600");
-      expect(Number(fs.readFileSync(piperMaxFile, "utf8"))).toBeLessThanOrEqual(2);
+      let running = 0;
+      const most = Math.max(...fs.readFileSync(piperLog, "utf8").trim().split("\n").map((delta) => (running += Number(delta))));
+      expect(most).toBeGreaterThan(0);
+      expect(most).toBeLessThanOrEqual(2);
       const nonNull = progressEvents.filter((e): e is { startedAt: number; durationMs: number } => e !== null);
       expect(nonNull.length).toBeGreaterThanOrEqual(3);
       // Cumulative timing: startedAt never resets/snaps back across chunks, and durationMs monotonically increases.

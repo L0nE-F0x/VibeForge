@@ -153,6 +153,7 @@ export class MessageDesk {
     this.timer = null;
     this.stopTidying();
     this.answers.close();
+    this.handed.close();
     this.inbox.flush();
   }
 
