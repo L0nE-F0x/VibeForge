@@ -91,13 +91,22 @@ const CheckChip = memo(function CheckChip({ check, lookups }: { check: Orchestra
   const { go } = useNav();
   const leaveBar = useContext(LeaveBar);
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
-  const verifyFailed = check.kind === "verify" && /^(?:Exit |Timed out)/.test(check.summary);
-  const label = t(check.kind === "lookup" ? "orch.chip.lookedUp" : check.kind === "verify" ? "orch.chip.verified" : check.kind === "web" ? "orch.chip.web" : "orch.chip.checked", {
-    target: check.label,
-  });
+  const verifyFailed = (check.kind === "verify" || check.kind === "command") && /^(?:Exit [^0]|Timed out|failed|timeout|stopped)/i.test(check.summary);
+  const label = t(
+    check.kind === "lookup"
+      ? "orch.chip.lookedUp"
+      : check.kind === "verify"
+        ? "orch.chip.verified"
+        : check.kind === "web"
+          ? "orch.chip.web"
+          : check.kind === "command"
+            ? "orch.chip.command"
+            : "orch.chip.checked",
+    { target: check.label },
+  );
   const canOpenPty = Boolean(check.ptyId && lookups.liveByPtyId.has(check.ptyId));
   const copy = check.copyId ? lookups.copiesById.get(check.copyId) : undefined;
-  const Icon = check.kind === "verify" ? (verifyFailed ? CircleAlert : ShieldCheck) : check.kind === "web" ? Globe : Search;
+  const Icon = check.kind === "verify" ? (verifyFailed ? CircleAlert : ShieldCheck) : check.kind === "command" ? SquareTerminal : check.kind === "web" ? Globe : Search;
 
   return (
     <>
@@ -105,6 +114,12 @@ const CheckChip = memo(function CheckChip({ check, lookups }: { check: Orchestra
         <Icon size={11} />
         <span className="truncate">{label}</span>
       </button>
+      {check.kind === "command" && check.running && check.commandId && (
+        <button type="button" className="viby-chip" onClick={() => void call("orchestrator.stopCommand", check.commandId!)}>
+          <Square size={10} />
+          <span>{t("orch.stopCommand")}</span>
+        </button>
+      )}
       {anchor && (
         <Popover anchor={anchor} wide onClose={() => setAnchor(null)}>
           <div className="viby-detail-popover">
@@ -247,16 +262,18 @@ const StepChip = memo(function StepChip({ step, lookups }: { step: OrchestratorS
     );
   }
 
-  if (step.kind === "tell" || step.kind === "key" || step.kind === "shell") {
-    const ptyId = step.kind === "shell" ? step.ptyId : step.target;
+  if (step.kind === "tell" || step.kind === "key" || step.kind === "shell" || step.kind === "adopt") {
+    const ptyId = step.kind === "shell" || step.kind === "adopt" ? step.ptyId : step.target;
     const session = ptyId ? lookups.liveByPtyId.get(ptyId) : undefined;
-    const wsId = step.kind === "shell" ? step.openedWorkspaceId ?? step.workspaceId : session?.workspaceId;
+    const wsId = step.kind === "shell" || step.kind === "adopt" ? step.openedWorkspaceId ?? step.workspaceId : session?.workspaceId;
     const label =
       step.kind === "tell"
         ? t("orch.chip.told", { target: sessionLabelFromMap(targetSession, lookups.workspacesById) || step.asked })
         : step.kind === "key"
           ? step.result || sessionLabelFromMap(targetSession, lookups.workspacesById) || step.asked
-          : workspace?.name || step.asked || t("orch.shell");
+          : step.kind === "adopt"
+            ? step.result || step.asked || t("orch.adopt")
+            : workspace?.name || step.asked || t("orch.shell");
     const Icon = step.kind === "tell" ? MessageSquare : step.kind === "key" ? CornerDownLeft : SquareTerminal;
     return (
       <button
@@ -615,6 +632,7 @@ export const NoteTurnView = memo(function NoteTurnView({ note, at, autoSwitch, l
   const running = resolved.liveByPtyId.has(note.ptyId);
   const copy = note.copyId ? resolved.copiesById.get(note.copyId) : undefined;
   const report = note.kind === "status" || note.kind === "question";
+  const fullText = note.fullReply ?? note.reply ?? "";
   const freeTrust = note.kind === "waiting" && running && !approved && isFreeWaitingPrompt(note.reply ?? undefined);
 
   return (
@@ -633,7 +651,10 @@ export const NoteTurnView = memo(function NoteTurnView({ note, at, autoSwitch, l
           {at && <span className="faint"> ·&nbsp;<TimeAgo iso={at} /></span>}
         </span>
         {report && <CrewMessage note={note} autoSwitch={autoSwitch} />}
-        {(running || copy || (!report && note.reply)) && (
+        {!report && note.kind === "finished" && note.summary && (
+          <p className="orch-said" dir="auto" style={{ margin: 0 }}>{shownText(note.summary)}</p>
+        )}
+        {(running || copy || (!report && fullText)) && (
           <div className="viby-chips">
             {freeTrust && (
               <button type="button" className="viby-chip action" disabled={approving} onClick={() => void approveTrust()}>
@@ -667,20 +688,20 @@ export const NoteTurnView = memo(function NoteTurnView({ note, at, autoSwitch, l
                 <span>{t("orch.review")}</span>
               </button>
             )}
-            {!report && note.reply && (
+            {!report && fullText && (
               <button type="button" className="viby-chip" onClick={(event) => setReplyAnchor(replyAnchor ? null : event.currentTarget)}>
                 <MessageSquare size={11} />
                 <span className="truncate" style={{ maxWidth: 240 }}>
-                  {shownText(note.reply)}
+                  {note.summary ? t("orch.fullReply") : shownText(fullText)}
                 </span>
               </button>
             )}
           </div>
         )}
-        {replyAnchor && note.reply && (
+        {replyAnchor && fullText && (
           <Popover anchor={replyAnchor} wide onClose={() => setReplyAnchor(null)}>
             <div className="viby-detail-popover">
-              <pre className="viby-detail-pre mono selectable">{shownText(note.reply)}</pre>
+              <pre className="viby-detail-pre mono selectable">{shownText(fullText)}</pre>
             </div>
           </Popover>
         )}

@@ -203,6 +203,15 @@ export function isReadOnlyComputerAction(action: ComputerActionKind | null): boo
   return action === "screenshot" || action === "zoom" || action === "windows" || action === "wait-for";
 }
 
+const DESKTOP_ONLY_ACTIONS = new Set<ComputerActionKind>([
+  "windows",
+  "focus-window",
+  "switch-workspace",
+  "move-window-workspace",
+  "toggle-fullscreen",
+  "close-window",
+]);
+
 function surfaceName(value: string): ComputerSurface | undefined {
   const key = squash(value);
   if (key === "app" || key === "vibeforge") return "app";
@@ -211,9 +220,27 @@ function surfaceName(value: string): ComputerSurface | undefined {
   return undefined;
 }
 
-export function parseComputerSurface(options: string | undefined, target?: string): ComputerSurface {
+export function parseComputerSurface(
+  options: string | undefined,
+  target?: string,
+  action?: ComputerActionKind | string | null,
+): ComputerSurface {
   const opt = parseOptions(options).str("surface");
-  return surfaceName(opt ?? "") ?? surfaceName(target ?? "") ?? "desktop";
+  const explicit = surfaceName(opt ?? "");
+  if (explicit) return explicit;
+  const kind = typeof action === "string" ? normalizeComputerAction(action) : null;
+  if (kind && DESKTOP_ONLY_ACTIONS.has(kind)) return "desktop";
+  return surfaceName(target ?? "") ?? "desktop";
+}
+
+export type StepCondition = "unchanged" | "failed";
+
+/** Parses optional in-plan conditional guard (`if=unchanged` or `if=failed`) from `step.options`. */
+export function stepCondition(options: string | undefined): StepCondition | null {
+  const value = parseOptions(options).str("if")?.trim().toLowerCase();
+  if (value === "unchanged" || value === "nochange" || value === "no-change") return "unchanged";
+  if (value === "failed" || value === "error") return "failed";
+  return null;
 }
 
 export interface ParsedComputerLabel {
@@ -370,7 +397,7 @@ export function computerStepIssue(step: { action?: string; target?: string; prom
     return "prompt";
   }
   if (action === "switch-workspace") {
-    if (parseComputerSurface(step.options, step.target) !== "desktop") return "target";
+    if (parseComputerSurface(step.options, step.target, action) !== "desktop") return "target";
     return parseComputerWorkspaceSpec(step.target || step.prompt || opts?.str("workspace")) ? null : "prompt";
   }
   if (action === "focus-window" || action === "close-window") return (step.target || step.prompt || "").trim() ? null : "target";
@@ -459,7 +486,7 @@ function windowName(asked: string, window?: { title: string; class: string }): s
 
 export function describeComputerStep(step: { action?: string; target?: string; prompt?: string; options?: string; window?: { title: string; class: string } }): string {
   const action = normalizeComputerAction(step.action || step.prompt);
-  const surface = parseComputerSurface(step.options, step.target);
+  const surface = parseComputerSurface(step.options, step.target, action);
   if (!action) return step.action || step.prompt || "computer";
   const surfSuffix = surface === "desktop" ? "" : ` · ${surface}`;
   if (action === "screenshot") return `Screenshot${surfSuffix}`;

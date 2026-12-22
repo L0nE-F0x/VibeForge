@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { isCodingCli } from "../checkout.js";
 import { doingWords, ringLines } from "../doing-text.js";
+import { discoverExternalSessions, formatExternalSessionLine } from "../external-sessions.js";
 import { isDirectory } from "../fsx.js";
 import { matchProtectedPath } from "../protected-paths.js";
 import { parseComputerSurface, parseOptions } from "../../shared/orchestrator.js";
@@ -80,7 +81,7 @@ export async function inspectOrchestratorStep(deps: InspectDeps, step: Orchestra
         : step.action === "browser-ui"
           ? "browser"
           : step.action === "zoom"
-            ? parseComputerSurface(step.options, step.target)
+            ? parseComputerSurface(step.options, step.target, "zoom")
             : "desktop";
     const denied = () => {
       const details = computerUseBlocked(deps.core.store.readSettings().computerUse, surface, "see");
@@ -114,6 +115,24 @@ export async function inspectOrchestratorStep(deps: InspectDeps, step: Orchestra
     return denied() ?? { summary: shot.summary, details: shot.details, imagePath: shot.path };
   }
 
+  if (step.action === "external-sessions" || /\bexternal[- ]sessions?\b/i.test(`${step.prompt} ${step.target}`)) {
+    const driver = deps.computer ?? deps.core.options.host.computer;
+    const windows = driver ? await driver.listWindows().catch(() => []) : [];
+    const excludePids = deps.core.listLive().map((s) => s.pid).filter((p): p is number => typeof p === "number" && p > 0);
+    const found = discoverExternalSessions({
+      windows,
+      engineRows: deps.core.store.readEngineRows(),
+      home: deps.core.options.home ?? os.homedir(),
+      excludePids,
+    });
+    const summary = found.length
+      ? `${found.length} external CLI session${found.length === 1 ? "" : "s"}`
+      : "No external CLI sessions found.";
+    const details = found.length
+      ? found.map(formatExternalSessionLine).join("\n")
+      : "No supported coding CLI sessions were found running in external terminals.";
+    return { summary, details };
+  }
   if (inspectsQuotas(step.prompt) || inspectsQuotas(step.target)) {
     const details = (await deps.core.options.host.quotas?.()) ?? "Plan limits and token usage are not enabled in Settings.";
     return { summary: oneLine(details, 140), details };

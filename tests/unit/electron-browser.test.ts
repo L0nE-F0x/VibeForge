@@ -73,6 +73,7 @@ class FakeWebContents extends EventEmitter {
   }
   findInPage = vi.fn((_query: string) => 7);
   stopFindInPage = vi.fn();
+  executeJavaScript = vi.fn(async (_code: string) => false);
   capturePage = vi.fn(async () => ({
     isEmpty: () => false,
     toJPEG: () => Buffer.from("jpegdata"),
@@ -155,8 +156,20 @@ function harness(policyOverrides: Partial<ConstructorParameters<typeof AppBrowse
   const fakeSession = new FakeSession();
   const views: FakeView[] = [];
   const childViews: FakeView[] = [];
+  const winEmitter = new EventEmitter();
+  let contentSize: [number, number] = [1400, 900];
+  let windowFullScreen = false;
+  const setFullScreen = vi.fn((flag: boolean) => {
+    windowFullScreen = flag;
+  });
   const win = {
     isDestroyed: () => false,
+    getContentSize: () => contentSize,
+    isFullScreen: () => windowFullScreen,
+    setFullScreen,
+    on: (event: string, listener: (...args: unknown[]) => void) => winEmitter.on(event, listener),
+    off: (event: string, listener: (...args: unknown[]) => void) => winEmitter.off(event, listener),
+    removeListener: (event: string, listener: (...args: unknown[]) => void) => winEmitter.removeListener(event, listener),
     contentView: {
       addChildView: (view: FakeView) => childViews.push(view),
       removeChildView: (view: FakeView) => {
@@ -194,7 +207,30 @@ function harness(policyOverrides: Partial<ConstructorParameters<typeof AppBrowse
       ...policyOverrides,
     },
   );
-  return { browser, store, fakeSession, views, childViews, states, blocked, uiActions, appShortcuts, clearSessionData, openExternal, openPath, showItemInFolder, dir };
+  return {
+    browser,
+    store,
+    fakeSession,
+    views,
+    childViews,
+    states,
+    blocked,
+    uiActions,
+    appShortcuts,
+    clearSessionData,
+    openExternal,
+    openPath,
+    showItemInFolder,
+    dir,
+    winEmitter,
+    setContentSize: (w: number, h: number) => {
+      contentSize = [w, h];
+    },
+    setWindowFullScreen: (flag: boolean) => {
+      windowFullScreen = flag;
+    },
+    setFullScreen,
+  };
 }
 
 describe("AppBrowser (main-process dedicated Browser view)", () => {
@@ -401,6 +437,107 @@ describe("AppBrowser (main-process dedicated Browser view)", () => {
     wc.emit("render-process-gone");
     expect(h.browser.state().tabs[0].error).toContain("crashed");
     expect(h.browser.activeWebContents()).toBeNull();
+    h.browser.dispose();
+  });
+
+  it("handles HTML fullscreen enter/leave, Escape, resize, and window fullscreen restoration", async () => {
+    const h = harness();
+    h.setContentSize(1280, 720);
+    h.browser.show({ x: 64, y: 88, width: 1200, height: 620 });
+    h.browser.navigate("https://example.com/watch");
+    await Promise.resolve();
+    const wc = h.views[0].webContents!;
+
+    // Start find bar to verify fullscreen closes find and Escape exits fullscreen first
+    h.browser.find("video");
+    expect(h.browser.state().find.active).toBe(true);
+
+    // Entering HTML fullscreen expands over rail/toolbar and enters window fullscreen
+    wc.emit("enter-html-full-screen");
+    expect(h.browser.state().fullscreen).toBe(true);
+    expect(h.browser.state().find.active).toBe(false);
+    expect(h.uiActions).toContain("close-find");
+    expect(h.views[0].bounds).toEqual({ x: 0, y: 0, width: 1280, height: 720 });
+    expect(h.setFullScreen).toHaveBeenCalledWith(true);
+
+    // Normal show() updates saved bounds without shrinking the fullscreen view
+    h.browser.show({ x: 70, y: 92, width: 1180, height: 600 });
+    expect(h.views[0].bounds).toEqual({ x: 0, y: 0, width: 1280, height: 720 });
+
+    // Window resize while fullscreen tracks the new window content size
+    h.setContentSize(1920, 1080);
+    h.winEmitter.emit("resize");
+    expect(h.views[0].bounds).toEqual({ x: 0, y: 0, width: 1920, height: 1080 });
+
+    // Leaving HTML fullscreen restores updated normal bounds, exits window fullscreen, and removes listeners
+    wc.emit("leave-html-full-screen");
+    expect(h.browser.state().fullscreen).toBe(false);
+    expect(h.views[0].bounds).toEqual({ x: 70, y: 92, width: 1180, height: 600 });
+    expect(h.setFullScreen).toHaveBeenLastCalledWith(false);
+    expect(h.winEmitter.listenerCount("resize")).toBe(0);
+
+    // If the window was already fullscreen, leaving HTML fullscreen must NOT exit window fullscreen
+    h.setFullScreen.mockClear();
+    h.setWindowFullScreen(true);
+    wc.emit("enter-html-full-screen");
+    expect(h.browser.state().fullscreen).toBe(true);
+    expect(h.setFullScreen).not.toHaveBeenCalled();
+    wc.emit("leave-html-full-screen");
+    expect(h.browser.state().fullscreen).toBe(false);
+    expect(h.setFullScreen).not.toHaveBeenCalled();
+
+    // Escape exits fullscreen via document.exitFullscreen() and falls back cleanly if page doesn't emit leave event
+    h.setWindowFullScreen(false);
+    h.setFullScreen.mockClear();
+    wc.emit("enter-html-full-screen");
+    const prevent = vi.fn();
+    wc.emit("before-input-event", { preventDefault: prevent }, { type: "keyDown", key: "Escape" });
+    expect(prevent).toHaveBeenCalledTimes(1);
+    expect(wc.executeJavaScript).toHaveBeenCalledWith(expect.stringContaining("document.exitFullscreen()"));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(h.browser.state().fullscreen).toBe(false);
+
+    // exit-fullscreen command also leaves fullscreen cleanly
+    wc.emit("enter-html-full-screen");
+    expect(h.browser.state().fullscreen).toBe(true);
+    h.browser.command("exit-fullscreen");
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(h.browser.state().fullscreen).toBe(false);
+
+    // Window leaving OS fullscreen while we entered it exits HTML fullscreen
+    wc.emit("enter-html-full-screen");
+    h.winEmitter.emit("enter-full-screen");
+    h.winEmitter.emit("leave-full-screen");
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(h.browser.state().fullscreen).toBe(false);
+
+    // hide(), tab switch, closeTab(), and render-process-gone all exit fullscreen cleanly
+    wc.emit("enter-html-full-screen");
+    h.browser.hide();
+    expect(h.browser.state().fullscreen).toBe(false);
+
+    h.browser.show({ x: 70, y: 92, width: 1180, height: 600 });
+    wc.emit("enter-html-full-screen");
+    h.browser.newTab("https://example.com/other", true);
+    await Promise.resolve();
+    expect(h.browser.state().fullscreen).toBe(false);
+
+    // Background tab entering fullscreen is immediately asked to exit and does not hijack fullscreen
+    wc.executeJavaScript.mockClear();
+    wc.emit("enter-html-full-screen");
+    expect(h.browser.state().fullscreen).toBe(false);
+    expect(wc.executeJavaScript).toHaveBeenCalledWith(expect.stringContaining("document.exitFullscreen()"));
+
+    // Active tab crash exits fullscreen
+    const wc2 = h.views[1].webContents!;
+    wc2.emit("enter-html-full-screen");
+    expect(h.browser.state().fullscreen).toBe(true);
+    wc2.emit("render-process-gone");
+    expect(h.browser.state().fullscreen).toBe(false);
+
     h.browser.dispose();
   });
 });

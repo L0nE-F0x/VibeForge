@@ -47,7 +47,7 @@ const SURFACE_BADGE: Record<ComputerSurface, string> = {
 /** Whether a pending step warrants caution/warning styling on the confirmation card. */
 export function isCautionStep(step: OrchestratorStep, context: PlanContext | null = null): boolean {
   if (classifyStepRisk(step, context).risk === "high") return true;
-  if (step.kind === "discard" || step.kind === "stop" || step.kind === "shell") return true;
+  if (step.kind === "discard" || step.kind === "stop" || step.kind === "shell" || step.kind === "adopt" || step.kind === "command") return true;
   if (step.kind === "web" && step.action === "fetch") return true;
   if (step.kind === "computer") {
     const action = normalizeComputerAction(step.action || step.prompt);
@@ -175,8 +175,12 @@ export function StepPreviewLines({ step, context = null, withPrompt = true }: { 
       const dur = (step.prompt || step.target || "500ms").trim();
       if (dur) rows.push({ key: "wait", label: "Wait", value: dur, mono: true });
     }
-  } else if (step.kind === "shell") {
+  } else if (step.kind === "shell" || step.kind === "command") {
     if (step.prompt.trim()) rows.push({ key: "cmd", label: t("orch.detail.command"), value: step.prompt, mono: true });
+    if (step.kind === "command" && step.folder?.trim()) rows.push({ key: "cwd", label: t("orch.workspace"), value: step.folder, mono: true });
+  } else if (step.kind === "adopt") {
+    if (step.target.trim()) rows.push({ key: "adoptTarget", label: "Target", value: step.target, mono: false });
+    if (step.engineId.trim()) rows.push({ key: "adoptEngine", label: "CLI", value: step.engineId, mono: true });
   } else if (step.kind === "key") {
     if (step.prompt.trim()) {
       const seq = keySequenceFor(step.prompt);
@@ -259,6 +263,10 @@ export function PendingStepSummary({ step, context = null }: { step: Orchestrato
     text = [t("orch.tell"), sessionLabel(target, workspaces) || step.asked, tellWhen(step, t)].filter(Boolean).join(" · ");
   } else if (step.kind === "shell") {
     text = [t("orch.shell"), workspace?.name || step.asked].filter(Boolean).join(" · ");
+  } else if (step.kind === "command") {
+    text = [t("orch.command"), step.asked || step.prompt || step.target].filter(Boolean).join(" · ");
+  } else if (step.kind === "adopt") {
+    text = [t("orch.adopt"), step.asked || step.target, workspace?.name].filter(Boolean).join(" · ");
   } else if (step.kind === "key") {
     text = [t("orch.key"), sessionLabel(target, workspaces) || step.asked].filter(Boolean).join(" · ");
   } else if (step.kind === "web") {
@@ -299,7 +307,7 @@ export function PendingStepSummary({ step, context = null }: { step: Orchestrato
     (step.kind === "talk" && step.action === "go-on") ||
     (step.kind === "web" && Boolean((step.target || step.prompt).trim()));
   const caution = isCautionStep(step, context);
-  const surfaceBadge = step.kind === "computer" ? SURFACE_BADGE[parseComputerSurface(step.options, step.target)] : null;
+  const surfaceBadge = step.kind === "computer" ? SURFACE_BADGE[parseComputerSurface(step.options, step.target, step.action || step.prompt)] : null;
 
   return (
     <div className={`viby-pending-item${copySetup || details.length || hasPreview ? " wide" : ""}`}>
@@ -427,7 +435,7 @@ export function EditableStepRow({
   const targetCopy = copies.find((item) => item.id === step.target);
 
   const computerAction = step.kind === "computer" ? normalizeComputerAction(step.action || step.prompt) : null;
-  const computerSurface = step.kind === "computer" ? SURFACE_BADGE[parseComputerSurface(step.options, step.target)] : null;
+  const computerSurface = step.kind === "computer" ? SURFACE_BADGE[parseComputerSurface(step.options, step.target, step.action || step.prompt)] : null;
 
   let controls: ReactNode;
   if (step.kind === "computer") {

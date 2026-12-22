@@ -983,9 +983,10 @@ export async function carryOutSettingsStep(deps: EntityStepDeps, step: Orchestra
       const nextMode = action.mode ?? current.mode;
       const nextProjectsFolder = action.projectsFolder !== undefined ? action.projectsFolder : current.projectsFolder;
       const nextTerse = action.terse ?? (current.terse ?? true);
+      const nextCommands = action.commands ?? (current.commands !== false);
       const nextFullControl = action.fullControl === false ? false : Boolean(current.fullControl);
       deps.core.saveSettings({
-        orchestrator: { ...current, mode: nextMode, fullControl: nextFullControl, projectsFolder: nextProjectsFolder, terse: nextTerse, web: nextWeb(current, action) },
+        orchestrator: { ...current, mode: nextMode, fullControl: nextFullControl, projectsFolder: nextProjectsFolder, terse: nextTerse, commands: nextCommands, web: nextWeb(current, action) },
         local: { viby: "local", ...(action.model !== undefined ? { vibyModel: action.model } : {}) },
       });
       step.result = `Updated ${action.summary}.`;
@@ -1007,6 +1008,7 @@ export async function carryOutSettingsStep(deps: EntityStepDeps, step: Orchestra
     const nextMode = action.mode ?? current.mode;
     const nextProjectsFolder = action.projectsFolder !== undefined ? action.projectsFolder : current.projectsFolder;
     const nextTerse = action.terse ?? (current.terse ?? true);
+    const nextCommands = action.commands ?? (current.commands !== false);
     // A model named for Viby on Local is a local model id, kept apart from the cloud planner's.
     const onLocal = nextEngine === LOCAL_ENGINE_ID || (action.engine === undefined && routedLocal);
     const localModel = onLocal && action.model !== undefined ? action.model : undefined;
@@ -1026,6 +1028,7 @@ export async function carryOutSettingsStep(deps: EntityStepDeps, step: Orchestra
         model: savedModel,
         projectsFolder: nextProjectsFolder,
         terse: nextTerse,
+        commands: nextCommands,
         ...(savedEffort ? { effort: savedEffort } : {}),
         web: nextWeb(current, action),
       },

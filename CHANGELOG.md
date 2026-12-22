@@ -6,6 +6,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+### Added
+
+- **One-step external session move (`adopt`).** Viby can locate a coding CLI running in an external terminal (via `inspect` `external-sessions` or `adopt`), resolve its session ID across Codex, Claude, OpenCode, Copilot, Antigravity, Grok, Muse, Kimi, and Crush, quit it cleanly and verify exit, then resume it inside the chosen VibeForge workspace.
+- **Headless machine commands (`command`) in Viby.** Viby can run local commands headlessly from any folder (home by default) and receive trimmed, secret-scrubbed output and exit codes in the same turn, with timeouts, stop controls, background job completion reports, interactive password/input detection (`terminal=true` suggestion), Protected Paths and Strict Offline checks, risk classification, and a toggle in **Settings → Viby**.
+- **Automatic plain-language reports for finished CLIs.** When a coding CLI that Viby started or messaged finishes a turn for the person, Viby posts a short answer covering the result, decisions needed, and failures/unchecked items in the Viby panel (and speaks it on a call), keeping a link to the full reply and avoiding repeats or agent-to-agent chatter.
+
+### Fixed
+
+- **HTML fullscreen in the built-in Browser view.** Allowed the `fullscreen` permission on `persist:browser`, handled `enter-html-full-screen` / `leave-html-full-screen` so videos fill the VibeForge window (entering and restoring window fullscreen as needed), kept fullscreen active beneath non-modal floating bars such as the voice call bar or toasts, and exited cleanly on `Escape`, `hide()`, tab switches, crashes, and chrome shortcuts.
+- **Viby `focus-window` routing and unsupported-action errors.** Desktop window and workspace actions (including `focus-window`) now always route to the `desktop` surface when no explicit `surface=` option is given — even when targeting `vibeforge` or `browser` — and unsupported actions now name both the action and the surface.
+- **Enter reliability after typing in Ghostty / Kitty-protocol TUIs.** Fixed the Hyprland + fcitx5 post-`wtype` virtual-keymap bug where `send_key_state("Return")` returned `key not found` and the fallback silently sent unmapped `code:36` (`NoSymbol`), so `Return`/`BackSpace`/`Tab`/`Escape` and dirty-keymap presses now fall through to `uinput` (restoring the real keyboard keymap) or `wtype`, including when targeting an already-focused window; also added `wtype -d 12`, post-`wtype` settle, `hyprKeyToWindow` hold time, `submit=true` delay before `Return`, tightened watch polling, and documented `submit=true`/`clear=true` and preferring `Return` over `KP_Enter` or `Ctrl+m`.
+- **Voice barge-in mid-task.** Speech during a running Viby task no longer cancels it on raw VAD alone: backchannels are ignored, follow-ups steer or queue into the active task, and only explicit stops or corrections interrupt immediately.
+- **Faster desktop execution and safer fallbacks.** Added `if=unchanged` and `if=failed` conditional step options (hard stops never trigger fallbacks), skipped redundant watch captures and post-action settle sleeps when screen change is already confirmed, surfaced `"Nothing in it changed on screen"` results, and updated Viby's rules to try safe non-destructive alternatives before asking the person.
+
 ## [4.4.0] - 2026-12-22
 
 Leave your CLIs working and go to bed: Viby can keep watch over them until a time you choose. Questions stay open until they are answered, and every pane says who waits for whom.

@@ -18,6 +18,16 @@ afterEach(async () => {
 async function startSite() {
   const server = http.createServer((req, res) => {
     res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+    if (req.url === "/player") {
+      res.end(`<!doctype html><title>Player</title><body style="margin:0"><div id="stage" style="width:400px;height:225px;background:#111"><button id="fs" style="width:120px;height:40px">Fullscreen</button></div><script>
+        const stage = document.getElementById("stage");
+        const enter = () => { if (!document.fullscreenElement) stage.requestFullscreen().catch((e) => { document.title = "ERR:" + e.message; }); };
+        document.getElementById("fs").addEventListener("click", enter);
+        document.addEventListener("keydown", (e) => { if (e.key.toLowerCase() === "f") enter(); });
+        document.addEventListener("fullscreenchange", () => { document.title = document.fullscreenElement ? "FS:ON" : "FS:OFF"; });
+      </script></body>`);
+      return;
+    }
     if (req.url === "/two") {
       res.end("<!doctype html><title>Page Two</title><body><h1>Second Page</h1><p>nebula nebula nebula</p><button id='hit'>Ping</button><script>document.getElementById('hit').onclick=()=>{document.title='Clicked Two'}</script></body>");
       return;
@@ -142,4 +152,137 @@ test("drives multi-tab Browser view, bookmarks, history, find, zoom, DockPanel i
   // Clear browsing data wipes history cleanly
   await app.call("browser.clearData");
   await app.waitFor(async () => (await app.call<unknown[]>("browser.history.list")).length === 0, { what: "history cleared" });
+});
+
+test("supports HTML fullscreen in Browser view via real click, Viby key 'f', and Viby click, exiting on Escape", { timeout: 120_000 }, async () => {
+  const base = await startSite();
+  const app = await launchApp({
+    mainProcess: true,
+    engines: [{ id: "claude", label: "Claude Code", bin: "claude", args: [] }],
+    settings: {
+      orchestrator: { engine: "claude", mode: "never" },
+      computerUse: {
+        on: true,
+        app: { see: true, pointer: false, keys: false },
+        browser: { see: true, pointer: true, keys: true },
+        desktop: { see: false, pointer: false, keys: false },
+      },
+    },
+    standins: {
+      claude: {
+        plans: [
+          {
+            match: "press f fullscreen",
+            structured: {
+              say: "Pressing f for fullscreen.",
+              steps: [{ kind: "computer", action: "key", prompt: "f", options: "surface=browser" }],
+            },
+          },
+          {
+            match: "click fullscreen",
+            structured: {
+              say: "Clicking Fullscreen.",
+              steps: [{ kind: "computer", action: "click", target: "label:Fullscreen", options: "surface=browser" }],
+            },
+          },
+        ],
+      },
+    },
+  });
+
+  // Headless Ozone starts the native window at minWidth/minHeight while CDP overrides the page metrics.
+  // Align the native window content size so WebContentsView fullscreen bounds match the real window.
+  await app.main(`(() => {
+    const { BrowserWindow } = require("electron");
+    BrowserWindow.getAllWindows()[0].setContentSize(1400, 900);
+    return true;
+  })()`);
+
+  await app.go("Browser");
+  await app.waitFor('Boolean(document.querySelector("[data-testid=\\"browser-view\\"]"))', { what: "Browser view" });
+  await app.call("browser.navigate", `${base}/player`);
+  await app.waitFor(
+    async () => (await app.call<{ tabs: Array<{ title: string }> }>("browser.state")).tabs[0]?.title === "Player",
+    { what: "Player page loaded" },
+  );
+  await app.waitFor(async () => Boolean(await app.call("browser.capture")), { what: "Browser WebContentsView visible" });
+
+  const viewGeometry = () =>
+    app.main<{ bounds: { x: number; y: number; width: number; height: number }; content: [number, number]; hasFs: boolean; url: string }>(`(() => {
+      const { BrowserWindow } = require("electron");
+      const win = BrowserWindow.getAllWindows()[0];
+      const view = win.contentView.children.find((child) => child.webContents && child.webContents.getURL().includes("/player"));
+      return view
+        ? { bounds: view.getBounds(), content: win.getContentSize(), hasFs: false, url: view.webContents.getURL() }
+        : null;
+    })()`);
+
+  const pageHasFs = () =>
+    app.main<boolean>(`(async () => {
+      const { BrowserWindow } = require("electron");
+      const view = BrowserWindow.getAllWindows()[0].contentView.children.find((child) => child.webContents && child.webContents.getURL().includes("/player"));
+      return view ? Boolean(await view.webContents.executeJavaScript("Boolean(document.fullscreenElement)")) : false;
+    })()`);
+
+  const pressPageEscape = () =>
+    app.main<boolean>(`(() => {
+      const { BrowserWindow } = require("electron");
+      const view = BrowserWindow.getAllWindows()[0].contentView.children.find((child) => child.webContents && child.webContents.getURL().includes("/player"));
+      if (!view) return false;
+      view.webContents.sendInputEvent({ type: "keyDown", keyCode: "Escape" });
+      view.webContents.sendInputEvent({ type: "keyUp", keyCode: "Escape" });
+      return true;
+    })()`);
+
+  const normal = await viewGeometry();
+  expect(normal.bounds.x).toBeGreaterThan(0);
+  expect(normal.bounds.y).toBeGreaterThan(0);
+  expect(normal.bounds.width).toBeLessThan(normal.content[0]);
+  expect(normal.bounds.height).toBeLessThan(normal.content[1]);
+
+  const expectEnteredAndExit = async (label: string) => {
+    await app.waitFor(async () => (await app.call<{ fullscreen: boolean }>("browser.state")).fullscreen === true, {
+      what: `${label} entered browser fullscreen state`,
+    });
+    await app.waitFor(pageHasFs, { what: `${label} entered DOM fullscreen` });
+    await app.waitFor(
+      async () => {
+        const g = await viewGeometry();
+        return g.bounds.x === 0 && g.bounds.y === 0 && g.bounds.width === g.content[0] && g.bounds.height === g.content[1];
+      },
+      { what: `${label} expanded WebContentsView to fill window` },
+    );
+    await pressPageEscape();
+    await app.waitFor(async () => (await app.call<{ fullscreen: boolean }>("browser.state")).fullscreen === false, {
+      what: `${label} exited browser fullscreen state on Escape`,
+    });
+    await app.waitFor(async () => !(await pageHasFs()), { what: `${label} exited DOM fullscreen on Escape` });
+    await app.waitFor(
+      async () => {
+        const g = await viewGeometry();
+        return g.bounds.x > 0 && g.bounds.y > 0 && g.bounds.width < g.content[0] && g.bounds.height < g.content[1];
+      },
+      { what: `${label} restored WebContentsView bounds after Escape` },
+    );
+  };
+
+  // 1. Real mouse click on the Fullscreen button inside the WebContentsView
+  await app.main(`(() => {
+    const { BrowserWindow } = require("electron");
+    const view = BrowserWindow.getAllWindows()[0].contentView.children.find((child) => child.webContents && child.webContents.getURL().includes("/player"));
+    view.webContents.focus();
+    view.webContents.sendInputEvent({ type: "mouseMove", x: 60, y: 20 });
+    view.webContents.sendInputEvent({ type: "mouseDown", x: 60, y: 20, button: "left", clickCount: 1 });
+    view.webContents.sendInputEvent({ type: "mouseUp", x: 60, y: 20, button: "left", clickCount: 1 });
+    return true;
+  })()`);
+  await expectEnteredAndExit("real click");
+
+  // 2. Viby key 'f' on surface=browser
+  await app.call("orchestrator.ask", "press f fullscreen");
+  await expectEnteredAndExit("Viby key f");
+
+  // 3. Viby labeled click on surface=browser
+  await app.call("orchestrator.ask", "click fullscreen");
+  await expectEnteredAndExit("Viby click Fullscreen");
 });

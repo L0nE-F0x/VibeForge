@@ -407,6 +407,7 @@ export function evaluatePosture(input: PostureInput): PostureSummary {
   const lockdownActive =
     settings.orchestrator.mode === "plan" &&
     !settings.orchestrator.fullControl &&
+    settings.orchestrator.commands === false &&
     !settings.orchestrator.web?.on &&
     !cu.on &&
     !settings.companion.enabled &&

@@ -666,6 +666,7 @@ export class SecurityController {
             ...current.orchestrator,
             mode: "plan",
             fullControl: false,
+            commands: false,
             ...(current.orchestrator.web ? { web: { ...current.orchestrator.web, on: false } } : {}),
           },
           computerUse: {
@@ -679,7 +680,7 @@ export class SecurityController {
           security: { controlSocketPolicy: "off" },
         }),
       );
-      if (saved) actions.push("viby-plan", "viby-web-off", "computer-use-off", "companion-off", "remote-screen-off", "sync-off", "hand-off-ask", "control-socket-off");
+      if (saved) actions.push("viby-plan", "viby-commands-off", "viby-web-off", "computer-use-off", "companion-off", "remote-screen-off", "sync-off", "hand-off-ask", "control-socket-off");
     }
 
     let pausedRoutines = 0;

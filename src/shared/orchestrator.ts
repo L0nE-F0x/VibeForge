@@ -95,7 +95,9 @@ export type OrchestratorStepKind =
   | "memory"
   | "reminder"
   | "computer"
-  | "web";
+  | "web"
+  | "adopt"
+  | "command";
 
 /** Every kind of step, for checking what a planner wrote. */
 export const STEP_KINDS: readonly OrchestratorStepKind[] = [
@@ -126,6 +128,8 @@ export const STEP_KINDS: readonly OrchestratorStepKind[] = [
   "reminder",
   "computer",
   "web",
+  "adopt",
+  "command",
 ];
 
 /** Why a step can't run as it stands; the plan card asks the person to fix it. */
@@ -303,6 +307,12 @@ export interface MaestroNote {
   reply?: string | null;
   /** How many commands it started still run, though its turn is over. */
   background?: number;
+  /** Full scrubbed reply kept for the Full reply popover when a concise summary is shown inline. */
+  fullReply?: string | null;
+  /** Concise plain-language answer synthesized for a finished CLI Viby started or messaged. */
+  summary?: string | null;
+  /** Short reminder of what the person originally asked that CLI to do. */
+  asked?: string | null;
 }
 
 /** What Viby says or does by itself while a call is on: a note about a CLI, an answer a read step fetched, or ending the call. */
@@ -316,7 +326,7 @@ export type VibyWord =
 
 export interface OrchestratorCheck {
   id: string;
-  kind: "lookup" | "inspect" | "verify" | "web";
+  kind: "lookup" | "inspect" | "verify" | "web" | "command";
   /** Short target label for the chip ("Claude Code · VibeForge", "auth", "npm test"). */
   label: string;
   summary: string;
@@ -331,6 +341,8 @@ export interface OrchestratorCheck {
   ptyId?: string | null;
   workspaceId?: string | null;
   copyId?: string | null;
+  commandId?: string;
+  running?: boolean;
 }
 
 export interface OrchestratorThreadSummary {
@@ -912,6 +924,15 @@ export function stepIssue(step: OrchestratorStep, context: PlanContext): StepIss
   }
   if (step.kind === "shell") {
     return context.workspaces.some((item) => item.id === step.workspaceId) ? null : "workspace";
+  }
+  if (step.kind === "adopt") {
+    if (step.workspaceId && !context.workspaces.some((item) => item.id === step.workspaceId)) return "workspace";
+    return null;
+  }
+  if (step.kind === "command") {
+    const act = (step.action ?? "").trim().toLowerCase();
+    if (act === "stop" || act === "status") return step.target.trim() ? null : "target";
+    return step.prompt.trim() ? null : "prompt";
   }
   if (step.kind === "workbench") {
     const action = parseWorkbenchAction(step);

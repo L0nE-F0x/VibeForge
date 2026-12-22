@@ -601,6 +601,18 @@ export class TeamService extends ServiceCore {
     this.orchestrator.stopThinking(silent);
   }
 
+  orchestratorStopCommand(id: string): boolean {
+    return this.orchestrator.stopCommand(id);
+  }
+
+  orchestratorSteer(text: string): boolean {
+    return this.orchestrator.steer(text);
+  }
+
+  orchestratorDrainFollowUps(): string[] {
+    return this.orchestrator.drainUnconsumedSteer();
+  }
+
   /** Stops Viby thinking and halts any running plan (used by Double-Esc and the floating Stop pill). */
   orchestratorAbortRun(): void {
     this.orchestrator.halt();

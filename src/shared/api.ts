@@ -888,6 +888,8 @@ export interface DeskMethods {
   /** Where the person is in the window now, for Viby: said whenever it changes. */
   "app.looking": (looking: Looking | null) => void;
   "orchestrator.stopThinking": () => void;
+  /** Stops a running headless Viby background command by id. */
+  "orchestrator.stopCommand": (id: string) => boolean;
   /** Stops Viby thinking and halts any running plan (used by Double-Esc and the floating Stop pill). */
   "orchestrator.abortRun": () => void;
   /** The models a planning CLI offers (Claude Code's aliases, or what Grok Build and Antigravity list). */

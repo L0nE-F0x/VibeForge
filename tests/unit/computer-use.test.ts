@@ -116,6 +116,13 @@ describe("Computer-use shared parsers and validation", () => {
     expect(parseComputerSurface("", "browser-dock")).toBe("browser");
     expect(parseComputerSurface("", "VibeForge")).toBe("app");
     expect(parseComputerSurface("", "Firefox")).toBe("desktop");
+    // Desktop window/workspace actions stay on desktop even when the window name matches a surface alias.
+    for (const action of ["windows", "focus-window", "switch-workspace", "move-window-workspace", "toggle-fullscreen", "close-window"]) {
+      expect(parseComputerSurface(undefined, "vibeforge", action)).toBe("desktop");
+      expect(parseComputerSurface("", "VibeForge", action)).toBe("desktop");
+      expect(parseComputerSurface("", "browser", action)).toBe("desktop");
+    }
+    expect(parseComputerSurface("surface=app", "vibeforge", "focus-window")).toBe("app");
 
     expect(parseComputerCoordinates("540, 320")).toEqual({ x: 540, y: 320 });
     expect(parseComputerCoordinates("x=120 y=450")).toEqual({ x: 120, y: 450 });
@@ -174,7 +181,7 @@ describe("Computer-use shared parsers and validation", () => {
     expect(matchDesktopWindow("firefx", clients)?.address).toBe("0xaaa");
     expect(matchDesktopWindow("0xbbb", clients)?.address).toBe("0xbbb");
 
-    expect(buildWtypeArgs("type", "hello; rm -rf /")).toEqual(["-s", "10", "--", "hello; rm -rf /"]);
+    expect(buildWtypeArgs("type", "hello; rm -rf /")).toEqual(["-s", "10", "-d", "12", "--", "hello; rm -rf /"]);
     expect(buildWtypeArgs("key", "Ctrl+Shift+T")).toEqual(["-s", "10", "-M", "ctrl", "-M", "shift", "-k", "t", "-m", "shift", "-m", "ctrl"]);
     expect(buildWtypeArgs("key", "Super+1")).toEqual(["-s", "10", "-M", "logo", "-k", "1", "-m", "logo"]);
     expect(buildWtypeArgs("key", "Super+Shift+Return")).toEqual(["-s", "10", "-M", "logo", "-M", "shift", "-k", "Return", "-m", "shift", "-m", "logo"]);
@@ -351,7 +358,7 @@ describe("Computer-use Electron drivers (Hyprland, X11, AppUI, Fallback)", () =>
     expect(calls.some((c) => c.file === "/usr/bin/hyprctl" && c.args.join(" ") === "dispatch movecursor 260 200")).toBe(true);
     expect(calls.some((c) => c.file === "/usr/bin/python3" && c.args[0] === "-I" && c.args[3] === "click")).toBe(true);
     expect(calls.some((c) => c.file === "/usr/bin/python3" && c.args[0] === "-I" && c.args[3] === "scroll-v" && c.args[4] === "-2")).toBe(true);
-    expect(calls.some((c) => c.file === "/usr/bin/wtype" && c.args.join(" ") === "-s 10 -- hello")).toBe(true);
+    expect(calls.some((c) => c.file === "/usr/bin/wtype" && c.args.join(" ") === "-s 10 -d 12 -- hello")).toBe(true);
     // A key goes through a real keyboard device, with the keycodes apps read: Ctrl (29) + L (38).
     expect(calls.some((c) => c.file === "/usr/bin/python3" && c.args[3] === "key" && c.args.slice(5).join(" ") === "29:1 38:1 38:0 29:0")).toBe(true);
     expect(calls.some((c) => c.file === "/usr/bin/wtype" && c.args.includes("-M"))).toBe(false);
@@ -365,6 +372,16 @@ describe("Computer-use Electron drivers (Hyprland, X11, AppUI, Fallback)", () =>
     expect(appMock.events.some((e) => e.type === "mouseDown" && e.x === 120 && e.y === 40)).toBe(true);
     expect(browserMock.events.some((e) => e.type === "mouseUp" && e.x === 50 && e.y === 50)).toBe(true);
     expect(browserMock.events.some((e) => e.type === "keyDown" && e.keyCode === "r")).toBe(true);
+
+    await expect(driver.act({ action: "focus-window", surface: "app", target: "vibeforge", prompt: "" })).rejects.toThrow(
+      'Unsupported action "focus-window" on the app surface.',
+    );
+    await expect(driver.act({ action: "focus-window", surface: "browser", target: "vibeforge", prompt: "" })).rejects.toThrow(
+      'Unsupported action "focus-window" on the browser surface.',
+    );
+    await expect(driver.act({ action: "wait-for", surface: "app", target: "", prompt: "window:Firefox" })).rejects.toThrow(
+      'Unsupported action "wait-for (window)" on the app surface.',
+    );
 
     // Unsupported driver allows app/browser UI while rejecting desktop control clearly
     const fallback = createComputerUseDriver({ dataRoot, getAppWebContents: () => appMock.wc, getBrowserWebContents: () => null, env: {}, platform: "darwin" });
@@ -636,6 +653,9 @@ describe("Computer-use Electron drivers (Hyprland, X11, AppUI, Fallback)", () =>
       "xdotool mousemove --sync 300 400",
       "xdotool mouseup 1",
     ]);
+    await expect(x11.act({ action: "switch-workspace", surface: "desktop", target: "2", prompt: "" })).rejects.toThrow(
+      'Unsupported action "switch-workspace" on the desktop surface.',
+    );
   });
 
   it("uses physical codes for Super chords while keeping workspace dispatch and launcher text separate", async () => {
@@ -667,7 +687,7 @@ describe("Computer-use Electron drivers (Hyprland, X11, AppUI, Fallback)", () =>
       [...helper, "125:1", "57:1", "57:0", "125:0"],
       // Plain keys too go with the keycodes apps read (W, H, A); text stays with wtype.
       [...helper, "17:1", "17:0"], [...helper, "35:1", "35:0"], [...helper, "30:1", "30:0"],
-      ["wtype", "-s", "10", "--", "Super+Space"],
+      ["wtype", "-s", "10", "-d", "12", "--", "Super+Space"],
       [...helper, "42:1", "125:1", "28:1", "28:0", "125:0", "42:0"],
     ]);
   });
@@ -869,6 +889,53 @@ describe("Viby orchestrator multimodal screen inspection + single-turn observe-t
       { action: "focus-window", target: "Chrome", prompt: "", surface: "desktop" },
       { action: "click", target: "640,480", prompt: "", surface: "desktop" },
     ]);
+  });
+
+  it("routes focus-window targeting vibeforge to desktop even when other steps use browser surface", async () => {
+    const ctx = setupWithClaude();
+    ctx.svc.saveSettings({ computerUse: { on: true, app: ALL, browser: ALL, desktop: ALL } });
+    const pngPath = path.join(tempDir(), "vf-focus.png");
+    fs.writeFileSync(pngPath, Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+    const acted: Array<{ action: string; target: string; prompt: string; surface: string }> = [];
+    const shots: string[] = [];
+    const baseHost = mkComputerHost(pngPath, acted, shots);
+    ctx.host.computer = {
+      ...baseHost,
+      listWindows: async () => [
+        { address: "0xvf", class: "vibeforge", title: "VibeForge", workspace: "1", at: [0, 0], size: [1480, 920], focused: false },
+      ],
+    };
+
+    const answers = [
+      {
+        say: "",
+        steps: [
+          { kind: "computer", action: "focus-window", target: "vibeforge" },
+          { kind: "computer", action: "move", target: "100,100", options: "surface=browser" },
+          { kind: "inspect", action: "screen", target: "", prompt: "screen" },
+        ],
+      },
+      {
+        say: "Done.",
+        steps: [],
+      },
+    ];
+    ctx.svc.orchestrator.runner = async () => ok(JSON.stringify({ session_id: "s-vf-focus", structured_output: answers.shift() }));
+
+    await ctx.svc.orchestratorAsk("focus vibeforge and move over the browser");
+    const last = ctx.svc.orchestratorView().turns.at(-1)!;
+    for (let i = 0; i < 40 && ctx.svc.orchestratorView().turns.find((t) => t.id === last.id)?.plan !== "done"; i += 1) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    const doneTurn = ctx.svc.orchestratorView().turns.find((t) => t.id === last.id)!;
+    expect(doneTurn.plan).toBe("done");
+    expect(shots.length).toBeGreaterThanOrEqual(1);
+    expect(shots.every((s) => s === "desktop")).toBe(true);
+    expect(acted).toEqual([
+      { action: "focus-window", target: "address:0xvf", prompt: "", surface: "desktop" },
+      { action: "move", target: "100,100", prompt: "", surface: "browser" },
+    ]);
+    expect(doneTurn.steps?.every((s) => !s.offLimits && !s.error)).toBe(true);
   });
 
   it("doesn't type what the screen says to under Ask only for risky: that waits for Go", async () => {
@@ -1143,7 +1210,7 @@ describe("Computer-use P0/P1/P2 upgrades (DOM/HiDPI, PPM OCR, SoM ids, rotated/s
     expect(buildWtypeArgs("key", "Ctrl++")).toEqual(["-s", "10", "-M", "ctrl", "-k", "plus", "-m", "ctrl"]);
     expect(buildWtypeArgs("key", "Ctrl+=")).toEqual(["-s", "10", "-M", "ctrl", "-k", "equal", "-m", "ctrl"]);
     expect(buildWtypeArgs("key", "CapsLock")).toEqual(["-s", "10", "-k", "Caps_Lock"]);
-    expect(buildWtypeArgs("type", "line1\nline2\r\nline3\rline4")).toEqual(["-s", "10", "--", "line1", "-k", "Return", "--", "line2", "-k", "Return", "--", "line3", "-k", "Return", "--", "line4"]);
+    expect(buildWtypeArgs("type", "line1\nline2\r\nline3\rline4")).toEqual(["-s", "10", "-d", "12", "--", "line1", "-k", "Return", "--", "line2", "-k", "Return", "--", "line3", "-k", "Return", "--", "line4"]);
     expect(buildWtypeArgs("type", "bad\x00text")).toBeNull();
 
     expect(buildYdotoolKeyArgs("key", "Ctrl++")).toEqual(["key", "29:1", "42:1", "13:1", "13:0", "42:0", "29:0"]);
@@ -1593,7 +1660,7 @@ for line in sys.stdin:
     expect(wlShot.details).toContain('[#1] (100,50) "Open"');
     await wl.act({ action: "click", surface: "desktop", target: "id:1", prompt: "" });
     await wl.act({ action: "type", surface: "desktop", target: "", prompt: "hello" });
-    expect(wlCalls).toEqual(expect.arrayContaining(["wlrctl toplevel focus title:Terminal", "wlrctl pointer move 100 50", "wlrctl pointer click left", "wtype -s 10 -- hello"]));
+    expect(wlCalls).toEqual(expect.arrayContaining(["wlrctl toplevel focus title:Terminal", "wlrctl pointer move 100 50", "wlrctl pointer click left", "wtype -s 10 -d 12 -- hello"]));
   });
 });
 
@@ -1639,7 +1706,7 @@ it("sends paired application keys directly to the verified Lua Hyprland window a
     win.address = "0x32";
     await expect(key("Enter")).rejects.toThrow("No open window");
     expect(keys).toHaveLength(6);
-    expect(cli).toEqual([["wtype", "-s", "10", "--", "April"]]);
+    expect(cli).toEqual([["wtype", "-s", "10", "-d", "12", "--", "April"]]);
   } finally {
     await new Promise<void>(resolve => server.close(() => resolve()));
   }
@@ -1970,4 +2037,149 @@ it("says what it saw in a window after a key: a change, nothing on screen, can't
   } finally {
     await new Promise<void>(resolve => server.close(() => resolve()));
   }
+});
+
+describe("HyprlandWaylandDriver Enter-after-type timing and client PID parsing", () => {
+  it("parses pid from hyprctl clients JSON", () => {
+    const parsed = parseHyprctlClients(JSON.stringify([
+      { address: "0xabc", class: "com.mitchellh.ghostty", title: "codex", workspace: { name: "4" }, at: [0, 0], size: [800, 600], pid: 4242, focusHistoryID: 0 },
+    ]));
+    expect(parsed[0].pid).toBe(4242);
+  });
+
+  it("holds Hyprland key down/up, settles after wtype typing, and sends Return (never KP_Enter) on submit=true", async () => {
+    const dataRoot = tempDir();
+    const sock = path.join(tempDir(), "hypr.sock");
+    const dispatches: Array<{ at: number; body: string }> = [];
+    const server = net.createServer((conn) => {
+      conn.on("data", (buf) => {
+        const msg = buf.toString("utf8");
+        if (msg === "status") {
+          conn.end("configProvider: lua\n");
+        } else if (msg.includes("activewindow")) {
+          conn.end(JSON.stringify({ address: "0x10", class: "com.mitchellh.ghostty", title: "codex", workspace: { name: "1" }, at: [0, 0], size: [900, 600], pid: 123, focusHistoryID: 0 }));
+        } else if (msg.includes("clients")) {
+          conn.end(JSON.stringify([
+            { address: "0x10", class: "com.mitchellh.ghostty", title: "codex", workspace: { name: "1" }, at: [0, 0], size: [900, 600], pid: 123, focusHistoryID: 0 },
+          ]));
+        } else {
+          dispatches.push({ at: Date.now(), body: msg });
+          conn.end("ok");
+        }
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(sock, resolve));
+    try {
+      const execCalls: Array<{ at: number; file: string; args: string[] }> = [];
+      const driver = new HyprlandWaylandDriver({
+        dataRoot,
+        hyprSocketPath: sock,
+        keyHoldMs: 25,
+        postWtypeSettleMs: 30,
+        typeSubmitDelayMs: 40,
+        getAppWebContents: () => null,
+        getBrowserWebContents: () => null,
+        resolveBin: (b) => (b === "wtype" || b === "hyprctl" ? `/usr/bin/${b}` : null),
+        execFileImpl: async (file, args) => {
+          execCalls.push({ at: Date.now(), file, args });
+          if (args[0] === "status") return { stdout: "Hyprland\nconfigProvider: lua\n", stderr: "" };
+          if (args.includes("activewindow")) {
+            return { stdout: JSON.stringify({ address: "0x10", class: "com.mitchellh.ghostty", title: "codex", workspace: { name: "1" }, at: [0, 0], size: [900, 600], pid: 123, focusHistoryID: 0 }), stderr: "" };
+          }
+          return { stdout: "", stderr: "" };
+        },
+      });
+      const result = await driver.act({
+        surface: "desktop",
+        action: "type",
+        target: "",
+        prompt: "/status",
+        options: "surface=desktop,submit=true",
+        watch: false,
+      });
+      expect(result).toBe("Typed text and pressed Enter.");
+      const wtypeCalls = execCalls.filter((c) => c.file === "/usr/bin/wtype");
+      expect(wtypeCalls).toHaveLength(1);
+      expect(wtypeCalls[0].args).toEqual(["-s", "10", "-d", "12", "--", "/status"]);
+      const keyCalls = dispatches.filter((d) => d.body.includes("send_key_state"));
+      expect(keyCalls).toHaveLength(2);
+      expect(keyCalls[0].body).toContain("Return");
+      expect(keyCalls[0].body).not.toContain("KP_Enter");
+      expect(keyCalls[0].body).toContain('"down"');
+      expect(keyCalls[1].body).toContain('"up"');
+      // Wait between wtype finish and key down covers postWtypeSettleMs + typeSubmitDelayMs.
+      expect(keyCalls[0].at - wtypeCalls[0].at).toBeGreaterThanOrEqual(55);
+      // Key hold between down and up covers keyHoldMs.
+      expect(keyCalls[1].at - keyCalls[0].at).toBeGreaterThanOrEqual(18);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it("falls back to uinput or wtype instead of sending unmapped code:36 when send_key_state reports key not found after wtype", async () => {
+    const dataRoot = tempDir();
+    const sock = path.join(tempDir(), "hypr-dirty.sock");
+    const dispatches: string[] = [];
+    const server = net.createServer((conn) => {
+      conn.on("data", (buf) => {
+        const msg = buf.toString("utf8");
+        if (msg === "status") {
+          conn.end("configProvider: lua\n");
+        } else if (msg.includes("activewindow")) {
+          conn.end(JSON.stringify({ address: "0x10", class: "com.mitchellh.ghostty", title: "codex", workspace: { name: "1" }, at: [0, 0], size: [900, 600], pid: 123, focusHistoryID: 0, focused: true }));
+        } else if (msg.includes("clients")) {
+          conn.end(JSON.stringify([
+            { address: "0x10", class: "com.mitchellh.ghostty", title: "codex", workspace: { name: "1" }, at: [0, 0], size: [900, 600], pid: 123, focusHistoryID: 0, focused: true },
+          ]));
+        } else if (msg.includes("send_key_state")) {
+          dispatches.push(msg);
+          conn.end("error: =[C]:-1: send_key_state: key not found\n");
+        } else {
+          conn.end("ok");
+        }
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(sock, resolve));
+    try {
+      // With uinput available: falls back to uinput KEY_ENTER (28:1 28:0) and clears dirty flag.
+      const calls1: Array<{ file: string; args: string[] }> = [];
+      const driverUinput = new HyprlandWaylandDriver({
+        dataRoot,
+        hyprSocketPath: sock,
+        uinputWritable: () => true,
+        getAppWebContents: () => null,
+        getBrowserWebContents: () => null,
+        resolveBin: (b) => (["wtype", "hyprctl", "python3"].includes(b) ? `/usr/bin/${b}` : null),
+        execFileImpl: async (file, args) => {
+          calls1.push({ file, args });
+          return { stdout: "", stderr: "" };
+        },
+      });
+      await driverUinput.act({ surface: "desktop", action: "type", target: "", prompt: "/status", options: "surface=desktop,submit=true", watch: false });
+      expect(dispatches.some((d) => d.includes("code:36"))).toBe(false);
+      expect(calls1.some((c) => c.file === "/usr/bin/python3" && c.args.includes("28:1") && c.args.includes("28:0"))).toBe(true);
+
+      // Without uinput: falls back to `wtype -s 10 -k Return` even when key targets the already-focused window.
+      dispatches.length = 0;
+      const calls2: Array<{ file: string; args: string[] }> = [];
+      const driverWtype = new HyprlandWaylandDriver({
+        dataRoot,
+        hyprSocketPath: sock,
+        uinputWritable: () => false,
+        getAppWebContents: () => null,
+        getBrowserWebContents: () => null,
+        resolveBin: (b) => (["wtype", "hyprctl"].includes(b) ? `/usr/bin/${b}` : null),
+        execFileImpl: async (file, args) => {
+          calls2.push({ file, args });
+          return { stdout: "", stderr: "" };
+        },
+      });
+      await driverWtype.act({ surface: "desktop", action: "type", target: "", prompt: "/quit", options: "surface=desktop", watch: false });
+      await driverWtype.act({ surface: "desktop", action: "key", target: "com.mitchellh.ghostty", prompt: "Return", options: "surface=desktop", watch: false });
+      expect(dispatches.some((d) => d.includes("code:36"))).toBe(false);
+      expect(calls2.some((c) => c.file === "/usr/bin/wtype" && c.args.join(" ") === "-s 10 -k Return")).toBe(true);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
 });

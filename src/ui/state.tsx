@@ -298,6 +298,19 @@ export function useDockCovered(): boolean {
   return useSyncExternalStore(subscribeLayers, dockCovered);
 }
 
+/** Whether a full-window modal overlay (dialog, sheet, switcher, tour, Viby bar) is open right now. */
+export function windowOverlayCovered(): boolean {
+  for (const layer of layers.values()) {
+    if (layer === "window") return true;
+  }
+  return false;
+}
+
+/** True while a full-window modal overlay is open. */
+export function useWindowOverlayCovered(): boolean {
+  return useSyncExternalStore(subscribeLayers, windowOverlayCovered);
+}
+
 /** Register the space a floating layer takes; null while it takes none. Pass a stable value. */
 export function useLayer(layer: Layer | null): void {
   const id = useRef(Symbol("layer")).current;

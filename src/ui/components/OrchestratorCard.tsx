@@ -109,6 +109,9 @@ function PlannerSettings({ settings }: { settings: Settings }) {
         <Field label={t("orch.terseLabel")} hint={t("orch.terseHint")}>
           <Toggle checked={current.terse !== false} onChange={(terse) => void save({ orchestrator: { ...current, terse } })} />
         </Field>
+        <Field label={t("orch.commandsLabel")} hint={t("orch.commandsHint")}>
+          <Toggle checked={current.commands !== false} onChange={(commands) => void save({ orchestrator: { ...current, commands } })} />
+        </Field>
         <Field label={t("orch.fullControlLabel")} hint={t("orch.fullControlHint")}>
           <Toggle
             checked={Boolean(current.fullControl)}

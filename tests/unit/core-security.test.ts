@@ -285,7 +285,7 @@ describe("Step-Up multi-action detection, Posture evaluator, and isLocalDockUrl"
     const lockedDown = evaluatePosture({
       settings: {
         ...defaults,
-        orchestrator: { ...defaults.orchestrator, mode: "plan" },
+        orchestrator: { ...defaults.orchestrator, mode: "plan", commands: false },
         computerUse: { ...defaults.computerUse, on: false },
         companion: { ...defaults.companion, enabled: false },
         sync: { ...defaults.sync, enabled: false },
@@ -294,9 +294,10 @@ describe("Step-Up multi-action detection, Posture evaluator, and isLocalDockUrl"
     });
     expect(lockedDown.lockdownActive).toBe(true);
     expect(lockedDown.overall).toBe("safe");
-    // Web access back on, or hand-offs back on Just go, and it is no longer a lockdown.
-    const base = { ...defaults, orchestrator: { ...defaults.orchestrator, mode: "plan" as const }, computerUse: { ...defaults.computerUse, on: false }, companion: { ...defaults.companion, enabled: false }, sync: { ...defaults.sync, enabled: false }, security: { ...defaults.security, controlSocketPolicy: "off" as const } };
+    // Web access back on, commands back on, or hand-offs back on Just go, and it is no longer a lockdown.
+    const base = { ...defaults, orchestrator: { ...defaults.orchestrator, mode: "plan" as const, commands: false }, computerUse: { ...defaults.computerUse, on: false }, companion: { ...defaults.companion, enabled: false }, sync: { ...defaults.sync, enabled: false }, security: { ...defaults.security, controlSocketPolicy: "off" as const } };
     expect(evaluatePosture({ settings: { ...base, orchestrator: { ...base.orchestrator, web: { ...defaults.orchestrator.web!, on: true } } } }).lockdownActive).toBe(false);
+    expect(evaluatePosture({ settings: { ...base, orchestrator: { ...base.orchestrator, commands: true } } }).lockdownActive).toBe(false);
     expect(evaluatePosture({ settings: { ...base, agentTalk: { ...defaults.agentTalk, handOff: "go" } } }).lockdownActive).toBe(false);
   });
 
