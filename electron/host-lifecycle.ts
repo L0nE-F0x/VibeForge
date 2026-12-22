@@ -5,7 +5,10 @@ import { whichBin } from "../src/core/engines.js";
 import type { ComputerUseDriver } from "../src/core/computer-use.js";
 import { describeError } from "../src/core/log.js";
 import { PLAN_NAMES } from "../src/core/plans.js";
+import type { Key } from "../src/core/companion-text.js";
+import type { MainText } from "../src/core/main-text.js";
 import { alertWords } from "../src/shared/reminders.js";
+import { watchLine, watchReportText, watchShort, type WatchWords } from "../src/shared/watch-words.js";
 import type { DeskHost } from "../src/core/team-service.js";
 import { gitHead, snapshotGit } from "../src/core/vcs.js";
 import type { AppBrowser } from "./browser.js";
@@ -24,6 +27,9 @@ import type { Voice } from "./voice.js";
 // says to the page and the core, and brings it back when it crashes, unless it keeps crashing or
 // VibeForge is quitting.
 
+/** What a watch says, in the window's language. */
+const watchWords = (words: MainText): WatchWords => ({ language: words.language, say: (key, vars) => words.say(key as Key, vars), core: (text) => words.coreText(text) });
+
 /** The core's way to the terminals, git and the desktop. */
 export function deskHost(
   ctx: MainContext,
@@ -39,7 +45,7 @@ export function deskHost(
     openFolder?: (folderPath: string) => Promise<void>;
     writeClipboard?: (text: string) => void;
     computer?: ComputerUseDriver;
-    security?: () => Pick<SecurityController, "audit" | "isStrictOffline" | "isStepUpActive" | "canUnlock" | "resolveWebSearchKey" | "finalizeSavedSettings">;
+    security?: () => Pick<SecurityController, "audit" | "isStrictOffline" | "isRemotePaused" | "isStepUpActive" | "canUnlock" | "resolveWebSearchKey" | "finalizeSavedSettings">;
   },
 ): DeskHost {
   const { supervisor, log, words, send } = ctx;
@@ -63,7 +69,7 @@ export function deskHost(
     screen: (ptyId) => supervisor.screen(ptyId),
     ready: (ptyId) => supervisor.ready(ptyId),
     look: (ptyId) => supervisor.look(ptyId),
-    press: (ptyId, key, rows) => supervisor.press(ptyId, key, rows),
+    press: (ptyId, key, rows, menu) => supervisor.press(ptyId, key, rows, menu),
     foreground: (ptyId) => supervisor.foreground(ptyId),
     watchReply: (opts) => watchReply({ ...opts, home: os.homedir() }),
     arrived: (opts) => arrived({ ...opts, home: os.homedir() }),
@@ -101,6 +107,15 @@ export function deskHost(
       if (!ctx.service?.getSettings().notify) return;
       notify({ title: words.say("orch.crew.question", { engine, workspace }), body: passed ? `${text}\n${passed}` : text, route: { view: "orchestrator" } });
     },
+    watchNeeds: (entry) => {
+      if (!ctx.service?.getSettings().notify) return;
+      notify({ title: words.say("watch.title"), body: watchLine(entry, watchWords(words), Date.now()), route: { view: "orchestrator" } });
+    },
+    watchEnded: (report) => {
+      const short = watchShort(report, watchWords(words));
+      if (ctx.service?.getSettings().notify) notify({ title: words.say("watch.title"), body: short, route: { view: "orchestrator" } });
+      return { text: watchReportText(report, watchWords(words)), short };
+    },
     finished: (run) => send("run-finished", run),
     snapshotGit: (cwd, startHead) => snapshotGit(cwd, 5000, startHead),
     gitHead: (cwd) => gitHead(cwd),
@@ -131,6 +146,7 @@ export function deskHost(
           },
         }
       : {}),
+    plans: async () => (await extras?.stats?.().planSummary(false)) ?? null,
     quotas: async () => {
       const stats = extras?.stats?.();
       if (!stats || !ctx.service) return "Plan limits and token usage are unavailable.";
@@ -183,6 +199,7 @@ export function deskHost(
       ? {
           audit: (event) => void extras.security!().audit(event),
           isStrictOffline: () => extras.security!().isStrictOffline(),
+          remotePaused: () => extras.security!().isRemotePaused(),
           isStepUpActive: () => extras.security!().isStepUpActive(),
           canUnlock: (override) => extras.security!().canUnlock(override),
           webSearchKey: (stored, service) => extras.security!().resolveWebSearchKey(stored, service),

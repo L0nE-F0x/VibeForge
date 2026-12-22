@@ -13,6 +13,7 @@ import {
   normalizeRoutineStepAction,
   normalizeRunAction,
   normalizeSkillAction,
+  normalizeTalkAction,
   normalizeTaskStepAction,
   parseOptions,
 } from "./orchestrator-actions.js";
@@ -711,6 +712,9 @@ export function classifyStepRisk(step: OrchestratorStep, context: PlanContext | 
       return { risk: "high", category: "approval-prompt", reason: "Answers a CLI about something only the person may allow" };
     }
     return { risk: "low", category: "cli-tell", reason: "Answers a question a CLI has open" };
+  }
+  if (step.kind === "talk" && normalizeTalkAction(step.action) === "go-on") {
+    return { risk: "high", category: "outward-or-privilege", reason: "Lets a message between CLIs through that waits for the person" };
   }
   if (step.kind === "key") {
     const action = keySequenceFor(step.prompt);

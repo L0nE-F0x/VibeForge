@@ -26,6 +26,7 @@ import type { Stats } from "./stats.js";
 import type { Sync } from "./sync.js";
 import { isSyncMode } from "../src/core/sync/protocol.js";
 import { isReaction } from "../src/shared/reactions.js";
+import { readWatchRequest } from "../src/shared/watch.js";
 import { adoptShellPath, omarchyDoNotDisturb, openPath, osDescription } from "./system.js";
 import type { Call } from "./call.js";
 import type { PhoneLine } from "./phone-call.js";
@@ -471,6 +472,9 @@ function handlers(ctx: MainContext, parts: IpcParts): Handlers {
     "reminders.dismiss": (id) => void s().orchestrator.reminders.dismiss(String(id ?? "")),
     "reminders.done": (id) => void s().orchestrator.reminders.done(String(id ?? "")),
     "reminders.delete": (id) => s().orchestrator.reminders.remove(String(id ?? "")),
+    "watch.start": (request) => s().orchestrator.startWatch({ goal: "", ptyIds: [], ...readWatchRequest(request) }),
+    "watch.change": (patch) => s().orchestrator.changeWatch(readWatchRequest(patch)),
+    "watch.stop": () => s().orchestrator.watch.stop(),
     "orchestrator.crew": (id, action, text) => s().orchestrator.crew.respond(id, action, text),
     "orchestrator.run": (turnId) => s().orchestratorRun(String(turnId ?? "")),
     "orchestrator.cancel": (turnId) => s().orchestratorCancel(String(turnId ?? "")),

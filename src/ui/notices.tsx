@@ -149,7 +149,8 @@ export function MainNotices({ vibyShown }: { /** Viby's conversation is on scree
   }, [push, dismiss, fail]);
 
   // CLIs the last close cut off: after an update the ones whose exact session is known reopen by
-  // themselves; the rest (or all, after a quit or crash) are offered with Continue all.
+  // themselves, and so do the ones Viby keeps watch over, whatever closed them. The rest are
+  // offered with Continue all.
   useEffect(() => {
     try {
       if (sessionStorage.getItem(CUT_OFF_SAID)) return;
@@ -163,11 +164,12 @@ export function MainNotices({ vibyShown }: { /** Viby's conversation is on scree
       } catch {
         /* said again after a reload, then */
       }
-      const auto = note.reason === "update" ? note.runs.filter((run) => run.exact) : [];
+      const updated = note.reason === "update";
+      const auto = note.runs.filter((run) => run.exact && (updated || run.watched));
       const offered = note.runs.filter((run) => !auto.includes(run));
       if (auto.length) {
         const { continued, failed } = await continueCutOff(auto);
-        if (continued) push("success", t.count("app.notice.reopened", continued), t("app.notice.reopenedBody"));
+        if (continued) push("success", t.count(updated ? "app.notice.reopened" : "app.notice.reopenedWatch", continued), t("app.notice.reopenedBody"));
         if (failed) fail(failed, t("app.notice.continueFailed"));
       }
       if (!offered.length) return;

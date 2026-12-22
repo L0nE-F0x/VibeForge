@@ -18,6 +18,7 @@ import { DEFAULT_DICTATE_KEYS, normalizeDictateKeys } from "../../shared/dictati
 import { defaultLocalServer, migrateVibyRoute, normalizeLocalServer } from "../../shared/local.js";
 import { defaultSecuritySettings, normalizeSecuritySettings } from "../../shared/security.js";
 import { normalizeApprovalMode } from "../../shared/step-up.js";
+import { normalizeWatchSettings } from "../../shared/watch.js";
 import { DEFAULT_VIBY_WEB, normalizeVibyWeb } from "../../shared/web.js";
 
 export function defaultSettings(): Settings {
@@ -46,7 +47,7 @@ export function defaultSettings(): Settings {
     keepRuns: { days: 0, maxMb: 0 },
     companion: defaultCompanion(),
     agentTalk: { on: true, maxMessages: DEFAULT_MAX_MESSAGES, reviewRounds: 1, lead: "", handOff: "ask", maxWorking: 3, maxHandOffs: 4, leadApplies: false },
-    orchestrator: { engine: "", mode: "go", fullControl: false, model: "", projectsFolder: "", terse: true, web: { ...DEFAULT_VIBY_WEB } },
+    orchestrator: { engine: "", mode: "go", fullControl: false, model: "", projectsFolder: "", terse: true, web: { ...DEFAULT_VIBY_WEB }, watch: normalizeWatchSettings(null) },
     local: {
       enabled: false,
       active: false,
@@ -371,6 +372,7 @@ export class Config {
           projectsFolder: str(raw.orchestrator?.projectsFolder).trim().slice(0, 500),
           terse: bool(raw.orchestrator?.terse, defaults.orchestrator.terse ?? true),
           web: normalizeVibyWeb(raw.orchestrator?.web, defaults.orchestrator.web),
+          watch: normalizeWatchSettings(raw.orchestrator?.watch),
           ...(/^[a-z]{2,12}$/.test(effort) ? { effort } : {}),
         };
       })(),

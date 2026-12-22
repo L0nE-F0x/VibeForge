@@ -195,23 +195,24 @@ export class MaestroCopies {
    * copy, its branch and its workspace, ending the CLIs working in it first; with conflicts
    * (conflict markers an earlier Apply left in a file among them), or files left unticked, the copy
    * stays and remembers what was applied. Leaving files in the copy while a CLI still works there
-   * is refused, as a task's copy is: nothing is ended for it.
+   * is refused, as a task's copy is: nothing is ended for it. `clean`: all of it goes in, or, when
+   * something would be left to sort out, nothing does.
    */
-  apply(id: string, skip?: readonly string[]): Promise<ApplyResult> {
+  apply(id: string, skip?: readonly string[], { clean = false } = {}): Promise<ApplyResult> {
     return this.serial(async () => {
       const copy = this.find(id);
       if (!this.core.workspaceById(copy.workspaceId)) throw new Error("That workspace is gone.");
       if (!ownedCopyPath(this.owner(copy.id), copy.path)?.real) throw new Error("This copy is not in VibeForge's worktrees folder, so it was left alone.");
       if (!(await this.trusted(copy))) throw new Error("This copy names another repository, so it was left alone.");
-      if (this.liveIn(copy).length) {
-        const plan = (await applyCopyFiles(copy, await copyPatch(copy, this.owner(copy.id)), { skip, dryRun: true })).result;
+      if (clean || this.liveIn(copy).length) {
+        const plan = (await applyCopyFiles(copy, await copyPatch(copy, this.owner(copy.id)), { skip, clean, dryRun: true })).result;
         if (skip?.length && plan.stayed) throw new Error("Stop the CLI working in this copy before applying only some of its files.");
         // Only conflict markers from an earlier Apply to sort out, and nothing new to bring in: no CLI is ended for that.
         if (plan.unresolved?.length && !plan.files.length) return plan;
       }
       await this.endIn(copy);
       const offline = Boolean(this.core.options.host.isStrictOffline?.() || this.core.store.readSettings().security.strictOffline);
-      const { result, applied } = await applyCopyFiles(copy, await copyPatch(copy, this.owner(copy.id)), { skip, offline });
+      const { result, applied } = await applyCopyFiles(copy, await copyPatch(copy, this.owner(copy.id)), { skip, clean, offline });
       const stays = (extra?: Partial<ApplyResult>) => {
         copy.applied = applied;
         this.save();
@@ -299,6 +300,12 @@ export class MaestroCopies {
   }
 
   /** Every terminal working in the copy: its CLI, a shell opened there. */
+  /** The terminals open in a copy. They end when it is applied or discarded. */
+  clisIn(id: string): string[] {
+    const copy = this.copies.find((item) => item.id === id);
+    return copy ? this.liveIn(copy).map((session) => session.ptyId) : [];
+  }
+
   private liveIn(copy: MaestroCopy) {
     return [...this.core.live.values()].filter(
       (session) => (copy.openedWorkspaceId !== null && session.workspaceId === copy.openedWorkspaceId) || isPathInside(copy.path, session.programCwd || session.cwd),

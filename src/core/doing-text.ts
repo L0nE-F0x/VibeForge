@@ -42,3 +42,19 @@ export function waitLines(waits: readonly Wait[], now: number, name: (id: string
 export function ringLines(rings: readonly string[][], name: (id: string) => string): string[] {
   return rings.map((ring) => ring.map((id, at) => `${name(id)} waits for ${name(ring[(at + 1) % ring.length])}`).join(", "));
 }
+
+/** "12s", "3m 4s", "1.5h", "12:34": time that passes says nothing about getting on. */
+const CLOCK = /\b\d+(?:[.,]\d+)?\s?(?:ms|s|sec|secs|seconds?|m|min|mins|minutes?|h|hrs?|hours?)\b|\b\d{1,2}:\d{2}(?::\d{2})?\b/g;
+/** What turns in place: Braille dots, and the stars and circles CLIs animate. */
+const SPINNER = /[\u2800-\u28ff·✢✳✶✻✽*•◦◐◓◑◒◴◷◶◵⣾⣽⣻⢿⡿⣟⣯⣷]/gu;
+
+/** A screen without what changes by itself while nothing gets done: clocks, spinners and the tips a CLI shows meanwhile. */
+export function withoutClocks(text: string): string {
+  return text
+    .split("\n")
+    .filter((line) => !/^\W*(?:Tip|Hint)s?:/i.test(line))
+    .join("\n")
+    .replace(CLOCK, "")
+    .replace(SPINNER, "")
+    .replace(/[ \t\u00a0]+/g, "");
+}

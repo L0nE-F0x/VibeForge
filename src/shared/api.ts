@@ -239,6 +239,7 @@ import type { BranchList } from "../core/branches.js";
 import type { Cue } from "./chimes.js";
 import type { ReactionRecord, VibyReaction } from "./reactions.js";
 import type { VibyReminder } from "./reminders.js";
+import type { WatchRequest } from "./watch.js";
 import type { RambleDistillInput, RambleEngineOption, RambleItem, RambleItemPatch, RambleMeta, RambleTargetKind } from "./rambles.js";
 export type { RambleDistillInput, RambleEngineOption, RambleItem, RambleItemPatch, RambleMeta, RambleTargetKind };
 import type { WorkspaceFile, WorkspacePatch } from "../core/workspaces.js";
@@ -917,6 +918,10 @@ export interface DeskMethods {
   "reminders.done": (id: string) => void;
   /** Viby's reminders, the ones showing an alert first, then the soonest. */
   "reminders.delete": (id: string) => Deleted;
+  /** Put Viby on watch over some open CLIs, change the watch that is on (what is left out stays), or stop it. */
+  "watch.start": (request: WatchRequest) => void;
+  "watch.change": (patch: Partial<WatchRequest>) => void;
+  "watch.stop": () => void;
   /** Go: carry out a waiting plan. */
   "orchestrator.crew": (id: string, action: "draft" | "send" | "dismiss" | "auto" | "pause", text?: string) => boolean;
   "orchestrator.run": (turnId: string) => void;

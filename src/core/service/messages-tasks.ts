@@ -373,18 +373,10 @@ export class HandedTasks {
   private handedBy(task: Task): string | null {
     const noted = this.handed.get(task.id);
     if (noted) return noted;
-    if (!task.askedBy || !task.sourceRunId) return null;
-    for (const session of this.core.live.values()) {
-      let runId = session.runId;
-      for (let step = 0; runId && step < 50; step += 1) {
-        if (runId === task.sourceRunId) {
-          this.handed.set(task.id, session.ptyId);
-          return session.ptyId;
-        }
-        runId = this.core.store.getRun(runId)?.continuedFrom ?? null;
-      }
-    }
-    return null;
+    const session = task.askedBy && task.sourceRunId ? this.core.continuing(task.sourceRunId) : null;
+    if (!session) return null;
+    this.handed.set(task.id, session.ptyId);
+    return session.ptyId;
   }
 
   /** A person executed a handed-out task from the board: it reports to the CLI that handed it out all the same. */

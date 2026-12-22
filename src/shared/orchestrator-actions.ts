@@ -371,10 +371,10 @@ export type SkillAction = "create" | "edit" | "delete" | "attach" | "detach" | "
 export type WorkspaceAction = "create" | "rename" | "remove" | "move" | "copy-setup";
 export type ChatAction = "create" | "send" | "continue" | "stop" | "rename" | "set-engine" | "delete";
 export type RunAction = "continue" | "stop" | "mark-reviewed" | "mark-unreviewed" | "mark-all-reviewed" | "handoff" | "copy-markdown" | "tidy";
-export type TalkAction = "review" | "send-draft" | "stop" | "start-tasks" | "answer" | "person";
+export type TalkAction = "review" | "send-draft" | "stop" | "start-tasks" | "answer" | "go-on" | "withdraw" | "person";
 
 /** The talk actions that name a message rather than a CLI. */
-export const MESSAGE_ACTIONS: readonly TalkAction[] = ["answer"];
+export const MESSAGE_ACTIONS: readonly TalkAction[] = ["answer", "go-on", "withdraw"];
 export type MemoryStepAction = "append" | "set" | "clear";
 export type ReminderStepAction = "create" | "edit" | "snooze" | "done" | "delete";
 
@@ -528,6 +528,8 @@ export function normalizeTalkAction(rawAction: string | undefined): TalkAction |
   if (/^(?:stop|stoptalk|pause|mute)$/.test(key)) return "stop";
   if (/^(?:starttasks|startheld|startheldtasks|approvehanded)$/.test(key)) return "start-tasks";
   if (/^(?:answer|answerquestion|reply|respond)$/.test(key)) return "answer";
+  if (/^(?:goon|letgoon|carryon|sendnow|letthrough)$/.test(key)) return "go-on";
+  if (/^(?:withdraw|takeback|retract|unsend)$/.test(key)) return "withdraw";
   if (/^(?:person|asktheperson|askperson|passon)$/.test(key)) return "person";
   return null;
 }
