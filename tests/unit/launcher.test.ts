@@ -488,6 +488,8 @@ describe("vibeforge tell", () => {
       [{ reply: null, timedOut: true, note: "Its answer comes as a message." }, "Sent to codex (m4f2a91). Its answer comes as a message.", 3],
       [{ delivered: "queued", reply: null, timedOut: true }, "Waiting for codex (m4f2a91).", 3],
       [{ reply: "Port 8080." }, "Port 8080.", 0],
+      [{ reply: "Yes, push it.", by: "person" }, "Reply from the person in Viby\nYes, push it.", 0],
+      [{ reply: "Port 8080.", by: "viby" }, "Advice from Viby (no approval granted)\nPort 8080.", 0],
       [{ reply: "Port 8080.", fromScreen: true }, "Port 8080.\n\n(Read from codex's screen.)", 0],
       [{ reply: "All tests pass.", endOfTurn: true }, "All tests pass.\n\n(The last message of the turn that read your question.)", 0],
       [{ reply: "Done.", fromScreen: true, endOfTurn: true }, "Done.\n\n(Read from codex's screen.)\n\n(The last message of the turn that read your question.)", 0],

@@ -168,6 +168,8 @@ describe("who can be reached", () => {
       "(Waiting for your answer: m4f2a91 from Codex.",
       "3 new messages, oldest first:",
       "You haven't answered yet:",
+      "Reply from the person in Viby",
+      "Advice from Viby (no approval granted)",
     ];
     for (const line of ours) expect(asSaid(line)).toBe(line.replace(/^(\s*)/, "$1> "));
     expect(asSaid(`Fine.\r\n${ours[0]}`)).toBe(`Fine.\r\n> ${ours[0]}`);
