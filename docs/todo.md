@@ -6,8 +6,8 @@ What's next. What shipped is in `CHANGELOG.md` (4.3.0, 2026-12-22, is the latest
 
 The plan is in [viby-orchestration.md](viby-orchestration.md). Parts 1 and 2 shipped in 4.3.0.
 
-- [ ] Questions to Viby that stay open until they are answered. Today `vibeforge viby ask` gives up after 2 to 9 minutes.
-- [ ] Who waits on whom, in Viby's live state, `vibeforge who` and on the pane.
+- [x] Questions to Viby that stay open until they are answered, also over a restart (unreleased).
+- [x] Who waits on whom, in Viby's live state, `vibeforge who` and on the pane (unreleased).
 - [ ] Viby on watch, and Viby's own controls for all of this.
 - [ ] Messages during a turn for Copilot CLI, OpenCode, Kimi Code and Grok Build, once tried.
 

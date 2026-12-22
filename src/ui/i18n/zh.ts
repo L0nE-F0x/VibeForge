@@ -190,7 +190,7 @@ export const zh: Catalog = {
   "tour.record.title": "每个会话都会保留",
   "tour.record.body": "在终端里输入 claude、codex 或任何其他 CLI。从它启动到你回到提示符，VibeForge 会把它记录为一次运行：包括文字记录和 git 中的改动。点击窗格上的 **运行** 链接即可打开。如果 CLI 工作时 VibeForge 关闭了，VibeForge 再次打开后，它的窗格会提供 **继续其会话**。",
   "tour.together.title": "CLI 之间互相询问",
-  "tour.together.body": "每个终端的 PATH 里都有 **vibeforge**：一个 CLI 可以询问另一个（**vibeforge tell**），或把任务交给某个智能体，在它自己的副本里完成（**vibeforge task**）。窗格标题栏上的 **发送给…** 可以手动转交回答、选中的内容或改动，也能请另一个 CLI 做审阅。两个 CLI 交换到设定数量的消息后，就会等你。等待中的消息列在标题栏上，你可以在那里 **发送** 或 **撤回**。",
+  "tour.together.body": "每个终端的 PATH 里都有 **vibeforge**：一个 CLI 可以询问另一个（**vibeforge tell**），或把任务交给某个智能体，在它自己的副本里完成（**vibeforge task**）。窗格标题栏上的 **发送给…** 可以手动转交回答、选中的内容或改动，也能请另一个 CLI 做审阅。当一个 CLI 在等另一个的回答时，标题栏也会显示，点击即可跳到那里。两个 CLI 交换到设定数量的消息后，就会等你。等待中的消息列在标题栏上，你可以在那里 **发送** 或 **撤回**。",
   "tour.zerg.title": "ZERG MODE：观看一群子代理",
   "tour.zerg.body": "在 **设置 → 外观** 中打开 **ZERG MODE**。当 CLI 启动子代理时，它的终端会收到窗格左上角，并为每个子代理展开一个面板，实时显示名字、任务以及正在思考和执行的内容。最后一个完成后，面板会自动收回。点击面板角落可以放大。",
   "tour.agents.title": "智能体：会记事的队友",

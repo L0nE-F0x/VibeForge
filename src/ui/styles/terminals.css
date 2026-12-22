@@ -1311,6 +1311,14 @@
   flex: none;
 }
 
+/* No room for more than its first letters: the hourglass alone, and the words in its tip. */
+@container pane-head (max-width: 400px) {
+  .pane-doing .truncate {
+    position: absolute;
+    clip-path: inset(50%);
+  }
+}
+
 button.pane-doing {
   cursor: pointer;
 }
