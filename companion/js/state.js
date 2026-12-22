@@ -209,6 +209,11 @@ export const state = {
  * @property {HTMLTextAreaElement} memoryBox
  * @property {HTMLButtonElement} memorySave
  * @property {Sheet} memorySheet
+ * @property {HTMLDivElement} watch Viby on watch, while it is.
+ * @property {HTMLSpanElement} watchText
+ * @property {HTMLButtonElement} watchStop
+ * @property {HTMLUListElement} watchNeeds
+ * @property {string | null} watchKey
  * @property {HTMLButtonElement} runningOpen
  * @property {HTMLDivElement} runningList
  * @property {string | null} runningKey

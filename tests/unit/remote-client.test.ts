@@ -441,6 +441,7 @@ describe("RemoteClient end-to-end integration against Companion HTTP + ScreenBri
         nudges: ["Keep going.", "Summarize.".repeat(120)], // >1 KiB to exercise gzip + ETag 304!
         agents: [{ id: "atlas", name: "Atlas", engine: "Claude", workspaceIds: ["ws1"] }],
         engines: [{ id: "claude", label: "Claude Code" }],
+        needs: [{ at: 1, name: "Atlas" }],
         workspaces: [
           {
             id: "ws1",
@@ -510,6 +511,7 @@ describe("RemoteClient end-to-end integration against Companion HTTP + ScreenBri
         ask: (text, images) => orchCalls.push({ op: "ask", arg: { text, images } }),
         stopThinking: () => orchCalls.push({ op: "stop" }),
         clear: () => orchCalls.push({ op: "clear" }),
+        watch: () => ({ id: "w1", until: 1, clis: 1, needs: ["Atlas asks: Which port?"] }),
         run: async (turnId) => {
           orchCalls.push({ op: "run", arg: turnId });
         },
@@ -651,7 +653,7 @@ describe("RemoteClient end-to-end integration against Companion HTTP + ScreenBri
 
       // 3. Remote Orchestrator (Viby) endpoints (/api/orchestrator, /ask, /go, /cancel, /stop, /new)
       const orch = await client.orchestratorGet(paired.id);
-      expect(orch.engineId).toBe("claude");
+      expect(orch).toMatchObject({ engineId: "claude", turns: [], watch: { clis: 1 } });
       const tinyPng = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
       await client.orchestratorAsk(paired.id, "Inspect logs", [tinyPng]);
       await client.orchestratorRun(paired.id, "turn-1");

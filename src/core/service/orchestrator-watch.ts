@@ -399,8 +399,8 @@ export class WatchHands implements WatchHooks {
     if (question) crew.leave(question, entry.ask === "answer" ? { draft: entry.detail } : entry.ask === "person" ? { passed: entry.detail } : {});
     const run = entry.runId ? core.store.getRun(entry.runId) : null;
     if (core.workspaceById(run?.workspaceId)?.muted) return;
-    // A prompt on a CLI's screen is said by the window for every CLI, watched or not (ui/watch.tsx).
-    if (entry.ask !== "prompt") this.host.watchNeeds?.(entry);
+    // A prompt on a CLI's screen, and a message that waits for the person, are said by the window for every CLI, watched or not (ui/watch.tsx).
+    if (entry.ask !== "prompt" && entry.ask !== "limit" && entry.ask !== "introduce") this.host.watchNeeds?.(entry);
   }
 
   ended(watch: Watch, report: WatchReport): void {

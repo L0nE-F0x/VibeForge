@@ -5,7 +5,7 @@ import type { PhoneScreen } from "./phone-screen.js";
 import { PHONE_KEYS, sameMenu, screenMenu, type PhoneKeyName } from "../src/core/companion-keys.js";
 import { buildDesk, COMPANION_RECENT_MS, deviceFor, deviceKeyHash, isCodingSession, newDeviceKey, phoneDoing, shellForegroundEngine, tailText, type DeskPayload, type DeskRun } from "../src/core/companion.js";
 import { CompanionHttpError, startCompanionHttp, type CompanionActions, type CompanionHttp, type LaunchResult, type OrchestratorActions, type SessionPayload } from "../src/core/companion-http.js";
-import { buildPhoneOrchestrator, orchestratorDictationWords } from "../src/core/companion-orchestrator.js";
+import { buildPhoneOrchestrator, orchestratorDictationWords, phoneWatch } from "../src/core/companion-orchestrator.js";
 import { mayTryLocal } from "../src/shared/orchestrator-reflex.js";
 import { describeError } from "../src/core/log.js";
 import { canOrchestrate, type PlanSettingsContext } from "../src/core/orchestrator.js";
@@ -436,6 +436,16 @@ export function orchestratorFor(wire: Pick<CompanionWire, "service" | "canHear" 
     dismiss: async (id) => {
       if (!(await service.orchestrator.crew.respond(id, "dismiss"))) throw new Error("That question isn't open any more.");
     },
+    watch: (words) => {
+      const watch = service.orchestrator.watch.view();
+      return watch && phoneWatch(watch, words);
+    },
+    stopWatch: (id) => {
+      const { watch } = service.orchestrator;
+      // The page may show one that is over: another may have begun on the computer since.
+      if (watch.current()?.id !== id) throw new Error("I'm not keeping watch right now.");
+      watch.stop();
+    },
     settings: (patch) => {
       const current = service.getSettings().orchestrator;
       if (patch.mode === "never" && current.mode !== "never" && wire.isStepUpActive?.()) {
@@ -476,6 +486,12 @@ function questionsOf(service: TeamService): NonNullable<DeskPayload["questions"]
   });
 }
 
+/** What Viby on watch leaves to the person. Not a CLI's prompt or a question to Viby: the page tells of those by themselves, watch or not. */
+function needsOf(service: TeamService): NonNullable<DeskPayload["needs"]> {
+  const log = service.orchestrator.watch.current()?.log ?? [];
+  return log.filter(({ ask, key }) => key && ask !== "prompt" && !key.startsWith("question:")).map(({ at, name = "" }) => ({ at, name }));
+}
+
 function deskOf(service: TeamService): DeskPayload {
   const now = service.now().getTime();
   const recent = service.listRuns({
@@ -490,6 +506,7 @@ function deskOf(service: TeamService): DeskPayload {
     live: service.liveForView(),
     recent: recent.map(toDeskRun),
     questions: questionsOf(service),
+    needs: needsOf(service),
     nudges: service.getSettings().companion.nudges,
     now,
   });

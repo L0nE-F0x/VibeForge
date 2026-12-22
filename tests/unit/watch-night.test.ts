@@ -114,7 +114,7 @@ describe("a night on watch", () => {
       [
         `My watch is over. I looked after Claude Code (claude), Codex, Antigravity CLI, Claude Code (claude-2) in ${w.workspace.name} from ${at(began)} to ${at(until)}.`,
         "What it was for: The search page is done and its tests pass.",
-        "Waits for you:",
+        "Waiting for you:",
         ["- Codex: Codex hangs in its test run. Stop it, or let it go on?", "- Codex hasn't been opened again since VibeForge restarted."].join("\n"),
         "What I did:",
         [

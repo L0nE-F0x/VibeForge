@@ -42,7 +42,7 @@ export function watchLine(line: Told, words: WatchWords, now: number): string {
   const { what, ask, name = "", count = 1 } = line;
   const { say, core, language } = words;
   const detail = plain(OURS.has(what) ? core(line.detail ?? "") : (line.detail ?? ""));
-  const why = line.why ? core(line.why) : "";
+  const why = plain(core(line.why ?? ""));
   const vars = {
     name: name || say("watch.someone"),
     detail,
