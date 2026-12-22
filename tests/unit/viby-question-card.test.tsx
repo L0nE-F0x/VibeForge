@@ -102,6 +102,7 @@ describe("the card of a question to Viby", () => {
 describe("the card of a question whose answer got lost", () => {
   const card = (w: World) => words(conversation(...turns(w)));
   const NEVER = "|Which colour?|Your reply · Blue.|This never went in.|";
+  const UNSURE = "|Which colour?|Your reply · Blue.|Nothing shows that this arrived.|";
   /** Answered while its CLI waits for an approval: the answer waits too. */
   async function answered() {
     const w = fakeClis();
@@ -164,13 +165,39 @@ describe("the card of a question whose answer got lost", () => {
     expect(got(back, "Blue.")).toHaveLength(1);
   });
 
-  it("says so when it was typed in and nothing shows that it arrived", async () => {
+  it.each([
+    ["it was typed in and that is all there is to see", unseen],
+    [
+      "it was left in the prompt, for the person to send",
+      ({ ctx: { host } }: World) => {
+        host.look = undefined;
+        host.screen = async () => "The tests pass.\nDo you want to run it now?";
+      },
+    ],
+  ])("says that nothing shows it arrived when %s", async (_what, happen) => {
     const w = fakeClis();
     const one = await linked(w, "claude");
     const id = await ask(w, one, "Which colour?");
-    unseen(w, one);
+    happen(w, one);
     await crew(w).respond(id, "send", "Blue.");
     await w.pass(MINUTE);
-    expect(card(w)).toContain("|Which colour?|Your reply · Blue.|Nothing shows that this arrived.|");
+    expect(card(w)).toContain(UNSURE);
+  });
+
+  it("says that nothing shows it arrived when it stood in the prompt as the person stopped that CLI's messages", async () => {
+    const w = fakeClis();
+    const { host, svc } = w.ctx;
+    const one = await linked(w, "claude");
+    const id = await ask(w, one, "Which colour?");
+    // An approval opens over the prompt before Enter is pressed there.
+    const send = host.send.bind(host);
+    host.send = async (...args) => {
+      await send(...args);
+      one.cli.show("approval");
+    };
+    await crew(w).respond(id, "send", "Blue.");
+    await w.pass(5 * SECOND);
+    svc.stopTalk(one.pty);
+    expect(card(w)).toContain(UNSURE);
   });
 });

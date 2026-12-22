@@ -455,6 +455,8 @@ export class MessageDesk {
       waiter: this.waiterFor(message),
       went: (went: Went) => {
         if (given && went.how === "unconfirmed") return this.answerLost(message, `${whose(from)} answer was typed in, but nothing shows that it arrived.`);
+        // In the prompt, for a person to send or delete.
+        if (given && went.how === "draft") return this.astray(message, "unsure");
         // One whose CLI closed meanwhile is told that instead (Answers).
         if (went.how === "sent" || !this.core.live.has(to.ptyId ?? "")) return;
         if (went.how === "draft") {
@@ -465,7 +467,7 @@ export class MessageDesk {
       dropped: (_why, how) => {
         if (how === "gone" && asks) this.notice(message, `${to.label} closed before the message went in.`);
         if (how === "person" && asks) this.notice(message, "A person took it back before it went in.");
-        if (given) this.astray(message, "unsent");
+        if (given) this.astray(message, message.state === "draft" ? "unsure" : "unsent");
       },
     };
   }
