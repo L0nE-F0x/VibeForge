@@ -521,6 +521,12 @@ export class WatchDesk {
         this.acting = null;
       });
       if (this.desk !== desk || this.closed) return;
+      if (this.hooks.held()) {
+        // The rest isn't done behind the lock. How things stand after it is news to Viby.
+        desk.afresh = true;
+        this.save();
+        return;
+      }
     }
     if (result.say) this.add({ at: this.nowMs(), what: "said", detail: result.say });
     // A prompt, a question or a reached limit that Viby did nothing about is the person's.

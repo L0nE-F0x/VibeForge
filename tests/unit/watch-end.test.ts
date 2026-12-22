@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { MessageDesk } from "../../src/core/service/messages.js";
 import { WatchHands } from "../../src/core/service/orchestrator-watch.js";
 import { watchFile } from "../../src/core/service/watch.js";
 import { watchTime } from "../../src/shared/watch-words.js";
@@ -485,5 +486,32 @@ describe("behind the lock, with what goes on by itself paused", () => {
     answer();
     await hours(w, MINUTE);
     expect(got(one, "Go on.")).toHaveLength(1);
+  });
+
+  it("locked in the middle of its steps: none after that one is done", async () => {
+    const w = night();
+    const [one, other] = [await open(w, "claude"), await open(w, "codex")];
+    let locked = false;
+    w.ctx.host.remotePaused = () => locked;
+    const wakes = planner(w, () => ({ steps: [{ kind: "tell", target: one.pty, prompt: "Go on." }, { kind: "tell", target: other.pty, prompt: "You too." }] }));
+    const { messages } = w.ctx.svc as unknown as { messages: MessageDesk };
+    const tell = messages.tellAsViby.bind(messages);
+    messages.tellAsViby = (...args) => {
+      locked = true;
+      return tell(...args);
+    };
+    watch(w, [one, other]);
+    await done(w, other);
+    await done(w, one);
+    await hours(w, 10 * MINUTE);
+    expect(got(one, "Go on.")).toHaveLength(1);
+    expect(got(other, "You too.")).toEqual([]);
+    // Unlocked, Viby hears again of the one it hasn't come to.
+    messages.tellAsViby = tell;
+    locked = false;
+    await hours(w, 5 * MINUTE);
+    expect(wakes).toHaveLength(2);
+    expect(wakes[1].told.whatWokeYou).toEqual([expect.objectContaining({ what: expect.stringContaining("finished its turn"), cli: expect.stringMatching(/^Codex · /) })]);
+    expect(got(other, "You too.")).toHaveLength(1);
   });
 });
