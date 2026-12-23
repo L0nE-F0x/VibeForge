@@ -1,6 +1,6 @@
 # To do
 
-What's next. What shipped is in `CHANGELOG.md` (4.6.0, 2026-12-23, is the latest release), and what has been verified, and how, is in `status.md`.
+What's next. What shipped is in `CHANGELOG.md` (4.6.1, 2026-12-23, is the latest release), and what has been verified, and how, is in `status.md`.
 
 ## Next: Viby and several CLIs at once
 
@@ -8,6 +8,10 @@ The plan is in [viby-orchestration.md](viby-orchestration.md). Parts 1 and 2 shi
 
 - [ ] The answer at the end of a turn from a CLI in a shell that has moved to another folder meanwhile: its log is looked for in the new folder, so whoever asked isn't given it.
 - [ ] Messages during a turn for Copilot CLI, OpenCode, Kimi Code and Grok Build, once tried.
+
+## Shipped in 4.6.1
+
+- [x] Stopped proactive voice false alarms on CLIs running background commands or mentioning prose words like "confirm"/"permission" above an open input box, and replaced the oversized bottom-colliding call card with a compact, discrete top-right HUD.
 
 ## Shipped in 4.6.0
 

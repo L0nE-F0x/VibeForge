@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+## [4.6.1] - 2026-12-23
+
 ### Fixed
 
 - **Proactive voice calls no longer false-alarm on CLIs working in the background or mentioning words like "confirm" or "permission" in scrollback.** Quiet terminal checks now consult VibeForge's live CLI state (`Doings`, open input box detection, and background task counts) and require a real interactive prompt on screen before raising a decision or approval call.
@@ -2287,7 +2289,8 @@ curl -fsSL https://vibe-forge.net/install | bash
 
 The installer now installs the newest release rather than the latest commit.
 
-[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v4.6.0...HEAD
+[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v4.6.1...HEAD
+[4.6.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.6.1
 [4.6.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.6.0
 [4.5.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.5.1
 [4.5.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.5.0
