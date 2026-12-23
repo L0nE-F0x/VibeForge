@@ -240,6 +240,40 @@ import type { Cue } from "./chimes.js";
 import type { ReactionRecord, VibyReaction } from "./reactions.js";
 import type { VibyReminder } from "./reminders.js";
 import type { WatchRequest } from "./watch.js";
+import type {
+  LiveRequestBinding,
+  MissedProactiveCall,
+  MissedProactiveReason,
+  ProactiveCallPhase,
+  ProactiveCallState,
+  ProactiveEventKind,
+  ProactiveTriggerEvent,
+  ProactiveVoiceMode,
+  ProactiveVoiceSettings,
+  QuietHours,
+  VibyWatch,
+  WatchCondition,
+  WatchInput,
+  WatchScope,
+  WatchView as ProactiveVoiceView,
+} from "./proactive-voice.js";
+export type {
+  LiveRequestBinding,
+  MissedProactiveCall,
+  MissedProactiveReason,
+  ProactiveCallPhase,
+  ProactiveCallState,
+  ProactiveEventKind,
+  ProactiveTriggerEvent,
+  ProactiveVoiceMode,
+  ProactiveVoiceSettings,
+  ProactiveVoiceView,
+  QuietHours,
+  VibyWatch,
+  WatchCondition,
+  WatchInput,
+  WatchScope,
+};
 import type { RambleDistillInput, RambleEngineOption, RambleItem, RambleItemPatch, RambleMeta, RambleTargetKind } from "./rambles.js";
 export type { RambleDistillInput, RambleEngineOption, RambleItem, RambleItemPatch, RambleMeta, RambleTargetKind };
 import type { WorkspaceFile, WorkspacePatch } from "../core/workspaces.js";
@@ -924,6 +958,21 @@ export interface DeskMethods {
   "watch.start": (request: WatchRequest) => void;
   "watch.change": (patch: Partial<WatchRequest>) => void;
   "watch.stop": () => void;
+  /** Proactive voice calling rules, snooze, missed calls, and live announcement controls. */
+  "proactive.view": () => ProactiveVoiceView;
+  "proactive.interpret": (text: string) => { events: ProactiveEventKind[]; conditions: WatchCondition[]; includeSwarms: boolean };
+  "proactive.saveRule": (input: WatchInput) => VibyWatch;
+  "proactive.deleteRule": (id: string) => Deleted;
+  "proactive.setRuleActive": (id: string, active: boolean) => VibyWatch;
+  "proactive.snooze": (minutes?: number, ruleId?: string) => ProactiveVoiceView;
+  "proactive.clearSnooze": (ruleId?: string) => ProactiveVoiceView;
+  "proactive.clearMissed": (id?: string) => ProactiveVoiceView;
+  "proactive.get": () => ProactiveCallState;
+  "proactive.accept": (callId?: string) => ProactiveCallState;
+  "proactive.decline": (callId?: string) => ProactiveCallState;
+  "proactive.callSnooze": (minutes?: number, callId?: string) => ProactiveCallState;
+  "proactive.end": (callId?: string) => ProactiveCallState;
+  "proactive.test": () => ProactiveCallState;
   /** Go: carry out a waiting plan. */
   "orchestrator.crew": (id: string, action: "draft" | "send" | "dismiss" | "auto" | "pause", text?: string) => boolean;
   "orchestrator.run": (turnId: string) => void;
@@ -1128,6 +1177,8 @@ export interface DeskEvents {
   voice: VoiceState;
   /** A call with Viby began, moved on or ended; many times a second while it listens, for the meter. */
   call: CallState;
+  /** Proactive voice call initiated by Watch: announcing, awaiting explicit accept, listening, or ended. */
+  "proactive-call": ProactiveCallState;
   /** `vibeforge --voice …` from a keybinding. */
   "voice-command": { action: VoiceAction };
   /** Main-process App Lock state push (always forwarded even while locked). */

@@ -59,7 +59,11 @@ export class TeamService extends ServiceCore {
   private readonly runs = new RunDesk(this, this.chats, this.tasks);
   private readonly shellRuns = new ShellRecorder(this);
   private readonly sessions = new SessionTracker(this);
-  private readonly swarmWatch = new SwarmWatch(this, (runId) => this.sessions.sessionId(runId));
+  private readonly swarmWatch = new SwarmWatch(
+    this,
+    (runId) => this.sessions.sessionId(runId),
+    (swarms) => this.orchestrator.proactive.onSwarmChanged(swarms),
+  );
   private readonly messages: MessageDesk = new MessageDesk(this, this.tasks, {
     stopped: (pty) => this.orchestrator.crew.stop(pty),
     typed: (pty) => this.orchestrator.crew.personTyped(pty),
@@ -76,7 +80,9 @@ export class TeamService extends ServiceCore {
     },
   });
   private readonly agyQuota = new AgyQuotaWatch(this);
-  private readonly routines = new RoutineDesk(this, this.turns, this.tasks, this.messages);
+  private readonly routines = new RoutineDesk(this, this.turns, this.tasks, this.messages, (input) =>
+    this.orchestrator.proactive.onRoutineQuestion(input),
+  );
   readonly orchestrator = new OrchestratorDesk(this, this.workspaces, this.messages, this.tasks, this.routines, this.runs, this.library, this.chats);
   readonly rambles = new RambleDesk(this, this.orchestrator);
 
@@ -182,6 +188,9 @@ export class TeamService extends ServiceCore {
     if (!next.agentTalk.on || next.security.controlSocketPolicy !== "full") crew.reset();
     else if (allowed(next) !== allowed(before)) crew.endAuto();
     if (patch.local || patch.orchestrator) this.followLocalMode(before, next);
+    if (patch.orchestrator?.proactiveVoice !== undefined || before.orchestrator.proactiveVoice?.mode !== next.orchestrator.proactiveVoice?.mode) {
+      this.orchestrator.proactive.onSettingsChanged(before.orchestrator.proactiveVoice, next.orchestrator.proactiveVoice);
+    }
     return next;
   }
 
@@ -783,7 +792,22 @@ export class TeamService extends ServiceCore {
   }
 
   handTask(input: { fromPty: string | null; agent: string; text: string; title?: string; start?: boolean; wait?: boolean; timeoutMs?: number; gone?: AbortSignal }): Promise<TaskResult> {
-    return this.messages.handTask(input);
+    return this.messages.handTask(input).then((result) => {
+      if (input.fromPty && result.ok) {
+        const talk = this.messages.talkFor(input.fromPty);
+        const session = this.live.get(input.fromPty);
+        if (talk && (talk.held || talk.toStart.length)) {
+          this.orchestrator.proactive.onTalkChanged({
+            ptyId: input.fromPty,
+            workspaceId: session?.workspaceId ?? null,
+            agentId: session?.agentId ?? null,
+            held: talk.held,
+            toStart: talk.toStart,
+          });
+        }
+      }
+      return result;
+    });
   }
 
   /** Start on a terminal's title bar: the tasks it handed out that wait for a person. */
@@ -879,8 +903,24 @@ export class TeamService extends ServiceCore {
   }
 
   /** Delivers waiting messages and reads answers now (also every second while any are in flight). */
-  pumpMessages(): Promise<void> {
-    return this.messages.pump();
+  async pumpMessages(): Promise<void> {
+    await this.messages.pump();
+    const sessions = this.listLive();
+    if (!sessions.length) return;
+    const states = this.messages.forWindow(sessions.map((session) => session.ptyId));
+    for (const session of sessions) {
+      const talk = states.get(session.ptyId)?.talk;
+      if (!talk) continue;
+      if (talk.held || talk.toStart.length) {
+        this.orchestrator.proactive.onTalkChanged({
+          ptyId: session.ptyId,
+          workspaceId: session.workspaceId,
+          agentId: session.agentId,
+          held: talk.held,
+          toStart: talk.toStart,
+        });
+      }
+    }
   }
 
   /** The coding CLIs in a folder right now, for "also in this folder". */

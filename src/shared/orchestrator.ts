@@ -32,6 +32,7 @@ import type { VibyReaction } from "./reactions.js";
 import { wantsAnswer, type MessageKind } from "./messages.js";
 import type { Doing } from "./waits.js";
 import type { WatchView } from "./watch.js";
+import type { LiveRequestBinding, MissedProactiveCall, WatchRule } from "./proactive-voice.js";
 import { parseLeads, parseReminderTime, type VibyReminder } from "./reminders.js";
 import { webStepIssue } from "./web.js";
 
@@ -383,6 +384,10 @@ export interface OrchestratorTurn {
   reminderId?: string;
   /** The report of a watch (its id), in `text`. */
   watchId?: string;
+  /** A proactive voice call initiated by Watch / Proactive Voice (its call id), with spoken summary in `text`. */
+  proactiveId?: string;
+  /** Live approval target bound to a proactive call turn so approvals never leak to stale or wrong requests. */
+  proactiveBinding?: LiveRequestBinding;
   /** What the person thought of this answer. */
   reaction?: VibyReaction;
   /** Inline inspections or lookups Viby carried out while forming this answer. */
@@ -414,8 +419,8 @@ export interface OrchestratorTurn {
 }
 
 /** Whether a turn is VibeForge speaking up by itself, rather than part of the back and forth with the planner. */
-export function isAside(turn: Pick<OrchestratorTurn, "note" | "reminderId" | "watchId">): boolean {
-  return Boolean(turn.note || turn.reminderId || turn.watchId);
+export function isAside(turn: Pick<OrchestratorTurn, "note" | "reminderId" | "watchId" | "proactiveId">): boolean {
+  return Boolean(turn.note || turn.reminderId || turn.watchId || turn.proactiveId);
 }
 
 export interface OrchestratorView {
@@ -445,6 +450,8 @@ export interface OrchestratorView {
   reminders?: VibyReminder[];
   /** The watch that is on. */
   watch?: WatchView;
+  /** Missed or suppressed proactive voice calls waiting for review. */
+  proactiveMissed?: MissedProactiveCall[];
   /** Number of distilled RambleVibes prompts waiting in Viby's inbox. */
   rambleCount?: number;
   /** Set when Local Viby is active and the server's reported context window is smaller than the rules need. */
@@ -632,6 +639,16 @@ export interface PlanContext {
   circles?: string[][];
   /** The watch Viby keeps: over which of them (by id), until when (ms), and how many things wait for the person. */
   watch?: Pick<WatchView, "goal" | "until" | "allowed"> & { over: string[]; needs: number };
+  /** Saved proactive voice Watch rules (conditions & scopes). */
+  proactiveRules?: Array<Pick<WatchRule, "id" | "name" | "active" | "naturalText" | "conditions">>;
+  /** Currently active proactive voice call (when spoken follow-up is bound to a live request). */
+  activeProactive?: {
+    callId: string;
+    workspace: string;
+    workspaceId: string | null;
+    summary: string;
+    binding?: LiveRequestBinding;
+  };
   /** Copies waiting for review (Apply or Discard). */
   copies?: Array<{ id: string; name: string; branch: string; workspace: string }>;
   /** Saved VibeForge agents (teammates with their own brief, memory, skills and engine). */

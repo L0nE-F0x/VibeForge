@@ -99,6 +99,14 @@ export class RoutineDesk {
     private readonly turns: FolderTurns,
     private readonly tasks: TaskDesk,
     private readonly messages: MessageDesk,
+    private readonly onQuestion?: (input: {
+      ptyId: string;
+      runId: string;
+      workspaceId?: string | null;
+      agentId?: string | null;
+      name: string;
+      prompt?: string;
+    }) => void,
   ) {}
 
   close(): void {
@@ -935,7 +943,17 @@ export class RoutineDesk {
     if (!entry.questionNotified) {
       entry.questionNotified = true;
       const routine = this.core.store.getRoutine(entry.routineId);
-      if (routine && run) this.tell(routine, "waiting on a question", run);
+      if (routine && run) {
+        this.tell(routine, "waiting on a question", run);
+        this.onQuestion?.({
+          ptyId: entry.ptyId,
+          runId,
+          workspaceId: session?.workspaceId ?? null,
+          agentId: routine.agentId ?? null,
+          name: routine.name,
+          prompt: routine.prompt,
+        });
+      }
     }
     this.core.emit("live", "runs", "routines");
   }

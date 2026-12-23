@@ -58,6 +58,7 @@ import { ReminderButton } from "./orchestrator/Reminders.js";
 import { isCodingCli, LeaveBar } from "./orchestrator/shared.js";
 import { TranscriptContextMenu, useTranscriptCopy } from "./orchestrator/TranscriptCopy.js";
 import { WatchButton, WatchStrip } from "./orchestrator/Watch.js";
+import { ProactiveButton } from "./orchestrator/ProactiveControl.js";
 import { useShownBranch, useShownText } from "../privacy.js";
 import { ATTACH_VIBY_IMAGE_EVENT, hasQueuedVibyAttachments, VibyComposer } from "./orchestrator/VibyComposer.js";
 
@@ -272,6 +273,7 @@ export function OrchestratorView() {
         <span className="grow" />
         <RunningPill />
         <WatchButton />
+        <ProactiveButton />
         <ReminderButton />
         <RemoteButton />
         {copies.length > 0 && (
@@ -493,6 +495,7 @@ export function OrchestratorBar({ onClose }: { onClose: () => void }) {
             <span className="grow" />
             <RunningPill />
             <WatchButton />
+            <ProactiveButton />
             <ReminderButton />
             <RemoteButton />
             {copies.length > 0 && (

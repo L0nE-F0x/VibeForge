@@ -1,6 +1,6 @@
-import { ChevronDown, Eye, Pencil, Square } from "lucide-react";
-import { type ReactNode, useContext, useId, useRef, useState } from "react";
-import type { LiveSession, OrchestratorTurn, OrchestratorView } from "../../../shared/api.js";
+import { ChevronDown, Eye, Pencil, Square, X } from "lucide-react";
+import { type ReactNode, useContext, useEffect, useId, useRef, useState } from "react";
+import type { LiveSession, OrchestratorTurn, OrchestratorView, WatchCondition } from "../../../shared/api.js";
 import { localStamp, spanInWords } from "../../../shared/reminders.js";
 import { fireTime, timeAgo } from "../../../shared/text.js";
 import { getsOn, worthSaying } from "../../../shared/waits.js";
@@ -279,6 +279,34 @@ export function WatchForm({ watch, onClose }: { watch?: WatchView; onClose: () =
   const [picked, setPicked] = useState<readonly string[]>(first.picked);
   const [when, setWhen] = useState(first.when);
   const [allowed, setAllowed] = useState<readonly WatchExtra[]>(watch?.allowed ?? []);
+  const [proactiveText, setProactiveText] = useState(watch?.proactiveNaturalText ?? "");
+  const [proactiveConditions, setProactiveConditions] = useState<WatchCondition[]>(watch?.proactiveConditions ?? []);
+  const [interpretingProactive, setInterpretingProactive] = useState(false);
+
+  useEffect(() => {
+    const clean = proactiveText.trim();
+    if (!clean) {
+      setProactiveConditions([]);
+      return;
+    }
+    if (watch && clean === (watch.proactiveNaturalText ?? "").trim()) return;
+    let active = true;
+    setInterpretingProactive(true);
+    const timer = setTimeout(() => {
+      void call("proactive.interpret", clean)
+        .then((parsed) => {
+          if (active) setProactiveConditions(parsed.conditions);
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          if (active) setInterpretingProactive(false);
+        });
+    }, 180);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [proactiveText, watch]);
 
   const ptyIds = clis.map((cli) => cli.ptyId).filter((ptyId) => picked.includes(ptyId));
   const samePicks = Boolean(watch) && picked === first.picked;
@@ -304,8 +332,13 @@ export function WatchForm({ watch, onClose }: { watch?: WatchView; onClose: () =
       .join(" · ");
 
   const [save, saving] = useAction(async () => {
-    if (watch) await call("watch.change", { goal, allowed, ...(sameWhen ? {} : { until }), ...(samePicks ? {} : { ptyIds }) });
-    else await call("watch.start", { goal, until, ptyIds, allowed });
+    const cleanProactive = proactiveText.trim();
+    const proactivePatch =
+      cleanProactive || watch?.proactiveNaturalText
+        ? { proactiveNaturalText: cleanProactive, proactiveConditions }
+        : {};
+    if (watch) await call("watch.change", { goal, allowed, ...proactivePatch, ...(sameWhen ? {} : { until }), ...(samePicks ? {} : { ptyIds }) });
+    else await call("watch.start", { goal, until, ptyIds, allowed, ...proactivePatch });
     forgetGoal();
     onClose();
   }, t(watch ? "watch.ui.changeFailed" : "watch.ui.startFailed"));
@@ -330,6 +363,31 @@ export function WatchForm({ watch, onClose }: { watch?: WatchView; onClose: () =
       <div className="watch-form" data-viby-off-limits>
         <Field label={t("watch.ui.goal")}>
           <TextArea value={goal} onChange={(event) => setGoal(event.target.value)} placeholder={t("watch.ui.goalPlaceholder")} maxLength={2000} rows={3} required autoFocus />
+        </Field>
+        <Field label={t("proactiveRule.naturalLabel")} hint={interpretingProactive ? t("proactiveRule.interpreting") : t("proactiveRule.interpretedLabel")}>
+          <TextArea
+            value={proactiveText}
+            onChange={(event) => setProactiveText(event.target.value)}
+            placeholder={t("proactiveRule.naturalPlaceholder")}
+            maxLength={400}
+            rows={2}
+          />
+          {proactiveConditions.length > 0 && (
+            <div className="proactive-conditions">
+              {proactiveConditions.map((cond) => (
+                <span key={cond.id} className="proactive-condition-chip">
+                  <span>{cond.label}</span>
+                  <button
+                    type="button"
+                    aria-label={t("proactiveRule.removeCondition", { label: cond.label })}
+                    onClick={() => setProactiveConditions((prev) => prev.filter((item) => item.id !== cond.id))}
+                  >
+                    <X size={10} />
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
         </Field>
         <fieldset>
           <legend className="field-label">{t("watch.ui.which")}</legend>

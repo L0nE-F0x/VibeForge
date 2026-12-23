@@ -133,6 +133,8 @@ function defaultExec(file: string, args: readonly string[], timeoutMs: number): 
 export interface SessionWatchOptions {
   /** The screen was locked, as far as the session can tell. */
   onLocked: () => void;
+  /** Fired whenever the known lock state transitions (true = locked, false = unlocked). */
+  onLockState?: (locked: boolean) => void;
   log?: { info(line: string): void };
   env?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
@@ -166,6 +168,7 @@ export class SessionWatch {
   private hyprland: NodeJS.Timeout | null = null;
   private hyprlandBusy = false;
   private hyprlandLocked = false;
+  private sessionLocked = false;
   private idleSinceMs: number | null = null;
   private told = false;
 
@@ -180,6 +183,11 @@ export class SessionWatch {
 
   get active(): boolean {
     return this.running;
+  }
+
+  /** True while the desktop session or compositor reports a screen lock. */
+  get screenLocked(): boolean {
+    return this.sessionLocked || this.hyprlandLocked;
   }
 
   /** How long logind has called the session idle, in seconds; 0 when it doesn't say so. */
@@ -201,6 +209,7 @@ export class SessionWatch {
     this.running = false;
     this.idleSinceMs = null;
     this.hyprlandLocked = false;
+    this.sessionLocked = false;
     if (this.restart) clearTimeout(this.restart);
     this.restart = null;
     if (this.hyprland) clearInterval(this.hyprland);
@@ -216,8 +225,18 @@ export class SessionWatch {
 
   /** One signal from the session, already parsed. */
   handle(signal: SessionSignal): void {
-    if (signal.kind === "lock" || (signal.kind === "locked-hint" && signal.locked)) this.opts.onLocked();
-    else if (signal.kind === "idle") this.idleSinceMs = signal.idle ? (signal.sinceMs ?? this.now()) : null;
+    if (signal.kind === "lock" || (signal.kind === "locked-hint" && signal.locked)) {
+      const changed = !this.screenLocked;
+      this.sessionLocked = true;
+      if (changed) this.opts.onLockState?.(true);
+      this.opts.onLocked();
+    } else if (signal.kind === "unlock" || (signal.kind === "locked-hint" && !signal.locked)) {
+      const wasLocked = this.screenLocked;
+      this.sessionLocked = false;
+      if (wasLocked && !this.screenLocked) this.opts.onLockState?.(false);
+    } else if (signal.kind === "idle") {
+      this.idleSinceMs = signal.idle ? (signal.sinceMs ?? this.now()) : null;
+    }
   }
 
   /** Ask Hyprland once: a session that has just become locked counts as a lock. */
@@ -229,8 +248,14 @@ export class SessionWatch {
       const run = await this.exec(hyprctl, ["-j", "monitors"], 2_000);
       const locked = run.code === 0 ? hyprlandSessionLocked(run.stdout) : null;
       if (locked === null || !this.running) return;
-      if (locked && !this.hyprlandLocked) this.opts.onLocked();
+      const wasLocked = this.screenLocked;
       this.hyprlandLocked = locked;
+      if (locked && !wasLocked) {
+        this.opts.onLockState?.(true);
+        this.opts.onLocked();
+      } else if (!locked && wasLocked && !this.screenLocked) {
+        this.opts.onLockState?.(false);
+      }
     } finally {
       this.hyprlandBusy = false;
     }

@@ -3,7 +3,7 @@ import { launchKind } from "../../shared/launch-options.js";
 import { saysNo, promptText, promptWords } from "../../shared/prompt-menu.js";
 import { scrubSecrets } from "../../shared/secret-scrub.js";
 import { cutText } from "../../shared/text.js";
-import { WATCH_MOST, WATCH_PER_HOUR, type Watch, type WatchEntry, type WatchReport, type Watched } from "../../shared/watch.js";
+import { WATCH_MOST, WATCH_PER_HOUR, type Watch, type WatchEnd, type WatchEntry, type WatchReport, type Watched } from "../../shared/watch.js";
 import { branchFromPrompt, stepIssue, type OrchestratorStep, type PlanContext } from "../orchestrator.js";
 import { cwdAllowed } from "../places.js";
 import { PLAN_NAMES } from "../plans.js";
@@ -47,6 +47,10 @@ interface Parts {
   start: (step: OrchestratorStep, signal: AbortSignal) => Promise<void>;
   /** Nothing shows that what Viby wrote to this CLI arrived. */
   lost: (ptyId: string, detail: string) => void;
+  /** Forward Watch needs to ProactiveVoiceDesk when proactive voice is active. */
+  onWatchNeeds?: (entry: WatchEntry, watch: Watch) => void;
+  /** Cancel pending proactive calls tied to this Watch when it stops or ends. */
+  onWatchStopping?: (watchId: string, how: WatchEnd) => void;
   ended: (watch: Watch, report: WatchReport) => void;
 }
 
@@ -434,7 +438,7 @@ export class WatchHands implements WatchHooks {
     }
   }
 
-  wants(entry: WatchEntry): void {
+  wants(entry: WatchEntry, watch: Watch): void {
     const { core, crew } = this.parts;
     const question = /^question:(.+)$/.exec(entry.key ?? "")?.[1];
     // Its card has what Viby would answer, or what there is to decide.
@@ -443,6 +447,11 @@ export class WatchHands implements WatchHooks {
     if (core.workspaceById(run?.workspaceId)?.muted) return;
     // A prompt on a CLI's screen, and a message that waits for the person, are said by the window for every CLI, watched or not (ui/watch.tsx).
     if (entry.ask !== "prompt" && entry.ask !== "limit" && entry.ask !== "introduce") this.host.watchNeeds?.(entry);
+    this.parts.onWatchNeeds?.(entry, watch);
+  }
+
+  stopping(watchId: string, how: WatchEnd): void {
+    this.parts.onWatchStopping?.(watchId, how);
   }
 
   ended(watch: Watch, report: WatchReport): void {

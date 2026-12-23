@@ -137,6 +137,8 @@ export class Call {
   private cachedVoiceFile: string | null | undefined = undefined;
   /** Deferred echo-cancel ear upgrade if talkOver switched to "auto" mid-turn. */
   private pendingEchoUpgrade = false;
+  private autoListenTimer: NodeJS.Timeout | null = null;
+  private autoListenTimeoutCb: (() => void) | null = null;
   private lastSttMs: number | null = null;
   private lastSttVia: string | null = null;
 
@@ -251,6 +253,7 @@ export class Call {
     return {
       heard: (pcm: Buffer) => {
         if (epoch !== this.epoch || this.muted) return;
+        this.clearAutoListenTimer();
         if (this.busy) {
           const thread = this.opts.service()?.orchestratorCallState?.().activeThreadId;
           if (this.thinkingOpen && !this.earDeaf && !this.interrupted && this.phase === "thinking") {
@@ -332,7 +335,25 @@ export class Call {
     }
   }
 
-  start(): CallState {
+  private clearAutoListenTimer(): void {
+    if (this.autoListenTimer) {
+      clearTimeout(this.autoListenTimer);
+      this.autoListenTimer = null;
+    }
+    this.autoListenTimeoutCb = null;
+  }
+
+  /** Queue a concise proactive announcement inside an active manual call without cutting in. */
+  announceProactive(text: string): boolean {
+    if (!this.ear) return false;
+    const clean = text.replace(/\s+/g, " ").trim();
+    if (!clean) return false;
+    this.pending.push(clean);
+    void this.speakUp();
+    return true;
+  }
+
+  start(opts?: { autoListenTimeoutMs?: number; onAutoListenTimeout?: () => void }): CallState {
     if (this.ear) return this.get();
     const service = this.opts.service();
     if (!service) throw new Error("VibeForge is still starting.");
@@ -399,6 +420,18 @@ export class Call {
     if (this.ear.ready !== false && !announced) {
       announced = true;
       this.changed();
+    }
+    this.clearAutoListenTimer();
+    if (opts?.autoListenTimeoutMs && opts.autoListenTimeoutMs > 0) {
+      this.autoListenTimeoutCb = opts.onAutoListenTimeout ?? null;
+      this.autoListenTimer = setTimeout(() => {
+        const cb = this.autoListenTimeoutCb;
+        this.clearAutoListenTimer();
+        if (this.epoch !== epoch || !this.ear) return;
+        this.stop();
+        cb?.();
+      }, opts.autoListenTimeoutMs);
+      this.autoListenTimer.unref?.();
     }
     return this.get();
   }
@@ -513,6 +546,7 @@ export class Call {
 
   private end(error: string | null): void {
     this.epoch += 1;
+    this.clearAutoListenTimer();
     this.clearInput();
     this.busy = false;
     this.busyAt = 0;

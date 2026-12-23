@@ -84,6 +84,9 @@ export function stepUpActionsForPatch(patch: SettingsPatch, current: Settings): 
   if (patch.orchestrator?.fullControl === true && !current.orchestrator.fullControl) {
     required.add("viby-full-control");
   }
+  if (patch.orchestrator?.proactiveVoice?.autoListen === true && !current.orchestrator.proactiveVoice?.autoListen) {
+    required.add("loosen-security");
+  }
   if (patch.companion && patch.companion.enabled === true && !current.companion.enabled) {
     required.add("enable-companion");
   }

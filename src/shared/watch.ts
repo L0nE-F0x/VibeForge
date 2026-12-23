@@ -1,6 +1,7 @@
 import { cleanModel } from "./launch-options.js";
 import { actsIn, asksLeave, asksToGoOn, beyondLeave, givesLeave, isConsent, LIVE, needsPerson } from "./leave.js";
 import type { OrchestratorStep } from "./orchestrator.js";
+import type { WatchCondition } from "./proactive-voice.js";
 
 // Viby on watch: the person names some CLIs, what they should get done and until when, and Viby
 // looks after them meanwhile. What a watch is, when it may wake Viby, what Viby may do on one by
@@ -179,6 +180,10 @@ export interface Watch {
   wakes: number[];
   /** How often it has woken Viby in all. */
   woken: number;
+  /** Optional natural-language proactive call conditions attached to this watch. */
+  proactiveNaturalText?: string;
+  /** Interpreted, editable proactive call conditions attached to this watch. */
+  proactiveConditions?: WatchCondition[];
   ended?: { how: WatchEnd; at: number };
 }
 
@@ -190,21 +195,33 @@ export interface WatchRequest {
   /** The terminals of the CLIs. */
   ptyIds: readonly string[];
   allowed?: readonly WatchExtra[];
+  /** Optional natural-language proactive call conditions ("only call me if..."). */
+  proactiveNaturalText?: string;
+  /** Optional explicit editable proactive call conditions. */
+  proactiveConditions?: readonly WatchCondition[];
 }
 
 /** The same from the window, whatever it holds: only what is there and makes sense. */
 export function readWatchRequest(raw: unknown): Partial<WatchRequest> {
   const from = (raw && typeof raw === "object" ? raw : {}) as Partial<Record<keyof WatchRequest, unknown>>;
+  const rawConditions = Array.isArray(from.proactiveConditions)
+    ? from.proactiveConditions.filter(
+        (item): item is WatchCondition =>
+          Boolean(item && typeof item === "object" && typeof (item as WatchCondition).id === "string" && typeof (item as WatchCondition).kind === "string" && typeof (item as WatchCondition).label === "string" && Array.isArray((item as WatchCondition).keywords)),
+      )
+    : undefined;
   return {
     ...(isText(from.goal) ? { goal: from.goal } : {}),
     ...(isTime(from.until) || from.until === null ? { until: from.until } : {}),
     ...(Array.isArray(from.ptyIds) ? { ptyIds: from.ptyIds.filter(isText) } : {}),
     ...(Array.isArray(from.allowed) ? { allowed: parseExtras(from.allowed.filter(isText)) } : {}),
+    ...(isText(from.proactiveNaturalText) ? { proactiveNaturalText: from.proactiveNaturalText } : {}),
+    ...(rawConditions ? { proactiveConditions: rawConditions } : {}),
   };
 }
 
 /** The watch that is on, as the window and the phone are shown it. */
-export interface WatchView extends Pick<Watch, "id" | "goal" | "from" | "until" | "watched" | "allowed" | "engineId" | "woken"> {
+export interface WatchView extends Pick<Watch, "id" | "goal" | "from" | "until" | "watched" | "allowed" | "engineId" | "woken" | "proactiveNaturalText" | "proactiveConditions"> {
   /** What waits for the person, oldest first. */
   needs: WatchLine[];
   /** The end of its log, oldest first. */

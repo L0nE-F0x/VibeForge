@@ -818,6 +818,17 @@ export function classifyStepRisk(step: OrchestratorStep, context: PlanContext | 
       if (action.commands === true && context?.settings?.viby.commands === false) {
         return { risk: "high", category: "broad-settings", reason: "Turns on Viby's headless machine commands" };
       }
+      if (action.proactiveVoice) {
+        const pv = action.proactiveVoice;
+        const currentPv = context?.settings?.viby.proactiveVoice;
+        const order = { off: 0, important: 1, custom: 2 } as const;
+        if (pv.mode !== undefined && order[pv.mode] > order[currentPv?.mode ?? "off"]) {
+          return { risk: "high", category: "broad-settings", reason: "Turns on or widens proactive voice calling" };
+        }
+        if (pv.quietHours?.enabled === false) {
+          return { risk: "high", category: "broad-settings", reason: "Turns off proactive voice quiet hours" };
+        }
+      }
       // Another planner (or another vendor's model) gets the conversation and everything Viby is told with it.
       const viby = context?.settings?.viby;
       const otherPlanner = action.engine !== undefined && (action.engine === "" ? viby?.pickedEngine !== "" : action.engine !== viby?.planner);

@@ -26,6 +26,7 @@ import { type OpeningLine, type OpeningOutcome, typeOpening, TYPED_START } from 
 import { LOCAL_ENGINE_ID, cleanLocalModel, localEngineSpec, normalizeLocalUrl, type ConcreteLocalHarness, type LocalServerProbe } from "../local.js";
 import { isLoopbackLocalUrl, normalizeLocalServer, normalizeVibyRoute, vibyLocalModel } from "../../shared/local.js";
 import { normalizeSecuritySettings, PAIRING_CODE_MS } from "../../shared/security.js";
+import { normalizeProactiveVoiceSettings } from "../../shared/proactive-voice.js";
 import type { SettingsPatch } from "../../shared/api.js";
 import { isDirectory, readJson, readText, writeFileAtomic } from "../fsx.js";
 import { scrubRunDir, scrubSecrets } from "../secret-scrub.js";
@@ -394,6 +395,10 @@ export class ServiceCore {
         ...rest.orchestrator,
         web: rest.orchestrator.web === undefined ? current.orchestrator.web : rest.orchestrator.web,
         watch: rest.orchestrator.watch === undefined ? current.orchestrator.watch : rest.orchestrator.watch,
+        proactiveVoice:
+          rest.orchestrator.proactiveVoice === undefined
+            ? current.orchestrator.proactiveVoice
+            : normalizeProactiveVoiceSettings(rest.orchestrator.proactiveVoice),
         commands: rest.orchestrator.commands === undefined ? (current.orchestrator.commands ?? true) : Boolean(rest.orchestrator.commands),
         fullControl: rest.orchestrator.fullControl === undefined ? Boolean(current.orchestrator.fullControl) : Boolean(rest.orchestrator.fullControl),
       };
@@ -423,10 +428,20 @@ export class ServiceCore {
     const postureTouched = Boolean(
       securityPatch || companionPatch || localPatch || rest.orchestrator || rest.computerUse || rest.sync || rest.agentTalk,
     );
+    const proactiveTouched = rest.orchestrator?.proactiveVoice !== undefined;
     if (localPatch) {
-      this.emit("settings", "security", "engines", "orchestrator", "agents", "routines", "tasks");
+      this.emit(
+        "settings",
+        "security",
+        "engines",
+        "orchestrator",
+        "agents",
+        "routines",
+        "tasks",
+        ...(proactiveTouched ? (["proactive"] as const) : []),
+      );
     } else if (postureTouched) {
-      this.emit("settings", "security");
+      this.emit("settings", "security", ...(proactiveTouched ? (["proactive"] as const) : []));
     } else {
       this.emit("settings");
     }

@@ -1,6 +1,6 @@
 # To do
 
-What's next. What shipped is in `CHANGELOG.md` (4.5.1, 2026-12-23, is the latest release), and what has been verified, and how, is in `status.md`.
+What's next. What shipped is in `CHANGELOG.md` (4.6.0, 2026-12-23, is the latest release), and what has been verified, and how, is in `status.md`.
 
 ## Next: Viby and several CLIs at once
 
@@ -8,6 +8,10 @@ The plan is in [viby-orchestration.md](viby-orchestration.md). Parts 1 and 2 shi
 
 - [ ] The answer at the end of a turn from a CLI in a shell that has moved to another folder meanwhile: its log is looked for in the new folder, so whoever asked isn't given it.
 - [ ] Messages during a turn for Copilot CLI, OpenCode, Kimi Code and Grok Build, once tried.
+
+## Shipped in 4.6.0
+
+- [x] Proactive voice calling integrated with Watch: three modes (**Off** default, **Important**, **Custom**), natural-language condition parsing with editable chips (reusable rules and per-Watch conditions), interruption gating (dedupe, grouping, quiet hours crossing midnight, cooldown, snooze, missed calls, live revalidation, verified milestones), closed-mic-by-default announcement card with **Accept & talk** / **Decline** / **Snooze** / **Open** / **End** controls, separate Step-Up-gated user-only `autoListen`, live-request approval binding, safe **Test proactive call**, notification fallback, seven-language localization, tour and website updates.
 
 ## Shipped in 4.5.1
 

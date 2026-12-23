@@ -247,6 +247,7 @@ export const useUnreadableItems = () => useQuery("unreadable-items", ["agents", 
 // Not read at all while `shown` is false: Code stays mounted when another view is on screen.
 export const useWorkspaceStatus = (shown = true) => useQuery(shown ? "workspace-status" : null, ["workspaces", "runs"], () => call("workspaces.status"));
 export const useOrchestrator = () => useQuery("orchestrator", ["orchestrator", "rambles", "settings", "engines", "workspaces"], () => call("orchestrator.get"), { what: "load.viby" });
+export const useProactiveVoice = () => useQuery("proactive", ["proactive", "orchestrator", "settings"], () => call("proactive.view"));
 export const useRambles = () => useQuery("rambles", ["rambles", "workspaces"], () => call("rambles.list"));
 export const useInbox = () => useQuery("inbox", ["runs"], () => call("runs.inbox"), { what: "load.inbox" });
 export const useSwarms = () => useQuery("swarms", ["swarm"], () => call("swarms.list"));

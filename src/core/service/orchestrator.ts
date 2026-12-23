@@ -107,6 +107,8 @@ import { type ReactionRecord, type VibyReaction, isReaction, REACTION_NOTE_LIMIT
 import { alertWords, parseLeads, parseReminderTime, type VibyReminder } from "../../shared/reminders.js";
 import { cutText, fireTime } from "../../shared/text.js";
 import { allowedBy, watchNeeds, type Watch, type WatchReport, type WatchRequest } from "../../shared/watch.js";
+import { freshDefaultProactiveVoice, type LiveRequestBinding, type ProactiveTriggerEvent } from "../../shared/proactive-voice.js";
+import { ProactiveVoiceDesk } from "./proactive-voice.js";
 import { watchReportText, watchShort, type WatchWords } from "../../shared/watch-words.js";
 import { fill } from "../companion-text.js";
 import { speakable } from "../replies.js";
@@ -268,6 +270,7 @@ const CONTEXT_INVALIDATING_TOPICS: ReadonlySet<Topic> = new Set<Topic>([
   "security",
   "voice",
   "rambles",
+  "proactive",
 ]);
 /** Steps that only read, carried out at once in a turn with their findings handed back to the planner. */
 const OBSERVE_KINDS: ReadonlySet<string> = new Set(["lookup", "inspect", "web"]);
@@ -583,6 +586,8 @@ export class OrchestratorDesk {
   /** Viby on watch over some CLIs while the person is away. */
   readonly watch: WatchDesk;
   private readonly hands: WatchHands;
+  /** Proactive voice calling rules, interruption gating, quiet hours, snooze, and missed-call state. */
+  readonly proactive: ProactiveVoiceDesk;
   private readonly chainWaiters = new Map<string, Set<(ok: boolean) => void>>();
   private readonly chainTimers = new Map<string, NodeJS.Timeout>();
   private readonly firstPromptTimers = new Map<string, NodeJS.Timeout>();
@@ -690,9 +695,21 @@ export class OrchestratorDesk {
       planner: () => this.crewPlanner(),
       think: (ask, signal, planner) => this.answerCrew(ask, signal, planner),
       needed: (question, passed) => {
-        const { engine, workspace, workspaceId } = this.questionCard(question).note!;
+        const note = this.questionCard(question).note!;
+        const { engine, workspace, workspaceId } = note;
         if (this.core.workspaceById(workspaceId)?.muted) return;
         this.core.options.host.asked?.({ engine, workspace, text: question.text, ...(passed ? { passed } : {}) });
+        if (note.ptyId) {
+          const session = this.core.live.get(note.ptyId);
+          this.proactive.onCrewQuestion({
+            ptyId: note.ptyId,
+            workspaceId,
+            agentId: session?.agentId ?? null,
+            title: `${engine} has a question`,
+            body: passed || question.text,
+            requestId: question.id,
+          });
+        }
       },
       watched: (question, ptyId) => this.watch.sees(question.id, ptyId),
     });
@@ -708,9 +725,18 @@ export class OrchestratorDesk {
       everything: () => this.context(true),
       start: (step, signal) => this.carryOutStep({ id: turnId(), at: core.now().toISOString(), from: "vibeforge", text: "", steps: [step] }, step, this.runEpoch, false, signal),
       lost: (ptyId, detail) => this.watch.lost(ptyId, detail),
+      onWatchNeeds: (entry, watch) => this.proactive.onWatchNeeds(entry, watch),
+      onWatchStopping: (watchId, how) => this.proactive.onWatchEnded(watchId, how),
       ended: (watch, report) => this.watchOver(watch, report),
     });
     this.watch = new WatchDesk(core, this.hands);
+    this.proactive = new ProactiveVoiceDesk(core, {
+      changed: () => {
+        this.cachedContext = null;
+      },
+      hasCrewQuestion: (ptyId, requestId) => this.crew.hasPendingQuestion(ptyId, requestId),
+      hasPendingTalk: (ptyId, taskId) => this.hasPendingTalk(ptyId, taskId),
+    });
     this.reminders = new ReminderDesk(core, {
       rang: (reminder) => this.reminderRang(reminder),
       changed: () => {
@@ -962,10 +988,18 @@ export class OrchestratorDesk {
   }
 
   /** A person puts Viby on watch over the CLIs in these terminals. It thinks with the same engine until it is over. */
-  startWatch({ goal, until = null, ptyIds, allowed = [] }: WatchRequest): void {
+  startWatch({ goal, until = null, ptyIds, allowed = [], proactiveNaturalText, proactiveConditions }: WatchRequest): void {
     const engineId = this.settings().watch?.engine || this.planner();
     if (!this.watchBrain(engineId)) throw new Error("Viby can't keep watch with that CLI. In Settings → Viby, pick Claude Code, a local model, or Codex without an AGENTS.md of your own.");
-    this.watch.start({ goal, until, watched: this.hands.watched(ptyIds), allowed, engineId });
+    this.watch.start({
+      goal,
+      until,
+      watched: this.hands.watched(ptyIds),
+      allowed,
+      engineId,
+      ...(proactiveNaturalText ? { proactiveNaturalText } : {}),
+      ...(proactiveConditions?.length ? { proactiveConditions } : {}),
+    });
   }
 
   changeWatch({ ptyIds, ...patch }: Partial<WatchRequest>): void {
@@ -999,6 +1033,7 @@ export class OrchestratorDesk {
 
   /** A watch is over: its report goes into the conversation, once, and is said in a call. */
   private watchOver({ id }: Watch, report: WatchReport): void {
+    this.proactive.onWatchEnded(id, report.how);
     if (this.conversation.turns.some((turn) => turn.watchId === id)) return;
     let said: { text: string; short: string } | undefined;
     try {
@@ -1119,6 +1154,7 @@ export class OrchestratorDesk {
       hasMemory: Boolean(boundedVibyMemory(this.core.options.configRoot)),
       reminders: this.reminders.list(),
       ...(watch ? { watch } : {}),
+      proactiveMissed: this.proactive.view().missed,
       ...(this.rambleSummaryProvider ? { rambleCount: this.rambleSummaryProvider().count } : {}),
       ...(localContextWarning ? { localContextWarning } : {}),
     };
@@ -1254,6 +1290,58 @@ export class OrchestratorDesk {
       });
   }
 
+  private hasPendingTalk(ptyId: string, taskId?: string): boolean {
+    const talk = this.messages.talkFor(ptyId);
+    if (!talk) return false;
+    if (taskId) return talk.toStart.some((task) => task.taskId === taskId);
+    return talk.held || talk.toStart.length > 0;
+  }
+
+  private proactiveRulesForPlan(): NonNullable<PlanContext["proactiveRules"]> {
+    return this.proactive.list().slice(0, 30).map((item) => ({
+      id: item.id,
+      name: item.name,
+      active: item.active,
+      ...(item.naturalText ? { naturalText: item.naturalText } : {}),
+      conditions: item.conditions,
+    }));
+  }
+
+  private activeProactiveForPlan(): PlanContext["activeProactive"] {
+    for (let i = this.conversation.turns.length - 1; i >= 0; i -= 1) {
+      const turn = this.conversation.turns[i];
+      if (!turn.proactiveId) continue;
+      const wsId = turn.proactiveBinding?.workspaceId ?? null;
+      const wsName = (wsId && this.core.workspaceById(wsId)?.name) || "Workspace";
+      return {
+        callId: turn.proactiveId,
+        workspace: wsName,
+        workspaceId: wsId,
+        summary: oneLine(turn.text, 200),
+        ...(turn.proactiveBinding ? { binding: turn.proactiveBinding } : {}),
+      };
+    }
+    return undefined;
+  }
+
+  /** Record a proactive Watch call announcement as an aside turn for conversational follow-up. */
+  recordProactiveCall(events: readonly ProactiveTriggerEvent[], spokenText: string): string | null {
+    if (!events.length || !spokenText.trim()) return null;
+    const id = turnId();
+    const binding: LiveRequestBinding | undefined = events[0]?.binding;
+    this.conversation.turns.push({
+      id,
+      at: this.core.now().toISOString(),
+      from: "vibeforge",
+      by: "Viby",
+      text: spokenText,
+      proactiveId: id,
+      ...(binding ? { proactiveBinding: binding } : {}),
+    });
+    this.save();
+    return id;
+  }
+
   private inventoryContext(kind: string): PlanContext {
     const ctx: PlanContext = { workspaces: [], engines: [], running: [] };
     try {
@@ -1343,9 +1431,13 @@ export class OrchestratorDesk {
     const availableThemes = this.listThemesCached();
     const projectsFolder = this.projectsFolder(all.orchestrator, workspacesRaw);
     const reminders = this.remindersForPlan(names);
+    const proactiveRules = this.proactiveRulesForPlan();
+    const activeProactive = this.activeProactiveForPlan();
     return {
       now: this.core.now().getTime(),
       ...(reminders.length ? { reminders } : {}),
+      ...(proactiveRules.length ? { proactiveRules } : {}),
+      ...(activeProactive ? { activeProactive } : {}),
       workspaces,
       engines: listedEngines.map(engineForPlan),
       ...(defaultEngine ? { defaultEngine } : {}),
@@ -1368,6 +1460,7 @@ export class OrchestratorDesk {
           effort: all.orchestrator.effort ?? "",
           projectsFolder,
           computer: all.computerUse,
+          proactiveVoice: all.orchestrator.proactiveVoice ?? freshDefaultProactiveVoice(),
           availablePlanners: [],
         },
         local: {
@@ -1573,6 +1666,8 @@ export class OrchestratorDesk {
     const defaultEngine = defaultPick && availableById.get(defaultPick) ? defaultPick : undefined;
     const memory = boundedVibyMemory(this.core.options.configRoot);
     const reminders = this.remindersForPlan(names);
+    const proactiveRules = this.proactiveRulesForPlan();
+    const activeProactive = this.activeProactiveForPlan();
     const rambles = this.rambleSummaryProvider?.().items ?? [];
     const taste = readTaste(this.core.options.configRoot);
     const projectsFolder = this.projectsFolder(allSettings.orchestrator, workspacesRaw);
@@ -1597,6 +1692,8 @@ export class OrchestratorDesk {
       ...(runs.length ? { runs } : {}),
       ...(memory ? { memory } : {}),
       ...(reminders.length ? { reminders } : {}),
+      ...(proactiveRules.length ? { proactiveRules } : {}),
+      ...(activeProactive ? { activeProactive } : {}),
       ...(rambles.length ? { rambles } : {}),
       ...(taste.length ? { taste } : {}),
       now,
@@ -1685,6 +1782,7 @@ export class OrchestratorDesk {
         projectsFolder,
         computer: all.computerUse,
         web: this.webState(all, planner),
+        proactiveVoice: all.orchestrator.proactiveVoice ?? freshDefaultProactiveVoice(),
         availablePlanners,
       },
       local: {
@@ -4480,6 +4578,13 @@ export class OrchestratorDesk {
       const action = keySequenceFor(step.prompt, screen);
       if (!action) throw new Error("That CLI's menu has no plain yes. Choose in its terminal.");
       const approves = action.label === "Yes" || action.label === "Enter" || /^Option [1-9]$/.test(action.label);
+      if (approves) {
+        const activeBinding = this.activeProactiveForPlan()?.binding;
+        if (activeBinding && activeBinding.ptyId === step.target && activeBinding.kind === "pty") {
+          const check = await this.proactive.validateBinding(activeBinding);
+          if (!check.ok) throw new Error(check.reason ?? "That prompt is no longer active.");
+        }
+      }
       if (auto && approves) {
         // Re-check the live screen right before writing: a prompt can move from trust to approval while planning.
         const livePrompt = detectWaitingPrompt(screen);
@@ -4546,6 +4651,14 @@ export class OrchestratorDesk {
       return;
     }
     if (step.kind === "talk") {
+      const talkAction = step.action?.toLowerCase().replace(/[^a-z]+/g, "");
+      if (talkAction === "starttasks" || talkAction === "startheld" || talkAction === "startheldtasks" || talkAction === "approvehanded") {
+        const activeBinding = this.activeProactiveForPlan()?.binding;
+        if (activeBinding && activeBinding.kind === "talk" && activeBinding.ptyId === step.target) {
+          const check = await this.proactive.validateBinding(activeBinding);
+          if (!check.ok) throw new Error(check.reason ?? "That request is no longer waiting for approval.");
+        }
+      }
       await carryOutTalkStep(this.entityDeps(), step);
       return;
     }
@@ -4673,6 +4786,16 @@ export class OrchestratorDesk {
       lastCode = res.code;
       timedOut = res.timedOut;
       if (!timedOut && res.code === 0) {
+        this.proactive.onVerifyOutcome({
+          workspaceId: workspace.id,
+          agentId: this.core.live.get(fixerPtyId)?.agentId ?? null,
+          runId: this.core.live.get(fixerPtyId)?.runId ?? null,
+          ptyId: fixerPtyId || null,
+          command,
+          exitCode: 0,
+          output: res.output,
+          label: step.name,
+        });
         turn.checks = [...(turn.checks ?? []).filter((c) => c.id !== `verify-${step.id}`), {
           id: `verify-${step.id}`,
           kind: "verify",
@@ -4698,6 +4821,16 @@ export class OrchestratorDesk {
       }
     }
 
+    this.proactive.onVerifyOutcome({
+      workspaceId: workspace.id,
+      agentId: this.core.live.get(fixerPtyId)?.agentId ?? null,
+      runId: this.core.live.get(fixerPtyId)?.runId ?? null,
+      ptyId: fixerPtyId || null,
+      command,
+      exitCode: lastCode,
+      output: lastOutput,
+      label: step.name,
+    });
     turn.checks = [...(turn.checks ?? []).filter((c) => c.id !== `verify-${step.id}`), {
       id: `verify-${step.id}`,
       kind: "verify",
@@ -5163,6 +5296,7 @@ export class OrchestratorDesk {
 
   /** A CLI went busy or quiet: one Maestro started (or told, see hearBack) that ends a turn after real work gets a word. */
   onActivity(ptyId: string, working: boolean): void {
+    this.proactive.onPtyActivity(ptyId, working);
     if (working) {
       this.ptyWorking.add(ptyId);
       this.lastWaitingNote.delete(ptyId);
@@ -5228,6 +5362,19 @@ export class OrchestratorDesk {
     this.assignments.delete(session.ptyId);
     this.reportingPtys.delete(session.ptyId);
     const run = session.runId ? this.core.store.getRun(session.runId) : null;
+    this.proactive.onPtyExit({
+      ptyId: session.ptyId,
+      runId: session.runId,
+      origin: session.origin,
+      workspaceId: session.workspaceId,
+      agentId: session.agentId,
+      title: session.title,
+      exitCode: run?.exitCode ?? null,
+      signal: run?.signal ?? null,
+      stopRequested: Boolean(run?.stopRequested),
+      cutOff: run?.cutOff ?? null,
+      startedAt: run?.startedAt ?? session.startedAt,
+    });
     this.settleChainWaiters(session.ptyId, this.endedClean(session.runId));
     if (!session.orchestrated) return;
     this.workingSince.delete(session.ptyId);
@@ -5658,6 +5805,7 @@ export class OrchestratorDesk {
   close(): void {
     this.reminders.close();
     this.watch.close();
+    this.proactive.close();
     this.crew.close();
     this.flushThreadSnapshot();
     this.forgetTold();

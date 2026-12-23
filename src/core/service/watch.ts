@@ -30,6 +30,7 @@ import {
   type WatchView,
   type Watched,
 } from "../../shared/watch.js";
+import { parseNaturalWatchConditions, type WatchCondition } from "../../shared/proactive-voice.js";
 import { writeJson } from "../fsx.js";
 import { watchFacts, watchRules } from "../side-rules.js";
 import { checkDue, conditions, fingerprint, limitKey, news, promptKey, type Condition, type MessageEnd, type WatchSight } from "../watch-news.js";
@@ -99,6 +100,10 @@ export interface WatchInput {
   allowed: readonly WatchExtra[];
   /** What thinks on it. */
   engineId: string;
+  /** Optional natural-language proactive calling conditions for this watch. */
+  proactiveNaturalText?: string;
+  /** Optional interpreted proactive conditions attached to this watch. */
+  proactiveConditions?: readonly WatchCondition[];
 }
 
 /** What came of a step Viby may do by itself, for the log. */
@@ -133,6 +138,8 @@ export interface WatchHooks {
   asks: (step: OrchestratorStep, watch: Watch, sight: WatchSight) => Pick<WatchEntry, "name" | "runId" | "detail"> & { ask: WatchAsk };
   /** Something waits for the person. */
   wants: (entry: WatchEntry, watch: Watch) => void;
+  /** Called immediately when a watch begins ending so pending proactive calls cancel synchronously. */
+  stopping?: (watchId: string, how: WatchEnd) => void;
   /** It is over. Called again after a crash right at the end, so the same watch must not be reported twice. */
   ended: (watch: Watch, report: WatchReport) => void;
   /** VibeForge's lock holds back what goes on by itself. */
@@ -197,8 +204,22 @@ export class WatchDesk {
   /** The same, as it is shown. */
   view(): WatchView | null {
     if (!this.desk) return null;
-    const { id, goal, from, until, watched, allowed, engineId, woken, log } = this.desk;
-    return { id, goal, from, until, watched, allowed, engineId, woken, needs: watchNeeds(this.desk), log: log.slice(-LOG_SHOWN), thinking: this.thinking !== null };
+    const { id, goal, from, until, watched, allowed, engineId, woken, log, proactiveNaturalText, proactiveConditions } = this.desk;
+    return {
+      id,
+      goal,
+      from,
+      until,
+      watched,
+      allowed,
+      engineId,
+      woken,
+      needs: watchNeeds(this.desk),
+      log: log.slice(-LOG_SHOWN),
+      thinking: this.thinking !== null,
+      ...(proactiveNaturalText ? { proactiveNaturalText } : {}),
+      ...(proactiveConditions?.length ? { proactiveConditions } : {}),
+    };
   }
 
   /** The runs it looks after that were open when VibeForge closed: they are opened again without asking. */
@@ -218,6 +239,12 @@ export class WatchDesk {
     if (!goal) throw new Error("Say what the watch is for.");
     const watched = this.checked(input.watched);
     const now = this.nowMs();
+    const proactiveNaturalText = input.proactiveNaturalText?.trim() ? cutText(input.proactiveNaturalText.trim(), 400) : undefined;
+    const proactiveConditions = input.proactiveConditions?.length
+      ? [...input.proactiveConditions]
+      : proactiveNaturalText
+        ? parseNaturalWatchConditions(proactiveNaturalText).conditions
+        : undefined;
     this.desk = {
       id: randomUUID(),
       goal,
@@ -226,6 +253,8 @@ export class WatchDesk {
       watched,
       allowed: [...input.allowed],
       engineId: input.engineId,
+      ...(proactiveNaturalText ? { proactiveNaturalText } : {}),
+      ...(proactiveConditions?.length ? { proactiveConditions } : {}),
       log: [],
       wakes: [],
       woken: 0,
@@ -252,7 +281,24 @@ export class WatchDesk {
     // Those that have closed, or aren't back since a restart, stay on its list.
     const watched = patch.watched ? [...desk.watched.filter((cli) => !cli.ptyId), ...this.checked(patch.watched)] : desk.watched;
     const goal = patch.goal === undefined ? desk.goal : cutText(patch.goal.trim(), 2000) || desk.goal;
-    Object.assign(desk, { goal, watched, ...(patch.until ? { until: watchEnd(patch.until, now) } : {}), ...(patch.allowed ? { allowed: [...patch.allowed] } : {}) });
+    const nextProactivePatch: Partial<Pick<Watch, "proactiveNaturalText" | "proactiveConditions">> = {};
+    if (patch.proactiveNaturalText !== undefined) {
+      const cleaned = cutText(patch.proactiveNaturalText.trim(), 400);
+      nextProactivePatch.proactiveNaturalText = cleaned || undefined;
+      if (patch.proactiveConditions === undefined) {
+        nextProactivePatch.proactiveConditions = cleaned ? parseNaturalWatchConditions(cleaned).conditions : undefined;
+      }
+    }
+    if (patch.proactiveConditions !== undefined) {
+      nextProactivePatch.proactiveConditions = patch.proactiveConditions.length ? [...patch.proactiveConditions] : undefined;
+    }
+    Object.assign(desk, {
+      goal,
+      watched,
+      ...(patch.until ? { until: watchEnd(patch.until, now) } : {}),
+      ...(patch.allowed ? { allowed: [...patch.allowed] } : {}),
+      ...nextProactivePatch,
+    });
     this.add({ at: now, what: "changed" });
     // What Viby made of its CLIs went by the goal and the leave it had: what is so now is looked at afresh.
     desk.afresh = true;
@@ -678,6 +724,7 @@ export class WatchDesk {
     for (const event of open) if (event.key && NEVER_LEFT.has(event.what)) this.add({ ...event, what: "wants", ask: event.what as WatchEvent & WatchAsk });
     desk.pending = [];
     desk.ended = { how, at: Math.min(this.nowMs(), desk.until) };
+    this.hooks.stopping?.(desk.id, how);
     this.thinking?.abort();
     this.stopping?.abort();
     // Saved first: a crash before the report is given gives it at the next start.

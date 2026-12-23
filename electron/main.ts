@@ -39,6 +39,7 @@ import { Sync } from "./sync.js";
 import { SystemAuth } from "./system-auth.js";
 import { adoptShellPath, osDescription, settleWorkingDir } from "./system.js";
 import { Call } from "./call.js";
+import { ProactiveVoiceController } from "./proactive-voice.js";
 import { Disposables, startSchedules } from "./timers.js";
 import { TrayController } from "./tray-controller.js";
 import { UnexpectedErrors } from "./unexpected.js";
@@ -133,8 +134,16 @@ const ctx = new MainContext({
 const { send, focusWindow, install } = ctx;
 ownWebContents = () => ctx.win?.webContents ?? null;
 
-/** The desktop session's own lock and idle signals, listened to only while an App Lock trigger needs them. */
-const sessionWatch = new SessionWatch({ onLocked: () => void security.onSystemLock("system-lock"), log });
+/** Declared here so sessionWatch and security lock hooks can cancel proactive calls immediately. */
+let proactive: ProactiveVoiceController | null = null;
+/** The desktop session's own lock and idle signals, listened to only while App Lock or proactive voice needs them. */
+const sessionWatch = new SessionWatch({
+  onLocked: () => void security.onSystemLock("system-lock"),
+  onLockState: (locked) => {
+    if (locked) proactive?.cancel("screen-locked");
+  },
+  log,
+});
 
 const security = new SecurityController({
   configRoot: roots.configRoot,
@@ -158,6 +167,7 @@ const security = new SecurityController({
       // Close any live outbound remote desktop screen streams immediately on lock.
       remote.closeAllScreens("VibeForge locked");
       // Close open microphones / active dictation on lock, and stop turning one into text.
+      proactive?.cancel("locked");
       viby.stop();
       void voice.forget();
       if (security.isCompanionPaused()) {
@@ -172,6 +182,7 @@ const security = new SecurityController({
     tray.sync();
   },
   lockdownStops: () => [
+    ["proactive-voice", () => proactive?.cancel("lockdown")],
     ["call", () => viby.stop()],
     ["phone-call", () => phoneLine.stop()],
     ["voice", () => voice.forget()],
@@ -205,9 +216,10 @@ ctx.setLockCheck(() => security.isLocked());
 personDidSomething = () => {
   if (!security.isLocked()) security.recordActivity();
 };
-/** Listens to the session while a lock trigger wants it, and stops when none does. */
+/** Listens to the session while App Lock or proactive voice wants it, and stops when neither does. */
 function syncSessionWatch(): void {
-  if (security.wantsSessionWatch()) sessionWatch.start();
+  const proactiveOn = (ctx.service?.getSettings().orchestrator.proactiveVoice?.mode ?? "off") !== "off";
+  if (security.wantsSessionWatch() || proactiveOn) sessionWatch.start();
   else sessionWatch.stop();
 }
 
@@ -352,6 +364,27 @@ const phoneLine = new PhoneLine({
   words: ctx.words,
   log,
   busyAtDesk: () => viby.get().on,
+});
+
+/** Proactive spoken Watch announcements: closed mic by default, no focus stealing. */
+proactive = new ProactiveVoiceController({
+  voice: {
+    speaker: voice.speaker,
+    voiceFor: () => voice.voiceFor(),
+    get dictating() {
+      return voice.dictating;
+    },
+    canListen: () => Boolean(voice.status().ready),
+  },
+  call: viby,
+  phoneLine,
+  service: () => ctx.service,
+  isLocked: () => security.isLocked(),
+  isScreenLocked: () => sessionWatch.screenLocked,
+  notify,
+  words: ctx.words,
+  log,
+  send: (state) => send("proactive-call", state),
 });
 
 /** Live remote desktop stream for the phone companion (on-demand local wayvnc). */
@@ -531,6 +564,12 @@ if (!app.requestSingleInstanceLock()) {
       now: () => new Date(),
       host,
     });
+    ctx.service.orchestrator.proactive.setTriggerHandler(async (events) => {
+      await proactive!.trigger(events);
+    });
+    ctx.service.orchestrator.proactive.setCancelHandler((reason, watchId) => {
+      proactive!.cancel(reason, watchId);
+    });
     ctx.service.onChange((topics) => {
       send("changed", topics);
       if (topics.includes("settings") || topics.includes("live") || topics.includes("security")) tray.sync();
@@ -560,7 +599,7 @@ if (!app.requestSingleInstanceLock()) {
     guardSessionRequests(session.defaultSession, (url) => security.isStrictOffline() && !isOfflineAllowedRequest(url, ctx.page.devUrl));
     syncCompanion(companionWire(ctx, stats, voice, phoneLine, security, phoneScreen, notify));
     mainWindow.guardPermissions();
-    registerIpc(ctx, { host: hostLife, stats, tray, updater, voice, call: viby, phoneLine, phoneScreen, dock, browser, sync, notify, refreshPalette, security, remote });
+    registerIpc(ctx, { host: hostLife, stats, tray, updater, voice, call: viby, proactive: proactive ?? undefined, phoneLine, phoneScreen, dock, browser, sync, notify, refreshPalette, security, remote });
     drawBrandIcon();
     tray.icon.recolor(ctx.palette.accent2, ctx.palette.darkerBackground, ctx.brandIcon, ctx.palette.accent);
     // Watching before the icon is made, so a bar that restarts right after (as Omarchy's does at
@@ -607,8 +646,14 @@ if (!app.requestSingleInstanceLock()) {
       if (!security.isRemotePaused()) void ctx.service?.tick().catch(() => undefined);
     };
     // macOS and Windows only: on Linux the session watch above hears the screen lock.
-    const onLockScreen = () => void security.onSystemLock("system-lock");
-    const onSuspend = () => void security.onSystemLock("suspend");
+    const onLockScreen = () => {
+      proactive?.cancel("screen-locked");
+      void security.onSystemLock("system-lock");
+    };
+    const onSuspend = () => {
+      proactive?.cancel("screen-locked");
+      void security.onSystemLock("suspend");
+    };
     powerMonitor.on("resume", onResume);
     powerMonitor.on("lock-screen", onLockScreen);
     powerMonitor.on("suspend", onSuspend);
@@ -621,6 +666,7 @@ if (!app.requestSingleInstanceLock()) {
       () => powerMonitor.removeListener("lock-screen", onLockScreen),
       () => powerMonitor.removeListener("suspend", onSuspend),
       () => sessionWatch.stop(),
+      () => proactive?.cancel("quit"),
       () => updater.stop(),
       stopThemeWatch,
       stopConfigWatch,

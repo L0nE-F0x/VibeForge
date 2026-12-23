@@ -5,6 +5,8 @@ import type { SecuritySettings } from "../shared/security.js";
 import type { ProgramStatus } from "../shared/terminal-look.js";
 import type { DoingView } from "../shared/waits.js";
 import type { WatchSettings } from "../shared/watch.js";
+import type { ProactiveVoiceSettings } from "../shared/proactive-voice.js";
+export type { ProactiveVoiceSettings };
 import type { WorkingCopy } from "./worktrees.js";
 
 export type {
@@ -392,6 +394,8 @@ export interface OrchestratorSettings {
   web?: VibyWebSettings;
   /** What keeps watch while the person is away, and how often it may be woken. Missing means the defaults (src/shared/watch.ts). */
   watch?: WatchSettings;
+  /** Proactive spoken calling integrated with Watch (default off; mic stays closed unless accepted or explicitly opted in). */
+  proactiveVoice?: ProactiveVoiceSettings;
 }
 
 /**
@@ -697,6 +701,7 @@ export type Topic =
   | "updates"
   | "voice"
   | "orchestrator"
+  | "proactive"
   | "rambles"
   | "sync"
   /** Token counts pooled from paired machines arrived, went, or were switched on or off. */

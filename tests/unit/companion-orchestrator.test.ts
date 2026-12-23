@@ -12,6 +12,7 @@ import { buildPhoneOrchestrator, orchestratorDictationWords, PHONE_TURNS } from 
 import type { OrchestratorTurn, OrchestratorView } from "../../src/core/orchestrator.js";
 import type { BrainRun } from "../../src/core/service/orchestrator.js";
 import type { LiveSession } from "../../src/core/types.js";
+import { freshDefaultProactiveVoice } from "../../src/shared/proactive-voice.js";
 import { VIBY, type DoingView } from "../../src/shared/waits.js";
 import { de } from "../../src/ui/i18n/de.js";
 import { en } from "../../src/ui/i18n/en.js";
@@ -889,9 +890,9 @@ describe("the phone working the desktop's Orchestrator", () => {
 
     // The view's header: another planner starts on its own default model; one that can't plan is refused.
     phone.settings({ mode: "go" });
-    expect(ctx.svc.getSettings().orchestrator).toEqual({ engine: "grok", mode: "go", model: "grok-4.7", projectsFolder: "", terse: true, commands: true, fullControl: false, web: { on: false, search: "planner", url: "", key: "" }, watch: { engine: "", model: "", effort: "", perHour: 10 } });
+    expect(ctx.svc.getSettings().orchestrator).toEqual({ engine: "grok", mode: "go", model: "grok-4.7", projectsFolder: "", terse: true, commands: true, fullControl: false, web: { on: false, search: "planner", url: "", key: "" }, watch: { engine: "", model: "", effort: "", perHour: 10 }, proactiveVoice: freshDefaultProactiveVoice() });
     phone.settings({ engine: "claude" });
-    expect(ctx.svc.getSettings().orchestrator).toEqual({ engine: "claude", mode: "go", model: "", projectsFolder: "", terse: true, commands: true, fullControl: false, web: { on: false, search: "planner", url: "", key: "" }, watch: { engine: "", model: "", effort: "", perHour: 10 } });
+    expect(ctx.svc.getSettings().orchestrator).toEqual({ engine: "claude", mode: "go", model: "", projectsFolder: "", terse: true, commands: true, fullControl: false, web: { on: false, search: "planner", url: "", key: "" }, watch: { engine: "", model: "", effort: "", perHour: 10 }, proactiveVoice: freshDefaultProactiveVoice() });
     expect(() => phone.settings({ engine: "argy" })).toThrow();
     expect(ctx.svc.getSettings().orchestrator.engine).toBe("claude");
 

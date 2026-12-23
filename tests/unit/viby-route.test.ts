@@ -8,6 +8,7 @@ import { defaultLocalServer, localModeRoutesViby, migrateVibyRoute, vibyLocalMod
 import { classifyStepRisk } from "../../src/shared/orchestrator-risk.js";
 import { formatSettingsRules, resolveSettingsStep, type PlanSettingsContext } from "../../src/shared/orchestrator-settings.js";
 import type { OrchestratorStep } from "../../src/shared/orchestrator.js";
+import { freshDefaultProactiveVoice } from "../../src/shared/proactive-voice.js";
 import { vibyUse } from "../../src/ui/viby-route.js";
 
 // What Viby plans with is its own choice (local.viby), apart from where the coding tools run
@@ -159,11 +160,11 @@ describe("settings.json from before local.viby (3.12.0's useForViby)", () => {
     const { store, file } = openWith(before);
     const read = store.readSettings();
     expect(read.local.viby).toBe("cloud");
-    // Web access and the watch, newer than this file, are filled in with their defaults; nothing else changes.
-    expect(read.orchestrator).toEqual({ ...before.orchestrator, commands: true, fullControl: false, web: { on: false, search: "planner", url: "", key: "" }, watch: { engine: "", model: "", effort: "", perHour: 10 } });
+    // Web access, watch, and proactive voice, newer than this file, are filled in with their defaults; nothing else changes.
+    expect(read.orchestrator).toEqual({ ...before.orchestrator, commands: true, fullControl: false, web: { on: false, search: "planner", url: "", key: "" }, watch: { engine: "", model: "", effort: "", perHour: 10 }, proactiveVoice: freshDefaultProactiveVoice() });
     store.writeSettings(read);
     const written = JSON.parse(fs.readFileSync(file, "utf8")) as { local: Record<string, unknown>; orchestrator: unknown };
-    expect(written.orchestrator).toEqual({ ...before.orchestrator, commands: true, fullControl: false, web: { on: false, search: "planner", url: "", key: "" }, watch: { engine: "", model: "", effort: "", perHour: 10 } });
+    expect(written.orchestrator).toEqual({ ...before.orchestrator, commands: true, fullControl: false, web: { on: false, search: "planner", url: "", key: "" }, watch: { engine: "", model: "", effort: "", perHour: 10 }, proactiveVoice: freshDefaultProactiveVoice() });
     expect(written.local).toMatchObject({ viby: "cloud", url: "http://127.0.0.1:11434", model: "qwen3:27b", vibyModel: "qwen3:8b", harness: "opencode", overrideAgents: true });
   });
 
