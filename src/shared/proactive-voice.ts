@@ -484,7 +484,7 @@ export function promptFingerprint(text: string): string {
 }
 
 const RETRY_TEXT_PATTERN = /\b(?:retrying|retry\s+\d|attempt\s+\d+\s*(?:of|\/)\s*\d+|backoff|rate[\s-]?limit(?:ed)?|429|temporarily unavailable|connection reset|will retry)\b/i;
-const BACKGROUND_TEXT_PATTERN = /\b(?:running in (?:the )?background|background (?:job|command|task|process)|watching for changes|listening on|dev server running|waiting for file)\b/i;
+const BACKGROUND_TEXT_PATTERN = /(?:\b(?:running in (?:the )?background|background (?:job|command|task|process)|watching for changes|listening on|dev server running|waiting for file|\d+\s+background\s+terminals?\s+running)\b|\b\d+\s+task\(s\))/i;
 const ORDINARY_WAIT_PATTERN = /\b(?:how can i help|what would you like to (?:do|build)|ready for your next|type a message|enter a prompt|send a message|waiting for input)\b/i;
 const EXPLICIT_ASK_PATTERN = /\b(?:approve|approval|allow once|allow always|permission|confirm|proceed\?|continue\?|\[y\/n\]|\(y\/n\)|choose an option|select an option|sign in|log in|password|passcode)\b/i;
 
@@ -508,21 +508,27 @@ export function classifyWaitingNoise(input: {
   if (input.isStale || input.stopRequested) return "stale";
   if (input.isBackgroundCommand) return "background";
   if (input.isRetry) return "retry";
-  const text = (input.text ?? "").trim();
-  const explicitAsk = Boolean(
+  const structuredAsk = Boolean(
     input.isCrewQuestion ||
       input.isRoutineQuestion ||
       input.hasHeldTalk ||
       input.hasPendingTaskApproval ||
-      input.exitFailed ||
-      (text && EXPLICIT_ASK_PATTERN.test(text)),
+      input.exitFailed,
   );
-  if (explicitAsk) return "signal";
+  if (structuredAsk) return "signal";
+  const text = (input.text ?? "").trim();
+  if (input.working) return "ordinary-wait";
+  // Terminal text only counts as a live signal when a real interactive prompt was detected on screen;
+  // incidental prose words like "confirm", "permission" or "let me know" in scrollback must never trigger a call.
+  if (input.hasLivePrompt) {
+    if (text && EXPLICIT_ASK_PATTERN.test(text)) return "signal";
+    if (text && BACKGROUND_TEXT_PATTERN.test(text)) return "background";
+    if (text && RETRY_TEXT_PATTERN.test(text)) return "retry";
+    if (text && ORDINARY_WAIT_PATTERN.test(text)) return "ordinary-wait";
+    return "signal";
+  }
   if (text && BACKGROUND_TEXT_PATTERN.test(text)) return "background";
   if (text && RETRY_TEXT_PATTERN.test(text)) return "retry";
-  if (input.working) return "ordinary-wait";
-  if (text && ORDINARY_WAIT_PATTERN.test(text)) return "ordinary-wait";
-  if (input.hasLivePrompt) return "signal";
   return "ordinary-wait";
 }
 

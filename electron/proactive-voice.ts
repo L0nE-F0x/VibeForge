@@ -53,7 +53,7 @@ export interface ProactiveVoiceOptions {
   call: {
     get(): CallState;
     announceProactive(text: string): boolean;
-    start(opts?: { autoListenTimeoutMs?: number; onAutoListenTimeout?: () => void }): CallState;
+    start(opts?: { autoListenTimeoutMs?: number; onAutoListenTimeout?: () => void; onAutoListenSpeech?: () => void }): CallState;
     stop(): void;
   };
   phoneLine?: { readonly on: boolean };
@@ -88,6 +88,8 @@ export class ProactiveVoiceController {
   private endTimer: NodeJS.Timeout | null = null;
   /** True when the active manual `Call` session was opened automatically by this controller. */
   private openedCallByProactive = false;
+  /** Guards against re-entrant `onManualCallEnded` while this controller stops the call itself. */
+  private stoppingCall = false;
   private activeCallId: string | null = null;
 
   constructor(private readonly opts: ProactiveVoiceOptions) {}
@@ -348,6 +350,15 @@ export class ProactiveVoiceController {
         try {
           this.opts.call.start({
             autoListenTimeoutMs: listenMs,
+            onAutoListenSpeech: () => {
+              if (epoch !== this.epoch || this.state.phase !== "listening") return;
+              if (!this.state.autoListenUsed && this.state.endsAt === null) return;
+              this.emit({
+                ...this.state,
+                autoListenUsed: false,
+                endsAt: null,
+              });
+            },
             onAutoListenTimeout: () => {
               if (epoch !== this.epoch) return;
               this.openedCallByProactive = false;
@@ -439,6 +450,17 @@ export class ProactiveVoiceController {
     return this.getState();
   }
 
+  private stopOpenedCall(): void {
+    if (!this.openedCallByProactive) return;
+    this.openedCallByProactive = false;
+    this.stoppingCall = true;
+    try {
+      this.opts.call.stop();
+    } finally {
+      this.stoppingCall = false;
+    }
+  }
+
   /** Decline the proactive call and suppress repeat calls for the unresolved issue(s). */
   decline(callId?: string): ProactiveCallState {
     if (!this.matchesCall(callId)) return this.getState();
@@ -447,10 +469,7 @@ export class ProactiveVoiceController {
     this.clearTimers();
     this.epoch += 1;
     this.opts.voice.speaker.stop();
-    if (this.openedCallByProactive) {
-      this.openedCallByProactive = false;
-      this.opts.call.stop();
-    }
+    this.stopOpenedCall();
     if (!isTest) {
       const service = this.opts.service();
       if (service) {
@@ -480,10 +499,7 @@ export class ProactiveVoiceController {
     this.clearTimers();
     this.epoch += 1;
     this.opts.voice.speaker.stop();
-    if (this.openedCallByProactive) {
-      this.openedCallByProactive = false;
-      this.opts.call.stop();
-    }
+    this.stopOpenedCall();
     if (!isTest) {
       const service = this.opts.service();
       if (service) {
@@ -509,13 +525,20 @@ export class ProactiveVoiceController {
     this.clearTimers();
     this.epoch += 1;
     this.opts.voice.speaker.stop();
-    if (this.openedCallByProactive) {
-      this.openedCallByProactive = false;
-      this.opts.call.stop();
-    }
+    this.stopOpenedCall();
     this.activeCallId = null;
     this.emit({ ...IDLE_PROACTIVE_CALL });
     return this.getState();
+  }
+
+  /** Clear the proactive listening card when the user ends the underlying manual call from the rail or by voice. */
+  onManualCallEnded(): void {
+    if (this.stoppingCall || this.state.phase !== "listening") return;
+    this.clearTimers();
+    this.epoch += 1;
+    this.openedCallByProactive = false;
+    this.activeCallId = null;
+    this.emit({ ...IDLE_PROACTIVE_CALL });
   }
 
   /** Cancel an active proactive call because Watch ended, mode turned Off, or the app locked. */
@@ -531,10 +554,7 @@ export class ProactiveVoiceController {
     this.clearTimers();
     this.epoch += 1;
     this.opts.voice.speaker.stop();
-    if (this.openedCallByProactive) {
-      this.openedCallByProactive = false;
-      this.opts.call.stop();
-    }
+    this.stopOpenedCall();
     this.activeCallId = null;
     this.emit({ ...IDLE_PROACTIVE_CALL, reason });
     return this.getState();

@@ -13,6 +13,7 @@ import {
   type ProactiveTriggerEvent,
   type VibyWatch,
 } from "../../src/shared/proactive-voice.js";
+import { isApprovalPrompt } from "../../src/shared/orchestrator-intel.js";
 
 function sampleEvent(overrides: Partial<ProactiveTriggerEvent> = {}): ProactiveTriggerEvent {
   return {
@@ -105,6 +106,40 @@ describe("proactive voice shared contracts", () => {
     expect(classifyWaitingNoise({ hasHeldTalk: true })).toBe("signal");
     expect(classifyWaitingNoise({ hasPendingTaskApproval: true })).toBe("signal");
     expect(classifyWaitingNoise({ exitFailed: true })).toBe("signal");
+
+    // Incidental prose words in scrollback (e.g. "confirm", "permission", "approve", "let me know")
+    // or Antigravity background tasks must never be classed as a live decision/approval signal
+    // when no interactive prompt was detected on screen.
+    const agyBackgroundScreen = [
+      "● Cleaned captions and finished the upload pack. I'll confirm sync once the Shorts finish.",
+      "Let me know when your OmaClip export is ready.",
+      "────────────────────────────────────────────────────────────────────────",
+      ">",
+      "────────────────────────────────────────────────────────────────────────",
+      "  ● [13:38:10] ffmpeg -i short1.mp4 ... running",
+      "────────────────────────────────────────────────────────────────────────",
+      "? for shortcuts                            Gemini Helium · low · 2 task(s) · /tasks",
+    ].join("\n");
+    expect(classifyWaitingNoise({ text: agyBackgroundScreen, working: false, hasLivePrompt: false })).toBe("background");
+    expect(
+      classifyWaitingNoise({
+        text: "Updated permission docs and will confirm once the render finishes. Let me know when your OmaClip export is ready.",
+        working: false,
+        hasLivePrompt: false,
+      }),
+    ).toBe("ordinary-wait");
+    expect(
+      classifyWaitingNoise({
+        text: "Checking permissions to confirm output before continuing",
+        working: true,
+        hasLivePrompt: true,
+      }),
+    ).toBe("ordinary-wait");
+
+    // Multi-line screens without a detected waiting prompt must not trip isApprovalPrompt on prose mentioning "allow ".
+    expect(
+      isApprovalPrompt("This will allow faster Shorts renders.\nLet me know when your OmaClip export is ready.\n> "),
+    ).toBe(false);
   });
 
   it("verifies milestone completion before announcing", () => {
