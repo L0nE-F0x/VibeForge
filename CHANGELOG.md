@@ -6,6 +6,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+## [4.6.0] - 2026-12-23
+
+Let Viby speak up when your watched agents genuinely need you — approvals, blockers, decisions, or verified milestones you describe in plain English — while staying off by default, keeping the microphone closed until you accept, and never stealing keyboard focus.
+
+### Added
+
+- **Proactive voice calling with Watch.** Optional spoken alerts integrated directly with **Keep watch** and Viby's **Proactive calls** popover (`Settings → Viby → Proactive voice calls`). Starts **Off** by default for both new and existing users, with three modes: **Off**, **Important** (genuine approvals, decisions and blockers), and **Custom** (selected events plus reusable or per-watch natural-language conditions such as *"Watch these agents and only call me if they need approval or the playable build is ready"* with live interpreted, editable condition chips).
+- **Interruption management and verification.** Distinguishes real blockers from ordinary waiting, background commands, retries and stale prompts; deduplicates and groups simultaneous events across workspaces; supports overnight quiet hours, configurable cooldowns, snooze (per rule or global), dismissal, missed-call history, live revalidation before speaking, and verified milestone evidence before announcing completion. Pending or active proactive calls cancel immediately when Watch stops, mode switches Off, or the app/screen locks, and gracefully fall back to ordinary desktop notifications when voice output is unavailable.
+- **Privacy-first microphone and approval controls.** Proactive announcements never steal focus, never switch workspaces, and keep the microphone closed by default with a clear **Mic closed** / **Mic open** indicator and accessible **Accept & talk**, **Decline**, **Snooze**, **Open**, and **End** controls. Automatic post-announcement listening is a separate explicit opt-in gated by Step-Up Auth (user-only — Viby can never enable it) that closes automatically on silence and never infers consent from silence or background speech. Approvals stay bound to the live request they were raised for, **Emergency Lockdown** resets proactive voice off, and wake words, persistent microphone monitoring and continuous transcription are excluded entirely.
+- **Safe test call and Viby controls.** Added a **Test proactive call** button in **Settings → Viby** and Viby's **Proactive calls** popover to verify spoken announcements safely without opening the microphone or modifying watches, plus Viby settings parity for `viby.proactiveVoice`, `viby.proactiveEvents`, `viby.proactiveConditions`, `viby.quietHours*`, `viby.proactiveCooldown` and `viby.proactiveSnoozeMinutes`, full seven-language localization, and an updated in-app tour.
+
 ## [4.5.1] - 2026-12-23
 
 Select and copy any part of Viby's chat transcript directly — multiline prompts, formatted replies, inline and fenced code, and agent updates — in both the full Viby view and the floating panel.
@@ -2271,7 +2282,8 @@ curl -fsSL https://vibe-forge.net/install | bash
 
 The installer now installs the newest release rather than the latest commit.
 
-[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v4.5.1...HEAD
+[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v4.6.0...HEAD
+[4.6.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.6.0
 [4.5.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.5.1
 [4.5.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.5.0
 [4.4.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.4.0

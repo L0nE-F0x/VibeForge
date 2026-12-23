@@ -1,0 +1,198 @@
+/* Proactive voice calls integrated with Watch: non-focus-stealing announcement card, header pill, and Settings card. */
+
+.proactive-call-wrap {
+  position: fixed;
+  top: calc(var(--rail-offset-top) + 14px);
+  right: 16px;
+  z-index: 88;
+  display: flex;
+  flex-direction: column;
+  width: min(480px, calc(100vw - 32px));
+}
+
+.proactive-call-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  background: var(--bg-raised);
+  border: 1px solid var(--accent);
+  border-left-width: 4px;
+  box-shadow: var(--shadow);
+  animation: proactive-in 0.24s cubic-bezier(0.2, 0.9, 0.3, 1.15);
+}
+
+.proactive-call-card.listening {
+  border-color: var(--good);
+}
+
+@keyframes proactive-in {
+  from {
+    opacity: 0;
+    transform: translateY(-10px);
+  }
+}
+
+.proactive-call-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--fg-2);
+  font-size: var(--fs-xs);
+}
+
+.proactive-mic-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  font-size: var(--fs-xs);
+  border: 1px solid var(--line);
+  background: var(--fill);
+  color: var(--fg-2);
+  white-space: nowrap;
+}
+
+.proactive-mic-pill.open {
+  border-color: var(--good);
+  color: var(--good);
+}
+
+.proactive-call-text {
+  font-size: 14px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.proactive-call-events {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.proactive-call-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.proactive-pill.on {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.proactive-pill.snoozed {
+  color: var(--fg-2);
+}
+
+.viby-threads-popover.proactive-popover {
+  width: min(500px, calc(100vw - 32px));
+  max-width: none;
+}
+
+.proactive-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 300px;
+  overflow-y: auto;
+}
+
+.proactive-rule-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  background: var(--fill);
+}
+
+.proactive-rule-row.paused {
+  opacity: 0.72;
+}
+
+.proactive-rule-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 8px 0;
+}
+
+.proactive-conditions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.proactive-condition-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px 2px 8px;
+  font-size: var(--fs-xs);
+  border: 1px solid var(--line);
+  background: var(--bg-raised);
+  color: var(--fg);
+  max-width: 100%;
+}
+
+.proactive-condition-chip button {
+  border: 0;
+  background: transparent;
+  color: var(--fg-2);
+  padding: 0 2px;
+  cursor: pointer;
+}
+
+.proactive-condition-chip button:hover,
+.proactive-condition-chip button:focus-visible {
+  color: var(--fg);
+}
+
+.proactive-scope-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.proactive-scope-chip {
+  cursor: pointer;
+}
+
+.proactive-scope-chip.on {
+  color: var(--fg);
+  border-color: var(--accent);
+}
+
+.proactive-missed {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.proactive-settings-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 10px;
+}
+
+.proactive-events-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.proactive-condition-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .proactive-call-card {
+    animation: none;
+  }
+}

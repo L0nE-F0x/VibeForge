@@ -141,6 +141,7 @@ export function VoiceCard() {
     <div className="vstack" style={{ gap: 14 }}>
       <div className="card vstack" style={{ gap: 14 }}>
         <Notice icon={Mic}>{t("voice.privacy")}</Notice>
+        <Notice>{t("proactive.voiceCrossLink")}</Notice>
         <div className="vstack" style={{ gap: 10 }}>
           <StatusRow ok={Boolean(status.recorder)} label={t("voice.recorder")} detail={status.recorder ?? t("voice.recorderMissing")} />
           {(Boolean(whisper) || activeBackend !== "sherpa") && (

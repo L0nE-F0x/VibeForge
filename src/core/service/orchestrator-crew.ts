@@ -220,6 +220,13 @@ export class CrewChannel {
     return this.isOpen(turn.note?.question);
   }
 
+  /** Whether a live crew question is still open on `ptyId` (optionally matching a specific message id). */
+  hasPendingQuestion(ptyId: string, requestId?: string): boolean {
+    const open = this.messages.askedVibyBy(ptyId).filter(isOpen);
+    if (!open.length) return false;
+    return !requestId || open.some((question) => question.id === requestId);
+  }
+
   private forgetCard(turn: OrchestratorTurn): void {
     const link = turn.note && this.links.get(turn.note.ptyId);
     if (link?.latest === turn.id) {

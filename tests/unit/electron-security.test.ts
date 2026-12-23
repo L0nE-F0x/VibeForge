@@ -1296,4 +1296,78 @@ describe("surface guards: control socket, tray, notify, dock, offline, computer-
     scrollback.writeWhole(transcript, "ghp_1234567890abcdefghij1234567890", true);
     expect(fs.readFileSync(transcript, "utf8")).toBe("[REDACTED]");
   });
+
+  it("routes proactive.* IPC handlers, refuses missing proactive controller, and blocks them while locked", async () => {
+    const h = makeHarness();
+    // Without a proactive controller, proactive.* mutations throw the translated unavailable message.
+    await expect(h.dispatch("proactive.accept")).rejects.toThrow("Proactive voice is unavailable.");
+    await expect(h.dispatch("proactive.decline")).rejects.toThrow("Proactive voice is unavailable.");
+    await expect(h.dispatch("proactive.callSnooze", 5)).rejects.toThrow("Proactive voice is unavailable.");
+    await expect(h.dispatch("proactive.end")).rejects.toThrow("Proactive voice is unavailable.");
+    await expect(h.dispatch("proactive.test")).rejects.toThrow("Proactive voice is unavailable.");
+    expect(await h.dispatch("proactive.get")).toMatchObject({ phase: "idle" });
+
+    // With a proactive controller wired, all proactive.* methods route cleanly.
+    const idle = { phase: "idle", callId: null, events: [], text: "", micOpen: false, autoListenUsed: false, startedAt: null, endsAt: null };
+    const seen: string[] = [];
+    const dispatch = createIpcDispatcher(h.ctx, {
+      host: { error: null } as never,
+      stats: {} as never,
+      tray: { autostart: false, setAutostart: () => undefined, sync: () => undefined, attention: () => undefined, checkHost: async () => true } as never,
+      updater: { get: () => ({}), check: async () => ({}) } as never,
+      voice: { status: () => ({}), startDownload: () => undefined } as never,
+      call: { get: () => ({}) } as never,
+      dock: { show: () => undefined, hide: () => undefined, release: () => undefined, capture: async () => null, command: () => undefined } as never,
+      sync: {} as never,
+      notify: () => undefined,
+      refreshPalette: () => undefined,
+      security: h.security,
+      proactive: {
+        getState: () => ({ ...idle }),
+        accept: (callId?: string) => {
+          seen.push(`accept:${callId ?? ""}`);
+          return { ...idle, phase: "listening", micOpen: true };
+        },
+        decline: (callId?: string) => {
+          seen.push(`decline:${callId ?? ""}`);
+          return { ...idle, phase: "ended" };
+        },
+        snooze: (minutes?: number, callId?: string) => {
+          seen.push(`snooze:${minutes ?? ""}:${callId ?? ""}`);
+          return { ...idle, phase: "ended" };
+        },
+        end: (callId?: string) => {
+          seen.push(`end:${callId ?? ""}`);
+          return { ...idle };
+        },
+        testCall: async () => {
+          seen.push("test");
+          return { ...idle, phase: "awaiting", isTest: true };
+        },
+      } as never,
+    });
+
+    const interpreted = (await dispatch("proactive.interpret", "call me if approval is needed")) as { events: string[] };
+    expect(interpreted.events).toContain("approval");
+    const saved = (await dispatch("proactive.saveRule", { name: "IPC Watch", naturalText: "approval needed" })) as { id: string };
+    expect(((await dispatch("proactive.view")) as { watches: unknown[] }).watches).toHaveLength(1);
+    await dispatch("proactive.setRuleActive", saved.id, false);
+    await dispatch("proactive.snooze", 10, saved.id);
+    await dispatch("proactive.clearSnooze", saved.id);
+    await dispatch("proactive.clearMissed");
+    await dispatch("proactive.deleteRule", saved.id);
+    expect(((await dispatch("proactive.view")) as { watches: unknown[] }).watches).toHaveLength(0);
+
+    await dispatch("proactive.get");
+    await dispatch("proactive.accept", "c-1");
+    await dispatch("proactive.decline", "c-1");
+    await dispatch("proactive.callSnooze", 15, "c-1");
+    await dispatch("proactive.end", "c-1");
+    await dispatch("proactive.test");
+    expect(seen).toEqual(["accept:c-1", "decline:c-1", "snooze:15:c-1", "end:c-1", "test"]);
+
+    expect(isIpcAllowedWhileLocked("proactive.view")).toBe(false);
+    expect(isIpcAllowedWhileLocked("proactive.accept")).toBe(false);
+    expect(isIpcAllowedWhileLocked("proactive.test")).toBe(false);
+  });
 });

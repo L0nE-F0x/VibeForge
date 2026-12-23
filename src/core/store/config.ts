@@ -19,6 +19,7 @@ import { defaultLocalServer, migrateVibyRoute, normalizeLocalServer } from "../.
 import { defaultSecuritySettings, normalizeSecuritySettings } from "../../shared/security.js";
 import { normalizeApprovalMode } from "../../shared/step-up.js";
 import { normalizeWatchSettings } from "../../shared/watch.js";
+import { freshDefaultProactiveVoice, normalizeProactiveVoiceSettings } from "../../shared/proactive-voice.js";
 import { DEFAULT_VIBY_WEB, normalizeVibyWeb } from "../../shared/web.js";
 
 export function defaultSettings(): Settings {
@@ -47,7 +48,7 @@ export function defaultSettings(): Settings {
     keepRuns: { days: 0, maxMb: 0 },
     companion: defaultCompanion(),
     agentTalk: { on: true, maxMessages: DEFAULT_MAX_MESSAGES, reviewRounds: 1, lead: "", handOff: "ask", maxWorking: 3, maxHandOffs: 4, leadApplies: false },
-    orchestrator: { engine: "", mode: "go", fullControl: false, model: "", projectsFolder: "", terse: true, commands: true, web: { ...DEFAULT_VIBY_WEB }, watch: normalizeWatchSettings(null) },
+    orchestrator: { engine: "", mode: "go", fullControl: false, model: "", projectsFolder: "", terse: true, commands: true, web: { ...DEFAULT_VIBY_WEB }, watch: normalizeWatchSettings(null), proactiveVoice: freshDefaultProactiveVoice() },
     local: {
       enabled: false,
       active: false,
@@ -374,6 +375,7 @@ export class Config {
           commands: bool(raw.orchestrator?.commands, defaults.orchestrator.commands ?? true),
           web: normalizeVibyWeb(raw.orchestrator?.web, defaults.orchestrator.web),
           watch: normalizeWatchSettings(raw.orchestrator?.watch),
+          proactiveVoice: normalizeProactiveVoiceSettings(raw.orchestrator?.proactiveVoice),
           ...(/^[a-z]{2,12}$/.test(effort) ? { effort } : {}),
         };
       })(),

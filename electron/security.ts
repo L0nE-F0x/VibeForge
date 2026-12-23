@@ -22,6 +22,7 @@ import {
   type StepUpAction,
   type StepUpAuthResult,
 } from "../src/shared/security.js";
+import { freshDefaultProactiveVoice } from "../src/shared/proactive-voice.js";
 import { normalizeVibyWeb, WEB_KEY_SERVICES, webKeyOwner } from "../src/shared/web.js";
 import { closeDesktopOcr } from "./desktop-ocr.js";
 import { purgeComputerCaptures } from "./computer-use.js";
@@ -607,6 +608,11 @@ export class SecurityController {
     if (Boolean(prev.orchestrator.fullControl) !== Boolean(next.orchestrator.fullControl)) {
       changes.push(`vibyFullControl=${Boolean(next.orchestrator.fullControl)}`);
     }
+    const prevPv = prev.orchestrator.proactiveVoice ?? freshDefaultProactiveVoice();
+    const nextPv = next.orchestrator.proactiveVoice ?? freshDefaultProactiveVoice();
+    if (prevPv.mode !== nextPv.mode || prevPv.autoListen !== nextPv.autoListen) {
+      changes.push(`proactiveVoice=${nextPv.mode}${nextPv.autoListen ? "+autoListen" : ""}`);
+    }
     if (prev.orchestrator.web?.on !== next.orchestrator.web?.on || prev.orchestrator.web?.search !== next.orchestrator.web?.search) {
       changes.push(`vibyWeb=${next.orchestrator.web?.on ? (next.orchestrator.web?.search ?? "planner") : "off"}`);
     }
@@ -668,6 +674,11 @@ export class SecurityController {
             fullControl: false,
             commands: false,
             ...(current.orchestrator.web ? { web: { ...current.orchestrator.web, on: false } } : {}),
+            proactiveVoice: {
+              ...(current.orchestrator.proactiveVoice ?? freshDefaultProactiveVoice()),
+              mode: "off",
+              autoListen: false,
+            },
           },
           computerUse: {
             ...current.computerUse,
@@ -680,7 +691,7 @@ export class SecurityController {
           security: { controlSocketPolicy: "off" },
         }),
       );
-      if (saved) actions.push("viby-plan", "viby-commands-off", "viby-web-off", "computer-use-off", "companion-off", "remote-screen-off", "sync-off", "hand-off-ask", "control-socket-off");
+      if (saved) actions.push("viby-plan", "viby-commands-off", "viby-web-off", "proactive-voice-off", "computer-use-off", "companion-off", "remote-screen-off", "sync-off", "hand-off-ask", "control-socket-off");
     }
 
     let pausedRoutines = 0;

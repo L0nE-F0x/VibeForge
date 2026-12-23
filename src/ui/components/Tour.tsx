@@ -24,6 +24,7 @@ import {
   PanelLeftClose,
   Palette,
   Phone,
+  Radar,
   Rocket,
   Send,
   Settings,
@@ -338,6 +339,15 @@ const FULL_STEPS: Step[] = [
     target: [".viby-top .reminder-pill", ".viby-top"],
     side: "bottom",
     icon: BellRing,
+  },
+  {
+    id: "proactive",
+    title: "tour.proactive.title",
+    body: "tour.proactive.body",
+    route: { view: "orchestrator" },
+    target: ['[data-tour="viby-proactive"]', ".viby-top"],
+    side: "bottom",
+    icon: Radar,
   },
   {
     id: "call",

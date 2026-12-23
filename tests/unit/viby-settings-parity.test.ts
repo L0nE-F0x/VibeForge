@@ -403,6 +403,121 @@ const CONTROLLABLE_SETTINGS: Record<string, ControllableSettingSpec> = {
     inspectExpect: /\(search: tavily\b/,
     verifyApplied: (svc) => svc.getSettings().orchestrator.web?.search === "brave",
   },
+  "orchestrator.proactiveVoice.mode": {
+    key: "viby.proactiveVoice",
+    sampleValue: "important",
+    seedForInspect: (svc) =>
+      svc.saveSettings({
+        orchestrator: {
+          ...svc.getSettings().orchestrator,
+          proactiveVoice: { ...svc.getSettings().orchestrator.proactiveVoice!, mode: "custom" },
+        },
+      }),
+    inspectExpect: /Proactive voice: mode=custom/,
+    verifyApplied: (svc) => svc.getSettings().orchestrator.proactiveVoice?.mode === "important",
+  },
+  "orchestrator.proactiveVoice.events": {
+    key: "viby.proactiveEvents",
+    sampleValue: "approval, milestone",
+    seedForInspect: (svc) =>
+      svc.saveSettings({
+        orchestrator: {
+          ...svc.getSettings().orchestrator,
+          proactiveVoice: { ...svc.getSettings().orchestrator.proactiveVoice!, events: ["review", "swarm"] },
+        },
+      }),
+    inspectExpect: /events=\[review, swarm\]/,
+    verifyApplied: (svc) =>
+      JSON.stringify(svc.getSettings().orchestrator.proactiveVoice?.events) === JSON.stringify(["approval", "milestone"]),
+  },
+  "orchestrator.proactiveVoice.customConditions": {
+    key: "viby.proactiveConditions",
+    sampleValue: "playable build is ready",
+    seedForInspect: (svc) =>
+      svc.saveSettings({
+        orchestrator: {
+          ...svc.getSettings().orchestrator,
+          proactiveVoice: { ...svc.getSettings().orchestrator.proactiveVoice!, customConditions: ["release tag pushed"] },
+        },
+      }),
+    inspectExpect: /customConditions=\[release tag pushed\]/,
+    verifyApplied: (svc) =>
+      JSON.stringify(svc.getSettings().orchestrator.proactiveVoice?.customConditions) === JSON.stringify(["playable build is ready"]),
+  },
+  "orchestrator.proactiveVoice.quietHours.enabled": {
+    key: "viby.quietHours",
+    sampleValue: "on",
+    seedForInspect: (svc) =>
+      svc.saveSettings({
+        orchestrator: {
+          ...svc.getSettings().orchestrator,
+          proactiveVoice: {
+            ...svc.getSettings().orchestrator.proactiveVoice!,
+            quietHours: { ...svc.getSettings().orchestrator.proactiveVoice!.quietHours, enabled: true },
+          },
+        },
+      }),
+    inspectExpect: /quietHours=on/,
+    verifyApplied: (svc) => svc.getSettings().orchestrator.proactiveVoice?.quietHours.enabled === true,
+  },
+  "orchestrator.proactiveVoice.quietHours.start": {
+    key: "viby.quietHoursStart",
+    sampleValue: "23:15",
+    seedForInspect: (svc) =>
+      svc.saveSettings({
+        orchestrator: {
+          ...svc.getSettings().orchestrator,
+          proactiveVoice: {
+            ...svc.getSettings().orchestrator.proactiveVoice!,
+            quietHours: { ...svc.getSettings().orchestrator.proactiveVoice!.quietHours, start: "21:30" },
+          },
+        },
+      }),
+    inspectExpect: /\(21:30-/,
+    verifyApplied: (svc) => svc.getSettings().orchestrator.proactiveVoice?.quietHours.start === "23:15",
+  },
+  "orchestrator.proactiveVoice.quietHours.end": {
+    key: "viby.quietHoursEnd",
+    sampleValue: "07:45",
+    seedForInspect: (svc) =>
+      svc.saveSettings({
+        orchestrator: {
+          ...svc.getSettings().orchestrator,
+          proactiveVoice: {
+            ...svc.getSettings().orchestrator.proactiveVoice!,
+            quietHours: { ...svc.getSettings().orchestrator.proactiveVoice!.quietHours, end: "09:00" },
+          },
+        },
+      }),
+    inspectExpect: /-09:00\)/,
+    verifyApplied: (svc) => svc.getSettings().orchestrator.proactiveVoice?.quietHours.end === "07:45",
+  },
+  "orchestrator.proactiveVoice.cooldownSeconds": {
+    key: "viby.proactiveCooldown",
+    sampleValue: "180",
+    seedForInspect: (svc) =>
+      svc.saveSettings({
+        orchestrator: {
+          ...svc.getSettings().orchestrator,
+          proactiveVoice: { ...svc.getSettings().orchestrator.proactiveVoice!, cooldownSeconds: 240 },
+        },
+      }),
+    inspectExpect: /cooldown=240s/,
+    verifyApplied: (svc) => svc.getSettings().orchestrator.proactiveVoice?.cooldownSeconds === 180,
+  },
+  "orchestrator.proactiveVoice.snoozeMinutes": {
+    key: "viby.proactiveSnoozeMinutes",
+    sampleValue: "30",
+    seedForInspect: (svc) =>
+      svc.saveSettings({
+        orchestrator: {
+          ...svc.getSettings().orchestrator,
+          proactiveVoice: { ...svc.getSettings().orchestrator.proactiveVoice!, snoozeMinutes: 45 },
+        },
+      }),
+    inspectExpect: /snooze=45m/,
+    verifyApplied: (svc) => svc.getSettings().orchestrator.proactiveVoice?.snoozeMinutes === 30,
+  },
 
   // Local AI
   "local.enabled": {
@@ -781,6 +896,7 @@ const DELIBERATELY_EXCLUDED_SETTINGS: Record<string, string> = {
   "computerUse.pauseOnMouseMove": "User-only in Settings → Computer use unless full Viby self-control is enabled in Settings → Viby.",
   "computerUse.highlightActions": "User-only in Settings → Computer use unless full Viby self-control is enabled in Settings → Viby.",
   "orchestrator.fullControl": "User-only toggle in Settings → Viby (Viby may only disable it, never enable it).",
+  "orchestrator.proactiveVoice.autoListen": "User-only opt-in in Settings → Viby (Step-Up gated); Viby can never enable automatic microphone listening.",
   "orchestrator.watch.engine": "User-only in Settings → Viby → On watch: what thinks by itself while the person is away.",
   "orchestrator.watch.model": "User-only in Settings → Viby → On watch.",
   "orchestrator.watch.effort": "User-only in Settings → Viby → On watch.",
@@ -955,6 +1071,7 @@ describe("Viby ↔ Settings panel parity", () => {
       "src/ui/components/security/ProtectedPathsPanel.tsx",
       "src/ui/components/TalkCard.tsx",
       "src/ui/components/OrchestratorCard.tsx",
+      "src/ui/components/ProactiveVoiceCard.tsx",
       "src/ui/components/VibyWebCard.tsx",
       "src/ui/components/LocalCard.tsx",
       "src/ui/components/LocalServerSection.tsx",
@@ -1085,6 +1202,10 @@ describe("Viby security, risk gating, user-only boundaries, and runtime guards",
       ["local.server.presets", "~/AI/presets.ini", baseCtx],
       // A new key for dictation is a new global shortcut.
       ["voice.keys", "Alt+D", baseCtx],
+      // Widening proactive voice calling or disabling quiet hours must wait for Go.
+      ["viby.proactiveVoice", "important", baseCtx],
+      ["viby.proactiveVoice", "custom", baseCtx],
+      ["viby.quietHours", "off", baseCtx],
     ];
     for (const [target, prompt, ctx] of highRiskCases) {
       const s = settingsStep(target, prompt);
@@ -1116,6 +1237,12 @@ describe("Viby security, risk gating, user-only boundaries, and runtime guards",
       ["local.model", "qwen3:32b", baseCtx],
       ["local.harness", "opencode", baseCtx],
       ["local.server.managed", "connect", baseCtx],
+      ["viby.proactiveVoice", "off", baseCtx],
+      ["viby.quietHours", "on", baseCtx],
+      ["viby.quietHoursStart", "22:30", baseCtx],
+      ["viby.quietHoursEnd", "07:30", baseCtx],
+      ["viby.proactiveCooldown", "180", baseCtx],
+      ["viby.proactiveSnoozeMinutes", "20", baseCtx],
     ];
     for (const [target, prompt, ctx] of lowRiskCases) {
       const s = settingsStep(target, prompt);

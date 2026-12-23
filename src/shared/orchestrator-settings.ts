@@ -20,6 +20,18 @@ import {
 } from "./security.js";
 import { joinArgs, splitArgs } from "./text.js";
 import { MODEL_CATALOG, PARAKEET_V3_LANGUAGES, VOICE_CATALOG, type ModelChoice, type VoiceBackend, type VoiceChoice } from "./voice-catalog.js";
+import {
+  isValidClockHHMM,
+  MAX_COOLDOWN_SECONDS,
+  MAX_SNOOZE_MINUTES,
+  MIN_COOLDOWN_SECONDS,
+  MIN_SNOOZE_MINUTES,
+  normalizeCustomConditions,
+  normalizeEventKinds,
+  PROACTIVE_EVENT_KINDS,
+  type ProactiveVoiceMode,
+  type ProactiveVoiceSettings,
+} from "./proactive-voice.js";
 import { normalizeWebSearch } from "./web.js";
 
 export interface PlanSettingsContext {
@@ -46,6 +58,8 @@ export interface PlanSettingsContext {
      * Offline is off), how it searches, and whether that search works with this planner.
      */
     web?: { on: boolean; setting: boolean; offline: boolean; search: VibyWebSearch; canSearch: boolean };
+    /** Proactive voice calling with Watch (mode, events, customConditions, quietHours, cooldown, snooze; autoListen is user-only). */
+    proactiveVoice?: ProactiveVoiceSettings;
     availablePlanners: Array<{
       id: string;
       label: string;
@@ -274,6 +288,11 @@ export function formatSettingsRules(settings: PlanSettingsContext, options?: { s
 
   return [
     `- Viby (you): planner=${viby.planner || "none"}${viby.pickedEngine ? "" : " (auto)"}, model=${viby.model || "default"}, effort=${viby.effort || "low (default)"}, mode=${viby.mode} (${approvalLabel}), fullControl=${onOff(Boolean(viby.fullControl))}, terse=${viby.terse === false ? "off" : "on"}, commands=${onOff(viby.commands !== false)}, projectsFolder=${viby.projectsFolder || "~/Projects"}${viby.web ? `, web=${viby.web.on ? `on (search: ${viby.web.search}${viby.web.canSearch ? "" : ", unavailable with this planner: only fetch works"})` : viby.web.offline ? "off (Strict Offline Mode)" : "off"}` : ""}; available planners: ${planners || "none"}`,
+    ...(viby.proactiveVoice
+      ? [
+          `- Proactive voice: mode=${viby.proactiveVoice.mode}, autoListen=${onOff(viby.proactiveVoice.autoListen)} (user-only in Settings → Viby), events=[${viby.proactiveVoice.events.join(", ") || "none"}], customConditions=[${viby.proactiveVoice.customConditions.join(" | ") || "none"}], quietHours=${onOff(viby.proactiveVoice.quietHours.enabled)} (${viby.proactiveVoice.quietHours.start}-${viby.proactiveVoice.quietHours.end}), cooldown=${viby.proactiveVoice.cooldownSeconds}s, snooze=${viby.proactiveVoice.snoozeMinutes}m`,
+        ]
+      : []),
     `- Voice & STT: ${voice.ready ? "ready" : "not ready"}, activeModel=${voice.activeModel || "none"} (setting: ${voice.pickedModel || "auto"}, language=${listens}, runtimes: ${runtimes}); installed STT models: [${installedModels}]${slim ? `; recommended STT: parakeet-tdt-0.6b-v3-int8 (inspect "voice" for all ${MODEL_CATALOG.length} models & ${VOICE_CATALOG.length} voices)` : `; downloadable STT catalog: [${catalogList}]`}`,
     `- Viby's voice & controls: talkBack=${onOff(voice.talkBack)}, talkOver=${voice.talkOver}, speaker=${voice.activeSpeaker || "none"} (setting: ${voice.pickedSpeaker || "auto"}, installed voices: [${installedVoices}]${slim ? "" : `; downloadable voices: [${voiceCatalogList}]`}),${voice.keys ? ` dictateKeys=${dictateKeysLabel(voice.keys)},` : ""}${slim ? "" : ` mouseButton=${voice.mouseButton}, sendButton=${voice.sendButton},`} desktopAgent=${voice.agent || "last"}`,
     `- App settings: defaultEngine=${app.defaultEngine || "none"}, shell=${app.defaultShell}, theme=${app.theme}${app.availableThemes?.length ? ` (themes: ${app.availableThemes.slice(0, themeLimit).join(", ")})` : ""}, language=${app.language},${slim ? "" : ` font="${app.terminalFontFamily}" ${app.terminalFontSize}px,`} terminalPassthrough=${onOff(Boolean(app.terminalPassthrough))}, zergMode=${onOff(Boolean(app.zergMode))}, notify=${onOff(app.notify)}, sounds=${soundsDetail},${slim ? "" : ` tray=${onOff(app.tray)} (closeToTray=${onOff(app.closeToTray)}${app.autostart !== undefined ? `, autostart=${onOff(app.autostart)}` : ""}),`} usage=${onOff(app.usage)}${app.poolUsage !== undefined ? `, poolUsage=${onOff(app.poolUsage)}` : ""}, planLimits=${onOff(app.planLimits)}, quotaAlerts=${onOff(app.quotaAlerts)}, activity=${app.activity}, checkUpdates=${onOff(app.checkUpdates)}, agentTalk=${talkDetail}, phone=${phoneDetail}, sync=${syncDetail}, keepRuns=${app.keepRuns.days || "forever"}d/${app.keepRuns.maxMb || "unlimited"}MB${railDetail}`,
@@ -319,6 +338,7 @@ export function settingsFingerprint(settings: PlanSettingsContext | undefined): 
     viby.projectsFolder,
     viby.computer ?? null,
     viby.web ?? null,
+    viby.proactiveVoice ?? null,
     voice.ready,
     voice.activeModel,
     voice.pickedModel,
@@ -563,6 +583,15 @@ export type SettingsAction =
       /** Web access on or off (Settings → Viby → Web access). */
       web?: boolean;
       webSearch?: VibyWebSearch;
+      /** Partial proactive voice patch (`autoListen` is never settable by Viby). */
+      proactiveVoice?: {
+        mode?: ProactiveVoiceMode;
+        events?: ProactiveVoiceSettings["events"];
+        customConditions?: string[];
+        quietHours?: Partial<ProactiveVoiceSettings["quietHours"]>;
+        cooldownSeconds?: number;
+        snoozeMinutes?: number;
+      };
       summary: string;
     }
   | {
@@ -1016,6 +1045,90 @@ export function resolveSettingsStep(
     if (flag !== false) return { action: null, issue: "prompt", asked: rawTarget || "viby.fullControl" };
     const summary = "Viby full self-control · off";
     return { action: { op: "viby", fullControl: false, summary }, issue: null, asked: summary };
+  }
+
+  // Automatic microphone listening after proactive calls stays strictly user-only (Step-Up gated).
+  if (/^(?:viby|vibey|maestro|orchestrator)?(?:proactive|proactivevoice)?autolisten$/.test(key)) {
+    return { action: null, issue: "prompt", asked: rawTarget || "proactiveVoice.autoListen" };
+  }
+
+  // Proactive voice calling with Watch (all keys except autoListen).
+  if (/^(?:viby|vibey|maestro|orchestrator)?proactivevoice(?:mode)?$/.test(key)) {
+    const clean = squash(value);
+    const mode: ProactiveVoiceMode | null =
+      clean === "off" || clean === "none" || clean === "disabled"
+        ? "off"
+        : clean === "important" || clean === "importantonly" || clean === "blockers"
+          ? "important"
+          : clean === "custom" || clean === "conditions"
+            ? "custom"
+            : null;
+    if (!mode) return { action: null, issue: "prompt", asked: value || "viby.proactiveVoice" };
+    const summary = `Proactive voice · ${mode}`;
+    return { action: { op: "viby", proactiveVoice: { mode }, summary }, issue: null, asked: summary };
+  }
+
+  if (/^(?:viby|vibey|maestro|orchestrator)?proactive(?:voice)?events$/.test(key)) {
+    if (!value || isResetWord(value)) {
+      const events = isResetWord(value) ? [...PROACTIVE_EVENT_KINDS].slice(0, 3) : [];
+      if (!value) return { action: null, issue: "prompt", asked: "viby.proactiveEvents" };
+      const summary = `Proactive events · ${events.join(", ")}`;
+      return { action: { op: "viby", proactiveVoice: { events }, summary }, issue: null, asked: summary };
+    }
+    const rawItems = value.split(/[\s,;|]+/).map((item) => item.trim().toLowerCase()).filter(Boolean);
+    const events = normalizeEventKinds(rawItems, []);
+    if (!events.length) return { action: null, issue: "prompt", asked: value };
+    const summary = `Proactive events · ${events.join(", ")}`;
+    return { action: { op: "viby", proactiveVoice: { events }, summary }, issue: null, asked: summary };
+  }
+
+  if (/^(?:viby|vibey|maestro|orchestrator)?proactive(?:voice)?(?:custom)?conditions$/.test(key)) {
+    const cleared = /^(?:none|clear|empty|off|reset)$/i.test(value.trim());
+    const customConditions = cleared ? [] : normalizeCustomConditions(value.split(/[;|\n]+/));
+    if (!cleared && !customConditions.length) return { action: null, issue: "prompt", asked: "viby.proactiveConditions" };
+    const summary = customConditions.length ? `Proactive conditions · ${customConditions.join("; ")}` : "Proactive conditions · cleared";
+    return { action: { op: "viby", proactiveVoice: { customConditions }, summary }, issue: null, asked: summary };
+  }
+
+  if (/^(?:viby|vibey|maestro|orchestrator)?(?:proactivevoice)?quiethours(?:enabled)?$/.test(key)) {
+    const flag = parseBool(value);
+    if (flag === null) return { action: null, issue: "prompt", asked: value || "viby.quietHours" };
+    const summary = `Quiet hours · ${flag ? "on" : "off"}`;
+    return { action: { op: "viby", proactiveVoice: { quietHours: { enabled: flag } }, summary }, issue: null, asked: summary };
+  }
+
+  if (/^(?:viby|vibey|maestro|orchestrator)?(?:proactivevoice)?quiethoursstart$/.test(key)) {
+    const clock = value.trim();
+    if (!isValidClockHHMM(clock)) return { action: null, issue: "prompt", asked: clock || "viby.quietHoursStart" };
+    const summary = `Quiet hours start · ${clock}`;
+    return { action: { op: "viby", proactiveVoice: { quietHours: { start: clock } }, summary }, issue: null, asked: summary };
+  }
+
+  if (/^(?:viby|vibey|maestro|orchestrator)?(?:proactivevoice)?quiethoursend$/.test(key)) {
+    const clock = value.trim();
+    if (!isValidClockHHMM(clock)) return { action: null, issue: "prompt", asked: clock || "viby.quietHoursEnd" };
+    const summary = `Quiet hours end · ${clock}`;
+    return { action: { op: "viby", proactiveVoice: { quietHours: { end: clock } }, summary }, issue: null, asked: summary };
+  }
+
+  if (/^(?:viby|vibey|maestro|orchestrator)?proactive(?:voice)?cooldown(?:seconds)?$/.test(key)) {
+    const seconds = Number(value.trim());
+    if (!Number.isFinite(seconds) || seconds < MIN_COOLDOWN_SECONDS || seconds > MAX_COOLDOWN_SECONDS) {
+      return { action: null, issue: "prompt", asked: value || "viby.proactiveCooldown" };
+    }
+    const rounded = Math.round(seconds);
+    const summary = `Proactive cooldown · ${rounded}s`;
+    return { action: { op: "viby", proactiveVoice: { cooldownSeconds: rounded }, summary }, issue: null, asked: summary };
+  }
+
+  if (/^(?:viby|vibey|maestro|orchestrator)?proactive(?:voice)?snooze(?:minutes)?$/.test(key)) {
+    const minutes = Number(value.trim());
+    if (!Number.isFinite(minutes) || minutes < MIN_SNOOZE_MINUTES || minutes > MAX_SNOOZE_MINUTES) {
+      return { action: null, issue: "prompt", asked: value || "viby.proactiveSnoozeMinutes" };
+    }
+    const rounded = Math.round(minutes);
+    const summary = `Proactive snooze · ${rounded}m`;
+    return { action: { op: "viby", proactiveVoice: { snoozeMinutes: rounded }, summary }, issue: null, asked: summary };
   }
 
   // 0. Security & privacy settings (approval/risk policy holds weakening/broad changes for Go;

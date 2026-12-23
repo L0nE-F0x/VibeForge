@@ -428,12 +428,25 @@ Going to bed, or out for the afternoon? Choose **Keep watch** at the top of Viby
 
 You can also just ask, on the phone or in a call too: *"keep watch over Claude and Codex until 7, the search page should be done"*, *"make it 9"*, *"they may push"* or *"stop the watch"*. Allowing more always waits for **Go**, even with **Never ask**.
 
+### Proactive voice calls with Watch
+
+<p align="center">
+  <img src="site/assets/viby-proactive.webp" alt="VibeForge Home view with a floating Viby call card for Base Reality showing Mic closed, the spoken approval prompt, and Open, Snooze, Decline, End and Accept &amp; talk buttons." width="100%">
+</p>
+
+Want Viby to call out when a watched agent genuinely needs you — even while VibeForge is in the background? Open **Settings → Viby → Proactive voice calls** or the **Proactive calls** button beside **Keep watch** in Viby.
+
+- **Three modes (Off by default).** **Off** produces zero proactive audio or microphone activity. **Important** speaks up only for genuine approvals, decisions and blockers (filtering out ordinary waiting, background commands, retries and stale prompts). **Custom** adds selected events (**Milestones**, **Swarms**, **Reviews**) plus natural-language conditions — either saved as reusable rules or typed right inside **Keep watch** (for example, *"only call me if they need approval or the playable build is ready"*), with live interpreted chips you can review and edit.
+- **Respects your focus and schedule.** Announcements never steal keyboard focus or switch workspaces, group simultaneous events, honor overnight **Quiet hours**, **Cooldown**, **Snooze** and per-workspace muting, verify completion evidence before announcing milestones, cancel automatically when a Watch stops or the screen locks, and fall back to ordinary desktop notifications whenever speech output isn't ready.
+- **Microphone closed by default.** Each call shows a clear **Mic closed** / **Mic open** indicator with **Accept & talk**, **Decline**, **Snooze**, **Open** and **End** controls. Automatic listening after an announcement is a separate, Step-Up-protected opt-in that only you can enable in **Settings → Viby**, closes automatically on silence and never infers consent. There are no wake words, persistent microphone listeners or continuous transcription. Use **Test proactive call** to check your voice setup safely.
+
 ## Your files
 
 ```
 ~/.config/vibeforge/            edit anywhere — VibeForge picks up changes live
   viby.md                       durable Viby preferences and instructions loaded on every turn
   viby-reminders.json           Viby's reminders
+  viby-proactive.json           proactive voice Watch rules, snooze state and missed calls
   viby-reactions.json           your reactions to Viby's answers, which it learns from
   agents/<id>/agent.yaml        name, engine, brief, allowed folders, skills
   agents/<id>/memory.md         durable notes added to every run

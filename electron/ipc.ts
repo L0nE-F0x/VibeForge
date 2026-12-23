@@ -29,6 +29,7 @@ import { isReaction } from "../src/shared/reactions.js";
 import { readWatchRequest } from "../src/shared/watch.js";
 import { adoptShellPath, omarchyDoNotDisturb, openPath, osDescription } from "./system.js";
 import type { Call } from "./call.js";
+import type { ProactiveVoiceController } from "./proactive-voice.js";
 import type { PhoneLine } from "./phone-call.js";
 import type { PhoneScreen } from "./phone-screen.js";
 import { Chimes } from "./chimes.js";
@@ -53,6 +54,8 @@ export interface IpcParts {
   updater: Updater;
   voice: Voice;
   call: Call;
+  /** Proactive spoken Watch announcements coordinated separately from manual calls. */
+  proactive?: ProactiveVoiceController;
   /** A call made from the phone: it ends when one starts at the computer. */
   phoneLine?: Pick<PhoneLine, "stop">;
   /** Remote desktop screen stream readiness for Settings → Phone. */
@@ -543,6 +546,38 @@ function handlers(ctx: MainContext, parts: IpcParts): Handlers {
     },
     "call.stop": () => call.stop(),
     "call.mute": (muted) => call.mute(typeof muted === "boolean" ? muted : undefined),
+
+    "proactive.view": () => s().orchestrator.proactive.view(parts.proactive?.getState()),
+    "proactive.interpret": (text) => s().orchestrator.proactive.interpret(String(text ?? "").slice(0, 400)),
+    "proactive.saveRule": (input) => s().orchestrator.proactive.saveWatch(input),
+    "proactive.deleteRule": (id) => s().orchestrator.proactive.deleteWatch(String(id ?? "")),
+    "proactive.setRuleActive": (id, active) => s().orchestrator.proactive.setWatchActive(String(id ?? ""), active === true),
+    "proactive.snooze": (minutes, watchId) =>
+      s().orchestrator.proactive.snooze(typeof minutes === "number" ? minutes : undefined, typeof watchId === "string" ? watchId : undefined),
+    "proactive.clearSnooze": (watchId) => s().orchestrator.proactive.clearSnooze(typeof watchId === "string" ? watchId : undefined),
+    "proactive.clearMissed": (id) => s().orchestrator.proactive.clearMissed(typeof id === "string" ? id : undefined),
+
+    "proactive.get": () => parts.proactive?.getState() ?? s().orchestrator.proactive.view().activeCall,
+    "proactive.accept": (callId) => {
+      if (!parts.proactive) throw new Error("Proactive voice is unavailable.");
+      return parts.proactive.accept(typeof callId === "string" ? callId : undefined);
+    },
+    "proactive.decline": (callId) => {
+      if (!parts.proactive) throw new Error("Proactive voice is unavailable.");
+      return parts.proactive.decline(typeof callId === "string" ? callId : undefined);
+    },
+    "proactive.callSnooze": (minutes, callId) => {
+      if (!parts.proactive) throw new Error("Proactive voice is unavailable.");
+      return parts.proactive.snooze(typeof minutes === "number" ? minutes : undefined, typeof callId === "string" ? callId : undefined);
+    },
+    "proactive.end": (callId) => {
+      if (!parts.proactive) throw new Error("Proactive voice is unavailable.");
+      return parts.proactive.end(typeof callId === "string" ? callId : undefined);
+    },
+    "proactive.test": () => {
+      if (!parts.proactive) throw new Error("Proactive voice is unavailable.");
+      return parts.proactive.testCall();
+    },
 
     // Anything the window writes is a person: typing, a paste, dictation, the Write box.
     "pty.write": (ptyId, data) => {

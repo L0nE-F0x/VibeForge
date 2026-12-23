@@ -16,6 +16,7 @@ import { StorageCard } from "../components/StorageCard.js";
 import { TalkCard } from "../components/TalkCard.js";
 import { ComputerUseCard } from "../components/ComputerUseCard.js";
 import { OrchestratorCard, WatchCard } from "../components/OrchestratorCard.js";
+import { ProactiveVoiceCard } from "../components/ProactiveVoiceCard.js";
 import { VibyWebCard } from "../components/VibyWebCard.js";
 import { LocalCard } from "../components/LocalCard.js";
 import { ThemeField } from "../components/ThemePicker.js";
@@ -364,6 +365,7 @@ export function SettingsView({ route }: { route: Extract<Route, { view: "setting
           </div>
           <OrchestratorCard />
           <WatchCard />
+          <ProactiveVoiceCard />
           <VibyWebCard />
 
           <div className="section-title" id="settings-local">

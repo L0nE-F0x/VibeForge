@@ -91,6 +91,7 @@ export class SwarmWatch {
     private readonly core: ServiceCore,
     /** The session a run is in, as its log says. */
     private readonly sessionOf: (runId: string) => string | null,
+    private readonly onChanged?: (swarms: readonly Swarm[]) => void,
   ) {}
 
   start(): void {
@@ -185,6 +186,7 @@ export class SwarmWatch {
     if (shown === this.shown) return;
     this.shown = shown;
     this.swarms = next;
+    this.onChanged?.([...next.values()]);
     this.core.emit("swarm");
   }
 }

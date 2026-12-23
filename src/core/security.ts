@@ -409,6 +409,8 @@ export function evaluatePosture(input: PostureInput): PostureSummary {
     !settings.orchestrator.fullControl &&
     settings.orchestrator.commands === false &&
     !settings.orchestrator.web?.on &&
+    (!settings.orchestrator.proactiveVoice ||
+      (settings.orchestrator.proactiveVoice.mode === "off" && !settings.orchestrator.proactiveVoice.autoListen)) &&
     !cu.on &&
     !settings.companion.enabled &&
     !settings.sync.enabled &&

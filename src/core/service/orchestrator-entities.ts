@@ -8,6 +8,7 @@ import { copySetupChange, copySetupNeedsGo } from "../../shared/copy-setup.js";
 import { isDirectory } from "../fsx.js";
 import { commandTouchesProtectedPath, copyPatternTouchesProtected, matchProtectedPath } from "../protected-paths.js";
 import { LOCAL_ENGINE_ID, isLoopbackLocalUrl, localModeRoutesViby } from "../../shared/local.js";
+import { freshDefaultProactiveVoice, normalizeProactiveVoiceSettings } from "../../shared/proactive-voice.js";
 import { DEFAULT_PROTECTED_PATHS, normalizeProtectedPathList } from "../../shared/security.js";
 import { readSecurityAuth } from "../security.js";
 import { loosensSecurity, stepUpActionsForPatch } from "../../shared/step-up.js";
@@ -962,8 +963,23 @@ export async function carryOutSettingsStep(deps: EntityStepDeps, step: Orchestra
     if (action.fullControl === true) {
       throw new Error("Only you can enable full Viby self-control in Settings → Viby.");
     }
+    if (action.proactiveVoice && "autoListen" in (action.proactiveVoice as Record<string, unknown>)) {
+      throw new Error("Only you can enable automatic listening in Settings → Viby.");
+    }
     const all = deps.core.getSettings();
     const current = all.orchestrator;
+    const prevProactive = current.proactiveVoice ?? freshDefaultProactiveVoice();
+    const nextProactive = action.proactiveVoice
+      ? normalizeProactiveVoiceSettings({
+          ...prevProactive,
+          ...action.proactiveVoice,
+          ...(action.proactiveVoice.quietHours
+            ? { quietHours: { ...prevProactive.quietHours, ...action.proactiveVoice.quietHours } }
+            : {}),
+          // Viby can never toggle automatic microphone listening.
+          autoListen: prevProactive.autoListen,
+        })
+      : prevProactive;
     if (effectiveStepUp && action.mode === "never" && current.mode !== "never") {
       deps.core.options.host.audit?.({
         category: "viby",
@@ -986,7 +1002,7 @@ export async function carryOutSettingsStep(deps: EntityStepDeps, step: Orchestra
       const nextCommands = action.commands ?? (current.commands !== false);
       const nextFullControl = action.fullControl === false ? false : Boolean(current.fullControl);
       deps.core.saveSettings({
-        orchestrator: { ...current, mode: nextMode, fullControl: nextFullControl, projectsFolder: nextProjectsFolder, terse: nextTerse, commands: nextCommands, web: nextWeb(current, action) },
+        orchestrator: { ...current, mode: nextMode, fullControl: nextFullControl, projectsFolder: nextProjectsFolder, terse: nextTerse, commands: nextCommands, web: nextWeb(current, action), proactiveVoice: nextProactive },
         local: { viby: "local", ...(action.model !== undefined ? { vibyModel: action.model } : {}) },
       });
       step.result = `Updated ${action.summary}.`;
@@ -1031,6 +1047,7 @@ export async function carryOutSettingsStep(deps: EntityStepDeps, step: Orchestra
         commands: nextCommands,
         ...(savedEffort ? { effort: savedEffort } : {}),
         web: nextWeb(current, action),
+        proactiveVoice: nextProactive,
       },
       ...(Object.keys(localPatch).length ? { local: localPatch } : {}),
     });

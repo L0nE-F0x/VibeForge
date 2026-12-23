@@ -22,6 +22,7 @@ import { OPEN_SWITCHER_EVENT, Switcher } from "./components/Switcher.js";
 import { markNews, markWhere, SessionWatch } from "./watch.js";
 import { MainNotices } from "./notices.js";
 import { ReminderCards } from "./reminders.js";
+import { ProactiveCallCard } from "./proactive-call.js";
 import { CallBar, TOGGLE_CALL_EVENT, VibyRailButton } from "./call.js";
 import { mouseDictateButton, VoiceLayer } from "./voice.js";
 import { Button, ConfirmDialog, Empty, Logo, Menu, Popover, Segmented, Skeleton, Toasts } from "./components/ui.js";
@@ -325,6 +326,7 @@ function Shell() {
       <SessionWatch />
       <MainNotices vibyShown={orchestrator || (route.view === "orchestrator" && !route.copyId)} />
       <ReminderCards />
+      <ProactiveCallCard />
       {isComputerRunning && (
         <div className="viby-acting-pill-wrap" role="status" aria-live="polite" data-testid="viby-acting-pill">
           <div className="viby-acting-pill">
