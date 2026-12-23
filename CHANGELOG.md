@@ -6,6 +6,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+### Fixed
+
+- **Proactive voice calls no longer false-alarm on CLIs working in the background or mentioning words like "confirm" or "permission" in scrollback.** Quiet terminal checks now consult VibeForge's live CLI state (`Doings`, open input box detection, and background task counts) and require a real interactive prompt on screen before raising a decision or approval call.
+- **Proactive call card stays compact and discrete in the top-right corner**, including while the microphone is open (fixing a CSS class collision with `.listening` and an undefined `--good` token that moved the card across the bottom centre with a white border), and clears cleanly if the underlying call ends.
+
 ## [4.6.0] - 2026-12-23
 
 Let Viby speak up when your watched agents genuinely need you — approvals, blockers, decisions, or verified milestones you describe in plain English — while staying off by default, keeping the microphone closed until you accept, and never stealing keyboard focus.

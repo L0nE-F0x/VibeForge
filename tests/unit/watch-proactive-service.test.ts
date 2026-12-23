@@ -549,4 +549,191 @@ describe("WatchDesk and ProactiveVoiceController integration", () => {
     expect(cancelled.at(-1)).toEqual({ reason: "stopped", watchId: "timed-watch-1" });
     expect(h.controller.getState().phase).toBe("idle");
   });
+
+  it("does not false-alarm as a decision when Antigravity CLI runs background work or shows ordinary prose above an open input box", async () => {
+    vi.useFakeTimers();
+    try {
+      const ctx = setup();
+      const ytDir = path.join(ctx.place, "ApexForge-YouTube");
+      fs.mkdirSync(ytDir, { recursive: true });
+      const ws = ctx.svc.addWorkspace(ytDir).workspaces.find((item) => item.name === "ApexForge-YouTube")!;
+      ctx.svc.saveSettings({
+        orchestrator: {
+          ...ctx.svc.getSettings().orchestrator,
+          proactiveVoice: { ...freshDefaultProactiveVoice(), mode: "custom", cooldownSeconds: 15 },
+        },
+      });
+      const triggers: ProactiveTriggerEvent[][] = [];
+      ctx.svc.orchestrator.proactive.setTriggerHandler((events) => {
+        triggers.push(events);
+      });
+
+      const rule = "─".repeat(120);
+      const agyBackgroundLook = {
+        rows: [
+          "● Cleaned captions and thumbnail; rendering and checking Shorts in the background.",
+          "I'll confirm the audio sync and allow the final render to finish.",
+          "Let me know when your OmaClip export is ready.",
+          rule,
+          ">",
+          rule,
+          "  ● [13:38:10] python3 render_short.py --short 2 running",
+          "  ● [13:38:12] python3 render_short.py --short 3 running",
+          rule,
+          "? for shortcuts                                                                 Gemini Helium · low · 2 task(s) · /tasks",
+        ],
+        solid: [
+          "● Cleaned captions and thumbnail; rendering and checking Shorts in the background.",
+          "I'll confirm the audio sync and allow the final render to finish.",
+          "Let me know when your OmaClip export is ready.",
+          rule,
+          ">",
+          rule,
+          "  ● [13:38:10] python3 render_short.py --short 2 running",
+          "  ● [13:38:12] python3 render_short.py --short 3 running",
+          rule,
+          "? for shortcuts                                                                 Gemini Helium · low · 2 task(s) · /tasks",
+        ],
+        cursor: { row: 4, col: 2 },
+        ready: true,
+        status: null,
+      };
+
+      ctx.host.look = async () => agyBackgroundLook;
+      ctx.host.screen = async () => agyBackgroundLook.rows.join("\n");
+
+      const spawned = await ctx.svc.startShell({ workspaceId: ws.id });
+      const session = ctx.svc.live.get(spawned.ptyId)!;
+      ctx.svc.live.set(spawned.ptyId, {
+        ...session,
+        program: "Antigravity CLI",
+        programEngineId: "agy",
+        working: false,
+        quietAt: ctx.svc.now().toISOString(),
+      });
+
+      // 1. Background tasks + open input box + prose with "confirm", "allow", "Let me know..." -> ZERO alerts.
+      ctx.svc.onPtyActivity(spawned.ptyId, false);
+      await vi.advanceTimersByTimeAsync(3_500);
+      expect(triggers).toEqual([]);
+
+      // 2. Even with 0 background tasks and prose mentioning "confirm" / "permission" / "Do you want to proceed?"
+      // above an open input box -> still ZERO alerts.
+      const agyIdleLook = {
+        rows: [
+          "● Done — I checked permissions and will confirm once you export.",
+          "Do you want to proceed later? Let me know when your OmaClip export is ready.",
+          rule,
+          "> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)",
+          rule,
+          "? for shortcuts                                                                               auto · Gemini Helium · low",
+        ],
+        solid: [
+          "● Done — I checked permissions and will confirm once you export.",
+          "Do you want to proceed later? Let me know when your OmaClip export is ready.",
+          rule,
+          "> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)",
+          rule,
+          "? for shortcuts",
+        ],
+        cursor: { row: 3, col: 2 },
+        ready: true,
+        status: null,
+      };
+      ctx.host.look = async () => agyIdleLook;
+      ctx.host.screen = async () => agyIdleLook.rows.join("\n");
+      ctx.svc.onPtyActivity(spawned.ptyId, false);
+      await vi.advanceTimersByTimeAsync(3_500);
+      expect(triggers).toEqual([]);
+
+      // 3. A genuine live approval menu (replacing the input box) DOES trigger an approval call.
+      const agyApprovalLook = {
+        rows: [
+          "Command",
+          rule,
+          "Requesting permission for:",
+          "   rm -rf out/",
+          "Run this command?",
+          "> 1. Yes, run command",
+          "  2. No, cancel",
+          "  ↑/↓ Navigate · tab Amend",
+          "esc to cancel                                                                                        Gemini Helium · low",
+        ],
+        solid: [
+          "Command",
+          rule,
+          "Requesting permission for:",
+          "   rm -rf out/",
+          "Run this command?",
+          "> 1. Yes, run command",
+          "  2. No, cancel",
+          "  ↑/↓ Navigate · tab Amend",
+          "esc to cancel",
+        ],
+        cursor: { row: 7, col: 20 },
+        ready: true,
+        status: null,
+      };
+      ctx.host.look = async () => agyApprovalLook;
+      ctx.host.screen = async () => agyApprovalLook.rows.join("\n");
+      ctx.svc.onPtyActivity(spawned.ptyId, false);
+      await vi.advanceTimersByTimeAsync(3_500);
+      expect(triggers).toHaveLength(1);
+      expect(triggers[0][0]).toMatchObject({ kind: "approval", workspaceName: "ApexForge-YouTube" });
+
+      // 4. A real interactive multiple-choice question menu (no input box) DOES trigger a decision call.
+      const decisionLook = {
+        rows: [
+          rule,
+          "  Ask · Format",
+          "  Which aspect ratio should we export?",
+          "  ❯ 1. 9:16 Vertical",
+          "    2. 16:9 Landscape",
+          "  ↑/↓ to navigate · enter to select · esc to cancel",
+        ],
+        solid: [
+          rule,
+          "  Ask · Format",
+          "  Which aspect ratio should we export?",
+          "  ❯ 1. 9:16 Vertical",
+          "    2. 16:9 Landscape",
+          "  ↑/↓ to navigate · enter to select · esc to cancel",
+        ],
+        cursor: { row: 3, col: 2 },
+        ready: true,
+        status: null,
+      };
+      ctx.host.look = async () => decisionLook;
+      ctx.host.screen = async () => decisionLook.rows.join("\n");
+      ctx.svc.onPtyActivity(spawned.ptyId, false);
+      await vi.advanceTimersByTimeAsync(3_500);
+      expect(triggers).toHaveLength(2);
+      expect(triggers[1][0]).toMatchObject({ kind: "decision", workspaceName: "ApexForge-YouTube" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("clears proactive listening card when the underlying manual call ends or user engages during auto-listen", async () => {
+    const ctx = setup();
+    ctx.svc.saveSettings({
+      orchestrator: {
+        ...ctx.svc.getSettings().orchestrator,
+        proactiveVoice: { ...freshDefaultProactiveVoice(), mode: "important", autoListen: true },
+      },
+    });
+    const h = makeController(ctx, { afterSpeechTailMs: 5, autoListenTimeoutMs: 500 });
+    await h.controller.trigger([makeEvent({ issueKey: "manual-end-1" })]);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(h.controller.getState()).toMatchObject({ phase: "listening", micOpen: true, autoListenUsed: true });
+
+    // Simulate user speaking during auto-listen -> autoListenUsed clears so the card stops saying "closes on silence".
+    const startOpts = h.callStarts.at(-1) as { onAutoListenSpeech?: () => void };
+    startOpts.onAutoListenSpeech?.();
+    expect(h.controller.getState()).toMatchObject({ phase: "listening", micOpen: true, autoListenUsed: false, endsAt: null });
+
+    // Simulate user hanging up the underlying call from the rail or by voice -> card clears to idle.
+    h.controller.onManualCallEnded();
+    expect(h.controller.getState().phase).toBe("idle");
+  });
 });

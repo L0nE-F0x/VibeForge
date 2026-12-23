@@ -736,6 +736,10 @@ export class OrchestratorDesk {
       },
       hasCrewQuestion: (ptyId, requestId) => this.crew.hasPendingQuestion(ptyId, requestId),
       hasPendingTalk: (ptyId, taskId) => this.hasPendingTalk(ptyId, taskId),
+      lookCli: async (ptyId) => {
+        await this.messages.look([ptyId]);
+        return this.messages.doing(ptyId);
+      },
     });
     this.reminders = new ReminderDesk(core, {
       rang: (reminder) => this.reminderRang(reminder),

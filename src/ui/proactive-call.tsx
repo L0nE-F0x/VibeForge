@@ -8,7 +8,7 @@ import type { ProactiveCallState } from "../shared/api.js";
 import { IDLE_PROACTIVE_CALL } from "../shared/proactive-voice.js";
 import { call, on } from "./api.js";
 import { CallMeterCells } from "./call.js";
-import { Button, Notice } from "./components/ui.js";
+import { Button } from "./components/ui.js";
 import type { Layer } from "./floating.js";
 import { useT } from "./i18n/index.js";
 import { useShownText } from "./privacy.js";
@@ -103,6 +103,8 @@ function ProactiveCardBody({ state }: { state: ProactiveCallState }) {
     ? () => go({ view: "code", workspaceId: first.workspaceId, ...(first.ptyId ? { ptyId: first.ptyId } : {}) })
     : null;
 
+  const message = shownText(state.text);
+
   return createPortal(
     <section
       ref={ref}
@@ -112,29 +114,43 @@ function ProactiveCardBody({ state }: { state: ProactiveCallState }) {
       aria-label={t("proactive.cardLabel")}
       data-testid="proactive-call-card"
     >
-      <div className={`proactive-call-card${state.micOpen ? " listening" : ""}`}>
+      <div className={`proactive-call-card${state.micOpen ? " is-listening" : ""}`}>
         <div className="proactive-call-head">
-          <AudioLines size={14} aria-hidden />
+          <AudioLines size={12} className="proactive-call-icon" aria-hidden />
           <span className="grow truncate">
             {state.isTest ? t("proactive.testBadge") : t("proactive.title")}
             {first?.workspaceName && !state.isTest ? ` · ${shownText(first.workspaceName)}` : ""}
           </span>
           <span className={`proactive-mic-pill${state.micOpen ? " open" : ""}`} data-testid="proactive-mic-indicator">
-            {state.micOpen ? <Mic size={11} aria-hidden /> : <MicOff size={11} aria-hidden />}
+            {state.micOpen ? <Mic size={10} aria-hidden /> : <MicOff size={10} aria-hidden />}
             <span>{state.micOpen ? t("proactive.micOpen") : t("proactive.micClosed")}</span>
           </span>
+          {!state.micOpen && (
+            <Button
+              size="sm"
+              variant="ghost"
+              icon={X}
+              className="proactive-call-close"
+              aria-label={t("proactive.end")}
+              tip={t("proactive.end")}
+              disabled={busy}
+              onClick={() => void act("end")}
+            />
+          )}
         </div>
 
-        <strong className="proactive-call-text selectable">{shownText(state.text)}</strong>
+        <p className="proactive-call-text selectable" title={message}>
+          {message}
+        </p>
 
         {state.micOpen && (
-          <div className="hstack" style={{ gap: 8 }}>
+          <div className="proactive-call-meter">
             <CallMeterCells />
-            <span className="small faint">{state.autoListenUsed ? t("proactive.autoListenActive") : t("proactive.listening")}</span>
+            <span className="truncate">{state.autoListenUsed ? t("proactive.autoListenActive") : t("proactive.listening")}</span>
           </div>
         )}
 
-        {state.voiceFallback && <Notice tone="warn">{t("proactive.voiceFallback")}</Notice>}
+        {state.voiceFallback && <div className="proactive-call-fallback">{t("proactive.voiceFallback")}</div>}
 
         {state.events.length > 1 && (
           <div className="proactive-call-events">
@@ -154,22 +170,17 @@ function ProactiveCardBody({ state }: { state: ProactiveCallState }) {
                   {t("proactive.snoozeFor", { minutes })}
                 </Button>
               ))}
-              <Button size="sm" variant="ghost" icon={X} onClick={() => setSnoozing(false)}>
-                {t("common.cancel")}
-              </Button>
+              <span className="grow" />
+              <Button size="sm" variant="ghost" icon={X} aria-label={t("common.cancel")} tip={t("common.cancel")} onClick={() => setSnoozing(false)} />
             </>
           ) : (
             <>
               {openTarget && !state.isTest && (
-                <Button size="sm" variant="ghost" icon={FolderOpen} onClick={openTarget}>
-                  {t("proactive.open")}
-                </Button>
+                <Button size="sm" variant="ghost" icon={FolderOpen} aria-label={t("proactive.open")} tip={t("proactive.open")} onClick={openTarget} />
               )}
+              <Button size="sm" variant="ghost" icon={AlarmClock} aria-label={t("proactive.snooze")} tip={t("proactive.snooze")} disabled={busy} onClick={() => setSnoozing(true)} />
               <span className="grow" />
-              <Button size="sm" variant="ghost" icon={AlarmClock} disabled={busy} onClick={() => setSnoozing(true)}>
-                {t("proactive.snooze")}
-              </Button>
-              <Button size="sm" variant="ghost" icon={PhoneOff} disabled={busy} onClick={() => void act("decline")}>
+              <Button size="sm" variant="ghost" disabled={busy} onClick={() => void act("decline")}>
                 {t("proactive.decline")}
               </Button>
               {state.micOpen ? (
@@ -177,14 +188,9 @@ function ProactiveCardBody({ state }: { state: ProactiveCallState }) {
                   {t("proactive.end")}
                 </Button>
               ) : (
-                <>
-                  <Button size="sm" variant="ghost" icon={X} disabled={busy} onClick={() => void act("end")}>
-                    {t("proactive.end")}
-                  </Button>
-                  <Button size="sm" variant="primary" icon={Phone} disabled={busy || state.isTest} onClick={() => void act("accept")}>
-                    {t("proactive.accept")}
-                  </Button>
-                </>
+                <Button size="sm" variant="primary" icon={Phone} disabled={busy || state.isTest} onClick={() => void act("accept")}>
+                  {t("proactive.accept")}
+                </Button>
               )}
             </>
           )}

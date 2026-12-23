@@ -354,6 +354,7 @@ const viby = new Call({
     send("call", state);
     // The tray says so too: the microphone is open whether or not the window is.
     tray.call(state.on);
+    if (!state.on) proactive?.onManualCallEnded();
   },
 });
 

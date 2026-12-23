@@ -31,13 +31,17 @@ import {
   type WatchView,
   IDLE_PROACTIVE_CALL,
 } from "../../shared/proactive-voice.js";
+import { backgroundWork, readInputBox } from "../../shared/input-box.js";
+import { launchKind } from "../../shared/launch-options.js";
+import { isSignInLine, openPrompt } from "../../shared/orchestrator-intel.js";
 import type { Watch, WatchEntry } from "../../shared/watch.js";
 import type { Swarm } from "../../shared/swarm.js";
 import { writeFileAtomic } from "../fsx.js";
-import { detectWaitingPrompt, isApprovalPrompt } from "../orchestrator.js";
+import { isApprovalPrompt } from "../orchestrator.js";
 import { cutText } from "../../shared/text.js";
-import type { RunOrigin, Topic, Workspace } from "../types.js";
+import type { LiveSession, RunOrigin, Topic, Workspace } from "../types.js";
 import type { ServiceCore } from "./core.js";
+import type { CliState } from "./messages-doing.js";
 import type { Deleted } from "./types.js";
 
 const ISSUE_TTL_MS = 24 * 60 * 60 * 1000;
@@ -46,6 +50,8 @@ const MAX_WATCHES = 50;
 const DEFAULT_GROUP_WINDOW_MS = 1_500;
 const DEFAULT_PROMPT_CHECK_DELAY_MS = 1_500;
 const WATCH_VERSION = 1;
+/** Sign-in wording that explicitly indicates the CLI itself is signed out (as opposed to prose about signing into an external site). */
+const EXPLICIT_CLI_AUTH_PATTERN = /\b(?:session expired|run \/login|\/login|not (?:logged|signed) in|sign in again|log in again|re-?authenticate)\b/i;
 
 interface WatchStoreFile {
   version: number;
@@ -64,6 +70,8 @@ export interface ProactiveVoiceHooks {
   hasCrewQuestion?: (ptyId: string, requestId?: string) => boolean;
   /** Returns true when a held talk message or pending task approval is still waiting on `ptyId`. */
   hasPendingTalk?: (ptyId: string, taskId?: string) => boolean;
+  /** Inspects a coding CLI through Doings (input box, background commands, open prompt); returns null for non-CLI shells. */
+  lookCli?: (ptyId: string) => Promise<CliState | null>;
   /** Testing overrides for deterministic timing. */
   groupWindowMs?: number;
   promptCheckDelayMs?: number;
@@ -548,41 +556,148 @@ export class ProactiveVoiceDesk {
     this.promptTimers.set(ptyId, timer);
   }
 
-  private async inspectQuietPty(ptyId: string): Promise<void> {
-    if (this.closed || this.proactiveSettings().mode === "off") return;
-    const session = this.core.live.get(ptyId);
-    if (!session || session.working) return;
-    const screen = await this.core.options.host.screen?.(ptyId).catch(() => "");
-    if (!screen || this.closed || this.proactiveSettings().mode === "off") return;
-    const still = this.core.live.get(ptyId);
-    if (!still || still.working) return;
+  private cliLaunchKind(session: Pick<LiveSession, "programEngineId" | "engineId">) {
+    const id = session.programEngineId ?? session.engineId;
+    if (!id) return null;
+    try {
+      const row = this.core.store.readEngineRows().find((item) => item.id === id);
+      return launchKind(row ?? { id, bin: id });
+    } catch {
+      return launchKind({ id, bin: id });
+    }
+  }
 
-    const approval = isApprovalPrompt(screen);
-    const waiting = approval || detectWaitingPrompt(screen);
+  /**
+   * Inspect a quiet terminal for a genuine live interactive prompt, preferring Doings (which
+   * recognizes open CLI input boxes and background commands) and falling back cleanly for plain shells.
+   */
+  private async inspectPtyPrompt(ptyId: string): Promise<{
+    screen: string;
+    prompt: string | null;
+    approval: boolean;
+    background: boolean;
+    busy: boolean;
+    finished: boolean;
+  }> {
+    const none = { screen: "", prompt: null, approval: false, background: false, busy: false, finished: false };
+    const session = this.core.live.get(ptyId);
+    if (!session || session.working) return { ...none, busy: true };
+
+    const cliState = this.hooks.lookCli ? await this.hooks.lookCli(ptyId).catch(() => null) : null;
+    const still = this.core.live.get(ptyId);
+    if (!still || still.working) return { ...none, busy: true };
+
+    if (cliState) {
+      if (cliState.doing === "working" || cliState.doing === "stuck" || cliState.doing === "waiting") {
+        return { ...none, busy: true };
+      }
+      if (cliState.doing === "needsYou" && cliState.prompt) {
+        const screen = (await this.core.options.host.screen?.(ptyId).catch(() => "")) ?? "";
+        const fresh = this.core.live.get(ptyId);
+        if (!fresh || fresh.working) return { ...none, busy: true };
+        // Ignore prose lines matching sign-in words (e.g. "Sign in to YouTube Studio") while background work runs or the input box is open.
+        if (isSignInLine(cliState.prompt) && !EXPLICIT_CLI_AUTH_PATTERN.test(cliState.prompt) && !EXPLICIT_CLI_AUTH_PATTERN.test(screen)) {
+          if (cliState.background > 0 || fresh.status?.state === "working") {
+            return { ...none, screen, background: true };
+          }
+          const look = await this.core.options.host.look?.(ptyId).catch(() => null);
+          const kind = this.cliLaunchKind(fresh);
+          const box = look && kind ? readInputBox(kind, look) : null;
+          if (box && box.state !== "none" && !(box.state === "other" && box.why === "menu")) {
+            return { ...none, screen, finished: true };
+          }
+        }
+        const approval = isApprovalPrompt(cliState.prompt) || (Boolean(screen) && isApprovalPrompt(screen));
+        const noise = classifyWaitingNoise({
+          text: cliState.prompt,
+          working: false,
+          hasLivePrompt: true,
+        });
+        if (noise !== "signal") {
+          return { ...none, screen, background: noise === "background" || cliState.background > 0 };
+        }
+        return { screen, prompt: cliState.prompt, approval, background: false, busy: false, finished: false };
+      }
+      const background = cliState.doing === "background" || cliState.background > 0 || still.status?.state === "working";
+      if (background || cliState.doing !== "finished") {
+        return { ...none, background, finished: false };
+      }
+      const screen = (await this.core.options.host.screen?.(ptyId).catch(() => "")) ?? "";
+      return { ...none, screen, finished: true };
+    }
+
+    if (still.status?.state === "working") return { ...none, background: true };
+    const look = await this.core.options.host.look?.(ptyId).catch(() => null);
+    const screen = ((await this.core.options.host.screen?.(ptyId).catch(() => null)) ?? (look ? look.rows.join("\n") : "")) || "";
+    const fresh = this.core.live.get(ptyId);
+    if (!fresh || fresh.working) return { ...none, busy: true };
+    if (fresh.status?.state === "working") return { ...none, screen, background: true };
+    if (!screen) return none;
+
+    const kind = this.cliLaunchKind(fresh);
+    const bgCount = look && kind ? backgroundWork(kind, look) : 0;
+    const box = look && kind ? readInputBox(kind, look) : null;
+    const boxOpen = Boolean(box && box.state !== "none" && !(box.state === "other" && box.why === "menu"));
+    const detected = openPrompt(screen);
+    if (boxOpen) {
+      const explicitAuth = Boolean(detected && isSignInLine(detected) && bgCount === 0 && EXPLICIT_CLI_AUTH_PATTERN.test(detected));
+      if (!explicitAuth) {
+        return { ...none, screen, background: bgCount > 0, finished: bgCount === 0 };
+      }
+    }
+    if (!detected) {
+      const noise = classifyWaitingNoise({ text: screen, working: false, isBackgroundCommand: bgCount > 0, hasLivePrompt: false });
+      const background = bgCount > 0 || noise === "background";
+      return { ...none, screen, background, finished: !background && noise !== "retry" };
+    }
+    const approval = isApprovalPrompt(detected) || isApprovalPrompt(screen);
     const noise = classifyWaitingNoise({
-      text: screen,
-      working: Boolean(still.working),
-      hasLivePrompt: Boolean(waiting),
+      text: detected,
+      working: false,
+      isBackgroundCommand: bgCount > 0 && !approval && isSignInLine(detected),
+      hasLivePrompt: true,
     });
     if (noise !== "signal") {
-      // Check if quiet terminal screen carries verified milestone evidence.
-      this.onMilestoneEvidence({
-        workspaceId: still.workspaceId,
-        agentId: still.agentId,
-        runId: still.runId,
-        ptyId,
-        text: screen.slice(-2000),
-        completed: true,
-        working: false,
-      });
+      return { ...none, screen, background: bgCount > 0 || noise === "background" };
+    }
+    return { screen, prompt: detected, approval, background: false, busy: false, finished: false };
+  }
+
+  private async inspectQuietPty(ptyId: string): Promise<void> {
+    if (this.closed || this.proactiveSettings().mode === "off") return;
+    const inspected = await this.inspectPtyPrompt(ptyId);
+    if (this.closed || this.proactiveSettings().mode === "off") return;
+    const still = this.core.live.get(ptyId);
+    if (!still || still.working || inspected.busy) return;
+
+    if (!inspected.prompt) {
+      if (inspected.finished && !inspected.background && inspected.screen) {
+        const noise = classifyWaitingNoise({ text: inspected.screen, working: false, hasLivePrompt: false });
+        if (noise !== "background" && noise !== "retry") {
+          // Check if a genuinely finished quiet terminal screen carries verified milestone evidence.
+          this.onMilestoneEvidence({
+            workspaceId: still.workspaceId,
+            agentId: still.agentId,
+            runId: still.runId,
+            ptyId,
+            text: inspected.screen.slice(-2000),
+            completed: true,
+            working: false,
+          });
+        }
+      }
       return;
     }
-    const kind: ProactiveEventKind = approval ? "approval" : "decision";
-    const hash = promptFingerprint(screen);
+    const kind: ProactiveEventKind = inspected.approval
+      ? "approval"
+      : isSignInLine(inspected.prompt)
+        ? "blocker"
+        : "decision";
+    const hash = promptFingerprint(inspected.screen || inspected.prompt);
     const ws = this.workspaceById(still.workspaceId);
     const agentName = this.agentNameById(still.agentId);
     const issueKey = `${kind}:pty:${ptyId}:${hash}`;
-    const tail = screen.trim().split(/\r?\n/).slice(-4).join(" ").trim();
+    const tail = inspected.prompt || inspected.screen.trim().split(/\r?\n/).slice(-4).join(" ").trim();
     const event: ProactiveTriggerEvent = {
       id: randomUUID(),
       issueKey,
@@ -593,7 +708,7 @@ export class ProactiveVoiceDesk {
       ...(agentName ? { agentName } : {}),
       ptyId,
       ...(still.runId ? { runId: still.runId } : {}),
-      title: approval ? "Approval requested" : "Decision requested",
+      title: kind === "approval" ? "Approval requested" : kind === "blocker" ? "Sign-in required" : "Decision requested",
       summary: cutText(tail || still.title, 200),
       detail: cutText(tail, 260),
       occurredAt: this.core.now().toISOString(),
@@ -1043,20 +1158,15 @@ export class ProactiveVoiceDesk {
     }
     // binding.kind === "pty"
     if (session.working) return { ok: false, reason: "That session is busy again." };
-    if (binding.promptHash && this.core.options.host.screen) {
-      const screen = await this.core.options.host.screen(binding.ptyId).catch(() => null);
-      if (screen !== null) {
-        if (promptFingerprint(screen) !== binding.promptHash) {
-          return { ok: false, reason: "That prompt changed before you answered." };
-        }
-        const noise = classifyWaitingNoise({
-          text: screen,
-          working: Boolean(session.working),
-          hasLivePrompt: Boolean(isApprovalPrompt(screen) || detectWaitingPrompt(screen)),
-        });
-        if (noise !== "signal") {
-          return { ok: false, reason: "That session is no longer waiting for an answer." };
-        }
+    if (binding.promptHash && (this.core.options.host.screen || this.core.options.host.look || this.hooks.lookCli)) {
+      const inspected = await this.inspectPtyPrompt(binding.ptyId);
+      if (inspected.busy) return { ok: false, reason: "That session is busy again." };
+      if (inspected.background) return { ok: false, reason: "That session is still running background work." };
+      if (!inspected.prompt) {
+        return { ok: false, reason: "That session is no longer waiting for an answer." };
+      }
+      if (inspected.screen && promptFingerprint(inspected.screen) !== binding.promptHash) {
+        return { ok: false, reason: "That prompt changed before you answered." };
       }
     }
     return { ok: true };

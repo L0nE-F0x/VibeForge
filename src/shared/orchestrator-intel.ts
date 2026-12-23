@@ -129,7 +129,7 @@ export function answersWithoutGo(waiting: string | undefined): boolean {
 export function isApprovalPrompt(waitingOrScreen: string): boolean {
   const text = waitingOrScreen.trim();
   if (!text) return false;
-  const prompt = detectWaitingPrompt(text) ?? cleanPromptLine(text);
+  const prompt = text.includes("\n") ? detectWaitingPrompt(text) : (detectWaitingPrompt(text) ?? cleanPromptLine(text));
   if (!prompt || isFreeWaitingPrompt(prompt)) return false;
   return /do you want to |allow |\((?:y\/n|yes\/no)\)|\[(?:y\/n|Y\/n|y\/N)\]|(?:^|\n)\s*(?:[❯>*•]\s*)?[1-9][.)]\s*(?:yes|allow|approve|proceed)\b|\?$/i.test(
     prompt,

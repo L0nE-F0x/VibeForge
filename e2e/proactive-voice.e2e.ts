@@ -102,6 +102,20 @@ test("proactive voice defaults to Off, configures Watch conditions, announces ba
     });
     expect(logCount(tempLogRoot, "record")).toBe(0);
     await app.screenshot("proactive-test-call");
+    // Verify the compact card in light theme and at narrow (~520px) width too.
+    await app.call("settings.save", { theme: "flexoki-light" });
+    await app.waitFor(`document.documentElement.dataset.theme === "light" || document.documentElement.dataset.theme === "flexoki-light" || !!document.querySelector('[data-testid="proactive-call-card"]')`, { what: "light theme on call card" });
+    await app.screenshot("proactive-test-call-light");
+    await resize(app, 520, 760);
+    const narrowBox = await app.eval<{ left: number; top: number; right: number; width: number }>(
+      `(() => { const r = document.querySelector('[data-testid="proactive-call-card"] .proactive-call-card').getBoundingClientRect(); return { left: r.left, top: r.top, right: r.right, width: r.width }; })()`,
+    );
+    expect(narrowBox.left).toBeGreaterThanOrEqual(0);
+    expect(narrowBox.right).toBeLessThanOrEqual(520);
+    expect(narrowBox.top).toBeLessThan(120);
+    await app.screenshot("proactive-test-call-narrow");
+    await resize(app, 1400, 900);
+    await app.call("settings.save", { theme: "omarchy" });
     await app.click({ name: "End", role: "button", within: '[data-testid="proactive-call-card"]' });
     await app.waitFor(`!document.querySelector('[data-testid="proactive-call-card"]')`, { what: "test call card closed" });
 
@@ -166,13 +180,29 @@ test("proactive voice defaults to Off, configures Watch conditions, announces ba
     expect(logCount(tempLogRoot, "record")).toBe(0);
     // Active view must remain Home (no view switching / focus stealing).
     expect(await app.eval(`document.querySelector('nav.rail button[aria-label="Home"]')?.getAttribute("aria-current")`)).toBe("page");
+    // Card must stay compact and anchored in the top-right corner, never blocking the bottom of the window.
+    const awaitingBox = await app.eval<{ left: number; top: number; right: number; bottom: number; width: number; height: number }>(
+      `(() => { const r = document.querySelector('[data-testid="proactive-call-card"] .proactive-call-card').getBoundingClientRect(); return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height }; })()`,
+    );
+    expect(awaitingBox.width).toBeLessThanOrEqual(340);
+    expect(awaitingBox.top).toBeLessThan(120);
+    expect(awaitingBox.bottom).toBeLessThan(320);
+    expect(awaitingBox.right).toBeGreaterThan(1350);
     await app.screenshot("proactive-approval-home");
 
-    // Explicit Accept opens microphone, then End closes cleanly.
+    // Explicit Accept opens microphone, keeps the card compact in top-right (never colliding with bottom .listening bar), then End closes cleanly.
     await app.click({ name: "Accept & talk", role: "button", within: '[data-testid="proactive-call-card"]' });
     await app.waitFor(async () => (await app.text('[data-testid="proactive-mic-indicator"]')).includes("Mic open"), {
       what: "Mic open indicator after explicit Accept",
     });
+    const listeningBox = await app.eval<{ left: number; top: number; right: number; bottom: number; width: number; height: number }>(
+      `(() => { const r = document.querySelector('[data-testid="proactive-call-card"] .proactive-call-card').getBoundingClientRect(); return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height }; })()`,
+    );
+    expect(listeningBox.width).toBeLessThanOrEqual(340);
+    expect(listeningBox.top).toBeLessThan(120);
+    expect(listeningBox.bottom).toBeLessThan(340);
+    expect(listeningBox.right).toBeGreaterThan(1350);
+    await app.screenshot("proactive-listening-home");
     await app.waitFor(() => logCount(tempLogRoot, "record") > 0, { what: "pw-record started after Accept" });
     await app.click({ name: "End", role: "button", within: '[data-testid="proactive-call-card"]' });
     await app.waitFor(`!document.querySelector('[data-testid="proactive-call-card"]')`, { what: "accepted card ended" });

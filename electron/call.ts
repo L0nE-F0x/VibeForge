@@ -139,6 +139,7 @@ export class Call {
   private pendingEchoUpgrade = false;
   private autoListenTimer: NodeJS.Timeout | null = null;
   private autoListenTimeoutCb: (() => void) | null = null;
+  private autoListenSpeechCb: (() => void) | null = null;
   private lastSttMs: number | null = null;
   private lastSttVia: string | null = null;
 
@@ -253,7 +254,9 @@ export class Call {
     return {
       heard: (pcm: Buffer) => {
         if (epoch !== this.epoch || this.muted) return;
+        const onSpeech = this.autoListenSpeechCb;
         this.clearAutoListenTimer();
+        onSpeech?.();
         if (this.busy) {
           const thread = this.opts.service()?.orchestratorCallState?.().activeThreadId;
           if (this.thinkingOpen && !this.earDeaf && !this.interrupted && this.phase === "thinking") {
@@ -341,6 +344,7 @@ export class Call {
       this.autoListenTimer = null;
     }
     this.autoListenTimeoutCb = null;
+    this.autoListenSpeechCb = null;
   }
 
   /** Queue a concise proactive announcement inside an active manual call without cutting in. */
@@ -353,7 +357,7 @@ export class Call {
     return true;
   }
 
-  start(opts?: { autoListenTimeoutMs?: number; onAutoListenTimeout?: () => void }): CallState {
+  start(opts?: { autoListenTimeoutMs?: number; onAutoListenTimeout?: () => void; onAutoListenSpeech?: () => void }): CallState {
     if (this.ear) return this.get();
     const service = this.opts.service();
     if (!service) throw new Error("VibeForge is still starting.");
@@ -424,12 +428,13 @@ export class Call {
     this.clearAutoListenTimer();
     if (opts?.autoListenTimeoutMs && opts.autoListenTimeoutMs > 0) {
       this.autoListenTimeoutCb = opts.onAutoListenTimeout ?? null;
+      this.autoListenSpeechCb = opts.onAutoListenSpeech ?? null;
       this.autoListenTimer = setTimeout(() => {
         const cb = this.autoListenTimeoutCb;
         this.clearAutoListenTimer();
         if (this.epoch !== epoch || !this.ear) return;
-        this.stop();
         cb?.();
+        this.stop();
       }, opts.autoListenTimeoutMs);
       this.autoListenTimer.unref?.();
     }
