@@ -56,6 +56,7 @@ import { RambleInboxButton, RambleInboxSheet } from "./orchestrator/RambleInbox.
 import { ReactionRow } from "./orchestrator/Reactions.js";
 import { ReminderButton } from "./orchestrator/Reminders.js";
 import { isCodingCli, LeaveBar } from "./orchestrator/shared.js";
+import { TranscriptContextMenu, useTranscriptCopy } from "./orchestrator/TranscriptCopy.js";
 import { WatchButton, WatchStrip } from "./orchestrator/Watch.js";
 import { useShownBranch, useShownText } from "../privacy.js";
 import { ATTACH_VIBY_IMAGE_EVENT, hasQueuedVibyAttachments, VibyComposer } from "./orchestrator/VibyComposer.js";
@@ -1014,6 +1015,10 @@ function ConversationStream({
   }, [engines, workspaces, liveByPtyId, copies]);
 
   const scroller = useRef<HTMLDivElement>(null);
+  const copySelectedText = useCallback((text: string) => {
+    void call("app.copyText", text).catch(() => undefined);
+  }, []);
+  const { contextMenu, onContextMenu, closeContextMenu } = useTranscriptCopy(scroller, copySelectedText);
   const stickToBottom = useRef(true);
   const [scrolledUp, setScrolledUp] = useState(false);
   const [visibleCount, setVisibleCount] = useState(THREAD_WINDOW_SIZE);
@@ -1025,7 +1030,8 @@ function ConversationStream({
     setVisibleCount(THREAD_WINDOW_SIZE);
     stickToBottom.current = true;
     setScrolledUp(false);
-  }, [activeThreadId]);
+    closeContextMenu();
+  }, [activeThreadId, closeContextMenu]);
 
   const from = turns.length - (compact ? 4 : visibleCount);
   // A CLI's question is shown for as long as it is open, however much came after it, and then with its answer.
@@ -1103,7 +1109,7 @@ function ConversationStream({
   }, []);
 
   return (
-    <div className={`orch-turns${compact ? " compact" : ""}`} ref={scroller} onScroll={handleScroll}>
+    <div className={`orch-turns${compact ? " compact" : ""}`} ref={scroller} onScroll={handleScroll} onContextMenu={onContextMenu}>
       <OrchestratorLookupsContext.Provider value={lookups}>
         <div className="viby-thread">
           {view && turns.length === 0 && !view.thinking && !showLiveUser && (
@@ -1200,6 +1206,7 @@ function ConversationStream({
           </button>
         </div>
       )}
+      {contextMenu && <TranscriptContextMenu menu={contextMenu} onCopy={copySelectedText} onClose={closeContextMenu} />}
     </div>
   );
 }

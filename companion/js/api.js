@@ -32,7 +32,7 @@ const GATEWAY_DOWN = [502, 503, 504];
 /** The last answer to each read, by its ETag: the computer answers 304 when nothing changed, and this stands in. @type {Map<string, { etag: string, body: any }>} */
 const seen = new Map();
 /** The app version bundled into this phone page, so a cached offline boot still detects newer desktop releases. */
-const CLIENT_VERSION = "4.5.0";
+const CLIENT_VERSION = "4.5.1";
 /** The app version the page was loaded from: written into the page, or bundled in this module. */
 let version = "";
 /** The version the page last loaded itself again for, so a page that came back the same doesn't try forever. */
