@@ -1,6 +1,6 @@
 # To do
 
-What's next. What shipped is in `CHANGELOG.md` (4.5.0, 2026-12-23, is the latest release), and what has been verified, and how, is in `status.md`.
+What's next. What shipped is in `CHANGELOG.md` (4.5.1, 2026-12-23, is the latest release), and what has been verified, and how, is in `status.md`.
 
 ## Next: Viby and several CLIs at once
 
@@ -8,6 +8,10 @@ The plan is in [viby-orchestration.md](viby-orchestration.md). Parts 1 and 2 shi
 
 - [ ] The answer at the end of a turn from a CLI in a shell that has moved to another folder meanwhile: its log is looked for in the new folder, so whoever asked isn't given it.
 - [ ] Messages during a turn for Copilot CLI, OpenCode, Kimi Code and Grok Build, once tried.
+
+## Shipped in 4.5.1
+
+- [x] Selectable and copyable Viby chat transcript text (multiline prompts, partial replies, code blocks, and agent updates) in both the full **Viby** view and the floating `Ctrl+Shift+O` panel via standard copy shortcuts or right-click **Copy**.
 
 ## Shipped in 4.5.0
 

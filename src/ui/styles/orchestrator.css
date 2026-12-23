@@ -328,6 +328,26 @@
   padding: 12px 24px 20px;
   display: flex;
   flex-direction: column;
+  user-select: text;
+}
+
+/* Keep transcript chrome and interactive controls out of text drags while keeping prompts, replies, code, errors and agent updates selectable. */
+.orch-turns :is(
+  button:not(.prose-link),
+  .viby-avatar,
+  .viby-call-ready,
+  .viby-work-line,
+  .viby-chip:not(.selectable),
+  .reaction-row,
+  .orch-turn-images,
+  .orch-check
+) {
+  user-select: none;
+}
+
+.popover.viby-context-menu {
+  min-width: 152px;
+  user-select: none;
 }
 
 .viby-thread {
@@ -369,6 +389,10 @@
   padding: 8px 13px;
   background: var(--sel-fill);
   border: 1px solid var(--sel-line);
+}
+
+.orch-turn.from-you .orch-said::selection {
+  background: color-mix(in srgb, var(--accent) 48%, transparent);
 }
 
 .orch-turn.from-you.live-speaking .orch-said {

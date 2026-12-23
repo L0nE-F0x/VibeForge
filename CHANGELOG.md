@@ -6,6 +6,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+## [4.5.1] - 2026-12-23
+
+Select and copy any part of Viby's chat transcript directly — multiline prompts, formatted replies, inline and fenced code, and agent updates — in both the full Viby view and the floating panel.
+
+### Fixed
+
+- **Viby chat transcript text is now selectable and copyable.** Enabled text selection across `.orch-turns` in both the full **Viby** view and the floating `Ctrl+Shift+O` panel while keeping buttons, avatars, chips, and reaction rows out of drags; added standard copy shortcut handling (`Ctrl+C`, `Cmd+C`, `Ctrl+Shift+C`, `Ctrl+Insert`) and a right-click **Copy** context menu scoped to transcript selections without affecting message formatting, scrolling, composer input, or terminal shortcuts.
+
 ## [4.5.0] - 2026-12-23
 
 Operate your whole Omarchy machine faster by voice: Viby can run headless local commands, move an external terminal session into a workspace in one step, summarize finished CLIs in plain language, and stay on task when you talk mid-turn — plus reliable Enter after typing in Ghostty and HTML fullscreen in Browser.
@@ -2263,7 +2271,8 @@ curl -fsSL https://vibe-forge.net/install | bash
 
 The installer now installs the newest release rather than the latest commit.
 
-[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v4.5.0...HEAD
+[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v4.5.1...HEAD
+[4.5.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.5.1
 [4.5.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.5.0
 [4.4.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.4.0
 [4.3.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.3.0
