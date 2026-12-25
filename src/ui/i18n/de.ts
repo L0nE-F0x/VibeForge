@@ -4011,4 +4011,6 @@ export const de: Catalog = {
   "core.watchMany": "Es gibt zu viele Beobachtungen. Pausiere oder lösche zuerst eine.",
   "core.watchGone": "Diese Beobachtung ist nicht mehr da.",
   "core.proactiveUnavailable": "Proaktive Sprache ist nicht verfügbar.",
+  "core.invalidFilePath": "Ungültiger Dateipfad.",
+  "core.fileNotFound": "Diese Datei wurde nicht gefunden.",
 };

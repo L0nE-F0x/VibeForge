@@ -4011,4 +4011,6 @@ export const pt: Catalog = {
   "core.watchMany": "Há monitoramentos demais. Pause ou exclua um primeiro.",
   "core.watchGone": "Esse monitoramento não existe mais.",
   "core.proactiveUnavailable": "A voz proativa está indisponível.",
+  "core.invalidFilePath": "Caminho de arquivo inválido.",
+  "core.fileNotFound": "Não foi possível encontrar esse arquivo.",
 };

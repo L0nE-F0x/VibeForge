@@ -4012,4 +4012,6 @@ export const zh: Catalog = {
   "core.watchMany": "监控过多。请先暂停或删除一个。",
   "core.watchGone": "该监控已不存在。",
   "core.proactiveUnavailable": "主动语音不可用。",
+  "core.invalidFilePath": "无效的文件路径。",
+  "core.fileNotFound": "找不到该文件。",
 };

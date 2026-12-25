@@ -4012,4 +4012,6 @@ export const fr: Catalog = {
   "core.watchMany": "Il y a trop de surveillances. Mettez-en une en pause ou supprimez-la d’abord.",
   "core.watchGone": "Cette surveillance n’existe plus.",
   "core.proactiveUnavailable": "La voix proactive est indisponible.",
+  "core.invalidFilePath": "Chemin de fichier invalide.",
+  "core.fileNotFound": "Ce fichier est introuvable.",
 };

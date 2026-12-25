@@ -4029,4 +4029,6 @@ export const en = {
   "core.watchMany": "There are too many watches. Pause or delete one first.",
   "core.watchGone": "That watch is gone.",
   "core.proactiveUnavailable": "Proactive voice is unavailable.",
+  "core.invalidFilePath": "Invalid file path.",
+  "core.fileNotFound": "That file could not be found.",
 } as const;

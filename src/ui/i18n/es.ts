@@ -4011,4 +4011,6 @@ export const es: Catalog = {
   "core.watchMany": "Hay demasiadas vigilancias. Pausa o elimina una primero.",
   "core.watchGone": "Esa vigilancia ya no existe.",
   "core.proactiveUnavailable": "La voz proactiva no está disponible.",
+  "core.invalidFilePath": "Ruta de archivo no válida.",
+  "core.fileNotFound": "No se pudo encontrar ese archivo.",
 };

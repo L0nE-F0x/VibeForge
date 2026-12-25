@@ -4012,4 +4012,6 @@ export const ja: Catalog = {
   "core.watchMany": "ウォッチが多すぎます。先にどれかを一時停止または削除してください。",
   "core.watchGone": "そのウォッチはもうありません。",
   "core.proactiveUnavailable": "プロアクティブ音声は利用できません。",
+  "core.invalidFilePath": "無効なファイルパスです。",
+  "core.fileNotFound": "そのファイルが見つかりませんでした。",
 };
