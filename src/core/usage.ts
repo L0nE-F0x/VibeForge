@@ -141,6 +141,13 @@ interface FileState {
   /** Codex writes the model once per turn; token counts after it belong to it. */
   model: string;
   limits: { at: string; limits: UsageLimit[] } | null;
+  /** Incremental SQLite cursors so growing `agy` and `opencode` DBs only scan newly written rows. */
+  lastStepIdx?: number;
+  lastGenIdx?: number;
+  stepTimes?: Map<number, string>;
+  msgTimes?: Map<string, string>;
+  lastOpencodeAt?: number;
+  firstSince?: number;
 }
 
 const zero = (): Tokens => ({ total: 0, cached: 0, output: 0 });
@@ -511,7 +518,7 @@ function walkProto(buf: Uint8Array, onField: (field: number, wire: number, value
  * Antigravity CLI (`agy`): a SQLite `.db` per conversation under `~/.gemini/antigravity-cli/conversations`
  * (and `~/.gemini/antigravity/conversations`), with protobuf-encoded `steps` and `gen_metadata`.
  */
-function agyDb(state: FileState, file: string, fallbackIso: string, seen: Set<string>): boolean {
+function agyDb(state: FileState, file: string, fallbackIso: string, seen: Set<string>, forget: (keys: Iterable<string>) => void): boolean {
   let db: DatabaseSync;
   try {
     db = new DatabaseSync(file, { readOnly: true });
@@ -520,9 +527,29 @@ function agyDb(state: FileState, file: string, fallbackIso: string, seen: Set<st
   }
   let ok = false;
   try {
-    const stepTimes = new Map<number, string>();
-    const msgTimes = new Map<string, string>();
-    for (const row of db.prepare("SELECT idx, metadata FROM steps WHERE metadata IS NOT NULL").all()) {
+    let lastStepIdx = state.lastStepIdx ?? -1;
+    let lastGenIdx = state.lastGenIdx ?? -1;
+    if (lastStepIdx >= 0 || lastGenIdx >= 0) {
+      const maxStepRow = db.prepare("SELECT COALESCE(MAX(idx), -1) AS m FROM steps").get() as { m?: unknown } | undefined;
+      const maxGenRow = db.prepare("SELECT COALESCE(MAX(idx), -1) AS m FROM gen_metadata").get() as { m?: unknown } | undefined;
+      const maxStep = typeof maxStepRow?.m === "number" ? maxStepRow.m : -1;
+      const maxGen = typeof maxGenRow?.m === "number" ? maxGenRow.m : -1;
+      if (maxStep < lastStepIdx || maxGen < lastGenIdx) {
+        forget(state.keys);
+        state.tally.clear();
+        state.keys.clear();
+        state.stepTimes = new Map();
+        state.msgTimes = new Map();
+        lastStepIdx = -1;
+        lastGenIdx = -1;
+      }
+    }
+    if (!state.stepTimes) state.stepTimes = new Map<number, string>();
+    if (!state.msgTimes) state.msgTimes = new Map<string, string>();
+    const stepTimes = state.stepTimes;
+    const msgTimes = state.msgTimes;
+    for (const row of db.prepare("SELECT idx, metadata FROM steps WHERE metadata IS NOT NULL AND idx > ?").all(lastStepIdx)) {
+      if (typeof row.idx === "number" && row.idx > lastStepIdx) lastStepIdx = row.idx;
       const meta = row.metadata as Uint8Array | null;
       if (!meta?.length) continue;
       let iso: string | null = null;
@@ -544,7 +571,8 @@ function agyDb(state: FileState, file: string, fallbackIso: string, seen: Set<st
       }
     }
 
-    for (const row of db.prepare("SELECT idx, data FROM gen_metadata WHERE data IS NOT NULL").all()) {
+    for (const row of db.prepare("SELECT idx, data FROM gen_metadata WHERE data IS NOT NULL AND idx > ?").all(lastGenIdx)) {
+      if (typeof row.idx === "number" && row.idx > lastGenIdx) lastGenIdx = row.idx;
       const data = row.data as Uint8Array | null;
       if (!data?.length) continue;
       walkProto(data, (outerField, outerWire, outerVal) => {
@@ -611,6 +639,8 @@ function agyDb(state: FileState, file: string, fallbackIso: string, seen: Set<st
         count(state.tally, iso ?? fallbackIso, model || fallbackModel || "gemini", { total, cached: cacheRead, output: outTokens });
       });
     }
+    state.lastStepIdx = lastStepIdx;
+    state.lastGenIdx = lastGenIdx;
     ok = true;
   } catch {
     /* unreadable or mid-write SQLite file; counted on the next pass */
@@ -644,6 +674,13 @@ function opencodeDb(state: FileState, file: string, since: number, seen: Set<str
     const columns = (table: string) => new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((row) => String(row.name)));
     const usage = (data: string) =>
       ["input", "output", "reasoning", "cache.read", "cache.write"].map((name) => `json_extract(${data}, '$.tokens.${name}') AS "${name}"`).join(", ");
+    const querySince =
+      state.firstSince !== undefined && since < state.firstSince
+        ? since
+        : state.lastOpencodeAt !== undefined
+          ? Math.max(since, state.lastOpencodeAt - 60_000)
+          : since;
+    if (state.firstSince === undefined || since < state.firstSince) state.firstSince = since;
     const rows: Array<Record<string, unknown>> = [];
     if (tables.has("session_message")) {
       const sessions = tables.has("session_v2") ? "session_v2" : "session";
@@ -657,7 +694,7 @@ function opencodeDb(state: FileState, file: string, since: number, seen: Set<str
              WHERE message.type = 'assistant' AND message.time_created >= ?
              ${forks ? "AND (session.fork_session_id IS NULL OR message.time_created >= session.time_created)" : ""}`,
           )
-          .all(since),
+          .all(querySince),
       );
     }
     if (tables.has("message")) {
@@ -667,19 +704,29 @@ function opencodeDb(state: FileState, file: string, since: number, seen: Set<str
             `SELECT id, time_created AS at, json_extract(data, '$.modelID') AS model, ${usage("data")}
              FROM message WHERE json_extract(data, '$.role') = 'assistant' AND time_created >= ?`,
           )
-          .all(since),
+          .all(querySince),
       );
     }
+    let maxAt = state.lastOpencodeAt ?? 0;
+    let minIncompleteAt = Number.POSITIVE_INFINITY;
     for (const row of rows) {
       const key = String(row.id);
-      if (seen.has(key)) continue;
-      seen.add(key);
-      state.keys.add(key);
+      const rawAt = typeof row.at === "number" && Number.isFinite(row.at) ? row.at : 0;
       const cached = num(row["cache.read"]);
       const output = num(row.output) + num(row.reasoning);
       const total = num(row.input) + num(row["cache.write"]) + cached + output;
+      if (total <= 0) {
+        if (rawAt > 0 && rawAt < minIncompleteAt) minIncompleteAt = rawAt;
+        continue;
+      }
+      if (rawAt > maxAt) maxAt = rawAt;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      state.keys.add(key);
       count(state.tally, museTime(row.at), typeof row.model === "string" && row.model ? row.model : "opencode", { total, cached, output });
     }
+    if (minIncompleteAt < Number.POSITIVE_INFINITY) state.lastOpencodeAt = Math.min(maxAt || minIncompleteAt, minIncompleteAt);
+    else if (maxAt > 0) state.lastOpencodeAt = maxAt;
     ok = true;
   } catch {
     /* unreadable, mid-migration or an unknown layout; counted on the next pass */
@@ -904,7 +951,7 @@ export class UsageScanner {
         roots: [path.join(geminiHome, "antigravity-cli", "conversations"), path.join(geminiHome, "antigravity", "conversations")],
         pattern: /\.db$/,
         depth: 1,
-        db: (state, file, stat) => agyDb(state, file, new Date(stat.mtimeMs).toISOString(), this.agySeen),
+        db: (state, file, stat) => agyDb(state, file, new Date(stat.mtimeMs).toISOString(), this.agySeen, (keys) => this.forget(keys)),
       },
       { id: "gemini", roots: [path.join(geminiHome, "tmp")], pattern: /^session-.*\.json$/, depth: 2, whole: geminiFile },
       { id: "kimi", roots: [path.join(env.KIMI_CODE_HOME || path.join(home, ".kimi-code"), "sessions")], pattern: /^wire\.jsonl$/, depth: 5, lines: kimiLine },
@@ -940,10 +987,8 @@ export class UsageScanner {
     }
   }
 
-  private seenSetFor(sourceId: string): Set<string> | null {
-    if (sourceId === "agy") return this.agySeen;
-    if (sourceId === "opencode") return this.opencodeSeen;
-    return null;
+  private seenSetFor(sourceId: string): Set<string> {
+    return sourceId === "agy" ? this.agySeen : this.opencodeSeen;
   }
 
   /** Only one pass at a time; callers during a pass get its result. */
@@ -1099,8 +1144,8 @@ export class UsageScanner {
       for (const root of source.roots) {
         for (const { file, stat } of await recentFiles(root, source.pattern, since, source.depth, Boolean(source.db))) {
           live.add(file);
-          const state = await this.read(source, file, stat, since);
-          await breathe();
+          const { state, didRead } = await this.read(source, file, stat, since);
+          if (didRead) await breathe();
           lastAt = Math.max(lastAt, stat.mtimeMs);
           if (state.limits && (!limits || state.limits.at > limits.at)) limits = state.limits;
           for (const [day, models] of state.tally) {
@@ -1162,13 +1207,14 @@ export class UsageScanner {
     return summary;
   }
 
-  private async read(source: Source, file: string, stat: Stamp, since: number): Promise<FileState> {
+  private async read(source: Source, file: string, stat: Stamp, since: number): Promise<{ state: FileState; didRead: boolean }> {
     let state = this.files.get(file);
-    if (state && state.size === stat.size && state.mtimeMs === stat.mtimeMs) return state;
+    if (state && state.size === stat.size && state.mtimeMs === stat.mtimeMs) return { state, didRead: false };
     const prev = state;
     const prevKeys = prev ? [...prev.keys] : [];
     const fresh = (): FileState => ({ size: 0, mtimeMs: 0, offset: 0, tally: new Map(), keys: new Set(), model: "", limits: null });
-    if (!state || source.whole || source.db || stat.size < state.offset) {
+    const resetDb = Boolean(source.db && prev && stat.size < prev.size);
+    if (!state || source.whole || resetDb || (!source.db && stat.size < state.offset)) {
       this.forget(prevKeys);
       state = fresh();
     }
@@ -1179,7 +1225,7 @@ export class UsageScanner {
           // Do not cache an empty 0-token reading on SQLITE_BUSY / locked DB; restore previous keys and retry next pass.
           const seen = this.seenSetFor(source.id);
           if (seen) for (const key of prevKeys) seen.add(key);
-          return prev ?? fresh();
+          return { state: prev ?? fresh(), didRead: true };
         }
       } else if (source.whole) {
         source.whole(state, await fs.promises.readFile(file, "utf8"));
@@ -1194,6 +1240,6 @@ export class UsageScanner {
     } catch {
       /* unreadable now; counted as it was */
     }
-    return state;
+    return { state, didRead: true };
   }
 }

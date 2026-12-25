@@ -11,12 +11,9 @@ import { Modal } from "./ui.js";
 // tour shows it as a step and Help opens it as a sheet whose places are links. A reference
 // card, not prompts: nothing here starts anything.
 
-export const SHOW_WHICH_ONE_EVENT = "vibeforge:which-one";
+import { SHOW_WHICH_ONE_EVENT, showWhichOne } from "../events.js";
+export { SHOW_WHICH_ONE_EVENT, showWhichOne };
 export const WhichOneIcon = Signpost;
-
-export function showWhichOne(): void {
-  window.dispatchEvent(new Event(SHOW_WHICH_ONE_EVENT));
-}
 
 /** A view in the rail, or a section of Settings. Names and icons come from there, so they match. */
 export type Place = { view: RailView } | { view: "settings"; section: SettingsSection };
@@ -93,16 +90,19 @@ export function WhichOne({ onGo }: { onGo?: () => void }) {
 }
 
 /** Help's copy, opened with showWhichOne(). Mounted once beside the tour; closes when a place is picked. */
-export function WhichOneSheet() {
+export function WhichOneSheet({ initialOpen = false, onClose }: { initialOpen?: boolean; onClose?: () => void } = {}) {
   const t = useT();
-  const [shown, setShown] = useState(false);
+  const [shown, setShown] = useState(initialOpen);
   useEffect(() => {
     const show = () => setShown(true);
     window.addEventListener(SHOW_WHICH_ONE_EVENT, show);
     return () => window.removeEventListener(SHOW_WHICH_ONE_EVENT, show);
   }, []);
   if (!shown) return null;
-  const close = () => setShown(false);
+  const close = () => {
+    setShown(false);
+    onClose?.();
+  };
   return (
     <Modal title={t("whichOne.title")} icon={WhichOneIcon} onClose={close} wide>
       <p className="muted" style={{ margin: 0 }}>

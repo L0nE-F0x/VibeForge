@@ -1,5 +1,5 @@
 import { Activity, CheckCheck, CircleHelp, Cloud, EyeOff, Laptop, Settings as SettingsIcon, Pause, PictureInPicture2, SlidersHorizontal, TerminalSquare, Volume2, VolumeX } from "lucide-react";
-import { Component, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Component, lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { BrowserCommand, LockState, UsagePeriod } from "../shared/api.js";
 import { isLocalConfigured } from "../shared/local.js";
 import { vibyUse } from "./viby-route.js";
@@ -9,17 +9,24 @@ import { compactTokens, hottestPlan, PLAN_NAMES, PlanPanel, USAGE_PERIODS, Usage
 import { useBrowserSound } from "./browser-sound.js";
 import { useActivityPings } from "./activity.js";
 import { clearPlace, marksIn, usePtyAttention, usePtyInView, useWorkspaceInView, type AttentionMark, type MarkPlace } from "./attention.js";
-import { HelpPopover, ProblemActions, SHOW_SHORTCUTS_EVENT, ShortcutsModal, useProblemNotice } from "./components/Help.js";
+import { HelpPopover, ProblemActions, useProblemNotice } from "./components/Help.js";
 import { LockScreen } from "./components/LockScreen.js";
-import { LockdownModal, OPEN_LOCKDOWN_EVENT } from "./components/security/LockdownModal.js";
+import { RestartToFinish } from "./components/RestartToFinish.js";
 import { TOGGLE_PANEL_EVENT } from "./components/SidePanel.js";
 import { StepUpModal } from "./components/StepUpModal.js";
 import { TooltipLayer, tipProps } from "./components/Tooltip.js";
-import { START_TOUR_EVENT, Tour, tourOf, type TourKind } from "./components/Tour.js";
-import { WhichOneSheet } from "./components/WhichOne.js";
-import { RestartToFinish, SHOW_UPDATE_EVENT, UpdateSheet } from "./components/Update.js";
+import {
+  OPEN_LOCKDOWN_EVENT,
+  OPEN_ORCHESTRATOR_EVENT,
+  OPEN_SWITCHER_EVENT,
+  SHOW_SHORTCUTS_EVENT,
+  SHOW_UPDATE_EVENT,
+  SHOW_WHICH_ONE_EVENT,
+  START_TOUR_EVENT,
+  tourOf,
+  type TourKind,
+} from "./events.js";
 import { isStaleChunk, markUpdated, preloadWhenIdle } from "./update-state.js";
-import { OPEN_SWITCHER_EVENT, Switcher } from "./components/Switcher.js";
 import { markNews, markWhere, SessionWatch } from "./watch.js";
 import { MainNotices } from "./notices.js";
 import { ReminderCards } from "./reminders.js";
@@ -35,15 +42,13 @@ import { ConfirmProvider, isRoute, landOnHomeAfterUpdate, NavProvider, ToastProv
 import { StepUpProvider } from "./step-up.js";
 import { overlayOpen } from "./overlays.js";
 import { numberedKeys, runShortcut, shortcutKeys, type ShortcutAction, type ShortcutIdIn } from "./shortcuts.js";
-import { BrowserView } from "./views/Browser.js";
 import { CodeView } from "./views/Code.js";
 import { HomeView } from "./views/Home.js";
-import { OPEN_ORCHESTRATOR_EVENT, OrchestratorBar, OrchestratorView } from "./views/Orchestrator.js";
-import { waitingBesides, WatchEye, watchTip } from "./views/orchestrator/Watch.js";
+import { waitingBesides, WatchEye, watchTip } from "./views/orchestrator/watch-badge.js";
 
-// Home is the first screen and Code stays mounted to keep its terminals; the other views load
-// the first time they're opened, or in the first quiet moment after start (preloadWhenIdle), so an
-// update that replaces the files on disk can't leave this window without them.
+// Home is the first screen and Code stays mounted to keep its terminals; the other views and
+// heavy overlays load the first time they're opened, or in the first quiet moment after start
+// (preloadWhenIdle), so an update that replaces the files on disk can't leave this window without them.
 const VIEW_FILES = {
   agents: () => import("./views/Agents.js"),
   chat: () => import("./views/Chat.js"),
@@ -51,8 +56,18 @@ const VIEW_FILES = {
   routines: () => import("./views/Routines.js"),
   skills: () => import("./views/Skills.js"),
   runs: () => import("./views/Runs.js"),
+  orchestrator: () => import("./views/Orchestrator.js"),
+  browser: () => import("./views/Browser.js"),
   remote: () => import("./views/Remote.js"),
   settings: () => import("./views/Settings.js"),
+};
+const LAZY_SHELL_FILES = {
+  tour: () => import("./components/Tour.js"),
+  switcher: () => import("./components/Switcher.js"),
+  shortcuts: () => import("./components/ShortcutsModal.js"),
+  whichOne: () => import("./components/WhichOne.js"),
+  update: () => import("./components/Update.js"),
+  lockdown: () => import("./components/security/LockdownModal.js"),
 };
 const AgentsView = lazy(() => VIEW_FILES.agents().then((module) => ({ default: module.AgentsView })));
 const ChatView = lazy(() => VIEW_FILES.chat().then((module) => ({ default: module.ChatView })));
@@ -60,8 +75,17 @@ const TasksView = lazy(() => VIEW_FILES.tasks().then((module) => ({ default: mod
 const RoutinesView = lazy(() => VIEW_FILES.routines().then((module) => ({ default: module.RoutinesView })));
 const SkillsView = lazy(() => VIEW_FILES.skills().then((module) => ({ default: module.SkillsView })));
 const RunsView = lazy(() => VIEW_FILES.runs().then((module) => ({ default: module.RunsView })));
+const OrchestratorView = lazy(() => VIEW_FILES.orchestrator().then((module) => ({ default: module.OrchestratorView })));
+const OrchestratorBar = lazy(() => VIEW_FILES.orchestrator().then((module) => ({ default: module.OrchestratorBar })));
+const BrowserView = lazy(() => VIEW_FILES.browser().then((module) => ({ default: module.BrowserView })));
 const RemoteView = lazy(() => VIEW_FILES.remote().then((module) => ({ default: module.RemoteView })));
 const SettingsView = lazy(() => VIEW_FILES.settings().then((module) => ({ default: module.SettingsView })));
+const Tour = lazy(() => LAZY_SHELL_FILES.tour().then((module) => ({ default: module.Tour })));
+const Switcher = lazy(() => LAZY_SHELL_FILES.switcher().then((module) => ({ default: module.Switcher })));
+const ShortcutsModal = lazy(() => LAZY_SHELL_FILES.shortcuts().then((module) => ({ default: module.ShortcutsModal })));
+const WhichOneSheet = lazy(() => LAZY_SHELL_FILES.whichOne().then((module) => ({ default: module.WhichOneSheet })));
+const UpdateSheet = lazy(() => LAZY_SHELL_FILES.update().then((module) => ({ default: module.UpdateSheet })));
+const LockdownModal = lazy(() => LAZY_SHELL_FILES.lockdown().then((module) => ({ default: module.LockdownModal })));
 
 const UNLOCKED_FALLBACK: LockState = {
   locked: false,
@@ -157,20 +181,86 @@ export function App() {
   );
 }
 
+/** Isolated from Shell so orchestrator streaming updates never re-render the app root or CodeView. */
+const VibyActingOverlay = memo(function VibyActingOverlay() {
+  const { push } = useToast();
+  const orchView = useOrchestrator().data;
+  const runningComputerStep = orchView?.turns.find((turn) => turn.plan === "running")?.steps?.find((step) => step.kind === "computer" && step.state === "running");
+  const isComputerRunning = orchView?.activity?.kind === "computer" || Boolean(runningComputerStep);
+  const actingLabel = (orchView?.activity?.kind === "computer" ? orchView.activity.label : runningComputerStep?.asked) || "";
+  const canAbortVibyRef = useRef(false);
+  canAbortVibyRef.current = Boolean(orchView?.thinking || isComputerRunning);
+  const lastEscRef = useRef(0);
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
+      const now = performance.now();
+      if (canAbortVibyRef.current && now - lastEscRef.current <= 450) {
+        lastEscRef.current = 0;
+        event.preventDefault();
+        void call("orchestrator.abortRun").catch(() => undefined);
+        push("info", translateNow("viby.stoppedToast"));
+        return;
+      }
+      lastEscRef.current = now;
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [push]);
+
+  if (!isComputerRunning) return null;
+  return (
+    <div className="viby-acting-pill-wrap" role="status" aria-live="polite" data-testid="viby-acting-pill">
+      <div className="viby-acting-pill">
+        <span className="viby-acting-dot" aria-hidden />
+        <span className="viby-acting-label truncate">{actingLabel || translateNow("orch.computer")}</span>
+        <span className="viby-acting-hint">{translateNow("viby.actingPillHint")}</span>
+        <Button
+          size="sm"
+          variant="danger"
+          onClick={() => {
+            void call("orchestrator.abortRun").catch(() => undefined);
+            push("info", translateNow("viby.stoppedToast"));
+          }}
+        >
+          {translateNow("viby.actingPillStop")}
+        </Button>
+      </div>
+    </div>
+  );
+});
+
+/** Isolated from Shell so terminal/workspace focus changes don't re-render the app root. */
+const LookingReporter = memo(function LookingReporter({ view }: { view: ViewName }) {
+  const workspaceInView = useWorkspaceInView();
+  const codePty = usePtyInView("code");
+  useEffect(() => {
+    const code = view === "code";
+    void call("app.looking", { view, ...(code && workspaceInView ? { workspaceId: workspaceInView } : {}), ...(code && codePty ? { ptyId: codePty } : {}) }).catch(() => undefined);
+  }, [view, workspaceInView, codePty]);
+  return null;
+});
+
 function Shell() {
   const { route, go, open, back, forward } = useNav();
   const { push, fail } = useToast();
   const { toggle: togglePrivacy } = usePrivacy();
-  useEffect(() => preloadWhenIdle(Object.values(VIEW_FILES)), []);
+  useEffect(() => preloadWhenIdle([...Object.values(VIEW_FILES), ...Object.values(LAZY_SHELL_FILES)]), []);
   const [switcher, setSwitcher] = useState(false);
   const [orchestrator, setOrchestrator] = useState(false);
   const [lockdown, setLockdown] = useState(false);
+  const [browserVisited, setBrowserVisited] = useState(route.view === "browser");
+  const showBrowser = browserVisited || route.view === "browser";
+  const closeSwitcher = useCallback(() => setSwitcher(false), []);
   const closeOrchestrator = useCallback(() => setOrchestrator(false), []);
+  const closeLockdown = useCallback(() => setLockdown(false), []);
   const viewRef = useRef(route.view);
   viewRef.current = route.view;
   // In its own view the bar has nothing to add; leaving the view doesn't bring it back.
   useEffect(() => {
     if (route.view === "orchestrator") setOrchestrator(false);
+    if (route.view === "browser") setBrowserVisited(true);
   }, [route.view]);
   const problem = useProblemNotice();
   const workspaces = useWorkspaces().data?.workspaces ?? [];
@@ -188,13 +278,6 @@ function Shell() {
   lockEnabledRef.current = Boolean(settingsData?.security.lockEnabled);
   const togglePrivacyRef = useRef(togglePrivacy);
   togglePrivacyRef.current = togglePrivacy;
-  const orchView = useOrchestrator().data;
-  const runningComputerStep = orchView?.turns.find((turn) => turn.plan === "running")?.steps?.find((step) => step.kind === "computer" && step.state === "running");
-  const isComputerRunning = orchView?.activity?.kind === "computer" || Boolean(runningComputerStep);
-  const actingLabel = (orchView?.activity?.kind === "computer" ? orchView.activity.label : runningComputerStep?.asked) || "";
-  const canAbortVibyRef = useRef(false);
-  canAbortVibyRef.current = Boolean(orchView?.thinking || isComputerRunning);
-  const lastEscRef = useRef(0);
 
   // What the person does in the window, for App Lock's idle timer (the window's own refreshes don't count).
   useActivityPings(Boolean(settingsData?.security.lockEnabled));
@@ -237,17 +320,6 @@ function Shell() {
       "app.devtools": () => void call("app.toggleDevTools").catch((error: unknown) => fail(error)),
     } satisfies Record<ShortcutIdIn<"app">, ShortcutAction>;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey) {
-        const now = performance.now();
-        if (canAbortVibyRef.current && now - lastEscRef.current <= 450) {
-          lastEscRef.current = 0;
-          event.preventDefault();
-          void call("orchestrator.abortRun").catch(() => undefined);
-          push("info", translateNow("viby.stoppedToast"));
-          return;
-        }
-        lastEscRef.current = now;
-      }
       runShortcut(event, actions, overlayOpen);
     };
     // A mouse's side buttons: back and forward, wherever the pointer is (terminals included).
@@ -309,15 +381,7 @@ function Shell() {
       offWorkspace();
       offCrash();
     };
-  }, [go, open, back, forward, problem, push]);
-
-  // Viby is told where you are, so "this one" and "here" mean the terminal and workspace in front.
-  const workspaceInView = useWorkspaceInView();
-  const codePty = usePtyInView("code");
-  useEffect(() => {
-    const code = route.view === "code";
-    void call("app.looking", { view: route.view, ...(code && workspaceInView ? { workspaceId: workspaceInView } : {}), ...(code && codePty ? { ptyId: codePty } : {}) }).catch(() => undefined);
-  }, [route.view, workspaceInView, codePty]);
+  }, [go, open, back, forward, problem, push, fail]);
 
   return (
     <div className="app" data-rail={railPosition}>
@@ -325,31 +389,20 @@ function Shell() {
       <VoiceLayer />
       <CallBar />
       <SessionWatch />
+      <LookingReporter view={route.view} />
       <MainNotices vibyShown={orchestrator || (route.view === "orchestrator" && !route.copyId)} />
       <ReminderCards />
       <ProactiveCallCard />
-      {isComputerRunning && (
-        <div className="viby-acting-pill-wrap" role="status" aria-live="polite" data-testid="viby-acting-pill">
-          <div className="viby-acting-pill">
-            <span className="viby-acting-dot" aria-hidden />
-            <span className="viby-acting-label truncate">{actingLabel || translateNow("orch.computer")}</span>
-            <span className="viby-acting-hint">{translateNow("viby.actingPillHint")}</span>
-            <Button
-              size="sm"
-              variant="danger"
-              onClick={() => {
-                void call("orchestrator.abortRun").catch(() => undefined);
-                push("info", translateNow("viby.stoppedToast"));
-              }}
-            >
-              {translateNow("viby.actingPillStop")}
-            </Button>
-          </div>
-        </div>
+      <VibyActingOverlay />
+      {(switcher || orchestrator || lockdown) && (
+        <CrashBoundary>
+          <Suspense fallback={null}>
+            {switcher && <Switcher onClose={closeSwitcher} />}
+            {orchestrator && <OrchestratorBar onClose={closeOrchestrator} />}
+            {lockdown && <LockdownModal onClose={closeLockdown} />}
+          </Suspense>
+        </CrashBoundary>
       )}
-      {switcher && <Switcher onClose={() => setSwitcher(false)} />}
-      {orchestrator && <OrchestratorBar onClose={closeOrchestrator} />}
-      {lockdown && <LockdownModal onClose={() => setLockdown(false)} />}
       <Rail position={railPosition} />
       <main className="stage">
         <CrashBoundary key={route.view}>
@@ -369,21 +422,26 @@ function Shell() {
         <CrashBoundary>
           <CodeView active={route.view === "code"} route={route.view === "code" ? route : null} />
         </CrashBoundary>
-        <CrashBoundary>
-          <BrowserView active={route.view === "browser"} />
-        </CrashBoundary>
+        {showBrowser && (
+          <CrashBoundary>
+            <Suspense fallback={route.view === "browser" ? <ViewLoading /> : null}>
+              <BrowserView active={route.view === "browser"} />
+            </Suspense>
+          </CrashBoundary>
+        )}
       </main>
     </div>
   );
 }
 
 /** The welcome tour (first launch, or replayed from Help) and the shortcut sheet. */
-function Guides() {
+const Guides = memo(function Guides() {
   const { fail } = useToast();
   const settings = useSettings().data;
   const appPath = useAppInfo().data?.appPath ?? "";
   const [tour, setTour] = useState<TourKind | null>(null);
   const [shortcuts, setShortcuts] = useState(false);
+  const [whichOne, setWhichOne] = useState(false);
   const [update, setUpdate] = useState(false);
   const autoOpened = useRef(false);
 
@@ -398,16 +456,20 @@ function Guides() {
   useEffect(() => {
     const start = (event: Event) => {
       setShortcuts(false);
+      setWhichOne(false);
       setTour(tourOf(event));
     };
     const keys = () => setShortcuts((open) => !open);
+    const showWhich = () => setWhichOne(true);
     const showUpdate = () => setUpdate(true);
     window.addEventListener(START_TOUR_EVENT, start);
     window.addEventListener(SHOW_SHORTCUTS_EVENT, keys);
+    window.addEventListener(SHOW_WHICH_ONE_EVENT, showWhich);
     window.addEventListener(SHOW_UPDATE_EVENT, showUpdate);
     return () => {
       window.removeEventListener(START_TOUR_EVENT, start);
       window.removeEventListener(SHOW_SHORTCUTS_EVENT, keys);
+      window.removeEventListener(SHOW_WHICH_ONE_EVENT, showWhich);
       window.removeEventListener(SHOW_UPDATE_EVENT, showUpdate);
     };
   }, []);
@@ -417,16 +479,21 @@ function Guides() {
     void call("settings.save", { tourDone: true }).catch((error: unknown) => fail(error, translateNow("settings.saveFailed")));
   }, [fail]);
   const closeShortcuts = useCallback(() => setShortcuts(false), []);
+  const closeWhichOne = useCallback(() => setWhichOne(false), []);
+  const closeUpdate = useCallback(() => setUpdate(false), []);
 
+  if (!tour && !shortcuts && !whichOne && !update) return null;
   return (
-    <>
-      {tour && <Tour key={tour} kind={tour} onClose={closeTour} />}
-      {shortcuts && !tour && <ShortcutsModal onClose={closeShortcuts} />}
-      {!tour && <WhichOneSheet />}
-      {update && !tour && <UpdateSheet appPath={appPath} onClose={() => setUpdate(false)} />}
-    </>
+    <CrashBoundary>
+      <Suspense fallback={null}>
+        {tour && <Tour key={tour} kind={tour} onClose={closeTour} />}
+        {shortcuts && !tour && <ShortcutsModal onClose={closeShortcuts} />}
+        {whichOne && !tour && <WhichOneSheet initialOpen onClose={closeWhichOne} />}
+        {update && !tour && <UpdateSheet appPath={appPath} onClose={closeUpdate} />}
+      </Suspense>
+    </CrashBoundary>
   );
-}
+});
 
 /** The dot on a rail button while something in that view wants you: amber and breathing when one waits, green when they only finished. */
 function RailDot({ marks }: { marks: readonly AttentionMark[] }) {
@@ -439,7 +506,7 @@ const MARK_PLACES: Partial<Record<ViewName, MarkPlace>> = { code: "code", agents
 /** Marks named in a rail button's tooltip before "and N more". */
 const MARKS_NAMED = 2;
 
-function Rail({ position }: { position: "left" | "top" }) {
+const Rail = memo(function Rail({ position }: { position: "left" | "top" }) {
   const tipSide = position === "top" ? "bottom" : "right";
   const t = useT();
   const { fail } = useToast();
@@ -709,7 +776,7 @@ function Rail({ position }: { position: "left" | "top" }) {
       {helpAnchor && <HelpPopover anchor={helpAnchor} onClose={() => setHelpAnchor(null)} />}
     </nav>
   );
-}
+});
 
 function LivePopover({ anchor, onClose }: { anchor: HTMLElement; onClose: () => void }) {
   const t = useT();

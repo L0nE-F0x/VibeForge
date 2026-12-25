@@ -1,7 +1,7 @@
 import { ArrowLeft, ArrowLeftRight, ArrowRight, ArrowUpDown, Bell, BellOff, Bot, Columns2, Copy, FileDiff, FolderOpen, FolderPlus, FolderTree, GitBranch, Laptop, Maximize2, MoreHorizontal, Pencil, Plus, Tag, Trash2, X } from "lucide-react";
 import { stripMarks } from "../../strip-marks.js";
-import { Fragment, useEffect, useRef, useState } from "react";
-import type { SyncShare, Workspace, WorkspaceCategory } from "../../../shared/api.js";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { LiveSession, MaestroCopy, SyncShare, Workspace, WorkspaceCategory } from "../../../shared/api.js";
 import { tildify } from "../../../shared/text.js";
 import { call, useAppInfo, useLive, useOrchestrator, useSync, useTasks, useWorkspaceStatus } from "../../api.js";
 import { useAttention, usePtyAttention } from "../../attention.js";
@@ -125,7 +125,14 @@ export function WorkspaceList({
   /** With the list folded to its strip, what another machine asks is behind a mark there. */
   const [asksOpen, setAsksOpen] = useState(false);
   const asks = (sync?.requests.length ?? 0) + (sync?.offers.length ?? 0);
-  const shareOf = (workspaceId: string) => sync?.shares.find((share) => share.workspaceId === workspaceId) ?? null;
+  const shareByWorkspace = useMemo(() => {
+    const map = new Map<string, SyncShare>();
+    for (const share of sync?.shares ?? []) {
+      if (share.workspaceId && !map.has(share.workspaceId)) map.set(share.workspaceId, share);
+    }
+    return map;
+  }, [sync?.shares]);
+  const shareOf = useCallback((workspaceId: string) => shareByWorkspace.get(workspaceId) ?? null, [shareByWorkspace]);
   /** Sync in a workspace's menu: its share when it has one, else each paired machine, else the way to set sync up. */
   const syncItems = (workspace: Workspace): MenuItem[] => {
     const share = shareOf(workspace.id);
@@ -160,39 +167,74 @@ export function WorkspaceList({
     t("code.categoryAddFailed"),
   );
 
-  const liveCount = (workspaceId: string) => live.filter((session) => session.workspaceId === workspaceId).length;
-  const workspaceIds = new Set(workspaces.map((workspace) => workspace.id));
-
-  /** A Viby copy or isolated task copy waiting for review on this workspace. */
-  const copyReviewFor = (workspaceId: string): CopyReview | null => {
-    const ownCopy = copies.find((copy) => copy.openedWorkspaceId === workspaceId);
-    if (ownCopy) return { name: ownCopy.name, open: () => go({ view: "orchestrator", copyId: ownCopy.id }) };
-    const sourceCopy = copies.find((copy) => (!copy.openedWorkspaceId || !workspaceIds.has(copy.openedWorkspaceId)) && copy.workspaceId === workspaceId);
-    if (sourceCopy) return { name: sourceCopy.name, open: () => go({ view: "orchestrator", copyId: sourceCopy.id }) };
-    const taskCopy = tasks.find((task) => task.workspaceId === workspaceId && task.status === "review" && Boolean(task.copy));
-    if (taskCopy) return { name: taskCopy.title, open: () => go({ view: "tasks", taskId: taskCopy.id }) };
-    return null;
-  };
-
-  const activityOf = (workspaceId: string): number => {
-    const status = statuses?.[workspaceId];
-    let latest = Math.max(activityTime(status?.lastRunAt), activityTime(status?.lastCommitAt));
+  const liveByWorkspace = useMemo(() => {
+    const map = new Map<string, LiveSession[]>();
     for (const session of live) {
-      if (session.workspaceId !== workspaceId) continue;
-      latest = Math.max(latest, activityTime(session.quietAt), activityTime(session.cliSince), activityTime(session.startedAt));
+      if (!session.workspaceId) continue;
+      let list = map.get(session.workspaceId);
+      if (!list) {
+        list = [];
+        map.set(session.workspaceId, list);
+      }
+      list.push(session);
     }
+    return map;
+  }, [live]);
+  const liveCount = (workspaceId: string) => liveByWorkspace.get(workspaceId)?.length ?? 0;
+
+  const latestMarkTsByWorkspace = useMemo(() => {
+    const map = new Map<string, number>();
     for (const mark of ptyAttention.values()) {
-      if (mark.workspaceId === workspaceId) latest = Math.max(latest, activityTime(mark.since));
+      if (!mark.workspaceId) continue;
+      const ts = activityTime(mark.since);
+      if (ts > (map.get(mark.workspaceId) ?? 0)) map.set(mark.workspaceId, ts);
+    }
+    return map;
+  }, [ptyAttention]);
+
+  const { ownCopyByWorkspace, copyReviewByWorkspace, latestCopyTsByWorkspace } = useMemo(() => {
+    const wsIds = new Set(workspaces.map((workspace) => workspace.id));
+    const own = new Map<string, MaestroCopy>();
+    const review = new Map<string, CopyReview>();
+    const latestCopyTs = new Map<string, number>();
+    for (const copy of copies) {
+      const ts = activityTime(copy.at);
+      if (copy.openedWorkspaceId) {
+        if (!own.has(copy.openedWorkspaceId)) own.set(copy.openedWorkspaceId, copy);
+        if (!review.has(copy.openedWorkspaceId)) {
+          review.set(copy.openedWorkspaceId, { name: copy.name, open: () => go({ view: "orchestrator", copyId: copy.id }) });
+        }
+        if (ts > (latestCopyTs.get(copy.openedWorkspaceId) ?? 0)) latestCopyTs.set(copy.openedWorkspaceId, ts);
+      }
+      if (copy.workspaceId && ts > (latestCopyTs.get(copy.workspaceId) ?? 0)) {
+        latestCopyTs.set(copy.workspaceId, ts);
+      }
     }
     for (const copy of copies) {
-      if (copy.openedWorkspaceId === workspaceId || copy.workspaceId === workspaceId) latest = Math.max(latest, activityTime(copy.at));
+      if ((!copy.openedWorkspaceId || !wsIds.has(copy.openedWorkspaceId)) && copy.workspaceId && !review.has(copy.workspaceId)) {
+        review.set(copy.workspaceId, { name: copy.name, open: () => go({ view: "orchestrator", copyId: copy.id }) });
+      }
     }
     for (const task of tasks) {
-      if (task.workspaceId !== workspaceId) continue;
-      latest = Math.max(latest, activityTime(task.updatedAt), activityTime(task.lastRun?.endedAt), activityTime(task.lastRun?.startedAt));
+      if (task.workspaceId && task.status === "review" && task.copy && !review.has(task.workspaceId)) {
+        review.set(task.workspaceId, { name: task.title, open: () => go({ view: "tasks", taskId: task.id }) });
+      }
     }
-    return latest;
-  };
+    return { ownCopyByWorkspace: own, copyReviewByWorkspace: review, latestCopyTsByWorkspace: latestCopyTs };
+  }, [workspaces, copies, tasks, go]);
+
+  const latestTaskTsByWorkspace = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const task of tasks) {
+      if (!task.workspaceId) continue;
+      const ts = Math.max(activityTime(task.updatedAt), activityTime(task.lastRun?.endedAt), activityTime(task.lastRun?.startedAt));
+      if (ts > (map.get(task.workspaceId) ?? 0)) map.set(task.workspaceId, ts);
+    }
+    return map;
+  }, [tasks]);
+
+  /** A Viby copy or isolated task copy waiting for review on this workspace. */
+  const copyReviewFor = (workspaceId: string): CopyReview | null => copyReviewByWorkspace.get(workspaceId) ?? null;
 
   // ------------------------------------------------ categories, search, filter, sort, group, select
   const { currentCategory, activeCategory, selectCategory } = useWorkspaceCategory(categories);
@@ -223,44 +265,71 @@ export function WorkspaceList({
     saveWorkspaceView(merged);
   };
   const [removing, setRemoving] = useState(false);
-  const factsCache = new Map<string, WorkspaceFacts>();
-  const facts = (workspace: Workspace): WorkspaceFacts => {
-    const cached = factsCache.get(workspace.id);
-    if (cached) return cached;
-    const sessions = live.filter((session) => session.workspaceId === workspace.id);
-    const status = statuses?.[workspace.id];
-    const ownCopy = copies.find((copy) => copy.openedWorkspaceId === workspace.id);
-    const computed: WorkspaceFacts = {
-      name: workspace.name,
-      path: tildify(workspace.path, home),
-      open: sessions.length > 0,
-      working: sessions.some((session) => Boolean(session.working)),
-      waiting: attention.get(workspace.id) === "waiting",
-      review: copyReviewFor(workspace.id) !== null,
-      synced: shareOf(workspace.id) !== null,
-      git: status?.git ?? Boolean(ownCopy),
-      branch: status?.branch ?? ownCopy?.branch ?? null,
-      dirty: status?.dirty ?? 0,
-      ahead: status?.ahead ?? 0,
-      activityAt: activityOf(workspace.id),
-    };
-    factsCache.set(workspace.id, computed);
-    return computed;
-  };
 
-  const tabWorkspaces = workspacesInCategory(workspaces, activeCategory);
+  const factsById = useMemo(() => {
+    const map = new Map<string, WorkspaceFacts>();
+    for (const workspace of workspaces) {
+      const sessions = liveByWorkspace.get(workspace.id) ?? [];
+      const status = statuses?.[workspace.id];
+      const ownCopy = ownCopyByWorkspace.get(workspace.id);
+      let latest = Math.max(
+        activityTime(status?.lastRunAt),
+        activityTime(status?.lastCommitAt),
+        latestMarkTsByWorkspace.get(workspace.id) ?? 0,
+        latestCopyTsByWorkspace.get(workspace.id) ?? 0,
+        latestTaskTsByWorkspace.get(workspace.id) ?? 0,
+      );
+      for (const session of sessions) {
+        latest = Math.max(latest, activityTime(session.quietAt), activityTime(session.cliSince), activityTime(session.startedAt));
+      }
+      map.set(workspace.id, {
+        name: workspace.name,
+        path: tildify(workspace.path, home),
+        open: sessions.length > 0,
+        working: sessions.some((session) => Boolean(session.working)),
+        waiting: attention.get(workspace.id) === "waiting",
+        review: copyReviewByWorkspace.has(workspace.id),
+        synced: shareByWorkspace.has(workspace.id),
+        git: status?.git ?? Boolean(ownCopy),
+        branch: status?.branch ?? ownCopy?.branch ?? null,
+        dirty: status?.dirty ?? 0,
+        ahead: status?.ahead ?? 0,
+        activityAt: latest,
+      });
+    }
+    return map;
+  }, [workspaces, liveByWorkspace, statuses, ownCopyByWorkspace, latestMarkTsByWorkspace, latestCopyTsByWorkspace, latestTaskTsByWorkspace, home, attention, copyReviewByWorkspace, shareByWorkspace]);
+
+  const facts = useCallback(
+    (workspace: Workspace): WorkspaceFacts =>
+      factsById.get(workspace.id) ?? {
+        name: workspace.name,
+        path: tildify(workspace.path, home),
+        open: false,
+        working: false,
+        waiting: false,
+        review: false,
+        synced: false,
+      },
+    [factsById, home],
+  );
+
+  const tabWorkspaces = useMemo(() => workspacesInCategory(workspaces, activeCategory), [workspaces, activeCategory]);
   const hasQuery = query.trim() !== "";
   const hasFilters = view.filters.length > 0;
   const narrowed = hasQuery || hasFilters;
   const viewChanged = !isDefaultWorkspaceView(view);
-  const groups = groupWorkspaces(tabWorkspaces, facts, view, query, t.language);
-  const shown = groups.flatMap((group) => group.items);
+  const groups = useMemo(() => groupWorkspaces(tabWorkspaces, facts, view, query, t.language), [tabWorkspaces, facts, view, query, t.language]);
+  const shown = useMemo(() => groups.flatMap((group) => group.items), [groups]);
   const selection = useSelection(shown, (workspace) => workspace.id);
   const selecting = selection.selecting;
-  const counts = filterCounts(tabWorkspaces, facts, view.filters, query);
+  const counts = useMemo(() => filterCounts(tabWorkspaces, facts, view.filters, query), [tabWorkspaces, facts, view.filters, query]);
   // Folded to its strip there is no search or filter to see, so the strip only follows the sort and grouping.
-  const stripped = view.sort === "manual" && view.group === "none" ? tabWorkspaces : viewWorkspaces(tabWorkspaces, facts, { ...view, filters: [] }, "", t.language);
-  const stripLetters = stripMarks(stripped.map((workspace) => workspace.name));
+  const stripped = useMemo(
+    () => (view.sort === "manual" && view.group === "none" ? tabWorkspaces : viewWorkspaces(tabWorkspaces, facts, { ...view, filters: [] }, "", t.language)),
+    [tabWorkspaces, facts, view, t.language],
+  );
+  const stripLetters = useMemo(() => stripMarks(stripped.map((workspace) => workspace.name)), [stripped]);
   // Reordering changes your manual order when flat/unfiltered; dragging onto a category tab works anytime outside Select.
   const canReorder = !narrowed && view.sort === "manual" && view.group === "none" && !selecting;
   const canDrag = (canReorder || categories.length > 0) && !selecting;
@@ -735,7 +804,18 @@ export function WorkspaceList({
                     </span>
                     {!selecting && (
                       <span className="row-actions" onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()}>
-                        <MenuButton size="sm" variant="ghost" icon={MoreHorizontal} title={t("code.workspaceActions")} items={workspaceItems(workspace)} />
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          icon={MoreHorizontal}
+                          title={t("code.workspaceActions")}
+                          pressed={workspaceMenu?.workspace.id === workspace.id ? true : undefined}
+                          onClick={(event) =>
+                            setWorkspaceMenu(
+                              workspaceMenu?.workspace.id === workspace.id ? null : { workspace, anchor: event.currentTarget },
+                            )
+                          }
+                        />
                       </span>
                     )}
                   </div>

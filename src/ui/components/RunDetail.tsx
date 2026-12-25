@@ -24,7 +24,7 @@ import {
   Trash2,
   Undo2,
 } from "lucide-react";
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import type { CopyReview, RunRestoreAvailability, RunRestorePreview, RunRestoreUndoResult, RunView, TaskView, Topic } from "../../shared/api.js";
 import { formatAgyOrchestratorSummary } from "../../shared/launch-options.js";
 import { LOCAL_ENGINE_ID, shortLocalModel } from "../../shared/local.js";
@@ -379,8 +379,12 @@ export function runPaths(snapshot: string): string[] {
 function RunOverview({ transcript, snapshot, changes, show }: { transcript: string; snapshot: string; changes: string | null; show: (tab: Tab) => void }) {
   const t = useT();
   const { active } = usePrivacy();
-  const excerpt = transcriptEnd(active ? maskSecrets(transcript) : transcript);
-  const paths = !active && changes && changes !== "No changes" ? runPaths(snapshot) : [];
+  // Slice the tail before secret masking so megabyte transcripts never run full-buffer regex passes for a 16-line excerpt.
+  const excerpt = useMemo(() => {
+    const tail = transcript.slice(-8192);
+    return transcriptEnd(active ? maskSecrets(tail) : tail);
+  }, [transcript, active]);
+  const paths = useMemo(() => (!active && changes && changes !== "No changes" ? runPaths(snapshot) : []), [active, changes, snapshot]);
   return (
     <div className="page-body">
       <div className="vstack page-narrow run-overview">
@@ -445,6 +449,7 @@ export function RunDetail({
   const run = bundle.data?.run;
   const files = bundle.data?.files;
   const restore = bundle.data?.restore ?? "missing";
+  const shownTranscript = useMemo(() => (tab === "transcript" && files?.transcript ? shownText(files.transcript) : ""), [tab, files?.transcript, shownText]);
   const heading = useRef<HTMLHeadingElement>(null);
   const terminal = useRef<TerminalHandle>(null);
   const [restorePreview, setRestorePreview] = useState<RunRestorePreview | null>(null);
@@ -681,7 +686,7 @@ export function RunDetail({
                 </Button>
                 <span className="faint">{t("run.transcriptNote")}</span>
               </div>
-              <pre className="pre">{shownText(files.transcript)}</pre>
+              <pre className="pre">{shownTranscript}</pre>
             </>
           ) : run.status === "running" && run.live && run.ptyId ? (
             <TranscriptSoFar ptyId={run.ptyId} />

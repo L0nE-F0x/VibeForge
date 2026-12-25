@@ -50,18 +50,8 @@ import { isShortcut, shortcutKeys } from "../shortcuts.js";
 // ends by starting a CLI in a folder of yours. Help in the rail (or Settings) replays it, and
 // Help's "Tour of every view" walks the full one.
 
-export const START_TOUR_EVENT = "vibeforge:start-tour";
-
-export type TourKind = "short" | "full";
-
-export function startTour(kind: TourKind = "short"): void {
-  window.dispatchEvent(new CustomEvent<TourKind>(START_TOUR_EVENT, { detail: kind }));
-}
-
-/** Which tour a start event asked for. */
-export function tourOf(event: Event): TourKind {
-  return (event as CustomEvent<unknown>).detail === "full" ? "full" : "short";
-}
+import type { TourKind } from "../events.js";
+export { START_TOUR_EVENT, startTour, tourOf, type TourKind } from "../events.js";
 
 /** What the short tour's last step started: its pane is spotlit on the card after it. */
 interface Started {

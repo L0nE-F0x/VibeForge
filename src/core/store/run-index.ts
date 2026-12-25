@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { isDirectory } from "../fsx.js";
 import { runFilePaths } from "../run-storage.js";
 import { listRunDirs, normalizeRun, readRunMeta, RUN_FILES, runDir, writeRunMeta } from "../runs.js";
@@ -143,6 +143,11 @@ export class RunIndex {
   private readonly dataRoot: string;
   private readonly db: DatabaseSync;
   private closed = false;
+  private getStmt: StatementSync | null = null;
+  private upsertStmt: StatementSync | null = null;
+  private countStmt: StatementSync | null = null;
+  private latestWorkspaceStmt: StatementSync | null = null;
+  private cutOffStmt: StatementSync | null = null;
 
   constructor(dataRoot: string) {
     this.dataRoot = dataRoot;
@@ -189,6 +194,11 @@ export class RunIndex {
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    this.getStmt = null;
+    this.upsertStmt = null;
+    this.countStmt = null;
+    this.latestWorkspaceStmt = null;
+    this.cutOffStmt = null;
     try {
       this.db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
     } catch {
@@ -262,14 +272,13 @@ export class RunIndex {
   }
 
   private indexRun(meta: RunMeta): void {
-    this.db
-      .prepare(
-        `INSERT INTO runs (${RUN_COLUMNS.join(", ")}) VALUES (${RUN_COLUMNS.map(() => "?").join(", ")})
-         ON CONFLICT(id) DO UPDATE SET ${RUN_COLUMNS.filter((column) => column !== "id")
-           .map((column) => `${column} = excluded.${column}`)
-           .join(", ")}`,
-      )
-      .run(...toRow(meta));
+    this.upsertStmt ??= this.db.prepare(
+      `INSERT INTO runs (${RUN_COLUMNS.join(", ")}) VALUES (${RUN_COLUMNS.map(() => "?").join(", ")})
+       ON CONFLICT(id) DO UPDATE SET ${RUN_COLUMNS.filter((column) => column !== "id")
+         .map((column) => `${column} = excluded.${column}`)
+         .join(", ")}`,
+    );
+    this.upsertStmt.run(...toRow(meta));
   }
 
   /** The only way run state changes: meta.json and the index move together. */
@@ -283,8 +292,41 @@ export class RunIndex {
   }
 
   getRun(id: string): RunMeta | null {
-    const row = this.db.prepare("SELECT * FROM runs WHERE id = ?").get(id);
+    this.getStmt ??= this.db.prepare("SELECT * FROM runs WHERE id = ?");
+    const row = this.getStmt.get(id);
     return row ? this.located(row) : null;
+  }
+
+  /** Fetch many runs by id in batched SQLite queries to avoid N+1 point lookups. */
+  getRunsByIds(ids: readonly string[]): Map<string, RunMeta> {
+    const out = new Map<string, RunMeta>();
+    const unique = [...new Set(ids.filter(Boolean))];
+    for (let offset = 0; offset < unique.length; offset += 400) {
+      const chunk = unique.slice(offset, offset + 400);
+      const rows = this.db
+        .prepare(`SELECT * FROM runs WHERE id IN (${chunk.map(() => "?").join(", ")})`)
+        .all(...chunk) as unknown[];
+      for (const row of rows) {
+        const run = this.located(row);
+        if (run) out.set(run.id, run);
+      }
+    }
+    return out;
+  }
+
+  /** Total indexed runs without loading or deserializing rows. */
+  countRuns(): number {
+    this.countStmt ??= this.db.prepare("SELECT COUNT(*) AS count FROM runs");
+    const row = this.countStmt.get() as { count?: unknown } | undefined;
+    return typeof row?.count === "number" ? row.count : 0;
+  }
+
+  /** Finished runs marked cut off, for late end-snapshot recovery on startup. */
+  cutOffRuns(): RunMeta[] {
+    this.cutOffStmt ??= this.db.prepare("SELECT * FROM runs WHERE cutOff IS NOT NULL AND status != 'running' ORDER BY startedAt DESC");
+    return (this.cutOffStmt.all() as unknown[])
+      .map((row) => this.located(row))
+      .filter((run): run is RunMeta => run !== null);
   }
 
   /**
@@ -391,9 +433,10 @@ export class RunIndex {
 
   /** Latest run timestamp (endedAt, else startedAt) recorded in each workspace, for sorting workspaces by activity. */
   latestWorkspaceRuns(): Record<string, string> {
-    const rows = this.db
-      .prepare("SELECT workspaceId, MAX(COALESCE(endedAt, startedAt)) AS lastAt FROM runs WHERE workspaceId IS NOT NULL GROUP BY workspaceId")
-      .all() as Array<{ workspaceId: string | null; lastAt: string | null }>;
+    this.latestWorkspaceStmt ??= this.db.prepare(
+      "SELECT workspaceId, MAX(COALESCE(endedAt, startedAt)) AS lastAt FROM runs WHERE workspaceId IS NOT NULL GROUP BY workspaceId",
+    );
+    const rows = this.latestWorkspaceStmt.all() as Array<{ workspaceId: string | null; lastAt: string | null }>;
     const out: Record<string, string> = {};
     for (const row of rows) {
       if (row.workspaceId && row.lastAt) out[row.workspaceId] = row.lastAt;

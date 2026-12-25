@@ -66,7 +66,7 @@ import { ATTACH_VIBY_IMAGE_EVENT, hasQueuedVibyAttachments, VibyComposer } from 
 // active work shows as a single thin line, and completed steps settle into tappable chips under
 // Viby's reply. Ctrl+Shift+O opens a compact keyboard-first drawer over Code sharing the same thread.
 
-export const OPEN_ORCHESTRATOR_EVENT = "vibeforge:open-orchestrator";
+export { OPEN_ORCHESTRATOR_EVENT } from "../events.js";
 export const THREAD_WINDOW_SIZE = 40;
 export const STICKY_SCROLL_THRESHOLD_PX = 60;
 const DRAFT_KEY = "orchestrator";

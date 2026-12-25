@@ -59,9 +59,14 @@ function squash(text: string): string {
   return text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 }
 
+/** Pre-normalized prefix of `words` for repeated `mentions` checks. */
+function mentionNeedle(words: string): string {
+  return squash(words).split(" ").slice(0, 8).join(" ");
+}
+
 /** True when `prompt` contains the start of the dictated words (the person may have added to them). */
 export function mentions(prompt: string, words: string): boolean {
-  const said = squash(words).split(" ").slice(0, 8).join(" ");
+  const said = mentionNeedle(words);
   return Boolean(said) && squash(prompt).includes(said);
 }
 
@@ -104,7 +109,8 @@ function begin(turns: LogTurn[], began: number): LogTurn {
  */
 function turnOf(turns: readonly LogTurn[], since: number, words: string): Turn {
   const sent = turns.flatMap(({ took, reply }) => took.filter(({ at }) => at >= since).map(({ text }) => ({ text, reply })));
-  const hit = words ? sent.find(({ text }) => mentions(text, words)) : undefined;
+  const needle = words ? mentionNeedle(words) : "";
+  const hit = needle ? sent.find(({ text }) => squash(text).includes(needle)) : undefined;
   const found = hit ?? sent[0];
   return found ? { prompted: true, matched: Boolean(hit), reply: found.reply } : NO_TURN;
 }
@@ -113,7 +119,8 @@ function turnOf(turns: readonly LogTurn[], since: number, words: string): Turn {
 function newestReply(turns: readonly LogTurn[], words: string, back: number): string | null {
   const newest = [...turns].reverse();
   const sent = newest.filter(({ took }) => took.length);
-  const hit = words ? sent.slice(0, 4).find(({ took, reply }) => reply?.trim() && took.some(({ text }) => mentions(text, words))) : undefined;
+  const needle = words ? mentionNeedle(words) : "";
+  const hit = needle ? sent.slice(0, 4).find(({ took, reply }) => reply?.trim() && took.some(({ text }) => squash(text).includes(needle))) : undefined;
   if (hit?.reply) return hit.reply.trim();
   // The newest turn may still be going; then the one before it is the latest answer.
   const last = sent[back - 1];
@@ -324,12 +331,30 @@ const agyCalls = (row: LogRow) => Array.isArray(row.tool_calls) && row.tool_call
 /** A conversation's rows by their step. A prompt that takes a step used before was sent after the person went back to there. */
 function agySteps(log: LogInput): LogRow[] {
   const step = (row: LogRow) => Number(row.step_index);
-  let steps: LogRow[] = [];
+  const steps: LogRow[] = [];
+  let maxStep = -Infinity;
+  let monotonic = true;
   for (const row of rowsOf(log)) {
-    if (row.type === "USER_INPUT") steps = steps.filter((other) => !(step(other) >= step(row)));
+    const s = step(row);
+    if (row.type === "USER_INPUT" && Number.isFinite(s) && s <= maxStep) {
+      if (monotonic) {
+        while (steps.length > 0 && step(steps[steps.length - 1]) >= s) steps.pop();
+      } else {
+        let write = 0;
+        for (let read = 0; read < steps.length; read += 1) {
+          if (!(step(steps[read]) >= s)) steps[write++] = steps[read];
+        }
+        steps.length = write;
+      }
+      maxStep = steps.length ? step(steps[steps.length - 1]) : -Infinity;
+    }
+    if (Number.isFinite(s)) {
+      if (s < maxStep) monotonic = false;
+      else maxStep = s;
+    }
     steps.push(row);
   }
-  return steps.sort((a, b) => step(a) - step(b) || 0);
+  return monotonic ? steps : steps.sort((a, b) => step(a) - step(b) || 0);
 }
 
 /**
@@ -670,7 +695,10 @@ export function turnThatTook(kind: ReplyLog, log: LogInput, events: LogInput, si
     const { matched, reply } = turnFor(kind, log, events, since, words);
     return matched ? { took: [words], reply: reply || null } : null;
   }
-  const asked = turns.filter(({ took }) => took.some(({ at, text }) => at >= since && holds(text, words)));
+  const said = squash(words);
+  const trimmed = words.trim();
+  const hasWords = (text: string) => (said ? squash(text).includes(said) : Boolean(trimmed) && text.includes(trimmed));
+  const asked = turns.filter(({ took }) => took.some(({ at, text }) => at >= since && hasWords(text)));
   const turn = asked.find(({ reply }) => reply) ?? asked.at(-1);
   return turn ? { took: turn.took.map(({ text }) => text), reply: turn.reply || null } : null;
 }

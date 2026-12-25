@@ -1,6 +1,6 @@
 import { ChevronDown, Eye, Pencil, Radar, Square, X } from "lucide-react";
 import { type ReactNode, useContext, useEffect, useId, useRef, useState } from "react";
-import type { LiveSession, OrchestratorTurn, OrchestratorView, WatchCondition } from "../../../shared/api.js";
+import type { LiveSession, OrchestratorTurn, WatchCondition } from "../../../shared/api.js";
 import { freshDefaultProactiveVoice } from "../../../shared/proactive-voice.js";
 import { localStamp, spanInWords } from "../../../shared/reminders.js";
 import { fireTime, timeAgo } from "../../../shared/text.js";
@@ -19,6 +19,9 @@ import { routeForMark, useAction, useNav } from "../../state.js";
 import { ProactivePanel } from "./ProactiveControl.js";
 import { isCodingCli, LeaveBar, sessionLabel } from "./shared.js";
 
+import { waiting, waitingBesides, WatchEye, watchTip } from "./watch-badge.js";
+export { waiting, waitingBesides, WatchEye, watchTip };
+
 // Viby on watch, in the window: the strip above the conversation while a watch is on, the form that
 // starts or changes one, and what the rail says of it from every other view.
 
@@ -27,33 +30,6 @@ const HOUR = 60 * 60 * 1000;
 const LOG_SHOWN = 12;
 
 // ------------------------------------------------------------------ what waits for the person
-
-/** How many things wait for the person. */
-export function waiting(needs: readonly WatchLine[]): number {
-  return needs.reduce((sum, need) => sum + need.count, 0);
-}
-
-/** The same without what the rail counts already: a question that is left to the person has its card, and a copy is one to review. */
-export function waitingBesides({ watch, turns }: OrchestratorView): number {
-  if (!watch) return 0;
-  const cards = turns.filter(({ note }) => note?.crew?.pending && !note.crew.alone && watch.watched.some((cli) => cli.ptyId === note.ptyId)).length;
-  return Math.max(0, waiting(watch.needs.filter(({ ask }) => ask !== "merge" && ask !== "discard")) - cards);
-}
-
-/** "Viby is on watch until 07:00 · 2 wait for you", for a tooltip. */
-export function watchTip(t: Translator, { until }: WatchView, count: number): string {
-  return [t("watch.ui.mark", { time: watchTime(until, Date.now(), t.language) }), count > 0 && t.count("watch.ui.needs", count)].filter(Boolean).join(" · ");
-}
-
-/** The small eye on Viby's buttons in the rail. It isn't a span: those are the buttons' labels. */
-export function WatchEye({ watch }: { watch: WatchView | undefined }) {
-  if (!watch) return null;
-  return (
-    <i className={`rail-eye${watch.needs.length ? " waiting" : ""}`} aria-hidden>
-      <Eye size={11} strokeWidth={2.4} />
-    </i>
-  );
-}
 
 /**
  * The question that something that waits is about, by its message's id. The log's key says it, as far

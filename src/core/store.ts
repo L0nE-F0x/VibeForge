@@ -81,6 +81,18 @@ export class Store {
     return this.runs.getRun(id);
   }
 
+  getRunsByIds(ids: readonly string[]): Map<string, RunMeta> {
+    return this.runs.getRunsByIds(ids);
+  }
+
+  countRuns(): number {
+    return this.runs.countRuns();
+  }
+
+  cutOffRuns(): RunMeta[] {
+    return this.runs.cutOffRuns();
+  }
+
   queryRuns(query: RunQuery = {}): RunMeta[] {
     return this.runs.queryRuns(query);
   }

@@ -101,6 +101,9 @@ export class AuditLog {
   private readonly maxLines: number;
   private readonly keepLines: number;
   private readonly now: () => Date;
+  private dirReady = false;
+  private cachedCount: number | null = null;
+  private cachedStamp: string | null = null;
 
   constructor(
     readonly file: string,
@@ -110,6 +113,22 @@ export class AuditLog {
     this.maxLines = Math.max(10, opts.maxLines ?? AUDIT_MAX_LINES);
     this.keepLines = Math.max(5, Math.min(this.maxLines - 1, opts.keepLines ?? AUDIT_KEEP_LINES));
     this.now = opts.now ?? (() => new Date());
+  }
+
+  private stampOf(): { key: string; size: number } | null {
+    try {
+      const stat = fs.statSync(this.file);
+      return { key: `${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`, size: stat.size };
+    } catch {
+      return null;
+    }
+  }
+
+  private ensureDir(): void {
+    const dir = path.dirname(this.file);
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    fs.chmodSync(dir, 0o700);
+    this.dirReady = true;
   }
 
   append(input: Omit<AuditEvent, "id" | "at">): AuditEvent {
@@ -125,13 +144,22 @@ export class AuditLog {
     };
     const line = `${JSON.stringify(event)}\n`;
     try {
-      const dir = path.dirname(this.file);
-      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-      fs.chmodSync(dir, 0o700);
-      fs.appendFileSync(this.file, line, { mode: 0o600 });
-      fs.chmodSync(this.file, 0o600);
-      this.maybeRotate();
+      const before = this.stampOf();
+      const knownBefore = before ? (this.cachedStamp === before.key ? this.cachedCount : null) : 0;
+      if (!this.dirReady) this.ensureDir();
+      try {
+        fs.appendFileSync(this.file, line, { mode: 0o600 });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        this.ensureDir();
+        fs.appendFileSync(this.file, line, { mode: 0o600 });
+      }
+      if (!before) fs.chmodSync(this.file, 0o600);
+      this.maybeRotate(knownBefore !== null ? knownBefore + 1 : null);
     } catch {
+      this.dirReady = false;
+      this.cachedCount = null;
+      this.cachedStamp = null;
       /* audit logging must never break user actions */
     }
     return event;
@@ -145,16 +173,21 @@ export class AuditLog {
     }
   }
 
-  private maybeRotate(): void {
-    let size = 0;
-    try {
-      size = fs.statSync(this.file).size;
-    } catch {
+  private maybeRotate(knownLines: number | null): void {
+    const stamp = this.stampOf();
+    if (!stamp) return;
+    const overBytes = stamp.size > this.maxBytes;
+    if (!overBytes && knownLines !== null && knownLines <= this.maxLines) {
+      this.cachedCount = knownLines;
+      this.cachedStamp = stamp.key;
       return;
     }
-    const overBytes = size > this.maxBytes;
     const lines = this.readRawLines();
-    if (!overBytes && lines.length <= this.maxLines) return;
+    if (!overBytes && lines.length <= this.maxLines) {
+      this.cachedCount = lines.length;
+      this.cachedStamp = stamp.key;
+      return;
+    }
 
     let kept = lines.slice(-this.keepLines);
     // Ensure rotated file also respects maxBytes even if individual lines are large.
@@ -164,6 +197,9 @@ export class AuditLog {
       body = `${kept.join("\n")}\n`;
     }
     writeFileAtomic(this.file, body, { mode: 0o600 });
+    const after = this.stampOf();
+    this.cachedCount = kept.length;
+    this.cachedStamp = after?.key ?? null;
   }
 
   private readEvents(): AuditEvent[] {
@@ -202,10 +238,22 @@ export class AuditLog {
   }
 
   count(): number {
-    return this.readEvents().length;
+    const stamp = this.stampOf();
+    if (!stamp) {
+      this.cachedCount = 0;
+      this.cachedStamp = null;
+      return 0;
+    }
+    if (this.cachedCount !== null && this.cachedStamp === stamp.key) return this.cachedCount;
+    const count = this.readEvents().length;
+    this.cachedCount = count;
+    this.cachedStamp = stamp.key;
+    return count;
   }
 
   clear(): void {
+    this.cachedCount = 0;
+    this.cachedStamp = null;
     try {
       fs.rmSync(this.file, { force: true });
     } catch {

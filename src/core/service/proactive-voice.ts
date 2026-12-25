@@ -433,26 +433,34 @@ export class ProactiveVoiceDesk {
   }
 
   recordMissed(event: ProactiveTriggerEvent, reason: MissedProactiveReason): MissedProactiveCall {
+    return this.recordMissedBatch([event], reason)[0];
+  }
+
+  private recordMissedBatch(events: readonly ProactiveTriggerEvent[], reason: MissedProactiveReason): MissedProactiveCall[] {
     const store = this.readStore();
-    const existingIndex = store.missed.findIndex((item) => item.issueKey === event.issueKey && item.reason === reason);
-    const entry: MissedProactiveCall = {
-      id: existingIndex >= 0 ? store.missed[existingIndex].id : randomUUID(),
-      issueKey: event.issueKey,
-      kind: event.kind,
-      ...(event.workspaceId ? { workspaceId: event.workspaceId } : {}),
-      ...(event.workspaceName ? { workspaceName: event.workspaceName } : {}),
-      ...(event.agentName ? { agentName: event.agentName } : {}),
-      title: event.title,
-      summary: event.summary,
-      reason,
-      at: this.core.now().toISOString(),
-      seen: false,
-    };
-    const nextMissed = existingIndex >= 0
-      ? [entry, ...store.missed.filter((_, index) => index !== existingIndex)]
-      : [entry, ...store.missed];
-    this.writeStore({ ...store, missed: nextMissed.slice(0, MAX_MISSED) });
-    return entry;
+    let missed = store.missed;
+    const nowIso = this.core.now().toISOString();
+    const created: MissedProactiveCall[] = [];
+    for (const event of events) {
+      const existingIndex = missed.findIndex((item) => item.issueKey === event.issueKey && item.reason === reason);
+      const entry: MissedProactiveCall = {
+        id: existingIndex >= 0 ? missed[existingIndex].id : randomUUID(),
+        issueKey: event.issueKey,
+        kind: event.kind,
+        ...(event.workspaceId ? { workspaceId: event.workspaceId } : {}),
+        ...(event.workspaceName ? { workspaceName: event.workspaceName } : {}),
+        ...(event.agentName ? { agentName: event.agentName } : {}),
+        title: event.title,
+        summary: event.summary,
+        reason,
+        at: nowIso,
+        seen: false,
+      };
+      missed = existingIndex >= 0 ? [entry, ...missed.filter((_, index) => index !== existingIndex)] : [entry, ...missed];
+      created.push(entry);
+    }
+    this.writeStore({ ...store, missed: missed.slice(0, MAX_MISSED) });
+    return created;
   }
 
   clearMissed(id?: string): WatchView {
@@ -1185,11 +1193,11 @@ export class ProactiveVoiceDesk {
 
     const now = this.core.now();
     if (isInQuietHours(settings.quietHours, now)) {
-      for (const event of raw) this.recordMissed(event, "quiet-hours");
+      this.recordMissedBatch(raw, "quiet-hours");
       return;
     }
     if (this.lastCallAtMs > 0 && now.getTime() - this.lastCallAtMs < settings.cooldownSeconds * 1000) {
-      for (const event of raw) this.recordMissed(event, "busy");
+      this.recordMissedBatch(raw, "busy");
       return;
     }
     const valid = await this.revalidateBatch(raw);

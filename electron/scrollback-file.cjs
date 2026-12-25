@@ -475,7 +475,18 @@ function redactedSpans(plain, shown) {
     j += REDACTED.length;
     const next = shown.indexOf(REDACTED, j);
     const after = shown.slice(j, next < 0 ? shown.length : next);
-    const end = next < 0 ? plain.length - after.length : after ? plain.indexOf(after, i + 1) : -1;
+    let end;
+    if (next < 0) {
+      end = plain.length - after.length;
+    } else if (!after) {
+      end = -1;
+    } else if (after.length <= 64) {
+      end = plain.indexOf(after, i + 1);
+    } else {
+      const probe = after.slice(0, 64);
+      end = plain.indexOf(probe, i + 1);
+      while (end > i && !plain.startsWith(after, end)) end = plain.indexOf(probe, end + 1);
+    }
     if (end <= i || !plain.startsWith(after, end)) return null;
     spans.push([i, end]);
     i = end;
@@ -489,23 +500,21 @@ function redactedSpans(plain, shown) {
  */
 function scrubShown(text) {
   if (!text.includes("\x1b[")) return text;
-  const from = new Int32Array(text.length);
-  let plain = "";
+  const plain = text.replace(CSI, "");
+  if (plain.length === text.length) return text;
+  const shown = scrubCore(plain);
+  if (shown === plain) return text;
+  const spans = redactedSpans(plain, shown);
+  if (!spans) return shown;
+  const from = new Int32Array(plain.length);
   let kept = 0;
   let at = 0;
   CSI.lastIndex = 0;
   for (let csi = CSI.exec(text); csi; csi = CSI.exec(text)) {
     for (let i = at; i < csi.index; i += 1) from[kept++] = i;
-    plain += text.slice(at, csi.index);
     at = csi.index + csi[0].length;
   }
-  if (!at) return text;
   for (let i = at; i < text.length; i += 1) from[kept++] = i;
-  plain += text.slice(at);
-  const shown = scrubCore(plain);
-  if (shown === plain) return text;
-  const spans = redactedSpans(plain, shown);
-  if (!spans) return shown;
   let out = "";
   let last = 0;
   for (const [start, end] of spans) {
@@ -537,23 +546,25 @@ function scrubSecrets(text) {
  */
 function scrubCore(text) {
   let out = redactPem(text);
-  out = out.replace(AUTH_HEADER, (full, prefix, value) => (isPlaceholder(value) ? full : `${prefix}${REDACTED}`));
-  out = out.replace(BEARER_TOKEN, (full, prefix, value) => (isPlainWord(value) || isPlaceholder(value) ? full : `${prefix}${REDACTED}`));
-  out = out.replace(BASIC_TOKEN, (full, prefix, value) => (isPlainWord(value) ? full : `${prefix}${REDACTED}`));
-  out = out.replace(CREDENTIAL_URL, (full, proto, user, pass) => (isPlaceholder(pass) ? full : `${proto}${user}:${REDACTED}@`));
+  const hasColon = out.includes(":");
+  if (hasColon) out = out.replace(AUTH_HEADER, (full, prefix, value) => (isPlaceholder(value) ? full : `${prefix}${REDACTED}`));
+  if (out.includes("Bearer")) out = out.replace(BEARER_TOKEN, (full, prefix, value) => (isPlainWord(value) || isPlaceholder(value) ? full : `${prefix}${REDACTED}`));
+  if (out.includes("Basic")) out = out.replace(BASIC_TOKEN, (full, prefix, value) => (isPlainWord(value) ? full : `${prefix}${REDACTED}`));
+  const hasScheme = hasColon && out.includes("://");
+  if (hasScheme) out = out.replace(CREDENTIAL_URL, (full, proto, user, pass) => (isPlaceholder(pass) ? full : `${proto}${user}:${REDACTED}@`));
   out = out.replace(PROVIDER_TOKEN, (token) => (WORDISH_TOKEN.test(token) ? token : REDACTED));
-  out = out.replace(TOKEN_URL, (full, proto, user) => (looksRandom(user, 16) ? `${proto}${REDACTED}@` : full));
-  out = out.replace(WEBHOOK_URL, `$1${REDACTED}`);
+  if (hasScheme) out = out.replace(TOKEN_URL, (full, proto, user) => (looksRandom(user, 16) ? `${proto}${REDACTED}@` : full));
+  if (out.includes("slack.com/") || out.includes("discord")) out = out.replace(WEBHOOK_URL, `$1${REDACTED}`);
   if (out.includes("-u") || out.includes("--user")) {
     out = out.replace(USER_FLAG, (full, prefix, pass, offset, whole) => {
       const line = whole.slice(Math.max(0, offset - 400), offset);
       return isPlaceholder(pass) || !USER_FLAG_COMMAND.test(line.slice(line.lastIndexOf("\n") + 1)) ? full : `${prefix}${REDACTED}`;
     });
   }
-  out = out.replace(SSHPASS, (full, prefix, pass) => (isPlaceholder(pass) ? full : `${prefix}${REDACTED}`));
-  out = out.replace(NPMRC_AUTH, (full, prefix, value) => (isPlaceholder(value) ? full : `${prefix}${REDACTED}`));
-  out = out.replace(ASSIGNMENT, redactAssignment);
-  out = out.replace(CLI_FLAG, redactFlagValue);
+  if (out.includes("sshpass")) out = out.replace(SSHPASS, (full, prefix, pass) => (isPlaceholder(pass) ? full : `${prefix}${REDACTED}`));
+  if (hasColon && out.includes(":_")) out = out.replace(NPMRC_AUTH, (full, prefix, value) => (isPlaceholder(value) ? full : `${prefix}${REDACTED}`));
+  if (hasColon || out.includes("=")) out = out.replace(ASSIGNMENT, redactAssignment);
+  if (out.includes("--")) out = out.replace(CLI_FLAG, redactFlagValue);
   if (out.includes(REDACTED)) out = out.replace(WRAPPED_TAIL, redactWrappedTail);
   return out;
 }

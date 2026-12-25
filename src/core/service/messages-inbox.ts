@@ -41,6 +41,11 @@ export class Inbox {
   private frozen = false;
   /** The live runs the last look for returned CLIs went by. */
   private linkedWith = "";
+  /** Memoized scrubbed text/re/also fields per message when secret scrubbing is on. */
+  private readonly scrubbedFields = new WeakMap<
+    InboxMessage,
+    { rawText: string; text: string; blanked: boolean; re?: Asked; also?: Asked[] }
+  >();
 
   constructor(private readonly core: ServiceCore) {
     this.messages = this.load();
@@ -106,16 +111,28 @@ export class Inbox {
 
   /** The messages as they are saved: without secrets, while Settings says so. A review is asked for in the window, which waits for it, so it doesn't outlive a restart. */
   private clean(): InboxMessage[] {
-    const scrub = this.core.store.readSettings().security.secretScrubbing ? scrubSecrets : (text: string) => text;
-    const asked = (one: Asked): Asked => (one.began ? { ...one, began: scrub(one.began) } : one);
+    const scrubbing = Boolean(this.core.store.readSettings().security.secretScrubbing);
+    if (!scrubbing) return this.messages.filter((message) => message.kind !== "review");
+    const asked = (one: Asked): Asked => (one.began ? { ...one, began: scrubSecrets(one.began) } : one);
     return this.messages.filter((message) => message.kind !== "review").map((message) => {
-      const text = scrub(message.text);
+      let cached = this.scrubbedFields.get(message);
+      if (!cached || cached.rawText !== message.text) {
+        const text = scrubSecrets(message.text);
+        cached = {
+          rawText: message.text,
+          text,
+          blanked: text !== message.text,
+          ...(message.re ? { re: asked(message.re) } : {}),
+          ...(message.also ? { also: message.also.map(asked) } : {}),
+        };
+        this.scrubbedFields.set(message, cached);
+      }
       return {
         ...message,
-        text,
-        ...(text === message.text ? {} : { blanked: true }),
-        ...(message.re ? { re: asked(message.re) } : {}),
-        ...(message.also ? { also: message.also.map(asked) } : {}),
+        text: cached.text,
+        ...(cached.blanked ? { blanked: true } : {}),
+        ...(cached.re ? { re: cached.re } : {}),
+        ...(cached.also ? { also: cached.also } : {}),
       };
     });
   }

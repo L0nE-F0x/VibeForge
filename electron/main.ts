@@ -474,6 +474,7 @@ function drawBrandIcon(): void {
   const key = JSON.stringify(colors);
   if (key === brandDrawnIn) return;
   brandDrawnIn = key;
+  const paletteName = ctx.palette.name;
   try {
     const image = nativeImage.createFromBuffer(iconPng(colors, 256));
     ctx.brandIcon = image.isEmpty() ? null : image;
@@ -481,11 +482,13 @@ function drawBrandIcon(): void {
     ctx.brandIcon = null;
     log.warn(`The icon could not be drawn in the theme's colours: ${describeError(error)}`);
   }
-  try {
-    if (refreshLauncherIcons(colors).length) log.info(`The launcher's icon now shows ${ctx.palette.name}'s colours`);
-  } catch (error) {
-    log.warn(`The launcher's icon could not be redrawn: ${describeError(error)}`);
-  }
+  setImmediate(() => {
+    try {
+      if (refreshLauncherIcons(colors).length) log.info(`The launcher's icon now shows ${paletteName}'s colours`);
+    } catch (error) {
+      log.warn(`The launcher's icon could not be redrawn: ${describeError(error)}`);
+    }
+  });
 }
 
 const startHidden = process.argv.includes(HIDDEN_ARG);
@@ -595,6 +598,8 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   app.whenReady().then(async () => {
+    // Overlap login-shell PATH discovery with folder lock acquisition so startup pays max(a, b) instead of a + b.
+    const shellPathReady = adoptShellPath(log);
     // One VibeForge per folder: a copy with another profile on the same folders stops here, before
     // it could settle the other copy's runs as ended or start a second Syncthing on the same data.
     const hold = await holdFolders([roots.dataRoot, roots.configRoot]).catch((error: unknown) => {
@@ -605,7 +610,7 @@ if (!app.requestSingleInstanceLock()) {
     if (hold) app.once("quit", hold.release);
     log.info(`VibeForge ${app.getVersion()} starting · Electron ${process.versions.electron} · ${osDescription()} · ${install} copy at ${ctx.appRoot}`);
     Menu.setApplicationMenu(null);
-    await adoptShellPath(log);
+    await shellPathReady;
     ctx.service = new TeamService({
       configRoot: roots.configRoot,
       dataRoot: roots.dataRoot,
@@ -641,7 +646,7 @@ if (!app.requestSingleInstanceLock()) {
     });
     ctx.palette = resolvePalette(ctx.service.getSettings().theme);
     // Initialize OS Keyring (safeStorage requires app ready), probe Linux system auth, and engage startup/tray-wake lock.
-    await security.initialize({ safeStorage, startHidden });
+    await security.initialize({ safeStorage, startHidden, deferSystemAuthProbe: true });
     remote.migrateKeysToKeyring();
     syncSessionWatch();
     // Belt-and-braces Strict Offline request guard on the default Chromium session.

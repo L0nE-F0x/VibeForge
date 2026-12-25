@@ -1367,13 +1367,20 @@ export class AppUiDriver {
       const timeoutMs = Math.max(100, Math.min(15_000, opts.num("timeout") ?? 5_000));
       const deadline = Date.now() + timeoutMs;
       if (/^change$/i.test(cond)) {
-        const baseline = (await wcWait.capturePage()).toPNG();
+        const snapshot = (img: { getSize?: () => { width: number; height: number }; toBitmap?: () => Buffer; toPNG: () => Buffer }) => {
+          const size = typeof img.getSize === "function" ? img.getSize() : { width: 0, height: 0 };
+          const bytes = typeof img.toBitmap === "function" ? img.toBitmap() : img.toPNG();
+          return { width: size.width, height: size.height, bytes };
+        };
+        const baseline = snapshot(await wcWait.capturePage());
         while (Date.now() < deadline) {
           checkInput?.();
           await new Promise((resolve) => setTimeout(resolve, 100));
           checkInput?.();
-          const next = (await wcWait.capturePage()).toPNG();
-          if (!next.equals(baseline)) return `Observed change in ${req.surface}.`;
+          const next = snapshot(await wcWait.capturePage());
+          if (next.width !== baseline.width || next.height !== baseline.height || !next.bytes.equals(baseline.bytes)) {
+            return `Observed change in ${req.surface}.`;
+          }
         }
         throw new Error(`Timed out waiting for change in ${req.surface} after ${timeoutMs}ms.`);
       }

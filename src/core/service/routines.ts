@@ -134,28 +134,53 @@ export class RoutineDesk {
 
   listRoutines(): RoutineView[] {
     this.pruneInactive();
+    const routines = this.core.store.listRoutines();
+    if (!routines.length) return [];
     const now = this.core.now();
-    return this.core.store.listRoutines().map((routine) => {
-      const agent = routine.agentId ? this.core.store.getAgent(routine.agentId) : null;
+    const workspaces = this.core.store.readWorkspaces().workspaces;
+    const agentsById = new Map(this.core.store.listAgents().map((agent) => [agent.id, agent]));
+    const live = this.core.listLive();
+    const liveRunsById = this.core.store.getRunsByIds(live.map((session) => session.runId).filter((id): id is string => Boolean(id)));
+    const ownPtysByRoutine = new Map<string, Set<string>>();
+    const liveStatusByRoutine = new Map<string, { running: boolean; needsInput: boolean }>();
+    for (const session of live) {
+      if (session.routineId) {
+        const set = ownPtysByRoutine.get(session.routineId) ?? new Set<string>();
+        set.add(session.ptyId);
+        ownPtysByRoutine.set(session.routineId, set);
+      }
+      if (!session.runId) continue;
+      const run = liveRunsById.get(session.runId);
+      if (!run?.routineId) continue;
+      const entry = liveStatusByRoutine.get(run.routineId) ?? { running: true, needsInput: false };
+      if (run.result === "question" || Boolean(session.needsInput)) entry.needsInput = true;
+      liveStatusByRoutine.set(run.routineId, entry);
+    }
+    const engineIssueByAgentEngine = new Map<string, string | null>();
+    const firstPlaceByAgent = new Map<string, string | null>();
+    return routines.map((routine) => {
+      const agent = routine.agentId ? (agentsById.get(routine.agentId) ?? null) : null;
       const recent = this.core.store.queryRuns({ routineId: routine.id, limit: 20 });
       const last = recent[0] ?? null;
       const streak = failStreak(recent);
-      const folder = agent ? this.core.firstPlace(agent.places) : null;
-      const own = new Set(this.core.listLive().filter((session) => session.routineId === routine.id).map((session) => session.ptyId));
-      const stillRunning = this.routineStillRunning(routine.id);
-      const needsInput = Boolean(
-        stillRunning &&
-          this.core.listLive().some((session) => {
-            if (!session.runId) return false;
-            const run = this.core.store.getRun(session.runId);
-            return run?.routineId === routine.id && (run.result === "question" || Boolean(session.needsInput));
-          }),
-      );
+      let folder: string | null = null;
+      if (agent) {
+        if (firstPlaceByAgent.has(agent.id)) folder = firstPlaceByAgent.get(agent.id) ?? null;
+        else {
+          folder = this.core.firstPlace(agent.places);
+          firstPlaceByAgent.set(agent.id, folder);
+        }
+      }
+      const own = ownPtysByRoutine.get(routine.id) ?? new Set<string>();
+      const liveStatus = liveStatusByRoutine.get(routine.id);
+      const stillRunning = Boolean(liveStatus?.running);
+      const needsInput = Boolean(liveStatus?.needsInput);
       const copyOwned = routine.copy ? Boolean(ownedCopyPath(this.copyOwner(routine.id), routine.copy.path)) : true;
+      const workspaceName = folder ? (workspaces.find((ws) => isPathInside(ws.path, folder))?.name ?? path.basename(folder)) : null;
       return {
         ...routine,
         agentName: agent?.name ?? null,
-        issues: this.routineIssues(routine, agent),
+        issues: this.routineIssues(routine, agent, { engineIssueByAgentEngine, folder }),
         stillRunning,
         needsInput,
         description: describeSchedule(routine.schedule),
@@ -163,7 +188,7 @@ export class RoutineDesk {
         lastRun: last ? this.core.view(last) : null,
         recentRuns: recent.slice(0, ROUTINE_RECENT_RUNS).map((run) => this.core.view(run)),
         copyOwned,
-        workspaceName: folder ? (this.workspaceFor(folder)?.name ?? path.basename(folder)) : null,
+        workspaceName,
         failStreak: streak,
         failing: streak >= ROUTINE_FAILING,
         writers: !routine.isolated && folder ? this.turns.writersNow(folder, own) : [],
@@ -1100,13 +1125,23 @@ export class RoutineDesk {
     return null;
   }
 
-  private routineIssues(routine: Routine, agent: Agent | null): string[] {
+  private routineIssues(
+    routine: Routine,
+    agent: Agent | null,
+    cache?: { engineIssueByAgentEngine: Map<string, string | null>; folder: string | null },
+  ): string[] {
     if (!agent) return ["The agent for this routine is gone."];
     const issues: string[] = [];
     if (!agent.allowRoutines) issues.push(`${agent.name} does not allow routines.`);
-    const target = this.core.resolveLaunchTarget({ engineId: agent.engine, fromAgent: true });
-    if (!this.core.resolveEngine(target.engineId, { model: target.model })) issues.push(this.core.engineMissingText(target.engineId));
-    if (!this.core.firstPlace(agent.places)) issues.push("None of the agent's allowed folders exist.");
+    let engineIssue = cache?.engineIssueByAgentEngine.get(agent.engine);
+    if (engineIssue === undefined) {
+      const target = this.core.resolveLaunchTarget({ engineId: agent.engine, fromAgent: true });
+      engineIssue = this.core.resolveEngine(target.engineId, { model: target.model }) ? null : this.core.engineMissingText(target.engineId);
+      cache?.engineIssueByAgentEngine.set(agent.engine, engineIssue);
+    }
+    if (engineIssue) issues.push(engineIssue);
+    const folder = cache ? cache.folder : this.core.firstPlace(agent.places);
+    if (!folder) issues.push("None of the agent's allowed folders exist.");
     if (!isScheduleValid(routine.schedule)) issues.push("The schedule is not valid.");
     if (routine.timeoutMinutes !== null && !isRoutineTimeoutValid(routine.timeoutMinutes)) issues.push("Time limits must be between 5 minutes and 7 days.");
     return issues;

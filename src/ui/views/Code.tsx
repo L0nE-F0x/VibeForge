@@ -1,5 +1,5 @@
 import { Bot, Columns2, Columns3, FolderPlus, Grid2X2, Maximize2, PanelRight, Play, Rows2, Square, SquareTerminal, TerminalSquare, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import type { LiveSession, Workspace, WorkspaceFile } from "../../shared/api.js";
 import { shellQuote, tildify } from "../../shared/text.js";
 import { call, on, useAgents, useAppInfo, useEngines, useLive, useSettings, useWorkspaces } from "../api.js";
@@ -66,7 +66,7 @@ function useStableActions<T extends object>(actions: T): T {
   return stable.current;
 }
 
-export function CodeView({ active, route }: { active: boolean; route: Extract<Route, { view: "code" }> | null }) {
+export const CodeView = memo(function CodeView({ active, route }: { active: boolean; route: Extract<Route, { view: "code" }> | null }) {
   const t = useT();
   const { go, replace } = useNav();
   const { active: privacyOn } = usePrivacy();
@@ -768,4 +768,4 @@ export function CodeView({ active, route }: { active: boolean; route: Extract<Ro
       )}
     </div>
   );
-}
+});

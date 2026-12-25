@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { memo, useEffect, useRef } from "react";
 import type { DeskNotice } from "../shared/api.js";
 import { call, on } from "./api.js";
 import { useCopyDiagnostics } from "./components/Help.js";
@@ -50,7 +50,7 @@ async function continueCutOff(asked: readonly CutOffRun[]): Promise<{ continued:
 // answering again, and errors nothing handled. Notices said while no page was there (the page that
 // crashed, say) are taken when this one loads.
 
-export function MainNotices({ vibyShown }: { /** Viby's conversation is on screen, in its view or its bar. */ vibyShown: boolean }) {
+export const MainNotices = memo(function MainNotices({ vibyShown }: { /** Viby's conversation is on screen, in its view or its bar. */ vibyShown: boolean }) {
   const { push, dismiss, fail } = useToast();
   const { go } = useNav();
   const copyDiagnostics = useCopyDiagnostics();
@@ -192,4 +192,4 @@ export function MainNotices({ vibyShown }: { /** Viby's conversation is on scree
   }, [push, fail]);
 
   return null;
-}
+});

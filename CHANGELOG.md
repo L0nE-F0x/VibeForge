@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+### Changed
+
+- **Performance across startup, terminals, background scanners, boards and the UI.** Overlapping login-shell `PATH` discovery with startup lock checks, deferring system-auth probing when App Lock is off, lazy-loading browser favicons, and faster brand icon encoding reduce cold-start latency. Terminal secret scrubbing now takes a fast path on clean ANSI streams, file-link resolution runs asynchronously with a shared LRU cache and hover coalescing, `ReplayTerminal` reuses its XTerm instance across runs, and `RunOverview` slices large transcripts before secret masking. OpenCode reply queries filter `session_part` rows in SQL instead of full-table scans, `UsageScanner` tracks incremental SQLite cursors for Antigravity and OpenCode databases, `SwarmWatch` runs only while ZERG MODE has live terminals, `TaskDesk`/`RoutineDesk`/`WorkspaceList` batch and index lookups instead of O(N²) scans, `AuditLog` caches line counts, `BrowserStore` memoizes scrubbed entries, companion JSON gzip runs off the event loop, and heavy views and overlays (`Orchestrator`, `Browser`, `Tour`, `Switcher`, `Update`, `Shortcuts`, `WhichOne`, `Lockdown`) are code-split out of the initial renderer bundle.
+
 ## [4.8.0] - 2026-12-25
 
 The built-in Browser gets the everyday things you expect: site icons that load behind a sign-in, a right-click menu, dictation into pages, and controls for the video playing behind your work.

@@ -1348,11 +1348,12 @@ function tellStatus(session) {
  * null for the terminal's own shell. While that can't be read (no /proc, no open files left) it is
  * the one known last, so that no record is dropped for it.
  * @param {Session} session
+ * @param {number | null} [knownGroup]
  */
-function holderOf(session) {
+function holderOf(session, knownGroup) {
   try {
-    const group = foregroundGroup(session);
-    if (group > 0) session.holder = group === session.pid && runsShell(session) ? null : group;
+    const group = knownGroup === undefined ? foregroundGroup(session) : knownGroup;
+    if (group !== null && group > 0) session.holder = group === session.pid && runsShell(session) ? null : group;
   } catch {
     /* as above */
   }
@@ -1375,11 +1376,12 @@ function foregroundGroup(session) {
  * The command line of whatever holds the terminal's foreground, when that isn't the process
  * VibeForge started: `claude` typed into a shell, say. Linux only (/proc); null elsewhere.
  * @param {Session} session
+ * @param {number | null} [knownGroup]
  * @returns {{ argv: string[], cwd: string | null } | null}
  */
-function readForeground(session) {
-  const tpgid = foregroundGroup(session);
-  if (!(tpgid > 0) || tpgid === session.pid) return null;
+function readForeground(session, knownGroup) {
+  const tpgid = knownGroup === undefined ? foregroundGroup(session) : knownGroup;
+  if (tpgid === null || !(tpgid > 0) || tpgid === session.pid) return null;
   const argv = fs.readFileSync(`/proc/${tpgid}/cmdline`, "utf8").split("\0").filter(Boolean);
   if (!argv.length) return null;
   /** @type {string | null} */
@@ -1392,10 +1394,13 @@ function readForeground(session) {
   return { argv, cwd };
 }
 
-/** @param {Session} session */
-function foreground(session) {
+/**
+ * @param {Session} session
+ * @param {number | null} [knownGroup]
+ */
+function foreground(session, knownGroup) {
   try {
-    return readForeground(session);
+    return readForeground(session, knownGroup);
   } catch {
     return null;
   }
@@ -1405,9 +1410,16 @@ setInterval(() => {
   for (const session of sessions.values()) {
     if (session.exited) continue;
     session.answers = 0;
-    session.records.heldBy(holderOf(session));
+    /** @type {number | null} */
+    let group = null;
+    try {
+      group = foregroundGroup(session);
+    } catch {
+      group = null;
+    }
+    session.records.heldBy(holderOf(session, group));
     tellStatus(session);
-    const found = foreground(session);
+    const found = foreground(session, group);
     const key = found ? found.argv.join("\0") : "";
     if (key === (session.programKey || "")) continue;
     session.programKey = key;

@@ -1,21 +1,18 @@
-import { BookOpen, Bug, Compass, Download, Globe, Keyboard, Lightbulb, Map as MapIcon, RefreshCw, ScrollText, Stethoscope } from "lucide-react";
+import { BookOpen, Bug, Compass, Download, Globe, Keyboard, Lightbulb, Map as MapIcon, RefreshCw, ScrollText, Signpost, Stethoscope } from "lucide-react";
 import { useCallback, useRef } from "react";
 import type { AppInfo, Engine, Settings } from "../../shared/api.js";
 import { computerText } from "../../shared/computer.js";
 import { diagnosticLog, shortenHome } from "../../shared/diagnostics.js";
-import type { DictateButton } from "../../shared/dictation.js";
 import { scrubSecrets } from "../../shared/secret-scrub.js";
 import { call, useAppInfo, useEngines, useSettings, useUpdate } from "../api.js";
-import { useT, type Key } from "../i18n/index.js";
+import { SHOW_SHORTCUTS_EVENT, showUpdate, showWhichOne, startTour } from "../events.js";
+import { useT } from "../i18n/index.js";
 import { maskSecrets } from "../privacy.js";
-import { shortcutKeys, shortcutSheet } from "../shortcuts.js";
+import { shortcutKeys } from "../shortcuts.js";
 import { useToast } from "../state.js";
 import { tipProps } from "./Tooltip.js";
-import { startTour } from "./Tour.js";
-import { showUpdate } from "./Update.js";
 import { useUpdated } from "../update-state.js";
-import { showWhichOne, WhichOneIcon } from "./WhichOne.js";
-import { Button, Menu, Modal, Popover, type MenuItem } from "./ui.js";
+import { Button, Menu, Popover, type MenuItem } from "./ui.js";
 
 // Help lives in the rail: the tour, the shortcut sheet, updates, and a way to reach the project.
 // Bug reports and ideas open a GitHub issue form with the version details filled in; nothing
@@ -24,7 +21,7 @@ import { Button, Menu, Modal, Popover, type MenuItem } from "./ui.js";
 export const REPO = "https://github.com/L0nE-F0x/VibeForge";
 export const SITE = "https://vibe-forge.net";
 export const APEXFORGE = "https://ame-apexforge.org/";
-export const SHOW_SHORTCUTS_EVENT = "vibeforge:shortcuts";
+export { SHOW_SHORTCUTS_EVENT };
 
 export function environmentText(info: AppInfo | undefined, engines: Engine[]): string {
   const found = engines.filter((engine) => engine.available).map((engine) => engine.label);
@@ -190,7 +187,7 @@ export function HelpPopover({ anchor, onClose }: { anchor: HTMLElement; onClose:
     ...(waiting ? ([{ label: updated ? t("updates.finishTitle") : t("help.updateTo", { version: waiting }), icon: Download, accent: true, onSelect: showUpdate }, "sep"] as Array<MenuItem | "sep">) : []),
     { label: t("help.tour"), icon: Compass, onSelect: () => startTour("short") },
     { label: t("first.help.fullTour"), icon: MapIcon, onSelect: () => startTour("full") },
-    { label: t("whichOne.title"), icon: WhichOneIcon, onSelect: showWhichOne },
+    { label: t("whichOne.title"), icon: Signpost, onSelect: showWhichOne },
     { label: t("help.shortcuts"), icon: Keyboard, hint: shortcutKeys("app.shortcuts"), onSelect: () => window.dispatchEvent(new Event(SHOW_SHORTCUTS_EVENT)) },
     "sep",
     { label: t("help.feature"), icon: Lightbulb, onSelect: () => open(issueUrl("feature", info, engines)) },
@@ -213,83 +210,5 @@ export function HelpPopover({ anchor, onClose }: { anchor: HTMLElement; onClose:
         <Credit onOpen={onClose} />
       </div>
     </Popover>
-  );
-}
-
-interface ShortcutRow {
-  /** Keys joined with "+", shown as keycaps. */
-  keys?: string;
-  /** A mouse gesture, shown as words. */
-  gesture?: Key;
-  /** One of the desk's lights, drawn as it appears. */
-  mark?: "waiting" | "working" | "done" | "badge";
-  text: Key;
-}
-
-const BUTTON_NAMES: Record<Exclude<DictateButton, "off">, Key> = {
-  back: "shortcuts.button.back",
-  forward: "shortcuts.button.forward",
-  middle: "shortcuts.button.middle",
-};
-
-/**
- * Every key and gesture comes from the one list the app's key handlers read (shortcuts.ts), with
- * the keys and the mouse button Settings → Voice picked; only the legend of the desk's lights is
- * the sheet's own.
- */
-function sheetSections(button: DictateButton): Array<{ group: Key; rows: ShortcutRow[] }> {
-  const sections: Array<{ group: Key; rows: ShortcutRow[] }> = shortcutSheet().map((section) => ({
-    group: section.group,
-    rows: section.rows.flatMap((row): ShortcutRow[] => {
-      // A side button that dictates no longer goes back or forward: the other one still does.
-      if (row.id === "app.sideButtons" && (button === "back" || button === "forward")) {
-        return [button === "back" ? { gesture: BUTTON_NAMES.forward, text: "shortcuts.forward" } : { gesture: BUTTON_NAMES.back, text: "shortcuts.back" }];
-      }
-      if (row.id === "voice.dictate" && button !== "off") return [row, { gesture: BUTTON_NAMES[button], text: "shortcuts.dictateMouse" }];
-      return [row];
-    }),
-  }));
-  return [...sections, LEGEND];
-}
-
-const LEGEND: { group: Key; rows: ShortcutRow[] } = {
-    group: "shortcuts.marks",
-    rows: [
-      { mark: "waiting", text: "ws.waiting" },
-      { mark: "working", text: "ws.working" },
-      { mark: "done", text: "ws.done" },
-      { mark: "badge", text: "shortcuts.markBadge" },
-    ],
-};
-
-export function ShortcutsModal({ onClose }: { onClose: () => void }) {
-  const t = useT();
-  const SHORTCUTS = sheetSections(useSettings().data?.voice.mouseButton ?? "off");
-  return (
-    <Modal title={t("shortcuts.title")} icon={Keyboard} onClose={onClose} wide>
-      <div className="shortcut-grid">
-        {SHORTCUTS.map((section) => (
-          <section key={section.group}>
-            <div className="list-label">{t(section.group)}</div>
-            {section.rows.map((row) => (
-              <div key={row.text} className="shortcut-row">
-                <span className="grow">{t(row.text)}</span>
-                <span className="tour-caps">
-                  {row.mark === "badge" ? (
-                    <span className="legend-badge">2</span>
-                  ) : row.mark ? (
-                    <span className={`ws-state ${row.mark}`} aria-hidden />
-                  ) : row.gesture ? (
-                    <span className="faint">{t(row.gesture)}</span>
-                  ) : (
-                    row.keys?.split(/\+(?!$)/).map((key) => <kbd key={key}>{key}</kbd>)
-                  )}
-                </span>
-              </div>
-            ))}
-          </section>
-        ))}
-      </div>
-    </Modal>
   );
 }
