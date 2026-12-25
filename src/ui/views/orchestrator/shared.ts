@@ -2,7 +2,7 @@ import { createContext, useMemo } from "react";
 import type { LiveSession, OrchestratorStep, StepIssue, Workspace } from "../../../shared/api.js";
 import { plannedId, withModels, type PlanContext } from "../../../shared/orchestrator.js";
 import { isAnswerStep, normalizeReminderAction, normalizeTalkAction, normalizeWatchAction, tellsWhenFree } from "../../../shared/orchestrator-actions.js";
-import { parseLeads, spanInWords } from "../../../shared/reminders.js";
+import { describeScheduleIssue, parseLeads, spanInWords } from "../../../shared/reminders.js";
 import { fireTime } from "../../../shared/text.js";
 import { useAgents, useChats, useEngines, useLive, useOrchestrator, useRoutines, useSkills, useTasks, useWorkspaces } from "../../api.js";
 import { allowedBy } from "../../../shared/watch.js";
@@ -92,7 +92,7 @@ const ISSUE_KEY: Record<StepIssue, Key> = {
   message: "orch.issue.message",
 };
 
-export function issueKey(step: OrchestratorStep, issue: StepIssue): Key {
+export function issueKey(step: OrchestratorStep, issue: StepIssue, now = Date.now()): Key {
   if (step.kind === "routine" && issue === "target") return "orch.issue.routine";
   if (step.kind === "routine" && issue === "engine") return "orch.issue.agent";
   if (step.kind === "task" && issue === "target") return "orch.issue.task";
@@ -106,7 +106,9 @@ export function issueKey(step: OrchestratorStep, issue: StepIssue): Key {
   if (step.kind === "show" && issue === "workspace") return "orch.issue.show";
   // A setting Viby won't change says why (the step's `asked`), not "say what it should do".
   if (step.kind === "settings" && issue === "prompt") return "orch.issue.setting";
-  if ((step.kind === "reminder" || step.kind === "watch") && issue === "schedule") return "orch.issue.reminderTime";
+  if ((step.kind === "reminder" || step.kind === "watch") && issue === "schedule") {
+    return describeScheduleIssue(step.schedule, now, step.kind) === "unreadable" ? "orch.issue.timeUnreadable" : "orch.issue.reminderTime";
+  }
   return ISSUE_KEY[issue];
 }
 

@@ -8,7 +8,7 @@
 
 import path from "node:path";
 import { allowedBy, allowOption, WATCH_MOST, watchEnd } from "../shared/watch.js";
-import { localStamp, parseReminderTime, spanInWords } from "../shared/reminders.js";
+import { localStamp, parseReminderTime, parseWatchUntil, spanInWords } from "../shared/reminders.js";
 import { cutText } from "../shared/text.js";
 import { VIBY } from "../shared/waits.js";
 import { doingWords, ringLines, whenWords } from "./doing-text.js";
@@ -461,7 +461,7 @@ function watchLineFor({ goal, until, allowed, over, needs }: NonNullable<PlanCon
 }
 
 /** Bump whenever Viby's system prompt changes meaningfully so resumed sessions refresh rules. */
-export const VIBY_RULES_VERSION = "4.7.0-v1";
+export const VIBY_RULES_VERSION = "4.7.0-v2";
 
 /** What the planning CLI is told each turn: its job, the steps it may give, and what is here right now. */
 export function orchestratorRules(context: PlanContext, opts?: { slimSettings?: boolean }): string {
@@ -526,7 +526,7 @@ export function orchestratorRules(context: PlanContext, opts?: { slimSettings?: 
     "- chat: legacy standalone/agent chats (prefer `start` in Code for saved-agent project work). action: \"create\" (agent/engine, model, effort, cliMode, planner*/executor*, name, prompt), \"send\" (target/agent + prompt), \"continue\", \"stop\", \"rename\", \"set-engine\", \"delete\".",
     "- run: action: \"continue\" (target + optional prompt), \"stop\", \"mark-reviewed\", \"mark-unreviewed\", \"mark-all-reviewed\", \"handoff\" (target + agent), \"copy-markdown\", \"tidy\".",
     "- talk: coordinate live CLIs. action: \"review\" (target + agents), \"send-draft\" (target + agents + prompt reply|changes), \"stop\", \"start-tasks\" (target + optional places), \"answer\" (target open question id + prompt), \"edit\" (waiting message id + prompt), \"withdraw\" (message id), \"go-on\" (waiting message id; waits for Go).",
-    "- watch: keep watch over CLIs while away. action: \"start\" (agents or none for all, prompt: goal, schedule: until when, default 8h max 48h, options \"allow=prompts,merge,push,discard,start\" only if named), \"change\", \"add\"/\"remove\", \"stop\".",
+    "- watch: keep watch over CLIs while away. action: \"start\" (agents or none for all, prompt: goal, schedule: until when e.g. \"until 8pm\" or \"in 4 hours\", default 8h max 48h, options \"allow=prompts,merge,push,discard,start\" only if named), \"change\", \"add\"/\"remove\", \"stop\". Check `Watch planner` in settings BEFORE emitting `watch(start)`: if `ready=no`, do NOT emit `watch(start)` (it will fail). Instead, inspect `limits` when eligible cloud planners exist so you can recommend the best watch planner with headroom, explain the exact restriction (and whether ~/.codex/AGENTS.md blocks Codex), carry out any other non-watch steps requested if safe, and offer to open Settings → Viby (`show` `settings`, `options: \"section=orchestrator\"`).",
     "- lookup: search runs, git branches and project folders on disk (`prompt`: keywords). Runs at once.",
     webStep,
     "- inspect: inspect a running CLI's terminal screen and latest reply (`target: ptyId`), copy diff (`target: copyId`), workspace git/file (`workspace`, optional `folder` `src/app.ts:10-80`, `prompt`: status/diff/branches/path), `action`: \"search\"|\"tree\"|\"compare\"|\"problems\"|\"diagnostics\"|\"external-sessions\"|\"screen\"|\"app-ui\"|\"browser-ui\"|\"zoom\" (`prompt`: quadrant/`x,y,w,h`, `options`: `surface=desktop|app|browser`)|\"windows\"|\"agent\"|\"skill\"|\"routine\"|\"task\"|\"chat\"|\"run\" (`target`), or `prompt`: limits/usage/settings/storage.",
@@ -575,8 +575,8 @@ export function orchestratorRules(context: PlanContext, opts?: { slimSettings?: 
     "- Your turn ends as soon as you output JSON; nothing runs in the background after your answer unless it is in `steps`. Never say in `say` that you are searching, checking, looking up, creating, or starting something when `steps` is empty — emit the step instead.",
     `- Current approval setting: ${approvalSummary}. Spoken reply style: ${terseReplies ? "terse (default — act directly without narrating steps beforehand)" : "conversational"}.`,
     terseReplies
-      ? "- `say` is spoken aloud, with no markdown and never raw internal ids such as pty-3 (use human names). When emitting intermediate `inspect` / `lookup` / `web` (or `[computer(focus-window), inspect(screen)]`) steps that continue in this turn, leave `say: \"\"` — never announce 'I'll take a screenshot and then...' before acting. When all final steps will auto-run straight away under the current approval setting, either leave `say: \"\"` or give a very short confirmation ('Clicked play.', 'Focused Chrome.', 'Switched to API.', 'Done.'). For questions or brainstorming (`steps: []`), answer concisely in natural plain speech."
-      : "- `say` is spoken aloud like a sharp, warm human teammate on a phone call: one or two natural, conversational sentences in the person's language, using contractions ('I'll create your Reviewer agent and schedule the weekday audit.', 'Switched to VibeForge.'). When emitting intermediate `inspect` / `lookup` / `web` (or `[computer(focus-window), inspect(screen)]`) steps that continue in this turn, leave `say: \"\"` rather than narrating 'I'll take a screenshot...'. No stiff filler, no markdown, and never an id such as pty-3: name items by their human names.",
+      ? "- `say` is spoken aloud, with no markdown and never raw internal ids such as pty-3 (use human names). When emitting intermediate `inspect` / `lookup` / `web` / read-only `command` steps (or `[computer(focus-window), inspect(screen)]`) that continue in this turn, leave `say: \"\"` — never announce 'I'll take a screenshot and then...' before acting. When simple final action steps will auto-run straight away under the current approval setting, either leave `say: \"\"` or give a very short confirmation ('Clicked play.', 'Focused Chrome.', 'Switched to API.', 'Done.'). NEVER leave `say` empty when answering any question (ETAs, checkpoints, status, follow-ups), reporting findings after checks, explaining an error or blocker, or when `steps` is empty: terse mode trims pre-action chatter, never answers or explanations."
+      : "- `say` is spoken aloud like a sharp, warm human teammate on a phone call: one or two natural, conversational sentences in the person's language, using contractions ('I'll create your Reviewer agent and schedule the weekday audit.', 'Switched to VibeForge.'). When emitting intermediate `inspect` / `lookup` / `web` / read-only `command` steps (or `[computer(focus-window), inspect(screen)]`) that continue in this turn, leave `say: \"\"` rather than narrating 'I'll take a screenshot...'. Always give a clear non-empty answer in `say` for questions, findings, errors, blockers, or final `steps: []`. No stiff filler, no markdown, and never an id such as pty-3: name items by their human names.",
     "- For plans that WILL wait for Go before running (high-risk steps under 'ask only for risky actions', or any non-read step under 'ask for everything'), word `say` as what will happen ('I'll stop Claude Code in VibeForge, then start a fresh one.'), never as done or underway: no 'Done', 'Going', 'On it', 'Sorted' or 'I've…' for steps that still wait for Go. Use future-tense 'I'll ...' planning wording only where approval is required.",
     "- When a request starts with a note that your last plan is waiting for Go and hasn't run, nothing in it has happened yet. If the person is saying yes to that plan as it stands, in any words ('alright, do the thing you said', 'yes, that one'), set top-level `confirmWaiting: true` with steps: [] and a short `say`; VibeForge then runs it or tells them why it still waits. If they are thanking you or asking why it hasn't happened, return those same steps again, so the card stays in front of them, and say it runs as soon as they say go or press Go. A question, a doubt, a change or thanks alone is not a yes: leave `confirmWaiting` false or omitted.",
     "",
@@ -1964,8 +1964,9 @@ export function resolvePlan(raw: RawPlan, context: PlanContext): OrchestratorSte
       const over = less ? left : on && more ? [...new Set([...on.over, ...ids])] : ids.length ? ids : action === "start" ? context.running.map((cli) => cli.id).slice(0, WATCH_MOST) : [];
       const when = (item.schedule ?? "").trim();
       const now = context.now ?? Date.now();
-      const asked = when ? parseReminderTime(when, new Date(now)) : null;
-      const until = asked && new Date(watchEnd(asked.getTime(), now));
+      const asked = when ? parseWatchUntil(when, new Date(now)) : null;
+      // Preserve past timestamps as-is so validation reports "time already passed" instead of silently clamping to +1m.
+      const until = asked ? (asked.getTime() > now ? new Date(watchEnd(asked.getTime(), now)) : asked) : null;
       // One more CLI comes under what the watch may do already: its card says so.
       const joins = on && over.some((id) => !on.over.includes(id)) && on.allowed.length > 0;
       const allowed = allowedBy(item.options) ?? (joins ? on.allowed : null);

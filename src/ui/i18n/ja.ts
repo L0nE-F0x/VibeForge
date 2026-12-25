@@ -2760,6 +2760,7 @@ export const ja: Catalog = {
   "orch.memorySaved": "Viby メモリを保存しました。",
   // Viby on watch in the window: the strip, the form behind Keep watch, the mark in the rail and the line on a question's card
   "watch.ui.keep": "見守り",
+  "watch.ui.useForWatch": "{engine} を見守りに使う",
   "watch.ui.keepTip": "離れている間、Viby があなたの CLI を見守ります",
   "watch.ui.until": "{time}まで見守り中",
   "watch.ui.mark": "Viby が{time}まで見守り中",
@@ -2950,6 +2951,7 @@ export const ja: Catalog = {
   "orch.issue.reminder": "「{asked}」というリマインダーはありません。",
   "orch.issue.message": "そのメッセージはもう有効ではありません（{asked}）。",
   "orch.issue.reminderTime": "これから来る日時を指定してください。",
+  "orch.issue.timeUnreadable": "その日時を読み取れませんでした。「until 8pm」「in 4 hours」「20:00」のように指定してください。",
   "core.reminderGone": "そのリマインダーはもうありません。",
   "core.reminderText": "何を思い出させるか書いてください。",
   "core.reminderPast": "これから来る日時を選んでください。",

@@ -564,4 +564,86 @@ describe("P2-17 & P2-18: Copy review ergonomics & VibyWebCard safety", () => {
     };
     expect(sampleCall.speechDurationMs).toBe(2000);
   });
+
+  it("renders quick-switch Watch planner chips on failed watch steps and an editable cutoff field on Watch plan cards", () => {
+    mockState.view = {
+      engineId: "agy",
+      engineReady: true,
+      mode: "go",
+      thinking: false,
+      turns: [],
+      watchStatus: {
+        configuredEngine: "",
+        engineId: "agy",
+        engineLabel: "Antigravity CLI",
+        ready: false,
+        reason: "Antigravity CLI can't run sealed watch turns because it lacks switches to disable tools, hooks, and user config.",
+        codexHasAgentsMd: false,
+        eligible: [{ id: "claude", label: "Claude Code" }],
+      },
+    };
+    const failedWatchTurn: OrchestratorTurn = {
+      id: "turn-wfail",
+      at: "2026-12-25T16:00:00.000Z",
+      from: "vibeforge",
+      text: "Done: saved to Viby memory. Failed: starting Watch — Viby can't keep watch with that CLI.",
+      plan: "done",
+      steps: [
+        {
+          id: "sw1",
+          kind: "watch",
+          action: "start",
+          engineId: "",
+          workspaceId: "",
+          branch: "",
+          prompt: "Wrap up sprint",
+          target: "",
+          asked: "Claude Code · VibeForge",
+          state: "failed",
+          error: "Viby can't keep watch with that CLI. Antigravity CLI can't run sealed watch turns.",
+          ptyId: null,
+          openedWorkspaceId: null,
+        },
+      ],
+    };
+    const chipHtml = renderToStaticMarkup(wrap(<TurnChips turn={failedWatchTurn} />));
+    expect(chipHtml).toContain("Use Claude Code for Watch");
+    expect(chipHtml).toContain("Settings");
+
+    const watchStep: OrchestratorStep = {
+      id: "sw-edit",
+      kind: "watch",
+      action: "start",
+      engineId: "",
+      workspaceId: "",
+      branch: "",
+      prompt: "Wrap up sprint",
+      schedule: "sometime later",
+      target: "",
+      asked: "Claude Code · VibeForge",
+      agents: ["pty-1"],
+      state: "planned",
+      error: null,
+      ptyId: null,
+      openedWorkspaceId: null,
+    };
+    const rowHtml = renderToStaticMarkup(
+      wrap(
+        <EditableStepRow
+          turnId="turn-edit"
+          step={watchStep}
+          plan={[watchStep]}
+          context={{
+            now: new Date(2026, 11, 25, 16, 0).getTime(),
+            workspaces: [{ id: "ws1", name: "VibeForge", folder: "/tmp/vf", git: true }],
+            engines: [{ id: "claude", label: "Claude Code", available: true }],
+            running: [{ id: "pty-1", engine: "Claude Code", workspace: "VibeForge", folder: "/tmp/vf", working: true, orchestrated: true }],
+          }}
+          issue="schedule"
+        />,
+      ),
+    );
+    expect(rowHtml).toContain('value="sometime later"');
+    expect(rowHtml).toContain("Couldn’t read that time.");
+  });
 });

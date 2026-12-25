@@ -1015,9 +1015,15 @@ export class Call {
       }
       // No answer: it was stopped from its card or the call's own bar.
       const turn = answerTo(this.stateOf(service).turns);
-      if (turn?.plan === "done" && this.pending.includes(this.opts.words.say("call.problem"))) {
-        this.opts.voice.speaker.cancelPrepared?.();
-        return;
+      const problemLine = this.opts.words.say("call.problem");
+      if (turn?.plan === "done" && this.pending.includes(problemLine)) {
+        if (turn.text.trim()) {
+          // Prefer the specific plain-language partial-failure/error explanation over generic "That went wrong."
+          this.pending = this.pending.filter((line) => line !== problemLine);
+        } else {
+          this.opts.voice.speaker.cancelPrepared?.();
+          return;
+        }
       }
       if (turn)
         await this.say(

@@ -118,6 +118,41 @@ export function appendMemoryBullets(existing: string, bullets: readonly string[]
   return `${head ? `${head}\n` : ""}${fresh.join("\n")}\n`;
 }
 
+const LEADING_BULLET_MARKERS = /^(?:[-*•–—](?:\s+|$))+/;
+
+/**
+ * Normalize one or more lines being appended to `~/.config/vibeforge/viby.md` so inputs that
+ * already begin with `- ` / `* ` / `• ` never produce duplicate markers like `- - ...`.
+ */
+export function formatVibyMemoryAppendLines(raw: string): string[] {
+  const out: string[] = [];
+  for (const rawLine of raw.replace(/\r\n?/g, "\n").split("\n")) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    const indent = /^(\s+)/.exec(rawLine)?.[1] ?? "";
+    if (indent && out.length > 0) {
+      if (LEADING_BULLET_MARKERS.test(trimmed)) {
+        const body = trimmed.replace(LEADING_BULLET_MARKERS, "").trim();
+        if (body) out.push(`${indent}- ${body}`);
+      } else {
+        out.push(`${indent}${trimmed}`);
+      }
+      continue;
+    }
+    const body = trimmed.replace(LEADING_BULLET_MARKERS, "").trim();
+    if (body) out.push(`- ${body}`);
+  }
+  return out;
+}
+
+/** Append normalized bullet line(s) to Viby's durable memory (`viby.md`), returning null if empty. */
+export function appendVibyMemory(existing: string, rawAddition: string): string | null {
+  const lines = formatVibyMemoryAppendLines(rawAddition);
+  if (!lines.length) return null;
+  const block = lines.join("\n");
+  return existing.trimEnd() ? `${existing.trimEnd()}\n${block}\n` : `# Viby Memory\n\n${block}\n`;
+}
+
 /**
  * The memory editor holds unsaved edits (`draft`) while memory.md changed on disk from `before` to
  * `after`. When the change only added lines at the end (a kept proposal, a note Viby appended), the

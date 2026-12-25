@@ -2760,6 +2760,7 @@ export const zh: Catalog = {
   "orch.memorySaved": "已保存 Viby 记忆。",
   // Viby on watch in the window: the strip, the form behind Keep watch, the mark in the rail and the line on a question's card
   "watch.ui.keep": "值守",
+  "watch.ui.useForWatch": "使用 {engine} 进行值守",
   "watch.ui.keepTip": "你离开时，Viby 会照看你的 CLI",
   "watch.ui.until": "值守到 {time}",
   "watch.ui.mark": "Viby 值守到 {time}",
@@ -2950,6 +2951,7 @@ export const zh: Catalog = {
   "orch.issue.reminder": "没有名为“{asked}”的提醒。",
   "orch.issue.message": "该消息已不再等待处理（{asked}）。",
   "orch.issue.reminderTime": "请指定一个还没到的时间。",
+  "orch.issue.timeUnreadable": "无法识别该时间。请尝试例如 “until 8pm”、“in 4 hours” 或 “20:00”。",
   "core.reminderGone": "该提醒已不存在。",
   "core.reminderText": "请写下要提醒的内容。",
   "core.reminderPast": "请选择一个还没到的时间。",

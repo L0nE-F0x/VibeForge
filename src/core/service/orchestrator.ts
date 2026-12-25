@@ -20,7 +20,8 @@ import { desktopWindowsLine, HUMAN_OVERRIDE_MESSAGE, HumanOverrideError, matchDe
 import { scrubSecrets } from "../../shared/secret-scrub.js";
 import { normalizeTaskStepAction, normalizeWatchAction, parseOptions, tellsWhenFree } from "../../shared/orchestrator-actions.js";
 import { computerActionPresses, computerGrantsFor, describeComputerStep, isOwnWindow, keyStepWindow, OFF_LIMITS_MESSAGE, stepCondition, type ComputerActionKind } from "../../shared/computer-use.js";
-import { classifyCommandRisk } from "../../shared/command-risk.js";
+import { classifyCommandRisk, humanizeCommandLabel } from "../../shared/command-risk.js";
+import { appendVibyMemory } from "../../shared/memory.js";
 import { classifyPlanRisk, givesWatchLeave, isComputerInputStep } from "../../shared/orchestrator-risk.js";
 import { clampCommandTimeout, CommandRunner, trimCommandOutput } from "../command-runner.js";
 import { discoverExternalSessions, matchExternalSession, quitExternalSession, resolveExternalSessionId, resumeArgsForEngine, systemProcFs } from "../external-sessions.js";
@@ -93,6 +94,7 @@ import {
   type OrchestratorThreadSummary,
   type OrchestratorTurn,
   type OrchestratorView,
+  type WatchStatus,
   CONFIRMED_KEY,
   type PlanConfirmed,
   type PlanContext,
@@ -105,9 +107,9 @@ import { inventoryQuestion, mayTryLocal, replacementCli } from "../../shared/orc
 import { discussionOnly, informationOnly, namedWorker, requestedWorker, strayWorker } from "../../shared/orchestrator-intent.js";
 import { isDeliberateGo, planAnswer } from "../../shared/plan-answer.js";
 import { type ReactionRecord, type VibyReaction, isReaction, REACTION_NOTE_LIMIT } from "../../shared/reactions.js";
-import { alertWords, parseLeads, parseReminderTime, type VibyReminder } from "../../shared/reminders.js";
+import { alertWords, parseLeads, parseReminderTime, parseWatchUntil, type VibyReminder } from "../../shared/reminders.js";
 import { cutText, fireTime } from "../../shared/text.js";
-import { allowedBy, watchNeeds, type Watch, type WatchReport, type WatchRequest } from "../../shared/watch.js";
+import { allowedBy, normalizeWatchSettings, watchEnd, watchNeeds, type Watch, type WatchReport, type WatchRequest } from "../../shared/watch.js";
 import { freshDefaultProactiveVoice, type LiveRequestBinding, type ProactiveTriggerEvent } from "../../shared/proactive-voice.js";
 import { ProactiveVoiceDesk } from "./proactive-voice.js";
 import { watchReportText, watchShort, type WatchWords } from "../../shared/watch-words.js";
@@ -179,6 +181,7 @@ import {
   type VerifyRunner,
 } from "./orchestrator-threads.js";
 import {
+  describeStepBrief,
   expandHome,
   formatApplyResult,
   formatLibraryUpdate,
@@ -196,6 +199,9 @@ import {
   nowLine,
   oneLine,
   START_SIZE,
+  summarizeCompletedSteps,
+  summarizeInterruptedChecks,
+  summarizePlanOutcome,
   tildify,
   uncommitted,
   type LibrarySectionFingerprints,
@@ -909,6 +915,12 @@ export class OrchestratorDesk {
     return vibyPlanner({ local: all.local, localReady, picked: all.orchestrator.engine, engines });
   }
 
+  /** Whether global Codex AGENTS instructions exist on disk (which Codex still loads under --ignore-user-config). */
+  private codexHasGlobalAgentsMd(): boolean {
+    const home = process.env.CODEX_HOME || path.join(this.core.options.home ?? os.homedir(), ".codex");
+    return ["AGENTS.md", "AGENTS.override.md"].some((name) => fs.existsSync(path.join(home, name)));
+  }
+
   /** Bind consent to a specific planner. An unavailable CLI must never silently switch providers. */
   private crewPlanner(id = this.planner()): string {
     const all = this.core.store.readSettings();
@@ -920,11 +932,10 @@ export class OrchestratorDesk {
     if (all.security.strictOffline) return "";
     const engine = this.core.resolveEngine(id);
     const kind = engine && brainKind(engine.row);
-    if (kind === "codex") {
+    if (kind === "codex" && this.codexHasGlobalAgentsMd()) {
       // --ignore-user-config still loads global AGENTS files. Keep manual replies available
       // rather than disclosing unrelated instructions to a CLI through its answer.
-      const home = process.env.CODEX_HOME || path.join(this.core.options.home ?? os.homedir(), ".codex");
-      if (["AGENTS.md", "AGENTS.override.md"].some(name => fs.existsSync(path.join(home, name)))) return "";
+      return "";
     }
     return engine && (kind === "claude" || kind === "codex") ? JSON.stringify([id, engine.binPath, all.orchestrator.model]) : "";
   }
@@ -1001,16 +1012,73 @@ export class OrchestratorDesk {
     return engine && { kind: "cli", row: engine.row, binPath: engine.binPath, model: picked?.model ?? "", effort: picked?.effort ?? "" };
   }
 
+  /** Live watch-planner eligibility summary, exact blocker reason, and ready alternatives. */
+  private watchStatus(all = this.core.store.readSettings(), listedEngines?: readonly Engine[]): WatchStatus {
+    const configuredEngine = all.orchestrator.watch?.engine || "";
+    const rows = this.core.store.readEngineRows();
+    const engines = listedEngines ?? withAvailability(rows.filter(canOrchestrate), (bin) => this.core.options.host.resolveBin(bin));
+    const engineId = configuredEngine || this.planner(all, engines);
+    const codexHasAgentsMd = this.codexHasGlobalAgentsMd();
+    const row = engineId && engineId !== LOCAL_ENGINE_ID ? rows.find((item) => item.id === engineId) : undefined;
+    const engineLabel = engineId === LOCAL_ENGINE_ID ? "Local" : (row?.label || engineId || "none");
+    const eligible: Array<{ id: string; label: string }> = [];
+    for (const choice of plannerChoices(engines, configuredEngine)) {
+      if (choice.available && this.watchBrain(choice.id)) {
+        eligible.push({ id: choice.id, label: choice.label });
+      }
+    }
+    if (all.local.enabled && this.watchBrain(LOCAL_ENGINE_ID)) {
+      eligible.push({ id: LOCAL_ENGINE_ID, label: "Local" });
+    }
+    const ready = Boolean(engineId && this.watchBrain(engineId));
+    let reason: string | undefined;
+    if (!ready) {
+      if (!engineId) {
+        reason = "No watch-capable CLI is configured or available on PATH.";
+      } else if (engineId === LOCAL_ENGINE_ID) {
+        const local = this.core.localBrainConfig();
+        reason = local && this.core.localBlockedOffline(local.url)
+          ? "Strict Offline Mode blocks a Local AI server on another computer."
+          : "Local AI is not enabled and configured in Settings → Local AI.";
+      } else if (all.security.strictOffline) {
+        reason = "Strict Offline Mode blocks cloud CLIs on watch; pick a Local AI model in Settings → Viby → On watch.";
+      } else {
+        const kind = row ? brainKind(row) : null;
+        if (kind === "codex" && codexHasAgentsMd) {
+          reason = "Codex can't keep watch while ~/.codex/AGENTS.md (or AGENTS.override.md) exists, because Codex still loads global AGENTS files in isolated turns.";
+        } else if (kind && kind !== "claude" && kind !== "codex") {
+          reason = `${engineLabel} can't run sealed watch turns because it lacks switches to disable tools, hooks, and user config.`;
+        } else {
+          reason = `${engineLabel} isn't available on PATH right now.`;
+        }
+      }
+    }
+    return {
+      configuredEngine,
+      engineId,
+      engineLabel,
+      ready,
+      ...(reason ? { reason } : {}),
+      codexHasAgentsMd,
+      eligible,
+    };
+  }
+
   /** A person puts Viby on watch over the CLIs in these terminals. It thinks with the same engine until it is over. */
   startWatch({ goal, until = null, ptyIds, allowed = [], proactiveNaturalText, proactiveConditions }: WatchRequest): void {
-    const engineId = this.settings().watch?.engine || this.planner();
-    if (!this.watchBrain(engineId)) throw new Error("Viby can't keep watch with that CLI. In Settings → Viby, pick Claude Code, a local model, or Codex without an AGENTS.md of your own.");
+    const status = this.watchStatus();
+    if (!status.ready) {
+      const hint = status.eligible.length
+        ? `Available now for Watch: ${status.eligible.map((item) => item.label).join(", ")}. Switch in Settings → Viby → On watch.`
+        : "In Settings → Viby, pick Claude Code, a local model, or Codex without an AGENTS.md of your own.";
+      throw new Error(`Viby can't keep watch with that CLI.${status.reason ? ` ${status.reason}` : ""} ${hint}`);
+    }
     this.watch.start({
       goal,
       until,
       watched: this.hands.watched(ptyIds),
       allowed,
-      engineId,
+      engineId: status.engineId,
       ...(proactiveNaturalText ? { proactiveNaturalText } : {}),
       ...(proactiveConditions?.length ? { proactiveConditions } : {}),
     });
@@ -1040,7 +1108,15 @@ export class OrchestratorDesk {
     if (!action) throw new Error("Unsupported action.");
     if (auto && givesWatchLeave(step, this.watchForPlan())) throw new Error(en["core.watchLeave"]);
     const allowed = allowedBy(step.options);
-    const until = step.schedule ? Date.parse(step.schedule) : null;
+    let until: number | null = null;
+    if (step.schedule?.trim()) {
+      const now = this.core.now();
+      const due = parseWatchUntil(step.schedule, now);
+      if (!due) throw new Error('Couldn’t read that watch time. Try e.g. "until 8pm", "in 4 hours", or "20:00".');
+      if (due.getTime() <= now.getTime()) throw new Error("Pick a time that is still to come.");
+      until = watchEnd(due.getTime(), now.getTime());
+      step.schedule = new Date(until).toISOString();
+    }
     if (action === "change") this.changeWatch({ ...(step.prompt.trim() ? { goal: step.prompt } : {}), ...(until ? { until } : {}), ...(step.agents?.length ? { ptyIds: step.agents } : {}), ...(allowed ? { allowed } : {}) });
     else this.startWatch({ goal: step.prompt, until, ptyIds: step.agents ?? [], allowed: allowed ?? [] });
   }
@@ -1168,6 +1244,7 @@ export class OrchestratorDesk {
       hasMemory: Boolean(boundedVibyMemory(this.core.options.configRoot)),
       reminders: this.reminders.list(),
       ...(watch ? { watch } : {}),
+      watchStatus: this.watchStatus(all),
       proactiveMissed: this.proactive.view().missed,
       ...(this.rambleSummaryProvider ? { rambleCount: this.rambleSummaryProvider().count } : {}),
       ...(localContextWarning ? { localContextWarning } : {}),
@@ -1222,7 +1299,7 @@ export class OrchestratorDesk {
       return copy ? copy.name : step.asked;
     }
     if (step.kind === "shell") return context.workspaces.find((item) => item.id === step.workspaceId)?.name || step.asked;
-    if (step.kind === "command") return step.asked || step.prompt || step.target || "command";
+    if (step.kind === "command") return humanizeCommandLabel(step.prompt || step.asked || step.target);
     if (step.kind === "adopt") return step.asked || step.target || "external session";
     return step.name || step.asked || step.view || step.prompt;
   }
@@ -1781,6 +1858,8 @@ export class OrchestratorDesk {
 
     const availableThemes = this.listThemesCached();
     const listens = activeModelPath ? listenLanguage(activeModelPath, all.voice.language) : all.voice.language;
+    const watchCfg = normalizeWatchSettings(all.orchestrator.watch);
+    const watchStat = this.watchStatus(all, listedEngines);
 
     return {
       viby: {
@@ -1801,6 +1880,15 @@ export class OrchestratorDesk {
         computer: all.computerUse,
         web: this.webState(all, planner),
         proactiveVoice: all.orchestrator.proactiveVoice ?? freshDefaultProactiveVoice(),
+        watch: {
+          engine: watchCfg.engine,
+          effectiveEngine: watchStat.engineId,
+          ready: watchStat.ready,
+          ...(watchStat.reason ? { reason: watchStat.reason } : {}),
+          eligible: watchStat.eligible,
+          codexHasAgentsMd: Boolean(watchStat.codexHasAgentsMd),
+          perHour: watchCfg.perHour,
+        },
         availablePlanners,
       },
       local: {
@@ -2478,6 +2566,7 @@ export class OrchestratorDesk {
     };
     const epoch = this.runEpoch;
     let recoveryUsed = false;
+    let exhaustedObserveRounds = false;
     // Observe-then-act loop (up to MAX_INSPECT_ROUNDS): executes leading instant actions
     // (such as focus-window/show) + trailing lookup/inspect/read-only command steps and feeds
     // findings and screenshots back to the planner in the same turn.
@@ -2716,8 +2805,8 @@ export class OrchestratorDesk {
         ...results.map((res, idx) => `${FINDING_LABEL[freshSteps[idx].kind] ?? "Inspection"} "${freshSteps[idx].asked || freshSteps[idx].prompt}":\n${res.details}`),
       ].join("\n\n");
       const terseNote = terseReplies
-        ? ' Keep `say` short. Only report completed steps in the past tense. Use future tense for steps you propose.'
-        : ' Leave `say: ""` on any further inspect steps; use future tense ("I\'ll ...") only if a step will wait for Go.';
+        ? ' Keep `say` short, but NEVER leave `say` empty when answering a question, reporting findings, explaining a blocker or error, or returning steps: []. Only report completed steps in the past tense. Use future tense for steps you propose.'
+        : ' Leave `say: ""` only on further intermediate inspect steps; always give a clear answer in `say` for questions, findings, errors, blockers, or final steps: []. Use future tense ("I\'ll ...") only if a step will wait for Go.';
       const guidance =
         round < MAX_INSPECT_ROUNDS - 1
           ? `Now answer the person's request ("${words}") using these exact findings. Return concrete steps to carry it out, emit further inspect/lookup/web steps ONLY if a critical detail is still missing, or answer clearly in say with steps: [] if nothing should be started.${terseNote}`
@@ -2751,31 +2840,121 @@ export class OrchestratorDesk {
         textOnlyScreen = true;
         followUp = await turn(screenText(), currentContext, false, [], true);
       }
-      let followed = false;
-      if (followUp?.code === 0 && !signal.aborted && !followUp.timedOut) {
-        const nextOut = readBrainOutput(followUp.stdout);
-        if (nextOut.sessionId) this.conversation.sessionId = nextOut.sessionId;
-        if (nextOut.plan && !nextOut.error) {
-          const needsFreshContext = leading.some((s) => s.kind !== "computer");
-          if (needsFreshContext) {
-            currentContext = await this.context(true);
-            if (signal.aborted) return;
-          }
-          // Do not mark this refreshed snapshot as sent. It was fetched AFTER the last planner call.
-          ({ plan, steps } = interpret(nextOut.plan));
-          unknownKinds = droppedKinds(plan.steps);
-          seenAddresses.wrote(plan.say, plan.steps, steps);
-          followed = true;
+      // If a resumed planner session expired or hit a restart mid-loop, recover once with a fresh session.
+      if (!signal.aborted && followUp && !followUp.timedOut && this.conversation.begun) {
+        const probeOut = readBrainOutput(followUp.stdout);
+        if (!probeOut.plan && (followUp.code !== 0 || probeOut.error) && sessionGone(`${probeOut.error}\n${followUp.stderr}\n${followUp.stdout}`)) {
+          this.conversation = { ...this.conversation, sessionId: randomUUID(), begun: false, initialRules: undefined, liveKey: undefined };
+          const retried = await turn([this.recap(words), "", findings].join("\n"), currentContext, false, inspectImages, true);
+          if (retried) followUp = retried;
         }
       }
+      let followed = false;
+      let followUpFailureReason = "";
+      if (followUp?.code === 0 && !signal.aborted && !followUp.timedOut) {
+        let nextOut = readBrainOutput(followUp.stdout);
+        // One compact schema-repair retry if the follow-up returned non-JSON prose.
+        if (!nextOut.plan && !nextOut.error) {
+          repaired = true;
+          const repairFollowUp = await turn(
+            [
+              findings,
+              "",
+              `(Your previous follow-up could not be parsed as valid plan JSON. Respond ONLY with a single JSON object {"say": string, "steps": [...]} answering "${oneLine(words, 240)}".)`,
+            ].join("\n"),
+            currentContext,
+            false,
+            [],
+            true,
+          );
+          if (repairFollowUp?.code === 0 && !signal.aborted && !repairFollowUp.timedOut) {
+            const repairedOut = readBrainOutput(repairFollowUp.stdout);
+            if (repairedOut.plan) {
+              followUp = repairFollowUp;
+              nextOut = repairedOut;
+            }
+          }
+        }
+        if (nextOut.sessionId) this.conversation.sessionId = nextOut.sessionId;
+        if (nextOut.plan && !nextOut.error) {
+          // Never drop a follow-up silently when the planner returns empty `say` with no steps.
+          if (!nextOut.plan.say.trim() && !nextOut.plan.steps.length && !nextOut.plan.confirmWaiting && !signal.aborted) {
+            const emptyRetry = await turn(
+              `(Your follow-up answer had empty "say" and no steps. Answer the person's request ("${oneLine(words, 240)}") directly in plain language in "say" using the findings above, or return the concrete steps to take.)`,
+              currentContext,
+              false,
+              [],
+              true,
+            );
+            if (emptyRetry?.code === 0 && !signal.aborted && !emptyRetry.timedOut) {
+              const retryOut = readBrainOutput(emptyRetry.stdout);
+              if (retryOut.sessionId) this.conversation.sessionId = retryOut.sessionId;
+              if (retryOut.plan && !retryOut.error && (retryOut.plan.say.trim() || retryOut.plan.steps.length || retryOut.plan.confirmWaiting)) {
+                nextOut = retryOut;
+              }
+            }
+          }
+          if (nextOut.plan && (nextOut.plan.say.trim() || nextOut.plan.steps.length || nextOut.plan.confirmWaiting)) {
+            const needsFreshContext = leading.some((s) => s.kind !== "computer");
+            if (needsFreshContext) {
+              currentContext = await this.context(true);
+              if (signal.aborted) return;
+            }
+            // Do not mark this refreshed snapshot as sent. It was fetched AFTER the last planner call.
+            ({ plan, steps } = interpret(nextOut.plan));
+            unknownKinds = droppedKinds(plan.steps);
+            seenAddresses.wrote(plan.say, plan.steps, steps);
+            followed = true;
+            if (round === MAX_INSPECT_ROUNDS - 1 && steps.length > 0 && steps.every(isObserveStep)) {
+              exhaustedObserveRounds = true;
+            }
+          } else {
+            followUpFailureReason = "the planner returned an empty reply";
+          }
+        } else if (nextOut.error) {
+          followUpFailureReason = signedOut(`${nextOut.error}\n${followUp.stderr}\n${followUp.stdout}`)
+            ? "the planner needs you to sign in again"
+            : `the planner returned an error (${oneLine(lastLines(nextOut.error), 120)})`;
+        } else {
+          followUpFailureReason = "the planner returned an unreadable reply";
+        }
+      } else if (followUp) {
+        if (followUp.timedOut) {
+          followUpFailureReason = "the planner timed out";
+        } else {
+          const out = readBrainOutput(followUp.stdout);
+          const raw = `${out.error}\n${followUp.stderr}\n${followUp.stdout}`;
+          if (signedOut(raw)) {
+            followUpFailureReason = "the planner needs you to sign in again";
+          } else {
+            const detail = lastLines(out.error || followUp.stderr || followUp.stdout);
+            followUpFailureReason = detail
+              ? `the planner hit an error (${oneLine(detail, 120)})`
+              : `the planner exited with code ${followUp.code}`;
+          }
+        }
+      } else {
+        followUpFailureReason = "the planner CLI wasn't available";
+      }
       if (signal.aborted) return;
-      // No answer to the findings: they are the answer (on its checks), not a plan to inspect it all again.
+      // No answer to the findings: report clearly what ran, what was found, and why Viby stopped.
       if (!followed) {
-        plan = { say: "I collected the findings but couldn’t finish the answer.", steps: [] };
+        plan = {
+          say: summarizeInterruptedChecks(checks, executedChainSteps, followUpFailureReason || "the follow-up turn didn't complete"),
+          steps: [],
+        };
         steps = [];
         unknownKinds = [];
         break;
       }
+    }
+    if (exhaustedObserveRounds) {
+      plan = {
+        say: summarizeInterruptedChecks(checks, executedChainSteps, "I reached the maximum number of check rounds"),
+        steps: [],
+      };
+      steps = [];
+      unknownKinds = [];
     }
     if (unknownKinds.length) {
       const note = `Skipped unsupported step: ${[...new Set(unknownKinds)].join(", ")}.`;
@@ -2788,6 +2967,35 @@ export class OrchestratorDesk {
         return;
       }
       if (signal.aborted) return;
+    }
+    // Never drop a direct question or final turn silently when the planner returned empty `say` and no steps.
+    if (!steps.length && !plan.say.trim() && !plan.confirmWaiting && !signal.aborted) {
+      if (!checks.length && !executedChainSteps.length) {
+        const directRetry = await turn(
+          `(Your previous reply had an empty "say" and no steps. Answer the person's message ("${oneLine(words, 240)}") directly in plain language in "say", or emit the steps to carry out.)`,
+          currentContext,
+          false,
+          [],
+          true,
+        );
+        if (directRetry?.code === 0 && !signal.aborted && !directRetry.timedOut) {
+          const retryOut = readBrainOutput(directRetry.stdout);
+          if (retryOut.sessionId) this.conversation.sessionId = retryOut.sessionId;
+          if (retryOut.plan && !retryOut.error && (retryOut.plan.say.trim() || retryOut.plan.steps.length || retryOut.plan.confirmWaiting)) {
+            ({ plan, steps } = interpret(retryOut.plan));
+            unknownKinds = droppedKinds(plan.steps);
+            seenAddresses.wrote(plan.say, plan.steps, steps);
+          }
+        }
+      }
+      if (!steps.length && !plan.say.trim()) {
+        plan = {
+          ...plan,
+          say: checks.length || executedChainSteps.length
+            ? summarizeInterruptedChecks(checks, executedChainSteps, "the planner returned an empty reply")
+            : "I didn't get a reply back from the planner for that — please ask again.",
+        };
+      }
     }
     if (!steps.length) {
       outcome = executedChainSteps.length ? "planned" : "answered";
@@ -2856,8 +3064,12 @@ export class OrchestratorDesk {
     const finalSteps = willAutoRun && executedChainSteps.length ? [...executedChainSteps, ...steps] : steps;
     outcome = "planned";
     stepKinds = finalSteps.map((step) => step.kind);
+    const waitingText =
+      question && !steps.every(isReadOnlyStep)
+        ? "I haven’t made any changes. This suggestion needs your approval."
+        : plan.say.trim() || (!willAutoRun ? `Ready to run ${finalSteps.length === 1 ? describeStepBrief(finalSteps[0]) : `${finalSteps.length} steps`} — press Go when ready.` : "");
     const answered = this.answer({
-      text: question && !steps.every(isReadOnlyStep) ? "I haven’t made any changes. This suggestion needs your approval." : plan.say,
+      text: waitingText,
       ...(combinedChecks.length ? { checks: combinedChecks } : {}),
       ...(carried || lingering ? { fromReading: true } : {}),
       steps: finalSteps,
@@ -3576,6 +3788,11 @@ export class OrchestratorDesk {
       const due = parseReminderTime(clean.schedule, this.core.now());
       if (due) clean.schedule = due.toISOString();
     }
+    if (current.kind === "watch" && clean.schedule) {
+      const now = this.core.now();
+      const due = parseWatchUntil(clean.schedule, now);
+      if (due) clean.schedule = (due.getTime() > now.getTime() ? new Date(watchEnd(due.getTime(), now.getTime())) : due).toISOString();
+    }
     const nextStep: OrchestratorStep = { ...current, ...clean };
     if (current.kind === "start" && "engineId" in clean && clean.engineId !== current.engineId) delete nextStep.issueDetail;
     if (current.kind === "start") {
@@ -3958,13 +4175,17 @@ export class OrchestratorDesk {
     }).length;
     if (failedSteps) {
       delete turn.hangup;
-      // A planner can predict success before execution. The actual outcome takes precedence.
-      const rawFailure = allSteps.find(step => step.state === "failed" && step.error)?.error || en["orch.fixFirst"];
-      turn.text = rawFailure.replace(/\x1b\[[0-9;]*[a-zA-Z]/g, "").split(/\r?\n\s+at\s+/)[0].trim() || en["orch.fixFirst"];
+      // A planner can predict success before execution. Report what succeeded vs. what failed and why.
+      turn.text = summarizePlanOutcome(allSteps, { fixFirst: en["orch.fixFirst"] }) || en["orch.fixFirst"];
       if (allSteps.some(s => !isReadOnlyStep(s))) this.onCall?.({ kind: "problem" });
     } else if (!turn.text.trim() || /^done[.!]?$/i.test(turn.text.trim())) {
       const lastComputer = [...allSteps].reverse().find((s) => s.kind === "computer" && s.state === "done" && s.result?.includes("Nothing in it changed on screen"));
-      if (lastComputer?.result) turn.text = lastComputer.result;
+      if (lastComputer?.result) {
+        turn.text = lastComputer.result;
+      } else if (!turn.text.trim()) {
+        const summary = summarizeCompletedSteps(allSteps);
+        if (summary) turn.text = summary;
+      }
     }
     const metric = {
       at: this.core.now().toISOString(),
@@ -5050,9 +5271,8 @@ export class OrchestratorDesk {
       step.result = "Updated Viby memory (~/.config/vibeforge/viby.md).";
       return;
     }
-    const addition = step.prompt.trim();
-    if (!addition) throw new Error("Type something to save to memory.");
-    const next = prev.trimEnd() ? `${prev.trimEnd()}\n- ${addition}\n` : `# Viby Memory\n\n- ${addition}\n`;
+    const next = appendVibyMemory(prev, step.prompt);
+    if (!next) throw new Error("Type something to save to memory.");
     writeVibyMemory(configRoot, next);
     this.cachedContext = null;
     step.result = "Saved to Viby memory (~/.config/vibeforge/viby.md).";

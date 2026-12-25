@@ -2759,6 +2759,7 @@ export const pt: Catalog = {
   "orch.memorySaved": "Memória do Viby salva.",
   // Viby on watch in the window: the strip, the form behind Keep watch, the mark in the rail and the line on a question's card
   "watch.ui.keep": "Ficar de plantão",
+  "watch.ui.useForWatch": "Usar {engine} no plantão",
   "watch.ui.keepTip": "O Viby cuida das suas CLIs enquanto você está fora",
   "watch.ui.until": "De plantão até {time}",
   "watch.ui.mark": "O Viby está de plantão até {time}",
@@ -2949,6 +2950,7 @@ export const pt: Catalog = {
   "orch.issue.reminder": "Nenhum lembrete chamado “{asked}”.",
   "orch.issue.message": "Essa mensagem não está mais em aberto ({asked}).",
   "orch.issue.reminderTime": "Indique um horário que ainda não passou.",
+  "orch.issue.timeUnreadable": "Não foi possível ler esse horário. Tente por exemplo \"until 8pm\", \"in 4 hours\" ou \"20:00\".",
   "core.reminderGone": "Esse lembrete não existe mais.",
   "core.reminderText": "Escreva do que quer ser lembrado.",
   "core.reminderPast": "Escolha um horário que ainda não passou.",

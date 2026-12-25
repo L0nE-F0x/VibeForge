@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+### Fixed
+
+- **Viby follow-up reliability, direct answers, Watch planner UX, cutoff parsing, and memory bullets.** Intermediate read/inspect/command steps (including read-only shell commands with `2>/dev/null`, `2>&1`, or all-read `||` fallbacks) now continue reliably into the synthesis turn, recover from mid-loop planner session resets and empty replies, and explain clearly what ran and why it stopped if a follow-up fails or times out. Direct questions retry if the planner returns an empty `say` and never post silent blank replies; terse mode no longer suppresses answers, error explanations, or blockers. Multi-step partial failures now report both what succeeded and what failed in plain language (including in voice calls), and raw command chips show concise human-readable labels with result tooltips. Watch planner readiness (including `~/.codex/AGENTS.md` detection and eligible alternatives) is now surfaced proactively to Viby, in **Keep watch**, and beside failed Watch steps with one-click switching; relative/local Watch cutoffs such as `"until 8pm"`, `"for 4 hours"`, `"until 8pm local"`, and explicit `UTC±N` offsets parse cleanly and are editable directly on the confirmation card; and appending bulleted lines to `viby.md` normalizes leading markers so duplicate `- - ` bullets are never written.
+
 ## [4.7.0] - 2026-12-25
 
 Smart terminal links with a right-click browser and file picker plus Code's Quick Preview, alongside a streamlined, more reliable Viby with unified Watch & Proactive calls.

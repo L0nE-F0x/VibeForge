@@ -5,7 +5,7 @@ import { freshDefaultProactiveVoice } from "../../../shared/proactive-voice.js";
 import { localStamp, spanInWords } from "../../../shared/reminders.js";
 import { fireTime, timeAgo } from "../../../shared/text.js";
 import { getsOn, worthSaying } from "../../../shared/waits.js";
-import { WATCH_DEFAULT_MS, WATCH_EXTRAS, WATCH_LONGEST_MS, WATCH_MOST, type WatchEntry, type WatchExtra, type WatchLine, type WatchView } from "../../../shared/watch.js";
+import { normalizeWatchSettings, WATCH_DEFAULT_MS, WATCH_EXTRAS, WATCH_LONGEST_MS, WATCH_MOST, type WatchEntry, type WatchExtra, type WatchLine, type WatchView } from "../../../shared/watch.js";
 import { type WatchWords, watchLine, watchTime } from "../../../shared/watch-words.js";
 import { call, useLive, useNow, useOrchestrator, useProactiveVoice, useSettings, useWorkspaces } from "../../api.js";
 import { tipProps } from "../../components/Tooltip.js";
@@ -319,10 +319,19 @@ function morning(now: number): number {
 /** What a watch is for, whom it looks after, until when, and what Viby may do besides. `watch`: the one that is on, to change it. */
 export function WatchForm({ watch, headerTabs, onClose }: { watch?: WatchView; headerTabs?: ReactNode; onClose: () => void }) {
   const t = useT();
+  const { go } = useNav();
+  const view = useOrchestrator().data;
   const settings = useSettings().data;
   const workspaces = useWorkspaces().data?.workspaces ?? [];
   const clis = (useLive().data ?? []).filter(isCodingCli);
   const now = useNow(20_000);
+  const watchStatus = view?.watchStatus;
+  const watchReady = Boolean(watch || !watchStatus || watchStatus.ready);
+  const [switchWatchEngine, switchingEngine] = useAction(async (engine: string) => {
+    if (!settings) return;
+    const current = normalizeWatchSettings(settings.orchestrator.watch);
+    await call("settings.save", { orchestrator: { ...settings.orchestrator, watch: { ...current, engine, model: "", effort: "" } } });
+  }, t("settings.saveFailed"));
   // As it was when the form came up. Of a watch that is on, only what the person changes is sent.
   const [first] = useState(() => ({
     at: Date.now(),
@@ -367,7 +376,7 @@ export function WatchForm({ watch, headerTabs, onClose }: { watch?: WatchView; h
   const sameWhen = Boolean(watch) && when === first.when;
   const until = new Date(when).getTime();
   const goodTime = sameWhen || (until > now && until <= Date.now() + WATCH_LONGEST_MS);
-  const ready = Boolean(goal.trim()) && (samePicks || ptyIds.length > 0) && goodTime;
+  const ready = Boolean(goal.trim()) && (samePicks || ptyIds.length > 0) && goodTime && watchReady;
   const longest = t("watch.ui.whenHint", { hours: WATCH_LONGEST_MS / HOUR });
   const choices = [
     { at: first.at + 2 * HOUR, label: spanInWords(2 * HOUR, t.language) },
@@ -416,6 +425,30 @@ export function WatchForm({ watch, headerTabs, onClose }: { watch?: WatchView; h
     >
       <div className="watch-form" data-viby-off-limits>
         {headerTabs}
+        {!watch && watchStatus && !watchStatus.ready && (
+          <Notice tone="warn">
+            <div className="vstack" style={{ gap: 8 }}>
+              <span>{watchStatus.reason || t("core.watchEngine")}</span>
+              <div className="hstack wrap" style={{ gap: 6 }}>
+                {watchStatus.eligible.map((opt) => (
+                  <Button key={opt.id} size="sm" variant="primary" busy={switchingEngine} onClick={() => void switchWatchEngine(opt.id)}>
+                    {t("watch.ui.useForWatch", { engine: opt.label })}
+                  </Button>
+                ))}
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => {
+                    onClose();
+                    go({ view: "settings", section: "orchestrator" });
+                  }}
+                >
+                  {t("orch.openSettings")}
+                </Button>
+              </div>
+            </div>
+          </Notice>
+        )}
         <Field label={t("watch.ui.goal")}>
           <TextArea value={goal} onChange={(event) => setGoal(event.target.value)} placeholder={t("watch.ui.goalPlaceholder")} maxLength={2000} rows={3} required autoFocus />
         </Field>

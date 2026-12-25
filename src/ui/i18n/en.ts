@@ -2773,6 +2773,7 @@ export const en = {
   "orch.memorySaved": "Saved Viby memory.",
   // Viby on watch in the window: the strip, the form behind Keep watch, the mark in the rail and the line on a question's card
   "watch.ui.keep": "Keep watch",
+  "watch.ui.useForWatch": "Use {engine} for Watch",
   "watch.ui.keepTip": "Viby looks after your CLIs while you're away",
   "watch.ui.until": "On watch until {time}",
   "watch.ui.mark": "Viby is on watch until {time}",
@@ -2965,6 +2966,7 @@ export const en = {
   "orch.issue.reminder": "No reminder called “{asked}”.",
   "orch.issue.message": "That message isn't open any more ({asked}).",
   "orch.issue.reminderTime": "Give it a time that is still to come.",
+  "orch.issue.timeUnreadable": "Couldn’t read that time. Try e.g. \"until 8pm\", \"in 4 hours\", or \"20:00\".",
   "core.reminderGone": "That reminder is gone.",
   "core.reminderText": "Write what to be reminded of.",
   "core.reminderPast": "Pick a time that is still to come.",

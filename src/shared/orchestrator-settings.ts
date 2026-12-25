@@ -61,6 +61,16 @@ export interface PlanSettingsContext {
     web?: { on: boolean; setting: boolean; offline: boolean; search: VibyWebSearch; canSearch: boolean };
     /** Proactive voice calling with Watch (mode, events, customConditions, quietHours, cooldown, snooze; autoListen is user-only). */
     proactiveVoice?: ProactiveVoiceSettings;
+    /** Watch planner configuration and live eligibility (including ~/.codex/AGENTS.md check). */
+    watch?: {
+      engine: string;
+      effectiveEngine: string;
+      ready: boolean;
+      reason?: string;
+      eligible: Array<{ id: string; label: string }>;
+      codexHasAgentsMd: boolean;
+      perHour: number;
+    };
     availablePlanners: Array<{
       id: string;
       label: string;
@@ -293,6 +303,11 @@ export function formatSettingsRules(settings: PlanSettingsContext, options?: { s
 
   return [
     `- Viby (you): planner=${viby.planner || "none"}${viby.pickedEngine ? "" : " (auto)"}, model=${viby.model || "default"}, effort=${viby.effort || "low (default)"}, mode=${viby.mode} (${approvalLabel}), fullControl=${onOff(Boolean(viby.fullControl))}, terse=${viby.terse === false ? "off" : "on"}, commands=${onOff(viby.commands !== false)}, projectsFolder=${viby.projectsFolder || "~/Projects"}${viby.web ? `, web=${viby.web.on ? `on (search: ${viby.web.search}${viby.web.canSearch ? "" : ", unavailable with this planner: only fetch works"})` : viby.web.offline ? "off (Strict Offline Mode)" : "off"}` : ""}; available planners: ${planners || "none"}`,
+    ...(viby.watch
+      ? [
+          `- Watch planner (Settings → Viby → On watch, user-only): engine=${viby.watch.engine || `same as planner (${viby.watch.effectiveEngine || "none"})`}, ready=${viby.watch.ready ? "yes" : `no (${viby.watch.reason || "ineligible CLI"})`}, eligible=[${viby.watch.eligible.map((e) => `${e.id} (${e.label})`).join(", ") || "none"}], codexAgentsMd=${viby.watch.codexHasAgentsMd ? "present (blocks Codex on watch)" : "absent"}, wakesPerHour=${viby.watch.perHour}`,
+        ]
+      : []),
     ...(viby.proactiveVoice
       ? [
           `- Proactive voice: mode=${viby.proactiveVoice.mode}, autoListen=${onOff(viby.proactiveVoice.autoListen)} (user-only in Settings → Viby), events=[${viby.proactiveVoice.events.join(", ") || "none"}], customConditions=[${viby.proactiveVoice.customConditions.join(" | ") || "none"}], quietHours=${onOff(viby.proactiveVoice.quietHours.enabled)} (${viby.proactiveVoice.quietHours.start}-${viby.proactiveVoice.quietHours.end}), cooldown=${viby.proactiveVoice.cooldownSeconds}s, snooze=${viby.proactiveVoice.snoozeMinutes}m`,
