@@ -1090,12 +1090,13 @@ export class AppBrowser {
     return this.snapshot();
   }
 
-  openUrl(rawUrl: string, opts: { newTab?: boolean } = {}): BrowserState {
+  openUrl(rawUrl: string, opts: { newTab?: boolean; activate?: boolean } = {}): BrowserState {
     const url = normalizeBrowserInput(rawUrl, this.policy.searchEngine?.() ?? "duckduckgo");
     if (!url) return this.snapshot();
-    if (opts.newTab) return this.newTab(url, true);
+    const activate = opts.activate !== false;
+    if (opts.newTab) return this.newTab(url, activate);
     const active = this.activeTab();
-    if (!active) return this.newTab(url, true);
+    if (!active) return this.newTab(url, activate);
     if (active.url === url && !active.error && contentsOf(active)) {
       this.syncVisibility();
       this.publish();

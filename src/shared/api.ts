@@ -23,6 +23,8 @@ export type {
   BrowserTab,
 };
 import type { MemoryProposal } from "./memory.js";
+import type { FilePreviewData, ResolvedTerminalFile, TerminalFileKind, TerminalFileTarget, TerminalUrlTarget } from "./terminal-links.js";
+export type { FilePreviewData, ResolvedTerminalFile, TerminalFileKind, TerminalFileTarget, TerminalUrlTarget };
 import type { ComputerFacts } from "./computer.js";
 import type { Swarm } from "./swarm.js";
 import type {
@@ -661,6 +663,7 @@ export interface DeskMethods {
   /** Every theme Settings can pin, and the desktop's own. */
   "app.themes": () => ThemeList;
   "app.openPath": (target: string) => void;
+  "app.showInFolder": (target: string) => void;
   "app.openExternal": (url: string) => void;
   "app.pickFolder": (title?: string) => string | null;
   /** What VibeForge depends on, looked for now: Settings → This computer and Copy diagnostics. */
@@ -762,6 +765,8 @@ export interface DeskMethods {
   "layouts.get": (workspaceId: string) => LayoutNode | null;
   "layouts.save": (workspaceId: string, layout: LayoutNode | null) => void;
   "files.list": (dir: string) => FileNode[];
+  "files.resolveLinks": (candidates: string[], cwd: string) => ResolvedTerminalFile[];
+  "files.readPreview": (target: string) => FilePreviewData;
 
   /** The agent, skill, routine and task files the lists left out because they couldn't be read. */
   "library.unreadable": () => UnreadableItem[];
@@ -1081,6 +1086,7 @@ export interface DeskMethods {
   "browser.hide": () => void;
   "browser.capture": () => string | null;
   "browser.newTab": (url?: string, activate?: boolean) => BrowserState;
+  "browser.openUrl": (url: string, opts?: { newTab?: boolean; activate?: boolean }) => BrowserState;
   "browser.closeTab": (tabId?: string) => BrowserState;
   "browser.activateTab": (tabId: string) => BrowserState;
   "browser.navigate": (input: string, tabId?: string) => BrowserState;

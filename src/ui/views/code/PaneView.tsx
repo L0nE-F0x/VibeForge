@@ -1,6 +1,6 @@
 import { Bot, GripVertical, Maximize2, Minimize2, Play, RotateCcw, TerminalSquare, X } from "lucide-react";
 import { memo, useRef, useState } from "react";
-import type { Agent, Engine, PaneLaunch, TalkState, Workspace } from "../../../shared/api.js";
+import type { Agent, Engine, PaneLaunch, ResolvedTerminalFile, TalkState, Workspace } from "../../../shared/api.js";
 import { call } from "../../api.js";
 import { formatAgyOrchestratorSummary, launchKind, type AgyOrchestratorConfig } from "../../../shared/launch-options.js";
 import { AgyOrchestratorPicker } from "../../components/AgyOrchestratorPicker.js";
@@ -46,6 +46,8 @@ export interface PaneActions {
   drop: (workspace: Workspace, pane: PaneNode, sourceId: string, zone: DropZone) => void;
   zoom: (workspace: Workspace, pane: PaneNode) => void;
   openLink: (workspace: Workspace, url: string) => void;
+  previewFile?: (workspace: Workspace, file: ResolvedTerminalFile) => void;
+  revealFile?: (workspace: Workspace, filePath: string) => void;
   draft: (toPty: string) => void;
   newReviewer: (workspace: Workspace, pane: PaneNode, engineId: string) => Promise<string | null>;
   /** The person typed into a fresh shell, or started a CLI from its hint: the hint goes. */
@@ -68,6 +70,8 @@ interface PaneProps {
   runId: string | null;
   /** What a shell is running in its foreground, when it isn't at its prompt. */
   program: string | null;
+  /** Live working directory of this pane's shell/CLI for resolving relative file links. */
+  cwd?: string;
   /** Its CLI went quiet out of sight and waits for you, or a message to it does. */
   needsYou: boolean;
   /** The other coding CLIs working in the same folder. */
@@ -117,6 +121,7 @@ export const PaneView = memo(function PaneView({
   runtime,
   runId,
   program,
+  cwd,
   needsYou,
   alsoHere,
   talk,
@@ -330,10 +335,14 @@ export const PaneView = memo(function PaneView({
                 actions.register(pane.id, handle);
               }}
               ptyId={runtime.ptyId}
+              cwd={cwd || workspace.path}
+              workspaceRoot={workspace.path}
               active={active}
               autoFocus={focused}
               onFocus={onFocus}
               onLink={(url) => actions.openLink(workspace, url)}
+              onPreviewFile={actions.previewFile ? (file) => actions.previewFile?.(workspace, file) : undefined}
+              onRevealFile={actions.revealFile ? (filePath) => actions.revealFile?.(workspace, filePath) : undefined}
               onInput={(data) => {
                 if (runtime?.fresh && isTyping(data)) actions.typed(pane.id);
               }}

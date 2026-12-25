@@ -6,7 +6,7 @@ import { call, errorText, on } from "../../api.js";
 import { Button, Input } from "../../components/ui.js";
 import { boxOf, clipBox } from "../../floating.js";
 import { useT } from "../../i18n/index.js";
-import { dockCovered, setDockArea, useDockCovered, useToast } from "../../state.js";
+import { dockCovered, setDockArea, useDockCovered, useNav, useToast } from "../../state.js";
 
 /** Resolves once the page has painted what was just rendered (or after a short wait if frames stall). */
 function nextPaint(): Promise<void> {
@@ -33,6 +33,7 @@ export function DockPanel({
   visible: boolean;
 }) {
   const t = useT();
+  const { go } = useNav();
   const { fail } = useToast();
   const viewRef = useRef<HTMLDivElement>(null);
   const [draft, setDraft] = useState(url);
@@ -237,6 +238,19 @@ export function DockPanel({
             editing.current = false;
             if (normalizeDockInput(draft) !== url) commit();
           }}
+        />
+        <Button
+          size="sm"
+          variant="ghost"
+          icon={Globe}
+          disabled={!url}
+          onClick={() => {
+            const target = mine && isDockUrl(mine.url) ? mine.url : url;
+            void call("browser.openUrl", target, { newTab: true, activate: true })
+              .then(() => go({ view: "browser" }))
+              .catch((err) => fail(err, t("code.urlFailed")));
+          }}
+          title={t("dock.openVibeBrowser")}
         />
         <Button size="sm" variant="ghost" icon={ExternalLink} disabled={!url} onClick={() => void call("app.openExternal", (mine && isDockUrl(mine.url) ? mine.url : url))} title={t("dock.openBrowser")} />
         <Button size="sm" variant="ghost" icon={Wrench} disabled={!url} onClick={() => void call("dock.command", "devtools")} title={t("dock.devtools")} />

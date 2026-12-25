@@ -2,13 +2,24 @@ import { FitAddon } from "@xterm/addon-fit";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { WebglAddon } from "@xterm/addon-webgl";
-import { Terminal as XTerm, type ITerminalOptions } from "@xterm/xterm";
+import { Terminal as XTerm, type IDisposable, type ILink, type ILinkHandler, type ITerminalOptions } from "@xterm/xterm";
 import { ChevronDown, ChevronUp, X } from "lucide-react";
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState, type DragEvent, type RefObject } from "react";
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState, type DragEvent, type MouseEvent as ReactMouseEvent, type RefObject } from "react";
+import type { ResolvedTerminalFile } from "../../shared/api.js";
+import {
+  classifyTerminalUri,
+  extractTerminalFileCandidates,
+  isLocalWebUrl,
+  resolveDefaultFileAction,
+  resolveDefaultUrlAction,
+} from "../../shared/terminal-links.js";
 import { shellQuote } from "../../shared/text.js";
 import { call, onPtyData, onPtyExit, pathForFile, useSettings } from "../api.js";
-import { appShortcut, clipboardKey, isWebLink } from "../terminal-keys.js";
+import { appShortcut, clipboardKey } from "../terminal-keys.js";
 import { mayTakeFocus } from "../overlays.js";
+import { usePrivacy, useShownPath } from "../privacy.js";
+import { useNav, useToast } from "../state.js";
+import { TerminalContextMenu, type TerminalContextMenuState, type TerminalMenuTarget } from "./TerminalContextMenu.js";
 import { hidePointerTip, showPointerTip } from "./Tooltip.js";
 import { Button, Input } from "./ui.js";
 import { isShortcut } from "../shortcuts.js";
@@ -27,14 +38,401 @@ const webgl = new WebglPool(10);
  */
 const RESIZE_SETTLE_MS = 100;
 
-/**
- * OSC 8 links show text that can differ from where they go ("github.com/…" pointing elsewhere), so
- * the real address shows in a tooltip while the pointer is on one, before anyone clicks it.
- */
-const linkHover = {
-  hover: (event: MouseEvent, uri: string) => showPointerTip(uri, event.clientX, event.clientY),
-  leave: () => hidePointerTip(),
-};
+const FILE_LINK_CACHE_MS = 3000;
+const HOVER_GRACE_MS = 350;
+
+interface HoveredLinkState {
+  target: TerminalMenuTarget | null;
+  rawFileUri?: string;
+  active: boolean;
+  leftAt: number;
+}
+
+function bufferPosFromPointer(term: XTerm, host: HTMLElement, clientX: number, clientY: number): { line: number; col: number } | null {
+  const screen = host.querySelector<HTMLElement>(".xterm-screen");
+  const rect = (screen ?? host).getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0 || term.cols <= 0 || term.rows <= 0) return null;
+  const relX = clientX - rect.left;
+  const relY = clientY - rect.top;
+  if (relX < 0 || relY < 0 || relX > rect.width || relY > rect.height) return null;
+  const col = Math.min(term.cols, Math.max(1, Math.floor((relX / rect.width) * term.cols) + 1));
+  const rowOffset = Math.min(term.rows - 1, Math.max(0, Math.floor((relY / rect.height) * term.rows)));
+  return { line: term.buffer.active.viewportY + rowOffset + 1, col };
+}
+
+function findUrlAtColumn(lineText: string, col: number): string | null {
+  const re = /https?:\/\/[^\s"'`<>()[\]{}]+/gi;
+  for (const match of lineText.matchAll(re)) {
+    const start = (match.index ?? 0) + 1;
+    let url = match[0];
+    while (url.length > 0 && /[.,;:!?)]$/.test(url)) url = url.slice(0, -1);
+    const end = start + url.length - 1;
+    if (col >= start && col <= end) return url;
+  }
+  return null;
+}
+
+function useTerminalLinks({
+  termRef,
+  hostRef,
+  cwd,
+  workspaceRoot,
+  onOpenDock,
+  onPreviewFile,
+  onRevealFile,
+  onPaste,
+  onFind,
+}: {
+  termRef: RefObject<XTerm | null>;
+  hostRef: RefObject<HTMLDivElement | null>;
+  cwd?: string;
+  workspaceRoot?: string;
+  onOpenDock?: (url: string) => void;
+  onPreviewFile?: (file: ResolvedTerminalFile) => void;
+  onRevealFile?: (filePath: string) => void;
+  onPaste?: () => void;
+  onFind?: () => void;
+}) {
+  const settings = useSettings().data;
+  const { go } = useNav();
+  const { fail } = useToast();
+  const { active: privacyOn } = usePrivacy();
+  const shownPath = useShownPath();
+  const [menu, setMenu] = useState<TerminalContextMenuState | null>(null);
+  const fileCacheRef = useRef(new Map<string, { at: number; value: ResolvedTerminalFile | null }>());
+  const hoveredRef = useRef<HoveredLinkState>({ target: null, active: false, leftAt: 0 });
+  const latestRef = useRef({
+    cwd: cwd ?? "",
+    workspaceRoot,
+    settings,
+    privacyOn,
+    shownPath,
+    go,
+    fail,
+    onOpenDock,
+    onPreviewFile,
+    onRevealFile,
+  });
+  latestRef.current = {
+    cwd: cwd ?? "",
+    workspaceRoot,
+    settings,
+    privacyOn,
+    shownPath,
+    go,
+    fail,
+    onOpenDock,
+    onPreviewFile,
+    onRevealFile,
+  };
+
+  const resolveFileCached = useCallback(async (raw: string): Promise<ResolvedTerminalFile | null> => {
+    const baseCwd = latestRef.current.cwd;
+    const key = `${baseCwd}\0${raw}`;
+    const now = Date.now();
+    const cached = fileCacheRef.current.get(key);
+    if (cached && now - cached.at < FILE_LINK_CACHE_MS) return cached.value;
+    try {
+      const list = await call("files.resolveLinks", [raw], baseCwd);
+      const value = list[0] ?? null;
+      if (fileCacheRef.current.size > 256) fileCacheRef.current.clear();
+      fileCacheRef.current.set(key, { at: Date.now(), value });
+      return value;
+    } catch {
+      return null;
+    }
+  }, []);
+
+  const openBrowser = useCallback((url: string, background = false) => {
+    void call("browser.openUrl", url, { newTab: true, activate: !background })
+      .then(() => {
+        if (!background) latestRef.current.go({ view: "browser" });
+      })
+      .catch((err) => latestRef.current.fail(err, translate("code.urlFailed")));
+  }, []);
+
+  const openExternal = useCallback((url: string) => {
+    void call("app.openExternal", url).catch((err) => latestRef.current.fail(err, translate("code.urlFailed")));
+  }, []);
+
+  const openFile = useCallback((filePath: string) => {
+    void call("app.openPath", filePath).catch((err) => latestRef.current.fail(err, translate("preview.openFailed")));
+  }, []);
+
+  const showInFolder = useCallback((filePath: string) => {
+    void call("app.showInFolder", filePath).catch((err) => latestRef.current.fail(err, translate("preview.openFailed")));
+  }, []);
+
+  const showTargetTip = useCallback((event: MouseEvent, target: TerminalMenuTarget) => {
+    const { privacyOn: mask, shownPath: maskFile, settings: curSettings, onOpenDock: dock, onPreviewFile: preview } = latestRef.current;
+    const clickHint = curSettings?.terminalCtrlClickLinks ? translate("terminal.link.ctrlClickHint") : translate("terminal.link.rightClickHint");
+    if (target.kind === "url") {
+      const display = mask && !target.local ? "https://•••" : target.url;
+      const route = resolveDefaultUrlAction(target.local, Boolean(dock), curSettings);
+      const routeLabel =
+        route === "dock"
+          ? translate("settings.linkTarget.dock")
+          : route === "browser"
+            ? translate("settings.linkTarget.browser")
+            : translate("settings.linkTarget.system");
+      showPointerTip(`${display} · ${routeLabel} · ${clickHint}`, event.clientX, event.clientY);
+      return;
+    }
+    const display = mask ? maskFile(target.file.path) : target.file.path + (target.file.line ? `:${target.file.line}` : "");
+    if (target.file.blocked) {
+      showPointerTip(`${display} · ${translate("terminal.link.protectedBlocked")}`, event.clientX, event.clientY);
+      return;
+    }
+    const action = resolveDefaultFileAction(target.file, Boolean(preview), curSettings);
+    const actionLabel =
+      action === "preview"
+        ? translate("terminal.link.quickPreview")
+        : action === "folder"
+          ? translate("terminal.link.showInFolder")
+          : translate("terminal.link.openDefaultApp");
+    showPointerTip(`${display} · ${actionLabel} · ${clickHint}`, event.clientX, event.clientY);
+  }, []);
+
+  const handleActivate = useCallback(
+    async (event: MouseEvent, rawUri: string, preResolved?: ResolvedTerminalFile) => {
+      // Right-click opens our context menu instead of navigating.
+      if (event.button === 2) return;
+      const { settings: curSettings, onOpenDock: dock, onPreviewFile: preview, fail: showFail } = latestRef.current;
+      if (event.button === 0 && curSettings?.terminalCtrlClickLinks && !(event.ctrlKey || event.metaKey)) return;
+
+      if (preResolved) {
+        if (preResolved.blocked) {
+          showFail(new Error(translate("terminal.link.protectedBlocked")));
+          return;
+        }
+        if (event.shiftKey || event.button === 1) {
+          showInFolder(preResolved.path);
+          return;
+        }
+        const action = resolveDefaultFileAction(preResolved, Boolean(preview), curSettings);
+        if (action === "preview" && preview) preview(preResolved);
+        else if (action === "folder") showInFolder(preResolved.path);
+        else if (action === "system") openFile(preResolved.path);
+        return;
+      }
+
+      const classified = classifyTerminalUri(rawUri);
+      if (!classified) return;
+      if (classified.kind === "url") {
+        if (event.button === 1) {
+          openBrowser(classified.url, true);
+          return;
+        }
+        if (event.shiftKey) {
+          openExternal(classified.url);
+          return;
+        }
+        const route = resolveDefaultUrlAction(classified.local, Boolean(dock), curSettings);
+        if (route === "dock" && dock) dock(classified.url);
+        else if (route === "browser") openBrowser(classified.url, false);
+        else openExternal(classified.url);
+        return;
+      }
+
+      const resolved = await resolveFileCached(rawUri);
+      if (!resolved) return;
+      if (resolved.blocked) {
+        showFail(new Error(translate("terminal.link.protectedBlocked")));
+        return;
+      }
+      if (event.shiftKey || event.button === 1) {
+        showInFolder(resolved.path);
+        return;
+      }
+      const action = resolveDefaultFileAction(resolved, Boolean(preview), curSettings);
+      if (action === "preview" && preview) preview(resolved);
+      else if (action === "folder") showInFolder(resolved.path);
+      else if (action === "system") openFile(resolved.path);
+    },
+    [openBrowser, openExternal, openFile, resolveFileCached, showInFolder],
+  );
+
+  const hoverUri = useCallback(
+    (event: MouseEvent, uri: string) => {
+      const classified = classifyTerminalUri(uri);
+      if (!classified) return;
+      if (classified.kind === "url") {
+        const target: TerminalMenuTarget = { kind: "url", url: classified.url, local: classified.local };
+        hoveredRef.current = { target, active: true, leftAt: 0 };
+        showTargetTip(event, target);
+        return;
+      }
+      hoveredRef.current = { target: null, rawFileUri: uri, active: true, leftAt: 0 };
+      const { clientX, clientY } = event;
+      void resolveFileCached(uri).then((resolved) => {
+        if (!resolved || !hoveredRef.current.active || hoveredRef.current.rawFileUri !== uri) return;
+        const target: TerminalMenuTarget = { kind: "file", file: resolved };
+        hoveredRef.current = { target, rawFileUri: uri, active: true, leftAt: 0 };
+        showTargetTip({ clientX, clientY } as MouseEvent, target);
+      });
+    },
+    [resolveFileCached, showTargetTip],
+  );
+
+  const leaveHover = useCallback(() => {
+    hidePointerTip();
+    hoveredRef.current = {
+      ...hoveredRef.current,
+      active: false,
+      leftAt: Date.now(),
+    };
+  }, []);
+
+  const createLinkSupport = useCallback((): {
+    linkHandler: ILinkHandler;
+    webLinks: WebLinksAddon;
+    registerFileLinks: (term: XTerm) => IDisposable;
+  } => {
+    const linkHandler: ILinkHandler = {
+      allowNonHttpProtocols: true,
+      activate: (event, uri) => void handleActivate(event, uri),
+      hover: (event, uri) => hoverUri(event, uri),
+      leave: () => leaveHover(),
+    };
+    const webLinks = new WebLinksAddon(
+      (event, uri) => void handleActivate(event, uri),
+      {
+        hover: (event, uri) => hoverUri(event, uri),
+        leave: () => leaveHover(),
+      },
+    );
+    const registerFileLinks = (term: XTerm): IDisposable =>
+      term.registerLinkProvider({
+        provideLinks(bufferLineNumber, callback) {
+          const line = term.buffer.active.getLine(bufferLineNumber - 1)?.translateToString(true);
+          const baseCwd = latestRef.current.cwd;
+          if (!line || !baseCwd) {
+            callback(undefined);
+            return;
+          }
+          const candidates = extractTerminalFileCandidates(line);
+          if (!candidates.length) {
+            callback(undefined);
+            return;
+          }
+          const now = Date.now();
+          const missing: string[] = [];
+          for (const candidate of candidates) {
+            const key = `${baseCwd}\0${candidate.text}`;
+            const cached = fileCacheRef.current.get(key);
+            if (!cached || now - cached.at >= FILE_LINK_CACHE_MS) missing.push(candidate.text);
+          }
+          const buildLinks = () => {
+            const out: ILink[] = [];
+            for (const candidate of candidates) {
+              const cached = fileCacheRef.current.get(`${baseCwd}\0${candidate.text}`);
+              const resolved = cached?.value;
+              if (!resolved || !resolved.exists) continue;
+              out.push({
+                range: {
+                  start: { x: candidate.startCol, y: bufferLineNumber },
+                  end: { x: candidate.endCol, y: bufferLineNumber },
+                },
+                text: candidate.text,
+                activate: (event) => void handleActivate(event, candidate.text, resolved),
+                hover: (event) => {
+                  const target: TerminalMenuTarget = { kind: "file", file: resolved };
+                  hoveredRef.current = { target, active: true, leftAt: 0 };
+                  showTargetTip(event, target);
+                },
+                leave: () => leaveHover(),
+              });
+            }
+            callback(out.length ? out : undefined);
+          };
+          if (!missing.length) {
+            buildLinks();
+            return;
+          }
+          void call("files.resolveLinks", missing, baseCwd)
+            .then((resolvedList) => {
+              const byRaw = new Map(resolvedList.map((item) => [item.raw, item]));
+              const stamped = Date.now();
+              if (fileCacheRef.current.size > 256) fileCacheRef.current.clear();
+              for (const raw of missing) {
+                fileCacheRef.current.set(`${baseCwd}\0${raw}`, { at: stamped, value: byRaw.get(raw) ?? null });
+              }
+              buildLinks();
+            })
+            .catch(() => callback(undefined));
+        },
+      });
+    return { linkHandler, webLinks, registerFileLinks };
+  }, [handleActivate, hoverUri, leaveHover, showTargetTip]);
+
+  const onContextMenu = useCallback(
+    (event: ReactMouseEvent<HTMLDivElement>) => {
+      event.preventDefault();
+      hidePointerTip();
+      const { clientX, clientY } = event;
+      const selection = termRef.current?.getSelection() ?? "";
+      const snap = hoveredRef.current;
+      const recentlyHovered = snap.active || Date.now() - snap.leftAt < HOVER_GRACE_MS;
+
+      const openWith = (target: TerminalMenuTarget | null) => setMenu({ x: clientX, y: clientY, target, selection });
+
+      if (recentlyHovered && snap.target) {
+        openWith(snap.target);
+        return;
+      }
+      if (recentlyHovered && snap.rawFileUri) {
+        void resolveFileCached(snap.rawFileUri).then((resolved) => {
+          openWith(resolved ? { kind: "file", file: resolved } : null);
+        });
+        return;
+      }
+
+      // Fallback when right-clicking directly on a URL or file path before xterm's hover settles.
+      const term = termRef.current;
+      const host = hostRef.current;
+      if (term && host) {
+        const pos = bufferPosFromPointer(term, host, clientX, clientY);
+        const lineText = pos ? term.buffer.active.getLine(pos.line - 1)?.translateToString(true) : "";
+        if (pos && lineText) {
+          const url = findUrlAtColumn(lineText, pos.col);
+          if (url) {
+            openWith({ kind: "url", url, local: isLocalWebUrl(url) });
+            return;
+          }
+          const candidate = extractTerminalFileCandidates(lineText).find((c) => pos.col >= c.startCol && pos.col <= c.endCol);
+          if (candidate && latestRef.current.cwd) {
+            void resolveFileCached(candidate.text).then((resolved) => {
+              openWith(resolved ? { kind: "file", file: resolved } : null);
+            });
+            return;
+          }
+        }
+      }
+      openWith(null);
+    },
+    [hostRef, resolveFileCached, termRef],
+  );
+
+  const contextMenuElement = menu ? (
+    <TerminalContextMenu
+      menu={menu}
+      workspaceRoot={workspaceRoot}
+      onOpenDock={onOpenDock}
+      onOpenBrowser={openBrowser}
+      onOpenExternal={openExternal}
+      onPreviewFile={onPreviewFile}
+      onOpenFile={openFile}
+      onShowInFolder={showInFolder}
+      onRevealFile={onRevealFile}
+      onCopy={(text) => void call("app.copyText", text).catch(() => undefined)}
+      onPaste={onPaste}
+      onFind={onFind}
+      onClose={() => setMenu(null)}
+    />
+  ) : null;
+
+  return { createLinkSupport, onContextMenu, contextMenuElement };
+}
 
 export interface TerminalHandle {
   focus(): void;
@@ -278,13 +676,21 @@ function TerminalSearchBar({ search }: { search: ReturnType<typeof useTerminalSe
 
 interface LiveProps {
   ptyId: string;
+  /** Working directory for resolving relative file links printed in this terminal. */
+  cwd?: string;
+  /** Workspace root folder (enables "Reveal in Files panel" for paths inside it). */
+  workspaceRoot?: string;
   /** Hidden terminals skip fitting until they are shown again. */
   active?: boolean;
   autoFocus?: boolean;
   onExit?: (info: { exitCode: number | null; signal: number | null }) => void;
   onFocus?: () => void;
-  /** An http(s) link was clicked. When omitted, the link opens in the system browser. */
+  /** Open a URL in Code's side browser dock (when present). */
   onLink?: (url: string) => void;
+  /** Open a verified local file in Code's side Quick Preview panel (when present). */
+  onPreviewFile?: (file: ResolvedTerminalFile) => void;
+  /** Reveal a file inside Code's Files panel (when present). */
+  onRevealFile?: (filePath: string) => void;
   /** Ctrl+Shift+Enter: open a box for a longer message. Without it the key reaches the program. */
   onCompose?: () => void;
   /** Everything sent to the program from the keyboard, as it goes. */
@@ -292,7 +698,10 @@ interface LiveProps {
 }
 
 /** A terminal attached to a live PTY in the host. */
-export const LiveTerminal = forwardRef<TerminalHandle, LiveProps>(function LiveTerminal({ ptyId, active = true, autoFocus, onExit, onFocus, onLink, onCompose, onInput }, ref) {
+export const LiveTerminal = forwardRef<TerminalHandle, LiveProps>(function LiveTerminal(
+  { ptyId, cwd, workspaceRoot, active = true, autoFocus, onExit, onFocus, onLink, onPreviewFile, onRevealFile, onCompose, onInput },
+  ref,
+) {
   const hostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<XTerm | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
@@ -300,14 +709,12 @@ export const LiveTerminal = forwardRef<TerminalHandle, LiveProps>(function LiveT
   const activeRef = useRef(active);
   const onExitRef = useRef(onExit);
   const onFocusRef = useRef(onFocus);
-  const onLinkRef = useRef(onLink);
   const onComposeRef = useRef(onCompose);
   onComposeRef.current = onCompose;
   const onInputRef = useRef(onInput);
   onInputRef.current = onInput;
   onExitRef.current = onExit;
   onFocusRef.current = onFocus;
-  onLinkRef.current = onLink;
   activeRef.current = active;
   const settings = useSettings().data;
   const palette = usePalette();
@@ -323,6 +730,31 @@ export const LiveTerminal = forwardRef<TerminalHandle, LiveProps>(function LiveT
   /** Fit the terminal to its box and tell the program its size once it settles. */
   const refitRef = useRef<() => void>(() => undefined);
 
+  const pasteClipboard = useCallback(() => {
+    void call("app.clipboard")
+      .then(({ text }) => {
+        if (text) {
+          termRef.current?.paste(text);
+          termRef.current?.focus();
+        }
+      })
+      .catch(() => undefined);
+  }, []);
+
+  const links = useTerminalLinks({
+    termRef,
+    hostRef,
+    cwd,
+    workspaceRoot,
+    onOpenDock: onLink,
+    onPreviewFile,
+    onRevealFile,
+    onPaste: pasteClipboard,
+    onFind: search.openFind,
+  });
+  const createLinkSupportRef = useRef(links.createLinkSupport);
+  createLinkSupportRef.current = links.createLinkSupport;
+
   useImperativeHandle(ref, () => ({
     focus: () => termRef.current?.focus(),
     paste: (text: string) => {
@@ -337,21 +769,17 @@ export const LiveTerminal = forwardRef<TerminalHandle, LiveProps>(function LiveT
     if (!host) return;
     let disposed = false;
     const { fontFamily: family, fontSize: size, palette: initialPalette } = optionsRef.current;
-    // Typed-out addresses (the web-links addon) and OSC 8 hyperlinks (Claude Code, gh and compilers
-    // print them) open the same way: http(s) only, in the workspace's browser or the system one.
-    const openLink = (uri: string) => {
-      if (!isWebLink(uri)) return;
-      const open = onLinkRef.current;
-      if (open) open(uri);
-      else void call("app.openExternal", uri);
-    };
-    const term = new XTerm({ ...baseOptions(family, size), theme: xtermTheme(initialPalette), linkHandler: { activate: (_event, uri) => openLink(uri), ...linkHover } });
+    const { linkHandler, webLinks, registerFileLinks } = createLinkSupportRef.current();
+    const term = new XTerm({ ...baseOptions(family, size), theme: xtermTheme(initialPalette), linkHandler });
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.loadAddon(new Unicode11Addon());
     term.unicode.activeVersion = "11";
-    term.loadAddon(new WebLinksAddon((_event, uri) => openLink(uri)));
+    term.loadAddon(webLinks);
+    const fileLinksDisposable = registerFileLinks(term);
     term.open(host);
+    host.dataset.cols = String(term.cols);
+    host.dataset.rows = String(term.rows);
     const seat = webglSeat(term);
     seatRef.current = seat;
     webgl.add(seat, activeRef.current);
@@ -378,6 +806,8 @@ export const LiveTerminal = forwardRef<TerminalHandle, LiveProps>(function LiveT
         if (disposed || !activeRef.current || host.offsetWidth < 20 || host.offsetHeight < 20) return;
         try {
           fit.fit();
+          host.dataset.cols = String(term.cols);
+          host.dataset.rows = String(term.rows);
         } catch {
           return;
         }
@@ -485,6 +915,7 @@ export const LiveTerminal = forwardRef<TerminalHandle, LiveProps>(function LiveT
       observer.disconnect();
       offData();
       offExit();
+      fileLinksDisposable.dispose();
       input.dispose();
       binary.dispose();
       focusSub();
@@ -526,6 +957,10 @@ export const LiveTerminal = forwardRef<TerminalHandle, LiveProps>(function LiveT
     const frame = requestAnimationFrame(() => {
       try {
         fit.fit();
+        if (hostRef.current) {
+          hostRef.current.dataset.cols = String(term.cols);
+          hostRef.current.dataset.rows = String(term.rows);
+        }
         void call("pty.resize", ptyId, term.cols, term.rows).catch(() => undefined);
       } catch {
         /* not laid out yet */
@@ -545,6 +980,7 @@ export const LiveTerminal = forwardRef<TerminalHandle, LiveProps>(function LiveT
       className={`term${drop.dragging ? " drop-target" : ""}`}
       {...drop.handlers}
       data-ended={ended ?? undefined}
+      onContextMenu={links.onContextMenu}
       onKeyDown={(event) => {
         if (isShortcut("terminal.find", event)) {
           event.preventDefault();
@@ -555,12 +991,13 @@ export const LiveTerminal = forwardRef<TerminalHandle, LiveProps>(function LiveT
     >
       <div ref={hostRef} className="term-host" />
       <TerminalSearchBar search={search} />
+      {links.contextMenuElement}
     </div>
   );
 });
 
 /** A read-only terminal that replays a finished run's final screen. */
-export function ReplayTerminal({ ansi, emptyText: given }: { ansi: string; emptyText?: string }) {
+export function ReplayTerminal({ ansi, emptyText: given, cwd }: { ansi: string; emptyText?: string; cwd?: string }) {
   const t = useT();
   const emptyText = given ?? t("run.noScreen");
   const hostRef = useRef<HTMLDivElement>(null);
@@ -573,19 +1010,27 @@ export function ReplayTerminal({ ansi, emptyText: given }: { ansi: string; empty
   const openFindRef = useRef(search.openFind);
   openFindRef.current = search.openFind;
 
+  const links = useTerminalLinks({
+    termRef,
+    hostRef,
+    cwd,
+    onFind: search.openFind,
+  });
+  const createLinkSupportRef = useRef(links.createLinkSupport);
+  createLinkSupportRef.current = links.createLinkSupport;
+
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
     let disposed = false;
-    const openLink = (uri: string) => {
-      if (isWebLink(uri)) void call("app.openExternal", uri);
-    };
-    const term = new XTerm({ ...baseOptions(family, size), cursorBlink: false, disableStdin: true, theme: xtermTheme(palette), linkHandler: { activate: (_event, uri) => openLink(uri), ...linkHover } });
+    const { linkHandler, webLinks, registerFileLinks } = createLinkSupportRef.current();
+    const term = new XTerm({ ...baseOptions(family, size), cursorBlink: false, disableStdin: true, theme: xtermTheme(palette), linkHandler });
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.loadAddon(new Unicode11Addon());
     term.unicode.activeVersion = "11";
-    term.loadAddon(new WebLinksAddon((_event, uri) => openLink(uri)));
+    term.loadAddon(webLinks);
+    const fileLinksDisposable = registerFileLinks(term);
     term.open(host);
     termRef.current = term;
     // Nothing here goes to a program, so the copy keys copy and every other key goes on to the
@@ -611,6 +1056,8 @@ export function ReplayTerminal({ ansi, emptyText: given }: { ansi: string; empty
       if (disposed || host.offsetWidth < 20) return;
       try {
         fit.fit();
+        host.dataset.cols = String(term.cols);
+        host.dataset.rows = String(term.rows);
       } catch {
         /* hidden */
       }
@@ -628,6 +1075,7 @@ export function ReplayTerminal({ ansi, emptyText: given }: { ansi: string; empty
     return () => {
       disposed = true;
       observer.disconnect();
+      fileLinksDisposable.dispose();
       term.dispose();
       termRef.current = null;
     };
@@ -648,6 +1096,7 @@ export function ReplayTerminal({ ansi, emptyText: given }: { ansi: string; empty
   return (
     <div
       className="term replay"
+      onContextMenu={links.onContextMenu}
       onKeyDown={(event) => {
         if (isShortcut("terminal.find", event)) {
           event.preventDefault();
@@ -658,6 +1107,7 @@ export function ReplayTerminal({ ansi, emptyText: given }: { ansi: string; empty
     >
       <div ref={hostRef} className="term-host" />
       <TerminalSearchBar search={search} />
+      {links.contextMenuElement}
     </div>
   );
 }

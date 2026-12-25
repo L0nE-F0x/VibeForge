@@ -650,9 +650,9 @@ export function RunDetail({
       <PtyInView ptyId={tab === "session" && run.live ? run.ptyId : null} />
       {tab === "session" &&
         (run.live && run.ptyId ? (
-          <LiveTerminal key={run.ptyId} ref={terminal} ptyId={run.ptyId} autoFocus />
+          <LiveTerminal key={run.ptyId} ref={terminal} ptyId={run.ptyId} cwd={run.cwd} autoFocus />
         ) : (
-          <ReplayTerminal ansi={files.screen || files.scrollback} />
+          <ReplayTerminal ansi={files.screen || files.scrollback} cwd={run.cwd} />
         ))}
       {tab === "changes" && <ChangesTab run={run} snapshot={files.git} patchSaved={files.patchSaved} />}
       {tab === "prompt" && (

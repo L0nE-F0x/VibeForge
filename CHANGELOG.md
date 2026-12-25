@@ -6,6 +6,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+### Added
+
+- **Smart terminal links, right-click browser picker, and side-panel Quick Preview.** Right-clicking any URL in a terminal opens a clean context menu to choose between **Code side browser**, **VibeForge Browser** (active or background tab), **System browser**, or **Copy link** without accidentally opening the link. Local dev URLs (`localhost`, `127.0.0.1`, `*.local`) default to Code's side browser while external web links default to your system browser (both configurable in **Settings → Defaults**, along with an optional **Require Ctrl+Click** click guard and a one-click **Open in VibeForge Browser** button in the side browser toolbar).
+- **Clickable OSC 8 `file://` links, verified file/media paths, and Code's Preview tab.** Terminals now recognize OSC 8 `file://` hyperlinks (including titled Markdown citations from Codex and other CLIs) and verified file/media paths on disk (`README.md`, `clip.mp4`, `song.wav`, `src/app.ts:42`), opening Markdown, images, audio, video, and text in Code's new **Preview** side tab (or in your OS default app / file manager via Settings or right-click **Show in file manager** / **Reveal in Files panel**). Executable scripts and binaries reveal in your file manager on click instead of running, and Protected Paths are enforced across `app.openPath`, `app.showInFolder`, and Quick Preview.
+
 ## [4.6.1] - 2026-12-23
 
 ### Fixed

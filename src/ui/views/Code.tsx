@@ -318,6 +318,8 @@ export function CodeView({ active, route }: { active: boolean; route: Extract<Ro
     },
     zoom: (workspace, pane) => panes.toggleZoom(workspace.id, pane.id),
     openLink: (workspace, url) => side.openInBrowser(workspace.id, url),
+    previewFile: (workspace, file) => side.openFilePreview(workspace.id, file),
+    revealFile: (workspace, filePath) => side.revealInFiles(workspace.id, filePath),
     draft: (toPty) => focusPty(toPty),
     newReviewer: (workspace, pane, engineId) => panes.startReviewer(workspace, pane.id, engineId),
     typed: (paneId) => panes.patchRuntime(paneId, { fresh: false }),
@@ -686,6 +688,7 @@ export function CodeView({ active, route }: { active: boolean; route: Extract<Ro
                                   runtime={runtime[pane.id]}
                                   runId={runId}
                                   program={session?.program ?? null}
+                                  cwd={session?.programCwd || session?.cwd || workspace.path}
                                   shellNumber={shellNumber(runtime[pane.id]?.ptyId, live)}
                                   needsYou={ptyAttention.get(runtime[pane.id]?.ptyId ?? "")?.attention === "waiting"}
                                   alsoHere={(session?.alsoHere ?? []).map((other) => agents.find((agent) => agent.id === other.agentId)?.name ?? other.label)}

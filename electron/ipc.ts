@@ -4,7 +4,8 @@ import os from "node:os";
 import path from "node:path";
 import { app, clipboard, dialog, ipcMain, shell } from "electron";
 import { TalkRateLimiter, type TalkAnswer, type TalkRequest } from "../src/core/control.js";
-import { listDir } from "../src/core/files.js";
+import { listDir, readFilePreview, resolveTerminalFileLinks } from "../src/core/files.js";
+import { matchProtectedPath } from "../src/core/protected-paths.js";
 import { whichBin } from "../src/core/engines.js";
 import { describeError } from "../src/core/log.js";
 import { speakable } from "../src/core/replies.js";
@@ -142,7 +143,25 @@ function handlers(ctx: MainContext, parts: IpcParts): Handlers {
     "app.notices": () => ctx.takeNotices(),
     "app.palette": () => ctx.palette,
     "app.themes": () => listThemes(),
-    "app.openPath": (target) => openPath(target),
+    "app.openPath": (target) => {
+      const clean = typeof target === "string" ? target.trim() : "";
+      if (!clean || clean.includes("\0") || !path.isAbsolute(clean)) return;
+      const protectedPaths = ctx.service?.getSettings().security.protectedPaths ?? [];
+      if (matchProtectedPath(clean, protectedPaths)) throw new Error(SECURITY_ERRORS.protectedPath);
+      openPath(clean);
+    },
+    "app.showInFolder": (target) => {
+      const clean = typeof target === "string" ? target.trim() : "";
+      if (!clean || clean.includes("\0") || !path.isAbsolute(clean)) return;
+      const protectedPaths = ctx.service?.getSettings().security.protectedPaths ?? [];
+      if (matchProtectedPath(clean, protectedPaths)) throw new Error(SECURITY_ERRORS.protectedPath);
+      if (fs.existsSync(clean)) {
+        shell.showItemInFolder(clean);
+      } else {
+        const parent = path.dirname(clean);
+        if (fs.existsSync(parent)) openPath(parent);
+      }
+    },
     "app.openExternal": (url) => {
       if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
     },
@@ -352,6 +371,15 @@ function handlers(ctx: MainContext, parts: IpcParts): Handlers {
     "layouts.get": (id) => s().getLayout(id),
     "layouts.save": (id, layout) => s().saveLayout(id, layout),
     "files.list": (dir) => listDir(dir),
+    "files.resolveLinks": (candidates, cwd) => {
+      const list = Array.isArray(candidates) ? candidates.filter((item): item is string => typeof item === "string") : [];
+      const protectedPaths = ctx.service?.getSettings().security.protectedPaths ?? [];
+      return resolveTerminalFileLinks(list, typeof cwd === "string" ? cwd : "", protectedPaths);
+    },
+    "files.readPreview": (target) => {
+      const protectedPaths = ctx.service?.getSettings().security.protectedPaths ?? [];
+      return readFilePreview(String(target ?? ""), protectedPaths);
+    },
 
     "library.unreadable": () => s().unreadableItems(),
     "agents.list": () => s().listAgents(),
@@ -610,6 +638,11 @@ function handlers(ctx: MainContext, parts: IpcParts): Handlers {
     "browser.hide": () => browser?.hide(),
     "browser.capture": () => (browser ? browser.capture() : null),
     "browser.newTab": (url, activate) => requireBrowser().newTab(typeof url === "string" ? url : "", activate !== false),
+    "browser.openUrl": (url, opts) =>
+      requireBrowser().openUrl(String(url ?? ""), {
+        newTab: opts?.newTab !== false,
+        activate: opts?.activate !== false,
+      }),
     "browser.closeTab": (tabId) => requireBrowser().closeTab(typeof tabId === "string" ? tabId : undefined),
     "browser.activateTab": (tabId) => requireBrowser().activateTab(String(tabId ?? "")),
     "browser.navigate": (input, tabId) => requireBrowser().navigate(String(input ?? ""), typeof tabId === "string" ? tabId : undefined),

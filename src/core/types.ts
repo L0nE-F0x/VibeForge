@@ -3,6 +3,7 @@ import type { MessageView } from "../shared/inbox.js";
 import type { AgyOrchestratorConfig } from "../shared/launch-options.js";
 import type { SecuritySettings } from "../shared/security.js";
 import type { ProgramStatus } from "../shared/terminal-look.js";
+import type { TerminalFileTarget, TerminalUrlTarget } from "../shared/terminal-links.js";
 import type { DoingView } from "../shared/waits.js";
 import type { WatchSettings } from "../shared/watch.js";
 import type { ProactiveVoiceSettings } from "../shared/proactive-voice.js";
@@ -307,6 +308,14 @@ export interface Settings {
   terminalFontFamily: string;
   /** Let terminal-first chords like plain Ctrl+V (Vim visual block) and Alt+1..9 (tmux) pass straight to programs. */
   terminalPassthrough: boolean;
+  /** Where clicked local dev URLs (localhost / 127.0.0.1 / *.local) open from a terminal. */
+  terminalLocalLinkTarget: TerminalUrlTarget;
+  /** Where clicked external http(s) URLs open from a terminal. */
+  terminalWebLinkTarget: TerminalUrlTarget;
+  /** Where clicked local file links (OSC 8 file:// and verified file paths) open from a terminal. */
+  terminalFileLinkTarget: TerminalFileTarget;
+  /** Require Ctrl/Cmd+Click to open links in terminals instead of plain left-click. */
+  terminalCtrlClickLinks: boolean;
   /** ZERG MODE: a CLI's pane splits into one small panel per sub-agent while it runs a swarm. */
   zergMode: boolean;
   /** "omarchy" follows the desktop's theme; anything else pins one by its folder name, such as "tokyo-night". */

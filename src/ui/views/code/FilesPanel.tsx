@@ -1,5 +1,5 @@
-import { ChevronDown, ChevronRight, Copy, ExternalLink, File, Folder, FolderOpen, Link2, RefreshCw } from "lucide-react";
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { ChevronDown, ChevronRight, Copy, ExternalLink, Eye, File, Folder, FolderOpen, Link2, RefreshCw } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import type { FileNode } from "../../../shared/api.js";
 import { call, errorText } from "../../api.js";
 import { useShownPath } from "../../privacy.js";
@@ -8,12 +8,28 @@ import { PATH_MIME } from "../../components/Terminal.js";
 import { tipProps } from "../../components/Tooltip.js";
 import { Button, Skeleton } from "../../components/ui.js";
 import { useT } from "../../i18n/index.js";
+import type { RevealTarget } from "./CodeSide.js";
 
 /**
  * How long a click on a file waits before it inserts the path: a second click within it is a
  * double-click, which opens the file instead of inserting the path twice.
  */
 const DOUBLE_CLICK_MS = 250;
+
+function ancestorSet(root: string, targetPath: string): Set<string> {
+  const out = new Set<string>();
+  const normRoot = root.replace(/\/+$/, "");
+  const normTarget = targetPath.replace(/\/+$/, "");
+  if (!normRoot || !normTarget.startsWith(`${normRoot}/`)) return out;
+  const rel = normTarget.slice(normRoot.length + 1);
+  const parts = rel.split("/").filter(Boolean);
+  let cursor = normRoot;
+  for (let i = 0; i < parts.length - 1; i += 1) {
+    cursor = `${cursor}/${parts[i]}`;
+    out.add(cursor);
+  }
+  return out;
+}
 
 /**
  * Keys in the tree: ↑/↓ move between rows, → opens a folder and ← closes it (or goes up to its
@@ -51,16 +67,25 @@ function TreeLevel({
   dir,
   depth,
   onInsert,
+  onPreview,
   refreshKey,
+  revealAncestors,
+  revealTarget,
+  revealNonce,
 }: {
   dir: string;
   depth: number;
   onInsert: (path: string) => void;
+  onPreview?: (path: string) => void;
   refreshKey: number;
+  revealAncestors: ReadonlySet<string>;
+  revealTarget: string | null;
+  revealNonce: number;
 }) {
   const t = useT();
   const [nodes, setNodes] = useState<FileNode[] | null>(null);
   const [open, setOpen] = useState<Record<string, boolean>>({});
+  const revealedRowRef = useRef<HTMLButtonElement | null>(null);
   // A single click's insert, held until a double-click could still come.
   const pending = useRef(0);
   useEffect(() => () => window.clearTimeout(pending.current), []);
@@ -94,6 +119,29 @@ function TreeLevel({
       reading.current += 1;
     };
   }, [read, refreshKey]);
+
+  // Auto-expand ancestor folders when revealing a path from a terminal link or preview.
+  useEffect(() => {
+    if (!nodes || !revealNonce) return;
+    const toOpen = nodes.filter((node) => node.kind === "dir" && revealAncestors.has(node.path));
+    if (toOpen.length) {
+      setOpen((prev) => {
+        let changed = false;
+        const next = { ...prev };
+        for (const node of toOpen) {
+          if (!next[node.path]) {
+            next[node.path] = true;
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+    }
+    if (revealTarget && nodes.some((node) => node.path === revealTarget)) {
+      requestAnimationFrame(() => revealedRowRef.current?.scrollIntoView({ block: "center" }));
+    }
+  }, [nodes, revealAncestors, revealTarget, revealNonce]);
+
   const failure = failed === null ? null : <LoadFailed query={{ error: failed, data: nodes ?? undefined, reload: read, key: null, what: "load.files" }} />;
   if (!nodes) return failure ?? (depth === 0 ? <Skeleton rows={5} /> : null);
   if (nodes.length === 0 && depth === 0) return failure ?? <div className="faint" style={{ padding: 10 }}>{t("files.empty")}</div>;
@@ -103,11 +151,13 @@ function TreeLevel({
       {nodes.map((node) => {
         const isDir = node.kind === "dir";
         const expanded = Boolean(open[node.path]);
+        const isRevealed = Boolean(revealTarget && node.path === revealTarget);
         return (
           <div key={node.path}>
             <button
+              ref={isRevealed ? revealedRowRef : undefined}
               type="button"
-              className={`tree-row${node.quiet ? " quiet" : ""}`}
+              className={`tree-row${node.quiet ? " quiet" : ""}${isRevealed ? " is-revealed" : ""}`}
               style={{ paddingLeft: 6 + depth * 14 }}
               aria-expanded={isDir ? expanded : undefined}
               data-depth={depth}
@@ -140,6 +190,21 @@ function TreeLevel({
               )}
               <span className="truncate">{node.name}</span>
               <span className="tree-actions">
+                {!isDir && onPreview && (
+                  <span
+                    role="button"
+                    tabIndex={-1}
+                    aria-label={t("terminal.link.quickPreview")}
+                    className="btn ghost sm icon"
+                    {...tipProps(t("terminal.link.quickPreview"), { side: "top" })}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      onPreview(node.path);
+                    }}
+                  >
+                    <Eye size={11} />
+                  </span>
+                )}
                 <span
                   role="button"
                   tabIndex={-1}
@@ -168,7 +233,18 @@ function TreeLevel({
                 </span>
               </span>
             </button>
-            {isDir && expanded && <TreeLevel dir={node.path} depth={depth + 1} onInsert={onInsert} refreshKey={refreshKey} />}
+            {isDir && expanded && (
+              <TreeLevel
+                dir={node.path}
+                depth={depth + 1}
+                onInsert={onInsert}
+                onPreview={onPreview}
+                refreshKey={refreshKey}
+                revealAncestors={revealAncestors}
+                revealTarget={revealTarget}
+                revealNonce={revealNonce}
+              />
+            )}
           </div>
         );
       })}
@@ -176,10 +252,21 @@ function TreeLevel({
   );
 }
 
-export function FilesPanel({ root, onInsert }: { root: string; onInsert: (path: string) => void }) {
+export function FilesPanel({
+  root,
+  onInsert,
+  onPreview,
+  reveal,
+}: {
+  root: string;
+  onInsert: (path: string) => void;
+  onPreview?: (path: string) => void;
+  reveal?: RevealTarget | null;
+}) {
   const t = useT();
   const shownPath = useShownPath();
   const [refreshKey, setRefreshKey] = useState(0);
+  const revealAncestors = useMemo(() => (reveal?.path ? ancestorSet(root, reveal.path) : new Set<string>()), [root, reveal?.path]);
   return (
     <>
       <div className="dock-bar">
@@ -190,7 +277,17 @@ export function FilesPanel({ root, onInsert }: { root: string; onInsert: (path: 
         <Button size="sm" variant="ghost" icon={FolderOpen} title={t("common.openFileManager")} onClick={() => void call("app.openPath", root)} />
       </div>
       <div className="tree" onKeyDown={treeKeys}>
-        <TreeLevel key={root} dir={root} depth={0} onInsert={onInsert} refreshKey={refreshKey} />
+        <TreeLevel
+          key={root}
+          dir={root}
+          depth={0}
+          onInsert={onInsert}
+          onPreview={onPreview}
+          refreshKey={refreshKey}
+          revealAncestors={revealAncestors}
+          revealTarget={reveal?.path ?? null}
+          revealNonce={reveal?.nonce ?? 0}
+        />
       </div>
     </>
   );
