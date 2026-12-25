@@ -129,7 +129,8 @@ test("proactive voice defaults to Off, configures Watch conditions, announces ba
     const baseWs = added.workspaces.find((ws) => ws.name === "Base Reality") ?? added.workspaces[0];
 
     await app.go("Viby");
-    await app.click({ name: "Proactive calls", role: "button", within: ".viby-view" });
+    await app.click({ name: "More", role: "button", within: ".viby-view" });
+    await app.click({ name: /Proactive calls/, role: "button", within: ".viby-more-popover" });
     await app.waitFor(`!!document.querySelector(".proactive-popover")`, { what: "proactive calls popover" });
     await app.click({ name: "New watch", role: "button", within: ".proactive-popover" });
     await app.eval(`document.querySelector('textarea[aria-label="When should Viby call?"]').focus()`);

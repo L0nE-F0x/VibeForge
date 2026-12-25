@@ -1,6 +1,7 @@
 import {
   ArrowDown,
   AudioLines,
+  BellRing,
   Check,
   ChevronDown,
   ChevronUp,
@@ -12,7 +13,6 @@ import {
   Mic,
   MicOff,
   PhoneOff,
-  RotateCcw,
   Square,
   X,
 } from "lucide-react";
@@ -34,7 +34,7 @@ import type {
 import { isAntigravity } from "../../shared/antigravity.js";
 import { cleanModel, effortForModel, plannerEfforts, modelOwnEffort, type PlannerModel } from "../../shared/launch-options.js";
 import { LOCAL_ENGINE_ID, isLocalConfigured, vibyLocalModel, vibyPlannerPatch } from "../../shared/local.js";
-import { brainKind, CONFIRMED_KEY, isAside, plannerChoices, plannerFor } from "../../shared/orchestrator.js";
+import { CONFIRMED_KEY, isAside, plannerChoices, plannerFor } from "../../shared/orchestrator.js";
 import { call, useEngines, useLive, useOrchestrator, useSettings, useWorkspaces } from "../api.js";
 import { CallButton, CallMeterCells, callMood, LiveVibySprite, useCall, useCallControl, useCallToggle, useUnreadSaid, workingLineText } from "../call.js";
 import { useAntigravityPlannerCheck } from "../components/AntigravityNote.js";
@@ -51,14 +51,13 @@ import { useVoiceStatus } from "../voice.js";
 import { CopyList, CopySheet } from "./OrchestratorCopies.js";
 import { NoteTurnView, type OrchestratorLookups, OrchestratorLookupsContext, TurnChips } from "./orchestrator/OrchestratorChips.js";
 import { WaitingConfirm } from "./orchestrator/OrchestratorConfirm.js";
-import { MemoryButton, RemoteButton, RunningPill, ThreadsButton, VibyMemorySheet } from "./orchestrator/OrchestratorTopTools.js";
+import { RemoteButton, RunningPill, ThreadsButton, VibyMemorySheet, VibyMoreButton } from "./orchestrator/OrchestratorTopTools.js";
 import { RambleInboxButton, RambleInboxSheet } from "./orchestrator/RambleInbox.js";
 import { ReactionRow } from "./orchestrator/Reactions.js";
-import { ReminderButton } from "./orchestrator/Reminders.js";
+import { ReminderButton, ReminderList } from "./orchestrator/Reminders.js";
 import { isCodingCli, LeaveBar } from "./orchestrator/shared.js";
 import { TranscriptContextMenu, useTranscriptCopy } from "./orchestrator/TranscriptCopy.js";
-import { WatchButton, WatchStrip } from "./orchestrator/Watch.js";
-import { ProactiveButton } from "./orchestrator/ProactiveControl.js";
+import { ProactiveModal, WatchButton, WatchStrip } from "./orchestrator/Watch.js";
 import { useShownBranch, useShownText } from "../privacy.js";
 import { ATTACH_VIBY_IMAGE_EVENT, hasQueuedVibyAttachments, VibyComposer } from "./orchestrator/VibyComposer.js";
 
@@ -178,6 +177,8 @@ export function OrchestratorView() {
   const [reviewAnchor, setReviewAnchor] = useState<HTMLElement | null>(null);
   const [memoryOpen, setMemoryOpen] = useState(false);
   const [rambleOpen, setRambleOpen] = useState(false);
+  const [proactiveOpen, setProactiveOpen] = useState(false);
+  const [remindersOpen, setRemindersOpen] = useState(false);
   // Typing and calling sit side by side: the message box is open whenever there is no call.
   const [typingOpen, setTypingOpen] = useState(() => !callState.on || Boolean(readDraft<string>(DRAFT_KEY)?.trim()) || hasQueuedVibyAttachments());
   const voiceReady = voiceStatus ? voiceStatus.ready : null;
@@ -219,6 +220,8 @@ export function OrchestratorView() {
   useLocalContextProbe(engineId, settings);
   const turns = view?.turns ?? [];
   const copies = view?.copies ?? EMPTY_COPIES;
+  const activeReminders = (view?.reminders ?? []).filter((item) => !item.doneAt);
+  const rambleCount = view?.rambleCount ?? 0;
   const waitingTurnId = useMemo(() => {
     for (let i = turns.length - 1; i >= 0; i -= 1) {
       if (turns[i].plan === "waiting") return turns[i].id;
@@ -273,9 +276,8 @@ export function OrchestratorView() {
         <span className="grow" />
         <RunningPill />
         <WatchButton />
-        <ProactiveButton />
-        <ReminderButton />
-        <RemoteButton />
+        {activeReminders.length > 0 && <ReminderButton />}
+        <RemoteButton onlyWhenActive />
         {copies.length > 0 && (
           <button
             type="button"
@@ -287,14 +289,19 @@ export function OrchestratorView() {
             <span>{t.count("orch.reviewCount", copies.length)}</span>
           </button>
         )}
+        {rambleCount > 0 && <RambleInboxButton count={rambleCount} onOpen={() => setRambleOpen(true)} />}
         <ThreadsButton />
-        <RambleInboxButton count={view?.rambleCount ?? 0} onOpen={() => setRambleOpen(true)} />
-        <MemoryButton hasMemory={view?.hasMemory} onOpen={() => setMemoryOpen(true)} />
-        {!callState.on && turns.length > 0 && (
-          <Button size="sm" variant="ghost" icon={RotateCcw} tip={t("orch.newTip")} onClick={() => void clear()}>
-            {t("orch.new")}
-          </Button>
-        )}
+        <VibyMoreButton
+          hasMemory={view?.hasMemory}
+          rambleCount={rambleCount}
+          reminderCount={activeReminders.length}
+          canNew={!callState.on && turns.length > 0}
+          onOpenProactive={() => setProactiveOpen(true)}
+          onOpenReminders={() => setRemindersOpen(true)}
+          onOpenRambles={() => setRambleOpen(true)}
+          onOpenMemory={() => setMemoryOpen(true)}
+          onNew={() => void clear()}
+        />
       </div>
       <WatchStrip />
 
@@ -304,6 +311,12 @@ export function OrchestratorView() {
             <CopyList copies={copies} workspaces={workspaces} onPick={() => setReviewAnchor(null)} />
           </div>
         </Popover>
+      )}
+      {proactiveOpen && <ProactiveModal onClose={() => setProactiveOpen(false)} />}
+      {remindersOpen && (
+        <Modal title={t("reminder.title")} icon={BellRing} onClose={() => setRemindersOpen(false)}>
+          <ReminderList reminders={activeReminders} />
+        </Modal>
       )}
       {memoryOpen && <VibyMemorySheet onClose={() => setMemoryOpen(false)} />}
       {rambleOpen && <RambleInboxSheet onClose={() => setRambleOpen(false)} onLoad={() => setTypingOpen(true)} />}
@@ -431,12 +444,17 @@ export function OrchestratorBar({ onClose }: { onClose: () => void }) {
   const [reviewAnchor, setReviewAnchor] = useState<HTMLElement | null>(null);
   const [memoryOpen, setMemoryOpen] = useState(false);
   const [rambleOpen, setRambleOpen] = useState(false);
+  const [proactiveOpen, setProactiveOpen] = useState(false);
+  const [remindersOpen, setRemindersOpen] = useState(false);
+  const [clearBar] = useAction(async () => call("orchestrator.clear"), t("orch.failed"));
   useOverlay(true);
   useOverlayStack(box, onClose);
   const engineId = view?.engineId ?? plannerFor(settings?.orchestrator.engine ?? "", engines) ?? settings?.orchestrator.engine ?? "";
   useLocalContextProbe(engineId, settings);
   const turns = view?.turns ?? [];
   const copies = view?.copies ?? EMPTY_COPIES;
+  const activeReminders = (view?.reminders ?? []).filter((item) => !item.doneAt);
+  const rambleCount = view?.rambleCount ?? 0;
   const waitingTurnId = useMemo(() => {
     for (let i = turns.length - 1; i >= 0; i -= 1) {
       if (turns[i].plan === "waiting") return turns[i].id;
@@ -475,8 +493,17 @@ export function OrchestratorBar({ onClose }: { onClose: () => void }) {
             <span className="grow" />
             <CallButton />
             <ThreadsButton />
-            <RambleInboxButton count={view?.rambleCount ?? 0} onOpen={() => setRambleOpen(true)} />
-            <MemoryButton hasMemory={view?.hasMemory} onOpen={() => setMemoryOpen(true)} />
+            <VibyMoreButton
+              hasMemory={view?.hasMemory}
+              rambleCount={rambleCount}
+              reminderCount={activeReminders.length}
+              canNew={!callState.on && turns.length > 0}
+              onOpenProactive={() => setProactiveOpen(true)}
+              onOpenReminders={() => setRemindersOpen(true)}
+              onOpenRambles={() => setRambleOpen(true)}
+              onOpenMemory={() => setMemoryOpen(true)}
+              onNew={() => void clearBar()}
+            />
             <Button
               size="sm"
               variant="ghost"
@@ -495,9 +522,9 @@ export function OrchestratorBar({ onClose }: { onClose: () => void }) {
             <span className="grow" />
             <RunningPill />
             <WatchButton />
-            <ProactiveButton />
-            <ReminderButton />
-            <RemoteButton />
+            {activeReminders.length > 0 && <ReminderButton />}
+            <RemoteButton onlyWhenActive />
+            {rambleCount > 0 && <RambleInboxButton count={rambleCount} onOpen={() => setRambleOpen(true)} />}
             {copies.length > 0 && (
               <button
                 type="button"
@@ -548,8 +575,14 @@ export function OrchestratorBar({ onClose }: { onClose: () => void }) {
             </Notice>
           </div>
         )}
+        {proactiveOpen && <ProactiveModal onClose={() => setProactiveOpen(false)} />}
+        {remindersOpen && (
+          <Modal title={t("reminder.title")} icon={BellRing} onClose={() => setRemindersOpen(false)}>
+            <ReminderList reminders={activeReminders} />
+          </Modal>
+        )}
         {memoryOpen && <VibyMemorySheet onClose={() => setMemoryOpen(false)} />}
-      {rambleOpen && <RambleInboxSheet onClose={() => setRambleOpen(false)} />}
+        {rambleOpen && <RambleInboxSheet onClose={() => setRambleOpen(false)} />}
         <LeaveBar.Provider value={onClose}>
           <WatchStrip />
           <ConversationStream view={view} callState={callState} compact />
@@ -599,8 +632,7 @@ function PlannerModelLabel({ engineId, locked }: { engineId: string; locked: boo
   const chosenModel = isLocal
     ? (settings ? vibyLocalModel(settings.local) : "")
     : (settings && engineId === settings.orchestrator.engine ? settings.orchestrator.model : "");
-  const isClaude = Boolean(!isLocal && engine && brainKind(engine) === "claude");
-  const modelLabel = chosenModel || (isClaude ? (locked ? "haiku" : t("orch.modelCallDefault")) : t("orch.modelDefault"));
+  const modelLabel = chosenModel || t("orch.modelDefault");
   // With Local mode on, say plainly whether Viby went along to Local or stayed on the cloud.
   const localMode = Boolean(settings?.local.enabled && settings.local.active);
   const routeTag = localMode && !isLocal && (
@@ -758,7 +790,6 @@ function ModelPopover({
   }
   const isLocal = engineId === LOCAL_ENGINE_ID;
   const activeEngine = planners.find((item) => item.id === engineId);
-  const isClaude = Boolean(!isLocal && activeEngine && brainKind(activeEngine) === "claude");
   const activeModel = isLocal ? local.vibyModel : (engineId === current.engine ? current.model : "");
   // Another model keeps the effort only where it is still valid for it.
   const savePickedModel = (model: string) => {
@@ -778,7 +809,7 @@ function ModelPopover({
   const [custom, setCustom] = useState(false);
   const [typed, setTyped] = useState(activeModel);
   const listed = models.map((item) => item.id);
-  const defaultLabel = isLocal ? t("local.vibySame") : isClaude ? t("orch.modelCallDefault") : t("orch.modelDefault");
+  const defaultLabel = isLocal ? t("local.vibySame") : t("orch.modelDefault");
 
   return (
     <Popover anchor={anchor} onClose={onClose}>

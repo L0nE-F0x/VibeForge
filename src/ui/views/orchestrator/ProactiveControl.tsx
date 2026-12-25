@@ -57,7 +57,7 @@ export function ProactiveButton() {
   );
 }
 
-function ProactivePanel() {
+export function ProactivePanel() {
   const t = useT();
   const settings = useSettings().data;
   const view = useProactiveVoice().data;

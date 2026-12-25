@@ -125,6 +125,24 @@
   padding: 6px;
 }
 
+.viby-more-popover {
+  min-width: 210px;
+  display: flex;
+  flex-direction: column;
+  padding: 4px;
+}
+
+.watch-modal-tabs {
+  display: flex;
+  align-items: center;
+}
+
+.modal-body .proactive-popover {
+  min-width: 0;
+  max-width: none;
+  padding: 0;
+}
+
 /* Empty state before the first call or turn: centered Viby stage with call console and composer. */
 .viby-empty {
   flex: 1;

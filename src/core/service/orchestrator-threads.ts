@@ -119,6 +119,7 @@ export interface SavedConversation {
   engineId: string;
   begun: boolean;
   initialRules?: string;
+  rulesVersion?: string;
   workspacesKey?: string;
   liveKey?: string;
   settingsKey?: string;
@@ -300,6 +301,7 @@ export function loadSavedThread(threadsDir: string, id: string): SavedConversati
     engineId: typeof saved.engineId === "string" ? saved.engineId : "",
     begun: Boolean(saved.begun),
     ...(typeof saved.initialRules === "string" && saved.initialRules ? { initialRules: saved.initialRules } : {}),
+    ...(typeof saved.rulesVersion === "string" && saved.rulesVersion ? { rulesVersion: saved.rulesVersion } : {}),
     ...(typeof saved.workspacesKey === "string" ? { workspacesKey: saved.workspacesKey } : {}),
     ...(typeof saved.liveKey === "string" ? { liveKey: saved.liveKey } : {}),
     ...(typeof saved.settingsKey === "string" ? { settingsKey: saved.settingsKey } : {}),

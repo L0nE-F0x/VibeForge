@@ -3,6 +3,7 @@ import { isOpen, type InboxMessage } from "../../shared/inbox.js";
 import { asksLeave, needsPerson } from "../../shared/leave.js";
 import { asksSomething, messageId } from "../../shared/messages.js";
 import type { MaestroNote, OrchestratorTurn } from "../../shared/orchestrator.js";
+import { extractLoopbackUrls } from "../../shared/terminal-links.js";
 import { asSaid } from "../agent-talk.js";
 import { isCodingCli } from "../checkout.js";
 import type { TalkAnswers } from "../control.js";
@@ -77,6 +78,8 @@ interface Hooks {
   needed: (question: InboxMessage, passed?: string) => void;
   /** Viby keeps watch over the CLI in this terminal, and sees to this question of its there. */
   watched: (question: InboxMessage, pty: string) => boolean;
+  /** Open a loopback preview URL requested by a CLI in VibeForge's built-in Browser without stealing OS focus. */
+  openLocalUrl?: (url: string, pty: string) => boolean;
 }
 
 /** A CLI may move on to another folder while it runs, so that isn't part of who it is. */
@@ -413,9 +416,29 @@ export class CrewChannel {
 
   /** A new question: Viby answers it by itself where a person allowed that, and otherwise the person hears of it. */
   private consider(question: InboxMessage, link: Link): void {
+    if (this.tryOpenLocalBrowser(question, link)) return;
     if (this.hooks.watched(question, link.pty)) return;
     link.questions += 1;
     if (!link.auto || !this.answerItself(question, link)) this.hooks.needed(question);
+  }
+
+  /**
+   * When a linked CLI asks Viby to open a local dev/preview URL in the built-in browser and
+   * Viby isn't in Ask-for-everything mode (or watches/auto-replies to that CLI), open the loopback
+   * URL right away and answer the CLI instead of leaving it stalled on "Waits for Viby".
+   */
+  private tryOpenLocalBrowser(question: InboxMessage, link: Link): boolean {
+    if (!this.hooks.openLocalUrl || asksLeave(question.text)) return false;
+    if (!/\b(?:open|show|launch)\b[\s\S]*\b(?:browser|dock|preview)\b/i.test(question.text)) return false;
+    const allUrls = [...question.text.matchAll(/https?:\/\/[^\s<>"{}|\\^`]+/gi)].map((m) => m[0].replace(/[),.;:!?]+$/g, ""));
+    const localUrls = extractLoopbackUrls(question.text);
+    if (!localUrls.length || localUrls.length !== new Set(allUrls).size) return false;
+    const allowed = Boolean(link.auto || this.hooks.watched(question, link.pty) || this.core.store.readSettings().orchestrator.mode !== "plan");
+    if (!allowed) return false;
+    const url = localUrls[0];
+    if (!this.hooks.openLocalUrl(url, link.pty)) return false;
+    void this.send(question.id, `Opened ${url} in VibeForge Browser.`, "viby");
+    return true;
   }
 
   /** Viby sets about answering this by itself, unless it has done that as often as the person lets it: then it waits for them. */

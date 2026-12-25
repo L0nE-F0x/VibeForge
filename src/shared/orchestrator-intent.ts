@@ -10,7 +10,7 @@ export function requestBody(text: string): string {
 export function discussionOnly(text: string): boolean {
   const body = requestBody(text);
   const discussion = /^(?:(?:let['’]?s|can we|could we|can you|could you|i want to|i['’]?d like to)\s+)?(?:just\s+)?(?:brainstorm|discuss|talk (?:about|through)|think (?:about|through|out loud)|explain|imagine|suppose|walk me through)\b/i;
-  const question = /^(?:what (?:if|would|happens)|how (?:would|could|should|can i|do i|do we)|should (?:i|we)|why (?:did|would|should|are|is)|is it possible|can (?:i|we)|could (?:i|we))\b/i;
+  const question = /^(?:what (?:if|would|happens)|how (?:would|could|should|can i|do i|do we)|should (?:i|we)|why (?:did|would|should|are|is)|is it possible)\b/i;
   const wait = /\b(?:just (?:thinking|talking|discussing|brainstorming|asking)|(?:don['’]?t|do not) (?:do (?:it|anything|that)|act|execute|make (?:any )?changes)|no (?:changes|actions?|execution) (?:yet|please)|discussion only)\b/i;
   // Multilingual negation/discussion guards across all 7 UI languages (de, es, fr, pt, ja, zh).
   const multilingualLatin =
@@ -28,7 +28,11 @@ export function discussionOnly(text: string): boolean {
 
 /** Ordinary questions may need a live read. Do not execute a suggested change as part of the answer. */
 export function informationOnly(text: string): boolean {
-  return /^(?:what(?:['’]s| (?:is|are|does|did|was|were))|how (?:does|did|is|many)|which|where (?:is|are)|who (?:is|did))\b/i.test(requestBody(text));
+  const body = requestBody(text);
+  if (!/^(?:what(?:['’]s| (?:is|are|does|did|was|were))|how (?:does|did|is|many)|which|where (?:is|are)|who (?:is|did))\b/i.test(body)) {
+    return false;
+  }
+  return !/(?:,|;|\band\b|\bthen\b)\s*(?:please\s+)?(?:start|launch|open|run|tell|ask|fix|stop|create|make|switch|show|focus|click|type|press)\b/i.test(body);
 }
 
 export function exactItem<T>(query: string, items: readonly T[], names: (item: T) => string[]): T | undefined {

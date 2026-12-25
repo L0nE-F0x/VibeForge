@@ -1,6 +1,6 @@
 # To do
 
-What's next. What shipped is in `CHANGELOG.md` (4.6.1, 2026-12-23, is the latest release), and what has been verified, and how, is in `status.md`.
+What's next. What shipped is in `CHANGELOG.md` (4.7.0, 2026-12-25, is the latest release), and what has been verified, and how, is in `status.md`.
 
 ## Next: Viby and several CLIs at once
 
@@ -8,6 +8,11 @@ The plan is in [viby-orchestration.md](viby-orchestration.md). Parts 1 and 2 shi
 
 - [ ] The answer at the end of a turn from a CLI in a shell that has moved to another folder meanwhile: its log is looked for in the new folder, so whoever asked isn't given it.
 - [ ] Messages during a turn for Copilot CLI, OpenCode, Kimi Code and Grok Build, once tried.
+
+## Shipped in 4.7.0
+
+- [x] Smart terminal link routing across Code side browser, dedicated VibeForge Browser, and system browser with right-click browser/file picker, OSC 8 `file://` + verified file/media path links, Code's side-panel **Preview** tab, and **Settings → Defaults** link preferences.
+- [x] Streamlined Viby reliability and UI: unified **Keep watch** & **Proactive calls** dialog, calmer header with **More** (`⋯`) overflow menu, one-click localhost preview chips on agent notes, auto-opening loopback preview requests from linked CLIs, versioned rules & warm-session digest invalidation, removed stealth Haiku voice downgrade, and fixed intent/reflex/`untrackedRead`/`fullControl` blockers.
 
 ## Shipped in 4.6.1
 

@@ -1,20 +1,22 @@
-import { ChevronDown, Eye, Pencil, Square, X } from "lucide-react";
+import { ChevronDown, Eye, Pencil, Radar, Square, X } from "lucide-react";
 import { type ReactNode, useContext, useEffect, useId, useRef, useState } from "react";
 import type { LiveSession, OrchestratorTurn, OrchestratorView, WatchCondition } from "../../../shared/api.js";
+import { freshDefaultProactiveVoice } from "../../../shared/proactive-voice.js";
 import { localStamp, spanInWords } from "../../../shared/reminders.js";
 import { fireTime, timeAgo } from "../../../shared/text.js";
 import { getsOn, worthSaying } from "../../../shared/waits.js";
 import { WATCH_DEFAULT_MS, WATCH_EXTRAS, WATCH_LONGEST_MS, WATCH_MOST, type WatchEntry, type WatchExtra, type WatchLine, type WatchView } from "../../../shared/watch.js";
 import { type WatchWords, watchLine, watchTime } from "../../../shared/watch-words.js";
-import { call, useLive, useNow, useOrchestrator, useSettings, useWorkspaces } from "../../api.js";
+import { call, useLive, useNow, useOrchestrator, useProactiveVoice, useSettings, useWorkspaces } from "../../api.js";
 import { tipProps } from "../../components/Tooltip.js";
-import { Button, Field, Input, Modal, Notice, TextArea, Toggle } from "../../components/ui.js";
+import { Button, Field, Input, Modal, Notice, Segmented, TextArea, Toggle } from "../../components/ui.js";
 import { coreText } from "../../core-text.js";
 import { doingText } from "../../doing-text.js";
 import { useDraftState } from "../../drafts.js";
 import { type Key, type Translator, useT } from "../../i18n/index.js";
 import { useShownBranch, useShownText } from "../../privacy.js";
 import { routeForMark, useAction, useNav } from "../../state.js";
+import { ProactivePanel } from "./ProactiveControl.js";
 import { isCodingCli, LeaveBar, sessionLabel } from "./shared.js";
 
 // Viby on watch, in the window: the strip above the conversation while a watch is on, the form that
@@ -86,6 +88,7 @@ function Strip({ watch }: { watch: WatchView }) {
   const id = useId();
   const [open, setOpen] = useState(false);
   const [changing, setChanging] = useState(false);
+  const [proactiveOpen, setProactiveOpen] = useState(false);
   const [stop, stopping] = useAction(async () => call("watch.stop"), t("watch.ui.stopFailed"));
   const needs = waiting(watch.needs);
   return (
@@ -107,12 +110,14 @@ function Strip({ watch }: { watch: WatchView }) {
             <span>{t("watch.ui.change")}</span>
           </Button>
         )}
+        <Button size="sm" variant="ghost" icon={Radar} tip={t("proactiveRule.buttonTip")} aria-label={t("proactiveRule.title")} onClick={() => setProactiveOpen(true)} />
         <Button size="sm" icon={Square} busy={stopping} tip={t("watch.ui.stopTip")} data-viby-off-limits onClick={() => void stop()}>
           {t("watch.ui.stop")}
         </Button>
       </div>
       {open && <WatchDetails id={id} watch={watch} onLeave={() => setOpen(false)} />}
       {changing && <WatchForm watch={watch} onClose={() => setChanging(false)} />}
+      {proactiveOpen && <ProactiveModal onClose={() => setProactiveOpen(false)} />}
     </div>
   );
 }
@@ -234,20 +239,69 @@ export function WatchDetails({ id, watch, onLeave }: { id?: string; watch: Watch
 
 // ------------------------------------------------------------------ the form
 
-/** In Viby's header while no watch is on. */
+/** In Viby's header while no watch is on: unifies Keep watch and Proactive calls in one entry point. */
 export function WatchButton() {
   const t = useT();
   const view = useOrchestrator().data;
+  const settings = useSettings().data;
+  const proactive = useProactiveVoice().data;
   const [open, setOpen] = useState(false);
   if (!view || view.watch) return null;
+  const pv = settings?.orchestrator.proactiveVoice ?? freshDefaultProactiveVoice();
+  const activeProactive = pv.mode !== "off";
+  const missedCount = proactive?.missed.length ?? 0;
   return (
     <>
-      <button type="button" className="viby-chip watch-button" aria-label={t("watch.ui.keep")} {...tipProps(t("watch.ui.keepTip"))} onClick={() => setOpen(true)}>
+      <button
+        type="button"
+        className={`viby-chip watch-button${activeProactive ? " on" : ""}`}
+        data-tour="viby-watch"
+        aria-label={t("watch.ui.keep")}
+        {...tipProps(t("watch.ui.keepTip"))}
+        onClick={() => setOpen(true)}
+      >
         <Eye size={12} />
         <span>{t("watch.ui.keep")}</span>
+        {activeProactive && <span className="viby-dot working" aria-hidden />}
+        {missedCount > 0 && <span className="mono">{missedCount}</span>}
       </button>
-      {open && <WatchForm onClose={() => setOpen(false)} />}
+      {open && <WatchHubModal initialTab="watch" onClose={() => setOpen(false)} />}
     </>
+  );
+}
+
+/** Standalone modal opening the unified Watch / Proactive calls view directly on Proactive calls. */
+export function ProactiveModal({ onClose }: { onClose: () => void }) {
+  return <WatchHubModal initialTab="proactive" onClose={onClose} />;
+}
+
+/** Unified modal letting the user configure either a Keep watch session or Proactive voice rules. */
+export function WatchHubModal({ initialTab = "watch", onClose }: { initialTab?: "watch" | "proactive"; onClose: () => void }) {
+  const t = useT();
+  const view = useOrchestrator().data;
+  const [tab, setTab] = useState<"watch" | "proactive">(initialTab);
+  const tabs = (
+    <div className="watch-modal-tabs">
+      <Segmented<"watch" | "proactive">
+        value={tab}
+        onChange={setTab}
+        options={[
+          { value: "watch", label: t("watch.ui.tabWatch") },
+          { value: "proactive", label: t("watch.ui.tabProactive") },
+        ]}
+      />
+    </div>
+  );
+  if (tab === "watch") {
+    return <WatchForm watch={view?.watch} headerTabs={tabs} onClose={onClose} />;
+  }
+  return (
+    <Modal title={t("proactiveRule.title")} icon={Radar} onClose={onClose}>
+      <div className="vstack" style={{ gap: 12 }}>
+        {tabs}
+        <ProactivePanel />
+      </div>
+    </Modal>
   );
 }
 
@@ -263,7 +317,7 @@ function morning(now: number): number {
 }
 
 /** What a watch is for, whom it looks after, until when, and what Viby may do besides. `watch`: the one that is on, to change it. */
-export function WatchForm({ watch, onClose }: { watch?: WatchView; onClose: () => void }) {
+export function WatchForm({ watch, headerTabs, onClose }: { watch?: WatchView; headerTabs?: ReactNode; onClose: () => void }) {
   const t = useT();
   const settings = useSettings().data;
   const workspaces = useWorkspaces().data?.workspaces ?? [];
@@ -361,6 +415,7 @@ export function WatchForm({ watch, onClose }: { watch?: WatchView; onClose: () =
       }
     >
       <div className="watch-form" data-viby-off-limits>
+        {headerTabs}
         <Field label={t("watch.ui.goal")}>
           <TextArea value={goal} onChange={(event) => setGoal(event.target.value)} placeholder={t("watch.ui.goalPlaceholder")} maxLength={2000} rows={3} required autoFocus />
         </Field>

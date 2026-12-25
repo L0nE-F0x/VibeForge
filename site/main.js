@@ -735,13 +735,13 @@ function setupPausing() {
 const CAPTIONS = [
   ["Home", "Pick up where you left off, jump to live sessions, open runs to review, or check upcoming routines."],
   ["Agents", "Open Agents to see runs to review for Arden, Cedar and Ember plus Ember live in Code. Click any live row to jump straight to its pane."],
-  ["Code", "Claude Code asked Codex something while Codex works. Both title bars say who waits for whom, and the question goes in at Codex's next step. Click either one to go to the other pane."],
+  ["Code", "Split terminals beside Files, Browser, and Quick Preview. Click localhost links for the side browser, external links for your system browser, or right-click any URL or file path to pick where it opens."],
   ["Grid", "Ctrl-click up to three more workspaces in Code. The numbers match the list. Drag a divider to resize or choose Single view to keep just one on screen."],
   ["ZERG MODE", "Claude Code started four sub-agents. Each gets a panel with its task, its steps and its reasoning, and they pull back when the last one is done."],
   ["Tasks", "Open a task to read what its agent said and which files it changed. Reply to ask for more, or review the changes and apply the files you tick."],
   ["Routines", "Each schedule shows whose it is. Audit links failed on its last run. Build a release draft worked in its own copy, so you can look at it first and then choose Apply."],
   ["Runs", "Open Audit links to see what went wrong. The end of the transcript points to two broken links. The full transcript and final screen are one tab away."],
-  ["Viby", "Viby keeps watch over four CLIs until 11 PM. The strip shows what should get done, who waits for whom and what happened last. Drag across any prompt, reply, code or agent update to copy it; letting Viby merge too takes your Go."],
+  ["Viby", "Streamlined Viby with Keep watch and Proactive calls unified in one dialog, secondary tools tucked under More, one-click local preview chips on agent updates, and selectable transcript copy."],
   ["Browser", "An isolated multi-tab browser inside VibeForge (shown with the optional Top rail layout). Bookmark sites, search history, find in page, zoom, watch full-screen video, manage downloads, and let Viby browse without leaving the app."],
 ];
 

@@ -143,6 +143,17 @@ export function useCodeSide(workspaces: Workspace[], currentId: string | null) {
     void setDockUrl(workspaceId, url);
   }
 
+  const openInBrowserRef = useRef(openInBrowser);
+  openInBrowserRef.current = openInBrowser;
+  useEffect(() => {
+    const onOpenSideBrowser = (event: Event) => {
+      const detail = (event as CustomEvent<{ workspaceId?: string; url?: string }>).detail;
+      if (detail?.workspaceId && detail?.url) openInBrowserRef.current(detail.workspaceId, detail.url);
+    };
+    window.addEventListener("vibeforge:open-side-browser", onOpenSideBrowser);
+    return () => window.removeEventListener("vibeforge:open-side-browser", onOpenSideBrowser);
+  }, []);
+
   /** Open a local markdown, media, or text file inside Code's Quick Preview tab. */
   function openFilePreview(workspaceId: string, file: Pick<ResolvedTerminalFile, "path" | "line">) {
     setPreviews((prev) => ({ ...prev, [workspaceId]: { path: file.path, ...(file.line ? { line: file.line } : {}) } }));

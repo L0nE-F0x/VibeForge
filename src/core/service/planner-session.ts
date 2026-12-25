@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { createHash } from "node:crypto";
 import path from "node:path";
 import { cleanModel, effortLevels } from "../../shared/launch-options.js";
 import { createEarlySayState, extractEarlySayDelta } from "../../shared/orchestrator-repair.js";
@@ -206,7 +207,8 @@ export class PlannerSessionPool {
     const model = cleanModel(req.opts.model);
     const effort = normalizedClaudeEffort(req.row, req.opts.effort);
     const resolvedCwd = path.resolve(req.cwd);
-    const sessionKey = `${req.binPath}\0${resolvedCwd}\0${req.opts.sessionId}\0${model}\0${effort}`;
+    const rulesDigest = createHash("sha256").update(req.opts.rules).digest("hex").slice(0, 12);
+    const sessionKey = `${req.binPath}\0${resolvedCwd}\0${req.opts.sessionId}\0${model}\0${effort}\0${rulesDigest}`;
 
     // If a turn is already active on the slot, drop and let caller fall back or start clean.
     if (this.session && (this.session.key !== sessionKey || this.session.dead || this.session.busy || this.session.child.exitCode !== null)) {
