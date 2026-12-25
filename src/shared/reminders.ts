@@ -106,7 +106,31 @@ export function parseDuration(raw: string): number | null {
 const WEEKDAYS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
 const PART_HOURS: Record<string, number> = { morning: 9, afternoon: 15, evening: 19, night: 21 };
 const ISO_TIME = /^(\d{4})-(\d{2})-(\d{2})(?:[t ](\d{1,2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?\s*(z|[+-]\d{2}:?\d{2})?)?$/i;
-const CLOCK = /(?:^|\s)(?:at\s+)?(\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)|\d{1,2}:\d{2}|noon|midnight)(?![a-z0-9])|(?:^|\s)at\s+(\d{1,2})(?![\d:a-z])/;
+const ISO_DATE_CLOCK = /^(\d{4})-(\d{2})-(\d{2})\s+(?:(?:at|until|till|'?til|by)\s+)?(\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)|noon|midnight)$/i;
+const CLOCK =
+  /(?:^|\s)(?:(?:at|until|till|'?til|by|through|thru)\s+)?(\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)|\d{1,2}:\d{2}|noon|midnight)(?![a-z0-9])|(?:^|\s)(?:at|until|till|'?til|by)\s+(\d{1,2})(?![\d:a-z])/;
+const EXPLICIT_OFFSET = /\s+(?:utc|gmt)(?:\s*([+-])\s*(\d{1,2})(?::?(\d{2}))?)?$/i;
+
+function parseOffsetSuffix(text: string): { body: string; offsetMinutes: number | null } {
+  const clean = text.replace(/\s+local(?:\s+time)?$/i, "").trim();
+  const match = EXPLICIT_OFFSET.exec(clean);
+  if (!match) return { body: clean, offsetMinutes: null };
+  const sign = match[1];
+  if (!sign) return { body: clean.slice(0, match.index).trim(), offsetMinutes: 0 };
+  const hours = Number(match[2]);
+  const mins = Number(match[3] ?? 0);
+  if (hours > 14 || mins > 59) return { body: clean, offsetMinutes: null };
+  const total = hours * 60 + mins;
+  return { body: clean.slice(0, match.index).trim(), offsetMinutes: sign === "-" ? -total : total };
+}
+
+function formatOffset(minutes: number): string {
+  const sign = minutes < 0 ? "-" : "+";
+  const abs = Math.abs(minutes);
+  const hh = String(Math.floor(abs / 60)).padStart(2, "0");
+  const mm = String(abs % 60).padStart(2, "0");
+  return `${sign}${hh}:${mm}`;
+}
 
 function isoTime(text: string): Date | null {
   const match = ISO_TIME.exec(text);
@@ -126,16 +150,30 @@ function isoTime(text: string): Date | null {
 }
 
 /**
- * The moment some words name, read in this computer's time zone: an ISO time (with or without a
- * zone), "in 40 minutes", "at 5pm", "tomorrow at 9am", "friday evening". Null when the words don't
- * say, or could mean two times ("tomorrow at 5"). One already past comes back as it is, so the
- * caller can say so.
+ * The moment some words name, read in this computer's time zone (or an explicit UTC/GMT offset):
+ * an ISO time (with or without a zone), "in 40 minutes", "at 5pm", "until 8pm", "tomorrow at 9am",
+ * "friday evening". Null when the words don't say, or could mean two times ("tomorrow at 5").
+ * One already past comes back as it is, so the caller can say so.
  */
 export function parseReminderTime(raw: string, now: Date): Date | null {
-  const text = raw.trim().toLowerCase().replace(/[.!]+$/, (_end, at: number, all: string) => (/[ap]\.m$/.test(all.slice(0, at)) ? "." : ""));
-  if (!text) return null;
-  const iso = isoTime(text);
+  const trimmed = raw.trim().toLowerCase().replace(/[.!]+$/, (_end, at: number, all: string) => (/[ap]\.m$/.test(all.slice(0, at)) ? "." : ""));
+  if (!trimmed) return null;
+  const { body: withoutZone, offsetMinutes } = parseOffsetSuffix(trimmed);
+  const isoCandidate = offsetMinutes !== null && ISO_TIME.test(withoutZone) && !/(?:z|[+-]\d{2}:?\d{2})$/i.test(withoutZone)
+    ? `${withoutZone}${formatOffset(offsetMinutes)}`
+    : withoutZone;
+  const iso = isoTime(isoCandidate);
   if (iso) return iso;
+  const dateClock = ISO_DATE_CLOCK.exec(withoutZone);
+  if (dateClock) {
+    const parsedClock = parseClockTime(dateClock[4]);
+    if (!parsedClock) return null;
+    const hh = String(parsedClock.hour).padStart(2, "0");
+    const mm = String(parsedClock.minute).padStart(2, "0");
+    const stamp = `${dateClock[1]}-${dateClock[2]}-${dateClock[3]}T${hh}:${mm}${offsetMinutes !== null ? formatOffset(offsetMinutes) : ""}`;
+    return isoTime(stamp);
+  }
+  const text = withoutZone;
   const span = /^in\s+(.+)$/.exec(text)?.[1] ?? /^(.+?)\s+from\s+now$/.exec(text)?.[1];
   if (span) {
     const ms = parseDuration(span);
@@ -146,7 +184,13 @@ export function parseReminderTime(raw: string, now: Date): Date | null {
   const clockText = clockMatch?.[1] ?? clockMatch?.[2];
   const clock = clockText ? parseClockTime(clockText) : null;
   if (clockText && !clock) return null;
-  let rest = (clockMatch ? text.replace(clockMatch[0], " ") : text).replace(/\b(?:on|this|the|in)\b/g, " ").replace(/[\s,]+/g, " ").trim();
+  const stripped = clockMatch ? text.replace(clockMatch[0], " ") : text;
+  let rest = stripped
+    .replace(clockMatch ? /\b(?:on|this|the|in|until|till|'?til|by|through|thru)\b/g : /\b(?:on|this|the|in)\b/g, " ")
+    .replace(/[\s,]+/g, " ")
+    .trim();
+  // Leading cutoff preposition before a named day/part ("until tomorrow", "until tonight").
+  if (!clockMatch) rest = rest.replace(/^(?:until|till|'?til|by|through|thru)\s+/, "").trim();
   let part = "";
   if (rest === "tonight") {
     rest = "today";
@@ -159,6 +203,13 @@ export function parseReminderTime(raw: string, now: Date): Date | null {
     }
   }
   const anyDay = rest === "";
+  // When an explicit numeric offset was given ("8pm UTC+8"), evaluate calendar date/time in that zone.
+  const ref = offsetMinutes !== null ? new Date(now.getTime() + offsetMinutes * MINUTE) : now;
+  const refYear = offsetMinutes !== null ? ref.getUTCFullYear() : ref.getFullYear();
+  const refMonth = offsetMinutes !== null ? ref.getUTCMonth() : ref.getMonth();
+  const refDate = offsetMinutes !== null ? ref.getUTCDate() : ref.getDate();
+  const refDay = offsetMinutes !== null ? ref.getUTCDay() : ref.getDay();
+
   let ahead = 0;
   let weekday = false;
   if (rest === "tomorrow") ahead = 1;
@@ -167,11 +218,14 @@ export function parseReminderTime(raw: string, now: Date): Date | null {
     const wanted = WEEKDAYS.findIndex((name) => name === rest || name.slice(0, 3) === rest);
     if (wanted < 0) return null;
     weekday = true;
-    ahead = (wanted - now.getDay() + 7) % 7;
+    ahead = (wanted - refDay + 7) % 7;
   }
   if (!clock && !part && (anyDay || rest === "today")) return null;
 
-  const at = (days: number, hour: number, minute: number) => new Date(now.getFullYear(), now.getMonth(), now.getDate() + days, hour, minute);
+  const at = (days: number, hour: number, minute: number) =>
+    offsetMinutes !== null
+      ? new Date(Date.UTC(refYear, refMonth, refDate + days, hour, minute) - offsetMinutes * MINUTE)
+      : new Date(refYear, refMonth, refDate + days, hour, minute);
   let hour = clock?.hour ?? PART_HOURS[part] ?? 9;
   const minute = clock?.minute ?? 0;
   // "at 5" and "5:30" say neither morning nor evening.
@@ -188,6 +242,29 @@ export function parseReminderTime(raw: string, now: Date): Date | null {
   if (weekday) return at(ahead + 7, hour, minute);
   // Midnight belongs to the end of the day it is said on; any other time gone by today is tomorrow's.
   return anyDay || clockText === "midnight" ? at(ahead + 1, hour, minute) : time;
+}
+
+/**
+ * Parses a watch cutoff time ("until 8pm", "8pm", "20:00", "for 4 hours", "in 3 hours",
+ * "tomorrow at 7am", or an ISO timestamp with or without timezone). Returns null when unreadable.
+ */
+export function parseWatchUntil(raw: string, now: Date): Date | null {
+  const direct = parseReminderTime(raw, now);
+  if (direct) return direct;
+  const trimmed = raw.trim().replace(/[.!]+$/, "");
+  if (!trimmed) return null;
+  const durationText = trimmed.replace(/^for\s+/i, "");
+  const ms = parseDuration(durationText);
+  return ms !== null && ms > 0 ? new Date(now.getTime() + ms) : null;
+}
+
+/** Distinguishes an unparseable schedule string from a parsed timestamp that is already in the past. */
+export function describeScheduleIssue(raw: string | undefined, now: number, kind: "watch" | "reminder"): "unreadable" | "past" | null {
+  const text = (raw ?? "").trim();
+  if (!text) return null;
+  const due = kind === "watch" ? parseWatchUntil(text, new Date(now)) : parseReminderTime(text, new Date(now));
+  if (!due) return "unreadable";
+  return due.getTime() <= now ? "past" : null;
 }
 
 /**

@@ -292,6 +292,7 @@ import type {
   OrchestratorView,
   StepIssue,
   StepPatch,
+  WatchStatus,
 } from "../core/orchestrator.js";
 
 import type { MergeResult } from "../core/sync/git-rescue.js";
@@ -312,6 +313,7 @@ export type {
   OrchestratorView,
   StepIssue,
   StepPatch,
+  WatchStatus,
 };
 import type { ApplyResult, CopyReview, ReviewFile, WorkingCopy } from "../core/worktrees.js";
 

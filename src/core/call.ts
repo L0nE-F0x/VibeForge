@@ -626,10 +626,13 @@ export function spokenGo(plan: Pick<OrchestratorTurn, "at">, said: string, heard
 
 /** An answer as it is said out loud: its words, and how to answer a plan that waits for Go. */
 export function spokenAnswer(turn: OrchestratorTurn, lines: CallLines): string {
-  if (turn.problem || (turn.plan === "done" && turn.steps?.some(s => s.state === "failed" || s.state === "skipped"))) return lines.problem;
+  if (turn.problem) return lines.problem;
   const text = ((turn.confirmed && lines.confirmed?.(turn.confirmed)) || turn.text).trim();
+  if (turn.plan === "done" && turn.steps?.some((s) => s.state === "failed" || s.state === "skipped")) {
+    return text || lines.problem;
+  }
   // Keep terse plans silent. An action still in progress cannot be announced as a success.
-  if (turn.plan === "running" && text && lines.going && turn.steps?.some(s => s.state !== "done")) return lines.going;
+  if (turn.plan === "running" && text && lines.going && turn.steps?.some((s) => s.state !== "done")) return lines.going;
   // A plan put back after a yes says itself how it runs: no "say go" after it.
   if (turn.plan === "waiting") return (turn.confirmed === "risky" || turn.confirmed === "read") && text ? text : `${text || lines.planReady} ${lines.sayGo}`;
   return text;

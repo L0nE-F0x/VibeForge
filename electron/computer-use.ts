@@ -1067,6 +1067,16 @@ function formatDomControlLine(id: number, item: DomControlItem): string {
   return `- [#${id}] [${kind}] "${item.label}" at (${item.x}, ${item.y}) [${item.w}x${item.h}]${stateSuffix}`;
 }
 
+async function sleepChecked(ms: number, checkInput?: () => void): Promise<void> {
+  const deadline = Date.now() + ms;
+  while (true) {
+    checkInput?.();
+    const left = deadline - Date.now();
+    if (left <= 0) return;
+    await new Promise((resolve) => setTimeout(resolve, Math.min(left, 50)));
+  }
+}
+
 /**
  * Cross-platform controller for VibeForge's own Electron UI (`app`) and visible Browser Dock (`browser`).
  */
@@ -1347,7 +1357,7 @@ export class AppUiDriver {
     }
     if (req.action === "wait") {
       const ms = parseComputerWaitMs(req.prompt || req.target) ?? 500;
-      await new Promise((resolve) => setTimeout(resolve, ms));
+      await sleepChecked(ms, checkInput);
       return `Waited ${ms}ms.`;
     }
     if (req.action === "wait-for") {
@@ -2617,7 +2627,7 @@ export class HyprlandWaylandDriver implements ComputerUseDriver {
     }
     if (req.action === "wait") {
       const ms = parseComputerWaitMs(req.prompt || req.target) ?? 500;
-      await new Promise((resolve) => setTimeout(resolve, ms));
+      await sleepChecked(ms, checkInput);
       return `Waited ${ms}ms.`;
     }
     const hyprctl = this.bin("hyprctl");
@@ -3193,7 +3203,7 @@ export class X11Driver implements ComputerUseDriver {
     }
     if (req.action === "wait") {
       const ms = parseComputerWaitMs(req.prompt || req.target) ?? 500;
-      await new Promise((resolve) => setTimeout(resolve, ms));
+      await sleepChecked(ms, checkInput);
       return `Waited ${ms}ms.`;
     }
     const xdo = this.bin("xdotool");
@@ -3476,7 +3486,7 @@ export class GenericWaylandDriver implements ComputerUseDriver {
     }
     if (req.action === "wait") {
       const ms = parseComputerWaitMs(req.prompt || req.target) ?? 500;
-      await new Promise((resolve) => setTimeout(resolve, ms));
+      await sleepChecked(ms, checkInput);
       return `Waited ${ms}ms.`;
     }
     if (req.action === "focus-window") {

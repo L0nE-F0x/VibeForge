@@ -282,7 +282,41 @@ function classifySegment(segment: string): CommandRiskLevel {
   return "high";
 }
 
-function splitUnquoted(command: string, sep: "&&" | "|"): string[] {
+/** Strip only exact unquoted stderr-discard (`2>/dev/null`) or stream-merge (`2>&1`) tokens. */
+function stripHarmlessStderrRedirects(command: string): string {
+  let out = "";
+  let quote: "'" | '"' | null = null;
+  for (let i = 0; i < command.length; i += 1) {
+    const ch = command[i];
+    if (quote) {
+      if (ch === quote) quote = null;
+      else if (quote === '"' && ch === "\\" && i + 1 < command.length) {
+        out += ch + command[i + 1];
+        i += 1;
+        continue;
+      }
+      out += ch;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      out += ch;
+      continue;
+    }
+    if (ch === "2" && command[i + 1] === ">" && (i === 0 || /[\s|&]/.test(command[i - 1]))) {
+      const rest = command.slice(i);
+      const safe = /^2>\s*\/dev\/null(?=$|[\s|&])|^2>&1(?=$|[\s|&])/.exec(rest);
+      if (safe) {
+        i += safe[0].length - 1;
+        continue;
+      }
+    }
+    out += ch;
+  }
+  return out.replace(/\s+/g, " ").trim();
+}
+
+function splitUnquoted(command: string, sep: "&&" | "||" | "|"): string[] {
   const parts: string[] = [];
   let cur = "";
   let quote: "'" | '"' | null = null;
@@ -299,6 +333,12 @@ function splitUnquoted(command: string, sep: "&&" | "|"): string[] {
       continue;
     }
     if (sep === "&&" && ch === "&" && command[i + 1] === "&") {
+      parts.push(cur.trim());
+      cur = "";
+      i += 1;
+      continue;
+    }
+    if (sep === "||" && ch === "|" && command[i + 1] === "|") {
       parts.push(cur.trim());
       cur = "";
       i += 1;
@@ -339,7 +379,6 @@ function hasUnsafeShellSyntax(command: string): boolean {
     }
     if (ch === ";" || ch === ">" || ch === "<" || ch === "`") return true;
     if (ch === "$" && command[i + 1] === "(") return true;
-    if (ch === "|" && command[i + 1] === "|") return true;
     if (ch === "&" && command[i + 1] !== "&" && command[i - 1] !== "&") return true;
   }
   return quote !== null;
@@ -348,7 +387,9 @@ function hasUnsafeShellSyntax(command: string): boolean {
 /**
  * Classifies a headless machine command into `"read"`, `"low"`, or `"high"` risk.
  * Always fails closed to `"high"` for unknown commands, shell syntax that can mutate or substitute,
- * privilege escalation, package changes, redirects, or Protected Path references.
+ * privilege escalation, package changes, file redirects, or Protected Path references.
+ * Allows harmless stderr-discard (`2>/dev/null`, `2>&1`) and `||` fallbacks when every branch is
+ * itself classified as safe (e.g. `ls -la ~/.codex/AGENTS.md 2>/dev/null || true`).
  */
 export function classifyCommandRisk(
   command: string,
@@ -365,23 +406,76 @@ export function classifyCommandRisk(
   if (opts?.strictOffline && roughParts.some((words) => segmentIsNetwork(words))) {
     return { risk: "high", blocked: "offline", reason: "Blocked while Strict Offline Mode is on." };
   }
-  if (hasUnsafeShellSyntax(trimmed)) {
+  const normalized = stripHarmlessStderrRedirects(trimmed);
+  if (!normalized || hasUnsafeShellSyntax(normalized)) {
     return { risk: "high", reason: "Command uses redirects, subshells, or chaining that may mutate state." };
   }
-  const chainParts = splitUnquoted(trimmed, "&&");
+  const andParts = splitUnquoted(normalized, "&&");
   let highest: CommandRiskLevel = "read";
-  for (const chain of chainParts) {
-    if (!chain) return { risk: "high", reason: "Empty command segment." };
-    for (const seg of splitUnquoted(chain, "|")) {
-      if (!seg) return { risk: "high", reason: "Empty pipeline segment." };
-      const level = classifySegment(seg);
-      if (level === "high") {
-        return { risk: "high", reason: `Command "${splitSimpleWords(seg)[0] ?? seg}" may modify the system or expose sensitive data.` };
+  for (const andPart of andParts) {
+    if (!andPart) return { risk: "high", reason: "Empty command segment." };
+    for (const orPart of splitUnquoted(andPart, "||")) {
+      if (!orPart) return { risk: "high", reason: "Empty command segment." };
+      for (const seg of splitUnquoted(orPart, "|")) {
+        if (!seg) return { risk: "high", reason: "Empty pipeline segment." };
+        const level = classifySegment(seg);
+        if (level === "high") {
+          return { risk: "high", reason: `Command "${splitSimpleWords(seg)[0] ?? seg}" may modify the system or expose sensitive data.` };
+        }
+        if (level === "low") highest = "low";
       }
-      if (level === "low") highest = "low";
     }
   }
   return highest === "read"
     ? { risk: "read", reason: "Read-only local inspection command." }
     : { risk: "low", reason: "Safe local desktop control or check command." };
+}
+
+/**
+ * Turns common local inspection commands into concise human-readable labels for Viby chips and
+ * status lines (full command text stays available inside the chip's details popover).
+ */
+export function humanizeCommandLabel(command: string): string {
+  const clean = stripHarmlessStderrRedirects((command ?? "").trim())
+    .replace(/\s*\|\|\s*(?:true|echo\s+[^|&;]+|printf\s+[^|&;]+)$/i, "")
+    .trim();
+  if (!clean) return "command";
+  const firstPipe = splitUnquoted(splitUnquoted(clean, "&&")[0] ?? clean, "||")[0] ?? clean;
+  const pipeSegs = splitUnquoted(firstPipe, "|");
+  const words = splitSimpleWords(pipeSegs[0] ?? "");
+  const [bin, ...rest] = words;
+  const positional = rest.filter((w) => !w.startsWith("-"));
+  if (bin === "ls" || bin === "stat" || bin === "file") {
+    if (!positional.length) return "List folder";
+    const first = positional[0];
+    return positional.length > 1 ? `Check ${first} (+${positional.length - 1})` : `Check ${first}`;
+  }
+  if (bin === "test") {
+    const target = positional[0];
+    return target ? `Check ${target}` : "Check file";
+  }
+  if (bin === "pwd") return "Check current folder";
+  if (bin === "which" && positional[0]) return `Check ${positional[0]} path`;
+  if (bin === "git") {
+    const sub = positional[0] ?? "";
+    if (sub === "status") return "Git status";
+    if (sub === "log") return "Git log";
+    if (sub === "diff") return "Git diff";
+    if (sub === "branch") return "Git branches";
+  }
+  if (bin === "hyprctl") {
+    const sub = positional[0] ?? "";
+    if (sub === "clients") return "List windows";
+    if (sub === "activewindow") return "Check active window";
+    if (sub === "workspaces" || sub === "activeworkspace") return "Check workspaces";
+  }
+  if (bin === "ps" || bin === "pgrep") {
+    const grepSeg = pipeSegs.find((s) => /^grep\b/.test(s));
+    const grepTarget = grepSeg ? splitSimpleWords(grepSeg).slice(1).find((w) => !w.startsWith("-")) : positional[0];
+    return grepTarget ? `Check processes (${grepTarget})` : "Check running processes";
+  }
+  if (bin === "wpctl" || bin === "pactl") return "Check audio status";
+  if (bin === "playerctl") return "Check media playback";
+  const compact = clean.replace(/\s+/g, " ");
+  return compact.length > 52 ? `${compact.slice(0, 51).trimEnd()}…` : compact;
 }

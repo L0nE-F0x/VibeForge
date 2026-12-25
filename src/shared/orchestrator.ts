@@ -33,7 +33,7 @@ import { wantsAnswer, type MessageKind } from "./messages.js";
 import type { Doing } from "./waits.js";
 import type { WatchView } from "./watch.js";
 import type { LiveRequestBinding, MissedProactiveCall, WatchRule } from "./proactive-voice.js";
-import { parseLeads, parseReminderTime, type VibyReminder } from "./reminders.js";
+import { describeScheduleIssue, parseLeads, parseReminderTime, type VibyReminder } from "./reminders.js";
 import { webStepIssue } from "./web.js";
 
 export * from "./computer-use.js";
@@ -423,6 +423,24 @@ export function isAside(turn: Pick<OrchestratorTurn, "note" | "reminderId" | "wa
   return Boolean(turn.note || turn.reminderId || turn.watchId || turn.proactiveId);
 }
 
+/** Live watch-planner eligibility summary surfaced to the UI and Watch modal. */
+export interface WatchStatus {
+  /** Configured Settings → Viby → On watch override ("" means same as Viby planner). */
+  configuredEngine: string;
+  /** Effective engine id that would think on a watch right now. */
+  engineId: string;
+  /** Human-readable label of the effective watch engine. */
+  engineLabel: string;
+  /** True when `engineId` can safely run sealed watch turns right now. */
+  ready: boolean;
+  /** Exact plain-language explanation when `ready` is false. */
+  reason?: string;
+  /** True when global ~/.codex/AGENTS.md or AGENTS.override.md blocks Codex on watch. */
+  codexHasAgentsMd?: boolean;
+  /** Watch-capable engines currently available on this machine for one-click switching. */
+  eligible: Array<{ id: string; label: string }>;
+}
+
 export interface OrchestratorView {
   /** The engine that plans, and whether it is on this machine. */
   engineId: string;
@@ -450,6 +468,8 @@ export interface OrchestratorView {
   reminders?: VibyReminder[];
   /** The watch that is on. */
   watch?: WatchView;
+  /** Whether the configured/effective watch planner can keep watch right now, and eligible alternatives. */
+  watchStatus?: WatchStatus;
   /** Missed or suppressed proactive voice calls waiting for review. */
   proactiveMissed?: MissedProactiveCall[];
   /** Number of distilled RambleVibes prompts waiting in Viby's inbox. */
@@ -1129,7 +1149,10 @@ export function stepIssue(step: OrchestratorStep, context: PlanContext): StepIss
     const action = normalizeWatchAction(step.action, false);
     if (!action) return "prompt";
     if (action === "stop") return null;
-    if (step.schedule && Number.isNaN(Date.parse(step.schedule))) return "schedule";
+    if (step.schedule?.trim()) {
+      const now = context.now ?? Date.now();
+      if (describeScheduleIssue(step.schedule, now, "watch")) return "schedule";
+    }
     if (step.agents?.some((id) => !context.running.some((item) => item.id === id))) return "target";
     if (action === "change") return null;
     if (!step.agents?.length) return "target";

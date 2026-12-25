@@ -32,7 +32,8 @@ import type { Engine, LiveSession, MaestroCopy, MaestroNote, OrchestratorCheck, 
 import { detectWaitingPrompt, isFreeWaitingPrompt, keySequenceFor } from "../../../shared/orchestrator.js";
 import { extractLoopbackUrls } from "../../../shared/terminal-links.js";
 import { capitalized } from "../../../shared/text.js";
-import { call } from "../../api.js";
+import { normalizeWatchSettings } from "../../../shared/watch.js";
+import { call, useOrchestrator, useSettings } from "../../api.js";
 import { VibySprite } from "../../components/Pixel.js";
 import { tipProps } from "../../components/Tooltip.js";
 import { Button, Popover, TimeAgo } from "../../components/ui.js";
@@ -112,7 +113,12 @@ const CheckChip = memo(function CheckChip({ check, lookups }: { check: Orchestra
 
   return (
     <>
-      <button type="button" className={`viby-chip${verifyFailed ? " failed" : ""}`} onClick={(event) => setAnchor(anchor ? null : event.currentTarget)}>
+      <button
+        type="button"
+        className={`viby-chip${verifyFailed ? " failed" : ""}`}
+        {...tipProps(check.summary ? `${label} · ${check.summary}` : label)}
+        onClick={(event) => setAnchor(anchor ? null : event.currentTarget)}
+      >
         <Icon size={11} />
         <span className="truncate">{label}</span>
       </button>
@@ -183,14 +189,18 @@ const StepChip = memo(function StepChip({ step, lookups }: { step: OrchestratorS
   if (step.state === "failed") {
     const label = step.name || branchOf(step.branch) || workspace?.name || shownText(step.asked) || step.kind;
     const errorText = step.error ? shownText(coreText(step.error)) : "";
+    const watchPlannerFailed = step.kind === "watch" && /keep watch with that CLI/i.test(step.error ?? "");
     return (
-      <div className="viby-chip failed step-error selectable" {...tipProps(errorText || undefined)}>
-        <CircleAlert size={11} />
-        <span className="viby-chip-error">
-          {label}
-          {errorText ? ` · ${errorText}` : ""}
-        </span>
-      </div>
+      <>
+        <div className="viby-chip failed step-error selectable" {...tipProps(errorText || undefined)}>
+          <CircleAlert size={11} />
+          <span className="viby-chip-error">
+            {label}
+            {errorText ? ` · ${errorText}` : ""}
+          </span>
+        </div>
+        {watchPlannerFailed && <WatchSwitchChips />}
+      </>
     );
   }
 
@@ -537,6 +547,42 @@ const StepChip = memo(function StepChip({ step, lookups }: { step: OrchestratorS
     </span>
   );
 });
+
+/** Actionable one-click Watch planner switcher shown next to a failed watch step when the current CLI can't keep watch. */
+function WatchSwitchChips() {
+  const t = useT();
+  const { go } = useNav();
+  const leaveBar = useContext(LeaveBar);
+  const watchStatus = useOrchestrator().data?.watchStatus;
+  const settings = useSettings().data;
+  const [switchEngine, busy] = useAction(async (engine: string) => {
+    if (!settings) return;
+    const current = normalizeWatchSettings(settings.orchestrator.watch);
+    await call("settings.save", { orchestrator: { ...settings.orchestrator, watch: { ...current, engine, model: "", effort: "" } } });
+  }, t("settings.saveFailed"));
+  if (!watchStatus || watchStatus.ready) return null;
+  return (
+    <>
+      {watchStatus.eligible.map((opt) => (
+        <button key={opt.id} type="button" className="viby-chip action" disabled={busy} onClick={() => void switchEngine(opt.id)}>
+          <Eye size={11} />
+          <span>{t("watch.ui.useForWatch", { engine: opt.label })}</span>
+        </button>
+      ))}
+      <button
+        type="button"
+        className="viby-chip"
+        onClick={() => {
+          leaveBar?.();
+          go({ view: "settings", section: "orchestrator" });
+        }}
+      >
+        <ArrowUpRight size={11} />
+        <span>{t("orch.openSettings")}</span>
+      </button>
+    </>
+  );
+}
 
 /** What a CLI wrote to Viby. A question is answered here for as long as it is open, each on its own card. */
 function CrewMessage({ note, autoSwitch }: { note: MaestroNote; autoSwitch?: boolean }) {

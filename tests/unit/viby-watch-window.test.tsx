@@ -199,6 +199,29 @@ describe("the form that starts a watch", () => {
     expect(words(form())).toContain("|No coding CLI is open. Start one in Code first.|");
   });
 
+  it("explains ineligible watch planners upfront and offers one-click switching", () => {
+    seedDraft("watch-goal", "All tests pass");
+    const html = drawn(
+      <WatchForm onClose={() => undefined} />,
+      viby({
+        engineId: "agy",
+        watchStatus: {
+          configuredEngine: "",
+          engineId: "agy",
+          engineLabel: "Antigravity CLI",
+          ready: false,
+          reason: "Antigravity CLI can't run sealed watch turns because it lacks switches to disable tools, hooks, and user config.",
+          codexHasAgentsMd: true,
+          eligible: [{ id: "claude", label: "Claude Code" }],
+        },
+      }),
+    );
+    expect(button(html, "Start watch")).toContain("disabled");
+    expect(words(html)).toContain("sealed watch turns");
+    expect(words(html)).toContain("Use Claude Code for Watch");
+    expect(words(html)).toContain("Settings");
+  });
+
   it("allows nothing besides by itself, and says what each thing means", () => {
     const html = form();
     expect(checked(html).slice(2)).toEqual(WATCH_EXTRAS.map(() => false));

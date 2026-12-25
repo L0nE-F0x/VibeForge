@@ -560,10 +560,20 @@ export function EditableStepRow({
       </div>
     );
   } else if (step.kind === "watch") {
+    const timed = step.action !== "stop";
     controls = (
       <div className="orch-step-line">
         <strong>{t(otherStepKey(step))}</strong>
         <span>{watchStepText(step, t)}</span>
+        {timed && (
+          <InlineField
+            value={step.schedule && !Number.isNaN(Date.parse(step.schedule)) ? localStamp(step.schedule) : (step.schedule ?? "")}
+            label={t("watch.ui.when")}
+            tip={t("reminder.whenTip")}
+            width={150}
+            onDone={(schedule) => void edit({ schedule })}
+          />
+        )}
       </div>
     );
   } else if (step.kind === "reminder") {
@@ -648,7 +658,7 @@ export function EditableStepRow({
         {step.kind === "start" && step.branch && step.dirty ? (
           <span className="orch-warn">{t.count("orch.dirty", step.dirty, { workspace: workspace?.name ?? "" })}</span>
         ) : null}
-        {issue && <span className="orch-issue">{(context && stepValidationError(step, context)) || t(issueKey(step, issue), { asked: step.asked || "?" })}</span>}
+        {issue && <span className="orch-issue">{(context && stepValidationError(step, context)) || t(issueKey(step, issue, context?.now), { asked: step.asked || "?" })}</span>}
       </div>
       <Button size="sm" variant="ghost" icon={X} tip={t("orch.removeStep")} onClick={() => void remove()} />
     </div>

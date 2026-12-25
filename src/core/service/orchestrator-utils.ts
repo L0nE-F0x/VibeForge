@@ -2,12 +2,14 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { humanizeCommandLabel } from "../../shared/command-risk.js";
+import { stepCondition } from "../../shared/computer-use.js";
 import { looksLikeSecret } from "../../shared/memory.js";
 import { localStamp } from "../../shared/reminders.js";
 import { containsSecret, REDACTED } from "../../shared/secret-scrub.js";
 import { cutText } from "../../shared/text.js";
 import { runGit } from "../git.js";
-import { TASTE_HEADING, formatSettingsRules, messageLines, plannerLibrary, runningState, type OrchestratorStep, type PlanContext, type PlanSettingsContext } from "../orchestrator.js";
+import { TASTE_HEADING, formatSettingsRules, messageLines, plannerLibrary, runningState, type OrchestratorCheck, type OrchestratorStep, type PlanContext, type PlanSettingsContext } from "../orchestrator.js";
 import { textTouchesProtectedPath } from "../protected-paths.js";
 import type { ApplyResult } from "../worktrees.js";
 import type { ServiceCore } from "./core.js";
@@ -402,4 +404,153 @@ export async function readCleanLines(fullPath: string, most: number, clean: (tex
     const alone = clean(line);
     return alone === line ? REDACTED : alone;
   });
+}
+
+function cleanStepError(raw: string): string {
+  return raw.replace(/\x1b\[[0-9;]*[a-zA-Z]/g, "").split(/\r?\n\s+at\s+/)[0].trim();
+}
+
+function joinList(items: readonly string[]): string {
+  if (items.length <= 1) return items[0] ?? "";
+  if (items.length === 2) return `${items[0]} and ${items[1]}`;
+  return `${items.slice(0, -1).join(", ")}, and ${items[items.length - 1]}`;
+}
+
+/** Concise human-readable description of a single plan step for outcome summaries (never raw internal ids). */
+export function describeStepBrief(step: OrchestratorStep): string {
+  const target = step.name || step.asked || "";
+  switch (step.kind) {
+    case "memory": {
+      const act = (step.action || "append").toLowerCase();
+      if (act === "clear") return "cleared Viby memory";
+      if (act === "set") return "updated Viby memory";
+      return "saved to Viby memory";
+    }
+    case "tell":
+      return target ? `messaged ${target}` : "messaged CLI";
+    case "watch": {
+      const act = (step.action || "start").toLowerCase();
+      if (act === "stop") return "stopping Watch";
+      if (act === "change") return "updating Watch";
+      return "starting Watch";
+    }
+    case "start":
+      return target ? `started ${target}` : "started CLI";
+    case "stop":
+      return target ? `stopped ${target}` : "stopped CLI";
+    case "reminder":
+      return target ? `reminder (${oneLine(target, 50)})` : "reminder";
+    case "settings":
+      return target ? `settings (${oneLine(target, 50)})` : "settings";
+    case "command":
+      return humanizeCommandLabel(step.prompt || step.asked || step.target);
+    case "inspect":
+      return target ? `checked ${oneLine(target, 50)}` : "inspection";
+    case "lookup":
+      return target ? `looked up ${oneLine(target, 50)}` : "lookup";
+    case "web":
+      return target ? `web (${oneLine(target, 50)})` : "web check";
+    case "verify":
+      return target ? `verified ${oneLine(target, 50)}` : "verification";
+    case "show":
+      return target ? `opened ${oneLine(target, 50)}` : "navigation";
+    default:
+      return target ? oneLine(target, 60) : step.kind;
+  }
+}
+
+/**
+ * Plain-language summary when a multi-step plan has partial or total failures.
+ * Single-step failures with nothing else completed return the clean error directly;
+ * partial failures explicitly report what succeeded alongside what failed and why.
+ */
+export function summarizePlanOutcome(steps: readonly OrchestratorStep[], opts: { fixFirst: string }): string {
+  const done: OrchestratorStep[] = [];
+  const failed: OrchestratorStep[] = [];
+  const skipped: OrchestratorStep[] = [];
+  for (let i = 0; i < steps.length; i += 1) {
+    const step = steps[i];
+    if (step.state === "done") {
+      // Omit conditional fallback steps that were no-ops ("Skipped (previous step...)").
+      if (!step.result?.startsWith("Skipped (")) done.push(step);
+      continue;
+    }
+    if (step.state === "failed") {
+      const next = steps[i + 1];
+      if (next && stepCondition(next.options) === "failed" && next.state === "done") continue;
+      failed.push(step);
+      continue;
+    }
+    if (step.state === "skipped") skipped.push(step);
+  }
+  if (!failed.length && !skipped.length) return "";
+  if (!done.length && failed.length === 1) {
+    return cleanStepError(failed[0].error || "") || opts.fixFirst;
+  }
+  const parts: string[] = [];
+  if (done.length) {
+    parts.push(`Done: ${joinList(done.map(describeStepBrief))}.`);
+  }
+  if (failed.length) {
+    const failedParts = failed.map((step) => {
+      const err = cleanStepError(step.error || "") || opts.fixFirst;
+      return `${describeStepBrief(step)} — ${err}`;
+    });
+    parts.push(`Failed: ${failedParts.join("; ")}${failedParts[failedParts.length - 1]?.endsWith(".") ? "" : "."}`);
+  }
+  if (skipped.length) {
+    const skipNote = skipped.length === 1 && skipped[0].error ? `${describeStepBrief(skipped[0])} (${cleanStepError(skipped[0].error)})` : joinList(skipped.map(describeStepBrief));
+    parts.push(`Skipped: ${skipNote}.`);
+  }
+  return parts.join(" ");
+}
+
+/** Plain-language summary when read/command/data steps completed with an empty `turn.text`. */
+export function summarizeCompletedSteps(steps: readonly OrchestratorStep[]): string {
+  const meaningful = steps.filter(
+    (step) =>
+      step.state === "done" &&
+      !step.result?.startsWith("Skipped (") &&
+      ["inspect", "lookup", "web", "command", "verify", "memory", "reminder", "watch", "settings"].includes(step.kind),
+  );
+  if (!meaningful.length) return "";
+  return meaningful
+    .map((step) => {
+      const label = describeStepBrief(step);
+      const res = step.result ? oneLine(step.result, 140) : "";
+      if (!res) return `${label[0].toUpperCase()}${label.slice(1)}.`;
+      if (step.kind === "memory" || step.kind === "reminder" || step.kind === "settings") return res;
+      return `${label[0].toUpperCase()}${label.slice(1)}: ${res}`;
+    })
+    .join(" ");
+}
+
+/**
+ * Plain-language fallback when the observe-then-synthesize loop cannot complete a follow-up turn
+ * (timeout, sign-in, planner error, empty follow-up reply, or inspection round cap).
+ */
+export function summarizeInterruptedChecks(
+  checks: readonly OrchestratorCheck[],
+  executed: readonly OrchestratorStep[],
+  reason: string,
+): string {
+  const ran: string[] = [];
+  for (const step of executed) {
+    if (step.state === "done" && !step.result?.startsWith("Skipped (")) {
+      const label = describeStepBrief(step);
+      ran.push(step.result ? `${label} (${oneLine(step.result, 80)})` : label);
+    }
+  }
+  for (const check of checks) {
+    const label = check.kind === "command" ? humanizeCommandLabel(check.label) : check.label;
+    const summary = check.summary ? oneLine(check.summary, 90) : "";
+    ran.push(summary ? `${label} (${summary})` : label);
+  }
+  const cleanReason = reason.trim().replace(/[.]+$/, "");
+  if (!ran.length) {
+    return cleanReason ? `I couldn't finish the answer because ${cleanReason}.` : "I couldn't finish the answer.";
+  }
+  const shown = ran.slice(0, 4);
+  const more = ran.length > 4 ? ` and ${ran.length - 4} more` : "";
+  return `I ran ${joinList(shown)}${more}, but stopped before finishing the answer because ${cleanReason}. Open a chip below to see the full output.`;
 }

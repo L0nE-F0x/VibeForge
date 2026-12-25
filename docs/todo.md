@@ -1,6 +1,6 @@
 # To do
 
-What's next. What shipped is in `CHANGELOG.md` (4.7.0, 2026-12-25, is the latest release), and what has been verified, and how, is in `status.md`.
+What's next. What shipped is in `CHANGELOG.md` (4.7.1, 2026-12-25, is the latest release), and what has been verified, and how, is in `status.md`.
 
 ## Next: Viby and several CLIs at once
 
@@ -8,6 +8,11 @@ The plan is in [viby-orchestration.md](viby-orchestration.md). Parts 1 and 2 shi
 
 - [ ] The answer at the end of a turn from a CLI in a shell that has moved to another folder meanwhile: its log is looked for in the new folder, so whoever asked isn't given it.
 - [ ] Messages during a turn for Copilot CLI, OpenCode, Kimi Code and Grok Build, once tried.
+
+## Shipped in 4.7.1
+
+- [x] Viby multi-step UI execution and automatic fresh-screenshot recovery for stale element IDs (`No captured element matched id:N`) and mid-batch UI transitions, plus interruptible `wait` steps, live `label:` / native-step preference, and hardened hard-stop/off-limits checks.
+- [x] Viby follow-up synthesis recovery (session resets, malformed JSON, empty replies, terse-mode direct-answer guard), partial-failure clarity and humanized command chips, upfront Watch planner readiness with one-click switching, hardened relative/local Watch cutoff parsing with editable confirmation fields, and normalized `viby.md` bullet appends.
 
 ## Shipped in 4.7.0
 
