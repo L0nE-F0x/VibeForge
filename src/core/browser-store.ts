@@ -3,11 +3,15 @@ import path from "node:path";
 import {
   BROWSER_BOOKMARKS_LIMIT,
   BROWSER_HISTORY_LIMIT,
+  BROWSER_NAV_LIMIT,
   clampZoom,
+  DEFAULT_BROWSER_PREFS,
   isBrowserUrl,
   type BrowserBookmark,
   type BrowserHistoryEntry,
+  type BrowserNav,
   type BrowserPersistedData,
+  type BrowserPrefs,
 } from "../shared/browser.js";
 import { writeFileAtomic } from "./fsx.js";
 import { scrubSecrets } from "./secret-scrub.js";
@@ -23,6 +27,33 @@ function asString(value: unknown): string {
   return typeof value === "string" ? value : "";
 }
 
+/** Preferences as saved, each unknown one at its default. */
+export function browserPrefs(raw: unknown): BrowserPrefs {
+  const rec = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  return {
+    search: rec.search === "google" || rec.search === "startpage" || rec.search === "duckduckgo" ? rec.search : DEFAULT_BROWSER_PREFS.search,
+    sleepTabs: typeof rec.sleepTabs === "boolean" ? rec.sleepTabs : DEFAULT_BROWSER_PREFS.sleepTabs,
+    keepSignedIn: typeof rec.keepSignedIn === "boolean" ? rec.keepSignedIn : DEFAULT_BROWSER_PREFS.keepSignedIn,
+  };
+}
+
+function readNav(raw: unknown): BrowserNav | null {
+  if (!raw || typeof raw !== "object") return null;
+  const { entries, index } = raw as { entries?: unknown; index?: unknown };
+  if (!Array.isArray(entries) || typeof index !== "number") return null;
+  const list = entries.map((item: unknown) => ({ url: asString((item as { url?: unknown } | null)?.url), title: asString((item as { title?: unknown } | null)?.title) }));
+  if (list.length < 2 || list.length > BROWSER_NAV_LIMIT || !list.every((item) => isBrowserUrl(item.url)) || !list[index]) return null;
+  return { entries: list, index };
+}
+
+function readZooms(raw: unknown): Record<string, number> {
+  const zooms: Record<string, number> = {};
+  if (raw && typeof raw === "object") {
+    for (const [host, zoom] of Object.entries(raw)) if (typeof zoom === "number" && clampZoom(zoom) !== 1) zooms[host] = clampZoom(zoom);
+  }
+  return zooms;
+}
+
 function normalizePersisted(raw: unknown): BrowserPersistedData {
   if (!raw || typeof raw !== "object") return { ...EMPTY_DATA };
   const rec = raw as Record<string, unknown>;
@@ -34,12 +65,15 @@ function normalizePersisted(raw: unknown): BrowserPersistedData {
       const id = asString(t.id).trim();
       const url = asString(t.url).trim();
       if (!id || (url && !isBrowserUrl(url))) continue;
+      const nav = readNav(t.nav);
       tabs.push({
         id,
         url,
         title: asString(t.title).trim(),
         ...(t.pinned === true ? { pinned: true } : {}),
         ...(typeof t.zoom === "number" ? { zoom: clampZoom(t.zoom) } : {}),
+        ...(t.muted === true ? { muted: true } : {}),
+        ...(nav ? { nav } : {}),
       });
     }
   }
@@ -69,7 +103,8 @@ function normalizePersisted(raw: unknown): BrowserPersistedData {
   }
   const active = asString(rec.activeTabId).trim();
   const activeTabId = active && tabs.some((t) => t.id === active) ? active : (tabs[0]?.id ?? null);
-  return { tabs, activeTabId, bookmarks, history };
+  const zooms = readZooms(rec.zooms);
+  return { tabs, activeTabId, bookmarks, history, ...(Object.keys(zooms).length ? { zooms } : {}), ...(rec.prefs ? { prefs: browserPrefs(rec.prefs) } : {}) };
 }
 
 /**
@@ -79,6 +114,7 @@ function normalizePersisted(raw: unknown): BrowserPersistedData {
  */
 export class BrowserStore {
   readonly file: string;
+  readonly iconsFile: string;
 
   constructor(
     dataRoot: string,
@@ -88,6 +124,7 @@ export class BrowserStore {
     } = {},
   ) {
     this.file = path.join(dataRoot, "browser.json");
+    this.iconsFile = path.join(dataRoot, "browser-icons.json");
   }
 
   load(): BrowserPersistedData {
@@ -100,7 +137,7 @@ export class BrowserStore {
     }
     const data = normalizePersisted(raw);
     if (this.opts.ephemeral?.()) {
-      return { tabs: [], activeTabId: null, bookmarks: data.bookmarks, history: [] };
+      return { tabs: [], activeTabId: null, bookmarks: data.bookmarks, history: [], ...(data.prefs ? { prefs: data.prefs } : {}) };
     }
     return data;
   }
@@ -117,6 +154,8 @@ export class BrowserStore {
             title: scrub(t.title),
             ...(t.pinned ? { pinned: true } : {}),
             ...(t.zoom && t.zoom !== 1 ? { zoom: clampZoom(t.zoom) } : {}),
+            ...(t.muted ? { muted: true } : {}),
+            ...(t.nav ? { nav: { index: t.nav.index, entries: t.nav.entries.map((entry) => ({ url: scrub(entry.url), title: scrub(entry.title) })) } } : {}),
           })),
       activeTabId: ephemeral ? null : data.activeTabId,
       bookmarks: data.bookmarks.slice(0, BROWSER_BOOKMARKS_LIMIT).map((b) => ({
@@ -133,13 +172,34 @@ export class BrowserStore {
             title: scrub(h.title),
             visitedAt: h.visitedAt,
           })),
+      // Which sites were visited, so not in ephemeral mode.
+      ...(!ephemeral && data.zooms && Object.keys(data.zooms).length ? { zooms: data.zooms } : {}),
+      ...(data.prefs ? { prefs: data.prefs } : {}),
     };
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
     writeFileAtomic(this.file, `${JSON.stringify(payload, null, 2)}\n`, { mode: 0o600 });
   }
 
-  /** Clear saved tabs and history on disk while keeping bookmarks intact. */
-  clearSession(bookmarks: readonly BrowserBookmark[]): void {
-    this.save({ tabs: [], activeTabId: null, bookmarks: [...bookmarks], history: [] });
+  /** Clear saved tabs, history and icons on disk while keeping bookmarks and preferences intact. */
+  clearSession(bookmarks: readonly BrowserBookmark[], prefs?: BrowserPrefs): void {
+    this.save({ tabs: [], activeTabId: null, bookmarks: [...bookmarks], history: [], ...(prefs ? { prefs } : {}) });
+    fs.rmSync(this.iconsFile, { force: true });
+  }
+
+  /** Site icons by origin, so a tab that hasn't loaded yet shows its own instead of a globe. */
+  loadIcons(): Record<string, string> {
+    if (this.opts.ephemeral?.()) return {};
+    try {
+      const raw = JSON.parse(fs.readFileSync(this.iconsFile, "utf8")) as unknown;
+      return Object.fromEntries(Object.entries(raw as Record<string, unknown>).filter((entry): entry is [string, string] => typeof entry[1] === "string" && entry[1].startsWith("data:image/")));
+    } catch {
+      return {};
+    }
+  }
+
+  saveIcons(icons: Record<string, string>): void {
+    if (this.opts.ephemeral?.()) return;
+    fs.mkdirSync(path.dirname(this.iconsFile), { recursive: true });
+    writeFileAtomic(this.iconsFile, `${JSON.stringify(icons)}\n`, { mode: 0o600 });
   }
 }

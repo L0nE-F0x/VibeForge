@@ -6,7 +6,7 @@ import { call, errorText, on } from "../../api.js";
 import { Button, Input } from "../../components/ui.js";
 import { boxOf, clipBox } from "../../floating.js";
 import { useT } from "../../i18n/index.js";
-import { dockCovered, setDockArea, useDockCovered, useNav, useToast } from "../../state.js";
+import { dockCovered, dockFit, setDockArea, useDockCovered, useDockFit, useNav, useToast } from "../../state.js";
 
 /** Resolves once the page has painted what was just rendered (or after a short wait if frames stall). */
 function nextPaint(): Promise<void> {
@@ -49,6 +49,7 @@ export function DockPanel({
   /** The bounds and page last sent with dock.show; null once the view was hidden. */
   const shown = useRef<string | null>(null);
   const covered = useDockCovered();
+  const fit = useDockFit();
   if (seenUrl !== url) {
     setSeenUrl(url);
     reported.current = url;
@@ -114,13 +115,16 @@ export function DockPanel({
     // Ask the registry, not `covered`: publishing the area can itself make the dock covered.
     if (!dockCovered()) {
       const target = reported.current || url;
+      // A bar, toast or card over the page takes a strip of it; the page fills the rest and stays live.
+      const box = dockFit() ?? visibleBox;
+      const bounds = { x: box.left, y: box.top, width: box.right - box.left, height: box.bottom - box.top };
       // Already there with this page: nothing to tell the main process.
-      const next = `${visibleBox.left} ${visibleBox.top} ${width} ${height} ${workspaceId} ${target}`;
+      const next = `${bounds.x} ${bounds.y} ${bounds.width} ${bounds.height} ${workspaceId} ${target}`;
       if (shown.current === next) return;
       shown.current = next;
-      void call("dock.show", { x: visibleBox.left, y: visibleBox.top, width, height }, target, workspaceId).catch(() => undefined);
+      void call("dock.show", bounds, target, workspaceId).catch(() => undefined);
     }
-  }, [visible, url, workspaceId, covered, mine?.error]);
+  }, [visible, url, workspaceId, covered, fit, mine?.error]);
 
   useEffect(() => {
     place();

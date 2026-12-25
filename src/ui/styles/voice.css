@@ -17,7 +17,14 @@
   background: var(--bg-raised);
   border: 1px solid var(--sel-line);
   box-shadow: var(--shadow), var(--glow);
-  animation: toast-in 0.18s cubic-bezier(0.2, 0.9, 0.3, 1.2);
+  /* Only fades: it is measured as it arrives, and a page under it makes room for exactly that spot. */
+  animation: listening-in 0.18s ease-out;
+}
+
+@keyframes listening-in {
+  from {
+    opacity: 0;
+  }
 }
 
 .listening::before {

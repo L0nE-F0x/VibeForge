@@ -276,6 +276,11 @@ describe("orchestrator intelligence: waiting prompts and keys", () => {
     expect(parseWorkbenchAction({ prompt: "reload-preview" })).toEqual({ op: "browser-cmd", command: "reload", target: "dock" });
     expect(parseWorkbenchAction({ prompt: "back" })).toEqual({ op: "browser-cmd", command: "back", target: "browser" });
     expect(parseWorkbenchAction({ prompt: "forward" })).toEqual({ op: "browser-cmd", command: "forward", target: "browser" });
+    for (const [prompt, command] of [["reopen closed tab", "reopen-tab"], ["pause the", null], ["pause video", "play-pause"], ["play-pause", "play-pause"], ["picture in picture", "picture-in-picture"], ["mute", "toggle-mute"], ["unmute tab", "toggle-mute"]] as const) {
+      const action = parseWorkbenchAction({ prompt });
+      if (command) expect(action, prompt).toEqual({ op: "browser-cmd", command, target: "browser" });
+      else expect(action, prompt).not.toMatchObject({ op: "browser-cmd" });
+    }
     expect(parseWorkbenchAction({ prompt: "browser-stop" })).toEqual({ op: "browser-cmd", command: "stop", target: "browser" });
     expect(parseWorkbenchAction({ prompt: "files" })).toEqual({ op: "side", tab: "files" });
     expect(parseWorkbenchAction({ prompt: "close-side" })).toEqual({ op: "side", tab: "close" });

@@ -6,6 +6,31 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+## [4.8.0] - 2026-12-25
+
+The built-in Browser gets the everyday things you expect: site icons that load behind a sign-in, a right-click menu, dictation into pages, and controls for the video playing behind your work.
+
+### Added
+
+- **Right-click menu on pages**, in the Browser and in Code's side browser. On a link: **Open link in new tab**, open it and go to it, open it in your other browser, copy its address or save it. Images, selected text (**Search DuckDuckGo for “…”**), text fields, videos and the page itself have their own items, down to **Inspect**. A middle click or <kbd>Ctrl</kbd>+click on a link opens it in a background tab.
+- **Dictate into web pages.** The dictate key, and the middle mouse button if you picked it in **Settings → Voice**, now work with a page in front: YouTube's search box, Google, a comment field, or the Browser's own address bar. The words go to the field under the pointer or the one you're typing in, and wait for you to press Enter. Password fields are never filled. Over a link the middle button still opens it in a new tab.
+- **Controls for what is playing.** While a video or music plays in the Browser and you work in another view, a speaker shows on **Browser** in the rail, and right-clicking it can pause, mute or float the video in its own window (**Picture in picture**).
+- **Tabs you can manage.** Reopen a closed tab (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd>), move tabs by dragging or with <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>PgUp</kbd>/<kbd>PgDn</kbd>, close the others or those to the right, and jump to one by its place with <kbd>Alt</kbd>+<kbd>1</kbd>…<kbd>9</kbd>. Restored tabs load when you open them. Tabs unused for two hours go to sleep to free memory, except pinned ones, ones playing, and ones with text you typed. You can turn that off in the Browser's **⋯** menu.
+- **A better address bar and new tab page.** Suggestions come from your open tabs, bookmarks and history on this computer, and nothing you type is sent anywhere until you press Enter. Pick DuckDuckGo, Google or Startpage. The new tab page shows bookmarks, most visited sites and recent history with their icons.
+- **Pages can ask.** A blocked pop-up, a link to another app, a page with unsaved changes and a site that wants a name and password each show a bar with the choice, instead of nothing happening. Sign-in windows that sites open now work with the page that opened them.
+- **More browser basics:** zoom is remembered per site, downloads can be paused and picked up again, <kbd>Ctrl</kbd>+<kbd>P</kbd> prints, <kbd>F12</kbd> opens the developer tools, and pages that don't load say why in plain words.
+- **Viby can do more in the Browser:** reopen a closed tab, play or pause, mute, and picture in picture.
+
+### Changed
+
+- **Sign-ins last over a restart.** Some sites end your sign-in when the browser closes. VibeForge now keeps those for up to 14 days. Turn off **Stay signed in after a restart** in the **⋯** menu for the old behavior. It is never done in Ephemeral mode.
+- Web pages see VibeForge as plain Chromium, without the app's name in the browser details sites receive.
+
+### Fixed
+
+- **Missing site icons.** A site that only gives its icon to people who are signed in showed a placeholder, and icons could vanish when a page reloaded. Icons are now read with the page's own sign-in, kept between restarts, and tried again when one fails.
+- **The page went black while you dictated or asked Viby something.** The listening bar and Viby's panel now sit beside the page or over the toolbar, and the page stays live, in the Browser and in Code's side browser.
+
 ## [4.7.1] - 2026-12-25
 
 Reliable multi-step Viby UI execution with automatic stale-element recovery, rock-solid follow-up synthesis, upfront Watch planner readiness, hardened cutoff parsing, and clean memory bullets.
@@ -2311,7 +2336,8 @@ curl -fsSL https://vibe-forge.net/install | bash
 
 The installer now installs the newest release rather than the latest commit.
 
-[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v4.7.1...HEAD
+[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v4.8.0...HEAD
+[4.8.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.8.0
 [4.7.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.7.1
 [4.7.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.7.0
 [4.6.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.6.1

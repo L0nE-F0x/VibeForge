@@ -68,7 +68,7 @@ function CardStack({ reminders }: { reminders: VibyReminder[] }) {
       window.removeEventListener("resize", measure);
     };
   }, []);
-  useLayer(box);
+  useLayer(box, true);
   return createPortal(
     <section ref={ref} className="reminder-cards" aria-label={t("reminder.title")}>
       {reminders.map((item) => (

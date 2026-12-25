@@ -70,6 +70,18 @@
   padding-top: 12vh;
 }
 
+/* Viby's panel next to a live page: nothing dims, and it takes a side instead of the middle. */
+.switcher-scrim.beside {
+  background: transparent;
+  backdrop-filter: none;
+  padding-top: calc(var(--rail-offset-top) + 12px);
+}
+
+.switcher-scrim.beside .switcher {
+  position: absolute;
+  max-height: calc(100vh - var(--rail-offset-top) - 28px);
+}
+
 .switcher {
   width: min(620px, calc(100vw - 48px));
   max-height: 64vh;

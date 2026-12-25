@@ -1,5 +1,7 @@
 import { session, WebContentsView, type BrowserWindow, type WebContents, type WebContentsViewConstructorOptions } from "electron";
 import type { DockBounds, DockState } from "../src/shared/api.js";
+import { plainUserAgent } from "../src/shared/browser.js";
+import type { PageSpot } from "./page-menu.js";
 import { isDockUrl, isLocalDockUrl } from "../src/shared/dock-url.js";
 import { SECURITY_ERRORS } from "../src/shared/security.js";
 import { guardSession, guardSessionRequests, guardWebContents, isLocalDockSubresource, type GuardableSession } from "./guards.js";
@@ -11,6 +13,10 @@ export interface DockPolicy {
   onBlocked?: (url: string) => void;
   /** Optional stand-in for clearing `persist:dock` storage/cache in tests. */
   clearSessionData?: () => Promise<void>;
+  /** Shows the right-click menu for a spot on a page. */
+  onContextMenu?: (contents: WebContents, spot: PageSpot, at: { x: number; y: number }) => void;
+  /** Lets dictation be started and heard on the page itself; `hovered` is the link under the pointer. */
+  attachDictation?: (contents: WebContents, hovered: () => string) => void;
 }
 
 /** Sessions already armed with a `will-download` blocker so one session never gets duplicate listeners. */
@@ -106,7 +112,8 @@ export class Dock {
     const view = this.makeView({
       webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, spellcheck: false, partition: "persist:dock" },
     });
-    view.setBackgroundColor("#00000000");
+    // White like any browser: many pages set no background and count on it.
+    view.setBackgroundColor("#ffffff");
     const slot: Slot = { view, current: "", lastShow: "", error: null, epoch: 0, loadingEpoch: 0, committed: false, dead: false, quiet: false };
     const contents = view.webContents;
     const dockSession = (contents as { session?: GuardableSession & { on?: (event: string, listener: (e: { preventDefault(): void }) => void) => void } }).session;
@@ -119,6 +126,17 @@ export class Dock {
       }
     }
     guardWebContents(contents);
+    if (contents.getUserAgent) contents.setUserAgent?.(plainUserAgent(contents.getUserAgent()));
+    contents.on("context-menu", (_event, spot) => {
+      if (slot.dead || slot.quiet) return;
+      const at = view.getBounds?.() ?? { x: 0, y: 0 };
+      this.policy?.onContextMenu?.(contents, spot, { x: Math.round(at.x + spot.x), y: Math.round(at.y + spot.y) });
+    });
+    let hoverUrl = "";
+    contents.on("update-target-url", (_event, url) => {
+      hoverUrl = url;
+    });
+    this.policy?.attachDictation?.(contents, () => hoverUrl);
     contents.setWindowOpenHandler(({ url }) => {
       // A cleared page stays cleared. Otherwise a link that asks for a new window stays here.
       if (!slot.quiet && isDockUrl(url)) {

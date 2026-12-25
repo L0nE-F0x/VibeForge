@@ -40,13 +40,14 @@ import { CallButton, CallMeterCells, callMood, LiveVibySprite, useCall, useCallC
 import { useAntigravityPlannerCheck } from "../components/AntigravityNote.js";
 import { VibySprite } from "../components/Pixel.js";
 import { tipProps } from "../components/Tooltip.js";
-import { Button, Input, Modal, Notice, Popover, Spinner, useOverlayStack } from "../components/ui.js";
+import { Button, Input, Modal, Notice, Popover, Spinner, cx, useOverlayStack } from "../components/ui.js";
 import { usePlannerModels } from "../planner-models.js";
 import { readDraft, seedDraft } from "../drafts.js";
 import { useT, type Key } from "../i18n/index.js";
 import { overlayOpen } from "../overlays.js";
 import { shortcutKeys } from "../shortcuts.js";
-import { useAction, useNav, useOverlay, useToast } from "../state.js";
+import { besideSpot, boxOf, type Layer } from "../floating.js";
+import { useAction, useDockArea, useLayer, useNav, useToast } from "../state.js";
 import { useVoiceStatus } from "../voice.js";
 import { CopyList, CopySheet } from "./OrchestratorCopies.js";
 import { NoteTurnView, type OrchestratorLookups, OrchestratorLookupsContext, TurnChips } from "./orchestrator/OrchestratorChips.js";
@@ -447,7 +448,27 @@ export function OrchestratorBar({ onClose }: { onClose: () => void }) {
   const [proactiveOpen, setProactiveOpen] = useState(false);
   const [remindersOpen, setRemindersOpen] = useState(false);
   const [clearBar] = useAction(async () => call("orchestrator.clear"), t("orch.failed"));
-  useOverlay(true);
+  // Over a live page the panel goes beside it, so you can keep looking at what you ask about.
+  const page = useDockArea();
+  const spot = besideSpot({ width: window.innerWidth, height: window.innerHeight }, page);
+  const beside = spot !== null;
+  const [layer, setLayer] = useState<Layer | null>(null);
+  useLayoutEffect(() => {
+    const node = box.current;
+    if (!node || !beside) {
+      setLayer("window");
+      return;
+    }
+    const measure = () => {
+      const next = boxOf(node.getBoundingClientRect());
+      // The whole side it is on, so the page keeps its shape as the conversation grows.
+      setLayer({ ...next, top: 0, bottom: window.innerHeight });
+    };
+    measure();
+    window.addEventListener("resize", measure);
+    return () => window.removeEventListener("resize", measure);
+  }, [beside, spot?.left, spot?.width]);
+  useLayer(layer, layer !== "window");
   useOverlayStack(box, onClose);
   const engineId = view?.engineId ?? plannerFor(settings?.orchestrator.engine ?? "", engines) ?? settings?.orchestrator.engine ?? "";
   useLocalContextProbe(engineId, settings);
@@ -483,8 +504,8 @@ export function OrchestratorBar({ onClose }: { onClose: () => void }) {
   );
 
   return createPortal(
-    <div className="scrim switcher-scrim" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
-      <div ref={box} className="switcher orch-bar" role="dialog" aria-modal aria-label={t("orch.title")} tabIndex={-1}>
+    <div className={cx("scrim switcher-scrim", beside && "beside")} onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
+      <div ref={box} className="switcher orch-bar" style={spot ? { left: spot.left, width: spot.width } : undefined} role="dialog" aria-modal aria-label={t("orch.title")} tabIndex={-1}>
         {/* Two rows: what Viby is and where to take it, then what it plans with and what is running. */}
         <div className="orch-bar-head">
           <div className="orch-bar-row">

@@ -18,7 +18,25 @@ export interface BrowserTab {
   muted: boolean;
   pinned: boolean;
   devToolsOpen: boolean;
+  /** Sound is coming out of it right now. */
+  audible: boolean;
+  /** A video or song on it is playing, muted or not. */
+  playing: boolean;
+  /** Put to sleep to give its memory back; opening it brings the page back where it was. */
+  asleep: boolean;
+  /** One thing the page wants an answer to, shown above it. The page stays as it is meanwhile. */
+  notice: BrowserNotice | null;
 }
+
+export type BrowserNotice =
+  /** It opened another page without a click. */
+  | { kind: "popup"; url: string }
+  /** A link that belongs to another app (mailto:, zoommtg:…). */
+  | { kind: "external"; url: string }
+  /** It says leaving would lose something that isn't saved. */
+  | { kind: "unsaved"; url: string }
+  /** The server asks for a name and password (HTTP sign-in). */
+  | { kind: "sign-in"; url: string; realm: string; again: boolean };
 
 export interface BrowserBookmark {
   id: string;
@@ -44,6 +62,7 @@ export interface BrowserDownloadItem {
   state: "progressing" | "completed" | "cancelled" | "interrupted";
   startedAt: string;
   error?: string;
+  paused?: boolean;
 }
 
 export interface BrowserFindState {
@@ -57,20 +76,66 @@ export interface BrowserState {
   tabs: BrowserTab[];
   activeTabId: string | null;
   bookmarks: BrowserBookmark[];
+  /** The latest pages only; `browser.history.list` searches them all. */
   history: BrowserHistoryEntry[];
+  /** The sites visited most, best first. */
+  topSites: BrowserSite[];
   downloads: BrowserDownloadItem[];
   find: BrowserFindState;
+  prefs: BrowserPrefs;
+  /** How many closed tabs can be opened again. */
+  closedTabs: number;
+  /** Goes up when a site's icon changes; `browser.icons` has them. */
+  iconsRev: number;
   fullscreen: boolean;
   ephemeral: boolean;
   localhostOnly: boolean;
   strictOffline: boolean;
 }
 
+export interface BrowserSite {
+  url: string;
+  title: string;
+}
+
+/** What the person chose for the Browser, saved with its tabs. */
+export interface BrowserPrefs {
+  search: BrowserSearchEngine;
+  /** Give back the memory of tabs left alone for a long time. */
+  sleepTabs: boolean;
+  /** Keep sign-ins that a site would end with the browser, as tabs are kept too. */
+  keepSignedIn: boolean;
+}
+
+export const DEFAULT_BROWSER_PREFS: BrowserPrefs = { search: "duckduckgo", sleepTabs: true, keepSignedIn: true };
+
+/** A tab's back and forward list. Addresses and titles only: what was typed on a page is never written down. */
+export interface BrowserNav {
+  entries: BrowserSite[];
+  index: number;
+}
+
 export interface BrowserPersistedData {
-  tabs: Array<{ id: string; url: string; title: string; pinned?: boolean; zoom?: number }>;
+  tabs: Array<{ id: string; url: string; title: string; pinned?: boolean; zoom?: number; muted?: boolean; nav?: BrowserNav }>;
   activeTabId: string | null;
   bookmarks: BrowserBookmark[];
   history: BrowserHistoryEntry[];
+  /** Zoom by site (host), for the sites that aren't at 100%. */
+  zooms?: Record<string, number>;
+  prefs?: BrowserPrefs;
+}
+
+export interface BrowserSuggestion {
+  kind: "go" | "search" | "tab" | "bookmark" | "history";
+  url: string;
+  title: string;
+  tabId?: string;
+}
+
+export interface BrowserSuggestions {
+  items: BrowserSuggestion[];
+  /** The address the typed letters begin, to finish them in the bar ("you" → "youtube.com"). */
+  complete: string | null;
 }
 
 export type BrowserCommand =
@@ -87,12 +152,27 @@ export type BrowserCommand =
   | "toggle-mute"
   | "toggle-pin"
   | "duplicate-tab"
-  | "exit-fullscreen";
+  | "exit-fullscreen"
+  | "hard-reload"
+  | "reopen-tab"
+  | "close-others"
+  | "close-right"
+  | "sleep-tab"
+  | "move-left"
+  | "move-right"
+  | "play-pause"
+  | "picture-in-picture"
+  | "print"
+  | "notice-allow"
+  | "notice-dismiss";
 
 export const BROWSER_ZOOM_MIN = 0.5;
 export const BROWSER_ZOOM_MAX = 2.5;
 export const BROWSER_ZOOM_STEP = 0.1;
-export const BROWSER_HISTORY_LIMIT = 500;
+export const BROWSER_HISTORY_LIMIT = 3000;
+/** How many of the latest pages go out with every state; the rest is asked for. */
+export const BROWSER_RECENT = 12;
+export const BROWSER_NAV_LIMIT = 20;
 export const BROWSER_BOOKMARKS_LIMIT = 500;
 
 export const SEARCH_ENGINE_URLS: Record<BrowserSearchEngine, (query: string) => string> = {
@@ -111,6 +191,8 @@ export function isLocalBrowserUrl(url: string): boolean {
   return isLocalDockUrl(url);
 }
 
+const NOT_WEB = /^(?:javascript|vbscript|data|file|blob|filesystem|about|chrome|chrome-extension|devtools|view-source|mailto|tel|sms|ftp):\S/i;
+
 /**
  * Turns omnibox input into a navigable http(s) URL or a search URL.
  * Empty input stays "" (New Tab page). Loopback hosts default to http://;
@@ -121,12 +203,13 @@ export function normalizeBrowserInput(draft: string, engine: BrowserSearchEngine
   if (!next) return "";
   if (isBrowserUrl(next)) return next;
   // Explicitly reject dangerous or non-web schemes (javascript:, file:, data:, etc.) rather than searching them.
-  if (/^[a-z][a-z0-9+.-]*:/i.test(next) && !/^(localhost|127\.\d{1,3}\.\d{1,3}\.\d{1,3}|0\.0\.0\.0|\[::1\]|[a-z0-9.-]+:\d+)/i.test(next)) {
-    return "";
-  }
+  // Words with a colon in them ("site:github.com xterm", "error: not found") are a search like any other.
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(next) || NOT_WEB.test(next)) return "";
   if (/^(localhost|127\.\d{1,3}\.\d{1,3}\.\d{1,3}|0\.0\.0\.0|\[::1\])(?::\d+)?(?:[/?#]|$)/i.test(next)) {
     return `http://${next}`;
   }
+  // A machine on the home network, by its number.
+  if (/^(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?(?:[/?#]|$)/.test(next)) return `http://${next}`;
   if (!/\s/.test(next) && (/^[a-z0-9.-]+\.[a-z]{2,}(?::\d+)?(?:[/?#]|$)/i.test(next) || /^[a-z0-9-]+:\d+(?:[/?#]|$)/i.test(next))) {
     return `https://${next}`;
   }
@@ -186,6 +269,16 @@ export function recordHistory(
   return [entry, ...history].slice(0, BROWSER_HISTORY_LIMIT);
 }
 
+/**
+ * A page's new title on its own latest entry. Titles change all the time in tabs that sit in the
+ * background ("(1) Inbox"), which is no new visit.
+ */
+export function retitleHistory(history: readonly BrowserHistoryEntry[], url: string, title: string): BrowserHistoryEntry[] {
+  const at = history.findIndex((entry) => entry.url === url);
+  if (at < 0 || !title || history[at].title === title) return history as BrowserHistoryEntry[];
+  return history.map((entry, i) => (i === at ? { ...entry, title } : entry));
+}
+
 export function filterHistory(history: readonly BrowserHistoryEntry[], query: string, limit = 80): BrowserHistoryEntry[] {
   const q = query.trim().toLowerCase();
   const list = q ? history.filter((entry) => entry.url.toLowerCase().includes(q) || entry.title.toLowerCase().includes(q)) : history;
@@ -198,6 +291,110 @@ export function urlHost(url: string): string {
   } catch {
     return url;
   }
+}
+
+/** The site a page belongs to (`https://example.com`), or "" for none. */
+export function siteOf(url: string): string {
+  try {
+    const { origin } = new URL(url);
+    return origin === "null" ? "" : origin;
+  } catch {
+    return "";
+  }
+}
+
+/** An address as people say it: no scheme, no `www.`, no slash at the end. */
+export function shortUrl(url: string): string {
+  return url.replace(/^https?:\/\//i, "").replace(/^www\./i, "").replace(/\/$/, "");
+}
+
+const DAY = 86_400_000;
+
+/** Each page once, with how often and how lately it was opened as one score. */
+function scored(history: readonly BrowserHistoryEntry[], now: number): Array<BrowserHistoryEntry & { score: number }> {
+  const pages = new Map<string, BrowserHistoryEntry & { score: number }>();
+  for (const entry of history) {
+    const age = Math.max(0, now - (Date.parse(entry.visitedAt) || 0)) / DAY;
+    const weight = age < 1 ? 10 : age < 7 ? 6 : age < 31 ? 3 : 1;
+    const seen = pages.get(entry.url);
+    if (seen) seen.score += weight;
+    else pages.set(entry.url, { ...entry, score: weight });
+  }
+  return [...pages.values()];
+}
+
+/** The sites opened most, one address each: the page of the site opened most often. */
+export function topSites(history: readonly BrowserHistoryEntry[], limit = 8, now = Date.now()): BrowserSite[] {
+  const sites = new Map<string, { page: BrowserHistoryEntry; best: number; score: number }>();
+  for (const page of scored(history, now)) {
+    const site = siteOf(page.url);
+    const seen = sites.get(site);
+    if (!seen) sites.set(site, { page, best: page.score, score: page.score });
+    else {
+      seen.score += page.score;
+      if (page.score > seen.best) Object.assign(seen, { page, best: page.score });
+    }
+  }
+  return [...sites.values()]
+    .sort((a, b) => b.score - a.score)
+    .slice(0, limit)
+    .map(({ page }) => ({ url: page.url, title: page.title }));
+}
+
+/** What the address bar offers for `typed`: what Enter does first, then open tabs, bookmarks and pages visited before. */
+export function suggest(
+  typed: string,
+  from: { tabs: readonly { id: string; url: string; title: string }[]; activeTabId: string | null; bookmarks: readonly BrowserBookmark[]; history: readonly BrowserHistoryEntry[]; engine: BrowserSearchEngine },
+  limit = 8,
+  now = Date.now(),
+): BrowserSuggestions {
+  const query = typed.trim();
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const matches = (url: string, title: string) => {
+    const text = `${shortUrl(url)} ${title}`.toLowerCase();
+    return words.every((word) => text.includes(word));
+  };
+  const starts = (url: string) => words.length === 1 && shortUrl(url).toLowerCase().startsWith(words[0]);
+  const items: BrowserSuggestion[] = [];
+  const seen = new Set<string>();
+  const add = (item: BrowserSuggestion) => {
+    if (seen.has(item.url) || items.length >= limit) return;
+    seen.add(item.url);
+    items.push(item);
+  };
+  const target = query ? normalizeBrowserInput(query, from.engine) : "";
+  if (target) {
+    const search = target === SEARCH_ENGINE_URLS[from.engine](query);
+    items.push({ kind: search ? "search" : "go", url: target, title: query });
+    if (!search) seen.add(target);
+  }
+  const visited = scored(from.history, now)
+    .filter((entry) => matches(entry.url, entry.title))
+    .map((entry) => ({ ...entry, score: entry.score * (starts(entry.url) ? 4 : 1) }))
+    .sort((a, b) => b.score - a.score);
+  if (words.length) {
+    for (const tab of from.tabs) if (tab.url && tab.id !== from.activeTabId && matches(tab.url, tab.title)) add({ kind: "tab", url: tab.url, title: tab.title, tabId: tab.id });
+  }
+  const saved = from.bookmarks.filter((item) => matches(item.url, item.title));
+  for (const item of saved.slice(0, 3)) add({ kind: "bookmark", url: item.url, title: item.title });
+  for (const item of visited) add({ kind: "history", url: item.url, title: item.title });
+  // Finish what was typed only with a site already known, and only as far as its host.
+  const known = words.length === 1 && query.length > 1 ? [...saved, ...visited].find((item) => starts(item.url)) : undefined;
+  const host = known ? shortUrl(known.url).split(/[/?#]/)[0].toLowerCase() : "";
+  return { items, complete: host.startsWith(query.toLowerCase()) && host !== query.toLowerCase() ? host : null };
+}
+
+/**
+ * The user agent without VibeForge's and Electron's own names, as Chromium itself says it. Sites
+ * that sign you in refuse a browser they don't know, and the names would single you out anywhere.
+ */
+export function plainUserAgent(agent: string): string {
+  return agent.replace(/\(KHTML, like Gecko\) .*?Chrome\/(\d+)[\d.]*/, "(KHTML, like Gecko) Chrome/$1.0.0.0").replace(/ Electron\/[\w.-]+/, "");
+}
+
+/** Whether a link that isn't a web page may be handed to another app, once the person says so. */
+export function isAppLink(url: string): boolean {
+  return /^[a-z][a-z0-9+.-]*:/i.test(url) && !/^(?:https?|javascript|vbscript|data|file|blob|filesystem|about|chrome[\w-]*|devtools|view-source|ftp|ws|wss):/i.test(url);
 }
 
 /** Human-readable file size for download progress rows. */

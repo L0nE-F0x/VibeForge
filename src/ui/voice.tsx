@@ -6,10 +6,11 @@ import type { Dictation, VoiceState } from "../shared/api.js";
 import { MAX_SECONDS } from "../shared/voice-catalog.js";
 import { call, on, useAgents, useEngines, useQuery, useRoutines, useSettings } from "./api.js";
 import { Button } from "./components/ui.js";
-import { boxOf, type Box } from "./floating.js";
+import { barSpot, boxOf, type Box } from "./floating.js";
 import { t as translate, useT, type Key, type Vars } from "./i18n/index.js";
 import { Rich } from "./i18n/Rich.js";
-import { useLayer, useNav, useToast } from "./state.js";
+import { useDockArea, useLayer, useNav, useToast } from "./state.js";
+import { usePrivacy } from "./privacy.js";
 import { micRelease } from "./mic.js";
 import { cue } from "./sounds.js";
 import { isShortcut, setDictateKeys } from "./shortcuts.js";
@@ -56,6 +57,8 @@ export interface DictationTarget {
   ptyId?: () => string | null;
   /** Names this target expects to hear, such as the files in its workspace. */
   words?: () => string[] | Promise<string[]>;
+  /** A field on a web page, which is outside this window: the keys stay there. */
+  onPage?: true;
 }
 
 // ------------------------------------------------------------------ targets
@@ -287,8 +290,11 @@ let controller: Controller | null = null;
 
 // ------------------------------------------------------------------ small helpers
 
+/** The keys are in a web page inside the window: the window itself says it has no focus, yet the person is looking at it. */
+let onPage = false;
+
 function focused(): boolean {
-  return document.hasFocus();
+  return onPage || document.hasFocus();
 }
 
 const EMPTY_KEYS: Record<"short" | "silent" | "nothing", Key> = {
@@ -319,8 +325,9 @@ export function VoiceLayer() {
   const current = useSession();
   const busy = useRef(false);
 
-  const refs = useRef({ status: status.data, settings, agents, engines, routines });
-  refs.current = { status: status.data, settings, agents, engines, routines };
+  const { active: privacyOn } = usePrivacy();
+  const refs = useRef({ status: status.data, settings, agents, engines, routines, privacyOn });
+  refs.current = { status: status.data, settings, agents, engines, routines, privacyOn };
 
   /** A toast in the window, or a desktop notification while it is in the background. */
   const inform = useCallback(
@@ -434,6 +441,35 @@ export function VoiceLayer() {
     return true;
   }, [begin, ensureReady, inform]);
 
+  /** Dictation started on a web page: into its field, or, with none in use, wherever the words last went. */
+  const beginOnPage = useCallback(
+    (via: Session["via"], site: string | null): boolean => {
+      if (!site) return beginFocused(via);
+      if (session || busy.current || !ensureReady()) return false;
+      begin(
+        {
+          label: refs.current.privacyOn ? say("voice.webPage") : site,
+          // The page is a view of its own over the window; whether it still takes the words is asked when they come.
+          element: () => document.body,
+          onPage: true,
+          insert: (text) => {
+            void call("browser.dictate", text)
+              .catch(() => false)
+              .then(async (done) => {
+                if (done || !text) return;
+                await call("app.copyText", text);
+                inform("info", say("voice.targetGone"), text);
+              });
+          },
+        },
+        "focus",
+        via,
+      );
+      return true;
+    },
+    [begin, beginFocused, ensureReady, inform],
+  );
+
   const beginAgent = useCallback(() => {
     if (session || busy.current) return;
     if (!ensureReady()) return;
@@ -515,6 +551,7 @@ export function VoiceLayer() {
         return;
       }
       if (result.empty) {
+        if (ending.target.onPage) ending.target.insert("");
         cue("voiceCancel");
         inform("info", result.micStopped ? `${say("voice.micStopped")}: ${result.micStopped}` : say(EMPTY_KEYS[result.empty]));
         return;
@@ -537,6 +574,8 @@ export function VoiceLayer() {
         target = lastTarget;
       }
       target.insert(result.text);
+      // Started on a page, for a box in the window: the keys come along, so Enter lands there.
+      if (onPage && !target.onPage) void call("browser.focusWindow").catch(() => undefined);
       if (ending.place === "focus") {
         const agentId = target.agentId?.() ?? null;
         if (agentId) lastSpoken = agentId;
@@ -614,6 +653,7 @@ export function VoiceLayer() {
   const cancel = useCallback(() => {
     if (!session) return;
     generation += 1;
+    if (session.target.onPage) session.target.insert("");
     setSession(null);
     cue("voiceCancel");
     void call("voice.cancel").catch(() => undefined);
@@ -651,9 +691,17 @@ export function VoiceLayer() {
   // X11 autorepeat delivers a Space keyup and keydown about every 50 ms while the key is held.
   // Treating that keyup as "let go" was restarting the microphone and throwing each fragment
   // away as too short. A keyup only counts once Space stays up past the repeat gap.
+  /** A hold begun on a web page, handed to the window with the keyboard; and when the key last came up here. */
+  const holdFromPage = useRef<(at: number, start: () => boolean) => void>(() => undefined);
   useEffect(() => {
     let holding = false;
     let releaseTimer = 0;
+    let lastUp = 0;
+    holdFromPage.current = (at, start) => {
+      // Let go again before the page had even answered where the words go: nothing was said.
+      if (lastUp >= at || holding || session) return;
+      holding = start();
+    };
     const clearRelease = () => {
       if (!releaseTimer) return;
       window.clearTimeout(releaseTimer);
@@ -694,6 +742,7 @@ export function VoiceLayer() {
     };
     const up = (event: KeyboardEvent) => {
       // A modifier coming up is not the end of the hold. Only the key itself (Space) is.
+      if (event.code === (refs.current.settings?.voice.keys.code ?? DEFAULT_DICTATE_KEYS.code)) lastUp = Date.now();
       if (!holding || event.code !== (refs.current.settings?.voice.keys.code ?? DEFAULT_DICTATE_KEYS.code)) return;
       event.preventDefault();
       event.stopPropagation();
@@ -739,10 +788,29 @@ export function VoiceLayer() {
 
   // The mouse button works like the mic: hold it and let go, or click it to start and click again
   // to finish. Taken before the window's back and forward, terminals and middle-click paste see it.
+  const press = useRef<{ at: number; started: boolean } | null>(null);
+  const pressDown = useCallback((at: number, start: () => boolean) => {
+    if (session?.via === "mouse" && !session.finishing) {
+      // The press that ends a latched recording, on release.
+      press.current = { at, started: false };
+      return;
+    }
+    if (session) return;
+    press.current = start() ? { at, started: true } : null;
+  }, []);
+  const pressUp = useCallback(
+    (at: number) => {
+      const held = press.current;
+      press.current = null;
+      if (!held || session?.via !== "mouse") return;
+      if (micRelease(held, at) === "latch") controller?.latch();
+      else finish();
+    },
+    [finish],
+  );
   useEffect(() => {
     if (button === "off") return;
     const which = DICTATE_BUTTONS[button];
-    let press: { at: number; started: boolean } | null = null;
     const take = (event: MouseEvent) => {
       if (event.button !== which) return false;
       event.preventDefault();
@@ -751,21 +819,13 @@ export function VoiceLayer() {
     };
     const down = (event: MouseEvent) => {
       if (!take(event)) return;
-      if (session?.via === "mouse" && !session.finishing) {
-        // The press that ends a latched recording, on release.
-        press = { at: Date.now(), started: false };
-        return;
-      }
-      if (session) return;
-      press = beginFocused("mouse") ? { at: Date.now(), started: true } : null;
+      // Over a box that says so, the words are for that box, as if it had been clicked first.
+      if (!session && event.target instanceof Element) event.target.closest<HTMLElement>("[data-dictate]")?.focus();
+      pressDown(Date.now(), () => beginFocused("mouse"));
     };
     const up = (event: MouseEvent) => {
       if (!take(event)) return;
-      const held = press;
-      press = null;
-      if (!held || session?.via !== "mouse") return;
-      if (micRelease(held, Date.now()) === "latch") controller?.latch();
-      else finish();
+      pressUp(Date.now());
     };
     window.addEventListener("mousedown", down, true);
     window.addEventListener("mouseup", up, true);
@@ -775,7 +835,27 @@ export function VoiceLayer() {
       window.removeEventListener("mouseup", up, true);
       window.removeEventListener("auxclick", take, true);
     };
-  }, [button, beginFocused, finish]);
+  }, [button, beginFocused, pressDown, pressUp]);
+
+  // The same keys and button over a web page, which is a process of its own and passes them on.
+  useEffect(() => {
+    const back = () => {
+      onPage = false;
+    };
+    window.addEventListener("focus", back);
+    const off = on("page-dictate", ({ via, type, field, at }) => {
+      onPage = !document.hasFocus();
+      if (type === "cancel") cancel();
+      else if (via === "mouse") {
+        if (type === "down") pressDown(at, () => beginOnPage("mouse", field));
+        else pressUp(at);
+      } else holdFromPage.current(at, () => beginOnPage("keys", field));
+    });
+    return () => {
+      window.removeEventListener("focus", back);
+      off();
+    };
+  }, [beginOnPage, cancel, pressDown, pressUp]);
 
   if (current) {
     return <ListeningBar label={current.target.label} finishing={current.finishing} latched={Boolean(current.latched)} onStop={finish} onCancel={cancel} />;
@@ -787,7 +867,7 @@ export function VoiceLayer() {
 
 const METER_CELLS = 14;
 
-/** Registers the bar as a floating layer so the browser dock steps aside while it covers it. */
+/** Registers the bar as a floating layer, so a live page under it makes room and stays in view. */
 export function useBarLayer(ref: React.RefObject<HTMLDivElement | null>, active = true, layoutKey?: string | number): void {
   const [box, setBox] = useState<Box | null>(null);
   useLayoutEffect(() => {
@@ -816,7 +896,7 @@ export function useBarLayer(ref: React.RefObject<HTMLDivElement | null>, active 
       window.removeEventListener("resize", measure);
     };
   }, [ref, active, layoutKey]);
-  useLayer(box);
+  useLayer(box, true);
 }
 
 function VoiceMeterCells() {
@@ -847,12 +927,37 @@ function ListeningBar({
   const t = useT();
   const voice = useVoiceState();
   const ref = useRef<HTMLDivElement>(null);
-  useBarLayer(ref, true);
+  // You often dictate about the page you are looking at: the bar keeps off a live one where it can.
+  const page = useDockArea();
+  const [spot, setSpot] = useState<{ centre: number; top: number } | null>(null);
+  useLayoutEffect(() => {
+    const node = ref.current;
+    if (!node) return;
+    const measure = () => {
+      const next = barSpot({ width: node.offsetWidth, height: node.offsetHeight }, { width: window.innerWidth, height: window.innerHeight }, page);
+      setSpot((prev) => (prev?.centre === next?.centre && prev?.top === next?.top ? prev : next));
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    window.addEventListener("resize", measure);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, [page]);
+  useBarLayer(ref, true, spot ? `${spot.centre},${spot.top}` : "");
   const transcribing = finishing || voice.phase === "transcribing";
   const seconds = Math.floor(voice.seconds);
   const clock = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
   return (
-    <div ref={ref} className={`listening${transcribing ? " transcribing" : ""}`} role="status" aria-live="polite">
+    <div
+      ref={ref}
+      className={`listening${transcribing ? " transcribing" : ""}`}
+      role="status"
+      aria-live="polite"
+      style={spot ? { left: spot.centre, top: spot.top, bottom: "auto" } : undefined}
+    >
       {transcribing ? <span className="spinner" /> : <VoiceMeterCells />}
       <span className="listening-text">
         <strong>{transcribing ? t("voice.transcribing") : t("voice.listening")}</strong>

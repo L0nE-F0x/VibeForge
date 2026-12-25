@@ -1,11 +1,12 @@
-import { Activity, CheckCheck, CircleHelp, Cloud, EyeOff, Laptop, Settings as SettingsIcon, SlidersHorizontal, TerminalSquare } from "lucide-react";
+import { Activity, CheckCheck, CircleHelp, Cloud, EyeOff, Laptop, Settings as SettingsIcon, Pause, PictureInPicture2, SlidersHorizontal, TerminalSquare, Volume2, VolumeX } from "lucide-react";
 import { Component, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import type { LockState, UsagePeriod } from "../shared/api.js";
+import type { BrowserCommand, LockState, UsagePeriod } from "../shared/api.js";
 import { isLocalConfigured } from "../shared/local.js";
 import { vibyUse } from "./viby-route.js";
 import { duration, tildify } from "../shared/text.js";
 import { call, on, resetQueryCache, useAgents, useAppInfo, useChats, useEngines, useInbox, useLive, useNow, useOrchestrator, usePlans, useSettings, useTasks, useUpdate, useUsage, useWorkspaces } from "./api.js";
 import { compactTokens, hottestPlan, PLAN_NAMES, PlanPanel, USAGE_PERIODS, UsageMeter, UsagePanel, usageToday } from "./components/Usage.js";
+import { useBrowserSound } from "./browser-sound.js";
 import { useActivityPings } from "./activity.js";
 import { clearPlace, marksIn, usePtyAttention, usePtyInView, useWorkspaceInView, type AttentionMark, type MarkPlace } from "./attention.js";
 import { HelpPopover, ProblemActions, SHOW_SHORTCUTS_EVENT, ShortcutsModal, useProblemNotice } from "./components/Help.js";
@@ -471,6 +472,8 @@ function Rail({ position }: { position: "left" | "top" }) {
   const engines = useEngines().data ?? [];
   const viby = settingsData ? vibyUse(settingsData, engines, t).label : "";
   const { visible } = railViews(rail);
+  const playing = useBrowserSound();
+  const browserCommand = (command: BrowserCommand, tabId: string) => void call("browser.command", command, tabId).catch((error: unknown) => fail(error));
   const hide = (view: RailView) => void call("settings.save", { rail: { order: rail?.order ?? [], hidden: [...(rail?.hidden ?? []), view], position: rail?.position ?? "left" } }).catch((error: unknown) => fail(error, t("settings.saveFailed")));
 
   // One marker for the open view, which slides from button to button instead of jumping.
@@ -569,7 +572,8 @@ function Rail({ position }: { position: "left" | "top" }) {
           const onWatch = item.view === "orchestrator" ? watch : undefined;
           // What only an icon or a colour says otherwise.
           const news = [onWatch && watchTip(t, onWatch, besides), marks.length > 0 && marksTip(marks)].filter(Boolean).join(" · ");
-          const tip = [t(item.tip), count > 0 ? badgeTip(item.view, count) : "", news].filter(Boolean).join(" · ");
+          const sounds = item.view === "browser" ? playing : null;
+          const tip = [t(item.tip), sounds ? t("rail.tip.playing", { title: privacyOn ? "•••" : sounds.title }) : "", count > 0 ? badgeTip(item.view, count) : "", news].filter(Boolean).join(" · ");
           return (
             <button
               key={item.view}
@@ -588,6 +592,7 @@ function Rail({ position }: { position: "left" | "top" }) {
               <item.icon size={19} strokeWidth={1.9} />
               <span>{t(item.label)}</span>
               <WatchEye watch={onWatch} />
+              {sounds && <Volume2 size={11} className="rail-sound" aria-hidden />}
               {count > 0 && <span className="rail-badge">{count > 99 ? "99+" : count}</span>}
               <RailDot marks={marks} />
             </button>
@@ -685,6 +690,14 @@ function Rail({ position }: { position: "left" | "top" }) {
           <Menu
             onClose={() => setViewMenu(null)}
             items={[
+              ...(viewMenu.view === "browser" && playing
+                ? [
+                    { label: t("browser.pauseTab"), icon: Pause, onSelect: () => browserCommand("play-pause", playing.id) },
+                    { label: t("browser.muteTab"), icon: VolumeX, onSelect: () => browserCommand("toggle-mute", playing.id) },
+                    { label: t("browser.pip"), icon: PictureInPicture2, onSelect: () => browserCommand("picture-in-picture", playing.id) },
+                    "sep" as const,
+                  ]
+                : []),
               ...(attentionFor(viewMenu.view).length ? [{ label: t("rail.clearMarks"), icon: CheckCheck, onSelect: () => clearPlace(MARK_PLACES[viewMenu.view]!) }] : []),
               ...(viewMenu.view === PINNED ? [] : [{ label: t("rail.hide", { view: t(`rail.${viewMenu.view}`) }), icon: EyeOff, onSelect: () => hide(viewMenu.view) }]),
               { label: t("rail.customize"), icon: SlidersHorizontal, onSelect: () => go({ view: "settings", section: "rail" }) },

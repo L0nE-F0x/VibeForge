@@ -138,8 +138,11 @@ export function oneAtATime<A extends unknown[], T>(ask: (...args: A) => Promise<
   };
 }
 
-/** What web pages may use: copying to the clipboard and HTML full screen, as any browser lets them. */
-const WEB_PERMISSIONS = new Set(["clipboard-sanitized-write", "fullscreen"]);
+/**
+ * What web pages may use: copying to the clipboard, HTML full screen, and holding the pointer (a game
+ * you look around in; Esc lets go), as any browser lets them.
+ */
+const WEB_PERMISSIONS = new Set(["clipboard-sanitized-write", "fullscreen", "pointerLock"]);
 /** VibeForge's own page also shows notifications. */
 const PAGE_PERMISSIONS = new Set([...WEB_PERMISSIONS, "notifications"]);
 
@@ -167,13 +170,19 @@ export interface GuardableSession {
   setDisplayMediaRequestHandler?(handler: ((request: unknown, callback: (streams: Record<string, never>) => void) => void) | null): void;
   on?(event: string, listener: (event: { preventDefault(): void }, ...rest: unknown[]) => void): unknown;
   webRequest?: {
-    onBeforeRequest(listener: ((details: { url: string }, callback: (response: { cancel?: boolean }) => void) => void) | null): void;
+    onBeforeRequest(listener: ((details: { url: string; webContentsId?: number; uploadData?: Array<{ bytes?: Buffer; file?: string }> }, callback: (response: { cancel?: boolean }) => void) => void) | null): void;
   };
 }
 
 const guardedSessions = new WeakSet<object>();
 const guardedContents = new WeakSet<object>();
-const sessionRequestChecks = new WeakMap<object, (url: string) => boolean>();
+/** Who sent a request, and how much with it: a file counts as a lot, as its size isn't told. */
+export interface RequestInfo {
+  webContentsId?: number;
+  uploadBytes: number;
+}
+type RequestCheck = (url: string, request?: RequestInfo) => boolean;
+const sessionRequestChecks = new WeakMap<object, RequestCheck>();
 
 const SAFE_LOCAL_SCHEMES = new Set(["about:", "data:", "blob:", "devtools:", "chrome-extension:"]);
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1", "0.0.0.0"]);
@@ -221,14 +230,15 @@ export function isOfflineAllowedRequest(url: string, devUrl?: string | null): bo
  * Install or update an idempotent `webRequest.onBeforeRequest` blocker on an Electron session.
  * `shouldBlock(url)` returning `true` cancels the request before it leaves the process.
  */
-export function guardSessionRequests(target: GuardableSession | null | undefined, shouldBlock: (url: string) => boolean): void {
+export function guardSessionRequests(target: GuardableSession | null | undefined, shouldBlock: RequestCheck): void {
   if (!target?.webRequest || typeof target.webRequest.onBeforeRequest !== "function") return;
   const alreadyInstalled = sessionRequestChecks.has(target);
   sessionRequestChecks.set(target, shouldBlock);
   if (alreadyInstalled) return;
   target.webRequest.onBeforeRequest((details, callback) => {
     const check = sessionRequestChecks.get(target);
-    const cancel = Boolean(check && check(details.url));
+    const uploadBytes = (details.uploadData ?? []).reduce((sum, part) => sum + (part.file ? Number.MAX_SAFE_INTEGER : (part.bytes?.length ?? 0)), 0);
+    const cancel = Boolean(check && check(details.url, { webContentsId: details.webContentsId, uploadBytes }));
     callback({ cancel });
   });
 }

@@ -110,4 +110,23 @@ describe("BrowserStore", () => {
     const disk = fs.readFileSync(store.file, "utf8");
     expect(disk).not.toContain(token);
   });
+
+  it("keeps back and forward, zoom, choices and icons, and drops what isn't theirs", () => {
+    const store = new BrowserStore(tempDir());
+    const nav = { entries: [{ url: "https://a.example/1", title: "One" }, { url: "https://a.example/2", title: "Two" }], index: 1 };
+    store.save({
+      tabs: [{ id: "t1", url: "https://a.example/2", title: "Two", muted: true, nav }],
+      activeTabId: "t1",
+      bookmarks: [],
+      history: [],
+      zooms: { "a.example": 1.25 },
+      prefs: { search: "startpage", sleepTabs: false, keepSignedIn: true },
+    });
+    expect(store.load()).toMatchObject({ tabs: [{ muted: true, nav }], zooms: { "a.example": 1.25 }, prefs: { search: "startpage", sleepTabs: false } });
+    store.saveIcons({ "https://a.example": "data:image/png;base64,AAAA" });
+    expect(store.loadIcons()).toEqual({ "https://a.example": "data:image/png;base64,AAAA" });
+    store.clearSession([], { search: "google", sleepTabs: true, keepSignedIn: true });
+    expect(store.loadIcons()).toEqual({});
+    expect(store.load()).toMatchObject({ tabs: [], prefs: { search: "google" } });
+  });
 });

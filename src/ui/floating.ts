@@ -123,3 +123,60 @@ export function toastRight(stack: Size, viewport: Size, avoid: Box | null, edge 
   const right = viewport.width - avoid.left + edge;
   return viewport.width - right - stack.width >= edge ? right : edge;
 }
+
+const FIT_GAP = 8;
+
+/**
+ * What is left of a live page beside the small things that float over it (a bar, a toast, a card):
+ * each one trims the page from the side that costs it least, so the page keeps running and stays in
+ * view. Null when too little would be left to be worth looking at; then the page steps aside.
+ */
+export function carve(area: Box, boxes: Iterable<Box>, min = { width: 320, height: 200, share: 0.4 }): Box | null {
+  let left = area;
+  const size = (box: Box) => Math.max(0, box.right - box.left) * Math.max(0, box.bottom - box.top);
+  for (const box of boxes) {
+    if (!overlaps(left, box)) continue;
+    const cuts: Box[] = [
+      { ...left, bottom: box.top - FIT_GAP },
+      { ...left, top: box.bottom + FIT_GAP },
+      { ...left, right: box.left - FIT_GAP },
+      { ...left, left: box.right + FIT_GAP },
+    ];
+    left = cuts.reduce((best, cut) => (size(cut) > size(best) ? cut : best));
+  }
+  if (left === area) return area;
+  if (left.right - left.left < min.width || left.bottom - left.top < min.height) return null;
+  return size(left) >= size(area) * min.share ? left : null;
+}
+
+const BAR_EDGE = 18;
+
+/**
+ * Where a bar that usually sits at the bottom middle goes while a live page is there: beside the
+ * page when it fits, else over the page's own toolbar. Null keeps the usual place.
+ */
+export function barSpot(size: Size, viewport: Size, avoid: Box | null): { centre: number; top: number } | null {
+  if (!avoid) return null;
+  const top = viewport.height - BAR_EDGE - size.height;
+  const middle = viewport.width / 2;
+  const usual = { left: middle - size.width / 2, top, right: middle + size.width / 2, bottom: top + size.height };
+  if (!overlaps(usual, avoid)) return null;
+  const room = size.width + 2 * GAP;
+  if (avoid.left >= room) return { centre: Math.min(middle, avoid.left - room / 2), top };
+  if (viewport.width - avoid.right >= room) return { centre: Math.max(middle, avoid.right + room / 2), top };
+  if (avoid.top >= size.height + 2 * MARGIN) return { centre: middle, top: avoid.top - size.height - MARGIN };
+  return null;
+}
+
+/** Where Viby's panel goes so a live page stays in view: in the room left of it, or down its right side. */
+export function besideSpot(viewport: Size, avoid: Box | null): { left: number; width: number } | null {
+  if (!avoid) return null;
+  if (avoid.left >= 620) {
+    const width = Math.min(680, avoid.left - 96);
+    return { left: Math.round(72 + (avoid.left - 72 - width) / 2), width };
+  }
+  const wide = avoid.right - avoid.left;
+  if (wide < 860) return null;
+  const width = Math.min(480, Math.round(wide * 0.42));
+  return { left: viewport.width - width - 16, width };
+}

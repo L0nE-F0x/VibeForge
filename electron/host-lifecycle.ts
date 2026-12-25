@@ -124,7 +124,7 @@ export function deskHost(
     },
     dockCommand: (command) => extras?.dock?.().command(command),
     browserOpen: (url, opts) => extras?.browser?.().openUrl(url, opts),
-    browserCommand: (command) => extras?.browser?.().command(command),
+    browserCommand: (command) => extras?.browser?.().commandFromViby(command),
     codeWorkbench: (event) => send("code-workbench", event),
     ...(extras?.openFolder ? { openFolder: extras.openFolder } : {}),
     ...(extras?.writeClipboard ? { writeClipboard: extras.writeClipboard } : {}),

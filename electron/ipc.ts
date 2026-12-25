@@ -18,6 +18,7 @@ import { SECURITY_ERRORS } from "../src/shared/security.js";
 import { companionStatus } from "./companion.js";
 import { phoneReach, serveCommand } from "../src/core/phone-reach.js";
 import type { AppBrowser } from "./browser.js";
+import type { PageDictation } from "./page-dictation.js";
 import type { Dock } from "./dock.js";
 import { isAppPage, relaunchArgs } from "./guards.js";
 import type { HostLifecycle } from "./host-lifecycle.js";
@@ -63,6 +64,7 @@ export interface IpcParts {
   phoneScreen?: Pick<PhoneScreen, "status">;
   dock: Dock;
   browser?: AppBrowser;
+  pageDictation?: PageDictation;
   sync: Sync;
   notify: Notify;
   /** Repaints the window, the page and the tray icon in the theme Settings name. */
@@ -650,6 +652,15 @@ function handlers(ctx: MainContext, parts: IpcParts): Handlers {
     "browser.find": (query, opts) => requireBrowser().find(String(query ?? ""), opts),
     "browser.findStop": () => requireBrowser().findStop(),
     "browser.openExternal": (tabId) => requireBrowser().openExternal(typeof tabId === "string" ? tabId : undefined),
+    "browser.moveTab": (tabId, index) => requireBrowser().moveTab(String(tabId ?? ""), Number(index)),
+    "browser.focusPage": () => browser?.focusPage(),
+    // From a page back to the window around it.
+    "browser.focusWindow": () => ctx.win?.webContents.focus(),
+    "browser.dictate": (text) => parts.pageDictation?.insert(String(text ?? "")) ?? false,
+    "browser.suggest": (typed) => requireBrowser().suggest(String(typed ?? "").slice(0, 2000)),
+    "browser.icons": () => requireBrowser().listIcons(),
+    "browser.savePrefs": (patch) => requireBrowser().savePrefs(patch ?? {}),
+    "browser.signIn": (tabId, username, password) => requireBrowser().signIn(String(tabId ?? ""), String(username ?? ""), String(password ?? "")),
     "browser.bookmarks.list": () => requireBrowser().listBookmarks(),
     "browser.bookmarks.toggle": (target) => requireBrowser().toggleBookmark(typeof target === "string" ? target : undefined),
     "browser.bookmarks.remove": (id) => requireBrowser().removeBookmark(String(id ?? "")),
@@ -659,6 +670,8 @@ function handlers(ctx: MainContext, parts: IpcParts): Handlers {
     "browser.downloads.cancel": (id) => requireBrowser().cancelDownload(String(id ?? "")),
     "browser.downloads.open": (id) => requireBrowser().openDownload(String(id ?? "")),
     "browser.downloads.showInFolder": (id) => requireBrowser().showDownloadInFolder(String(id ?? "")),
+    "browser.downloads.pause": (id) => requireBrowser().pauseDownload(String(id ?? "")),
+    "browser.downloads.retry": (id) => requireBrowser().retryDownload(String(id ?? "")),
     "browser.downloads.clear": () => requireBrowser().clearDownloads(),
     "browser.clearData": () => requireBrowser().clearData(),
 

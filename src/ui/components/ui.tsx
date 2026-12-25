@@ -927,8 +927,8 @@ export function Toasts() {
     const box = { left: view.width - right - stack.width, top: view.height - TOAST_EDGE - stack.height, right: view.width - right, bottom: view.height - TOAST_EDGE };
     setPlace((prev) => (prev.right === right && sameBox(prev.box, box) ? prev : { right, box }));
   }, [toasts, failures, unreadable, dock]);
-  // With no room beside the dock, the stack lands on it and the dock steps aside.
-  useLayer(place.box);
+  // With no room beside the dock, the stack lands on it and its page makes room.
+  useLayer(place.box, true);
   return createPortal(
     <>
       {/* Read out once each, from regions that are always there: a toast is said when it comes, and

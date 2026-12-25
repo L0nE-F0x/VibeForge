@@ -391,7 +391,7 @@ export type WorkbenchAction =
   | { op: "mkdir"; folder: string }
   | { op: "branch"; branch: string }
   | { op: "browser-open"; url: string; target?: "browser" | "dock"; newTab?: boolean }
-  | { op: "browser-cmd"; command: "reload" | "back" | "forward" | "stop" | "new-tab" | "close-tab" | "zoom-in" | "zoom-out" | "zoom-reset"; target?: "browser" | "dock" }
+  | { op: "browser-cmd"; command: "reload" | "back" | "forward" | "stop" | "new-tab" | "close-tab" | "zoom-in" | "zoom-out" | "zoom-reset" | "reopen-tab" | "play-pause" | "picture-in-picture" | "toggle-mute"; target?: "browser" | "dock" }
   | { op: "side"; tab: "files" | "browser" | "close" }
   | { op: "pane"; action: "split-right" | "split-down" | "zoom" | "close" | "focus-next" | "focus-prev" }
   | { op: "diff"; target: string }
@@ -470,6 +470,10 @@ export function parseWorkbenchAction(input: { action?: string; prompt?: string; 
   if (/^(?:zoom[- ]?in|browser[- ]?zoom[- ]?in)$/.test(lower)) return { op: "browser-cmd", command: "zoom-in", target: "browser" };
   if (/^(?:zoom[- ]?out|browser[- ]?zoom[- ]?out)$/.test(lower)) return { op: "browser-cmd", command: "zoom-out", target: "browser" };
   if (/^(?:zoom[- ]?reset|reset[- ]?zoom|browser[- ]?zoom[- ]?reset)$/.test(lower)) return { op: "browser-cmd", command: "zoom-reset", target: "browser" };
+  if (/^(?:re-?open[- ]?(?:closed[- ]?)?tab)$/.test(lower)) return { op: "browser-cmd", command: "reopen-tab", target: "browser" };
+  if (/^(?:play[- ]?pause|(?:play|pause)(?:[- ]?(?:video|music|media))?)$/.test(lower)) return { op: "browser-cmd", command: "play-pause", target: "browser" };
+  if (/^(?:picture[- ]?in[- ]?picture|pip)$/.test(lower)) return { op: "browser-cmd", command: "picture-in-picture", target: "browser" };
+  if (/^(?:(?:un)?mute(?:[- ]?tab)?|toggle[- ]?mute)$/.test(lower)) return { op: "browser-cmd", command: "toggle-mute", target: "browser" };
   if (/^(?:files|open[- ]?files|show[- ]?files|side[- ]?files)$/.test(lower)) return { op: "side", tab: "files" };
   if (/^(?:close[- ]?side|hide[- ]?side|close[- ]?panel|hide[- ]?panel|close[- ]?browser|hide[- ]?browser)$/.test(lower)) {
     return { op: "side", tab: "close" };
