@@ -2903,6 +2903,8 @@ export const es: Catalog = {
   "core.watchNone": "Elige las CLI que debo vigilar.",
   "core.watchMost": "Son demasiadas CLI para una sola guardia.",
   "core.watchEngine": "Viby no puede hacer guardia con esa CLI. En Ajustes → Viby, elige Claude Code, un modelo local o Codex sin un AGENTS.md propio.",
+  "core.watchEngineDetail": "Viby no puede hacer guardia con esa CLI. {detail}",
+  "core.watchTimeUnreadable": 'No se pudo leer esa hora de guardia. Prueba p. ej. «until 8pm», «in 4 hours» o «20:00».',
   "core.watchEngineGone": "La CLI con la que pienso en esta guardia no se puede usar ahora. Mira en Ajustes → Viby.",
   "core.watchTimeout": "La CLI de Viby tardó demasiado en responder.",
   "core.watchSignIn": "La CLI de Viby no ha iniciado sesión.",

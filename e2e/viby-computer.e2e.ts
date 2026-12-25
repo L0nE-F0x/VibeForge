@@ -116,3 +116,69 @@ test("one Go runs a local sequence against controls as they appear", async () =>
   expect(app.standin("claude").calls().filter(c => c.mode === "plan")).toEqual([]);
   expect(app.pageErrors).toEqual([]);
 });
+
+test("Viby auto-recovers from stale id:52 on app surface with a fresh screenshot and finishes a multi-step UI flow in one turn", async () => {
+  const app = await launchApp({
+    settings: {
+      orchestrator: { engine: "claude", mode: "go" },
+      computerUse: { on: true, app: { see: true, pointer: true, keys: true } },
+    },
+    standins: {
+      claude: {
+        plans: [
+          {
+            match: "Use the fresh screen state above",
+            structured: {
+              say: "Finished the multi-step flow.",
+              steps: [{ kind: "computer", action: "click", target: "label:Finish Flow", options: "surface=app" }],
+            },
+          },
+          {
+            match: "finish the two-step widget",
+            structured: {
+              say: "",
+              steps: [
+                { kind: "computer", action: "click", target: "label:Open Step Two", options: "surface=app" },
+                { kind: "computer", action: "click", target: "id:52", options: "surface=app" },
+              ],
+            },
+          },
+        ],
+      },
+    },
+  });
+  await app.go("Viby");
+  await app.eval(`(() => {
+    const panel = document.createElement("section");
+    panel.style.cssText = "position:fixed;left:120px;top:120px;padding:16px;background:white;z-index:1000000";
+    panel.innerHTML = "<button>Open Step Two</button>";
+    panel.firstChild.onclick = event => {
+      if (!event.isTrusted) return;
+      document.body.dataset.stepOne = "done";
+      panel.innerHTML = "<button>Finish Flow</button>";
+      panel.firstChild.onclick = e => {
+        if (e.isTrusted) document.body.dataset.stepTwo = "done";
+      };
+    };
+    document.body.append(panel);
+    return true;
+  })()`);
+
+  await app.call("orchestrator.ask", "finish the two-step widget");
+  await app.waitFor('document.body.dataset.stepTwo === "done"', { what: "multi-step flow finished after automatic stale-id recovery" });
+  expect(await app.eval("document.body.dataset.stepOne")).toBe("done");
+
+  const view = await app.call<{ turns: Array<{ plan?: string; text: string; checks?: Array<{ summary: string }>; steps?: Array<{ state: string }> }> }>("orchestrator.get");
+  const last = view.turns.at(-1)!;
+  expect(last.plan).toBe("done");
+  expect(last.text).toBe("Finished the multi-step flow.");
+  expect(last.steps?.every((s) => s.state === "done")).toBe(true);
+  expect(last.checks?.some((c) => c.summary.includes("Captured app"))).toBe(true);
+
+  const planCalls = app.standin("claude").calls().filter((c) => c.mode === "plan");
+  expect(planCalls).toHaveLength(2);
+  expect(planCalls[0]).toMatchObject({ plan: "finish the two-step widget" });
+  expect(planCalls[1]).toMatchObject({ plan: "Use the fresh screen state above", images: 1 });
+  expect(app.pageErrors).toEqual([]);
+  expect(app.blockedRequests).toEqual([]);
+});

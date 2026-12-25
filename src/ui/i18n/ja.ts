@@ -2904,6 +2904,8 @@ export const ja: Catalog = {
   "core.watchNone": "見守る CLI を選んでください。",
   "core.watchMost": "1 回の見守りには CLI が多すぎます。",
   "core.watchEngine": "その CLI では Viby は見守りができません。設定 → Viby で、Claude Code、ローカルモデル、または自分の AGENTS.md がない Codex を選んでください。",
+  "core.watchEngineDetail": "その CLI では Viby は見守りができません。{detail}",
+  "core.watchTimeUnreadable": "見守りの時刻を読み取れませんでした。「until 8pm」「in 4 hours」「20:00」などを試してください。",
   "core.watchEngineGone": "この見守りで私が使う CLI は、いま利用できません。設定 → Viby を確認してください。",
   "core.watchTimeout": "Viby の CLI の応答に時間がかかりすぎました。",
   "core.watchSignIn": "Viby の CLI がサインインしていません。",

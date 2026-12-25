@@ -2919,6 +2919,8 @@ export const en = {
   "core.watchNone": "Pick the CLIs to keep an eye on.",
   "core.watchMost": "Those are too many CLIs for one watch.",
   "core.watchEngine": "Viby can't keep watch with that CLI. In Settings → Viby, pick Claude Code, a local model, or Codex without an AGENTS.md of your own.",
+  "core.watchEngineDetail": "Viby can't keep watch with that CLI. {detail}",
+  "core.watchTimeUnreadable": 'Couldn’t read that watch time. Try e.g. "until 8pm", "in 4 hours", or "20:00".',
   "core.watchEngineGone": "The CLI this watch thinks with can't be used right now. Look at Settings → Viby.",
   "core.watchTimeout": "Viby's CLI took too long to answer.",
   "core.watchSignIn": "Viby's CLI isn't signed in.",

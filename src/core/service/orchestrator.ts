@@ -257,8 +257,12 @@ const CONTEXT_TTL_MS = 1500;
 const SNOOZE_MS = 10 * 60_000;
 /** A reminder's time this recently gone was still ahead when the person asked. */
 const JUST_GONE_MS = 2 * 60_000;
-/** Maximum back-to-back lookup/inspect/web rounds Viby runs automatically before answering. */
-const MAX_INSPECT_ROUNDS = 10;
+/** Maximum back-to-back lookup/inspect/web/action rounds Viby runs automatically before answering. */
+const MAX_INSPECT_ROUNDS = 16;
+/** Maximum automatic fresh-screenshot recoveries per turn for recoverable computer-use failures. */
+const MAX_COMPUTER_RECOVERIES = 4;
+/** Maximum back-to-back recoveries without a step succeeding in between. */
+const MAX_CONSECUTIVE_RECOVERIES = 3;
 /** Debounce delay before persisting thread snapshot copies on rapid turn/step updates. */
 const THREAD_SNAPSHOT_DEBOUNCE_MS = 1500;
 /** Topics that actually mutate PlanContext state (plain "orchestrator" turn saves and "swarm" do not). */
@@ -558,12 +562,12 @@ function madeFromReading(turn: OrchestratorTurn): boolean {
   return Boolean(turn.checks?.length || turn.fromReading || turn.confirmed === "read");
 }
 
-const HARD_STOP_ERROR = /not allowed|off-limits|Computer use is off|Paused while VibeForge is locked|Protected Paths|Strict Offline|That plan is gone\./i;
+const HARD_STOP_ERROR = /(?:not|isn['’]t)\s+allowed|off-limits|Computer use is off|Paused while VibeForge is locked|Protected Paths|Strict Offline|That plan is gone\.|missing binary|Install with:|not available on this display session|Unsupported action/i;
 
 function isHardStopError(error: unknown): boolean {
   if (error instanceof HumanOverrideError) return true;
   const msg = error instanceof Error ? error.message : String(error);
-  return msg === HUMAN_OVERRIDE_MESSAGE || HARD_STOP_ERROR.test(msg);
+  return msg === HUMAN_OVERRIDE_MESSAGE || msg === OFF_LIMITS_MESSAGE || HARD_STOP_ERROR.test(msg);
 }
 
 /** `work`, or a rejection once `ms` pass. The work itself isn't stopped. */
@@ -1071,7 +1075,8 @@ export class OrchestratorDesk {
       const hint = status.eligible.length
         ? `Available now for Watch: ${status.eligible.map((item) => item.label).join(", ")}. Switch in Settings → Viby → On watch.`
         : "In Settings → Viby, pick Claude Code, a local model, or Codex without an AGENTS.md of your own.";
-      throw new Error(`Viby can't keep watch with that CLI.${status.reason ? ` ${status.reason}` : ""} ${hint}`);
+      const detail = [status.reason, hint].filter(Boolean).join(" ");
+      throw new Error(`Viby can't keep watch with that CLI. ${detail}`);
     }
     this.watch.start({
       goal,
@@ -2565,18 +2570,300 @@ export class OrchestratorDesk {
       );
     };
     const epoch = this.runEpoch;
-    let recoveryUsed = false;
+    let computerRecoveries = 0;
+    let consecutiveRecoveries = 0;
+    let lastRecoverySig = "";
     let exhaustedObserveRounds = false;
-    // Observe-then-act loop (up to MAX_INSPECT_ROUNDS): executes leading instant actions
-    // (such as focus-window/show) + trailing lookup/inspect/read-only command steps and feeds
-    // findings and screenshots back to the planner in the same turn.
+    const isInLoopBatchStep = (step: OrchestratorStep): boolean =>
+      !step.after &&
+      (step.kind === "computer" || step.kind === "show" || step.kind === "workbench" || step.kind === "command" || step.kind === "settings");
+    const settleSurface = async (surface: "app" | "browser" | "desktop"): Promise<void> => {
+      const pace = this.core.store.readSettings().computerUse.pace ?? "balanced";
+      const scale = pace === "fastest" ? 0.5 : pace === "careful" ? 1.75 : 1;
+      const settleMs = Math.round(this.computerSettleMs[surface] * scale);
+      if (settleMs <= 0) return;
+      await new Promise<void>((resolve) => {
+        const t = setTimeout(resolve, settleMs);
+        t.unref();
+        signal.addEventListener("abort", () => { clearTimeout(t); resolve(); }, { once: true });
+      });
+    };
+    const executeInLoopBatch = async (
+      batch: OrchestratorStep[],
+      round: number,
+      mode: "plan" | "go" | "never",
+      checkedContext: PlanContext,
+    ): Promise<"ok" | "recovered" | "aborted" | "failed"> => {
+      chainTurn.steps = steps;
+      let prevChanged: boolean | null = null;
+      let prevFailed = false;
+      for (let i = 0; i < batch.length; i += 1) {
+        const step = batch[i];
+        const cond = stepCondition(step.options);
+        if (cond === "unchanged" && prevChanged !== false) {
+          step.state = "done";
+          step.result = "Skipped (previous step already worked).";
+          executedChainSteps.push(step);
+          chainSummaries.push(`${step.asked || step.kind}: ${step.result}`);
+          continue;
+        }
+        if (cond === "failed" && !prevFailed) {
+          step.state = "done";
+          step.result = "Skipped (previous step succeeded).";
+          executedChainSteps.push(step);
+          chainSummaries.push(`${step.asked || step.kind}: ${step.result}`);
+          continue;
+        }
+        step.state = "running";
+        this.setActivity({ kind: step.kind, label: this.stepActivityLabel(step, checkedContext) });
+        try {
+          await this.carryOut(chainTurn, step, epoch, mode !== "never", signal, checkedContext);
+          step.state = "done";
+          prevFailed = false;
+          consecutiveRecoveries = 0;
+          lastRecoverySig = "";
+          prevChanged = step.result?.includes("Something in it changed on screen")
+            ? true
+            : step.result?.includes("Nothing in it changed on screen")
+              ? false
+              : null;
+          executedChainSteps.push(step);
+          chainSummaries.push(`${step.asked || step.kind}${step.result ? `: ${step.result}` : ""}`);
+        } catch (error) {
+          if (signal.aborted) return "aborted";
+          step.state = "failed";
+          step.error = error instanceof Error ? error.message : String(error);
+          const isHumanOverride = error instanceof HumanOverrideError || step.error === HUMAN_OVERRIDE_MESSAGE;
+          let recoveryFailNote = "";
+          if (isHumanOverride) {
+            step.error = HUMAN_OVERRIDE_MESSAGE;
+          } else if (!isHardStopError(error) && stepCondition(batch[i + 1]?.options) === "failed") {
+            executedChainSteps.push(step);
+            chainSummaries.push(`Failed ${step.asked || step.kind}: ${step.error}`);
+            prevFailed = true;
+            prevChanged = null;
+            continue;
+          } else if (
+            !isHardStopError(error) &&
+            computerRecoveries < MAX_COMPUTER_RECOVERIES &&
+            consecutiveRecoveries < MAX_CONSECUTIVE_RECOVERIES &&
+            round < MAX_INSPECT_ROUNDS - 1 &&
+            step.kind === "computer"
+          ) {
+            const recoverySig = `${step.action || ""}|${step.target}|${step.prompt}|${step.error}`;
+            const recSurface = parseComputerSurface(step.options, step.target, step.action || step.prompt);
+            const driver = this.computerFor(chainTurn);
+            if (recoverySig !== lastRecoverySig && driver && !computerUseBlocked(this.core.store.readSettings().computerUse, recSurface, "see")) {
+              computerRecoveries += 1;
+              consecutiveRecoveries += 1;
+              lastRecoverySig = recoverySig;
+              if (i > 0) {
+                await settleSurface(recSurface);
+                if (signal.aborted) return "aborted";
+              }
+              const surfaceLabel = recSurface === "app" ? "VibeForge" : recSurface === "browser" ? "Browser" : "Screen";
+              this.setActivity({ kind: "inspect", label: surfaceLabel });
+              const shot =
+                recSurface === "desktop" && step.window?.address
+                  ? await driver
+                      .screenshot({ surface: "desktop", target: step.window.address })
+                      .catch(() => driver.screenshot({ surface: "desktop" }).catch(() => null))
+                  : await driver.screenshot({ surface: recSurface }).catch(() => null);
+              this.setActivity(null);
+              if (shot && !signal.aborted) {
+                const mediaType = shot.mediaType ?? (/\.jpe?g$/i.test(shot.path) ? "image/jpeg" : "image/png");
+                const recImages: SavedPromptImage[] =
+                  textOnlyScreen || !shot.path
+                    ? []
+                    : (() => {
+                        try {
+                          return [{ filename: path.basename(shot.path), path: shot.path, mediaType, base64: plannerKind === "codex" ? "" : fs.readFileSync(shot.path).toString("base64") }];
+                        } catch {
+                          return [];
+                        }
+                      })();
+                checks.push({
+                  id: `rec-${step.id}-${computerRecoveries}`,
+                  kind: "inspect",
+                  label: surfaceLabel,
+                  summary: shot.summary,
+                  details: shot.details.slice(0, 6000),
+                  seen: seenAddresses.fromReading(shot.details),
+                });
+                const pendingNotes = this.pendingSteer.filter((item) => !item.consumed);
+                if (pendingNotes.length) for (const item of pendingNotes) item.consumed = true;
+                const steerLine = pendingNotes.length
+                  ? pendingNotes.map((item) => `(The person also added while you worked: ${JSON.stringify(oneLine(item.text, 400))}.)`).join("\n")
+                  : "";
+                const remainingSteps = steps.slice(i + 1);
+                const freshDetails = scrubSecrets(shot.details.replace(/^Saved screenshot: .*$/gm, "").trim());
+                const recPrompt = [
+                  `[Recovery after failed step]`,
+                  ...(chainSummaries.length
+                    ? [`Already carried out in this turn (do NOT repeat steps that already succeeded):\n${chainSummaries.map((line) => `- ${line}`).join("\n")}`]
+                    : []),
+                  `Failed step: ${step.asked || step.kind}`,
+                  `Error: ${step.error}`,
+                  ...(remainingSteps.length
+                    ? [`Remaining planned steps not yet run:\n${remainingSteps.map((pending) => `- ${describeStepBrief(pending)}`).join("\n")}`]
+                    : []),
+                  `Fresh screen state:\n${freshDetails}`,
+                  ...(steerLine ? [steerLine] : []),
+                  `Use the fresh screen state above (fresh [#N] IDs or exact label:Text targets) to adapt and carry out ALL remaining work for the person's request ("${words}") until it is completely finished. If more UI steps remain after a screen-changing action, append a trailing inspect step (app-ui, browser-ui, or screen) so you keep going in this same turn. Only return steps: [] with a clear explanation in say when the entire request is done or you cannot proceed safely.`,
+                ].join("\n\n");
+                let recTurn = await turn(recPrompt, currentContext, false, recImages, true);
+                if (!signal.aborted && recTurn && recImages.length && rejectedScreenImage(recTurn)) {
+                  textOnlyScreen = true;
+                  recTurn = await turn(recPrompt, currentContext, false, [], true);
+                }
+                if (!signal.aborted && recTurn && !recTurn.timedOut && this.conversation.begun) {
+                  const probeOut = readBrainOutput(recTurn.stdout);
+                  if (!probeOut.plan && (recTurn.code !== 0 || probeOut.error) && sessionGone(`${probeOut.error}\n${recTurn.stderr}\n${recTurn.stdout}`)) {
+                    this.conversation = { ...this.conversation, sessionId: randomUUID(), begun: false, initialRules: undefined, liveKey: undefined };
+                    const retried = await turn([this.recap(words), "", recPrompt].join("\n"), currentContext, false, recImages, true);
+                    if (retried) recTurn = retried;
+                  }
+                }
+                if (recTurn?.code === 0 && !signal.aborted && !recTurn.timedOut) {
+                  let recOut = readBrainOutput(recTurn.stdout);
+                  if (!recOut.plan && !recOut.error) {
+                    repaired = true;
+                    const repairRec = await turn(
+                      [
+                        recPrompt,
+                        "",
+                        `(Your previous recovery reply could not be parsed as valid plan JSON. Respond ONLY with a single JSON object {"say": string, "steps": [...]} for "${oneLine(words, 240)}".)`,
+                      ].join("\n"),
+                      currentContext,
+                      false,
+                      [],
+                      true,
+                    );
+                    if (repairRec?.code === 0 && !signal.aborted && !repairRec.timedOut) {
+                      const repairedOut = readBrainOutput(repairRec.stdout);
+                      if (repairedOut.plan) recOut = repairedOut;
+                    }
+                  }
+                  if (recOut.sessionId) this.conversation.sessionId = recOut.sessionId;
+                  if (recOut.plan && !recOut.error) {
+                    if (!recOut.plan.say.trim() && !recOut.plan.steps.length && !recOut.plan.confirmWaiting && !signal.aborted) {
+                      const emptyRec = await turn(
+                        `(Your recovery reply had empty "say" and no steps. Either return the adapted steps to finish "${oneLine(words, 240)}" using the fresh screen state above, or explain clearly in "say" why you cannot proceed.)`,
+                        currentContext,
+                        false,
+                        [],
+                        true,
+                      );
+                      if (emptyRec?.code === 0 && !signal.aborted && !emptyRec.timedOut) {
+                        const retryOut = readBrainOutput(emptyRec.stdout);
+                        if (retryOut.sessionId) this.conversation.sessionId = retryOut.sessionId;
+                        if (retryOut.plan && !retryOut.error && (retryOut.plan.say.trim() || retryOut.plan.steps.length || retryOut.plan.confirmWaiting)) {
+                          recOut = retryOut;
+                        }
+                      }
+                    }
+                    if (recOut.plan && (recOut.plan.say.trim() || recOut.plan.steps.length || recOut.plan.confirmWaiting)) {
+                      if (batch.slice(0, i).some((s) => s.kind !== "computer")) {
+                        currentContext = await this.context(true);
+                        if (signal.aborted) return "aborted";
+                      }
+                      chainSummaries.push(`Failed ${step.asked || step.kind}: ${step.error} (retrying with fresh screenshot)`);
+                      ({ plan, steps } = interpret(recOut.plan));
+                      unknownKinds = droppedKinds(plan.steps);
+                      seenAddresses.wrote(plan.say, plan.steps, steps);
+                      seenChecks.clear();
+                      lastViewCheck = "";
+                      return "recovered";
+                    }
+                  }
+                  recoveryFailNote = recOut.error
+                    ? `I took a fresh screenshot to recover, but the planner returned an error (${oneLine(lastLines(recOut.error), 120)}).`
+                    : "I took a fresh screenshot to recover, but didn't get a usable next step back from the planner.";
+                } else if (recTurn?.timedOut) {
+                  recoveryFailNote = "I took a fresh screenshot to recover, but the planner timed out.";
+                } else {
+                  recoveryFailNote = "I took a fresh screenshot to recover, but the planner couldn't complete the retry.";
+                }
+              }
+            }
+          }
+          this.setActivity(null);
+          const remaining = steps.slice(i + 1).map((pending) => ({ ...pending, state: "skipped" as const }));
+          const allFailedChain = [...executedChainSteps, step, ...remaining];
+          outcome = "failed";
+          stepKinds = allFailedChain.map((item) => item.kind);
+          const baseFail = isHumanOverride
+            ? HUMAN_OVERRIDE_MESSAGE
+            : summarizePlanOutcome(allFailedChain, { fixFirst: en["orch.fixFirst"] }) || step.error || plan?.say || "";
+          const failText = recoveryFailNote && !isHumanOverride ? `${baseFail} ${recoveryFailNote}`.trim() : baseFail;
+          if (allFailedChain.some((item) => !isReadOnlyStep(item))) this.onCall?.({ kind: "problem" });
+          this.answer({
+            text: failText,
+            ...(checks.length ? { checks } : {}),
+            steps: allFailedChain,
+            plan: "done",
+          });
+          return "failed";
+        }
+        if (signal.aborted) return "aborted";
+      }
+      this.setActivity(null);
+      return "ok";
+    };
+    // Observe-then-act & multi-step computer-use loop (up to MAX_INSPECT_ROUNDS):
+    // - Runs leading actions + trailing observe steps and feeds findings/screenshots back to the planner.
+    // - Runs auto-runnable computer/UI batches directly in-loop (before appending a new UI turn card) so
+    //   stale element IDs or mid-batch UI changes automatically trigger a fresh screenshot and continue until done.
     for (let round = 0; round < MAX_INSPECT_ROUNDS; round += 1) {
       if (signal.aborted || unknownKinds.length || !steps.length) break;
-      if (steps.some((step) => stepIssue(step, currentContext))) break;
-      const { mode } = this.settings();
+      const checkedForRound = withPlannedWorkspaces(currentContext, steps);
+      if (steps.some((step) => stepIssue(step, checkedForRound))) break;
+      const { mode, fullControl } = this.settings();
       const observeStart = steps.findLastIndex((step) => !isObserveStep(step)) + 1;
       const observeSteps = steps.slice(observeStart);
-      if (!observeSteps.length || observeSteps.some(step => step.after)) break;
+      if (observeSteps.some((step) => step.after)) break;
+      if (!observeSteps.length) {
+        if (!steps.some((step) => step.kind === "computer") || !steps.every(isInLoopBatchStep)) break;
+        await this.checkComputerTargets(steps, chainTurn);
+        if (signal.aborted) return;
+        const key = planKey(steps);
+        const carried = this.conversation.turns.findLast((item) => item.plan === "waiting" && item.steps?.length && madeFromReading(item) && planKey(item.steps) === key);
+        const rawLingering = !checks.length && !carried && stillFromReading(steps, words, this.conversation.turns, isReadOnlyStep, untrackedRead);
+        const lingering =
+          rawLingering &&
+          !(
+            fullControl &&
+            !request.toldMessages &&
+            steps.every((step) => isReadOnlyStep(step) || (!isHighRiskStep(step, checkedForRound) && namedInWords(step, words)))
+          );
+        const readSomething = checks.length > 0 || Boolean(carried) || lingering;
+        const canRunDirect =
+          (!question || steps.every(isReadOnlyStep)) &&
+          (mode === "never" || !opensUnseenPage(steps, seenAddresses)) &&
+          shouldAutoRunPlan(steps, checkedForRound, { mode, fromReading: readSomething, said: words });
+        if (!canRunDirect) break;
+        for (const item of this.conversation.turns) if (item.plan === "waiting") item.plan = "replaced";
+        const res = await executeInLoopBatch(steps, round, mode, checkedForRound);
+        if (res === "aborted" || res === "failed") return;
+        if (res === "recovered") continue;
+        let finalText = plan.say;
+        if (!finalText.trim() || /^done[.!]?$/i.test(finalText.trim())) {
+          const lastComputer = [...executedChainSteps].reverse().find((s) => s.kind === "computer" && s.state === "done" && s.result?.includes("Nothing in it changed on screen"));
+          if (lastComputer?.result) finalText = lastComputer.result;
+          else if (!finalText.trim()) finalText = summarizeCompletedSteps(executedChainSteps);
+        }
+        outcome = "planned";
+        stepKinds = executedChainSteps.map((item) => item.kind);
+        this.answer({
+          text: finalText,
+          ...(checks.length ? { checks } : {}),
+          steps: executedChainSteps,
+          plan: "done",
+          ...(plan.hangup ? { hangup: true } : {}),
+        });
+        if (plan.hangup) this.onCall?.({ kind: "hangup" });
+        return;
+      }
       const leading = steps.slice(0, observeStart);
       if (leading.length > 0) await this.checkComputerTargets(leading, chainTurn);
       if (signal.aborted) return;
@@ -2584,8 +2871,9 @@ export class OrchestratorDesk {
       if (
         leading.length > 0 &&
         !(
-          questionSafeLeading && leading.every((step) => !step.after && (step.kind === "computer" || step.kind === "show" || step.kind === "workbench" || step.kind === "command")) &&
-          shouldAutoRunPlan(leading, currentContext, { mode, fromReading: checks.length > 0 || stillFromReading(leading, words, this.conversation.turns, isReadOnlyStep, untrackedRead), said: words })
+          questionSafeLeading &&
+          leading.every(isInLoopBatchStep) &&
+          shouldAutoRunPlan(leading, checkedForRound, { mode, fromReading: checks.length > 0 || stillFromReading(leading, words, this.conversation.turns, isReadOnlyStep, untrackedRead), said: words })
         )
       ) {
         break;
@@ -2601,121 +2889,9 @@ export class OrchestratorDesk {
       }
       lastViewCheck = viewCheck;
       if (leading.length > 0) {
-        chainTurn.steps = steps;
-        let recovered = false;
-        let prevChanged: boolean | null = null;
-        let prevFailed = false;
-        for (let i = 0; i < leading.length; i += 1) {
-          const step = leading[i];
-          const cond = stepCondition(step.options);
-          if (cond === "unchanged" && prevChanged !== false) {
-            step.state = "done";
-            step.result = "Skipped (previous step already worked).";
-            executedChainSteps.push(step);
-            chainSummaries.push(`${step.asked || step.kind}: ${step.result}`);
-            continue;
-          }
-          if (cond === "failed" && !prevFailed) {
-            step.state = "done";
-            step.result = "Skipped (previous step succeeded).";
-            executedChainSteps.push(step);
-            chainSummaries.push(`${step.asked || step.kind}: ${step.result}`);
-            continue;
-          }
-          step.state = "running";
-          this.setActivity({ kind: step.kind, label: this.stepActivityLabel(step, currentContext) });
-          try {
-            await this.carryOut(chainTurn, step, epoch, mode !== "never", signal, currentContext);
-            step.state = "done";
-            prevFailed = false;
-            prevChanged = step.result?.includes("Something in it changed on screen")
-              ? true
-              : step.result?.includes("Nothing in it changed on screen")
-                ? false
-                : null;
-            executedChainSteps.push(step);
-            chainSummaries.push(`${step.asked || step.kind}${step.result ? `: ${step.result}` : ""}`);
-          } catch (error) {
-            if (signal.aborted) return;
-            step.state = "failed";
-            step.error = error instanceof Error ? error.message : String(error);
-            const isHumanOverride = error instanceof HumanOverrideError || step.error === HUMAN_OVERRIDE_MESSAGE;
-            if (isHumanOverride) {
-              step.error = HUMAN_OVERRIDE_MESSAGE;
-            } else if (!isHardStopError(error) && stepCondition(leading[i + 1]?.options) === "failed") {
-              executedChainSteps.push(step);
-              chainSummaries.push(`Failed ${step.asked || step.kind}: ${step.error}`);
-              prevFailed = true;
-              prevChanged = null;
-              continue;
-            } else if (
-              !recoveryUsed &&
-              round < MAX_INSPECT_ROUNDS - 1 &&
-              step.kind === "computer" &&
-              !/not allowed|off-limits|Computer use is off|Paused while VibeForge is locked|missing binary|Install with:/i.test(step.error)
-            ) {
-              const recSurface = parseComputerSurface(step.options, step.target, step.action || step.prompt);
-              const driver = this.computerFor(chainTurn);
-              if (driver && !computerUseBlocked(this.core.store.readSettings().computerUse, recSurface, "see")) {
-                recoveryUsed = true;
-                this.setActivity(null);
-                const shot = await driver.screenshot({ surface: recSurface }).catch(() => null);
-                if (shot && !signal.aborted) {
-                  const mediaType = shot.mediaType ?? (/\.jpe?g$/i.test(shot.path) ? "image/jpeg" : "image/png");
-                  const recImages: SavedPromptImage[] = textOnlyScreen || !shot.path
-                    ? []
-                    : (() => {
-                        try {
-                          return [{ filename: path.basename(shot.path), path: shot.path, mediaType, base64: plannerKind === "codex" ? "" : fs.readFileSync(shot.path).toString("base64") }];
-                        } catch {
-                          return [];
-                        }
-                      })();
-                  const recPrompt = [
-                    `[Recovery after failed step]`,
-                    `Failed step: ${step.asked || step.kind}`,
-                    `Error: ${step.error}`,
-                    `Fresh screen state:\n${shot.details.replace(/^Saved screenshot: .*$/gm, "").trim()}`,
-                    `Adjust your target or action and retry once for the person's request ("${words}"), or explain in say with steps: [] if you cannot proceed safely.`,
-                  ].join("\n\n");
-                  let recTurn = await turn(recPrompt, currentContext, false, recImages, true);
-                  if (!signal.aborted && recTurn && recImages.length && rejectedScreenImage(recTurn)) {
-                    textOnlyScreen = true;
-                    recTurn = await turn(recPrompt, currentContext, false, [], true);
-                  }
-                  if (recTurn?.code === 0 && !signal.aborted && !recTurn.timedOut) {
-                    const recOut = readBrainOutput(recTurn.stdout);
-                    if (recOut.sessionId) this.conversation.sessionId = recOut.sessionId;
-                    if (recOut.plan && !recOut.error) {
-                      executedChainSteps.push(step);
-                      chainSummaries.push(`Failed ${step.asked || step.kind}: ${step.error}`);
-                      ({ plan, steps } = interpret(recOut.plan));
-                      unknownKinds = droppedKinds(plan.steps);
-                      seenAddresses.wrote(plan.say, plan.steps, steps);
-                      recovered = true;
-                      break;
-                    }
-                  }
-                }
-              }
-            }
-            this.setActivity(null);
-            const remaining = steps.slice(i + 1).map((pending) => ({ ...pending, state: "skipped" as const }));
-            const allFailedChain = [...executedChainSteps, step, ...remaining];
-            outcome = "failed";
-            stepKinds = allFailedChain.map((item) => item.kind);
-            this.answer({
-              text: step.error || plan.say,
-              ...(checks.length ? { checks } : {}),
-              steps: allFailedChain,
-              plan: "done",
-            });
-            return;
-          }
-          if (signal.aborted) return;
-        }
-        this.setActivity(null);
-        if (recovered) continue;
+        const res = await executeInLoopBatch(leading, round, mode, checkedForRound);
+        if (res === "aborted" || res === "failed") return;
+        if (res === "recovered") continue;
       }
       // If a leading action just ran (e.g. focus-window), allow re-capturing observe steps so screenshots stay fresh.
       if (leading.length) seenChecks.clear();
@@ -2739,17 +2915,8 @@ export class OrchestratorDesk {
       const alreadyConfirmedChange = Boolean(lastLeadingComputer?.result?.includes("Something in it changed on screen"));
       if (screenInspect && lastLeadingComputer && !alreadyConfirmedChange) {
         const surface = screenInspect.action === "app-ui" ? "app" : screenInspect.action === "browser-ui" ? "browser" : "desktop";
-        const pace = this.core.store.readSettings().computerUse.pace ?? "balanced";
-        const scale = pace === "fastest" ? 0.5 : pace === "careful" ? 1.75 : 1;
-        const settleMs = Math.round(this.computerSettleMs[surface] * scale);
-        if (settleMs > 0) {
-          await new Promise<void>((resolve) => {
-            const t = setTimeout(resolve, settleMs);
-            t.unref();
-            signal.addEventListener("abort", () => { clearTimeout(t); resolve(); }, { once: true });
-          });
-          if (signal.aborted) return;
-        }
+        await settleSurface(surface);
+        if (signal.aborted) return;
       }
       this.setActivity({ kind: freshSteps[0].kind, label: this.stepActivityLabel(freshSteps[0], currentContext) });
       const results = await Promise.all(freshSteps.map(async step => {
@@ -2809,8 +2976,8 @@ export class OrchestratorDesk {
         : ' Leave `say: ""` only on further intermediate inspect steps; always give a clear answer in `say` for questions, findings, errors, blockers, or final steps: []. Use future tense ("I\'ll ...") only if a step will wait for Go.';
       const guidance =
         round < MAX_INSPECT_ROUNDS - 1
-          ? `Now answer the person's request ("${words}") using these exact findings. Return concrete steps to carry it out, emit further inspect/lookup/web steps ONLY if a critical detail is still missing, or answer clearly in say with steps: [] if nothing should be started.${terseNote}`
-          : `Now answer the person's request ("${words}") using these exact findings. Return the concrete steps to carry it out now, or answer clearly in say with steps: [] if nothing should be started.${terseNote}`;
+          ? `Now continue carrying out the person's request ("${words}") using these exact findings until the entire task is done. Return the concrete steps to perform next; if more UI steps remain after a screen-changing action (opening a view/tab/menu/dialog or clicking a control), append a trailing inspect step (app-ui, browser-ui, or screen) so you keep going in this same turn. Emit pure inspect/lookup/web steps only if a critical detail is still missing, or return steps: [] with a clear answer in say once the full request is complete or cannot proceed.${terseNote}`
+          : `Now finish the person's request ("${words}") using these exact findings. Return the final concrete steps to carry it out now, or answer clearly in say with steps: [] if everything is done or nothing should be started.${terseNote}`;
       const inspectImages: SavedPromptImage[] = textOnlyScreen ? [] : results.flatMap((res) => {
         const imgPath = "imagePath" in res && typeof res.imagePath === "string" ? res.imagePath : "";
         if (!imgPath || (plannerKind === "codex" && !fs.existsSync(imgPath))) return [];

@@ -1,17 +1,20 @@
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { AppUiDriver, type WebContentsLike } from "../../electron/computer-use.js";
 import { spokenAnswer } from "../../src/core/call.js";
+import { HUMAN_OVERRIDE_MESSAGE, HumanOverrideError } from "../../src/core/computer-use.js";
 import { orchestratorRules, resolvePlan, type PlanContext, type RawPlan } from "../../src/core/orchestrator.js";
 import { describeStepBrief, summarizeCompletedSteps, summarizeInterruptedChecks, summarizePlanOutcome } from "../../src/core/service/orchestrator-utils.js";
 import { classifyCommandRisk, humanizeCommandLabel } from "../../src/shared/command-risk.js";
+import { OFF_LIMITS_MESSAGE } from "../../src/shared/computer-use.js";
 import { appendVibyMemory, formatVibyMemoryAppendLines } from "../../src/shared/memory.js";
 import { stepIssue, type OrchestratorStep, type OrchestratorTurn } from "../../src/shared/orchestrator.js";
 import { describeScheduleIssue, parseWatchUntil } from "../../src/shared/reminders.js";
 import { issueKey } from "../../src/ui/views/orchestrator/shared.js";
 import { fakeClis } from "./fixtures/fake-clis.js";
 import { open } from "./fixtures/message-clis.js";
-import { setup, until } from "./fixtures/service-harness.js";
+import { setup, tempDir, until } from "./fixtures/service-harness.js";
 
 function setupViby(opts: { engine?: string; mode?: "go" | "plan" | "never"; terse?: boolean; addEngines?: Array<{ id: string; label: string; bin: string; args?: string[] }> } = {}) {
   const ctx = setup();
@@ -572,5 +575,298 @@ describe("Command risk hardening for harmless stderr redirects and all-read || f
       risk: "high",
       blocked: "protected-path",
     });
+  });
+});
+
+describe("Multi-step computer-use execution and automatic stale-element recovery", () => {
+  function setupComputerViby(opts: { mode?: "go" | "plan" | "never"; see?: boolean } = {}) {
+    const ctx = setupViby({ mode: opts.mode ?? "go", terse: true });
+    ctx.svc.orchestrator.computerSettleMs = { app: 0, browser: 0, desktop: 0 };
+    const grants = { see: opts.see ?? true, pointer: true, keys: true };
+    ctx.svc.saveSettings({
+      computerUse: { on: true, app: grants, browser: grants, desktop: grants },
+    });
+    return ctx;
+  }
+
+  it("auto-recovers from stale 'No captured element matched id:52' on a final computer step (no trailing inspect) and finishes in one turn", async () => {
+    const ctx = setupComputerViby({ mode: "go" });
+    const shots: string[] = [];
+    const clicks: string[] = [];
+    ctx.host.computer = {
+      capabilities: async () => ({ platform: "linux", sessionType: "wayland", compositor: "hyprland", canScreenshot: true, canListWindows: true, canPointer: true, canKeyboard: true, canAppUi: true }),
+      listWindows: async () => [],
+      screenshot: async (opts) => {
+        shots.push(opts?.surface ?? "desktop");
+        return {
+          path: "",
+          surface: opts?.surface ?? "app",
+          summary: "Captured app (1200x800)",
+          details: 'Surface: app\nVisible interactive elements:\n- [#18] [button] "Confirm" at (320, 240) [90x32]',
+        };
+      },
+      act: async (req) => {
+        clicks.push(req.target);
+        if (req.target === "id:52") {
+          throw new Error("No captured element matched id:52. Take a fresh screenshot first.");
+        }
+        return `Clicked ${req.target}.`;
+      },
+    };
+
+    const prompts: string[] = [];
+    let call = 0;
+    ctx.svc.orchestrator.runner = async (argv) => {
+      prompts.push(argv.at(-1) ?? "");
+      call += 1;
+      const plan: RawPlan =
+        call === 1
+          ? { say: "", steps: [{ kind: "computer", action: "click", target: "id:52", options: "surface=app" }] }
+          : { say: "Clicked Confirm.", steps: [{ kind: "computer", action: "click", target: "id:18", options: "surface=app" }] };
+      return { code: 0, stdout: JSON.stringify({ session_id: "s-stale", structured_output: plan }), stderr: "", timedOut: false };
+    };
+
+    await ctx.svc.orchestratorAsk("click Confirm");
+    const last = ctx.svc.orchestratorView().turns.at(-1)!;
+    expect(last.plan).toBe("done");
+    expect(last.text).toBe("Clicked Confirm.");
+    expect(shots).toEqual(["app"]);
+    expect(clicks).toEqual(["id:52", "id:18"]);
+    expect(prompts[1]).toContain("[Recovery after failed step]");
+    expect(prompts[1]).toContain("No captured element matched id:52. Take a fresh screenshot first.");
+    expect(prompts[1]).toContain('[#18] [button] "Confirm"');
+    // Recovered transient error should not leave a red failed chip behind.
+    expect(last.steps?.map((s) => ({ target: s.target, state: s.state }))).toEqual([{ target: "id:18", state: "done" }]);
+    expect(last.checks?.some((c) => c.summary === "Captured app (1200x800)")).toBe(true);
+    await ctx.svc.close();
+  });
+
+  it("carries out multi-step computer batches across multiple DOM changes and multiple recoveries without redoing completed steps", async () => {
+    const ctx = setupComputerViby({ mode: "go" });
+    let shotNum = 0;
+    const clicks: string[] = [];
+    ctx.host.computer = {
+      capabilities: async () => ({ platform: "linux", sessionType: "wayland", compositor: "hyprland", canScreenshot: true, canListWindows: true, canPointer: true, canKeyboard: true, canAppUi: true }),
+      listWindows: async () => [],
+      screenshot: async (opts) => {
+        shotNum += 1;
+        return {
+          path: "",
+          surface: opts?.surface ?? "app",
+          summary: `Captured app #${shotNum}`,
+          details:
+            shotNum === 1
+              ? 'Surface: app\n- [#21] [button] "Next" at (300, 200) [80x30]'
+              : 'Surface: app\n- [#35] [button] "Finish" at (300, 260) [80x30]',
+        };
+      },
+      act: async (req) => {
+        clicks.push(req.target);
+        if (req.target === "id:52") throw new Error("No captured element matched id:52. Take a fresh screenshot first.");
+        if (req.target === "id:60") throw new Error("No captured element matched id:60. Take a fresh screenshot first.");
+        return `Clicked ${req.target}.`;
+      },
+    };
+
+    const prompts: string[] = [];
+    const answers: RawPlan[] = [
+      // Round 1: emits 3-step batch; step 1 succeeds, step 2 hits stale id:52.
+      {
+        say: "",
+        steps: [
+          { kind: "computer", action: "click", target: "id:10", options: "surface=app" },
+          { kind: "computer", action: "click", target: "id:52", options: "surface=app" },
+          { kind: "computer", action: "click", target: "id:60", options: "surface=app" },
+        ],
+      },
+      // Recovery 1: adapts step 2 -> id:21, tries id:60 which also went stale after step 2.
+      {
+        say: "",
+        steps: [
+          { kind: "computer", action: "click", target: "id:21", options: "surface=app" },
+          { kind: "computer", action: "click", target: "id:60", options: "surface=app" },
+        ],
+      },
+      // Recovery 2 (proves >1 recovery works in the same turn!): finishes with id:35.
+      {
+        say: "Completed all three steps.",
+        steps: [{ kind: "computer", action: "click", target: "id:35", options: "surface=app" }],
+      },
+    ];
+    ctx.svc.orchestrator.runner = async (argv) => {
+      prompts.push(argv.at(-1) ?? "");
+      return { code: 0, stdout: JSON.stringify({ session_id: "s-multi", structured_output: answers.shift() ?? { say: "Done.", steps: [] } }), stderr: "", timedOut: false };
+    };
+
+    await ctx.svc.orchestratorAsk("open the menu, press Next, and press Finish");
+    const last = ctx.svc.orchestratorView().turns.at(-1)!;
+    expect(last.plan).toBe("done");
+    expect(last.text).toBe("Completed all three steps.");
+    // Step 1 (id:10) ran once and was NOT repeated; both stale steps recovered automatically.
+    expect(clicks).toEqual(["id:10", "id:52", "id:21", "id:60", "id:35"]);
+    expect(shotNum).toBe(2);
+    expect(prompts[1]).toContain("Already carried out in this turn");
+    expect(prompts[1]).toContain("Click [#10]");
+    expect(prompts[1]).toContain("Remaining planned steps not yet run");
+    expect(prompts[1]).toContain("Click [#60]");
+    expect(prompts[2]).toContain("Click [#21]");
+    expect(last.steps?.map((s) => ({ target: s.target, state: s.state }))).toEqual([
+      { target: "id:10", state: "done" },
+      { target: "id:21", state: "done" },
+      { target: "id:35", state: "done" },
+    ]);
+    await ctx.svc.close();
+  });
+
+  it("never auto-recovers on hard-stop errors (denied grants, off-limits, HumanOverrideError) and keeps fromReading D1 gating after recovery", async () => {
+    const ctx = setupComputerViby({ mode: "go" });
+    let shots = 0;
+    let nextErr: Error | null = null;
+    ctx.host.computer = {
+      capabilities: async () => ({ platform: "linux", sessionType: "wayland", compositor: "hyprland", canScreenshot: true, canListWindows: true, canPointer: true, canKeyboard: true, canAppUi: true }),
+      listWindows: async () => [],
+      screenshot: async (opts) => {
+        shots += 1;
+        return { path: "", surface: opts?.surface ?? "browser", summary: "Captured browser", details: 'Surface: browser\n- [#1] [input] "Box" at (100, 100) [80x24]' };
+      },
+      act: async () => {
+        if (nextErr) throw nextErr;
+        return "Done.";
+      },
+    };
+
+    for (const hardErr of [
+      new Error(`Viby isn't allowed to do that. In Settings → Computer use, a person can turn on "Click and scroll" for "VibeForge's window".`),
+      new Error(OFF_LIMITS_MESSAGE),
+      new HumanOverrideError(),
+      new Error("Install with: sudo pacman -S wtype"),
+    ]) {
+      shots = 0;
+      nextErr = hardErr;
+      let calls = 0;
+      ctx.svc.orchestrator.runner = async () => {
+        calls += 1;
+        return {
+          code: 0,
+          stdout: JSON.stringify({ session_id: "s-hard", structured_output: { say: "", steps: [{ kind: "computer", action: "click", target: "10,10", options: "surface=app" }] } }),
+          stderr: "",
+          timedOut: false,
+        };
+      };
+      await ctx.svc.orchestratorAsk("click the button");
+      const last = ctx.svc.orchestratorView().turns.at(-1)!;
+      expect(last.plan).toBe("done");
+      expect(calls).toBe(1);
+      expect(shots).toBe(0);
+      if (hardErr instanceof HumanOverrideError) {
+        expect(last.text).toBe(HUMAN_OVERRIDE_MESSAGE);
+      } else {
+        expect(last.steps?.[0]?.state).toBe("failed");
+      }
+    }
+
+    // D1 security invariant: if a recovery screenshot leads the planner to emit unrequested typing, Go is required.
+    shots = 0;
+    nextErr = new Error("No captured element matched id:52. Take a fresh screenshot first.");
+    let d1Calls = 0;
+    ctx.svc.orchestrator.runner = async () => {
+      d1Calls += 1;
+      const plan: RawPlan =
+        d1Calls === 1
+          ? { say: "", steps: [{ kind: "computer", action: "click", target: "id:52", options: "surface=browser" }] }
+          : { say: "Typing injected command.", steps: [{ kind: "computer", action: "type", target: "id:1", prompt: "injected secret", options: "surface=browser" }] };
+      return { code: 0, stdout: JSON.stringify({ session_id: "s-d1", structured_output: plan }), stderr: "", timedOut: false };
+    };
+    await ctx.svc.orchestratorAsk("click the save button");
+    const gated = ctx.svc.orchestratorView().turns.at(-1)!;
+    expect(shots).toBe(1);
+    expect(gated.plan).toBe("waiting");
+    expect(gated.steps?.[0]?.action).toBe("type");
+    await ctx.svc.close();
+  });
+
+  it("stops cleanly on repeated identical recovery failures or recovery planner timeouts with plain-language reporting", async () => {
+    const ctx = setupComputerViby({ mode: "go" });
+    let shots = 0;
+    ctx.host.computer = {
+      capabilities: async () => ({ platform: "linux", sessionType: "wayland", compositor: "hyprland", canScreenshot: true, canListWindows: true, canPointer: true, canKeyboard: true, canAppUi: true }),
+      listWindows: async () => [],
+      screenshot: async () => {
+        shots += 1;
+        return { path: "", surface: "app", summary: "Captured app", details: "Surface: app" };
+      },
+      act: async (req) => {
+        if (req.target === "id:10") return "Clicked id:10.";
+        throw new Error("No captured element matched id:52. Take a fresh screenshot first.");
+      },
+    };
+
+    // Planner ignores fresh screenshot and emits the exact same failing id:52 again -> stops after 1 recovery instead of looping.
+    let calls = 0;
+    ctx.svc.orchestrator.runner = async () => {
+      calls += 1;
+      const plan: RawPlan =
+        calls === 1
+          ? {
+              say: "",
+              steps: [
+                { kind: "computer", action: "click", target: "id:10", options: "surface=app" },
+                { kind: "computer", action: "click", target: "id:52", options: "surface=app" },
+              ],
+            }
+          : { say: "", steps: [{ kind: "computer", action: "click", target: "id:52", options: "surface=app" }] };
+      return { code: 0, stdout: JSON.stringify({ session_id: "s-dup", structured_output: plan }), stderr: "", timedOut: false };
+    };
+
+    await ctx.svc.orchestratorAsk("click first then second");
+    const dupTurn = ctx.svc.orchestratorView().turns.at(-1)!;
+    expect(dupTurn.plan).toBe("done");
+    expect(shots).toBe(1);
+    expect(calls).toBe(2);
+    expect(dupTurn.text).toContain("Done:");
+    expect(dupTurn.text).toContain("Failed:");
+    expect(dupTurn.text).toContain("No captured element matched id:52");
+
+    // Recovery planner times out -> explains both the failure and that recovery timed out.
+    shots = 0;
+    calls = 0;
+    ctx.svc.orchestrator.runner = async () => {
+      calls += 1;
+      if (calls === 1) {
+        return {
+          code: 0,
+          stdout: JSON.stringify({ session_id: "s-rec-to", structured_output: { say: "", steps: [{ kind: "computer", action: "click", target: "id:52", options: "surface=app" }] } }),
+          stderr: "",
+          timedOut: false,
+        };
+      }
+      return { code: 1, stdout: "", stderr: "", timedOut: true };
+    };
+    await ctx.svc.orchestratorAsk("click button");
+    const toTurn = ctx.svc.orchestratorView().turns.at(-1)!;
+    expect(toTurn.plan).toBe("done");
+    expect(shots).toBe(1);
+    expect(toTurn.text).toContain("took a fresh screenshot to recover");
+    expect(toTurn.text).toContain("timed out");
+    await ctx.svc.close();
+  });
+
+  it("aborts AppUiDriver wait steps promptly when checkInput signals cancellation", async () => {
+    const wc: WebContentsLike = {
+      isDestroyed: () => false,
+      capturePage: async () => ({ isEmpty: () => false, toPNG: () => Buffer.alloc(8), getSize: () => ({ width: 400, height: 300 }) }),
+      executeJavaScript: async () => ({ vw: 400, vh: 300, items: [] }) as never,
+      sendInputEvent: () => {},
+    };
+    const driver = new AppUiDriver({ dataRoot: tempDir(), getAppWebContents: () => wc, getBrowserWebContents: () => null });
+    let ticks = 0;
+    const started = Date.now();
+    await expect(
+      driver.act({ surface: "app", action: "wait", target: "", prompt: "5s" }, () => {
+        ticks += 1;
+        if (ticks >= 2) throw new Error("That plan is gone.");
+      }),
+    ).rejects.toThrow("That plan is gone.");
+    expect(Date.now() - started).toBeLessThan(1000);
   });
 });

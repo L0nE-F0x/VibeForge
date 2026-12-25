@@ -2903,6 +2903,8 @@ export const pt: Catalog = {
   "core.watchNone": "Escolha as CLIs de que devo cuidar.",
   "core.watchMost": "São CLIs demais para um só plantão.",
   "core.watchEngine": "O Viby não pode ficar de plantão com essa CLI. Em Ajustes → Viby, escolha o Claude Code, um modelo local ou o Codex sem um AGENTS.md seu.",
+  "core.watchEngineDetail": "O Viby não pode ficar de plantão com essa CLI. {detail}",
+  "core.watchTimeUnreadable": 'Não foi possível ler esse horário de plantão. Tente p. ex. "until 8pm", "in 4 hours" ou "20:00".',
   "core.watchEngineGone": "A CLI com que eu penso neste plantão não pode ser usada agora. Veja em Ajustes → Viby.",
   "core.watchTimeout": "A CLI do Viby demorou demais para responder.",
   "core.watchSignIn": "A CLI do Viby não está conectada.",

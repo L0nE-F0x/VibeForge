@@ -2903,6 +2903,8 @@ export const de: Catalog = {
   "core.watchNone": "Wähle die CLIs, auf die ich aufpassen soll.",
   "core.watchMost": "Das sind zu viele CLIs für eine Wache.",
   "core.watchEngine": "Mit dieser CLI kann Viby nicht Wache halten. Wähle unter Einstellungen → Viby Claude Code, ein lokales Modell oder Codex ohne eigene AGENTS.md.",
+  "core.watchEngineDetail": "Mit dieser CLI kann Viby nicht Wache halten. {detail}",
+  "core.watchTimeUnreadable": 'Diese Zeit konnte nicht gelesen werden. Versuche z. B. „until 8pm“, „in 4 hours“ oder „20:00“.',
   "core.watchEngineGone": "Die CLI, mit der ich auf dieser Wache denke, ist gerade nicht nutzbar. Sieh unter Einstellungen → Viby nach.",
   "core.watchTimeout": "Vibys CLI hat zu lange für eine Antwort gebraucht.",
   "core.watchSignIn": "Vibys CLI ist nicht angemeldet.",

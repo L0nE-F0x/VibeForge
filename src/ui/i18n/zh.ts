@@ -2904,6 +2904,8 @@ export const zh: Catalog = {
   "core.watchNone": "请选择要照看的 CLI。",
   "core.watchMost": "一次值守照看不了这么多 CLI。",
   "core.watchEngine": "Viby 无法用该 CLI 值守。请在 设置 → Viby 中选择 Claude Code、本地模型，或没有自定义 AGENTS.md 的 Codex。",
+  "core.watchEngineDetail": "Viby 无法用该 CLI 值守。{detail}",
+  "core.watchTimeUnreadable": "无法识别该值守时间。请尝试如 \"until 8pm\"、\"in 4 hours\" 或 \"20:00\"。",
   "core.watchEngineGone": "这次值守所用的 CLI 现在无法使用。请查看 设置 → Viby。",
   "core.watchTimeout": "Viby 的 CLI 太久没有回答。",
   "core.watchSignIn": "Viby 的 CLI 未登录。",

@@ -2904,6 +2904,8 @@ export const fr: Catalog = {
   "core.watchNone": "Choisissez les CLI sur lesquelles veiller.",
   "core.watchMost": "Cela fait trop de CLI pour une seule garde.",
   "core.watchEngine": "Viby ne peut pas monter la garde avec cette CLI. Dans Réglages → Viby, choisissez Claude Code, un modèle local, ou Codex sans fichier AGENTS.md personnel.",
+  "core.watchEngineDetail": "Viby ne peut pas monter la garde avec cette CLI. {detail}",
+  "core.watchTimeUnreadable": 'Impossible de lire cette heure de garde. Essayez par ex. « until 8pm », « in 4 hours » ou « 20:00 ».',
   "core.watchEngineGone": "La CLI avec laquelle je réfléchis pendant cette garde est inutilisable en ce moment. Regardez dans Réglages → Viby.",
   "core.watchTimeout": "La CLI de Viby a mis trop de temps à répondre.",
   "core.watchSignIn": "La CLI de Viby n’est pas connectée.",
