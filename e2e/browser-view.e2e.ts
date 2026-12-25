@@ -11,7 +11,9 @@ const servers: http.Server[] = [];
 afterEach(async () => {
   while (servers.length) {
     const s = servers.pop()!;
-    await new Promise<void>((resolve) => s.close(() => resolve()));
+    const closed = new Promise<void>((resolve) => s.close(() => resolve()));
+    s.closeAllConnections();
+    await closed;
   }
 });
 

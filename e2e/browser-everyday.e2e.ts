@@ -11,7 +11,12 @@ import { launchApp, type App } from "./driver/app.js";
 
 const servers: http.Server[] = [];
 afterEach(async () => {
-  while (servers.length) await new Promise<void>((resolve) => servers.pop()?.close(() => resolve()));
+  for (const server of servers.splice(0)) {
+    const closed = new Promise<void>((resolve) => server.close(() => resolve()));
+    // A browser keeps connections open for later, and close() alone waits for them.
+    server.closeAllConnections();
+    await closed;
+  }
 });
 
 const ICON = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><path fill="#e33" d="M0 0h8v8H0z"/></svg>';

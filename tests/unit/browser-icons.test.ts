@@ -33,6 +33,13 @@ describe("a page's icons", () => {
 
   it("are known by their bytes, whatever the server calls them", async () => {
     expect([pictureType(PNG), pictureType(Buffer.from(SVG)), pictureType(Buffer.from("<html><svg/></html>")), pictureType(ico(16))]).toEqual(["image/png", "image/svg+xml", null, "image/x-icon"]);
+    const dressed = `\uFEFF <?xml version="1.0"?>\n<!-- a > b --><!DOCTYPE svg PUBLIC "x">\n<!--2-->${SVG}`;
+    expect(pictureType(Buffer.from(dressed))).toBe("image/svg+xml");
+    // One written to keep a pattern busy is turned down at once.
+    const began = performance.now();
+    expect(pictureType(Buffer.from(`<!--${"--><!--".repeat(500)}`))).toBeNull();
+    expect(pictureType(Buffer.from(`<!--${"--><!--".repeat(500)}--><p>`))).toBeNull();
+    expect(performance.now() - began).toBeLessThan(500);
     const from = (body: string | Buffer, type?: string) => readFavicon({ fetch: async () => new Response(body as BodyInit, type ? { headers: { "Content-Type": type } } : {}) } as never, "https://a.example/i");
     expect(await from(PNG, "application/octet-stream")).toMatch(/^data:image\/png;base64,/);
     expect(await from(SVG)).toMatch(/^data:image\/svg\+xml;base64,/);

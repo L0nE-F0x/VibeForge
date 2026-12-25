@@ -25,8 +25,19 @@ export function pictureType(bytes: Buffer): string | null {
   if (head.startsWith("RIFF") && head.endsWith("WEBP")) return "image/webp";
   if (/^ftypavi[fs]$/.test(head.slice(4))) return "image/avif";
   if (head.startsWith("BM")) return "image/bmp";
-  const text = bytes.subarray(0, 4096).toString("utf8").replace(/^\uFEFF/, "").trimStart();
-  return /^(?:<\?xml[^>]*>\s*)?(?:<!--[\s\S]*?-->\s*|<!DOCTYPE svg[^>]*>\s*)*<svg[\s>]/i.test(text) ? "image/svg+xml" : null;
+  return isSvg(bytes.subarray(0, 4096).toString("utf8").replace(/^\uFEFF/, "")) ? "image/svg+xml" : null;
+}
+
+/** Whether a text's first element is <svg>, past what may stand before it. Step by step, as a site could write one that keeps a single pattern busy. */
+function isSvg(text: string): boolean {
+  let rest = text.trimStart();
+  for (;;) {
+    const end = rest.startsWith("<!--") ? "-->" : /^<(?:\?xml|!doctype svg)/i.test(rest) ? ">" : "";
+    if (!end) return /^<svg[\s>]/i.test(rest);
+    const at = rest.indexOf(end, end === "-->" ? 4 : 0);
+    if (at < 0) return false;
+    rest = rest.slice(at + end.length).trimStart();
+  }
 }
 
 /** An .ico holds the same icon in several sizes: only the one a tab needs, or all of it when it can't be told. */
