@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clipBox, covers, overlaps, placeTip, toastRight, type Box } from "../../src/ui/floating.js";
+import { barSpot, besideSpot, carve, clipBox, covers, overlaps, placeTip, toastRight, type Box } from "../../src/ui/floating.js";
 
 // The default window with the browser dock open in a 420px side panel, above the launch bar.
 const view = { width: 1480, height: 920 };
@@ -98,5 +98,33 @@ describe("toast stack", () => {
 
   it("keeps the corner when the dock leaves no room beside it", () => {
     expect(toastRight(stack, view, { ...dock, left: 300 })).toBe(16);
+  });
+});
+
+describe("a live page with something over it", () => {
+  const page = { left: 200, top: 100, right: 1400, bottom: 900 };
+
+  it("keeps the biggest part that is left, and gives up only when little is", () => {
+    const bar = { left: 600, top: 850, right: 900, bottom: 880 };
+    const left = carve(page, [bar]);
+    expect(left).toMatchObject({ left: 200, top: 100, right: 1400 });
+    expect(left?.bottom).toBeLessThanOrEqual(bar.top);
+    expect(carve(page, [{ left: 0, top: 0, right: 100, bottom: 50 }])).toBe(page);
+    expect(carve(page, [{ left: 260, top: 150, right: 1350, bottom: 860 }])).toBeNull();
+  });
+
+  it("has the listening bar beside it, or over its toolbar where there is no room", () => {
+    const size = { width: 400, height: 44 };
+    const view = { width: 1500, height: 920 };
+    expect(barSpot(size, view, null)).toBeNull();
+    expect(barSpot(size, view, { left: 900, top: 100, right: 1500, bottom: 920 })).toMatchObject({ top: 920 - 18 - 44 });
+    const over = barSpot(size, view, { left: 60, top: 80, right: 1500, bottom: 920 });
+    expect(over && over.top + size.height).toBeLessThan(80);
+  });
+
+  it("has Viby's panel down its side, not across it", () => {
+    const spot = besideSpot({ width: 1500, height: 920 }, { left: 60, top: 80, right: 1500, bottom: 920 });
+    expect(spot && spot.left).toBeGreaterThan(60 + 1440 / 2);
+    expect(besideSpot({ width: 800, height: 600 }, { left: 60, top: 80, right: 800, bottom: 600 })).toBeNull();
   });
 });

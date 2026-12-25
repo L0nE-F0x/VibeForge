@@ -96,7 +96,7 @@ function ProactiveCardBody({ state }: { state: ProactiveCallState }) {
       window.removeEventListener("resize", measure);
     };
   }, []);
-  useLayer(box);
+  useLayer(box, true);
 
   const first = state.events[0];
   const openTarget = first?.workspaceId

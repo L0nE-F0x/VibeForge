@@ -8,8 +8,11 @@ import type {
   BrowserDownloadItem,
   BrowserFindState,
   BrowserHistoryEntry,
+  BrowserPrefs,
   BrowserSearchEngine,
   BrowserState,
+  BrowserSuggestion,
+  BrowserSuggestions,
   BrowserTab,
 } from "./browser.js";
 export type {
@@ -18,8 +21,11 @@ export type {
   BrowserDownloadItem,
   BrowserFindState,
   BrowserHistoryEntry,
+  BrowserPrefs,
   BrowserSearchEngine,
   BrowserState,
+  BrowserSuggestion,
+  BrowserSuggestions,
   BrowserTab,
 };
 import type { MemoryProposal } from "./memory.js";
@@ -1096,6 +1102,20 @@ export interface DeskMethods {
   "browser.find": (query: string, opts?: { forward?: boolean; findNext?: boolean }) => BrowserState;
   "browser.findStop": () => BrowserState;
   "browser.openExternal": (tabId?: string) => void;
+  /** Move a tab to a place in the strip; pinned tabs stay first. */
+  "browser.moveTab": (tabId: string, index: number) => BrowserState;
+  /** Give the keys to the page itself. */
+  "browser.focusPage": () => void;
+  "browser.suggest": (typed: string) => BrowserSuggestions;
+  /** The keys go from the page to the window around it. */
+  "browser.focusWindow": () => void;
+  /** Types dictated words into the field of the page (Browser or Code's side browser) they were meant for. */
+  "browser.dictate": (text: string) => boolean;
+  /** Each known site's icon as a data URL, by its origin. */
+  "browser.icons": () => Record<string, string>;
+  "browser.savePrefs": (patch: Partial<BrowserPrefs>) => BrowserState;
+  /** Answer a server that asked for a name and password; they go to that server only and aren't kept. */
+  "browser.signIn": (tabId: string, username: string, password: string) => BrowserState;
   "browser.bookmarks.list": () => BrowserBookmark[];
   "browser.bookmarks.toggle": (target?: string) => BrowserState;
   "browser.bookmarks.remove": (id: string) => BrowserState;
@@ -1105,6 +1125,8 @@ export interface DeskMethods {
   "browser.downloads.cancel": (id: string) => BrowserState;
   "browser.downloads.open": (id: string) => void;
   "browser.downloads.showInFolder": (id: string) => void;
+  "browser.downloads.pause": (id: string) => BrowserState;
+  "browser.downloads.retry": (id: string) => BrowserState;
   "browser.downloads.clear": () => BrowserState;
   "browser.clearData": () => BrowserState;
 
@@ -1149,6 +1171,19 @@ export interface DeskMethods {
   "remote.screenControl": (sessionId: string, control: RemoteScreenControl) => void;
 }
 
+/**
+ * The dictation keys or button used while a web page has the keyboard or the pointer. The keys come
+ * to the window as they go down, so it sees them let go itself.
+ */
+export interface PageDictate {
+  via: "keys" | "mouse";
+  type: "down" | "up" | "cancel";
+  /** The site whose field the words would go to, or null when no field on the page is in use. */
+  field: string | null;
+  /** When it was pressed or let go: finding the field takes a moment. */
+  at: number;
+}
+
 /** One waiting CLI or chat in the tray's menu; `route` comes back in "open-route" when it's picked. */
 export interface TrayWaiter {
   label: string;
@@ -1169,14 +1204,15 @@ export interface DeskEvents {
   "code-workbench": CodeWorkbenchEvent;
   dock: DockState;
   browser: BrowserState;
-  "browser-action": { action: "focus-url" | "find" | "close-find" | "bookmarks" | "history" | "downloads" | "view-1" | "view-2" | "view-3" | "view-4" | "view-5" | "view-6" | "view-7" | "view-8" | "view-9" };
+  "page-dictate": PageDictate;
+  "browser-action": { action: "focus-url" | "find" | "find-next" | "find-prev" | "close-find" | "bookmarks" | "history" | "downloads" | "view-1" | "view-2" | "view-3" | "view-4" | "view-5" | "view-6" | "view-7" | "view-8" | "view-9" };
   "open-run": { runId: string };
   "open-workspace": { workspaceId: string };
   "open-chat": { chatId: string; agentId: string | null };
   /** Somewhere the page asked to be taken back to: a waiter in the tray or a notification. */
   "open-route": { route: unknown };
   /** From the tray menu. */
-  "open-view": { view: "settings" };
+  "open-view": { view: "settings" | "browser" };
   "open-switcher": true;
   /** A run ended: for the finished and failed sounds. */
   "run-finished": RunEnded;

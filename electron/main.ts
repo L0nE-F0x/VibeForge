@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { app, clipboard, dialog, Menu, nativeImage, powerMonitor, safeStorage, session, shell } from "electron";
+import { app, clipboard, dialog, Menu, nativeImage, powerMonitor, safeStorage, session, shell, type WebContents } from "electron";
 import { HIDDEN_ARG } from "../src/core/autostart.js";
 import { BrowserStore } from "../src/core/browser-store.js";
 import { voiceArg } from "../src/core/control.js";
@@ -21,6 +21,9 @@ import { watchConfig } from "./config-watch.js";
 import { listenControl } from "./control.js";
 import { debugSwitch, guardSession, guardSessionRequests, guardWebContents, isOfflineAllowedRequest, secondStartArgs, type GuardableWebContents } from "./guards.js";
 import { AppBrowser } from "./browser.js";
+import { DEFAULT_DICTATE_KEYS } from "../src/shared/dictation.js";
+import { PageDictation } from "./page-dictation.js";
+import { pageMenu, type PageSpot } from "./page-menu.js";
 import { Dock } from "./dock.js";
 import { clearOldDownloadCopies } from "./download.js";
 import { deskHost, HostLifecycle } from "./host-lifecycle.js";
@@ -163,7 +166,8 @@ const security = new SecurityController({
     if (locked) {
       // Hide native WebContentsView immediately so it can never paint above <LockScreen />.
       dock.hide();
-      browser.hide();
+      // Its floating video goes too: that one is a window of its own, over any lock.
+      browser.coverUp();
       // Close any live outbound remote desktop screen streams immediately on lock.
       remote.closeAllScreens("VibeForge locked");
       // Close open microphones / active dictation on lock, and stop turning one into text.
@@ -262,6 +266,41 @@ const host = deskHost(ctx, notify, {
   writeClipboard: (text) => clipboard.writeText(text),
   computer: desktopComputer,
 });
+/** The right-click menu on a web page: in the Browser, or (`side`) in Code's side browser. */
+function showPageMenu(contents: WebContents, spot: PageSpot, at: { x: number; y: number }, side: boolean): void {
+  const win = ctx.win;
+  if (!win || win.isDestroyed() || security.isLocked()) return;
+  const url = contents.getURL();
+  const items = pageMenu(spot, contents, {
+    say: (key, vars) => ctx.words.say(key, vars),
+    engine: browser.state().prefs.search,
+    copyText: (text) => clipboard.writeText(text),
+    openTab: (target, background) => {
+      if (!side) return browser.openFrom(contents, target, background);
+      browser.openUrl(target, { newTab: true });
+      send("open-view", { view: "browser" });
+    },
+    openExternal: (target) => void shell.openExternal(target).catch(() => undefined),
+    ...(side
+      ? { side }
+      : {
+          download: (target: string) => contents.downloadURL(target),
+          bookmark: { on: browser.listBookmarks().some((item) => item.url === url), toggle: () => void browser.toggleBookmark() },
+          media: (action: "play-pause" | "picture-in-picture") => void browser.command(action),
+          print: () => void browser.command("print"),
+        }),
+  });
+  Menu.buildFromTemplate(items).popup({ window: win, ...at });
+}
+/** Dictation's keys and button, used over a web page in the Browser or Code's side browser. */
+const pageDictation = new PageDictation({
+  keys: () => ctx.service?.getSettings().voice.keys ?? DEFAULT_DICTATE_KEYS,
+  middle: () => ctx.service?.getSettings().voice.mouseButton === "middle",
+  recording: () => voice.dictating,
+  takeKeys: () => ctx.win?.webContents.focus(),
+  send: (event) => send("page-dictate", event),
+});
+const attachDictation = (contents: WebContents, hovered: () => string) => pageDictation.attach(contents, hovered);
 const browserStore = new BrowserStore(roots.dataRoot, {
   ephemeral: () => security.isDockEphemeral(),
   scrubSecrets: () => Boolean(ctx.service?.getSettings().security.secretScrubbing ?? true),
@@ -292,8 +331,15 @@ const browser = new AppBrowser(
                 : `Blocked unsupported Browser URL (${url}).`,
       });
     },
-    onUiAction: (action) => send("browser-action", { action }),
+    onContextMenu: (contents, spot, at) => showPageMenu(contents, spot, at, false),
+    attachDictation,
+    onUiAction: (action) => {
+      // The page has the keys: they go to the window first, or what is typed next lands on the page.
+      if (action !== "close-find") ctx.win?.webContents.focus();
+      send("browser-action", { action });
+    },
     onAppShortcut: (action) => {
+      ctx.win?.webContents.focus();
       if (action === "switcher") send("open-switcher", true);
       else if (action === "orchestrator") send("open-route", { route: { view: "orchestrator" } });
       else if (action === "settings") send("open-view", { view: "settings" });
@@ -327,6 +373,8 @@ const dock = new Dock(
         summary: `Blocked non-localhost Browser Dock URL (${url}).`,
       });
     },
+    onContextMenu: (contents, spot, at) => showPageMenu(contents, spot, at, true),
+    attachDictation,
   },
 );
 
@@ -600,7 +648,7 @@ if (!app.requestSingleInstanceLock()) {
     guardSessionRequests(session.defaultSession, (url) => security.isStrictOffline() && !isOfflineAllowedRequest(url, ctx.page.devUrl));
     syncCompanion(companionWire(ctx, stats, voice, phoneLine, security, phoneScreen, notify));
     mainWindow.guardPermissions();
-    registerIpc(ctx, { host: hostLife, stats, tray, updater, voice, call: viby, proactive: proactive ?? undefined, phoneLine, phoneScreen, dock, browser, sync, notify, refreshPalette, security, remote });
+    registerIpc(ctx, { host: hostLife, stats, tray, updater, voice, call: viby, proactive: proactive ?? undefined, phoneLine, phoneScreen, dock, browser, pageDictation, sync, notify, refreshPalette, security, remote });
     drawBrandIcon();
     tray.icon.recolor(ctx.palette.accent2, ctx.palette.darkerBackground, ctx.brandIcon, ctx.palette.accent);
     // Watching before the icon is made, so a bar that restarts right after (as Omarchy's does at

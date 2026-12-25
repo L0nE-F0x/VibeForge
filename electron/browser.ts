@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { app, session, shell, WebContentsView, type BrowserWindow, type DownloadItem, type Session, type WebContents, type WebContentsViewConstructorOptions } from "electron";
-import type { BrowserStore } from "../src/core/browser-store.js";
+import { app, nativeImage, session, shell, WebContentsView, type Cookie, type BrowserWindow, type DownloadItem, type Session, type WebContents, type WebContentsViewConstructorOptions } from "electron";
+import { browserPrefs, type BrowserStore } from "../src/core/browser-store.js";
 import { matchProtectedPath } from "../src/core/protected-paths.js";
 import { scrubSecrets } from "../src/core/secret-scrub.js";
 import type { DockBounds } from "../src/shared/api.js";
@@ -10,26 +10,44 @@ import {
   clampZoom,
   filterHistory,
   isBrowserUrl,
+  BROWSER_NAV_LIMIT,
+  BROWSER_RECENT,
+  DEFAULT_BROWSER_PREFS,
+  isAppLink,
   isLocalBrowserUrl,
   nextZoom,
   normalizeBrowserInput,
+  plainUserAgent,
   recordHistory,
+  retitleHistory,
   safeDownloadName,
+  siteOf,
+  suggest,
   toggleBookmark,
+  topSites,
+  urlHost,
   type BrowserBookmark,
   type BrowserCommand,
   type BrowserDownloadItem,
   type BrowserFindState,
   type BrowserHistoryEntry,
+  type BrowserNav,
+  type BrowserNotice,
+  type BrowserPrefs,
   type BrowserSearchEngine,
+  type BrowserSite,
   type BrowserState,
+  type BrowserSuggestions,
   type BrowserTab,
 } from "../src/shared/browser.js";
+import { browserKey } from "../src/shared/browser-keys.js";
 import { SECURITY_ERRORS } from "../src/shared/security.js";
+import { IconBook, rankIcons, readFavicon } from "./browser-icons.js";
+import type { PageSpot } from "./page-menu.js";
 import { guardSession, guardSessionRequests, guardWebContents, isLocalDockSubresource, type GuardableSession } from "./guards.js";
 
 export type BrowserBlockedReason = "localhost" | "offline" | "protected-download" | "scheme";
-export type BrowserUiAction = "focus-url" | "find" | "close-find" | "bookmarks" | "history" | "downloads" | "view-1" | "view-2" | "view-3" | "view-4" | "view-5" | "view-6" | "view-7" | "view-8" | "view-9";
+export type BrowserUiAction = "focus-url" | "find" | "find-next" | "find-prev" | "close-find" | "bookmarks" | "history" | "downloads" | "view-1" | "view-2" | "view-3" | "view-4" | "view-5" | "view-6" | "view-7" | "view-8" | "view-9";
 
 export interface AppBrowserPolicy {
   localhostOnly?: () => boolean;
@@ -48,9 +66,25 @@ export interface AppBrowserPolicy {
   openExternal?: (url: string) => Promise<void>;
   openPath?: (filePath: string) => Promise<string>;
   showItemInFolder?: (filePath: string) => void;
+  /** Shows the right-click menu for a spot on a page. */
+  onContextMenu?: (contents: WebContents, spot: PageSpot, at: { x: number; y: number }) => void;
+  /** Lets dictation be started and heard on the page itself; `hovered` is the link under the pointer. */
+  attachDictation?: (contents: WebContents, hovered: () => string) => void;
+  /** The session cookies are kept in; the browser's own partition unless a test hands in another. */
+  cookies?: () => Pick<Session["cookies"], "get" | "set" | "flushStore">;
 }
 
-const SAVE_MS = 300;
+const SAVE_MS = 600;
+/** A tab left alone this long gives its memory back, if nothing is going on in it. */
+const SLEEP_AFTER_MS = 2 * 60 * 60_000;
+const SLEEP_CHECK_MS = 5 * 60_000;
+/** A page that sent this much lately is uploading: it stays awake. */
+const UPLOAD_BYTES = 256 * 1024;
+/** How long after a click or key a page may open another one, as in Chrome. */
+const GESTURE_MS = 5000;
+const CLOSED_KEPT = 25;
+/** How long a sign-in that would end with the browser is kept past the last quit. */
+const KEEP_SIGNED_IN_S = 14 * 24 * 60 * 60;
 const DOWNLOADS_LIMIT = 80;
 const EMPTY_FIND: BrowserFindState = { active: false, query: "", activeMatch: 0, matches: 0 };
 
@@ -64,8 +98,6 @@ interface TabRecord {
   title: string;
   /** The page's icon as a data URL: the app's window loads no picture from the web itself. */
   favicon: string | null;
-  /** Where that icon is, or is being read from. */
-  faviconUrl: string | null;
   loading: boolean;
   canGoBack: boolean;
   canGoForward: boolean;
@@ -79,6 +111,36 @@ interface TabRecord {
   loadingEpoch: number;
   committed: boolean;
   dead: boolean;
+  audible: boolean;
+  playing: boolean;
+  asleep: boolean;
+  notice: BrowserNotice | null;
+  /** The tab whose page opened this one. */
+  openerId: string | null;
+  /** Its page came from a page that opened it, and may write to it before it has an address (a sign-in pop-up). */
+  adopted: boolean;
+  /** Back and forward, to bring back with the page: after a sleep, a restart, or reopening. */
+  nav: { entries: SavedEntry[]; index: number } | null;
+  /** The address last written to history for this tab, so a page counts once. */
+  recorded: string | null;
+  /** The icons its page last named; null until it did. */
+  iconUrls: readonly string[] | null;
+  iconRun: number;
+  /** Which icons were read last, and whether that is still going on. */
+  iconRead: { key: string; busy: boolean } | null;
+  lastInput: number;
+  lastActive: number;
+  lastUpload: number;
+  hoverUrl: string;
+  /** Does again what the page's "unsaved changes" stopped. */
+  leaving: (() => void) | null;
+  leaveOk: boolean;
+  signIn: ((username?: string, password?: string) => void) | null;
+}
+
+/** As Electron hands it out; `pageState` (scroll, form text) stays in memory only. */
+interface SavedEntry extends BrowserSite {
+  pageState?: string;
 }
 
 /**
@@ -103,48 +165,6 @@ function httpUrl(contents: WebContents): string {
   }
 }
 
-function originOf(url: string): string {
-  try {
-    return new URL(url).origin;
-  } catch {
-    return "";
-  }
-}
-
-/** An icon is a few KB; a page that names something bigger or slower gets the globe instead. */
-const FAVICON_MAX_BYTES = 256 * 1024;
-const FAVICON_TIMEOUT_MS = 10_000;
-
-/**
- * A page's icon as a data URL, or null. Read through the browser's own session, so the same request
- * rules hold for it as for the page, and without the page's cookies.
- */
-export async function readFavicon(from: Pick<Session, "fetch"> | null | undefined, url: string): Promise<string | null> {
-  if (typeof from?.fetch !== "function") return null;
-  try {
-    const response = await from.fetch(url, { credentials: "omit", signal: AbortSignal.timeout(FAVICON_TIMEOUT_MS) });
-    const type = (response.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
-    if (!response.ok || !/^image\/[\w.+-]+$/.test(type) || !response.body) {
-      void response.body?.cancel().catch(() => undefined);
-      return null;
-    }
-    const parts: Uint8Array[] = [];
-    let size = 0;
-    const reader = response.body.getReader();
-    for (let part = await reader.read(); !part.done; part = await reader.read()) {
-      size += part.value.byteLength;
-      if (size > FAVICON_MAX_BYTES) {
-        void reader.cancel().catch(() => undefined);
-        return null;
-      }
-      parts.push(part.value);
-    }
-    return size ? `data:${type};base64,${Buffer.concat(parts).toString("base64")}` : null;
-  } catch {
-    return null;
-  }
-}
-
 function defaultDownloadsDir(): string {
   try {
     if (app && typeof app.getPath === "function") return app.getPath("downloads");
@@ -152,6 +172,11 @@ function defaultDownloadsDir(): string {
     /* headless or mock */
   }
   return "";
+}
+
+/** What a tab is called until its page says. */
+function shortTitle(url: string): string {
+  return urlHost(url);
 }
 
 function newTabId(): string {
@@ -172,8 +197,49 @@ function toPublicTab(tab: TabRecord): BrowserTab {
     muted: tab.muted,
     pinned: tab.pinned,
     devToolsOpen: tab.devToolsOpen,
+    audible: tab.audible,
+    playing: tab.playing,
+    asleep: tab.asleep,
+    notice: tab.notice,
   };
 }
+
+function shrinkIcon(bytes: Buffer): Buffer | null {
+  try {
+    const image = nativeImage.createFromBuffer(bytes);
+    return image.isEmpty() ? null : image.resize({ width: 64, height: 64, quality: "best" }).toPNG();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Finds the page's main video or song (the one playing, else the biggest) and acts on it. Runs in
+ * the page as the person's own click; true once it did something.
+ */
+const mediaScript = (action: "play-pause" | "picture-in-picture") => `(async () => {
+  const size = (m) => { const r = m.getBoundingClientRect(); return r.width * r.height; };
+  const all = [...document.querySelectorAll(${action === "play-pause" ? '"video, audio"' : '"video"'})].filter((m) => m.readyState > 0);
+  const media = all.sort((a, b) => Number(b.paused) * -1 - Number(a.paused) * -1 || size(b) - size(a))[0];
+  if (!media) return false;
+  ${
+    action === "play-pause"
+      ? "if (media.paused) await media.play(); else media.pause();"
+      : "if (document.pictureInPictureElement) await document.exitPictureInPicture(); else { media.disablePictureInPicture = false; await media.requestPictureInPicture(); }"
+  }
+  return true;
+})().catch(() => false)`;
+
+/** True when a page holds something typed that would be lost with it. */
+const TYPED_SCRIPT = `[...document.querySelectorAll("input, textarea, [contenteditable='true'], [contenteditable='']")].some((el) =>
+  el.isContentEditable ? el.textContent.trim().length > 0 : !/^(?:hidden|submit|button|checkbox|radio|range|color)$/.test(el.type) && el.value !== el.defaultValue)`;
+
+/** The mouse's back and forward buttons, which Chromium leaves to the page; a game that wants them keeps them. */
+const MOUSE_BUTTONS_SCRIPT = `addEventListener("mouseup", (event) => {
+  if (event.defaultPrevented || document.pointerLockElement) return;
+  if (event.button === 3) history.back();
+  else if (event.button === 4) history.forward();
+});`;
 
 /**
  * Dedicated multi-tab Browser view manager (isolated `persist:browser` partition, separate from
@@ -195,6 +261,14 @@ export class AppBrowser {
   private windowFsCleanup: (() => void) | null = null;
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
   private findRequestId = 0;
+  private prefs: BrowserPrefs = { ...DEFAULT_BROWSER_PREFS };
+  /** Zoom by host, as Chromium itself applies it. */
+  private zooms: Record<string, number> = {};
+  private readonly icons: IconBook;
+  private closed: Array<{ tab: Pick<TabRecord, "url" | "title" | "pinned" | "muted" | "nav" | "favicon">; index: number }> = [];
+  private top: { from: BrowserHistoryEntry[]; sites: BrowserSite[] } = { from: [], sites: [] };
+  private iconsSaved = 0;
+  private sleepTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(
     private readonly window: () => BrowserWindow | null,
@@ -206,27 +280,17 @@ export class AppBrowser {
     const loaded = this.store.load();
     this.bookmarks = loaded.bookmarks;
     this.history = loaded.history;
+    this.prefs = browserPrefs(loaded.prefs);
+    this.zooms = { ...loaded.zooms };
+    this.icons = new IconBook(this.store.loadIcons());
     for (const item of loaded.tabs) {
-      this.tabs.push({
-        id: item.id || newTabId(),
-        url: isBrowserUrl(item.url) ? item.url : "",
-        title: item.title || "",
-        favicon: null,
-        faviconUrl: null,
-        loading: false,
-        canGoBack: false,
-        canGoForward: false,
-        error: null,
-        zoom: clampZoom(item.zoom ?? 1),
-        muted: false,
-        pinned: Boolean(item.pinned),
-        devToolsOpen: false,
-        view: null,
-        epoch: 0,
-        loadingEpoch: 0,
-        committed: false,
-        dead: false,
-      });
+      // Zoom used to be saved on the tab.
+      if (item.zoom && item.zoom !== 1 && item.url && !loaded.zooms) this.zooms[urlHost(item.url)] = clampZoom(item.zoom);
+      const tab = this.makeEmptyTab({ url: item.url, title: item.title, pinned: item.pinned });
+      tab.id = item.id || tab.id;
+      tab.muted = Boolean(item.muted);
+      tab.nav = item.nav ?? null;
+      this.tabs.push(tab);
     }
     if (!this.tabs.length) {
       this.tabs.push(this.makeEmptyTab());
@@ -234,18 +298,18 @@ export class AppBrowser {
     this.activeTabId = loaded.activeTabId && this.tabs.some((t) => t.id === loaded.activeTabId) ? loaded.activeTabId : this.tabs[0].id;
   }
 
-  private makeEmptyTab(overrides: Partial<Pick<TabRecord, "url" | "title" | "pinned" | "zoom">> = {}): TabRecord {
+  private makeEmptyTab(overrides: Partial<Pick<TabRecord, "url" | "title" | "pinned">> = {}): TabRecord {
+    const url = overrides.url && isBrowserUrl(overrides.url) ? overrides.url : "";
     return {
       id: newTabId(),
-      url: overrides.url && isBrowserUrl(overrides.url) ? overrides.url : "",
+      url,
       title: overrides.title ?? "",
-      favicon: null,
-      faviconUrl: null,
+      favicon: url ? this.icons.get(url) : null,
       loading: false,
       canGoBack: false,
       canGoForward: false,
       error: null,
-      zoom: clampZoom(overrides.zoom ?? 1),
+      zoom: this.zoomFor(url),
       muted: false,
       pinned: Boolean(overrides.pinned),
       devToolsOpen: false,
@@ -254,7 +318,33 @@ export class AppBrowser {
       loadingEpoch: 0,
       committed: false,
       dead: false,
+      audible: false,
+      playing: false,
+      asleep: false,
+      notice: null,
+      openerId: null,
+      adopted: false,
+      nav: null,
+      recorded: null,
+      iconUrls: null,
+      iconRun: 0,
+      iconRead: null,
+      lastInput: 0,
+      lastActive: Date.now(),
+      lastUpload: 0,
+      hoverUrl: "",
+      leaving: null,
+      leaveOk: false,
+      signIn: null,
     };
+  }
+
+  private zoomFor(url: string): number {
+    return url ? (this.zooms[urlHost(url)] ?? 1) : 1;
+  }
+
+  private engine(): BrowserSearchEngine {
+    return this.policy.searchEngine?.() ?? this.prefs.search;
   }
 
   private activeTab(): TabRecord | null {
@@ -283,11 +373,16 @@ export class AppBrowser {
   }
 
   private snapshot(): BrowserState {
+    if (this.top.from !== this.history) this.top = { from: this.history, sites: topSites(this.history) };
     return {
       tabs: this.tabs.map(toPublicTab),
       activeTabId: this.activeTabId,
       bookmarks: [...this.bookmarks],
-      history: [...this.history],
+      history: this.history.slice(0, BROWSER_RECENT),
+      topSites: this.top.sites,
+      prefs: { ...this.prefs },
+      closedTabs: this.closed.length,
+      iconsRev: this.icons.rev,
       downloads: [...this.downloads],
       find: { ...this.findState },
       fullscreen: Boolean(this.fullscreenTabId && this.fullscreenTabId === this.activeTabId),
@@ -327,15 +422,47 @@ export class AppBrowser {
           url: t.url,
           title: t.title,
           ...(t.pinned ? { pinned: true } : {}),
-          ...(t.zoom !== 1 ? { zoom: t.zoom } : {}),
+          ...(t.muted ? { muted: true } : {}),
+          ...(this.savedNav(t) ?? {}),
         })),
         activeTabId: this.activeTabId,
         bookmarks: this.bookmarks,
         history: this.history,
+        zooms: this.zooms,
+        prefs: this.prefs,
       });
+      if (this.icons.rev !== this.iconsSaved) {
+        this.icons.keep([...this.tabs, ...this.bookmarks, ...this.history].map((item) => item.url));
+        this.store.saveIcons(this.icons.saved());
+        this.iconsSaved = this.icons.rev;
+      }
     } catch {
       /* disk errors must never break browsing */
     }
+  }
+
+  /** A tab's back and forward as Electron has it, or as it was when its page was let go. */
+  private navOf(tab: TabRecord): { entries: SavedEntry[]; index: number } | null {
+    const contents = contentsOf(tab);
+    if (!contents) return tab.nav;
+    try {
+      const entries = contents.navigationHistory.getAllEntries() as SavedEntry[];
+      return entries.length ? { entries, index: contents.navigationHistory.getActiveIndex() } : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** The part of it worth writing down: a few web pages either side, without what was typed on them. */
+  private savedNav(tab: TabRecord): { nav: BrowserNav } | null {
+    const nav = this.navOf(tab);
+    if (!nav?.entries[nav.index]) return null;
+    const current = nav.entries[nav.index];
+    const web = nav.entries.filter((entry) => isBrowserUrl(entry.url));
+    const at = web.indexOf(current);
+    if (at < 0 || web.length < 2) return null;
+    const from = Math.max(0, Math.min(at - BROWSER_NAV_LIMIT / 2, web.length - BROWSER_NAV_LIMIT));
+    return { nav: { entries: web.slice(from, from + BROWSER_NAV_LIMIT).map(({ url, title }) => ({ url, title })), index: at - from } };
   }
 
   private ensureView(tab: TabRecord): WebContents | null {
@@ -356,14 +483,32 @@ export class AppBrowser {
         partition: "persist:browser",
       },
     });
-    view.setBackgroundColor("#00000000");
+    this.wire(tab, view, win);
+    return view.webContents;
+  }
+
+  /** Puts a page's view in the window and listens to it. */
+  private wire(tab: TabRecord, view: WebContentsView, win: BrowserWindow): void {
+    // White like any browser: many pages set no background and count on it.
+    view.setBackgroundColor("#ffffff");
     tab.view = view;
     tab.dead = false;
+    tab.asleep = false;
     const contents = view.webContents;
+    /** An event from a page this tab no longer holds (closed, asleep, replaced). */
+    const stale = () => tab.dead || tab.view !== view;
     const browserSession = (contents as { session?: GuardableSession }).session;
     if (browserSession) {
       guardSession(browserSession, () => false);
-      guardSessionRequests(browserSession, (url) => this.subresourceBlocked(url));
+      guardSessionRequests(browserSession, (url, request) => {
+        if (request?.webContentsId !== undefined && request.uploadBytes > UPLOAD_BYTES) {
+          const sender = this.tabs.find((item) => contentsOf(item)?.id === request.webContentsId);
+          if (sender) sender.lastUpload = Date.now();
+        }
+        return this.subresourceBlocked(url);
+      });
+      const agent = (browserSession as Partial<Session>).getUserAgent?.();
+      if (agent) (browserSession as Partial<Session>).setUserAgent?.(plainUserAgent(agent));
       downloadOwners.set(browserSession, this);
       if (typeof browserSession.on === "function" && !downloadGuarded.has(browserSession)) {
         downloadGuarded.add(browserSession);
@@ -376,39 +521,108 @@ export class AppBrowser {
     }
     guardWebContents(contents);
     contents.setAudioMuted?.(tab.muted);
-    contents.setZoomFactor?.(tab.zoom);
+    if (contents.getUserAgent) contents.setUserAgent?.(plainUserAgent(contents.getUserAgent()));
 
-    contents.setWindowOpenHandler(({ url }) => {
-      if (isBrowserUrl(url)) {
-        const verdict = this.checkUrl(url);
-        if (verdict.ok) {
-          this.newTab(url, true);
-        } else {
-          tab.error = verdict.error;
-          this.policy.onBlocked?.(url, verdict.reason);
-          this.publish();
-          this.syncVisibility();
-        }
+    contents.setWindowOpenHandler(({ url, disposition }) => {
+      if (isAppLink(url)) {
+        this.ask(tab, { kind: "external", url });
+        return { action: "deny" };
       }
-      return { action: "deny" };
+      // A page that opens an empty window fills it in itself: sign-in pop-ups often start that way.
+      const blank = !url || url === "about:blank";
+      if (!blank && !isBrowserUrl(url)) return { action: "deny" };
+      const verdict = blank ? { ok: true as const } : this.checkUrl(url);
+      if (!verdict.ok) {
+        this.policy.onBlocked?.(url, verdict.reason);
+        this.fail(tab, verdict.error);
+        return { action: "deny" };
+      }
+      if (Date.now() - tab.lastInput > GESTURE_MS) {
+        if (!blank) this.ask(tab, { kind: "popup", url });
+        return { action: "deny" };
+      }
+      return {
+        action: "allow",
+        // The new page keeps its tie to this one (window.opener), which "Sign in with…" pop-ups answer through.
+        createWindow: (options) => {
+          const given = options as WebContentsViewConstructorOptions;
+          const child = this.makeView({ webPreferences: given.webPreferences, webContents: given.webContents });
+          return this.adopt(tab, child, blank ? "" : url, disposition !== "background-tab");
+        },
+      };
     });
 
     const guardNav = (event: { preventDefault(): void }, url: string) => {
       if (url === "about:blank") return;
       const verdict = this.checkUrl(url);
-      if (!verdict.ok) {
-        event.preventDefault();
-        tab.error = verdict.error;
-        this.policy.onBlocked?.(url, verdict.reason);
-        this.publish();
-        this.syncVisibility();
+      if (verdict.ok) {
+        tab.leaving = () => void contents.loadURL(url).catch(() => undefined);
+        return;
       }
+      event.preventDefault();
+      if (isAppLink(url)) {
+        this.ask(tab, { kind: "external", url });
+        return;
+      }
+      this.policy.onBlocked?.(url, verdict.reason);
+      // A link to a file or a script does nothing, as in any browser; the page it is on stays.
+      if (verdict.reason !== "scheme") this.fail(tab, verdict.error);
     };
     contents.on("will-navigate", guardNav);
     contents.on("will-redirect", guardNav);
 
+    contents.on("will-prevent-unload", (event) => {
+      if (stale()) return;
+      if (tab.leaveOk) {
+        // They said to leave.
+        event.preventDefault();
+        return;
+      }
+      tab.loading = false;
+      tab.url = httpUrl(contents) || tab.url;
+      this.ask(tab, { kind: "unsaved", url: tab.url });
+    });
+
+    contents.on("login", (event, details, auth, answer) => {
+      if (stale()) return;
+      event.preventDefault();
+      tab.signIn?.();
+      const again = tab.notice?.kind === "sign-in" || (details as { firstAuthAttempt?: boolean }).firstAuthAttempt === false;
+      tab.signIn = answer;
+      this.ask(tab, { kind: "sign-in", url: details.url, realm: auth.realm || auth.host, again });
+    });
+
+    contents.on("input-event", (_event, input) => {
+      if (/down|tap/i.test(input.type)) tab.lastInput = Date.now();
+    });
+    contents.on("update-target-url", (_event, url) => {
+      tab.hoverUrl = url;
+    });
+    this.policy.attachDictation?.(contents, () => tab.hoverUrl);
+    contents.on("context-menu", (_event, spot) => {
+      if (stale()) return;
+      const at = view.getBounds?.() ?? { x: 0, y: 0 };
+      this.policy.onContextMenu?.(contents, spot, { x: Math.round(at.x + spot.x), y: Math.round(at.y + spot.y) });
+    });
+    contents.on("dom-ready", () => {
+      if (!stale()) void contents.executeJavaScriptInIsolatedWorld?.(1000, [{ code: MOUSE_BUTTONS_SCRIPT }]).catch(() => undefined);
+    });
+
+    contents.on("audio-state-changed", (event) => {
+      if (stale() || tab.audible === event.audible) return;
+      tab.audible = event.audible;
+      this.publish();
+    });
+    const onPlaying = (playing: boolean) => () => {
+      if (stale() || tab.playing === playing) return;
+      tab.playing = playing;
+      this.publish();
+    };
+    contents.on("media-started-playing", onPlaying(true));
+    contents.on("media-paused", onPlaying(false));
+
     contents.on("did-start-loading", () => {
-      if (tab.dead) return;
+      if (stale()) return;
       tab.loadingEpoch = tab.epoch;
       tab.loading = true;
       tab.error = null;
@@ -416,66 +630,59 @@ export class AppBrowser {
     });
 
     contents.on("did-stop-loading", () => {
-      if (tab.dead) return;
+      if (stale()) return;
       tab.loading = false;
-      this.syncTabFromContents(tab, true);
+      this.syncTabFromContents(tab);
+      // Chromium names a page's icons once, not again on a reload: one that couldn't be had the
+      // first time (a sign-in stood before it) is asked for again here.
+      if (!tab.favicon && tab.url && !tab.error) this.readIcon(tab, contents, tab.iconUrls ?? []);
       this.publish();
     });
 
     contents.on("did-navigate", () => {
-      if (tab.dead) return;
-      // Another site: its own icon, if it has one, is announced after this. Never the last site's.
-      if (originOf(httpUrl(contents)) !== originOf(tab.url)) {
-        tab.favicon = null;
-        tab.faviconUrl = null;
-      }
-      this.syncTabFromContents(tab, true);
+      if (stale()) return;
+      const from = tab.url;
+      const url = httpUrl(contents);
+      tab.leaveOk = false;
+      tab.leaving = null;
+      tab.playing = false;
+      tab.hoverUrl = "";
+      if (tab.notice) this.dropNotice(tab);
+      this.syncTabFromContents(tab);
+      // The icon known for this page or its site, until the page names its own. Never the last site's.
+      if (siteOf(from) !== siteOf(url)) tab.iconUrls = null;
+      const known = this.icons.get(url);
+      if (known || siteOf(this.iconSite.get(tab) ?? "") !== siteOf(url)) tab.favicon = known;
+      this.iconSite.set(tab, url);
+      this.applyZoom(tab);
       this.publish();
     });
 
     contents.on("did-navigate-in-page", (_event, _url, isMainFrame) => {
-      if (tab.dead || !isMainFrame) return;
-      this.syncTabFromContents(tab, true);
+      if (stale() || !isMainFrame) return;
+      this.syncTabFromContents(tab);
       this.publish();
     });
 
     contents.on("page-title-updated", (_event, title) => {
-      if (tab.dead) return;
+      if (stale()) return;
       tab.title = title || tab.title;
       if (tab.url && !this.policy.ephemeral?.()) {
-        this.history = recordHistory(this.history, {
-          url: tab.url,
-          title: tab.title,
-          id: `hist-${randomUUID().slice(0, 8)}`,
-          now: new Date().toISOString(),
-          scrub: this.policy.scrubSecrets?.() ? scrubSecrets : undefined,
-        });
+        const scrub = this.policy.scrubSecrets?.() ? scrubSecrets : (text: string) => text;
+        this.history = retitleHistory(this.history, scrub(tab.url), scrub(tab.title));
       }
       this.scheduleSave();
       this.publish();
     });
 
     contents.on("page-favicon-updated", (_event, favicons) => {
-      if (tab.dead) return;
-      const next = Array.isArray(favicons) ? favicons.find((u) => typeof u === "string" && /^https?:\/\//i.test(u)) ?? null : null;
-      if (next && this.subresourceBlocked(next)) return;
-      if (next === tab.faviconUrl) return;
-      tab.faviconUrl = next;
-      if (tab.favicon) {
-        tab.favicon = null;
-        this.publish();
-      }
-      if (!next) return;
-      void readFavicon(contents.session, next).then((icon) => {
-        // The tab may have closed, or moved to a page with another icon, while this one was read.
-        if (!icon || tab.dead || tab.faviconUrl !== next) return;
-        tab.favicon = icon;
-        this.publish();
-      });
+      if (stale()) return;
+      tab.iconUrls = Array.isArray(favicons) ? favicons : [];
+      this.readIcon(tab, contents, tab.iconUrls);
     });
 
     contents.on("did-fail-load", (_event, code, description, url, isMainFrame) => {
-      if (tab.dead || !isMainFrame || code === -3) return;
+      if (stale() || !isMainFrame || code === -3) return;
       if (tab.epoch === 0 || tab.loadingEpoch !== tab.epoch) return;
       tab.loading = false;
       tab.error = `${description || "Could not load"} (${url})`;
@@ -485,7 +692,7 @@ export class AppBrowser {
     });
 
     contents.on("found-in-page", (_event, result) => {
-      if (tab.dead || tab.id !== this.activeTabId) return;
+      if (stale() || tab.id !== this.activeTabId) return;
       if (this.findRequestId && result.requestId !== this.findRequestId) return;
       this.findState = {
         ...this.findState,
@@ -496,8 +703,10 @@ export class AppBrowser {
     });
 
     contents.on("render-process-gone", () => {
-      if (tab.dead) return;
+      if (stale()) return;
       tab.loading = false;
+      tab.audible = false;
+      tab.playing = false;
       tab.error = "The page crashed. Reload to try again.";
       if (this.fullscreenTabId === tab.id) this.leaveFullscreen(tab);
       this.syncVisibility();
@@ -505,19 +714,19 @@ export class AppBrowser {
     });
 
     contents.on("devtools-opened", () => {
-      if (tab.dead) return;
+      if (stale()) return;
       tab.devToolsOpen = true;
       this.publish();
     });
 
     contents.on("devtools-closed", () => {
-      if (tab.dead) return;
+      if (stale()) return;
       tab.devToolsOpen = false;
       this.publish();
     });
 
     contents.on("enter-html-full-screen", () => {
-      if (tab.dead) return;
+      if (stale()) return;
       this.enterFullscreen(tab);
     });
 
@@ -527,18 +736,25 @@ export class AppBrowser {
     });
 
     contents.on("before-input-event", (event, input) => {
-      if (tab.dead || input.type !== "keyDown") return;
+      if (stale() || input.type !== "keyDown" || event.defaultPrevented) return;
       this.handleKeyInput(event, input);
     });
 
     contents.once("destroyed", () => {
-      if (tab.dead) return;
+      if (stale()) return;
+      // A pop-up that closed itself (a sign-in that is done) goes, back to the page that opened it.
+      if (tab.openerId && this.tabs.some((item) => item.id === tab.openerId)) {
+        this.closeTab(tab.id);
+        return;
+      }
       tab.dead = true;
       tab.view = null;
       tab.loading = false;
       tab.canGoBack = false;
       tab.canGoForward = false;
       tab.devToolsOpen = false;
+      tab.audible = false;
+      tab.playing = false;
       tab.error = "The page closed. Reload to open it again.";
       if (this.fullscreenTabId === tab.id) this.leaveFullscreen(tab);
       this.publish();
@@ -546,127 +762,216 @@ export class AppBrowser {
 
     win.contentView.addChildView(view);
     view.setVisible(false);
-    return contents;
+    this.watchForSleep();
   }
+
+  /** A page opened by another page becomes the tab next to it. */
+  private adopt(opener: TabRecord, view: WebContentsView, url: string, activate: boolean): WebContents {
+    const tab = this.makeEmptyTab({ url });
+    tab.openerId = opener.id;
+    tab.adopted = true;
+    // Its load is already under way, started by the page.
+    tab.epoch = 1;
+    tab.loadingEpoch = 1;
+    tab.loading = true;
+    this.insertBeside(opener, tab);
+    const win = this.window();
+    if (win) this.wire(tab, view, win);
+    if (activate) this.bringForward(tab);
+    this.scheduleSave();
+    this.syncVisibility();
+    this.publish();
+    return view.webContents;
+  }
+
+  /** After the tab it came from and the ones opened from there before it. */
+  private insertBeside(opener: TabRecord, tab: TabRecord): void {
+    let at = this.tabs.indexOf(opener) + 1;
+    while (this.tabs[at]?.openerId === opener.id) at += 1;
+    this.tabs.splice(Math.max(at, this.tabs.filter((item) => item.pinned).length), 0, tab);
+  }
+
+  private bringForward(tab: TabRecord): void {
+    if (this.fullscreenTabId && this.fullscreenTabId !== tab.id) this.exitFullscreen(true);
+    if (this.findState.active) {
+      this.stopFindOnTabs();
+      this.findState = { ...EMPTY_FIND };
+      this.policy.onUiAction?.("close-find");
+    }
+    const was = this.activeTab();
+    if (was) was.lastActive = Date.now();
+    this.activeTabId = tab.id;
+    tab.lastActive = Date.now();
+  }
+
+  private fail(tab: TabRecord, error: string): void {
+    tab.error = error;
+    tab.loading = false;
+    this.syncVisibility();
+    this.publish();
+  }
+
+  // ---------------------------------------------------------------- what a page asks
+
+  private ask(tab: TabRecord, notice: BrowserNotice): void {
+    tab.notice = notice;
+    this.publish();
+  }
+
+  private dropNotice(tab: TabRecord): void {
+    tab.notice = null;
+    // A sign-in left unanswered is refused, so the server's own "no" page comes up.
+    tab.signIn?.();
+    tab.signIn = null;
+  }
+
+  private answerNotice(tab: TabRecord, yes: boolean): void {
+    const { notice, leaving } = tab;
+    if (!notice) return;
+    this.dropNotice(tab);
+    if (yes && notice.kind === "popup") this.openBeside(tab, notice.url, true);
+    else if (yes && notice.kind === "external") void (this.policy.openExternal ?? ((url: string) => shell.openExternal(url)))(notice.url).catch(() => undefined);
+    else if (yes && notice.kind === "unsaved") {
+      tab.leaveOk = true;
+      leaving?.();
+    }
+    this.publish();
+  }
+
+  signIn(tabId: string, username: string, password: string): BrowserState {
+    const tab = this.findTab(tabId);
+    if (tab?.signIn && tab.notice?.kind === "sign-in") {
+      const answer = tab.signIn;
+      tab.signIn = null;
+      tab.notice = null;
+      answer(username, password);
+      this.publish();
+    }
+    return this.snapshot();
+  }
+
+  // ---------------------------------------------------------------- icons and zoom
+
+  /** Which page each tab's icon was read for. */
+  private readonly iconSite = new WeakMap<TabRecord, string>();
+
+  private readIcon(tab: TabRecord, contents: WebContents, named: readonly string[]): void {
+    const page = httpUrl(contents) || tab.url;
+    const key = `${siteOf(page)} ${named.join(" ")}`;
+    // Pages name their icons again and again (a counter in the title does it).
+    if (tab.iconRead?.key === key && (tab.iconRead.busy || tab.favicon)) return;
+    const read = { key, busy: true };
+    tab.iconRead = read;
+    const run = ++tab.iconRun;
+    const current = () => !tab.dead && tab.iconRun === run && contentsOf(tab) === contents;
+    void (async () => {
+      for (const url of rankIcons(named, page)) {
+        if (!/^data:/i.test(url) && this.subresourceBlocked(url)) continue;
+        const icon = await readFavicon(contents.session, url, page, shrinkIcon);
+        // The tab may have closed, or moved on to another site, while this one was read.
+        if (!current() || siteOf(httpUrl(contents)) !== siteOf(page)) return;
+        if (!icon) continue;
+        this.icons.set(page, icon);
+        this.iconSite.set(tab, page);
+        if (tab.favicon !== icon) {
+          tab.favicon = icon;
+          this.scheduleSave();
+          this.publish();
+        }
+        return;
+      }
+    })().finally(() => {
+      read.busy = false;
+    });
+  }
+
+  listIcons(): Record<string, string> {
+    return this.icons.all();
+  }
+
+  /** Chromium keeps zoom by site within a run; this keeps it past one, and the number shown right. */
+  private applyZoom(tab: TabRecord): void {
+    tab.zoom = this.zoomFor(tab.url);
+    contentsOf(tab)?.setZoomFactor?.(tab.zoom);
+  }
+
+  // ---------------------------------------------------------------- sleep
+
+  private watchForSleep(): void {
+    if (this.sleepTimer) return;
+    this.sleepTimer = setInterval(() => void this.sleepIdle(), SLEEP_CHECK_MS);
+    this.sleepTimer.unref?.();
+  }
+
+  /** Puts tabs left alone for a long time to sleep, except any with something going on. */
+  async sleepIdle(now = Date.now()): Promise<void> {
+    if (!this.prefs.sleepTabs) return;
+    for (const tab of [...this.tabs]) {
+      if (now - tab.lastActive < SLEEP_AFTER_MS || now - tab.lastUpload < SLEEP_AFTER_MS / 4) continue;
+      await this.sleep(tab);
+    }
+  }
+
+  private async sleep(tab: TabRecord): Promise<boolean> {
+    const contents = contentsOf(tab);
+    const busy = () =>
+      tab.id === this.activeTabId || tab.pinned || tab.loading || tab.audible || tab.playing || tab.devToolsOpen || Boolean(tab.notice) || Boolean(tab.error) || this.tabs.some((item) => item.openerId === tab.id && item.adopted && contentsOf(item));
+    if (!contents || !tab.url || busy()) return false;
+    const typed = await contents.executeJavaScript(TYPED_SCRIPT).catch(() => true);
+    if (typed || busy() || contentsOf(tab) !== contents || tab.dead) return false;
+    tab.nav = this.navOf(tab);
+    this.letGo(tab);
+    tab.asleep = true;
+    tab.canGoBack = false;
+    tab.canGoForward = false;
+    this.publish();
+    return true;
+  }
+
 
   private handleKeyInput(
     event: { preventDefault(): void },
     input: { key: string; control?: boolean; shift?: boolean; alt?: boolean; meta?: boolean },
   ): void {
-    const ctrl = Boolean(input.control || input.meta);
-    const shift = Boolean(input.shift);
-    const alt = Boolean(input.alt);
-    const key = input.key.toLowerCase();
-
-    if (key === "escape" && !ctrl && !alt && !shift && this.fullscreenTabId && this.fullscreenTabId === this.activeTabId) {
+    const bare = input.key.toLowerCase() === "escape" && !input.control && !input.meta && !input.alt && !input.shift;
+    if (bare && this.fullscreenTabId && this.fullscreenTabId === this.activeTabId) {
       event.preventDefault();
       this.exitFullscreen();
       return;
     }
-
-    if (ctrl && !alt) {
-      if (!shift && key === "t") {
-        event.preventDefault();
-        if (this.fullscreenTabId) this.exitFullscreen(true);
-        this.newTab("", true);
-        return;
-      }
-      if (!shift && key === "w") {
-        event.preventDefault();
-        if (this.fullscreenTabId) this.exitFullscreen(true);
-        this.closeTab(this.activeTabId ?? undefined);
-        return;
-      }
-      if (!shift && key === "l") {
-        event.preventDefault();
-        if (this.fullscreenTabId) this.exitFullscreen(true);
-        this.policy.onUiAction?.("focus-url");
-        return;
-      }
-      if (!shift && key === "f") {
-        event.preventDefault();
-        if (this.fullscreenTabId) this.exitFullscreen(true);
-        this.policy.onUiAction?.("find");
-        return;
-      }
-      if (key === "r") {
-        event.preventDefault();
-        this.command("reload");
-        return;
-      }
-      if (key === "tab") {
-        event.preventDefault();
-        if (this.fullscreenTabId) this.exitFullscreen(true);
-        this.cycleTab(shift ? -1 : 1);
-        return;
-      }
-      if (key === "=" || key === "+") {
-        event.preventDefault();
-        this.command("zoom-in");
-        return;
-      }
-      if (!shift && key === "-") {
-        event.preventDefault();
-        this.command("zoom-out");
-        return;
-      }
-      if (!shift && key === "0") {
-        event.preventDefault();
-        this.command("zoom-reset");
-        return;
-      }
-      if (!shift && key === "d") {
-        event.preventDefault();
-        this.toggleBookmark();
-        return;
-      }
-      if (!shift && key === "h") {
-        event.preventDefault();
-        if (this.fullscreenTabId) this.exitFullscreen(true);
-        this.policy.onUiAction?.("history");
-        return;
-      }
-      if (!shift && key === "j") {
-        event.preventDefault();
-        if (this.fullscreenTabId) this.exitFullscreen(true);
-        this.policy.onUiAction?.("downloads");
-        return;
-      }
-      if (!shift && key === "k") {
-        event.preventDefault();
-        if (this.fullscreenTabId) this.exitFullscreen(true);
-        this.policy.onAppShortcut?.("switcher");
-        return;
-      }
-      if (shift && key === "o") {
-        event.preventDefault();
-        if (this.fullscreenTabId) this.exitFullscreen(true);
-        this.policy.onAppShortcut?.("orchestrator");
-        return;
-      }
-      if (!shift && key === ",") {
-        event.preventDefault();
-        if (this.fullscreenTabId) this.exitFullscreen(true);
-        this.policy.onAppShortcut?.("settings");
-        return;
-      }
-      if (!shift && /^[1-9]$/.test(key)) {
-        event.preventDefault();
-        if (this.fullscreenTabId) this.exitFullscreen(true);
-        this.policy.onUiAction?.(`view-${key}` as BrowserUiAction);
-        return;
-      }
-    }
-    if (key === "f5" && !ctrl && !alt) {
-      event.preventDefault();
-      this.command("reload");
-      return;
-    }
-    if (key === "escape" && this.findState.active) {
+    if (bare && this.findState.active) {
       event.preventDefault();
       this.findStop();
       this.policy.onUiAction?.("close-find");
+      return;
     }
+    const press = browserKey(input);
+    if (!press) return;
+    event.preventDefault();
+    const stays = press.do === "bookmark" || (press.do === "command" && /^(?:zoom|reload|hard-reload|back|forward|devtools)/.test(press.command));
+    if (this.fullscreenTabId && !stays) this.exitFullscreen(true);
+    if (press.do === "command") {
+      this.command(press.command);
+      if (press.command === "new-tab" || press.command === "close-tab" || press.command === "reopen-tab") this.focusActive();
+    } else if (press.do === "ui") this.policy.onUiAction?.(press.action);
+    else if (press.do === "bookmark") this.toggleBookmark();
+    else if (press.do === "cycle") this.cycleTab(press.by);
+    else if (press.do === "tab") {
+      const tab = press.place === 9 ? this.tabs.at(-1) : this.tabs[press.place - 1];
+      if (tab) this.activateTab(tab.id);
+      this.focusActive();
+    } else if (typeof press.action === "object") this.policy.onUiAction?.(`view-${press.action.view}` as BrowserUiAction);
+    else this.policy.onAppShortcut?.(press.action);
+  }
+
+  /** The keys go to the page in front, or to the address bar of an empty tab. */
+  private focusActive(): void {
+    if (this.activeTab()?.url) this.focusPage();
+    else this.policy.onUiAction?.("focus-url");
+  }
+
+  focusPage(): void {
+    this.activeWebContents()?.focus?.();
   }
 
   private cycleTab(delta: 1 | -1): void {
@@ -674,6 +979,7 @@ export class AppBrowser {
     const idx = this.tabs.findIndex((t) => t.id === this.activeTabId);
     const next = (idx + delta + this.tabs.length) % this.tabs.length;
     this.activateTab(this.tabs[next].id);
+    this.focusActive();
   }
 
   private handleDownload(item: DownloadItem): void {
@@ -759,7 +1065,8 @@ export class AppBrowser {
       if (checkProtectedSelected()) return;
       record.receivedBytes = typeof item.getReceivedBytes === "function" ? item.getReceivedBytes() : record.receivedBytes;
       record.totalBytes = typeof item.getTotalBytes === "function" ? item.getTotalBytes() : record.totalBytes;
-      if (state === "interrupted") record.state = "interrupted";
+      record.state = state === "interrupted" ? "interrupted" : "progressing";
+      record.paused = typeof item.isPaused === "function" && item.isPaused();
       this.publish();
     });
 
@@ -777,7 +1084,7 @@ export class AppBrowser {
     this.downloads = [item, ...this.downloads.filter((d) => d.id !== item.id)].slice(0, DOWNLOADS_LIMIT);
   }
 
-  private syncTabFromContents(tab: TabRecord, addHistory: boolean): void {
+  private syncTabFromContents(tab: TabRecord): void {
     const contents = contentsOf(tab);
     if (!contents) return;
     const url = httpUrl(contents);
@@ -790,10 +1097,10 @@ export class AppBrowser {
       return;
     }
     if (url && tab.epoch > 0 && tab.loadingEpoch === tab.epoch) {
-      const changed = tab.url !== url;
       tab.url = url;
       tab.committed = true;
-      if (addHistory && !this.policy.ephemeral?.() && (changed || !this.history.length || this.history[0].url !== url)) {
+      if (tab.recorded !== url && !this.policy.ephemeral?.()) {
+        tab.recorded = url;
         this.history = recordHistory(this.history, {
           url,
           title: tab.title,
@@ -951,7 +1258,7 @@ export class AppBrowser {
     for (const tab of this.tabs) {
       const contents = contentsOf(tab);
       if (!contents || !tab.view) continue;
-      const shouldShow = this.shown && bigEnough && active?.id === tab.id && Boolean(tab.url) && !tab.error;
+      const shouldShow = this.shown && bigEnough && active?.id === tab.id && (Boolean(tab.url) || tab.adopted) && !tab.error;
       if (shouldShow && bounds) {
         tab.view.setBounds({
           x: Math.round(bounds.x),
@@ -985,18 +1292,26 @@ export class AppBrowser {
       return;
     }
     if (this.fullscreenTabId === tab.id) this.exitFullscreen(true);
+    // The page and its back and forward as they were, when it is this page that comes back.
+    const nav = tab.nav?.entries[tab.nav.index]?.url === url ? tab.nav : null;
+    tab.nav = null;
+    // Coming back is not another visit; going there again is.
+    tab.recorded = nav ? url : null;
+    if (tab.notice) this.dropNotice(tab);
     tab.epoch += 1;
     const epoch = tab.epoch;
     tab.url = url;
     tab.error = null;
     tab.committed = false;
     tab.loading = true;
-    tab.favicon = null;
-    tab.faviconUrl = null;
+    tab.leaving = () => this.loadIntoTab(tab, url);
+    tab.favicon = this.icons.get(url) ?? (siteOf(this.iconSite.get(tab) ?? "") === siteOf(url) ? tab.favicon : null);
+    this.iconSite.set(tab, url);
     this.scheduleSave();
     this.syncVisibility();
     this.publish();
-    contents.loadURL(url).catch((error: unknown) => {
+    const restore = nav && typeof contents.navigationHistory.restore === "function" ? contents.navigationHistory.restore({ entries: nav.entries as Electron.NavigationEntry[], index: nav.index }) : contents.loadURL(url);
+    restore.catch((error: unknown) => {
       if (tab.dead || tab.epoch !== epoch) return;
       const message = error instanceof Error ? error.message : String(error);
       if (/ERR_ABORTED/.test(message)) return;
@@ -1048,7 +1363,7 @@ export class AppBrowser {
   activeWebContents(): WebContents | null {
     if (!this.shown) return null;
     const tab = this.activeTab();
-    if (!tab || tab.dead || !tab.url || tab.error) return null;
+    if (!tab || tab.dead || (!tab.url && !tab.adopted) || tab.error) return null;
     const contents = contentsOf(tab);
     if (!contents || !tab.view?.getVisible()) return null;
     return contents;
@@ -1071,11 +1386,18 @@ export class AppBrowser {
   }
 
   newTab(rawUrl = "", activate = true): BrowserState {
-    const url = rawUrl.trim() ? normalizeBrowserInput(rawUrl, this.policy.searchEngine?.() ?? "duckduckgo") : "";
+    const url = rawUrl.trim() ? normalizeBrowserInput(rawUrl, this.engine()) : "";
     const tab = this.makeEmptyTab();
     this.tabs.push(tab);
-    if (activate || !this.activeTabId) this.activeTabId = tab.id;
-    if (url) {
+    if (activate || !this.activeTabId) this.bringForward(tab);
+    if (url && !activate && !this.shown) {
+      // Opened behind another view: it loads when it is first looked at.
+      tab.url = url;
+      tab.title = shortTitle(url);
+      tab.favicon = this.icons.get(url);
+      this.scheduleSave();
+      this.publish();
+    } else if (url) {
       this.loadIntoTab(tab, url);
     } else if (rawUrl.trim()) {
       tab.error = "Only http:// and https:// pages are supported.";
@@ -1091,7 +1413,7 @@ export class AppBrowser {
   }
 
   openUrl(rawUrl: string, opts: { newTab?: boolean; activate?: boolean } = {}): BrowserState {
-    const url = normalizeBrowserInput(rawUrl, this.policy.searchEngine?.() ?? "duckduckgo");
+    const url = normalizeBrowserInput(rawUrl, this.engine());
     if (!url) return this.snapshot();
     const activate = opts.activate !== false;
     if (opts.newTab) return this.newTab(url, activate);
@@ -1109,12 +1431,7 @@ export class AppBrowser {
   activateTab(tabId: string): BrowserState {
     const target = this.tabs.find((t) => t.id === tabId);
     if (!target) return this.snapshot();
-    if (this.fullscreenTabId && this.fullscreenTabId !== target.id) this.exitFullscreen(true);
-    this.activeTabId = target.id;
-    if (this.findState.active) {
-      this.stopFindOnTabs();
-      this.findState = { ...EMPTY_FIND };
-    }
+    if (target.id !== this.activeTabId) this.bringForward(target);
     if (this.shown && target.url && !target.error && !contentsOf(target)) {
       this.loadIntoTab(target, target.url);
     } else {
@@ -1130,14 +1447,18 @@ export class AppBrowser {
     const idx = this.tabs.findIndex((t) => t.id === id);
     if (idx < 0) return this.snapshot();
     const [removed] = this.tabs.splice(idx, 1);
+    if (removed.url) {
+      const { url, title, pinned, muted, favicon } = removed;
+      this.closed = [...this.closed, { tab: { url, title, pinned, muted, favicon, nav: this.navOf(removed) }, index: idx }].slice(-CLOSED_KEPT);
+    }
     this.destroyTab(removed);
     if (!this.tabs.length) {
       const fresh = this.makeEmptyTab();
       this.tabs.push(fresh);
       this.activeTabId = fresh.id;
     } else if (this.activeTabId === removed.id) {
-      const next = this.tabs[Math.min(idx, this.tabs.length - 1)];
-      this.activeTabId = next.id;
+      const next = this.tabs.find((t) => t.id === removed.openerId) ?? this.tabs[Math.min(idx, this.tabs.length - 1)];
+      this.bringForward(next);
       if (this.shown && next.url && !next.error && !contentsOf(next)) {
         this.loadIntoTab(next, next.url);
         return this.snapshot();
@@ -1149,6 +1470,62 @@ export class AppBrowser {
     return this.snapshot();
   }
 
+  /** The tab closed last comes back where it was, with its back and forward. */
+  private reopenTab(): void {
+    const last = this.closed.pop();
+    if (!last) return;
+    const tab = this.makeEmptyTab(last.tab);
+    tab.muted = last.tab.muted;
+    tab.nav = last.tab.nav;
+    tab.favicon ??= last.tab.favicon;
+    this.tabs.splice(Math.min(last.index, this.tabs.length), 0, tab);
+    this.sortPinned();
+    this.activateTab(tab.id);
+  }
+
+  /** Opens a page in the tab next to `opener`. */
+  private openBeside(opener: TabRecord, url: string, activate: boolean): void {
+    const tab = this.makeEmptyTab({ url, title: shortTitle(url) });
+    tab.openerId = opener.id;
+    this.insertBeside(opener, tab);
+    if (activate) this.bringForward(tab);
+    this.loadIntoTab(tab, url);
+  }
+
+  /** A link picked from a page's menu: next to that page. */
+  openFrom(contents: WebContents, url: string, background: boolean): void {
+    const opener = this.tabs.find((tab) => contentsOf(tab) === contents);
+    if (!isBrowserUrl(url)) return;
+    if (opener) this.openBeside(opener, url, !background);
+    else this.newTab(url, !background);
+  }
+
+  private sortPinned(): void {
+    this.tabs.sort((a, b) => Number(b.pinned) - Number(a.pinned));
+  }
+
+  moveTab(tabId: string, index: number): BrowserState {
+    const from = this.tabs.findIndex((tab) => tab.id === tabId);
+    if (from < 0 || !Number.isInteger(index)) return this.snapshot();
+    const [tab] = this.tabs.splice(from, 1);
+    this.tabs.splice(Math.max(0, Math.min(index, this.tabs.length)), 0, tab);
+    this.sortPinned();
+    this.scheduleSave();
+    this.publish();
+    return this.snapshot();
+  }
+
+  savePrefs(patch: Partial<BrowserPrefs>): BrowserState {
+    this.prefs = browserPrefs({ ...this.prefs, ...patch });
+    this.scheduleSave();
+    this.publish();
+    return this.snapshot();
+  }
+
+  suggest(typed: string): BrowserSuggestions {
+    return suggest(typed, { tabs: this.tabs, activeTabId: this.activeTabId, bookmarks: this.bookmarks, history: this.history, engine: this.engine() });
+  }
+
   navigate(rawInput: string, tabId?: string): BrowserState {
     const tab = this.findTab(tabId);
     if (!tab) return this.snapshot();
@@ -1158,9 +1535,9 @@ export class AppBrowser {
       tab.url = "";
       tab.title = "";
       tab.favicon = null;
-      tab.faviconUrl = null;
       tab.error = null;
       tab.loading = false;
+      tab.nav = null;
       tab.epoch += 1;
       contentsOf(tab)?.loadURL("about:blank").catch(() => undefined);
       this.syncVisibility();
@@ -1168,7 +1545,7 @@ export class AppBrowser {
       this.publish();
       return this.snapshot();
     }
-    const target = normalizeBrowserInput(trimmed, this.policy.searchEngine?.() ?? "duckduckgo");
+    const target = normalizeBrowserInput(trimmed, this.engine());
     if (!target) {
       tab.error = "Only http:// and https:// pages are supported.";
       this.policy.onBlocked?.(trimmed, "scheme");
@@ -1187,13 +1564,18 @@ export class AppBrowser {
     }
     if (command === "new-tab") return this.newTab("", true);
     if (command === "close-tab") return this.closeTab(tabId);
+    if (command === "reopen-tab") {
+      this.reopenTab();
+      return this.snapshot();
+    }
     const tab = this.findTab(tabId);
     if (!tab) return this.snapshot();
     if (command === "duplicate-tab") {
-      const copy = this.makeEmptyTab({ url: tab.url, title: tab.title, zoom: tab.zoom });
-      const idx = this.tabs.indexOf(tab);
-      this.tabs.splice(idx + 1, 0, copy);
-      this.activeTabId = copy.id;
+      const copy = this.makeEmptyTab({ url: tab.url, title: tab.title });
+      copy.nav = this.navOf(tab);
+      this.tabs.splice(this.tabs.indexOf(tab) + 1, 0, copy);
+      this.sortPinned();
+      this.bringForward(copy);
       if (copy.url) this.loadIntoTab(copy, copy.url);
       else {
         this.scheduleSave();
@@ -1204,38 +1586,71 @@ export class AppBrowser {
     }
     if (command === "toggle-pin") {
       tab.pinned = !tab.pinned;
-      this.tabs.sort((a, b) => Number(b.pinned) - Number(a.pinned));
+      this.sortPinned();
       this.scheduleSave();
       this.publish();
+      return this.snapshot();
+    }
+    if (command === "move-left" || command === "move-right") {
+      return this.moveTab(tab.id, this.tabs.indexOf(tab) + (command === "move-left" ? -1 : 1));
+    }
+    if (command === "close-others" || command === "close-right") {
+      const from = this.tabs.indexOf(tab);
+      if (this.activeTabId !== tab.id) this.activateTab(tab.id);
+      for (const item of this.tabs.filter((other, at) => other !== tab && !other.pinned && (command === "close-others" || at > from))) this.closeTab(item.id);
+      return this.snapshot();
+    }
+    if (command === "notice-allow" || command === "notice-dismiss") {
+      this.answerNotice(tab, command === "notice-allow");
+      return this.snapshot();
+    }
+    if (command === "play-pause" || command === "picture-in-picture") {
+      void this.runMedia(tab, command);
+      return this.snapshot();
+    }
+    if (command === "sleep-tab") {
+      void this.sleep(tab);
       return this.snapshot();
     }
     if (command === "toggle-mute") {
       tab.muted = !tab.muted;
       contentsOf(tab)?.setAudioMuted?.(tab.muted);
+      this.scheduleSave();
       this.publish();
       return this.snapshot();
     }
     if (command === "zoom-in" || command === "zoom-out" || command === "zoom-reset") {
       const action = command === "zoom-in" ? "in" : command === "zoom-out" ? "out" : "reset";
-      tab.zoom = nextZoom(tab.zoom, action);
-      contentsOf(tab)?.setZoomFactor?.(tab.zoom);
+      const zoom = nextZoom(tab.zoom, action);
+      const host = tab.url ? urlHost(tab.url) : "";
+      if (host && zoom !== 1) this.zooms[host] = zoom;
+      else delete this.zooms[host];
+      for (const item of this.tabs) if (item === tab || (host && item.url && urlHost(item.url) === host)) this.applyZoom(item);
+      if (!host) tab.zoom = zoom;
       this.scheduleSave();
       this.publish();
       return this.snapshot();
     }
     const contents = contentsOf(tab);
-    if (command === "reload") {
+    if (command === "reload" || command === "hard-reload") {
       if (tab.url) {
         if (!contents || tab.dead || tab.error) this.loadIntoTab(tab, tab.url);
         else {
           tab.error = null;
-          contents.reload();
+          tab.leaving = () => this.command(command, tab.id);
+          if (command === "hard-reload") {
+            tab.iconRead = null;
+            contents.reloadIgnoringCache();
+          }
+          else contents.reload();
         }
       }
       return this.snapshot();
     }
     if (!contents) return this.snapshot();
-    if (command === "back" && contents.navigationHistory.canGoBack()) contents.navigationHistory.goBack();
+    if (command === "back" || command === "forward") tab.leaving = () => this.command(command, tab.id);
+    if (command === "print") contents.print({}, () => undefined);
+    else if (command === "back" && contents.navigationHistory.canGoBack()) contents.navigationHistory.goBack();
     else if (command === "forward" && contents.navigationHistory.canGoForward()) contents.navigationHistory.goForward();
     else if (command === "stop") contents.stop();
     else if (command === "devtools") {
@@ -1243,6 +1658,26 @@ export class AppBrowser {
       else contents.openDevTools({ mode: "detach" });
     }
     return this.snapshot();
+  }
+
+  /** Acts on the page's main video or song, in whichever frame it is (players are often embedded). */
+  private async runMedia(tab: TabRecord, action: "play-pause" | "picture-in-picture"): Promise<void> {
+    const contents = contentsOf(tab);
+    if (!contents) return;
+    const code = mediaScript(action);
+    for (const frame of contents.mainFrame?.framesInSubtree ?? [contents]) {
+      if (await frame.executeJavaScript(code, true).catch(() => false)) return;
+    }
+  }
+
+  /** VibeForge was locked: nothing of a page stays on screen, a floating video included. */
+  coverUp(): void {
+    this.hide();
+    for (const tab of this.tabs) {
+      for (const frame of contentsOf(tab)?.mainFrame?.framesInSubtree ?? []) {
+        void frame.executeJavaScript("document.pictureInPictureElement && document.exitPictureInPicture()").catch(() => undefined);
+      }
+    }
   }
 
   find(query: string, opts: { forward?: boolean; findNext?: boolean } = {}): BrowserState {
@@ -1320,13 +1755,22 @@ export class AppBrowser {
 
   removeHistory(id: string): BrowserState {
     this.history = this.history.filter((item) => item.id !== id);
+    this.forgetIcons();
     this.flushSave();
     this.publish();
     return this.snapshot();
   }
 
+  /** What was removed from history doesn't stay behind as an icon. */
+  private forgetIcons(): void {
+    this.icons.keep([...this.tabs, ...this.bookmarks, ...this.history].map((item) => item.url));
+    this.icons.rev += 1;
+  }
+
   clearHistory(): BrowserState {
     this.history = [];
+    this.closed = [];
+    this.forgetIcons();
     this.flushSave();
     this.publish();
     return this.snapshot();
@@ -1341,6 +1785,32 @@ export class AppBrowser {
     const row = this.downloads.find((d) => d.id === id);
     if (row && row.state === "progressing") row.state = "cancelled";
     this.publish();
+    return this.snapshot();
+  }
+
+  /** Pauses a download, or goes on with a paused one. */
+  pauseDownload(id: string): BrowserState {
+    const item = this.activeDownloadItems.get(id);
+    const row = this.downloads.find((d) => d.id === id);
+    if (item && row) {
+      if (item.isPaused()) item.resume();
+      else item.pause();
+      row.paused = item.isPaused();
+      this.publish();
+    }
+    return this.snapshot();
+  }
+
+  /** Starts a download that was cancelled or cut off again, asking where to save it as at first. */
+  retryDownload(id: string): BrowserState {
+    const row = this.downloads.find((d) => d.id === id);
+    if (row && row.state !== "progressing" && row.state !== "completed" && isBrowserUrl(row.url)) {
+      this.downloads = this.downloads.filter((d) => d !== row);
+      const contents = this.tabs.map(contentsOf).find(Boolean) ?? null;
+      if (contents) contents.downloadURL(row.url);
+      else session.fromPartition("persist:browser").downloadURL(row.url);
+      this.publish();
+    }
     return this.snapshot();
   }
 
@@ -1386,9 +1856,14 @@ export class AppBrowser {
     this.tabs.push(fresh);
     this.activeTabId = fresh.id;
     this.history = [];
+    this.closed = [];
+    this.zooms = {};
+    this.icons.keep([]);
+    this.icons.rev += 1;
+    this.iconsSaved = this.icons.rev;
     this.downloads = [];
     this.findState = { ...EMPTY_FIND };
-    this.store.clearSession(this.bookmarks);
+    this.store.clearSession(this.bookmarks, this.prefs);
     if (this.policy.clearSessionData) {
       await this.policy.clearSessionData();
     } else if (session && typeof session.fromPartition === "function") {
@@ -1403,9 +1878,44 @@ export class AppBrowser {
     return this.snapshot();
   }
 
+  /**
+   * On the way out: a sign-in that lasts "until the browser closes" is given two more weeks, as tabs
+   * come back after a restart too. The cookies stay in the browser's own jar; nothing is copied out.
+   */
+  async keepSignIns(now = Date.now()): Promise<void> {
+    if (!this.prefs.keepSignedIn || this.policy.ephemeral?.()) return;
+    const jar = this.policy.cookies?.() ?? session.fromPartition("persist:browser").cookies;
+    const ending = (await jar.get({})).filter((cookie: Cookie) => cookie.session && cookie.domain);
+    await Promise.allSettled(
+      ending.map(({ name, value, domain = "", hostOnly, path: at = "/", secure, httpOnly, sameSite }) =>
+        jar.set({
+          url: `${secure ? "https" : "http"}://${domain.replace(/^\./, "")}${at}`,
+          name,
+          value,
+          ...(hostOnly ? {} : { domain }),
+          path: at,
+          secure,
+          httpOnly,
+          sameSite,
+          expirationDate: Math.floor(now / 1000) + KEEP_SIGNED_IN_S,
+        }),
+      ),
+    );
+    await jar.flushStore();
+  }
+
   private destroyTab(tab: TabRecord): void {
     if (this.fullscreenTabId === tab.id) this.leaveFullscreen(tab);
     tab.dead = true;
+    this.letGo(tab);
+  }
+
+  /** Closes a tab's page and gives its memory back; the tab itself can stay. */
+  private letGo(tab: TabRecord): void {
+    tab.signIn?.();
+    tab.signIn = null;
+    tab.audible = false;
+    tab.playing = false;
     this.detachView(tab);
     const contents = contentsOf(tab);
     tab.view = null;
@@ -1419,12 +1929,16 @@ export class AppBrowser {
   }
 
   dispose(): void {
+    if (this.sleepTimer) clearInterval(this.sleepTimer);
+    this.sleepTimer = null;
     if (this.fullscreenTabId) this.leaveFullscreen();
     this.flushSave();
     for (const item of this.activeDownloadItems.values()) item.cancel?.();
     this.activeDownloadItems.clear();
     for (const tab of this.tabs) {
       try {
+        // The window can come back from the tray: its tabs then load as they were.
+        tab.nav = this.navOf(tab);
         this.destroyTab(tab);
       } catch {
         tab.view = null;

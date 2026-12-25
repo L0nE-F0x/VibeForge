@@ -3,7 +3,7 @@ import type { Deleted, LiveSession, NoteTarget, RunView } from "../shared/api.js
 import type { AttentionMark } from "./attention.js";
 import { call, errorText } from "./api.js";
 import { t as translate, useT } from "./i18n/index.js";
-import { covers, sameBox, type Box, type Layer } from "./floating.js";
+import { carve, covers, sameBox, type Box, type Layer } from "./floating.js";
 import { isShortcut } from "./shortcuts.js";
 
 // ------------------------------------------------------------------ routes
@@ -260,7 +260,8 @@ export function noteRoute(target: NoteTarget): Route | null {
 // they take, and while one of them lands on the dock, the dock shows a still of its page instead.
 
 let dockArea: Box | null = null;
-const layers = new Map<symbol, Layer>();
+/** `passive`: a bar, toast or card. The page beneath it makes room and keeps running rather than stepping aside. */
+const layers = new Map<symbol, { layer: Layer; passive: boolean }>();
 const layerListeners = new Set<() => void>();
 
 function layersChanged(): void {
@@ -288,9 +289,28 @@ export function useDockArea(): Box | null {
   return useSyncExternalStore(subscribeLayers, () => dockArea);
 }
 
-/** Whether a registered layer lands on the dock right now. */
+const activeLayers = () => [...layers.values()].filter((item) => !item.passive).map((item) => item.layer);
+const passiveBoxes = () => [...layers.values()].flatMap((item) => (item.passive && item.layer !== "window" ? [item.layer] : []));
+
+/** Whether a registered layer lands on the dock right now, and the page can't simply make room for it. */
 export function dockCovered(): boolean {
-  return covers(layers.values(), dockArea);
+  if (!dockArea) return false;
+  return covers(activeLayers(), dockArea) || carve(dockArea, passiveBoxes()) === null;
+}
+
+/** The part of the dock's area its live page may fill: all of it, less what a bar, toast or card needs. */
+export function dockFit(): Box | null {
+  return dockArea && (carve(dockArea, passiveBoxes()) ?? dockArea);
+}
+
+const fitKey = () => {
+  const fit = dockFit();
+  return fit ? `${fit.left} ${fit.top} ${fit.right} ${fit.bottom}` : "";
+};
+
+/** Changes whenever the room for the live page does. */
+export function useDockFit(): string {
+  return useSyncExternalStore(subscribeLayers, fitKey);
 }
 
 /** True while a registered layer lands on the dock. */
@@ -300,7 +320,7 @@ export function useDockCovered(): boolean {
 
 /** Whether a full-window modal overlay (dialog, sheet, switcher, tour, Viby bar) is open right now. */
 export function windowOverlayCovered(): boolean {
-  for (const layer of layers.values()) {
+  for (const { layer } of layers.values()) {
     if (layer === "window") return true;
   }
   return false;
@@ -312,17 +332,17 @@ export function useWindowOverlayCovered(): boolean {
 }
 
 /** Register the space a floating layer takes; null while it takes none. Pass a stable value. */
-export function useLayer(layer: Layer | null): void {
+export function useLayer(layer: Layer | null, passive = false): void {
   const id = useRef(Symbol("layer")).current;
   useLayoutEffect(() => {
     if (!layer) return;
-    layers.set(id, layer);
+    layers.set(id, { layer, passive });
     layersChanged();
     return () => {
       layers.delete(id);
       layersChanged();
     };
-  }, [id, layer]);
+  }, [id, layer, passive]);
 }
 
 /** A dialog, sheet or tour: its scrim covers the whole window while it is open. */

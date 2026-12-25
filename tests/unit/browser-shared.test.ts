@@ -11,8 +11,11 @@ import {
   nextZoom,
   normalizeBrowserInput,
   recordHistory,
+  plainUserAgent,
   safeDownloadName,
+  suggest,
   toggleBookmark,
+  topSites,
   urlHost,
 } from "../../src/shared/browser.js";
 
@@ -114,4 +117,47 @@ describe("shared browser helpers", () => {
     expect(safeDownloadName("..")).toBe("download");
     expect(safeDownloadName("   ")).toBe("download");
   });
+});
+
+describe("the address bar's suggestions", () => {
+  const now = Date.parse("2026-12-25T12:00:00Z");
+  const visit = (url: string, title: string, id = url) => ({ id, url, title, visitedAt: "2026-12-25T10:00:00Z" });
+  const from = {
+    tabs: [{ id: "t1", url: "https://news.example/", title: "News" }, { id: "t2", url: "https://www.youtube.com/watch?v=1", title: "Lofi beats" }],
+    activeTabId: "t1",
+    bookmarks: [{ id: "b1", url: "https://docs.example/", title: "Docs", addedAt: "" }],
+    history: [visit("https://www.youtube.com/", "YouTube"), visit("https://news.example/story", "A story about youth")],
+    engine: "duckduckgo" as const,
+  };
+
+  it("start with what was typed, then open tabs, then pages known", () => {
+    const { items, complete } = suggest("you", from, 8, now);
+    expect(items[0]).toMatchObject({ kind: "search", title: "you" });
+    expect(items[1]).toMatchObject({ kind: "tab", tabId: "t2" });
+    expect(items[2]).toMatchObject({ kind: "history", url: "https://www.youtube.com/" });
+    expect(complete).toBe("youtube.com");
+  });
+
+  it("open an address as one, and never finish a search", () => {
+    expect(suggest("docs.example", from, 8, now).items[0]).toMatchObject({ kind: "go", url: "https://docs.example" });
+    expect(suggest("lofi be", from, 8, now)).toMatchObject({ complete: null });
+    expect(suggest("lofi be", from, 8, now).items[1]).toMatchObject({ kind: "tab" });
+  });
+});
+
+describe("pages you use most", () => {
+  it("are listed once a site, the most used first", () => {
+    const now = Date.parse("2026-12-25T12:00:00Z");
+    const at = "2026-12-25T10:00:00Z";
+    const sites = topSites([
+      { id: "1", url: "https://a.example/x", title: "A", visitedAt: at },
+      { id: "2", url: "https://b.example/", title: "B", visitedAt: at },
+      { id: "3", url: "https://b.example/", title: "B", visitedAt: at },
+    ], undefined, now);
+    expect(sites.map((site) => new URL(site.url).hostname)).toEqual(["b.example", "a.example"]);
+  });
+});
+
+it("tells sites what browser engine this is, not which app", () => {
+  expect(plainUserAgent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) vibeforge/4.8.0 Chrome/150.0.0.0 Electron/45.7.0 Safari/537.36")).toBe("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36");
 });

@@ -160,6 +160,16 @@ const LIST = [
   { id: "browser.bookmark", keys: "Ctrl+D", label: "shortcuts.browserBookmark", group: "shortcuts.browser", scope: "browser", paused: "overlay" },
   { id: "browser.history", keys: "Ctrl+H", label: "shortcuts.browserHistory", group: "shortcuts.browser", scope: "browser", paused: "overlay" },
   { id: "browser.downloads", keys: "Ctrl+J", label: "shortcuts.browserDownloads", group: "shortcuts.browser", scope: "browser", paused: "overlay" },
+  { id: "browser.back", keys: "Alt+←", label: "shortcuts.browserBack", group: "shortcuts.browser", scope: "browser", paused: "overlay" },
+  { id: "browser.forward", keys: "Alt+→", label: "shortcuts.browserForward", group: "shortcuts.browser", scope: "browser", paused: "overlay" },
+  { id: "browser.hardReload", keys: "Ctrl+Shift+R", label: "browser.hardReload", group: "shortcuts.browser", scope: "browser", paused: "overlay" },
+  { id: "browser.reopenTab", keys: "Ctrl+Shift+T", label: "browser.reopenTab", group: "shortcuts.browser", scope: "browser", paused: "overlay" },
+  { id: "browser.tabPlace", keys: "Alt+1…9", label: "shortcuts.browserTabPlace", group: "shortcuts.browser", scope: "browser", paused: "overlay" },
+  { id: "browser.moveTab", keys: "Ctrl+Shift+PgUp/PgDn", label: "shortcuts.browserMoveTab", group: "shortcuts.browser", scope: "browser", paused: "overlay" },
+  { id: "browser.openInTab", keys: "Alt+Enter", label: "shortcuts.browserOpenInTab", group: "shortcuts.browser", scope: "browser", paused: "overlay" },
+  { id: "browser.findNext", keys: "F3", label: "browser.findNext", group: "shortcuts.browser", scope: "browser", paused: "overlay" },
+  { id: "browser.print", keys: "Ctrl+P", label: "browser.print", group: "shortcuts.browser", scope: "browser", paused: "overlay" },
+  { id: "browser.devtools", keys: "F12", label: "dock.devtools", group: "shortcuts.browser", scope: "browser", paused: "overlay" },
 
   // ---------------------------------------------------------------- the tour's own, while it is up
   { id: "tour.back", keys: "←", label: "common.back", group: "shortcuts.anywhere", scope: "tour", paused: "never", chord: { key: "ArrowLeft" }, offSheet: true },

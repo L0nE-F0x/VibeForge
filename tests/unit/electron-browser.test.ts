@@ -5,7 +5,8 @@ import path from "node:path";
 import type { BrowserWindow, DownloadItem, WebContentsView, WebContentsViewConstructorOptions } from "electron";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BrowserStore } from "../../src/core/browser-store.js";
-import { AppBrowser, readFavicon, type BrowserBlockedReason, type BrowserUiAction } from "../../electron/browser.js";
+import { readFavicon } from "../../electron/browser-icons.js";
+import { AppBrowser, type BrowserBlockedReason, type BrowserUiAction } from "../../electron/browser.js";
 
 class FakeWebContents extends EventEmitter {
   url = "about:blank";
@@ -19,11 +20,25 @@ class FakeWebContents extends EventEmitter {
     forward: false,
     canGoBack: () => this.history.back,
     canGoForward: () => this.history.forward,
+    entries: [] as Array<{ url: string; title: string }>,
+    getAllEntries: () => this.history.entries,
+    getActiveIndex: () => this.history.entries.length - 1,
+    restore: vi.fn(async ({ entries, index }: { entries: Array<{ url: string; title: string }>; index: number }) => {
+      this.history.entries = entries;
+      this.url = entries[index].url;
+      this.emit("did-start-loading");
+      this.emit("did-navigate");
+      this.emit("did-stop-loading");
+    }),
     goBack: vi.fn(),
     goForward: vi.fn(),
   };
   navigationHistory = this.history;
-  windowOpenHandler: ((details: { url: string }) => { action: string }) | null = null;
+  windowOpenHandler: ((details: { url: string; disposition?: string }) => { action: string; createWindow?: (options: object) => unknown }) | null = null;
+  focus = vi.fn();
+  reloadIgnoringCache = vi.fn();
+  private static made = 0;
+  id = ++FakeWebContents.made;
   session: FakeSession;
 
   constructor(session: FakeSession) {
@@ -42,6 +57,7 @@ class FakeWebContents extends EventEmitter {
   }
   async loadURL(target: string) {
     this.url = target;
+    this.history.entries = [...this.history.entries, { url: target, title: "" }];
     this.emit("did-start-loading");
     this.emit("did-navigate");
     this.emit("did-stop-loading");
@@ -57,7 +73,7 @@ class FakeWebContents extends EventEmitter {
   setZoomFactor(zoom: number) {
     this.zoom = zoom;
   }
-  setWindowOpenHandler(handler: (details: { url: string }) => { action: string }) {
+  setWindowOpenHandler(handler: NonNullable<FakeWebContents["windowOpenHandler"]>) {
     this.windowOpenHandler = handler;
   }
   isDevToolsOpened() {
@@ -295,14 +311,9 @@ describe("AppBrowser (main-process dedicated Browser view)", () => {
     h.browser.findStop();
     expect(h.browser.state().find.active).toBe(false);
 
-    // window.open creates a new tab and returns deny
-    const winOpen = wc.windowOpenHandler!({ url: "https://example.com/two" });
-    expect(winOpen).toEqual({ action: "deny" });
-    expect(h.browser.state().tabs).toHaveLength(3);
-
     // External open
     await h.browser.openExternal();
-    expect(h.openExternal).toHaveBeenCalledWith("https://example.com/two");
+    expect(h.openExternal).toHaveBeenCalledWith("https://example.com/one");
 
     // Closing last tab keeps one clean New Tab
     for (const tab of [...h.browser.state().tabs]) h.browser.closeTab(tab.id);
@@ -553,15 +564,21 @@ describe("a tab's icon", () => {
     return { ...h, wc: h.views[0].webContents!, icon: () => h.browser.state().tabs[0].favicon };
   }
 
-  it("is read through the browser's session, without cookies, and handed over as a picture the window may show", async () => {
+  it("is read once through the browser's session, with the site's cookies on its own site, and handed over as a picture the window may show", async () => {
     const h = await opened();
     h.wc.emit("page-favicon-updated", {}, ["https://example.com/favicon.ico"]);
     expect(h.icon()).toBeNull();
     await vi.waitFor(() => expect(h.icon()).toBe(PNG));
+    const reads = h.fakeSession.fetch.mock.calls.length;
     h.wc.emit("page-favicon-updated", {}, ["https://example.com/favicon.ico"]);
     expect(h.icon()).toBe(PNG);
-    expect(h.fakeSession.fetch).toHaveBeenCalledTimes(1);
-    expect(h.fakeSession.fetch.mock.calls[0][1]).toMatchObject({ credentials: "omit" });
+    expect(h.fakeSession.fetch).toHaveBeenCalledTimes(reads);
+    expect(h.fakeSession.fetch.mock.calls[0][1]).toMatchObject({ credentials: "include" });
+    // Another site's server gets no cookies with it.
+    h.fakeSession.fetch.mockClear();
+    h.wc.emit("page-favicon-updated", {}, ["https://cdn.example.net/icon.png"]);
+    await vi.waitFor(() => expect(h.fakeSession.fetch).toHaveBeenCalled());
+    expect(h.fakeSession.fetch.mock.calls[0]).toMatchObject(["https://cdn.example.net/icon.png", { credentials: "omit" }]);
   });
 
   it("stays while you move about a site, and goes when a link leads to another", async () => {
@@ -578,7 +595,9 @@ describe("a tab's icon", () => {
 
   it("never comes late onto another page", async () => {
     const h = await opened();
+    await vi.waitFor(() => expect(h.icon()).toBe(PNG));
     let finish: (response: Response) => void = () => undefined;
+    h.fakeSession.fetch.mockImplementation(async () => new Response("gone", { status: 404 }));
     h.fakeSession.fetch.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
     h.wc.emit("page-favicon-updated", {}, ["https://example.com/slow.png"]);
     h.browser.navigate("https://example.org/");
@@ -592,9 +611,168 @@ describe("a tab's icon", () => {
     const image = { "Content-Type": "image/png" };
     expect(await from(async () => new Response("<p>no</p>", { headers: { "Content-Type": "text/html" } }))).toBeNull();
     expect(await from(async () => new Response("gone", { status: 404, headers: image }))).toBeNull();
-    expect(await from(async () => new Response(new Uint8Array(300 * 1024), { headers: image }))).toBeNull();
+    expect(await from(async () => new Response(new Uint8Array(2 * 1024 * 1024), { headers: image }))).toBeNull();
     expect(await from(async () => new Response(null, { headers: image }))).toBeNull();
     expect(await from(async () => Promise.reject(new Error("offline")))).toBeNull();
     expect(await readFavicon(null, "https://example.com/icon")).toBeNull();
+  });
+});
+
+describe("tabs", () => {
+  /** A few tabs, each with its page open, the first in front. */
+  async function withTabs(...urls: string[]) {
+    const h = harness();
+    h.browser.show({ x: 0, y: 0, width: 800, height: 600 });
+    h.browser.navigate(urls[0]);
+    for (const url of urls.slice(1)) h.browser.newTab(url, false);
+    await vi.waitFor(() => expect(h.browser.state().tabs.every((tab) => !tab.loading)).toBe(true));
+    const page = (url: string) => h.views.find((view) => view.webContents?.url === url)?.webContents as FakeWebContents;
+    const urlsNow = () => h.browser.state().tabs.map((tab) => tab.url);
+    const id = (url: string) => h.browser.state().tabs.find((tab) => tab.url === url)?.id ?? "";
+    return { ...h, page, urlsNow, id };
+  }
+  const [A, B, C] = ["https://a.example/", "https://b.example/", "https://c.example/"];
+
+  it("open a page's own windows beside it, tied to it, and only after a click", async () => {
+    const h = await withTabs(A, B);
+    const opener = h.page(A);
+    expect(opener.windowOpenHandler!({ url: C, disposition: "foreground-tab" })).toEqual({ action: "deny" });
+    expect(h.browser.state().tabs[0].notice).toEqual({ kind: "popup", url: C });
+
+    opener.emit("input-event", {}, { type: "mouseDown" });
+    const behind = opener.windowOpenHandler!({ url: C, disposition: "background-tab" });
+    expect(behind.action).toBe("allow");
+    const made = behind.createWindow!({ webPreferences: {} });
+    expect(made).toBe(h.views.at(-1)?.webContents);
+    expect(h.urlsNow()).toEqual([A, C, B]);
+    expect(h.browser.state().activeTabId).toBe(h.id(A));
+
+    // A sign-in window that starts empty, then closes itself: back to the page that asked.
+    const popup = opener.windowOpenHandler!({ url: "about:blank", disposition: "new-window" });
+    popup.createWindow!({ webPreferences: {} });
+    expect(h.browser.state().tabs).toHaveLength(4);
+    h.views.at(-1)?.webContents?.close();
+    expect(h.browser.state().tabs).toHaveLength(3);
+    expect(h.browser.state().activeTabId).toBe(h.id(A));
+    h.browser.dispose();
+  });
+
+  it("ask before opening another app, and before leaving a page with something unsaved", async () => {
+    const h = await withTabs(A);
+    const prevent = vi.fn();
+    h.page(A).emit("will-navigate", { preventDefault: prevent }, "mailto:someone@example.com");
+    expect(prevent).toHaveBeenCalled();
+    expect(h.browser.state().tabs[0]).toMatchObject({ error: null, notice: { kind: "external", url: "mailto:someone@example.com" } });
+    expect(h.openExternal).not.toHaveBeenCalled();
+    h.browser.command("notice-allow");
+    expect(h.openExternal).toHaveBeenCalledWith("mailto:someone@example.com");
+    expect(h.browser.state().tabs[0].notice).toBeNull();
+    // A file or a script isn't an app's: the link just does nothing.
+    h.page(A).emit("will-navigate", { preventDefault: prevent }, "file:///etc/passwd");
+    expect(h.browser.state().tabs[0]).toMatchObject({ error: null, notice: null });
+
+    const stay = vi.fn();
+    h.page(A).emit("will-prevent-unload", { preventDefault: stay });
+    expect(stay).not.toHaveBeenCalled();
+    expect(h.browser.state().tabs[0].notice?.kind).toBe("unsaved");
+    h.browser.command("notice-allow");
+    h.page(A).emit("will-prevent-unload", { preventDefault: stay });
+    expect(stay).toHaveBeenCalled();
+    h.browser.dispose();
+  });
+
+  it("hand a site's sign-in to the server that asked, and refuse it when the tab goes", async () => {
+    const h = await withTabs(A);
+    const answer = vi.fn();
+    const login = { url: A };
+    h.page(A).emit("login", { preventDefault: vi.fn() }, login, { realm: "Staff", host: "a.example" }, answer);
+    expect(h.browser.state().tabs[0].notice).toMatchObject({ kind: "sign-in", realm: "Staff", again: false });
+    h.browser.signIn(h.id(A), "me", "secret");
+    expect(answer).toHaveBeenCalledWith("me", "secret");
+    expect(JSON.stringify(h.states)).not.toContain("secret");
+    const second = vi.fn();
+    h.page(A).emit("login", { preventDefault: vi.fn() }, login, { realm: "", host: "a.example" }, second);
+    h.browser.closeTab();
+    expect(second).toHaveBeenCalledWith();
+    h.browser.dispose();
+  });
+
+  it("move, close in groups, and come back where they were with their back and forward", async () => {
+    const h = await withTabs(A, B, C);
+    h.browser.moveTab(h.id(C), 0);
+    expect(h.urlsNow()).toEqual([C, A, B]);
+    h.browser.command("toggle-pin", h.id(B));
+    expect(h.urlsNow()).toEqual([B, C, A]);
+    // A pinned tab stays at the front, however it is dragged.
+    h.browser.moveTab(h.id(A), 0);
+    expect(h.urlsNow()).toEqual([B, A, C]);
+    h.page(C).history.entries = [{ url: "https://c.example/start", title: "Start" }, { url: C, title: "C" }];
+    h.browser.command("close-others", h.id(A));
+    expect(h.urlsNow()).toEqual([B, A]);
+    expect(h.browser.state().closedTabs).toBe(1);
+    h.browser.command("reopen-tab");
+    expect(h.urlsNow()).toEqual([B, A, C]);
+    const back = h.views.at(-1)?.webContents as FakeWebContents;
+    expect(back.history.restore).toHaveBeenCalledWith({ entries: [expect.objectContaining({ title: "Start" }), expect.objectContaining({ url: C })], index: 1 });
+    h.browser.dispose();
+  });
+
+  it("go to sleep when left alone, but never with something going on", async () => {
+    const h = await withTabs(A, B, C);
+    const later = Date.now() + 3 * 60 * 60_000;
+    h.page(B).emit("media-started-playing");
+    await h.browser.sleepIdle(later);
+    const asleep = () => Object.fromEntries(h.browser.state().tabs.map((tab) => [tab.url, tab.asleep]));
+    expect(asleep()).toEqual({ [A]: false, [B]: false, [C]: true });
+    // One with something typed in it stays awake too.
+    h.page(B).emit("media-paused");
+    h.page(B).executeJavaScript.mockResolvedValueOnce(true);
+    await h.browser.sleepIdle(later);
+    expect(asleep()[B]).toBe(false);
+    h.browser.savePrefs({ sleepTabs: false });
+    await h.browser.sleepIdle(later);
+    expect(asleep()[B]).toBe(false);
+    h.browser.activateTab(h.id(C));
+    expect(asleep()[C]).toBe(false);
+    h.browser.dispose();
+  });
+
+  it("share a site's zoom, and find it again after a restart", async () => {
+    const h = await withTabs(A, "https://a.example/two", B);
+    h.browser.command("zoom-in");
+    expect(h.browser.state().tabs.map((tab) => tab.zoom)).toEqual([1.1, 1.1, 1]);
+    h.browser.dispose();
+    const again = new AppBrowser(() => null, () => undefined, new BrowserStore(h.dir), () => { throw new Error("no window"); });
+    expect(again.state().tabs.map((tab) => tab.zoom)).toEqual([1.1, 1.1, 1]);
+    again.dispose();
+  });
+
+  it("keep sign-ins that would end with the browser, for a while, in its own jar", async () => {
+    const set = vi.fn(async () => undefined);
+    const jar = {
+      get: async () => [
+        { name: "sid", value: "1", session: true, domain: "a.example", hostOnly: true, path: "/", secure: true, httpOnly: true, sameSite: "strict" },
+        { name: "wide", value: "2", session: true, domain: ".a.example", hostOnly: false, path: "/x", secure: false, httpOnly: false, sameSite: "lax" },
+        { name: "lasting", value: "3", session: false, domain: "a.example", expirationDate: 9e9 },
+      ],
+      set,
+      flushStore: vi.fn(async () => undefined),
+    };
+    let ephemeral = true;
+    const h = harness({ cookies: () => jar as never, ephemeral: () => ephemeral });
+    await h.browser.keepSignIns();
+    expect(set).not.toHaveBeenCalled();
+    ephemeral = false;
+    await h.browser.keepSignIns(0);
+    const expirationDate = 14 * 24 * 60 * 60;
+    expect(set.mock.calls).toEqual([
+      [{ url: "https://a.example/", name: "sid", value: "1", path: "/", secure: true, httpOnly: true, sameSite: "strict", expirationDate }],
+      [{ url: "http://a.example/x", name: "wide", value: "2", domain: ".a.example", path: "/x", secure: false, httpOnly: false, sameSite: "lax", expirationDate }],
+    ]);
+    set.mockClear();
+    h.browser.savePrefs({ keepSignedIn: false });
+    await h.browser.keepSignIns();
+    expect(set).not.toHaveBeenCalled();
+    h.browser.dispose();
   });
 });

@@ -34,7 +34,7 @@ export class Quit {
       voice: Pick<Voice, "dispose">;
       sync?: { stop(): Promise<void> };
       dock?: { clearData(): Promise<void> };
-      browser?: { clearData(): Promise<unknown> };
+      browser?: { clearData(): Promise<unknown>; keepSignIns?(): Promise<void> };
       isDockEphemeral?: () => boolean;
       disposeSecurity?: () => void;
       disposeScreen?: () => void | Promise<void>;
@@ -98,7 +98,7 @@ export class Quit {
           ).then((cleared) => {
             if (!cleared) log.warn("Ephemeral browser data did not clear in time; quitting without waiting for it");
           })
-        : Promise.resolve();
+        : settleWithin(Promise.resolve(this.parts.browser?.keepSignIns?.()), DOCK_CLEAR_MS, (error) => log.warn(`Browser sign-ins could not be kept: ${describeError(error)}`));
     const screen = this.parts.disposeScreen
       ? settleWithin(Promise.resolve().then(() => this.parts.disposeScreen?.()), SCREEN_STOP_MS, (error) => log.warn(`The Remote Screen did not stop cleanly: ${describeError(error)}`)).then((ended) => {
           if (!ended) log.warn("The Remote Screen did not stop in time; quitting without waiting for it");
