@@ -60,7 +60,8 @@ test("a question outlives the command, the conversation and the turn", async () 
   expect(calls(app, "codex", "run")).toMatchObject([stoppedWaiting, stoppedWaiting]);
   const [first, second] = asked(app, "codex");
 
-  await app.click({ name: "New", role: "button", within: ".viby-top" });
+  await app.click({ name: "More", role: "button", within: ".viby-top" });
+  await app.click({ name: "New", role: "button", within: ".viby-more-popover" });
   await app.waitFor(async () => !(await app.text(".viby-view")).includes("Codex is on it."), { what: "a new conversation" });
   expect(await cards(app)).toEqual([expect.stringContaining(sorting), expect.stringContaining(colour)]);
 

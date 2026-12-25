@@ -6,10 +6,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+## [4.7.0] - 2026-12-25
+
+Smart terminal links with a right-click browser and file picker plus Code's Quick Preview, alongside a streamlined, more reliable Viby with unified Watch & Proactive calls.
+
 ### Added
 
 - **Smart terminal links, right-click browser picker, and side-panel Quick Preview.** Right-clicking any URL in a terminal opens a clean context menu to choose between **Code side browser**, **VibeForge Browser** (active or background tab), **System browser**, or **Copy link** without accidentally opening the link. Local dev URLs (`localhost`, `127.0.0.1`, `*.local`) default to Code's side browser while external web links default to your system browser (both configurable in **Settings → Defaults**, along with an optional **Require Ctrl+Click** click guard and a one-click **Open in VibeForge Browser** button in the side browser toolbar).
 - **Clickable OSC 8 `file://` links, verified file/media paths, and Code's Preview tab.** Terminals now recognize OSC 8 `file://` hyperlinks (including titled Markdown citations from Codex and other CLIs) and verified file/media paths on disk (`README.md`, `clip.mp4`, `song.wav`, `src/app.ts:42`), opening Markdown, images, audio, video, and text in Code's new **Preview** side tab (or in your OS default app / file manager via Settings or right-click **Show in file manager** / **Reveal in Files panel**). Executable scripts and binaries reveal in your file manager on click instead of running, and Protected Paths are enforced across `app.openPath`, `app.showInFolder`, and Quick Preview.
+- **Unified Keep watch & Proactive calls hub and calmer Viby header.** **Keep watch** and **Proactive calls** now share a single tabbed modal from **Keep watch** (and the active watch strip), while secondary tools (**Proactive calls**, **Reminders**, **RambleVibes**, **Viby memory**, **Remote**, **New conversation**, and **Viby settings**) consolidate cleanly into a **More** (`⋯`) menu when idle so pills appear in the header only when active. Agent updates containing localhost URLs also show one-click **Open in side browser** and **Open in Browser** chips.
+
+### Fixed
+
+- **Viby reliability and follow-through.** Fixed polite imperatives (`"Can we open Chrome?"`, `"Could we start Codex in Garden?"`) and mixed question-plus-action prompts being blocked as discussion-only or information-only; expanded natural explicit Go confirmations (`"yes, go ahead"`, `"go ahead and run it"`, `"yes, open it"`) without weakening reading/safety guards; bypassed 0 ms regex reflexes for conversational or multi-sentence turns; versioned Viby's prompt rules (`VIBY_RULES_VERSION`) and hashed rules into warm Claude session keys so resumed threads never run against stale instructions; added live state deltas for Watch, Proactive calls, and RambleVibes; stopped passive desktop window lists and routine finished announcements from tainting later turns as `untrackedRead`; removed the silent Claude `haiku` downgrade during voice calls so your chosen model stays active; honored **Allow full Viby self-control** without spurious approval stalls on user-named non-destructive steps; held early TTS drafts until guard checks pass; and automatically opened loopback preview URLs in VibeForge Browser when a linked CLI asks Viby to open a local preview (outside Ask-for-everything mode), preventing `"Waits for Viby"` stalls.
 
 ## [4.6.1] - 2026-12-23
 
@@ -2294,7 +2303,8 @@ curl -fsSL https://vibe-forge.net/install | bash
 
 The installer now installs the newest release rather than the latest commit.
 
-[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v4.6.1...HEAD
+[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v4.7.0...HEAD
+[4.7.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.7.0
 [4.6.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.6.1
 [4.6.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.6.0
 [4.5.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.5.1

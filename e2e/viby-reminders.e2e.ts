@@ -116,7 +116,8 @@ test("a reaction stays on its answer, asks what to do differently, and is told t
   const log = () => fs.readFileSync(path.join(app.paths.standins, "claude.calls.jsonl"), "utf8");
   await app.waitFor(() => log().includes("Keep it to one sentence"), { what: "the planner to be told" });
 
-  await app.click({ name: /memory/i, role: "button", within: ".viby-view" });
+  await app.click({ name: "More", role: "button", within: ".viby-view" });
+  await app.click({ name: /memory/i, role: "button", within: ".viby-more-popover" });
   await app.waitFor(`document.querySelectorAll(".learned-list li").length === 1`, { what: "what Viby learned" });
   await app.screenshot("viby-learned");
   await app.click({ name: "Forget this", role: "button" });

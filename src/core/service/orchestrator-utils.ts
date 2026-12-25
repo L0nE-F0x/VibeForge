@@ -141,6 +141,9 @@ export interface LiveSectionFingerprints {
   running: string;
   messages: string;
   copies: string;
+  watch: string;
+  proactive: string;
+  rambles: string;
 }
 
 export function liveSectionFingerprints(context: PlanContext): LiveSectionFingerprints {
@@ -151,13 +154,16 @@ export function liveSectionFingerprints(context: PlanContext): LiveSectionFinger
     // Without their ages, and without how long a CLI has been at something: those change by themselves.
     messages: JSON.stringify([(context.messages ?? []).map((m) => [m.id, m.waits, m.text]), context.circles ?? []]),
     copies: JSON.stringify((context.copies ?? []).map((c) => `${c.id}:${c.name}:${c.branch}:${c.workspace}`)),
+    watch: JSON.stringify(context.watch ?? null),
+    proactive: JSON.stringify([context.proactiveRules ?? [], context.activeProactive ?? null]),
+    rambles: JSON.stringify((context.rambles ?? []).map((r) => `${r.title}:${r.targetKind}:${r.targetName}`)),
   };
 }
 
 /** Compact fingerprint of workspaces, live sessions, and review copies so cached planners hear deltas. */
 export function liveStateFingerprint(context: PlanContext): string {
   const s = liveSectionFingerprints(context);
-  return JSON.stringify([s.clis, s.workspaces, s.running, s.messages, s.copies]);
+  return JSON.stringify([s.clis, s.workspaces, s.running, s.messages, s.copies, s.watch, s.proactive, s.rambles]);
 }
 
 export function formatLiveUpdate(context: PlanContext, prev?: LiveSectionFingerprints | null): string {
@@ -188,6 +194,26 @@ export function formatLiveUpdate(context: PlanContext, prev?: LiveSectionFingerp
   if (!prev || prev.copies !== cur.copies) {
     const copies = context.copies?.length ? context.copies.map((c) => `${c.id} (${c.name}, ${c.branch} from ${c.workspace})`).join(", ") : "none";
     lines.push(`- Copies waiting for review: ${copies}`);
+  }
+  if (prev ? prev.watch !== cur.watch : Boolean(context.watch)) {
+    lines.push(
+      context.watch
+        ? `- Watch: until ${new Date(context.watch.until).toISOString()} over ${context.watch.over.join(", ") || "closed CLIs"}; goal ${JSON.stringify(cutText(context.watch.goal, 240))}; allowed ${context.watch.allowed.join(", ") || "none"}; waiting ${context.watch.needs}`
+        : "- Watch: off",
+    );
+  }
+  if (prev ? prev.proactive !== cur.proactive : Boolean(context.proactiveRules?.length || context.activeProactive)) {
+    const rules = context.proactiveRules?.length
+      ? context.proactiveRules.map((r) => `${r.id}: ${r.name} (${r.active ? "active" : "paused"})`).join("; ")
+      : "none";
+    const activeCall = context.activeProactive ? `; latest call (${context.activeProactive.workspace}): ${context.activeProactive.summary}` : "";
+    lines.push(`- Proactive voice: rules ${rules}${activeCall}`);
+  }
+  if (prev ? prev.rambles !== cur.rambles : Boolean(context.rambles?.length)) {
+    const rambles = context.rambles?.length
+      ? context.rambles.map((item) => `${JSON.stringify(item.title)} [${item.targetKind === "general" ? "general" : `${item.targetKind}: ${item.targetName}`}]`).join("; ")
+      : "none";
+    lines.push(`- RambleVibes inbox: ${rambles}`);
   }
   return lines.length ? `(Updated live state:\n${lines.join("\n")})` : "";
 }

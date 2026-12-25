@@ -66,6 +66,20 @@ export function isLocalWebUrl(url: string): boolean {
   }
 }
 
+/** Extract unique loopback (`localhost` / `127.0.0.1` / `[::1]`) http(s) URLs from a CLI message. */
+export function extractLoopbackUrls(text: string): string[] {
+  if (!text) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const match of text.matchAll(/https?:\/\/[^\s<>"{}|\\^`]+/gi)) {
+    const cleaned = match[0].replace(/[),.;:!?]+$/g, "");
+    if (!cleaned || seen.has(cleaned) || !isLocalDockUrl(cleaned)) continue;
+    seen.add(cleaned);
+    out.push(cleaned);
+  }
+  return out;
+}
+
 /**
  * Splits a trailing `:line`, `:line:col`, or `#L12` / `#L12-L20` suffix from a file path.
  * Preserves drive letters or bare colons that are not positive integer line numbers.

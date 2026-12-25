@@ -46,7 +46,7 @@ function NextCount({ reminder }: { reminder: VibyReminder }) {
   return <span className="mono">{useCountdown(reminder.due).text}</span>;
 }
 
-function ReminderList({ reminders }: { reminders: VibyReminder[] }) {
+export function ReminderList({ reminders }: { reminders: VibyReminder[] }) {
   const t = useT();
   const [editing, setEditing] = useState<VibyReminder | "new" | null>(null);
   return (

@@ -738,6 +738,12 @@ const CJK_SHOW = /^(?:(?:打开|显示)\s*(.+)|(.+?)\s*(?:を開いて|を表示
 const REMEMBER_INTERROGATIVE = /^(?:when|what|where|why|how|who|which|if|whether)\b/i;
 const REMEMBER_COMPOUND_IMPERATIVE = /(?:,|;|\band\b)\s*(?:then\s+)?(?:start|launch|open|run|tell|ask|fix|stop|create|delete|switch|show|check)\b/i;
 
+/** Multi-clause reasoning or multi-sentence instructions should go to the full planner with thread history. */
+function isConversationalOrCompound(text: string): boolean {
+  const safe = computerSyntax(text);
+  return /\b(?:because|since|while|although|instead of|rather than|make sure|so that)\b/i.test(safe) || /[.!]\s+[A-Za-z]/.test(safe);
+}
+
 /** "Remind me in 20 minutes to check the build": one thing at one plain time, about the workspace in front. */
 function remindReflex(text: string, context: PlanContext, looking?: Looking | null): LocalReflex | null {
   const found = parseRemindMe(text, new Date(context.now ?? Date.now()));
@@ -776,6 +782,7 @@ export function mayTryLocal(text: string): boolean {
   }
 
   if (/^remind\s+me\b/i.test(clean)) return parseRemindMe(clean, new Date()) !== null;
+  if (isConversationalOrCompound(clean)) return false;
 
   // Scoped computer use (may include `and press enter` for `type`)
   if (directComputerAction(clean)) return true;
@@ -926,6 +933,7 @@ export function resolveLocalReflex(
   }
 
   if (/^remind\s+me\b/i.test(stripped)) return remindReflex(stripped, context, looking);
+  if (isConversationalOrCompound(stripped)) return null;
 
   // Single-intent undo & mark-reviewed reflexes (including multilingual undo)
   if (MULTILINGUAL_UNDO.test(stripped)) {

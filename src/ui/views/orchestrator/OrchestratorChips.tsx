@@ -17,6 +17,7 @@ import {
   MessageSquare,
   MessagesSquare,
   Monitor,
+  PanelRightOpen,
   RotateCcw,
   Search,
   ShieldCheck,
@@ -29,6 +30,7 @@ import {
 import { createContext, memo, useContext, useEffect, useState } from "react";
 import type { Engine, LiveSession, MaestroCopy, MaestroNote, OrchestratorCheck, OrchestratorStep, OrchestratorTurn, Workspace } from "../../../shared/api.js";
 import { detectWaitingPrompt, isFreeWaitingPrompt, keySequenceFor } from "../../../shared/orchestrator.js";
+import { extractLoopbackUrls } from "../../../shared/terminal-links.js";
 import { capitalized } from "../../../shared/text.js";
 import { call } from "../../api.js";
 import { VibySprite } from "../../components/Pixel.js";
@@ -633,6 +635,7 @@ export const NoteTurnView = memo(function NoteTurnView({ note, at, autoSwitch, l
   const copy = note.copyId ? resolved.copiesById.get(note.copyId) : undefined;
   const report = note.kind === "status" || note.kind === "question";
   const fullText = note.fullReply ?? note.reply ?? "";
+  const localUrls = extractLoopbackUrls(note.reply ?? "");
   const freeTrust = note.kind === "waiting" && running && !approved && isFreeWaitingPrompt(note.reply ?? undefined);
 
   return (
@@ -654,12 +657,42 @@ export const NoteTurnView = memo(function NoteTurnView({ note, at, autoSwitch, l
         {!report && note.kind === "finished" && note.summary && (
           <p className="orch-said" dir="auto" style={{ margin: 0 }}>{shownText(note.summary)}</p>
         )}
-        {(running || copy || (!report && fullText)) && (
+        {(running || copy || localUrls.length > 0 || (!report && fullText)) && (
           <div className="viby-chips">
             {freeTrust && (
               <button type="button" className="viby-chip action" disabled={approving} onClick={() => void approveTrust()}>
                 <Check size={11} />
                 <span>{t("orch.approveTrust")}</span>
+              </button>
+            )}
+            {localUrls.length > 0 && note.workspaceId && (
+              <button
+                type="button"
+                className="viby-chip action"
+                onClick={() => {
+                  const url = localUrls[0];
+                  leaveBar?.();
+                  window.dispatchEvent(new CustomEvent("vibeforge:open-side-browser", { detail: { workspaceId: note.workspaceId, url } }));
+                  go({ view: "code", workspaceId: note.workspaceId ?? undefined });
+                }}
+              >
+                <PanelRightOpen size={11} />
+                <span>{t("orch.openInSideBrowser")}</span>
+              </button>
+            )}
+            {localUrls.length > 0 && (
+              <button
+                type="button"
+                className="viby-chip action"
+                onClick={() => {
+                  const url = localUrls[0];
+                  leaveBar?.();
+                  void call("browser.openUrl", url, { activate: true }).catch(() => undefined);
+                  go({ view: "browser" });
+                }}
+              >
+                <Globe size={11} />
+                <span>{t("orch.openInBrowser")}</span>
               </button>
             )}
             {running && (

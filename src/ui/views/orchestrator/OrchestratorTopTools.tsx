@@ -1,8 +1,8 @@
-import { BookOpen, Check, FileText, History, Monitor, Pencil, Plus, Square, SquareTerminal, Trash2, X } from "lucide-react";
+import { BellRing, BookOpen, Check, FileText, History, Inbox, Monitor, MoreHorizontal, Pencil, Plus, Radar, RotateCcw, Settings, Square, SquareTerminal, Trash2, X } from "lucide-react";
 import { useContext, useEffect, useState } from "react";
 import type { LiveSession } from "../../../shared/api.js";
 import { worthSaying } from "../../../shared/waits.js";
-import { call, useLive, useNow, useOrchestrator, useRemoteMachines, useWorkspaces } from "../../api.js";
+import { call, useLive, useNow, useOrchestrator, useProactiveVoice, useRemoteMachines, useSettings, useWorkspaces } from "../../api.js";
 import { tipProps } from "../../components/Tooltip.js";
 import { Button, Input, Popover, Sheet } from "../../components/ui.js";
 import { doingText } from "../../doing-text.js";
@@ -246,11 +246,12 @@ export function ThreadsButton() {
 }
 
 /** Header chip to jump straight from Viby to the Remote desktop & sessions view. */
-export function RemoteButton() {
+export function RemoteButton({ onlyWhenActive = false }: { onlyWhenActive?: boolean } = {}) {
   const t = useT();
   const { go } = useNav();
   const leaveBar = useContext(LeaveBar);
   const machines = useRemoteMachines().data ?? [];
+  if (onlyWhenActive && machines.length === 0) return null;
   const working = machines.some((item) => item.state === "working");
   const waiting = machines.some((item) => item.state === "waiting");
   const online = machines.some((item) => item.state === "working" || item.state === "waiting" || item.state === "idle");
@@ -270,6 +271,124 @@ export function RemoteButton() {
       {online && <span className={`viby-dot${working || waiting ? " working" : ""}`} aria-hidden />}
       <span>{machines.length > 0 ? `${t("remote.openFromViby")} · ${machines.length}` : t("remote.openFromViby")}</span>
     </button>
+  );
+}
+
+/** Compact overflow menu consolidating secondary Viby tools so the header stays calm and uncluttered. */
+export function VibyMoreButton({
+  hasMemory,
+  rambleCount,
+  reminderCount,
+  canNew,
+  onOpenProactive,
+  onOpenReminders,
+  onOpenRambles,
+  onOpenMemory,
+  onNew,
+}: {
+  hasMemory?: boolean;
+  rambleCount: number;
+  reminderCount: number;
+  canNew: boolean;
+  onOpenProactive: () => void;
+  onOpenReminders: () => void;
+  onOpenRambles: () => void;
+  onOpenMemory: () => void;
+  onNew: () => void;
+}) {
+  const t = useT();
+  const { go } = useNav();
+  const leaveBar = useContext(LeaveBar);
+  const settings = useSettings().data;
+  const proactive = useProactiveVoice().data;
+  const machines = useRemoteMachines().data ?? [];
+  const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+  const pvMode = settings?.orchestrator.proactiveVoice?.mode ?? "off";
+  const activeProactiveRules = (proactive?.watches ?? []).filter((item) => item.active).length;
+
+  const choose = (fn: () => void) => {
+    setAnchor(null);
+    fn();
+  };
+
+  return (
+    <>
+      <Button
+        size="sm"
+        variant="ghost"
+        icon={MoreHorizontal}
+        aria-label={t("orch.moreTools")}
+        aria-expanded={Boolean(anchor)}
+        data-tour="viby-more"
+        tip={t("orch.moreTools")}
+        onClick={(event) => setAnchor(anchor ? null : event.currentTarget)}
+      />
+      {anchor && (
+        <Popover anchor={anchor} align="end" onClose={() => setAnchor(null)}>
+          <div className="viby-more-popover">
+            <button type="button" className="menu-item" onClick={() => choose(onOpenProactive)}>
+              <Radar size={13} />
+              <span className="grow">{t("proactiveRule.title")}</span>
+              <span className="menu-note">
+                {pvMode === "off"
+                  ? t("proactive.mode.off")
+                  : activeProactiveRules > 0
+                    ? String(activeProactiveRules)
+                    : t(`proactive.mode.${pvMode}`)}
+              </span>
+            </button>
+            <button type="button" className="menu-item" onClick={() => choose(onOpenReminders)}>
+              <BellRing size={13} />
+              <span className="grow">{t("reminder.title")}</span>
+              {reminderCount > 0 && <span className="menu-note mono">{reminderCount}</span>}
+            </button>
+            <button type="button" className="menu-item" onClick={() => choose(onOpenRambles)}>
+              <Inbox size={13} />
+              <span className="grow">{t("orch.ramble.title")}</span>
+              {rambleCount > 0 && <span className="menu-note mono">{rambleCount}</span>}
+            </button>
+            <button type="button" className="menu-item" onClick={() => choose(onOpenMemory)}>
+              {hasMemory ? <BookOpen size={13} /> : <FileText size={13} />}
+              <span className="grow">{t("orch.memoryTitle")}</span>
+            </button>
+            <button
+              type="button"
+              className="menu-item"
+              onClick={() =>
+                choose(() => {
+                  leaveBar?.();
+                  go({ view: "remote" });
+                })
+              }
+            >
+              <Monitor size={13} />
+              <span className="grow">{t("remote.openFromViby")}</span>
+              {machines.length > 0 && <span className="menu-note mono">{machines.length}</span>}
+            </button>
+            <div className="menu-sep" />
+            {canNew && (
+              <button type="button" className="menu-item" onClick={() => choose(onNew)}>
+                <RotateCcw size={13} />
+                <span className="grow">{t("orch.new")}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              className="menu-item"
+              onClick={() =>
+                choose(() => {
+                  leaveBar?.();
+                  go({ view: "settings", section: "orchestrator" });
+                })
+              }
+            >
+              <Settings size={13} />
+              <span className="grow">{t("orch.openSettings")}</span>
+            </button>
+          </div>
+        </Popover>
+      )}
+    </>
   );
 }
 
