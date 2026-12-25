@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+## [4.7.1] - 2026-12-25
+
+Reliable multi-step Viby UI execution with automatic stale-element recovery, rock-solid follow-up synthesis, upfront Watch planner readiness, hardened cutoff parsing, and clean memory bullets.
+
 ### Fixed
 
 - **Viby follow-up reliability, multi-step UI execution, direct answers, Watch planner UX, cutoff parsing, and memory bullets.** Intermediate read/inspect/command steps (including read-only shell commands with `2>/dev/null`, `2>&1`, or all-read `||` fallbacks) now continue reliably into the synthesis turn, recover from mid-loop planner session resets and empty replies, and explain clearly what ran and why it stopped if a follow-up fails or times out. Auto-runnable computer-use batches now execute inside Viby's multi-step turn loop (up to 16 rounds and 4 automatic recoveries) so stale element IDs (`No captured element matched id:N`) or mid-batch screen transitions immediately take a fresh screenshot, preserve completed steps, and carry the rest of the task through to completion while keeping `wait` steps promptly interruptible and preferring live `label:` / native VibeForge steps. Direct questions retry if the planner returns an empty `say` and never post silent blank replies; terse mode no longer suppresses answers, error explanations, or blockers. Multi-step partial failures now report both what succeeded and what failed in plain language (including in voice calls), and raw command chips show concise human-readable labels with result tooltips. Watch planner readiness (including `~/.codex/AGENTS.md` detection and eligible alternatives) is now surfaced proactively to Viby, in **Keep watch**, and beside failed Watch steps with one-click switching; relative/local Watch cutoffs such as `"until 8pm"`, `"for 4 hours"`, `"until 8pm local"`, and explicit `UTC±N` offsets parse cleanly and are editable directly on the confirmation card; and appending bulleted lines to `viby.md` normalizes leading markers so duplicate `- - ` bullets are never written.
@@ -2307,7 +2311,8 @@ curl -fsSL https://vibe-forge.net/install | bash
 
 The installer now installs the newest release rather than the latest commit.
 
-[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v4.7.0...HEAD
+[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v4.7.1...HEAD
+[4.7.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.7.1
 [4.7.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.7.0
 [4.6.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.6.1
 [4.6.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.6.0
