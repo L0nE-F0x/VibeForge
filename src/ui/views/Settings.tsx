@@ -339,19 +339,60 @@ export function SettingsView({ route }: { route: Extract<Route, { view: "setting
           <div className="section-title" id="settings-defaults">
             <SquareTerminal size={13} /> {t("settings.defaults")}
           </div>
-          <div className="card form-grid">
-            <Field label={t("settings.defaultEngine")} hint={t("settings.defaultEngineHint")}>
-              <Select value={current.defaultEngine} onChange={(event) => void patch({ defaultEngine: event.target.value })}>
-                {rows.map((engine) => (
-                  <option key={engine.id} value={engine.id}>
-                    {engine.label}
-                    {engine.available ? "" : ` ${t("common.notOnPath")}`}
-                  </option>
-                ))}
-              </Select>
-            </Field>
-            <Field label={t("settings.shell")}>
-              <Input className="mono" value={shell} onChange={(event) => setShell(event.target.value)} onBlur={() => shell.trim() && shell !== current.defaultShell && void patch({ defaultShell: shell.trim() })} />
+          <div className="card vstack" style={{ gap: 14 }}>
+            <div className="form-grid">
+              <Field label={t("settings.defaultEngine")} hint={t("settings.defaultEngineHint")}>
+                <Select value={current.defaultEngine} onChange={(event) => void patch({ defaultEngine: event.target.value })}>
+                  {rows.map((engine) => (
+                    <option key={engine.id} value={engine.id}>
+                      {engine.label}
+                      {engine.available ? "" : ` ${t("common.notOnPath")}`}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+              <Field label={t("settings.shell")}>
+                <Input className="mono" value={shell} onChange={(event) => setShell(event.target.value)} onBlur={() => shell.trim() && shell !== current.defaultShell && void patch({ defaultShell: shell.trim() })} />
+              </Field>
+            </div>
+            <div className="form-grid">
+              <Field label={t("settings.terminalLocalLinks")} hint={t("settings.terminalLocalLinksHint")}>
+                <Select
+                  value={current.terminalLocalLinkTarget}
+                  onChange={(event) => void patch({ terminalLocalLinkTarget: event.target.value as "dock" | "browser" | "system" })}
+                >
+                  <option value="dock">{t("settings.linkTarget.dock")}</option>
+                  <option value="browser">{t("settings.linkTarget.browser")}</option>
+                  <option value="system">{t("settings.linkTarget.system")}</option>
+                </Select>
+              </Field>
+              <Field label={t("settings.terminalWebLinks")} hint={t("settings.terminalWebLinksHint")}>
+                <Select
+                  value={current.terminalWebLinkTarget}
+                  onChange={(event) => void patch({ terminalWebLinkTarget: event.target.value as "dock" | "browser" | "system" })}
+                >
+                  <option value="system">{t("settings.linkTarget.system")}</option>
+                  <option value="browser">{t("settings.linkTarget.browser")}</option>
+                  <option value="dock">{t("settings.linkTarget.dock")}</option>
+                </Select>
+              </Field>
+              <Field label={t("settings.terminalFileLinks")} hint={t("settings.terminalFileLinksHint")}>
+                <Select
+                  value={current.terminalFileLinkTarget}
+                  onChange={(event) => void patch({ terminalFileLinkTarget: event.target.value as "preview" | "system" | "folder" })}
+                >
+                  <option value="preview">{t("settings.fileTarget.preview")}</option>
+                  <option value="system">{t("settings.fileTarget.system")}</option>
+                  <option value="folder">{t("settings.fileTarget.folder")}</option>
+                </Select>
+              </Field>
+            </div>
+            <Field hint={t("settings.terminalCtrlClickLinksHint")}>
+              <Toggle
+                checked={current.terminalCtrlClickLinks}
+                onChange={(terminalCtrlClickLinks) => void patch({ terminalCtrlClickLinks })}
+                label={t("settings.terminalCtrlClickLinks")}
+              />
             </Field>
           </div>
 

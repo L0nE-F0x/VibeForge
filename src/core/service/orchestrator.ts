@@ -1519,6 +1519,10 @@ export class OrchestratorDesk {
           keepRuns: { ...all.keepRuns },
           rail: { order: [...all.rail.order], hidden: [...all.rail.hidden] },
           terminalPassthrough: all.terminalPassthrough,
+          terminalLocalLinkTarget: all.terminalLocalLinkTarget,
+          terminalWebLinkTarget: all.terminalWebLinkTarget,
+          terminalFileLinkTarget: all.terminalFileLinkTarget,
+          terminalCtrlClickLinks: all.terminalCtrlClickLinks,
           zergMode: all.zergMode,
         },
         security: {
@@ -1855,6 +1859,10 @@ export class OrchestratorDesk {
         keepRuns: { ...all.keepRuns },
         rail: { order: [...all.rail.order], hidden: [...all.rail.hidden], position: all.rail.position },
         terminalPassthrough: all.terminalPassthrough,
+        terminalLocalLinkTarget: all.terminalLocalLinkTarget,
+        terminalWebLinkTarget: all.terminalWebLinkTarget,
+        terminalFileLinkTarget: all.terminalFileLinkTarget,
+        terminalCtrlClickLinks: all.terminalCtrlClickLinks,
         zergMode: all.zergMode,
       },
       cliLaunchOptions: listedEngines

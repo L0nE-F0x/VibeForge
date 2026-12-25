@@ -19,6 +19,7 @@ import { defaultLocalServer, migrateVibyRoute, normalizeLocalServer } from "../.
 import { defaultSecuritySettings, normalizeSecuritySettings } from "../../shared/security.js";
 import { normalizeApprovalMode } from "../../shared/step-up.js";
 import { normalizeWatchSettings } from "../../shared/watch.js";
+import { normalizeTerminalFileTarget, normalizeTerminalUrlTarget } from "../../shared/terminal-links.js";
 import { freshDefaultProactiveVoice, normalizeProactiveVoiceSettings } from "../../shared/proactive-voice.js";
 import { DEFAULT_VIBY_WEB, normalizeVibyWeb } from "../../shared/web.js";
 
@@ -30,6 +31,10 @@ export function defaultSettings(): Settings {
     terminalFontSize: 13,
     terminalFontFamily: "JetBrainsMono Nerd Font",
     terminalPassthrough: false,
+    terminalLocalLinkTarget: "dock",
+    terminalWebLinkTarget: "system",
+    terminalFileLinkTarget: "preview",
+    terminalCtrlClickLinks: false,
     zergMode: false,
     theme: "omarchy",
     tourDone: false,
@@ -327,6 +332,10 @@ export class Config {
           : defaults.terminalFontSize,
       terminalFontFamily: str(raw.terminalFontFamily) || defaults.terminalFontFamily,
       terminalPassthrough: bool(raw.terminalPassthrough, defaults.terminalPassthrough),
+      terminalLocalLinkTarget: normalizeTerminalUrlTarget(raw.terminalLocalLinkTarget, defaults.terminalLocalLinkTarget),
+      terminalWebLinkTarget: normalizeTerminalUrlTarget(raw.terminalWebLinkTarget, defaults.terminalWebLinkTarget),
+      terminalFileLinkTarget: normalizeTerminalFileTarget(raw.terminalFileLinkTarget, defaults.terminalFileLinkTarget),
+      terminalCtrlClickLinks: bool(raw.terminalCtrlClickLinks, defaults.terminalCtrlClickLinks),
       zergMode: bool(raw.zergMode, defaults.zergMode),
       // "builtin" was Apex Forge before any theme could be picked.
       theme: raw.theme === "builtin" ? "apex-forge" : isThemeId(str(raw.theme)) ? str(raw.theme) : defaults.theme,

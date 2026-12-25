@@ -1,6 +1,6 @@
-import { FolderTree, Globe, X } from "lucide-react";
+import { Eye, FolderTree, Globe, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import type { Workspace } from "../../../shared/api.js";
+import type { ResolvedTerminalFile, Workspace } from "../../../shared/api.js";
 import { isDockUrl } from "../../../shared/dock-url.js";
 import { call } from "../../api.js";
 import { useNarrowStage } from "../../components/SidePanel.js";
@@ -10,8 +10,9 @@ import { useT } from "../../i18n/index.js";
 import { useAction } from "../../state.js";
 import { DockPanel } from "./DockPanel.js";
 import { FilesPanel } from "./FilesPanel.js";
+import { PreviewPanel } from "./PreviewPanel.js";
 
-type SideTab = "files" | "browser";
+type SideTab = "files" | "browser" | "preview";
 
 /** Whether a workspace's side panel is open, and on which tab. Each workspace keeps its own. */
 interface SidePlace {
@@ -26,11 +27,21 @@ interface SideState {
   tab?: SideTab;
 }
 
+export interface PreviewTarget {
+  path: string;
+  line?: number;
+}
+
+export interface RevealTarget {
+  path: string;
+  nonce: number;
+}
+
 const SIDE_SCOPE = "code.side";
 
 function isSidePlace(value: unknown): value is SidePlace {
   const place = value as SidePlace | null;
-  return Boolean(place && typeof place.open === "boolean" && (place.tab === "files" || place.tab === "browser"));
+  return Boolean(place && typeof place.open === "boolean" && (place.tab === "files" || place.tab === "browser" || place.tab === "preview"));
 }
 
 function readLocal<T>(key: string, fallback: T): T {
@@ -54,7 +65,7 @@ export type CodeSidePanel = ReturnType<typeof useCodeSide>;
 
 /**
  * Code's right-hand panel: open or not and which tab (each workspace its own), how wide (one for
- * all), and the address each workspace's browser shows.
+ * all), the address each workspace's browser shows, and any file open in Quick Preview.
  */
 export function useCodeSide(workspaces: Workspace[], currentId: string | null) {
   const t = useT();
@@ -73,6 +84,9 @@ export function useCodeSide(workspaces: Workspace[], currentId: string | null) {
   const place = placeOf(currentId);
   // The address a click or the bar just asked for, shown before the workspace file catches up.
   const [pendingDock, setPendingDock] = useState<{ id: string; url: string } | null>(null);
+  const [previews, setPreviews] = useState<Record<string, PreviewTarget>>({});
+  const [reveals, setReveals] = useState<Record<string, RevealTarget>>({});
+  const revealNonce = useRef(0);
 
   // Saved once a drag of its edge ends, not on every step of it.
   const resizing = useRef(false);
@@ -129,6 +143,21 @@ export function useCodeSide(workspaces: Workspace[], currentId: string | null) {
     void setDockUrl(workspaceId, url);
   }
 
+  /** Open a local markdown, media, or text file inside Code's Quick Preview tab. */
+  function openFilePreview(workspaceId: string, file: Pick<ResolvedTerminalFile, "path" | "line">) {
+    setPreviews((prev) => ({ ...prev, [workspaceId]: { path: file.path, ...(file.line ? { line: file.line } : {}) } }));
+    setPlace(workspaceId, { open: true, tab: "preview" });
+    if (narrowRef.current && workspaceId === currentId) setNarrowSide(true);
+  }
+
+  /** Switch to Files, expand ancestor directories, and highlight `targetPath`. */
+  function revealInFiles(workspaceId: string, targetPath: string) {
+    revealNonce.current += 1;
+    setReveals((prev) => ({ ...prev, [workspaceId]: { path: targetPath, nonce: revealNonce.current } }));
+    setPlace(workspaceId, { open: true, tab: "files" });
+    if (narrowRef.current && workspaceId === currentId) setNarrowSide(true);
+  }
+
   return {
     /** The shown workspace's tab, and the panel's width. */
     side: { tab: place.tab, width },
@@ -146,20 +175,48 @@ export function useCodeSide(workspaces: Workspace[], currentId: string | null) {
     setOpen,
     /** The address a workspace's browser shows. */
     dockUrl: (workspace: Workspace) => (pendingDock?.id === workspace.id ? pendingDock.url : workspace.dockUrl),
+    previewFor: (workspaceId: string): PreviewTarget | null => previews[workspaceId] ?? null,
+    revealFor: (workspaceId: string): RevealTarget | null => reveals[workspaceId] ?? null,
     rememberDock,
     openInBrowser,
+    openFilePreview,
+    revealInFiles,
     /** A removed workspace: drop its address, if one was on its way, and how its panel was left. */
     forgetDock: (workspaceId: string) => {
       setPendingDock((prev) => (prev?.id === workspaceId ? null : prev));
+      setPreviews((prev) => {
+        if (!(workspaceId in prev)) return prev;
+        const next = { ...prev };
+        delete next[workspaceId];
+        return next;
+      });
+      setReveals((prev) => {
+        if (!(workspaceId in prev)) return prev;
+        const next = { ...prev };
+        delete next[workspaceId];
+        return next;
+      });
       forget(SIDE_SCOPE, workspaceId);
     },
   };
 }
 
-/** The panel itself, beside the panes: the workspace's files, or its browser. Drag its edge to resize. */
-export function CodeSide({ panel, workspace, active, onInsert }: { panel: CodeSidePanel; workspace: Workspace; active: boolean; onInsert: (path: string) => void }) {
+/** The panel itself, beside the panes: the workspace's files, browser, or quick preview. Drag its edge to resize. */
+export function CodeSide({
+  panel,
+  workspace,
+  active,
+  onInsert,
+}: {
+  panel: CodeSidePanel;
+  workspace: Workspace;
+  active: boolean;
+  onInsert: (path: string) => void;
+}) {
   const t = useT();
   const { side, setTab, setWidth, narrow } = panel;
+  const preview = panel.previewFor(workspace.id);
+  const reveal = panel.revealFor(workspace.id);
 
   const startResize = (event: React.PointerEvent) => {
     event.preventDefault();
@@ -195,11 +252,27 @@ export function CodeSide({ panel, workspace, active, onInsert }: { panel: CodeSi
         <Button size="sm" variant="ghost" icon={Globe} pressed={side.tab === "browser"} onClick={() => setTab("browser")}>
           {t("code.browser")}
         </Button>
+        <Button size="sm" variant="ghost" icon={Eye} pressed={side.tab === "preview"} onClick={() => setTab("preview")}>
+          {t("code.preview")}
+        </Button>
         <span className="grow" />
         <Button size="sm" variant="ghost" icon={X} tip={t("code.hideSide")} onClick={() => panel.setOpen(false)} />
       </div>
       {side.tab === "files" ? (
-        <FilesPanel root={workspace.path} onInsert={onInsert} />
+        <FilesPanel
+          root={workspace.path}
+          onInsert={onInsert}
+          onPreview={(filePath) => panel.openFilePreview(workspace.id, { path: filePath })}
+          reveal={reveal}
+        />
+      ) : side.tab === "preview" ? (
+        <PreviewPanel
+          workspaceRoot={workspace.path}
+          filePath={preview?.path ?? null}
+          line={preview?.line}
+          onReveal={(filePath) => panel.revealInFiles(workspace.id, filePath)}
+          onLink={(url) => panel.openInBrowser(workspace.id, url)}
+        />
       ) : (
         <DockPanel key={workspace.id} workspaceId={workspace.id} url={panel.dockUrl(workspace)} onUrl={panel.rememberDock} visible={active && panel.open && side.tab === "browser"} />
       )}

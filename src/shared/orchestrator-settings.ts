@@ -19,6 +19,7 @@ import {
   type SecuritySettings,
 } from "./security.js";
 import { joinArgs, splitArgs } from "./text.js";
+import { normalizeTerminalFileTarget, normalizeTerminalUrlTarget, type TerminalFileTarget, type TerminalUrlTarget } from "./terminal-links.js";
 import { MODEL_CATALOG, PARAKEET_V3_LANGUAGES, VOICE_CATALOG, type ModelChoice, type VoiceBackend, type VoiceChoice } from "./voice-catalog.js";
 import {
   isValidClockHHMM,
@@ -156,6 +157,10 @@ export interface PlanSettingsContext {
     keepRuns: { days: number; maxMb: number };
     rail?: { order: string[]; hidden: string[]; position?: "left" | "top" };
     terminalPassthrough?: boolean;
+    terminalLocalLinkTarget?: TerminalUrlTarget;
+    terminalWebLinkTarget?: TerminalUrlTarget;
+    terminalFileLinkTarget?: TerminalFileTarget;
+    terminalCtrlClickLinks?: boolean;
     zergMode?: boolean;
   };
   /** Pre-launch capability summaries for available CLIs (shown in full `inspect settings`). */
@@ -295,7 +300,7 @@ export function formatSettingsRules(settings: PlanSettingsContext, options?: { s
       : []),
     `- Voice & STT: ${voice.ready ? "ready" : "not ready"}, activeModel=${voice.activeModel || "none"} (setting: ${voice.pickedModel || "auto"}, language=${listens}, runtimes: ${runtimes}); installed STT models: [${installedModels}]${slim ? `; recommended STT: parakeet-tdt-0.6b-v3-int8 (inspect "voice" for all ${MODEL_CATALOG.length} models & ${VOICE_CATALOG.length} voices)` : `; downloadable STT catalog: [${catalogList}]`}`,
     `- Viby's voice & controls: talkBack=${onOff(voice.talkBack)}, talkOver=${voice.talkOver}, speaker=${voice.activeSpeaker || "none"} (setting: ${voice.pickedSpeaker || "auto"}, installed voices: [${installedVoices}]${slim ? "" : `; downloadable voices: [${voiceCatalogList}]`}),${voice.keys ? ` dictateKeys=${dictateKeysLabel(voice.keys)},` : ""}${slim ? "" : ` mouseButton=${voice.mouseButton}, sendButton=${voice.sendButton},`} desktopAgent=${voice.agent || "last"}`,
-    `- App settings: defaultEngine=${app.defaultEngine || "none"}, shell=${app.defaultShell}, theme=${app.theme}${app.availableThemes?.length ? ` (themes: ${app.availableThemes.slice(0, themeLimit).join(", ")})` : ""}, language=${app.language},${slim ? "" : ` font="${app.terminalFontFamily}" ${app.terminalFontSize}px,`} terminalPassthrough=${onOff(Boolean(app.terminalPassthrough))}, zergMode=${onOff(Boolean(app.zergMode))}, notify=${onOff(app.notify)}, sounds=${soundsDetail},${slim ? "" : ` tray=${onOff(app.tray)} (closeToTray=${onOff(app.closeToTray)}${app.autostart !== undefined ? `, autostart=${onOff(app.autostart)}` : ""}),`} usage=${onOff(app.usage)}${app.poolUsage !== undefined ? `, poolUsage=${onOff(app.poolUsage)}` : ""}, planLimits=${onOff(app.planLimits)}, quotaAlerts=${onOff(app.quotaAlerts)}, activity=${app.activity}, checkUpdates=${onOff(app.checkUpdates)}, agentTalk=${talkDetail}, phone=${phoneDetail}, sync=${syncDetail}, keepRuns=${app.keepRuns.days || "forever"}d/${app.keepRuns.maxMb || "unlimited"}MB${railDetail}`,
+    `- App settings: defaultEngine=${app.defaultEngine || "none"}, shell=${app.defaultShell}, theme=${app.theme}${app.availableThemes?.length ? ` (themes: ${app.availableThemes.slice(0, themeLimit).join(", ")})` : ""}, language=${app.language},${slim ? "" : ` font="${app.terminalFontFamily}" ${app.terminalFontSize}px,`} terminalPassthrough=${onOff(Boolean(app.terminalPassthrough))},${slim ? "" : ` terminalLocalLinkTarget=${app.terminalLocalLinkTarget ?? "dock"}, terminalWebLinkTarget=${app.terminalWebLinkTarget ?? "system"}, terminalFileLinkTarget=${app.terminalFileLinkTarget ?? "preview"}, terminalCtrlClickLinks=${onOff(Boolean(app.terminalCtrlClickLinks))},`} zergMode=${onOff(Boolean(app.zergMode))}, notify=${onOff(app.notify)}, sounds=${soundsDetail},${slim ? "" : ` tray=${onOff(app.tray)} (closeToTray=${onOff(app.closeToTray)}${app.autostart !== undefined ? `, autostart=${onOff(app.autostart)}` : ""}),`} usage=${onOff(app.usage)}${app.poolUsage !== undefined ? `, poolUsage=${onOff(app.poolUsage)}` : ""}, planLimits=${onOff(app.planLimits)}, quotaAlerts=${onOff(app.quotaAlerts)}, activity=${app.activity}, checkUpdates=${onOff(app.checkUpdates)}, agentTalk=${talkDetail}, phone=${phoneDetail}, sync=${syncDetail}, keepRuns=${app.keepRuns.days || "forever"}d/${app.keepRuns.maxMb || "unlimited"}MB${railDetail}`,
     ...(local
       ? [
           `- Local AI: ${local.enabled ? (local.active ? "on (Local mode active: coding tools run on Local)" : "enabled (currently in Cloud mode: coding tools on the cloud)") : "disabled"}, url=${localUrl}, model=${local.model || "unset"}, vibyModel=${local.vibyModel || "same as model"}, harness=${local.harness}, overrideAgents=${onOff(local.overrideAgents)}`,
@@ -360,6 +365,10 @@ export function settingsFingerprint(settings: PlanSettingsContext | undefined): 
     app.terminalFontSize,
     app.terminalFontFamily,
     app.terminalPassthrough ?? false,
+    app.terminalLocalLinkTarget ?? "dock",
+    app.terminalWebLinkTarget ?? "system",
+    app.terminalFileLinkTarget ?? "preview",
+    app.terminalCtrlClickLinks ?? false,
     app.zergMode ?? false,
     app.notify,
     app.sounds,
@@ -1728,6 +1737,40 @@ export function resolveSettingsStep(
     if (flag === null) return { action: null, issue: "prompt", asked: value || "terminalPassthrough" };
     const summary = `Terminal passthrough · ${flag ? "on" : "off"}`;
     return { action: { op: "app-patch", patch: { terminalPassthrough: flag }, summary }, issue: null, asked: summary };
+  }
+
+  if (/^(?:terminallocallinktarget|locallinktarget|locallinks)$/.test(key)) {
+    const clean = squash(value);
+    const mapped = clean === "side" || clean === "sidedock" || clean === "sidebrowser" ? "dock" : clean === "vibeforgebrowser" || clean === "appbrowser" ? "browser" : clean === "external" || clean === "systembrowser" || clean === "defaultbrowser" ? "system" : clean;
+    if (mapped !== "dock" && mapped !== "browser" && mapped !== "system") return { action: null, issue: "prompt", asked: value || "terminalLocalLinkTarget" };
+    const target = normalizeTerminalUrlTarget(mapped, "dock");
+    const summary = `Local terminal links · ${target}`;
+    return { action: { op: "app-patch", patch: { terminalLocalLinkTarget: target }, summary }, issue: null, asked: summary };
+  }
+
+  if (/^(?:terminalweblinktarget|weblinktarget|weblinks)$/.test(key)) {
+    const clean = squash(value);
+    const mapped = clean === "side" || clean === "sidedock" || clean === "sidebrowser" ? "dock" : clean === "vibeforgebrowser" || clean === "appbrowser" ? "browser" : clean === "external" || clean === "systembrowser" || clean === "defaultbrowser" ? "system" : clean;
+    if (mapped !== "dock" && mapped !== "browser" && mapped !== "system") return { action: null, issue: "prompt", asked: value || "terminalWebLinkTarget" };
+    const target = normalizeTerminalUrlTarget(mapped, "system");
+    const summary = `Web terminal links · ${target}`;
+    return { action: { op: "app-patch", patch: { terminalWebLinkTarget: target }, summary }, issue: null, asked: summary };
+  }
+
+  if (/^(?:terminalfilelinktarget|filelinktarget|filelinks)$/.test(key)) {
+    const clean = squash(value);
+    const mapped = clean === "sidepreview" || clean === "quickpreview" ? "preview" : clean === "default" || clean === "defaultapp" || clean === "app" ? "system" : clean === "filemanager" || clean === "reveal" ? "folder" : clean;
+    if (mapped !== "preview" && mapped !== "system" && mapped !== "folder") return { action: null, issue: "prompt", asked: value || "terminalFileLinkTarget" };
+    const target = normalizeTerminalFileTarget(mapped, "preview");
+    const summary = `Terminal file links · ${target}`;
+    return { action: { op: "app-patch", patch: { terminalFileLinkTarget: target }, summary }, issue: null, asked: summary };
+  }
+
+  if (/^(?:terminalctrlclicklinks|ctrlclicklinks|ctrlclick)$/.test(key)) {
+    const flag = parseBool(value);
+    if (flag === null) return { action: null, issue: "prompt", asked: value || "terminalCtrlClickLinks" };
+    const summary = `Ctrl+Click terminal links · ${flag ? "on" : "off"}`;
+    return { action: { op: "app-patch", patch: { terminalCtrlClickLinks: flag }, summary }, issue: null, asked: summary };
   }
 
   if (/^(?:zerg|zergmode|swarmpanels|swarmview)$/.test(key)) {
