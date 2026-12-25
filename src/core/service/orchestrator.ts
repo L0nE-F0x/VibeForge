@@ -1017,24 +1017,43 @@ export class OrchestratorDesk {
   }
 
   /** Live watch-planner eligibility summary, exact blocker reason, and ready alternatives. */
-  private watchStatus(all = this.core.store.readSettings(), listedEngines?: readonly Engine[]): WatchStatus {
-    const configuredEngine = all.orchestrator.watch?.engine || "";
-    const rows = this.core.store.readEngineRows();
+  private watchStatus(
+    all = this.core.store.readSettings(),
+    listedEngines?: readonly Engine[],
+    engineRows?: ReturnType<ServiceCore["store"]["readEngineRows"]>,
+  ): WatchStatus {
+    const rows = engineRows ?? this.core.store.readEngineRows();
     const engines = listedEngines ?? withAvailability(rows.filter(canOrchestrate), (bin) => this.core.options.host.resolveBin(bin));
+    const configuredEngine = all.orchestrator.watch?.engine || "";
     const engineId = configuredEngine || this.planner(all, engines);
     const codexHasAgentsMd = this.codexHasGlobalAgentsMd();
-    const row = engineId && engineId !== LOCAL_ENGINE_ID ? rows.find((item) => item.id === engineId) : undefined;
+    const rowById = new Map(rows.map((item) => [item.id, item]));
+    const engineById = new Map(engines.map((item) => [item.id, item]));
+    const localBrain = all.local.enabled ? this.core.localBrainConfig() : null;
+    const localWatchReady = Boolean(localBrain && !this.core.localBlockedOffline(localBrain.url));
+    const isWatchReady = (id: string): boolean => {
+      if (!id) return false;
+      if (id === LOCAL_ENGINE_ID) return localWatchReady;
+      if (all.security.strictOffline) return false;
+      const eng = engineById.get(id);
+      const r = rowById.get(id);
+      if (!eng?.available || !r) return false;
+      const kind = brainKind(r);
+      if (kind === "codex" && codexHasAgentsMd) return false;
+      return kind === "claude" || kind === "codex";
+    };
+    const row = engineId && engineId !== LOCAL_ENGINE_ID ? rowById.get(engineId) : undefined;
     const engineLabel = engineId === LOCAL_ENGINE_ID ? "Local" : (row?.label || engineId || "none");
     const eligible: Array<{ id: string; label: string }> = [];
     for (const choice of plannerChoices(engines, configuredEngine)) {
-      if (choice.available && this.watchBrain(choice.id)) {
+      if (choice.available && isWatchReady(choice.id)) {
         eligible.push({ id: choice.id, label: choice.label });
       }
     }
-    if (all.local.enabled && this.watchBrain(LOCAL_ENGINE_ID)) {
+    if (localWatchReady) {
       eligible.push({ id: LOCAL_ENGINE_ID, label: "Local" });
     }
-    const ready = Boolean(engineId && this.watchBrain(engineId));
+    const ready = isWatchReady(engineId);
     let reason: string | undefined;
     if (!ready) {
       if (!engineId) {
@@ -1224,7 +1243,9 @@ export class OrchestratorDesk {
   view(): OrchestratorView {
     const all = this.core.store.readSettings();
     const { engine, mode } = all.orchestrator;
-    const planner = this.planner(all);
+    const engineRows = this.core.store.readEngineRows();
+    const plannerEngines = withAvailability(engineRows.filter(canOrchestrate), (bin) => this.core.options.host.resolveBin(bin));
+    const planner = this.planner(all, plannerEngines);
     const localBrain = planner === LOCAL_ENGINE_ID ? this.core.localBrainConfig() : null;
     const ctxLen = localBrain ? this.core.cachedLocalContext(localBrain.url, localBrain.model) : null;
     const neededTokens = (this.lastLocalRulesTokens || 3500) + 2048;
@@ -1249,7 +1270,7 @@ export class OrchestratorDesk {
       hasMemory: Boolean(boundedVibyMemory(this.core.options.configRoot)),
       reminders: this.reminders.list(),
       ...(watch ? { watch } : {}),
-      watchStatus: this.watchStatus(all),
+      watchStatus: this.watchStatus(all, plannerEngines, engineRows),
       proactiveMissed: this.proactive.view().missed,
       ...(this.rambleSummaryProvider ? { rambleCount: this.rambleSummaryProvider().count } : {}),
       ...(localContextWarning ? { localContextWarning } : {}),
@@ -1864,7 +1885,7 @@ export class OrchestratorDesk {
     const availableThemes = this.listThemesCached();
     const listens = activeModelPath ? listenLanguage(activeModelPath, all.voice.language) : all.voice.language;
     const watchCfg = normalizeWatchSettings(all.orchestrator.watch);
-    const watchStat = this.watchStatus(all, listedEngines);
+    const watchStat = this.watchStatus(all, listedEngines, rows);
 
     return {
       viby: {

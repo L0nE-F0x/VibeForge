@@ -869,4 +869,105 @@ describe("Multi-step computer-use execution and automatic stale-element recovery
     ).rejects.toThrow("That plan is gone.");
     expect(Date.now() - started).toBeLessThan(1000);
   });
+
+  it("handles image-rejection, sessionGone, malformed JSON, empty replies, desktop target fallback, and settle delays during recovery", async () => {
+    const ctx = setupComputerViby({ mode: "go" });
+    ctx.svc.orchestrator.computerSettleMs = { app: 1, browser: 1, desktop: 1 };
+    const shotPath = path.join(tempDir(), "rec.jpg");
+    fs.writeFileSync(shotPath, Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
+    let shotCalls = 0;
+    const clicks: string[] = [];
+    ctx.host.computer = {
+      capabilities: async () => ({ platform: "linux", sessionType: "wayland", compositor: "hyprland", canScreenshot: true, canListWindows: true, canPointer: true, canKeyboard: true, canAppUi: true }),
+      listWindows: async () => [{ address: "0x77", class: "notes", title: "Notes", workspace: "1", at: [0, 0], size: [800, 600], focused: true }],
+      screenshot: async (opts) => {
+        shotCalls += 1;
+        // Desktop targeted capture fails once -> falls back to untargeted desktop capture.
+        if (opts?.surface === "desktop" && opts?.target) throw new Error("window gone");
+        return { path: shotPath, mediaType: "image/jpeg", surface: opts?.surface ?? "desktop", summary: "Captured", details: 'Surface: desktop\n- [#9] "Save" at (100, 100)' };
+      },
+      act: async (req) => {
+        clicks.push(req.target);
+        if (req.target === "id:52") throw new Error("No captured element matched id:52. Take a fresh screenshot first.");
+        return `Clicked ${req.target}.`;
+      },
+    };
+
+    let call = 0;
+    ctx.svc.orchestrator.runner = async () => {
+      call += 1;
+      if (call === 1) {
+        return {
+          code: 0,
+          stdout: JSON.stringify({
+            session_id: "s-edge",
+            structured_output: {
+              say: "",
+              steps: [
+                { kind: "computer", action: "focus-window", target: "Notes", options: "surface=desktop" },
+                { kind: "computer", action: "click", target: "id:52", options: "surface=desktop" },
+              ],
+            },
+          }),
+          stderr: "",
+          timedOut: false,
+        };
+      }
+      // Call 2: reject image -> triggers textOnlyScreen retry (call 3).
+      if (call === 2) return { code: 1, stdout: "", stderr: "Images are not supported by this model", timedOut: false };
+      // Call 3: session gone -> triggers fresh session retry (call 4).
+      if (call === 3) return { code: 1, stdout: "", stderr: "Session not found", timedOut: false };
+      // Call 4: malformed non-JSON -> triggers JSON repair (call 5).
+      if (call === 4) return { code: 0, stdout: "not valid json", stderr: "", timedOut: false };
+      // Call 5: empty plan -> triggers empty-recovery retry (call 6).
+      if (call === 5) return { code: 0, stdout: JSON.stringify({ session_id: "s-edge-2", structured_output: { say: "", steps: [] } }), stderr: "", timedOut: false };
+      // Call 6: final adapted click.
+      return {
+        code: 0,
+        stdout: JSON.stringify({ session_id: "s-edge-2", structured_output: { say: "Saved after recovery.", steps: [{ kind: "computer", action: "click", target: "id:9", options: "surface=desktop" }] } }),
+        stderr: "",
+        timedOut: false,
+      };
+    };
+
+    await ctx.svc.orchestratorAsk("click Save in Notes");
+    const last = ctx.svc.orchestratorView().turns.at(-1)!;
+    expect(last.plan).toBe("done");
+    expect(last.text).toBe("Saved after recovery.");
+    expect(shotCalls).toBeGreaterThanOrEqual(2);
+    expect(clicks).toEqual(["address:0x77", "id:52", "id:9"]);
+
+    // Watch status edge branches: Local AI unconfigured, Local AI blocked by Strict Offline, Strict Offline with cloud CLI, missing binary, and no planner.
+    const watchCfg = (engine: string) => ({ model: "", effort: "", perHour: 10, engine });
+    ctx.svc.saveSettings({ orchestrator: { ...ctx.svc.getSettings().orchestrator, watch: watchCfg("local") }, local: { ...ctx.svc.getSettings().local, enabled: false } });
+    expect(ctx.svc.orchestratorView().watchStatus?.reason).toContain("Local AI is not enabled");
+
+    ctx.svc.saveSettings({
+      orchestrator: { ...ctx.svc.getSettings().orchestrator, watch: watchCfg("local") },
+      local: { ...ctx.svc.getSettings().local, enabled: true, url: "http://100.64.0.9:8080", model: "qwen" },
+      security: { ...ctx.svc.getSettings().security, strictOffline: true },
+    });
+    expect(ctx.svc.orchestratorView().watchStatus?.reason).toContain("Strict Offline Mode blocks a Local AI server");
+
+    ctx.svc.saveSettings({
+      orchestrator: { ...ctx.svc.getSettings().orchestrator, watch: watchCfg("claude") },
+      security: { ...ctx.svc.getSettings().security, strictOffline: true },
+    });
+    expect(ctx.svc.orchestratorView().watchStatus?.reason).toContain("Strict Offline Mode blocks cloud CLIs");
+
+    ctx.svc.saveSettings({
+      orchestrator: { ...ctx.svc.getSettings().orchestrator, watch: watchCfg("claude") },
+      security: { ...ctx.svc.getSettings().security, strictOffline: false },
+    });
+    ctx.host.resolveBin = () => null;
+    expect(ctx.svc.orchestratorView().watchStatus?.reason).toContain("isn't available on PATH");
+
+    ctx.svc.saveSettings({
+      orchestrator: { ...ctx.svc.getSettings().orchestrator, engine: "", watch: watchCfg("") },
+      local: { ...ctx.svc.getSettings().local, enabled: false },
+    });
+    expect(ctx.svc.orchestratorView().watchStatus?.reason).toContain("No watch-capable CLI");
+
+    await ctx.svc.close();
+  });
 });
