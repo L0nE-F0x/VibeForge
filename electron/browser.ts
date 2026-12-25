@@ -1660,6 +1660,12 @@ export class AppBrowser {
     return this.snapshot();
   }
 
+  /** A command said to Viby: "pause the music" means the tab you hear, whichever is in front. */
+  commandFromViby(command: BrowserCommand): BrowserState {
+    const heard = /^(?:play-pause|picture-in-picture|toggle-mute)$/.test(command) ? this.tabs.find((tab) => tab.audible) : undefined;
+    return this.command(command, heard?.id);
+  }
+
   /** Acts on the page's main video or song, in whichever frame it is (players are often embedded). */
   private async runMedia(tab: TabRecord, action: "play-pause" | "picture-in-picture"): Promise<void> {
     const contents = contentsOf(tab);

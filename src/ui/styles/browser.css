@@ -79,6 +79,14 @@
   height: 14px;
 }
 
+/* Some sites' icons are nearly the bar's own colour (a black mark on a dark theme): a faint edge keeps them in sight. */
+.browser-tab-icon img,
+.browser-tile-icon img,
+.browser-link-icon img,
+.browser-suggestion-icon img {
+  filter: drop-shadow(0 0 0.6px var(--fg-2));
+}
+
 .browser-tab-icon img {
   display: block;
   object-fit: contain;

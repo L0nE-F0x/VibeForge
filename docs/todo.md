@@ -1,6 +1,6 @@
 # To do
 
-What's next. What shipped is in `CHANGELOG.md` (4.7.1, 2026-12-25, is the latest release), and what has been verified, and how, is in `status.md`.
+What's next. What shipped is in `CHANGELOG.md` (4.8.0, 2026-12-25, is the latest release), and what has been verified, and how, is in `status.md`.
 
 ## Next: Viby and several CLIs at once
 
@@ -8,6 +8,10 @@ The plan is in [viby-orchestration.md](viby-orchestration.md). Parts 1 and 2 shi
 
 - [ ] The answer at the end of a turn from a CLI in a shell that has moved to another folder meanwhile: its log is looked for in the new folder, so whoever asked isn't given it.
 - [ ] Messages during a turn for Copilot CLI, OpenCode, Kimi Code and Grok Build, once tried.
+
+## Shipped in 4.8.0
+
+- [x] The Browser as an everyday browser: site icons read with the page's own sign-in and kept, a right-click menu on pages, dictation into any page field and the address bar, a page that stays live while you dictate or ask Viby, playing in other views with rail controls and picture in picture, sleeping and reopened tabs, suggestions from this computer only, sign-ins that last over a restart, and bars for pop-ups, other apps, unsaved changes and name-and-password sites.
 
 ## Shipped in 4.7.1
 

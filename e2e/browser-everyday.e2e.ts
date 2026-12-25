@@ -76,6 +76,21 @@ const press = (button: string, x: number, y: number, type = "both") =>
    ${type !== "down" ? `page.sendInputEvent({ type: "mouseUp", x: ${x}, y: ${y}, button: "${button}", clickCount: 1 });` : ""}
    return true;`;
 
+/** An app that can dictate: the microphone and whisper are stand-ins, the middle button dictates. */
+async function dictationApp() {
+  const app = await launchApp({
+    mainProcess: true,
+    settings: { voice: { model: "", language: "en", talkBack: false, mouseButton: "middle" } },
+    programs: { "whisper-cli": `echo " Lofi beats to code to."` },
+    env: { VIBEFORGE_VOICE_RECORDER: "head -c 96000 /dev/urandom; exec sleep 60", VIBEFORGE_WHISPER_SERVER: "no-whisper-server" },
+  });
+  fs.mkdirSync(path.join(app.paths.data, "models"), { recursive: true });
+  fs.writeFileSync(path.join(app.paths.data, "models", "ggml-base.en.bin"), Buffer.alloc(1_000_001));
+  await app.restart();
+  await app.waitFor(async () => (await app.call<{ ready: boolean }>("voice.status")).ready, { what: "dictation to be ready" });
+  return app;
+}
+
 async function openBrowser(app: App, url: string) {
   // Headless, the window starts at its smallest while the page is told another size.
   await app.main(`require("electron").BrowserWindow.getAllWindows()[0].setContentSize(1400, 900)`);
@@ -146,17 +161,8 @@ test("the address bar finds visited pages and open tabs from the keyboard", { ti
 
 test("the middle button dictates into a page's search box and the address bar, with the page in view all along", { timeout: 120_000 }, async () => {
   const { base } = await startSite();
-  const app = await launchApp({
-    mainProcess: true,
-    settings: { voice: { model: "", language: "en", talkBack: false, mouseButton: "middle" } },
-    programs: { "whisper-cli": `echo " Lofi beats to code to."` },
-    env: { VIBEFORGE_VOICE_RECORDER: "head -c 96000 /dev/urandom; exec sleep 60", VIBEFORGE_WHISPER_SERVER: "no-whisper-server" },
-  });
-  fs.mkdirSync(path.join(app.paths.data, "models"), { recursive: true });
-  fs.writeFileSync(path.join(app.paths.data, "models", "ggml-base.en.bin"), Buffer.alloc(1_000_001));
-  await app.restart();
+  const app = await dictationApp();
   await openBrowser(app, `${base}/enter`);
-  await app.waitFor(async () => (await app.call<{ ready: boolean }>("voice.status")).ready, { what: "dictation to be ready" });
   const host = `${base.slice(7)}/`;
 
   const listeningOverALivePage = async () => {
@@ -202,5 +208,46 @@ test("the middle button dictates into a page's search box and the address bar, w
   await listeningOverALivePage();
   await app.eval(middle);
   await app.waitFor(`document.querySelector('[data-testid="browser-omnibox"]').value === "Lofi beats to code to"`, { what: "the words in the address bar" });
+  expect(app.pageErrors).toEqual([]);
+});
+
+test("Code's side browser and a page under Viby's panel stay live while you talk", { timeout: 120_000 }, async () => {
+  const { base } = await startSite();
+  const app = await dictationApp();
+  const host = `${base.slice(7)}/`;
+  const live = async (what: string) => {
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    const page = await withPage<{ visible: boolean; width: number; moved: boolean }>(
+      app,
+      host,
+      `const count = () => page.executeJavaScript("Number(ticks.textContent)");
+       const before = await count();
+       await new Promise((r) => setTimeout(r, 400));
+       return { visible: view.getVisible(), width: view.getBounds().width, moved: (await count()) > before };`,
+    );
+    expect(page, what).toMatchObject({ visible: true, moved: true });
+    expect(page.width, what).toBeGreaterThan(300);
+  };
+
+  await openBrowser(app, `${base}/enter`);
+  await app.key("Ctrl+Shift+O");
+  await app.waitFor(`Boolean(document.querySelector(".switcher-scrim.beside"))`, { what: "Viby's panel beside the page" });
+  await live("under Viby's panel");
+  await app.key("Escape");
+  await app.call("browser.closeTab");
+
+  const folder = app.repo("dock", { "README.md": "dock\n" });
+  await app.call("workspaces.add", folder);
+  const { workspaces } = await app.call<{ workspaces: Array<{ id: string }> }>("workspaces.list");
+  await app.go("Code");
+  await app.waitFor(`Boolean(document.querySelector(".code-view"))`, { what: "Code" });
+  await app.main(`require("electron").BrowserWindow.getAllWindows()[0].webContents.send("vf:code-workbench", ${JSON.stringify({ kind: "browser-open", workspaceId: workspaces[0].id, url: `${base}/enter` })})`);
+  await app.waitFor(async () => (await withPage<boolean>(app, host, "return view.getVisible()")) === true, { what: "the page in Code's side browser" });
+  // The page has the pointer and no field in use there is meant: the search box takes the words.
+  await withPage(app, host, press("middle", 100, 135));
+  await app.waitFor(`Boolean(document.querySelector(".listening"))`, { what: "the listening bar" });
+  await live("in Code's side browser");
+  await withPage(app, host, press("middle", 100, 135));
+  await app.waitFor(async () => (await withPage<string>(app, host, `return page.executeJavaScript("search.value")`)) === "Lofi beats to code to", { what: "the words in the side browser's page" });
   expect(app.pageErrors).toEqual([]);
 });

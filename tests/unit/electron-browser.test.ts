@@ -737,6 +737,19 @@ describe("tabs", () => {
     h.browser.dispose();
   });
 
+  it("play and pause the one in front when clicked, and the one you hear when told to Viby", async () => {
+    const h = await withTabs(A, B);
+    h.browser.activateTab(h.id(A));
+    h.page(B).emit("audio-state-changed", { audible: true });
+    h.browser.command("toggle-mute");
+    expect([h.page(A).muted, h.page(B).muted]).toEqual([true, false]);
+    h.browser.commandFromViby("toggle-mute");
+    expect([h.page(A).muted, h.page(B).muted]).toEqual([true, true]);
+    h.browser.commandFromViby("zoom-in");
+    expect(h.browser.state().tabs.map((tab) => tab.zoom)).toEqual([1.1, 1]);
+    h.browser.dispose();
+  });
+
   it("share a site's zoom, and find it again after a restart", async () => {
     const h = await withTabs(A, "https://a.example/two", B);
     h.browser.command("zoom-in");

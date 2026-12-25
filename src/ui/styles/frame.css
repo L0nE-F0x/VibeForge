@@ -123,8 +123,8 @@
 
 .rail-sound {
   position: absolute;
-  top: 5px;
-  right: 8px;
+  top: 3px;
+  right: 4px;
   color: var(--accent);
 }
 
