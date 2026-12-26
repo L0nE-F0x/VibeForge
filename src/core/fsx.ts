@@ -26,7 +26,7 @@ function rememberBounded<V>(map: Map<string, V>, key: string, value: V): void {
 export function fileStampKey(file: string): string | null {
   try {
     const stat = fs.statSync(file);
-    return stat.isFile() ? `${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}` : null;
+    return stat.isFile() ? `${stat.ino}:${stat.mode}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}` : null;
   } catch {
     return null;
   }

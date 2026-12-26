@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { IDLE_KEEP, QueryCache, sameData } from "../../src/ui/query-cache.js";
+import { IDLE_KEEP, QueryCache, reconcileData, sameData } from "../../src/ui/query-cache.js";
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -264,5 +264,73 @@ describe("sameData", () => {
     expect(sameData(date, date)).toBe(true);
     expect(sameData(new Date(0), new Date(0))).toBe(false);
     expect(sameData(new Map(), new Map())).toBe(false);
+  });
+});
+
+describe("reconcileData structural sharing", () => {
+  it("preserves exact object references for unchanged subtrees without mutating prev or next", async () => {
+    const cache = new QueryCache(String);
+    const makePayload = (lastText: string) => ({
+      turns: Array.from({ length: 40 }, (_, i) => ({
+        id: `t-${i}`,
+        text: i === 39 ? lastText : `settled turn ${i}`,
+        steps: [{ id: `s-${i}`, state: "done" }],
+      })),
+      copies: [{ id: "c-1", name: "feat/x" }],
+      threads: [{ id: "th-1", title: "Main" }],
+      reminders: [{ id: "r-1", text: "Ping" }],
+    });
+    const initial = makePayload("initial");
+    const { state, fetcher } = source(initial);
+    const entry = cache.entry("orchestrator", ["orchestrator"], fetcher);
+    let renders = 0;
+    cache.subscribe(entry, () => (renders += 1), entry.topics);
+    await tick();
+    expect(renders).toBe(1);
+    const firstData = entry.snapshot.data as ReturnType<typeof makePayload>;
+
+    // Equal payload preserves root reference and causes 0 renders.
+    state.value = makePayload("initial");
+    cache.invalidate(["orchestrator"]);
+    await tick();
+    expect(renders).toBe(1);
+    expect(entry.snapshot.data).toBe(firstData);
+
+    // Updating only the final turn preserves exact references for turns[0..38] and sibling arrays.
+    const nextRaw = makePayload("updated streaming chunk");
+    state.value = nextRaw;
+    cache.invalidate(["orchestrator"]);
+    await tick();
+    expect(renders).toBe(2);
+    const secondData = entry.snapshot.data as ReturnType<typeof makePayload>;
+    expect(secondData).not.toBe(firstData);
+    expect(secondData.copies).toBe(firstData.copies);
+    expect(secondData.threads).toBe(firstData.threads);
+    expect(secondData.reminders).toBe(firstData.reminders);
+    for (let i = 0; i < 39; i += 1) {
+      expect(secondData.turns[i]).toBe(firstData.turns[i]);
+    }
+    expect(secondData.turns[39]).not.toBe(firstData.turns[39]);
+    expect(secondData.turns[39].steps).toBe(firstData.turns[39].steps);
+    expect(secondData.turns[39].text).toBe("updated streaming chunk");
+    // Original fixtures remain unmutated.
+    expect(firstData.turns[39].text).toBe("initial");
+    expect(nextRaw.copies).not.toBe(firstData.copies);
+  });
+
+  it("handles null-prototype objects, missing/extra keys, and non-plain objects safely", () => {
+    const nullPrev = Object.assign(Object.create(null), { a: { x: 1 }, b: 2 });
+    const nullNext = Object.assign(Object.create(null), { a: { x: 1 }, b: 3 });
+    const merged = reconcileData(nullPrev, nullNext) as Record<string, unknown>;
+    expect(Object.getPrototypeOf(merged)).toBeNull();
+    expect(merged.a).toBe(nullPrev.a);
+    expect(merged.b).toBe(3);
+
+    const d1 = new Date(0);
+    const d2 = new Date(0);
+    expect(reconcileData(d1, d2)).toBe(d2);
+    expect(reconcileData(d1, d1)).toBe(d1);
+    expect(reconcileData({ a: 1 }, { a: 1, b: undefined })).toEqual({ a: 1, b: undefined });
+    expect(reconcileData({ a: 1 }, { a: 1, b: undefined })).not.toBe(undefined);
   });
 });

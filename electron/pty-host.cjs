@@ -1377,33 +1377,38 @@ function foregroundGroup(session) {
  * VibeForge started: `claude` typed into a shell, say. Linux only (/proc); null elsewhere.
  * @param {Session} session
  * @param {number | null} [knownGroup]
- * @returns {{ argv: string[], cwd: string | null } | null}
+ * @returns {{ tpgid: number, argv: string[] } | null}
  */
-function readForeground(session, knownGroup) {
+function readForegroundArgv(session, knownGroup) {
   const tpgid = knownGroup === undefined ? foregroundGroup(session) : knownGroup;
   if (tpgid === null || !(tpgid > 0) || tpgid === session.pid) return null;
   const argv = fs.readFileSync(`/proc/${tpgid}/cmdline`, "utf8").split("\0").filter(Boolean);
   if (!argv.length) return null;
-  /** @type {string | null} */
-  let cwd = null;
+  return { tpgid, argv };
+}
+
+/**
+ * Current working directory of `tpgid` from `/proc`; null when unreadable or gone.
+ * @param {number} tpgid
+ * @returns {string | null}
+ */
+function readProcessCwd(tpgid) {
   try {
-    cwd = fs.readlinkSync(`/proc/${tpgid}/cwd`);
+    return fs.readlinkSync(`/proc/${tpgid}/cwd`);
   } catch {
-    /* gone already */
+    return null;
   }
-  return { argv, cwd };
 }
 
 /**
  * @param {Session} session
  * @param {number | null} [knownGroup]
+ * @returns {{ argv: string[], cwd: string | null } | null}
  */
-function foreground(session, knownGroup) {
-  try {
-    return readForeground(session, knownGroup);
-  } catch {
-    return null;
-  }
+function readForeground(session, knownGroup) {
+  const found = readForegroundArgv(session, knownGroup);
+  if (!found) return null;
+  return { argv: found.argv, cwd: readProcessCwd(found.tpgid) };
 }
 
 setInterval(() => {
@@ -1419,11 +1424,17 @@ setInterval(() => {
     }
     session.records.heldBy(holderOf(session, group));
     tellStatus(session);
-    const found = foreground(session, group);
+    /** @type {{ tpgid: number, argv: string[] } | null} */
+    let found = null;
+    try {
+      found = readForegroundArgv(session, group);
+    } catch {
+      found = null;
+    }
     const key = found ? found.argv.join("\0") : "";
     if (key === (session.programKey || "")) continue;
     session.programKey = key;
-    send({ event: "program", ptyId: session.id, argv: found ? found.argv : null, cwd: found ? found.cwd : null });
+    send({ event: "program", ptyId: session.id, argv: found ? found.argv : null, cwd: found ? readProcessCwd(found.tpgid) : null });
   }
 }, PROGRAM_POLL_MS).unref();
 

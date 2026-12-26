@@ -14,7 +14,7 @@ import type { Agent, AgentTier, LibraryKind, Routine, Schedule, Skill, Task, Tas
 import { carryUnknown, formatVersion, type Shape } from "./carry.js";
 import { bool, fromHome, str, strList, strOrNull } from "./fields.js";
 import { JsonFiles } from "./json-files.js";
-import type { ReadCache } from "./read-cache.js";
+import { settledFileStamp, type ReadCache } from "./read-cache.js";
 
 export const MEMORY_STARTER =
   "<!-- Preferences, decisions, constraints, and lessons that should still matter next week. Dated bullets. No secrets. VibeForge adds this file to every run of this agent. -->\n";
@@ -398,14 +398,32 @@ export class Library {
   private readonly stateFile: string;
   /** routine-state.json goes through these, as settings.json does: one that can't be read is never saved over. */
   private readonly files: JsonFiles;
-  /** Settled per-folder unreadable scan results, keyed by folder inode/mtime/ctime. */
-  private readonly unreadableCache = new Map<string, { key: string; items: UnreadableItem[] }>();
+  /** Settled per-file unreadable errors, keyed by exact file inode/mode/size/mtime/ctime. */
+  private readonly unreadableFiles = new Map<string, { key: string; file: string; message: string }>();
 
   constructor(configRoot: string, cache: ReadCache, dataRoot: string = configRoot, files: JsonFiles = new JsonFiles()) {
     this.configRoot = configRoot;
     this.cache = cache;
     this.stateFile = path.join(dataRoot, ROUTINE_STATE_FILE);
     this.files = files;
+  }
+
+  private readCachedFile<T>(file: string, load: () => T): T {
+    const stamp = settledFileStamp(file);
+    const bad = stamp ? this.unreadableFiles.get(file) : undefined;
+    if (stamp && bad?.key === stamp.key) throw new UnreadableError(bad.file, bad.message);
+    try {
+      const value = this.cache.read(file, load);
+      this.unreadableFiles.delete(file);
+      return value;
+    } catch (error) {
+      if (error instanceof UnreadableError && stamp?.settled) {
+        this.unreadableFiles.set(file, { key: stamp.key, file: error.file, message: error.message });
+      } else {
+        this.unreadableFiles.delete(file);
+      }
+      throw error;
+    }
   }
 
   // ---------------------------------------------------------------- agents
@@ -428,7 +446,7 @@ export class Library {
   readAgent(id: string): Agent | null {
     if (!isSafeId(id)) return null;
     const file = path.join(this.configRoot, "agents", id, "agent.yaml");
-    return this.cache.read(file, () => normalizeAgent(id, readYaml(file)));
+    return this.readCachedFile(file, () => normalizeAgent(id, readYaml(file)));
   }
 
   /** As readAgent, with null for one that can't be read too. */
@@ -448,7 +466,7 @@ export class Library {
     const known = { version: formatVersion(raw, AGENT_VERSION), ...agent, memoryFile: "memory.md" };
     writeFileAtomic(file, yamlText(carryUnknown(known, raw, AGENT_SHAPE)));
     this.cache.forget(file);
-    this.unreadableCache.delete("agents");
+    this.unreadableFiles.delete(file);
   }
 
   /** An agent's memory; empty when it has none yet. Throws UnreadableError when memory.md is there but can't be read. */
@@ -503,7 +521,7 @@ export class Library {
   readSkill(id: string): Skill | null {
     if (!isSafeId(id)) return null;
     const file = path.join(this.configRoot, "skills", id, "SKILL.md");
-    return this.cache.read(file, () => {
+    return this.readCachedFile(file, () => {
       const raw = readText(file);
       return raw === null ? null : parseSkill(id, raw);
     });
@@ -527,7 +545,7 @@ export class Library {
     const file = path.join(dir, "SKILL.md");
     writeFileAtomic(file, skillDocument(skill, savedFront(file)));
     this.cache.forget(file);
-    this.unreadableCache.delete("skills");
+    this.unreadableFiles.delete(file);
   }
 
   /** Where a skill, routine or task lives on disk, for moving it aside (see Trash). Null for a bad id. */
@@ -542,8 +560,9 @@ export class Library {
     const dir = path.join(this.configRoot, "skills", id);
     noteOwnDelete(dir);
     fs.rmSync(dir, { recursive: true, force: true });
-    this.cache.forget(path.join(dir, "SKILL.md"));
-    this.unreadableCache.delete("skills");
+    const file = path.join(dir, "SKILL.md");
+    this.cache.forget(file);
+    this.unreadableFiles.delete(file);
   }
 
   // ---------------------------------------------------------------- routines
@@ -556,7 +575,7 @@ export class Library {
   readRoutine(id: string, knownStates?: Record<string, RoutineState>): Routine | null {
     if (!isSafeId(id)) return null;
     const file = path.join(this.configRoot, "routines", `${id}.yaml`);
-    const routine = this.cache.read(file, () => normalizeRoutine(id, readYaml(file)));
+    const routine = this.readCachedFile(file, () => normalizeRoutine(id, readYaml(file)));
     if (!routine) return null;
     // The scheduler's record, once there is one: the file's own fields are from before 3.17.1.
     const states = knownStates ?? this.readStates();
@@ -584,7 +603,7 @@ export class Library {
     if (!saved || JSON.stringify(routineOwn(saved)) !== JSON.stringify(own)) {
       writeFileAtomic(file, yamlText(carryUnknown(own, raw, ROUTINE_SHAPE)));
       this.cache.forget(file);
-      this.unreadableCache.delete("routines");
+      this.unreadableFiles.delete(file);
     }
   }
 
@@ -634,7 +653,7 @@ export class Library {
     noteOwnDelete(file);
     fs.rmSync(file, { force: true });
     this.cache.forget(file);
-    this.unreadableCache.delete("routines");
+    this.unreadableFiles.delete(file);
   }
 
   // ---------------------------------------------------------------- tasks
@@ -648,7 +667,7 @@ export class Library {
     if (!isSafeId(id)) return null;
     const file = path.join(this.configRoot, "tasks", `${id}.yaml`);
     // Parsed once while the file holds still: the task board asks for every task on each refresh.
-    return this.cache.read(file, () => normalizeTask(id, readYaml(file)));
+    return this.readCachedFile(file, () => normalizeTask(id, readYaml(file)));
   }
 
   /** As readTask, with null for one that can't be read too. */
@@ -661,7 +680,7 @@ export class Library {
     const file = path.join(this.configRoot, "tasks", `${task.id}.yaml`);
     writeFileAtomic(file, yamlText(carryUnknown(task as unknown as Record<string, unknown>, savedYaml(file), TASK_SHAPE)));
     this.cache.forget(file);
-    this.unreadableCache.delete("tasks");
+    this.unreadableFiles.delete(file);
   }
 
   deleteTask(id: string): void {
@@ -670,47 +689,18 @@ export class Library {
     noteOwnDelete(file);
     fs.rmSync(file, { force: true });
     this.cache.forget(file);
-    this.unreadableCache.delete("tasks");
+    this.unreadableFiles.delete(file);
   }
 
   // ---------------------------------------------------------------- reading a whole folder
-
-  private folderStamp(folder: string): string | null {
-    try {
-      const stat = fs.statSync(path.join(this.configRoot, folder));
-      if (!stat.isDirectory() || Date.now() - stat.mtimeMs <= 2000) return null;
-      return `${stat.ino}:${stat.mtimeMs}:${stat.ctimeMs}`;
-    } catch {
-      return null;
-    }
-  }
 
   /**
    * The files a list left out because they are there but couldn't be read, of every kind, so the
    * window can name them. A folder that can't be read at all isn't here: its list throws instead.
    */
   unreadableItems(): UnreadableItem[] {
-    const folders: Array<[string, () => Scan<unknown>]> = [
-      ["agents", () => this.scanAgents()],
-      ["skills", () => this.scanSkills()],
-      ["routines", () => this.scanRoutines()],
-      ["tasks", () => this.scanTasks()],
-    ];
-    return folders.flatMap(([folder, scan]) => {
-      const stamp = this.folderStamp(folder);
-      if (stamp) {
-        const cached = this.unreadableCache.get(folder);
-        if (cached?.key === stamp) return cached.items.map((item) => ({ ...item }));
-      }
-      const items = orNull(() => scan().unreadable);
-      if (items === null) {
-        this.unreadableCache.delete(folder);
-        return [];
-      }
-      if (stamp) this.unreadableCache.set(folder, { key: stamp, items: items.map((item) => ({ ...item })) });
-      else this.unreadableCache.delete(folder);
-      return items;
-    });
+    const scans: Array<() => Scan<unknown>> = [() => this.scanAgents(), () => this.scanSkills(), () => this.scanRoutines(), () => this.scanTasks()];
+    return scans.flatMap((scan) => orNull(() => scan().unreadable) ?? []);
   }
 
   private scanAgents(): Scan<Agent> {

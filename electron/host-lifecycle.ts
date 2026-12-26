@@ -45,6 +45,21 @@ export function deskHost(
 ): DeskHost {
   const { supervisor, log, words, send } = ctx;
   const swarms = new SwarmReader();
+  const binCache = new Map<string, { at: number; path: string | null }>();
+  const resolveBinCached = (bin: string): string | null => {
+    const key = `${bin}\0${process.env.PATH ?? ""}`;
+    const now = Date.now();
+    const cached = binCache.get(key);
+    if (cached && now - cached.at < 2_000) return cached.path;
+    const found = whichBin(bin);
+    binCache.delete(key);
+    binCache.set(key, { at: now, path: found });
+    if (binCache.size > 128) {
+      const oldest = binCache.keys().next().value;
+      if (oldest !== undefined) binCache.delete(oldest);
+    }
+    return found;
+  };
   const scrubEnabled = () => Boolean(typeof ctx.service?.getSettings === "function" ? (ctx.service.getSettings().security?.secretScrubbing ?? true) : true);
   return {
     spawn: async (request) => {
@@ -79,7 +94,7 @@ export function deskHost(
       await sync.setLibrarySync(kind, id, on);
     },
     record: (ptyId, runDir) => supervisor.record(ptyId, runDir, scrubEnabled()),
-    resolveBin: (bin) => whichBin(bin),
+    resolveBin: resolveBinCached,
     logDiagnostics: (line) => log.info(line),
     logWarn: (line) => log.warn(line),
     // The core speaks English; its notes are put in the window's language here.

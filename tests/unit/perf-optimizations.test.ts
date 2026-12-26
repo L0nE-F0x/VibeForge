@@ -7,14 +7,22 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { AuditLog } from "../../src/core/audit-log.js";
 import { BrowserStore } from "../../src/core/browser-store.js";
 import { listDirAsync, readFilePreviewAsync, resolveTerminalFileLinkAsync, resolveTerminalFileLinksAsync } from "../../src/core/files.js";
+import { listThreadSummaries, readVibyMemory, saveThreadSnapshot, writeVibyMemory, type ThreadSummaryCache } from "../../src/core/service/orchestrator-threads.js";
+import { readRecords, writeRecords } from "../../src/core/service/records.js";
+import { Library } from "../../src/core/store/library.js";
+import { ReadCache } from "../../src/core/store/read-cache.js";
 import { RunIndex } from "../../src/core/store/run-index.js";
 import type { RunMeta } from "../../src/core/types.js";
 import { UsageScanner } from "../../src/core/usage.js";
 import { scrubSecrets } from "../../src/shared/secret-scrub.js";
+import { configTopics } from "../../electron/config-watch.js";
 import { lastReply } from "../../electron/replies.js";
 import { SecurityController } from "../../electron/security.js";
 import { SystemAuth } from "../../electron/system-auth.js";
 import { defaultSettings } from "../../src/core/store/config.js";
+import { onResetQueryCache, resetQueryCache } from "../../src/ui/api.js";
+import { maskedTranscriptEnd, transcriptEnd } from "../../src/ui/components/RunDetail.js";
+import { maskSecrets } from "../../src/ui/privacy.js";
 
 const require = createRequire(import.meta.url);
 const cjsScrub = require("../../electron/scrollback-file.cjs") as {
@@ -409,5 +417,261 @@ describe("SystemAuth probe coalescing & deferred startup probe", () => {
     releaseProbe();
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(systemAuth.snapshot().backend).toBe("polkit");
+  });
+});
+
+describe("maskedTranscriptEnd boundary-leak regression coverage", () => {
+  it("matches full-buffer transcriptEnd with >6KB trailing whitespace (mask on and off)", () => {
+    const body = Array.from({ length: 40 }, (_, i) => `step ${i}: completed cleanly`).join("\n");
+    const transcript = `${"prefix line\n".repeat(1200)}${body}\n${" \t\n".repeat(3000)}`;
+    expect(maskedTranscriptEnd(transcript, false)).toBe(transcriptEnd(transcript));
+    expect(maskedTranscriptEnd(transcript, true)).toBe(transcriptEnd(maskSecrets(transcript)));
+  });
+
+  it("never leaks multi-line closed or unclosed PEM private keys straddling slice boundaries", () => {
+    const keyBodyLines = Array.from({ length: 240 }, (_, i) => `MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQ${String(i).padStart(14, "0")}`).join("\n");
+    const closedPem = `-----BEGIN RSA PRIVATE KEY-----\n${keyBodyLines}\n-----END RSA PRIVATE KEY-----\nafter pem line`;
+    const transcriptClosed = `${"noise log line\n".repeat(1000)}${closedPem}`;
+    const maskedClosed = maskedTranscriptEnd(transcriptClosed, true);
+    expect(maskedClosed).toBe(transcriptEnd(maskSecrets(transcriptClosed)));
+    expect(maskedClosed).not.toContain("MIIEvgIBADANBgkqhkiG9w0");
+    expect(maskedClosed).toContain("after pem line");
+
+    const unclosedPem = `-----BEGIN OPENSSH PRIVATE KEY-----\n${Array.from({ length: 180 }, (_, i) => `b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAA${String(i).padStart(14, "0")}`).join("\n")}`;
+    const transcriptUnclosed = `${"noise log line\n".repeat(1000)}${unclosedPem}`;
+    const maskedUnclosed = maskedTranscriptEnd(transcriptUnclosed, true);
+    expect(maskedUnclosed).toBe(transcriptEnd(maskSecrets(transcriptUnclosed)));
+    expect(maskedUnclosed).not.toContain("b3BlbnNzaC1rZXktdjE");
+  });
+
+  it("never splits long single-line tokens, paths, IPs, or Tailscale hosts across the slice boundary", () => {
+    const padding = "x".repeat(6000);
+    const secretLine = `Authorization: Bearer ${"AbCdEf0123456789".repeat(30)} sk-ant-api03-${"ZxYwVu9876543210".repeat(4)} /home/alice/secret-repo 192.168.1.42 devbox.my-tailnet.ts.net ${padding}`;
+    const transcript = `${"ordinary line\n".repeat(3000)}${secretLine}\nfinal ok line`;
+    const actual = maskedTranscriptEnd(transcript, true);
+    const expected = transcriptEnd(maskSecrets(transcript));
+    expect(actual).toBe(expected);
+    expect(actual).not.toContain("AbCdEf0123456789");
+    expect(actual).not.toContain("sk-ant-api03-");
+    expect(actual).not.toContain("/home/alice/");
+    expect(actual).not.toContain("192.168.1.42");
+    expect(actual).not.toContain("devbox.my-tailnet.ts.net");
+  });
+
+  it("expands the slice window when collapsed secrets shrink masked output below 4000 chars", () => {
+    const earlier = Array.from({ length: 12 }, (_, i) => `earlier visible line ${i}`).join("\n");
+    const bigPem = `-----BEGIN PRIVATE KEY-----\n${"A".repeat(64).concat("\n").repeat(60)}-----END PRIVATE KEY-----`;
+    const tenPems = Array.from({ length: 10 }, () => bigPem).join("\n");
+    const transcript = `${"very old line\n".repeat(500)}${earlier}\n${tenPems}\ndone`;
+    const actual = maskedTranscriptEnd(transcript, true);
+    const expected = transcriptEnd(maskSecrets(transcript));
+    expect(actual).toBe(expected);
+    expect(actual).toContain("earlier visible line 11");
+  });
+});
+
+describe("Library per-file unreadable cache invalidation", () => {
+  it("detects in-place subfolder edits, corruption, recovery, and permission changes immediately", () => {
+    const root = tmpDir("vf-lib-cache-");
+    const lib = new Library(root, new ReadCache(), root);
+    const settled = Date.now() / 1000 - 30;
+
+    lib.writeAgent({
+      id: "ada",
+      name: "Ada",
+      engine: "claude",
+      brief: "ship fast",
+      memoryFile: "memory.md",
+      places: [],
+      skills: [],
+      allowRoutines: true,
+      goodAt: "",
+      tier: "",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    });
+    lib.writeTask({
+      id: "t1",
+      title: "Task One",
+      body: "do it",
+      status: "todo",
+      agentId: "ada",
+      workspaceId: null,
+      runIds: [],
+      isolated: false,
+      copy: null,
+      shareCheckout: false,
+      sourceRunId: null,
+      askedBy: null,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    });
+
+    const agentFile = path.join(root, "agents", "ada", "agent.yaml");
+    const taskFile = path.join(root, "tasks", "t1.yaml");
+    const agentsDir = path.join(root, "agents");
+    const tasksDir = path.join(root, "tasks");
+    fs.utimesSync(agentFile, settled, settled);
+    fs.utimesSync(taskFile, settled, settled);
+    fs.utimesSync(agentsDir, settled, settled);
+    fs.utimesSync(tasksDir, settled, settled);
+
+    expect(lib.unreadableItems()).toEqual([]);
+
+    // Corrupt agents/ada/agent.yaml in-place without changing agents/ dir mtime.
+    const validAgentYaml = fs.readFileSync(agentFile, "utf8");
+    fs.writeFileSync(agentFile, "name: [unterminated\n", "utf8");
+    fs.utimesSync(agentFile, settled + 1, settled + 1);
+    fs.utimesSync(agentsDir, settled, settled);
+    expect(lib.unreadableItems().map((item) => item.id)).toEqual(["ada"]);
+    // Calling again hits the settled per-file unreadable cache.
+    expect(lib.unreadableItems().map((item) => item.id)).toEqual(["ada"]);
+
+    // Recover in-place without changing agents/ dir mtime.
+    fs.writeFileSync(agentFile, validAgentYaml, "utf8");
+    fs.utimesSync(agentFile, settled + 2, settled + 2);
+    fs.utimesSync(agentsDir, settled, settled);
+    expect(lib.unreadableItems()).toEqual([]);
+
+    // In-place corruption & chmod on tasks/t1.yaml without touching tasks/ dir mtime.
+    const validTaskYaml = fs.readFileSync(taskFile, "utf8");
+    fs.writeFileSync(taskFile, "title: [bad\n", "utf8");
+    fs.utimesSync(taskFile, settled + 3, settled + 3);
+    fs.utimesSync(tasksDir, settled, settled);
+    expect(lib.unreadableItems().map((item) => item.id)).toEqual(["t1"]);
+
+    fs.writeFileSync(taskFile, validTaskYaml, "utf8");
+    fs.utimesSync(taskFile, settled + 4, settled + 4);
+    fs.utimesSync(tasksDir, settled, settled);
+    expect(lib.unreadableItems()).toEqual([]);
+
+    if (typeof process.getuid === "function" && process.getuid() !== 0) {
+      fs.chmodSync(taskFile, 0o000);
+      try {
+        expect(lib.unreadableItems().map((item) => item.id)).toEqual(["t1"]);
+      } finally {
+        fs.chmodSync(taskFile, 0o600);
+      }
+      expect(lib.unreadableItems()).toEqual([]);
+    }
+  });
+});
+
+describe("UsageScanner SQLite streaming updates & deletions without file shrink", () => {
+  it("counts streaming OpenCode token growth on an existing message ID and resets on SQLite row deletion", async () => {
+    const home = tmpDir("vf-usage-stream-");
+    const ocDir = path.join(home, ".local/share/opencode");
+    fs.mkdirSync(ocDir, { recursive: true });
+    const now = Date.now();
+    const ocFile = path.join(ocDir, "opencode.db");
+    const ocDbConn = new DatabaseSync(ocFile);
+    ocDbConn.exec(`
+      CREATE TABLE session_v2 (id TEXT PRIMARY KEY, time_created INTEGER, fork_session_id TEXT);
+      CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, time_created INTEGER, data TEXT);
+    `);
+    ocDbConn.prepare("INSERT INTO session_v2 VALUES ('s1', ?, NULL)").run(now - 5000);
+    // Streaming message initially written with prompt tokens only (output: 0).
+    ocDbConn
+      .prepare("INSERT INTO session_message VALUES (?, 's1', 'assistant', ?, ?)")
+      .run("m-stream", now - 2000, JSON.stringify({ model: { id: "claude-sonnet" }, tokens: { input: 500, output: 0, reasoning: 0, cache: { read: 0, write: 0 } } }));
+
+    const scanner = new UsageScanner(home, { env: { XDG_DATA_HOME: path.join(home, ".local/share") } });
+    const first = await scanner.scan();
+    expect(first.sources.find((s) => s.id === "opencode")?.periods.today.tokens).toEqual({ total: 500, cached: 0, output: 0 });
+
+    // Same message ID finishes streaming with +300 output tokens and +100 cache read.
+    ocDbConn
+      .prepare("UPDATE session_message SET data = ? WHERE id = 'm-stream'")
+      .run(JSON.stringify({ model: { id: "claude-sonnet" }, tokens: { input: 500, output: 300, reasoning: 0, cache: { read: 100, write: 0 } } }));
+    const future = Date.now() / 1000 + 10;
+    fs.utimesSync(ocFile, future, future);
+
+    const second = await scanner.scan();
+    expect(second.sources.find((s) => s.id === "opencode")?.periods.today.tokens).toEqual({ total: 900, cached: 100, output: 300 });
+
+    // Insert 20 rows, scan, then delete them and insert one fresh row without VACUUM (SQLite keeps file size >= previous).
+    for (let i = 0; i < 20; i += 1) {
+      ocDbConn
+        .prepare("INSERT INTO session_message VALUES (?, 's1', 'assistant', ?, ?)")
+        .run(`m-pad-${i}`, now - 1500 + i, JSON.stringify({ model: { id: "claude-sonnet" }, tokens: { input: 10, output: 0, reasoning: 0, cache: { read: 0, write: 0 } } }));
+    }
+    fs.utimesSync(ocFile, future + 5, future + 5);
+    const third = await scanner.scan();
+    expect(third.sources.find((s) => s.id === "opencode")?.periods.today.tokens.total).toBe(1100);
+
+    const sizeBeforeDelete = fs.statSync(ocFile).size;
+    ocDbConn.exec("DELETE FROM session_message");
+    ocDbConn
+      .prepare("INSERT INTO session_message VALUES (?, 's1', 'assistant', ?, ?)")
+      .run("m-after-del", now - 100, JSON.stringify({ model: { id: "claude-sonnet" }, tokens: { input: 1500, output: 200, reasoning: 0, cache: { read: 0, write: 0 } } }));
+    expect(fs.statSync(ocFile).size).toBeGreaterThanOrEqual(sizeBeforeDelete);
+    fs.utimesSync(ocFile, future + 15, future + 15);
+
+    const fourth = await scanner.scan();
+    expect(fourth.sources.find((s) => s.id === "opencode")?.periods.today.tokens.total).toBe(1700);
+    ocDbConn.close();
+  });
+});
+
+describe("Freshness topics & stat-cached records/memory/reset hooks", () => {
+  it("maps viby-proactive.json to proactive + orchestrator topics and fires onResetQueryCache hooks", () => {
+    expect(configTopics("viby-proactive.json")).toEqual(["proactive", "orchestrator"]);
+    let clears = 0;
+    const unsub = onResetQueryCache(() => {
+      clears += 1;
+    });
+    resetQueryCache();
+    expect(clears).toBe(1);
+    unsub();
+    resetQueryCache();
+    expect(clears).toBe(1);
+  });
+
+  it("caches settled readRecords and readVibyMemory without leaking mutations or stale writes", () => {
+    const root = tmpDir("vf-records-cache-");
+    const file = path.join(root, "items.json");
+    const isItem = (v: unknown): v is { id: string; label: string } =>
+      Boolean(v && typeof v === "object" && typeof (v as { id?: unknown }).id === "string" && typeof (v as { label?: unknown }).label === "string");
+    writeRecords(file, [{ id: "1", label: "first" }], isItem);
+    const settled = Date.now() / 1000 - 30;
+    fs.utimesSync(file, settled, settled);
+
+    const a = readRecords(file, isItem);
+    expect(a).toEqual([{ id: "1", label: "first" }]);
+    a[0].label = "mutated";
+    // Cache hit returns a fresh clone.
+    expect(readRecords(file, isItem)).toEqual([{ id: "1", label: "first" }]);
+
+    // writeRecords invalidates immediately.
+    writeRecords(file, [{ id: "1", label: "updated" }], isItem);
+    expect(readRecords(file, isItem)).toEqual([{ id: "1", label: "updated" }]);
+
+    // viby.md settled cache invalidates on writeVibyMemory and external edits.
+    writeVibyMemory(root, "remember alpha");
+    const memFile = path.join(root, "viby.md");
+    fs.utimesSync(memFile, settled, settled);
+    expect(readVibyMemory(root)).toBe("remember alpha");
+    expect(readVibyMemory(root)).toBe("remember alpha");
+    writeVibyMemory(root, "remember beta");
+    expect(readVibyMemory(root)).toBe("remember beta");
+
+    // Thread summaries cache refreshes when thread JSON changes.
+    const threadsDir = path.join(root, "threads");
+    const conv = {
+      id: "th-1",
+      title: "Initial",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      sessionId: "s-1",
+      engineId: "claude",
+      begun: true,
+      turns: [{ id: "t1", at: "2026-01-01T00:00:00.000Z", from: "you" as const, text: "hello" }],
+    };
+    saveThreadSnapshot(threadsDir, conv);
+    const cache: ThreadSummaryCache = new Map();
+    const emptyActive = { ...conv, id: "other", turns: [] };
+    expect(listThreadSummaries(threadsDir, emptyActive, cache)[0]?.title).toBe("Initial");
+    saveThreadSnapshot(threadsDir, { ...conv, title: "Renamed" });
+    expect(listThreadSummaries(threadsDir, emptyActive, cache)[0]?.title).toBe("Renamed");
   });
 });

@@ -618,6 +618,7 @@ export class OrchestratorDesk {
   private readonly threadSummaries: ThreadSummaryCache = new Map();
   private readonly gitRepoCache = new Map<string, GitRepoEntry>();
   private themesCache: { at: number; ids: string[] } | null = null;
+  private codexAgentsMdCache: { dir: string; at: number; value: boolean } | null = null;
   private workDirReady = false;
   private planSchemaFileReady = false;
   private threadSnapshotTimer: NodeJS.Timeout | null = null;
@@ -921,8 +922,14 @@ export class OrchestratorDesk {
 
   /** Whether global Codex AGENTS instructions exist on disk (which Codex still loads under --ignore-user-config). */
   private codexHasGlobalAgentsMd(): boolean {
-    const home = process.env.CODEX_HOME || path.join(this.core.options.home ?? os.homedir(), ".codex");
-    return ["AGENTS.md", "AGENTS.override.md"].some((name) => fs.existsSync(path.join(home, name)));
+    const dir = process.env.CODEX_HOME || path.join(this.core.options.home ?? os.homedir(), ".codex");
+    const now = Date.now();
+    if (this.codexAgentsMdCache && this.codexAgentsMdCache.dir === dir && now - this.codexAgentsMdCache.at < 2_000) {
+      return this.codexAgentsMdCache.value;
+    }
+    const value = ["AGENTS.md", "AGENTS.override.md"].some((name) => fs.existsSync(path.join(dir, name)));
+    this.codexAgentsMdCache = { dir, at: now, value };
+    return value;
   }
 
   /** Bind consent to a specific planner. An unavailable CLI must never silently switch providers. */

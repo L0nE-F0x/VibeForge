@@ -14,7 +14,7 @@ import {
   resolveDefaultUrlAction,
 } from "../../shared/terminal-links.js";
 import { shellQuote } from "../../shared/text.js";
-import { call, on, onPtyData, onPtyExit, pathForFile, useSettings } from "../api.js";
+import { call, on, onPtyData, onPtyExit, onResetQueryCache, pathForFile, useSettings } from "../api.js";
 import { appShortcut, clipboardKey } from "../terminal-keys.js";
 import { mayTakeFocus } from "../overlays.js";
 import { usePrivacy, useShownPath } from "../privacy.js";
@@ -48,10 +48,21 @@ const fileLinkCache = new Map<string, { at: number; value: ResolvedTerminalFile 
 const inflightFileResolves = new Map<string, Promise<ResolvedTerminalFile | null>>();
 let fileLinkInvalidationWired = false;
 
+/** Clear all cached terminal file-link resolutions (e.g. on Protected Paths change or App Lock). */
+export function clearTerminalFileLinkCache(): void {
+  fileLinkCache.clear();
+}
+
+onResetQueryCache(clearTerminalFileLinkCache);
+
 function wireFileLinkInvalidation(): void {
   if (fileLinkInvalidationWired || typeof window === "undefined" || !window.vibeforge) return;
   fileLinkInvalidationWired = true;
   on("changed", (topics) => {
+    if (topics.includes("settings") || topics.includes("security")) {
+      fileLinkCache.clear();
+      return;
+    }
     if (!topics.includes("workspaces") && !topics.includes("runs")) return;
     for (const [key, entry] of fileLinkCache) {
       if (entry.value === null) fileLinkCache.delete(key);

@@ -44,7 +44,17 @@ export class Inbox {
   /** Memoized scrubbed text/re/also fields per message when secret scrubbing is on. */
   private readonly scrubbedFields = new WeakMap<
     InboxMessage,
-    { rawText: string; text: string; blanked: boolean; re?: Asked; also?: Asked[] }
+    {
+      rawText: string;
+      rawRe: Asked | undefined;
+      rawAlso: Asked[] | undefined;
+      fromLabel: string | undefined;
+      toLabel: string;
+      text: string;
+      blanked: boolean;
+      re?: Asked;
+      also?: Asked[];
+    }
   >();
 
   constructor(private readonly core: ServiceCore) {
@@ -116,10 +126,21 @@ export class Inbox {
     const asked = (one: Asked): Asked => (one.began ? { ...one, began: scrubSecrets(one.began) } : one);
     return this.messages.filter((message) => message.kind !== "review").map((message) => {
       let cached = this.scrubbedFields.get(message);
-      if (!cached || cached.rawText !== message.text) {
+      if (
+        !cached ||
+        cached.rawText !== message.text ||
+        cached.rawRe !== message.re ||
+        cached.rawAlso !== message.also ||
+        cached.fromLabel !== message.from?.label ||
+        cached.toLabel !== message.to.label
+      ) {
         const text = scrubSecrets(message.text);
         cached = {
           rawText: message.text,
+          rawRe: message.re,
+          rawAlso: message.also,
+          fromLabel: message.from?.label,
+          toLabel: message.to.label,
           text,
           blanked: text !== message.text,
           ...(message.re ? { re: asked(message.re) } : {}),

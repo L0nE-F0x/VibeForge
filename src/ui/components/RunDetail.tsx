@@ -24,7 +24,7 @@ import {
   Trash2,
   Undo2,
 } from "lucide-react";
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { CopyReview, RunRestoreAvailability, RunRestorePreview, RunRestoreUndoResult, RunView, TaskView, Topic } from "../../shared/api.js";
 import { formatAgyOrchestratorSummary } from "../../shared/launch-options.js";
 import { LOCAL_ENGINE_ID, shortLocalModel } from "../../shared/local.js";
@@ -50,22 +50,13 @@ import { shortcutKeys } from "../shortcuts.js";
 import { tipProps } from "./Tooltip.js";
 import { leafFolder } from "../workspace-view.js";
 
-export const ORIGIN_KEY: Record<RunView["origin"], Key> = {
-  "agent-chat": "origin.agent-chat",
-  routine: "origin.routine",
-  task: "origin.task",
-  code: "origin.code",
-  chat: "origin.chat",
-};
+import { DiffView, ORIGIN_KEY } from "./run-shared.js";
+
+export { DiffView, ORIGIN_KEY };
 
 type Tab = "overview" | "session" | "changes" | "prompt" | "transcript" | "details";
 const TABS: readonly Tab[] = ["overview", "session", "changes", "prompt", "transcript", "details"];
 const isTab = (value: unknown): value is Tab => TABS.includes(value as Tab);
-
-/** Compact syntax-coloured diff view (used for conflict diffs in dialogs). */
-export const DiffView = memo(function DiffView({ text }: { text: string }) {
-  return <DiffReview text={text} compact />;
-});
 
 /** How long a run took, or has taken so far. Only a running one ticks, and only this text re-renders. */
 function Elapsed({ start, end }: { start: string; end: string | null }) {
@@ -370,6 +361,47 @@ export function transcriptEnd(text: string): string {
   return end.split("\n").slice(-16).join("\n").trim();
 }
 
+/**
+ * Bounded tail excerpt matching `transcriptEnd(mask ? maskSecrets(transcript) : transcript)` without
+ * running full-buffer regex passes over megabyte transcripts or splitting multi-line PEM blocks or tokens.
+ */
+export function maskedTranscriptEnd(transcript: string, mask: boolean): string {
+  let endIdx = transcript.length;
+  while (endIdx > 0) {
+    const code = transcript.charCodeAt(endIdx - 1);
+    if (code === 32 || code === 10 || code === 13 || code === 9 || (code > 127 && /\s/.test(transcript[endIdx - 1]))) {
+      endIdx -= 1;
+    } else {
+      break;
+    }
+  }
+  if (endIdx === 0) return "";
+  if (!mask) return transcriptEnd(transcript.slice(Math.max(0, endIdx - 4000), endIdx));
+  for (const windowChars of [32_768, 131_072, endIdx]) {
+    let start = Math.max(0, endIdx - windowChars);
+    if (start > 0) {
+      // Snap back two newlines so neither a single-line secret nor a wrapped token continuation is cut.
+      const nl1 = transcript.lastIndexOf("\n", start - 1);
+      const nl2 = nl1 > 0 ? transcript.lastIndexOf("\n", nl1 - 1) : -1;
+      start = nl2 >= 0 ? nl2 + 1 : 0;
+    }
+    if (start > 0) {
+      // Pull start back to an enclosing or unclosed PEM private key header before the slice window.
+      const prevBegin = transcript.lastIndexOf("-----BEGIN ", start - 1);
+      if (prevBegin >= 0) {
+        const prevEnd = transcript.indexOf("-----END ", prevBegin);
+        if (prevEnd === -1 || prevEnd >= start) {
+          const pemLineStart = prevBegin > 0 ? transcript.lastIndexOf("\n", prevBegin - 1) : -1;
+          start = pemLineStart >= 0 ? pemLineStart + 1 : 0;
+        }
+      }
+    }
+    const masked = maskSecrets(transcript.slice(start, endIdx));
+    if (start === 0 || masked.length >= 4000) return transcriptEnd(masked);
+  }
+  return transcriptEnd(maskSecrets(transcript.slice(0, endIdx)));
+}
+
 /** Use only the saved short status, excluding git command headings and the diffstat. */
 export function runPaths(snapshot: string): string[] {
   const block = snapshot.split("git status --short\n", 2)[1]?.split("\n\n", 1)[0] ?? "";
@@ -379,11 +411,7 @@ export function runPaths(snapshot: string): string[] {
 function RunOverview({ transcript, snapshot, changes, show }: { transcript: string; snapshot: string; changes: string | null; show: (tab: Tab) => void }) {
   const t = useT();
   const { active } = usePrivacy();
-  // Slice the tail before secret masking so megabyte transcripts never run full-buffer regex passes for a 16-line excerpt.
-  const excerpt = useMemo(() => {
-    const tail = transcript.slice(-8192);
-    return transcriptEnd(active ? maskSecrets(tail) : tail);
-  }, [transcript, active]);
+  const excerpt = useMemo(() => maskedTranscriptEnd(transcript, active), [transcript, active]);
   const paths = useMemo(() => (!active && changes && changes !== "No changes" ? runPaths(snapshot) : []), [active, changes, snapshot]);
   return (
     <div className="page-body">
