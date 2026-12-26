@@ -516,7 +516,7 @@ function scrubCore(text: string): string {
   if (hasScheme) out = out.replace(CREDENTIAL_URL, (full, proto: string, user: string, pass: string) => (isPlaceholder(pass) ? full : `${proto}${user}:${REDACTED}@`));
   out = out.replace(PROVIDER_TOKEN, (token) => (WORDISH_TOKEN.test(token) ? token : REDACTED));
   if (hasScheme) out = out.replace(TOKEN_URL, (full, proto: string, user: string) => (looksRandom(user, 16) ? `${proto}${REDACTED}@` : full));
-  if (out.includes("slack.com/") || out.includes("discord")) out = out.replace(WEBHOOK_URL, `$1${REDACTED}`);
+  if (out.includes("slack") || out.includes("discord")) out = out.replace(WEBHOOK_URL, `$1${REDACTED}`);
   if (out.includes("-u") || out.includes("--user")) {
     out = out.replace(USER_FLAG, (full, prefix: string, pass: string, offset: number, whole: string) => {
       const line = whole.slice(Math.max(0, offset - 400), offset);

@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { gitActivity } from "../../src/core/activity.js";
 import { AuditLog } from "../../src/core/audit-log.js";
 import { BrowserStore } from "../../src/core/browser-store.js";
 import { listDirAsync, readFilePreviewAsync, resolveTerminalFileLinkAsync, resolveTerminalFileLinksAsync } from "../../src/core/files.js";
@@ -17,6 +18,7 @@ import { RunIndex } from "../../src/core/store/run-index.js";
 import { TeamService } from "../../src/core/team-service.js";
 import type { RunMeta } from "../../src/core/types.js";
 import { UsageScanner } from "../../src/core/usage.js";
+import { summarizeFolderGit, type GitDiscoveryBatch } from "../../src/core/vcs.js";
 import { scrubSecrets } from "../../src/shared/secret-scrub.js";
 import { configTopics } from "../../electron/config-watch.js";
 import { lastReply } from "../../electron/replies.js";
@@ -843,5 +845,101 @@ describe("Pass 3 optimizations: batched snapshots, overlappingRuns & ChatDesk ba
     await svc.deleteChat(c1.id);
     expect(svc.listChats().map((c) => c.id)).toEqual([c2.id]);
     await svc.close();
+  });
+});
+
+describe("Pass 4 optimizations: webhook parity, commit-time caching & deduplicated gitActivity", () => {
+  it("redacts Slack and Discord webhook URLs identically in ts and cjs without altering plain words", () => {
+    const slackUrl = ["https://hooks.slack.com", "services", "T00000000", "B00000000", "X".repeat(24)].join("/");
+    const discordUrl = ["https://discord.com", "api", "webhooks", "123456789", "a".repeat(36)].join("/");
+    const input = `notify slack and discord: ${slackUrl} ${discordUrl}`;
+    const tsOut = scrubSecrets(input);
+    const cjsOut = cjsScrub.scrubSecrets(input);
+    expect(tsOut).toBe(cjsOut);
+    expect(tsOut).toBe("notify slack and discord: https://hooks.slack.com/services/[REDACTED] https://discord.com/api/webhooks/123456789/[REDACTED]");
+    expect(scrubSecrets("ordinary slack message in discord channel")).toBe("ordinary slack message in discord channel");
+  });
+
+  it("caches summarizeFolderGit commit timestamps per OID, refreshes on new commits, and skips non-git dirs via batch", async () => {
+    const root = tmpDir("vf-vcs-cache-");
+    const repo = path.join(root, "repo");
+    const nonGit = path.join(root, "plain");
+    fs.mkdirSync(repo, { recursive: true });
+    fs.mkdirSync(nonGit, { recursive: true });
+    const runGit = (args: string[], isoDate: string) =>
+      execFileSync("git", args, {
+        cwd: repo,
+        env: {
+          ...process.env,
+          GIT_AUTHOR_NAME: "Test",
+          GIT_AUTHOR_EMAIL: "test@example.com",
+          GIT_COMMITTER_NAME: "Test",
+          GIT_COMMITTER_EMAIL: "test@example.com",
+          GIT_AUTHOR_DATE: isoDate,
+          GIT_COMMITTER_DATE: isoDate,
+        },
+      });
+    runGit(["init", "-q"], "2026-12-20T10:00:00Z");
+    fs.writeFileSync(path.join(repo, "a.txt"), "v1\n");
+    runGit(["add", "a.txt"], "2026-12-20T10:00:00Z");
+    runGit(["commit", "-q", "-m", "first"], "2026-12-20T10:00:00Z");
+
+    const batch: GitDiscoveryBatch = new Map();
+    const first = await summarizeFolderGit(repo, 2500, batch);
+    const second = await summarizeFolderGit(repo, 2500, batch);
+    expect(first.git).toBe(true);
+    expect(first.lastCommitAt).toContain("2026-12-20");
+    expect(second.lastCommitAt).toBe(first.lastCommitAt);
+
+    // Non-git folder short-circuits via shared batch.
+    const plain = await summarizeFolderGit(nonGit, 2500, batch);
+    expect(plain).toEqual({ git: false, branch: null, dirty: 0, ahead: 0, behind: 0, lastCommitAt: null });
+
+    // A new commit advances HEAD OID and refreshes lastCommitAt immediately.
+    fs.writeFileSync(path.join(repo, "a.txt"), "v2\n");
+    runGit(["add", "a.txt"], "2026-12-25T15:30:00Z");
+    runGit(["commit", "-q", "-m", "second"], "2026-12-25T15:30:00Z");
+    const updated = await summarizeFolderGit(repo, 2500, new Map());
+    expect(updated.lastCommitAt).toContain("2026-12-25");
+    expect(updated.lastCommitAt).not.toBe(first.lastCommitAt);
+  });
+
+  it("deduplicates monorepo subdirs and sibling worktrees in gitActivity while ignoring non-git paths", async () => {
+    const root = tmpDir("vf-act-dedup-");
+    const repo = path.join(root, "repo");
+    const sub = path.join(repo, "packages", "web");
+    const wt = path.join(root, "repo-wt");
+    const nonGit = path.join(root, "scratch");
+    fs.mkdirSync(sub, { recursive: true });
+    fs.mkdirSync(nonGit, { recursive: true });
+    const runGit = (cwd: string, args: string[], isoDate: string) =>
+      execFileSync("git", args, {
+        cwd,
+        env: {
+          ...process.env,
+          GIT_AUTHOR_NAME: "Me",
+          GIT_AUTHOR_EMAIL: "me@example.com",
+          GIT_COMMITTER_NAME: "Me",
+          GIT_COMMITTER_EMAIL: "me@example.com",
+          GIT_AUTHOR_DATE: isoDate,
+          GIT_COMMITTER_DATE: isoDate,
+        },
+      });
+    runGit(repo, ["init", "-q"], "2026-09-20T10:00:00Z");
+    runGit(repo, ["config", "user.email", "me@example.com"], "2026-09-20T10:00:00Z");
+    runGit(repo, ["config", "user.name", "Me"], "2026-09-20T10:00:00Z");
+    fs.writeFileSync(path.join(sub, "index.ts"), "export const a = 1;\n");
+    runGit(repo, ["add", "-A"], "2026-09-20T10:00:00Z");
+    runGit(repo, ["commit", "-q", "-m", "c1"], "2026-09-20T10:00:00Z");
+    runGit(repo, ["worktree", "add", "-q", "-b", "feat/wt", wt], "2026-09-21T10:00:00Z");
+    fs.writeFileSync(path.join(wt, "wt.txt"), "branch\n");
+    runGit(wt, ["add", "wt.txt"], "2026-09-21T10:00:00Z");
+    runGit(wt, ["commit", "-q", "-m", "c2"], "2026-09-21T10:00:00Z");
+
+    const now = new Date(2026, 8, 26, 21, 0, 0);
+    const act = await gitActivity([repo, sub, wt, nonGit, path.join(root, "missing")], now);
+    expect(act.total).toBe(2);
+    expect(act.days.find((d) => d.day === "2026-09-20")?.count).toBe(1);
+    expect(act.days.find((d) => d.day === "2026-09-21")?.count).toBe(1);
   });
 });
