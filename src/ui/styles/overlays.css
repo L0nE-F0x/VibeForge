@@ -203,6 +203,19 @@ button.rail-logo:focus-visible {
   pointer-events: none;
 }
 
+/* A stack of notifications in a window of its own, over a live web page (OverPage.tsx). */
+body.over-page {
+  overflow-y: auto;
+  background: transparent;
+}
+
+body.over-page > div {
+  position: static;
+  width: 100%;
+  max-height: none;
+  overflow: visible;
+}
+
 .toast {
   pointer-events: auto;
   display: flex;

@@ -258,9 +258,10 @@ export function noteRoute(target: NoteTarget): Route | null {
 // The browser dock is a native view that Electron draws above the whole page. Tooltips and
 // toasts keep clear of the area it publishes. Menus, dialogs and the tour register the space
 // they take, and while one of them lands on the dock, the dock shows a still of its page instead.
+// Notifications never move the page: over one, they are drawn above it (components/OverPage.tsx).
 
 let dockArea: Box | null = null;
-/** `passive`: a bar, toast or card. The page beneath it makes room and keeps running rather than stepping aside. */
+/** `passive`: a bar, or Viby's panel. The page beneath it makes room and keeps running rather than stepping aside. */
 const layers = new Map<symbol, { layer: Layer; passive: boolean }>();
 const layerListeners = new Set<() => void>();
 
@@ -298,7 +299,7 @@ export function dockCovered(): boolean {
   return covers(activeLayers(), dockArea) || carve(dockArea, passiveBoxes()) === null;
 }
 
-/** The part of the dock's area its live page may fill: all of it, less what a bar, toast or card needs. */
+/** The part of the dock's area its live page may fill: all of it, less what a bar or Viby's panel needs. */
 export function dockFit(): Box | null {
   return dockArea && (carve(dockArea, passiveBoxes()) ?? dockArea);
 }

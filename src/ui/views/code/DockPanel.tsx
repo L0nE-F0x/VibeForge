@@ -115,7 +115,7 @@ export function DockPanel({
     // Ask the registry, not `covered`: publishing the area can itself make the dock covered.
     if (!dockCovered()) {
       const target = reported.current || url;
-      // A bar, toast or card over the page takes a strip of it; the page fills the rest and stays live.
+      // A bar over the page takes a strip of it; the page fills the rest and stays live.
       const box = dockFit() ?? visibleBox;
       const bounds = { x: box.left, y: box.top, width: box.right - box.left, height: box.bottom - box.top };
       // Already there with this page: nothing to tell the main process.

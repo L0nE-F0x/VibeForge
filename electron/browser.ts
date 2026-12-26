@@ -783,7 +783,8 @@ export class AppBrowser {
       this.publish();
     });
 
-    win.contentView.addChildView(view);
+    // Beneath the notifications drawn over a page (over-page.ts).
+    win.contentView.addChildView(view, 0);
     view.setVisible(false);
     this.watchForSleep();
   }

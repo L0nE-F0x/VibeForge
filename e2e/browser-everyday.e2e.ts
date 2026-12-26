@@ -65,11 +65,12 @@ const front = async (app: App) => {
   return now.tabs.find((tab) => tab.id === now.activeTabId);
 };
 
-/** Runs `code` in the main process with `page` as the web page whose address holds `part`, and `view` its view. */
+/** Runs `code` in the main process with `page` as the web page whose address holds `part` (the one on screen, of several), and `view` its view. */
 const withPage = <T>(app: App, part: string, code: string) =>
   app.main<T>(`(async () => {
     const { BrowserWindow } = require("electron");
-    const view = BrowserWindow.getAllWindows()[0].contentView.children.find((child) => child.webContents?.getURL().includes(${JSON.stringify(part)}));
+    const found = BrowserWindow.getAllWindows()[0].contentView.children.filter((child) => child.webContents?.getURL().includes(${JSON.stringify(part)}));
+    const view = found.find((child) => child.getVisible()) ?? found[0];
     const page = view?.webContents;
     if (!page) return null;
     ${code}

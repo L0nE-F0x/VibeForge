@@ -208,7 +208,8 @@ export const BrowserView = memo(function BrowserView({ active }: { active: boole
     const stage = node.closest(".stage");
     const frame = stage instanceof HTMLElement ? stage.getBoundingClientRect() : null;
     const visibleBox = frame ? clipBox(boxOf(rect), boxOf(frame)) : boxOf(rect);
-    setDockArea(visibleBox, "browser");
+    // In full screen the page has the whole window, so a notification anywhere is over it.
+    setDockArea(state.fullscreen ? { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight } : visibleBox, "browser");
     const width = visibleBox ? visibleBox.right - visibleBox.left : 0;
     const height = visibleBox ? visibleBox.bottom - visibleBox.top : 0;
     if (!visibleBox || width < 8 || height < 8) {
@@ -217,7 +218,7 @@ export const BrowserView = memo(function BrowserView({ active }: { active: boole
       return;
     }
     if (!(state.fullscreen ? windowOverlayCovered() : dockCovered())) {
-      // A bar, toast or card over the page takes a strip of it; the page fills the rest and stays live.
+      // A bar over the page takes a strip of it; the page fills the rest and stays live.
       const box = state.fullscreen ? visibleBox : (dockFit() ?? visibleBox);
       const bounds = { x: box.left, y: box.top, width: box.right - box.left, height: box.bottom - box.top };
       const key = `${Math.round(bounds.x)} ${Math.round(bounds.y)} ${Math.round(bounds.width)} ${Math.round(bounds.height)} ${activeTab.id} ${activeTab.url}`;

@@ -5,12 +5,13 @@ import type { VibyReminder } from "../shared/api.js";
 import { askedWhen, countdown, nextAlertAt, spanInWords } from "../shared/reminders.js";
 import { capitalized } from "../shared/text.js";
 import { call, useNow, useOrchestrator, useWorkspaces } from "./api.js";
+import { OverPage } from "./components/OverPage.js";
 import { tipProps } from "./components/Tooltip.js";
 import { Button } from "./components/ui.js";
 import { useT } from "./i18n/index.js";
 import { cue } from "./sounds.js";
-import type { Layer } from "./floating.js";
-import { useAction, useLayer, useNav } from "./state.js";
+import type { Box } from "./floating.js";
+import { useAction, useNav } from "./state.js";
 
 // The card one of Viby's reminders puts over whatever view is open when it comes due. It stays
 // until the person answers it, through a reload or a restart too, as the alert is kept with the
@@ -50,14 +51,13 @@ export function ReminderCards() {
 function CardStack({ reminders }: { reminders: VibyReminder[] }) {
   const t = useT();
   const ref = useRef<HTMLDivElement>(null);
-  const [box, setBox] = useState<Layer | null>(null);
-  // The browser dock is drawn over the page, so it steps aside for the cards.
+  const [box, setBox] = useState<Box | null>(null);
   useLayoutEffect(() => {
     const node = ref.current;
     if (!node) return;
     const measure = () => {
       const { left, top, right, bottom } = node.getBoundingClientRect();
-      setBox((prev) => (prev && prev !== "window" && prev.left === left && prev.top === top && prev.right === right && prev.bottom === bottom ? prev : { left, top, right, bottom }));
+      setBox((prev) => (prev && prev.left === left && prev.top === top && prev.right === right && prev.bottom === bottom ? prev : { left, top, right, bottom }));
     };
     measure();
     const watch = new ResizeObserver(measure);
@@ -68,12 +68,13 @@ function CardStack({ reminders }: { reminders: VibyReminder[] }) {
       window.removeEventListener("resize", measure);
     };
   }, []);
-  useLayer(box, true);
   return createPortal(
     <section ref={ref} className="reminder-cards" aria-label={t("reminder.title")}>
-      {reminders.map((item) => (
-        <ReminderCard key={item.id} reminder={item} />
-      ))}
+      <OverPage name="reminders" className="reminder-cards" box={box}>
+        {reminders.map((item) => (
+          <ReminderCard key={item.id} reminder={item} />
+        ))}
+      </OverPage>
     </section>,
     document.body,
   );

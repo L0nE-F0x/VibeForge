@@ -8,6 +8,7 @@ import type { Dock } from "./dock.js";
 import { guardSession, guardWebContents, isAppPage, relaunchArgs } from "./guards.js";
 import type { MainContext } from "./main-context.js";
 import type { Notify } from "./notify.js";
+import type { OverPage } from "./over-page.js";
 import { pageGoneLevel, PageRecovery } from "./page-recovery.js";
 import type { Quit } from "./quit.js";
 import { isDevToolsInput, type SecurityController } from "./security.js";
@@ -29,6 +30,8 @@ export class MainWindow {
       quit: Pick<Quit, "ask">;
       notify: Notify;
       dock: Pick<Dock, "dispose">;
+      /** Notifications over a web page: windows of the page's own, and the only ones it may open. */
+      overPage?: Pick<OverPage, "open" | "clear">;
       browser?: Pick<AppBrowser, "dispose">;
       security?: Pick<SecurityController, "isLocked" | "onCloseToTray">;
       /**
@@ -90,7 +93,9 @@ export class MainWindow {
         ctx.win?.show();
       });
     });
-    win.webContents.setWindowOpenHandler(({ url }) => {
+    win.webContents.setWindowOpenHandler(({ url, frameName }) => {
+      const over = this.parts.overPage?.open(frameName, url);
+      if (over) return over;
       if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
       return { action: "deny" };
     });
@@ -168,10 +173,12 @@ export class MainWindow {
     let hung: AbortController | null = null;
     // Notices wait for the page that loads next.
     win.webContents.on("did-start-loading", () => {
+      this.parts.overPage?.clear();
       ctx.pageGone();
       this.parts.pageGone?.();
     });
     win.webContents.on("render-process-gone", (_event, details) => {
+      this.parts.overPage?.clear();
       const level = pageGoneLevel(details.reason, ctx.quitting || win.isDestroyed());
       if (level === "error") log.error(`The window's page stopped: ${details.reason} (exit code ${details.exitCode})`);
       else if (level === "info") log.info(`The window's page ended: ${details.reason}`);

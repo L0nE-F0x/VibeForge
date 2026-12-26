@@ -6,6 +6,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+## [4.10.1] - 2026-12-26
+
+Notifications no longer shrink the web page you are watching or reading, and the Browser's new tab button follows your tabs.
+
+### Changed
+
+- **The new tab button follows your tabs.** In the **Browser**, **New tab** now sits just right of the last tab and moves along as you open and close them. When the strip is full, the tabs scroll and the button stays at its right end.
+
+### Fixed
+
+- **Notifications no longer resize the web page you're on.** In the **Browser** and in **Code**'s side browser, a notification, a reminder's card or Viby's announcement used to shrink the page to make room for itself, so a video or a site jumped each time one came and went. They now show on top of the page, which keeps its size and the keyboard. They also show while a page is in full screen, where they used to stay hidden behind it.
+
 ## [4.10.0] - 2026-12-26
 
 Steer multi-workspace coding teams end to end through Viby and your phone, with pre-card and bulk per-session Auto-reply, a live objective ledger, and verified spoken and written reports.
@@ -2380,7 +2392,8 @@ curl -fsSL https://vibe-forge.net/install | bash
 
 The installer now installs the newest release rather than the latest commit.
 
-[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v4.10.0...HEAD
+[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v4.10.1...HEAD
+[4.10.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.10.1
 [4.10.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.10.0
 [4.9.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.9.0
 [4.8.2]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.8.2

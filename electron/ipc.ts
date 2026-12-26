@@ -24,6 +24,7 @@ import { isAppPage, relaunchArgs } from "./guards.js";
 import type { HostLifecycle } from "./host-lifecycle.js";
 import type { MainContext } from "./main-context.js";
 import type { Notify } from "./notify.js";
+import type { OverPage } from "./over-page.js";
 import type { Stats } from "./stats.js";
 import type { Sync } from "./sync.js";
 import { isSyncMode } from "../src/core/sync/protocol.js";
@@ -63,6 +64,8 @@ export interface IpcParts {
   /** Remote desktop screen stream readiness for Settings → Phone. */
   phoneScreen?: Pick<PhoneScreen, "status">;
   dock: Dock;
+  /** Notifications over the dock's or the Browser's page. */
+  overPage?: OverPage;
   browser?: AppBrowser;
   pageDictation?: PageDictation;
   sync: Sync;
@@ -79,7 +82,7 @@ type Handlers = { [K in Method]: (...args: MethodArgs<K>) => MethodResult<K> | P
 
 function handlers(ctx: MainContext, parts: IpcParts): Handlers {
   const { roots, log, supervisor, words, install, focusWindow } = ctx;
-  const { host, stats, tray, updater, voice, call, dock, browser, sync, notify, refreshPalette, security, remote } = parts;
+  const { host, stats, tray, updater, voice, call, dock, overPage, browser, sync, notify, refreshPalette, security, remote } = parts;
   const requireBrowser = (): AppBrowser => {
     if (!browser) throw new Error("Browser view is unavailable.");
     return browser;
@@ -634,6 +637,11 @@ function handlers(ctx: MainContext, parts: IpcParts): Handlers {
     "dock.release": (workspaceId) => dock.release(String(workspaceId ?? "")),
     "dock.capture": () => dock.capture(),
     "dock.command": (command) => dock.command(command),
+
+    "overPage.place": (name, bounds) => overPage?.place(String(name ?? ""), bounds),
+    "overPage.focus": (name) => overPage?.focus(String(name ?? "")),
+    "overPage.close": (name) => overPage?.close(String(name ?? "")),
+    "overPage.release": () => overPage?.giveBack(),
 
     "browser.state": () => requireBrowser().state(),
     "browser.show": (bounds) => requireBrowser().show(bounds),

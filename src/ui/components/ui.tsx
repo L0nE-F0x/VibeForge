@@ -31,6 +31,7 @@ import { useT, type Key, type Translator } from "../i18n/index.js";
 import { pushOverlay, returnFocus } from "../overlays.js";
 import { useAction, useConfirmState, useDockArea, useLayer, useOverlay, useToast, useToastList } from "../state.js";
 import { shortcutKeys } from "../shortcuts.js";
+import { OverPage } from "./OverPage.js";
 import { tipProps } from "./Tooltip.js";
 
 function cx(...parts: Array<string | false | null | undefined>): string {
@@ -915,20 +916,34 @@ export function Toasts() {
     hold("focus", false);
   }, [empty, hold]);
   const [place, setPlace] = useState<{ right: number; box: Box | null }>({ right: TOAST_EDGE, box: null });
+  const none = toasts.length === 0 && failures.length === 0 && unreadable.length === 0;
   useLayoutEffect(() => {
     const node = ref.current;
-    if (!node || (toasts.length === 0 && failures.length === 0 && unreadable.length === 0)) {
+    if (!node || none) {
       setPlace((prev) => (prev.box ? { right: TOAST_EDGE, box: null } : prev));
       return;
     }
-    const view = { width: window.innerWidth, height: window.innerHeight };
-    const stack = { width: node.offsetWidth, height: node.offsetHeight };
-    const right = toastRight(stack, view, dock, TOAST_EDGE);
-    const box = { left: view.width - right - stack.width, top: view.height - TOAST_EDGE - stack.height, right: view.width - right, bottom: view.height - TOAST_EDGE };
-    setPlace((prev) => (prev.right === right && sameBox(prev.box, box) ? prev : { right, box }));
-  }, [toasts, failures, unreadable, dock]);
-  // With no room beside the dock, the stack lands on it and its page makes room.
-  useLayer(place.box, true);
+    const measure = () => {
+      const view = { width: window.innerWidth, height: window.innerHeight };
+      const stack = { width: node.offsetWidth, height: node.offsetHeight };
+      const right = toastRight(stack, view, dock, TOAST_EDGE);
+      const box = { left: view.width - right - stack.width, top: view.height - TOAST_EDGE - stack.height, right: view.width - right, bottom: view.height - TOAST_EDGE };
+      setPlace((prev) => (prev.right === right && sameBox(prev.box, box) ? prev : { right, box }));
+    };
+    measure();
+    const watch = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
+    watch?.observe(node);
+    window.addEventListener("resize", measure);
+    return () => {
+      watch?.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, [toasts, failures, unreadable, none, dock]);
+  // Moved to or from a page, the pointer and the keys leave the stack without saying so.
+  const letGo = useCallback(() => {
+    hold("pointer", false);
+    hold("focus", false);
+  }, [hold]);
   return createPortal(
     <>
       {/* Read out once each, from regions that are always there: a toast is said when it comes, and
@@ -950,6 +965,8 @@ export function Toasts() {
           if (!event.currentTarget.contains(event.relatedTarget as Node | null)) hold("focus", false);
         }}
       >
+      {!none && (
+      <OverPage name="toasts" className="toasts" box={place.box} onMove={letGo}>
       <UnreadableFiles files={unreadable} />
       <LoadProblems />
       {toasts.map((toast) => {
@@ -989,6 +1006,8 @@ export function Toasts() {
           </div>
         );
       })}
+      </OverPage>
+      )}
       </div>
     </>,
     document.body,
