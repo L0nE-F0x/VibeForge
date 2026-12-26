@@ -26,6 +26,7 @@ import {
   stepIssue,
 } from "../../src/shared/orchestrator.js";
 import { holdsForGo, safeInCall } from "../../src/core/orchestrator.js";
+import type { MessageLimit } from "../../src/shared/message-limit.js";
 import { LANGUAGES } from "../../src/ui/i18n/index.js";
 
 describe("orchestrator intelligence: waiting prompts and keys", () => {
@@ -535,14 +536,19 @@ describe("orchestrator intelligence: waiting prompts and keys", () => {
     expect(held({ kind: "tell", target: "pty-1", prompt: "/permissions" })).toBe(true);
     expect(held({ kind: "tell", target: "pty-1", prompt: "run the tests" })).toBe(false);
     // Agent talk turned on, given a lead, or allowed more than now; lowering a limit is free.
-    const talk = (on: boolean): PlanContext => ({
+    const talk = (on: boolean, maxMessages: MessageLimit = 8): PlanContext => ({
       workspaces: [],
       engines: [{ id: "claude", label: "Claude Code", available: true }],
       running: [],
-      settings: { ...baseSettings, app: { ...baseSettings.app, agentTalk: { on, lead: "", handOff: "ask", reviewRounds: 1, maxMessages: 8, maxWorking: 3, maxHandOffs: 4, leadApplies: false } } },
+      settings: { ...baseSettings, app: { ...baseSettings.app, agentTalk: { on, lead: "", handOff: "ask", reviewRounds: 1, maxMessages, maxWorking: 3, maxHandOffs: 4, leadApplies: false } } },
     });
     expect(held({ target: "agentTalk.maxMessages", prompt: "20" }, talk(true))).toBe(true);
     expect(held({ target: "agentTalk.maxMessages", prompt: "4" }, talk(true))).toBe(false);
+    // No limit is more than any number, and any number is less than that.
+    for (const now of [8, 50]) expect(held({ target: "agentTalk.maxMessages", prompt: "unlimited" }, talk(true, now))).toBe(true);
+    for (const next of ["unlimited", "50", "4"]) expect(held({ target: "agentTalk.maxMessages", prompt: next }, talk(true, "unlimited"))).toBe(false);
+    // Nothing known about now counts as less.
+    expect(held({ target: "agentTalk.maxMessages", prompt: "unlimited" })).toBe(true);
     expect(held({ target: "agentTalk", prompt: "on" }, talk(false))).toBe(true);
     expect(held({ target: "agentTalk", prompt: "off" }, talk(true))).toBe(false);
   });
@@ -752,6 +758,15 @@ describe("Viby settings awareness and parsing", () => {
     expect(resolveSettingsStep({ target: "agentTalk.lead", prompt: "none" }, { engines })).toMatchObject({ issue: null, action: { op: "app-patch", patch: { agentTalk: { lead: "" } } } });
     expect(resolveSettingsStep({ target: "agentTalk.leadApplies", prompt: "on" }, { engines })).toMatchObject({ issue: null, action: { op: "app-patch", patch: { agentTalk: { leadApplies: true } } } });
     expect(resolveSettingsStep({ target: "agentTalk.maxMessages", prompt: "10" }, { engines })).toMatchObject({ issue: null, action: { op: "app-patch", patch: { agentTalk: { maxMessages: 10 } } } });
+    for (const prompt of ["unlimited", "Unlimited", "no limit", "without a limit", "infinite"]) {
+      expect(resolveSettingsStep({ target: "agentTalk.maxMessages", prompt }, { engines }), prompt).toMatchObject({
+        issue: null,
+        action: { op: "app-patch", patch: { agentTalk: { maxMessages: "unlimited" } }, summary: "Agent talk (maxMessages) · unlimited" },
+      });
+    }
+    // Words that could as well mean "stop", and the limits that have no such choice.
+    for (const prompt of ["", "0", "51", "none", "off", "-1"]) expect(resolveSettingsStep({ target: "agentTalk.maxMessages", prompt }, { engines }), prompt).toMatchObject({ action: null, issue: "prompt" });
+    for (const target of ["agentTalk.reviewRounds", "agentTalk.maxWorking", "agentTalk.maxHandOffs"]) expect(resolveSettingsStep({ target, prompt: "unlimited" }, { engines }), target).toMatchObject({ action: null, issue: "prompt" });
     expect(resolveSettingsStep({ target: "sync.name", prompt: "ThinkPad" }, { engines })).toMatchObject({ issue: null, action: { op: "app-patch", patch: { sync: { name: "ThinkPad" } } } });
     expect(resolveSettingsStep({ target: "keepRuns.maxMb", prompt: "2048" }, { engines })).toMatchObject({ issue: null, action: { op: "app-patch", patch: { keepRuns: { maxMb: 2048 } } } });
     // Nothing said is not "forever" or "unlimited".

@@ -1,6 +1,7 @@
 import path from "node:path";
 import { isOpen, type InboxMessage } from "../../shared/inbox.js";
 import { asksLeave, needsPerson } from "../../shared/leave.js";
+import { atLimit, UNLIMITED } from "../../shared/message-limit.js";
 import { asksSomething, messageId } from "../../shared/messages.js";
 import type { MaestroNote, OrchestratorTurn } from "../../shared/orchestrator.js";
 import { extractLoopbackUrls } from "../../shared/terminal-links.js";
@@ -326,7 +327,7 @@ export class CrewChannel {
     }
     const most = this.core.store.readSettings().agentTalk.maxMessages;
     if (!again && mine.length >= MOST_EACH) return refuse(`You have ${mine.length} questions open with Viby. Their answers come to you as messages. Take one back first: vibeforge inbox withdraw ${mine[0].id}`);
-    if (!again && link.questions >= most + MOST_EACH) return refuse(`You have asked Viby ${link.questions} questions since a person last stepped in. Carry on without an answer to this one, or ask the person in your own terminal.`);
+    if (!again && atLimit(link.questions - MOST_EACH, most)) return refuse(`You have asked Viby ${link.questions} questions since a person last stepped in. Carry on without an answer to this one, or ask the person in your own terminal.`);
     if (!again && open.length >= MOST) return refuse("Viby has too many open questions. Try again later.");
     const question = again ?? this.messages.askViby(pty, more.blocker ? "blocker" : "question", text);
     if (!question) return refuse(CLOSED);
@@ -392,7 +393,7 @@ export class CrewChannel {
 
   private report(link: Link, session: LiveSession, text: string): Result {
     // Past the limit the newest one takes the place of the last, so a long night doesn't bury the rest.
-    const full = link.reports >= this.core.store.readSettings().agentTalk.maxMessages;
+    const full = atLimit(link.reports, this.core.store.readSettings().agentTalk.maxMessages);
     const card = this.hooks.post(session, "status", text, { instead: full ? link.report?.card : undefined }).id;
     link.reports += 1;
     link.report = { text, at: this.core.now().getTime(), card };
@@ -441,15 +442,39 @@ export class CrewChannel {
     return true;
   }
 
+  /** How often Viby may answer this CLI by itself, once it has done so that often. */
+  private limitOf(link: Link): number | undefined {
+    const most = this.core.store.readSettings().agentTalk.maxMessages;
+    return most !== UNLIMITED && atLimit(link.turns, most) ? most : undefined;
+  }
+
   /** Viby sets about answering this by itself, unless it has done that as often as the person lets it: then it waits for them. */
   private answerItself(question: InboxMessage, link: Link): boolean {
-    const most = this.core.store.readSettings().agentTalk.maxMessages;
-    const free = link.turns < most;
-    this.workOn(question.id).limited = free ? undefined : most;
-    if (!free) return false;
+    const limited = this.limitOf(link);
+    this.workOn(question.id).limited = limited;
+    if (limited) return false;
     link.turns += 1;
     this.think(question, true);
     return true;
+  }
+
+  /**
+   * Settings allow another number of messages now. A question that only the old number kept from
+   * Viby is its to answer again, where a person still lets it; one that Viby left to them, or that
+   * they had a draft made for, stays theirs.
+   */
+  limitChanged(): void {
+    let changed = false;
+    for (const question of this.messages.askedViby()) {
+      const work = this.work.get(question.id);
+      const link = this.links.get(question.from?.ptyId ?? "");
+      if (!work?.limited || !link?.auto || !this.current(link)) continue;
+      work.limited = this.limitOf(link);
+      changed = true;
+      const theirs = work.controller || work.draft || work.passed || work.failed || this.hooks.watched(question, link.pty);
+      if (!work.limited && !theirs) this.answerItself(question, link);
+    }
+    if (changed) this.hooks.save();
   }
 
   // ---------------------------------------------------------------- answering

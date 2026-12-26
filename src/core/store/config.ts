@@ -17,6 +17,7 @@ import { cleanModel } from "../../shared/launch-options.js";
 import { DEFAULT_DICTATE_KEYS, normalizeDictateKeys } from "../../shared/dictation.js";
 import { defaultLocalServer, migrateVibyRoute, normalizeLocalServer } from "../../shared/local.js";
 import { defaultSecuritySettings, normalizeSecuritySettings } from "../../shared/security.js";
+import { messageLimit } from "../../shared/message-limit.js";
 import { normalizeApprovalMode } from "../../shared/step-up.js";
 import { normalizeWatchSettings } from "../../shared/watch.js";
 import { normalizeTerminalFileTarget, normalizeTerminalUrlTarget } from "../../shared/terminal-links.js";
@@ -363,7 +364,7 @@ export class Config {
       companion: normalizeCompanion(raw.companion),
       agentTalk: {
         on: bool(raw.agentTalk?.on, defaults.agentTalk.on),
-        maxMessages: Math.max(1, count(raw.agentTalk?.maxMessages, 50, defaults.agentTalk.maxMessages)),
+        maxMessages: messageLimit(raw.agentTalk?.maxMessages) ?? defaults.agentTalk.maxMessages,
         reviewRounds: Math.max(1, count(raw.agentTalk?.reviewRounds, 5, defaults.agentTalk.reviewRounds)),
         lead: str(raw.agentTalk?.lead).trim(),
         handOff: raw.agentTalk?.handOff === "go" ? "go" : "ask",

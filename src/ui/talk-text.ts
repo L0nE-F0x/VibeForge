@@ -1,5 +1,6 @@
 import type { TalkState } from "../shared/api.js";
 import { waitsForPerson, type Hold, type MessageView } from "../shared/inbox.js";
+import { UNLIMITED, type MessageLimit } from "../shared/message-limit.js";
 import type { Said } from "../shared/waits.js";
 import type { Key, Translator } from "./i18n/index.js";
 
@@ -24,7 +25,8 @@ export function talkText(t: Translator, talk: TalkState, said: Said | null = nul
     parts.push(t(step, { name: review.other }));
     if (review.rounds > 1) parts.push(t("talk.round", { round: review.round, rounds: review.rounds }));
   } else if (talk.with.length) {
-    parts.push(talk.with.join() === named ? `${talk.messages}/${talk.max}` : t("talk.with", { names: talk.with.join(", "), count: talk.messages, max: talk.max }));
+    const max = talk.max === UNLIMITED ? "∞" : talk.max;
+    parts.push(talk.with.join() === named ? `${talk.messages}/${max}` : t("talk.with", { names: talk.with.join(", "), count: talk.messages, max }));
   } else if (talk.reportsTo) {
     parts.push(t("talk.reportsTo", { name: talk.reportsTo }));
   }
@@ -54,6 +56,6 @@ const HOLD_TEXT: Record<Hold, Key> = {
 };
 
 /** What a waiting message waits for. One on its way in has no reason of its own any more. `max`: how many messages two CLIs may trade. */
-export function messageHold(t: Translator, message: MessageView, max: number): string {
+export function messageHold(t: Translator, message: MessageView, max: MessageLimit): string {
   return t(HOLD_TEXT[message.hold ?? "soon"], { name: message.to, max });
 }

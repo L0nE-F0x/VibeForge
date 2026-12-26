@@ -9,6 +9,7 @@ import { describeComputerGrants, type ComputerUseGrants, type ComputerUsePace } 
 import { parseOptions } from "./orchestrator-actions.js";
 import { cleanQuery, fuzzyMatchName } from "./orchestrator-fuzzy.js";
 import { isLoopbackUrl } from "./orchestrator-intel.js";
+import { MESSAGE_LIMIT_MOST, UNLIMITED, type MessageLimit } from "./message-limit.js";
 import { scrubSecrets } from "./secret-scrub.js";
 import {
   DEFAULT_PROTECTED_PATHS,
@@ -159,7 +160,7 @@ export interface PlanSettingsContext {
       lead: string;
       handOff: "ask" | "go";
       reviewRounds: number;
-      maxMessages: number;
+      maxMessages: MessageLimit;
       maxWorking: number;
       maxHandOffs: number;
       leadApplies: boolean;
@@ -1938,9 +1939,14 @@ export function resolveSettingsStep(
 
   const talkCountMatch = /^(?:agenttalk)?(maxmessages|reviewrounds|maxworking|maxhandoffs)$/.exec(key);
   if (talkCountMatch) {
+    // Only messages can go without a limit: tasks and reviews keep theirs.
+    if (talkCountMatch[1] === "maxmessages" && /^(?:unlimited|nolimits?|without(?:a|any)?limits?|limitless|infinite|infinity)$/.test(squash(value))) {
+      const summary = `Agent talk (maxMessages) · ${UNLIMITED}`;
+      return { action: { op: "app-patch", patch: { agentTalk: { maxMessages: UNLIMITED } }, summary }, issue: null, asked: summary };
+    }
     const num = Math.round(Number(value));
     const fieldMap: Record<string, { field: string; max: number }> = {
-      maxmessages: { field: "maxMessages", max: 50 },
+      maxmessages: { field: "maxMessages", max: MESSAGE_LIMIT_MOST },
       reviewrounds: { field: "reviewRounds", max: 5 },
       maxworking: { field: "maxWorking", max: 20 },
       maxhandoffs: { field: "maxHandOffs", max: 50 },

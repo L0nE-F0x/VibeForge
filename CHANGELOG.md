@@ -6,6 +6,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+## [4.9.0] - 2026-12-26
+
+Let your CLIs keep writing to each other through a long session, without waiting for you after a set number of messages.
+
+### Added
+
+- **Unlimited messages between CLIs.** **Settings → Agents together → Messages before you step in** has a new choice after 4, 8, 12 and 20: **Unlimited**. CLIs then keep writing to each other through a long session without waiting for you after a set number of messages. It works at once for CLIs that are running, sends what only the old limit was holding, and stays on after a restart. It also covers questions and reports to Viby and its **Auto-reply**. Every message can use more of your plan or API credit, also while you're away, so 8 stays the default and your own choice is kept. The first message between two workspaces, handed-out tasks, review rounds, approval prompts and **Stop** work as before. Viby can change the setting too (`agentTalk.maxMessages`), and asks you before it allows more messages, unless you set it to **Never ask**.
+
 ## [4.8.2] - 2026-12-26
 
 Arrange multiple terminals inside a single Code workspace side by side in equal vertical columns with one click, and remove the Codex 0.180 startup deprecation warning for reasoning effort.
@@ -2356,7 +2364,8 @@ curl -fsSL https://vibe-forge.net/install | bash
 
 The installer now installs the newest release rather than the latest commit.
 
-[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v4.8.2...HEAD
+[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v4.9.0...HEAD
+[4.9.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.9.0
 [4.8.2]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.8.2
 [4.8.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.8.1
 [4.8.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.8.0

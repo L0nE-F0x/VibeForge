@@ -1,7 +1,8 @@
 import { randomBytes } from "node:crypto";
 import { backgroundWork, boxHolds, heldOnScreen, isCompacting, MID_TURN, pastedRows, readInputBox, timesShown, viewOpen, waitsForTurnEnd, wordsBefore, type InputBox, type MidTurn } from "../../shared/input-box.js";
-import { isCli, isPerson, isViby, type Asked, type Hold, type InboxMessage, type Party } from "../../shared/inbox.js";
+import { isCli, isPerson, isViby, waitsForPerson, type Asked, type Hold, type InboxMessage, type Party } from "../../shared/inbox.js";
 import { launchKind, type LaunchKind } from "../../shared/launch-options.js";
+import { atLimit } from "../../shared/message-limit.js";
 import { timingOf, wantsAnswer, type MessageKind, type MessageTiming } from "../../shared/messages.js";
 import { asksPerson, choicesOpen } from "../../shared/orchestrator-intel.js";
 import type { TerminalLook } from "../../shared/terminal-look.js";
@@ -176,8 +177,8 @@ const WHY: Record<Dropped, string> = {
  * middle of a turn, where the CLI is one that was seen to take that (MID_TURN); news comes along,
  * or goes in once the CLI is free. What is typed is checked before and after: only into an empty
  * input box, with the key pressed only while the box holds the message, and never typed a second
- * time. Two CLIs trade so many before a person has to let them go on, and Stop holds a terminal
- * until a person types in it.
+ * time. Two CLIs trade so many before a person has to let them go on, unless that person chose
+ * Unlimited, and Stop holds a terminal until a person types in it.
  */
 export class Delivery {
   private readonly line: Entry[] = [];
@@ -266,7 +267,8 @@ export class Delivery {
   /** What keeps a waiting message in line, or one that is in the prompt already with something open over that; null for one that isn't on its way, or was only just put in line. */
   holdOf(id: string): Hold | null {
     const entry = this.line.find(({ message }) => message.id === id);
-    if (entry) return this.needsPerson(entry) ?? entry.hold ?? null;
+    // A person's leave, or another limit, counts at once: the reason noted before that is over.
+    if (entry) return this.needsPerson(entry) ?? (waitsForPerson(entry.hold) ? "soon" : (entry.hold ?? null));
     return this.typingOf(id)?.covered ?? null;
   }
 
@@ -582,7 +584,7 @@ export class Delivery {
     if (message.person && entry.old) return "restart";
     // An answer is waited for by a CLI that a person has let ask.
     if (!message.counts || message.settles) return null;
-    if (message.to.ptyId && this.traded(message) + more >= this.core.store.readSettings().agentTalk.maxMessages) return "limit";
+    if (message.to.ptyId && atLimit(this.traded(message) + more, this.core.store.readSettings().agentTalk.maxMessages)) return "limit";
     return this.needsIntroduction(message) ? "introduce" : null;
   }
 

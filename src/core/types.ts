@@ -1,6 +1,7 @@
 import type { DictateButton, DictateKeys, SendButton } from "../shared/dictation.js";
 import type { MessageView } from "../shared/inbox.js";
 import type { AgyOrchestratorConfig } from "../shared/launch-options.js";
+import type { MessageLimit } from "../shared/message-limit.js";
 import type { SecuritySettings } from "../shared/security.js";
 import type { ProgramStatus } from "../shared/terminal-look.js";
 import type { TerminalFileTarget, TerminalUrlTarget } from "../shared/terminal-links.js";
@@ -471,8 +472,8 @@ export interface ComputerUseSettings {
 /** How far CLIs may go on their own when they talk to each other. */
 export interface AgentTalkSettings {
   on: boolean;
-  /** Messages between two CLIs, either way, before the next one waits in line until a person sends it. */
-  maxMessages: number;
+  /** Messages between two CLIs, either way, before the next one waits in line until a person sends it. "unlimited": none does. */
+  maxMessages: MessageLimit;
   /** Review rounds for Review with…: the reviewer answers, the author fixes, this many times. */
   reviewRounds: number;
   /** The engine whose CLI leads when a Code pane starts it: it is told the team and hands work out. "" for none. */
@@ -680,7 +681,7 @@ export interface TalkState {
   with: string[];
   /** The most messages traded with any one of them, against `max`. */
   messages: number;
-  max: number;
+  max: MessageLimit;
   /** Messages waiting to go to or from it, oldest first. */
   waiting: MessageView[];
   /** One of them waits for a person to let it go in: the limit was reached, or it is the first one between two workspaces. */

@@ -21,6 +21,7 @@ import {
 } from "./orchestrator-actions.js";
 import { openingCommand } from "./launch-options.js";
 import { isConsent, needsPerson } from "./leave.js";
+import { allowsMore, messageLimit, type MessageLimit } from "./message-limit.js";
 import { answersWithoutGo, isLoopbackUrl, isSafeShellCommand, keySequenceFor, parseWorkbenchAction } from "./orchestrator-intel.js";
 import { resolveSettingsStep } from "./orchestrator-settings.js";
 import { allowedBy } from "./watch.js";
@@ -435,12 +436,14 @@ export function reachesFurther(step: OrchestratorStep): boolean {
 /** Agent talk turned on, given a lead, or raised limits beyond current settings. */
 export function lessTalkLimit(
   patch: Record<string, unknown> | undefined,
-  now: { on: boolean; lead: string; reviewRounds: number; maxMessages: number; maxWorking: number; maxHandOffs: number } | undefined,
+  now: { on: boolean; lead: string; reviewRounds: number; maxMessages: MessageLimit; maxWorking: number; maxHandOffs: number } | undefined,
 ): boolean {
   if (!patch) return false;
   if (patch.on === true && !now?.on) return true;
   if (typeof patch.lead === "string" && patch.lead && patch.lead !== now?.lead) return true;
-  for (const field of ["maxMessages", "maxWorking", "maxHandOffs", "reviewRounds"] as const) {
+  const messages = messageLimit(patch.maxMessages);
+  if (messages !== null && (now === undefined || allowsMore(messages, now.maxMessages))) return true;
+  for (const field of ["maxWorking", "maxHandOffs", "reviewRounds"] as const) {
     const next = patch[field];
     if (typeof next === "number" && (now === undefined || next > now[field])) return true;
   }
