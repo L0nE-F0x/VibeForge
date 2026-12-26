@@ -372,7 +372,7 @@ export function plannerEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.Process
  * whatever it started as well, and one that ignores SIGTERM is killed outright after a short
  * grace instead of holding the turn open for good.
  */
-export const spawnBrain = async (
+export const spawnBrain = (
   argv: string[],
   cwd: string,
   signal: AbortSignal,
@@ -381,14 +381,12 @@ export const spawnBrain = async (
   stdin?: string,
   onEarlySay?: (say: string) => void,
   stopOnLine?: (line: string) => boolean,
-): Promise<BrainRun> => {
-  const spawnArgs = argv.slice(1).includes("exec") ? await upgradeCodexExecArgs(argv[0], argv.slice(1)) : argv.slice(1);
-  if (signal.aborted) return { code: null, stdout: "", stderr: "", timedOut: false };
-  return new Promise((resolve) => {
+): Promise<BrainRun> =>
+  new Promise((resolve) => {
     const graceMs = typeof graceOrStdin === "number" ? graceOrStdin : KILL_GRACE_MS;
     const input = typeof graceOrStdin === "string" ? graceOrStdin : stdin;
     const stdio: ["pipe" | "ignore", "pipe", "pipe"] = [input !== undefined ? "pipe" : "ignore", "pipe", "pipe"];
-    const child = spawn(argv[0], spawnArgs, {
+    const child = spawn(argv[0], argv.slice(1), {
       cwd,
       env: plannerEnv(),
       stdio,
@@ -492,7 +490,6 @@ export const spawnBrain = async (
     });
     child.on("close", (code) => done(code));
   });
-};
 
 const turnId = () => `t${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 
@@ -2425,8 +2422,9 @@ export class OrchestratorDesk {
           }
         }
       }
-      const args = brainArgs(engine!.row, brainOpts);
-      if (!args) return null;
+      const rawArgs = brainArgs(engine!.row, brainOpts);
+      if (!rawArgs) return null;
+      const args = plannerKind === "codex" ? await upgradeCodexExecArgs(engine!.binPath, rawArgs) : rawArgs;
       const runResult =
         plannerKind === "claude" && turnImages.length
           ? await this.runner([engine!.binPath, ...args], work, signal, undefined, claudeImageStdin(text, turnImages))
@@ -5963,7 +5961,8 @@ export class OrchestratorDesk {
           const disabled = ["shell_tool", "multi_agent", "view_image", "image_generation", "goals", "sleep_tool", "hooks", "apps", "plugins", "computer_use"];
           args.splice(1, 0, "--ignore-user-config", "--ephemeral", ...disabled.flatMap((flag) => ["--disable", flag]), "--enable", "skip_host_skill_discovery", "-c", "project_doc_max_bytes=0", "-c", 'web_search="disabled"');
         }
-        run = await this.runner([engine.binPath, ...args], work, ac.signal, 12_000);
+        const execArgs = kind === "codex" ? await upgradeCodexExecArgs(engine.binPath, args) : args;
+        run = await this.runner([engine.binPath, ...execArgs], work, ac.signal, 12_000);
       }
       if (run.code !== 0 || run.timedOut) return fallback;
       const { plan, error } = readBrainOutput(run.stdout);

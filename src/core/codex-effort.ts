@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { launchKind } from "../shared/launch-options.js";
+import { whichBin } from "./engines.js";
 import { writeFileAtomic } from "./fsx.js";
 import type { EngineRow } from "./types.js";
 
@@ -20,8 +21,9 @@ export interface CodexHelpFlags {
 
 const helpCache = new Map<string, CodexHelpFlags>();
 
-function probeHelp(binPath: string, args: string[]): Promise<string> {
-  return execFileAsync(binPath, args, { encoding: "utf8", timeout: 2_000, maxBuffer: 256 * 1024 })
+function probeCodexHelp(subcommand?: "exec"): Promise<string> {
+  const args = subcommand === "exec" ? ["exec", "--help"] : ["--help"];
+  return execFileAsync("codex", args, { encoding: "utf8", timeout: 2_000, maxBuffer: 256 * 1024 })
     .then((res) => `${res.stdout ?? ""}\n${res.stderr ?? ""}`)
     .catch(() => "");
 }
@@ -33,21 +35,30 @@ function probeOmarchyCodexHome(): Promise<string | null> {
 }
 
 /**
- * Inspects a Codex binary's `--help` once per path+mtime so VibeForge uses modern non-deprecated
- * flags on Codex 0.180+ (`-p <name>` profile files for interactive effort, `--effort` / `--web-search`
- * for `codex exec`) while falling back to `-c` on older Codex installs and test stand-ins.
+ * Inspects the `codex` CLI on `PATH` via `--help` once per path+mtime so VibeForge uses modern
+ * non-deprecated flags on Codex 0.180+ (`-p <name>` profile files for interactive effort, `--effort`
+ * and `--web-search` for `codex exec`) while falling back to `-c` on older Codex installs, custom
+ * binaries and test stand-ins.
  */
-export async function codexHelpFlags(binPath: string, probe: (bin: string, args: string[]) => Promise<string> = probeHelp): Promise<CodexHelpFlags> {
+export async function codexHelpFlags(
+  binPath: string,
+  opts: { probe?: (subcommand?: "exec") => Promise<string>; resolveBin?: () => string | null } = {},
+): Promise<CodexHelpFlags> {
+  const resolved = (opts.resolveBin ?? (() => whichBin("codex")))();
+  if (!resolved || path.resolve(binPath) !== path.resolve(resolved)) {
+    return { profileV2: false, execEffort: false, execWebSearch: false };
+  }
   let mtime = -1;
   try {
-    mtime = fs.statSync(binPath).mtimeMs;
+    mtime = fs.statSync(resolved).mtimeMs;
   } catch {
     return { profileV2: false, execEffort: false, execWebSearch: false };
   }
-  const key = `${binPath}:${mtime}`;
+  const key = `${resolved}:${mtime}`;
   const hit = helpCache.get(key);
   if (hit) return hit;
-  const [rootHelp, execHelp] = await Promise.all([probe(binPath, ["--help"]), probe(binPath, ["exec", "--help"])]);
+  const probe = opts.probe ?? probeCodexHelp;
+  const [rootHelp, execHelp] = await Promise.all([probe(), probe("exec")]);
   const flags: CodexHelpFlags = {
     profileV2: /\.config\.toml\b/.test(rootHelp),
     execEffort: /(?:^|\s)--effort\b/.test(execHelp),

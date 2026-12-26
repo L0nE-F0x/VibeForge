@@ -21,27 +21,31 @@ describe("codex effort flag upgrade", () => {
   const claudeRow = { id: "claude", bin: "claude", args: [] as string[] };
 
   it("caches Codex --help capability probes per binary path and mtime", async () => {
-    expect(await codexHelpFlags("/nonexistent/codex-bin")).toEqual({ profileV2: false, execEffort: false, execWebSearch: false });
+    expect(await codexHelpFlags("/nonexistent/codex-bin", { resolveBin: () => "/nonexistent/codex-bin" })).toEqual({
+      profileV2: false,
+      execEffort: false,
+      execWebSearch: false,
+    });
+    expect(await codexHelpFlags("/custom/codex", { resolveBin: () => "/usr/bin/codex" })).toEqual({
+      profileV2: false,
+      execEffort: false,
+      execWebSearch: false,
+    });
 
     const dir = tempDir();
     const bin = path.join(dir, "codex");
     fs.writeFileSync(bin, "#!/bin/sh\n", { mode: 0o755 });
     let calls = 0;
-    const probe = async (_bin: string, args: string[]) => {
+    const probe = async (subcommand?: "exec") => {
       calls += 1;
-      if (args[0] === "--help") return "  -p, --profile <CONFIG_PROFILE_V2>\n    Layer $CODEX_HOME/<name>.config.toml on top of the base user config\n";
-      return "  --effort <LEVEL>\n  --web-search <MODE>\n";
+      if (subcommand === "exec") return "  --effort <LEVEL>\n  --web-search <MODE>\n";
+      return "  -p, --profile <CONFIG_PROFILE_V2>\n    Layer $CODEX_HOME/<name>.config.toml on top of the base user config\n";
     };
-    const first = await codexHelpFlags(bin, probe);
-    const second = await codexHelpFlags(bin, probe);
+    const first = await codexHelpFlags(bin, { probe, resolveBin: () => bin });
+    const second = await codexHelpFlags(bin, { probe, resolveBin: () => bin });
     expect(first).toEqual({ profileV2: true, execEffort: true, execWebSearch: true });
     expect(second).toEqual(first);
     expect(calls).toBe(2);
-
-    // Exercise the real default help probe against an executable shell script.
-    const realBin = path.join(dir, "real-codex");
-    fs.writeFileSync(realBin, '#!/bin/sh\necho "Layer $CODEX_HOME/<name>.config.toml --effort --web-search"\n', { mode: 0o755 });
-    expect(await codexHelpFlags(realBin)).toEqual({ profileV2: true, execEffort: true, execWebSearch: true });
   });
 
   it("resolves CODEX_HOME from explicit home, env, Omarchy account home, or ~/.codex", async () => {

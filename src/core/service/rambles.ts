@@ -27,6 +27,7 @@ import {
   type RambleSummary,
 } from "../../shared/rambles.js";
 import { scrubSecrets } from "../../shared/secret-scrub.js";
+import { upgradeCodexExecArgs } from "../codex-effort.js";
 import { readJson, writeJson } from "../fsx.js";
 import { runLocalBrain, type LocalBrainRunner } from "../local.js";
 import { brainKind, KNOWN_MODELS, plannerChoices, withModels } from "../orchestrator.js";
@@ -304,14 +305,15 @@ export class RambleDesk {
       const allowed = effortLevels(engine.row);
       appliedEffort = requestedEffort && allowed.includes(requestedEffort) ? requestedEffort : "";
       const { work, schemaFile } = this.ensureWorkSchema();
-      const args = rambleDistillArgs(engine.row, {
+      const rawArgs = rambleDistillArgs(engine.row, {
         text: userText,
         rules,
         model: requestedModel,
         effort: appliedEffort,
         schemaFile: kind === "codex" ? schemaFile : undefined,
       });
-      if (!args) throw new Error(`${engine.row.label} cannot distill rambles.`);
+      if (!rawArgs) throw new Error(`${engine.row.label} cannot distill rambles.`);
+      const args = kind === "codex" ? await upgradeCodexExecArgs(engine.binPath, rawArgs) : rawArgs;
       const run = await this.runner([engine.binPath, ...args], work, controller.signal, DISTILL_TIMEOUT_MS);
       stdout = run.stdout;
       stderr = run.stderr;

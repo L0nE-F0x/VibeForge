@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { cutText } from "../../shared/text.js";
+import { upgradeCodexExecArgs } from "../codex-effort.js";
 import type { LocalBrainRunner } from "../local.js";
 import { brainArgs, brainKind, PLAN_SCHEMA, readBrainOutput, resolvePlan, signedOut, stepIssue, type OrchestratorStep, type PlanContext } from "../orchestrator.js";
 import type { EngineRow } from "../types.js";
@@ -112,7 +113,7 @@ async function ask(deps: SideTurnDeps, turn: SideTurn, text: string): Promise<Br
   const work = deps.workDir();
   // Sealed, the arguments a person added to the CLI in Settings stay out as well.
   const row = turn.sealed ? { ...brain.row, args: [] } : brain.row;
-  const args = brainArgs(row, {
+  const rawArgs = brainArgs(row, {
     text,
     rules,
     sessionId: randomUUID(),
@@ -121,7 +122,10 @@ async function ask(deps: SideTurnDeps, turn: SideTurn, text: string): Promise<Br
     effort: brain.effort,
     schemaFile: brainKind(row) === "codex" ? deps.schemaFile(work) : undefined,
   });
-  return args && deps.run([brain.binPath, ...(turn.sealed ? sealedArgs(row, args) : args)], work, signal, timeoutMs);
+  if (!rawArgs) return null;
+  const finalArgs = turn.sealed ? sealedArgs(row, rawArgs) : rawArgs;
+  const execArgs = brainKind(row) === "codex" ? await upgradeCodexExecArgs(brain.binPath, finalArgs) : finalArgs;
+  return deps.run([brain.binPath, ...execArgs], work, signal, timeoutMs);
 }
 
 /** What a look found. It is given up on after a while, or as soon as the turn is stopped: a disk that is gone may never answer. */

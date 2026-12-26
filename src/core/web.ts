@@ -21,6 +21,7 @@ import type { LookupFunction } from "node:net";
 import type { BrainKind } from "../shared/orchestrator.js";
 import { containsSecret, scrubSecrets } from "../shared/secret-scrub.js";
 import { addressesIn, addressWrittenIn, cleanWebUrl, isPrivateAddress, MAX_WEB_QUERY, MAX_WEB_URL, normalizeWebAction, type WebAction } from "../shared/web.js";
+import { upgradeCodexExecArgs } from "./codex-effort.js";
 import type { VibyWebSettings } from "./types.js";
 
 /** Generic on purpose: it says a program is reading, and nothing of which one, its version, the OS, the machine or the person. */
@@ -1240,8 +1241,9 @@ async function plannerSearch(deps: WebStepDeps, query: string, signal: AbortSign
   // One time limit for the search, however many turns it takes.
   const deadline = Date.now() + PLANNER_SEARCH_TIMEOUT_MS;
   const attempt = async (model?: string) => {
-    const args = plannerSearchArgs(planner.kind, planner.args, query, { schemaFile, ...(model !== undefined ? { model } : {}) });
-    if (!args) throw new WebError("This planner has no web search.");
+    const rawArgs = plannerSearchArgs(planner.kind, planner.args, query, { schemaFile, ...(model !== undefined ? { model } : {}) });
+    if (!rawArgs) throw new WebError("This planner has no web search.");
+    const args = planner.kind === "codex" ? await upgradeCodexExecArgs(planner.binPath, rawArgs) : rawArgs;
     const run = await deps.run([planner.binPath, ...args], deps.workDir, signal, Math.max(1000, deadline - Date.now()));
     if (run.timedOut) throw new WebError(`${planner.label}'s web search took too long.`);
     return { run, found: readPlannerSearch(planner.kind, run.stdout) };
