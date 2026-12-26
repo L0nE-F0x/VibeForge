@@ -47,8 +47,10 @@ function voice(opts: { idleMs: number; answerMs: number; cliOnly?: string; start
   fs.writeFileSync(
     server,
     `#!/usr/bin/env node
+const fs = require("node:fs");
 const http = require("node:http");
-require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+fs.writeFileSync(${JSON.stringify(`${pidFile}.tmp`)}, String(process.pid));
+fs.renameSync(${JSON.stringify(`${pidFile}.tmp`)}, ${JSON.stringify(pidFile)});
 const port = Number(process.argv[process.argv.indexOf("--port") + 1]);
 const server = http.createServer((req, res) => {
   if (req.url === "/health") return res.end("ok");
@@ -118,8 +120,11 @@ describe("whisper-server's lifetime", () => {
     try {
       for (const end = Date.now() + 15_000; Date.now() < end; await sleep(20)) {
         try {
-          server = pid();
-          break;
+          const next = pid();
+          if (next > 0) {
+            server = next;
+            break;
+          }
         } catch {
           /* not started yet */
         }
