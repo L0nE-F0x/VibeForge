@@ -7,13 +7,20 @@ import type { Translator } from "./i18n/index.js";
 
 const CRON_LOCALE: Record<string, string> = { en: "en", de: "de", es: "es", fr: "fr", ja: "ja", pt: "pt_BR", zh: "zh_CN" };
 
+const twentyFourHourCache = new Map<string, boolean>();
+
 /** Whether the language writes times on a 24-hour clock, as Intl formats them. */
 function twentyFourHours(language: string): boolean {
+  const cached = twentyFourHourCache.get(language);
+  if (cached !== undefined) return cached;
+  let value = true;
   try {
-    return !new Intl.DateTimeFormat(language, { hour: "numeric" }).resolvedOptions().hour12;
+    value = !new Intl.DateTimeFormat(language, { hour: "numeric" }).resolvedOptions().hour12;
   } catch {
-    return true;
+    value = true;
   }
+  twentyFourHourCache.set(language, value);
+  return value;
 }
 
 const JA_DAYS = ["日曜日", "月曜日", "火曜日", "水曜日", "木曜日", "金曜日", "土曜日"];

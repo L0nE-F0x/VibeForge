@@ -1,7 +1,8 @@
 import { execFile } from "node:child_process";
+import fs from "node:fs";
 import { whichBin } from "./engines.js";
 import { dayOf } from "./usage.js";
-import { commitDays } from "./vcs.js";
+import { commitDays, gitMetadataHint, gitRepoIdentity, type GitDiscoveryBatch } from "./vcs.js";
 
 // The contribution graph on Home: a year of days, from your commits in the workspaces (read on
 // this machine) or, when you turn it on, from GitHub through the `gh` CLI you are signed in to.
@@ -41,16 +42,68 @@ function fill(now: Date, counts: Map<string, number>): Array<{ day: string; coun
   return calendarDays(now).map((day) => ({ day, count: counts.get(day) ?? 0 }));
 }
 
+const ACTIVITY_PROBE_CONCURRENCY = 6;
+const ACTIVITY_LOG_CONCURRENCY = 4;
+
+async function mapBounded<T, R>(items: readonly T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  if (!items.length) return [];
+  const out = new Array<R>(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const index = next;
+      next += 1;
+      out[index] = await fn(items[index]);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, () => worker()));
+  return out;
+}
+
 export async function gitActivity(paths: readonly string[], now: Date): Promise<Activity> {
   const days = calendarDays(now);
+  const resolved = await Promise.all(
+    paths.map((cwd) => (cwd ? fs.promises.realpath(cwd).catch(() => null) : Promise.resolve(null))),
+  );
+  const uniquePaths: string[] = [];
+  const seenPaths = new Set<string>();
+  for (const cwd of resolved) {
+    if (!cwd || seenPaths.has(cwd)) continue;
+    seenPaths.add(cwd);
+    uniquePaths.push(cwd);
+  }
   const seen = new Set<string>();
   const counts = new Map<string, number>();
-  for (const cwd of paths) {
-    for (const commit of await commitDays(cwd, `${days[0]} 00:00`)) {
+  const record = (commits: ReadonlyArray<{ hash: string; day: string }>) => {
+    for (const commit of commits) {
       // Two workspaces in one repository would count its commits twice.
       if (seen.has(commit.hash)) continue;
       seen.add(commit.hash);
       counts.set(commit.day, (counts.get(commit.day) ?? 0) + 1);
+    }
+  };
+
+  if (uniquePaths.length > 0) {
+    const since = `${days[0]} 00:00`;
+    const batch: GitDiscoveryBatch = new Map();
+    if (uniquePaths.length === 1) {
+      if (await gitMetadataHint(uniquePaths[0], 3000, batch)) {
+        record(await commitDays(uniquePaths[0], since));
+      }
+    } else {
+      const identities = await mapBounded(uniquePaths, ACTIVITY_PROBE_CONCURRENCY, (cwd) => gitRepoIdentity(cwd, 3000, batch));
+      const groups: Array<{ cwd: string; email: string }> = [];
+      const seenRepos = new Set<string>();
+      for (let i = 0; i < uniquePaths.length; i += 1) {
+        const identity = identities[i];
+        if (!identity) continue;
+        const key = `${identity.commonDir}\0${identity.email}`;
+        if (seenRepos.has(key)) continue;
+        seenRepos.add(key);
+        groups.push({ cwd: uniquePaths[i], email: identity.email });
+      }
+      const results = await mapBounded(groups, ACTIVITY_LOG_CONCURRENCY, (group) => commitDays(group.cwd, since, 8000, group.email));
+      for (const commits of results) record(commits);
     }
   }
   const filled = fill(now, counts);

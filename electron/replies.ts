@@ -393,21 +393,48 @@ async function opencodeRowsForCwd(home: string, cwd: string, since: number): Pro
       const msgCols = colsOf(msgTable);
       const timeCol = msgCols.has("time_created") ? "time_created" : "created_at";
       const minAt = since - RECENT_MS;
-      const msgRows = db
-        .prepare(
-          `SELECT id, session_id, ${timeCol} AS at, ${msgCols.has("type") ? "type" : "json_extract(data, '$.role')"} AS role, data FROM ${msgTable} WHERE ${timeCol} >= ? ORDER BY ${timeCol} ASC`,
-        )
-        .all(minAt) as Array<{ id?: unknown; session_id?: unknown; at?: unknown; role?: unknown; data?: unknown }>;
-      const filtered = msgRows.filter((row) => !sessionIds.size || (typeof row.session_id === "string" && sessionIds.has(row.session_id)));
+      const roleExpr = msgCols.has("type") ? "type" : "json_extract(data, '$.role')";
+      let filtered: Array<{ id?: unknown; session_id?: unknown; at?: unknown; role?: unknown; data?: unknown }>;
+      if (sessionIds.size > 0 && msgCols.has("session_id")) {
+        const sidList = [...sessionIds];
+        const placeholders = sidList.map(() => "?").join(", ");
+        filtered = db
+          .prepare(
+            `SELECT id, session_id, ${timeCol} AS at, ${roleExpr} AS role, data FROM ${msgTable} WHERE ${timeCol} >= ? AND session_id IN (${placeholders}) ORDER BY ${timeCol} ASC`,
+          )
+          .all(minAt, ...sidList) as Array<{ id?: unknown; session_id?: unknown; at?: unknown; role?: unknown; data?: unknown }>;
+      } else {
+        const msgRows = db
+          .prepare(`SELECT id, session_id, ${timeCol} AS at, ${roleExpr} AS role, data FROM ${msgTable} WHERE ${timeCol} >= ? ORDER BY ${timeCol} ASC`)
+          .all(minAt) as Array<{ id?: unknown; session_id?: unknown; at?: unknown; role?: unknown; data?: unknown }>;
+        filtered = msgRows.filter((row) => !sessionIds.size || (typeof row.session_id === "string" && sessionIds.has(row.session_id)));
+      }
       const partTable = tables.has("session_part") ? "session_part" : tables.has("part") ? "part" : null;
       const partsByMsg = new Map<string, string[]>();
-      if (partTable && filtered.length) {
+      const wantedIds = filtered.map((row) => row.id).filter((id): id is string => typeof id === "string" && id.length > 0);
+      if (partTable && wantedIds.length) {
         const partCols = colsOf(partTable);
-        const partRows = db
-          .prepare(`SELECT message_id, data FROM ${partTable}${partCols.has("time_created") ? " ORDER BY time_created ASC" : ""}`)
-          .all() as Array<{ message_id?: unknown; data?: unknown }>;
+        const orderSuffix = partCols.has("time_created") ? " ORDER BY time_created ASC" : "";
+        const wantedSet = new Set(wantedIds);
+        const partRows: Array<{ message_id?: unknown; data?: unknown }> = [];
+        if (partCols.has("message_id")) {
+          const uniqueIds = [...wantedSet];
+          for (let offset = 0; offset < uniqueIds.length; offset += 400) {
+            const chunk = uniqueIds.slice(offset, offset + 400);
+            const placeholders = chunk.map(() => "?").join(", ");
+            partRows.push(
+              ...(db
+                .prepare(`SELECT message_id, data FROM ${partTable} WHERE message_id IN (${placeholders})${orderSuffix}`)
+                .all(...chunk) as Array<{ message_id?: unknown; data?: unknown }>),
+            );
+          }
+        } else {
+          partRows.push(
+            ...(db.prepare(`SELECT message_id, data FROM ${partTable}${orderSuffix}`).all() as Array<{ message_id?: unknown; data?: unknown }>),
+          );
+        }
         for (const pr of partRows) {
-          if (typeof pr.message_id !== "string" || typeof pr.data !== "string") continue;
+          if (typeof pr.message_id !== "string" || typeof pr.data !== "string" || !wantedSet.has(pr.message_id)) continue;
           try {
             const parsed = JSON.parse(pr.data) as { type?: unknown; text?: unknown; content?: unknown };
             if (parsed.type === "reasoning" || parsed.type === "tool") continue;

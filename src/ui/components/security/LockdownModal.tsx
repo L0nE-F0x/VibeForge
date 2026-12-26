@@ -5,7 +5,7 @@ import { useT } from "../../i18n/index.js";
 import { useAction, useToast } from "../../state.js";
 import { Button, Modal, Notice, Toggle } from "../ui.js";
 
-export const OPEN_LOCKDOWN_EVENT = "vibeforge:open-lockdown";
+export { OPEN_LOCKDOWN_EVENT } from "../../events.js";
 
 export function LockdownModal({ onClose }: { onClose: () => void }) {
   const t = useT();

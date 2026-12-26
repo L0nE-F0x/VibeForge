@@ -9,7 +9,7 @@ import { codePaneNote, leadNote } from "../preamble.js";
 import type { LayoutNode, Workspace, WorkspaceCategory } from "../types.js";
 import { replyLogFor } from "../replies.js";
 import { resumeCommand } from "../session-ids.js";
-import { summarizeFolderGit } from "../vcs.js";
+import { summarizeFolderGit, type GitDiscoveryBatch } from "../vcs.js";
 import type { OpeningOutcome } from "./typed-start.js";
 import {
   addCategoryRecord,
@@ -46,6 +46,7 @@ export class WorkspaceDesk {
     const { workspaces } = this.core.store.readWorkspaces();
     const lastRuns = this.core.store.latestWorkspaceRuns();
     const out: Record<string, WorkspaceSummary> = {};
+    const batch: GitDiscoveryBatch = new Map();
     let nextIndex = 0;
     const worker = async () => {
       while (nextIndex < workspaces.length) {
@@ -56,7 +57,7 @@ export class WorkspaceDesk {
           out[workspace.id] = { exists: false, git: false, branch: null, dirty: 0, ahead: 0, behind: 0, lastRunAt, lastCommitAt: null };
           continue;
         }
-        const git = await summarizeFolderGit(workspace.path).catch(() => ({ git: false, branch: null, dirty: 0, ahead: 0, behind: 0, lastCommitAt: null }));
+        const git = await summarizeFolderGit(workspace.path, 2500, batch).catch(() => ({ git: false, branch: null, dirty: 0, ahead: 0, behind: 0, lastCommitAt: null }));
         out[workspace.id] = { exists: true, ...git, lastRunAt };
       }
     };

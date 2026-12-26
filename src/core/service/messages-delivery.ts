@@ -977,7 +977,7 @@ export class Delivery {
         if (typedOver && (!human?.unsent || item.empty >= THEIR_KEY_LOOKS)) return this.pressed(item);
         if (item.empty < LOST_LOOKS) continue;
         // Someone else's Enter can have sent it: from the phone just now, or Viby's to a prompt that lay over it.
-        if (await this.hasArrived(item, session, look)) return this.pressed(item);
+        if ((await this.hasArrived(item, session, look)).there) return this.pressed(item);
         if (this.typing.get(ptyId) !== item) return;
         if (item.drawn < READ_BY && this.nowMs() - item.began < ARRIVE_MS) continue;
         return this.putBack(item);
@@ -1045,9 +1045,15 @@ export class Delivery {
   }
 
   /** Whether the CLI has a paste, by its screen or its log. */
-  private async hasArrived({ entries, kind, began, before }: Typing, session: LiveSession, look: TerminalLook | null | undefined): Promise<boolean> {
+  private async hasArrived(
+    { entries, kind, began, before }: Typing,
+    session: LiveSession,
+    look: TerminalLook | null | undefined,
+  ): Promise<{ there: boolean; log: Awaited<ReturnType<Delivery["logged"]>> | undefined }> {
     const find = this.findOf(entries);
-    return (look ? timesShown(kind, look, find.screen) > before : false) || Boolean(await this.logged(session, find.log, began));
+    if (look && timesShown(kind, look, find.screen) > before) return { there: true, log: undefined };
+    const log = await this.logged(session, find.log, began);
+    return { there: Boolean(log), log };
   }
 
   /** Looks once more whether the CLI has them; after a while without a sign they are unconfirmed. */
@@ -1057,9 +1063,10 @@ export class Delivery {
     const look = session ? await this.core.options.host.look?.(toPty).catch(() => null) : null;
     // An answer of its own says so too, wherever its CLI keeps its log. Viby's or the person's doesn't.
     const answered = entries.some(({ message }) => this.inbox.get(message.settled?.by)?.from?.ptyId === toPty);
-    const there = session ? answered || (await this.hasArrived(sent, session, look)) : false;
+    const arrived = session && !answered ? await this.hasArrived(sent, session, look) : { there: Boolean(session && answered), log: undefined };
+    const there = arrived.there;
     // What its CLI only holds ends with that CLI: noted, so that after a restart its log is asked whether a turn got it.
-    const log = session && there ? await this.logged(session, this.findOf(entries).log, sent.began) : undefined;
+    const log = session && there ? (arrived.log !== undefined ? arrived.log : await this.logged(session, this.findOf(entries).log, sent.began)) : undefined;
     if (!this.sent.includes(sent)) return;
     if (there) {
       this.sent.splice(this.sent.indexOf(sent), 1);

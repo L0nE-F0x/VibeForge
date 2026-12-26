@@ -6,6 +6,7 @@ import { readJson, writeFileAtomic, writeJson } from "../fsx.js";
 import type { OrchestratorThreadSummary, OrchestratorTurn } from "../orchestrator.js";
 import { isSafeId } from "../slug.js";
 import { unreadable } from "../store/library.js";
+import { settledFileStamp } from "../store/read-cache.js";
 import type { ServiceCore } from "./core.js";
 import { oneLine } from "./orchestrator-utils.js";
 import type { Deleted } from "./types.js";
@@ -141,15 +142,33 @@ export function vibyMemoryFile(configRoot: string): string {
   return path.join(configRoot, "viby.md");
 }
 
+const MAX_MEMORY_CACHE = 16;
+const vibyMemoryCache = new Map<string, { key: string; text: string }>();
+
 /**
  * viby.md as written; empty when there is none yet. Throws UnreadableError when it is there but
  * can't be read: taken for empty, the editor opened blank and a note or a replace was saved over it.
  */
 export function readVibyMemory(configRoot: string): string {
-  const file = vibyMemoryFile(configRoot);
+  const file = path.resolve(vibyMemoryFile(configRoot));
+  const stamp = settledFileStamp(file);
+  const hit = stamp ? vibyMemoryCache.get(file) : undefined;
+  if (stamp && hit?.key === stamp.key) return hit.text;
   try {
-    return fs.readFileSync(file, "utf8");
+    const text = fs.readFileSync(file, "utf8");
+    if (stamp?.settled) {
+      vibyMemoryCache.delete(file);
+      vibyMemoryCache.set(file, { key: stamp.key, text });
+      if (vibyMemoryCache.size > MAX_MEMORY_CACHE) {
+        const oldest = vibyMemoryCache.keys().next().value;
+        if (oldest !== undefined) vibyMemoryCache.delete(oldest);
+      }
+    } else {
+      vibyMemoryCache.delete(file);
+    }
+    return text;
   } catch (error) {
+    vibyMemoryCache.delete(file);
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return "";
     throw unreadable(file, error);
   }
@@ -165,7 +184,8 @@ export function boundedVibyMemory(configRoot: string): string {
 }
 
 export function writeVibyMemory(configRoot: string, text: string): void {
-  const file = vibyMemoryFile(configRoot);
+  const file = path.resolve(vibyMemoryFile(configRoot));
+  vibyMemoryCache.delete(file);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   writeFileAtomic(file, text);
 }
@@ -259,7 +279,7 @@ export function listThreadSummaries(threadsDir: string, activeConv: SavedConvers
       const file = path.join(threadsDir, name);
       try {
         const stat = fs.statSync(file, { bigint: true });
-        const stamp = `${stat.ino}:${stat.ctimeNs}:${stat.mtimeNs}:${stat.size}`;
+        const stamp = `${stat.ino}:${stat.mode}:${stat.ctimeNs}:${stat.mtimeNs}:${stat.size}`;
         let entry = cache.get(name);
         if (entry?.stamp !== stamp) {
           const saved = readJson<Partial<SavedConversation> | null>(file, null);

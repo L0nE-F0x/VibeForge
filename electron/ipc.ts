@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { app, clipboard, dialog, ipcMain, shell } from "electron";
 import { TalkRateLimiter, type TalkAnswer, type TalkRequest } from "../src/core/control.js";
-import { listDir, readFilePreview, resolveTerminalFileLinks } from "../src/core/files.js";
+import { listDirAsync, readFilePreviewAsync, resolveTerminalFileLinksAsync } from "../src/core/files.js";
 import { matchProtectedPath } from "../src/core/protected-paths.js";
 import { whichBin } from "../src/core/engines.js";
 import { describeError } from "../src/core/log.js";
@@ -372,15 +372,15 @@ function handlers(ctx: MainContext, parts: IpcParts): Handlers {
     "workspaces.openBranch": (id, branch) => s().openBranch(id, branch),
     "layouts.get": (id) => s().getLayout(id),
     "layouts.save": (id, layout) => s().saveLayout(id, layout),
-    "files.list": (dir) => listDir(dir),
+    "files.list": (dir) => listDirAsync(dir),
     "files.resolveLinks": (candidates, cwd) => {
       const list = Array.isArray(candidates) ? candidates.filter((item): item is string => typeof item === "string") : [];
       const protectedPaths = ctx.service?.getSettings().security.protectedPaths ?? [];
-      return resolveTerminalFileLinks(list, typeof cwd === "string" ? cwd : "", protectedPaths);
+      return resolveTerminalFileLinksAsync(list, typeof cwd === "string" ? cwd : "", protectedPaths);
     },
     "files.readPreview": (target) => {
       const protectedPaths = ctx.service?.getSettings().security.protectedPaths ?? [];
-      return readFilePreview(String(target ?? ""), protectedPaths);
+      return readFilePreviewAsync(String(target ?? ""), protectedPaths);
     },
 
     "library.unreadable": () => s().unreadableItems(),

@@ -6,7 +6,7 @@ import { RUN_FILES } from "../runs.js";
 import { isDirectory } from "../fsx.js";
 import { taskPrompt } from "../preamble.js";
 import { createTask, markStopped, requestExecute } from "../tasks.js";
-import type { Task, TaskStatus, Workspace, WorkspaceCopySetup } from "../types.js";
+import type { Agent, RunMeta, Task, TaskStatus, Workspace, WorkspaceCopySetup } from "../types.js";
 import { isSafeId } from "../slug.js";
 import type { Bin } from "../trash.js";
 import { applyCopyFiles, copyBranch, copyPatch, copyReview, folderInCopy, leftInCopy, lockCopy, ownedCopyPath, patchFiles, prepareCopy, removeCopy, repoRoot, unlockCopy, type ApplyResult, type CopyOwner, type CopyReview, type WorkingCopy } from "../worktrees.js";
@@ -46,19 +46,40 @@ export class TaskDesk {
   ) {}
 
   listTasks(): TaskView[] {
-    return this.core.store.listTasks().map((task) => this.taskView(task));
+    const tasks = this.core.store.listTasks();
+    if (!tasks.length) return [];
+    const workspacesById = new Map(this.core.store.readWorkspaces().workspaces.map((ws) => [ws.id, ws]));
+    const agentsById = new Map(this.core.store.listAgents().map((agent) => [agent.id, agent]));
+    const lastIds = tasks.map((task) => task.runIds[task.runIds.length - 1]).filter((id): id is string => Boolean(id));
+    const runsById = this.core.store.getRunsByIds(lastIds);
+    const engineReady = new Map<string, boolean>();
+    const cache = { workspacesById, agentsById, runsById, engineReady };
+    return tasks.map((task) => this.taskView(task, cache));
   }
 
-  private taskView(task: Task): TaskView {
+  private taskView(
+    task: Task,
+    cache?: {
+      workspacesById: ReadonlyMap<string, Workspace>;
+      agentsById: ReadonlyMap<string, Agent>;
+      runsById: ReadonlyMap<string, RunMeta>;
+      engineReady: Map<string, boolean>;
+    },
+  ): TaskView {
     const lastId = task.runIds[task.runIds.length - 1];
-    const last = lastId ? this.core.store.getRun(lastId) : null;
+    const last = lastId ? (cache ? (cache.runsById.get(lastId) ?? null) : this.core.store.getRun(lastId)) : null;
     const copyOwned = task.copy ? Boolean(ownedCopyPath(this.owner(task.id), task.copy.path)) : true;
-    const workspace = task.isolated ? null : this.core.workspaceById(task.workspaceId);
-    const own = new Set(this.livePty(task) ? [this.livePty(task)!] : []);
+    const workspace = task.isolated
+      ? null
+      : cache
+        ? (task.workspaceId ? (cache.workspacesById.get(task.workspaceId) ?? null) : null)
+        : this.core.workspaceById(task.workspaceId);
+    const ownPty = this.livePty(task);
+    const own = new Set(ownPty ? [ownPty] : []);
     return {
       ...task,
       lastRun: last ? this.core.view(last) : null,
-      blocker: this.taskBlocker(task),
+      blocker: this.taskBlocker(task, cache),
       copyOwned,
       writers: workspace ? this.turns.writersNow(workspace.path, own) : [],
       waiting: this.turns.waiting("task", task.id),
@@ -79,16 +100,33 @@ export class TaskDesk {
     return repo !== null && repo === path.resolve(copy.repo);
   }
 
-  private taskBlocker(task: Task): TaskView["blocker"] {
-    const agent = task.agentId ? this.core.store.getAgent(task.agentId) : null;
-    const workspace = this.core.workspaceById(task.workspaceId);
+  private taskBlocker(
+    task: Task,
+    cache?: {
+      workspacesById: ReadonlyMap<string, Workspace>;
+      agentsById: ReadonlyMap<string, Agent>;
+      engineReady: Map<string, boolean>;
+    },
+  ): TaskView["blocker"] {
+    const agent = task.agentId ? (cache ? (cache.agentsById.get(task.agentId) ?? null) : this.core.store.getAgent(task.agentId)) : null;
+    const workspace = cache ? (task.workspaceId ? (cache.workspacesById.get(task.workspaceId) ?? null) : null) : this.core.workspaceById(task.workspaceId);
     const decision = requestExecute(task, {
       hasAgent: Boolean(agent),
       workspacePath: workspace?.path ?? "",
       agentPlaces: agent?.places ?? [],
     });
     if (!decision.ok) return decision.reason;
-    if (agent && !this.core.resolveEngine(this.core.resolveLaunchTarget({ engineId: task.engine || agent.engine, fromAgent: !task.engine || task.engine === agent.engine }).engineId)) return "engine-missing";
+    if (agent) {
+      const engineId = task.engine || agent.engine;
+      const fromAgent = !task.engine || task.engine === agent.engine;
+      const key = `${fromAgent ? "1" : "0"}\0${engineId}`;
+      let ok = cache?.engineReady.get(key);
+      if (ok === undefined) {
+        ok = Boolean(this.core.resolveEngine(this.core.resolveLaunchTarget({ engineId, fromAgent }).engineId));
+        cache?.engineReady.set(key, ok);
+      }
+      if (!ok) return "engine-missing";
+    }
     return null;
   }
 

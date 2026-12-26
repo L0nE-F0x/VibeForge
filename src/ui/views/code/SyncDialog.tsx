@@ -2,7 +2,7 @@ import { ArrowLeft, ArrowLeftRight, ArrowRight, GitMerge, Laptop } from "lucide-
 import { useState } from "react";
 import type { SyncConflict, SyncMode, SyncShare, SyncView, Workspace } from "../../../shared/api.js";
 import { call } from "../../api.js";
-import { DiffView } from "../../components/RunDetail.js";
+import { DiffView } from "../../components/run-shared.js";
 import { Button, Field, Modal, Notice, Segmented, Toggle } from "../../components/ui.js";
 import { Rich } from "../../i18n/Rich.js";
 import { useT, type Translator } from "../../i18n/index.js";

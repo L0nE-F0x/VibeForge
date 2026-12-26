@@ -80,6 +80,8 @@ export function settleAgent({ touchedAt, ...agent }: FoundAgent, active: boolean
  */
 export class SwarmWatch {
   private timer: ReturnType<typeof setInterval> | null = null;
+  private unsub: (() => void) | null = null;
+  private active = false;
   private looking: Promise<void> | null = null;
   /** Session that started sub-agents → the terminal it runs in. */
   private readonly owners = new Map<string, string>();
@@ -95,12 +97,37 @@ export class SwarmWatch {
   ) {}
 
   start(): void {
-    if (this.timer || !this.core.options.host.swarms) return;
-    this.timer = setInterval(() => void this.look(), LOOK_MS);
-    this.timer.unref?.();
+    if (this.active || !this.core.options.host.swarms) return;
+    this.active = true;
+    this.unsub = this.core.onChange((topics) => {
+      if (topics.includes("settings") || topics.includes("live")) this.syncTimer();
+    });
+    this.syncTimer();
+  }
+
+  private syncTimer(): void {
+    const want = this.active && Boolean(this.core.options.host.swarms) && this.core.live.size > 0 && this.core.store.readSettings().zergMode;
+    if (want) {
+      if (!this.timer) {
+        this.timer = setInterval(() => void this.look(), LOOK_MS);
+        this.timer.unref?.();
+      }
+      return;
+    }
+    if (this.timer) {
+      clearInterval(this.timer);
+      this.timer = null;
+    }
+    if (this.swarms.size || this.owners.size) {
+      this.owners.clear();
+      this.show(new Map());
+    }
   }
 
   stop(): void {
+    this.active = false;
+    this.unsub?.();
+    this.unsub = null;
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
   }

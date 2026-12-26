@@ -66,7 +66,8 @@ export function sameData(a: unknown, b: unknown): boolean {
   if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
   if (Array.isArray(a)) {
     if (!Array.isArray(b) || a.length !== b.length) return false;
-    for (let index = 0; index < a.length; index += 1) if (!sameData(a[index], b[index])) return false;
+    // Compare tail-first: append-heavy streams (turns, runs, messages) usually mutate at the end.
+    for (let index = a.length - 1; index >= 0; index -= 1) if (!sameData(a[index], b[index])) return false;
     return true;
   }
   if (Array.isArray(b) || !isPlain(a) || !isPlain(b)) return false;
@@ -76,6 +77,65 @@ export function sameData(a: unknown, b: unknown): boolean {
     if (!Object.hasOwn(b, key) || !sameData((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key])) return false;
   }
   return true;
+}
+
+/**
+ * Reconciles `next` against `prev` without mutating either value, preserving the exact object and
+ * array references of every unchanged subtree. When the root itself is deeply equal to `prev`,
+ * returns `prev` itself so readers skip re-rendering entirely.
+ */
+export function reconcileData<T>(prev: unknown, next: T): T {
+  if (Object.is(prev, next)) return prev as T;
+  if (typeof prev !== "object" || typeof next !== "object" || prev === null || next === null) return next;
+  if (Array.isArray(next)) {
+    if (!Array.isArray(prev)) return next;
+    const nextLen = next.length;
+    const prevLen = prev.length;
+    let allSame = prevLen === nextLen;
+    let reusedAny = false;
+    const out = new Array<unknown>(nextLen);
+    for (let index = 0; index < nextLen; index += 1) {
+      const nextItem = next[index];
+      if (index < prevLen) {
+        const prevItem = prev[index];
+        const merged = reconcileData(prevItem, nextItem);
+        out[index] = merged;
+        if (!Object.is(merged, prevItem)) allSame = false;
+        if (!Object.is(merged, nextItem)) reusedAny = true;
+      } else {
+        out[index] = nextItem;
+        allSame = false;
+      }
+    }
+    if (allSame) return prev as unknown as T;
+    return (reusedAny ? out : next) as T;
+  }
+  if (Array.isArray(prev) || !isPlain(prev) || !isPlain(next)) return next;
+  const prevRec = prev as Record<string, unknown>;
+  const nextRec = next as Record<string, unknown>;
+  const nextKeys = Object.keys(nextRec);
+  let prevKeyCount = 0;
+  for (const key in prevRec) {
+    if (Object.hasOwn(prevRec, key)) prevKeyCount += 1;
+  }
+  let allSame = prevKeyCount === nextKeys.length;
+  let reusedAny = false;
+  const out: Record<string, unknown> = Object.getPrototypeOf(next) === null ? Object.create(null) : {};
+  for (const key of nextKeys) {
+    const nextVal = nextRec[key];
+    if (Object.hasOwn(prevRec, key)) {
+      const prevVal = prevRec[key];
+      const merged = reconcileData(prevVal, nextVal);
+      out[key] = merged;
+      if (!Object.is(merged, prevVal)) allSame = false;
+      if (!Object.is(merged, nextVal)) reusedAny = true;
+    } else {
+      out[key] = nextVal;
+      allSame = false;
+    }
+  }
+  if (allSame) return prev as unknown as T;
+  return (reusedAny ? out : next) as T;
 }
 
 function isPlain(value: object): boolean {
@@ -153,10 +213,17 @@ export class QueryCache {
       .fetcher()
       .then(
         (data) => {
-          // Most reads find nothing new. Keeping the old object then spares every reader a render.
+          // Most reads find nothing new; when a subtree changed, structural sharing preserves
+          // unchanged item and section references so memoized consumers skip re-rendering.
           const shown = entry.snapshot;
-          changed = !shown.loaded || shown.error !== null || !sameData(shown.data, data);
-          if (changed) entry.data = data;
+          if (shown.loaded && shown.error === null) {
+            const reconciled = reconcileData(shown.data, data);
+            changed = !Object.is(reconciled, shown.data);
+            if (changed) entry.data = reconciled;
+          } else {
+            changed = true;
+            entry.data = data;
+          }
           entry.error = null;
         },
         (error: unknown) => {

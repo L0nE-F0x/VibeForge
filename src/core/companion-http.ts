@@ -406,9 +406,16 @@ function sendJson(res: http.ServerResponse, status: number, body: unknown, req?:
   }
   const raw = Buffer.from(payload);
   if (raw.length >= GZIP_FROM && acceptsGzip(req.headers["accept-encoding"])) {
-    const packed = zlib.gzipSync(raw);
-    res.writeHead(status, { ...headers, "Content-Encoding": "gzip", "Content-Length": packed.length });
-    res.end(packed);
+    zlib.gzip(raw, (err, packed) => {
+      if (res.writableEnded || res.destroyed) return;
+      if (err || !packed) {
+        res.writeHead(status, { ...headers, "Content-Length": raw.length });
+        res.end(raw);
+        return;
+      }
+      res.writeHead(status, { ...headers, "Content-Encoding": "gzip", "Content-Length": packed.length });
+      res.end(packed);
+    });
     return;
   }
   res.writeHead(status, { ...headers, "Content-Length": raw.length });

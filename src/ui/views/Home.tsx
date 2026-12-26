@@ -8,7 +8,7 @@ import { call, useActivity, useAgents, useAppInfo, useChats, useEngines, useInbo
 import { PickMark } from "../components/ListTools.js";
 import { Snippet } from "../components/Snippet.js";
 import { BlockBars, ContributionGraph, PixelField, PixelWordmark } from "../components/Pixel.js";
-import { ORIGIN_KEY } from "../components/RunDetail.js";
+import { ORIGIN_KEY } from "../components/run-shared.js";
 import { Button, Chip, RunMark, runOutcome, ShortAgo, TimeAgo } from "../components/ui.js";
 import { tipProps } from "../components/Tooltip.js";
 import { shellNumber, workspaceMark, WorkspaceState } from "../components/WorkspaceState.js";

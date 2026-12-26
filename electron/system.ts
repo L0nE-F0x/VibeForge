@@ -36,14 +36,19 @@ export function describeOs(facts: OsFacts): string {
   return `${name} · ${facts.type} ${facts.release}`;
 }
 
+let cachedOsDescription: string | null = null;
+
 /** This machine, as describeOs puts it. */
 export function osDescription(): string {
-  return describeOs({
-    osRelease: () => fs.readFileSync("/etc/os-release", "utf8"),
-    packages: () => fs.readdirSync("/var/lib/pacman/local"),
-    type: os.type(),
-    release: os.release(),
-  });
+  if (cachedOsDescription === null) {
+    cachedOsDescription = describeOs({
+      osRelease: () => fs.readFileSync("/etc/os-release", "utf8"),
+      packages: () => fs.readdirSync("/var/lib/pacman/local"),
+      type: os.type(),
+      release: os.release(),
+    });
+  }
+  return cachedOsDescription;
 }
 
 /** Puts the login shell's PATH ahead of Electron's, so CLIs installed through mise are found. */

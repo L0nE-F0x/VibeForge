@@ -1,5 +1,5 @@
 import { Bot, Columns2, Columns3, FolderPlus, Grid2X2, Maximize2, PanelRight, Play, Rows2, Square, SquareTerminal, TerminalSquare, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, memo, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import type { LiveSession, Workspace, WorkspaceFile } from "../../shared/api.js";
 import { shellQuote, tildify } from "../../shared/text.js";
 import { call, on, useAgents, useAppInfo, useEngines, useLive, useSettings, useWorkspaces } from "../api.js";
@@ -31,16 +31,25 @@ import {
   visibleWorkspaceIds,
   type WorkspaceSplitState,
 } from "../workspace-split.js";
-import { BranchDialog } from "./BranchDialog.js";
-import { AgentLaunchDialog, type AgentLaunchRequest } from "./code/AgentLaunchDialog.js";
-import { CodeSide, useCodeSide } from "./code/CodeSide.js";
-import { CopySetupDialog } from "./code/CopySetupDialog.js";
+import type { AgentLaunchRequest } from "./code/AgentLaunchDialog.js";
+import { CODE_SIDE_LAZY_FILES, CodeSide, useCodeSide } from "./code/CodeSide.js";
 import { PaneView, type PaneActions } from "./code/PaneView.js";
 import { SplitView } from "./code/SplitView.js";
 import { useCodeShortcuts } from "./code/useCodeShortcuts.js";
 import { isCodingCli, useWorkspacePanes } from "./code/useWorkspacePanes.js";
 import { WorkspaceList } from "./code/WorkspaceList.js";
 import { WorkspaceStage } from "./code/WorkspaceStage.js";
+
+/** On-demand Code dialogs and side-panel tabs, preloaded during idle after startup. */
+export const CODE_LAZY_FILES = {
+  ...CODE_SIDE_LAZY_FILES,
+  branchDialog: () => import("./BranchDialog.js"),
+  copySetupDialog: () => import("./code/CopySetupDialog.js"),
+  agentLaunchDialog: () => import("./code/AgentLaunchDialog.js"),
+};
+const BranchDialog = lazy(() => CODE_LAZY_FILES.branchDialog().then((module) => ({ default: module.BranchDialog })));
+const CopySetupDialog = lazy(() => CODE_LAZY_FILES.copySetupDialog().then((module) => ({ default: module.CopySetupDialog })));
+const AgentLaunchDialog = lazy(() => CODE_LAZY_FILES.agentLaunchDialog().then((module) => ({ default: module.AgentLaunchDialog })));
 
 // Code mode: the workspace list, each workspace's panes of terminals, and the files and browser
 // panel beside them. The pieces live in ./code/; this puts them together.
@@ -66,7 +75,7 @@ function useStableActions<T extends object>(actions: T): T {
   return stable.current;
 }
 
-export function CodeView({ active, route }: { active: boolean; route: Extract<Route, { view: "code" }> | null }) {
+export const CodeView = memo(function CodeView({ active, route }: { active: boolean; route: Extract<Route, { view: "code" }> | null }) {
   const t = useT();
   const { go, replace } = useNav();
   const { active: privacyOn } = usePrivacy();
@@ -718,8 +727,35 @@ export function CodeView({ active, route }: { active: boolean; route: Extract<Ro
           </div>
         )}
       </div>
-      {branchFor && <BranchDialog workspace={branchFor} onClose={() => setBranchFor(null)} onOpened={openedBranch} />}
-      {copySetupFor && <CopySetupDialog workspace={copySetupFor} onClose={() => setCopySetupFor(null)} />}
+      {(branchFor || copySetupFor || agentLaunch) && (
+        <Suspense fallback={null}>
+          {branchFor && <BranchDialog workspace={branchFor} onClose={() => setBranchFor(null)} onOpened={openedBranch} />}
+          {copySetupFor && <CopySetupDialog workspace={copySetupFor} onClose={() => setCopySetupFor(null)} />}
+          {agentLaunch && (
+            <AgentLaunchDialog
+              request={agentLaunch}
+              workspaces={workspaces}
+              agents={agents}
+              engines={engines}
+              live={live}
+              onClose={() => setAgentLaunch(null)}
+              onLaunched={(outcome) => {
+                setAgentLaunch(null);
+                const targetWs = workspaces.find((item) => item.id === outcome.workspaceId);
+                if (targetWs && !outcome.copy) {
+                  focusWorkspace(targetWs);
+                  void panes.openAgentPane(targetWs, outcome.ptyId, outcome.runId, outcome.launch, {
+                    replacePaneId: outcome.replacedPane?.id,
+                    focus: true,
+                  });
+                } else {
+                  go({ view: "code", workspaceId: outcome.workspaceId, ptyId: outcome.ptyId });
+                }
+              }}
+            />
+          )}
+        </Suspense>
+      )}
       {cliMenu && (
         <Popover anchor={cliMenu.anchor} onClose={() => setCliMenu(null)}>
           <Menu
@@ -743,29 +779,6 @@ export function CodeView({ active, route }: { active: boolean; route: Extract<Ro
           />
         </Popover>
       )}
-      {agentLaunch && (
-        <AgentLaunchDialog
-          request={agentLaunch}
-          workspaces={workspaces}
-          agents={agents}
-          engines={engines}
-          live={live}
-          onClose={() => setAgentLaunch(null)}
-          onLaunched={(outcome) => {
-            setAgentLaunch(null);
-            const targetWs = workspaces.find((item) => item.id === outcome.workspaceId);
-            if (targetWs && !outcome.copy) {
-              focusWorkspace(targetWs);
-              void panes.openAgentPane(targetWs, outcome.ptyId, outcome.runId, outcome.launch, {
-                replacePaneId: outcome.replacedPane?.id,
-                focus: true,
-              });
-            } else {
-              go({ view: "code", workspaceId: outcome.workspaceId, ptyId: outcome.ptyId });
-            }
-          }}
-        />
-      )}
     </div>
   );
-}
+});

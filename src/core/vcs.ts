@@ -27,8 +27,8 @@ export const NOT_A_REPO = "not a git repo";
  * Your commits in a repository since a date, one entry per commit: its hash and its author date
  * (YYYY-MM-DD, local). "Yours" means the repository's user.email; without one, every commit counts.
  */
-export async function commitDays(cwd: string, since: string, timeoutMs = 8000): Promise<Array<{ hash: string; day: string }>> {
-  const email = (await execGit(["config", "user.email"], cwd, timeoutMs)).stdout.trim();
+export async function commitDays(cwd: string, since: string, timeoutMs = 8000, knownEmail?: string): Promise<Array<{ hash: string; day: string }>> {
+  const email = knownEmail !== undefined ? knownEmail : (await execGit(["config", "user.email"], cwd, timeoutMs)).stdout.trim();
   const args = ["log", ...HISTORY_REVS, "--no-merges", `--since=${since}`, "--date=short-local", "--format=%H %ad"];
   if (email) args.push(`--author=${email}`);
   const log = await execGit(args, cwd, timeoutMs, 32 * 1024 * 1024);
@@ -113,6 +113,36 @@ export async function isGitRepo(cwd: string, timeoutMs = 3000, batch?: GitDiscov
   return result.code === 0 && result.stdout.trim() === "true";
 }
 
+export interface GitRepoIdentity {
+  commonDir: string;
+  email: string;
+}
+
+/**
+ * Resolve a git folder's canonical shared `.git` directory (`--git-common-dir`) and configured
+ * `user.email`, used to deduplicate monorepo subdirectories and sibling worktrees before scanning
+ * history. Uses `execGit`, so redirected `.git/commondir` repositories are still refused.
+ */
+export async function gitRepoIdentity(cwd: string, timeoutMs = 3000, batch?: GitDiscoveryBatch): Promise<GitRepoIdentity | null> {
+  if (!cwd) return null;
+  let budget = timeoutMs;
+  if (batch) {
+    const started = Date.now();
+    if (!(await gitMetadataHint(cwd, budget, batch))) return null;
+    budget -= Date.now() - started;
+    if (budget <= 0) return null;
+  }
+  const [commonRes, emailRes] = await Promise.all([
+    execGit(["rev-parse", "--git-common-dir"], cwd, budget),
+    execGit(["config", "user.email"], cwd, budget),
+  ]);
+  const raw = commonRes.stdout.trim();
+  if (commonRes.code !== 0 || commonRes.timedOut || !raw) return null;
+  const resolved = path.resolve(cwd, raw);
+  const commonDir = await fs.promises.realpath(resolved).catch(() => resolved);
+  return { commonDir, email: emailRes.code === 0 ? emailRes.stdout.trim() : "" };
+}
+
 export interface FolderGitSummary {
   git: boolean;
   /** Current branch name, or null when detached or outside a repository. */
@@ -126,16 +156,39 @@ export interface FolderGitSummary {
 }
 
 const NO_GIT_SUMMARY: FolderGitSummary = { git: false, branch: null, dirty: 0, ahead: 0, behind: 0, lastCommitAt: null };
+const COMMIT_TIME_CACHE_MAX = 2048;
+const commitTimeCache = new Map<string, string>();
+
+function readCachedCommitTime(oid: string): string | undefined {
+  const cached = commitTimeCache.get(oid);
+  if (cached === undefined) return undefined;
+  commitTimeCache.delete(oid);
+  commitTimeCache.set(oid, cached);
+  return cached;
+}
+
+function writeCachedCommitTime(oid: string, iso: string): void {
+  if (commitTimeCache.has(oid)) commitTimeCache.delete(oid);
+  else if (commitTimeCache.size >= COMMIT_TIME_CACHE_MAX) {
+    const oldest = commitTimeCache.keys().next().value;
+    if (oldest !== undefined) commitTimeCache.delete(oldest);
+  }
+  commitTimeCache.set(oid, iso);
+}
 
 /**
  * Lightweight read-only git summary for a workspace folder: its branch, uncommitted file count,
  * upstream ahead/behind counts, and latest commit timestamp. Uses `--no-optional-locks` via execGit.
  */
-export async function summarizeFolderGit(cwd: string, timeoutMs = 2500): Promise<FolderGitSummary> {
+export async function summarizeFolderGit(cwd: string, timeoutMs = 2500, batch?: GitDiscoveryBatch): Promise<FolderGitSummary> {
   if (!cwd) return NO_GIT_SUMMARY;
   const started = Date.now();
+  if (batch) {
+    if (!(await gitMetadataHint(cwd, timeoutMs, batch))) return NO_GIT_SUMMARY;
+    if (Date.now() - started >= timeoutMs) return NO_GIT_SUMMARY;
+  }
   // `-- .`: the workspace folder, not the whole repository it may sit inside (a monorepo package, or a home folder under git).
-  const status = await execGit(["status", "--porcelain=v2", "--branch", "--untracked-files=normal", "-z", "--", "."], cwd, timeoutMs);
+  const status = await execGit(["status", "--porcelain=v2", "--branch", "--untracked-files=normal", "-z", "--", "."], cwd, Math.max(1, timeoutMs - (Date.now() - started)));
   if (status.code !== 0 || status.timedOut || status.missing) return NO_GIT_SUMMARY;
   let oid = "";
   let branch: string | null = null;
@@ -166,8 +219,17 @@ export async function summarizeFolderGit(cwd: string, timeoutMs = 2500): Promise
   }
   let lastCommitAt: string | null = null;
   if (/^[0-9a-f]{7,64}$/.test(oid)) {
-    const log = await execGit(["log", "-1", "--format=%cI"], cwd, Math.max(250, timeoutMs - (Date.now() - started)));
-    if (log.code === 0 && !log.timedOut && log.stdout.trim()) lastCommitAt = log.stdout.trim();
+    const fullOid = /^[0-9a-f]{40,64}$/.test(oid);
+    const cached = fullOid ? readCachedCommitTime(oid) : undefined;
+    if (cached !== undefined) {
+      lastCommitAt = cached;
+    } else {
+      const log = await execGit(["log", "-1", "--format=%cI"], cwd, Math.max(250, timeoutMs - (Date.now() - started)));
+      if (log.code === 0 && !log.timedOut && log.stdout.trim()) {
+        lastCommitAt = log.stdout.trim();
+        if (fullOid) writeCachedCommitTime(oid, lastCommitAt);
+      }
+    }
   }
   return { git: true, branch, dirty, ahead, behind, lastCommitAt };
 }

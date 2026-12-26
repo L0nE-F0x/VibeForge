@@ -151,6 +151,7 @@ export class SystemAuth {
   private readonly now: () => number;
 
   private cached: { at: number; value: SystemAuthAvailability } | null = null;
+  private inflightProbe: Promise<SystemAuthAvailability> | null = null;
   private inflightAuth: Promise<AuthResult> | null = null;
   private activeAbort: AbortController | null = null;
 
@@ -188,9 +189,17 @@ export class SystemAuth {
     if (!force && this.cached && this.now() - this.cached.at < PROBE_CACHE_MS) {
       return this.cached.value;
     }
-    const result = await this.detect();
-    this.cached = { at: this.now(), value: result };
-    return result;
+    if (!force && this.inflightProbe) return this.inflightProbe;
+    const run = this.detect()
+      .then((result) => {
+        this.cached = { at: this.now(), value: result };
+        return result;
+      })
+      .finally(() => {
+        if (this.inflightProbe === run) this.inflightProbe = null;
+      });
+    this.inflightProbe = run;
+    return run;
   }
 
   private async detect(): Promise<SystemAuthAvailability> {

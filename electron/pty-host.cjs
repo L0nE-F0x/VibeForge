@@ -1348,11 +1348,12 @@ function tellStatus(session) {
  * null for the terminal's own shell. While that can't be read (no /proc, no open files left) it is
  * the one known last, so that no record is dropped for it.
  * @param {Session} session
+ * @param {number | null} [knownGroup]
  */
-function holderOf(session) {
+function holderOf(session, knownGroup) {
   try {
-    const group = foregroundGroup(session);
-    if (group > 0) session.holder = group === session.pid && runsShell(session) ? null : group;
+    const group = knownGroup === undefined ? foregroundGroup(session) : knownGroup;
+    if (group !== null && group > 0) session.holder = group === session.pid && runsShell(session) ? null : group;
   } catch {
     /* as above */
   }
@@ -1375,43 +1376,65 @@ function foregroundGroup(session) {
  * The command line of whatever holds the terminal's foreground, when that isn't the process
  * VibeForge started: `claude` typed into a shell, say. Linux only (/proc); null elsewhere.
  * @param {Session} session
- * @returns {{ argv: string[], cwd: string | null } | null}
+ * @param {number | null} [knownGroup]
+ * @returns {{ tpgid: number, argv: string[] } | null}
  */
-function readForeground(session) {
-  const tpgid = foregroundGroup(session);
-  if (!(tpgid > 0) || tpgid === session.pid) return null;
+function readForegroundArgv(session, knownGroup) {
+  const tpgid = knownGroup === undefined ? foregroundGroup(session) : knownGroup;
+  if (tpgid === null || !(tpgid > 0) || tpgid === session.pid) return null;
   const argv = fs.readFileSync(`/proc/${tpgid}/cmdline`, "utf8").split("\0").filter(Boolean);
   if (!argv.length) return null;
-  /** @type {string | null} */
-  let cwd = null;
-  try {
-    cwd = fs.readlinkSync(`/proc/${tpgid}/cwd`);
-  } catch {
-    /* gone already */
-  }
-  return { argv, cwd };
+  return { tpgid, argv };
 }
 
-/** @param {Session} session */
-function foreground(session) {
+/**
+ * Current working directory of `tpgid` from `/proc`; null when unreadable or gone.
+ * @param {number} tpgid
+ * @returns {string | null}
+ */
+function readProcessCwd(tpgid) {
   try {
-    return readForeground(session);
+    return fs.readlinkSync(`/proc/${tpgid}/cwd`);
   } catch {
     return null;
   }
+}
+
+/**
+ * @param {Session} session
+ * @param {number | null} [knownGroup]
+ * @returns {{ argv: string[], cwd: string | null } | null}
+ */
+function readForeground(session, knownGroup) {
+  const found = readForegroundArgv(session, knownGroup);
+  if (!found) return null;
+  return { argv: found.argv, cwd: readProcessCwd(found.tpgid) };
 }
 
 setInterval(() => {
   for (const session of sessions.values()) {
     if (session.exited) continue;
     session.answers = 0;
-    session.records.heldBy(holderOf(session));
+    /** @type {number | null} */
+    let group = null;
+    try {
+      group = foregroundGroup(session);
+    } catch {
+      group = null;
+    }
+    session.records.heldBy(holderOf(session, group));
     tellStatus(session);
-    const found = foreground(session);
+    /** @type {{ tpgid: number, argv: string[] } | null} */
+    let found = null;
+    try {
+      found = readForegroundArgv(session, group);
+    } catch {
+      found = null;
+    }
     const key = found ? found.argv.join("\0") : "";
     if (key === (session.programKey || "")) continue;
     session.programKey = key;
-    send({ event: "program", ptyId: session.id, argv: found ? found.argv : null, cwd: found ? found.cwd : null });
+    send({ event: "program", ptyId: session.id, argv: found ? found.argv : null, cwd: found ? readProcessCwd(found.tpgid) : null });
   }
 }, PROGRAM_POLL_MS).unref();
 

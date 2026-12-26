@@ -22,7 +22,7 @@ import { isShortcut } from "../shortcuts.js";
 // routine, skill or view. Ctrl+Shift+K does the same from inside a terminal, where Ctrl+K
 // belongs to the program.
 
-export const OPEN_SWITCHER_EVENT = "vibeforge:open-switcher";
+export { OPEN_SWITCHER_EVENT } from "../events.js";
 
 interface Item {
   id: string;

@@ -73,9 +73,7 @@ export function PreviewPanel({
 
   const blobUrl = useMemo(() => {
     if (!data?.bytes || !data.mime) return null;
-    const copy = new Uint8Array(data.bytes.byteLength);
-    copy.set(data.bytes);
-    return URL.createObjectURL(new Blob([copy], { type: data.mime }));
+    return URL.createObjectURL(new Blob([data.bytes as Uint8Array<ArrayBuffer>], { type: data.mime }));
   }, [data]);
 
   useEffect(() => {

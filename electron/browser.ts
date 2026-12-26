@@ -264,11 +264,12 @@ export class AppBrowser {
   private prefs: BrowserPrefs = { ...DEFAULT_BROWSER_PREFS };
   /** Zoom by host, as Chromium itself applies it. */
   private zooms: Record<string, number> = {};
-  private readonly icons: IconBook;
+  private icons: IconBook | null = null;
   private closed: Array<{ tab: Pick<TabRecord, "url" | "title" | "pinned" | "muted" | "nav" | "favicon">; index: number }> = [];
   private top: { from: BrowserHistoryEntry[]; sites: BrowserSite[] } = { from: [], sites: [] };
   private iconsSaved = 0;
   private sleepTimer: ReturnType<typeof setInterval> | null = null;
+  private downloadPublishTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(
     private readonly window: () => BrowserWindow | null,
@@ -282,7 +283,6 @@ export class AppBrowser {
     this.history = loaded.history;
     this.prefs = browserPrefs(loaded.prefs);
     this.zooms = { ...loaded.zooms };
-    this.icons = new IconBook(this.store.loadIcons());
     for (const item of loaded.tabs) {
       // Zoom used to be saved on the tab.
       if (item.zoom && item.zoom !== 1 && item.url && !loaded.zooms) this.zooms[urlHost(item.url)] = clampZoom(item.zoom);
@@ -298,13 +298,24 @@ export class AppBrowser {
     this.activeTabId = loaded.activeTabId && this.tabs.some((t) => t.id === loaded.activeTabId) ? loaded.activeTabId : this.tabs[0].id;
   }
 
+  /** Loads `browser-icons.json` lazily so cold startup pays zero disk/JSON cost until the Browser is used. */
+  private iconBook(): IconBook {
+    if (!this.icons) {
+      this.icons = new IconBook(this.store.loadIcons());
+      for (const tab of this.tabs) {
+        if (!tab.favicon && tab.url) tab.favicon = this.icons.get(tab.url);
+      }
+    }
+    return this.icons;
+  }
+
   private makeEmptyTab(overrides: Partial<Pick<TabRecord, "url" | "title" | "pinned">> = {}): TabRecord {
     const url = overrides.url && isBrowserUrl(overrides.url) ? overrides.url : "";
     return {
       id: newTabId(),
       url,
       title: overrides.title ?? "",
-      favicon: url ? this.icons.get(url) : null,
+      favicon: url && this.icons ? this.icons.get(url) : null,
       loading: false,
       canGoBack: false,
       canGoForward: false,
@@ -382,7 +393,7 @@ export class AppBrowser {
       topSites: this.top.sites,
       prefs: { ...this.prefs },
       closedTabs: this.closed.length,
-      iconsRev: this.icons.rev,
+      iconsRev: this.icons?.rev ?? 0,
       downloads: [...this.downloads],
       find: { ...this.findState },
       fullscreen: Boolean(this.fullscreenTabId && this.fullscreenTabId === this.activeTabId),
@@ -397,7 +408,19 @@ export class AppBrowser {
   }
 
   private publish(): void {
+    if (this.downloadPublishTimer) {
+      clearTimeout(this.downloadPublishTimer);
+      this.downloadPublishTimer = null;
+    }
     this.emit(this.snapshot());
+  }
+
+  private scheduleDownloadPublish(): void {
+    if (this.downloadPublishTimer) return;
+    this.downloadPublishTimer = setTimeout(() => {
+      this.downloadPublishTimer = null;
+      this.publish();
+    }, 150);
   }
 
   private scheduleSave(): void {
@@ -431,7 +454,7 @@ export class AppBrowser {
         zooms: this.zooms,
         prefs: this.prefs,
       });
-      if (this.icons.rev !== this.iconsSaved) {
+      if (this.icons && this.icons.rev !== this.iconsSaved) {
         this.icons.keep([...this.tabs, ...this.bookmarks, ...this.history].map((item) => item.url));
         this.store.saveIcons(this.icons.saved());
         this.iconsSaved = this.icons.rev;
@@ -651,7 +674,7 @@ export class AppBrowser {
       this.syncTabFromContents(tab);
       // The icon known for this page or its site, until the page names its own. Never the last site's.
       if (siteOf(from) !== siteOf(url)) tab.iconUrls = null;
-      const known = this.icons.get(url);
+      const known = this.iconBook().get(url);
       if (known || siteOf(this.iconSite.get(tab) ?? "") !== siteOf(url)) tab.favicon = known;
       this.iconSite.set(tab, url);
       this.applyZoom(tab);
@@ -871,7 +894,7 @@ export class AppBrowser {
         // The tab may have closed, or moved on to another site, while this one was read.
         if (!current() || siteOf(httpUrl(contents)) !== siteOf(page)) return;
         if (!icon) continue;
-        this.icons.set(page, icon);
+        this.iconBook().set(page, icon);
         this.iconSite.set(tab, page);
         if (tab.favicon !== icon) {
           tab.favicon = icon;
@@ -886,7 +909,7 @@ export class AppBrowser {
   }
 
   listIcons(): Record<string, string> {
-    return this.icons.all();
+    return this.iconBook().all();
   }
 
   /** Chromium keeps zoom by site within a run; this keeps it past one, and the number shown right. */
@@ -1067,7 +1090,7 @@ export class AppBrowser {
       record.totalBytes = typeof item.getTotalBytes === "function" ? item.getTotalBytes() : record.totalBytes;
       record.state = state === "interrupted" ? "interrupted" : "progressing";
       record.paused = typeof item.isPaused === "function" && item.isPaused();
-      this.publish();
+      this.scheduleDownloadPublish();
     });
 
     item.once?.("done", (_event, state) => {
@@ -1305,7 +1328,7 @@ export class AppBrowser {
     tab.committed = false;
     tab.loading = true;
     tab.leaving = () => this.loadIntoTab(tab, url);
-    tab.favicon = this.icons.get(url) ?? (siteOf(this.iconSite.get(tab) ?? "") === siteOf(url) ? tab.favicon : null);
+    tab.favicon = this.iconBook().get(url) ?? (siteOf(this.iconSite.get(tab) ?? "") === siteOf(url) ? tab.favicon : null);
     this.iconSite.set(tab, url);
     this.scheduleSave();
     this.syncVisibility();
@@ -1326,6 +1349,7 @@ export class AppBrowser {
     if (![bounds.x, bounds.y, bounds.width, bounds.height].every(Number.isFinite)) return this.snapshot();
     this.bounds = bounds;
     this.shown = true;
+    this.iconBook();
     const active = this.activeTab();
     if (active && active.url && !active.error && !contentsOf(active)) {
       this.loadIntoTab(active, active.url);
@@ -1394,7 +1418,7 @@ export class AppBrowser {
       // Opened behind another view: it loads when it is first looked at.
       tab.url = url;
       tab.title = shortTitle(url);
-      tab.favicon = this.icons.get(url);
+      tab.favicon = this.iconBook().get(url);
       this.scheduleSave();
       this.publish();
     } else if (url) {
@@ -1769,8 +1793,9 @@ export class AppBrowser {
 
   /** What was removed from history doesn't stay behind as an icon. */
   private forgetIcons(): void {
-    this.icons.keep([...this.tabs, ...this.bookmarks, ...this.history].map((item) => item.url));
-    this.icons.rev += 1;
+    const book = this.iconBook();
+    book.keep([...this.tabs, ...this.bookmarks, ...this.history].map((item) => item.url));
+    book.rev += 1;
   }
 
   clearHistory(): BrowserState {
@@ -1864,9 +1889,10 @@ export class AppBrowser {
     this.history = [];
     this.closed = [];
     this.zooms = {};
-    this.icons.keep([]);
-    this.icons.rev += 1;
-    this.iconsSaved = this.icons.rev;
+    const nextRev = (this.icons?.rev ?? this.iconsSaved) + 1;
+    this.icons = new IconBook({});
+    this.icons.rev = nextRev;
+    this.iconsSaved = nextRev;
     this.downloads = [];
     this.findState = { ...EMPTY_FIND };
     this.store.clearSession(this.bookmarks, this.prefs);
@@ -1937,6 +1963,8 @@ export class AppBrowser {
   dispose(): void {
     if (this.sleepTimer) clearInterval(this.sleepTimer);
     this.sleepTimer = null;
+    if (this.downloadPublishTimer) clearTimeout(this.downloadPublishTimer);
+    this.downloadPublishTimer = null;
     if (this.fullscreenTabId) this.leaveFullscreen();
     this.flushSave();
     for (const item of this.activeDownloadItems.values()) item.cancel?.();

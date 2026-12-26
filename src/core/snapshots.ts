@@ -153,16 +153,17 @@ interface GitOptions {
   input?: string;
   env?: Record<string, string>;
   timeoutMs?: number;
+  maxBuffer?: number;
 }
 
 const PINNED = ["--no-optional-locks", "-c", "color.ui=never", "-c", "core.quotePath=false", "-c", "diff.mnemonicPrefix=false", "-c", "diff.noprefix=false"];
 
 function snapGit(args: readonly string[], cwd: string, options: GitOptions = {}): Promise<GitResult> {
-  return runGit([...PINNED, ...args], { cwd, input: options.input, env: options.env, timeoutMs: options.timeoutMs ?? GIT_OP_TIMEOUT_MS });
+  return runGit([...PINNED, ...args], { cwd, input: options.input, env: options.env, timeoutMs: options.timeoutMs ?? GIT_OP_TIMEOUT_MS, maxBuffer: options.maxBuffer });
 }
 
 function snapGitBytes(args: readonly string[], cwd: string, options: GitOptions = {}): Promise<GitBytesResult> {
-  return runGitBytes([...PINNED, ...args], { cwd, input: options.input, env: options.env, timeoutMs: options.timeoutMs ?? GIT_OP_TIMEOUT_MS });
+  return runGitBytes([...PINNED, ...args], { cwd, input: options.input, env: options.env, timeoutMs: options.timeoutMs ?? GIT_OP_TIMEOUT_MS, maxBuffer: options.maxBuffer });
 }
 
 /**
@@ -414,6 +415,12 @@ async function diskState(repo: string, format: string, rel: string, cleared?: Re
       return `120000:${await hashBlob(format, target.length, [target])}`;
     }
     if (!stat.isFile()) return "blocked";
+    if (stat.size <= 2 * 1024 * 1024) {
+      const buf = await fs.promises.readFile(place.full);
+      if (buf.length !== stat.size) return "changing";
+      const oid = createHash(format === "sha256" ? "sha256" : "sha1").update(`blob ${stat.size}\0`).update(buf).digest("hex");
+      return `${stat.mode & 0o100 ? "100755" : "100644"}:${oid}`;
+    }
     const oid = await hashBlob(format, stat.size, fs.createReadStream(place.full));
     return oid ? `${stat.mode & 0o100 ? "100755" : "100644"}:${oid}` : "changing";
   } catch {
@@ -1114,6 +1121,23 @@ interface ComputedRestorePlan {
   leftAlone: Array<{ path: string; reason: LeftAloneReason }>;
 }
 
+const RESTORE_HASH_CONCURRENCY = 16;
+const CAT_FILE_BATCH_SIZE = 32;
+const CAT_FILE_BATCH_MAX_BYTES = 16 * 1024 * 1024;
+
+async function runConcurrent<T>(items: readonly T[], limit: number, fn: (item: T) => Promise<void>): Promise<void> {
+  if (!items.length) return;
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const index = next;
+      next += 1;
+      await fn(items[index]);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, () => worker()));
+}
+
 async function computeRestorePlan(validated: ValidatedSnapshots): Promise<ComputedRestorePlan> {
   const { repo, format, startTree, endTree, record, scope } = validated;
   const entries = (await diffTrees(repo, startTree, endTree)).filter((entry) => inScope(scope, entry.path));
@@ -1156,7 +1180,9 @@ async function computeRestorePlan(validated: ValidatedSnapshots): Promise<Comput
   );
 
   const now = new Map<string, string>();
-  for (const entry of candidates) now.set(entry.path, await diskState(repo, format, entry.path));
+  await runConcurrent(candidates, RESTORE_HASH_CONCURRENCY, async (entry) => {
+    now.set(entry.path, await diskState(repo, format, entry.path));
+  });
 
   // Files the run made that are still as it left them go first, which can clear the way for others.
   const willDelete = new Set<string>();
@@ -1241,22 +1267,76 @@ function removeEntry(repo: string, rel: string): boolean {
  * The bytes take the name only once they are all on disk (see replaceFile): a full disk leaves the
  * file as it was, and it is then left alone and listed, not truncated.
  */
-async function writeTreeBlob(repo: string, rel: string, mode: string, oid: string): Promise<boolean> {
+function writeBlobBytes(repo: string, rel: string, mode: string, bytes: Buffer): boolean {
   const place = locate(repo, rel);
   if (!place || place.parents === "blocked") return false;
   const target = place.full;
-  const read = await snapGitBytes(["cat-file", "blob", oid], repo);
-  if (read.code !== 0) return false;
   try {
     let stat = lstat(target);
     if (stat?.isDirectory()) {
       if (!removeEmptyTree(target)) return false;
       stat = null;
     }
-    return replaceFile(target, mode, read.stdout, stat) === "written";
+    return replaceFile(target, mode, bytes, stat) === "written";
   } catch {
     return false;
   }
+}
+
+async function writeTreeBlob(repo: string, rel: string, mode: string, oid: string): Promise<boolean> {
+  const place = locate(repo, rel);
+  if (!place || place.parents === "blocked") return false;
+  const read = await snapGitBytes(["cat-file", "blob", oid], repo);
+  if (read.code !== 0) return false;
+  return writeBlobBytes(repo, rel, mode, read.stdout);
+}
+
+/** Read a batch of git blobs in one `git cat-file --batch` invocation; null falls back to per-file reads. */
+async function readTreeBlobsBatch(repo: string, oids: readonly string[]): Promise<Map<string, Buffer> | null> {
+  const unique = [...new Set(oids)];
+  const out = new Map<string, Buffer>();
+  if (!unique.length) return out;
+  const res = await snapGitBytes(["cat-file", "--batch"], repo, {
+    input: `${unique.join("\n")}\n`,
+    maxBuffer: CAT_FILE_BATCH_MAX_BYTES,
+  });
+  if (res.code !== 0 || res.truncated || res.timedOut) return null;
+  const buf = res.stdout;
+  let pos = 0;
+  for (let i = 0; i < unique.length; i += 1) {
+    const nl = buf.indexOf(0x0a, pos);
+    if (nl < 0) return null;
+    const header = buf.subarray(pos, nl).toString("utf8");
+    const parts = header.split(" ");
+    if (parts.length !== 3 || parts[1] !== "blob") return null;
+    const size = Number(parts[2]);
+    const bodyStart = nl + 1;
+    const bodyEnd = bodyStart + size;
+    if (!Number.isInteger(size) || size < 0 || bodyEnd >= buf.length || buf[bodyEnd] !== 0x0a) return null;
+    out.set(parts[0], buf.subarray(bodyStart, bodyEnd));
+    pos = bodyEnd + 1;
+  }
+  return out;
+}
+
+async function writeTreeBlobs(
+  repo: string,
+  items: ReadonlyArray<{ path: string; mode: string; oid: string }>,
+): Promise<Set<string>> {
+  const written = new Set<string>();
+  for (let offset = 0; offset < items.length; offset += CAT_FILE_BATCH_SIZE) {
+    const chunk = items.slice(offset, offset + CAT_FILE_BATCH_SIZE);
+    const blobs = await readTreeBlobsBatch(
+      repo,
+      chunk.map((item) => item.oid),
+    );
+    for (const item of chunk) {
+      const bytes = blobs?.get(item.oid);
+      const ok = bytes ? writeBlobBytes(repo, item.path, item.mode, bytes) : await writeTreeBlob(repo, item.path, item.mode, item.oid);
+      if (ok) written.add(item.path);
+    }
+  }
+  return written;
 }
 
 /**
@@ -1293,8 +1373,10 @@ export async function restoreRunFiles(
         leftAlone.push({ path: item.path, reason: "changed" });
       }
     }
-    for (const item of go.filter((entry) => entry.action !== "delete")) {
-      if (await writeTreeBlob(repo, item.path, item.mode, item.oid)) restored.push(item.path);
+    const toWrite = go.filter((entry) => entry.action !== "delete");
+    const written = await writeTreeBlobs(repo, toWrite);
+    for (const item of toWrite) {
+      if (written.has(item.path)) restored.push(item.path);
       else leftAlone.push({ path: item.path, reason: "changed" });
     }
 
@@ -1315,7 +1397,9 @@ export async function applyUndoRestore(data: RestoreUndoData): Promise<RunRestor
     const wanted = new Set(data.files);
     const relevant = (await diffTrees(data.repo, data.startTree, data.endTree)).filter((entry) => wanted.has(entry.path));
     const now = new Map<string, string>();
-    for (const entry of relevant) now.set(entry.path, await diskState(data.repo, data.format, entry.path));
+    await runConcurrent(relevant, RESTORE_HASH_CONCURRENCY, async (entry) => {
+      now.set(entry.path, await diskState(data.repo, data.format, entry.path));
+    });
 
     // Files the restore brought back that are still as it left them go first: that can clear the way for the rest.
     const deletes: TreeDiffEntry[] = [];
@@ -1341,7 +1425,11 @@ export async function applyUndoRestore(data: RestoreUndoData): Promise<RunRestor
 
     const reverted: string[] = [];
     for (const entry of deletes) if (removeEntry(data.repo, entry.path)) reverted.push(entry.path);
-    for (const entry of writes) if (await writeTreeBlob(data.repo, entry.path, entry.endMode, entry.endOid)) reverted.push(entry.path);
+    const written = await writeTreeBlobs(
+      data.repo,
+      writes.map((entry) => ({ path: entry.path, mode: entry.endMode, oid: entry.endOid })),
+    );
+    for (const entry of writes) if (written.has(entry.path)) reverted.push(entry.path);
     const done = new Set(reverted);
     return { reverted, leftAlone: data.files.filter((file) => !done.has(file)) };
   });

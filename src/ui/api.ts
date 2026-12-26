@@ -118,10 +118,18 @@ export function ptyExitInfo(ptyId: string): DeskEvents["pty-exit"] | null {
 
 let cache = new QueryCache(errorText);
 let changesWired = false;
+const resetListeners = new Set<() => void>();
+
+/** Register a cleanup hook for auxiliary renderer caches that must clear alongside `resetQueryCache` (e.g. App Lock). */
+export function onResetQueryCache(listener: () => void): () => void {
+  resetListeners.add(listener);
+  return () => resetListeners.delete(listener);
+}
 
 /** Drop all cached renderer queries (e.g. when App Lock engages) so workspace data is not retained in memory. */
 export function resetQueryCache(): void {
   cache = new QueryCache(errorText);
+  for (const listener of resetListeners) listener();
 }
 
 function wireChanges(): void {
@@ -230,14 +238,15 @@ export function useNow(intervalMs = 15_000): number {
 // ------------------------------------------------------------------ common queries
 
 // Each list a person keeps is named (`what`), so a read of it that fails is said in the window.
-export const useEngines = () => useQuery("engines", ["engines"], () => call("engines.list"), { what: "load.engines" });
-export const useSettings = () => useQuery("settings", ["settings"], () => call("settings.get"), { what: "load.settings" });
-export const useAgents = () => useQuery("agents", ["agents"], () => call("agents.list"), { what: "load.agents" });
-export const useSkills = () => useQuery("skills", ["skills"], () => call("skills.list"), { what: "load.skills" });
+// Strictly event-driven lists opt out of the 30 s background refresh (`poll: false`) so idle windows stay silent.
+export const useEngines = () => useQuery("engines", ["engines", "settings"], () => call("engines.list"), { what: "load.engines" });
+export const useSettings = () => useQuery("settings", ["settings"], () => call("settings.get"), { what: "load.settings", poll: false });
+export const useAgents = () => useQuery("agents", ["agents"], () => call("agents.list"), { what: "load.agents", poll: false });
+export const useSkills = () => useQuery("skills", ["skills"], () => call("skills.list"), { what: "load.skills", poll: false });
 // A CLI going busy or quiet ("working") changes who a task or routine waits behind, and the live list.
 export const useRoutines = () => useQuery("routines", ["routines", "runs", "agents", "engines", "live", "working"], () => call("routines.list"), { what: "load.routines" });
 export const useTasks = () => useQuery("tasks", ["tasks", "runs", "agents", "workspaces", "engines", "live", "working"], () => call("tasks.list"), { what: "load.tasks" });
-export const useWorkspaces = () => useQuery("workspaces", ["workspaces"], () => call("workspaces.list"), { what: "load.workspaces" });
+export const useWorkspaces = () => useQuery("workspaces", ["workspaces"], () => call("workspaces.list"), { what: "load.workspaces", poll: false });
 /** settings.json, engines.json, workspaces.json or chats.json that can't be read right now (the window lists them). */
 export const useUnreadableFiles = () => useQuery("unreadable", ["unreadable"], () => call("files.unreadable"));
 // The agents, skills, routines and tasks those lists left out because they couldn't be read (LoadState's UnreadableFiles names them).
@@ -246,7 +255,11 @@ export const useUnreadableItems = () => useQuery("unreadable-items", ["agents", 
 // catches edits). Sync, Viby and task events come many times a second and would keep git running back to back.
 // Not read at all while `shown` is false: Code stays mounted when another view is on screen.
 export const useWorkspaceStatus = (shown = true) => useQuery(shown ? "workspace-status" : null, ["workspaces", "runs"], () => call("workspaces.status"));
-export const useOrchestrator = () => useQuery("orchestrator", ["orchestrator", "rambles", "settings", "engines", "workspaces"], () => call("orchestrator.get"), { what: "load.viby" });
+export const useOrchestrator = () =>
+  useQuery("orchestrator", ["orchestrator", "rambles", "settings", "engines", "workspaces", "live", "proactive"], () => call("orchestrator.get"), {
+    what: "load.viby",
+    poll: false,
+  });
 export const useProactiveVoice = () => useQuery("proactive", ["proactive", "orchestrator", "settings"], () => call("proactive.view"));
 export const useRambles = () => useQuery("rambles", ["rambles", "workspaces"], () => call("rambles.list"));
 export const useInbox = () => useQuery("inbox", ["runs"], () => call("runs.inbox"), { what: "load.inbox" });
@@ -257,7 +270,7 @@ export const useSync = () => useQuery("sync", ["sync", "settings", "workspaces"]
 // Polled: most of it is fixed while VibeForge runs, but whether the terminal host is up isn't.
 export const useAppInfo = () => useQuery("app-info", [], () => call("app.info"));
 export const useUpdate = () => useQuery("updates", ["updates"], () => call("updates.get"));
-export const useActivity = () => useQuery("activity", ["settings", "workspaces"], () => call("activity.get"));
+export const useActivity = () => useQuery("activity", ["settings", "workspaces", "runs"], () => call("activity.get"));
 export const useSecurityStatus = () => useQuery("security-status", ["security", "settings", "sync", "live"], () => call("security.status"));
 export const useRemoteMachines = () => useQuery("remote-machines", ["remote", "settings", "security"], () => call("remote.list"));
 

@@ -77,7 +77,7 @@ describe("the shortcut registry", () => {
     expect(sheet.flatMap((section) => section.rows.map((row) => row.id))).toEqual(onSheet.map((item) => item.id));
     const row = sheet[0].rows.find((item) => item.id === "app.shortcuts");
     expect(row).toEqual({ id: "app.shortcuts", keys: "Ctrl+Shift+/", gesture: undefined, text: "shortcuts.list" });
-    expect(fs.readFileSync("src/ui/components/Help.tsx", "utf8")).toContain("shortcutSheet().map(");
+    expect(fs.readFileSync("src/ui/components/ShortcutsModal.tsx", "utf8")).toContain("shortcutSheet().map(");
   });
 
   it("has no keycaps written by hand outside it: tooltips, hints, the sheet and the tour all ask it", () => {

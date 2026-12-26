@@ -115,6 +115,8 @@ function normalizePersisted(raw: unknown): BrowserPersistedData {
 export class BrowserStore {
   readonly file: string;
   readonly iconsFile: string;
+  private readonly scrubbedHistory = new WeakMap<BrowserHistoryEntry, { url: string; title: string; visitedAt: string; out: BrowserHistoryEntry }>();
+  private readonly scrubbedBookmarks = new WeakMap<BrowserBookmark, { url: string; title: string; addedAt: string; out: BrowserBookmark }>();
 
   constructor(
     dataRoot: string,
@@ -142,9 +144,26 @@ export class BrowserStore {
     return data;
   }
 
+  private scrubBookmark(b: BrowserBookmark): BrowserBookmark {
+    const cached = this.scrubbedBookmarks.get(b);
+    if (cached && cached.url === b.url && cached.title === b.title && cached.addedAt === b.addedAt) return cached.out;
+    const out: BrowserBookmark = { id: b.id, url: b.url, title: scrubSecrets(b.title), addedAt: b.addedAt };
+    this.scrubbedBookmarks.set(b, { url: b.url, title: b.title, addedAt: b.addedAt, out });
+    return out;
+  }
+
+  private scrubHistoryEntry(h: BrowserHistoryEntry): BrowserHistoryEntry {
+    const cached = this.scrubbedHistory.get(h);
+    if (cached && cached.url === h.url && cached.title === h.title && cached.visitedAt === h.visitedAt) return cached.out;
+    const out: BrowserHistoryEntry = { id: h.id, url: scrubSecrets(h.url), title: scrubSecrets(h.title), visitedAt: h.visitedAt };
+    this.scrubbedHistory.set(h, { url: h.url, title: h.title, visitedAt: h.visitedAt, out });
+    return out;
+  }
+
   save(data: BrowserPersistedData): void {
     const ephemeral = Boolean(this.opts.ephemeral?.());
-    const scrub = this.opts.scrubSecrets?.() ? scrubSecrets : (text: string) => text;
+    const scrubbing = Boolean(this.opts.scrubSecrets?.());
+    const scrub = scrubbing ? scrubSecrets : (text: string) => text;
     const payload: BrowserPersistedData = {
       tabs: ephemeral
         ? []
@@ -158,20 +177,14 @@ export class BrowserStore {
             ...(t.nav ? { nav: { index: t.nav.index, entries: t.nav.entries.map((entry) => ({ url: scrub(entry.url), title: scrub(entry.title) })) } } : {}),
           })),
       activeTabId: ephemeral ? null : data.activeTabId,
-      bookmarks: data.bookmarks.slice(0, BROWSER_BOOKMARKS_LIMIT).map((b) => ({
-        id: b.id,
-        url: b.url,
-        title: scrub(b.title),
-        addedAt: b.addedAt,
-      })),
+      bookmarks: data.bookmarks
+        .slice(0, BROWSER_BOOKMARKS_LIMIT)
+        .map((b) => (scrubbing ? this.scrubBookmark(b) : { id: b.id, url: b.url, title: b.title, addedAt: b.addedAt })),
       history: ephemeral
         ? []
-        : data.history.slice(0, BROWSER_HISTORY_LIMIT).map((h) => ({
-            id: h.id,
-            url: scrub(h.url),
-            title: scrub(h.title),
-            visitedAt: h.visitedAt,
-          })),
+        : data.history
+            .slice(0, BROWSER_HISTORY_LIMIT)
+            .map((h) => (scrubbing ? this.scrubHistoryEntry(h) : { id: h.id, url: h.url, title: h.title, visitedAt: h.visitedAt })),
       // Which sites were visited, so not in ephemeral mode.
       ...(!ephemeral && data.zooms && Object.keys(data.zooms).length ? { zooms: data.zooms } : {}),
       ...(data.prefs ? { prefs: data.prefs } : {}),

@@ -25,7 +25,7 @@ import {
   Wrench,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { BrowserCommand, BrowserState } from "../../shared/api.js";
 import { browserKey } from "../../shared/browser-keys.js";
 import { DEFAULT_BROWSER_PREFS, formatBytes, isBrowserUrl, siteOf } from "../../shared/browser.js";
@@ -83,7 +83,7 @@ const FAILURES = [
   [/ERR_CERT|ERR_SSL/, "browser.error.certificate"],
 ] as const;
 
-export function BrowserView({ active }: { active: boolean }) {
+export const BrowserView = memo(function BrowserView({ active }: { active: boolean }) {
   const t = useT();
   const { go, open } = useNav();
   const { fail, push } = useToast();
@@ -545,4 +545,4 @@ export function BrowserView({ active }: { active: boolean }) {
       </section>
     </SiteIcons.Provider>
   );
-}
+});

@@ -159,6 +159,18 @@ function compareEntries<T>(a: Entry<T>, b: Entry<T>, sort: WorkspaceSort, collat
   return a.index - b.index;
 }
 
+const collatorCache = new Map<string, Intl.Collator>();
+
+function getCollator(language?: string): Intl.Collator {
+  const key = language ?? "";
+  let cached = collatorCache.get(key);
+  if (!cached) {
+    cached = new Intl.Collator(language, { numeric: true, sensitivity: "base" });
+    collatorCache.set(key, cached);
+  }
+  return cached;
+}
+
 /**
  * Workspaces sorted (stably, with explicit tie-breakers back to your manual order), filtered,
  * searched, and optionally grouped under their parent folder.
@@ -170,7 +182,7 @@ export function groupWorkspaces<T>(
   query: string,
   language?: string,
 ): WorkspaceGroupBucket<T>[] {
-  const collator = new Intl.Collator(language, { numeric: true, sensitivity: "base" });
+  const collator = getCollator(language);
   const entries: Entry<T>[] = items.map((item, index) => {
     const known = facts(item);
     return { item, facts: known, parent: parentFolder(known.path), activityMs: activityTime(known.activityAt), index };

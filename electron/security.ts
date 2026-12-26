@@ -189,11 +189,17 @@ export class SecurityController {
    * - Probes Linux system auth (polkit / fprintd)
    * - Engages startup / tray-wake lock when configured and unlockable
    */
-  async initialize(init: { safeStorage?: SafeStorageLike | null; startHidden?: boolean } = {}): Promise<LockState> {
+  async initialize(init: { safeStorage?: SafeStorageLike | null; startHidden?: boolean; deferSystemAuthProbe?: boolean } = {}): Promise<LockState> {
     if (init.safeStorage !== undefined) {
       this.keyring.initialize(init.safeStorage);
     }
-    await this.systemAuth.probe(true);
+    const initialSec = this.sec();
+    const needProbeNow = !init.deferSystemAuthProbe || (initialSec.lockEnabled && initialSec.lockOnLaunch && !this.passcodeStore.hasPasscode() && initialSec.systemAuthEnabled);
+    if (needProbeNow) {
+      await this.systemAuth.probe(true);
+    } else {
+      void this.systemAuth.probe(true).catch(() => undefined);
+    }
     this.migrateCompanionTokenToKeyring();
     this.migrateWebSearchKey();
     const sec = this.sec();

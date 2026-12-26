@@ -37,6 +37,7 @@ import { isSignInLine, openPrompt } from "../../shared/orchestrator-intel.js";
 import type { Watch, WatchEntry } from "../../shared/watch.js";
 import type { Swarm } from "../../shared/swarm.js";
 import { writeFileAtomic } from "../fsx.js";
+import { settledFileStamp } from "../store/read-cache.js";
 import { isApprovalPrompt } from "../orchestrator.js";
 import { cutText } from "../../shared/text.js";
 import type { LiveSession, RunOrigin, Topic, Workspace } from "../types.js";
@@ -202,6 +203,7 @@ export class ProactiveVoiceDesk {
   private swarmsInitialized = false;
   private lastCallAtMs = 0;
   private closed = false;
+  private cachedRaw: { key: string; parsed: unknown } | null = null;
 
   constructor(
     private readonly core: ServiceCore,
@@ -222,17 +224,26 @@ export class ProactiveVoiceDesk {
 
   private readStore(): WatchStoreFile {
     const nowMs = this.core.now().getTime();
+    const stamp = settledFileStamp(this.file);
+    if (stamp && this.cachedRaw?.key === stamp.key) {
+      return parseWatchStore(this.cachedRaw.parsed, nowMs);
+    }
     let text: string;
     try {
       text = fs.readFileSync(this.file, "utf8");
     } catch (error) {
+      this.cachedRaw = null;
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return emptyStore();
       this.core.options.host.logWarn?.(`Watch: could not read ${this.file}: ${error instanceof Error ? error.message : String(error)}`);
       return emptyStore();
     }
     try {
-      return parseWatchStore(JSON.parse(text), nowMs);
+      const parsed = JSON.parse(text) as unknown;
+      if (stamp?.settled) this.cachedRaw = { key: stamp.key, parsed };
+      else this.cachedRaw = null;
+      return parseWatchStore(parsed, nowMs);
     } catch (error) {
+      this.cachedRaw = null;
       this.core.options.host.logWarn?.(`Watch: corrupt ${this.file}, starting fresh: ${error instanceof Error ? error.message : String(error)}`);
       return emptyStore();
     }
@@ -247,6 +258,7 @@ export class ProactiveVoiceDesk {
       dismissedIssues: normalizeTimestampMap(store.dismissedIssues, cutoff),
       missed: store.missed.slice(0, MAX_MISSED),
     };
+    this.cachedRaw = null;
     fs.mkdirSync(path.dirname(this.file), { recursive: true, mode: 0o700 });
     writeFileAtomic(this.file, `${JSON.stringify(pruned, null, 2)}\n`, { mode: 0o600 });
     if (notify) {
@@ -433,26 +445,34 @@ export class ProactiveVoiceDesk {
   }
 
   recordMissed(event: ProactiveTriggerEvent, reason: MissedProactiveReason): MissedProactiveCall {
+    return this.recordMissedBatch([event], reason)[0];
+  }
+
+  private recordMissedBatch(events: readonly ProactiveTriggerEvent[], reason: MissedProactiveReason): MissedProactiveCall[] {
     const store = this.readStore();
-    const existingIndex = store.missed.findIndex((item) => item.issueKey === event.issueKey && item.reason === reason);
-    const entry: MissedProactiveCall = {
-      id: existingIndex >= 0 ? store.missed[existingIndex].id : randomUUID(),
-      issueKey: event.issueKey,
-      kind: event.kind,
-      ...(event.workspaceId ? { workspaceId: event.workspaceId } : {}),
-      ...(event.workspaceName ? { workspaceName: event.workspaceName } : {}),
-      ...(event.agentName ? { agentName: event.agentName } : {}),
-      title: event.title,
-      summary: event.summary,
-      reason,
-      at: this.core.now().toISOString(),
-      seen: false,
-    };
-    const nextMissed = existingIndex >= 0
-      ? [entry, ...store.missed.filter((_, index) => index !== existingIndex)]
-      : [entry, ...store.missed];
-    this.writeStore({ ...store, missed: nextMissed.slice(0, MAX_MISSED) });
-    return entry;
+    let missed = store.missed;
+    const nowIso = this.core.now().toISOString();
+    const created: MissedProactiveCall[] = [];
+    for (const event of events) {
+      const existingIndex = missed.findIndex((item) => item.issueKey === event.issueKey && item.reason === reason);
+      const entry: MissedProactiveCall = {
+        id: existingIndex >= 0 ? missed[existingIndex].id : randomUUID(),
+        issueKey: event.issueKey,
+        kind: event.kind,
+        ...(event.workspaceId ? { workspaceId: event.workspaceId } : {}),
+        ...(event.workspaceName ? { workspaceName: event.workspaceName } : {}),
+        ...(event.agentName ? { agentName: event.agentName } : {}),
+        title: event.title,
+        summary: event.summary,
+        reason,
+        at: nowIso,
+        seen: false,
+      };
+      missed = existingIndex >= 0 ? [entry, ...missed.filter((_, index) => index !== existingIndex)] : [entry, ...missed];
+      created.push(entry);
+    }
+    this.writeStore({ ...store, missed: missed.slice(0, MAX_MISSED) });
+    return created;
   }
 
   clearMissed(id?: string): WatchView {
@@ -1185,11 +1205,11 @@ export class ProactiveVoiceDesk {
 
     const now = this.core.now();
     if (isInQuietHours(settings.quietHours, now)) {
-      for (const event of raw) this.recordMissed(event, "quiet-hours");
+      this.recordMissedBatch(raw, "quiet-hours");
       return;
     }
     if (this.lastCallAtMs > 0 && now.getTime() - this.lastCallAtMs < settings.cooldownSeconds * 1000) {
-      for (const event of raw) this.recordMissed(event, "busy");
+      this.recordMissedBatch(raw, "busy");
       return;
     }
     const valid = await this.revalidateBatch(raw);

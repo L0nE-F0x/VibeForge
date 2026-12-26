@@ -1,25 +1,22 @@
-import { CheckCircle2, ChevronDown, ChevronRight, Download, ExternalLink, RefreshCw, RotateCcw, Undo2, XCircle } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { CheckCircle2, ChevronDown, ChevronRight, Download, ExternalLink, RefreshCw, Undo2, XCircle } from "lucide-react";
+import { useEffect, useState } from "react";
 import type { UpdateInfo } from "../../shared/api.js";
 import type { Release } from "../../core/updates.js";
-import { call, useLive, useUpdate } from "../api.js";
+import { call, useUpdate } from "../api.js";
+import { SHOW_UPDATE_EVENT, showUpdate } from "../events.js";
 import { useT, type Translator } from "../i18n/index.js";
 import { Rich } from "../i18n/Rich.js";
 import { headline, notesBlocks } from "../notes.js";
-import { openHomeOnNextStart, useConfirm, useToast } from "../state.js";
-import { tipProps } from "./Tooltip.js";
+import { useToast } from "../state.js";
 import { markUpdated, useUpdated } from "../update-state.js";
+import { RestartButton, RestartToFinish, useRestart } from "./RestartToFinish.js";
 import { LiveTerminal } from "./Terminal.js";
-import { Button, Empty, Modal, Notice } from "./ui.js";
+import { Button, Modal, Notice } from "./ui.js";
 
 // Updating: the dialog shows what's new and runs the update command in a real terminal, so
 // nothing happens out of sight, then offers a restart.
 
-export const SHOW_UPDATE_EVENT = "vibeforge:update";
-
-export function showUpdate(): void {
-  window.dispatchEvent(new Event(SHOW_UPDATE_EVENT));
-}
+export { RestartToFinish, SHOW_UPDATE_EVENT, showUpdate };
 
 /** Set by showGoBack: the dialog starts Go back as it opens. */
 let goBackOnOpen = false;
@@ -101,88 +98,6 @@ export function installText(info: UpdateInfo, appPath: string, t: Translator): s
   if (info.install === "installer") return t("updates.installInstaller", { path: appPath });
   if (info.install === "checkout") return t("updates.installCheckout", { path: appPath });
   return t("updates.installOther", { path: appPath });
-}
-
-/** How often a restart waiting for CLIs to finish their turn looks again. */
-const TURN_POLL_MS = 2000;
-
-/**
- * Restart VibeForge to finish an update (or Go back), asking first while other terminals run.
- * A CLI in the middle of a turn is waited for, so no edit is cut off halfway: the button says how
- * many, and Restart now doesn't wait. After the restart each CLI's session reopens by itself.
- * `own` is the update's terminal.
- */
-function useRestart(own: string | null = null): { restart: () => Promise<void>; waitingFor: number; now: () => void } {
-  const t = useT();
-  const live = useLive().data ?? [];
-  const confirm = useConfirm();
-  const [waitingFor, setWaitingFor] = useState(0);
-  const busy = useRef(false);
-  const skip = useRef(false);
-  const restart = async () => {
-    if (busy.current) return;
-    const others = live.filter((session) => session.ptyId !== own).length;
-    if (others > 0) {
-      const ok = await confirm({ title: t("updates.restartTitle"), body: t.count("updates.restartBody", others), confirm: t("updates.restart") });
-      if (!ok) return;
-    }
-    busy.current = true;
-    skip.current = false;
-    try {
-      const working = async () => (await call("live.list").catch(() => [])).filter((session) => session.ptyId !== own && session.working).length;
-      for (let left = await working(); left > 0 && !skip.current; left = await working()) {
-        setWaitingFor(left);
-        await new Promise((resolve) => setTimeout(resolve, TURN_POLL_MS));
-      }
-      setWaitingFor(0);
-      openHomeOnNextStart();
-      await call("app.restart", { reason: "update" });
-    } finally {
-      busy.current = false;
-    }
-  };
-  return {
-    restart,
-    waitingFor,
-    now: () => {
-      skip.current = true;
-    },
-  };
-}
-
-/** Restart, or while CLIs finish their turn, what it waits for and Restart now. */
-function RestartButton({ restart }: { restart: ReturnType<typeof useRestart> }) {
-  const t = useT();
-  if (!restart.waitingFor)
-    return (
-      <Button variant="primary" icon={RotateCcw} onClick={() => void restart.restart()}>
-        {t("updates.restart")}
-      </Button>
-    );
-  return (
-    <>
-      <span className="faint" {...tipProps(t("updates.waitingBody"))}>
-        <span className="spinner" /> {t.count("updates.waiting", restart.waitingFor)}
-      </span>
-      <Button variant="primary" icon={RotateCcw} onClick={restart.now}>
-        {t("updates.restartNow")}
-      </Button>
-    </>
-  );
-}
-
-/**
- * In place of a view that can't load because an update replaced VibeForge's files under this
- * window: the new version is on disk, and a restart starts it.
- */
-export function RestartToFinish() {
-  const t = useT();
-  const restart = useRestart();
-  return (
-    <Empty icon={RotateCcw} title={t("updates.finishTitle")} actions={<RestartButton restart={restart} />}>
-      {t("updates.finishBody")}
-    </Empty>
-  );
 }
 
 export function UpdateSheet({ appPath, onClose }: { appPath: string; onClose: () => void }) {

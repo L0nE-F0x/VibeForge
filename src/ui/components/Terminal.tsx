@@ -14,7 +14,7 @@ import {
   resolveDefaultUrlAction,
 } from "../../shared/terminal-links.js";
 import { shellQuote } from "../../shared/text.js";
-import { call, onPtyData, onPtyExit, pathForFile, useSettings } from "../api.js";
+import { call, on, onPtyData, onPtyExit, onResetQueryCache, pathForFile, useSettings } from "../api.js";
 import { appShortcut, clipboardKey } from "../terminal-keys.js";
 import { mayTakeFocus } from "../overlays.js";
 import { usePrivacy, useShownPath } from "../privacy.js";
@@ -38,8 +38,112 @@ const webgl = new WebglPool(10);
  */
 const RESIZE_SETTLE_MS = 100;
 
-const FILE_LINK_CACHE_MS = 3000;
+const FILE_LINK_CACHE_MS = 15_000;
+const MAX_FILE_LINK_CACHE = 2048;
+const LINK_HOVER_COALESCE_MS = 32;
 const HOVER_GRACE_MS = 350;
+
+/** Shared LRU cache across all mounted terminals so hovering files doesn't re-stat across panes. */
+const fileLinkCache = new Map<string, { at: number; value: ResolvedTerminalFile | null }>();
+const inflightFileResolves = new Map<string, Promise<ResolvedTerminalFile | null>>();
+let fileLinkInvalidationWired = false;
+
+/** Clear all cached terminal file-link resolutions (e.g. on Protected Paths change or App Lock). */
+export function clearTerminalFileLinkCache(): void {
+  fileLinkCache.clear();
+}
+
+onResetQueryCache(clearTerminalFileLinkCache);
+
+function wireFileLinkInvalidation(): void {
+  if (fileLinkInvalidationWired || typeof window === "undefined" || !window.vibeforge) return;
+  fileLinkInvalidationWired = true;
+  on("changed", (topics) => {
+    if (topics.includes("settings") || topics.includes("security")) {
+      fileLinkCache.clear();
+      return;
+    }
+    if (!topics.includes("workspaces") && !topics.includes("runs")) return;
+    for (const [key, entry] of fileLinkCache) {
+      if (entry.value === null) fileLinkCache.delete(key);
+    }
+  });
+}
+
+function getCachedFileLink(key: string, now: number): { hit: true; value: ResolvedTerminalFile | null } | { hit: false } {
+  const cached = fileLinkCache.get(key);
+  if (!cached) return { hit: false };
+  if (now - cached.at >= FILE_LINK_CACHE_MS) {
+    fileLinkCache.delete(key);
+    return { hit: false };
+  }
+  // Refresh LRU recency.
+  fileLinkCache.delete(key);
+  fileLinkCache.set(key, cached);
+  return { hit: true, value: cached.value };
+}
+
+function setCachedFileLink(key: string, value: ResolvedTerminalFile | null, at: number): void {
+  fileLinkCache.delete(key);
+  fileLinkCache.set(key, { at, value });
+  while (fileLinkCache.size > MAX_FILE_LINK_CACHE) {
+    const oldest = fileLinkCache.keys().next().value;
+    if (oldest === undefined) break;
+    fileLinkCache.delete(oldest);
+  }
+}
+
+async function resolveFileLinksBatch(raws: readonly string[], baseCwd: string): Promise<Map<string, ResolvedTerminalFile | null>> {
+  wireFileLinkInvalidation();
+  const out = new Map<string, ResolvedTerminalFile | null>();
+  const pending: Array<{ raw: string; key: string; promise: Promise<ResolvedTerminalFile | null> }> = [];
+  const toFetch: Array<{ raw: string; key: string }> = [];
+  const now = Date.now();
+  for (const raw of raws) {
+    const key = `${baseCwd}\0${raw}`;
+    const cached = getCachedFileLink(key, now);
+    if (cached.hit) {
+      out.set(raw, cached.value);
+      continue;
+    }
+    const existing = inflightFileResolves.get(key);
+    if (existing) {
+      pending.push({ raw, key, promise: existing });
+    } else {
+      toFetch.push({ raw, key });
+    }
+  }
+  if (toFetch.length) {
+    const batch = call(
+      "files.resolveLinks",
+      toFetch.map((item) => item.raw),
+      baseCwd,
+    )
+      .then((resolvedList) => {
+        const byRaw = new Map(resolvedList.map((item) => [item.raw, item]));
+        const stamped = Date.now();
+        for (const item of toFetch) {
+          setCachedFileLink(item.key, byRaw.get(item.raw) ?? null, stamped);
+        }
+        return byRaw;
+      })
+      .catch(() => new Map<string, ResolvedTerminalFile>());
+    for (const item of toFetch) {
+      const promise = batch
+        .then((byRaw) => byRaw.get(item.raw) ?? null)
+        .finally(() => {
+          if (inflightFileResolves.get(item.key) === promise) inflightFileResolves.delete(item.key);
+        });
+      inflightFileResolves.set(item.key, promise);
+      pending.push({ raw: item.raw, key: item.key, promise });
+    }
+  }
+  if (pending.length) {
+    const values = await Promise.all(pending.map((item) => item.promise));
+    for (let i = 0; i < pending.length; i += 1) out.set(pending[i].raw, values[i]);
+  }
+  return out;
+}
 
 interface HoveredLinkState {
   target: TerminalMenuTarget | null;
@@ -99,7 +203,6 @@ function useTerminalLinks({
   const { active: privacyOn } = usePrivacy();
   const shownPath = useShownPath();
   const [menu, setMenu] = useState<TerminalContextMenuState | null>(null);
-  const fileCacheRef = useRef(new Map<string, { at: number; value: ResolvedTerminalFile | null }>());
   const hoveredRef = useRef<HoveredLinkState>({ target: null, active: false, leftAt: 0 });
   const latestRef = useRef({
     cwd: cwd ?? "",
@@ -128,19 +231,8 @@ function useTerminalLinks({
 
   const resolveFileCached = useCallback(async (raw: string): Promise<ResolvedTerminalFile | null> => {
     const baseCwd = latestRef.current.cwd;
-    const key = `${baseCwd}\0${raw}`;
-    const now = Date.now();
-    const cached = fileCacheRef.current.get(key);
-    if (cached && now - cached.at < FILE_LINK_CACHE_MS) return cached.value;
-    try {
-      const list = await call("files.resolveLinks", [raw], baseCwd);
-      const value = list[0] ?? null;
-      if (fileCacheRef.current.size > 256) fileCacheRef.current.clear();
-      fileCacheRef.current.set(key, { at: Date.now(), value });
-      return value;
-    } catch {
-      return null;
-    }
+    const resolved = await resolveFileLinksBatch([raw], baseCwd);
+    return resolved.get(raw) ?? null;
   }, []);
 
   const openBrowser = useCallback((url: string, background = false) => {
@@ -301,8 +393,24 @@ function useTerminalLinks({
         leave: () => leaveHover(),
       },
     );
-    const registerFileLinks = (term: XTerm): IDisposable =>
-      term.registerLinkProvider({
+    const registerFileLinks = (term: XTerm): IDisposable => {
+      let pendingTimer: number | null = null;
+      let pendingCallback: ((links: ILink[] | undefined) => void) | null = null;
+      let requestSeq = 0;
+
+      const cancelPending = () => {
+        if (pendingTimer !== null) {
+          window.clearTimeout(pendingTimer);
+          pendingTimer = null;
+        }
+        if (pendingCallback) {
+          const cb = pendingCallback;
+          pendingCallback = null;
+          cb(undefined);
+        }
+      };
+
+      const disposable = term.registerLinkProvider({
         provideLinks(bufferLineNumber, callback) {
           const line = term.buffer.active.getLine(bufferLineNumber - 1)?.translateToString(true);
           const baseCwd = latestRef.current.cwd;
@@ -317,16 +425,16 @@ function useTerminalLinks({
           }
           const now = Date.now();
           const missing: string[] = [];
+          const resolvedMap = new Map<string, ResolvedTerminalFile | null>();
           for (const candidate of candidates) {
-            const key = `${baseCwd}\0${candidate.text}`;
-            const cached = fileCacheRef.current.get(key);
-            if (!cached || now - cached.at >= FILE_LINK_CACHE_MS) missing.push(candidate.text);
+            const cached = getCachedFileLink(`${baseCwd}\0${candidate.text}`, now);
+            if (cached.hit) resolvedMap.set(candidate.text, cached.value);
+            else missing.push(candidate.text);
           }
-          const buildLinks = () => {
+          const buildLinks = (byRaw: Map<string, ResolvedTerminalFile | null>): ILink[] | undefined => {
             const out: ILink[] = [];
             for (const candidate of candidates) {
-              const cached = fileCacheRef.current.get(`${baseCwd}\0${candidate.text}`);
-              const resolved = cached?.value;
+              const resolved = byRaw.get(candidate.text);
               if (!resolved || !resolved.exists) continue;
               out.push({
                 range: {
@@ -343,25 +451,42 @@ function useTerminalLinks({
                 leave: () => leaveHover(),
               });
             }
-            callback(out.length ? out : undefined);
+            return out.length ? out : undefined;
           };
           if (!missing.length) {
-            buildLinks();
+            callback(buildLinks(resolvedMap));
             return;
           }
-          void call("files.resolveLinks", missing, baseCwd)
-            .then((resolvedList) => {
-              const byRaw = new Map(resolvedList.map((item) => [item.raw, item]));
-              const stamped = Date.now();
-              if (fileCacheRef.current.size > 256) fileCacheRef.current.clear();
-              for (const raw of missing) {
-                fileCacheRef.current.set(`${baseCwd}\0${raw}`, { at: stamped, value: byRaw.get(raw) ?? null });
-              }
-              buildLinks();
-            })
-            .catch(() => callback(undefined));
+          // Coalesce rapid pointer sweeps across uncached rows so only the settled row hits IPC.
+          cancelPending();
+          const seq = ++requestSeq;
+          pendingCallback = callback;
+          pendingTimer = window.setTimeout(() => {
+            pendingTimer = null;
+            const cb = pendingCallback;
+            pendingCallback = null;
+            if (!cb) return;
+            void resolveFileLinksBatch(missing, baseCwd)
+              .then((fetched) => {
+                if (seq !== requestSeq) {
+                  cb(undefined);
+                  return;
+                }
+                for (const [raw, val] of fetched) resolvedMap.set(raw, val);
+                cb(buildLinks(resolvedMap));
+              })
+              .catch(() => cb(undefined));
+          }, LINK_HOVER_COALESCE_MS);
         },
       });
+      return {
+        dispose() {
+          requestSeq += 1;
+          cancelPending();
+          disposable.dispose();
+        },
+      };
+    };
     return { linkHandler, webLinks, registerFileLinks };
   }, [handleActivate, hoverUri, leaveHover, showTargetTip]);
 
@@ -603,14 +728,22 @@ function useTerminalSearch(termRef: RefObject<XTerm | null>) {
       setMatchIndex(-1);
       return;
     }
-    const list = findBufferMatches(term, query);
-    matchesRef.current = list;
-    setMatchCount(list.length);
-    if (list.length) selectAt(list.length - 1);
-    else {
-      term.clearSelection();
-      setMatchIndex(-1);
+    const run = () => {
+      const list = findBufferMatches(term, query);
+      matchesRef.current = list;
+      setMatchCount(list.length);
+      if (list.length) selectAt(list.length - 1);
+      else {
+        term.clearSelection();
+        setMatchIndex(-1);
+      }
+    };
+    if (!query || term.buffer.active.length <= 1000) {
+      run();
+      return;
     }
+    const timer = window.setTimeout(run, 60);
+    return () => window.clearTimeout(timer);
   }, [open, query, termRef, selectAt]);
 
   const openFind = useCallback(() => {
@@ -729,6 +862,8 @@ export const LiveTerminal = forwardRef<TerminalHandle, LiveProps>(function LiveT
   openFindRef.current = search.openFind;
   /** Fit the terminal to its box and tell the program its size once it settles. */
   const refitRef = useRef<() => void>(() => undefined);
+  /** Shared across mount and active-tab effects so identical dimensions never send duplicate pty.resize IPCs. */
+  const lastSentSizeRef = useRef({ cols: 0, rows: 0 });
 
   const pasteClipboard = useCallback(() => {
     void call("app.clipboard")
@@ -778,6 +913,13 @@ export const LiveTerminal = forwardRef<TerminalHandle, LiveProps>(function LiveT
     term.loadAddon(webLinks);
     const fileLinksDisposable = registerFileLinks(term);
     term.open(host);
+    if (activeRef.current && host.offsetWidth >= 20 && host.offsetHeight >= 20) {
+      try {
+        fit.fit();
+      } catch {
+        /* not laid out yet */
+      }
+    }
     host.dataset.cols = String(term.cols);
     host.dataset.rows = String(term.rows);
     const seat = webglSeat(term);
@@ -786,17 +928,15 @@ export const LiveTerminal = forwardRef<TerminalHandle, LiveProps>(function LiveT
     termRef.current = term;
     fitRef.current = fit;
 
-    let lastCols = 0;
-    let lastRows = 0;
+    lastSentSizeRef.current = { cols: 0, rows: 0 };
     let frame = 0;
     let settle = 0;
     // The terminal follows its box every frame; the program hears the size once it stops changing.
     const tellSize = () => {
       window.clearTimeout(settle);
       settle = window.setTimeout(() => {
-        if (disposed || (term.cols === lastCols && term.rows === lastRows)) return;
-        lastCols = term.cols;
-        lastRows = term.rows;
+        if (disposed || (term.cols === lastSentSizeRef.current.cols && term.rows === lastSentSizeRef.current.rows)) return;
+        lastSentSizeRef.current = { cols: term.cols, rows: term.rows };
         void call("pty.resize", ptyId, term.cols, term.rows).catch(() => undefined);
       }, RESIZE_SETTLE_MS);
     };
@@ -871,12 +1011,16 @@ export const LiveTerminal = forwardRef<TerminalHandle, LiveProps>(function LiveT
 
     // Live output waits until the snapshot is on screen, then only what came after it is played;
     // the exit line comes after all of it (terminal-feed.ts).
-    const fontReady = document.fonts
-      .load(`${size}px "${family}"`)
-      .catch(() => undefined)
-      .then(() => {
-        if (!disposed) term.options.fontFamily = baseOptions(family, size).fontFamily;
-      });
+    const fontSpec = `${size}px "${family}"`;
+    const fontAlreadyLoaded = typeof document !== "undefined" && Boolean(document.fonts?.check?.(fontSpec));
+    const fontReady = fontAlreadyLoaded
+      ? Promise.resolve()
+      : document.fonts
+          .load(fontSpec)
+          .catch(() => undefined)
+          .then(() => {
+            if (!disposed) term.options.fontFamily = baseOptions(family, size).fontFamily;
+          });
     const feed = new PaneFeed({
       write: (data, done) => term.write(data, done),
       reset: () => term.reset(),
@@ -961,7 +1105,10 @@ export const LiveTerminal = forwardRef<TerminalHandle, LiveProps>(function LiveT
           hostRef.current.dataset.cols = String(term.cols);
           hostRef.current.dataset.rows = String(term.rows);
         }
-        void call("pty.resize", ptyId, term.cols, term.rows).catch(() => undefined);
+        if (term.cols !== lastSentSizeRef.current.cols || term.rows !== lastSentSizeRef.current.rows) {
+          lastSentSizeRef.current = { cols: term.cols, rows: term.rows };
+          void call("pty.resize", ptyId, term.cols, term.rows).catch(() => undefined);
+        }
       } catch {
         /* not laid out yet */
       }
@@ -1018,13 +1165,16 @@ export function ReplayTerminal({ ansi, emptyText: given, cwd }: { ansi: string; 
   });
   const createLinkSupportRef = useRef(links.createLinkSupport);
   createLinkSupportRef.current = links.createLinkSupport;
+  const optionsRef = useRef({ family, size, palette });
+  optionsRef.current = { family, size, palette };
 
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
     let disposed = false;
+    const { family: initFamily, size: initSize, palette: initPalette } = optionsRef.current;
     const { linkHandler, webLinks, registerFileLinks } = createLinkSupportRef.current();
-    const term = new XTerm({ ...baseOptions(family, size), cursorBlink: false, disableStdin: true, theme: xtermTheme(palette), linkHandler });
+    const term = new XTerm({ ...baseOptions(initFamily, initSize), cursorBlink: false, disableStdin: true, theme: xtermTheme(initPalette), linkHandler });
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.loadAddon(new Unicode11Addon());
@@ -1063,23 +1213,38 @@ export function ReplayTerminal({ ansi, emptyText: given, cwd }: { ansi: string; 
       }
     };
     doFit();
-    term.write(ansi || `\x1b[2m${emptyText}\x1b[0m`, () => {
-      // A screen replaced mid-write (a run that just ended) is already disposed: xterm then throws
-      // on scrollToBottom, found by e2e/task-copy.e2e.ts.
-      if (disposed) return;
-      term.write("\x1b[?25l");
-      term.scrollToBottom();
+    let frame = 0;
+    const observer = new ResizeObserver(() => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(doFit);
     });
-    const observer = new ResizeObserver(() => requestAnimationFrame(doFit));
     observer.observe(host);
     return () => {
       disposed = true;
+      cancelAnimationFrame(frame);
       observer.disconnect();
       fileLinksDisposable.dispose();
       term.dispose();
       termRef.current = null;
     };
-    // Re-created when the content changes; palette and font are applied below.
+    // Mounted once per ReplayTerminal; content and theme/font updates reuse the XTerm instance below.
+  }, []);
+
+  useEffect(() => {
+    const term = termRef.current;
+    if (!term) return;
+    let stale = false;
+    term.reset();
+    term.write(ansi || `\x1b[2m${emptyText}\x1b[0m`, () => {
+      // A screen replaced mid-write (a run that just ended) is already disposed or replaced: xterm
+      // then throws on scrollToBottom, found by e2e/task-copy.e2e.ts.
+      if (stale || termRef.current !== term) return;
+      term.write("\x1b[?25l");
+      term.scrollToBottom();
+    });
+    return () => {
+      stale = true;
+    };
   }, [ansi, emptyText]);
 
   useEffect(() => {

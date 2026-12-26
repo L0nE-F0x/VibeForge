@@ -1320,9 +1320,9 @@ export class ServiceCore {
 
   /** Runs a crash, quit or update cut off whose end snapshot didn't get saved in time. */
   private async settleCutOffSnapshots(): Promise<void> {
-    for (const run of this.store.allRuns()) {
+    for (const run of this.store.cutOffRuns()) {
       if (this.closed) return;
-      if (run.cutOff && run.status !== "running") await this.lateEndSnapshot(run);
+      await this.lateEndSnapshot(run);
     }
   }
 
