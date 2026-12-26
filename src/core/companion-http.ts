@@ -15,6 +15,7 @@ import type { StepPatch } from "./orchestrator.js";
 import type { PlanSummary } from "./plans.js";
 import { BYTES_PER_SECOND, MAX_SECONDS } from "./voice.js";
 import type { en } from "../ui/i18n/en.js";
+import { normalizeAgyOrchestrator } from "../shared/launch-options.js";
 import { isReaction, type VibyReaction } from "../shared/reactions.js";
 import type { WatchWords } from "../shared/watch-words.js";
 import { isRambleTargetKind, RAMBLE_NOTE_MAX, RAMBLE_PROMPT_MAX, RAMBLE_TITLE_MAX, RAMBLE_TRANSCRIPT_MAX, type RambleDistillInput, type RambleItem, type RambleItemPatch, type RambleMeta } from "../shared/rambles.js";
@@ -155,6 +156,8 @@ export interface OrchestratorActions {
   watch?(words: WatchWords): PhoneWatch | null;
   /** Ends the watch with this id. Throws when it isn't on any more. */
   stopWatch?(watchId: string): void;
+  /** Enable or disable per-session Viby auto-reply for a live coding CLI (independent of Watch). */
+  setAutoReply?(ptyId: string, enabled: boolean): Promise<void> | void;
 }
 
 /** A refusal the phone shows: a `phone.*` sentence, sent in the phone's language. */
@@ -345,7 +348,7 @@ async function readBody(req: http.IncomingMessage, max = BODY_MAX, withinMs = 0)
   return parsed;
 }
 
-/** A step's fields as the phone sent them: known keys, strings only, each kept to a sensible length. */
+/** A step's fields as the phone sent them: known keys, sanitized values, each kept to a sensible length. */
 function stepPatch(value: unknown): StepPatch {
   const raw = value && typeof value === "object" ? (value as Record<string, unknown>) : {};
   const patch: StepPatch = {};
@@ -357,6 +360,7 @@ function stepPatch(value: unknown): StepPatch {
     ["branch", 120],
     ["model", 120],
     ["effort", 20],
+    ["cliMode", 40],
     ["name", 120],
     ["folder", 500],
     ["description", 500],
@@ -369,6 +373,15 @@ function stepPatch(value: unknown): StepPatch {
   // A step's words are typed into the CLI it starts or tells: cleaned as everything else from the phone is.
   if (typeof raw.prompt === "string") patch.prompt = said(raw.prompt, COMPANION_PROMPT_MAX);
   if (typeof raw.git === "boolean") patch.git = raw.git;
+  if (typeof raw.swarm === "boolean") patch.swarm = raw.swarm;
+  if (typeof raw.autoReply === "boolean") patch.autoReply = raw.autoReply;
+  if (raw.agyOrchestrator === null) {
+    patch.agyOrchestrator = null;
+  } else if (raw.agyOrchestrator && typeof raw.agyOrchestrator === "object" && !Array.isArray(raw.agyOrchestrator)) {
+    const normalized = normalizeAgyOrchestrator(raw.agyOrchestrator);
+    if (normalized) patch.agyOrchestrator = normalized;
+    else if ((raw.agyOrchestrator as { enabled?: unknown }).enabled === false) patch.agyOrchestrator = null;
+  }
   return patch;
 }
 
@@ -753,10 +766,18 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, opts:
         if (step.result) step.result = await phoneCoreText(language, step.result);
       }
     }
+    const watchStatus = view.watchStatus?.reason
+      ? { ...view.watchStatus, reason: await phoneCoreText(language, view.watchStatus.reason) }
+      : view.watchStatus;
     const words = new MainText();
     await words.use(language, "");
     const watch = opts.actions.orchestrator.watch?.(words.watch());
-    sendJson(res, 200, watch ? { ...view, watch } : view, req);
+    const payload = {
+      ...view,
+      ...(watchStatus ? { watchStatus } : {}),
+      ...(watch ? { watch } : {}),
+    };
+    sendJson(res, 200, payload, req);
     return;
   }
   if (method === "GET" && url.pathname === "/api/orchestrator/memory") {
@@ -869,13 +890,19 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, opts:
     snooze?: unknown;
     questionId?: unknown;
     watchId?: unknown;
+    enabled?: unknown;
     key?: unknown;
   };
   recheck(true);
   if (url.pathname.startsWith("/api/orchestrator/")) {
     const action = url.pathname.slice("/api/orchestrator/".length);
     await orchestratorPost(action, body, opts.actions.orchestrator);
-    opts.onAudit?.({ category: "phone", action: `orchestrator.${action}`, outcome: "ok", summary: `Phone Viby command: ${action}.` });
+    opts.onAudit?.({
+      category: "phone",
+      action: `orchestrator.${action}`,
+      outcome: "ok",
+      summary: action === "autoReply" ? `Phone ${body.enabled ? "enabled" : "disabled"} Viby auto-reply.` : `Phone Viby command: ${action}.`,
+    });
     sendJson(res, 200, { ok: true });
     return;
   }
@@ -981,7 +1008,7 @@ async function callRequest(
 /** The Orchestrator's buttons: say something, Stop, New, Go, Cancel, threads, memory, a step changed or left out, a CLI's question, the end of a watch, and the view's header. */
 async function orchestratorPost(
   action: string,
-  body: { text?: unknown; images?: unknown; turnId?: unknown; stepId?: unknown; threadId?: unknown; patch?: unknown; engine?: unknown; mode?: unknown; reaction?: unknown; reminderId?: unknown; snooze?: unknown; questionId?: unknown; watchId?: unknown },
+  body: { text?: unknown; images?: unknown; turnId?: unknown; stepId?: unknown; threadId?: unknown; patch?: unknown; engine?: unknown; mode?: unknown; reaction?: unknown; reminderId?: unknown; snooze?: unknown; questionId?: unknown; watchId?: unknown; ptyId?: unknown; enabled?: unknown },
   desk: OrchestratorActions,
 ): Promise<void> {
   const turnId = text(body.turnId, 80);
@@ -1046,6 +1073,10 @@ async function orchestratorPost(
     const watchId = text(body.watchId, 80);
     if (!watchId) throw new CompanionHttpError("phone.error.invalid", 400);
     desk.stopWatch?.(watchId);
+  } else if (action === "autoReply") {
+    const ptyId = text(body.ptyId, 80);
+    if (!ptyId || typeof body.enabled !== "boolean") throw new CompanionHttpError("phone.error.invalid", 400);
+    await desk.setAutoReply?.(ptyId, body.enabled);
   } else if (action === "settings") {
     const engine = text(body.engine, 80);
     const rawMode = typeof body.mode === "string" ? body.mode.trim().toLowerCase() : "";

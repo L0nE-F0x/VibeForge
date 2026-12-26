@@ -416,63 +416,245 @@ function joinList(items: readonly string[]): string {
   return `${items.slice(0, -1).join(", ")}, and ${items[items.length - 1]}`;
 }
 
+function capitalizeFirst(text: string): string {
+  return text ? `${text[0].toUpperCase()}${text.slice(1)}` : "";
+}
+
+function ensureSentenceEnd(text: string): string {
+  const trimmed = text.trim();
+  if (!trimmed) return "";
+  return /[.!?…]$/.test(trimmed) ? trimmed : `${trimmed}.`;
+}
+
+const UI_CAPTURE_TARGETS = new Set(["app-ui", "browser-ui", "screen", "desktop", "zoom", "screenshot", "capture", "window"]);
+const RAW_CAPTURE_RECEIPT_RE =
+  /^(?:checked\s+(?:app-ui|browser-ui|screen|desktop|zoom|window)\s*:\s*)?(?:captured\s+(?:app|window|browser|desktop|screen|region|zoom)(?:\s*(?:\([^)]*\)|#\d+))?\.?|screenshot\s+captured(?:\s*\([^)]*\))?\.?|surface:\s*(?:app|browser|desktop)\b.*)$/i;
+const INLINE_CAPTURE_NOISE_RE =
+  /(?:checked\s+(?:app-ui|browser-ui|screen|desktop|zoom|window)\s*:\s*)?captured\s+(?:app|window|browser|desktop|screen|region|zoom)(?:\s*(?:\([^)]*\)|#\d+))?\.?/gi;
+
+/** Whether a string is purely a raw UI screenshot/capture receipt rather than a user-facing finding. */
+export function isRawCaptureReceipt(text: string | null | undefined): boolean {
+  const trimmed = (text ?? "").trim();
+  if (!trimmed) return false;
+  if (RAW_CAPTURE_RECEIPT_RE.test(trimmed)) return true;
+  return trimmed.replace(INLINE_CAPTURE_NOISE_RE, "").replace(/[\s·,:;-]+/g, "").length === 0;
+}
+
+/** Remove raw UI capture receipt fragments ("Checked app-ui: Captured app (1568x855)") from prose. */
+export function stripCaptureNoise(text: string): string {
+  return text
+    .replace(INLINE_CAPTURE_NOISE_RE, " ")
+    .replace(/\s{2,}/g, " ")
+    .replace(/^\s*[,;:·-]+\s*/, "")
+    .trim();
+}
+
+/** Whether an inspect step is a raw UI screenshot/capture rather than a textual data inspection. */
+export function isUiCaptureStep(step: OrchestratorStep): boolean {
+  if (step.kind !== "inspect") return false;
+  const fields = [step.action, step.target, step.asked].map((v) => (v ?? "").trim().toLowerCase());
+  if (fields.some((v) => UI_CAPTURE_TARGETS.has(v))) return true;
+  return Boolean(step.result && isRawCaptureReceipt(step.result));
+}
+
+/** Whether an inspect check chip is purely a raw UI screenshot/capture receipt. */
+export function isUiCaptureCheck(check: OrchestratorCheck): boolean {
+  if (check.kind !== "inspect") return false;
+  const label = check.label.trim().toLowerCase();
+  if (UI_CAPTURE_TARGETS.has(label) && (!check.summary.trim() || isRawCaptureReceipt(check.summary))) return true;
+  return isRawCaptureReceipt(check.summary);
+}
+
+/** Whether a step launches asynchronous ongoing work ("started and working") rather than a synchronous completion. */
+export function isAsyncLaunchStep(step: OrchestratorStep): boolean {
+  if (step.kind === "start" || step.kind === "adopt") return true;
+  const act = (step.action || "").trim().toLowerCase();
+  if (step.kind === "task") return act === "run" || act === "create-run" || act === "continue";
+  if (step.kind === "routine") return act === "run";
+  return false;
+}
+
+const INTERNAL_ID_TOKEN_RE = /^(?:pty-[a-z0-9_-]+|new:[a-z0-9_-]+|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+
+function cleanHumanTarget(raw: string | undefined): string {
+  const trimmed = (raw ?? "").trim();
+  if (!trimmed || INTERNAL_ID_TOKEN_RE.test(trimmed)) return "";
+  return oneLine(trimmed, 50);
+}
+
 /** Concise human-readable description of a single plan step for outcome summaries (never raw internal ids). */
 export function describeStepBrief(step: OrchestratorStep): string {
-  const target = step.name || step.asked || "";
+  const target = cleanHumanTarget(step.name || step.asked);
+  const act = (step.action || "").trim().toLowerCase();
   switch (step.kind) {
     case "memory": {
-      const act = (step.action || "append").toLowerCase();
-      if (act === "clear") return "cleared Viby memory";
-      if (act === "set") return "updated Viby memory";
+      const mode = act || "append";
+      if (mode === "clear") return "cleared Viby memory";
+      if (mode === "set") return "updated Viby memory";
       return "saved to Viby memory";
     }
     case "tell":
       return target ? `messaged ${target}` : "messaged CLI";
     case "watch": {
-      const act = (step.action || "start").toLowerCase();
-      if (act === "stop") return "stopping Watch";
-      if (act === "change") return "updating Watch";
+      const mode = act || "start";
+      if (mode === "stop") return "stopping Watch";
+      if (mode === "change") return "updating Watch";
       return "starting Watch";
     }
     case "start":
       return target ? `started ${target}` : "started CLI";
     case "stop":
       return target ? `stopped ${target}` : "stopped CLI";
+    case "adopt":
+      return target ? `moved ${target}` : "moved session";
+    case "talk": {
+      if (act === "auto-reply") return target ? `enabled auto-reply for ${target}` : "enabled auto-reply";
+      if (act === "stop-auto-reply") return target ? `stopped auto-reply for ${target}` : "stopped auto-reply";
+      if (act === "draft") return target ? `drafted reply for ${target}` : "drafted reply";
+      if (act === "dismiss") return target ? `dismissed question for ${target}` : "dismissed question";
+      if (act === "answer") return target ? `answered ${target}` : "answered question";
+      if (act === "edit") return "edited waiting message";
+      if (act === "withdraw") return "withdrew waiting message";
+      if (act === "go-on") return "released waiting message";
+      if (act === "stop") return target ? `stopped talk for ${target}` : "stopped talk";
+      return target ? `coordinated ${target}` : "agent talk";
+    }
+    case "workspace": {
+      const mode = act || "create";
+      if (mode === "create") return target ? `created workspace ${target}` : "created workspace";
+      if (mode === "rename") return target ? `renamed workspace ${target}` : "renamed workspace";
+      if (mode === "remove") return target ? `removed workspace ${target}` : "removed workspace";
+      if (mode === "move") return target ? `moved workspace ${target}` : "moved workspace";
+      if (mode === "copy-setup") return target ? `updated copy setup for ${target}` : "updated copy setup";
+      if (mode === "mute") return target ? `muted workspace ${target}` : "muted workspace";
+      if (mode === "unmute") return target ? `unmuted workspace ${target}` : "unmuted workspace";
+      if (mode === "select") return target ? `selected workspace ${target}` : "selected workspace";
+      if (mode === "open-branch") return target ? `opened branch ${target}` : "opened branch";
+      if (mode === "category-create") return target ? `created category ${target}` : "created category";
+      if (mode === "category-rename") return target ? `renamed category ${target}` : "renamed category";
+      if (mode === "category-move") return target ? `moved category ${target}` : "moved category";
+      if (mode === "category-delete") return target ? `deleted category ${target}` : "deleted category";
+      if (mode === "category-assign") return target ? `assigned category for ${target}` : "assigned workspace category";
+      if (mode === "category-unassign") return target ? `unassigned category for ${target}` : "unassigned workspace category";
+      return target ? `workspace ${target}` : "workspace";
+    }
+    case "agent": {
+      if (act === "create") return target ? `created agent ${target}` : "created agent";
+      if (act === "edit") return target ? `updated agent ${target}` : "updated agent";
+      if (act === "delete") return target ? `deleted agent ${target}` : "deleted agent";
+      if (act === "drop-proposal") return target ? `dropped memory proposal for ${target}` : "dropped memory proposal";
+      if (act === "keep-proposal") return target ? `keeping memory proposal for ${target}` : "keeping memory proposal";
+      if (act.startsWith("memory-")) return target ? `updated memory for ${target}` : "updated agent memory";
+      return target ? oneLine(target, 60) : "agent";
+    }
+    case "skill": {
+      if (act === "create") return target ? `created skill ${target}` : "created skill";
+      if (act === "edit") return target ? `updated skill ${target}` : "updated skill";
+      if (act === "delete") return target ? `deleted skill ${target}` : "deleted skill";
+      return target ? oneLine(target, 60) : "skill";
+    }
+    case "routine": {
+      if (act === "apply") return target ? `applied routine changes (${target})` : "applied routine changes";
+      if (act === "discard") return target ? `discarded routine copy (${target})` : "discarded routine copy";
+      if (act === "create") return target ? `created routine ${target}` : "created routine";
+      if (act === "edit") return target ? `updated routine ${target}` : "updated routine";
+      if (act === "delete") return target ? `deleted routine ${target}` : "deleted routine";
+      if (act === "enable") return target ? `enabled routine ${target}` : "enabled routine";
+      if (act === "disable") return target ? `disabled routine ${target}` : "disabled routine";
+      if (act === "run") return target ? `started routine ${target}` : "started routine";
+      return target ? oneLine(target, 60) : "routine";
+    }
+    case "run": {
+      if (act === "restore") return target ? `restored snapshot (${target})` : "restored snapshot";
+      if (act === "tidy") return "tidied run storage";
+      if (act === "continue") return target ? `continued run ${target}` : "continued run";
+      if (act === "stop") return target ? `stopped run ${target}` : "stopped run";
+      return target ? oneLine(target, 60) : "run";
+    }
+    case "task": {
+      if (act === "say") return target ? `messaged task ${target}` : "messaged task";
+      if (act === "create") return target ? `created task ${target}` : "created task";
+      if (act === "create-run") return target ? `created and started task ${target}` : "created and started task";
+      if (act === "run") return target ? `started task ${target}` : "started task";
+      if (act === "apply") return target ? `applied task changes (${target})` : "applied task changes";
+      if (act === "discard") return target ? `discarded task copy (${target})` : "discarded task copy";
+      if (act === "delete") return target ? `deleted task ${target}` : "deleted task";
+      if (act === "edit") return target ? `updated task ${target}` : "updated task";
+      if (act === "stop") return target ? `stopped task ${target}` : "stopped task";
+      if (act === "continue") return target ? `continued task ${target}` : "continued task";
+      return target ? oneLine(target, 60) : "task";
+    }
     case "reminder":
-      return target ? `reminder (${oneLine(target, 50)})` : "reminder";
+      return target ? `reminder (${target})` : "reminder";
     case "settings":
-      return target ? `settings (${oneLine(target, 50)})` : "settings";
+      return target ? `settings (${target})` : "settings";
     case "command":
       return humanizeCommandLabel(step.prompt || step.asked || step.target);
     case "inspect":
-      return target ? `checked ${oneLine(target, 50)}` : "inspection";
+      return target ? `checked ${target}` : "inspection";
     case "lookup":
-      return target ? `looked up ${oneLine(target, 50)}` : "lookup";
+      return target ? `looked up ${target}` : "lookup";
     case "web":
-      return target ? `web (${oneLine(target, 50)})` : "web check";
+      return target ? `web (${target})` : "web check";
     case "verify":
-      return target ? `verified ${oneLine(target, 50)}` : "verification";
+      return target ? `verified ${target}` : "verification";
     case "show":
-      return target ? `opened ${oneLine(target, 50)}` : "navigation";
+      return target ? `opened ${target}` : "navigation";
     default:
       return target ? oneLine(target, 60) : step.kind;
   }
 }
 
+/** Add a target/schedule qualifier when multiple steps in one plan share the same brief label. */
+export function qualifyStepBrief(step: OrchestratorStep, base: string): string {
+  const lower = base.toLowerCase();
+  const candidates = [
+    cleanHumanTarget(step.asked),
+    cleanHumanTarget(step.name),
+    step.branch ? oneLine(step.branch.replace(/^vibeforge\//, ""), 40) : "",
+    step.schedule ? oneLine(step.schedule, 32) : "",
+    step.agents?.length ? `${step.agents.length} session${step.agents.length === 1 ? "" : "s"}` : "",
+  ];
+  for (const detail of candidates) {
+    if (detail && !lower.includes(detail.toLowerCase())) {
+      return `${base} (${detail})`;
+    }
+  }
+  return base;
+}
+
+function dedupeStrings(items: readonly string[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of items) {
+    const clean = item.trim();
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean);
+  }
+  return out;
+}
+
 /**
  * Plain-language summary when a multi-step plan has partial or total failures.
  * Single-step failures with nothing else completed return the clean error directly;
- * partial failures explicitly report what succeeded alongside what failed and why.
+ * partial failures explicitly separate verified completions from started sessions, qualify
+ * colliding labels by sub-target, and state why failed or skipped items did not run.
  */
 export function summarizePlanOutcome(steps: readonly OrchestratorStep[], opts: { fixFirst: string }): string {
   const done: OrchestratorStep[] = [];
+  const started: OrchestratorStep[] = [];
   const failed: OrchestratorStep[] = [];
   const skipped: OrchestratorStep[] = [];
   for (let i = 0; i < steps.length; i += 1) {
     const step = steps[i];
     if (step.state === "done") {
-      // Omit conditional fallback steps that were no-ops ("Skipped (previous step...)").
-      if (!step.result?.startsWith("Skipped (")) done.push(step);
+      // Omit conditional fallback steps that were no-ops ("Skipped (previous step...)") and raw UI captures.
+      if (step.result?.startsWith("Skipped (") || isUiCaptureStep(step)) continue;
+      if (isAsyncLaunchStep(step)) started.push(step);
+      else done.push(step);
       continue;
     }
     if (step.state === "failed") {
@@ -484,45 +666,101 @@ export function summarizePlanOutcome(steps: readonly OrchestratorStep[], opts: {
     if (step.state === "skipped") skipped.push(step);
   }
   if (!failed.length && !skipped.length) return "";
-  if (!done.length && failed.length === 1) {
+  if (!done.length && !started.length && failed.length === 1) {
     return cleanStepError(failed[0].error || "") || opts.fixFirst;
   }
+
+  // Detect colliding base labels across buckets so no action appears identically in Done and Skipped.
+  const bucketCounts = new Map<string, number>();
+  for (const bucket of [done, started, failed, skipped]) {
+    const bucketKeys = new Set(bucket.map((step) => describeStepBrief(step).toLowerCase()));
+    for (const key of bucketKeys) bucketCounts.set(key, (bucketCounts.get(key) ?? 0) + 1);
+  }
+  const labelFor = (step: OrchestratorStep): string => {
+    const base = describeStepBrief(step);
+    return (bucketCounts.get(base.toLowerCase()) ?? 0) > 1 ? qualifyStepBrief(step, base) : base;
+  };
+
   const parts: string[] = [];
+  const succeededLabels = new Set<string>();
+
   if (done.length) {
-    parts.push(`Done: ${joinList(done.map(describeStepBrief))}.`);
+    const labels = dedupeStrings(done.map(labelFor));
+    for (const l of labels) succeededLabels.add(l.toLowerCase());
+    if (labels.length) parts.push(`Done: ${joinList(labels)}.`);
+  }
+  if (started.length) {
+    const labels = dedupeStrings(
+      started.map((step) => labelFor(step).replace(/^started\s+/i, "")),
+    );
+    for (const l of labels) succeededLabels.add(l.toLowerCase());
+    if (labels.length) parts.push(`Started and working: ${joinList(labels)}.`);
   }
   if (failed.length) {
-    const failedParts = failed.map((step) => {
-      const err = cleanStepError(step.error || "") || opts.fixFirst;
-      return `${describeStepBrief(step)} — ${err}`;
-    });
-    parts.push(`Failed: ${failedParts.join("; ")}${failedParts[failedParts.length - 1]?.endsWith(".") ? "" : "."}`);
+    const failedParts = dedupeStrings(
+      failed.map((step) => {
+        const label = labelFor(step);
+        const err = cleanStepError(step.error || "") || opts.fixFirst;
+        return `${label} — ${err}`;
+      }),
+    );
+    if (failedParts.length) {
+      parts.push(`Failed: ${failedParts.join("; ")}${failedParts[failedParts.length - 1]?.endsWith(".") ? "" : "."}`);
+    }
   }
   if (skipped.length) {
-    const skipNote = skipped.length === 1 && skipped[0].error ? `${describeStepBrief(skipped[0])} (${cleanStepError(skipped[0].error)})` : joinList(skipped.map(describeStepBrief));
-    parts.push(`Skipped: ${skipNote}.`);
+    const skipParts = dedupeStrings(
+      skipped.map((step) => {
+        let label = labelFor(step);
+        const reason = cleanStepError(step.error || "");
+        if (succeededLabels.has(label.toLowerCase())) {
+          label = `additional ${label}`;
+          return `${label} (${reason || "target unavailable or prerequisite did not complete"})`;
+        }
+        return reason ? `${label} (${reason})` : `${label} (target unavailable or prerequisite did not complete)`;
+      }),
+    );
+    if (skipParts.length) {
+      parts.push(`Skipped: ${skipParts.join("; ")}.`);
+    }
   }
   return parts.join(" ");
 }
 
-/** Plain-language summary when read/command/data steps completed with an empty `turn.text`. */
+/** Plain-language summary when read/command/data/watch/talk steps completed with an empty `turn.text`. */
 export function summarizeCompletedSteps(steps: readonly OrchestratorStep[]): string {
   const meaningful = steps.filter(
     (step) =>
       step.state === "done" &&
       !step.result?.startsWith("Skipped (") &&
-      ["inspect", "lookup", "web", "command", "verify", "memory", "reminder", "watch", "settings"].includes(step.kind),
+      !isUiCaptureStep(step) &&
+      ["inspect", "lookup", "web", "command", "verify", "memory", "reminder", "watch", "settings", "talk"].includes(step.kind),
   );
   if (!meaningful.length) return "";
-  return meaningful
-    .map((step) => {
-      const label = describeStepBrief(step);
-      const res = step.result ? oneLine(step.result, 140) : "";
-      if (!res) return `${label[0].toUpperCase()}${label.slice(1)}.`;
-      if (step.kind === "memory" || step.kind === "reminder" || step.kind === "settings") return res;
-      return `${label[0].toUpperCase()}${label.slice(1)}: ${res}`;
-    })
-    .join(" ");
+  const items: string[] = [];
+  for (const step of meaningful) {
+    const label = describeStepBrief(step);
+    const rawRes = step.result ? stripCaptureNoise(oneLine(step.result, 160)) : "";
+    if (step.kind === "inspect" && !rawRes && step.result) continue;
+    if (!rawRes) {
+      items.push(ensureSentenceEnd(capitalizeFirst(label)));
+      continue;
+    }
+    if (step.kind === "memory" || step.kind === "reminder" || step.kind === "settings") {
+      items.push(rawRes);
+      continue;
+    }
+    if (step.kind === "watch" && /\bwatch\b/i.test(rawRes)) {
+      items.push(ensureSentenceEnd(rawRes));
+      continue;
+    }
+    if (step.kind === "talk" && /\b(?:auto-reply|reply|question|draft|dismiss|talk|session)/i.test(rawRes)) {
+      items.push(ensureSentenceEnd(rawRes));
+      continue;
+    }
+    items.push(`${capitalizeFirst(label)}: ${rawRes}`);
+  }
+  return dedupeStrings(items).join(" ");
 }
 
 /**
@@ -536,21 +774,24 @@ export function summarizeInterruptedChecks(
 ): string {
   const ran: string[] = [];
   for (const step of executed) {
-    if (step.state === "done" && !step.result?.startsWith("Skipped (")) {
+    if (step.state === "done" && !step.result?.startsWith("Skipped (") && !isUiCaptureStep(step)) {
       const label = describeStepBrief(step);
-      ran.push(step.result ? `${label} (${oneLine(step.result, 80)})` : label);
+      const res = step.result ? stripCaptureNoise(oneLine(step.result, 80)) : "";
+      ran.push(res ? `${label} (${res})` : label);
     }
   }
   for (const check of checks) {
+    if (isUiCaptureCheck(check)) continue;
     const label = check.kind === "command" ? humanizeCommandLabel(check.label) : check.label;
-    const summary = check.summary ? oneLine(check.summary, 90) : "";
+    const summary = check.summary ? stripCaptureNoise(oneLine(check.summary, 90)) : "";
     ran.push(summary ? `${label} (${summary})` : label);
   }
-  const cleanReason = reason.trim().replace(/[.]+$/, "");
-  if (!ran.length) {
+  const uniqueRan = dedupeStrings(ran);
+  const cleanReason = stripCaptureNoise(reason).trim().replace(/[.]+$/, "");
+  if (!uniqueRan.length) {
     return cleanReason ? `I couldn't finish the answer because ${cleanReason}.` : "I couldn't finish the answer.";
   }
-  const shown = ran.slice(0, 4);
-  const more = ran.length > 4 ? ` and ${ran.length - 4} more` : "";
+  const shown = uniqueRan.slice(0, 4);
+  const more = uniqueRan.length > 4 ? ` and ${uniqueRan.length - 4} more` : "";
   return `I ran ${joinList(shown)}${more}, but stopped before finishing the answer because ${cleanReason}. Open a chip below to see the full output.`;
 }

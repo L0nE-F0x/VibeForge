@@ -6,7 +6,6 @@ import { classifyCommandRisk } from "./command-risk.js";
 import { isReadOnlyComputerAction, mayHoldTerminal, normalizeComputerAction, parseComputerSurface, validateKeyCombo, type ComputerActionKind } from "./computer-use.js";
 import { copySetupChange, copySetupNeedsGo } from "./copy-setup.js";
 import {
-  isAnswerStep,
   isDestructiveStepAction,
   normalizeAgentAction,
   normalizeChatAction,
@@ -388,6 +387,7 @@ export function reachesFurther(step: OrchestratorStep): boolean {
         act === "add-folder" ||
         act === "add-skill" ||
         act === "memory-append" ||
+        act === "keep-proposal" ||
         (act === "edit" &&
           (Boolean(step.places?.length) ||
             Boolean(step.engineId) ||
@@ -519,13 +519,19 @@ function destructiveCategory(step: OrchestratorStep): RiskCategory {
   if (step.kind === "agent") {
     const aAct = act ? normalizeAgentAction(act, true) : null;
     if (aAct === "memory-set" || aAct === "memory-clear") return "memory-destructive";
+    if (aAct === "keep-proposal") return "outward-or-privilege";
   }
   if (step.kind === "routine") {
     const rAct = act ? normalizeRoutineStepAction(act, undefined, true, false) : null;
+    if (rAct === "apply" || rAct === "discard") return "copy-mutation";
     if (rAct === "run-now") return "outward-or-privilege";
   }
   if (step.kind === "chat" && act && normalizeChatAction(act, true, false) === "stop") return "stop";
-  if (step.kind === "run" && normalizeRunAction(act) === "stop") return "stop";
+  if (step.kind === "run") {
+    const runAct = normalizeRunAction(act);
+    if (runAct === "stop") return "stop";
+    if (runAct === "restore") return "in-place-edit";
+  }
   if (step.kind === "talk") return "outward-or-privilege";
   return "delete";
 }
@@ -700,10 +706,24 @@ export function classifyStepRisk(step: OrchestratorStep, context: PlanContext | 
   }
   // A task a CLI handed out waits for a person to start it (Ask first, or past the limits): Viby
   // starting it is the person's call too, as `talk start-tasks` is (M-25).
-  if (step.kind === "task" && normalizeTaskStepAction(step.action, Boolean(step.target), false) === "run") {
-    const task = context?.tasks?.find((item) => item.id === step.target);
-    if (task?.askedBy) {
-      return { risk: "high", category: "outward-or-privilege", reason: "Starts a task another CLI handed out" };
+  if (step.kind === "task") {
+    const hasCreatePayload = Boolean(step.workspaceId || step.agentId || step.name || step.prompt);
+    const tAct = normalizeTaskStepAction(step.action, Boolean(step.target), hasCreatePayload);
+    if (tAct === "run") {
+      const task = context?.tasks?.find((item) => item.id === step.target);
+      if (task?.askedBy) {
+        return { risk: "high", category: "outward-or-privilege", reason: "Starts a task another CLI handed out" };
+      }
+    }
+    if (tAct === "say") {
+      if (/^[!/]/.test(step.prompt.trimStart())) {
+        return { risk: "high", category: "outward-or-privilege", reason: "Shell escape or slash command in task message" };
+      }
+      const target = context?.running.find((item) => item.id === step.target);
+      if (target?.waiting && !answersWithoutGo(target.waiting)) {
+        return { risk: "high", category: "approval-prompt", reason: "CLI is waiting on an approval prompt" };
+      }
+      return { risk: "low", category: "cli-tell", reason: "Messages a task's running CLI at its normal prompt" };
     }
   }
   if (step.kind === "tell") {
@@ -716,23 +736,26 @@ export function classifyStepRisk(step: OrchestratorStep, context: PlanContext | 
     }
     return { risk: "low", category: "cli-tell", reason: "Messages a running CLI at its normal prompt" };
   }
-  // It goes out as the person's word, to a question whose text a CLI wrote.
-  if (isAnswerStep(step)) {
-    const question = context?.messages?.find((item) => item.id === step.target);
-    if (needsPerson(step.prompt, question?.text)) {
-      return { risk: "high", category: "approval-prompt", reason: "Answers a CLI about something only the person may allow" };
+  if (step.kind === "talk") {
+    const talkAct = normalizeTalkAction(step.action, step.prompt, step.options);
+    // It goes out as the person's word, to a question whose text a CLI wrote.
+    if (talkAct === "answer") {
+      const question = context?.messages?.find((item) => item.id === step.target);
+      if (needsPerson(step.prompt, question?.text)) {
+        return { risk: "high", category: "approval-prompt", reason: "Answers a CLI about something only the person may allow" };
+      }
+      return { risk: "low", category: "cli-tell", reason: "Answers a question a CLI has open" };
     }
-    return { risk: "low", category: "cli-tell", reason: "Answers a question a CLI has open" };
-  }
-  // The new words go where a tell's or an answer's would.
-  if (step.kind === "talk" && normalizeTalkAction(step.action) === "edit") {
-    if (/^[!/]/.test(step.prompt.trimStart())) return { risk: "high", category: "outward-or-privilege", reason: "Shell escape or slash command in a message" };
-    const message = context?.messages?.find((item) => item.id === step.target);
-    if (message?.kind === "answer" && (isConsent(step.prompt) || needsPerson(step.prompt, message.answers))) return { risk: "high", category: "approval-prompt", reason: "Answers a CLI about something only the person may allow" };
-    return { risk: "low", category: "cli-tell", reason: "Changes a message that still waits" };
-  }
-  if (step.kind === "talk" && normalizeTalkAction(step.action) === "go-on") {
-    return { risk: "high", category: "outward-or-privilege", reason: "Lets a message between CLIs through that waits for the person" };
+    // The new words go where a tell's or an answer's would.
+    if (talkAct === "edit") {
+      if (/^[!/]/.test(step.prompt.trimStart())) return { risk: "high", category: "outward-or-privilege", reason: "Shell escape or slash command in a message" };
+      const message = context?.messages?.find((item) => item.id === step.target);
+      if (message?.kind === "answer" && (isConsent(step.prompt) || needsPerson(step.prompt, message.answers))) return { risk: "high", category: "approval-prompt", reason: "Answers a CLI about something only the person may allow" };
+      return { risk: "low", category: "cli-tell", reason: "Changes a message that still waits" };
+    }
+    if (talkAct === "go-on") {
+      return { risk: "high", category: "outward-or-privilege", reason: "Lets a message between CLIs through that waits for the person" };
+    }
   }
   if (step.kind === "key") {
     const action = keySequenceFor(step.prompt);
@@ -797,6 +820,9 @@ export function classifyStepRisk(step: OrchestratorStep, context: PlanContext | 
     }
     if (action?.op === "browser-open" && !isLoopbackUrl(action.url)) {
       return { risk: "high", category: "outward-or-privilege", reason: "Opens a non-local browser URL" };
+    }
+    if (action?.op === "ramble-clear") {
+      return { risk: "high", category: "delete", reason: "Clears all items from the RambleVibes inbox" };
     }
     return { risk: "low", category: "navigation", reason: "Workbench layout, diff, or local browser control" };
   }
@@ -1009,6 +1035,8 @@ export function shouldAutoRunPlan(steps: readonly OrchestratorStep[], context: P
   if (steps.every(isReadOnlyStep)) return true;
   // What Viby may do while nobody looks is the person's to say, on the card, also under "Never ask".
   if (steps.some((step) => givesWatchLeave(step, context))) return false;
+  // Keeping agent memory proposals is strictly user-only in Agents → Memory, never auto-run by Viby.
+  if (steps.some((step) => step.kind === "agent" && normalizeAgentAction(step.action, Boolean(step.target)) === "keep-proposal")) return false;
   if (opts.mode === "never") return true;
   if (opts.mode === "plan") return false;
   // opts.mode === "go" ("ask only for risky actions")

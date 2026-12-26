@@ -514,10 +514,20 @@ const StepChip = memo(function StepChip({ step, lookups }: { step: OrchestratorS
   }
 
   if (step.kind === "watch") {
+    const detail = watchStepText(step, t) || (step.result ? shownText(coreText(step.result)) : "");
     return (
       <span className="viby-chip settled">
         <Eye size={11} />
-        <span className="truncate">{[t(otherStepKey(step)), watchStepText(step, t)].filter(Boolean).join(" · ")}</span>
+        <span className="truncate">{[t(otherStepKey(step)), detail].filter(Boolean).join(" · ")}</span>
+      </span>
+    );
+  }
+
+  if (step.kind === "talk") {
+    return (
+      <span className="viby-chip settled">
+        <MessagesSquare size={11} />
+        <span className="truncate">{shownText(step.result ? coreText(step.result) : step.asked || t(otherStepKey(step)))}</span>
       </span>
     );
   }

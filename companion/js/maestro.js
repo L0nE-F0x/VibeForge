@@ -111,6 +111,8 @@ export function maestroPage() {
   parts.watchNeeds = el("ul", {});
   parts.watchKey = null;
   parts.watch = el("div", { class: "card orch-watch", hidden: true }, el("div", { class: "row" }, parts.watchText, parts.watchStop), parts.watchNeeds);
+  parts.objective = el("div", { class: "card orch-objective", hidden: true });
+  parts.objectiveKey = null;
   parts.orchLoading = el("p", { class: "small faint" }, t("phone.loading"));
   parts.earlier = el("p", { class: "small faint orch-earlier", hidden: true });
   parts.startBody = el("p", { class: "muted small" });
@@ -192,6 +194,7 @@ export function maestroPage() {
       el("div", { class: "orch-top-actions" }, parts.rambleInboxOpen, parts.threadsOpen, parts.newTalk, parts.setupOpen),
     ),
     parts.watch,
+    parts.objective,
     parts.runningOpen,
     parts.turns,
     el(
@@ -244,6 +247,7 @@ export function updateMaestro() {
     parts.rambleInboxOpen.dataset.count = count > 99 ? "99+" : String(count);
   }
   paintWatch();
+  paintObjective();
   paintRunning();
   paintThreads();
   parts.orchLoading.hidden = Boolean(orch);
@@ -714,11 +718,66 @@ function paintWatch() {
   parts.watch.hidden = !watch;
   if (!watch) return;
   parts.watchText.textContent = tCount("phone.watch.until", watch.clis, { time: clock(watch.until) });
-  parts.watchStop.disabled = state.busy;
+  parts.watchStop.hidden = Boolean(state.desk?.readOnly);
+  parts.watchStop.disabled = state.busy || Boolean(state.desk?.readOnly);
   const key = JSON.stringify(watch.needs);
   if (key === parts.watchKey) return;
   parts.watchKey = key;
   parts.watchNeeds.replaceChildren(...watch.needs.map((need) => el("li", {}, need)));
+}
+
+/** Active multi-step objective progress summary, kept accurate across reconnects. */
+function paintObjective() {
+  const obj = state.orch?.objective;
+  const show = Boolean(obj && obj.items?.length && obj.status !== "cancelled");
+  parts.objective.hidden = !show;
+  if (!show || !obj) {
+    parts.objectiveKey = null;
+    return;
+  }
+  let verified = 0;
+  let started = 0;
+  let pending = 0;
+  let failed = 0;
+  let blocked = 0;
+  for (const item of obj.items) {
+    if (item.state === "verified") verified += 1;
+    else if (item.state === "started") started += 1;
+    else if (item.state === "failed") failed += 1;
+    else if (item.state === "blocked") blocked += 1;
+    else if (item.state === "pending" || item.state === "requested" || item.state === "running") pending += 1;
+  }
+  const key = JSON.stringify([obj.id, obj.status, obj.updatedAt, obj.requestText, verified, started, pending, failed, blocked]);
+  if (key === parts.objectiveKey) return;
+  parts.objectiveKey = key;
+  const statusKey =
+    obj.status === "waiting_approval"
+      ? "orch.objective.waiting"
+      : obj.status === "partial"
+        ? "orch.objective.partial"
+        : obj.status === "blocked"
+          ? "orch.objective.blocked"
+          : obj.status === "completed"
+            ? "orch.objective.completed"
+            : "orch.objective.running";
+  const tone = obj.status === "running" ? "working" : obj.status === "completed" ? "done" : "waiting";
+  const chips = [
+    verified ? el("span", { class: "chip done" }, t("orch.objective.verified", { count: verified })) : null,
+    started ? el("span", { class: "chip working" }, t("orch.objective.started", { count: started })) : null,
+    pending ? el("span", { class: "chip waiting" }, t("orch.objective.pending", { count: pending })) : null,
+    blocked ? el("span", { class: "chip waiting" }, t("orch.objective.blockedCount", { count: blocked })) : null,
+    failed ? el("span", { class: "chip bad" }, t("orch.objective.failed", { count: failed })) : null,
+  ].filter(/** @return {node is HTMLElement} */ (node) => Boolean(node));
+  parts.objective.replaceChildren(
+    el(
+      "div",
+      { class: "orch-objective-head" },
+      el("span", { class: `px ${tone}`, "aria-hidden": "true" }),
+      el("span", { class: "title small" }, t(statusKey)),
+      obj.requestText ? el("span", { class: "small faint grow truncate orch-objective-req" }, obj.requestText) : null,
+    ),
+    ...(chips.length ? [el("div", { class: "orch-objective-counts" }, ...chips)] : []),
+  );
 }
 
 /** Ends the watch that is on show, once more asked. The computer refuses it when that one is over already. */
@@ -738,8 +797,9 @@ async function stopWatch() {
 function paintRunning() {
   const running = state.orch?.running ?? [];
   const own = running.filter((item) => item.orchestrated);
+  const readOnly = Boolean(state.desk?.readOnly);
   parts.runningOpen.hidden = running.length === 0;
-  const key = JSON.stringify([running, state.busy, Math.floor(Date.now() / 60000)]);
+  const key = JSON.stringify([running, state.busy, readOnly, Math.floor(Date.now() / 60000)]);
   if (key === parts.runningKey) return;
   parts.runningKey = key;
   const lit = running.some((item) => item.state === "working") ? "working" : "waiting";
@@ -751,8 +811,32 @@ function paintRunning() {
       el("span", { class: "chev", "aria-hidden": "true" }),
     ].filter(Boolean)),
   );
-  const rows = running.map((item) =>
-    el(
+  const rows = running.map((item) => {
+    const badges = [
+      item.autoReply ? el("span", { class: "chip working orch-badge-auto" }, t("orch.crew.auto")) : null,
+      item.watched ? el("span", { class: "chip waiting orch-badge-watch" }, t("orch.watched")) : null,
+    ].filter(/** @return {node is HTMLElement} */ (node) => Boolean(node));
+    const autoToggle = readOnly
+      ? null
+      : el(
+          "button",
+          {
+            class: `ghost small-btn orch-auto-btn${item.autoReply ? " on" : ""}`,
+            type: "button",
+            "aria-pressed": String(Boolean(item.autoReply)),
+            "aria-label": t(item.autoReply ? "phone.autoReplyDisable" : "phone.autoReplyEnable"),
+            title: t("orch.autoReplyTip"),
+            disabled: state.busy,
+            onclick: () => void toggleAutoReply(item),
+          },
+          t("orch.crew.auto"),
+        );
+    const stopBtn = el(
+      "button",
+      { class: "ghost small-btn", type: "button", hidden: readOnly, disabled: state.busy || readOnly, onclick: () => void stopOne(item) },
+      item.stop === "interrupt" ? t("phone.interrupt") : t("orch.stopOne"),
+    );
+    return el(
       "div",
       { class: `orch-member ${item.state}` },
       el(
@@ -763,21 +847,35 @@ function paintRunning() {
           "span",
           { class: "grow orch-member-copy" },
           el("span", { class: "title" }, item.name, item.orchestrated ? el("span", { class: "orch-mine" }, ` · ${t("orch.mine")}`) : null),
-          el("span", { class: "small muted" }, item.workspace),
+          el("span", { class: "small muted" }, item.handle ? `${item.workspace} · ${item.handle}` : item.workspace),
           item.doing ? el("span", { class: "small muted" }, doingText(item.doing)) : null,
+          badges.length ? el("span", { class: "orch-member-badges" }, ...badges) : null,
         ),
         el("span", { class: `pill ${item.state}` }, stateLabel(item.state)),
       ),
-      el("button", { class: "ghost small-btn", type: "button", disabled: state.busy, onclick: () => void stopOne(item) }, item.stop === "interrupt" ? t("phone.interrupt") : t("orch.stopOne")),
-    ),
-  );
+      readOnly ? null : el("div", { class: "orch-member-actions" }, autoToggle, stopBtn),
+    );
+  });
   parts.runningList.replaceChildren(
     .../** @type {HTMLElement[]} */ ([
-      own.length ? el("div", { class: "orch-team-head" }, el("button", { class: "ghost danger", type: "button", disabled: state.busy, onclick: () => void stopAll(own) }, t("orch.stopAll"))) : null,
+      own.length && !readOnly ? el("div", { class: "orch-team-head" }, el("button", { class: "ghost danger", type: "button", disabled: state.busy, onclick: () => void stopAll(own) }, t("orch.stopAll"))) : null,
       running.length ? null : el("p", { class: "small faint" }, t("orch.teamEmpty")),
       ...rows,
     ].filter(Boolean)),
   );
+}
+
+/**
+ * Toggles independent per-session Viby auto-reply on the computer (works before any status/question card exists).
+ * @param {PhoneRunning} item
+ */
+async function toggleAutoReply(item) {
+  const next = !item.autoReply;
+  await withBusy(async () => {
+    await post("/api/orchestrator/autoReply", { ptyId: item.ptyId, enabled: next });
+    item.autoReply = next;
+    return true;
+  });
 }
 
 /**

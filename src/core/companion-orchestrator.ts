@@ -1,10 +1,13 @@
 import { copySetupChange, type CopySetupChange } from "../shared/copy-setup.js";
+import type { VibyObjective } from "../shared/orchestrator-objective.js";
 import { getsOn } from "../shared/waits.js";
 import { watchLine, type WatchWords } from "../shared/watch-words.js";
 import type { WatchView } from "../shared/watch.js";
 import { isCodingSession, phoneDoing, type PhoneDoing } from "./companion.js";
 import {
   orchestratorVoiceWords,
+  parseOptions,
+  PLANNED_PREFIX,
   plannerChoices,
   stepIssue,
   withModels,
@@ -18,8 +21,11 @@ import {
   type PlanContext,
   type PlanSettingsContext,
   type StepIssue,
+  type WatchStatus,
 } from "./orchestrator.js";
 import type { LiveSession, OrchestratorMode } from "./types.js";
+
+export type { VibyObjective };
 
 // The Orchestrator as the phone page sees it: the desktop's own conversation and plans
 // (src/core/service/orchestrator.ts), with what the window works out for itself already done.
@@ -40,6 +46,8 @@ export interface PhoneStep extends OrchestratorStep {
   copySetup?: CopySetupChange;
   /** A step about a message: that message, or the question it answers. */
   question?: string;
+  /** Concise summary for talk (auto-reply/stop-auto-reply/draft/dismiss) or start launch options. */
+  summary?: string;
 }
 
 /** A note about a CLI. A question can be answered from the phone; drafts and automatic replies stay on the computer. */
@@ -70,6 +78,14 @@ export interface PhoneRunning {
   orchestrated: boolean;
   /** "end" closes a run's own terminal; "interrupt" stops a CLI typed into a shell and leaves the shell (as the phone's Stop does). */
   stop: "end" | "interrupt";
+  /** Unambiguous short handle (populated when desktop runningStatuses provides it). */
+  handle?: string;
+  /** Saved agent id if this session runs a saved agent. */
+  agentId?: string | null;
+  /** Per-session Viby auto-reply status (independent of Watch). */
+  autoReply?: boolean;
+  /** Whether an active Viby Watch currently includes this session. */
+  watched?: boolean;
 }
 
 /** The watch that is on. The phone can stop it; starting and changing one is for the computer. */
@@ -119,6 +135,10 @@ export interface PhoneOrchestrator {
   rambleCount?: number;
   /** Viby on watch, which the server adds in the phone's language. */
   watch?: PhoneWatch;
+  /** Active or recent multi-step orchestration objective ledger. */
+  objective?: VibyObjective;
+  /** Watch planner readiness and eligible alternatives. */
+  watchStatus?: WatchStatus;
 }
 
 export interface PhoneOrchestratorInput {
@@ -148,24 +168,108 @@ function phoneNote({ crew, ...note }: MaestroNote): PhoneNote {
   return { ...note, open: true, ...(crew.passed ? { passed: crew.passed } : {}), ...(crew.away ? { away: true } : {}) };
 }
 
+function stepQuestion(step: OrchestratorStep, messages: OrchestratorView["messages"]): string | undefined {
+  if (step.kind !== "talk") return undefined;
+  const action = (step.action || "").trim().toLowerCase();
+  if (action === "go-on") return step.prompt || undefined;
+  if (action === "auto-reply" || action === "stop-auto-reply" || action === "stop") return undefined;
+  return messages?.find((item) => item.id === step.target)?.text;
+}
+
+function stepSummary(step: OrchestratorStep, checked: PlanContext, messages: OrchestratorView["messages"]): string | undefined {
+  if (step.kind === "start") {
+    const autoReply = Boolean(step.autoReply) || parseOptions(step.options).bool("autoReply") === true;
+    const hasAgyOrch = Boolean(step.agyOrchestrator?.enabled);
+    if (!autoReply && !step.swarm && !step.cliMode && !hasAgyOrch) return undefined;
+    const parts = [
+      step.model || "",
+      step.effort || "",
+      step.cliMode || "",
+      hasAgyOrch ? "orchestrator" : "",
+      step.swarm ? "swarm" : "",
+      autoReply ? "auto-reply" : "",
+    ].filter(Boolean);
+    return parts.length ? parts.join(" · ") : undefined;
+  }
+  const labelFor = (id: string): string => {
+    if (!id) return "";
+    if (id.toLowerCase() === "all") return "all sessions";
+    const run = checked.running.find((item) => item.id === id);
+    if (run) {
+      const base = run.workspace && run.workspace !== run.engine ? `${run.engine} · ${run.workspace}` : run.engine;
+      return id.startsWith(PLANNED_PREFIX) ? `${base} (new)` : base;
+    }
+    const ws = checked.workspaces.find((item) => item.id === id);
+    if (ws) return ws.name;
+    return id;
+  };
+  if (step.kind === "watch" && !step.asked && step.agents?.length) {
+    const resolved = step.agents.map(labelFor).filter(Boolean);
+    return resolved.length ? resolved.join(", ") : undefined;
+  }
+  if (step.kind !== "talk") return undefined;
+  const action = (step.action || "").trim().toLowerCase();
+  if (action === "auto-reply" || action === "stop-auto-reply") {
+    const ids = step.agents?.length ? step.agents : step.target ? [step.target] : step.workspaceId ? [step.workspaceId] : [];
+    const resolved = ids.map(labelFor).filter(Boolean);
+    const text = resolved.length ? resolved.join(", ") : step.asked;
+    return text || undefined;
+  }
+  if (action === "draft" || action === "dismiss") {
+    const msg = messages?.find((item) => item.id === step.target);
+    const from = msg?.from ? labelFor(msg.from) : "";
+    const text = from || step.asked;
+    return text || undefined;
+  }
+  return undefined;
+}
+
 export function buildPhoneOrchestrator(input: PhoneOrchestratorInput): PhoneOrchestrator {
   const coding = input.live.filter(isCodingSession);
   const names = new Map(input.workspaces.map((item) => [item.id, item.name]));
+  const statusByPty = input.view.runningStatuses
+    ? new Map(input.view.runningStatuses.map((entry) => [entry.ptyId, entry]))
+    : null;
   // What the desktop's plan card checks a step against (usePlanContext in src/ui/views/Orchestrator.tsx).
   const context: PlanContext = {
     workspaces: input.workspaces.map((item) => ({ id: item.id, name: item.name, folder: item.path, git: true })),
     engines: input.engines.map((item) => ({ id: item.id, label: item.label, available: item.available, bin: item.bin, args: item.args, ...withModels(item, input.view.codexModels) })),
-    running: coding.map((item) => ({
-      id: item.ptyId,
-      engineId: item.programEngineId ?? undefined,
-      agentId: item.agentId ?? undefined,
-      engine: cliName(item),
-      workspace: (item.workspaceId && names.get(item.workspaceId)) || item.title,
-      folder: item.cwd,
-      working: Boolean(item.working),
-      orchestrated: Boolean(item.orchestrated),
-    })),
+    running: coding.map((item) => {
+      const status = statusByPty?.get(item.ptyId);
+      return {
+        id: item.ptyId,
+        engineId: item.programEngineId ?? undefined,
+        agentId: item.agentId ?? undefined,
+        engine: cliName(item),
+        workspace: (item.workspaceId && names.get(item.workspaceId)) || item.title,
+        folder: item.cwd,
+        working: Boolean(item.working),
+        orchestrated: Boolean(item.orchestrated),
+        ...(status
+          ? {
+              handle: status.handle,
+              linked: status.linked,
+              autoReply: status.autoReply,
+              ...(status.autoReplyPlanner !== undefined ? { autoReplyPlanner: status.autoReplyPlanner } : {}),
+              watched: status.watched,
+              openQuestions: status.openQuestions,
+            }
+          : {}),
+      };
+    }),
     ...(input.view.messages ? { messages: input.view.messages } : {}),
+    ...(input.view.watch
+      ? {
+          watch: {
+            goal: input.view.watch.goal,
+            until: input.view.watch.until,
+            allowed: input.view.watch.allowed,
+            over: input.view.watch.watched.flatMap((cli) => (!cli.closed && cli.ptyId ? [cli.ptyId] : [])),
+            needs: input.view.watch.needs.length,
+          },
+        }
+      : {}),
+    ...(input.view.objective ? { objective: input.view.objective } : {}),
     copies: (input.view.copies ?? []).map((item) => ({ id: item.id, name: item.name, branch: item.branch, workspace: names.get(item.workspaceId) ?? item.workspaceId })),
     reminders: (input.view.reminders ?? []).filter((item) => !item.doneAt).map(({ id, text, due, leads }) => ({ id, text, due, leads })),
     ...(input.agents ? { agents: input.agents } : {}),
@@ -191,7 +295,7 @@ export function buildPhoneOrchestrator(input: PhoneOrchestratorInput): PhoneOrch
   const turns = sent.map((turn): PhoneTurn => {
     if (turn.note) return { ...turn, note: phoneNote(turn.note) } as PhoneTurn;
     if (!turn.steps) return turn as PhoneTurn;
-    // A plan's own new workspaces count as there for its later steps, as on the desktop's card.
+    // A plan's own new workspaces and planned starts count as there for its later steps, as on the desktop's card.
     const checked = withPlannedWorkspaces(context, turn.steps);
     return {
       ...turn,
@@ -199,7 +303,8 @@ export function buildPhoneOrchestrator(input: PhoneOrchestratorInput): PhoneOrch
         const opened = step.ptyId ? coding.find((item) => item.ptyId === step.ptyId) : undefined;
         const reply = step.reply && step.reply.length > PHONE_REPLY ? { reply: `${step.reply.slice(0, PHONE_REPLY).trimEnd()}…` } : {};
         const copySetup = copySetupChange(step);
-        const question = step.kind !== "talk" ? undefined : step.action === "go-on" ? step.prompt : input.view.messages?.find((item) => item.id === step.target)?.text;
+        const question = stepQuestion(step, input.view.messages);
+        const summary = stepSummary(step, checked, input.view.messages);
         return {
           ...step,
           ...reply,
@@ -208,6 +313,7 @@ export function buildPhoneOrchestrator(input: PhoneOrchestratorInput): PhoneOrch
           runId: opened?.runId ?? step.runId ?? null,
           ...(copySetup ? { copySetup } : {}),
           ...(question ? { question } : {}),
+          ...(summary ? { summary } : {}),
         };
       }),
     };
@@ -218,6 +324,7 @@ export function buildPhoneOrchestrator(input: PhoneOrchestratorInput): PhoneOrch
     .sort((a, b) => Number(Boolean(b.orchestrated)) - Number(Boolean(a.orchestrated)) || a.startedAt.localeCompare(b.startedAt))
     .map((item): PhoneRunning => {
       const where = item.workspaceId ? names.get(item.workspaceId) : undefined;
+      const status = statusByPty?.get(item.ptyId);
       return {
         ptyId: item.ptyId,
         runId: item.runId,
@@ -228,6 +335,9 @@ export function buildPhoneOrchestrator(input: PhoneOrchestratorInput): PhoneOrch
         doing: phoneDoing(item),
         orchestrated: Boolean(item.orchestrated),
         stop: item.kind === "run" ? "end" : "interrupt",
+        ...(status?.handle ? { handle: status.handle } : {}),
+        ...(item.agentId ? { agentId: item.agentId } : {}),
+        ...(status ? { autoReply: status.autoReply, watched: status.watched } : {}),
       };
     });
   return {
@@ -251,6 +361,8 @@ export function buildPhoneOrchestrator(input: PhoneOrchestratorInput): PhoneOrch
     ...(input.view.hasMemory ? { hasMemory: true } : {}),
     ...(ringing.length ? { ringing } : {}),
     ...(typeof input.view.rambleCount === "number" && input.view.rambleCount > 0 ? { rambleCount: input.view.rambleCount } : {}),
+    ...(input.view.objective ? { objective: input.view.objective } : {}),
+    ...(input.view.watchStatus ? { watchStatus: input.view.watchStatus } : {}),
   };
 }
 

@@ -225,6 +225,8 @@ async function poll() {
   const timeout = POLL_TIMEOUT_MS;
   const stop = new AbortController();
   pollStop = stop;
+  // After a disconnect, drop cached ETags so reconnect always fetches fresh live progress & reports.
+  if (pollFailures > 0) seen.clear();
   try {
     const payload = await call("/api/desk", { timeout, stop: stop.signal });
     // A change of page has already replaced what this one would show: the next poll asks for that page.

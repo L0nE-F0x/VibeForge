@@ -4,10 +4,11 @@ import { describeError, type LogFile } from "../src/core/log.js";
 import type { MainText } from "../src/core/main-text.js";
 import { orchestratorVoiceWords } from "../src/core/orchestrator.js";
 import { speakable } from "../src/core/replies.js";
+import { buildAcknowledgmentText, buildVerifiedExecutionReport, sanitizeForSpeech } from "../src/core/service/orchestrator-report.js";
 import type { TeamService } from "../src/core/team-service.js";
 import type { TalkOver } from "../src/core/types.js";
 import type { CallPhase, CallState } from "../src/shared/api.js";
-import { CONFIRMED_KEY, type Looking, type VibyWord } from "../src/shared/orchestrator.js";
+import { CONFIRMED_KEY, isAside, type Looking, type VibyWord } from "../src/shared/orchestrator.js";
 import { classifyPlanRisk } from "../src/shared/orchestrator-risk.js";
 import { BYTES_PER_SECOND } from "../src/core/voice.js";
 import { vocabularyPrompt } from "../src/shared/dictation.js";
@@ -142,6 +143,10 @@ export class Call {
   private autoListenSpeechCb: (() => void) | null = null;
   private lastSttMs: number | null = null;
   private lastSttVia: string | null = null;
+  /** Spoken completion reports keyed by turnId + text so async/post-Go runs never double-speak. */
+  private spokenReports = new Set<string>();
+  /** Turn IDs whose completion report has already been queued or spoken. */
+  private reportedTurnIds = new Set<string>();
 
   constructor(
     private readonly opts: {
@@ -180,7 +185,7 @@ export class Call {
     if (!this.ear || this.phase !== "thinking" || this.interrupted || this.muted) return;
     const voice = this.voiceFile();
     if (!voice) return;
-    const line = speakable(rawSay, "full");
+    const line = speakable(sanitizeForSpeech(rawSay), "full");
     if (!line) return;
     this.opts.voice.speaker.prepare?.(line, voice);
   }
@@ -367,6 +372,8 @@ export class Call {
     this.busy = false;
     this.busyAt = 0;
     this.pending = [];
+    this.spokenReports.clear();
+    this.reportedTurnIds.clear();
     this.open = false;
     this.thinkingOpen = false;
     this.muted = false;
@@ -556,6 +563,8 @@ export class Call {
     this.busy = false;
     this.busyAt = 0;
     this.pending = [];
+    this.spokenReports.clear();
+    this.reportedTurnIds.clear();
     this.open = false;
     this.thinkingOpen = false;
     this.muted = false;
@@ -965,8 +974,15 @@ export class Call {
             return;
           }
         }
-        // The plan runs on its card as if Go were pressed; a step that fails says so there.
-        void service.orchestratorRun(plan.id).catch((error: unknown) => this.opts.log.warn(`Call: the plan did not run: ${describeError(error)}`));
+        // The plan runs on its card as if Go were pressed; once it completes asynchronously,
+        // speak its verified completion or partial-failure report without double-speaking.
+        const beforeText = plan.text;
+        const beforeCount = state.turns.length;
+        const runEpoch = this.epoch;
+        const runThread = thread;
+        void Promise.resolve(service.orchestratorRun(plan.id))
+          .then(() => this.onPlanRunFinished(service, plan.id, beforeText, beforeCount, runEpoch, runThread))
+          .catch((error: unknown) => this.opts.log.warn(`Call: the plan did not run: ${describeError(error)}`));
         await this.say(this.opts.words.say("call.going"));
         return;
       }
@@ -1025,20 +1041,107 @@ export class Call {
           return;
         }
       }
-      if (turn)
-        await this.say(
-          spokenAnswer(turn, {
-            going: this.opts.words.say("call.going"),
-            sayGo: this.opts.words.say("call.sayGo"),
-            planReady: this.opts.words.say("call.planReady"),
-            problem: this.opts.words.say("call.problem"),
-            confirmed: (why) => this.opts.words.say(CONFIRMED_KEY[why]),
-          }),
-        );
-      else this.opts.voice.speaker.cancelPrepared?.();
+      if (turn) {
+        let line = spokenAnswer(turn, {
+          going: this.opts.words.say("call.going"),
+          sayGo: this.opts.words.say("call.sayGo"),
+          planReady: this.opts.words.say("call.planReady"),
+          problem: this.opts.words.say("call.problem"),
+          confirmed: (why) => this.opts.words.say(CONFIRMED_KEY[why]),
+        });
+        // Substantial multi-step auto-running plans get a crisp natural acknowledgment while they run;
+        // the verified completion report is delivered once execution finishes.
+        if (turn.plan === "running" && (turn.steps?.length ?? 0) >= 2 && turn.steps?.some((s) => s.state !== "done")) {
+          const ack = buildAcknowledgmentText(turn.steps ?? []);
+          if (ack) line = ack;
+        }
+        const cleanLine = speakable(sanitizeForSpeech(line), "full");
+        if (cleanLine) {
+          this.pending = this.pending.filter((item) => item.toLowerCase() !== cleanLine.toLowerCase());
+          if (turn.plan === "done" || !turn.plan) {
+            this.rememberSpokenReport(cleanLine, turn.id);
+          }
+        }
+        await this.say(line);
+      } else this.opts.voice.speaker.cancelPrepared?.();
   }
 
-  /** Viby has something to say that nobody asked for just now: a CLI ended its turn, an answer was fetched to read out, or a plan asked to end the call. */
+  private rememberSpokenReport(cleanLine: string, turnId?: string): void {
+    if (this.spokenReports.size >= 64) {
+      const oldest = this.spokenReports.values().next().value;
+      if (oldest) this.spokenReports.delete(oldest);
+    }
+    this.spokenReports.add(`${turnId ?? ""}\0${cleanLine.toLowerCase()}`);
+    if (turnId) {
+      if (this.reportedTurnIds.size >= 64) {
+        const oldestId = this.reportedTurnIds.values().next().value;
+        if (oldestId) this.reportedTurnIds.delete(oldestId);
+      }
+      this.reportedTurnIds.add(turnId);
+    }
+  }
+
+  private queueReport(rawText: string, turnId?: string): void {
+    const clean = speakable(sanitizeForSpeech(rawText), "full");
+    if (!clean) return;
+    if (turnId && this.reportedTurnIds.has(turnId)) return;
+    if (this.spokenReports.has(`${turnId ?? ""}\0${clean.toLowerCase()}`)) return;
+    if (this.pending.some((item) => item.toLowerCase() === clean.toLowerCase())) return;
+    // A concrete completion or partial-failure report supersedes any generic "That went wrong." line.
+    const problemLine = this.opts.words.say("call.problem");
+    this.pending = this.pending.filter((line) => line !== problemLine);
+    this.rememberSpokenReport(clean, turnId);
+    this.pending.push(clean);
+    void this.speakUp();
+  }
+
+  private onPlanRunFinished(
+    service: CallService,
+    planId: string,
+    beforeText: string,
+    beforeCount: number,
+    runEpoch: number,
+    runThread: string | undefined,
+  ): void {
+    if (runEpoch !== this.epoch || !this.ear || this.hangingUp) return;
+    if (runThread !== service.orchestratorCallState?.().activeThreadId) return;
+    const turns = this.stateOf(service).turns;
+    const planIndex = turns.findIndex((item) => item.id === planId);
+    const afterPlan = planIndex >= 0 ? turns.slice(planIndex + 1) : turns.slice(beforeCount);
+    const continuation = [...afterPlan].reverse().find((item) => item.from === "vibeforge" && !isAside(item));
+    if (continuation) {
+      if (this.reportedTurnIds.has(continuation.id)) return;
+      const line = spokenAnswer(continuation, {
+        going: this.opts.words.say("call.going"),
+        sayGo: this.opts.words.say("call.sayGo"),
+        planReady: this.opts.words.say("call.planReady"),
+        problem: this.opts.words.say("call.problem"),
+        confirmed: (why) => this.opts.words.say(CONFIRMED_KEY[why]),
+      });
+      if (line) this.queueReport(line, continuation.id);
+      return;
+    }
+    const completed = planIndex >= 0 ? turns[planIndex] : null;
+    if (!completed || completed.plan !== "done" || this.reportedTurnIds.has(completed.id)) return;
+    const steps = completed.steps ?? [];
+    const hasIssues = steps.some((step) => step.state === "failed" || step.state === "skipped");
+    const textChanged = completed.text.trim() !== "" && completed.text.trim() !== beforeText.trim();
+    if (!steps.length && !textChanged) return;
+    if (textChanged && !hasIssues) {
+      this.queueReport(completed.text, completed.id);
+      return;
+    }
+    const built = buildVerifiedExecutionReport({
+      steps,
+      checks: completed.checks,
+      plannerSay: textChanged ? completed.text : "",
+      fixFirst: this.opts.words.say("call.problem"),
+    });
+    const line = built.spoken || built.text || (hasIssues ? this.opts.words.say("call.problem") : "");
+    if (line) this.queueReport(line, completed.id);
+  }
+
+  /** Viby has something to say that nobody asked for just now: a CLI ended its turn, a multi-step plan finished, an answer was fetched to read out, or a plan asked to end the call. */
   private hear(word: VibyWord): void {
     if (!this.ear) return;
     if (word.kind === "hangup") {
@@ -1047,6 +1150,10 @@ export class Call {
       } else {
         this.stop();
       }
+      return;
+    }
+    if (word.kind === "report") {
+      this.queueReport(word.text, word.turnId);
       return;
     }
     const { words } = this.opts;
@@ -1111,7 +1218,7 @@ export class Call {
 
   /** Viby says it: aloud when there is a voice to say it in, and on the call's bar either way. */
   private async say(text: string): Promise<void> {
-    const line = speakable(text, "full");
+    const line = speakable(sanitizeForSpeech(text), "full");
     this.said = line;
     const voice = this.voiceFile();
     if (!line || !voice) {

@@ -48,14 +48,40 @@ function reminderWhen(schedule) {
 }
 
 /**
+ * Human-readable names for a list of live ptyIds or planned `new:<stepId>` starts.
+ * @param {readonly string[]} ids
+ * @param {PhoneTurn} turn
+ */
+function plannedOrRunningNames(ids, turn) {
+  const orch = /** @type {PhoneOrchestrator} */ (state.orch);
+  return ids
+    .map((id) => {
+      if (id.startsWith(PLANNED_PREFIX)) {
+        const start = (turn.steps || []).find((item) => PLANNED_PREFIX + item.id === id);
+        if (start) {
+          const who = engineLabel(start.engineId) || start.asked || start.name || "";
+          const ws = start.workspaceId ? workspaceName(turn, start) : "";
+          return t("orch.planned", { name: [who, ws].filter(Boolean).join(" · ") });
+        }
+      }
+      return orch.running.find((item) => item.ptyId === id)?.label || "";
+    })
+    .filter(Boolean)
+    .join(", ");
+}
+
+/**
  * Which CLIs a watch step is about, until when, and what it lets Viby do: read before Go, as on the desktop (watchStepText).
  * @param {PhoneStep} step
+ * @param {PhoneTurn} turn
  */
-function watchText(step) {
+function watchText(step, turn) {
   if (step.action === "stop") return "";
-  const allowed = step.options ? step.options.replace(/^allow=/, "").split(",").filter((extra) => extra && extra !== "none") : null;
+  const allowMatch = /\ballow(?:ed)?["']?\s*[=:]\s*([^=:;}\]]*)/i.exec(step.options || "");
+  const allowed = allowMatch ? (allowMatch[1].toLowerCase().match(/[a-z]+/g) || []).filter((extra) => extra && extra !== "none") : null;
   const may = allowed && `${t("watch.ui.may")}: ${allowed.map((extra) => t(`watch.ui.may.${extra}`)).join(", ") || t("watch.ui.nothing")}`;
-  return [step.asked, step.schedule ? t("watch.ui.until", { time: reminderWhen(step.schedule) }) : "", may].filter(Boolean).join(" · ");
+  const targets = step.asked || step.summary || plannedOrRunningNames(step.agents || [], turn);
+  return [targets, step.schedule ? t("watch.ui.until", { time: reminderWhen(step.schedule) }) : "", may].filter(Boolean).join(" · ");
 }
 
 /**
@@ -113,6 +139,8 @@ function otherStepKey(step) {
   if (step.kind === "web") return act === "fetch" ? "orch.webFetch" : "orch.webSearch";
   if (step.kind === "inspect") return "orch.inspect";
   if (step.kind === "shell") return "orch.shell";
+  if (step.kind === "command") return "orch.command";
+  if (step.kind === "adopt") return "orch.adopt";
   if (step.kind === "verify") return "orch.verify";
   if (step.kind === "computer") return "orch.computer";
   if (step.kind === "memory") return act === "clear" ? "orch.memoryClear" : act === "set" ? "orch.memorySet" : "orch.memoryAppend";
@@ -125,11 +153,16 @@ function otherStepKey(step) {
     if (act === "remove") return "orch.workspaceRemove";
     if (act === "move") return "orch.workspaceMove";
     if (act === "copy-setup") return "orch.workspaceCopySetup";
+    if (act === "mute") return "orch.workspaceMute";
+    if (act === "unmute") return "orch.workspaceUnmute";
+    if (act === "open-branch") return "orch.workspaceBranch";
+    if (act.startsWith("category-")) return "orch.workspaceCategory";
     return "orch.makeWorkspace";
   }
   if (step.kind === "agent") {
     if (act === "create") return "orch.agentNew";
     if (act === "delete") return "orch.agentDelete";
+    if (act === "drop-proposal") return "orch.agentDropProposal";
     if (act.startsWith("memory-")) return "orch.agentMemory";
     return "orch.agentEdit";
   }
@@ -144,8 +177,18 @@ function otherStepKey(step) {
     if (act === "delete") return "orch.chatDelete";
     return "orch.chat";
   }
-  if (step.kind === "run") return act === "tidy" ? "orch.runTidy" : "orch.run";
-  if (step.kind === "talk") return act === "answer" ? "orch.answer" : act === "edit" ? "orch.messageEdit" : act === "withdraw" ? "orch.messageBack" : act === "go-on" ? "orch.messageGo" : "orch.talk";
+  if (step.kind === "run") return act === "tidy" ? "orch.runTidy" : act === "restore" ? "orch.runRestore" : "orch.run";
+  if (step.kind === "talk") {
+    if (act === "auto-reply") return "orch.crew.auto";
+    if (act === "stop-auto-reply") return "orch.crew.pause";
+    if (act === "draft") return "orch.crew.draft";
+    if (act === "dismiss") return "orch.crew.dismiss";
+    if (act === "answer") return "orch.answer";
+    if (act === "edit") return "orch.messageEdit";
+    if (act === "withdraw") return "orch.messageBack";
+    if (act === "go-on") return "orch.messageGo";
+    return "orch.talk";
+  }
   if (step.kind === "watch") return act === "stop" ? "orch.watchStop" : act === "change" ? "watch.ui.changeTitle" : "watch.ui.keep";
   if (step.kind === "task") {
     if (act === "edit") return "orch.taskEdit";
@@ -154,10 +197,13 @@ function otherStepKey(step) {
     if (act === "stop") return "orch.taskStop";
     if (act === "continue") return "orch.taskContinue";
     if (act === "handoff") return "orch.taskHandoff";
+    if (act === "say") return "orch.tell";
     if (act === "apply") return "orch.applyStep";
     if (act === "discard") return "orch.discard";
     return act === "create" || act === "create-run" || (!act && Boolean(step.name)) ? "orch.taskNew" : "orch.taskRun";
   }
+  if (act === "apply") return "orch.applyStep";
+  if (act === "discard") return "orch.discard";
   if (act === "create") return "orch.routineNew";
   if (act === "edit") return "orch.routineEdit";
   if (act === "delete") return "orch.routineDelete";
@@ -263,8 +309,16 @@ function stepNode(turn, step, editable) {
         ),
       );
     }
-    // Model, effort and swarm are set on the computer's card; here they show.
-    const options = [step.model, step.effort ? t("orch.effortIs", { effort: step.effort }) : "", step.swarm ? t("orch.swarm") : ""].filter(Boolean);
+    // Model, effort, mode, orchestrator, swarm, and auto-reply launch options show cleanly on the phone card.
+    const autoReplyOn = Boolean(step.autoReply) || /\bautoReply\s*[=:]\s*(?:on|true|1|yes)\b/i.test(step.options || "");
+    const options = [
+      step.model,
+      step.effort ? t("orch.effortIs", { effort: step.effort }) : "",
+      step.cliMode || "",
+      step.agyOrchestrator?.enabled ? "Orchestrator" : "",
+      step.swarm ? t("orch.swarm") : "",
+      autoReplyOn ? t("orch.crew.auto") : "",
+    ].filter(Boolean);
     if (options.length) main.append(el("span", { class: "small faint" }, options.join(" · ")));
     if (editable && step.branch && step.dirty) main.append(el("span", { class: "orch-warn" }, tCount("orch.dirty", step.dirty, { workspace: workspaceName(turn, step) })));
   } else if (step.kind === "apply" || step.kind === "discard") {
@@ -278,6 +332,8 @@ function stepNode(turn, step, editable) {
     step.kind === "web" ||
     step.kind === "inspect" ||
     step.kind === "shell" ||
+    step.kind === "command" ||
+    step.kind === "adopt" ||
     step.kind === "key" ||
     step.kind === "workbench" ||
     step.kind === "settings" ||
@@ -302,8 +358,10 @@ function stepNode(turn, step, editable) {
           : step.kind === "reminder"
             ? [step.asked || (editable ? "" : step.prompt), reminderWhen(step.schedule)].filter(Boolean).join(" · ")
             : step.kind === "watch"
-              ? watchText(step)
-              : step.asked || step.name || step.prompt;
+              ? watchText(step, turn)
+              : step.kind === "talk"
+                ? step.summary || step.asked || (step.agents?.length ? plannedOrRunningNames(step.agents, turn) : "") || step.prompt
+                : step.asked || step.name || step.prompt;
     main.append(el("div", { class: "orch-step-line" }, el("strong", {}, t(otherStepKey(step))), el("span", { class: "orch-target" }, what)));
     if (step.copySetup) main.append(copySetupLines(step.copySetup, !editable));
     if (step.details?.length) main.append(settingsDetailLines(step.details));
@@ -311,8 +369,9 @@ function stepNode(turn, step, editable) {
     if (step.question) main.append(el("span", { class: "orch-asked" }, step.question));
   } else {
     const target = orch.running.find((item) => item.ptyId === step.target);
+    const plannedTarget = !target && step.target?.startsWith(PLANNED_PREFIX) ? plannedOrRunningNames([step.target], turn) : "";
     const kindKey = /** @type {Record<string, string>} */ (KIND_KEYS)[step.kind] || "orch.close";
-    main.append(el("div", { class: "orch-step-line" }, el("strong", {}, t(kindKey)), el("span", { class: "orch-target" }, target?.label || step.asked || t("orch.gone")), step.kind === "tell" && /\bwhen\s*=\s*free\b/i.test(step.options || "") ? el("span", { class: "small faint" }, t("orch.whenFree")) : null));
+    main.append(el("div", { class: "orch-step-line" }, el("strong", {}, t(kindKey)), el("span", { class: "orch-target" }, target?.label || plannedTarget || step.asked || t("orch.gone")), step.kind === "tell" && /\bwhen\s*=\s*free\b/i.test(step.options || "") ? el("span", { class: "small faint" }, t("orch.whenFree")) : null));
   }
   // Show prompt editor for steps carrying an instruction, brief, body, or message.
   const hasPrompt =
@@ -326,7 +385,7 @@ function stepNode(turn, step, editable) {
     step.kind === "verify" ||
     (step.kind === "memory" && step.action !== "clear") ||
     (step.kind === "reminder" && (step.action === "create" || step.action === "edit")) ||
-    (step.kind === "task" && Boolean(step.name || step.action === "create" || step.action === "create-run" || step.action === "edit" || step.action === "continue")) ||
+    (step.kind === "task" && Boolean(step.name || step.action === "create" || step.action === "create-run" || step.action === "edit" || step.action === "continue" || step.action === "say")) ||
     (step.kind === "routine" && (step.action === "create" || step.action === "edit")) ||
     (step.kind === "agent" && (step.action === "create" || step.action === "edit" || step.action === "memory-set" || step.action === "memory-append")) ||
     (step.kind === "skill" && (step.action === "create" || step.action === "edit")) ||

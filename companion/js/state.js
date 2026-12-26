@@ -3,7 +3,7 @@
 // of the page on show. The shapes come from the desktop's own types, for checking only: nothing
 // from src/ reaches the phone.
 
-/** @typedef {import("../../src/core/companion.js").DeskPayload & { screen?: boolean }} DeskPayload */
+/** @typedef {import("../../src/core/companion.js").DeskPayload & { screen?: boolean, readOnly?: boolean }} DeskPayload */
 /** @typedef {import("../../src/core/companion.js").DeskWorkspace} DeskWorkspace */
 /** @typedef {import("../../src/core/companion.js").DeskSession} DeskSession */
 /** @typedef {import("../../src/core/companion-http.js").SessionPayload} SessionPayload */
@@ -12,6 +12,7 @@
 /** @typedef {import("../../src/core/companion-orchestrator.js").PhoneNote} PhoneNote */
 /** @typedef {import("../../src/core/companion-orchestrator.js").PhoneStep} PhoneStep */
 /** @typedef {import("../../src/core/companion-orchestrator.js").PhoneRunning} PhoneRunning */
+/** @typedef {import("../../src/shared/orchestrator-objective.js").VibyObjective} VibyObjective */
 /** @typedef {import("../../src/core/orchestrator.js").OrchestratorThreadSummary} ThreadSummary */
 /** @typedef {import("../../src/core/orchestrator.js").OrchestratorCheck} OrchCheck */
 /** @typedef {import("../../src/core/plans.js").PlanSummary} PlanSummary */
@@ -214,6 +215,8 @@ export const state = {
  * @property {HTMLButtonElement} watchStop
  * @property {HTMLUListElement} watchNeeds
  * @property {string | null} watchKey
+ * @property {HTMLDivElement} objective Active objective progress summary strip.
+ * @property {string | null} objectiveKey
  * @property {HTMLButtonElement} runningOpen
  * @property {HTMLDivElement} runningList
  * @property {string | null} runningKey

@@ -5,7 +5,9 @@ import { PHONE_SAY_MAX, playMs, wavOf, type PhoneCallState } from "../src/core/c
 import { describeError, type LogFile } from "../src/core/log.js";
 import type { MainText } from "../src/core/main-text.js";
 import { splitForSpeech } from "../src/core/replies.js";
+import { sanitizeForSpeech } from "../src/core/service/orchestrator-report.js";
 import { voiceRate, type Player } from "../src/core/voice.js";
+import { countObjectiveItems, type VibyObjective } from "../src/shared/orchestrator-objective.js";
 import { Call, type CallVoice } from "./call.js";
 import type { EarEvents, Voice } from "./voice.js";
 
@@ -127,7 +129,8 @@ export class PhoneLine {
   view(): PhoneCallState {
     this.seenAt = Date.now();
     const state = this.call.get();
-    const activity = this.opts.service()?.orchestratorView().activity?.label;
+    const orch = this.opts.service()?.orchestratorView();
+    const activity = orch?.activity?.label || objectiveActivityLabel(orch?.objective);
     return {
       on: state.on,
       phase: state.phase,
@@ -268,7 +271,8 @@ export class PhoneLine {
     const gen = this.speakGen;
     const piper = this.opts.voice.speaker.piper();
     if (!piper || !this.events) return;
-    const chunks = splitForSpeech(text.slice(0, PHONE_SAY_MAX));
+    const clean = boundPhoneSpeech(sanitizeForSpeech(text), PHONE_SAY_MAX);
+    const chunks = splitForSpeech(clean);
     if (!chunks.length) return;
 
     let nextSynth: Promise<Spoken | null> = this.synthesizeWithStandby(piper, file, chunks[0]).catch((error) => {
@@ -348,4 +352,28 @@ export function synthesize(piper: string, voice: string, text: string): Promise<
     child.stdin.on("error", () => undefined);
     child.stdin.end(`${text.replace(/\s*\n\s*/g, " ").trim()}\n`);
   });
+}
+
+function objectiveActivityLabel(objective: VibyObjective | null | undefined): string | undefined {
+  if (!objective || (objective.status !== "running" && objective.status !== "waiting_approval")) return undefined;
+  const active = objective.items.find((item) => item.state === "running");
+  if (active?.label) return sanitizeForSpeech(active.label) || undefined;
+  const counts = countObjectiveItems(objective);
+  if (counts.total === 0) return undefined;
+  const parts: string[] = [];
+  if (counts.verified > 0) parts.push(`${counts.verified} verified`);
+  if (counts.started > 0) parts.push(`${counts.started} running`);
+  const left = counts.pending + counts.running;
+  if (left > 0) parts.push(`${left} left`);
+  return parts.length ? parts.join(" · ") : undefined;
+}
+
+function boundPhoneSpeech(text: string, max: number): string {
+  const trimmed = text.trim();
+  if (trimmed.length <= max) return trimmed;
+  const cut = trimmed.slice(0, max);
+  const sentence = Math.max(cut.lastIndexOf(". "), cut.lastIndexOf("! "), cut.lastIndexOf("? "));
+  if (sentence > max * 0.5) return cut.slice(0, sentence + 1).trim();
+  const space = cut.lastIndexOf(" ");
+  return space > max * 0.5 ? cut.slice(0, space).trim() : cut.trim();
 }

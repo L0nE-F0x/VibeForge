@@ -100,7 +100,7 @@ describe("Viby intent, confirmation, reflex, rules and live deltas", () => {
     const ctx = makeContext();
     const full = orchestratorRules(ctx);
     const slim = orchestratorRules(ctx, { slimSettings: true });
-    expect(VIBY_RULES_VERSION).toMatch(/^4\.7\./);
+    expect(VIBY_RULES_VERSION).toMatch(/^4\.10\./);
     expect(full).toContain("Choosing the right step:");
     expect(full).toContain("terminalLocalLinkTarget");
     expect(slim).toContain("Choosing the right step:");

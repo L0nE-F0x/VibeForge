@@ -394,6 +394,11 @@ export type WorkbenchAction =
   | { op: "browser-cmd"; command: "reload" | "back" | "forward" | "stop" | "new-tab" | "close-tab" | "zoom-in" | "zoom-out" | "zoom-reset" | "reopen-tab" | "play-pause" | "picture-in-picture" | "toggle-mute"; target?: "browser" | "dock" }
   | { op: "side"; tab: "files" | "browser" | "close" }
   | { op: "pane"; action: "split-right" | "split-down" | "zoom" | "close" | "focus-next" | "focus-prev" }
+  | { op: "pane-layout"; layout: "tile-panes" | "one-row" | "single-pane" }
+  | { op: "continue-cutoff"; target?: string }
+  | { op: "ramble-send"; target?: string }
+  | { op: "ramble-delete"; target?: string }
+  | { op: "ramble-clear" }
   | { op: "diff"; target: string }
   | { op: "open-folder" }
   | { op: "check-updates" }
@@ -430,6 +435,7 @@ export function normalizePreviewUrl(raw: string): string | null {
 export function parseWorkbenchAction(input: { action?: string; prompt?: string; target?: string; folder?: string; branch?: string; options?: string }): WorkbenchAction | null {
   const action = (input.prompt || input.action || "").trim();
   const lower = action.toLowerCase().replace(/[.!]+$/g, "").trim();
+  const explicitAct = (input.action ?? "").trim().toLowerCase().replace(/[.!]+$/g, "").trim();
   const target = (input.target ?? "").trim();
   const folder = (input.folder ?? "").trim();
   const branch = (input.branch ?? "").trim();
@@ -437,6 +443,53 @@ export function parseWorkbenchAction(input: { action?: string; prompt?: string; 
   const wantsDock = /\btarget\s*=\s*(?:dock|preview)\b/.test(rawOptions);
   const wantsNewTab = /\bnewtab\s*=\s*(?:true|1|yes|on)\b/.test(rawOptions);
   const browserTarget: "browser" | "dock" = wantsDock ? "dock" : "browser";
+  const argFor = (matchedExplicit: boolean) => (target || (matchedExplicit ? (input.prompt ?? "").trim() : "")).trim();
+
+  if (/^(?:tile[- ]?panes?|tile[- ]?terminals?|grid[- ]?(?:panes?|layout)|arrange[- ]?(?:panes?|terminals?))$/.test(lower) || /^(?:tile[- ]?panes?|tile[- ]?terminals?)$/.test(explicitAct)) {
+    return { op: "pane-layout", layout: "tile-panes" };
+  }
+  if (/^(?:one[- ]?row|single[- ]?row|row[- ]?(?:panes?|layout)|column[- ]?panes?|side[- ]?by[- ]?side)$/.test(lower) || /^(?:one[- ]?row|column[- ]?panes?)$/.test(explicitAct)) {
+    return { op: "pane-layout", layout: "one-row" };
+  }
+  if (/^(?:single[- ]?pane|one[- ]?pane|solo[- ]?pane)$/.test(lower) || /^(?:single[- ]?pane)$/.test(explicitAct)) {
+    return { op: "pane-layout", layout: "single-pane" };
+  }
+  if (/^(?:continue[- ]?cut[- ]?off(?:[- ]?(?:runs?|sessions?))?|resume[- ]?cut[- ]?off(?:[- ]?(?:runs?|sessions?))?|reopen[- ]?cut[- ]?off(?:[- ]?(?:runs?|sessions?))?)$/.test(lower)) {
+    return target ? { op: "continue-cutoff", target } : { op: "continue-cutoff" };
+  }
+  if (/^(?:continue[- ]?cut[- ]?off|resume[- ]?cut[- ]?off)$/.test(explicitAct)) {
+    const t = argFor(true);
+    return t ? { op: "continue-cutoff", target: t } : { op: "continue-cutoff" };
+  }
+  if (/^(?:continue[- ]?cut[- ]?off|resume[- ]?cut[- ]?off)\s+(.+)$/i.test(lower)) {
+    const rest = action.replace(/^(?:continue|resume)[- ]?cut[- ]?off\s+/i, "").trim();
+    return rest ? { op: "continue-cutoff", target: rest } : { op: "continue-cutoff" };
+  }
+  if (/^(?:ramble[- ]?clear|clear[- ]?rambles?|clear[- ]?ramble[- ]?inbox)$/.test(lower) || /^(?:ramble[- ]?clear|clear[- ]?rambles?)$/.test(explicitAct)) {
+    return { op: "ramble-clear" };
+  }
+  if (/^(?:ramble[- ]?send|send[- ]?ramble)$/.test(lower)) {
+    return target ? { op: "ramble-send", target } : { op: "ramble-send" };
+  }
+  if (/^(?:ramble[- ]?send|send[- ]?ramble)$/.test(explicitAct)) {
+    const t = argFor(true);
+    return t ? { op: "ramble-send", target: t } : { op: "ramble-send" };
+  }
+  if (/^(?:ramble[- ]?send|send[- ]?ramble)\s+(.+)$/i.test(lower)) {
+    const rest = action.replace(/^(?:ramble[- ]?send|send[- ]?ramble)\s+/i, "").trim();
+    return rest ? { op: "ramble-send", target: rest } : { op: "ramble-send" };
+  }
+  if (/^(?:ramble[- ]?delete|ramble[- ]?remove|delete[- ]?ramble|remove[- ]?ramble)$/.test(lower)) {
+    return target ? { op: "ramble-delete", target } : { op: "ramble-delete" };
+  }
+  if (/^(?:ramble[- ]?delete|ramble[- ]?remove|delete[- ]?ramble|remove[- ]?ramble)$/.test(explicitAct)) {
+    const t = argFor(true);
+    return t ? { op: "ramble-delete", target: t } : { op: "ramble-delete" };
+  }
+  if (/^(?:ramble[- ]?delete|ramble[- ]?remove|delete[- ]?ramble|remove[- ]?ramble)\s+(.+)$/i.test(lower)) {
+    const rest = action.replace(/^(?:ramble[- ]?(?:delete|remove)|(?:delete|remove)[- ]?ramble)\s+/i, "").trim();
+    return rest ? { op: "ramble-delete", target: rest } : { op: "ramble-delete" };
+  }
 
   if (/^(?:undo|undo[- ]?delete|undo[- ]?last|restore[- ]?deleted)$/.test(lower)) {
     return target ? { op: "undo", token: target } : { op: "undo" };

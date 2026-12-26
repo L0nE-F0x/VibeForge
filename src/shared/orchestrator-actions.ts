@@ -364,17 +364,60 @@ export function formatScheduleBrief(schedule: Schedule): string {
 
 // ------------------------------------------------------------------ domain types & normalizers
 
-export type AgentAction = "create" | "edit" | "delete" | "add-folder" | "remove-folder" | "add-skill" | "remove-skill" | "memory-set" | "memory-append" | "memory-clear";
-export type RoutineStepAction = "create" | "edit" | "delete" | "run" | "run-now" | "enable" | "disable" | "cancel-wait";
-export type TaskStepAction = "create" | "create-run" | "edit" | "delete" | "run" | "run-now" | "continue" | "stop" | "status" | "cancel-wait" | "apply" | "discard" | "handoff";
+export type AgentAction =
+  | "create"
+  | "edit"
+  | "delete"
+  | "add-folder"
+  | "remove-folder"
+  | "add-skill"
+  | "remove-skill"
+  | "memory-set"
+  | "memory-append"
+  | "memory-clear"
+  | "drop-proposal"
+  | "keep-proposal";
+export type RoutineStepAction = "create" | "edit" | "delete" | "run" | "run-now" | "enable" | "disable" | "cancel-wait" | "apply" | "discard";
+export type TaskStepAction = "create" | "create-run" | "edit" | "delete" | "run" | "run-now" | "continue" | "stop" | "status" | "cancel-wait" | "apply" | "discard" | "handoff" | "say";
 export type SkillAction = "create" | "edit" | "delete" | "attach" | "detach" | "set-agents";
-export type WorkspaceAction = "create" | "rename" | "remove" | "move" | "copy-setup";
+export type WorkspaceAction =
+  | "create"
+  | "rename"
+  | "remove"
+  | "move"
+  | "copy-setup"
+  | "mute"
+  | "unmute"
+  | "select"
+  | "open-branch"
+  | "category-create"
+  | "category-rename"
+  | "category-move"
+  | "category-delete"
+  | "category-assign"
+  | "category-unassign";
 export type ChatAction = "create" | "send" | "continue" | "stop" | "rename" | "set-engine" | "delete";
-export type RunAction = "continue" | "stop" | "mark-reviewed" | "mark-unreviewed" | "mark-all-reviewed" | "handoff" | "copy-markdown" | "tidy";
-export type TalkAction = "review" | "send-draft" | "stop" | "start-tasks" | "answer" | "edit" | "go-on" | "withdraw" | "person";
+export type RunAction = "continue" | "stop" | "mark-reviewed" | "mark-unreviewed" | "mark-all-reviewed" | "handoff" | "copy-markdown" | "tidy" | "restore";
+export type TalkAction =
+  | "review"
+  | "send-draft"
+  | "stop"
+  | "start-tasks"
+  | "answer"
+  | "edit"
+  | "go-on"
+  | "withdraw"
+  | "person"
+  | "auto-reply"
+  | "stop-auto-reply"
+  | "draft"
+  | "dismiss";
 
 /** The talk actions that name a message rather than a CLI. */
-export const MESSAGE_ACTIONS: readonly TalkAction[] = ["answer", "edit", "go-on", "withdraw"];
+export const MESSAGE_ACTIONS: readonly TalkAction[] = ["answer", "edit", "go-on", "withdraw", "draft", "dismiss"];
+
+/** Talk actions that accept single, multi-session (`agents`), workspace-scoped, or `"all"` targeting. */
+export const SESSION_BULK_TALK_ACTIONS: readonly TalkAction[] = ["auto-reply", "stop-auto-reply", "stop"];
 export type WatchStepAction = "start" | "change" | "stop";
 export type MemoryStepAction = "append" | "set" | "clear";
 export type ReminderStepAction = "create" | "edit" | "snooze" | "done" | "delete";
@@ -424,6 +467,8 @@ export function normalizeAgentAction(rawAction: string | undefined, hasTarget: b
   if (/^(?:memoryset|setmemory|writememory|replacememory)$/.test(key)) return "memory-set";
   if (/^(?:memoryappend|appendmemory|addmemory|remember|memory|note)$/.test(key)) return "memory-append";
   if (/^(?:memoryclear|clearmemory|wipememory|forgetmemory|resetmemory)$/.test(key)) return "memory-clear";
+  if (/^(?:dropproposal|dropproposals|dismissproposal|dismissproposals|rejectproposal|rejectproposals|deleteproposal|deleteproposals)$/.test(key)) return "drop-proposal";
+  if (/^(?:keepproposal|keepproposals|acceptproposal|acceptproposals|approveproposal|approveproposals)$/.test(key)) return "keep-proposal";
   return null;
 }
 
@@ -438,6 +483,8 @@ export function normalizeRoutineStepAction(rawAction: string | undefined, rawPro
     if (/^(?:enable|on|turnon|resume|unpause)$/.test(key)) return "enable";
     if (/^(?:disable|off|turnoff|pause)$/.test(key)) return "disable";
     if (/^(?:cancelwait|stopwaiting|unqueue|dequeue)$/.test(key)) return "cancel-wait";
+    if (/^(?:apply|applycopy|merge)$/.test(key)) return "apply";
+    if (/^(?:discard|discardcopy|dropcopy)$/.test(key)) return "discard";
     return null;
   }
   // Legacy mode (no explicit `action`): infer create when no existing target and create fields exist,
@@ -469,6 +516,7 @@ export function normalizeTaskStepAction(rawAction: string | undefined, hasExisti
   if (/^(?:apply|applycopy|merge)$/.test(key)) return "apply";
   if (/^(?:discard|discardcopy|dropcopy)$/.test(key)) return "discard";
   if (/^(?:handoff|handover|delegate)$/.test(key)) return "handoff";
+  if (/^(?:say|tell|send|message|reply|input)$/.test(key)) return "say";
   return null;
 }
 
@@ -491,6 +539,16 @@ export function normalizeWorkspaceAction(rawAction: string | undefined): Workspa
   if (/^(?:remove|delete|drop|close)$/.test(key)) return "remove";
   if (/^(?:move|reorder|position)$/.test(key)) return "move";
   if (/^(?:copysetup|setup|whenacopyismade|worktreesetup|setcopysetup|configurecopy)$/.test(key)) return "copy-setup";
+  if (/^(?:mute|mutenotifications|silence)$/.test(key)) return "mute";
+  if (/^(?:unmute|unmutenotifications|unsilence)$/.test(key)) return "unmute";
+  if (/^(?:select|focus|activate|switch|current)$/.test(key)) return "select";
+  if (/^(?:openbranch|checkoutbranch|branchworktree|branch)$/.test(key)) return "open-branch";
+  if (/^(?:categorycreate|createcategory|addcategory|newcategory)$/.test(key)) return "category-create";
+  if (/^(?:categoryrename|renamecategory)$/.test(key)) return "category-rename";
+  if (/^(?:categorymove|movecategory|reordercategory)$/.test(key)) return "category-move";
+  if (/^(?:categorydelete|deletecategory|removecategory)$/.test(key)) return "category-delete";
+  if (/^(?:categoryassign|assigncategory|addtocategory|setcategory)$/.test(key)) return "category-assign";
+  if (/^(?:categoryunassign|unassigncategory|removefromcategory|unsetcategory|clearcategory)$/.test(key)) return "category-unassign";
   return null;
 }
 
@@ -518,14 +576,27 @@ export function normalizeRunAction(rawAction: string | undefined): RunAction | n
   if (/^(?:handoff|handover|delegate)$/.test(key)) return "handoff";
   if (/^(?:copymarkdown|markdown|copyasmarkdown)$/.test(key)) return "copy-markdown";
   if (/^(?:tidy|cleanup|clean|prune|compress|maintain|tidystorage)$/.test(key)) return "tidy";
+  if (/^(?:restore|restorerun|restorefiles|putfilesback|revert|rollback)$/.test(key)) return "restore";
   return null;
 }
 
-export function normalizeTalkAction(rawAction: string | undefined): TalkAction | null {
+export function normalizeTalkAction(rawAction: string | undefined, rawPrompt?: string, rawOptions?: string): TalkAction | null {
   const key = squash(rawAction ?? "");
   if (!key) return null;
+  if (/^(?:autoreply|auto|enableautoreply|startautoreply|automaticreply|autoadvice)$/.test(key)) {
+    const promptBool = parseBoolWord(rawPrompt);
+    const opts = rawOptions ? parseOptions(rawOptions) : null;
+    const optBool = opts?.bool("autoReply") ?? opts?.bool("enabled") ?? opts?.bool("auto");
+    if (promptBool === false || optBool === false) return "stop-auto-reply";
+    return "auto-reply";
+  }
+  if (/^(?:stopautoreply|disableautoreply|pauseautoreply|noautoreply|autoreplyoff|turnoffautoreply)$/.test(key)) {
+    return "stop-auto-reply";
+  }
   if (/^(?:review|startreview|reviewwith)$/.test(key)) return "review";
-  if (/^(?:senddraft|draft|sendto|forward)$/.test(key)) return "send-draft";
+  if (/^(?:senddraft|sendto|forward)$/.test(key)) return "send-draft";
+  if (/^(?:draft|draftreply|draftanswer)$/.test(key)) return "draft";
+  if (/^(?:dismiss|dismissquestion|closequestion)$/.test(key)) return "dismiss";
   if (/^(?:stop|stoptalk|pause|mute)$/.test(key)) return "stop";
   if (/^(?:starttasks|startheld|startheldtasks|approvehanded)$/.test(key)) return "start-tasks";
   if (/^(?:answer|answerquestion|reply|respond)$/.test(key)) return "answer";
@@ -598,11 +669,11 @@ export function isDestructiveStepAction(kind: string, action: string | undefined
   const act = (action ?? "").trim();
   if (kind === "agent") {
     const normalized = act ? normalizeAgentAction(act, true) : null;
-    return normalized === "delete" || normalized === "memory-clear" || normalized === "memory-set";
+    return normalized === "delete" || normalized === "memory-clear" || normalized === "memory-set" || normalized === "keep-proposal";
   }
   if (kind === "routine") {
     const normalized = act ? normalizeRoutineStepAction(act, undefined, true, false) : null;
-    return normalized === "delete" || normalized === "run-now";
+    return normalized === "delete" || normalized === "run-now" || normalized === "apply" || normalized === "discard";
   }
   if (kind === "task") {
     const normalized = act ? normalizeTaskStepAction(act, true, false) : null;
@@ -612,7 +683,8 @@ export function isDestructiveStepAction(kind: string, action: string | undefined
     return Boolean(act) && normalizeSkillAction(act, true) === "delete";
   }
   if (kind === "workspace") {
-    return Boolean(act) && normalizeWorkspaceAction(act) === "remove";
+    const normalized = act ? normalizeWorkspaceAction(act) : null;
+    return normalized === "remove" || normalized === "category-delete";
   }
   if (kind === "chat") {
     const normalized = act ? normalizeChatAction(act, true, false) : null;
@@ -620,7 +692,7 @@ export function isDestructiveStepAction(kind: string, action: string | undefined
   }
   if (kind === "run") {
     const normalized = normalizeRunAction(act);
-    return normalized === "stop" || normalized === "tidy";
+    return normalized === "stop" || normalized === "tidy" || normalized === "restore";
   }
   if (kind === "talk") return normalizeTalkAction(act) === "start-tasks";
   if (kind === "reminder") return Boolean(act) && normalizeReminderAction(act, true) === "delete";

@@ -290,7 +290,8 @@ export function PendingStepSummary({ step, context = null }: { step: Orchestrato
     // A setting says what it changes, not only the name it carries ("Settings · CLI · Claude Code (claude)").
     step.kind === "settings"
   ) {
-    text = [t(otherStepKey(step)), step.asked || step.name || step.prompt].filter(Boolean).join(" · ");
+    const detail = step.asked || step.name || step.prompt || (step.kind === "talk" && step.agents?.length ? t.count("watch.ui.clis", step.agents.length) : "");
+    text = [t(otherStepKey(step)), detail].filter(Boolean).join(" · ");
   } else {
     text = step.name || step.asked || step.prompt || step.kind;
   }
@@ -325,6 +326,11 @@ export function PendingStepSummary({ step, context = null }: { step: Orchestrato
         <span className="chip" {...tipProps(t("orch.swarmTip"))}>
           <Network size={11} />
           {t("orch.swarm")}
+        </span>
+      )}
+      {step.kind === "start" && step.autoReply && (
+        <span className="chip" {...tipProps(t("orch.autoReplyTip"))}>
+          {t("orch.crew.auto")}
         </span>
       )}
       {step.kind === "start" && step.branch && step.dirty ? (
@@ -506,6 +512,10 @@ export function EditableStepRow({
         <label className="orch-check" {...tipProps(t("orch.swarmTip"))}>
           <input type="checkbox" checked={Boolean(step.swarm)} onChange={(event) => void edit({ swarm: event.target.checked })} />
           {t("orch.swarm")}
+        </label>
+        <label className="orch-check" {...tipProps(t("orch.autoReplyTip"))}>
+          <input type="checkbox" checked={Boolean(step.autoReply)} onChange={(event) => void edit({ autoReply: event.target.checked })} />
+          {t("orch.crew.auto")}
         </label>
       </div>
     );
@@ -850,8 +860,11 @@ function PromptBox({
     const raf = requestAnimationFrame(() => {
       const current = ref.current;
       if (!current) return;
+      const scroller = current.closest<HTMLElement>(".orch-turns");
+      const prevTop = scroller?.scrollTop ?? 0;
       current.style.height = "0px";
       current.style.height = `${Math.min(200, Math.max(40, current.scrollHeight + 2))}px`;
+      if (scroller && scroller.scrollTop !== prevTop) scroller.scrollTop = prevTop;
     });
     return () => cancelAnimationFrame(raf);
   }, [text]);

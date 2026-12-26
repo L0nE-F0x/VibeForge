@@ -671,6 +671,7 @@ const aloud = (text: string) => text.replace(/\s+·\s+/g, ", ");
  */
 export function spokenWord(word: VibyWord, lines: WordLines, brief = false): string {
   if (word.kind === "hangup" || word.kind === "problem") return "";
+  if (word.kind === "report") return speakable(word.text, brief ? "summary" : "full");
   // Its lines are said as sentences.
   if (word.kind === "reminder") return word.text.replace(/([.!?…。！？])?\s*\n+\s*/g, (_match, end?: string) => `${end ?? "."} `);
   if (word.kind === "note") {
