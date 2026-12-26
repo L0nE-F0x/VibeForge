@@ -208,6 +208,7 @@ import {
   type LiveSectionFingerprints,
 } from "./orchestrator-utils.js";
 import type { Engine, LiveSession, Settings, Task, Topic, Workspace } from "../types.js";
+import { upgradeCodexExecArgs } from "../codex-effort.js";
 import { codexModels } from "../codex-models.js";
 import { cleanModel, startEffort, startEfforts, takesModel, type PlannerModel, withoutSwarmCommand } from "../../shared/launch-options.js";
 import type { OpeningOutcome } from "./typed-start.js";
@@ -371,7 +372,7 @@ export function plannerEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.Process
  * whatever it started as well, and one that ignores SIGTERM is killed outright after a short
  * grace instead of holding the turn open for good.
  */
-export const spawnBrain = (
+export const spawnBrain = async (
   argv: string[],
   cwd: string,
   signal: AbortSignal,
@@ -380,12 +381,14 @@ export const spawnBrain = (
   stdin?: string,
   onEarlySay?: (say: string) => void,
   stopOnLine?: (line: string) => boolean,
-): Promise<BrainRun> =>
-  new Promise((resolve) => {
+): Promise<BrainRun> => {
+  const spawnArgs = argv.slice(1).includes("exec") ? await upgradeCodexExecArgs(argv[0], argv.slice(1)) : argv.slice(1);
+  if (signal.aborted) return { code: null, stdout: "", stderr: "", timedOut: false };
+  return new Promise((resolve) => {
     const graceMs = typeof graceOrStdin === "number" ? graceOrStdin : KILL_GRACE_MS;
     const input = typeof graceOrStdin === "string" ? graceOrStdin : stdin;
     const stdio: ["pipe" | "ignore", "pipe", "pipe"] = [input !== undefined ? "pipe" : "ignore", "pipe", "pipe"];
-    const child = spawn(argv[0], argv.slice(1), {
+    const child = spawn(argv[0], spawnArgs, {
       cwd,
       env: plannerEnv(),
       stdio,
@@ -489,6 +492,7 @@ export const spawnBrain = (
     });
     child.on("close", (code) => done(code));
   });
+};
 
 const turnId = () => `t${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 

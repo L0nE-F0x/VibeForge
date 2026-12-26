@@ -6,6 +6,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+## [4.8.2] - 2026-12-26
+
+Arrange multiple terminals inside a single Code workspace side by side in equal vertical columns with one click, and remove the Codex 0.180 startup deprecation warning for reasoning effort.
+
+### Added
+
+- **Show terminals in one row.** When a single workspace in **Code** has two or more terminal panes open, a new toolbar button beside **Tile terminals** arranges every open pane side by side in equal-width vertical columns while keeping keyboard order, focus, live sessions and scrollback intact, and saves the layout. With three or four panes, switch freely between **Tile terminals** (two rows) and **Show terminals in one row** (equal columns).
+
+### Fixed
+
+- **Codex `-c/--config is deprecated for model_reasoning_effort` warning.** On Codex CLI 0.180+, interactive sessions with a chosen reasoning effort now layer a VibeForge-managed `$CODEX_HOME/vibeforge-effort-<level>.config.toml` profile via `-p` (leaving your `config.toml` untouched, honoring `CODEX_HOME` and Omarchy's multi-account home, and preserving any custom `-p`/`--profile` flag), while `codex exec` runs (Viby planning, RambleVibes distillation and web search) use the dedicated `--effort` and `--web-search` flags. Older Codex installs fall back to `-c` automatically.
+
 ## [4.8.1] - 2026-12-26
 
 Faster startup, smoother terminals and huge run previews, incremental background scanners, batched file restores and Git checks, and a smaller initial UI bundle.
@@ -2344,7 +2356,8 @@ curl -fsSL https://vibe-forge.net/install | bash
 
 The installer now installs the newest release rather than the latest commit.
 
-[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v4.8.1...HEAD
+[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v4.8.2...HEAD
+[4.8.2]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.8.2
 [4.8.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.8.1
 [4.8.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.8.0
 [4.7.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.7.1

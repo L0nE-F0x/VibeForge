@@ -4,7 +4,7 @@ import { call } from "../../api.js";
 import { cutOffInPane, cutOffNote, cutOffRun, onCutOffChange, onPaneContinue, settleCutOff, takePaneContinues } from "../../cut-off.js";
 import { estimateTermSize, type TerminalHandle } from "../../components/Terminal.js";
 import { useT } from "../../i18n/index.js";
-import { movePane, panesOf, placeSession, reattachPanes, removePane, replacePane, setRatioAt, tilePanes, unzoomForFocus, type DropZone, type PaneNode, type PaneTerminal } from "../../pane-layout.js";
+import { columnPanes, movePane, panesOf, placeSession, reattachPanes, removePane, replacePane, setRatioAt, tilePanes, unzoomForFocus, type DropZone, type PaneNode, type PaneTerminal } from "../../pane-layout.js";
 import { useConfirm, useNav, useToast, type Route } from "../../state.js";
 
 // Code's panes: each workspace's pane tree, what runs in each pane, which one has focus, and the
@@ -640,6 +640,15 @@ export function useWorkspacePanes({
     updateLayout(workspaceId, next);
   }
 
+  function columnTerminals(workspaceId: string) {
+    const layout = layoutsRef.current[workspaceId];
+    if (!layout) return;
+    const next = columnPanes(layout);
+    if (next === layout) return;
+    setZoomed((prev) => ({ ...prev, [workspaceId]: null }));
+    updateLayout(workspaceId, next);
+  }
+
   /** Maximize a pane, or restore it when it is the maximized one. */
   function toggleZoom(workspaceId: string, paneId: string) {
     setZoomed((prev) => ({ ...prev, [workspaceId]: prev[workspaceId] === paneId ? null : paneId }));
@@ -706,6 +715,7 @@ export function useWorkspacePanes({
     startCommand,
     startReviewer,
     tileTerminals,
+    columnTerminals,
     toggleZoom,
     focusPane,
     setRatio,

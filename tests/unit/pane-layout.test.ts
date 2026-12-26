@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { LayoutNode } from "../../src/shared/api.js";
-import { computeSplitLayout, movePane, panesOf, placeSession, reattachPanes, removePane, setRatioAt, spanCss, tilePanes, unzoomForFocus, type PaneNode } from "../../src/ui/pane-layout.js";
+import { columnPanes, computeSplitLayout, movePane, panesOf, placeSession, reattachPanes, removePane, setRatioAt, spanCss, tilePanes, unzoomForFocus, type PaneNode } from "../../src/ui/pane-layout.js";
 
 const pane = (id: string): LayoutNode => ({ kind: "pane", id, launch: { type: "shell" } });
 const split = (dir: "row" | "col", a: LayoutNode, b: LayoutNode, ratio = 0.5): LayoutNode => ({ kind: "split", dir, ratio, a, b });
@@ -22,6 +22,44 @@ describe("pane layout", () => {
     expect(tilePanes(five)).toBe(five);
     const two = split("row", a, b, 0.4);
     expect(tilePanes(two)).toBe(two);
+  });
+
+  it("arranges two or more terminals into equal-width side-by-side columns in keyboard order", () => {
+    const solo = pane("a");
+    expect(columnPanes(solo)).toBe(solo);
+
+    const [a, b, c] = panesOf(layout);
+    const two = split("col", a, b, 0.7);
+    expect(columnPanes(two)).toEqual(split("row", a, b, 0.5));
+
+    const three = columnPanes(layout);
+    expect(three).toEqual(split("row", a, split("row", b, c, 0.5), 1 / 3));
+    const threeFlat = computeSplitLayout(three, 10);
+    expect(threeFlat.panes.map((box) => box.pane)).toEqual([a, b, c]);
+    for (const box of threeFlat.panes) {
+      expect(box.x.sizePct).toBeCloseTo(1 / 3, 6);
+      expect(box.y).toEqual({ startPct: 0, startPx: 0, sizePct: 1, sizePx: 0 });
+    }
+
+    const d = pane("d") as PaneNode;
+    const four = split("col", split("row", a, b), split("row", c, d));
+    const fourCols = columnPanes(four);
+    expect(fourCols).toEqual(split("row", split("row", a, b, 0.5), split("row", c, d, 0.5), 0.5));
+    const fourFlat = computeSplitLayout(fourCols, 10);
+    expect(fourFlat.panes.map((box) => box.pane)).toEqual([a, b, c, d]);
+    for (const box of fourFlat.panes) {
+      expect(spanCss(box.x).size).toBe("calc(25% - 7.5px)");
+      expect(box.y).toEqual({ startPct: 0, startPx: 0, sizePct: 1, sizePx: 0 });
+    }
+
+    const e = pane("e") as PaneNode;
+    const five = columnPanes(split("col", four, e));
+    const fiveFlat = computeSplitLayout(five, 10);
+    expect(fiveFlat.panes.map((box) => box.pane)).toEqual([a, b, c, d, e]);
+    for (const box of fiveFlat.panes) {
+      expect(box.x.sizePct).toBeCloseTo(0.2, 6);
+      expect(box.y).toEqual({ startPct: 0, startPx: 0, sizePct: 1, sizePx: 0 });
+    }
   });
 
   it("swaps two panes when one is dropped on the other's centre", () => {

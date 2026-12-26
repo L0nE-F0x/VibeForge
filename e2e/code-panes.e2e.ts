@@ -88,7 +88,7 @@ test("split, type, close one pane, and the layout comes back after a restart", a
   expect(app.pageErrors).toEqual([]);
 });
 
-test("tile four terminals in a single workspace without replacing any shell", async () => {
+test("tile and align terminals in one row in a single workspace without replacing any shell", async () => {
   const app = await launchApp();
   const folder = app.repo("weather", { "README.md": "Forecast\n" });
   const { lastWorkspaceId: id } = await app.call<{ lastWorkspaceId: string }>("workspaces.add", folder);
@@ -112,5 +112,41 @@ test("tile four terminals in a single workspace without replacing any shell", as
   expect(await panes(app)).toEqual(before);
   expect(await focusedPane(app)).toBe(focus);
   expect((await shellsIn(app, id)).map((shell) => shell.ptyId).sort()).toEqual(shells);
+
+  // Switch the same four panes into one row of equal vertical columns without replacing any shell.
+  await app.click({ name: "Show terminals in one row", role: "button" });
+  await app.waitFor(
+    `(() => { const boxes = [...document.querySelectorAll(".pane-slot")].map(el => el.getBoundingClientRect()); if (boxes.length !== 4) return false; const tops = new Set(boxes.map(b => Math.round(b.top))); const widths = boxes.map(b => b.width); return tops.size === 1 && Math.max(...widths) - Math.min(...widths) <= 2; })()`,
+    { what: "four equal side-by-side columns" },
+  );
+  const savedCols = await app.waitFor(async () => {
+    const layout = await app.call<Layout>("layouts.get", id);
+    return layout?.kind === "split" && layout.dir === "row" ? layout : null;
+  }, { what: "the one-row column layout to be saved" });
+  expect(shape(savedCols)).toEqual({ dir: "row", a: row, b: row });
+  expect(await panes(app)).toEqual(before);
+  expect(await focusedPane(app)).toBe(focus);
+  expect((await shellsIn(app, id)).map((shell) => shell.ptyId).sort()).toEqual(shells);
+
+  // Close one pane so three remain, then align those three into equal columns and tile them again.
+  await app.key("Ctrl+Shift+W");
+  await app.waitFor(async () => (await app.text("[role=dialog], [role=alertdialog]")).includes("Close this terminal?"), { what: "close terminal confirmation" });
+  await app.click({ name: "Close terminal", role: "button" });
+  await app.waitFor(async () => (await panes(app)).length === 3, { what: "three panes remaining" });
+  const threePanes = await panes(app);
+  const threeShells = (await app.waitFor(async () => ((await shellsIn(app, id)).length === 3 ? await shellsIn(app, id) : null), { what: "three shells remaining" }))
+    .map((shell) => shell.ptyId)
+    .sort();
+  await app.click({ name: "Show terminals in one row", role: "button" });
+  await app.waitFor(
+    `(() => { const boxes = [...document.querySelectorAll(".pane-slot")].map(el => el.getBoundingClientRect()); if (boxes.length !== 3) return false; const tops = new Set(boxes.map(b => Math.round(b.top))); const widths = boxes.map(b => b.width); return tops.size === 1 && Math.max(...widths) - Math.min(...widths) <= 8; })()`,
+    { what: "three equal side-by-side columns" },
+  );
+  expect(await panes(app)).toEqual(threePanes);
+  expect((await shellsIn(app, id)).map((shell) => shell.ptyId).sort()).toEqual(threeShells);
+  await app.click({ name: "Tile terminals", role: "button" });
+  await app.waitFor(`new Set([...document.querySelectorAll(".pane-slot")].map(el => Math.round(el.getBoundingClientRect().top))).size === 2`, { what: "three panes tiled in two rows" });
+  expect(await panes(app)).toEqual(threePanes);
+  expect((await shellsIn(app, id)).map((shell) => shell.ptyId).sort()).toEqual(threeShells);
   expect(app.pageErrors).toEqual([]);
 });
