@@ -18,6 +18,24 @@ export function tilePanes(layout: LayoutNode): LayoutNode {
   return { kind: "split", dir: "col", ratio: 0.5, a: top, b: bottom };
 }
 
+/** Place every pane side by side in equal-width columns, keeping keyboard order. */
+export function columnPanes(layout: LayoutNode): LayoutNode {
+  const panes = panesOf(layout);
+  if (panes.length < 2) return layout;
+  const build = (items: readonly PaneNode[]): LayoutNode => {
+    if (items.length === 1) return items[0];
+    const mid = Math.floor(items.length / 2);
+    return {
+      kind: "split",
+      dir: "row",
+      ratio: mid / items.length,
+      a: build(items.slice(0, mid)),
+      b: build(items.slice(mid)),
+    };
+  };
+  return build(panes);
+}
+
 export function replacePane(node: LayoutNode, id: string, next: LayoutNode): LayoutNode {
   if (node.kind === "pane") return node.id === id ? next : node;
   return { ...node, a: replacePane(node.a, id, next), b: replacePane(node.b, id, next) };

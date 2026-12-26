@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { newCompanionToken, normalizeCompanion } from "../companion.js";
+import { prepareCodexEffortArgs } from "../codex-effort.js";
 import { instructionArgs, launchOptionArgs, planLaunch, programOf, resumeArgsFromTranscript, withAvailability } from "../engines.js";
 import {
   agyOrchestratorSettingsPatch,
@@ -939,6 +940,9 @@ export class ServiceCore {
     if (agyPatch) {
       if (hasSettings(launchRow.args)) launchRow = { ...launchRow, args: withAgySettings(launchRow.args, agyPatch) };
       else launchArgs = withAgySettings(launchArgs, agyPatch);
+    }
+    if (launchKind(launchRow) === "codex") {
+      launchArgs = await prepareCodexEffortArgs(launchRow, input.engine.binPath, launchArgs, { home: this.options.home });
     }
     const instArgv =
       input.instructions || input.allowVibeforge

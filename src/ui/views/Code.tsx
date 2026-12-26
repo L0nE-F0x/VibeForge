@@ -523,6 +523,9 @@ export const CodeView = memo(function CodeView({ active, route }: { active: bool
               {(paneTotal === 3 || paneTotal === 4) && (
                 <Button size="sm" variant="ghost" icon={Grid2X2} tip={t("code.tileTerminals")} onClick={() => panes.tileTerminals(current.id)} />
               )}
+              {paneTotal >= 2 && (
+                <Button size="sm" variant="ghost" icon={Columns3} tip={t("code.terminalColumns")} onClick={() => panes.columnTerminals(current.id)} />
+              )}
               {isSplit && (
                 <Button size="sm" variant="ghost" icon={Square} aria-label={t("code.singleView")} tip={t("code.singleViewTip")} onClick={exitSplit}>
                   <span className="ws-single-label">{t("code.singleView")}</span>

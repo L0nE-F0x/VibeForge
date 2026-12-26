@@ -208,6 +208,7 @@ import {
   type LiveSectionFingerprints,
 } from "./orchestrator-utils.js";
 import type { Engine, LiveSession, Settings, Task, Topic, Workspace } from "../types.js";
+import { upgradeCodexExecArgs } from "../codex-effort.js";
 import { codexModels } from "../codex-models.js";
 import { cleanModel, startEffort, startEfforts, takesModel, type PlannerModel, withoutSwarmCommand } from "../../shared/launch-options.js";
 import type { OpeningOutcome } from "./typed-start.js";
@@ -2421,8 +2422,9 @@ export class OrchestratorDesk {
           }
         }
       }
-      const args = brainArgs(engine!.row, brainOpts);
-      if (!args) return null;
+      const rawArgs = brainArgs(engine!.row, brainOpts);
+      if (!rawArgs) return null;
+      const args = plannerKind === "codex" ? await upgradeCodexExecArgs(engine!.binPath, rawArgs) : rawArgs;
       const runResult =
         plannerKind === "claude" && turnImages.length
           ? await this.runner([engine!.binPath, ...args], work, signal, undefined, claudeImageStdin(text, turnImages))
@@ -5959,7 +5961,8 @@ export class OrchestratorDesk {
           const disabled = ["shell_tool", "multi_agent", "view_image", "image_generation", "goals", "sleep_tool", "hooks", "apps", "plugins", "computer_use"];
           args.splice(1, 0, "--ignore-user-config", "--ephemeral", ...disabled.flatMap((flag) => ["--disable", flag]), "--enable", "skip_host_skill_discovery", "-c", "project_doc_max_bytes=0", "-c", 'web_search="disabled"');
         }
-        run = await this.runner([engine.binPath, ...args], work, ac.signal, 12_000);
+        const execArgs = kind === "codex" ? await upgradeCodexExecArgs(engine.binPath, args) : args;
+        run = await this.runner([engine.binPath, ...execArgs], work, ac.signal, 12_000);
       }
       if (run.code !== 0 || run.timedOut) return fallback;
       const { plan, error } = readBrainOutput(run.stdout);
