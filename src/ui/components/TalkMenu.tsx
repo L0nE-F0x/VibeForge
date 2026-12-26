@@ -2,6 +2,7 @@ import { ArrowLeft, CircleStop, FileDiff, ListChecks, MessageSquareText, Message
 import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from "react";
 import type { TalkState } from "../../shared/api.js";
 import { waitsForPerson, type MessageView } from "../../shared/inbox.js";
+import type { MessageLimit } from "../../shared/message-limit.js";
 import { worthSaying } from "../../shared/waits.js";
 import { call, useLive } from "../api.js";
 import { useT } from "../i18n/index.js";
@@ -279,7 +280,7 @@ function TalkStatus({ ptyId, talk, focusBack }: TalkChipProps) {
 }
 
 /** The messages that wait to go to or from this terminal, oldest first: send one now, or take it back. */
-export function WaitingMessages({ messages, max }: { messages: readonly MessageView[]; max: number }) {
+export function WaitingMessages({ messages, max }: { messages: readonly MessageView[]; max: MessageLimit }) {
   const t = useT();
   const { fail } = useToast();
   // Streamer Mode: what a CLI wrote is masked here as everywhere.

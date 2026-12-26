@@ -2,6 +2,7 @@ import { scrubSecrets } from "../../shared/secret-scrub.js";
 import { gone, inLine, isCli, isOpen, isPerson, isSame, isViby, nameOnly, PERSON_PARTY, VIBY_PARTY, waitsForPerson, type Asked, type Hold, type InboxMessage, type MessageView, type Party } from "../../shared/inbox.js";
 import { MID_TURN } from "../../shared/input-box.js";
 import { launchKind } from "../../shared/launch-options.js";
+import type { MessageLimit } from "../../shared/message-limit.js";
 import { asksSomething, messageId, messageIds, timingOf, wantsAnswer, type MessageKind, type SenderKind } from "../../shared/messages.js";
 import { typedIn } from "../../shared/terminal-input.js";
 import { cutText } from "../../shared/text.js";
@@ -35,7 +36,8 @@ export { findAgent, taskTitle, type TaskResult } from "./messages-tasks.js";
 // loop, and `vibeforge task` hands a task to an agent in its own copy.
 // Every message has an id, is labelled with its sender, and is kept in a file until a day after it
 // is settled, so one that waits outlives a restart. A question stays open until it is answered. Two
-// CLIs may trade a limited number of messages before a person has to let them go on; Stop ends it.
+// CLIs may trade a limited number of messages before a person has to let them go on, or as many as
+// they like where that person chose Unlimited; Stop ends it.
 // A person typing into a terminal resets its count.
 //
 // MessageDesk is what the rest of the service uses. The work is in the parts beside it, each the
@@ -1237,7 +1239,7 @@ export class MessageDesk {
     };
   }
 
-  private talkOf(ptyId: string, list: readonly Reachable[], max: number, line: readonly MessageView[]): TalkState | null {
+  private talkOf(ptyId: string, list: readonly Reachable[], max: MessageLimit, line: readonly MessageView[]): TalkState | null {
     const name = (id: string) => list.find((item) => item.ptyId === id)?.label ?? null;
     const partners = this.delivery.partnersOf(ptyId);
     const waiting = line.filter((message) => message.toPty === ptyId || message.fromPty === ptyId);

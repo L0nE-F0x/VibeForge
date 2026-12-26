@@ -1089,6 +1089,24 @@ describe("Viby ↔ Settings panel parity", () => {
     expect(spec.verifyApplied(h.svc, h.getAutostart), `Setting ${settingPath} did not persist after Viby step`).toBe(true);
   });
 
+  it("takes the message limit off and puts it back, and reads back which it is", async () => {
+    const answers: Array<Record<string, unknown>> = [];
+    const h = makeHarness(answers);
+    for (const [prompt, limit] of [["unlimited", "unlimited"], ["20", 20]] as const) {
+      answers.push({ say: "Changing it.", steps: [{ kind: "settings", target: "agentTalk.maxMessages", prompt }] });
+      await h.svc.orchestratorAsk(`set the message limit to ${prompt}`);
+      const turn = h.svc.orchestratorView().turns.at(-1)!;
+      expect(turn.plan).toBe("waiting");
+      await h.svc.orchestratorRun(turn.id);
+      expect(h.svc.orchestratorView().turns.find(({ id }) => id === turn.id)?.steps?.[0]).toMatchObject({ state: "done" });
+      expect(h.svc.getSettings().agentTalk.maxMessages).toBe(limit);
+
+      answers.push({ say: "", steps: [{ kind: "inspect", prompt: "settings" }] }, { say: "Checked.", steps: [] });
+      await h.svc.orchestratorAsk("check settings");
+      expect(h.svc.orchestratorView().turns.at(-1)!.checks?.[0]?.details).toContain(`maxMessages=${limit},`);
+    }
+  });
+
   it("ensures every Settings panel UI file only patches settings keys tracked in this parity registry", () => {
     const repoRoot = path.resolve(import.meta.dirname, "../..");
     const uiFiles = [

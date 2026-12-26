@@ -48,6 +48,12 @@ describe("the chip on a CLI's title bar", () => {
     expect(talkText(t, talk({ ...traded, review }))).toBe("Beta is reviewing · round 1 of 2");
   });
 
+  it("counts on without a limit, and never says that one is reached", () => {
+    const traded = { with: ["Beta"], messages: 73, max: "unlimited" } as const;
+    expect(talkText(t, talk({ ...traded, with: ["Beta"] }))).toBe("Beta · 73/∞");
+    expect(talkText(t, talk({ ...traded, with: ["Beta"], held: true, waiting: [message({ hold: "introduce" })] }))).toBe("1 message waits for you");
+  });
+
   it("puts what waits for you first, and says when the limit is why", () => {
     const traded = { with: ["Beta"], messages: 8, held: true };
     expect(talkText(t, talk({ ...traded, waiting: [message({ hold: "limit" }), message({ id: "m2" })] }))).toBe("1 message waits for you · 8/8");

@@ -2,7 +2,8 @@ import { call, useEngines, useSettings } from "../api.js";
 import { useT } from "../i18n/index.js";
 import { useAction } from "../state.js";
 import type { AgentTalkSettings } from "../../shared/api.js";
-import { Field, Segmented, Select, Toggle } from "./ui.js";
+import { UNLIMITED, type MessageLimit } from "../../shared/message-limit.js";
+import { Field, Segmented, Select, Toggle, type FieldControl } from "./ui.js";
 
 const MAX_MESSAGES = ["4", "8", "12", "20"] as const;
 const REVIEW_ROUNDS = ["1", "2", "3"] as const;
@@ -20,6 +21,22 @@ function Counts({ value, choices, disabled, onChange }: { value: number; choices
     />
   );
 }
+
+/** The same with Unlimited after the numbers. */
+function MessageCounts({ value, disabled, onChange, "aria-labelledby": labelledBy }: { value: MessageLimit; disabled: boolean; onChange: (value: MessageLimit) => void; "aria-labelledby"?: string }) {
+  const t = useT();
+  const numbers = [...new Set([...MAX_MESSAGES, ...(value === UNLIMITED ? [] : [String(value)])])].sort((a, b) => Number(a) - Number(b));
+  return (
+    <Segmented
+      value={String(value)}
+      disabled={disabled}
+      aria-labelledby={labelledBy}
+      options={[...numbers.map((item) => ({ value: item, label: item })), { value: UNLIMITED, label: t("settings.unlimited") }]}
+      onChange={(item) => onChange(item === UNLIMITED ? UNLIMITED : Number(item))}
+    />
+  );
+}
+(MessageCounts as FieldControl).fieldName = "labelledby";
 
 /** Settings → Agents together: CLIs messaging each other and handing out tasks, and how far they go alone. */
 export function TalkCard() {
@@ -69,8 +86,8 @@ export function TalkCard() {
         <Toggle checked={talk.leadApplies} disabled={!talk.on} onChange={(leadApplies) => void save({ ...talk, leadApplies })} label={t("settings.leadApplies")} />
       </Field>
       <div className="form-grid">
-        <Field label={t("settings.maxMessages")} hint={t("settings.maxMessagesHint")}>
-          <Counts value={talk.maxMessages} choices={MAX_MESSAGES} disabled={!talk.on} onChange={(maxMessages) => void save({ ...talk, maxMessages })} />
+        <Field label={t("settings.maxMessages")} hint={t(talk.maxMessages === UNLIMITED ? "settings.maxMessagesUnlimitedHint" : "settings.maxMessagesHint")}>
+          <MessageCounts value={talk.maxMessages} disabled={!talk.on} onChange={(maxMessages) => void save({ ...talk, maxMessages })} />
         </Field>
         <Field label={t("settings.reviewRounds")} hint={t("settings.reviewRoundsHint")}>
           <Counts value={talk.reviewRounds} choices={REVIEW_ROUNDS} disabled={!talk.on} onChange={(reviewRounds) => void save({ ...talk, reviewRounds })} />

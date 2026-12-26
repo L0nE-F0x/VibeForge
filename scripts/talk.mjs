@@ -70,10 +70,11 @@ const USAGE = `Talk to the other coding CLIs open in VibeForge.
       not secrets). It waits for the person to keep or drop it; only kept lines reach
       later runs. Agent runs only; up to 10 per run.
 
-Two CLIs may send each other a limited number of messages (Settings → Agents together).
-The next one waits in VibeForge until a person lets it go, with Send on a pane's title
-bar or by typing in either terminal. When messages wait for you, every command says so
-under its own output, on standard error. Exit codes: 0 done, 1 refused or failed,
+Two CLIs may send each other a limited number of messages, unless the person chose
+Unlimited (Settings → Agents together). Past the limit the next one waits in VibeForge
+until a person lets it go, with Send on a pane's title bar or by typing in either
+terminal. When messages wait for you, every command says so under its own output, on
+standard error. Exit codes: 0 done, 1 refused or failed,
 2 usage, 3 still waiting for an answer.`;
 
 /**

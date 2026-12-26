@@ -187,6 +187,11 @@ export class TeamService extends ServiceCore {
     const allowed = ({ security, orchestrator, local }: Settings) => JSON.stringify([security.strictOffline, security.protectedPaths, orchestrator.engine, orchestrator.model, local]);
     if (!next.agentTalk.on || next.security.controlSocketPolicy !== "full") crew.reset();
     else if (allowed(next) !== allowed(before)) crew.endAuto();
+    // What only the old limit held goes on at once.
+    if (next.agentTalk.maxMessages !== before.agentTalk.maxMessages) {
+      crew.limitChanged();
+      void this.messages.pump();
+    }
     if (patch.local || patch.orchestrator) this.followLocalMode(before, next);
     if (patch.orchestrator?.proactiveVoice !== undefined || before.orchestrator.proactiveVoice?.mode !== next.orchestrator.proactiveVoice?.mode) {
       this.orchestrator.proactive.onSettingsChanged(before.orchestrator.proactiveVoice, next.orchestrator.proactiveVoice);

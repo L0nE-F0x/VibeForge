@@ -1,4 +1,5 @@
 import { isCli, type Hold, type InboxMessage } from "../shared/inbox.js";
+import { UNLIMITED, type MessageLimit } from "../shared/message-limit.js";
 import { ageWords, wantsAnswer, type MessageKind } from "../shared/messages.js";
 import { beganWith, bodyOf, headOf, messageText, type MessageWords } from "./agent-talk.js";
 
@@ -104,9 +105,10 @@ const HOLD_WORDS: Record<Hold, (to: string) => string> = {
 };
 
 /** What `vibeforge tell` says of a message that has to wait. `midTurn`: its CLI is one that is written to while it works. */
-export function heldNote(why: Hold, message: { id: string; name: string; urgent: boolean; onlyNews: boolean; max: number; midTurn: boolean }): string {
+export function heldNote(why: Hold, message: { id: string; name: string; urgent: boolean; onlyNews: boolean; max: MessageLimit; midTurn: boolean }): string {
   const { name, max } = message;
-  switch (why) {
+  // Held by a limit that is gone since: nothing keeps it now.
+  switch (why === "limit" && max === UNLIMITED ? "soon" : why) {
     case "busy": {
       if (!message.midTurn || message.urgent) return `${name} is working, and your message goes in once its turn ends.`;
       return `${name} is working, and an update goes in once its turn ends.${message.onlyNews ? "" : ` If it can't wait that long, send it again with --replace ${message.id} and --ask or --blocker.`}`;

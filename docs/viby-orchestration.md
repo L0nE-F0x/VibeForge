@@ -70,7 +70,7 @@ I went with the first option each time. Say so if you'd rather have the other.
 
 - **Which CLIs are written to during a turn**: only the three in the table. Another one is added once it has been tried.
 - **Messages on disk**: saved so they survive a restart, with secrets blanked while **Scrub secrets from run logs & diagnostics** is on, and removed a day after they're settled. The other way is memory only.
-- **The message limit**: the answer to an open question goes in even at the limit. Everything else still waits for you.
+- **The message limit**: the answer to an open question goes in even at the limit. Everything else still waits for you, unless you chose **Unlimited** in Settings (since 4.9.0), where there is no limit to reach.
 - **Viby answering by itself**: still off for each CLI until you turn it on. While a watch goes, Viby answers the sessions you named, within what the watch allows.
 - **On watch, at the message limit**: Viby may let two CLIs go on, within the watch's own cap. The other way is to wait for you.
 - **App Lock**: a watch keeps going while the app is locked, as routines do, unless **Pause remote & autonomous triggers while locked** is on. **Emergency Lockdown** ends it.
