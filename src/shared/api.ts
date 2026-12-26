@@ -1088,6 +1088,15 @@ export interface DeskMethods {
   "dock.capture": () => string | null;
   "dock.command": (command: "back" | "forward" | "reload" | "stop" | "devtools") => void;
 
+  /** Where a stack of notifications drawn over a live web page is, by its window's name. */
+  "overPage.place": (name: string, bounds: DockBounds) => void;
+  /** The keys go to that stack. */
+  "overPage.focus": (name: string) => void;
+  /** Its last card is gone. */
+  "overPage.close": (name: string) => void;
+  /** The keys go back from it to the page being used. */
+  "overPage.release": () => void;
+
   /** Dedicated multi-tab Browser view (separate from Code's per-workspace Browser Dock). */
   "browser.state": () => BrowserState;
   "browser.show": (bounds: DockBounds) => BrowserState;

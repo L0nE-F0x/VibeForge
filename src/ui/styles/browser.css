@@ -23,7 +23,8 @@
 .browser-tabs-scroll {
   display: flex;
   align-items: stretch;
-  flex: 1;
+  /* As wide as its tabs, so the new tab button follows the last one; full, it scrolls beside the button. */
+  flex: 0 1 auto;
   min-width: 0;
   overflow-x: auto;
   overflow-y: hidden;
@@ -169,6 +170,8 @@
   display: grid;
   place-items: center;
   color: var(--fg-3);
+  /* Over the last tab's own edge, and still there while tabs scroll under it. */
+  margin-left: -1px;
   border-left: 1px solid var(--line);
 }
 

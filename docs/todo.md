@@ -1,6 +1,6 @@
 # To do
 
-What's next. What shipped is in `CHANGELOG.md` (4.10.0, 2026-12-26, is the latest release), and what has been verified, and how, is in `status.md`.
+What's next. What shipped is in `CHANGELOG.md` (4.10.1, 2026-12-26, is the latest release), and what has been verified, and how, is in `status.md`.
 
 ## Next: Viby and several CLIs at once
 
@@ -8,6 +8,11 @@ The plan is in [viby-orchestration.md](viby-orchestration.md). Parts 1 and 2 shi
 
 - [ ] The answer at the end of a turn from a CLI in a shell that has moved to another folder meanwhile: its log is looked for in the new folder, so whoever asked isn't given it.
 - [ ] Messages during a turn for Copilot CLI, OpenCode, Kimi Code and Grok Build, once tried.
+
+## Shipped in 4.10.1
+
+- [x] Notifications, reminder cards and Viby's announcements show on top of a live web page, in the **Browser**, Code's side browser and full screen, without resizing it.
+- [x] **New tab** in the **Browser** sits right of the last tab and stays in reach when the strip is full.
 
 ## Shipped in 4.10.0
 

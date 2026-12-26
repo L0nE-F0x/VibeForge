@@ -8,11 +8,12 @@ import type { ProactiveCallState } from "../shared/api.js";
 import { IDLE_PROACTIVE_CALL } from "../shared/proactive-voice.js";
 import { call, on } from "./api.js";
 import { CallMeterCells } from "./call.js";
+import { OverPage } from "./components/OverPage.js";
 import { Button } from "./components/ui.js";
-import type { Layer } from "./floating.js";
+import type { Box } from "./floating.js";
 import { useT } from "./i18n/index.js";
 import { useShownText } from "./privacy.js";
-import { useAction, useLayer, useNav } from "./state.js";
+import { useAction, useNav } from "./state.js";
 
 const SNOOZE_CHOICES = [5, 15, 30, 60] as const;
 
@@ -60,7 +61,7 @@ function ProactiveCardBody({ state }: { state: ProactiveCallState }) {
   const shownText = useShownText();
   const { go } = useNav();
   const ref = useRef<HTMLDivElement>(null);
-  const [box, setBox] = useState<Layer | null>(null);
+  const [box, setBox] = useState<Box | null>(null);
   const [snoozing, setSnoozing] = useState(false);
   const [act, busy] = useAction(async (action: "accept" | "decline" | "end" | number) => {
     if (typeof action === "number") {
@@ -75,14 +76,13 @@ function ProactiveCardBody({ state }: { state: ProactiveCallState }) {
     }
   }, t("proactive.actionFailed"));
 
-  // Browser Dock steps aside for floating cards, without taking keyboard focus.
   useLayoutEffect(() => {
     const node = ref.current;
     if (!node) return;
     const measure = () => {
       const { left, top, right, bottom } = node.getBoundingClientRect();
       setBox((prev) =>
-        prev && prev !== "window" && prev.left === left && prev.top === top && prev.right === right && prev.bottom === bottom
+        prev && prev.left === left && prev.top === top && prev.right === right && prev.bottom === bottom
           ? prev
           : { left, top, right, bottom },
       );
@@ -96,7 +96,6 @@ function ProactiveCardBody({ state }: { state: ProactiveCallState }) {
       window.removeEventListener("resize", measure);
     };
   }, []);
-  useLayer(box, true);
 
   const first = state.events[0];
   const openTarget = first?.workspaceId
@@ -114,6 +113,7 @@ function ProactiveCardBody({ state }: { state: ProactiveCallState }) {
       aria-label={t("proactive.cardLabel")}
       data-testid="proactive-call-card"
     >
+      <OverPage name="call" className="proactive-call-wrap" box={box}>
       <div className={`proactive-call-card${state.micOpen ? " is-listening" : ""}`}>
         <div className="proactive-call-head">
           <AudioLines size={12} className="proactive-call-icon" aria-hidden />
@@ -196,6 +196,7 @@ function ProactiveCardBody({ state }: { state: ProactiveCallState }) {
           )}
         </div>
       </div>
+      </OverPage>
     </section>,
     document.body,
   );

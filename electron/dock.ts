@@ -197,7 +197,8 @@ export class Dock {
     // A page can close itself (window.close() after a sign-in). Its view is no use after that: drop
     // it, so the next show makes a fresh one instead of every call failing until a restart.
     contents.once("destroyed", () => this.lost(workspaceId, slot));
-    win.contentView.addChildView(view);
+    // Beneath the notifications drawn over a page (over-page.ts).
+    win.contentView.addChildView(view, 0);
     view.setVisible(false);
     this.slots.set(workspaceId, slot);
     return slot;

@@ -1,7 +1,8 @@
 // Geometry for things that float above the page. The browser dock is a native view that
 // Electron draws over everything the page draws, so a tooltip or toast placed on it is hidden.
-// Tooltips and toasts use these helpers to keep clear of it; menus and dialogs that cannot are
-// registered in state.tsx, and the dock steps aside while one of them covers it.
+// Tooltips and toasts use these helpers to keep clear of it. A notification that cannot is drawn
+// above it (OverPage.tsx); menus and dialogs that cannot are registered in state.tsx, and the dock
+// steps aside while one of them covers it.
 
 export interface Box {
   left: number;
@@ -127,7 +128,7 @@ export function toastRight(stack: Size, viewport: Size, avoid: Box | null, edge 
 const FIT_GAP = 8;
 
 /**
- * What is left of a live page beside the small things that float over it (a bar, a toast, a card):
+ * What is left of a live page beside what you opened over it (a dictation or call bar, Viby's panel):
  * each one trims the page from the side that costs it least, so the page keeps running and stays in
  * view. Null when too little would be left to be worth looking at; then the page steps aside.
  */

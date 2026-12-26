@@ -32,6 +32,7 @@ import { Keyring } from "./keyring.js";
 import { choosePasswordStore, hasSealedSecrets } from "./keyring-select.js";
 import { MainContext } from "./main-context.js";
 import { desktopNotifier } from "./notify.js";
+import { OverPage } from "./over-page.js";
 import { Quit } from "./quit.js";
 import { RemoteController } from "./remote.js";
 import { isPersonInput, SecurityController } from "./security.js";
@@ -93,6 +94,7 @@ let personDidSomething: () => void = () => undefined;
 app.on("web-contents-created", (_event, contents) => {
   guardWebContents(contents);
   // Keys, clicks and the wheel, in the window or the browser pane, for App Lock's idle timer.
+  contents.on("focus", () => overPage.sawFocus(contents));
   contents.on("input-event", (_inputEvent, input) => {
     if (isPersonInput(input.type)) personDidSomething();
   });
@@ -136,6 +138,8 @@ const ctx = new MainContext({
 });
 const { send, focusWindow, install } = ctx;
 ownWebContents = () => ctx.win?.webContents ?? null;
+/** Notifications drawn above whichever web page is on screen. */
+const overPage = new OverPage({ window: () => ctx.win, pages: () => [browser.activeWebContents(), dock.activeWebContents()] });
 
 /** Declared here so sessionWatch and security lock hooks can cancel proactive calls immediately. */
 let proactive: ProactiveVoiceController | null = null;
@@ -166,6 +170,7 @@ const security = new SecurityController({
     if (locked) {
       // Hide native WebContentsView immediately so it can never paint above <LockScreen />.
       dock.hide();
+      overPage.clear();
       // Its floating video goes too: that one is a window of its own, over any lock.
       browser.coverUp();
       // Close any live outbound remote desktop screen streams immediately on lock.
@@ -548,6 +553,7 @@ const mainWindow = new MainWindow(ctx, {
   quit,
   notify,
   dock,
+  overPage,
   browser,
   security,
   pageGone: () => void voice.forget(),
@@ -653,7 +659,7 @@ if (!app.requestSingleInstanceLock()) {
     guardSessionRequests(session.defaultSession, (url) => security.isStrictOffline() && !isOfflineAllowedRequest(url, ctx.page.devUrl));
     syncCompanion(companionWire(ctx, stats, voice, phoneLine, security, phoneScreen, notify));
     mainWindow.guardPermissions();
-    registerIpc(ctx, { host: hostLife, stats, tray, updater, voice, call: viby, proactive: proactive ?? undefined, phoneLine, phoneScreen, dock, browser, pageDictation, sync, notify, refreshPalette, security, remote });
+    registerIpc(ctx, { host: hostLife, stats, tray, updater, voice, call: viby, proactive: proactive ?? undefined, phoneLine, phoneScreen, dock, overPage, browser, pageDictation, sync, notify, refreshPalette, security, remote });
     drawBrandIcon();
     tray.icon.recolor(ctx.palette.accent2, ctx.palette.darkerBackground, ctx.brandIcon, ctx.palette.accent);
     // Watching before the icon is made, so a bar that restarts right after (as Omarchy's does at
