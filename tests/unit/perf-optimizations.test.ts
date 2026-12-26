@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
@@ -7,11 +8,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { AuditLog } from "../../src/core/audit-log.js";
 import { BrowserStore } from "../../src/core/browser-store.js";
 import { listDirAsync, readFilePreviewAsync, resolveTerminalFileLinkAsync, resolveTerminalFileLinksAsync } from "../../src/core/files.js";
+import { applyUndoRestore, previewRunRestore, restoreRunFiles, takeEndSnapshot, takeStartSnapshot } from "../../src/core/snapshots.js";
 import { listThreadSummaries, readVibyMemory, saveThreadSnapshot, writeVibyMemory, type ThreadSummaryCache } from "../../src/core/service/orchestrator-threads.js";
 import { readRecords, writeRecords } from "../../src/core/service/records.js";
 import { Library } from "../../src/core/store/library.js";
 import { ReadCache } from "../../src/core/store/read-cache.js";
 import { RunIndex } from "../../src/core/store/run-index.js";
+import { TeamService } from "../../src/core/team-service.js";
 import type { RunMeta } from "../../src/core/types.js";
 import { UsageScanner } from "../../src/core/usage.js";
 import { scrubSecrets } from "../../src/shared/secret-scrub.js";
@@ -673,5 +676,172 @@ describe("Freshness topics & stat-cached records/memory/reset hooks", () => {
     expect(listThreadSummaries(threadsDir, emptyActive, cache)[0]?.title).toBe("Initial");
     saveThreadSnapshot(threadsDir, { ...conv, title: "Renamed" });
     expect(listThreadSummaries(threadsDir, emptyActive, cache)[0]?.title).toBe("Renamed");
+  });
+});
+
+describe("Pass 3 optimizations: batched snapshots, overlappingRuns & ChatDesk batching", () => {
+  it("restores and undoes 40+ modified/added/deleted/executable/symlink files via parallel diskState and git cat-file --batch", async () => {
+    const root = tmpDir("vf-snap-batch-");
+    const repo = path.join(root, "repo");
+    const dataRoot = path.join(root, "data");
+    const runDir = path.join(dataRoot, "runs", "run-batch-1");
+    fs.mkdirSync(repo, { recursive: true });
+    fs.mkdirSync(runDir, { recursive: true });
+
+    const git = (args: string[]) =>
+      execFileSync("git", args, {
+        cwd: repo,
+        env: { ...process.env, GIT_AUTHOR_NAME: "Test", GIT_AUTHOR_EMAIL: "test@example.com", GIT_COMMITTER_NAME: "Test", GIT_COMMITTER_EMAIL: "test@example.com" },
+      });
+    git(["init"]);
+    for (let i = 0; i < 40; i += 1) {
+      fs.writeFileSync(path.join(repo, `file-${String(i).padStart(2, "0")}.txt`), `original content ${i}\n`);
+    }
+    fs.writeFileSync(path.join(repo, "tool.sh"), "#!/bin/sh\necho orig\n", { mode: 0o755 });
+    fs.writeFileSync(path.join(repo, "removed.txt"), "will be removed\n");
+    fs.symlinkSync("file-00.txt", path.join(repo, "link.txt"));
+    git(["add", "-A"]);
+    git(["commit", "-m", "init"]);
+
+    const startSnap = await takeStartSnapshot({ runId: "run-batch-1", runDir, cwd: repo, dataRoot });
+    expect(startSnap).not.toBeNull();
+
+    // Mutate all 40 files + executable + symlink, remove removed.txt, add added.txt.
+    for (let i = 0; i < 40; i += 1) {
+      fs.writeFileSync(path.join(repo, `file-${String(i).padStart(2, "0")}.txt`), `modified content ${i}\n`);
+    }
+    fs.writeFileSync(path.join(repo, "tool.sh"), "#!/bin/sh\necho mod\n", { mode: 0o755 });
+    fs.rmSync(path.join(repo, "removed.txt"));
+    fs.rmSync(path.join(repo, "link.txt"));
+    fs.symlinkSync("file-01.txt", path.join(repo, "link.txt"));
+    fs.writeFileSync(path.join(repo, "added.txt"), "new file\n");
+
+    const endSnap = await takeEndSnapshot({ runId: "run-batch-1", runDir, cwd: repo, dataRoot });
+    expect(endSnap?.endTree).toBeTruthy();
+
+    const run: RunMeta = {
+      id: "run-batch-1",
+      origin: "code",
+      title: "Batch test",
+      agentId: null,
+      routineId: null,
+      taskId: null,
+      chatId: null,
+      workspaceId: null,
+      engine: "claude",
+      argv: ["claude"],
+      cwd: repo,
+      prompt: "",
+      startedAt: "2026-12-26T08:00:00.000Z",
+      endedAt: "2026-12-26T08:01:00.000Z",
+      status: "exited",
+      exitCode: 0,
+      signal: null,
+      stopRequested: false,
+      openedAt: null,
+      notifiedAt: null,
+      dir: runDir,
+      error: null,
+      changes: null,
+      gitStart: null,
+      continuedFrom: null,
+    };
+
+    const preview = await previewRunRestore(run, dataRoot, []);
+    expect(preview.restorable).toHaveLength(44);
+    expect(preview.leftAlone).toEqual([]);
+
+    const { result, undoData } = await restoreRunFiles(
+      run,
+      dataRoot,
+      preview.restorable.map(({ path: p, expect: ex }) => ({ path: p, expect: ex })),
+      [],
+    );
+    expect(result.restored).toHaveLength(44);
+    expect(result.deleted).toEqual(["added.txt"]);
+    expect(fs.existsSync(path.join(repo, "added.txt"))).toBe(false);
+    expect(fs.readFileSync(path.join(repo, "file-39.txt"), "utf8")).toBe("original content 39\n");
+    expect(fs.readFileSync(path.join(repo, "removed.txt"), "utf8")).toBe("will be removed\n");
+    expect(fs.statSync(path.join(repo, "tool.sh")).mode & 0o100).toBe(0o100);
+    expect(fs.readlinkSync(path.join(repo, "link.txt"))).toBe("file-00.txt");
+
+    expect(undoData).not.toBeNull();
+    const undone = await applyUndoRestore(undoData!);
+    expect(undone.reverted).toHaveLength(44);
+    expect(undone.leftAlone).toEqual([]);
+    expect(fs.readFileSync(path.join(repo, "file-39.txt"), "utf8")).toBe("modified content 39\n");
+    expect(fs.readFileSync(path.join(repo, "added.txt"), "utf8")).toBe("new file\n");
+    expect(fs.existsSync(path.join(repo, "removed.txt"))).toBe(false);
+    expect(fs.readlinkSync(path.join(repo, "link.txt"))).toBe("file-01.txt");
+  });
+
+  it("queries overlappingRuns accurately and batches ChatDesk.listChats lookups", async () => {
+    const root = tmpDir("vf-overlap-chats-");
+    const cfg = path.join(root, "cfg");
+    const dat = path.join(root, "dat");
+    const fakeHost = {
+      spawn: async () => ({ ptyId: "p-1", pid: 1 }),
+      send: async () => {},
+      kill: async () => {},
+      record: async () => {},
+      resolveBin: (bin: string) => (bin ? "/bin/sh" : null),
+      notify: () => {},
+      snapshotGit: async () => "not a git repo\n",
+      gitHead: async () => null,
+    };
+    const svc = new TeamService({ configRoot: cfg, dataRoot: dat, appStartedAt: new Date(), now: () => new Date(), host: fakeHost });
+    await svc.whenSettled();
+
+    // Seed overlapping, non-overlapping, and running runs in RunIndex.
+    const index = new RunIndex(dat);
+    const seedRun = (id: string, startedAt: string, endedAt: string | null, status: RunMeta["status"]): RunMeta => {
+      const dir = path.join(dat, "runs", id);
+      fs.mkdirSync(dir, { recursive: true });
+      const meta: RunMeta = {
+        id,
+        origin: "chat",
+        title: id,
+        agentId: null,
+        routineId: null,
+        taskId: null,
+        chatId: null,
+        workspaceId: null,
+        engine: "claude",
+        argv: ["claude"],
+        cwd: root,
+        prompt: "",
+        startedAt,
+        endedAt,
+        status,
+        exitCode: status === "running" ? null : 0,
+        signal: null,
+        stopRequested: false,
+        openedAt: null,
+        notifiedAt: null,
+        dir,
+        error: null,
+        changes: null,
+        gitStart: null,
+        continuedFrom: null,
+      };
+      index.saveRun(meta);
+      return meta;
+    };
+    seedRun("r-before", "2026-12-26T06:00:00.000Z", "2026-12-26T06:30:00.000Z", "exited");
+    seedRun("r-overlap", "2026-12-26T07:15:00.000Z", "2026-12-26T07:45:00.000Z", "exited");
+    seedRun("r-after", "2026-12-26T08:30:00.000Z", "2026-12-26T08:45:00.000Z", "exited");
+    seedRun("r-running", "2026-12-26T09:00:00.000Z", null, "running");
+
+    const overlapping = index.overlappingRuns("2026-12-26T07:00:00.000Z", "2026-12-26T08:00:00.000Z");
+    expect(overlapping.map((r) => r.id).sort()).toEqual(["r-overlap", "r-running"]);
+
+    // Verify ChatDesk.listChats resolves batched runs and agentId filters.
+    const c1 = svc.createChat({ engine: "claude", prompt: "first chat" });
+    const c2 = svc.createChat({ engine: "claude", prompt: "second chat" });
+    expect(svc.listChats().map((c) => c.id)).toEqual(expect.arrayContaining([c1.id, c2.id]));
+    expect(svc.listChats({ agentId: "missing-agent" })).toEqual([]);
+    await svc.deleteChat(c1.id);
+    expect(svc.listChats().map((c) => c.id)).toEqual([c2.id]);
+    await svc.close();
   });
 });

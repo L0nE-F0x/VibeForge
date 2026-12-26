@@ -105,7 +105,8 @@ export class RunDesk {
   async previewRestore(id: string): Promise<RunRestorePreview> {
     await this.core.lateSnapshots;
     const run = this.core.store.getRun(id);
-    return previewRunRestore(run, this.core.options.dataRoot, this.core.store.allRuns());
+    const others = run ? this.core.store.overlappingRuns(run.startedAt, run.endedAt ?? this.core.now().toISOString()) : [];
+    return previewRunRestore(run, this.core.options.dataRoot, others);
   }
 
   /**
@@ -115,7 +116,8 @@ export class RunDesk {
   async restoreRun(id: string, picks: readonly RestorePick[]): Promise<RunRestoreResult> {
     await this.core.lateSnapshots;
     const run = this.core.store.getRun(id);
-    const { result, undoData } = await restoreRunFiles(run, this.core.options.dataRoot, picks, this.core.store.allRuns());
+    const others = run ? this.core.store.overlappingRuns(run.startedAt, run.endedAt ?? this.core.now().toISOString()) : [];
+    const { result, undoData } = await restoreRunFiles(run, this.core.options.dataRoot, picks, others);
     const undo = undoData ? this.core.keepRestoreForUndo(undoData) : null;
     if (result.restored.length > 0) this.core.emit("workspaces");
     return { ...result, undo };

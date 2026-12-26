@@ -1,5 +1,5 @@
 import { Eye, FolderTree, Globe, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import type { ResolvedTerminalFile, Workspace } from "../../../shared/api.js";
 import { isDockUrl } from "../../../shared/dock-url.js";
 import { call } from "../../api.js";
@@ -8,9 +8,15 @@ import { forget, recall, remember } from "../../remember.js";
 import { Button } from "../../components/ui.js";
 import { useT } from "../../i18n/index.js";
 import { useAction } from "../../state.js";
-import { DockPanel } from "./DockPanel.js";
-import { FilesPanel } from "./FilesPanel.js";
-import { PreviewPanel } from "./PreviewPanel.js";
+
+export const CODE_SIDE_LAZY_FILES = {
+  dockPanel: () => import("./DockPanel.js"),
+  filesPanel: () => import("./FilesPanel.js"),
+  previewPanel: () => import("./PreviewPanel.js"),
+};
+const DockPanel = lazy(() => CODE_SIDE_LAZY_FILES.dockPanel().then((module) => ({ default: module.DockPanel })));
+const FilesPanel = lazy(() => CODE_SIDE_LAZY_FILES.filesPanel().then((module) => ({ default: module.FilesPanel })));
+const PreviewPanel = lazy(() => CODE_SIDE_LAZY_FILES.previewPanel().then((module) => ({ default: module.PreviewPanel })));
 
 type SideTab = "files" | "browser" | "preview";
 
@@ -269,24 +275,26 @@ export function CodeSide({
         <span className="grow" />
         <Button size="sm" variant="ghost" icon={X} tip={t("code.hideSide")} onClick={() => panel.setOpen(false)} />
       </div>
-      {side.tab === "files" ? (
-        <FilesPanel
-          root={workspace.path}
-          onInsert={onInsert}
-          onPreview={(filePath) => panel.openFilePreview(workspace.id, { path: filePath })}
-          reveal={reveal}
-        />
-      ) : side.tab === "preview" ? (
-        <PreviewPanel
-          workspaceRoot={workspace.path}
-          filePath={preview?.path ?? null}
-          line={preview?.line}
-          onReveal={(filePath) => panel.revealInFiles(workspace.id, filePath)}
-          onLink={(url) => panel.openInBrowser(workspace.id, url)}
-        />
-      ) : (
-        <DockPanel key={workspace.id} workspaceId={workspace.id} url={panel.dockUrl(workspace)} onUrl={panel.rememberDock} visible={active && panel.open && side.tab === "browser"} />
-      )}
+      <Suspense fallback={null}>
+        {side.tab === "files" ? (
+          <FilesPanel
+            root={workspace.path}
+            onInsert={onInsert}
+            onPreview={(filePath) => panel.openFilePreview(workspace.id, { path: filePath })}
+            reveal={reveal}
+          />
+        ) : side.tab === "preview" ? (
+          <PreviewPanel
+            workspaceRoot={workspace.path}
+            filePath={preview?.path ?? null}
+            line={preview?.line}
+            onReveal={(filePath) => panel.revealInFiles(workspace.id, filePath)}
+            onLink={(url) => panel.openInBrowser(workspace.id, url)}
+          />
+        ) : (
+          <DockPanel key={workspace.id} workspaceId={workspace.id} url={panel.dockUrl(workspace)} onUrl={panel.rememberDock} visible={active && panel.open && side.tab === "browser"} />
+        )}
+      </Suspense>
     </aside>
   );
 }

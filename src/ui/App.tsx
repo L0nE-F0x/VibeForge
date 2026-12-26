@@ -42,13 +42,14 @@ import { ConfirmProvider, isRoute, landOnHomeAfterUpdate, NavProvider, ToastProv
 import { StepUpProvider } from "./step-up.js";
 import { overlayOpen } from "./overlays.js";
 import { numberedKeys, runShortcut, shortcutKeys, type ShortcutAction, type ShortcutIdIn } from "./shortcuts.js";
-import { CodeView } from "./views/Code.js";
+import { CODE_LAZY_FILES, CodeView } from "./views/Code.js";
 import { HomeView } from "./views/Home.js";
 import { waitingBesides, WatchEye, watchTip } from "./views/orchestrator/watch-badge.js";
 
-// Home is the first screen and Code stays mounted to keep its terminals; the other views and
-// heavy overlays load the first time they're opened, or in the first quiet moment after start
-// (preloadWhenIdle), so an update that replaces the files on disk can't leave this window without them.
+// Home is the first screen and Code stays mounted to keep its terminals and background session
+// restoration; the other views, Code's on-demand panels/dialogs, and heavy overlays load the first
+// time they're opened or in the first quiet moment after start (preloadWhenIdle), so an update
+// that replaces files on disk can't leave this window without them.
 const VIEW_FILES = {
   agents: () => import("./views/Agents.js"),
   chat: () => import("./views/Chat.js"),
@@ -246,7 +247,7 @@ function Shell() {
   const { route, go, open, back, forward } = useNav();
   const { push, fail } = useToast();
   const { toggle: togglePrivacy } = usePrivacy();
-  useEffect(() => preloadWhenIdle([...Object.values(VIEW_FILES), ...Object.values(LAZY_SHELL_FILES)]), []);
+  useEffect(() => preloadWhenIdle([...Object.values(VIEW_FILES), ...Object.values(LAZY_SHELL_FILES), ...Object.values(CODE_LAZY_FILES)]), []);
   const [switcher, setSwitcher] = useState(false);
   const [orchestrator, setOrchestrator] = useState(false);
   const [lockdown, setLockdown] = useState(false);

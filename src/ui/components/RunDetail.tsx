@@ -387,7 +387,11 @@ export function maskedTranscriptEnd(transcript: string, mask: boolean): string {
     }
     if (start > 0) {
       // Pull start back to an enclosing or unclosed PEM private key header before the slice window.
-      const prevBegin = transcript.lastIndexOf("-----BEGIN ", start - 1);
+      // redactPem bounds both closed and unclosed PEM bodies to PEM_MAX_BODY (16 KiB), so scanning
+      // at most 17,000 chars before `start` is exact without traversing megabyte prefixes.
+      const pemFloor = Math.max(0, start - 17_000);
+      const relBegin = transcript.slice(pemFloor, start).lastIndexOf("-----BEGIN ");
+      const prevBegin = relBegin >= 0 ? pemFloor + relBegin : -1;
       if (prevBegin >= 0) {
         const prevEnd = transcript.indexOf("-----END ", prevBegin);
         if (prevEnd === -1 || prevEnd >= start) {

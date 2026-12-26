@@ -93,6 +93,10 @@ export class Store {
     return this.runs.cutOffRuns();
   }
 
+  overlappingRuns(fromIso: string, toIso: string): RunMeta[] {
+    return this.runs.overlappingRuns(fromIso, toIso);
+  }
+
   queryRuns(query: RunQuery = {}): RunMeta[] {
     return this.runs.queryRuns(query);
   }

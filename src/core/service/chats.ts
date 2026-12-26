@@ -36,15 +36,19 @@ export class ChatDesk {
 
 
   listChats(filter: { agentId?: string | null } = {}): ChatView[] {
-    return this.core.store
-      .listChats()
-      .filter((chat) => (filter.agentId === undefined ? true : chat.agentId === filter.agentId))
-      .map((chat) => this.chatView(chat));
+    const matching = this.core.store.listChats().filter((chat) => (filter.agentId === undefined ? true : chat.agentId === filter.agentId));
+    if (!matching.length) return [];
+    const lastIds = matching.map((chat) => chat.runIds[chat.runIds.length - 1]).filter((id): id is string => Boolean(id));
+    const runsById = this.core.store.getRunsByIds(lastIds);
+    return matching.map((chat) => {
+      const lastId = chat.runIds[chat.runIds.length - 1];
+      return this.chatView(chat, lastId ? (runsById.get(lastId) ?? null) : null);
+    });
   }
 
-  private chatView(chat: ChatRecord): ChatView {
+  private chatView(chat: ChatRecord, preloadedLast?: ReturnType<ServiceCore["store"]["getRun"]>): ChatView {
     const lastId = chat.runIds[chat.runIds.length - 1];
-    const last = lastId ? this.core.store.getRun(lastId) : null;
+    const last = preloadedLast !== undefined ? preloadedLast : lastId ? this.core.store.getRun(lastId) : null;
     const ptyId = lastId ? (this.core.ptyByRun.get(lastId) ?? null) : null;
     return { ...chat, live: Boolean(ptyId), ptyId, lastRun: last ? this.core.view(last) : null };
   }
@@ -193,8 +197,9 @@ export class ChatDesk {
     if (!chat.agentId && chat.cwd && isPathInside(scratchRoot, chat.cwd) && path.resolve(chat.cwd) !== path.resolve(scratchRoot)) {
       paths.push(chat.cwd);
     }
+    const runsById = this.core.store.getRunsByIds(chat.runIds);
     for (const runId of chat.runIds) {
-      const run = this.core.store.getRun(runId);
+      const run = runsById.get(runId);
       if (!run?.dir) continue;
       for (const name of ["scrollback", "screen", "transcript"] as const) paths.push(...runFilePaths(run.dir, RUN_FILES[name]));
     }

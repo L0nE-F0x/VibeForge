@@ -148,6 +148,7 @@ export class RunIndex {
   private countStmt: StatementSync | null = null;
   private latestWorkspaceStmt: StatementSync | null = null;
   private cutOffStmt: StatementSync | null = null;
+  private overlappingStmt: StatementSync | null = null;
 
   constructor(dataRoot: string) {
     this.dataRoot = dataRoot;
@@ -325,6 +326,16 @@ export class RunIndex {
   cutOffRuns(): RunMeta[] {
     this.cutOffStmt ??= this.db.prepare("SELECT * FROM runs WHERE cutOff IS NOT NULL AND status != 'running' ORDER BY startedAt DESC");
     return (this.cutOffStmt.all() as unknown[])
+      .map((row) => this.located(row))
+      .filter((run): run is RunMeta => run !== null);
+  }
+
+  /** Running runs or runs whose time window overlapped `[fromIso, toIso]` (for snapshot neighbour checks). */
+  overlappingRuns(fromIso: string, toIso: string): RunMeta[] {
+    this.overlappingStmt ??= this.db.prepare(
+      "SELECT * FROM runs WHERE status = 'running' OR (startedAt < ? AND (endedAt IS NULL OR endedAt > ?)) ORDER BY startedAt DESC",
+    );
+    return (this.overlappingStmt.all(toIso, fromIso) as unknown[])
       .map((row) => this.located(row))
       .filter((run): run is RunMeta => run !== null);
   }

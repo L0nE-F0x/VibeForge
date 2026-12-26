@@ -621,6 +621,8 @@ export class OrchestratorDesk {
   private codexAgentsMdCache: { dir: string; at: number; value: boolean } | null = null;
   private workDirReady = false;
   private planSchemaFileReady = false;
+  private conversationDirty = false;
+  private conversationTimer: NodeJS.Timeout | null = null;
   private threadSnapshotTimer: NodeJS.Timeout | null = null;
   private threadDirty = false;
   private lastLiveSections: LiveSectionFingerprints | null = null;
@@ -872,6 +874,16 @@ export class OrchestratorDesk {
     return schemaFile;
   }
 
+  private flushConversation(): void {
+    if (this.conversationTimer) {
+      clearTimeout(this.conversationTimer);
+      this.conversationTimer = null;
+    }
+    if (!this.conversationDirty) return;
+    this.conversationDirty = false;
+    writeJson(path.join(this.dir, "conversation.json"), this.conversation);
+  }
+
   private flushThreadSnapshot(): void {
     if (this.threadSnapshotTimer) {
       clearTimeout(this.threadSnapshotTimer);
@@ -893,7 +905,17 @@ export class OrchestratorDesk {
     if (!this.conversation.title && this.conversation.turns.some((turn) => turn.text.trim())) {
       this.conversation.title = deriveThreadTitle(this.conversation.turns);
     }
-    writeJson(path.join(this.dir, "conversation.json"), this.conversation);
+    this.conversationDirty = true;
+    // Coalesce synchronous fsync writes during active multi-step plan/thinking bursts; flush
+    // immediately on explicit flushes or whenever idle so every settled turn is durable on return.
+    if (flushThread || (!this.thinking && !this.runningPlans.size)) {
+      this.flushConversation();
+    } else if (!this.conversationTimer) {
+      this.conversationTimer = setTimeout(() => {
+        this.flushConversation();
+      }, 120);
+      this.conversationTimer.unref();
+    }
     if (this.worthKeeping) {
       this.threadDirty = true;
       if (flushThread) {
@@ -1205,6 +1227,7 @@ export class OrchestratorDesk {
     const settled = turns.filter((turn) => !this.crew.holds(turn));
     if (settled.length !== turns.length && settled.length) this.threadDirty = true;
     this.conversation = { ...this.conversation, turns: settled };
+    this.flushConversation();
     this.flushThreadSnapshot();
     if (settled.length) saveThreadSnapshot(this.threadsDir, this.toSaved(this.conversation));
     this.conversation = { ...this.conversation, turns };
@@ -4117,6 +4140,7 @@ export class OrchestratorDesk {
       await work;
     } finally {
       this.runningPlans.delete(turnIdValue);
+      if (!this.thinking && !this.runningPlans.size) this.flushConversation();
     }
   }
 
@@ -6262,6 +6286,7 @@ export class OrchestratorDesk {
     this.watch.close();
     this.proactive.close();
     this.crew.close();
+    this.flushConversation();
     this.flushThreadSnapshot();
     this.forgetTold();
     this.assignments.clear();
