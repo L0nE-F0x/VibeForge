@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+## [4.10.0] - 2026-12-26
+
+Steer multi-workspace coding teams end to end through Viby and your phone, with pre-card and bulk per-session Auto-reply, a live objective ledger, and verified spoken and written reports.
+
 ### Added
 
 - **Pre-card and bulk per-session Auto-reply.** Turn per-session **Auto-reply** on or off for any live coding CLI before any status or question card appears — singly or in bulk across selected sessions or workspaces — via Viby (`talk` `auto-reply` / `stop-auto-reply`, or `start` with `autoReply: true`), the desktop **Running** list, or a paired writable phone (`POST /api/orchestrator/autoReply`). Stays strictly independent of **Keep watch** (neither toggles or widens the other), keeps merge/push/delete/spend/approval decisions with you, stays in memory only, and ends on **App Lock** or starting a new conversation.
@@ -2376,7 +2380,8 @@ curl -fsSL https://vibe-forge.net/install | bash
 
 The installer now installs the newest release rather than the latest commit.
 
-[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v4.9.0...HEAD
+[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v4.10.0...HEAD
+[4.10.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.10.0
 [4.9.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.9.0
 [4.8.2]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.8.2
 [4.8.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.8.1
