@@ -17,6 +17,42 @@ import { oneLine } from "./orchestrator-utils.js";
 const GIT_WORD = /^(?:status|diff|log|commits?|files|branch(?:es)?)$/i;
 const SEARCH = /^(?:tree(?:\s+[^\s].*)?|(?:search|grep)\s*[:=]\s*.+)$/i;
 
+export interface RunningSessionMeta {
+  ptyId: string;
+  handle: string;
+  agentName?: string;
+  /** 1-based ordinal when multiple live coding CLIs share the same agent/engine in the same workspace. */
+  instance?: number;
+  linked: boolean;
+  autoReply: boolean;
+  autoReplyPlanner: string | null;
+  openQuestions: number;
+  watched: boolean;
+}
+
+/**
+ * Compute deterministic 1-based `#1`/`#2` instance numbers only for live sessions that share
+ * the same workspace and identical agent/engine identity.
+ */
+export function computeInstanceNumbers(
+  sessions: ReadonlyArray<{ ptyId: string; workspaceKey: string; workerKey: string; startedAt?: string }>,
+): Map<string, number> {
+  const groups = new Map<string, Array<{ ptyId: string; startedAt: string }>>();
+  for (const s of sessions) {
+    const key = `${s.workspaceKey}\0${s.workerKey}`;
+    const list = groups.get(key) ?? [];
+    list.push({ ptyId: s.ptyId, startedAt: s.startedAt ?? "" });
+    groups.set(key, list);
+  }
+  const out = new Map<string, number>();
+  for (const list of groups.values()) {
+    if (list.length < 2) continue;
+    list.sort((a, b) => a.startedAt.localeCompare(b.startedAt) || a.ptyId.localeCompare(b.ptyId));
+    for (let i = 0; i < list.length; i += 1) out.set(list[i].ptyId, i + 1);
+  }
+  return out;
+}
+
 /**
  * What Viby is told, and may look at, when it answers a CLI or keeps watch: the CLIs that work on
  * one project, what they are doing, and the messages between them. Everything here is made from
@@ -30,7 +66,51 @@ export class VibyFacts {
     private readonly copies: MaestroCopies,
     /** What a CLI last reported to Viby, and when (ms). */
     private readonly reportOf: (ptyId: string) => { text: string; at: number } | null,
+    /** Independent per-session Auto-reply status from CrewChannel. */
+    private readonly crewStatusOf?: (ptyId: string) => { linked: boolean; auto: boolean; planner: string | null; openQuestions: number },
+    /** Independent Watch membership check from WatchDesk. */
+    private readonly isWatched?: (ptyId: string) => boolean,
   ) {}
+
+  /** Disambiguated handles, duplicate instance numbers (#1/#2), Auto-reply and Watch flags for live coding CLIs. */
+  runningMeta(sessions: readonly LiveSession[] = this.core.listLive().filter(isCodingCli)): Map<string, RunningSessionMeta> {
+    const handles = this.handles();
+    const agentNames = new Map<string, string>();
+    try {
+      for (const agent of this.core.store.listAgents()) agentNames.set(agent.id, agent.name);
+    } catch {
+      /* Unreadable agents directory is reported separately via context.unreadable. */
+    }
+    const instances = computeInstanceNumbers(
+      sessions.map((session) => {
+        const run = session.runId ? this.core.store.getRun(session.runId) : null;
+        const { engine } = this.nameOf(session);
+        const workspaceKey = session.workspaceId || path.resolve(session.programCwd || session.cwd);
+        const workerKey = session.agentId
+          ? `agent:${session.agentId}`
+          : `engine:${(session.programEngineId || session.engineId || run?.engine || engine).toLowerCase()}`;
+        return { ptyId: session.ptyId, workspaceKey, workerKey, startedAt: session.startedAt };
+      }),
+    );
+    const out = new Map<string, RunningSessionMeta>();
+    for (const session of sessions) {
+      const crew = this.crewStatusOf?.(session.ptyId);
+      const agentName = session.agentId ? agentNames.get(session.agentId) : undefined;
+      const instance = instances.get(session.ptyId);
+      out.set(session.ptyId, {
+        ptyId: session.ptyId,
+        handle: handles.get(session.ptyId) ?? session.ptyId,
+        ...(agentName ? { agentName } : {}),
+        ...(instance !== undefined ? { instance } : {}),
+        linked: Boolean(crew?.linked),
+        autoReply: Boolean(crew?.auto),
+        autoReplyPlanner: crew?.planner ?? null,
+        openQuestions: crew?.openQuestions ?? 0,
+        watched: Boolean(this.isWatched?.(session.ptyId)),
+      });
+    }
+    return out;
+  }
 
   /** A coding CLI as a card, a step and a planner name it: "Claude Code", and its workspace. */
   nameOf(session: LiveSession): { engine: string; workspace: string } {
@@ -139,11 +219,28 @@ export class VibyFacts {
     const homes = new Set(sessions.flatMap((session) => [session.workspaceId, this.home(session)]));
     const workspaces = this.core.store.readWorkspaces().workspaces.filter((item) => homes.has(item.id));
     const names = new Map(workspaces.map((item) => [item.id, item.name]));
+    const meta = this.runningMeta(sessions);
     return {
       now: this.core.now().getTime(),
       workspaces: workspaces.map(({ id, name, path: folder }) => ({ id, name, folder, git: true })),
       engines: [],
-      running: sessions.map((session) => ({ id: session.ptyId, ...this.nameOf(session), folder: session.programCwd || session.cwd, working: Boolean(session.working), orchestrated: Boolean(session.orchestrated) })),
+      running: sessions.map((session) => {
+        const info = meta.get(session.ptyId);
+        return {
+          id: session.ptyId,
+          ...this.nameOf(session),
+          ...(session.workspaceId ? { workspaceId: session.workspaceId } : {}),
+          ...(session.runId ? { runId: session.runId } : {}),
+          ...(session.agentId ? { agentId: session.agentId } : {}),
+          ...(info?.handle ? { handle: info.handle } : {}),
+          ...(info?.agentName ? { agentName: info.agentName } : {}),
+          ...(info?.instance !== undefined ? { instance: info.instance } : {}),
+          ...(info ? { linked: info.linked, autoReply: info.autoReply, autoReplyPlanner: info.autoReplyPlanner, watched: info.watched, openQuestions: info.openQuestions } : {}),
+          folder: session.programCwd || session.cwd,
+          working: Boolean(session.working),
+          orchestrated: Boolean(session.orchestrated),
+        };
+      }),
       copies: this.copies
         .list()
         .filter((copy) => homes.has(copy.workspaceId))

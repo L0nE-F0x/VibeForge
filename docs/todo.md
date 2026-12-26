@@ -1,6 +1,6 @@
 # To do
 
-What's next. What shipped is in `CHANGELOG.md` (4.9.0, 2026-12-26, is the latest release), and what has been verified, and how, is in `status.md`.
+What's next. What shipped is in `CHANGELOG.md` (4.10.0, 2026-12-26, is the latest release), and what has been verified, and how, is in `status.md`.
 
 ## Next: Viby and several CLIs at once
 
@@ -8,6 +8,13 @@ The plan is in [viby-orchestration.md](viby-orchestration.md). Parts 1 and 2 shi
 
 - [ ] The answer at the end of a turn from a CLI in a shell that has moved to another folder meanwhile: its log is looked for in the new folder, so whoever asked isn't given it.
 - [ ] Messages during a turn for Copilot CLI, OpenCode, Kimi Code and Grok Build, once tried.
+
+## Shipped in 4.10.0
+
+- [x] Native headless Viby orchestration across workspaces, categories, branches, saved agents (including `drop-proposal`, keeping `keep-proposal` user-only), routines (`apply`/`discard`), tasks (`say`, partial `apply`), runs (`restore`), workbench layouts, cut-off sessions, RambleVibes, and rich `inspect` queries ([viby-headless-orchestration.md](viby-headless-orchestration.md)).
+- [x] Pre-card and bulk per-session **Auto-reply** (`talk` `auto-reply`/`stop-auto-reply`/`draft`/`dismiss`, `start` `autoReply: true`, desktop **Running** toggles, and Phone Companion `POST /api/orchestrator/autoReply`), strictly independent of **Keep watch** and surviving follow-up `tell` messages and status card trims while clearing on App Lock.
+- [x] Planned-start (`new:<startStepId>`) runtime session substitution chaining newly launched CLIs into downstream `watch`, `talk`, and `tell` steps in one plan, plus duplicate-instance `#1`/`#2` ordinal and handle targeting with bulk set expansion.
+- [x] Durable `VibyObjective` ledger, expanded in-loop execution and post-**Go** continuation, authoritative postcondition verification, verified spoken/written completion reports (distinguishing *"started and working"* from *"finished"* with zero raw capture receipts), and full Phone Companion reconnect parity across all seven languages.
 
 ## Shipped in 4.9.0
 

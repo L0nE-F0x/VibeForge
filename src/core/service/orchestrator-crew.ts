@@ -19,6 +19,31 @@ type Result = TalkAnswers["viby"];
 type Action = "draft" | "send" | "dismiss" | "auto" | "pause";
 type CrewKind = Extract<MaestroNote["kind"], "status" | "question">;
 
+export interface CrewSessionStatus {
+  linked: boolean;
+  auto: boolean;
+  planner: string | null;
+  openQuestions: number;
+  pendingQuestionIds: string[];
+  assignment: string;
+}
+
+export type SetAutoReplyResult =
+  | { ok: true; ptyId: string; auto: boolean; planner: string; answeredOpen: number }
+  | { ok: false; ptyId: string; error: string };
+
+/** Extract a displayable planner id (e.g. "claude", "codex", "local") from the internal consent token without exposing binary paths or URLs. */
+function plannerIdFromConsent(consent: string | undefined): string | null {
+  if (!consent) return null;
+  try {
+    const parsed = JSON.parse(consent);
+    if (Array.isArray(parsed) && typeof parsed[0] === "string" && parsed[0]) return parsed[0];
+  } catch {
+    /* plain planner id */
+  }
+  return consent;
+}
+
 /** A CLI that Viby started or wrote to. Only while VibeForge runs. */
 interface Link {
   pty: string;
@@ -74,6 +99,8 @@ interface Hooks {
   change: (change: (turn: OrchestratorTurn) => boolean) => void;
   save: () => void;
   planner: () => string;
+  /** Plain-language explanation when `planner()` returns empty (e.g. Strict Offline or Codex AGENTS.md). */
+  plannerUnavailableReason?: () => string;
   think: (ask: CrewAsk, signal: AbortSignal, planner: string) => Promise<CrewThought | null>;
   /** This question waits for the person now. `passed`: what they have to decide, when Viby says so. */
   needed: (question: InboxMessage, passed?: string) => void;
@@ -123,6 +150,7 @@ export class CrewChannel {
   private runs: string[] = [];
   /** Their file is there and can't be read, so it isn't written over either. */
   private unreadable = false;
+  private locked = false;
   private closed = false;
 
   constructor(
@@ -151,14 +179,28 @@ export class CrewChannel {
     return !this.closed && agentTalk.on && security.controlSocketPolicy === "full";
   }
 
-  /** Bind only after a launch or actual message delivery, never from a claimed handle. A new assignment starts afresh; what is still open stays open. */
+  /** Bind only after a launch, actual message delivery, or explicit user Auto-reply opt-in. A new assignment preserves live Auto-reply on the same CLI session; a different CLI starts afresh. */
   connect(pty: string, assignment: string): void {
     const session = this.core.live.get(pty);
-    const token = this.core.ptyTokens.get(pty);
-    if (!this.on || this.messages.stopped(pty) || !session || !token || !isCodingCli(session)) return;
+    const token = this.core.ptyTokens.get(pty) ?? "";
+    if (!this.on || this.messages.stopped(pty) || !session || !isCodingCli(session)) return;
     const known = this.links.get(pty);
-    const { report, latest } = known && this.current(known) ? known : {};
-    this.links.set(pty, { pty, token, session: identity(session), assignment: this.clean(assignment) ?? "", history: [], reports: 0, questions: 0, turns: 0, report, latest });
+    const same = known && this.current(known) ? known : undefined;
+    const { report, latest, auto } = same ?? {};
+    const cleaned = this.clean(assignment);
+    this.links.set(pty, {
+      pty,
+      token,
+      session: identity(session),
+      assignment: cleaned ?? (assignment.trim() ? "" : (same?.assignment ?? "")),
+      history: [],
+      reports: 0,
+      questions: 0,
+      turns: 0,
+      report,
+      latest,
+      auto,
+    });
     this.keep(session, true);
     this.core.emit("orchestrator");
   }
@@ -167,6 +209,99 @@ export class CrewChannel {
   link(pty: string): void {
     const known = this.links.get(pty);
     if (!known || !this.current(known)) this.connect(pty, "");
+  }
+
+  /**
+   * Enable or disable per-session Auto-reply directly on a live coding CLI — works even BEFORE
+   * any status or question card exists. Completely independent of Watch permissions/membership.
+   */
+  setAutoReply(ptyId: string, enabled: boolean): SetAutoReplyResult {
+    if (!ptyId || typeof ptyId !== "string") {
+      return { ok: false, ptyId: String(ptyId ?? ""), error: "Pick a running CLI session." };
+    }
+    if (this.closed || this.messages.closing) {
+      return { ok: false, ptyId, error: CLOSED };
+    }
+    const session = this.core.live.get(ptyId);
+    if (!session || !isCodingCli(session)) {
+      return { ok: false, ptyId, error: "That CLI isn't running any more." };
+    }
+    if (!enabled) {
+      const link = this.links.get(ptyId);
+      if (link && this.current(link)) {
+        link.auto = undefined;
+        this.stopThinking(link.pty);
+        this.hooks.save();
+      }
+      return { ok: true, ptyId, auto: false, planner: "", answeredOpen: 0 };
+    }
+    if (this.locked) {
+      return { ok: false, ptyId, error: "Auto-reply can't be enabled while VibeForge is locked." };
+    }
+    const settings = this.core.store.readSettings();
+    if (!settings.agentTalk.on) {
+      return { ok: false, ptyId, error: "Auto-reply is unavailable because Agent Talk (CLI messages to Viby) is turned off in Settings." };
+    }
+    if (settings.security.controlSocketPolicy !== "full") {
+      return { ok: false, ptyId, error: "Auto-reply is unavailable because Control Socket Policy in Settings → Security is not set to Full." };
+    }
+    if (this.messages.stopped(ptyId)) {
+      return { ok: false, ptyId, error: "Messages to that CLI were stopped. Type in its terminal to resume before enabling Auto-reply." };
+    }
+    const planner = this.hooks.planner();
+    if (!planner) {
+      const detail =
+        this.hooks.plannerUnavailableReason?.() ||
+        "Auto-reply isn't available with the current Viby planner (check Settings → Viby, Strict Offline Mode, or ~/.codex/AGENTS.md).";
+      return { ok: false, ptyId, error: detail };
+    }
+    this.link(ptyId);
+    const link = this.links.get(ptyId);
+    const linked = link && this.current(link) ? link : null;
+    if (!linked) {
+      return { ok: false, ptyId, error: "Could not link that CLI session for Auto-reply." };
+    }
+    linked.auto = planner;
+    this.steppedIn(linked);
+    let answeredOpen = 0;
+    for (const open of this.messages.askedViby()) {
+      const work = this.workOn(open.id);
+      if (open.from?.ptyId === linked.pty && !work.draft && !work.controller && !this.hooks.watched(open, linked.pty)) {
+        if (this.answerItself(open, linked)) answeredOpen += 1;
+      }
+    }
+    this.hooks.save();
+    return {
+      ok: true,
+      ptyId,
+      auto: true,
+      planner: plannerIdFromConsent(planner) ?? planner,
+      answeredOpen,
+    };
+  }
+
+  /** Authoritative per-session crew / Auto-reply status for one PTY (pure read). */
+  statusOf(ptyId: string): CrewSessionStatus {
+    const raw = this.links.get(ptyId);
+    const linked = raw && this.current(raw) ? raw : null;
+    const open = this.messages.askedVibyBy(ptyId).filter(isOpen);
+    return {
+      linked: Boolean(linked),
+      auto: Boolean(linked?.auto),
+      planner: plannerIdFromConsent(linked?.auto),
+      openQuestions: open.length,
+      pendingQuestionIds: open.map((q) => q.id),
+      assignment: linked?.assignment ?? "",
+    };
+  }
+
+  /** Authoritative per-session crew / Auto-reply statuses for all live coding CLIs. */
+  listStatuses(): Map<string, CrewSessionStatus> {
+    const out = new Map<string, CrewSessionStatus>();
+    for (const session of this.core.live.values()) {
+      if (isCodingCli(session)) out.set(session.ptyId, this.statusOf(session.ptyId));
+    }
+    return out;
   }
 
   private get runsFile(): string {
@@ -204,7 +339,7 @@ export class CrewChannel {
   private current(link: Link): LiveSession | null {
     const session = this.core.live.get(link.pty);
     if (!this.on || this.links.get(link.pty) !== link || this.messages.stopped(link.pty)) return null;
-    return session && isCodingCli(session) && this.core.ptyTokens.get(link.pty) === link.token && identity(session) === link.session ? session : null;
+    return session && isCodingCli(session) && (this.core.ptyTokens.get(link.pty) ?? "") === link.token && identity(session) === link.session ? session : null;
   }
 
   /** What a CLI last reported to Viby, and when (ms). */
@@ -235,7 +370,6 @@ export class CrewChannel {
     const link = turn.note && this.links.get(turn.note.ptyId);
     if (link?.latest === turn.id) {
       link.latest = undefined;
-      link.auto = undefined;
     }
   }
 
@@ -299,7 +433,7 @@ export class CrewChannel {
   ): Promise<Result> {
     if (!this.on) return refuse(CLOSED);
     const link = this.links.get(pty) ?? this.relink(pty);
-    if (!link || gone.aborted || !this.current(link)) return refuse(NOT_LINKED);
+    if (!link || !link.token || gone.aborted || !this.current(link)) return refuse(NOT_LINKED);
     if (!(await this.core.refreshShellForeground(pty, true))) return refuse(CLOSED);
     const session = this.current(link);
     if (!session || gone.aborted) return refuse(CLOSED);
@@ -570,7 +704,7 @@ export class CrewChannel {
     work.complete?.(result);
   }
 
-  /** What a person does on a card. `id` is the question's, or the card's own when nothing is asked there. */
+  /** What a person does on a card or directly on a live session. `id` is the question's, the card's, or (for "auto"/"pause") a live `ptyId`. */
   async respond(id: string, action: Action, text?: string): Promise<boolean> {
     if (!id || typeof id !== "string" || !this.on || this.messages.closing) return false;
     const question = this.messages.askedViby().find((item) => item.id === id);
@@ -578,6 +712,9 @@ export class CrewChannel {
     const asker = this.messages.message(id)?.from?.ptyId;
     const link = asker ? this.links.get(asker) : [...this.links.values()].find((item) => item.latest === id);
     const linked = link && this.current(link) ? link : null;
+    if ((action === "auto" || action === "pause") && !linked && !question && this.core.live.has(id)) {
+      return this.setAutoReply(id, action === "auto").ok;
+    }
     if (!question && !linked) return false;
     const work = question ? this.workOn(question.id) : null;
     switch (action) {
@@ -592,21 +729,10 @@ export class CrewChannel {
         return true;
       case "pause":
         if (!linked) return false;
-        linked.auto = undefined;
-        this.stopThinking(linked.pty);
-        this.hooks.save();
-        return true;
+        return this.setAutoReply(linked.pty, false).ok;
       case "auto": {
-        const planner = this.hooks.planner();
-        if (!linked || !planner) return false;
-        linked.auto = planner;
-        this.steppedIn(linked);
-        for (const open of this.messages.askedViby()) {
-          const { draft, controller } = this.workOn(open.id);
-          if (open.from?.ptyId === linked.pty && !draft && !controller && !this.hooks.watched(open, linked.pty)) this.answerItself(open, linked);
-        }
-        this.hooks.save();
-        return true;
+        if (!linked) return false;
+        return this.setAutoReply(linked.pty, true).ok;
       }
       case "draft":
         if (!question || !linked || work?.controller) return false;
@@ -723,6 +849,7 @@ export class CrewChannel {
 
   /** What a person allowed doesn't go on behind a locked screen. */
   setLocked(locked: boolean): void {
+    this.locked = locked;
     if (locked) this.endAuto();
   }
 

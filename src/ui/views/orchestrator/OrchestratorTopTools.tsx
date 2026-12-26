@@ -1,5 +1,5 @@
-import { BellRing, BookOpen, Check, FileText, History, Inbox, Monitor, MoreHorizontal, Pencil, Plus, Radar, RotateCcw, Settings, Square, SquareTerminal, Trash2, X } from "lucide-react";
-import { useContext, useEffect, useState } from "react";
+import { BellRing, BookOpen, Check, Eye, FileText, History, Inbox, MessagesSquare, Monitor, MoreHorizontal, Pencil, Plus, Radar, RotateCcw, Settings, Square, SquareTerminal, Trash2, X } from "lucide-react";
+import { useContext, useEffect, useMemo, useState } from "react";
 import type { LiveSession } from "../../../shared/api.js";
 import { worthSaying } from "../../../shared/waits.js";
 import { call, useLive, useNow, useOrchestrator, useProactiveVoice, useRemoteMachines, useSettings, useWorkspaces } from "../../api.js";
@@ -11,7 +11,7 @@ import { useAction, useDeleted, useNav, useToast } from "../../state.js";
 import { LearnedReactions } from "./Reactions.js";
 import { isCodingCli, LeaveBar } from "./shared.js";
 
-/** Header chip listing all active coding CLIs, with quick jump & per-CLI or all-Viby stop. */
+/** Header chip listing all active coding CLIs, with quick jump, independent Auto-reply toggle, Watch status, and stop. */
 export function RunningPill() {
   const t = useT();
   const { go } = useNav();
@@ -19,11 +19,27 @@ export function RunningPill() {
   const leaveBar = useContext(LeaveBar);
   const live = useLive().data ?? [];
   const workspaces = useWorkspaces().data?.workspaces ?? [];
+  const view = useOrchestrator().data;
   const now = useNow(20_000);
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+  const [togglingAuto, setTogglingAuto] = useState<ReadonlySet<string>>(() => new Set());
   const clis = live.filter(isCodingCli);
   const own = clis.filter((item) => item.orchestrated);
   const working = clis.some((item) => item.working);
+
+  const statusByPtyId = useMemo(() => {
+    const map = new Map<string, NonNullable<NonNullable<typeof view>["runningStatuses"]>[number]>();
+    for (const status of view?.runningStatuses ?? []) map.set(status.ptyId, status);
+    return map;
+  }, [view?.runningStatuses]);
+
+  const watchedPtyIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const cli of view?.watch?.watched ?? []) {
+      if (cli.ptyId && !cli.closed) set.add(cli.ptyId);
+    }
+    return set;
+  }, [view?.watch?.watched]);
 
   useEffect(() => {
     if (!clis.length) setAnchor(null);
@@ -44,8 +60,30 @@ export function RunningPill() {
     }
   };
 
+  const toggleAutoReply = async (ptyId: string, currentlyAuto: boolean) => {
+    if (togglingAuto.has(ptyId)) return;
+    setTogglingAuto((prev) => new Set(prev).add(ptyId));
+    try {
+      const ok = await call("orchestrator.crew", ptyId, currentlyAuto ? "pause" : "auto");
+      if (!ok) fail(new Error(t("orch.failed")), t("orch.failed"));
+    } catch (error: unknown) {
+      fail(error, t("orch.failed"));
+    } finally {
+      setTogglingAuto((prev) => {
+        const next = new Set(prev);
+        next.delete(ptyId);
+        return next;
+      });
+    }
+  };
+
   const wsName = (wsId: string | null) => (wsId ? workspaces.find((w) => w.id === wsId)?.name : undefined);
   const doing = (item: LiveSession) => doingText(t, worthSaying(item.doing), now);
+  const labelCounts = new Map<string, number>();
+  for (const item of clis) {
+    const base = `${item.program || item.title}::${item.workspaceId ?? ""}`;
+    labelCounts.set(base, (labelCounts.get(base) ?? 0) + 1);
+  }
 
   return (
     <>
@@ -72,36 +110,64 @@ export function RunningPill() {
               )}
             </div>
             <div className="orch-review-list">
-              {clis.map((item) => (
-                <div key={item.ptyId} className="orch-member row">
-                  <button
-                    type="button"
-                    className="menu-item grow"
-                    onClick={() => {
-                      setAnchor(null);
-                      leaveBar?.();
-                      go({ view: "code", workspaceId: item.workspaceId ?? undefined, ptyId: item.ptyId });
-                    }}
-                  >
-                    <span className={`viby-dot${item.working ? " working" : ""}`} />
-                    <span className="vstack grow" style={{ gap: 1 }}>
-                      <span className="truncate">
-                        {item.program || item.title}
-                        {wsName(item.workspaceId) ? ` · ${wsName(item.workspaceId)}` : ""}
+              {clis.map((item) => {
+                const status = statusByPtyId.get(item.ptyId);
+                const autoReply = Boolean(status?.autoReply);
+                const watched = Boolean(status?.watched ?? watchedPtyIds.has(item.ptyId));
+                const baseKey = `${item.program || item.title}::${item.workspaceId ?? ""}`;
+                const duplicated = (labelCounts.get(baseKey) ?? 0) > 1;
+                const displayName = duplicated && status?.handle ? status.handle : (item.program || item.title);
+                const busyAuto = togglingAuto.has(item.ptyId);
+                return (
+                  <div key={item.ptyId} className="orch-member row" style={{ gap: 4 }}>
+                    <button
+                      type="button"
+                      className="menu-item grow"
+                      style={{ minWidth: 0 }}
+                      onClick={() => {
+                        setAnchor(null);
+                        leaveBar?.();
+                        go({ view: "code", workspaceId: item.workspaceId ?? undefined, ptyId: item.ptyId });
+                      }}
+                    >
+                      <span className={`viby-dot${item.working ? " working" : ""}`} />
+                      <span className="vstack grow" style={{ gap: 1, minWidth: 0 }}>
+                        <span className="truncate">
+                          {displayName}
+                          {wsName(item.workspaceId) ? ` · ${wsName(item.workspaceId)}` : ""}
+                        </span>
+                        {doing(item) && <span className="menu-note truncate">{doing(item)}</span>}
                       </span>
-                      {doing(item) && <span className="menu-note">{doing(item)}</span>}
-                    </span>
-                    {item.orchestrated && <span className="viby-tag">{t("orch.mine")}</span>}
-                  </button>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    icon={Square}
-                    tip={t("orch.stopOne")}
-                    onClick={() => void stopOne(item.ptyId, item.runId)}
-                  />
-                </div>
-              ))}
+                      {watched && (
+                        <span className="viby-tag" {...tipProps(t("orch.watched"))}>
+                          <Eye size={10} style={{ verticalAlign: "-1px", marginRight: 2 }} />
+                          {t("orch.watched")}
+                        </span>
+                      )}
+                      {item.orchestrated && !watched && <span className="viby-tag">{t("orch.mine")}</span>}
+                    </button>
+                    <button
+                      type="button"
+                      className={`viby-chip${autoReply ? " action" : ""}`}
+                      aria-pressed={autoReply}
+                      disabled={busyAuto}
+                      data-testid={`running-auto-reply-${item.ptyId}`}
+                      {...tipProps(autoReply ? t("orch.crew.pause") : t("orch.autoReplyTip"))}
+                      onClick={() => void toggleAutoReply(item.ptyId, autoReply)}
+                    >
+                      <MessagesSquare size={11} />
+                      <span>{t("orch.crew.auto")}</span>
+                    </button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      icon={Square}
+                      tip={t("orch.stopOne")}
+                      onClick={() => void stopOne(item.ptyId, item.runId)}
+                    />
+                  </div>
+                );
+              })}
             </div>
           </div>
         </Popover>

@@ -130,6 +130,18 @@ function findMatch<T>(query: string, items: readonly T[], nameOf: (item: T) => s
   return best ? match : fuzzyMatchName(cleaned, items, nameOf);
 }
 
+function runningNamesForReflex(r: PlanContext["running"][number]): string[] {
+  return [
+    r.id,
+    ...(r.handle ? [r.handle] : []),
+    ...(r.agentName ? [r.agentName, `${r.agentName} ${r.workspace}`, `${r.agentName} in ${r.workspace}`] : []),
+    ...(r.instance ? [`${r.engine} #${r.instance}`, ...(r.agentName ? [`${r.agentName} #${r.instance}`] : [])] : []),
+    r.engine,
+    `${r.engine} ${r.workspace}`,
+    `${r.engine} in ${r.workspace}`,
+  ];
+}
+
 function buildShowStep(rawTarget: string, context: PlanContext, looking?: Looking | null): { step: ReflexRawStep; label: string } | null {
   const cleaned = rawTarget
     .replace(/^(?:the|my|die|der|das|los|las|les|os|as)\s+/i, "")
@@ -179,7 +191,7 @@ function buildShowStep(rawTarget: string, context: PlanContext, looking?: Lookin
   const ws = findMatch(cleaned, context.workspaces, (w) => [w.id, w.name]);
   if (ws) return { step: { kind: "show", workspace: ws.id }, label: ws.name };
 
-  const cli = findMatch(cleaned, context.running, (r) => [r.id, r.engine, `${r.engine} ${r.workspace}`, `${r.engine} in ${r.workspace}`]);
+  const cli = findMatch(cleaned, context.running, runningNamesForReflex);
   if (cli) return { step: { kind: "show", target: cli.id }, label: `${cli.engine} · ${cli.workspace}` };
 
   const agent = findMatch(cleaned, context.agents ?? [], (a) => [a.id, a.name]);
@@ -664,6 +676,15 @@ function workbenchReflex(lower: string, looking?: Looking | null): LocalReflex |
   if (/^(?:focus )?(?:prev|previous) (?:pane|terminal)$/.test(lower)) {
     return { kind: "steps", tag: "workbench", label: "Previous pane", rawSteps: [{ kind: "workbench", prompt: "prev-pane" }] };
   }
+  if (/^tile (?:the )?(?:panes|terminals)$/.test(lower)) {
+    return { kind: "steps", tag: "workbench", label: "Tile panes", rawSteps: [{ kind: "workbench", prompt: "tile-panes" }] };
+  }
+  if (/^(?:put panes in )?one row$/.test(lower)) {
+    return { kind: "steps", tag: "workbench", label: "One row", rawSteps: [{ kind: "workbench", prompt: "one-row" }] };
+  }
+  if (/^single pane$/.test(lower)) {
+    return { kind: "steps", tag: "workbench", label: "Single pane", rawSteps: [{ kind: "workbench", prompt: "single-pane" }] };
+  }
   if (/^(?:open|reveal) (?:this |the )?folder$/.test(lower) && looking?.workspaceId) {
     return { kind: "steps", tag: "workbench", label: "Open folder", rawSteps: [{ kind: "workbench", prompt: "open-folder", workspace: looking.workspaceId }] };
   }
@@ -981,7 +1002,7 @@ export function resolveLocalReflex(
 
     const readCli = /^read(?:\s+(all)(?:\s+of)?)?\s+(?:the\s+)?(.+?)(?:(?:'s|’s)\s+(?:last\s+)?(?:reply|answer|output))?$/i.exec(stripped);
     if (readCli && !/\b(?:file|folder|doc|docs|readme|page|url|http)\b/i.test(readCli[2])) {
-      const cli = findMatch(readCli[2], context.running, (r) => [r.id, r.engine, `${r.engine} ${r.workspace}`, `${r.engine} in ${r.workspace}`]);
+      const cli = findMatch(readCli[2], context.running, runningNamesForReflex);
       if (cli) {
         return {
           kind: "steps",
@@ -994,7 +1015,7 @@ export function resolveLocalReflex(
 
     const stopCli = /^stop\s+(?:the\s+)?(.+)$/i.exec(stripped);
     if (stopCli && !/^(?:thinking|all|talking|listening|download)$/i.test(stopCli[1].trim())) {
-      const cli = findMatch(stopCli[1], context.running, (r) => [r.id, r.engine, `${r.engine} ${r.workspace}`, `${r.engine} in ${r.workspace}`]);
+      const cli = findMatch(stopCli[1], context.running, runningNamesForReflex);
       if (cli) {
         return {
           kind: "steps",

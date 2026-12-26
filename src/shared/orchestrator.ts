@@ -24,8 +24,10 @@ import {
   parseOptions,
   parseRoutineSchedule,
   parseTaskStatus,
+  SESSION_BULK_TALK_ACTIONS,
 } from "./orchestrator-actions.js";
 import { inspectsQuotas, keySequenceFor, parseWorkbenchAction } from "./orchestrator-intel.js";
+import type { VibyObjective } from "./orchestrator-objective.js";
 import { inspectsSettings, resolveSettingsStep, type PlanSettingsContext, type SettingsDetail } from "./orchestrator-settings.js";
 import { computerStepIssue } from "./computer-use.js";
 import type { VibyReaction } from "./reactions.js";
@@ -40,6 +42,7 @@ export * from "./computer-use.js";
 export * from "./orchestrator-actions.js";
 export * from "./orchestrator-fuzzy.js";
 export * from "./orchestrator-intel.js";
+export * from "./orchestrator-objective.js";
 export * from "./orchestrator-reflex.js";
 export * from "./orchestrator-repair.js";
 export * from "./orchestrator-risk.js";
@@ -181,6 +184,12 @@ export interface OrchestratorStep {
   issueDetail?: string;
   /** start: on the job with a swarm of sub-agents, each CLI in its own way (launch-options.ts swarmWay). */
   swarm?: boolean;
+  /** start / adopt: enable per-session Viby auto-reply immediately after launch (before any status card exists). */
+  autoReply?: boolean;
+  /** Authoritative postcondition verification status set after carrying out this step. */
+  verified?: boolean;
+  /** Human-readable postcondition verification summary for this step. */
+  verification?: string;
   /** start, on a branch: files changed in the workspace and not committed, which the copy won't have. */
   dirty?: number;
   /** workspace: its name, the folder it is (made if missing), and whether to `git init` a folder it makes. */
@@ -275,7 +284,7 @@ export interface MaestroCopy {
 
 /** The fields a plan card can change on a step before Go. */
 export type StepPatch = Partial<
-  Pick<OrchestratorStep, "engineId" | "agentId" | "workspaceId" | "branch" | "prompt" | "target" | "model" | "effort" | "cliMode" | "swarm" | "name" | "folder" | "git" | "description" | "schedule" | "status" | "options">
+  Pick<OrchestratorStep, "engineId" | "agentId" | "workspaceId" | "branch" | "prompt" | "target" | "model" | "effort" | "cliMode" | "swarm" | "autoReply" | "name" | "folder" | "git" | "description" | "schedule" | "status" | "options">
 > & { agyOrchestrator?: AgyOrchestratorConfig | null };
 
 export type OrchestratorProblem = "noEngine" | "failed" | "unreadable" | "timeout" | "stopped" | "signIn";
@@ -322,6 +331,8 @@ export type VibyWord =
   | { kind: "read"; engine: string; workspace: string; reply: string; all: boolean; fromScreen: boolean }
   /** A reminder came due, in the person's language. */
   | { kind: "reminder"; text: string }
+  /** Verified multi-step or post-Go completion report spoken on an active call. */
+  | { kind: "report"; text: string; turnId?: string }
   | { kind: "problem" }
   | { kind: "hangup" };
 
@@ -474,6 +485,18 @@ export interface OrchestratorView {
   proactiveMissed?: MissedProactiveCall[];
   /** Number of distilled RambleVibes prompts waiting in Viby's inbox. */
   rambleCount?: number;
+  /** Active or most recent durable multi-step orchestration objective for this thread. */
+  objective?: VibyObjective | null;
+  /** Authoritative per-session auto-reply, watch, and open-question status for live coding CLIs. */
+  runningStatuses?: Array<{
+    ptyId: string;
+    handle: string;
+    autoReply: boolean;
+    autoReplyPlanner?: string | null;
+    linked: boolean;
+    watched: boolean;
+    openQuestions: number;
+  }>;
   /** Set when Local Viby is active and the server's reported context window is smaller than the rules need. */
   localContextWarning?: { contextLength: number; neededTokens: number } | null;
 }
@@ -637,6 +660,21 @@ export interface PlanContext {
     engineId?: string;
     agentId?: string;
     id: string;
+    handle?: string;
+    runId?: string | null;
+    workspaceId?: string;
+    agentName?: string;
+    instance?: number;
+    model?: string;
+    effort?: string;
+    swarm?: boolean;
+    linked?: boolean;
+    autoReply?: boolean;
+    autoReplyPlanner?: string | null;
+    watched?: boolean;
+    openQuestions?: number;
+    queuedMessages?: number;
+    plannedStepId?: string;
     engine: string;
     workspace: string;
     folder: string;
@@ -653,6 +691,10 @@ export interface PlanContext {
     since?: number;
     background?: number;
   }>;
+  /** Workspace categories configured in Code, for resolving category actions by name or id. */
+  categories?: Array<{ id: string; name: string }>;
+  /** Active or most recent durable multi-step objective so continuation turns preserve progress. */
+  objective?: VibyObjective | null;
   /** Messages between them, and to Viby, that wait to go in or for their answer, oldest first. */
   messages?: PlanMessage[];
   /** Those of them that wait on each other in a circle, by id. */
@@ -739,33 +781,85 @@ export interface PlanContext {
 
 /**
  * The context a plan's steps are checked against: what is here, plus any workspaces, agents, skills,
- * tasks, routines, or chats that earlier steps in the same plan will create, under placeholder ids.
+ * tasks, routines, chats, categories, or newly started/adopted CLI sessions that earlier steps in
+ * the same plan will create, under placeholder ids (`new:<stepId>`).
  */
 export function withPlannedWorkspaces(context: PlanContext, steps: readonly OrchestratorStep[]): PlanContext {
   const active = steps.filter((step) => step.state === "planned" || step.state === "running");
   const plannedWs = active.filter((step) => step.kind === "workspace" && (!step.action || step.action === "create"));
+  const plannedCats = active.filter((step) => step.kind === "workspace" && normalizeWorkspaceAction(step.action) === "category-create");
   const plannedAgents = active.filter((step) => step.kind === "agent" && step.action === "create");
   const plannedSkills = active.filter((step) => step.kind === "skill" && step.action === "create");
   const plannedTasks = active.filter((step) => step.kind === "task" && (step.action === "create" || step.action === "create-run" || (!step.action && !step.target)));
   const plannedRoutines = active.filter((step) => step.kind === "routine" && step.action === "create");
   const plannedChats = active.filter((step) => step.kind === "chat" && step.action === "create");
-  if (!plannedWs.length && !plannedAgents.length && !plannedSkills.length && !plannedTasks.length && !plannedRoutines.length && !plannedChats.length) {
+  const plannedStarts = active.filter((step) => step.kind === "start" || step.kind === "adopt");
+  if (
+    !plannedWs.length &&
+    !plannedCats.length &&
+    !plannedAgents.length &&
+    !plannedSkills.length &&
+    !plannedTasks.length &&
+    !plannedRoutines.length &&
+    !plannedChats.length &&
+    !plannedStarts.length
+  ) {
     return context;
+  }
+  const workspaces = [
+    ...context.workspaces,
+    ...plannedWs.map((step) => ({ id: plannedId(step.id), name: step.name ?? "", folder: step.folder ?? "", git: Boolean(step.git) })),
+  ];
+  const agents = plannedAgents.length
+    ? [
+        ...(context.agents ?? []),
+        ...plannedAgents.map((step) => ({ id: plannedId(step.id), name: step.name ?? "", engine: step.engineId, places: step.places ?? [] })),
+      ]
+    : context.agents;
+  const existingRunningIds = new Set(context.running.map((item) => item.id));
+  const synthesizedRunning: PlanContext["running"] = [];
+  for (const step of plannedStarts) {
+    const id = plannedId(step.id);
+    if (existingRunningIds.has(id)) continue;
+    existingRunningIds.add(id);
+    const ws = workspaces.find((item) => item.id === step.workspaceId);
+    const agent = step.agentId ? (agents ?? []).find((item) => item.id === step.agentId) : undefined;
+    const engineRow = step.engineId ? context.engines.find((item) => item.id === step.engineId) : undefined;
+    const engine = agent?.name || engineRow?.label || step.engineId || (step.kind === "adopt" ? step.asked || "External CLI" : "CLI");
+    const effectiveEngineId = step.engineId || agent?.engine || undefined;
+    synthesizedRunning.push({
+      id,
+      ...(effectiveEngineId ? { engineId: effectiveEngineId } : {}),
+      ...(step.agentId ? { agentId: step.agentId } : {}),
+      ...(agent?.name ? { agentName: agent.name } : {}),
+      ...(ws?.id ? { workspaceId: ws.id } : step.workspaceId ? { workspaceId: step.workspaceId } : {}),
+      engine,
+      workspace: ws?.name ?? "",
+      folder: ws?.folder ?? step.folder ?? "",
+      working: true,
+      orchestrated: true,
+      ...(step.branch ? { branch: step.branch } : {}),
+      ...(step.prompt ? { asked: step.prompt.slice(0, 120) } : {}),
+      ...(step.model ? { model: step.model } : {}),
+      ...(step.effort ? { effort: step.effort } : {}),
+      ...(step.swarm ? { swarm: true } : {}),
+      ...(step.autoReply ? { autoReply: true } : {}),
+      plannedStepId: step.id,
+    });
   }
   return {
     ...context,
-    workspaces: [
-      ...context.workspaces,
-      ...plannedWs.map((step) => ({ id: plannedId(step.id), name: step.name ?? "", folder: step.folder ?? "", git: false })),
-    ],
-    ...(plannedAgents.length
+    workspaces,
+    ...(synthesizedRunning.length ? { running: [...context.running, ...synthesizedRunning] } : {}),
+    ...(plannedCats.length
       ? {
-          agents: [
-            ...(context.agents ?? []),
-            ...plannedAgents.map((step) => ({ id: plannedId(step.id), name: step.name ?? "", engine: step.engineId, places: step.places ?? [] })),
+          categories: [
+            ...(context.categories ?? []),
+            ...plannedCats.map((step) => ({ id: plannedId(step.id), name: (step.name ?? step.prompt ?? "").trim() })),
           ],
         }
       : {}),
+    ...(plannedAgents.length ? { agents } : {}),
     ...(plannedSkills.length
       ? {
           skills: [
@@ -860,9 +954,29 @@ export function stepIssue(step: OrchestratorStep, context: PlanContext): StepIss
       if (!folderNameOk(step.name ?? "") || !folderPathOk(step.folder ?? "")) return "folder";
       return null;
     }
+    if (action === "category-create") {
+      return (step.name ?? step.prompt ?? "").trim() ? null : "name";
+    }
+    if (action === "category-rename") {
+      if (!step.target.trim()) return "target";
+      return (step.name ?? step.prompt ?? "").trim() ? null : "name";
+    }
+    if (action === "category-move") {
+      if (!step.target.trim()) return "target";
+      const pos = (step.status || step.prompt || parseOptions(step.options).str("index") || "").trim().toLowerCase();
+      return pos && /^(?:top|first|bottom|last|up|down|\d+)$/.test(pos) ? null : "prompt";
+    }
+    if (action === "category-delete") {
+      return step.target.trim() ? null : "target";
+    }
+    if (action === "category-assign" || action === "category-unassign") {
+      if (!step.workspaceId || !context.workspaces.some((item) => item.id === step.workspaceId)) return "workspace";
+      return step.target.trim() ? null : "target";
+    }
     const wsId = step.workspaceId || step.target;
     if (!wsId || !context.workspaces.some((item) => item.id === wsId)) return "workspace";
     if (action === "rename") return folderNameOk(step.name ?? step.prompt ?? "") ? null : "name";
+    if (action === "open-branch") return (step.branch || step.prompt || "").trim() ? null : "prompt";
     if (action === "move") {
       const pos = (step.status || step.prompt || parseOptions(step.options).str("index") || "").trim().toLowerCase();
       if (!pos) return "prompt";
@@ -903,6 +1017,7 @@ export function stepIssue(step: OrchestratorStep, context: PlanContext): StepIss
     return computerStepIssue(step);
   }
   if (step.kind === "inspect") {
+    const inspectAct = (step.action ?? "").trim().toLowerCase();
     if (
       inspectsQuotas(step.prompt) ||
       inspectsQuotas(step.target) ||
@@ -912,21 +1027,36 @@ export function stepIssue(step: OrchestratorStep, context: PlanContext): StepIss
       inspectsStorage(step.target) ||
       inspectsProblems(step.prompt) ||
       inspectsProblems(step.target) ||
-      step.action === "storage" ||
-      step.action === "problems" ||
-      step.action === "diagnostics" ||
-      step.action === "screen" ||
-      step.action === "desktop" ||
-      step.action === "windows" ||
-      step.action === "app-ui" ||
-      step.action === "browser-ui"
+      inspectAct === "storage" ||
+      inspectAct === "problems" ||
+      inspectAct === "diagnostics" ||
+      inspectAct === "external-sessions" ||
+      inspectAct === "screen" ||
+      inspectAct === "desktop" ||
+      inspectAct === "zoom" ||
+      inspectAct === "windows" ||
+      inspectAct === "app-ui" ||
+      inspectAct === "browser-ui" ||
+      inspectAct === "watch" ||
+      inspectAct === "sessions" ||
+      inspectAct === "auto-reply" ||
+      inspectAct === "questions" ||
+      inspectAct === "messages" ||
+      inspectAct === "rambles" ||
+      inspectAct === "cutoff" ||
+      inspectAct === "proactive" ||
+      inspectAct === "updates"
     ) {
       return null;
     }
-    if (step.action === "compare") {
+    if (inspectAct === "proposals") {
+      if (step.target && context.agents && !context.agents.some((a) => a.id === step.target)) return "target";
+      return null;
+    }
+    if (inspectAct === "compare") {
       return (context.copies ?? []).length > 0 ? null : "copy";
     }
-    if (step.action === "search" && !step.prompt.trim()) {
+    if (inspectAct === "search" && !step.prompt.trim()) {
       return "prompt";
     }
     if (step.action && ["agent", "skill", "routine", "task", "chat", "run"].includes(step.action)) {
@@ -992,7 +1122,7 @@ export function stepIssue(step: OrchestratorStep, context: PlanContext): StepIss
       return null;
     }
     if (!step.target || (context.agents && !context.agents.some((item) => item.id === step.target))) return "target";
-    if (action === "delete" || action === "memory-clear") return null;
+    if (action === "delete" || action === "memory-clear" || action === "drop-proposal" || action === "keep-proposal") return null;
     if (action === "memory-set" || action === "memory-append") return step.prompt.trim() ? null : "prompt";
     if (action === "add-folder" || action === "remove-folder") {
       const places = step.places ?? [];
@@ -1084,6 +1214,7 @@ export function stepIssue(step: OrchestratorStep, context: PlanContext): StepIss
       return step.prompt.trim() ? null : "prompt";
     }
     if (!step.target || (context.tasks && !context.tasks.some((item) => item.id === step.target))) return "target";
+    if (action === "say") return step.prompt.trim() ? null : "prompt";
     if (action === "status") return parseTaskStatus(step.status || step.prompt) ? null : "prompt";
     if (action === "edit") {
       if (step.workspaceId && !context.workspaces.some((item) => item.id === step.workspaceId)) return "workspace";
@@ -1124,11 +1255,14 @@ export function stepIssue(step: OrchestratorStep, context: PlanContext): StepIss
     return null;
   }
   if (step.kind === "talk") {
-    const action = normalizeTalkAction(step.action);
+    const action = normalizeTalkAction(step.action, step.prompt, step.options);
     if (!action) return "prompt";
     if (action === "answer") {
       if (!context.messages?.some((item) => item.id === step.target && wantsAnswer(item.kind))) return "message";
       return step.prompt.trim() ? null : "prompt";
+    }
+    if (action === "draft" || action === "dismiss") {
+      return context.messages?.some((item) => item.id === step.target && wantsAnswer(item.kind)) ? null : "message";
     }
     if (action === "go-on" || action === "withdraw") return context.messages?.some((item) => item.id === step.target && item.inLine) ? null : "message";
     // What a CLI wrote stays its own.
@@ -1138,6 +1272,17 @@ export function stepIssue(step: OrchestratorStep, context: PlanContext): StepIss
     }
     // Only a turn beside the conversation hands something to the person: here the person is the one it talks to.
     if (action === "person") return "prompt";
+    if (SESSION_BULK_TALK_ACTIONS.includes(action)) {
+      if (step.target === "all") return context.running.length > 0 ? null : "target";
+      if (step.agents?.length) {
+        if (step.target && !context.running.some((item) => item.id === step.target)) return "target";
+        return step.agents.every((id) => context.running.some((item) => item.id === id)) ? null : "target";
+      }
+      if (step.workspaceId) {
+        return context.workspaces.some((item) => item.id === step.workspaceId) ? null : "workspace";
+      }
+      return context.running.some((item) => item.id === step.target) ? null : "target";
+    }
     if (!context.running.some((item) => item.id === step.target)) return "target";
     if (action === "review" || action === "send-draft") {
       const other = step.agents?.[0] ?? "";

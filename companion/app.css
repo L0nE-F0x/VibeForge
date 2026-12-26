@@ -560,6 +560,7 @@ html.keyboard textarea { min-height: 44px; max-height: 6.5em; }
 .chip.waiting { color: var(--amber); border-color: color-mix(in srgb, var(--amber) 45%, transparent); background: color-mix(in srgb, var(--amber) 10%, transparent); }
 .chip.working { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, transparent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
 .chip.done { color: var(--faint); }
+.chip.bad { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 45%, transparent); background: color-mix(in srgb, var(--bad) 10%, transparent); }
 
 /* ---------------------------------------------------------------- Pairing, Home Landing & Settings */
 .pair-view { align-items: stretch; }
@@ -836,8 +837,14 @@ html.keyboard textarea { min-height: 44px; max-height: 6.5em; }
 .orch-watch li { overflow-wrap: anywhere; }
 .orch-watch li::marker { color: var(--amber); }
 /* A phone on its side, or with its keyboard up, has no room for it. */
-html.keyboard .orch-watch { display: none; }
-@media (max-height: 480px) { .orch-watch { display: none; } }
+html.keyboard .orch-watch,
+html.keyboard .orch-objective { display: none; }
+@media (max-height: 480px) { .orch-watch, .orch-objective { display: none; } }
+
+.orch-objective { flex: none; margin-bottom: 6px; padding: 8px 12px; display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; }
+.orch-objective-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.orch-objective-req { text-align: right; }
+.orch-objective-counts { display: flex; flex-wrap: wrap; gap: 6px; }
 
 .orch-running-open {
   display: flex;
@@ -960,9 +967,12 @@ html.keyboard .orch-watch { display: none; }
 .orch-thread-open { flex: 1; min-width: 0; text-align: left; display: flex; flex-direction: column; gap: 2px; background: transparent; border: 0; color: inherit; padding: 4px 0; }
 .orch-team { display: flex; flex-direction: column; }
 .orch-team-head { display: flex; justify-content: flex-end; margin-bottom: 8px; }
-.orch-member { display: flex; align-items: center; gap: 8px; border-top: 1px solid var(--line); }
-.orch-member-open { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; min-height: 56px; padding: 6px 2px; border: 0; background: transparent; text-align: left; }
-.orch-member-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.orch-member { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; border-top: 1px solid var(--line); padding: 4px 0; }
+.orch-member-open { flex: 1 1 180px; min-width: 0; display: flex; align-items: center; gap: 10px; min-height: 52px; padding: 6px 2px; border: 0; background: transparent; text-align: left; }
+.orch-member-copy { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.orch-member-badges { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px; }
+.orch-member-actions { display: flex; align-items: center; gap: 6px; flex: none; margin-left: auto; }
+.orch-auto-btn.on { border-color: var(--accent); color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
 .orch-mine { color: var(--accent); font-size: 11.5px; font-weight: 600; }
 
 /* Unified mobile Viby Composer Dock */

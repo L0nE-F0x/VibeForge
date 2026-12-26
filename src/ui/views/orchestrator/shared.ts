@@ -27,6 +27,7 @@ export function usePlanContext(): { context: PlanContext; ready: boolean } {
   const codexModels = view?.codexModels;
   const reminders = view?.reminders;
   const watch = view?.watch;
+  const runningStatuses = view?.runningStatuses;
   const agents = useAgents().data;
   const skills = useSkills().data;
   const tasks = useTasks().data;
@@ -35,19 +36,26 @@ export function usePlanContext(): { context: PlanContext; ready: boolean } {
   const ready = workspaces !== undefined && engines !== undefined && live !== undefined;
   const context = useMemo(() => {
     const names = new Map((workspaces ?? []).map((item) => [item.id, item.name]));
+    const statusByPty = new Map((runningStatuses ?? []).map((item) => [item.ptyId, item]));
     return {
       workspaces: (workspaces ?? []).map((item) => ({ id: item.id, name: item.name, folder: item.path, git: true })),
       engines: (engines ?? []).map((item) => ({ id: item.id, label: item.label, available: item.available, bin: item.bin, args: item.args, ...withModels(item, codexModels) })),
       running: (live ?? [])
         .filter(isCodingCli)
-        .map((item) => ({
-          id: item.ptyId,
-          engine: item.program || item.title,
-          workspace: (item.workspaceId && names.get(item.workspaceId)) || item.title,
-          folder: item.cwd,
-          working: Boolean(item.working),
-          orchestrated: Boolean(item.orchestrated),
-        })),
+        .map((item) => {
+          const status = statusByPty.get(item.ptyId);
+          return {
+            id: item.ptyId,
+            runId: item.runId,
+            ...(item.workspaceId ? { workspaceId: item.workspaceId } : {}),
+            ...(status ? { handle: status.handle, autoReply: status.autoReply, autoReplyPlanner: status.autoReplyPlanner, linked: status.linked, watched: status.watched, openQuestions: status.openQuestions } : {}),
+            engine: item.program || item.title,
+            workspace: (item.workspaceId && names.get(item.workspaceId)) || item.title,
+            folder: item.cwd,
+            working: Boolean(item.working),
+            orchestrated: Boolean(item.orchestrated),
+          };
+        }),
       ...(messages ? { messages } : {}),
       ...(watch ? { watch: { goal: watch.goal, until: watch.until, allowed: watch.allowed, over: watch.watched.flatMap((cli) => cli.ptyId ?? []), needs: watch.needs.length } } : {}),
       copies: (copies ?? []).map((item) => ({
@@ -73,7 +81,7 @@ export function usePlanContext(): { context: PlanContext; ready: boolean } {
       ...(routines ? { routines: routines.map((r) => ({ id: r.id, name: r.name, schedule: r.description, enabled: r.enabled, agentId: r.agentId })) } : {}),
       ...(chats ? { chats: chats.map((c) => ({ id: c.id, title: c.title, engine: c.engine, agentId: c.agentId, live: c.live })) } : {}),
     };
-  }, [workspaces, engines, live, messages, copies, codexModels, reminders, watch, agents, skills, tasks, routines, chats]);
+  }, [workspaces, engines, live, messages, copies, codexModels, reminders, watch, runningStatuses, agents, skills, tasks, routines, chats]);
   return { context, ready };
 }
 
@@ -162,11 +170,16 @@ export function otherStepKey(step: OrchestratorStep): Key {
     if (act === "remove") return "orch.workspaceRemove";
     if (act === "move") return "orch.workspaceMove";
     if (act === "copy-setup") return "orch.workspaceCopySetup";
+    if (act === "mute") return "orch.workspaceMute";
+    if (act === "unmute") return "orch.workspaceUnmute";
+    if (act === "open-branch") return "orch.workspaceBranch";
+    if (act.startsWith("category-")) return "orch.workspaceCategory";
     return "orch.makeWorkspace";
   }
   if (step.kind === "agent") {
     if (act === "create") return "orch.agentNew";
     if (act === "delete") return "orch.agentDelete";
+    if (act === "drop-proposal") return "orch.agentDropProposal";
     if (act.startsWith("memory-")) return "orch.agentMemory";
     return "orch.agentEdit";
   }
@@ -181,9 +194,13 @@ export function otherStepKey(step: OrchestratorStep): Key {
     if (act === "delete") return "orch.chatDelete";
     return "orch.chat";
   }
-  if (step.kind === "run") return act === "tidy" ? "orch.runTidy" : "orch.run";
+  if (step.kind === "run") return act === "tidy" ? "orch.runTidy" : act === "restore" ? "orch.runRestore" : "orch.run";
   if (step.kind === "talk") {
-    const what = normalizeTalkAction(step.action);
+    const what = normalizeTalkAction(step.action, step.prompt, step.options);
+    if (what === "auto-reply") return "orch.crew.auto";
+    if (what === "stop-auto-reply") return "orch.crew.pause";
+    if (what === "draft") return "orch.crew.draft";
+    if (what === "dismiss") return "orch.crew.dismiss";
     return what === "answer" ? "orch.answer" : what === "edit" ? "orch.messageEdit" : what === "withdraw" ? "orch.messageBack" : what === "go-on" ? "orch.messageGo" : "orch.talk";
   }
   if (step.kind === "watch") {
@@ -199,11 +216,14 @@ export function otherStepKey(step: OrchestratorStep): Key {
     if (act === "handoff") return "orch.taskHandoff";
     if (act === "apply") return "orch.applyStep";
     if (act === "discard") return "orch.discard";
+    if (act === "say") return "orch.tell";
     return act === "create" || act === "create-run" || (!act && Boolean(step.name)) ? "orch.taskNew" : "orch.taskRun";
   }
   if (act === "create") return "orch.routineNew";
   if (act === "edit") return "orch.routineEdit";
   if (act === "delete") return "orch.routineDelete";
+  if (act === "apply") return "orch.applyStep";
+  if (act === "discard") return "orch.discard";
   const promptAct = step.prompt.trim().toLowerCase();
   return act === "enable" || promptAct === "enable" ? "orch.routineOn" : act === "disable" || promptAct === "disable" ? "orch.routineOff" : "orch.routineRun";
 }

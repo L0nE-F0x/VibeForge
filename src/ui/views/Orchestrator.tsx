@@ -16,7 +16,7 @@ import {
   Square,
   X,
 } from "lucide-react";
-import { memo, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type {
   CallState,
@@ -35,6 +35,7 @@ import { isAntigravity } from "../../shared/antigravity.js";
 import { cleanModel, effortForModel, plannerEfforts, modelOwnEffort, type PlannerModel } from "../../shared/launch-options.js";
 import { LOCAL_ENGINE_ID, isLocalConfigured, vibyLocalModel, vibyPlannerPatch } from "../../shared/local.js";
 import { CONFIRMED_KEY, isAside, plannerChoices, plannerFor } from "../../shared/orchestrator.js";
+import { countObjectiveItems, type VibyObjective } from "../../shared/orchestrator-objective.js";
 import { call, useEngines, useLive, useOrchestrator, useSettings, useWorkspaces } from "../api.js";
 import { CallButton, CallMeterCells, callMood, LiveVibySprite, useCall, useCallControl, useCallToggle, useUnreadSaid, workingLineText } from "../call.js";
 import { useAntigravityPlannerCheck } from "../components/AntigravityNote.js";
@@ -305,6 +306,7 @@ export function OrchestratorView() {
         />
       </div>
       <WatchStrip />
+      <ObjectiveStrip objective={view?.objective} />
 
       {reviewAnchor && copies.length > 0 && (
         <Popover anchor={reviewAnchor} align="end" onClose={() => setReviewAnchor(null)}>
@@ -606,6 +608,7 @@ export function OrchestratorBar({ onClose }: { onClose: () => void }) {
         {rambleOpen && <RambleInboxSheet onClose={() => setRambleOpen(false)} />}
         <LeaveBar.Provider value={onClose}>
           <WatchStrip />
+          <ObjectiveStrip objective={view?.objective} />
           <ConversationStream view={view} callState={callState} compact />
           <VibyComposer
             placeholder={t("orch.typePlaceholder")}
@@ -625,6 +628,86 @@ export function OrchestratorBar({ onClose }: { onClose: () => void }) {
       </div>
     </div>,
     document.body,
+  );
+}
+
+/** Compact collapsible strip showing active multi-step objective progress (verified, running, left, blocked/failed). */
+function ObjectiveStrip({ objective }: { objective?: VibyObjective | null }) {
+  const t = useT();
+  const shownText = useShownText();
+  const id = useId();
+  const [open, setOpen] = useState(false);
+
+  if (
+    !objective ||
+    !objective.items.length ||
+    objective.status === "completed" ||
+    objective.status === "cancelled"
+  ) {
+    return null;
+  }
+
+  const counts = countObjectiveItems(objective);
+  const pendingCount = counts.pending + counts.running;
+  const statusKey: Key =
+    objective.status === "waiting_approval"
+      ? "orch.objective.waiting"
+      : objective.status === "partial"
+        ? "orch.objective.partial"
+        : objective.status === "blocked"
+          ? "orch.objective.blocked"
+          : "orch.objective.running";
+
+  return (
+    <div className="watch-strip" data-testid="viby-objective-strip">
+      <div className="watch-row">
+        <button
+          type="button"
+          className="watch-head"
+          aria-expanded={open}
+          aria-controls={open ? id : undefined}
+          onClick={() => setOpen((prev) => !prev)}
+        >
+          {objective.status === "running" ? (
+            <Spinner />
+          ) : (
+            <CircleAlert size={13} className={objective.status === "blocked" || objective.status === "partial" ? "orch-warn" : undefined} />
+          )}
+          <span className="watch-says">
+            <strong>{t(statusKey)}</strong>
+            {counts.verified > 0 && <span>{t("orch.objective.verified", { count: counts.verified })}</span>}
+            {counts.started > 0 && <span>{t("orch.objective.started", { count: counts.started })}</span>}
+            {pendingCount > 0 && <span className="faint">{t("orch.objective.pending", { count: pendingCount })}</span>}
+            {counts.blocked > 0 && <span className="orch-warn">{t("orch.objective.blockedCount", { count: counts.blocked })}</span>}
+            {counts.failed > 0 && <span className="orch-warn">{t("orch.objective.failed", { count: counts.failed })}</span>}
+          </span>
+          <ChevronDown size={13} className="watch-chevron" />
+        </button>
+      </div>
+      {open && (
+        <div className="watch-details" id={id}>
+          <div className="watch-parts">
+            {objective.items.map((item) => {
+              const note = item.needsHuman || item.reason || item.verification;
+              const isProblem = item.state === "failed" || item.state === "blocked";
+              return (
+                <div key={item.id} className="watch-line">
+                  {item.state === "verified" ? (
+                    <Check size={12} />
+                  ) : isProblem ? (
+                    <CircleAlert size={12} className="orch-warn" />
+                  ) : (
+                    <span className={`viby-dot${item.state === "running" || item.state === "started" ? " working" : ""}`} aria-hidden />
+                  )}
+                  <span className="truncate">{shownText(item.label)}</span>
+                  {note && <span className={isProblem ? "orch-warn truncate" : "faint truncate"}>{shownText(note)}</span>}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -1249,7 +1332,20 @@ function ConversationStream({
         </div>
       </OrchestratorLookupsContext.Provider>
       {scrolledUp && (
-        <div style={{ position: "sticky", bottom: 8, display: "flex", justifyContent: "flex-end", pointerEvents: "none", paddingRight: 4 }}>
+        <div
+          style={{
+            position: "sticky",
+            bottom: 8,
+            height: 0,
+            flexShrink: 0,
+            overflow: "visible",
+            display: "flex",
+            justifyContent: "flex-end",
+            alignItems: "flex-end",
+            pointerEvents: "none",
+            paddingRight: 4,
+          }}
+        >
           <button
             type="button"
             className="viby-chip action"

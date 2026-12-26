@@ -5,6 +5,8 @@ import path from "node:path";
 import { parseAgyOrchestratorFromOptions } from "../orchestrator.js";
 import { effortForModel } from "../../shared/launch-options.js";
 import { copySetupChange, copySetupNeedsGo } from "../../shared/copy-setup.js";
+import type { Watch } from "../../shared/watch.js";
+import { isCodingCli } from "../checkout.js";
 import { isDirectory } from "../fsx.js";
 import { commandTouchesProtectedPath, copyPatternTouchesProtected, matchProtectedPath } from "../protected-paths.js";
 import { LOCAL_ENGINE_ID, isLoopbackLocalUrl, localModeRoutesViby } from "../../shared/local.js";
@@ -38,21 +40,84 @@ import {
   type OrchestratorStep,
   type OrchestratorTurn,
   type PlanContext,
+  type WatchStatus,
 } from "../orchestrator.js";
 import { taskPrompt } from "../preamble.js";
 import { MEMORY_STARTER } from "../store/library.js";
-import type { OrchestratorSettings, Settings, VibyWebSearch, VibyWebSettings } from "../types.js";
+import type { LayoutNode, OrchestratorSettings, Settings, VibyWebSearch, VibyWebSettings } from "../types.js";
 import { isGitRepo } from "../vcs.js";
 import type { ChatDesk } from "./chats.js";
 import type { ServiceCore } from "./core.js";
 import type { LibraryDesk } from "./library.js";
 import type { MessageDesk } from "./messages.js";
 import type { MaestroCopies } from "./orchestrator-copies.js";
-import { expandHome, gitIn, hasCommit, isInside, START_SIZE, substitutePlannedId, tildify, waitsTurn } from "./orchestrator-utils.js";
+import { expandHome, formatApplyResult, gitIn, hasCommit, isInside, START_SIZE, substitutePlannedId, tildify, waitsTurn } from "./orchestrator-utils.js";
 import type { RoutineDesk } from "./routines.js";
 import type { RunDesk } from "./runs.js";
 import type { TaskDesk } from "./tasks.js";
+import type { Deleted } from "./types.js";
 import type { WorkspaceDesk } from "./workspaces.js";
+
+export interface CrewSessionStatus {
+  linked: boolean;
+  auto: boolean;
+  planner: string | null;
+  openQuestions: number;
+  pendingQuestionIds: string[];
+  assignment: string;
+}
+
+export type CrewAutoReplyResult =
+  | { ok: true; ptyId: string; auto: boolean; planner: string; answeredOpen: number }
+  | { ok: false; ptyId: string; error: string };
+
+export interface CrewStepDeps {
+  setAutoReply(ptyId: string, enabled: boolean): CrewAutoReplyResult;
+  statusOf(ptyId: string): CrewSessionStatus;
+  listStatuses(): Map<string, CrewSessionStatus>;
+  respond(id: string, action: "draft" | "send" | "dismiss" | "auto" | "pause", text?: string): Promise<boolean>;
+}
+
+export interface WatchInspectDeps {
+  current: () => Watch | null;
+  status: () => WatchStatus;
+}
+
+export interface RambleStepDeps {
+  list(): Array<{
+    id: string;
+    title: string;
+    targetKind: "existing" | "new" | "general";
+    targetName: string;
+    prompt: string;
+    recordedAt?: string;
+  }>;
+  sendToViby?(id: string): { text: string; deleted: Deleted };
+  remove?(id: string): Deleted;
+  clear?(): Deleted;
+}
+
+export interface ProactiveInspectDeps {
+  view(): {
+    watches: Array<{
+      id: string;
+      name: string;
+      active: boolean;
+      mode: string;
+      naturalText?: string;
+      conditions: Array<{ label: string }>;
+    }>;
+    snoozedUntil: string | null;
+    missed: Array<{
+      id: string;
+      kind: string;
+      title: string;
+      summary: string;
+      reason: string;
+      at: string;
+    }>;
+  };
+}
 
 export interface EntityStepDeps {
   core: ServiceCore;
@@ -64,6 +129,10 @@ export interface EntityStepDeps {
   library?: LibraryDesk;
   chats?: ChatDesk;
   copies: MaestroCopies;
+  crew?: CrewStepDeps;
+  watch?: WatchInspectDeps;
+  rambles?: RambleStepDeps;
+  proactive?: ProactiveInspectDeps;
   context: (fresh?: boolean) => Promise<PlanContext>;
   planner: () => string;
   /** Answers an open question. Throws when it isn't open any more, or the answer can't go out. */
@@ -110,6 +179,14 @@ async function makeWorkspace(deps: EntityStepDeps, step: OrchestratorStep): Prom
   return id;
 }
 
+function findCategoryByQuery(deps: EntityStepDeps, query: string) {
+  const clean = query.trim();
+  if (!clean || clean.startsWith(PLANNED_PREFIX)) return null;
+  const list = deps.workspaces.listWorkspaces().categories ?? [];
+  const lower = clean.toLowerCase();
+  return list.find((cat) => cat.id === clean) ?? list.find((cat) => cat.name.toLowerCase() === lower) ?? null;
+}
+
 export async function carryOutWorkspaceStep(deps: EntityStepDeps, turn: OrchestratorTurn, step: OrchestratorStep, auto = false): Promise<void> {
   const action = normalizeWorkspaceAction(step.action);
   if (!action || action === "create") {
@@ -117,6 +194,61 @@ export async function carryOutWorkspaceStep(deps: EntityStepDeps, turn: Orchestr
     step.openedWorkspaceId = workspaceId;
     const created = deps.core.workspaceById(workspaceId);
     substitutePlannedId(turn.steps, plannedId(step.id), workspaceId, created?.path);
+    return;
+  }
+  if (action === "category-create") {
+    const name = (step.name || step.prompt || "").trim();
+    if (!name) throw new Error("Enter a category name.");
+    const { category } = deps.workspaces.addCategory(name);
+    step.target = category.id;
+    step.result = `Created category ${category.name}.`;
+    substitutePlannedId(turn.steps, plannedId(step.id), category.id);
+    return;
+  }
+  if (action === "category-rename") {
+    const cat = findCategoryByQuery(deps, step.target);
+    if (!cat) throw new Error("That category is gone.");
+    const nextName = (step.name || step.prompt || "").trim();
+    if (!nextName) throw new Error("Enter a category name.");
+    deps.workspaces.renameCategory(cat.id, nextName);
+    step.result = `Renamed category to ${nextName}.`;
+    return;
+  }
+  if (action === "category-move") {
+    const cat = findCategoryByQuery(deps, step.target);
+    if (!cat) throw new Error("That category is gone.");
+    const list = deps.workspaces.listWorkspaces().categories ?? [];
+    const cur = list.findIndex((item) => item.id === cat.id);
+    const pos = (step.status || step.prompt || parseOptions(step.options).str("index") || "").trim().toLowerCase();
+    let toIndex = cur;
+    if (pos === "top" || pos === "first") toIndex = 0;
+    else if (pos === "bottom" || pos === "last") toIndex = Math.max(0, list.length - 1);
+    else if (pos === "up") toIndex = Math.max(0, cur - 1);
+    else if (pos === "down") toIndex = Math.min(list.length - 1, cur + 1);
+    else if (/^\d+$/.test(pos)) toIndex = Math.max(0, Math.min(list.length - 1, Number(pos) - 1));
+    else throw new Error("Say where to move the category (top, bottom, up, down, or a position number).");
+    deps.workspaces.moveCategory(cat.id, toIndex);
+    step.result = `Moved category ${cat.name} to position ${toIndex + 1}.`;
+    return;
+  }
+  if (action === "category-delete") {
+    const cat = findCategoryByQuery(deps, step.target);
+    if (!cat) throw new Error("That category is gone.");
+    const deleted = deps.workspaces.deleteCategory(cat.id);
+    step.undo = deleted.undo;
+    step.result = `Deleted category ${cat.name}.`;
+    return;
+  }
+  if (action === "category-assign" || action === "category-unassign") {
+    const wsId = step.workspaceId;
+    if (!wsId || wsId.startsWith(PLANNED_PREFIX)) throw new Error("That workspace wasn't made.");
+    const ws = deps.core.workspaceById(wsId);
+    if (!ws) throw new Error("That workspace is gone.");
+    const cat = findCategoryByQuery(deps, step.target);
+    if (!cat) throw new Error("That category is gone.");
+    deps.workspaces.setWorkspaceCategory([ws.id], cat.id, action === "category-assign");
+    step.openedWorkspaceId = ws.id;
+    step.result = action === "category-assign" ? `Assigned ${ws.name} to ${cat.name}.` : `Removed ${ws.name} from ${cat.name}.`;
     return;
   }
   const wsId = step.workspaceId || step.target;
@@ -131,10 +263,75 @@ export async function carryOutWorkspaceStep(deps: EntityStepDeps, turn: Orchestr
     step.result = `Renamed to ${nextName}.`;
     return;
   }
+  if (action === "mute" || action === "unmute") {
+    const muted = action === "mute";
+    deps.workspaces.updateWorkspace(ws.id, { muted });
+    step.openedWorkspaceId = ws.id;
+    step.result = muted ? `Muted ${ws.name}.` : `Unmuted ${ws.name}.`;
+    return;
+  }
+  if (action === "select") {
+    deps.workspaces.selectWorkspace(ws.id);
+    step.openedWorkspaceId = ws.id;
+    deps.core.options.host.show?.({ view: "code", workspaceId: ws.id }, !deps.hasCall());
+    step.result = `Selected workspace ${ws.name}.`;
+    return;
+  }
+  if (action === "open-branch") {
+    const branchName = (step.branch || step.prompt || "").trim();
+    if (!branchName) throw new Error("Name the branch to open.");
+    const opened = await deps.workspaces.openBranch(ws.id, branchName);
+    step.openedWorkspaceId = opened.lastWorkspaceId ?? ws.id;
+    if (step.openedWorkspaceId) deps.core.options.host.show?.({ view: "code", workspaceId: step.openedWorkspaceId }, !deps.hasCall());
+    step.result = `Opened branch ${branchName}.`;
+    return;
+  }
   if (action === "remove") {
-    const deleted = await deps.workspaces.removeWorkspace(ws.id);
+    const deleteFiles = parseOptions(step.options).bool("deleteFiles") === true;
+    if (!deleteFiles) {
+      const deleted = await deps.workspaces.removeWorkspace(ws.id);
+      step.undo = deleted.undo;
+      step.result = `Removed workspace ${ws.name}.`;
+      return;
+    }
+    const targetPath = path.resolve(ws.path);
+    const homeDir = path.resolve(deps.core.options.home ?? os.homedir());
+    const projectsRoot = path.resolve(expandHome(deps.projectsFolder()));
+    const forbidden = [
+      path.parse(targetPath).root,
+      homeDir,
+      os.homedir(),
+      projectsRoot,
+      path.resolve(deps.core.options.configRoot),
+      path.resolve(deps.core.options.dataRoot),
+    ];
+    if (forbidden.some((dir) => targetPath === path.resolve(dir))) {
+      throw new Error("Refusing to trash root, home, projects, or VibeForge system folders.");
+    }
+    const protectedPaths = deps.core.store.readSettings().security.protectedPaths;
+    const protectedHit = matchProtectedPath(targetPath, protectedPaths, { resolveSymlinks: true });
+    if (protectedHit) {
+      deps.core.options.host.audit?.({
+        category: "viby",
+        action: "workspace.remove.deleteFiles",
+        outcome: "denied",
+        summary: `Blocked workspace file trash touching protected path (${protectedHit}).`,
+      });
+      throw new Error("Blocked by Protected Paths in Settings → Security.");
+    }
+    await deps.workspaces.forgetWorkspace(ws.id);
+    const bin = deps.core.trash.stash(fs.existsSync(targetPath) ? [targetPath] : [], undefined, {
+      keepIfTaken: [targetPath],
+    });
+    const deleted = deps.core.keepForUndo(bin, () => {
+      if (isDirectory(targetPath)) {
+        deps.workspaces.addQuietly(targetPath, ws.name);
+        deps.updateWorkspacesKey();
+      }
+    });
+    deps.updateWorkspacesKey();
     step.undo = deleted.undo;
-    step.result = `Removed workspace ${ws.name}.`;
+    step.result = `Removed workspace ${ws.name} and moved its folder to trash (undoable).`;
     return;
   }
   if (action === "move") {
@@ -244,6 +441,42 @@ export async function carryOutAgentStep(deps: EntityStepDeps, turn: Orchestrator
     const deleted = await deps.library.deleteAgent(step.target);
     step.undo = deleted.undo;
     step.result = "Deleted agent.";
+    return;
+  }
+  if (action === "keep-proposal") {
+    throw new Error("Only you can keep proposed agent memory lines in the agent's Memory tab. Viby can inspect or drop proposals, never accept them into memory.md.");
+  }
+  if (action === "drop-proposal") {
+    const proposals = deps.library.listProposals(step.target);
+    if (!proposals.length) {
+      step.result = "No proposed memory lines waiting for this agent.";
+      return;
+    }
+    const opts = parseOptions(step.options);
+    const rawPrompt = step.prompt.trim();
+    const wantsAll = opts.bool("all") === true || /^(?:all|everything|\*)$/i.test(rawPrompt);
+    let ids: string[];
+    if (wantsAll) {
+      ids = proposals.map((p) => p.id);
+    } else if (step.places?.length) {
+      const queries = step.places.map((q) => q.trim()).filter(Boolean);
+      ids = proposals
+        .filter((p) => queries.some((q) => p.id === q || p.note.toLowerCase().includes(q.toLowerCase())))
+        .map((p) => p.id);
+    } else if (rawPrompt) {
+      const queries = rawPrompt.split(",").map((q) => q.trim()).filter(Boolean);
+      ids = proposals
+        .filter((p) => queries.some((q) => p.id === q || p.note.toLowerCase().includes(q.toLowerCase())))
+        .map((p) => p.id);
+    } else if (proposals.length === 1) {
+      ids = [proposals[0].id];
+    } else {
+      throw new Error("Specify which proposal id (or 'all') to drop.");
+    }
+    if (!ids.length) throw new Error("No matching memory proposal found.");
+    const deleted = deps.library.dropProposals(step.target, ids);
+    step.undo = deleted.undo;
+    step.result = `Dropped ${ids.length} memory proposal${ids.length === 1 ? "" : "s"}.`;
     return;
   }
   if (action === "memory-clear") {
@@ -482,6 +715,17 @@ export async function carryOutRoutineStep(deps: EntityStepDeps, turn: Orchestrat
     step.result = "Cancelled routine wait.";
     return;
   }
+  if (action === "apply") {
+    const result = await deps.routines.applyCopy(step.target);
+    step.result = formatApplyResult(result, "Applied routine copy changes.");
+    return;
+  }
+  if (action === "discard") {
+    const deleted = await deps.routines.discardCopy(step.target);
+    step.undo = deleted.undo;
+    step.result = "Discarded routine copy.";
+    return;
+  }
   const launched = await deps.routines.runRoutineNow(step.target, START_SIZE, action === "run-now");
   if ("ptyId" in launched) {
     step.ptyId = launched.ptyId;
@@ -595,9 +839,36 @@ export async function carryOutTaskStep(deps: EntityStepDeps, turn: OrchestratorT
     step.result = "Cancelled task wait.";
     return;
   }
+  if (action === "say") {
+    const text = step.prompt.trim();
+    if (!text) throw new Error("Type something to send.");
+    const said = await deps.tasks.say(step.target, text);
+    if (said.asking) {
+      throw new Error(`Task CLI is waiting on a prompt ("${said.asking}") — nothing was sent.`);
+    }
+    step.result = "Sent message to task CLI.";
+    return;
+  }
   if (action === "apply") {
-    const result = await deps.tasks.applyCopy(step.target);
-    step.result = formatApply(result, "Applied task changes and marked done.");
+    const opts = parseOptions(step.options);
+    const rawSkip = opts.str("skip");
+    const rawFiles = opts.str("files");
+    let skip: string[] | undefined;
+    if (rawSkip) {
+      skip = rawSkip.split(/[,\s]+/).map((entry) => entry.trim()).filter(Boolean);
+    } else if (rawFiles || step.places?.length) {
+      const wanted = new Set([
+        ...(step.places ?? []).map((entry) => entry.trim()).filter(Boolean),
+        ...(rawFiles ? rawFiles.split(/[,\s]+/).map((entry) => entry.trim()).filter(Boolean) : []),
+      ]);
+      const review = await deps.tasks.copyDiff(step.target);
+      skip = review.files.map((file) => file.path).filter((filePath) => !wanted.has(filePath));
+    }
+    const result = await deps.tasks.applyCopy(step.target, skip);
+    const label = result.stayed
+      ? `Applied ${result.files.length} selected file${result.files.length === 1 ? "" : "s"} (${result.stayed} skipped file${result.stayed === 1 ? "" : "s"} kept in copy).`
+      : "Applied task changes and marked done.";
+    step.result = formatApply(result, label);
     return;
   }
   if (action === "discard") {
@@ -739,18 +1010,143 @@ export async function carryOutRunStep(deps: EntityStepDeps, step: OrchestratorSt
     step.result = "Copied run as Markdown.";
     return;
   }
+  if (action === "restore") {
+    if (!deps.runs) throw new Error("That run no longer exists.");
+    const preview = await deps.runs.previewRestore(step.target);
+    if (!preview.restorable.length) throw new Error("No restorable files are available for that run.");
+    const rawFiles = parseOptions(step.options).str("files");
+    const filterList = [
+      ...(step.places ?? []).map((entry) => entry.trim()).filter(Boolean),
+      ...(rawFiles ? rawFiles.split(/[,\s]+/).map((entry) => entry.trim()).filter(Boolean) : []),
+    ];
+    const selected = filterList.length
+      ? preview.restorable.filter((item) => filterList.includes(item.path))
+      : preview.restorable;
+    if (!selected.length) throw new Error("None of the requested files are restorable for that run.");
+    const picks = selected.map((item) => ({ path: item.path, expect: item.expect }));
+    const result = await deps.runs.restoreRun(step.target, picks);
+    if (result.undo) step.undo = result.undo;
+    step.result = `Restored ${result.restored.length} file${result.restored.length === 1 ? "" : "s"}${result.leftAlone.length ? ` (${result.leftAlone.length} left alone)` : ""}.`;
+    return;
+  }
+}
+
+function resolveTalkSessionTargets(deps: EntityStepDeps, step: OrchestratorStep): { targets: string[]; missing: string[] } {
+  const targets: string[] = [];
+  const missing: string[] = [];
+  const seen = new Set<string>();
+  const addTarget = (ptyId: string) => {
+    if (!seen.has(ptyId)) {
+      seen.add(ptyId);
+      targets.push(ptyId);
+    }
+  };
+  const liveCoding = deps.core.listLive().filter(isCodingCli);
+  if (step.workspaceId && !step.agents?.length && (!step.target || step.target === "all")) {
+    if (step.workspaceId.startsWith(PLANNED_PREFIX)) {
+      missing.push(step.workspaceId);
+    } else {
+      const ws = deps.core.workspaceById(step.workspaceId);
+      for (const session of liveCoding) {
+        if (session.workspaceId === step.workspaceId || (ws && isInside(ws.path, session.programCwd || session.cwd))) {
+          addTarget(session.ptyId);
+        }
+      }
+    }
+    return { targets, missing };
+  }
+  if (step.target === "all") {
+    for (const session of liveCoding) addTarget(session.ptyId);
+  } else if (step.target) {
+    if (step.target.startsWith(PLANNED_PREFIX)) missing.push(step.target);
+    else addTarget(step.target);
+  }
+  for (const id of step.agents ?? []) {
+    if (id.startsWith(PLANNED_PREFIX)) missing.push(id);
+    else addTarget(id);
+  }
+  return { targets, missing };
+}
+
+function sessionLabelFor(deps: EntityStepDeps, ptyId: string): string {
+  const session = deps.core.live.get(ptyId);
+  if (session) return session.title || session.program || ptyId;
+  const listed = deps.messages.list().find((item) => item.ptyId === ptyId);
+  return listed?.label || listed?.handle || ptyId;
 }
 
 export async function carryOutTalkStep(deps: EntityStepDeps, step: OrchestratorStep): Promise<void> {
-  const action = normalizeTalkAction(step.action);
+  const action = normalizeTalkAction(step.action, step.prompt, step.options);
   if (!action || action === "person") throw new Error("Unsupported action.");
   if (action === "answer") {
     await deps.answer(step.target, step.prompt);
     return;
   }
+  if (action === "draft") {
+    if (!deps.crew) throw new Error("Drafting replies is not available right now.");
+    const ok = await deps.crew.respond(step.target, "draft");
+    if (!ok) throw new Error("Could not draft a reply for that question.");
+    step.result = "Started drafting a reply.";
+    return;
+  }
+  if (action === "dismiss") {
+    if (!deps.crew) throw new Error("Dismissing questions is not available right now.");
+    const ok = await deps.crew.respond(step.target, "dismiss");
+    if (!ok) throw new Error("That question isn't open any more.");
+    step.result = "Dismissed question.";
+    return;
+  }
   if (action === "go-on") return deps.messages.sendNow(step.target, undefined, step.prompt); // As its card had it: its CLI may have changed it since.
   if (action === "withdraw") return deps.messages.withdraw(step.target);
   if (action === "edit") return deps.messages.edit(step.target, step.prompt);
+  if (action === "auto-reply" || action === "stop-auto-reply") {
+    if (!deps.crew) throw new Error("Auto-reply is not available right now.");
+    const enabled = action === "auto-reply";
+    const { targets, missing } = resolveTalkSessionTargets(deps, step);
+    const total = targets.length + missing.length;
+    if (total === 0) throw new Error("No matching running coding CLIs found.");
+    const succeeded: Array<{ ptyId: string; label: string; answeredOpen: number }> = [];
+    const failed: Array<{ label: string; error: string }> = missing.map((id) => ({
+      label: id,
+      error: "Upstream session did not start.",
+    }));
+    for (const ptyId of targets) {
+      const label = sessionLabelFor(deps, ptyId);
+      const res = deps.crew.setAutoReply(ptyId, enabled);
+      if (res.ok) succeeded.push({ ptyId, label, answeredOpen: res.answeredOpen });
+      else failed.push({ label, error: res.error });
+    }
+    if (!succeeded.length) {
+      const detail = failed.length === 1 ? failed[0].error : failed.map((item) => `${item.label}: ${item.error}`).join("; ");
+      throw new Error(detail);
+    }
+    const answeredTotal = succeeded.reduce((sum, item) => sum + item.answeredOpen, 0);
+    const verb = enabled ? "Enabled" : "Disabled";
+    const failNote = failed.length
+      ? ` Blocked on ${failed.length}: ${failed.map((item) => `${item.label} (${item.error})`).join("; ")}.`
+      : "";
+    if (total === 1) {
+      step.result = enabled
+        ? `Enabled auto-reply on ${succeeded[0].label}${answeredTotal ? ` (answering ${answeredTotal} open question${answeredTotal === 1 ? "" : "s"})` : ""}.`
+        : `Disabled auto-reply on ${succeeded[0].label}.`;
+    } else {
+      const names = succeeded.slice(0, 6).map((item) => item.label).join(", ");
+      const more = succeeded.length > 6 ? `, +${succeeded.length - 6} more` : "";
+      step.result = `${verb} auto-reply on ${succeeded.length}/${total} sessions (${names}${more})${answeredTotal ? `; answering ${answeredTotal} open question${answeredTotal === 1 ? "" : "s"}` : ""}.${failNote}`;
+    }
+    step.verified = failed.length === 0;
+    step.verification = step.result;
+    return;
+  }
+  if (action === "stop" && (Boolean(step.agents?.length) || Boolean(step.workspaceId) || step.target === "all")) {
+    const { targets, missing } = resolveTalkSessionTargets(deps, step);
+    const liveTargets = targets.filter((ptyId) => deps.core.isLive(ptyId));
+    if (!liveTargets.length) throw new Error("That CLI isn't running any more.");
+    for (const ptyId of liveTargets) deps.messages.stop(ptyId);
+    const skippedCount = targets.length - liveTargets.length + missing.length;
+    step.result = `Paused agent-to-agent messages for ${liveTargets.length} terminal${liveTargets.length === 1 ? "" : "s"}${skippedCount ? ` (${skippedCount} not running)` : ""}.`;
+    return;
+  }
   if (!deps.core.isLive(step.target)) throw new Error("That CLI isn't running any more.");
   if (action === "review") {
     const reviewer = step.agents?.[0];
@@ -780,6 +1176,49 @@ export async function carryOutTalkStep(deps: EntityStepDeps, step: OrchestratorS
     step.result = res.failed.length ? `Started ${res.started}; ${res.failed.length} failed (${res.failed[0]}).` : `Started ${res.started} held task(s).`;
     return;
   }
+}
+
+type PaneLeaf = Extract<LayoutNode, { kind: "pane" }>;
+
+function collectPanes(node: LayoutNode): PaneLeaf[] {
+  return node.kind === "pane" ? [node] : [...collectPanes(node.a), ...collectPanes(node.b)];
+}
+
+function tileLayout(layout: LayoutNode): LayoutNode {
+  const panes = collectPanes(layout);
+  if (panes.length !== 3 && panes.length !== 4) return layout;
+  const row = (a: PaneLeaf, b: PaneLeaf): LayoutNode => ({ kind: "split", dir: "row", ratio: 0.5, a, b });
+  const top = row(panes[0], panes[1]);
+  const bottom = panes.length === 4 ? row(panes[2], panes[3]) : panes[2];
+  return { kind: "split", dir: "col", ratio: 0.5, a: top, b: bottom };
+}
+
+function oneRowLayout(layout: LayoutNode): LayoutNode {
+  const panes = collectPanes(layout);
+  if (panes.length < 2) return layout;
+  const build = (items: readonly PaneLeaf[]): LayoutNode => {
+    if (items.length === 1) return items[0];
+    const mid = Math.floor(items.length / 2);
+    return { kind: "split", dir: "row", ratio: mid / items.length, a: build(items.slice(0, mid)), b: build(items.slice(mid)) };
+  };
+  return build(panes);
+}
+
+function findRambleItem(deps: EntityStepDeps, target: string | undefined) {
+  const items = deps.rambles?.list() ?? [];
+  if (!items.length) throw new Error("RambleVibes inbox is empty.");
+  const q = (target ?? "").trim();
+  if (!q) {
+    if (items.length === 1) return items[0];
+    throw new Error(`Specify which RambleVibes item (${items.slice(0, 5).map((i) => i.title).join(", ")}).`);
+  }
+  const lower = q.toLowerCase();
+  const matched =
+    items.find((item) => item.id === q) ??
+    items.find((item) => item.title.toLowerCase() === lower) ??
+    items.find((item) => item.title.toLowerCase().includes(lower));
+  if (!matched) throw new Error(`No RambleVibes item matched "${q}".`);
+  return matched;
 }
 
 export async function carryOutWorkbenchStep(deps: EntityStepDeps, step: OrchestratorStep): Promise<void> {
@@ -866,6 +1305,80 @@ export async function carryOutWorkbenchStep(deps: EntityStepDeps, step: Orchestr
   if (action.op === "pane") {
     if (step.workspaceId) deps.core.options.host.show?.({ view: "code", workspaceId: step.workspaceId }, !deps.hasCall());
     deps.core.options.host.codeWorkbench?.({ kind: "pane", ...(step.workspaceId ? { workspaceId: step.workspaceId } : {}), action: action.action });
+    return;
+  }
+  if (action.op === "pane-layout") {
+    const wsId = step.workspaceId || deps.workspaces.listWorkspaces().lastWorkspaceId || "";
+    if (action.layout === "single-pane") {
+      if (wsId) deps.core.options.host.show?.({ view: "code", workspaceId: wsId }, !deps.hasCall());
+      deps.core.options.host.codeWorkbench?.({ kind: "pane", ...(wsId ? { workspaceId: wsId } : {}), action: "zoom" });
+      step.result = "Switched to single-pane view.";
+      return;
+    }
+    if (!wsId) throw new Error("Open a workspace first.");
+    const layout = deps.workspaces.getLayout(wsId);
+    if (layout) {
+      const next = action.layout === "tile-panes" ? tileLayout(layout) : oneRowLayout(layout);
+      if (next !== layout) {
+        deps.workspaces.saveLayout(wsId, next);
+        deps.core.emit("workspaces");
+      }
+    }
+    step.openedWorkspaceId = wsId;
+    step.result = action.layout === "tile-panes" ? "Tiled workspace panes." : "Arranged workspace panes in one row.";
+    return;
+  }
+  if (action.op === "continue-cutoff") {
+    const cutOff = await deps.core.cutOffRuns();
+    if (!cutOff?.runs.length) {
+      step.result = "No cut-off sessions waiting to continue.";
+      return;
+    }
+    if (!deps.runs) throw new Error("That run no longer exists.");
+    const q = action.target?.trim().toLowerCase() ?? "";
+    const picked = q
+      ? cutOff.runs.filter((run) => run.runId.toLowerCase() === q || run.title.toLowerCase().includes(q))
+      : cutOff.runs;
+    if (!picked.length) throw new Error(`No cut-off session matched "${action.target}".`);
+    const continued: string[] = [];
+    const errors: string[] = [];
+    for (const run of picked) {
+      try {
+        await deps.runs.continueRun(run.runId, START_SIZE);
+        continued.push(run.runId);
+      } catch (err) {
+        errors.push(`${run.title}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+    if (continued.length) deps.core.settleCutOff(continued);
+    if (!continued.length && errors.length) {
+      const detail = errors.join("; ");
+      throw new Error(detail);
+    }
+    step.result = `Continued ${continued.length} cut-off session${continued.length === 1 ? "" : "s"}${errors.length ? ` (${errors.length} failed: ${errors[0]})` : ""}.`;
+    return;
+  }
+  if (action.op === "ramble-send") {
+    if (!deps.rambles?.sendToViby) throw new Error("RambleVibes inbox is not available.");
+    const item = findRambleItem(deps, action.target);
+    const sent = deps.rambles.sendToViby(item.id);
+    step.undo = sent.deleted.undo;
+    step.result = `Sent ramble "${item.title}" to Viby.`;
+    return;
+  }
+  if (action.op === "ramble-delete") {
+    if (!deps.rambles?.remove) throw new Error("RambleVibes inbox is not available.");
+    const item = findRambleItem(deps, action.target);
+    const deleted = deps.rambles.remove(item.id);
+    step.undo = deleted.undo;
+    step.result = `Deleted ramble "${item.title}".`;
+    return;
+  }
+  if (action.op === "ramble-clear") {
+    if (!deps.rambles?.clear) throw new Error("RambleVibes inbox is not available.");
+    const deleted = deps.rambles.clear();
+    step.undo = deleted.undo;
+    step.result = "Cleared RambleVibes inbox.";
     return;
   }
   if (action.op === "diff") {

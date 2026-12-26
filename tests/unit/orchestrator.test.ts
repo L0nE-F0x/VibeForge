@@ -84,6 +84,7 @@ describe("the Orchestrator's plans", () => {
       "executorModel",
       "executorEffort",
       "swarm",
+      "autoReply",
       "inPlace",
       "after",
       "action",

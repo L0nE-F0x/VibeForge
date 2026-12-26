@@ -399,17 +399,19 @@ export function orchestratorFor(wire: Pick<CompanionWire, "service" | "canHear" 
     ask: (text, images) => {
       // The answer takes a while (one turn of the planning CLI). It arrives as a turn the page polls for.
       if (service.orchestratorView().thinking) throw new Error("Viby is still answering. Wait for it, or stop it.");
+      const askPhone = (words: string, pics?: string[]) =>
+        service.orchestrator?.ask ? service.orchestrator.ask(words, null, pics, "phone") : service.orchestratorAsk(words, null, pics);
       const trimmed = text.trim();
       if (!images?.length && mayTryLocal(trimmed)) {
         void service
           .orchestratorQuickAct(text, null)
           .then((acted) => {
-            if (!acted.handled) return service.orchestratorAsk(text, null);
+            if (!acted.handled) return askPhone(text);
           })
           .catch((error: unknown) => wire.log(`Orchestrator, asked from the phone: ${describeError(error).split("\n")[0]}`));
         return;
       }
-      void service.orchestratorAsk(text, null, images).catch((error: unknown) => wire.log(`Orchestrator, asked from the phone: ${describeError(error).split("\n")[0]}`));
+      void askPhone(text, images).catch((error: unknown) => wire.log(`Orchestrator, asked from the phone: ${describeError(error).split("\n")[0]}`));
     },
     imageData: (name) => service.orchestratorImageData(name),
     stopThinking: () => service.orchestratorStopThinking(),
@@ -445,6 +447,19 @@ export function orchestratorFor(wire: Pick<CompanionWire, "service" | "canHear" 
       // The page may show one that is over: another may have begun on the computer since.
       if (watch.current()?.id !== id) throw new Error("I'm not keeping watch right now.");
       watch.stop();
+    },
+    setAutoReply: async (ptyId, enabled) => {
+      const live = codingSession(service, ptyId);
+      if (!live) throw new Error("That session has ended.");
+      const crew = service.orchestrator.crew;
+      if (typeof crew.setAutoReply === "function") {
+        const result = crew.setAutoReply(ptyId, enabled);
+        if (!result.ok) throw new Error(result.error);
+        return;
+      }
+      if (!(await crew.respond(ptyId, enabled ? "auto" : "pause"))) {
+        throw new Error("Could not change auto-reply for that session.");
+      }
     },
     settings: (patch) => {
       const current = service.getSettings().orchestrator;

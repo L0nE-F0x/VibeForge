@@ -6,6 +6,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+## [4.10.0] - 2026-12-26
+
+Steer multi-workspace coding teams end to end through Viby and your phone, with pre-card and bulk per-session Auto-reply, a live objective ledger, and verified spoken and written reports.
+
+### Added
+
+- **Pre-card and bulk per-session Auto-reply.** Turn per-session **Auto-reply** on or off for any live coding CLI before any status or question card appears — singly or in bulk across selected sessions or workspaces — via Viby (`talk` `auto-reply` / `stop-auto-reply`, or `start` with `autoReply: true`), the desktop **Running** list, or a paired writable phone (`POST /api/orchestrator/autoReply`). Stays strictly independent of **Keep watch** (neither toggles or widens the other), keeps merge/push/delete/spend/approval decisions with you, stays in memory only, and ends on **App Lock** or starting a new conversation.
+- **Complete headless Viby orchestration & inspect parity.** Added native headless steps for `talk` (`auto-reply`, `stop-auto-reply`, `draft`, `dismiss`), `workspace` (`mute`, `unmute`, `select`, `open-branch`, category create/rename/move/delete/assign/unassign, and undoable `deleteFiles=true` trash removal), `agent` (`drop-proposal`; `keep-proposal` remains strictly user-only), `routine` (`apply`, `discard`), `task` (`say` and partial file `apply`), `run` (`restore`), `workbench` (`tile-panes`, `one-row`, `single-pane`, `continue-cutoff`, `ramble-send`, `ramble-delete`, `ramble-clear`), and `inspect` (`watch`, `sessions`/`auto-reply`, `questions`/`messages`, `rambles`, `cutoff`, `proactive`, `updates`, `proposals`).
+- **Durable `VibyObjective` ledger, authoritative postcondition verification, and phone reconnect parity.** Multi-step plans track verified completions, asynchronously *"started and working"* sessions, pending items, and blockers across turns, post-**Go** continuation, and phone reconnects (`OrchestratorView.objective`, `OrchestratorView.runningStatuses`, and expanded mobile `stepPatch` pre-launch fields), backed by comprehensive documentation in `docs/viby-headless-orchestration.md`.
+
+### Fixed
+
+- **Chained launches into Watch and Auto-reply in one plan.** Synthesized planned `start` and `adopt` sessions (`new:<stepId>`) into `PlanContext.running` and substituted live `ptyId`s at runtime before downstream `watch`, `talk`, `tell`, `inspect`, `read`, `stop`, `key`, and `show` steps so newly launched CLIs are never skipped.
+- **Duplicate agent instance targeting & bulk sets.** Disambiguated identical agents running in the same workspace via deterministic handles and ordinals (`#1`, `#2`) and supported bulk set expansion for `watch`, `talk` (`auto-reply`/`stop-auto-reply`/`stop`), multi-target `tell`, and bulk `stop` while keeping single-target actions strictly unambiguous.
+- **Multi-step loop breakouts, Auto-reply state wipes, and raw/contradictory completion receipts.** Expanded in-loop execution to all safe auto-runnable step kinds and interleaved observe batches, added automatic post-**Go** continuation, preserved `link.auto` across follow-up `tell` calls and status card trims, eliminated raw `"Checked app-ui: Captured app..."` and contradictory `"Done / Skipped"` summaries, and ensured verified completion reports speak reliably on desktop and phone voice calls even in terse mode.
+
 ## [4.9.0] - 2026-12-26
 
 Let your CLIs keep writing to each other through a long session, without waiting for you after a set number of messages.
@@ -2364,7 +2380,8 @@ curl -fsSL https://vibe-forge.net/install | bash
 
 The installer now installs the newest release rather than the latest commit.
 
-[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v4.9.0...HEAD
+[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v4.10.0...HEAD
+[4.10.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.10.0
 [4.9.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.9.0
 [4.8.2]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.8.2
 [4.8.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.8.1

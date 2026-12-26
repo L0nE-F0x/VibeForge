@@ -32,7 +32,7 @@ const GATEWAY_DOWN = [502, 503, 504];
 /** The last answer to each read, by its ETag: the computer answers 304 when nothing changed, and this stands in. @type {Map<string, { etag: string, body: any }>} */
 const seen = new Map();
 /** The app version bundled into this phone page, so a cached offline boot still detects newer desktop releases. */
-const CLIENT_VERSION = "4.9.0";
+const CLIENT_VERSION = "4.10.0";
 /** The app version the page was loaded from: written into the page, or bundled in this module. */
 let version = "";
 /** The version the page last loaded itself again for, so a page that came back the same doesn't try forever. */
@@ -225,6 +225,8 @@ async function poll() {
   const timeout = POLL_TIMEOUT_MS;
   const stop = new AbortController();
   pollStop = stop;
+  // After a disconnect, drop cached ETags so reconnect always fetches fresh live progress & reports.
+  if (pollFailures > 0) seen.clear();
   try {
     const payload = await call("/api/desk", { timeout, stop: stop.signal });
     // A change of page has already replaced what this one would show: the next poll asks for that page.

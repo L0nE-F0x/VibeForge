@@ -187,10 +187,12 @@ export function WatchDetails({ id, watch, onLeave }: { id?: string; watch: Watch
         <Part title={t.count("watch.ui.clis", watch.watched.length)}>
           {watch.watched.map((cli, index) => {
             const session = live.find((one) => one.ptyId === cli.ptyId);
+            const autoReply = Boolean(cli.ptyId && view?.runningStatuses?.find((s) => s.ptyId === cli.ptyId)?.autoReply);
             return (
               <Line key={index} onClick={terminal(cli.ptyId)}>
                 <span className={`viby-dot${session && getsOn(session) ? " working" : ""}`} aria-hidden />
                 <span>{cli.label}</span>
+                {autoReply && <span className="viby-tag">{t("orch.crew.auto")}</span>}
                 <span className="faint">{session ? stateText(t, session, now) : t(cli.ptyId || cli.closed ? "watch.ui.closed" : "watch.ui.away")}</span>
               </Line>
             );

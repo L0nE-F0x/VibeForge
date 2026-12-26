@@ -124,7 +124,8 @@ export class WatchHands implements WatchHooks {
     const open = watched.flatMap((cli) => (cli.ptyId && this.runs(cli.runId, cli.ptyId) ? [{ ...cli, ptyId: cli.ptyId }] : []));
     const ids = open.map((cli) => cli.ptyId);
     for (const kept of this.answers.keys()) if (!ids.includes(kept)) this.answers.delete(kept);
-    // They can write to Viby while it looks after them.
+    // They can write to Viby while it looks after them. `link()` never mutates per-session Auto-reply
+    // (`link.auto`), keeping Watch permissions (`watch.allowed`) and CrewChannel Auto-reply strictly independent.
     for (const ptyId of ids) crew.link(ptyId);
     await messages.look(ids);
     const seen = await facts.clis(ids, (ptyId) => this.lastAnswer(ptyId));
@@ -375,7 +376,8 @@ export class WatchHands implements WatchHooks {
     const workspace = core.workspaceById(step.workspaceId);
     // In a copy of its own wherever there can be one, and set up the way the person has it: no other mode, and no swarm.
     const branch = workspace && (await isGitRepo(workspace.path).catch(() => false)) ? step.branch.trim() || branchFromPrompt(step.prompt) : "";
-    const started: OrchestratorStep = { ...step, branch, model: "", effort: "", cliMode: undefined, agyOrchestrator: undefined, swarm: false };
+    // Watch-started CLIs stay strictly scoped to Watch permissions and never silently inherit per-session Auto-reply.
+    const started: OrchestratorStep = { ...step, branch, model: "", effort: "", cliMode: undefined, agyOrchestrator: undefined, swarm: false, autoReply: false };
     await this.parts.start(started, signal);
     const [cli] = this.watched(started.ptyId ? [started.ptyId] : []);
     if (!cli) throw new Error("That CLI isn't running any more.");
@@ -455,6 +457,7 @@ export class WatchHands implements WatchHooks {
   }
 
   ended(watch: Watch, report: WatchReport): void {
+    // Watch ending clears only watch-local caches; per-session CrewChannel Auto-reply stays untouched.
     this.answers.clear();
     this.heads.clear();
     this.parts.ended(watch, report);
