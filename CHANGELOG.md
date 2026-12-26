@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+## [4.8.1] - 2026-12-26
+
+Faster startup, smoother terminals and huge run previews, incremental background scanners, batched file restores and Git checks, and a smaller initial UI bundle.
+
 ### Changed
 
 - **Performance across startup, terminals, background scanners, boards and the UI.** Overlapping login-shell `PATH` discovery with startup lock checks, deferring system-auth probing when App Lock is off, lazy-loading browser favicons, and faster brand icon encoding reduce cold-start latency. Terminal secret scrubbing now takes a fast path on clean ANSI streams, the PTY host skips steady-state `/proc/<tpgid>/cwd` lookups when the foreground command has not changed, file-link resolution runs asynchronously with a shared LRU cache and hover coalescing, `ReplayTerminal` reuses its XTerm instance across runs, and `RunOverview` uses boundary-safe tail slicing before secret masking. OpenCode reply queries filter `session_part` rows in SQL instead of full-table scans, `UsageScanner` tracks incremental SQLite cursors for Antigravity and OpenCode databases, `SwarmWatch` runs only while ZERG MODE has live terminals, `TaskDesk`/`RoutineDesk`/`ChatDesk`/`WorkspaceList` batch and index lookups instead of O(N²) scans, workspace Git summaries cache immutable HEAD commit timestamps and skip non-git folders via shared ancestor discovery, Home Git activity deduplicates shared repositories/worktrees and scans repos concurrently, run snapshot restores parallelize file hashing and batch blob reads via `git cat-file --batch`, `AuditLog` caches line counts, `BrowserStore` memoizes scrubbed entries, `OrchestratorDesk` stat-caches records, memory, proactive state, and `PATH` probes while coalescing mid-turn conversation saves, companion JSON gzip runs off the event loop, `QueryCache` structurally shares unchanged subtrees across IPC refetches, and heavy views and overlays (`Orchestrator`, `Browser`, `RunDetail`, Code side panels and dialogs, `Tour`, `Switcher`, `Update`, `Shortcuts`, `WhichOne`, `Lockdown`) are code-split out of the initial renderer bundle and preloaded while idle.
@@ -2340,7 +2344,8 @@ curl -fsSL https://vibe-forge.net/install | bash
 
 The installer now installs the newest release rather than the latest commit.
 
-[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v4.8.0...HEAD
+[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v4.8.1...HEAD
+[4.8.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.8.1
 [4.8.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.8.0
 [4.7.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.7.1
 [4.7.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.7.0
