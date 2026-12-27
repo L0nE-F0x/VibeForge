@@ -15,12 +15,17 @@ afterEach(async () => {
   }
 });
 
+const LOCAL_PAGES: Record<string, string> = {
+  "/alpha": "<!doctype html><title>Page ALPHA</title><body><h1>Page ALPHA</h1></body>",
+  "/beta": "<!doctype html><title>Page BETA</title><body><h1>Page BETA</h1></body>",
+  "/gamma": "<!doctype html><title>Page GAMMA</title><body><h1>Page GAMMA</h1></body>",
+};
+
 async function startLocalSite() {
   const server = http.createServer((req, res) => {
-    const name = (req.url || "/").replace(/^\//, "") || "home";
-    const title = name === "home" ? "Atlas Home" : `Page ${name.toUpperCase()}`;
+    const html = LOCAL_PAGES[req.url ?? ""] ?? "<!doctype html><title>Atlas Home</title><body><h1>Atlas Home</h1></body>";
     res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
-    res.end(`<!doctype html><title>${title}</title><body><h1>${title}</h1></body>`);
+    res.end(html);
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
   servers.push(server);
