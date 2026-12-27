@@ -3830,7 +3830,7 @@ export const de: Catalog = {
   "settings.railPosition.left": "Links",
   "settings.railPosition.top": "Oben",
   "tour.browser.title": "Browser: volles Web-Browsing in VibeForge",
-  "tour.browser.body": "Halte deine Seiten in Tabs offen. Rechtsklick auf einen Link öffnet ihn in einem neuen Tab, die Adressleiste findet besuchte Seiten, und mit deinen Sprachtasten diktierst du in jedes Suchfeld. Videos laufen in anderen Ansichten weiter oder schweben als Bild im Bild. Auch Viby öffnet hier Seiten; jeder Arbeitsbereich in **Code** behält sein eigenes kleines Vorschaufenster.",
+  "tour.browser.body": "Halte deine Seiten in Tabs offen. Durchsuche offene und kürzlich geschlossene Tabs direkt über die Leiste, blende eine Lesezeichenleiste ein und wähle unter **⋯**, wann inaktive Tabs schlafen gehen, um Speicher zu sparen. Rechtsklick öffnet Links im neuen Tab, Sprachtasten diktieren in Suchfelder und Videos laufen weiter. Viby öffnet hier ebenfalls Seiten; **Code** behält sein kleines Vorschaufenster.",
   "whichOne.browser": "Dokumentation lesen, im Web suchen oder Viby Seiten in Tabs öffnen lassen",
   "browser.tabs": "Browser-Tabs",
   "browser.newTab": "Neuer Tab",

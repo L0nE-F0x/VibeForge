@@ -3830,7 +3830,7 @@ export const es: Catalog = {
   "settings.railPosition.left": "Izquierda",
   "settings.railPosition.top": "Arriba",
   "tour.browser.title": "Navegador: navegación completa dentro de VibeForge",
-  "tour.browser.body": "Ten abiertas en pestañas las páginas que usas. Haz clic derecho en un enlace para abrirlo en una pestaña nueva, encuentra páginas visitadas desde la barra de direcciones y dicta en cualquier buscador con tus teclas de voz. Los vídeos siguen sonando en otras vistas o flotan en imagen en imagen. Viby también abre páginas aquí, y cada espacio en **Código** conserva su pequeño panel de vista previa.",
+  "tour.browser.body": "Ten abiertas en pestañas las páginas que usas. Busca pestañas abiertas y cerradas recientemente desde la barra, muestra la barra de marcadores y elige en **⋯** cuándo suspender pestañas inactivas para ahorrar memoria. Haz clic derecho para abrir en nueva pestaña, dicta en cualquier campo o deja vídeos sonando en otras vistas. Viby también abre páginas aquí; **Código** conserva su pequeño panel de vista previa.",
   "whichOne.browser": "Consultar documentación, buscar en la web o dejar que Viby abra páginas en pestañas",
   "browser.tabs": "Pestañas del navegador",
   "browser.newTab": "Nueva pestaña",

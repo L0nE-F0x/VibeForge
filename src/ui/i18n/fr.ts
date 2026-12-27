@@ -3831,7 +3831,7 @@ export const fr: Catalog = {
   "settings.railPosition.left": "Gauche",
   "settings.railPosition.top": "Haut",
   "tour.browser.title": "Navigateur : navigation web complète dans VibeForge",
-  "tour.browser.body": "Gardez vos pages ouvertes en onglets. Un clic droit sur un lien l'ouvre dans un nouvel onglet, la barre d'adresse retrouve les pages visitées, et vos touches vocales dictent dans n'importe quel champ de recherche. Les vidéos continuent dans les autres vues ou flottent en image dans l'image. Viby ouvre aussi des pages ici ; chaque espace dans **Code** garde son petit panneau d'aperçu.",
+  "tour.browser.body": "Gardez vos pages ouvertes en onglets. Cherchez les onglets ouverts et récemment fermés depuis la barre, affichez une barre de favoris et choisissez dans **⋯** quand mettre en veille les onglets inactifs pour économiser la mémoire. Clic droit pour ouvrir dans un nouvel onglet, dictez dans tout champ et laissez les vidéos jouer ailleurs. Viby ouvre aussi des pages ici ; **Code** garde son petit panneau d'aperçu.",
   "whichOne.browser": "Consulter la doc, chercher sur le web ou laisser Viby ouvrir des pages en onglets",
   "browser.tabs": "Onglets du navigateur",
   "browser.newTab": "Nouvel onglet",

@@ -3831,7 +3831,7 @@ export const zh: Catalog = {
   "settings.railPosition.left": "左侧",
   "settings.railPosition.top": "顶部",
   "tour.browser.title": "浏览器：在 VibeForge 内完整浏览网页",
-  "tour.browser.body": "把常用网页留在标签页中。右键点击链接可在新标签页中打开，在地址栏输入可找到访问过的网页，还能用语音键向任何搜索框口述。视频在其他视图中继续播放，也可以画中画浮动显示。Viby 也会在这里打开网页；**代码**中每个工作区的小预览窗格仍保持原样。",
+  "tour.browser.body": "把常用网页留在标签页中。可从标签栏搜索已打开和最近关闭的标签页、切换书签栏，并在 **⋯** 菜单中设置空闲标签页休眠时间以节省内存。右键链接可在新标签页打开，支持语音听写到搜索框并在其他视图继续播放视频。Viby 也会在这里打开网页；**代码**中各工作区的小预览窗格仍保持不变。",
   "whichOne.browser": "查阅文档、搜索网页，或让 Viby 在标签页中打开页面",
   "browser.tabs": "浏览器标签页",
   "browser.newTab": "新标签页",

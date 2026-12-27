@@ -377,6 +377,10 @@ const FULL_STEPS: Step[] = [
     target: [".browser-toolbar", ".browser-view", ".stage"],
     side: "bottom",
     icon: Globe,
+    keys: [
+      [shortcutKeys("browser.tabSearch"), "browser.tabSearch"],
+      [shortcutKeys("browser.bookmarksBar"), "browser.showBookmarksBar"],
+    ],
   },
   {
     id: "room",

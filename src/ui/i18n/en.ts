@@ -3848,7 +3848,7 @@ export const en = {
   "settings.railPosition.left": "Left",
   "settings.railPosition.top": "Top",
   "tour.browser.title": "Browser: full web browsing inside VibeForge",
-  "tour.browser.body": "Keep the pages you use open in tabs. Right-click a link to open it in a new tab, type in the address bar to find pages you visited, and dictate into any search box with your voice keys. Videos keep playing in other views, or float in picture in picture. Viby opens pages here too, and each workspace in **Code** keeps its own small preview pane.",
+  "tour.browser.body": "Keep the pages you use open in tabs. Search open and recently closed tabs from the strip, toggle a Bookmarks bar, and choose when idle tabs sleep in **⋯** to save memory. Right-click a link to open it in a new tab, dictate into any search box, or keep videos playing in other views. Viby opens pages here too, and each workspace in **Code** keeps its own small preview pane.",
   "whichOne.browser": "Browse documentation, search the web, or let Viby open pages in tabs",
   "browser.tabs": "Browser tabs",
   "browser.newTab": "New tab",

@@ -3830,7 +3830,7 @@ export const pt: Catalog = {
   "settings.railPosition.left": "Esquerda",
   "settings.railPosition.top": "Topo",
   "tour.browser.title": "Navegador: navegação completa dentro do VibeForge",
-  "tour.browser.body": "Mantenha abertas em abas as páginas que você usa. Clique com o botão direito em um link para abri-lo em nova aba, ache páginas visitadas pela barra de endereço e dite em qualquer busca com suas teclas de voz. Os vídeos continuam em outras telas ou flutuam em picture-in-picture. O Viby também abre páginas aqui, e cada espaço em **Código** mantém seu próprio painel pequeno de prévia.",
+  "tour.browser.body": "Mantenha abertas em abas as páginas que você usa. Pesquise abas abertas e fechadas recentemente pela barra, exiba a barra de favoritos e escolha em **⋯** quando suspender abas inativas para economizar memória. Clique com o botão direito para abrir em nova aba, dite em qualquer busca ou mantenha vídeos tocando em outras telas. O Viby também abre páginas aqui; **Código** mantém sua pequena prévia.",
   "whichOne.browser": "Ler documentação, pesquisar na web ou deixar o Viby abrir páginas em abas",
   "browser.tabs": "Abas do navegador",
   "browser.newTab": "Nova aba",

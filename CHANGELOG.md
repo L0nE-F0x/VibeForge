@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+## [4.11.0] - 2026-12-27
+
+A faster, lighter multi-tab Browser with Quick Tab Search, an optional Bookmarks bar, a Recently closed list, and adjustable tab sleeping and memory controls.
+
 ### Added
 
 - **Quick Tab Search (`Ctrl+Shift+A`) in the Browser.** Search across open tabs and recently closed tabs from the keyboard or the search button at the right end of the tab strip, see which tabs are awake or asleep, and sleep or close background tabs right from the list.
@@ -2403,7 +2407,8 @@ curl -fsSL https://vibe-forge.net/install | bash
 
 The installer now installs the newest release rather than the latest commit.
 
-[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v4.10.1...HEAD
+[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v4.11.0...HEAD
+[4.11.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.11.0
 [4.10.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.10.1
 [4.10.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.10.0
 [4.9.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.9.0
