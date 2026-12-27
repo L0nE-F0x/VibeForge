@@ -71,10 +71,15 @@ describe("the icons kept", () => {
   it("answer for a site's other pages, and go with the history", () => {
     const book = new IconBook({ "https://old.example": "data:old" });
     book.set("https://a.example/one", "data:one");
-    expect(book.get("https://a.example/two")).toBe("data:one");
+    const revAfterFirst = book.rev;
+    book.set("https://a.example/two", "data:two");
+    expect(book.rev).toBeGreaterThan(revAfterFirst);
+    expect(book.all()["https://a.example/one"]).toBe("data:one");
+    expect(book.all()["https://a.example/two"]).toBe("data:two");
+    expect(book.get("https://a.example/three")).toBe("data:two");
     expect(book.get("https://old.example/x")).toBe("data:old");
     book.keep(["https://a.example/one"]);
-    expect(book.saved()).toEqual({ "https://a.example": "data:one" });
+    expect(book.saved()).toEqual({ "https://a.example": "data:two" });
     expect(book.get("https://old.example/x")).toBeNull();
   });
 });

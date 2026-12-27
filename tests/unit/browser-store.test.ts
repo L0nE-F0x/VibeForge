@@ -127,6 +127,52 @@ describe("BrowserStore", () => {
     expect(store.loadIcons()).toEqual({ "https://a.example": "data:image/png;base64,AAAA" });
     store.clearSession([], { search: "google", sleepTabs: true, keepSignedIn: true });
     expect(store.loadIcons()).toEqual({});
-    expect(store.load()).toMatchObject({ tabs: [], prefs: { search: "google" } });
+    expect(store.load()).toMatchObject({ tabs: [], prefs: { search: "google", sleepMinutes: 30, bookmarksBar: false } });
+  });
+
+  it("persists sleepMinutes and bookmarksBar and coalesces async writes without overwriting newer sync flushes", async () => {
+    const dir = tempDir();
+    const store = new BrowserStore(dir);
+    void store.saveAsync({
+      tabs: [{ id: "t1", url: "https://first.example/", title: "First" }],
+      activeTabId: "t1",
+      bookmarks: [],
+      history: [],
+      prefs: { search: "duckduckgo", sleepTabs: true, sleepMinutes: 15, keepSignedIn: true, bookmarksBar: true },
+    });
+    await store.saveAsync({
+      tabs: [{ id: "t2", url: "https://second.example/", title: "Second" }],
+      activeTabId: "t2",
+      bookmarks: [],
+      history: [],
+      prefs: { search: "google", sleepTabs: true, sleepMinutes: 60, keepSignedIn: true, bookmarksBar: true },
+    });
+    await store.whenIdle();
+    expect(store.load()).toMatchObject({
+      activeTabId: "t2",
+      tabs: [{ id: "t2", url: "https://second.example/" }],
+      prefs: { search: "google", sleepMinutes: 60, bookmarksBar: true },
+    });
+
+    // A synchronous flush supersedes any in-flight async write.
+    const inFlight = store.saveAsync({
+      tabs: [{ id: "stale", url: "https://stale.example/", title: "Stale" }],
+      activeTabId: "stale",
+      bookmarks: [],
+      history: [],
+    });
+    store.save({
+      tabs: [{ id: "final", url: "https://final.example/", title: "Final" }],
+      activeTabId: "final",
+      bookmarks: [],
+      history: [],
+    });
+    await inFlight;
+    await store.whenIdle();
+    expect(store.load().activeTabId).toBe("final");
+
+    await store.saveIconsAsync({ "https://final.example": "data:image/png;base64,BBBB" });
+    await store.whenIdle();
+    expect(store.loadIcons()).toEqual({ "https://final.example": "data:image/png;base64,BBBB" });
   });
 });

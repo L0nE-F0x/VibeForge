@@ -742,7 +742,7 @@ const CAPTIONS = [
   ["Routines", "Each schedule shows whose it is. Audit links failed on its last run. Build a release draft worked in its own copy, so you can look at it first and then choose Apply."],
   ["Runs", "Open Audit links to see what went wrong. The end of the transcript points to two broken links. The full transcript and final screen are one tab away."],
   ["Viby", "Streamlined Viby with Keep watch and Proactive calls unified in one dialog, secondary tools tucked under More, one-click local preview chips on agent updates, and selectable transcript copy."],
-  ["Browser", "Keep your everyday sites open beside your work. Right-click a link to open it in a new tab, dictate into any search box with your voice key, and keep a video playing while you work in another view."],
+  ["Browser", "Keep your everyday sites open beside your work. Search open and recently closed tabs (Ctrl+Shift+A), toggle a Bookmarks bar (Ctrl+Alt+B), let idle tabs sleep automatically to save memory, and keep videos playing while you work in another view."],
 ];
 
 function setupTour() {

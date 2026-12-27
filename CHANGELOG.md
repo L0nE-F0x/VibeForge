@@ -6,6 +6,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+## [4.11.0] - 2026-12-27
+
+A faster, lighter multi-tab Browser with Quick Tab Search, an optional Bookmarks bar, a Recently closed list, and adjustable tab sleeping and memory controls.
+
+### Added
+
+- **Quick Tab Search (`Ctrl+Shift+A`) in the Browser.** Search across open tabs and recently closed tabs from the keyboard or the search button at the right end of the tab strip, see which tabs are awake or asleep, and sleep or close background tabs right from the list.
+- **Optional Bookmarks Bar (`Ctrl+Alt+B`) and bookmark search & rename.** Toggle a slim horizontal bookmarks strip beneath the Browser address bar from the **⋯** menu or with `Ctrl+Alt+B` (click to open, middle-click for background tab, drag to reorder, right-click to rename or remove), and filter or rename bookmarks inline in the Bookmarks drawer.
+- **Recently closed tabs list.** Pick any of your last 25 closed tabs to reopen directly from the History drawer or Quick Tab Search instead of stepping back one tab at a time.
+- **Smarter tab sleeping & memory controls.** Choose when idle background tabs go to sleep in the Browser **⋯** menu (**15 min**, **30 min** default, **1 hour**, **2 hours**, or **Never**), see awake/sleeping tab counts with approximate memory usage, and put eligible background tabs to sleep immediately with **Sleep idle tabs now** (or by asking Viby). When sleeping is enabled, VibeForge also keeps at most 10 background tabs awake at once, automatically sleeping the oldest untouched eligible tab while never touching pinned tabs, active media, uploads, or pages with typed text.
+
+### Changed
+
+- **Faster, lighter multi-tab Browser.** Routine browser session and icon saves now run asynchronously off the main thread without blocking clicks or typing; live browser updates no longer re-send inline base64 site icons on every loading or title tick; the rail audio indicator uses its own lightweight event; the hidden Browser view skips React re-renders while you work in other views; and address bar suggestions and top sites run against an incremental pre-parsed history index with light input debouncing.
+
 ## [4.10.1] - 2026-12-26
 
 Notifications no longer shrink the web page you are watching or reading, and the Browser's new tab button follows your tabs.
@@ -2392,7 +2407,8 @@ curl -fsSL https://vibe-forge.net/install | bash
 
 The installer now installs the newest release rather than the latest commit.
 
-[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v4.10.1...HEAD
+[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v4.11.0...HEAD
+[4.11.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.11.0
 [4.10.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.10.1
 [4.10.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.10.0
 [4.9.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.9.0

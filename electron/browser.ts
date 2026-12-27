@@ -7,14 +7,15 @@ import { matchProtectedPath } from "../src/core/protected-paths.js";
 import { scrubSecrets } from "../src/core/secret-scrub.js";
 import type { DockBounds } from "../src/shared/api.js";
 import {
+  BrowserHistoryIndex,
   clampZoom,
-  filterHistory,
   isBrowserUrl,
   BROWSER_NAV_LIMIT,
   BROWSER_RECENT,
   DEFAULT_BROWSER_PREFS,
   isAppLink,
   isLocalBrowserUrl,
+  moveBookmark,
   nextZoom,
   normalizeBrowserInput,
   plainUserAgent,
@@ -22,20 +23,22 @@ import {
   retitleHistory,
   safeDownloadName,
   siteOf,
-  suggest,
   toggleBookmark,
-  topSites,
+  updateBookmark,
   urlHost,
   type BrowserBookmark,
+  type BrowserClosedTab,
   type BrowserCommand,
   type BrowserDownloadItem,
   type BrowserFindState,
   type BrowserHistoryEntry,
+  type BrowserMemorySummary,
   type BrowserNav,
   type BrowserNotice,
   type BrowserPrefs,
   type BrowserSearchEngine,
   type BrowserSite,
+  type BrowserSoundState,
   type BrowserState,
   type BrowserSuggestions,
   type BrowserTab,
@@ -47,7 +50,7 @@ import type { PageSpot } from "./page-menu.js";
 import { guardSession, guardSessionRequests, guardWebContents, isLocalDockSubresource, type GuardableSession } from "./guards.js";
 
 export type BrowserBlockedReason = "localhost" | "offline" | "protected-download" | "scheme";
-export type BrowserUiAction = "focus-url" | "find" | "find-next" | "find-prev" | "close-find" | "bookmarks" | "history" | "downloads" | "view-1" | "view-2" | "view-3" | "view-4" | "view-5" | "view-6" | "view-7" | "view-8" | "view-9";
+export type BrowserUiAction = "focus-url" | "find" | "find-next" | "find-prev" | "close-find" | "bookmarks" | "history" | "downloads" | "tab-search" | "view-1" | "view-2" | "view-3" | "view-4" | "view-5" | "view-6" | "view-7" | "view-8" | "view-9";
 
 export interface AppBrowserPolicy {
   localhostOnly?: () => boolean;
@@ -62,6 +65,12 @@ export interface AppBrowserPolicy {
   onBlocked?: (url: string, reason: BrowserBlockedReason) => void;
   onUiAction?: (action: BrowserUiAction) => void;
   onAppShortcut?: (action: "switcher" | "orchestrator" | "settings" | { viewIndex: number }) => void;
+  /** Lightweight audible-tab state push so the rail never needs full browser state updates. */
+  onSound?: (sound: BrowserSoundState | null) => void;
+  /** Override max awake background tabs before the oldest eligible one sleeps (defaults to 10). */
+  maxAwakeTabs?: () => number;
+  /** Process metrics hook for `memorySummary()` (defaults to `app.getAppMetrics()`). */
+  memoryMetrics?: () => Array<{ pid: number; memory?: { workingSetSize?: number } }>;
   clearSessionData?: () => Promise<void>;
   openExternal?: (url: string) => Promise<void>;
   openPath?: (filePath: string) => Promise<string>;
@@ -75,9 +84,10 @@ export interface AppBrowserPolicy {
 }
 
 const SAVE_MS = 600;
-/** A tab left alone this long gives its memory back, if nothing is going on in it. */
-const SLEEP_AFTER_MS = 2 * 60 * 60_000;
-const SLEEP_CHECK_MS = 5 * 60_000;
+/** How often idle background tabs are checked for sleeping. */
+const SLEEP_CHECK_MS = 60_000;
+/** Default cap on awake background tabs when tab sleeping is enabled. */
+const MAX_AWAKE_BACKGROUND_TABS = 10;
 /** A page that sent this much lately is uploading: it stays awake. */
 const UPLOAD_BYTES = 256 * 1024;
 /** How long after a click or key a page may open another one, as in Chrome. */
@@ -183,12 +193,12 @@ function newTabId(): string {
   return `tab-${randomUUID().slice(0, 8)}`;
 }
 
-function toPublicTab(tab: TabRecord): BrowserTab {
+function toPublicTab(tab: TabRecord, includeFavicon = true): BrowserTab {
   return {
     id: tab.id,
     url: tab.url,
     title: tab.title,
-    favicon: tab.favicon,
+    favicon: includeFavicon ? tab.favicon : null,
     loading: tab.loading,
     canGoBack: tab.canGoBack,
     canGoForward: tab.canGoForward,
@@ -265,11 +275,14 @@ export class AppBrowser {
   /** Zoom by host, as Chromium itself applies it. */
   private zooms: Record<string, number> = {};
   private icons: IconBook | null = null;
-  private closed: Array<{ tab: Pick<TabRecord, "url" | "title" | "pinned" | "muted" | "nav" | "favicon">; index: number }> = [];
+  private closed: Array<{ tab: Pick<TabRecord, "url" | "title" | "pinned" | "muted" | "nav" | "favicon">; index: number; closedAt: string }> = [];
+  private readonly historyIndex = new BrowserHistoryIndex();
   private top: { from: BrowserHistoryEntry[]; sites: BrowserSite[] } = { from: [], sites: [] };
   private iconsSaved = 0;
   private sleepTimer: ReturnType<typeof setInterval> | null = null;
   private downloadPublishTimer: ReturnType<typeof setTimeout> | null = null;
+  private enforcingCap = false;
+  private lastSoundKey = "";
 
   constructor(
     private readonly window: () => BrowserWindow | null,
@@ -383,16 +396,53 @@ export class AppBrowser {
     return !isLocalDockSubresource(url);
   }
 
-  private snapshot(): BrowserState {
-    if (this.top.from !== this.history) this.top = { from: this.history, sites: topSites(this.history) };
+  private sleepAfterMs(): number {
+    return (this.prefs.sleepMinutes ?? DEFAULT_BROWSER_PREFS.sleepMinutes ?? 30) * 60_000;
+  }
+
+  private maxAwakeBackground(): number {
+    const raw = this.policy.maxAwakeTabs?.() ?? MAX_AWAKE_BACKGROUND_TABS;
+    return Number.isFinite(raw) && raw >= 1 ? Math.floor(raw) : MAX_AWAKE_BACKGROUND_TABS;
+  }
+
+  private currentSound(): BrowserSoundState | null {
+    const tab = this.tabs.find((item) => item.audible && !item.muted);
+    return tab ? { id: tab.id, title: tab.title || urlHost(tab.url), muted: tab.muted, playing: tab.playing } : null;
+  }
+
+  private emitSoundIfChanged(): void {
+    const sound = this.currentSound();
+    const key = sound ? `${sound.id}\0${sound.title}\0${sound.playing ? 1 : 0}` : "";
+    if (key === this.lastSoundKey) return;
+    this.lastSoundKey = key;
+    this.policy.onSound?.(sound);
+  }
+
+  private recentClosedList(): BrowserClosedTab[] {
+    const out: BrowserClosedTab[] = [];
+    for (let i = this.closed.length - 1; i >= 0; i -= 1) {
+      const entry = this.closed[i];
+      out.push({
+        index: this.closed.length - 1 - i,
+        url: entry.tab.url,
+        title: entry.tab.title || urlHost(entry.tab.url),
+        closedAt: entry.closedAt,
+      });
+    }
+    return out;
+  }
+
+  private snapshot(includeFavicons = false): BrowserState {
+    if (this.top.from !== this.history) this.top = { from: this.history, sites: this.historyIndex.topSites(this.history) };
     return {
-      tabs: this.tabs.map(toPublicTab),
+      tabs: this.tabs.map((tab) => toPublicTab(tab, includeFavicons)),
       activeTabId: this.activeTabId,
       bookmarks: [...this.bookmarks],
       history: this.history.slice(0, BROWSER_RECENT),
       topSites: this.top.sites,
       prefs: { ...this.prefs },
       closedTabs: this.closed.length,
+      recentClosed: this.recentClosedList(),
       iconsRev: this.icons?.rev ?? 0,
       downloads: [...this.downloads],
       find: { ...this.findState },
@@ -404,7 +454,7 @@ export class AppBrowser {
   }
 
   state(): BrowserState {
-    return this.snapshot();
+    return this.snapshot(true);
   }
 
   private publish(): void {
@@ -412,7 +462,9 @@ export class AppBrowser {
       clearTimeout(this.downloadPublishTimer);
       this.downloadPublishTimer = null;
     }
-    this.emit(this.snapshot());
+    this.emitSoundIfChanged();
+    // Broadcasts omit inline base64 favicons; the renderer resolves them once per `iconsRev` via `browser.icons`.
+    this.emit(this.snapshot(false));
   }
 
   private scheduleDownloadPublish(): void {
@@ -423,13 +475,50 @@ export class AppBrowser {
     }, 150);
   }
 
+  private persistPayload() {
+    return {
+      tabs: this.tabs.map((t) => ({
+        id: t.id,
+        url: t.url,
+        title: t.title,
+        ...(t.pinned ? { pinned: true } : {}),
+        ...(t.muted ? { muted: true } : {}),
+        ...(this.savedNav(t) ?? {}),
+      })),
+      activeTabId: this.activeTabId,
+      bookmarks: this.bookmarks,
+      history: this.history,
+      zooms: this.zooms,
+      prefs: this.prefs,
+    };
+  }
+
   private scheduleSave(): void {
     if (this.policy.ephemeral?.()) return;
     if (this.saveTimer) clearTimeout(this.saveTimer);
     this.saveTimer = setTimeout(() => {
       this.saveTimer = null;
-      this.flushSave();
+      this.flushSaveAsync();
     }, SAVE_MS);
+  }
+
+  /** Routine background persistence off the main thread so navigations never stall on disk fsync. */
+  private flushSaveAsync(): void {
+    if (this.saveTimer) {
+      clearTimeout(this.saveTimer);
+      this.saveTimer = null;
+    }
+    if (this.policy.ephemeral?.()) return;
+    try {
+      void this.store.saveAsync(this.persistPayload());
+      if (this.icons && this.icons.rev !== this.iconsSaved) {
+        this.icons.keep([...this.tabs, ...this.bookmarks, ...this.history].map((item) => item.url));
+        void this.store.saveIconsAsync(this.icons.saved());
+        this.iconsSaved = this.icons.rev;
+      }
+    } catch {
+      /* disk errors must never break browsing */
+    }
   }
 
   private flushSave(): void {
@@ -439,21 +528,7 @@ export class AppBrowser {
     }
     if (this.policy.ephemeral?.()) return;
     try {
-      this.store.save({
-        tabs: this.tabs.map((t) => ({
-          id: t.id,
-          url: t.url,
-          title: t.title,
-          ...(t.pinned ? { pinned: true } : {}),
-          ...(t.muted ? { muted: true } : {}),
-          ...(this.savedNav(t) ?? {}),
-        })),
-        activeTabId: this.activeTabId,
-        bookmarks: this.bookmarks,
-        history: this.history,
-        zooms: this.zooms,
-        prefs: this.prefs,
-      });
+      this.store.save(this.persistPayload());
       if (this.icons && this.icons.rev !== this.iconsSaved) {
         this.icons.keep([...this.tabs, ...this.bookmarks, ...this.history].map((item) => item.url));
         this.store.saveIcons(this.icons.saved());
@@ -507,6 +582,7 @@ export class AppBrowser {
       },
     });
     this.wire(tab, view, win);
+    void this.enforceAwakeCap();
     return view.webContents;
   }
 
@@ -927,13 +1003,87 @@ export class AppBrowser {
     this.sleepTimer.unref?.();
   }
 
-  /** Puts tabs left alone for a long time to sleep, except any with something going on. */
+  /** Puts tabs left alone past the chosen sleep timeout to sleep, and enforces the awake-tab budget. */
   async sleepIdle(now = Date.now()): Promise<void> {
     if (!this.prefs.sleepTabs) return;
+    const afterMs = this.sleepAfterMs();
     for (const tab of [...this.tabs]) {
-      if (now - tab.lastActive < SLEEP_AFTER_MS || now - tab.lastUpload < SLEEP_AFTER_MS / 4) continue;
+      if (now - tab.lastActive < afterMs || now - tab.lastUpload < afterMs / 4) continue;
       await this.sleep(tab);
     }
+    await this.enforceAwakeCap(now);
+  }
+
+  /** Keeps awake background tabs within the configured cap by sleeping the oldest eligible ones first. */
+  async enforceAwakeCap(now = Date.now()): Promise<void> {
+    if (!this.prefs.sleepTabs || this.enforcingCap) return;
+    const cap = this.maxAwakeBackground();
+    const awakeBg = this.tabs
+      .filter((tab) => tab.id !== this.activeTabId && !tab.dead && Boolean(contentsOf(tab)))
+      .sort((a, b) => a.lastActive - b.lastActive);
+    if (awakeBg.length <= cap) return;
+    this.enforcingCap = true;
+    try {
+      let excess = awakeBg.length - cap;
+      const uploadGuard = Math.min(this.sleepAfterMs() / 4, 10 * 60_000);
+      for (const tab of awakeBg) {
+        if (excess <= 0) break;
+        if (now - tab.lastUpload < uploadGuard) continue;
+        if (await this.sleep(tab)) excess -= 1;
+      }
+    } finally {
+      this.enforcingCap = false;
+    }
+  }
+
+  /** Immediately puts every eligible background tab to sleep (manual click or Viby command). */
+  async sleepAllIdle(now = Date.now()): Promise<number> {
+    let slept = 0;
+    const uploadGuard = 5 * 60_000;
+    for (const tab of [...this.tabs]) {
+      if (now - tab.lastUpload < uploadGuard) continue;
+      if (await this.sleep(tab)) slept += 1;
+    }
+    return slept;
+  }
+
+  /** Awake vs. sleeping tab counts and approximate Chromium renderer working set in MiB. */
+  memorySummary(): BrowserMemorySummary {
+    let awakeTabs = 0;
+    let sleepingTabs = 0;
+    const pids = new Set<number>();
+    for (const tab of this.tabs) {
+      if (tab.asleep) sleepingTabs += 1;
+      const contents = contentsOf(tab);
+      if (!contents || tab.dead) continue;
+      awakeTabs += 1;
+      try {
+        const pid = (contents as { getOSProcessId?: () => number }).getOSProcessId?.();
+        if (typeof pid === "number" && pid > 0) pids.add(pid);
+      } catch {
+        /* ignore mock or torn-down contents */
+      }
+    }
+    let approxMb: number | null = null;
+    if (pids.size > 0) {
+      try {
+        const metrics = this.policy.memoryMetrics?.() ?? (typeof app?.getAppMetrics === "function" ? app.getAppMetrics() : []);
+        let totalKb = 0;
+        let matched = false;
+        for (const metric of metrics) {
+          if (!pids.has(metric.pid)) continue;
+          const kb = metric.memory?.workingSetSize;
+          if (typeof kb === "number" && Number.isFinite(kb) && kb > 0) {
+            totalKb += kb;
+            matched = true;
+          }
+        }
+        if (matched) approxMb = Math.max(1, Math.round(totalKb / 1024));
+      } catch {
+        approxMb = null;
+      }
+    }
+    return { awakeTabs, sleepingTabs, approxMb };
   }
 
   private async sleep(tab: TabRecord): Promise<boolean> {
@@ -1474,7 +1624,7 @@ export class AppBrowser {
     const [removed] = this.tabs.splice(idx, 1);
     if (removed.url) {
       const { url, title, pinned, muted, favicon } = removed;
-      this.closed = [...this.closed, { tab: { url, title, pinned, muted, favicon, nav: this.navOf(removed) }, index: idx }].slice(-CLOSED_KEPT);
+      this.closed = [...this.closed, { tab: { url, title, pinned, muted, favicon, nav: this.navOf(removed) }, index: idx, closedAt: new Date().toISOString() }].slice(-CLOSED_KEPT);
     }
     this.destroyTab(removed);
     if (!this.tabs.length) {
@@ -1495,17 +1645,23 @@ export class AppBrowser {
     return this.snapshot();
   }
 
-  /** The tab closed last comes back where it was, with its back and forward. */
-  private reopenTab(): void {
-    const last = this.closed.pop();
-    if (!last) return;
-    const tab = this.makeEmptyTab(last.tab);
-    tab.muted = last.tab.muted;
-    tab.nav = last.tab.nav;
-    tab.favicon ??= last.tab.favicon;
-    this.tabs.splice(Math.min(last.index, this.tabs.length), 0, tab);
+  /** The tab closed last (or at `indexFromLatest`, 0 = most recent) comes back where it was, with its back and forward. */
+  reopenClosed(indexFromLatest = 0): BrowserState {
+    if (!Number.isInteger(indexFromLatest) || indexFromLatest < 0 || indexFromLatest >= this.closed.length) return this.snapshot(false);
+    const pos = this.closed.length - 1 - indexFromLatest;
+    const [picked] = this.closed.splice(pos, 1);
+    if (!picked) return this.snapshot(false);
+    const tab = this.makeEmptyTab(picked.tab);
+    tab.muted = picked.tab.muted;
+    tab.nav = picked.tab.nav;
+    tab.favicon ??= picked.tab.favicon;
+    this.tabs.splice(Math.min(picked.index, this.tabs.length), 0, tab);
     this.sortPinned();
-    this.activateTab(tab.id);
+    return this.activateTab(tab.id);
+  }
+
+  private reopenTab(): void {
+    this.reopenClosed(0);
   }
 
   /** Opens a page in the tab next to `opener`. */
@@ -1544,11 +1700,12 @@ export class AppBrowser {
     this.prefs = browserPrefs({ ...this.prefs, ...patch });
     this.scheduleSave();
     this.publish();
-    return this.snapshot();
+    if (this.prefs.sleepTabs) void this.enforceAwakeCap();
+    return this.snapshot(false);
   }
 
   suggest(typed: string): BrowserSuggestions {
-    return suggest(typed, { tabs: this.tabs, activeTabId: this.activeTabId, bookmarks: this.bookmarks, history: this.history, engine: this.engine() });
+    return this.historyIndex.suggest(typed, { tabs: this.tabs, activeTabId: this.activeTabId, bookmarks: this.bookmarks, history: this.history, engine: this.engine() });
   }
 
   navigate(rawInput: string, tabId?: string): BrowserState {
@@ -1591,7 +1748,14 @@ export class AppBrowser {
     if (command === "close-tab") return this.closeTab(tabId);
     if (command === "reopen-tab") {
       this.reopenTab();
-      return this.snapshot();
+      return this.snapshot(false);
+    }
+    if (command === "sleep-idle-tabs") {
+      void this.sleepAllIdle();
+      return this.snapshot(false);
+    }
+    if (command === "toggle-bookmarks-bar") {
+      return this.savePrefs({ bookmarksBar: !this.prefs.bookmarksBar });
     }
     const tab = this.findTab(tabId);
     if (!tab) return this.snapshot();
@@ -1777,11 +1941,25 @@ export class AppBrowser {
     this.bookmarks = this.bookmarks.filter((item) => item.id !== id);
     this.flushSave();
     this.publish();
-    return this.snapshot();
+    return this.snapshot(false);
+  }
+
+  updateBookmark(id: string, patch: { title?: string }): BrowserState {
+    this.bookmarks = updateBookmark(this.bookmarks, id, patch);
+    this.flushSave();
+    this.publish();
+    return this.snapshot(false);
+  }
+
+  moveBookmark(id: string, index: number): BrowserState {
+    this.bookmarks = moveBookmark(this.bookmarks, id, index);
+    this.flushSave();
+    this.publish();
+    return this.snapshot(false);
   }
 
   listHistory(query = ""): BrowserHistoryEntry[] {
-    return filterHistory(this.history, query, 120);
+    return this.historyIndex.filter(this.history, query, 120);
   }
 
   removeHistory(id: string): BrowserState {

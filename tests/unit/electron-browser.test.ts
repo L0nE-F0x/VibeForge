@@ -788,4 +788,88 @@ describe("tabs", () => {
     expect(set).not.toHaveBeenCalled();
     h.browser.dispose();
   });
+
+  it("enforces configurable sleep timeout, automatic awake-tab cap, sleep-idle-tabs, memory summary, lean broadcasts, sound events, recentClosed, and bookmark edit/move", async () => {
+    const sounds: Array<unknown> = [];
+    const h = harness({
+      maxAwakeTabs: () => 2,
+      onSound: (sound) => sounds.push(sound),
+      memoryMetrics: () => [
+        { pid: 101, memory: { workingSetSize: 120 * 1024 } },
+        { pid: 102, memory: { workingSetSize: 80 * 1024 } },
+      ],
+    });
+    h.browser.show({ x: 0, y: 0, width: 800, height: 600 });
+    h.browser.navigate(A);
+    h.browser.newTab(B, false);
+    h.browser.newTab(C, false);
+    const D = "https://d.example/";
+    h.browser.newTab(D, false);
+    await vi.waitFor(() => expect(h.browser.state().tabs.some((t) => t.asleep)).toBe(true));
+
+    // Active tab A stays awake; cap of 2 background awake tabs sleeps oldest eligible tab (B).
+    const byUrl = () => Object.fromEntries(h.browser.state().tabs.map((tab) => [tab.url, tab.asleep]));
+    expect(byUrl()[A]).toBe(false);
+    expect(byUrl()[B]).toBe(true);
+
+    // Assign OS PIDs (with a shared PID to test deduplication) and verify memorySummary().
+    const liveViews = h.views.filter((v) => v.webContents && !v.webContents.isDestroyed());
+    liveViews.forEach((v, i) => {
+      (v.webContents as unknown as { getOSProcessId: () => number }).getOSProcessId = () => (i === 0 ? 101 : 102);
+    });
+    const mem = h.browser.memorySummary();
+    expect(mem.awakeTabs).toBe(liveViews.length);
+    expect(mem.sleepingTabs).toBe(1);
+    expect(mem.approxMb).toBe(200);
+
+    // Broadcasts omit inline base64 favicons while state() keeps them and IconBook holds them.
+    const wcA = liveViews[0].webContents!;
+    wcA.emit("page-favicon-updated", {}, ["https://a.example/favicon.ico"]);
+    await vi.waitFor(() => expect(h.browser.state().tabs[0].favicon).toMatch(/^data:image\/png/));
+    expect(h.states.at(-1)?.tabs[0].favicon).toBeNull();
+    expect(h.browser.listIcons()[A]).toMatch(/^data:image\/png/);
+
+    // Lightweight onSound event fires only when audible unmuted tab changes.
+    wcA.emit("audio-state-changed", { audible: true });
+    expect(sounds.at(-1)).toMatchObject({ id: h.browser.state().tabs[0].id, muted: false });
+    const countBefore = sounds.length;
+    wcA.emit("did-stop-loading");
+    expect(sounds.length).toBe(countBefore);
+    h.browser.command("toggle-mute");
+    expect(sounds.at(-1)).toBeNull();
+
+    // sleep-idle-tabs immediately sleeps all eligible background tabs (even via Viby).
+    h.browser.commandFromViby("sleep-idle-tabs");
+    await vi.waitFor(() => expect(h.browser.state().tabs.filter((t) => t.asleep)).toHaveLength(3));
+
+    // Configurable sleepMinutes (15 min) sleeps an idle tab after 16 minutes.
+    h.browser.savePrefs({ sleepTabs: true, sleepMinutes: 15 });
+    h.browser.activateTab(h.browser.state().tabs[1].id);
+    h.browser.activateTab(h.browser.state().tabs[0].id);
+    await h.browser.sleepIdle(Date.now() + 16 * 60_000);
+    expect(h.browser.state().tabs[1].asleep).toBe(true);
+
+    // Bookmarks bar toggle, update, and reorder.
+    h.browser.commandFromViby("toggle-bookmarks-bar");
+    expect(h.browser.state().prefs.bookmarksBar).toBe(true);
+    h.browser.toggleBookmark(A);
+    h.browser.toggleBookmark(B);
+    const [bmB, bmA] = h.browser.listBookmarks();
+    h.browser.updateBookmark(bmB.id, { title: "Site B Renamed" });
+    expect(h.browser.listBookmarks()[0].title).toBe("Site B Renamed");
+    h.browser.moveBookmark(bmA.id, 0);
+    expect(h.browser.listBookmarks().map((b) => b.id)).toEqual([bmA.id, bmB.id]);
+
+    // Recently closed list allows reopening a specific closed tab by index.
+    const tabBId = h.browser.state().tabs.find((t) => t.url === B)!.id;
+    const tabCId = h.browser.state().tabs.find((t) => t.url === C)!.id;
+    h.browser.closeTab(tabBId);
+    h.browser.closeTab(tabCId);
+    expect(h.browser.state().recentClosed.map((item) => item.url)).toEqual([C, B]);
+    h.browser.reopenClosed(1);
+    expect(h.browser.state().tabs.some((t) => t.url === B)).toBe(true);
+    expect(h.browser.state().recentClosed.map((item) => item.url)).toEqual([C]);
+
+    h.browser.dispose();
+  });
 });
