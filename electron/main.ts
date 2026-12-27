@@ -343,6 +343,7 @@ const browser = new AppBrowser(
       if (action !== "close-find") ctx.win?.webContents.focus();
       send("browser-action", { action });
     },
+    onSound: (sound) => send("browser-sound", sound),
     onAppShortcut: (action) => {
       ctx.win?.webContents.focus();
       if (action === "switcher") send("open-switcher", true);

@@ -1,7 +1,7 @@
-import { FolderOpen, Trash2, X } from "lucide-react";
-import { useEffect, useState, type MouseEvent } from "react";
+import { FolderOpen, Pencil, RotateCcw, Trash2, X } from "lucide-react";
+import { useEffect, useMemo, useState, type MouseEvent } from "react";
 import type { BrowserHistoryEntry, BrowserState } from "../../../shared/api.js";
-import { formatBytes, isLocalBrowserUrl, shortUrl } from "../../../shared/browser.js";
+import { filterBookmarks, formatBytes, isLocalBrowserUrl, shortUrl, urlHost } from "../../../shared/browser.js";
 import { call, errorText } from "../../api.js";
 import { Button, Input, cx } from "../../components/ui.js";
 import { useT } from "../../i18n/index.js";
@@ -63,8 +63,92 @@ function PageRow({ url, title, privacyOn, onGo, onRemove, removeLabel }: { url: 
 
 function Bookmarks({ state, privacyOn, act, onGo }: Props) {
   const t = useT();
+  const [query, setQuery] = useState("");
+  const [editing, setEditing] = useState<{ id: string; draft: string } | null>(null);
+  const filtered = useMemo(() => filterBookmarks(state.bookmarks, query), [state.bookmarks, query]);
+
+  const commit = () => {
+    if (!editing) return;
+    const { id, draft } = editing;
+    setEditing(null);
+    act(call("browser.bookmarks.update", id, { title: draft }));
+  };
+
   if (!state.bookmarks.length) return <p className="browser-drawer-empty">{t("browser.noBookmarks")}</p>;
-  return state.bookmarks.map((item) => <PageRow key={item.id} url={item.url} title={item.title} privacyOn={privacyOn} onGo={onGo} removeLabel={t("common.delete")} onRemove={() => act(call("browser.bookmarks.remove", item.id))} />);
+  return (
+    <>
+      <div className="browser-drawer-tools">
+        <Input
+          value={query}
+          data-testid="browser-bookmarks-search"
+          onChange={(event) => setQuery(event.target.value)}
+          placeholder={t("browser.searchBookmarks")}
+          aria-label={t("browser.searchBookmarks")}
+        />
+      </div>
+      {filtered.length === 0 && <p className="browser-drawer-empty">{t("browser.noMatches")}</p>}
+      {filtered.map((item) =>
+        editing?.id === item.id ? (
+          <form
+            key={item.id}
+            className="browser-drawer-edit"
+            onSubmit={(event) => {
+              event.preventDefault();
+              commit();
+            }}
+          >
+            <Input
+              autoFocus
+              value={editing.draft}
+              data-testid="browser-bookmark-rename-input"
+              aria-label={t("browser.renameBookmark")}
+              onChange={(event) => setEditing({ id: item.id, draft: event.target.value })}
+              onBlur={commit}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") {
+                  event.preventDefault();
+                  setEditing(null);
+                }
+              }}
+            />
+          </form>
+        ) : (
+          <div key={item.id} className="browser-drawer-row">
+            <button
+              type="button"
+              className="browser-drawer-link"
+              onClick={(event: MouseEvent) => onGo(item.url, event.ctrlKey || event.metaKey)}
+              onAuxClick={(event: MouseEvent) => {
+                if (event.button === 1) onGo(item.url, true);
+              }}
+            >
+              <span className="browser-link-icon" aria-hidden>
+                <SiteIcon url={privacyOn ? "" : item.url} />
+              </span>
+              <span className="browser-drawer-meta">
+                <strong className="truncate">{maskTitle(item.title || shortUrl(item.url), item.url, privacyOn)}</strong>
+                <span className="mono faint truncate">{privacyOn && !isLocalBrowserUrl(item.url) ? "•••" : shortUrl(item.url)}</span>
+              </span>
+            </button>
+            <Button
+              size="sm"
+              variant="ghost"
+              icon={Pencil}
+              aria-label={t("browser.renameBookmark")}
+              onClick={() => setEditing({ id: item.id, draft: item.title })}
+            />
+            <Button
+              size="sm"
+              variant="ghost"
+              icon={Trash2}
+              aria-label={t("common.delete")}
+              onClick={() => act(call("browser.bookmarks.remove", item.id))}
+            />
+          </div>
+        ),
+      )}
+    </>
+  );
 }
 
 function Visits({ state, privacyOn, act, onGo }: Props) {
@@ -83,6 +167,10 @@ function Visits({ state, privacyOn, act, onGo }: Props) {
       alive = false;
     };
   }, [query, latest]);
+  const closed = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return q ? state.recentClosed.filter((item) => item.title.toLowerCase().includes(q) || item.url.toLowerCase().includes(q)) : state.recentClosed;
+  }, [state.recentClosed, query]);
   const days = new Map<string, BrowserHistoryEntry[]>();
   for (const entry of found ?? []) {
     const day = new Date(entry.visitedAt).toLocaleDateString(t.language, { weekday: "long", month: "long", day: "numeric" });
@@ -92,7 +180,7 @@ function Visits({ state, privacyOn, act, onGo }: Props) {
     <>
       <div className="browser-drawer-tools">
         <Input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t("browser.searchHistory")} aria-label={t("browser.searchHistory")} />
-        {latest.length > 0 && (
+        {(latest.length > 0 || state.recentClosed.length > 0) && (
           <Button
             size="sm"
             variant="ghost"
@@ -102,7 +190,32 @@ function Visits({ state, privacyOn, act, onGo }: Props) {
           </Button>
         )}
       </div>
-      {found?.length === 0 && <p className="browser-drawer-empty">{state.ephemeral ? t("browser.ephemeralHistory") : query ? t("browser.noMatches") : t("browser.noHistory")}</p>}
+      {closed.length > 0 && (
+        <section className="browser-drawer-day" data-testid="browser-recent-closed">
+          <h3>{t("browser.recentClosed")}</h3>
+          {closed.map((item) => (
+            <div key={`${item.index}-${item.url}-${item.closedAt}`} className="browser-drawer-row">
+              <button
+                type="button"
+                className="browser-drawer-link"
+                onClick={() => {
+                  act(call("browser.reopenClosed", item.index));
+                  void call("browser.focusPage").catch(() => undefined);
+                }}
+              >
+                <span className="browser-link-icon" aria-hidden>
+                  <SiteIcon url={privacyOn ? "" : item.url} other={<RotateCcw size={12} />} />
+                </span>
+                <span className="browser-drawer-meta">
+                  <strong className="truncate">{maskTitle(item.title || urlHost(item.url), item.url, privacyOn)}</strong>
+                  <span className="mono faint truncate">{privacyOn && !isLocalBrowserUrl(item.url) ? "•••" : shortUrl(item.url)}</span>
+                </span>
+              </button>
+            </div>
+          ))}
+        </section>
+      )}
+      {found?.length === 0 && closed.length === 0 && <p className="browser-drawer-empty">{state.ephemeral ? t("browser.ephemeralHistory") : query ? t("browser.noMatches") : t("browser.noHistory")}</p>}
       {[...days].map(([day, entries]) => (
         <section key={day} className="browser-drawer-day">
           <h3>{day}</h3>

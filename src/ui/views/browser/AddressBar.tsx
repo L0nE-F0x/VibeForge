@@ -43,20 +43,32 @@ export function AddressBar({
   const [items, setItems] = useState<BrowserSuggestion[]>([]);
   const [picked, setPicked] = useState(0);
   const asked = useRef(0);
+  const suggestTimer = useRef<number | null>(null);
   const typedRef = useRef(typed);
   typedRef.current = typed;
   const url = activeTab?.url ?? "";
   const engine = ENGINE_NAMES[state.prefs.search];
 
+  const clearSuggestTimer = () => {
+    if (suggestTimer.current !== null) {
+      window.clearTimeout(suggestTimer.current);
+      suggestTimer.current = null;
+    }
+  };
+
   const reset = () => {
+    clearSuggestTimer();
     asked.current += 1;
     setTyped(null);
     setItems([]);
     setPicked(0);
   };
 
+  useEffect(() => clearSuggestTimer, []);
+
   /** `complete` finishes the word with a site already known, its added letters selected so typing on replaces them. */
   const change = (text: string, complete: boolean) => {
+    clearSuggestTimer();
     const turn = ++asked.current;
     setTyped(text);
     setPicked(0);
@@ -64,19 +76,22 @@ export function AddressBar({
       setItems([]);
       return;
     }
-    void call("browser.suggest", text)
-      .then((found) => {
-        const node = box.current;
-        if (asked.current !== turn || !node) return;
-        setItems(found.items);
-        if (!complete || !found.complete || document.activeElement !== node || node.selectionStart !== text.length) return;
-        const whole = text + found.complete.slice(text.length);
-        setTyped(whole);
-        requestAnimationFrame(() => {
-          if (asked.current === turn) node.setSelectionRange(text.length, whole.length);
-        });
-      })
-      .catch(() => undefined);
+    suggestTimer.current = window.setTimeout(() => {
+      suggestTimer.current = null;
+      void call("browser.suggest", text)
+        .then((found) => {
+          const node = box.current;
+          if (asked.current !== turn || !node) return;
+          setItems(found.items);
+          if (!complete || !found.complete || document.activeElement !== node || node.selectionStart !== text.length) return;
+          const whole = text + found.complete.slice(text.length);
+          setTyped(whole);
+          requestAnimationFrame(() => {
+            if (asked.current === turn) node.setSelectionRange(text.length, whole.length);
+          });
+        })
+        .catch(() => undefined);
+    }, 40);
   };
 
   const spoken = useSpokenBox(box, t("browser.address"), () => typedRef.current === null, (text) => change(text, false));

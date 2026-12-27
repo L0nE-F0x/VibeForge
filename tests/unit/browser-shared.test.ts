@@ -1,21 +1,26 @@
 import { describe, expect, it } from "vitest";
 import {
+  BrowserHistoryIndex,
   BROWSER_ZOOM_MAX,
   BROWSER_ZOOM_MIN,
   clampZoom,
+  filterBookmarks,
   filterHistory,
   formatBytes,
   isBookmarked,
   isBrowserUrl,
   isLocalBrowserUrl,
+  moveBookmark,
   nextZoom,
   normalizeBrowserInput,
   recordHistory,
+  retitleHistory,
   plainUserAgent,
   safeDownloadName,
   suggest,
   toggleBookmark,
   topSites,
+  updateBookmark,
   urlHost,
 } from "../../src/shared/browser.js";
 
@@ -160,4 +165,51 @@ describe("pages you use most", () => {
 
 it("tells sites what browser engine this is, not which app", () => {
   expect(plainUserAgent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) vibeforge/4.8.0 Chrome/150.0.0.0 Electron/45.7.0 Safari/537.36")).toBe("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36");
+});
+
+describe("bookmark editing, ordering, and filtering", () => {
+  const initial = [
+    { id: "b1", url: "https://alpha.example/docs", title: "Alpha Docs", addedAt: "2026-12-25T00:00:00Z" },
+    { id: "b2", url: "https://beta.example/", title: "Beta", addedAt: "2026-12-25T00:01:00Z" },
+    { id: "b3", url: "https://gamma.example/api", title: "Gamma API", addedAt: "2026-12-25T00:02:00Z" },
+  ];
+
+  it("renames bookmarks cleanly with host fallback when blank", () => {
+    const renamed = updateBookmark(initial, "b2", { title: "  Beta Home  " });
+    expect(renamed[1].title).toBe("Beta Home");
+    const fallback = updateBookmark(renamed, "b2", { title: "   " });
+    expect(fallback[1].title).toBe("beta.example");
+    expect(updateBookmark(initial, "missing", { title: "Nope" })).toEqual(initial);
+  });
+
+  it("moves bookmarks to a bounded index and filters by multi-word query", () => {
+    expect(moveBookmark(initial, "b3", 0).map((b) => b.id)).toEqual(["b3", "b1", "b2"]);
+    expect(moveBookmark(initial, "b1", 99).map((b) => b.id)).toEqual(["b2", "b3", "b1"]);
+    expect(filterBookmarks(initial, "alpha docs").map((b) => b.id)).toEqual(["b1"]);
+    expect(filterBookmarks(initial, "gamma api").map((b) => b.id)).toEqual(["b3"]);
+    expect(filterBookmarks(initial, "")).toHaveLength(3);
+  });
+});
+
+describe("BrowserHistoryIndex", () => {
+  it("matches suggest(), topSites(), and filterHistory() across incremental prepend, retitle, and removal", () => {
+    const now = Date.parse("2026-12-27T12:00:00Z");
+    const idx = new BrowserHistoryIndex();
+    let history = recordHistory([], { url: "https://docs.example/start", title: "Start", id: "h1", now: "2026-12-27T10:00:00Z" });
+    history = recordHistory(history, { url: "https://github.com/org/repo", title: "Repo", id: "h2", now: "2026-12-27T11:00:00Z" });
+    history = recordHistory(history, { url: "https://github.com/org/repo", title: "Repo Updated", id: "h3", now: "2026-12-27T11:05:00Z" });
+    history = retitleHistory(history, "https://docs.example/start", "Getting Started");
+
+    const from = { tabs: [], activeTabId: null, bookmarks: [], history, engine: "duckduckgo" as const };
+    expect(idx.suggest("git", from, 8, now)).toEqual(suggest("git", from, 8, now));
+    expect(idx.suggest("started", from, 8, now)).toEqual(suggest("started", from, 8, now));
+    expect(idx.topSites(history, 8, now)).toEqual(topSites(history, 8, now));
+    expect(idx.filter(history, "started", 80)).toEqual(filterHistory(history, "started", 80));
+
+    // Incremental prepend + removal stay in sync
+    history = recordHistory(history, { url: "https://wiki.example/guide", title: "Wiki Guide", id: "h4", now: "2026-12-27T11:30:00Z" });
+    expect(idx.filter(history, "wiki", 80)).toHaveLength(1);
+    history = history.filter((entry) => entry.id !== "h4");
+    expect(idx.filter(history, "wiki", 80)).toEqual([]);
+  });
 });

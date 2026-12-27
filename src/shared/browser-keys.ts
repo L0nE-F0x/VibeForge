@@ -14,7 +14,7 @@ export interface KeyPress {
 export type BrowserKey =
   | { do: "command"; command: BrowserCommand }
   /** Something in the window around the page. */
-  | { do: "ui"; action: "focus-url" | "find" | "find-next" | "find-prev" | "history" | "downloads" }
+  | { do: "ui"; action: "focus-url" | "find" | "find-next" | "find-prev" | "history" | "downloads" | "tab-search" }
   | { do: "bookmark" }
   | { do: "cycle"; by: 1 | -1 }
   /** The tab at this place; 9 is the last one, as in other browsers. */
@@ -56,6 +56,7 @@ const CTRL: Record<string, BrowserKey> = {
 };
 
 const CTRL_SHIFT: Record<string, BrowserKey> = {
+  a: ui("tab-search"),
   t: command("reopen-tab"),
   r: command("hard-reload"),
   i: command("devtools"),
@@ -66,6 +67,10 @@ const CTRL_SHIFT: Record<string, BrowserKey> = {
   "+": command("zoom-in"),
   "=": command("zoom-in"),
   o: { do: "app", action: "orchestrator" },
+};
+
+const CTRL_ALT: Record<string, BrowserKey> = {
+  b: command("toggle-bookmarks-bar"),
 };
 
 const ALT: Record<string, BrowserKey> = {
@@ -79,7 +84,7 @@ const ALT: Record<string, BrowserKey> = {
 export function browserKey(press: KeyPress): BrowserKey | null {
   const key = press.key.toLowerCase();
   const ctrl = Boolean(press.control || press.meta);
-  if (ctrl && press.alt) return null;
+  if (ctrl && press.alt) return press.shift ? null : (CTRL_ALT[key] ?? null);
   if (ctrl) {
     if (press.shift) return CTRL_SHIFT[key] ?? null;
     return /^[1-9]$/.test(key) ? { do: "app", action: { view: Number(key) } } : (CTRL[key] ?? null);

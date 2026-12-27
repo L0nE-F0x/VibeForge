@@ -180,6 +180,21 @@
   background: var(--hover-fill);
 }
 
+.browser-tab-search-btn {
+  flex: none;
+  margin-left: auto;
+  width: 34px;
+  display: grid;
+  place-items: center;
+  color: var(--fg-3);
+  border-left: 1px solid var(--line);
+}
+
+.browser-tab-search-btn:hover {
+  color: var(--fg);
+  background: var(--hover-fill);
+}
+
 .browser-toolbar {
   position: relative;
   flex: none;
@@ -845,6 +860,242 @@
 
 .browser-shelf-item:hover {
   border-color: var(--accent);
+}
+
+/* ------------------------------------------------------------------ bookmarks bar */
+
+.browser-bookmarks-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 2px 10px;
+  background: var(--bg-dark);
+  border-bottom: 1px solid var(--line);
+}
+
+.browser-bookmarks-scroll {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.browser-bookmarks-empty {
+  flex: 1;
+  min-width: 0;
+  color: var(--fg-3);
+  font-size: var(--fs-xs);
+}
+
+.browser-bookmark-pill {
+  position: relative;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 180px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  color: var(--fg-2);
+  font-size: var(--fs-xs);
+  cursor: pointer;
+  user-select: none;
+}
+
+.browser-bookmark-pill:hover {
+  color: var(--fg);
+  background: var(--hover-fill);
+  border-color: var(--hover-line);
+}
+
+.browser-bookmark-pill.dragged {
+  opacity: 0.55;
+}
+
+.browser-bookmark-pill.drop-before::before,
+.browser-bookmark-pill.drop-after::before {
+  content: "";
+  position: absolute;
+  inset: 3px auto 3px -3px;
+  width: 2px;
+  background: var(--accent);
+}
+
+.browser-bookmark-pill.drop-after::before {
+  inset: 3px -3px 3px auto;
+}
+
+.browser-bookmark-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+}
+
+.browser-bookmark-icon img {
+  display: block;
+  object-fit: contain;
+  filter: drop-shadow(0 0 0.6px var(--fg-2));
+}
+
+.browser-bookmark-edit {
+  flex: none;
+  display: flex;
+  align-items: center;
+}
+
+.browser-bookmark-edit-input {
+  width: 150px;
+  height: 24px;
+  padding: 0 6px;
+  background: var(--bg-deep);
+  border: 1px solid var(--accent);
+  color: var(--fg);
+  font-size: var(--fs-xs);
+  outline: 0;
+}
+
+.browser-drawer-edit {
+  padding: 4px 2px;
+}
+
+/* ------------------------------------------------------------------ quick tab search */
+
+.browser-tab-search {
+  width: min(560px, calc(100vw - 32px));
+  max-height: min(520px, calc(100vh - 80px));
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-raised);
+  border: 1px solid var(--line-2);
+  box-shadow: var(--shadow);
+  outline: 0;
+}
+
+.browser-tab-search-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+.browser-tab-search-input {
+  flex: 1;
+  min-width: 0;
+  background: transparent;
+  border: 0;
+  outline: 0;
+  color: var(--fg);
+  font-size: var(--fs-sm);
+}
+
+.browser-tab-search-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.browser-tab-search-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.browser-tab-search-group h3 {
+  margin: 4px 8px 2px;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--fg-3);
+}
+
+.browser-tab-search-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-right: 4px;
+  border: 1px solid transparent;
+}
+
+.browser-tab-search-row.is-picked {
+  background: var(--hover-fill);
+  border-color: var(--hover-line);
+}
+
+.browser-tab-search-row.is-active .browser-tab-search-main strong {
+  color: var(--accent);
+}
+
+.browser-tab-search-row.is-asleep .browser-tab-search-main {
+  opacity: 0.65;
+}
+
+.browser-tab-search-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 8px;
+  text-align: left;
+  color: var(--fg-2);
+}
+
+.browser-tab-search-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: var(--fs-xs);
+}
+
+.browser-tab-search-meta strong {
+  color: var(--fg);
+  font-weight: 550;
+}
+
+.browser-tab-search-badges {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--fg-3);
+}
+
+.browser-tab-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 5px;
+  border: 1px solid var(--line);
+  background: var(--bg-deep);
+  font-size: 10px;
+  color: var(--fg-3);
+}
+
+/* Keep the browser More menu anchored below the toolbar without clipping on standard heights. */
+.browser-more-menu {
+  max-height: calc(100vh - 104px);
+  overflow-y: auto;
+}
+
+.browser-more-menu .menu-item {
+  padding: 5px 9px;
 }
 
 /* A narrow window: the address bar takes a row of its own. */
