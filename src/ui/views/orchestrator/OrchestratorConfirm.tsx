@@ -30,6 +30,7 @@ import {
   type SettingsDetail,
 } from "../../../shared/orchestrator.js";
 import { localStamp } from "../../../shared/reminders.js";
+import { allowedBy, allowOption, WATCH_EXTRAS, type WatchExtra } from "../../../shared/watch.js";
 import { call, useEngines, useLive, useOrchestrator, useWorkspaces } from "../../api.js";
 import { tipProps } from "../../components/Tooltip.js";
 import { Button, Chip, Select } from "../../components/ui.js";
@@ -93,7 +94,7 @@ export function WaitingConfirm({ turn, callOn }: { turn: OrchestratorTurn; callO
         </div>
       )}
       <div className="viby-confirm-foot">
-        {blocked > 0 && blocked < steps.length && <span className="faint grow">{t.count("orch.skipNote", blocked)}</span>}
+        {blocked > 0 && blocked < steps.length && <span className="orch-warn grow">{t.count("orch.skipNote", blocked)}</span>}
         {blocked === steps.length && <span className="orch-issue grow">{t("orch.fixFirst")}</span>}
         {blocked === 0 && (
           <span className="faint small grow">{callOn ? t("call.waitingGo") : ""}</span>
@@ -571,18 +572,41 @@ export function EditableStepRow({
     );
   } else if (step.kind === "watch") {
     const timed = step.action !== "stop";
+    const currentAllowed: readonly WatchExtra[] = allowedBy(step.options) ?? context?.watch?.allowed ?? [];
     controls = (
-      <div className="orch-step-line">
-        <strong>{t(otherStepKey(step))}</strong>
-        <span>{watchStepText(step, t)}</span>
+      <div className="vstack" style={{ gap: 6 }}>
+        <div className="orch-step-line">
+          <strong>{t(otherStepKey(step))}</strong>
+          <span>{watchStepText(step, t)}</span>
+          {timed && (
+            <InlineField
+              value={step.schedule && !Number.isNaN(Date.parse(step.schedule)) ? localStamp(step.schedule) : (step.schedule ?? "")}
+              label={t("watch.ui.when")}
+              tip={t("reminder.whenTip")}
+              width={150}
+              onDone={(schedule) => void edit({ schedule })}
+            />
+          )}
+        </div>
         {timed && (
-          <InlineField
-            value={step.schedule && !Number.isNaN(Date.parse(step.schedule)) ? localStamp(step.schedule) : (step.schedule ?? "")}
-            label={t("watch.ui.when")}
-            tip={t("reminder.whenTip")}
-            width={150}
-            onDone={(schedule) => void edit({ schedule })}
-          />
+          <div className="hstack wrap" style={{ gap: 4 }}>
+            {WATCH_EXTRAS.map((extra) => {
+              const on = currentAllowed.includes(extra);
+              const next = on ? currentAllowed.filter((item) => item !== extra) : WATCH_EXTRAS.filter((item) => item === extra || currentAllowed.includes(item));
+              return (
+                <button
+                  key={extra}
+                  type="button"
+                  className={`viby-chip${on ? " on" : ""}`}
+                  aria-pressed={on}
+                  {...tipProps(t(`watch.ui.may.${extra}Hint` as const))}
+                  onClick={() => void edit({ options: allowOption(next) })}
+                >
+                  <span>{t(`watch.ui.may.${extra}` as const)}</span>
+                </button>
+              );
+            })}
+          </div>
         )}
       </div>
     );

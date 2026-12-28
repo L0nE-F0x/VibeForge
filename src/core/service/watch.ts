@@ -117,13 +117,15 @@ export interface Carried extends Pick<WatchEntry, "name" | "runId" | "detail"> {
 
 export interface WatchHooks {
   /** The CLI that continues this run, when it is open: its terminal, and its run by now. */
-  find: (runId: string) => { ptyId: string; runId: string } | null;
+  find: (runId: string, taken?: ReadonlySet<string>) => { ptyId: string; runId: string } | null;
   /** A look at these CLIs, which are open as far as the watch knows. The ones it doesn't have any more have closed. */
   sight: (watched: readonly Watched[]) => Promise<WatchSight>;
   /** Wakes Viby. The steps it answers with name only what is there. */
   think: (turn: { rules: string; text: string; rounds: number; signal: AbortSignal }, watch: Watch) => Promise<SideTurnResult>;
   /** Carries out a step the watch allows, as Viby. Throws, saying why, when it can't be done. `signal`: the watch was stopped meanwhile, and nothing new may begin. */
   carry: (step: OrchestratorStep, watch: Watch, sight: WatchSight, signal: AbortSignal) => Promise<Carried>;
+  /** Deterministic fail-closed approval fallback for safe ("read" | "low") one-time command prompts when wakes are rate-limited or degraded. */
+  autoApprove?: (watch: Watch, sight: WatchSight, signal: AbortSignal) => Promise<Array<Carried & { key: string; ptyId: string }>>;
   /** The copies it may merge or discard. */
   copies: (watch: Watch) => NonNullable<PlanContext["copies"]>;
   /** What it may start, by name. */
@@ -184,6 +186,12 @@ export class WatchDesk {
   private written = { text: "", seenAt: 0 };
   /** The log has been told that it can't be saved. */
   private warned = false;
+  /** Bounded retry counts for transient TUI race errors when pressing a menu key. */
+  private readonly promptRetries = new Map<string, number>();
+  /** Prompt keys already pressed during this watch so periodic sweeps never double-press the same prompt instance. */
+  private readonly actedPrompts = new Set<string>();
+  /** Incremented on `change()` so an in-flight `sight()` from before the change never overwrites new state. */
+  private revision = 0;
 
   constructor(
     private readonly core: ServiceCore,
@@ -276,6 +284,8 @@ export class WatchDesk {
     const desk = this.desk;
     if (!desk) throw new Error("I'm not keeping watch right now.");
     const now = this.nowMs();
+    const hadPrompts = desk.allowed.includes("prompts");
+    this.revision += 1;
     // One that was opened again since the last look would be on the list twice.
     this.found(desk, now);
     // Those that have closed, or aren't back since a restart, stay on its list.
@@ -299,9 +309,14 @@ export class WatchDesk {
       ...(patch.allowed ? { allowed: [...patch.allowed] } : {}),
       ...nextProactivePatch,
     });
+    if (!hadPrompts && desk.allowed.includes("prompts")) {
+      desk.known = desk.known.filter((key) => !key.startsWith("prompt:"));
+      desk.log = dealtWith(desk.log, (key) => !key.startsWith("prompt:"));
+    }
     this.add({ at: now, what: "changed" });
     // What Viby made of its CLIs went by the goal and the leave it had: what is so now is looked at afresh.
     desk.afresh = true;
+    this.thinking?.abort();
     this.save();
     this.nudge();
     return desk;
@@ -406,9 +421,15 @@ export class WatchDesk {
       else this.save();
       return;
     }
+    const rev = this.revision;
     const sight = await this.hooks.sight(open);
     if (this.desk !== desk || this.closed) return;
+    if (this.revision !== rev) {
+      this.nudged = true;
+      return;
+    }
     this.learn(desk, sight, now);
+    if (desk.watched.some((cli) => !cli.ptyId)) this.found(desk, now);
     if (desk.watched.every((cli) => cli.closed)) {
       this.end("gone");
       return;
@@ -419,7 +440,12 @@ export class WatchDesk {
         .finally(() => {
           this.waking = null;
         });
-    } else this.save();
+    } else {
+      if (!this.waking && this.wakeHeldBack(desk, now)) {
+        await this.autoApproveSafePrompts(desk, sight);
+      }
+      this.save();
+    }
   }
 
   /** Time in which nobody looked. */
@@ -430,15 +456,17 @@ export class WatchDesk {
 
   /** Finds the CLIs again that are open once more: after a restart, or because the person continued one. */
   private found(desk: Desk, now: number): void {
+    const taken = new Set(desk.watched.flatMap((one) => (one.ptyId ? [one.ptyId] : [])));
     for (const cli of desk.watched) {
       if (cli.ptyId) continue;
       const away = `away:${cli.runId}`;
-      const again = this.hooks.find(cli.runId);
-      if (!again) {
+      const again = this.hooks.find(cli.runId, taken);
+      if (!again || taken.has(again.ptyId)) {
         // Nobody opens it: without its terminal it does nothing, and that is the person's to see to.
         if (!cli.closed && now - this.since >= AWAY_MS) this.want({ at: now, ask: "away", name: cli.label, runId: cli.runId, key: away });
         continue;
       }
+      taken.add(again.ptyId);
       const restarted = !cli.closed;
       Object.assign(cli, again);
       delete cli.closed;
@@ -469,6 +497,27 @@ export class WatchDesk {
     // A question waits for its answer also while its CLI is away after a restart.
     const keys = new Set([...current, ...this.hooks.open(desk)].map(({ key }) => key));
     const known = new Set(desk.known);
+    if (desk.allowed.includes("prompts") && !desk.afresh && !this.waking) {
+      for (const cond of current) {
+        if (cond.what !== "prompt" || !known.has(cond.key)) continue;
+        const cliSince = sight.clis.find((one) => one.runId === cond.runId)?.since ?? 0;
+        const queued = desk.pending.some((event) => event.key === cond.key);
+        const acted =
+          this.actedPrompts.has(cond.key) ||
+          desk.log.some(
+            (line) =>
+              line.what === "pressed" &&
+              line.at >= cliSince &&
+              (line.runId && cond.runId ? line.runId === cond.runId : line.name === cond.name),
+          );
+        const escalated = desk.log.some(
+          (line) =>
+            line.what === "wants" &&
+            (line.key === cond.key || (Boolean(cond.runId) && line.runId === cond.runId && (line.ask === "press" || line.ask === "person"))),
+        );
+        if (!queued && !acted && !escalated) known.delete(cond.key);
+      }
+    }
     const fresh = news(current, desk.afresh ? new Set() : known, now);
     desk.known = [...keys];
     delete desk.afresh;
@@ -514,6 +563,28 @@ export class WatchDesk {
     return now >= Math.max(due, desk.retryAt);
   }
 
+  /** Whether a pending prompt is held back by hourly wake quota exhaustion or planner retry backoff. */
+  private wakeHeldBack(desk: Desk, now: number): boolean {
+    if (!desk.allowed.includes("prompts") || !desk.pending.some((event) => event.what === "prompt")) return false;
+    return recentWakes(desk.wakes, now).length >= this.hooks.perHour() || desk.retryAt > now;
+  }
+
+  private async autoApproveSafePrompts(desk: Desk, sight: WatchSight): Promise<void> {
+    if (!this.hooks.autoApprove || !desk.allowed.includes("prompts") || this.hooks.held()) return;
+    const stopping = new AbortController();
+    this.stopping = stopping;
+    const approved = await this.hooks.autoApprove(desk, sight, stopping.signal).catch(() => []);
+    if (this.desk !== desk || this.closed || !approved.length) return;
+    const at = this.nowMs();
+    for (const { key, ptyId: _ptyId, ...entry } of approved) {
+      desk.pending = desk.pending.filter((event) => event.key !== key);
+      this.promptRetries.delete(key);
+      this.actedPrompts.add(key);
+      desk.log = dealtWith(desk.log, (loggedKey) => loggedKey !== key);
+      this.add({ at, ...entry }, desk);
+    }
+  }
+
   // ---------------------------------------------------------------- waking Viby
 
   private async wake(desk: Desk, sight: WatchSight): Promise<void> {
@@ -553,10 +624,21 @@ export class WatchDesk {
         if (this.thinking === abort) this.thinking = null;
         this.core.emit("orchestrator");
       });
+    if (abort.signal.aborted && this.desk === desk && !this.closed) {
+      // Aborted by `change()` so Viby can look afresh under the new goal/permissions without losing a wake slot.
+      const atIdx = desk.wakes.lastIndexOf(now);
+      if (atIdx >= 0) desk.wakes = [...desk.wakes.slice(0, atIdx), ...desk.wakes.slice(atIdx + 1)];
+      desk.woken = Math.max(0, desk.woken - 1);
+      this.save();
+      this.nudge();
+      return;
+    }
     // Stopped or closed meanwhile: nothing more comes of it. Nor does anything past the end, or behind a lock.
     if (this.desk !== desk || this.closed || abort.signal.aborted || this.nowMs() >= desk.until || this.hooks.held()) return;
     if (!result.ok) {
       this.failed(desk, FAILED[result.why] ?? result.detail);
+      await this.autoApproveSafePrompts(desk, sight);
+      this.save();
       return;
     }
     // These are dealt with, whatever comes of the steps: a crash halfway must not have them done twice.
@@ -635,12 +717,32 @@ export class WatchDesk {
     try {
       const { started, ended = [], ...entry } = await this.hooks.carry(step, desk, sight, stopping.signal);
       seenTo(keys);
+      for (const key of keys) {
+        this.promptRetries.delete(key);
+        if (step.kind === "key") this.actedPrompts.add(key);
+      }
       desk.log = dealtWith(desk.log, (key) => !keys.includes(key));
       this.add({ at, ...entry }, desk);
       if (started) desk.watched.push(started);
       for (const cli of desk.watched) if (cli.ptyId && ended.includes(cli.ptyId)) Object.assign(cli, { ptyId: null, closed: true });
     } catch (error) {
-      this.add({ at, what: "problem", ...this.hooks.asks(step, desk, sight), why: error instanceof Error ? error.message : String(error) }, desk);
+      const why = error instanceof Error ? error.message : String(error);
+      this.add({ at, what: "problem", ...this.hooks.asks(step, desk, sight), why }, desk);
+      if (
+        step.kind === "key" &&
+        /^(?:Its screen changed just then|It doesn't ask that any more|Its highlight didn't go where it should|It still asks after Enter)\b/.test(why)
+      ) {
+        let retrying = false;
+        for (const key of keys) {
+          const tries = (this.promptRetries.get(key) ?? 0) + 1;
+          if (tries <= 2) {
+            this.promptRetries.set(key, tries);
+            desk.known = desk.known.filter((known) => known !== key);
+            retrying = true;
+          }
+        }
+        if (retrying) seenTo(keys);
+      }
     }
     this.save();
   }

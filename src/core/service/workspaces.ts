@@ -26,7 +26,7 @@ import {
   type WorkspacePatch,
 } from "../workspaces.js";
 import type { Deleted, Launched, TermSize, WorkspaceSummary } from "./types.js";
-import type { ServiceCore } from "./core.js";
+import type { CloseWorkspacePanesInput, CloseWorkspacePanesResult, ServiceCore } from "./core.js";
 
 /** How long a command typed in to reopen a session has to start its CLI before another may be typed. */
 const REOPEN_MS = 30_000;
@@ -265,6 +265,11 @@ export class WorkspaceDesk {
     this.core.store.writeLayout(workspaceId, layout);
   }
 
+  /** Stop and close targeted or stale/exited panes strictly inside `input.workspaceId`. */
+  closeWorkspacePanes(input: CloseWorkspacePanesInput): Promise<CloseWorkspacePanesResult> {
+    return this.core.closeWorkspacePanes(input);
+  }
+
 
   // ---------------------------------------------------------------- code mode
 
@@ -335,14 +340,20 @@ export class WorkspaceDesk {
     await this.core.options.host.send(ptyId, command, true);
   }
 
-  /** What to type in a shell to reopen run `runId`'s session: its exact one when known, else the CLI's continue flag. */
+  /** What to type in a shell to reopen run `runId`'s session: its exact one when known, else the CLI's continue flag when safe. */
   private reopenCommand(runId: string): string {
     const run = this.core.store.getRun(runId);
     if (!run) throw new Error("That run no longer exists.");
     const row = this.core.store.readEngineRows().find((item) => item.id === run.engine);
     if (!row) throw new Error("That CLI is no longer in Settings → Coding CLIs.");
-    const resume = this.core.exactResume(run, row) ?? row.continueArgs ?? [];
-    if (!resume.length) throw new Error(`${row.label} has no way to pick a session back up.`);
+    const plan = this.core.resumePlan(row, run, run.cwd);
+    const resume = plan.resumeArgs?.length ? plan.resumeArgs : plan.native ? (row.continueArgs ?? []) : [];
+    if (!resume.length) {
+      if (row.continueArgs?.length) {
+        throw new Error(`Could not reopen ${run.title}'s exact CLI session safely because another session shares its folder.`);
+      }
+      throw new Error(`${row.label} has no way to pick a session back up.`);
+    }
     return resumeCommand(row.bin, run.argv, resume, replyLogFor(row.id, row.bin));
   }
 
@@ -428,24 +439,27 @@ export class WorkspaceDesk {
     }
     const explicitOverride = Boolean(agent && opts.engineId && opts.engineId !== agent.engine);
     const chosenEngineId = opts.engineId || agent?.engine || "";
+    const effectiveModel = opts.model?.trim() || (!explicitOverride ? agent?.model?.trim() : "") || undefined;
+    const effectiveEffort = opts.effort?.trim() || (!explicitOverride ? agent?.effort?.trim() : "") || undefined;
+    const effectiveCliMode = opts.cliMode?.trim() || (!explicitOverride ? agent?.cliMode?.trim() : "") || undefined;
     const target = this.core.resolveLaunchTarget({
       engineId: chosenEngineId,
       fromAgent: Boolean(agent && !explicitOverride),
-      model: opts.model,
+      model: effectiveModel,
     });
     const engine = this.core.requireEngine(target.engineId, { model: target.model });
     const resolvedAgy = resolveAgyOrchestratorLaunch(engine.row, {
       explicit: opts.agyOrchestrator,
-      agentOrch: agent?.agyOrchestrator,
+      agentOrch: !explicitOverride ? agent?.agyOrchestrator : undefined,
       model: target.model,
-      effort: opts.effort,
+      effort: effectiveEffort,
     });
     const agyOrchestrator = resolvedAgy.agyOrchestrator;
     const effort = resolvedAgy.effort;
     const check = validateLaunchConfig(engine.row, {
       model: target.model,
-      effort: opts.effort,
-      cliMode: opts.cliMode,
+      effort: effectiveEffort,
+      cliMode: effectiveCliMode,
       agyOrchestrator,
     });
     if (!check.ok) throw new Error(check.reason);
@@ -469,7 +483,7 @@ export class WorkspaceDesk {
     const resume = explicitResume
       ? { native: true, resumeArgs: explicitResume }
       : continueSession
-        ? this.core.resumePlan(engine, previous, workspace.path, { allowBareWithoutPrevious: true })
+        ? this.core.resumePlan(engine, previous, workspace.path, { allowBareWithoutPrevious: true, agentId: agent?.id ?? null })
         : { native: false, resumeArgs: null };
     const titleOwner = agent
       ? target.engineId === LOCAL_ENGINE_ID
@@ -507,7 +521,7 @@ export class WorkspaceDesk {
       setupNotes: opts.setupNotes,
       model: target.model,
       effort,
-      cliMode: opts.cliMode,
+      cliMode: effectiveCliMode,
       agyOrchestrator,
       swarm: opts.swarm,
       onOpening: opts.onOpening,

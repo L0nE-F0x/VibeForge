@@ -16,6 +16,9 @@ export interface VibyTurnMetric {
   model?: string;
   warmSession?: boolean;
   repaired?: boolean;
+  prematureStopRetried?: boolean;
+  continuationDepth?: number;
+  postconditionDiscrepancies?: number;
   totalMs: number;
   contextMs?: number;
   plannerMs?: number;
@@ -41,6 +44,9 @@ export interface VibyDiagnosticsSummary {
   errorCount: number;
   warmHits: number;
   repairs: number;
+  continuationCount: number;
+  prematureStopRetries: number;
+  postconditionDiscrepancies: number;
   avgTotalMs: number;
   avgPlannerMs: number;
   p95TotalMs: number;
@@ -101,6 +107,9 @@ export class VibyDiagnostics {
         errorCount: 0,
         warmHits: 0,
         repairs: 0,
+        continuationCount: 0,
+        prematureStopRetries: 0,
+        postconditionDiscrepancies: 0,
         avgTotalMs: 0,
         avgPlannerMs: 0,
         p95TotalMs: 0,
@@ -111,6 +120,9 @@ export class VibyDiagnostics {
     let errorCount = 0;
     let warmHits = 0;
     let repairs = 0;
+    let continuationCount = 0;
+    let prematureStopRetries = 0;
+    let postconditionDiscrepancies = 0;
     let sumTotal = 0;
     let sumPlanner = 0;
     let plannerSamples = 0;
@@ -119,6 +131,11 @@ export class VibyDiagnostics {
       if (ERROR_OUTCOMES.has(entry.outcome) || entry.failedSteps > 0) errorCount += 1;
       if (entry.warmSession) warmHits += 1;
       if (entry.repaired) repairs += 1;
+      if (entry.prematureStopRetried) prematureStopRetries += 1;
+      if (typeof entry.continuationDepth === "number" && entry.continuationDepth > 0) continuationCount += 1;
+      if (typeof entry.postconditionDiscrepancies === "number" && entry.postconditionDiscrepancies > 0) {
+        postconditionDiscrepancies += entry.postconditionDiscrepancies;
+      }
       sumTotal += entry.totalMs;
       totals.push(entry.totalMs);
       if (typeof entry.plannerMs === "number") {
@@ -133,6 +150,9 @@ export class VibyDiagnostics {
       errorCount,
       warmHits,
       repairs,
+      continuationCount,
+      prematureStopRetries,
+      postconditionDiscrepancies,
       avgTotalMs: Math.round(sumTotal / totalTurns),
       avgPlannerMs: plannerSamples ? Math.round(sumPlanner / plannerSamples) : 0,
       p95TotalMs: Math.round(totals[p95Idx] ?? 0),

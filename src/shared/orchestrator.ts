@@ -33,7 +33,7 @@ import { computerStepIssue } from "./computer-use.js";
 import type { VibyReaction } from "./reactions.js";
 import { wantsAnswer, type MessageKind } from "./messages.js";
 import type { Doing } from "./waits.js";
-import type { WatchView } from "./watch.js";
+import { parseWatchAllowOption, WATCH_EXTRAS, type WatchView } from "./watch.js";
 import type { LiveRequestBinding, MissedProactiveCall, WatchRule } from "./proactive-voice.js";
 import { describeScheduleIssue, parseLeads, parseReminderTime, type VibyReminder } from "./reminders.js";
 import { webStepIssue } from "./web.js";
@@ -137,7 +137,20 @@ export const STEP_KINDS: readonly OrchestratorStepKind[] = [
 ];
 
 /** Why a step can't run as it stands; the plan card asks the person to fix it. */
-export type StepIssue = "workspace" | "engine" | "engineMissing" | "target" | "prompt" | "effort" | "folder" | "copy" | "schedule" | "name" | "reminder" | "message";
+export type StepIssue =
+  | "workspace"
+  | "engine"
+  | "engineMissing"
+  | "target"
+  | "prompt"
+  | "effort"
+  | "options"
+  | "folder"
+  | "copy"
+  | "schedule"
+  | "name"
+  | "reminder"
+  | "message";
 
 /** A workspace a plan makes, until its step has run: later steps name it by this id. */
 export const PLANNED_PREFIX = "new:";
@@ -190,6 +203,10 @@ export interface OrchestratorStep {
   verified?: boolean;
   /** Human-readable postcondition verification summary for this step. */
   verification?: string;
+  /** Fine-grained execution/verification lifecycle state (planned, launched, attached, working, waiting, completed, blocked, skipped, failed). */
+  lifecycleState?: string;
+  /** Discrepancy detail when observed runtime/UI state disagrees with requested step outcome. */
+  discrepancy?: string;
   /** start, on a branch: files changed in the workspace and not committed, which the copy won't have. */
   dirty?: number;
   /** workspace: its name, the folder it is (made if missing), and whether to `git init` a folder it makes. */
@@ -242,7 +259,7 @@ export interface OrchestratorStep {
 }
 
 /** The views a show step can open: the window's own names for them. */
-export const SHOW_VIEWS = ["home", "agents", "code", "chat", "tasks", "routines", "skills", "runs", "orchestrator", "browser", "settings"] as const;
+export const SHOW_VIEWS = ["home", "agents", "code", "chat", "tasks", "routines", "skills", "runs", "orchestrator", "browser", "remote", "settings"] as const;
 
 /** Where the person is in the window when they speak to Viby: the view, and in Code the workspace and the terminal with focus. */
 export interface Looking {
@@ -355,6 +372,8 @@ export interface OrchestratorCheck {
   copyId?: string | null;
   commandId?: string;
   running?: boolean;
+  /** True when the check read untrusted external content (web, CLI terminal output, workspace files/diffs) rather than app-owned state. */
+  untrusted?: boolean;
 }
 
 export interface OrchestratorThreadSummary {
@@ -632,7 +651,7 @@ export interface PlanMessage {
 }
 
 export interface PlanContext {
-  workspaces: Array<{ id: string; name: string; folder: string; git: boolean }>;
+  workspaces: Array<{ id: string; name: string; folder: string; git: boolean; specFiles?: string[] }>;
   /**
    * `bin` tells which model and effort options a CLI takes; without it, none are checked. Its saved
    * arguments are there in the main process, for a settings step that edits the CLI to be shown
@@ -686,6 +705,8 @@ export interface PlanContext {
     branch?: string;
     /** Interactive TUI prompt on screen waiting for a person (folder trust, y/n confirmation). */
     waiting?: string;
+    /** Conversation-lock error/banner on screen (e.g. "This conversation is open in another app"). */
+    locked?: string;
     /** What it is doing, for how long (ms), and how many commands it started still run. */
     doing?: Doing;
     since?: number;
@@ -700,7 +721,7 @@ export interface PlanContext {
   /** Those of them that wait on each other in a circle, by id. */
   circles?: string[][];
   /** The watch Viby keeps: over which of them (by id), until when (ms), and how many things wait for the person. */
-  watch?: Pick<WatchView, "goal" | "until" | "allowed"> & { over: string[]; needs: number };
+  watch?: Pick<WatchView, "goal" | "until" | "allowed"> & { id?: string; over: string[]; needs: number };
   /** Saved proactive voice Watch rules (conditions & scopes). */
   proactiveRules?: Array<Pick<WatchRule, "id" | "name" | "active" | "naturalText" | "conditions">>;
   /** Currently active proactive voice call (when spoken follow-up is bound to a live request). */
@@ -723,6 +744,9 @@ export interface PlanContext {
     skills?: string[];
     allowRoutines?: boolean;
     tier?: string;
+    model?: string;
+    effort?: string;
+    cliMode?: string;
     agyOrchestrator?: string;
     /** Structured Antigravity Orchestrator config for saved agents, used to preserve unspecified roles on partial overrides. */
     agyOrchestratorConfig?: AgyOrchestratorConfig;
@@ -813,7 +837,15 @@ export function withPlannedWorkspaces(context: PlanContext, steps: readonly Orch
   const agents = plannedAgents.length
     ? [
         ...(context.agents ?? []),
-        ...plannedAgents.map((step) => ({ id: plannedId(step.id), name: step.name ?? "", engine: step.engineId, places: step.places ?? [] })),
+        ...plannedAgents.map((step) => ({
+          id: plannedId(step.id),
+          name: step.name ?? "",
+          engine: step.engineId,
+          places: step.places ?? [],
+          ...(step.model ? { model: step.model } : {}),
+          ...(step.effort ? { effort: step.effort } : {}),
+          ...(step.cliMode ? { cliMode: step.cliMode } : {}),
+        })),
       ]
     : context.agents;
   const existingRunningIds = new Set(context.running.map((item) => item.id));
@@ -927,19 +959,34 @@ function checkEngine(engineId: string, context: PlanContext): StepIssue | null {
   return null;
 }
 
+function launchConfigCheck(step: OrchestratorStep, context: PlanContext) {
+  if (!(step.model || step.effort || step.cliMode || step.agyOrchestrator?.enabled)) return null;
+  const engineId = step.engineId || (step.agentId ? context.agents?.find((a) => a.id === step.agentId)?.engine ?? "" : "");
+  const engine = engineId ? context.engines.find((item) => item.id === engineId) : undefined;
+  if (!engine) return null;
+  const bin = engine.bin ?? "";
+  if (engine.bin === undefined && launchKind({ id: engine.id, bin }) === null) return null;
+  return validateLaunchConfig(
+    { ...engine, bin },
+    { model: step.model, effort: step.effort, cliMode: step.cliMode, agyOrchestrator: step.agyOrchestrator, agyCatalog: engine.agyModels },
+  );
+}
+
+function checkOptionalLaunch(step: OrchestratorStep, context: PlanContext): StepIssue | null {
+  const engineErr = step.engineId ? checkEngine(step.engineId, context) : null;
+  if (engineErr) return engineErr;
+  const check = launchConfigCheck(step, context);
+  return check && !check.ok ? check.issue : null;
+}
+
 /** Return the exact human-readable validation error for an invalid pre-launch combo, or null when valid. */
 export function stepValidationError(step: OrchestratorStep, context: PlanContext): string | null {
   if (step.issueDetail) return step.issueDetail;
-  if (step.kind === "start" || step.kind === "task" || step.kind === "routine" || step.kind === "chat") {
-    const engineId = step.engineId || (step.agentId ? context.agents?.find((a) => a.id === step.agentId)?.engine ?? "" : "");
-    const engine = engineId ? context.engines.find((item) => item.id === engineId) : undefined;
-    if (engine && engine.bin !== undefined && (step.model || step.effort || step.cliMode || step.agyOrchestrator?.enabled)) {
-      const check = validateLaunchConfig(
-        { ...engine, bin: engine.bin },
-        { model: step.model, effort: step.effort, cliMode: step.cliMode, agyOrchestrator: step.agyOrchestrator, agyCatalog: engine.agyModels },
-      );
-      if (!check.ok) return check.reason;
-    }
+  const watchParsed = step.kind === "watch" ? parseWatchAllowOption(step.options) : null;
+  if (watchParsed?.kind === "invalid") return `Unknown Watch permission ${watchParsed.unknown.map((u) => `"${u}"`).join(", ")}. Valid permissions: ${WATCH_EXTRAS.join(", ")}, all, or none.`;
+  if (step.kind === "start" || step.kind === "agent" || step.kind === "task" || step.kind === "routine" || step.kind === "chat") {
+    const check = launchConfigCheck(step, context);
+    if (check && !check.ok) return check.reason;
   }
   return null;
 }
@@ -993,14 +1040,8 @@ export function stepIssue(step: OrchestratorStep, context: PlanContext): StepIss
     if (!context.workspaces.some((item) => item.id === step.workspaceId)) return "workspace";
     const engineErr = checkEngine(step.engineId, context);
     if (engineErr) return engineErr;
-    const engine = context.engines.find((item) => item.id === step.engineId)!;
-    if (engine.bin !== undefined) {
-      const check = validateLaunchConfig(
-        { ...engine, bin: engine.bin },
-        { model: step.model, effort: step.effort, cliMode: step.cliMode, agyOrchestrator: step.agyOrchestrator, agyCatalog: engine.agyModels },
-      );
-      if (!check.ok) return check.issue;
-    }
+    const check = launchConfigCheck(step, context);
+    if (check && !check.ok) return check.issue;
     if (step.issueDetail) return "prompt";
     return null;
   }
@@ -1119,7 +1160,7 @@ export function stepIssue(step: OrchestratorStep, context: PlanContext): StepIss
       const places = step.places ?? [];
       if (!places.length || !places.every((p) => placeOk(p, context))) return "folder";
       if (step.skills?.length && context.skills && !step.skills.every((id) => context.skills!.some((s) => s.id === id))) return "target";
-      return null;
+      return checkOptionalLaunch(step, context);
     }
     if (!step.target || (context.agents && !context.agents.some((item) => item.id === step.target))) return "target";
     if (action === "delete" || action === "memory-clear" || action === "drop-proposal" || action === "keep-proposal") return null;
@@ -1135,13 +1176,9 @@ export function stepIssue(step: OrchestratorStep, context: PlanContext): StepIss
       return null;
     }
     // edit
-    if (step.engineId) {
-      const engineErr = checkEngine(step.engineId, context);
-      if (engineErr) return engineErr;
-    }
     if (step.places?.length && !step.places.every((p) => placeOk(p, context))) return "folder";
     if (step.skills?.length && context.skills && !step.skills.every((id) => context.skills!.some((s) => s.id === id))) return "target";
-    return null;
+    return checkOptionalLaunch(step, context);
   }
   if (step.kind === "skill") {
     const action = normalizeSkillAction(step.action, Boolean(step.target));
@@ -1181,14 +1218,14 @@ export function stepIssue(step: OrchestratorStep, context: PlanContext): StepIss
       if (effectiveAgentId && context.agents && !context.agents.some((item) => item.id === effectiveAgentId)) return "engine";
       if (!parseRoutineSchedule(step.schedule)) return "schedule";
       if (!step.prompt.trim() && !step.taskId) return "prompt";
-      return null;
+      return checkOptionalLaunch(step, context);
     }
     if (!step.target || (context.routines && !context.routines.some((item) => item.id === step.target))) return "target";
     if (action === "edit") {
       if (step.schedule?.trim() && !parseRoutineSchedule(step.schedule)) return "schedule";
       if (step.agentId && context.agents && !context.agents.some((item) => item.id === step.agentId)) return "engine";
       if (step.taskId && context.tasks && !context.tasks.some((item) => item.id === step.taskId)) return "target";
-      return null;
+      return checkOptionalLaunch(step, context);
     }
     // Legacy prompt safety check when action was omitted
     if (!step.action && step.prompt !== "" && step.prompt !== "enable" && step.prompt !== "disable") return "prompt";
@@ -1206,12 +1243,13 @@ export function stepIssue(step: OrchestratorStep, context: PlanContext): StepIss
       if (!(step.name ?? "").trim() && !step.prompt.trim()) return "name";
       if (step.workspaceId && !context.workspaces.some((item) => item.id === step.workspaceId)) return "workspace";
       if (step.agentId && context.agents && !context.agents.some((item) => item.id === step.agentId)) return "engine";
-      return null;
+      return checkOptionalLaunch(step, context);
     }
     if (action === "create-run") {
       if (!context.workspaces.some((item) => item.id === step.workspaceId)) return "workspace";
       if (!step.agentId || (context.agents && !context.agents.some((item) => item.id === step.agentId))) return "engine";
-      return step.prompt.trim() ? null : "prompt";
+      if (!step.prompt.trim()) return "prompt";
+      return checkOptionalLaunch(step, context);
     }
     if (!step.target || (context.tasks && !context.tasks.some((item) => item.id === step.target))) return "target";
     if (action === "say") return step.prompt.trim() ? null : "prompt";
@@ -1220,7 +1258,7 @@ export function stepIssue(step: OrchestratorStep, context: PlanContext): StepIss
       if (step.workspaceId && !context.workspaces.some((item) => item.id === step.workspaceId)) return "workspace";
       if (step.agentId && context.agents && !context.agents.some((item) => item.id === step.agentId)) return "engine";
       if (step.status?.trim() && !parseTaskStatus(step.status)) return "prompt";
-      return null;
+      return checkOptionalLaunch(step, context);
     }
     return null;
   }
@@ -1229,9 +1267,13 @@ export function stepIssue(step: OrchestratorStep, context: PlanContext): StepIss
     if (!action) return "prompt";
     if (action === "create") {
       if (step.agentId) {
-        return context.agents && !context.agents.some((item) => item.id === step.agentId) ? "engine" : null;
+        if (context.agents && !context.agents.some((item) => item.id === step.agentId)) return "engine";
+      } else {
+        const engineErr = checkEngine(step.engineId, context);
+        if (engineErr) return engineErr;
       }
-      return checkEngine(step.engineId, context);
+      const launchErr = launchConfigCheck(step, context);
+      return launchErr && !launchErr.ok ? launchErr.issue : null;
     }
     if (action === "send") {
       if (!step.prompt.trim()) return "prompt";
@@ -1241,7 +1283,9 @@ export function stepIssue(step: OrchestratorStep, context: PlanContext): StepIss
     }
     if (!step.target || (context.chats && !context.chats.some((item) => item.id === step.target))) return "target";
     if (action === "rename") return (step.name ?? step.prompt ?? "").trim() ? null : "name";
-    if (action === "set-engine") return checkEngine(step.engineId, context);
+    if (action === "set-engine") {
+      return checkEngine(step.engineId, context) ?? checkOptionalLaunch(step, context);
+    }
     return null;
   }
   if (step.kind === "run") {
@@ -1294,6 +1338,7 @@ export function stepIssue(step: OrchestratorStep, context: PlanContext): StepIss
     const action = normalizeWatchAction(step.action, false);
     if (!action) return "prompt";
     if (action === "stop") return null;
+    if (parseWatchAllowOption(step.options).kind === "invalid") return "options";
     if (step.schedule?.trim()) {
       const now = context.now ?? Date.now();
       if (describeScheduleIssue(step.schedule, now, "watch")) return "schedule";

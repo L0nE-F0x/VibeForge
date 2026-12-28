@@ -310,8 +310,8 @@ export function WatchForm({ watch, headerTabs, onClose }: { watch?: WatchView; h
     const current = normalizeWatchSettings(settings.orchestrator.watch);
     await call("settings.save", { orchestrator: { ...settings.orchestrator, watch: { ...current, engine, model: "", effort: "" } } });
   }, t("settings.saveFailed"));
-  // As it was when the form came up. Of a watch that is on, only what the person changes is sent.
-  const [first] = useState(() => ({
+  // As it was when the form came up, or when Viby updates the live watch while the form is open.
+  const [first, setFirst] = useState(() => ({
     at: Date.now(),
     picked: watch ? watch.watched.flatMap((cli) => cli.ptyId ?? []) : clis.filter(getsOn).map((cli) => cli.ptyId).slice(0, WATCH_MOST),
     when: boxTime(watch?.until ?? Date.now() + WATCH_DEFAULT_MS),
@@ -323,6 +323,31 @@ export function WatchForm({ watch, headerTabs, onClose }: { watch?: WatchView; h
   const [proactiveText, setProactiveText] = useState(watch?.proactiveNaturalText ?? "");
   const [proactiveConditions, setProactiveConditions] = useState<WatchCondition[]>(watch?.proactiveConditions ?? []);
   const [interpretingProactive, setInterpretingProactive] = useState(false);
+  const dirty = useRef({ goal: false, picked: false, when: false, allowed: false, proactive: false });
+
+  const watchAllowedKey = watch?.allowed.join(",") ?? "";
+  const watchPickedKey = watch?.watched.flatMap((cli) => cli.ptyId ?? []).join(",") ?? "";
+  const watchProactiveKey = JSON.stringify(watch?.proactiveConditions ?? []);
+
+  useEffect(() => {
+    if (!watch) return;
+    if (!dirty.current.goal) setGoal(watch.goal);
+    if (!dirty.current.allowed) setAllowed(watch.allowed);
+    if (!dirty.current.when) {
+      const nextWhen = boxTime(watch.until);
+      setFirst((prev) => (prev.when === nextWhen ? prev : { ...prev, when: nextWhen }));
+      setWhen(nextWhen);
+    }
+    if (!dirty.current.picked) {
+      const nextPicked = watch.watched.flatMap((cli) => cli.ptyId ?? []);
+      setFirst((prev) => ({ ...prev, picked: nextPicked }));
+      setPicked(nextPicked);
+    }
+    if (!dirty.current.proactive) {
+      setProactiveText(watch.proactiveNaturalText ?? "");
+      setProactiveConditions(watch.proactiveConditions ?? []);
+    }
+  }, [watch, watch?.id, watch?.goal, watch?.until, watch?.proactiveNaturalText, watchAllowedKey, watchPickedKey, watchProactiveKey, setGoal]);
 
   useEffect(() => {
     const clean = proactiveText.trim();
@@ -375,11 +400,20 @@ export function WatchForm({ watch, headerTabs, onClose }: { watch?: WatchView; h
   const [save, saving] = useAction(async () => {
     const cleanProactive = proactiveText.trim();
     const proactivePatch =
-      cleanProactive || watch?.proactiveNaturalText
+      (!watch || dirty.current.proactive) && (cleanProactive || watch?.proactiveNaturalText)
         ? { proactiveNaturalText: cleanProactive, proactiveConditions }
         : {};
-    if (watch) await call("watch.change", { goal, allowed, ...proactivePatch, ...(sameWhen ? {} : { until }), ...(samePicks ? {} : { ptyIds }) });
-    else await call("watch.start", { goal, until, ptyIds, allowed, ...proactivePatch });
+    if (watch) {
+      await call("watch.change", {
+        ...(dirty.current.goal ? { goal } : {}),
+        ...(dirty.current.allowed ? { allowed } : {}),
+        ...proactivePatch,
+        ...(sameWhen ? {} : { until }),
+        ...(samePicks ? {} : { ptyIds }),
+      });
+    } else {
+      await call("watch.start", { goal, until, ptyIds, allowed, ...proactivePatch });
+    }
     forgetGoal();
     onClose();
   }, t(watch ? "watch.ui.changeFailed" : "watch.ui.startFailed"));
@@ -428,12 +462,26 @@ export function WatchForm({ watch, headerTabs, onClose }: { watch?: WatchView; h
           </Notice>
         )}
         <Field label={t("watch.ui.goal")}>
-          <TextArea value={goal} onChange={(event) => setGoal(event.target.value)} placeholder={t("watch.ui.goalPlaceholder")} maxLength={2000} rows={3} required autoFocus />
+          <TextArea
+            value={goal}
+            onChange={(event) => {
+              dirty.current.goal = true;
+              setGoal(event.target.value);
+            }}
+            placeholder={t("watch.ui.goalPlaceholder")}
+            maxLength={2000}
+            rows={3}
+            required
+            autoFocus
+          />
         </Field>
         <Field label={t("proactiveRule.naturalLabel")} hint={interpretingProactive ? t("proactiveRule.interpreting") : t("proactiveRule.interpretedLabel")}>
           <TextArea
             value={proactiveText}
-            onChange={(event) => setProactiveText(event.target.value)}
+            onChange={(event) => {
+              dirty.current.proactive = true;
+              setProactiveText(event.target.value);
+            }}
             placeholder={t("proactiveRule.naturalPlaceholder")}
             maxLength={400}
             rows={2}
@@ -446,7 +494,10 @@ export function WatchForm({ watch, headerTabs, onClose }: { watch?: WatchView; h
                   <button
                     type="button"
                     aria-label={t("proactiveRule.removeCondition", { label: cond.label })}
-                    onClick={() => setProactiveConditions((prev) => prev.filter((item) => item.id !== cond.id))}
+                    onClick={() => {
+                      dirty.current.proactive = true;
+                      setProactiveConditions((prev) => prev.filter((item) => item.id !== cond.id));
+                    }}
                   >
                     <X size={10} />
                   </button>
@@ -461,7 +512,15 @@ export function WatchForm({ watch, headerTabs, onClose }: { watch?: WatchView; h
             const on = picked.includes(session.ptyId);
             return (
               <label key={session.ptyId} className="orch-check watch-pick">
-                <input type="checkbox" checked={on} disabled={!on && ptyIds.length >= WATCH_MOST} onChange={() => setPicked(on ? picked.filter((ptyId) => ptyId !== session.ptyId) : [...picked, session.ptyId])} />
+                <input
+                  type="checkbox"
+                  checked={on}
+                  disabled={!on && ptyIds.length >= WATCH_MOST}
+                  onChange={() => {
+                    dirty.current.picked = true;
+                    setPicked(on ? picked.filter((ptyId) => ptyId !== session.ptyId) : [...picked, session.ptyId]);
+                  }}
+                />
                 <span className="truncate">{name(session)}</span>
                 <span className="faint small truncate">{about(session)}</span>
               </label>
@@ -474,11 +533,31 @@ export function WatchForm({ watch, headerTabs, onClose }: { watch?: WatchView; h
           <legend className="field-label">{t("watch.ui.when")}</legend>
           <div className="watch-when">
             {choices.map(({ at, label }) => (
-              <button key={label} type="button" className={`viby-chip${when === boxTime(at) ? " on" : ""}`} aria-pressed={when === boxTime(at)} onClick={() => setWhen(boxTime(at))}>
+              <button
+                key={label}
+                type="button"
+                className={`viby-chip${when === boxTime(at) ? " on" : ""}`}
+                aria-pressed={when === boxTime(at)}
+                onClick={() => {
+                  dirty.current.when = true;
+                  setWhen(boxTime(at));
+                }}
+              >
                 <span>{label}</span>
               </button>
             ))}
-            <Input type="datetime-local" value={when} min={boxTime(now)} max={boxTime(now + WATCH_LONGEST_MS)} invalid={!goodTime} aria-label={t("watch.ui.when")} onChange={(event) => setWhen(event.target.value)} />
+            <Input
+              type="datetime-local"
+              value={when}
+              min={boxTime(now)}
+              max={boxTime(now + WATCH_LONGEST_MS)}
+              invalid={!goodTime}
+              aria-label={t("watch.ui.when")}
+              onChange={(event) => {
+                dirty.current.when = true;
+                setWhen(event.target.value);
+              }}
+            />
           </div>
           <span className={goodTime ? "faint small" : "orch-warn"}>{longest}</span>
         </fieldset>
@@ -487,7 +566,14 @@ export function WatchForm({ watch, headerTabs, onClose }: { watch?: WatchView; h
           <p className="faint small">{t("watch.ui.always")}</p>
           {WATCH_EXTRAS.map((extra) => (
             <Field key={extra} hint={t(`watch.ui.may.${extra}Hint` as const)}>
-              <Toggle checked={allowed.includes(extra)} onChange={(on) => setAllowed(on ? [...allowed, extra] : allowed.filter((one) => one !== extra))} label={t(`watch.ui.may.${extra}` as const)} />
+              <Toggle
+                checked={allowed.includes(extra)}
+                onChange={(on) => {
+                  dirty.current.allowed = true;
+                  setAllowed(on ? [...allowed, extra] : allowed.filter((one) => one !== extra));
+                }}
+                label={t(`watch.ui.may.${extra}` as const)}
+              />
             </Field>
           ))}
         </fieldset>

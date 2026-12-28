@@ -57,7 +57,7 @@ export function usePlanContext(): { context: PlanContext; ready: boolean } {
           };
         }),
       ...(messages ? { messages } : {}),
-      ...(watch ? { watch: { goal: watch.goal, until: watch.until, allowed: watch.allowed, over: watch.watched.flatMap((cli) => cli.ptyId ?? []), needs: watch.needs.length } } : {}),
+      ...(watch ? { watch: { id: watch.id, goal: watch.goal, until: watch.until, allowed: watch.allowed, over: watch.watched.flatMap((cli) => cli.ptyId ?? []), needs: watch.needs.length } } : {}),
       copies: (copies ?? []).map((item) => ({
         id: item.id,
         name: item.name,
@@ -65,7 +65,20 @@ export function usePlanContext(): { context: PlanContext; ready: boolean } {
         workspace: (item.workspaceId && names.get(item.workspaceId)) || item.workspaceId,
       })),
       reminders: (reminders ?? []).filter((item) => !item.doneAt).map(({ id, text, due, leads }) => ({ id, text, due, leads })),
-      ...(agents ? { agents: agents.map((a) => ({ id: a.id, name: a.name, engine: a.engine, places: a.places, skills: a.skills })) } : {}),
+      ...(agents
+        ? {
+            agents: agents.map((a) => ({
+              id: a.id,
+              name: a.name,
+              engine: a.engine,
+              places: a.places,
+              skills: a.skills,
+              ...(a.model ? { model: a.model } : {}),
+              ...(a.effort ? { effort: a.effort } : {}),
+              ...(a.cliMode ? { cliMode: a.cliMode } : {}),
+            })),
+          }
+        : {}),
       ...(skills ? { skills: skills.map((s) => ({ id: s.id, name: s.name, description: s.description })) } : {}),
       ...(tasks
         ? {
@@ -92,6 +105,7 @@ const ISSUE_KEY: Record<StepIssue, Key> = {
   target: "orch.issue.target",
   prompt: "orch.issue.prompt",
   effort: "orch.issue.effort",
+  options: "orch.issue.prompt",
   folder: "orch.issue.folder",
   copy: "orch.issue.copy",
   schedule: "orch.issue.schedule",

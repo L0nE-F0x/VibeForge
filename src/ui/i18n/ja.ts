@@ -4164,4 +4164,9 @@ export const ja: Catalog = {
   "core.orchCutoffNotFound": "「{query}」に一致する中断セッションが見つかりませんでした。",
   "core.orchRambleUnavailable": "RambleVibes の受信箱は利用できません。",
   "core.orchAutoReplyFailed": "そのセッションの自動返信を変更できませんでした。",
+  "core.orchWorkspaceNotFound": "ワークスペース「{id}」が見つかりませんでした。",
+  "core.orchTargetNotInWorkspace": "ワークスペース「{workspace}」に対象「{target}」が見つかりませんでした。",
+  "core.orchNoWorkspaceMatched": "「{query}」に一致するワークスペースがありません。",
+  "core.orchNoPaneOrSessionMatched": "「{query}」に一致するワークスペース、ペイン、またはセッションがありません。",
+  "core.reopenExactUnsafe": "同じフォルダーを共有する別のセッションがあるため、{name} の正確な CLI セッションを安全に再開できませんでした。",
 };

@@ -1163,8 +1163,37 @@ function screenRows(session) {
   return { rows, base: buffer.baseY };
 }
 
+const OPEN_MENU_ROW = /^[\s│┃|]*(?:[❯›>→▶]\s+|[●◉*•]\s+(?=\d))(?:\d{1,2}[.)]\s+)?\S/;
+const EMPTY_INPUT_ROW = /^[\s│┃|]*[❯›>][\s│┃|]*$/;
+const ROW_CLOCK = /\b\d+(?:[.,]\d+)?\s?(?:ms|s|sec|secs|seconds?|m|min|mins|minutes?|h|hrs?|hours?)\b|\b\d{1,2}:\d{2}(?::\d{2})?\b/g;
+const ROW_SPINNER = /[\u2800-\u28ff·✢✳✶✻✽◐◓◑◒◴◷◶◵⣾⣽⣻⢿⡿⣟⣯⣷]/gu;
+
+/**
+ * Whether an interactive menu stands at the bottom of the screen in place of an empty input box.
+ * @param {readonly string[]} rows
+ */
+function hasOpenMenuRow(rows) {
+  for (let index = rows.length - 1; index >= 0; index -= 1) {
+    const row = (rows[index] ?? "").trimEnd();
+    if (!row) continue;
+    if (EMPTY_INPUT_ROW.test(row)) return false;
+    if (OPEN_MENU_ROW.test(row)) return true;
+  }
+  return false;
+}
+
+/**
+ * @param {string | undefined} row
+ */
+function withoutRowTicks(row) {
+  if (!row) return "";
+  return row.replace(ROW_CLOCK, "").replace(ROW_SPINNER, "").replace(/[ \t\u00a0]+/g, " ").trim();
+}
+
 /**
  * Rows whose text differs from the last look, allowing for lines that scrolled up since.
+ * While an interactive prompt menu stands open, status-bar clock/spinner ticks alone don't keep
+ * the terminal marked `working`.
  * @param {Session} session
  */
 function changedRows(session) {
@@ -1179,8 +1208,15 @@ function changedRows(session) {
     return 0;
   }
   const shift = now.base - before.base;
+  const menuOpen = hasOpenMenuRow(now.rows);
   let changed = 0;
-  for (let index = 0; index < now.rows.length; index += 1) if (now.rows[index] !== before.rows[index + shift]) changed += 1;
+  for (let index = 0; index < now.rows.length; index += 1) {
+    const cur = now.rows[index];
+    const prev = before.rows[index + shift];
+    if (cur === prev) continue;
+    if (menuOpen && prev !== undefined && withoutRowTicks(cur) === withoutRowTicks(prev)) continue;
+    changed += 1;
+  }
   return changed;
 }
 

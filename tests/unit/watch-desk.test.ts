@@ -4,7 +4,8 @@ import type { OrchestratorStep } from "../../src/core/orchestrator.js";
 import type { ServiceCore } from "../../src/core/service/core.js";
 import type { SideTurnResult } from "../../src/core/service/side-turn.js";
 import { WatchDesk, watchFile, type Carried, type WatchHooks, type WatchInput } from "../../src/core/service/watch.js";
-import type { SeenCli, SeenMessage, WatchSight } from "../../src/core/watch-news.js";
+import { promptKey, type SeenCli, type SeenMessage, type WatchSight } from "../../src/core/watch-news.js";
+import { readPromptMenu } from "../../src/shared/prompt-menu.js";
 import type { Watch, WatchAsk, WatchDeed, Watched, WatchEntry, WatchReport } from "../../src/shared/watch.js";
 import { tempDir } from "./fixtures/service-harness.js";
 
@@ -874,4 +875,105 @@ it("looks soon after something happened in one of its CLIs, and a full disk does
   await w.pass(MINUTE);
   expect(w.asked).toHaveLength(1);
   expect(w.warned).toEqual([expect.stringContaining("The watch couldn't be saved")]);
+});
+
+describe("already-waiting 'Run this command.' prompts on changeWatch and periodic sweep", () => {
+  const runCommandMenu = readPromptMenu([
+    "Command",
+    "──────────────────────────────────────",
+    "",
+    "Requesting permission for:",
+    "   npm test",
+    "",
+    "Run this command.",
+    "> 1. Yes, run this command",
+    "  2. Yes, and always allow in this conversation",
+    "  3. No, cancel",
+  ])!;
+
+  const showRunPrompt = (w: ReturnType<typeof world>, ptyId: string) => {
+    const seen = w.open.get(ptyId)!;
+    w.open.set(ptyId, {
+      ...seen,
+      since: w.time(),
+      facts: { ...seen.facts, doing: "needsYou", prompt: "Requesting permission for: npm test · Run this command." },
+      asks: { words: "Requesting permission for: · npm test · Run this command.", menu: runCommandMenu },
+    });
+  };
+
+  it("clears stale prompt keys and needs immediately when changeWatch enables prompts with zero new PTY output, even mid-wake", async () => {
+    const w = world();
+    const narrative = w.cli("p1", "Antigravity CLI · Base Reality");
+    const game = w.cli("p2", "Codex · Base Reality", "finished");
+    let releaseFirstThink: () => void = () => {};
+    w.answer((woke) => {
+      if (!woke.some((item) => item.includes("prompt"))) {
+        return new Promise<Answer>((resolve) => {
+          releaseFirstThink = () => resolve({ steps: [] });
+        });
+      }
+      return { steps: [{ kind: "key", target: "p1", prompt: "1. Yes, run this command" }] };
+    });
+
+    // Start Watch with allowed: [] (prompts OFF). Narrative Director hits 'Run this command.' and ticks into desk.known + needs.
+    w.start([narrative, game], { allowed: [] });
+    showRunPrompt(w, "p1");
+    const passing = w.pass(MINUTE);
+    while (!w.asked.length) await new Promise((resolve) => setImmediate(resolve));
+    expect(w.asked[0].signal.aborted).toBe(false);
+    expect(w.saved().known.some((key: string) => key.startsWith("prompt:"))).toBe(true);
+    expect(w.desk.view()?.needs.map((need) => need.ask)).toEqual(["prompt"]);
+
+    // Enable allowed: ["prompts"] via change() while the earlier non-prompt wake is still in flight and ZERO new PTY bytes arrive.
+    w.desk.change({ allowed: ["prompts"] });
+    expect(w.asked[0].signal.aborted).toBe(true);
+    expect(w.desk.view()?.needs).toEqual([]);
+    expect(w.saved().known.some((key: string) => key.startsWith("prompt:"))).toBe(false);
+    releaseFirstThink();
+    await passing;
+
+    await w.pass(MINUTE);
+    expect(w.carried).toMatchObject([{ kind: "key", target: "p1", prompt: "1. Yes, run this command" }]);
+    expect(w.desk.view()?.needs).toEqual([]);
+  });
+
+  it("re-queues and answers an open un-acted prompt on periodic 15s sweep when orphaned in desk.known", async () => {
+    const w = world();
+    const narrative = w.cli("p1", "Antigravity CLI · Base Reality");
+    w.answer(() => ({ steps: [{ kind: "key", target: "p1", prompt: "yes" }] }));
+    w.start([narrative], { allowed: ["prompts"] });
+    const promptAt = w.time();
+    // Predict the exact `runId` (`r2`) and `since` (`promptAt`) of the reopened CLI after restart.
+    const orphanKey = promptKey({
+      runId: "r2",
+      since: promptAt,
+      facts: {
+        id: "p1",
+        name: "Antigravity CLI · Base Reality",
+        workspace: "shop",
+        doing: "needsYou",
+        prompt: "Requesting permission for: npm test · Run this command.",
+      },
+    });
+    w.restart(() => {
+      const disk = JSON.parse(fs.readFileSync(w.file, "utf8"));
+      fs.writeFileSync(
+        w.file,
+        JSON.stringify({
+          ...disk,
+          known: [orphanKey],
+          pending: [],
+          log: [],
+        }),
+      );
+    });
+    w.cli("p1", "Antigravity CLI · Base Reality", "needsYou", narrative.runId);
+    showRunPrompt(w, "p1");
+    expect(promptKey(w.open.get("p1")!)).toBe(orphanKey);
+    expect(w.saved().known).toContain(orphanKey);
+
+    // Periodic 15s sweep with zero new terminal output evicts the orphaned un-acted prompt key and answers it.
+    await w.pass(45 * SECOND);
+    expect(w.carried).toMatchObject([{ kind: "key", target: "p1", prompt: "yes" }]);
+  });
 });

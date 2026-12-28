@@ -3,11 +3,14 @@
 // parsing workbench actions, and turning raw CLI replies into natural spoken summaries.
 // No Node imports here so both the window and the main process can run them.
 
-const APPROVAL_MENU_OPTION = /^(?:[❯›>*•]\s*)?1[.)]\s*(?:yes|allow|approve|trust|proceed)\b/i;
-const MENU_APPROVAL_WORDS = /\b(?:allow|approve|don't ask again|do not ask again|this command|this edit|always allow|deny|reject)\b/i;
+const APPROVAL_MENU_OPTION = /^(?:[❯›>→▶●◉*•]\s*)?1[.)]\s*(?:yes|allow|approve|trust|proceed|run|confirm|accept|continue)\b/i;
+const MENU_APPROVAL_WORDS = /\b(?:allow|approve|don['’]t ask again|do not ask again|this command|run command|this edit|always allow|persist to settings|deny|reject)\b/i;
 
 const APPROVAL_LINE_PATTERNS: RegExp[] = [
   /do you want to (?:proceed|continue|allow|run|make this edit|create|overwrite)[^?\n]*\??/i,
+  /^would you like to (?:run|make|proceed|continue|allow|apply)[^?\n]*\??/i,
+  /^(?:would you like to |do you want to )?run (?:this |the following )?command[?.!]?$/i,
+  /^(?:apply|execute) this (?:change|edit|command|tool)[?.!]?$/i,
   /\ballow [^\n]{1,160}\?/i,
   /[^\n]*\((?:y\/n|yes\/no)\)[^\n]*/i,
   /[^\n]*\[(?:y\/n|Y\/n|y\/N)\][^\n]*/i,
@@ -49,10 +52,10 @@ export function detectWaitingPrompt(screen: string): string | null {
     .split(/\r?\n/)
     .map((line) => cleanPromptLine(line.replace(/\s+/g, " ").trim()))
     .filter(Boolean)
-    .slice(-18);
+    .slice(-36);
   if (!lines.length) return null;
 
-  // Check the bottom-most numbered confirmation menu first, inspecting only the 1-2 lines
+  // Check the bottom-most numbered confirmation menu first, inspecting only the lines
   // directly above option 1 so trust words inside an earlier command payload can't mask an approval.
   let yesOption = -1;
   for (let i = lines.length - 1; i >= 0; i--) {
@@ -62,8 +65,8 @@ export function detectWaitingPrompt(screen: string): string | null {
     }
   }
   if (yesOption >= 0) {
-    const menuHasApproval = lines.slice(yesOption, yesOption + 4).some((line) => MENU_APPROVAL_WORDS.test(line));
-    const above = lines.slice(Math.max(0, yesOption - 2), yesOption);
+    const menuHasApproval = lines.slice(yesOption, yesOption + 12).some((line) => MENU_APPROVAL_WORDS.test(line));
+    const above = lines.slice(Math.max(0, yesOption - 4), yesOption);
     for (let i = above.length - 1; i >= 0; i--) {
       const approval = matchPattern(above[i], APPROVAL_LINE_PATTERNS);
       if (approval) return approval;
@@ -94,11 +97,15 @@ export function detectWaitingPrompt(screen: string): string | null {
 }
 
 function cleanPromptLine(line: string): string {
-  const cleaned = line.replace(/^[│┃╭╮╰╯┌┐└┘─❯›>*•═\s]+|[│┃╭╮╰╯┌┐└┘─═\s]+$/g, "").trim();
+  const cleaned = line
+    .replace(/^[│┃|╭╮╰╯┌┐└┘─❯›>→▶*•═\s]+|[│┃|╭╮╰╯┌┐└┘─═\s]+$/g, "")
+    .replace(/^[●◉]\s+(?=\d{1,2}[.)]\s)/, "")
+    .trim();
   return cleaned.length > 140 ? `${cleaned.slice(0, 139).trimEnd()}…` : cleaned;
 }
 
-const APPROVAL_WORDING = /do you want to |\ballow |\((?:y\/n|yes\/no)\)|\[(?:y\/n|Y\/n|y\/N)\]|^(?:[❯>*•]\s*)?[1-9][.)]\s*(?:yes|allow|approve|proceed)\b|\b(?:don't ask again|do not ask again|this command|this edit|always allow|overwrite)\b/i;
+const APPROVAL_WORDING =
+  /do you want to |would you like to (?:run|make|proceed|continue|allow|apply)|\brun (?:this |the following )?command[?.!]?|\ballow |\((?:y\/n|yes\/no)\)|\[(?:y\/n|Y\/n|y\/N)\]|^(?:[❯›>→▶●◉*•]\s*)?[1-9][.)]\s*(?:yes|allow|approve|proceed|run|confirm|accept|continue)\b|\b(?:don['’]t ask again|do not ask again|this command|this edit|always allow|overwrite)\b/i;
 
 /** Whether a waiting prompt explicitly matches a benign folder-trust or sign-in prompt. */
 export function isFreeWaitingPrompt(waiting: string | undefined): boolean {
@@ -131,9 +138,58 @@ export function isApprovalPrompt(waitingOrScreen: string): boolean {
   if (!text) return false;
   const prompt = text.includes("\n") ? detectWaitingPrompt(text) : (detectWaitingPrompt(text) ?? cleanPromptLine(text));
   if (!prompt || isFreeWaitingPrompt(prompt)) return false;
-  return /do you want to |allow |\((?:y\/n|yes\/no)\)|\[(?:y\/n|Y\/n|y\/N)\]|(?:^|\n)\s*(?:[❯>*•]\s*)?[1-9][.)]\s*(?:yes|allow|approve|proceed)\b|\?$/i.test(
+  return /do you want to |would you like to (?:run|make|proceed|continue|allow|apply)|\brun (?:this |the following )?command[?.!]?|allow |\((?:y\/n|yes\/no)\)|\[(?:y\/n|Y\/n|y\/N)\]|(?:^|\n)\s*(?:[❯›>→▶●◉*•]\s*)?[1-9][.)]\s*(?:yes|allow|approve|proceed|run|confirm|accept|continue)\b|\?$/i.test(
     prompt,
   );
+}
+
+const ANSI_ESCAPE = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))/g;
+const CONVERSATION_LOCK_PATTERNS: readonly RegExp[] = [
+  /\bthis conversation is (?:already )?open in another (?:app|window|terminal|instance|process)\b/i,
+  /\bclose it there and press r to continue here\b/i,
+  /\b(?:this )?conversation is locked\b/i,
+  /\b(?:this )?session is (?:already open|locked|already in use)\b/i,
+  /\balready in use by another (?:process|session|instance|app|terminal)\b/i,
+];
+
+/**
+ * Detect an interactive CLI conversation/session lock banner (such as Codex's
+ * "🔒 This conversation is open in another app / Close it there and press R to continue here.").
+ * Returns a clean concise lock reason when locked, or null otherwise.
+ */
+export function detectConversationLock(text: string): string | null {
+  const stripped = (text ?? "").replace(ANSI_ESCAPE, "").trim();
+  if (!stripped) return null;
+  const lines = stripped
+    .split(/\r?\n/)
+    .map((raw) => raw.trim())
+    .filter(Boolean)
+    .slice(-40);
+  const nonCode: string[] = [];
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const raw = lines[i];
+    // Skip diff / comment / quote lines so source code mentioning lock strings isn't mistaken for a TUI lock banner.
+    if (/^(?:[+-]{1,3}\s|\/\/|\/\*|\*\s|#\s|>\s)/.test(raw)) continue;
+    const cleaned = cleanPromptLine(raw.replace(/^[🔒🔐⚠!]+\s*/u, ""));
+    if (!cleaned) continue;
+    nonCode.unshift(cleaned);
+    for (const pattern of CONVERSATION_LOCK_PATTERNS) {
+      if (pattern.test(cleaned)) {
+        if (/close it there and press r to continue here/i.test(cleaned) && i > 0) {
+          const prev = cleanPromptLine(lines[i - 1].replace(/^[🔒🔐⚠!]+\s*/u, ""));
+          if (prev && /conversation|session|locked|open in another/i.test(prev)) return prev;
+        }
+        return cleaned;
+      }
+    }
+  }
+  if (!nonCode.length) return null;
+  const collapsed = nonCode.join(" ").replace(/\s+/g, " ").trim();
+  for (const pattern of CONVERSATION_LOCK_PATTERNS) {
+    const match = pattern.exec(collapsed);
+    if (match) return cleanPromptLine(match[0]);
+  }
+  return null;
 }
 
 export interface KeyAction {
@@ -186,9 +242,9 @@ function menuAnswer(screen: string, want: "yes" | "no"): string | "none" | null 
 
 /** The highlighted row of a numbered menu that is open ("› 1. Update now" over "2. Skip"): whatever the menu asks, Enter would pick that. */
 function menuRow(screen: string): string | null {
-  const lines = screen.split(/\r?\n/).filter((line) => line.trim()).slice(-18);
-  const marked = lines.findLastIndex((line) => /^[\s│┃|]*[❯›>→▶]\s*\d+[.)]\s+\S/.test(line));
-  const open = marked >= 0 && lines.slice(Math.max(0, marked - 3), marked + 4).some((line) => /^[\s│┃|]*\d+[.)]\s+\S/.test(line));
+  const lines = screen.split(/\r?\n/).filter((line) => line.trim()).slice(-36);
+  const marked = lines.findLastIndex((line) => /^[\s│┃|]*(?:[❯›>→▶]\s*|[●◉*•]\s+)\d+[.)]\s+\S/.test(line));
+  const open = marked >= 0 && lines.slice(Math.max(0, marked - 12), marked + 13).some((line) => /^[\s│┃|]*\d+[.)]\s+\S/.test(line));
   return open ? cleanPromptLine(lines[marked].trim()) : null;
 }
 
@@ -210,7 +266,7 @@ const CHOICES = [/\((?:y\/n|yes\/no)\)|\[(?:y\/n|yes\/no)\]/i, /^[\s│┃|]*[�
  * that takes text.
  */
 export function choicesOpen(screen: string): boolean {
-  const lines = screen.split(/\r?\n/).filter((line) => line.trim()).slice(-18);
+  const lines = screen.split(/\r?\n/).filter((line) => line.trim()).slice(-36);
   return numberedMenuOpen(screen) || lines.some((line) => CHOICES.some((choice) => choice.test(line)));
 }
 
@@ -226,28 +282,53 @@ export function asksPerson(screen: string): boolean {
  * "trust" (`/trust`, the Trust button) is yes to a menu, and a bare Enter where there is none. Null when
  * the words name no key, or the menu on the screen says neither yes nor no.
  */
+const PERMANENT_KEY_WORDS =
+  /\b(?:always|don['’]t ask|do not ask|never ask|auto(?:matic(?:ally)?)?[ -]?(?:mode|accept|approve|run)|remember|persist|from now on|in (?:the )?future|all (?:edits|commands|files|tools|future)|every ?time|(?:this|the|entire|whole) (?:session|conversation|project|chat)|bypass|yolo|full access|approve for me)\b/i;
+
 export function keySequenceFor(said: string | undefined, screen = ""): KeyAction | null {
   const raw = (said ?? "").trim();
   if (!raw) return null;
   const key = raw.toLowerCase().replace(/[.!]+$/g, "").trim();
-  const tail = screen.split(/\r?\n/).slice(-18).join("\n");
-  const numberedMenu = /(?:[❯>*]\s*)?1[.)]\s*(?:yes|allow|approve|trust|proceed)\b/i.test(tail);
+  if (PERMANENT_KEY_WORDS.test(key)) return null;
+  const tail = screen.split(/\r?\n/).slice(-36).join("\n");
+  const numberedMenu = /(?:[❯›>→▶●◉*•]\s*)?1[.)]\s*(?:yes|allow|approve|trust|proceed|run|confirm|accept|continue)\b/i.test(tail);
 
-  if (/^(?:y|yes|yep|yeah|ok|okay|approve|allow|confirm|trust|proceed|accept)$/.test(key)) {
+  const yesAction = (word: string): KeyAction | null => {
     const answer = numberedMenu ? "\r" : menuAnswer(tail, "yes");
     if (answer === null) return null;
-    if (answer === "none") return key === "trust" ? { data: "\r", label: "Enter" } : { data: "y\r", label: "Yes" };
+    if (answer === "none") return word === "trust" ? { data: "\r", label: "Enter" } : { data: "y\r", label: "Yes" };
     return { data: answer, label: "Yes" };
-  }
-  if (/^(?:n|no|nope|deny|reject|decline|dont|don't)$/.test(key)) {
+  };
+  const noAction = (): KeyAction => {
     if (!numberedMenu) {
       const answer = menuAnswer(tail, "no");
       return { data: answer === "none" || answer === null ? "n\r" : answer, label: "No" };
     }
-    // The menu's own "No" wherever it is (Claude Code's is 3, after two kinds of Yes). Without one,
+    // The menu's own "No" wherever it is (Claude Code's is 3 or 4, after kinds of Yes). Without one,
     // Escape: "n" does nothing in such a menu and the Enter after it would take the highlighted Yes.
-    const no = /(?:^|\n|\s)([1-9])[.)]\s*(?:no|deny|reject|cancel|don't|do not)\b/i.exec(tail);
+    const no = /(?:^|\n|\s)([1-9])[.)]\s*(?:no|deny|reject|cancel|don['’]t|do not)\b/i.exec(tail);
     return no ? { data: `${no[1]}\r`, label: "No" } : { data: "\x1b", label: "No" };
+  };
+
+  if (
+    /^(?:y|yes|yep|yeah|ok|okay|approve|allow|confirm|trust|proceed|accept|run)$/.test(key) ||
+    /^(?:yes,\s*(?:run|proceed|allow|approve|continue|accept|confirm)\b|run (?:this |the following )?command$|allow (?:this )?once$)/.test(key)
+  ) {
+    return yesAction(key);
+  }
+  if (/^(?:n|no|nope|deny|reject|decline|cancel|dont|don['’]t)$/.test(key) || /^no,\s*(?:cancel|exit|deny|reject|decline|and\b)/.test(key)) {
+    return noAction();
+  }
+  const numberedEcho = /^([1-9])[.)]\s+(.+)$/.exec(key);
+  if (numberedEcho) {
+    const [, num, label] = numberedEcho;
+    if (num === "1" && /^(?:yes|allow|approve|accept|proceed|continue|trust|run|confirm)\b/i.test(label)) {
+      return yesAction("yes");
+    }
+    if (/^(?:no|exit|deny|reject|decline|cancel|don['’]t|do not|abort)\b/i.test(label)) {
+      return screen.trim() ? noAction() : { data: `${num}\r`, label: "No" };
+    }
+    return { data: `${num}\r`, label: `Option ${num}` };
   }
   if (/^(?:enter|return)$/.test(key)) return { data: "\r", label: "Enter" };
   if (/^(?:esc|escape)$/.test(key)) return { data: "\x1b", label: "Escape" };
@@ -255,7 +336,8 @@ export function keySequenceFor(said: string | undefined, screen = ""): KeyAction
   if (/^tab$/.test(key)) return { data: "\t", label: "Tab" };
   if (/^up$/.test(key)) return { data: "\x1b[A", label: "Up" };
   if (/^down$/.test(key)) return { data: "\x1b[B", label: "Down" };
-  if (/^[1-9]$/.test(key)) return { data: `${key}\r`, label: `Option ${key}` };
+  const optionNum = /^(?:option\s+|#)?([1-9])$/.exec(key);
+  if (optionNum) return { data: `${optionNum[1]}\r`, label: `Option ${optionNum[1]}` };
   return null;
 }
 
@@ -387,13 +469,16 @@ export function isSafeShellCommand(command: string | undefined): boolean {
   return parts.every((part) => part !== "" && !/[;|&<>`$\\(){}[\]\n\r*?!'"]/.test(part) && isSafeShellPart(part));
 }
 
+export type ClosePanesScope = "exited" | "idle" | "stale" | "all";
+
 export type WorkbenchAction =
   | { op: "mkdir"; folder: string }
   | { op: "branch"; branch: string }
   | { op: "browser-open"; url: string; target?: "browser" | "dock"; newTab?: boolean }
   | { op: "browser-cmd"; command: "reload" | "back" | "forward" | "stop" | "new-tab" | "close-tab" | "zoom-in" | "zoom-out" | "zoom-reset" | "reopen-tab" | "play-pause" | "picture-in-picture" | "toggle-mute" | "sleep-idle-tabs" | "toggle-bookmarks-bar"; target?: "browser" | "dock" }
   | { op: "side"; tab: "files" | "browser" | "close" }
-  | { op: "pane"; action: "split-right" | "split-down" | "zoom" | "close" | "focus-next" | "focus-prev" }
+  | { op: "pane"; action: "split-right" | "split-down" | "zoom" | "close" | "focus-next" | "focus-prev"; target?: string; scope?: ClosePanesScope; force?: boolean }
+  | { op: "close-panes"; scope: ClosePanesScope; target?: string; force?: boolean }
   | { op: "pane-layout"; layout: "tile-panes" | "one-row" | "single-pane" }
   | { op: "continue-cutoff"; target?: string }
   | { op: "ramble-send"; target?: string }
@@ -404,6 +489,8 @@ export type WorkbenchAction =
   | { op: "check-updates" }
   | { op: "mark-reviewed" }
   | { op: "undo"; token?: string };
+
+export type WorkbenchParsedAction = WorkbenchAction;
 
 /**
  * Whether a page is on this computer (a dev server, say): localhost, 127.x, ::1 or 0.0.0.0, read
@@ -432,7 +519,16 @@ export function normalizePreviewUrl(raw: string): string | null {
 /**
  * Parse a `workbench` step into a concrete VibeForge UI/workspace operation, or null when unclear.
  */
-export function parseWorkbenchAction(input: { action?: string; prompt?: string; target?: string; folder?: string; branch?: string; options?: string }): WorkbenchAction | null {
+export function parseWorkbenchAction(input: {
+  action?: string;
+  prompt?: string;
+  target?: string;
+  folder?: string;
+  branch?: string;
+  options?: string;
+  scope?: string;
+  force?: boolean;
+}): WorkbenchAction | null {
   const action = (input.prompt || input.action || "").trim();
   const lower = action.toLowerCase().replace(/[.!]+$/g, "").trim();
   const explicitAct = (input.action ?? "").trim().toLowerCase().replace(/[.!]+$/g, "").trim();
@@ -442,6 +538,10 @@ export function parseWorkbenchAction(input: { action?: string; prompt?: string; 
   const rawOptions = (input.options ?? "").toLowerCase();
   const wantsDock = /\btarget\s*=\s*(?:dock|preview)\b/.test(rawOptions);
   const wantsNewTab = /\bnewtab\s*=\s*(?:true|1|yes|on)\b/.test(rawOptions);
+  const wantsForce = input.force === true || /\bforce\s*=\s*(?:true|1|yes|on)\b/.test(rawOptions);
+  const rawScope = ((input.scope ?? "").trim().toLowerCase() || /\bscope\s*=\s*(exited|idle|stale|all)\b/.exec(rawOptions)?.[1] || "");
+  const explicitScope: ClosePanesScope | undefined =
+    rawScope === "exited" || rawScope === "idle" || rawScope === "stale" || rawScope === "all" ? rawScope : undefined;
   const browserTarget: "browser" | "dock" = wantsDock ? "dock" : "browser";
   const argFor = (matchedExplicit: boolean) => (target || (matchedExplicit ? (input.prompt ?? "").trim() : "")).trim();
 
@@ -538,7 +638,32 @@ export function parseWorkbenchAction(input: { action?: string; prompt?: string; 
   if (/^(?:split|split[- ]?right|split[- ]?row|new[- ]?pane)$/.test(lower)) return { op: "pane", action: "split-right" };
   if (/^(?:split[- ]?down|split[- ]?col|split[- ]?below)$/.test(lower)) return { op: "pane", action: "split-down" };
   if (/^(?:zoom|unzoom|maximize|restore|toggle[- ]?zoom)$/.test(lower)) return { op: "pane", action: "zoom" };
-  if (/^(?:close[- ]?pane|close[- ]?terminal)$/.test(lower)) return { op: "pane", action: "close" };
+  const bulkCloseMatch =
+    /^(?:close[- ]?(?:(exited|idle|stale|all)[- ]?)?(?:panes|terminals)|(prune|clean|clear)[- ]?(?:panes?|terminals?))(?:\s+(.+))?$/.exec(lower) ??
+    /^(?:close[- ]?(?:(exited|idle|stale|all)[- ]?)?(?:panes|terminals)|(prune|clean|clear)[- ]?(?:panes?|terminals?))$/.exec(explicitAct);
+  if (bulkCloseMatch) {
+    const wordScope = bulkCloseMatch[1] as ClosePanesScope | undefined;
+    const verb = bulkCloseMatch[2];
+    const inferredScope: ClosePanesScope = wordScope ?? (verb === "clear" ? "all" : "stale");
+    const inlineTarget = (bulkCloseMatch[3] ?? "").trim();
+    const t = target || inlineTarget || (explicitAct && explicitAct !== lower ? (input.prompt ?? "").trim() : "");
+    return {
+      op: "close-panes",
+      scope: explicitScope ?? inferredScope,
+      ...(t ? { target: t } : {}),
+      ...(wantsForce ? { force: true } : {}),
+    };
+  }
+  if (/^(?:close[- ]?pane|close[- ]?terminal)$/.test(lower) || /^(?:close[- ]?pane|close[- ]?terminal)$/.test(explicitAct)) {
+    const t = target || (explicitAct && !/^(?:close[- ]?pane|close[- ]?terminal)$/.test(lower) ? (input.prompt ?? "").trim() : "");
+    return {
+      op: "pane",
+      action: "close",
+      ...(t ? { target: t } : {}),
+      ...(explicitScope ? { scope: explicitScope } : {}),
+      ...(wantsForce ? { force: true } : {}),
+    };
+  }
   if (/^(?:focus[- ]?next|next[- ]?pane|next[- ]?terminal|switch[- ]?pane)$/.test(lower)) return { op: "pane", action: "focus-next" };
   if (/^(?:focus[- ]?prev|prev[- ]?pane|previous[- ]?pane|previous[- ]?terminal)$/.test(lower)) return { op: "pane", action: "focus-prev" };
   if (/^(?:open[- ]?folder|reveal[- ]?folder|file[- ]?manager|show[- ]?in[- ]?files|xdg[- ]?open)$/.test(lower)) return { op: "open-folder" };

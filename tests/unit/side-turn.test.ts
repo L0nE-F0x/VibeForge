@@ -187,7 +187,11 @@ describe("what it runs on", () => {
     await codex.done;
     const [bin, command, ...rest] = codex.asked[0];
     expect([bin, command]).toEqual(["/usr/bin/codex", "exec"]);
-    expect(rest).toEqual(expect.arrayContaining(["--ignore-user-config", "--ephemeral", "shell_tool", "view_image", 'web_search="disabled"', 'sandbox_mode="read-only"', "/tmp/work/plan-schema.json"]));
+    expect(rest).toEqual(expect.arrayContaining(["--ignore-user-config", "--ephemeral", "shell_tool", "view_image", 'sandbox_mode="read-only"', "/tmp/work/plan-schema.json"]));
+    expect(
+      rest.includes('web_search="disabled"') ||
+        rest.some((arg, i) => arg === "--web-search" && rest[i + 1] === "disabled"),
+    ).toBe(true);
     expect(rest).not.toContain("--yolo");
   });
 

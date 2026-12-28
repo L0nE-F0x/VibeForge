@@ -1052,8 +1052,8 @@ describe("behind a service test (fixtures/fake-clis.ts)", () => {
     cli.key("Go on\r");
     cli.step();
     const answer = (words: string) => after.ctx.host.lastReply!({ kind, cwd: after.workspace.path, since: 0, of: { words } });
-    // Antigravity's logs don't say which session they are, so there it is the folder's latest.
-    expect([await answer("The left job"), await answer("The right job")]).toEqual(kind === "agy" ? ["left is done", "left goes on"] : ["left goes on", "right is done"]);
+    // Claude and Codex resume the left pane's exact session; Antigravity refuses to hijack the right pane's session via --continue.
+    expect([await answer("The left job"), await answer("The right job")]).toEqual(kind === "agy" ? ["left is done", "right is done"] : ["left goes on", "right is done"]);
   });
 });
 

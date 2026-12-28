@@ -8,21 +8,28 @@ import { classifyCommandRisk } from "../../shared/command-risk.js";
 import {
   normalizeAgentAction,
   normalizeRoutineStepAction,
+  normalizeRunAction,
   normalizeSkillAction,
+  normalizeTalkAction,
   normalizeTaskStepAction,
   normalizeWatchAction,
   normalizeWorkspaceAction,
   parseOptions,
+  tellsWhenFree,
 } from "../../shared/orchestrator-actions.js";
 import {
   countObjectiveItems,
+  resolveItemLifecycleState,
+  type ActionLifecycleState,
   type ObjectiveItem,
   type ObjectiveItemState,
   type ObjectiveStatus,
   type VibyObjective,
 } from "../../shared/orchestrator-objective.js";
 import { PLANNED_PREFIX, type OrchestratorStep } from "../../shared/orchestrator.js";
+import { WATCH_EXTRAS, type WatchExtra } from "../../shared/watch.js";
 import { isCodingCli } from "../checkout.js";
+import type { LayoutNode } from "../types.js";
 import type { ServiceCore } from "./core.js";
 import type { MessageDesk } from "./messages.js";
 import type { CrewChannel } from "./orchestrator-crew.js";
@@ -49,12 +56,71 @@ export function isStatusUpdateQuestion(text: string): boolean {
   return STATUS_QUERY_RE.test(trimmed) && !NEW_MUTATION_RE.test(trimmed);
 }
 
-/** Whether a step launches asynchronous work whose postcondition is `"started"` rather than assignment-finished. */
+const PLAN_APPROVAL_UTTERANCE_RE =
+  /^(?:(?:yes|yeah|yep|yup|sure|ok|okay|alright|approved?|i approve|looks good|sounds good|go ahead|do it|do that|proceed|execute|run (?:it|that|the plan|the recovery plan)|carry (?:it|that) out|please (?:do|proceed|go ahead|execute|continue|restore|recover))[\s,!.:;-]*)+(?:with (?:that|the|it|your) (?:recovery )?(?:plan|steps|proposal|approach).*)?$/i;
+
+const PRIOR_PLAN_PROPOSAL_RE =
+  /\b(?:plan|steps?|1[.)]\s+\S|first[, ]|then[, ]|restore|resume|continue|recover|re-?enable|watch|auto[- ]?reply|shall i|would you like me to|ready to|press go|approve)\b/i;
+
+/**
+ * When the user replies with an approval utterance ("Approved, go ahead with the recovery plan")
+ * to a substantive multi-step plan proposed in prose on the immediately preceding assistant turn,
+ * capture both the user's approval and the proposed plan text as durable `authorizedScope`.
+ */
+export function extractApprovedPlanScope(words: string, priorAssistantText: string | undefined): string | null {
+  const cleanWords = words.trim();
+  const cleanPrior = (priorAssistantText ?? "").trim();
+  if (!cleanWords || cleanWords.length > 260 || cleanPrior.length < 30) return null;
+  const approvesPrior =
+    PLAN_APPROVAL_UTTERANCE_RE.test(cleanWords) ||
+    (/\b(?:approv(?:e|ed)|go ahead|proceed|carry out|execute)\b/i.test(cleanWords) &&
+      /\b(?:plan|recovery|that|those steps|proposal|everything)\b/i.test(cleanWords));
+  if (!approvesPrior || !PRIOR_PLAN_PROPOSAL_RE.test(cleanPrior)) return null;
+  return `${oneLine(cleanWords, 300)} — Approved plan: ${oneLine(cleanPrior, 1800)}`;
+}
+
+const ACTION_VERB_RE =
+  /\b(?:restore|resume|continue|recover|reopen|reconnect|start|launch|open|create|make|set up|configure|enable|turn on|turn off|disable|update|change|watch|auto[- ]?reply|stop|close|clean up|delete|remove|apply|discard|run|execute|fix|adopt|move)\b/gi;
+
+/** Whether a user message asks for multi-step orchestration actions (2+ distinct action clauses or recovery workflow). */
+export function isMultiStepActionRequest(words: string): boolean {
+  const trimmed = words.trim();
+  if (!trimmed || isStatusUpdateQuestion(trimmed)) return false;
+  if (/^\s*(?:what|why|how|when|where|who|is|are|can you explain|tell me about)\b/i.test(trimmed) && !/\b(?:and then|then |after that)\b/i.test(trimmed)) {
+    return false;
+  }
+  const matches = new Set((trimmed.match(ACTION_VERB_RE) ?? []).map((m) => m.toLowerCase()));
+  if (matches.size >= 2 && /\b(?:and|then|also|plus|after|once|while|with)\b|[,;]/i.test(trimmed)) return true;
+  return /\b(?:recovery plan|restore (?:all|the|my)|cut[- ]?off sessions?.*watch|re-?enable watch)\b/i.test(trimmed);
+}
+
+const UNFULFILLED_PROMISE_RE =
+  /\b(?:i(?:'ll| will| am going to|'m going to)|let me|let's|going to|next i(?:'ll| will)|now i(?:'ll| will))\s+(?:now\s+|next\s+|first\s+|also\s+)?(?:look up|search|check|inspect|locate|find|open|start|launch|make|create|set up|restore|resume|continue|recover|reopen|reconnect|close|stop|clean up|enable|turn on|turn off|disable|configure|update|change|apply|run|execute|fix)\b/i;
+
+/** Detects planner prose promising immediate next actions while returning `steps: []`. */
+export function hasUnfulfilledActionPromise(say: string): boolean {
+  const trimmed = say.trim();
+  if (!trimmed || /\?\s*$/.test(trimmed)) return false;
+  if (/\b(?:press go|say go|once you approve|if you(?:'d| would) like|want me to|shall i)\b/i.test(trimmed)) return false;
+  return UNFULFILLED_PROMISE_RE.test(trimmed);
+}
+
+/** Whether a step launches asynchronous work whose postcondition is `"started"`/`"working"` rather than assignment-finished. */
 export function isAsyncLaunchStep(step: Pick<OrchestratorStep, "kind" | "action" | "prompt" | "target" | "options">): boolean {
-  if (step.kind === "start" || step.kind === "adopt") return true;
+  if (step.kind === "start" || step.kind === "adopt" || step.kind === "shell") return true;
+  if (step.kind === "run") {
+    return normalizeRunAction(step.action) === "continue";
+  }
+  if (step.kind === "workbench") {
+    return /^continue[- ]?cutoff$/i.test((step.action ?? "").trim());
+  }
+  if (step.kind === "chat") {
+    const act = (step.action ?? "").trim().toLowerCase();
+    return act === "send" || act === "continue" || act === "create-with-prompt";
+  }
   if (step.kind === "task") {
     const act = normalizeTaskStepAction(step.action, Boolean(step.target), false);
-    return act === "run" || act === "create-run" || act === "run-now";
+    return act === "run" || act === "create-run" || act === "run-now" || act === "continue";
   }
   if (step.kind === "routine") {
     return normalizeRoutineStepAction(step.action, step.prompt, Boolean(step.target), false) === "run";
@@ -117,24 +183,51 @@ export function computeObjectiveStatus(
   if (opts.waitingApproval) return "waiting_approval";
   if (opts.running || items.some((item) => item.state === "running")) return "running";
   if (!items.length) return "completed";
-  const hasSuccess = items.some((item) => item.state === "verified" || item.state === "started");
-  const hasBlocked = items.some((item) => item.state === "blocked");
-  const hasFailedOrSkipped = items.some((item) => item.state === "failed" || item.state === "skipped");
-  const hasPending = items.some((item) => item.state === "pending" || item.state === "requested");
-  if (!hasBlocked && !hasFailedOrSkipped && !hasPending) return "completed";
+  const hasSuccess = items.some((item) => {
+    const lc = resolveItemLifecycleState(item);
+    return lc === "completed" || lc === "working" || lc === "attached" || lc === "launched" || lc === "waiting" || lc === "accepted";
+  });
+  const hasDiscrepancy = items.some((item) => Boolean(item.discrepancy));
+  const hasBlocked = items.some((item) => resolveItemLifecycleState(item) === "blocked");
+  const hasFailedOrSkipped = items.some((item) => {
+    const lc = resolveItemLifecycleState(item);
+    return lc === "failed" || lc === "skipped";
+  });
+  const hasPending = items.some((item) => resolveItemLifecycleState(item) === "planned");
+  if (!hasBlocked && !hasFailedOrSkipped && !hasPending && !hasDiscrepancy) return "completed";
   if (!hasSuccess) return "blocked";
   return "partial";
 }
 
 const VALID_ITEM_STATES = new Set<ObjectiveItemState>([
+  "planned",
   "requested",
   "pending",
+  "accepted",
   "running",
+  "launched",
+  "attached",
+  "working",
+  "waiting",
   "started",
+  "completed",
   "verified",
   "skipped",
   "failed",
   "blocked",
+]);
+
+const VALID_LIFECYCLE_STATES = new Set<ActionLifecycleState>([
+  "planned",
+  "accepted",
+  "launched",
+  "attached",
+  "working",
+  "waiting",
+  "completed",
+  "skipped",
+  "blocked",
+  "failed",
 ]);
 
 const VALID_OBJECTIVE_STATUSES = new Set<ObjectiveStatus>([
@@ -160,10 +253,14 @@ export function sanitizeSavedObjective(raw: unknown): VibyObjective | null {
       const item = entry as Partial<ObjectiveItem>;
       if (typeof item.id !== "string" || typeof item.kind !== "string" || typeof item.label !== "string") continue;
       let state: ObjectiveItemState = VALID_ITEM_STATES.has(item.state as ObjectiveItemState) ? (item.state as ObjectiveItemState) : "pending";
+      let lifecycleState: ActionLifecycleState | undefined = VALID_LIFECYCLE_STATES.has(item.lifecycleState as ActionLifecycleState)
+        ? (item.lifecycleState as ActionLifecycleState)
+        : undefined;
       let reason = typeof item.reason === "string" ? item.reason : undefined;
       // An item that was mid-flight when VibeForge exited is no longer running.
       if (state === "running") {
         state = "blocked";
+        lifecycleState = "blocked";
         reason = reason || "VibeForge restarted before this step finished.";
       }
       items.push({
@@ -173,9 +270,11 @@ export function sanitizeSavedObjective(raw: unknown): VibyObjective | null {
         ...(typeof item.action === "string" ? { action: item.action } : {}),
         label: item.label,
         state,
+        ...(lifecycleState ? { lifecycleState } : {}),
         ...(Array.isArray(item.dependsOn) ? { dependsOn: item.dependsOn.filter((d): d is string => typeof d === "string") } : {}),
         ...(typeof item.resourceId === "string" ? { resourceId: item.resourceId } : {}),
         ...(typeof item.verification === "string" ? { verification: item.verification } : {}),
+        ...(typeof item.discrepancy === "string" && item.discrepancy ? { discrepancy: item.discrepancy } : {}),
         ...(reason ? { reason } : {}),
         ...(typeof item.needsHuman === "string" ? { needsHuman: item.needsHuman } : {}),
       });
@@ -193,6 +292,8 @@ export function sanitizeSavedObjective(raw: unknown): VibyObjective | null {
     id: obj.id,
     threadId: obj.threadId,
     requestText: obj.requestText,
+    ...(typeof obj.authorizedScope === "string" && obj.authorizedScope ? { authorizedScope: obj.authorizedScope } : {}),
+    ...(typeof obj.continuationCount === "number" && Number.isFinite(obj.continuationCount) ? { continuationCount: obj.continuationCount } : {}),
     ...(origin ? { origin } : {}),
     createdAt: typeof obj.createdAt === "string" ? obj.createdAt : new Date().toISOString(),
     updatedAt: typeof obj.updatedAt === "string" ? obj.updatedAt : new Date().toISOString(),
@@ -206,14 +307,269 @@ export interface PostconditionDeps {
   crew: CrewChannel;
   watch: WatchDesk;
   messages: MessageDesk;
+  screens?: ReadonlyMap<string, string>;
+  readScreen?: (ptyId: string) => string | null | undefined;
 }
 
 export interface StepPostconditionResult {
-  state: "started" | "verified" | "failed" | "blocked";
+  state: ObjectiveItemState;
+  lifecycleState?: ActionLifecycleState;
   resourceId?: string;
   verification?: string;
+  discrepancy?: string;
   reason?: string;
   needsHuman?: string;
+}
+
+const CONVERSATION_LOCK_RE =
+  /this conversation is open in another app|close it there and press r to continue here|conversation is (?:already )?locked|session is already (?:open|in use)|already in use by another process/i;
+
+function stripAnsiForLock(raw: string): string {
+  return raw
+    .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, " ")
+    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, " ");
+}
+
+function readRecentTranscriptTail(runDir: string | undefined): string | null {
+  if (!runDir) return null;
+  try {
+    const file = path.join(runDir, "transcript.txt");
+    const stat = fs.statSync(file);
+    if (!stat.isFile() || stat.size <= 0) return null;
+    const len = Math.min(stat.size, 8192);
+    const fd = fs.openSync(file, "r");
+    try {
+      const buf = Buffer.alloc(len);
+      fs.readSync(fd, buf, 0, len, stat.size - len);
+      return buf.toString("utf8");
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return null;
+  }
+}
+
+function detectLockText(text: string | null | undefined): string | null {
+  if (!text) return null;
+  const cleaned = stripAnsiForLock(text).replace(/\s+/g, " ");
+  const match = CONVERSATION_LOCK_RE.exec(cleaned);
+  return match ? oneLine(match[0], 140) : null;
+}
+
+function collectLayoutPaneIds(node: LayoutNode | null | undefined, out = new Set<string>()): Set<string> {
+  if (!node) return out;
+  if (node.kind === "pane") {
+    out.add(node.id);
+    return out;
+  }
+  collectLayoutPaneIds(node.a, out);
+  collectLayoutPaneIds(node.b, out);
+  return out;
+}
+
+const WATCH_EXTRA_SET: ReadonlySet<string> = new Set<string>(WATCH_EXTRAS);
+const WATCH_EXTRA_ALIASES: Record<string, WatchExtra | "all" | "none"> = {
+  prompts: "prompts",
+  prompt: "prompts",
+  replies: "prompts",
+  approvals: "prompts",
+  terminal: "prompts",
+  merge: "merge",
+  merges: "merge",
+  apply: "merge",
+  push: "push",
+  pushes: "push",
+  discard: "discard",
+  delete: "discard",
+  stop: "discard",
+  start: "start",
+  starts: "start",
+  launch: "start",
+  all: "all",
+  everything: "all",
+  true: "all",
+  none: "none",
+  false: "none",
+};
+
+function parseRequestedWatchAllow(options: string | undefined): { kind: "unset" } | { kind: "ok"; allowed: WatchExtra[] } | { kind: "invalid"; unknown: string[] } {
+  const raw = (options ?? "").trim();
+  if (!raw) return { kind: "unset" };
+  let valueText: string | null = null;
+  if (raw.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      const candidate = parsed.allow ?? parsed.allowed ?? parsed.permissions;
+      if (Array.isArray(candidate)) {
+        valueText = candidate.map((v) => String(v)).join(",");
+      } else if (typeof candidate === "string" || typeof candidate === "boolean") {
+        valueText = String(candidate);
+      } else if (candidate && typeof candidate === "object") {
+        const enabled = Object.entries(candidate as Record<string, unknown>)
+          .filter(([, v]) => Boolean(v))
+          .map(([k]) => k);
+        valueText = enabled.length ? enabled.join(",") : "none";
+      }
+    } catch {
+      /* fall through to key=value parsing */
+    }
+  }
+  if (valueText === null) {
+    const match = /\b(?:allow(?:ed)?|permissions?)["']?\s*[=:]\s*([^;}\]]*)/i.exec(raw);
+    if (!match) return { kind: "unset" };
+    valueText = match[1].trim();
+  }
+  const tokens = valueText
+    .replace(/^["'[\s]+|["'\]\s]+$/g, "")
+    .split(/[\s,|]+/)
+    .map((t) => t.trim().toLowerCase())
+    .filter((t) => Boolean(t) && !t.includes("="));
+  if (!tokens.length) return { kind: "ok", allowed: [] };
+  const unknown: string[] = [];
+  const chosen = new Set<WatchExtra>();
+  for (const tok of tokens) {
+    if ( tok === "wait" ) continue; // Watch always waits/looks by baseline design.
+    const mapped = WATCH_EXTRA_ALIASES[tok] ?? (WATCH_EXTRA_SET.has(tok) ? (tok as WatchExtra) : undefined);
+    if (!mapped) {
+      unknown.push(tok);
+    } else if (mapped === "all") {
+      for (const extra of WATCH_EXTRAS) chosen.add(extra);
+    } else if (mapped === "none") {
+      chosen.clear();
+    } else {
+      chosen.add(mapped);
+    }
+  }
+  if (unknown.length) return { kind: "invalid", unknown };
+  return { kind: "ok", allowed: WATCH_EXTRAS.filter((e) => chosen.has(e)) };
+}
+
+function normalizeModelComparable(model: string | undefined): string {
+  return (model ?? "").trim().toLowerCase().replace(/[\s_]+/g, "-");
+}
+
+function verifyLiveSessionPostcondition(
+  deps: PostconditionDeps,
+  step: OrchestratorStep,
+  ptyId: string | null | undefined,
+): StepPostconditionResult {
+  const { core, crew, messages } = deps;
+  const session = ptyId ? core.live.get(ptyId) : undefined;
+  if (!ptyId || !session || !core.isLive(ptyId)) {
+    return {
+      state: "failed",
+      lifecycleState: "failed",
+      reason: step.error || "Session is not running after launch.",
+    };
+  }
+  const run = session.runId ? core.store.getRun(session.runId) : null;
+  const screenText = deps.screens?.get(ptyId) ?? deps.readScreen?.(ptyId) ?? readRecentTranscriptTail(run?.dir);
+  const doingState = messages.doing(ptyId) as ({ doing?: string; prompt?: string | null; screen?: string } | null);
+  const lockDetail =
+    session.conversationLock ||
+    detectLockText(screenText) ||
+    detectLockText(doingState?.screen) ||
+    detectLockText(doingState?.prompt) ||
+    detectLockText(step.result);
+  if (lockDetail) {
+    return {
+      state: "blocked",
+      lifecycleState: "blocked",
+      resourceId: ptyId,
+      discrepancy: `Blocked by CLI conversation lock (${lockDetail}).`,
+      reason: `Session hit a conversation lock: ${lockDetail}.`,
+      needsHuman: "That CLI thread is already open in another pane or process; resume a dedicated session instead.",
+    };
+  }
+
+  // Verify requested model/effort launch config when populated on live session or saved run metadata.
+  const opts = session.launchOptions ?? run?.launchOptions;
+  if (step.model && opts?.model && normalizeModelComparable(step.model) !== normalizeModelComparable(opts.model)) {
+    return {
+      state: "failed",
+      lifecycleState: "failed",
+      resourceId: ptyId,
+      discrepancy: `Requested model "${step.model}", but session launched with "${opts.model}".`,
+      reason: `Session launched with model "${opts.model}" instead of requested "${step.model}".`,
+    };
+  }
+  if (step.effort && opts?.effort && step.effort.trim().toLowerCase() !== opts.effort.trim().toLowerCase()) {
+    return {
+      state: "failed",
+      lifecycleState: "failed",
+      resourceId: ptyId,
+      discrepancy: `Requested effort "${step.effort}", but session launched with "${opts.effort}".`,
+      reason: `Session launched with effort "${opts.effort}" instead of requested "${step.effort}".`,
+    };
+  }
+
+  const handle = messages.list().find((c) => c.ptyId === ptyId)?.handle;
+  const detailBits = [
+    handle || ptyId,
+    session.runId ? `run ${session.runId}` : "",
+    opts?.model || "",
+    opts?.effort || "",
+    opts?.swarm ? "swarm" : "",
+  ].filter(Boolean);
+
+  // Check backend-vs-UI panel attachment for Code-mode non-chat/non-task sessions.
+  const isCodePanelSession = !session.chatId && !session.taskId && (session.origin === "code" || session.origin === null);
+  const wsId = session.workspaceId || step.openedWorkspaceId || step.workspaceId || null;
+  if (isCodePanelSession) {
+    const layout = wsId ? core.store.readLayout(wsId) : null;
+    const paneIds = collectLayoutPaneIds(layout);
+    const missingPlacementFlag = !session.orchestrated && !session.placeInCode && !session.paneId && !session.continuedFrom;
+    const stalePaneId = Boolean(session.paneId && layout && !paneIds.has(session.paneId));
+    if (missingPlacementFlag || stalePaneId) {
+      const discrepancy = stalePaneId
+        ? `Session is running in background, but panel "${session.paneId}" is missing from the workspace layout.`
+        : "Session launched in background, but no workspace panel is attached to display it.";
+      return {
+        state: "launched",
+        lifecycleState: "launched",
+        resourceId: ptyId,
+        discrepancy,
+        verification: `Launched in background (${detailBits.join(", ")}); workspace panel is not attached yet.`,
+        reason: discrepancy,
+      };
+    }
+  }
+
+  const wantsAuto = Boolean(step.autoReply === true || parseOptions(step.options).bool("autoReply") === true);
+  const crewStatus = crew.statusOf(ptyId);
+  if (wantsAuto && crewStatus.auto) {
+    detailBits.push("auto-reply on");
+  }
+
+  if (doingState?.doing === "needsYou") {
+    const promptNote = doingState.prompt ? `: "${oneLine(doingState.prompt, 100)}"` : "";
+    return {
+      state: "waiting",
+      lifecycleState: "waiting",
+      resourceId: ptyId,
+      verification: `Attached and waiting on terminal prompt (${detailBits.join(", ")})${promptNote}.`,
+      ...(doingState.prompt ? { needsHuman: `Answer the terminal prompt${promptNote} or enable Watch prompt permission.` } : {}),
+    };
+  }
+
+  const lifecycleState: ActionLifecycleState = session.working === false && !step.prompt?.trim() ? "attached" : "working";
+  if (wantsAuto && !crewStatus.auto) {
+    return {
+      state: "started",
+      lifecycleState,
+      resourceId: ptyId,
+      verification: `Started and working (${detailBits.join(", ")}); Auto-reply could not be enabled.`,
+      reason: step.result || "Auto-reply did not activate on the launched session.",
+      needsHuman: "Check Settings → Viby / Agent Talk if you want Auto-reply on this session.",
+    };
+  }
+  return {
+    state: "started",
+    lifecycleState,
+    resourceId: ptyId,
+    verification: `Started and working (${detailBits.join(", ")}).`,
+  };
 }
 
 function formatWatchTime(untilMs: number): string {
@@ -226,45 +582,161 @@ function formatWatchTime(untilMs: number): string {
  * Checks Store / core.live / CrewChannel / WatchDesk / MessageDesk rather than trusting planner text.
  */
 export function verifyStepPostcondition(deps: PostconditionDeps, step: OrchestratorStep): StepPostconditionResult {
-  const { core, crew, watch, messages } = deps;
+  const { core, crew, watch } = deps;
 
   if (step.kind === "start" || step.kind === "adopt") {
-    const ptyId = step.ptyId;
-    const session = ptyId ? core.live.get(ptyId) : undefined;
-    if (!ptyId || !session || !core.isLive(ptyId)) {
+    return verifyLiveSessionPostcondition(deps, step, step.ptyId);
+  }
+
+  if (step.kind === "run") {
+    const act = normalizeRunAction(step.action);
+    if (act === "continue") {
+      const ptyId =
+        step.ptyId ||
+        (step.target
+          ? [...core.live.values()].find((s) => s.continuedFrom === step.target || s.runId === step.target)?.ptyId ?? null
+          : null);
+      return verifyLiveSessionPostcondition(deps, step, ptyId);
+    }
+    if (act === "stop") {
+      const targetId = step.ptyId || step.target;
+      const liveSession = targetId
+        ? (core.live.get(targetId) ?? [...core.live.values()].find((s) => s.runId === targetId))
+        : undefined;
+      if (liveSession && core.isLive(liveSession.ptyId)) {
+        const run = liveSession.runId ? core.store.getRun(liveSession.runId) : null;
+        if (!run?.stopRequested) {
+          return { state: "failed", lifecycleState: "failed", reason: "Run is still active after stop." };
+        }
+        return {
+          state: "verified",
+          lifecycleState: "accepted",
+          resourceId: step.target || liveSession.ptyId,
+          verification: step.result || "Stop signal sent; waiting for session to exit.",
+        };
+      }
+      return { state: "verified", lifecycleState: "completed", resourceId: step.target || undefined, verification: step.result || describeStepBrief(step) };
+    }
+  }
+
+  if (step.kind === "stop") {
+    const targets = step.agents?.length ? step.agents : step.target ? [step.target] : [];
+    const stillUnstopped: string[] = [];
+    let anyStoppingInFlight = false;
+    for (const id of targets) {
+      const liveSession = core.live.get(id) ?? [...core.live.values()].find((s) => s.runId === id);
+      if (liveSession && core.isLive(liveSession.ptyId)) {
+        const run = liveSession.runId ? core.store.getRun(liveSession.runId) : core.store.getRun(id);
+        if (run?.stopRequested) {
+          anyStoppingInFlight = true;
+        } else {
+          stillUnstopped.push(id);
+        }
+      }
+    }
+    if (stillUnstopped.length > 0) {
       return {
         state: "failed",
-        reason: step.error || "Session is not running after launch.",
+        lifecycleState: "failed",
+        reason: `${stillUnstopped.length} targeted session${stillUnstopped.length === 1 ? " is" : "s are"} still running after stop.`,
       };
     }
-    const handle = messages.list().find((c) => c.ptyId === ptyId)?.handle;
-    const opts = session.launchOptions;
-    const detailBits = [
-      handle || ptyId,
-      session.runId ? `run ${session.runId}` : "",
-      opts?.model || "",
-      opts?.effort || "",
-      opts?.swarm ? "swarm" : "",
-    ].filter(Boolean);
-    const wantsAuto = Boolean(step.autoReply === true || parseOptions(step.options).bool("autoReply") === true);
-    const crewStatus = crew.statusOf(ptyId);
-    if (wantsAuto && !crewStatus.auto) {
-      return {
-        state: "started",
-        resourceId: ptyId,
-        verification: `Started and working (${detailBits.join(", ")}); Auto-reply could not be enabled.`,
-        reason: step.result || "Auto-reply did not activate on the launched session.",
-        needsHuman: "Check Settings → Viby / Agent Talk if you want Auto-reply on this session.",
-      };
-    }
-    if (wantsAuto && crewStatus.auto) {
-      detailBits.push("auto-reply on");
+    if (parseOptions(step.options).bool("closePane") === true && step.workspaceId) {
+      const paneIdOpt = parseOptions(step.options).str("paneId");
+      const paneIds = collectLayoutPaneIds(core.store.readLayout(step.workspaceId));
+      if (paneIdOpt && paneIds.has(paneIdOpt)) {
+        const discrepancy = "Session stopped, but its panel is still open in the workspace layout.";
+        return {
+          state: "blocked",
+          lifecycleState: "blocked",
+          discrepancy,
+          reason: discrepancy,
+        };
+      }
     }
     return {
-      state: "started",
-      resourceId: ptyId,
-      verification: `Started and working (${detailBits.join(", ")}).`,
+      state: "verified",
+      lifecycleState: anyStoppingInFlight ? "accepted" : "completed",
+      resourceId: targets[0] || undefined,
+      verification: step.result || describeStepBrief(step),
     };
+  }
+
+  if (step.kind === "workbench") {
+    const act = (step.action ?? "").trim().toLowerCase();
+    if (/^continue[- ]?cutoff$/.test(act)) {
+      if (/no cut-?off sessions/i.test(step.result ?? "")) {
+        return {
+          state: "verified",
+          lifecycleState: "completed",
+          verification: step.result || "No cut-off sessions needed resuming.",
+        };
+      }
+      const wsId = step.workspaceId || null;
+      const liveInScope = core
+        .listLive()
+        .filter((s) => isCodingCli(s) && (!wsId || s.workspaceId === wsId));
+      if (!liveInScope.length) {
+        return {
+          state: "failed",
+          lifecycleState: "failed",
+          reason: step.error || "No resumed coding CLI sessions are live after continue-cutoff.",
+        };
+      }
+      const results = liveInScope.map((s) => verifyLiveSessionPostcondition(deps, step, s.ptyId));
+      const blocked = results.find((r) => r.lifecycleState === "blocked");
+      if (blocked) return blocked;
+      const failed = results.find((r) => r.lifecycleState === "failed");
+      if (failed) return failed;
+      const unattached = results.filter((r) => r.lifecycleState === "launched");
+      if (unattached.length > 0) {
+        const discrepancy = `${unattached.length} of ${results.length} resumed session${results.length === 1 ? "" : "s"} launched in background without an attached workspace panel.`;
+        return {
+          state: "launched",
+          lifecycleState: "launched",
+          resourceId: liveInScope.map((s) => s.ptyId).join(","),
+          discrepancy,
+          verification: discrepancy,
+          reason: discrepancy,
+        };
+      }
+      const waiting = results.filter((r) => r.lifecycleState === "waiting");
+      if (waiting.length > 0) {
+        return {
+          state: "waiting",
+          lifecycleState: "waiting",
+          resourceId: liveInScope.map((s) => s.ptyId).join(","),
+          verification: `Restored ${results.length} session${results.length === 1 ? "" : "s"} (${waiting.length} waiting on terminal prompt).`,
+        };
+      }
+      return {
+        state: "started",
+        lifecycleState: "working",
+        resourceId: liveInScope.map((s) => s.ptyId).join(","),
+        verification: `Restored and attached ${results.length} session${results.length === 1 ? "" : "s"}.`,
+      };
+    }
+    if (/^close[- ]?panes?$/.test(act)) {
+      const opts = parseOptions(step.options);
+      const paneId = opts.str("paneId") || (step.target?.startsWith("pane") ? step.target : "");
+      if (step.workspaceId && paneId) {
+        const paneIds = collectLayoutPaneIds(core.store.readLayout(step.workspaceId));
+        if (paneIds.has(paneId)) {
+          return {
+            state: "failed",
+            lifecycleState: "failed",
+            discrepancy: `Panel "${paneId}" is still present in workspace layout after close.`,
+            reason: "Target panel is still open in workspace layout.",
+          };
+        }
+      }
+      return {
+        state: "verified",
+        lifecycleState: "completed",
+        resourceId: step.workspaceId || step.target || undefined,
+        verification: step.result || describeStepBrief(step),
+      };
+    }
   }
 
   if (step.kind === "workspace") {
@@ -273,11 +745,12 @@ export function verifyStepPostcondition(deps: PostconditionDeps, step: Orchestra
       const wsId = step.openedWorkspaceId || step.workspaceId;
       const ws = wsId ? core.workspaceById(wsId) : null;
       if (!ws) {
-        return { state: "failed", reason: "Workspace was not found in store after creation." };
+        return { state: "failed", lifecycleState: "failed", reason: "Workspace was not found in store after creation." };
       }
       const hasGit = fs.existsSync(path.join(ws.path, ".git"));
       return {
         state: "verified",
+        lifecycleState: "completed",
         resourceId: ws.id,
         verification: `Workspace "${ws.name}" verified${step.git ? (hasGit ? " (git initialized)" : " (folder exists)") : ""}.`,
       };
@@ -285,21 +758,23 @@ export function verifyStepPostcondition(deps: PostconditionDeps, step: Orchestra
     if (act === "remove") {
       const stillThere = step.workspaceId ? core.workspaceById(step.workspaceId) : null;
       if (stillThere) {
-        return { state: "failed", reason: `Workspace "${stillThere.name}" is still registered after remove.` };
+        return { state: "failed", lifecycleState: "failed", reason: `Workspace "${stillThere.name}" is still registered after remove.` };
       }
       return {
         state: "verified",
+        lifecycleState: "completed",
         resourceId: step.workspaceId || undefined,
         verification: step.result || "Workspace removed.",
       };
     }
     if (act === "rename") {
       const ws = step.workspaceId ? core.workspaceById(step.workspaceId) : null;
-      if (!ws) return { state: "failed", reason: "Workspace not found after rename." };
-      return { state: "verified", resourceId: ws.id, verification: `Workspace renamed to "${ws.name}".` };
+      if (!ws) return { state: "failed", lifecycleState: "failed", reason: "Workspace not found after rename." };
+      return { state: "verified", lifecycleState: "completed", resourceId: ws.id, verification: `Workspace renamed to "${ws.name}".` };
     }
     return {
       state: "verified",
+      lifecycleState: "completed",
       resourceId: step.openedWorkspaceId || step.workspaceId || undefined,
       verification: step.result || "Workspace updated.",
     };
@@ -309,19 +784,20 @@ export function verifyStepPostcondition(deps: PostconditionDeps, step: Orchestra
     const act = normalizeSkillAction(step.action, Boolean(step.target));
     if (act === "delete") {
       if (step.target && core.store.getSkill(step.target)) {
-        return { state: "failed", reason: "Skill still exists after deletion." };
+        return { state: "failed", lifecycleState: "failed", reason: "Skill still exists after deletion." };
       }
-      return { state: "verified", resourceId: step.target || undefined, verification: "Skill deleted." };
+      return { state: "verified", lifecycleState: "completed", resourceId: step.target || undefined, verification: "Skill deleted." };
     }
     const skill =
       (step.target ? core.store.getSkill(step.target) : null) ??
       core.store.listSkills().find((s) => s.name.toLowerCase() === (step.name ?? "").trim().toLowerCase()) ??
       null;
     if (!skill) {
-      return { state: "failed", reason: "Skill was not found in store after saving." };
+      return { state: "failed", lifecycleState: "failed", reason: "Skill was not found in store after saving." };
     }
     return {
       state: "verified",
+      lifecycleState: "completed",
       resourceId: skill.id,
       verification: `Skill "${skill.name}" verified.`,
     };
@@ -331,9 +807,9 @@ export function verifyStepPostcondition(deps: PostconditionDeps, step: Orchestra
     const act = normalizeAgentAction(step.action, Boolean(step.target));
     if (act === "delete") {
       if (step.target && core.store.getAgent(step.target)) {
-        return { state: "failed", reason: "Agent still exists after deletion." };
+        return { state: "failed", lifecycleState: "failed", reason: "Agent still exists after deletion." };
       }
-      return { state: "verified", resourceId: step.target || undefined, verification: "Agent deleted." };
+      return { state: "verified", lifecycleState: "completed", resourceId: step.target || undefined, verification: "Agent deleted." };
     }
     if (!act || act === "create" || act === "edit") {
       const id = step.agentId || step.target;
@@ -342,16 +818,18 @@ export function verifyStepPostcondition(deps: PostconditionDeps, step: Orchestra
         core.store.listAgents().find((a) => a.name.toLowerCase() === (step.name ?? "").trim().toLowerCase()) ??
         null;
       if (!agent) {
-        return { state: "failed", reason: "Agent was not found in store after saving." };
+        return { state: "failed", lifecycleState: "failed", reason: "Agent was not found in store after saving." };
       }
       return {
         state: "verified",
+        lifecycleState: "completed",
         resourceId: agent.id,
         verification: `Agent "${agent.name}" verified (${agent.skills.length} skill${agent.skills.length === 1 ? "" : "s"}).`,
       };
     }
     return {
       state: "verified",
+      lifecycleState: "completed",
       resourceId: step.agentId || step.target || undefined,
       verification: step.result || "Agent updated.",
     };
@@ -368,19 +846,36 @@ export function verifyStepPostcondition(deps: PostconditionDeps, step: Orchestra
         targets = [step.target];
       } else if (step.workspaceId && !step.workspaceId.startsWith(PLANNED_PREFIX)) {
         targets = core.listLive().filter((s) => isCodingCli(s) && s.workspaceId === step.workspaceId).map((s) => s.ptyId);
-      } else if (step.target === "all") {
+      } else {
         targets = core.listLive().filter(isCodingCli).map((s) => s.ptyId);
       }
       if (!targets.length) {
+        if (wantAuto || (step.target && step.target !== "all")) {
+          return {
+            state: "failed",
+            lifecycleState: "failed",
+            reason: "No matching live CLI sessions were running to enable Auto-reply.",
+          };
+        }
         return {
           state: "verified",
-          verification: step.result || `Auto-reply ${wantAuto ? "enabled" : "paused"}.`,
+          lifecycleState: "completed",
+          verification: "No live sessions needed Auto-reply paused.",
+        };
+      }
+      const liveTargets = targets.filter((id) => core.isLive(id));
+      if (!liveTargets.length && wantAuto) {
+        return {
+          state: "failed",
+          lifecycleState: "failed",
+          reason: "Target session is not currently running.",
         };
       }
       const verifiedIds = targets.filter((id) => crew.statusOf(id).auto === wantAuto);
       if (verifiedIds.length === targets.length) {
         return {
           state: "verified",
+          lifecycleState: "completed",
           resourceId: verifiedIds.join(","),
           verification:
             step.result ||
@@ -390,6 +885,7 @@ export function verifyStepPostcondition(deps: PostconditionDeps, step: Orchestra
       if (verifiedIds.length > 0) {
         return {
           state: "blocked",
+          lifecycleState: "blocked",
           resourceId: verifiedIds.join(","),
           verification: `Auto-reply ${wantAuto ? "enabled" : "paused"} on ${verifiedIds.length}/${targets.length} sessions.`,
           reason: step.result || `${targets.length - verifiedIds.length} session(s) could not be updated.`,
@@ -398,11 +894,13 @@ export function verifyStepPostcondition(deps: PostconditionDeps, step: Orchestra
       }
       return {
         state: "failed",
+        lifecycleState: "failed",
         reason: step.error || step.result || `Auto-reply could not be verified ${wantAuto ? "on" : "off"}.`,
       };
     }
     return {
       state: "verified",
+      lifecycleState: "completed",
       resourceId: step.target || undefined,
       verification: step.result || "Talk action completed.",
     };
@@ -413,38 +911,99 @@ export function verifyStepPostcondition(deps: PostconditionDeps, step: Orchestra
     const activeWatch = watch.current();
     if (act === "stop") {
       if (activeWatch) {
-        return { state: "failed", reason: "Watch is still active after stop." };
+        return { state: "failed", lifecycleState: "failed", reason: "Watch is still active after stop." };
       }
-      return { state: "verified", verification: "Watch stopped." };
+      return { state: "verified", lifecycleState: "completed", verification: "Watch stopped." };
     }
     if (!activeWatch) {
-      return { state: "failed", reason: "Watch is not active after step completed." };
+      return { state: "failed", lifecycleState: "failed", reason: "Watch is not active after step completed." };
+    }
+    const parsedAllow = parseRequestedWatchAllow(step.options);
+    if (parsedAllow.kind === "invalid") {
+      return {
+        state: "failed",
+        lifecycleState: "failed",
+        resourceId: activeWatch.id,
+        reason: `Unknown Watch permission(s): ${parsedAllow.unknown.join(", ")}.`,
+      };
+    }
+    if (parsedAllow.kind === "ok") {
+      const activeSet = new Set(activeWatch.allowed);
+      const missingPerms = parsedAllow.allowed.filter((p) => !activeSet.has(p));
+      const extraPerms = (act === "start" || act === "change")
+        ? activeWatch.allowed.filter((p) => !parsedAllow.allowed.includes(p))
+        : [];
+      if (missingPerms.length > 0 || extraPerms.length > 0) {
+        const discrepancy = missingPerms.length > 0
+          ? `Requested Watch permission(s) remained OFF: ${missingPerms.join(", ")} (active: ${activeWatch.allowed.join(", ") || "none"}).`
+          : `Watch enabled unrequested permission(s): ${extraPerms.join(", ")}.`;
+        return {
+          state: "failed",
+          lifecycleState: "failed",
+          resourceId: activeWatch.id,
+          discrepancy,
+          reason: discrepancy,
+        };
+      }
+    }
+    if ((act === "start" || act === "change") && step.prompt?.trim() && activeWatch.goal.trim() !== step.prompt.trim()) {
+      const discrepancy = `Watch goal is "${oneLine(activeWatch.goal, 80)}" instead of requested "${oneLine(step.prompt, 80)}".`;
+      return {
+        state: "failed",
+        lifecycleState: "failed",
+        resourceId: activeWatch.id,
+        discrepancy,
+        reason: discrepancy,
+      };
     }
     const coveredPtys = new Set(activeWatch.watched.map((w) => w.ptyId).filter((id): id is string => Boolean(id)));
     const requested = (step.agents ?? []).filter((id) => Boolean(id) && !id.startsWith(PLANNED_PREFIX));
     const missing = requested.filter((id) => !coveredPtys.has(id));
     const untilText = formatWatchTime(activeWatch.until);
+    const permSuffix = activeWatch.allowed.length ? ` (allowed: ${activeWatch.allowed.join(", ")})` : "";
     if (missing.length > 0) {
       return {
         state: "blocked",
+        lifecycleState: "blocked",
         resourceId: activeWatch.id,
-        verification: `Watch active over ${activeWatch.watched.length} session(s) until ${untilText}.`,
+        verification: `Watch active over ${activeWatch.watched.length} session(s) until ${untilText}${permSuffix}.`,
         reason: `${missing.length} requested session(s) are not covered by Watch.`,
+      };
+    }
+    if (activeWatch.watched.length === 0) {
+      return {
+        state: "verified",
+        lifecycleState: "completed",
+        resourceId: activeWatch.id,
+        verification: `Watch active until ${untilText} (0 watched sessions currently running)${permSuffix}.`,
       };
     }
     return {
       state: "verified",
+      lifecycleState: "completed",
       resourceId: activeWatch.id,
-      verification: `Watch active over ${activeWatch.watched.length} session${activeWatch.watched.length === 1 ? "" : "s"} until ${untilText}.`,
+      verification: `Watch active over ${activeWatch.watched.length} session${activeWatch.watched.length === 1 ? "" : "s"} until ${untilText}${permSuffix}.`,
     };
   }
 
   if (step.kind === "tell") {
     if (!core.isLive(step.target)) {
-      return { state: "failed", reason: "Target CLI is no longer running." };
+      return { state: "failed", lifecycleState: "failed", reason: "Target CLI is no longer running." };
+    }
+    const queued =
+      tellsWhenFree(step) ||
+      /\b(?:goes in|queued|when free|waiting in line)\b/i.test(step.result ?? "");
+    if (queued) {
+      return {
+        state: "accepted",
+        lifecycleState: "accepted",
+        resourceId: step.target,
+        verification: step.result || `Queued message for ${step.asked || "CLI"} when free.`,
+      };
     }
     return {
       state: "verified",
+      lifecycleState: "completed",
       resourceId: step.target,
       verification: step.result || describeStepBrief(step),
     };
@@ -453,6 +1012,7 @@ export function verifyStepPostcondition(deps: PostconditionDeps, step: Orchestra
   if (step.kind === "settings") {
     return {
       state: "verified",
+      lifecycleState: "completed",
       resourceId: step.target || undefined,
       verification: step.result || "Settings updated.",
     };
@@ -460,21 +1020,54 @@ export function verifyStepPostcondition(deps: PostconditionDeps, step: Orchestra
 
   if (step.kind === "task") {
     const act = normalizeTaskStepAction(step.action, Boolean(step.target), false);
-    if (act === "run" || act === "create-run" || act === "run-now") {
+    if (act === "run" || act === "create-run" || act === "run-now" || act === "continue") {
+      const isQueued = !step.ptyId || /\b(?:queued|waiting (?:for|behind|in line))\b/i.test(step.result ?? "");
+      if (isQueued) {
+        return {
+          state: "waiting",
+          lifecycleState: "waiting",
+          resourceId: step.taskId || step.target || undefined,
+          verification: step.result || "Task queued and waiting for folder turn.",
+        };
+      }
+      if (step.ptyId && !core.isLive(step.ptyId)) {
+        const run = step.runId ? core.store.getRun(step.runId) : null;
+        if (run?.status === "failed") {
+          return { state: "failed", lifecycleState: "failed", reason: run.error || "Task run failed immediately." };
+        }
+      }
       return {
         state: "started",
+        lifecycleState: "working",
         resourceId: step.ptyId || step.target || undefined,
         verification: step.result || "Task started and working.",
       };
     }
     if (act === "delete") {
       if (step.target && core.store.getTask(step.target)) {
-        return { state: "failed", reason: "Task still exists after deletion." };
+        return { state: "failed", lifecycleState: "failed", reason: "Task still exists after deletion." };
       }
-      return { state: "verified", resourceId: step.target || undefined, verification: "Task deleted." };
+      return { state: "verified", lifecycleState: "completed", resourceId: step.target || undefined, verification: "Task deleted." };
+    }
+    if (act === "create" || act === "edit") {
+      const id = step.taskId || step.target;
+      const task =
+        (id ? core.store.getTask(id) : null) ??
+        core.store.listTasks().find((t) => t.title.toLowerCase() === (step.name || step.asked || "").trim().toLowerCase()) ??
+        null;
+      if (!task && id && !id.startsWith(PLANNED_PREFIX)) {
+        return { state: "failed", lifecycleState: "failed", reason: "Task was not found in store after saving." };
+      }
+      return {
+        state: "verified",
+        lifecycleState: "completed",
+        resourceId: task?.id || id || undefined,
+        verification: step.result || (task ? `Task "${task.title}" verified.` : "Task updated."),
+      };
     }
     return {
       state: "verified",
+      lifecycleState: "completed",
       resourceId: step.target || undefined,
       verification: step.result || "Task updated.",
     };
@@ -483,20 +1076,41 @@ export function verifyStepPostcondition(deps: PostconditionDeps, step: Orchestra
   if (step.kind === "routine") {
     const act = normalizeRoutineStepAction(step.action, step.prompt, Boolean(step.target), false);
     if (act === "run") {
+      const isQueued = !step.ptyId || /\b(?:queued|waiting (?:for|behind|in line))\b/i.test(step.result ?? "");
+      if (isQueued) {
+        return {
+          state: "waiting",
+          lifecycleState: "waiting",
+          resourceId: step.target || undefined,
+          verification: step.result || "Routine run queued and waiting for folder turn.",
+        };
+      }
       return {
         state: "started",
+        lifecycleState: "working",
         resourceId: step.ptyId || step.target || undefined,
         verification: step.result || "Routine run started and working.",
       };
     }
     if (act === "delete") {
       if (step.target && core.store.getRoutine(step.target)) {
-        return { state: "failed", reason: "Routine still exists after deletion." };
+        return { state: "failed", lifecycleState: "failed", reason: "Routine still exists after deletion." };
       }
-      return { state: "verified", resourceId: step.target || undefined, verification: "Routine deleted." };
+      return { state: "verified", lifecycleState: "completed", resourceId: step.target || undefined, verification: "Routine deleted." };
+    }
+    if (act === "enable" || act === "disable") {
+      const routine = step.target ? core.store.getRoutine(step.target) : null;
+      if (routine && routine.enabled !== (act === "enable")) {
+        return {
+          state: "failed",
+          lifecycleState: "failed",
+          reason: `Routine "${routine.name}" remained ${routine.enabled ? "enabled" : "disabled"}.`,
+        };
+      }
     }
     return {
       state: "verified",
+      lifecycleState: "completed",
       resourceId: step.target || undefined,
       verification: step.result || "Routine updated.",
     };
@@ -505,6 +1119,7 @@ export function verifyStepPostcondition(deps: PostconditionDeps, step: Orchestra
   if (step.kind === "command" && parseOptions(step.options).bool("background")) {
     return {
       state: "started",
+      lifecycleState: "working",
       resourceId: step.target || undefined,
       verification: step.result || "Background command started.",
     };
@@ -512,12 +1127,13 @@ export function verifyStepPostcondition(deps: PostconditionDeps, step: Orchestra
 
   return {
     state: "verified",
+    lifecycleState: "completed",
     resourceId: step.ptyId || step.openedWorkspaceId || step.target || step.workspaceId || undefined,
     verification: step.kind === "memory" ? describeStepBrief(step) : (step.result || describeStepBrief(step)),
   };
 }
 
-/** Normalized natural key for idempotent create/start deduplication across retries/resumes. */
+/** Normalized natural key for idempotent create/start/recovery deduplication across retries/resumes. */
 function idempotencyKey(step: OrchestratorStep): string | null {
   const norm = (s: string | undefined) => (s ?? "").trim().toLowerCase();
   if (step.kind === "workspace") {
@@ -539,19 +1155,66 @@ function idempotencyKey(step: OrchestratorStep): string | null {
     if (act === "create" && norm(step.name)) return `agent:create:${norm(step.name)}`;
     return null;
   }
+  if (step.kind === "task") {
+    const act = normalizeTaskStepAction(step.action, Boolean(step.target), false);
+    if (act === "create" && norm(step.name || step.asked)) return `task:create:${norm(step.name || step.asked)}`;
+    return null;
+  }
+  if (step.kind === "routine") {
+    const act = normalizeRoutineStepAction(step.action, step.prompt, Boolean(step.target), false);
+    if (act === "create" && norm(step.name || step.asked)) return `routine:create:${norm(step.name || step.asked)}`;
+    return null;
+  }
   if (step.kind === "start") {
-    return `start:${norm(step.workspaceId)}:${norm(step.agentId)}:${norm(step.engineId)}:${norm(step.branch)}:${norm(oneLine(step.prompt, 160))}`;
+    return `start:${norm(step.workspaceId)}:${norm(step.agentId)}:${norm(step.engineId)}:${norm(step.branch)}:${norm(step.model)}:${norm(step.effort)}:${norm(oneLine(step.prompt, 160))}`;
+  }
+  if (step.kind === "run" && normalizeRunAction(step.action) === "continue" && norm(step.target)) {
+    return `run:continue:${norm(step.target)}`;
+  }
+  if (step.kind === "workbench" && /^continue[- ]?cutoff$/i.test(norm(step.action))) {
+    return `workbench:continue-cutoff:${norm(step.workspaceId || "all")}`;
+  }
+  if (step.kind === "stop" && norm(step.target)) {
+    return `stop:${norm(step.target)}`;
+  }
+  if (step.kind === "watch") {
+    const act = normalizeWatchAction(step.action, false);
+    if (act === "start" || act === "change") {
+      return `watch:${act}:${norm(step.options)}:${norm(step.prompt)}`;
+    }
+  }
+  if (step.kind === "talk") {
+    const act = normalizeTalkAction(step.action);
+    if (act === "auto-reply" || act === "stop-auto-reply") {
+      return `talk:${act}:${norm(step.workspaceId)}:${norm(step.target)}:${(step.agents ?? []).map(norm).sort().join(",")}`;
+    }
   }
   return null;
 }
 
 /** Check whether a previously recorded resource still exists live so an idempotent skip is genuinely safe. */
 export function resourceStillLive(deps: PostconditionDeps, item: ObjectiveItem): boolean {
+  if (item.discrepancy) return false;
+  if (item.kind === "stop") {
+    return item.resourceId ? !deps.core.isLive(item.resourceId) : false;
+  }
+  if (item.kind === "watch") {
+    const cur = deps.watch.current();
+    return Boolean(cur && (!item.resourceId || cur.id === item.resourceId));
+  }
   if (!item.resourceId) return false;
   if (item.kind === "workspace") return Boolean(deps.core.workspaceById(item.resourceId));
   if (item.kind === "skill") return Boolean(deps.core.store.getSkill(item.resourceId));
   if (item.kind === "agent") return Boolean(deps.core.store.getAgent(item.resourceId));
-  if (item.kind === "start" || item.kind === "adopt") return deps.core.isLive(item.resourceId);
+  if (item.kind === "task") return Boolean(deps.core.store.getTask(item.resourceId));
+  if (item.kind === "routine") return Boolean(deps.core.store.getRoutine(item.resourceId));
+  if (item.kind === "start" || item.kind === "adopt" || item.kind === "run") {
+    return item.resourceId.split(",").filter(Boolean).every((id) => deps.core.isLive(id) && !deps.core.live.get(id)?.conversationLock);
+  }
+  if (item.kind === "workbench" || item.kind === "talk") {
+    const ids = item.resourceId.split(",").filter(Boolean);
+    return ids.length > 0 && ids.every((id) => deps.core.isLive(id));
+  }
   return false;
 }
 
@@ -569,6 +1232,7 @@ export class ObjectiveTracker {
   static create(input: {
     threadId: string;
     requestText: string;
+    authorizedScope?: string;
     origin?: "desktop" | "voice" | "phone";
     now: string;
     steps?: readonly OrchestratorStep[];
@@ -577,6 +1241,7 @@ export class ObjectiveTracker {
       id: `obj-${randomUUID().slice(0, 12)}`,
       threadId: input.threadId,
       requestText: oneLine(input.requestText, 500),
+      ...(input.authorizedScope ? { authorizedScope: oneLine(input.authorizedScope, 2400) } : {}),
       ...(input.origin ? { origin: input.origin } : {}),
       createdAt: input.now,
       updatedAt: input.now,
@@ -614,6 +1279,16 @@ export class ObjectiveTracker {
               : step.state === "done"
                 ? (isAsyncLaunchStep(step) ? "started" : "verified")
                 : "pending";
+      const lifecycleState: ActionLifecycleState | undefined =
+        step.state === "failed"
+          ? "failed"
+          : step.state === "skipped"
+            ? "skipped"
+            : step.state === "done"
+              ? (isAsyncLaunchStep(step) ? "working" : "completed")
+              : step.state === "planned"
+                ? "planned"
+                : undefined;
       objective.items.push({
         id: `oi-${step.id}`,
         stepId: step.id,
@@ -621,6 +1296,7 @@ export class ObjectiveTracker {
         ...(step.action ? { action: step.action } : {}),
         label: itemLabel(step),
         state,
+        ...(lifecycleState ? { lifecycleState } : {}),
         ...(dependsOn.length ? { dependsOn } : {}),
         ...(step.error ? { reason: step.error } : {}),
       });
@@ -661,22 +1337,27 @@ export class ObjectiveTracker {
     siblingStepIds?: ReadonlySet<string>,
   ): ObjectiveItem | null {
     if (!objective) return null;
+    const isSatisfied = (item: ObjectiveItem) => {
+      if (item.discrepancy) return false;
+      const lc = resolveItemLifecycleState(item);
+      return lc === "completed" || lc === "working" || lc === "attached";
+    };
     // Exact step id already verified/started.
     const sameId = objective.items.find(
-      (item) => item.stepId === step.id && (item.state === "verified" || item.state === "started") && resourceStillLive(deps, item),
+      (item) => item.stepId === step.id && isSatisfied(item) && resourceStillLive(deps, item),
     );
     if (sameId) return sameId;
 
     const targetKey = idempotencyKey(step);
     if (!targetKey) return null;
     for (const item of objective.items) {
-      if (item.state !== "verified" && item.state !== "started") continue;
-      if (!item.resourceId || !resourceStillLive(deps, item)) continue;
+      if (!isSatisfied(item)) continue;
+      if (!resourceStillLive(deps, item)) continue;
       // Two distinct `start` steps in the SAME batch (e.g. launching 2 identical agents intentionally)
       // must NEVER collapse into one another!
       if (step.kind === "start" && item.stepId && siblingStepIds?.has(item.stepId)) continue;
       if (item.kind !== step.kind) continue;
-      if (step.kind === "workspace" && item.kind === "workspace") {
+      if (step.kind === "workspace" && item.resourceId) {
         const ws = deps.core.workspaceById(item.resourceId);
         if (
           ws &&
@@ -685,13 +1366,19 @@ export class ObjectiveTracker {
         ) {
           return item;
         }
-      } else if (step.kind === "skill" && item.kind === "skill") {
+      } else if (step.kind === "skill" && item.resourceId) {
         const sk = deps.core.store.getSkill(item.resourceId);
         if (sk && step.name && sk.name.toLowerCase() === step.name.trim().toLowerCase()) return item;
-      } else if (step.kind === "agent" && item.kind === "agent") {
+      } else if (step.kind === "agent" && item.resourceId) {
         const ag = deps.core.store.getAgent(item.resourceId);
         if (ag && step.name && ag.name.toLowerCase() === step.name.trim().toLowerCase()) return item;
-      } else if (step.kind === "start" && item.kind === "start") {
+      } else if (step.kind === "task" && item.resourceId) {
+        const tk = deps.core.store.getTask(item.resourceId);
+        if (tk && (step.name || step.asked) && tk.title.toLowerCase() === (step.name || step.asked || "").trim().toLowerCase()) return item;
+      } else if (step.kind === "routine" && item.resourceId) {
+        const rt = deps.core.store.getRoutine(item.resourceId);
+        if (rt && (step.name || step.asked) && rt.name.toLowerCase() === (step.name || step.asked || "").trim().toLowerCase()) return item;
+      } else if (step.kind === "start" && item.resourceId) {
         const session = deps.core.live.get(item.resourceId);
         const run = session?.runId ? deps.core.store.getRun(session.runId) : null;
         if (
@@ -699,10 +1386,27 @@ export class ObjectiveTracker {
           (!step.workspaceId || session.workspaceId === step.workspaceId) &&
           (step.agentId ? session.agentId === step.agentId : !session.agentId) &&
           (!step.engineId || (session.programEngineId || session.engineId || run?.engine) === step.engineId) &&
+          (!step.model || normalizeModelComparable(session.launchOptions?.model) === normalizeModelComparable(step.model)) &&
+          (!step.effort || (session.launchOptions?.effort ?? "").toLowerCase() === step.effort.trim().toLowerCase()) &&
           oneLine(run?.prompt ?? "", 160).toLowerCase() === oneLine(step.prompt, 160).toLowerCase()
         ) {
           return item;
         }
+      } else if (step.kind === "run" && normalizeRunAction(step.action) === "continue" && item.resourceId) {
+        const session = deps.core.live.get(item.resourceId);
+        if (session && (session.continuedFrom === step.target || session.runId === step.target)) {
+          return item;
+        }
+      } else if (step.kind === "workbench" && /^continue[- ]?cutoff$/i.test((step.action ?? "").trim())) {
+        return item;
+      } else if (step.kind === "stop" && step.target && item.resourceId === step.target) {
+        return item;
+      } else if (step.kind === "watch") {
+        const check = verifyStepPostcondition(deps, step);
+        if (check.lifecycleState === "completed") return item;
+      } else if (step.kind === "talk") {
+        const check = verifyStepPostcondition(deps, step);
+        if (check.lifecycleState === "completed") return item;
       }
     }
     return null;
@@ -712,6 +1416,8 @@ export class ObjectiveTracker {
     if (!isTrackedObjectiveStep(step, allSteps)) return;
     const item = ObjectiveTracker.ensureItem(objective, step);
     item.state = "running";
+    delete item.lifecycleState;
+    delete item.discrepancy;
     delete item.reason;
     delete item.needsHuman;
     objective.status = "running";
@@ -728,8 +1434,11 @@ export class ObjectiveTracker {
     if (!isTrackedObjectiveStep(step, allSteps)) return;
     const item = ObjectiveTracker.ensureItem(objective, step);
     item.state = post.state;
+    if (post.lifecycleState) item.lifecycleState = post.lifecycleState;
     if (post.resourceId) item.resourceId = post.resourceId;
     if (post.verification) item.verification = post.verification;
+    if (post.discrepancy) item.discrepancy = post.discrepancy;
+    else delete item.discrepancy;
     if (post.reason) item.reason = post.reason;
     else delete item.reason;
     if (post.needsHuman) item.needsHuman = post.needsHuman;
@@ -742,12 +1451,14 @@ export class ObjectiveTracker {
     step: OrchestratorStep,
     error: string,
     now: string,
-    opts: { blocked?: boolean; needsHuman?: string; allSteps?: readonly OrchestratorStep[] } = {},
+    opts: { blocked?: boolean; discrepancy?: string; needsHuman?: string; allSteps?: readonly OrchestratorStep[] } = {},
   ): void {
     if (!isTrackedObjectiveStep(step, opts.allSteps)) return;
     const item = ObjectiveTracker.ensureItem(objective, step);
     item.state = opts.blocked ? "blocked" : "failed";
+    item.lifecycleState = opts.blocked ? "blocked" : "failed";
     item.reason = oneLine(error, 240);
+    if (opts.discrepancy) item.discrepancy = oneLine(opts.discrepancy, 240);
     if (opts.needsHuman) item.needsHuman = oneLine(opts.needsHuman, 240);
     objective.updatedAt = now;
   }
@@ -762,6 +1473,7 @@ export class ObjectiveTracker {
     if (!isTrackedObjectiveStep(step, allSteps)) return;
     const item = ObjectiveTracker.ensureItem(objective, step);
     item.state = "skipped";
+    item.lifecycleState = "skipped";
     if (reason) item.reason = oneLine(reason, 240);
     objective.updatedAt = now;
   }
@@ -773,8 +1485,9 @@ export class ObjectiveTracker {
   ): void {
     if (opts.cancelled) {
       for (const item of objective.items) {
-        if (item.state === "running" || item.state === "pending" || item.state === "requested") {
+        if (item.state === "running" || item.state === "pending" || item.state === "requested" || item.state === "planned") {
           item.state = "skipped";
+          item.lifecycleState = "skipped";
         }
       }
     }
@@ -785,26 +1498,45 @@ export class ObjectiveTracker {
   /** Concise prompt line describing the active objective for planner continuity and status updates. */
   static formatForPrompt(objective: VibyObjective): string {
     const counts = countObjectiveItems(objective);
+    const scopeNote =
+      objective.authorizedScope && objective.authorizedScope !== objective.requestText
+        ? `\n  Authorized scope: "${oneLine(objective.authorizedScope, 600)}"`
+        : "";
     const lines = [
-      `Active objective (${objective.status}; ${counts.verified} verified, ${counts.started} started/working, ${counts.pending + counts.running} pending, ${counts.failed} failed, ${counts.blocked} blocked, ${counts.skipped} skipped): "${oneLine(objective.requestText, 240)}"`,
+      `Active objective (${objective.status}; ${counts.verified} verified, ${counts.started} started/working, ${counts.pending + counts.running} pending, ${counts.failed} failed, ${counts.blocked} blocked, ${counts.skipped} skipped): "${oneLine(objective.requestText, 240)}"${scopeNote}`,
     ];
     for (const item of objective.items.slice(0, 24)) {
-      const detail = item.verification || item.reason || "";
+      const lc = resolveItemLifecycleState(item);
+      const doNotRepeat = (lc === "completed" || lc === "working" || lc === "attached") && !item.discrepancy ? " [DO NOT REPEAT]" : "";
+      const detail = item.discrepancy || item.verification || item.reason || "";
       const human = item.needsHuman ? ` [needs human: ${item.needsHuman}]` : "";
-      lines.push(`  - [${item.state}] ${item.label}${item.resourceId ? ` (${item.resourceId})` : ""}${detail ? `: ${oneLine(detail, 140)}` : ""}${human}`);
+      lines.push(`  - [${item.lifecycleState ?? item.state}]${doNotRepeat} ${item.label}${item.resourceId ? ` (${item.resourceId})` : ""}${detail ? `: ${oneLine(detail, 140)}` : ""}${human}`);
     }
     return lines.join("\n");
   }
 
   /** Human-readable status summary when the user asks for a mid-objective update. */
   static summarizeStatus(objective: VibyObjective): string {
-    const verified = objective.items.filter((i) => i.state === "verified");
-    const started = objective.items.filter((i) => i.state === "started");
-    const pending = objective.items.filter((i) => i.state === "pending" || i.state === "requested" || i.state === "running");
-    const issues = objective.items.filter((i) => i.state === "failed" || i.state === "blocked" || i.state === "skipped");
+    const verified = objective.items.filter((i) => resolveItemLifecycleState(i) === "completed" && !i.discrepancy);
+    const started = objective.items.filter((i) => {
+      const lc = resolveItemLifecycleState(i);
+      return (lc === "working" || lc === "attached" || lc === "waiting" || lc === "accepted") && !i.discrepancy;
+    });
+    const unattached = objective.items.filter((i) => resolveItemLifecycleState(i) === "launched" || Boolean(i.discrepancy));
+    const pending = objective.items.filter((i) => {
+      const lc = resolveItemLifecycleState(i);
+      return lc === "planned" || lc === "running";
+    });
+    const issues = objective.items.filter((i) => {
+      const lc = resolveItemLifecycleState(i);
+      return lc === "failed" || lc === "blocked" || lc === "skipped";
+    });
     const parts: string[] = [];
     if (verified.length) parts.push(`Verified: ${verified.map((i) => i.label).join(", ")}.`);
     if (started.length) parts.push(`Started and working: ${started.map((i) => i.label).join(", ")}.`);
+    if (unattached.length) {
+      parts.push(`Launched with discrepancy: ${unattached.map((i) => `${i.label}${i.discrepancy ? ` (${i.discrepancy})` : ""}`).join("; ")}.`);
+    }
     if (pending.length) {
       const prefix = objective.status === "waiting_approval" ? "Waiting for your Go" : "Remaining";
       parts.push(`${prefix}: ${pending.map((i) => i.label).join(", ")}.`);

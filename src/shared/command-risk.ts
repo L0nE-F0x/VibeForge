@@ -278,8 +278,57 @@ function classifySegment(segment: string): CommandRiskLevel {
   if (READ_SIMPLE_BINS.has(bin)) {
     return "read";
   }
+  if (isSafeLocalRunner(bin, rest)) return "low";
   if (isSafeShellCommand(segment)) return "low";
   return "high";
+}
+
+function isSafeRelativeArg(token: string): boolean {
+  if (!token || token.startsWith("/") || token.startsWith("~") || token.startsWith("-")) return false;
+  return !token.split("/").includes("..");
+}
+
+function isSafeLocalRunner(bin: string, rest: readonly string[]): boolean {
+  let args = rest;
+  if (bin === "npx" || bin === "bunx") {
+    if (args[0] === "--no-install") args = args.slice(1);
+  } else if ((bin === "pnpm" || bin === "yarn") && args[0] === "exec") {
+    args = args.slice(1);
+  } else if (!["vitest", "tsc", "biome", "prettier"].includes(bin)) {
+    return false;
+  }
+  const tool = bin === "vitest" || bin === "tsc" || bin === "biome" || bin === "prettier" ? bin : (args[0] ?? "");
+  const tail = tool === bin ? args : args.slice(1);
+  if (!tool) return false;
+  if (tail.some((a) => /^--(?:config|setupFiles|globalSetup|inspect|require|import|loader)\b|^-c$|^--write$|^--apply$|^-w$/i.test(a))) {
+    return false;
+  }
+  if (tool === "vitest") {
+    return (
+      tail[0] === "run" &&
+      tail.slice(1).every((a) => /^--(?:maxWorkers|reporter|silent|bail|passWithNoTests|no-color|run)(?:=[\w.-]+)?$/.test(a) || isSafeRelativeArg(a))
+    );
+  }
+  if (tool === "tsc") {
+    if (!tail.includes("--noEmit")) return false;
+    for (let i = 0; i < tail.length; i += 1) {
+      const a = tail[i];
+      if (a === "--noEmit" || a === "--pretty" || /^--pretty=(?:true|false)$/.test(a)) continue;
+      if ((a === "-p" || a === "--project") && /^tsconfig(?:[\w.-]+)?\.json$/.test(tail[i + 1] ?? "")) {
+        i += 1;
+        continue;
+      }
+      return false;
+    }
+    return true;
+  }
+  if (tool === "biome") {
+    return (tail[0] === "check" || tail[0] === "lint") && tail.slice(1).every((a) => /^--(?:max-diagnostics|diagnostic-level|colors|no-errors-on-unmatched)(?:=[\w.-]+)?$/.test(a) || isSafeRelativeArg(a));
+  }
+  if (tool === "prettier") {
+    return (tail.includes("--check") || tail.includes("-c")) && tail.every((a) => a === "--check" || a === "-c" || isSafeRelativeArg(a));
+  }
+  return false;
 }
 
 /** Strip only exact unquoted stderr-discard (`2>/dev/null`) or stream-merge (`2>&1`) tokens. */

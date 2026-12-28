@@ -4,7 +4,7 @@
 
 import { stepCondition } from "../../shared/computer-use.js";
 import type { OrchestratorCheck, OrchestratorStep } from "../../shared/orchestrator.js";
-import type { VibyObjective } from "../../shared/orchestrator-objective.js";
+import { resolveItemLifecycleState, type VibyObjective } from "../../shared/orchestrator-objective.js";
 import {
   describeStepBrief,
   isAsyncLaunchStep,
@@ -20,7 +20,61 @@ const DECISION_RE = /\b(?:should i|would you like|do you want|which (?:one|optio
 const ISSUE_RE = /\b(?:fail(?:ed|ing|ure)?|error|unable to|could(?:n't| not)|did(?:n't| not) (?:run|check|verify|test)|not (?:checked|verified|tested|run)|skipped|warning|blocked|timeout|timed out)\b/i;
 
 const GENERIC_SAY_RE = /^(?:done|ok|okay|all done|all set|finished|completed|going|got it|sure|starting)[.!…\s]*$/i;
-const CLAIMS_FINISHED_RE = /\b(?:finished|completed|all done)\b/i;
+const CLAIMS_FINISHED_RE = /\b(?:finished|completed|all done|all \d+ .*restored|restored all)\b/i;
+const FUTURE_PROMISE_RE = /\b(?:i(?:'ll| will)|let me|going to)\b/i;
+
+function stepLifecycle(step: OrchestratorStep): string {
+  const withLc = step as OrchestratorStep & { lifecycleState?: string };
+  return withLc.lifecycleState ?? "";
+}
+
+function stepDiscrepancy(step: OrchestratorStep): string {
+  const withDisc = step as OrchestratorStep & { discrepancy?: string };
+  return stripRawIds(stripCaptureNoise(withDisc.discrepancy ?? "")).trim();
+}
+
+/**
+ * Whether pre-execution `plannerSay` / `turn.text` MUST be replaced with the verified postcondition
+ * report so optimistic, future-tense, or discrepancy-blind claims are never presented as truth.
+ */
+export function shouldOverridePlannerSay(
+  plannerSay: string | undefined,
+  steps: readonly OrchestratorStep[],
+  objective?: VibyObjective | null,
+): boolean {
+  const trimmed = (plannerSay ?? "").trim();
+  if (!trimmed || GENERIC_SAY_RE.test(trimmed) || trimmed.startsWith("On it —") || isRawCaptureReceipt(trimmed)) {
+    return true;
+  }
+  if (
+    objective &&
+    (objective.status === "partial" ||
+      objective.status === "blocked" ||
+      objective.items.some((item) => Boolean(item.discrepancy)))
+  ) {
+    return true;
+  }
+  for (let i = 0; i < steps.length; i += 1) {
+    const step = steps[i];
+    if (stepDiscrepancy(step)) return true;
+    const lc = stepLifecycle(step);
+    if (step.state === "skipped" || lc === "skipped" || lc === "blocked" || lc === "launched") return true;
+    if (step.state === "failed" || lc === "failed") {
+      const next = steps[i + 1];
+      if (!(next && stepCondition(next.options) === "failed" && next.state === "done")) return true;
+    }
+    if ((lc === "waiting" || lc === "accepted") && !/\b(?:wait|waiting|queued|when free|goes in|prompt)\b/i.test(trimmed)) {
+      return true;
+    }
+    if ((isAsyncLaunchStep(step) || lc === "working" || lc === "attached") && CLAIMS_FINISHED_RE.test(trimmed)) {
+      return true;
+    }
+  }
+  if (steps.some((s) => s.state === "done" && !isUiCaptureStep(s) && s.kind !== "show") && FUTURE_PROMISE_RE.test(trimmed)) {
+    return true;
+  }
+  return false;
+}
 
 const UUID_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
 const PTY_ID_RE = /\bpty-[a-z0-9_-]+\b/gi;
@@ -322,6 +376,10 @@ export function buildVerifiedExecutionReport(input: VerifiedExecutionReportInput
 
   const verifiedSteps: OrchestratorStep[] = [];
   const startedSteps: OrchestratorStep[] = [];
+  const launchedSteps: OrchestratorStep[] = [];
+  const waitingPromptSteps: OrchestratorStep[] = [];
+  const acceptedSteps: OrchestratorStep[] = [];
+  const blockedSteps: OrchestratorStep[] = [];
   const failedSteps: OrchestratorStep[] = [];
   const skippedSteps: OrchestratorStep[] = [];
   const waitingSteps: OrchestratorStep[] = [];
@@ -332,16 +390,30 @@ export function buildVerifiedExecutionReport(input: VerifiedExecutionReportInput
     const step = steps[i];
     representedStepIds.add(step.id);
     stepById.set(step.id, step);
+    const lc = stepLifecycle(step);
+    const disc = stepDiscrepancy(step);
     if (step.state === "done") {
       if (step.result?.startsWith("Skipped (") || isUiCaptureStep(step)) continue;
-      if (isAsyncLaunchStep(step)) startedSteps.push(step);
-      else verifiedSteps.push(step);
+      if (lc === "blocked") {
+        blockedSteps.push(step);
+      } else if (lc === "launched" || disc) {
+        launchedSteps.push(step);
+      } else if (lc === "waiting") {
+        waitingPromptSteps.push(step);
+      } else if (lc === "accepted") {
+        acceptedSteps.push(step);
+      } else if (lc === "working" || lc === "attached" || isAsyncLaunchStep(step)) {
+        startedSteps.push(step);
+      } else {
+        verifiedSteps.push(step);
+      }
       continue;
     }
     if (step.state === "failed") {
       const next = steps[i + 1];
       if (next && stepCondition(next.options) === "failed" && next.state === "done") continue;
-      failedSteps.push(step);
+      if (lc === "blocked") blockedSteps.push(step);
+      else failedSteps.push(step);
       continue;
     }
     if (step.state === "skipped") {
@@ -355,11 +427,19 @@ export function buildVerifiedExecutionReport(input: VerifiedExecutionReportInput
 
   // Drop trivial navigation `show` steps from verified list when substantive actions also completed.
   const substantiveVerified = verifiedSteps.filter((step) => step.kind !== "show");
-  const reportedVerifiedSteps = substantiveVerified.length || startedSteps.length || failedSteps.length || skippedSteps.length ? substantiveVerified : verifiedSteps;
+  const hasOtherBuckets =
+    startedSteps.length > 0 ||
+    launchedSteps.length > 0 ||
+    waitingPromptSteps.length > 0 ||
+    acceptedSteps.length > 0 ||
+    blockedSteps.length > 0 ||
+    failedSteps.length > 0 ||
+    skippedSteps.length > 0;
+  const reportedVerifiedSteps = substantiveVerified.length || hasOtherBuckets ? substantiveVerified : verifiedSteps;
 
   // Detect colliding labels across buckets to prevent contradictory "Done: X. Skipped: X.".
   const bucketCounts = new Map<string, number>();
-  for (const bucket of [reportedVerifiedSteps, startedSteps, failedSteps, skippedSteps]) {
+  for (const bucket of [reportedVerifiedSteps, startedSteps, launchedSteps, waitingPromptSteps, acceptedSteps, blockedSteps, failedSteps, skippedSteps]) {
     const keys = new Set(bucket.map((step) => describeStepBrief(step).toLowerCase()));
     for (const key of keys) bucketCounts.set(key, (bucketCounts.get(key) ?? 0) + 1);
   }
@@ -370,6 +450,8 @@ export function buildVerifiedExecutionReport(input: VerifiedExecutionReportInput
 
   const verifiedList: string[] = [];
   const startedList: string[] = [];
+  const launchedList: string[] = [];
+  const waitingOrAcceptedList: string[] = [];
   const failedList: string[] = [];
   const blockedList: string[] = [];
   const skippedList: string[] = [];
@@ -391,9 +473,33 @@ export function buildVerifiedExecutionReport(input: VerifiedExecutionReportInput
     startedList.push(formatStartedStep(step, label, terse));
   }
 
+  for (const step of launchedSteps) {
+    const label = labelFor(step).replace(/^(?:started|launched)\s+/i, "");
+    const disc = stepDiscrepancy(step) || stepVerificationText(step) || "launched in background without an attached workspace panel";
+    launchedList.push(`${label} — ${ensurePeriod(disc).replace(/\.$/, "")}`);
+  }
+
+  for (const step of waitingPromptSteps) {
+    const label = labelFor(step);
+    const detail = stepVerificationText(step) || stripRawIds(stripCaptureNoise(step.result ?? "")).trim();
+    waitingOrAcceptedList.push(detail ? oneLine(detail.replace(/\.+$/, ""), 140) : `${label} (waiting on prompt)`);
+  }
+
+  for (const step of acceptedSteps) {
+    const label = labelFor(step);
+    const detail = stepVerificationText(step) || stripRawIds(stripCaptureNoise(step.result ?? "")).trim();
+    waitingOrAcceptedList.push(detail ? oneLine(detail.replace(/\.+$/, ""), 140) : `${label} (queued)`);
+  }
+
+  for (const step of blockedSteps) {
+    const label = labelFor(step);
+    const reason = stepDiscrepancy(step) || stripRawIds(cleanErrorText(step.error)) || stepVerificationText(step) || "blocked";
+    blockedList.push(`${label} — ${reason.replace(/\.+$/, "")}`);
+  }
+
   for (const step of failedSteps) {
     const label = labelFor(step);
-    const err = cleanErrorText(step.error) || fixFirst;
+    const err = cleanErrorText(step.error) || stepDiscrepancy(step) || fixFirst;
     failedList.push(`${label} — ${stripRawIds(err)}`);
     const human = inferNeedsHuman(step, err);
     if (human) needsActionList.push(human);
@@ -419,35 +525,42 @@ export function buildVerifiedExecutionReport(input: VerifiedExecutionReportInput
         needsActionList.push(ensurePeriod(stripRawIds(item.needsHuman.trim())));
       }
       const itemLabel = stripRawIds(stripCaptureNoise(item.label)).trim();
+      const itemLc = resolveItemLifecycleState(item);
       if (item.stepId && representedStepIds.has(item.stepId)) {
         const matching = stepById.get(item.stepId);
-        if (matching?.state === "done" && (item.state === "blocked" || item.state === "failed")) {
-          const reason = stripRawIds(cleanErrorText(item.reason));
+        if (matching?.state === "done" && (itemLc === "blocked" || itemLc === "failed")) {
+          const reason = stripRawIds(cleanErrorText(item.discrepancy || item.reason));
           if (reason) {
             const label = itemLabel && !isRawCaptureReceipt(itemLabel) ? itemLabel : describeStepBrief(matching);
             const entry = `${label} — ${reason}`;
-            if (item.state === "blocked") blockedList.push(entry);
+            if (itemLc === "blocked") blockedList.push(entry);
             else failedList.push(entry);
           }
         }
         continue;
       }
       if (!itemLabel || isRawCaptureReceipt(itemLabel)) continue;
-      if (item.state === "verified") {
+      if (item.discrepancy || itemLc === "launched") {
+        const disc = stripRawIds(stripCaptureNoise(item.discrepancy || item.verification || item.reason || "panel not attached")).replace(/\.+$/, "").trim();
+        launchedList.push(`${itemLabel} — ${disc}`);
+      } else if (itemLc === "completed") {
         const detail = stripRawIds(stripCaptureNoise(item.verification ?? "")).replace(/\.+$/, "").trim();
         verifiedList.push(detail && !isRawCaptureReceipt(detail) ? oneLine(detail, 130) : itemLabel);
-      } else if (item.state === "started") {
+      } else if (itemLc === "working" || itemLc === "attached") {
         startedList.push(itemLabel.replace(/^(?:started|launched)\s+/i, ""));
-      } else if (item.state === "failed") {
+      } else if (itemLc === "waiting" || itemLc === "accepted") {
+        const detail = stripRawIds(stripCaptureNoise(item.verification ?? "")).replace(/\.+$/, "").trim();
+        waitingOrAcceptedList.push(detail || itemLabel);
+      } else if (itemLc === "failed") {
         const reason = stripRawIds(cleanErrorText(item.reason)) || "failed";
         failedList.push(`${itemLabel} — ${reason}`);
-      } else if (item.state === "blocked") {
+      } else if (itemLc === "blocked") {
         const reason = stripRawIds(cleanErrorText(item.reason)) || "blocked";
         blockedList.push(`${itemLabel} — ${reason}`);
-      } else if (item.state === "skipped") {
+      } else if (itemLc === "skipped") {
         const reason = stripRawIds(cleanErrorText(item.reason)) || "skipped";
         skippedList.push(`${itemLabel} (${reason})`);
-      } else if ((item.state === "pending" || item.state === "requested") && (objective.status === "partial" || objective.status === "blocked" || objective.status === "waiting_approval")) {
+      } else if (itemLc === "planned" && (objective.status === "partial" || objective.status === "blocked" || objective.status === "waiting_approval")) {
         remainingList.push(itemLabel);
       }
     }
@@ -462,14 +575,26 @@ export function buildVerifiedExecutionReport(input: VerifiedExecutionReportInput
 
   const uniqueVerified = dedupe(verifiedList);
   const uniqueStarted = dedupe(startedList);
+  const uniqueLaunched = dedupe(launchedList);
+  const uniqueWaitingOrAccepted = dedupe(waitingOrAcceptedList);
   const uniqueFailed = dedupe(failedList);
   const uniqueBlocked = dedupe(blockedList);
   const uniqueSkipped = dedupe(skippedList);
   const uniqueRemaining = dedupe(remainingList);
   const uniqueNeeds = dedupe(needsActionList);
 
-  const hasIssues = uniqueFailed.length > 0 || uniqueBlocked.length > 0 || uniqueSkipped.length > 0 || uniqueRemaining.length > 0;
-  const hasOutcomes = uniqueVerified.length > 0 || uniqueStarted.length > 0 || hasIssues || uniqueNeeds.length > 0;
+  const hasIssues =
+    uniqueLaunched.length > 0 ||
+    uniqueFailed.length > 0 ||
+    uniqueBlocked.length > 0 ||
+    uniqueSkipped.length > 0 ||
+    uniqueRemaining.length > 0;
+  const hasOutcomes =
+    uniqueVerified.length > 0 ||
+    uniqueStarted.length > 0 ||
+    uniqueWaitingOrAccepted.length > 0 ||
+    hasIssues ||
+    uniqueNeeds.length > 0;
 
   // No executed/objective items: return clean planner prose or meaningful non-capture checks.
   if (!hasOutcomes) {
@@ -497,8 +622,18 @@ export function buildVerifiedExecutionReport(input: VerifiedExecutionReportInput
   }
 
   // Single failure with nothing else completed or started (cascade-only skips): return the clean failure directly.
-  if (!uniqueVerified.length && !uniqueStarted.length && failedSteps.length === 1 && uniqueFailed.length === 1 && !uniqueBlocked.length && !uniqueRemaining.length && !uniqueNeeds.length) {
-    const direct = stripRawIds(cleanErrorText(failedSteps[0].error)) || fixFirst;
+  if (
+    !uniqueVerified.length &&
+    !uniqueStarted.length &&
+    !uniqueLaunched.length &&
+    !uniqueWaitingOrAccepted.length &&
+    failedSteps.length === 1 &&
+    uniqueFailed.length === 1 &&
+    !uniqueBlocked.length &&
+    !uniqueRemaining.length &&
+    !uniqueNeeds.length
+  ) {
+    const direct = stripRawIds(cleanErrorText(failedSteps[0].error) || stepDiscrepancy(failedSteps[0])) || fixFirst;
     return { text: direct, spoken: sanitizeForSpeech(direct) };
   }
 
@@ -507,20 +642,28 @@ export function buildVerifiedExecutionReport(input: VerifiedExecutionReportInput
     steps.length === 1 &&
     uniqueVerified.length === 1 &&
     !uniqueStarted.length &&
+    !uniqueLaunched.length &&
+    !uniqueWaitingOrAccepted.length &&
     !hasIssues &&
     !uniqueNeeds.length &&
     (!objective || objective.items.length <= 1);
-  if (isSingleSyncSuccess && hasMeaningfulPlannerSay && !CLAIMS_FINISHED_RE.test(cleanedPlannerSay)) {
+  if (isSingleSyncSuccess && hasMeaningfulPlannerSay && !CLAIMS_FINISHED_RE.test(cleanedPlannerSay) && !FUTURE_PROMISE_RE.test(cleanedPlannerSay)) {
     return { text: cleanedPlannerSay, spoken: sanitizeForSpeech(cleanedPlannerSay) };
   }
 
   const sentences: string[] = [];
   if (uniqueVerified.length) {
-    const heading = uniqueFailed.length || uniqueBlocked.length || uniqueSkipped.length ? "Done" : "Verified";
+    const heading = uniqueFailed.length || uniqueBlocked.length || uniqueSkipped.length || uniqueLaunched.length ? "Done" : "Verified";
     sentences.push(`${heading}: ${compactVerifiedList(uniqueVerified, terse)}.`);
   }
   if (uniqueStarted.length) {
     sentences.push(`Started and working: ${joinNatural(uniqueStarted)}.`);
+  }
+  if (uniqueLaunched.length) {
+    sentences.push(`Launched in background (panel not attached): ${ensurePeriod(uniqueLaunched.join("; "))}`);
+  }
+  if (uniqueWaitingOrAccepted.length) {
+    sentences.push(`Waiting / queued: ${ensurePeriod(uniqueWaitingOrAccepted.join("; "))}`);
   }
   if (uniqueFailed.length) {
     sentences.push(`Failed: ${ensurePeriod(uniqueFailed.join("; "))}`);

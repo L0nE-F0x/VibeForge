@@ -32,8 +32,8 @@ const MARK = /^([\s│┃|]*(?:[❯›>→▶]\s+|[●◉*•]\s+(?=\d)))(?:(\d{
 const EMPTY_BOX = /^[\s│┃|]*[❯›>][\s│┃|]*$/;
 /** A line across the screen, or the top of a box: what is asked begins below it. From the first column on: a command's own lines are set in. */
 const RULE = /^[╭┌├]?[─━═]{8,}/;
-/** How a question begins in Codex, which draws no such line. */
-const BEGINS = /^(?:would|do) you (?:like|want) to\b|^allow\b.*\?$/i;
+/** How a question begins in Codex (or when a CLI's outer rule scrolled off above the header). */
+const BEGINS = /^(?:would|do) you (?:like|want) to\b|^allow\b.*\?$|^requesting permission for:?$|^bash command$|^(?:edit|create|write|read) file\b/i;
 /** What stands there for the rest of a long command. */
 const CUT = /…$|(?:^|\s)\.{3}$|\+\s?\d+ (?:more )?lines?\b|\b\d+ more lines?\b/i;
 const DASHED = /^[\s╌╍┄┅┈┉-]*$/;
@@ -42,8 +42,9 @@ const words = (row: string) => row.replace(/^[\s│┃|]+|[\s│┃|]+$/g, "");
 
 /** How much of a question is read: a long command fills the screen. */
 const ASKS_MOST = 40;
-/** Lines between two numbered answers that are still one menu: a long answer goes on in the next lines, or has a description under it. */
+/** Lines between two numbered answers that are still one menu (up to WRAP_BETWEEN_MOST when indented wrapped lines). */
 const BETWEEN_MOST = 4;
+const WRAP_BETWEEN_MOST = 10;
 
 /** The menu at the end of a screen, or null when none is open there. */
 export function readPromptMenu(screen: readonly string[]): PromptMenu | null {
@@ -72,12 +73,24 @@ function menuAt(rows: readonly string[], marked: number, column: number, number:
   const walk = (step: 1 | -1) => {
     let next = (number ?? 0) + step;
     let last = marked;
-    for (let at = marked + step; at >= 0 && at < rows.length && Math.abs(at - last) <= (number === null ? 1 : BETWEEN_MOST + 1); at += step) {
+    let unindentedBetween = 0;
+    for (let at = marked + step; at >= 0 && at < rows.length && Math.abs(at - last) <= (number === null ? 1 : WRAP_BETWEEN_MOST + 1); at += step) {
       const one = option(at);
-      if (!one || (number !== null && one.number !== next)) continue;
-      found.set(at, one);
-      next += step;
-      last = at;
+      if (one && (number === null || one.number === next)) {
+        found.set(at, one);
+        next += step;
+        last = at;
+        unindentedBetween = 0;
+        continue;
+      }
+      if (number !== null) {
+        const row = rows[at] ?? "";
+        const indent = row.search(/[^\s│┃|]/);
+        if (blank(row) || indent <= column) {
+          unindentedBetween += 1;
+          if (unindentedBetween > BETWEEN_MOST) break;
+        }
+      }
     }
   };
   walk(-1);
@@ -124,6 +137,7 @@ function question(rows: readonly string[], options: number): { asks: string[]; f
     first = at;
     if (!DASHED.test(rows[at])) asks.unshift(words(rows[at]));
   }
+  if (!whole && asks.length && options <= ASKS_MOST && BEGINS.test(asks[0])) whole = true;
   return { asks, first, whole: whole && !asks.some((row) => CUT.test(row)) };
 }
 
@@ -149,17 +163,122 @@ const TRUST = /\btrust\b.*\b(?:folder|director(?:y|ies)|workspace|project|repo(?
 /** An answer that holds for more than this once, or that hands the approvals to somebody else. */
 const FOR_GOOD = /\b(?:always|don['’]t ask|do not ask|never ask|auto(?:matic(?:ally)?)?[ -]?(?:mode|accept|approve|run)|remember|persist|from now on|in (?:the )?future|all (?:edits|commands|files|tools|future)|every ?time|(?:this|the|entire|whole) (?:session|conversation|project|chat)|bypass|yolo|full access|approve for me)\b/i;
 
-/** The answer that says this: "yes" for this once, "no", or its number. -1 when none does, or it would hold for good. */
+/** The answer that says this: "yes" for this once, "no", its number, or its echoed one-time label. -1 when none does, or it would hold for good. */
 export function promptAnswer({ options }: PromptMenu, said: string): number {
-  const word = said.trim().toLowerCase().replace(/[.!]+$/, "");
+  const word = said.trim().toLowerCase().replace(/[.!]+$/, "").trim();
+  if (!word || FOR_GOOD.test(word)) return -1;
   const once = ({ label, more = "" }: PromptOption) => !FOR_GOOD.test(`${label} ${more}`);
-  if (/^\d{1,2}$/.test(word)) {
-    const at = options.findIndex((option, index) => (option.number ?? index + 1) === Number(word));
+  const byNumber = (num: number): number => {
+    const at = options.findIndex((option, index) => (option.number ?? index + 1) === num);
     return at >= 0 && once(options[at]) ? at : -1;
+  };
+  const plainNum = /^(?:option\s+|#)?(\d{1,2})$/.exec(word);
+  if (plainNum) return byNumber(Number(plainNum[1]));
+  const numberedEcho = /^(\d{1,2})[.)]\s*(.*)$/.exec(word);
+  if (numberedEcho) {
+    const at = byNumber(Number(numberedEcho[1]));
+    if (at < 0) return -1;
+    const rest = numberedEcho[2].trim();
+    if (!rest) return at;
+    const label = options[at].label.toLowerCase().replace(/[.!]+$/, "").trim();
+    if (label.startsWith(rest) || (YES.test(rest) && YES.test(options[at].label)) || (NO.test(rest) && NO.test(options[at].label))) {
+      return at;
+    }
+    return -1;
   }
-  if (/^(?:y|yes|ok|okay|approve|allow|confirm|trust|proceed|accept)$/.test(word)) return options.findIndex((option) => YES.test(option.label) && once(option));
-  if (/^(?:n|no|deny|reject|decline|cancel)$/.test(word)) return options.findIndex((option) => NO.test(option.label));
+  const exact = options.findIndex((option) => {
+    const label = option.label.toLowerCase().replace(/[.!]+$/, "").trim();
+    return label === word || label.replace(/\s*\([a-z]+\)$/, "") === word;
+  });
+  if (exact >= 0) return once(options[exact]) ? exact : -1;
+  if (
+    /^(?:y|yes|ok|okay|approve|allow|confirm|trust|proceed|accept|run)$/.test(word) ||
+    /^(?:yes,\s*(?:run|proceed|allow|approve|continue|accept|confirm)\b|run (?:this |the following )?command$|allow (?:this )?once$)/.test(word)
+  ) {
+    return options.findIndex((option) => YES.test(option.label) && once(option));
+  }
+  if (/^(?:n|no|deny|reject|decline|cancel)$/.test(word) || /^no,\s*(?:cancel|exit|deny|reject|decline|and\b)/.test(word)) {
+    return options.findIndex((option) => NO.test(option.label));
+  }
   return -1;
+}
+
+const RUN_QUESTION = /^(?:would you like to |do you want to )?run (?:this |the following )?command[?.!]?$/i;
+
+function joinCommandLines(lines: ReadonlyArray<{ text: string; rawLen: number }>, maxRowLen: number): string | null {
+  const cleaned = lines.map(({ text, rawLen }) => ({ text: text.trim(), rawLen })).filter((item) => item.text.length > 0);
+  if (!cleaned.length) return null;
+  let out = cleaned[0].text;
+  for (let i = 1; i < cleaned.length; i += 1) {
+    const prev = cleaned[i - 1];
+    const cur = cleaned[i].text;
+    if (out.endsWith("\\")) {
+      out = `${out.slice(0, -1).trimEnd()} ${cur}`;
+    } else if (
+      /(?:&&|\|\||\|)$/.test(out) ||
+      cur.startsWith("-") ||
+      /(?:^|\s)--?[A-Za-z0-9][\w-]*$/.test(out) ||
+      (!prev.text.includes("<<") && maxRowLen > 0 && prev.rawLen >= maxRowLen - 10)
+    ) {
+      out = `${out} ${cur}`;
+    } else {
+      out = `${out}\n${cur}`;
+    }
+  }
+  return out.trim() || null;
+}
+
+/**
+ * Extracts the exact shell command from a complete one-time CLI command-approval menu
+ * (Antigravity / Gemini CLI, Codex CLI, or Claude Code Bash command), or null when the menu
+ * is partial, asks about folder/hook trust, edits, or free-form questions.
+ */
+export function extractPromptCommand(menu: PromptMenu): string | null {
+  if (!menu.whole || asksTrust(menu) || promptAnswer(menu, "yes") < 0) return null;
+  const { asks, rows } = menu;
+  if (!asks.length) return null;
+  const maxRowLen = rows.reduce((max, row) => Math.max(max, row.length), 0);
+  const rawLenOf = (line: string) => {
+    const hit = rows.find((row) => words(row) === line);
+    return hit ? hit.length : line.length;
+  };
+  const withRaw = (items: readonly string[]) => items.map((text) => ({ text, rawLen: rawLenOf(text) }));
+  const last = asks.at(-1) ?? "";
+  // Antigravity / Gemini CLI inline: "Requesting permission for: <cmd>" (with "Run this command." above or below)
+  const inlineReqAt = asks.findIndex((line) => /^requesting permission for:\s+\S/i.test(line));
+  if (inlineReqAt >= 0) {
+    const first = asks[inlineReqAt].replace(/^requesting permission for:\s+/i, "");
+    const tail = asks.slice(inlineReqAt + 1).filter((line) => !RUN_QUESTION.test(line));
+    return joinCommandLines([{ text: first, rawLen: rawLenOf(asks[inlineReqAt]) }, ...withRaw(tail)], maxRowLen);
+  }
+  // Antigravity / Gemini CLI multi-line: "Requesting permission for:" -> command -> "Run this command?" / "Run this command."
+  if (RUN_QUESTION.test(last)) {
+    const reqAt = asks.findIndex((line) => /^requesting permission for:?$/i.test(line));
+    if (reqAt >= 0 && asks.length - 1 > reqAt) return joinCommandLines(withRaw(asks.slice(reqAt + 1, -1)), maxRowLen);
+    if (/^command$/i.test(asks[0]) && asks.length > 2) return joinCommandLines(withRaw(asks.slice(1, -1)), maxRowLen);
+  }
+  // Codex CLI: "Would you like to run the following command?" -> "$ <cmd>"
+  if (/^would you like to run the following command\??$/i.test(asks[0])) {
+    const cmdAt = asks.findIndex((line, index) => index > 0 && /^\$\s+\S/.test(line));
+    if (cmdAt > 0) {
+      return joinCommandLines(
+        [{ text: asks[cmdAt].replace(/^\$\s+/, ""), rawLen: rawLenOf(asks[cmdAt]) }, ...withRaw(asks.slice(cmdAt + 1))],
+        maxRowLen,
+      );
+    }
+  }
+  // Claude Code: "Bash command" with command lines framed by dashed dividers above "Do you want to proceed?"
+  if (/^bash command$/i.test(asks[0]) && /^do you want to proceed\??$/i.test(last)) {
+    const dashes = rows.flatMap((row, index) => (row.trim().length >= 4 && DASHED.test(row) ? [index] : []));
+    if (dashes.length >= 2) {
+      return joinCommandLines(
+        rows.slice(dashes[0] + 1, dashes[1]).map((row) => ({ text: words(row), rawLen: row.length })),
+        maxRowLen,
+      );
+    }
+    if (asks.length === 3) return joinCommandLines(withRaw([asks[1]]), maxRowLen);
+  }
+  return null;
 }
 
 const EDIT_LAST = /^do you want to (?:make this edit|create|overwrite|insert|delete this cell)\b/i;

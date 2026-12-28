@@ -1,3 +1,4 @@
+import { inferEngineKindForModel, launchKind } from "./launch-options.js";
 import type { OrchestratorStep, PlanContext } from "./orchestrator.js";
 import { canonicalizeName, squashName } from "./orchestrator-fuzzy.js";
 
@@ -43,7 +44,16 @@ export function exactItem<T>(query: string, items: readonly T[], names: (item: T
 
 type Worker = { engineId: string; agentId?: string; label: string };
 
-/** Exact ids and labels, plus known spoken CLI spellings. Never guess a worker by substring. */
+function workerForModelName(name: string, context: PlanContext): Worker | undefined {
+  const codexModels = context.engines.flatMap((e) => e.models?.map((m) => m.id) ?? []);
+  const agyModels = context.engines.flatMap((e) => e.agyModels ?? []);
+  const kind = inferEngineKindForModel(name, { codexModels, agyModels });
+  if (!kind) return undefined;
+  const engine = context.engines.find((e) => (e.bin !== undefined ? launchKind({ id: e.id, bin: e.bin }) === kind : e.id === kind));
+  return engine ? { engineId: engine.id, label: engine.label } : { engineId: kind, label: name };
+}
+
+/** Exact ids and labels, plus known spoken CLI spellings and unambiguous vendor model names. */
 export function namedWorker(query: string, context: PlanContext): Worker | undefined {
   const agentOnly = /^agent\s+/i.test(query);
   const cliOnly = /^cli\s+/i.test(query);
@@ -59,6 +69,8 @@ export function namedWorker(query: string, context: PlanContext): Worker | undef
     if (engine) return { engineId: engine.id, label: engine.label };
     // An absent CLI must not turn into another CLI via a default or a similarly named agent.
     if (["codex", "claude", "grok", "agy"].includes(key)) return { engineId: key, label: name };
+    const byModel = workerForModelName(name, context);
+    if (byModel) return byModel;
   }
   if (agent && !cliOnly) return { engineId: agent.engine, agentId: agent.id, label: agent.name };
   return undefined;
@@ -93,13 +105,24 @@ export function alsoNamedWorkers(text: string, context: PlanContext): Worker[] {
   const found: Worker[] = [];
   for (const part of body.split(/[,;.]\s+|\s+(?:and|then|plus|also)\s+/i).slice(1)) {
     const words = part.replace(/^(?:(?:and|then|plus|also|please|start|open|launch|use|ask|tell|have|get|run)\s+)+/i, "");
-    const name = /^(@?[\w-]+(?:\s+[\w-]+){0,3}?)\s+(?:on|in|as|to|with|for|at|here|too)\b/i.exec(words)?.[1];
+    const match = /^(@?[\w.-]+(?:\s+[\w.-]+){0,3}?)\s+(on|in|as|to|with|for|at|here|too)\b\s*(.*)$/i.exec(words);
+    const name = match?.[1];
     if (!name) continue;
     const worker = namedWorker(name, context);
     // "Antigravity" is how people say Antigravity CLI. Every CLI it could be counts: this only
     // decides whether a plan may use it, and the planner has already said which one.
     const said = name.replace(/^@/, "").toLowerCase();
-    found.push(...(worker ? [worker] : context.engines.filter((engine) => engine.label.toLowerCase().startsWith(`${said} `)).map((engine) => ({ engineId: engine.id, label: engine.label }))));
+    const resolved = worker
+      ? [worker]
+      : context.engines
+          .filter((engine) => engine.label.toLowerCase().startsWith(`${said} `))
+          .map((engine) => ({ engineId: engine.id, label: engine.label }));
+    found.push(...resolved);
+    if (worker && !worker.agentId && match && /^(?:for|on|as)$/i.test(match[2])) {
+      const roleCand = match[3].split(/[,;.]|\s+(?:in|on|to|with|and|then)\b/i, 1)[0]?.trim() ?? "";
+      const roleAgent = roleCand ? exactItem(roleCand, context.agents ?? [], (a) => [a.id, a.name]) : undefined;
+      if (roleAgent) found.push({ engineId: worker.engineId, agentId: roleAgent.id, label: roleAgent.name });
+    }
   }
   return found;
 }

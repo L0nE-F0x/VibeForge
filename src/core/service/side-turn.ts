@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import fs from "node:fs";
 import { cutText } from "../../shared/text.js";
 import { upgradeCodexExecArgs } from "../codex-effort.js";
 import type { LocalBrainRunner } from "../local.js";
@@ -93,9 +94,35 @@ export function sealedArgs(row: EngineRow, args: string[]): string[] {
   ];
 }
 
+function buildSideSchemas() {
+  const { hangup: _hangup, confirmWaiting: _confirmWaiting, ...properties } = PLAN_SCHEMA.properties;
+  const side = {
+    ...PLAN_SCHEMA,
+    properties,
+    required: ["say", "steps"],
+  };
+  const stepProperties = PLAN_SCHEMA.properties.steps.items.properties;
+  const strict = {
+    ...side,
+    properties: {
+      ...properties,
+      steps: {
+        ...properties.steps,
+        items: {
+          ...properties.steps.items,
+          required: Object.keys(stepProperties),
+        },
+      },
+    },
+    required: ["say", "steps"],
+  };
+  return { side, strict };
+}
+
 /** One question to the planner, in a session of its own. */
 async function ask(deps: SideTurnDeps, turn: SideTurn, text: string): Promise<BrainRun | null> {
   const { brain, rules, signal, timeoutMs } = turn;
+  const { side: sideSchema, strict: strictSideSchema } = buildSideSchemas();
   if (brain.kind === "local") {
     return deps.runLocal({
       url: brain.url,
@@ -104,7 +131,7 @@ async function ask(deps: SideTurnDeps, turn: SideTurn, text: string): Promise<Br
         { role: "system", content: rules },
         { role: "user", content: text },
       ],
-      schema: PLAN_SCHEMA as unknown as Record<string, unknown>,
+      schema: sideSchema as unknown as Record<string, unknown>,
       signal,
       timeoutMs,
     });
@@ -113,6 +140,17 @@ async function ask(deps: SideTurnDeps, turn: SideTurn, text: string): Promise<Br
   const work = deps.workDir();
   // Sealed, the arguments a person added to the CLI in Settings stay out as well.
   const row = turn.sealed ? { ...brain.row, args: [] } : brain.row;
+  let schemaFile: string | undefined;
+  if (brainKind(row) === "codex") {
+    schemaFile = deps.schemaFile(work);
+    if (schemaFile && fs.existsSync(schemaFile)) {
+      try {
+        fs.writeFileSync(schemaFile, JSON.stringify(strictSideSchema));
+      } catch {
+        /* keep default schema file if read-only */
+      }
+    }
+  }
   const rawArgs = brainArgs(row, {
     text,
     rules,
@@ -120,9 +158,13 @@ async function ask(deps: SideTurnDeps, turn: SideTurn, text: string): Promise<Br
     resume: false,
     model: brain.model,
     effort: brain.effort,
-    schemaFile: brainKind(row) === "codex" ? deps.schemaFile(work) : undefined,
+    schemaFile,
   });
   if (!rawArgs) return null;
+  const schemaFlagAt = rawArgs.indexOf("--json-schema");
+  if (schemaFlagAt >= 0 && schemaFlagAt + 1 < rawArgs.length) {
+    rawArgs[schemaFlagAt + 1] = JSON.stringify(sideSchema);
+  }
   const finalArgs = turn.sealed ? sealedArgs(row, rawArgs) : rawArgs;
   const execArgs = brainKind(row) === "codex" ? await upgradeCodexExecArgs(brain.binPath, finalArgs) : finalArgs;
   return deps.run([brain.binPath, ...execArgs], work, signal, timeoutMs);
@@ -178,7 +220,8 @@ export async function runSideTurn(deps: SideTurnDeps, turn: SideTurn): Promise<S
     }
 
     // Those are answers in a conversation: here there is no plan to confirm, and no call to end.
-    if (plan.confirmWaiting || plan.hangup) return fail("unreadable", lastWords(said));
+    // If a Watch planner set `confirmWaiting: true` alongside concrete steps (e.g. a `key` step), keep the steps.
+    if (plan.hangup || (plan.confirmWaiting && !plan.steps.length)) return fail("unreadable", lastWords(said));
 
     const steps = resolvePlan(plan, turn.context);
     const looks = steps.filter((step) => turn.looks(step));

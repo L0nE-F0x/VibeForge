@@ -467,10 +467,14 @@ export function isUiCaptureCheck(check: OrchestratorCheck): boolean {
 
 /** Whether a step launches asynchronous ongoing work ("started and working") rather than a synchronous completion. */
 export function isAsyncLaunchStep(step: OrchestratorStep): boolean {
-  if (step.kind === "start" || step.kind === "adopt") return true;
+  if (step.kind === "start" || step.kind === "adopt" || step.kind === "shell") return true;
   const act = (step.action || "").trim().toLowerCase();
-  if (step.kind === "task") return act === "run" || act === "create-run" || act === "continue";
+  if (step.kind === "run") return act === "continue";
+  if (step.kind === "workbench") return /^continue[- ]?cutoff$/.test(act);
+  if (step.kind === "chat") return act === "send" || act === "continue" || act === "create-with-prompt";
+  if (step.kind === "task") return act === "run" || act === "create-run" || act === "run-now" || act === "continue";
   if (step.kind === "routine") return act === "run";
+  if (step.kind === "command") return /\bbackground\s*=\s*(?:true|1|yes)\b/i.test(step.options ?? "");
   return false;
 }
 
@@ -598,6 +602,19 @@ export function describeStepBrief(step: OrchestratorStep): string {
       return target ? `web (${target})` : "web check";
     case "verify":
       return target ? `verified ${target}` : "verification";
+    case "workbench": {
+      if (/^continue[- ]?cutoff$/.test(act)) return target ? `continued cut-off sessions in ${target}` : "continued cut-off sessions";
+      if (/^close[- ]?panes?$/.test(act)) return target ? `closed panels in ${target}` : "closed panels";
+      if (/^tile[- ]?panes?$/.test(act)) return target ? `tiled panels in ${target}` : "tiled panels";
+      if (/^one[- ]?row$/.test(act)) return target ? `arranged panels in ${target}` : "arranged panels";
+      return target ? `workbench (${target})` : act || "workbench";
+    }
+    case "chat": {
+      if (act === "create" || act === "create-with-prompt") return target ? `started chat ${target}` : "started chat";
+      if (act === "send" || act === "continue") return target ? `messaged chat ${target}` : "messaged chat";
+      if (act === "delete") return target ? `deleted chat ${target}` : "deleted chat";
+      return target ? `chat ${target}` : "chat";
+    }
     case "show":
       return target ? `opened ${target}` : "navigation";
     default:

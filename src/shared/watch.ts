@@ -262,11 +262,16 @@ function gapMs(events: readonly WatchEvent[]): number {
 
 /**
  * The earliest Viby may be woken for these events (ms): after they have gathered, not right after
- * the last time, and no more than `perHour` times in any hour.
+ * the last time, and no more than `perHour` times in any hour. When `perHour` is at least 6,
+ * routine non-pressing wakes (`"finished"`, `"check"`) leave up to 3 slots in reserve so an
+ * interactive `"prompt"` or `"question"` is not starved for an hour by background completions.
  */
 export function wakeAt(events: readonly WatchEvent[], first: number, wakes: readonly number[], perHour: number): number {
   const last = wakes.at(-1);
-  const full = wakes.length >= perHour ? wakes[wakes.length - perHour] + HOUR : 0;
+  const pressing = events.some((event) => PRESSING.has(event));
+  const reserve = !pressing && perHour >= 6 ? Math.min(3, Math.floor(perHour / 3)) : 0;
+  const cap = Math.max(1, perHour - reserve);
+  const full = wakes.length >= cap ? wakes[wakes.length - cap] + HOUR : 0;
   return Math.max(first + gatherMs(events), last === undefined ? 0 : last + gapMs(events), full);
 }
 
@@ -287,13 +292,103 @@ export function parseExtras(text: string | readonly string[] | null | undefined)
   return WATCH_EXTRAS.filter((extra) => words.includes(extra));
 }
 
+export type ParsedWatchAllow =
+  | { kind: "unset" }
+  | { kind: "ok"; allowed: WatchExtra[] }
+  | { kind: "invalid"; unknown: string[] };
+
+const WATCH_EXTRA_SET: ReadonlySet<string> = new Set<string>(WATCH_EXTRAS);
+const WATCH_NONE_WORDS: ReadonlySet<string> = new Set(["none", "nothing", "off", "false"]);
+const WATCH_ALL_WORDS: ReadonlySet<string> = new Set(["all", "everything"]);
+
+function classifyWatchTokens(tokens: readonly string[]): ParsedWatchAllow {
+  const cleaned = tokens.map((t) => t.trim().toLowerCase()).filter(Boolean);
+  if (!cleaned.length) return { kind: "ok", allowed: [] };
+  const unknown: string[] = [];
+  const picked = new Set<WatchExtra>();
+  let wantsAll = false;
+  let wantsNone = false;
+  for (const tok of cleaned) {
+    if (WATCH_EXTRA_SET.has(tok)) picked.add(tok as WatchExtra);
+    else if (WATCH_ALL_WORDS.has(tok)) wantsAll = true;
+    else if (WATCH_NONE_WORDS.has(tok)) wantsNone = true;
+    else if (!unknown.includes(tok)) unknown.push(tok);
+  }
+  if (unknown.length > 0) return { kind: "invalid", unknown };
+  if (wantsAll) return { kind: "ok", allowed: [...WATCH_EXTRAS] };
+  if (wantsNone && picked.size === 0) return { kind: "ok", allowed: [] };
+  return { kind: "ok", allowed: WATCH_EXTRAS.filter((extra) => picked.has(extra)) };
+}
+
+/**
+ * Deterministically parse Watch permission flags from a step's `options` string (`allow=prompts,push`,
+ * `allow=all`, `allow=none`, `permissions=...`, JSON `{"allow":[...]}`, or JSON boolean map
+ * `{"prompts":true,...}`), rejecting unrecognized permission tokens instead of silently dropping them.
+ */
+export function parseWatchAllowOption(options: string | undefined): ParsedWatchAllow {
+  const raw = (options ?? "").trim();
+  if (!raw) return { kind: "unset" };
+
+  if (raw.startsWith("{") && raw.endsWith("}")) {
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        const rec = parsed as Record<string, unknown>;
+        const direct = rec.allow ?? rec.allowed ?? rec.permissions ?? rec.permission;
+        if (direct !== undefined) {
+          if (typeof direct === "boolean") {
+            return { kind: "ok", allowed: direct ? [...WATCH_EXTRAS] : [] };
+          }
+          if (Array.isArray(direct)) {
+            const items = direct.map((v) => String(v ?? "").trim()).filter(Boolean);
+            return classifyWatchTokens(items);
+          }
+          if (typeof direct === "string") {
+            const words = direct.toLowerCase().match(/[a-z0-9_-]+/g) ?? [];
+            return classifyWatchTokens(words);
+          }
+        }
+        const extraEntries = Object.entries(rec).filter(([k]) => WATCH_EXTRA_SET.has(k.trim().toLowerCase()));
+        if (extraEntries.length > 0) {
+          const picked = new Set<WatchExtra>();
+          for (const [k, v] of extraEntries) {
+            const flag = typeof v === "boolean" ? v : /^(?:true|1|yes|on)$/i.test(String(v ?? "").trim());
+            if (flag) picked.add(k.trim().toLowerCase() as WatchExtra);
+          }
+          return { kind: "ok", allowed: WATCH_EXTRAS.filter((extra) => picked.has(extra)) };
+        }
+      }
+    } catch {
+      /* fall through to key=value parsing */
+    }
+  }
+
+  const said = /\b(?:allow(?:ed)?|permissions?)["']?\s*[=:]\s*([^=:;}\]]*)/i.exec(raw);
+  if (said) {
+    const tokens = said[1].toLowerCase().match(/[a-z0-9_-]+/g) ?? [];
+    return classifyWatchTokens(tokens);
+  }
+
+  if (!/[=:]/.test(raw)) {
+    const bare = raw.toLowerCase().match(/[a-z0-9_-]+/g) ?? [];
+    if (
+      bare.length > 0 &&
+      bare.every((tok) => WATCH_EXTRA_SET.has(tok) || WATCH_ALL_WORDS.has(tok) || WATCH_NONE_WORDS.has(tok))
+    ) {
+      return classifyWatchTokens(bare);
+    }
+  }
+
+  return { kind: "unset" };
+}
+
 /**
  * What a `watch` step lets Viby do besides, by its options ("allow=prompts,push"; "allow=none" for
- * nothing more). Null when they don't say. Only what stands right behind `allow` counts.
+ * nothing more; "allow=all" for all 5 permissions). Null when unset or invalid.
  */
 export function allowedBy(options: string | undefined): WatchExtra[] | null {
-  const said = /\ballow(?:ed)?["']?\s*[=:]\s*([^=:;}\]]*)/i.exec(options ?? "");
-  return said && parseExtras(said[1].toLowerCase().match(/[a-z]+/g) ?? []);
+  const parsed = parseWatchAllowOption(options);
+  return parsed.kind === "ok" ? parsed.allowed : null;
 }
 
 /** The same as a step keeps it. */

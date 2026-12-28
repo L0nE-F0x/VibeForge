@@ -1,0 +1,41 @@
+{
+  "from": "Codex 0.178.0 resumed onto a conversation UUID already open in another live terminal (cap-1798435233673-r56w.jpg): shows the TUI conversation lock screen instead of an input box.",
+  "rows": [
+    "• Standing by. I'll leave the workspace and",
+    "  system resources untouched until your",
+    "  next prompt.",
+    "",
+    "▸ Worked for 2s • 12:00 PM",
+    "",
+    "  🔒 This conversation is open in",
+    "  another app",
+    "  r to retry",
+    "    Close it there and press R to",
+    "    continue here.",
+    "",
+    "   r retry  f fork  ←/esc command center",
+    "   ^c/q exit  ^t transcript"
+  ],
+  "solid": [
+    "  Standing by. I'll leave the workspace and",
+    "  system resources untouched until your",
+    "  next prompt.",
+    "",
+    "",
+    "",
+    "  🔒 This conversation is open in",
+    "  another app",
+    "  r",
+    "",
+    "",
+    "",
+    "   r        f       ←/esc",
+    "   ^c/q       ^t"
+  ],
+  "cursor": {
+    "row": 13,
+    "col": 2
+  },
+  "ready": true,
+  "status": null
+}

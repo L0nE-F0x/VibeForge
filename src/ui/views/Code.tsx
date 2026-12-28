@@ -198,10 +198,26 @@ export const CodeView = memo(function CodeView({ active, route }: { active: bool
         }
         return;
       }
-      if (event.kind === "pane") {
-        const ws = (event.workspaceId && list.find((w) => w.id === event.workspaceId)) || cur;
+      if (event.kind === "close-panes") {
+        // Strictly target `event.workspaceId` without falling back to `cur` or switching active view.
+        const ws = list.find((w) => w.id === event.workspaceId);
         if (!ws) return;
-        if (ws.id !== cur?.id) focusWs(ws);
+        if (event.preserveFocus === false && ws.id !== cur?.id) focusWs(ws);
+        void p.closeMatchingPanes(ws, {
+          paneIds: event.paneIds,
+          ptyIds: event.ptyIds,
+          runIds: event.runIds,
+          scope: event.scope,
+          force: event.force ?? true,
+        });
+        return;
+      }
+      if (event.kind === "pane") {
+        // When an explicit workspaceId is supplied, fail closed if missing instead of spilling into `cur`.
+        const ws = event.workspaceId ? list.find((w) => w.id === event.workspaceId) : cur;
+        if (!ws) return;
+        const preserveFocus = Boolean(event.preserveFocus || (event.action === "close" && event.workspaceId && ws.id !== cur?.id));
+        if (!preserveFocus && ws.id !== cur?.id) focusWs(ws);
         if (event.action === "split-right") p.newTerminal(ws, "row");
         else if (event.action === "split-down") p.newTerminal(ws, "col");
         else if (event.action === "focus-next" || event.action === "focus-prev") {
@@ -213,13 +229,24 @@ export const CodeView = memo(function CodeView({ active, route }: { active: bool
           const delta = event.action === "focus-next" ? 1 : -1;
           const nextIdx = curIdx < 0 ? 0 : (curIdx + delta + all.length) % all.length;
           p.focusPane(ws.id, all[nextIdx].id);
+        } else if (
+          event.action === "close" &&
+          (Boolean(event.paneIds?.length) || Boolean(event.ptyIds?.length) || Boolean(event.runIds?.length) || Boolean(event.scope))
+        ) {
+          void p.closeMatchingPanes(ws, {
+            paneIds: event.paneIds,
+            ptyIds: event.ptyIds,
+            runIds: event.runIds,
+            scope: event.scope,
+            force: event.force ?? true,
+          });
         } else {
           const { pane } = p.focusedPane(ws.id);
           const fallback = p.layouts[ws.id] ? panesOf(p.layouts[ws.id]!)[0] : undefined;
           const targetPane = pane ?? fallback;
           if (!targetPane) return;
           if (event.action === "zoom") p.toggleZoom(ws.id, targetPane.id);
-          else if (event.action === "close") void p.closePane(ws, targetPane);
+          else if (event.action === "close") void p.closePane(ws, targetPane, { force: event.force });
         }
       }
     });

@@ -1,6 +1,6 @@
 import type { DictateButton, DictateKeys, SendButton } from "../shared/dictation.js";
 import type { MessageView } from "../shared/inbox.js";
-import type { AgyOrchestratorConfig } from "../shared/launch-options.js";
+import type { AgyOrchestratorConfig, SessionLaunchConfig } from "../shared/launch-options.js";
 import type { MessageLimit } from "../shared/message-limit.js";
 import type { SecuritySettings } from "../shared/security.js";
 import type { ProgramStatus } from "../shared/terminal-look.js";
@@ -78,6 +78,12 @@ export interface Agent {
   /** One line for a lead deciding whom to hand work to: "small, well-defined edits", "icons and images". */
   goodAt: string;
   tier: AgentTier;
+  /** Optional default model passed before the first prompt. */
+  model?: string;
+  /** Optional default reasoning effort passed before the first prompt. */
+  effort?: string;
+  /** Optional default CLI execution/permission mode (e.g. `plan`, `accept-edits`, `auto`). */
+  cliMode?: string;
   /** Optional Antigravity CLI Orchestrator mode (Planner + Executor models and efforts). */
   agyOrchestrator?: AgyOrchestratorConfig;
   createdAt: string;
@@ -217,6 +223,8 @@ export interface RunMeta {
   resumeArgs?: string[] | null;
   /** It ended because VibeForge closed: quit, restarted for an update, or went down without quitting. */
   cutOff?: CutOff | null;
+  /** Pre-launch configuration (model, effort, cliMode, agyOrchestrator) used when this run started. */
+  launchOptions?: SessionLaunchConfig;
   /** Optional Antigravity CLI Orchestrator mode configuration used when this run launched. */
   agyOrchestrator?: AgyOrchestratorConfig;
   /** Optional CLI execution/permission mode used when this run launched. */
@@ -616,6 +624,7 @@ export type PaneLaunch =
       type: "engine";
       engineId: string;
       agentId?: string;
+      runId?: string;
       model?: string;
       effort?: string;
       cliMode?: string;
@@ -669,11 +678,45 @@ export interface LiveSession {
   doing?: DoingView | null;
   /** The Orchestrator started it: Code gives it a pane in its workspace. */
   orchestrated?: boolean;
+  /** Started or continued for Code mode from the backend: Code attaches it to its matching pane. */
+  placeInCode?: boolean;
+  /** The earlier run ID this live session continues, if any, for deterministic pane reattachment. */
+  continuedFrom?: string | null;
+  /** Detected CLI conversation lock message when another process holds the same conversation open. */
+  conversationLock?: string | null;
   /** A routine run whose turn ended asking the person a question, left open for them; or a task's CLI quiet on a menu. */
   needsInput?: boolean;
   /** Local model id when launched through the Local AI engine. */
   localModel?: string | null;
 }
+
+export type CodeWorkbenchScope = "exited" | "idle" | "stale" | "all";
+
+/** A workbench UI action triggered by Viby in Code: browser preview, side panel, or pane splits/zoom/close. */
+export type CodeWorkbenchEvent =
+  | { kind: "browser-open"; workspaceId: string; url: string }
+  | { kind: "side"; workspaceId?: string; tab: "files" | "browser" | "close" }
+  | {
+      kind: "pane";
+      workspaceId?: string;
+      action: "split-right" | "split-down" | "zoom" | "close" | "focus-next" | "focus-prev";
+      paneIds?: string[];
+      ptyIds?: string[];
+      runIds?: string[];
+      scope?: CodeWorkbenchScope;
+      force?: boolean;
+      preserveFocus?: boolean;
+    }
+  | {
+      kind: "close-panes";
+      workspaceId: string;
+      paneIds?: string[];
+      ptyIds?: string[];
+      runIds?: string[];
+      scope?: CodeWorkbenchScope;
+      force?: boolean;
+      preserveFocus?: boolean;
+    };
 
 /** A terminal talking with other CLIs through VibeForge, for its pane. */
 export interface TalkState {

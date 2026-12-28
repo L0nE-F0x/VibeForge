@@ -4163,4 +4163,9 @@ export const es: Catalog = {
   "core.orchCutoffNotFound": "Ninguna sesión interrumpida coincidió con «{query}».",
   "core.orchRambleUnavailable": "La bandeja de RambleVibes no está disponible.",
   "core.orchAutoReplyFailed": "No se pudo cambiar la respuesta automática para esa sesión.",
+  "core.orchWorkspaceNotFound": "No se encontró el espacio de trabajo «{id}».",
+  "core.orchTargetNotInWorkspace": "No se encontró «{target}» en el espacio de trabajo «{workspace}».",
+  "core.orchNoWorkspaceMatched": "Ningún espacio de trabajo coincidió con «{query}».",
+  "core.orchNoPaneOrSessionMatched": "Ningún espacio de trabajo, panel o sesión coincidió con «{query}».",
+  "core.reopenExactUnsafe": "No se pudo reabrir con seguridad la sesión exacta de CLI de {name} porque otra sesión comparte su carpeta.",
 };

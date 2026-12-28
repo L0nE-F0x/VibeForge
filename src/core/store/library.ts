@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { parse, stringify } from "yaml";
 import type { MemoryFlag, MemoryProposal } from "../../shared/memory.js";
-import { normalizeAgyOrchestrator } from "../../shared/launch-options.js";
+import { cleanModel, normalizeAgyOrchestrator, normalizeEffort } from "../../shared/launch-options.js";
 import { tildify } from "../../shared/text.js";
 import { noteOwnDelete, writeFileAtomic } from "../fsx.js";
 import { normalizeRoutineTimeout } from "../routines.js";
@@ -58,7 +58,24 @@ const AGENT_SHAPE: Shape = {
   version: true,
   // Retired: an agent once had a voice of its own. Named here, so a save drops it rather than carrying it.
   voice: true,
-  ...({ id: true, name: true, engine: true, brief: true, memoryFile: true, places: true, skills: true, allowRoutines: true, goodAt: true, tier: true, agyOrchestrator: true, createdAt: true, updatedAt: true } satisfies Record<keyof Agent, true>),
+  ...({
+    id: true,
+    name: true,
+    engine: true,
+    brief: true,
+    memoryFile: true,
+    places: true,
+    skills: true,
+    allowRoutines: true,
+    goodAt: true,
+    tier: true,
+    model: true,
+    effort: true,
+    cliMode: true,
+    agyOrchestrator: true,
+    createdAt: true,
+    updatedAt: true,
+  } satisfies Record<keyof Agent, true>),
 };
 
 /** What an agent.yaml about to be saved over holds now, for the fields a newer version added; null when none. */
@@ -240,6 +257,9 @@ export function agentTier(value: unknown): AgentTier {
 function normalizeAgent(id: string, value: unknown): Agent | null {
   if (!value || typeof value !== "object") return null;
   const record = value as Record<string, unknown>;
+  const model = cleanModel(str(record.model));
+  const effort = normalizeEffort(str(record.effort));
+  const cliMode = str(record.cliMode).trim();
   const agyOrchestrator = normalizeAgyOrchestrator(record.agyOrchestrator);
   return {
     id,
@@ -252,6 +272,9 @@ function normalizeAgent(id: string, value: unknown): Agent | null {
     allowRoutines: bool(record.allowRoutines, true),
     goodAt: oneLine(str(record.goodAt)),
     tier: agentTier(record.tier),
+    ...(model ? { model } : {}),
+    ...(effort ? { effort } : {}),
+    ...(cliMode ? { cliMode } : {}),
     ...(agyOrchestrator ? { agyOrchestrator } : {}),
     createdAt: str(record.createdAt),
     updatedAt: str(record.updatedAt),

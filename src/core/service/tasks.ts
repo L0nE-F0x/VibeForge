@@ -139,10 +139,11 @@ export class TaskDesk {
     if (!title) throw new Error("Give the task a title.");
     const launchPatch = (base?: Partial<Task>): Pick<Task, "engine" | "model" | "effort" | "cliMode" | "agyOrchestrator"> => {
       const nextEngine = input.engine === undefined ? base?.engine : input.engine?.trim() || undefined;
-      const nextModel = input.model === undefined ? base?.model : input.model?.trim() || undefined;
-      const nextEffort = input.effort === undefined ? base?.effort : normalizeEffort(input.effort ?? undefined) || undefined;
-      const nextMode = input.cliMode === undefined ? base?.cliMode : input.cliMode?.trim() || undefined;
-      const nextOrch = input.agyOrchestrator === undefined ? base?.agyOrchestrator : normalizeAgyOrchestrator(input.agyOrchestrator);
+      const sameEngine = input.engine === undefined || nextEngine === base?.engine;
+      const nextModel = input.model === undefined ? (sameEngine ? base?.model : undefined) : input.model?.trim() || undefined;
+      const nextEffort = input.effort === undefined ? (sameEngine ? base?.effort : undefined) : normalizeEffort(input.effort ?? undefined) || undefined;
+      const nextMode = input.cliMode === undefined ? (sameEngine ? base?.cliMode : undefined) : input.cliMode?.trim() || undefined;
+      const nextOrch = input.agyOrchestrator === undefined ? (sameEngine ? base?.agyOrchestrator : undefined) : normalizeAgyOrchestrator(input.agyOrchestrator);
       return {
         ...(nextEngine ? { engine: nextEngine } : {}),
         ...(nextModel ? { model: nextModel } : {}),
@@ -292,19 +293,22 @@ export class TaskDesk {
     const agent = this.core.store.getAgent(task.agentId!)!;
     const workspace = this.core.workspaceById(task.workspaceId)!;
     const explicitOverride = Boolean(task.engine && task.engine !== agent.engine);
-    const target = this.core.resolveLaunchTarget({ engineId: task.engine || agent.engine, fromAgent: !explicitOverride, model: task.model });
+    const requestedModel = task.model || (!explicitOverride ? agent.model : undefined);
+    const requestedEffort = task.effort || (!explicitOverride ? agent.effort : undefined);
+    const requestedCliMode = task.cliMode || (!explicitOverride ? agent.cliMode : undefined);
+    const target = this.core.resolveLaunchTarget({ engineId: task.engine || agent.engine, fromAgent: !explicitOverride, model: requestedModel });
     const engine = this.core.requireEngine(target.engineId, { model: target.model });
     const resolvedAgy = resolveAgyOrchestratorLaunch(engine.row, {
       explicit: task.agyOrchestrator,
       agentOrch: agent.agyOrchestrator,
       model: target.model,
-      effort: task.effort,
+      effort: requestedEffort,
     });
     const agyOrchestrator = resolvedAgy.agyOrchestrator ?? undefined;
     const check = validateLaunchConfig(engine.row, {
       model: target.model,
-      effort: task.effort,
-      cliMode: task.cliMode,
+      effort: requestedEffort,
+      cliMode: requestedCliMode,
       agyOrchestrator,
     });
     if (!check.ok) throw new Error(check.reason);
@@ -332,7 +336,7 @@ export class TaskDesk {
       continuedFrom: continueSession && previous ? previous.id : null,
       model: target.model,
       effort: resolvedAgy.effort || undefined,
-      cliMode: task.cliMode,
+      cliMode: requestedCliMode,
       agyOrchestrator,
       ...size,
     });

@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { CutOffRun, Engine, LayoutNode, LiveSession, PaneLaunch, Workspace } from "../../../shared/api.js";
+import type { CodeWorkbenchScope, CutOffRun, Engine, LayoutNode, LiveSession, PaneLaunch, Workspace } from "../../../shared/api.js";
 import { call } from "../../api.js";
 import { cutOffInPane, cutOffNote, cutOffRun, onCutOffChange, onPaneContinue, settleCutOff, takePaneContinues } from "../../cut-off.js";
 import { estimateTermSize, type TerminalHandle } from "../../components/Terminal.js";
 import { useT } from "../../i18n/index.js";
-import { columnPanes, movePane, panesOf, placeSession, reattachPanes, removePane, replacePane, setRatioAt, tilePanes, unzoomForFocus, type DropZone, type PaneNode, type PaneTerminal } from "../../pane-layout.js";
+import { columnPanes, movePane, panesOf, placeSession, prunePanes, reattachPanes, removePane, replacePane, setRatioAt, tilePanes, unzoomForFocus, type DropZone, type PaneNode, type PaneTerminal } from "../../pane-layout.js";
 import { useConfirm, useNav, useToast, type Route } from "../../state.js";
 
 // Code's panes: each workspace's pane tree, what runs in each pane, which one has focus, and the
@@ -405,26 +405,69 @@ export function useWorkspacePanes({
   // not Code is on screen, so it is there when the person goes to look. Each one once (`placed`).
 
   /**
-   * Give `ptyId` a pane in `workspace`, or reuse the one that already holds it: an idle pane of
-   * the same CLI when there is one, else a new pane beside the focused pane.
+   * Give `ptyId` a pane in `workspace`, or reuse the one that already holds it: its saved
+   * `preferredPaneId` / `continuedFrom` cut-off placeholder first, else an idle pane of the same
+   * CLI/agent/model/effort, else a new pane beside the focused pane.
    */
-  function showSession(workspace: Workspace, ptyId: string, runId: string | null, launch: PaneLaunch, opts: { focus?: boolean } = {}): string {
+  function showSession(
+    workspace: Workspace,
+    ptyId: string,
+    runId: string | null,
+    launch: PaneLaunch,
+    opts: { focus?: boolean; preferredPaneId?: string | null; continuedFrom?: string | null } = {},
+  ): string {
     placed.current.add(ptyId);
     const owns = (paneId: string) => runtimeRef.current[paneId]?.ptyId === ptyId;
     const idle = (paneId: string) => {
-      const state = runtimeRef.current[paneId]?.state ?? "idle";
-      return state === "idle" || state === "exited";
+      const st = runtimeRef.current[paneId];
+      const state = st?.state ?? "idle";
+      if (state === "idle" || state === "exited") return true;
+      // A pane whose previous PTY has already left `live` (e.g. lock-recovery restart) is free.
+      if (state === "live" && st?.ptyId && st.ptyId !== ptyId && !liveRef.current.some((item) => item.ptyId === st.ptyId)) {
+        return true;
+      }
+      return false;
+    };
+    const matchesContinued = (paneId: string) => Boolean(opts.continuedFrom && runtimeRef.current[paneId]?.cutOff?.runId === opts.continuedFrom);
+    const canReplace = (paneId: string) => {
+      if (idle(paneId)) return true;
+      const st = runtimeRef.current[paneId];
+      if (!st || st.state === "starting") return false;
+      if (st.state === "live" && st.ptyId) {
+        const liveSess = liveRef.current.find((item) => item.ptyId === st.ptyId);
+        // Replace an auto-started unused placeholder shell holding a cut-off session banner.
+        return Boolean(st.cutOff && liveSess?.kind === "shell" && !liveSess.programEngineId);
+      }
+      return false;
     };
     const spot = placeSession(layoutsRef.current[workspace.id], launch, {
       newId: newPaneId(),
       focus: focusRef.current[workspace.id],
+      preferredPaneId: opts.preferredPaneId,
+      matchesContinued,
+      canReplace,
       owns,
       idle,
     });
-    if (spot.layout !== layoutsRef.current[workspace.id]) updateLayout(workspace.id, spot.layout);
-    if (runtimeRef.current[spot.paneId]?.ptyId !== ptyId || runtimeRef.current[spot.paneId]?.state !== "live") {
-      patchRuntime(spot.paneId, { ptyId, runId, state: "live", exitText: null });
+    const prevState = runtimeRef.current[spot.paneId];
+    if (prevState?.state === "live" && prevState.ptyId && prevState.ptyId !== ptyId) {
+      const prevSess = liveRef.current.find((item) => item.ptyId === prevState.ptyId);
+      if (prevSess?.kind === "shell" && !prevSess.programEngineId) {
+        void call("pty.endUnused", prevState.ptyId).catch(() => undefined);
+      }
     }
+    if (spot.layout !== layoutsRef.current[workspace.id]) updateLayout(workspace.id, spot.layout);
+    if (prevState?.cutOff) settleCutOff([prevState.cutOff.runId]);
+    if (
+      prevState?.ptyId !== ptyId ||
+      prevState?.state !== "live" ||
+      prevState?.cutOff !== null ||
+      Boolean(prevState?.fresh) ||
+      prevState?.exitText !== null
+    ) {
+      patchRuntime(spot.paneId, { ptyId, runId, state: "live", exitText: null, fresh: false, cutOff: null });
+    }
+    void call("runs.assignPane", ptyId, spot.paneId).catch(() => undefined);
     // A pane placed on its own (a CLI Maestro started) doesn't take focus from the one being typed
     // in; it is focused only in a workspace that has no focused pane yet.
     const focus = opts.focus ?? true;
@@ -470,7 +513,7 @@ export function useWorkspacePanes({
             ...(session.agentId ? { agentId: session.agentId } : {}),
             ...(session.launchOptions ?? {}),
           },
-      { focus: true },
+      { focus: true, preferredPaneId: session.paneId ?? null, continuedFrom: session.continuedFrom ?? null },
     );
     setTimeout(() => terminals.current.get(paneId)?.focus(), 0);
     replace({ view: "code", workspaceId: current.id });
@@ -479,7 +522,13 @@ export function useWorkspacePanes({
 
   useEffect(() => {
     for (const session of live) {
-      if (!(session.orchestrated || toPlace.has(session.ptyId)) || !session.workspaceId || placed.current.has(session.ptyId)) continue;
+      const autoPlace =
+        Boolean(session.workspaceId) &&
+        !session.chatId &&
+        !session.taskId &&
+        !session.routineId &&
+        Boolean(session.orchestrated || session.placeInCode || toPlace.has(session.ptyId));
+      if (!autoPlace || !session.workspaceId || placed.current.has(session.ptyId)) continue;
       toPlace.delete(session.ptyId);
       const workspace = workspaces.find((item) => item.id === session.workspaceId);
       if (!workspace) continue;
@@ -494,15 +543,20 @@ export function useWorkspacePanes({
               ...(session.agentId ? { agentId: session.agentId } : {}),
               ...(session.launchOptions ?? {}),
             };
+      const placeOpts = {
+        focus: false,
+        preferredPaneId: session.paneId ?? null,
+        continuedFrom: session.continuedFrom ?? null,
+      };
       if (workspace.id in layoutsRef.current) {
-        showSession(workspace, session.ptyId, session.runId, launch, { focus: false });
+        showSession(workspace, session.ptyId, session.runId, launch, placeOpts);
         continue;
       }
       // Not loaded yet: load its saved panes first (and start their shells, as opening it would).
       void loadWorkspaceLayout(workspace).then(() => {
         if (!workspacesRef.current.some((item) => item.id === workspace.id)) return;
         if (Object.values(runtimeRef.current).some((state) => state.ptyId === session.ptyId)) return;
-        showSession(workspace, session.ptyId, session.runId, launch, { focus: false });
+        showSession(workspace, session.ptyId, session.runId, launch, placeOpts);
       });
     }
     // Only new sessions matter; the rest is read through refs.
@@ -518,7 +572,8 @@ export function useWorkspacePanes({
       const existing = panesOf(layout).find((item) => item.id === opts.replacePaneId);
       if (existing) {
         updateLayout(workspace.id, replacePane(layout, existing.id, { ...existing, launch }));
-        patchRuntime(existing.id, { ptyId, runId, state: "live", exitText: null, fresh: false });
+        patchRuntime(existing.id, { ptyId, runId, state: "live", exitText: null, fresh: false, cutOff: null });
+        void call("runs.assignPane", ptyId, existing.id).catch(() => undefined);
         if (opts.focus ?? true) setFocus((prev) => ({ ...prev, [workspace.id]: existing.id }));
         return existing.id;
       }
@@ -545,18 +600,21 @@ export function useWorkspacePanes({
     return startPane(workspace, pane, { fresh: true, ...opts });
   }
 
-  async function closePane(workspace: Workspace, pane: PaneNode) {
-    const state = runtime[pane.id];
+  async function closePane(workspace: Workspace, pane: PaneNode, opts: { force?: boolean } = {}) {
+    const state = runtimeRef.current[pane.id];
     const shared = Boolean(state?.ptyId && Object.entries(runtimeRef.current).some(([id, other]) => id !== pane.id && other.ptyId === state.ptyId && other.state === "live"));
     if (state?.state === "live" && state.ptyId && !shared) {
-      const ok = await confirm({
-        title: t("code.close.title"),
-        body: state.runId || live.find((session) => session.ptyId === state.ptyId)?.runId ? t("code.close.bodyRun") : t("code.close.bodyShell"),
-        confirm: t("code.close.confirm"),
-      });
-      if (!ok) return;
+      if (!opts.force) {
+        const ok = await confirm({
+          title: t("code.close.title"),
+          body: state.runId || liveRef.current.find((session) => session.ptyId === state.ptyId)?.runId ? t("code.close.bodyRun") : t("code.close.bodyShell"),
+          confirm: t("code.close.confirm"),
+        });
+        if (!ok) return;
+      }
       void call("pty.kill", state.ptyId).catch(() => undefined);
     }
+    if (state?.cutOff) settleCutOff([state.cutOff.runId]);
     const layout = layoutsRef.current[workspace.id];
     if (!layout) return;
     // Closing the last pane leaves the workspace empty; it does not start a new shell in its place.
@@ -576,6 +634,98 @@ export function useWorkspacePanes({
       return copy;
     });
     setZoomed((prev) => (prev[workspace.id] === pane.id ? { ...prev, [workspace.id]: null } : prev));
+  }
+
+  /**
+   * Workspace-scoped batch pane closer for Viby's native `close-panes` / scoped `close-pane` actions:
+   * closes matched panes strictly inside `workspace` without popping `window.confirm()` modals or
+   * changing the user's active workspace.
+   */
+  async function closeMatchingPanes(
+    workspace: Workspace,
+    filter: {
+      paneIds?: readonly string[];
+      ptyIds?: readonly string[];
+      runIds?: readonly string[];
+      scope?: CodeWorkbenchScope;
+      force?: boolean;
+    },
+  ): Promise<void> {
+    if (!(workspace.id in layoutsRef.current)) {
+      await loadWorkspaceLayout(workspace);
+    }
+    const layout = layoutsRef.current[workspace.id];
+    if (!layout) return;
+    const allPanes = panesOf(layout);
+    const wantPanes = new Set((filter.paneIds ?? []).filter(Boolean));
+    const wantPtys = new Set((filter.ptyIds ?? []).filter(Boolean));
+    const wantRuns = new Set((filter.runIds ?? []).filter(Boolean));
+    const scope = filter.scope;
+    const force = filter.force !== false;
+
+    const toRemove = new Set<string>();
+    for (const pane of allPanes) {
+      const st = runtimeRef.current[pane.id];
+      const ptyId = st?.ptyId ?? null;
+      const liveSess = ptyId ? liveRef.current.find((item) => item.ptyId === ptyId) : undefined;
+      const effectivelyExited = !st || st.state === "idle" || st.state === "exited" || (st.state === "live" && Boolean(ptyId) && !liveSess);
+      const unusedShell = Boolean(st?.state === "live" && liveSess?.kind === "shell" && !liveSess.programEngineId);
+
+      if (wantPanes.has(pane.id)) {
+        toRemove.add(pane.id);
+        continue;
+      }
+      if (ptyId && wantPtys.has(ptyId)) {
+        toRemove.add(pane.id);
+        continue;
+      }
+      if ((st?.runId && wantRuns.has(st.runId)) || (st?.cutOff?.runId && wantRuns.has(st.cutOff.runId))) {
+        toRemove.add(pane.id);
+        continue;
+      }
+      if (scope === "all") {
+        toRemove.add(pane.id);
+      } else if (scope === "exited") {
+        if (effectivelyExited) toRemove.add(pane.id);
+      } else if (scope === "idle") {
+        if (effectivelyExited || unusedShell || Boolean(st?.fresh)) toRemove.add(pane.id);
+      } else if (scope === "stale") {
+        if (effectivelyExited || unusedShell || Boolean(st?.fresh) || Boolean(st?.cutOff)) toRemove.add(pane.id);
+      }
+    }
+
+    if (!toRemove.size) return;
+
+    for (const paneId of toRemove) {
+      const st = runtimeRef.current[paneId];
+      if (st?.cutOff) settleCutOff([st.cutOff.runId]);
+      if (force && st?.state === "live" && st.ptyId) {
+        const shared = Object.entries(runtimeRef.current).some(
+          ([otherId, other]) => otherId !== paneId && !toRemove.has(otherId) && other.ptyId === st.ptyId && other.state === "live",
+        );
+        if (!shared && liveRef.current.some((item) => item.ptyId === st.ptyId)) {
+          void call("pty.kill", st.ptyId).catch(() => undefined);
+        }
+      }
+      terminals.current.delete(paneId);
+    }
+
+    const next = prunePanes(layout, toRemove);
+    updateLayout(workspace.id, next);
+    setRuntime((prev) => {
+      const copy = { ...prev };
+      for (const paneId of toRemove) delete copy[paneId];
+      return copy;
+    });
+    const remaining = next ? panesOf(next) : [];
+    setFocus((prev) => {
+      const copy = { ...prev };
+      const curFocus = copy[workspace.id];
+      if (!remaining.length) delete copy[workspace.id];
+      else if (!curFocus || toRemove.has(curFocus)) copy[workspace.id] = remaining[remaining.length - 1].id;
+      return copy;
+    });
+    setZoomed((prev) => (prev[workspace.id] && toRemove.has(prev[workspace.id]!) ? { ...prev, [workspace.id]: null } : prev));
   }
 
   /**
@@ -711,6 +861,7 @@ export function useWorkspacePanes({
     showSession,
     newTerminal,
     closePane,
+    closeMatchingPanes,
     launchHere,
     startCommand,
     startReviewer,

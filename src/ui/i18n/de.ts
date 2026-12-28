@@ -4163,4 +4163,9 @@ export const de: Catalog = {
   "core.orchCutoffNotFound": "Keine abgebrochene Sitzung stimmt mit „{query}“ überein.",
   "core.orchRambleUnavailable": "Der RambleVibes-Posteingang ist nicht verfügbar.",
   "core.orchAutoReplyFailed": "Automatisches Antworten konnte für diese Sitzung nicht geändert werden.",
+  "core.orchWorkspaceNotFound": "Arbeitsbereich „{id}“ wurde nicht gefunden.",
+  "core.orchTargetNotInWorkspace": "Ziel „{target}“ wurde im Arbeitsbereich „{workspace}“ nicht gefunden.",
+  "core.orchNoWorkspaceMatched": "Kein Arbeitsbereich stimmt mit „{query}“ überein.",
+  "core.orchNoPaneOrSessionMatched": "Kein Arbeitsbereich, Bereich oder keine Sitzung stimmt mit „{query}“ überein.",
+  "core.reopenExactUnsafe": "Die genaue CLI-Sitzung von {name} konnte nicht sicher wieder geöffnet werden, da eine andere Sitzung denselben Ordner nutzt.",
 };

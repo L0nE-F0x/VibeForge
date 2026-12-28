@@ -612,6 +612,23 @@ export function isAnswerStep(step: { kind: string; action?: string }): boolean {
   return step.kind === "talk" && normalizeTalkAction(step.action) === "answer";
 }
 
+const WATCH_UUID_RE = /^[0-9a-f]{6,12}(?:-[0-9a-f]{3,16}){2,}$/i;
+
+/**
+ * True when a Watch `target` token refers to the active Watch itself ("watch", "active watch",
+ * "current", exact `activeWatchId`, or a Watch UUID, including mistyped/stale UUIDs) rather than a
+ * watched CLI session or workspace.
+ */
+export function isActiveWatchTargetToken(token: string, activeWatchId?: string): boolean {
+  const trimmed = token.trim();
+  if (!trimmed) return true;
+  if (activeWatchId && trimmed.toLowerCase() === activeWatchId.trim().toLowerCase()) return true;
+  if (/^(?:(?:the|my|our|current|active|live|running|this)\s+)*watch(?:\s+session)?$/i.test(trimmed)) return true;
+  if (/^(?:active|current)$/i.test(trimmed)) return true;
+  if (WATCH_UUID_RE.test(trimmed)) return true;
+  return false;
+}
+
 /** `on`: there is a watch already, and only ever one: whoever starts another means that one. */
 export function normalizeWatchAction(rawAction: string | undefined, on: boolean): WatchStepAction | null {
   const key = squash(rawAction ?? "");

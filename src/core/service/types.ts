@@ -9,7 +9,7 @@ import type { Arrival } from "../arrivals.js";
 import type { ComputerUseDriver } from "../computer-use.js";
 import type { RunFiles } from "../runs.js";
 import type { ExecuteBlocker } from "../tasks.js";
-import type { AgentTier, Routine, RunMeta, RunOrigin, Schedule, Settings, Task, ChatRecord, VibyWebKeyService } from "../types.js";
+import type { AgentTier, CodeWorkbenchEvent, Routine, RunMeta, RunOrigin, Schedule, Settings, Task, ChatRecord, VibyWebKeyService } from "../types.js";
 import type { Writer } from "../checkout.js";
 import type { ReplyLog, ReplyOf, TakenBy } from "../replies.js";
 import type { SessionLog } from "../session-ids.js";
@@ -93,6 +93,8 @@ export interface DeskHost {
   lastReply?(opts: { kind: ReplyLog; cwd: string; since: number; words?: string; of?: ReplyOf }): Promise<string | null>;
   /** The session logs a CLI has written in `cwd` since `since`, with when each last changed (core/session-ids.ts). */
   sessionLogs?(opts: { kind: ReplyLog; cwd: string; since: number }): Promise<SessionLog[]>;
+  /** Resolve exact CLI session ID directly from a live PTY process tree (argv + open file descriptors). */
+  resolveProcessSessionId?(pid: number, engineId: string, cwd: string, startedMs: number): Promise<string | null>;
   /** The sub-agents a CLI started in a folder, from the logs it keeps of them (ZERG MODE). */
   swarms?(query: SwarmQuery): Promise<FoundSwarm[]>;
   kill(ptyId: string): Promise<void>;
@@ -149,12 +151,7 @@ export interface DeskHost {
   /** Drive the dedicated Browser view (back, forward, reload, stop, zoom, tabs, etc.). */
   browserCommand?(command: BrowserCommand): void;
   /** Drive Code's side panel, browser preview URL, or pane layout. */
-  codeWorkbench?(
-    event:
-      | { kind: "browser-open"; workspaceId: string; url: string }
-      | { kind: "side"; workspaceId?: string; tab: "files" | "browser" | "close" }
-      | { kind: "pane"; workspaceId?: string; action: "split-right" | "split-down" | "zoom" | "close" | "focus-next" | "focus-prev" },
-  ): void;
+  codeWorkbench?(event: CodeWorkbenchEvent): void;
   /** Open a local folder in the desktop file manager. */
   openFolder?(folderPath: string): Promise<void>;
   /** Copy plain/markdown text to the system clipboard. */
@@ -253,6 +250,9 @@ export interface AgentInput {
   allowRoutines?: boolean;
   goodAt?: string;
   tier?: AgentTier;
+  model?: string;
+  effort?: string;
+  cliMode?: string;
   agyOrchestrator?: AgyOrchestratorConfig | null;
 }
 

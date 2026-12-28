@@ -1,6 +1,9 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import * as launchOptionsMod from "../../shared/launch-options.js";
+import type { SessionLaunchConfig } from "../../shared/launch-options.js";
+import * as intelMod from "../../shared/orchestrator-intel.js";
 import { isDirectory } from "../fsx.js";
 import { diffSince, leaveOutUntouched } from "../vcs.js";
 import { plainPrompt } from "../preamble.js";
@@ -21,11 +24,88 @@ import {
   type RunRestoreResult,
 } from "../snapshots.js";
 import type { RunQuery } from "../store.js";
-import type { RunMeta } from "../types.js";
+import type { EngineRow, LayoutNode, RunMeta } from "../types.js";
 import { type Launched, REVIEW_ORIGINS, type RunBundle, type RunHit, type RunUpkeep, type RunView, type StorageSummary, type TermSize, TWO_DAYS_MS } from "./types.js";
-import type { ServiceCore } from "./core.js";
+import { detectCliConversationLock, type ServiceCore } from "./core.js";
 import type { ChatDesk } from "./chats.js";
 import type { TaskDesk } from "./tasks.js";
+
+function fallbackParseArgsLaunchConfig(row: EngineRow | undefined, argv: readonly string[]): SessionLaunchConfig {
+  const out: SessionLaunchConfig = row ? { engine: row.id } : {};
+  const model = launchOptionsMod.argsModel(argv);
+  if (model) out.model = model;
+  const agyOrch = launchOptionsMod.parseAgySettingsOrchestrator(argv);
+  if (agyOrch) out.agyOrchestrator = agyOrch;
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    const next = argv[i + 1] ?? "";
+    if ((arg === "--effort" || arg === "--reasoning-effort" || arg === "--thinking") && next && !next.startsWith("-")) {
+      out.effort = launchOptionsMod.normalizeEffort(next);
+      i += 1;
+    } else if (/^--(?:effort|reasoning-effort|thinking)=/.test(arg)) {
+      out.effort = launchOptionsMod.normalizeEffort(arg.slice(arg.indexOf("=") + 1));
+    } else if ((arg === "-c" || arg === "--config") && next) {
+      const m = /^model_reasoning_effort\s*=\s*"?([^"\s]+)"?$/.exec(next.trim());
+      if (m) out.effort = launchOptionsMod.normalizeEffort(m[1]);
+      i += 1;
+    } else if ((arg === "--mode" || arg === "--permission-mode") && next && !next.startsWith("-")) {
+      out.cliMode = next.trim();
+      i += 1;
+    } else if (/^--(?:mode|permission-mode)=/.test(arg)) {
+      out.cliMode = arg.slice(arg.indexOf("=") + 1).trim();
+    }
+  }
+  return out;
+}
+
+function readSavedLaunchConfig(row: EngineRow | undefined, argv: readonly string[]): SessionLaunchConfig {
+  const fn = (launchOptionsMod as { parseArgsLaunchConfig?: (engineRow: EngineRow | undefined, args: readonly string[]) => SessionLaunchConfig }).parseArgsLaunchConfig;
+  return fn ? fn(row, argv) : fallbackParseArgsLaunchConfig(row, argv);
+}
+
+function readConversationLock(screen: string): string | null {
+  const fn = (intelMod as { detectConversationLock?: (text: string) => string | null }).detectConversationLock;
+  return (fn ? fn(screen) : null) ?? detectCliConversationLock(screen);
+}
+
+function findMatchingLayoutPaneId(
+  layout: LayoutNode | null,
+  run: Pick<RunMeta, "engine" | "agentId">,
+  model: string | undefined,
+  effort: string | undefined,
+  takenPaneIds: ReadonlySet<string>,
+): string | null {
+  if (!layout) return null;
+  const panes: Array<Extract<LayoutNode, { kind: "pane" }>> = [];
+  const walk = (node: LayoutNode) => {
+    if (node.kind === "pane") panes.push(node);
+    else {
+      walk(node.a);
+      walk(node.b);
+    }
+  };
+  walk(layout);
+  const candidates = panes.filter(
+    (p) =>
+      !takenPaneIds.has(p.id) &&
+      p.launch.type === "engine" &&
+      p.launch.engineId === run.engine &&
+      (p.launch.agentId ?? "") === (run.agentId ?? ""),
+  );
+  if (!candidates.length) return null;
+  const exact = candidates.find(
+    (p) =>
+      p.launch.type === "engine" &&
+      (p.launch.model ?? "") === (model ?? "") &&
+      (p.launch.effort ?? "") === (effort ?? ""),
+  );
+  if (exact) return exact.id;
+  if (model) {
+    const byModel = candidates.find((p) => p.launch.type === "engine" && (p.launch.model ?? "") === model);
+    if (byModel) return byModel.id;
+  }
+  return candidates.length === 1 ? candidates[0].id : candidates[0].id;
+}
 
 /**
  * A run folder changed this recently is measured again on every pass: a change within the same
@@ -167,32 +247,128 @@ export class RunDesk {
       const launched = await this.tasks.continueTask(run.taskId, size, followUp);
       return { ...launched, chatId: null, taskId: run.taskId };
     }
-    const target = this.core.resolveLaunchTarget({ engineId: run.engine, model: run.localModel });
+    const row = this.core.store.readEngineRows().find((item) => item.id === run.engine);
+    const parsedFromArgv = readSavedLaunchConfig(row, run.argv);
+    const savedOpts = run.launchOptions;
+    const agent = run.agentId ? this.core.store.getAgent(run.agentId) : null;
+    const explicitEngineOverride = Boolean(agent && run.engine !== agent.engine);
+    const restoredModel =
+      run.localModel ||
+      savedOpts?.model ||
+      parsedFromArgv.model ||
+      (!explicitEngineOverride ? agent?.model : undefined);
+    const restoredEffort =
+      savedOpts?.effort ||
+      parsedFromArgv.effort ||
+      (!explicitEngineOverride ? agent?.effort : undefined);
+    const restoredCliMode =
+      run.cliMode ||
+      savedOpts?.cliMode ||
+      parsedFromArgv.cliMode ||
+      (!explicitEngineOverride ? agent?.cliMode : undefined);
+    const restoredAgyOrch =
+      run.agyOrchestrator ??
+      savedOpts?.agyOrchestrator ??
+      parsedFromArgv.agyOrchestrator ??
+      (!explicitEngineOverride ? agent?.agyOrchestrator : undefined);
+
+    const target = this.core.resolveLaunchTarget({
+      engineId: run.engine,
+      fromAgent: Boolean(agent && !explicitEngineOverride),
+      model: restoredModel,
+    });
     const engine = this.core.requireEngine(target.engineId, { model: target.model });
     const resume = this.core.resumePlan(engine, run, run.cwd);
     const nativeContinue = resume.native;
-    const agent = run.agentId ? this.core.store.getAgent(run.agentId) : null;
-    const prior = nativeContinue ? null : this.core.transcriptPath(run);
     const next = followUp || run.prompt || "Continue where the previous attempt stopped.";
-    const launched = await this.core.launch({
-      origin: run.origin,
-      title: run.title,
-      engine,
-      cwd: run.cwd,
-      prompt: run.prompt,
-      promptText: nativeContinue ? null : agent ? this.core.preambleFor(agent, next, prior) : plainPrompt(next, prior),
-      pasteAfter: nativeContinue ? followUp : null,
-      continueSession: nativeContinue,
-      resumeArgs: resume.resumeArgs,
-      agentId: run.agentId,
-      routineId: run.routineId,
-      workspaceId: run.workspaceId,
-      continuedFrom: run.id,
-      cliMode: run.cliMode,
-      agyOrchestrator: run.agyOrchestrator ?? agent?.agyOrchestrator,
-      ...size,
-    });
+    const placeInCode = run.origin === "code" && !run.chatId && !run.taskId && !run.routineId;
+    const takenPanes = new Set<string>();
+    if (run.workspaceId) {
+      for (const liveSess of this.core.live.values()) {
+        if (liveSess.workspaceId === run.workspaceId && liveSess.paneId) takenPanes.add(liveSess.paneId);
+      }
+    }
+    const preferredPaneId =
+      (run.paneId && !takenPanes.has(run.paneId) ? run.paneId : null) ??
+      (placeInCode && run.workspaceId
+        ? findMatchingLayoutPaneId(this.core.store.readLayout(run.workspaceId), run, target.model, restoredEffort, takenPanes)
+        : null);
+
+    const launchAttempt = (attemptNative: boolean, attemptResumeArgs: string[] | null) => {
+      const attemptPrior = attemptNative ? null : this.core.transcriptPath(run);
+      return this.core.launch({
+        origin: run.origin,
+        title: run.title,
+        engine,
+        cwd: run.cwd,
+        prompt: run.prompt,
+        promptText: attemptNative ? null : agent ? this.core.preambleFor(agent, next, attemptPrior) : plainPrompt(next, attemptPrior),
+        pasteAfter: attemptNative ? followUp : null,
+        continueSession: attemptNative,
+        resumeArgs: attemptResumeArgs,
+        agentId: run.agentId,
+        routineId: run.routineId,
+        workspaceId: run.workspaceId,
+        continuedFrom: run.id,
+        paneId: preferredPaneId,
+        placeInCode,
+        model: target.model,
+        effort: restoredEffort,
+        cliMode: restoredCliMode,
+        agyOrchestrator: restoredAgyOrch,
+        ...size,
+      });
+    };
+
+    let launched = await launchAttempt(nativeContinue, resume.resumeArgs);
+    if (nativeContinue && this.core.options.host.screen) {
+      const locked = await this.probeEarlyConversationLock(launched.ptyId);
+      if (locked) {
+        await this.core.stopSessionAndWait(launched.ptyId, 3000);
+        // Clear poisoned/colliding resumeArgs on both the original run and the aborted attempt.
+        const latestOrig = this.core.store.getRun(run.id);
+        if (latestOrig?.resumeArgs?.length) this.core.store.saveRun({ ...latestOrig, resumeArgs: null });
+        const aborted = this.core.store.getRun(launched.runId);
+        if (aborted) this.core.store.saveRun({ ...aborted, resumeArgs: null, error: `Recovered from locked conversation: ${locked}` });
+        launched = await launchAttempt(false, null);
+      } else {
+        this.watchLateConversationLock(launched.ptyId, run.id, preferredPaneId, launchAttempt);
+      }
+    }
     return { ...launched, chatId: null, taskId: null };
+  }
+
+  private async probeEarlyConversationLock(ptyId: string): Promise<string | null> {
+    const readScreen = this.core.options.host.screen;
+    if (!readScreen || !this.core.isLive(ptyId)) return null;
+    const first = await readScreen(ptyId).catch(() => "");
+    return readConversationLock(first);
+  }
+
+  private watchLateConversationLock(
+    ptyId: string,
+    originalRunId: string,
+    paneId: string | null,
+    relaunchFresh: (attemptNative: boolean, attemptResumeArgs: string[] | null) => Promise<Launched>,
+  ): void {
+    const delays = [80, 450, 1200, 2500];
+    let recovered = false;
+    for (const ms of delays) {
+      const timer = setTimeout(() => {
+        if (recovered || !this.core.isLive(ptyId)) return;
+        void this.core.checkConversationLock(ptyId).then(async (locked) => {
+          if (!locked || recovered || !this.core.isLive(ptyId)) return;
+          recovered = true;
+          const activePane = this.core.live.get(ptyId)?.paneId ?? paneId;
+          await this.core.stopSessionAndWait(ptyId, 3000);
+          const orig = this.core.store.getRun(originalRunId);
+          if (orig?.resumeArgs?.length) this.core.store.saveRun({ ...orig, resumeArgs: null });
+          const next = await relaunchFresh(false, null).catch(() => null);
+          if (next && activePane) this.core.assignPane(next.ptyId, activePane);
+        });
+      }, ms);
+      timer.unref?.();
+    }
   }
 
   /** A shell whose CLI has already left, and whose run is still being closed. */

@@ -420,6 +420,7 @@ export async function carryOutAgentStep(deps: EntityStepDeps, turn: Orchestrator
     const engineBin = deps.core.store.readEngineRows().find((r) => r.id === step.engineId)?.bin ?? "";
     const agyFromOpts = parseAgyOrchestratorFromOptions(step.options, step.engineId, engineBin);
     const agyOrchestrator = step.agyOrchestrator ?? (agyFromOpts.set ? agyFromOpts.value ?? null : undefined);
+    const cliMode = (step.cliMode || opts.str("mode") || "").trim();
     const saved = deps.library.saveAgent({
       name: (step.name ?? "").trim(),
       engine: step.engineId,
@@ -429,6 +430,9 @@ export async function carryOutAgentStep(deps: EntityStepDeps, turn: Orchestrator
       allowRoutines,
       goodAt,
       tier,
+      ...(step.model ? { model: step.model } : {}),
+      ...(step.effort ? { effort: step.effort } : {}),
+      ...(cliMode ? { cliMode } : {}),
       ...(agyOrchestrator !== undefined ? { agyOrchestrator } : {}),
     });
     step.target = saved.id;
@@ -550,6 +554,7 @@ export async function carryOutAgentStep(deps: EntityStepDeps, turn: Orchestrator
   const nextEngineBin = deps.core.store.readEngineRows().find((r) => r.id === nextEngine)?.bin ?? "";
   const agyFromOpts = parseAgyOrchestratorFromOptions(step.options, nextEngine, nextEngineBin);
   const agyOrchestrator = step.agyOrchestrator ?? (agyFromOpts.set ? agyFromOpts.value ?? null : undefined);
+  const cliMode = step.cliMode || (opts.has("mode") ? opts.str("mode") : undefined);
   const saved = deps.library.saveAgent({
     id: existing.id,
     name: step.name?.trim() || existing.name,
@@ -560,6 +565,9 @@ export async function carryOutAgentStep(deps: EntityStepDeps, turn: Orchestrator
     allowRoutines,
     goodAt,
     tier,
+    ...(step.model !== undefined ? { model: step.model } : {}),
+    ...(step.effort !== undefined ? { effort: step.effort } : {}),
+    ...(cliMode !== undefined ? { cliMode } : {}),
     ...(agyOrchestrator !== undefined ? { agyOrchestrator } : {}),
   });
   step.result = `Updated agent ${saved.name}.${await syncOption(deps, "agent", saved.id, opts)}`;
@@ -695,6 +703,11 @@ export async function carryOutRoutineStep(deps: EntityStepDeps, turn: Orchestrat
       enabled: opts.bool("enabled") ?? existing.enabled,
       notify: opts.bool("notify") ?? existing.notify,
       shareCheckout: opts.bool("shareCheckout") ?? existing.shareCheckout,
+      ...(step.engineId ? { engine: step.engineId } : {}),
+      ...(step.model ? { model: step.model } : {}),
+      ...(step.effort ? { effort: step.effort } : {}),
+      ...(step.cliMode ? { cliMode: step.cliMode } : {}),
+      ...(step.agyOrchestrator ? { agyOrchestrator: step.agyOrchestrator } : {}),
     });
     step.result = `Updated routine ${saved.name}.`;
     return;
@@ -802,6 +815,11 @@ export async function carryOutTaskStep(deps: EntityStepDeps, turn: OrchestratorT
       workspaceId: clearWorkspace ? null : step.workspaceId ? step.workspaceId : existing.workspaceId,
       isolated: opts.bool("isolated") ?? existing.isolated,
       shareCheckout: opts.bool("shareCheckout") ?? existing.shareCheckout,
+      ...(step.engineId ? { engine: step.engineId } : {}),
+      ...(step.model ? { model: step.model } : {}),
+      ...(step.effort ? { effort: step.effort } : {}),
+      ...(step.cliMode ? { cliMode: step.cliMode } : {}),
+      ...(step.agyOrchestrator ? { agyOrchestrator: step.agyOrchestrator } : {}),
     });
     if (step.status?.trim()) {
       const nextStatus = parseTaskStatus(step.status);
@@ -951,7 +969,12 @@ export async function carryOutChatStep(deps: EntityStepDeps, turn: OrchestratorT
     return;
   }
   if (action === "set-engine") {
-    deps.chats.setChatEngine(step.target, step.engineId);
+    deps.chats.setChatEngine(step.target, step.engineId, {
+      ...(step.model ? { model: step.model } : {}),
+      ...(step.effort ? { effort: step.effort } : {}),
+      ...(step.cliMode ? { cliMode: step.cliMode } : {}),
+      ...(step.agyOrchestrator ? { agyOrchestrator: step.agyOrchestrator } : {}),
+    });
     step.result = `Switched chat CLI to ${step.engineId}.`;
     return;
   }
@@ -984,11 +1007,27 @@ export async function carryOutRunStep(deps: EntityStepDeps, step: OrchestratorSt
     const launched = await deps.runs.continueRun(step.target, START_SIZE, step.prompt.trim() || null);
     step.ptyId = launched.ptyId;
     step.runId = launched.runId;
+    const contRun = deps.core.store.getRun(launched.runId);
+    if (contRun?.workspaceId) {
+      step.openedWorkspaceId = contRun.workspaceId;
+      if (!step.workspaceId) step.workspaceId = contRun.workspaceId;
+    }
     return;
   }
   if (action === "stop") {
-    await deps.core.stopRun(step.target);
-    step.result = "Stopped run.";
+    const runBefore = deps.core.store.getRun(step.target);
+    await deps.core.stopSessionAndWait(step.target);
+    const closePane = parseOptions(step.options).bool("closePane") === true;
+    if (closePane && runBefore?.workspaceId) {
+      await deps.workspaces.closeWorkspacePanes({
+        workspaceId: runBefore.workspaceId,
+        runIds: [runBefore.id],
+        ...(runBefore.paneId ? { paneIds: [runBefore.paneId] } : {}),
+        stopLive: false,
+      });
+      if (!step.workspaceId) step.workspaceId = runBefore.workspaceId;
+    }
+    step.result = closePane ? "Stopped run and closed its pane." : "Stopped run.";
     return;
   }
   if (action === "mark-reviewed" || action === "mark-unreviewed") {
@@ -1204,6 +1243,112 @@ function oneRowLayout(layout: LayoutNode): LayoutNode {
   return build(panes);
 }
 
+function resolveWorkbenchCloseTarget(
+  deps: EntityStepDeps,
+  step: OrchestratorStep,
+  targetQuery: string | undefined,
+): {
+  workspace: { id: string; name: string };
+  paneIds: string[];
+  ptyIds: string[];
+  runIds: string[];
+} {
+  const opts = parseOptions(step.options);
+  const splitList = (raw: string | undefined): string[] =>
+    (raw ?? "")
+      .split(/[,;\s]+/)
+      .map((item) => item.trim())
+      .filter(Boolean);
+  const paneIds = [...splitList(opts.str("paneId")), ...splitList(opts.str("pane")), ...splitList(opts.str("panes"))];
+  const ptyIds = [...splitList(opts.str("ptyId")), ...splitList(opts.str("pty")), ...splitList(opts.str("ptys"))];
+  const runIds = [...splitList(opts.str("runId")), ...splitList(opts.str("run")), ...splitList(opts.str("runs"))];
+  const optWorkspace = (opts.str("workspaceId") || opts.str("workspace") || "").trim();
+
+  const allWs = deps.workspaces.listWorkspaces();
+  const workspaces = allWs.workspaces;
+  const squashWords = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  const matchWorkspace = (raw: string) => {
+    const q = raw.trim();
+    if (!q) return null;
+    const lower = q.toLowerCase();
+    const qWords = squashWords(q);
+    const byExact =
+      workspaces.find((w) => w.id === q) ??
+      workspaces.find((w) => w.name.toLowerCase() === lower) ??
+      (qWords ? workspaces.find((w) => squashWords(w.name) === qWords || squashWords(path.basename(w.path)) === qWords) : undefined) ??
+      workspaces.find((w) => path.resolve(w.path) === path.resolve(expandHome(q)));
+    if (byExact) return byExact;
+    const partial = workspaces.filter((w) => {
+      if (w.name.toLowerCase().includes(lower) || path.basename(w.path).toLowerCase() === lower) return true;
+      if (!qWords) return false;
+      return ` ${squashWords(w.name)} `.includes(` ${qWords} `) || ` ${squashWords(path.basename(w.path))} `.includes(` ${qWords} `);
+    });
+    return partial.length === 1 ? partial[0] : null;
+  };
+
+  if (step.workspaceId) {
+    const ws = deps.core.workspaceById(step.workspaceId);
+    if (!ws) throw new Error(`Workspace "${step.workspaceId}" was not found.`);
+    const q = (targetQuery ?? "").trim();
+    if (q && matchWorkspace(q)?.id !== ws.id) {
+      const liveSess = deps.core.live.get(q);
+      if (liveSess && liveSess.workspaceId === ws.id) ptyIds.push(q);
+      else {
+        const savedRun = deps.core.store.getRun(q);
+        if (savedRun && savedRun.workspaceId === ws.id) runIds.push(q);
+        else {
+          const layout = deps.workspaces.getLayout(ws.id);
+          const layoutPanes = layout ? collectPanes(layout) : [];
+          if (layoutPanes.some((p) => p.id === q)) paneIds.push(q);
+          else throw new Error(`Target "${q}" was not found in workspace "${ws.name}".`);
+        }
+      }
+    }
+    return { workspace: ws, paneIds: [...new Set(paneIds)], ptyIds: [...new Set(ptyIds)], runIds: [...new Set(runIds)] };
+  }
+
+  if (optWorkspace) {
+    const ws = matchWorkspace(optWorkspace);
+    if (!ws) throw new Error(`No workspace matched "${optWorkspace}".`);
+    return { workspace: ws, paneIds: [...new Set(paneIds)], ptyIds: [...new Set(ptyIds)], runIds: [...new Set(runIds)] };
+  }
+
+  const q = (targetQuery ?? "").trim();
+  if (q) {
+    const ws = matchWorkspace(q);
+    if (ws) {
+      return { workspace: ws, paneIds: [...new Set(paneIds)], ptyIds: [...new Set(ptyIds)], runIds: [...new Set(runIds)] };
+    }
+    const liveSess = deps.core.live.get(q);
+    if (liveSess?.workspaceId) {
+      const sessWs = deps.core.workspaceById(liveSess.workspaceId);
+      if (!sessWs) throw new Error(`Workspace "${liveSess.workspaceId}" was not found.`);
+      ptyIds.push(q);
+      return { workspace: sessWs, paneIds: [...new Set(paneIds)], ptyIds: [...new Set(ptyIds)], runIds: [...new Set(runIds)] };
+    }
+    const savedRun = deps.core.store.getRun(q);
+    if (savedRun?.workspaceId) {
+      const runWs = deps.core.workspaceById(savedRun.workspaceId);
+      if (!runWs) throw new Error(`Workspace "${savedRun.workspaceId}" was not found.`);
+      runIds.push(q);
+      return { workspace: runWs, paneIds: [...new Set(paneIds)], ptyIds: [...new Set(ptyIds)], runIds: [...new Set(runIds)] };
+    }
+    for (const candidateWs of workspaces) {
+      const layout = deps.workspaces.getLayout(candidateWs.id);
+      if (layout && collectPanes(layout).some((p) => p.id === q)) {
+        paneIds.push(q);
+        return { workspace: candidateWs, paneIds: [...new Set(paneIds)], ptyIds: [...new Set(ptyIds)], runIds: [...new Set(runIds)] };
+      }
+    }
+    // Fail closed: never fall back to the currently focused workspace when an explicit target missed!
+    throw new Error(`No workspace, pane, or session matched "${q}".`);
+  }
+
+  const fallbackId = allWs.lastWorkspaceId || workspaces[0]?.id || "";
+  const fallbackWs = fallbackId ? deps.core.workspaceById(fallbackId) : null;
+  if (!fallbackWs) throw new Error("Open a workspace first.");
+  return { workspace: fallbackWs, paneIds: [...new Set(paneIds)], ptyIds: [...new Set(ptyIds)], runIds: [...new Set(runIds)] };
+}
 function findRambleItem(deps: EntityStepDeps, target: string | undefined) {
   const items = deps.rambles?.list() ?? [];
   if (!items.length) throw new Error("RambleVibes inbox is empty.");
@@ -1302,9 +1447,71 @@ export async function carryOutWorkbenchStep(deps: EntityStepDeps, step: Orchestr
     deps.core.options.host.codeWorkbench?.({ kind: "side", ...(step.workspaceId ? { workspaceId: step.workspaceId } : {}), tab: action.tab });
     return;
   }
+  if (action.op === "close-panes") {
+    const resolved = resolveWorkbenchCloseTarget(deps, step, action.target);
+    step.openedWorkspaceId = resolved.workspace.id;
+    if (!step.workspaceId) step.workspaceId = resolved.workspace.id;
+    const closed = await deps.workspaces.closeWorkspacePanes({
+      workspaceId: resolved.workspace.id,
+      ...(resolved.paneIds.length ? { paneIds: resolved.paneIds } : {}),
+      ...(resolved.ptyIds.length ? { ptyIds: resolved.ptyIds } : {}),
+      ...(resolved.runIds.length ? { runIds: resolved.runIds } : {}),
+      scope: action.scope,
+      stopLive: true,
+    });
+    const stoppedNote = closed.stoppedPtyIds.length
+      ? ` and stopped ${closed.stoppedPtyIds.length} session${closed.stoppedPtyIds.length === 1 ? "" : "s"}`
+      : "";
+    step.result = `Closed ${closed.closedPaneIds.length} pane${closed.closedPaneIds.length === 1 ? "" : "s"}${stoppedNote} in ${resolved.workspace.name}.`;
+    return;
+  }
   if (action.op === "pane") {
-    if (step.workspaceId) deps.core.options.host.show?.({ view: "code", workspaceId: step.workspaceId }, !deps.hasCall());
-    deps.core.options.host.codeWorkbench?.({ kind: "pane", ...(step.workspaceId ? { workspaceId: step.workspaceId } : {}), action: action.action });
+    const opts = parseOptions(step.options);
+    const hasExplicitCloseFilter =
+      action.action === "close" &&
+      Boolean(
+        action.scope ||
+          action.target ||
+          opts.str("paneId") ||
+          opts.str("pane") ||
+          opts.str("panes") ||
+          opts.str("ptyId") ||
+          opts.str("pty") ||
+          opts.str("ptys") ||
+          opts.str("runId") ||
+          opts.str("run") ||
+          opts.str("runs"),
+      );
+    if (hasExplicitCloseFilter) {
+      const resolved = resolveWorkbenchCloseTarget(deps, step, action.target);
+      step.openedWorkspaceId = resolved.workspace.id;
+      if (!step.workspaceId) step.workspaceId = resolved.workspace.id;
+      const useScope =
+        action.scope ??
+        (!resolved.paneIds.length && !resolved.ptyIds.length && !resolved.runIds.length ? ("stale" as const) : undefined);
+      const closed = await deps.workspaces.closeWorkspacePanes({
+        workspaceId: resolved.workspace.id,
+        ...(resolved.paneIds.length ? { paneIds: resolved.paneIds } : {}),
+        ...(resolved.ptyIds.length ? { ptyIds: resolved.ptyIds } : {}),
+        ...(resolved.runIds.length ? { runIds: resolved.runIds } : {}),
+        ...(useScope ? { scope: useScope } : {}),
+        stopLive: true,
+      });
+      const stoppedNote = closed.stoppedPtyIds.length
+        ? ` and stopped ${closed.stoppedPtyIds.length} session${closed.stoppedPtyIds.length === 1 ? "" : "s"}`
+        : "";
+      step.result = `Closed ${closed.closedPaneIds.length} pane${closed.closedPaneIds.length === 1 ? "" : "s"}${stoppedNote} in ${resolved.workspace.name}.`;
+      return;
+    }
+    if (step.workspaceId && action.action !== "close") {
+      deps.core.options.host.show?.({ view: "code", workspaceId: step.workspaceId }, !deps.hasCall());
+    }
+    deps.core.options.host.codeWorkbench?.({
+      kind: "pane",
+      ...(step.workspaceId ? { workspaceId: step.workspaceId } : {}),
+      action: action.action,
+      ...(action.force ? { force: true } : {}),
+    });
     return;
   }
   if (action.op === "pane-layout") {
@@ -1336,19 +1543,39 @@ export async function carryOutWorkbenchStep(deps: EntityStepDeps, step: Orchestr
     }
     if (!deps.runs) throw new Error("That run no longer exists.");
     const q = action.target?.trim().toLowerCase() ?? "";
+    const qWords = q.replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+    const scopedRuns = step.workspaceId ? cutOff.runs.filter((run) => run.workspaceId === step.workspaceId) : cutOff.runs;
     const picked = q
-      ? cutOff.runs.filter((run) => run.runId.toLowerCase() === q || run.title.toLowerCase().includes(q))
-      : cutOff.runs;
-    if (!picked.length) throw new Error(`No cut-off session matched "${action.target}".`);
+      ? scopedRuns.filter((run) => {
+          if (run.runId.toLowerCase() === q || run.title.toLowerCase().includes(q)) return true;
+          if (qWords && ` ${run.title.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim()} `.includes(` ${qWords} `)) return true;
+          const ws = run.workspaceId ? deps.core.workspaceById(run.workspaceId) : null;
+          if (!ws) return false;
+          if (ws.id.toLowerCase() === q || ws.name.toLowerCase() === q || ws.name.toLowerCase().includes(q)) return true;
+          return Boolean(qWords && ` ${ws.name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim()} `.includes(` ${qWords} `));
+        })
+      : scopedRuns;
+    if (!picked.length) throw new Error(`No cut-off session matched "${action.target || step.workspaceId}".`);
     const continued: string[] = [];
     const errors: string[] = [];
+    const wsIds = new Set<string>();
     for (const run of picked) {
       try {
-        await deps.runs.continueRun(run.runId, START_SIZE);
+        const res = await deps.runs.continueRun(run.runId, START_SIZE);
         continued.push(run.runId);
+        if (run.workspaceId) wsIds.add(run.workspaceId);
+        if (picked.length === 1) {
+          step.ptyId = res.ptyId;
+          step.runId = res.runId;
+        }
       } catch (err) {
         errors.push(`${run.title}: ${err instanceof Error ? err.message : String(err)}`);
       }
+    }
+    if (wsIds.size === 1) {
+      const onlyWs = [...wsIds][0];
+      step.openedWorkspaceId = onlyWs;
+      if (!step.workspaceId) step.workspaceId = onlyWs;
     }
     if (continued.length) deps.core.settleCutOff(continued);
     if (!continued.length && errors.length) {

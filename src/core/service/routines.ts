@@ -238,10 +238,11 @@ export class RoutineDesk {
       if (folder && !insideGitRepo(folder)) throw new Error("A separate copy needs the agent's folder to be in a git repository.");
     }
     const nextEngine = input.engine === undefined ? existing?.engine : input.engine?.trim() || undefined;
-    const nextModel = input.model === undefined ? existing?.model : input.model?.trim() || undefined;
-    const nextEffort = input.effort === undefined ? existing?.effort : normalizeEffort(input.effort ?? undefined) || undefined;
-    const nextMode = input.cliMode === undefined ? existing?.cliMode : input.cliMode?.trim() || undefined;
-    const nextOrch = input.agyOrchestrator === undefined ? existing?.agyOrchestrator : normalizeAgyOrchestrator(input.agyOrchestrator);
+    const sameEngine = input.engine === undefined || nextEngine === existing?.engine;
+    const nextModel = input.model === undefined ? (sameEngine ? existing?.model : undefined) : input.model?.trim() || undefined;
+    const nextEffort = input.effort === undefined ? (sameEngine ? existing?.effort : undefined) : normalizeEffort(input.effort ?? undefined) || undefined;
+    const nextMode = input.cliMode === undefined ? (sameEngine ? existing?.cliMode : undefined) : input.cliMode?.trim() || undefined;
+    const nextOrch = input.agyOrchestrator === undefined ? (sameEngine ? existing?.agyOrchestrator : undefined) : normalizeAgyOrchestrator(input.agyOrchestrator);
     const routine: Routine = {
       id: existing?.id ?? this.core.freeId("routines", name, ".yaml", (id) => this.core.store.queryRuns({ routineId: id, limit: 1 }).length > 0),
       name,
@@ -730,19 +731,22 @@ export class RoutineDesk {
       if (prepared.created) made = prepared.copy;
     }
     const explicitOverride = Boolean(routine.engine && routine.engine !== agent.engine);
-    const target = this.core.resolveLaunchTarget({ engineId: routine.engine || agent.engine, fromAgent: !explicitOverride, model: routine.model });
+    const requestedModel = routine.model || (!explicitOverride ? agent.model : undefined);
+    const requestedEffort = routine.effort || (!explicitOverride ? agent.effort : undefined);
+    const requestedCliMode = routine.cliMode || (!explicitOverride ? agent.cliMode : undefined);
+    const target = this.core.resolveLaunchTarget({ engineId: routine.engine || agent.engine, fromAgent: !explicitOverride, model: requestedModel });
     const engine = this.core.requireEngine(target.engineId, { model: target.model });
     const resolvedAgy = resolveAgyOrchestratorLaunch(engine.row, {
       explicit: routine.agyOrchestrator,
       agentOrch: agent.agyOrchestrator,
       model: target.model,
-      effort: routine.effort,
+      effort: requestedEffort,
     });
     const agyOrchestrator = resolvedAgy.agyOrchestrator ?? undefined;
     const check = validateLaunchConfig(engine.row, {
       model: target.model,
-      effort: routine.effort,
-      cliMode: routine.cliMode,
+      effort: requestedEffort,
+      cliMode: requestedCliMode,
       agyOrchestrator,
     });
     if (!check.ok) throw new Error(check.reason);
@@ -767,7 +771,7 @@ export class RoutineDesk {
         ...(workspace ? { workspaceId: workspace.id } : {}),
         model: target.model,
         effort: resolvedAgy.effort || undefined,
-        cliMode: routine.cliMode,
+        cliMode: requestedCliMode,
         agyOrchestrator,
         setupCommand,
         setupNotes,

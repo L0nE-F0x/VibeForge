@@ -1,4 +1,5 @@
-import type { ReactElement } from "react";
+import { act, type ReactElement } from "react";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { defaultSettings } from "../../src/core/store/config.js";
@@ -16,9 +17,19 @@ import { WatchButton, WatchDetails, WatchForm, WatchStrip, waitingBesides } from
 // Viby on watch in the window, as it is drawn. What a click does, and a whole watch in the built
 // app: e2e/viby-watch.e2e.ts.
 
-const here = vi.hoisted(() => ({ orchestrator: { data: {} as unknown }, live: { data: [] as unknown[] }, settings: { data: {} as unknown }, engines: { data: [] as unknown[] } }));
+const here = vi.hoisted(() => ({
+  orchestrator: { data: {} as unknown },
+  live: { data: [] as unknown[] },
+  settings: { data: {} as unknown },
+  engines: { data: [] as unknown[] },
+  calls: [] as Array<{ method: string; args: unknown[] }>,
+}));
 vi.mock("../../src/ui/api.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../src/ui/api.js")>()),
+  call: vi.fn(async (method: string, ...args: unknown[]) => {
+    here.calls.push({ method, args });
+    return undefined;
+  }),
   useOrchestrator: () => here.orchestrator,
   useLive: () => here.live,
   useSettings: () => here.settings,
@@ -334,5 +345,233 @@ describe("Settings → Viby → On watch", () => {
 
   it("shows a CLI that is gone, as long as it is picked", () => {
     expect(chosen(card({ engine: "claude-old" }))[0]).toBe("claude-old");
+  });
+});
+
+describe("live WatchForm IPC prop sync & non-clobbering Save", () => {
+  class MiniNode {
+    nodeType: number;
+    nodeName: string;
+    ownerDocument: MiniDoc | null;
+    childNodes: MiniNode[] = [];
+    parentNode: MiniNode | null = null;
+    constructor(nodeType: number, nodeName: string, ownerDocument: MiniDoc | null) {
+      this.nodeType = nodeType;
+      this.nodeName = nodeName;
+      this.ownerDocument = ownerDocument;
+    }
+    get firstChild(): MiniNode | null {
+      return this.childNodes[0] ?? null;
+    }
+    get nextSibling(): MiniNode | null {
+      if (!this.parentNode) return null;
+      const idx = this.parentNode.childNodes.indexOf(this);
+      return idx >= 0 ? (this.parentNode.childNodes[idx + 1] ?? null) : null;
+    }
+    get isConnected(): boolean {
+      for (let p: MiniNode | null = this; p; p = p.parentNode) {
+        if (p.nodeType === 9) return true;
+      }
+      return false;
+    }
+    contains(other: MiniNode | null): boolean {
+      for (let p: MiniNode | null = other; p; p = p.parentNode) {
+        if (p === this) return true;
+      }
+      return false;
+    }
+    appendChild<T extends MiniNode>(child: T): T {
+      if (child.parentNode) child.parentNode.removeChild(child);
+      child.parentNode = this;
+      this.childNodes.push(child);
+      return child;
+    }
+    removeChild<T extends MiniNode>(child: T): T {
+      const idx = this.childNodes.indexOf(child);
+      if (idx >= 0) {
+        this.childNodes.splice(idx, 1);
+        child.parentNode = null;
+      }
+      return child;
+    }
+    insertBefore<T extends MiniNode>(child: T, ref: MiniNode | null): T {
+      if (!ref) return this.appendChild(child);
+      if (child.parentNode) child.parentNode.removeChild(child);
+      const idx = this.childNodes.indexOf(ref);
+      child.parentNode = this;
+      this.childNodes.splice(idx >= 0 ? idx : this.childNodes.length, 0, child);
+      return child;
+    }
+  }
+
+  class MiniText extends MiniNode {
+    nodeValue: string;
+    constructor(text: string, doc: MiniDoc) {
+      super(3, "#text", doc);
+      this.nodeValue = String(text);
+    }
+    get data(): string {
+      return this.nodeValue;
+    }
+    set data(val: string) {
+      this.nodeValue = String(val);
+    }
+  }
+
+  class MiniElement extends MiniNode {
+    tagName: string;
+    namespaceURI: string;
+    style: Record<string, string> = {};
+    attributes = new Map<string, string>();
+    checked = false;
+    value = "";
+    disabled = false;
+    type = "";
+    constructor(tag: string, doc: MiniDoc, ns = "http://www.w3.org/1999/xhtml") {
+      super(1, tag.toUpperCase(), doc);
+      this.tagName = tag.toUpperCase();
+      this.namespaceURI = ns;
+    }
+    setAttribute(k: string, v: string): void {
+      this.attributes.set(k, String(v));
+      if (k === "type") this.type = String(v);
+    }
+    getAttribute(k: string): string | null {
+      return this.attributes.get(k) ?? null;
+    }
+    removeAttribute(k: string): void {
+      this.attributes.delete(k);
+    }
+    addEventListener(): void {}
+    removeEventListener(): void {}
+    focus(): void {}
+    set textContent(val: string) {
+      this.childNodes = val && this.ownerDocument ? [new MiniText(val, this.ownerDocument)] : [];
+    }
+    get textContent(): string {
+      return this.childNodes.map((c) => (c instanceof MiniText ? c.nodeValue : c instanceof MiniElement ? c.textContent : "")).join("");
+    }
+    findAll(pred: (el: MiniElement) => boolean): MiniElement[] {
+      const found: MiniElement[] = [];
+      const walk = (n: MiniNode) => {
+        if (n instanceof MiniElement && pred(n)) found.push(n);
+        for (const child of n.childNodes) walk(child);
+      };
+      walk(this);
+      return found;
+    }
+  }
+
+  class MiniDoc extends MiniNode {
+    documentElement: MiniElement;
+    body: MiniElement;
+    activeElement: MiniElement;
+    defaultView: Record<string, unknown> = {};
+    constructor() {
+      super(9, "#document", null);
+      this.ownerDocument = this;
+      this.documentElement = new MiniElement("html", this);
+      this.body = new MiniElement("body", this);
+      this.activeElement = this.body;
+    }
+    createElement(tag: string): MiniElement {
+      return new MiniElement(tag, this);
+    }
+    createElementNS(ns: string, tag: string): MiniElement {
+      return new MiniElement(tag, this, ns);
+    }
+    createTextNode(text: string): MiniText {
+      return new MiniText(text, this);
+    }
+    addEventListener(): void {}
+    removeEventListener(): void {}
+  }
+
+  const reactPropsOf = (el: MiniElement): Record<string, unknown> => {
+    const key = Object.keys(el).find((k) => k.startsWith("__reactProps$"));
+    return (key ? (el as unknown as Record<string, unknown>)[key] : {}) as Record<string, unknown>;
+  };
+
+  it("flips all 5 permission switches ON live when watch.allowed updates while WatchForm is open, and Save after editing goal does not clobber them", async () => {
+    const prevAct = (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT;
+    (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+    const doc = new MiniDoc();
+    const win = {
+      document: doc,
+      navigator: { userAgent: "" },
+      HTMLIFrameElement: class {},
+      HTMLElement: MiniElement,
+      SVGElement: MiniElement,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    };
+    doc.defaultView = win;
+    vi.stubGlobal("document", doc);
+    vi.stubGlobal("window", win);
+    vi.stubGlobal("HTMLElement", MiniElement);
+    vi.stubGlobal("SVGElement", MiniElement);
+    here.calls.length = 0;
+
+    try {
+      const container = doc.createElement("div");
+      doc.body.appendChild(container);
+      const root = createRoot(container as unknown as Element);
+      const onClose = vi.fn();
+
+      const renderForm = async (currentWatch: WatchView) => {
+        here.orchestrator.data = viby({ watch: currentWatch });
+        await act(async () => {
+          root.render(
+            <StaticPrivacyProvider active={false}>
+              <NavProvider>
+                <ToastProvider>
+                  <ConfirmProvider>
+                    <WatchForm watch={currentWatch} onClose={onClose} />
+                  </ConfirmProvider>
+                </ToastProvider>
+              </NavProvider>
+            </StaticPrivacyProvider>,
+          );
+        });
+      };
+
+      // 1. Open Change the watch modal with all 5 permission switches OFF.
+      await renderForm(watch({ allowed: [] }));
+      const switchesOf = () =>
+        container
+          .findAll((el) => el.tagName === "INPUT" && el.type === "checkbox")
+          .slice(2)
+          .map((el) => el.checked);
+      expect(switchesOf()).toEqual([false, false, false, false, false]);
+
+      // 2. While the modal remains open, Viby updates watch.allowed to all 5 WATCH_EXTRAS over IPC!
+      await renderForm(watch({ allowed: [...WATCH_EXTRAS] }));
+      expect(switchesOf()).toEqual([true, true, true, true, true]);
+
+      // 3. User edits ONLY the Goal textarea (leaving switches untouched) and clicks Save.
+      const goalArea = container.findAll((el) => el.tagName === "TEXTAREA")[0]!;
+      await act(async () => {
+        const onChange = reactPropsOf(goalArea).onChange as (ev: { target: { value: string } }) => void;
+        onChange({ target: { value: "Ship Base Reality vertical slice" } });
+      });
+
+      const saveBtn = container.findAll((el) => el.tagName === "BUTTON" && el.textContent.includes("Save"))[0]!;
+      await act(async () => {
+        const onClick = reactPropsOf(saveBtn).onClick as () => void;
+        onClick();
+      });
+
+      const changeCalls = here.calls.filter((c) => c.method === "watch.change");
+      expect(changeCalls).toHaveLength(1);
+      expect(changeCalls[0]?.args[0]).toEqual({ goal: "Ship Base Reality vertical slice" });
+      expect(changeCalls[0]?.args[0]).not.toHaveProperty("allowed");
+
+      await act(async () => {
+        root.unmount();
+      });
+    } finally {
+      (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = prevAct;
+      vi.unstubAllGlobals();
+    }
   });
 });

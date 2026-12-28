@@ -58,6 +58,7 @@ export interface SessionLaunchConfig {
   model?: string;
   effort?: string;
   cliMode?: string;
+  swarm?: boolean;
   agyOrchestrator?: AgyOrchestratorConfig;
 }
 
@@ -783,6 +784,167 @@ export function effortForModel(row: Pick<EngineRow, "id" | "bin">, model: string
   return levels.includes(asked) ? asked : "";
 }
 
+const LAUNCH_KIND_LABEL: Record<LaunchKind, string> = {
+  claude: "Claude Code",
+  grok: "Grok Build",
+  codex: "Codex",
+  agy: "Antigravity",
+  copilot: "GitHub Copilot",
+  muse: "Muse",
+  pi: "Pi",
+  kimi: "Kimi Code",
+  cursor: "Cursor Agent",
+};
+
+export interface ModelCatalogLookup {
+  codexModels?: readonly string[];
+  grokModels?: readonly string[];
+  agyModels?: readonly string[];
+}
+
+const normModelSlug = (value: string) => value.trim().toLowerCase().replace(/[\s_]+/g, "-");
+const squashModelSlug = (value: string) => value.trim().toLowerCase().replace(/[^a-z0-9]+/g, "");
+
+/**
+ * Normalize a spoken, display-cased, or spec-authored model name (e.g. "GPT-6.3 Astra") to its
+ * canonical CLI model slug ("gpt-6.3-astra"), matching discovered catalog entries first.
+ */
+export function canonicalizeModelName(rawModel: string | undefined, catalogModels?: readonly string[]): string | undefined {
+  const trimmed = (rawModel ?? "").trim();
+  if (!trimmed) return undefined;
+  if (catalogModels?.length) {
+    const exact = catalogModels.find((m) => m === trimmed);
+    if (exact) return exact;
+    const lower = trimmed.toLowerCase();
+    const ci = catalogModels.find((m) => m.toLowerCase() === lower);
+    if (ci) return ci;
+    const norm = normModelSlug(trimmed);
+    const byNorm = catalogModels.find((m) => normModelSlug(m) === norm);
+    if (byNorm) return byNorm;
+    const squashed = squashModelSlug(trimmed);
+    if (squashed) {
+      const bySquash = catalogModels.find((m) => squashModelSlug(m) === squashed);
+      if (bySquash) return bySquash;
+    }
+  }
+  const hyphen = normModelSlug(trimmed);
+  const dotHyphen = hyphen.replace(/\./g, "-");
+  if (
+    !/^(?:claude[-_]|opus$|sonnet$)/i.test(hyphen) &&
+    (AGY_FAMILY_ALIASES[hyphen] ||
+      AGY_FAMILY_ALIASES[dotHyphen] ||
+      (/^(?:gemini|neon|carbon|helium|hydrogen|orchestrator)\b/i.test(trimmed) && /\([^)]+\)$/.test(trimmed)))
+  ) {
+    const agy = resolveAgySingleModel(trimmed);
+    if (agy) return agy;
+  }
+  const direct = cleanModel(trimmed);
+  if (direct) {
+    if (/^(?:gpt|chatgpt|codex|o[134](?:$|[-_.])|claude|opus|sonnet|haiku|fable|grok|gemini)\b/i.test(direct)) {
+      return direct.toLowerCase();
+    }
+    return direct;
+  }
+  const slugged = cleanModel(hyphen);
+  return slugged || undefined;
+}
+
+/**
+ * Infer which native vendor CLI owns `model` when the model belongs unambiguously to one vendor's
+ * family or discovered catalog; returns `null` for unknown or custom model names.
+ */
+export function inferEngineKindForModel(model: string | undefined, catalogs?: ModelCatalogLookup): LaunchKind | null {
+  const raw = (model ?? "").trim();
+  if (!raw) return null;
+  const withoutParen = raw.replace(/\s*\([^)]*\)$/, "").trim();
+  const squashed = squashModelSlug(raw);
+  const norm = normModelSlug(withoutParen);
+  if (squashed && catalogs?.codexModels?.some((m) => squashModelSlug(m) === squashed)) return "codex";
+  if (squashed && catalogs?.grokModels?.some((m) => squashModelSlug(m) === squashed)) return "grok";
+  // Prose phrases like "codex move the port" or "claude write the changelog" are not model names.
+  const words = withoutParen.split(/\s+/).filter(Boolean);
+  if (words.length > 3) return null;
+  if (words.length > 1) {
+    const looksLikeDisplayModel =
+      /^(?:gpt[-\s]?\d|chatgpt[-\s]|o[134](?:\s|$|-)|claude[-\s]+(?:opus|sonnet|haiku|fable|\d)|(?:opus|sonnet|haiku|fable)\s+\d|grok[-\s]+\d|gemini[-\s]+(?:\d|pro|flash|neon|carbon|helium|hydrogen)|(?:neon|carbon|helium|hydrogen)\s+\(|orchestrator\s*\()/i.test(
+        raw,
+      ) ||
+      Boolean(AGY_FAMILY_ALIASES[norm]) ||
+      Boolean(AGY_FAMILY_ALIASES[norm.replace(/\./g, "-")]);
+    if (!looksLikeDisplayModel) return null;
+  }
+  if (/^(?:gpt-\d|gpt\d|chatgpt-|codex(?:$|[-_.]\d|[-_.](?:mini|max|pro|spark|preview|latest))|o[134](?:$|[-_.]))/i.test(norm)) return "codex";
+  if (/^grok(?:$|[-_.]\d|[-_.](?:code|fast|mini|heavy|beta|vision|pro|max|latest))/i.test(norm)) return "grok";
+  if (
+    /^(?:gemini(?:$|[-_.\d])|(?:neon|carbon|helium|hydrogen)(?:$|[-_])|gemini-pro-orchestrator|orchestrator(?:$|-(?:neon|argon)))/i.test(
+      norm,
+    )
+  ) {
+    return "agy";
+  }
+  if (squashed && !/^claude/i.test(norm) && catalogs?.agyModels?.some((m) => squashModelSlug(m) === squashed)) {
+    return "agy";
+  }
+  if (/^(?:claude(?:$|[-_.]\d|[-_.](?:opus|sonnet|haiku|fable|instant))|(?:opus|sonnet|haiku|fable)(?:$|[-_.\d]))/i.test(norm)) return "claude";
+  return null;
+}
+
+/**
+ * Recover a saved run's `SessionLaunchConfig` (`model`, `effort`, `cliMode`, `agyOrchestrator`) from
+ * its spawned `argv` when `RunMeta.launchOptions` was not stored directly.
+ */
+export function parseArgsLaunchConfig(
+  engineRow: (Pick<EngineRow, "id" | "bin"> & { args?: readonly string[] }) | undefined,
+  argv: readonly string[],
+): SessionLaunchConfig {
+  const stopAt = argv.indexOf("--");
+  const head = stopAt >= 0 ? argv.slice(0, stopAt) : argv;
+  const agyOrchestrator = parseAgySettingsOrchestrator(head);
+  let rawModel = argsModel(head);
+  if (agyOrchestrator?.enabled && AGY_NO_EFFORT.test(rawModel)) rawModel = "";
+  let rawEffort = "";
+  let rawMode = "";
+  for (let i = 0; i < head.length; i += 1) {
+    const arg = head[i];
+    const next = head[i + 1] ?? "";
+    if ((arg === "--effort" || arg === "--reasoning-effort" || arg === "--thinking") && i + 1 < head.length) {
+      rawEffort = next || rawEffort;
+      i += 1;
+    } else if (arg.startsWith("--effort=")) {
+      rawEffort = arg.slice("--effort=".length);
+    } else if (arg.startsWith("--reasoning-effort=")) {
+      rawEffort = arg.slice("--reasoning-effort=".length);
+    } else if (arg.startsWith("--thinking=")) {
+      rawEffort = arg.slice("--thinking=".length);
+    } else if ((arg === "-c" || arg === "--config") && i + 1 < head.length) {
+      const m = /^model_reasoning_effort\s*=\s*"?([^"\s]+)"?$/.exec(next);
+      if (m) rawEffort = m[1];
+      i += 1;
+    } else if ((arg === "-p" || arg === "--profile") && i + 1 < head.length) {
+      if (next.startsWith("vibeforge-effort-")) rawEffort = next.slice("vibeforge-effort-".length);
+      i += 1;
+    } else if (arg.startsWith("--profile=vibeforge-effort-")) {
+      rawEffort = arg.slice("--profile=vibeforge-effort-".length);
+    } else if ((arg === "--mode" || arg === "--permission-mode") && i + 1 < head.length) {
+      rawMode = next || rawMode;
+      i += 1;
+    } else if (arg.startsWith("--mode=")) {
+      rawMode = arg.slice("--mode=".length);
+    } else if (arg.startsWith("--permission-mode=")) {
+      rawMode = arg.slice("--permission-mode=".length);
+    }
+  }
+  const effort = normalizeEffort(rawEffort) || (engineRow && rawModel ? modelOwnEffort(engineRow, rawModel) : "");
+  const cliMode = rawMode && (!engineRow || cliModes(engineRow).includes(rawMode)) ? rawMode : "";
+  return {
+    ...(engineRow?.id ? { engine: engineRow.id } : {}),
+    ...(rawModel ? { model: rawModel } : {}),
+    ...(effort ? { effort } : {}),
+    ...(cliMode ? { cliMode } : {}),
+    ...(agyOrchestrator ? { agyOrchestrator } : {}),
+  };
+}
+
 export type LaunchValidationResult =
   | { ok: true }
   | { ok: false; issue: "engine" | "effort" | "prompt"; reason: string };
@@ -801,6 +963,8 @@ export function validateLaunchConfig(
     agyOrchestrator?: AgyOrchestratorConfig | null;
     rawRoles?: { planner?: string; plannerEffort?: string; executor?: string; executorEffort?: string };
     agyCatalog?: readonly string[];
+    codexCatalog?: readonly string[];
+    grokCatalog?: readonly string[];
   },
 ): LaunchValidationResult {
   const name = cli.label || cli.id;
@@ -823,7 +987,31 @@ export function validateLaunchConfig(
     return { ok: false, issue: "engine", reason: `${name} does not support Antigravity Orchestrator planner/executor roles.` };
   }
 
-  const model = kind === "agy" ? resolveAgySingleModel(opts.model) : cleanModel(opts.model);
+  const model = kind === "agy" ? resolveAgySingleModel(opts.model) : (canonicalizeModelName(opts.model, cli.models?.map((m) => m.id)) ?? cleanModel(opts.model));
+  const rawTrimmedModel = (opts.model ?? "").trim();
+  if (rawTrimmedModel && (kind === "claude" || kind === "codex" || kind === "grok" || kind === "agy")) {
+    const inferred = inferEngineKindForModel(rawTrimmedModel, {
+      codexModels: opts.codexCatalog ?? cli.models?.map((m) => m.id),
+      grokModels: opts.grokCatalog,
+      agyModels: opts.agyCatalog ?? cli.agyModels,
+    });
+    if (inferred && inferred !== kind) {
+      const agySupportsClaudeFamily =
+        kind === "agy" &&
+        inferred === "claude" &&
+        parseAgyModelCatalog(opts.agyCatalog ?? cli.agyModels).families.some(
+          (fam) => fam.id === resolveAgyFamilyId(model || rawTrimmedModel).replace(AGY_EFFORT_SUFFIX, ""),
+        );
+      if (!agySupportsClaudeFamily) {
+        const owner = LAUNCH_KIND_LABEL[inferred];
+        return {
+          ok: false,
+          issue: "engine",
+          reason: `Model "${rawTrimmedModel}" belongs to ${owner}, not ${name}. Pick ${owner} or choose a ${name} model.`,
+        };
+      }
+    }
+  }
   const effort = normalizeEffort(opts.effort);
   const isOrch = isAgyOrchestratorRow(cli) || Boolean(opts.orchestratorMode);
   const modelIsOrch = kind === "agy" && Boolean(model) && AGY_NO_EFFORT.test(model);
