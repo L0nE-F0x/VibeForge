@@ -78,8 +78,8 @@ export type CodeSidePanel = ReturnType<typeof useCodeSide>;
  */
 export function useCodeSide(workspaces: Workspace[], currentId: string | null) {
   const t = useT();
-  const [saved] = useState(() => readLocal<SideState>("vf.code.side", { width: 420 }));
-  const [width, setWidth] = useState(() => (typeof saved.width === "number" ? saved.width : 420));
+  const [saved] = useState(() => readLocal<SideState>("vf.code.side", { width: 320 }));
+  const [width, setWidth] = useState(() => (typeof saved.width === "number" ? saved.width : 320));
   // A workspace never seen since 3.0.3 starts as the one shared panel was left, so an update moves nothing.
   const fallback: SidePlace = { open: saved.open ?? true, tab: saved.tab === "browser" ? "browser" : "files" };
   const [, setVersion] = useState(0);

@@ -76,29 +76,8 @@ function stripTerminalCodes(raw: string): string {
     .replace(/\r\n?/g, "\n");
 }
 
-const CONVERSATION_LOCK_PATTERNS: readonly RegExp[] = [
-  /this conversation is open in\s+another app/i,
-  /close it there and press r to\s+continue here/i,
-  /conversation is (?:already )?(?:locked|open|in use)/i,
-  /session is already (?:open|locked|in use)(?:\s+in another|\b)/i,
-  /rollout \S+ is locked/i,
-];
-
-function fallbackDetectConversationLock(screen: string): string | null {
-  if (!screen.trim()) return null;
-  const plain = stripTerminalCodes(screen);
-  // Collapse line wraps as well so narrow 5-column panes ("This conversation is open in\n  another app") match cleanly.
-  const collapsed = plain.replace(/\s+/g, " ").trim();
-  for (const re of CONVERSATION_LOCK_PATTERNS) {
-    const match = re.exec(collapsed);
-    if (match) return match[0].slice(0, 160);
-  }
-  return null;
-}
-
 export function detectCliConversationLock(screen: string): string | null {
-  const fn = (intelMod as { detectConversationLock?: (text: string) => string | null }).detectConversationLock ?? fallbackDetectConversationLock;
-  return fn(screen) ?? fallbackDetectConversationLock(screen);
+  return intelMod.detectConversationLock(screen);
 }
 
 const FOLDER_TRUST_STALE_RE =

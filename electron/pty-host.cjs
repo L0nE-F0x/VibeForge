@@ -1163,20 +1163,24 @@ function screenRows(session) {
   return { rows, base: buffer.baseY };
 }
 
-const OPEN_MENU_ROW = /^[\s│┃|]*(?:[❯›>→▶]\s+|[●◉*•]\s+(?=\d))(?:\d{1,2}[.)]\s+)?\S/;
-const EMPTY_INPUT_ROW = /^[\s│┃|]*[❯›>][\s│┃|]*$/;
+const OPEN_MENU_ROW =
+  /^[\s│┃|]*(?:[❯›>→▶●◉*•]\s+\d{1,2}[.)]\s+\S|[❯›>→▶]\s+(?:yes|no|allow|deny|reject|approve|cancel|trust and continue)\b)/i;
+const ACTIVE_TURN_OR_BOX_ROW =
+  /\besc to interrupt\b|^[\s│┃|]*[❯›>](?:[\s│┃|]*$|\s*(?:Ask Codex|Try "|Message |Press up to edit))/i;
 const ROW_CLOCK = /\b\d+(?:[.,]\d+)?\s?(?:ms|s|sec|secs|seconds?|m|min|mins|minutes?|h|hrs?|hours?)\b|\b\d{1,2}:\d{2}(?::\d{2})?\b/g;
 const ROW_SPINNER = /[\u2800-\u28ff·✢✳✶✻✽◐◓◑◒◴◷◶◵⣾⣽⣻⢿⡿⣟⣯⣷]/gu;
 
 /**
- * Whether an interactive menu stands at the bottom of the screen in place of an empty input box.
+ * Whether an interactive menu stands at the bottom of the screen in place of an input box.
  * @param {readonly string[]} rows
  */
 function hasOpenMenuRow(rows) {
-  for (let index = rows.length - 1; index >= 0; index -= 1) {
+  let seenNonBlank = 0;
+  for (let index = rows.length - 1; index >= 0 && seenNonBlank < 18; index -= 1) {
     const row = (rows[index] ?? "").trimEnd();
     if (!row) continue;
-    if (EMPTY_INPUT_ROW.test(row)) return false;
+    seenNonBlank += 1;
+    if (ACTIVE_TURN_OR_BOX_ROW.test(row)) return false;
     if (OPEN_MENU_ROW.test(row)) return true;
   }
   return false;

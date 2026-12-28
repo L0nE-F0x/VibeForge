@@ -152,10 +152,14 @@ describe("viewer shared helpers", () => {
   });
 
   it("isolates HTML with strict CSP and strips script tags", () => {
-    const wrapped = buildIsolatedHtmlSrcDoc('<html><head><title>X</title></head><body><script>alert(1)</script><p>Hello</p></body></html>');
+    const wrapped = buildIsolatedHtmlSrcDoc(
+      '<html><head><title>X</title></head><body><script>alert(1)</script ><scr<script>ipt>alert(2)</script><script src="x.js"><p>Hello</p></body></html>',
+    );
     expect(wrapped).toContain("Content-Security-Policy");
     expect(wrapped).toContain("script-src 'none'");
+    expect(wrapped).not.toContain("<script");
     expect(wrapped).not.toContain("alert(1)");
+    expect(wrapped).not.toContain("alert(2)");
     expect(wrapped).toContain("<p>Hello</p>");
 
     const frag = buildIsolatedHtmlSrcDoc("<h1>Fragment</h1>");

@@ -194,16 +194,69 @@ export function parseDelimitedTable(
   return { headers, rows: body, truncated };
 }
 
+function isTagNameBoundary(ch: string | undefined): boolean {
+  return ch === undefined || ch === ">" || ch === "/" || ch === " " || ch === "\t" || ch === "\n" || ch === "\r" || ch === "\f";
+}
+
+/**
+ * Removes `<script>` elements linearly to a fixpoint without regex tag filters, handling
+ * whitespace inside closing tags (`</script >`), nested obfuscation (`<scr<script>ipt>`),
+ * and unclosed `<script` tags.
+ */
+function stripHtmlScriptElements(rawHtml: string): string {
+  let current = rawHtml;
+  for (let pass = 0; pass < 8; pass += 1) {
+    const lower = current.toLowerCase();
+    let out = "";
+    let pos = 0;
+    let changed = false;
+    while (pos < current.length) {
+      const openIdx = lower.indexOf("<script", pos);
+      if (openIdx < 0) {
+        out += current.slice(pos);
+        break;
+      }
+      if (!isTagNameBoundary(lower[openIdx + 7])) {
+        out += current.slice(pos, openIdx + 7);
+        pos = openIdx + 7;
+        continue;
+      }
+      out += current.slice(pos, openIdx);
+      changed = true;
+      const openEnd = lower.indexOf(">", openIdx + 7);
+      if (openEnd < 0) break;
+      let searchFrom = openEnd + 1;
+      let closeEnd = -1;
+      while (searchFrom < lower.length) {
+        const closeStart = lower.indexOf("</script", searchFrom);
+        if (closeStart < 0) break;
+        if (isTagNameBoundary(lower[closeStart + 8])) {
+          const gt = lower.indexOf(">", closeStart + 8);
+          closeEnd = gt >= 0 ? gt + 1 : lower.length;
+          break;
+        }
+        searchFrom = closeStart + 8;
+      }
+      pos = closeEnd >= 0 ? closeEnd : openEnd + 1;
+    }
+    current = out;
+    if (!changed) break;
+  }
+  return current;
+}
+
 /**
  * Wraps untrusted local HTML with a strict Content-Security-Policy meta tag so sandboxed iframe
  * preview renders static layout/styles while completely blocking scripts, forms, and network fetches.
  */
 export function buildIsolatedHtmlSrcDoc(rawHtml: string): string {
   const cspMeta = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src 'none'; script-src 'none'; form-action 'none';">`;
-  // Strip any script tags defensively even though `<iframe sandbox="">` already disables scripts.
-  const withoutScripts = rawHtml.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "");
-  if (/<head\b[^>]*>/i.test(withoutScripts)) {
-    return withoutScripts.replace(/<head\b[^>]*>/i, (match) => `${match}${cspMeta}`);
+  // Strip any script elements defensively even though `<iframe sandbox="">` already disables scripts.
+  const withoutScripts = stripHtmlScriptElements(rawHtml);
+  const headMatch = /<head(?:\s[^>]*)?>/i.exec(withoutScripts);
+  if (headMatch) {
+    const at = headMatch.index + headMatch[0].length;
+    return `${withoutScripts.slice(0, at)}${cspMeta}${withoutScripts.slice(at)}`;
   }
   return `<!doctype html><html><head><meta charset="utf-8">${cspMeta}</head><body>${withoutScripts}</body></html>`;
 }

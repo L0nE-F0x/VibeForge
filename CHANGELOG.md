@@ -6,15 +6,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+## [4.12.0] - 2026-12-29
+
+An integrated **File Viewer** inside Code with native `vibeforge show` CLI support, effortless Viby voice-to-viewer control, full-interior Expand and Fullscreen modes, and premier image, media, document and 3D viewing — rolled together with the end-to-end Viby orchestration, Watch, session restore and panel reliability overhaul and dependency updates.
+
 ### Added
 
 - **Integrated File Viewer in Code.** Upgraded Code's slide-out **Preview** tab into a dedicated **Viewer** (`Ctrl+Alt+V`) backed by a token-gated, streaming `vf-viewer://` local media protocol (supporting HTTP byte-range seeking without buffering large artifacts into memory, live App Lock and Protected Paths enforcement, and active-content isolation for SVGs and HTML). Includes fit/1:1/cursor-anchored zoom, pan, 90° rotation, transparency checkerboard backdrops, Copy image, related-file filmstrip navigation, Recent Outputs discovery, drag-and-drop, streaming video/audio playback with speed and loop controls, native PDF rendering, isolated sandboxed HTML preview with Source toggle, rendered/source Markdown, formatted JSON, CSV/TSV tables, syntax-highlighted code with in-file filtering, and interactive 3D model preview (`.stl`, `.obj`, `.glb`).
 - **Full-interior Expand, Restore, and Fullscreen modes.** Preserves draggable side-panel resizing and adds one-click **Expand** (`F`) across the entire VibeForge interior while keeping the top/left navigation bar visible and leaving active terminals untouched without reflow, with instant **Restore** (`Esc`) back to the exact previous width and true **Fullscreen** (`Shift+F`).
 - **Native `vibeforge show` CLI and effortless Viby voice-to-viewer orchestration.** Coding agents can present generated artifacts directly inside VibeForge via `vibeforge show [--expand | --fullscreen] [--focus] [--title "…"] [--line N] <path>…` (alias `vibeforge view`). Saying *"show that in the viewer"*, *"show the image in the viewer"*, *"expand the viewer"*, *"fullscreen the viewer"*, *"restore the viewer"*, or *"next image"* resolves recent outputs and explicit paths via `ViewerDesk` (grouping same-folder batches into the filmstrip and asking concisely when unrelated candidates are genuinely ambiguous), adds `inspect(artifacts)` and `inspect(viewer)`, and adds one-click **View** chips on Viby agent notes plus right-click **Open in Viewer** menus in Code's Files panel.
 
-## [4.11.2] - 2026-12-28
+### Changed
 
-End-to-end Viby and VibeForge orchestration reliability overhaul covering Watch targeting and permissions, automatic CLI approval prompts under Watch, persistent multi-step execution, multi-agent session restoration and panel attachment, workspace-scoped panel closure, and accurate model/engine allocation.
+- **Updated bundled dependencies.** Rolled in the latest npm dependency updates (#315).
 
 ### Fixed
 
@@ -2434,8 +2438,8 @@ curl -fsSL https://vibe-forge.net/install | bash
 
 The installer now installs the newest release rather than the latest commit.
 
-[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v4.11.2...HEAD
-[4.11.2]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.11.2
+[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v4.12.0...HEAD
+[4.12.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.12.0
 [4.11.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.11.1
 [4.11.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.11.0
 [4.10.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.10.1
