@@ -34,6 +34,8 @@ const ARGS: Record<string, string[]> = {
   apply: ["task-1"],
   remember: ["Tests use vitest."],
   viby: ["status", "Tests passed."],
+  show: ["out/render.png"],
+  view: ["out/render.png"],
 };
 const HELP = new Set(["help", "--help", "-h"]);
 
@@ -59,6 +61,7 @@ function answerFor(op: string): object {
   if (op === "task") return { ok: true, started: false, title: "t", taskId: "task-1" };
   if (op === "apply") return { ok: true, files: [], note: "Applied.", conflicts: [] };
   if (op === "remember") return { ok: true, agent: "Builder", note: "Tests use vitest.", flagged: false, waiting: 1 };
+  if (op === "show") return { ok: true, shown: "/tmp/out/render.png", name: "render.png", kind: "image", count: 1, mode: "docked", workspace: "app", paths: ["/tmp/out/render.png"] };
   return { ok: true };
 }
 
@@ -136,7 +139,8 @@ describe("the vibeforge launcher", () => {
       expect(result.stdout).toContain("Talk to the other coding CLIs open in VibeForge.");
       expect(result.code).toBe(0);
     } else {
-      expect(requests.map((request) => request.op)).toContain(command);
+      const expectedOp = command === "view" ? "show" : command;
+      expect(requests.map((request) => request.op)).toContain(expectedOp);
     }
   });
 
@@ -584,7 +588,8 @@ describe("what a command prints", () => {
     unread = 3;
     expect(await launch(args)).toEqual({ ...alone, stderr: "3 messages wait for you. Read them now with: vibeforge inbox\n" });
     unread = 1;
-    answers = { [command]: { ok: false, error: "Not now." } };
+    const op = command === "view" ? "show" : command;
+    answers = { [op]: { ok: false, error: "Not now." } };
     expect(await launch(args)).toEqual({ code: 1, stdout: "", stderr: "vibeforge: Not now.\n1 message waits for you. Read it now with: vibeforge inbox\n" });
   });
 

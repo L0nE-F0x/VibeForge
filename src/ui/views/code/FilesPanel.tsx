@@ -6,7 +6,7 @@ import { useShownPath } from "../../privacy.js";
 import { LoadFailed } from "../../components/LoadState.js";
 import { PATH_MIME } from "../../components/Terminal.js";
 import { tipProps } from "../../components/Tooltip.js";
-import { Button, Skeleton } from "../../components/ui.js";
+import { Button, Menu, Popover, Skeleton, type MenuEntry } from "../../components/ui.js";
 import { useT } from "../../i18n/index.js";
 import type { RevealTarget } from "./CodeSide.js";
 
@@ -68,6 +68,7 @@ function TreeLevel({
   depth,
   onInsert,
   onPreview,
+  onContext,
   refreshKey,
   revealAncestors,
   revealTarget,
@@ -77,6 +78,7 @@ function TreeLevel({
   depth: number;
   onInsert: (path: string) => void;
   onPreview?: (path: string) => void;
+  onContext?: (node: FileNode, anchor: HTMLElement) => void;
   refreshKey: number;
   revealAncestors: ReadonlySet<string>;
   revealTarget: string | null;
@@ -174,6 +176,11 @@ function TreeLevel({
                 window.clearTimeout(pending.current);
                 void call("app.openPath", node.path);
               }}
+              onContextMenu={(event) => {
+                if (!onContext) return;
+                event.preventDefault();
+                onContext(node, event.currentTarget);
+              }}
               {...tipProps(isDir ? node.name : t("files.insertOpen", { name: node.name }), { side: "left" })}
             >
               {isDir ? (
@@ -239,6 +246,7 @@ function TreeLevel({
                 depth={depth + 1}
                 onInsert={onInsert}
                 onPreview={onPreview}
+                onContext={onContext}
                 refreshKey={refreshKey}
                 revealAncestors={revealAncestors}
                 revealTarget={revealTarget}
@@ -266,7 +274,21 @@ export function FilesPanel({
   const t = useT();
   const shownPath = useShownPath();
   const [refreshKey, setRefreshKey] = useState(0);
+  const [contextMenu, setContextMenu] = useState<{ node: FileNode; anchor: HTMLElement } | null>(null);
   const revealAncestors = useMemo(() => (reveal?.path ? ancestorSet(root, reveal.path) : new Set<string>()), [root, reveal?.path]);
+  const menuItems: MenuEntry[] = contextMenu
+    ? [
+        { heading: contextMenu.node.name },
+        ...(contextMenu.node.kind !== "dir" && onPreview
+          ? [{ label: t("terminal.link.quickPreview"), icon: Eye, onSelect: () => onPreview(contextMenu.node.path) }]
+          : []),
+        { label: t("files.insert"), icon: Copy, onSelect: () => onInsert(contextMenu.node.path) },
+        { label: t("terminal.link.openDefaultApp"), icon: ExternalLink, onSelect: () => void call("app.openPath", contextMenu.node.path) },
+        { label: t("terminal.link.showInFolder"), icon: FolderOpen, onSelect: () => void call("app.showInFolder", contextMenu.node.path) },
+        "sep",
+        { label: t("terminal.link.copyPath"), icon: Copy, onSelect: () => void call("app.copyText", contextMenu.node.path) },
+      ]
+    : [];
   return (
     <>
       <div className="dock-bar">
@@ -283,12 +305,18 @@ export function FilesPanel({
           depth={0}
           onInsert={onInsert}
           onPreview={onPreview}
+          onContext={(node, anchor) => setContextMenu({ node, anchor })}
           refreshKey={refreshKey}
           revealAncestors={revealAncestors}
           revealTarget={reveal?.path ?? null}
           revealNonce={reveal?.nonce ?? 0}
         />
       </div>
+      {contextMenu && (
+        <Popover anchor={contextMenu.anchor} onClose={() => setContextMenu(null)}>
+          <Menu onClose={() => setContextMenu(null)} items={menuItems} />
+        </Popover>
+      )}
     </>
   );
 }

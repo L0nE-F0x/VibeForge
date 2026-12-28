@@ -214,7 +214,7 @@ export function isOfflineAllowedRequest(url: string, devUrl?: string | null): bo
   } catch {
     return false;
   }
-  if (parsed.protocol === "file:") return true;
+  if (parsed.protocol === "file:" || parsed.protocol === "vf-viewer:") return true;
   if (devUrl) {
     try {
       const dev = new URL(devUrl);

@@ -17,6 +17,7 @@ describe("the answers vibeforge tell|who|inbox|task|apply|remember read", () => 
     expectTypeOf<TaskResult>().toExtend<TalkAnswers["task"]>();
     expectTypeOf<Awaited<ReturnType<TeamService["applyHandedTask"]>>>().toExtend<TalkAnswers["apply"]>();
     expectTypeOf<ReturnType<TeamService["rememberFromPty"]>>().toExtend<TalkAnswers["remember"]>();
+    expectTypeOf<ReturnType<TeamService["presentInViewer"]>>().toExtend<TalkAnswers["show"]>();
   });
 
   it("each come with how many messages wait, when any do", () => {

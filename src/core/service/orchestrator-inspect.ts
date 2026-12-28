@@ -33,6 +33,7 @@ import { expandHome, gitIn, isSensitiveInspectPath, LOOKUP_FOLDERS, LOOKUP_WALK_
 import type { RoutineDesk } from "./routines.js";
 import type { RunDesk } from "./runs.js";
 import type { TaskDesk } from "./tasks.js";
+import type { ViewerDesk } from "./viewer.js";
 import type { WorkspaceDesk } from "./workspaces.js";
 
 /** What a look at the CLIs' own work needs. */
@@ -61,6 +62,9 @@ export interface InspectDeps extends WorkDeps {
   watch?: WatchInspectDeps;
   rambles?: RambleStepDeps;
   proactive?: ProactiveInspectDeps;
+  viewer?: ViewerDesk;
+  looking?: () => { view: string; workspaceId?: string; ptyId?: string } | null;
+  recentViewerTexts?: () => string[];
   models: Map<string, string[]>;
   planner: () => string;
   listModels: (engineId: string) => Promise<string[]>;
@@ -83,6 +87,7 @@ const TRUSTED_METADATA_ACTIONS = new Set([
   "proactive",
   "storage",
   "updates",
+  "viewer",
 ]);
 
 /** Whether an `inspect` step reads only app-owned structural metadata rather than external/repo/terminal text. */
@@ -235,6 +240,41 @@ export async function inspectOrchestratorStep(deps: InspectDeps, step: Orchestra
   if (step.action === "proactive") return { ...inspectProactive(deps), untrusted: false };
   if (step.action === "updates") return { ...(await inspectUpdates(deps)), untrusted: false };
   if (step.action === "proposals") return inspectProposals(deps, step.target);
+  if (step.action === "viewer") {
+    const state = deps.viewer?.getState();
+    if (!state || (!state.open && !state.path)) {
+      return { summary: "Viewer is closed with no file loaded.", details: "Viewer state: closed, no active file.", untrusted: false };
+    }
+    const label = state.name ? `${state.name}${state.kind ? ` [${state.kind}]` : ""}` : "no file";
+    const summary = `Viewer is ${state.open ? `open (${state.mode})` : "closed"}: ${label}`;
+    const details = [
+      `Open: ${state.open ? "yes" : "no"}`,
+      `Mode: ${state.mode}`,
+      ...(state.path ? [`Path: ${state.path}`] : []),
+      ...(state.kind ? [`Kind: ${state.kind}`] : []),
+      ...(state.galleryPaths.length > 1 ? [`Gallery: ${state.galleryIndex + 1} / ${state.galleryPaths.length}`] : []),
+    ].join("\n");
+    return { summary, details, untrusted: false };
+  }
+  if (step.action === "artifacts") {
+    if (!deps.viewer) {
+      return { summary: "No recent artifacts tracked.", details: "Viewer desk is unavailable.", untrusted: true };
+    }
+    const wsId = step.workspaceId || deps.looking?.()?.workspaceId || undefined;
+    const recent = await deps.viewer.listRecent(wsId, 20);
+    if (!recent.length) {
+      return { summary: "No recent viewable artifacts found.", details: "No recent non-protected viewable files were found.", untrusted: true };
+    }
+    const lines = recent.map(
+      (item) =>
+        `- ${item.relPath || item.name} [${item.kind}]${item.workspaceName ? ` in ${item.workspaceName}` : ""}${item.agentLabel ? ` by ${item.agentLabel}` : ""} · ${item.path}`,
+    );
+    return {
+      summary: `${recent.length} recent artifact${recent.length === 1 ? "" : "s"} (newest: ${recent[0].name})`,
+      details: lines.join("\n"),
+      untrusted: true,
+    };
+  }
   if (step.action && ["agent", "skill", "routine", "task", "chat", "run"].includes(step.action)) {
     const inspected = await inspectOrchestratorEntity(deps, step.action as "agent" | "skill" | "routine" | "task" | "chat" | "run", step.target);
     if (inspected) return inspected;

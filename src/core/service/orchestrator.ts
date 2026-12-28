@@ -144,6 +144,7 @@ import type { ChatDesk } from "./chats.js";
 import type { ServiceCore } from "./core.js";
 import type { LibraryDesk } from "./library.js";
 import type { MessageDesk } from "./messages.js";
+import type { ViewerDesk } from "./viewer.js";
 import { CrewChannel, type CrewAsk, type CrewThought } from "./orchestrator-crew.js";
 import { MaestroCopies, type CopyOutcome } from "./orchestrator-copies.js";
 import { VibyFacts } from "./orchestrator-facts.js";
@@ -706,6 +707,8 @@ export class OrchestratorDesk {
   voiceMetricsProvider: (() => VibyVoiceMetrics | null) | null = null;
   /** Supplies waiting RambleVibes inbox count & short summaries without coupling OrchestratorDesk to RambleDesk. */
   rambleSummaryProvider: (() => { count: number; items: Array<{ title: string; targetName: string; targetKind: "existing" | "new" | "general" }> }) | null = null;
+  /** Integrated Viewer desk for recent artifact tracking and conversational resolution. */
+  viewer: ViewerDesk | null = null;
   /** Optional RambleDesk adapter for headless workbench/inspect ramble operations. */
   ramblesAdapter: {
     list(): Array<{ id: string; title: string; targetKind: "existing" | "new" | "general"; targetName: string; prompt: string; recordedAt?: string }>;
@@ -2005,6 +2008,7 @@ export class OrchestratorDesk {
     const proactiveRules = this.proactiveRulesForPlan();
     const activeProactive = this.activeProactiveForPlan();
     const rambles = this.rambleSummaryProvider?.().items ?? [];
+    const viewerSummary = this.viewer?.planSummary();
     const taste = readTaste(this.core.options.configRoot);
     const projectsFolder = this.projectsFolder(allSettings.orchestrator, workspacesRaw);
     return {
@@ -2033,6 +2037,8 @@ export class OrchestratorDesk {
       ...(proactiveRules.length ? { proactiveRules } : {}),
       ...(activeProactive ? { activeProactive } : {}),
       ...(rambles.length ? { rambles } : {}),
+      ...(viewerSummary?.viewer ? { viewer: viewerSummary.viewer } : {}),
+      ...(viewerSummary?.recentArtifacts?.length ? { recentArtifacts: viewerSummary.recentArtifacts } : {}),
       ...(taste.length ? { taste } : {}),
       now,
       ...(unreadable.length ? { unreadable } : {}),
@@ -5828,6 +5834,28 @@ export class OrchestratorDesk {
     };
   }
 
+  private recentViewerTexts(): string[] {
+    const out: string[] = [];
+    const live = this.core.listLive();
+    const lookingPty = this.looking?.ptyId;
+    const ordered = lookingPty
+      ? [...live.filter((s) => s.ptyId === lookingPty), ...live.filter((s) => s.ptyId !== lookingPty)]
+      : live;
+    for (const session of ordered.slice(0, 6)) {
+      const rep = this.crew.reportOf(session.ptyId);
+      if (rep?.text) out.push(rep.text);
+      const state = this.messages.doing(session.ptyId) as { screen?: string } | null;
+      if (state?.screen) out.push(state.screen);
+    }
+    for (const turn of this.conversation.turns.slice(-8).reverse()) {
+      if (turn.note?.reply) out.push(turn.note.reply);
+      if (turn.note?.summary) out.push(turn.note.summary);
+      if (turn.images?.length) out.push(turn.images.join("\n"));
+      if (turn.text) out.push(turn.text);
+    }
+    return out;
+  }
+
   private entityDeps(): EntityStepDeps {
     return {
       core: this.core,
@@ -5843,6 +5871,9 @@ export class OrchestratorDesk {
       watch: { current: () => this.watch.current(), status: () => this.watchStatus() },
       rambles: this.ramblesDeps(),
       proactive: this.proactive,
+      viewer: this.viewer ?? undefined,
+      looking: () => this.looking,
+      recentViewerTexts: () => this.recentViewerTexts(),
       context: (fresh) => this.context(fresh),
       planner: () => this.planner(),
       answer: (id, text) => this.answerQuestion(id, text),
@@ -5874,6 +5905,9 @@ export class OrchestratorDesk {
       watch: { current: () => this.watch.current(), status: () => this.watchStatus() },
       rambles: this.ramblesDeps(),
       proactive: this.proactive,
+      viewer: this.viewer ?? undefined,
+      looking: () => this.looking,
+      recentViewerTexts: () => this.recentViewerTexts(),
       models: this.models,
       planner: () => this.planner(),
       listModels: (engineId) => this.listModels(engineId),

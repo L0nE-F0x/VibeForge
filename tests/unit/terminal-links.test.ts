@@ -166,7 +166,7 @@ describe("file resolution, reveal, preview, and settings persistence", () => {
     expect(resolveTerminalFileLink("~/Makefile", "", protectedPaths, root)?.kind).toBe("text");
     expect(resolveTerminalFileLink("~", "", protectedPaths, root)?.kind).toBe("dir");
     expect(resolveTerminalFileLink("custom-tool", root, protectedPaths, root)?.kind).toBe("executable");
-    expect(resolveTerminalFileLink("manual.pdf", root, protectedPaths, root)?.kind).toBe("other");
+    expect(resolveTerminalFileLink("manual.pdf", root, protectedPaths, root)?.kind).toBe("pdf");
     expect(resolveTerminalFileLink("showcase.mp4", root, protectedPaths, root)?.kind).toBe("video");
     expect(resolveTerminalFileLink("theme.wav", root, protectedPaths, root)?.kind).toBe("audio");
     expect(resolveTerminalFileLink("shot.png", root, protectedPaths, root)?.kind).toBe("image");
@@ -221,7 +221,7 @@ describe("file resolution, reveal, preview, and settings persistence", () => {
     expect(img.tooLarge).toBe(false);
 
     expect(readFilePreview(subDir, [secretFile], root)).toMatchObject({ kind: "dir", name: "sub" });
-    expect(readFilePreview(pdfFile, [secretFile], root)).toMatchObject({ kind: "other", name: "doc.pdf" });
+    expect(readFilePreview(pdfFile, [secretFile], root)).toMatchObject({ kind: "pdf", mime: "application/pdf", name: "doc.pdf" });
     expect(readFilePreview(secretFile, [secretFile], root)).toMatchObject({ blocked: true });
     expect(() => readFilePreview("relative/path.md", [], root)).toThrow();
     expect(() => readFilePreview(path.join(root, "nope.md"), [], root)).toThrow();

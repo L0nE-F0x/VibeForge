@@ -692,10 +692,30 @@ export interface LiveSession {
 
 export type CodeWorkbenchScope = "exited" | "idle" | "stale" | "all";
 
-/** A workbench UI action triggered by Viby in Code: browser preview, side panel, or pane splits/zoom/close. */
+/** A workbench UI action triggered by Viby or `vibeforge show` in Code: browser preview, Viewer, side panel, or pane splits/zoom/close. */
 export type CodeWorkbenchEvent =
   | { kind: "browser-open"; workspaceId: string; url: string }
-  | { kind: "side"; workspaceId?: string; tab: "files" | "browser" | "close" }
+  | { kind: "side"; workspaceId?: string; tab: "files" | "browser" | "preview" | "close" }
+  | {
+      kind: "viewer-open";
+      workspaceId?: string;
+      path: string;
+      paths?: string[];
+      line?: number;
+      mode?: "docked" | "expanded" | "fullscreen";
+      title?: string;
+      preserveFocus?: boolean;
+    }
+  | {
+      kind: "viewer-mode";
+      workspaceId?: string;
+      mode: "docked" | "expanded" | "fullscreen";
+    }
+  | {
+      kind: "viewer-nav";
+      workspaceId?: string;
+      direction: "next" | "prev";
+    }
   | {
       kind: "pane";
       workspaceId?: string;

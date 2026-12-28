@@ -649,10 +649,55 @@ function workbenchReflex(lower: string, looking?: Looking | null): LocalReflex |
   if (/^(?:open|show) (?:the )?(?:browser dock|preview)$/.test(lower)) {
     return { kind: "steps", tag: "workbench", label: "Preview", rawSteps: [{ kind: "workbench", prompt: "open-preview" }] };
   }
+  if (/^(?:open|show) (?:the )?(?:viewer|file viewer|viewing (?:area|panel))$/.test(lower)) {
+    return { kind: "steps", tag: "workbench", label: "Viewer", rawSteps: [{ kind: "workbench", prompt: "open-viewer", ...(looking?.workspaceId ? { workspace: looking.workspaceId } : {}) }] };
+  }
+  if (/^(?:expand|maximize|enlarge) (?:the )?(?:viewer|file viewer|viewing (?:area|panel))$/.test(lower) || /^(?:make (?:the )?(?:viewer|viewing (?:area|panel)) (?:bigger|larger|full interior|expanded))$/.test(lower)) {
+    return { kind: "steps", tag: "workbench", label: "Expand Viewer", rawSteps: [{ kind: "workbench", prompt: "viewer-expand", ...(looking?.workspaceId ? { workspace: looking.workspaceId } : {}) }] };
+  }
+  if (/^(?:full[- ]?screen (?:the )?(?:viewer|file viewer)|put (?:the )?(?:viewer|file viewer) in full[- ]?screen|viewer full[- ]?screen)$/.test(lower)) {
+    return { kind: "steps", tag: "workbench", label: "Viewer fullscreen", rawSteps: [{ kind: "workbench", prompt: "viewer-fullscreen", ...(looking?.workspaceId ? { workspace: looking.workspaceId } : {}) }] };
+  }
+  if (/^(?:restore|dock|shrink|unexpand|minimize) (?:the )?(?:viewer|file viewer|viewing (?:area|panel))$/.test(lower) || /^exit (?:the )?viewer full[- ]?screen$/.test(lower)) {
+    return { kind: "steps", tag: "workbench", label: "Restore Viewer", rawSteps: [{ kind: "workbench", prompt: "viewer-restore", ...(looking?.workspaceId ? { workspace: looking.workspaceId } : {}) }] };
+  }
+  if (/^(?:next (?:image|file|photo|picture|artifact|slide)(?: in (?:the )?viewer)?|viewer next)$/.test(lower)) {
+    return { kind: "steps", tag: "workbench", label: "Next file", rawSteps: [{ kind: "workbench", prompt: "viewer-next", ...(looking?.workspaceId ? { workspace: looking.workspaceId } : {}) }] };
+  }
+  if (/^(?:(?:prev|previous) (?:image|file|photo|picture|artifact|slide)(?: in (?:the )?viewer)?|viewer (?:prev|previous))$/.test(lower)) {
+    return { kind: "steps", tag: "workbench", label: "Previous file", rawSteps: [{ kind: "workbench", prompt: "viewer-prev", ...(looking?.workspaceId ? { workspace: looking.workspaceId } : {}) }] };
+  }
+  // Conversational & explicit viewer requests: "show that in the viewer", "show the latest image in the viewer", "show output.png in viewer", "show that in the viewer expanded"
+  const inViewer = /^(?:please\s+)?(?:show|open|display|view|pull up|bring up|put)\s+(.+?)\s+in\s+(?:the\s+)?(?:file\s+)?(?:viewer|viewing\s+(?:area|panel))(?:\s+(expanded|full[- ]?screen))?$/i.exec(lower);
+  if (inViewer) {
+    const rawWhat = inViewer[1].trim();
+    const rawMode = inViewer[2]?.toLowerCase().replace(/[^a-z]/g, "");
+    const modeOpt = rawMode === "fullscreen" ? "mode=fullscreen" : rawMode === "expanded" ? "mode=expanded" : "";
+    const kindMatch = /^(?:that|this|it|the\s+(?:last|latest|newest|recent)?|my\s+(?:last|latest|newest|recent)?)?\s*(image|img|photo|picture|screenshot|render|diagram|logo|mockup|svg|video|clip|audio|song|track|pdf|document|markdown|3d\s*model|model|mesh|html|file|output|artifact)$/i.exec(rawWhat);
+    const pronounOnly = /^(?:that|this|it|that\s+one|the\s+(?:last|latest|newest|recent)\s*(?:one|file|output|artifact)?)$/i.test(rawWhat);
+    const kindWord = kindMatch?.[1]?.toLowerCase().replace(/\s+/g, "");
+    const kindOpt = kindWord && !/^(?:file|output|artifact)$/.test(kindWord) ? `kind=${kindWord === "3dmodel" ? "model3d" : kindWord}` : "";
+    const explicitTarget = !pronounOnly && !kindMatch ? rawWhat.replace(/^["'`]|["'`]$/g, "").trim() : "";
+    const options = [kindOpt, modeOpt].filter(Boolean).join(", ");
+    return {
+      kind: "steps",
+      tag: "workbench",
+      label: explicitTarget ? `Show ${explicitTarget} in Viewer` : "Show in Viewer",
+      rawSteps: [
+        {
+          kind: "workbench",
+          prompt: "viewer",
+          ...(explicitTarget ? { target: explicitTarget } : {}),
+          ...(options ? { options } : {}),
+          ...(looking?.workspaceId ? { workspace: looking.workspaceId } : {}),
+        },
+      ],
+    };
+  }
   if (/^(?:open|show) (?:the )?browser$/.test(lower)) {
     return { kind: "steps", tag: "show", label: "Browser", rawSteps: [{ kind: "show", target: "browser" }] };
   }
-  if (/^(?:close|hide) (?:the )?(?:side panel|side|browser dock|files panel)$/.test(lower)) {
+  if (/^(?:close|hide) (?:the )?(?:side panel|side|browser dock|files panel|viewer|file viewer|viewing (?:area|panel))$/.test(lower)) {
     return { kind: "steps", tag: "workbench", label: "Close side panel", rawSteps: [{ kind: "workbench", prompt: "close-side" }] };
   }
   if (/^(?:reload|refresh) (?:the )?(?:browser dock|preview)$/.test(lower)) {

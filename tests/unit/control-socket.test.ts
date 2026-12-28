@@ -161,6 +161,7 @@ describe("the window's answer to a request", () => {
     task: { op: "task", ...auth, agent: "builder", text: "Write the tests.", start: true, wait: false },
     apply: { op: "apply", ...auth, task: "task-1" },
     remember: { op: "remember", ...auth, text: "Tests use vitest." },
+    show: { op: "show", ...auth, paths: ["out/render.png"], cwd: "/tmp" },
   };
 
   /** A window whose service answers `answer` to everything, and has `waiting` messages for the CLI in p1. */
@@ -176,6 +177,7 @@ describe("the window's answer to a request", () => {
       handTask: answered(),
       applyHandedTask: answered(),
       rememberFromPty: answered(),
+      presentInViewer: answered(),
       unreadMessages: vi.fn((pty: string) => (pty === auth.pty ? waiting : 0)),
     };
     const locks = { policy: "full" as ControlSocketPolicy, paused: false };

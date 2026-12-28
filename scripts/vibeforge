@@ -59,7 +59,7 @@ control_sock() {
 # takes is listed here: one that isn't would start a second window, which quits at once
 # (tests/unit/launcher.test.ts checks).
 case "${1:-}" in
-  tell | who | inbox | task | apply | remember | viby | help | --help | -h)
+  tell | who | inbox | task | apply | remember | viby | show | view | help | --help | -h)
     [[ "${NODE[0]}" == node || -x "$ELECTRON" ]] || { echo "vibeforge: neither node nor VibeForge's Electron was found" >&2; exit 1; }
     VIBEFORGE_SOCKET="${VIBEFORGE_SOCKET:-$(control_sock)}" exec "${NODE[@]}" "$ROOT/scripts/talk.mjs" "$@"
     ;;

@@ -334,6 +334,25 @@ export type {
 import type { ApplyResult, CopyReview, ReviewFile, WorkingCopy } from "../core/worktrees.js";
 
 export type { ApplyResult, CopyReview, ReviewFile, WorkingCopy, BranchList };
+import type {
+  ViewerArtifact,
+  ViewerArtifactSource,
+  ViewerContextData,
+  ViewerMode,
+  ViewerOpenRequest,
+  ViewerResolution,
+  ViewerStateSnapshot,
+} from "./viewer.js";
+
+export type {
+  ViewerArtifact,
+  ViewerArtifactSource,
+  ViewerContextData,
+  ViewerMode,
+  ViewerOpenRequest,
+  ViewerResolution,
+  ViewerStateSnapshot,
+};
 import type { Deleted } from "../core/team-service.js";
 
 export type { Deleted };
@@ -794,6 +813,13 @@ export interface DeskMethods {
   "files.list": (dir: string) => FileNode[];
   "files.resolveLinks": (candidates: string[], cwd: string) => ResolvedTerminalFile[];
   "files.readPreview": (target: string) => FilePreviewData;
+  "files.viewerContext": (target: string, workspaceId?: string) => ViewerContextData;
+  "files.viewerRecent": (workspaceId?: string) => ViewerArtifact[];
+  "files.viewerMediaUrl": (target: string) => string | null;
+  "files.viewerPick": (defaultDir?: string) => string | null;
+  "files.copyImage": (target: string) => boolean;
+  "viewer.reportState": (state: Partial<ViewerStateSnapshot>) => ViewerStateSnapshot;
+  "app.setFullscreen": (on: boolean) => boolean;
 
   /** The agent, skill, routine and task files the lists left out because they couldn't be read. */
   "library.unreadable": () => UnreadableItem[];

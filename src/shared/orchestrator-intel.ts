@@ -476,7 +476,10 @@ export type WorkbenchAction =
   | { op: "branch"; branch: string }
   | { op: "browser-open"; url: string; target?: "browser" | "dock"; newTab?: boolean }
   | { op: "browser-cmd"; command: "reload" | "back" | "forward" | "stop" | "new-tab" | "close-tab" | "zoom-in" | "zoom-out" | "zoom-reset" | "reopen-tab" | "play-pause" | "picture-in-picture" | "toggle-mute" | "sleep-idle-tabs" | "toggle-bookmarks-bar"; target?: "browser" | "dock" }
-  | { op: "side"; tab: "files" | "browser" | "close" }
+  | { op: "side"; tab: "files" | "browser" | "preview" | "close" }
+  | { op: "viewer-open"; target?: string; kind?: string; mode?: "docked" | "expanded" | "fullscreen"; line?: number }
+  | { op: "viewer-mode"; mode: "docked" | "expanded" | "fullscreen" }
+  | { op: "viewer-nav"; direction: "next" | "prev" }
   | { op: "pane"; action: "split-right" | "split-down" | "zoom" | "close" | "focus-next" | "focus-prev"; target?: string; scope?: ClosePanesScope; force?: boolean }
   | { op: "close-panes"; scope: ClosePanesScope; target?: string; force?: boolean }
   | { op: "pane-layout"; layout: "tile-panes" | "one-row" | "single-pane" }
@@ -632,8 +635,51 @@ export function parseWorkbenchAction(input: {
     return { op: "browser-cmd", command: "toggle-bookmarks-bar", target: "browser" };
   }
   if (/^(?:files|open[- ]?files|show[- ]?files|side[- ]?files)$/.test(lower)) return { op: "side", tab: "files" };
-  if (/^(?:close[- ]?side|hide[- ]?side|close[- ]?panel|hide[- ]?panel|close[- ]?browser|hide[- ]?browser)$/.test(lower)) {
+  if (/^(?:close[- ]?side|hide[- ]?side|close[- ]?panel|hide[- ]?panel|close[- ]?browser|hide[- ]?browser|close[- ]?viewer|hide[- ]?viewer)$/.test(lower)) {
     return { op: "side", tab: "close" };
+  }
+  const viewerModeOpt = /\bmode\s*=\s*(docked|expanded|fullscreen)\b/.exec(rawOptions)?.[1] as "docked" | "expanded" | "fullscreen" | undefined;
+  const viewerKindOpt = /\bkind\s*=\s*([a-z0-9]+)\b/.exec(rawOptions)?.[1];
+  const viewerLineRaw = /\bline\s*=\s*(\d+)\b/.exec(rawOptions)?.[1];
+  const viewerLineOpt = viewerLineRaw && Number(viewerLineRaw) > 0 ? Number(viewerLineRaw) : undefined;
+  if (/^(?:viewer[- ]?expand|expand[- ]?viewer|maximize[- ]?viewer|viewer[- ]?maximize|viewer[- ]?interior)$/.test(lower) || /^(?:viewer[- ]?expand|expand[- ]?viewer)$/.test(explicitAct)) {
+    return { op: "viewer-mode", mode: "expanded" };
+  }
+  if (/^(?:viewer[- ]?full[- ]?screen|full[- ]?screen[- ]?viewer)$/.test(lower) || /^(?:viewer[- ]?full[- ]?screen|full[- ]?screen[- ]?viewer)$/.test(explicitAct)) {
+    return { op: "viewer-mode", mode: "fullscreen" };
+  }
+  if (/^(?:viewer[- ]?restore|restore[- ]?viewer|viewer[- ]?dock|dock[- ]?viewer|exit[- ]?viewer[- ]?full[- ]?screen|shrink[- ]?viewer)$/.test(lower) || /^(?:viewer[- ]?restore|restore[- ]?viewer|viewer[- ]?dock)$/.test(explicitAct)) {
+    return { op: "viewer-mode", mode: "docked" };
+  }
+  if (/^(?:viewer[- ]?next|next[- ]?(?:viewer|file|image|artifact))$/.test(lower) || /^(?:viewer[- ]?next)$/.test(explicitAct)) {
+    return { op: "viewer-nav", direction: "next" };
+  }
+  if (/^(?:viewer[- ]?prev(?:ious)?|prev(?:ious)?[- ]?(?:viewer|file|image|artifact))$/.test(lower) || /^(?:viewer[- ]?prev(?:ious)?)$/.test(explicitAct)) {
+    return { op: "viewer-nav", direction: "prev" };
+  }
+  if (
+    /^(?:viewer|open[- ]?viewer|show[- ]?viewer|view[- ]?file|viewer[- ]?open|viewer[- ]?show|show[- ]?in[- ]?viewer)$/.test(lower) ||
+    /^(?:viewer|open[- ]?viewer|show[- ]?viewer|view[- ]?file|viewer[- ]?open)$/.test(explicitAct)
+  ) {
+    const fileTarget = (target || folder || (explicitAct && explicitAct !== lower ? (input.prompt ?? "").trim() : "")).trim();
+    return {
+      op: "viewer-open",
+      ...(fileTarget ? { target: fileTarget } : {}),
+      ...(viewerKindOpt ? { kind: viewerKindOpt } : {}),
+      ...(viewerModeOpt ? { mode: viewerModeOpt } : {}),
+      ...(viewerLineOpt ? { line: viewerLineOpt } : {}),
+    };
+  }
+  if (/^(?:viewer|view[- ]?file|show[- ]?in[- ]?viewer)\s+(.+)$/i.test(action)) {
+    const rest = action.replace(/^(?:viewer|view[- ]?file|show[- ]?in[- ]?viewer)\s+/i, "").trim();
+    const fileTarget = (target || folder || rest).trim();
+    return {
+      op: "viewer-open",
+      ...(fileTarget ? { target: fileTarget } : {}),
+      ...(viewerKindOpt ? { kind: viewerKindOpt } : {}),
+      ...(viewerModeOpt ? { mode: viewerModeOpt } : {}),
+      ...(viewerLineOpt ? { line: viewerLineOpt } : {}),
+    };
   }
   if (/^(?:split|split[- ]?right|split[- ]?row|new[- ]?pane)$/.test(lower)) return { op: "pane", action: "split-right" };
   if (/^(?:split[- ]?down|split[- ]?col|split[- ]?below)$/.test(lower)) return { op: "pane", action: "split-down" };
@@ -684,6 +730,15 @@ export function parseWorkbenchAction(input: {
     const rest = action.replace(/^(?:preview|dock)\s+/i, "").trim();
     const url = normalizePreviewUrl(rest);
     if (url) return { op: "browser-open", url, target: "dock" };
+    if (lower.startsWith("preview ") && rest) {
+      return {
+        op: "viewer-open",
+        target: rest,
+        ...(viewerKindOpt ? { kind: viewerKindOpt } : {}),
+        ...(viewerModeOpt ? { mode: viewerModeOpt } : {}),
+        ...(viewerLineOpt ? { line: viewerLineOpt } : {}),
+      };
+    }
   }
   if (lower.startsWith("browser ") || lower.startsWith("open ")) {
     const rest = action.replace(/^(?:browser|open)\s+/i, "").trim();

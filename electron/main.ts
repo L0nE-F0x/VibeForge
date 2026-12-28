@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { app, clipboard, dialog, Menu, nativeImage, powerMonitor, safeStorage, session, shell, type WebContents } from "electron";
+import { app, clipboard, dialog, Menu, nativeImage, powerMonitor, protocol, safeStorage, session, shell, type WebContents } from "electron";
 import { HIDDEN_ARG } from "../src/core/autostart.js";
 import { BrowserStore } from "../src/core/browser-store.js";
 import { voiceArg } from "../src/core/control.js";
@@ -51,7 +51,22 @@ import { Updater } from "./updater.js";
 import { PhoneLine } from "./phone-call.js";
 import { PhoneScreen } from "./phone-screen.js";
 import { companionWire, makeVoice } from "./voice-phone.js";
+import { handleViewerProtocolRequest, VIEWER_SCHEME, ViewerMediaRegistry } from "./viewer-protocol.js";
 import { MainWindow } from "./window.js";
+
+// Register VibeForge's token-gated local Viewer streaming scheme before Electron is ready.
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: VIEWER_SCHEME,
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      corsEnabled: true,
+      stream: true,
+    },
+  },
+]);
 
 // The main process's entry: it makes the shared context and each part beside it (window.ts, ipc.ts,
 // host-lifecycle.ts, tray-controller.ts, notify.ts, quit.ts, timers.ts and the rest) in a fixed
@@ -140,6 +155,8 @@ const { send, focusWindow, install } = ctx;
 ownWebContents = () => ctx.win?.webContents ?? null;
 /** Notifications drawn above whichever web page is on screen. */
 const overPage = new OverPage({ window: () => ctx.win, pages: () => [browser.activeWebContents(), dock.activeWebContents()] });
+/** Opaque capability tokens for streaming local files inside VibeForge's Viewer. */
+const viewerMedia = new ViewerMediaRegistry();
 
 /** Declared here so sessionWatch and security lock hooks can cancel proactive calls immediately. */
 let proactive: ProactiveVoiceController | null = null;
@@ -168,6 +185,8 @@ const security = new SecurityController({
   onLockChanged: (locked) => {
     ctx.service?.orchestrator.crew.setLocked(locked);
     if (locked) {
+      // Clear local Viewer capability tokens so media URLs cannot replay across lock boundaries.
+      viewerMedia.clear();
       // Hide native WebContentsView immediately so it can never paint above <LockScreen />.
       dock.hide();
       overPage.clear();
@@ -658,9 +677,16 @@ if (!app.requestSingleInstanceLock()) {
     syncSessionWatch();
     // Belt-and-braces Strict Offline request guard on the default Chromium session.
     guardSessionRequests(session.defaultSession, (url) => security.isStrictOffline() && !isOfflineAllowedRequest(url, ctx.page.devUrl));
+    // Token-gated streaming protocol registered ONLY on defaultSession (never persist:browser or persist:dock).
+    session.defaultSession.protocol.handle(VIEWER_SCHEME, (request) =>
+      handleViewerProtocolRequest(request, viewerMedia, {
+        isLocked: () => security.isLocked(),
+        protectedPaths: () => ctx.service?.getSettings().security.protectedPaths ?? [],
+      }),
+    );
     syncCompanion(companionWire(ctx, stats, voice, phoneLine, security, phoneScreen, notify));
     mainWindow.guardPermissions();
-    registerIpc(ctx, { host: hostLife, stats, tray, updater, voice, call: viby, proactive: proactive ?? undefined, phoneLine, phoneScreen, dock, overPage, browser, pageDictation, sync, notify, refreshPalette, security, remote });
+    registerIpc(ctx, { host: hostLife, stats, tray, updater, voice, call: viby, proactive: proactive ?? undefined, phoneLine, phoneScreen, dock, overPage, browser, pageDictation, sync, notify, refreshPalette, security, remote, viewerMedia });
     drawBrandIcon();
     tray.icon.recolor(ctx.palette.accent2, ctx.palette.darkerBackground, ctx.brandIcon, ctx.palette.accent);
     // Watching before the icon is made, so a bar that restarts right after (as Omarchy's does at

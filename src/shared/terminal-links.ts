@@ -2,7 +2,18 @@ import { isLocalDockUrl } from "./dock-url.js";
 
 export type TerminalUrlTarget = "dock" | "browser" | "system";
 export type TerminalFileTarget = "preview" | "system" | "folder";
-export type TerminalFileKind = "dir" | "markdown" | "image" | "audio" | "video" | "text" | "executable" | "other";
+export type TerminalFileKind =
+  | "dir"
+  | "markdown"
+  | "image"
+  | "audio"
+  | "video"
+  | "pdf"
+  | "html"
+  | "model3d"
+  | "text"
+  | "executable"
+  | "other";
 
 export interface ResolvedTerminalFile {
   raw: string;
@@ -20,12 +31,17 @@ export interface FilePreviewData {
   path: string;
   name: string;
   size: number;
+  mtimeMs?: number;
   text?: string;
   truncated?: boolean;
   mime?: string;
   bytes?: Uint8Array;
+  /** Opaque `vf-viewer://media/<token>/<name>` URL served directly from disk with Range streaming. */
+  mediaUrl?: string;
+  streamed?: boolean;
   tooLarge?: boolean;
   blocked?: boolean;
+  missing?: boolean;
 }
 
 export type ClassifiedTerminalLink =
@@ -166,6 +182,9 @@ const STANDALONE_FILE_EXTS = new Set([
   "webp",
   "avif",
   "bmp",
+  "ico",
+  "tif",
+  "tiff",
   "mp3",
   "wav",
   "ogg",
@@ -178,8 +197,19 @@ const STANDALONE_FILE_EXTS = new Set([
   "mov",
   "ogv",
   "m4v",
+  "mkv",
   "pdf",
+  "stl",
+  "obj",
+  "glb",
+  "gltf",
   "csv",
+  "tsv",
+  "xml",
+  "jsonc",
+  "ini",
+  "cfg",
+  "conf",
   "log",
   "py",
   "rs",
@@ -191,6 +221,10 @@ const STANDALONE_FILE_EXTS = new Set([
   "java",
   "kt",
   "rb",
+  "php",
+  "swift",
+  "lua",
+  "zig",
   "sql",
   "sh",
   "env",
@@ -287,7 +321,16 @@ export function extractTerminalFileCandidates(lineText: string): TerminalFileCan
 }
 
 export function isPreviewableFileKind(kind: TerminalFileKind): boolean {
-  return kind === "markdown" || kind === "image" || kind === "audio" || kind === "video" || kind === "text";
+  return (
+    kind === "markdown" ||
+    kind === "image" ||
+    kind === "audio" ||
+    kind === "video" ||
+    kind === "pdf" ||
+    kind === "html" ||
+    kind === "model3d" ||
+    kind === "text"
+  );
 }
 
 export function resolveDefaultUrlAction(

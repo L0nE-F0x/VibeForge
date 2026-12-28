@@ -793,6 +793,28 @@ export interface PlanContext {
   reminders?: Array<{ id: string; text: string; due: string; leads: number[]; workspace?: string; showing?: boolean }>;
   /** Distilled RambleVibes prompts waiting in Viby's inbox. */
   rambles?: Array<{ title: string; targetName: string; targetKind: "existing" | "new" | "general" }>;
+  /** What VibeForge's integrated Viewer is currently displaying (if open or loaded). */
+  viewer?: {
+    open: boolean;
+    mode: "docked" | "expanded" | "fullscreen";
+    path?: string;
+    name?: string;
+    kind?: string;
+    workspaceId?: string;
+    count?: number;
+  };
+  /** Recent generated/viewed local artifacts (non-protected) for conversational "show that in the viewer" resolution. */
+  recentArtifacts?: Array<{
+    path: string;
+    name: string;
+    relPath?: string;
+    kind: string;
+    workspace?: string;
+    workspaceId?: string;
+    agent?: string;
+    source: string;
+    ageSec: number;
+  }>;
   /** What the person thought of earlier answers, a line each (src/shared/reactions.ts). */
   taste?: string[];
   /** The time the plan is made or checked at, in milliseconds; the clock's when left out. */

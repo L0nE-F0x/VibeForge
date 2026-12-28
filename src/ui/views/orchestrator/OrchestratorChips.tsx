@@ -30,7 +30,7 @@ import {
 import { createContext, memo, useContext, useEffect, useState } from "react";
 import type { Engine, LiveSession, MaestroCopy, MaestroNote, OrchestratorCheck, OrchestratorStep, OrchestratorTurn, Workspace } from "../../../shared/api.js";
 import { detectWaitingPrompt, isFreeWaitingPrompt, keySequenceFor } from "../../../shared/orchestrator.js";
-import { extractLoopbackUrls } from "../../../shared/terminal-links.js";
+import { extractLoopbackUrls, extractTerminalFileCandidates, isPreviewableFileKind, type ResolvedTerminalFile } from "../../../shared/terminal-links.js";
 import { capitalized } from "../../../shared/text.js";
 import { normalizeWatchSettings } from "../../../shared/watch.js";
 import { call, useOrchestrator, useSettings } from "../../api.js";
@@ -692,6 +692,32 @@ export const NoteTurnView = memo(function NoteTurnView({ note, at, autoSwitch, l
   const report = note.kind === "status" || note.kind === "question";
   const fullText = note.fullReply ?? note.reply ?? "";
   const localUrls = extractLoopbackUrls(note.reply ?? "");
+  const workspacePath = note.workspaceId ? resolved.workspacesById.get(note.workspaceId)?.path : undefined;
+  const noteFileText = `${note.reply ?? ""}\n${note.summary ?? ""}`.trim();
+  const [noteFiles, setNoteFiles] = useState<ResolvedTerminalFile[]>([]);
+  useEffect(() => {
+    if (!workspacePath || !noteFileText) {
+      setNoteFiles([]);
+      return;
+    }
+    const rawTokens = [...new Set(noteFileText.split(/\r?\n/).flatMap((line) => extractTerminalFileCandidates(line).map((c) => c.rawPath)))].slice(0, 8);
+    if (!rawTokens.length) {
+      setNoteFiles([]);
+      return;
+    }
+    let alive = true;
+    void call("files.resolveLinks", rawTokens, workspacePath)
+      .then((list) => {
+        if (!alive) return;
+        setNoteFiles(list.filter((item) => !item.blocked && item.kind !== "dir" && isPreviewableFileKind(item.kind)).slice(0, 3));
+      })
+      .catch(() => {
+        if (alive) setNoteFiles([]);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [workspacePath, noteFileText]);
   const freeTrust = note.kind === "waiting" && running && !approved && isFreeWaitingPrompt(note.reply ?? undefined);
 
   return (
@@ -713,7 +739,7 @@ export const NoteTurnView = memo(function NoteTurnView({ note, at, autoSwitch, l
         {!report && note.kind === "finished" && note.summary && (
           <p className="orch-said" dir="auto" style={{ margin: 0 }}>{shownText(note.summary)}</p>
         )}
-        {(running || copy || localUrls.length > 0 || (!report && fullText)) && (
+        {(running || copy || localUrls.length > 0 || noteFiles.length > 0 || (!report && fullText)) && (
           <div className="viby-chips">
             {freeTrust && (
               <button type="button" className="viby-chip action" disabled={approving} onClick={() => void approveTrust()}>
@@ -721,6 +747,28 @@ export const NoteTurnView = memo(function NoteTurnView({ note, at, autoSwitch, l
                 <span>{t("orch.approveTrust")}</span>
               </button>
             )}
+            {noteFiles.map((file) => {
+              const fileName = file.path.split("/").pop() || file.path;
+              return (
+                <button
+                  key={file.path}
+                  type="button"
+                  className="viby-chip action"
+                  onClick={() => {
+                    leaveBar?.();
+                    window.dispatchEvent(
+                      new CustomEvent("vibeforge:open-viewer", {
+                        detail: { workspaceId: note.workspaceId, path: file.path, line: file.line },
+                      }),
+                    );
+                    go({ view: "code", workspaceId: note.workspaceId ?? undefined });
+                  }}
+                >
+                  <Eye size={11} />
+                  <span>{t("orch.openInViewer", { name: fileName })}</span>
+                </button>
+              );
+            })}
             {localUrls.length > 0 && note.workspaceId && (
               <button
                 type="button"

@@ -2,9 +2,9 @@ import { timingSafeEqual } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { app, clipboard, dialog, ipcMain, shell } from "electron";
+import { app, clipboard, ClipboardItem, dialog, ipcMain, nativeImage, shell } from "electron";
 import { TalkRateLimiter, type TalkAnswer, type TalkRequest } from "../src/core/control.js";
-import { listDirAsync, readFilePreviewAsync, resolveTerminalFileLinksAsync } from "../src/core/files.js";
+import { classifyFileKind, listDirAsync, readFilePreviewAsync, resolveTerminalFileLinksAsync } from "../src/core/files.js";
 import { matchProtectedPath } from "../src/core/protected-paths.js";
 import { whichBin } from "../src/core/engines.js";
 import { describeError } from "../src/core/log.js";
@@ -41,6 +41,7 @@ import { REMOTE_UNDO_PREFIX, type RemoteController } from "./remote.js";
 import { isIpcAllowedWhileLocked, type SecurityController } from "./security.js";
 import type { TrayController } from "./tray-controller.js";
 import type { Updater } from "./updater.js";
+import type { ViewerMediaRegistry } from "./viewer-protocol.js";
 import type { Voice } from "./voice.js";
 
 // What the window and the terminals may ask of the main process: the window's calls over IPC (the
@@ -76,13 +77,15 @@ export interface IpcParts {
   security?: SecurityController;
   /** Desktop-to-desktop remote machines, sessions, Viby, and live screen stream controller. */
   remote?: RemoteController;
+  /** Opaque capability token registry for streaming local files into the Viewer. */
+  viewerMedia?: ViewerMediaRegistry;
 }
 
 type Handlers = { [K in Method]: (...args: MethodArgs<K>) => MethodResult<K> | Promise<MethodResult<K>> };
 
 function handlers(ctx: MainContext, parts: IpcParts): Handlers {
   const { roots, log, supervisor, words, install, focusWindow } = ctx;
-  const { host, stats, tray, updater, voice, call, dock, overPage, browser, sync, notify, refreshPalette, security, remote } = parts;
+  const { host, stats, tray, updater, voice, call, dock, overPage, browser, sync, notify, refreshPalette, security, remote, viewerMedia } = parts;
   const requireBrowser = (): AppBrowser => {
     if (!browser) throw new Error("Browser view is unavailable.");
     return browser;
@@ -390,9 +393,82 @@ function handlers(ctx: MainContext, parts: IpcParts): Handlers {
       const protectedPaths = ctx.service?.getSettings().security.protectedPaths ?? [];
       return resolveTerminalFileLinksAsync(list, typeof cwd === "string" ? cwd : "", protectedPaths);
     },
-    "files.readPreview": (target) => {
+    "files.readPreview": async (target) => {
       const protectedPaths = ctx.service?.getSettings().security.protectedPaths ?? [];
-      return readFilePreviewAsync(String(target ?? ""), protectedPaths);
+      const data = await readFilePreviewAsync(String(target ?? ""), protectedPaths, os.homedir(), {
+        streamMedia: Boolean(viewerMedia),
+      });
+      if (viewerMedia && !data.blocked && !data.tooLarge && data.streamed && data.mime) {
+        data.mediaUrl = viewerMedia.register(data.path, data.mime);
+      }
+      return data;
+    },
+    "files.viewerContext": (target, workspaceId) =>
+      s().viewerContext(String(target ?? ""), typeof workspaceId === "string" && workspaceId ? workspaceId : undefined),
+    "files.viewerRecent": (workspaceId) =>
+      s().viewerRecent(typeof workspaceId === "string" && workspaceId ? workspaceId : undefined),
+    "files.viewerMediaUrl": async (target) => {
+      if (!viewerMedia) return null;
+      const clean = String(target ?? "").trim();
+      if (!clean || clean.includes("\0") || !path.isAbsolute(clean)) return null;
+      const protectedPaths = ctx.service?.getSettings().security.protectedPaths ?? [];
+      let resolved: string;
+      let stat: fs.Stats;
+      try {
+        resolved = await fs.promises.realpath(clean);
+        stat = await fs.promises.stat(resolved);
+      } catch {
+        return null;
+      }
+      if (!stat.isFile()) return null;
+      if (matchProtectedPath(resolved, protectedPaths, { homeDir: os.homedir() }) !== null) return null;
+      const { mime } = classifyFileKind(resolved, stat);
+      if (!mime) return null;
+      return viewerMedia.register(resolved, mime);
+    },
+    "files.viewerPick": async (defaultDir) => {
+      const start =
+        typeof defaultDir === "string" && defaultDir.trim() && fs.existsSync(defaultDir.trim())
+          ? defaultDir.trim()
+          : (ctx.service?.listWorkspaces().workspaces.at(-1)?.path ?? os.homedir());
+      const options: Electron.OpenDialogOptions = {
+        defaultPath: start,
+        properties: ["openFile"],
+      };
+      const result = ctx.win ? await dialog.showOpenDialog(ctx.win, options) : await dialog.showOpenDialog(options);
+      const picked = result.canceled || !result.filePaths[0] ? null : result.filePaths[0];
+      if (!picked) return null;
+      const protectedPaths = ctx.service?.getSettings().security.protectedPaths ?? [];
+      if (matchProtectedPath(picked, protectedPaths, { homeDir: os.homedir() }) !== null) {
+        throw new Error(SECURITY_ERRORS.protectedPath);
+      }
+      return picked;
+    },
+    "files.copyImage": async (target) => {
+      const clean = String(target ?? "").trim();
+      if (!clean || clean.includes("\0") || !path.isAbsolute(clean)) return false;
+      const protectedPaths = ctx.service?.getSettings().security.protectedPaths ?? [];
+      let resolved: string;
+      try {
+        resolved = await fs.promises.realpath(clean);
+      } catch {
+        return false;
+      }
+      if (matchProtectedPath(resolved, protectedPaths, { homeDir: os.homedir() }) !== null) {
+        throw new Error(SECURITY_ERRORS.protectedPath);
+      }
+      const img = nativeImage.createFromPath(resolved);
+      if (img.isEmpty()) return false;
+      const png = img.toPNG();
+      await clipboard.write([new ClipboardItem({ "image/png": new Blob([new Uint8Array(png)], { type: "image/png" }) })]);
+      return true;
+    },
+    "viewer.reportState": (state) => s().reportViewerState(state ?? {}),
+    "app.setFullscreen": (on) => {
+      const win = ctx.win;
+      if (!win || win.isDestroyed()) return false;
+      win.setFullScreen(Boolean(on));
+      return win.isFullScreen();
     },
 
     "library.unreadable": () => s().unreadableItems(),
@@ -886,7 +962,18 @@ export async function answerTalk(
   } else if (request.op === "inbox") answer = ctx.service.inboxCommand({ fromPty: pty, action: request.action, id: request.id, text: request.text });
   else if (request.op === "apply") answer = await ctx.service.applyHandedTask({ fromPty: pty, task: request.task });
   else if (request.op === "remember") answer = await ctx.service.rememberFromPty({ fromPty: pty, text: request.text });
-  else answer = await ctx.service.handTask({ fromPty: pty, agent: request.agent, text: request.text, title: request.title, start: request.start, wait: request.wait, timeoutMs: request.timeoutMs, gone });
+  else if (request.op === "show") {
+    answer = ctx.service.presentInViewer({
+      paths: request.paths,
+      cwd: request.cwd,
+      ptyId: pty,
+      mode: request.mode,
+      title: request.title,
+      line: request.line,
+      source: "cli",
+      focusView: request.focus === true,
+    });
+  } else answer = await ctx.service.handTask({ fromPty: pty, agent: request.agent, text: request.text, title: request.title, start: request.start, wait: request.wait, timeoutMs: request.timeoutMs, gone });
   const ok = !answer || typeof answer !== "object" || (answer as { ok?: unknown }).ok !== false;
   security?.audit({
     category: "control-socket",

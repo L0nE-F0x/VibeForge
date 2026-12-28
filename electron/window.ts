@@ -106,9 +106,9 @@ export class MainWindow {
       event.preventDefault();
       if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
     });
-    // Frames inside the page too (it has none of its own).
+    // Frames inside the page: allow VibeForge's own page and its token-gated local Viewer media subframes (PDFs).
     win.webContents.on("will-frame-navigate", (event) => {
-      if (event.isMainFrame || isAppPage(event.url, ctx.page)) return;
+      if (event.isMainFrame || isAppPage(event.url, ctx.page) || event.url.startsWith("vf-viewer://media/")) return;
       event.preventDefault();
     });
     win.on("close", (event) => {

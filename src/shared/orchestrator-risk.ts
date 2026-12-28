@@ -124,6 +124,16 @@ export function isReadOnlyStep(step: OrchestratorStep): boolean {
   if (step.kind === "computer") {
     return isReadOnlyComputerAction(normalizeComputerAction(step.action || step.prompt));
   }
+  if (step.kind === "workbench") {
+    const action = parseWorkbenchAction(step);
+    if (!action) return false;
+    if (action.op === "viewer-mode" || action.op === "viewer-nav") return true;
+    if (action.op === "side" && action.tab === "preview") return true;
+    if (action.op === "viewer-open") {
+      if (action.target && textReferencesProtectedPath(action.target, DEFAULT_PROTECTED_PATHS)) return false;
+      return true;
+    }
+  }
   return false;
 }
 
@@ -816,6 +826,15 @@ export function classifyStepRisk(step: OrchestratorStep, context: PlanContext | 
     const action = parseWorkbenchAction(step);
     if (action?.op === "mkdir" && textReferencesProtectedPath(action.folder, protectedPaths)) {
       return { risk: "high", category: "outward-or-privilege", reason: "Folder path references a Protected Path" };
+    }
+    if (action?.op === "viewer-open") {
+      if (action.target && textReferencesProtectedPath(action.target, protectedPaths)) {
+        return { risk: "high", category: "outward-or-privilege", reason: "Viewer target references a Protected Path" };
+      }
+      return { risk: "read", category: "read-only", reason: "Opens a local file in VibeForge's Viewer without modifying anything" };
+    }
+    if (action?.op === "viewer-mode" || action?.op === "viewer-nav" || (action?.op === "side" && action.tab === "preview")) {
+      return { risk: "read", category: "read-only", reason: "Controls VibeForge's Viewer layout or gallery navigation" };
     }
     const rawAct = (step.action ?? "").trim().toLowerCase();
     if (

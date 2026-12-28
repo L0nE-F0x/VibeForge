@@ -607,6 +607,14 @@ export function describeStepBrief(step: OrchestratorStep): string {
       if (/^close[- ]?panes?$/.test(act)) return target ? `closed panels in ${target}` : "closed panels";
       if (/^tile[- ]?panes?$/.test(act)) return target ? `tiled panels in ${target}` : "tiled panels";
       if (/^one[- ]?row$/.test(act)) return target ? `arranged panels in ${target}` : "arranged panels";
+      if (/^(?:viewer[- ]?expand|expand[- ]?viewer)$/.test(act)) return "expanded Viewer";
+      if (/^(?:viewer[- ]?full[- ]?screen|full[- ]?screen[- ]?viewer)$/.test(act)) return "opened Viewer in fullscreen";
+      if (/^(?:viewer[- ]?restore|restore[- ]?viewer|viewer[- ]?dock)$/.test(act)) return "restored Viewer";
+      if (/^viewer[- ]?next$/.test(act)) return "next file in Viewer";
+      if (/^viewer[- ]?prev(?:ious)?$/.test(act)) return "previous file in Viewer";
+      if (/^(?:viewer|open[- ]?viewer|show[- ]?viewer|view[- ]?file)\b/.test(act)) {
+        return target ? `opened ${target} in Viewer` : "opened Viewer";
+      }
       return target ? `workbench (${target})` : act || "workbench";
     }
     case "chat": {
