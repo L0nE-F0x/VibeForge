@@ -10,6 +10,7 @@ import {
   EyeOff,
   History,
   Minus,
+  Moon,
   MoreHorizontal,
   PictureInPicture2,
   Plus,
@@ -26,9 +27,9 @@ import {
   X,
 } from "lucide-react";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { BrowserCommand, BrowserState } from "../../shared/api.js";
+import type { BrowserCommand, BrowserMemorySummary, BrowserSleepMinutes, BrowserState } from "../../shared/api.js";
 import { browserKey } from "../../shared/browser-keys.js";
-import { DEFAULT_BROWSER_PREFS, formatBytes, isBrowserUrl, siteOf } from "../../shared/browser.js";
+import { BROWSER_SLEEP_OPTIONS, DEFAULT_BROWSER_PREFS, formatBytes, isBrowserUrl, siteOf } from "../../shared/browser.js";
 import { call, errorText, on, useSettings } from "../api.js";
 import { Button, Menu, Popover, type MenuEntry } from "../components/ui.js";
 import { tipProps } from "../components/Tooltip.js";
@@ -39,9 +40,11 @@ import { railViews } from "../rail.js";
 import { shortcutKeys } from "../shortcuts.js";
 import { dockCovered, dockFit, setDockArea, useConfirm, useDockCovered, useDockFit, useNav, useToast, useWindowOverlayCovered, windowOverlayCovered } from "../state.js";
 import { AddressBar, ENGINE_NAMES, type AddressBarHandle } from "./browser/AddressBar.js";
+import { BookmarksBar } from "./browser/BookmarksBar.js";
 import { Drawer, type DrawerTab } from "./browser/Drawer.js";
 import { NoticeBar } from "./browser/NoticeBar.js";
 import { StartPage } from "./browser/StartPage.js";
+import { TabSearch } from "./browser/TabSearch.js";
 import { TabStrip } from "./browser/TabStrip.js";
 import { SiteIcons, useSpokenBox, type Act } from "./browser/shared.js";
 
@@ -59,6 +62,7 @@ const EMPTY_STATE: BrowserState = {
   strictOffline: false,
   prefs: DEFAULT_BROWSER_PREFS,
   closedTabs: 0,
+  recentClosed: [],
   iconsRev: -1,
 };
 
@@ -100,6 +104,8 @@ export const BrowserView = memo(function BrowserView({ active }: { active: boole
   const [findOpen, setFindOpen] = useState(false);
   const [findDraft, setFindDraft] = useState("");
   const [moreAnchor, setMoreAnchor] = useState<HTMLElement | null>(null);
+  const [tabSearchOpen, setTabSearchOpen] = useState(false);
+  const [memory, setMemory] = useState<BrowserMemorySummary | null>(null);
   const [still, setStill] = useState<string | null>(null);
 
   const viewRef = useRef<HTMLDivElement>(null);
@@ -107,6 +113,9 @@ export const BrowserView = memo(function BrowserView({ active }: { active: boole
   const findRef = useRef<HTMLInputElement>(null);
   const shownKeyRef = useRef<string | null>(null);
   const running = useRef(new Set<string>());
+  const activeRef = useRef(active);
+  activeRef.current = active;
+  const staleWhileHidden = useRef(false);
   const dockHit = useDockCovered();
   const fit = useDockFit();
   const windowCovered = useWindowOverlayCovered();
@@ -170,6 +179,7 @@ export const BrowserView = memo(function BrowserView({ active }: { active: boole
           runFind(findDraftRef.current, action === "find-next", true);
         } else openFind();
       } else if (action === "close-find") setFindOpen(false);
+      else if (action === "tab-search") setTabSearchOpen((prev) => !prev);
       else if (action === "bookmarks" || action === "history" || action === "downloads") toggle(action);
     },
     [openFind, runFind],
@@ -182,7 +192,14 @@ export const BrowserView = memo(function BrowserView({ active }: { active: boole
         if (alive) applyState(initial);
       })
       .catch(() => undefined);
-    const offState = on("browser", applyState);
+    const offState = on("browser", (next) => {
+      // Skip React reconciliations while the user is in Code or Viby; resync once when returning.
+      if (!activeRef.current) {
+        staleWhileHidden.current = true;
+        return;
+      }
+      applyState(next);
+    });
     const offAction = on("browser-action", ({ action }) => {
       if (action.startsWith("view-")) {
         const item = railViews(railRef.current).visible[Number(action.slice(5)) - 1];
@@ -195,6 +212,25 @@ export const BrowserView = memo(function BrowserView({ active }: { active: boole
       offAction();
     };
   }, [applyState, open, uiAction]);
+
+  useEffect(() => {
+    if (!active || !staleWhileHidden.current) return;
+    staleWhileHidden.current = false;
+    void call("browser.state")
+      .then(applyState)
+      .catch(() => undefined);
+  }, [active, applyState]);
+
+  useEffect(() => {
+    if (!moreAnchor) return;
+    let alive = true;
+    void call("browser.memory")
+      .then((summary) => alive && setMemory(summary))
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [moreAnchor, state.tabs]);
 
   const place = useCallback(() => {
     const node = viewRef.current;
@@ -365,8 +401,36 @@ export const BrowserView = memo(function BrowserView({ active }: { active: boole
     />
   );
   const savePrefs = (patch: Partial<BrowserState["prefs"]>) => act(call("browser.savePrefs", patch));
+  const sleepMinutes = state.prefs.sleepMinutes ?? DEFAULT_BROWSER_PREFS.sleepMinutes ?? 30;
+  const sleepLabel = (minutes: BrowserSleepMinutes) =>
+    minutes < 60 ? t("browser.sleepMin", { count: minutes }) : t.count("browser.sleepHour", minutes / 60, { count: minutes / 60 });
+  const memoryHeading = memory
+    ? memory.approxMb !== null
+      ? t("browser.memorySummaryMb", { awake: memory.awakeTabs, asleep: memory.sleepingTabs, mb: memory.approxMb })
+      : t("browser.memorySummary", { awake: memory.awakeTabs, asleep: memory.sleepingTabs })
+    : null;
   const more: MenuEntry[] = [
+    ...(memoryHeading ? [{ heading: memoryHeading }] : []),
+    {
+      label: t("browser.sleepNow"),
+      icon: Moon,
+      disabled: memory ? memory.awakeTabs <= 1 : state.tabs.length <= 1,
+      keepOpen: true,
+      onSelect: () => {
+        command("sleep-idle-tabs");
+        window.setTimeout(() => void call("browser.memory").then(setMemory).catch(() => undefined), 120);
+      },
+    },
     ...(state.closedTabs ? [{ label: t("browser.reopenTab"), icon: RotateCcw, hint: shortcutKeys("browser.reopenTab"), onSelect: () => command("reopen-tab") }] : []),
+    {
+      label: t("browser.showBookmarksBar"),
+      hint: shortcutKeys("browser.bookmarksBar"),
+      checked: Boolean(state.prefs.bookmarksBar),
+      role: "menuitemcheckbox",
+      keepOpen: true,
+      onSelect: () => savePrefs({ bookmarksBar: !state.prefs.bookmarksBar }),
+    },
+    "sep",
     { label: `${t("browser.zoomIn")} (${zoom}%)`, icon: Plus, hint: shortcutKeys("browser.zoomIn"), keepOpen: true, onSelect: () => command("zoom-in") },
     { label: t("browser.zoomOut"), icon: Minus, hint: shortcutKeys("browser.zoomOut"), keepOpen: true, onSelect: () => command("zoom-out") },
     ...(activeTab?.url
@@ -380,7 +444,21 @@ export const BrowserView = memo(function BrowserView({ active }: { active: boole
     { heading: t("browser.searchEngine") },
     ...(Object.keys(ENGINE_NAMES) as Array<keyof typeof ENGINE_NAMES>).map((name) => ({ label: ENGINE_NAMES[name], checked: state.prefs.search === name, onSelect: () => savePrefs({ search: name }) })),
     "sep",
-    { label: t("browser.sleepIdle"), note: t("browser.sleepIdleNote"), checked: state.prefs.sleepTabs, role: "menuitemcheckbox", keepOpen: true, onSelect: () => savePrefs({ sleepTabs: !state.prefs.sleepTabs }) },
+    { heading: t("browser.sleepAfter") },
+    ...BROWSER_SLEEP_OPTIONS.map((minutes) => ({
+      label: sleepLabel(minutes),
+      checked: state.prefs.sleepTabs && sleepMinutes === minutes,
+      keepOpen: true,
+      onSelect: () => savePrefs({ sleepTabs: true, sleepMinutes: minutes }),
+    })),
+    {
+      label: t("browser.sleepOff"),
+      note: t("browser.sleepIdleNote"),
+      checked: !state.prefs.sleepTabs,
+      keepOpen: true,
+      onSelect: () => savePrefs({ sleepTabs: false }),
+    },
+    "sep",
     { label: t("browser.keepSignedIn"), note: t("browser.keepSignedInNote"), checked: state.prefs.keepSignedIn, role: "menuitemcheckbox", keepOpen: true, onSelect: () => savePrefs({ keepSignedIn: !state.prefs.keepSignedIn }) },
     "sep",
     {
@@ -403,7 +481,7 @@ export const BrowserView = memo(function BrowserView({ active }: { active: boole
   return (
     <SiteIcons.Provider value={icons}>
       <section className="view browser-view" aria-label={t("rail.browser")} data-testid="browser-view">
-        <TabStrip state={state} activeTab={activeTab} privacyOn={privacyOn} act={act} onNewTab={onNewTab} />
+        <TabStrip state={state} activeTab={activeTab} privacyOn={privacyOn} act={act} onNewTab={onNewTab} onTabSearch={() => setTabSearchOpen(true)} />
 
         <div className="browser-toolbar">
           <div className="browser-nav-btns">
@@ -457,6 +535,8 @@ export const BrowserView = memo(function BrowserView({ active }: { active: boole
           </div>
           {activeTab?.loading && <span className="browser-progress" aria-hidden />}
         </div>
+
+        {state.prefs.bookmarksBar && <BookmarksBar state={state} privacyOn={privacyOn} act={act} onGo={onGo} />}
 
         {activeTab?.notice && <NoticeBar key={`${activeTab.id} ${activeTab.notice.kind} ${activeTab.notice.url}`} tab={activeTab} act={act} />}
 
@@ -539,10 +619,14 @@ export const BrowserView = memo(function BrowserView({ active }: { active: boole
         )}
 
         {moreAnchor && (
-          <Popover anchor={moreAnchor} align="end" onClose={() => setMoreAnchor(null)}>
-            <Menu onClose={() => setMoreAnchor(null)} items={more} />
+          <Popover anchor={moreAnchor} align="end" tall onClose={() => setMoreAnchor(null)}>
+            <div className="browser-more-menu">
+              <Menu onClose={() => setMoreAnchor(null)} items={more} />
+            </div>
           </Popover>
         )}
+
+        {tabSearchOpen && <TabSearch state={state} privacyOn={privacyOn} act={act} onClose={() => setTabSearchOpen(false)} />}
       </section>
     </SiteIcons.Provider>
   );

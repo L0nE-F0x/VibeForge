@@ -1,4 +1,4 @@
-import { ArrowLeft, ArrowRight, Copy, Moon, Pin, PinOff, Plus, RefreshCw, RotateCcw, Volume2, VolumeX, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, Copy, Moon, Pin, PinOff, Plus, RefreshCw, RotateCcw, Search, Volume2, VolumeX, X } from "lucide-react";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import type { BrowserCommand, BrowserState, BrowserTab } from "../../../shared/api.js";
 import { isLocalBrowserUrl, urlHost } from "../../../shared/browser.js";
@@ -11,7 +11,21 @@ import { SiteIcon, maskTitle, type Act } from "./shared.js";
 
 const TAB_MIME = "application/x-vibeforge-browser-tab";
 
-export function TabStrip({ state, activeTab, privacyOn, act, onNewTab }: { state: BrowserState; activeTab: BrowserTab | null; privacyOn: boolean; act: Act; onNewTab: () => void }) {
+export function TabStrip({
+  state,
+  activeTab,
+  privacyOn,
+  act,
+  onNewTab,
+  onTabSearch,
+}: {
+  state: BrowserState;
+  activeTab: BrowserTab | null;
+  privacyOn: boolean;
+  act: Act;
+  onNewTab: () => void;
+  onTabSearch: () => void;
+}) {
   const t = useT();
   const [menu, setMenu] = useState<{ tab: BrowserTab; anchor: HTMLElement } | null>(null);
   /** The tab being dragged, and the place it would land. */
@@ -174,6 +188,16 @@ export function TabStrip({ state, activeTab, privacyOn, act, onNewTab }: { state
       </div>
       <button type="button" className="browser-tab-add" aria-label={t("browser.newTab")} data-testid="browser-new-tab" {...tipProps(t("browser.newTab"), { kbd: shortcutKeys("browser.newTab"), side: "bottom" })} onClick={onNewTab}>
         <Plus size={15} />
+      </button>
+      <button
+        type="button"
+        className="browser-tab-search-btn"
+        aria-label={t("browser.tabSearch")}
+        data-testid="browser-tab-search-btn"
+        {...tipProps(t("browser.tabSearch"), { kbd: shortcutKeys("browser.tabSearch"), side: "bottom" })}
+        onClick={onTabSearch}
+      >
+        <Search size={14} />
       </button>
       {menu && (
         <Popover anchor={menu.anchor} onClose={() => setMenu(null)}>

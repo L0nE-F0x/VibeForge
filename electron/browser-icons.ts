@@ -81,14 +81,18 @@ export function rankIcons(urls: readonly unknown[], pageUrl: string): string[] {
 /** Makes a big raster icon small, or null where it can't. */
 export type Shrink = (bytes: Buffer) => Buffer | null;
 
-function asDataUrl(bytes: Buffer, said: string, shrink?: Shrink): string | null {
+async function asDataUrl(bytes: Buffer, said: string, shrink?: Shrink): Promise<string | null> {
   // What the bytes are wins over what the server says; a type we can't tell by its bytes is taken at its word.
   const type = pictureType(bytes) ?? (/^image\/[\w.+-]+$/.test(said) && !/^\s*</.test(bytes.subarray(0, 64).toString("latin1")) ? said : null);
   if (!type) return null;
   if (type === "image/x-icon") return dataUrl(type, slimIco(bytes));
   if (bytes.length > 8 * 1024 && (type === "image/png" || type === "image/jpeg")) {
-    const small = shrink?.(bytes);
-    if (small && small.length < bytes.length) return dataUrl("image/png", small);
+    if (shrink) {
+      // Yield once so bursts of tab icons don't stack synchronous image resizes on one event-loop turn.
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      const small = shrink(bytes);
+      if (small && small.length < bytes.length) return dataUrl("image/png", small);
+    }
   }
   return dataUrl(type, bytes);
 }
@@ -106,7 +110,7 @@ export async function readFavicon(from: Pick<Session, "fetch"> | null | undefine
   try {
     if (/^data:image\//i.test(url)) {
       const [, said, base64, body] = /^data:([^;,]+)[^,]*?(;base64)?,([\s\S]*)$/i.exec(url) ?? [];
-      return body && body.length <= ICON_MAX_BYTES ? asDataUrl(Buffer.from(base64 ? body : decodeURIComponent(body), base64 ? "base64" : "utf8"), said.toLowerCase(), shrink) : null;
+      return body && body.length <= ICON_MAX_BYTES ? await asDataUrl(Buffer.from(base64 ? body : decodeURIComponent(body), base64 ? "base64" : "utf8"), said.toLowerCase(), shrink) : null;
     }
     if (typeof from?.fetch !== "function") return null;
     const credentials = pageUrl && siteOf(url) === siteOf(pageUrl) ? "include" : "omit";
@@ -126,7 +130,7 @@ export async function readFavicon(from: Pick<Session, "fetch"> | null | undefine
       }
       parts.push(part.value);
     }
-    return asDataUrl(Buffer.concat(parts), (response.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase(), shrink);
+    return await asDataUrl(Buffer.concat(parts), (response.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase(), shrink);
   } catch {
     return null;
   }
@@ -150,17 +154,19 @@ export class IconBook {
   }
 
   set(pageUrl: string, icon: string): void {
+    const pageChanged = this.pages.get(pageUrl) !== icon;
     this.pages.delete(pageUrl);
     this.pages.set(pageUrl, icon);
     if (this.pages.size > PAGES_KEPT) this.pages.delete(this.pages.keys().next().value as string);
     const site = siteOf(pageUrl);
-    if (!site || this.sites.get(site) === icon) return;
-    this.sites.set(site, icon);
-    this.rev += 1;
+    const siteChanged = Boolean(site && this.sites.get(site) !== icon);
+    if (site && siteChanged) this.sites.set(site, icon);
+    if (pageChanged || siteChanged) this.rev += 1;
   }
 
+  /** Known icons by site origin and page URL so tabs resolve icons from cache without inline IPC blobs. */
   all(): Record<string, string> {
-    return Object.fromEntries(this.sites);
+    return { ...Object.fromEntries(this.sites), ...Object.fromEntries(this.pages) };
   }
 
   /** Forgets every site not in `urls`, so an icon never tells of a visit the history no longer does. */

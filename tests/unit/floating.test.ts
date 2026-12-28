@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { barSpot, besideSpot, carve, clipBox, covers, overlaps, placeTip, toastRight, type Box } from "../../src/ui/floating.js";
+import { barSpot, besideSpot, carve, clipBox, covers, overlaps, placePopover, placeTip, toastRight, type Box } from "../../src/ui/floating.js";
 
 // The default window with the browser dock open in a 420px side panel, above the launch bar.
 const view = { width: 1480, height: 920 };
@@ -126,5 +126,76 @@ describe("a live page with something over it", () => {
     const spot = besideSpot({ width: 1500, height: 920 }, { left: 60, top: 80, right: 1500, bottom: 920 });
     expect(spot && spot.left).toBeGreaterThan(60 + 1440 / 2);
     expect(besideSpot({ width: 800, height: 600 }, { left: 60, top: 80, right: 800, bottom: 600 })).toBeNull();
+  });
+});
+
+describe("popover placement", () => {
+  const menu = { width: 260, height: 340 };
+
+  it("places side=right menus beside a collapsed strip item in both left-rail and top-rail layouts", () => {
+    // Left rail (72px) + collapsed strip (56px), strip item centered at x=80..120.
+    const leftRailItem: Box = { left: 80, top: 180, right: 120, bottom: 220 };
+    const leftSpot = placePopover(leftRailItem, menu, { width: 1400, height: 900 }, { side: "right", align: "start", railTop: false });
+    expect(leftSpot).toEqual({ left: 128, top: 180, right: 388, bottom: 520 });
+    expect(leftSpot.left).toBeGreaterThanOrEqual(leftRailItem.right);
+
+    // Top rail: collapsed strip starts at x=0, strip item centered at x=8..48.
+    const topRailItem: Box = { left: 8, top: 180, right: 48, bottom: 220 };
+    const topSpot = placePopover(topRailItem, menu, { width: 1400, height: 900 }, { side: "right", align: "start", railTop: true });
+    expect(topSpot).toEqual({ left: 56, top: 180, right: 316, bottom: 520 });
+    expect(topSpot.left).toBeGreaterThanOrEqual(topRailItem.right);
+  });
+
+  it("clamps side=right menus cleanly inside short, narrow, and ultra-narrow viewports", () => {
+    // Bottom strip item on a short viewport clamps vertically to [8, height - menu.height - 8].
+    const lowItem: Box = { left: 80, top: 680, right: 120, bottom: 720 };
+    const lowSpot = placePopover(lowItem, menu, { width: 1000, height: 740 }, { side: "right" });
+    expect(lowSpot.top).toBe(740 - 340 - 8);
+    expect(lowSpot.bottom).toBe(740 - 8);
+
+    // Very short viewport where menu height approaches viewport height never produces negative top.
+    const tinyH = placePopover({ left: 80, top: 200, right: 120, bottom: 240 }, { width: 260, height: 280 }, { width: 800, height: 290 }, { side: "right" });
+    expect(tinyH.top).toBe(8);
+    expect(tinyH.left).toBe(128);
+
+    // Partially scrolled-above-viewport anchor clamps top to >= 8.
+    const scrolledUp = placePopover({ left: 80, top: -16, right: 120, bottom: 24 }, menu, { width: 1000, height: 700 }, { side: "right" });
+    expect(scrolledUp.top).toBe(8);
+
+    // Narrow viewport clamps horizontally so menu stays within [8, vw - 8].
+    const narrowSpot = placePopover({ left: 80, top: 100, right: 120, bottom: 140 }, menu, { width: 340, height: 700 }, { side: "right" });
+    expect(narrowSpot.left).toBe(340 - 260 - 8);
+    expect(narrowSpot.right).toBe(332);
+
+    // Ultra-narrow viewport (< 276px) with CSS-constrained width keeps left === 8.
+    const ultra = placePopover({ left: 8, top: 80, right: 48, bottom: 120 }, { width: 224, height: 200 }, { width: 240, height: 500 }, { side: "right", railTop: true });
+    expect(ultra.left).toBe(8);
+    expect(ultra.right).toBe(232);
+  });
+
+  it("preserves side=bottom placement with align start/end, flip-above, and left-rail beside-anchor rule", () => {
+    // Standard below-anchor start/end alignment.
+    const row: Box = { left: 100, top: 200, right: 320, bottom: 240 };
+    const startSpot = placePopover(row, { width: 200, height: 150 }, { width: 1400, height: 900 }, { side: "bottom", align: "start" });
+    expect(startSpot).toEqual({ left: 100, top: 246, right: 300, bottom: 396 });
+    const endSpot = placePopover(row, { width: 200, height: 150 }, { width: 1400, height: 900 }, { side: "bottom", align: "end" });
+    expect(endSpot).toEqual({ left: 120, top: 246, right: 320, bottom: 396 });
+
+    // Flips above when below would overflow the viewport bottom, and clamps top to >= 8.
+    const lowRow: Box = { left: 100, top: 500, right: 320, bottom: 540 };
+    const flipped = placePopover(lowRow, { width: 200, height: 220 }, { width: 1400, height: 600 }, { side: "bottom", align: "end" });
+    expect(flipped).toEqual({ left: 120, top: 274, right: 320, bottom: 494 });
+
+    // Very short viewport where flipping above would go negative clamps cleanly to [8, maxTop].
+    const cramped = placePopover({ left: 100, top: 140, right: 320, bottom: 180 }, { width: 200, height: 180 }, { width: 1400, height: 300 }, { side: "bottom" });
+    expect(cramped.top).toBe(8);
+    expect(cramped.bottom).toBe(188);
+
+    // Existing left-rail button rule (< 80px) opens to the right and clamps top >= 8.
+    const railBtn: Box = { left: 12, top: 450, right: 60, bottom: 498 };
+    const railSpot = placePopover(railBtn, { width: 260, height: 300 }, { width: 1400, height: 600 }, { align: "start", railTop: false });
+    expect(railSpot).toEqual({ left: 68, top: 292, right: 328, bottom: 592 });
+    const railTiny = placePopover({ left: 12, top: 100, right: 60, bottom: 148 }, { width: 260, height: 400 }, { width: 1400, height: 320 }, { align: "start", railTop: false });
+    expect(railTiny.top).toBe(8);
   });
 });

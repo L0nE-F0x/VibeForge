@@ -1,6 +1,6 @@
 # To do
 
-What's next. What shipped is in `CHANGELOG.md` (4.10.1, 2026-12-26, is the latest release), and what has been verified, and how, is in `status.md`.
+What's next. What shipped is in `CHANGELOG.md` (4.11.1, 2026-12-28, is the latest release), and what has been verified, and how, is in `status.md`.
 
 ## Next: Viby and several CLIs at once
 
@@ -8,6 +8,17 @@ The plan is in [viby-orchestration.md](viby-orchestration.md). Parts 1 and 2 shi
 
 - [ ] The answer at the end of a turn from a CLI in a shell that has moved to another folder meanwhile: its log is looked for in the new folder, so whoever asked isn't given it.
 - [ ] Messages during a turn for Copilot CLI, OpenCode, Kimi Code and Grok Build, once tried.
+
+## Shipped in 4.11.1
+
+- [x] **Code**'s collapsed Workspaces sidebar preserves active filters, sorting, grouping, search and category tabs across repeated collapse/expand and narrow-stage transitions.
+- [x] Full workspace right-click and keyboard (`Shift`+`F10` / Menu key) context menus and actions (side-by-side, Start with agent, Open folder/branch/copy setup, Sync, Mute/Unmute, Rename, Categories, New category and Remove) work in the collapsed Workspaces strip, positioned beside the strip without clipping.
+
+## Shipped in 4.11.0
+
+- [x] Faster, lighter multi-tab **Browser**: async background session/icon saves, icon-free live IPC snapshots, dedicated rail audio event, hidden-view render pause, incremental history index and address-bar suggestion debounce.
+- [x] Configurable idle tab sleep (**15 min**, **30 min** default, **1 hour**, **2 hours**, **Never**), automatic 10-tab awake background cap, one-click **Sleep idle tabs now** (also via Viby), and awake/asleep + approximate memory summary in **⋯**.
+- [x] **Quick Tab Search** (`Ctrl+Shift+A`), optional **Bookmarks bar** (`Ctrl+Alt+B`, drag to reorder, right-click rename/remove), bookmark search and inline rename in the drawer, and a **Recently closed** tabs list in History and Quick Tab Search.
 
 ## Shipped in 4.10.1
 

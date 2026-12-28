@@ -4,6 +4,7 @@ import {
   BROWSER_BOOKMARKS_LIMIT,
   BROWSER_HISTORY_LIMIT,
   BROWSER_NAV_LIMIT,
+  BROWSER_SLEEP_OPTIONS,
   clampZoom,
   DEFAULT_BROWSER_PREFS,
   isBrowserUrl,
@@ -12,8 +13,9 @@ import {
   type BrowserNav,
   type BrowserPersistedData,
   type BrowserPrefs,
+  type BrowserSleepMinutes,
 } from "../shared/browser.js";
-import { writeFileAtomic } from "./fsx.js";
+import { writeFileAtomic, writeTarget } from "./fsx.js";
 import { scrubSecrets } from "./secret-scrub.js";
 
 const EMPTY_DATA: BrowserPersistedData = {
@@ -30,10 +32,15 @@ function asString(value: unknown): string {
 /** Preferences as saved, each unknown one at its default. */
 export function browserPrefs(raw: unknown): BrowserPrefs {
   const rec = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const sleepMinutes = BROWSER_SLEEP_OPTIONS.includes(rec.sleepMinutes as BrowserSleepMinutes)
+    ? (rec.sleepMinutes as BrowserSleepMinutes)
+    : DEFAULT_BROWSER_PREFS.sleepMinutes;
   return {
     search: rec.search === "google" || rec.search === "startpage" || rec.search === "duckduckgo" ? rec.search : DEFAULT_BROWSER_PREFS.search,
     sleepTabs: typeof rec.sleepTabs === "boolean" ? rec.sleepTabs : DEFAULT_BROWSER_PREFS.sleepTabs,
+    sleepMinutes,
     keepSignedIn: typeof rec.keepSignedIn === "boolean" ? rec.keepSignedIn : DEFAULT_BROWSER_PREFS.keepSignedIn,
+    bookmarksBar: typeof rec.bookmarksBar === "boolean" ? rec.bookmarksBar : DEFAULT_BROWSER_PREFS.bookmarksBar,
   };
 }
 
@@ -117,6 +124,12 @@ export class BrowserStore {
   readonly iconsFile: string;
   private readonly scrubbedHistory = new WeakMap<BrowserHistoryEntry, { url: string; title: string; visitedAt: string; out: BrowserHistoryEntry }>();
   private readonly scrubbedBookmarks = new WeakMap<BrowserBookmark, { url: string; title: string; addedAt: string; out: BrowserBookmark }>();
+  private saveGen = 0;
+  private pendingData: { gen: number; text: string } | null = null;
+  private savingData: Promise<void> | null = null;
+  private iconsGen = 0;
+  private pendingIcons: { gen: number; text: string } | null = null;
+  private savingIcons: Promise<void> | null = null;
 
   constructor(
     dataRoot: string,
@@ -160,7 +173,7 @@ export class BrowserStore {
     return out;
   }
 
-  save(data: BrowserPersistedData): void {
+  private serialize(data: BrowserPersistedData): string {
     const ephemeral = Boolean(this.opts.ephemeral?.());
     const scrubbing = Boolean(this.opts.scrubSecrets?.());
     const scrub = scrubbing ? scrubSecrets : (text: string) => text;
@@ -189,12 +202,73 @@ export class BrowserStore {
       ...(!ephemeral && data.zooms && Object.keys(data.zooms).length ? { zooms: data.zooms } : {}),
       ...(data.prefs ? { prefs: data.prefs } : {}),
     };
+    return `${JSON.stringify(payload, null, 2)}\n`;
+  }
+
+  private async writeAtomicAsync(targetFile: string, text: string, isCurrent: () => boolean): Promise<void> {
+    if (!isCurrent()) return;
+    const file = writeTarget(targetFile);
+    const folder = path.dirname(file);
+    await fs.promises.mkdir(folder, { recursive: true });
+    if (!isCurrent()) return;
+    const temp = path.join(folder, `.${path.basename(file)}.${process.pid}.async.tmp`);
+    try {
+      const handle = await fs.promises.open(temp, "w", 0o600);
+      try {
+        await handle.writeFile(text, "utf8");
+        await handle.chmod(0o600);
+        await handle.datasync();
+      } finally {
+        await handle.close();
+      }
+      if (!isCurrent()) {
+        await fs.promises.rm(temp, { force: true }).catch(() => undefined);
+        return;
+      }
+      await fs.promises.rename(temp, file);
+    } catch (error) {
+      await fs.promises.rm(temp, { force: true }).catch(() => undefined);
+      throw error;
+    }
+  }
+
+  save(data: BrowserPersistedData): void {
+    this.saveGen += 1;
+    this.pendingData = null;
+    const text = this.serialize(data);
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
-    writeFileAtomic(this.file, `${JSON.stringify(payload, null, 2)}\n`, { mode: 0o600 });
+    writeFileAtomic(this.file, text, { mode: 0o600 });
+  }
+
+  /**
+   * Non-blocking atomic write for routine browsing saves so disk fsync never stalls Electron's
+   * main thread. Coalesces rapid updates and yields to any newer synchronous `save()` flush.
+   */
+  saveAsync(data: BrowserPersistedData): Promise<void> {
+    const gen = ++this.saveGen;
+    this.pendingData = { gen, text: this.serialize(data) };
+    if (!this.savingData) {
+      this.savingData = (async () => {
+        while (this.pendingData) {
+          const next = this.pendingData;
+          this.pendingData = null;
+          try {
+            await this.writeAtomicAsync(this.file, next.text, () => this.saveGen === next.gen);
+          } catch {
+            /* disk errors must never break browsing */
+          }
+        }
+      })().finally(() => {
+        this.savingData = null;
+      });
+    }
+    return this.savingData;
   }
 
   /** Clear saved tabs, history and icons on disk while keeping bookmarks and preferences intact. */
   clearSession(bookmarks: readonly BrowserBookmark[], prefs?: BrowserPrefs): void {
+    this.iconsGen += 1;
+    this.pendingIcons = null;
     this.save({ tabs: [], activeTabId: null, bookmarks: [...bookmarks], history: [], ...(prefs ? { prefs } : {}) });
     fs.rmSync(this.iconsFile, { force: true });
   }
@@ -212,7 +286,36 @@ export class BrowserStore {
 
   saveIcons(icons: Record<string, string>): void {
     if (this.opts.ephemeral?.()) return;
+    this.iconsGen += 1;
+    this.pendingIcons = null;
     fs.mkdirSync(path.dirname(this.iconsFile), { recursive: true });
     writeFileAtomic(this.iconsFile, `${JSON.stringify(icons)}\n`, { mode: 0o600 });
+  }
+
+  saveIconsAsync(icons: Record<string, string>): Promise<void> {
+    if (this.opts.ephemeral?.()) return Promise.resolve();
+    const gen = ++this.iconsGen;
+    this.pendingIcons = { gen, text: `${JSON.stringify(icons)}\n` };
+    if (!this.savingIcons) {
+      this.savingIcons = (async () => {
+        while (this.pendingIcons) {
+          const next = this.pendingIcons;
+          this.pendingIcons = null;
+          try {
+            await this.writeAtomicAsync(this.iconsFile, next.text, () => this.iconsGen === next.gen);
+          } catch {
+            /* disk errors must never break browsing */
+          }
+        }
+      })().finally(() => {
+        this.savingIcons = null;
+      });
+    }
+    return this.savingIcons;
+  }
+
+  /** Resolves once any in-flight background writes finish (used by tests). */
+  async whenIdle(): Promise<void> {
+    await Promise.all([this.savingData, this.savingIcons]);
   }
 }

@@ -86,12 +86,12 @@ const currentWorkspaces = () => workspaces;
 
 /** Every terminal that wants you, by pty id. */
 export function usePtyAttention(): ReadonlyMap<string, AttentionMark> {
-  return useSyncExternalStore(subscribe, currentMarks);
+  return useSyncExternalStore(subscribe, currentMarks, currentMarks);
 }
 
 /** Workspaces that want you, by id: waiting when any of their terminals is. */
 export function useAttention(): ReadonlyMap<string, Attention> {
-  return useSyncExternalStore(subscribe, currentWorkspaces);
+  return useSyncExternalStore(subscribe, currentWorkspaces, currentWorkspaces);
 }
 
 /** The same, outside React (tests). */

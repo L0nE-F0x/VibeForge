@@ -47,6 +47,7 @@ export interface WorkspaceTabsProps {
   onSelect: (categoryId: string | null) => void;
   /** External trigger to open the "+ new category" input and optionally assign workspaces on creation. */
   createRequest?: { key: number; workspaceIds: string[] } | null;
+  onCreateRequestHandled?: () => void;
   onCreatedFor?: () => void;
   draggingWorkspace?: boolean;
   onDropWorkspace?: (workspaceId: string, targetCategoryId: string, copy?: boolean) => void;
@@ -63,6 +64,7 @@ export function WorkspaceTabs({
   activeCategory,
   onSelect,
   createRequest,
+  onCreateRequestHandled,
   onCreatedFor,
   draggingWorkspace = false,
   onDropWorkspace,
@@ -119,7 +121,8 @@ export function WorkspaceTabs({
     setPendingWorkspaceIds(createRequest.workspaceIds);
     setRenaming(null);
     setAdding(true);
-  }, [createRequest]);
+    onCreateRequestHandled?.();
+  }, [createRequest, onCreateRequestHandled]);
 
   useEffect(() => {
     if (!adding) return;

@@ -4,12 +4,16 @@ import type { AgyOrchestratorConfig, AgyOrchestratorRole, PlannerModel } from ".
 export type { AgyOrchestratorConfig, AgyOrchestratorRole };
 import type {
   BrowserBookmark,
+  BrowserClosedTab,
   BrowserCommand,
   BrowserDownloadItem,
   BrowserFindState,
   BrowserHistoryEntry,
+  BrowserMemorySummary,
   BrowserPrefs,
   BrowserSearchEngine,
+  BrowserSleepMinutes,
+  BrowserSoundState,
   BrowserState,
   BrowserSuggestion,
   BrowserSuggestions,
@@ -17,12 +21,16 @@ import type {
 } from "./browser.js";
 export type {
   BrowserBookmark,
+  BrowserClosedTab,
   BrowserCommand,
   BrowserDownloadItem,
   BrowserFindState,
   BrowserHistoryEntry,
+  BrowserMemorySummary,
   BrowserPrefs,
   BrowserSearchEngine,
+  BrowserSleepMinutes,
+  BrowserSoundState,
   BrowserState,
   BrowserSuggestion,
   BrowserSuggestions,
@@ -1127,7 +1135,11 @@ export interface DeskMethods {
   "browser.signIn": (tabId: string, username: string, password: string) => BrowserState;
   "browser.bookmarks.list": () => BrowserBookmark[];
   "browser.bookmarks.toggle": (target?: string) => BrowserState;
+  "browser.bookmarks.update": (id: string, patch: { title?: string }) => BrowserState;
+  "browser.bookmarks.move": (id: string, index: number) => BrowserState;
   "browser.bookmarks.remove": (id: string) => BrowserState;
+  "browser.reopenClosed": (index: number) => BrowserState;
+  "browser.memory": () => BrowserMemorySummary;
   "browser.history.list": (query?: string) => BrowserHistoryEntry[];
   "browser.history.remove": (id: string) => BrowserState;
   "browser.history.clear": () => BrowserState;
@@ -1213,8 +1225,9 @@ export interface DeskEvents {
   "code-workbench": CodeWorkbenchEvent;
   dock: DockState;
   browser: BrowserState;
+  "browser-sound": BrowserSoundState | null;
   "page-dictate": PageDictate;
-  "browser-action": { action: "focus-url" | "find" | "find-next" | "find-prev" | "close-find" | "bookmarks" | "history" | "downloads" | "view-1" | "view-2" | "view-3" | "view-4" | "view-5" | "view-6" | "view-7" | "view-8" | "view-9" };
+  "browser-action": { action: "focus-url" | "find" | "find-next" | "find-prev" | "close-find" | "bookmarks" | "history" | "downloads" | "tab-search" | "view-1" | "view-2" | "view-3" | "view-4" | "view-5" | "view-6" | "view-7" | "view-8" | "view-9" };
   "open-run": { runId: string };
   "open-workspace": { workspaceId: string };
   "open-chat": { chatId: string; agentId: string | null };

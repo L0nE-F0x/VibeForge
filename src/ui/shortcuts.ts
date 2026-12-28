@@ -164,6 +164,8 @@ const LIST = [
   { id: "browser.forward", keys: "Alt+→", label: "shortcuts.browserForward", group: "shortcuts.browser", scope: "browser", paused: "overlay" },
   { id: "browser.hardReload", keys: "Ctrl+Shift+R", label: "browser.hardReload", group: "shortcuts.browser", scope: "browser", paused: "overlay" },
   { id: "browser.reopenTab", keys: "Ctrl+Shift+T", label: "browser.reopenTab", group: "shortcuts.browser", scope: "browser", paused: "overlay" },
+  { id: "browser.tabSearch", keys: "Ctrl+Shift+A", label: "browser.tabSearch", group: "shortcuts.browser", scope: "browser", paused: "overlay" },
+  { id: "browser.bookmarksBar", keys: "Ctrl+Alt+B", label: "browser.showBookmarksBar", group: "shortcuts.browser", scope: "browser", paused: "overlay" },
   { id: "browser.tabPlace", keys: "Alt+1…9", label: "shortcuts.browserTabPlace", group: "shortcuts.browser", scope: "browser", paused: "overlay" },
   { id: "browser.moveTab", keys: "Ctrl+Shift+PgUp/PgDn", label: "shortcuts.browserMoveTab", group: "shortcuts.browser", scope: "browser", paused: "overlay" },
   { id: "browser.openInTab", keys: "Alt+Enter", label: "shortcuts.browserOpenInTab", group: "shortcuts.browser", scope: "browser", paused: "overlay" },
