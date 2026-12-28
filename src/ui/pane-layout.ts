@@ -50,33 +50,131 @@ export function removePane(node: LayoutNode, id: string): LayoutNode | null {
   return { ...node, a, b };
 }
 
+/** Remove all panes in `removeIds` in one pure pass; returns `null` when every pane is removed. */
+export function prunePanes(node: LayoutNode | null | undefined, removeIds: ReadonlySet<string>): LayoutNode | null {
+  if (!node) return null;
+  if (node.kind === "pane") return removeIds.has(node.id) ? null : node;
+  const a = prunePanes(node.a, removeIds);
+  const b = prunePanes(node.b, removeIds);
+  if (!a) return b;
+  if (!b) return a;
+  return a === node.a && b === node.b ? node : { ...node, a, b };
+}
+
+function samePaneLaunch(left: PaneLaunch, right: PaneLaunch): boolean {
+  if (left.type !== right.type) return false;
+  if (left.type === "shell" || right.type === "shell") return true;
+  return (
+    left.engineId === right.engineId &&
+    (left.agentId ?? "") === (right.agentId ?? "") &&
+    (left.runId ?? "") === (right.runId ?? "") &&
+    (left.model ?? "") === (right.model ?? "") &&
+    (left.effort ?? "") === (right.effort ?? "") &&
+    (left.cliMode ?? "") === (right.cliMode ?? "") &&
+    Boolean(left.swarm) === Boolean(right.swarm) &&
+    JSON.stringify(left.agyOrchestrator ?? null) === JSON.stringify(right.agyOrchestrator ?? null)
+  );
+}
+
+function withPaneLaunch(layout: LayoutNode, pane: PaneNode, launch: PaneLaunch): LayoutNode {
+  return samePaneLaunch(pane.launch, launch) ? layout : replacePane(layout, pane.id, { ...pane, launch });
+}
+
+function pickBestEnginePane(
+  candidates: readonly PaneNode[],
+  launch: Extract<PaneLaunch, { type: "engine" }>,
+  focusId?: string,
+): PaneNode | undefined {
+  if (!candidates.length) return undefined;
+  const preferFocused = (pool: readonly PaneNode[]): PaneNode | undefined =>
+    (focusId ? pool.find((p) => p.id === focusId) : undefined) ?? pool[0];
+  const wantModel = launch.model ?? "";
+  const wantEffort = launch.effort ?? "";
+  const exact = candidates.filter(
+    (p) => p.launch.type === "engine" && (p.launch.model ?? "") === wantModel && (p.launch.effort ?? "") === wantEffort,
+  );
+  if (exact.length) return preferFocused(exact);
+  if (wantEffort) {
+    const byEffort = candidates.filter(
+      (p) =>
+        p.launch.type === "engine" &&
+        (p.launch.effort ?? "") === wantEffort &&
+        (!wantModel || !p.launch.model || p.launch.model === wantModel),
+    );
+    if (byEffort.length) return preferFocused(byEffort);
+  }
+  if (wantModel) {
+    const byModel = candidates.filter(
+      (p) =>
+        p.launch.type === "engine" &&
+        (p.launch.model ?? "") === wantModel &&
+        (!wantEffort || !p.launch.effort || p.launch.effort === wantEffort),
+    );
+    if (byModel.length) return preferFocused(byModel);
+  }
+  const nonConflicting = candidates.filter(
+    (p) =>
+      p.launch.type === "engine" &&
+      (!wantModel || !p.launch.model || p.launch.model === wantModel) &&
+      (!wantEffort || !p.launch.effort || p.launch.effort === wantEffort),
+  );
+  return nonConflicting.length ? preferFocused(nonConflicting) : preferFocused(candidates);
+}
+
 /**
- * Where a CLI started outside Code (by a Maestro plan, or a jump to its session) goes in its
- * workspace: the pane that already holds it (`owns`), else a pane of the same CLI with nothing
- * running in it, when `idle` says which those are; else a new pane beside the focused one (the
- * first, when focus is on none of them); or the only pane of an empty workspace. Feed one
- * placement's layout into the next, so two CLIs started together get a pane each.
+ * Where a CLI started outside Code (by a Maestro plan, a continued run, or a jump to its session)
+ * goes in its workspace: the pane that already holds it (`owns`), else its saved `preferredPaneId`
+ * or `matchesContinued` cut-off placeholder when replaceable, else a free idle pane of the same
+ * CLI/agent (disambiguating `(model, effort)` for twin-agent setups), else a new pane beside the
+ * focused one (or the only pane of an empty workspace). Feed one placement's layout into the next,
+ * so multiple CLIs started or resumed together get one deterministic pane each.
  */
 export function placeSession(
   layout: LayoutNode | null | undefined,
   launch: PaneLaunch,
-  opts: { newId: string; focus?: string; idle?: (paneId: string) => boolean; owns?: (paneId: string) => boolean },
+  opts: {
+    newId: string;
+    focus?: string;
+    preferredPaneId?: string | null;
+    matchesContinued?: (paneId: string) => boolean;
+    canReplace?: (paneId: string) => boolean;
+    idle?: (paneId: string) => boolean;
+    owns?: (paneId: string) => boolean;
+  },
 ): { layout: LayoutNode; paneId: string } {
   const panes = layout ? panesOf(layout) : [];
-  const { owns, idle } = opts;
+  const { owns, idle, canReplace, preferredPaneId, matchesContinued } = opts;
   const owner = owns ? panes.find((pane) => owns(pane.id)) : undefined;
   if (layout && owner) return { layout, paneId: owner.id };
-  const free =
+  const replaceable = (paneId: string): boolean => {
+    if (canReplace) return canReplace(paneId);
+    if (idle) return idle(paneId);
+    return true;
+  };
+  if (layout && preferredPaneId) {
+    const preferred = panes.find((pane) => pane.id === preferredPaneId);
+    if (preferred && replaceable(preferred.id)) {
+      return { layout: withPaneLaunch(layout, preferred, launch), paneId: preferred.id };
+    }
+  }
+  if (layout && matchesContinued) {
+    const continued = panes.find((pane) => matchesContinued(pane.id) && replaceable(pane.id));
+    if (continued) {
+      return { layout: withPaneLaunch(layout, continued, launch), paneId: continued.id };
+    }
+  }
+  const candidates =
     idle && launch.type === "engine"
-      ? panes.find(
+      ? panes.filter(
           (pane) =>
             pane.launch.type === "engine" &&
             pane.launch.engineId === launch.engineId &&
             (pane.launch.agentId ?? "") === (launch.agentId ?? "") &&
             idle(pane.id),
         )
-      : undefined;
-  if (layout && free) return { layout, paneId: free.id };
+      : [];
+  const free = launch.type === "engine" ? pickBestEnginePane(candidates, launch, opts.focus) : undefined;
+  if (layout && free) return { layout: withPaneLaunch(layout, free, launch), paneId: free.id };
   const pane: PaneNode = { kind: "pane", id: opts.newId, launch };
   if (!layout) return { layout: pane, paneId: pane.id };
   const beside = panes.find((item) => item.id === opts.focus) ?? panes[0];

@@ -4164,4 +4164,9 @@ export const zh: Catalog = {
   "core.orchCutoffNotFound": "没有匹配“{query}”的中断会话。",
   "core.orchRambleUnavailable": "RambleVibes 收件箱不可用。",
   "core.orchAutoReplyFailed": "无法更改该会话的自动回复设置。",
+  "core.orchWorkspaceNotFound": "未找到工作区“{id}”。",
+  "core.orchTargetNotInWorkspace": "在工作区“{workspace}”中未找到目标“{target}”。",
+  "core.orchNoWorkspaceMatched": "没有匹配“{query}”的工作区。",
+  "core.orchNoPaneOrSessionMatched": "没有匹配“{query}”的工作区、窗格或会话。",
+  "core.reopenExactUnsafe": "无法安全重新打开 {name} 的确切 CLI 会话，因为另一个会话正在共享同一文件夹。",
 };

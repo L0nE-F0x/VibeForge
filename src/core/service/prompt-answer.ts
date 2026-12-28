@@ -3,15 +3,23 @@ import type { DeskHost } from "./types.js";
 
 /** After a key the screen is looked at this often, this many times at most, for what it did. */
 const LOOK_MS = 60;
-const LOOKS = 25;
+const LOOKS = 40;
 
 const UP = "\x1b[A";
 const DOWN = "\x1b[B";
 const ENTER = "\r";
 
 const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
-/** What a prompt asks and offers, without which answer is highlighted. */
-const same = (a: PromptMenu, b: PromptMenu | null) => JSON.stringify([a.asks, a.options]) === JSON.stringify([b?.asks, b?.options]);
+const normWords = (text: string) => text.replace(/\s+/g, " ").trim();
+const menuSignature = (menu: PromptMenu | null) =>
+  menu
+    ? JSON.stringify([
+        normWords(menu.asks.join(" ")),
+        menu.options.map((option) => [option.number, normWords([option.label, option.more ?? ""].join(" "))]),
+      ])
+    : "";
+/** What a prompt asks and offers, without which answer is highlighted (tolerating minor soft-wrap reflows). */
+const same = (a: PromptMenu, b: PromptMenu | null) => menuSignature(a) === menuSignature(b);
 
 /** What the CLI in a terminal asks right now, when it shows a menu for it. */
 export async function openMenu(host: Pick<DeskHost, "look">, ptyId: string): Promise<PromptMenu | null> {

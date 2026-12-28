@@ -72,6 +72,32 @@ export interface InspectDeps extends WorkDeps {
 export interface Inspected {
   summary: string;
   details: string;
+  untrusted?: boolean;
+}
+
+const TRUSTED_METADATA_ACTIONS = new Set([
+  "watch",
+  "sessions",
+  "auto-reply",
+  "cutoff",
+  "proactive",
+  "storage",
+  "updates",
+]);
+
+/** Whether an `inspect` step reads only app-owned structural metadata rather than external/repo/terminal text. */
+export function isTrustedMetadataInspectStep(
+  step: Pick<OrchestratorStep, "kind" | "action" | "prompt" | "target" | "workspaceId">,
+): boolean {
+  if (step.kind !== "inspect") return false;
+  const act = (step.action ?? "").trim().toLowerCase();
+  if (TRUSTED_METADATA_ACTIONS.has(act)) return true;
+  if (!act && !step.workspaceId) {
+    if (inspectsQuotas(step.prompt) || inspectsQuotas(step.target)) return true;
+    if (inspectsStorage(step.prompt) || inspectsStorage(step.target)) return true;
+    if (inspectsSettings(step.prompt) || inspectsSettings(step.target)) return true;
+  }
+  return false;
 }
 
 /**
@@ -79,7 +105,7 @@ export interface Inspected {
  * routines, tasks, chats, runs), a copy's diff, a running CLI's screen and latest reply, or a
  * workspace's git state, branches and files, so Viby can diagnose, review and brainstorm with real facts.
  */
-export async function inspectOrchestratorStep(deps: InspectDeps, step: OrchestratorStep): Promise<{ summary: string; details: string; imagePath?: string; blocked?: boolean }> {
+export async function inspectOrchestratorStep(deps: InspectDeps, step: OrchestratorStep): Promise<{ summary: string; details: string; imagePath?: string; blocked?: boolean; untrusted?: boolean }> {
   // An explicit screen target such as "Settings" is a window name, never a settings query.
   if (step.action && ["windows", "screen", "desktop", "app-ui", "browser-ui", "zoom"].includes(step.action)) {
     const surface =
@@ -142,11 +168,11 @@ export async function inspectOrchestratorStep(deps: InspectDeps, step: Orchestra
   }
   if (inspectsQuotas(step.prompt) || inspectsQuotas(step.target)) {
     const details = (await deps.core.options.host.quotas?.()) ?? "Plan limits and token usage are not enabled in Settings.";
-    return { summary: oneLine(details, 140), details };
+    return { summary: oneLine(details, 140), details, untrusted: false };
   }
   if (inspectsStorage(step.prompt) || inspectsStorage(step.target) || step.action === "storage") {
     const summary = deps.runs?.storageSummary();
-    if (!summary) return { summary: "Storage summary unavailable.", details: "Runs desk is not configured." };
+    if (!summary) return { summary: "Storage summary unavailable.", details: "Runs desk is not configured.", untrusted: false };
     const mb = (bytes: number) => `${(bytes / 1_000_000).toFixed(1)} MB`;
     const details = [
       `VibeForge data root: ${tildify(summary.dataRoot)}`,
@@ -158,6 +184,7 @@ export async function inspectOrchestratorStep(deps: InspectDeps, step: Orchestra
     return {
       summary: `${summary.runCount} runs (${mb(summary.runs)}) · voice ${mb(summary.voice)} · scratch ${mb(summary.scratch)}`,
       details,
+      untrusted: false,
     };
   }
   if (inspectsSettings(step.prompt) || inspectsSettings(step.target)) {
@@ -178,6 +205,7 @@ export async function inspectOrchestratorStep(deps: InspectDeps, step: Orchestra
     return {
       summary: `Planner: ${settings.viby.planner || "none"} (${settings.viby.model || "default"}, ${settings.viby.effort || "low"}) · Voice: ${settings.voice.activeModel || "none"}`,
       details: lines.join("\n"),
+      untrusted: false,
     };
   }
 
@@ -190,6 +218,7 @@ export async function inspectOrchestratorStep(deps: InspectDeps, step: Orchestra
     return {
       summary: diag.split("\n")[0] || problems.summary,
       details: [diag, "", problems.details].join("\n"),
+      untrusted: true,
     };
   }
   if (step.action === "problems" || inspectsProblems(step.prompt) || inspectsProblems(step.target)) {
@@ -198,13 +227,13 @@ export async function inspectOrchestratorStep(deps: InspectDeps, step: Orchestra
   if (step.action === "compare" || (!step.workspaceId && !step.target && /\bcompare\b/i.test(step.prompt))) {
     return compareCopies(deps);
   }
-  if (step.action === "watch") return inspectWatch(deps);
-  if (step.action === "sessions" || step.action === "auto-reply") return inspectSessions(deps, step);
+  if (step.action === "watch") return { ...(await inspectWatch(deps)), untrusted: false };
+  if (step.action === "sessions" || step.action === "auto-reply") return { ...(await inspectSessions(deps, step)), untrusted: false };
   if (step.action === "questions" || step.action === "messages") return inspectQuestionsAndMessages(deps, step);
   if (step.action === "rambles") return inspectRambles(deps);
-  if (step.action === "cutoff") return inspectCutoff(deps);
-  if (step.action === "proactive") return inspectProactive(deps);
-  if (step.action === "updates") return inspectUpdates(deps);
+  if (step.action === "cutoff") return { ...(await inspectCutoff(deps)), untrusted: false };
+  if (step.action === "proactive") return { ...inspectProactive(deps), untrusted: false };
+  if (step.action === "updates") return { ...(await inspectUpdates(deps)), untrusted: false };
   if (step.action === "proposals") return inspectProposals(deps, step.target);
   if (step.action && ["agent", "skill", "routine", "task", "chat", "run"].includes(step.action)) {
     const inspected = await inspectOrchestratorEntity(deps, step.action as "agent" | "skill" | "routine" | "task" | "chat" | "run", step.target);
@@ -355,16 +384,25 @@ export async function inspectWorkspace(deps: WorkDeps, step: OrchestratorStep): 
   return null;
 }
 
-async function inspectProblems(deps: InspectDeps): Promise<{ summary: string; details: string }> {
+async function inspectProblems(deps: InspectDeps): Promise<{ summary: string; details: string; untrusted: boolean }> {
   const sections: string[] = [];
   await deps.messages.look();
   const name = (ptyId: string) => `${deps.core.live.get(ptyId)?.program || deps.core.live.get(ptyId)?.title} (${ptyId})`;
-  const clis = deps.core.listLive().flatMap(({ ptyId }) => {
+  const liveSessions = deps.core.listLive();
+  const clis = liveSessions.flatMap(({ ptyId }) => {
     const state = deps.messages.doing(ptyId);
     return state ? [{ ptyId, ...state }] : [];
   });
   const atPrompt = clis.filter((cli) => cli.doing === "needsYou");
   if (atPrompt.length) sections.push(`Waiting for user prompt (${atPrompt.length}):\n${atPrompt.map((cli) => `- ${name(cli.ptyId)}: "${cli.prompt ?? ""}"`).join("\n")}`);
+  const lockedLive = liveSessions.filter((s) => Boolean(s.conversationLock));
+  if (lockedLive.length) {
+    sections.push(
+      `Blocked by CLI conversation lock (${lockedLive.length}):\n${lockedLive
+        .map((s) => `- ${s.title} (${s.ptyId}): ${oneLine(s.conversationLock ?? "locked", 120)}`)
+        .join("\n")}`,
+    );
+  }
   const stuck = clis.filter((cli) => cli.doing === "stuck");
   if (stuck.length) sections.push(`Maybe stuck (${stuck.length}):\n${stuck.map((cli) => `- ${name(cli.ptyId)}: ${doingWords({ doing: cli.doing, since: deps.core.now().getTime() - cli.since })}`).join("\n")}`);
   const circles = ringLines(deps.messages.circles(), name);
@@ -380,6 +418,16 @@ async function inspectProblems(deps: InspectDeps): Promise<{ summary: string; de
     );
   }
 
+  const cutOff = await deps.core.cutOffRuns();
+  const cutOffRunIds = new Set((cutOff?.runs ?? []).map((r) => r.runId));
+  if (cutOff?.runs.length) {
+    sections.push(
+      `Cut-off sessions waiting to resume (${cutOff.runs.length}, reason: ${cutOff.reason}):\n${cutOff.runs
+        .map((r) => `- ${r.title} (${r.runId}, ${r.engine}, ${r.origin})`)
+        .join("\n")}`,
+    );
+  }
+
   const failedRuns = deps.core.store.queryRuns({ status: "failed", limit: 5 });
   if (failedRuns.length) {
     sections.push(
@@ -389,15 +437,63 @@ async function inspectProblems(deps: InspectDeps): Promise<{ summary: string; de
     );
   }
 
+  const continuedIds = new Set(
+    liveSessions.flatMap((s) => [s.runId, s.continuedFrom].filter((id): id is string => Boolean(id))),
+  );
+  const crashedOrAbortedRuns = deps.core.store
+    .queryRuns({ limit: 15 })
+    .filter(
+      (r) =>
+        !cutOffRunIds.has(r.id) &&
+        !continuedIds.has(r.id) &&
+        r.status !== "failed" &&
+        r.status !== "running" &&
+        !r.stopRequested &&
+        ((r.status === "stopped" && r.cutOff === "crash") ||
+          (r.status === "exited" && (r.signal !== null || (r.exitCode !== null && r.exitCode !== 0) || Boolean(r.error)))),
+    )
+    .slice(0, 8);
+  if (crashedOrAbortedRuns.length) {
+    sections.push(
+      `Recent crashed or unexpectedly exited runs (${crashedOrAbortedRuns.length}):\n${crashedOrAbortedRuns
+        .map((r) => {
+          const how = [
+            r.cutOff ? `cutOff=${r.cutOff}` : "",
+            r.signal !== null ? `signal=${r.signal}` : "",
+            r.exitCode !== null && r.exitCode !== 0 ? `exit=${r.exitCode}` : "",
+            r.error ? oneLine(r.error, 90) : "",
+          ]
+            .filter(Boolean)
+            .join(", ");
+          return `- ${r.title} (${r.id}, ${r.engine})${how ? `: ${how}` : ""}`;
+        })
+        .join("\n")}`,
+    );
+  }
+
   const copies = deps.copies.list();
   if (copies.length) {
     sections.push(`Copies waiting for review (${copies.length}):\n${copies.map((c) => `- ${c.name} (${c.branch})`).join("\n")}`);
   }
 
-  if (!sections.length) return { summary: "No active problems or failed runs.", details: "No waiting prompts, failing routines, failed runs, or pending copies." };
+  if (!sections.length) {
+    return {
+      summary: "No active problems or failed runs.",
+      details: "No waiting prompts, cut-off sessions, failing routines, failed runs, or pending copies.",
+      untrusted: true,
+    };
+  }
+  const summaryBits = [
+    `${atPrompt.length} waiting`,
+    ...(cutOff?.runs.length ? [`${cutOff.runs.length} cut-off`] : []),
+    ...(lockedLive.length ? [`${lockedLive.length} locked`] : []),
+    `${brokenRoutines.length} routine issues`,
+    `${failedRuns.length + crashedOrAbortedRuns.length} failed/crashed runs`,
+  ];
   return {
-    summary: `${atPrompt.length} waiting · ${brokenRoutines.length} routine issues · ${failedRuns.length} failed runs`,
+    summary: summaryBits.join(" · "),
     details: sections.join("\n\n"),
+    untrusted: true,
   };
 }
 

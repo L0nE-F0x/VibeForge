@@ -40,6 +40,10 @@ export interface CliOptions {
   sendNow?: boolean;
   /** The terminal told Codex its colours when it started, as VibeForge's window does: its box has no rules then. */
   colours?: boolean;
+  /** Antigravity approval wording variant ("run-this-command" renders "Run this command." / "1. Yes, run this command" and wraps options on narrow panes). */
+  approvalStyle?: "default" | "run-this-command";
+  /** Optional check controlling whether pressing R on Codex's conversation-lock screen clears the lock. */
+  canUnlock?: () => boolean;
   onLog?: (row: LogRow) => void;
   /** What it says about itself, as the pairs of an OSC 7501 report. */
   onStatus?: (pairs: string) => void;
@@ -52,7 +56,7 @@ export interface Cli {
   /** The running step ends: its command printed `out`, or the answer is written and the turn is over. */
   step(out?: string): void;
   /** Something else takes the input box's place; null puts the box back. */
-  show(prompt: "approval" | "question" | "trust" | "transcript" | null): void;
+  show(prompt: "approval" | "question" | "trust" | "transcript" | "locked" | null, command?: string): void;
   compact(on: boolean): void;
   /** So many commands run on by themselves. */
   background(count: number): void;
@@ -108,6 +112,7 @@ interface Log {
 
 interface Terminal {
   kind: CliKind;
+  session: string;
   cli: Cli;
   records: Records;
   /** The rows at the last look, and what came of the looks so far. */
@@ -145,11 +150,19 @@ export interface WorldOptions {
   place?: string;
   logs?: Log[];
   appStartedAt?: Date;
+  /** When true, resuming a Codex session ID that is already open in another live Codex terminal shows Codex's TUI conversation lock screen. */
+  enforceSessionLocks?: boolean;
+  /** Default per-CLI stand-in options applied to terminals opened in this world (and preserved across restart/crash). */
+  cli?: Partial<Record<CliKind, Partial<Pick<CliOptions, "approvalStyle" | "colours" | "sendNow">>>>;
 }
 
 export type StartOptions = Omit<Partial<CliOptions>, "look" | "now" | "cwd" | "home" | "onLog" | "onStatus"> & {
   /** Typed into a shell by a person, instead of a pane of its own. */
   shell?: boolean;
+  /** Start directly on Codex's conversation-lock TUI screen. */
+  locked?: boolean;
+  /** Suppress OSC 7501 status reports on this terminal (as when a CLI says nothing about itself). */
+  muteStatus?: boolean;
   /** More for startEngine or startShell: a first prompt, the pane or the run it goes on from. */
   open?: Partial<Parameters<TeamService["startEngine"]>[0]>;
 };
@@ -193,26 +206,38 @@ export function fakeClis(opts: WorldOptions = {}) {
     const session = earlier?.session ?? next.session ?? `${String(++sessions).padStart(8, "0")}-7a41-4b6e-9c08-5d2f6a7b8c90`;
     const log = earlier ?? { kind, cwd, session, file: sessionLog(kind, { home, cwd, session, at: nowMs() }), rows: [], mtimeMs: 0 };
     const records = new StatusRecords();
+    const { locked: forceLocked, muteStatus, ...cliOpts } = next;
+    const hasConcurrentCodexOwner = () =>
+      kind === "codex" &&
+      [...terminals.entries()].some(([otherPty, other]) => otherPty !== ptyId && other.kind === "codex" && other.session === session);
+    const startsLocked = kind === "codex" && (Boolean(forceLocked) || (Boolean(opts.enforceSessionLocks) && hasConcurrentCodexOwner()));
     const cli = createCli({
-      ...next,
+      ...opts.cli?.[kind],
+      ...cliOpts,
       look: kind,
       now: nowMs,
       cwd,
       home,
       session,
+      canUnlock: cliOpts.canUnlock ?? (() => !hasConcurrentCodexOwner()),
       onLog(row) {
         if (!logs.includes(log)) logs.push(log);
         log.rows.push(row);
         log.mtimeMs = nowMs();
       },
       onStatus(pairs) {
+        if (muteStatus) return;
         records.report(pairs, null);
         svc.onPtyStatus(ptyId, records.current());
       },
     });
     next = {};
-    const terminal: Terminal = { kind, cli, records, seen: [], changes: 0, still: 0, working: false };
+    const terminal: Terminal = { kind, session, cli, records, seen: [], changes: 0, still: 0, working: false };
     terminals.set(ptyId, terminal);
+    if (startsLocked) {
+      cli.show("locked");
+      return terminal;
+    }
     const prompt = promptIn(kind, argv);
     if (prompt) {
       cli.key(pasted(prompt));
@@ -398,7 +423,7 @@ export function fakeClis(opts: WorldOptions = {}) {
     for (const pty of [...svc.live.keys()]) await exit(pty);
     await svc.close();
     clock.pass(away);
-    return fakeClis({ clock, logs, place, configRoot: base.configRoot, dataRoot: base.dataRoot });
+    return fakeClis({ clock, logs, place, configRoot: base.configRoot, dataRoot: base.dataRoot, enforceSessionLocks: opts.enforceSessionLocks, cli: opts.cli });
   }
 
   /** VibeForge is killed this moment, and its CLIs with it, and is opened again after a while: the new world has what was on disk. */
@@ -410,13 +435,19 @@ export function fakeClis(opts: WorldOptions = {}) {
     fs.rmSync(base.dataRoot, { recursive: true, force: true });
     fs.renameSync(kept, base.dataRoot);
     clock.pass(away);
-    return fakeClis({ clock, logs, place, configRoot: base.configRoot, dataRoot: base.dataRoot });
+    return fakeClis({ clock, logs, place, configRoot: base.configRoot, dataRoot: base.dataRoot, enforceSessionLocks: opts.enforceSessionLocks, cli: opts.cli });
   }
 
   /** The CLI in a terminal, also one that the service started by itself. */
   const cliOf = (pty: string): Cli => terminals.get(pty)!.cli;
+  /** The underlying CLI conversation/session UUID attached to a live terminal. */
+  const sessionOf = (pty: string): string | undefined => terminals.get(pty)?.session;
+  /** Programmatically configure options (e.g. `approvalStyle`, `muteStatus`, `locked`, `cols`) for the next CLI spawned by the service. */
+  const prepareNext = (options: Omit<StartOptions, "shell" | "open">): void => {
+    next = options;
+  };
 
-  return { ctx: { ...base, place, exit }, clock, workspace, start, cliOf, type, pass, quit, restart, crash };
+  return { ctx: { ...base, place, exit }, clock, workspace, start, cliOf, sessionOf, prepareNext, logs, type, pass, quit, restart, crash };
 }
 
 export type World = ReturnType<typeof fakeClis>;

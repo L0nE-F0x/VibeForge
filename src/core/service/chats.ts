@@ -73,17 +73,20 @@ export class ChatDesk {
       const cwd = this.core.firstPlace(agent.places);
       if (!cwd) throw new Error(`None of ${agent.name}'s allowed folders exist any more.`);
       const explicitOverride = Boolean(input.engine?.trim() && input.engine.trim() !== agent.engine);
-      const target = this.core.resolveLaunchTarget({ engineId: input.engine?.trim() || agent.engine, fromAgent: !explicitOverride, model });
+      const effectiveModel = model || (!explicitOverride ? agent.model : undefined);
+      const effectiveEffort = effort || (!explicitOverride ? agent.effort : undefined);
+      const effectiveCliMode = cliMode || (!explicitOverride ? agent.cliMode : undefined);
+      const target = this.core.resolveLaunchTarget({ engineId: input.engine?.trim() || agent.engine, fromAgent: !explicitOverride, model: effectiveModel });
       const engine = this.core.requireEngine(target.engineId, { model: target.model });
       const resolvedAgy = resolveAgyOrchestratorLaunch(engine.row, {
         explicit: input.agyOrchestrator,
         agentOrch: agent.agyOrchestrator,
         model: target.model,
-        effort,
+        effort: effectiveEffort,
       });
       const agyOrchestrator = resolvedAgy.agyOrchestrator ?? undefined;
-      const check = validateLaunchConfig(engine.row, { model: target.model, effort, cliMode, agyOrchestrator: resolvedAgy.agyOrchestrator ?? null });
-      if (!check.ok && (model || effort || cliMode || input.agyOrchestrator?.enabled)) throw new Error(check.reason);
+      const check = validateLaunchConfig(engine.row, { model: target.model, effort: effectiveEffort, cliMode: effectiveCliMode, agyOrchestrator: resolvedAgy.agyOrchestrator ?? null });
+      if (!check.ok && (effectiveModel || effectiveEffort || effectiveCliMode || input.agyOrchestrator?.enabled)) throw new Error(check.reason);
       const chat: ChatRecord = {
         id: this.uniqueChatId(`${agent.id}-chat`),
         title: DEFAULT_CHAT_TITLE,
@@ -144,16 +147,34 @@ export class ChatDesk {
     return this.chatView(next);
   }
 
-  setChatEngine(id: string, engineId: string): ChatView {
+  setChatEngine(
+    id: string,
+    engineId: string,
+    launch?: { model?: string; effort?: string; cliMode?: string; agyOrchestrator?: AgyOrchestratorConfig | null },
+  ): ChatView {
     const chat = this.core.store.getChat(id);
     if (!chat) throw new Error("That chat no longer exists.");
     if (chat.agentId) throw new Error("An agent chat uses the agent's CLI.");
-    const engine = this.core.requireEngine(engineId);
-    const agyOrchestrator = launchKind(engine.row) === "agy" ? chat.agyOrchestrator : undefined;
-    const { agyOrchestrator: _prev, ...rest } = chat;
+    const engine = this.core.requireEngine(engineId, { model: launch?.model });
+    const switching = chat.engine !== engineId;
+    const model = launch?.model?.trim() || (!switching ? chat.model : undefined);
+    const effort = normalizeEffort(launch?.effort) || (!switching ? chat.effort : undefined);
+    const cliMode = launch?.cliMode?.trim() || (!switching ? chat.cliMode : undefined);
+    const agyOrchestrator =
+      launchKind(engine.row) === "agy"
+        ? (launch?.agyOrchestrator === undefined ? chat.agyOrchestrator : normalizeAgyOrchestrator(launch.agyOrchestrator))
+        : undefined;
+    if (model || effort || cliMode || agyOrchestrator?.enabled) {
+      const check = validateLaunchConfig(engine.row, { model, effort, cliMode, agyOrchestrator });
+      if (!check.ok) throw new Error(check.reason);
+    }
+    const { agyOrchestrator: _prev, model: _m, effort: _e, cliMode: _cm, ...rest } = chat;
     const next: ChatRecord = {
       ...rest,
       engine: engineId,
+      ...(model ? { model } : {}),
+      ...(effort ? { effort } : {}),
+      ...(cliMode ? { cliMode } : {}),
       ...(agyOrchestrator ? { agyOrchestrator } : {}),
       updatedAt: this.core.now().toISOString(),
     };
@@ -290,16 +311,19 @@ export class ChatDesk {
     const agent = chat.agentId ? this.core.store.getAgent(chat.agentId) : null;
     if (chat.agentId && !agent) throw new Error("This chat's agent no longer exists.");
     const explicitOverride = Boolean(agent && chat.engineOverride && chat.engine && chat.engine !== agent.engine);
-    const target = this.core.resolveLaunchTarget({ engineId: explicitOverride ? chat.engine : (agent?.engine || chat.engine), fromAgent: Boolean(agent && !explicitOverride), model: chat.model });
+    const requestedModel = chat.model || (!explicitOverride ? agent?.model : undefined);
+    const requestedEffort = chat.effort || (!explicitOverride ? agent?.effort : undefined);
+    const requestedCliMode = chat.cliMode || (!explicitOverride ? agent?.cliMode : undefined);
+    const target = this.core.resolveLaunchTarget({ engineId: explicitOverride ? chat.engine : (agent?.engine || chat.engine), fromAgent: Boolean(agent && !explicitOverride), model: requestedModel });
     const engine = this.core.requireEngine(target.engineId, { model: target.model });
     const resolvedAgy = resolveAgyOrchestratorLaunch(engine.row, {
       explicit: chat.agyOrchestrator,
       agentOrch: agent?.agyOrchestrator,
       model: target.model,
-      effort: chat.effort,
+      effort: requestedEffort,
     });
     const agyOrchestrator = resolvedAgy.agyOrchestrator ?? undefined;
-    const check = validateLaunchConfig(engine.row, { model: target.model, effort: chat.effort, cliMode: chat.cliMode, agyOrchestrator });
+    const check = validateLaunchConfig(engine.row, { model: target.model, effort: requestedEffort, cliMode: requestedCliMode, agyOrchestrator });
     if (!check.ok) throw new Error(check.reason);
     const previous = opts.continueSession ? this.core.store.getRun(chat.runIds[chat.runIds.length - 1] ?? "") : null;
     let cwd = chat.cwd;
@@ -334,7 +358,7 @@ export class ChatDesk {
       continuedFrom: previous?.id ?? null,
       model: target.model,
       effort: resolvedAgy.effort || undefined,
-      cliMode: chat.cliMode,
+      cliMode: requestedCliMode,
       agyOrchestrator,
       ...opts.size,
     });

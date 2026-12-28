@@ -4,6 +4,7 @@ import path from "node:path";
 import { newCompanionToken, normalizeCompanion } from "../companion.js";
 import { prepareCodexEffortArgs } from "../codex-effort.js";
 import { instructionArgs, launchOptionArgs, planLaunch, programOf, resumeArgsFromTranscript, withAvailability } from "../engines.js";
+import { recoverUnclaimedSessionArgs, sessionIdFromArgv } from "../external-sessions.js";
 import {
   agyOrchestratorSettingsPatch,
   argsModel,
@@ -22,7 +23,9 @@ import {
   withUltracode,
   type AgyModelEntry,
   type AgyOrchestratorConfig,
+  type SessionLaunchConfig,
 } from "../../shared/launch-options.js";
+import * as intelMod from "../../shared/orchestrator-intel.js";
 import { type OpeningLine, type OpeningOutcome, typeOpening, TYPED_START } from "./typed-start.js";
 import { LOCAL_ENGINE_ID, cleanLocalModel, localEngineSpec, normalizeLocalUrl, type ConcreteLocalHarness, type LocalServerProbe } from "../local.js";
 import { isLoopbackLocalUrl, normalizeLocalServer, normalizeVibyRoute, vibyLocalModel } from "../../shared/local.js";
@@ -39,8 +42,9 @@ import { hasRunFile, readRunTail } from "../run-storage.js";
 import { Store } from "../store.js";
 import { Trash, type Bin } from "../trash.js";
 import { failStreak, isCutOffRun, ROUTINE_FAILING } from "../routines.js";
+import { sessionIdFromArgs } from "../session-ids.js";
 import { syncTaskWithRun } from "../tasks.js";
-import type { Agent, CutOff, Engine, EngineRow, LiveSession, RoutineRunResult, RunMeta, RunOrigin, Settings, Topic, UnreadableFile, Workspace } from "../types.js";
+import type { Agent, CodeWorkbenchEvent, CodeWorkbenchScope, CutOff, Engine, EngineRow, LayoutNode, LiveSession, RoutineRunResult, RunMeta, RunOrigin, Settings, Topic, UnreadableFile, Workspace } from "../types.js";
 import { readCutOff, settleCutOff, writeCutOff, type CutOffNote } from "../cut-off.js";
 import { wrapForCopy } from "../copy-setup.js";
 import { catalog, fill, phoneLanguage } from "../companion-text.js";
@@ -70,6 +74,74 @@ function stripTerminalCodes(raw: string): string {
     .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "")
     .replace(/\x1b[@-Z\\-_]/g, "")
     .replace(/\r\n?/g, "\n");
+}
+
+const CONVERSATION_LOCK_PATTERNS: readonly RegExp[] = [
+  /this conversation is open in\s+another app/i,
+  /close it there and press r to\s+continue here/i,
+  /conversation is (?:already )?(?:locked|open|in use)/i,
+  /session is already (?:open|locked|in use)(?:\s+in another|\b)/i,
+  /rollout \S+ is locked/i,
+];
+
+function fallbackDetectConversationLock(screen: string): string | null {
+  if (!screen.trim()) return null;
+  const plain = stripTerminalCodes(screen);
+  // Collapse line wraps as well so narrow 5-column panes ("This conversation is open in\n  another app") match cleanly.
+  const collapsed = plain.replace(/\s+/g, " ").trim();
+  for (const re of CONVERSATION_LOCK_PATTERNS) {
+    const match = re.exec(collapsed);
+    if (match) return match[0].slice(0, 160);
+  }
+  return null;
+}
+
+export function detectCliConversationLock(screen: string): string | null {
+  const fn = (intelMod as { detectConversationLock?: (text: string) => string | null }).detectConversationLock ?? fallbackDetectConversationLock;
+  return fn(screen) ?? fallbackDetectConversationLock(screen);
+}
+
+const FOLDER_TRUST_STALE_RE =
+  /(?:do you trust (?:the files in |the contents of )?this (?:folder|directory|workspace|project)|trust (?:the files in |the contents of )?this (?:folder|directory|workspace|project)|yes,\s*i\s*trust\s*this\s*folder|1[.)]\s*trust and continue|is this a project you created or one you trust)/i;
+
+function isFolderTrustScreen(screen: string): boolean {
+  if (!screen.trim()) return false;
+  const plain = stripTerminalCodes(screen);
+  const waiting = intelMod.detectWaitingPrompt(plain);
+  if (waiting && intelMod.isFreeWaitingPrompt(waiting) && !intelMod.isSignInLine(waiting)) return true;
+  return FOLDER_TRUST_STALE_RE.test(plain);
+}
+
+function collectLayoutPanes(node: LayoutNode | null): Array<Extract<LayoutNode, { kind: "pane" }>> {
+  if (!node) return [];
+  return node.kind === "pane" ? [node] : [...collectLayoutPanes(node.a), ...collectLayoutPanes(node.b)];
+}
+
+function removeLayoutPanes(node: LayoutNode | null, removeIds: ReadonlySet<string>): LayoutNode | null {
+  if (!node) return null;
+  if (node.kind === "pane") return removeIds.has(node.id) ? null : node;
+  const a = removeLayoutPanes(node.a, removeIds);
+  const b = removeLayoutPanes(node.b, removeIds);
+  if (!a) return b;
+  if (!b) return a;
+  return a === node.a && b === node.b ? node : { ...node, a, b };
+}
+
+export interface CloseWorkspacePanesInput {
+  workspaceId: string;
+  paneIds?: readonly string[];
+  ptyIds?: readonly string[];
+  runIds?: readonly string[];
+  scope?: CodeWorkbenchScope;
+  stopLive?: boolean;
+  timeoutMs?: number;
+}
+
+export interface CloseWorkspacePanesResult {
+  workspaceId: string;
+  closedPaneIds: string[];
+  stoppedPtyIds: string[];
+  remainingPaneIds: string[];
 }
 
 /**
@@ -662,31 +734,99 @@ export class ServiceCore {
 
 
   /**
-   * The arguments that reopen exactly the session `run` was in: the "--resume <id>" line the CLI
-   * printed as it exited, else the session read from its log while it ran. Null when neither is known.
+   * True when `sessionId` is currently held by an active live session outside `forRunId`'s own
+   * continuation chain, preventing two live peers from opening the same locked conversation.
    */
-  exactResume(run: RunMeta, row?: EngineRow): string[] | null {
-    const engine = row ?? this.store.readEngineRows().find((item) => item.id === run.engine);
-    if (engine && run.dir) {
-      const fromTranscript = resumeArgsFromTranscript(engine, readText(path.join(run.dir, RUN_FILES.transcript)));
-      if (fromTranscript) return fromTranscript;
-      // Full-screen CLIs keep their alt-screen frame in transcript.txt, leaving any post-exit resume line only in scrollback.
-      const fromScrollback = resumeArgsFromTranscript(engine, stripTerminalCodes(readRunTail(run.dir, RUN_FILES.scrollback)));
-      if (fromScrollback) return fromScrollback;
+  isSessionIdHeldByLivePeer(sessionId: string | null | undefined, forRunId?: string | null): boolean {
+    const id = sessionId?.trim() ?? "";
+    if (!id) return false;
+    const ownChain = new Set(this.sessionRuns(forRunId));
+    for (const session of this.live.values()) {
+      if (session.runId && ownChain.has(session.runId)) continue;
+      const liveRun = session.runId ? this.store.getRun(session.runId) : null;
+      const heldId = sessionIdFromArgs(liveRun?.resumeArgs) ?? (liveRun ? sessionIdFromArgv(liveRun.argv) : null);
+      if (heldId === id) return true;
     }
-    return run.resumeArgs?.length ? run.resumeArgs : null;
+    return false;
+  }
+
+  /** All exact CLI session IDs already claimed by live or saved runs outside `excludeRunId`'s continuation chain. */
+  claimedSessionIds(excludeRunId?: string | null): Set<string> {
+    const ownChain = new Set(this.sessionRuns(excludeRunId));
+    const claimed = new Set<string>();
+    const addFromRun = (run: Pick<RunMeta, "id" | "resumeArgs" | "argv"> | null | undefined) => {
+      if (!run || ownChain.has(run.id)) return;
+      const fromResume = sessionIdFromArgs(run.resumeArgs);
+      if (fromResume) claimed.add(fromResume);
+      const fromArgv = sessionIdFromArgv(run.argv);
+      if (fromArgv) claimed.add(fromArgv);
+    };
+    for (const session of this.live.values()) {
+      if (session.runId) addFromRun(this.store.getRun(session.runId));
+    }
+    for (const run of this.store.queryRuns({ limit: 250 })) {
+      addFromRun(run);
+    }
+    return claimed;
   }
 
   /**
-   * How to pick a finished session back up with the same engine: its exact session id when the
-   * CLI printed one, the engine's continue flag when the folder's latest run on that CLI was in the
-   * same mode and harness, or starting fresh from the transcript otherwise.
+   * The arguments that reopen exactly the session `run` was in: the "--resume <id>" line the CLI
+   * printed as it exited, else the session read from its log while it ran, else deterministic
+   * unclaimed disk recovery matching its preamble/prompt. Null when none can be proven uniquely.
+   */
+  exactResume(run: RunMeta, row?: EngineRow): string[] | null {
+    const engine = row ?? this.store.readEngineRows().find((item) => item.id === run.engine);
+    const accept = (args: string[] | null | undefined): string[] | null => {
+      if (!args?.length) return null;
+      const id = sessionIdFromArgs(args);
+      if (id && this.isSessionIdHeldByLivePeer(id, run.id)) return null;
+      return [...args];
+    };
+    if (engine && run.dir) {
+      const fromTranscript = accept(resumeArgsFromTranscript(engine, readText(path.join(run.dir, RUN_FILES.transcript))));
+      if (fromTranscript) return fromTranscript;
+      // Full-screen CLIs keep their alt-screen frame in transcript.txt, leaving any post-exit resume line only in scrollback.
+      const fromScrollback = accept(resumeArgsFromTranscript(engine, stripTerminalCodes(readRunTail(run.dir, RUN_FILES.scrollback))));
+      if (fromScrollback) return fromScrollback;
+    }
+    const saved = accept(run.resumeArgs);
+    if (saved) return saved;
+    if (run.cwd) {
+      const agent = run.agentId ? this.store.getAgent(run.agentId) : null;
+      const engineId = run.engine === LOCAL_ENGINE_ID ? (run.localHarness ?? run.engine) : run.engine;
+      const recovered = accept(
+        recoverUnclaimedSessionArgs({
+          engineId,
+          engineBin: engine?.bin,
+          cwd: run.cwd,
+          startedMs: Date.parse(run.startedAt),
+          endedMs: run.endedAt ? Date.parse(run.endedAt) : null,
+          prompt: run.prompt,
+          agentName: agent?.name ?? null,
+          claimedSessionIds: this.claimedSessionIds(run.id),
+          ...(this.options.home ? { home: this.options.home } : {}),
+        }),
+      );
+      if (recovered) {
+        const latest = this.store.getRun(run.id);
+        if (latest) this.store.saveRun({ ...latest, resumeArgs: recovered });
+        return recovered;
+      }
+    }
+    return null;
+  }
+
+  /**
+   * How to pick a finished session back up with the same engine: its exact session id when proven,
+   * the engine's continue flag ONLY when no live peer or other agent/run in that folder could be
+   * hijacked by `--last`/`--continue`, or starting fresh from the transcript otherwise.
    */
   resumePlan(
     target: ResolvedEngine | EngineRow,
     previous: RunMeta | null,
     cwd?: string,
-    opts?: { allowBareWithoutPrevious?: boolean },
+    opts?: { allowBareWithoutPrevious?: boolean; agentId?: string | null },
   ): { native: boolean; resumeArgs: string[] | null } {
     const row = "row" in target ? target.row : target;
     const harness = "row" in target ? (target.harness ?? null) : null;
@@ -703,7 +843,8 @@ export class ServiceCore {
     }
     if (!row.continueArgs?.length) return { native: false, resumeArgs: null };
     // Bare continue flags (e.g. `claude --continue`, `codex resume --last`) resume whatever session
-    // last ran in that folder on the underlying CLI; block them if a newer run used the opposite mode.
+    // last ran in that folder on the underlying CLI; block them if a live peer or another agent/run
+    // shares that folder on the same CLI.
     const folder = path.resolve(cwd || previous?.cwd || ".");
     const rows = this.store.readEngineRows();
     const underlyingCli = (run: Pick<RunMeta, "engine" | "localHarness" | "argv">): string => {
@@ -712,12 +853,37 @@ export class ServiceCore {
       return known?.bin ? path.basename(known.bin) : run.engine || path.basename(run.argv[0] ?? "");
     };
     const currentCli = row.id === LOCAL_ENGINE_ID ? (harness || path.basename(row.bin)) : path.basename(row.bin || row.id);
+    for (const session of this.live.values()) {
+      if (!session.cwd || path.resolve(session.cwd) !== folder) continue;
+      if (previous && session.runId && this.sessionRuns(previous.id).includes(session.runId)) continue;
+      const liveRun = session.runId ? this.store.getRun(session.runId) : null;
+      const liveEngine = session.engineId ?? session.programEngineId ?? liveRun?.engine ?? "";
+      if (!liveEngine) continue;
+      const liveCli = liveRun
+        ? underlyingCli(liveRun)
+        : (() => {
+            const known = rows.find((item) => item.id === liveEngine);
+            return known?.bin ? path.basename(known.bin) : liveEngine;
+          })();
+      if (liveCli === currentCli) return { native: false, resumeArgs: null };
+    }
     const folderRuns = this.store.queryRuns({ limit: 50 }).filter((run) => run.cwd && path.resolve(run.cwd) === folder);
-    const recentInFolder = folderRuns.find((run) => underlyingCli(run) === currentCli);
+    const sameCliRuns = folderRuns.filter((run) => underlyingCli(run) === currentCli);
+    const recentInFolder = sameCliRuns[0];
     if (recentInFolder) {
       const sameMode = (recentInFolder.engine === LOCAL_ENGINE_ID) === (row.id === LOCAL_ENGINE_ID);
       if (!sameMode) return { native: false, resumeArgs: null };
       if (row.id === LOCAL_ENGINE_ID && recentInFolder.localHarness && harness && recentInFolder.localHarness !== harness) {
+        return { native: false, resumeArgs: null };
+      }
+      if (this.continuedLive(recentInFolder.id)) return { native: false, resumeArgs: null };
+      if (previous) {
+        if (recentInFolder.id !== previous.id) return { native: false, resumeArgs: null };
+        if ((recentInFolder.agentId ?? null) !== (previous.agentId ?? null)) return { native: false, resumeArgs: null };
+        if (sameCliRuns.some((other) => other.id !== previous.id && (other.agentId ?? null) !== (previous.agentId ?? null))) {
+          return { native: false, resumeArgs: null };
+        }
+      } else if (opts?.agentId && recentInFolder.agentId && recentInFolder.agentId !== opts.agentId) {
         return { native: false, resumeArgs: null };
       }
     }
@@ -762,6 +928,236 @@ export class ServiceCore {
       return;
     }
     await this.options.host.kill(ptyId);
+  }
+
+  /**
+   * Stops a live PTY or run ID and waits up to `timeoutMs` for actual process exit so callers never
+   * mistake an asynchronous SIGHUP signal for confirmed termination.
+   */
+  async stopSessionAndWait(ptyIdOrRunId: string, timeoutMs = 5000): Promise<boolean> {
+    const clean = ptyIdOrRunId.trim();
+    if (!clean) return true;
+    const ptyId = this.live.has(clean) ? clean : (this.ptyByRun.get(clean) ?? null);
+    if (ptyId) {
+      await this.killPty(ptyId);
+      await this.waitForExit(ptyId, timeoutMs);
+      return !this.isLive(ptyId);
+    }
+    const run = this.store.getRun(clean);
+    if (run && run.status === "running") {
+      await this.stopRun(run.id);
+    }
+    return true;
+  }
+
+  /** Persist bidirectional Code pane ownership onto both `LiveSession` and `RunMeta`. */
+  assignPane(ptyIdOrRunId: string, paneId: string): boolean {
+    const cleanTarget = ptyIdOrRunId.trim();
+    const cleanPane = paneId.trim();
+    if (!cleanTarget || !cleanPane) return false;
+    let changed = false;
+    const ptyId = this.live.has(cleanTarget) ? cleanTarget : (this.ptyByRun.get(cleanTarget) ?? null);
+    const session = ptyId ? this.live.get(ptyId) : undefined;
+    if (session && session.paneId !== cleanPane) {
+      session.paneId = cleanPane;
+      changed = true;
+    }
+    const runId = session?.runId ?? cleanTarget;
+    const run = this.store.getRun(runId);
+    if (run && run.paneId !== cleanPane) {
+      this.store.saveRun({ ...run, paneId: cleanPane });
+      changed = true;
+    }
+    if (changed) this.emit("live", "runs");
+    return changed;
+  }
+
+  /** Inspect a live PTY's screen for an interactive CLI conversation-lock error and update `LiveSession.conversationLock`. */
+  async checkConversationLock(ptyId: string): Promise<string | null> {
+    const session = this.live.get(ptyId);
+    if (!session) return null;
+    let screen = "";
+    if (this.options.host.screen) {
+      screen = await this.options.host.screen(ptyId).catch(() => "");
+    } else if (this.options.host.look) {
+      const looked = await this.options.host.look(ptyId).catch(() => null);
+      screen = looked ? looked.rows.join("\n") : "";
+    }
+    if (!screen) return null;
+    const locked = detectCliConversationLock(screen);
+    if ((session.conversationLock ?? null) !== locked) {
+      session.conversationLock = locked;
+      this.emit("live");
+    }
+    return locked;
+  }
+
+  /**
+   * Workspace-scoped native panel + PTY closer: terminates matched live PTYs inside `workspaceId`
+   * (never spilling into any other workspace) and removes matched panes (including exited
+   * placeholders, idle placeholders, and stale folder-trust / locked panes) from both the saved
+   * workspace layout and any mounted `CodeView`.
+   */
+  async closeWorkspacePanes(input: CloseWorkspacePanesInput): Promise<CloseWorkspacePanesResult> {
+    const workspace = this.workspaceById(input.workspaceId);
+    if (!workspace) throw new Error(`Workspace "${input.workspaceId}" was not found.`);
+    const layout = this.store.readLayout(workspace.id);
+    const panes = collectLayoutPanes(layout);
+    const paneById = new Map(panes.map((p) => [p.id, p]));
+    const wantPanes = new Set((input.paneIds ?? []).map((id) => id.trim()).filter(Boolean));
+    const wantPtys = new Set((input.ptyIds ?? []).map((id) => id.trim()).filter(Boolean));
+    const wantRuns = new Set((input.runIds ?? []).map((id) => id.trim()).filter(Boolean));
+    const scope = input.scope;
+    const stopLive = input.stopLive !== false;
+    const timeoutMs = input.timeoutMs ?? 5000;
+
+    // Map live sessions strictly belonging to `workspace.id` to panes in `layout`.
+    const wsSessions = [...this.live.values()].filter((session) => session.workspaceId === workspace.id);
+    const sessionByPane = new Map<string, LiveSession>();
+    const paneByPty = new Map<string, string>();
+    const bindPane = (paneId: string, session: LiveSession) => {
+      if (!paneById.has(paneId) || sessionByPane.has(paneId) || paneByPty.has(session.ptyId)) return;
+      sessionByPane.set(paneId, session);
+      paneByPty.set(session.ptyId, paneId);
+    };
+    for (const session of wsSessions) {
+      if (session.paneId) bindPane(session.paneId, session);
+    }
+    for (const session of wsSessions) {
+      if (paneByPty.has(session.ptyId) || !session.runId) continue;
+      const run = this.store.getRun(session.runId);
+      if (run?.paneId) bindPane(run.paneId, session);
+    }
+    for (const session of wsSessions) {
+      if (paneByPty.has(session.ptyId)) continue;
+      const engineId = session.engineId ?? session.programEngineId ?? "";
+      const candidates = panes.filter((pane) => {
+        if (sessionByPane.has(pane.id)) return false;
+        if (session.kind === "shell" && !engineId) return pane.launch.type === "shell";
+        return pane.launch.type === "engine" && pane.launch.engineId === engineId && (pane.launch.agentId ?? "") === (session.agentId ?? "");
+      });
+      if (candidates.length === 1) bindPane(candidates[0].id, session);
+    }
+
+    const panesToClose = new Set<string>();
+    const ptysToStop = new Set<string>();
+
+    for (const paneId of wantPanes) {
+      if (paneById.has(paneId)) {
+        panesToClose.add(paneId);
+        const liveSess = sessionByPane.get(paneId);
+        if (liveSess) ptysToStop.add(liveSess.ptyId);
+      }
+    }
+
+    for (const session of wsSessions) {
+      const matchesExplicitPty = wantPtys.has(session.ptyId);
+      const matchesExplicitRun = Boolean(session.runId && (wantRuns.has(session.runId) || this.sessionRuns(session.runId).some((id) => wantRuns.has(id))));
+      if (matchesExplicitPty || matchesExplicitRun) {
+        ptysToStop.add(session.ptyId);
+        const mappedPane = paneByPty.get(session.ptyId);
+        if (mappedPane) panesToClose.add(mappedPane);
+      }
+    }
+
+    if (wantRuns.size > 0) {
+      for (const runId of wantRuns) {
+        const run = this.store.getRun(runId);
+        if (run && run.workspaceId === workspace.id && run.paneId && paneById.has(run.paneId)) {
+          panesToClose.add(run.paneId);
+          const liveSess = sessionByPane.get(run.paneId);
+          if (liveSess) ptysToStop.add(liveSess.ptyId);
+        }
+      }
+    }
+
+    if (scope) {
+      for (const pane of panes) {
+        const liveSess = sessionByPane.get(pane.id);
+        if (scope === "all") {
+          panesToClose.add(pane.id);
+          if (liveSess) ptysToStop.add(liveSess.ptyId);
+          continue;
+        }
+        if (!liveSess) {
+          // Exited or idle placeholder pane (`"Continue its session"` / `[Continue] [Restart] [Close]`).
+          panesToClose.add(pane.id);
+          continue;
+        }
+        if (scope === "idle" && liveSess.kind === "shell" && !liveSess.programEngineId) {
+          panesToClose.add(pane.id);
+          ptysToStop.add(liveSess.ptyId);
+          continue;
+        }
+        if (scope === "stale") {
+          if (liveSess.kind === "shell" && !liveSess.programEngineId) {
+            panesToClose.add(pane.id);
+            ptysToStop.add(liveSess.ptyId);
+            continue;
+          }
+          if (this.options.host.screen) {
+            const screen = await this.options.host.screen(liveSess.ptyId).catch(() => "");
+            if (isFolderTrustScreen(screen) || Boolean(detectCliConversationLock(screen))) {
+              panesToClose.add(pane.id);
+              ptysToStop.add(liveSess.ptyId);
+            }
+          }
+        }
+      }
+      if (scope === "all") {
+        for (const session of wsSessions) ptysToStop.add(session.ptyId);
+      } else if (scope === "stale" && this.options.host.screen) {
+        for (const session of wsSessions) {
+          if (ptysToStop.has(session.ptyId)) continue;
+          const screen = await this.options.host.screen(session.ptyId).catch(() => "");
+          if (isFolderTrustScreen(screen) || Boolean(detectCliConversationLock(screen))) {
+            ptysToStop.add(session.ptyId);
+          }
+        }
+      }
+    }
+
+    const stoppedPtyIds: string[] = [];
+    if (stopLive && ptysToStop.size > 0) {
+      for (const ptyId of ptysToStop) {
+        if (!this.isLive(ptyId)) continue;
+        await this.stopSessionAndWait(ptyId, timeoutMs);
+        if (!this.isLive(ptyId)) stoppedPtyIds.push(ptyId);
+      }
+    }
+
+    const closedPaneIds = [...panesToClose];
+    const nextLayout = closedPaneIds.length ? removeLayoutPanes(layout, panesToClose) : layout;
+    if (nextLayout !== layout) {
+      this.store.writeLayout(workspace.id, nextLayout);
+    }
+    for (const paneId of closedPaneIds) {
+      this.settleCutOffInPane(paneId);
+    }
+    const remainingPaneIds = collectLayoutPanes(nextLayout).map((p) => p.id);
+
+    const dispatchWorkbench = this.options.host.codeWorkbench as ((event: CodeWorkbenchEvent) => void) | undefined;
+    if (dispatchWorkbench && (closedPaneIds.length > 0 || stoppedPtyIds.length > 0 || wantPanes.size > 0 || wantPtys.size > 0 || wantRuns.size > 0 || Boolean(scope))) {
+      dispatchWorkbench({
+        kind: "close-panes",
+        workspaceId: workspace.id,
+        ...(closedPaneIds.length || wantPanes.size ? { paneIds: [...new Set([...closedPaneIds, ...wantPanes])] } : {}),
+        ...(stoppedPtyIds.length || wantPtys.size ? { ptyIds: [...new Set([...stoppedPtyIds, ...wantPtys])] } : {}),
+        ...(wantRuns.size ? { runIds: [...wantRuns] } : {}),
+        ...(scope ? { scope } : {}),
+        force: true,
+        preserveFocus: true,
+      });
+    }
+    if (closedPaneIds.length > 0 || stoppedPtyIds.length > 0) {
+      this.emit("workspaces", "live", "runs");
+    }
+    return {
+      workspaceId: workspace.id,
+      closedPaneIds,
+      stoppedPtyIds,
+      remainingPaneIds,
+    };
   }
 
   /**
@@ -876,6 +1272,8 @@ export class ServiceCore {
     paneId?: string | null;
     /** The Orchestrator started it (Code gives it a pane). */
     orchestrated?: boolean;
+    /** Backend-launched/continued Code session that CodeView should attach to its matching pane. */
+    placeInCode?: boolean;
     /** The model and reasoning effort to start the CLI with, where it takes them (launchOptionArgs). */
     model?: string;
     effort?: string;
@@ -988,6 +1386,13 @@ export class ServiceCore {
     };
     const [, snapshot] = await Promise.all([captureStartGit(), captureStartSnapshot()]);
     this.dirtyAtStart.set(id, snapshot === "plain" ? Promise.resolve(null) : dirtyFiles(input.cwd).catch(() => null));
+    const savedLaunchOptions: SessionLaunchConfig = {
+      engine: input.engine.row.id,
+      ...(input.model?.trim() ? { model: input.model.trim() } : {}),
+      ...(effectiveEffort?.trim() ? { effort: effectiveEffort.trim() } : {}),
+      ...(input.cliMode?.trim() ? { cliMode: input.cliMode.trim() } : {}),
+      ...(agyOrch ? { agyOrchestrator: agyOrch } : {}),
+    };
     const meta: RunMeta = {
       id,
       origin: input.origin,
@@ -1019,6 +1424,7 @@ export class ServiceCore {
       ...(input.resumeArgs?.length ? { resumeArgs: input.resumeArgs } : {}),
       ...(input.engine.harness ? { localHarness: input.engine.harness } : {}),
       ...(input.engine.localModel ? { localModel: input.engine.localModel } : {}),
+      launchOptions: savedLaunchOptions,
       ...(agyOrch ? { agyOrchestrator: agyOrch } : {}),
       ...(input.cliMode?.trim() ? { cliMode: input.cliMode.trim() } : {}),
     };
@@ -1070,6 +1476,8 @@ export class ServiceCore {
       ...(Object.keys(liveLaunchOptions).length ? { launchOptions: liveLaunchOptions } : {}),
       ...(input.paneId ? { paneId: input.paneId } : {}),
       ...(input.orchestrated ? { orchestrated: true } : {}),
+      ...(input.placeInCode ? { placeInCode: true } : {}),
+      ...(input.continuedFrom ? { continuedFrom: input.continuedFrom } : {}),
       ...(input.engine.localModel ? { localModel: input.engine.localModel } : {}),
     });
     if (input.chatId) {
@@ -1096,6 +1504,9 @@ export class ServiceCore {
         },
       );
     }
+    if (launchKind(row) === "codex" && (this.options.host.screen || this.options.host.look)) {
+      void this.checkConversationLock(spawned.ptyId).catch(() => undefined);
+    }
     this.emit("runs", "live", "chats", "routines", "tasks");
     return { runId: id, ptyId: spawned.ptyId };
   }
@@ -1103,7 +1514,7 @@ export class ServiceCore {
   // ---------------------------------------------------------------- exits
 
   /** A terminal ended. `error` says why when it wasn't the program's own doing (the terminal host stopped). */
-  async onPtyExit(ptyId: string, exitCode: number | null, signal: number | null, error: string | null = null): Promise<void> {
+  async onPtyExit(ptyId: string, exitCode: number | null, signal: number | null, error: string | null = null, cutOff?: CutOff): Promise<void> {
     const session = this.live.get(ptyId);
     this.live.delete(ptyId);
     this.ptyTokens.delete(ptyId);
@@ -1119,6 +1530,8 @@ export class ServiceCore {
       const run = this.store.getRun(session.runId);
       const planned = this.pendingOutcome.get(session.runId);
       this.pendingOutcome.delete(session.runId);
+      const hostCrashed = cutOff === "crash" || Boolean(error && error.startsWith("The terminal host stopped"));
+      const resolvedCutOff: CutOff | undefined = cutOff ?? (hostCrashed ? "crash" : undefined);
       const resolvedStatus: "exited" | "stopped" = planned ? planned.status : run?.stopRequested ? "stopped" : "exited";
       const resolvedExit = planned && planned.exitCode !== undefined ? planned.exitCode : exitCode;
       const resolvedSignal = planned?.status === "exited" && planned.exitCode === 0 ? null : signal;
@@ -1130,6 +1543,7 @@ export class ServiceCore {
         status: resolvedStatus,
         ...(resolvedError ? { error: resolvedError } : {}),
         ...(resolvedResult ? { result: resolvedResult } : {}),
+        ...(resolvedCutOff ? { cutOff: resolvedCutOff } : {}),
       });
       this.finishing.add(done);
       try {
@@ -1146,7 +1560,7 @@ export class ServiceCore {
 
   async finishRun(
     runId: string,
-    outcome: { exitCode: number | null; signal: number | null; status: "exited" | "stopped"; error?: string; result?: RoutineRunResult },
+    outcome: { exitCode: number | null; signal: number | null; status: "exited" | "stopped"; error?: string; result?: RoutineRunResult; cutOff?: CutOff },
   ): Promise<void> {
     if (this.closed) return;
     const run = this.store.getRun(runId);
@@ -1185,9 +1599,20 @@ export class ServiceCore {
       signal: outcome.signal,
       endedAt: this.now().toISOString(),
       ...(outcome.error ? { error: outcome.error } : {}),
+      ...(outcome.cutOff ? { cutOff: outcome.cutOff } : {}),
       result,
       changes: (before !== undefined && before === git) || untouched ? "No changes" : summarizeSnapshot(git),
     });
+    if (outcome.cutOff === "crash" && finished.origin !== "routine") {
+      const currentNote = this.cutOffNote ?? readCutOff(this.options.dataRoot);
+      const prevIds = currentNote?.reason === "crash" ? currentNote.runIds : [];
+      this.noteCutOff({
+        reason: "crash",
+        at: finished.endedAt ?? this.now().toISOString(),
+        runIds: [...new Set([...prevIds, finished.id])],
+        offered: false,
+      });
+    }
     this.indexText(finished);
     if (finished.taskId) {
       const task = this.store.getTask(finished.taskId);

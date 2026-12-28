@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { whichBin } from "../src/core/engines.js";
 import type { ComputerUseDriver } from "../src/core/computer-use.js";
+import { resolveProcessSessionId } from "../src/core/external-sessions.js";
 import { describeError } from "../src/core/log.js";
 import { PLAN_NAMES } from "../src/core/plans.js";
 import { alertWords } from "../src/shared/reminders.js";
@@ -61,7 +62,7 @@ export function deskHost(
     return found;
   };
   const scrubEnabled = () => Boolean(typeof ctx.service?.getSettings === "function" ? (ctx.service.getSettings().security?.secretScrubbing ?? true) : true);
-  return {
+  const host: DeskHost = {
     spawn: async (request) => {
       // The program's name only: the rest of the command line can hold a prompt.
       const program = path.basename(request.argv[0] ?? "?");
@@ -217,6 +218,11 @@ export function deskHost(
         }
       : {}),
   };
+  Object.assign(host, {
+    resolveProcessSessionId: (opts: { pid: number; engineId: string; engineBin?: string }) =>
+      resolveProcessSessionId({ pid: opts.pid, engineId: opts.engineId, engineBin: opts.engineBin }),
+  });
+  return host;
 }
 
 /**

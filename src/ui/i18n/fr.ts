@@ -4164,4 +4164,9 @@ export const fr: Catalog = {
   "core.orchCutoffNotFound": "Aucune session interrompue ne correspond à « {query} ».",
   "core.orchRambleUnavailable": "La boîte RambleVibes n’est pas disponible.",
   "core.orchAutoReplyFailed": "Impossible de modifier la réponse automatique pour cette session.",
+  "core.orchWorkspaceNotFound": "L’espace de travail « {id} » est introuvable.",
+  "core.orchTargetNotInWorkspace": "La cible « {target} » est introuvable dans l’espace de travail « {workspace} ».",
+  "core.orchNoWorkspaceMatched": "Aucun espace de travail ne correspond à « {query} ».",
+  "core.orchNoPaneOrSessionMatched": "Aucun espace de travail, volet ou session ne correspond à « {query} ».",
+  "core.reopenExactUnsafe": "Impossible de rouvrir en toute sécurité la session CLI exacte de {name}, car une autre session partage son dossier.",
 };

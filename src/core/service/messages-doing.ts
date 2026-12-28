@@ -1,6 +1,7 @@
 import { backgroundWork, readInputBox } from "../../shared/input-box.js";
 import { launchKind, type LaunchKind } from "../../shared/launch-options.js";
 import { isSignInLine, openPrompt } from "../../shared/orchestrator-intel.js";
+import { promptWords, readPromptMenu } from "../../shared/prompt-menu.js";
 import type { TerminalLook } from "../../shared/terminal-look.js";
 import { doing, type Doing, type Seen, type Wait } from "../../shared/waits.js";
 import { cliIn, isCodingCli } from "../checkout.js";
@@ -47,6 +48,8 @@ interface Entry extends CliState {
   unseen: boolean;
   /** Its screen at the last look, without clocks and spinners. */
   screen: string;
+  /** An interactive prompt menu stands in place of its input box. */
+  hasMenu: boolean;
 }
 
 interface Hooks {
@@ -139,7 +142,7 @@ export class Doings {
     if (known?.cli === cli) return known;
     const now = this.nowMs();
     const since = Date.parse(session.cliSince ?? session.startedAt) || now;
-    const entry: Entry = { cli, doing: "ready", since, prompt: null, background: 0, began: null, progressAt: now, lookedAt: now, given: false, worked: Boolean(session.quietAt), fresh: !session.quietAt, unseen: false, screen: "" };
+    const entry: Entry = { cli, doing: "ready", since, prompt: null, background: 0, began: null, progressAt: now, lookedAt: now, given: false, worked: Boolean(session.quietAt), fresh: !session.quietAt, unseen: false, screen: "", hasMenu: false };
     this.entries.set(session.ptyId, entry);
     return entry;
   }
@@ -163,18 +166,24 @@ export class Doings {
     if (wrote !== null) entry.progressAt = Math.max(entry.progressAt, wrote);
     const engine = this.roster.engineOf(current);
     const kind = engine ? launchKind(engine) : null;
-    entry.prompt = this.promptOn(ptyId, text, look, kind);
+    const foundPrompt = this.promptOn(ptyId, text, look, kind);
+    entry.prompt = foundPrompt.prompt;
+    entry.hasMenu = foundPrompt.hasMenu;
     entry.background = look && kind ? backgroundWork(kind, look) : 0;
     this.settle(current, entry, this.hooks.waits(), { quiet: !working });
   }
 
   /** What this screen asks a person. */
-  private promptOn(ptyId: string, text: string, look: TerminalLook | null, kind: LaunchKind | null): string | null {
+  private promptOn(ptyId: string, text: string, look: TerminalLook | null, kind: LaunchKind | null): { prompt: string | null; hasMenu: boolean } {
     const prompt = openPrompt(this.hooks.belowMessages(ptyId, text));
     const box = look && kind ? readInputBox(kind, look) : null;
     // With its input box open it asks nothing: what reads like a prompt above that is how its answer ends. Only a sign-in stands there as well.
-    if (box && box.state !== "none" && !(box.state === "other" && box.why === "menu")) return prompt && isSignInLine(prompt) ? prompt : null;
-    return prompt;
+    if (box && box.state !== "none" && !(box.state === "other" && box.why === "menu")) {
+      return { prompt: prompt && isSignInLine(prompt) ? prompt : null, hasMenu: false };
+    }
+    const menu = look ? readPromptMenu(look.rows) : null;
+    if (menu) return { prompt: prompt ?? promptWords(menu, 140), hasMenu: true };
+    return { prompt, hasMenu: false };
   }
 
   private runOf(session: LiveSession): RunMeta | null {
@@ -216,6 +225,7 @@ export class Doings {
       working,
       status: session.status ?? null,
       prompt: entry.prompt,
+      hasMenu: entry.hasMenu,
       background: entry.background,
       asks: asked.length > 0,
       holds: asked.some((wait) => wait.held),

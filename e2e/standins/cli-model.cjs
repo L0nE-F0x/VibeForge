@@ -11,7 +11,7 @@
 
 /**
  * @typedef {"claude" | "codex" | "agy"} Look
- * @typedef {"approval" | "question" | "trust" | "transcript"} Prompt
+ * @typedef {"approval" | "question" | "trust" | "transcript" | "locked"} Prompt
  *
  * Where a message ended up. "lost": a view or a command that isn't played here swallowed it.
  * @typedef {"idle" | "mid-turn" | "after-turn" | "approval" | "question" | "shell" | "compacting" | "lost"} How
@@ -85,8 +85,12 @@ function createCli(options) {
     choice: 0,
     /** What the CLI says it is when nothing goes on: "done" until the next key. */
     rest: "idle",
+    /** Optional explicit command string passed to show("approval", command). */
+    askedCommand: null,
+    /** Optional Antigravity approval wording variant ("run-this-command"). */
+    approvalStyle: options.approvalStyle ?? "default",
   };
-  const cli = { claude: claudeCode, codex, agy: antigravity }[look](s, (row) => options.onLog?.(row));
+  const cli = { claude: claudeCode, codex, agy: antigravity }[look](s, (row) => options.onLog?.(row), options);
 
   // ---------------------------------------------------------------- typing
 
@@ -176,6 +180,17 @@ function createCli(options) {
 
   /** A key while something else has the input box's place. */
   function toPrompt(one) {
+    if (s.prompt === "locked") {
+      const ch = (one.paste ?? one.text ?? "").trim().toLowerCase();
+      if (ch === "r") {
+        if (!options.canUnlock || options.canUnlock()) show(null);
+      } else if (ch === "f") {
+        show(null);
+      } else if (one.name === "escape" || ch === "q") {
+        show(null);
+      }
+      return;
+    }
     const answered = s.prompt === "approval" || s.prompt === "question" ? s.prompt : null;
     const text = one.paste ?? one.text;
     const answers = cli.choices[s.prompt] ?? [];
@@ -291,7 +306,7 @@ function createCli(options) {
   function interrupt() {
     const { turn, prompt } = s;
     if (!turn) return show(null);
-    Object.assign(s, { turn: null, prompt: null, compacting: null, stopped: true, rest: "idle" });
+    Object.assign(s, { turn: null, prompt: null, askedCommand: null, compacting: null, stopped: true, rest: "idle" });
     if (turn.tool) turn.tool.state = "stopped";
     cli.stopped(turn.tool, prompt);
     cli.log.stopped(turn);
@@ -306,10 +321,12 @@ function createCli(options) {
   }
 
   /** @param {Prompt | null} prompt What takes the input box's place, or null for the box with what was typed in it. */
-  function show(prompt) {
+  function show(prompt, command) {
     if (prompt && !cli.prompts[prompt]) throw new Error(`Nobody has seen the ${prompt} screen of ${look}.`);
     s.prompt = prompt;
     s.choice = 0;
+    s.askedCommand = prompt ? (command ?? null) : null;
+    if (command && s.turn?.tool) s.turn.tool.command = command;
     if (s.turn?.tool) s.turn.tool.state = prompt === "approval" || prompt === "question" ? "waiting" : "running";
     tell();
   }
@@ -536,7 +553,7 @@ const FILE = "demo.txt";
 
 const commandsOf = (steps) => (Array.isArray(steps) ? steps : Array.from({ length: Math.max(0, steps - 1) }, (_, i) => `./work.sh ${i + 1}`));
 /** The command an approval is about. */
-const commandAsked = (s) => s.turn?.tool?.command ?? "touch notes.txt";
+const commandAsked = (s) => s.askedCommand ?? s.turn?.tool?.command ?? "touch notes.txt";
 const shells = (count) => `${count} shell${count === 1 ? "" : "s"}`;
 const tick = (s) => Math.floor(s.now() / 1000);
 // Nobody saw a turn of more than a minute, so times stay in seconds.
@@ -923,6 +940,17 @@ function codex(s, emit) {
         ];
         return screen(rows, rows.length - 1, s.cols);
       },
+      locked() {
+        const rows = [
+          "  🔒 This conversation is open in another app",
+          `  r${dim(" to retry")}`,
+          `    ${dim("Close it there and press R to continue here.")}`,
+          " ",
+          `   r ${dim("retry")}  f ${dim("fork")}  ←/esc ${dim("command center")}`,
+          `   ^c/q ${dim("exit")}  ^t ${dim("transcript")}`,
+        ];
+        return screen(rows, rows.length - 1, 2);
+      },
     },
     over(turn, end) {
       // The turn's commands fold into the row that says how long it took.
@@ -1075,7 +1103,15 @@ function antigravity(s, emit) {
     takes: (one) => one.handed,
     sent,
     status: (state, kind, text) => pairs(`state=${state}`, kind && `kind=${kind}`, "app=antigravity", coded("msg", kind === "permission" ? `Approve Bash: ${text}` : state === "done" ? "Task complete" : text)),
-    choices: { approval: ["Yes, run command", "Yes, and always allow in this conversation", "Yes, and always allow", "No, cancel"], trust: ["Yes, I trust this folder", "No, exit"] },
+    choices: {
+      approval: [
+        s.approvalStyle === "run-this-command" ? "Yes, run this command" : "Yes, run command",
+        "Yes, and always allow in this conversation",
+        "Yes, and always allow",
+        "No, cancel",
+      ],
+      trust: ["Yes, I trust this folder", "No, exit"],
+    },
     draw() {
       const { rows: box, cursor } = inRoom(inputBox(s, s.shell ? "! " : "> ", "", s.cols - 2), s.rows - 6, (_, hidden) => `> ↑ ${hidden + 1} more lines`);
       const held = s.held.map((one) => `▸ ${one.text.split("\n")[0]}...${one.handed ? "" : " (alt+m to send immediately)"}`);
@@ -1090,6 +1126,34 @@ function antigravity(s, emit) {
       approval() {
         const asked = commandAsked(s);
         const first = asked.split(" ")[0];
+        const dotStyle = s.approvalStyle === "run-this-command";
+        const heading = dotStyle ? "Run this command." : "Run this command?";
+        const firstChoice = dotStyle ? "Yes, run this command" : "Yes, run command";
+        if (dotStyle && s.cols < 80) {
+          const optRows = [
+            under(`${mark(0)} 1. `, firstChoice, s.cols),
+            under(`${mark(1)} 2. `, `Yes, and always allow in this conversation for commands that start with '${first}'`, s.cols),
+            under(`${mark(2)} 3. `, `Yes, and always allow for commands that start with '${first}' (Persist to settings.json)`, s.cols),
+            under(`${mark(3)} 4. `, "No, cancel", s.cols),
+          ];
+          let selectedOffset = 0;
+          for (let idx = 0; idx < s.choice; idx += 1) selectedOffset += optRows[idx].length;
+          const rows = [
+            "Command",
+            rule(),
+            "",
+            "Requesting permission for:",
+            ...under("   ", asked, s.cols),
+            "",
+            heading,
+            ...optRows.flat(),
+            "",
+            ...under("  ", "↑/↓ Navigate · tab Amend · ctrl+g edit/expand command", s.cols),
+            footer("esc to cancel"),
+          ];
+          const headingIdx = rows.indexOf(heading);
+          return screen(rows, headingIdx + 1 + selectedOffset, 0);
+        }
         const rows = [
           "Command",
           rule(),
@@ -1097,8 +1161,8 @@ function antigravity(s, emit) {
           "Requesting permission for:",
           `   ${asked}`,
           "",
-          "Run this command?",
-          `${mark(0)} 1. Yes, run command`,
+          heading,
+          `${mark(0)} 1. ${firstChoice}`,
           `${mark(1)} 2. Yes, and always allow in this conversation for commands that start with '${first}'`,
           `${mark(2)} 3. Yes, and always allow for commands that start with '${first}' (Persist to settings.json)`,
           `${mark(3)} 4. No, cancel`,

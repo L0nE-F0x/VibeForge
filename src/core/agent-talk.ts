@@ -361,10 +361,13 @@ export function belowOnScreen(screen: string, sent: string): string | null {
   const last = sent.split("\n").findLast((line) => line.trim()) ?? "";
   const bare = (text: string) => text.replace(new RegExp(BETWEEN, "g"), "");
   const wanted = bare(last);
+  const flat = bare(screen);
   // Its first words find it: the rest may be cut off, or not drawn yet.
-  const at = wanted ? bare(screen).lastIndexOf(wanted.slice(0, 24)) : -1;
+  const at = wanted ? flat.lastIndexOf(wanted.slice(0, 24)) : -1;
   if (at < 0) return null;
-  let left = at + wanted.length;
+  let matched = 0;
+  while (matched < wanted.length && flat[at + matched] === wanted[matched]) matched += 1;
+  let left = at + matched;
   let index = 0;
   while (index < screen.length && left > 0) {
     if (!BETWEEN.test(screen[index])) left -= 1;

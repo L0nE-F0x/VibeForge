@@ -1,16 +1,17 @@
+import { classifyCommandRisk } from "../../shared/command-risk.js";
 import { inLine, isCli, isViby, type Hold, type InboxMessage, type Party } from "../../shared/inbox.js";
 import { launchKind } from "../../shared/launch-options.js";
-import { saysNo, promptText, promptWords } from "../../shared/prompt-menu.js";
+import { asksTrust, extractPromptCommand, promptAnswer, promptDoes, promptText, promptWords, saysNo } from "../../shared/prompt-menu.js";
 import { scrubSecrets } from "../../shared/secret-scrub.js";
 import { cutText } from "../../shared/text.js";
-import { WATCH_MOST, WATCH_PER_HOUR, type Watch, type WatchEnd, type WatchEntry, type WatchReport, type Watched } from "../../shared/watch.js";
+import { WATCH_MOST, WATCH_PER_HOUR, watchVerdict, type Watch, type WatchEnd, type WatchEntry, type WatchReport, type Watched } from "../../shared/watch.js";
 import { branchFromPrompt, stepIssue, type OrchestratorStep, type PlanContext } from "../orchestrator.js";
 import { cwdAllowed } from "../places.js";
 import { PLAN_NAMES } from "../plans.js";
 import { QUOTA_STEPS } from "../quota-alerts.js";
 import { watchFoot, type CliFacts } from "../side-rules.js";
 import { isGitRepo } from "../vcs.js";
-import { BACKGROUND_MS, type Condition, type MessageEnd, type SeenCli, type SeenLimit, type SeenMessage, type WatchSight } from "../watch-news.js";
+import { BACKGROUND_MS, promptKey, type Condition, type MessageEnd, type SeenCli, type SeenLimit, type SeenMessage, type WatchSight } from "../watch-news.js";
 import type { ServiceCore } from "./core.js";
 import type { MessageDesk } from "./messages.js";
 import type { MaestroCopies } from "./orchestrator-copies.js";
@@ -105,9 +106,23 @@ export class WatchHands implements WatchHooks {
     return this.parts.core.live.get(ptyId)?.runId ?? ptyId;
   }
 
-  find(runId: string): { ptyId: string; runId: string } | null {
+  find(runId: string, taken?: ReadonlySet<string>): { ptyId: string; runId: string } | null {
     const session = this.parts.core.continuing(runId);
-    return session && this.parts.messages.doing(session.ptyId) ? { ptyId: session.ptyId, runId: this.runOf(session.ptyId) } : null;
+    if (session && !taken?.has(session.ptyId) && this.parts.messages.doing(session.ptyId)) {
+      return { ptyId: session.ptyId, runId: this.runOf(session.ptyId) };
+    }
+    const oldRun = this.parts.core.store.getRun(runId);
+    if (!oldRun?.agentId || !oldRun.workspaceId) return null;
+    const candidates = [...this.parts.core.live.values()].filter(
+      (live) =>
+        !taken?.has(live.ptyId) &&
+        live.agentId === oldRun.agentId &&
+        live.workspaceId === oldRun.workspaceId &&
+        (!oldRun.engine || !live.programEngineId || live.programEngineId === oldRun.engine) &&
+        Boolean(this.parts.messages.doing(live.ptyId)),
+    );
+    if (candidates.length !== 1) return null;
+    return { ptyId: candidates[0].ptyId, runId: this.runOf(candidates[0].ptyId) };
   }
 
   // ---------------------------------------------------------------- looking
@@ -145,13 +160,17 @@ export class WatchHands implements WatchHooks {
     const { core, messages } = this.parts;
     const { id } = facts;
     const session = core.live.get(id);
-    const menu = facts.doing === "needsYou" ? await openMenu(this.host, id) : null;
+    const menu = facts.doing === "needsYou" || Boolean(facts.prompt) ? await openMenu(this.host, id) : null;
     const head = session ? await this.head(session.programCwd || session.cwd) : null;
     const state = messages.doing(id);
     return {
       runId: this.runOf(id),
       label,
-      facts: { ...facts, name: label, ...(menu ? { prompt: scrubSecrets(promptText(menu, 1100)) } : {}) },
+      facts: {
+        ...facts,
+        name: label,
+        ...(menu ? { doing: "needsYou", prompt: scrubSecrets(promptText(menu, 1100)) } : {}),
+      },
       ...(menu ? { asks: { words: scrubSecrets(promptWords(menu, 200)), menu } } : {}),
       ...(messages.stopped(id) ? { stopped: true } : {}),
       since: state?.since ?? this.nowMs(),
@@ -233,8 +252,25 @@ export class WatchHands implements WatchHooks {
     if (!brain) return { ok: false, why: "failed", detail: "The CLI this watch thinks with can't be used right now. Look at Settings → Viby.", looked: [], calls: 0 };
     const result = await runSideTurn(this.parts.deps(context), { ...turn, brain, sealed: true, context, looks: (step) => step.kind === "inspect" || step.kind === "read", timeoutMs: THINK_MS });
     if (!result.ok) return result;
+    const resolvedSteps = result.steps.map((step) => {
+      if ((step.kind === "key" || step.kind === "tell") && !context.running.some((item) => item.id === step.target)) {
+        const raw = (step.target || step.asked || "").trim().toLowerCase();
+        if (raw) {
+          const matches = watch.watched.filter((cli) => {
+            if (!cli.ptyId || !context.running.some((item) => item.id === cli.ptyId)) return false;
+            const run = context.running.find((item) => item.id === cli.ptyId);
+            const label = cli.label.toLowerCase();
+            const agent = run?.agentName?.toLowerCase() ?? "";
+            const handle = run?.handle?.toLowerCase() ?? "";
+            return label === raw || (agent !== "" && agent === raw) || (handle !== "" && handle === raw) || (agent !== "" && raw.includes(agent));
+          });
+          if (matches.length === 1 && matches[0].ptyId) return { ...step, target: matches[0].ptyId };
+        }
+      }
+      return step;
+    });
     // What it names has to be there. A word for the person may be about nothing in particular.
-    const steps = result.steps.filter((step) => {
+    const steps = resolvedSteps.filter((step) => {
       if (step.kind === "talk" && step.action === "person") return Boolean(step.prompt.trim());
       const issue = stepIssue(step, context);
       if (issue) this.host.logWarn?.(`Watch: a step that names nothing here was left out (${step.kind}, ${issue}).`);
@@ -302,6 +338,68 @@ export class WatchHands implements WatchHooks {
       messages.withdraw(message.id, "viby");
       return { what: "withdrew", ...this.partyAbout(message.to, watch), detail: message.text };
     });
+  }
+
+  /**
+   * Fail-closed deterministic auto-approval for safe ("read" | "low") one-time CLI command prompts
+   * when `watch.allowed` includes `"prompts"` and the Watch LLM is rate-limited or degraded.
+   */
+  async autoApprove(watch: Watch, sight: WatchSight, signal: AbortSignal): Promise<Array<Carried & { key: string; ptyId: string }>> {
+    if (!watch.allowed.includes("prompts")) return [];
+    const { core, messages } = this.parts;
+    const settings = core.store.readSettings();
+    const approved: Array<Carried & { key: string; ptyId: string }> = [];
+    for (const cli of sight.clis) {
+      if (signal.aborted) break;
+      const ptyId = cli.facts.id;
+      const menu = cli.asks?.menu;
+      if (!menu || !menu.whole || asksTrust(menu) || messages.stopped(ptyId)) continue;
+      if (!watch.watched.some((one) => one.ptyId === ptyId)) continue;
+      if (promptAnswer(menu, "yes") < 0) continue;
+      if (unfit(core, menu.asks.join("\n"))) continue;
+      const command = extractPromptCommand(menu);
+      if (!command) continue;
+      const risk = classifyCommandRisk(command, {
+        protectedPaths: settings.security.protectedPaths,
+        strictOffline: settings.security.strictOffline,
+      });
+      if ((risk.risk !== "read" && risk.risk !== "low") || risk.blocked) continue;
+      const syntheticStep: OrchestratorStep = {
+        id: `auto-key-${ptyId}`,
+        kind: "key",
+        engineId: "",
+        workspaceId: "",
+        branch: "",
+        prompt: "yes",
+        target: ptyId,
+        asked: cli.label,
+        state: "planned",
+        error: null,
+        ptyId: null,
+        openedWorkspaceId: null,
+      };
+      const verdict = watchVerdict(
+        syntheticStep,
+        watch.allowed,
+        (id) => watch.watched.some((one) => one.ptyId === id),
+        { asked: promptDoes(menu), refuses: false, theirs: false },
+      );
+      if (!verdict.ok) continue;
+      try {
+        const pressed = await answerPrompt(this.host, ptyId, menu, "yes", signal);
+        core.paneInput(ptyId, "\r", "cli");
+        approved.push({
+          what: "pressed",
+          ...this.about(ptyId, watch),
+          detail: `${scrubSecrets(promptWords(menu, 200))} → ${pressed}`,
+          key: promptKey(cli),
+          ptyId,
+        });
+      } catch {
+        /* leave in pending so the next look or wake retries */
+      }
+    }
+    return approved;
   }
 
   async carry(step: OrchestratorStep, watch: Watch, sight: WatchSight, signal: AbortSignal): Promise<Carried> {

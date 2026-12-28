@@ -15,6 +15,8 @@ export interface CliFacts {
   /** What a step names it by. */
   id: string;
   name: string;
+  /** The agent's configured name, when this CLI runs a saved agent. */
+  agent?: string;
   /** What the others call it in their messages. */
   handle?: string;
   workspace: string;

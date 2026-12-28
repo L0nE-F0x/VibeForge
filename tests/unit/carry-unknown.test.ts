@@ -113,12 +113,12 @@ describe("agent.yaml through a save", () => {
     const file = path.join(store.configRoot, "agents", "reviewer", "agent.yaml");
     expect(parse(fs.readFileSync(file, "utf8"))).toMatchObject({ version: AGENT_VERSION, name: "Reviewer" });
 
-    const newer = { ...parse(fs.readFileSync(file, "utf8")), version: 2, effort: "high", hooks: { before: ["lint"] } };
+    const newer = { ...parse(fs.readFileSync(file, "utf8")), version: 2, temperature: 0.7, hooks: { before: ["lint"] } };
     fs.writeFileSync(file, JSON.stringify(newer));
     const read = store.getAgent("reviewer");
-    expect(read).not.toHaveProperty("effort");
+    expect(read).not.toHaveProperty("temperature");
     store.writeAgent({ ...(read as Agent), brief: "Review the diff, then the tests." });
-    expect(parse(fs.readFileSync(file, "utf8"))).toMatchObject({ version: 2, brief: "Review the diff, then the tests.", effort: "high", hooks: { before: ["lint"] } });
+    expect(parse(fs.readFileSync(file, "utf8"))).toMatchObject({ version: 2, brief: "Review the diff, then the tests.", temperature: 0.7, hooks: { before: ["lint"] } });
     expect(store.getAgent("reviewer")?.brief).toBe("Review the diff, then the tests.");
   });
 });

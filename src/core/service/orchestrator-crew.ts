@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "node:path";
 import { isOpen, type InboxMessage } from "../../shared/inbox.js";
 import { asksLeave, needsPerson } from "../../shared/leave.js";
@@ -148,6 +149,8 @@ export class CrewChannel {
   private readonly work = new Map<string, Work>();
   /** The runs of the CLIs that Viby started or wrote to, the last ones only. */
   private runs: string[] = [];
+  /** Saved per-run Auto-reply planner consent across continued/resumed PTYs (`runId -> plannerConsent`). */
+  private autoRuns: Record<string, string> = {};
   /** Their file is there and can't be read, so it isn't written over either. */
   private unreadable = false;
   private locked = false;
@@ -162,6 +165,18 @@ export class CrewChannel {
       this.runs = readRecords(this.runsFile, (id): id is string => typeof id === "string");
     } catch {
       this.unreadable = true;
+    }
+    try {
+      if (fs.existsSync(this.autoRunsFile)) {
+        const raw = JSON.parse(fs.readFileSync(this.autoRunsFile, "utf8")) as unknown;
+        if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+          for (const [key, value] of Object.entries(raw)) {
+            if (key && typeof value === "string" && value) this.autoRuns[key] = value;
+          }
+        }
+      }
+    } catch {
+      /* optional persistence file */
     }
   }
 
@@ -187,6 +202,7 @@ export class CrewChannel {
     const known = this.links.get(pty);
     const same = known && this.current(known) ? known : undefined;
     const { report, latest, auto } = same ?? {};
+    const restoredAuto = auto ?? (same === undefined ? this.savedAutoFor(session) : undefined);
     const cleaned = this.clean(assignment);
     this.links.set(pty, {
       pty,
@@ -199,7 +215,7 @@ export class CrewChannel {
       turns: 0,
       report,
       latest,
-      auto,
+      auto: restoredAuto,
     });
     this.keep(session, true);
     this.core.emit("orchestrator");
@@ -228,6 +244,7 @@ export class CrewChannel {
     }
     if (!enabled) {
       const link = this.links.get(ptyId);
+      this.rememberAuto(session, null);
       if (link && this.current(link)) {
         link.auto = undefined;
         this.stopThinking(link.pty);
@@ -262,6 +279,7 @@ export class CrewChannel {
       return { ok: false, ptyId, error: "Could not link that CLI session for Auto-reply." };
     }
     linked.auto = planner;
+    this.rememberAuto(session, planner);
     this.steppedIn(linked);
     let answeredOpen = 0;
     for (const open of this.messages.askedViby()) {
@@ -284,11 +302,23 @@ export class CrewChannel {
   statusOf(ptyId: string): CrewSessionStatus {
     const raw = this.links.get(ptyId);
     const linked = raw && this.current(raw) ? raw : null;
+    const session = !linked ? this.core.live.get(ptyId) : null;
+    const restoredAuto = !linked && session && isCodingCli(session) && !this.messages.stopped(ptyId) ? this.savedAutoFor(session) : undefined;
+    const restoredLinked =
+      Boolean(linked) ||
+      Boolean(
+        session &&
+          isCodingCli(session) &&
+          this.on &&
+          !this.messages.stopped(ptyId) &&
+          (restoredAuto || this.core.sessionRuns(session.runId).some((id) => this.runs.includes(id))),
+      );
+    const effectiveAuto = linked?.auto ?? restoredAuto;
     const open = this.messages.askedVibyBy(ptyId).filter(isOpen);
     return {
-      linked: Boolean(linked),
-      auto: Boolean(linked?.auto),
-      planner: plannerIdFromConsent(linked?.auto),
+      linked: restoredLinked,
+      auto: Boolean(effectiveAuto),
+      planner: plannerIdFromConsent(effectiveAuto),
       openQuestions: open.length,
       pendingQuestionIds: open.map((q) => q.id),
       assignment: linked?.assignment ?? "",
@@ -308,6 +338,46 @@ export class CrewChannel {
     return path.join(this.core.options.dataRoot, "orchestrator", "linked.json");
   }
 
+  private get autoRunsFile(): string {
+    return path.join(this.core.options.dataRoot, "orchestrator", "auto-reply.json");
+  }
+
+  private saveAutoRuns(): void {
+    const entries = Object.entries(this.autoRuns).slice(-KEEP_RUNS);
+    this.autoRuns = Object.fromEntries(entries);
+    try {
+      writeJson(this.autoRunsFile, this.autoRuns);
+    } catch {
+      /* kept in memory for this session */
+    }
+  }
+
+  private rememberAuto(session: LiveSession, planner: string | null): void {
+    const runs = this.core.sessionRuns(session.runId);
+    if (!runs.length) return;
+    let changed = false;
+    for (const id of runs) {
+      if (id in this.autoRuns) {
+        delete this.autoRuns[id];
+        changed = true;
+      }
+    }
+    if (planner) {
+      this.autoRuns[runs[0]] = planner;
+      changed = true;
+    }
+    if (changed) this.saveAutoRuns();
+  }
+
+  private savedAutoFor(session: LiveSession): string | undefined {
+    if (this.locked || !this.on) return undefined;
+    const runs = this.core.sessionRuns(session.runId);
+    const saved = runs.map((id) => this.autoRuns[id]).find(Boolean);
+    if (!saved) return undefined;
+    const current = this.hooks.planner();
+    return current && saved === current ? saved : undefined;
+  }
+
   /** Remembers that this CLI may write to Viby, for when its session goes on in another terminal after a restart; or that it may not. */
   private keep(session: LiveSession, linked: boolean): void {
     const runs = this.core.sessionRuns(session.runId);
@@ -324,7 +394,9 @@ export class CrewChannel {
 
   /** A CLI that Viby had to do with before a restart is linked again once its session goes on, in another terminal. */
   private relink(pty: string): Link | undefined {
-    if (!this.core.sessionRuns(this.core.live.get(pty)?.runId).some((id) => this.runs.includes(id))) return undefined;
+    const session = this.core.live.get(pty);
+    const runs = this.core.sessionRuns(session?.runId);
+    if (!runs.some((id) => this.runs.includes(id) || id in this.autoRuns)) return undefined;
     this.connect(pty, "");
     const link = this.links.get(pty);
     const question = this.messages.askedVibyBy(pty).findLast(isOpen);
@@ -804,7 +876,10 @@ export class CrewChannel {
   /** A person pressed Stop: this CLI may write to Viby again once Viby writes to it. */
   stop(pty: string): void {
     const session = this.core.live.get(pty);
-    if (session) this.keep(session, false);
+    if (session) {
+      this.keep(session, false);
+      this.rememberAuto(session, null);
+    }
     this.disconnect(pty);
   }
 
@@ -827,8 +902,12 @@ export class CrewChannel {
   endAuto(): void {
     // A draft that the person asked for is no news to them.
     const alone = [...this.work].filter(([, work]) => work.controller && work.alone).map(([id]) => this.messages.message(id));
-    const were = [...this.links.values()].some((link) => link.auto);
+    const were = [...this.links.values()].some((link) => link.auto) || Object.keys(this.autoRuns).length > 0;
     for (const link of this.links.values()) link.auto = undefined;
+    if (Object.keys(this.autoRuns).length > 0) {
+      this.autoRuns = {};
+      this.saveAutoRuns();
+    }
     this.stopThinking();
     // It was about to answer these: now they wait for the person.
     for (const question of alone) if (question && isOpen(question)) this.hooks.needed(question);
@@ -843,6 +922,10 @@ export class CrewChannel {
       this.finish(id, refuse(TURNED_OFF));
     }
     this.links.clear();
+    if (Object.keys(this.autoRuns).length > 0) {
+      this.autoRuns = {};
+      this.saveAutoRuns();
+    }
     this.sweep();
     this.core.emit("orchestrator");
   }

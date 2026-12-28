@@ -230,6 +230,8 @@ import type {
   ComputerUseSettings,
   ComputerUseGrant,
   ComputerUsePace,
+  CodeWorkbenchEvent,
+  CodeWorkbenchScope,
   CutOff,
   SoundSettings,
   TalkState,
@@ -413,7 +415,7 @@ export type {
 };
 export type { UsageSource, UsageSpan, UsagePeriod, UsageLimit, Tokens } from "../core/usage.js";
 export type { PlanProvider, PlanWindow, PlanPoint, PlanProblem, PlanId } from "../core/plans.js";
-export type { Workspace, WorkspaceCategory, WorkspaceCopySetup, RoutineRunResult, RunOrigin, RunStatus, PaneLaunch, UnreadableFile, CutOff } from "../core/types.js";
+export type { Workspace, WorkspaceCategory, WorkspaceCopySetup, RoutineRunResult, RunOrigin, RunStatus, PaneLaunch, UnreadableFile, CutOff, CodeWorkbenchEvent, CodeWorkbenchScope } from "../core/types.js";
 export type { CutOffRun } from "../core/team-service.js";
 
 /** Partial settings patch supporting nested partial updates for `companion`, `local`, and `security`. */
@@ -778,6 +780,15 @@ export interface DeskMethods {
   "workspaces.branches": (id: string) => BranchList;
   /** Check a branch out beside this workspace. The workspace folder stays on its current branch. */
   "workspaces.openBranch": (id: string, branch: string) => WorkspaceFile;
+  /** Stop and close targeted or stale/exited panes strictly inside `workspaceId`. */
+  "workspaces.closePanes": (input: {
+    workspaceId: string;
+    paneIds?: string[];
+    ptyIds?: string[];
+    runIds?: string[];
+    scope?: CodeWorkbenchScope;
+    stopLive?: boolean;
+  }) => { workspaceId: string; closedPaneIds: string[]; stoppedPtyIds: string[]; remainingPaneIds: string[] };
   "layouts.get": (workspaceId: string) => LayoutNode | null;
   "layouts.save": (workspaceId: string, layout: LayoutNode | null) => void;
   "files.list": (dir: string) => FileNode[];
@@ -908,6 +919,8 @@ export interface DeskMethods {
   "runs.markAllOpened": () => void;
   "runs.stop": (id: string) => void;
   "runs.continue": (id: string, size?: TermSize) => Launched & { chatId: string | null; taskId: string | null };
+  /** Record which Code pane owns a live or saved run so restarts and continues reattach 1-to-1. */
+  "runs.assignPane": (ptyIdOrRunId: string, paneId: string) => boolean;
   /** What the last close of VibeForge cut off, to offer back; null when nothing is left to offer. */
   "runs.cutOff": () => { reason: CutOff; at: string; runs: CutOffRun[] } | null;
   /** Stop offering these (picked back up another way, or let go). */
@@ -1210,12 +1223,6 @@ export interface TrayWaiter {
   label: string;
   route: unknown;
 }
-
-/** A workbench UI action triggered by Viby in Code: browser preview, side panel, or pane splits/zoom. */
-export type CodeWorkbenchEvent =
-  | { kind: "browser-open"; workspaceId: string; url: string }
-  | { kind: "side"; workspaceId?: string; tab: "files" | "browser" | "close" }
-  | { kind: "pane"; workspaceId?: string; action: "split-right" | "split-down" | "zoom" | "close" | "focus-next" | "focus-prev" };
 
 export interface DeskEvents {
   changed: Topic[];

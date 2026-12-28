@@ -4163,4 +4163,9 @@ export const pt: Catalog = {
   "core.orchCutoffNotFound": "Nenhuma sessão interrompida correspondeu a \"{query}\".",
   "core.orchRambleUnavailable": "A caixa de entrada do RambleVibes não está disponível.",
   "core.orchAutoReplyFailed": "Não foi possível alterar a resposta automática para essa sessão.",
+  "core.orchWorkspaceNotFound": "O espaço de trabalho \"{id}\" não foi encontrado.",
+  "core.orchTargetNotInWorkspace": "O alvo \"{target}\" não foi encontrado no espaço de trabalho \"{workspace}\".",
+  "core.orchNoWorkspaceMatched": "Nenhum espaço de trabalho correspondeu a \"{query}\".",
+  "core.orchNoPaneOrSessionMatched": "Nenhum espaço de trabalho, painel ou sessão correspondeu a \"{query}\".",
+  "core.reopenExactUnsafe": "Não foi possível reabrir com segurança a sessão CLI exata de {name} porque outra sessão compartilha a mesma pasta.",
 };

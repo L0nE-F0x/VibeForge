@@ -143,7 +143,8 @@ export class VibyFacts {
       const state = id ? this.messages.doing(id) : null;
       if (!session || !state) return [];
       const { engine, workspace } = this.nameOf(session);
-      return [{ id: session.ptyId, name: engine, handle: handles.get(session.ptyId) ?? session.ptyId, workspace, doing: state.doing, for: Math.max(0, this.core.now().getTime() - state.since) }];
+      const agent = session.agentId ? this.core.store.getAgent(session.agentId)?.name : undefined;
+      return [{ id: session.ptyId, name: engine, ...(agent ? { agent } : {}), handle: handles.get(session.ptyId) ?? session.ptyId, workspace, doing: state.doing, for: Math.max(0, this.core.now().getTime() - state.since) }];
     });
   }
 
@@ -170,12 +171,14 @@ export class VibyFacts {
         const state = this.messages.doing(id);
         if (!session || !state) return null;
         const { engine, workspace } = this.nameOf(session);
+        const agent = session.agentId ? this.core.store.getAgent(session.agentId)?.name : undefined;
         const reply = await answerOf(id);
         const job = session.runId ? oneLine(scrubSecrets(this.core.store.getRun(session.runId)?.prompt ?? ""), 300) : "";
         const report = this.reportOf(id);
         return {
           id,
           name: engine,
+          ...(agent ? { agent } : {}),
           handle: handles.get(id) ?? id,
           workspace,
           doing: state.doing,

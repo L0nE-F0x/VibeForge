@@ -28,6 +28,22 @@ const TERMINAL_NAMES = new Set([
 
 const SESSION_ID_RE = /^[0-9A-Za-z][\w-]{7,}$/;
 const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+const AGY_BRAIN_FD_RE = /[\\/]antigravity-cli[\\/]brain[\\/]([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:[\\/]|$)/i;
+
+function normalizeEngineFamily(engineId: string, engineBin?: string): string {
+  const combined = `${engineId} ${engineBin ? path.basename(engineBin) : ""}`.toLowerCase();
+  if (/\bcursor\b/.test(combined)) return "cursor-agent";
+  if (/\bcodex\b/.test(combined)) return "codex";
+  if (/\bclaude\b/.test(combined)) return "claude";
+  if (/\bagy\b|antigravity/.test(combined)) return "agy";
+  if (/\bgrok\b/.test(combined)) return "grok";
+  if (/\bcopilot\b/.test(combined)) return "copilot";
+  if (/\bmuse\b/.test(combined)) return "muse";
+  if (/\bkimi\b/.test(combined)) return "kimi";
+  if (/\bopencode\b/.test(combined)) return "opencode";
+  if (/\bcrush\b/.test(combined)) return "crush";
+  return engineId.trim().toLowerCase();
+}
 
 export interface ProcEntry {
   pid: number;
@@ -200,17 +216,19 @@ export function resumeArgsForEngine(
   engineId: string,
   sessionId: string | null,
   fallbackContinueArgs?: readonly string[],
+  engineBin?: string,
 ): { resumeArgs: string[] | null; exact: boolean } {
+  const family = normalizeEngineFamily(engineId, engineBin);
   const id = sessionId?.trim() ?? "";
   if (id && SESSION_ID_RE.test(id)) {
-    if (engineId === "codex" || engineId === "muse") return { resumeArgs: ["resume", id], exact: true };
-    if (engineId === "claude" || engineId === "grok") return { resumeArgs: ["--resume", id], exact: true };
-    if (engineId === "copilot") return { resumeArgs: [`--resume=${id}`], exact: true };
-    if (engineId === "agy") return { resumeArgs: ["--conversation", id], exact: true };
-    if (engineId === "kimi" || engineId === "crush" || engineId === "opencode") return { resumeArgs: ["--session", id], exact: true };
-    if (engineId === "cursor-agent") return { resumeArgs: ["--resume", id], exact: true };
+    if (family === "codex" || family === "muse") return { resumeArgs: ["resume", id], exact: true };
+    if (family === "claude" || family === "grok") return { resumeArgs: ["--resume", id], exact: true };
+    if (family === "copilot") return { resumeArgs: [`--resume=${id}`], exact: true };
+    if (family === "agy") return { resumeArgs: ["--conversation", id], exact: true };
+    if (family === "kimi" || family === "crush" || family === "opencode") return { resumeArgs: ["--session", id], exact: true };
+    if (family === "cursor-agent") return { resumeArgs: ["--resume", id], exact: true };
   }
-  const fallback = fallbackContinueArgs?.length ? fallbackContinueArgs : defaultContinueArgs(engineId);
+  const fallback = fallbackContinueArgs?.length ? fallbackContinueArgs : defaultContinueArgs(family);
   if (fallback?.length) {
     return { resumeArgs: [...fallback], exact: false };
   }
@@ -236,26 +254,31 @@ export function sessionIdFromArgv(argv: readonly string[]): string | null {
 }
 
 /** Reads a session ID from open file descriptors (`/proc/<pid>/fd/*`). */
-export function sessionIdFromOpenFds(engineId: string, openFds: readonly string[]): string | null {
+export function sessionIdFromOpenFds(engineId: string, openFds: readonly string[], engineBin?: string): string | null {
+  const family = normalizeEngineFamily(engineId, engineBin);
   for (const raw of openFds) {
     const target = raw.replace(/\s+\(deleted\)$/, "");
-    if (engineId === "codex" && target.includes("/.codex/sessions/") && target.endsWith(".jsonl")) {
+    if (family === "codex" && target.includes("/.codex/sessions/") && target.endsWith(".jsonl")) {
       const match = UUID_RE.exec(path.basename(target));
       if (match) return match[0];
     }
-    if (engineId === "claude" && target.includes("/.claude/projects/") && target.endsWith(".jsonl")) {
+    if (family === "claude" && target.includes("/.claude/projects/") && target.endsWith(".jsonl")) {
       const base = path.basename(target, ".jsonl");
       if (SESSION_ID_RE.test(base)) return base;
     }
-    if ((engineId === "grok" || engineId === "copilot") && target.includes("/session")) {
+    if (family === "agy") {
+      const agyMatch = AGY_BRAIN_FD_RE.exec(target);
+      if (agyMatch) return agyMatch[1];
+    }
+    if ((family === "grok" || family === "copilot") && target.includes("/session")) {
       const parent = path.basename(path.dirname(target));
       if (SESSION_ID_RE.test(parent)) return parent;
     }
-    if (engineId === "muse" && target.includes("/.muse/") && target.endsWith(".jsonl")) {
+    if (family === "muse" && target.includes("/.muse/") && target.endsWith(".jsonl")) {
       const match = UUID_RE.exec(target);
       if (match) return match[0];
     }
-    if (engineId === "kimi" && target.includes("/.kimi") && target.endsWith(".jsonl")) {
+    if (family === "kimi" && target.includes("/.kimi") && target.endsWith(".jsonl")) {
       const match = UUID_RE.exec(target);
       if (match) return match[0];
     }
@@ -612,4 +635,291 @@ export function formatExternalSessionLine(session: ExternalCliSession): string {
     : `pid ${session.pid}`;
   const sid = session.sessionId ? `session ${session.sessionId}` : "session id unknown (will use --continue/last)";
   return `- ${session.engineLabel} (${session.engineId}) ${where} · folder ${session.cwd || "unknown"} · ${sid}`;
+}
+
+/**
+ * Resolves the exact session ID held by a live managed PTY process (`pid` and its descendants)
+ * strictly from per-process `argv` and open file descriptors (`/proc/<pid>/fd/*`), never guessing
+ * by folder-latest `mtime`, so concurrent same-folder multi-agent sessions never collide.
+ */
+export function resolveProcessSessionId(opts: {
+  pid: number;
+  engineId: string;
+  engineBin?: string;
+  procFs?: ProcFs;
+}): string | null {
+  if (!Number.isInteger(opts.pid) || opts.pid <= 0) return null;
+  const procFs = opts.procFs ?? systemProcFs();
+  const entries = new Map<number, ProcEntry>();
+  const childrenByPid = new Map<number, number[]>();
+  for (const pid of procFs.listPids()) {
+    const entry = procFs.readEntry(pid);
+    if (!entry) continue;
+    entries.set(pid, entry);
+    const list = childrenByPid.get(entry.ppid) ?? [];
+    list.push(pid);
+    childrenByPid.set(entry.ppid, list);
+  }
+  if (!entries.has(opts.pid)) {
+    const direct = procFs.readEntry(opts.pid);
+    if (!direct) return null;
+    entries.set(opts.pid, direct);
+  }
+  const tree = [...collectDescendants([opts.pid], childrenByPid)];
+  // Check deepest descendants first (real CLI binary beneath shell/node/mise wrappers).
+  const ordered = [...tree].reverse();
+  for (const pid of ordered) {
+    const entry = entries.get(pid);
+    if (!entry) continue;
+    const fromFds = sessionIdFromOpenFds(opts.engineId, entry.openFds, opts.engineBin);
+    if (fromFds) return fromFds;
+  }
+  for (const pid of ordered) {
+    const entry = entries.get(pid);
+    if (!entry) continue;
+    const fromArgv = sessionIdFromArgv(entry.argv);
+    if (fromArgv) return fromArgv;
+  }
+  return null;
+}
+
+function squashForMatch(text: string): string {
+  return text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+}
+
+function readBoundedHead(file: string, maxBytes: number, procFs?: ProcFs): string | null {
+  if (procFs) {
+    const full = procFs.readFile(file);
+    return full ? full.slice(0, maxBytes) : null;
+  }
+  let fd: number | null = null;
+  try {
+    fd = fs.openSync(file, "r");
+    const size = fs.fstatSync(fd).size;
+    const buf = Buffer.alloc(Math.min(maxBytes, size));
+    const read = fs.readSync(fd, buf, 0, buf.length, 0);
+    return buf.subarray(0, read).toString("utf8");
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+}
+
+const PREAMBLE_AGENT_RE = /(?:^|\r?\n|\\r?\\n)Agent:\s*([^\r\n\\"]+)/;
+
+function evaluateSessionCandidate(
+  rawHead: string,
+  opts: {
+    agentName?: string | null;
+    prompt?: string | null;
+    cwd?: string;
+    requireCwdInText?: boolean;
+  },
+): { rejected: boolean; agentMatched: boolean; promptMatched: boolean } {
+  const agentName = opts.agentName?.trim() ?? "";
+  const foundAgent = PREAMBLE_AGENT_RE.exec(rawHead)?.[1]?.trim() ?? "";
+  // Never match a session log whose VibeForge preamble names a DIFFERENT agent!
+  if (agentName && foundAgent && foundAgent.toLowerCase() !== agentName.toLowerCase()) {
+    return { rejected: true, agentMatched: false, promptMatched: false };
+  }
+  if (!agentName && foundAgent) {
+    return { rejected: true, agentMatched: false, promptMatched: false };
+  }
+  if (opts.requireCwdInText && opts.cwd && !rawHead.includes(path.resolve(opts.cwd))) {
+    return { rejected: true, agentMatched: false, promptMatched: false };
+  }
+  const agentMatched = Boolean(agentName && (foundAgent.toLowerCase() === agentName.toLowerCase() || rawHead.includes(`Agent: ${agentName}`)));
+  const rawPrompt = (opts.prompt ?? "").trim();
+  const isDefaultWaitPrompt = rawPrompt === "Read this, then wait for my first instruction.";
+  const promptNeedle = !isDefaultWaitPrompt && rawPrompt.length >= 6 ? squashForMatch(rawPrompt).slice(0, 120) : "";
+  const promptMatched = Boolean(promptNeedle && squashForMatch(rawHead).includes(promptNeedle));
+  return { rejected: false, agentMatched, promptMatched };
+}
+
+/**
+ * Deterministically recovers a crashed/OOM-killed run's unclaimed session resume arguments from
+ * on-disk session stores, matching VibeForge's `Agent: <Name>` preamble and/or initial user prompt
+ * while strictly excluding every session ID already claimed by another run or live session.
+ * Returns `null` whenever ambiguity remains so VibeForge never guesses or hijacks a peer's thread.
+ */
+export function recoverUnclaimedSessionArgs(opts: {
+  engineId: string;
+  engineBin?: string;
+  cwd: string;
+  startedMs: number;
+  endedMs?: number | null;
+  prompt?: string | null;
+  agentName?: string | null;
+  claimedSessionIds: ReadonlySet<string>;
+  home?: string;
+  procFs?: ProcFs;
+}): string[] | null {
+  if (!opts.cwd) return null;
+  const family = normalizeEngineFamily(opts.engineId, opts.engineBin);
+  const home = opts.home ?? os.homedir();
+  const procFs = opts.procFs;
+  const readDir = (dir: string): string[] => {
+    if (procFs) return procFs.readDir(dir);
+    try {
+      return fs.readdirSync(dir);
+    } catch {
+      return [];
+    }
+  };
+  const statMtime = (file: string): number | null => {
+    if (procFs) return procFs.statMtimeMs(file);
+    try {
+      return fs.statSync(file).mtimeMs;
+    } catch {
+      return null;
+    }
+  };
+  const resolvedCwd = path.resolve(opts.cwd);
+  const minMtime = opts.startedMs > 0 ? opts.startedMs - 15_000 : 0;
+
+  interface Candidate {
+    id: string;
+    mtimeMs: number;
+    createdDeltaMs: number;
+    agentMatched: boolean;
+    promptMatched: boolean;
+  }
+  const candidates: Candidate[] = [];
+
+  if (family === "codex") {
+    const codexHome = process.env.CODEX_HOME?.trim() || path.join(home, ".codex");
+    const sessionsRoot = path.join(codexHome, "sessions");
+    const walk = (dir: string, depth: number) => {
+      if (depth > 4) return;
+      for (const name of readDir(dir)) {
+        const full = path.join(dir, name);
+        if (/^\d+$/.test(name)) {
+          walk(full, depth + 1);
+          continue;
+        }
+        if (!name.startsWith("rollout-") || !name.endsWith(".jsonl")) continue;
+        const mtimeMs = statMtime(full);
+        if (mtimeMs === null || mtimeMs < minMtime) continue;
+        const head = readBoundedHead(full, 320 * 1024, procFs);
+        if (!head) continue;
+        const firstLine = head.split("\n", 1)[0];
+        try {
+          const meta = JSON.parse(firstLine) as { payload?: { id?: string; cwd?: string; timestamp?: string } };
+          const id = meta.payload?.id ?? UUID_RE.exec(name)?.[0] ?? "";
+          if (!id || !SESSION_ID_RE.test(id) || opts.claimedSessionIds.has(id)) continue;
+          const metaCwd = meta.payload?.cwd ?? "";
+          if (!metaCwd || path.resolve(metaCwd) !== resolvedCwd) continue;
+          const metaTs = meta.payload?.timestamp ? Date.parse(meta.payload.timestamp) : NaN;
+          if (opts.startedMs > 0 && Number.isFinite(metaTs) && metaTs < opts.startedMs - 15_000) continue;
+          if (opts.endedMs && Number.isFinite(metaTs) && metaTs > opts.endedMs + 30_000) continue;
+          const evalRes = evaluateSessionCandidate(head, { agentName: opts.agentName, prompt: opts.prompt });
+          if (evalRes.rejected) continue;
+          const createdDeltaMs = opts.startedMs > 0 && Number.isFinite(metaTs) ? Math.abs(metaTs - opts.startedMs) : Math.abs(mtimeMs - opts.startedMs);
+          candidates.push({ id, mtimeMs, createdDeltaMs, agentMatched: evalRes.agentMatched, promptMatched: evalRes.promptMatched });
+        } catch {
+          /* ignore malformed rollout header */
+        }
+      }
+    };
+    walk(sessionsRoot, 0);
+  } else if (family === "claude") {
+    const encoded = resolvedCwd.replace(/[^A-Za-z0-9]/g, "-");
+    const claudeRoots = (process.env.CLAUDE_CONFIG_DIR?.split(",").map((d) => d.trim()).filter(Boolean) ?? []);
+    const roots = claudeRoots.length ? claudeRoots : [path.join(home, ".claude")];
+    for (const root of roots) {
+      const dir = path.join(root, "projects", encoded);
+      for (const name of readDir(dir)) {
+        if (!name.endsWith(".jsonl")) continue;
+        const id = name.slice(0, -".jsonl".length);
+        if (!SESSION_ID_RE.test(id) || opts.claimedSessionIds.has(id)) continue;
+        const full = path.join(dir, name);
+        const mtimeMs = statMtime(full);
+        if (mtimeMs === null || mtimeMs < minMtime) continue;
+        const head = readBoundedHead(full, 160 * 1024, procFs);
+        if (!head) continue;
+        const evalRes = evaluateSessionCandidate(head, { agentName: opts.agentName, prompt: opts.prompt });
+        if (evalRes.rejected) continue;
+        candidates.push({
+          id,
+          mtimeMs,
+          createdDeltaMs: opts.startedMs > 0 ? Math.abs(mtimeMs - opts.startedMs) : 0,
+          agentMatched: evalRes.agentMatched,
+          promptMatched: evalRes.promptMatched,
+        });
+      }
+    }
+  } else if (family === "copilot") {
+    const root = path.join(process.env.COPILOT_HOME?.trim() || path.join(home, ".copilot"), "session-state");
+    for (const id of readDir(root)) {
+      if (!SESSION_ID_RE.test(id) || opts.claimedSessionIds.has(id)) continue;
+      const dir = path.join(root, id);
+      const wsMeta = readBoundedHead(path.join(dir, "workspace.yaml"), 16 * 1024, procFs);
+      if (!wsMeta || !wsMeta.includes(resolvedCwd)) continue;
+      const eventsFile = path.join(dir, "events.jsonl");
+      const mtimeMs = statMtime(eventsFile) ?? statMtime(dir);
+      if (mtimeMs === null || mtimeMs < minMtime) continue;
+      const head = readBoundedHead(eventsFile, 160 * 1024, procFs) ?? "";
+      const evalRes = evaluateSessionCandidate(head, { agentName: opts.agentName, prompt: opts.prompt });
+      if (evalRes.rejected) continue;
+      candidates.push({
+        id,
+        mtimeMs,
+        createdDeltaMs: opts.startedMs > 0 ? Math.abs(mtimeMs - opts.startedMs) : 0,
+        agentMatched: evalRes.agentMatched,
+        promptMatched: evalRes.promptMatched,
+      });
+    }
+  } else if (family === "agy") {
+    const brainRoot = path.join(home, ".gemini", "antigravity-cli", "brain");
+    for (const id of readDir(brainRoot)) {
+      if (!UUID_RE.test(id) || opts.claimedSessionIds.has(id)) continue;
+      const logFile = path.join(brainRoot, id, ".system_generated", "logs", "transcript.jsonl");
+      const mtimeMs = statMtime(logFile);
+      if (mtimeMs === null || mtimeMs < minMtime) continue;
+      const head = readBoundedHead(logFile, 160 * 1024, procFs);
+      if (!head) continue;
+      const evalRes = evaluateSessionCandidate(head, {
+        agentName: opts.agentName,
+        prompt: opts.prompt,
+        cwd: resolvedCwd,
+        requireCwdInText: true,
+      });
+      if (evalRes.rejected || (!evalRes.agentMatched && !evalRes.promptMatched)) continue;
+      candidates.push({
+        id,
+        mtimeMs,
+        createdDeltaMs: opts.startedMs > 0 ? Math.abs(mtimeMs - opts.startedMs) : 0,
+        agentMatched: evalRes.agentMatched,
+        promptMatched: evalRes.promptMatched,
+      });
+    }
+  }
+
+  if (!candidates.length) return null;
+
+  // Tier 1: exact positive match on BOTH agent preamble and prompt.
+  const both = candidates.filter((c) => c.agentMatched && c.promptMatched);
+  if (both.length === 1) return resumeArgsForEngine(family, both[0].id).resumeArgs;
+
+  // Tier 2: exact positive match on agent preamble (`Agent: <Name>`) — unique per director in a folder.
+  const byAgent = candidates.filter((c) => c.agentMatched);
+  if (byAgent.length === 1) return resumeArgsForEngine(family, byAgent[0].id).resumeArgs;
+
+  // Tier 3: exact positive match on non-trivial initial user prompt.
+  const byPrompt = candidates.filter((c) => c.promptMatched);
+  if (byPrompt.length === 1) return resumeArgsForEngine(family, byPrompt[0].id).resumeArgs;
+
+  // Tier 4: only for non-agent runs (`!opts.agentName`), if a single unclaimed session started right around `startedMs`.
+  if (!opts.agentName && candidates.length === 1 && opts.startedMs > 0 && candidates[0].createdDeltaMs <= 20_000) {
+    return resumeArgsForEngine(family, candidates[0].id).resumeArgs;
+  }
+
+  return null;
 }

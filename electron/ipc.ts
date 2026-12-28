@@ -373,6 +373,15 @@ function handlers(ctx: MainContext, parts: IpcParts): Handlers {
       ),
     "workspaces.branches": (id) => s().listBranches(id),
     "workspaces.openBranch": (id, branch) => s().openBranch(id, branch),
+    "workspaces.closePanes": (input) =>
+      s().closeWorkspacePanes({
+        workspaceId: String(input?.workspaceId ?? ""),
+        ...(Array.isArray(input?.paneIds) ? { paneIds: input.paneIds.filter((item): item is string => typeof item === "string") } : {}),
+        ...(Array.isArray(input?.ptyIds) ? { ptyIds: input.ptyIds.filter((item): item is string => typeof item === "string") } : {}),
+        ...(Array.isArray(input?.runIds) ? { runIds: input.runIds.filter((item): item is string => typeof item === "string") } : {}),
+        ...(input?.scope === "exited" || input?.scope === "idle" || input?.scope === "stale" || input?.scope === "all" ? { scope: input.scope } : {}),
+        ...(typeof input?.stopLive === "boolean" ? { stopLive: input.stopLive } : {}),
+      }),
     "layouts.get": (id) => s().getLayout(id),
     "layouts.save": (id, layout) => s().saveLayout(id, layout),
     "files.list": (dir) => listDirAsync(dir),
@@ -454,6 +463,7 @@ function handlers(ctx: MainContext, parts: IpcParts): Handlers {
     "runs.markAllOpened": () => s().markAllOpened(),
     "runs.stop": (id) => s().stopRun(id),
     "runs.continue": (id, size) => s().continueRun(id, size),
+    "runs.assignPane": (ptyIdOrRunId, paneId) => s().assignPane(String(ptyIdOrRunId ?? ""), String(paneId ?? "")),
     "runs.cutOff": () => s().cutOffRuns(),
     "runs.cutOffSettle": (runIds) => s().settleCutOff(Array.isArray(runIds) ? runIds.filter((id) => typeof id === "string") : []),
     "runs.search": (text, limit) => s().searchRuns(String(text ?? "").slice(0, 200), typeof limit === "number" ? limit : undefined),

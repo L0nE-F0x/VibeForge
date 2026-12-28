@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { cleanModel, CODEX_EFFORTS, type PlannerModel } from "../shared/launch-options.js";
+import { resolveCodexHome } from "./codex-effort.js";
 
 /** The model Codex's config.toml names for every session: its top-level `model`, above any [table]. */
 async function configModel(root: string): Promise<string> {
@@ -16,9 +17,7 @@ async function configModel(root: string): Promise<string> {
   }
 }
 
-/** Codex refreshes this file itself. Only pass visible model ids and their effort choices to the window. */
-export async function codexModels(home = os.homedir(), codexHome = process.env.CODEX_HOME): Promise<PlannerModel[]> {
-  const root = codexHome?.trim() || path.join(home, ".codex");
+async function readModelsFromRoot(root: string): Promise<PlannerModel[]> {
   const file = path.join(root, "models_cache.json");
   try {
     const stat = await fs.stat(file);
@@ -42,4 +41,19 @@ export async function codexModels(home = os.homedir(), codexHome = process.env.C
     // Missing on a first launch, or being rewritten. The default and manual entry still work.
     return [];
   }
+}
+
+/** Codex refreshes this file itself. Only pass visible model ids and their effort choices to the window. */
+export async function codexModels(
+  home?: string,
+  codexHome = process.env.CODEX_HOME,
+  opts?: { accountHome?: () => Promise<string | null> },
+): Promise<PlannerModel[]> {
+  if (codexHome?.trim()) return readModelsFromRoot(codexHome.trim());
+  if (home !== undefined) return readModelsFromRoot(path.join(home, ".codex"));
+  const resolved = await resolveCodexHome({ accountHome: opts?.accountHome });
+  const primary = await readModelsFromRoot(resolved);
+  if (primary.length > 0) return primary;
+  const fallback = path.join(os.homedir(), ".codex");
+  return resolved === fallback ? primary : readModelsFromRoot(fallback);
 }

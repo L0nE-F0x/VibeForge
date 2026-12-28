@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { normalizeAgyOrchestrator } from "../shared/launch-options.js";
+import { normalizeAgyOrchestrator, type SessionLaunchConfig } from "../shared/launch-options.js";
 import { readJson, readText, writeJson } from "./fsx.js";
 import { hasRunFile, readRunText } from "./run-storage.js";
 import { isSafeId } from "./slug.js";
@@ -140,6 +140,28 @@ export function normalizeRun(value: unknown): RunMeta | null {
       return args?.length ? { resumeArgs: args } : {};
     })(),
     ...(CUT_OFFS.includes(record.cutOff as CutOff) ? { cutOff: record.cutOff as CutOff } : {}),
+    ...(() => {
+      let raw = record.launchOptions;
+      if (typeof raw === "string" && raw) {
+        try {
+          raw = JSON.parse(raw);
+        } catch {
+          raw = undefined;
+        }
+      }
+      if (!raw || typeof raw !== "object") return {};
+      const obj = raw as Record<string, unknown>;
+      const agy = normalizeAgyOrchestrator(obj.agyOrchestrator);
+      const launchOptions: SessionLaunchConfig = {
+        ...(strOrNull(obj.engine) ? { engine: strOrNull(obj.engine)! } : {}),
+        ...(strOrNull(obj.model) ? { model: strOrNull(obj.model)! } : {}),
+        ...(strOrNull(obj.effort) ? { effort: strOrNull(obj.effort)! } : {}),
+        ...(strOrNull(obj.cliMode) ? { cliMode: strOrNull(obj.cliMode)! } : {}),
+        ...(obj.swarm === true ? { swarm: true } : {}),
+        ...(agy ? { agyOrchestrator: agy } : {}),
+      };
+      return Object.keys(launchOptions).length ? { launchOptions } : {};
+    })(),
     ...(() => {
       let raw = record.agyOrchestrator;
       if (typeof raw === "string" && raw) {

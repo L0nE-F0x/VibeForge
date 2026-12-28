@@ -1,6 +1,6 @@
 # To do
 
-What's next. What shipped is in `CHANGELOG.md` (4.11.1, 2026-12-28, is the latest release), and what has been verified, and how, is in `status.md`.
+What's next. What shipped is in `CHANGELOG.md` (4.11.2, 2026-12-28, is the latest release), and what has been verified, and how, is in `status.md`.
 
 ## Next: Viby and several CLIs at once
 
@@ -8,6 +8,14 @@ The plan is in [viby-orchestration.md](viby-orchestration.md). Parts 1 and 2 shi
 
 - [ ] The answer at the end of a turn from a CLI in a shell that has moved to another folder meanwhile: its log is looked for in the new folder, so whoever asked isn't given it.
 - [ ] Messages during a turn for Copilot CLI, OpenCode, Kimi Code and Grok Build, once tried.
+
+## Shipped in 4.11.2
+
+- [x] Unambiguous active-Watch targeting (omitted target, `"active watch"`, exact or stale Watch UUID), lossless 5-toggle Watch permission parsing & verification, live `WatchForm` IPC prop sync without Save clobber, and Watch permission toggle chips on confirmation cards.
+- [x] Reliable Watch auto-approval for CLI command approval prompts (`"Run this command."` → `"1. Yes, run this command"`) across narrow multi-pane layouts, ticking status clocks, Codex Watch side-turn schemas, already-waiting prompts when `prompts` turns on, pressing-prompt wake reserves, fail-closed safe-command fallback, and persisted Auto-reply across resumed PTYs.
+- [x] Durable multi-step objective continuation across diagnostic reads, plan approvals, recoverable partial skips, and OOM `HOST_STOPPED` crash recovery without repeating completed side effects, paired with 10-state verified postconditions and grounded reporting.
+- [x] Multi-agent same-folder session identity via per-PID open FDs/argv and prompt-matched disk recovery, cross-agent `--last`/`--continue` hijack prevention, conversation-lock detection/recovery, and deterministic 1-to-1 Code pane reattachment preserving `(model, effort, cliMode, paneId)`.
+- [x] Workspace-scoped `stop` (`closePane=true` + bounded exit wait) and native `workbench` `close-panes` (`exited|idle|stale|all`) clearing stale/exited/folder-trust panels without affecting other workspaces, plus cross-engine model validation, model-to-engine inference, saved Agent `(model, effort, cliMode)` propagation, and workspace spec file discovery.
 
 ## Shipped in 4.11.1
 

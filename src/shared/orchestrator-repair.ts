@@ -398,12 +398,50 @@ export function normalizePlanCandidate(value: unknown, validKinds: readonly stri
     const rawTarget =
       item.target !== undefined
         ? item.target
-        : item.url ?? item.setting ?? (kind === "show" ? item.view : undefined);
+        : item.url ??
+          item.setting ??
+          (kind === "watch" ? item.watchId : undefined) ??
+          (kind === "show" ? item.view : undefined);
     const target = rawTarget !== undefined ? (asScalarString(rawTarget) ?? rawTarget) : undefined;
 
     const status = item.status !== undefined ? (asScalarString(item.status) ?? item.status) : undefined;
     const name = item.name ?? (typeof item.title === "string" ? item.title : undefined);
-    const options = normalizeStepOptions(item.options, item.surface);
+    let options = normalizeStepOptions(item.options, item.surface);
+    const rawAllow = item.allow ?? item.allowed ?? item.permissions;
+    const parsedAllow = rawAllow !== undefined && typeof rawAllow !== "boolean" ? asStringList(rawAllow) : undefined;
+    const allow: string[] | undefined =
+      typeof rawAllow === "boolean"
+        ? [rawAllow ? "all" : "none"]
+        : Array.isArray(parsedAllow)
+          ? (parsedAllow as string[])
+          : undefined;
+    if (
+      kind === "watch" &&
+      allow?.length &&
+      (!options || !/\b(?:allow(?:ed)?|permissions?)\s*[=:]/i.test(String(options)))
+    ) {
+      const clause = `allow=${allow.join(",")}`;
+      options = typeof options === "string" && options.trim() ? `${options.trim()}, ${clause}` : clause;
+    }
+    const rawClosePane = item.closePane ?? item.close_pane;
+    if (
+      kind === "stop" &&
+      rawClosePane !== undefined &&
+      asStringBool(rawClosePane) === true &&
+      (!options || !/\bclosepane\s*[=:]/i.test(String(options)))
+    ) {
+      options = typeof options === "string" && options.trim() ? `${options.trim()}, closePane=true` : "closePane=true";
+    }
+    if (
+      kind === "workbench" &&
+      typeof item.scope === "string" &&
+      item.scope.trim() &&
+      (!options || !/\bscope\s*[=:]/i.test(String(options)))
+    ) {
+      const clause = `scope=${item.scope.trim()}`;
+      options = typeof options === "string" && options.trim() ? `${options.trim()}, ${clause}` : clause;
+    }
+    const rawAutoReply = item.autoReply ?? item.auto_reply;
     const cliMode = item.cliMode ?? (typeof item.cli_mode === "string" ? item.cli_mode : undefined);
     const plannerModel = item.plannerModel ?? (typeof item.planner_model === "string" ? item.planner_model : undefined);
     const plannerEffort = item.plannerEffort ?? (typeof item.planner_effort === "string" ? item.planner_effort : undefined);
@@ -421,6 +459,7 @@ export function normalizePlanCandidate(value: unknown, validKinds: readonly stri
       ...(status !== undefined ? { status } : {}),
       ...(name !== undefined ? { name } : {}),
       ...(options !== undefined ? { options } : {}),
+      ...(allow !== undefined ? { allow } : {}),
       ...(cliMode !== undefined ? { cliMode } : {}),
       ...(plannerModel !== undefined ? { plannerModel } : {}),
       ...(plannerEffort !== undefined ? { plannerEffort } : {}),
@@ -428,6 +467,7 @@ export function normalizePlanCandidate(value: unknown, validKinds: readonly stri
       ...(executorEffort !== undefined ? { executorEffort } : {}),
       ...(item.git !== undefined ? { git: asStringBool(item.git) } : {}),
       ...(item.swarm !== undefined ? { swarm: asStringBool(item.swarm) } : {}),
+      ...(rawAutoReply !== undefined ? { autoReply: asStringBool(rawAutoReply) } : {}),
       ...(item.inPlace !== undefined ? { inPlace: asStringBool(item.inPlace) } : {}),
       ...(item.after !== undefined ? { after: asStringBool(item.after) } : {}),
       ...(item.places !== undefined ? { places: asStringList(item.places) } : {}),

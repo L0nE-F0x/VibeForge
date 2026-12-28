@@ -173,6 +173,8 @@ export interface Seen {
   status: ProgramStatus | null;
   /** The prompt or the menu open on its screen, when one is. */
   prompt: string | null;
+  /** An interactive prompt menu has taken the place of its input box. */
+  hasMenu?: boolean;
   /** How many commands its own screen says still run. */
   background: number;
   /** An answer it asked for hasn't come. */
@@ -187,7 +189,8 @@ export interface Seen {
 
 /** What a CLI is doing, from what is seen of it. A person who is needed comes before everything else. */
 export function doing(seen: Seen, now: number): Doing {
-  if (seen.status?.state === "blocked" || (!seen.working && seen.prompt)) return "needsYou";
+  const menuNeedsYou = Boolean(seen.hasMenu && seen.status?.state !== "working");
+  if (seen.status?.state === "blocked" || ((!seen.working || menuNeedsYou) && seen.prompt)) return "needsYou";
   if (seen.holds) return "waiting";
   if (seen.working) return seen.progressAt !== null && now - seen.progressAt >= STUCK_AFTER_MS ? "stuck" : "working";
   // Quiet while it says it works: what it started still runs, and it goes on by itself after that.

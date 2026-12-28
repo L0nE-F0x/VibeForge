@@ -16,6 +16,7 @@ export interface SessionLog {
 /** A session id as the CLIs write them: letters, digits and dashes, at least eight long. */
 const SESSION_ID = /^[0-9A-Za-z][\w-]{7,}$/;
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+const AGY_BRAIN_ID = /[\\/]antigravity-cli[\\/]brain[\\/]([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:[\\/]|$)/i;
 
 /** The session id a log file belongs to, from its name or its folder's; null when it can't be told. */
 export function sessionIdOf(kind: ReplyLog, file: string): string | null {
@@ -25,6 +26,8 @@ export function sessionIdOf(kind: ReplyLog, file: string): string | null {
   if (kind === "claude") id = base.endsWith(".jsonl") ? base.slice(0, -".jsonl".length) : null;
   // Codex: ~/.codex/sessions/YYYY/MM/DD/rollout-<time>-<uuid>.jsonl
   else if (kind === "codex") id = base.match(UUID)?.[0] ?? null;
+  // Antigravity CLI: ~/.gemini/antigravity-cli/brain/<uuid>/...
+  else if (kind === "agy") id = AGY_BRAIN_ID.exec(file)?.[1] ?? null;
   // Grok Build and Copilot: one folder per session, named for it.
   else if (kind === "grok" || kind === "copilot") id = path.basename(path.dirname(file));
   return id && SESSION_ID.test(id) ? id : null;
@@ -36,6 +39,7 @@ export function resumeArgsFor(kind: ReplyLog, id: string): string[] | null {
   if (kind === "claude" || kind === "grok") return ["--resume", id];
   if (kind === "codex") return ["resume", id];
   if (kind === "copilot") return [`--resume=${id}`];
+  if (kind === "agy") return ["--conversation", id];
   return null;
 }
 
@@ -81,6 +85,8 @@ export function matchSessionLogs(
   before: ReadonlyMap<string, number>,
   /** Per folder (sessionGroup), when it was last looked at; never, 0. */
   since: ReadonlyMap<string, number> = new Map(),
+  /** Session IDs already claimed by other known runs, so a sibling run never steals them. */
+  claimedIds: ReadonlySet<string> = new Set(),
 ): Map<string, string> {
   const result = new Map<string, string>();
   const groups = new Map<string, TrackedRun[]>();
@@ -91,13 +97,27 @@ export function matchSessionLogs(
   for (const [key, group] of groups) {
     const owner = new Map<string, string>();
     for (const run of group) if (run.file) owner.set(run.file, run.runId);
+    const kind = group[0].kind;
     const grown = (logs.get(key) ?? [])
-      .filter((log) => sessionIdOf(group[0].kind, log.file) && log.mtimeMs > (before.get(log.file) ?? since.get(key) ?? 0))
+      .filter((log) => {
+        const id = sessionIdOf(kind, log.file);
+        return Boolean(id) && log.mtimeMs > (before.get(log.file) ?? since.get(key) ?? 0);
+      })
       .sort((a, b) => a.mtimeMs - b.mtimeMs);
     const active = group.filter((run) => run.active);
-    const [run] = active;
-    if (active.length === 1 && !(run.file && grown.some((log) => log.file === run.file))) {
-      const pick = grown.filter((log) => (owner.get(log.file) ?? run.runId) === run.runId && log.mtimeMs >= run.startedMs - START_SLACK_MS).at(-1);
+    // An active run whose own matched log grew is still writing to that session, so it isn't
+    // competing for a newly created sibling log in the same folder.
+    const hunting = active.filter((run) => !(run.file && grown.some((log) => log.file === run.file)));
+    if (hunting.length === 1) {
+      const [run] = hunting;
+      const pick = grown
+        .filter((log) => {
+          const id = sessionIdOf(kind, log.file);
+          const ownId = run.file ? sessionIdOf(kind, run.file) : null;
+          if (id && claimedIds.has(id) && id !== ownId) return false;
+          return (owner.get(log.file) ?? run.runId) === run.runId && log.mtimeMs >= run.startedMs - START_SLACK_MS;
+        })
+        .at(-1);
       if (pick) {
         if (run.file) owner.delete(run.file);
         owner.set(pick.file, run.runId);
@@ -133,6 +153,7 @@ const KEPT_FLAGS: Partial<Record<ReplyLog, FlagRules>> = {
   },
   grok: { bare: [], valued: ["-m", "--model"], list: [] },
   copilot: { bare: ["--allow-all-tools", "--allow-all-paths"], valued: ["--model"], list: ["--allow-tool", "--deny-tool", "--add-dir"] },
+  agy: { bare: [], valued: ["--model", "--effort", "--mode", "--settings"], list: [] },
 };
 
 const INTERPRETERS = /^(node|bun|deno|python[\d.]*|env)$/;

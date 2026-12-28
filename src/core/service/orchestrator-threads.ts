@@ -105,6 +105,9 @@ export function readSavedImageBase64(imagesDir: string, name: string): { mediaTy
   }
 }
 
+import type { VibyObjective } from "../../shared/orchestrator-objective.js";
+import { sanitizeSavedObjective } from "./orchestrator-objective.js";
+
 /** Read a saved turn image as a data URL for desktop UI thumbnails and lightbox previews. */
 export function readSavedImageDataUrl(imagesDir: string, name: string): string | null {
   const image = readSavedImageBase64(imagesDir, name);
@@ -127,6 +130,7 @@ export interface SavedConversation {
   libraryKey?: string;
   memoryKey?: string;
   tasteKey?: string;
+  objective?: VibyObjective | null;
   turns: OrchestratorTurn[];
 }
 
@@ -309,9 +313,19 @@ export function loadSavedThread(threadsDir: string, id: string): SavedConversati
     throw new Error("That conversation is gone.");
   }
   for (const turn of saved.turns) {
-    if (turn.plan === "running") turn.plan = "done";
-    for (const step of turn.steps ?? []) if (step.state === "running") step.state = "failed";
+    const wasRunning = turn.plan === "running";
+    if (wasRunning) turn.plan = "done";
+    for (const step of turn.steps ?? []) {
+      if (step.state === "running") {
+        step.state = "failed";
+        if (!step.error) step.error = "VibeForge restarted before this step finished.";
+      } else if ((wasRunning || turn.plan === "done") && step.state === "planned") {
+        step.state = "skipped";
+        if (!step.error) step.error = "Not run before VibeForge restarted.";
+      }
+    }
   }
+  const objective = sanitizeSavedObjective(saved.objective);
   return {
     id: saved.id,
     title: typeof saved.title === "string" && saved.title ? saved.title : deriveThreadTitle(saved.turns),
@@ -328,6 +342,7 @@ export function loadSavedThread(threadsDir: string, id: string): SavedConversati
     ...(typeof saved.libraryKey === "string" ? { libraryKey: saved.libraryKey } : {}),
     ...(typeof saved.memoryKey === "string" ? { memoryKey: saved.memoryKey } : {}),
     ...(typeof saved.tasteKey === "string" ? { tasteKey: saved.tasteKey } : {}),
+    ...(objective ? { objective } : {}),
     turns: saved.turns,
   };
 }

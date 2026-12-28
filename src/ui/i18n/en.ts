@@ -4181,4 +4181,9 @@ export const en = {
   "core.orchCutoffNotFound": "No cut-off session matched \"{query}\".",
   "core.orchRambleUnavailable": "RambleVibes inbox is not available.",
   "core.orchAutoReplyFailed": "Could not change auto-reply for that session.",
+  "core.orchWorkspaceNotFound": "Workspace \"{id}\" was not found.",
+  "core.orchTargetNotInWorkspace": "Target \"{target}\" was not found in workspace \"{workspace}\".",
+  "core.orchNoWorkspaceMatched": "No workspace matched \"{query}\".",
+  "core.orchNoPaneOrSessionMatched": "No workspace, pane, or session matched \"{query}\".",
+  "core.reopenExactUnsafe": "Could not reopen {name}'s exact CLI session safely because another session shares its folder.",
 } as const;

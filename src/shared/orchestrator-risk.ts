@@ -63,6 +63,8 @@ export interface ApprovalPolicyInput {
   fromReading?: boolean;
   /** What the person said for this plan: what Viby types, and the keys it presses, must come from it. */
   said?: string;
+  /** Person-authored or person-approved multi-step objective scope authorizing low-risk structured native recovery steps. */
+  authorizedScope?: string;
   inPlaceDirty?: boolean;
 }
 
@@ -815,7 +817,12 @@ export function classifyStepRisk(step: OrchestratorStep, context: PlanContext | 
     if (action?.op === "mkdir" && textReferencesProtectedPath(action.folder, protectedPaths)) {
       return { risk: "high", category: "outward-or-privilege", reason: "Folder path references a Protected Path" };
     }
-    if (action?.op === "pane" && action.action === "close") {
+    const rawAct = (step.action ?? "").trim().toLowerCase();
+    if (
+      (action?.op === "pane" && action.action === "close") ||
+      (action as { op?: string } | null)?.op === "close-panes" ||
+      /^close[- ]?panes?\b/.test(rawAct)
+    ) {
       return { risk: "high", category: "stop", reason: "Closes a workbench pane" };
     }
     if (action?.op === "browser-open" && !isLoopbackUrl(action.url)) {
@@ -1026,6 +1033,33 @@ export function givesWatchLeave(step: OrchestratorStep, context: Pick<PlanContex
   return allowed.some((extra) => !on?.allowed.includes(extra)) || (allowed.length > 0 && Boolean(step.agents?.some((id) => !on?.over.includes(id))));
 }
 
+/** Whether a already-classified low-risk structured native step was explicitly authorized in person-approved scope (never shell/key/tell free-text injection). */
+function isAuthorizedLowRiskNativeStep(step: OrchestratorStep, authorizedScope: string): boolean {
+  const scope = authorizedScope.trim().toLowerCase();
+  if (!scope) return false;
+  if (step.kind === "workbench") {
+    const act = (step.action ?? "").trim().toLowerCase();
+    if (/^(?:continue[- ]?cutoff|tile[- ]?panes?|one[- ]?row|split|zoom|focus)/.test(act)) {
+      return /\b(?:restore|resume|continue|recover|reopen|reconnect|cut[- ]?off|sessions?|directors?|layout|tile|panes?|panels?)\b/.test(scope);
+    }
+    return false;
+  }
+  if (step.kind === "run" && normalizeRunAction(step.action) === "continue") {
+    return /\b(?:restore|resume|continue|recover|reopen|reconnect|sessions?|runs?|directors?)\b/.test(scope);
+  }
+  if (step.kind === "talk") {
+    const act = normalizeTalkAction(step.action);
+    if (act === "auto-reply" || act === "stop-auto-reply") {
+      return /\b(?:auto[- ]?reply|watch|recover|restore|resume|directors?|sessions?)\b/.test(scope);
+    }
+    return false;
+  }
+  if (step.kind === "watch") {
+    return /\bwatch\b/.test(scope);
+  }
+  return false;
+}
+
 /**
  * Whether a ready plan (no stepIssue, no unknown kinds) should run straight away without
  * waiting for Go under the user's approval level.
@@ -1048,8 +1082,15 @@ export function shouldAutoRunPlan(steps: readonly OrchestratorStep[], context: P
   // step waits for Go (H-6).
   if (steps.some((step) => isComputerInputStep(step) && needsPersonsWords(step) && !isPersonLedComputerStep(step, said))) return false;
   if (!opts.fromReading) return true;
+  const authorizedScope = opts.authorizedScope ?? "";
   // Screen/UI inspection -> low-risk computer-use actions the person asked for run in one turn.
   // What Viby read may say where to click, never what to type or which shortcut to press, and other
-  // steps steered by inspected content (a workspace, a coding CLI, ...) keep decision D1.
-  return steps.every((step) => isReadOnlyStep(step) || (isLowRiskComputerStep(step) && isPersonLedComputerStep(step, said)));
+  // steps steered by inspected content (a workspace, a coding CLI, ...) keep decision D1 unless they
+  // are structured low-risk native recovery steps explicitly authorized in person-approved scope.
+  return steps.every(
+    (step) =>
+      isReadOnlyStep(step) ||
+      (isLowRiskComputerStep(step) && isPersonLedComputerStep(step, said)) ||
+      (Boolean(authorizedScope) && isAuthorizedLowRiskNativeStep(step, authorizedScope)),
+  );
 }
