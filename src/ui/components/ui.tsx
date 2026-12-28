@@ -26,7 +26,7 @@ import { identicon, mark, shade } from "../../shared/pixel.js";
 import { initials, shortAgo, timeAgo } from "../../shared/text.js";
 import { call, retryFailedLoads, useLoadFailures, useNow, useUnreadableFiles } from "../api.js";
 import { coreText } from "../core-text.js";
-import { sameBox, toastRight, type Box } from "../floating.js";
+import { placePopover, sameBox, toastRight, type Box } from "../floating.js";
 import { useT, type Key, type Translator } from "../i18n/index.js";
 import { pushOverlay, returnFocus } from "../overlays.js";
 import { useAction, useConfirmState, useDockArea, useLayer, useOverlay, useToast, useToastList } from "../state.js";
@@ -651,6 +651,7 @@ export function Popover({
   onClose,
   children,
   align = "start",
+  side = "bottom",
   tall = false,
   wide = false,
 }: {
@@ -658,48 +659,62 @@ export function Popover({
   onClose: () => void;
   children: ReactNode;
   align?: "start" | "end";
+  side?: "bottom" | "right";
   tall?: boolean;
   wide?: boolean;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   useOverlayStack(ref, onClose, { trap: false });
   const [pos, setPos] = useState<Box | null>(null);
+  const lastRect = useRef<{ anchor: HTMLElement; rect: Box } | null>(null);
   useLayer(pos);
   const place = useCallback(() => {
-    const rect = anchor.getBoundingClientRect();
+    let rect: Box | null = null;
+    if (anchor.isConnected) {
+      const domRect = anchor.getBoundingClientRect();
+      if (domRect.width > 0 || domRect.height > 0 || lastRect.current?.anchor !== anchor) {
+        rect = { left: domRect.left, top: domRect.top, right: domRect.right, bottom: domRect.bottom };
+        lastRect.current = { anchor, rect };
+      } else {
+        rect = lastRect.current.rect;
+      }
+    } else if (lastRect.current?.anchor === anchor) {
+      rect = lastRect.current.rect;
+    }
+    if (!rect) return;
     const node = ref.current;
     const width = node?.offsetWidth ?? 260;
     const height = node?.offsetHeight ?? 200;
-    let left = align === "end" ? rect.right - width : rect.left;
-    let top = rect.bottom + 6;
-    if (top + height > window.innerHeight - 8) top = Math.max(8, rect.top - height - 6);
-    if (left + width > window.innerWidth - 8) left = window.innerWidth - width - 8;
-    if (left < 8) left = 8;
-    if (document.documentElement.dataset.rail !== "top" && rect.left < 80 && align === "start" && rect.right < 80) {
-      left = rect.right + 8;
-      top = Math.min(rect.top, window.innerHeight - height - 8);
-    }
-    setPos((was) => (was && was.left === left && was.top === top && was.right === left + width && was.bottom === top + height ? was : { left, top, right: left + width, bottom: top + height }));
-  }, [anchor, align]);
+    const next = placePopover(
+      rect,
+      { width, height },
+      { width: window.innerWidth, height: window.innerHeight },
+      { align, side, railTop: document.documentElement.dataset.rail === "top" },
+    );
+    setPos((was) => (sameBox(was, next) ? was : next));
+  }, [anchor, align, side]);
   useLayoutEffect(place, [place]);
   useEffect(() => {
     const node = ref.current;
-    if (!node || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() => place());
-    observer.observe(node);
-    return () => observer.disconnect();
+    const observer = node && typeof ResizeObserver !== "undefined" ? new ResizeObserver(() => place()) : null;
+    if (observer && node) observer.observe(node);
+    window.addEventListener("resize", place);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", place);
+    };
   }, [place]);
   // Opened from the keyboard (or a click, which focuses its button), focus moves into it: the first
   // menu item, else the first control. Portaled to the end of the page, it would otherwise be
   // reached only after Tab had walked the whole page. Once it is placed, since a hidden element
   // can't take focus. A pane that the click brought forward has given its terminal the keys by then,
   // where Escape would go to the CLI.
-  const entered = useRef(false);
+  const enteredAnchor = useRef<HTMLElement | null>(null);
   const placed = pos !== null;
   useEffect(() => {
     const node = ref.current;
-    if (!placed || entered.current || !node) return;
-    entered.current = true;
+    if (!placed || enteredAnchor.current === anchor || !node) return;
+    enteredAnchor.current = anchor;
     if (!(anchor.closest(".pane") ?? anchor).contains(document.activeElement)) return;
     const first = node.querySelector<HTMLElement>(MENU_FOCUSABLE) ?? node.querySelector<HTMLElement>(POPOVER_FOCUSABLE);
     first?.focus({ preventScroll: true });

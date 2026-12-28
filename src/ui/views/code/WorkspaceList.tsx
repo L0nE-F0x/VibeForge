@@ -1,7 +1,7 @@
 import { ArrowLeft, ArrowLeftRight, ArrowRight, ArrowUpDown, Bell, BellOff, Bot, Columns2, Copy, FileDiff, FolderOpen, FolderPlus, FolderTree, GitBranch, Laptop, Maximize2, MoreHorizontal, Pencil, Plus, Tag, Trash2, X } from "lucide-react";
 import { stripMarks } from "../../strip-marks.js";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { LiveSession, MaestroCopy, SyncShare, Workspace, WorkspaceCategory } from "../../../shared/api.js";
+import type { LiveSession, MaestroCopy, SyncShare, SyncView, Workspace, WorkspaceCategory } from "../../../shared/api.js";
 import { tildify } from "../../../shared/text.js";
 import { call, useAppInfo, useLive, useOrchestrator, useSync, useTasks, useWorkspaceStatus } from "../../api.js";
 import { useAttention, usePtyAttention } from "../../attention.js";
@@ -9,9 +9,9 @@ import { ListTools, NoMatch, PickMark, useSelection, viewMenu, viewTipText, type
 import { SidePanel, StripItem } from "../../components/SidePanel.js";
 import { SyncNotices } from "../../components/SyncNotices.js";
 import { tipProps } from "../../components/Tooltip.js";
-import { Button, Input, Menu, MenuButton, Modal, Popover, type MenuEntry, type MenuItem } from "../../components/ui.js";
+import { Button, Field, Input, Menu, MenuButton, Modal, Popover, type MenuEntry, type MenuItem } from "../../components/ui.js";
 import { workspaceMark, WorkspaceState } from "../../components/WorkspaceState.js";
-import { useT } from "../../i18n/index.js";
+import { useT, type Translator } from "../../i18n/index.js";
 import { maskBranch, maskPath, usePrivacy } from "../../privacy.js";
 import { useAction, useNav } from "../../state.js";
 import { isShortcut } from "../../shortcuts.js";
@@ -29,7 +29,6 @@ import {
   saveWorkspaceView,
   toggleFilter,
   useWorkspaceCategory,
-  viewWorkspaces,
   workspacesInCategory,
   type WorkspaceFacts,
   type WorkspaceFilter,
@@ -43,6 +42,142 @@ import { dropWorkspaceOnCategory, WORKSPACE_MIME, WorkspaceTabs } from "./Worksp
 interface CopyReview {
   name: string;
   open: () => void;
+}
+
+/** Whether a keyboard event requests a context menu (Menu key or Shift+F10, with no other modifiers). */
+export function isContextMenuKey(
+  event: Pick<KeyboardEvent, "key" | "shiftKey" | "ctrlKey" | "altKey" | "metaKey">,
+): boolean {
+  return !event.ctrlKey && !event.altKey && !event.metaKey && (event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey));
+}
+
+export interface BuildWorkspaceMenuArgs {
+  workspace: Workspace;
+  t: Translator;
+  currentId: string | null;
+  splitIds: readonly string[];
+  categories: readonly WorkspaceCategory[];
+  share: SyncShare | null;
+  sync: SyncView | null | undefined;
+  onSelect: (workspace: Workspace) => void;
+  onAddSideBySide: (workspace: Workspace) => void;
+  onRemoveSideBySide: (workspace: Workspace) => void;
+  onStartAgent?: (workspace: Workspace) => void;
+  onOpenFolder: (workspace: Workspace) => void;
+  onBranch: (workspace: Workspace) => void;
+  onCopySetup: (workspace: Workspace) => void;
+  onOpenSync: (workspaceId: string, machineId: string) => void;
+  onOpenSyncSettings: () => void;
+  onToggleMute: (workspace: Workspace) => void;
+  onRename: (workspace: Workspace) => void;
+  onToggleCategory: (workspaceId: string, categoryId: string, on: boolean) => void;
+  onNewCategory: (workspaceId: string) => void;
+  onRemove: (workspace: Workspace) => void;
+}
+
+/** Shared context menu entries for a workspace in both the expanded list and collapsed strip. */
+export function buildWorkspaceMenuItems({
+  workspace,
+  t,
+  currentId,
+  splitIds,
+  categories,
+  share,
+  sync,
+  onSelect,
+  onAddSideBySide,
+  onRemoveSideBySide,
+  onStartAgent,
+  onOpenFolder,
+  onBranch,
+  onCopySetup,
+  onOpenSync,
+  onOpenSyncSettings,
+  onToggleMute,
+  onRename,
+  onToggleCategory,
+  onNewCategory,
+  onRemove,
+}: BuildWorkspaceMenuArgs): MenuEntry[] {
+  const isSplit = splitIds.length >= 2;
+  const atSplitLimit = splitIds.length >= MAX_SPLIT_WORKSPACES;
+  const inSplit = isSplit && splitIds.includes(workspace.id);
+  const sideBySideEntries: MenuEntry[] =
+    !isSplit && currentId && workspace.id !== currentId
+      ? [{ label: t("code.openSideBySide"), icon: Columns2, hint: t("shortcuts.ctrlClick"), onSelect: () => onAddSideBySide(workspace) }, "sep"]
+      : inSplit
+        ? [
+            { label: t("code.showAlone"), icon: Maximize2, onSelect: () => onSelect(workspace) },
+            { label: t("code.removeFromSideBySide"), icon: X, hint: t("shortcuts.ctrlClick"), onSelect: () => onRemoveSideBySide(workspace) },
+            "sep",
+          ]
+        : isSplit
+          ? [
+              {
+                label: t("code.addToSideBySide"),
+                icon: Columns2,
+                hint: t("shortcuts.ctrlClick"),
+                disabled: atSplitLimit,
+                note: atSplitLimit ? t("code.sideBySideLimit", { max: MAX_SPLIT_WORKSPACES }) : undefined,
+                onSelect: () => onAddSideBySide(workspace),
+              },
+              "sep",
+            ]
+          : [];
+  const syncEntries: MenuItem[] = share
+    ? [{ label: t("sync.menuSettings", { machine: share.machineName }), icon: Laptop, onSelect: () => onOpenSync(workspace.id, share.machineId) }]
+    : sync?.running && sync.machines.length
+      ? sync.machines.map((machine) => ({
+          label: t("sync.menu", { machine: machine.name }),
+          icon: Laptop,
+          onSelect: () => onOpenSync(workspace.id, machine.id),
+        }))
+      : [{ label: t("sync.menuSetup"), icon: Laptop, onSelect: onOpenSyncSettings }];
+  return [
+    ...sideBySideEntries,
+    ...(onStartAgent ? [{ label: t("code.startWithAgent"), icon: Bot, onSelect: () => onStartAgent(workspace) }, "sep" as const] : []),
+    { label: t("code.openFolder"), icon: FolderOpen, onSelect: () => onOpenFolder(workspace) },
+    { label: t("code.openBranch"), icon: GitBranch, onSelect: () => onBranch(workspace) },
+    { label: t("code.copySetup"), icon: Copy, onSelect: () => onCopySetup(workspace) },
+    ...syncEntries,
+    {
+      label: t(workspace.muted ? "code.unmuteNotifications" : "code.muteNotifications"),
+      icon: workspace.muted ? Bell : BellOff,
+      onSelect: () => onToggleMute(workspace),
+    },
+    { label: t("common.rename"), icon: Pencil, onSelect: () => onRename(workspace) },
+    "sep",
+    { heading: t("code.categoriesHeading") },
+    ...categories.map((category): MenuItem => {
+      const member = Boolean(workspace.categories?.includes(category.id));
+      return {
+        label: category.name,
+        role: "menuitemcheckbox",
+        checked: member,
+        keepOpen: true,
+        onSelect: () => onToggleCategory(workspace.id, category.id, !member),
+      };
+    }),
+    { label: t("code.categoryNewMenu"), icon: Plus, onSelect: () => onNewCategory(workspace.id) },
+    "sep",
+    { label: t("code.removeWorkspace"), icon: Trash2, danger: true, onSelect: () => onRemove(workspace) },
+  ];
+}
+
+function restoreStripFocus(target: HTMLElement | null, workspaceId?: string): void {
+  if (typeof requestAnimationFrame === "undefined") return;
+  requestAnimationFrame(() => {
+    const activeEl = document.activeElement;
+    if (activeEl && activeEl !== document.body) return;
+    if (target?.isConnected) {
+      target.focus({ preventScroll: true });
+      return;
+    }
+    if (workspaceId) {
+      const fallback = document.querySelector<HTMLElement>(`.list-strip .strip-item[data-workspace-id="${CSS.escape(workspaceId)}"]`);
+      fallback?.focus({ preventScroll: true });
+    }
+  });
 }
 
 /**
@@ -116,8 +251,11 @@ export function WorkspaceList({
     setRenaming(id);
   };
   const [dragWorkspace, setDragWorkspace] = useState<{ id: string; over: number | null } | null>(null);
-  const [workspaceMenu, setWorkspaceMenu] = useState<{ workspace: Workspace; anchor: HTMLElement } | null>(null);
+  const [workspaceMenu, setWorkspaceMenu] = useState<{ workspaceId: string; anchor: HTMLElement; fromStrip: boolean } | null>(null);
   const [selectionMenu, setSelectionMenu] = useState<HTMLElement | null>(null);
+  const [panelCollapsed, setPanelCollapsed] = useState(false);
+  const [renameModal, setRenameModal] = useState<{ workspaceId: string; returnFocusTo: HTMLElement | null } | null>(null);
+  const [newCategoryModal, setNewCategoryModal] = useState<{ workspaceIds: string[]; returnFocusTo: HTMLElement | null } | null>(null);
   const sync = useSync().data;
   const { go } = useNav();
   /** The workspace whose sync is being set up or looked at, and the machine it is with. */
@@ -133,15 +271,39 @@ export function WorkspaceList({
     return map;
   }, [sync?.shares]);
   const shareOf = useCallback((workspaceId: string) => shareByWorkspace.get(workspaceId) ?? null, [shareByWorkspace]);
-  /** Sync in a workspace's menu: its share when it has one, else each paired machine, else the way to set sync up. */
-  const syncItems = (workspace: Workspace): MenuItem[] => {
-    const share = shareOf(workspace.id);
-    if (share) return [{ label: t("sync.menuSettings", { machine: share.machineName }), icon: Laptop, onSelect: () => setSyncing({ workspaceId: workspace.id, machineId: share.machineId }) }];
-    if (sync?.running && sync.machines.length) {
-      return sync.machines.map((machine) => ({ label: t("sync.menu", { machine: machine.name }), icon: Laptop, onSelect: () => setSyncing({ workspaceId: workspace.id, machineId: machine.id }) }));
+
+  const openWorkspaceMenu = useCallback((workspaceId: string, anchor: HTMLElement, fromStrip: boolean) => {
+    setWorkspaceMenu((prev) =>
+      prev && prev.workspaceId === workspaceId && prev.anchor === anchor && prev.fromStrip === fromStrip
+        ? prev
+        : { workspaceId, anchor, fromStrip },
+    );
+  }, []);
+
+  const handleCollapsedChange = useCallback((collapsed: boolean) => {
+    setPanelCollapsed(collapsed);
+    setWorkspaceMenu(null);
+    setSelectionMenu(null);
+    setRenaming(null);
+  }, []);
+
+  const menuWorkspace = workspaceMenu ? (workspaces.find((item) => item.id === workspaceMenu.workspaceId) ?? null) : null;
+  const renameModalWorkspace = renameModal ? (workspaces.find((item) => item.id === renameModal.workspaceId) ?? null) : null;
+
+  useEffect(() => {
+    if (!active) {
+      setWorkspaceMenu(null);
+      setSelectionMenu(null);
     }
-    return [{ label: t("sync.menuSetup"), icon: Laptop, onSelect: () => go({ view: "settings", section: "sync" }) }];
-  };
+  }, [active]);
+
+  useEffect(() => {
+    if (workspaceMenu && !menuWorkspace) setWorkspaceMenu(null);
+  }, [workspaceMenu, menuWorkspace]);
+
+  useEffect(() => {
+    if (renameModal && !renameModalWorkspace) setRenameModal(null);
+  }, [renameModal, renameModalWorkspace]);
 
   const [renameWorkspace] = useAction(async (workspace: Workspace, name: string) => {
     if (name.trim() && name.trim() !== workspace.name) await call("workspaces.update", workspace.id, { name: name.trim() });
@@ -244,6 +406,7 @@ export function WorkspaceList({
     createSeq.current += 1;
     setCreateTabRequest({ key: createSeq.current, workspaceIds });
   };
+  const handleCreateTabHandled = useCallback(() => setCreateTabRequest(null), []);
   // When another view or shortcut switches to a workspace outside the current category tab, reveal its tab or All.
   const prevCurrentId = useRef<string | null>(currentId);
   useEffect(() => {
@@ -259,11 +422,13 @@ export function WorkspaceList({
 
   const [query, setQuery] = useState("");
   const [view, setViewState] = useState<WorkspaceView>(loadWorkspaceView);
-  const setView = (next: Partial<WorkspaceView>) => {
-    const merged = { ...view, ...next };
-    setViewState(merged);
-    saveWorkspaceView(merged);
-  };
+  const setView = useCallback((next: Partial<WorkspaceView>) => {
+    setViewState((prev) => {
+      const merged = { ...prev, ...next };
+      saveWorkspaceView(merged);
+      return merged;
+    });
+  }, []);
   const [removing, setRemoving] = useState(false);
 
   const factsById = useMemo(() => {
@@ -324,12 +489,7 @@ export function WorkspaceList({
   const selection = useSelection(shown, (workspace) => workspace.id);
   const selecting = selection.selecting;
   const counts = useMemo(() => filterCounts(tabWorkspaces, facts, view.filters, query), [tabWorkspaces, facts, view.filters, query]);
-  // Folded to its strip there is no search or filter to see, so the strip only follows the sort and grouping.
-  const stripped = useMemo(
-    () => (view.sort === "manual" && view.group === "none" ? tabWorkspaces : viewWorkspaces(tabWorkspaces, facts, { ...view, filters: [] }, "", t.language)),
-    [tabWorkspaces, facts, view, t.language],
-  );
-  const stripLetters = useMemo(() => stripMarks(stripped.map((workspace) => workspace.name)), [stripped]);
+  const stripLetters = useMemo(() => stripMarks(shown.map((workspace) => workspace.name)), [shown]);
   // Reordering changes your manual order when flat/unfiltered; dragging onto a category tab works anytime outside Select.
   const canReorder = !narrowed && view.sort === "manual" && view.group === "none" && !selecting;
   const canDrag = (canReorder || categories.length > 0) && !selecting;
@@ -425,61 +585,54 @@ export function WorkspaceList({
         : t("code.noMatch");
 
   const isSplit = splitIds.length >= 2;
-  const atSplitLimit = splitIds.length >= MAX_SPLIT_WORKSPACES;
 
-  const workspaceItems = (workspace: Workspace): MenuEntry[] => {
-    const inSplit = isSplit && splitIds.includes(workspace.id);
-    const sideBySideEntries: MenuEntry[] =
-      !isSplit && currentId && workspace.id !== currentId
-        ? [{ label: t("code.openSideBySide"), icon: Columns2, hint: t("shortcuts.ctrlClick"), onSelect: () => onAddSideBySide(workspace) }, "sep"]
-        : inSplit
-          ? [
-              { label: t("code.showAlone"), icon: Maximize2, onSelect: () => onSelect(workspace) },
-              { label: t("code.removeFromSideBySide"), icon: X, hint: t("shortcuts.ctrlClick"), onSelect: () => onRemoveSideBySide(workspace) },
-              "sep",
-            ]
-          : isSplit
-            ? [
-                {
-                  label: t("code.addToSideBySide"),
-                  icon: Columns2,
-                  hint: t("shortcuts.ctrlClick"),
-                  disabled: atSplitLimit,
-                  note: atSplitLimit ? t("code.sideBySideLimit", { max: MAX_SPLIT_WORKSPACES }) : undefined,
-                  onSelect: () => onAddSideBySide(workspace),
-                },
-                "sep",
-              ]
-            : [];
-    return [
-      ...sideBySideEntries,
-      ...(onStartAgent ? [{ label: t("code.startWithAgent"), icon: Bot, onSelect: () => onStartAgent(workspace) }, "sep" as const] : []),
-      { label: t("code.openFolder"), icon: FolderOpen, onSelect: () => void call("app.openPath", workspace.path) },
-      { label: t("code.openBranch"), icon: GitBranch, onSelect: () => onBranch(workspace) },
-      { label: t("code.copySetup"), icon: Copy, onSelect: () => onCopySetup(workspace) },
-      ...syncItems(workspace),
-      {
-        label: t(workspace.muted ? "code.unmuteNotifications" : "code.muteNotifications"),
-        icon: workspace.muted ? Bell : BellOff,
-        onSelect: () => void toggleMute(workspace),
+  const workspaceItems = (workspace: Workspace, fromStrip: boolean, anchor: HTMLElement): MenuEntry[] =>
+    buildWorkspaceMenuItems({
+      workspace,
+      t,
+      currentId,
+      splitIds,
+      categories,
+      share: shareOf(workspace.id),
+      sync,
+      onSelect,
+      onAddSideBySide,
+      onRemoveSideBySide,
+      onStartAgent,
+      onOpenFolder: (ws) => void call("app.openPath", ws.path),
+      onBranch,
+      onCopySetup,
+      onOpenSync: (workspaceId, machineId) => setSyncing({ workspaceId, machineId }),
+      onOpenSyncSettings: () => go({ view: "settings", section: "sync" }),
+      onToggleMute: (ws) => void toggleMute(ws),
+      onRename: (ws) => {
+        if (fromStrip || panelCollapsed) {
+          setRenameModal({ workspaceId: ws.id, returnFocusTo: anchor });
+        } else {
+          startRename(ws.id);
+        }
       },
-      { label: t("common.rename"), icon: Pencil, onSelect: () => startRename(workspace.id) },
-      "sep",
-      { heading: t("code.categoriesHeading") },
-      ...categories.map((category): MenuItem => {
-        const member = Boolean(workspace.categories?.includes(category.id));
-        return {
-          label: category.name,
-          role: "menuitemcheckbox",
-          checked: member,
-          keepOpen: true,
-          onSelect: () => void toggleCategory([workspace.id], category.id, !member),
-        };
-      }),
-      { label: t("code.categoryNewMenu"), icon: Plus, onSelect: () => requestNewCategory([workspace.id]) },
-      "sep",
-      { label: t("code.removeWorkspace"), icon: Trash2, danger: true, onSelect: () => void onRemove([workspace]) },
-    ];
+      onToggleCategory: (workspaceId, categoryId, on) => void toggleCategory([workspaceId], categoryId, on),
+      onNewCategory: (workspaceId) => {
+        if (fromStrip || panelCollapsed) {
+          setNewCategoryModal({ workspaceIds: [workspaceId], returnFocusTo: anchor });
+        } else {
+          requestNewCategory([workspaceId]);
+        }
+      },
+      onRemove: (ws) => void onRemove([ws]),
+    });
+
+  const closeRenameModal = () => {
+    const current = renameModal;
+    setRenameModal(null);
+    if (current) restoreStripFocus(current.returnFocusTo, current.workspaceId);
+  };
+
+  const closeNewCategoryModal = () => {
+    const current = newCategoryModal;
+    setNewCategoryModal(null);
+    if (current) restoreStripFocus(current.returnFocusTo, current.workspaceIds[0]);
   };
 
   const pickedIds = picked.map((workspace) => workspace.id);
@@ -521,6 +674,7 @@ export function WorkspaceList({
         id="workspaces"
         title={t("code.workspaces")}
         defaultWidth={250}
+        onCollapsedChange={handleCollapsedChange}
         actions={
           <Button size="sm" icon={FolderPlus} onClick={() => onAdd(activeCategory)} tip={t("code.addTip")}>
             {t("code.add")}
@@ -536,16 +690,54 @@ export function WorkspaceList({
                 <Laptop size={16} className="accent-text" />
               </StripItem>
             )}
-            {stripped.map((workspace, index) => {
+            {shown.map((workspace, index) => {
               const splitPos = isSplit ? splitIds.indexOf(workspace.id) : -1;
               const inSplit = splitPos >= 0;
+              const menuOpen = workspaceMenu?.workspaceId === workspace.id && workspaceMenu.fromStrip;
               return (
                 <StripItem
                   key={workspace.id}
                   label={`${workspace.name} — ${privacyOn ? maskPath(workspace.path, home) : tildify(workspace.path, home)}${workspace.muted ? ` · ${t("code.notificationsMuted")}` : ""}`}
                   selected={workspace.id === currentId}
                   className={inSplit && workspace.id !== currentId ? "in-split" : undefined}
-                  onClick={(event) => (event.ctrlKey || event.metaKey ? onToggleSideBySide(workspace) : onSelect(workspace))}
+                  data-workspace-id={workspace.id}
+                  aria-haspopup="menu"
+                  aria-expanded={menuOpen ? true : undefined}
+                  onClick={(event) => {
+                    if (workspaceMenu) setWorkspaceMenu(null);
+                    if (event.ctrlKey || event.metaKey) onToggleSideBySide(workspace);
+                    else onSelect(workspace);
+                  }}
+                  onContextMenu={(event) => {
+                    event.preventDefault();
+                    const alreadyOpen =
+                      workspaceMenu?.workspaceId === workspace.id &&
+                      workspaceMenu.anchor === event.currentTarget &&
+                      workspaceMenu.fromStrip;
+                    if (!alreadyOpen) {
+                      event.currentTarget.focus({ preventScroll: true });
+                      openWorkspaceMenu(workspace.id, event.currentTarget, true);
+                    }
+                  }}
+                  onKeyDown={(event) => {
+                    if (isContextMenuKey(event)) {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      openWorkspaceMenu(workspace.id, event.currentTarget, true);
+                      return;
+                    }
+                    if (isShortcut("workspace.rename", event)) {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      setWorkspaceMenu(null);
+                      setRenameModal({ workspaceId: workspace.id, returnFocusTo: event.currentTarget });
+                      return;
+                    }
+                    if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+                      event.preventDefault();
+                      onToggleSideBySide(workspace);
+                    }
+                  }}
                   badge={<WorkspaceState mark={workspaceMark(workspace.id, live, attention)} count={liveCount(workspace.id)} strip />}
                 >
                   <span className="strip-initials">{stripLetters[index]}</span>
@@ -576,6 +768,7 @@ export function WorkspaceList({
                 activeCategory={activeCategory}
                 onSelect={selectCategory}
                 createRequest={createTabRequest}
+                onCreateRequestHandled={handleCreateTabHandled}
                 onCreatedFor={() => {
                   if (selecting) selection.setSelecting(false);
                 }}
@@ -685,9 +878,12 @@ export function WorkspaceList({
                     tabIndex={0}
                     aria-current={!selecting && workspace.id === currentId ? "true" : undefined}
                     aria-pressed={selecting ? isPicked : undefined}
+                    aria-haspopup="menu"
+                    aria-expanded={!selecting && workspaceMenu?.workspaceId === workspace.id && !workspaceMenu.fromStrip ? true : undefined}
                     data-split-slot={inSplit ? splitPos + 1 : undefined}
                     draggable={canDrag && renaming !== workspace.id}
                     onClick={(event) => {
+                      if (workspaceMenu) setWorkspaceMenu(null);
                       if (selecting) toggle(workspace.id);
                       else if (event.ctrlKey || event.metaKey) onToggleSideBySide(workspace);
                       else onSelect(workspace);
@@ -696,6 +892,17 @@ export function WorkspaceList({
                       if (!selecting && !event.ctrlKey && !event.metaKey) startRename(workspace.id);
                     }}
                     onKeyDown={(event) => {
+                      if (event.target === event.currentTarget && isContextMenuKey(event)) {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        if (selecting) {
+                          if (!isPicked) toggle(workspace.id);
+                          setSelectionMenu(event.currentTarget);
+                        } else {
+                          openWorkspaceMenu(workspace.id, event.currentTarget, false);
+                        }
+                        return;
+                      }
                       if (selecting) {
                         if (event.key === "Enter" || event.key === " ") {
                           event.preventDefault();
@@ -712,10 +919,20 @@ export function WorkspaceList({
                     onContextMenu={(event) => {
                       event.preventDefault();
                       if (selecting) {
+                        event.currentTarget.focus({ preventScroll: true });
                         if (!isPicked) toggle(workspace.id);
                         setSelectionMenu(event.currentTarget);
                       } else {
-                        setWorkspaceMenu({ workspace, anchor: event.currentTarget });
+                        const alreadyOpen =
+                          workspaceMenu?.workspaceId === workspace.id &&
+                          workspaceMenu.anchor === event.currentTarget &&
+                          !workspaceMenu.fromStrip;
+                        if (!alreadyOpen) {
+                          if ((event.target as HTMLElement).tagName !== "INPUT") {
+                            event.currentTarget.focus({ preventScroll: true });
+                          }
+                          openWorkspaceMenu(workspace.id, event.currentTarget, false);
+                        }
                       }
                     }}
                     onDragStart={(event) => {
@@ -809,10 +1026,12 @@ export function WorkspaceList({
                           variant="ghost"
                           icon={MoreHorizontal}
                           title={t("code.workspaceActions")}
-                          pressed={workspaceMenu?.workspace.id === workspace.id ? true : undefined}
+                          pressed={workspaceMenu?.workspaceId === workspace.id && !workspaceMenu.fromStrip ? true : undefined}
                           onClick={(event) =>
                             setWorkspaceMenu(
-                              workspaceMenu?.workspace.id === workspace.id ? null : { workspace, anchor: event.currentTarget },
+                              workspaceMenu?.workspaceId === workspace.id && !workspaceMenu.fromStrip
+                                ? null
+                                : { workspaceId: workspace.id, anchor: event.currentTarget, fromStrip: false },
                             )
                           }
                         />
@@ -824,28 +1043,150 @@ export function WorkspaceList({
             </Fragment>
           ))}
         </div>
-        {workspaceMenu && (
-          <Popover anchor={workspaceMenu.anchor} onClose={() => setWorkspaceMenu(null)} align="end">
-            <Menu items={workspaceItems(workspaceMenu.workspace)} onClose={() => setWorkspaceMenu(null)} />
-          </Popover>
-        )}
         {selectionMenu && selecting && (
           <Popover anchor={selectionMenu} onClose={() => setSelectionMenu(null)} align="end">
             <Menu items={selectionMenuItems} onClose={() => setSelectionMenu(null)} />
           </Popover>
         )}
-        {(() => {
-          const workspace = syncing && workspaces.find((item) => item.id === syncing.workspaceId);
-          return workspace && syncing && sync ? <SyncDialog workspace={workspace} machineId={syncing.machineId} view={sync} onClose={() => setSyncing(null)} /> : null;
-        })()}
       </SidePanel>
       {/* Outside the panel: folded to its strip, the panel draws none of what is inside it. */}
+      {workspaceMenu && menuWorkspace && (
+        <Popover
+          key={`${workspaceMenu.workspaceId}:${workspaceMenu.fromStrip ? "strip" : "row"}`}
+          anchor={workspaceMenu.anchor}
+          onClose={() => setWorkspaceMenu(null)}
+          side={workspaceMenu.fromStrip ? "right" : "bottom"}
+          align={workspaceMenu.fromStrip ? "start" : "end"}
+        >
+          <Menu items={workspaceItems(menuWorkspace, workspaceMenu.fromStrip, workspaceMenu.anchor)} onClose={() => setWorkspaceMenu(null)} />
+        </Popover>
+      )}
+      {(() => {
+        const workspace = syncing && workspaces.find((item) => item.id === syncing.workspaceId);
+        return workspace && syncing && sync ? <SyncDialog workspace={workspace} machineId={syncing.machineId} view={sync} onClose={() => setSyncing(null)} /> : null;
+      })()}
+      {renameModalWorkspace && (
+        <RenameWorkspaceModal key={renameModalWorkspace.id} workspace={renameModalWorkspace} onClose={closeRenameModal} />
+      )}
+      {newCategoryModal && (
+        <NewCategoryModal
+          workspaceIds={newCategoryModal.workspaceIds}
+          onCreated={(categoryId) => {
+            selectCategory(categoryId);
+            if (selecting) selection.setSelecting(false);
+          }}
+          onClose={closeNewCategoryModal}
+        />
+      )}
       {asksOpen && asks > 0 && (
         <Modal title={t("sync.asks")} icon={Laptop} onClose={() => setAsksOpen(false)}>
           <SyncNotices view={sync} />
         </Modal>
       )}
     </>
+  );
+}
+
+/** Modal rename dialog used when renaming a workspace from the collapsed strip. */
+export function RenameWorkspaceModal({ workspace, onClose }: { workspace: Workspace; onClose: () => void }) {
+  const t = useT();
+  const [draft, setDraft] = useState(workspace.name);
+  const [save, saving] = useAction(async (nextName: string) => {
+    if (nextName !== workspace.name) await call("workspaces.update", workspace.id, { name: nextName });
+    return true;
+  }, t("code.renameFailed"));
+  const clean = draft.trim();
+  const submit = async () => {
+    if (!clean || saving) return;
+    if (await save(clean)) onClose();
+  };
+  return (
+    <Modal
+      title={t("common.rename")}
+      icon={Pencil}
+      onClose={onClose}
+      footer={
+        <>
+          <Button onClick={onClose}>{t("common.cancel")}</Button>
+          <Button variant="primary" busy={saving} disabled={!clean} onClick={() => void submit()}>
+            {t("common.save")}
+          </Button>
+        </>
+      }
+    >
+      <Field label={t("common.name")}>
+        <Input
+          autoFocus
+          value={draft}
+          onChange={(event) => setDraft(event.target.value)}
+          onFocus={(event) => event.currentTarget.select()}
+          onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+            if (event.key === "Enter") {
+              event.preventDefault();
+              void submit();
+            }
+          }}
+        />
+      </Field>
+    </Modal>
+  );
+}
+
+/** Modal new-category dialog used when creating a category from the collapsed strip. */
+export function NewCategoryModal({
+  workspaceIds,
+  onCreated,
+  onClose,
+}: {
+  workspaceIds: readonly string[];
+  onCreated: (categoryId: string) => void;
+  onClose: () => void;
+}) {
+  const t = useT();
+  const [draft, setDraft] = useState("");
+  const [create, creating] = useAction(async (name: string) => {
+    const { category } = await call("workspaces.addCategory", name);
+    if (workspaceIds.length) await call("workspaces.setCategory", [...workspaceIds], category.id, true);
+    onCreated(category.id);
+    return true;
+  }, t("code.categoryAddFailed"));
+  const clean = draft.replace(/\s+/g, " ").trim();
+  const submit = async () => {
+    if (!clean || creating) return;
+    if (await create(clean)) onClose();
+  };
+  return (
+    <Modal
+      title={t("code.categoryAdd")}
+      icon={Tag}
+      onClose={onClose}
+      footer={
+        <>
+          <Button onClick={onClose}>{t("common.cancel")}</Button>
+          <Button variant="primary" busy={creating} disabled={!clean} onClick={() => void submit()}>
+            {t("code.add")}
+          </Button>
+        </>
+      }
+    >
+      <Field label={t("code.categoryPlaceholder")}>
+        <Input
+          autoFocus
+          maxLength={60}
+          placeholder={t("code.categoryPlaceholder")}
+          value={draft}
+          onChange={(event) => setDraft(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+            if (event.key === "Enter") {
+              event.preventDefault();
+              void submit();
+            }
+          }}
+        />
+      </Field>
+    </Modal>
   );
 }
 

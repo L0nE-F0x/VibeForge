@@ -99,6 +99,12 @@
   border-color: var(--focus-line);
 }
 
+.strip-item[aria-expanded="true"]:not([aria-current="true"]) {
+  background: var(--hover-fill);
+  border-color: var(--hover-line);
+  color: var(--accent);
+}
+
 .strip-item[aria-current="true"] {
   background: var(--sel-fill);
   border-color: var(--sel-line);
