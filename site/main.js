@@ -735,7 +735,7 @@ function setupPausing() {
 const CAPTIONS = [
   ["Home", "Pick up where you left off, jump to live sessions, open runs to review, or check upcoming routines."],
   ["Agents", "Open Agents to see runs to review for Arden, Cedar and Ember plus Ember live in Code. Click any live row to jump straight to its pane."],
-  ["Code", "Split terminals beside Files, Browser, and Quick Preview. Click localhost links for the side browser, external links for your system browser, or right-click any URL or file path to pick where it opens."],
+  ["Code", "Split terminals beside Files, Browser, and the integrated Viewer (Ctrl+Alt+V) for images, video, audio, PDFs, Markdown, HTML, CSV, code, and 3D models — with full-interior Expand, vibeforge show, and Viby voice control."],
   ["Grid", "Ctrl-click up to three more workspaces in Code. The numbers match the list. Drag a divider to resize or choose Single view to keep just one on screen."],
   ["ZERG MODE", "Claude Code started four sub-agents. Each gets a panel with its task, its steps and its reasoning, and they pull back when the last one is done."],
   ["Tasks", "Open a task to read what its agent said and which files it changed. Reply to ask for more, or review the changes and apply the files you tick."],

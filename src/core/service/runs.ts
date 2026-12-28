@@ -1,9 +1,8 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import * as launchOptionsMod from "../../shared/launch-options.js";
-import type { SessionLaunchConfig } from "../../shared/launch-options.js";
-import * as intelMod from "../../shared/orchestrator-intel.js";
+import { parseArgsLaunchConfig, type SessionLaunchConfig } from "../../shared/launch-options.js";
+import { detectConversationLock } from "../../shared/orchestrator-intel.js";
 import { isDirectory } from "../fsx.js";
 import { diffSince, leaveOutUntouched } from "../vcs.js";
 import { plainPrompt } from "../preamble.js";
@@ -26,46 +25,16 @@ import {
 import type { RunQuery } from "../store.js";
 import type { EngineRow, LayoutNode, RunMeta } from "../types.js";
 import { type Launched, REVIEW_ORIGINS, type RunBundle, type RunHit, type RunUpkeep, type RunView, type StorageSummary, type TermSize, TWO_DAYS_MS } from "./types.js";
-import { detectCliConversationLock, type ServiceCore } from "./core.js";
+import { type ServiceCore } from "./core.js";
 import type { ChatDesk } from "./chats.js";
 import type { TaskDesk } from "./tasks.js";
 
-function fallbackParseArgsLaunchConfig(row: EngineRow | undefined, argv: readonly string[]): SessionLaunchConfig {
-  const out: SessionLaunchConfig = row ? { engine: row.id } : {};
-  const model = launchOptionsMod.argsModel(argv);
-  if (model) out.model = model;
-  const agyOrch = launchOptionsMod.parseAgySettingsOrchestrator(argv);
-  if (agyOrch) out.agyOrchestrator = agyOrch;
-  for (let i = 0; i < argv.length; i += 1) {
-    const arg = argv[i];
-    const next = argv[i + 1] ?? "";
-    if ((arg === "--effort" || arg === "--reasoning-effort" || arg === "--thinking") && next && !next.startsWith("-")) {
-      out.effort = launchOptionsMod.normalizeEffort(next);
-      i += 1;
-    } else if (/^--(?:effort|reasoning-effort|thinking)=/.test(arg)) {
-      out.effort = launchOptionsMod.normalizeEffort(arg.slice(arg.indexOf("=") + 1));
-    } else if ((arg === "-c" || arg === "--config") && next) {
-      const m = /^model_reasoning_effort\s*=\s*"?([^"\s]+)"?$/.exec(next.trim());
-      if (m) out.effort = launchOptionsMod.normalizeEffort(m[1]);
-      i += 1;
-    } else if ((arg === "--mode" || arg === "--permission-mode") && next && !next.startsWith("-")) {
-      out.cliMode = next.trim();
-      i += 1;
-    } else if (/^--(?:mode|permission-mode)=/.test(arg)) {
-      out.cliMode = arg.slice(arg.indexOf("=") + 1).trim();
-    }
-  }
-  return out;
-}
-
 function readSavedLaunchConfig(row: EngineRow | undefined, argv: readonly string[]): SessionLaunchConfig {
-  const fn = (launchOptionsMod as { parseArgsLaunchConfig?: (engineRow: EngineRow | undefined, args: readonly string[]) => SessionLaunchConfig }).parseArgsLaunchConfig;
-  return fn ? fn(row, argv) : fallbackParseArgsLaunchConfig(row, argv);
+  return parseArgsLaunchConfig(row, argv);
 }
 
 function readConversationLock(screen: string): string | null {
-  const fn = (intelMod as { detectConversationLock?: (text: string) => string | null }).detectConversationLock;
-  return (fn ? fn(screen) : null) ?? detectCliConversationLock(screen);
+  return detectConversationLock(screen);
 }
 
 function findMatchingLayoutPaneId(

@@ -1,0 +1,642 @@
+/* ------------------------------------------------------------------ integrated File Viewer */
+
+.code-work {
+  position: relative;
+}
+
+.side-panel-spacer {
+  flex: none;
+  pointer-events: none;
+}
+
+.side-panel.is-narrow-overlay {
+  position: absolute;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  width: min(100%, calc(100vw - var(--rail-left) - 56px)) !important;
+  max-width: 100%;
+  border-left: 0;
+  z-index: 25;
+  box-shadow: 0 0 40px -12px rgba(0, 0, 0, 0.55);
+}
+
+.side-panel.is-viewer-expanded {
+  position: fixed;
+  inset: var(--rail-offset-top) 0 0 var(--rail-left);
+  width: auto !important;
+  border-left: 0;
+  z-index: 45;
+  box-shadow: var(--shadow);
+  animation: viewer-expand-in 0.16s cubic-bezier(0.2, 0.9, 0.3, 1);
+}
+
+.side-panel.is-viewer-fullscreen {
+  position: fixed;
+  inset: 0;
+  width: auto !important;
+  border-left: 0;
+  z-index: 95;
+  background: var(--bg-deep);
+  animation: viewer-expand-in 0.14s ease-out;
+}
+
+@keyframes viewer-expand-in {
+  from {
+    opacity: 0.72;
+    transform: scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .side-panel.is-viewer-expanded,
+  .side-panel.is-viewer-fullscreen {
+    animation: none;
+  }
+}
+
+.side-tab-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  background: var(--accent);
+  margin-left: 2px;
+  vertical-align: middle;
+}
+
+.viewer-root {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  outline: none;
+  background: var(--bg-deep);
+}
+
+.viewer-root.is-drag-over::after {
+  content: "";
+  position: absolute;
+  inset: 6px;
+  border: 2px dashed var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  pointer-events: none;
+  z-index: 20;
+}
+
+.viewer-bar {
+  background: var(--bg-dark);
+  min-height: 36px;
+  gap: 4px;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.viewer-bar::-webkit-scrollbar {
+  display: none;
+}
+
+.viewer-kind-tag {
+  flex: none;
+  padding: 1px 6px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--accent);
+  background: var(--sel-fill);
+  border: 1px solid var(--sel-line);
+}
+
+.viewer-title {
+  font-size: var(--fs-xs);
+  color: var(--fg);
+  font-weight: 550;
+  min-width: 60px;
+}
+
+.viewer-pager {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  border: 1px solid var(--line);
+  background: var(--fill);
+  padding: 0 2px;
+}
+
+.viewer-pager-count {
+  font-size: 10.5px;
+  color: var(--fg-2);
+  padding: 0 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+.viewer-body {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--bg-deep);
+}
+
+.viewer-root .dock-message {
+  position: static;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 28px 20px;
+  text-align: center;
+  color: var(--fg-2);
+}
+
+.viewer-subbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg);
+  min-height: 32px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.viewer-subbar::-webkit-scrollbar {
+  display: none;
+}
+
+.viewer-zoom-readout {
+  min-width: 48px;
+  height: 24px;
+  padding: 0 6px;
+  font-size: var(--fs-xs);
+  color: var(--fg);
+  background: var(--fill);
+  border: 1px solid var(--line);
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.viewer-zoom-readout:hover {
+  border-color: var(--hover-line);
+  background: var(--hover-fill);
+  color: var(--accent);
+}
+
+.viewer-meta-pill {
+  flex: none;
+  font-size: 10.5px;
+  color: var(--fg-3);
+  padding: 2px 6px;
+  border: 1px solid var(--line);
+  background: var(--fill);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* ------------------------------------------------------------------ Image Viewer */
+
+.viewer-image-wrap {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.viewer-image-stage {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+  user-select: none;
+  touch-action: none;
+  cursor: zoom-in;
+}
+
+.viewer-image-stage.can-pan {
+  cursor: grab;
+}
+
+.viewer-image-stage.is-dragging {
+  cursor: grabbing;
+}
+
+.viewer-image-stage.is-backdrop-dark {
+  background: var(--bg-deep);
+}
+
+.viewer-image-stage.is-backdrop-light {
+  background: #e8e8ec;
+}
+
+.viewer-image-stage.is-backdrop-checker {
+  background-color: #1c1c20;
+  background-image:
+    linear-gradient(45deg, #2d2d34 25%, transparent 25%),
+    linear-gradient(-45deg, #2d2d34 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #2d2d34 75%),
+    linear-gradient(-45deg, transparent 75%, #2d2d34 75%);
+  background-size: 20px 20px;
+  background-position: 0 0, 0 10px, 10px -10px, -10px 0;
+}
+
+.viewer-image-canvas {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  max-width: none;
+  max-height: none;
+  transform-origin: 0 0;
+  will-change: transform;
+  box-shadow: 0 10px 40px -12px rgba(0, 0, 0, 0.55);
+  border: 1px solid color-mix(in srgb, var(--line-2) 65%, transparent);
+}
+
+/* ------------------------------------------------------------------ Media (Video / Audio) */
+
+.viewer-media-wrap {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.viewer-media-stage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  overflow: auto;
+  background: var(--bg-deep);
+}
+
+.viewer-video-el {
+  max-width: 100%;
+  max-height: 100%;
+  background: #000;
+  border: 1px solid var(--line);
+}
+
+.viewer-audio-card {
+  width: min(440px, 100%);
+  padding: 24px 20px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  text-align: center;
+  background: var(--bg-dark);
+  border: 1px solid var(--line);
+}
+
+.viewer-audio-icon {
+  width: 56px;
+  height: 56px;
+  display: grid;
+  place-items: center;
+  background: var(--sel-fill);
+  border: 1px solid var(--sel-line);
+}
+
+.viewer-audio-el {
+  width: 100%;
+  margin-top: 6px;
+}
+
+/* ------------------------------------------------------------------ Documents, PDF, HTML, Code, Table */
+
+.viewer-doc-wrap {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.viewer-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.viewer-pdf-frame,
+.viewer-html-frame {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  border: 0;
+  background: #ffffff;
+}
+
+.viewer-isolated-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  font-size: 10.5px;
+  color: var(--green);
+  background: color-mix(in srgb, var(--green) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--green) 35%, transparent);
+  white-space: nowrap;
+}
+
+.viewer-find-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg-dark);
+}
+
+.viewer-find-bar .input {
+  height: 24px;
+  font-size: var(--fs-xs);
+}
+
+.preview-text.is-nowrap .preview-line {
+  white-space: pre;
+  word-break: normal;
+}
+
+.preview-line.is-match {
+  background: color-mix(in srgb, var(--accent-2) 12%, transparent);
+}
+
+.tok-comment { color: var(--fg-3); font-style: italic; }
+.tok-string { color: var(--green); }
+.tok-keyword { color: var(--accent); font-weight: 550; }
+.tok-number { color: var(--accent-2); }
+.tok-property { color: var(--blue); }
+.tok-tag { color: var(--cyan); }
+
+.viewer-table-wrap {
+  padding: 10px 12px 24px;
+  overflow: auto;
+}
+
+.viewer-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--fs-xs);
+}
+
+.viewer-table th,
+.viewer-table td {
+  padding: 5px 9px;
+  border: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+  max-width: 320px;
+  overflow-wrap: break-word;
+}
+
+.viewer-table th {
+  position: sticky;
+  top: 0;
+  background: var(--bg-dark);
+  color: var(--fg);
+  font-weight: 650;
+  white-space: nowrap;
+  overflow-wrap: normal;
+  z-index: 1;
+}
+
+.viewer-table tr:nth-child(even) td {
+  background: var(--fill);
+}
+
+.viewer-table-rn {
+  color: var(--fg-3);
+  text-align: right !important;
+  width: 38px;
+  user-select: none;
+}
+
+/* ------------------------------------------------------------------ 3D Model Viewer */
+
+.viewer-3d-wrap {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.viewer-3d-stage {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-deep);
+}
+
+.viewer-3d-canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+  cursor: grab;
+  touch-action: none;
+}
+
+.viewer-3d-canvas:active {
+  cursor: grabbing;
+}
+
+.viewer-3d-hint {
+  position: absolute;
+  left: 10px;
+  bottom: 8px;
+  padding: 2px 7px;
+  font-size: 10.5px;
+  background: color-mix(in srgb, var(--bg-dark) 85%, transparent);
+  border: 1px solid var(--line);
+  pointer-events: none;
+}
+
+/* ------------------------------------------------------------------ Empty / Recent Outputs Grid */
+
+.viewer-empty-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+}
+
+.viewer-recent-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));
+  gap: 8px;
+}
+
+.viewer-recent-card {
+  display: flex;
+  flex-direction: column;
+  text-align: left;
+  border: 1px solid var(--line);
+  background: var(--bg-dark);
+  padding: 0;
+  overflow: hidden;
+  transition: border-color 0.12s, background 0.12s;
+}
+
+.viewer-recent-card:hover {
+  border-color: var(--hover-line);
+  background: var(--hover-fill);
+}
+
+.viewer-recent-card:focus-visible {
+  border-color: var(--focus-line);
+  background: var(--focus-fill);
+}
+
+.viewer-recent-thumb {
+  position: relative;
+  height: 82px;
+  background: var(--bg-deep);
+  border-bottom: 1px solid var(--line);
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+}
+
+.viewer-thumb-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.viewer-thumb-fallback {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+}
+
+.viewer-badge {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 1px 4px;
+  color: var(--fg);
+  background: color-mix(in srgb, var(--bg-deep) 86%, transparent);
+  border: 1px solid var(--line-2);
+}
+
+.viewer-recent-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px;
+  font-size: var(--fs-xs);
+  color: var(--fg);
+}
+
+/* ------------------------------------------------------------------ Related Outputs Filmstrip */
+
+.viewer-strip {
+  flex: none;
+  border-top: 1px solid var(--line);
+  background: var(--bg-dark);
+  display: flex;
+  flex-direction: column;
+}
+
+.viewer-strip-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+.viewer-strip.is-collapsed .viewer-strip-head {
+  border-bottom: 0;
+}
+
+.viewer-scope-btn {
+  padding: 2px 7px;
+  font-size: 10.5px;
+  color: var(--fg-3);
+  border: 1px solid transparent;
+  background: transparent;
+}
+
+.viewer-scope-btn:hover {
+  color: var(--fg);
+  background: var(--hover-fill);
+}
+
+.viewer-scope-btn.is-active {
+  color: var(--fg);
+  background: var(--sel-fill);
+  border-color: var(--sel-line);
+}
+
+.viewer-strip-list {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.viewer-strip-item {
+  flex: none;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--fg-2);
+  padding: 0;
+  overflow: hidden;
+  transition: border-color 0.12s, background 0.12s;
+}
+
+.viewer-strip-item.is-image {
+  width: 56px;
+  height: 42px;
+}
+
+.viewer-strip-item:not(.is-image) {
+  max-width: 160px;
+  height: 30px;
+  padding: 0 8px;
+}
+
+.viewer-strip-item:hover {
+  border-color: var(--hover-line);
+  color: var(--fg);
+}
+
+.viewer-strip-item.is-active {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+  color: var(--fg);
+  background: var(--sel-fill);
+}
+
+.viewer-strip-file {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--fs-xs);
+  max-width: 100%;
+}

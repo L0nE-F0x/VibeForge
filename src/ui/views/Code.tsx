@@ -173,9 +173,9 @@ export const CodeView = memo(function CodeView({ active, route }: { active: bool
   useEffect(() => setPtyInView("code", focusedPty), [focusedPty]);
   useEffect(() => () => setPtyInView("code", null), []);
 
-  useCodeShortcuts(active, current, visibleWorkspaces, panes, focusWorkspace);
+  useCodeShortcuts(active, current, visibleWorkspaces, panes, focusWorkspace, side);
 
-  // Workbench UI actions driven by Viby: open preview URLs, switch side-panel tabs, or split/zoom panes.
+  // Workbench UI actions driven by Viby and `vibeforge show`: open preview URLs, open/expand/navigate Viewer, switch side-panel tabs, or split/zoom panes.
   const latestWorkbench = useRef({ workspaces, current, side, panes, focusWorkspace });
   latestWorkbench.current = { workspaces, current, side, panes, focusWorkspace };
   useEffect(() => {
@@ -187,13 +187,39 @@ export const CodeView = memo(function CodeView({ active, route }: { active: bool
         panel.openInBrowser(event.workspaceId, event.url);
         return;
       }
+      if (event.kind === "viewer-open") {
+        const target = (event.workspaceId && list.find((w) => w.id === event.workspaceId)) || cur || list[0];
+        if (!target) return;
+        if (!event.preserveFocus && target.id !== cur?.id) focusWs(target);
+        panel.openFilePreview(target.id, {
+          path: event.path,
+          line: event.line,
+          title: event.title,
+          paths: event.paths,
+          mode: event.mode,
+        });
+        return;
+      }
+      if (event.kind === "viewer-mode") {
+        const target = (event.workspaceId && list.find((w) => w.id === event.workspaceId)) || cur || list[0];
+        if (!target) return;
+        if (target.id !== cur?.id) focusWs(target);
+        panel.setTab("preview", target.id);
+        panel.setOpen(true, target.id);
+        panel.setViewerMode(event.mode);
+        return;
+      }
+      if (event.kind === "viewer-nav") {
+        panel.navigateViewer(event.direction);
+        return;
+      }
       if (event.kind === "side") {
         const target = (event.workspaceId && list.find((w) => w.id === event.workspaceId)) || cur;
         if (!target) return;
         if (target.id !== cur?.id) focusWs(target);
         if (event.tab === "close") panel.setOpen(false, target.id);
         else {
-          panel.setTab(event.tab as "files" | "browser", target.id);
+          panel.setTab(event.tab, target.id);
           panel.setOpen(true, target.id);
         }
         return;

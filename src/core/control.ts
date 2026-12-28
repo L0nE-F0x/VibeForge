@@ -83,7 +83,18 @@ export type TalkRequest =
   | { op: "inbox"; pty: string | null; ptyToken?: string; action: (typeof INBOX_ACTIONS)[number]; id?: string; text?: string }
   | { op: "task"; pty: string | null; ptyToken?: string; agent: string; text: string; title?: string; start: boolean; wait: boolean; timeoutMs?: number }
   | { op: "apply"; pty: string | null; ptyToken?: string; task: string }
-  | { op: "remember"; pty: string | null; ptyToken?: string; text: string };
+  | { op: "remember"; pty: string | null; ptyToken?: string; text: string }
+  | {
+      op: "show";
+      pty: string | null;
+      ptyToken?: string;
+      paths: string[];
+      cwd?: string;
+      mode?: "docked" | "expanded" | "fullscreen";
+      title?: string;
+      line?: number;
+      focus?: boolean;
+    };
 
 /** Any request can come back refused, with the reason. */
 export type TalkRefusal = { ok: false; error: string };
@@ -131,6 +142,18 @@ export interface TalkAnswers {
   task: { ok: true; taskId: string; title: string; started: boolean; reply?: string | null; note?: string } | TalkRefusal;
   apply: { ok: true; files: string[]; conflicts: string[]; note: string } | TalkRefusal;
   remember: { ok: true; agent: string; note: string; flagged: boolean; waiting: number; already?: "waiting" | "memory" } | TalkRefusal;
+  show:
+    | {
+        ok: true;
+        shown: string;
+        name: string;
+        kind: string;
+        count: number;
+        mode: "docked" | "expanded" | "fullscreen";
+        workspace: string | null;
+        paths: string[];
+      }
+    | TalkRefusal;
 }
 
 /**
@@ -171,6 +194,20 @@ export function parseTalkRequest(line: string): TalkRequest | null {
   if (raw.op === "remember") {
     const note = text(raw.text, TALK_REQUEST_MAX);
     return note !== null ? { op: "remember", ...auth, text: note } : null;
+  }
+  if (raw.op === "show") {
+    const rawPaths = Array.isArray(raw.paths) ? raw.paths : typeof raw.path === "string" ? [raw.path] : [];
+    const paths = rawPaths
+      .map((item) => text(item, 4096)?.trim() ?? "")
+      .filter((item) => item.length > 0 && !item.includes("\0"))
+      .slice(0, 32);
+    if (!paths.length) return null;
+    const cwd = text(raw.cwd, 4096)?.trim() || undefined;
+    const title = text(raw.title, 200)?.trim() || undefined;
+    const mode = raw.mode === "docked" || raw.mode === "expanded" || raw.mode === "fullscreen" ? raw.mode : undefined;
+    const line = typeof raw.line === "number" && Number.isInteger(raw.line) && raw.line > 0 ? raw.line : undefined;
+    const focus = raw.focus === true ? true : undefined;
+    return { op: "show", ...auth, paths, ...(cwd ? { cwd } : {}), ...(mode ? { mode } : {}), ...(title ? { title } : {}), ...(line ? { line } : {}), ...(focus ? { focus } : {}) };
   }
   if (raw.op === "inbox") {
     const action = INBOX_ACTIONS.find((known) => known === raw.action);

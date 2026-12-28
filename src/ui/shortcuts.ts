@@ -114,6 +114,7 @@ const LIST = [
   { id: "code.maximize", keys: "Ctrl+Shift+M", label: "shortcuts.maximize", group: "shortcuts.code", scope: "code", paused: "overlay", once: true, chord: ctrlShift("m"), terminal: "window" },
   { id: "code.prevPane", keys: "Ctrl+Shift+[", label: "shortcuts.prevPane", group: "shortcuts.code", scope: "code", paused: "overlay", once: true, chord: { ctrl: true, shift: true, alt: false, meta: false, code: "BracketLeft" }, terminal: "window" },
   { id: "code.nextPane", keys: "Ctrl+Shift+]", label: "shortcuts.nextPane", group: "shortcuts.code", scope: "code", paused: "overlay", once: true, chord: { ctrl: true, shift: true, alt: false, meta: false, code: "BracketRight" }, terminal: "window" },
+  { id: "code.viewer", keys: "Ctrl+Alt+V", label: "shortcuts.viewer", group: "shortcuts.code", scope: "code", paused: "overlay", once: true, chord: { ctrl: true, alt: true, shift: false, meta: false, key: "v" }, terminal: "window" },
   { id: "code.maximizeTitle", gesture: "shortcuts.doubleClick", label: "shortcuts.maximizeTitle", group: "shortcuts.code", scope: "code", paused: "never" },
   { id: "code.movePane", gesture: "shortcuts.drag", label: "shortcuts.movePane", group: "shortcuts.code", scope: "code", paused: "never" },
   { id: "code.moveWorkspace", gesture: "shortcuts.drag", label: "shortcuts.moveWorkspace", group: "shortcuts.code", scope: "code", paused: "never" },

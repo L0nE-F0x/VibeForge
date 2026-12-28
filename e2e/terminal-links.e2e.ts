@@ -184,7 +184,7 @@ test("routes terminal URLs via right-click 3-browser picker, opens OSC 8 file://
     what: "file link right-click context menu",
   });
   const fileMenuText = await app.text(".term-context-menu");
-  expect(fileMenuText).toContain("Quick preview");
+  expect(fileMenuText).toContain("Open in Viewer");
   expect(fileMenuText).toContain("Open in default app");
   expect(fileMenuText).toContain("Show in file manager");
   expect(fileMenuText).toContain("Reveal in Files panel");

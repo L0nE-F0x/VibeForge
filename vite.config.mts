@@ -10,9 +10,10 @@ function contentSecurityPolicy(): Plugin {
     "script-src 'self'",
     "style-src 'self' 'unsafe-inline'",
     "font-src 'self' data:",
-    "img-src 'self' data: blob:",
-    "media-src 'self' data: blob:",
-    "connect-src 'self'",
+    "img-src 'self' data: blob: vf-viewer:",
+    "media-src 'self' data: blob: vf-viewer:",
+    "connect-src 'self' vf-viewer:",
+    "frame-src 'self' vf-viewer:",
     "object-src 'none'",
     "base-uri 'none'",
   ].join("; ");

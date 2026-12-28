@@ -56,6 +56,7 @@ import type { RoutineDesk } from "./routines.js";
 import type { RunDesk } from "./runs.js";
 import type { TaskDesk } from "./tasks.js";
 import type { Deleted } from "./types.js";
+import type { ViewerDesk } from "./viewer.js";
 import type { WorkspaceDesk } from "./workspaces.js";
 
 export interface CrewSessionStatus {
@@ -133,6 +134,9 @@ export interface EntityStepDeps {
   watch?: WatchInspectDeps;
   rambles?: RambleStepDeps;
   proactive?: ProactiveInspectDeps;
+  viewer?: ViewerDesk;
+  looking?: () => { view: string; workspaceId?: string; ptyId?: string } | null;
+  recentViewerTexts?: () => string[];
   context: (fresh?: boolean) => Promise<PlanContext>;
   planner: () => string;
   /** Answers an open question. Throws when it isn't open any more, or the answer can't go out. */
@@ -1445,6 +1449,96 @@ export async function carryOutWorkbenchStep(deps: EntityStepDeps, step: Orchestr
   if (action.op === "side") {
     if (step.workspaceId) deps.core.options.host.show?.({ view: "code", workspaceId: step.workspaceId }, !deps.hasCall());
     deps.core.options.host.codeWorkbench?.({ kind: "side", ...(step.workspaceId ? { workspaceId: step.workspaceId } : {}), tab: action.tab });
+    if (action.tab === "close") deps.viewer?.reportState({ open: false });
+    return;
+  }
+  if (action.op === "viewer-mode") {
+    const wsId = step.workspaceId || deps.looking?.()?.workspaceId || deps.workspaces.listWorkspaces().lastWorkspaceId || undefined;
+    if (wsId) deps.core.options.host.show?.({ view: "code", workspaceId: wsId }, !deps.hasCall());
+    else deps.core.options.host.show?.({ view: "code" }, !deps.hasCall());
+    deps.core.options.host.codeWorkbench?.({ kind: "viewer-mode", ...(wsId ? { workspaceId: wsId } : {}), mode: action.mode });
+    deps.viewer?.reportState({ open: true, mode: action.mode });
+    step.result =
+      action.mode === "fullscreen"
+        ? "Opened Viewer in fullscreen."
+        : action.mode === "expanded"
+          ? "Expanded Viewer across VibeForge."
+          : "Restored Viewer panel.";
+    return;
+  }
+  if (action.op === "viewer-nav") {
+    const wsId = step.workspaceId || deps.looking?.()?.workspaceId || deps.workspaces.listWorkspaces().lastWorkspaceId || undefined;
+    deps.core.options.host.codeWorkbench?.({ kind: "viewer-nav", ...(wsId ? { workspaceId: wsId } : {}), direction: action.direction });
+    step.result = action.direction === "next" ? "Switched to the next file in Viewer." : "Switched to the previous file in Viewer.";
+    return;
+  }
+  if (action.op === "viewer-open") {
+    const wsId = step.workspaceId || deps.looking?.()?.workspaceId || deps.workspaces.listWorkspaces().lastWorkspaceId || undefined;
+    const isPlainOpenPanel =
+      !action.target &&
+      !action.kind &&
+      !action.mode &&
+      /^(?:open[- ]?viewer|show[- ]?viewer)$/i.test((step.prompt || step.action || "").trim());
+    if (isPlainOpenPanel && deps.viewer?.getState().path) {
+      if (wsId) deps.core.options.host.show?.({ view: "code", workspaceId: wsId }, !deps.hasCall());
+      else deps.core.options.host.show?.({ view: "code" }, !deps.hasCall());
+      deps.core.options.host.codeWorkbench?.({ kind: "side", ...(wsId ? { workspaceId: wsId } : {}), tab: "preview" });
+      step.result = `Opened Viewer (${deps.viewer.getState().name}).`;
+      return;
+    }
+    if (!deps.viewer) {
+      if (wsId) deps.core.options.host.show?.({ view: "code", workspaceId: wsId }, !deps.hasCall());
+      deps.core.options.host.codeWorkbench?.({ kind: "side", ...(wsId ? { workspaceId: wsId } : {}), tab: "preview" });
+      step.result = "Opened Viewer.";
+      return;
+    }
+    const resolution = await deps.viewer.resolveReference({
+      query: action.target,
+      kind: action.kind,
+      workspaceId: wsId,
+      looking: deps.looking?.() ?? null,
+      recentTexts: deps.recentViewerTexts?.() ?? [],
+    });
+    if (resolution.status === "resolved") {
+      const batch = [
+        resolution.artifact.path,
+        ...resolution.related.filter((item) => item.path !== resolution.artifact.path).map((item) => item.path),
+      ];
+      const shown = deps.viewer.present({
+        paths: batch,
+        workspaceId: resolution.artifact.workspaceId ?? wsId,
+        mode: action.mode,
+        line: action.line,
+        source: "viby",
+        focusView: true,
+      });
+      if (!shown.ok) throw new Error(shown.error);
+      step.result =
+        shown.count > 1
+          ? `Showing ${shown.name} in Viewer (1 of ${shown.count} related files).`
+          : `Showing ${shown.name} in Viewer.`;
+      return;
+    }
+    if (resolution.status === "ambiguous") {
+      if (wsId) deps.core.options.host.show?.({ view: "code", workspaceId: wsId }, !deps.hasCall());
+      deps.core.options.host.codeWorkbench?.({ kind: "side", ...(wsId ? { workspaceId: wsId } : {}), tab: "preview" });
+      const labels = resolution.candidates.map((item) =>
+        item.workspaceName && item.relPath ? `${item.relPath} (${item.workspaceName})` : (item.relPath || item.name),
+      );
+      step.result = `Multiple recent files could match: ${labels.join(", ")}. Which one would you like to view?`;
+      return;
+    }
+    if (/protected path/i.test(resolution.reason)) {
+      throw new Error(resolution.reason);
+    }
+    if (isPlainOpenPanel) {
+      if (wsId) deps.core.options.host.show?.({ view: "code", workspaceId: wsId }, !deps.hasCall());
+      else deps.core.options.host.show?.({ view: "code" }, !deps.hasCall());
+      deps.core.options.host.codeWorkbench?.({ kind: "side", ...(wsId ? { workspaceId: wsId } : {}), tab: "preview" });
+      step.result = "Opened Viewer.";
+      return;
+    }
+    step.result = resolution.reason;
     return;
   }
   if (action.op === "close-panes") {

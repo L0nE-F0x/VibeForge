@@ -3,11 +3,14 @@ import os from "node:os";
 import path from "node:path";
 import {
   classifyTerminalUri,
+  isPreviewableFileKind,
   splitPathLocation,
   type FilePreviewData,
   type ResolvedTerminalFile,
   type TerminalFileKind,
 } from "../shared/terminal-links.js";
+import { MAX_3D_BYTES } from "../shared/model3d.js";
+import type { ViewerArtifact } from "../shared/viewer.js";
 import { matchProtectedPath } from "./protected-paths.js";
 
 export interface FileNode {
@@ -22,9 +25,19 @@ const HIDDEN = new Set([".git"]);
 const QUIET = new Set(["node_modules", "dist", "dist-electron", "build", ".next", ".nuxt", "target", ".venv", "venv", "__pycache__", ".cache", ".turbo", ".vite", "coverage"]);
 const LIMIT = 500;
 const MAX_TEXT_PREVIEW_BYTES = 256 * 1024;
+const MAX_STREAM_TEXT_PREVIEW_BYTES = 512 * 1024;
 const MAX_MEDIA_PREVIEW_BYTES = 40 * 1024 * 1024;
+const MAX_STREAM_IMAGE_BYTES = 150 * 1024 * 1024;
 
 const MARKDOWN_EXTS = new Set([".md", ".mdx", ".markdown"]);
+const HTML_EXTS = new Set([".html", ".htm"]);
+const PDF_EXTS = new Set([".pdf"]);
+const MODEL3D_MIMES: Record<string, string> = {
+  ".stl": "model/stl",
+  ".obj": "model/obj",
+  ".glb": "model/gltf-binary",
+  ".gltf": "model/gltf+json",
+};
 const IMAGE_MIMES: Record<string, string> = {
   ".png": "image/png",
   ".jpg": "image/jpeg",
@@ -34,6 +47,9 @@ const IMAGE_MIMES: Record<string, string> = {
   ".bmp": "image/bmp",
   ".avif": "image/avif",
   ".svg": "image/svg+xml",
+  ".ico": "image/x-icon",
+  ".tif": "image/tiff",
+  ".tiff": "image/tiff",
 };
 const AUDIO_MIMES: Record<string, string> = {
   ".mp3": "audio/mpeg",
@@ -50,6 +66,7 @@ const VIDEO_MIMES: Record<string, string> = {
   ".ogv": "video/ogg",
   ".mov": "video/quicktime",
   ".m4v": "video/mp4",
+  ".mkv": "video/x-matroska",
 };
 const EXECUTABLE_EXTS = new Set([".sh", ".bash", ".zsh", ".fish", ".desktop", ".appimage", ".run", ".bin", ".exe", ".msi", ".bat", ".cmd"]);
 const TEXT_EXTS = new Set([
@@ -73,8 +90,6 @@ const TEXT_EXTS = new Set([
   ".css",
   ".scss",
   ".less",
-  ".html",
-  ".htm",
   ".xml",
   ".py",
   ".rs",
@@ -89,6 +104,21 @@ const TEXT_EXTS = new Set([
   ".kts",
   ".rb",
   ".php",
+  ".swift",
+  ".zig",
+  ".lua",
+  ".r",
+  ".tex",
+  ".svelte",
+  ".vue",
+  ".astro",
+  ".graphql",
+  ".gql",
+  ".proto",
+  ".prisma",
+  ".tf",
+  ".hcl",
+  ".nix",
   ".sql",
   ".csv",
   ".tsv",
@@ -165,10 +195,13 @@ export async function listDirAsync(dir: string): Promise<FileNode[]> {
   return sortFileNodes(nodes);
 }
 
-function classifyFileKind(filePath: string, stat: fs.Stats): { kind: TerminalFileKind; mime?: string } {
+export function classifyFileKind(filePath: string, stat: fs.Stats): { kind: TerminalFileKind; mime?: string } {
   if (stat.isDirectory()) return { kind: "dir" };
   const ext = path.extname(filePath).toLowerCase();
   if (MARKDOWN_EXTS.has(ext)) return { kind: "markdown", mime: "text/markdown" };
+  if (HTML_EXTS.has(ext)) return { kind: "html", mime: "text/html" };
+  if (PDF_EXTS.has(ext)) return { kind: "pdf", mime: "application/pdf" };
+  if (ext in MODEL3D_MIMES) return { kind: "model3d", mime: MODEL3D_MIMES[ext] };
   if (ext in IMAGE_MIMES) return { kind: "image", mime: IMAGE_MIMES[ext] };
   if (ext in AUDIO_MIMES) return { kind: "audio", mime: AUDIO_MIMES[ext] };
   if (ext in VIDEO_MIMES) return { kind: "video", mime: VIDEO_MIMES[ext] };
@@ -359,7 +392,7 @@ export function readFilePreview(
   if (kind === "dir") {
     return { kind, path: resolved, name, size: 0 };
   }
-  if (kind === "markdown" || kind === "text") {
+  if (kind === "markdown" || kind === "text" || kind === "html") {
     const truncated = stat.size > MAX_TEXT_PREVIEW_BYTES;
     const toRead = Math.min(stat.size, MAX_TEXT_PREVIEW_BYTES);
     const buf = Buffer.alloc(toRead);
@@ -371,6 +404,7 @@ export function readFilePreview(
         path: resolved,
         name,
         size: stat.size,
+        mtimeMs: stat.mtimeMs,
         text: buf.subarray(0, bytesRead).toString("utf8"),
         truncated,
         mime,
@@ -381,7 +415,7 @@ export function readFilePreview(
   }
   if (kind === "image" || kind === "audio" || kind === "video") {
     if (stat.size > MAX_MEDIA_PREVIEW_BYTES) {
-      return { kind, path: resolved, name, size: stat.size, mime, tooLarge: true };
+      return { kind, path: resolved, name, size: stat.size, mtimeMs: stat.mtimeMs, mime, tooLarge: true };
     }
     const raw = fs.readFileSync(resolved);
     return {
@@ -389,19 +423,39 @@ export function readFilePreview(
       path: resolved,
       name,
       size: stat.size,
+      mtimeMs: stat.mtimeMs,
       mime,
       bytes: new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength),
       tooLarge: false,
     };
   }
-  return { kind, path: resolved, name, size: stat.size, mime };
+  if (kind === "model3d") {
+    return {
+      kind,
+      path: resolved,
+      name,
+      size: stat.size,
+      mtimeMs: stat.mtimeMs,
+      mime,
+      tooLarge: stat.size > MAX_3D_BYTES,
+    };
+  }
+  return { kind, path: resolved, name, size: stat.size, mtimeMs: stat.mtimeMs, mime };
 }
 
-/** Non-blocking file preview reader for Electron IPC so 40 MB media previews never freeze the main thread. */
+export interface ReadFilePreviewOptions {
+  /** When true (Electron IPC with `vf-viewer://`), omit binary bytes so media/PDF/3D stream directly from disk. */
+  streamMedia?: boolean;
+  /** Maximum inline UTF-8 text bytes to read (defaults to 512 KB when streaming, 256 KB otherwise). */
+  maxTextBytes?: number;
+}
+
+/** Non-blocking file preview reader for Electron IPC so large media previews never freeze or bloat the main thread. */
 export async function readFilePreviewAsync(
   target: string,
   protectedPaths: readonly string[] = [],
   home = os.homedir(),
+  options: ReadFilePreviewOptions = {},
 ): Promise<FilePreviewData> {
   const clean = target.trim();
   if (!clean || clean.includes("\0") || !path.isAbsolute(clean)) {
@@ -421,11 +475,12 @@ export async function readFilePreviewAsync(
   }
   const { kind, mime } = classifyFileKind(resolved, stat);
   if (kind === "dir") {
-    return { kind, path: resolved, name, size: 0 };
+    return { kind, path: resolved, name, size: 0, mtimeMs: stat.mtimeMs };
   }
-  if (kind === "markdown" || kind === "text") {
-    const truncated = stat.size > MAX_TEXT_PREVIEW_BYTES;
-    const toRead = Math.min(stat.size, MAX_TEXT_PREVIEW_BYTES);
+  const textLimit = options.maxTextBytes ?? (options.streamMedia ? MAX_STREAM_TEXT_PREVIEW_BYTES : MAX_TEXT_PREVIEW_BYTES);
+  if (kind === "markdown" || kind === "text" || kind === "html") {
+    const truncated = stat.size > textLimit;
+    const toRead = Math.min(stat.size, textLimit);
     const buf = Buffer.alloc(toRead);
     const handle = await fs.promises.open(resolved, "r");
     try {
@@ -435,6 +490,7 @@ export async function readFilePreviewAsync(
         path: resolved,
         name,
         size: stat.size,
+        mtimeMs: stat.mtimeMs,
         text: buf.subarray(0, bytesRead).toString("utf8"),
         truncated,
         mime,
@@ -443,22 +499,219 @@ export async function readFilePreviewAsync(
       await handle.close();
     }
   }
-  if (kind === "image" || kind === "audio" || kind === "video") {
-    if (stat.size > MAX_MEDIA_PREVIEW_BYTES) {
-      return { kind, path: resolved, name, size: stat.size, mime, tooLarge: true };
+  if (kind === "image" || kind === "audio" || kind === "video" || kind === "pdf" || kind === "model3d") {
+    if (options.streamMedia) {
+      const tooLarge =
+        (kind === "image" && stat.size > MAX_STREAM_IMAGE_BYTES) ||
+        (kind === "model3d" && stat.size > MAX_3D_BYTES);
+      // Include bounded SVG markup alongside the streamed image URL so Viewer can offer a Source toggle.
+      let svgText: string | undefined;
+      let svgTruncated: boolean | undefined;
+      if (kind === "image" && mime === "image/svg+xml" && !tooLarge) {
+        const cap = Math.min(stat.size, MAX_TEXT_PREVIEW_BYTES);
+        svgTruncated = stat.size > MAX_TEXT_PREVIEW_BYTES;
+        const buf = Buffer.alloc(cap);
+        const handle = await fs.promises.open(resolved, "r");
+        try {
+          const { bytesRead } = await handle.read(buf, 0, cap, 0);
+          svgText = buf.subarray(0, bytesRead).toString("utf8");
+        } finally {
+          await handle.close();
+        }
+      }
+      return {
+        kind,
+        path: resolved,
+        name,
+        size: stat.size,
+        mtimeMs: stat.mtimeMs,
+        mime,
+        streamed: !tooLarge,
+        tooLarge,
+        ...(svgText !== undefined ? { text: svgText, truncated: svgTruncated } : {}),
+      };
     }
-    const raw = await fs.promises.readFile(resolved);
+    if (kind === "image" || kind === "audio" || kind === "video") {
+      if (stat.size > MAX_MEDIA_PREVIEW_BYTES) {
+        return { kind, path: resolved, name, size: stat.size, mtimeMs: stat.mtimeMs, mime, tooLarge: true };
+      }
+      const raw = await fs.promises.readFile(resolved);
+      return {
+        kind,
+        path: resolved,
+        name,
+        size: stat.size,
+        mtimeMs: stat.mtimeMs,
+        mime,
+        bytes: new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength),
+        tooLarge: false,
+      };
+    }
     return {
       kind,
       path: resolved,
       name,
       size: stat.size,
+      mtimeMs: stat.mtimeMs,
       mime,
-      bytes: new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength),
-      tooLarge: false,
+      ...(kind === "model3d" ? { tooLarge: stat.size > MAX_3D_BYTES } : {}),
     };
   }
-  return { kind, path: resolved, name, size: stat.size, mime };
+  return { kind, path: resolved, name, size: stat.size, mtimeMs: stat.mtimeMs, mime };
+}
+
+const SIBLING_LIMIT = 150;
+
+/**
+ * Lists viewable sibling files in the same parent folder as `targetPath` (excluding Protected Paths),
+ * sorted naturally so images/documents/media can be stepped through smoothly in the Viewer.
+ */
+export async function listViewerSiblingsAsync(
+  targetPath: string,
+  protectedPaths: readonly string[] = [],
+  home = os.homedir(),
+): Promise<ViewerArtifact[]> {
+  let resolvedTarget: string;
+  try {
+    resolvedTarget = await fs.promises.realpath(targetPath);
+  } catch {
+    return [];
+  }
+  const dir = path.dirname(resolvedTarget);
+  let entries: fs.Dirent[];
+  try {
+    entries = await fs.promises.readdir(dir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const results: ViewerArtifact[] = [];
+  const bounded = entries.slice(0, 400);
+  await Promise.all(
+    bounded.map(async (entry) => {
+      if (HIDDEN.has(entry.name) || entry.name.startsWith(".")) return;
+      const full = path.join(dir, entry.name);
+      let real: string;
+      let stat: fs.Stats;
+      try {
+        real = await fs.promises.realpath(full);
+        stat = await fs.promises.stat(real);
+      } catch {
+        return;
+      }
+      if (!stat.isFile()) return;
+      if (matchProtectedPath(real, protectedPaths, { homeDir: home }) !== null) return;
+      const { kind, mime } = classifyFileKind(real, stat);
+      if (!isPreviewableFileKind(kind)) return;
+      results.push({
+        path: real,
+        name: entry.name,
+        kind,
+        mime,
+        size: stat.size,
+        mtimeMs: stat.mtimeMs,
+        source: "scan",
+        addedAt: stat.mtimeMs,
+      });
+    }),
+  );
+  results.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }));
+  return results.slice(0, SIBLING_LIMIT);
+}
+
+const SCAN_SKIP_DIRS = new Set([
+  ".git",
+  "node_modules",
+  "dist-electron",
+  ".next",
+  ".nuxt",
+  "target",
+  ".venv",
+  "venv",
+  "__pycache__",
+  ".cache",
+  ".turbo",
+  ".vite",
+  "coverage",
+]);
+
+/**
+ * Bounded non-blocking scan of a workspace for recently modified viewable artifacts (images, PDFs,
+ * video, audio, 3D models, HTML, Markdown), respecting Protected Paths and directory depth/count limits.
+ */
+export async function scanRecentWorkspaceArtifactsAsync(
+  workspaceRoot: string,
+  protectedPaths: readonly string[] = [],
+  home = os.homedir(),
+  opts: {
+    workspaceId?: string;
+    workspaceName?: string;
+    maxDepth?: number;
+    maxEntries?: number;
+    limit?: number;
+    preferVisual?: boolean;
+  } = {},
+): Promise<ViewerArtifact[]> {
+  let rootReal: string;
+  try {
+    rootReal = await fs.promises.realpath(workspaceRoot);
+  } catch {
+    return [];
+  }
+  const maxDepth = opts.maxDepth ?? 3;
+  const maxEntries = opts.maxEntries ?? 400;
+  const limit = opts.limit ?? 30;
+  let seen = 0;
+  const found: ViewerArtifact[] = [];
+  const queue: Array<{ dir: string; depth: number }> = [{ dir: rootReal, depth: 0 }];
+
+  while (queue.length > 0 && seen < maxEntries) {
+    const current = queue.shift()!;
+    let entries: fs.Dirent[];
+    try {
+      entries = await fs.promises.readdir(current.dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (seen >= maxEntries) break;
+      if (entry.name.startsWith(".") || SCAN_SKIP_DIRS.has(entry.name)) continue;
+      seen += 1;
+      const full = path.join(current.dir, entry.name);
+      let real: string;
+      let stat: fs.Stats;
+      try {
+        real = await fs.promises.realpath(full);
+        stat = await fs.promises.stat(real);
+      } catch {
+        continue;
+      }
+      if (matchProtectedPath(real, protectedPaths, { homeDir: home, cwd: rootReal }) !== null) continue;
+      if (stat.isDirectory()) {
+        if (current.depth < maxDepth) queue.push({ dir: real, depth: current.depth + 1 });
+        continue;
+      }
+      if (!stat.isFile()) continue;
+      const { kind, mime } = classifyFileKind(real, stat);
+      if (!isPreviewableFileKind(kind)) continue;
+      if (opts.preferVisual && kind === "text") continue;
+      const relPath = path.relative(rootReal, real).split(path.sep).join("/");
+      found.push({
+        path: real,
+        name: entry.name,
+        relPath,
+        kind,
+        mime,
+        size: stat.size,
+        mtimeMs: stat.mtimeMs,
+        ...(opts.workspaceId ? { workspaceId: opts.workspaceId } : {}),
+        ...(opts.workspaceName ? { workspaceName: opts.workspaceName } : {}),
+        source: "scan",
+        addedAt: stat.mtimeMs,
+      });
+    }
+  }
+  found.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  return found.slice(0, limit);
 }
 
 /**

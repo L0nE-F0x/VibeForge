@@ -19,6 +19,8 @@ import { FolderTurns, type SavedTurn } from "./service/turns.js";
 import { MessageDesk, type InboxCommand, type TaskResult, type TellInput, type TellResult, type WhoResult } from "./service/messages.js";
 import { OrchestratorDesk } from "./service/orchestrator.js";
 import { RambleDesk } from "./service/rambles.js";
+import { ViewerDesk, type PresentViewerInput, type PresentViewerResult } from "./service/viewer.js";
+import type { ViewerArtifact, ViewerContextData, ViewerStateSnapshot } from "../shared/viewer.js";
 import os from "node:os";
 import path from "node:path";
 import { detectLocalRuntimes, probeLocalServer, LOCAL_ENGINE_ID, normalizeLocalUrl, type LocalRuntimeStatus, type LocalServerProbe } from "./local.js";
@@ -85,6 +87,7 @@ export class TeamService extends ServiceCore {
   );
   readonly orchestrator = new OrchestratorDesk(this, this.workspaces, this.messages, this.tasks, this.routines, this.runs, this.library, this.chats);
   readonly rambles = new RambleDesk(this, this.orchestrator);
+  readonly viewer = new ViewerDesk(this);
 
   /** The Local AI server started from Settings → Local AI → Run a server. */
   private readonly localServer: LocalServerRunner;
@@ -92,6 +95,7 @@ export class TeamService extends ServiceCore {
   constructor(options: DeskOptions) {
     super(options);
     this.orchestrator.rambleSummaryProvider = () => ({ count: this.rambles.count(), items: this.rambles.summaries(10) });
+    this.orchestrator.viewer = this.viewer;
     // Each live CLI's exact session, read from its own log, so a close can't lose which one it was.
     this.sessions.start();
     this.swarmWatch.start();
@@ -1092,6 +1096,24 @@ export class TeamService extends ServiceCore {
 
   storageSummary(): StorageSummary {
     return this.runs.storageSummary();
+  }
+
+  // ---------------------------------------------------------------- viewer
+
+  presentInViewer(input: PresentViewerInput): PresentViewerResult {
+    return this.viewer.present(input);
+  }
+
+  viewerRecent(workspaceId?: string, limit?: number): Promise<ViewerArtifact[]> {
+    return this.viewer.listRecent(workspaceId, limit);
+  }
+
+  viewerContext(targetPath: string, workspaceId?: string): Promise<ViewerContextData> {
+    return this.viewer.contextForFile(targetPath, workspaceId);
+  }
+
+  reportViewerState(state: Partial<ViewerStateSnapshot>): ViewerStateSnapshot {
+    return this.viewer.reportState(state);
   }
 
   // ---------------------------------------------------------------- shell runs

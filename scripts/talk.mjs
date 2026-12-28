@@ -64,6 +64,17 @@ const USAGE = `Talk to the other coding CLIs open in VibeForge.
       Bring a task you handed out into your folder as uncommitted changes, ending its
       session. Only when Settings → Agents together lets the CLI that handed it out.
 
+  vibeforge show [--expand | --fullscreen] [--focus] [--title "<label>"] [--line <n>] <path> [<path>...]
+  vibeforge view [--expand | --fullscreen] [--focus] [--title "<label>"] [--line <n>] <path> [<path>...]
+      Display a generated image, video, audio, PDF, 3D model, Markdown, HTML or code file
+      directly inside VibeForge's integrated Viewer (slide-out panel in Code). Pass multiple
+      paths to load them together into the Viewer filmstrip.
+      --expand      expand the Viewer across VibeForge's interior (keeps top navigation bar visible).
+      --fullscreen  open the Viewer in true fullscreen.
+      --focus       also switch VibeForge to Code and focus the workspace.
+      --title       optional display label shown in the Viewer header.
+      --line        highlight and scroll to line <n> in text/code files.
+
   vibeforge remember "<one line>"
       Propose a line for your agent's memory: lessons about this agent's work,
       preferences and decisions that should still matter next week (not progress notes,
@@ -128,10 +139,11 @@ async function readStdin() {
  * @param {string[]} args
  */
 function parse(command, args) {
-  /** @type {{ wait: boolean, start: boolean, title: string | undefined, timeout: number | undefined, kind: SenderKind | undefined, re: string | undefined, replace: string | undefined }} */
-  const flags = { wait: false, start: true, title: undefined, timeout: undefined, kind: undefined, re: undefined, replace: undefined };
+  /** @type {{ wait: boolean, start: boolean, title: string | undefined, timeout: number | undefined, kind: SenderKind | undefined, re: string | undefined, replace: string | undefined, mode: "docked" | "expanded" | "fullscreen" | undefined, line: number | undefined, focus: boolean }} */
+  const flags = { wait: false, start: true, title: undefined, timeout: undefined, kind: undefined, re: undefined, replace: undefined, mode: undefined, line: undefined, focus: false };
   // remember and inbox have no options of their own: a line or a new text may start with one.
   const allowOptions = command !== "remember" && command !== "inbox";
+  const isShow = command === "show" || command === "view";
   const words = [];
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
@@ -163,6 +175,32 @@ function parse(command, args) {
       }
       flags.replace = id ?? "";
       continue;
+    }
+    if (isShow) {
+      if (arg === "--expand" || arg === "--expanded") {
+        flags.mode = "expanded";
+        continue;
+      }
+      if (arg === "--fullscreen" || arg === "--full-screen") {
+        flags.mode = "fullscreen";
+        continue;
+      }
+      if (arg === "--dock" || arg === "--docked") {
+        flags.mode = "docked";
+        continue;
+      }
+      if (arg === "--focus") {
+        flags.focus = true;
+        continue;
+      }
+      if (arg === "--line") {
+        flags.line = Number(args[++i]);
+        continue;
+      }
+      if (arg.startsWith("--line=")) {
+        flags.line = Number(arg.slice(7));
+        continue;
+      }
     }
     if (allowOptions) {
       if (arg === "--wait") {
@@ -196,6 +234,7 @@ function parse(command, args) {
     words.push(arg);
   }
   if (flags.timeout !== undefined && !(flags.timeout > 0)) fail("--timeout takes a number of minutes", 2);
+  if (flags.line !== undefined && (!Number.isInteger(flags.line) || flags.line <= 0)) fail("--line takes a positive line number", 2);
   return { flags, words };
 }
 
@@ -314,6 +353,24 @@ try {
     if (!answer.ok) fail(answer.error ?? "VibeForge refused that.");
     process.stdout.write(`${answer.files.length ? `Applied ${answer.files.join(", ")}. ` : ""}${answer.note}\n`);
     process.exit(answer.conflicts.length ? 1 : 0);
+  }
+  if (command === "show" || command === "view") {
+    if (!words.length) fail(`${command} needs at least one file path\n\n${USAGE}`, 2);
+    const answer = await ask({
+      op: "show",
+      ...auth,
+      paths: words,
+      cwd: process.cwd(),
+      ...(flags.mode ? { mode: flags.mode } : {}),
+      ...(flags.title ? { title: flags.title } : {}),
+      ...(flags.line ? { line: flags.line } : {}),
+      ...(flags.focus ? { focus: true } : {}),
+    });
+    if (!answer.ok) fail(answer.error ?? "VibeForge refused that.");
+    const extra = answer.count > 1 ? ` (+${answer.count - 1} more in gallery)` : "";
+    const where = answer.workspace ? ` in ${answer.workspace}` : "";
+    process.stdout.write(`Shown ${answer.name}${extra} in VibeForge Viewer${where}.\n`);
+    process.exit(0);
   }
   if (command === "remember") {
     let text = words.join(" ");
