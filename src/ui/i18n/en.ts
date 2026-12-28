@@ -223,7 +223,7 @@ export const en = {
   "tour.remote.title": "Remote: your other computer",
   "tour.remote.body": "See and control another computer that runs VibeForge, over Tailscale. Copy a pairing link from **Settings → Phone & remote** there and paste it here. Beside its live screen you can steer its coding sessions and talk to its Viby. It stays off until you turn it on at the other computer.",
   "tour.room.title": "Make room",
-  "tour.room.body": "Drag the edge of any side panel to resize it, or collapse it to a slim strip. VibeForge remembers your layout.",
+  "tour.room.body": "Drag the edge of any side panel to resize it, or collapse it to a slim strip. In Code, your filters, sort and workspace right-click menu stay available while collapsed, and VibeForge remembers your layout.",
   "tour.more.title": "Settings: the rest of the desk",
   "tour.more.body": "**Phone** puts your desk on your phone — watch CLIs, call Viby, or view and control your desktop screen live with **wayvnc**. **Sync** keeps a workspace on your other machine. **Voice** sets up dictation, calls and Viby's voice. **Local AI** connects your own local or home-network model server, and can start and stop one for you. Appearance pins a theme and a language. **Security & privacy** locks VibeForge behind a PIN or passphrase, hides paths and codes while you stream or share your screen, and has an **Emergency Lockdown** that closes every outside door at once. Local AI, Phone, Sync and Computer use stay off until you turn them on.",
   "tour.whichOne.body": "What you want, and where to do it. Help in the rail has this list too.",

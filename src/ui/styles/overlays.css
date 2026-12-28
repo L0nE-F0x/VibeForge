@@ -264,7 +264,7 @@ body.over-page > div {
 .popover {
   position: fixed;
   z-index: 70;
-  min-width: 260px;
+  min-width: min(260px, calc(100vw - 16px));
   max-width: min(420px, calc(100vw - 16px));
   max-height: 60vh;
   overflow: auto;

@@ -108,6 +108,48 @@ export function placeTip(anchor: Box, size: Size, side: Side, viewport: Size, av
   return { left: clampX(fallback.left), top: clampY(fallback.top) };
 }
 
+const POPOVER_EDGE = 8;
+const POPOVER_GAP_X = 8;
+const POPOVER_GAP_Y = 6;
+
+export interface PopoverPlacementOptions {
+  align?: "start" | "end";
+  side?: "bottom" | "right";
+  railTop?: boolean;
+}
+
+/**
+ * Where a floating menu or popover sits beside `anchor` without clipping past the viewport.
+ * `side: "right"` opens beside a collapsed strip item; `side: "bottom"` opens below (or above
+ * when room runs out), keeping the left-rail beside-anchor placement for narrow left-rail buttons.
+ */
+export function placePopover(
+  anchor: Box,
+  size: Size,
+  viewport: Size,
+  opts?: PopoverPlacementOptions,
+): Box {
+  const align = opts?.align ?? "start";
+  const side = opts?.side ?? "bottom";
+  const maxLeft = Math.max(POPOVER_EDGE, viewport.width - size.width - POPOVER_EDGE);
+  const maxTop = Math.max(POPOVER_EDGE, viewport.height - size.height - POPOVER_EDGE);
+  let left: number;
+  let top: number;
+  if (side === "right" || (!opts?.railTop && align === "start" && anchor.left < 80 && anchor.right < 80)) {
+    left = Math.max(POPOVER_EDGE, Math.min(anchor.right + POPOVER_GAP_X, maxLeft));
+    top = Math.max(POPOVER_EDGE, Math.min(anchor.top, maxTop));
+  } else {
+    const rawLeft = align === "end" ? anchor.right - size.width : anchor.left;
+    left = Math.max(POPOVER_EDGE, Math.min(rawLeft, maxLeft));
+    let rawTop = anchor.bottom + POPOVER_GAP_Y;
+    if (rawTop + size.height > viewport.height - POPOVER_EDGE) {
+      rawTop = anchor.top - size.height - POPOVER_GAP_Y;
+    }
+    top = Math.max(POPOVER_EDGE, Math.min(rawTop, maxTop));
+  }
+  return { left, top, right: left + size.width, bottom: top + size.height };
+}
+
 /**
  * The toast stack's distance from the right edge: `edge` as usual, or far enough left to clear
  * `avoid` when the stack would land on it and there is room beside it.

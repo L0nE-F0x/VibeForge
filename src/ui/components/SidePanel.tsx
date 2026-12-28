@@ -1,5 +1,5 @@
 import { PanelLeftClose, PanelLeftOpen, type LucideIcon } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { forwardRef, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ButtonHTMLAttributes, type ReactNode } from "react";
 import { useT } from "../i18n/index.js";
 import { markKeyboardNavigation, pushOverlay } from "../overlays.js";
 import { isShortcut, shortcutKeys } from "../shortcuts.js";
@@ -54,6 +54,7 @@ export function useNarrowStage(): boolean {
       checkStage();
       return () => narrowListeners.delete(notify);
     },
+    () => narrowNow,
     () => narrowNow,
   );
 }
@@ -181,6 +182,7 @@ export function SidePanel({
   className,
   scrollKey = id,
   quietTitle,
+  onCollapsedChange,
 }: {
   id: string;
   title: ReactNode;
@@ -199,6 +201,8 @@ export function SidePanel({
   className?: string;
   /** Which remembered scroll position the list uses, when one panel shows different lists. */
   scrollKey?: string;
+  /** Notified whenever the effective collapsed state changes (manual toggle, Ctrl+Shift+B, or narrow stage). */
+  onCollapsedChange?: (collapsed: boolean) => void;
 }) {
   const t = useT();
   const [state, setState] = useState<PanelState>(() => load(id, { width: defaultWidth, collapsed: false }));
@@ -240,21 +244,42 @@ export function SidePanel({
     return () => window.removeEventListener(TOGGLE_PANEL_EVENT, toggle);
   }, [id, primary]);
 
+  const collapsed = narrow ? !floating : state.collapsed;
+
+  useEffect(() => {
+    onCollapsedChange?.(collapsed);
+  }, [collapsed, onCollapsedChange]);
+
   useLayoutEffect(() => {
-    const top = scrolled.get(scrollKey);
-    const list = ref.current?.querySelector<HTMLElement>(".list-scroll");
+    const list = ref.current?.querySelector<HTMLElement>(collapsed ? ".list-strip" : ".list-scroll");
+    const top = scrolled.get(collapsed ? `${scrollKey}:strip` : scrollKey);
     if (list && top) list.scrollTop = top;
-  }, [scrollKey, state.collapsed]);
+  }, [scrollKey, collapsed]);
 
   const rememberScroll = (event: React.UIEvent) => {
     const target = event.target as HTMLElement;
     if (target.classList.contains("list-scroll")) scrolled.set(scrollKey, target.scrollTop);
+    else if (target.classList.contains("list-strip")) scrolled.set(`${scrollKey}:strip`, target.scrollTop);
   };
 
-  // With a row focused (click one, or Tab in), ↑/↓ open the one above or below; Home/End the ends.
+  // With a row focused (click one, or Tab in), ↑/↓ move through the list (and open rows in the expanded list); Home/End go to the ends.
   const moveInList = (event: React.KeyboardEvent) => {
-    if (!isShortcut("list.move", event)) return;
-    const row = (event.target as HTMLElement).closest<HTMLElement>(".list-scroll :is(.row, .run-row)");
+    if (event.defaultPrevented || !isShortcut("list.move", event)) return;
+    const target = event.target as HTMLElement;
+    const stripItem = target.closest<HTMLElement>(".list-strip .strip-item");
+    const stripList = stripItem?.closest(".list-strip");
+    if (stripItem && stripList) {
+      const items = [...stripList.querySelectorAll<HTMLElement>(".strip-item:not(:disabled)")];
+      const at = items.indexOf(stripItem);
+      if (at < 0) return;
+      const next = event.key === "Home" ? items[0] : event.key === "End" ? items[items.length - 1] : items[at + (event.key === "ArrowDown" ? 1 : -1)];
+      event.preventDefault();
+      if (!next || next === stripItem) return;
+      next.focus();
+      next.scrollIntoView({ block: "nearest" });
+      return;
+    }
+    const row = target.closest<HTMLElement>(".list-scroll :is(.row, .run-row)");
     const list = row?.closest(".list-scroll");
     if (!row || !list) return;
     const rows = [...list.querySelectorAll<HTMLElement>(".row, .run-row")];
@@ -295,7 +320,6 @@ export function SidePanel({
     window.addEventListener("pointercancel", up);
   };
 
-  const collapsed = narrow ? !floating : state.collapsed;
   useSelectionGlide(ref, !collapsed);
 
   // Esc puts a floating panel away, unless a menu or dialog above it is the one open.
@@ -387,25 +411,32 @@ export function StripMark({ mark, status }: { mark: string; status?: ReactNode }
   );
 }
 
-export function StripItem({
-  label,
-  selected,
-  className,
-  onClick,
-  children,
-  badge,
-}: {
+export interface StripItemProps extends Omit<ButtonHTMLAttributes<HTMLButtonElement>, "children" | "onClick"> {
   label: string;
   selected?: boolean;
   className?: string;
   onClick: (event: React.MouseEvent<HTMLButtonElement>) => void;
   children: ReactNode;
   badge?: ReactNode;
-}) {
+}
+
+export const StripItem = forwardRef<HTMLButtonElement, StripItemProps>(function StripItem(
+  { label, selected, className, onClick, children, badge, type = "button", ...rest },
+  ref,
+) {
   return (
-    <button type="button" className={cx("strip-item", className)} aria-current={selected || undefined} aria-label={label} onClick={onClick} {...tipProps(label, { side: "right" })}>
+    <button
+      ref={ref}
+      type={type}
+      className={cx("strip-item", className)}
+      aria-current={selected || undefined}
+      aria-label={label}
+      onClick={onClick}
+      {...tipProps(label, { side: "right" })}
+      {...rest}
+    >
       {children}
       {badge}
     </button>
   );
-}
+});

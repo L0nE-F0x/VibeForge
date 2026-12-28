@@ -6,6 +6,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+## [4.11.1] - 2026-12-28
+
+Code's collapsed Workspaces sidebar now keeps your active filters and sorting across collapse and expand transitions and supports every workspace right-click and keyboard context-menu action beside the strip.
+
+### Fixed
+
+- **Code's collapsed Workspaces sidebar keeps your filters and supports right-click menus.** Collapsing the Workspaces panel now preserves active filters, sorting, grouping, search and category tabs across collapse/expand and narrow-stage transitions, and every workspace context-menu action (side-by-side, Start with agent, Open folder/branch/copy setup, Sync, Mute/Unmute, Rename, Categories, New category and Remove) works from the collapsed strip via right-click or keyboard (`Shift`+`F10` / Menu key), positioned beside the strip without clipping.
+
 ## [4.11.0] - 2026-12-27
 
 A faster, lighter multi-tab Browser with Quick Tab Search, an optional Bookmarks bar, a Recently closed list, and adjustable tab sleeping and memory controls.
@@ -2407,7 +2415,8 @@ curl -fsSL https://vibe-forge.net/install | bash
 
 The installer now installs the newest release rather than the latest commit.
 
-[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v4.11.0...HEAD
+[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v4.11.1...HEAD
+[4.11.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.11.1
 [4.11.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.11.0
 [4.10.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.10.1
 [4.10.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.10.0
