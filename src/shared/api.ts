@@ -107,6 +107,8 @@ import type {
   PhoneStep,
   PhoneTurn,
   RemoteDeskPayload,
+  RemoteDiffPayload,
+  RemoteLaunchInput,
   RemoteMachine,
   RemoteMachineState,
   RemoteOrchestratorPayload,
@@ -132,6 +134,8 @@ export type {
   PhoneStep,
   PhoneTurn,
   RemoteDeskPayload,
+  RemoteDiffPayload,
+  RemoteLaunchInput,
   RemoteMachine,
   RemoteMachineState,
   RemoteOrchestratorPayload,
@@ -440,7 +444,7 @@ export type {
   PlanSummary,
   Activity,
 };
-export type { UsageSource, UsageSpan, UsagePeriod, UsageLimit, Tokens } from "../core/usage.js";
+export type { UsageSource, UsageSpan, UsagePeriod, UsageLimit, Tokens, WorkspaceUsageEntry } from "../core/usage.js";
 export type { PlanProvider, PlanWindow, PlanPoint, PlanProblem, PlanId } from "../core/plans.js";
 export type { Workspace, WorkspaceCategory, WorkspaceCopySetup, RoutineRunResult, RunOrigin, RunStatus, PaneLaunch, UnreadableFile, CutOff, CodeWorkbenchEvent, CodeWorkbenchScope } from "../core/types.js";
 export type { CutOffRun } from "../core/team-service.js";
@@ -689,6 +693,18 @@ export interface DockBounds {
   height: number;
 }
 
+export type DockViewport = "desktop" | "tablet" | "mobile";
+
+export interface DockLogEntry {
+  id: string;
+  kind: "console" | "http";
+  level: "warn" | "error";
+  text: string;
+  url?: string;
+  status?: number;
+  at: string;
+}
+
 export interface DockState {
   /** The workspace this page belongs to. A late event from another workspace is ignored. */
   workspaceId: string;
@@ -698,6 +714,10 @@ export interface DockState {
   canGoBack: boolean;
   canGoForward: boolean;
   error: string | null;
+  zoom?: number;
+  viewport?: DockViewport;
+  logs?: DockLogEntry[];
+  find?: { active: number; total: number } | null;
 }
 
 export interface DeskMethods {
@@ -1172,7 +1192,10 @@ export interface DeskMethods {
   "dock.release": (workspaceId: string) => void;
   /** The dock's page as a JPEG data URL, or null when it has nothing on screen. */
   "dock.capture": () => string | null;
-  "dock.command": (command: "back" | "forward" | "reload" | "stop" | "devtools") => void;
+  "dock.command": (command: "back" | "forward" | "reload" | "hard-reload" | "stop" | "devtools" | "zoom-in" | "zoom-out" | "zoom-reset" | "clear-logs") => void;
+  "dock.viewport": (mode: DockViewport) => void;
+  "dock.find": (query: string, opts?: { forward?: boolean; findNext?: boolean }) => void;
+  "dock.findStop": () => void;
 
   /** Where a stack of notifications drawn over a live web page is, by its window's name. */
   "overPage.place": (name: string, bounds: DockBounds) => void;
@@ -1256,7 +1279,10 @@ export interface DeskMethods {
   "remote.sessionSend": (machineId: string, input: { ptyId: string; runId: string; text: string; force?: boolean }) => { working: true } | { working: false; ptyId: string; runId: string };
   "remote.sessionStop": (machineId: string, ptyId: string) => void;
   "remote.sessionKey": (machineId: string, input: { ptyId: string; key: PhoneKeyName }) => void;
-  "remote.launch": (machineId: string, input: { workspaceId: string; agentId: string; engineId: string; prompt: string }) => { ptyId: string; runId: string };
+  "remote.launch": (machineId: string, input: RemoteLaunchInput) => { ptyId: string; runId: string };
+  "remote.diff": (machineId: string, query: { kind: "run" | "task" | "copy" | "routine"; id: string }) => RemoteDiffPayload;
+  "remote.applyCopy": (machineId: string, input: { kind: "task" | "copy" | "routine"; id: string; skip?: string[] }) => { applied: number; conflicts?: string[] };
+  "remote.discardCopy": (machineId: string, input: { kind: "task" | "copy" | "routine"; id: string }) => { ok: true };
   "remote.orchestratorGet": (machineId: string) => RemoteOrchestratorPayload;
   "remote.orchestratorAsk": (machineId: string, text: string, images?: string[]) => void;
   "remote.orchestratorRun": (machineId: string, turnId: string) => void;

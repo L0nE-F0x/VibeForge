@@ -2,6 +2,7 @@ import {
   AudioLines,
   ChevronDown,
   ChevronRight,
+  FileDiff,
   ImagePlus,
   Play,
   Plus,
@@ -16,6 +17,7 @@ import type {
   DeskSession,
   PhoneKeyName,
   RemoteDeskPayload,
+  RemoteDiffPayload,
   RemoteMachine,
   RemoteOrchestratorPayload,
   RemoteSessionPayload,
@@ -167,6 +169,10 @@ function RemoteSessionsPane({
   const [launchWorkspaceId, setLaunchWorkspaceId] = useState("");
   const [launchWho, setLaunchWho] = useState("");
   const [launchPrompt, setLaunchPrompt] = useState("");
+  const [launchModel, setLaunchModel] = useState("");
+  const [launchEffort, setLaunchEffort] = useState("");
+  const [launchCopy, setLaunchCopy] = useState(false);
+  const [remoteDiff, setRemoteDiff] = useState<{ runId: string; data: RemoteDiffPayload | null; loading: boolean; error?: string } | null>(null);
 
   const [promptDraft, setPromptDraft] = useState("");
   const [needsForceSend, setNeedsForceSend] = useState(false);
@@ -260,8 +266,14 @@ function RemoteSessionsPane({
         agentId,
         engineId,
         prompt,
+        ...(launchModel.trim() ? { model: launchModel.trim() } : {}),
+        ...(launchEffort ? { effort: launchEffort } : {}),
+        ...(launchCopy ? { copy: true } : {}),
       });
       setLaunchPrompt("");
+      setLaunchModel("");
+      setLaunchEffort("");
+      setLaunchCopy(false);
       setLauncherOpen(false);
       setExpandedTarget({ ptyId: res.ptyId, runId: res.runId });
       setExpandedKey(`${res.ptyId}:${res.runId}`);
@@ -344,6 +356,30 @@ function RemoteSessionsPane({
                   </option>
                 ))}
               </Select>
+              <div className="hstack" style={{ gap: 6 }}>
+                <Input
+                  value={launchModel}
+                  onChange={(e) => setLaunchModel(e.target.value)}
+                  placeholder={t("phone.modelPlaceholder")}
+                  aria-label={t("phone.model")}
+                />
+                <Select
+                  value={launchEffort}
+                  onChange={(e) => setLaunchEffort(e.target.value)}
+                  aria-label={t("phone.effort")}
+                  style={{ width: 110, flex: "none" }}
+                >
+                  <option value="">{t("phone.effortDefault")}</option>
+                  <option value="low">low</option>
+                  <option value="medium">medium</option>
+                  <option value="high">high</option>
+                  <option value="max">max</option>
+                </Select>
+              </div>
+              <label className="hstack" style={{ gap: 6, fontSize: "var(--fs-xs)", cursor: "pointer" }}>
+                <input type="checkbox" checked={launchCopy} onChange={(e) => setLaunchCopy(e.target.checked)} />
+                <span>{t("remote.isolatedCopy")}</span>
+              </label>
               <TextArea
                 rows={3}
                 value={launchPrompt}
@@ -420,6 +456,47 @@ function RemoteSessionsPane({
 
                   {isExpanded && (
                     <div className="remote-session-body vstack" style={{ gap: 8 }}>
+                      {activeRunId && (
+                        <div className="vstack" style={{ gap: 6 }}>
+                          <div className="hstack" style={{ gap: 6 }}>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              icon={FileDiff}
+                              onClick={() => {
+                                if (remoteDiff?.runId === activeRunId) {
+                                  setRemoteDiff(null);
+                                  return;
+                                }
+                                setRemoteDiff({ runId: activeRunId, data: null, loading: true });
+                                void call("remote.diff", machine.id, { kind: "run", id: activeRunId })
+                                  .then((data) => setRemoteDiff({ runId: activeRunId, data, loading: false }))
+                                  .catch((err: unknown) =>
+                                    setRemoteDiff({
+                                      runId: activeRunId,
+                                      data: null,
+                                      loading: false,
+                                      error: err instanceof Error ? err.message : t("common.failed"),
+                                    }),
+                                  );
+                              }}
+                            >
+                              {remoteDiff?.runId === activeRunId ? t("remote.hideDiff") : t("remote.viewDiff")}
+                            </Button>
+                          </div>
+                          {remoteDiff?.runId === activeRunId && (
+                            <pre className="remote-term-tail mono selectable" data-testid="remote-diff-view">
+                              {remoteDiff.loading
+                                ? t("common.loading")
+                                : remoteDiff.error
+                                  ? remoteDiff.error
+                                  : remoteDiff.data?.patch?.trim()
+                                    ? (privacyOn ? maskSecrets(remoteDiff.data.patch) : remoteDiff.data.patch)
+                                    : t("phone.noDiff")}
+                            </pre>
+                          )}
+                        </div>
+                      )}
                       <pre className="remote-term-tail mono selectable">
                         {detail
                           ? (privacyOn ? maskSecrets(detail.screen) : detail.screen) || "…"

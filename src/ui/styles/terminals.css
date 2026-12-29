@@ -880,6 +880,91 @@
   font-size: var(--fs-sm);
 }
 
+.dock-subbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg-dark);
+}
+
+.dock-subbar .input {
+  flex: 1;
+  min-width: 80px;
+  height: 24px;
+  font-size: var(--fs-xs);
+}
+
+.dock-errors-drawer {
+  flex: none;
+  max-height: 200px;
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--line-2);
+  background: var(--bg-dark);
+}
+
+.dock-errors-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+.dock-errors-list {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  font-size: var(--fs-xs);
+}
+
+.dock-error-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--line);
+  word-break: break-word;
+}
+
+.dock-error-row.is-error {
+  color: var(--bad);
+}
+
+.dock-error-row.is-warn {
+  color: var(--warn);
+}
+
+.preview-line.is-match {
+  background: color-mix(in srgb, var(--warn) 16%, transparent);
+}
+
+.preview-line.is-current-match {
+  background: color-mix(in srgb, var(--warn) 34%, transparent);
+  box-shadow: inset 2px 0 0 var(--warn);
+}
+
+.preview-line.is-selected-line {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.preview-ln-btn {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  cursor: pointer;
+}
+
+.preview-ln-btn:hover {
+  color: var(--accent);
+}
+
 .dock-view {
   flex: 1;
   min-height: 0;

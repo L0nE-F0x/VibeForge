@@ -62,6 +62,7 @@ export class Stats {
       ledger: path.join(dataRoot, "usage-days.json"),
       ledgerEveryMs: LEDGER_EVERY_MS,
       onChanged: () => this.onLocalUsageChanged?.(),
+      workspaces: () => ctx.service?.listWorkspaces().workspaces ?? [],
     });
     this.plans = new PlanWatcher({ home: os.homedir(), file: path.join(dataRoot, "plans.json"), agent: `VibeForge/${version}` });
     this.quotaAlerts = new QuotaAlerts(path.join(dataRoot, "quota-alerts.json"));

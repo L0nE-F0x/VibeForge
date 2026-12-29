@@ -93,5 +93,5 @@
 - [x] **Phase 3**: **Feature #1** (Interactive Review Studio — split/intraline diffs, range notes, context expand, Routine copy review, Continue with notes) & pre-launch Model/Effort/Mode UI parity across Agents, Tasks, Routines & Chat.
 - [x] **Phase 4**: **Feature #2** (Task Pipelines, DAG Dependencies, Checklists & Upstream Context Handoff) & **Feature #7** (Universal `SKILL.md` Bridge + Context Budget Meter + Duplicate).
 - [x] **Phase 5**: **Feature #3** (Workspace Playbooks & Companion Services), **Feature #5** (Live File Watcher, Git-Aware Files, `Ctrl+P` Quick File Finder & Viewer Hot-Reload) & **Feature #6** (Command-Aware Power Terminals).
-- [ ] **Phase 6**: **Feature #4** (Side Browser & Viewer Dev-Loop Bridge), **Feature #9** (Workspace Token Attribution & Pooled Usage Fixes) & **Feature #10** (Scoped `Ctrl+K` Omnibox, Settings Search & Remote/Phone Diff + Launch Parity).
+- [x] **Phase 6**: **Feature #4** (Side Browser & Viewer Dev-Loop Bridge), **Feature #9** (Workspace Token Attribution & Pooled Usage Fixes) & **Feature #10** (Scoped `Ctrl+K` Omnibox, Settings Search & Remote/Phone Diff + Launch Parity).
 - [ ] **Phase 7**: Documentation/guidance sync (`CHANGELOG.md`, `README.md`, `docs/*`, `Tour.tsx`, 7-language i18n), before/after benchmarks, full `typecheck`, `lint`, `coverage`, `build`, `smoke`, repeated E2E validation, and final report.

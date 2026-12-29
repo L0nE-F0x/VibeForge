@@ -1,8 +1,9 @@
 import { session, WebContentsView, type BrowserWindow, type WebContents, type WebContentsViewConstructorOptions } from "electron";
-import type { DockBounds, DockState } from "../src/shared/api.js";
+import type { DockBounds, DockLogEntry, DockState, DockViewport } from "../src/shared/api.js";
 import { plainUserAgent } from "../src/shared/browser.js";
 import type { PageSpot } from "./page-menu.js";
 import { isDockUrl, isLocalDockUrl } from "../src/shared/dock-url.js";
+import { scrubSecrets } from "../src/shared/secret-scrub.js";
 import { SECURITY_ERRORS } from "../src/shared/security.js";
 import { guardSession, guardSessionRequests, guardWebContents, isLocalDockSubresource, type GuardableSession } from "./guards.js";
 
@@ -21,6 +22,11 @@ export interface DockPolicy {
 
 /** Sessions already armed with a `will-download` blocker so one session never gets duplicate listeners. */
 const downloadGuarded = new WeakSet<object>();
+const httpLogWatchers = new WeakMap<object, Map<number, (entry: DockLogEntry) => void>>();
+
+const MAX_DOCK_LOGS = 30;
+const MIN_DOCK_ZOOM = 0.5;
+const MAX_DOCK_ZOOM = 2.0;
 
 /** Wait before writing an in-page move, so a run of them stores the last address. */
 const SAVE_MS = 400;
@@ -44,6 +50,12 @@ interface Slot {
   dead: boolean;
   /** The address was cleared. Later moves in the hidden page must not write it back. */
   quiet: boolean;
+  /** Scrubbed console warn/error and HTTP >= 400 ring buffer for dev-loop handoff to CLIs. */
+  logs: DockLogEntry[];
+  viewport: DockViewport;
+  zoom: number;
+  find: { active: number; total: number } | null;
+  webContentsId: number;
 }
 
 /**
@@ -134,9 +146,40 @@ export class Dock {
     });
     // White like any browser: many pages set no background and count on it.
     view.setBackgroundColor("#ffffff");
-    const slot: Slot = { view, current: "", lastShow: "", error: null, epoch: 0, loadingEpoch: 0, committed: false, dead: false, quiet: false };
     const contents = view.webContents;
-    const dockSession = (contents as { session?: GuardableSession & { on?: (event: string, listener: (e: { preventDefault(): void }) => void) => void } }).session;
+    const wcId = typeof (contents as { id?: unknown }).id === "number" ? (contents as { id: number }).id : -1;
+    const slot: Slot = {
+      view,
+      current: "",
+      lastShow: "",
+      error: null,
+      epoch: 0,
+      loadingEpoch: 0,
+      committed: false,
+      dead: false,
+      quiet: false,
+      logs: [],
+      viewport: "desktop",
+      zoom: 1,
+      find: null,
+      webContentsId: wcId,
+    };
+    const pushLog = (entry: DockLogEntry) => {
+      if (slot.dead || slot.quiet) return;
+      slot.logs = [...slot.logs.slice(-(MAX_DOCK_LOGS - 1)), entry];
+      this.publish(workspaceId);
+    };
+    const dockSession = (contents as {
+      session?: GuardableSession & {
+        on?: (event: string, listener: (e: { preventDefault(): void }) => void) => void;
+        webRequest?: {
+          onCompleted?: (
+            filter: { urls: string[] },
+            listener: (details: { webContentsId?: number; statusCode: number; method: string; url: string }) => void,
+          ) => void;
+        };
+      };
+    }).session;
     if (dockSession) {
       guardSession(dockSession, () => false);
       guardSessionRequests(dockSession, (url) => Boolean(this.policy?.localhostOnly?.() && !isLocalDockSubresource(url)));
@@ -144,9 +187,61 @@ export class Dock {
         downloadGuarded.add(dockSession);
         dockSession.on("will-download", (event) => event.preventDefault());
       }
+      if (wcId >= 0 && typeof dockSession.webRequest?.onCompleted === "function") {
+        let listeners = httpLogWatchers.get(dockSession);
+        if (!listeners) {
+          listeners = new Map();
+          httpLogWatchers.set(dockSession, listeners);
+          const map = listeners;
+          dockSession.webRequest.onCompleted({ urls: ["http://*/*", "https://*/*"] }, (details) => {
+            if (details.statusCode < 400 || typeof details.webContentsId !== "number") return;
+            const sink = map.get(details.webContentsId);
+            if (!sink) return;
+            const cleanUrl = scrubSecrets(details.url).slice(0, 240);
+            sink({
+              id: `http-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              kind: "http",
+              level: details.statusCode >= 500 ? "error" : "warn",
+              text: `${details.method || "GET"} ${details.statusCode} ${cleanUrl}`,
+              url: cleanUrl,
+              status: details.statusCode,
+              at: new Date().toISOString(),
+            });
+          });
+        }
+        listeners.set(wcId, pushLog);
+      }
     }
     guardWebContents(contents);
     if (contents.getUserAgent) contents.setUserAgent?.(plainUserAgent(contents.getUserAgent()));
+    contents.on("console-message", (eventOrLevel: unknown, levelArg?: number, messageArg?: string, lineArg?: number, sourceArg?: string) => {
+      // Electron 45 emits an Event object `{ level, message, lineNumber, sourceId }`, older versions positional args.
+      let levelNum = typeof levelArg === "number" ? levelArg : 0;
+      let message = typeof messageArg === "string" ? messageArg : "";
+      let line = typeof lineArg === "number" ? lineArg : 0;
+      let source = typeof sourceArg === "string" ? sourceArg : "";
+      if (eventOrLevel && typeof eventOrLevel === "object" && "message" in eventOrLevel) {
+        const ev = eventOrLevel as { level?: string | number; message?: string; lineNumber?: number; sourceId?: string };
+        levelNum = ev.level === "error" ? 3 : ev.level === "warning" ? 2 : typeof ev.level === "number" ? ev.level : 0;
+        message = typeof ev.message === "string" ? ev.message : "";
+        line = typeof ev.lineNumber === "number" ? ev.lineNumber : 0;
+        source = typeof ev.sourceId === "string" ? ev.sourceId : "";
+      }
+      if (levelNum < 2 || !message.trim()) return;
+      const where = source ? ` (${scrubSecrets(source).slice(0, 120)}${line ? `:${line}` : ""})` : "";
+      pushLog({
+        id: `con-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        kind: "console",
+        level: levelNum >= 3 ? "error" : "warn",
+        text: `${scrubSecrets(message).slice(0, 400)}${where}`,
+        at: new Date().toISOString(),
+      });
+    });
+    contents.on("found-in-page", (_event, result) => {
+      if (slot.dead) return;
+      slot.find = result.matches > 0 ? { active: result.activeMatchOrdinal, total: result.matches } : { active: 0, total: 0 };
+      this.publish(workspaceId);
+    });
     contents.on("context-menu", (_event, spot) => {
       if (slot.dead || slot.quiet) return;
       const at = view.getBounds?.() ?? { x: 0, y: 0 };
@@ -189,6 +284,8 @@ export class Dock {
       if (slot.dead) return;
       slot.loadingEpoch = slot.epoch;
       slot.error = null;
+      slot.logs = [];
+      slot.find = null;
       this.publish(workspaceId);
     });
     contents.on("did-stop-loading", () => {
@@ -285,6 +382,10 @@ export class Dock {
       canGoBack,
       canGoForward,
       error: slot.error,
+      zoom: slot.zoom,
+      viewport: slot.viewport,
+      logs: slot.logs,
+      find: slot.find,
     });
   }
 
@@ -328,6 +429,8 @@ export class Dock {
     slot.quiet = true;
     slot.current = "";
     slot.lastShow = "";
+    slot.logs = [];
+    slot.find = null;
     slot.epoch += 1;
     contentsOf(slot)?.loadURL("about:blank").catch(() => undefined);
   }
@@ -440,25 +543,122 @@ export class Dock {
     }
   }
 
-  command(command: "back" | "forward" | "reload" | "stop" | "devtools"): void {
+  command(command: "back" | "forward" | "reload" | "hard-reload" | "stop" | "devtools" | "zoom-in" | "zoom-out" | "zoom-reset" | "clear-logs"): void {
     const slot = this.activeId ? this.slots.get(this.activeId) : undefined;
     const workspaceId = this.activeId;
     const contents = slot && !slot.dead ? contentsOf(slot) : null;
     if (!slot || !workspaceId || !contents) {
       // Its page closed itself: Try again shows it afresh where the panel last put it.
       const last = this.lastShow;
-      if (command === "reload" && workspaceId && last?.workspaceId === workspaceId) this.show(last.bounds, last.url, workspaceId);
+      if ((command === "reload" || command === "hard-reload") && workspaceId && last?.workspaceId === workspaceId) {
+        this.show(last.bounds, last.url, workspaceId);
+      }
       return;
     }
     if (command === "back" && contents.navigationHistory.canGoBack()) contents.navigationHistory.goBack();
     else if (command === "forward" && contents.navigationHistory.canGoForward()) contents.navigationHistory.goForward();
-    else if (command === "reload") {
+    else if (command === "reload" || command === "hard-reload") {
       slot.error = null;
-      if (httpUrl(contents)) contents.reload();
-      else if (slot.current) this.navigate(slot, workspaceId, slot.current, false);
+      slot.logs = [];
+      if (httpUrl(contents)) {
+        if (command === "hard-reload" && typeof contents.reloadIgnoringCache === "function") contents.reloadIgnoringCache();
+        else contents.reload();
+      } else if (slot.current) this.navigate(slot, workspaceId, slot.current, false);
       this.publish(workspaceId);
     } else if (command === "stop") contents.stop();
     else if (command === "devtools") contents.openDevTools({ mode: "detach" });
+    else if (command === "zoom-in" || command === "zoom-out" || command === "zoom-reset") {
+      const nextZoom =
+        command === "zoom-reset"
+          ? 1
+          : Math.round(Math.max(MIN_DOCK_ZOOM, Math.min(MAX_DOCK_ZOOM, slot.zoom + (command === "zoom-in" ? 0.1 : -0.1))) * 10) / 10;
+      slot.zoom = nextZoom;
+      try {
+        contents.setZoomFactor?.(nextZoom);
+      } catch {
+        /* ignore */
+      }
+      this.publish(workspaceId);
+    } else if (command === "clear-logs") {
+      slot.logs = [];
+      this.publish(workspaceId);
+    }
+  }
+
+  /** Switch Browser Dock device viewport emulation (`desktop`, `tablet`, `mobile`). */
+  setViewport(mode: DockViewport): void {
+    const slot = this.activeId ? this.slots.get(this.activeId) : undefined;
+    const workspaceId = this.activeId;
+    const contents = slot && !slot.dead ? contentsOf(slot) : null;
+    if (!slot || !workspaceId || !contents) return;
+    slot.viewport = mode;
+    try {
+      if (mode === "desktop") {
+        contents.disableDeviceEmulation?.();
+      } else if (mode === "tablet") {
+        contents.enableDeviceEmulation?.({
+          screenPosition: "mobile",
+          screenSize: { width: 768, height: 1024 },
+          viewPosition: { x: 0, y: 0 },
+          deviceScaleFactor: 0,
+          viewSize: { width: 768, height: 1024 },
+          scale: 1,
+        });
+      } else {
+        contents.enableDeviceEmulation?.({
+          screenPosition: "mobile",
+          screenSize: { width: 390, height: 844 },
+          viewPosition: { x: 0, y: 0 },
+          deviceScaleFactor: 0,
+          viewSize: { width: 390, height: 844 },
+          scale: 1,
+        });
+      }
+    } catch {
+      /* ignore emulation errors */
+    }
+    this.publish(workspaceId);
+  }
+
+  find(query: string, opts?: { forward?: boolean; findNext?: boolean }): void {
+    const slot = this.activeId ? this.slots.get(this.activeId) : undefined;
+    const contents = slot && !slot.dead ? contentsOf(slot) : null;
+    if (!slot || !contents) return;
+    const clean = query.trim();
+    if (!clean) {
+      this.findStop();
+      return;
+    }
+    try {
+      contents.findInPage?.(clean, { forward: opts?.forward !== false, findNext: Boolean(opts?.findNext) });
+    } catch {
+      /* ignore */
+    }
+  }
+
+  findStop(): void {
+    const slot = this.activeId ? this.slots.get(this.activeId) : undefined;
+    const workspaceId = this.activeId;
+    const contents = slot && !slot.dead ? contentsOf(slot) : null;
+    if (!slot || !workspaceId) return;
+    slot.find = null;
+    try {
+      contents?.stopFindInPage?.("clearSelection");
+    } catch {
+      /* ignore */
+    }
+    this.publish(workspaceId);
+  }
+
+  /** Clear all captured console/HTTP error buffers across every workspace (e.g. on App Lock). */
+  clearLogs(): void {
+    for (const [id, slot] of this.slots) {
+      if (slot.logs.length || slot.find) {
+        slot.logs = [];
+        slot.find = null;
+        this.publish(id);
+      }
+    }
   }
 
   /** The workspace is gone. Drop its page so the next one cannot show it. */
@@ -480,6 +680,10 @@ export class Dock {
     this.detach(slot);
     const contents = contentsOf(slot);
     if (!contents) return;
+    const dockSession = (contents as { session?: object }).session;
+    if (dockSession && slot.webContentsId >= 0) {
+      httpLogWatchers.get(dockSession)?.delete(slot.webContentsId);
+    }
     try {
       if (contents.isDevToolsOpened()) contents.closeDevTools();
       contents.close({ waitForBeforeUnload: false });

@@ -21,6 +21,7 @@ export interface UsageSyncFile {
   name: string;
   days: UsageDays;
   lastAt?: Record<string, string>;
+  zone?: string;
 }
 
 const MAX_FILE_BYTES = 4 * 1024 * 1024;
@@ -101,12 +102,14 @@ export function buildUsageSyncFile(me: { id: string; name: string }, snapshot: U
     const ms = typeof raw === "string" ? Date.parse(raw) : Number.NaN;
     if (!Number.isNaN(ms)) lastAt[sourceId] = new Date(ms).toISOString();
   }
+  const zone = cleanLine(snapshot.zone, 80);
   return {
     v: 1,
     id: me.id,
     name: cleanLine(me.name, 80),
     days,
     ...(Object.keys(lastAt).length ? { lastAt } : {}),
+    ...(zone ? { zone } : {}),
   };
 }
 
@@ -161,12 +164,14 @@ export function readUsageSyncFile(file: string, expectedId: string, now: Date = 
     // "Last used" in the future, or before any of this existed, says nothing.
     if (!Number.isNaN(ms) && ms >= Date.parse(FIRST_DAY) && ms <= now.getTime() + DAY_MS) lastAt[sourceId] = new Date(ms).toISOString();
   }
+  const zone = cleanLine(raw.zone, 80);
   return {
     v: 1,
     id: expectedId,
     name: cleanName(raw.name, 80),
     days,
     ...(Object.keys(lastAt).length ? { lastAt } : {}),
+    ...(zone ? { zone } : {}),
   };
 }
 

@@ -1,12 +1,13 @@
-import { ArrowLeft, ArrowRight, ExternalLink, Globe, RefreshCw, Square, Wrench } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
-import type { DockState } from "../../../shared/api.js";
+import { AlertTriangle, ArrowLeft, ArrowRight, ChevronDown, ChevronUp, ExternalLink, Globe, Monitor, RefreshCw, Search, Send, Smartphone, Square, Tablet, Trash2, Wrench, X, ZoomIn, ZoomOut } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { DockState, DockViewport } from "../../../shared/api.js";
 import { isDockUrl, normalizeDockInput, savedDockUrl } from "../../../shared/dock-url.js";
-import { call, errorText, on } from "../../api.js";
-import { Button, Input } from "../../components/ui.js";
+import { call, errorText, on, useLive } from "../../api.js";
+import { Button, Input, Menu, Popover, type MenuEntry } from "../../components/ui.js";
 import { boxOf, clipBox } from "../../floating.js";
 import { useT } from "../../i18n/index.js";
-import { dockCovered, dockFit, setDockArea, useDockCovered, useDockFit, useNav, useToast } from "../../state.js";
+import { dockCovered, dockFit, setDockArea, useAction, useDockCovered, useDockFit, useNav, useToast } from "../../state.js";
+import { isCodingCli } from "./useWorkspacePanes.js";
 
 /** Resolves once the page has painted what was just rendered (or after a short wait if frames stall). */
 function nextPaint(): Promise<void> {
@@ -34,12 +35,18 @@ export function DockPanel({
 }) {
   const t = useT();
   const { go } = useNav();
-  const { fail } = useToast();
+  const { push, fail } = useToast();
+  const liveSessions = useLive().data ?? [];
   const viewRef = useRef<HTMLDivElement>(null);
   const [draft, setDraft] = useState(url);
   const [state, setState] = useState<DockState | null>(null);
   const [seenUrl, setSeenUrl] = useState(url);
   const [still, setStill] = useState<string | null>(null);
+  const [logsOpen, setLogsOpen] = useState(false);
+  const [findOpen, setFindOpen] = useState(false);
+  const [findQuery, setFindQuery] = useState("");
+  const [sendAnchor, setSendAnchor] = useState<HTMLElement | null>(null);
+  const findInputRef = useRef<HTMLInputElement>(null);
   const editing = useRef(false);
   const urlRef = useRef(url);
   urlRef.current = url;
@@ -210,6 +217,43 @@ export function DockPanel({
 
   const loading = Boolean(mine?.loading) && live;
   const error = visible && url ? (mine?.error ?? null) : null;
+  const logs = mine?.logs ?? [];
+  const viewport: DockViewport = mine?.viewport ?? "desktop";
+  const zoomPct = Math.round((mine?.zoom ?? 1) * 100);
+  const nextViewport: DockViewport = viewport === "desktop" ? "tablet" : viewport === "tablet" ? "mobile" : "desktop";
+  const ViewportIcon = viewport === "mobile" ? Smartphone : viewport === "tablet" ? Tablet : Monitor;
+  const cliTargets = useMemo(
+    () =>
+      liveSessions
+        .filter((item) => isCodingCli(item))
+        .sort((a, b) => Number(b.workspaceId === workspaceId) - Number(a.workspaceId === workspaceId)),
+    [liveSessions, workspaceId],
+  );
+  const [sendLogsToCli] = useAction(async (targetPtyId: string) => {
+    if (!logs.length) return;
+    const activeUrl = (mine && isDockUrl(mine.url) ? mine.url : url) || "";
+    const body = logs.map((entry) => `[${entry.kind}:${entry.level}] ${entry.text}`).join("\n");
+    const payload = `Browser errors captured from ${activeUrl || "Side Browser"}:\n\`\`\`\n${body}\n\`\`\``;
+    const res = await call("talk.sendDraft", null, targetPtyId, "selection", payload);
+    if (res.sent) push("success", t("dock.sentErrors"));
+  }, t("services.sendFailed"));
+
+  const sendMenuItems: MenuEntry[] = sendAnchor
+    ? [
+        { heading: t("dock.sendErrorsToCli") },
+        ...(cliTargets.length
+          ? cliTargets.map((target) => ({
+              label: target.program || target.title.split(" · ")[0] || target.title,
+              onSelect: () => void sendLogsToCli(target.ptyId),
+            }))
+          : [{ label: t("services.noCliRunning"), disabled: true, onSelect: () => undefined }]),
+      ]
+    : [];
+
+  useEffect(() => {
+    if (findOpen) findInputRef.current?.focus();
+    else void call("dock.findStop").catch(() => undefined);
+  }, [findOpen]);
 
   return (
     <>
@@ -221,8 +265,8 @@ export function DockPanel({
           variant="ghost"
           icon={loading ? Square : RefreshCw}
           disabled={!url}
-          onClick={() => void call("dock.command", loading ? "stop" : "reload")}
-          title={loading ? t("dock.stop") : t("dock.reload")}
+          onClick={(event) => void call("dock.command", loading ? "stop" : event.shiftKey ? "hard-reload" : "reload")}
+          title={loading ? t("dock.stop") : t("dock.reloadHardTip")}
         />
         <Input
           value={draft}
@@ -246,6 +290,36 @@ export function DockPanel({
         <Button
           size="sm"
           variant="ghost"
+          icon={ViewportIcon}
+          disabled={!url}
+          pressed={viewport !== "desktop"}
+          onClick={() => void call("dock.viewport", nextViewport)}
+          title={t("dock.viewportTip", { mode: t(`dock.viewport.${viewport}`) })}
+        />
+        <Button
+          size="sm"
+          variant="ghost"
+          icon={Search}
+          disabled={!url}
+          pressed={findOpen}
+          onClick={() => setFindOpen((v) => !v)}
+          title={t("terminal.find")}
+        />
+        <Button
+          size="sm"
+          variant="ghost"
+          icon={AlertTriangle}
+          disabled={!url}
+          pressed={logsOpen}
+          data-testid="dock-errors-btn"
+          onClick={() => setLogsOpen((v) => !v)}
+          title={t("dock.errorsTip")}
+        >
+          {logs.length > 0 ? <span className="chip bad mono">{logs.length}</span> : null}
+        </Button>
+        <Button
+          size="sm"
+          variant="ghost"
           icon={Globe}
           disabled={!url}
           onClick={() => {
@@ -259,6 +333,51 @@ export function DockPanel({
         <Button size="sm" variant="ghost" icon={ExternalLink} disabled={!url} onClick={() => void call("app.openExternal", (mine && isDockUrl(mine.url) ? mine.url : url))} title={t("dock.openBrowser")} />
         <Button size="sm" variant="ghost" icon={Wrench} disabled={!url} onClick={() => void call("dock.command", "devtools")} title={t("dock.devtools")} />
       </div>
+      {findOpen && url && (
+        <div className="dock-subbar">
+          <Input
+            ref={findInputRef}
+            value={findQuery}
+            placeholder={t("viewer.findPlaceholder")}
+            onChange={(event) => {
+              const q = event.target.value;
+              setFindQuery(q);
+              if (q.trim()) void call("dock.find", q, { forward: true, findNext: false });
+              else void call("dock.findStop");
+            }}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") {
+                setFindOpen(false);
+                setFindQuery("");
+              } else if (event.key === "Enter" && findQuery.trim()) {
+                void call("dock.find", findQuery, { forward: !event.shiftKey, findNext: true });
+              }
+            }}
+          />
+          {mine?.find && findQuery.trim() && (
+            <span className="faint mono" style={{ fontSize: "var(--fs-xs)" }}>
+              {mine.find.active}/{mine.find.total}
+            </span>
+          )}
+          <Button size="sm" variant="ghost" icon={ChevronUp} disabled={!findQuery.trim()} onClick={() => void call("dock.find", findQuery, { forward: false, findNext: true })} title={t("terminal.findPrev")} />
+          <Button size="sm" variant="ghost" icon={ChevronDown} disabled={!findQuery.trim()} onClick={() => void call("dock.find", findQuery, { forward: true, findNext: true })} title={t("terminal.findNext")} />
+          <Button size="sm" variant="ghost" icon={ZoomOut} onClick={() => void call("dock.command", "zoom-out")} title={t("shortcuts.browserZoomOut")} />
+          <button type="button" className="faint mono" style={{ fontSize: "var(--fs-xs)", background: "none", border: 0, cursor: "pointer" }} onClick={() => void call("dock.command", "zoom-reset")}>
+            {zoomPct}%
+          </button>
+          <Button size="sm" variant="ghost" icon={ZoomIn} onClick={() => void call("dock.command", "zoom-in")} title={t("shortcuts.browserZoomIn")} />
+          <Button
+            size="sm"
+            variant="ghost"
+            icon={X}
+            title={t("common.close")}
+            onClick={() => {
+              setFindOpen(false);
+              setFindQuery("");
+            }}
+          />
+        </div>
+      )}
       <div ref={viewRef} className="dock-view">
         {still && live && <img className="dock-still" src={still} alt="" decoding="sync" draggable={false} />}
         {!url && (
@@ -279,6 +398,42 @@ export function DockPanel({
           </div>
         )}
       </div>
+      {logsOpen && url && (
+        <div className="dock-errors-drawer" data-testid="dock-errors-drawer">
+          <div className="dock-errors-head">
+            <strong style={{ fontSize: "var(--fs-xs)" }}>{t("dock.errorsTitle", { count: logs.length })}</strong>
+            <span className="grow" />
+            {logs.length > 0 && (
+              <>
+                <Button size="sm" variant="primary" icon={Send} onClick={(event) => setSendAnchor(event.currentTarget)}>
+                  {t("dock.sendErrorsToCli")}
+                </Button>
+                <Button size="sm" variant="ghost" icon={Trash2} tip={t("common.clear")} onClick={() => void call("dock.command", "clear-logs")} />
+              </>
+            )}
+            <Button size="sm" variant="ghost" icon={X} tip={t("common.close")} onClick={() => setLogsOpen(false)} />
+          </div>
+          <div className="dock-errors-list mono">
+            {logs.length === 0 ? (
+              <div className="faint" style={{ padding: 10 }}>
+                {t("dock.noErrors")}
+              </div>
+            ) : (
+              logs.map((entry) => (
+                <div key={entry.id} className={`dock-error-row is-${entry.level}`}>
+                  <span className="chip">{entry.kind}</span>
+                  <span className="selectable">{entry.text}</span>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      )}
+      {sendAnchor && (
+        <Popover anchor={sendAnchor} onClose={() => setSendAnchor(null)}>
+          <Menu onClose={() => setSendAnchor(null)} items={sendMenuItems} />
+        </Popover>
+      )}
     </>
   );
 }

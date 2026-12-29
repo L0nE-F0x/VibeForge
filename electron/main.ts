@@ -193,7 +193,8 @@ const security = new SecurityController({
       // Clear local Viewer capability tokens and file watchers so nothing replays across lock boundaries.
       viewerMedia.clear();
       fileWatcher.clear();
-      // Hide native WebContentsView immediately so it can never paint above <LockScreen />.
+      // Hide native WebContentsView and clear captured console/HTTP logs immediately on lock.
+      dock.clearLogs();
       dock.hide();
       overPage.clear();
       // Its floating video goes too: that one is a window of its own, over any lock.

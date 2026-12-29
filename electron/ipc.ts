@@ -780,6 +780,9 @@ function handlers(ctx: MainContext, parts: IpcParts): Handlers {
     "dock.release": (workspaceId) => dock.release(String(workspaceId ?? "")),
     "dock.capture": () => dock.capture(),
     "dock.command": (command) => dock.command(command),
+    "dock.viewport": (mode) => dock.setViewport(mode === "tablet" || mode === "mobile" ? mode : "desktop"),
+    "dock.find": (query, opts) => dock.find(String(query ?? ""), opts),
+    "dock.findStop": () => dock.findStop(),
 
     "overPage.place": (name, bounds) => overPage?.place(String(name ?? ""), bounds),
     "overPage.focus": (name) => overPage?.focus(String(name ?? "")),
@@ -894,7 +897,29 @@ function handlers(ctx: MainContext, parts: IpcParts): Handlers {
         agentId: String(input?.agentId ?? ""),
         engineId: String(input?.engineId ?? ""),
         prompt: String(input?.prompt ?? ""),
+        ...(typeof input?.model === "string" && input.model.trim() ? { model: input.model.trim() } : {}),
+        ...(typeof input?.effort === "string" && input.effort.trim() ? { effort: input.effort.trim() } : {}),
+        ...(typeof input?.cliMode === "string" && input.cliMode.trim() ? { cliMode: input.cliMode.trim() } : {}),
+        ...(input?.copy === true ? { copy: true } : {}),
+        ...(input?.autoReply === true ? { autoReply: true } : {}),
+        ...(input?.swarm === true ? { swarm: true } : {}),
       }),
+    "remote.diff": (machineId, query) => {
+      const k = query?.kind === "task" || query?.kind === "copy" || query?.kind === "routine" ? query.kind : "run";
+      return requireRemote().diff(String(machineId ?? ""), { kind: k, id: String(query?.id ?? "") });
+    },
+    "remote.applyCopy": (machineId, input) => {
+      const k = input?.kind === "task" || input?.kind === "copy" || input?.kind === "routine" ? input.kind : "copy";
+      return requireRemote().applyCopy(String(machineId ?? ""), {
+        kind: k,
+        id: String(input?.id ?? ""),
+        ...(Array.isArray(input?.skip) ? { skip: input.skip.filter((item): item is string => typeof item === "string") } : {}),
+      });
+    },
+    "remote.discardCopy": (machineId, input) => {
+      const k = input?.kind === "task" || input?.kind === "copy" || input?.kind === "routine" ? input.kind : "copy";
+      return requireRemote().discardCopy(String(machineId ?? ""), { kind: k, id: String(input?.id ?? "") });
+    },
     "remote.orchestratorGet": (machineId) => requireRemote().orchestratorGet(String(machineId ?? "")),
     "remote.orchestratorAsk": (machineId, text, images) =>
       requireRemote().orchestratorAsk(

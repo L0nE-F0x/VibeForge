@@ -284,13 +284,18 @@ export function HomeView() {
   const settings = useSettings().data;
 
   const time = (iso: string) => fireTime(iso, t.language, now);
-  const upcoming = routines
-    .filter((routine) => routine.enabled && routine.nextFires.length)
-    .map((routine) => ({ routine, at: routine.nextFires[0] }))
-    .sort((a, b) => a.at.localeCompare(b.at))
-    .slice(0, 5);
-  const available = engines.filter((engine) => engine.available);
-  const runsPerDay = perDay(recent, DAYS, now);
+  const upcoming = useMemo(
+    () =>
+      routines
+        .filter((routine) => routine.enabled && routine.nextFires.length)
+        .map((routine) => ({ routine, at: routine.nextFires[0] }))
+        .sort((a, b) => a.at.localeCompare(b.at))
+        .slice(0, 5),
+    [routines],
+  );
+  const available = useMemo(() => engines.filter((engine) => engine.available), [engines]);
+  const dayKey = useMemo(() => new Date(now).toDateString(), [now]);
+  const runsPerDay = useMemo(() => perDay(recent, DAYS, now), [recent, dayKey]);
   const hour = new Date(now).getHours();
   const greeting = t(hour < 5 ? "home.greeting.night" : hour < 12 ? "home.greeting.morning" : hour < 18 ? "home.greeting.afternoon" : "home.greeting.evening");
   const date = new Date(now).toLocaleDateString(t.language, { weekday: "short", day: "numeric", month: "short" });
@@ -353,15 +358,19 @@ export function HomeView() {
   const marks = usePtyAttention();
   const tasks = useTasks().data ?? [];
   const chats = useChats(undefined).data ?? [];
-  const waiting = [...marks.values()].filter((mark) => mark.attention === "waiting").sort((a, b) => a.since - b.since);
-  const present = new Set(live.map((session) => session.ptyId));
-  const waitingIds = new Set(waiting.map((mark) => mark.ptyId));
-  const otherLive = live.filter((session) => !waitingIds.has(session.ptyId));
-  const reviewTasks = new Map(tasks.filter((task) => task.status === "review").map((task) => [task.id, task.lastRun?.id]));
-  const inLine = [
-    ...tasks.filter((task) => task.waiting).map((task) => ({ key: `task:${task.id}`, title: task.title, behind: task.waiting!.behind, since: task.waiting!.since, icon: KanbanSquare, to: { view: "tasks" as const, taskId: task.id } })),
-    ...routines.filter((routine) => routine.waiting).map((routine) => ({ key: `routine:${routine.id}`, title: routine.name, behind: routine.waiting!.behind, since: routine.waiting!.since, icon: CalendarClock, to: { view: "routines" as const, routineId: routine.id } })),
-  ].sort((a, b) => a.since.localeCompare(b.since));
+  const waiting = useMemo(() => [...marks.values()].filter((mark) => mark.attention === "waiting").sort((a, b) => a.since - b.since), [marks]);
+  const present = useMemo(() => new Set(live.map((session) => session.ptyId)), [live]);
+  const waitingIds = useMemo(() => new Set(waiting.map((mark) => mark.ptyId)), [waiting]);
+  const otherLive = useMemo(() => live.filter((session) => !waitingIds.has(session.ptyId)), [live, waitingIds]);
+  const reviewTasks = useMemo(() => new Map(tasks.filter((task) => task.status === "review").map((task) => [task.id, task.lastRun?.id])), [tasks]);
+  const inLine = useMemo(
+    () =>
+      [
+        ...tasks.filter((task) => task.waiting).map((task) => ({ key: `task:${task.id}`, title: task.title, behind: task.waiting!.behind, since: task.waiting!.since, icon: KanbanSquare, to: { view: "tasks" as const, taskId: task.id } })),
+        ...routines.filter((routine) => routine.waiting).map((routine) => ({ key: `routine:${routine.id}`, title: routine.name, behind: routine.waiting!.behind, since: routine.waiting!.since, icon: CalendarClock, to: { view: "routines" as const, routineId: routine.id } })),
+      ].sort((a, b) => a.since.localeCompare(b.since)),
+    [tasks, routines],
+  );
   const contributions = useActivity().data;
   const graph = contributions && !contributions.error && contributions.days.length ? contributions : null;
   const number = (value: number) => value.toLocaleString(t.language);

@@ -8,6 +8,8 @@ import {
   parseRemotePairInput,
   type PhoneKeyName,
   type RemoteDeskPayload,
+  type RemoteDiffPayload,
+  type RemoteLaunchInput,
   type RemoteMachine,
   type RemoteMachineState,
   type RemoteOrchestratorPayload,
@@ -34,6 +36,7 @@ import { connectWebSocket, type WsClientConnection, WsUpgradeError } from "./ws-
 const DEFAULT_READ_TIMEOUT_MS = 15_000;
 const DEFAULT_ACTION_TIMEOUT_MS = 60_000;
 const MAX_JSON_RESPONSE_BYTES = 16 * 1024 * 1024;
+const TOUCH_SEEN_THROTTLE_MS = 60_000;
 const GATEWAY_DOWN_CODES = new Set([502, 503, 504]);
 
 export class RemoteHttpError extends Error {
@@ -136,6 +139,7 @@ export class RemoteClient {
   private readonly runtime = new Map<string, MachineRuntimeState>();
   private readonly etags = new Map<string, { etag: string; body: unknown }>();
   private readonly screens = new Map<string, ActiveScreenSession>();
+  private readonly lastTouchedAt = new Map<string, number>();
   private readonly readTimeoutMs: number;
   private readonly actionTimeoutMs: number;
   private readonly now: () => Date;
@@ -282,13 +286,19 @@ export class RemoteClient {
         }).catch(() => null),
       ]);
       const counts = countDeskSessions(desk);
-      const updated = this.store.touchSeen(stored.id, { lastSeenAt: this.now().toISOString() }) ?? stored;
+      const nowMs = this.now().getTime();
+      const prevTouch = this.lastTouchedAt.get(stored.id) ?? 0;
+      const shouldTouch = !stored.lastSeenAt || nowMs - prevTouch >= TOUCH_SEEN_THROTTLE_MS;
+      const updated = shouldTouch
+        ? (this.store.touchSeen(stored.id, { lastSeenAt: new Date(nowMs).toISOString() }) ?? stored)
+        : stored;
+      if (shouldTouch) this.lastTouchedAt.set(stored.id, nowMs);
       this.setRuntime(stored.id, {
         state: counts.state,
         workingCount: counts.workingCount,
         waitingCount: counts.waitingCount,
         readOnly: Boolean(desk.readOnly),
-        screenAvailable: Boolean(screen?.available),
+        screenAvailable: Boolean(screen?.available ?? desk.screen),
         version: typeof desk.version === "string" ? desk.version : "",
         error: null,
       });
@@ -463,7 +473,7 @@ export class RemoteClient {
 
   async launch(
     machineId: string,
-    input: { workspaceId: string; agentId: string; engineId: string; prompt: string },
+    input: RemoteLaunchInput,
   ): Promise<{ ptyId: string; runId: string }> {
     const { machine, key } = this.requireMachineAndKey(machineId);
     return this.requestJson<{ ptyId: string; runId: string }>({
@@ -477,7 +487,52 @@ export class RemoteClient {
         agentId: input.agentId,
         engineId: input.engineId,
         prompt: input.prompt,
+        ...(input.model ? { model: input.model } : {}),
+        ...(input.effort ? { effort: input.effort } : {}),
+        ...(input.cliMode ? { cliMode: input.cliMode } : {}),
+        ...(input.copy ? { copy: true } : {}),
+        ...(input.autoReply ? { autoReply: true } : {}),
+        ...(input.swarm ? { swarm: true } : {}),
       },
+      timeoutMs: this.actionTimeoutMs,
+    });
+  }
+
+  async diff(machineId: string, query: { kind: "run" | "task" | "copy" | "routine"; id: string }): Promise<RemoteDiffPayload> {
+    const { machine, key } = this.requireMachineAndKey(machineId);
+    const qs = new URLSearchParams({ kind: query.kind, id: query.id }).toString();
+    return this.requestJson<RemoteDiffPayload>({
+      machineId: machine.id,
+      baseUrl: machine.url,
+      key,
+      method: "GET",
+      path: `/api/diff?${qs}`,
+      timeoutMs: this.readTimeoutMs,
+    });
+  }
+
+  async applyCopy(machineId: string, input: { kind: "task" | "copy" | "routine"; id: string; skip?: string[] }): Promise<{ applied: number; conflicts?: string[] }> {
+    const { machine, key } = this.requireMachineAndKey(machineId);
+    return this.requestJson<{ applied: number; conflicts?: string[] }>({
+      machineId: machine.id,
+      baseUrl: machine.url,
+      key,
+      method: "POST",
+      path: "/api/copy/apply",
+      body: input,
+      timeoutMs: this.actionTimeoutMs,
+    });
+  }
+
+  async discardCopy(machineId: string, input: { kind: "task" | "copy" | "routine"; id: string }): Promise<{ ok: true }> {
+    const { machine, key } = this.requireMachineAndKey(machineId);
+    return this.requestJson<{ ok: true }>({
+      machineId: machine.id,
+      baseUrl: machine.url,
+      key,
+      method: "POST",
+      path: "/api/copy/discard",
+      body: input,
       timeoutMs: this.actionTimeoutMs,
     });
   }
@@ -950,84 +1005,89 @@ export class RemoteClient {
             clearTimeout(timer);
             settled = true;
 
-            let rawBuf = Buffer.concat(chunks);
-            const encoding = String(res.headers["content-encoding"] ?? "").toLowerCase();
-            if (encoding === "gzip" && rawBuf.length > 0) {
-              try {
-                rawBuf = zlib.gunzipSync(rawBuf, { maxOutputLength: MAX_JSON_RESPONSE_BYTES });
-              } catch {
-                reject(new RemoteHttpError("Invalid compressed response from remote machine.", { status, offline: true }));
-                return;
-              }
-            }
-
-            const text = rawBuf.toString("utf8");
-            let json: unknown = {};
-            let isJson = true;
-            if (text.trim()) {
-              try {
-                json = JSON.parse(text);
-              } catch {
-                isJson = false;
-              }
-            }
-
-            if (status >= 200 && status < 300) {
-              if (!isJson) {
-                reject(new RemoteHttpError("Remote machine returned non-JSON response.", { status, offline: true }));
-                return;
-              }
-              const etag = typeof res.headers.etag === "string" ? res.headers.etag : "";
-              if (cacheKey && etag) {
-                this.etags.set(cacheKey, { etag, body: json });
-                if (this.etags.size > 256) {
-                  const first = this.etags.keys().next().value;
-                  if (first) this.etags.delete(first);
+            const finish = (rawBuf: Buffer) => {
+              const text = rawBuf.toString("utf8");
+              let json: unknown = {};
+              let isJson = true;
+              if (text.trim()) {
+                try {
+                  json = JSON.parse(text);
+                } catch {
+                  isJson = false;
                 }
               }
-              resolve(json as T);
-              return;
-            }
 
-            if (!isJson || GATEWAY_DOWN_CODES.has(status)) {
-              reject(new RemoteHttpError("Remote machine is offline.", { status, offline: true }));
-              return;
-            }
-
-            const errObj = json && typeof json === "object" ? (json as { error?: unknown; working?: unknown }) : {};
-            const errMsg =
-              typeof errObj.error === "string" && errObj.error.trim()
-                ? errObj.error.trim()
-                : `Remote request failed (${status}).`;
-
-            if (status === 401 && opts.path !== "/api/pair") {
-              if (opts.machineId) {
-                this.setRuntime(opts.machineId, {
-                  state: "unpaired",
-                  workingCount: 0,
-                  waitingCount: 0,
-                  screenAvailable: false,
-                  error: errMsg,
-                });
+              if (status >= 200 && status < 300) {
+                if (!isJson) {
+                  reject(new RemoteHttpError("Remote machine returned non-JSON response.", { status, offline: true }));
+                  return;
+                }
+                const etag = typeof res.headers.etag === "string" ? res.headers.etag : "";
+                if (cacheKey && etag) {
+                  this.etags.set(cacheKey, { etag, body: json });
+                  if (this.etags.size > 256) {
+                    const first = this.etags.keys().next().value;
+                    if (first) this.etags.delete(first);
+                  }
+                }
+                resolve(json as T);
+                return;
               }
-              reject(new RemoteHttpError(errMsg, { status, unpaired: true }));
-              return;
-            }
-            if (status === 423) {
-              if (opts.machineId) {
-                this.setRuntime(opts.machineId, {
-                  state: "locked",
-                  workingCount: 0,
-                  waitingCount: 0,
-                  screenAvailable: false,
-                  error: errMsg,
-                });
-              }
-              reject(new RemoteHttpError(errMsg, { status, locked: true }));
-              return;
-            }
 
-            reject(new RemoteHttpError(errMsg, { status, working: errObj.working === true }));
+              if (!isJson || GATEWAY_DOWN_CODES.has(status)) {
+                reject(new RemoteHttpError("Remote machine is offline.", { status, offline: true }));
+                return;
+              }
+
+              const errObj = json && typeof json === "object" ? (json as { error?: unknown; working?: unknown }) : {};
+              const errMsg =
+                typeof errObj.error === "string" && errObj.error.trim()
+                  ? errObj.error.trim()
+                  : `Remote request failed (${status}).`;
+
+              if (status === 401 && opts.path !== "/api/pair") {
+                if (opts.machineId) {
+                  this.setRuntime(opts.machineId, {
+                    state: "unpaired",
+                    workingCount: 0,
+                    waitingCount: 0,
+                    screenAvailable: false,
+                    error: errMsg,
+                  });
+                }
+                reject(new RemoteHttpError(errMsg, { status, unpaired: true }));
+                return;
+              }
+              if (status === 423) {
+                if (opts.machineId) {
+                  this.setRuntime(opts.machineId, {
+                    state: "locked",
+                    workingCount: 0,
+                    waitingCount: 0,
+                    screenAvailable: false,
+                    error: errMsg,
+                  });
+                }
+                reject(new RemoteHttpError(errMsg, { status, locked: true }));
+                return;
+              }
+
+              reject(new RemoteHttpError(errMsg, { status, working: errObj.working === true }));
+            };
+
+            const combined = Buffer.concat(chunks);
+            const encoding = String(res.headers["content-encoding"] ?? "").toLowerCase();
+            if (encoding === "gzip" && combined.length > 0) {
+              zlib.gunzip(combined, { maxOutputLength: MAX_JSON_RESPONSE_BYTES }, (err, unpacked) => {
+                if (err || !unpacked) {
+                  reject(new RemoteHttpError("Invalid compressed response from remote machine.", { status, offline: true }));
+                  return;
+                }
+                finish(unpacked);
+              });
+              return;
+            }
+            finish(combined);
           });
         },
       );

@@ -8,6 +8,8 @@ import {
   parseRemotePairInput,
   type PhoneKeyName,
   type RemoteDeskPayload,
+  type RemoteDiffPayload,
+  type RemoteLaunchInput,
   type RemoteMachine,
   type RemoteOrchestratorPayload,
   type RemoteScreenControl,
@@ -294,9 +296,21 @@ export class RemoteController {
 
   launch(
     machineId: string,
-    input: { workspaceId: string; agentId: string; engineId: string; prompt: string },
+    input: RemoteLaunchInput,
   ): Promise<{ ptyId: string; runId: string }> {
     return this.withMachineTracking(machineId, () => this.client.launch(machineId, input));
+  }
+
+  diff(machineId: string, query: { kind: "run" | "task" | "copy" | "routine"; id: string }): Promise<RemoteDiffPayload> {
+    return this.withMachineTracking(machineId, () => this.client.diff(machineId, query));
+  }
+
+  applyCopy(machineId: string, input: { kind: "task" | "copy" | "routine"; id: string; skip?: string[] }): Promise<{ applied: number; conflicts?: string[] }> {
+    return this.withMachineTracking(machineId, () => this.client.applyCopy(machineId, input));
+  }
+
+  discardCopy(machineId: string, input: { kind: "task" | "copy" | "routine"; id: string }): Promise<{ ok: true }> {
+    return this.withMachineTracking(machineId, () => this.client.discardCopy(machineId, input));
   }
 
   orchestratorGet(machineId: string): Promise<RemoteOrchestratorPayload> {

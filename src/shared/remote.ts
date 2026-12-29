@@ -73,7 +73,31 @@ export type RemoteDeskPayload = DeskPayload & {
   readOnly: boolean;
   version: string;
   computer: string;
+  screen?: boolean;
 };
+
+export interface RemoteLaunchInput {
+  workspaceId: string;
+  agentId: string;
+  engineId: string;
+  prompt: string;
+  model?: string;
+  effort?: string;
+  cliMode?: string;
+  copy?: boolean;
+  autoReply?: boolean;
+  swarm?: boolean;
+}
+
+export interface RemoteDiffPayload {
+  kind: "run" | "task" | "copy" | "routine";
+  id: string;
+  title: string;
+  patch: string;
+  files: Array<{ path: string; status: string }>;
+  canApply: boolean;
+  truncated?: boolean;
+}
 
 export type RemoteSessionPayload = SessionPayload;
 
