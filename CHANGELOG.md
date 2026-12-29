@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+### Fixed
+
+- **Prompt menu summary crash on headerless long options.** Fixed `promptWords()` crashing with `Cannot read properties of undefined (reading 'charCodeAt')` when a detected terminal menu had no question header lines and its highlighted option exceeded the summary length limit, plus guarded `menuAt()` when a marked numbered row has no label text after stripping box borders.
+
 ## [4.13.0] - 2026-12-29
 
 A major product and performance overhaul: **Interactive Review Studio** with split/intraline diffs and Routine copy review, **Task Pipelines** with dependencies and checklists, **Workspace Services**, **Side Browser & Viewer error/quote bridges**, live Git-aware **Files** with `Ctrl+P` Quick File Finder and live Viewer reload, **Power Terminals**, a universal **`SKILL.md` Bridge** with agent context budgets, the **`Pi` Local AI harness** and Google Colab GPU notebook, **per-workspace token tracking**, scoped **`Ctrl+K`** and instant **Settings search**, and full **Remote & Phone** diff/launch parity — backed by deep speed and reliability improvements across the entire app.
