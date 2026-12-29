@@ -11,6 +11,7 @@ import { tipProps } from "../../components/Tooltip.js";
 import { Avatar, Button } from "../../components/ui.js";
 import { useT } from "../../i18n/index.js";
 import type { DropZone, PaneNode } from "../../pane-layout.js";
+import { usePrivacy } from "../../privacy.js";
 import { cliCommand, isTyping, showShellHint } from "../../first-run.js";
 import { shortcutKeys } from "../../shortcuts.js";
 import type { Runtime } from "./useWorkspacePanes.js";
@@ -138,6 +139,7 @@ export const PaneView = memo(function PaneView({
   actions,
 }: PaneProps) {
   const t = useT();
+  const { active: privacyOn } = usePrivacy();
   const state = runtime?.state ?? "idle";
   const [zone, setZone] = useState<DropZone | null>(null);
   const [agyOrchChoice, setAgyOrchChoice] = useState<AgyOrchestratorConfig | null>(null);
@@ -150,6 +152,12 @@ export const PaneView = memo(function PaneView({
   const paneEffort = pane.launch.type === "engine" ? pane.launch.effort : undefined;
   const paneCliMode = pane.launch.type === "engine" ? pane.launch.cliMode : undefined;
   const paneSwarm = pane.launch.type === "engine" && Boolean(pane.launch.swarm);
+  const normRoot = workspace.path.replace(/\/+$/, "");
+  const normCwd = (cwd ?? "").replace(/\/+$/, "");
+  const relSubfolder =
+    state === "live" && normCwd && normRoot && normCwd !== normRoot && normCwd.startsWith(`${normRoot}/`)
+      ? normCwd.slice(normRoot.length + 1)
+      : "";
   // A shell running something shows that instead: `claude` typed at the prompt reads "Claude Code".
   const shown = state === "live" && program && !agent ? program : title;
   const onFocus = () => actions.focus(workspace, pane);
@@ -226,6 +234,15 @@ export const PaneView = memo(function PaneView({
           </span>
         )}
         {shown !== title && <span className="pane-sub pane-name truncate">{title}</span>}
+        {relSubfolder && (
+          <span
+            className={`pane-sub mono truncate${privacyOn ? " privacy-masked" : ""}`}
+            data-testid="pane-subfolder"
+            {...tipProps(privacyOn ? t("privacy.hiddenPath") : relSubfolder)}
+          >
+            {privacyOn ? "•••" : relSubfolder}
+          </span>
+        )}
         {alsoHere.length > 0 && (
           <span className="pane-sub truncate" {...tipProps(t("occupancy.paneTip"))}>
             {t("occupancy.alsoHere", { names: alsoHere.join(", ") })}

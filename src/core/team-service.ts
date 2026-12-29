@@ -1,4 +1,5 @@
 import { resolveAgyOrchestratorLaunch, validateLaunchConfig, type AgyOrchestratorConfig } from "../shared/launch-options.js";
+import type { PlaybookService } from "../shared/playbooks.js";
 import type { RambleDistillInput, RambleItem, RambleItemPatch, RambleMeta } from "../shared/rambles.js";
 import { isDirectory } from "./fsx.js";
 import { cwdAllowed } from "./places.js";
@@ -419,6 +420,17 @@ export class TeamService extends ServiceCore {
 
   openBranch(id: string, branch: string): Promise<WorkspaceFile> {
     return this.workspaces.openBranch(id, branch);
+  }
+
+  workspacePlaybook(id: string): PlaybookService[] {
+    return this.workspaces.playbook(id);
+  }
+
+  runWorkspaceService(
+    id: string,
+    opts: { id?: string; name: string; command: string; cwd?: string; url?: string } & TermSize,
+  ): Promise<{ ptyId: string }> {
+    return this.workspaces.runService(id, opts);
   }
 
   getLayout(workspaceId: string): LayoutNode | null {

@@ -1,6 +1,7 @@
 import type { DictateButton, DictateKeys, SendButton } from "../shared/dictation.js";
 import type { MessageView } from "../shared/inbox.js";
 import type { AgyOrchestratorConfig, SessionLaunchConfig } from "../shared/launch-options.js";
+import type { WorkspaceServiceConfig } from "../shared/playbooks.js";
 import type { TaskChecklistItem } from "../shared/task-graph.js";
 import type { MessageLimit } from "../shared/message-limit.js";
 import type { SecuritySettings } from "../shared/security.js";
@@ -602,6 +603,8 @@ export interface Workspace {
   categories?: string[];
   /** What files/folders to bring into separate copies of this workspace, and an optional setup command. */
   copySetup?: WorkspaceCopySetup;
+  /** User-saved companion services / dev commands for this workspace (in addition to `.vibeforge/playbook.yaml`). */
+  services?: WorkspaceServiceConfig[];
 }
 
 export type RailPosition = "left" | "top";
@@ -697,6 +700,10 @@ export interface LiveSession {
   needsInput?: boolean;
   /** Local model id when launched through the Local AI engine. */
   localModel?: string | null;
+  /** Companion service metadata when launched from a workspace playbook. */
+  serviceId?: string | null;
+  serviceName?: string | null;
+  serviceUrl?: string | null;
 }
 
 export type CodeWorkbenchScope = "exited" | "idle" | "stale" | "all";

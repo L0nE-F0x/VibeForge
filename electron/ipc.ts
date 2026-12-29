@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { app, clipboard, ClipboardItem, dialog, ipcMain, nativeImage, shell } from "electron";
 import { TalkRateLimiter, type TalkAnswer, type TalkRequest } from "../src/core/control.js";
-import { classifyFileKind, listDirAsync, readFileLinesAsync, readFilePreviewAsync, resolveTerminalFileLinksAsync } from "../src/core/files.js";
+import { classifyFileKind, gitStatusMapAsync, listDirAsync, readFileLinesAsync, readFilePreviewAsync, resolveTerminalFileLinksAsync, searchWorkspaceFilesAsync } from "../src/core/files.js";
 import { matchProtectedPath } from "../src/core/protected-paths.js";
 import { whichBin } from "../src/core/engines.js";
 import { describeError } from "../src/core/log.js";
@@ -41,6 +41,7 @@ import { REMOTE_UNDO_PREFIX, type RemoteController } from "./remote.js";
 import { isIpcAllowedWhileLocked, type SecurityController } from "./security.js";
 import type { TrayController } from "./tray-controller.js";
 import type { Updater } from "./updater.js";
+import type { FileWatcher } from "./file-watch.js";
 import type { ViewerMediaRegistry } from "./viewer-protocol.js";
 import type { Voice } from "./voice.js";
 
@@ -79,13 +80,15 @@ export interface IpcParts {
   remote?: RemoteController;
   /** Opaque capability token registry for streaming local files into the Viewer. */
   viewerMedia?: ViewerMediaRegistry;
+  /** Active workspace file watcher for FilesPanel live refresh and Viewer hot-reload. */
+  fileWatcher?: FileWatcher;
 }
 
 type Handlers = { [K in Method]: (...args: MethodArgs<K>) => MethodResult<K> | Promise<MethodResult<K>> };
 
 function handlers(ctx: MainContext, parts: IpcParts): Handlers {
   const { roots, log, supervisor, words, install, focusWindow } = ctx;
-  const { host, stats, tray, updater, voice, call, dock, overPage, browser, sync, notify, refreshPalette, security, remote, viewerMedia } = parts;
+  const { host, stats, tray, updater, voice, call, dock, overPage, browser, sync, notify, refreshPalette, security, remote, viewerMedia, fileWatcher } = parts;
   const requireBrowser = (): AppBrowser => {
     if (!browser) throw new Error("Browser view is unavailable.");
     return browser;
@@ -386,9 +389,37 @@ function handlers(ctx: MainContext, parts: IpcParts): Handlers {
         ...(input?.scope === "exited" || input?.scope === "idle" || input?.scope === "stale" || input?.scope === "all" ? { scope: input.scope } : {}),
         ...(typeof input?.stopLive === "boolean" ? { stopLive: input.stopLive } : {}),
       }),
+    "workspaces.playbook": (workspaceId) => s().workspacePlaybook(String(workspaceId ?? "")),
+    "workspaces.runService": (workspaceId, opts) => s().runWorkspaceService(String(workspaceId ?? ""), opts),
     "layouts.get": (id) => s().getLayout(id),
     "layouts.save": (id, layout) => s().saveLayout(id, layout),
     "files.list": (dir) => listDirAsync(dir),
+    "files.watch": (dir) => {
+      if (!fileWatcher) return;
+      if (!dir) {
+        fileWatcher.clear();
+        return;
+      }
+      const clean = String(dir).trim();
+      const protectedPaths = ctx.service?.getSettings().security.protectedPaths ?? [];
+      if (!clean || !path.isAbsolute(clean) || matchProtectedPath(clean, protectedPaths, { homeDir: os.homedir() }) !== null) {
+        fileWatcher.clear();
+        return;
+      }
+      fileWatcher.watch(clean);
+    },
+    "files.gitStatus": (dir) => {
+      const clean = String(dir ?? "").trim();
+      const protectedPaths = ctx.service?.getSettings().security.protectedPaths ?? [];
+      if (!clean || !path.isAbsolute(clean) || matchProtectedPath(clean, protectedPaths, { homeDir: os.homedir() }) !== null) return {};
+      return gitStatusMapAsync(clean);
+    },
+    "files.search": (dir, query, limit) => {
+      const clean = String(dir ?? "").trim();
+      const protectedPaths = ctx.service?.getSettings().security.protectedPaths ?? [];
+      if (!clean || !path.isAbsolute(clean) || matchProtectedPath(clean, protectedPaths, { homeDir: os.homedir() }) !== null) return [];
+      return searchWorkspaceFilesAsync(clean, String(query ?? ""), protectedPaths, os.homedir(), typeof limit === "number" ? limit : undefined);
+    },
     "files.resolveLinks": (candidates, cwd) => {
       const list = Array.isArray(candidates) ? candidates.filter((item): item is string => typeof item === "string") : [];
       const protectedPaths = ctx.service?.getSettings().security.protectedPaths ?? [];

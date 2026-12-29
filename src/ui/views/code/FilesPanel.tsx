@@ -1,12 +1,12 @@
-import { ChevronDown, ChevronRight, Copy, ExternalLink, Eye, File, Folder, FolderOpen, Link2, RefreshCw } from "lucide-react";
+import { ChevronDown, ChevronRight, Copy, ExternalLink, Eye, File, Folder, FolderOpen, Link2, RefreshCw, Search, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import type { FileNode } from "../../../shared/api.js";
-import { call, errorText } from "../../api.js";
+import type { FileNode, WorkspaceFileHit } from "../../../shared/api.js";
+import { call, errorText, on } from "../../api.js";
 import { useShownPath } from "../../privacy.js";
 import { LoadFailed } from "../../components/LoadState.js";
 import { PATH_MIME } from "../../components/Terminal.js";
 import { tipProps } from "../../components/Tooltip.js";
-import { Button, Menu, Popover, Skeleton, type MenuEntry } from "../../components/ui.js";
+import { Button, Input, Menu, Popover, Skeleton, type MenuEntry } from "../../components/ui.js";
 import { useT } from "../../i18n/index.js";
 import type { RevealTarget } from "./CodeSide.js";
 
@@ -70,6 +70,7 @@ function TreeLevel({
   onPreview,
   onContext,
   refreshKey,
+  gitStatus,
   revealAncestors,
   revealTarget,
   revealNonce,
@@ -80,6 +81,7 @@ function TreeLevel({
   onPreview?: (path: string) => void;
   onContext?: (node: FileNode, anchor: HTMLElement) => void;
   refreshKey: number;
+  gitStatus: Readonly<Record<string, string>>;
   revealAncestors: ReadonlySet<string>;
   revealTarget: string | null;
   revealNonce: number;
@@ -154,6 +156,7 @@ function TreeLevel({
         const isDir = node.kind === "dir";
         const expanded = Boolean(open[node.path]);
         const isRevealed = Boolean(revealTarget && node.path === revealTarget);
+        const statusCode = gitStatus[node.path];
         return (
           <div key={node.path}>
             <button
@@ -174,14 +177,15 @@ function TreeLevel({
               onDoubleClick={() => {
                 if (isDir) return;
                 window.clearTimeout(pending.current);
-                void call("app.openPath", node.path);
+                if (onPreview) onPreview(node.path);
+                else void call("app.openPath", node.path);
               }}
               onContextMenu={(event) => {
                 if (!onContext) return;
                 event.preventDefault();
                 onContext(node, event.currentTarget);
               }}
-              {...tipProps(isDir ? node.name : t("files.insertOpen", { name: node.name }), { side: "left" })}
+              {...tipProps(isDir ? node.name : t("files.insertPreview", { name: node.name }), { side: "left" })}
             >
               {isDir ? (
                 expanded ? <ChevronDown size={12} className="faint" /> : <ChevronRight size={12} className="faint" />
@@ -196,6 +200,11 @@ function TreeLevel({
                 <File size={13} className="faint" />
               )}
               <span className="truncate">{node.name}</span>
+              {statusCode === "dirty" ? (
+                <span className="tree-git-dot" aria-hidden />
+              ) : statusCode ? (
+                <span className={`tree-git-badge mono is-${statusCode === "?" ? "untracked" : statusCode.toLowerCase()}`}>{statusCode}</span>
+              ) : null}
               <span className="tree-actions">
                 {!isDir && onPreview && (
                   <span
@@ -248,6 +257,7 @@ function TreeLevel({
                 onPreview={onPreview}
                 onContext={onContext}
                 refreshKey={refreshKey}
+                gitStatus={gitStatus}
                 revealAncestors={revealAncestors}
                 revealTarget={revealTarget}
                 revealNonce={revealNonce}
@@ -274,8 +284,67 @@ export function FilesPanel({
   const t = useT();
   const shownPath = useShownPath();
   const [refreshKey, setRefreshKey] = useState(0);
+  const [gitStatus, setGitStatus] = useState<Record<string, string>>({});
+  const [filter, setFilter] = useState("");
+  const [filterHits, setFilterHits] = useState<WorkspaceFileHit[] | null>(null);
   const [contextMenu, setContextMenu] = useState<{ node: FileNode; anchor: HTMLElement } | null>(null);
   const revealAncestors = useMemo(() => (reveal?.path ? ancestorSet(root, reveal.path) : new Set<string>()), [root, reveal?.path]);
+  const pendingClickRef = useRef(0);
+  useEffect(() => () => window.clearTimeout(pendingClickRef.current), []);
+
+  // Watch the active workspace root for live disk changes and refresh open folders + git status.
+  useEffect(() => {
+    void call("files.watch", root).catch(() => undefined);
+    const off = on("files-changed", (event) => {
+      if (event.root === root) setRefreshKey((key) => key + 1);
+    });
+    return () => {
+      off();
+      void call("files.watch", null).catch(() => undefined);
+    };
+  }, [root]);
+
+  useEffect(() => {
+    let alive = true;
+    void call("files.gitStatus", root)
+      .then((map) => {
+        if (alive) setGitStatus(map);
+      })
+      .catch(() => {
+        if (alive) setGitStatus({});
+      });
+    return () => {
+      alive = false;
+    };
+  }, [root, refreshKey]);
+
+  useEffect(() => {
+    const q = filter.trim();
+    if (!q) {
+      setFilterHits(null);
+      return;
+    }
+    let alive = true;
+    const timer = window.setTimeout(() => {
+      void call("files.search", root, q, 80)
+        .then((hits) => {
+          if (alive) setFilterHits(hits);
+        })
+        .catch(() => {
+          if (alive) setFilterHits([]);
+        });
+    }, 60);
+    return () => {
+      alive = false;
+      window.clearTimeout(timer);
+    };
+  }, [root, filter, refreshKey]);
+
+  const relativePathOf = (full: string) => {
+    const normRoot = root.replace(/\/+$/, "");
+    return full.startsWith(`${normRoot}/`) ? full.slice(normRoot.length + 1) : full;
+  };
+
   const menuItems: MenuEntry[] = contextMenu
     ? [
         { heading: contextMenu.node.name },
@@ -286,6 +355,7 @@ export function FilesPanel({
         { label: t("terminal.link.openDefaultApp"), icon: ExternalLink, onSelect: () => void call("app.openPath", contextMenu.node.path) },
         { label: t("terminal.link.showInFolder"), icon: FolderOpen, onSelect: () => void call("app.showInFolder", contextMenu.node.path) },
         "sep",
+        { label: t("files.copyRelativePath"), icon: Copy, onSelect: () => void call("app.copyText", relativePathOf(contextMenu.node.path)) },
         { label: t("terminal.link.copyPath"), icon: Copy, onSelect: () => void call("app.copyText", contextMenu.node.path) },
       ]
     : [];
@@ -298,19 +368,75 @@ export function FilesPanel({
         <Button size="sm" variant="ghost" icon={RefreshCw} title={t("common.refresh")} onClick={() => setRefreshKey((key) => key + 1)} />
         <Button size="sm" variant="ghost" icon={FolderOpen} title={t("common.openFileManager")} onClick={() => void call("app.openPath", root)} />
       </div>
-      <div className="tree" onKeyDown={treeKeys}>
-        <TreeLevel
-          key={root}
-          dir={root}
-          depth={0}
-          onInsert={onInsert}
-          onPreview={onPreview}
-          onContext={(node, anchor) => setContextMenu({ node, anchor })}
-          refreshKey={refreshKey}
-          revealAncestors={revealAncestors}
-          revealTarget={reveal?.path ?? null}
-          revealNonce={reveal?.nonce ?? 0}
+      <div className="files-filter-bar">
+        <Search size={12} className="faint" />
+        <Input
+          value={filter}
+          placeholder={t("files.filterPlaceholder")}
+          aria-label={t("files.filterPlaceholder")}
+          onChange={(event) => setFilter(event.target.value)}
         />
+        {filter && <Button size="sm" variant="ghost" icon={X} tip={t("common.clear")} onClick={() => setFilter("")} />}
+      </div>
+      <div className="tree" onKeyDown={treeKeys}>
+        {filterHits !== null ? (
+          filterHits.length === 0 ? (
+            <div className="faint" style={{ padding: 10 }}>
+              {t("quickFile.empty")}
+            </div>
+          ) : (
+            filterHits.map((hit) => {
+              const statusCode = gitStatus[hit.path];
+              return (
+                <button
+                  key={hit.path}
+                  type="button"
+                  className="tree-row"
+                  style={{ paddingLeft: 8 }}
+                  data-path={hit.path}
+                  onClick={(event) => {
+                    window.clearTimeout(pendingClickRef.current);
+                    if (event.detail === 0) onInsert(hit.path);
+                    else if (event.detail === 1) pendingClickRef.current = window.setTimeout(() => onInsert(hit.path), DOUBLE_CLICK_MS);
+                  }}
+                  onDoubleClick={() => {
+                    window.clearTimeout(pendingClickRef.current);
+                    if (onPreview) onPreview(hit.path);
+                    else void call("app.openPath", hit.path);
+                  }}
+                  onContextMenu={(event) => {
+                    event.preventDefault();
+                    setContextMenu({ node: { name: hit.name, path: hit.path, kind: "file" }, anchor: event.currentTarget });
+                  }}
+                  {...tipProps(hit.relPath, { side: "left" })}
+                >
+                  <File size={13} className="faint" style={{ flex: "none" }} />
+                  <span className="truncate">{hit.name}</span>
+                  <span className="faint mono truncate" style={{ fontSize: "10px", marginLeft: 4 }}>
+                    {hit.relPath !== hit.name ? hit.relPath : ""}
+                  </span>
+                  {statusCode && statusCode !== "dirty" && (
+                    <span className={`tree-git-badge mono is-${statusCode === "?" ? "untracked" : statusCode.toLowerCase()}`}>{statusCode}</span>
+                  )}
+                </button>
+              );
+            })
+          )
+        ) : (
+          <TreeLevel
+            key={root}
+            dir={root}
+            depth={0}
+            onInsert={onInsert}
+            onPreview={onPreview}
+            onContext={(node, anchor) => setContextMenu({ node, anchor })}
+            refreshKey={refreshKey}
+            gitStatus={gitStatus}
+            revealAncestors={revealAncestors}
+            revealTarget={reveal?.path ?? null}
+            revealNonce={reveal?.nonce ?? 0}
+          />
+        )}
       </div>
       {contextMenu && (
         <Popover anchor={contextMenu.anchor} onClose={() => setContextMenu(null)}>

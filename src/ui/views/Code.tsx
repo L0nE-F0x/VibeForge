@@ -1,4 +1,4 @@
-import { Bot, Columns2, Columns3, FolderPlus, Grid2X2, Maximize2, PanelRight, Play, Rows2, Square, SquareTerminal, TerminalSquare, X } from "lucide-react";
+import { Bot, Columns2, Columns3, FileSearch, FolderPlus, Grid2X2, Maximize2, PanelRight, Play, Rows2, Server, Square, SquareTerminal, TerminalSquare, X } from "lucide-react";
 import { lazy, memo, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import type { LiveSession, Workspace, WorkspaceFile } from "../../shared/api.js";
 import { shellQuote, tildify } from "../../shared/text.js";
@@ -34,6 +34,8 @@ import {
 import type { AgentLaunchRequest } from "./code/AgentLaunchDialog.js";
 import { CODE_SIDE_LAZY_FILES, CodeSide, useCodeSide } from "./code/CodeSide.js";
 import { PaneView, type PaneActions } from "./code/PaneView.js";
+import { QuickFileModal } from "./code/QuickFileModal.js";
+import { ServicesPopover } from "./code/ServicesPopover.js";
 import { SplitView } from "./code/SplitView.js";
 import { useCodeShortcuts } from "./code/useCodeShortcuts.js";
 import { isCodingCli, useWorkspacePanes } from "./code/useWorkspacePanes.js";
@@ -102,6 +104,8 @@ export const CodeView = memo(function CodeView({ active, route }: { active: bool
   const [copySetupFor, setCopySetupFor] = useState<Workspace | null>(null);
   const [agentLaunch, setAgentLaunch] = useState<AgentLaunchRequest | null>(null);
   const [cliMenu, setCliMenu] = useState<{ workspace: Workspace; engine: (typeof engines)[number]; anchor: HTMLElement } | null>(null);
+  const [servicesAnchor, setServicesAnchor] = useState<HTMLElement | null>(null);
+  const [quickFileOpen, setQuickFileOpen] = useState(false);
   const [agyOrchChoice, setAgyOrchChoice] = useState<AgyOrchestratorConfig | null>(null);
   const ptyAttention = usePtyAttention();
 
@@ -173,7 +177,7 @@ export const CodeView = memo(function CodeView({ active, route }: { active: bool
   useEffect(() => setPtyInView("code", focusedPty), [focusedPty]);
   useEffect(() => () => setPtyInView("code", null), []);
 
-  useCodeShortcuts(active, current, visibleWorkspaces, panes, focusWorkspace, side);
+  useCodeShortcuts(active, current, visibleWorkspaces, panes, focusWorkspace, side, () => setQuickFileOpen(true));
 
   // Workbench UI actions driven by Viby and `vibeforge show`: open preview URLs, open/expand/navigate Viewer, switch side-panel tabs, or split/zoom panes.
   const latestWorkbench = useRef({ workspaces, current, side, panes, focusWorkspace });
@@ -585,6 +589,31 @@ export const CodeView = memo(function CodeView({ active, route }: { active: bool
                 </Button>
               )}
               <MicButton size="sm" target={toolbarMic.target} hint={t("code.dictate")} disabled={!layouts[current.id]} />
+              {(() => {
+                const runningServices = live.filter((item) => item.workspaceId === current.id && item.serviceId).length;
+                return (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    icon={Server}
+                    pressed={Boolean(servicesAnchor)}
+                    tip={t("services.title")}
+                    data-testid="code-services-btn"
+                    onClick={(event) => setServicesAnchor((cur) => (cur ? null : event.currentTarget))}
+                  >
+                    {runningServices > 0 ? <span className="chip accent mono">{runningServices}</span> : null}
+                  </Button>
+                );
+              })()}
+              <Button
+                size="sm"
+                variant="ghost"
+                icon={FileSearch}
+                tip={t("quickFile.button")}
+                kbd={shortcutKeys("code.quickFile")}
+                data-testid="code-quick-file-btn"
+                onClick={() => setQuickFileOpen(true)}
+              />
               {agents.length > 0 && (
                 <Button size="sm" variant="ghost" icon={Bot} tip={t("code.startWithAgent")} onClick={() => setAgentLaunch({ workspace: current })} />
               )}
@@ -811,6 +840,23 @@ export const CodeView = memo(function CodeView({ active, route }: { active: bool
             />
           )}
         </Suspense>
+      )}
+      {servicesAnchor && current && (
+        <ServicesPopover
+          workspace={current}
+          live={live}
+          anchor={servicesAnchor}
+          onClose={() => setServicesAnchor(null)}
+          onOpenUrl={(url) => side.openInBrowser(current.id, url)}
+        />
+      )}
+      {quickFileOpen && current && (
+        <QuickFileModal
+          workspace={current}
+          onClose={() => setQuickFileOpen(false)}
+          onOpenFile={(filePath) => side.openFilePreview(current.id, { path: filePath })}
+          onInsertPath={insertPath}
+        />
       )}
       {cliMenu && (
         <Popover anchor={cliMenu.anchor} onClose={() => setCliMenu(null)}>

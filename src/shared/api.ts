@@ -174,9 +174,11 @@ export type { KeyEventLike } from "./keysyms.js";
 export { fKey, KEY, keysymForCodePoint, keysymForDomKey, keysymForKeyEvent } from "./keysyms.js";
 import type { ExternalSkillCandidate } from "../core/skill-bridge.js";
 export type { ExternalSkillCandidate };
+import type { PlaybookService, PlaybookServiceSource, WorkspaceServiceConfig } from "./playbooks.js";
+export type { PlaybookService, PlaybookServiceSource, WorkspaceServiceConfig };
 import type { TaskChecklistItem } from "./task-graph.js";
 export type { TaskChecklistItem };
-import type { FileLinesResult, FileNode } from "../core/files.js";
+import type { FileLinesResult, FileNode, WorkspaceFileHit } from "../core/files.js";
 import type { RunQuery } from "../core/store.js";
 import type {
   AgentInput,
@@ -371,6 +373,7 @@ export type {
   EngineRow,
   FileLinesResult,
   FileNode,
+  WorkspaceFileHit,
   LayoutNode,
   Launched,
   Queued,
@@ -813,9 +816,22 @@ export interface DeskMethods {
     scope?: CodeWorkbenchScope;
     stopLive?: boolean;
   }) => { workspaceId: string; closedPaneIds: string[]; stoppedPtyIds: string[]; remainingPaneIds: string[] };
+  /** Saved, `.vibeforge/playbook.yaml`, and auto-discovered companion services for a workspace. */
+  "workspaces.playbook": (workspaceId: string) => PlaybookService[];
+  /** Start a workspace companion service in a managed terminal (always user-triggered). */
+  "workspaces.runService": (
+    workspaceId: string,
+    opts: { id?: string; name: string; command: string; cwd?: string; url?: string } & TermSize,
+  ) => { ptyId: string };
   "layouts.get": (workspaceId: string) => LayoutNode | null;
   "layouts.save": (workspaceId: string, layout: LayoutNode | null) => void;
   "files.list": (dir: string) => FileNode[];
+  /** Watch a workspace root folder for live changes (`null` stops watching). */
+  "files.watch": (dir: string | null) => void;
+  /** Git status badge map (`M`/`A`/`D`/`R`/`U`/`?` for files, `"dirty"` for ancestor folders). */
+  "files.gitStatus": (dir: string) => Record<string, string>;
+  /** Fuzzy-search workspace files (respecting `.gitignore` and Protected Paths). */
+  "files.search": (dir: string, query: string, limit?: number) => WorkspaceFileHit[];
   "files.resolveLinks": (candidates: string[], cwd: string) => ResolvedTerminalFile[];
   "files.readPreview": (target: string) => FilePreviewData;
   "files.readLines": (target: string, startLine: number, endLine: number) => FileLinesResult;
@@ -1308,6 +1324,8 @@ export interface DeskEvents {
   /** Live remote desktop screen stream frames and status events. */
   "remote-screen": RemoteScreenEvent;
   "window-fullscreen": boolean;
+  /** Debounced filesystem change batch inside the actively watched workspace root. */
+  "files-changed": { root: string; paths: string[] };
 }
 
 export interface RunEnded {

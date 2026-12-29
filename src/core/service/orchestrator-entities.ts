@@ -1447,6 +1447,37 @@ export async function carryOutWorkbenchStep(deps: EntityStepDeps, step: Orchestr
     step.result = "Marked all runs reviewed.";
     return;
   }
+  if (action.op === "start-service") {
+    const wsId = step.workspaceId || deps.looking?.()?.workspaceId || deps.workspaces.listWorkspaces().lastWorkspaceId || "";
+    if (!wsId) throw new Error("Choose a workspace first.");
+    const services = deps.workspaces.playbook(wsId);
+    const needle = action.target.toLowerCase();
+    const match =
+      services.find((svc) => svc.id.toLowerCase() === needle || svc.name.toLowerCase() === needle) ??
+      services.find((svc) => svc.name.toLowerCase().includes(needle) || svc.command.toLowerCase().includes(needle));
+    if (!match) throw new Error(`No workspace service matched "${action.target}".`);
+    const started = await deps.workspaces.runService(wsId, {
+      id: match.id,
+      name: match.name,
+      command: match.command,
+      ...(match.cwd ? { cwd: match.cwd } : {}),
+      ...(match.url ? { url: match.url } : {}),
+    });
+    step.result = `Started ${match.name} (${started.ptyId}).`;
+    return;
+  }
+  if (action.op === "stop-service") {
+    const wsId = step.workspaceId || deps.looking?.()?.workspaceId || deps.workspaces.listWorkspaces().lastWorkspaceId || "";
+    const needle = action.target.toLowerCase();
+    const running = deps.core
+      .listLive()
+      .filter((item) => item.serviceId && (!wsId || item.workspaceId === wsId))
+      .find((item) => item.serviceId?.toLowerCase() === needle || item.serviceName?.toLowerCase() === needle || item.serviceName?.toLowerCase().includes(needle));
+    if (!running) throw new Error(`No running service matched "${action.target}".`);
+    await deps.core.killPty(running.ptyId);
+    step.result = `Stopped ${running.serviceName ?? running.title}.`;
+    return;
+  }
   if (action.op === "undo") {
     const token = action.token || deps.core.latestUndoToken();
     if (!token) throw new Error("Nothing left to undo.");

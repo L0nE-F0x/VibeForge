@@ -50,6 +50,7 @@ import { UnexpectedErrors } from "./unexpected.js";
 import { Updater } from "./updater.js";
 import { PhoneLine } from "./phone-call.js";
 import { PhoneScreen } from "./phone-screen.js";
+import { FileWatcher } from "./file-watch.js";
 import { companionWire, makeVoice } from "./voice-phone.js";
 import { handleViewerProtocolRequest, VIEWER_SCHEME, ViewerMediaRegistry } from "./viewer-protocol.js";
 import { MainWindow } from "./window.js";
@@ -157,6 +158,10 @@ ownWebContents = () => ctx.win?.webContents ?? null;
 const overPage = new OverPage({ window: () => ctx.win, pages: () => [browser.activeWebContents(), dock.activeWebContents()] });
 /** Opaque capability tokens for streaming local files inside VibeForge's Viewer. */
 const viewerMedia = new ViewerMediaRegistry();
+/** Active workspace file watcher for Files panel live refresh and Viewer hot-reload. */
+const fileWatcher = new FileWatcher((event) => {
+  if (!security.isLocked()) send("files-changed", event);
+});
 
 /** Declared here so sessionWatch and security lock hooks can cancel proactive calls immediately. */
 let proactive: ProactiveVoiceController | null = null;
@@ -185,8 +190,9 @@ const security = new SecurityController({
   onLockChanged: (locked) => {
     ctx.service?.orchestrator.crew.setLocked(locked);
     if (locked) {
-      // Clear local Viewer capability tokens so media URLs cannot replay across lock boundaries.
+      // Clear local Viewer capability tokens and file watchers so nothing replays across lock boundaries.
       viewerMedia.clear();
+      fileWatcher.clear();
       // Hide native WebContentsView immediately so it can never paint above <LockScreen />.
       dock.hide();
       overPage.clear();
@@ -696,7 +702,7 @@ if (!app.requestSingleInstanceLock()) {
     );
     syncCompanion(companionWire(ctx, stats, voice, phoneLine, security, phoneScreen, notify));
     mainWindow.guardPermissions();
-    registerIpc(ctx, { host: hostLife, stats, tray, updater, voice, call: viby, proactive: proactive ?? undefined, phoneLine, phoneScreen, dock, overPage, browser, pageDictation, sync, notify, refreshPalette, security, remote, viewerMedia });
+    registerIpc(ctx, { host: hostLife, stats, tray, updater, voice, call: viby, proactive: proactive ?? undefined, phoneLine, phoneScreen, dock, overPage, browser, pageDictation, sync, notify, refreshPalette, security, remote, viewerMedia, fileWatcher });
     drawBrandIcon();
     tray.icon.recolor(ctx.palette.accent2, ctx.palette.darkerBackground, ctx.brandIcon, ctx.palette.accent);
     // Watching before the icon is made, so a bar that restarts right after (as Omarchy's does at
@@ -769,6 +775,7 @@ if (!app.requestSingleInstanceLock()) {
       stopConfigWatch,
       stopControl,
       stopTrayWatch,
+      () => fileWatcher.clear(),
     );
     app.once("will-quit", () => timers.dispose());
   }).catch((error: unknown) => quit.startFailed(error));

@@ -45,6 +45,36 @@
   font-variant-numeric: tabular-nums;
 }
 
+.term-find-count.is-bad {
+  color: var(--bad);
+}
+
+.term-find .input.term-find-invalid {
+  border-color: var(--bad);
+}
+
+.term-find-opt {
+  height: 22px;
+  min-width: 22px;
+  padding: 0 4px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--fg-3);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.term-find-opt:hover {
+  color: var(--fg);
+  border-color: var(--hover-line);
+}
+
+.term-find-opt.is-on {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+}
+
 .term .xterm {
   height: 100%;
 }
@@ -958,6 +988,157 @@
   background: color-mix(in srgb, var(--accent) 18%, transparent);
   color: var(--fg);
   box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.files-filter-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg-dark);
+}
+
+.files-filter-bar .input {
+  flex: 1;
+  height: 24px;
+  font-size: var(--fs-xs);
+}
+
+.tree-git-badge {
+  margin-left: auto;
+  padding: 0 4px;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--fg-3);
+  flex: none;
+}
+
+.tree-git-badge.is-m { color: var(--warn); }
+.tree-git-badge.is-a, .tree-git-badge.is-untracked { color: var(--ok); }
+.tree-git-badge.is-d, .tree-git-badge.is-u { color: var(--bad); }
+.tree-git-badge.is-r { color: var(--accent); }
+
+.tree-git-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--warn);
+  margin-left: 4px;
+  flex: none;
+}
+
+.tree-row:hover .tree-git-badge,
+.tree-row:hover .tree-git-dot {
+  display: none;
+}
+
+/* Workspace Playbooks & Companion Services popover */
+.services-pop {
+  display: flex;
+  flex-direction: column;
+  max-height: 460px;
+}
+
+.services-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+.services-add-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg-dark);
+}
+
+.services-list {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.services-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 8px;
+  border: 1px solid var(--line);
+  background: var(--bg-dark);
+}
+
+.services-row.is-running {
+  border-color: color-mix(in srgb, var(--ok) 45%, var(--line));
+}
+
+.services-row-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.services-foot {
+  padding: 6px 12px 8px;
+  border-top: 1px solid var(--line);
+  font-size: var(--fs-xs);
+}
+
+/* Quick File Finder modal */
+.quick-file-list {
+  max-height: 360px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  background: var(--bg-dark);
+  display: flex;
+  flex-direction: column;
+}
+
+.quick-file-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  background: transparent;
+  color: var(--fg-2);
+  text-align: left;
+  cursor: pointer;
+}
+
+.quick-file-row:last-child {
+  border-bottom: 0;
+}
+
+.quick-file-row.is-selected,
+.quick-file-row:hover {
+  background: var(--hover-fill);
+  color: var(--fg);
+}
+
+.quick-file-name {
+  font-weight: 500;
+  flex: none;
+  max-width: 45%;
+}
+
+.quick-file-rel {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--fs-xs);
+  text-align: right;
 }
 
 .term-context-menu {

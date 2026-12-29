@@ -1,4 +1,4 @@
-import { ClipboardPaste, Copy, ExternalLink, Eye, FolderOpen, FolderTree, Globe, PanelRight, Search } from "lucide-react";
+import { ClipboardPaste, Copy, Eraser, ExternalLink, Eye, FolderOpen, FolderTree, Globe, PanelRight, Search, TerminalSquare } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { ResolvedTerminalFile } from "../../shared/api.js";
@@ -34,6 +34,8 @@ export interface TerminalContextMenuProps {
   onCopy: (text: string) => void;
   onPaste?: () => void;
   onFind?: () => void;
+  onCopyLastOutput?: () => void;
+  onClear?: () => void;
   onClose: () => void;
 }
 
@@ -64,6 +66,8 @@ export function TerminalContextMenu({
   onCopy,
   onPaste,
   onFind,
+  onCopyLastOutput,
+  onClear,
   onClose,
 }: TerminalContextMenuProps) {
   const t = useT();
@@ -216,6 +220,23 @@ export function TerminalContextMenu({
         hint: shortcutKeys("terminal.find"),
         onSelect: onFind,
       });
+    }
+    if (onCopyLastOutput || onClear) {
+      if (items.length) items.push("sep");
+      if (onCopyLastOutput) {
+        items.push({
+          label: t("terminal.copyLastOutput"),
+          icon: TerminalSquare,
+          onSelect: onCopyLastOutput,
+        });
+      }
+      if (onClear) {
+        items.push({
+          label: t("terminal.clear"),
+          icon: Eraser,
+          onSelect: onClear,
+        });
+      }
     }
   }
 

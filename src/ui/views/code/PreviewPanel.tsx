@@ -17,6 +17,7 @@ import {
   Music,
   PanelBottomClose,
   PanelBottomOpen,
+  Radio,
   RefreshCw,
   ShieldAlert,
   Shrink,
@@ -33,7 +34,7 @@ import type {
 } from "../../../shared/api.js";
 import { formatBytes } from "../../../shared/browser.js";
 import { viewerKindBadge } from "../../../shared/viewer.js";
-import { call, errorText } from "../../api.js";
+import { call, errorText, on } from "../../api.js";
 import { PATH_MIME } from "../../components/Terminal.js";
 import { tipProps } from "../../components/Tooltip.js";
 import { Button, Menu, Notice, Popover, Skeleton, type MenuEntry } from "../../components/ui.js";
@@ -136,6 +137,7 @@ export function PreviewPanel({
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
+  const [liveReload, setLiveReload] = useState(true);
   const [context, setContext] = useState<ViewerContextData | null>(null);
   const [recentEmpty, setRecentEmpty] = useState<ViewerArtifact[]>([]);
   const [stripScope, setStripScope] = useState<StripScope>("related");
@@ -171,6 +173,38 @@ export function PreviewPanel({
       cancelled = true;
     };
   }, [filePath, refreshKey]);
+
+  // Silent hot-reload when Live mode is active and the watched workspace reports an edit to the open file.
+  useEffect(() => {
+    if (!liveReload || !filePath) return;
+    let alive = true;
+    let timer = 0;
+    const normRoot = workspaceRoot.replace(/\/+$/, "");
+    const relTarget = filePath.startsWith(`${normRoot}/`) ? filePath.slice(normRoot.length + 1) : null;
+    if (relTarget) void call("files.watch", workspaceRoot).catch(() => undefined);
+    const off = on("files-changed", (event) => {
+      if (event.root.replace(/\/+$/, "") !== normRoot) return;
+      if (relTarget && event.paths.length > 0 && !event.paths.some((p) => !p || p === relTarget || relTarget.endsWith(`/${p}`))) {
+        return;
+      }
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        void call("files.readPreview", filePath)
+          .then((next) => {
+            if (alive) {
+              setData(next);
+              setError(null);
+            }
+          })
+          .catch(() => undefined);
+      }, 200);
+    });
+    return () => {
+      alive = false;
+      window.clearTimeout(timer);
+      off();
+    };
+  }, [liveReload, filePath, workspaceRoot]);
 
   // Load sibling files + recent workspace outputs when viewing a file, or populate the empty state.
   useEffect(() => {
@@ -439,7 +473,18 @@ export function PreviewPanel({
           <Button size="sm" variant="ghost" icon={Upload} onClick={pickFile}>
             {t("viewer.openFile")}
           </Button>
-          <Button size="sm" variant="ghost" icon={RefreshCw} tip={t("common.refresh")} onClick={() => setRefreshKey((k) => k + 1)} />
+          <Button
+          size="sm"
+          variant="ghost"
+          icon={Radio}
+          pressed={liveReload}
+          tip={t("viewer.liveTip")}
+          data-testid="viewer-live-toggle"
+          onClick={() => setLiveReload((v) => !v)}
+        >
+          {t("viewer.live")}
+        </Button>
+        <Button size="sm" variant="ghost" icon={RefreshCw} tip={t("common.refresh")} onClick={() => setRefreshKey((k) => k + 1)} />
           {mode !== "docked" && (
             <>
               <span className="toolbar-sep" />
@@ -564,6 +609,17 @@ export function PreviewPanel({
           </div>
         )}
 
+        <Button
+          size="sm"
+          variant="ghost"
+          icon={Radio}
+          pressed={liveReload}
+          tip={t("viewer.liveTip")}
+          data-testid="viewer-live-toggle"
+          onClick={() => setLiveReload((v) => !v)}
+        >
+          {t("viewer.live")}
+        </Button>
         <Button size="sm" variant="ghost" icon={RefreshCw} tip={t("common.refresh")} onClick={() => setRefreshKey((k) => k + 1)} />
 
         {mode === "docked" ? (

@@ -1,11 +1,15 @@
 import path from "node:path";
+import { normalizeWorkspaceServices, type WorkspaceServiceConfig } from "../shared/playbooks.js";
 import { normalizeCopySetup } from "./copy-setup.js";
 import { slugify } from "./slug.js";
 import type { Workspace, WorkspaceCategory, WorkspaceCopySetup } from "./types.js";
 
 export type { WorkspaceCategory };
 
-export type WorkspacePatch = Partial<Pick<Workspace, "name" | "dockUrl" | "categories" | "muted">> & { copySetup?: WorkspaceCopySetup | null };
+export type WorkspacePatch = Partial<Pick<Workspace, "name" | "dockUrl" | "categories" | "muted">> & {
+  copySetup?: WorkspaceCopySetup | null;
+  services?: WorkspaceServiceConfig[] | null;
+};
 
 export interface WorkspaceFile {
   workspaces: Workspace[];
@@ -81,13 +85,18 @@ export function updateWorkspaceRecord(data: WorkspaceFile, id: string, patch: Wo
     {
       workspaces: data.workspaces.map((item) => {
         if (item.id !== id) return item;
-        const { categories: patchCats, copySetup: patchSetup, ...restPatch } = patch;
+        const { categories: patchCats, copySetup: patchSetup, services: patchServices, ...restPatch } = patch;
         const next: Workspace = { ...item, ...restPatch };
         if (!next.muted) delete next.muted;
         if (patchSetup !== undefined) {
           const cleanSetup = normalizeCopySetup(patchSetup);
           if (cleanSetup) next.copySetup = cleanSetup;
           else delete next.copySetup;
+        }
+        if (patchServices !== undefined) {
+          const cleanServices = normalizeWorkspaceServices(patchServices);
+          if (cleanServices.length) next.services = cleanServices;
+          else delete next.services;
         }
         if (patchCats !== undefined) return withWsCategories(next, cleanWorkspaceCategories(patchCats, valid));
         return next;

@@ -1,0 +1,113 @@
+import fs from "node:fs";
+import path from "node:path";
+
+export interface FilesChangedEvent {
+  root: string;
+  /** Changed paths inside `root` (relative POSIX paths, or `""` when unknown). */
+  paths: string[];
+}
+
+const SKIP_DIRS = new Set([
+  ".git",
+  "node_modules",
+  "dist",
+  "dist-electron",
+  "build",
+  ".next",
+  ".nuxt",
+  "target",
+  ".venv",
+  "venv",
+  "__pycache__",
+  ".cache",
+  ".turbo",
+  ".vite",
+  "coverage",
+]);
+
+const DEBOUNCE_MS = 250;
+const MAX_BATCH_PATHS = 64;
+
+function shouldIgnoreRel(rel: string): boolean {
+  if (!rel) return false;
+  const parts = rel.replace(/\\/g, "/").split("/");
+  return parts.some((segment) => SKIP_DIRS.has(segment));
+}
+
+/**
+ * Lightweight single-root workspace file watcher for FilesPanel live refresh and Viewer hot-reload.
+ * Uses Node's built-in `fs.watch` (recursive when supported, with automatic non-recursive fallback),
+ * ignores build/VCS noise, debounces bursts, and tears down cleanly on App Lock or quit.
+ */
+export class FileWatcher {
+  private watcher: fs.FSWatcher | null = null;
+  private watchedRoot: string | null = null;
+  private timer: NodeJS.Timeout | null = null;
+  private pending = new Set<string>();
+
+  constructor(private readonly onChange: (event: FilesChangedEvent) => void) {}
+
+  watch(dir: string | null): void {
+    const clean = typeof dir === "string" && dir.trim() && path.isAbsolute(dir.trim()) ? path.resolve(dir.trim()) : null;
+    if (clean === this.watchedRoot) return;
+    this.clear();
+    if (!clean) return;
+    try {
+      if (!fs.existsSync(clean) || !fs.statSync(clean).isDirectory()) return;
+    } catch {
+      return;
+    }
+    this.watchedRoot = clean;
+    const handle = (_event: string, filename: string | Buffer | null) => {
+      const rel = typeof filename === "string" ? filename : filename ? filename.toString("utf8") : "";
+      const norm = rel.replace(/\\/g, "/").replace(/^\/+/, "");
+      if (shouldIgnoreRel(norm)) return;
+      if (this.pending.size < MAX_BATCH_PATHS) this.pending.add(norm);
+      if (this.timer) clearTimeout(this.timer);
+      this.timer = setTimeout(() => this.flush(), DEBOUNCE_MS);
+      this.timer.unref?.();
+    };
+    try {
+      this.watcher = fs.watch(clean, { recursive: true }, handle);
+      this.watcher.on("error", () => {
+        this.clear();
+      });
+    } catch {
+      // Fall back to non-recursive root watching if recursive watch hits OS limits (ENOSPC/EMFILE).
+      try {
+        this.watcher = fs.watch(clean, handle);
+        this.watcher.on("error", () => {
+          this.clear();
+        });
+      } catch {
+        this.watchedRoot = null;
+      }
+    }
+  }
+
+  private flush(): void {
+    this.timer = null;
+    const root = this.watchedRoot;
+    if (!root || !this.pending.size) return;
+    const paths = [...this.pending];
+    this.pending.clear();
+    this.onChange({ root, paths });
+  }
+
+  clear(): void {
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+    this.pending.clear();
+    if (this.watcher) {
+      try {
+        this.watcher.close();
+      } catch {
+        /* already closed */
+      }
+      this.watcher = null;
+    }
+    this.watchedRoot = null;
+  }
+}

@@ -489,6 +489,8 @@ export type WorkbenchAction =
   | { op: "ramble-clear" }
   | { op: "diff"; target: string }
   | { op: "open-folder" }
+  | { op: "start-service"; target: string }
+  | { op: "stop-service"; target: string }
   | { op: "check-updates" }
   | { op: "mark-reviewed" }
   | { op: "undo"; token?: string };
@@ -633,6 +635,22 @@ export function parseWorkbenchAction(input: {
   if (/^(?:sleep[- ]?(?:idle|background|inactive)[- ]?tabs|sleep[- ]?tabs)$/.test(lower)) return { op: "browser-cmd", command: "sleep-idle-tabs", target: "browser" };
   if (/^(?:toggle[- ]?bookmarks[- ]?bar|(?:show|hide)[- ]?bookmarks[- ]?bar|bookmarks[- ]?bar)$/.test(lower)) {
     return { op: "browser-cmd", command: "toggle-bookmarks-bar", target: "browser" };
+  }
+  if (/^(?:start[- ]?service|run[- ]?service)$/.test(lower) || /^(?:start[- ]?service|run[- ]?service)$/.test(explicitAct)) {
+    const svc = argFor(/^(?:start[- ]?service|run[- ]?service)$/.test(explicitAct));
+    return svc ? { op: "start-service", target: svc } : null;
+  }
+  if (/^(?:start[- ]?service|run[- ]?service)\s+(.+)$/i.test(lower)) {
+    const rest = action.replace(/^(?:start|run)[- ]?service\s+/i, "").trim();
+    return rest ? { op: "start-service", target: rest } : null;
+  }
+  if (/^(?:stop[- ]?service|kill[- ]?service)$/.test(lower) || /^(?:stop[- ]?service|kill[- ]?service)$/.test(explicitAct)) {
+    const svc = argFor(/^(?:stop[- ]?service|kill[- ]?service)$/.test(explicitAct));
+    return svc ? { op: "stop-service", target: svc } : null;
+  }
+  if (/^(?:stop[- ]?service|kill[- ]?service)\s+(.+)$/i.test(lower)) {
+    const rest = action.replace(/^(?:stop|kill)[- ]?service\s+/i, "").trim();
+    return rest ? { op: "stop-service", target: rest } : null;
   }
   if (/^(?:files|open[- ]?files|show[- ]?files|side[- ]?files)$/.test(lower)) return { op: "side", tab: "files" };
   if (/^(?:close[- ]?side|hide[- ]?side|close[- ]?panel|hide[- ]?panel|close[- ]?browser|hide[- ]?browser|close[- ]?viewer|hide[- ]?viewer)$/.test(lower)) {
