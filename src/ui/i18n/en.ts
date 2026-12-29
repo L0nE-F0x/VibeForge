@@ -3291,6 +3291,8 @@ export const en = {
   "local.harnessHint": "Which installed coding CLI VibeForge points at your local server when opening Code, Agents, Chat, Tasks, or Routines.",
   "local.harnessAuto": "Auto (recommended)",
   "local.codexResponsesNote": "Codex requires a server with /v1/responses support (Ollama, LM Studio, or recent llama.cpp).",
+  "local.piIsolatedNote": "Pi runs against an isolated VibeForge models.json (--offline) and never modifies ~/.pi.",
+  "local.remoteHint": "For Tailscale or Colab GPU servers, use HTTPS or your tailnet address; non-loopback probes wait up to 8s.",
   "local.vibyRoute": "Viby in Local mode",
   "local.vibyRouteHint": "What Viby plans with while Local mode is on. Cloud keeps the planner, model and effort from the Viby settings, which suits smaller local models. Pick a local model to run Viby locally too. With Local mode off, Viby uses the Viby settings; choose Local as its planner there to keep coding on the cloud.",
   "local.vibyCloud": "Cloud (your normal Viby planner)",

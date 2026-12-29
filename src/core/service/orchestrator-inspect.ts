@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { isCodingCli } from "../checkout.js";
 import { doingWords, ringLines } from "../doing-text.js";
@@ -1108,7 +1109,11 @@ export async function lookupOrchestrator(deps: InspectDeps, query: string): Prom
   );
   for (const line of wsResults) if (line) lines.push(line);
 
-  const roots = new Set<string>([path.resolve(expandHome(deps.projectsFolder())), path.join(deps.core.home, "Projects")]);
+  const roots = new Set<string>([
+    path.resolve(expandHome(deps.projectsFolder())),
+    path.join(deps.core.home, "Projects"),
+    path.join(os.homedir(), "Projects"),
+  ]);
   const byPath = raw.includes("/");
   const strong: string[] = [];
   const weak: string[] = [];

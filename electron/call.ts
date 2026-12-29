@@ -94,6 +94,8 @@ export class Call {
   /** Settings' word on talking over Viby, as it was when the call began. */
   private mode: TalkOver = "never";
   /** Viby is speaking with the microphone open: talking now stops it. */
+  /** When current Viby speech playback began (ms), for non-AEC talk-over grace gating. */
+  private speakingAt = 0;
   private open = false;
   /** Viby is thinking with the microphone open: talking now stops its turn and listens to the new thought. */
   private thinkingOpen = false;
@@ -280,10 +282,14 @@ export class Call {
       level: (level: number, hearing: boolean, speechMs: number) => {
         if (epoch !== this.epoch || this.muted) return;
         if (this.busy) {
-          // Barge in immediately on raw audio only while Viby is speaking aloud. While thinking
-          // or running steps, keep listening and classify the transcript first so comments and
-          // follow-ups never drop an unfinished task.
-          if (this.open && !this.interrupted && hearing && speechMs >= TALK_OVER_MS) this.interrupt();
+          // Barge in immediately on raw audio only while Viby is speaking aloud. In "auto" mode
+          // without hardware echo cancellation, require >= 650 ms sustained speech after a 300 ms
+          // grace window so speaker bleed doesn't cut Viby off prematurely; "always" (headphones)
+          // uses the snappy TALK_OVER_MS threshold directly.
+          const autoNoEcho = this.mode === "auto" && !this.ear?.cancelsEcho;
+          const minSpeechMs = autoNoEcho ? Math.max(TALK_OVER_MS, 650) : TALK_OVER_MS;
+          const pastGrace = !autoNoEcho || Date.now() - this.speakingAt >= 300;
+          if (this.open && !this.interrupted && hearing && pastGrace && speechMs >= minSpeechMs) this.interrupt();
           return;
         }
         const phase: CallPhase = hearing ? "hearing" : "listening";
@@ -1231,6 +1237,7 @@ export class Call {
     const epoch = this.epoch;
     // Where Viby can't hear itself, the microphone stays open and talking over it stops it.
     this.open = this.canTalkOver() && !this.muted;
+    this.speakingAt = Date.now();
     this.setDeaf(!this.open);
     this.move("speaking");
     // Record both open-mic speech and closed-mic speech (briefly, for lingering room reverb) with acoustic tail.

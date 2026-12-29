@@ -615,7 +615,7 @@ export class ServiceCore {
     const engines = withAvailability(rows, (bin) => this.options.host.resolveBin(bin));
     const { local } = this.store.readSettings();
     if (local.enabled && !engines.some((engine) => engine.id === LOCAL_ENGINE_ID)) {
-      engines.push(localEngineSpec(local, rows, (bin) => this.options.host.resolveBin(bin)).engine);
+      engines.push(localEngineSpec(local, rows, (bin) => this.options.host.resolveBin(bin), undefined, { dataRoot: this.options.dataRoot }).engine);
     }
     return engines;
   }
@@ -631,7 +631,10 @@ export class ServiceCore {
     if (engineId === LOCAL_ENGINE_ID) {
       const { local } = this.store.readSettings();
       if (!local.enabled) return null;
-      const spec = localEngineSpec(local, rows, (bin) => this.options.host.resolveBin(bin), opts?.model);
+      const spec = localEngineSpec(local, rows, (bin) => this.options.host.resolveBin(bin), opts?.model, {
+        dataRoot: this.options.dataRoot,
+        writePiConfig: true,
+      });
       if (!spec.engine.available || !spec.binPath) return null;
       return {
         row: spec.engine,
@@ -652,7 +655,7 @@ export class ServiceCore {
     const engine = this.resolveEngine(engineId, opts);
     if (engine) return engine;
     if (engineId === LOCAL_ENGINE_ID) {
-      throw new Error("Local AI needs a connected server, a model, and OpenCode, Claude Code, or Codex installed.");
+      throw new Error("Local AI needs a connected server, a model, and OpenCode, Claude Code, Codex, or Pi installed.");
     }
     const row = this.store.readEngineRows().find((item) => item.id === engineId);
     throw new Error(row ? `${row.label} (${row.bin}) is not on PATH.` : `There is no CLI called "${engineId}".`);
@@ -660,7 +663,7 @@ export class ServiceCore {
 
   engineMissingText(engineId: string): string {
     if (engineId === LOCAL_ENGINE_ID) {
-      return "Local AI is not ready (check server, model, and OpenCode/Claude/Codex).";
+      return "Local AI is not ready (check server, model, and OpenCode/Claude/Codex/Pi).";
     }
     const row = this.store.readEngineRows().find((item) => item.id === engineId);
     return row ? `${row.label} (${row.bin}) is not on PATH.` : `The CLI "${engineId}" is not configured.`;

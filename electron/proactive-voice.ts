@@ -91,6 +91,8 @@ export class ProactiveVoiceController {
   /** Guards against re-entrant `onManualCallEnded` while this controller stops the call itself. */
   private stoppingCall = false;
   private activeCallId: string | null = null;
+  /** Events arriving while an announcement is mid-speech wait here instead of clobbering bindings. */
+  private readonly queuedEvents: ProactiveTriggerEvent[] = [];
 
   constructor(private readonly opts: ProactiveVoiceOptions) {}
 
@@ -201,11 +203,19 @@ export class ProactiveVoiceController {
       ? rawEvents[0].summary
       : speakable(formatProactiveSpeech(events, { privacyMode }), "full") || formatProactiveSpeech(events, { privacyMode });
 
-    // If a proactive call is already active, merge unique events instead of overlapping.
+    // If a proactive call is already active, merge unique events without clobbering bindings.
     if (this.activeCallId && (this.state.phase === "announcing" || this.state.phase === "awaiting" || this.state.phase === "listening")) {
-      const seen = new Set(this.state.events.map((item) => item.issueKey));
+      const seen = new Set([
+        ...this.state.events.map((item) => item.issueKey),
+        ...this.queuedEvents.map((item) => item.issueKey),
+      ]);
       const added = events.filter((item) => !seen.has(item.issueKey));
       if (!added.length) return this.getState();
+      if (this.state.phase === "announcing") {
+        // Hold concurrent arrivals until the current announcement finishes so bindings stay intact.
+        this.queuedEvents.push(...added);
+        return this.getState();
+      }
       const merged = [...this.state.events, ...added].slice(0, MAX_GROUPED_EVENTS);
       if (!isTest) {
         for (const event of added) service.orchestrator.proactive.markAnnounced(event.issueKey);
@@ -307,6 +317,23 @@ export class ProactiveVoiceController {
     }
 
     if (epoch !== this.epoch) return this.getState();
+
+    // Flush any concurrent events that arrived while this announcement was playing.
+    if (this.queuedEvents.length) {
+      const queued = this.queuedEvents.splice(0);
+      const seen = new Set(this.state.events.map((item) => item.issueKey));
+      const uniqueQueued = queued.filter((item) => !seen.has(item.issueKey));
+      if (uniqueQueued.length) {
+        const mergedEvents = [...this.state.events, ...uniqueQueued].slice(0, MAX_GROUPED_EVENTS);
+        const latestSvc = this.opts.service();
+        if (!isTest && latestSvc) {
+          for (const event of uniqueQueued) latestSvc.orchestrator.proactive.markAnnounced(event.issueKey);
+          const extraSpeech = formatProactiveSpeech(uniqueQueued, { privacyMode: Boolean(latestSvc.getSettings().security.privacyMode) });
+          latestSvc.orchestrator.recordProactiveCall(uniqueQueued, extraSpeech);
+        }
+        this.emit({ ...this.state, events: mergedEvents });
+      }
+    }
 
     // Check whether separate explicit opt-in automatic listening is allowed.
     const latestService = this.opts.service();

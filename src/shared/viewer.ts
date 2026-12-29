@@ -16,6 +16,8 @@ export interface ViewerArtifact {
   relPath?: string;
   kind: TerminalFileKind;
   mime?: string;
+  /** Optional pre-registered `vf-viewer://media/...` streaming URL for immediate thumbnail rendering. */
+  mediaUrl?: string;
   size: number;
   mtimeMs: number;
   workspaceId?: string;

@@ -115,7 +115,7 @@ function talkBackFlag(value: unknown, fallback: boolean): boolean {
 }
 
 function normalizeLocalHarness(value: unknown): LocalHarness {
-  return value === "opencode" || value === "claude" || value === "codex" ? value : "auto";
+  return value === "opencode" || value === "claude" || value === "codex" || value === "pi" ? value : "auto";
 }
 
 function cleanLocalText(value: unknown, max: number): string {

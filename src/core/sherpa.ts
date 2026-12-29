@@ -446,7 +446,8 @@ try:
                     pcm.byteswap()
                 n = len(pcm)
                 scale = 1.0 / 32768.0
-                samples = (c_f32 * n)(*(s * scale for s in pcm))
+                f32 = array.array("f", map(scale.__mul__, pcm))
+                samples = (c_f32 * n).from_buffer(f32)
                 text = decode_samples(16000, samples, n)
         sys.stdout.write(json.dumps({"ok": True, "text": text}) + "\\n")
         sys.stdout.flush()

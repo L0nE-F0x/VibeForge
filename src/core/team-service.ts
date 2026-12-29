@@ -94,6 +94,7 @@ export class TeamService extends ServiceCore {
   constructor(options: DeskOptions) {
     super(options);
     this.orchestrator.rambleSummaryProvider = () => ({ count: this.rambles.count(), items: this.rambles.summaries(10) });
+    this.orchestrator.ramblesAdapter = this.rambles;
     this.orchestrator.viewer = this.viewer;
     // Each live CLI's exact session, read from its own log, so a close can't lose which one it was.
     this.sessions.start();

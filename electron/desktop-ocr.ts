@@ -6,7 +6,7 @@ import fs from "node:fs";
 // never the page, adaptive classifier, or a history of recognized words.
 const WORKER = String.raw`
 import ctypes as c, json, sys
-lib = c.CDLL("/usr/lib/libtesseract.so.5")
+lib = c.CDLL(sys.argv[2])
 ptr, integer, string = c.c_void_p, c.c_int, c.c_char_p
 def bind(name, result, *args):
     fn = getattr(lib, name)
@@ -60,6 +60,22 @@ export function closeDesktopOcr(): void {
   for (const worker of active) worker.close();
 }
 
+const TESSERACT_LIB_CANDIDATES = [
+  "/usr/lib/libtesseract.so.5",
+  "/usr/lib/x86_64-linux-gnu/libtesseract.so.5",
+  "/usr/lib/aarch64-linux-gnu/libtesseract.so.5",
+  "/usr/lib64/libtesseract.so.5",
+  "/lib64/libtesseract.so.5",
+  "/usr/local/lib/libtesseract.so.5",
+] as const;
+
+export function findTesseractLib(): string | null {
+  for (const candidate of TESSERACT_LIB_CANDIDATES) {
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
 /** One worker per driver, shared across plans. A busy or unavailable worker means
  * the caller should send that same frame to the normal Tesseract command. */
 export class DesktopOcr {
@@ -71,14 +87,17 @@ export class DesktopOcr {
 
   constructor(
     private readonly idleMs = 15_000,
-    private readonly start = (language: string) => spawn("/usr/bin/python3", ["-I", "-S", "-c", WORKER, language], {
-      env: { ...process.env, OMP_THREAD_LIMIT: "1" },
-      stdio: ["pipe", "pipe", "ignore"],
-    }) as ChildProcess,
+    private readonly start = (language: string) => {
+      const libPath = findTesseractLib() ?? "/usr/lib/libtesseract.so.5";
+      return spawn("/usr/bin/python3", ["-I", "-S", "-c", WORKER, language, libPath], {
+        env: { ...process.env, OMP_THREAD_LIMIT: "1" },
+        stdio: ["pipe", "pipe", "ignore"],
+      }) as ChildProcess;
+    },
   ) {}
 
   static system(): DesktopOcr | null {
-    return fs.existsSync("/usr/lib/libtesseract.so.5") && fs.existsSync("/usr/bin/python3") ? new DesktopOcr() : null;
+    return findTesseractLib() && fs.existsSync("/usr/bin/python3") ? new DesktopOcr() : null;
   }
 
   private expire(ms: number, callback: () => void): void {

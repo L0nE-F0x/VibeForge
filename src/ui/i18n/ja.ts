@@ -3276,6 +3276,8 @@ export const ja: Catalog = {
   "local.harnessHint": "コード、Agent、チャット、タスク、ルーティンを開くときにローカルサーバーへ向ける CLI。",
   "local.harnessAuto": "自動（推奨）",
   "local.codexResponsesNote": "Codex には /v1/responses に対応したサーバー（Ollama、LM Studio、または新しい llama.cpp）が必要です。",
+  "local.piIsolatedNote": "Pi は分離された VibeForge 専用の models.json（--offline）で動作し、~/.pi は一切変更しません。",
+  "local.remoteHint": "Tailscale や Colab GPU サーバーには HTTPS または tailnet アドレスを使用してください。リモート接続確認は最大 8 秒待機します。",
   "local.vibyRoute": "ローカルモード中の Viby",
   "local.vibyRouteHint": "ローカルモードがオンの間、Viby が何で計画するかを選びます。「クラウド」は Viby 設定のプランナー・モデル・推論レベルをそのまま使い、小さめのローカルモデル向きです。ローカルモデルを選ぶと Viby もローカルで動きます。ローカルモードがオフのときは Viby 設定が使われます。そこでプランナーに「ローカル AI」を選ぶと、コーディングはクラウドのまま Viby だけローカルにできます。",
   "local.vibyCloud": "クラウド（いつもの Viby プランナー）",

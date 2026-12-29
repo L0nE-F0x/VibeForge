@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
@@ -134,7 +135,7 @@ describe("localEngineSpec ephemeral harness routing", () => {
 
   it("emits only spawn env keys allowlisted in electron/pty-host.cjs", () => {
     const allowedSet = new Set<string>(LOCAL_SPAWN_ENV_KEYS);
-    for (const harness of ["opencode", "claude", "codex"] as const) {
+    for (const harness of ["opencode", "claude", "codex", "pi"] as const) {
       const spec = localEngineSpec({ ...baseLocal, harness }, baseRows, (bin) => `/usr/bin/${bin}`);
       for (const key of Object.keys(spec.env)) {
         expect(allowedSet.has(key)).toBe(true);
@@ -158,12 +159,53 @@ describe("localEngineSpec ephemeral harness routing", () => {
     expect(spec.extraArgs.slice(-2)).toEqual(["-m", "bonsai-2.5-27b"]);
   });
 
-  it("resolves auto harness in opencode -> claude -> codex order", () => {
+  it("builds isolated Pi models.json and offline provider flags without touching ~/.pi", () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "vf-pi-local-"));
+    try {
+      const spec = localEngineSpec(
+        { ...baseLocal, url: "https://gpu.tailnet.ts.net:8080", harness: "pi" },
+        baseRows,
+        (bin) => (bin === "pi" ? "/usr/bin/pi" : null),
+        undefined,
+        { dataRoot: tmpRoot, writePiConfig: true },
+      );
+      expect(spec.harness).toBe("pi");
+      expect(spec.engine.available).toBe(true);
+      const expectedDir = path.join(tmpRoot, "local-pi");
+      expect(spec.extraArgs).toEqual([
+        "--agent-dir",
+        expectedDir,
+        "--offline",
+        "--provider",
+        "vibeforge-local",
+        "--model",
+        "bonsai-2.5-27b",
+      ]);
+      expect(spec.env).toEqual({
+        PI_CODING_AGENT_DIR: expectedDir,
+        PI_OFFLINE: "1",
+        VIBEFORGE_LOCAL_API_KEY: "local",
+      });
+      const written = JSON.parse(fs.readFileSync(path.join(expectedDir, "models.json"), "utf8")) as {
+        providers: { "vibeforge-local": { baseUrl: string; api: string; models: Array<{ id: string }> } };
+      };
+      expect(written.providers["vibeforge-local"].baseUrl).toBe("https://gpu.tailnet.ts.net:8080/v1");
+      expect(written.providers["vibeforge-local"].api).toBe("openai-completions");
+      expect(written.providers["vibeforge-local"].models[0]?.id).toBe("bonsai-2.5-27b");
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("resolves auto harness in opencode -> claude -> codex -> pi order", () => {
     const onlyClaudeAndCodex = localEngineSpec(baseLocal, baseRows, (bin) => (bin === "claude" || bin === "codex" ? `/usr/bin/${bin}` : null));
     expect(onlyClaudeAndCodex.harness).toBe("claude");
 
     const onlyCodex = localEngineSpec(baseLocal, baseRows, (bin) => (bin === "codex" ? `/usr/bin/${bin}` : null));
     expect(onlyCodex.harness).toBe("codex");
+
+    const onlyPi = localEngineSpec(baseLocal, baseRows, (bin) => (bin === "pi" ? `/usr/bin/${bin}` : null));
+    expect(onlyPi.harness).toBe("pi");
 
     const none = localEngineSpec(baseLocal, baseRows, () => null);
     expect(none.engine.available).toBe(false);

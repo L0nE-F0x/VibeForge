@@ -680,6 +680,7 @@ export class OrchestratorDesk {
   private lastLiveSections: LiveSectionFingerprints | null = null;
   private lastLibrarySections: LibrarySectionFingerprints | null = null;
   private lastSettingsLines: string[] | null = null;
+  private readonly specFilesCache = new Map<string, { at: number; files: string[] }>();
   private readonly plannerPool = new PlannerSessionPool();
   private lastLocalRulesTokens = 0;
   runner: BrainRunner = spawnBrain;
@@ -1343,8 +1344,8 @@ export class OrchestratorDesk {
   }
 
   /** Another conversation takes the place of this one, with the questions that are still open. */
-  private show(next: Omit<Conversation, "turns">, turns: OrchestratorTurn[] = []): void {
-    this.cancelInFlight();
+  private show(next: Omit<Conversation, "turns">, turns: OrchestratorTurn[] = [], keepWarmPool = false): void {
+    this.cancelInFlight(keepWarmPool);
     this.assignments.clear();
     this.reportingPtys.clear();
     this.lastLiveSections = null;
@@ -1584,14 +1585,22 @@ export class OrchestratorDesk {
     for (let i = this.conversation.turns.length - 1; i >= 0; i -= 1) {
       const turn = this.conversation.turns[i];
       if (!turn.proactiveId) continue;
-      const wsId = turn.proactiveBinding?.workspaceId ?? null;
+      const bindings = turn.proactiveBindings?.length
+        ? turn.proactiveBindings
+        : turn.proactiveBinding
+          ? [turn.proactiveBinding]
+          : [];
+      const primary =
+        bindings.find((b) => Boolean(b.ptyId && this.core.live.has(b.ptyId))) ??
+        bindings[0];
+      const wsId = primary?.workspaceId ?? null;
       const wsName = (wsId && this.core.workspaceById(wsId)?.name) || "Workspace";
       return {
         callId: turn.proactiveId,
         workspace: wsName,
         workspaceId: wsId,
         summary: oneLine(turn.text, 200),
-        ...(turn.proactiveBinding ? { binding: turn.proactiveBinding } : {}),
+        ...(primary ? { binding: primary } : {}),
       };
     }
     return undefined;
@@ -1601,7 +1610,8 @@ export class OrchestratorDesk {
   recordProactiveCall(events: readonly ProactiveTriggerEvent[], spokenText: string): string | null {
     if (!events.length || !spokenText.trim()) return null;
     const id = turnId();
-    const binding: LiveRequestBinding | undefined = events[0]?.binding;
+    const bindings: LiveRequestBinding[] = events.map((ev) => ev.binding).filter((b): b is LiveRequestBinding => Boolean(b));
+    const binding: LiveRequestBinding | undefined = bindings[0];
     this.conversation.turns.push({
       id,
       at: this.core.now().toISOString(),
@@ -1610,6 +1620,7 @@ export class OrchestratorDesk {
       text: spokenText,
       proactiveId: id,
       ...(binding ? { proactiveBinding: binding } : {}),
+      ...(bindings.length > 1 ? { proactiveBindings: bindings } : {}),
     });
     this.save();
     return id;
@@ -1828,14 +1839,22 @@ export class OrchestratorDesk {
     const batch: GitDiscoveryBatch = new Map();
     // Fetch terminal snapshots while Git checks the workspaces.
     const SPEC_CANDIDATES = ["AGENTS.md", "CLAUDE.md", "GEMINI.md", ".vibeforge"] as const;
+    const specNow = Date.now();
     const workspaceProbe = Promise.all(workspacesRaw.map(async ({ id, name, path: wsPath }) => {
-      const specFiles = SPEC_CANDIDATES.filter((file) => {
-        try {
-          return fs.existsSync(path.join(wsPath, file));
-        } catch {
-          return false;
-        }
-      });
+      const cachedSpec = this.specFilesCache.get(wsPath);
+      let specFiles: string[];
+      if (cachedSpec && specNow - cachedSpec.at < 15_000) {
+        specFiles = cachedSpec.files;
+      } else {
+        specFiles = SPEC_CANDIDATES.filter((file) => {
+          try {
+            return fs.existsSync(path.join(wsPath, file));
+          } catch {
+            return false;
+          }
+        });
+        this.specFilesCache.set(wsPath, { at: specNow, files: specFiles });
+      }
       return {
         id,
         name,
@@ -2810,18 +2829,22 @@ export class OrchestratorDesk {
       extraImages: SavedPromptImage[] = [],
       followUp = false,
     ) => {
+      const initialHasSlimSettings = Boolean(
+        this.conversation.initialRules && !this.conversation.initialRules.includes("Settings keys"),
+      );
       const keepPromptCache =
         this.conversation.begun &&
         (plannerKind === "claude" || plannerKind === "codex" || plannerKind === "local") &&
-        Boolean(this.conversation.initialRules);
+        Boolean(this.conversation.initialRules) &&
+        !(mentionsSettings && initialHasSlimSettings);
       const usesDelta = keepPromptCache || (this.conversation.begun && plannerKind === "agy");
       const ctxLiveKey = liveStateFingerprint(ctx);
       const liveChanged = usesDelta && sentLiveKey !== undefined && sentLiveKey !== ctxLiveKey;
       const liveLine = liveChanged ? formatLiveUpdate(ctx, sentLiveSections) : "";
       const rules = keepPromptCache
         ? this.conversation.initialRules!
-        : orchestratorRules(ctx, { slimSettings: plannerKind === "local" && !mentionsSettings });
-      if (!this.conversation.begun) capturedInitialRules = rules;
+        : orchestratorRules(ctx, { slimSettings: !mentionsSettings });
+      if (!this.conversation.begun || (mentionsSettings && initialHasSlimSettings)) capturedInitialRules = rules;
       const turnImages = [...(includeImages ? savedImages : []), ...extraImages];
       const extraImageLine = extraImages.length && plannerKind !== "local"
         ? `(Captured screen image${extraImages.length === 1 ? "" : "s"} saved on disk: ${extraImages.map((img) => img.path).join(", ")})`
@@ -4408,12 +4431,12 @@ export class OrchestratorDesk {
     return true;
   }
 
-  private cancelInFlight(): void {
+  private cancelInFlight(keepWarmPool = false): void {
     this.crew.endAuto();
     this.thinking?.abort();
     this.thinking = null;
     this.activity = null;
-    this.plannerPool.dropSession();
+    if (!keepWarmPool) this.plannerPool.dropSession();
     for (const ac of this.activeVerifies) ac.abort();
     this.activeVerifies.clear();
     this.commandRunner.stopAll();
@@ -4468,7 +4491,7 @@ export class OrchestratorDesk {
       ...(loaded.memoryKey !== undefined ? { memoryKey: loaded.memoryKey } : {}),
       ...(loaded.tasteKey !== undefined ? { tasteKey: loaded.tasteKey } : {}),
       ...(objective ? { objective } : {}),
-    }, loaded.turns);
+    }, loaded.turns, true);
   }
 
   renameThread(id: string, title: string): void {

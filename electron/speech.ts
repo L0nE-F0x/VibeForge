@@ -580,12 +580,24 @@ export class Speaker {
       this.current = { piper: synth, player: play, item, firstAudio: false, abort: () => finishChunk(true) };
       this.opts.speaking(item.text);
       let flushed = 0;
+      let waitingDrain = false;
       const flush = () => {
-        if (ended) return;
+        if (ended || waitingDrain) return;
         while (flushed < prefetched.chunks.length) {
           const chunk = prefetched.chunks[flushed++];
           onFirstAudio();
-          play.stdin?.write(chunk);
+          if (play.stdin && !play.stdin.write(chunk)) {
+            waitingDrain = true;
+            synth.stdout?.pause();
+            play.stdin.once("drain", () => {
+              waitingDrain = false;
+              if (!ended) {
+                synth.stdout?.resume();
+                flush();
+              }
+            });
+            return;
+          }
         }
         if (prefetched.done && !synthDone) {
           synthDone = true;
@@ -611,7 +623,12 @@ export class Speaker {
         if (ended) return;
         bytes += chunk.length;
         onFirstAudio();
-        play.stdin?.write(chunk);
+        if (play.stdin && !play.stdin.write(chunk)) {
+          synth.stdout?.pause();
+          play.stdin.once("drain", () => {
+            if (!ended) synth.stdout?.resume();
+          });
+        }
       });
       const onSynthDone = () => {
         if (ended || synthDone) return;

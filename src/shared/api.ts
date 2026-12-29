@@ -1284,6 +1284,7 @@ export interface DeskEvents {
   "security-lock": LockState;
   /** Live remote desktop screen stream frames and status events. */
   "remote-screen": RemoteScreenEvent;
+  "window-fullscreen": boolean;
 }
 
 export interface RunEnded {

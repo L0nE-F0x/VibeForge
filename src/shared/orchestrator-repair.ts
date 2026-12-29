@@ -616,8 +616,51 @@ function consumeStreamJsonLine(line: string, state: EarlySayStreamState): boolea
       if (done) state.say = done;
       return true;
     }
-    if (ev.type === "assistant" || ev.type === "system") {
+    if (ev.type === "item.updated" || ev.type === "item.completed") {
       state.streamJson = true;
+      const item = isRecord(ev.item) ? ev.item : null;
+      const text = typeof item?.text === "string" ? item.text : typeof ev.delta === "string" ? ev.delta : "";
+      if (text) {
+        const direct = extractEarlySayFromJsonText(text);
+        if (direct) state.say = direct;
+        else if (ev.type === "item.updated" && typeof ev.delta === "string") state.text += ev.delta;
+        else state.text = text;
+      }
+      return true;
+    }
+    if (
+      ev.type === "assistant" ||
+      ev.type === "system" ||
+      ev.type === "thread.started" ||
+      ev.type === "thread.completed" ||
+      ev.type === "turn.started" ||
+      ev.type === "turn.completed" ||
+      ev.type === "item.started"
+    ) {
+      state.streamJson = true;
+      // Grok stream-json / Claude assistant message text blocks
+      if (ev.type === "assistant") {
+        const msg = isRecord(ev.message) ? ev.message : null;
+        const content = msg?.content ?? ev.content;
+        if (typeof content === "string" && content) {
+          const direct = extractEarlySayFromJsonText(content);
+          if (direct) state.say = direct;
+        } else if (Array.isArray(content)) {
+          const joined = content
+            .filter((b): b is Record<string, unknown> => isRecord(b) && b.type === "text" && typeof b.text === "string")
+            .map((b) => String(b.text))
+            .join("");
+          if (joined) {
+            const direct = extractEarlySayFromJsonText(joined);
+            if (direct) state.say = direct;
+          }
+        }
+      }
+      return true;
+    }
+    if (typeof ev.delta === "string" && ev.delta) {
+      state.streamJson = true;
+      state.text += ev.delta;
       return true;
     }
   } catch {
@@ -639,7 +682,9 @@ export function extractEarlySayDelta(state: EarlySayStreamState, chunk: string):
     combined.includes('"stream_event"') ||
     combined.includes('"content_block_delta"') ||
     combined.includes('"assistant"') ||
-    combined.includes('"structured_output"');
+    combined.includes('"system"') ||
+    combined.includes('"structured_output"') ||
+    /"(?:thread|turn|item)\.(?:started|updated|completed)"/.test(combined);
 
   if (isNdjson) {
     const lines = combined.split("\n");

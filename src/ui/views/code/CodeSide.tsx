@@ -2,7 +2,7 @@ import { Expand, Eye, FolderTree, Globe, Maximize2, X } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import type { ResolvedTerminalFile, ViewerMode, Workspace } from "../../../shared/api.js";
 import { isDockUrl } from "../../../shared/dock-url.js";
-import { call } from "../../api.js";
+import { call, on } from "../../api.js";
 import { useNarrowStage } from "../../components/SidePanel.js";
 import { Button } from "../../components/ui.js";
 import { useT } from "../../i18n/index.js";
@@ -138,6 +138,15 @@ export function useCodeSide(workspaces: Workspace[], currentId: string | null) {
   const exitFullscreenToPrior = useCallback(() => {
     setViewerMode(modeBeforeFullscreen.current);
   }, [setViewerMode]);
+
+  // Synchronize Viewer fullscreen when the user exits OS fullscreen (F11 / window manager Escape).
+  useEffect(() => {
+    return on("window-fullscreen", (isFull) => {
+      if (!isFull) {
+        setViewerModeState((prev) => (prev === "fullscreen" ? modeBeforeFullscreen.current : prev));
+      }
+    });
+  }, []);
 
   /** Open or close the panel, for the workspace shown or the one named. */
   const setOpen = (next: boolean, workspaceId: string | null = currentId) => {

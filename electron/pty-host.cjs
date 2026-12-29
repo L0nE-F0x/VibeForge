@@ -690,6 +690,9 @@ const ALLOWED_SPAWN_ENV = new Set([
   "ANTHROPIC_DEFAULT_SONNET_MODEL",
   "ANTHROPIC_DEFAULT_HAIKU_MODEL",
   "ANTHROPIC_SMALL_FAST_MODEL",
+  "PI_CODING_AGENT_DIR",
+  "PI_OFFLINE",
+  "VIBEFORGE_LOCAL_API_KEY",
 ]);
 
 /** @param {Extract<PtyRequest, { op: "spawn" }>} msg */

@@ -404,10 +404,24 @@ function handlers(ctx: MainContext, parts: IpcParts): Handlers {
       }
       return data;
     },
-    "files.viewerContext": (target, workspaceId) =>
-      s().viewerContext(String(target ?? ""), typeof workspaceId === "string" && workspaceId ? workspaceId : undefined),
-    "files.viewerRecent": (workspaceId) =>
-      s().viewerRecent(typeof workspaceId === "string" && workspaceId ? workspaceId : undefined),
+    "files.viewerContext": async (target, workspaceId) => {
+      const ctxData = await s().viewerContext(String(target ?? ""), typeof workspaceId === "string" && workspaceId ? workspaceId : undefined);
+      if (viewerMedia) {
+        const attach = (list: typeof ctxData.siblings) =>
+          list.map((item) =>
+            item.kind === "image" && item.mime ? { ...item, mediaUrl: viewerMedia.register(item.path, item.mime) } : item,
+          );
+        return { ...ctxData, siblings: attach(ctxData.siblings), recent: attach(ctxData.recent) };
+      }
+      return ctxData;
+    },
+    "files.viewerRecent": async (workspaceId) => {
+      const list = await s().viewerRecent(typeof workspaceId === "string" && workspaceId ? workspaceId : undefined);
+      if (!viewerMedia) return list;
+      return list.map((item) =>
+        item.kind === "image" && item.mime ? { ...item, mediaUrl: viewerMedia.register(item.path, item.mime) } : item,
+      );
+    },
     "files.viewerMediaUrl": async (target) => {
       if (!viewerMedia) return null;
       const clean = String(target ?? "").trim();

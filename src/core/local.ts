@@ -1,4 +1,7 @@
+import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import { writeFileAtomic } from "./fsx.js";
 import {
   LOCAL_ENGINE_ID,
   LOCAL_HARNESSES,
@@ -82,6 +85,7 @@ const HARNESS_FALLBACKS: Record<ConcreteLocalHarness, EngineRow> = {
   opencode: { id: "opencode", label: "OpenCode", bin: "opencode", args: [], promptArgs: ["--prompt", "{prompt}"], continueArgs: ["--continue"] },
   claude: { id: "claude", label: "Claude Code", bin: "claude", args: [], promptArgs: ["{prompt}"], continueArgs: ["--continue"] },
   codex: { id: "codex", label: "Codex", bin: "codex", args: [], promptArgs: ["{prompt}"], continueArgs: ["resume", "--last"] },
+  pi: { id: "pi", label: "Pi", bin: "pi", args: [], promptArgs: ["{prompt}"], continueArgs: ["--continue"] },
 };
 
 /** Strip `<think>...</think>` blocks (including pre-opened lone closing tags and unclosed tails) from model output. */
@@ -205,10 +209,11 @@ export async function probeLocalServer(
     };
   }
   const isLoopback = isLoopbackLocalUrl(url);
-  const timeoutMs = opts.timeoutMs ?? (isLoopback ? 1200 : 2500);
+  const timeoutMs = opts.timeoutMs ?? (isLoopback ? 1200 : 8000);
   const fetchFn = opts.fetchFn ?? fetch;
   const root = anthropicBaseUrl(url);
   const v1 = openAiBaseUrl(url);
+  const startedAt = performance.now();
 
   const [modelsRes, propsRes] = await Promise.all([
     fetchJsonSafe(`${v1}/models`, timeoutMs, fetchFn),
@@ -225,11 +230,14 @@ export async function probeLocalServer(
       return "";
     }
   })();
+  // Short-circuit Ollama fallback if the host refused/timed out at the transport layer (status === 0).
+  const transportDead = modelsRes.status === 0 && propsRes.status === 0;
   const looksOllama =
-    parsedPort === "11434" ||
-    /ollama/i.test(modelsRes.serverHeader) ||
-    v1List.some((item) => item?.owned_by === "library") ||
-    (!modelsRes.ok && !propsRes.ok);
+    !transportDead &&
+    (parsedPort === "11434" ||
+      /ollama/i.test(modelsRes.serverHeader) ||
+      v1List.some((item) => item?.owned_by === "library") ||
+      (!modelsRes.ok && !propsRes.ok));
 
   const [tagsRes, psRes] = looksOllama
     ? await Promise.all([
@@ -291,6 +299,7 @@ export async function probeLocalServer(
     const ctx =
       routedContext(routed?.args) ??
       positiveInt(m.context_length) ??
+      positiveInt(m.max_model_len) ??
       positiveInt(m.max_context_length) ??
       positiveInt(meta?.n_ctx_train) ??
       null;
@@ -347,8 +356,9 @@ export async function probeLocalServer(
     models.find((m) => m.contextLength)?.contextLength ??
     null;
 
+  const latencyMs = Math.max(0, Math.round(performance.now() - startedAt));
   const error = reachable ? null : (modelsRes.error || tagsRes?.error || propsRes.error || "Could not connect to server");
-  return { url, reachable, kind, isLoopback, models, contextLength, error };
+  return { url, reachable, kind, isLoopback, models, contextLength, latencyMs, error };
 }
 
 /** Detect installed local runtimes, local harness CLIs, and running loopback/configured servers. */
@@ -378,9 +388,9 @@ export async function detectLocalRuntimes(
   let configured: LocalServerProbe | null = null;
   if (normalizedUrl) {
     const matched = presetProbes.find((p) => p.url === normalizedUrl);
-    configured = matched ?? (await probeLocalServer(normalizedUrl, { timeoutMs: opts.timeoutMs ?? 2500, fetchFn: opts.fetchFn }));
+    configured = matched ?? (await probeLocalServer(normalizedUrl, { ...(opts.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : {}), fetchFn: opts.fetchFn }));
   } else if (local.url.trim()) {
-    configured = await probeLocalServer(local.url, { timeoutMs: opts.timeoutMs ?? 2500, fetchFn: opts.fetchFn });
+    configured = await probeLocalServer(local.url, { ...(opts.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : {}), fetchFn: opts.fetchFn });
   }
 
   return {
@@ -415,6 +425,7 @@ export function localEngineSpec(
   rows: readonly EngineRow[],
   resolveBin: (bin: string) => string | null,
   overrideModel?: string,
+  opts?: { dataRoot?: string; writePiConfig?: boolean },
 ): LocalEngineResolution {
   const resolved = resolveLocalHarness(local.harness, rows, resolveBin);
   const url = normalizeLocalUrl(local.url);
@@ -489,6 +500,42 @@ export function localEngineSpec(
       harnessRow: resolved.row,
       extraArgs: ["--settings", JSON.stringify({ env: claudeEnv }), "--model", model],
       env: claudeEnv,
+      localModel: model,
+    };
+  }
+
+  if (resolved.kind === "pi") {
+    const agentDir = path.join(opts?.dataRoot || path.join(os.tmpdir(), "vibeforge-local-pi"), "local-pi");
+    if (opts?.writePiConfig) {
+      fs.mkdirSync(agentDir, { recursive: true, mode: 0o700 });
+      try {
+        fs.chmodSync(agentDir, 0o700);
+      } catch {
+        /* ignore on platforms without chmod */
+      }
+      const modelsConfig = {
+        providers: {
+          "vibeforge-local": {
+            baseUrl: openAiBaseUrl(url),
+            api: "openai-completions",
+            apiKey: "$VIBEFORGE_LOCAL_API_KEY",
+            models: [{ id: model, name: model }],
+          },
+        },
+      };
+      writeFileAtomic(path.join(agentDir, "models.json"), `${JSON.stringify(modelsConfig, null, 2)}\n`, { mode: 0o600 });
+    }
+    return {
+      engine,
+      binPath: resolved.binPath,
+      harness: "pi",
+      harnessRow: resolved.row,
+      extraArgs: ["--agent-dir", agentDir, "--offline", "--provider", "vibeforge-local", "--model", model],
+      env: {
+        PI_CODING_AGENT_DIR: agentDir,
+        PI_OFFLINE: "1",
+        VIBEFORGE_LOCAL_API_KEY: "local",
+      },
       localModel: model,
     };
   }

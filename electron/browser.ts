@@ -1096,8 +1096,8 @@ export class AppBrowser {
     tab.nav = this.navOf(tab);
     this.letGo(tab);
     tab.asleep = true;
-    tab.canGoBack = false;
-    tab.canGoForward = false;
+    tab.canGoBack = Boolean(tab.nav && tab.nav.index > 0);
+    tab.canGoForward = Boolean(tab.nav && tab.nav.index >= 0 && tab.nav.index < tab.nav.entries.length - 1);
     this.publish();
     return true;
   }

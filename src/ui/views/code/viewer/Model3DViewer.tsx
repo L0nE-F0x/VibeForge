@@ -177,6 +177,36 @@ void main() {
 }
 `;
 
+function buildWireframeBuffers(mesh: ParsedMesh3D): { positions: Float32Array; normals: Float32Array; vertexCount: number } {
+  const triCount = Math.floor(mesh.vertexCount / 3);
+  const edgeVerts = triCount * 6;
+  const positions = new Float32Array(edgeVerts * 3);
+  const normals = new Float32Array(edgeVerts * 3);
+  const copyVert = (srcIdx: number, dstIdx: number) => {
+    const s = srcIdx * 3;
+    const d = dstIdx * 3;
+    positions[d] = mesh.positions[s];
+    positions[d + 1] = mesh.positions[s + 1];
+    positions[d + 2] = mesh.positions[s + 2];
+    normals[d] = mesh.normals[s];
+    normals[d + 1] = mesh.normals[s + 1];
+    normals[d + 2] = mesh.normals[s + 2];
+  };
+  for (let t = 0; t < triCount; t += 1) {
+    const v0 = t * 3;
+    const v1 = v0 + 1;
+    const v2 = v0 + 2;
+    const out = t * 6;
+    copyVert(v0, out);
+    copyVert(v1, out + 1);
+    copyVert(v1, out + 2);
+    copyVert(v2, out + 3);
+    copyVert(v2, out + 4);
+    copyVert(v0, out + 5);
+  }
+  return { positions, normals, vertexCount: edgeVerts };
+}
+
 function createWebGlRenderer(
   gl: WebGLRenderingContext,
   canvas: HTMLCanvasElement,
@@ -198,12 +228,16 @@ function createWebGlRenderer(
   gl.attachShader(prog, vs);
   gl.attachShader(prog, fs);
   gl.linkProgram(prog);
+  const wire = wireframe ? buildWireframeBuffers(mesh) : null;
+  const posData = wire ? wire.positions : mesh.positions;
+  const normData = wire ? wire.normals : mesh.normals;
+  const drawCount = wire ? wire.vertexCount : mesh.vertexCount;
   const posBuf = gl.createBuffer()!;
   gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
-  gl.bufferData(gl.ARRAY_BUFFER, mesh.positions, gl.STATIC_DRAW);
+  gl.bufferData(gl.ARRAY_BUFFER, posData, gl.STATIC_DRAW);
   const normBuf = gl.createBuffer()!;
   gl.bindBuffer(gl.ARRAY_BUFFER, normBuf);
-  gl.bufferData(gl.ARRAY_BUFFER, mesh.normals, gl.STATIC_DRAW);
+  gl.bufferData(gl.ARRAY_BUFFER, normData, gl.STATIC_DRAW);
 
   const aPos = gl.getAttribLocation(prog, "aPos");
   const aNorm = gl.getAttribLocation(prog, "aNorm");
@@ -233,7 +267,7 @@ function createWebGlRenderer(
     gl.uniformMatrix4fv(uProj, false, mat4Perspective((45 * Math.PI) / 180, w / h, 0.05, 50));
     gl.uniformMatrix4fv(uMV, false, mat4ModelView(getCamera(), mesh.center, mesh.radius));
     gl.uniform3fv(uColor, colorRgb);
-    gl.drawArrays(wireframe ? gl.LINES : gl.TRIANGLES, 0, mesh.vertexCount);
+    gl.drawArrays(wireframe ? gl.LINES : gl.TRIANGLES, 0, drawCount);
   };
   const dispose = () => {
     gl.deleteBuffer(posBuf);
@@ -326,7 +360,7 @@ export function Model3DViewer({
 
     let gl: WebGLRenderingContext | null = null;
     try {
-      gl = canvas.getContext("webgl", { antialias: true, preserveDrawingBuffer: true });
+      gl = canvas.getContext("webgl", { antialias: true, preserveDrawingBuffer: false });
     } catch {
       gl = null;
     }

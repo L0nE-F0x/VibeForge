@@ -1009,6 +1009,8 @@ interface AppSurfaceFrame {
   imageHeight: number;
   logicalWidth: number;
   logicalHeight: number;
+  /** When the frame came from `zoom`, the CSS sub-rectangle shown in the screenshot. */
+  cropRect?: { x: number; y: number; width: number; height: number };
   elements: Map<number, IndexedElement>;
 }
 
@@ -1103,6 +1105,17 @@ export class AppUiDriver {
       return { x: Math.round(coords.x), y: Math.round(coords.y) };
     }
     if (frame.url !== this.targetContents(surface).getURL?.()) throw new Error("That view is not open right now.");
+    if (frame.cropRect && !css) {
+      if (coords.x >= frame.imageWidth || coords.y >= frame.imageHeight) {
+        throw new Error("That point is outside the captured area.");
+      }
+      const x = Math.round(frame.cropRect.x + (coords.x * frame.cropRect.width) / frame.imageWidth);
+      const y = Math.round(frame.cropRect.y + (coords.y * frame.cropRect.height) / frame.imageHeight);
+      return {
+        x: Math.max(0, Math.min(frame.logicalWidth - 1, x)),
+        y: Math.max(0, Math.min(frame.logicalHeight - 1, y)),
+      };
+    }
     if (coords.x >= (css ? frame.logicalWidth : frame.imageWidth) || coords.y >= (css ? frame.logicalHeight : frame.imageHeight)) {
       throw new Error("That point is outside the captured area.");
     }
@@ -1311,12 +1324,15 @@ export class AppUiDriver {
         elements,
       });
     } else {
-      const prev = this.frames.get(surface);
-      if (prev && prev.url === url) {
-        prev.elements = elements;
-      } else {
-        this.frames.set(surface, { url, imageWidth: rawSize.width, imageHeight: rawSize.height, logicalWidth, logicalHeight, elements });
-      }
+      this.frames.set(surface, {
+        url,
+        imageWidth: plannerSize.width,
+        imageHeight: plannerSize.height,
+        logicalWidth,
+        logicalHeight,
+        cropRect: cropCss,
+        elements,
+      });
     }
 
     const lines = [
@@ -1573,6 +1589,8 @@ interface HyprFrame {
   originY: number;
   originOffsetX: number;
   originOffsetY: number;
+  /** When the frame came from `zoom`, the raw-pixel sub-rectangle shown in the screenshot. */
+  cropRect?: { x: number; y: number; width: number; height: number };
   elements: Map<number, IndexedElement>;
 }
 
@@ -1815,7 +1833,25 @@ export class HyprlandWaylandDriver implements ComputerUseDriver {
     const expected = this.focusedAddress ?? this.lastLabelAddress ?? this.frame?.window?.address;
     if (expected) await this.verifyFocus(expected);
     checkInput?.();
-    const prevClip = wlPaste ? await this.exec(wlPaste, ["--no-newline"]).then((r) => r.stdout, () => null) : null;
+    let prevText: string | null = null;
+    let prevBinary: { mime: string; data: Buffer } | null = null;
+    if (wlPaste) {
+      const typesOut = await this.exec(wlPaste, ["--list-types"]).then((r) => r.stdout, () => "");
+      const mimes = typesOut
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean);
+      const imageMime = mimes.find((m) => /^image\/(png|jpeg|webp|gif|bmp)$/i.test(m));
+      if (imageMime && this.execBuf) {
+        const raw = await this.execBuf(wlPaste, ["--type", imageMime]).then((r) => r.stdout, () => null);
+        if (raw && raw.length > 0 && raw.length <= 16 * 1024 * 1024) {
+          prevBinary = { mime: imageMime, data: raw };
+        }
+      }
+      if (!prevBinary) {
+        prevText = await this.exec(wlPaste, ["--no-newline"]).then((r) => r.stdout, () => null);
+      }
+    }
     try {
       await this.exec(wlCopy, [], { input: text });
     } catch {
@@ -1827,10 +1863,19 @@ export class HyprlandWaylandDriver implements ComputerUseDriver {
       await this.keyboardOp("key", isTerminal ? "Ctrl+Shift+v" : "Ctrl+v", checkInput);
       await new Promise((resolve) => setTimeout(resolve, Math.round(80 * this.paceScale())));
     } finally {
-      if (prevClip !== null && prevClip.length > 0) {
-        await this.exec(wlCopy, [], { input: prevClip }).catch(() => undefined);
-      } else {
-        await this.exec(wlCopy, ["--clear"]).catch(() => undefined);
+      if (prevBinary) {
+        await new Promise<void>((resolve) => {
+          try {
+            const child = spawn(wlCopy, ["--type", prevBinary.mime], { stdio: ["pipe", "ignore", "ignore"] });
+            child.on("error", () => resolve());
+            child.on("close", () => resolve());
+            child.stdin?.end(prevBinary.data);
+          } catch {
+            resolve();
+          }
+        });
+      } else if (prevText !== null && prevText.length > 0) {
+        await this.exec(wlCopy, [], { input: prevText }).catch(() => undefined);
       }
     }
     return true;
@@ -1883,9 +1928,14 @@ export class HyprlandWaylandDriver implements ComputerUseDriver {
       }
     }
     const rawCoords =
-      f && !isRawCoords && (f.width !== f.rawWidth || f.height !== f.rawHeight)
-        ? { x: (coords.x * f.rawWidth) / f.width, y: (coords.y * f.rawHeight) / f.height }
-        : coords;
+      f && !isRawCoords && f.cropRect
+        ? {
+            x: f.cropRect.x + (coords.x * f.cropRect.width) / f.width,
+            y: f.cropRect.y + (coords.y * f.cropRect.height) / f.height,
+          }
+        : f && !isRawCoords && (f.width !== f.rawWidth || f.height !== f.rawHeight)
+          ? { x: (coords.x * f.rawWidth) / f.width, y: (coords.y * f.rawHeight) / f.height }
+          : coords;
     const point = screenshotToLogicalCoords(rawCoords, origin);
     // At fractional scaling a last pixel can round up into the neighbouring window.
     if (f) {
@@ -2108,8 +2158,8 @@ export class HyprlandWaylandDriver implements ComputerUseDriver {
           throw wrapExecError(grim, args, err);
         });
         if (fs.existsSync(outPath)) {
-          fs.chmodSync(outPath, 0o600);
-          const pngBuf = fs.readFileSync(outPath);
+          await fs.promises.chmod(outPath, 0o600).catch(() => undefined);
+          const pngBuf = await fs.promises.readFile(outPath);
           const dims = readPngDimensions(pngBuf);
           if (dims) {
             rawWidth = dims.width;
@@ -2164,6 +2214,7 @@ export class HyprlandWaylandDriver implements ComputerUseDriver {
             originY,
             originOffsetX,
             originOffsetY,
+            ...(zoomRect ? { cropRect: zoomRect } : {}),
             elements,
           }
         : undefined;

@@ -5,7 +5,7 @@ import { plannerFor } from "./orchestrator.js";
 export const LOCAL_ENGINE_ID = "local";
 
 /** Coding CLIs VibeForge knows how to aim at an OpenAI/Anthropic-compatible local server per spawn. */
-export const LOCAL_HARNESSES = ["opencode", "claude", "codex"] as const;
+export const LOCAL_HARNESSES = ["opencode", "claude", "codex", "pi"] as const;
 export type ConcreteLocalHarness = (typeof LOCAL_HARNESSES)[number];
 
 /** Environment variable names allowed in per-spawn PTY overrides (mirrors `electron/pty-host.cjs`). */
@@ -18,6 +18,9 @@ export const LOCAL_SPAWN_ENV_KEYS = [
   "ANTHROPIC_DEFAULT_SONNET_MODEL",
   "ANTHROPIC_DEFAULT_HAIKU_MODEL",
   "ANTHROPIC_SMALL_FAST_MODEL",
+  "PI_CODING_AGENT_DIR",
+  "PI_OFFLINE",
+  "VIBEFORGE_LOCAL_API_KEY",
 ] as const;
 
 export interface LocalPreset {
@@ -48,6 +51,8 @@ export interface LocalServerProbe {
   isLoopback: boolean;
   models: LocalModelInfo[];
   contextLength: number | null;
+  /** Round-trip probe latency in milliseconds (null when URL was invalid). */
+  latencyMs?: number | null;
   error: string | null;
 }
 

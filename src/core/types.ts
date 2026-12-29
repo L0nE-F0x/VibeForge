@@ -213,7 +213,7 @@ export interface RunMeta {
   continuedFrom: string | null;
   /** How a routine run ended, or why it stays open ("question"). */
   result?: RoutineRunResult | null;
-  /** Resolved local CLI harness (`"opencode" | "claude" | "codex"`) when run via Local AI. */
+  /** Resolved local CLI harness (`"opencode" | "claude" | "codex" | "pi"`) when run via Local AI. */
   localHarness?: string | null;
   /** Resolved model id when run via Local AI. */
   localModel?: string | null;
@@ -254,7 +254,7 @@ export interface Engine extends EngineRow {
   local?: boolean;
 }
 
-export type LocalHarness = "auto" | "opencode" | "claude" | "codex";
+export type LocalHarness = "auto" | "opencode" | "claude" | "codex" | "pi";
 
 /** What Viby plans with while Local mode is on: its own planner from the Viby settings, or the Local AI server. */
 export type VibyRoute = "cloud" | "local";

@@ -3276,6 +3276,8 @@ export const zh: Catalog = {
   "local.harnessHint": "打开代码、Agent、聊天、任务或例行任务时，指向你本地服务器的已安装编程 CLI。",
   "local.harnessAuto": "自动（推荐）",
   "local.codexResponsesNote": "Codex 需要支持 /v1/responses 的服务器（Ollama、LM Studio 或较新版 llama.cpp）。",
+  "local.piIsolatedNote": "Pi 使用隔离的 VibeForge 专用 models.json（--offline），从不修改 ~/.pi。",
+  "local.remoteHint": "对于 Tailscale 或 Colab GPU 服务器，请使用 HTTPS 或 tailnet 地址；远程探测最多等待 8 秒。",
   "local.vibyRoute": "本地模式下的 Viby",
   "local.vibyRouteHint": "本地模式开启时 Viby 用什么来规划。“云端”保留 Viby 设置中的规划器、模型和推理强度，适合较小的本地模型。选择一个本地模型，Viby 也会在本地运行。本地模式关闭时，Viby 使用 Viby 设置；在那里把规划器选为“本地 AI”，即可让编程留在云端而 Viby 在本地运行。",
   "local.vibyCloud": "云端（你平时的 Viby 规划器）",

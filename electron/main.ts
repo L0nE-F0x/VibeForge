@@ -669,6 +669,7 @@ if (!app.requestSingleInstanceLock()) {
         viby.syncSettings();
         syncSessionWatch();
         browser.syncPolicy();
+        dock.syncPolicy();
         void supervisor.setScrubSecrets(settings?.security.secretScrubbing ?? true).catch(() => undefined);
         if (security.isStrictOffline()) remote.closeAllScreens("Strict Offline Mode");
         // Sync starts and stops with its switch (and Strict Offline), and tells paired machines what runs here.

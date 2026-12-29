@@ -111,6 +111,8 @@ export class MainWindow {
       if (event.isMainFrame || isAppPage(event.url, ctx.page) || event.url.startsWith("vf-viewer://media/")) return;
       event.preventDefault();
     });
+    win.on("enter-full-screen", () => ctx.send("window-fullscreen", true));
+    win.on("leave-full-screen", () => ctx.send("window-fullscreen", false));
     win.on("close", (event) => {
       if (ctx.quitting || !ctx.service) return;
       if (tray.icon.shown && tray.host && ctx.service.getSettings().tray && ctx.service.getSettings().closeToTray) {

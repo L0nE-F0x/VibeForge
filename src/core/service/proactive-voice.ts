@@ -244,7 +244,19 @@ export class ProactiveVoiceDesk {
       return parseWatchStore(parsed, nowMs);
     } catch (error) {
       this.cachedRaw = null;
-      this.core.options.host.logWarn?.(`Watch: corrupt ${this.file}, starting fresh: ${error instanceof Error ? error.message : String(error)}`);
+      try {
+        const stamp = new Date(nowMs).toISOString().replace(/[:.]/g, "-");
+        const backup = `${this.file}.corrupt-${stamp}`;
+        fs.renameSync(this.file, backup);
+        try {
+          fs.chmodSync(backup, 0o600);
+        } catch {
+          /* best effort */
+        }
+        this.core.options.host.logWarn?.(`Watch: quarantined corrupt ${path.basename(this.file)} to ${path.basename(backup)}: ${error instanceof Error ? error.message : String(error)}`);
+      } catch {
+        this.core.options.host.logWarn?.(`Watch: corrupt ${this.file}, starting fresh: ${error instanceof Error ? error.message : String(error)}`);
+      }
       return emptyStore();
     }
   }

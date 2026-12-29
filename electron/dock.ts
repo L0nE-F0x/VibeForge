@@ -97,6 +97,26 @@ export class Dock {
     return true;
   }
 
+  /** Re-checks every open dock slot against the current security policy (e.g. Strict Offline / Localhost-only toggle). */
+  syncPolicy(): void {
+    if (!this.policy?.localhostOnly?.()) return;
+    for (const [workspaceId, slot] of this.slots) {
+      if (slot.dead || slot.quiet) continue;
+      const contents = contentsOf(slot);
+      const current = (contents ? httpUrl(contents) : "") || slot.current;
+      if (!current || isLocalDockUrl(current)) continue;
+      slot.error = SECURITY_ERRORS.dockLocalOnly;
+      this.policy?.onBlocked?.(current);
+      try {
+        contents?.stop();
+        void contents?.loadURL("about:blank").catch(() => undefined);
+      } catch {
+        /* ignore */
+      }
+      this.publish(workspaceId);
+    }
+  }
+
   private ensure(workspaceId: string): Slot | null {
     const existing = this.slots.get(workspaceId);
     if (existing && !existing.dead && contentsOf(existing)) return existing;

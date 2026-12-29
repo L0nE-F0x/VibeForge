@@ -2043,7 +2043,9 @@ export function resolveSettingsStep(
             ? "claude"
             : clean === "codex"
               ? "codex"
-              : null;
+              : clean === "pi"
+                ? "pi"
+                : null;
     if (!harness) return { action: null, issue: "prompt", asked: value || "local.harness" };
     const summary = `Local AI coding tool · ${harness}`;
     return { action: { op: "app-patch", patch: { local: { harness } }, summary }, issue: null, asked: summary };

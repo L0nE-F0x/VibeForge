@@ -25,17 +25,40 @@ function extOf(filePath: string): string {
  * Markdown (rendered + raw source), formatted JSON, CSV/TSV tables, and syntax-highlighted
  * text/code with line numbers, `:line` jump, word-wrap, and in-file search.
  */
+function resolveRelativeMarkdownPath(docPath: string, href: string): string | null {
+  const clean = href.trim();
+  if (!clean || clean.startsWith("#") || /^[a-z][a-z0-9+.-]*:/i.test(clean) || clean.startsWith("//")) return null;
+  const withoutHash = clean.split("#")[0]?.split("?")[0] ?? "";
+  if (!withoutHash) return null;
+  if (withoutHash.startsWith("/")) return withoutHash;
+  const slash = docPath.lastIndexOf("/");
+  const baseDir = slash >= 0 ? docPath.slice(0, slash) : "";
+  const parts = `${baseDir}/${withoutHash}`.split("/");
+  const out: string[] = [];
+  for (const part of parts) {
+    if (!part || part === ".") continue;
+    if (part === "..") {
+      if (out.length) out.pop();
+    } else {
+      out.push(part);
+    }
+  }
+  return `/${out.join("/")}`;
+}
+
 export function DocumentViewer({
   data,
   mediaSrc,
   line,
   onLink,
+  onOpenFile,
   onOpenDefault,
 }: {
   data: FilePreviewData;
   mediaSrc: string | null;
   line?: number;
   onLink: (url: string) => void;
+  onOpenFile?: (targetPath: string) => void;
   onOpenDefault: () => void;
 }) {
   const t = useT();
@@ -251,7 +274,14 @@ export function DocumentViewer({
       ) : data.kind === "markdown" && !rawMode ? (
         <div className="viewer-scroll">
           <div className="preview-prose">
-            <Prose text={rawText} onLink={onLink} />
+            <Prose
+              text={rawText}
+              onLink={(href) => {
+                const rel = onOpenFile ? resolveRelativeMarkdownPath(data.path, href) : null;
+                if (rel && onOpenFile) onOpenFile(rel);
+                else onLink(href);
+              }}
+            />
           </div>
         </div>
       ) : tableData && !rawMode ? (
