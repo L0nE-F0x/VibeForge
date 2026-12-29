@@ -378,7 +378,7 @@ export type AgentAction =
   | "drop-proposal"
   | "keep-proposal";
 export type RoutineStepAction = "create" | "edit" | "delete" | "run" | "run-now" | "enable" | "disable" | "cancel-wait" | "apply" | "discard";
-export type TaskStepAction = "create" | "create-run" | "edit" | "delete" | "run" | "run-now" | "continue" | "stop" | "status" | "cancel-wait" | "apply" | "discard" | "handoff" | "say";
+export type TaskStepAction = "create" | "create-run" | "edit" | "delete" | "run" | "run-now" | "continue" | "stop" | "status" | "cancel-wait" | "queue-on-deps" | "cancel-queue" | "apply" | "discard" | "handoff" | "say";
 export type SkillAction = "create" | "edit" | "delete" | "attach" | "detach" | "set-agents";
 export type WorkspaceAction =
   | "create"
@@ -513,6 +513,8 @@ export function normalizeTaskStepAction(rawAction: string | undefined, hasExisti
   if (/^(?:stop|kill|abort|cancel)$/.test(key)) return "stop";
   if (/^(?:status|setstatus|move|mark|markdone|done|review)$/.test(key)) return "status";
   if (/^(?:cancelwait|stopwaiting|unqueue|dequeue)$/.test(key)) return "cancel-wait";
+  if (/^(?:queueondeps|waitfordeps|autostart|startwhendone|queue)$/.test(key)) return "queue-on-deps";
+  if (/^(?:cancelqueue|unqueueondeps|stopautostart)$/.test(key)) return "cancel-queue";
   if (/^(?:apply|applycopy|merge)$/.test(key)) return "apply";
   if (/^(?:discard|discardcopy|dropcopy)$/.test(key)) return "discard";
   if (/^(?:handoff|handover|delegate)$/.test(key)) return "handoff";

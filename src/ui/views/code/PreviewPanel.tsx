@@ -17,6 +17,7 @@ import {
   Music,
   PanelBottomClose,
   PanelBottomOpen,
+  Radio,
   RefreshCw,
   ShieldAlert,
   Shrink,
@@ -33,7 +34,7 @@ import type {
 } from "../../../shared/api.js";
 import { formatBytes } from "../../../shared/browser.js";
 import { viewerKindBadge } from "../../../shared/viewer.js";
-import { call, errorText } from "../../api.js";
+import { call, errorText, on } from "../../api.js";
 import { PATH_MIME } from "../../components/Terminal.js";
 import { tipProps } from "../../components/Tooltip.js";
 import { Button, Menu, Notice, Popover, Skeleton, type MenuEntry } from "../../components/ui.js";
@@ -59,10 +60,14 @@ function kindIcon(kind: TerminalFileKind) {
   return FileText;
 }
 
-/** Lazy thumbnail for image cards/filmstrip items using opaque `vf-viewer://` streaming URLs. */
-function ViewerThumb({ filePath, alt }: { filePath: string; alt: string }) {
-  const [url, setUrl] = useState<string | null>(null);
+/** Lazy thumbnail for image cards/filmstrip items using pre-registered or on-demand `vf-viewer://` URLs. */
+function ViewerThumb({ filePath, alt, mediaUrl }: { filePath: string; alt: string; mediaUrl?: string }) {
+  const [url, setUrl] = useState<string | null>(mediaUrl ?? null);
   useEffect(() => {
+    if (mediaUrl) {
+      setUrl(mediaUrl);
+      return;
+    }
     let alive = true;
     void call("files.viewerMediaUrl", filePath)
       .then((next) => {
@@ -72,7 +77,7 @@ function ViewerThumb({ filePath, alt }: { filePath: string; alt: string }) {
     return () => {
       alive = false;
     };
-  }, [filePath]);
+  }, [filePath, mediaUrl]);
   if (!url) {
     return (
       <span className="viewer-thumb-fallback">
@@ -132,6 +137,7 @@ export function PreviewPanel({
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
+  const [liveReload, setLiveReload] = useState(true);
   const [context, setContext] = useState<ViewerContextData | null>(null);
   const [recentEmpty, setRecentEmpty] = useState<ViewerArtifact[]>([]);
   const [stripScope, setStripScope] = useState<StripScope>("related");
@@ -167,6 +173,38 @@ export function PreviewPanel({
       cancelled = true;
     };
   }, [filePath, refreshKey]);
+
+  // Silent hot-reload when Live mode is active and the watched workspace reports an edit to the open file.
+  useEffect(() => {
+    if (!liveReload || !filePath) return;
+    let alive = true;
+    let timer = 0;
+    const normRoot = workspaceRoot.replace(/\/+$/, "");
+    const relTarget = filePath.startsWith(`${normRoot}/`) ? filePath.slice(normRoot.length + 1) : null;
+    if (relTarget) void call("files.watch", workspaceRoot).catch(() => undefined);
+    const off = on("files-changed", (event) => {
+      if (event.root.replace(/\/+$/, "") !== normRoot) return;
+      if (relTarget && event.paths.length > 0 && !event.paths.some((p) => !p || p === relTarget || relTarget.endsWith(`/${p}`))) {
+        return;
+      }
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        void call("files.readPreview", filePath)
+          .then((next) => {
+            if (alive) {
+              setData(next);
+              setError(null);
+            }
+          })
+          .catch(() => undefined);
+      }, 200);
+    });
+    return () => {
+      alive = false;
+      window.clearTimeout(timer);
+      off();
+    };
+  }, [liveReload, filePath, workspaceRoot]);
 
   // Load sibling files + recent workspace outputs when viewing a file, or populate the empty state.
   useEffect(() => {
@@ -207,17 +245,17 @@ export function PreviewPanel({
   const mediaSrc = data?.mediaUrl ?? blobUrl ?? null;
 
   // Build navigable gallery items depending on active scope (explicit batch / same-kind siblings / folder / recent).
-  const galleryItems = useMemo<Array<{ path: string; name: string; kind: TerminalFileKind }>>(() => {
+  const galleryItems = useMemo<Array<{ path: string; name: string; kind: TerminalFileKind; mediaUrl?: string }>>(() => {
     if (!filePath) return [];
     const currentKind: TerminalFileKind = data?.kind ?? "other";
     const siblings = context?.siblings ?? [];
     const recent = context?.recent ?? [];
 
     if (stripScope === "recent") {
-      return recent.map((item) => ({ path: item.path, name: item.name, kind: item.kind }));
+      return recent.map((item) => ({ path: item.path, name: item.name, kind: item.kind, mediaUrl: item.mediaUrl }));
     }
     if (stripScope === "folder") {
-      return siblings.map((item) => ({ path: item.path, name: item.name, kind: item.kind }));
+      return siblings.map((item) => ({ path: item.path, name: item.name, kind: item.kind, mediaUrl: item.mediaUrl }));
     }
     // "related": prefer explicit multi-file batch when present, otherwise same-kind siblings in the same folder.
     if (batchPaths && batchPaths.length > 1) {
@@ -228,17 +266,18 @@ export function PreviewPanel({
           path: p,
           name: hit?.name ?? p.split("/").pop() ?? p,
           kind: hit?.kind ?? (p === filePath ? currentKind : "other"),
+          mediaUrl: hit?.mediaUrl,
         };
       });
     }
     const sameKind = siblings.filter((item) => item.kind === currentKind);
     if (sameKind.length > 1) {
-      return sameKind.map((item) => ({ path: item.path, name: item.name, kind: item.kind }));
+      return sameKind.map((item) => ({ path: item.path, name: item.name, kind: item.kind, mediaUrl: item.mediaUrl }));
     }
     if (siblings.length > 1) {
-      return siblings.map((item) => ({ path: item.path, name: item.name, kind: item.kind }));
+      return siblings.map((item) => ({ path: item.path, name: item.name, kind: item.kind, mediaUrl: item.mediaUrl }));
     }
-    return recent.length > 1 ? recent.map((item) => ({ path: item.path, name: item.name, kind: item.kind })) : [];
+    return recent.length > 1 ? recent.map((item) => ({ path: item.path, name: item.name, kind: item.kind, mediaUrl: item.mediaUrl })) : [];
   }, [filePath, data?.kind, context, stripScope, batchPaths]);
 
   const currentIndex = useMemo(
@@ -434,7 +473,18 @@ export function PreviewPanel({
           <Button size="sm" variant="ghost" icon={Upload} onClick={pickFile}>
             {t("viewer.openFile")}
           </Button>
-          <Button size="sm" variant="ghost" icon={RefreshCw} tip={t("common.refresh")} onClick={() => setRefreshKey((k) => k + 1)} />
+          <Button
+          size="sm"
+          variant="ghost"
+          icon={Radio}
+          pressed={liveReload}
+          tip={t("viewer.liveTip")}
+          data-testid="viewer-live-toggle"
+          onClick={() => setLiveReload((v) => !v)}
+        >
+          {t("viewer.live")}
+        </Button>
+        <Button size="sm" variant="ghost" icon={RefreshCw} tip={t("common.refresh")} onClick={() => setRefreshKey((k) => k + 1)} />
           {mode !== "docked" && (
             <>
               <span className="toolbar-sep" />
@@ -559,6 +609,17 @@ export function PreviewPanel({
           </div>
         )}
 
+        <Button
+          size="sm"
+          variant="ghost"
+          icon={Radio}
+          pressed={liveReload}
+          tip={t("viewer.liveTip")}
+          data-testid="viewer-live-toggle"
+          onClick={() => setLiveReload((v) => !v)}
+        >
+          {t("viewer.live")}
+        </Button>
         <Button size="sm" variant="ghost" icon={RefreshCw} tip={t("common.refresh")} onClick={() => setRefreshKey((k) => k + 1)} />
 
         {mode === "docked" ? (
@@ -669,6 +730,7 @@ export function PreviewPanel({
                 mediaSrc={mediaSrc}
                 line={line}
                 onLink={onLink}
+                onOpenFile={(targetPath) => onSelectFile(targetPath)}
                 onOpenDefault={() => openDefault(data.path)}
               />
             )}
@@ -763,7 +825,7 @@ export function PreviewPanel({
                     {...tipProps(item.name, { side: "top" })}
                   >
                     {item.kind === "image" ? (
-                      <ViewerThumb filePath={item.path} alt={item.name} />
+                      <ViewerThumb filePath={item.path} alt={item.name} mediaUrl={item.mediaUrl} />
                     ) : (
                       <span className="viewer-strip-file">
                         <Icon size={13} className={active ? "accent-text" : "faint"} />

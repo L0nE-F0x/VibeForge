@@ -39,6 +39,32 @@ export function readRunText(dir: string, name: string): string {
   }
 }
 
+/** Head + tail slice of `name` (up to `edgeBytes` each) so huge transcripts never allocate megabytes just to index. */
+export function readRunHeadAndTail(dir: string, name: string, edgeBytes = 128 * 1024): string {
+  if (!dir) return "";
+  const file = path.join(dir, name);
+  try {
+    const fd = fs.openSync(file, "r");
+    try {
+      const size = fs.fstatSync(fd).size;
+      if (size <= edgeBytes * 2) {
+        const buffer = Buffer.alloc(size);
+        fs.readSync(fd, buffer, 0, size, 0);
+        return buffer.toString("utf8");
+      }
+      const head = Buffer.alloc(edgeBytes);
+      const tail = Buffer.alloc(edgeBytes);
+      fs.readSync(fd, head, 0, edgeBytes, 0);
+      fs.readSync(fd, tail, 0, edgeBytes, size - edgeBytes);
+      return `${head.toString("utf8")}\n…\n${tail.toString("utf8")}`;
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return readRunText(dir, name);
+  }
+}
+
 /** Last `maxBytes` of `name` (or `name.gz` when compressed). Empty when neither is there. */
 export function readRunTail(dir: string, name: string, maxBytes = 8192): string {
   if (!dir) return "";

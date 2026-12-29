@@ -5,6 +5,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { hyprlandBindings } from "../src/core/control.js";
+import { phantom } from "../src/core/call.js";
 import { describeError, type LogFile } from "../src/core/log.js";
 import { Segmenter } from "../src/core/call.js";
 import {
@@ -766,7 +767,8 @@ export class Voice {
     try {
       const heard = await this.words(pcm, prompt, seconds, since, "", TRANSCRIBE_TIMEOUT_MS, abort.signal);
       if (abort.signal.aborted) throw new Error(CANCELLED);
-      const done: Dictation = { text: heard.text, seconds, tookMs: Date.now() - since, empty: heard.text ? null : "nothing", ...extra };
+      const cleanText = phantom(heard.text, seconds) ? "" : heard.text;
+      const done: Dictation = { text: cleanText, seconds, tookMs: Date.now() - since, empty: cleanText ? null : "nothing", ...extra };
       if (!heard.gaps) {
         if (retryId) this.unkeep(retryId);
         return done;

@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { whichBin } from "./engines.js";
+import { writeFileAtomic } from "./fsx.js";
 import type { UsageLimit } from "./usage.js";
 
 // How much of each coding plan's windows is used. A plan is listed only when this machine is
@@ -763,6 +764,8 @@ export interface PlanAsk {
   network: boolean;
   local?: readonly LocalLimits[];
   fresh?: boolean;
+  /** Skip spawning headless `agy -p /usage` on idle background ticks when a reading is already cached. */
+  skipBackgroundAgy?: boolean;
 }
 
 export interface PlanWatcherOptions {
@@ -835,7 +838,7 @@ export class PlanWatcher {
     return this.pass;
   }
 
-  private async summaryNow({ network, local = [], fresh }: PlanAsk): Promise<PlanSummary> {
+  private async summaryNow({ network, local = [], fresh, skipBackgroundAgy }: PlanAsk): Promise<PlanSummary> {
     const now = this.now();
     const shown: PlanId[] = [];
     const hidden = new Set<PlanId>();
@@ -868,7 +871,10 @@ export class PlanWatcher {
           return;
         }
         const age = now - (kept?.askedAt ?? 0);
-        if (age < (fresh ? FORCE_MS : (provider.freshMs ?? FRESH_MS))) {
+        if (
+          age < (fresh ? FORCE_MS : (provider.freshMs ?? FRESH_MS)) ||
+          (skipBackgroundAgy && !fresh && provider.id === "agy" && kept?.askedAt && age < 30 * 60_000)
+        ) {
           if (kept?.noPlanAt != null || (provider.hideWithoutPlan && !kept?.reading)) hidden.add(provider.id);
           else include(provider.id);
           return;
@@ -1043,10 +1049,7 @@ export class PlanWatcher {
     const payload: Saved = Object.keys(noPlan).length ? { v: SAVED_VERSION, last, history: this.history, noPlan } : { v: SAVED_VERSION, last, history: this.history };
     this.dropOld = false;
     try {
-      fs.mkdirSync(path.dirname(this.file), { recursive: true });
-      const temp = `${this.file}.tmp`;
-      fs.writeFileSync(temp, JSON.stringify(payload), { mode: 0o600 });
-      fs.renameSync(temp, this.file);
+      writeFileAtomic(this.file, JSON.stringify(payload), { mode: 0o600 });
     } catch {
       /* the numbers come back on the next answer */
     }

@@ -146,6 +146,7 @@ export class RunIndex {
   private readonly dataRoot: string;
   private readonly db: DatabaseSync;
   private closed = false;
+  private txDepth = 0;
   private getStmt: StatementSync | null = null;
   private upsertStmt: StatementSync | null = null;
   private countStmt: StatementSync | null = null;
@@ -179,8 +180,11 @@ export class RunIndex {
     this.db.exec("PRAGMA busy_timeout = 5000");
   }
 
-  private withTransaction<T>(fn: () => T): T {
+  /** Run `fn` inside a single SQLite write transaction (re-entrant for nested calls). */
+  withTransaction<T>(fn: () => T): T {
+    if (this.txDepth > 0) return fn();
     this.db.exec("BEGIN IMMEDIATE");
+    this.txDepth += 1;
     try {
       const out = fn();
       this.db.exec("COMMIT");
@@ -192,6 +196,8 @@ export class RunIndex {
         /* ignore rollback failure */
       }
       throw error;
+    } finally {
+      this.txDepth -= 1;
     }
   }
 
@@ -313,6 +319,30 @@ export class RunIndex {
       for (const row of rows) {
         const run = this.located(row);
         if (run) out.set(run.id, run);
+      }
+    }
+    return out;
+  }
+
+  /** Fetch up to `limitPerRoutine` newest runs for each routine in one batched SQLite query. */
+  recentRunsForRoutines(routineIds: readonly string[], limitPerRoutine = 20): Map<string, RunMeta[]> {
+    const out = new Map<string, RunMeta[]>();
+    const unique = [...new Set(routineIds.filter(Boolean))];
+    if (!unique.length) return out;
+    const cap = Math.max(1, Math.min(limitPerRoutine, 200));
+    for (let offset = 0; offset < unique.length; offset += 400) {
+      const chunk = unique.slice(offset, offset + 400);
+      const rows = this.db
+        .prepare(`SELECT * FROM runs WHERE routineId IN (${chunk.map(() => "?").join(", ")}) ORDER BY startedAt DESC`)
+        .all(...chunk) as unknown[];
+      for (const row of rows) {
+        const run = this.located(row);
+        if (!run?.routineId) continue;
+        const list = out.get(run.routineId) ?? [];
+        if (list.length < cap) {
+          list.push(run);
+          out.set(run.routineId, list);
+        }
       }
     }
     return out;

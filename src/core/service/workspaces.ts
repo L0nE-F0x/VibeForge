@@ -1,10 +1,14 @@
 import path from "node:path";
+import { classifyCommandRisk } from "../../shared/command-risk.js";
 import { resolveAgyOrchestratorLaunch, validateLaunchConfig, type AgyOrchestratorConfig } from "../../shared/launch-options.js";
+import { normalizeWorkspaceServices, type PlaybookService } from "../../shared/playbooks.js";
 import { openBranchCheckout, readBranches, type BranchList } from "../branches.js";
 import { normalizeCopySetup } from "../copy-setup.js";
 import { isDirectory } from "../fsx.js";
 import { LOCAL_ENGINE_ID } from "../local.js";
 import { cwdAllowed } from "../places.js";
+import { discoverWorkspacePlaybook } from "../playbooks.js";
+import { matchProtectedPath } from "../protected-paths.js";
 import { codePaneNote, leadNote } from "../preamble.js";
 import type { LayoutNode, Workspace, WorkspaceCategory } from "../types.js";
 import { replyLogFor } from "../replies.js";
@@ -130,9 +134,10 @@ export class WorkspaceDesk {
   selectWorkspace(id: string): void {
     const before = this.core.store.readWorkspaces();
     const next = selectWorkspaceRecord(before, id);
+    if (next.lastWorkspaceId === before.lastWorkspaceId) return;
     this.core.store.writeWorkspaces(next);
     // Home's Resume button names the last one opened.
-    if (next.lastWorkspaceId !== before.lastWorkspaceId) this.core.emit("workspaces");
+    this.core.emit("workspaces");
   }
 
   moveWorkspace(id: string, toIndex: number): WorkspaceFile {
@@ -199,6 +204,9 @@ export class WorkspaceDesk {
     }
     if (patch.copySetup !== undefined) {
       clean.copySetup = normalizeCopySetup(patch.copySetup) ?? null;
+    }
+    if (patch.services !== undefined) {
+      clean.services = patch.services ? normalizeWorkspaceServices(patch.services) : null;
     }
     const next = updateWorkspaceRecord(this.core.store.readWorkspaces(), id, clean);
     this.core.store.writeWorkspaces(next);
@@ -268,6 +276,75 @@ export class WorkspaceDesk {
   /** Stop and close targeted or stale/exited panes strictly inside `input.workspaceId`. */
   closeWorkspacePanes(input: CloseWorkspacePanesInput): Promise<CloseWorkspacePanesResult> {
     return this.core.closeWorkspacePanes(input);
+  }
+
+  /** Discover saved, `.vibeforge/playbook.yaml`, and auto-detected companion services for a workspace. */
+  playbook(workspaceId: string): PlaybookService[] {
+    const workspace = this.workspace(workspaceId);
+    const protectedPaths = this.core.store.readSettings().security.protectedPaths;
+    return discoverWorkspacePlaybook(workspace.path, workspace.services, protectedPaths, this.core.home);
+  }
+
+  /**
+   * Start a companion service in a workspace-scoped managed terminal. Always user-triggered (never
+   * auto-run on workspace open) and checks Protected Paths & Strict Offline before spawning.
+   */
+  async runService(
+    workspaceId: string,
+    opts: { id?: string; name: string; command: string; cwd?: string; url?: string } & TermSize,
+  ): Promise<{ ptyId: string }> {
+    const workspace = this.workspace(workspaceId);
+    const name = String(opts.name ?? "").replace(/[\r\n\0]+/g, " ").trim().slice(0, 80);
+    const command = String(opts.command ?? "").replace(/[\r\n\0]+/g, " ").trim().slice(0, 400);
+    if (!name || !command) throw new Error("Service name and command are required.");
+    const settings = this.core.store.readSettings();
+    const risk = classifyCommandRisk(command, {
+      protectedPaths: settings.security.protectedPaths,
+      strictOffline: settings.security.strictOffline,
+    });
+    if (risk.blocked === "protected-path") throw new Error("Blocked by Protected Paths in Settings → Security.");
+    if (risk.blocked === "offline") throw new Error("Blocked while Strict Offline Mode is on.");
+    const relCwd = typeof opts.cwd === "string" ? opts.cwd.trim() : "";
+    const targetCwd = relCwd ? path.resolve(workspace.path, relCwd) : workspace.path;
+    const normRoot = path.resolve(workspace.path);
+    if (targetCwd !== normRoot && !targetCwd.startsWith(`${normRoot}${path.sep}`)) {
+      throw new Error("Service folder must stay inside its workspace.");
+    }
+    if (matchProtectedPath(targetCwd, settings.security.protectedPaths, { homeDir: this.core.home, cwd: normRoot })) {
+      throw new Error("Blocked by Protected Paths in Settings → Security.");
+    }
+    if (!isDirectory(targetCwd)) throw new Error("That service folder does not exist.");
+    const shell = settings.defaultShell || process.env.SHELL || "/bin/bash";
+    const spawned = await this.core.options.host.spawn({
+      cwd: targetCwd,
+      argv: [shell],
+      runDir: null,
+      pasteInput: command,
+      cols: opts.cols,
+      rows: opts.rows,
+    });
+    if (spawned.ptyToken) this.core.ptyTokens.set(spawned.ptyId, spawned.ptyToken);
+    const serviceId = (opts.id || name).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "service";
+    const serviceUrl = typeof opts.url === "string" && /^https?:\/\//i.test(opts.url.trim()) ? opts.url.trim() : null;
+    this.core.live.set(spawned.ptyId, {
+      ptyId: spawned.ptyId,
+      runId: null,
+      kind: "shell",
+      title: `${name} · ${workspace.name}`,
+      cwd: targetCwd,
+      pid: spawned.pid,
+      startedAt: this.core.now().toISOString(),
+      origin: null,
+      agentId: null,
+      chatId: null,
+      taskId: null,
+      workspaceId: workspace.id,
+      serviceId,
+      serviceName: name,
+      ...(serviceUrl ? { serviceUrl } : {}),
+    });
+    this.core.emit("live");
+    return { ptyId: spawned.ptyId };
   }
 
 

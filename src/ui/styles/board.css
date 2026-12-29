@@ -355,3 +355,20 @@
 .board.picking .task-card {
   cursor: default;
 }
+
+.task-dep-row,
+.task-check-item {
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  background: var(--bg-dark);
+  font-size: var(--fs-sm);
+}
+
+.task-check-item.is-done span {
+  text-decoration: line-through;
+  color: var(--fg-3);
+}
+
+.task-pills {
+  font-size: var(--fs-xs);
+}

@@ -204,13 +204,13 @@ export interface RunFiles {
   patchSaved: boolean;
 }
 
-export function readRunFiles(dir: string): RunFiles {
+export function readRunFiles(dir: string, options?: { skipScrollback?: boolean }): RunFiles {
   const screen = readText(path.join(dir, RUN_FILES.screen));
   return {
     preamble: readText(path.join(dir, RUN_FILES.preamble)),
     prompts: "",
     screen,
-    scrollback: screen ? "" : readRunText(dir, RUN_FILES.scrollback),
+    scrollback: screen || options?.skipScrollback ? "" : readRunText(dir, RUN_FILES.scrollback),
     transcript: readText(path.join(dir, RUN_FILES.transcript)),
     git: readText(path.join(dir, RUN_FILES.git)),
     patchSaved: hasRunFile(dir, RUN_FILES.patch),

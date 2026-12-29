@@ -85,6 +85,14 @@ export class Store {
     return this.runs.getRunsByIds(ids);
   }
 
+  recentRunsForRoutines(routineIds: readonly string[], limitPerRoutine = 20): Map<string, RunMeta[]> {
+    return this.runs.recentRunsForRoutines(routineIds, limitPerRoutine);
+  }
+
+  withRunTransaction<T>(fn: () => T): T {
+    return this.runs.withTransaction(fn);
+  }
+
   countRuns(): number {
     return this.runs.countRuns();
   }

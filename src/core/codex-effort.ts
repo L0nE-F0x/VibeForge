@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -20,6 +20,8 @@ export interface CodexHelpFlags {
 }
 
 const helpCache = new Map<string, CodexHelpFlags>();
+const OMARCHY_HOME_TTL_MS = 30_000;
+let omarchyHomeCache: { at: number; value: string | null } | null = null;
 
 function probeCodexHelp(subcommand?: "exec"): Promise<string> {
   const args = subcommand === "exec" ? ["exec", "--help"] : ["--help"];
@@ -29,9 +31,44 @@ function probeCodexHelp(subcommand?: "exec"): Promise<string> {
 }
 
 function probeOmarchyCodexHome(): Promise<string | null> {
+  const now = Date.now();
+  if (omarchyHomeCache && now - omarchyHomeCache.at < OMARCHY_HOME_TTL_MS) {
+    return Promise.resolve(omarchyHomeCache.value);
+  }
+  if (!whichBin("omarchy-agent-account-home")) {
+    omarchyHomeCache = { at: now, value: null };
+    return Promise.resolve(null);
+  }
   return execFileAsync("omarchy-agent-account-home", ["codex"], { encoding: "utf8", timeout: 1_000, maxBuffer: 16 * 1024 })
-    .then((res) => res.stdout.trim() || null)
-    .catch(() => null);
+    .then((res) => {
+      const value = res.stdout.trim() || null;
+      omarchyHomeCache = { at: Date.now(), value };
+      return value;
+    })
+    .catch(() => {
+      omarchyHomeCache = { at: Date.now(), value: null };
+      return null;
+    });
+}
+
+function probeOmarchyCodexHomeSync(): string | null {
+  const now = Date.now();
+  if (omarchyHomeCache && now - omarchyHomeCache.at < OMARCHY_HOME_TTL_MS) {
+    return omarchyHomeCache.value;
+  }
+  if (!whichBin("omarchy-agent-account-home")) {
+    omarchyHomeCache = { at: now, value: null };
+    return null;
+  }
+  try {
+    const out = execFileSync("omarchy-agent-account-home", ["codex"], { encoding: "utf8", timeout: 1_000, maxBuffer: 16 * 1024 });
+    const value = out.trim() || null;
+    omarchyHomeCache = { at: Date.now(), value };
+    return value;
+  } catch {
+    omarchyHomeCache = { at: Date.now(), value: null };
+    return null;
+  }
 }
 
 /**
@@ -71,6 +108,18 @@ export async function codexHelpFlags(
 /** Clear cached capability probes (for tests). */
 export function clearCodexHelpCache(): void {
   helpCache.clear();
+  omarchyHomeCache = null;
+}
+
+/** Synchronous cached CODEX_HOME resolver honoring explicit home, CODEX_HOME, and Omarchy's dispatcher. */
+export function resolveCodexHomeSync(opts: { home?: string; env?: NodeJS.ProcessEnv } = {}): string {
+  if (opts.home) return path.join(opts.home, ".codex");
+  const env = opts.env ?? process.env;
+  const fromEnv = env.CODEX_HOME?.trim();
+  if (fromEnv) return fromEnv;
+  const omarchy = probeOmarchyCodexHomeSync();
+  if (omarchy) return omarchy;
+  return path.join(os.homedir(), ".codex");
 }
 
 function hasProfileArg(args: readonly string[]): boolean {

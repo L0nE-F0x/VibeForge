@@ -107,6 +107,8 @@ import type {
   PhoneStep,
   PhoneTurn,
   RemoteDeskPayload,
+  RemoteDiffPayload,
+  RemoteLaunchInput,
   RemoteMachine,
   RemoteMachineState,
   RemoteOrchestratorPayload,
@@ -132,6 +134,8 @@ export type {
   PhoneStep,
   PhoneTurn,
   RemoteDeskPayload,
+  RemoteDiffPayload,
+  RemoteLaunchInput,
   RemoteMachine,
   RemoteMachineState,
   RemoteOrchestratorPayload,
@@ -172,7 +176,13 @@ export {
 } from "./remote.js";
 export type { KeyEventLike } from "./keysyms.js";
 export { fKey, KEY, keysymForCodePoint, keysymForDomKey, keysymForKeyEvent } from "./keysyms.js";
-import type { FileNode } from "../core/files.js";
+import type { ExternalSkillCandidate } from "../core/skill-bridge.js";
+export type { ExternalSkillCandidate };
+import type { PlaybookService, PlaybookServiceSource, WorkspaceServiceConfig } from "./playbooks.js";
+export type { PlaybookService, PlaybookServiceSource, WorkspaceServiceConfig };
+import type { TaskChecklistItem } from "./task-graph.js";
+export type { TaskChecklistItem };
+import type { FileLinesResult, FileNode, WorkspaceFileHit } from "../core/files.js";
 import type { RunQuery } from "../core/store.js";
 import type {
   AgentInput,
@@ -365,7 +375,9 @@ export type {
   ChatView,
   Engine,
   EngineRow,
+  FileLinesResult,
   FileNode,
+  WorkspaceFileHit,
   LayoutNode,
   Launched,
   Queued,
@@ -432,7 +444,7 @@ export type {
   PlanSummary,
   Activity,
 };
-export type { UsageSource, UsageSpan, UsagePeriod, UsageLimit, Tokens } from "../core/usage.js";
+export type { UsageSource, UsageSpan, UsagePeriod, UsageLimit, Tokens, WorkspaceUsageEntry } from "../core/usage.js";
 export type { PlanProvider, PlanWindow, PlanPoint, PlanProblem, PlanId } from "../core/plans.js";
 export type { Workspace, WorkspaceCategory, WorkspaceCopySetup, RoutineRunResult, RunOrigin, RunStatus, PaneLaunch, UnreadableFile, CutOff, CodeWorkbenchEvent, CodeWorkbenchScope } from "../core/types.js";
 export type { CutOffRun } from "../core/team-service.js";
@@ -681,6 +693,18 @@ export interface DockBounds {
   height: number;
 }
 
+export type DockViewport = "desktop" | "tablet" | "mobile";
+
+export interface DockLogEntry {
+  id: string;
+  kind: "console" | "http";
+  level: "warn" | "error";
+  text: string;
+  url?: string;
+  status?: number;
+  at: string;
+}
+
 export interface DockState {
   /** The workspace this page belongs to. A late event from another workspace is ignored. */
   workspaceId: string;
@@ -690,6 +714,10 @@ export interface DockState {
   canGoBack: boolean;
   canGoForward: boolean;
   error: string | null;
+  zoom?: number;
+  viewport?: DockViewport;
+  logs?: DockLogEntry[];
+  find?: { active: number; total: number } | null;
 }
 
 export interface DeskMethods {
@@ -808,11 +836,25 @@ export interface DeskMethods {
     scope?: CodeWorkbenchScope;
     stopLive?: boolean;
   }) => { workspaceId: string; closedPaneIds: string[]; stoppedPtyIds: string[]; remainingPaneIds: string[] };
+  /** Saved, `.vibeforge/playbook.yaml`, and auto-discovered companion services for a workspace. */
+  "workspaces.playbook": (workspaceId: string) => PlaybookService[];
+  /** Start a workspace companion service in a managed terminal (always user-triggered). */
+  "workspaces.runService": (
+    workspaceId: string,
+    opts: { id?: string; name: string; command: string; cwd?: string; url?: string } & TermSize,
+  ) => { ptyId: string };
   "layouts.get": (workspaceId: string) => LayoutNode | null;
   "layouts.save": (workspaceId: string, layout: LayoutNode | null) => void;
   "files.list": (dir: string) => FileNode[];
+  /** Watch a workspace root folder for live changes (`null` stops watching). */
+  "files.watch": (dir: string | null) => void;
+  /** Git status badge map (`M`/`A`/`D`/`R`/`U`/`?` for files, `"dirty"` for ancestor folders). */
+  "files.gitStatus": (dir: string) => Record<string, string>;
+  /** Fuzzy-search workspace files (respecting `.gitignore` and Protected Paths). */
+  "files.search": (dir: string, query: string, limit?: number) => WorkspaceFileHit[];
   "files.resolveLinks": (candidates: string[], cwd: string) => ResolvedTerminalFile[];
   "files.readPreview": (target: string) => FilePreviewData;
+  "files.readLines": (target: string, startLine: number, endLine: number) => FileLinesResult;
   "files.viewerContext": (target: string, workspaceId?: string) => ViewerContextData;
   "files.viewerRecent": (workspaceId?: string) => ViewerArtifact[];
   "files.viewerMediaUrl": (target: string) => string | null;
@@ -841,6 +883,9 @@ export interface DeskMethods {
   "skills.save": (input: SkillInput) => Skill;
   "skills.delete": (id: string) => Deleted;
   "skills.setAgents": (skillId: string, agentIds: string[]) => void;
+  "skills.discoverExternal": () => ExternalSkillCandidate[];
+  "skills.importExternal": (filePath: string) => Skill;
+  "skills.exportToFolder": (skillId: string, targetRootDir: string) => { path: string };
 
   "routines.list": () => RoutineView[];
   "routines.save": (input: RoutineInput) => Routine;
@@ -850,8 +895,10 @@ export interface DeskMethods {
   "routines.runNow": (id: string, size?: TermSize, now?: boolean) => Launched | Queued;
   "routines.cancelWait": (id: string) => void;
   "routines.preview": (schedule: Schedule) => SchedulePreview;
-  /** Bring an isolated routine copy's changes into its folder as uncommitted edits. */
-  "routines.applyCopy": (id: string) => ApplyResult;
+  /** Everything an isolated routine's copy changed since it started, as a patch and file list. */
+  "routines.copyDiff": (id: string) => CopyReview;
+  /** Bring an isolated routine copy's changes into its folder as uncommitted edits, optionally skipping unticked files. */
+  "routines.applyCopy": (id: string, skip?: string[]) => ApplyResult;
   /** Throw an isolated routine's copy away. */
   "routines.discardCopy": (id: string) => Deleted;
 
@@ -871,6 +918,12 @@ export interface DeskMethods {
   "tasks.answer": (id: string) => TaskAnswer | null;
   "tasks.stop": (id: string) => TaskView;
   "tasks.setStatus": (id: string, status: TaskStatus) => TaskView;
+  /** Arm or cancel automatic launch once all upstream `blockedBy` dependencies reach Done. */
+  "tasks.setQueuedOnDeps": (id: string, on: boolean, size?: TermSize) => TaskView | Launched | Queued;
+  /** Toggle one acceptance checklist item on a task. */
+  "tasks.toggleChecklist": (id: string, itemId: string, done: boolean) => TaskView;
+  /** Clear all Done tasks without pending copies into one Undo-able bin. */
+  "tasks.clearDone": () => Deleted;
   /** Everything an isolated task's copy changed since it started, as a patch, with its list of files as Apply sees them. */
   "tasks.copyDiff": (id: string) => CopyReview;
   /**
@@ -894,7 +947,13 @@ export interface DeskMethods {
   }) => ChatView;
   "chats.rename": (id: string, title: string) => ChatView;
   "chats.setEngine": (id: string, engine: string) => ChatView;
-  "chats.setLaunchOptions": (id: string, agyOrchestrator: AgyOrchestratorConfig | null) => ChatView;
+  "chats.setLaunchOptions": (
+    id: string,
+    options:
+      | AgyOrchestratorConfig
+      | { model?: string | null; effort?: string | null; cliMode?: string | null; agyOrchestrator?: AgyOrchestratorConfig | null }
+      | null,
+  ) => ChatView;
   "chats.delete": (id: string) => Deleted;
   /** Put back what a delete removed, while its Undo is still offered. */
   "undo.delete": (token: string) => void;
@@ -944,7 +1003,7 @@ export interface DeskMethods {
   "runs.markOpened": (id: string, opened?: boolean) => void;
   "runs.markAllOpened": () => void;
   "runs.stop": (id: string) => void;
-  "runs.continue": (id: string, size?: TermSize) => Launched & { chatId: string | null; taskId: string | null };
+  "runs.continue": (id: string, size?: TermSize, followUp?: string) => Launched & { chatId: string | null; taskId: string | null };
   /** Record which Code pane owns a live or saved run so restarts and continues reattach 1-to-1. */
   "runs.assignPane": (ptyIdOrRunId: string, paneId: string) => boolean;
   /** What the last close of VibeForge cut off, to offer back; null when nothing is left to offer. */
@@ -1133,7 +1192,10 @@ export interface DeskMethods {
   "dock.release": (workspaceId: string) => void;
   /** The dock's page as a JPEG data URL, or null when it has nothing on screen. */
   "dock.capture": () => string | null;
-  "dock.command": (command: "back" | "forward" | "reload" | "stop" | "devtools") => void;
+  "dock.command": (command: "back" | "forward" | "reload" | "hard-reload" | "stop" | "devtools" | "zoom-in" | "zoom-out" | "zoom-reset" | "clear-logs") => void;
+  "dock.viewport": (mode: DockViewport) => void;
+  "dock.find": (query: string, opts?: { forward?: boolean; findNext?: boolean }) => void;
+  "dock.findStop": () => void;
 
   /** Where a stack of notifications drawn over a live web page is, by its window's name. */
   "overPage.place": (name: string, bounds: DockBounds) => void;
@@ -1217,7 +1279,10 @@ export interface DeskMethods {
   "remote.sessionSend": (machineId: string, input: { ptyId: string; runId: string; text: string; force?: boolean }) => { working: true } | { working: false; ptyId: string; runId: string };
   "remote.sessionStop": (machineId: string, ptyId: string) => void;
   "remote.sessionKey": (machineId: string, input: { ptyId: string; key: PhoneKeyName }) => void;
-  "remote.launch": (machineId: string, input: { workspaceId: string; agentId: string; engineId: string; prompt: string }) => { ptyId: string; runId: string };
+  "remote.launch": (machineId: string, input: RemoteLaunchInput) => { ptyId: string; runId: string };
+  "remote.diff": (machineId: string, query: { kind: "run" | "task" | "copy" | "routine"; id: string }) => RemoteDiffPayload;
+  "remote.applyCopy": (machineId: string, input: { kind: "task" | "copy" | "routine"; id: string; skip?: string[] }) => { applied: number; conflicts?: string[] };
+  "remote.discardCopy": (machineId: string, input: { kind: "task" | "copy" | "routine"; id: string }) => { ok: true };
   "remote.orchestratorGet": (machineId: string) => RemoteOrchestratorPayload;
   "remote.orchestratorAsk": (machineId: string, text: string, images?: string[]) => void;
   "remote.orchestratorRun": (machineId: string, turnId: string) => void;
@@ -1284,6 +1349,9 @@ export interface DeskEvents {
   "security-lock": LockState;
   /** Live remote desktop screen stream frames and status events. */
   "remote-screen": RemoteScreenEvent;
+  "window-fullscreen": boolean;
+  /** Debounced filesystem change batch inside the actively watched workspace root. */
+  "files-changed": { root: string; paths: string[] };
 }
 
 export interface RunEnded {

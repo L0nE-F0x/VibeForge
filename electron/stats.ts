@@ -62,6 +62,7 @@ export class Stats {
       ledger: path.join(dataRoot, "usage-days.json"),
       ledgerEveryMs: LEDGER_EVERY_MS,
       onChanged: () => this.onLocalUsageChanged?.(),
+      workspaces: () => ctx.service?.listWorkspaces().workspaces ?? [],
     });
     this.plans = new PlanWatcher({ home: os.homedir(), file: path.join(dataRoot, "plans.json"), agent: `VibeForge/${version}` });
     this.quotaAlerts = new QuotaAlerts(path.join(dataRoot, "quota-alerts.json"));
@@ -114,7 +115,11 @@ export class Stats {
     const gemini = settings.usage ? ctx.svc().antigravityQuota() : null;
     if (gemini) local.push({ id: "agy", limits: gemini.limits, at: gemini.at });
     if ((!settings.planLimits || offline) && !local.length) return null;
-    const summary = await this.plans.summary({ network: settings.planLimits && !offline, local, fresh });
+    const agyCutoff = Date.now() - 30 * 60_000;
+    const hasRecentAgy =
+      (ctx.svc().listLive?.() ?? []).some((session) => session.engineId === "agy" || session.engineId === "antigravity") ||
+      (ctx.svc().listRuns?.({ limit: 10 }) ?? []).some((run) => (run.engine === "agy" || run.engine === "antigravity") && Date.parse(run.endedAt ?? run.startedAt) >= agyCutoff);
+    const summary = await this.plans.summary({ network: settings.planLimits && !offline, local, fresh, skipBackgroundAgy: !hasRecentAgy });
     if (settings.quotaAlerts && settings.notify) {
       for (const alert of this.quotaAlerts.check(summary)) {
         ctx.log.info(`Plan alert: ${alert.plan} ${alert.window} at ${Math.floor(alert.percent)}%`);

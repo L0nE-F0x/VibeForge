@@ -193,6 +193,10 @@ export function NavProvider({ children }: { children: ReactNode }) {
   return <NavContext.Provider value={value}>{children}</NavContext.Provider>;
 }
 
+export function useOptionalNav(): Nav | null {
+  return useContext(NavContext);
+}
+
 export function useNav(): Nav {
   const nav = useContext(NavContext);
   if (!nav) throw new Error("useNav outside NavProvider");

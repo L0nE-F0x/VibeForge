@@ -68,6 +68,29 @@ export interface LaunchResult {
   runId: string;
 }
 
+export interface LaunchInput {
+  workspaceId: string;
+  agentId: string;
+  engineId: string;
+  prompt: string;
+  model?: string;
+  effort?: string;
+  cliMode?: string;
+  copy?: boolean;
+  autoReply?: boolean;
+  swarm?: boolean;
+}
+
+export interface CompanionDiffPayload {
+  kind: "run" | "task" | "copy" | "routine";
+  id: string;
+  title: string;
+  patch: string;
+  files: Array<{ path: string; status: string }>;
+  canApply: boolean;
+  truncated?: boolean;
+}
+
 export interface CompanionActions {
   desk(): DeskPayload;
   session(query: { ptyId: string; runId: string }): Promise<SessionPayload>;
@@ -80,7 +103,13 @@ export interface CompanionActions {
   /** A key press, as if made at the computer's keyboard: answers a CLI's menu. Only while a CLI holds the terminal. */
   key(input: { ptyId: string; key: PhoneKeyName }): Promise<void>;
   /** Start an agent, or a CLI on its own, in a workspace. */
-  launch(input: { workspaceId: string; agentId: string; engineId: string; prompt: string }): Promise<LaunchResult>;
+  launch(input: LaunchInput): Promise<LaunchResult>;
+  /** Read a scrubbed unified diff for a run, isolated task, routine copy, or Maestro copy. */
+  diff?(query: { kind: "run" | "task" | "copy" | "routine"; id: string }): Promise<CompanionDiffPayload>;
+  /** Apply an isolated task, routine, or Maestro copy into its workspace (blocked in read-only mode). */
+  applyCopy?(input: { kind: "task" | "copy" | "routine"; id: string; skip?: string[] }): Promise<{ applied: number; conflicts?: string[] }>;
+  /** Discard an isolated task, routine, or Maestro copy (blocked in read-only mode). */
+  discardCopy?(input: { kind: "task" | "copy" | "routine"; id: string }): Promise<{ ok: true }>;
   /** Plan limits as the desktop shows them, or null when Settings leave them off. */
   plans(): Promise<PlanSummary | null>;
   /** The Orchestrator: the computer's own conversation and plans. The phone shows them and asks. */
@@ -481,6 +510,10 @@ interface Served {
   issueScreenTicket(entry: { output?: string; quality?: number; deviceId: string }): string;
   /** Counts a request refused because VibeForge is locked; the audit log gets one line a minute, not one each. */
   pausedDenied(known: boolean): void;
+  /** Cached static file reader keyed by file path + mtime with weak ETag. */
+  readStatic(file: string): { body: Buffer; etag: string };
+  /** Cached localized MainText catalog per language so 2 s polls do not re-load translations. */
+  mainText(language: PhoneLanguage): Promise<MainText>;
 }
 
 /** A tailnet name: `<machine>.<tailnet>.ts.net`, the one Tailscale Serve and Funnel pass on. */
@@ -616,13 +649,19 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, opts:
   }
   if (method === "GET" && url.pathname === "/icon.png") {
     if (!opts.icon) throw new CompanionHttpError("phone.error.notFound", 404);
-    const icon = fs.readFileSync(opts.icon);
-    res.writeHead(200, {
+    const { body: icon, etag } = served.readStatic(opts.icon);
+    const headers: http.OutgoingHttpHeaders = {
       "Content-Type": "image/png",
-      "Content-Length": icon.length,
+      ETag: etag,
       "Cache-Control": "no-store",
       "X-Content-Type-Options": "nosniff",
-    });
+    };
+    if (matchesEtag(req.headers["if-none-match"], etag)) {
+      res.writeHead(304, headers);
+      res.end();
+      return;
+    }
+    res.writeHead(200, { ...headers, "Content-Length": icon.length });
     res.end(icon);
     return;
   }
@@ -630,17 +669,23 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, opts:
   if (page) {
     const file = pagePath(opts.root, page.name);
     if (!file) throw new CompanionHttpError("phone.error.notFound", 404);
-    const body = fs.readFileSync(file);
-    res.writeHead(200, {
+    const { body, etag } = served.readStatic(file);
+    const headers: http.OutgoingHttpHeaders = {
       "Content-Type": page.type,
-      "Content-Length": body.length,
+      ETag: etag,
       "Cache-Control": "no-store",
       "Content-Security-Policy": `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src ${connectSources(req.headers.host)}; manifest-src 'self'; worker-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'`,
       // No other page may show this one in a frame and have the phone tap its buttons.
       "X-Frame-Options": "DENY",
       "X-Content-Type-Options": "nosniff",
       "Referrer-Policy": "no-referrer",
-    });
+    };
+    if (matchesEtag(req.headers["if-none-match"], etag)) {
+      res.writeHead(304, headers);
+      res.end();
+      return;
+    }
+    res.writeHead(200, { ...headers, "Content-Length": body.length });
     res.end(body);
     return;
   }
@@ -756,6 +801,15 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, opts:
     sendJson(res, 200, await opts.actions.session({ ptyId: url.searchParams.get("ptyId") || "", runId: url.searchParams.get("runId") || "" }), req);
     return;
   }
+  if (method === "GET" && url.pathname === "/api/diff") {
+    if (!opts.actions.diff) throw new CompanionHttpError("phone.error.notFound", 404);
+    const rawKind = url.searchParams.get("kind") || "run";
+    const kind = rawKind === "task" || rawKind === "copy" || rawKind === "routine" ? rawKind : "run";
+    const id = text(url.searchParams.get("id"), 200);
+    if (!id) throw new CompanionHttpError("phone.error.invalid", 400);
+    sendJson(res, 200, await opts.actions.diff({ kind, id }), req);
+    return;
+  }
   if (method === "GET" && url.pathname === "/api/orchestrator") {
     const view = opts.actions.orchestrator.view();
     // Why a step failed is the main process's own sentence, as the window translates it.
@@ -769,8 +823,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, opts:
     const watchStatus = view.watchStatus?.reason
       ? { ...view.watchStatus, reason: await phoneCoreText(language, view.watchStatus.reason) }
       : view.watchStatus;
-    const words = new MainText();
-    await words.use(language, "");
+    const words = await served.mainText(language);
     const watch = opts.actions.orchestrator.watch?.(words.watch());
     const payload = {
       ...view,
@@ -892,6 +945,15 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, opts:
     watchId?: unknown;
     enabled?: unknown;
     key?: unknown;
+    model?: unknown;
+    effort?: unknown;
+    cliMode?: unknown;
+    copy?: unknown;
+    autoReply?: unknown;
+    swarm?: unknown;
+    kind?: unknown;
+    id?: unknown;
+    skip?: unknown;
   };
   recheck(true);
   if (url.pathname.startsWith("/api/orchestrator/")) {
@@ -940,9 +1002,48 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, opts:
     const agentId = text(body.agentId, 80);
     const engineId = text(body.engineId, 80);
     if (!workspaceId || (!agentId && !engineId)) throw new CompanionHttpError("phone.error.choose", 400);
-    const launched = await opts.actions.launch({ workspaceId, agentId, engineId, prompt: said(body.prompt, COMPANION_PROMPT_MAX) });
+    const model = text(body.model, 120) || undefined;
+    const effort = text(body.effort, 20) || undefined;
+    const cliMode = text(body.cliMode, 40) || undefined;
+    const launched = await opts.actions.launch({
+      workspaceId,
+      agentId,
+      engineId,
+      prompt: said(body.prompt, COMPANION_PROMPT_MAX),
+      ...(model ? { model } : {}),
+      ...(effort ? { effort } : {}),
+      ...(cliMode ? { cliMode } : {}),
+      ...(body.copy === true ? { copy: true } : {}),
+      ...(body.autoReply === true ? { autoReply: true } : {}),
+      ...(body.swarm === true ? { swarm: true } : {}),
+    });
     opts.onAudit?.({ category: "phone", action: "launch", outcome: "ok", summary: "Phone launched coding session." });
     sendJson(res, 200, launched);
+    return;
+  }
+  if (url.pathname === "/api/copy/apply") {
+    if (!opts.actions.applyCopy) throw new CompanionHttpError("phone.error.notFound", 404);
+    const rawKind = text(body.kind, 20);
+    const id = text(body.id, 120);
+    if ((rawKind !== "task" && rawKind !== "copy" && rawKind !== "routine") || !id) {
+      throw new CompanionHttpError("phone.error.invalid", 400);
+    }
+    const skip = Array.isArray(body.skip) ? body.skip.filter((item): item is string => typeof item === "string").slice(0, 500) : undefined;
+    const result = await opts.actions.applyCopy({ kind: rawKind, id, ...(skip ? { skip } : {}) });
+    opts.onAudit?.({ category: "phone", action: "copy.apply", outcome: "ok", summary: `Phone applied ${rawKind} copy (${id}).` });
+    sendJson(res, 200, result);
+    return;
+  }
+  if (url.pathname === "/api/copy/discard") {
+    if (!opts.actions.discardCopy) throw new CompanionHttpError("phone.error.notFound", 404);
+    const rawKind = text(body.kind, 20);
+    const id = text(body.id, 120);
+    if ((rawKind !== "task" && rawKind !== "copy" && rawKind !== "routine") || !id) {
+      throw new CompanionHttpError("phone.error.invalid", 400);
+    }
+    const result = await opts.actions.discardCopy({ kind: rawKind, id });
+    opts.onAudit?.({ category: "phone", action: "copy.discard", outcome: "ok", summary: `Phone discarded ${rawKind} copy (${id}).` });
+    sendJson(res, 200, result);
     return;
   }
   throw new CompanionHttpError("phone.error.notFound", 404);
@@ -1219,6 +1320,28 @@ export function startCompanionHttp(opts: CompanionHttpOptions & { host?: string 
     screenTickets.set(ticket, { expiresAt: now + SCREEN_TICKET_TTL_MS, ...entry });
     return ticket;
   };
+  const staticCache = new Map<string, { mtimeMs: number; size: number; body: Buffer; etag: string }>();
+  const readStatic = (file: string): { body: Buffer; etag: string } => {
+    const stat = fs.statSync(file);
+    const cached = staticCache.get(file);
+    if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+      return { body: cached.body, etag: cached.etag };
+    }
+    const body = fs.readFileSync(file);
+    const etag = `W/"${createHash("sha1").update(body).digest("base64url")}"`;
+    staticCache.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, body, etag });
+    return { body, etag };
+  };
+  const mainTexts = new Map<PhoneLanguage, Promise<MainText>>();
+  const mainText = (language: PhoneLanguage): Promise<MainText> => {
+    let promise = mainTexts.get(language);
+    if (!promise) {
+      const mt = new MainText();
+      promise = mt.use(language, "").then(() => mt);
+      mainTexts.set(language, promise);
+    }
+    return promise;
+  };
   const server = http.createServer((req, res) => {
     if (stopping) {
       res.destroy();
@@ -1267,6 +1390,8 @@ export function startCompanionHttp(opts: CompanionHttpOptions & { host?: string 
       },
       issueScreenTicket,
       pausedDenied,
+      readStatic,
+      mainText,
     };
     handle(req, res, opts, served).catch(async (error: unknown) => {
       if (res.headersSent || stopping || error instanceof Stopping) {

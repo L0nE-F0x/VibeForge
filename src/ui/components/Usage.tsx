@@ -5,7 +5,8 @@ import type { PlanId, PlanPoint, PlanProvider, PlanSummary, UsagePeriod, UsageSo
 import { planMark } from "../../shared/pixel.js";
 import { useEngines, useNow } from "../api.js";
 import { useT } from "../i18n/index.js";
-import { usePrivacy } from "../privacy.js";
+import { usePrivacy, useShownPath } from "../privacy.js";
+import { useOptionalNav } from "../state.js";
 import { BlockBars } from "./Pixel.js";
 import { tipProps } from "./Tooltip.js";
 import { Button } from "./ui.js";
@@ -278,13 +279,24 @@ export function UsagePanel({
   onPeriod: (period: UsagePeriod) => void;
 }) {
   const t = useT();
+  const nav = useOptionalNav();
   const { active: privacyOn } = usePrivacy();
+  const shownPath = useShownPath();
   const engines = useEngines().data ?? [];
   const label = (id: string) => engines.find((engine) => engine.id === id)?.label ?? (id in PLAN_NAMES ? PLAN_NAMES[id as keyof typeof PLAN_NAMES] : id);
   // Today lists every CLI used this week, so a quiet one still shows its 0.
   const shownBy = period === "today" ? "week" : period;
   const sources = summary.sources.filter((source) => source.periods[shownBy].tokens.total > 0);
   const together = sources.reduce((sum, source) => sum + source.periods[period].tokens.total, 0);
+  const workspaces = useMemo(
+    () =>
+      (summary.byWorkspace ?? [])
+        .filter((entry) => entry.periods[period].total > 0)
+        .sort((a, b) => b.periods[period].total - a.periods[period].total)
+        .slice(0, 6),
+    [summary.byWorkspace, period],
+  );
+  const workspaceMax = workspaces[0]?.periods[period].total ?? 1;
   const since = summary.sources
     .map((source) => source.since)
     .filter((day): day is string => day !== null)
@@ -292,8 +304,8 @@ export function UsagePanel({
   const formatMachines = (names: string[]) =>
     privacyOn ? "••••••" : new Intl.ListFormat(t.language, { style: "long", type: "conjunction" }).format(names);
   const pooled = summary.pooledMachines?.length ? formatMachines(summary.pooledMachines) : null;
-  const waiting = !pooled && summary.waitingMachines?.length ? formatMachines(summary.waitingMachines) : null;
-  const footNote =
+  const waiting = summary.waitingMachines?.length ? formatMachines(summary.waitingMachines) : null;
+  const baseNote =
     period === "all" && since
       ? pooled
         ? t("usage.since.pooled", { date: shortDate(since, t.language), machines: pooled })
@@ -305,6 +317,7 @@ export function UsagePanel({
           : waiting
             ? t("usage.note.waiting", { machines: waiting })
             : t("usage.note");
+  const footNote = pooled && waiting ? `${baseNote} ${t("usage.note.waiting", { machines: waiting })}` : baseNote;
   return (
     <div className="usage-panel">
       <div className="list-label usage-title">
@@ -332,6 +345,37 @@ export function UsagePanel({
             <span className="grow" />
             <b>{compactTokens(together, t.language)}</b>
           </div>
+        </div>
+      )}
+      {workspaces.length > 0 && (
+        <div className="usage-workspaces" data-testid="usage-workspaces">
+          <div className="list-label usage-ws-title">{t("usage.topWorkspaces")}</div>
+          {workspaces.map((entry) => {
+            const total = entry.periods[period].total;
+            const pct = Math.max(4, Math.round((total / workspaceMax) * 100));
+            const title = privacyOn ? shownPath(entry.path) : entry.name;
+            return (
+              <button
+                key={`${entry.workspaceId ?? "dir"}:${entry.path}`}
+                type="button"
+                className="usage-ws-row"
+                disabled={!entry.workspaceId}
+                onClick={() => {
+                  if (entry.workspaceId) nav?.go({ view: "code", workspaceId: entry.workspaceId });
+                }}
+                {...tipProps(shownPath(entry.path), { side: "left" })}
+              >
+                <div className="usage-head">
+                  <span className="truncate">{title}</span>
+                  <span className="grow" />
+                  <b className="mono">{compactTokens(total, t.language)}</b>
+                </div>
+                <div className="usage-ws-bar">
+                  <i style={{ width: `${pct}%` }} />
+                </div>
+              </button>
+            );
+          })}
         </div>
       )}
       <div className="faint usage-note">{footNote}</div>

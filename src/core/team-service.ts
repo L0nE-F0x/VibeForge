@@ -1,4 +1,5 @@
 import { resolveAgyOrchestratorLaunch, validateLaunchConfig, type AgyOrchestratorConfig } from "../shared/launch-options.js";
+import type { PlaybookService } from "../shared/playbooks.js";
 import type { RambleDistillInput, RambleItem, RambleItemPatch, RambleMeta } from "../shared/rambles.js";
 import { isDirectory } from "./fsx.js";
 import { cwdAllowed } from "./places.js";
@@ -21,7 +22,6 @@ import { OrchestratorDesk } from "./service/orchestrator.js";
 import { RambleDesk } from "./service/rambles.js";
 import { ViewerDesk, type PresentViewerInput, type PresentViewerResult } from "./service/viewer.js";
 import type { ViewerArtifact, ViewerContextData, ViewerStateSnapshot } from "../shared/viewer.js";
-import os from "node:os";
 import path from "node:path";
 import { detectLocalRuntimes, probeLocalServer, LOCAL_ENGINE_ID, normalizeLocalUrl, type LocalRuntimeStatus, type LocalServerProbe } from "./local.js";
 import { LocalServerRunner } from "./local-server.js";
@@ -95,6 +95,7 @@ export class TeamService extends ServiceCore {
   constructor(options: DeskOptions) {
     super(options);
     this.orchestrator.rambleSummaryProvider = () => ({ count: this.rambles.count(), items: this.rambles.summaries(10) });
+    this.orchestrator.ramblesAdapter = this.rambles;
     this.orchestrator.viewer = this.viewer;
     // Each live CLI's exact session, read from its own log, so a close can't lose which one it was.
     this.sessions.start();
@@ -227,11 +228,6 @@ export class TeamService extends ServiceCore {
   /** What could be started here, looked up at most every few seconds: the card asks again with every line a running server prints. */
   private localServerFound: { at: number; found: LocalServerView["found"]; programs: LocalServerView["programs"] } | null = null;
 
-  /** The home folder local programs are looked for in: the person's own, unless a test gives another. */
-  private get home(): string {
-    return this.options.home ?? os.homedir();
-  }
-
   private localServerLookup(): Pick<LocalServerView, "found" | "programs"> {
     const kept = this.localServerFound;
     if (kept && Date.now() - kept.at < LOCAL_SERVER_LOOKUP_MS) return kept;
@@ -351,6 +347,18 @@ export class TeamService extends ServiceCore {
     this.library.setSkillAgents(skillId, agentIds);
   }
 
+  discoverExternalSkills() {
+    return this.library.discoverExternalSkills();
+  }
+
+  importExternalSkill(filePath: string): Skill {
+    return this.library.importExternalSkill(filePath);
+  }
+
+  exportSkillToFolder(skillId: string, targetRootDir: string): { path: string } {
+    return this.library.exportSkillToFolder(skillId, targetRootDir);
+  }
+
   // ---------------------------------------------------------------- workspaces
 
   listWorkspaces(): WorkspaceFile {
@@ -412,6 +420,17 @@ export class TeamService extends ServiceCore {
 
   openBranch(id: string, branch: string): Promise<WorkspaceFile> {
     return this.workspaces.openBranch(id, branch);
+  }
+
+  workspacePlaybook(id: string): PlaybookService[] {
+    return this.workspaces.playbook(id);
+  }
+
+  runWorkspaceService(
+    id: string,
+    opts: { id?: string; name: string; command: string; cwd?: string; url?: string } & TermSize,
+  ): Promise<{ ptyId: string }> {
+    return this.workspaces.runService(id, opts);
   }
 
   getLayout(workspaceId: string): LayoutNode | null {
@@ -718,8 +737,12 @@ export class TeamService extends ServiceCore {
     return this.routines.deleteRoutine(id);
   }
 
-  applyRoutineCopy(id: string): Promise<ApplyResult> {
-    return this.routines.applyCopy(id);
+  routineCopyDiff(id: string): Promise<CopyReview> {
+    return this.routines.copyDiff(id);
+  }
+
+  applyRoutineCopy(id: string, skip?: readonly string[]): Promise<ApplyResult> {
+    return this.routines.applyCopy(id, skip);
   }
 
   discardRoutineCopy(id: string): Promise<Deleted> {
@@ -945,6 +968,18 @@ export class TeamService extends ServiceCore {
     return this.tasks.setTaskStatus(id, status);
   }
 
+  setTaskQueuedOnDeps(id: string, on: boolean, size: TermSize = {}): Promise<TaskView | Launched | Queued> {
+    return this.tasks.setQueuedOnDeps(id, on, size);
+  }
+
+  toggleTaskChecklistItem(id: string, itemId: string, done: boolean): TaskView {
+    return this.tasks.toggleChecklistItem(id, itemId, done);
+  }
+
+  clearDoneTasks(): Promise<Deleted> {
+    return this.tasks.clearDoneTasks();
+  }
+
   taskSay(id: string, text: string): Promise<TaskSaid> {
     return this.tasks.say(id, text);
   }
@@ -971,7 +1006,15 @@ export class TeamService extends ServiceCore {
     return this.chats.listChats(filter);
   }
 
-  createChat(input: { agentId?: string | null; engine?: string; prompt?: string; agyOrchestrator?: AgyOrchestratorConfig | null }): ChatView {
+  createChat(input: {
+    agentId?: string | null;
+    engine?: string;
+    prompt?: string;
+    model?: string;
+    effort?: string;
+    cliMode?: string;
+    agyOrchestrator?: AgyOrchestratorConfig | null;
+  }): ChatView {
     return this.chats.createChat(input);
   }
 
@@ -983,8 +1026,14 @@ export class TeamService extends ServiceCore {
     return this.chats.setChatEngine(id, engineId);
   }
 
-  setChatLaunchOptions(id: string, agyOrchestrator: AgyOrchestratorConfig | null): ChatView {
-    return this.chats.setChatLaunchOptions(id, agyOrchestrator);
+  setChatLaunchOptions(
+    id: string,
+    options:
+      | AgyOrchestratorConfig
+      | { model?: string | null; effort?: string | null; cliMode?: string | null; agyOrchestrator?: AgyOrchestratorConfig | null }
+      | null,
+  ): ChatView {
+    return this.chats.setChatLaunchOptions(id, options);
   }
 
   deleteChat(id: string): Promise<Deleted> {

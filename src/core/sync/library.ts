@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { cleanModel, normalizeAgyOrchestrator, normalizeEffort, type AgyOrchestratorConfig } from "../../shared/launch-options.js";
 import { readJson, readPlainFile, writeFileAtomic, writeJson } from "../fsx.js";
 import { agentTier, oneLine } from "../store.js";
 import type { Agent, AgentTier, Skill } from "../types.js";
@@ -24,7 +25,7 @@ import { pickEngine, placeLabel, portablePlace, readEngine, readPlace, resolvePl
 export type ItemKind = "agent" | "skill";
 export type ItemState = "on" | "off" | "deleted";
 
-const AGENT_SECTIONS = ["state", "name", "brief", "memory", "goodAt", "tier", "allowRoutines", "engine", "skills", "places"] as const;
+const AGENT_SECTIONS = ["state", "name", "brief", "memory", "goodAt", "tier", "allowRoutines", "engine", "model", "effort", "cliMode", "agyOrchestrator", "skills", "places"] as const;
 const SKILL_SECTIONS = ["state", "name", "description", "body"] as const;
 type SectionName = (typeof AGENT_SECTIONS)[number] | (typeof SKILL_SECTIONS)[number];
 type SectionType = "text" | "memory" | "set" | "value";
@@ -38,6 +39,10 @@ const TYPE: Record<SectionName, SectionType> = {
   tier: "value",
   allowRoutines: "value",
   engine: "value",
+  model: "value",
+  effort: "value",
+  cliMode: "value",
+  agyOrchestrator: "value",
   skills: "set",
   places: "set",
   description: "value",
@@ -202,6 +207,14 @@ function readValue(name: SectionName, value: unknown): unknown {
       return typeof value === "boolean" ? value : undefined;
     case "engine":
       return readEngine(value) ?? undefined;
+    case "model":
+      return typeof value === "string" ? (cleanModel(value) ?? "") : undefined;
+    case "effort":
+      return typeof value === "string" ? (normalizeEffort(value) ?? "") : undefined;
+    case "cliMode":
+      return typeof value === "string" ? value.trim().slice(0, 64) : undefined;
+    case "agyOrchestrator":
+      return value === null ? null : (normalizeAgyOrchestrator(value) ?? undefined);
     case "skills":
       return Array.isArray(value) ? sorted(name, [...new Set(value.filter((item): item is string => typeof item === "string" && SYNC_ID.test(item) && item.startsWith("vf-sk-")))].slice(0, 200)) : undefined;
     case "places": {
@@ -446,6 +459,14 @@ export class LibrarySync {
         if (kept && entry.engineUsed && agent.engine === entry.engineUsed) return kept;
         return this.engineRow(agent.engine);
       }
+      case "model":
+        return cleanModel(agent.model) ?? "";
+      case "effort":
+        return normalizeEffort(agent.effort) ?? "";
+      case "cliMode":
+        return typeof agent.cliMode === "string" ? agent.cliMode.trim().slice(0, 64) : "";
+      case "agyOrchestrator":
+        return normalizeAgyOrchestrator(agent.agyOrchestrator) ?? null;
       case "skills": {
         const mine = agent.skills.filter((id) => this.host.getSkill(id)).map((id) => this.skillSyncId(id));
         const kept = (entry.sections.skills?.value as string[] | undefined) ?? [];
@@ -846,14 +867,30 @@ export class LibrarySync {
       createdAt: stamp,
       updatedAt: stamp,
     };
-    const shaped = this.localAgent(entry, {
+    const syncedModel = entry.sections.model ? cleanModel(get<string>("model", "")) : base.model;
+    const syncedEffort = entry.sections.effort ? normalizeEffort(get<string>("effort", "")) : base.effort;
+    const rawCliMode = entry.sections.cliMode ? get<string>("cliMode", "").trim().slice(0, 64) : base.cliMode;
+    const syncedCliMode = rawCliMode || undefined;
+    const syncedAgy = entry.sections.agyOrchestrator
+      ? normalizeAgyOrchestrator(get<AgyOrchestratorConfig | null>("agyOrchestrator", null))
+      : base.agyOrchestrator;
+    const shapedBase: Agent = {
       ...base,
       name,
       brief: get("brief", base.brief),
       goodAt: get("goodAt", base.goodAt),
       tier: get<AgentTier>("tier", base.tier),
       allowRoutines: get("allowRoutines", base.allowRoutines),
-    });
+    };
+    if (syncedModel) shapedBase.model = syncedModel;
+    else delete shapedBase.model;
+    if (syncedEffort) shapedBase.effort = syncedEffort;
+    else delete shapedBase.effort;
+    if (syncedCliMode) shapedBase.cliMode = syncedCliMode;
+    else delete shapedBase.cliMode;
+    if (syncedAgy) shapedBase.agyOrchestrator = syncedAgy;
+    else delete shapedBase.agyOrchestrator;
+    const shaped = this.localAgent(entry, shapedBase);
     const memory = get<string | null>("memory", null);
     const sameAgent = current && JSON.stringify({ ...current, updatedAt: "" }) === JSON.stringify({ ...shaped, updatedAt: "" });
     const sameMemory = memory === null || (current && this.host.readMemory(current.id) === memory);

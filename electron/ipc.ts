@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { app, clipboard, ClipboardItem, dialog, ipcMain, nativeImage, shell } from "electron";
 import { TalkRateLimiter, type TalkAnswer, type TalkRequest } from "../src/core/control.js";
-import { classifyFileKind, listDirAsync, readFilePreviewAsync, resolveTerminalFileLinksAsync } from "../src/core/files.js";
+import { classifyFileKind, gitStatusMapAsync, listDirAsync, readFileLinesAsync, readFilePreviewAsync, resolveTerminalFileLinksAsync, searchWorkspaceFilesAsync } from "../src/core/files.js";
 import { matchProtectedPath } from "../src/core/protected-paths.js";
 import { whichBin } from "../src/core/engines.js";
 import { describeError } from "../src/core/log.js";
@@ -41,6 +41,7 @@ import { REMOTE_UNDO_PREFIX, type RemoteController } from "./remote.js";
 import { isIpcAllowedWhileLocked, type SecurityController } from "./security.js";
 import type { TrayController } from "./tray-controller.js";
 import type { Updater } from "./updater.js";
+import type { FileWatcher } from "./file-watch.js";
 import type { ViewerMediaRegistry } from "./viewer-protocol.js";
 import type { Voice } from "./voice.js";
 
@@ -79,13 +80,15 @@ export interface IpcParts {
   remote?: RemoteController;
   /** Opaque capability token registry for streaming local files into the Viewer. */
   viewerMedia?: ViewerMediaRegistry;
+  /** Active workspace file watcher for FilesPanel live refresh and Viewer hot-reload. */
+  fileWatcher?: FileWatcher;
 }
 
 type Handlers = { [K in Method]: (...args: MethodArgs<K>) => MethodResult<K> | Promise<MethodResult<K>> };
 
 function handlers(ctx: MainContext, parts: IpcParts): Handlers {
   const { roots, log, supervisor, words, install, focusWindow } = ctx;
-  const { host, stats, tray, updater, voice, call, dock, overPage, browser, sync, notify, refreshPalette, security, remote, viewerMedia } = parts;
+  const { host, stats, tray, updater, voice, call, dock, overPage, browser, sync, notify, refreshPalette, security, remote, viewerMedia, fileWatcher } = parts;
   const requireBrowser = (): AppBrowser => {
     if (!browser) throw new Error("Browser view is unavailable.");
     return browser;
@@ -296,7 +299,8 @@ function handlers(ctx: MainContext, parts: IpcParts): Handlers {
         s().emit("remote");
       }
       security?.auditSettingsChange(prev, saved);
-      if (patch.theme) refreshPalette();
+      // saveSettings() emits "settings", which already triggers refreshPalette() in main.ts.
+      if (patch.theme && !ctx.service) refreshPalette();
       return hydrated;
     },
     "files.unreadable": () => s().unreadableFiles(),
@@ -385,9 +389,37 @@ function handlers(ctx: MainContext, parts: IpcParts): Handlers {
         ...(input?.scope === "exited" || input?.scope === "idle" || input?.scope === "stale" || input?.scope === "all" ? { scope: input.scope } : {}),
         ...(typeof input?.stopLive === "boolean" ? { stopLive: input.stopLive } : {}),
       }),
+    "workspaces.playbook": (workspaceId) => s().workspacePlaybook(String(workspaceId ?? "")),
+    "workspaces.runService": (workspaceId, opts) => s().runWorkspaceService(String(workspaceId ?? ""), opts),
     "layouts.get": (id) => s().getLayout(id),
     "layouts.save": (id, layout) => s().saveLayout(id, layout),
     "files.list": (dir) => listDirAsync(dir),
+    "files.watch": (dir) => {
+      if (!fileWatcher) return;
+      if (!dir) {
+        fileWatcher.clear();
+        return;
+      }
+      const clean = String(dir).trim();
+      const protectedPaths = ctx.service?.getSettings().security.protectedPaths ?? [];
+      if (!clean || !path.isAbsolute(clean) || matchProtectedPath(clean, protectedPaths, { homeDir: os.homedir() }) !== null) {
+        fileWatcher.clear();
+        return;
+      }
+      fileWatcher.watch(clean);
+    },
+    "files.gitStatus": (dir) => {
+      const clean = String(dir ?? "").trim();
+      const protectedPaths = ctx.service?.getSettings().security.protectedPaths ?? [];
+      if (!clean || !path.isAbsolute(clean) || matchProtectedPath(clean, protectedPaths, { homeDir: os.homedir() }) !== null) return {};
+      return gitStatusMapAsync(clean);
+    },
+    "files.search": (dir, query, limit) => {
+      const clean = String(dir ?? "").trim();
+      const protectedPaths = ctx.service?.getSettings().security.protectedPaths ?? [];
+      if (!clean || !path.isAbsolute(clean) || matchProtectedPath(clean, protectedPaths, { homeDir: os.homedir() }) !== null) return [];
+      return searchWorkspaceFilesAsync(clean, String(query ?? ""), protectedPaths, os.homedir(), typeof limit === "number" ? limit : undefined);
+    },
     "files.resolveLinks": (candidates, cwd) => {
       const list = Array.isArray(candidates) ? candidates.filter((item): item is string => typeof item === "string") : [];
       const protectedPaths = ctx.service?.getSettings().security.protectedPaths ?? [];
@@ -403,10 +435,28 @@ function handlers(ctx: MainContext, parts: IpcParts): Handlers {
       }
       return data;
     },
-    "files.viewerContext": (target, workspaceId) =>
-      s().viewerContext(String(target ?? ""), typeof workspaceId === "string" && workspaceId ? workspaceId : undefined),
-    "files.viewerRecent": (workspaceId) =>
-      s().viewerRecent(typeof workspaceId === "string" && workspaceId ? workspaceId : undefined),
+    "files.readLines": (target, startLine, endLine) => {
+      const protectedPaths = ctx.service?.getSettings().security.protectedPaths ?? [];
+      return readFileLinesAsync(String(target ?? ""), Number(startLine) || 1, Number(endLine) || 1, protectedPaths, os.homedir());
+    },
+    "files.viewerContext": async (target, workspaceId) => {
+      const ctxData = await s().viewerContext(String(target ?? ""), typeof workspaceId === "string" && workspaceId ? workspaceId : undefined);
+      if (viewerMedia) {
+        const attach = (list: typeof ctxData.siblings) =>
+          list.map((item) =>
+            item.kind === "image" && item.mime ? { ...item, mediaUrl: viewerMedia.register(item.path, item.mime) } : item,
+          );
+        return { ...ctxData, siblings: attach(ctxData.siblings), recent: attach(ctxData.recent) };
+      }
+      return ctxData;
+    },
+    "files.viewerRecent": async (workspaceId) => {
+      const list = await s().viewerRecent(typeof workspaceId === "string" && workspaceId ? workspaceId : undefined);
+      if (!viewerMedia) return list;
+      return list.map((item) =>
+        item.kind === "image" && item.mime ? { ...item, mediaUrl: viewerMedia.register(item.path, item.mime) } : item,
+      );
+    },
     "files.viewerMediaUrl": async (target) => {
       if (!viewerMedia) return null;
       const clean = String(target ?? "").trim();
@@ -486,6 +536,9 @@ function handlers(ctx: MainContext, parts: IpcParts): Handlers {
     "skills.save": (input) => s().saveSkill(input),
     "skills.delete": (id) => s().deleteSkill(id),
     "skills.setAgents": (skillId, agentIds) => s().setSkillAgents(skillId, agentIds),
+    "skills.discoverExternal": () => s().discoverExternalSkills(),
+    "skills.importExternal": (filePath) => s().importExternalSkill(String(filePath ?? "")),
+    "skills.exportToFolder": (skillId, targetRootDir) => s().exportSkillToFolder(String(skillId ?? ""), String(targetRootDir ?? "")),
 
     "routines.list": () => s().listRoutines(),
     "routines.save": (input) => s().saveRoutine(input),
@@ -494,7 +547,8 @@ function handlers(ctx: MainContext, parts: IpcParts): Handlers {
     "routines.runNow": (id, size, now) => s().runRoutineNow(id, size, now),
     "routines.cancelWait": (id) => s().cancelRoutineWait(id),
     "routines.preview": (schedule) => s().previewSchedule(schedule),
-    "routines.applyCopy": (id) => s().applyRoutineCopy(id),
+    "routines.copyDiff": (id) => s().routineCopyDiff(String(id ?? "")),
+    "routines.applyCopy": (id, skip) => s().applyRoutineCopy(String(id ?? ""), fileList(skip)),
     "routines.discardCopy": (id) => s().discardRoutineCopy(id),
 
     "tasks.list": () => s().listTasks(),
@@ -508,6 +562,9 @@ function handlers(ctx: MainContext, parts: IpcParts): Handlers {
     "tasks.handOff": (runId, agentId) => s().handOff(runId, agentId),
     "tasks.stop": (id) => s().stopTask(id),
     "tasks.setStatus": (id, status) => s().setTaskStatus(id, status),
+    "tasks.setQueuedOnDeps": (id, on, size) => s().setTaskQueuedOnDeps(String(id ?? ""), Boolean(on), size),
+    "tasks.toggleChecklist": (id, itemId, done) => s().toggleTaskChecklistItem(String(id ?? ""), String(itemId ?? ""), Boolean(done)),
+    "tasks.clearDone": () => s().clearDoneTasks(),
     "tasks.copyDiff": (id) => s().taskCopyDiff(String(id ?? "")),
     "tasks.applyCopy": (id, skip) => s().applyTaskCopy(String(id ?? ""), fileList(skip)),
     "tasks.discardCopy": (id) => s().discardTaskCopy(id),
@@ -516,7 +573,7 @@ function handlers(ctx: MainContext, parts: IpcParts): Handlers {
     "chats.create": (input) => s().createChat(input),
     "chats.rename": (id, title) => s().renameChat(id, title),
     "chats.setEngine": (id, engine) => s().setChatEngine(id, engine),
-    "chats.setLaunchOptions": (id, agyOrchestrator) => s().setChatLaunchOptions(String(id ?? ""), agyOrchestrator ?? null),
+    "chats.setLaunchOptions": (id, options) => s().setChatLaunchOptions(String(id ?? ""), options ?? null),
     "chats.delete": (id) => s().deleteChat(id),
     "undo.delete": (token) => {
       const tok = String(token ?? "");
@@ -538,7 +595,7 @@ function handlers(ctx: MainContext, parts: IpcParts): Handlers {
     "runs.markOpened": (id, opened) => s().markRunOpened(id, opened ?? true),
     "runs.markAllOpened": () => s().markAllOpened(),
     "runs.stop": (id) => s().stopRun(id),
-    "runs.continue": (id, size) => s().continueRun(id, size),
+    "runs.continue": (id, size, followUp) => s().continueRun(id, size, typeof followUp === "string" && followUp.trim() ? followUp : null),
     "runs.assignPane": (ptyIdOrRunId, paneId) => s().assignPane(String(ptyIdOrRunId ?? ""), String(paneId ?? "")),
     "runs.cutOff": () => s().cutOffRuns(),
     "runs.cutOffSettle": (runIds) => s().settleCutOff(Array.isArray(runIds) ? runIds.filter((id) => typeof id === "string") : []),
@@ -723,6 +780,9 @@ function handlers(ctx: MainContext, parts: IpcParts): Handlers {
     "dock.release": (workspaceId) => dock.release(String(workspaceId ?? "")),
     "dock.capture": () => dock.capture(),
     "dock.command": (command) => dock.command(command),
+    "dock.viewport": (mode) => dock.setViewport(mode === "tablet" || mode === "mobile" ? mode : "desktop"),
+    "dock.find": (query, opts) => dock.find(String(query ?? ""), opts),
+    "dock.findStop": () => dock.findStop(),
 
     "overPage.place": (name, bounds) => overPage?.place(String(name ?? ""), bounds),
     "overPage.focus": (name) => overPage?.focus(String(name ?? "")),
@@ -837,7 +897,29 @@ function handlers(ctx: MainContext, parts: IpcParts): Handlers {
         agentId: String(input?.agentId ?? ""),
         engineId: String(input?.engineId ?? ""),
         prompt: String(input?.prompt ?? ""),
+        ...(typeof input?.model === "string" && input.model.trim() ? { model: input.model.trim() } : {}),
+        ...(typeof input?.effort === "string" && input.effort.trim() ? { effort: input.effort.trim() } : {}),
+        ...(typeof input?.cliMode === "string" && input.cliMode.trim() ? { cliMode: input.cliMode.trim() } : {}),
+        ...(input?.copy === true ? { copy: true } : {}),
+        ...(input?.autoReply === true ? { autoReply: true } : {}),
+        ...(input?.swarm === true ? { swarm: true } : {}),
       }),
+    "remote.diff": (machineId, query) => {
+      const k = query?.kind === "task" || query?.kind === "copy" || query?.kind === "routine" ? query.kind : "run";
+      return requireRemote().diff(String(machineId ?? ""), { kind: k, id: String(query?.id ?? "") });
+    },
+    "remote.applyCopy": (machineId, input) => {
+      const k = input?.kind === "task" || input?.kind === "copy" || input?.kind === "routine" ? input.kind : "copy";
+      return requireRemote().applyCopy(String(machineId ?? ""), {
+        kind: k,
+        id: String(input?.id ?? ""),
+        ...(Array.isArray(input?.skip) ? { skip: input.skip.filter((item): item is string => typeof item === "string") } : {}),
+      });
+    },
+    "remote.discardCopy": (machineId, input) => {
+      const k = input?.kind === "task" || input?.kind === "copy" || input?.kind === "routine" ? input.kind : "copy";
+      return requireRemote().discardCopy(String(machineId ?? ""), { kind: k, id: String(input?.id ?? "") });
+    },
     "remote.orchestratorGet": (machineId) => requireRemote().orchestratorGet(String(machineId ?? "")),
     "remote.orchestratorAsk": (machineId, text, images) =>
       requireRemote().orchestratorAsk(

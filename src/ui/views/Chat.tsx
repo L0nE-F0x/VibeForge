@@ -3,6 +3,7 @@ import { Fragment, useEffect, useRef, useState } from "react";
 import { dayHeading } from "../../shared/text.js";
 import { formatAgyOrchestratorSummary, launchKind, type AgyOrchestratorConfig } from "../../shared/launch-options.js";
 import { AgyOrchestratorPicker } from "../components/AgyOrchestratorPicker.js";
+import { LaunchOptionsFields } from "../components/LaunchOptionsFields.js";
 import type { ChatView as Chat } from "../../shared/api.js";
 import { call, useChats, useEngines, useSettings } from "../api.js";
 import { activeFilterLabels, NoMatch, PickMark } from "../components/ListTools.js";
@@ -31,6 +32,9 @@ export function ChatView({ route }: { route: Extract<Route, { view: "chat" }> })
   const settings = useSettings().data;
   const shownPath = useShownPath();
   const [engine, setEngine] = useState("");
+  const [modelChoice, setModelChoice] = useState("");
+  const [effortChoice, setEffortChoice] = useState("");
+  const [cliModeChoice, setCliModeChoice] = useState("");
   const [agyOrchChoice, setAgyOrchChoice] = useState<AgyOrchestratorConfig | null>(null);
   const [renaming, setRenaming] = useState(false);
   const [title, setTitle] = useState("");
@@ -81,17 +85,40 @@ export function ChatView({ route }: { route: Extract<Route, { view: "chat" }> })
   }, t("agents.deleteChatFailed"));
   const [switchEngine] = useAction(async (next: string) => {
     if (chat) await call("chats.setEngine", chat.id, next);
-    else setEngine(next);
+    else {
+      setEngine(next);
+      setModelChoice("");
+      setEffortChoice("");
+      setCliModeChoice("");
+      setAgyOrchChoice(null);
+    }
   }, t("chat.engineFailed"));
   const [setLaunchOrch] = useAction(async (next: AgyOrchestratorConfig | null) => {
     if (chat && !chat.live) await call("chats.setLaunchOptions", chat.id, next);
     else setAgyOrchChoice(next);
   }, t("chat.engineFailed"));
+  const [setLaunchField] = useAction(async (patch: { model?: string; effort?: string; cliMode?: string }) => {
+    if (chat && !chat.live) {
+      await call("chats.setLaunchOptions", chat.id, {
+        ...(patch.model !== undefined ? { model: patch.model.trim() || null } : {}),
+        ...(patch.effort !== undefined ? { effort: patch.effort.trim() || null } : {}),
+        ...(patch.cliMode !== undefined ? { cliMode: patch.cliMode.trim() || null } : {}),
+      });
+    } else {
+      if (patch.model !== undefined) setModelChoice(patch.model);
+      if (patch.effort !== undefined) setEffortChoice(patch.effort);
+      if (patch.cliMode !== undefined) setCliModeChoice(patch.cliMode);
+    }
+  }, t("chat.engineFailed"));
   const activeEngineId = chat?.engine ?? engine;
   const activeEngineRow = engines.find((item) => item.id === activeEngineId) ?? null;
   const isAgyActive = Boolean(activeEngineRow && launchKind(activeEngineRow) === "agy");
   const activeAgyOrch = chat ? (chat.agyOrchestrator ?? null) : agyOrchChoice;
+  const activeModel = chat ? (chat.model ?? "") : modelChoice;
+  const activeEffort = chat ? (chat.effort ?? "") : effortChoice;
+  const activeCliMode = chat ? (chat.cliMode ?? "") : cliModeChoice;
   const activeAgySummary = chat?.agyOrchestrator?.enabled ? formatAgyOrchestratorSummary(chat.agyOrchestrator) : "";
+  const activeLaunchSummary = [chat?.model, chat?.effort, chat?.cliMode].filter(Boolean).join(" · ");
 
   const engineLabel = (id: string) => engines.find((item) => item.id === id)?.label ?? id;
   const asks = (item: Chat) => waiting(item.id);
@@ -173,7 +200,16 @@ export function ChatView({ route }: { route: Extract<Route, { view: "chat" }> })
         <SessionPane
           key={chat?.id ?? "new"}
           chat={chat}
-          create={(text) => call("chats.create", { engine, prompt: text, ...(isAgyActive && agyOrchChoice?.enabled ? { agyOrchestrator: agyOrchChoice } : {}) })}
+          create={(text) =>
+            call("chats.create", {
+              engine,
+              prompt: text,
+              ...(modelChoice.trim() ? { model: modelChoice.trim() } : {}),
+              ...(effortChoice.trim() ? { effort: effortChoice.trim() } : {}),
+              ...(cliModeChoice.trim() ? { cliMode: cliModeChoice.trim() } : {}),
+              ...(isAgyActive && agyOrchChoice?.enabled ? { agyOrchestrator: agyOrchChoice } : {}),
+            })
+          }
           newKey="chat"
           onCreated={(created) => go({ view: "chat", chatId: created.id })}
           placeholder={t("chat.placeholder", { engine: engineLabel(chat?.engine ?? engine) })}
@@ -232,6 +268,7 @@ export function ChatView({ route }: { route: Extract<Route, { view: "chat" }> })
             chat && (
               <>
                 {chat.live && <Chip tone="accent">{engineLabel(chat.engine)}</Chip>}
+                {chat.live && activeLaunchSummary && <Chip>{activeLaunchSummary}</Chip>}
                 {chat.live && activeAgySummary && <Chip tone="accent">{activeAgySummary}</Chip>}
                 <Button size="sm" icon={FolderOpen} aria-label={t("chat.openScratch")} tip={`${t("chat.openScratch")} · ${shownPath(chat.cwd)}`} onClick={() => void call("app.openPath", chat.cwd)}>
                   <span className="chat-scratch-label">{t("chat.scratch")}</span>
@@ -242,6 +279,17 @@ export function ChatView({ route }: { route: Extract<Route, { view: "chat" }> })
           leading={
             <div className="composer-engine hstack" style={{ gap: 6 }}>
               <EngineSelect engines={engines} value={activeEngineId} onChange={(next) => void switchEngine(next)} allowMissing={chat?.engine} />
+              {!chat?.live && activeEngineRow && (
+                <LaunchOptionsFields
+                  variant="compact"
+                  hideAgyOrch
+                  engines={engines}
+                  baseEngineId={activeEngineId}
+                  value={{ model: activeModel, effort: activeEffort, cliMode: activeCliMode }}
+                  onChange={(patch) => void setLaunchField(patch)}
+                  testId="chat-launch-opts"
+                />
+              )}
               {isAgyActive && !chat?.live && (
                 <AgyOrchestratorPicker
                   variant="compact"

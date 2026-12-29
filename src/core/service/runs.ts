@@ -1,5 +1,4 @@
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { parseArgsLaunchConfig, type SessionLaunchConfig } from "../../shared/launch-options.js";
 import { detectConversationLock } from "../../shared/orchestrator-intel.js";
@@ -116,8 +115,10 @@ export class RunDesk {
   getRun(id: string): RunBundle {
     const run = this.core.store.getRun(id);
     if (!run) throw new Error("That run no longer exists.");
+    // While live, the UI mounts <LiveTerminal> and never replays scrollback.txt (which can be 2.5 MB).
+    const skipScrollback = this.core.ptyByRun.has(run.id) || run.status === "running";
     const files: RunFiles = run.dir && isDirectory(run.dir)
-      ? readRunFiles(run.dir)
+      ? readRunFiles(run.dir, { skipScrollback })
       : { preamble: "", prompts: "", screen: "", scrollback: "", transcript: "", git: "", patchSaved: false };
     return { run: this.core.view(run), files, restore: getRunRestoreAvailability(run, this.core.options.dataRoot, files.git) };
   }
@@ -182,7 +183,11 @@ export class RunDesk {
 
   markAllOpened(): void {
     const now = this.core.now().toISOString();
-    for (const run of this.inbox()) this.core.store.saveRun({ ...run, openedAt: now });
+    const unread = this.inbox();
+    if (!unread.length) return;
+    this.core.store.withRunTransaction(() => {
+      for (const run of unread) this.core.store.saveRun({ ...run, openedAt: now });
+    });
     this.core.emit("runs");
   }
 
@@ -380,20 +385,33 @@ export class RunDesk {
       transcript: files.transcript || files.scrollback,
       patch,
       gitSummary: files.git,
-      home: os.homedir(),
+      home: this.core.home,
     });
   }
 
+  private backfillScheduled = false;
+
   /** Runs matching the words typed, in their title, prompt, transcript or folder; best first. */
   searchRuns(text: string, limit = 50): RunHit[] {
-    this.indexMissingText(500);
+    // Index a bounded slice immediately so first search stays snappy; finish any huge backlog off-turn.
+    const indexed = this.indexMissingText(40);
+    if (indexed === 40 && !this.backfillScheduled) {
+      this.backfillScheduled = true;
+      setImmediate(() => {
+        this.backfillScheduled = false;
+        if (!this.core.isClosed) this.indexMissingText(200);
+      });
+    }
     return this.core.store.searchRuns(text, limit).map(({ run, snippet }) => ({ ...this.core.view(run), snippet }));
   }
 
   /** Put ended runs the search index doesn't have yet into it, newest first. Returns how many. */
   private indexMissingText(limit: number): number {
     const missing = this.core.store.runsMissingText(limit);
-    for (const run of missing) this.core.indexText(run);
+    if (!missing.length) return 0;
+    this.core.store.withRunTransaction(() => {
+      for (const run of missing) this.core.indexText(run);
+    });
     return missing.length;
   }
 
@@ -475,13 +493,66 @@ export class RunDesk {
     return bytes;
   }
 
+  private folderSizeCache = new Map<string, { mtimeMs: number; bytes: number }>();
+
+  private cachedFolderBytes(dir: string): number {
+    let mtimeMs: number;
+    try {
+      mtimeMs = fs.statSync(dir).mtimeMs;
+    } catch {
+      this.folderSizeCache.delete(dir);
+      return 0;
+    }
+    const hit = this.folderSizeCache.get(dir);
+    if (hit && hit.mtimeMs === mtimeMs) return hit.bytes;
+    const bytes = folderBytes(dir);
+    if (Date.now() - mtimeMs > SETTLE_MS) this.folderSizeCache.set(dir, { mtimeMs, bytes });
+    return bytes;
+  }
+
   storageSummary(): StorageSummary {
     const root = this.core.options.dataRoot;
+    let runsBytes = 0;
+    const runsRoot = path.join(root, "runs");
+    try {
+      for (const entry of fs.readdirSync(runsRoot, { withFileTypes: true })) {
+        const full = path.join(runsRoot, entry.name);
+        if (!entry.isDirectory()) {
+          if (entry.isFile()) {
+            try {
+              runsBytes += fs.statSync(full).size;
+            } catch {
+              /* gone meanwhile */
+            }
+          }
+          continue;
+        }
+        let mtimeMs: number;
+        try {
+          mtimeMs = fs.statSync(full).mtimeMs;
+        } catch {
+          continue;
+        }
+        const hit = this.sizes.get(entry.name);
+        if (hit && hit.mtimeMs === mtimeMs) {
+          runsBytes += hit.bytes;
+        } else {
+          const bytes = folderBytes(full);
+          if (Date.now() - mtimeMs > SETTLE_MS) this.sizes.set(entry.name, { mtimeMs, bytes });
+          runsBytes += bytes;
+        }
+      }
+    } catch {
+      /* runs folder missing */
+    }
     return {
       dataRoot: root,
-      runs: folderBytes(path.join(root, "runs")),
+      runs: runsBytes,
       runCount: this.core.store.countRuns(),
-      voice: folderBytes(path.join(root, "models")) + folderBytes(path.join(root, "voices")) + folderBytes(path.join(root, "sherpa-onnx")),
+      voice:
+        this.cachedFolderBytes(path.join(root, "models")) +
+        this.cachedFolderBytes(path.join(root, "voices")) +
+        this.cachedFolderBytes(path.join(root, "sherpa-onnx")),
       logs: folderBytes(path.join(root, "logs")),
       scratch: folderBytes(path.join(root, "scratch")),
     };

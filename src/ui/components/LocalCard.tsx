@@ -16,10 +16,11 @@ const OTHER = "\u0000other";
 const VIBY_CLOUD = "\u0000cloud";
 const MIN_COMFORTABLE_CONTEXT = 32_768;
 
-const HARNESS_LABELS: Record<"opencode" | "claude" | "codex", string> = {
+const HARNESS_LABELS: Record<"opencode" | "claude" | "codex" | "pi", string> = {
   opencode: "OpenCode",
   claude: "Claude Code",
   codex: "Codex",
+  pi: "Pi",
 };
 
 function serverLabel(url: string): string {
@@ -203,7 +204,7 @@ export function LocalCard() {
                     {t("local.noneDetected")}
                   </span>
                 )}
-                <Button size="sm" variant="ghost" icon={RefreshCw} busy={checking} onClick={() => void checkStatus()}>
+                <Button size="sm" variant="ghost" icon={RefreshCw} busy={checking} onClick={() => void checkStatus(urlInput.trim() || currentUrl)}>
                   {t("local.checkAgain")}
                 </Button>
               </div>
@@ -218,6 +219,10 @@ export function LocalCard() {
                     value={urlInput}
                     placeholder={t("local.urlPlaceholder")}
                     onChange={(event) => setUrlInput(event.target.value)}
+                    onBlur={() => {
+                      const normalized = normalizeLocalUrl(urlInput);
+                      if (normalized && normalized !== local.url) void save({ enabled: true, url: normalized });
+                    }}
                     onKeyDown={(event) => {
                       if (event.nativeEvent.isComposing || event.keyCode === 229) return;
                       if (event.key === "Enter") {
@@ -243,6 +248,7 @@ export function LocalCard() {
                         {activeProbe.models.length
                           ? t("local.connected", { models: t.count("local.modelsCount", activeProbe.models.length) })
                           : t("local.connectedNoModels")}
+                        {typeof activeProbe.latencyMs === "number" ? ` · ${activeProbe.latencyMs} ms` : ""}
                       </span>
                     ) : activeProbe?.error ? (
                       <span style={{ color: "var(--red)" }}>
@@ -254,7 +260,7 @@ export function LocalCard() {
 
                 {normalizedConfigured && !showLoopback && (
                   <span className="faint" style={{ fontSize: "var(--fs-xs)" }}>
-                    {t("local.networkNote")}
+                    {t("local.networkNote")} {t("local.remoteHint")}
                   </span>
                 )}
               </div>
@@ -338,7 +344,7 @@ export function LocalCard() {
                 >
                   <option value="auto">{t("local.harnessAuto")}</option>
                   {(status?.harnesses ??
-                    (["opencode", "claude", "codex"] as const).map((id) => ({
+                    (["opencode", "claude", "codex", "pi"] as const).map((id) => ({
                       id,
                       label: HARNESS_LABELS[id],
                       available: true,
@@ -353,6 +359,11 @@ export function LocalCard() {
                 {resolvedHarness === "codex" && (
                   <span className="faint" style={{ fontSize: "var(--fs-xs)" }}>
                     {t("local.codexResponsesNote")}
+                  </span>
+                )}
+                {resolvedHarness === "pi" && (
+                  <span className="faint" style={{ fontSize: "var(--fs-xs)" }}>
+                    {t("local.piIsolatedNote")}
                   </span>
                 )}
               </div>

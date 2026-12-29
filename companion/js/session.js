@@ -2,7 +2,7 @@
 // Starting someone in a workspace, and one session close up: maximized terminal viewport,
 // floating jump-to-bottom control, clean choice cards, compact key bar, and sleek composer.
 
-import { post, withBusy } from "./api.js";
+import { call, post, withBusy } from "./api.js";
 import { confirmDialog, el } from "./dom.js";
 import { icon } from "./nav.js";
 import { setView } from "./pages.js";
@@ -15,6 +15,12 @@ import { doingText, stateLabel, t } from "./words.js";
 /** @type {View} */
 let sessionBack = "desk";
 let launchWorkspace = "";
+/** @type {HTMLButtonElement | null} */
+let sessionDiffBtn = null;
+/** @type {HTMLPreElement | null} */
+let sessionDiffPre = null;
+let sessionDiffRunId = "";
+let sessionDiffOpen = false;
 
 /** @param {SessionQuery} query */
 export function openSession(query) {
@@ -50,15 +56,53 @@ export function launchPage() {
     agents.length ? el("optgroup", { label: t("phone.agents") }, agents.map((agent) => el("option", { value: `agent:${agent.id}` }, `${agent.name}${agent.engine ? ` · ${agent.engine}` : ""}`))) : null,
     engines.length ? el("optgroup", { label: t("phone.clis") }, engines.map((engine) => el("option", { value: `engine:${engine.id}` }, engine.label))) : null,
   );
+  const modelInput = /** @type {HTMLInputElement} */ (el("input", { id: "launch-model", type: "text", placeholder: t("phone.modelPlaceholder") }));
+  const effortSelect = /** @type {HTMLSelectElement} */ (
+    el(
+      "select",
+      { id: "launch-effort" },
+      el("option", { value: "" }, t("phone.effortDefault")),
+      el("option", { value: "low" }, "low"),
+      el("option", { value: "medium" }, "medium"),
+      el("option", { value: "high" }, "high"),
+      el("option", { value: "max" }, "max"),
+    )
+  );
+  const copyCheck = /** @type {HTMLInputElement} */ (el("input", { id: "launch-copy", type: "checkbox" }));
+  const autoReplyCheck = /** @type {HTMLInputElement} */ (el("input", { id: "launch-autoreply", type: "checkbox" }));
   const prompt = el("textarea", { id: "prompt", placeholder: t("phone.firstPromptHint") });
   parts.prompt = prompt;
-  parts.start = el("button", { class: "btn", type: "button", onclick: () => void startAgent(select.value, prompt) }, t("phone.start"));
+  parts.start = el(
+    "button",
+    {
+      class: "btn",
+      type: "button",
+      onclick: () =>
+        void startAgent(select.value, prompt, {
+          model: modelInput.value.trim(),
+          effort: effortSelect.value,
+          copy: copyCheck.checked,
+          autoReply: autoReplyCheck.checked,
+        }),
+    },
+    t("phone.start"),
+  );
   return el(
     "section",
     { class: "fit launch-view" },
     top,
     agents.length ? null : el("p", { class: "small faint" }, t("phone.cliOnly")),
-    el("div", { class: "card stack composer" }, el("label", {}, t("phone.who"), select), el("label", {}, t("phone.firstPrompt"), prompt), parts.start),
+    el(
+      "div",
+      { class: "card stack composer" },
+      el("label", {}, t("phone.who"), select),
+      el("label", {}, t("phone.model"), modelInput),
+      el("label", {}, t("phone.effort"), effortSelect),
+      el("label", { class: "row" }, copyCheck, el("span", { class: "small" }, t("phone.isolatedCopy"))),
+      el("label", { class: "row" }, autoReplyCheck, el("span", { class: "small" }, t("phone.autoReplyEnable"))),
+      el("label", {}, t("phone.firstPrompt"), prompt),
+      parts.start,
+    ),
   );
 }
 
@@ -71,8 +115,9 @@ export function updateLaunch() {
 /**
  * @param {string} choice
  * @param {HTMLTextAreaElement} box
+ * @param {{ model?: string, effort?: string, copy?: boolean, autoReply?: boolean }} [opts]
  */
-async function startAgent(choice, box) {
+async function startAgent(choice, box, opts = {}) {
   const [kind, id] = [choice.slice(0, choice.indexOf(":")), choice.slice(choice.indexOf(":") + 1)];
   if (!id) return;
   const result = await withBusy(() =>
@@ -81,6 +126,10 @@ async function startAgent(choice, box) {
       agentId: kind === "agent" ? id : "",
       engineId: kind === "engine" ? id : "",
       prompt: box.value,
+      ...(opts.model ? { model: opts.model } : {}),
+      ...(opts.effort ? { effort: opts.effort } : {}),
+      ...(opts.copy ? { copy: true } : {}),
+      ...(opts.autoReply ? { autoReply: true } : {}),
     }),
   );
   if (result) openSession({ ptyId: result.ptyId || "", runId: result.runId || "" });
@@ -115,6 +164,21 @@ export function sessionPage() {
     { class: "btn send-btn", type: "button", onclick: () => void sendText(parts.prompt.value) },
     t("phone.send"),
   );
+  sessionDiffOpen = false;
+  sessionDiffRunId = "";
+  sessionDiffPre = /** @type {HTMLPreElement} */ (el("pre", { class: "screen", hidden: true }));
+  sessionDiffBtn = /** @type {HTMLButtonElement} */ (
+    el(
+      "button",
+      {
+        class: "ghost small-btn",
+        type: "button",
+        hidden: true,
+        onclick: () => void toggleSessionDiff(),
+      },
+      t("phone.viewDiff"),
+    )
+  );
   parts.stop = el(
     "button",
     { class: "ghost danger small-btn", type: "button", hidden: true, onclick: () => void stopSession() },
@@ -143,8 +207,10 @@ export function sessionPage() {
       el("div", { class: "session-head-copy grow" }, parts.title, parts.meta),
       parts.px,
       parts.pill,
+      sessionDiffBtn,
       parts.stop,
     ),
+    sessionDiffPre,
     el("div", { class: "screen-wrap" }, parts.screen, jumpBtn),
     parts.choices,
     parts.keys,
@@ -170,6 +236,17 @@ export function updateSession() {
   parts.stop.hidden = !state.session.stop;
   parts.stop.disabled = state.busy;
   parts.stop.textContent = state.session.stop === "interrupt" ? t("phone.interrupt") : t("phone.stop");
+  if (sessionDiffBtn && sessionDiffPre) {
+    const runId = state.session.runId || "";
+    if (runId !== sessionDiffRunId) {
+      sessionDiffRunId = runId;
+      sessionDiffOpen = false;
+      sessionDiffPre.hidden = true;
+      sessionDiffPre.textContent = "";
+    }
+    sessionDiffBtn.hidden = !runId;
+    sessionDiffBtn.textContent = sessionDiffOpen ? t("phone.hideDiff") : t("phone.viewDiff");
+  }
   parts.keys.hidden = !state.session.keys || !state.session.ptyId;
   for (const button of parts.keys.querySelectorAll("button")) button.disabled = state.busy;
   showChoices(state.session.ptyId ? (state.session.choices ?? []) : []);
@@ -264,4 +341,29 @@ async function stopSession() {
   if (!ok) return;
   const ptyId = state.session.ptyId;
   await withBusy(() => post("/api/stop", { ptyId }));
+}
+
+async function toggleSessionDiff() {
+  const runId = state.session?.runId;
+  if (!runId || !sessionDiffBtn || !sessionDiffPre) return;
+  if (sessionDiffOpen) {
+    sessionDiffOpen = false;
+    sessionDiffPre.hidden = true;
+    sessionDiffBtn.textContent = t("phone.viewDiff");
+    return;
+  }
+  const pre = sessionDiffPre;
+  const btn = sessionDiffBtn;
+  sessionDiffOpen = true;
+  pre.hidden = false;
+  pre.textContent = t("phone.loading");
+  btn.textContent = t("phone.hideDiff");
+  try {
+    const diff = await call(`/api/diff?kind=run&id=${encodeURIComponent(runId)}`);
+    if (!sessionDiffOpen || sessionDiffRunId !== runId) return;
+    pre.textContent = diff?.patch?.trim() ? diff.patch : t("phone.noDiff");
+  } catch (err) {
+    if (!sessionDiffOpen || sessionDiffRunId !== runId) return;
+    pre.textContent = err instanceof Error ? err.message : t("phone.error.failed");
+  }
 }

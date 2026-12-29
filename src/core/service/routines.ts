@@ -1,6 +1,7 @@
 import path from "node:path";
 import { normalizeAgyOrchestrator, normalizeEffort, resolveAgyOrchestratorLaunch, validateLaunchConfig } from "../../shared/launch-options.js";
 import { typedIn } from "../../shared/terminal-input.js";
+import { isDirectory } from "../fsx.js";
 import { isPathInside } from "../places.js";
 import { matchProtectedPath } from "../protected-paths.js";
 import {
@@ -21,7 +22,7 @@ import {
 import { allocateRunDir } from "../runs.js";
 import type { Bin } from "../trash.js";
 import type { Agent, Routine, RunMeta, Schedule } from "../types.js";
-import { applyCopyFiles, copyPatch, insideGitRepo, leftInCopy, lockCopy, ownedCopyPath, removeCopy, repoRoot, unlockCopy, type ApplyResult, type CopyOwner, type WorkingCopy } from "../worktrees.js";
+import { applyCopyFiles, copyPatch, copyReview, insideGitRepo, leftInCopy, lockCopy, ownedCopyPath, removeCopy, repoRoot, unlockCopy, type ApplyResult, type CopyOwner, type CopyReview, type WorkingCopy } from "../worktrees.js";
 import type { Deleted, Launched, Queued, RoutineInput, RoutineView, SchedulePreview, TermSize } from "./types.js";
 import { replyLogFor } from "../replies.js";
 import { LOCAL_ENGINE_ID } from "../local.js";
@@ -126,8 +127,18 @@ export class RoutineDesk {
     return this.core.store.readWorkspaces().workspaces.find((ws) => isPathInside(ws.path, folder));
   }
 
-  private async repoTrusted(agent: Agent | null, copy: WorkingCopy): Promise<boolean> {
-    const folder = agent ? this.core.firstPlace(agent.places) : null;
+  private routineFolder(routine: Pick<Routine, "cwd">, agent: Agent | null): string | null {
+    if (!agent) return null;
+    const chosen = routine.cwd?.trim();
+    if (chosen) {
+      const resolved = path.resolve(chosen);
+      if (isDirectory(resolved) && agent.places.some((place) => isPathInside(place, resolved))) return resolved;
+    }
+    return this.core.firstPlace(agent.places);
+  }
+
+  private async repoTrusted(routine: Pick<Routine, "cwd">, agent: Agent | null, copy: WorkingCopy): Promise<boolean> {
+    const folder = this.routineFolder(routine, agent);
     const repo = folder ? await repoRoot(folder) : null;
     return repo !== null && repo === path.resolve(copy.repo);
   }
@@ -158,15 +169,22 @@ export class RoutineDesk {
     }
     const engineIssueByAgentEngine = new Map<string, string | null>();
     const firstPlaceByAgent = new Map<string, string | null>();
+    const recentByRoutine = this.core.store.recentRunsForRoutines(
+      routines.map((routine) => routine.id),
+      20,
+    );
     return routines.map((routine) => {
       const agent = routine.agentId ? (agentsById.get(routine.agentId) ?? null) : null;
-      const recent = this.core.store.queryRuns({ routineId: routine.id, limit: 20 });
+      const recent = recentByRoutine.get(routine.id) ?? [];
       const last = recent[0] ?? null;
       const streak = failStreak(recent);
       let folder: string | null = null;
       if (agent) {
-        if (firstPlaceByAgent.has(agent.id)) folder = firstPlaceByAgent.get(agent.id) ?? null;
-        else {
+        if (routine.cwd?.trim()) {
+          folder = this.routineFolder(routine, agent);
+        } else if (firstPlaceByAgent.has(agent.id)) {
+          folder = firstPlaceByAgent.get(agent.id) ?? null;
+        } else {
           folder = this.core.firstPlace(agent.places);
           firstPlaceByAgent.set(agent.id, folder);
         }
@@ -232,9 +250,27 @@ export class RoutineDesk {
     if (existing?.copy && existing.agentId !== input.agentId) {
       throw new Error("Apply or discard the routine's copy before changing its agent.");
     }
+    const chosenAgent = this.core.store.getAgent(input.agentId)!;
+    const sameAgent = !existing || existing.agentId === input.agentId;
+    let nextCwd: string | undefined;
+    if (input.cwd === undefined) {
+      nextCwd = sameAgent ? existing?.cwd : undefined;
+    } else if (input.cwd && input.cwd.trim()) {
+      const resolved = path.resolve(input.cwd.trim());
+      if (!chosenAgent.places.some((place) => isPathInside(place, resolved))) {
+        throw new Error(`That folder is not one of ${chosenAgent.name}'s allowed folders.`);
+      }
+      if (!isDirectory(resolved)) throw new Error(`This folder does not exist: ${resolved}`);
+      nextCwd = resolved;
+    } else {
+      nextCwd = undefined;
+    }
+    if (existing?.copy && (existing.cwd ?? "") !== (nextCwd ?? "")) {
+      throw new Error("Apply or discard the routine's copy before changing its folder.");
+    }
     const isolated = typeof input.isolated === "boolean" ? input.isolated : (existing?.isolated ?? false);
     if (isolated) {
-      const folder = this.core.firstPlace(this.core.store.getAgent(input.agentId)?.places ?? []);
+      const folder = this.routineFolder({ cwd: nextCwd }, chosenAgent);
       if (folder && !insideGitRepo(folder)) throw new Error("A separate copy needs the agent's folder to be in a git repository.");
     }
     const nextEngine = input.engine === undefined ? existing?.engine : input.engine?.trim() || undefined;
@@ -258,6 +294,7 @@ export class RoutineDesk {
       lastMissedAt: existing?.lastMissedAt ?? null,
       skippedSlots: existing?.skippedSlots ?? null,
       shareCheckout: typeof input.shareCheckout === "boolean" ? input.shareCheckout : (existing?.shareCheckout ?? false),
+      ...(nextCwd ? { cwd: nextCwd } : {}),
       ...(nextEngine ? { engine: nextEngine } : {}),
       ...(nextModel ? { model: nextModel } : {}),
       ...(nextEffort ? { effort: nextEffort } : {}),
@@ -292,7 +329,7 @@ export class RoutineDesk {
     const owner = this.copyOwner(id);
     const owned = copy ? ownedCopyPath(owner, copy.path) : null;
     const agent = routine.agentId ? this.core.store.getAgent(routine.agentId) : null;
-    const trusted = copy && owned ? await this.repoTrusted(agent, copy) : false;
+    const trusted = copy && owned ? await this.repoTrusted(routine, agent, copy) : false;
     const locked = copy && owned?.real && trusted ? await lockCopy(copy, owner).catch(() => false) : false;
     let bin: Bin;
     try {
@@ -316,28 +353,44 @@ export class RoutineDesk {
     return copy && !owned ? { ...deleted, copyLeft: true } : deleted;
   }
 
+  /** Everything an isolated routine's separate copy changed since it started, as a patch and file list. */
+  async copyDiff(id: string): Promise<CopyReview> {
+    const routine = this.core.store.getRoutine(id);
+    if (!routine) throw new Error("That routine no longer exists.");
+    if (!routine.copy) throw new Error("This routine has no separate copy.");
+    const owner = this.copyOwner(id);
+    if (!ownedCopyPath(owner, routine.copy.path)?.real) {
+      throw new Error("This routine's copy is not in VibeForge's worktrees folder, so it was left alone.");
+    }
+    const agent = routine.agentId ? this.core.store.getAgent(routine.agentId) : null;
+    if (!(await this.repoTrusted(routine, agent, routine.copy))) {
+      throw new Error("This routine's copy names another repository, so it was left alone.");
+    }
+    return copyReview(routine.copy, owner);
+  }
+
   /**
-   * Bring an isolated routine copy's changes into its folder as uncommitted edits. A clean apply
-   * removes the copy (or nothing to apply); with conflicts or ignored files the copy stays, and
-   * remembers what came in.
+   * Bring an isolated routine copy's changes into its folder as uncommitted edits, optionally
+   * skipping unticked files. A clean apply removes the copy (or nothing to apply); with conflicts,
+   * unticked files or ignored files the copy stays, and remembers what came in.
    */
-  async applyCopy(id: string): Promise<ApplyResult> {
+  async applyCopy(id: string, skip?: readonly string[]): Promise<ApplyResult> {
     const routine = this.core.store.getRoutine(id);
     if (!routine) throw new Error("That routine no longer exists.");
     if (!routine.copy) throw new Error("This routine has no separate copy.");
     if (this.routineStillRunning(id)) throw new Error("Stop the routine before applying its changes.");
     const agent = routine.agentId ? this.core.store.getAgent(routine.agentId) : null;
-    if (!(await this.repoTrusted(agent, routine.copy))) throw new Error("This routine's copy names another repository, so it was left alone.");
+    if (!(await this.repoTrusted(routine, agent, routine.copy))) throw new Error("This routine's copy names another repository, so it was left alone.");
     const owner = this.copyOwner(id);
     const patch = await copyPatch(routine.copy, owner);
     const offline = Boolean(this.core.options.host.isStrictOffline?.() || this.core.store.readSettings().security.strictOffline);
-    const { result, applied } = await applyCopyFiles(routine.copy, patch, { offline });
-    const left = result.conflicts.length ? [] : await leftInCopy(routine.copy);
+    const { result, applied } = await applyCopyFiles(routine.copy, patch, { skip, offline });
+    const left = result.conflicts.length || result.stayed ? [] : await leftInCopy(routine.copy);
     if (left.length) result.left = { folder: routine.copy.path, files: left };
     // Only the routine's record of its copy is written: an edit made while Apply ran stands, and a
     // routine deleted meanwhile isn't brought back.
     const current = this.core.store.getRoutine(id);
-    if (!result.conflicts.length && !left.length) {
+    if (!result.conflicts.length && !result.stayed && !left.length) {
       await removeCopy(routine.copy, owner);
       this.core.store.writeRoutineState(id, { copy: null });
     } else if (current?.copy && path.resolve(current.copy.path) === path.resolve(routine.copy.path)) {
@@ -358,7 +411,7 @@ export class RoutineDesk {
     const owner = this.copyOwner(id);
     const owned = copy ? ownedCopyPath(owner, copy.path) : null;
     const agent = routine.agentId ? this.core.store.getAgent(routine.agentId) : null;
-    const trusted = copy && owned ? await this.repoTrusted(agent, copy) : false;
+    const trusted = copy && owned ? await this.repoTrusted(routine, agent, copy) : false;
     const locked = copy && owned?.real && trusted ? await lockCopy(copy, owner).catch(() => false) : false;
     let bin: Bin;
     try {
@@ -417,7 +470,13 @@ export class RoutineDesk {
     if (!routine) throw new Error("That routine no longer exists.");
     const agent = this.core.store.getAgent(routine.agentId);
     if (!agent) throw new Error("The routine's agent no longer exists.");
-    const target = this.core.resolveLaunchTarget({ engineId: agent.engine, fromAgent: true });
+    const requestedEngine = routine.engine?.trim() || agent.engine;
+    const requestedModel = routine.model?.trim() || (!routine.engine?.trim() ? agent.model : undefined);
+    const target = this.core.resolveLaunchTarget({
+      engineId: requestedEngine,
+      model: requestedModel,
+      fromAgent: !routine.engine?.trim(),
+    });
     const engine = this.core.resolveEngine(target.engineId, { model: target.model });
     const decision = decideRunNow({
       allowRoutines: agent.allowRoutines,
@@ -467,7 +526,7 @@ export class RoutineDesk {
     const found = this.core.store.getRoutine(id);
     const agent = found ? this.core.store.getAgent(found.agentId) : null;
     if (!found || !agent) throw new Error("That routine no longer exists.");
-    const cwd = this.core.firstPlace(agent.places);
+    const cwd = this.routineFolder(found, agent);
     if (!cwd) throw new Error(`None of ${agent.name}'s allowed folders exist any more.`);
     const protectedHit = matchProtectedPath(cwd, this.core.store.readSettings().security.protectedPaths, { resolveSymlinks: true });
     if (protectedHit) {
@@ -583,6 +642,8 @@ export class RoutineDesk {
       }
       const question = entry.question;
       if (!question) break;
+      // A question detected in the CLI log waits until the user submits their reply (Enter), not the first typed character.
+      if (question.fromLog && !sent) break;
       this.leaveQuestion(runId, entry, now);
       // A turn that ended on a question goes on in a new turn: watch that one in the log.
       if (question.fromLog) {
@@ -627,7 +688,13 @@ export class RoutineDesk {
       const agent = routine.agentId ? this.core.store.getAgent(routine.agentId) : null;
       const engine = agent
         ? (() => {
-            const target = this.core.resolveLaunchTarget({ engineId: agent.engine, fromAgent: true });
+            const requestedEngine = routine.engine?.trim() || agent.engine;
+            const requestedModel = routine.model?.trim() || (!routine.engine?.trim() ? agent.model : undefined);
+            const target = this.core.resolveLaunchTarget({
+              engineId: requestedEngine,
+              model: requestedModel,
+              fromAgent: !routine.engine?.trim(),
+            });
             return this.core.resolveEngine(target.engineId, { model: target.model });
           })()
         : null;
@@ -689,7 +756,7 @@ export class RoutineDesk {
   }
 
   private async launchRoutine(routine: Routine, agent: Agent, size: TermSize): Promise<Launched> {
-    const folder = this.core.firstPlace(agent.places);
+    const folder = this.routineFolder(routine, agent);
     if (!folder) throw new Error(`None of ${agent.name}'s allowed folders exist any more.`);
     const protectedPaths = this.core.store.readSettings().security.protectedPaths;
     const protectedHit = matchProtectedPath(folder, protectedPaths, { resolveSymlinks: true });
@@ -796,7 +863,7 @@ export class RoutineDesk {
     const copy = routine.copy;
     if (!copy) return null;
     const owner = this.copyOwner(routine.id);
-    if (!ownedCopyPath(owner, copy.path)?.real || !(await this.repoTrusted(agent, copy))) return copy;
+    if (!ownedCopyPath(owner, copy.path)?.real || !(await this.repoTrusted(routine, agent, copy))) return copy;
     try {
       const [patch, left] = await Promise.all([copyPatch(copy, owner), leftInCopy(copy)]);
       if (patch.trim() || left.length) return copy;
@@ -1082,7 +1149,7 @@ export class RoutineDesk {
     const title = `${agent.name} · ${routine.name}`;
     const { id, dir } = allocateRunDir(this.core.options.dataRoot, started, title);
     const at = started.toISOString();
-    const cwd = this.core.firstPlace(agent.places) ?? agent.places[0] ?? "";
+    const cwd = this.routineFolder(routine, agent) ?? agent.places[0] ?? "";
     const run: RunMeta = {
       id,
       origin: "routine",
@@ -1092,7 +1159,7 @@ export class RoutineDesk {
       taskId: null,
       chatId: null,
       workspaceId: this.workspaceFor(cwd)?.id ?? null,
-      engine: agent.engine,
+      engine: routine.engine?.trim() || agent.engine,
       argv: [],
       cwd,
       prompt: routine.prompt,
@@ -1137,14 +1204,21 @@ export class RoutineDesk {
     if (!agent) return ["The agent for this routine is gone."];
     const issues: string[] = [];
     if (!agent.allowRoutines) issues.push(`${agent.name} does not allow routines.`);
-    let engineIssue = cache?.engineIssueByAgentEngine.get(agent.engine);
+    const requestedEngine = routine.engine?.trim() || agent.engine;
+    const requestedModel = routine.model?.trim() || (!routine.engine?.trim() ? agent.model : undefined);
+    const engineCacheKey = `${requestedEngine}\0${requestedModel ?? ""}\0${routine.engine?.trim() ? "override" : "agent"}`;
+    let engineIssue = cache?.engineIssueByAgentEngine.get(engineCacheKey);
     if (engineIssue === undefined) {
-      const target = this.core.resolveLaunchTarget({ engineId: agent.engine, fromAgent: true });
+      const target = this.core.resolveLaunchTarget({
+        engineId: requestedEngine,
+        model: requestedModel,
+        fromAgent: !routine.engine?.trim(),
+      });
       engineIssue = this.core.resolveEngine(target.engineId, { model: target.model }) ? null : this.core.engineMissingText(target.engineId);
-      cache?.engineIssueByAgentEngine.set(agent.engine, engineIssue);
+      cache?.engineIssueByAgentEngine.set(engineCacheKey, engineIssue);
     }
     if (engineIssue) issues.push(engineIssue);
-    const folder = cache ? cache.folder : this.core.firstPlace(agent.places);
+    const folder = cache ? cache.folder : this.routineFolder(routine, agent);
     if (!folder) issues.push("None of the agent's allowed folders exist.");
     if (!isScheduleValid(routine.schedule)) issues.push("The schedule is not valid.");
     if (routine.timeoutMinutes !== null && !isRoutineTimeoutValid(routine.timeoutMinutes)) issues.push("Time limits must be between 5 minutes and 7 days.");

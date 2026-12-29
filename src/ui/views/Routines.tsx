@@ -1,9 +1,14 @@
-import { AlertTriangle, CalendarClock, ChevronDown, ChevronRight, GitBranch, GitMerge, History, Hourglass, MessageCircleQuestion, Pause, Pencil, Play, Plus, Power, Save, Trash2, X } from "lucide-react";
+import { AlertTriangle, CalendarClock, ChevronDown, ChevronRight, Copy, FileDiff, GitBranch, GitMerge, History, Hourglass, MessageCircleQuestion, Pause, Pencil, Play, Plus, Power, RotateCcw, Save, Trash2, X } from "lucide-react";
 import { useEffect, useState } from "react";
-import type { Agent, RoutineInput, RoutineView, Schedule, SchedulePreview } from "../../shared/api.js";
+import type { Agent, AgyOrchestratorConfig, CopyReview, RoutineInput, RoutineView, Schedule, SchedulePreview } from "../../shared/api.js";
+import { sameAgyOrchestrator } from "../../shared/launch-options.js";
 import { fireTime } from "../../shared/text.js";
-import { call, useAgents, useAppInfo, useRoutines } from "../api.js";
+import { call, useAgents, useAppInfo, useEngines, useRoutines } from "../api.js";
 import { applyToast } from "../apply-note.js";
+import { CopyApplyButton } from "../components/CopyApply.js";
+import { DiffReview } from "../components/DiffReviewLazy.js";
+import { LaunchOptionsFields } from "../components/LaunchOptionsFields.js";
+import { useCopyPick } from "../copy-pick.js";
 import { forgetDraft, readDraft, seedDraft, useDraftEdits, type EditRules } from "../drafts.js";
 import { Welcome, WelcomeList, WelcomeRow } from "../components/Welcome.js";
 import { Avatar, Button, Chip, Field, Input, Notice, PageSub, runOutcome, SecretNote, Segmented, Select, Sheet, Spinner, StatusChip, TextArea, TimeAgo, Toggle } from "../components/ui.js";
@@ -42,6 +47,7 @@ type RoutineIdea = (typeof IDEAS)[number];
 const blankRoutine = (agents: Agent[]) => ({
   name: "",
   agentId: agents.find((agent) => agent.allowRoutines)?.id ?? agents[0]?.id ?? "",
+  cwd: "",
   schedule: { kind: "cron", expr: "0 9 * * 1-5" } as Schedule,
   prompt: "",
   notify: true,
@@ -50,6 +56,11 @@ const blankRoutine = (agents: Agent[]) => ({
   timeoutMinutes: 120 as number | null,
   isolated: false,
   shareCheckout: false,
+  engine: "",
+  model: "",
+  effort: "",
+  cliMode: "",
+  agyOrchestrator: null as AgyOrchestratorConfig | null,
 });
 
 /** Whether an unsaved new routine holds anything the person wrote: more than an idea left as it was. */
@@ -83,6 +94,7 @@ export function RoutinesView({ route }: { route: Extract<Route, { view: "routine
   const unreadableFiles = useUnreadableOf("routine").length;
   const agents = useAgents().data ?? [];
   const [editing, setEditing] = useState<RoutineView | "new" | null>(null);
+  const [reviewingCopy, setReviewingCopy] = useState<RoutineView | null>(null);
   const [busyCopy, setBusyCopy] = useState<string | null>(null);
   const list = routines.data ?? [];
 
@@ -219,6 +231,14 @@ export function RoutinesView({ route }: { route: Extract<Route, { view: "routine
     });
     setEditing("new");
   };
+  const duplicateRoutine = (source: RoutineView) => {
+    seedDraft(NEW_ROUTINE_DRAFT, {
+      ...routineFields(source, blankRoutine(agents)),
+      name: t("common.copyName", { name: source.name }),
+      enabled: false,
+    });
+    setEditing("new");
+  };
   const none = routines.loaded && !routines.error && !unreadableFiles && list.length === 0;
   // Beside the list, until one is picked. In a narrow window the list has the whole width and says the same.
   const beside = view.shown.length > 0 && !narrow && !selection.selecting && !current;
@@ -243,6 +263,7 @@ export function RoutinesView({ route }: { route: Extract<Route, { view: "routine
       </div>
       <div className="hstack wrap">
         <Button size="sm" icon={Pencil} onClick={() => setEditing(routine)}>{t("common.edit")}</Button>
+        <Button size="sm" variant="ghost" icon={Copy} onClick={() => duplicateRoutine(routine)}>{t("common.duplicate")}</Button>
         {routine.lastRun && (
           <Button size="sm" icon={History} onClick={() => go({ view: "runs", runId: routine.lastRun!.id, filter: "all" })}>
             {t("routines.lastRun")}
@@ -296,6 +317,9 @@ export function RoutinesView({ route }: { route: Extract<Route, { view: "routine
               </span>
               {!routine.stillRunning && (
                 <>
+                  <Button size="sm" icon={FileDiff} onClick={() => setReviewingCopy(routine)}>
+                    {t("orch.review")}
+                  </Button>
                   <Button size="sm" variant="primary" icon={GitMerge} busy={busyCopy === `apply:${routine.id}`} tip={t("tasks.applyTip")} onClick={() => void applyCopy(routine)}>
                     {t("tasks.apply", { workspace: routine.workspaceName ?? shownPath(routine.copy.repo) })}
                   </Button>
@@ -519,7 +543,83 @@ export function RoutinesView({ route }: { route: Extract<Route, { view: "routine
         replace({ view: "routines", routineId });
         setReveal(routineId);
       }} />}
+      {reviewingCopy && (
+        <RoutineCopySheet
+          routine={list.find((item) => item.id === reviewingCopy.id) ?? reviewingCopy}
+          onClose={() => setReviewingCopy(null)}
+        />
+      )}
     </div>
+  );
+}
+
+/** Review an isolated routine copy's diff with partial-Apply file checkboxes, Apply and Discard. */
+function RoutineCopySheet({ routine, onClose }: { routine: RoutineView; onClose: () => void }) {
+  const t = useT();
+  const { push } = useToast();
+  const deleted = useDeleted();
+  const home = useAppInfo().data?.home ?? "";
+  const { active: privateMode } = usePrivacy();
+  const shownPath = useShownPath();
+  const [review, setReview] = useState<CopyReview | null>(null);
+  const [load, loading] = useAction(async () => setReview(await call("routines.copyDiff", routine.id)), t("run.diffFailed"));
+  const hasCopy = Boolean(routine.copy && routine.copyOwned);
+  useEffect(() => {
+    setReview(null);
+    if (hasCopy) void load();
+    else onClose();
+  }, [routine.id, hasCopy, load, onClose]);
+  const pick = useCopyPick(review?.files);
+  const workspaceLabel = routine.workspaceName ?? shownPath(routine.copy?.repo ?? "");
+  const [applyPicked, applying] = useAction(async () => {
+    const result = await call("routines.applyCopy", routine.id, pick.skip);
+    const toast = applyToast(t, result, workspaceLabel, home, privateMode);
+    push(toast.tone, toast.title, toast.body);
+    if (result.stayed || result.conflicts.length || result.left) void load();
+    else onClose();
+  }, t("tasks.applyFailed"));
+  const [discard, discarding] = useAction(async () => {
+    const result = await call("routines.discardCopy", routine.id);
+    deleted(t("tasks.copyDiscarded", { title: routine.name }), result);
+    onClose();
+  }, t("tasks.discardFailed"));
+  if (!routine.copy) return null;
+  return (
+    <Sheet onClose={onClose} width={1060} label={routine.name}>
+      <div className="page-head">
+        <GitBranch size={17} className="accent-text" />
+        <h1 className="grow truncate">{routine.name}</h1>
+        <Button variant="ghost" size="sm" icon={RotateCcw} busy={loading} tip={t("run.refreshDiff")} onClick={() => void load()} />
+        <Button variant="ghost" size="sm" icon={X} onClick={onClose} title={t("common.closeEsc")} />
+      </div>
+      <div className="page-body vstack" style={{ gap: 14 }}>
+        <Notice tone="accent" icon={GitBranch}>
+          <div className="hstack wrap" data-viby-off-limits>
+            <span className="grow">
+              <Rich text={t("tasks.copyNote", { branch: privateMode ? maskBranch(routine.copy.branch) : routine.copy.branch, workspace: workspaceLabel })} />
+            </span>
+            <CopyApplyButton pick={pick} workspace={workspaceLabel} tip={t("tasks.applyTip")} busy={applying} onApply={() => void applyPicked()} />
+            <Button size="sm" variant="ghost" icon={Trash2} busy={discarding} onClick={() => void discard()}>
+              {t("tasks.discardCopy")}
+            </Button>
+          </div>
+        </Notice>
+        {loading && review === null && (
+          <div className="hstack faint small" style={{ gap: 8, padding: "12px 0" }}>
+            <Spinner />
+            <span>{t("phone.loading")}</span>
+          </div>
+        )}
+        {review !== null && (
+          <DiffReview
+            text={review.patch}
+            reviewKey={`routine:${routine.id}`}
+            folder={routine.copy.path}
+            selection={pick.selection}
+          />
+        )}
+      </div>
+    </Sheet>
   );
 }
 
@@ -601,13 +701,30 @@ function RoutinesWelcome({
 }
 
 /** What a routine's editor holds: the routine as the form shows it. */
-type RoutineFields = ReturnType<typeof blankRoutine>;
+type RoutineFields = {
+  name: string;
+  agentId: string;
+  schedule: Schedule;
+  prompt: string;
+  notify: boolean;
+  enabled: boolean;
+  timeoutMinutes: number | null;
+  isolated: boolean;
+  shareCheckout: boolean;
+  cwd?: string;
+  engine?: string;
+  model?: string;
+  effort?: string;
+  cliMode?: string;
+  agyOrchestrator?: AgyOrchestratorConfig | null;
+};
 
 /** The routine as its form shows it. */
 function routineFields(routine: RoutineView, blank: RoutineFields): RoutineFields {
   return {
     name: routine.name,
     agentId: routine.agentId ?? blank.agentId,
+    cwd: routine.cwd ?? "",
     schedule: routine.schedule,
     prompt: routine.prompt,
     notify: routine.notify,
@@ -615,6 +732,11 @@ function routineFields(routine: RoutineView, blank: RoutineFields): RoutineField
     timeoutMinutes: routine.timeoutMinutes,
     isolated: routine.isolated ?? false,
     shareCheckout: routine.shareCheckout ?? false,
+    engine: routine.engine ?? "",
+    model: routine.model ?? "",
+    effort: routine.effort ?? "",
+    cliMode: routine.cliMode ?? "",
+    agyOrchestrator: routine.agyOrchestrator ?? null,
   };
 }
 
@@ -622,6 +744,11 @@ function routineFields(routine: RoutineView, blank: RoutineFields): RoutineField
 const ROUTINE_RULES: EditRules<RoutineFields> = {
   name: (value, saved) => value.trim() !== saved,
   prompt: (value, saved) => value.trimEnd() !== saved,
+  engine: (value, saved) => (value ?? "").trim() !== (saved ?? ""),
+  model: (value, saved) => (value ?? "").trim() !== (saved ?? ""),
+  effort: (value, saved) => (value ?? "").trim() !== (saved ?? ""),
+  cliMode: (value, saved) => (value ?? "").trim() !== (saved ?? ""),
+  agyOrchestrator: (value, saved) => !sameAgyOrchestrator(value ?? undefined, saved ?? undefined),
 };
 
 /**
@@ -631,14 +758,24 @@ const ROUTINE_RULES: EditRules<RoutineFields> = {
  */
 export function routineInput(id: string | undefined, fields: RoutineFields, changed: Partial<RoutineFields>): RoutineInput {
   const { name, agentId, schedule, prompt } = fields;
-  if (!id) return { ...fields };
-  return { ...changed, id, name, agentId, schedule, prompt };
+  const cleanLaunch = (src: Partial<RoutineFields>) => ({
+    ...(src.cwd === undefined ? {} : { cwd: src.cwd.trim() || null }),
+    ...(src.engine === undefined ? {} : { engine: src.engine.trim() || null }),
+    ...(src.model === undefined ? {} : { model: src.model.trim() || null }),
+    ...(src.effort === undefined ? {} : { effort: src.effort.trim() || null }),
+    ...(src.cliMode === undefined ? {} : { cliMode: src.cliMode.trim() || null }),
+    ...(src.agyOrchestrator === undefined ? {} : { agyOrchestrator: src.agyOrchestrator }),
+  });
+  if (!id) return { ...fields, ...cleanLaunch(fields) };
+  return { ...changed, ...cleanLaunch(changed), id, name, agentId, schedule, prompt };
 }
 
 function RoutineEditor({ routine, onClose, onSaved }: { routine: RoutineView | null; onClose: () => void; onSaved: (id: string) => void }) {
   const t = useT();
   const { push } = useToast();
   const agents = useAgents().data ?? [];
+  const engines = useEngines().data ?? [];
+  const shownPath = useShownPath();
   // Esc or the close button puts an unsaved edit aside for next time; Cancel throws it away.
   const draftKey = routine ? `routine:${routine.id}` : NEW_ROUTINE_DRAFT;
   const blank = blankRoutine(agents);
@@ -649,8 +786,9 @@ function RoutineEditor({ routine, onClose, onSaved }: { routine: RoutineView | n
   const timeoutMinutes = form.fields.timeoutMinutes === undefined ? 120 : form.fields.timeoutMinutes;
   const isolated = form.fields.isolated ?? false;
   const shareCheckout = form.fields.shareCheckout ?? false;
+  const cwd = form.fields.cwd ?? "";
   const setName = (next: string) => form.set({ name: next });
-  const setAgentId = (next: string) => form.set({ agentId: next });
+  const setAgentId = (next: string) => form.set({ agentId: next, cwd: "" });
   const setSchedule = (next: Schedule) => form.set({ schedule: next });
   const setPrompt = (next: string) => form.set({ prompt: next });
   const setNotify = (next: boolean) => form.set({ notify: next });
@@ -716,6 +854,18 @@ function RoutineEditor({ routine, onClose, onSaved }: { routine: RoutineView | n
             </Select>
           </Field>
         </div>
+        {agent && agent.places.length > 1 && (
+          <Field label={t("routines.folder")} hint={t("routines.folderHint")}>
+            <Select value={cwd} disabled={Boolean(routine?.copy)} onChange={(event) => form.set({ cwd: event.target.value })}>
+              <option value="">{t("routines.folderDefault", { folder: shownPath(agent.places[0]) })}</option>
+              {agent.places.map((place) => (
+                <option key={place} value={place}>
+                  {shownPath(place)}
+                </option>
+              ))}
+            </Select>
+          </Field>
+        )}
         <Field label={t("routines.schedule")} hint={t("routines.scheduleHint")}>
           <div className="vstack" style={{ gap: 8 }}>
             <Segmented
@@ -809,6 +959,23 @@ function RoutineEditor({ routine, onClose, onSaved }: { routine: RoutineView | n
           <Field hint={t("turns.takeTurnsHint")}>
             <Toggle checked={!shareCheckout} onChange={(on) => form.set({ shareCheckout: !on })} label={t("turns.takeTurns")} />
           </Field>
+        )}
+        {engines.length > 0 && (
+          <LaunchOptionsFields
+            engines={engines}
+            baseEngineId={agent?.engine}
+            allowEngineOverride
+            collapsible
+            value={{
+              engine: form.fields.engine ?? "",
+              model: form.fields.model ?? "",
+              effort: form.fields.effort ?? "",
+              cliMode: form.fields.cliMode ?? "",
+              agyOrchestrator: form.fields.agyOrchestrator ?? null,
+            }}
+            onChange={(patch) => form.set(patch)}
+            testId="routine-launch-opts"
+          />
         )}
       </div>
       <div className="sheet-foot">

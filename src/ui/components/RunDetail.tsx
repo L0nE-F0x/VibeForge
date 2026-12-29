@@ -98,18 +98,42 @@ function diffCaption(run: RunView, saved: boolean, shown: "saved" | "now" | null
   return sha ? t("run.diffSavedSha", { sha }) : t("run.diffSaved");
 }
 
-function ChangesTab({ run, snapshot, patchSaved }: { run: RunView; snapshot: string; patchSaved: boolean }) {
+function ChangesTab({
+  run,
+  snapshot,
+  patchSaved,
+  onContinueWithNotes,
+}: {
+  run: RunView;
+  snapshot: string;
+  patchSaved: boolean;
+  onContinueWithNotes?: ((formattedNotes: string) => Promise<void>) | null;
+}) {
   const { push } = useToast();
   const tasks = useTasks().data ?? [];
   const task = run.taskId ? tasks.find((item) => item.id === run.taskId) : undefined;
   // The last run of a task in its own copy shows the copy itself, as the task's page does: the
   // files Apply would bring in, renames paired the same way, from every run in it.
   const copy = task?.copy;
-  if (task && copy && task.copyOwned && run.id === task.lastRun?.id && !task.lastRun?.live && run.status !== "running") return <CopyChanges run={run} task={task} copy={copy} />;
-  return <RunChanges run={run} snapshot={snapshot} patchSaved={patchSaved} push={push} />;
+  if (task && copy && task.copyOwned && run.id === task.lastRun?.id && !task.lastRun?.live && run.status !== "running") {
+    return <CopyChanges run={run} task={task} copy={copy} onContinueWithNotes={onContinueWithNotes} />;
+  }
+  return <RunChanges run={run} snapshot={snapshot} patchSaved={patchSaved} push={push} onContinueWithNotes={onContinueWithNotes} />;
 }
 
-function RunChanges({ run, snapshot, patchSaved, push }: { run: RunView; snapshot: string; patchSaved: boolean; push: ReturnType<typeof useToast>["push"] }) {
+function RunChanges({
+  run,
+  snapshot,
+  patchSaved,
+  push,
+  onContinueWithNotes,
+}: {
+  run: RunView;
+  snapshot: string;
+  patchSaved: boolean;
+  push: ReturnType<typeof useToast>["push"];
+  onContinueWithNotes?: ((formattedNotes: string) => Promise<void>) | null;
+}) {
   const t = useT();
   const shownPath = useShownPath();
   const shownText = useShownText();
@@ -153,7 +177,16 @@ function RunChanges({ run, snapshot, patchSaved, push }: { run: RunView; snapsho
             )}
             <span className="faint">{diffCaption(run, saved, diff?.source ?? null, t)}</span>
           </div>
-          {diff !== null && <DiffReview text={diff.text} reviewKey={run.id} workspaceId={run.workspaceId} folder={run.cwd} preferredPtyId={run.live ? run.ptyId : null} />}
+          {diff !== null && (
+            <DiffReview
+              text={diff.text}
+              reviewKey={run.id}
+              workspaceId={run.workspaceId}
+              folder={run.cwd}
+              preferredPtyId={run.live ? run.ptyId : null}
+              onContinueWithNotes={onContinueWithNotes}
+            />
+          )}
           {snapshot && (diff === null || !diff.text.trim()) && <pre className="pre">{shownText(snapshot.trim())}</pre>}
         </div>
       )}
@@ -161,7 +194,17 @@ function RunChanges({ run, snapshot, patchSaved, push }: { run: RunView; snapsho
   );
 }
 
-function CopyChanges({ run, task, copy }: { run: RunView; task: TaskView; copy: NonNullable<TaskView["copy"]> }) {
+function CopyChanges({
+  run,
+  task,
+  copy,
+  onContinueWithNotes,
+}: {
+  run: RunView;
+  task: TaskView;
+  copy: NonNullable<TaskView["copy"]>;
+  onContinueWithNotes?: ((formattedNotes: string) => Promise<void>) | null;
+}) {
   const t = useT();
   const { push } = useToast();
   const deleted = useDeleted();
@@ -214,7 +257,16 @@ function CopyChanges({ run, task, copy }: { run: RunView; task: TaskView; copy: 
             </Button>
           </div>
         </Notice>
-        {review !== null && <DiffReview text={review.patch} reviewKey={`task:${task.id}`} workspaceId={run.workspaceId} folder={copy.path} selection={pick.selection} />}
+        {review !== null && (
+          <DiffReview
+            text={review.patch}
+            reviewKey={`task:${task.id}`}
+            workspaceId={run.workspaceId}
+            folder={copy.path}
+            selection={pick.selection}
+            onContinueWithNotes={onContinueWithNotes}
+          />
+        )}
       </div>
     </div>
   );
@@ -444,7 +496,7 @@ function RunOverview({ transcript, snapshot, changes, show }: { transcript: stri
   );
 }
 
-const RUNNING_TOPICS: Topic[] = ["runs", "live", "working"];
+const RUNNING_TOPICS: Topic[] = ["runs", "live"];
 const DONE_TOPICS: Topic[] = ["runs"];
 
 export function RunDetail({
@@ -495,9 +547,9 @@ export function RunDetail({
     if (!run.openedAt) void call("runs.markOpened", run.id, true).catch(() => undefined);
   }, [run]);
 
-  const [cont, continuing] = useAction(async () => {
+  const [cont, continuing] = useAction(async (followUp?: string) => {
     if (!run) return;
-    const next = await call("runs.continue", run.id);
+    const next = await call("runs.continue", run.id, undefined, followUp);
     if (next.chatId && run.agentId) go({ view: "agents", agentId: run.agentId, tab: "chats", chatId: next.chatId });
     else if (next.chatId) go({ view: "chat", chatId: next.chatId });
     else if (next.taskId) go({ view: "tasks", taskId: next.taskId });
@@ -691,7 +743,14 @@ export function RunDetail({
         ) : (
           <ReplayTerminal ansi={files.screen || files.scrollback} cwd={run.cwd} />
         ))}
-      {tab === "changes" && <ChangesTab run={run} snapshot={files.git} patchSaved={files.patchSaved} />}
+      {tab === "changes" && (
+        <ChangesTab
+          run={run}
+          snapshot={files.git}
+          patchSaved={files.patchSaved}
+          onContinueWithNotes={run.status !== "running" ? (formatted) => cont(formatted) : null}
+        />
+      )}
       {tab === "prompt" && (
         <div className="page-body vstack">
           {files.preamble.trim() ? (

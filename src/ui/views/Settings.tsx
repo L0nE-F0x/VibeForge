@@ -1,4 +1,4 @@
-import { Activity, ArrowDown, ArrowUp, AudioLines, Bell, Bug, Check, Compass, Cpu, Download, FolderOpen, HardDrive, Keyboard, Laptop, LifeBuoy, Lightbulb, MessagesSquare, Mic, Minus, MousePointerClick, PanelLeft, PanelTop, Palette as PaletteIcon, Pencil, Plus, RefreshCw, Save, Server, Settings as SettingsIcon, ShieldCheck, Power, Smartphone, SquareTerminal, Stethoscope, Trash2, Undo2, Volume2, X } from "lucide-react";
+import { Activity, ArrowDown, ArrowUp, AudioLines, Bell, Bug, Check, Compass, Cpu, Download, FolderOpen, HardDrive, Keyboard, Laptop, LifeBuoy, Lightbulb, MessagesSquare, Mic, Minus, MousePointerClick, PanelLeft, PanelTop, Palette as PaletteIcon, Pencil, Plus, RefreshCw, Save, Search, Server, Settings as SettingsIcon, ShieldCheck, Power, Smartphone, SquareTerminal, Stethoscope, Trash2, Undo2, Volume2, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { Engine, EngineRow, Settings } from "../../shared/api.js";
 import { joinArgs, splitArgs, tildify } from "../../shared/text.js";
@@ -164,7 +164,10 @@ export function SettingsView({ route }: { route: Extract<Route, { view: "setting
   const { active: privacyOn } = usePrivacy();
   const { withStepUp } = useStepUp();
   const body = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
   const [here, setHere] = useState<string>(SETTINGS_SECTIONS[0].id);
+  const [filterQuery, setFilterQuery] = useState("");
+  const [matchedSections, setMatchedSections] = useState<Set<string> | null>(null);
   const { push } = useToast();
   const settings = useSettings();
   const securityStatus = useSecurityStatus();
@@ -240,6 +243,37 @@ export function SettingsView({ route }: { route: Extract<Route, { view: "setting
     setHere(id);
   };
 
+  // Instant search across every settings section and card label/hint text.
+  useEffect(() => {
+    const container = contentRef.current;
+    if (!container) return;
+    const q = filterQuery.trim().toLowerCase();
+    const children = [...container.children] as HTMLElement[];
+    const groups: Array<{ id: string; nodes: HTMLElement[] }> = [];
+    let currentGroup: { id: string; nodes: HTMLElement[] } | null = null;
+    for (const child of children) {
+      if (child.classList.contains("section-title") && child.id.startsWith("settings-")) {
+        currentGroup = { id: child.id.slice("settings-".length), nodes: [child] };
+        groups.push(currentGroup);
+      } else if (currentGroup) {
+        currentGroup.nodes.push(child);
+      }
+    }
+    if (!q) {
+      for (const group of groups) for (const node of group.nodes) node.classList.remove("settings-section-hidden");
+      setMatchedSections(null);
+      return;
+    }
+    const matched = new Set<string>();
+    for (const group of groups) {
+      const hay = group.nodes.map((node) => node.textContent ?? "").join(" ").toLowerCase();
+      const ok = hay.includes(q);
+      if (ok) matched.add(group.id);
+      for (const node of group.nodes) node.classList.toggle("settings-section-hidden", !ok);
+    }
+    setMatchedSections(matched);
+  }, [filterQuery, ready]);
+
   // Until settings and security posture are read: a stand-in page, or why settings couldn't be, never a blank page.
   if (!ready || !current) {
     return (
@@ -258,6 +292,17 @@ export function SettingsView({ route }: { route: Extract<Route, { view: "setting
       <div className="page-head">
         <SettingsIcon size={17} className="accent-text" />
         <h1 className="grow">{t("settings.title")}</h1>
+        <div className="hstack settings-search" style={{ gap: 4 }}>
+          <Search size={13} className="faint" />
+          <Input
+            value={filterQuery}
+            placeholder={t("settings.searchPlaceholder")}
+            aria-label={t("settings.searchPlaceholder")}
+            data-testid="settings-search"
+            onChange={(event) => setFilterQuery(event.target.value)}
+          />
+          {filterQuery && <Button size="sm" variant="ghost" icon={X} tip={t("common.clear")} onClick={() => setFilterQuery("")} />}
+        </div>
         <Select className="settings-picker" value={here} aria-label={t("settings.sections")} onChange={(event) => jump(event.target.value)}>
           {SETTINGS_SECTIONS.map((section) => <option key={section.id} value={section.id}>{t(section.label)}</option>)}
         </Select>
@@ -269,14 +314,19 @@ export function SettingsView({ route }: { route: Extract<Route, { view: "setting
       <div className="page-body settings-body" ref={body} onScroll={follow}>
         <div className="settings-layout">
         <nav className="settings-toc" aria-label={t("settings.sections")}>
-          {SETTINGS_SECTIONS.map((section) => (
+          {SETTINGS_SECTIONS.filter((section) => !matchedSections || matchedSections.has(section.id)).map((section) => (
             <button key={section.id} type="button" aria-current={here === section.id ? "true" : undefined} onClick={() => jump(section.id)}>
               <section.icon size={13} />
               <span className="truncate">{t(section.label)}</span>
             </button>
           ))}
         </nav>
-        <div className="vstack settings-content" style={{ gap: 14 }}>
+        <div className="vstack settings-content" ref={contentRef} style={{ gap: 14 }}>
+          {matchedSections && matchedSections.size === 0 && (
+            <div className="card faint" data-testid="settings-search-empty">
+              {t("settings.searchEmpty")}
+            </div>
+          )}
           <div className="section-title" id="settings-appearance">
             <PaletteIcon size={13} /> {t("settings.appearance")}
           </div>

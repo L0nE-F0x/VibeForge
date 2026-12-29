@@ -82,35 +82,53 @@ interface WarmClaudeSession {
   stderr: string;
   dead: boolean;
   busy: boolean;
+  lastUsed: number;
+  idleTimer: NodeJS.Timeout | null;
   onLine: ((line: string) => void) | null;
   onDead: ((code: number | null) => void) | null;
   onProcessExit: () => void;
 }
 
+const DEFAULT_MAX_SLOTS = 3;
+
 /**
- * Pool storing at most one warm persistent `stream-json` Claude Code planner process so consecutive
- * turns in the same conversation avoid CLI startup latency and stream `"say"` early before exit.
+ * 3-slot LRU pool of warm persistent `stream-json` Claude Code planner processes keyed by
+ * `(binPath, cwd, sessionId, model, effort, rulesDigest)` so switching between recent Viby
+ * threads avoids CLI cold-start latency while streaming `"say"` early before exit.
  */
 export class PlannerSessionPool {
-  private session: WarmClaudeSession | null = null;
-  private idleTimer: NodeJS.Timeout | null = null;
+  private readonly sessions = new Map<string, WarmClaudeSession>();
   readonly idleMs: number;
+  readonly maxSlots: number;
 
-  constructor(idleMs = WARM_IDLE_MS) {
+  constructor(idleMs = WARM_IDLE_MS, maxSlots = DEFAULT_MAX_SLOTS) {
     this.idleMs = idleMs;
+    this.maxSlots = Math.max(1, maxSlots);
   }
 
   get activePid(): number | null {
-    return this.session && !this.session.dead ? (this.session.child.pid ?? null) : null;
+    let newest: WarmClaudeSession | null = null;
+    for (const entry of this.sessions.values()) {
+      if (entry.dead) continue;
+      if (!newest || entry.lastUsed > newest.lastUsed) newest = entry;
+    }
+    return newest?.child.pid ?? null;
   }
 
-  private touchIdle(): void {
-    if (this.idleTimer) clearTimeout(this.idleTimer);
-    this.idleTimer = setTimeout(() => {
-      if (this.session?.busy) this.touchIdle();
-      else this.dropSession();
+  get size(): number {
+    let count = 0;
+    for (const entry of this.sessions.values()) if (!entry.dead) count += 1;
+    return count;
+  }
+
+  private touchIdle(entry: WarmClaudeSession): void {
+    entry.lastUsed = Date.now();
+    if (entry.idleTimer) clearTimeout(entry.idleTimer);
+    entry.idleTimer = setTimeout(() => {
+      if (entry.busy) this.touchIdle(entry);
+      else this.dropEntry(entry);
     }, this.idleMs);
-    this.idleTimer.unref();
+    entry.idleTimer.unref();
   }
 
   private killGroup(child: ChildProcess, sig: NodeJS.Signals): void {
@@ -122,28 +140,47 @@ export class PlannerSessionPool {
     }
   }
 
-  dropSession(): void {
-    if (this.idleTimer) {
-      clearTimeout(this.idleTimer);
-      this.idleTimer = null;
+  private dropEntry(entry: WarmClaudeSession): void {
+    if (entry.idleTimer) {
+      clearTimeout(entry.idleTimer);
+      entry.idleTimer = null;
     }
-    const cur = this.session;
-    this.session = null;
-    if (!cur || cur.dead) return;
-    cur.dead = true;
-    process.removeListener("exit", cur.onProcessExit);
-    const child = cur.child;
+    if (this.sessions.get(entry.key) === entry) this.sessions.delete(entry.key);
+    if (entry.dead) return;
+    entry.dead = true;
+    process.removeListener("exit", entry.onProcessExit);
+    const child = entry.child;
     this.killGroup(child, "SIGTERM");
     const hard = setTimeout(() => this.killGroup(child, "SIGKILL"), KILL_GRACE_MS);
     hard.unref();
-    cur.onDead?.(null);
+    entry.onDead?.(null);
+  }
+
+  dropSession(key?: string): void {
+    if (key !== undefined) {
+      const entry = this.sessions.get(key);
+      if (entry) this.dropEntry(entry);
+      return;
+    }
+    for (const entry of [...this.sessions.values()]) this.dropEntry(entry);
   }
 
   dispose(): void {
     this.dropSession();
   }
 
+  private evictIfFull(): void {
+    if (this.sessions.size < this.maxSlots) return;
+    let victim: WarmClaudeSession | null = null;
+    for (const entry of this.sessions.values()) {
+      if (entry.busy) continue;
+      if (!victim || entry.lastUsed < victim.lastUsed) victim = entry;
+    }
+    if (victim) this.dropEntry(victim);
+  }
+
   private spawnSession(key: string, binPath: string, args: string[], cwd: string): WarmClaudeSession {
+    this.evictIfFull();
     const child = spawn(binPath, args, {
       cwd: path.resolve(cwd),
       env: plannerEnv(),
@@ -159,6 +196,8 @@ export class PlannerSessionPool {
       stderr: "",
       dead: false,
       busy: false,
+      lastUsed: Date.now(),
+      idleTimer: null,
       onLine: null,
       onDead: null,
       onProcessExit,
@@ -181,8 +220,12 @@ export class PlannerSessionPool {
     const finish = (code: number | null) => {
       if (entry.dead) return;
       entry.dead = true;
+      if (entry.idleTimer) {
+        clearTimeout(entry.idleTimer);
+        entry.idleTimer = null;
+      }
       process.removeListener("exit", entry.onProcessExit);
-      if (this.session === entry) this.session = null;
+      if (this.sessions.get(entry.key) === entry) this.sessions.delete(entry.key);
       if (lineBuf.trim()) entry.onLine?.(lineBuf.trim());
       lineBuf = "";
       entry.onDead?.(code);
@@ -192,14 +235,14 @@ export class PlannerSessionPool {
       finish(127);
     });
     child.on("close", (code) => finish(code));
-    this.session = entry;
-    this.touchIdle();
+    this.sessions.set(key, entry);
+    this.touchIdle(entry);
     return entry;
   }
 
   /**
-   * Execute one turn on a warm session if compatible, or start one; returns `null` if args cannot
-   * use streaming persistent mode.
+   * Execute one turn on a compatible warm LRU slot if available, or start one; returns `null` if
+   * args cannot use streaming persistent mode.
    */
   runTurn(req: ClaudeStreamTurnRequest): Promise<WarmBrainRun | null> {
     const args = claudeStreamArgs(req.row, req.opts);
@@ -210,15 +253,16 @@ export class PlannerSessionPool {
     const rulesDigest = createHash("sha256").update(req.opts.rules).digest("hex").slice(0, 12);
     const sessionKey = `${req.binPath}\0${resolvedCwd}\0${req.opts.sessionId}\0${model}\0${effort}\0${rulesDigest}`;
 
-    // If a turn is already active on the slot, drop and let caller fall back or start clean.
-    if (this.session && (this.session.key !== sessionKey || this.session.dead || this.session.busy || this.session.child.exitCode !== null)) {
-      this.dropSession();
+    const existing = this.sessions.get(sessionKey);
+    if (existing && (existing.dead || existing.busy || existing.child.exitCode !== null)) {
+      this.dropEntry(existing);
     }
-    const reused = Boolean(this.session);
-    const entry = this.session ?? this.spawnSession(sessionKey, req.binPath, args, resolvedCwd);
+    const reusable = this.sessions.get(sessionKey);
+    const reused = Boolean(reusable && !reusable.dead && !reusable.busy && reusable.child.exitCode === null);
+    const entry = reused && reusable ? reusable : this.spawnSession(sessionKey, req.binPath, args, resolvedCwd);
     entry.stderr = "";
     entry.busy = true;
-    this.touchIdle();
+    this.touchIdle(entry);
 
     return new Promise((resolve) => {
       let finished = false;
@@ -236,7 +280,7 @@ export class PlannerSessionPool {
         entry.busy = false;
         entry.onLine = null;
         entry.onDead = null;
-        this.touchIdle();
+        if (!entry.dead) this.touchIdle(entry);
         resolve({
           code,
           stdout: resultLine || rawBuffer,
@@ -247,13 +291,13 @@ export class PlannerSessionPool {
       };
 
       const onAbort = () => {
-        this.dropSession();
+        this.dropEntry(entry);
         finish(null);
       };
 
       const timer = setTimeout(() => {
         timedOut = true;
-        this.dropSession();
+        this.dropEntry(entry);
         finish(null);
       }, req.timeoutMs);
 
@@ -315,7 +359,7 @@ export class PlannerSessionPool {
         entry.child.stdin?.write(claudeStreamUserLine(req.opts.text, req.images));
       } catch (err) {
         entry.stderr += err instanceof Error ? err.message : String(err);
-        this.dropSession();
+        this.dropEntry(entry);
         finish(1);
       }
     });

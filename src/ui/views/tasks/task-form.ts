@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import type { Agent, TaskInput, TaskView, Workspace } from "../../../shared/api.js";
+import type { Agent, AgyOrchestratorConfig, TaskChecklistItem, TaskInput, TaskView, Workspace } from "../../../shared/api.js";
+import { sameAgyOrchestrator } from "../../../shared/launch-options.js";
 import { call, useAgents, useQuery, useWorkspaces } from "../../api.js";
 import { forgetDraft, useDraftState } from "../../drafts.js";
 
@@ -13,6 +14,13 @@ export interface TaskFields {
   workspaceId: string;
   isolated: boolean;
   shareCheckout: boolean;
+  engine?: string;
+  model?: string;
+  effort?: string;
+  cliMode?: string;
+  agyOrchestrator?: AgyOrchestratorConfig | null;
+  blockedBy?: string[];
+  checklist?: TaskChecklistItem[];
 }
 
 /** What someone changed in a task and hasn't saved: only that, so a save leaves everything else as it is. */
@@ -20,12 +28,51 @@ export type TaskEdits = Partial<TaskFields>;
 
 /** A task as its form shows it. */
 export function fieldsOf(task: TaskView): TaskFields {
-  return { title: task.title, body: task.body, agentId: task.agentId ?? "", workspaceId: task.workspaceId ?? "", isolated: task.isolated, shareCheckout: task.shareCheckout ?? false };
+  return {
+    title: task.title,
+    body: task.body,
+    agentId: task.agentId ?? "",
+    workspaceId: task.workspaceId ?? "",
+    isolated: task.isolated,
+    shareCheckout: task.shareCheckout ?? false,
+    engine: task.engine ?? "",
+    model: task.model ?? "",
+    effort: task.effort ?? "",
+    cliMode: task.cliMode ?? "",
+    agyOrchestrator: task.agyOrchestrator ?? null,
+    blockedBy: task.blockedBy ?? [],
+    checklist: task.checklist ?? [],
+  };
 }
 
 function pickEdits(edits: TaskEdits, keep: (key: keyof TaskFields) => boolean): TaskEdits {
-  const fields: Array<keyof TaskFields> = ["title", "body", "agentId", "workspaceId", "isolated", "shareCheckout"];
+  const fields: Array<keyof TaskFields> = [
+    "title",
+    "body",
+    "agentId",
+    "workspaceId",
+    "isolated",
+    "shareCheckout",
+    "engine",
+    "model",
+    "effort",
+    "cliMode",
+    "agyOrchestrator",
+    "blockedBy",
+    "checklist",
+  ];
   return Object.fromEntries(fields.filter((key) => edits[key] !== undefined && keep(key)).map((key) => [key, edits[key]]));
+}
+
+function fieldDiffers(key: keyof TaskFields, edits: TaskEdits, saved: TaskFields, trimmed: boolean): boolean {
+  if (key === "agyOrchestrator") return !sameAgyOrchestrator(edits.agyOrchestrator ?? undefined, saved.agyOrchestrator ?? undefined);
+  if (key === "blockedBy" || key === "checklist") {
+    return JSON.stringify(edits[key] ?? []) !== JSON.stringify(saved[key] ?? []);
+  }
+  if (trimmed && (key === "title" || key === "engine" || key === "model" || key === "effort" || key === "cliMode")) {
+    return String(edits[key] ?? "").trim() !== String(saved[key] ?? "");
+  }
+  return edits[key] !== saved[key];
 }
 
 /**
@@ -34,19 +81,27 @@ function pickEdits(edits: TaskEdits, keep: (key: keyof TaskFields) => boolean): 
  */
 export function editsToSave(edits: TaskEdits, task: TaskView): TaskEdits {
   const saved = fieldsOf(task);
-  return pickEdits(edits, (key) => (key === "title" ? edits.title!.trim() !== saved.title : edits[key] !== saved[key]));
+  return pickEdits(edits, (key) => fieldDiffers(key, edits, saved, true));
 }
 
 /** The edits that still differ from the task at all. One that has been saved lets go, so a later change made elsewhere shows. */
 export function editsHeld(edits: TaskEdits, task: TaskView): TaskEdits {
   const saved = fieldsOf(task);
-  return pickEdits(edits, (key) => edits[key] !== saved[key]);
+  return pickEdits(edits, (key) => fieldDiffers(key, edits, saved, false));
 }
 
 /** Edits as `tasks.save` takes them: none for an agent or a workspace is null there. */
 export function asInput(edits: TaskEdits): Omit<TaskInput, "id"> {
-  const { agentId, workspaceId, ...rest } = edits;
-  return { ...rest, ...(agentId === undefined ? {} : { agentId: agentId || null }), ...(workspaceId === undefined ? {} : { workspaceId: workspaceId || null }) };
+  const { agentId, workspaceId, engine, model, effort, cliMode, ...rest } = edits;
+  return {
+    ...rest,
+    ...(agentId === undefined ? {} : { agentId: agentId || null }),
+    ...(workspaceId === undefined ? {} : { workspaceId: workspaceId || null }),
+    ...(engine === undefined ? {} : { engine: engine.trim() || null }),
+    ...(model === undefined ? {} : { model: model.trim() || null }),
+    ...(effort === undefined ? {} : { effort: effort.trim() || null }),
+    ...(cliMode === undefined ? {} : { cliMode: cliMode.trim() || null }),
+  };
 }
 
 /** Whether an agent may work in a folder: one of its places, or inside one. */
@@ -152,6 +207,13 @@ export function useNewTaskForm(): TaskForm & { settled: boolean } {
     // Unset until it's switched: it then works in its own copy whenever the workspace is a git repository.
     isolated: undefined as boolean | undefined,
     shareCheckout: false,
+    engine: "",
+    model: "",
+    effort: "",
+    cliMode: "",
+    agyOrchestrator: null as AgyOrchestratorConfig | null,
+    blockedBy: [] as string[],
+    checklist: [] as TaskChecklistItem[],
   });
   const repo = useQuery(form.workspaceId ? `branches:${form.workspaceId}` : null, ["workspaces"], () => call("workspaces.branches", form.workspaceId));
   const set = (patch: TaskEdits) => setForm((prev) => ({ ...prev, ...patch }));
@@ -165,6 +227,13 @@ export function useNewTaskForm(): TaskForm & { settled: boolean } {
     isolated: form.isolated ?? (repo.data ? Boolean(repo.data.repo) : repo.error !== null),
     // Drafts from before 2.0 have none.
     shareCheckout: form.shareCheckout ?? false,
+    engine: form.engine ?? "",
+    model: form.model ?? "",
+    effort: form.effort ?? "",
+    cliMode: form.cliMode ?? "",
+    agyOrchestrator: form.agyOrchestrator ?? null,
+    blockedBy: form.blockedBy ?? [],
+    checklist: form.checklist ?? [],
   };
   return {
     fields,

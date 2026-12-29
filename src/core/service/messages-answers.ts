@@ -129,6 +129,8 @@ interface Waiter extends WaitSpec {
   logKind: ReplyLog | null;
   /** The folder its CLI works in, whose log has the answer. */
   cwd: string;
+  /** Distinct secondary folder (e.g. startup cwd vs. shell-moved programCwd) to search alongside `cwd`. */
+  altCwd?: string;
   /** The deadline passed and the sender was told; the answer goes to `forwardTo` as a message. */
   gaveUp: boolean;
   /** Its screen isn't read again before this (ms). */
@@ -231,7 +233,13 @@ export class Answers {
   private async turnOf(waiter: Waiter): Promise<TakenBy | null> {
     const { turnOf } = this.core.options.host;
     if (!waiter.logKind || !turnOf) return null;
-    return turnOf({ kind: waiter.logKind, cwd: waiter.cwd, since: waiter.since - 2000, words: waiter.words }).catch(() => null);
+    return turnOf({
+      kind: waiter.logKind,
+      cwd: waiter.cwd,
+      ...(waiter.altCwd ? { altCwd: waiter.altCwd } : {}),
+      since: waiter.since - 2000,
+      words: waiter.words,
+    }).catch(() => null);
   }
 
   /** Whether the CLI that asked still runs: its terminal may have closed, or run another one by now. */
@@ -311,12 +319,16 @@ export class Answers {
     const watch = this.core.options.host.watchReply;
     const logKind = engine && watch && !spec.itself ? replyLogFor(engine.id, engine.bin) : null;
     const asker = forwardTo ? this.core.live.get(forwardTo) : undefined;
+    const runCwd = session?.runId ? (this.core.store.getRun(session.runId)?.cwd ?? "") : "";
+    const primaryCwd = session ? runCwd || session.programCwd || session.cwd : "";
+    const secondaryCwd = session ? (session.programCwd && session.programCwd !== primaryCwd ? session.programCwd : session.cwd !== primaryCwd ? session.cwd : "") : "";
     const waiter: Waiter = {
       ...spec,
       since,
       abort: new AbortController(),
       logKind,
-      cwd: session ? session.programCwd || (session.runId ? this.core.store.getRun(session.runId)?.cwd : null) || session.cwd : "",
+      cwd: primaryCwd,
+      ...(secondaryCwd ? { altCwd: secondaryCwd } : {}),
       gaveUp: Boolean(spec.over || spec.gone?.aborted),
       forwardTo,
       askerCli: asker ? cliIn(asker) : null,
@@ -339,7 +351,15 @@ export class Answers {
     if (logKind && watch) {
       // One a person may never send has to be found by its own words, or the CLI's next answer to something else would do.
       const exact = spec.id || spec.logOnly ? { exact: true } : {};
-      void watch({ kind: logKind, cwd: waiter.cwd, since: since - 2000, words: spec.words, ...exact, signal: waiter.abort.signal })
+      void watch({
+        kind: logKind,
+        cwd: waiter.cwd,
+        ...(waiter.altCwd ? { altCwd: waiter.altCwd } : {}),
+        since: since - 2000,
+        words: spec.words,
+        ...exact,
+        signal: waiter.abort.signal,
+      })
         .then(async (reply) => {
           if (reply === null) return;
           if (spec.id) this.finishTurn(target, waiter, reply, { took: (await this.turnOf(waiter))?.took ?? [] });
@@ -425,7 +445,11 @@ export class Answers {
     const own = run ? sessionIdFromArgs(this.core.exactResume(run)) : null;
     if (!kind || !own || !this.core.options.host.lastReply) return "";
     const since = Date.parse(session.cliSince ?? session.startedAt) - 5000;
-    const reply = await this.core.options.host.lastReply({ kind, cwd: session.programCwd || session.cwd, since, of: { session: own, at } }).catch(() => null);
+    const primaryCwd = run?.cwd || session.programCwd || session.cwd;
+    const altCwd = session.programCwd && session.programCwd !== primaryCwd ? session.programCwd : session.cwd !== primaryCwd ? session.cwd : undefined;
+    const reply = await this.core.options.host
+      .lastReply({ kind, cwd: primaryCwd, ...(altCwd ? { altCwd } : {}), since, of: { session: own, at } })
+      .catch(() => null);
     return cleanText(reply ?? "");
   }
 

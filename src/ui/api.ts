@@ -243,9 +243,9 @@ export const useEngines = () => useQuery("engines", ["engines", "settings"], () 
 export const useSettings = () => useQuery("settings", ["settings"], () => call("settings.get"), { what: "load.settings", poll: false });
 export const useAgents = () => useQuery("agents", ["agents"], () => call("agents.list"), { what: "load.agents", poll: false });
 export const useSkills = () => useQuery("skills", ["skills"], () => call("skills.list"), { what: "load.skills", poll: false });
-// A CLI going busy or quiet ("working") changes who a task or routine waits behind, and the live list.
-export const useRoutines = () => useQuery("routines", ["routines", "runs", "agents", "engines", "live", "working"], () => call("routines.list"), { what: "load.routines" });
-export const useTasks = () => useQuery("tasks", ["tasks", "runs", "agents", "workspaces", "engines", "live", "working"], () => call("tasks.list"), { what: "load.tasks" });
+// FolderTurns emits "tasks"/"routines" when queue state shifts; dropping "working" prevents high-frequency CLI spinner refetches.
+export const useRoutines = () => useQuery("routines", ["routines", "runs", "agents", "engines", "live"], () => call("routines.list"), { what: "load.routines" });
+export const useTasks = () => useQuery("tasks", ["tasks", "runs", "agents", "workspaces", "engines", "live"], () => call("tasks.list"), { what: "load.tasks" });
 export const useWorkspaces = () => useQuery("workspaces", ["workspaces"], () => call("workspaces.list"), { what: "load.workspaces", poll: false });
 /** settings.json, engines.json, workspaces.json or chats.json that can't be read right now (the window lists them). */
 export const useUnreadableFiles = () => useQuery("unreadable", ["unreadable"], () => call("files.unreadable"));

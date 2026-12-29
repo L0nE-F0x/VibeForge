@@ -14,6 +14,7 @@ import { bool, fromHome, str, strOrNull } from "./fields.js";
 import type { JsonFiles } from "./json-files.js";
 import type { ReadCache } from "./read-cache.js";
 import { cleanModel } from "../../shared/launch-options.js";
+import { normalizeWorkspaceServices } from "../../shared/playbooks.js";
 import { DEFAULT_DICTATE_KEYS, normalizeDictateKeys } from "../../shared/dictation.js";
 import { defaultLocalServer, migrateVibyRoute, normalizeLocalServer } from "../../shared/local.js";
 import { defaultSecuritySettings, normalizeSecuritySettings } from "../../shared/security.js";
@@ -115,7 +116,7 @@ function talkBackFlag(value: unknown, fallback: boolean): boolean {
 }
 
 function normalizeLocalHarness(value: unknown): LocalHarness {
-  return value === "opencode" || value === "claude" || value === "codex" ? value : "auto";
+  return value === "opencode" || value === "claude" || value === "codex" || value === "pi" ? value : "auto";
 }
 
 function cleanLocalText(value: unknown, max: number): string {
@@ -203,6 +204,7 @@ function normalizeWorkspace(value: unknown, validCategories?: ReadonlySet<string
     categories.push(item);
   }
   const copySetup = normalizeCopySetup(record.copySetup);
+  const services = normalizeWorkspaceServices(record.services);
   return {
     id,
     name: str(record.name) || path.basename(folder) || id,
@@ -211,6 +213,7 @@ function normalizeWorkspace(value: unknown, validCategories?: ReadonlySet<string
     ...(record.muted === true ? { muted: true } : {}),
     ...(categories.length ? { categories } : {}),
     ...(copySetup ? { copySetup } : {}),
+    ...(services.length ? { services } : {}),
   };
 }
 
@@ -229,7 +232,7 @@ function normalizeWorkspaceFile(raw: unknown): WorkspaceFile {
 
 /** The fields workspaces.json has in this version, and each workspace in it. */
 const WORKSPACE_FILE_SHAPE: Shape = { workspaces: true, lastWorkspaceId: true, categories: true };
-const WORKSPACE_SHAPE: Shape = { id: true, name: true, path: true, dockUrl: true, muted: true, categories: true, copySetup: true };
+const WORKSPACE_SHAPE: Shape = { id: true, name: true, path: true, dockUrl: true, muted: true, categories: true, copySetup: true, services: true };
 
 /** `file` with what the saved one (`raw`) held that this version doesn't know: in the file, and in each workspace by its id. */
 function carryWorkspaces(file: WorkspaceFile, raw: unknown): Record<string, unknown> {
@@ -481,8 +484,11 @@ export class Config {
 
   readLayout(workspaceId: string): LayoutNode | null {
     if (!isSafeId(workspaceId)) return null;
-    const raw = readJson<unknown>(path.join(this.configRoot, "layouts", `${workspaceId}.json`), null);
-    return isLayoutNode(raw) ? raw : null;
+    const file = path.join(this.configRoot, "layouts", `${workspaceId}.json`);
+    return this.cache.read(file, () => {
+      const raw = readJson<unknown>(file, null);
+      return isLayoutNode(raw) ? raw : null;
+    });
   }
 
   writeLayout(workspaceId: string, layout: LayoutNode | null): void {
@@ -490,9 +496,11 @@ export class Config {
     const file = path.join(this.configRoot, "layouts", `${workspaceId}.json`);
     if (!layout) {
       fs.rmSync(file, { force: true });
+      this.cache.forget(file);
       return;
     }
     if (!isLayoutNode(layout)) throw new Error("Layout is not valid");
     writeJson(file, layout);
+    this.cache.put(file, layout);
   }
 }

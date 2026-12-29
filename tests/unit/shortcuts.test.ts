@@ -148,7 +148,7 @@ describe("the shortcut registry", () => {
       [press("End"), ["list.move"]],
       [press("ArrowDown", { shift: true }), []],
       [press("n", { ctrl: true }), ["switcher.next"]],
-      [press("p", { ctrl: true }), ["switcher.prev"]],
+      [press("p", { ctrl: true }), ["switcher.prev", "code.quickFile"]],
       [press("F2", {}, "F2"), ["workspace.rename"]],
     ];
     for (const [event, ids] of cases) expect(shortcutsFor(event), JSON.stringify(event)).toEqual(ids);

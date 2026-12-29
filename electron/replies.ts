@@ -254,16 +254,37 @@ function daysBetween(since: number, until: number): number[] {
 /** The last week, for Codex: a session stays in the folder of the day it began, however long it is open and however often resumed. */
 const lastWeek = (): number[] => daysBetween(Date.now() - 6 * DAY_MS, Date.now());
 
+/** Unique non-empty working directories to search (`cwd` plus optional `altCwd` when a shell moved). */
+function uniqueCwds(cwd: string, altCwd?: string | null): string[] {
+  const out = [cwd];
+  if (altCwd && altCwd !== cwd) out.push(altCwd);
+  return out;
+}
+
 /**
- * The session logs `kind` may have written in `cwd` since `since`; `cwdOk` remembers which files were
- * checked. Codex keeps its logs by day: those of `days` are looked in, today and yesterday unless given.
+ * The session logs `kind` may have written in `cwd` (and optional `altCwd`) since `since`; `cwdOk`
+ * remembers which files were checked. Codex keeps its logs by day: those of `days` are looked in,
+ * today and yesterday unless given.
  */
-async function logFiles(opts: { kind: ReplyLog; home: string; cwd: string; since: number }, cwdOk: Map<string, boolean>, days = [Date.now(), Date.now() - DAY_MS]): Promise<string[]> {
+async function logFiles(
+  opts: { kind: ReplyLog; home: string; cwd: string; altCwd?: string | null; since: number },
+  cwdOk: Map<string, boolean>,
+  days = [Date.now(), Date.now() - DAY_MS],
+): Promise<string[]> {
   if (opts.kind === "agy") return (await agyLogs(opts)).files;
-  const files = await logFilesOf(opts, cwdOk, days);
-  // In a folder reached through a link, most CLIs write down where that leads.
-  const real = await fs.promises.realpath(opts.cwd).catch(() => opts.cwd);
-  return real === opts.cwd ? files : [...new Set([...files, ...(await logFilesOf({ ...opts, cwd: real }, cwdChecks(real), days))])];
+  const cwds = uniqueCwds(opts.cwd, opts.altCwd);
+  const all = new Set<string>();
+  for (let i = 0; i < cwds.length; i += 1) {
+    const dir = cwds[i];
+    const checks = i === 0 ? cwdOk : cwdChecks(dir);
+    for (const file of await logFilesOf({ ...opts, cwd: dir }, checks, days)) all.add(file);
+    // In a folder reached through a link, most CLIs write down where that leads.
+    const real = await fs.promises.realpath(dir).catch(() => dir);
+    if (real !== dir) {
+      for (const file of await logFilesOf({ ...opts, cwd: real }, cwdChecks(real), days)) all.add(file);
+    }
+  }
+  return [...all];
 }
 
 /** Those that name exactly this folder. */
@@ -306,11 +327,17 @@ async function logFilesOf(opts: { kind: ReplyLog; home: string; cwd: string; sin
     return files;
   }
   if (opts.kind === "claude") {
-    const dir = claudeProjectDir(opts.home, opts.cwd);
-    if ((await mtime(dir)) > 0) return recentJsonl(dir, opts.since);
-    // A folder name Claude Code spells differently: find its logs by the cwd written inside them.
+    const roots = claudeConfigRoots(opts.home);
+    const direct: string[] = [];
+    const encoded = opts.cwd.replace(/[^A-Za-z0-9]/g, "-");
+    for (const base of roots) {
+      const dir = base === roots[0] ? claudeProjectDir(opts.home, opts.cwd) : path.join(base, "projects", encoded);
+      if ((await mtime(dir)) > 0) direct.push(...(await recentJsonl(dir, opts.since)));
+    }
+    if (direct.length) return [...new Set(direct)];
+    // A folder name Claude Code spells differently, or logs under another config root: find by cwd inside them.
     const files: string[] = [];
-    for (const base of claudeConfigRoots(opts.home)) {
+    for (const base of roots) {
       const root = path.join(base, "projects");
       for (const entry of await list(root)) files.push(...(await recentJsonl(path.join(root, entry.name), opts.since, "", elsewhere)));
     }
@@ -345,31 +372,78 @@ const agyId = (file: string): string => path.basename(path.resolve(file, "../../
  * and Antigravity only keeps the newest conversation of each folder. So `newest` is the one it has
  * for `cwd`, and `files` can be from any folder, except those it has for another one.
  */
-async function agyLogs(opts: { home: string; cwd: string; since: number }): Promise<{ files: string[]; newest: string | null }> {
+async function agyLogs(opts: { home: string; cwd: string; altCwd?: string | null; since: number }): Promise<{ files: string[]; newest: string | null }> {
   let known: Record<string, unknown> = {};
   try {
     known = (JSON.parse(await fs.promises.readFile(path.join(agyDir(opts.home), "cache", "last_conversations.json"), "utf8")) as Record<string, unknown> | null) ?? {};
   } catch {
     /* none yet, or being written: then only the words can tell */
   }
-  const own = known[opts.cwd];
-  const elsewhere = new Set(own ? Object.values(known).filter((id) => id !== own) : []);
+  const ownIds = new Set(uniqueCwds(opts.cwd, opts.altCwd).map((dir) => known[dir]).filter((id): id is string => typeof id === "string" && id.length > 0));
+  const own = known[opts.cwd] ?? (opts.altCwd ? known[opts.altCwd] : undefined);
+  const elsewhere = new Set(ownIds.size ? Object.values(known).filter((id): id is string => typeof id === "string" && !ownIds.has(id)) : []);
   const all = (await subdirs(path.join(agyDir(opts.home), "brain")))
     .filter((dir) => !elsewhere.has(path.basename(dir)))
     .map((dir) => path.join(dir, ".system_generated", "logs", "transcript_full.jsonl"));
   const changed = await Promise.all(all.map(mtime));
   const files = all.filter((_, index) => changed[index] >= opts.since - SLACK_MS);
-  return { files, newest: files.find((file) => agyId(file) === own) ?? null };
+  return { files, newest: files.find((file) => agyId(file) === own) ?? files.find((file) => ownIds.has(agyId(file))) ?? null };
+}
+
+/** Stat-keyed cache for OpenCode SQLite reads so rapid polls skip unchanged databases. */
+const opencodeRowCache = new Map<string, { stamp: string; rows: LogRow[] }>();
+
+async function fileStampTriplet(file: string): Promise<string> {
+  const statPair = async (target: string) => {
+    try {
+      const st = await fs.promises.stat(target);
+      return `${st.mtimeMs}:${st.size}`;
+    } catch {
+      return "0:0";
+    }
+  };
+  const [db, wal] = await Promise.all([statPair(file), statPair(`${file}-wal`)]);
+  return `${db}|${wal}`;
+}
+
+/** Partition OpenCode rows by `sessionId` so parallel sessions in one folder never abort each other's turns. */
+function groupOpencodeSessions(rows: readonly LogRow[]): Array<{ sessionId: string; rows: LogRow[] }> {
+  const bySession = new Map<string, LogRow[]>();
+  for (const row of rows) {
+    const sid = typeof row.sessionId === "string" && row.sessionId ? row.sessionId : "_default";
+    const bucket = bySession.get(sid) ?? [];
+    bucket.push(row);
+    bySession.set(sid, bucket);
+  }
+  return [...bySession.entries()]
+    .map(([sessionId, list]) => ({ sessionId, rows: list, latest: list.reduce((max, r) => Math.max(max, Number(r.time) || 0), 0) }))
+    .sort((a, b) => b.latest - a.latest)
+    .map(({ sessionId, rows: list }) => ({ sessionId, rows: list }));
 }
 
 /** OpenCode SQLite databases in `$XDG_DATA_HOME/opencode` (or `~/.local/share/opencode`). */
-async function opencodeRowsForCwd(home: string, cwd: string, since: number): Promise<LogRow[]> {
+async function opencodeRowsForCwd(
+  home: string,
+  cwd: string,
+  since: number,
+  altCwd?: string | null,
+  sessionId?: string | null,
+): Promise<LogRow[]> {
   const dataHome = process.env.XDG_DATA_HOME || path.join(home, ".local", "share");
   const dir = path.join(dataHome, "opencode");
   const entries = (await list(dir)).filter((entry) => entry.isFile() && /^opencode(-[\w.-]+)?\.db$/.test(entry.name));
+  const cwds = uniqueCwds(cwd, altCwd);
   const out: LogRow[] = [];
   for (const entry of entries) {
     const file = path.join(dir, entry.name);
+    const stamp = await fileStampTriplet(file);
+    const cacheKey = `${file}\0${cwds.join("\0")}\0${sessionId ?? ""}\0${Math.floor((since - RECENT_MS) / 60_000)}`;
+    const cached = opencodeRowCache.get(cacheKey);
+    if (cached && cached.stamp === stamp) {
+      out.push(...cached.rows);
+      continue;
+    }
+    const fileRows: LogRow[] = [];
     let db: DatabaseSync | null = null;
     try {
       const conn = new DatabaseSync(file, { readOnly: true });
@@ -380,16 +454,19 @@ async function opencodeRowsForCwd(home: string, cwd: string, since: number): Pro
       const sessionCols = sessionTable ? colsOf(sessionTable) : new Set<string>();
       const dirCol = sessionCols.has("directory") ? "directory" : sessionCols.has("cwd") ? "cwd" : null;
       const sessionIds = new Set<string>();
-      if (sessionTable && dirCol) {
+      if (sessionId) {
+        sessionIds.add(sessionId);
+      } else if (sessionTable && dirCol) {
         const orderCol = sessionCols.has("time_updated") ? "time_updated" : sessionCols.has("time_created") ? "time_created" : null;
+        const dirPlaceholders = cwds.map(() => "?").join(", ");
         const rows = db
-          .prepare(`SELECT id FROM ${sessionTable} WHERE ${dirCol} = ?${orderCol ? ` ORDER BY ${orderCol} DESC` : ""} LIMIT 12`)
-          .all(cwd) as Array<{ id?: unknown }>;
+          .prepare(`SELECT id FROM ${sessionTable} WHERE ${dirCol} IN (${dirPlaceholders})${orderCol ? ` ORDER BY ${orderCol} DESC` : ""} LIMIT 12`)
+          .all(...cwds) as Array<{ id?: unknown }>;
         for (const r of rows) if (typeof r.id === "string") sessionIds.add(r.id);
       }
       const msgTable = tables.has("session_message") ? "session_message" : tables.has("message") ? "message" : null;
       if (!msgTable) continue;
-      if (sessionTable && dirCol && !sessionIds.size) continue;
+      if (!sessionId && sessionTable && dirCol && !sessionIds.size) continue;
       const msgCols = colsOf(msgTable);
       const timeCol = msgCols.has("time_created") ? "time_created" : "created_at";
       const minAt = since - RECENT_MS;
@@ -475,8 +552,12 @@ async function opencodeRowsForCwd(home: string, cwd: string, since: number): Pro
         const rawTime = Number(row.at);
         const timeMs = rawTime > 0 && rawTime < 1e12 ? rawTime * 1000 : rawTime;
         const done = Boolean((dataObj.time as { completed?: unknown } | undefined)?.completed || dataObj.finish);
-        out.push({ type: role, time: timeMs, text, done });
+        const rowSid = typeof row.session_id === "string" ? row.session_id : undefined;
+        fileRows.push({ type: role, time: timeMs, text, done, ...(rowSid ? { sessionId: rowSid } : {}) });
       }
+      if (opencodeRowCache.size > 128) opencodeRowCache.clear();
+      opencodeRowCache.set(cacheKey, { stamp, rows: fileRows });
+      out.push(...fileRows);
     } catch {
       /* SQLite locked or missing */
     } finally {
@@ -490,27 +571,45 @@ async function opencodeRowsForCwd(home: string, cwd: string, since: number): Pro
   return out;
 }
 
-/** Grok Build sessions in `cwd` whose events changed lately, each with when, in listing order; its sub-agents' own sessions are left out. */
-export async function grokSessions(home: string, cwd: string, since: number): Promise<Array<{ session: string; at: number }>> {
-  const all = await subdirs(grokSessionsDir(home, cwd));
-  const children = new Set((await Promise.all(all.map((session) => list(path.join(session, "subagents"))))).flatMap((entries) => entries.map((entry) => entry.name)));
-  const sessions = all.filter((session) => !children.has(path.basename(session)));
-  const changed = await Promise.all(sessions.map((session) => mtime(path.join(session, "events.jsonl"))));
-  return sessions.map((session, index) => ({ session, at: changed[index] })).filter(({ at }) => at > 0 && at >= since - RECENT_MS);
+/** Grok Build sessions in `cwd` (and optional `altCwd`) whose events changed lately, each with when; sub-agents left out. */
+export async function grokSessions(home: string, cwd: string, since: number, altCwd?: string | null): Promise<Array<{ session: string; at: number }>> {
+  const seen = new Map<string, number>();
+  for (const dir of uniqueCwds(cwd, altCwd)) {
+    const all = await subdirs(grokSessionsDir(home, dir));
+    const children = new Set((await Promise.all(all.map((session) => list(path.join(session, "subagents"))))).flatMap((entries) => entries.map((entry) => entry.name)));
+    const sessions = all.filter((session) => !children.has(path.basename(session)));
+    const changed = await Promise.all(sessions.map((session) => mtime(path.join(session, "events.jsonl"))));
+    for (let i = 0; i < sessions.length; i += 1) {
+      const at = changed[i];
+      if (at > 0 && at >= since - RECENT_MS) seen.set(sessions[i], Math.max(seen.get(sessions[i]) ?? 0, at));
+    }
+  }
+  return [...seen.entries()].map(([session, at]) => ({ session, at }));
 }
 
 /**
  * The CLI's latest finished answer in `cwd`, from the session log written to most recently since
  * `since` (preferring one matching `words` when multiple sessions run in `cwd`). Null when there is none yet.
  */
-export async function lastReply(opts: { kind: ReplyLog; home: string; cwd: string; since: number; words?: string; of?: ReplyOf }): Promise<string | null> {
+export async function lastReply(opts: { kind: ReplyLog; home: string; cwd: string; altCwd?: string | null; since: number; words?: string; of?: ReplyOf }): Promise<string | null> {
   if (opts.of) return replyOf({ ...opts, of: opts.of });
   if (opts.kind === "opencode") {
-    const rows = await opencodeRowsForCwd(opts.home, opts.cwd, opts.since);
-    return lastReplyIn("opencode", rows, "", opts.words ?? "");
+    const rows = await opencodeRowsForCwd(opts.home, opts.cwd, opts.since, opts.altCwd);
+    const groups = groupOpencodeSessions(rows);
+    if (opts.words) {
+      for (const group of groups) {
+        const turn = opencodeTurn(group.rows, opts.since, opts.words);
+        if (turn.matched && turn.reply?.trim()) return turn.reply.trim();
+      }
+    }
+    for (const group of groups) {
+      const found = lastReplyIn("opencode", group.rows, "", opts.words ?? "");
+      if (found) return found;
+    }
+    return null;
   }
   if (opts.kind === "grok") {
-    const sorted = (await grokSessions(opts.home, opts.cwd, opts.since)).sort((a, b) => b.at - a.at);
+    const sorted = (await grokSessions(opts.home, opts.cwd, opts.since, opts.altCwd)).sort((a, b) => b.at - a.at);
     if (!sorted.length) return null;
     for (const item of sorted.slice(0, opts.words ? 4 : 1)) {
       const [history, events] = [newTail(), newTail()];
@@ -575,20 +674,33 @@ async function sessionRows(kind: ReplyLog, file: string): Promise<LogRow[]> {
 }
 
 /** The newest finished answer in one run's session; null when none is known to be that run's. */
-async function replyOf(opts: { kind: ReplyLog; home: string; cwd: string; since: number; of: ReplyOf }): Promise<string | null> {
-  const { kind, home, cwd, since, of } = opts;
+async function replyOf(opts: { kind: ReplyLog; home: string; cwd: string; altCwd?: string | null; since: number; of: ReplyOf }): Promise<string | null> {
+  const { kind, home, cwd, altCwd, since, of } = opts;
   if (kind === "opencode") {
-    const rows = await opencodeRowsForCwd(home, cwd, since);
-    if (!of.words) return lastReplyIn(kind, rows, "", "", PROMPTS_BACK, of.at);
-    const asked = rows.find((row) => asksFor(kind, row, of.words!) && Number(row.time) >= since);
-    return asked ? opencodeTurn(rows, Number(asked.time)).reply?.trim() || null : null;
+    const rows = await opencodeRowsForCwd(home, cwd, since, altCwd, of.session);
+    const groups = groupOpencodeSessions(rows);
+    if (of.session) {
+      return lastReplyIn(kind, rows, "", "", PROMPTS_BACK, of.at);
+    }
+    if (!of.words) {
+      for (const group of groups) {
+        const reply = lastReplyIn(kind, group.rows, "", "", PROMPTS_BACK, of.at);
+        if (reply) return reply;
+      }
+      return null;
+    }
+    for (const group of groups) {
+      const asked = group.rows.find((row) => asksFor(kind, row, of.words!) && Number(row.time) >= since);
+      if (asked) return opencodeTurn(group.rows, Number(asked.time)).reply?.trim() || null;
+    }
+    return null;
   }
-  const agy = kind === "agy" ? await agyLogs({ home, cwd, since }) : null;
+  const agy = kind === "agy" ? await agyLogs({ home, cwd, altCwd, since }) : null;
   const sessions =
     kind === "grok"
-      ? (await grokSessions(home, cwd, since)).map(({ session, at }) => ({ id: path.basename(session), at, files: ["chat_history.jsonl", "events.jsonl"].map((name) => path.join(session, name)) }))
+      ? (await grokSessions(home, cwd, since, altCwd)).map(({ session, at }) => ({ id: path.basename(session), at, files: ["chat_history.jsonl", "events.jsonl"].map((name) => path.join(session, name)) }))
       : await Promise.all(
-          (agy?.files ?? (await logFiles({ kind, home, cwd, since }, new Map(), daysBetween(since, of.until ?? Date.now())))).map(async (file) => ({ id: agy ? agyId(file) : sessionIdOf(kind, file), at: await mtime(file), files: [file] })),
+          (agy?.files ?? (await logFiles({ kind, home, cwd, altCwd, since }, new Map(), daysBetween(since, of.until ?? Date.now())))).map(async (file) => ({ id: agy ? agyId(file) : sessionIdOf(kind, file), at: await mtime(file), files: [file] })),
         );
   const end = of.until ?? Number.MAX_SAFE_INTEGER;
   const newest = (item: { files: string[] }) => Number(item.files[0] === agy?.newest);
@@ -612,7 +724,7 @@ const nextLook = (waited: number): number => Math.min(SLOW_POLL_MS, POLL_MS + ((
  * session logs as they grow. Resolves with the reply's text, or null on timeout or abort. With
  * `exact` only the turn that took `words` counts, and it is waited for until the abort.
  */
-export function watchReply(opts: { kind: ReplyLog; home: string; cwd: string; since: number; words: string; exact?: boolean; signal: AbortSignal }): Promise<string | null> {
+export function watchReply(opts: { kind: ReplyLog; home: string; cwd: string; altCwd?: string | null; since: number; words: string; exact?: boolean; signal: AbortSignal }): Promise<string | null> {
   const { kind, since, words, exact } = opts;
   const tails = new Map<string, Tail>();
   const tailOf = (file: string): Tail => {
@@ -632,13 +744,15 @@ export function watchReply(opts: { kind: ReplyLog; home: string; cwd: string; si
   /** Each log's turn. `own` is false for one that can be another folder's: it counts only if it took the words. */
   const turnsNow = async (): Promise<Array<{ log: string; turn: Turn; own: boolean }>> => {
     if (kind === "opencode") {
-      const rows = await opencodeRowsForCwd(opts.home, opts.cwd, since);
-      return rows.length ? [{ log: kind, turn: parse(rows), own: true }] : [];
+      const rows = await opencodeRowsForCwd(opts.home, opts.cwd, since, opts.altCwd, asked);
+      return groupOpencodeSessions(rows)
+        .filter((group) => !asked || group.sessionId === asked)
+        .map((group) => ({ log: group.sessionId, turn: parse(group.rows), own: true }));
     }
     const turns: Array<{ log: string; turn: Turn; own: boolean }> = [];
     if (kind === "grok") {
       // Grok Build keeps the messages and the turns in two files, so each recent session reads both.
-      for (const { session } of await grokSessions(opts.home, opts.cwd, since)) {
+      for (const { session } of await grokSessions(opts.home, opts.cwd, since, opts.altCwd)) {
         if (asked && session !== asked) continue;
         const history = tailOf(path.join(session, "chat_history.jsonl"));
         const events = tailOf(path.join(session, "events.jsonl"));
@@ -704,8 +818,8 @@ export function watchReply(opts: { kind: ReplyLog; home: string; cwd: string; si
 }
 
 /** The logs a message sent from `cwd` at or after `since` can be in, for one look: with Grok Build, each with the file that has its turns. */
-async function sentLogs(opts: { kind: ReplyLog; home: string; cwd: string; since: number }): Promise<Array<{ file: string; events?: string }>> {
-  if (opts.kind === "grok") return (await grokSessions(opts.home, opts.cwd, opts.since)).map(({ session }) => ({ file: path.join(session, "chat_history.jsonl"), events: path.join(session, "events.jsonl") }));
+async function sentLogs(opts: { kind: ReplyLog; home: string; cwd: string; altCwd?: string | null; since: number }): Promise<Array<{ file: string; events?: string }>> {
+  if (opts.kind === "grok") return (await grokSessions(opts.home, opts.cwd, opts.since, opts.altCwd)).map(({ session }) => ({ file: path.join(session, "chat_history.jsonl"), events: path.join(session, "events.jsonl") }));
   const files = await logFiles(opts, cwdChecks(opts.cwd), lastWeek());
   const times = await Promise.all(files.map(mtime));
   return files.filter((_, index) => times[index] >= opts.since - SLACK_MS).map((file) => ({ file }));
@@ -716,9 +830,18 @@ async function sentLogs(opts: { kind: ReplyLog; home: string; cwd: string; since
  * `since`: what else it took, and its last message once it has one. Null when no log shows a turn
  * that has the message. `words` is what only that message has.
  */
-export async function turnOf(opts: { kind: ReplyLog; home: string; cwd: string; since: number; words: string }): Promise<TakenBy | null> {
-  const { kind, home, cwd, since, words } = opts;
-  if (kind === "opencode") return turnThatTook(kind, await opencodeRowsForCwd(home, cwd, since), [], since, words);
+export async function turnOf(opts: { kind: ReplyLog; home: string; cwd: string; altCwd?: string | null; since: number; words: string }): Promise<TakenBy | null> {
+  const { kind, home, cwd, altCwd, since, words } = opts;
+  if (kind === "opencode") {
+    const rows = await opencodeRowsForCwd(home, cwd, since, altCwd);
+    let found: TakenBy | null = null;
+    for (const group of groupOpencodeSessions(rows)) {
+      const turn = turnThatTook(kind, group.rows, [], since, words);
+      if (turn?.reply) return turn;
+      found ??= turn;
+    }
+    return found;
+  }
   const keep: Keep = (row, next) => marksTurn(kind, row, next);
   const rowsSince = async (file: string) => {
     const tail = newTail();
@@ -740,9 +863,18 @@ export async function turnOf(opts: { kind: ReplyLog; home: string; cwd: string; 
  * shows it. `find` is words only that message has. Each look reads those logs from the end, as far
  * back as the message.
  */
-export async function arrived(opts: { kind: ReplyLog; home: string; cwd: string; since: number; find: string }): Promise<Arrival | null> {
-  const { kind, home, cwd, since, find } = opts;
-  if (kind === "opencode") return arrivalIn(kind, await opencodeRowsForCwd(home, cwd, since), find, since);
+export async function arrived(opts: { kind: ReplyLog; home: string; cwd: string; altCwd?: string | null; since: number; find: string }): Promise<Arrival | null> {
+  const { kind, home, cwd, altCwd, since, find } = opts;
+  if (kind === "opencode") {
+    const rows = await opencodeRowsForCwd(home, cwd, since, altCwd);
+    let found: Arrival | null = null;
+    for (const group of groupOpencodeSessions(rows)) {
+      const now = arrivalIn(kind, group.rows, find, since);
+      if (now === "taken") return now;
+      found ??= now;
+    }
+    return found;
+  }
   let found: Arrival | null = null;
   for (const { file } of await sentLogs(opts)) {
     const tail = newTail();

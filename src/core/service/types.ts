@@ -2,6 +2,7 @@ import path from "node:path";
 import type { AuditEvent } from "../../shared/security.js";
 import type { BrowserCommand } from "../../shared/browser.js";
 import type { AgyOrchestratorConfig } from "../../shared/launch-options.js";
+import type { TaskChecklistItem } from "../../shared/task-graph.js";
 import type { VibyReminder } from "../../shared/reminders.js";
 import { cutText } from "../../shared/text.js";
 import type { TerminalLook } from "../../shared/terminal-look.js";
@@ -29,6 +30,7 @@ import type { FoundSwarm, SwarmQuery } from "./swarms.js";
 import type { Waiting } from "./turns.js";
 
 export type { LeftAloneReason, RestoreFileAction, RestoreItem, RestorePick, RunRestoreAvailability, RunRestorePreview, RunRestoreResult, RunRestoreUndoResult };
+export type { TaskChecklistItem };
 
 // ------------------------------------------------------------------ host contract
 
@@ -72,25 +74,25 @@ export interface DeskHost {
    * timeout. With `exact`, only the answer of the turn that took these words, however long that turn
    * is, and never the answer to something else sent there.
    */
-  watchReply?(opts: { kind: ReplyLog; cwd: string; since: number; words: string; exact?: boolean; signal: AbortSignal }): Promise<string | null>;
+  watchReply?(opts: { kind: ReplyLog; cwd: string; altCwd?: string | null; since: number; words: string; exact?: boolean; signal: AbortSignal }): Promise<string | null>;
   /**
    * Where a message typed into a CLI since `since` is, by that CLI's own log: "taken" once a turn
    * has it, "queued" while the CLI holds it for later, null when the log doesn't show it (yet).
    * `find` is words only that message has, such as its id.
    */
-  arrived?(opts: { kind: ReplyLog; cwd: string; since: number; find: string }): Promise<Arrival | null>;
+  arrived?(opts: { kind: ReplyLog; cwd: string; altCwd?: string | null; since: number; find: string }): Promise<Arrival | null>;
   /**
    * One look, by the CLI's own log, at the turn that took a message typed since `since`: all that
    * turn was sent, and its last message once it has one. Null when no log shows a turn that has it.
    * `words` is words only that message has.
    */
-  turnOf?(opts: { kind: ReplyLog; cwd: string; since: number; words: string }): Promise<TakenBy | null>;
+  turnOf?(opts: { kind: ReplyLog; cwd: string; altCwd?: string | null; since: number; words: string }): Promise<TakenBy | null>;
   /**
    * The CLI's latest finished answer in `cwd`, from its own session log, if it left one since `since`.
    * With `of`, the newest answer in one run's own session, and null when it can't be told which that
    * is: another CLI's answer in the same folder is never given instead.
    */
-  lastReply?(opts: { kind: ReplyLog; cwd: string; since: number; words?: string; of?: ReplyOf }): Promise<string | null>;
+  lastReply?(opts: { kind: ReplyLog; cwd: string; altCwd?: string | null; since: number; words?: string; of?: ReplyOf }): Promise<string | null>;
   /** The session logs a CLI has written in `cwd` since `since`, with when each last changed (core/session-ids.ts). */
   sessionLogs?(opts: { kind: ReplyLog; cwd: string; since: number }): Promise<SessionLog[]>;
   /** Resolve exact CLI session ID directly from a live PTY process tree (argv + open file descriptors). */
@@ -277,6 +279,8 @@ export interface RoutineInput {
   isolated?: boolean;
   /** Start even while another coding CLI is busy in the agent's folder. */
   shareCheckout?: boolean;
+  /** Optional target folder chosen from the agent's allowed folders (null/empty resets to first folder). */
+  cwd?: string | null;
   /** Optional CLI override when running with a different CLI than the agent's own. */
   engine?: string | null;
   /** Optional model override before the first prompt. */
@@ -287,6 +291,10 @@ export interface RoutineInput {
   cliMode?: string | null;
   /** Optional Antigravity Orchestrator config override. */
   agyOrchestrator?: AgyOrchestratorConfig | null;
+  /** Upstream task IDs that must reach "done" before this task is unblocked. */
+  blockedBy?: string[];
+  /** Acceptance checklist items for this task. */
+  checklist?: TaskChecklistItem[];
 }
 
 export interface TaskInput {
@@ -310,6 +318,10 @@ export interface TaskInput {
   cliMode?: string | null;
   /** Optional Antigravity Orchestrator config override. */
   agyOrchestrator?: AgyOrchestratorConfig | null;
+  /** Upstream task IDs that must reach "done" before this task is unblocked. */
+  blockedBy?: string[];
+  /** Acceptance checklist items for this task. */
+  checklist?: TaskChecklistItem[];
 }
 
 export interface TermSize {
@@ -356,6 +368,8 @@ export interface TaskView extends Task {
   writers: Writer[];
   /** Execute waiting for the workspace, and who it waits for. */
   waiting: Waiting | null;
+  /** Unfinished upstream dependencies blocking this task, or null when none are pending. */
+  depBlocked?: { pendingIds: string[]; pendingTitles: string[] } | null;
 }
 
 /** What came of sending words to a task's open CLI. */

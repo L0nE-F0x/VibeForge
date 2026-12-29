@@ -50,6 +50,7 @@ import { UnexpectedErrors } from "./unexpected.js";
 import { Updater } from "./updater.js";
 import { PhoneLine } from "./phone-call.js";
 import { PhoneScreen } from "./phone-screen.js";
+import { FileWatcher } from "./file-watch.js";
 import { companionWire, makeVoice } from "./voice-phone.js";
 import { handleViewerProtocolRequest, VIEWER_SCHEME, ViewerMediaRegistry } from "./viewer-protocol.js";
 import { MainWindow } from "./window.js";
@@ -157,6 +158,10 @@ ownWebContents = () => ctx.win?.webContents ?? null;
 const overPage = new OverPage({ window: () => ctx.win, pages: () => [browser.activeWebContents(), dock.activeWebContents()] });
 /** Opaque capability tokens for streaming local files inside VibeForge's Viewer. */
 const viewerMedia = new ViewerMediaRegistry();
+/** Active workspace file watcher for Files panel live refresh and Viewer hot-reload. */
+const fileWatcher = new FileWatcher((event) => {
+  if (!security.isLocked()) send("files-changed", event);
+});
 
 /** Declared here so sessionWatch and security lock hooks can cancel proactive calls immediately. */
 let proactive: ProactiveVoiceController | null = null;
@@ -185,9 +190,11 @@ const security = new SecurityController({
   onLockChanged: (locked) => {
     ctx.service?.orchestrator.crew.setLocked(locked);
     if (locked) {
-      // Clear local Viewer capability tokens so media URLs cannot replay across lock boundaries.
+      // Clear local Viewer capability tokens and file watchers so nothing replays across lock boundaries.
       viewerMedia.clear();
-      // Hide native WebContentsView immediately so it can never paint above <LockScreen />.
+      fileWatcher.clear();
+      // Hide native WebContentsView and clear captured console/HTTP logs immediately on lock.
+      dock.clearLogs();
       dock.hide();
       overPage.clear();
       // Its floating video goes too: that one is a window of its own, over any lock.
@@ -477,10 +484,17 @@ const remote = new RemoteController({
   onScreenEvent: (event) => send("remote-screen", event),
 });
 
+/** Last resolved palette JSON: unchanged palettes skip redundant IPC broadcasts and recoloring on every focus. */
+let lastPaletteKey = "";
+
 /** Repaints in the theme Settings name (or Omarchy's own): the page, the window and the tray icon. */
 function refreshPalette(): void {
   if (!ctx.service) return;
-  ctx.palette = resolvePalette(ctx.service.getSettings().theme);
+  const next = resolvePalette(ctx.service.getSettings().theme);
+  const key = JSON.stringify(next);
+  if (key === lastPaletteKey) return;
+  lastPaletteKey = key;
+  ctx.palette = next;
   send("palette", ctx.palette);
   if (ctx.win && !ctx.win.isDestroyed()) ctx.win.setBackgroundColor(ctx.palette.background);
   drawBrandIcon();
@@ -652,19 +666,22 @@ if (!app.requestSingleInstanceLock()) {
     });
     ctx.service.onChange((topics) => {
       send("changed", topics);
-      if (topics.includes("settings") || topics.includes("live") || topics.includes("security")) tray.sync();
-      if (topics.includes("settings")) refreshPalette();
-      if (topics.includes("settings")) syncCompanion(companionWire(ctx, stats, voice, phoneLine, security, phoneScreen, notify));
-      if (topics.includes("settings")) tray.syncWords();
-      if (topics.includes("settings")) viby.syncSettings();
-      if (topics.includes("settings")) syncSessionWatch();
-      if (topics.includes("settings")) {
+      const hasSettings = topics.includes("settings");
+      if (hasSettings || topics.includes("live") || topics.includes("security")) tray.sync();
+      if (hasSettings) {
+        const settings = ctx.service?.getSettings();
+        refreshPalette();
+        syncCompanion(companionWire(ctx, stats, voice, phoneLine, security, phoneScreen, notify));
+        tray.syncWords();
+        viby.syncSettings();
+        syncSessionWatch();
         browser.syncPolicy();
-        void supervisor.setScrubSecrets(ctx.service?.getSettings().security.secretScrubbing ?? true).catch(() => undefined);
+        dock.syncPolicy();
+        void supervisor.setScrubSecrets(settings?.security.secretScrubbing ?? true).catch(() => undefined);
         if (security.isStrictOffline()) remote.closeAllScreens("Strict Offline Mode");
+        // Sync starts and stops with its switch (and Strict Offline), and tells paired machines what runs here.
+        void sync.apply();
       }
-      // Sync starts and stops with its switch (and Strict Offline), and tells paired machines what runs here.
-      if (topics.includes("settings")) void sync.apply();
       if (topics.includes("live") || topics.includes("working") || topics.includes("workspaces")) sync.liveChanged();
       if (topics.includes("runs")) sync.usageChanged();
       // A synced agent or skill changed here (or what its folders and CLI are found by): the other machines hear.
@@ -686,7 +703,7 @@ if (!app.requestSingleInstanceLock()) {
     );
     syncCompanion(companionWire(ctx, stats, voice, phoneLine, security, phoneScreen, notify));
     mainWindow.guardPermissions();
-    registerIpc(ctx, { host: hostLife, stats, tray, updater, voice, call: viby, proactive: proactive ?? undefined, phoneLine, phoneScreen, dock, overPage, browser, pageDictation, sync, notify, refreshPalette, security, remote, viewerMedia });
+    registerIpc(ctx, { host: hostLife, stats, tray, updater, voice, call: viby, proactive: proactive ?? undefined, phoneLine, phoneScreen, dock, overPage, browser, pageDictation, sync, notify, refreshPalette, security, remote, viewerMedia, fileWatcher });
     drawBrandIcon();
     tray.icon.recolor(ctx.palette.accent2, ctx.palette.darkerBackground, ctx.brandIcon, ctx.palette.accent);
     // Watching before the icon is made, so a bar that restarts right after (as Omarchy's does at
@@ -703,8 +720,8 @@ if (!app.requestSingleInstanceLock()) {
     const stopConfigWatch = watchConfig(roots.configRoot, (topics) => {
       // A reminder written into the file by hand is waited for too.
       if (topics.includes("orchestrator")) ctx.service?.orchestrator.reminders.look();
+      // Emitting "settings" already runs refreshPalette() via onChange above.
       ctx.service?.emit(...topics);
-      if (topics.includes("settings")) refreshPalette();
     });
     const stopControl = listenControl(
       voice.controlSocket,
@@ -759,6 +776,7 @@ if (!app.requestSingleInstanceLock()) {
       stopConfigWatch,
       stopControl,
       stopTrayWatch,
+      () => fileWatcher.clear(),
     );
     app.once("will-quit", () => timers.dispose());
   }).catch((error: unknown) => quit.startFailed(error));

@@ -19,6 +19,7 @@ import type { ServiceCore } from "./core.js";
 
 const MAX_RECENT_ARTIFACTS = 80;
 const BATCH_WINDOW_MS = 120_000;
+const RECENT_CACHE_MS = 2_000;
 
 export interface PresentViewerInput {
   paths: readonly string[];
@@ -90,6 +91,7 @@ function insideDir(root: string, target: string): boolean {
 export class ViewerDesk {
   private readonly artifacts: ViewerArtifact[] = [];
   private state: ViewerStateSnapshot = { ...EMPTY_STATE };
+  private readonly recentCache = new Map<string, { at: number; items: ViewerArtifact[] }>();
 
   constructor(private readonly core: ServiceCore) {}
 
@@ -180,6 +182,7 @@ export class ViewerDesk {
     if (existingIdx >= 0) this.artifacts.splice(existingIdx, 1);
     this.artifacts.unshift(item);
     if (this.artifacts.length > MAX_RECENT_ARTIFACTS) this.artifacts.length = MAX_RECENT_ARTIFACTS;
+    this.recentCache.clear();
     return item;
   }
 
@@ -347,6 +350,12 @@ export class ViewerDesk {
 
   /** Lists live recorded artifacts plus recently modified visual/media/doc files in `workspaceId`. */
   async listRecent(workspaceId?: string, limit = 24): Promise<ViewerArtifact[]> {
+    const cacheKey = `${workspaceId ?? ""}\0${limit}`;
+    const nowMs = Date.now();
+    const cached = this.recentCache.get(cacheKey);
+    if (cached && nowMs - cached.at < RECENT_CACHE_MS) {
+      return cached.items.map((item) => ({ ...item }));
+    }
     const protectedList = this.protectedPaths();
     const home = this.home();
     const out: ViewerArtifact[] = [];
@@ -393,7 +402,9 @@ export class ViewerDesk {
         out.push(item);
       }
     }
-    return out.slice(0, limit);
+    const result = out.slice(0, limit);
+    this.recentCache.set(cacheKey, { at: Date.now(), items: result });
+    return result.map((item) => ({ ...item }));
   }
 
   /** Lists viewable sibling files in the same folder plus recent workspace outputs. */

@@ -828,7 +828,29 @@ export function useWorkspacePanes({
   function forget(workspaceId: string) {
     loadingLayouts.current.delete(workspaceId);
     unstartedShells.current.delete(workspaceId);
+    const oldLayout = layoutsRef.current[workspaceId];
+    const paneIds = oldLayout ? panesOf(oldLayout).map((item) => item.id) : [];
+    for (const paneId of paneIds) terminals.current.delete(paneId);
     setLayouts((prev) => {
+      const copy = { ...prev };
+      delete copy[workspaceId];
+      return copy;
+    });
+    if (paneIds.length) {
+      setRuntime((prev) => {
+        const copy = { ...prev };
+        for (const paneId of paneIds) delete copy[paneId];
+        return copy;
+      });
+    }
+    setFocus((prev) => {
+      if (!(workspaceId in prev)) return prev;
+      const copy = { ...prev };
+      delete copy[workspaceId];
+      return copy;
+    });
+    setZoomed((prev) => {
+      if (!(workspaceId in prev)) return prev;
       const copy = { ...prev };
       delete copy[workspaceId];
       return copy;

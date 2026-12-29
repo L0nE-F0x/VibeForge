@@ -1,18 +1,19 @@
-import { Bot, CheckCircle2, FolderPlus, GitBranch, KanbanSquare, Play, Plus } from "lucide-react";
+import { Bot, CheckCircle2, CheckSquare, Clock, Copy, ExternalLink, FolderPlus, GitBranch, KanbanSquare, Link2, Play, Plus, Trash2, Undo2 } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type DragEvent, type MouseEvent, type RefObject } from "react";
 import type { LiveSession, TaskStatus, TaskView } from "../../../shared/api.js";
+import { checklistProgress } from "../../../shared/task-graph.js";
 import { useTaskAttention, type Attention } from "../../attention.js";
 import { call, useAgents, useLive, useSettings, useTasks, useWorkspaces } from "../../api.js";
 import { activeFilterLabels, ListBar, NoMatch, PickMark, toolsWanted } from "../../components/ListTools.js";
 import { LoadFailed, UnreadableFiles } from "../../components/LoadState.js";
 import { tipProps } from "../../components/Tooltip.js";
 import { Welcome, WelcomeList, WelcomeRow } from "../../components/Welcome.js";
-import { Avatar, Button, cx } from "../../components/ui.js";
+import { Avatar, Button, Chip, cx, Menu, Popover, type MenuEntry } from "../../components/ui.js";
 import { Rich } from "../../i18n/Rich.js";
 import { useT } from "../../i18n/index.js";
 import { mayTakeFocus } from "../../overlays.js";
 import { useShownBranch } from "../../privacy.js";
-import { useAction, useNav, useToast } from "../../state.js";
+import { useAction, useConfirm, useDeleted, useNav, useToast } from "../../state.js";
 import { ChangeStat, MoodMark, MoodText, useMood } from "./pieces.js";
 import type { TaskListView } from "./task-list.js";
 import { COLUMNS, sessionOf, shownTitle } from "./task-state.js";
@@ -44,6 +45,7 @@ export function TaskBoard({ list, unreadable, place }: { list: TaskListView; unr
   const t = useT();
   const { go } = useNav();
   const { fail } = useToast();
+  const deleted = useDeleted();
   const tasks = useTasks();
   const live = useLive().data ?? [];
   const attention = useTaskAttention();
@@ -70,6 +72,11 @@ export function TaskBoard({ list, unreadable, place }: { list: TaskListView; unr
   const { view, labels } = list;
   const { selection } = view;
   const write = () => go({ view: "tasks", taskId: "new" });
+  const clearableDone = all.filter((task) => task.status === "done" && !task.copy).length;
+  const [clearDone, clearingDone] = useAction(async () => {
+    const res = await call("tasks.clearDone");
+    deleted(t("tasks.clearedDone"), res);
+  }, t("tasks.deleteFailed"));
 
   const onDrop = async (status: TaskStatus, event: DragEvent) => {
     setDropTarget(null);
@@ -143,6 +150,9 @@ export function TaskBoard({ list, unreadable, place }: { list: TaskListView; unr
                   <span className="column-count">{items.length}</span>
                   <span className="grow" />
                   {status === "todo" && <Button size="sm" variant="ghost" icon={Plus} title={t("tasks.new")} onClick={write} />}
+                  {status === "done" && clearableDone > 0 && (
+                    <Button size="sm" variant="ghost" icon={Trash2} busy={clearingDone} title={t("tasks.clearDone")} onClick={() => void clearDone()} />
+                  )}
                 </div>
                 <div className="column-body">
                   {items.length === 0 && (
@@ -208,8 +218,11 @@ function TasksWelcome({ onNew }: { onNew: () => void }) {
 
 function TaskCard({ task, session, mark, picked, onOpen }: { task: TaskView; session: LiveSession | null; mark: Attention | null; picked: boolean | undefined; onOpen: () => void }) {
   const t = useT();
+  const { go } = useNav();
   const shownBranch = useShownBranch();
   const { push } = useToast();
+  const confirm = useConfirm();
+  const deleted = useDeleted();
   const agents = useAgents().data ?? [];
   const workspaces = useWorkspaces().data?.workspaces ?? [];
   const fontSize = useSettings().data?.terminalFontSize ?? 13;
@@ -219,6 +232,7 @@ function TaskCard({ task, session, mark, picked, onOpen }: { task: TaskView; ses
   const picking = picked !== undefined;
   const about = useId();
   const asks = mood === "asking" || mark === "waiting";
+  const [menuAnchor, setMenuAnchor] = useState<HTMLElement | null>(null);
   const [execute, executing] = useAction(async () => {
     const result = await call("tasks.execute", task.id, pageTermSize(fontSize));
     if ("queued" in result) push("info", t("turns.queued", { names: result.behind.join(", ") }), t("turns.queuedBody"));
@@ -226,11 +240,68 @@ function TaskCard({ task, session, mark, picked, onOpen }: { task: TaskView; ses
   const [finish, finishing] = useAction(async () => {
     await call("tasks.setStatus", task.id, "done");
   }, t("tasks.moveFailed"));
+  const [queueDeps] = useAction(async (on: boolean) => {
+    await call("tasks.setQueuedOnDeps", task.id, on, pageTermSize(fontSize));
+  }, t("tasks.executeFailed"));
+  const [duplicate] = useAction(async () => {
+    const created = await call("tasks.save", {
+      title: t("common.copyName", { name: task.title }),
+      body: task.body,
+      agentId: task.agentId,
+      workspaceId: task.workspaceId,
+      isolated: task.isolated,
+      shareCheckout: task.shareCheckout,
+      engine: task.engine ?? null,
+      model: task.model ?? null,
+      effort: task.effort ?? null,
+      cliMode: task.cliMode ?? null,
+      agyOrchestrator: task.agyOrchestrator ?? null,
+      checklist: task.checklist?.map((item) => ({ ...item, done: false })),
+    });
+    go({ view: "tasks", taskId: created.id });
+  }, t("tasks.saveFailed"));
+  const [remove] = useAction(async () => {
+    if (task.status === "running") {
+      const ok = await confirm({ title: t("common.deleteNamed", { name: task.title }), body: t("tasks.deleteRunningBody"), confirm: t("common.stopAndDelete"), danger: true });
+      if (!ok) return;
+    }
+    deleted(t("common.deletedNamed", { name: task.title }), await call("tasks.delete", task.id));
+  }, t("tasks.deleteFailed"));
   // The card's own buttons act on it where it is; a click anywhere else opens it.
   const own = (action: () => Promise<unknown>) => (event: MouseEvent) => {
     event.stopPropagation();
     void action();
   };
+
+  const check = checklistProgress(task.checklist);
+  const depCount = task.depBlocked?.pendingIds.length ?? 0;
+
+  const contextItems: MenuEntry[] = [
+    ...(task.status === "todo" && !task.blocker
+      ? [
+          { label: task.runIds.length ? t("tasks.runAgain") : t("tasks.execute"), icon: Play, onSelect: () => void execute() },
+          ...(depCount > 0
+            ? [
+                {
+                  label: task.queuedOnDeps ? t("tasks.cancelAutoStart") : t("tasks.autoStartDeps"),
+                  icon: Clock,
+                  onSelect: () => void queueDeps(!task.queuedOnDeps),
+                },
+              ]
+            : []),
+        ]
+      : []),
+    ...(task.status !== "done" && task.status !== "running"
+      ? [{ label: t("tasks.markDone"), icon: CheckCircle2, onSelect: () => void finish() }]
+      : []),
+    ...(task.status !== "todo" && task.status !== "running"
+      ? [{ label: t("tasks.backToTodo"), icon: Undo2, onSelect: () => void call("tasks.setStatus", task.id, "todo") }]
+      : []),
+    { label: t("common.duplicate"), icon: Copy, onSelect: () => void duplicate() },
+    ...(task.lastRun ? [{ label: t("tasks.openRun"), icon: ExternalLink, onSelect: () => go({ view: "runs", runId: task.lastRun!.id, filter: "all" }) }] : []),
+    "sep",
+    { label: t("tasks.delete"), icon: Trash2, danger: true, onSelect: () => void remove() },
+  ];
 
   return (
     <article
@@ -240,6 +311,11 @@ function TaskCard({ task, session, mark, picked, onOpen }: { task: TaskView; ses
       onDragStart={(event) => {
         event.dataTransfer.setData(TASK_MIME, task.id);
         event.dataTransfer.effectAllowed = "move";
+      }}
+      onContextMenu={(event) => {
+        if (picking) return;
+        event.preventDefault();
+        setMenuAnchor(event.currentTarget);
       }}
       onClick={onOpen}
     >
@@ -262,6 +338,24 @@ function TaskCard({ task, session, mark, picked, onOpen }: { task: TaskView; ses
           </span>
         )}
       </div>
+      {(depCount > 0 || check.total > 0) && (
+        <div className="task-pills hstack wrap" style={{ gap: 6 }}>
+          {depCount > 0 && (
+            <Chip
+              icon={task.queuedOnDeps ? Clock : Link2}
+              tone={task.queuedOnDeps ? "accent" : "warn"}
+              title={task.depBlocked!.pendingTitles.join(", ")}
+            >
+              {task.queuedOnDeps ? t("tasks.depQueuedChip", { count: depCount }) : t("tasks.depBlockedChip", { count: depCount })}
+            </Chip>
+          )}
+          {check.total > 0 && (
+            <Chip icon={CheckSquare} tone={check.done === check.total ? "ok" : undefined}>
+              {`${check.done}/${check.total}`}
+            </Chip>
+          )}
+        </div>
+      )}
       <div className="task-card-foot">
         <span className={cx("task-mood", mood)} id={`${about}state`}>
           <MoodMark mood={mood} />
@@ -281,6 +375,11 @@ function TaskCard({ task, session, mark, picked, onOpen }: { task: TaskView; ses
           </span>
         )}
       </div>
+      {menuAnchor && (
+        <Popover anchor={menuAnchor} onClose={() => setMenuAnchor(null)}>
+          <Menu items={contextItems} onClose={() => setMenuAnchor(null)} />
+        </Popover>
+      )}
     </article>
   );
 }

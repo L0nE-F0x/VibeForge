@@ -502,7 +502,9 @@ function scrubShown(text: string): string {
  */
 export function scrubSecrets(text: string): string {
   if (!text) return text;
-  return scrubShown(scrubCore(text));
+  // Single pass on ANSI streams: strip CSI once, run scrubCore once, and return original immediately if clean.
+  if (text.includes("\x1b[")) return scrubShown(text);
+  return scrubCore(text);
 }
 
 /** One pass of every pattern over the text as it is. */

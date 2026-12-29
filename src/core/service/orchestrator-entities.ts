@@ -167,7 +167,7 @@ async function makeWorkspace(deps: EntityStepDeps, step: OrchestratorStep): Prom
   const name = (step.name ?? "").trim();
   if (!folderNameOk(name)) throw new Error("A new workspace needs a name that isn't a path.");
   const folder = path.resolve(expandHome((step.folder ?? "").trim()));
-  if (!(step.folder ?? "").trim() || folder === path.parse(folder).root || folder === os.homedir()) throw new Error("Choose a folder for the new workspace.");
+  if (!(step.folder ?? "").trim() || folder === path.parse(folder).root || folder === path.resolve(deps.core.home)) throw new Error("Choose a folder for the new workspace.");
   if (fs.existsSync(folder) && !isDirectory(folder)) throw new Error(`There's a file at ${tildify(folder)}, not a folder.`);
   const fresh = !fs.existsSync(folder) || fs.readdirSync(folder).length === 0;
   fs.mkdirSync(folder, { recursive: true });
@@ -299,7 +299,7 @@ export async function carryOutWorkspaceStep(deps: EntityStepDeps, turn: Orchestr
       return;
     }
     const targetPath = path.resolve(ws.path);
-    const homeDir = path.resolve(deps.core.options.home ?? os.homedir());
+    const homeDir = path.resolve(deps.core.home);
     const projectsRoot = path.resolve(expandHome(deps.projectsFolder()));
     const forbidden = [
       path.parse(targetPath).root,
@@ -774,6 +774,24 @@ export async function carryOutTaskStep(deps: EntityStepDeps, turn: OrchestratorT
         ? explicitIsolated
         : Boolean(workspace) && (await isGitRepo(workspace?.path ?? "").catch(() => false)) && (await hasCommit(workspace?.path ?? ""));
     const shareCheckout = opts.bool("shareCheckout") ?? false;
+    const rawDeps = opts.str("dependsOn") ?? opts.str("blockedBy");
+    const blockedBy = rawDeps
+      ? rawDeps
+          .split(/[|,]/)
+          .map((item) => item.trim())
+          .filter((item) => item && !item.startsWith(PLANNED_PREFIX))
+          .map((q) => {
+            const match = deps.core.store.listTasks().find((t) => t.id === q || t.title.toLowerCase() === q.toLowerCase());
+            return match ? match.id : q;
+          })
+      : undefined;
+    const rawChecklist = opts.str("checklist");
+    const checklist = rawChecklist
+      ? rawChecklist
+          .split("|")
+          .map((text, idx) => ({ id: `chk-${idx + 1}`, text: text.trim(), done: false }))
+          .filter((item) => item.text.length > 0)
+      : undefined;
     const saved = deps.tasks.saveTask({
       title: step.name?.trim() || branchFromPrompt(step.prompt),
       body: step.prompt,
@@ -781,6 +799,8 @@ export async function carryOutTaskStep(deps: EntityStepDeps, turn: OrchestratorT
       workspaceId: step.workspaceId || null,
       isolated,
       shareCheckout,
+      ...(blockedBy?.length ? { blockedBy } : {}),
+      ...(checklist?.length ? { checklist } : {}),
       ...(step.engineId ? { engine: step.engineId } : {}),
       ...(step.model ? { model: step.model } : {}),
       ...(step.effort ? { effort: step.effort } : {}),
@@ -789,6 +809,11 @@ export async function carryOutTaskStep(deps: EntityStepDeps, turn: OrchestratorT
     });
     step.target = saved.id;
     substitutePlannedId(turn.steps, plannedId(step.id), saved.id);
+    if (opts.bool("queueOnDeps") === true && blockedBy?.length) {
+      await deps.tasks.setQueuedOnDeps(saved.id, true, START_SIZE);
+      step.result = `Added task "${saved.title}" (queued on dependencies).`;
+      return;
+    }
     if (action === "create") {
       step.result = `Added task "${saved.title}".`;
       return;
@@ -811,6 +836,30 @@ export async function carryOutTaskStep(deps: EntityStepDeps, turn: OrchestratorT
     const opts = parseOptions(step.options);
     const clearAgent = isClearWord(opts.str("agent"));
     const clearWorkspace = isClearWord(opts.str("workspace"));
+    const rawDeps = opts.str("dependsOn") ?? opts.str("blockedBy");
+    const blockedBy =
+      rawDeps === undefined
+        ? undefined
+        : isClearWord(rawDeps)
+          ? []
+          : rawDeps
+              .split(/[|,]/)
+              .map((item) => item.trim())
+              .filter((item) => item && !item.startsWith(PLANNED_PREFIX))
+              .map((q) => {
+                const match = deps.core.store.listTasks().find((t) => t.id === q || t.title.toLowerCase() === q.toLowerCase());
+                return match ? match.id : q;
+              });
+    const rawChecklist = opts.str("checklist");
+    const checklist =
+      rawChecklist === undefined
+        ? undefined
+        : isClearWord(rawChecklist)
+          ? []
+          : rawChecklist
+              .split("|")
+              .map((text, idx) => ({ id: `chk-${idx + 1}`, text: text.trim(), done: false }))
+              .filter((item) => item.text.length > 0);
     const saved = deps.tasks.saveTask({
       id: existing.id,
       title: step.name?.trim() || existing.title,
@@ -819,6 +868,8 @@ export async function carryOutTaskStep(deps: EntityStepDeps, turn: OrchestratorT
       workspaceId: clearWorkspace ? null : step.workspaceId ? step.workspaceId : existing.workspaceId,
       isolated: opts.bool("isolated") ?? existing.isolated,
       shareCheckout: opts.bool("shareCheckout") ?? existing.shareCheckout,
+      ...(blockedBy !== undefined ? { blockedBy } : {}),
+      ...(checklist !== undefined ? { checklist } : {}),
       ...(step.engineId ? { engine: step.engineId } : {}),
       ...(step.model ? { model: step.model } : {}),
       ...(step.effort ? { effort: step.effort } : {}),
@@ -859,6 +910,24 @@ export async function carryOutTaskStep(deps: EntityStepDeps, turn: OrchestratorT
   if (action === "cancel-wait") {
     deps.tasks.cancelWait(step.target);
     step.result = "Cancelled task wait.";
+    return;
+  }
+  if (action === "queue-on-deps") {
+    const res = await deps.tasks.setQueuedOnDeps(step.target, true, START_SIZE);
+    if ("ptyId" in res) {
+      step.ptyId = res.ptyId;
+      step.runId = res.runId;
+      deps.messages.adoptStarted(step.target, res.ptyId);
+    } else if ("queued" in res) {
+      step.result = waitsTurn(res.behind);
+    } else {
+      step.result = "Queued task to start when dependencies finish.";
+    }
+    return;
+  }
+  if (action === "cancel-queue") {
+    await deps.tasks.setQueuedOnDeps(step.target, false);
+    step.result = "Cancelled dependency auto-start.";
     return;
   }
   if (action === "say") {
@@ -1378,6 +1447,37 @@ export async function carryOutWorkbenchStep(deps: EntityStepDeps, step: Orchestr
     step.result = "Marked all runs reviewed.";
     return;
   }
+  if (action.op === "start-service") {
+    const wsId = step.workspaceId || deps.looking?.()?.workspaceId || deps.workspaces.listWorkspaces().lastWorkspaceId || "";
+    if (!wsId) throw new Error("Choose a workspace first.");
+    const services = deps.workspaces.playbook(wsId);
+    const needle = action.target.toLowerCase();
+    const match =
+      services.find((svc) => svc.id.toLowerCase() === needle || svc.name.toLowerCase() === needle) ??
+      services.find((svc) => svc.name.toLowerCase().includes(needle) || svc.command.toLowerCase().includes(needle));
+    if (!match) throw new Error(`No workspace service matched "${action.target}".`);
+    const started = await deps.workspaces.runService(wsId, {
+      id: match.id,
+      name: match.name,
+      command: match.command,
+      ...(match.cwd ? { cwd: match.cwd } : {}),
+      ...(match.url ? { url: match.url } : {}),
+    });
+    step.result = `Started ${match.name} (${started.ptyId}).`;
+    return;
+  }
+  if (action.op === "stop-service") {
+    const wsId = step.workspaceId || deps.looking?.()?.workspaceId || deps.workspaces.listWorkspaces().lastWorkspaceId || "";
+    const needle = action.target.toLowerCase();
+    const running = deps.core
+      .listLive()
+      .filter((item) => item.serviceId && (!wsId || item.workspaceId === wsId))
+      .find((item) => item.serviceId?.toLowerCase() === needle || item.serviceName?.toLowerCase() === needle || item.serviceName?.toLowerCase().includes(needle));
+    if (!running) throw new Error(`No running service matched "${action.target}".`);
+    await deps.core.killPty(running.ptyId);
+    step.result = `Stopped ${running.serviceName ?? running.title}.`;
+    return;
+  }
   if (action.op === "undo") {
     const token = action.token || deps.core.latestUndoToken();
     if (!token) throw new Error("Nothing left to undo.");
@@ -1387,15 +1487,19 @@ export async function carryOutWorkbenchStep(deps: EntityStepDeps, step: Orchestr
   }
   if (action.op === "mkdir") {
     const ws = step.workspaceId ? deps.core.workspaceById(step.workspaceId) : null;
-    const raw = expandHome(action.folder);
-    const target = path.isAbsolute(raw) ? path.resolve(raw) : ws ? path.resolve(ws.path, raw) : path.resolve(expandHome(deps.projectsFolder()), raw);
-    if (target === path.parse(target).root || target === os.homedir()) throw new Error("Refusing to modify root or home directory directly.");
+    const home = deps.core.home;
+    const expandForCore = (value: string) =>
+      value === "~" ? home : value.startsWith("~/") ? path.join(home, value.slice(2)) : expandHome(value);
+    const raw = expandForCore(action.folder);
+    const projectsRoot = path.resolve(expandForCore(deps.projectsFolder()));
+    const target = path.isAbsolute(raw) ? path.resolve(raw) : ws ? path.resolve(ws.path, raw) : path.resolve(projectsRoot, raw);
+    if (target === path.parse(target).root || target === path.resolve(home)) throw new Error("Refusing to modify root or home directory directly.");
     if (ws && !path.isAbsolute(raw) && !isInside(ws.path, target)) throw new Error("Folder path stays inside its workspace.");
-    if (!ws && !path.isAbsolute(raw) && !isInside(path.resolve(expandHome(deps.projectsFolder())), target)) throw new Error("Folder path stays inside the projects folder.");
-    const roots = [os.homedir(), path.resolve(expandHome(deps.projectsFolder())), ...deps.core.store.readWorkspaces().workspaces.map((item) => item.path)];
+    if (!ws && !path.isAbsolute(raw) && !isInside(projectsRoot, target)) throw new Error("Folder path stays inside the projects folder.");
+    const roots = [home, projectsRoot, ...deps.core.store.readWorkspaces().workspaces.map((item) => item.path)];
     if (!roots.some((root) => isInside(root, target))) throw new Error("Folder path stays inside your home, projects or workspace folders.");
     const protectedPaths = deps.core.store.readSettings().security.protectedPaths;
-    const baseCwd = ws?.path ?? path.resolve(expandHome(deps.projectsFolder()));
+    const baseCwd = ws?.path ?? projectsRoot;
     const protectedHit =
       matchProtectedPath(target, protectedPaths, { cwd: baseCwd, resolveSymlinks: true }) ??
       matchProtectedPath(action.folder, protectedPaths, { cwd: baseCwd, resolveSymlinks: false });

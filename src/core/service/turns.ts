@@ -234,9 +234,16 @@ export class FolderTurns {
       for (const [key, turn] of this.orderedQueue()) {
         if ((await this.busyIn(turn.folder)).length) continue;
         if (this.queue.get(key) !== turn) continue;
+        const originalSince = turn.since;
         this.cancel(turn.kind, turn.id);
         try {
           await turn.start();
+          // If transient folder contention re-enqueued this turn, restore its original place in line.
+          const reQueued = this.queue.get(key);
+          if (reQueued && reQueued.since > originalSince) {
+            reQueued.since = originalSince;
+            this.save();
+          }
         } catch (error) {
           turn.failed(error instanceof Error ? error.message : String(error));
         }
@@ -261,7 +268,7 @@ export class FolderTurns {
     if (!writers.size) return;
     this.places ??= [
       ...this.core.store.readWorkspaces().workspaces.map((workspace) => workspace.path),
-      ...this.core.store.listAgents().flatMap((agent) => agent.places.slice(0, 1)),
+      ...this.core.store.listAgents().flatMap((agent) => agent.places),
     ];
     const places = [...live.map(sessionFolder), ...this.places];
     const folders = new Set(places.map((folder) => path.resolve(folder)));

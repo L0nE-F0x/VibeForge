@@ -253,6 +253,95 @@
   border-top: 1px solid var(--line);
 }
 
+.usage-workspaces {
+  margin-top: 4px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.usage-ws-title {
+  padding: 0 9px 2px;
+}
+
+.usage-ws-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 100%;
+  padding: 4px 9px;
+  border: 0;
+  background: transparent;
+  color: var(--fg-2);
+  text-align: left;
+  cursor: pointer;
+}
+
+.usage-ws-row:hover:not(:disabled) {
+  background: var(--hover-fill);
+  color: var(--fg);
+}
+
+.usage-ws-row:disabled {
+  cursor: default;
+  opacity: 0.85;
+}
+
+.usage-ws-bar {
+  height: 3px;
+  background: var(--line);
+  overflow: hidden;
+}
+
+.usage-ws-bar > i {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+
+.switcher-scopes {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 5px 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg-dark);
+}
+
+.switcher-scope-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--fg-3);
+  font-size: var(--fs-xs);
+  cursor: pointer;
+}
+
+.switcher-scope-btn:hover {
+  color: var(--fg);
+  border-color: var(--hover-line);
+}
+
+.switcher-scope-btn.is-active {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+.settings-search {
+  width: 210px;
+}
+
+.settings-section-hidden {
+  display: none !important;
+}
+
 .usage-head {
   display: flex;
   align-items: baseline;

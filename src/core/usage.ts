@@ -76,9 +76,18 @@ export interface UsageSource {
   lastAt: string | null;
 }
 
+export interface WorkspaceUsageEntry {
+  workspaceId: string | null;
+  name: string;
+  path: string;
+  periods: Record<UsagePeriod, Tokens>;
+}
+
 export interface UsageSummary {
   sources: UsageSource[];
   scannedAt: string;
+  /** Token attribution by workspace/project folder, largest first. */
+  byWorkspace?: WorkspaceUsageEntry[];
   /** Names of paired Sync machines whose token counts are pooled into `sources`. */
   pooledMachines?: string[];
   /** Paired Sync machines that have not shared token usage yet while pooling is on. */
@@ -94,6 +103,8 @@ export type UsageDays = Record<string, Record<string, Record<string, Tokens>>>;
 export interface UsageLocalSnapshot {
   days: UsageDays;
   lastAt: Record<string, string>;
+  /** Local IANA time zone the daily buckets were grouped in. */
+  zone?: string;
 }
 
 /** A paired machine's synced token ledger, pooled at read time without altering this machine's ledger. */
@@ -113,6 +124,8 @@ interface Ledger {
    */
   scanned: Record<string, string>;
   days: UsageDays;
+  /** Per-YYYY-MM-DD, per-normalized-folder token totals for workspace attribution. */
+  folders?: Record<string, Record<string, Tokens>>;
   /**
    * The time zone the days were counted in. A token's day is its local date, so after a move to
    * another zone the days still read from the logs are counted again from nothing; otherwise
@@ -140,6 +153,10 @@ interface FileState {
   keys: Set<string>;
   /** Codex writes the model once per turn; token counts after it belong to it. */
   model: string;
+  /** Active working directory extracted from session logs for workspace attribution. */
+  cwd?: string;
+  /** Per-day, per-folder token totals collected from this file. */
+  folderTally?: Map<string, Map<string, Tokens>>;
   limits: { at: string; limits: UsageLimit[] } | null;
   /** Incremental SQLite cursors so growing `agy` and `opencode` DBs only scan newly written rows. */
   lastStepIdx?: number;
@@ -170,6 +187,27 @@ function num(value: unknown): number {
 export function dayOf(time: Date): string {
   const pad = (value: number) => String(value).padStart(2, "0");
   return `${time.getFullYear()}-${pad(time.getMonth() + 1)}-${pad(time.getDate())}`;
+}
+
+function normalizeFolderKey(raw: unknown): string {
+  if (typeof raw !== "string") return "";
+  const trimmed = raw.trim();
+  if (!trimmed || !path.isAbsolute(trimmed)) return "";
+  return trimmed.replace(/\/+$/, "") || "/";
+}
+
+function countFolder(state: FileState, iso: unknown, folder: string | undefined, tokens: Tokens): void {
+  const clean = normalizeFolderKey(folder);
+  if (!clean || typeof iso !== "string" || !tokens.total) return;
+  const time = new Date(iso);
+  if (Number.isNaN(time.getTime())) return;
+  const day = dayOf(time);
+  if (!state.folderTally) state.folderTally = new Map();
+  const byFolder = state.folderTally.get(day) ?? new Map<string, Tokens>();
+  const into = byFolder.get(clean) ?? zero();
+  add(into, tokens);
+  byFolder.set(clean, into);
+  state.folderTally.set(day, byFolder);
 }
 
 function count(tally: Tally, iso: unknown, model: string, tokens: Tokens): void {
@@ -271,12 +309,13 @@ async function readLines(file: string, state: FileState, end: number, onLine: (l
 /** Claude Code: one line per content block, each repeating its message's usage. */
 function claudeLine(state: FileState, line: string, seen: Set<string>): void {
   if (!line.includes('"usage"')) return;
-  let record: { timestamp?: string; requestId?: string; message?: { id?: string; model?: string; usage?: Record<string, unknown> } };
+  let record: { timestamp?: string; requestId?: string; cwd?: string; message?: { id?: string; model?: string; usage?: Record<string, unknown> } };
   try {
     record = JSON.parse(line);
   } catch {
     return;
   }
+  if (typeof record.cwd === "string" && record.cwd) state.cwd = record.cwd;
   const usage = record.message?.usage;
   if (!usage) return;
   const model = record.message?.model || "claude";
@@ -290,7 +329,9 @@ function claudeLine(state: FileState, line: string, seen: Set<string>): void {
   const cached = num(usage.cache_read_input_tokens);
   const output = num(usage.output_tokens);
   const total = num(usage.input_tokens) + num(usage.cache_creation_input_tokens) + cached + output;
-  count(state.tally, record.timestamp, model, { total, cached, output });
+  const tokens = { total, cached, output };
+  count(state.tally, record.timestamp, model, tokens);
+  countFolder(state, record.timestamp, record.cwd || state.cwd, tokens);
 }
 
 function codexLimit(value: unknown, at: Date): UsageLimit | null {
@@ -306,7 +347,7 @@ function codexLimit(value: unknown, at: Date): UsageLimit | null {
 
 /** Codex: a token_count event after each model call, with what that call used and the plan's limits. */
 function codexLine(state: FileState, line: string): void {
-  if (!line.includes('"token_count"') && !line.includes('"turn_context"')) return;
+  if (!line.includes('"token_count"') && !line.includes('"turn_context"') && !line.includes('"session_meta"')) return;
   let record: { timestamp?: string; type?: string; payload?: Record<string, unknown> };
   try {
     record = JSON.parse(line);
@@ -314,8 +355,9 @@ function codexLine(state: FileState, line: string): void {
     return;
   }
   const payload = record.payload ?? {};
-  if (record.type === "turn_context") {
+  if (record.type === "session_meta" || record.type === "turn_context") {
     if (typeof payload.model === "string") state.model = payload.model;
+    if (typeof payload.cwd === "string" && payload.cwd) state.cwd = payload.cwd;
     return;
   }
   if (payload.type !== "token_count") return;
@@ -324,7 +366,9 @@ function codexLine(state: FileState, line: string): void {
     const cached = num(last.cached_input_tokens);
     const output = num(last.output_tokens);
     const total = num(last.total_tokens) || num(last.input_tokens) + output;
-    count(state.tally, record.timestamp, state.model || "codex", { total, cached, output });
+    const tokens = { total, cached, output };
+    count(state.tally, record.timestamp, state.model || "codex", tokens);
+    countFolder(state, record.timestamp, state.cwd, tokens);
   }
   const limits = payload.rate_limits as { primary?: unknown; secondary?: unknown } | undefined;
   if (limits && typeof record.timestamp === "string") {
@@ -336,15 +380,18 @@ function codexLine(state: FileState, line: string): void {
 
 /** Grok Build: usage.json per session, with each turn's tokens per model. */
 function grokFile(state: FileState, text: string): void {
-  let record: { turns?: Array<{ endedAt?: string; modelUsage?: Record<string, Record<string, unknown>> }> };
+  let record: { cwd?: string; workspace?: string; turns?: Array<{ endedAt?: string; modelUsage?: Record<string, Record<string, unknown>> }> };
   try {
     record = JSON.parse(text);
   } catch {
     return;
   }
+  const folder = typeof record.cwd === "string" ? record.cwd : typeof record.workspace === "string" ? record.workspace : undefined;
   for (const turn of record.turns ?? []) {
     for (const [model, usage] of Object.entries(turn.modelUsage ?? {})) {
-      count(state.tally, turn.endedAt, model, { total: num(usage.totalTokens), cached: num(usage.cachedReadTokens), output: num(usage.outputTokens) });
+      const tokens = { total: num(usage.totalTokens), cached: num(usage.cachedReadTokens), output: num(usage.outputTokens) };
+      count(state.tally, turn.endedAt, model, tokens);
+      countFolder(state, turn.endedAt, folder, tokens);
     }
   }
 }
@@ -405,7 +452,11 @@ function museLine(state: FileState, line: string, seen: Set<string>): void {
   const output = num(usage.output_tokens);
   const total = num(usage.input_tokens) + num(usage.cache_write_tokens) + output;
   const model = typeof event.model === "string" && event.model ? event.model : "muse";
-  count(state.tally, museTime(record.recorded_at), model, { total, cached, output });
+  const iso = museTime(record.recorded_at);
+  const tokens = { total, cached, output };
+  count(state.tally, iso, model, tokens);
+  const cwd = typeof event.cwd === "string" ? event.cwd : state.cwd;
+  if (cwd) countFolder(state, iso, cwd, tokens);
 }
 
 /**
@@ -709,13 +760,16 @@ function opencodeDb(state: FileState, file: string, since: number, seen: Set<str
     const rows: Array<Record<string, unknown>> = [];
     if (tables.has("session_message")) {
       const sessions = tables.has("session_v2") ? "session_v2" : "session";
-      const forks = tables.has(sessions) && columns(sessions).has("fork_session_id");
+      const sessionCols = tables.has(sessions) ? columns(sessions) : new Set<string>();
+      const forks = sessionCols.has("fork_session_id");
+      const hasDir = sessionCols.has("directory");
+      const needJoin = forks || hasDir;
       rows.push(
         ...db
           .prepare(
-            `SELECT message.id AS id, message.time_created AS at, json_extract(message.data, '$.model.id') AS model, ${usage("message.data")}
+            `SELECT message.id AS id, message.time_created AS at, json_extract(message.data, '$.model.id') AS model, ${hasDir ? "session.directory AS dir," : ""} ${usage("message.data")}
              FROM session_message AS message
-             ${forks ? `JOIN ${sessions} AS session ON session.id = message.session_id` : ""}
+             ${needJoin ? `JOIN ${sessions} AS session ON session.id = message.session_id` : ""}
              WHERE message.type = 'assistant' AND message.time_created >= ?
              ${forks ? "AND (session.fork_session_id IS NULL OR message.time_created >= session.time_created)" : ""}`,
           )
@@ -749,14 +803,17 @@ function opencodeDb(state: FileState, file: string, since: number, seen: Set<str
       if (rawAt > maxAt) maxAt = rawAt;
       const iso = museTime(row.at);
       const model = typeof row.model === "string" && row.model ? row.model : "opencode";
+      const dir = typeof row.dir === "string" ? row.dir : undefined;
       if (seen.has(key)) {
         const prev = msgTokens.get(key);
         if (!prev || total <= prev.total) continue;
-        count(state.tally, iso ?? prev.at, model, {
+        const delta = {
           total: total - prev.total,
           cached: Math.max(0, cached - prev.cached),
           output: Math.max(0, output - prev.output),
-        });
+        };
+        count(state.tally, iso ?? prev.at, model, delta);
+        if (dir) countFolder(state, iso ?? prev.at, dir, delta);
         prev.total = total;
         prev.cached = Math.max(prev.cached, cached);
         prev.output = Math.max(prev.output, output);
@@ -765,7 +822,9 @@ function opencodeDb(state: FileState, file: string, since: number, seen: Set<str
       seen.add(key);
       state.keys.add(key);
       msgTokens.set(key, { at: iso, model, total, cached, output });
-      count(state.tally, iso, model, { total, cached, output });
+      const tokens = { total, cached, output };
+      count(state.tally, iso, model, tokens);
+      if (dir) countFolder(state, iso, dir, tokens);
     }
     if (minIncompleteAt < Number.POSITIVE_INFINITY) state.lastOpencodeAt = Math.min(maxAt || minIncompleteAt, minIncompleteAt);
     else if (maxAt > 0) state.lastOpencodeAt = maxAt;
@@ -807,7 +866,7 @@ function lastDays(now: Date, count: number): string[] {
 function cleanLedger(value: unknown): Ledger {
   const ledger: Ledger = { scanned: {}, days: {} };
   if (!value || typeof value !== "object") return ledger;
-  const record = value as { scanned?: unknown; days?: unknown; zone?: unknown };
+  const record = value as { scanned?: unknown; days?: unknown; folders?: unknown; zone?: unknown };
   if (!record.days || typeof record.days !== "object") return ledger;
   if (typeof record.zone === "string" && record.zone) ledger.zone = record.zone;
   if (typeof record.scanned === "string" && DAY.test(record.scanned)) {
@@ -830,7 +889,72 @@ function cleanLedger(value: unknown): Ledger {
     }
     ledger.days[id] = into;
   }
+  if (record.folders && typeof record.folders === "object" && !Array.isArray(record.folders)) {
+    const cleanFolders: Record<string, Record<string, Tokens>> = {};
+    for (const [day, map] of Object.entries(record.folders as Record<string, unknown>)) {
+      if (!DAY.test(day) || !map || typeof map !== "object" || Array.isArray(map)) continue;
+      const kept: Record<string, Tokens> = {};
+      for (const [folder, tokens] of Object.entries(map as Record<string, Record<string, unknown> | null>)) {
+        const clean = normalizeFolderKey(folder);
+        if (!clean || !tokens || typeof tokens !== "object" || !num(tokens.total)) continue;
+        kept[clean] = { total: num(tokens.total), cached: num(tokens.cached), output: num(tokens.output) };
+      }
+      if (Object.keys(kept).length) cleanFolders[day] = kept;
+    }
+    if (Object.keys(cleanFolders).length) ledger.folders = cleanFolders;
+  }
   return ledger;
+}
+
+/** Attribute recorded per-day folder tokens to configured workspaces via longest-prefix match. */
+export function aggregateWorkspaceUsage(
+  folders: Record<string, Record<string, Tokens>> | undefined,
+  workspaces: ReadonlyArray<{ id: string; name: string; path: string }>,
+  now: Date,
+): WorkspaceUsageEntry[] {
+  if (!folders || !Object.keys(folders).length) return [];
+  const normWorkspaces = workspaces
+    .map((ws) => ({ id: ws.id, name: ws.name, path: normalizeFolderKey(ws.path) }))
+    .filter((ws) => ws.path)
+    .sort((a, b) => b.path.length - a.path.length);
+  const weekSet = new Set(lastDays(now, USAGE_DAYS));
+  const todayKey = dayOf(now);
+  const monthSet = new Set(lastDays(now, MONTH_DAYS));
+
+  const buckets = new Map<string, WorkspaceUsageEntry>();
+  const resolveBucket = (folderPath: string): WorkspaceUsageEntry => {
+    const matched = normWorkspaces.find((ws) => folderPath === ws.path || folderPath.startsWith(`${ws.path}/`));
+    const key = matched ? `ws:${matched.id}` : `dir:${folderPath}`;
+    let entry = buckets.get(key);
+    if (!entry) {
+      entry = {
+        workspaceId: matched ? matched.id : null,
+        name: matched ? matched.name : path.basename(folderPath) || folderPath,
+        path: matched ? matched.path : folderPath,
+        periods: { today: zero(), week: zero(), month: zero(), all: zero() },
+      };
+      buckets.set(key, entry);
+    }
+    return entry;
+  };
+
+  for (const [day, byFolder] of Object.entries(folders)) {
+    const isToday = day === todayKey;
+    const isWeek = weekSet.has(day);
+    const isMonth = monthSet.has(day);
+    for (const [folder, tokens] of Object.entries(byFolder)) {
+      if (!tokens.total) continue;
+      const entry = resolveBucket(folder);
+      add(entry.periods.all, tokens);
+      if (isMonth) add(entry.periods.month, tokens);
+      if (isWeek) add(entry.periods.week, tokens);
+      if (isToday) add(entry.periods.today, tokens);
+    }
+  }
+
+  return [...buckets.values()]
+    .sort((a, b) => b.periods.week.total - a.periods.week.total || b.periods.all.total - a.periods.all.total)
+    .slice(0, 10);
 }
 
 /** The first day with tokens in a CLI's ledger, or null. */
@@ -958,6 +1082,7 @@ export class UsageScanner {
   /** The least time between two writes of the ledger while counts keep growing; 0 writes after every pass that found more. */
   private readonly ledgerEveryMs: number;
   private readonly onChanged?: () => void;
+  private readonly workspaces?: () => ReadonlyArray<{ id: string; name: string; path: string }>;
   private ledger: Ledger | null = null;
   private lastLocalAt: Record<string, string> = {};
   /** The last pass's result and when it ended, for callers that don't need a newer one. */
@@ -974,12 +1099,21 @@ export class UsageScanner {
       ledger = null,
       ledgerEveryMs = 0,
       onChanged,
-    }: { now?: () => Date; env?: NodeJS.ProcessEnv; ledger?: string | null; ledgerEveryMs?: number; onChanged?: () => void } = {},
+      workspaces,
+    }: {
+      now?: () => Date;
+      env?: NodeJS.ProcessEnv;
+      ledger?: string | null;
+      ledgerEveryMs?: number;
+      onChanged?: () => void;
+      workspaces?: () => ReadonlyArray<{ id: string; name: string; path: string }>;
+    } = {},
   ) {
     this.now = now;
     this.ledgerFile = ledger;
     this.ledgerEveryMs = ledgerEveryMs;
     this.onChanged = onChanged;
+    this.workspaces = workspaces;
     const claudeRoots = (env.CLAUDE_CONFIG_DIR ? env.CLAUDE_CONFIG_DIR.split(",") : [path.join(home, ".claude"), path.join(home, ".config", "claude")]).map((root) =>
       path.join(root.trim(), "projects"),
     );
@@ -1058,9 +1192,11 @@ export class UsageScanner {
    */
   async snapshot(): Promise<UsageLocalSnapshot> {
     await this.scan({ maxAgeMs: SNAPSHOT_MAX_AGE_MS });
+    const ledger = this.loadLedger();
     return {
-      days: mergeUsageDays(this.loadLedger().days, []),
+      days: mergeUsageDays(ledger.days, []),
       lastAt: { ...this.lastLocalAt },
+      ...(ledger.zone ? { zone: ledger.zone } : {}),
     };
   }
 
@@ -1142,6 +1278,7 @@ export class UsageScanner {
     return {
       sources,
       scannedAt: local.scannedAt,
+      ...(local.byWorkspace?.length ? { byWorkspace: local.byWorkspace } : {}),
       pooledMachines: input.peers.map((peer) => peer.name),
       ...waiting,
     };
@@ -1173,6 +1310,7 @@ export class UsageScanner {
     const live = new Set<string>();
     const found: Array<Omit<UsageSource, "periods">> = [];
     const nextLastAt: Record<string, string> = {};
+    const scannedFolders = new Map<string, Map<string, Tokens>>();
 
     for (const source of this.sources) {
       // The days since the last pass may have grown while VibeForge was closed, so they are read
@@ -1199,6 +1337,17 @@ export class UsageScanner {
               into.set(model, sum);
             }
             days.set(day, into);
+          }
+          if (state.folderTally) {
+            for (const [day, byFolder] of state.folderTally) {
+              const intoDay = scannedFolders.get(day) ?? new Map<string, Tokens>();
+              for (const [folder, tokens] of byFolder) {
+                const sum = intoDay.get(folder) ?? zero();
+                add(sum, tokens);
+                intoDay.set(folder, sum);
+              }
+              scannedFolders.set(day, intoDay);
+            }
           }
         }
       }
@@ -1230,9 +1379,24 @@ export class UsageScanner {
         lastAt: isoLastAt,
       });
     }
+    // Merge scanned folder token totals into the ledger (monotonic per day/folder, reset on timezone move).
+    if (scannedFolders.size) {
+      ledger.folders ??= {};
+      if (moved) for (const day of Object.keys(ledger.folders)) if (startOf(day) >= windowStart) delete ledger.folders[day];
+      for (const [day, byFolder] of scannedFolders) {
+        ledger.folders[day] ??= {};
+        const into = ledger.folders[day];
+        for (const [folder, tokens] of byFolder) {
+          if (tokens.total <= (into[folder]?.total ?? 0)) continue;
+          into[folder] = { ...tokens };
+          changed = true;
+        }
+      }
+    }
     // Every CLI's all-time bars go back as far as the oldest one's, so their columns line up.
     const weeks = weeksSince(found.map((source) => source.since).filter((day): day is string => day !== null).sort()[0] ?? null, now);
     const sources: UsageSource[] = found.map((source) => ({ ...source, periods: periodsOf(ledger.days[source.id], now, weeks) }));
+    const byWorkspace = aggregateWorkspaceUsage(ledger.folders, this.workspaces?.() ?? [], now);
 
     // Forget files that fell out of the window; their days are in the ledger.
     for (const [file, state] of this.files) {
@@ -1241,7 +1405,11 @@ export class UsageScanner {
       this.files.delete(file);
     }
     this.lastLocalAt = nextLastAt;
-    const summary = { sources, scannedAt: now.toISOString() };
+    const summary: UsageSummary = {
+      sources,
+      scannedAt: now.toISOString(),
+      ...(byWorkspace.length ? { byWorkspace } : {}),
+    };
     this.last = { summary, at: Date.now() };
     if (changed) {
       this.saveLedger();

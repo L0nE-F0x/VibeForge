@@ -1,6 +1,8 @@
 import type { DictateButton, DictateKeys, SendButton } from "../shared/dictation.js";
 import type { MessageView } from "../shared/inbox.js";
 import type { AgyOrchestratorConfig, SessionLaunchConfig } from "../shared/launch-options.js";
+import type { WorkspaceServiceConfig } from "../shared/playbooks.js";
+import type { TaskChecklistItem } from "../shared/task-graph.js";
 import type { MessageLimit } from "../shared/message-limit.js";
 import type { SecuritySettings } from "../shared/security.js";
 import type { ProgramStatus } from "../shared/terminal-look.js";
@@ -132,6 +134,8 @@ export interface Routine {
   skippedSlots: SkippedSlots | null;
   /** Start even while another coding CLI is busy in the agent's folder, instead of waiting a turn. */
   shareCheckout: boolean;
+  /** Optional target folder chosen from the agent's allowed folders; omitted uses the agent's first folder. */
+  cwd?: string;
   /** Optional CLI override when running this routine with a different engine than the agent's own. */
   engine?: string;
   /** Optional model override passed before the first prompt. */
@@ -178,6 +182,12 @@ export interface Task {
   cliMode?: string;
   /** Optional Antigravity Orchestrator config override. */
   agyOrchestrator?: AgyOrchestratorConfig;
+  /** Upstream task IDs that must reach "done" before this task is unblocked. */
+  blockedBy?: string[];
+  /** Optional interactive acceptance checklist rendered on the task and injected into its prompt. */
+  checklist?: TaskChecklistItem[];
+  /** Explicitly armed by the user ("Start when dependencies finish"); never set automatically on create/save. */
+  queuedOnDeps?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -213,7 +223,7 @@ export interface RunMeta {
   continuedFrom: string | null;
   /** How a routine run ended, or why it stays open ("question"). */
   result?: RoutineRunResult | null;
-  /** Resolved local CLI harness (`"opencode" | "claude" | "codex"`) when run via Local AI. */
+  /** Resolved local CLI harness (`"opencode" | "claude" | "codex" | "pi"`) when run via Local AI. */
   localHarness?: string | null;
   /** Resolved model id when run via Local AI. */
   localModel?: string | null;
@@ -254,7 +264,7 @@ export interface Engine extends EngineRow {
   local?: boolean;
 }
 
-export type LocalHarness = "auto" | "opencode" | "claude" | "codex";
+export type LocalHarness = "auto" | "opencode" | "claude" | "codex" | "pi";
 
 /** What Viby plans with while Local mode is on: its own planner from the Viby settings, or the Local AI server. */
 export type VibyRoute = "cloud" | "local";
@@ -593,6 +603,8 @@ export interface Workspace {
   categories?: string[];
   /** What files/folders to bring into separate copies of this workspace, and an optional setup command. */
   copySetup?: WorkspaceCopySetup;
+  /** User-saved companion services / dev commands for this workspace (in addition to `.vibeforge/playbook.yaml`). */
+  services?: WorkspaceServiceConfig[];
 }
 
 export type RailPosition = "left" | "top";
@@ -688,6 +700,10 @@ export interface LiveSession {
   needsInput?: boolean;
   /** Local model id when launched through the Local AI engine. */
   localModel?: string | null;
+  /** Companion service metadata when launched from a workspace playbook. */
+  serviceId?: string | null;
+  serviceName?: string | null;
+  serviceUrl?: string | null;
 }
 
 export type CodeWorkbenchScope = "exited" | "idle" | "stale" | "all";

@@ -1,4 +1,6 @@
+import os from "node:os";
 import path from "node:path";
+import { resolveCodexHomeSync } from "./codex-effort.js";
 
 // Reading a CLI's own session log, and turning Markdown into spoken words for Viby.
 // A CLI's own session log says it better than its screen does: Claude Code keeps one JSONL file
@@ -239,10 +241,12 @@ export function claudeLogCwd(head: string): string | null {
 
 // ------------------------------------------------------------------ Codex
 
-/** Codex's day folder for a date: `$CODEX_HOME/sessions/YYYY/MM/DD` or `~/.codex/sessions/YYYY/MM/DD`. */
+/** Codex's day folder for a date: `$CODEX_HOME/sessions/YYYY/MM/DD`, Omarchy's active Codex home, or `~/.codex/sessions/YYYY/MM/DD`. */
 export function codexDayDir(home: string, date: Date): string {
   const pad = (n: number) => String(n).padStart(2, "0");
-  const root = process.env.CODEX_HOME?.trim() || path.join(home, ".codex");
+  const root =
+    process.env.CODEX_HOME?.trim() ||
+    (path.resolve(home) === path.resolve(os.homedir()) ? resolveCodexHomeSync() : path.join(home, ".codex"));
   return path.join(root, "sessions", String(date.getFullYear()), pad(date.getMonth() + 1), pad(date.getDate()));
 }
 
@@ -508,7 +512,7 @@ export function kimiTurn(log: LogInput, since: number, words = ""): Turn {
   const turnId = rows[start].turnId;
   let lastText = "";
   for (const row of rows.slice(start + 1)) {
-    if (row.type === "turn.prompt") return { prompted: true, matched, reply: null };
+    if (row.type === "turn.prompt") return { prompted: true, matched, reply: lastText || null };
     const message = (row.message as { message?: { role?: unknown; content?: unknown } } | undefined)?.message;
     if (row.type === "agent.message.appended" && message?.role === "assistant" && Array.isArray(message.content)) {
       const text = message.content
@@ -570,7 +574,7 @@ export function copilotTurn(log: LogInput, since: number, words = ""): Turn {
   let lastText = "";
   for (let i = start + 1; i < rows.length; i++) {
     const row = rows[i];
-    if (copilotPromptText(row) !== null) return { prompted: true, matched, reply: null };
+    if (copilotPromptText(row) !== null) return { prompted: true, matched, reply: lastText || null };
     if (row.type === "assistant.message") {
       const data = row.data as { content?: unknown; text?: unknown } | undefined;
       const text = typeof data?.content === "string" ? data.content : typeof data?.text === "string" ? data.text : "";
@@ -603,7 +607,7 @@ export function opencodeTurn(log: LogInput, since: number, words = ""): Turn {
   let completed = false;
   for (let i = start + 1; i < rows.length; i++) {
     const row = rows[i];
-    if (row.type === "user") return { prompted: true, matched, reply: null };
+    if (row.type === "user") return { prompted: true, matched, reply: lastText || null };
     if (row.type === "assistant" && typeof row.text === "string" && row.text.trim()) {
       lastText = row.text.trim();
       if (row.done === true) completed = true;

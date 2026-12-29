@@ -6,8 +6,10 @@ import {
   Check,
   CheckCheck,
   ChevronDown,
+  Copy,
   FolderOpen,
   FolderPlus,
+  Gauge,
   History,
   MessageSquarePlus,
   MessagesSquare,
@@ -24,7 +26,7 @@ import {
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useChatAttention } from "../attention.js";
 import { formatAgyOrchestratorSummary, launchKind, sameAgyOrchestrator, type AgyOrchestratorConfig } from "../../shared/launch-options.js";
-import { AgyOrchestratorPicker } from "../components/AgyOrchestratorPicker.js";
+import { LaunchOptionsFields } from "../components/LaunchOptionsFields.js";
 import type { Agent, AgentTier, ChatView, Engine, LiveSession } from "../../shared/api.js";
 import { type MemoryProposal, withAppendedLines } from "../../shared/memory.js";
 import { dayKey, listText } from "../../shared/text.js";
@@ -39,7 +41,7 @@ import { Avatar, Button, Chip, Empty, Field, Input, Modal, Notice, SecretNote, S
 import { Welcome, WelcomeList, WelcomeRow } from "../components/Welcome.js";
 import { ListBar, NoMatch, PickMark, activeFilterLabels, useList, type ListLabels, type ListRules } from "../components/ListTools.js";
 import { matchesQuery, nameOrder, timeOf, type ListSpec } from "../list-view.js";
-import { deleteEach, useAction, useConfirm, useDeleted, useDeletedMany, useDropMissing, useNav, useToast, type AgentTab, type Route } from "../state.js";
+import { deleteEach, useAction, useConfirm, useDeleted, useDeletedMany, useDropMissing, useNav, useOptionalNav, useToast, type AgentTab, type Route } from "../state.js";
 import { forget, recall, remember } from "../remember.js";
 import { isShortcut } from "../shortcuts.js";
 import { RunRow } from "./Home.js";
@@ -417,13 +419,27 @@ function FolderList({ places, onRemove }: { places: string[]; onRemove?: (place:
 }
 
 const NEW_AGENT_DRAFT = "agent:new";
-const BLANK_AGENT: { name: string; brief: string; engine: string; places: string[]; allowRoutines: boolean; goodAt: string; agyOrchestrator: AgyOrchestratorConfig | null } = {
+const BLANK_AGENT: {
+  name: string;
+  brief: string;
+  engine: string;
+  places: string[];
+  allowRoutines: boolean;
+  goodAt: string;
+  model: string;
+  effort: string;
+  cliMode: string;
+  agyOrchestrator: AgyOrchestratorConfig | null;
+} = {
   name: "",
   brief: "",
   engine: "",
   places: [],
   allowRoutines: true,
   goodAt: "",
+  model: "",
+  effort: "",
+  cliMode: "",
   agyOrchestrator: null,
 };
 const TEMPLATES = ["builder", "reviewer", "fixer", "tester"] as const;
@@ -554,12 +570,14 @@ function NewAgent({ onClose, onCreated }: { onClose: () => void; onCreated: (age
   const [form, setForm] = useDraftState(NEW_AGENT_DRAFT, BLANK_AGENT);
   const { name, brief, engine, places, allowRoutines, agyOrchestrator } = form;
   const goodAt = form.goodAt ?? "";
+  const model = form.model ?? "";
+  const effort = form.effort ?? "";
+  const cliMode = form.cliMode ?? "";
   const selectedEngineRow = engines.find((item) => item.id === engine) ?? null;
   const isAgyEngine = Boolean(selectedEngineRow && launchKind(selectedEngineRow) === "agy");
   const setName = (next: string) => setForm((prev) => ({ ...prev, name: next }));
   const setBrief = (next: string) => setForm((prev) => ({ ...prev, brief: next }));
-  const setEngine = (next: string) => setForm((prev) => ({ ...prev, engine: next }));
-  const setAgyOrchestrator = (next: AgyOrchestratorConfig | null) => setForm((prev) => ({ ...prev, agyOrchestrator: next }));
+  const setEngine = (next: string) => setForm((prev) => ({ ...prev, engine: next, model: "", effort: "", cliMode: "", agyOrchestrator: null }));
   const setPlaces = (update: (prev: string[]) => string[]) => setForm((prev) => ({ ...prev, places: update(prev.places) }));
   const setAllowRoutines = (next: boolean) => setForm((prev) => ({ ...prev, allowRoutines: next }));
 
@@ -580,6 +598,9 @@ function NewAgent({ onClose, onCreated }: { onClose: () => void; onCreated: (age
       engine,
       places,
       allowRoutines,
+      ...(model.trim() ? { model: model.trim() } : {}),
+      ...(effort.trim() ? { effort: effort.trim() } : {}),
+      ...(cliMode.trim() ? { cliMode: cliMode.trim() } : {}),
       ...(isAgyEngine && agyOrchestrator ? { agyOrchestrator } : {}),
       ...(goodAt.trim() ? { goodAt: goodAt.trim() } : {}),
     });
@@ -652,13 +673,13 @@ function NewAgent({ onClose, onCreated }: { onClose: () => void; onCreated: (age
           <EngineSelect engines={engines} value={engine} onChange={setEngine} />
         </Field>
       </div>
-      {isAgyEngine && (
-        <AgyOrchestratorPicker
-          variant="form"
-          engine={selectedEngineRow}
-          value={agyOrchestrator}
-          onChange={setAgyOrchestrator}
-          testId="agent-new-agy-orch"
+      {selectedEngineRow && (
+        <LaunchOptionsFields
+          engines={engines}
+          baseEngineId={engine}
+          value={{ model, effort, cliMode, agyOrchestrator }}
+          onChange={(patch) => setForm((prev) => ({ ...prev, ...patch }))}
+          testId="agent-new"
         />
       )}
       <Field label={t("agents.brief")} hint={t("agents.briefHint")}>
@@ -689,15 +710,46 @@ function AgentDetail({ agent, tab, chatId }: { agent: Agent; tab: AgentTab; chat
   const engines = useEngines().data ?? [];
   const workspaces = useWorkspaces().data?.workspaces ?? [];
   const agents = useAgents().data ?? [];
+  const skills = useSkills().data ?? [];
   const sessions = useLive().data ?? [];
   const engine = engines.find((item) => item.id === agent.engine);
   const chats = useChats(agent.id).data ?? [];
   const liveCode = sessions.filter((session) => session.agentId === agent.id && !session.chatId && session.workspaceId);
   const runs = useQuery(`runs:agent:${agent.id}`, ["runs"], () => call("runs.list", { agentId: agent.id, limit: AGENT_RUNS }));
+  const memory = useQuery(`memory:${agent.id}`, ["agents"], () => call("agents.readMemory", agent.id), { what: "load.memory" });
   const proposals = useProposals(agent.id).data ?? [];
   const [openingCode, setOpeningCode] = useState(false);
   const setTab = (next: AgentTab) => go({ view: "agents", agentId: agent.id, tab: next, chatId: next === "chats" ? (chatId ?? lastChat(agent.id)) : undefined });
   const showChatsTab = chats.length > 0 || tab === "chats";
+
+  const budget = useMemo(() => {
+    const est = (text: string) => Math.ceil(text.trim().length / 4);
+    const briefTokens = est(agent.brief);
+    const cleanMem = (memory.data ?? "").replace(/^\s*<!--[\s\S]*?-->\s*/, "").trim();
+    const memoryTokens = est(cleanMem);
+    const attached = skills.filter((item) => agent.skills.includes(item.id));
+    const skillsTokens = attached.reduce((sum, item) => sum + est(item.body), 0);
+    const total = briefTokens + memoryTokens + skillsTokens;
+    return { total, briefTokens, memoryTokens, skillsTokens, skillCount: attached.length, heavy: total > 8000 };
+  }, [agent.brief, agent.skills, memory.data, skills]);
+
+  const [duplicateAgent, duplicating] = useAction(async () => {
+    const created = await call("agents.save", {
+      name: t("common.copyName", { name: agent.name }),
+      engine: agent.engine,
+      brief: agent.brief,
+      places: agent.places,
+      skills: agent.skills,
+      allowRoutines: agent.allowRoutines,
+      goodAt: agent.goodAt,
+      tier: agent.tier,
+      ...(agent.model ? { model: agent.model } : {}),
+      ...(agent.effort ? { effort: agent.effort } : {}),
+      ...(agent.cliMode ? { cliMode: agent.cliMode } : {}),
+      ...(agent.agyOrchestrator ? { agyOrchestrator: agent.agyOrchestrator } : {}),
+    });
+    go({ view: "agents", agentId: created.id, tab: "brief" });
+  }, t("agents.createFailed"));
 
   return (
     <div className="main">
@@ -713,6 +765,20 @@ function AgentDetail({ agent, tab, chatId }: { agent: Agent; tab: AgentTab; chat
             {agent.allowRoutines ? "" : ` · ${t("agents.routinesOff")}`}
           </div>
         </div>
+        <Chip
+          icon={Gauge}
+          tone={budget.heavy ? "warn" : undefined}
+          title={t("agents.budgetTip", {
+            total: budget.total.toLocaleString(t.language),
+            brief: budget.briefTokens.toLocaleString(t.language),
+            memory: budget.memoryTokens.toLocaleString(t.language),
+            skills: budget.skillsTokens.toLocaleString(t.language),
+            count: budget.skillCount,
+          })}
+        >
+          {t("agents.budgetChip", { total: budget.total.toLocaleString(t.language) })}
+        </Chip>
+        <Button size="sm" variant="ghost" icon={Copy} busy={duplicating} tip={t("common.duplicate")} onClick={() => void duplicateAgent()} />
         {liveCode.length > 0 && (
           <Button
             icon={SquareTerminal}
@@ -1044,6 +1110,7 @@ export function ProposedMemory({
   onDrop: (ids: string[]) => void;
 }) {
   const t = useT();
+  const nav = useOptionalNav();
   if (!proposals.length) return null;
   const all = proposals.map((item) => item.id);
   return (
@@ -1072,6 +1139,15 @@ export function ProposedMemory({
               </span>
               <span className="hstack wrap faint" style={{ gap: 6 }}>
                 <span>{dayKey(item.at)}</span>
+                {item.runId && (
+                  <button
+                    type="button"
+                    className="link"
+                    onClick={() => nav?.go({ view: "runs", runId: item.runId!, filter: "all" })}
+                  >
+                    {t("tasks.openRun")}
+                  </button>
+                )}
                 {item.flags.length > 0 && (
                   <>
                     {item.flags.map((flag) => (
@@ -1219,10 +1295,30 @@ function FoldersTab({ agent }: { agent: Agent }) {
 }
 
 /** An agent's Settings tab as its form shows it. */
-type AgentSettings = { name: string; engine: string; allow: boolean; goodAt: string; tier: AgentTier; agyOrchestrator: AgyOrchestratorConfig | null };
+type AgentSettings = {
+  name: string;
+  engine: string;
+  allow: boolean;
+  goodAt: string;
+  tier: AgentTier;
+  model: string;
+  effort: string;
+  cliMode: string;
+  agyOrchestrator: AgyOrchestratorConfig | null;
+};
 
 function settingsOf(agent: Agent): AgentSettings {
-  return { name: agent.name, engine: agent.engine, allow: agent.allowRoutines, goodAt: agent.goodAt, tier: agent.tier, agyOrchestrator: agent.agyOrchestrator ?? null };
+  return {
+    name: agent.name,
+    engine: agent.engine,
+    allow: agent.allowRoutines,
+    goodAt: agent.goodAt,
+    tier: agent.tier,
+    model: agent.model ?? "",
+    effort: agent.effort ?? "",
+    cliMode: agent.cliMode ?? "",
+    agyOrchestrator: agent.agyOrchestrator ?? null,
+  };
 }
 
 /** Compared as the core keeps them, so a stray space doesn't keep an autosave going. */
@@ -1230,6 +1326,9 @@ const SETTINGS_RULES: EditRules<AgentSettings> = {
   name: (value, saved) => value.trim() !== saved,
   goodAt: (value, saved) => oneLine(value ?? "") !== saved,
   tier: (value, saved) => (value ?? "") !== saved,
+  model: (value, saved) => (value ?? "").trim() !== (saved ?? ""),
+  effort: (value, saved) => (value ?? "").trim() !== (saved ?? ""),
+  cliMode: (value, saved) => (value ?? "").trim() !== (saved ?? ""),
   agyOrchestrator: (value, saved) => !sameAgyOrchestrator(value ?? undefined, saved ?? undefined),
 };
 
@@ -1243,6 +1342,9 @@ export function agentWithSettings(agent: Agent, changed: Partial<AgentSettings>)
     ...(changed.allow !== undefined ? { allowRoutines: changed.allow } : {}),
     ...(changed.goodAt !== undefined ? { goodAt: changed.goodAt ?? "" } : {}),
     ...(changed.tier !== undefined ? { tier: changed.tier ?? "" } : {}),
+    ...(changed.model !== undefined ? { model: changed.model.trim() } : {}),
+    ...(changed.effort !== undefined ? { effort: changed.effort.trim() } : {}),
+    ...(changed.cliMode !== undefined ? { cliMode: changed.cliMode.trim() } : {}),
     ...(changed.agyOrchestrator !== undefined ? { agyOrchestrator: changed.agyOrchestrator } : existingOrch ? { agyOrchestrator: existingOrch } : {}),
   };
 }
@@ -1259,15 +1361,16 @@ function SettingsTab({ agent }: { agent: Agent }) {
   // or another computer shows here, and the next save doesn't undo it (see useDraftEdits).
   const form = useDraftEdits(`agent:${agent.id}:settings`, settingsOf(agent), SETTINGS_RULES);
   const { name, engine, allow, goodAt, tier, agyOrchestrator } = form.fields;
+  const model = form.fields.model ?? "";
+  const effort = form.fields.effort ?? "";
+  const cliMode = form.fields.cliMode ?? "";
   const setName = (next: string) => form.set({ name: next });
-  const setEngine = (next: string) => form.set({ engine: next });
+  const setEngine = (next: string) => form.set({ engine: next, model: "", effort: "", cliMode: "", agyOrchestrator: null });
   const setAllow = (next: boolean) => form.set({ allow: next });
   const setGoodAt = (next: string) => form.set({ goodAt: next });
   const setTier = (next: AgentTier) => form.set({ tier: next });
-  const setAgyOrchestrator = (next: AgyOrchestratorConfig | null) => form.set({ agyOrchestrator: next });
   const dirty = form.dirty;
   const engineRow = useMemo(() => engines.find((item) => item.id === engine), [engines, engine]);
-  const isAgyEngine = Boolean(engineRow && launchKind(engineRow) === "agy");
 
   const [save, saving] = useAction(async () => {
     const changed = form.changed;
@@ -1313,13 +1416,13 @@ function SettingsTab({ agent }: { agent: Agent }) {
           <Notice tone="accent">{t("agents.switching", { engine: engineRow?.label ?? engine })}</Notice>
         )}
         {engine === agent.engine && <EngineStandIn agentId={agent.id} />}
-        {isAgyEngine && (
-          <AgyOrchestratorPicker
-            variant="form"
-            engine={engineRow}
-            value={agyOrchestrator}
-            onChange={setAgyOrchestrator}
-            testId="agent-settings-agy-orch"
+        {engineRow && (
+          <LaunchOptionsFields
+            engines={engines}
+            baseEngineId={engine}
+            value={{ model, effort, cliMode, agyOrchestrator }}
+            onChange={(patch) => form.set(patch)}
+            testId="agent-settings"
           />
         )}
         <Toggle checked={allow} onChange={setAllow} label={t("agents.allowRoutines")} />

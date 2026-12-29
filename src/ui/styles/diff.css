@@ -432,3 +432,132 @@
 .tok-ty {
   color: color-mix(in srgb, var(--cyan) 80%, var(--fg));
 }
+
+/* Interactive Review Studio: Split view, intraline highlights, context expansion, card actions */
+.diff-file.is-active {
+  background: var(--sel-fill);
+}
+
+.diff-head-action {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border: 1px solid transparent;
+  color: var(--fg-3);
+}
+
+.diff-head-action:hover {
+  border-color: var(--hover-line);
+  color: var(--accent);
+  background: var(--hover-fill);
+}
+
+.diff-hunk-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.diff-expand-btn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 7px;
+  border: 1px solid color-mix(in srgb, var(--cyan) 36%, transparent);
+  background: color-mix(in srgb, var(--cyan) 10%, transparent);
+  color: var(--cyan);
+  font-family: var(--font-ui);
+  font-size: var(--fs-xs);
+  cursor: pointer;
+}
+
+.diff-expand-btn:hover {
+  background: color-mix(in srgb, var(--cyan) 18%, transparent);
+}
+
+.diff-row.is-expanded,
+.diff-split-row.is-expanded {
+  opacity: 0.85;
+  background: color-mix(in srgb, var(--bg-dark) 50%, transparent);
+}
+
+/* Intraline character-level change accent */
+.diff-row.add .diff-intra,
+.diff-split-side.add .diff-intra {
+  background: color-mix(in srgb, var(--green) 28%, transparent);
+  border-radius: 2px;
+}
+
+.diff-row.del .diff-intra,
+.diff-split-side.del .diff-intra {
+  background: color-mix(in srgb, var(--red) 28%, transparent);
+  border-radius: 2px;
+}
+
+/* Side-by-side split diff table */
+.diff-table.is-split {
+  overflow-x: auto;
+}
+
+.diff-split-row {
+  display: grid;
+  grid-template-columns: minmax(280px, 1fr) minmax(280px, 1fr);
+  min-width: max(100%, 560px);
+}
+
+.diff-split-side {
+  display: flex;
+  align-items: baseline;
+  min-width: 0;
+  overflow-x: auto;
+  padding-right: 10px;
+}
+
+.diff-split-side.left {
+  border-right: 1px solid var(--line);
+}
+
+.diff-split-side.is-empty {
+  background: color-mix(in srgb, var(--bg-dark) 45%, transparent);
+}
+
+.diff-split-side.add {
+  color: var(--fg);
+  background: color-mix(in srgb, var(--green) 9%, transparent);
+}
+
+.diff-split-side.del {
+  color: var(--fg);
+  background: color-mix(in srgb, var(--red) 9%, transparent);
+}
+
+.diff-split-side.can-note {
+  cursor: pointer;
+}
+
+.diff-split-side.can-note:hover {
+  outline: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
+  outline-offset: -1px;
+}
+
+.diff-split-side.has-note {
+  background: color-mix(in srgb, var(--accent) 7%, transparent);
+}
+
+.diff-split-side.add .diff-sign {
+  color: var(--green);
+}
+
+.diff-split-side.del .diff-sign {
+  color: var(--red);
+}
+
+.diff-split-side .diff-code {
+  white-space: pre-wrap;
+  word-break: break-word;
+}

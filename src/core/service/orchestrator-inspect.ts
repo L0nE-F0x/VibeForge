@@ -5,6 +5,7 @@ import { isCodingCli } from "../checkout.js";
 import { doingWords, ringLines } from "../doing-text.js";
 import { discoverExternalSessions, formatExternalSessionLine } from "../external-sessions.js";
 import { isDirectory } from "../fsx.js";
+import { discoverWorkspacePlaybook } from "../playbooks.js";
 import { matchProtectedPath } from "../protected-paths.js";
 import { parseComputerSurface, parseOptions } from "../../shared/orchestrator.js";
 import { localStamp } from "../../shared/reminders.js";
@@ -153,6 +154,29 @@ export async function inspectOrchestratorStep(deps: InspectDeps, step: Orchestra
     return denied() ?? { summary: shot.summary, details: shot.details, imagePath: shot.path };
   }
 
+  if (step.action === "services" || /^(?:workspace\s+)?services?\b|playbooks?\b/i.test(`${step.prompt} ${step.target}`.trim())) {
+    const allWs = deps.core.store.readWorkspaces();
+    const targetText = `${step.target} ${step.prompt}`.toLowerCase();
+    const ws =
+      (step.workspaceId && deps.core.workspaceById(step.workspaceId)) ||
+      allWs.workspaces.find((w) => targetText.includes(w.name.toLowerCase()) || targetText.includes(w.id.toLowerCase())) ||
+      (allWs.lastWorkspaceId ? deps.core.workspaceById(allWs.lastWorkspaceId) : null) ||
+      allWs.workspaces[0] ||
+      null;
+    if (!ws) return { summary: "No workspaces configured.", details: "Add a workspace first to inspect playbook services." };
+    const protectedPaths = deps.core.store.readSettings().security.protectedPaths;
+    const services = discoverWorkspacePlaybook(ws.path, ws.services, protectedPaths, deps.core.home);
+    const liveServices = deps.core.listLive().filter((s) => s.workspaceId === ws.id && s.serviceId);
+    const lines = services.map((svc) => {
+      const running = liveServices.find((s) => s.serviceId === svc.id);
+      return `- ${svc.name} [${svc.source}] · \`${svc.command}\`${svc.url ? ` (${svc.url})` : ""}${running ? " · RUNNING" : ""}`;
+    });
+    return {
+      summary: `${ws.name}: ${services.length} service${services.length === 1 ? "" : "s"} (${liveServices.length} running)`,
+      details: lines.length ? lines.join("\n") : `No playbook or auto-discovered services found in ${ws.name}.`,
+      untrusted: true,
+    };
+  }
   if (step.action === "external-sessions" || /\bexternal[- ]sessions?\b/i.test(`${step.prompt} ${step.target}`)) {
     const driver = deps.computer ?? deps.core.options.host.computer;
     const windows = driver ? await driver.listWindows().catch(() => []) : [];
@@ -160,7 +184,7 @@ export async function inspectOrchestratorStep(deps: InspectDeps, step: Orchestra
     const found = discoverExternalSessions({
       windows,
       engineRows: deps.core.store.readEngineRows(),
-      home: deps.core.options.home ?? os.homedir(),
+      home: deps.core.home,
       excludePids,
     });
     const summary = found.length
@@ -1109,7 +1133,11 @@ export async function lookupOrchestrator(deps: InspectDeps, query: string): Prom
   );
   for (const line of wsResults) if (line) lines.push(line);
 
-  const roots = new Set<string>([path.resolve(expandHome(deps.projectsFolder())), path.join(os.homedir(), "Projects")]);
+  const roots = new Set<string>([
+    path.resolve(expandHome(deps.projectsFolder())),
+    path.join(deps.core.home, "Projects"),
+    path.join(os.homedir(), "Projects"),
+  ]);
   const byPath = raw.includes("/");
   const strong: string[] = [];
   const weak: string[] = [];

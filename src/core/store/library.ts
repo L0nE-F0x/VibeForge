@@ -4,6 +4,7 @@ import path from "node:path";
 import { parse, stringify } from "yaml";
 import type { MemoryFlag, MemoryProposal } from "../../shared/memory.js";
 import { cleanModel, normalizeAgyOrchestrator, normalizeEffort } from "../../shared/launch-options.js";
+import { normalizeChecklist } from "../../shared/task-graph.js";
 import { tildify } from "../../shared/text.js";
 import { noteOwnDelete, writeFileAtomic } from "../fsx.js";
 import { normalizeRoutineTimeout } from "../routines.js";
@@ -183,6 +184,7 @@ const ROUTINE_SHAPE: Shape = {
     lastMissedAt: true,
     skippedSlots: true,
     shareCheckout: true,
+    cwd: true,
     engine: true,
     model: true,
     effort: true,
@@ -245,6 +247,9 @@ const TASK_SHAPE: Shape = {
     effort: true,
     cliMode: true,
     agyOrchestrator: true,
+    blockedBy: true,
+    checklist: true,
+    queuedOnDeps: true,
     createdAt: true,
     updatedAt: true,
   } satisfies Record<keyof Task, true>),
@@ -326,6 +331,8 @@ export function skillDocument(skill: Skill, saved: unknown = null): string {
 function normalizeRoutine(id: string, value: unknown): Routine | null {
   if (!value || typeof value !== "object") return null;
   const record = value as Record<string, unknown>;
+  const rawCwd = str(record.cwd).trim();
+  const cwd = rawCwd ? fromHome(rawCwd) : "";
   const engine = str(record.engine).trim();
   const model = str(record.model).trim();
   const effort = str(record.effort).trim().toLowerCase();
@@ -346,6 +353,7 @@ function normalizeRoutine(id: string, value: unknown): Routine | null {
     lastMissedAt: strOrNull(record.lastMissedAt),
     skippedSlots: skippedSlots(record.skippedSlots),
     shareCheckout: record.shareCheckout === true,
+    ...(cwd ? { cwd } : {}),
     ...(engine ? { engine } : {}),
     ...(model ? { model } : {}),
     ...(effort ? { effort } : {}),
@@ -372,6 +380,9 @@ function normalizeTask(id: string, value: unknown): Task | null {
   const effort = str(record.effort).trim().toLowerCase();
   const cliMode = str(record.cliMode).trim();
   const agyOrchestrator = normalizeAgyOrchestrator(record.agyOrchestrator);
+  const blockedBy = [...new Set(strList(record.blockedBy).filter((depId) => depId !== id))];
+  const checklist = normalizeChecklist(record.checklist);
+  const queuedOnDeps = record.queuedOnDeps === true;
   return {
     id,
     title: str(record.title) || id,
@@ -390,6 +401,9 @@ function normalizeTask(id: string, value: unknown): Task | null {
     ...(effort ? { effort } : {}),
     ...(cliMode ? { cliMode } : {}),
     ...(agyOrchestrator ? { agyOrchestrator } : {}),
+    ...(blockedBy.length ? { blockedBy } : {}),
+    ...(checklist.length ? { checklist } : {}),
+    ...(queuedOnDeps ? { queuedOnDeps: true } : {}),
     createdAt: str(record.createdAt),
     updatedAt: str(record.updatedAt),
   };

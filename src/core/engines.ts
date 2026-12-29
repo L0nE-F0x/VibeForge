@@ -1,6 +1,6 @@
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
+import { resolveCodexHomeSync } from "./codex-effort.js";
 import type { Engine, EngineRow } from "./types.js";
 
 export { cleanModel, effortLevels, launchKind, launchOptionArgs, takesModel, type LaunchKind } from "../shared/launch-options.js";
@@ -271,7 +271,7 @@ export function resumeArgsFromTranscript(row: EngineRow, transcript: string): st
  * then the person's own.
  */
 export function codexHasInstructions(home?: string, env: NodeJS.ProcessEnv = process.env): boolean {
-  const dir = home ? path.join(home, ".codex") : env.CODEX_HOME || path.join(os.homedir(), ".codex");
+  const dir = resolveCodexHomeSync({ home, env });
   try {
     return /^\s*developer_instructions\s*=/m.test(fs.readFileSync(path.join(dir, "config.toml"), "utf8"));
   } catch {
@@ -281,11 +281,11 @@ export function codexHasInstructions(home?: string, env: NodeJS.ProcessEnv = pro
 
 /**
  * The `vibeforge` commands a lead CLI may run without being asked each time: talking to the other
- * CLIs and handing work out, and nothing else. The launcher takes more (`--uninstall`,
- * `--purge-app`, `--rollback`, and anything else starts Electron), which is why the whole of
- * `vibeforge` is not allowed.
+ * CLIs, showing files in the Viewer, and handing work out, and nothing else. The launcher takes
+ * more (`--uninstall`, `--purge-app`, `--rollback`, and anything else starts Electron), which is
+ * why the whole of `vibeforge` is not allowed.
  */
-export const LEAD_COMMANDS = ["tell", "who", "inbox", "task", "apply", "remember", "viby status", "viby ask", "help"] as const;
+export const LEAD_COMMANDS = ["tell", "who", "inbox", "task", "apply", "remember", "show", "view", "viby status", "viby ask", "help"] as const;
 
 /**
  * Arguments that add `text` to a CLI's own instructions, for the CLIs that take some at start:

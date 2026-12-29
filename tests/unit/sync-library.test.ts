@@ -459,4 +459,28 @@ describe("two machines", () => {
     expect(record?.sections.memory).toBeUndefined();
     expect(record?.sections.tier).toBeUndefined();
   });
+
+  it("syncs agent model, effort, cliMode and agyOrchestrator settings across paired machines", async () => {
+    const a = machine(A, "Laptop");
+    const b = machine(B, "Desktop");
+    const agyOrchestrator = {
+      enabled: true,
+      planner: { model: "gemini-4-neon", effort: "high" },
+      executor: { model: "gemini-4-carbon", effort: "medium" },
+    };
+    agent(a, {
+      name: "Architect",
+      model: "claude-opus-4-6",
+      effort: "high",
+      cliMode: "plan",
+      agyOrchestrator,
+    });
+    turnOn(a, "agent", "architect");
+    await settle(a, b);
+    const synced = b.store.getAgent("architect");
+    expect(synced?.model).toBe("claude-opus-4-6");
+    expect(synced?.effort).toBe("high");
+    expect(synced?.cliMode).toBe("plan");
+    expect(synced?.agyOrchestrator).toEqual(agyOrchestrator);
+  });
 });

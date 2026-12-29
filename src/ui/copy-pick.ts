@@ -35,13 +35,28 @@ const NO_FILES: ReviewFile[] = [];
 
 const appliedOf = (files: readonly ReviewFile[]) => new Set(files.filter((file) => file.applied).map((file) => file.path));
 
+const fileAppliedSig = (files: readonly ReviewFile[]) => files.map((file) => `${file.path}\0${file.applied ? 1 : 0}`).join("\n");
+
 export function useCopyPick(files: readonly ReviewFile[] | null | undefined): CopyPick {
   const list = files ?? NO_FILES;
-  const [state, setState] = useState(() => ({ files: list, unticked: appliedOf(list) as ReadonlySet<string> }));
-  // A new list (another copy, or the same one after an Apply) starts again: what was applied unticked.
+  const sig = fileAppliedSig(list);
+  const [state, setState] = useState(() => ({
+    files: list,
+    sig,
+    unticked: appliedOf(list) as ReadonlySet<string>,
+  }));
+  // Preserve manual unticked choices across refetches that return a new array identity for the exact
+  // same files & applied states; when Apply or a new review changes `sig`, reset to `appliedOf(list)`.
   let current = state;
-  if (state.files !== list) {
-    current = { files: list, unticked: appliedOf(list) };
+  if (state.sig !== sig) {
+    current = {
+      files: list,
+      sig,
+      unticked: appliedOf(list),
+    };
+    setState(current);
+  } else if (state.files !== list) {
+    current = { ...state, files: list };
     setState(current);
   }
   const { unticked } = current;

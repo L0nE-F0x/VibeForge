@@ -26,6 +26,9 @@ export class TrayController {
   /** A call with Viby is on. */
   private onCall = false;
   private readonly autostartPath = autostartFile(process.env, os.homedir());
+  private autostartCache: { value: boolean; at: number } | null = null;
+  private hostCheckedAt = 0;
+  private hostMonitorActive = false;
 
   constructor(
     private readonly ctx: MainContext,
@@ -85,14 +88,20 @@ export class TrayController {
 
   /** Whether VibeForge starts at login. */
   get autostart(): boolean {
-    return readAutostart(this.autostartPath);
+    const now = Date.now();
+    if (this.autostartCache && now - this.autostartCache.at < 30_000) return this.autostartCache.value;
+    const value = readAutostart(this.autostartPath);
+    this.autostartCache = { value, at: now };
+    return value;
   }
 
   setAutostart(on: boolean): void {
     try {
       writeAutostart(this.autostartPath, on, this.launcher());
+      this.autostartCache = { value: on, at: Date.now() };
       this.ctx.log.info(`Start at login ${on ? "on" : "off"} (${this.autostartPath})`);
     } catch (error) {
+      this.autostartCache = null;
       this.ctx.log.warn(`Could not change the autostart entry: ${describeError(error)}`);
     }
   }
@@ -134,7 +143,7 @@ export class TrayController {
       waiters: isLocked ? [] : this.waiters.map((waiter) => (streaming ? maskForStream(waiter.label) : waiter.label)),
       sounds: settings.sounds.on,
       notify: settings.notify,
-      autostart: readAutostart(this.autostartPath),
+      autostart: this.autostart,
       call: isLocked ? false : this.onCall,
       locked: isLocked,
       lockEnabled: Boolean(settings.security?.lockEnabled),
@@ -183,7 +192,11 @@ export class TrayController {
   }
 
   /** Checks again whether anything hosts the tray, saying so in the log when that changed. */
-  refreshHost(): void {
+  refreshHost(force = false): void {
+    const now = Date.now();
+    // Skip redundant dbus-send subprocesses on rapid Hyprland focus flips while the monitor is active.
+    if (!force && this.hostMonitorActive && now - this.hostCheckedAt < 30_000) return;
+    this.hostCheckedAt = now;
     void this.findHost().then((found) => {
       if (found !== this.hosted) this.ctx.log.info(found ? "A tray host is back; closing the window keeps VibeForge in the tray" : "Nothing hosts the tray; closing the window quits VibeForge");
       this.hosted = found;
@@ -209,9 +222,11 @@ export class TrayController {
   /** Makes the icon again for each new tray host, as a bar restart needs. Returns a stop. */
   watchHost(): () => void {
     const { log } = this.ctx;
-    return watchTrayHost(
+    this.hostMonitorActive = true;
+    const stop = watchTrayHost(
       (owner) => {
         this.hosted = owner !== "";
+        this.hostCheckedAt = Date.now();
         if (!owner || !this.icon.shown) return;
         log.info("A new tray host; adding the icon to it");
         try {
@@ -222,5 +237,9 @@ export class TrayController {
       },
       (message) => log.warn(message),
     );
+    return () => {
+      this.hostMonitorActive = false;
+      stop();
+    };
   }
 }

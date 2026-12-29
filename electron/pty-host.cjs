@@ -690,6 +690,9 @@ const ALLOWED_SPAWN_ENV = new Set([
   "ANTHROPIC_DEFAULT_SONNET_MODEL",
   "ANTHROPIC_DEFAULT_HAIKU_MODEL",
   "ANTHROPIC_SMALL_FAST_MODEL",
+  "PI_CODING_AGENT_DIR",
+  "PI_OFFLINE",
+  "VIBEFORGE_LOCAL_API_KEY",
 ]);
 
 /** @param {Extract<PtyRequest, { op: "spawn" }>} msg */
@@ -881,6 +884,9 @@ function killSession(session) {
   session.killTimers.push(setTimeout(() => signalSession(session, "SIGKILL"), STOP_KILL_MS));
 }
 
+/** Coalesced /proc session map shared across concurrent stopping terminals within a 100 ms tick. */
+let procSessionsCache = { at: 0, bySid: /** @type {Map<number, number[]>} */ (new Map()) };
+
 /**
  * The processes still in a terminal's session, zombies aside. node-pty starts each terminal as a
  * session of its own, so this is everything started in it, background jobs included, but not a
@@ -889,13 +895,17 @@ function killSession(session) {
  * @returns {number[]}
  */
 function sessionMembers(sid) {
-  /** @type {number[]} */
-  const members = [];
+  const now = Date.now();
+  if (now - procSessionsCache.at < 100) {
+    return [...(procSessionsCache.bySid.get(sid) ?? [])];
+  }
+  /** @type {Map<number, number[]>} */
+  const bySid = new Map();
   let names;
   try {
     names = fs.readdirSync("/proc");
   } catch {
-    return members;
+    return [];
   }
   for (const name of names) {
     if (!/^\d+$/.test(name)) continue;
@@ -903,12 +913,18 @@ function sessionMembers(sid) {
       const stat = fs.readFileSync(`/proc/${name}/stat`, "utf8");
       // Fields after the command name: state ppid pgrp session ...
       const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
-      if (fields[0] !== "Z" && Number(fields[3]) === sid) members.push(Number(name));
+      if (fields[0] !== "Z") {
+        const memberSid = Number(fields[3]);
+        const list = bySid.get(memberSid);
+        if (list) list.push(Number(name));
+        else bySid.set(memberSid, [Number(name)]);
+      }
     } catch {
       /* gone already */
     }
   }
-  return members;
+  procSessionsCache = { at: now, bySid };
+  return [...(bySid.get(sid) ?? [])];
 }
 
 /**
@@ -1471,10 +1487,11 @@ setInterval(() => {
     } catch {
       found = null;
     }
-    const key = found ? found.argv.join("\0") : "";
+    const cwd = found ? readProcessCwd(found.tpgid) : readProcessCwd(session.pid);
+    const key = found ? `${found.tpgid}\0${cwd || ""}\0${found.argv.join("\0")}` : `shell\0${cwd || ""}`;
     if (key === (session.programKey || "")) continue;
     session.programKey = key;
-    send({ event: "program", ptyId: session.id, argv: found ? found.argv : null, cwd: found ? readProcessCwd(found.tpgid) : null });
+    send({ event: "program", ptyId: session.id, argv: found ? found.argv : null, cwd });
   }
 }, PROGRAM_POLL_MS).unref();
 

@@ -615,6 +615,8 @@ export function describeStepBrief(step: OrchestratorStep): string {
       if (/^(?:viewer|open[- ]?viewer|show[- ]?viewer|view[- ]?file)\b/.test(act)) {
         return target ? `opened ${target} in Viewer` : "opened Viewer";
       }
+      if (/^(?:start|run)[- ]?service$/.test(act)) return target ? `started service ${target}` : "started service";
+      if (/^(?:stop|kill)[- ]?service$/.test(act)) return target ? `stopped service ${target}` : "stopped service";
       return target ? `workbench (${target})` : act || "workbench";
     }
     case "chat": {

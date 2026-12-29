@@ -2,7 +2,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { WebglAddon } from "@xterm/addon-webgl";
-import { Terminal as XTerm, type IDisposable, type ILink, type ILinkHandler, type ITerminalOptions } from "@xterm/xterm";
+import { Terminal as XTerm, type IDecoration, type IDisposable, type ILink, type ILinkHandler, type IMarker, type ITerminalOptions } from "@xterm/xterm";
 import { ChevronDown, ChevronUp, X } from "lucide-react";
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState, type DragEvent, type MouseEvent as ReactMouseEvent, type RefObject } from "react";
 import type { ResolvedTerminalFile } from "../../shared/api.js";
@@ -20,7 +20,7 @@ import { mayTakeFocus } from "../overlays.js";
 import { usePrivacy, useShownPath } from "../privacy.js";
 import { useNav, useToast } from "../state.js";
 import { TerminalContextMenu, type TerminalContextMenuState, type TerminalMenuTarget } from "./TerminalContextMenu.js";
-import { hidePointerTip, showPointerTip } from "./Tooltip.js";
+import { hidePointerTip, showPointerTip, tipProps } from "./Tooltip.js";
 import { Button, Input } from "./ui.js";
 import { isShortcut } from "../shortcuts.js";
 import { notePtyInput } from "../voice.js";
@@ -39,9 +39,12 @@ const webgl = new WebglPool(10);
 const RESIZE_SETTLE_MS = 100;
 
 const FILE_LINK_CACHE_MS = 15_000;
+const FILE_LINK_NEGATIVE_CACHE_MS = 1_500;
 const MAX_FILE_LINK_CACHE = 2048;
 const LINK_HOVER_COALESCE_MS = 32;
 const HOVER_GRACE_MS = 350;
+const RESIZE_FIT_COALESCE_MS = 32;
+const MAX_WRAPPED_LINK_ROWS = 8;
 
 /** Shared LRU cache across all mounted terminals so hovering files doesn't re-stat across panes. */
 const fileLinkCache = new Map<string, { at: number; value: ResolvedTerminalFile | null }>();
@@ -73,7 +76,8 @@ function wireFileLinkInvalidation(): void {
 function getCachedFileLink(key: string, now: number): { hit: true; value: ResolvedTerminalFile | null } | { hit: false } {
   const cached = fileLinkCache.get(key);
   if (!cached) return { hit: false };
-  if (now - cached.at >= FILE_LINK_CACHE_MS) {
+  const ttl = cached.value === null ? FILE_LINK_NEGATIVE_CACHE_MS : FILE_LINK_CACHE_MS;
+  if (now - cached.at >= ttl) {
     fileLinkCache.delete(key);
     return { hit: false };
   }
@@ -164,14 +168,80 @@ function bufferPosFromPointer(term: XTerm, host: HTMLElement, clientX: number, c
   return { line: term.buffer.active.viewportY + rowOffset + 1, col };
 }
 
-function findUrlAtColumn(lineText: string, col: number): string | null {
+interface BufferCellCoord {
+  /** 1-based start xterm column. */
+  x: number;
+  /** 1-based end xterm column (equals x+1 for wide 2-cell CJK/emoji characters). */
+  endX: number;
+  /** 1-based buffer row number. */
+  y: number;
+}
+
+/**
+ * Joins wrapped terminal rows containing `bufferLineNumber` (1-based) into a single logical string
+ * alongside a per-UTF-16-code-unit cell map so wrapped paths and wide CJK/emoji lines highlight
+ * and click at their exact visual columns.
+ */
+function readWrappedBufferLine(
+  term: XTerm,
+  bufferLineNumber: number,
+): { text: string; coords: BufferCellCoord[] } | null {
+  const buf = term.buffer.active;
+  const rowIndex = bufferLineNumber - 1;
+  if (rowIndex < 0 || rowIndex >= buf.length) return null;
+  let startRow = rowIndex;
+  while (startRow > 0 && rowIndex - startRow < MAX_WRAPPED_LINK_ROWS && buf.getLine(startRow)?.isWrapped) {
+    startRow -= 1;
+  }
+  let endRow = rowIndex;
+  while (endRow + 1 < buf.length && endRow - startRow + 1 < MAX_WRAPPED_LINK_ROWS && buf.getLine(endRow + 1)?.isWrapped) {
+    endRow += 1;
+  }
+  let text = "";
+  const coords: BufferCellCoord[] = [];
+  for (let r = startRow; r <= endRow; r += 1) {
+    const line = buf.getLine(r);
+    if (!line) continue;
+    const rawLength = line.length;
+    let limit = rawLength;
+    if (r === endRow) {
+      while (limit > 0) {
+        const cell = line.getCell(limit - 1);
+        const chars = cell?.getChars() ?? "";
+        if (cell && (cell.getWidth() === 0 || (chars !== "" && chars !== " "))) break;
+        limit -= 1;
+      }
+    }
+    for (let c = 0; c < limit; c += 1) {
+      const cell = line.getCell(c);
+      if (!cell) break;
+      const width = cell.getWidth();
+      if (width === 0) continue;
+      const chars = cell.getChars() || " ";
+      const coord: BufferCellCoord = { x: c + 1, endX: c + Math.max(1, width), y: r + 1 };
+      text += chars;
+      for (let i = 0; i < chars.length; i += 1) coords.push(coord);
+    }
+  }
+  return text ? { text, coords } : null;
+}
+
+function findUrlAtBufferPos(
+  lineText: string,
+  coords: readonly BufferCellCoord[],
+  pos: { line: number; col: number },
+): string | null {
   const re = /https?:\/\/[^\s"'`<>()[\]{}]+/gi;
   for (const match of lineText.matchAll(re)) {
-    const start = (match.index ?? 0) + 1;
+    const startIdx = match.index ?? 0;
     let url = match[0];
     while (url.length > 0 && /[.,;:!?)]$/.test(url)) url = url.slice(0, -1);
-    const end = start + url.length - 1;
-    if (col >= start && col <= end) return url;
+    const endIdx = startIdx + url.length - 1;
+    if (endIdx < startIdx) continue;
+    for (let i = startIdx; i <= endIdx && i < coords.length; i += 1) {
+      const cell = coords[i];
+      if (cell.y === pos.line && pos.col >= cell.x && pos.col <= cell.endX) return url;
+    }
   }
   return null;
 }
@@ -186,6 +256,8 @@ function useTerminalLinks({
   onRevealFile,
   onPaste,
   onFind,
+  onCopyLastOutput,
+  onClear,
 }: {
   termRef: RefObject<XTerm | null>;
   hostRef: RefObject<HTMLDivElement | null>;
@@ -196,6 +268,8 @@ function useTerminalLinks({
   onRevealFile?: (filePath: string) => void;
   onPaste?: () => void;
   onFind?: () => void;
+  onCopyLastOutput?: () => void;
+  onClear?: () => void;
 }) {
   const settings = useSettings().data;
   const { go } = useNav();
@@ -412,13 +486,17 @@ function useTerminalLinks({
 
       const disposable = term.registerLinkProvider({
         provideLinks(bufferLineNumber, callback) {
-          const line = term.buffer.active.getLine(bufferLineNumber - 1)?.translateToString(true);
           const baseCwd = latestRef.current.cwd;
-          if (!line || !baseCwd) {
+          const logical = baseCwd ? readWrappedBufferLine(term, bufferLineNumber) : null;
+          if (!logical || !baseCwd) {
             callback(undefined);
             return;
           }
-          const candidates = extractTerminalFileCandidates(line);
+          const candidates = extractTerminalFileCandidates(logical.text).filter((candidate) => {
+            const start = logical.coords[candidate.startCol - 1];
+            const end = logical.coords[candidate.endCol - 1];
+            return Boolean(start && end && start.y <= bufferLineNumber && end.y >= bufferLineNumber);
+          });
           if (!candidates.length) {
             callback(undefined);
             return;
@@ -436,10 +514,13 @@ function useTerminalLinks({
             for (const candidate of candidates) {
               const resolved = byRaw.get(candidate.text);
               if (!resolved || !resolved.exists) continue;
+              const start = logical.coords[candidate.startCol - 1];
+              const end = logical.coords[candidate.endCol - 1];
+              if (!start || !end) continue;
               out.push({
                 range: {
-                  start: { x: candidate.startCol, y: bufferLineNumber },
-                  end: { x: candidate.endCol, y: bufferLineNumber },
+                  start: { x: start.x, y: start.y },
+                  end: { x: end.endX, y: end.y },
                 },
                 text: candidate.text,
                 activate: (event) => void handleActivate(event, candidate.text, resolved),
@@ -517,14 +598,20 @@ function useTerminalLinks({
       const host = hostRef.current;
       if (term && host) {
         const pos = bufferPosFromPointer(term, host, clientX, clientY);
-        const lineText = pos ? term.buffer.active.getLine(pos.line - 1)?.translateToString(true) : "";
-        if (pos && lineText) {
-          const url = findUrlAtColumn(lineText, pos.col);
+        const logical = pos ? readWrappedBufferLine(term, pos.line) : null;
+        if (pos && logical) {
+          const url = findUrlAtBufferPos(logical.text, logical.coords, pos);
           if (url) {
             openWith({ kind: "url", url, local: isLocalWebUrl(url) });
             return;
           }
-          const candidate = extractTerminalFileCandidates(lineText).find((c) => pos.col >= c.startCol && pos.col <= c.endCol);
+          const candidate = extractTerminalFileCandidates(logical.text).find((c) => {
+            for (let i = c.startCol - 1; i <= c.endCol - 1 && i < logical.coords.length; i += 1) {
+              const cell = logical.coords[i];
+              if (cell.y === pos.line && pos.col >= cell.x && pos.col <= cell.endX) return true;
+            }
+            return false;
+          });
           if (candidate && latestRef.current.cwd) {
             void resolveFileCached(candidate.text).then((resolved) => {
               openWith(resolved ? { kind: "file", file: resolved } : null);
@@ -552,6 +639,8 @@ function useTerminalLinks({
       onCopy={(text) => void call("app.copyText", text).catch(() => undefined)}
       onPaste={onPaste}
       onFind={onFind}
+      onCopyLastOutput={onCopyLastOutput}
+      onClear={onClear}
       onClose={() => setMenu(null)}
     />
   ) : null;
@@ -678,33 +767,111 @@ interface TermMatch {
   length: number;
 }
 
-function findBufferMatches(term: XTerm, needle: string): TermMatch[] {
-  const clean = needle.toLowerCase();
-  if (!clean) return [];
+interface SearchFlags {
+  caseSensitive: boolean;
+  wholeWord: boolean;
+  regex: boolean;
+}
+
+const MAX_SEARCH_DECORATIONS = 200;
+const MAX_PROMPT_ROWS = 200;
+const MIN_TERM_FONT = 10;
+const MAX_TERM_FONT = 24;
+const DEFAULT_TERM_FONT = 13;
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function buildSearchRegex(needle: string, flags: SearchFlags): { regex: RegExp | null; invalid: boolean } {
+  if (!needle) return { regex: null, invalid: false };
+  const rawPattern = flags.regex ? needle : escapeRegExp(needle);
+  const pattern = flags.wholeWord ? `\\b(?:${rawPattern})\\b` : rawPattern;
+  try {
+    return { regex: new RegExp(pattern, flags.caseSensitive ? "g" : "gi"), invalid: false };
+  } catch {
+    return { regex: null, invalid: true };
+  }
+}
+
+function findBufferMatches(term: XTerm, needle: string, flags: SearchFlags): { matches: TermMatch[]; invalid: boolean } {
+  const { regex, invalid } = buildSearchRegex(needle, flags);
+  if (invalid || !regex) return { matches: [], invalid };
   const buf = term.buffer.active;
   const matches: TermMatch[] = [];
   for (let row = 0; row < buf.length; row += 1) {
     const line = buf.getLine(row)?.translateToString(true);
     if (!line) continue;
-    const lower = line.toLowerCase();
-    let from = 0;
-    while (from <= lower.length - clean.length) {
-      const col = lower.indexOf(clean, from);
-      if (col < 0) break;
-      matches.push({ row, col, length: clean.length });
-      from = col + clean.length;
+    regex.lastIndex = 0;
+    for (;;) {
+      const m = regex.exec(line);
+      if (m === null) break;
+      if (m[0].length === 0) {
+        regex.lastIndex += 1;
+        continue;
+      }
+      matches.push({ row, col: m.index, length: m[0].length });
+      if (matches.length >= 2000) return { matches, invalid: false };
     }
   }
-  return matches;
+  return { matches, invalid: false };
 }
 
 function useTerminalSearch(termRef: RefObject<XTerm | null>) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
+  const [caseSensitive, setCaseSensitive] = useState(false);
+  const [wholeWord, setWholeWord] = useState(false);
+  const [regex, setRegex] = useState(false);
+  const [invalidRegex, setInvalidRegex] = useState(false);
   const [matchCount, setMatchCount] = useState(0);
   const [matchIndex, setMatchIndex] = useState(-1);
   const matchesRef = useRef<TermMatch[]>([]);
+  const decorationsRef = useRef<Array<{ marker: IMarker; deco: IDecoration }>>([]);
+  const searchCreatedSelectionRef = useRef(false);
   const inputRef = useRef<HTMLInputElement>(null);
+
+  const clearDecorations = useCallback(() => {
+    for (const entry of decorationsRef.current) {
+      try {
+        entry.deco.dispose();
+        entry.marker.dispose();
+      } catch {
+        /* already disposed */
+      }
+    }
+    decorationsRef.current = [];
+  }, []);
+
+  const applyDecorations = useCallback(
+    (term: XTerm, list: readonly TermMatch[]) => {
+      clearDecorations();
+      if (!list.length) return;
+      const buf = term.buffer.active;
+      const cursorAbs = buf.baseY + buf.cursorY;
+      const slice = list.length > MAX_SEARCH_DECORATIONS ? list.slice(-MAX_SEARCH_DECORATIONS) : list;
+      const next: Array<{ marker: IMarker; deco: IDecoration }> = [];
+      for (const hit of slice) {
+        try {
+          const marker = term.registerMarker(hit.row - cursorAbs);
+          if (!marker) continue;
+          const deco = term.registerDecoration({
+            marker,
+            x: hit.col,
+            width: Math.max(1, hit.length),
+            backgroundColor: "#eab308",
+            foregroundColor: "#111111",
+          });
+          if (deco) next.push({ marker, deco });
+          else marker.dispose();
+        } catch {
+          /* buffer may have trimmed */
+        }
+      }
+      decorationsRef.current = next;
+    },
+    [clearDecorations],
+  );
 
   const selectAt = useCallback(
     (index: number) => {
@@ -714,6 +881,7 @@ function useTerminalSearch(termRef: RefObject<XTerm | null>) {
       const wrapped = ((index % list.length) + list.length) % list.length;
       const hit = list[wrapped];
       term.select(hit.col, hit.row, hit.length);
+      searchCreatedSelectionRef.current = true;
       term.scrollToLine(Math.max(0, hit.row - Math.floor(term.rows / 2)));
       setMatchIndex(wrapped);
     },
@@ -723,18 +891,25 @@ function useTerminalSearch(termRef: RefObject<XTerm | null>) {
   useEffect(() => {
     const term = termRef.current;
     if (!open || !term) {
+      clearDecorations();
       matchesRef.current = [];
       setMatchCount(0);
       setMatchIndex(-1);
+      setInvalidRegex(false);
       return;
     }
     const run = () => {
-      const list = findBufferMatches(term, query);
+      const { matches: list, invalid } = findBufferMatches(term, query, { caseSensitive, wholeWord, regex });
+      setInvalidRegex(invalid);
       matchesRef.current = list;
       setMatchCount(list.length);
+      applyDecorations(term, list);
       if (list.length) selectAt(list.length - 1);
       else {
-        term.clearSelection();
+        if (searchCreatedSelectionRef.current) {
+          term.clearSelection();
+          searchCreatedSelectionRef.current = false;
+        }
         setMatchIndex(-1);
       }
     };
@@ -744,10 +919,13 @@ function useTerminalSearch(termRef: RefObject<XTerm | null>) {
     }
     const timer = window.setTimeout(run, 60);
     return () => window.clearTimeout(timer);
-  }, [open, query, termRef, selectAt]);
+  }, [open, query, caseSensitive, wholeWord, regex, termRef, selectAt, applyDecorations, clearDecorations]);
+
+  useEffect(() => () => clearDecorations(), [clearDecorations]);
 
   const openFind = useCallback(() => {
     if (!open) {
+      searchCreatedSelectionRef.current = false;
       const sel = termRef.current?.getSelection() ?? "";
       if (sel && !sel.includes("\n") && sel.length <= 120) setQuery(sel);
     }
@@ -760,9 +938,13 @@ function useTerminalSearch(termRef: RefObject<XTerm | null>) {
 
   const closeFind = useCallback(() => {
     setOpen(false);
-    termRef.current?.clearSelection();
+    clearDecorations();
+    if (searchCreatedSelectionRef.current) {
+      termRef.current?.clearSelection();
+      searchCreatedSelectionRef.current = false;
+    }
     termRef.current?.focus();
-  }, [termRef]);
+  }, [termRef, clearDecorations]);
 
   const step = useCallback(
     (delta: -1 | 1) => {
@@ -772,17 +954,41 @@ function useTerminalSearch(termRef: RefObject<XTerm | null>) {
     [matchIndex, selectAt],
   );
 
-  return { open, query, setQuery, matchCount, matchIndex, inputRef, openFind, closeFind, step };
+  return {
+    open,
+    query,
+    setQuery,
+    caseSensitive,
+    setCaseSensitive,
+    wholeWord,
+    setWholeWord,
+    regex,
+    setRegex,
+    invalidRegex,
+    matchCount,
+    matchIndex,
+    inputRef,
+    openFind,
+    closeFind,
+    step,
+  };
 }
 
 function TerminalSearchBar({ search }: { search: ReturnType<typeof useTerminalSearch> }) {
   const t = useT();
   if (!search.open) return null;
-  const countText = search.query ? (search.matchCount ? `${search.matchIndex + 1}/${search.matchCount}` : t("terminal.findNone")) : "";
+  const countText = search.invalidRegex
+    ? t("terminal.findInvalidRegex")
+    : search.query
+      ? search.matchCount
+        ? `${search.matchIndex + 1}/${search.matchCount}`
+        : t("terminal.findNone")
+      : "";
   return (
-    <div className="term-find" onMouseDown={(event) => event.stopPropagation()}>
+    <div className="term-find" data-testid="terminal-search-bar" onMouseDown={(event) => event.stopPropagation()}>
       <Input
         ref={search.inputRef}
+        className={search.invalidRegex ? "term-find-invalid" : undefined}
         value={search.query}
         placeholder={t("terminal.findPlaceholder")}
         aria-label={t("terminal.findPlaceholder")}
@@ -799,7 +1005,37 @@ function TerminalSearchBar({ search }: { search: ReturnType<typeof useTerminalSe
           }
         }}
       />
-      {countText && <span className="term-find-count">{countText}</span>}
+      <button
+        type="button"
+        className={`term-find-opt mono${search.caseSensitive ? " is-on" : ""}`}
+        aria-pressed={search.caseSensitive}
+        aria-label={t("terminal.findCase")}
+        {...tipProps(t("terminal.findCase"))}
+        onClick={() => search.setCaseSensitive((v) => !v)}
+      >
+        Aa
+      </button>
+      <button
+        type="button"
+        className={`term-find-opt mono${search.wholeWord ? " is-on" : ""}`}
+        aria-pressed={search.wholeWord}
+        aria-label={t("terminal.findWord")}
+        {...tipProps(t("terminal.findWord"))}
+        onClick={() => search.setWholeWord((v) => !v)}
+      >
+        W
+      </button>
+      <button
+        type="button"
+        className={`term-find-opt mono${search.regex ? " is-on" : ""}`}
+        aria-pressed={search.regex}
+        aria-label={t("terminal.findRegex")}
+        {...tipProps(t("terminal.findRegex"))}
+        onClick={() => search.setRegex((v) => !v)}
+      >
+        .*
+      </button>
+      {countText && <span className={`term-find-count${search.invalidRegex ? " is-bad" : ""}`}>{countText}</span>}
       <Button size="sm" variant="ghost" icon={ChevronUp} disabled={!search.matchCount} tip={t("terminal.findPrev")} onClick={() => search.step(-1)} />
       <Button size="sm" variant="ghost" icon={ChevronDown} disabled={!search.matchCount} tip={t("terminal.findNext")} onClick={() => search.step(1)} />
       <Button size="sm" variant="ghost" icon={X} tip={t("common.close")} onClick={search.closeFind} />
@@ -860,10 +1096,68 @@ export const LiveTerminal = forwardRef<TerminalHandle, LiveProps>(function LiveT
   const search = useTerminalSearch(termRef);
   const openFindRef = useRef(search.openFind);
   openFindRef.current = search.openFind;
+  /** Tracked command prompt rows (OSC 133 A/C + Enter fallback) for prompt navigation and copy-last-output. */
+  const promptRowsRef = useRef<number[]>([]);
   /** Fit the terminal to its box and tell the program its size once it settles. */
   const refitRef = useRef<() => void>(() => undefined);
   /** Shared across mount and active-tab effects so identical dimensions never send duplicate pty.resize IPCs. */
   const lastSentSizeRef = useRef({ cols: 0, rows: 0 });
+
+  const adjustFontSize = useCallback((mode: "in" | "out" | "reset") => {
+    const cur = optionsRef.current.fontSize;
+    const next =
+      mode === "reset"
+        ? DEFAULT_TERM_FONT
+        : mode === "in"
+          ? Math.min(MAX_TERM_FONT, cur + 1)
+          : Math.max(MIN_TERM_FONT, cur - 1);
+    if (next !== cur) void call("settings.save", { terminalFontSize: next }).catch(() => undefined);
+  }, []);
+
+  const jumpPrompt = useCallback((delta: -1 | 1) => {
+    const term = termRef.current;
+    if (!term) return;
+    const rows = promptRowsRef.current.filter((r) => r >= 0 && r < term.buffer.active.length);
+    if (!rows.length) return;
+    const curTop = term.buffer.active.viewportY;
+    if (delta < 0) {
+      const prev = [...rows].reverse().find((r) => r < curTop);
+      if (prev !== undefined) term.scrollToLine(Math.max(0, prev));
+    } else {
+      const next = rows.find((r) => r > curTop);
+      if (next !== undefined) term.scrollToLine(Math.max(0, next));
+      else term.scrollToBottom();
+    }
+  }, []);
+
+  const copyLastOutput = useCallback(() => {
+    const term = termRef.current;
+    if (!term) return;
+    const buf = term.buffer.active;
+    const rows = promptRowsRef.current.filter((r) => r >= 0 && r < buf.length);
+    let start = Math.max(0, buf.length - 40);
+    let end = buf.length - 1;
+    if (rows.length >= 2) {
+      start = rows[rows.length - 2];
+      end = Math.max(start, rows[rows.length - 1] - 1);
+    } else if (rows.length === 1) {
+      start = rows[0];
+    }
+    const lines: string[] = [];
+    for (let r = start; r <= end; r += 1) {
+      const text = buf.getLine(r)?.translateToString(true) ?? "";
+      lines.push(text);
+    }
+    while (lines.length && !lines[0].trim()) lines.shift();
+    while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+    if (lines.length) void call("app.copyText", lines.join("\n")).catch(() => undefined);
+  }, []);
+
+  const clearTerminal = useCallback(() => {
+    promptRowsRef.current = [];
+    termRef.current?.clear();
+    termRef.current?.focus();
+  }, []);
 
   const pasteClipboard = useCallback(() => {
     void call("app.clipboard")
@@ -886,6 +1180,8 @@ export const LiveTerminal = forwardRef<TerminalHandle, LiveProps>(function LiveT
     onRevealFile,
     onPaste: pasteClipboard,
     onFind: search.openFind,
+    onCopyLastOutput: copyLastOutput,
+    onClear: clearTerminal,
   });
   const createLinkSupportRef = useRef(links.createLinkSupport);
   createLinkSupportRef.current = links.createLinkSupport;
@@ -912,6 +1208,20 @@ export const LiveTerminal = forwardRef<TerminalHandle, LiveProps>(function LiveT
     term.unicode.activeVersion = "11";
     term.loadAddon(webLinks);
     const fileLinksDisposable = registerFileLinks(term);
+    promptRowsRef.current = [];
+    const recordPromptRow = (row: number) => {
+      const list = promptRowsRef.current;
+      if (list[list.length - 1] === row) return;
+      list.push(row);
+      if (list.length > MAX_PROMPT_ROWS) list.splice(0, list.length - MAX_PROMPT_ROWS);
+    };
+    const osc133Disposable = term.parser.registerOscHandler(133, (data) => {
+      const code = data.split(";")[0]?.trim();
+      if (code === "A" || code === "C") {
+        recordPromptRow(term.buffer.active.baseY + term.buffer.active.cursorY);
+      }
+      return false;
+    });
     term.open(host);
     if (activeRef.current && host.offsetWidth >= 20 && host.offsetHeight >= 20) {
       try {
@@ -930,8 +1240,9 @@ export const LiveTerminal = forwardRef<TerminalHandle, LiveProps>(function LiveT
 
     lastSentSizeRef.current = { cols: 0, rows: 0 };
     let frame = 0;
+    let resizeDebounce = 0;
     let settle = 0;
-    // The terminal follows its box every frame; the program hears the size once it stops changing.
+    // The terminal follows its box once resizes settle briefly; the program hears the size once it stops changing.
     const tellSize = () => {
       window.clearTimeout(settle);
       settle = window.setTimeout(() => {
@@ -940,22 +1251,33 @@ export const LiveTerminal = forwardRef<TerminalHandle, LiveProps>(function LiveT
         void call("pty.resize", ptyId, term.cols, term.rows).catch(() => undefined);
       }, RESIZE_SETTLE_MS);
     };
-    const refit = () => {
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => {
-        if (disposed || !activeRef.current || host.offsetWidth < 20 || host.offsetHeight < 20) return;
-        try {
-          fit.fit();
+    const fitNow = () => {
+      if (disposed || !activeRef.current || host.offsetWidth < 20 || host.offsetHeight < 20) return;
+      try {
+        const proposed = fit.proposeDimensions();
+        if (proposed && proposed.cols === term.cols && proposed.rows === term.rows) {
           host.dataset.cols = String(term.cols);
           host.dataset.rows = String(term.rows);
-        } catch {
+          if (term.cols !== lastSentSizeRef.current.cols || term.rows !== lastSentSizeRef.current.rows) tellSize();
           return;
         }
-        tellSize();
-      });
+        fit.fit();
+        host.dataset.cols = String(term.cols);
+        host.dataset.rows = String(term.rows);
+      } catch {
+        return;
+      }
+      tellSize();
+    };
+    const refit = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(fitNow);
     };
     refitRef.current = refit;
-    const observer = new ResizeObserver(refit);
+    const observer = new ResizeObserver(() => {
+      window.clearTimeout(resizeDebounce);
+      resizeDebounce = window.setTimeout(refit, RESIZE_FIT_COALESCE_MS);
+    });
     observer.observe(host);
 
     term.attachCustomKeyEventHandler((event) => {
@@ -964,6 +1286,41 @@ export const LiveTerminal = forwardRef<TerminalHandle, LiveProps>(function LiveT
         if (event.type === "keydown") {
           event.preventDefault();
           openFindRef.current();
+        }
+        return false;
+      }
+      if (isShortcut("terminal.prevPrompt", event)) {
+        if (event.type === "keydown") {
+          event.preventDefault();
+          jumpPrompt(-1);
+        }
+        return false;
+      }
+      if (isShortcut("terminal.nextPrompt", event)) {
+        if (event.type === "keydown") {
+          event.preventDefault();
+          jumpPrompt(1);
+        }
+        return false;
+      }
+      if (isShortcut("terminal.zoomIn", event)) {
+        if (event.type === "keydown") {
+          event.preventDefault();
+          adjustFontSize("in");
+        }
+        return false;
+      }
+      if (isShortcut("terminal.zoomOut", event)) {
+        if (event.type === "keydown") {
+          event.preventDefault();
+          adjustFontSize("out");
+        }
+        return false;
+      }
+      if (isShortcut("terminal.zoomReset", event)) {
+        if (event.type === "keydown") {
+          event.preventDefault();
+          adjustFontSize("reset");
         }
         return false;
       }
@@ -995,6 +1352,9 @@ export const LiveTerminal = forwardRef<TerminalHandle, LiveProps>(function LiveT
       return false;
     });
     const input = term.onData((data) => {
+      if (data === "\r" || data === "\n") {
+        recordPromptRow(term.buffer.active.baseY + term.buffer.active.cursorY);
+      }
       notePtyInput(ptyId, data);
       onInputRef.current?.(data);
       void call("pty.write", ptyId, data).catch(() => undefined);
@@ -1054,12 +1414,14 @@ export const LiveTerminal = forwardRef<TerminalHandle, LiveProps>(function LiveT
       disposed = true;
       feed.dispose();
       cancelAnimationFrame(frame);
+      window.clearTimeout(resizeDebounce);
       window.clearTimeout(settle);
       refitRef.current = () => undefined;
       observer.disconnect();
       offData();
       offExit();
       fileLinksDisposable.dispose();
+      osc133Disposable.dispose();
       input.dispose();
       binary.dispose();
       focusSub();

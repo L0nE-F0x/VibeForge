@@ -17,6 +17,8 @@ import type { PlanSummary } from "../src/core/plans.js";
 import type { LiveSession, RunMeta } from "../src/core/types.js";
 import type { CompanionStatus, Dictation } from "../src/shared/api.js";
 import { KEYRING_TOKEN_SENTINEL, type AuditEvent } from "../src/shared/security.js";
+import { scrubSecrets } from "../src/shared/secret-scrub.js";
+import { splitPatch } from "../src/shared/review.js";
 import { getsOn } from "../src/shared/waits.js";
 import type { PtySupervisor } from "./supervisor.js";
 
@@ -243,10 +245,112 @@ function actionsFor(wire: CompanionWire): CompanionActions {
     },
     key: (input) => pressKey(service, wire.supervisor, input.ptyId, input.key),
     launch: async (input) => {
-      const result = input.agentId
-        ? await service.launchAgent(input.workspaceId, input.agentId, input.prompt || null, PHONE_SIZE)
-        : await service.startEngine({ workspaceId: input.workspaceId, engineId: input.engineId, prompt: input.prompt, ...PHONE_SIZE });
+      const opts = {
+        workspaceId: input.workspaceId,
+        ...(input.agentId ? { agentId: input.agentId } : {}),
+        ...(input.engineId ? { engineId: input.engineId } : {}),
+        prompt: input.prompt,
+        ...(input.model ? { model: input.model } : {}),
+        ...(input.effort ? { effort: input.effort } : {}),
+        ...(input.cliMode ? { cliMode: input.cliMode } : {}),
+        ...(input.swarm ? { swarm: true } : {}),
+        ...PHONE_SIZE,
+      };
+      const result = input.copy
+        ? await service.startInCopy(opts)
+        : input.agentId && !input.model && !input.effort && !input.cliMode && !input.swarm
+          ? await service.launchAgent(input.workspaceId, input.agentId, input.prompt || null, PHONE_SIZE)
+          : await service.startEngine({ ...opts, engineId: input.engineId || "" });
+      if (input.autoReply && result.ptyId) {
+        try {
+          service.orchestrator.crew.setAutoReply(result.ptyId, true);
+        } catch {
+          // Best-effort auto-reply opt-in; ignore if the session already ended.
+        }
+      }
       return { ptyId: result.ptyId, runId: result.runId };
+    },
+    diff: async ({ kind, id }) => {
+      const scrub = service.getSettings().security.secretScrubbing !== false;
+      const capPatch = (raw: string) => {
+        const cleaned = scrub ? scrubSecrets(raw) : raw;
+        const max = 512 * 1024;
+        return cleaned.length > max ? { patch: cleaned.slice(0, max), truncated: true } : { patch: cleaned, truncated: false };
+      };
+      if (kind === "task") {
+        const task = service.listTasks().find((item) => item.id === id);
+        if (!task) throw new Error("That task no longer exists.");
+        const review = await service.taskCopyDiff(id);
+        const { patch, truncated } = capPatch(review.patch);
+        return {
+          kind,
+          id,
+          title: task.title,
+          patch,
+          files: review.files.map((f) => ({ path: f.path, status: f.oldPath ? "R" : "M" })),
+          canApply: Boolean(task.copy),
+          ...(truncated ? { truncated: true } : {}),
+        };
+      }
+      if (kind === "routine") {
+        const routine = service.listRoutines().find((item) => item.id === id);
+        if (!routine) throw new Error("That routine no longer exists.");
+        const review = await service.routineCopyDiff(id);
+        const { patch, truncated } = capPatch(review.patch);
+        return {
+          kind,
+          id,
+          title: routine.name,
+          patch,
+          files: review.files.map((f) => ({ path: f.path, status: f.oldPath ? "R" : "M" })),
+          canApply: Boolean(routine.copy),
+          ...(truncated ? { truncated: true } : {}),
+        };
+      }
+      if (kind === "copy") {
+        const review = await service.orchestratorCopyDiff(id);
+        const { patch, truncated } = capPatch(review.patch);
+        return {
+          kind,
+          id,
+          title: id,
+          patch,
+          files: review.files.map((f) => ({ path: f.path, status: f.oldPath ? "R" : "M" })),
+          canApply: true,
+          ...(truncated ? { truncated: true } : {}),
+        };
+      }
+      const bundle = await service.loadRun(id);
+      const raw = await service.runDiff(id, "saved");
+      const { patch, truncated } = capPatch(raw);
+      const files = splitPatch(patch).files.map((f) => ({ path: f.path, status: f.status }));
+      return {
+        kind: "run",
+        id,
+        title: bundle.run.title,
+        patch,
+        files,
+        canApply: false,
+        ...(truncated ? { truncated: true } : {}),
+      };
+    },
+    applyCopy: async ({ kind, id, skip }) => {
+      const result =
+        kind === "task"
+          ? await service.applyTaskCopy(id, skip)
+          : kind === "routine"
+            ? await service.applyRoutineCopy(id, skip)
+            : await service.orchestratorApplyCopy(id, skip);
+      return {
+        applied: result.files.length,
+        ...(result.conflicts.length ? { conflicts: result.conflicts } : {}),
+      };
+    },
+    discardCopy: async ({ kind, id }) => {
+      if (kind === "task") await service.discardTaskCopy(id);
+      else if (kind === "routine") await service.discardRoutineCopy(id);
+      else await service.orchestratorDiscardCopy(id);
+      return { ok: true };
     },
     plans: () => wire.plans(),
     orchestrator: orchestratorFor(wire),

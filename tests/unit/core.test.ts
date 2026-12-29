@@ -186,6 +186,8 @@ describe("engines", () => {
       "Bash(vibeforge task:*)",
       "Bash(vibeforge apply:*)",
       "Bash(vibeforge remember:*)",
+      "Bash(vibeforge show:*)",
+      "Bash(vibeforge view:*)",
       "Bash(vibeforge viby status:*)",
       "Bash(vibeforge viby ask:*)",
       "Bash(vibeforge help:*)",

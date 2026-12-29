@@ -114,6 +114,8 @@ const LIST = [
   { id: "code.maximize", keys: "Ctrl+Shift+M", label: "shortcuts.maximize", group: "shortcuts.code", scope: "code", paused: "overlay", once: true, chord: ctrlShift("m"), terminal: "window" },
   { id: "code.prevPane", keys: "Ctrl+Shift+[", label: "shortcuts.prevPane", group: "shortcuts.code", scope: "code", paused: "overlay", once: true, chord: { ctrl: true, shift: true, alt: false, meta: false, code: "BracketLeft" }, terminal: "window" },
   { id: "code.nextPane", keys: "Ctrl+Shift+]", label: "shortcuts.nextPane", group: "shortcuts.code", scope: "code", paused: "overlay", once: true, chord: { ctrl: true, shift: true, alt: false, meta: false, code: "BracketRight" }, terminal: "window" },
+  { id: "code.focusPane", keys: "Ctrl+Shift+←/→/↑/↓", label: "shortcuts.focusPane", group: "shortcuts.code", scope: "code", paused: "overlay", once: true, chord: { ctrl: true, shift: true, alt: false, meta: false, key: /^Arrow(Left|Right|Up|Down)$/ }, terminal: "window" },
+  { id: "code.quickFile", keys: "Ctrl+P", label: "shortcuts.quickFile", group: "shortcuts.code", scope: "code", paused: "overlay", once: true, chord: { ctrl: true, shift: false, meta: false, key: "p" }, terminal: "window", inTerminal: { alt: true } },
   { id: "code.viewer", keys: "Ctrl+Alt+V", label: "shortcuts.viewer", group: "shortcuts.code", scope: "code", paused: "overlay", once: true, chord: { ctrl: true, alt: true, shift: false, meta: false, key: "v" }, terminal: "window" },
   { id: "code.maximizeTitle", gesture: "shortcuts.doubleClick", label: "shortcuts.maximizeTitle", group: "shortcuts.code", scope: "code", paused: "never" },
   { id: "code.movePane", gesture: "shortcuts.drag", label: "shortcuts.movePane", group: "shortcuts.code", scope: "code", paused: "never" },
@@ -130,6 +132,11 @@ const LIST = [
   { id: "terminal.drop", gesture: "shortcuts.dropFile", label: "shortcuts.drop", group: "shortcuts.terminals", scope: "terminal", paused: "never" },
   { id: "terminal.write", keys: "Ctrl+Shift+Enter", label: "shortcuts.write", group: "shortcuts.terminals", scope: "terminal", paused: "never", chord: { ctrl: true, shift: true, alt: false, key: "Enter" }, terminal: "own" },
   { id: "terminal.find", keys: "Ctrl+Shift+F", label: "shortcuts.findTerminal", group: "shortcuts.terminals", scope: "terminal", paused: "never", chord: ctrlShift("f"), terminal: "own" },
+  { id: "terminal.prevPrompt", keys: "Ctrl+Alt+↑", label: "shortcuts.prevPrompt", group: "shortcuts.terminals", scope: "terminal", paused: "never", chord: { ctrl: true, alt: true, shift: false, meta: false, key: "ArrowUp" }, terminal: "own" },
+  { id: "terminal.nextPrompt", keys: "Ctrl+Alt+↓", label: "shortcuts.nextPrompt", group: "shortcuts.terminals", scope: "terminal", paused: "never", chord: { ctrl: true, alt: true, shift: false, meta: false, key: "ArrowDown" }, terminal: "own" },
+  { id: "terminal.zoomIn", keys: "Ctrl+=", label: "shortcuts.terminalZoomIn", group: "shortcuts.terminals", scope: "terminal", paused: "never", chord: { ctrl: true, alt: false, meta: false, code: "Equal" }, terminal: "own" },
+  { id: "terminal.zoomOut", keys: "Ctrl+-", label: "shortcuts.terminalZoomOut", group: "shortcuts.terminals", scope: "terminal", paused: "never", chord: { ctrl: true, alt: false, meta: false, code: "Minus" }, terminal: "own" },
+  { id: "terminal.zoomReset", keys: "Ctrl+0", label: "shortcuts.terminalZoomReset", group: "shortcuts.terminals", scope: "terminal", paused: "never", chord: { ctrl: true, shift: false, alt: false, meta: false, code: "Digit0" }, terminal: "own" },
 
   // ---------------------------------------------------------------- voice
   { id: "voice.dictate", keys: "Ctrl+Shift+Space", label: "shortcuts.dictate", group: "shortcuts.voice", scope: "voice", paused: "never", chord: { ctrl: true, shift: true, alt: false, meta: false, code: "Space" }, terminal: "first" },

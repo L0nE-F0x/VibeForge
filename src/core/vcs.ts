@@ -480,7 +480,7 @@ export async function dirtyFiles(cwd: string, timeoutMs = 5000): Promise<DirtyFi
 }
 
 /** What a file holds now, as a short string: a hash of its bytes, its link, or that it's gone. */
-function fileStamp(full: string): string {
+export function fileStamp(full: string): string {
   try {
     const st = fs.lstatSync(full);
     if (st.isSymbolicLink()) return `link:${fs.readlinkSync(full)}`;

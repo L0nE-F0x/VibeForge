@@ -28,7 +28,7 @@ import {
 } from "../../shared/rambles.js";
 import { scrubSecrets } from "../../shared/secret-scrub.js";
 import { upgradeCodexExecArgs } from "../codex-effort.js";
-import { readJson, writeJson } from "../fsx.js";
+import { writeJson } from "../fsx.js";
 import { runLocalBrain, type LocalBrainRunner } from "../local.js";
 import { brainKind, KNOWN_MODELS, plannerChoices, withModels } from "../orchestrator.js";
 import { parseRambleDistillOutput, rambleDistillArgs, rambleDistillRules, rambleDistillUserText, resolveRambleItems } from "../rambles.js";
@@ -54,21 +54,30 @@ interface RambleStoreFile {
   processedSources: ProcessedSource[];
 }
 
-function isRambleItem(value: unknown): value is RambleItem {
+function normalizeRambleItem(value: unknown): RambleItem | null {
   const item = value as Partial<RambleItem> | null;
-  return Boolean(
-    item &&
-      typeof item.id === "string" &&
-      item.id &&
-      typeof item.sourceId === "string" &&
-      typeof item.title === "string" &&
-      isRambleTargetKind(item.targetKind) &&
-      typeof item.prompt === "string" &&
-      typeof item.transcript === "string" &&
-      typeof item.targetName === "string" &&
-      item.distilledBy &&
-      typeof item.distilledBy.engineId === "string",
-  );
+  if (!item || typeof item !== "object" || typeof item.id !== "string" || !item.id || typeof item.title !== "string" || typeof item.prompt !== "string") {
+    return null;
+  }
+  const now = new Date().toISOString();
+  return {
+    id: item.id,
+    sourceId: typeof item.sourceId === "string" ? item.sourceId : "",
+    title: item.title,
+    workspaceId: typeof item.workspaceId === "string" ? item.workspaceId : null,
+    targetName: typeof item.targetName === "string" ? item.targetName : "",
+    targetKind: isRambleTargetKind(item.targetKind) ? item.targetKind : "existing",
+    prompt: item.prompt,
+    transcript: typeof item.transcript === "string" ? item.transcript : "",
+    distilledBy:
+      item.distilledBy && typeof item.distilledBy.engineId === "string"
+        ? item.distilledBy
+        : { engineId: "", engineLabel: "", model: "", effort: "" },
+    recordedAt: typeof item.recordedAt === "string" ? item.recordedAt : now,
+    createdAt: typeof item.createdAt === "string" ? item.createdAt : now,
+    ...(typeof item.durationSec === "number" ? { durationSec: item.durationSec } : {}),
+    ...(typeof item.note === "string" ? { note: item.note } : {}),
+  };
 }
 
 function isProcessedSource(value: unknown): value is ProcessedSource {
@@ -108,12 +117,45 @@ export class RambleDesk {
     return path.join(this.core.options.dataRoot, "rambles", "work");
   }
 
+  private quarantineCorrupt(): void {
+    try {
+      if (!fs.existsSync(this.file)) return;
+      const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+      const backup = `${this.file}.corrupt-${stamp}`;
+      fs.renameSync(this.file, backup);
+      try {
+        fs.chmodSync(backup, 0o600);
+      } catch {
+        /* best effort */
+      }
+      this.core.options.host.logWarn?.(`RambleVibes: quarantined unreadable inbox.json to ${path.basename(backup)}`);
+    } catch {
+      /* best effort */
+    }
+  }
+
   private read(): RambleStoreFile {
-    const raw = readJson<Partial<RambleStoreFile> | null>(this.file, null);
-    if (!raw || typeof raw !== "object") return { version: 1, items: [], processedSources: [] };
+    let text: string;
+    try {
+      text = fs.readFileSync(this.file, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return { version: 1, items: [], processedSources: [] };
+      return { version: 1, items: [], processedSources: [] };
+    }
+    let raw: Partial<RambleStoreFile> | null = null;
+    try {
+      raw = JSON.parse(text) as Partial<RambleStoreFile> | null;
+    } catch {
+      this.quarantineCorrupt();
+      return { version: 1, items: [], processedSources: [] };
+    }
+    if (!raw || typeof raw !== "object") {
+      this.quarantineCorrupt();
+      return { version: 1, items: [], processedSources: [] };
+    }
     return {
       version: 1,
-      items: Array.isArray(raw.items) ? raw.items.filter(isRambleItem) : [],
+      items: Array.isArray(raw.items) ? raw.items.map(normalizeRambleItem).filter((item): item is RambleItem => item !== null) : [],
       processedSources: Array.isArray(raw.processedSources) ? raw.processedSources.filter(isProcessedSource) : [],
     };
   }
@@ -428,14 +470,21 @@ export class RambleDesk {
   /** Hands one distilled prompt item to Viby (never auto-executes) and removes it with Undo. */
   sendToViby(id: string): { text: string; deleted: Deleted } {
     const data = this.read();
-    const item = data.items.find((entry) => entry.id === id);
+    const idx = data.items.findIndex((entry) => entry.id === id);
+    const item = idx >= 0 ? data.items[idx] : undefined;
     if (!item) throw new Error("That RambleVibes item is gone.");
     if (this.orchestrator.view().thinking) throw new Error("Viby is still answering. Wait for it, or stop it.");
     const text = formatRambleForViby(item);
+    const deleted = this.remove(id);
+    // If Viby rejects the turn (e.g. concurrent turn race or lock), restore the ramble item automatically.
     void this.orchestrator.ask(text, null).catch((err: unknown) => {
       this.core.options.host.logWarn?.(`RambleVibes sendToViby: ${err instanceof Error ? err.message : String(err)}`);
+      const fresh = this.read();
+      if (!fresh.items.some((entry) => entry.id === item.id)) {
+        fresh.items.splice(Math.min(idx, fresh.items.length), 0, item);
+        this.write(fresh);
+      }
     });
-    const deleted = this.remove(id);
     return { text, deleted };
   }
 }

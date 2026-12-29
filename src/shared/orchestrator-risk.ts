@@ -850,6 +850,12 @@ export function classifyStepRisk(step: OrchestratorStep, context: PlanContext | 
     if (action?.op === "ramble-clear") {
       return { risk: "high", category: "delete", reason: "Clears all items from the RambleVibes inbox" };
     }
+    if (action?.op === "start-service") {
+      return { risk: "high", category: "outward-or-privilege", reason: "Starts a workspace playbook service command" };
+    }
+    if (action?.op === "stop-service") {
+      return { risk: "high", category: "stop", reason: "Stops a running workspace companion service" };
+    }
     return { risk: "low", category: "navigation", reason: "Workbench layout, diff, or local browser control" };
   }
   if (step.kind === "settings") {

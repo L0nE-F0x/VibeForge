@@ -44,6 +44,14 @@ function request(id: number, opcode: number, ...args: Array<number | string>): B
   return bytes;
 }
 
+const DOUBLE_CLICK_GAP_MS = 20;
+
+function singleClickEvents(code: number): Buffer[] {
+  const now = Number(process.hrtime.bigint() / 1_000_000n);
+  const frame = request(POINTER, 4);
+  return [request(POINTER, 2, now, code, 1), frame, request(POINTER, 2, now, code, 0), frame];
+}
+
 function events(op: PointerOp, amount: number): Buffer[] {
   const now = Number(process.hrtime.bigint() / 1_000_000n);
   const frame = request(POINTER, 4);
@@ -55,9 +63,11 @@ function events(op: PointerOp, amount: number): Buffer[] {
     return Array.from({ length: Math.abs(amount) }, () => tick).flat();
   }
   const code = op === "right-click" ? 0x111 : 0x110; // BTN_RIGHT / BTN_LEFT
-  const click = [request(POINTER, 2, now, code, 1), frame, request(POINTER, 2, now, code, 0), frame];
+  const click = singleClickEvents(code);
   return op === "double-click" ? [...click, ...click] : click;
 }
+
+const pauseMs = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /**
  * Persistent idle-timed `zwlr_virtual_pointer_manager_v1` connection for one Wayland display.
@@ -230,10 +240,24 @@ export class WaylandPointerPool {
       const cbId = this.nextCbId++;
       if (this.nextCbId > 0x7fff_0000) this.nextCbId = 8;
       this.received = 0;
-      const done = this.awaitCallback(cbId);
       try {
-        sock.write(Buffer.concat([...events(op, amount), request(DISPLAY, 0, cbId)]));
-        await done;
+        if (op === "double-click") {
+          const firstCb = cbId;
+          const secondCb = this.nextCbId++;
+          if (this.nextCbId > 0x7fff_0000) this.nextCbId = 8;
+          const firstDone = this.awaitCallback(firstCb);
+          sock.write(Buffer.concat([...singleClickEvents(0x110), request(DISPLAY, 0, firstCb)]));
+          await firstDone;
+          await pauseMs(DOUBLE_CLICK_GAP_MS);
+          if (sock.destroyed || !this.bound) throw new Error("Hyprland could not confirm pointer input.");
+          const secondDone = this.awaitCallback(secondCb);
+          sock.write(Buffer.concat([...singleClickEvents(0x110), request(DISPLAY, 0, secondCb)]));
+          await secondDone;
+        } else {
+          const done = this.awaitCallback(cbId);
+          sock.write(Buffer.concat([...events(op, amount), request(DISPLAY, 0, cbId)]));
+          await done;
+        }
       } catch {
         this.dropSocket();
         activePointerPools.delete(this.display);
@@ -327,7 +351,14 @@ export async function tryWaylandPointer(
           if (socket.destroyed) break read;
           socket.setTimeout(1200, () => socket.destroy());
           phase = SENT;
-          socket.write(Buffer.concat([...events(op, amount), request(DISPLAY, 0, SENT)]));
+          if (op === "double-click") {
+            socket.write(Buffer.concat(singleClickEvents(0x110)));
+            await pauseMs(DOUBLE_CLICK_GAP_MS);
+            if (socket.destroyed) break read;
+            socket.write(Buffer.concat([...singleClickEvents(0x110), request(DISPLAY, 0, SENT)]));
+          } else {
+            socket.write(Buffer.concat([...events(op, amount), request(DISPLAY, 0, SENT)]));
+          }
         } else return true;
       }
     }

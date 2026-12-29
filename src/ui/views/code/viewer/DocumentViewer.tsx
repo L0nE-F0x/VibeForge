@@ -1,4 +1,4 @@
-import { Code2, Copy, Eye, ExternalLink, Search, ShieldCheck, Table2, WrapText, X } from "lucide-react";
+import { ChevronDown, ChevronUp, Code2, Copy, Eye, ExternalLink, Search, Send, ShieldCheck, Table2, WrapText, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { FilePreviewData } from "../../../../shared/api.js";
 import { formatBytes } from "../../../../shared/browser.js";
@@ -9,11 +9,12 @@ import {
   parseDelimitedTable,
   tokenizeCodeLine,
 } from "../../../../shared/viewer.js";
-import { call } from "../../../api.js";
+import { call, useLive } from "../../../api.js";
 import { Prose } from "../../../components/Prose.js";
-import { Button, Input, Notice } from "../../../components/ui.js";
+import { Button, Input, Menu, Notice, Popover, type MenuEntry } from "../../../components/ui.js";
 import { useT } from "../../../i18n/index.js";
-import { useToast } from "../../../state.js";
+import { useAction, useToast } from "../../../state.js";
+import { isCodingCli } from "../useWorkspacePanes.js";
 
 function extOf(filePath: string): string {
   const dot = filePath.lastIndexOf(".");
@@ -25,21 +26,45 @@ function extOf(filePath: string): string {
  * Markdown (rendered + raw source), formatted JSON, CSV/TSV tables, and syntax-highlighted
  * text/code with line numbers, `:line` jump, word-wrap, and in-file search.
  */
+function resolveRelativeMarkdownPath(docPath: string, href: string): string | null {
+  const clean = href.trim();
+  if (!clean || clean.startsWith("#") || /^[a-z][a-z0-9+.-]*:/i.test(clean) || clean.startsWith("//")) return null;
+  const withoutHash = clean.split("#")[0]?.split("?")[0] ?? "";
+  if (!withoutHash) return null;
+  if (withoutHash.startsWith("/")) return withoutHash;
+  const slash = docPath.lastIndexOf("/");
+  const baseDir = slash >= 0 ? docPath.slice(0, slash) : "";
+  const parts = `${baseDir}/${withoutHash}`.split("/");
+  const out: string[] = [];
+  for (const part of parts) {
+    if (!part || part === ".") continue;
+    if (part === "..") {
+      if (out.length) out.pop();
+    } else {
+      out.push(part);
+    }
+  }
+  return `/${out.join("/")}`;
+}
+
 export function DocumentViewer({
   data,
   mediaSrc,
   line,
   onLink,
+  onOpenFile,
   onOpenDefault,
 }: {
   data: FilePreviewData;
   mediaSrc: string | null;
   line?: number;
   onLink: (url: string) => void;
+  onOpenFile?: (targetPath: string) => void;
   onOpenDefault: () => void;
 }) {
   const t = useT();
   const { push, fail } = useToast();
+  const liveSessions = useLive().data ?? [];
   const ext = extOf(data.path);
   const isJson = data.kind === "text" && isJsonFile(data.path);
   const tabular = data.kind === "text" ? isTabularFile(data.path) : null;
@@ -49,13 +74,21 @@ export function DocumentViewer({
   const [wrap, setWrap] = useState(true);
   const [findOpen, setFindOpen] = useState(false);
   const [findQuery, setFindQuery] = useState("");
+  const [activeMatchIdx, setActiveMatchIdx] = useState(0);
+  const [rangeStart, setRangeStart] = useState<number | null>(null);
+  const [rangeEnd, setRangeEnd] = useState<number | null>(null);
+  const [quoteAnchor, setQuoteAnchor] = useState<HTMLElement | null>(null);
   const lineRef = useRef<HTMLDivElement>(null);
+  const activeMatchRef = useRef<HTMLDivElement>(null);
   const findInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     setRawMode(Boolean(line && data.kind === "markdown"));
     setFindOpen(false);
     setFindQuery("");
+    setActiveMatchIdx(0);
+    setRangeStart(null);
+    setRangeEnd(null);
   }, [data.path, data.kind, line]);
 
   useEffect(() => {
@@ -95,14 +128,54 @@ export function DocumentViewer({
   const displayedText = formattedJson ?? rawText;
   const lines = useMemo(() => displayedText.split("\n"), [displayedText]);
   const queryLower = findQuery.trim().toLowerCase();
-  const matchCount = useMemo(() => {
-    if (!queryLower) return 0;
-    let count = 0;
-    for (const row of lines) {
-      if (row.toLowerCase().includes(queryLower)) count += 1;
+  const matchedLines = useMemo(() => {
+    if (!queryLower) return [] as number[];
+    const nums: number[] = [];
+    for (let i = 0; i < lines.length; i += 1) {
+      if (lines[i].toLowerCase().includes(queryLower)) nums.push(i + 1);
     }
-    return count;
+    return nums;
   }, [lines, queryLower]);
+  const matchedLineSet = useMemo(() => new Set(matchedLines), [matchedLines]);
+  const activeMatchLine = matchedLines.length ? matchedLines[((activeMatchIdx % matchedLines.length) + matchedLines.length) % matchedLines.length] : null;
+
+  useEffect(() => {
+    setActiveMatchIdx(0);
+  }, [queryLower]);
+
+  useEffect(() => {
+    if (activeMatchLine && activeMatchRef.current) {
+      activeMatchRef.current.scrollIntoView({ block: "center" });
+    }
+  }, [activeMatchLine, activeMatchIdx]);
+
+  const selMin = rangeStart !== null ? Math.min(rangeStart, rangeEnd ?? rangeStart) : null;
+  const selMax = rangeStart !== null ? Math.max(rangeStart, rangeEnd ?? rangeStart) : null;
+  const rangeLabel = selMin !== null && selMax !== null ? (selMin === selMax ? `L${selMin}` : `L${selMin}-${selMax}`) : "";
+  const buildRangeQuote = () => {
+    if (selMin === null || selMax === null) return "";
+    const excerpt = lines.slice(selMin - 1, selMax).join("\n");
+    const lang = ext.replace(/^\./, "");
+    return `From \`${data.path}:${rangeLabel}\`:\n\`\`\`${lang}\n${excerpt}\n\`\`\``;
+  };
+  const cliTargets = useMemo(() => liveSessions.filter((item) => isCodingCli(item)), [liveSessions]);
+  const [quoteToCli] = useAction(async (targetPtyId: string) => {
+    const snippet = buildRangeQuote();
+    if (!snippet) return;
+    const res = await call("talk.sendDraft", null, targetPtyId, "selection", snippet);
+    if (res.sent) push("success", t("viewer.quotedToCli"));
+  }, t("services.sendFailed"));
+  const quoteMenuItems: MenuEntry[] = quoteAnchor
+    ? [
+        { heading: t("viewer.quoteToCli") },
+        ...(cliTargets.length
+          ? cliTargets.map((target) => ({
+              label: target.program || target.title.split(" · ")[0] || target.title,
+              onSelect: () => void quoteToCli(target.ptyId),
+            }))
+          : [{ label: t("services.noCliRunning"), disabled: true, onSelect: () => undefined }]),
+      ]
+    : [];
 
   // ---------------------------------------------------------------- PDF
   if (data.kind === "pdf") {
@@ -213,14 +286,33 @@ export function DocumentViewer({
                 event.stopPropagation();
                 setFindOpen(false);
                 setFindQuery("");
+              } else if (event.key === "Enter" && matchedLines.length) {
+                event.preventDefault();
+                setActiveMatchIdx((idx) => (idx + (event.shiftKey ? -1 : 1) + matchedLines.length) % matchedLines.length);
               }
             }}
           />
           {queryLower && (
             <span className="faint mono" style={{ fontSize: "var(--fs-xs)", whiteSpace: "nowrap" }}>
-              {matchCount}
+              {matchedLines.length ? `${(activeMatchIdx % matchedLines.length) + 1}/${matchedLines.length}` : "0"}
             </span>
           )}
+          <Button
+            size="sm"
+            variant="ghost"
+            icon={ChevronUp}
+            disabled={!matchedLines.length}
+            title={t("terminal.findPrev")}
+            onClick={() => setActiveMatchIdx((idx) => (idx - 1 + matchedLines.length) % matchedLines.length)}
+          />
+          <Button
+            size="sm"
+            variant="ghost"
+            icon={ChevronDown}
+            disabled={!matchedLines.length}
+            title={t("terminal.findNext")}
+            onClick={() => setActiveMatchIdx((idx) => (idx + 1) % matchedLines.length)}
+          />
           <Button
             size="sm"
             variant="ghost"
@@ -229,6 +321,38 @@ export function DocumentViewer({
             onClick={() => {
               setFindOpen(false);
               setFindQuery("");
+            }}
+          />
+        </div>
+      )}
+
+      {selMin !== null && selMax !== null && showingTextLines && (
+        <div className="viewer-find-bar" data-testid="viewer-quote-bar">
+          <span className="chip accent mono">{rangeLabel}</span>
+          <Button size="sm" variant="primary" icon={Send} onClick={(event) => setQuoteAnchor(event.currentTarget)}>
+            {t("viewer.quoteToCli")}
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            icon={Copy}
+            onClick={() =>
+              void call("app.copyText", buildRangeQuote())
+                .then(() => push("success", t("voice.copied")))
+                .catch((err) => fail(err))
+            }
+          >
+            {t("common.copy")}
+          </Button>
+          <span className="grow" />
+          <Button
+            size="sm"
+            variant="ghost"
+            icon={X}
+            title={t("common.clear")}
+            onClick={() => {
+              setRangeStart(null);
+              setRangeEnd(null);
             }}
           />
         </div>
@@ -251,7 +375,14 @@ export function DocumentViewer({
       ) : data.kind === "markdown" && !rawMode ? (
         <div className="viewer-scroll">
           <div className="preview-prose">
-            <Prose text={rawText} onLink={onLink} />
+            <Prose
+              text={rawText}
+              onLink={(href) => {
+                const rel = onOpenFile ? resolveRelativeMarkdownPath(data.path, href) : null;
+                if (rel && onOpenFile) onOpenFile(rel);
+                else onLink(href);
+              }}
+            />
           </div>
         </div>
       ) : tableData && !rawMode ? (
@@ -290,16 +421,30 @@ export function DocumentViewer({
             {lines.map((content, idx) => {
               const num = idx + 1;
               const activeLine = Boolean(line && num === line);
-              const matched = Boolean(queryLower && content.toLowerCase().includes(queryLower));
-              if (queryLower && !matched) return null;
+              const matched = matchedLineSet.has(num);
+              const isCurrentMatch = activeMatchLine === num;
+              const inRange = selMin !== null && selMax !== null && num >= selMin && num <= selMax;
               const tokens = tokenizeCodeLine(content, ext);
               return (
                 <div
                   key={num}
-                  ref={activeLine ? lineRef : undefined}
-                  className={`preview-line${activeLine ? " is-target" : ""}${matched ? " is-match" : ""}`}
+                  ref={isCurrentMatch ? activeMatchRef : activeLine ? lineRef : undefined}
+                  className={`preview-line${activeLine ? " is-target" : ""}${matched ? " is-match" : ""}${isCurrentMatch ? " is-current-match" : ""}${inRange ? " is-selected-line" : ""}`}
                 >
-                  <span className="preview-ln">{num}</span>
+                  <button
+                    type="button"
+                    className="preview-ln preview-ln-btn"
+                    title={t("viewer.selectLineHint")}
+                    onClick={(event) => {
+                      if (event.shiftKey && rangeStart !== null) setRangeEnd(num);
+                      else {
+                        setRangeStart(num);
+                        setRangeEnd(num);
+                      }
+                    }}
+                  >
+                    {num}
+                  </button>
                   <span className="preview-code">
                     {tokens.map((tok, ti) => (
                       <span key={ti} className={tok.kind === "plain" ? undefined : `tok-${tok.kind}`}>
@@ -312,6 +457,11 @@ export function DocumentViewer({
             })}
           </div>
         </div>
+      )}
+      {quoteAnchor && (
+        <Popover anchor={quoteAnchor} onClose={() => setQuoteAnchor(null)}>
+          <Menu onClose={() => setQuoteAnchor(null)} items={quoteMenuItems} />
+        </Popover>
       )}
     </div>
   );

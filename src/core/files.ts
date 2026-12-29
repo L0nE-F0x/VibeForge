@@ -1,6 +1,8 @@
+import { execFile } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 import {
   classifyTerminalUri,
   isPreviewableFileKind,
@@ -732,4 +734,222 @@ export function ancestorDirsForReveal(root: string, targetPath: string): string[
     dirs.push(cursor);
   }
   return dirs;
+}
+
+const MAX_READ_LINES_FILE_BYTES = 4 * 1024 * 1024;
+const MAX_READ_LINES_SPAN = 200;
+
+export interface FileLinesResult {
+  lines: Array<{ line: number; text: string }>;
+  totalLines: number;
+  hasMore: boolean;
+  blocked?: boolean;
+}
+
+/**
+ * Read a bounded 1-based inclusive line slice from a text file for diff context expansion.
+ * Enforces Protected Paths, rejects binary or oversized files, and caps spans to 200 lines.
+ */
+export async function readFileLinesAsync(
+  target: string,
+  startLine: number,
+  endLine: number,
+  protectedPaths: readonly string[] = [],
+  home = os.homedir(),
+): Promise<FileLinesResult> {
+  const clean = target.trim();
+  if (!clean || clean.includes("\0") || !path.isAbsolute(clean)) {
+    throw new Error("Invalid file path.");
+  }
+  let resolved: string;
+  let stat: fs.Stats;
+  try {
+    resolved = await fs.promises.realpath(clean);
+    stat = await fs.promises.stat(resolved);
+  } catch {
+    return { lines: [], totalLines: 0, hasMore: false };
+  }
+  if (matchProtectedPath(resolved, protectedPaths, { homeDir: home }) !== null) {
+    return { lines: [], totalLines: 0, hasMore: false, blocked: true };
+  }
+  if (!stat.isFile() || stat.size > MAX_READ_LINES_FILE_BYTES) {
+    return { lines: [], totalLines: 0, hasMore: false };
+  }
+  const raw = await fs.promises.readFile(resolved);
+  const probeLen = Math.min(raw.length, 4096);
+  for (let i = 0; i < probeLen; i += 1) {
+    if (raw[i] === 0) return { lines: [], totalLines: 0, hasMore: false };
+  }
+  const all = raw.toString("utf8").split(/\r?\n/);
+  const totalLines = all.length;
+  const start = Math.max(1, Math.floor(Number.isFinite(startLine) ? startLine : 1));
+  const wantedEnd = Math.max(start, Math.floor(Number.isFinite(endLine) ? endLine : start));
+  const end = Math.min(totalLines, start + MAX_READ_LINES_SPAN - 1, wantedEnd);
+  const lines: Array<{ line: number; text: string }> = [];
+  for (let lineNo = start; lineNo <= end; lineNo += 1) {
+    lines.push({ line: lineNo, text: all[lineNo - 1] ?? "" });
+  }
+  return { lines, totalLines, hasMore: end < totalLines };
+}
+
+const execFileAsync = promisify(execFile);
+
+export interface WorkspaceFileHit {
+  path: string;
+  relPath: string;
+  name: string;
+}
+
+/**
+ * Returns a map of absolute paths inside `dir` to a single-letter Git status badge
+ * (`M`, `A`, `D`, `R`, `U`, `?`), plus `"dirty"` for ancestor folders containing changes.
+ * Returns `{}` outside git repositories or on timeout.
+ */
+export async function gitStatusMapAsync(dir: string): Promise<Record<string, string>> {
+  const clean = dir.trim();
+  if (!clean || clean.includes("\0") || !path.isAbsolute(clean)) return {};
+  let rootReal: string;
+  try {
+    rootReal = await fs.promises.realpath(clean);
+  } catch {
+    return {};
+  }
+  let stdout = "";
+  try {
+    const res = await execFileAsync("git", ["status", "--porcelain=v1", "-z"], {
+      cwd: rootReal,
+      timeout: 3000,
+      maxBuffer: 2 * 1024 * 1024,
+    });
+    stdout = res.stdout;
+  } catch {
+    return {};
+  }
+  const map: Record<string, string> = {};
+  const tokens = stdout.split("\0");
+  for (let i = 0; i < tokens.length; i += 1) {
+    const entry = tokens[i];
+    if (!entry || entry.length < 4) continue;
+    const x = entry[0];
+    const y = entry[1];
+    const relRaw = entry.slice(3);
+    // For renames/copies (`R ` / `C `), porcelain -z emits the source path as the next NUL token.
+    if (x === "R" || x === "C" || y === "R" || y === "C") i += 1;
+    let code = "M";
+    if (x === "?" && y === "?") code = "?";
+    else if (x === "U" || y === "U" || (x === "A" && y === "A") || (x === "D" && y === "D")) code = "U";
+    else if (x === "A" || y === "A") code = "A";
+    else if (x === "D" || y === "D") code = "D";
+    else if (x === "R" || y === "R") code = "R";
+    const abs = path.resolve(rootReal, relRaw);
+    map[abs] = code;
+    let parent = path.dirname(abs);
+    while (parent && parent.length >= rootReal.length && parent.startsWith(rootReal)) {
+      if (parent === rootReal) break;
+      if (!map[parent]) map[parent] = "dirty";
+      const next = path.dirname(parent);
+      if (next === parent) break;
+      parent = next;
+    }
+  }
+  return map;
+}
+
+function scoreFileMatch(relLower: string, nameLower: string, needle: string): number {
+  if (!needle) return 1;
+  if (nameLower === needle) return 1000;
+  if (nameLower.startsWith(needle)) return 850 - Math.min(200, nameLower.length);
+  const nameIdx = nameLower.indexOf(needle);
+  if (nameIdx >= 0) return 700 - Math.min(200, nameIdx * 4 + relLower.length);
+  const relIdx = relLower.indexOf(needle);
+  if (relIdx >= 0) return 550 - Math.min(200, relIdx + relLower.length);
+  // Ordered fuzzy subsequence match across the relative path.
+  let qi = 0;
+  let streak = 0;
+  let bestStreak = 0;
+  for (let i = 0; i < relLower.length && qi < needle.length; i += 1) {
+    if (relLower[i] === needle[qi]) {
+      qi += 1;
+      streak += 1;
+      if (streak > bestStreak) bestStreak = streak;
+    } else {
+      streak = 0;
+    }
+  }
+  if (qi < needle.length) return 0;
+  return 200 + bestStreak * 15 - Math.min(180, relLower.length);
+}
+
+const MAX_SEARCH_FILES = 6000;
+
+async function listWorkspaceRelativeFiles(rootReal: string): Promise<string[]> {
+  try {
+    const res = await execFileAsync("git", ["ls-files", "--cached", "--others", "--exclude-standard", "-z"], {
+      cwd: rootReal,
+      timeout: 3000,
+      maxBuffer: 8 * 1024 * 1024,
+    });
+    return res.stdout.split("\0").filter(Boolean).slice(0, MAX_SEARCH_FILES);
+  } catch {
+    // Non-git folder: bounded BFS skipping dependency/build noise directories.
+    const found: string[] = [];
+    const queue: Array<{ dir: string; prefix: string }> = [{ dir: rootReal, prefix: "" }];
+    while (queue.length > 0 && found.length < MAX_SEARCH_FILES) {
+      const current = queue.shift()!;
+      let entries: fs.Dirent[];
+      try {
+        entries = await fs.promises.readdir(current.dir, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      for (const entry of entries) {
+        if (found.length >= MAX_SEARCH_FILES) break;
+        if (HIDDEN.has(entry.name) || SCAN_SKIP_DIRS.has(entry.name)) continue;
+        const rel = current.prefix ? `${current.prefix}/${entry.name}` : entry.name;
+        if (entry.isDirectory()) {
+          queue.push({ dir: path.join(current.dir, entry.name), prefix: rel });
+        } else if (entry.isFile()) {
+          found.push(rel);
+        }
+      }
+    }
+    return found;
+  }
+}
+
+/**
+ * Fast workspace file finder for `Ctrl+P` Quick File Finder and scoped `Ctrl+K` (`/`).
+ * Uses `git ls-files` (with bounded non-git BFS fallback), respects Protected Paths,
+ * and returns top fuzzy-ranked matches.
+ */
+export async function searchWorkspaceFilesAsync(
+  dir: string,
+  query: string,
+  protectedPaths: readonly string[] = [],
+  home = os.homedir(),
+  limit = 60,
+): Promise<WorkspaceFileHit[]> {
+  const clean = dir.trim();
+  if (!clean || clean.includes("\0") || !path.isAbsolute(clean)) return [];
+  let rootReal: string;
+  try {
+    rootReal = await fs.promises.realpath(clean);
+  } catch {
+    return [];
+  }
+  const needle = query.trim().toLowerCase();
+  const cap = Math.max(1, Math.min(200, Math.floor(Number.isFinite(limit) ? limit : 60)));
+  const relFiles = await listWorkspaceRelativeFiles(rootReal);
+  const scored: Array<{ score: number; hit: WorkspaceFileHit }> = [];
+  for (const rawRel of relFiles) {
+    const relPath = rawRel.replace(/\\/g, "/");
+    const name = path.posix.basename(relPath);
+    const score = scoreFileMatch(relPath.toLowerCase(), name.toLowerCase(), needle);
+    if (score <= 0) continue;
+    const abs = path.resolve(rootReal, rawRel);
+    if (matchProtectedPath(abs, protectedPaths, { homeDir: home, cwd: rootReal }) !== null) continue;
+    scored.push({ score, hit: { path: abs, relPath, name } });
+  }
+  scored.sort((a, b) => b.score - a.score || a.hit.relPath.length - b.hit.relPath.length || a.hit.relPath.localeCompare(b.hit.relPath));
+  return scored.slice(0, cap).map((entry) => entry.hit);
 }

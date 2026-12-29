@@ -418,6 +418,8 @@ export interface OrchestratorTurn {
   proactiveId?: string;
   /** Live approval target bound to a proactive call turn so approvals never leak to stale or wrong requests. */
   proactiveBinding?: LiveRequestBinding;
+  /** All live bindings captured when multiple concurrent proactive Watch events were grouped. */
+  proactiveBindings?: LiveRequestBinding[];
   /** What the person thought of this answer. */
   reaction?: VibyReaction;
   /** Inline inspections or lookups Viby carried out while forming this answer. */
