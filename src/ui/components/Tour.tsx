@@ -211,6 +211,7 @@ const FULL_STEPS: Step[] = [
     keys: [
       [shortcutKeys("code.splitRight"), "shortcuts.splitRight"],
       [shortcutKeys("code.maximize"), "shortcuts.maximize"],
+      [shortcutKeys("code.quickFile"), "shortcuts.quickFile"],
       [shortcutKeys("terminal.copy"), "shortcuts.copy"],
       [shortcutKeys("terminal.paste"), "shortcuts.paste"],
     ],

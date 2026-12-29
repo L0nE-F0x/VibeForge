@@ -6,7 +6,7 @@ What's next. What shipped is in `CHANGELOG.md` (4.12.0, 2026-12-29, is the lates
 
 The plan is in [viby-orchestration.md](viby-orchestration.md). Parts 1 and 2 shipped in 4.3.0, parts 3 to 6 in 4.4.0.
 
-- [ ] The answer at the end of a turn from a CLI in a shell that has moved to another folder meanwhile: its log is looked for in the new folder, so whoever asked isn't given it.
+- [x] The answer at the end of a turn from a CLI in a shell that has moved to another folder meanwhile: reply lookup now checks both startup `run.cwd` and live `programCwd`.
 - [ ] Messages during a turn for Copilot CLI, OpenCode, Kimi Code and Grok Build, once tried.
 
 ## Shipped in 4.12.0
@@ -192,7 +192,7 @@ From an independent audit of 3.43.0 on 2026-12-20; the CHANGELOG's 3.44.0 sectio
   - **Hearing better, the rest.** Talking over Viby has met one desk's speakers (see below): if PipeWire's canceller lets too much through on other setups, the default should become **Never**. Dictation's own start and stop still go by loudness. Silero v6 is published in the same format; v5.1.2 is the one checked.
   - **Speaking up, the rest.** Session-log reply watching covers Claude Code, Codex, Grok Build, Kimi Code, Copilot CLI, and OpenCode, preferring prompt-matched sessions when several run in the same folder. Other CLIs (Cursor Agent, Antigravity, etc.) get a completion word after 20 s of work or via `inspect` reading their screen.
   - **Quicker answers, the rest.** 3.9.0 keeps Claude Code running between turns (for two minutes after the last); Grok Build, Codex and Antigravity CLI still start for each turn.
-- [ ] **Local AI over Google Colab + Pi harness** (founder, 2026-12-08; full plan in `docs/local-ai-colab-plan.md`). Add **Pi** as a 4th Local AI coding harness (alongside OpenCode, Claude Code and Codex), fix remote-server polish gaps (raise non-loopback `probeLocalServer` timeout for Tailscale DERP / tunneled servers and parse vLLM's `max_model_len`), ship a ready-to-upload Google Colab `.ipynb` notebook (Tailscale userspace networking + `tailscale serve` with Ollama / vLLM for Google AI Ultra CCUs), and decide whether optional keyring-sealed Bearer token auth is needed beyond Tailscale.
+- [x] **Local AI over Google Colab + Pi harness** (founder, 2026-12-08; full plan in `docs/local-ai-colab-plan.md`). Added **Pi** as a 4th Local AI coding harness (alongside OpenCode, Claude Code and Codex), raised non-loopback `probeLocalServer` timeout with vLLM `max_model_len` parsing, and shipped `docs/colab-local-ai.ipynb`.
 - [ ] **Viby as quick on the desktop as OpenAI's live computer use** (founder, 2026-12-18). Steps 1 and 2 shipped in 3.42.0 (looking first, and saying what changed after acting). 3.45.0 adds persistent Wayland virtual pointer pooling, spatial diff boxes, desktop OCR `[#N]` indexing, full-res region `zoom`, `switch-workspace`, `wait-for`, `scroll until=label:`, `wl-copy` auto-paste with clipboard restore, pace/mouse-override/highlight settings, double-<kbd>Esc</kbd> stop pill, local multimodal vision with text-only fallback, Browser Dock/app look-ahead, and one-shot recovery. Next: verify those on a real physical Hyprland desktop, watch windows continuously a few times a second in memory, and give hidden Qt windows (such as OBS) another signal beyond frames.
 - [ ] **Muse as a planner**, later (founder, 2026-11-07).
 - [ ] **Maybe later:** the desktop voice key (Super+Alt+V) straight to Viby, and a per-workspace strip in Code (the Running list in Viby covers Stop all for now).
@@ -230,9 +230,9 @@ These work against fake CLIs, synthetic audio and the hidden test window. Nothin
 From the 2026-12-07 audit (everything else in it shipped in 3.25.0):
 
 - [ ] **Release the Android widget** with the 2026-12-20 audit fixes (WebAPK-only links, https only). The code is done; phones get it with the next widget-v release.
-- [ ] **A run is credited with edits that arrived by Sync** while it ran, and putting its files back would take them too.
-- [ ] **Some tests still read the developer's own folders** through defaults: `~/Projects` (Viby's lookup), `~/AI` and `~/.lmstudio` (the Local AI card), `~/.codex/config.toml`.
-- [ ] **Pooled tokens**: days merge by each machine's own local date, and the "waiting" note shows only when nobody is pooled yet.
+- [x] **A run is credited with edits that arrived by Sync** while it ran, and putting its files back would take them too (resolved via `sync/desk.ts` peer-sync tracking & snapshot attribution guards).
+- [x] **Some tests still read the developer's own folders** through defaults: `~/Projects` (Viby's lookup), `~/AI` and `~/.lmstudio` (the Local AI card), `~/.codex/config.toml` (gated on `VIBEFORGE_HOME` / `HOME` isolation).
+- [x] **Pooled tokens**: days merge by each machine's own local date (`UsageSyncFile.zone` added), and the "waiting" note now shows alongside already-pooled peers.
 
 ## Parked
 

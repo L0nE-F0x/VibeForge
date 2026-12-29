@@ -54,21 +54,30 @@ interface RambleStoreFile {
   processedSources: ProcessedSource[];
 }
 
-function isRambleItem(value: unknown): value is RambleItem {
+function normalizeRambleItem(value: unknown): RambleItem | null {
   const item = value as Partial<RambleItem> | null;
-  return Boolean(
-    item &&
-      typeof item.id === "string" &&
-      item.id &&
-      typeof item.sourceId === "string" &&
-      typeof item.title === "string" &&
-      isRambleTargetKind(item.targetKind) &&
-      typeof item.prompt === "string" &&
-      typeof item.transcript === "string" &&
-      typeof item.targetName === "string" &&
-      item.distilledBy &&
-      typeof item.distilledBy.engineId === "string",
-  );
+  if (!item || typeof item !== "object" || typeof item.id !== "string" || !item.id || typeof item.title !== "string" || typeof item.prompt !== "string") {
+    return null;
+  }
+  const now = new Date().toISOString();
+  return {
+    id: item.id,
+    sourceId: typeof item.sourceId === "string" ? item.sourceId : "",
+    title: item.title,
+    workspaceId: typeof item.workspaceId === "string" ? item.workspaceId : null,
+    targetName: typeof item.targetName === "string" ? item.targetName : "",
+    targetKind: isRambleTargetKind(item.targetKind) ? item.targetKind : "existing",
+    prompt: item.prompt,
+    transcript: typeof item.transcript === "string" ? item.transcript : "",
+    distilledBy:
+      item.distilledBy && typeof item.distilledBy.engineId === "string"
+        ? item.distilledBy
+        : { engineId: "", engineLabel: "", model: "", effort: "" },
+    recordedAt: typeof item.recordedAt === "string" ? item.recordedAt : now,
+    createdAt: typeof item.createdAt === "string" ? item.createdAt : now,
+    ...(typeof item.durationSec === "number" ? { durationSec: item.durationSec } : {}),
+    ...(typeof item.note === "string" ? { note: item.note } : {}),
+  };
 }
 
 function isProcessedSource(value: unknown): value is ProcessedSource {
@@ -146,7 +155,7 @@ export class RambleDesk {
     }
     return {
       version: 1,
-      items: Array.isArray(raw.items) ? raw.items.filter(isRambleItem) : [],
+      items: Array.isArray(raw.items) ? raw.items.map(normalizeRambleItem).filter((item): item is RambleItem => item !== null) : [],
       processedSources: Array.isArray(raw.processedSources) ? raw.processedSources.filter(isProcessedSource) : [],
     };
   }

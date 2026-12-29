@@ -1487,15 +1487,19 @@ export async function carryOutWorkbenchStep(deps: EntityStepDeps, step: Orchestr
   }
   if (action.op === "mkdir") {
     const ws = step.workspaceId ? deps.core.workspaceById(step.workspaceId) : null;
-    const raw = expandHome(action.folder);
-    const target = path.isAbsolute(raw) ? path.resolve(raw) : ws ? path.resolve(ws.path, raw) : path.resolve(expandHome(deps.projectsFolder()), raw);
-    if (target === path.parse(target).root || target === path.resolve(deps.core.home)) throw new Error("Refusing to modify root or home directory directly.");
+    const home = deps.core.home;
+    const expandForCore = (value: string) =>
+      value === "~" ? home : value.startsWith("~/") ? path.join(home, value.slice(2)) : expandHome(value);
+    const raw = expandForCore(action.folder);
+    const projectsRoot = path.resolve(expandForCore(deps.projectsFolder()));
+    const target = path.isAbsolute(raw) ? path.resolve(raw) : ws ? path.resolve(ws.path, raw) : path.resolve(projectsRoot, raw);
+    if (target === path.parse(target).root || target === path.resolve(home)) throw new Error("Refusing to modify root or home directory directly.");
     if (ws && !path.isAbsolute(raw) && !isInside(ws.path, target)) throw new Error("Folder path stays inside its workspace.");
-    if (!ws && !path.isAbsolute(raw) && !isInside(path.resolve(expandHome(deps.projectsFolder())), target)) throw new Error("Folder path stays inside the projects folder.");
-    const roots = [deps.core.home, path.resolve(expandHome(deps.projectsFolder())), ...deps.core.store.readWorkspaces().workspaces.map((item) => item.path)];
+    if (!ws && !path.isAbsolute(raw) && !isInside(projectsRoot, target)) throw new Error("Folder path stays inside the projects folder.");
+    const roots = [home, projectsRoot, ...deps.core.store.readWorkspaces().workspaces.map((item) => item.path)];
     if (!roots.some((root) => isInside(root, target))) throw new Error("Folder path stays inside your home, projects or workspace folders.");
     const protectedPaths = deps.core.store.readSettings().security.protectedPaths;
-    const baseCwd = ws?.path ?? path.resolve(expandHome(deps.projectsFolder()));
+    const baseCwd = ws?.path ?? projectsRoot;
     const protectedHit =
       matchProtectedPath(target, protectedPaths, { cwd: baseCwd, resolveSymlinks: true }) ??
       matchProtectedPath(action.folder, protectedPaths, { cwd: baseCwd, resolveSymlinks: false });

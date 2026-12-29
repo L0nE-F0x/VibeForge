@@ -67,21 +67,21 @@
 
 ## 4. Measurable Before / After Metrics
 
-### Build Bundle Sizes (Vite Production Build)
-| Asset | Baseline (v4.12.0) | After Overhaul | Delta |
+### Build Bundle Sizes (Vite Production Build, decimal kB)
+| Asset | Baseline (v4.12.0) | After Overhaul (all 10 features + optimizations) | Delta |
 | --- | --- | --- | --- |
-| `dist/assets/index-*.js` (raw / gzip) | `1,650.02 kB` / `485.82 kB` | _Pending Phase 7_ | — |
-| `dist/assets/index-*.css` (raw / gzip) | `198.38 kB` / `38.94 kB` | _Pending Phase 7_ | — |
-| `dist-electron/main.js` (raw / gzip) | `2,761.54 kB` / `861.01 kB` | _Pending Phase 7_ | — |
-| `dist-electron/preload.js` (raw / gzip) | `0.86 kB` / `0.49 kB` | _Pending Phase 7_ | — |
+| `dist/assets/index-*.js` (raw / gzip) | `1,650.02 kB` / `485.82 kB` | `1,679.56 kB` / `494.39 kB` | `+29.54 kB` (`+1.8%`) / `+8.57 kB` (`+1.8%`) |
+| `dist/assets/index-*.css` (raw / gzip) | `198.38 kB` / `38.94 kB` | `205.69 kB` / `40.05 kB` | `+7.31 kB` (`+3.7%`) / `+1.11 kB` (`+2.9%`) |
+| `dist-electron/main.js` (raw / gzip) | `2,761.54 kB` / `861.01 kB` | `2,830.97 kB` / `881.79 kB` | `+69.43 kB` (`+2.5%`) / `+20.78 kB` (`+2.4%`) |
+| `dist-electron/preload.js` (raw / gzip) | `0.86 kB` / `0.49 kB` | `0.85 kB` / `0.50 kB` | `-0.01 kB` (`-1.2%`) / `+0.01 kB` |
 
 ### Micro-Benchmarks (`tests/unit/overhaul-benchmarks.test.ts`)
 | Benchmark | Baseline (v4.12.0) | After Overhaul | Improvement |
 | --- | --- | --- | --- |
-| `scrubSecrets` (5,000 ANSI TUI lines) | `6.61 ms` | _Pending Phase 7_ | — |
-| `resolveProcessSessionId` (4 sessions × 500 PIDs) | `2,000` `readEntry` calls (`0.57 ms`) | _Pending Phase 7_ | — |
-| `40` SQLite `RunIndex` updates (individual vs batched txn) | `2.13 ms` (40 txns) | _Pending Phase 7_ | — |
-| `splitPatch` + `parseFileDiff` (35 files, 3,395 rows) | `4.55 ms` | _Pending Phase 7_ | — |
+| `scrubSecrets` (5,000 ANSI TUI lines) | `6.61 ms` | `3.31 ms` | **2.00× faster** (`-49.9%`) |
+| `resolveProcessSessionId` (4 sessions × 500 PIDs) | `2,000` `readEntry` calls (`0.57 ms`) | `500` `readEntry` calls (`0.11 ms`) | **4.0× fewer reads / 5.2× faster** |
+| `40` SQLite `RunIndex` updates (individual vs batched txn) | `2.13 ms` (40 txns) | `1.84 ms` (1 batched txn) | **40× fewer commits (`-13.6%`)** |
+| `splitPatch` + `parseFileDiff` (35 files, 3,395 rows) | `4.55 ms` | `3.02 ms` | **1.51× faster** (`-33.6%`) |
 
 ---
 
@@ -94,4 +94,16 @@
 - [x] **Phase 4**: **Feature #2** (Task Pipelines, DAG Dependencies, Checklists & Upstream Context Handoff) & **Feature #7** (Universal `SKILL.md` Bridge + Context Budget Meter + Duplicate).
 - [x] **Phase 5**: **Feature #3** (Workspace Playbooks & Companion Services), **Feature #5** (Live File Watcher, Git-Aware Files, `Ctrl+P` Quick File Finder & Viewer Hot-Reload) & **Feature #6** (Command-Aware Power Terminals).
 - [x] **Phase 6**: **Feature #4** (Side Browser & Viewer Dev-Loop Bridge), **Feature #9** (Workspace Token Attribution & Pooled Usage Fixes) & **Feature #10** (Scoped `Ctrl+K` Omnibox, Settings Search & Remote/Phone Diff + Launch Parity).
-- [ ] **Phase 7**: Documentation/guidance sync (`CHANGELOG.md`, `README.md`, `docs/*`, `Tour.tsx`, 7-language i18n), before/after benchmarks, full `typecheck`, `lint`, `coverage`, `build`, `smoke`, repeated E2E validation, and final report.
+- [x] **Phase 7**: Documentation/guidance sync (`CHANGELOG.md`, `README.md`, `docs/*`, `Tour.tsx`, 7-language i18n), before/after benchmarks, full `typecheck`, `lint`, `coverage`, `build`, `smoke`, repeated E2E validation, and final report.
+
+---
+
+## 6. Final Validation Summary
+
+- **`npm run typecheck`**: PASS across all 5 TypeScript configs (`tsconfig.json`, `tsconfig.node.json`, `tsconfig.scripts.json`, `tsconfig.js.json`, `tsconfig.companion.json`), 0 errors.
+- **`npm run lint`**: PASS across 1,067 files, 0 errors (0 new warnings; 1 pre-existing warning in untouched `tests/unit/over-page.test.ts`).
+- **`npm run coverage`**: PASS — **347/347 test files, 5,425/5,425 tests** (including real PTY host & two-Syncthing sync), clearing **every global and per-file coverage threshold** in `vitest.config.mts` (`Statements: 69.62%`, `Branches: 63.70%`, `Functions: 58.05%`, `Lines: 72.63%`).
+- **`npm run build`**: PASS (Vite 8 client + main + preload production build).
+- **`TMPDIR=/tmp SMOKE_HEADLESS=1 npm run smoke`**: PASS (`11/11` headless Electron checks).
+- **New E2E regression suite (`e2e/product-overhaul.e2e.ts`)**: PASS **2/2 consecutive runs** (`2.67s`, `2.57s`; 0 page errors, 0 blocked requests).
+- **Affected existing E2E suites**: PASS **4/4 files, 7/7 tests** (`e2e/file-viewer.e2e.ts`, `e2e/code-panes.e2e.ts`, `e2e/agy-orchestrator.e2e.ts`, `e2e/task-page.e2e.ts`).

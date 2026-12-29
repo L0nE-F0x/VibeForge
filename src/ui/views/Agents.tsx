@@ -41,7 +41,7 @@ import { Avatar, Button, Chip, Empty, Field, Input, Modal, Notice, SecretNote, S
 import { Welcome, WelcomeList, WelcomeRow } from "../components/Welcome.js";
 import { ListBar, NoMatch, PickMark, activeFilterLabels, useList, type ListLabels, type ListRules } from "../components/ListTools.js";
 import { matchesQuery, nameOrder, timeOf, type ListSpec } from "../list-view.js";
-import { deleteEach, useAction, useConfirm, useDeleted, useDeletedMany, useDropMissing, useNav, useToast, type AgentTab, type Route } from "../state.js";
+import { deleteEach, useAction, useConfirm, useDeleted, useDeletedMany, useDropMissing, useNav, useOptionalNav, useToast, type AgentTab, type Route } from "../state.js";
 import { forget, recall, remember } from "../remember.js";
 import { isShortcut } from "../shortcuts.js";
 import { RunRow } from "./Home.js";
@@ -1110,7 +1110,7 @@ export function ProposedMemory({
   onDrop: (ids: string[]) => void;
 }) {
   const t = useT();
-  const { go } = useNav();
+  const nav = useOptionalNav();
   if (!proposals.length) return null;
   const all = proposals.map((item) => item.id);
   return (
@@ -1143,7 +1143,7 @@ export function ProposedMemory({
                   <button
                     type="button"
                     className="link"
-                    onClick={() => go({ view: "runs", runId: item.runId!, filter: "all" })}
+                    onClick={() => nav?.go({ view: "runs", runId: item.runId!, filter: "all" })}
                   >
                     {t("tasks.openRun")}
                   </button>

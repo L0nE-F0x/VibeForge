@@ -117,8 +117,8 @@ export class Stats {
     if ((!settings.planLimits || offline) && !local.length) return null;
     const agyCutoff = Date.now() - 30 * 60_000;
     const hasRecentAgy =
-      ctx.svc().listLive().some((session) => session.engineId === "agy" || session.engineId === "antigravity") ||
-      ctx.svc().listRuns({ limit: 10 }).some((run) => (run.engine === "agy" || run.engine === "antigravity") && Date.parse(run.endedAt ?? run.startedAt) >= agyCutoff);
+      (ctx.svc().listLive?.() ?? []).some((session) => session.engineId === "agy" || session.engineId === "antigravity") ||
+      (ctx.svc().listRuns?.({ limit: 10 }) ?? []).some((run) => (run.engine === "agy" || run.engine === "antigravity") && Date.parse(run.endedAt ?? run.startedAt) >= agyCutoff);
     const summary = await this.plans.summary({ network: settings.planLimits && !offline, local, fresh, skipBackgroundAgy: !hasRecentAgy });
     if (settings.quotaAlerts && settings.notify) {
       for (const alert of this.quotaAlerts.check(summary)) {

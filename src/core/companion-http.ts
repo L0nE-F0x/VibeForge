@@ -653,7 +653,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, opts:
     const headers: http.OutgoingHttpHeaders = {
       "Content-Type": "image/png",
       ETag: etag,
-      "Cache-Control": "no-cache",
+      "Cache-Control": "no-store",
       "X-Content-Type-Options": "nosniff",
     };
     if (matchesEtag(req.headers["if-none-match"], etag)) {
@@ -673,7 +673,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, opts:
     const headers: http.OutgoingHttpHeaders = {
       "Content-Type": page.type,
       ETag: etag,
-      "Cache-Control": "no-cache",
+      "Cache-Control": "no-store",
       "Content-Security-Policy": `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src ${connectSources(req.headers.host)}; manifest-src 'self'; worker-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'`,
       // No other page may show this one in a frame and have the phone tap its buttons.
       "X-Frame-Options": "DENY",

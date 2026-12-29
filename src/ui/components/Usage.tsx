@@ -6,7 +6,7 @@ import { planMark } from "../../shared/pixel.js";
 import { useEngines, useNow } from "../api.js";
 import { useT } from "../i18n/index.js";
 import { usePrivacy, useShownPath } from "../privacy.js";
-import { useNav } from "../state.js";
+import { useOptionalNav } from "../state.js";
 import { BlockBars } from "./Pixel.js";
 import { tipProps } from "./Tooltip.js";
 import { Button } from "./ui.js";
@@ -279,7 +279,7 @@ export function UsagePanel({
   onPeriod: (period: UsagePeriod) => void;
 }) {
   const t = useT();
-  const { go } = useNav();
+  const nav = useOptionalNav();
   const { active: privacyOn } = usePrivacy();
   const shownPath = useShownPath();
   const engines = useEngines().data ?? [];
@@ -361,7 +361,7 @@ export function UsagePanel({
                 className="usage-ws-row"
                 disabled={!entry.workspaceId}
                 onClick={() => {
-                  if (entry.workspaceId) go({ view: "code", workspaceId: entry.workspaceId });
+                  if (entry.workspaceId) nav?.go({ view: "code", workspaceId: entry.workspaceId });
                 }}
                 {...tipProps(shownPath(entry.path), { side: "left" })}
               >

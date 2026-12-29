@@ -1026,7 +1026,7 @@ export class OrchestratorDesk {
 
   /** Whether global Codex AGENTS instructions exist on disk (which Codex still loads under --ignore-user-config). */
   private codexHasGlobalAgentsMd(): boolean {
-    const dir = resolveCodexHomeSync({ home: this.core.options.home });
+    const dir = process.env.CODEX_HOME?.trim() || resolveCodexHomeSync({ home: this.core.options.home });
     const now = Date.now();
     if (this.codexAgentsMdCache && this.codexAgentsMdCache.dir === dir && now - this.codexAgentsMdCache.at < 2_000) {
       return this.codexAgentsMdCache.value;

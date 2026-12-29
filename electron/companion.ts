@@ -279,7 +279,7 @@ function actionsFor(wire: CompanionWire): CompanionActions {
       };
       if (kind === "task") {
         const task = service.listTasks().find((item) => item.id === id);
-        if (!task) throw new Error("That task is gone.");
+        if (!task) throw new Error("That task no longer exists.");
         const review = await service.taskCopyDiff(id);
         const { patch, truncated } = capPatch(review.patch);
         return {
@@ -294,7 +294,7 @@ function actionsFor(wire: CompanionWire): CompanionActions {
       }
       if (kind === "routine") {
         const routine = service.listRoutines().find((item) => item.id === id);
-        if (!routine) throw new Error("That routine is gone.");
+        if (!routine) throw new Error("That routine no longer exists.");
         const review = await service.routineCopyDiff(id);
         const { patch, truncated } = capPatch(review.patch);
         return {
