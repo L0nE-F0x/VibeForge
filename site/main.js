@@ -606,7 +606,7 @@ function flipper(slot, values, interval, onChange) {
 }
 
 function setupFlips() {
-  flipper($("[data-engine-flip]"), ["Claude Code", "Codex", "Grok Build", "Antigravity CLI", "OpenCode"], 2400);
+  flipper($("[data-engine-flip]"), ["Claude Code", "Codex", "Grok Build", "Antigravity CLI", "OpenCode", "Pi"], 2400);
 
   // "3 runs to review", as the app says it in each of its languages.
   const codes = $$("[data-lang-codes] span");
@@ -735,10 +735,10 @@ function setupPausing() {
 const CAPTIONS = [
   ["Home", "Pick up where you left off, jump to live sessions, open runs to review, or check upcoming routines."],
   ["Agents", "Open Agents to see runs to review for Arden, Cedar and Ember plus Ember live in Code. Click any live row to jump straight to its pane."],
-  ["Code", "Split terminals beside Files, Browser, and the integrated Viewer (Ctrl+Alt+V) for images, video, audio, PDFs, Markdown, HTML, CSV, code, and 3D models — with full-interior Expand, vibeforge show, and Viby voice control."],
+  ["Code", "Power terminals (Regex search, command jumping, spatial focus, zoom) beside Workspace Services, live Git-aware Files (Ctrl+P quick jump), Side Browser error capture, and auto-reloading Viewer (Ctrl+Alt+V) with line-range Quote to CLI."],
   ["Grid", "Ctrl-click up to three more workspaces in Code. The numbers match the list. Drag a divider to resize or choose Single view to keep just one on screen."],
   ["ZERG MODE", "Claude Code started four sub-agents. Each gets a panel with its task, its steps and its reasoning, and they pull back when the last one is done."],
-  ["Tasks", "Open a task to read what its agent said and which files it changed. Reply to ask for more, or review the changes and apply the files you tick."],
+  ["Tasks", "Chain tasks with upstream dependencies and checklists, read what the agent said, and review changes in the Interactive Review Studio (Split/Unified diffs, intraline highlights, range notes, Continue with notes, and selective Apply)."],
   ["Routines", "Each schedule shows whose it is. Audit links failed on its last run. Build a release draft worked in its own copy, so you can look at it first and then choose Apply."],
   ["Runs", "Open Audit links to see what went wrong. The end of the transcript points to two broken links. The full transcript and final screen are one tab away."],
   ["Viby", "Streamlined Viby with Keep watch and Proactive calls unified in one dialog, secondary tools tucked under More, one-click local preview chips on agent updates, and selectable transcript copy."],

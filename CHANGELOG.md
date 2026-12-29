@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): a v
 
 ## [Unreleased]
 
+## [4.13.0] - 2026-12-29
+
+A major product and performance overhaul: **Interactive Review Studio** with split/intraline diffs and Routine copy review, **Task Pipelines** with dependencies and checklists, **Workspace Services**, **Side Browser & Viewer error/quote bridges**, live Git-aware **Files** with `Ctrl+P` Quick File Finder and live Viewer reload, **Power Terminals**, a universal **`SKILL.md` Bridge** with agent context budgets, the **`Pi` Local AI harness** and Google Colab GPU notebook, **per-workspace token tracking**, scoped **`Ctrl+K`** and instant **Settings search**, and full **Remote & Phone** diff/launch parity — backed by deep speed and reliability improvements across the entire app.
+
 ### Added
 
 - **Interactive Review Studio & pre-launch CLI parity.** Upgraded diff review (`DiffReview`) with a **Split / Unified** view toggle, word-level intraline diff highlights, on-demand **+20 lines** context expansion, **Shift+Click** multi-line range review notes, keyboard navigation (`j`/`k`/`v`/`n`/`p`), lazy card mounting, one-click **Open in Viewer** and **Copy path**, isolated **Routine** copy diff review with partial file **Apply** and multi-folder target selection, and **Continue with notes** directly on finished Tasks and Runs. Unified pre-launch **Model**, **Effort**, **Mode**, and Antigravity Orchestrator controls across **Agents**, **Tasks**, **Routines**, and **Chat**.
@@ -2461,7 +2465,8 @@ curl -fsSL https://vibe-forge.net/install | bash
 
 The installer now installs the newest release rather than the latest commit.
 
-[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v4.12.0...HEAD
+[Unreleased]: https://github.com/L0nE-F0x/VibeForge/compare/v4.13.0...HEAD
+[4.13.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.13.0
 [4.12.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.12.0
 [4.11.1]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.11.1
 [4.11.0]: https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.11.0
