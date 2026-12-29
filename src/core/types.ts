@@ -132,6 +132,8 @@ export interface Routine {
   skippedSlots: SkippedSlots | null;
   /** Start even while another coding CLI is busy in the agent's folder, instead of waiting a turn. */
   shareCheckout: boolean;
+  /** Optional target folder chosen from the agent's allowed folders; omitted uses the agent's first folder. */
+  cwd?: string;
   /** Optional CLI override when running this routine with a different engine than the agent's own. */
   engine?: string;
   /** Optional model override passed before the first prompt. */

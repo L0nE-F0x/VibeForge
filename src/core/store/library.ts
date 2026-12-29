@@ -183,6 +183,7 @@ const ROUTINE_SHAPE: Shape = {
     lastMissedAt: true,
     skippedSlots: true,
     shareCheckout: true,
+    cwd: true,
     engine: true,
     model: true,
     effort: true,
@@ -326,6 +327,8 @@ export function skillDocument(skill: Skill, saved: unknown = null): string {
 function normalizeRoutine(id: string, value: unknown): Routine | null {
   if (!value || typeof value !== "object") return null;
   const record = value as Record<string, unknown>;
+  const rawCwd = str(record.cwd).trim();
+  const cwd = rawCwd ? fromHome(rawCwd) : "";
   const engine = str(record.engine).trim();
   const model = str(record.model).trim();
   const effort = str(record.effort).trim().toLowerCase();
@@ -346,6 +349,7 @@ function normalizeRoutine(id: string, value: unknown): Routine | null {
     lastMissedAt: strOrNull(record.lastMissedAt),
     skippedSlots: skippedSlots(record.skippedSlots),
     shareCheckout: record.shareCheckout === true,
+    ...(cwd ? { cwd } : {}),
     ...(engine ? { engine } : {}),
     ...(model ? { model } : {}),
     ...(effort ? { effort } : {}),

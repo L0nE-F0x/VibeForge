@@ -733,3 +733,59 @@ export function ancestorDirsForReveal(root: string, targetPath: string): string[
   }
   return dirs;
 }
+
+const MAX_READ_LINES_FILE_BYTES = 4 * 1024 * 1024;
+const MAX_READ_LINES_SPAN = 200;
+
+export interface FileLinesResult {
+  lines: Array<{ line: number; text: string }>;
+  totalLines: number;
+  hasMore: boolean;
+  blocked?: boolean;
+}
+
+/**
+ * Read a bounded 1-based inclusive line slice from a text file for diff context expansion.
+ * Enforces Protected Paths, rejects binary or oversized files, and caps spans to 200 lines.
+ */
+export async function readFileLinesAsync(
+  target: string,
+  startLine: number,
+  endLine: number,
+  protectedPaths: readonly string[] = [],
+  home = os.homedir(),
+): Promise<FileLinesResult> {
+  const clean = target.trim();
+  if (!clean || clean.includes("\0") || !path.isAbsolute(clean)) {
+    throw new Error("Invalid file path.");
+  }
+  let resolved: string;
+  let stat: fs.Stats;
+  try {
+    resolved = await fs.promises.realpath(clean);
+    stat = await fs.promises.stat(resolved);
+  } catch {
+    return { lines: [], totalLines: 0, hasMore: false };
+  }
+  if (matchProtectedPath(resolved, protectedPaths, { homeDir: home }) !== null) {
+    return { lines: [], totalLines: 0, hasMore: false, blocked: true };
+  }
+  if (!stat.isFile() || stat.size > MAX_READ_LINES_FILE_BYTES) {
+    return { lines: [], totalLines: 0, hasMore: false };
+  }
+  const raw = await fs.promises.readFile(resolved);
+  const probeLen = Math.min(raw.length, 4096);
+  for (let i = 0; i < probeLen; i += 1) {
+    if (raw[i] === 0) return { lines: [], totalLines: 0, hasMore: false };
+  }
+  const all = raw.toString("utf8").split(/\r?\n/);
+  const totalLines = all.length;
+  const start = Math.max(1, Math.floor(Number.isFinite(startLine) ? startLine : 1));
+  const wantedEnd = Math.max(start, Math.floor(Number.isFinite(endLine) ? endLine : start));
+  const end = Math.min(totalLines, start + MAX_READ_LINES_SPAN - 1, wantedEnd);
+  const lines: Array<{ line: number; text: string }> = [];
+  for (let lineNo = start; lineNo <= end; lineNo += 1) {
+    lines.push({ line: lineNo, text: all[lineNo - 1] ?? "" });
+  }
+  return { lines, totalLines, hasMore: end < totalLines };
+}

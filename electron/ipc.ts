@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { app, clipboard, ClipboardItem, dialog, ipcMain, nativeImage, shell } from "electron";
 import { TalkRateLimiter, type TalkAnswer, type TalkRequest } from "../src/core/control.js";
-import { classifyFileKind, listDirAsync, readFilePreviewAsync, resolveTerminalFileLinksAsync } from "../src/core/files.js";
+import { classifyFileKind, listDirAsync, readFileLinesAsync, readFilePreviewAsync, resolveTerminalFileLinksAsync } from "../src/core/files.js";
 import { matchProtectedPath } from "../src/core/protected-paths.js";
 import { whichBin } from "../src/core/engines.js";
 import { describeError } from "../src/core/log.js";
@@ -404,6 +404,10 @@ function handlers(ctx: MainContext, parts: IpcParts): Handlers {
       }
       return data;
     },
+    "files.readLines": (target, startLine, endLine) => {
+      const protectedPaths = ctx.service?.getSettings().security.protectedPaths ?? [];
+      return readFileLinesAsync(String(target ?? ""), Number(startLine) || 1, Number(endLine) || 1, protectedPaths, os.homedir());
+    },
     "files.viewerContext": async (target, workspaceId) => {
       const ctxData = await s().viewerContext(String(target ?? ""), typeof workspaceId === "string" && workspaceId ? workspaceId : undefined);
       if (viewerMedia) {
@@ -509,7 +513,8 @@ function handlers(ctx: MainContext, parts: IpcParts): Handlers {
     "routines.runNow": (id, size, now) => s().runRoutineNow(id, size, now),
     "routines.cancelWait": (id) => s().cancelRoutineWait(id),
     "routines.preview": (schedule) => s().previewSchedule(schedule),
-    "routines.applyCopy": (id) => s().applyRoutineCopy(id),
+    "routines.copyDiff": (id) => s().routineCopyDiff(String(id ?? "")),
+    "routines.applyCopy": (id, skip) => s().applyRoutineCopy(String(id ?? ""), fileList(skip)),
     "routines.discardCopy": (id) => s().discardRoutineCopy(id),
 
     "tasks.list": () => s().listTasks(),
@@ -531,7 +536,7 @@ function handlers(ctx: MainContext, parts: IpcParts): Handlers {
     "chats.create": (input) => s().createChat(input),
     "chats.rename": (id, title) => s().renameChat(id, title),
     "chats.setEngine": (id, engine) => s().setChatEngine(id, engine),
-    "chats.setLaunchOptions": (id, agyOrchestrator) => s().setChatLaunchOptions(String(id ?? ""), agyOrchestrator ?? null),
+    "chats.setLaunchOptions": (id, options) => s().setChatLaunchOptions(String(id ?? ""), options ?? null),
     "chats.delete": (id) => s().deleteChat(id),
     "undo.delete": (token) => {
       const tok = String(token ?? "");
@@ -553,7 +558,7 @@ function handlers(ctx: MainContext, parts: IpcParts): Handlers {
     "runs.markOpened": (id, opened) => s().markRunOpened(id, opened ?? true),
     "runs.markAllOpened": () => s().markAllOpened(),
     "runs.stop": (id) => s().stopRun(id),
-    "runs.continue": (id, size) => s().continueRun(id, size),
+    "runs.continue": (id, size, followUp) => s().continueRun(id, size, typeof followUp === "string" && followUp.trim() ? followUp : null),
     "runs.assignPane": (ptyIdOrRunId, paneId) => s().assignPane(String(ptyIdOrRunId ?? ""), String(paneId ?? "")),
     "runs.cutOff": () => s().cutOffRuns(),
     "runs.cutOffSettle": (runIds) => s().settleCutOff(Array.isArray(runIds) ? runIds.filter((id) => typeof id === "string") : []),

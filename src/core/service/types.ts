@@ -277,6 +277,8 @@ export interface RoutineInput {
   isolated?: boolean;
   /** Start even while another coding CLI is busy in the agent's folder. */
   shareCheckout?: boolean;
+  /** Optional target folder chosen from the agent's allowed folders (null/empty resets to first folder). */
+  cwd?: string | null;
   /** Optional CLI override when running with a different CLI than the agent's own. */
   engine?: string | null;
   /** Optional model override before the first prompt. */

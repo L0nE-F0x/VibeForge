@@ -183,17 +183,47 @@ export class ChatDesk {
     return this.chatView(next);
   }
 
-  setChatLaunchOptions(id: string, agyOrchestrator: AgyOrchestratorConfig | null): ChatView {
+  setChatLaunchOptions(
+    id: string,
+    options:
+      | AgyOrchestratorConfig
+      | { model?: string | null; effort?: string | null; cliMode?: string | null; agyOrchestrator?: AgyOrchestratorConfig | null }
+      | null,
+  ): ChatView {
     const chat = this.core.store.getChat(id);
     if (!chat) throw new Error("That chat no longer exists.");
     if (chat.agentId) throw new Error("An agent chat uses the agent's CLI.");
     const lastId = chat.runIds[chat.runIds.length - 1];
     if (lastId && this.core.ptyByRun.has(lastId)) throw new Error("Stop the live chat before changing launch options.");
     const row = this.core.store.readEngineRows().find((item) => item.id === chat.engine);
-    const nextOrch = row && launchKind(row) === "agy" ? normalizeAgyOrchestrator(agyOrchestrator) : undefined;
-    const { agyOrchestrator: _prev, ...rest } = chat;
+    const isLegacyOrch = options === null || (typeof options === "object" && "enabled" in options);
+    const patch = isLegacyOrch
+      ? { agyOrchestrator: options }
+      : (options as { model?: string | null; effort?: string | null; cliMode?: string | null; agyOrchestrator?: AgyOrchestratorConfig | null });
+    const nextModel = patch.model === undefined ? chat.model : (patch.model?.trim() || undefined);
+    const nextEffort = patch.effort === undefined ? chat.effort : (normalizeEffort(patch.effort ?? undefined) || undefined);
+    const nextCliMode = patch.cliMode === undefined ? chat.cliMode : (patch.cliMode?.trim() || undefined);
+    const nextOrch =
+      row && launchKind(row) === "agy"
+        ? patch.agyOrchestrator === undefined
+          ? chat.agyOrchestrator
+          : normalizeAgyOrchestrator(patch.agyOrchestrator)
+        : undefined;
+    if (row && (nextModel || nextEffort || nextCliMode || nextOrch?.enabled)) {
+      const check = validateLaunchConfig(row, {
+        model: nextModel,
+        effort: nextEffort,
+        cliMode: nextCliMode,
+        agyOrchestrator: nextOrch,
+      });
+      if (!check.ok) throw new Error(check.reason);
+    }
+    const { agyOrchestrator: _prev, model: _m, effort: _e, cliMode: _cm, ...rest } = chat;
     const next: ChatRecord = {
       ...rest,
+      ...(nextModel ? { model: nextModel } : {}),
+      ...(nextEffort ? { effort: nextEffort } : {}),
+      ...(nextCliMode ? { cliMode: nextCliMode } : {}),
       ...(nextOrch ? { agyOrchestrator: nextOrch } : {}),
       updatedAt: this.core.now().toISOString(),
     };

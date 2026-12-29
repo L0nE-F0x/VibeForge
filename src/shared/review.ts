@@ -75,10 +75,42 @@ export interface LineNote {
   id: string;
   path: string;
   line: number;
+  /** Optional inclusive end line for multi-line range notes. */
+  endLine?: number;
   side: "new" | "old";
   code?: string;
   body: string;
 }
+
+export interface IntralineSegment {
+  text: string;
+  changed: boolean;
+}
+
+export interface ParsedHunkHeader {
+  oldStart: number;
+  oldCount: number;
+  newStart: number;
+  newCount: number;
+}
+
+export interface SplitDiffCell {
+  kind: "add" | "del" | "ctx";
+  code: string;
+  lineNo: number;
+  rowIndex: number;
+}
+
+export type SplitDiffRow =
+  | { kind: "hunk"; text: string; oldStart: number; oldCount: number; newStart: number; newCount: number }
+  | { kind: "meta"; text: string }
+  | {
+      kind: "pair";
+      left: SplitDiffCell | null;
+      right: SplitDiffCell | null;
+      leftSegments: IntralineSegment[] | null;
+      rightSegments: IntralineSegment[] | null;
+    };
 
 /** Decode a git C-quoted path (`"..."` with octal UTF-8 escapes) into a plain path string. */
 export function unquoteGitPath(raw: string): string {
@@ -637,6 +669,160 @@ export function tokenizeLine(code: string, lang: SyntaxLang): DiffToken[] {
   return out;
 }
 
+/** Parse `@@ -oldStart[,oldCount] +newStart[,newCount] @@` into line counts. */
+export function parseHunkHeader(text: string): ParsedHunkHeader | null {
+  const match = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(text);
+  if (!match) return null;
+  return {
+    oldStart: Number(match[1]),
+    oldCount: match[2] === undefined ? 1 : Number(match[2]),
+    newStart: Number(match[3]),
+    newCount: match[4] === undefined ? 1 : Number(match[4]),
+  };
+}
+
+const MAX_INTRALINE_LEN = 800;
+
+/**
+ * Character-level prefix/suffix diff between a removed line and its paired added line.
+ * Returns null when lines are identical, very long, or share no common boundary.
+ */
+export function computeIntralineSegments(
+  oldCode: string,
+  newCode: string,
+): { oldSegments: IntralineSegment[]; newSegments: IntralineSegment[] } | null {
+  if (!oldCode || !newCode || oldCode === newCode) return null;
+  if (oldCode.length > MAX_INTRALINE_LEN || newCode.length > MAX_INTRALINE_LEN) return null;
+  let prefix = 0;
+  const minLen = Math.min(oldCode.length, newCode.length);
+  while (prefix < minLen && oldCode.charCodeAt(prefix) === newCode.charCodeAt(prefix)) prefix += 1;
+  let suffix = 0;
+  while (
+    suffix < minLen - prefix &&
+    oldCode.charCodeAt(oldCode.length - 1 - suffix) === newCode.charCodeAt(newCode.length - 1 - suffix)
+  ) {
+    suffix += 1;
+  }
+  if (prefix === 0 && suffix === 0) return null;
+  const build = (str: string): IntralineSegment[] => {
+    const out: IntralineSegment[] = [];
+    if (prefix > 0) out.push({ text: str.slice(0, prefix), changed: false });
+    const mid = str.slice(prefix, str.length - suffix);
+    if (mid.length > 0) out.push({ text: mid, changed: true });
+    if (suffix > 0) out.push({ text: str.slice(str.length - suffix), changed: false });
+    return out;
+  };
+  return { oldSegments: build(oldCode), newSegments: build(newCode) };
+}
+
+/**
+ * Pair contiguous `del` + `add` blocks in unified diff rows to compute intraline edit highlights
+ * keyed by row index.
+ */
+export function intralineMapForUnified(rows: readonly DiffRow[]): Map<number, IntralineSegment[]> {
+  const map = new Map<number, IntralineSegment[]>();
+  let i = 0;
+  while (i < rows.length) {
+    if (rows[i].kind !== "del") {
+      i += 1;
+      continue;
+    }
+    const delStart = i;
+    while (i < rows.length && rows[i].kind === "del") i += 1;
+    const addStart = i;
+    while (i < rows.length && rows[i].kind === "add") i += 1;
+    const pairs = Math.min(addStart - delStart, i - addStart);
+    for (let k = 0; k < pairs; k += 1) {
+      const delRow = rows[delStart + k];
+      const addRow = rows[addStart + k];
+      if (delRow.kind === "del" && addRow.kind === "add") {
+        const diff = computeIntralineSegments(delRow.code, addRow.code);
+        if (diff) {
+          map.set(delStart + k, diff.oldSegments);
+          map.set(addStart + k, diff.newSegments);
+        }
+      }
+    }
+  }
+  return map;
+}
+
+/**
+ * Transform parsed unified diff rows into side-by-side split rows, pairing adjacent `del` and `add`
+ * runs with intraline change segments while keeping original row indices for inline line notes.
+ */
+export function pairSplitRows(rows: readonly DiffRow[]): SplitDiffRow[] {
+  const out: SplitDiffRow[] = [];
+  let i = 0;
+  while (i < rows.length) {
+    const row = rows[i];
+    if (row.kind === "hunk") {
+      const parsed = parseHunkHeader(row.text);
+      out.push({
+        kind: "hunk",
+        text: row.text,
+        oldStart: parsed?.oldStart ?? 1,
+        oldCount: parsed?.oldCount ?? 0,
+        newStart: parsed?.newStart ?? 1,
+        newCount: parsed?.newCount ?? 0,
+      });
+      i += 1;
+      continue;
+    }
+    if (row.kind === "meta") {
+      out.push({ kind: "meta", text: row.text });
+      i += 1;
+      continue;
+    }
+    if (row.kind === "ctx") {
+      out.push({
+        kind: "pair",
+        left: { kind: "ctx", code: row.code, lineNo: row.oldNo, rowIndex: i },
+        right: { kind: "ctx", code: row.code, lineNo: row.newNo, rowIndex: i },
+        leftSegments: null,
+        rightSegments: null,
+      });
+      i += 1;
+      continue;
+    }
+    if (row.kind === "del") {
+      const delStart = i;
+      while (i < rows.length && rows[i].kind === "del") i += 1;
+      const addStart = i;
+      while (i < rows.length && rows[i].kind === "add") i += 1;
+      const delCount = addStart - delStart;
+      const addCount = i - addStart;
+      const maxCount = Math.max(delCount, addCount);
+      for (let k = 0; k < maxCount; k += 1) {
+        const d = k < delCount ? rows[delStart + k] : null;
+        const a = k < addCount ? rows[addStart + k] : null;
+        const delCell = d && d.kind === "del" ? { kind: "del" as const, code: d.code, lineNo: d.oldNo, rowIndex: delStart + k } : null;
+        const addCell = a && a.kind === "add" ? { kind: "add" as const, code: a.code, lineNo: a.newNo, rowIndex: addStart + k } : null;
+        const intra = delCell && addCell ? computeIntralineSegments(delCell.code, addCell.code) : null;
+        out.push({
+          kind: "pair",
+          left: delCell,
+          right: addCell,
+          leftSegments: intra?.oldSegments ?? null,
+          rightSegments: intra?.newSegments ?? null,
+        });
+      }
+      continue;
+    }
+    if (row.kind === "add") {
+      out.push({
+        kind: "pair",
+        left: null,
+        right: { kind: "add", code: row.code, lineNo: row.newNo, rowIndex: i },
+        leftSegments: null,
+        rightSegments: null,
+      });
+      i += 1;
+    }
+  }
+  return out;
+}
+
 /**
  * The notes that still sit on the line they were written on: the file is still in the patch and
  * that line still reads the same. A note whose line changed or went is left out.
@@ -687,7 +873,8 @@ export function formatReviewNotes(notes: readonly LineNote[], fileOrder?: readon
   const blocks = sorted.map((note) => {
     const snippet = note.code?.trim().replace(/\s+/g, " ").slice(0, 80);
     const context = note.side === "old" ? (snippet ? `removed, \`${snippet}\`` : "removed") : snippet ? `\`${snippet}\`` : "";
-    const head = `- ${note.path}:${note.line}${context ? ` (${context})` : ""}`;
+    const range = note.endLine && note.endLine > note.line ? `${note.line}-${note.endLine}` : `${note.line}`;
+    const head = `- ${note.path}:${range}${context ? ` (${context})` : ""}`;
     const body = note.body
       .trim()
       .split("\n")

@@ -172,7 +172,7 @@ export {
 } from "./remote.js";
 export type { KeyEventLike } from "./keysyms.js";
 export { fKey, KEY, keysymForCodePoint, keysymForDomKey, keysymForKeyEvent } from "./keysyms.js";
-import type { FileNode } from "../core/files.js";
+import type { FileLinesResult, FileNode } from "../core/files.js";
 import type { RunQuery } from "../core/store.js";
 import type {
   AgentInput,
@@ -365,6 +365,7 @@ export type {
   ChatView,
   Engine,
   EngineRow,
+  FileLinesResult,
   FileNode,
   LayoutNode,
   Launched,
@@ -813,6 +814,7 @@ export interface DeskMethods {
   "files.list": (dir: string) => FileNode[];
   "files.resolveLinks": (candidates: string[], cwd: string) => ResolvedTerminalFile[];
   "files.readPreview": (target: string) => FilePreviewData;
+  "files.readLines": (target: string, startLine: number, endLine: number) => FileLinesResult;
   "files.viewerContext": (target: string, workspaceId?: string) => ViewerContextData;
   "files.viewerRecent": (workspaceId?: string) => ViewerArtifact[];
   "files.viewerMediaUrl": (target: string) => string | null;
@@ -850,8 +852,10 @@ export interface DeskMethods {
   "routines.runNow": (id: string, size?: TermSize, now?: boolean) => Launched | Queued;
   "routines.cancelWait": (id: string) => void;
   "routines.preview": (schedule: Schedule) => SchedulePreview;
-  /** Bring an isolated routine copy's changes into its folder as uncommitted edits. */
-  "routines.applyCopy": (id: string) => ApplyResult;
+  /** Everything an isolated routine's copy changed since it started, as a patch and file list. */
+  "routines.copyDiff": (id: string) => CopyReview;
+  /** Bring an isolated routine copy's changes into its folder as uncommitted edits, optionally skipping unticked files. */
+  "routines.applyCopy": (id: string, skip?: string[]) => ApplyResult;
   /** Throw an isolated routine's copy away. */
   "routines.discardCopy": (id: string) => Deleted;
 
@@ -894,7 +898,13 @@ export interface DeskMethods {
   }) => ChatView;
   "chats.rename": (id: string, title: string) => ChatView;
   "chats.setEngine": (id: string, engine: string) => ChatView;
-  "chats.setLaunchOptions": (id: string, agyOrchestrator: AgyOrchestratorConfig | null) => ChatView;
+  "chats.setLaunchOptions": (
+    id: string,
+    options:
+      | AgyOrchestratorConfig
+      | { model?: string | null; effort?: string | null; cliMode?: string | null; agyOrchestrator?: AgyOrchestratorConfig | null }
+      | null,
+  ) => ChatView;
   "chats.delete": (id: string) => Deleted;
   /** Put back what a delete removed, while its Undo is still offered. */
   "undo.delete": (token: string) => void;
@@ -944,7 +954,7 @@ export interface DeskMethods {
   "runs.markOpened": (id: string, opened?: boolean) => void;
   "runs.markAllOpened": () => void;
   "runs.stop": (id: string) => void;
-  "runs.continue": (id: string, size?: TermSize) => Launched & { chatId: string | null; taskId: string | null };
+  "runs.continue": (id: string, size?: TermSize, followUp?: string) => Launched & { chatId: string | null; taskId: string | null };
   /** Record which Code pane owns a live or saved run so restarts and continues reattach 1-to-1. */
   "runs.assignPane": (ptyIdOrRunId: string, paneId: string) => boolean;
   /** What the last close of VibeForge cut off, to offer back; null when nothing is left to offer. */

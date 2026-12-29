@@ -1,5 +1,7 @@
 import { useLayoutEffect, useRef } from "react";
 import type { TaskView } from "../../../shared/api.js";
+import { useEngines } from "../../api.js";
+import { LaunchOptionsFields } from "../../components/LaunchOptionsFields.js";
 import { useT } from "../../i18n/index.js";
 import { Field, Input, Select, TextArea, Toggle } from "../../components/ui.js";
 import type { TaskForm } from "./task-form.js";
@@ -42,9 +44,11 @@ export function BriefFields({ form, autoFocus }: { form: TaskForm; autoFocus?: b
 /** Who does it, and where. */
 export function SetupFields({ form, task }: { form: TaskForm; task: TaskView | null }) {
   const t = useT();
+  const engines = useEngines().data ?? [];
   const { fields, set, agent, agents, workspaces, outside } = form;
   // Its copy is of this workspace's repository, so neither can change under it.
   const fixed = Boolean(task?.copy);
+  const live = Boolean(task?.lastRun?.live);
   return (
     <div className="setup-fields">
       <Field label={t("tasks.agent")}>
@@ -74,6 +78,24 @@ export function SetupFields({ form, task }: { form: TaskForm; task: TaskView | n
         <Field hint={t("turns.takeTurnsHint")}>
           <Toggle checked={!fields.shareCheckout} onChange={(on) => set({ shareCheckout: !on })} label={t("turns.takeTurns")} />
         </Field>
+      )}
+      {engines.length > 0 && (
+        <LaunchOptionsFields
+          engines={engines}
+          baseEngineId={agent?.engine}
+          allowEngineOverride
+          collapsible
+          disabled={live}
+          value={{
+            engine: fields.engine,
+            model: fields.model,
+            effort: fields.effort,
+            cliMode: fields.cliMode,
+            agyOrchestrator: fields.agyOrchestrator,
+          }}
+          onChange={(patch) => set(patch)}
+          testId="task-launch-opts"
+        />
       )}
     </div>
   );

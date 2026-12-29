@@ -87,10 +87,12 @@ export function TaskPage({ task, session, agentsById }: { task: TaskView; sessio
     setQuestion(route.ptyId);
     replace({ view: "tasks", taskId: task.id });
   }, [route, task.id, replace]);
+  const [focusFile, setFocusFile] = useState<string | null>(null);
   const preferred = spot?.at === at ? spot.tab : opened.current.tab;
   const tab = stage === "new" ? "overview" : livePty && question === livePty ? "session" : preferred;
-  const show = (next: TaskTab) => {
+  const show = (next: TaskTab, file?: string) => {
     setQuestion(undefined);
+    setFocusFile(next === "changes" ? (file ?? null) : null);
     setSpot({ at, tab: next });
   };
 
@@ -213,7 +215,18 @@ export function TaskPage({ task, session, agentsById }: { task: TaskView; sessio
       )}
       {tab === "session" && run && (livePty ? <LiveSessionTab key={livePty} terminal={terminal} ptyId={livePty} label={shownTitle(task.title)} agentId={task.agentId} /> : <div className="session task-screen"><RunReplay runId={run.id} /></div>)}
       {tab === "changes" && run && (
-        <ChangesTab task={task} run={run} patch={changes.data?.patch} error={changes.error} pick={owned && !livePty ? pick : null} live={Boolean(livePty)} workspace={workspace?.name ?? ""} ptyId={livePty} />
+        <ChangesTab
+          task={task}
+          run={run}
+          patch={changes.data?.patch}
+          error={changes.error}
+          pick={owned && !livePty ? pick : null}
+          live={Boolean(livePty)}
+          workspace={workspace?.name ?? ""}
+          ptyId={livePty}
+          focusFile={focusFile}
+          onContinueWithNotes={(formatted) => actions.say(formatted)}
+        />
       )}
       {run && !(tab === "session" && livePty) && (
         <Composer
@@ -410,7 +423,7 @@ function LiveSessionTab({ terminal, ptyId, label, agentId }: { terminal: RefObje
   );
 }
 
-function ChangesTab({ task, run, patch, error, pick, live, workspace, ptyId }: {
+function ChangesTab({ task, run, patch, error, pick, live, workspace, ptyId, focusFile, onContinueWithNotes }: {
   task: TaskView;
   run: RunView;
   patch: string | undefined;
@@ -420,6 +433,8 @@ function ChangesTab({ task, run, patch, error, pick, live, workspace, ptyId }: {
   live: boolean;
   workspace: string;
   ptyId: string | null;
+  focusFile: string | null;
+  onContinueWithNotes: (formatted: string) => Promise<boolean | undefined>;
 }) {
   const t = useT();
   const shownPath = useShownPath();
@@ -439,7 +454,16 @@ function ChangesTab({ task, run, patch, error, pick, live, workspace, ptyId }: {
       {patch === undefined ? (
         !error && <Skeleton rows={5} />
       ) : (
-        <DiffReview text={patch} reviewKey={`task:${task.id}`} workspaceId={task.workspaceId} folder={task.copy?.path ?? run.cwd} selection={pick?.selection} preferredPtyId={ptyId} />
+        <DiffReview
+          text={patch}
+          reviewKey={`task:${task.id}`}
+          workspaceId={task.workspaceId}
+          folder={task.copy?.path ?? run.cwd}
+          selection={pick?.selection}
+          preferredPtyId={ptyId}
+          focusFile={focusFile}
+          onContinueWithNotes={onContinueWithNotes}
+        />
       )}
     </div>
   );

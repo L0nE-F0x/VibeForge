@@ -33,7 +33,7 @@ export function Overview({ task, form, mood, name, session, run, runs, files, fi
   /** Why no files are listed, when it isn't that none changed. */
   filesNote: string | null;
   actions: TaskActions;
-  onTab: (tab: TaskTab) => void;
+  onTab: (tab: TaskTab, focusFile?: string) => void;
 }) {
   const brief = <Brief task={task} form={form} never={!run} />;
   return (
@@ -117,7 +117,7 @@ function Answer({ task, run, mood, name, session, onTab }: { task: TaskView; run
 
 const FILE_MARK: Record<ChangedFile["status"], string> = { added: "A", deleted: "D", renamed: "R", modified: "M" };
 
-function Files({ files, error, note, live, onTab }: { files: ChangedFile[] | null; error: string | null; note: string | null; live: boolean; onTab: (tab: TaskTab) => void }) {
+function Files({ files, error, note, live, onTab }: { files: ChangedFile[] | null; error: string | null; note: string | null; live: boolean; onTab: (tab: TaskTab, focusFile?: string) => void }) {
   const t = useT();
   const shownText = useShownText();
   const added = files?.reduce((sum, file) => sum + file.added, 0) ?? 0;
@@ -156,7 +156,7 @@ function Files({ files, error, note, live, onTab }: { files: ChangedFile[] | nul
             const path = shownText(file.path);
             const cut = path.lastIndexOf("/") + 1;
             return (
-              <button key={file.path} type="button" className="task-file" onClick={() => onTab("changes")}>
+              <button key={file.path} type="button" className="task-file" onClick={() => onTab("changes", file.path)}>
                 <span className={cx("task-file-mark", file.status)}>{FILE_MARK[file.status]}</span>
                 <span className="task-file-path">
                   <span className="dir">{path.slice(0, cut)}</span>

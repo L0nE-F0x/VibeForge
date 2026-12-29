@@ -713,8 +713,12 @@ export class TeamService extends ServiceCore {
     return this.routines.deleteRoutine(id);
   }
 
-  applyRoutineCopy(id: string): Promise<ApplyResult> {
-    return this.routines.applyCopy(id);
+  routineCopyDiff(id: string): Promise<CopyReview> {
+    return this.routines.copyDiff(id);
+  }
+
+  applyRoutineCopy(id: string, skip?: readonly string[]): Promise<ApplyResult> {
+    return this.routines.applyCopy(id, skip);
   }
 
   discardRoutineCopy(id: string): Promise<Deleted> {
@@ -966,7 +970,15 @@ export class TeamService extends ServiceCore {
     return this.chats.listChats(filter);
   }
 
-  createChat(input: { agentId?: string | null; engine?: string; prompt?: string; agyOrchestrator?: AgyOrchestratorConfig | null }): ChatView {
+  createChat(input: {
+    agentId?: string | null;
+    engine?: string;
+    prompt?: string;
+    model?: string;
+    effort?: string;
+    cliMode?: string;
+    agyOrchestrator?: AgyOrchestratorConfig | null;
+  }): ChatView {
     return this.chats.createChat(input);
   }
 
@@ -978,8 +990,14 @@ export class TeamService extends ServiceCore {
     return this.chats.setChatEngine(id, engineId);
   }
 
-  setChatLaunchOptions(id: string, agyOrchestrator: AgyOrchestratorConfig | null): ChatView {
-    return this.chats.setChatLaunchOptions(id, agyOrchestrator);
+  setChatLaunchOptions(
+    id: string,
+    options:
+      | AgyOrchestratorConfig
+      | { model?: string | null; effort?: string | null; cliMode?: string | null; agyOrchestrator?: AgyOrchestratorConfig | null }
+      | null,
+  ): ChatView {
+    return this.chats.setChatLaunchOptions(id, options);
   }
 
   deleteChat(id: string): Promise<Deleted> {

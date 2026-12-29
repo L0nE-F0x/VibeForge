@@ -1,17 +1,39 @@
-import { Check, ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, Copy, FileText, MessageSquarePlus, Pencil, Send, Trash2 } from "lucide-react";
+import {
+  Check,
+  ChevronDown,
+  ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
+  Columns2,
+  Copy,
+  Eye,
+  FileText,
+  MessageSquarePlus,
+  Pencil,
+  RotateCcw,
+  Rows2,
+  Send,
+  Trash2,
+  UnfoldVertical,
+} from "lucide-react";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import type { LiveSession } from "../../shared/api.js";
 import {
   formatReviewNotes,
+  intralineMapForUnified,
   notesThatFit,
+  pairSplitRows,
   parseFileDiff,
+  parseHunkHeader,
   splitPatch,
   syntaxLang,
   tokenizeLine,
   type DiffRow,
   type FoldReason,
+  type IntralineSegment,
   type LineNote,
   type PatchFile,
+  type SplitDiffCell,
   type SyntaxLang,
 } from "../../shared/review.js";
 import { call, useAgents, useLive, useWorkspaces } from "../api.js";
@@ -21,10 +43,14 @@ import { usePlace } from "../remember.js";
 import { useNav, useToast } from "../state.js";
 import { isCodingCli } from "../views/code/useWorkspacePanes.js";
 import { tipProps } from "./Tooltip.js";
-import { Button, Chip, Input, Menu, Notice, Popover, TextArea, cx, useOverlayStack, type MenuEntry, type MenuItem } from "./ui.js";
+import { Button, Chip, Input, Menu, Notice, Popover, Segmented, TextArea, cx, useOverlayStack, type MenuEntry, type MenuItem } from "./ui.js";
 
 /** Initial lines rendered inside an unfolded file card before "Show all lines" reveals the rest. */
 const INITIAL_FILE_ROWS = 1500;
+/** How many lines each context-expand click pulls above a hunk. */
+const EXPAND_STEP = 20;
+
+export type DiffViewMode = "unified" | "split";
 
 export interface DiffReviewProps {
   text: string;
@@ -40,11 +66,16 @@ export interface DiffReviewProps {
   selection?: DiffSelection;
   /** Compact read-only mode (for conflict diffs in dialogs). */
   compact?: boolean;
+  /** Unfold and scroll straight to this relative path when opened. */
+  focusFile?: string | null;
+  /** One-click loop: continue or reply to the run/task with the formatted review notes. */
+  onContinueWithNotes?: ((formattedNotes: string) => unknown) | null;
 }
 
 interface ComposerTarget {
   path: string;
   line: number;
+  endLine?: number;
   side: "new" | "old";
   code: string;
   noteId?: string;
@@ -67,6 +98,10 @@ const NO_SET: ReadonlySet<string> = new Set();
 const noop = () => undefined;
 const NOOP_ACTIONS: NoteActions = { open: noop, save: noop, cancel: noop, remove: noop };
 
+function isViewMode(value: unknown): value is DiffViewMode {
+  return value === "unified" || value === "split";
+}
+
 function isStringArray(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((item) => typeof item === "string");
 }
@@ -81,10 +116,18 @@ function isLineNoteArray(value: unknown): value is LineNote[] {
         typeof (item as LineNote).id === "string" &&
         typeof (item as LineNote).path === "string" &&
         typeof (item as LineNote).line === "number" &&
+        ((item as LineNote).endLine === undefined || typeof (item as LineNote).endLine === "number") &&
         ((item as LineNote).side === "new" || (item as LineNote).side === "old") &&
         typeof (item as LineNote).body === "string",
     )
   );
+}
+
+/** Join a base folder and git-relative path in the browser-safe renderer without Node `path`. */
+function joinFolderPath(folder: string, rel: string): string {
+  const cleanBase = folder.replace(/\/+$/, "");
+  const cleanRel = rel.replace(/^\/+/, "");
+  return cleanBase ? `${cleanBase}/${cleanRel}` : cleanRel;
 }
 
 /** A viewed tick is for this version of the file: a file changed again after Continue shows again. */
@@ -133,6 +176,10 @@ function anchorKey(line: number, side: "new" | "old"): string {
   return `${side}:${line}`;
 }
 
+function lineRangeLabel(path: string, line: number, endLine?: number): string {
+  return endLine && endLine > line ? `${path}:${line}–${endLine}` : `${path}:${line}`;
+}
+
 function routeForSession(session: LiveSession) {
   if (session.origin === "agent-chat" && session.agentId && session.chatId) {
     return { view: "agents" as const, agentId: session.agentId, tab: "chats" as const, chatId: session.chatId };
@@ -143,33 +190,128 @@ function routeForSession(session: LiveSession) {
   return null;
 }
 
-function codeSpans(code: string, lang: SyntaxLang): ReactNode {
+/** Syntax-highlighted code spans, optionally overlaid with character-level intraline change highlights. */
+function codeSpans(code: string, lang: SyntaxLang, intra?: IntralineSegment[] | null): ReactNode {
   if (!code) return " ";
   const tokens = tokenizeLine(code, lang);
-  if (tokens.length === 1 && !tokens[0].kind) return tokens[0].text;
-  return tokens.map((token, index) =>
-    token.kind ? (
-      <span key={index} className={`tok-${token.kind}`}>
-        {token.text}
-      </span>
-    ) : (
-      token.text
-    ),
-  );
+  if (!intra || !intra.length) {
+    if (tokens.length === 1 && !tokens[0].kind) return tokens[0].text;
+    return tokens.map((token, index) =>
+      token.kind ? (
+        <span key={index} className={`tok-${token.kind}`}>
+          {token.text}
+        </span>
+      ) : (
+        token.text
+      ),
+    );
+  }
+  // Intersect syntax token spans with intraline changed/unchanged segments so keywords stay colored inside highlights.
+  const out: ReactNode[] = [];
+  let tokIdx = 0;
+  let tokOff = 0;
+  let key = 0;
+  for (const seg of intra) {
+    let rem = seg.text.length;
+    const pieces: ReactNode[] = [];
+    while (rem > 0 && tokIdx < tokens.length) {
+      const tok = tokens[tokIdx];
+      const avail = tok.text.length - tokOff;
+      const take = Math.min(rem, avail);
+      const chunk = tok.text.slice(tokOff, tokOff + take);
+      pieces.push(
+        tok.kind ? (
+          <span key={key++} className={`tok-${tok.kind}`}>
+            {chunk}
+          </span>
+        ) : (
+          chunk
+        ),
+      );
+      tokOff += take;
+      rem -= take;
+      if (tokOff >= tok.text.length) {
+        tokIdx += 1;
+        tokOff = 0;
+      }
+    }
+    if (seg.changed) {
+      out.push(
+        <span key={key++} className="diff-intra">
+          {pieces}
+        </span>,
+      );
+    } else {
+      out.push(...pieces);
+    }
+  }
+  return out;
+}
+
+interface HunkGap {
+  /** 1-based start of the hidden new-file gap above this hunk. */
+  gapStart: number;
+  /** 1-based inclusive end of the hidden new-file gap above this hunk. */
+  gapEnd: number;
+  /** Delta (oldNo - newNo) immediately before this hunk so expanded lines show both line numbers. */
+  oldOffset: number;
+}
+
+/** Compute expandable context gaps above each hunk header row index. */
+function computeHunkGaps(rows: readonly DiffRow[]): Map<number, HunkGap> {
+  const gaps = new Map<number, HunkGap>();
+  let prevNewEnd = 0;
+  let prevOldEnd = 0;
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i];
+    if (row.kind === "hunk") {
+      const header = parseHunkHeader(row.text);
+      if (header && header.newStart > prevNewEnd + 1) {
+        gaps.set(i, {
+          gapStart: prevNewEnd + 1,
+          gapEnd: header.newStart - 1,
+          oldOffset: header.oldStart - header.newStart,
+        });
+      }
+      if (header) {
+        prevOldEnd = header.oldStart + Math.max(header.oldCount, 0) - 1;
+        prevNewEnd = header.newStart + Math.max(header.newCount, 0) - 1;
+      }
+    } else if (row.kind === "ctx") {
+      prevOldEnd = Math.max(prevOldEnd, row.oldNo);
+      prevNewEnd = Math.max(prevNewEnd, row.newNo);
+    } else if (row.kind === "add") {
+      prevNewEnd = Math.max(prevNewEnd, row.newNo);
+    } else if (row.kind === "del") {
+      prevOldEnd = Math.max(prevOldEnd, row.oldNo);
+    }
+  }
+  return gaps;
 }
 
 /**
- * One line of a diff. Plain elements only, built once per file: the note button is one per file
- * (see FileDiffBody), and clicks are handled by the table around them.
+ * One line of a unified diff. Plain elements only, built once per file: the note button is one per
+ * file (see FileDiffBody), and clicks are handled by the table around them.
  */
-function rowElement(row: DiffRow, index: number, lang: SyntaxLang, interactive: boolean, noted: boolean): ReactNode {
+function unifiedRowElement(
+  row: DiffRow,
+  index: number,
+  lang: SyntaxLang,
+  interactive: boolean,
+  noted: boolean,
+  intra?: IntralineSegment[] | null,
+  expandButton?: ReactNode,
+): ReactNode {
   if (row.kind === "hunk" || row.kind === "meta") {
     return (
-      <div key={index} className={cx("diff-row", row.kind)}>
+      <div key={index} className={cx("diff-row", row.kind)} data-diff-hunk={row.kind === "hunk" ? "1" : undefined}>
         <span className="diff-ln" />
         <span className="diff-ln" />
         <span className="diff-sign" />
-        <span className="diff-code">{row.text || " "}</span>
+        <span className="diff-code diff-hunk-bar">
+          <span className="truncate">{row.text || " "}</span>
+          {expandButton}
+        </span>
       </div>
     );
   }
@@ -178,7 +320,7 @@ function rowElement(row: DiffRow, index: number, lang: SyntaxLang, interactive: 
       <span className="diff-ln">{row.oldNo ?? ""}</span>
       <span className="diff-ln">{row.newNo ?? ""}</span>
       <span className="diff-sign">{row.kind === "add" ? "+" : row.kind === "del" ? "−" : " "}</span>
-      <span className="diff-code">{codeSpans(row.code, lang)}</span>
+      <span className="diff-code">{codeSpans(row.code, lang, intra)}</span>
     </div>
   );
 }
@@ -198,16 +340,19 @@ function InlineNoteComposer({ target, onSave, onCancel }: { target: ComposerTarg
     onSave(target, body.trim());
   };
 
+  const rangeText = lineRangeLabel(target.path, target.line, target.endLine);
+
   return (
     <div ref={boxRef} className="diff-note-edit">
       <div className="diff-note-target mono">
-        {target.path}:{target.line}
+        {rangeText}
+        {!target.noteId && !target.endLine && <span className="faint" style={{ marginLeft: 8 }}>{t("review.shiftRangeHint")}</span>}
       </div>
       <TextArea
         ref={areaRef}
         rows={2}
         value={body}
-        placeholder={t("review.notePlaceholder", { file: target.path, line: target.line })}
+        placeholder={t("review.notePlaceholder", { file: target.path, line: target.endLine && target.endLine > target.line ? `${target.line}-${target.endLine}` : target.line })}
         onChange={(event) => setBody(event.target.value)}
         onKeyDown={(event) => {
           if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
@@ -234,9 +379,7 @@ function NoteBlock({ note, onEdit, onRemove }: { note: LineNote; onEdit: (note: 
   return (
     <div className="diff-note">
       <div className="diff-note-head">
-        <span className="mono faint">
-          {note.path}:{note.line}
-        </span>
+        <span className="mono faint">{lineRangeLabel(note.path, note.line, note.endLine)}</span>
         <span className="grow" />
         <button type="button" className="diff-note-btn" title={t("review.editNote")} onClick={() => onEdit(note)}>
           <Pencil size={11} />
@@ -252,14 +395,23 @@ function NoteBlock({ note, onEdit, onRemove }: { note: LineNote; onEdit: (note: 
   );
 }
 
+interface ExpandedContext {
+  topLine: number;
+  lines: Array<{ oldNo: number | null; newNo: number; code: string }>;
+}
+
 const FileDiffBody = memo(function FileDiffBody({
   file,
+  viewMode,
+  folder,
   interactive,
   notes,
   composer,
   actions,
 }: {
   file: PatchFile;
+  viewMode: DiffViewMode;
+  folder: string | null;
   interactive: boolean;
   notes: readonly LineNote[];
   composer: ComposerTarget | null;
@@ -269,13 +421,22 @@ const FileDiffBody = memo(function FileDiffBody({
   const rows = useMemo(() => parseFileDiff(file.raw), [file.raw]);
   const lang = useMemo(() => syntaxLang(file.path), [file.path]);
   const [showAll, setShowAll] = useState(false);
+  const [expanded, setExpanded] = useState<Record<number, ExpandedContext>>({});
+  const [loadingHunk, setLoadingHunk] = useState<number | null>(null);
+  const lastClickedRef = useRef<{ line: number; side: "new" | "old"; code: string } | null>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const table = useRef<HTMLDivElement>(null);
 
+  useEffect(() => {
+    setExpanded({});
+    lastClickedRef.current = null;
+  }, [file.key, file.path]);
+
   const truncated = !showAll && rows.length > INITIAL_FILE_ROWS;
   const visibleRows = useMemo(() => (truncated ? rows.slice(0, INITIAL_FILE_ROWS) : rows), [rows, truncated]);
-  // Built once per file: a tick or a note elsewhere leaves these alone.
-  const rowEls = useMemo(() => visibleRows.map((row, index) => rowElement(row, index, lang, interactive, false)), [visibleRows, lang, interactive]);
+  const intraUnified = useMemo(() => (viewMode === "unified" ? intralineMapForUnified(visibleRows) : new Map<number, IntralineSegment[]>()), [visibleRows, viewMode]);
+  const splitRows = useMemo(() => (viewMode === "split" ? pairSplitRows(visibleRows) : []), [visibleRows, viewMode]);
+  const hunkGaps = useMemo(() => (folder && !file.binary && file.status !== "deleted" ? computeHunkGaps(visibleRows) : new Map<number, HunkGap>()), [visibleRows, folder, file.binary, file.status]);
 
   const notesByLine = useMemo(() => {
     const map = new Map<string, LineNote[]>();
@@ -286,13 +447,68 @@ const FileDiffBody = memo(function FileDiffBody({
     return map;
   }, [notes]);
 
-  const openAt = (index: number, existing?: LineNote) => {
-    const row = visibleRows[index];
+  const expandGap = useCallback(
+    async (hunkIndex: number, gap: HunkGap) => {
+      if (!folder) return;
+      const current = expanded[hunkIndex];
+      const fetchEnd = current ? current.topLine - 1 : gap.gapEnd;
+      if (fetchEnd < gap.gapStart) return;
+      const fetchStart = Math.max(gap.gapStart, fetchEnd - EXPAND_STEP + 1);
+      setLoadingHunk(hunkIndex);
+      try {
+        const res = await call("files.readLines", joinFolderPath(folder, file.path), fetchStart, fetchEnd);
+        if (res.blocked || !res.lines.length) return;
+        const added = res.lines.map((entry) => ({
+          oldNo: entry.line + gap.oldOffset > 0 ? entry.line + gap.oldOffset : null,
+          newNo: entry.line,
+          code: entry.text,
+        }));
+        setExpanded((prev) => {
+          const existing = prev[hunkIndex];
+          const merged = existing ? [...added, ...existing.lines] : added;
+          return { ...prev, [hunkIndex]: { topLine: fetchStart, lines: merged } };
+        });
+      } catch {
+        /* file may have moved or been deleted since patch capture */
+      } finally {
+        setLoadingHunk((prev) => (prev === hunkIndex ? null : prev));
+      }
+    },
+    [folder, file.path, expanded],
+  );
+
+  const openForRow = (rowIndex: number, shiftKey: boolean, existing?: LineNote) => {
+    const row = visibleRows[rowIndex];
     if (!interactive || !isCode(row)) return;
-    actions.open({ path: file.path, line: rowLine(row), side: rowSide(row), code: row.code, noteId: existing?.id, initial: existing?.body ?? "" });
+    const line = rowLine(row);
+    const side = rowSide(row);
+    const prev = lastClickedRef.current;
+    if (!existing && shiftKey && prev && prev.side === side && prev.line !== line) {
+      const startLine = Math.min(prev.line, line);
+      const endLine = Math.max(prev.line, line);
+      actions.open({
+        path: file.path,
+        line: startLine,
+        endLine,
+        side,
+        code: startLine === prev.line ? prev.code : row.code,
+        initial: "",
+      });
+      return;
+    }
+    lastClickedRef.current = { line, side, code: row.code };
+    actions.open({
+      path: file.path,
+      line,
+      ...(existing?.endLine ? { endLine: existing.endLine } : {}),
+      side,
+      code: row.code,
+      noteId: existing?.id,
+      initial: existing?.body ?? "",
+    });
   };
 
-  // The one note button follows the pointer (or the arrow keys) from line to line.
+  // The one note button follows the pointer (or the arrow keys) from line to line in unified view.
   const place = (rowEl: HTMLElement) => {
     const button = trigger.current;
     const index = Number(rowEl.dataset.i);
@@ -305,16 +521,19 @@ const FileDiffBody = memo(function FileDiffBody({
   };
   const rowAt = (index: number) => table.current?.querySelector<HTMLElement>(`:scope > [data-i="${index}"]`) ?? null;
   const onHover = (event: MouseEvent<HTMLDivElement>) => {
+    if (viewMode !== "unified") return;
     const rowEl = (event.target as Element).closest<HTMLElement>("[data-i]");
     if (rowEl && rowEl.parentElement === table.current) place(rowEl);
   };
-  const onClickRow = (event: MouseEvent<HTMLDivElement>) => {
+  const onClickTable = (event: MouseEvent<HTMLDivElement>) => {
     const target = event.target as Element;
     if (target.closest(".diff-note, .diff-note-edit, button")) return;
-    const rowEl = target.closest<HTMLElement>("[data-i]");
-    if (!rowEl || rowEl.parentElement !== table.current) return;
     if (window.getSelection()?.toString()) return;
-    openAt(Number(rowEl.dataset.i));
+    const rowEl = target.closest<HTMLElement>("[data-i]");
+    if (!rowEl) return;
+    const idx = Number(rowEl.dataset.i);
+    if (!Number.isFinite(idx)) return;
+    openForRow(idx, event.shiftKey);
   };
   const onTriggerKey = (event: KeyboardEvent<HTMLButtonElement>) => {
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
@@ -335,23 +554,186 @@ const FileDiffBody = memo(function FileDiffBody({
     const rowEl = first >= 0 ? rowAt(first) : null;
     if (rowEl) place(rowEl);
   };
-  const onEdit = (note: LineNote) => actions.open({ path: file.path, line: note.line, side: note.side, code: note.code ?? "", noteId: note.id, initial: note.body });
+  const onEdit = (note: LineNote) =>
+    actions.open({
+      path: file.path,
+      line: note.line,
+      ...(note.endLine ? { endLine: note.endLine } : {}),
+      side: note.side,
+      code: note.code ?? "",
+      noteId: note.id,
+      initial: note.body,
+    });
 
+  const renderExpandButton = (hunkIndex: number): ReactNode => {
+    const gap = hunkGaps.get(hunkIndex);
+    if (!gap) return null;
+    const exp = expanded[hunkIndex];
+    const remaining = (exp ? exp.topLine - 1 : gap.gapEnd) - gap.gapStart + 1;
+    if (remaining <= 0) return null;
+    const step = Math.min(EXPAND_STEP, remaining);
+    return (
+      <button
+        type="button"
+        className="diff-expand-btn"
+        disabled={loadingHunk === hunkIndex}
+        onClick={(event) => {
+          event.stopPropagation();
+          void expandGap(hunkIndex, gap);
+        }}
+      >
+        <UnfoldVertical size={11} />
+        <span>{t("review.expandContext", { count: step })}</span>
+      </button>
+    );
+  };
+
+  if (viewMode === "split") {
+    let hunkCursor = -1;
+    const findNextHunkIndex = () => {
+      for (let idx = hunkCursor + 1; idx < visibleRows.length; idx += 1) {
+        if (visibleRows[idx].kind === "hunk") {
+          hunkCursor = idx;
+          return idx;
+        }
+      }
+      return -1;
+    };
+
+    const renderCell = (cell: SplitDiffCell | null, segments: IntralineSegment[] | null, side: "left" | "right") => {
+      if (!cell) {
+        return (
+          <div className={cx("diff-split-side", side, "is-empty")}>
+            <span className="diff-ln" />
+            <span className="diff-sign" />
+            <span className="diff-code"> </span>
+          </div>
+        );
+      }
+      const noteSide = cell.kind === "del" ? "old" : "new";
+      const hasNote = interactive && notesByLine.has(anchorKey(cell.lineNo, noteSide));
+      return (
+        <div
+          data-i={cell.rowIndex}
+          className={cx("diff-split-side", side, cell.kind, interactive && "can-note", hasNote && "has-note")}
+        >
+          <span className="diff-ln">{cell.lineNo}</span>
+          <span className="diff-sign">{cell.kind === "add" ? "+" : cell.kind === "del" ? "−" : " "}</span>
+          <span className="diff-code">{codeSpans(cell.code, lang, segments)}</span>
+        </div>
+      );
+    };
+
+    const splitChildren: ReactNode[] = [];
+    for (let sIdx = 0; sIdx < splitRows.length; sIdx += 1) {
+      const sRow = splitRows[sIdx];
+      if (sRow.kind === "hunk") {
+        const hunkIndex = findNextHunkIndex();
+        const exp = hunkIndex >= 0 ? expanded[hunkIndex] : undefined;
+        if (exp?.lines.length) {
+          for (const extra of exp.lines) {
+            splitChildren.push(
+              <div key={`exp:${hunkIndex}:${extra.newNo}`} className="diff-split-row is-expanded">
+                <div className="diff-split-side left ctx">
+                  <span className="diff-ln">{extra.oldNo ?? ""}</span>
+                  <span className="diff-sign"> </span>
+                  <span className="diff-code">{codeSpans(extra.code, lang)}</span>
+                </div>
+                <div className="diff-split-side right ctx">
+                  <span className="diff-ln">{extra.newNo}</span>
+                  <span className="diff-sign"> </span>
+                  <span className="diff-code">{codeSpans(extra.code, lang)}</span>
+                </div>
+              </div>,
+            );
+          }
+        }
+        splitChildren.push(
+          <div key={`s:${sIdx}`} className="diff-row hunk" data-diff-hunk="1">
+            <span className="diff-code diff-hunk-bar" style={{ paddingLeft: 10 }}>
+              <span className="truncate">{sRow.text}</span>
+              {hunkIndex >= 0 ? renderExpandButton(hunkIndex) : null}
+            </span>
+          </div>,
+        );
+        continue;
+      }
+      if (sRow.kind === "meta") {
+        splitChildren.push(
+          <div key={`s:${sIdx}`} className="diff-row meta">
+            <span className="diff-code" style={{ paddingLeft: 10 }}>
+              {sRow.text}
+            </span>
+          </div>,
+        );
+        continue;
+      }
+      splitChildren.push(
+        <div key={`s:${sIdx}`} className="diff-split-row">
+          {renderCell(sRow.left, sRow.leftSegments, "left")}
+          {renderCell(sRow.right, sRow.rightSegments, "right")}
+        </div>,
+      );
+      if (interactive) {
+        const keys: string[] = [];
+        if (sRow.left && sRow.left.kind === "del") keys.push(anchorKey(sRow.left.lineNo, "old"));
+        if (sRow.right) keys.push(anchorKey(sRow.right.lineNo, "new"));
+        for (const key of keys) {
+          for (const note of notesByLine.get(key) ?? []) {
+            splitChildren.push(<NoteBlock key={`note:${note.id}`} note={note} onEdit={onEdit} onRemove={actions.remove} />);
+          }
+          if (composer && anchorKey(composer.line, composer.side) === key) {
+            splitChildren.push(
+              <InlineNoteComposer key={`edit:${key}:${composer.noteId ?? "new"}`} target={composer} onSave={actions.save} onCancel={actions.cancel} />,
+            );
+          }
+        }
+      }
+    }
+
+    return (
+      <div ref={table} className="diff-table is-split" onClick={interactive ? onClickTable : undefined}>
+        {splitChildren}
+        {truncated && (
+          <div className="diff-more">
+            <Button size="sm" variant="ghost" onClick={() => setShowAll(true)}>
+              {t("review.showAllLines", { count: rows.length })}
+            </Button>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // Unified mode
   const children: ReactNode[] = [];
   for (let index = 0; index < visibleRows.length; index += 1) {
     const row = visibleRows[index];
+    if (row.kind === "hunk") {
+      const exp = expanded[index];
+      if (exp?.lines.length) {
+        for (const extra of exp.lines) {
+          children.push(
+            <div key={`exp:${index}:${extra.newNo}`} className="diff-row ctx is-expanded">
+              <span className="diff-ln">{extra.oldNo ?? ""}</span>
+              <span className="diff-ln">{extra.newNo}</span>
+              <span className="diff-sign"> </span>
+              <span className="diff-code">{codeSpans(extra.code, lang)}</span>
+            </div>,
+          );
+        }
+      }
+      children.push(unifiedRowElement(row, index, lang, interactive, false, null, renderExpandButton(index)));
+      continue;
+    }
     if (!interactive || !isCode(row)) {
-      children.push(rowEls[index]);
+      children.push(unifiedRowElement(row, index, lang, interactive, false, intraUnified.get(index)));
       continue;
     }
     const key = anchorKey(rowLine(row), rowSide(row));
     const here = notesByLine.get(key);
     const editing = composer !== null && anchorKey(composer.line, composer.side) === key;
-    if (!here && !editing) {
-      children.push(rowEls[index]);
-      continue;
-    }
-    children.push(here ? rowElement(row, index, lang, interactive, true) : rowEls[index]);
+    children.push(unifiedRowElement(row, index, lang, interactive, Boolean(here), intraUnified.get(index)));
     for (const note of here ?? []) children.push(<NoteBlock key={`note:${note.id}`} note={note} onEdit={onEdit} onRemove={actions.remove} />);
     if (editing && composer) {
       children.push(<InlineNoteComposer key={`edit:${key}:${composer.noteId ?? "new"}`} target={composer} onSave={actions.save} onCancel={actions.cancel} />);
@@ -359,7 +741,7 @@ const FileDiffBody = memo(function FileDiffBody({
   }
 
   return (
-    <div ref={table} className="diff-table" onMouseOver={interactive ? onHover : undefined} onClick={interactive ? onClickRow : undefined}>
+    <div ref={table} className="diff-table" onMouseOver={interactive ? onHover : undefined} onClick={interactive ? onClickTable : undefined}>
       {interactive && (
         <button
           ref={trigger}
@@ -369,7 +751,7 @@ const FileDiffBody = memo(function FileDiffBody({
           title={t("review.addNote")}
           onFocus={onTriggerFocus}
           onKeyDown={onTriggerKey}
-          onClick={(event) => openAt(Number(event.currentTarget.dataset.at ?? -1))}
+          onClick={(event) => openForRow(Number(event.currentTarget.dataset.at ?? -1), event.shiftKey)}
         >
           <MessageSquarePlus size={12} />
         </button>
@@ -388,6 +770,11 @@ const FileDiffBody = memo(function FileDiffBody({
 
 const FileDiffCard = memo(function FileDiffCard({
   file,
+  cardIndex,
+  viewMode,
+  folder,
+  workspaceId,
+  forceNear,
   folded,
   viewed,
   checked,
@@ -401,6 +788,11 @@ const FileDiffCard = memo(function FileDiffCard({
   actions,
 }: {
   file: PatchFile;
+  cardIndex: number;
+  viewMode: DiffViewMode;
+  folder: string | null;
+  workspaceId: string | null;
+  forceNear: boolean;
   folded: boolean;
   viewed: boolean;
   checked: boolean;
@@ -414,12 +806,16 @@ const FileDiffCard = memo(function FileDiffCard({
   actions: NoteActions;
 }) {
   const t = useT();
+  const { go } = useNav();
+  const { push, fail } = useToast();
   const badge = statusBadge(file, t);
   const name = file.oldPath ? `${file.oldPath} → ${file.path}` : file.path;
   const card = useRef<HTMLElement>(null);
-  // A file that starts folded draws its lines once it first comes near the screen: Expand all on a
-  // big review draws only what can be seen, and the rest as it scrolls in.
-  const [near, setNear] = useState(!file.startFolded);
+  // Only mount the first 4 unfolded cards up front; additional cards parse & render once near viewport.
+  const [near, setNear] = useState((!file.startFolded && cardIndex < 4) || forceNear);
+  useEffect(() => {
+    if (forceNear && !near) setNear(true);
+  }, [forceNear, near]);
   useEffect(() => {
     const node = card.current;
     if (near || folded || !node || typeof IntersectionObserver === "undefined") return;
@@ -427,8 +823,32 @@ const FileDiffCard = memo(function FileDiffCard({
     watch.observe(node);
     return () => watch.disconnect();
   }, [near, folded]);
+
+  const copyPath = () => {
+    void call("app.copyText", file.path)
+      .then(() => push("success", t("review.pathCopied")))
+      .catch((error) => fail(error, t("common.failed")));
+  };
+
+  const openInViewer = () => {
+    if (!folder) return;
+    const absPath = joinFolderPath(folder, file.path);
+    go({ view: "code", ...(workspaceId ? { workspaceId } : {}) });
+    window.dispatchEvent(
+      new CustomEvent("vibeforge:open-viewer", {
+        detail: { workspaceId: workspaceId ?? undefined, path: absPath },
+      }),
+    );
+  };
+
   return (
-    <section ref={card} className={cx("diff-card", folded && "is-folded", viewed && "is-viewed")} style={{ containIntrinsicSize: `auto ${cardHeight(file, folded)}px` }} data-diff-file={file.path} data-line={file.headerLine}>
+    <section
+      ref={card}
+      className={cx("diff-card", folded && "is-folded", viewed && "is-viewed")}
+      style={{ containIntrinsicSize: `auto ${cardHeight(file, folded)}px` }}
+      data-diff-file={file.path}
+      data-line={file.headerLine}
+    >
       <div className="diff-card-head">
         <button type="button" className="diff-card-toggle" aria-expanded={!folded} onClick={() => onToggleFold(file.path)}>
           {folded ? <ChevronRight size={14} className="faint" /> : <ChevronDown size={14} className="faint" />}
@@ -448,6 +868,14 @@ const FileDiffCard = memo(function FileDiffCard({
         {notes.length > 0 && <Chip tone="accent">{t.count("review.notesCount", notes.length)}</Chip>}
         {file.added > 0 && <span className="diff-count add">+{file.added}</span>}
         {file.removed > 0 && <span className="diff-count del">−{file.removed}</span>}
+        <button type="button" className="diff-head-action" aria-label={t("review.copyPath")} {...tipProps(t("review.copyPath"))} onClick={copyPath}>
+          <Copy size={12} />
+        </button>
+        {folder && file.status !== "deleted" && (
+          <button type="button" className="diff-head-action" aria-label={t("review.openInViewer")} {...tipProps(t("review.openInViewer"))} onClick={openInViewer}>
+            <Eye size={12} />
+          </button>
+        )}
         <button type="button" className={cx("diff-viewed-btn", viewed && "is-on")} aria-pressed={viewed} {...tipProps(t("review.viewedTip"))} onClick={() => onToggleViewed(file)}>
           <Check size={12} />
           <span>{t("review.viewed")}</span>
@@ -459,7 +887,7 @@ const FileDiffCard = memo(function FileDiffCard({
           <span className="accent-text">{t("review.showDiff")}</span>
         </button>
       ) : near ? (
-        <FileDiffBody file={file} interactive notes={notes} composer={composer} actions={actions} />
+        <FileDiffBody file={file} viewMode={viewMode} folder={folder} interactive notes={notes} composer={composer} actions={actions} />
       ) : (
         <div className="diff-pending" style={{ height: cardHeight(file, false) - 36 }} />
       )}
@@ -469,6 +897,7 @@ const FileDiffCard = memo(function FileDiffCard({
 
 const FileListRow = memo(function FileListRow({
   file,
+  active,
   viewed,
   checked,
   applied,
@@ -478,6 +907,7 @@ const FileListRow = memo(function FileListRow({
   onJump,
 }: {
   file: PatchFile;
+  active: boolean;
   viewed: boolean;
   checked: boolean;
   applied: boolean;
@@ -488,7 +918,7 @@ const FileListRow = memo(function FileListRow({
 }) {
   const t = useT();
   return (
-    <div className={cx("diff-file", viewed && "is-viewed")}>
+    <div className={cx("diff-file", viewed && "is-viewed", active && "is-active")}>
       {hasCheckbox && (
         <input type="checkbox" className="diff-check" checked={checked} aria-label={file.path} title={t(applied ? "review.appliedTip" : "review.includeTip")} onChange={() => onToggleChecked(file.path)} />
       )}
@@ -507,7 +937,7 @@ const FileListRow = memo(function FileListRow({
   );
 });
 
-function LiveSendButton({ formatted, workspaceId, preferredPtyId }: { formatted: string; workspaceId?: string | null; preferredPtyId?: string | null }) {
+function LiveSendButton({ formatted, workspaceId, preferredPtyId, secondary }: { formatted: string; workspaceId?: string | null; preferredPtyId?: string | null; secondary?: boolean }) {
   const t = useT();
   const { go } = useNav();
   const { push, fail } = useToast();
@@ -570,7 +1000,7 @@ function LiveSendButton({ formatted, workspaceId, preferredPtyId }: { formatted:
 
   return (
     <>
-      <Button size="sm" variant="primary" icon={Send} pressed={Boolean(anchor)} onClick={(event) => setAnchor(anchor ? null : event.currentTarget)}>
+      <Button size="sm" variant={secondary ? "ghost" : "primary"} icon={Send} pressed={Boolean(anchor)} onClick={(event) => setAnchor(anchor ? null : event.currentTarget)}>
         {t("talk.sendTo")}
       </Button>
       {anchor && (
@@ -589,6 +1019,7 @@ function NotesBar({
   folder,
   workspaceId,
   preferredPtyId,
+  onContinueWithNotes,
   onClear,
 }: {
   notes: readonly LineNote[];
@@ -596,10 +1027,12 @@ function NotesBar({
   folder?: string | null;
   workspaceId?: string | null;
   preferredPtyId?: string | null;
+  onContinueWithNotes?: ((formattedNotes: string) => unknown) | null;
   onClear: () => void;
 }) {
   const t = useT();
   const { push, fail } = useToast();
+  const [sending, setSending] = useState(false);
   const formatted = useMemo(() => formatReviewNotes(notes, fileOrder, folder), [notes, fileOrder, folder]);
 
   const copyNotes = async () => {
@@ -611,11 +1044,29 @@ function NotesBar({
     }
   };
 
+  const continueNow = async () => {
+    if (!onContinueWithNotes || !formatted) return;
+    setSending(true);
+    try {
+      const outcome = await onContinueWithNotes(formatted);
+      if (outcome !== false) onClear();
+    } catch (error) {
+      fail(error, t("common.failed"));
+    } finally {
+      setSending(false);
+    }
+  };
+
   return (
     <div className="review-notes-bar">
       <Chip tone="accent">{t.count("review.notesCount", notes.length)}</Chip>
       <span className="grow" />
-      <LiveSendButton formatted={formatted} workspaceId={workspaceId} preferredPtyId={preferredPtyId} />
+      {onContinueWithNotes && (
+        <Button size="sm" variant="primary" icon={RotateCcw} busy={sending} onClick={() => void continueNow()}>
+          {t("review.continueWithNotes")}
+        </Button>
+      )}
+      <LiveSendButton formatted={formatted} workspaceId={workspaceId} preferredPtyId={preferredPtyId} secondary={Boolean(onContinueWithNotes)} />
       <Button size="sm" variant="ghost" icon={Copy} onClick={() => void copyNotes()}>
         {t("review.copyNotes")}
       </Button>
@@ -627,24 +1078,38 @@ function NotesBar({
 }
 
 /**
- * Interactive diff review screen: file list with counts, per-file folding (big/lock/binary files
- * start folded and render lazily), remembered viewed ticks, light syntax colours, inline line
- * notes sent through Send to…, and optional partial-Apply file checkboxes.
+ * Interactive diff review studio: Unified or Split side-by-side mode, intraline character change
+ * highlights, +20 context expansion, multi-line Shift+Click line notes, one-click Continue with
+ * notes, Open in Viewer, keyboard navigation (j/k/v/n/p), and partial-Apply file selection.
  */
-export const DiffReview = memo(function DiffReview({ text, reviewKey = null, workspaceId = null, preferredPtyId = null, folder = null, selection, compact = false }: DiffReviewProps) {
+export const DiffReview = memo(function DiffReview({
+  text,
+  reviewKey = null,
+  workspaceId = null,
+  preferredPtyId = null,
+  folder = null,
+  selection,
+  compact = false,
+  focusFile = null,
+  onContinueWithNotes = null,
+}: DiffReviewProps) {
   const t = useT();
   const parsed = useMemo(() => splitPatch(text), [text]);
+  const [viewMode, setViewMode] = usePlace<DiffViewMode>("review.mode", compact ? null : "global", "unified", isViewMode);
   const [viewedKeys, setViewedKeys] = usePlace<string[]>("run.viewed", compact ? null : reviewKey, EMPTY_PATHS, isStringArray);
   const [savedNotes, setNotes] = usePlace<LineNote[]>("run.notes", compact ? null : reviewKey, EMPTY_NOTES, isLineNoteArray);
   const [manualFold, setManualFold] = useState<Map<string, boolean>>(() => new Map());
   const [filter, setFilter] = useState("");
   const [composer, setComposer] = useState<ComposerTarget | null>(null);
+  const [activePath, setActivePath] = useState<string | null>(null);
   const diffBox = useRef<HTMLDivElement>(null);
+  const hunkCursorRef = useRef(-1);
 
   useEffect(() => {
     setManualFold(new Map());
     setFilter("");
     setComposer(null);
+    hunkCursorRef.current = -1;
   }, [reviewKey, text]);
 
   const viewedSet = useMemo(() => new Set(viewedKeys), [viewedKeys]);
@@ -657,13 +1122,15 @@ export const DiffReview = memo(function DiffReview({ text, reviewKey = null, wor
     return map;
   }, [notes]);
 
-  // The latest values, so the handlers below stay the same functions from render to render.
   const latest = useRef({ files: parsed.files, viewedKeys, savedNotes, viewedSet });
   latest.current = { files: parsed.files, viewedKeys, savedNotes, viewedSet };
 
   const fileOrder = useMemo(() => parsed.files.map((file) => file.path), [parsed.files]);
   const query = filter.trim().toLowerCase();
-  const shownFiles = useMemo(() => (query ? parsed.files.filter((file) => file.path.toLowerCase().includes(query) || file.oldPath?.toLowerCase().includes(query)) : parsed.files), [parsed.files, query]);
+  const shownFiles = useMemo(
+    () => (query ? parsed.files.filter((file) => file.path.toLowerCase().includes(query) || file.oldPath?.toLowerCase().includes(query)) : parsed.files),
+    [parsed.files, query],
+  );
 
   const isFolded = (file: PatchFile) => manualFold.get(file.path) ?? (isViewed(file) || file.startFolded);
 
@@ -698,7 +1165,18 @@ export const DiffReview = memo(function DiffReview({ text, reviewKey = null, wor
         if (target.noteId) setNotes(now.map((item) => (item.id === target.noteId ? { ...item, body: trimmed } : item)));
         else {
           const id = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-          setNotes([...now, { id, path: target.path, line: target.line, side: target.side, code: target.code, body: trimmed }]);
+          setNotes([
+            ...now,
+            {
+              id,
+              path: target.path,
+              line: target.line,
+              ...(target.endLine && target.endLine > target.line ? { endLine: target.endLine } : {}),
+              side: target.side,
+              code: target.code,
+              body: trimmed,
+            },
+          ]);
         }
         setComposer(null);
       },
@@ -715,12 +1193,47 @@ export const DiffReview = memo(function DiffReview({ text, reviewKey = null, wor
     });
 
   const openAndJump = useCallback((filePath: string) => {
+    setActivePath(filePath);
     setManualFold((prev) => new Map(prev).set(filePath, false));
     requestAnimationFrame(() => {
       const target = [...(diffBox.current?.querySelectorAll<HTMLElement>("[data-diff-file]") ?? [])].find((node) => node.dataset.diffFile === filePath);
       target?.scrollIntoView({ block: "start", behavior: "smooth" });
     });
   }, []);
+
+  useEffect(() => {
+    if (!focusFile) return;
+    if (parsed.files.some((file) => file.path === focusFile)) openAndJump(focusFile);
+  }, [focusFile, parsed.files, openAndJump]);
+
+  const onReviewKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    const target = event.target as HTMLElement | null;
+    if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable)) return;
+    if (!shownFiles.length) return;
+    const key = event.key.toLowerCase();
+    if (key === "j" || key === "k") {
+      event.preventDefault();
+      const idx = activePath ? shownFiles.findIndex((item) => item.path === activePath) : -1;
+      const nextIdx = key === "j" ? Math.min(shownFiles.length - 1, idx + 1) : Math.max(0, idx <= 0 ? 0 : idx - 1);
+      openAndJump(shownFiles[nextIdx].path);
+    } else if (key === "v") {
+      const targetFile = (activePath && shownFiles.find((item) => item.path === activePath)) || shownFiles[0];
+      if (!targetFile) return;
+      event.preventDefault();
+      toggleViewed(targetFile);
+    } else if (key === "n" || key === "p") {
+      const hunks = [...(diffBox.current?.querySelectorAll<HTMLElement>("[data-diff-hunk]") ?? [])];
+      if (!hunks.length) return;
+      event.preventDefault();
+      const next =
+        key === "n"
+          ? Math.min(hunks.length - 1, hunkCursorRef.current + 1)
+          : Math.max(0, hunkCursorRef.current <= 0 ? 0 : hunkCursorRef.current - 1);
+      hunkCursorRef.current = next;
+      hunks[next].scrollIntoView({ block: "center", behavior: "smooth" });
+    }
+  };
 
   if (!text.trim()) return <Notice>{t("run.noDiff")}</Notice>;
 
@@ -737,7 +1250,7 @@ export const DiffReview = memo(function DiffReview({ text, reviewKey = null, wor
                 {file.removed > 0 && <span className="diff-count del">−{file.removed}</span>}
               </div>
             )}
-            <FileDiffBody file={file} interactive={false} notes={EMPTY_NOTES} composer={null} actions={NOOP_ACTIONS} />
+            <FileDiffBody file={file} viewMode="unified" folder={null} interactive={false} notes={EMPTY_NOTES} composer={null} actions={NOOP_ACTIONS} />
           </div>
         ))}
         {parsed.files.length === 0 && <pre className="pre">{text.trim()}</pre>}
@@ -758,7 +1271,7 @@ export const DiffReview = memo(function DiffReview({ text, reviewKey = null, wor
   const toggleChecked = selection?.onToggle ?? noop;
 
   return (
-    <div className="review-wrap">
+    <div className="review-wrap" tabIndex={-1} onKeyDown={onReviewKeyDown}>
       <div className="review-toolbar">
         <span className="mono">{t.count("review.files", parsed.files.length)}</span>
         {totalAdded > 0 && <span className="diff-count add">+{totalAdded}</span>}
@@ -777,6 +1290,14 @@ export const DiffReview = memo(function DiffReview({ text, reviewKey = null, wor
           </>
         )}
         <span className="grow" />
+        <Segmented<DiffViewMode>
+          value={viewMode}
+          onChange={setViewMode}
+          options={[
+            { value: "unified", label: t("review.unified"), icon: Rows2 },
+            { value: "split", label: t("review.split"), icon: Columns2 },
+          ]}
+        />
         {parsed.files.length > 5 && <Input className="review-filter" value={filter} placeholder={t("review.filterFiles")} onChange={(event) => setFilter(event.target.value)} />}
         <Button size="sm" variant="ghost" icon={ChevronsUpDown} onClick={() => setFoldAll(false)}>
           {t("review.expandAll")}
@@ -785,13 +1306,24 @@ export const DiffReview = memo(function DiffReview({ text, reviewKey = null, wor
           {t("review.foldAll")}
         </Button>
       </div>
-      {notes.length > 0 && <NotesBar notes={notes} fileOrder={fileOrder} folder={folder} workspaceId={workspaceId} preferredPtyId={preferredPtyId} onClear={() => setNotes([])} />}
+      {notes.length > 0 && (
+        <NotesBar
+          notes={notes}
+          fileOrder={fileOrder}
+          folder={folder}
+          workspaceId={workspaceId}
+          preferredPtyId={preferredPtyId}
+          onContinueWithNotes={onContinueWithNotes}
+          onClear={() => setNotes([])}
+        />
+      )}
       <div className="review-layout">
         <div className="diff-files review-files">
           {shownFiles.map((file) => (
             <FileListRow
               key={`${file.headerLine}:${file.path}`}
               file={file}
+              active={activePath === file.path}
               viewed={isViewed(file)}
               checked={picked.has(file.path)}
               applied={applied.has(file.path)}
@@ -803,10 +1335,15 @@ export const DiffReview = memo(function DiffReview({ text, reviewKey = null, wor
           ))}
         </div>
         <div ref={diffBox} className="diff review-diffs">
-          {shownFiles.map((file) => (
+          {shownFiles.map((file, index) => (
             <FileDiffCard
               key={`${file.headerLine}:${file.path}`}
               file={file}
+              cardIndex={index}
+              viewMode={viewMode}
+              folder={folder}
+              workspaceId={workspaceId}
+              forceNear={focusFile === file.path || activePath === file.path}
               folded={isFolded(file)}
               viewed={isViewed(file)}
               checked={selection ? picked.has(file.path) : true}
