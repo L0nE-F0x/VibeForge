@@ -599,7 +599,7 @@ export const CodeView = memo(function CodeView({ active, route }: { active: bool
                     pressed={Boolean(servicesAnchor)}
                     tip={t("services.title")}
                     data-testid="code-services-btn"
-                    onClick={(event) => setServicesAnchor((cur) => (cur ? null : event.currentTarget))}
+                    onClick={(event) => setServicesAnchor(servicesAnchor ? null : event.currentTarget)}
                   >
                     {runningServices > 0 ? <span className="chip accent mono">{runningServices}</span> : null}
                   </Button>

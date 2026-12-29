@@ -78,14 +78,14 @@ test("settings search, scoped Ctrl+K omnibox, workspace services, Ctrl+P quick f
     what: "scoped !workspaces match in Ctrl+K",
   });
   await app.key("Enter");
+  await app.waitFor(`!document.querySelector(".switcher")`, { what: "Ctrl+K omnibox to close" });
   await app.waitFor(
     `[...document.querySelectorAll("nav.rail button.rail-btn")].find((b) => b.getAttribute("aria-label") === "Code")?.getAttribute("aria-current") === "page"`,
     { what: "Code view opened from Ctrl+K workspace pick" },
   );
 
   // 3. Workspace Playbooks & Services popover discovers package.json scripts.
-  await app.waitFor(`Boolean(document.querySelector('[data-testid="code-services-btn"]'))`, { what: "Code Services toolbar button" });
-  await app.eval(`document.querySelector('[data-testid="code-services-btn"]').click(); true`);
+  await app.click({ name: "Workspace services", role: "button" });
   await app.waitFor(`Boolean(document.querySelector('[data-testid="services-popover"]'))`, { what: "Services popover to open" });
   await app.waitFor(
     `(() => { const t = document.querySelector('[data-testid="services-popover"]')?.innerText ?? ""; return t.includes("npm dev") && t.includes("npm run dev"); })()`,

@@ -43,30 +43,16 @@ export function useCopyPick(files: readonly ReviewFile[] | null | undefined): Co
   const [state, setState] = useState(() => ({
     files: list,
     sig,
-    appliedMap: new Map(list.map((file) => [file.path, Boolean(file.applied)])),
     unticked: appliedOf(list) as ReadonlySet<string>,
   }));
-  // Preserve manual unticked choices across refetches that return a new array identity for the same files;
-  // only reset a path's tick when its `applied` state flips or when the review switches to a brand-new set.
+  // Preserve manual unticked choices across refetches that return a new array identity for the exact
+  // same files & applied states; when Apply or a new review changes `sig`, reset to `appliedOf(list)`.
   let current = state;
   if (state.sig !== sig) {
-    const prevPaths = state.appliedMap;
-    const overlapping = list.some((file) => prevPaths.has(file.path));
-    const nextUnticked = new Set<string>();
-    for (const file of list) {
-      const wasKnown = overlapping && prevPaths.has(file.path);
-      const prevApplied = prevPaths.get(file.path);
-      if (wasKnown && prevApplied === Boolean(file.applied)) {
-        if (state.unticked.has(file.path)) nextUnticked.add(file.path);
-      } else if (file.applied) {
-        nextUnticked.add(file.path);
-      }
-    }
     current = {
       files: list,
       sig,
-      appliedMap: new Map(list.map((file) => [file.path, Boolean(file.applied)])),
-      unticked: nextUnticked,
+      unticked: appliedOf(list),
     };
     setState(current);
   } else if (state.files !== list) {

@@ -740,28 +740,6 @@ export class Voice {
       this.opts.log.info(`Voice: ${seconds.toFixed(1)} s of silence, not transcribed`);
       return result("silent");
     }
-    const vadModel = this.vadModel();
-    if (vadModel) {
-      const detector = new SpeechDetector(vadModel);
-      const win = vadModel.window;
-      const frame = new Float32Array(win);
-      const strideBytes = win * 2;
-      let heardSpeech = false;
-      for (let offset = 0; offset + strideBytes <= pcm.length; offset += strideBytes) {
-        for (let i = 0; i < win; i += 1) {
-          frame[i] = pcm.readInt16LE(offset + i * 2) / 32768;
-        }
-        if (detector.probability(frame) >= 0.35) {
-          heardSpeech = true;
-          break;
-        }
-      }
-      if (!heardSpeech) {
-        this.opts.state({ phase: "idle", level: 0, seconds: 0, speech: null });
-        this.opts.log.info(`Voice: ${seconds.toFixed(1)} s contained no detected speech (VAD), not transcribed`);
-        return result("silent");
-      }
-    }
 
     this.lastPrompt = prompt;
     return this.hearDictation(pcm, prompt, stoppedAt, extra);
