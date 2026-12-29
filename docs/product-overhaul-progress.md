@@ -88,7 +88,7 @@
 ## 5. Phased Implementation Tracker
 
 - [x] **Phase 0**: Bootstrap worktree (`npm ci`, Syncthing v2.1.7), verify baseline typecheck/lint/build, add baseline benchmarks, write progress ledger.
-- [ ] **Phase 1**: Core runtime, storage, terminal/PTY pipeline, sync, snapshots & CLI messaging/reply optimizations + reliability fixes.
+- [x] **Phase 1**: Core runtime, storage, terminal/PTY pipeline, sync, snapshots & CLI messaging/reply optimizations + reliability fixes.
 - [ ] **Phase 2**: Viby warm pool & streaming `onEarlySay`, Voice/Piper/Sherpa/VAD, Computer Use `zoom`/clipboard, Viewer/Browser fixes & **Feature #8** (`Pi` Local AI harness + Colab GPU Studio).
 - [ ] **Phase 3**: **Feature #1** (Interactive Review Studio — split/intraline diffs, range notes, context expand, Routine copy review, Continue with notes) & pre-launch Model/Effort/Mode UI parity across Agents, Tasks, Routines & Chat.
 - [ ] **Phase 4**: **Feature #2** (Task Pipelines, DAG Dependencies, Checklists & Upstream Context Handoff) & **Feature #7** (Universal `SKILL.md` Bridge + Context Budget Meter + Duplicate).

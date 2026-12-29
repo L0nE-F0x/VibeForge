@@ -127,6 +127,7 @@ export class Sync {
         if (ctx.service?.getSettings().notify) this.notify({ title: note.title, body: ctx.words.coreText(note.body) });
       },
       changed: () => ctx.service?.emit("sync"),
+      workspaceItemSynced: (workspacePath, relativePath) => ctx.service?.noteSyncedFile(workspacePath, relativePath),
       // Its own topic: the token panel reads the logs again on what it follows, and must not on every sync event.
       usageChanged: () => {
         this.usage?.arrived?.();

@@ -481,8 +481,11 @@ export class Config {
 
   readLayout(workspaceId: string): LayoutNode | null {
     if (!isSafeId(workspaceId)) return null;
-    const raw = readJson<unknown>(path.join(this.configRoot, "layouts", `${workspaceId}.json`), null);
-    return isLayoutNode(raw) ? raw : null;
+    const file = path.join(this.configRoot, "layouts", `${workspaceId}.json`);
+    return this.cache.read(file, () => {
+      const raw = readJson<unknown>(file, null);
+      return isLayoutNode(raw) ? raw : null;
+    });
   }
 
   writeLayout(workspaceId: string, layout: LayoutNode | null): void {
@@ -490,9 +493,11 @@ export class Config {
     const file = path.join(this.configRoot, "layouts", `${workspaceId}.json`);
     if (!layout) {
       fs.rmSync(file, { force: true });
+      this.cache.forget(file);
       return;
     }
     if (!isLayoutNode(layout)) throw new Error("Layout is not valid");
     writeJson(file, layout);
+    this.cache.put(file, layout);
   }
 }

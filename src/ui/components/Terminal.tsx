@@ -39,9 +39,12 @@ const webgl = new WebglPool(10);
 const RESIZE_SETTLE_MS = 100;
 
 const FILE_LINK_CACHE_MS = 15_000;
+const FILE_LINK_NEGATIVE_CACHE_MS = 1_500;
 const MAX_FILE_LINK_CACHE = 2048;
 const LINK_HOVER_COALESCE_MS = 32;
 const HOVER_GRACE_MS = 350;
+const RESIZE_FIT_COALESCE_MS = 32;
+const MAX_WRAPPED_LINK_ROWS = 8;
 
 /** Shared LRU cache across all mounted terminals so hovering files doesn't re-stat across panes. */
 const fileLinkCache = new Map<string, { at: number; value: ResolvedTerminalFile | null }>();
@@ -73,7 +76,8 @@ function wireFileLinkInvalidation(): void {
 function getCachedFileLink(key: string, now: number): { hit: true; value: ResolvedTerminalFile | null } | { hit: false } {
   const cached = fileLinkCache.get(key);
   if (!cached) return { hit: false };
-  if (now - cached.at >= FILE_LINK_CACHE_MS) {
+  const ttl = cached.value === null ? FILE_LINK_NEGATIVE_CACHE_MS : FILE_LINK_CACHE_MS;
+  if (now - cached.at >= ttl) {
     fileLinkCache.delete(key);
     return { hit: false };
   }
@@ -164,14 +168,80 @@ function bufferPosFromPointer(term: XTerm, host: HTMLElement, clientX: number, c
   return { line: term.buffer.active.viewportY + rowOffset + 1, col };
 }
 
-function findUrlAtColumn(lineText: string, col: number): string | null {
+interface BufferCellCoord {
+  /** 1-based start xterm column. */
+  x: number;
+  /** 1-based end xterm column (equals x+1 for wide 2-cell CJK/emoji characters). */
+  endX: number;
+  /** 1-based buffer row number. */
+  y: number;
+}
+
+/**
+ * Joins wrapped terminal rows containing `bufferLineNumber` (1-based) into a single logical string
+ * alongside a per-UTF-16-code-unit cell map so wrapped paths and wide CJK/emoji lines highlight
+ * and click at their exact visual columns.
+ */
+function readWrappedBufferLine(
+  term: XTerm,
+  bufferLineNumber: number,
+): { text: string; coords: BufferCellCoord[] } | null {
+  const buf = term.buffer.active;
+  const rowIndex = bufferLineNumber - 1;
+  if (rowIndex < 0 || rowIndex >= buf.length) return null;
+  let startRow = rowIndex;
+  while (startRow > 0 && rowIndex - startRow < MAX_WRAPPED_LINK_ROWS && buf.getLine(startRow)?.isWrapped) {
+    startRow -= 1;
+  }
+  let endRow = rowIndex;
+  while (endRow + 1 < buf.length && endRow - startRow + 1 < MAX_WRAPPED_LINK_ROWS && buf.getLine(endRow + 1)?.isWrapped) {
+    endRow += 1;
+  }
+  let text = "";
+  const coords: BufferCellCoord[] = [];
+  for (let r = startRow; r <= endRow; r += 1) {
+    const line = buf.getLine(r);
+    if (!line) continue;
+    const rawLength = line.length;
+    let limit = rawLength;
+    if (r === endRow) {
+      while (limit > 0) {
+        const cell = line.getCell(limit - 1);
+        const chars = cell?.getChars() ?? "";
+        if (cell && (cell.getWidth() === 0 || (chars !== "" && chars !== " "))) break;
+        limit -= 1;
+      }
+    }
+    for (let c = 0; c < limit; c += 1) {
+      const cell = line.getCell(c);
+      if (!cell) break;
+      const width = cell.getWidth();
+      if (width === 0) continue;
+      const chars = cell.getChars() || " ";
+      const coord: BufferCellCoord = { x: c + 1, endX: c + Math.max(1, width), y: r + 1 };
+      text += chars;
+      for (let i = 0; i < chars.length; i += 1) coords.push(coord);
+    }
+  }
+  return text ? { text, coords } : null;
+}
+
+function findUrlAtBufferPos(
+  lineText: string,
+  coords: readonly BufferCellCoord[],
+  pos: { line: number; col: number },
+): string | null {
   const re = /https?:\/\/[^\s"'`<>()[\]{}]+/gi;
   for (const match of lineText.matchAll(re)) {
-    const start = (match.index ?? 0) + 1;
+    const startIdx = match.index ?? 0;
     let url = match[0];
     while (url.length > 0 && /[.,;:!?)]$/.test(url)) url = url.slice(0, -1);
-    const end = start + url.length - 1;
-    if (col >= start && col <= end) return url;
+    const endIdx = startIdx + url.length - 1;
+    if (endIdx < startIdx) continue;
+    for (let i = startIdx; i <= endIdx && i < coords.length; i += 1) {
+      const cell = coords[i];
+      if (cell.y === pos.line && pos.col >= cell.x && pos.col <= cell.endX) return url;
+    }
   }
   return null;
 }
@@ -412,13 +482,17 @@ function useTerminalLinks({
 
       const disposable = term.registerLinkProvider({
         provideLinks(bufferLineNumber, callback) {
-          const line = term.buffer.active.getLine(bufferLineNumber - 1)?.translateToString(true);
           const baseCwd = latestRef.current.cwd;
-          if (!line || !baseCwd) {
+          const logical = baseCwd ? readWrappedBufferLine(term, bufferLineNumber) : null;
+          if (!logical || !baseCwd) {
             callback(undefined);
             return;
           }
-          const candidates = extractTerminalFileCandidates(line);
+          const candidates = extractTerminalFileCandidates(logical.text).filter((candidate) => {
+            const start = logical.coords[candidate.startCol - 1];
+            const end = logical.coords[candidate.endCol - 1];
+            return Boolean(start && end && start.y <= bufferLineNumber && end.y >= bufferLineNumber);
+          });
           if (!candidates.length) {
             callback(undefined);
             return;
@@ -436,10 +510,13 @@ function useTerminalLinks({
             for (const candidate of candidates) {
               const resolved = byRaw.get(candidate.text);
               if (!resolved || !resolved.exists) continue;
+              const start = logical.coords[candidate.startCol - 1];
+              const end = logical.coords[candidate.endCol - 1];
+              if (!start || !end) continue;
               out.push({
                 range: {
-                  start: { x: candidate.startCol, y: bufferLineNumber },
-                  end: { x: candidate.endCol, y: bufferLineNumber },
+                  start: { x: start.x, y: start.y },
+                  end: { x: end.endX, y: end.y },
                 },
                 text: candidate.text,
                 activate: (event) => void handleActivate(event, candidate.text, resolved),
@@ -517,14 +594,20 @@ function useTerminalLinks({
       const host = hostRef.current;
       if (term && host) {
         const pos = bufferPosFromPointer(term, host, clientX, clientY);
-        const lineText = pos ? term.buffer.active.getLine(pos.line - 1)?.translateToString(true) : "";
-        if (pos && lineText) {
-          const url = findUrlAtColumn(lineText, pos.col);
+        const logical = pos ? readWrappedBufferLine(term, pos.line) : null;
+        if (pos && logical) {
+          const url = findUrlAtBufferPos(logical.text, logical.coords, pos);
           if (url) {
             openWith({ kind: "url", url, local: isLocalWebUrl(url) });
             return;
           }
-          const candidate = extractTerminalFileCandidates(lineText).find((c) => pos.col >= c.startCol && pos.col <= c.endCol);
+          const candidate = extractTerminalFileCandidates(logical.text).find((c) => {
+            for (let i = c.startCol - 1; i <= c.endCol - 1 && i < logical.coords.length; i += 1) {
+              const cell = logical.coords[i];
+              if (cell.y === pos.line && pos.col >= cell.x && pos.col <= cell.endX) return true;
+            }
+            return false;
+          });
           if (candidate && latestRef.current.cwd) {
             void resolveFileCached(candidate.text).then((resolved) => {
               openWith(resolved ? { kind: "file", file: resolved } : null);
@@ -930,8 +1013,9 @@ export const LiveTerminal = forwardRef<TerminalHandle, LiveProps>(function LiveT
 
     lastSentSizeRef.current = { cols: 0, rows: 0 };
     let frame = 0;
+    let resizeDebounce = 0;
     let settle = 0;
-    // The terminal follows its box every frame; the program hears the size once it stops changing.
+    // The terminal follows its box once resizes settle briefly; the program hears the size once it stops changing.
     const tellSize = () => {
       window.clearTimeout(settle);
       settle = window.setTimeout(() => {
@@ -940,22 +1024,33 @@ export const LiveTerminal = forwardRef<TerminalHandle, LiveProps>(function LiveT
         void call("pty.resize", ptyId, term.cols, term.rows).catch(() => undefined);
       }, RESIZE_SETTLE_MS);
     };
-    const refit = () => {
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => {
-        if (disposed || !activeRef.current || host.offsetWidth < 20 || host.offsetHeight < 20) return;
-        try {
-          fit.fit();
+    const fitNow = () => {
+      if (disposed || !activeRef.current || host.offsetWidth < 20 || host.offsetHeight < 20) return;
+      try {
+        const proposed = fit.proposeDimensions();
+        if (proposed && proposed.cols === term.cols && proposed.rows === term.rows) {
           host.dataset.cols = String(term.cols);
           host.dataset.rows = String(term.rows);
-        } catch {
+          if (term.cols !== lastSentSizeRef.current.cols || term.rows !== lastSentSizeRef.current.rows) tellSize();
           return;
         }
-        tellSize();
-      });
+        fit.fit();
+        host.dataset.cols = String(term.cols);
+        host.dataset.rows = String(term.rows);
+      } catch {
+        return;
+      }
+      tellSize();
+    };
+    const refit = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(fitNow);
     };
     refitRef.current = refit;
-    const observer = new ResizeObserver(refit);
+    const observer = new ResizeObserver(() => {
+      window.clearTimeout(resizeDebounce);
+      resizeDebounce = window.setTimeout(refit, RESIZE_FIT_COALESCE_MS);
+    });
     observer.observe(host);
 
     term.attachCustomKeyEventHandler((event) => {
@@ -1054,6 +1149,7 @@ export const LiveTerminal = forwardRef<TerminalHandle, LiveProps>(function LiveT
       disposed = true;
       feed.dispose();
       cancelAnimationFrame(frame);
+      window.clearTimeout(resizeDebounce);
       window.clearTimeout(settle);
       refitRef.current = () => undefined;
       observer.disconnect();

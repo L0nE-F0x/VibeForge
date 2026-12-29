@@ -18,13 +18,15 @@ export class ShellRecorder {
     const program = found?.label || null;
     const programEngineId = found?.engineId ?? null;
     const programCwd = found ? cwd : null;
-    if (session.program === program && session.programEngineId === programEngineId && session.programCwd === programCwd) return;
+    // Bare shell cd updates session.cwd so relative terminal file links and subfolder pane titles stay accurate.
+    const nextShellCwd = !found && cwd ? cwd : session.cwd;
+    if (session.program === program && session.programEngineId === programEngineId && session.programCwd === programCwd && session.cwd === nextShellCwd) return;
     // The host only reports a change. A CLI that starts working at once was already "working" while
     // its command line was typed, so it takes that state over from the shell.
     const working = programEngineId ? (this.core.hostWorking.get(ptyId) ?? session.working) : false;
     const cliSince = !programEngineId ? null : session.programEngineId === programEngineId ? (session.cliSince ?? null) : this.core.now().toISOString();
     const quietAt = session.programEngineId === programEngineId ? (session.quietAt ?? null) : null;
-    this.core.live.set(ptyId, { ...session, program, programEngineId, programCwd, working, cliSince, quietAt });
+    this.core.live.set(ptyId, { ...session, cwd: nextShellCwd, program, programEngineId, programCwd, working, cliSince, quietAt });
     this.core.emit("live");
     if (argv) this.core.shellArgv.set(ptyId, argv);
     if (session.programEngineId !== programEngineId) this.queueRecording(ptyId);

@@ -158,9 +158,13 @@ export class RoutineDesk {
     }
     const engineIssueByAgentEngine = new Map<string, string | null>();
     const firstPlaceByAgent = new Map<string, string | null>();
+    const recentByRoutine = this.core.store.recentRunsForRoutines(
+      routines.map((routine) => routine.id),
+      20,
+    );
     return routines.map((routine) => {
       const agent = routine.agentId ? (agentsById.get(routine.agentId) ?? null) : null;
-      const recent = this.core.store.queryRuns({ routineId: routine.id, limit: 20 });
+      const recent = recentByRoutine.get(routine.id) ?? [];
       const last = recent[0] ?? null;
       const streak = failStreak(recent);
       let folder: string | null = null;
@@ -417,7 +421,13 @@ export class RoutineDesk {
     if (!routine) throw new Error("That routine no longer exists.");
     const agent = this.core.store.getAgent(routine.agentId);
     if (!agent) throw new Error("The routine's agent no longer exists.");
-    const target = this.core.resolveLaunchTarget({ engineId: agent.engine, fromAgent: true });
+    const requestedEngine = routine.engine?.trim() || agent.engine;
+    const requestedModel = routine.model?.trim() || (!routine.engine?.trim() ? agent.model : undefined);
+    const target = this.core.resolveLaunchTarget({
+      engineId: requestedEngine,
+      model: requestedModel,
+      fromAgent: !routine.engine?.trim(),
+    });
     const engine = this.core.resolveEngine(target.engineId, { model: target.model });
     const decision = decideRunNow({
       allowRoutines: agent.allowRoutines,
@@ -583,6 +593,8 @@ export class RoutineDesk {
       }
       const question = entry.question;
       if (!question) break;
+      // A question detected in the CLI log waits until the user submits their reply (Enter), not the first typed character.
+      if (question.fromLog && !sent) break;
       this.leaveQuestion(runId, entry, now);
       // A turn that ended on a question goes on in a new turn: watch that one in the log.
       if (question.fromLog) {
@@ -627,7 +639,13 @@ export class RoutineDesk {
       const agent = routine.agentId ? this.core.store.getAgent(routine.agentId) : null;
       const engine = agent
         ? (() => {
-            const target = this.core.resolveLaunchTarget({ engineId: agent.engine, fromAgent: true });
+            const requestedEngine = routine.engine?.trim() || agent.engine;
+            const requestedModel = routine.model?.trim() || (!routine.engine?.trim() ? agent.model : undefined);
+            const target = this.core.resolveLaunchTarget({
+              engineId: requestedEngine,
+              model: requestedModel,
+              fromAgent: !routine.engine?.trim(),
+            });
             return this.core.resolveEngine(target.engineId, { model: target.model });
           })()
         : null;
@@ -1092,7 +1110,7 @@ export class RoutineDesk {
       taskId: null,
       chatId: null,
       workspaceId: this.workspaceFor(cwd)?.id ?? null,
-      engine: agent.engine,
+      engine: routine.engine?.trim() || agent.engine,
       argv: [],
       cwd,
       prompt: routine.prompt,
@@ -1137,11 +1155,18 @@ export class RoutineDesk {
     if (!agent) return ["The agent for this routine is gone."];
     const issues: string[] = [];
     if (!agent.allowRoutines) issues.push(`${agent.name} does not allow routines.`);
-    let engineIssue = cache?.engineIssueByAgentEngine.get(agent.engine);
+    const requestedEngine = routine.engine?.trim() || agent.engine;
+    const requestedModel = routine.model?.trim() || (!routine.engine?.trim() ? agent.model : undefined);
+    const engineCacheKey = `${requestedEngine}\0${requestedModel ?? ""}\0${routine.engine?.trim() ? "override" : "agent"}`;
+    let engineIssue = cache?.engineIssueByAgentEngine.get(engineCacheKey);
     if (engineIssue === undefined) {
-      const target = this.core.resolveLaunchTarget({ engineId: agent.engine, fromAgent: true });
+      const target = this.core.resolveLaunchTarget({
+        engineId: requestedEngine,
+        model: requestedModel,
+        fromAgent: !routine.engine?.trim(),
+      });
       engineIssue = this.core.resolveEngine(target.engineId, { model: target.model }) ? null : this.core.engineMissingText(target.engineId);
-      cache?.engineIssueByAgentEngine.set(agent.engine, engineIssue);
+      cache?.engineIssueByAgentEngine.set(engineCacheKey, engineIssue);
     }
     if (engineIssue) issues.push(engineIssue);
     const folder = cache ? cache.folder : this.core.firstPlace(agent.places);

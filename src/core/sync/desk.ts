@@ -44,6 +44,8 @@ export interface SyncDeskHost {
   notify(note: { title: string; body: string }): void;
   /** Something the window shows about sync changed. */
   changed(): void;
+  /** A non-.git file arrived via Sync in a shared workspace (protects overlapping live runs from attributing or reverting peer edits). */
+  workspaceItemSynced?(workspacePath: string, relativePath: string): void;
   /** The pooled token counts may have changed: a paired machine's arrived or went, or machines were paired or unpaired. */
   usageChanged?(): void;
   log(line: string): void;
@@ -440,7 +442,10 @@ export class SyncDesk {
       const set = this.dirs.get(share.folderId) ?? new Set<string>();
       if (event.item === ".gitignore" || (!event.item.includes("/") && event.item.toLowerCase().endsWith(".uproject"))) this.later(`ignores:${share.folderId}`, 500, () => this.refreshIgnores(share.folderId));
       if (event.item === ".git" || event.item.startsWith(".git/")) this.gitPending.add(share.folderId);
-      else set.add(path.dirname(path.join(share.path, event.item)));
+      else {
+        set.add(path.dirname(path.join(share.path, event.item)));
+        this.host.workspaceItemSynced?.(share.path, event.item);
+      }
       this.dirs.set(share.folderId, set);
       this.later(`sweep:${share.folderId}`, SWEEP_MS, () => this.sweep(share.folderId));
       return;

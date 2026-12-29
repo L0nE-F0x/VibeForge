@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { resolveProcessSessionId, type ProcEntry, type ProcFs } from "../../src/core/external-sessions.js";
+import { resolveProcessSessionId, snapshotProcesses, type ProcEntry, type ProcFs } from "../../src/core/external-sessions.js";
 import { Store } from "../../src/core/store.js";
 import { writeRunMeta } from "../../src/core/runs.js";
 import type { RunMeta } from "../../src/core/types.js";
@@ -61,6 +61,7 @@ describe("overhaul performance baselines", () => {
         ppid: pid === 1000 ? 1 : pid < 1010 ? 1000 : 1,
         argv: pid >= 1001 && pid <= 1004 ? ["claude", "--resume", `sess-${pid}`] : ["node", "worker.js"],
         cwd: "/tmp/work",
+        startedMs: 1000,
         openFds: pid >= 1001 && pid <= 1004 ? [`/home/user/.claude/projects/-tmp-work/11111111-2222-3333-4444-00000000${pid}.jsonl`] : [],
       });
     }
@@ -70,20 +71,36 @@ describe("overhaul performance baselines", () => {
         readCount += 1;
         return map.get(pid) ?? null;
       },
-      readText: () => null,
-      exists: () => false,
+      readDir: () => [],
+      readFile: () => null,
+      statMtimeMs: () => null,
     };
 
-    const start = performance.now();
-    const ids = [1001, 1002, 1003, 1004].map((pid) => resolveProcessSessionId({ pid, engineId: "claude", procFs }));
-    const ms = performance.now() - start;
-    expect(ids).toEqual([
+    const startNaive = performance.now();
+    const naiveIds = [1001, 1002, 1003, 1004].map((pid) => resolveProcessSessionId({ pid, engineId: "claude", procFs }));
+    const naiveMs = performance.now() - startNaive;
+    const naiveReads = readCount;
+
+    readCount = 0;
+    const startShared = performance.now();
+    const snapshot = snapshotProcesses(procFs);
+    const sharedIds = [1001, 1002, 1003, 1004].map((pid) => resolveProcessSessionId({ pid, engineId: "claude", procFs, snapshot }));
+    const sharedMs = performance.now() - startShared;
+    const sharedReads = readCount;
+
+    const expected = [
       "11111111-2222-3333-4444-000000001001",
       "11111111-2222-3333-4444-000000001002",
       "11111111-2222-3333-4444-000000001003",
       "11111111-2222-3333-4444-000000001004",
-    ]);
-    console.log(`[bench] resolveProcessSessionId(4 sessions x 500 pids): ${ms.toFixed(2)} ms, readEntryCalls=${readCount}`);
+    ];
+    expect(naiveIds).toEqual(expected);
+    expect(sharedIds).toEqual(expected);
+    expect(sharedReads).toBe(500);
+    expect(naiveReads).toBe(2000);
+    console.log(
+      `[bench] resolveProcessSessionId(4 sessions x 500 pids): naive=${naiveMs.toFixed(2)} ms (${naiveReads} reads), shared=${sharedMs.toFixed(2)} ms (${sharedReads} reads)`,
+    );
   });
 
   it("measures SQLite run index bulk updates on 40 runs", () => {
@@ -132,10 +149,20 @@ describe("overhaul performance baselines", () => {
         meta.openedAt = now;
         store.saveRun(meta);
       }
-      const ms = performance.now() - start;
-      expect(store.queryRuns({ limit: 50 }).every((r) => Boolean(r.openedAt))).toBe(true);
+      const individualMs = performance.now() - start;
+
+      const startTx = performance.now();
+      const later = new Date(Date.now() + 1000).toISOString();
+      store.withRunTransaction(() => {
+        for (const meta of metas) {
+          meta.openedAt = later;
+          store.saveRun(meta);
+        }
+      });
+      const batchedMs = performance.now() - startTx;
+      expect(store.queryRuns({ limit: 50 }).every((r) => r.openedAt === later)).toBe(true);
       store.close();
-      console.log(`[bench] 40 individual store.saveRun updates: ${ms.toFixed(2)} ms`);
+      console.log(`[bench] 40 store.saveRun updates: individual=${individualMs.toFixed(2)} ms, batched=${batchedMs.toFixed(2)} ms`);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }

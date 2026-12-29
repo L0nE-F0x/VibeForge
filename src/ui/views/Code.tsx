@@ -761,7 +761,7 @@ export const CodeView = memo(function CodeView({ active, route }: { active: bool
                                   talkTargets={session && isCodingCli(session) && talkOn ? talkTargets(session, workspace) : []}
                                   reviewEngines={session && isCodingCli(session) && talkOn ? engines.filter((engine) => engine.available) : []}
                                   engines={engines}
-                                  active={active && visible}
+                                  active={active && visible && (!zoomedPane || zoomedPane === pane.id)}
                                   focused={isFocusedWorkspace && focus[workspace.id] === pane.id}
                                   canZoom={paneCount > 1}
                                   canMove={paneCount > 1 && !zoomedPane}

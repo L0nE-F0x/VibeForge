@@ -828,4 +828,19 @@ describe("runs cut off by a close keep their undo", () => {
     expect(read(repo, "app.txt")).toBe("by-agent\n");
     third.svc.close();
   });
+
+  it("never silently reverts files delivered by Sync while a run was live", async () => {
+    const repo = initRepo({ "local.txt": "before\n", "peer.txt": "before\n" });
+    const runDir = tempDir("vf-snap-synced-");
+    const dataRoot = tempDir("vf-snap-synced-data-");
+    const meta = runMeta({ id: "run-synced", cwd: repo, dir: runDir });
+    await takeStartSnapshot({ cwd: repo, runId: meta.id, runDir });
+    write(repo, "local.txt", "run-edit\n");
+    write(repo, "peer.txt", "synced-from-peer\n");
+    await takeEndSnapshot({ cwd: repo, runId: meta.id, runDir, syncedPaths: ["peer.txt"] });
+
+    const preview = await previewRunRestore(meta, dataRoot);
+    expect(preview.restorable.map((item) => item.path)).toEqual(["local.txt"]);
+    expect(preview.leftAlone).toEqual([{ path: "peer.txt", reason: "changed" }]);
+  });
 });

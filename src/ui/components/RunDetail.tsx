@@ -444,7 +444,7 @@ function RunOverview({ transcript, snapshot, changes, show }: { transcript: stri
   );
 }
 
-const RUNNING_TOPICS: Topic[] = ["runs", "live", "working"];
+const RUNNING_TOPICS: Topic[] = ["runs", "live"];
 const DONE_TOPICS: Topic[] = ["runs"];
 
 export function RunDetail({

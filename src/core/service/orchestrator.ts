@@ -1,8 +1,8 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
+import { resolveCodexHomeSync } from "../codex-effort.js";
 import {
   describeCliCapabilities,
   formatAgyOrchestratorSummary,
@@ -1025,7 +1025,7 @@ export class OrchestratorDesk {
 
   /** Whether global Codex AGENTS instructions exist on disk (which Codex still loads under --ignore-user-config). */
   private codexHasGlobalAgentsMd(): boolean {
-    const dir = process.env.CODEX_HOME || path.join(this.core.options.home ?? os.homedir(), ".codex");
+    const dir = resolveCodexHomeSync({ home: this.core.options.home });
     const now = Date.now();
     if (this.codexAgentsMdCache && this.codexAgentsMdCache.dir === dir && now - this.codexAgentsMdCache.at < 2_000) {
       return this.codexAgentsMdCache.value;
@@ -1502,7 +1502,7 @@ export class OrchestratorDesk {
       parents.set(parent, (parents.get(parent) ?? 0) + 1);
     }
     const [best] = [...parents.entries()].sort((a, b) => b[1] - a[1]);
-    return tildify(best && best[1] >= 2 ? best[0] : path.join(os.homedir(), "Projects"));
+    return tildify(best && best[1] >= 2 ? best[0] : path.join(this.core.home, "Projects"));
   }
 
   /** What the planning CLI is told is here: workspaces, CLIs, agents, tasks, routines, running sessions, and copies waiting for review. */
@@ -2081,7 +2081,7 @@ export class OrchestratorDesk {
     }
 
     const hostVoice = this.core.options.host.voiceStatus?.();
-    const home = this.core.options.home ?? os.homedir();
+    const home = this.core.home;
     const dataRoot = this.core.options.dataRoot;
     const models = hostVoice ? hostVoice.models : scanVoiceModels(home, dataRoot);
     const voices = hostVoice ? hostVoice.voices : scanPiperVoices(home, dataRoot);
@@ -6910,7 +6910,7 @@ export class OrchestratorDesk {
       run: this.webRunner,
       http: this.webHttp,
       workDir: path.join(this.dir, "web"),
-      home: os.homedir(),
+      home: this.core.home,
       ...(signal ? { signal } : {}),
     };
   }
@@ -7333,7 +7333,7 @@ export class OrchestratorDesk {
   }
 
   private resolveCommandCwd(step: OrchestratorStep): string {
-    const home = this.core.options.home ?? os.homedir();
+    const home = this.core.home;
     if (step.workspaceId) {
       if (step.workspaceId.startsWith(PLANNED_PREFIX)) throw new Error("That workspace wasn't made.");
       const ws = this.core.workspaceById(step.workspaceId);
@@ -7437,7 +7437,7 @@ export class OrchestratorDesk {
     if (opts.bool("terminal")) {
       const wsId = step.workspaceId || this.core.store.readWorkspaces().workspaces.find((w) => path.resolve(w.path) === path.resolve(cwd))?.id;
       if (!wsId) {
-        const home = this.core.options.home ?? os.homedir();
+        const home = this.core.home;
         const fallbackWs = this.core.store.readWorkspaces().workspaces.find((w) => path.resolve(w.path) === path.resolve(home)) ?? this.core.store.readWorkspaces().workspaces[0];
         if (!fallbackWs) throw new Error("Pick a workspace to open a visible terminal in.");
         const wrapped = path.resolve(cwd) === path.resolve(fallbackWs.path) ? command : `cd ${JSON.stringify(cwd)} && ${command}`;
@@ -7551,7 +7551,7 @@ export class OrchestratorDesk {
     const windows = computer ? await computer.listWindows().catch(() => []) : [];
     const excludePids = this.core.listLive().map((s) => s.pid).filter((p): p is number => typeof p === "number" && p > 0);
     const engineRows = this.core.store.readEngineRows();
-    const home = this.core.options.home ?? os.homedir();
+    const home = this.core.home;
     const sessions = discoverExternalSessions({ windows, engineRows, home, excludePids });
     const { match, ambiguous } = matchExternalSession(sessions, { target: step.target, engineId: step.engineId });
     if (ambiguous.length) {

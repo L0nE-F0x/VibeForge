@@ -1103,8 +1103,10 @@ export class Delivery {
     const kind = engine ? replyLogFor(engine.id, engine.bin) : null;
     const { arrived } = this.core.options.host;
     if (!kind || !arrived || !find) return undefined;
-    const cwd = session.programCwd || (session.runId ? this.core.store.getRun(session.runId)?.cwd : null) || session.cwd;
-    return arrived({ kind, cwd, since: since - 2000, find }).catch(() => null);
+    const runCwd = session.runId ? (this.core.store.getRun(session.runId)?.cwd ?? "") : "";
+    const cwd = runCwd || session.programCwd || session.cwd;
+    const altCwd = session.programCwd && session.programCwd !== cwd ? session.programCwd : session.cwd !== cwd ? session.cwd : undefined;
+    return arrived({ kind, cwd, ...(altCwd ? { altCwd } : {}), since: since - 2000, find }).catch(() => null);
   }
 
   /**

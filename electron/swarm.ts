@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { claudeProjectDir, codexDayDir, grokSessionsDir, kimiHomeDirs, kimiStateCwd, logRows, type LogRow } from "../src/core/replies.js";
+import { claudeConfigRoots, claudeProjectDir, codexDayDir, grokSessionsDir, kimiHomeDirs, kimiStateCwd, logRows, type LogRow } from "../src/core/replies.js";
 import type { FoundAgent, FoundSwarm, SwarmQuery } from "../src/core/service/swarms.js";
 import { agyTrace, claudeTrace, codexTasks, codexThread, codexTrace, grokTrace, kimiNames, kimiPrompt, kimiTrace, opencodeTrace, taskText, telling, type CodexThread, type Trace } from "../src/core/swarm-logs.js";
 import type { SwarmAgentState } from "../src/shared/swarm.js";
@@ -121,28 +121,38 @@ export class SwarmReader {
 
   private async claude({ cwd, since }: SwarmQuery): Promise<Map<string, FoundAgent[]>> {
     const found = new Map<string, FoundAgent[]>();
-    const project = claudeProjectDir(this.home, cwd);
-    for (const session of await recentJsonl(project, since)) {
-      const root = path.basename(session, ".jsonl");
-      const folder = path.join(project, root, "subagents");
-      // A workflow's agents have a folder of their own.
-      const folders = [folder, ...(await subdirs(path.join(folder, "workflows")))];
-      const agents: FoundAgent[] = [];
-      for (const dir of folders) {
-        for (const entry of await list(dir)) {
-          if (!/^agent-.+\.jsonl$/.test(entry.name)) continue;
-          const file = path.join(dir, entry.name);
-          const startedAt = await this.startOf(file);
-          if (startedAt < since - START_SLACK_MS) continue;
-          const metaFile = file.replace(/\.jsonl$/, ".meta.json");
-          const meta = (await readJson(metaFile)) ?? {};
-          const finishedAt = meta.finished === true ? await mtime(metaFile) : null;
-          const trace = await this.trace(file, (rows) => claudeTrace(rows, cwd, finishedAt), String(finishedAt));
-          const name = text(meta.name) || text(meta.description) || trace.task?.slice(0, 48) || "agent";
-          agents.push(this.agent(entry.name.slice("agent-".length, -".jsonl".length), startedAt, await mtime(file), trace, { name, role: telling(meta.agentType, name), model: text(meta.model) || null }));
+    const real = await fs.promises.realpath(cwd).catch(() => cwd);
+    const cwds = real === cwd ? [cwd] : [cwd, real];
+    const projectDirs = new Set<string>();
+    for (const c of cwds) {
+      projectDirs.add(claudeProjectDir(this.home, c));
+      const encoded = c.replaceAll(/[^A-Za-z0-9-]/g, "-");
+      for (const root of claudeConfigRoots(this.home)) projectDirs.add(path.join(root, "projects", encoded));
+    }
+    for (const project of projectDirs) {
+      for (const session of await recentJsonl(project, since)) {
+        const root = path.basename(session, ".jsonl");
+        if (found.has(root)) continue;
+        const folder = path.join(project, root, "subagents");
+        // A workflow's agents have a folder of their own.
+        const folders = [folder, ...(await subdirs(path.join(folder, "workflows")))];
+        const agents: FoundAgent[] = [];
+        for (const dir of folders) {
+          for (const entry of await list(dir)) {
+            if (!/^agent-.+\.jsonl$/.test(entry.name)) continue;
+            const file = path.join(dir, entry.name);
+            const startedAt = await this.startOf(file);
+            if (startedAt < since - START_SLACK_MS) continue;
+            const metaFile = file.replace(/\.jsonl$/, ".meta.json");
+            const meta = (await readJson(metaFile)) ?? {};
+            const finishedAt = meta.finished === true ? await mtime(metaFile) : null;
+            const trace = await this.trace(file, (rows) => claudeTrace(rows, cwd, finishedAt), String(finishedAt));
+            const name = text(meta.name) || text(meta.description) || trace.task?.slice(0, 48) || "agent";
+            agents.push(this.agent(entry.name.slice("agent-".length, -".jsonl".length), startedAt, await mtime(file), trace, { name, role: telling(meta.agentType, name), model: text(meta.model) || null }));
+          }
         }
+        found.set(root, agents);
       }
-      found.set(root, agents);
     }
     return found;
   }
@@ -151,7 +161,7 @@ export class SwarmReader {
 
   private async codex({ cwd, since }: SwarmQuery): Promise<Map<string, FoundAgent[]>> {
     const now = new Date();
-    const days = new Set([now, new Date(now.getTime() - 24 * 60 * 60 * 1000)].map((date) => codexDayDir(this.home, date)));
+    const days = new Set(Array.from({ length: 7 }, (_, i) => codexDayDir(this.home, new Date(now.getTime() - i * 24 * 60 * 60 * 1000))));
     const roots = new Map<string, string>();
     const files = new Map<string, { file: string; thread: CodexThread }>();
     for (const day of days) {
@@ -310,10 +320,27 @@ export class SwarmReader {
 
   // ---------------------------------------------------------------- OpenCode
 
+  private opencodeCache = new Map<string, { stamp: string; found: Map<string, FoundAgent[]> }>();
+
   private opencode({ cwd, since }: SwarmQuery): Map<string, FoundAgent[]> {
     const found = new Map<string, FoundAgent[]>();
     const file = path.join(process.env.XDG_DATA_HOME || path.join(this.home, ".local", "share"), "opencode", "opencode.db");
-    if (!fs.existsSync(file)) return found;
+    let dbStat: fs.Stats;
+    try {
+      dbStat = fs.statSync(file);
+    } catch {
+      return found;
+    }
+    let walStamp = "";
+    try {
+      const ws = fs.statSync(`${file}-wal`);
+      walStamp = `${ws.mtimeMs}:${ws.size}`;
+    } catch {
+      /* no wal */
+    }
+    const stamp = `${dbStat.mtimeMs}:${dbStat.size}:${walStamp}:${since}`;
+    const cached = this.opencodeCache.get(cwd);
+    if (cached && cached.stamp === stamp) return cached.found;
     let db: DatabaseSync | null = null;
     try {
       db = new DatabaseSync(file, { readOnly: true });
@@ -345,6 +372,8 @@ export class SwarmReader {
         const root = text(child.parent_id);
         found.set(root, [...(found.get(root) ?? []), this.agent(id, Number(child.time_created), touched, trace, { name, role: telling(child.agent, name), task: taskText(text(asked?.text).replace(/^You are a subagent spawned by another session\.\s*/, ""), cwd), model: text(model.id) || null, state, endedAt: idle || null })]);
       }
+      this.opencodeCache.set(cwd, { stamp, found });
+      if (this.opencodeCache.size > 32) this.opencodeCache.delete(this.opencodeCache.keys().next().value!);
     } catch {
       /* busy or being updated; the next look reads it */
     } finally {

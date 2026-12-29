@@ -35,13 +35,42 @@ const NO_FILES: ReviewFile[] = [];
 
 const appliedOf = (files: readonly ReviewFile[]) => new Set(files.filter((file) => file.applied).map((file) => file.path));
 
+const fileAppliedSig = (files: readonly ReviewFile[]) => files.map((file) => `${file.path}\0${file.applied ? 1 : 0}`).join("\n");
+
 export function useCopyPick(files: readonly ReviewFile[] | null | undefined): CopyPick {
   const list = files ?? NO_FILES;
-  const [state, setState] = useState(() => ({ files: list, unticked: appliedOf(list) as ReadonlySet<string> }));
-  // A new list (another copy, or the same one after an Apply) starts again: what was applied unticked.
+  const sig = fileAppliedSig(list);
+  const [state, setState] = useState(() => ({
+    files: list,
+    sig,
+    appliedMap: new Map(list.map((file) => [file.path, Boolean(file.applied)])),
+    unticked: appliedOf(list) as ReadonlySet<string>,
+  }));
+  // Preserve manual unticked choices across refetches that return a new array identity for the same files;
+  // only reset a path's tick when its `applied` state flips or when the review switches to a brand-new set.
   let current = state;
-  if (state.files !== list) {
-    current = { files: list, unticked: appliedOf(list) };
+  if (state.sig !== sig) {
+    const prevPaths = state.appliedMap;
+    const overlapping = list.some((file) => prevPaths.has(file.path));
+    const nextUnticked = new Set<string>();
+    for (const file of list) {
+      const wasKnown = overlapping && prevPaths.has(file.path);
+      const prevApplied = prevPaths.get(file.path);
+      if (wasKnown && prevApplied === Boolean(file.applied)) {
+        if (state.unticked.has(file.path)) nextUnticked.add(file.path);
+      } else if (file.applied) {
+        nextUnticked.add(file.path);
+      }
+    }
+    current = {
+      files: list,
+      sig,
+      appliedMap: new Map(list.map((file) => [file.path, Boolean(file.applied)])),
+      unticked: nextUnticked,
+    };
+    setState(current);
+  } else if (state.files !== list) {
+    current = { ...state, files: list };
     setState(current);
   }
   const { unticked } = current;

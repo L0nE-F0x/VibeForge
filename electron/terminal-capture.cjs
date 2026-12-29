@@ -128,11 +128,17 @@ function keepFrame(sink) {
  */
 function trailingPartial(text) {
   const esc = text.lastIndexOf("\x1b");
-  if (esc < 0 || text.length - esc > 32) return "";
+  if (esc < 0) return "";
   const tail = text.slice(esc);
   if (tail === "\x1b") return tail;
-  if (/^\x1b\[[0-9;?]*$/.test(tail)) return tail;
-  if (/^\x1b\][^\x07]*$/.test(tail)) return tail;
+  if (tail.startsWith("\x1b[")) {
+    if (tail.length > 64) return "";
+    return /^\x1b\[[0-9;?]*$/.test(tail) ? tail : "";
+  }
+  if (tail.startsWith("\x1b]")) {
+    if (tail.length > 4160) return "";
+    return /^\x1b\][^\x07]*$/.test(tail) ? tail : "";
+  }
   return "";
 }
 

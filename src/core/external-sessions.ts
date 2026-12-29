@@ -637,19 +637,13 @@ export function formatExternalSessionLine(session: ExternalCliSession): string {
   return `- ${session.engineLabel} (${session.engineId}) ${where} · folder ${session.cwd || "unknown"} · ${sid}`;
 }
 
-/**
- * Resolves the exact session ID held by a live managed PTY process (`pid` and its descendants)
- * strictly from per-process `argv` and open file descriptors (`/proc/<pid>/fd/*`), never guessing
- * by folder-latest `mtime`, so concurrent same-folder multi-agent sessions never collide.
- */
-export function resolveProcessSessionId(opts: {
-  pid: number;
-  engineId: string;
-  engineBin?: string;
-  procFs?: ProcFs;
-}): string | null {
-  if (!Number.isInteger(opts.pid) || opts.pid <= 0) return null;
-  const procFs = opts.procFs ?? systemProcFs();
+export interface ProcessSnapshot {
+  entries: Map<number, ProcEntry>;
+  childrenByPid: Map<number, number[]>;
+}
+
+/** Read the OS process table once so multiple session lookups share a single `/proc` scan. */
+export function snapshotProcesses(procFs: ProcFs = systemProcFs()): ProcessSnapshot {
   const entries = new Map<number, ProcEntry>();
   const childrenByPid = new Map<number, number[]>();
   for (const pid of procFs.listPids()) {
@@ -660,6 +654,24 @@ export function resolveProcessSessionId(opts: {
     list.push(pid);
     childrenByPid.set(entry.ppid, list);
   }
+  return { entries, childrenByPid };
+}
+
+/**
+ * Resolves the exact session ID held by a live managed PTY process (`pid` and its descendants)
+ * strictly from per-process `argv` and open file descriptors (`/proc/<pid>/fd/*`), never guessing
+ * by folder-latest `mtime`, so concurrent same-folder multi-agent sessions never collide.
+ */
+export function resolveProcessSessionId(opts: {
+  pid: number;
+  engineId: string;
+  engineBin?: string;
+  procFs?: ProcFs;
+  snapshot?: ProcessSnapshot;
+}): string | null {
+  if (!Number.isInteger(opts.pid) || opts.pid <= 0) return null;
+  const procFs = opts.procFs ?? systemProcFs();
+  const { entries, childrenByPid } = opts.snapshot ?? snapshotProcesses(procFs);
   if (!entries.has(opts.pid)) {
     const direct = procFs.readEntry(opts.pid);
     if (!direct) return null;

@@ -167,7 +167,7 @@ async function makeWorkspace(deps: EntityStepDeps, step: OrchestratorStep): Prom
   const name = (step.name ?? "").trim();
   if (!folderNameOk(name)) throw new Error("A new workspace needs a name that isn't a path.");
   const folder = path.resolve(expandHome((step.folder ?? "").trim()));
-  if (!(step.folder ?? "").trim() || folder === path.parse(folder).root || folder === os.homedir()) throw new Error("Choose a folder for the new workspace.");
+  if (!(step.folder ?? "").trim() || folder === path.parse(folder).root || folder === path.resolve(deps.core.home)) throw new Error("Choose a folder for the new workspace.");
   if (fs.existsSync(folder) && !isDirectory(folder)) throw new Error(`There's a file at ${tildify(folder)}, not a folder.`);
   const fresh = !fs.existsSync(folder) || fs.readdirSync(folder).length === 0;
   fs.mkdirSync(folder, { recursive: true });
@@ -299,7 +299,7 @@ export async function carryOutWorkspaceStep(deps: EntityStepDeps, turn: Orchestr
       return;
     }
     const targetPath = path.resolve(ws.path);
-    const homeDir = path.resolve(deps.core.options.home ?? os.homedir());
+    const homeDir = path.resolve(deps.core.home);
     const projectsRoot = path.resolve(expandHome(deps.projectsFolder()));
     const forbidden = [
       path.parse(targetPath).root,
@@ -1389,10 +1389,10 @@ export async function carryOutWorkbenchStep(deps: EntityStepDeps, step: Orchestr
     const ws = step.workspaceId ? deps.core.workspaceById(step.workspaceId) : null;
     const raw = expandHome(action.folder);
     const target = path.isAbsolute(raw) ? path.resolve(raw) : ws ? path.resolve(ws.path, raw) : path.resolve(expandHome(deps.projectsFolder()), raw);
-    if (target === path.parse(target).root || target === os.homedir()) throw new Error("Refusing to modify root or home directory directly.");
+    if (target === path.parse(target).root || target === path.resolve(deps.core.home)) throw new Error("Refusing to modify root or home directory directly.");
     if (ws && !path.isAbsolute(raw) && !isInside(ws.path, target)) throw new Error("Folder path stays inside its workspace.");
     if (!ws && !path.isAbsolute(raw) && !isInside(path.resolve(expandHome(deps.projectsFolder())), target)) throw new Error("Folder path stays inside the projects folder.");
-    const roots = [os.homedir(), path.resolve(expandHome(deps.projectsFolder())), ...deps.core.store.readWorkspaces().workspaces.map((item) => item.path)];
+    const roots = [deps.core.home, path.resolve(expandHome(deps.projectsFolder())), ...deps.core.store.readWorkspaces().workspaces.map((item) => item.path)];
     if (!roots.some((root) => isInside(root, target))) throw new Error("Folder path stays inside your home, projects or workspace folders.");
     const protectedPaths = deps.core.store.readSettings().security.protectedPaths;
     const baseCwd = ws?.path ?? path.resolve(expandHome(deps.projectsFolder()));

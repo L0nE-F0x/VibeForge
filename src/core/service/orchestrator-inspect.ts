@@ -1,5 +1,4 @@
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { isCodingCli } from "../checkout.js";
 import { doingWords, ringLines } from "../doing-text.js";
@@ -160,7 +159,7 @@ export async function inspectOrchestratorStep(deps: InspectDeps, step: Orchestra
     const found = discoverExternalSessions({
       windows,
       engineRows: deps.core.store.readEngineRows(),
-      home: deps.core.options.home ?? os.homedir(),
+      home: deps.core.home,
       excludePids,
     });
     const summary = found.length
@@ -1109,7 +1108,7 @@ export async function lookupOrchestrator(deps: InspectDeps, query: string): Prom
   );
   for (const line of wsResults) if (line) lines.push(line);
 
-  const roots = new Set<string>([path.resolve(expandHome(deps.projectsFolder())), path.join(os.homedir(), "Projects")]);
+  const roots = new Set<string>([path.resolve(expandHome(deps.projectsFolder())), path.join(deps.core.home, "Projects")]);
   const byPath = raw.includes("/");
   const strong: string[] = [];
   const weak: string[] = [];

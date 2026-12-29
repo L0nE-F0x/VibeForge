@@ -130,9 +130,10 @@ export class WorkspaceDesk {
   selectWorkspace(id: string): void {
     const before = this.core.store.readWorkspaces();
     const next = selectWorkspaceRecord(before, id);
+    if (next.lastWorkspaceId === before.lastWorkspaceId) return;
     this.core.store.writeWorkspaces(next);
     // Home's Resume button names the last one opened.
-    if (next.lastWorkspaceId !== before.lastWorkspaceId) this.core.emit("workspaces");
+    this.core.emit("workspaces");
   }
 
   moveWorkspace(id: string, toIndex: number): WorkspaceFile {

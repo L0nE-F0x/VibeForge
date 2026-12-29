@@ -106,7 +106,11 @@ export class SwarmWatch {
   }
 
   private syncTimer(): void {
-    const want = this.active && Boolean(this.core.options.host.swarms) && this.core.live.size > 0 && this.core.store.readSettings().zergMode;
+    const want =
+      this.active &&
+      Boolean(this.core.options.host.swarms) &&
+      this.core.store.readSettings().zergMode &&
+      this.sessions(this.core.now().getTime()).length > 0;
     if (want) {
       if (!this.timer) {
         this.timer = setInterval(() => void this.look(), LOOK_MS);

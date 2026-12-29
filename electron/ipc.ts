@@ -296,7 +296,8 @@ function handlers(ctx: MainContext, parts: IpcParts): Handlers {
         s().emit("remote");
       }
       security?.auditSettingsChange(prev, saved);
-      if (patch.theme) refreshPalette();
+      // saveSettings() emits "settings", which already triggers refreshPalette() in main.ts.
+      if (patch.theme && !ctx.service) refreshPalette();
       return hydrated;
     },
     "files.unreadable": () => s().unreadableFiles(),

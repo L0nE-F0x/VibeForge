@@ -122,6 +122,8 @@ export interface RunSnapshotsRecord {
   endSkipped?: string[];
   /** The end snapshot was taken on the next start, because a close cut the run off. */
   endLate?: boolean;
+  /** Repo-relative paths written by Sync while this run was live: never reverted by Put files back. */
+  syncedPaths?: string[];
 }
 
 export interface SnapshotContext {
@@ -230,8 +232,20 @@ function readSnapshotsRecord(runDir: string): RunSnapshotsRecord | null {
   const endCommit = typeof rec.endCommit === "string" && isCommitId(rec.endCommit) ? rec.endCommit : null;
   const endTree = typeof rec.endTree === "string" && isCommitId(rec.endTree) ? rec.endTree : null;
   const endSkipped = Array.isArray(rec.endSkipped) ? rec.endSkipped.filter((p): p is string => typeof p === "string") : [];
+  const syncedPaths = Array.isArray(rec.syncedPaths) ? rec.syncedPaths.filter((p): p is string => typeof p === "string") : undefined;
   if (!repo || !startCommit || !startTree) return null;
-  return { repo, ...(nonce ? { nonce } : {}), startCommit, startTree, startSkipped, endCommit, endTree, endSkipped, ...(rec.endLate === true ? { endLate: true } : {}) };
+  return {
+    repo,
+    ...(nonce ? { nonce } : {}),
+    startCommit,
+    startTree,
+    startSkipped,
+    endCommit,
+    endTree,
+    endSkipped,
+    ...(rec.endLate === true ? { endLate: true } : {}),
+    ...(syncedPaths?.length ? { syncedPaths } : {}),
+  };
 }
 
 // ---------------------------------------------------------------- which repositories hold snapshots
@@ -656,7 +670,7 @@ export async function takeStartSnapshot(ctx: SnapshotContext): Promise<RunSnapsh
  * `late` marks one taken on the next start, for a run a close cut off. The first end snapshot
  * stays. Never throws: on error, logs via `onWarn` and leaves the run without end snapshot.
  */
-export async function takeEndSnapshot(ctx: SnapshotContext & { late?: boolean }): Promise<RunSnapshotsRecord | null> {
+export async function takeEndSnapshot(ctx: SnapshotContext & { late?: boolean; syncedPaths?: readonly string[] }): Promise<RunSnapshotsRecord | null> {
   if (!ctx.runDir || !isDirectory(ctx.runDir)) return null;
   const existing = readSnapshotsRecord(ctx.runDir);
   if (!existing) return null;
@@ -692,12 +706,14 @@ export async function takeEndSnapshot(ctx: SnapshotContext & { late?: boolean })
       warn(refErr);
       return null;
     }
+    const syncedPaths = ctx.syncedPaths?.length ? [...new Set(ctx.syncedPaths.map((p) => p.replace(/\\/g, "/").replace(/^\/+/, "")).filter(Boolean))] : undefined;
     const updated: RunSnapshotsRecord = {
       ...existing,
       endCommit: resolved.commit,
       endTree: capture.data.tree,
       endSkipped: capture.data.skipped,
       ...(ctx.late ? { endLate: true } : {}),
+      ...(syncedPaths?.length ? { syncedPaths } : {}),
     };
     writeJson(path.join(ctx.runDir, RUN_FILES.snapshots), updated);
     return updated;
@@ -1154,11 +1170,14 @@ async function computeRestorePlan(validated: ValidatedSnapshots): Promise<Comput
   };
 
   const candidates: TreeDiffEntry[] = [];
+  const syncedSet = new Set((record.syncedPaths ?? []).filter((rel) => inScope(scope, rel)));
   for (const entry of entries) {
     if (startSkipped.has(entry.path) || endSkipped.has(entry.path)) {
       addLeft(entry.path, "oversized");
     } else if (entry.startMode === "160000" || entry.endMode === "160000") {
       addLeft(entry.path, "submodule");
+    } else if (syncedSet.has(entry.path)) {
+      addLeft(entry.path, "changed");
     } else {
       candidates.push(entry);
     }

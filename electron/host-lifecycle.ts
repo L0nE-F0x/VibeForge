@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { whichBin } from "../src/core/engines.js";
 import type { ComputerUseDriver } from "../src/core/computer-use.js";
-import { resolveProcessSessionId } from "../src/core/external-sessions.js";
+import { resolveProcessSessionId, snapshotProcesses, type ProcessSnapshot } from "../src/core/external-sessions.js";
 import { describeError } from "../src/core/log.js";
 import { PLAN_NAMES } from "../src/core/plans.js";
 import { alertWords } from "../src/shared/reminders.js";
@@ -218,9 +218,17 @@ export function deskHost(
         }
       : {}),
   };
+  let procSnap: { at: number; data: ProcessSnapshot } | null = null;
+  const cachedProcessSnapshot = (): ProcessSnapshot => {
+    const now = Date.now();
+    if (procSnap && now - procSnap.at < 500) return procSnap.data;
+    const data = snapshotProcesses();
+    procSnap = { at: now, data };
+    return data;
+  };
   Object.assign(host, {
     resolveProcessSessionId: (opts: { pid: number; engineId: string; engineBin?: string }) =>
-      resolveProcessSessionId({ pid: opts.pid, engineId: opts.engineId, engineBin: opts.engineBin }),
+      resolveProcessSessionId({ pid: opts.pid, engineId: opts.engineId, engineBin: opts.engineBin, snapshot: cachedProcessSnapshot() }),
   });
   return host;
 }

@@ -477,10 +477,17 @@ const remote = new RemoteController({
   onScreenEvent: (event) => send("remote-screen", event),
 });
 
+/** Last resolved palette JSON: unchanged palettes skip redundant IPC broadcasts and recoloring on every focus. */
+let lastPaletteKey = "";
+
 /** Repaints in the theme Settings name (or Omarchy's own): the page, the window and the tray icon. */
 function refreshPalette(): void {
   if (!ctx.service) return;
-  ctx.palette = resolvePalette(ctx.service.getSettings().theme);
+  const next = resolvePalette(ctx.service.getSettings().theme);
+  const key = JSON.stringify(next);
+  if (key === lastPaletteKey) return;
+  lastPaletteKey = key;
+  ctx.palette = next;
   send("palette", ctx.palette);
   if (ctx.win && !ctx.win.isDestroyed()) ctx.win.setBackgroundColor(ctx.palette.background);
   drawBrandIcon();
@@ -652,19 +659,21 @@ if (!app.requestSingleInstanceLock()) {
     });
     ctx.service.onChange((topics) => {
       send("changed", topics);
-      if (topics.includes("settings") || topics.includes("live") || topics.includes("security")) tray.sync();
-      if (topics.includes("settings")) refreshPalette();
-      if (topics.includes("settings")) syncCompanion(companionWire(ctx, stats, voice, phoneLine, security, phoneScreen, notify));
-      if (topics.includes("settings")) tray.syncWords();
-      if (topics.includes("settings")) viby.syncSettings();
-      if (topics.includes("settings")) syncSessionWatch();
-      if (topics.includes("settings")) {
+      const hasSettings = topics.includes("settings");
+      if (hasSettings || topics.includes("live") || topics.includes("security")) tray.sync();
+      if (hasSettings) {
+        const settings = ctx.service?.getSettings();
+        refreshPalette();
+        syncCompanion(companionWire(ctx, stats, voice, phoneLine, security, phoneScreen, notify));
+        tray.syncWords();
+        viby.syncSettings();
+        syncSessionWatch();
         browser.syncPolicy();
-        void supervisor.setScrubSecrets(ctx.service?.getSettings().security.secretScrubbing ?? true).catch(() => undefined);
+        void supervisor.setScrubSecrets(settings?.security.secretScrubbing ?? true).catch(() => undefined);
         if (security.isStrictOffline()) remote.closeAllScreens("Strict Offline Mode");
+        // Sync starts and stops with its switch (and Strict Offline), and tells paired machines what runs here.
+        void sync.apply();
       }
-      // Sync starts and stops with its switch (and Strict Offline), and tells paired machines what runs here.
-      if (topics.includes("settings")) void sync.apply();
       if (topics.includes("live") || topics.includes("working") || topics.includes("workspaces")) sync.liveChanged();
       if (topics.includes("runs")) sync.usageChanged();
       // A synced agent or skill changed here (or what its folders and CLI are found by): the other machines hear.
@@ -703,8 +712,8 @@ if (!app.requestSingleInstanceLock()) {
     const stopConfigWatch = watchConfig(roots.configRoot, (topics) => {
       // A reminder written into the file by hand is waited for too.
       if (topics.includes("orchestrator")) ctx.service?.orchestrator.reminders.look();
+      // Emitting "settings" already runs refreshPalette() via onChange above.
       ctx.service?.emit(...topics);
-      if (topics.includes("settings")) refreshPalette();
     });
     const stopControl = listenControl(
       voice.controlSocket,

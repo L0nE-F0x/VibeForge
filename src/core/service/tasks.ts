@@ -491,6 +491,7 @@ export class TaskDesk {
     if (!task) throw new Error("That task no longer exists.");
     const ptyId = this.livePty(task);
     if (!ptyId) throw new Error("That CLI isn't running any more.");
+    this.core.refuseWhileOpening(ptyId);
     const asking = await this.questionOn(ptyId);
     if (asking) {
       this.markAsking(ptyId, true);

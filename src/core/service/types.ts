@@ -72,25 +72,25 @@ export interface DeskHost {
    * timeout. With `exact`, only the answer of the turn that took these words, however long that turn
    * is, and never the answer to something else sent there.
    */
-  watchReply?(opts: { kind: ReplyLog; cwd: string; since: number; words: string; exact?: boolean; signal: AbortSignal }): Promise<string | null>;
+  watchReply?(opts: { kind: ReplyLog; cwd: string; altCwd?: string | null; since: number; words: string; exact?: boolean; signal: AbortSignal }): Promise<string | null>;
   /**
    * Where a message typed into a CLI since `since` is, by that CLI's own log: "taken" once a turn
    * has it, "queued" while the CLI holds it for later, null when the log doesn't show it (yet).
    * `find` is words only that message has, such as its id.
    */
-  arrived?(opts: { kind: ReplyLog; cwd: string; since: number; find: string }): Promise<Arrival | null>;
+  arrived?(opts: { kind: ReplyLog; cwd: string; altCwd?: string | null; since: number; find: string }): Promise<Arrival | null>;
   /**
    * One look, by the CLI's own log, at the turn that took a message typed since `since`: all that
    * turn was sent, and its last message once it has one. Null when no log shows a turn that has it.
    * `words` is words only that message has.
    */
-  turnOf?(opts: { kind: ReplyLog; cwd: string; since: number; words: string }): Promise<TakenBy | null>;
+  turnOf?(opts: { kind: ReplyLog; cwd: string; altCwd?: string | null; since: number; words: string }): Promise<TakenBy | null>;
   /**
    * The CLI's latest finished answer in `cwd`, from its own session log, if it left one since `since`.
    * With `of`, the newest answer in one run's own session, and null when it can't be told which that
    * is: another CLI's answer in the same folder is never given instead.
    */
-  lastReply?(opts: { kind: ReplyLog; cwd: string; since: number; words?: string; of?: ReplyOf }): Promise<string | null>;
+  lastReply?(opts: { kind: ReplyLog; cwd: string; altCwd?: string | null; since: number; words?: string; of?: ReplyOf }): Promise<string | null>;
   /** The session logs a CLI has written in `cwd` since `since`, with when each last changed (core/session-ids.ts). */
   sessionLogs?(opts: { kind: ReplyLog; cwd: string; since: number }): Promise<SessionLog[]>;
   /** Resolve exact CLI session ID directly from a live PTY process tree (argv + open file descriptors). */

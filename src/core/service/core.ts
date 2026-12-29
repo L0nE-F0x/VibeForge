@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { newCompanionToken, normalizeCompanion } from "../companion.js";
 import { prepareCodexEffortArgs } from "../codex-effort.js";
@@ -33,12 +34,13 @@ import { normalizeSecuritySettings, PAIRING_CODE_MS } from "../../shared/securit
 import { normalizeProactiveVoiceSettings } from "../../shared/proactive-voice.js";
 import type { SettingsPatch } from "../../shared/api.js";
 import { isDirectory, readJson, readText, writeFileAtomic } from "../fsx.js";
+import { isPathInside } from "../places.js";
 import { scrubRunDir, scrubSecrets } from "../secret-scrub.js";
-import { diffSince, dirtyFiles, gitMetadataHint, leaveOutUntouched, summarizeSnapshot, type DirtyFiles } from "../vcs.js";
+import { diffSince, dirtyFiles, fileStamp, gitMetadataHint, leaveOutUntouched, summarizeSnapshot, type DirtyFiles } from "../vcs.js";
 import { applyUndoRestore, isRunInCopy, markLateEndTried, needsLateEndSnapshot, removeRunSnapshots, takeEndSnapshot, takeStartSnapshot, type RestoreUndoData, type RunRestoreUndoResult } from "../snapshots.js";
 import { buildPreamble } from "../preamble.js";
 import { allocateRunDir, RUN_FILES } from "../runs.js";
-import { hasRunFile, readRunTail } from "../run-storage.js";
+import { hasRunFile, readRunHeadAndTail, readRunTail } from "../run-storage.js";
 import { Store } from "../store.js";
 import { Trash, type Bin } from "../trash.js";
 import { failStreak, isCutOffRun, ROUTINE_FAILING } from "../routines.js";
@@ -165,6 +167,8 @@ export class ServiceCore {
   }
   /** Per live run: the files already changed when it started, so its own changes can be told apart. */
   readonly dirtyAtStart = new Map<string, Promise<DirtyFiles | null>>();
+  /** Per live run: repo-relative paths modified by Sync while the run was executing. */
+  readonly syncedDuringRun = new Map<string, Set<string>>();
   readonly trash: Trash;
   private readonly undoable = new Map<string, { bin: Bin; restore: (restored: string[]) => void; timer: ReturnType<typeof setTimeout>; settle?: Settle }>();
   private readonly restoreUndos = new Map<string, { data: RestoreUndoData; timer: ReturnType<typeof setTimeout> }>();
@@ -197,6 +201,15 @@ export class ServiceCore {
 
   now(): Date {
     return this.options.now();
+  }
+
+  /** Effective home folder for this service instance (isolated in tests when `options.home` is set). */
+  get home(): string {
+    return this.options.home ?? os.homedir();
+  }
+
+  get isClosed(): boolean {
+    return this.closed;
   }
 
   /**
@@ -899,6 +912,52 @@ export class ServiceCore {
     return this.live.size;
   }
 
+  /**
+   * Records a file written by Sync inside `workspacePath` while real-folder runs may be live there.
+   * Overlapping live runs mark the path as peer-synced so *Put files back* never silently reverts
+   * the synced file, and unmodified synced files are excluded from this run's own diff attribution.
+   */
+  noteSyncedFile(workspacePath: string, relativePath: string): void {
+    const cleanRel = relativePath.replace(/\\/g, "/").replace(/^\/+/, "");
+    if (!cleanRel || cleanRel === ".git" || cleanRel.startsWith(".git/") || cleanRel.includes(".sync-conflict-")) return;
+    const shareRoot = path.resolve(workspacePath);
+    const full = path.resolve(shareRoot, cleanRel);
+    if (!isPathInside(shareRoot, full)) return;
+    const stamp = fileStamp(full);
+    for (const session of this.live.values()) {
+      if (!session.runId || !session.cwd || isRunInCopy(session.cwd, this.options.dataRoot)) continue;
+      const runCwd = path.resolve(session.cwd);
+      if (!isPathInside(shareRoot, runCwd) && !isPathInside(runCwd, shareRoot)) continue;
+      const runId = session.runId;
+      const dirtyPromise = this.dirtyAtStart.get(runId);
+      const recordPath = (repoRootDir: string) => {
+        const relToRepo = path.relative(repoRootDir, full).split(path.sep).join("/");
+        if (!relToRepo || relToRepo.startsWith("..") || path.isAbsolute(relToRepo)) return;
+        const set = this.syncedDuringRun.get(runId) ?? new Set<string>();
+        set.add(relToRepo);
+        this.syncedDuringRun.set(runId, set);
+      };
+      if (dirtyPromise) {
+        void dirtyPromise
+          .then((dirty) => {
+            if (!this.ptyByRun.has(runId) && !this.live.has(session.ptyId)) return;
+            const root = dirty?.root ?? shareRoot;
+            const relToRepo = path.relative(root, full).split(path.sep).join("/");
+            if (!relToRepo || relToRepo.startsWith("..") || path.isAbsolute(relToRepo)) return;
+            recordPath(root);
+            if (dirty) dirty.set(relToRepo, stamp);
+            else {
+              const next: DirtyFiles = Object.assign(new Map<string, string>([[relToRepo, stamp]]), { root });
+              this.dirtyAtStart.set(runId, Promise.resolve(next));
+            }
+          })
+          .catch(() => undefined);
+      } else {
+        recordPath(shareRoot);
+      }
+    }
+  }
+
   /** Close a terminal. A run is stopped (and keeps its transcript); a shell just ends. */
   async killPty(ptyId: string): Promise<void> {
     const session = this.live.get(ptyId);
@@ -1550,11 +1609,13 @@ export class ServiceCore {
     if (this.closed) return;
     const own = await this.writePatch(run, "", dirty);
     if (this.closed) return;
+    const syncedPaths = [...(this.syncedDuringRun.get(runId) ?? [])];
     if (!isRunInCopy(run.cwd, this.options.dataRoot)) {
       await takeEndSnapshot({
         cwd: run.cwd,
         runId: run.id,
         runDir: run.dir,
+        ...(syncedPaths.length ? { syncedPaths } : {}),
         onWarn: (message) => this.options.host.logWarn?.(message),
       });
       if (this.closed) return;
@@ -1567,6 +1628,7 @@ export class ServiceCore {
     const before = this.gitAtStart.get(runId);
     this.gitAtStart.delete(runId);
     this.dirtyAtStart.delete(runId);
+    this.syncedDuringRun.delete(runId);
     // Only edits that were there before it started, left as they were: none of this run's doing.
     const untouched = Boolean(dirty?.size) && own !== null && !own.trim() && !git.includes("commits since the run started");
     const status = latest.stopRequested ? "stopped" : outcome.status;
@@ -1753,7 +1815,7 @@ export class ServiceCore {
   /** Make an ended run findable by what it said. Search is a nicety: a failure here is ignored. */
   indexText(run: RunMeta): void {
     try {
-      this.store.indexRunText(run, run.dir ? readText(path.join(run.dir, RUN_FILES.transcript)) : "");
+      this.store.indexRunText(run, run.dir ? readRunHeadAndTail(run.dir, RUN_FILES.transcript) : "");
     } catch {
       /* the index can be rebuilt; the run itself is saved */
     }

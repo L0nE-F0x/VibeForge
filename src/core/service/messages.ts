@@ -1006,7 +1006,12 @@ export class MessageDesk {
     const since = Date.parse(session.cliSince ?? session.startedAt) - 5000;
     const rawWords = this.lastPromptWords.get(from.ptyId) ?? (session.runId ? this.core.store.getRun(session.runId)?.prompt : undefined);
     const words = rawWords ? cleanText(rawWords).split("\n")[0]?.trim() : undefined;
-    const reply = await this.core.options.host.lastReply({ kind, cwd: from.cwd, since, ...(words ? { words } : {}) }).catch(() => null);
+    const runCwd = session.runId ? (this.core.store.getRun(session.runId)?.cwd ?? "") : "";
+    const cwd = runCwd || from.cwd;
+    const altCwd = from.cwd && from.cwd !== cwd ? from.cwd : session.cwd !== cwd ? session.cwd : undefined;
+    const reply = await this.core.options.host
+      .lastReply({ kind, cwd, ...(altCwd ? { altCwd } : {}), since, ...(words ? { words } : {}) })
+      .catch(() => null);
     return reply?.trim() ? cleanText(reply) : "";
   }
 
@@ -1032,8 +1037,10 @@ export class MessageDesk {
     const watch = this.core.options.host.watchReply;
     const kind = engine && watch ? replyLogFor(engine.id, engine.bin) : null;
     if (!session || !kind || !watch) return null;
-    const cwd = session.programCwd || (session.runId ? this.core.store.getRun(session.runId)?.cwd : null) || session.cwd;
-    return watch({ kind, cwd, since: this.nowMs() - 2000, words: cleanText(words).split("\n")[0], signal })
+    const runCwd = session.runId ? (this.core.store.getRun(session.runId)?.cwd ?? "") : "";
+    const cwd = runCwd || session.programCwd || session.cwd;
+    const altCwd = session.programCwd && session.programCwd !== cwd ? session.programCwd : session.cwd !== cwd ? session.cwd : undefined;
+    return watch({ kind, cwd, ...(altCwd ? { altCwd } : {}), since: this.nowMs() - 2000, words: cleanText(words).split("\n")[0], signal })
       .then((reply) => (reply?.trim() ? cleanText(reply) : null))
       .catch(() => null);
   }

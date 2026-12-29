@@ -21,7 +21,6 @@ import { OrchestratorDesk } from "./service/orchestrator.js";
 import { RambleDesk } from "./service/rambles.js";
 import { ViewerDesk, type PresentViewerInput, type PresentViewerResult } from "./service/viewer.js";
 import type { ViewerArtifact, ViewerContextData, ViewerStateSnapshot } from "../shared/viewer.js";
-import os from "node:os";
 import path from "node:path";
 import { detectLocalRuntimes, probeLocalServer, LOCAL_ENGINE_ID, normalizeLocalUrl, type LocalRuntimeStatus, type LocalServerProbe } from "./local.js";
 import { LocalServerRunner } from "./local-server.js";
@@ -226,11 +225,6 @@ export class TeamService extends ServiceCore {
 
   /** What could be started here, looked up at most every few seconds: the card asks again with every line a running server prints. */
   private localServerFound: { at: number; found: LocalServerView["found"]; programs: LocalServerView["programs"] } | null = null;
-
-  /** The home folder local programs are looked for in: the person's own, unless a test gives another. */
-  private get home(): string {
-    return this.options.home ?? os.homedir();
-  }
 
   private localServerLookup(): Pick<LocalServerView, "found" | "programs"> {
     const kept = this.localServerFound;
