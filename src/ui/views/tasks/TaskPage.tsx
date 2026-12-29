@@ -1,4 +1,4 @@
-import { Check, CheckCircle2, ExternalLink, FileDiff, FileText, FolderPlus, GitBranch, Hourglass, KanbanSquare, MessageCircleQuestion, MoreHorizontal, Pencil, Play, Square, TerminalSquare, Trash2, Undo2, X } from "lucide-react";
+import { Check, CheckCircle2, Clock, Copy, ExternalLink, FileDiff, FileText, FolderPlus, GitBranch, Hourglass, KanbanSquare, Link2, MessageCircleQuestion, MoreHorizontal, Pencil, Play, Square, TerminalSquare, Trash2, Undo2, X } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type { LiveSession, RunView, TaskView } from "../../../shared/api.js";
 import { setPtyInView, setTaskInView } from "../../attention.js";
@@ -17,7 +17,7 @@ import { useCopyPick, type CopyPick } from "../../copy-pick.js";
 import { Rich } from "../../i18n/Rich.js";
 import { useT } from "../../i18n/index.js";
 import { mayTakeFocus } from "../../overlays.js";
-import { useNav } from "../../state.js";
+import { useAction, useNav, useToast } from "../../state.js";
 import { usePlace } from "../../remember.js";
 import { useShownBranch, useShownPath, useShownText } from "../../privacy.js";
 import { MicButton, setDictationTarget, useDictationTarget } from "../../voice.js";
@@ -48,6 +48,7 @@ const isTabPlace = (value: unknown): value is TabPlace | null =>
 export function TaskPage({ task, session, agentsById }: { task: TaskView; session: LiveSession | null; agentsById: (id: string | null) => string | null }) {
   const t = useT();
   const { go, route, replace } = useNav();
+  const { push } = useToast();
   const narrow = useNarrowStage();
   const form = useTaskForm(task);
   const { fields, workspace } = form;
@@ -147,6 +148,30 @@ export function TaskPage({ task, session, agentsById }: { task: TaskView; sessio
   cancelSave.current = useAutosave(fields, form.dirty, !form.restored && !actions.saving && !actions.executing && Boolean(fields.title.trim()), () => void actions.save());
   const runs = useQuery(`runs:task:${task.id}`, ["runs"], () => call("runs.list", { taskId: task.id, limit: TASK_RUNS }));
 
+  const [toggleQueueOnDeps, queueingDeps] = useAction(async (on: boolean) => {
+    if (on && form.dirty) await call("tasks.save", { id: task.id, ...form.input() });
+    const res = await call("tasks.setQueuedOnDeps", task.id, on, size());
+    if ("ptyId" in res) setSpot(null);
+    else if ("queued" in res) push("info", t("turns.queued", { names: res.behind.join(", ") }), t("turns.queuedBody"));
+  }, t("tasks.executeFailed"));
+  const [duplicateTask] = useAction(async () => {
+    const created = await call("tasks.save", {
+      title: t("common.copyName", { name: task.title }),
+      body: task.body,
+      agentId: task.agentId,
+      workspaceId: task.workspaceId,
+      isolated: task.isolated,
+      shareCheckout: task.shareCheckout,
+      engine: task.engine ?? null,
+      model: task.model ?? null,
+      effort: task.effort ?? null,
+      cliMode: task.cliMode ?? null,
+      agyOrchestrator: task.agyOrchestrator ?? null,
+      checklist: task.checklist?.map((item) => ({ ...item, done: false })),
+    });
+    go({ view: "tasks", taskId: created.id });
+  }, t("tasks.saveFailed"));
+
   const canApply = owned && !livePty && Boolean(task.copy);
   const branch = task.copy?.branch;
   return (
@@ -177,7 +202,18 @@ export function TaskPage({ task, session, agentsById }: { task: TaskView; sessio
         {form.dirty && <SaveState dirty saving={actions.saving} />}
         {livePty && <SwarmChip ptyId={livePty} />}
         {livePty && <WaitingChip ptyId={livePty} focusBack={() => (terminal.current ?? heading.current)?.focus()} />}
-        <HeadActions task={task} form={form} live={Boolean(livePty)} canApply={canApply} nothingToApply={Boolean(changes.data && changes.data.files?.length === 0)} pick={pick} actions={actions} narrow={narrow} />
+        <HeadActions
+          task={task}
+          form={form}
+          live={Boolean(livePty)}
+          canApply={canApply}
+          nothingToApply={Boolean(changes.data && changes.data.files?.length === 0)}
+          pick={pick}
+          actions={actions}
+          narrow={narrow}
+          queueingDeps={queueingDeps}
+          onQueueOnDeps={(on) => void toggleQueueOnDeps(on)}
+        />
         <MenuButton
           size="sm"
           variant="ghost"
@@ -191,6 +227,7 @@ export function TaskPage({ task, session, agentsById }: { task: TaskView; sessio
                 ]
               : []),
             ...(task.status === "todo" && run && !livePty ? [{ label: t("tasks.markDone"), icon: CheckCircle2, onSelect: () => void actions.setStatus("done") }] : []),
+            { label: t("common.duplicate"), icon: Copy, onSelect: () => void duplicateTask() },
             ...(run ? [{ label: t("tasks.openRun"), icon: ExternalLink, onSelect: () => go({ view: "runs", runId: run.id, filter: "all" }) }] : []),
             ...(canApply ? [{ label: t("tasks.discardCopy"), icon: Trash2, disabled: actions.discarding, onSelect: () => void actions.discardCopy() }] : []),
             ...(run ? ["sep" as const] : []),
@@ -209,7 +246,17 @@ export function TaskPage({ task, session, agentsById }: { task: TaskView; sessio
           ]}
         />
       )}
-      <Notes task={task} form={form} live={Boolean(livePty)} mood={mood} tab={tab} actions={actions} onSession={() => show("session")} />
+      <Notes
+        task={task}
+        form={form}
+        live={Boolean(livePty)}
+        mood={mood}
+        tab={tab}
+        actions={actions}
+        onSession={() => show("session")}
+        queueingDeps={queueingDeps}
+        onQueueOnDeps={(on) => void toggleQueueOnDeps(on)}
+      />
       {tab === "overview" && (
         <Overview task={task} form={form} mood={mood} name={name} session={session} run={run} runs={runs.data ?? []} files={files} filesError={changes.error} filesNote={filesNote} actions={actions} onTab={show} />
       )}
@@ -247,7 +294,7 @@ export function TaskPage({ task, session, agentsById }: { task: TaskView; sessio
 }
 
 /** The one step that usually comes next, and what else can be done now. */
-function HeadActions({ task, form, live, canApply, nothingToApply, pick, actions, narrow }: {
+function HeadActions({ task, form, live, canApply, nothingToApply, pick, actions, narrow, queueingDeps, onQueueOnDeps }: {
   task: TaskView;
   form: TaskForm;
   live: boolean;
@@ -256,6 +303,8 @@ function HeadActions({ task, form, live, canApply, nothingToApply, pick, actions
   pick: CopyPick;
   actions: TaskActions;
   narrow: boolean;
+  queueingDeps: boolean;
+  onQueueOnDeps: (on: boolean) => void;
 }) {
   const t = useT();
   if (live)
@@ -275,15 +324,29 @@ function HeadActions({ task, form, live, canApply, nothingToApply, pick, actions
       onApply={() => void actions.applyCopy()}
     />
   );
-  if (task.status === "todo")
+  if (task.status === "todo") {
+    const depBlocked = Boolean(task.depBlocked?.pendingIds.length);
     return (
       <>
         {apply}
-        <Button size="sm" variant="primary" icon={Play} busy={actions.executing} disabled={(Boolean(task.blocker) && !form.dirty) || Boolean(task.waiting)} onClick={() => void actions.execute()}>
+        {depBlocked && (
+          <Button
+            size="sm"
+            variant={task.queuedOnDeps ? "ghost" : "primary"}
+            icon={task.queuedOnDeps ? X : Clock}
+            busy={queueingDeps}
+            disabled={Boolean(task.blocker) && !form.dirty}
+            onClick={() => onQueueOnDeps(!task.queuedOnDeps)}
+          >
+            {task.queuedOnDeps ? t("tasks.cancelAutoStart") : t("tasks.autoStartDeps")}
+          </Button>
+        )}
+        <Button size="sm" variant={depBlocked ? undefined : "primary"} icon={Play} busy={actions.executing} disabled={(Boolean(task.blocker) && !form.dirty) || Boolean(task.waiting)} onClick={() => void actions.execute()}>
           {task.runIds.length ? t("tasks.runAgain") : t("tasks.execute")}
         </Button>
       </>
     );
+  }
   return (
     <>
       {apply}
@@ -297,8 +360,19 @@ function HeadActions({ task, form, live, canApply, nothingToApply, pick, actions
 }
 
 /** What stands in the way or needs a decision, in one place over every tab. Nothing when nothing does. */
-function Notes({ task, form, live, mood, tab, actions, onSession }: { task: TaskView; form: ReturnType<typeof useTaskForm>; live: boolean; mood: TaskMood; tab: TaskTab; actions: TaskActions; onSession: () => void }) {
+function Notes({ task, form, live, mood, tab, actions, onSession, queueingDeps, onQueueOnDeps }: {
+  task: TaskView;
+  form: ReturnType<typeof useTaskForm>;
+  live: boolean;
+  mood: TaskMood;
+  tab: TaskTab;
+  actions: TaskActions;
+  onSession: () => void;
+  queueingDeps: boolean;
+  onQueueOnDeps: (on: boolean) => void;
+}) {
   const t = useT();
+  const { go } = useNav();
   const shownPath = useShownPath();
   const shownText = useShownText();
   const { agents, agent, workspace, outside } = form;
@@ -333,6 +407,32 @@ function Notes({ task, form, live, mood, tab, actions, onSession }: { task: Task
           <span className="grow">{task.copy ? t("tasks.quietCopyNote") : t("tasks.quietNote")}</span>
           <Button size="sm" icon={Square} busy={actions.stopping} onClick={() => void actions.stop()}>
             {t("tasks.stopReview")}
+          </Button>
+        </div>
+      </Notice>
+    ),
+    task.depBlocked && !live && task.status === "todo" && (
+      <Notice key="dep-blocked" tone={task.queuedOnDeps ? "accent" : "warn"} icon={task.queuedOnDeps ? Clock : Link2}>
+        <div className="hstack wrap" style={{ gap: 8 }}>
+          <span className="grow">
+            {task.queuedOnDeps
+              ? t("tasks.queuedOnDepsNote", { names: task.depBlocked.pendingTitles.join(", ") })
+              : t("tasks.blockedByNote", { names: task.depBlocked.pendingTitles.join(", ") })}
+          </span>
+          {task.depBlocked.pendingIds.slice(0, 3).map((depId, idx) => (
+            <button key={depId} type="button" className="link" onClick={() => go({ view: "tasks", taskId: depId })}>
+              {shownTitle(task.depBlocked!.pendingTitles[idx] ?? depId)}
+            </button>
+          ))}
+          <Button
+            size="sm"
+            variant={task.queuedOnDeps ? "ghost" : "primary"}
+            icon={task.queuedOnDeps ? X : Clock}
+            busy={queueingDeps}
+            disabled={Boolean(task.blocker) && !form.dirty}
+            onClick={() => onQueueOnDeps(!task.queuedOnDeps)}
+          >
+            {task.queuedOnDeps ? t("tasks.cancelAutoStart") : t("tasks.autoStartDeps")}
           </Button>
         </div>
       </Notice>

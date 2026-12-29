@@ -1,10 +1,11 @@
-import { Check, Copy, Pencil } from "lucide-react";
+import { Check, CheckSquare, Copy, Pencil, Plus, X } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import type { LiveSession, RunView, TaskView } from "../../../shared/api.js";
+import { checklistProgress } from "../../../shared/task-graph.js";
 import { duration } from "../../../shared/text.js";
 import { call } from "../../api.js";
 import { Prose } from "../../components/Prose.js";
-import { Button, Chip, cx, Skeleton, STATUS_KEY, TimeAgo } from "../../components/ui.js";
+import { Button, Chip, cx, Input, Skeleton, STATUS_KEY, TimeAgo } from "../../components/ui.js";
 import { useT } from "../../i18n/index.js";
 import { useShownText } from "../../privacy.js";
 import { runWentWrong } from "../../list-view.js";
@@ -44,6 +45,7 @@ export function Overview({ task, form, mood, name, session, run, runs, files, fi
           {task.status === "todo" && brief}
           {run && <Answer task={task} run={run} mood={mood} name={name} session={session} onTab={onTab} />}
           {run && <Files files={files} error={filesError} note={filesNote} live={run.live} onTab={onTab} />}
+          <ChecklistSection task={task} form={form} />
           {task.status !== "todo" && brief}
         </div>
         <aside className="task-aside">
@@ -179,6 +181,75 @@ function Files({ files, error, note, live, onTab }: { files: ChangedFile[] | nul
           )}
         </div>
       )}
+    </Section>
+  );
+}
+
+function ChecklistSection({ task, form }: { task: TaskView; form: TaskForm }) {
+  const t = useT();
+  const { fail } = useToast();
+  const [draft, setDraft] = useState("");
+  const items = form.fields.checklist ?? [];
+  const progress = checklistProgress(items);
+
+  const addItem = () => {
+    const text = draft.trim();
+    if (!text) return;
+    const id = `chk-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+    form.set({ checklist: [...items, { id, text, done: false }] });
+    setDraft("");
+  };
+
+  const toggleItem = (itemId: string, done: boolean) => {
+    const inSaved = task.checklist?.some((entry) => entry.id === itemId);
+    if (inSaved && !form.dirty) {
+      void call("tasks.toggleChecklist", task.id, itemId, done).catch((error) => fail(error, t("tasks.saveFailed")));
+    } else {
+      form.set({ checklist: items.map((entry) => (entry.id === itemId ? { ...entry, done } : entry)) });
+    }
+  };
+
+  const removeItem = (itemId: string) => {
+    form.set({ checklist: items.filter((entry) => entry.id !== itemId) });
+  };
+
+  return (
+    <Section
+      title={t("tasks.checklist")}
+      side={progress.total > 0 ? <Chip icon={CheckSquare} tone={progress.done === progress.total ? "ok" : undefined}>{`${progress.done}/${progress.total}`}</Chip> : undefined}
+    >
+      <div className="vstack" style={{ gap: 6 }}>
+        {items.map((item) => (
+          <div key={item.id} className={cx("task-check-item hstack", item.done && "is-done")}>
+            <label className="hstack grow" style={{ gap: 8, cursor: "pointer", minWidth: 0 }}>
+              <input
+                type="checkbox"
+                className="diff-check"
+                checked={item.done}
+                onChange={(event) => toggleItem(item.id, event.target.checked)}
+              />
+              <span className="truncate grow">{item.text}</span>
+            </label>
+            <Button size="sm" variant="ghost" icon={X} title={t("common.remove")} onClick={() => removeItem(item.id)} />
+          </div>
+        ))}
+        <div className="hstack" style={{ gap: 6 }}>
+          <Input
+            value={draft}
+            placeholder={t("tasks.checklistAdd")}
+            onChange={(event) => setDraft(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+                event.preventDefault();
+                addItem();
+              }
+            }}
+          />
+          <Button size="sm" icon={Plus} disabled={!draft.trim()} onClick={addItem}>
+            {t("common.add")}
+          </Button>
+        </div>
+      </div>
     </Section>
   );
 }

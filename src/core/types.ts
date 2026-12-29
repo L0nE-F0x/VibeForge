@@ -1,6 +1,7 @@
 import type { DictateButton, DictateKeys, SendButton } from "../shared/dictation.js";
 import type { MessageView } from "../shared/inbox.js";
 import type { AgyOrchestratorConfig, SessionLaunchConfig } from "../shared/launch-options.js";
+import type { TaskChecklistItem } from "../shared/task-graph.js";
 import type { MessageLimit } from "../shared/message-limit.js";
 import type { SecuritySettings } from "../shared/security.js";
 import type { ProgramStatus } from "../shared/terminal-look.js";
@@ -180,6 +181,12 @@ export interface Task {
   cliMode?: string;
   /** Optional Antigravity Orchestrator config override. */
   agyOrchestrator?: AgyOrchestratorConfig;
+  /** Upstream task IDs that must reach "done" before this task is unblocked. */
+  blockedBy?: string[];
+  /** Optional interactive acceptance checklist rendered on the task and injected into its prompt. */
+  checklist?: TaskChecklistItem[];
+  /** Explicitly armed by the user ("Start when dependencies finish"); never set automatically on create/save. */
+  queuedOnDeps?: boolean;
   createdAt: string;
   updatedAt: string;
 }

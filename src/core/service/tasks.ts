@@ -11,6 +11,7 @@ import { isSafeId } from "../slug.js";
 import type { Bin } from "../trash.js";
 import { applyCopyFiles, copyBranch, copyPatch, copyReview, folderInCopy, leftInCopy, lockCopy, ownedCopyPath, patchFiles, prepareCopy, removeCopy, repoRoot, unlockCopy, type ApplyResult, type CopyOwner, type CopyReview, type WorkingCopy } from "../worktrees.js";
 import { normalizeAgyOrchestrator, normalizeEffort, resolveAgyOrchestratorLaunch, validateLaunchConfig } from "../../shared/launch-options.js";
+import { normalizeChecklist, taskBlockerState, wouldCreateTaskCycle } from "../../shared/task-graph.js";
 import { LOCAL_ENGINE_ID } from "../../shared/local.js";
 import { cleanText, screenTail } from "../agent-talk.js";
 import { isRunInCopy } from "../snapshots.js";
@@ -50,10 +51,11 @@ export class TaskDesk {
     if (!tasks.length) return [];
     const workspacesById = new Map(this.core.store.readWorkspaces().workspaces.map((ws) => [ws.id, ws]));
     const agentsById = new Map(this.core.store.listAgents().map((agent) => [agent.id, agent]));
+    const tasksById = new Map(tasks.map((task) => [task.id, task]));
     const lastIds = tasks.map((task) => task.runIds[task.runIds.length - 1]).filter((id): id is string => Boolean(id));
     const runsById = this.core.store.getRunsByIds(lastIds);
     const engineReady = new Map<string, boolean>();
-    const cache = { workspacesById, agentsById, runsById, engineReady };
+    const cache = { workspacesById, agentsById, tasksById, runsById, engineReady };
     return tasks.map((task) => this.taskView(task, cache));
   }
 
@@ -62,6 +64,7 @@ export class TaskDesk {
     cache?: {
       workspacesById: ReadonlyMap<string, Workspace>;
       agentsById: ReadonlyMap<string, Agent>;
+      tasksById?: ReadonlyMap<string, Task>;
       runsById: ReadonlyMap<string, RunMeta>;
       engineReady: Map<string, boolean>;
     },
@@ -76,6 +79,8 @@ export class TaskDesk {
         : this.core.workspaceById(task.workspaceId);
     const ownPty = this.livePty(task);
     const own = new Set(ownPty ? [ownPty] : []);
+    const tasksById = cache?.tasksById ?? (task.blockedBy?.length ? new Map(this.core.store.listTasks().map((item) => [item.id, item])) : null);
+    const depState = task.blockedBy?.length && tasksById ? taskBlockerState(task, tasksById) : null;
     return {
       ...task,
       lastRun: last ? this.core.view(last) : null,
@@ -83,6 +88,7 @@ export class TaskDesk {
       copyOwned,
       writers: workspace ? this.turns.writersNow(workspace.path, own) : [],
       waiting: this.turns.waiting("task", task.id),
+      depBlocked: depState?.blocked ? { pendingIds: depState.pendingIds, pendingTitles: depState.pendingTitles } : null,
     };
   }
 
@@ -153,9 +159,32 @@ export class TaskDesk {
       };
     };
     const overrides = launchPatch(existing ?? undefined);
+    const allTasks = input.blockedBy !== undefined ? this.core.store.listTasks() : null;
+    const cleanBlockedBy =
+      input.blockedBy === undefined
+        ? existing?.blockedBy
+        : [...new Set(input.blockedBy.map((dep) => dep.trim()).filter((dep) => dep && dep !== existing?.id))];
+    if (existing && cleanBlockedBy?.length && allTasks) {
+      for (const depId of cleanBlockedBy) {
+        if (wouldCreateTaskCycle(existing.id, depId, allTasks)) {
+          throw new Error("That dependency would create a cycle between tasks.");
+        }
+      }
+    }
+    const cleanChecklist = input.checklist === undefined ? existing?.checklist : normalizeChecklist(input.checklist);
     const task: Task = existing
       ? {
-          ...(({ engine: _e, model: _m, effort: _ef, cliMode: _cm, agyOrchestrator: _ao, ...rest }) => rest)(existing),
+          ...(({
+            engine: _e,
+            model: _m,
+            effort: _ef,
+            cliMode: _cm,
+            agyOrchestrator: _ao,
+            blockedBy: _bb,
+            checklist: _cl,
+            queuedOnDeps: _qd,
+            ...rest
+          }) => rest)(existing),
           title,
           body: input.body ?? existing.body,
           agentId: input.agentId === undefined ? existing.agentId : input.agentId || null,
@@ -163,10 +192,23 @@ export class TaskDesk {
           isolated: typeof input.isolated === "boolean" ? input.isolated : existing.isolated,
           shareCheckout: typeof input.shareCheckout === "boolean" ? input.shareCheckout : existing.shareCheckout,
           ...overrides,
+          ...(cleanBlockedBy?.length ? { blockedBy: cleanBlockedBy } : {}),
+          ...(cleanChecklist?.length ? { checklist: cleanChecklist } : {}),
+          ...(existing.queuedOnDeps && cleanBlockedBy?.length ? { queuedOnDeps: true } : {}),
           updatedAt: now.toISOString(),
         }
       : {
-          ...createTask({ title, body: input.body, agentId: input.agentId || null, workspaceId: input.workspaceId || null, isolated: input.isolated === true, shareCheckout: input.shareCheckout === true, now }),
+          ...createTask({
+            title,
+            body: input.body,
+            agentId: input.agentId || null,
+            workspaceId: input.workspaceId || null,
+            isolated: input.isolated === true,
+            shareCheckout: input.shareCheckout === true,
+            blockedBy: cleanBlockedBy,
+            checklist: cleanChecklist,
+            now,
+          }),
           ...overrides,
         };
     if (existing?.copy && existing.workspaceId !== task.workspaceId) throw new Error("Apply or discard the task's copy before moving it to another workspace.");
@@ -312,7 +354,38 @@ export class TaskDesk {
       agyOrchestrator,
     });
     if (!check.ok) throw new Error(check.reason);
-    const prompt = taskPrompt(task.title, task.body);
+    const basePrompt = taskPrompt(task.title, task.body);
+    const promptExtras: string[] = [];
+    if (task.checklist?.length) {
+      promptExtras.push(
+        "## Acceptance checklist\n" +
+          task.checklist.map((item) => `- [${item.done ? "x" : " "}] ${item.text}`).join("\n"),
+      );
+    }
+    if (task.blockedBy?.length) {
+      const upstreamBlocks: string[] = [];
+      for (const depId of task.blockedBy) {
+        const dep = this.core.store.getTask(depId);
+        if (!dep) continue;
+        const depRunId = dep.runIds[dep.runIds.length - 1];
+        const depRun = depRunId ? this.core.store.getRun(depRunId) : null;
+        const lines: string[] = [`### ${dep.title} (${dep.status})`];
+        if (depRun?.changes) lines.push(`Changes: ${depRun.changes}`);
+        if (depRun?.dir) {
+          const depPatch = safeRead(() => readRunText(depRun.dir, RUN_FILES.patch));
+          const touched = patchFiles(depPatch).slice(0, 12);
+          if (touched.length) lines.push(`Files: ${touched.join(", ")}`);
+          const transcript = safeRead(() => readRunText(depRun.dir, RUN_FILES.transcript));
+          const tail = cleanText(screenTail(transcript, 14)).slice(-600).trim();
+          if (tail) lines.push(`Summary:\n${tail}`);
+        }
+        upstreamBlocks.push(lines.join("\n"));
+      }
+      if (upstreamBlocks.length) {
+        promptExtras.push(`## Completed upstream tasks\n${upstreamBlocks.join("\n\n")}`);
+      }
+    }
+    const prompt = promptExtras.length ? `${basePrompt}\n\n${promptExtras.join("\n\n")}` : basePrompt;
     const previous = task.runIds[task.runIds.length - 1] ? this.core.store.getRun(task.runIds[task.runIds.length - 1]) : null;
     const { cwd, setupCommand, warnings } = task.isolated ? await this.copyFor(task, workspace) : { cwd: workspace.path, setupCommand: null, warnings: [] };
     const resume = continueSession ? this.core.resumePlan(engine, previous, cwd) : { native: false, resumeArgs: null };
@@ -343,8 +416,9 @@ export class TaskDesk {
     // Deleted while its CLI was starting: the run stands on its own, and the task isn't written back.
     const current = this.core.store.getTask(id);
     if (current) {
+      const { queuedOnDeps: _qd, ...restCurrent } = current;
       this.core.store.writeTask({
-        ...current,
+        ...restCurrent,
         status: "running",
         runIds: [...current.runIds, launched.runId],
         updatedAt: this.core.now().toISOString(),
@@ -374,10 +448,100 @@ export class TaskDesk {
     if (!task) throw new Error("That task no longer exists.");
     if (status === "running") throw new Error("Use Execute to run a task.");
     if (task.status === "running" && this.taskLive(task)) throw new Error("Stop the task before moving it.");
-    const next = { ...task, status, updatedAt: this.core.now().toISOString() };
+    const wasDone = task.status === "done";
+    const next: Task = status === "done"
+      ? { ...(({ queuedOnDeps: _qd, ...rest }) => rest)(task), status, updatedAt: this.core.now().toISOString() }
+      : { ...task, status, updatedAt: this.core.now().toISOString() };
+    this.core.store.writeTask(next);
+    this.core.emit("tasks");
+    if (!wasDone && status === "done") this.triggerReadyDownstream(id);
+    return this.taskView(next);
+  }
+
+  /**
+   * Explicitly arm or disarm "Start when dependencies finish" on a blocked To-do task.
+   * Never enabled automatically on creation; if all dependencies are already done when armed,
+   * launches immediately.
+   */
+  async setQueuedOnDeps(id: string, on: boolean, size: TermSize = {}): Promise<TaskView | Launched | Queued> {
+    const task = this.core.store.getTask(id);
+    if (!task) throw new Error("That task no longer exists.");
+    if (!on) {
+      const { queuedOnDeps: _qd, ...rest } = task;
+      const next: Task = { ...rest, updatedAt: this.core.now().toISOString() };
+      this.core.store.writeTask(next);
+      this.core.emit("tasks");
+      return this.taskView(next);
+    }
+    this.ready(id);
+    if (!task.blockedBy?.length) {
+      throw new Error("Add at least one dependency first, or press Execute.");
+    }
+    const tasksById = new Map(this.core.store.listTasks().map((item) => [item.id, item]));
+    const depState = taskBlockerState(task, tasksById);
+    if (!depState.blocked) {
+      return this.executeTask(id, size);
+    }
+    const next: Task = { ...task, queuedOnDeps: true, updatedAt: this.core.now().toISOString() };
     this.core.store.writeTask(next);
     this.core.emit("tasks");
     return this.taskView(next);
+  }
+
+  /** Toggle one acceptance checklist item without overwriting concurrent edits to the task. */
+  toggleChecklistItem(id: string, itemId: string, done: boolean): TaskView {
+    const task = this.core.store.getTask(id);
+    if (!task) throw new Error("That task no longer exists.");
+    const list = task.checklist ?? [];
+    if (!list.some((item) => item.id === itemId)) throw new Error("That checklist item no longer exists.");
+    const next: Task = {
+      ...task,
+      checklist: list.map((item) => (item.id === itemId ? { ...item, done } : item)),
+      updatedAt: this.core.now().toISOString(),
+    };
+    this.core.store.writeTask(next);
+    this.core.emit("tasks");
+    return this.taskView(next);
+  }
+
+  /** Stash all Done tasks (that do not still hold an unapplied copy) into one Undo-able bin. */
+  async clearDoneTasks(): Promise<Deleted> {
+    const doneTasks = this.core.store.listTasks().filter((task) => task.status === "done" && !task.copy);
+    if (!doneTasks.length) throw new Error("There are no completed tasks to clear.");
+    const files: string[] = [];
+    for (const task of doneTasks) {
+      const file = this.core.store.pathOf("task", task.id);
+      if (file) files.push(file);
+    }
+    const bin = this.core.trash.stash(files);
+    this.core.emit("tasks");
+    return this.core.keepForUndo(bin, () => {
+      this.core.emit("tasks");
+    });
+  }
+
+  /** Start any downstream tasks explicitly armed with `queuedOnDeps` once every dependency is done. */
+  private triggerReadyDownstream(completedTaskId: string): void {
+    const all = this.core.store.listTasks();
+    const byId = new Map(all.map((item) => [item.id, item]));
+    const readyToStart = all.filter(
+      (candidate) =>
+        candidate.id !== completedTaskId &&
+        candidate.status === "todo" &&
+        candidate.queuedOnDeps === true &&
+        candidate.blockedBy?.includes(completedTaskId) &&
+        !taskBlockerState(candidate, byId).blocked,
+    );
+    if (!readyToStart.length) return;
+    for (const downstream of readyToStart) {
+      // Disarm on disk first so a concurrent completion or restart can never double-fire it.
+      const { queuedOnDeps: _qd, ...rest } = downstream;
+      this.core.store.writeTask({ ...rest, updatedAt: this.core.now().toISOString() });
+      this.core.emit("tasks");
+      void this.executeTask(downstream.id).catch((error) => {
+        this.notifyStartFailed(downstream, error instanceof Error ? error.message : String(error));
+      });
+    }
   }
 
   /**
@@ -611,13 +775,15 @@ export class TaskDesk {
       const left = result.conflicts.length || result.stayed ? [] : await leftInCopy(copy);
       if (left.length) result.left = { folder: copy.path, files: left };
       const current = this.core.store.getTask(id);
-      if (!result.conflicts.length && !result.stayed && !left.length) {
+      const markedDone = !result.conflicts.length && !result.stayed && !left.length;
+      if (markedDone) {
         await removeCopy(copy, this.owner(id));
         if (current) this.core.store.writeTask({ ...current, copy: null, status: "done", updatedAt: this.core.now().toISOString() });
       } else if (current?.copy && path.resolve(current.copy.path) === path.resolve(copy.path)) {
         this.core.store.writeTask({ ...current, copy: { ...current.copy, applied }, updatedAt: this.core.now().toISOString() });
       }
       this.core.emit("tasks");
+      if (markedDone) this.triggerReadyDownstream(id);
       if (result.pulled) this.core.emit("workspaces");
       return result;
     });

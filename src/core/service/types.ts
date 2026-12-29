@@ -2,6 +2,7 @@ import path from "node:path";
 import type { AuditEvent } from "../../shared/security.js";
 import type { BrowserCommand } from "../../shared/browser.js";
 import type { AgyOrchestratorConfig } from "../../shared/launch-options.js";
+import type { TaskChecklistItem } from "../../shared/task-graph.js";
 import type { VibyReminder } from "../../shared/reminders.js";
 import { cutText } from "../../shared/text.js";
 import type { TerminalLook } from "../../shared/terminal-look.js";
@@ -29,6 +30,7 @@ import type { FoundSwarm, SwarmQuery } from "./swarms.js";
 import type { Waiting } from "./turns.js";
 
 export type { LeftAloneReason, RestoreFileAction, RestoreItem, RestorePick, RunRestoreAvailability, RunRestorePreview, RunRestoreResult, RunRestoreUndoResult };
+export type { TaskChecklistItem };
 
 // ------------------------------------------------------------------ host contract
 
@@ -289,6 +291,10 @@ export interface RoutineInput {
   cliMode?: string | null;
   /** Optional Antigravity Orchestrator config override. */
   agyOrchestrator?: AgyOrchestratorConfig | null;
+  /** Upstream task IDs that must reach "done" before this task is unblocked. */
+  blockedBy?: string[];
+  /** Acceptance checklist items for this task. */
+  checklist?: TaskChecklistItem[];
 }
 
 export interface TaskInput {
@@ -312,6 +318,10 @@ export interface TaskInput {
   cliMode?: string | null;
   /** Optional Antigravity Orchestrator config override. */
   agyOrchestrator?: AgyOrchestratorConfig | null;
+  /** Upstream task IDs that must reach "done" before this task is unblocked. */
+  blockedBy?: string[];
+  /** Acceptance checklist items for this task. */
+  checklist?: TaskChecklistItem[];
 }
 
 export interface TermSize {
@@ -358,6 +368,8 @@ export interface TaskView extends Task {
   writers: Writer[];
   /** Execute waiting for the workspace, and who it waits for. */
   waiting: Waiting | null;
+  /** Unfinished upstream dependencies blocking this task, or null when none are pending. */
+  depBlocked?: { pendingIds: string[]; pendingTitles: string[] } | null;
 }
 
 /** What came of sending words to a task's open CLI. */

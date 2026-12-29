@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { Agent, AgyOrchestratorConfig, TaskInput, TaskView, Workspace } from "../../../shared/api.js";
+import type { Agent, AgyOrchestratorConfig, TaskChecklistItem, TaskInput, TaskView, Workspace } from "../../../shared/api.js";
 import { sameAgyOrchestrator } from "../../../shared/launch-options.js";
 import { call, useAgents, useQuery, useWorkspaces } from "../../api.js";
 import { forgetDraft, useDraftState } from "../../drafts.js";
@@ -19,6 +19,8 @@ export interface TaskFields {
   effort?: string;
   cliMode?: string;
   agyOrchestrator?: AgyOrchestratorConfig | null;
+  blockedBy?: string[];
+  checklist?: TaskChecklistItem[];
 }
 
 /** What someone changed in a task and hasn't saved: only that, so a save leaves everything else as it is. */
@@ -38,6 +40,8 @@ export function fieldsOf(task: TaskView): TaskFields {
     effort: task.effort ?? "",
     cliMode: task.cliMode ?? "",
     agyOrchestrator: task.agyOrchestrator ?? null,
+    blockedBy: task.blockedBy ?? [],
+    checklist: task.checklist ?? [],
   };
 }
 
@@ -54,12 +58,17 @@ function pickEdits(edits: TaskEdits, keep: (key: keyof TaskFields) => boolean): 
     "effort",
     "cliMode",
     "agyOrchestrator",
+    "blockedBy",
+    "checklist",
   ];
   return Object.fromEntries(fields.filter((key) => edits[key] !== undefined && keep(key)).map((key) => [key, edits[key]]));
 }
 
 function fieldDiffers(key: keyof TaskFields, edits: TaskEdits, saved: TaskFields, trimmed: boolean): boolean {
   if (key === "agyOrchestrator") return !sameAgyOrchestrator(edits.agyOrchestrator ?? undefined, saved.agyOrchestrator ?? undefined);
+  if (key === "blockedBy" || key === "checklist") {
+    return JSON.stringify(edits[key] ?? []) !== JSON.stringify(saved[key] ?? []);
+  }
   if (trimmed && (key === "title" || key === "engine" || key === "model" || key === "effort" || key === "cliMode")) {
     return String(edits[key] ?? "").trim() !== String(saved[key] ?? "");
   }
@@ -203,6 +212,8 @@ export function useNewTaskForm(): TaskForm & { settled: boolean } {
     effort: "",
     cliMode: "",
     agyOrchestrator: null as AgyOrchestratorConfig | null,
+    blockedBy: [] as string[],
+    checklist: [] as TaskChecklistItem[],
   });
   const repo = useQuery(form.workspaceId ? `branches:${form.workspaceId}` : null, ["workspaces"], () => call("workspaces.branches", form.workspaceId));
   const set = (patch: TaskEdits) => setForm((prev) => ({ ...prev, ...patch }));
@@ -221,6 +232,8 @@ export function useNewTaskForm(): TaskForm & { settled: boolean } {
     effort: form.effort ?? "",
     cliMode: form.cliMode ?? "",
     agyOrchestrator: form.agyOrchestrator ?? null,
+    blockedBy: form.blockedBy ?? [],
+    checklist: form.checklist ?? [],
   };
   return {
     fields,

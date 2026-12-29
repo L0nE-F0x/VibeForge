@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { normalizeChecklist, type TaskChecklistItem } from "../shared/task-graph.js";
 import { cwdAllowed } from "./places.js";
 import { slugify } from "./slug.js";
 import type { RunStatus, Task, TaskStatus } from "./types.js";
@@ -13,6 +14,8 @@ export interface CreateTaskInput {
   shareCheckout?: boolean;
   sourceRunId?: string | null;
   askedBy?: string | null;
+  blockedBy?: string[];
+  checklist?: TaskChecklistItem[];
   now?: Date;
 }
 
@@ -31,8 +34,11 @@ export const TASK_STATUSES: TaskStatus[] = ["todo", "running", "review", "done"]
 export function createTask(input: CreateTaskInput): Task {
   const title = input.title.trim();
   const now = (input.now ?? new Date()).toISOString();
+  const id = input.id?.trim() || `${slugify(title).slice(0, 40)}-${randomBytes(3).toString("hex")}`;
+  const blockedBy = [...new Set((input.blockedBy ?? []).map((dep) => dep.trim()).filter((dep) => dep && dep !== id))];
+  const checklist = normalizeChecklist(input.checklist);
   return {
-    id: input.id?.trim() || `${slugify(title).slice(0, 40)}-${randomBytes(3).toString("hex")}`,
+    id,
     title,
     body: input.body ?? "",
     status: "todo",
@@ -44,6 +50,8 @@ export function createTask(input: CreateTaskInput): Task {
     shareCheckout: input.shareCheckout ?? false,
     sourceRunId: input.sourceRunId ?? null,
     askedBy: input.askedBy ?? null,
+    ...(blockedBy.length ? { blockedBy } : {}),
+    ...(checklist.length ? { checklist } : {}),
     createdAt: now,
     updatedAt: now,
   };

@@ -1,7 +1,7 @@
-import { Users, Plus, RefreshCw, Save, Sparkles, Trash2 } from "lucide-react";
+import { Copy, Download, FolderOpen, Plus, RefreshCw, Save, Sparkles, Trash2, Upload, Users } from "lucide-react";
 import { LibraryConflicts, SyncMark, SyncSwitch, useLibrary, useSyncReady } from "../components/LibrarySync.js";
-import { useRef } from "react";
-import type { Agent, Skill, SkillInput } from "../../shared/api.js";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { Agent, ExternalSkillCandidate, Skill, SkillInput } from "../../shared/api.js";
 import { call, useAgents, useSkills } from "../api.js";
 import { activeFilterLabels, ListBar, NoMatch, PickMark, useList, type ListLabels, type ListRules } from "../components/ListTools.js";
 import { tipProps } from "../components/Tooltip.js";
@@ -10,7 +10,7 @@ import { stripMarks } from "../strip-marks.js";
 import { LoadFailed, UnreadableFiles, useUnreadableOf } from "../components/LoadState.js";
 import { forgetDraft, readDraft, seedDraft, useDraftEdits, type EditRules } from "../drafts.js";
 import { Welcome, WelcomeList, WelcomeRow } from "../components/Welcome.js";
-import { Avatar, Button, Field, Input, Notice, SecretNote, TextArea, Toggle } from "../components/ui.js";
+import { Avatar, Button, Chip, Field, Input, Modal, Notice, SecretNote, Spinner, TextArea, Toggle } from "../components/ui.js";
 import { matchesQuery, nameOrder, type ListSpec } from "../list-view.js";
 import { deleteEach, useAction, useDeleted, useDeletedMany, useDropMissing, useNav, useToast, type Route } from "../state.js";
 import { RestoredNote, SaveState, useAutosave, useSaveShortcut } from "./Agents.js";
@@ -72,6 +72,7 @@ export function SkillsView({ route }: { route: Extract<Route, { view: "skills" }
   const library = useLibrary().data;
   const syncReady = useSyncReady().ready;
   const list = skills.data ?? [];
+  const [importing, setImporting] = useState(false);
   const creating = route.skillId === "new";
   const selected = list.find((skill) => skill.id === route.skillId) ?? null;
   // A list that couldn't be read says so, and isn't taken for "no skills" (nor drops the one asked for).
@@ -131,6 +132,9 @@ export function SkillsView({ route }: { route: Extract<Route, { view: "skills" }
         overview={{ icon: Sparkles, shown: !route.skillId, go: () => go({ view: "skills" }) }}
         actions={
           <>
+            <Button size="sm" variant="ghost" icon={Download} tip={t("skills.importTip")} onClick={() => setImporting(true)}>
+              {t("skills.import")}
+            </Button>
             <Button size="sm" icon={Plus} onClick={startNew}>
               {t("common.new")}
             </Button>
@@ -194,14 +198,118 @@ export function SkillsView({ route }: { route: Extract<Route, { view: "skills" }
       {creating || selected ? (
         <SkillEditor key={selected?.id ?? "new"} skill={creating ? null : selected} cancelSave={cancelEditorSave} />
       ) : route.skillId || !skills.loaded || unreadable ? null : (
-        <SkillsWelcome skills={list} agents={agents} onNew={startNew} onIdea={startFrom} />
+        <SkillsWelcome skills={list} agents={agents} onNew={startNew} onImport={() => setImporting(true)} onIdea={startFrom} />
+      )}
+      {importing && (
+        <ImportSkillModal
+          onClose={() => setImporting(false)}
+          onImported={(imported) => {
+            setImporting(false);
+            go({ view: "skills", skillId: imported.id });
+          }}
+        />
       )}
     </div>
   );
 }
 
+/** Discover and import SKILL.md files from Claude Code, Gemini, Codex, .agents, workspaces or any picked file. */
+function ImportSkillModal({ onClose, onImported }: { onClose: () => void; onImported: (skill: Skill) => void }) {
+  const t = useT();
+  const { push } = useToast();
+  const [query, setQuery] = useState("");
+  const [candidates, setCandidates] = useState<ExternalSkillCandidate[] | null>(null);
+  const [busyPath, setBusyPath] = useState<string | null>(null);
+
+  const [discover, loading] = useAction(async () => {
+    setCandidates(await call("skills.discoverExternal"));
+  }, t("skills.importFailed"));
+  useEffect(() => {
+    void discover();
+  }, [discover]);
+
+  const [importFile] = useAction(async (filePath: string) => {
+    setBusyPath(filePath);
+    try {
+      const saved = await call("skills.importExternal", filePath);
+      push("success", t("skills.imported", { name: saved.name }));
+      onImported(saved);
+    } finally {
+      setBusyPath(null);
+    }
+  }, t("skills.importFailed"));
+
+  const [pickFile] = useAction(async () => {
+    const picked = await call("files.viewerPick");
+    if (picked) await importFile(picked);
+  }, t("skills.importFailed"));
+
+  const filtered = useMemo(() => {
+    const list = candidates ?? [];
+    const q = query.trim().toLowerCase();
+    if (!q) return list;
+    return list.filter(
+      (item) =>
+        item.name.toLowerCase().includes(q) ||
+        item.description.toLowerCase().includes(q) ||
+        item.label.toLowerCase().includes(q),
+    );
+  }, [candidates, query]);
+
+  return (
+    <Modal
+      title={t("skills.importTitle")}
+      icon={Download}
+      wide
+      onClose={onClose}
+      footer={
+        <>
+          <Button variant="ghost" icon={FolderOpen} onClick={() => void pickFile()}>
+            {t("skills.importPickFile")}
+          </Button>
+          <span className="grow" />
+          <Button variant="ghost" onClick={onClose}>
+            {t("common.close")}
+          </Button>
+        </>
+      }
+    >
+      <div className="vstack" style={{ gap: 10 }}>
+        <span className="faint">{t("skills.importHint")}</span>
+        <Input value={query} placeholder={t("skills.search")} onChange={(event) => setQuery(event.target.value)} />
+        {loading && candidates === null ? (
+          <div className="hstack faint" style={{ gap: 8, padding: "10px 0" }}>
+            <Spinner />
+            <span>{t("phone.loading")}</span>
+          </div>
+        ) : filtered.length === 0 ? (
+          <Notice>{t("skills.importEmpty")}</Notice>
+        ) : (
+          <div className="vstack" style={{ gap: 6, maxHeight: 340, overflow: "auto" }}>
+            {filtered.map((item) => (
+              <div key={item.path} className="card hstack" style={{ padding: "8px 10px", gap: 10 }}>
+                <Sparkles size={14} className="accent-text" style={{ flex: "none" }} />
+                <div className="vstack grow" style={{ gap: 2, minWidth: 0 }}>
+                  <div className="hstack wrap" style={{ gap: 6 }}>
+                    <strong className="truncate">{item.name}</strong>
+                    <Chip>{item.label}</Chip>
+                  </div>
+                  {item.description && <span className="faint truncate">{item.description}</span>}
+                </div>
+                <Button size="sm" variant="primary" icon={Download} busy={busyPath === item.path} onClick={() => void importFile(item.path)}>
+                  {t("skills.import")}
+                </Button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </Modal>
+  );
+}
+
 /** Skills with none of them open: the ones no agent has, the ones most agents have, or a few to start from when there are none. */
-function SkillsWelcome({ skills, agents, onNew, onIdea }: { skills: Skill[]; agents: Agent[]; onNew: () => void; onIdea: (idea: SkillIdea) => void }) {
+function SkillsWelcome({ skills, agents, onNew, onImport, onIdea }: { skills: Skill[]; agents: Agent[]; onNew: () => void; onImport: () => void; onIdea: (idea: SkillIdea) => void }) {
   const t = useT();
   const { go } = useNav();
   const collator = nameOrder(t.language);
@@ -215,9 +323,14 @@ function SkillsWelcome({ skills, agents, onNew, onIdea }: { skills: Skill[]; age
       title={t("welcome.skills.title")}
       body={<Rich text={t("welcome.skills.body")} />}
       actions={
-        <Button variant="primary" icon={Plus} onClick={onNew}>
-          {kept ? t("welcome.continueDraft") : t("skills.write")}
-        </Button>
+        <div className="hstack wrap" style={{ gap: 8 }}>
+          <Button variant="primary" icon={Plus} onClick={onNew}>
+            {kept ? t("welcome.continueDraft") : t("skills.write")}
+          </Button>
+          <Button icon={Download} onClick={onImport}>
+            {t("skills.import")}
+          </Button>
+        </div>
       }
     >
       {skills.length === 0 && !kept && (
@@ -295,6 +408,22 @@ function SkillEditor({ skill, cancelSave }: { skill: Skill | null; cancelSave: {
     go({ view: "skills" });
     deleted(t("skills.deleted", { name: skill.name }), result);
   }, t("skills.deleteFailed"));
+  const [duplicateSkill] = useAction(async () => {
+    if (!skill) return;
+    const saved = await call("skills.save", {
+      name: t("common.copyName", { name: skill.name }),
+      description: skill.description,
+      body: skill.body,
+    });
+    go({ view: "skills", skillId: saved.id });
+  }, t("skills.saveFailed"));
+  const [exportSkill, exporting] = useAction(async () => {
+    if (!skill) return;
+    const folder = await call("app.pickFolder", t("skills.exportPickFolder"));
+    if (!folder) return;
+    const res = await call("skills.exportToFolder", skill.id, folder);
+    push("success", t("skills.exported"), res.path);
+  }, t("skills.exportFailed"));
   const assignments = useRef<HTMLDivElement>(null);
   const installed = skill ? agents.filter((agent) => agent.skills.includes(skill.id)).map((agent) => agent.name) : [];
   const [install] = useAction(async (agentId: string, on: boolean) => {
@@ -321,7 +450,13 @@ function SkillEditor({ skill, cancelSave }: { skill: Skill | null; cancelSave: {
             </button>
           )}
         </div>
-        {skill && <Button size="sm" variant="ghost" icon={Trash2} busy={removing} onClick={() => void remove()} title={t("skills.delete")} />}
+        {skill && (
+          <>
+            <Button size="sm" variant="ghost" icon={Copy} tip={t("common.duplicate")} onClick={() => void duplicateSkill()} />
+            <Button size="sm" variant="ghost" icon={Upload} busy={exporting} tip={t("skills.exportTip")} onClick={() => void exportSkill()} />
+            <Button size="sm" variant="ghost" icon={Trash2} busy={removing} onClick={() => void remove()} title={t("skills.delete")} />
+          </>
+        )}
         {skill ? (
           <SaveState dirty={dirty} saving={saving} />
         ) : (

@@ -346,6 +346,18 @@ export class TeamService extends ServiceCore {
     this.library.setSkillAgents(skillId, agentIds);
   }
 
+  discoverExternalSkills() {
+    return this.library.discoverExternalSkills();
+  }
+
+  importExternalSkill(filePath: string): Skill {
+    return this.library.importExternalSkill(filePath);
+  }
+
+  exportSkillToFolder(skillId: string, targetRootDir: string): { path: string } {
+    return this.library.exportSkillToFolder(skillId, targetRootDir);
+  }
+
   // ---------------------------------------------------------------- workspaces
 
   listWorkspaces(): WorkspaceFile {
@@ -942,6 +954,18 @@ export class TeamService extends ServiceCore {
 
   setTaskStatus(id: string, status: TaskStatus): TaskView {
     return this.tasks.setTaskStatus(id, status);
+  }
+
+  setTaskQueuedOnDeps(id: string, on: boolean, size: TermSize = {}): Promise<TaskView | Launched | Queued> {
+    return this.tasks.setQueuedOnDeps(id, on, size);
+  }
+
+  toggleTaskChecklistItem(id: string, itemId: string, done: boolean): TaskView {
+    return this.tasks.toggleChecklistItem(id, itemId, done);
+  }
+
+  clearDoneTasks(): Promise<Deleted> {
+    return this.tasks.clearDoneTasks();
   }
 
   taskSay(id: string, text: string): Promise<TaskSaid> {

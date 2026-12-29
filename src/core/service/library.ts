@@ -6,6 +6,7 @@ import { canonicalizeModelName, launchKind, normalizeAgyOrchestrator, normalizeE
 import { dayKey } from "../../shared/text.js";
 import { isDirectory } from "../fsx.js";
 import { describeError } from "../log.js";
+import { discoverExternalSkills, exportSkillToFolder, readExternalSkillFile, type ExternalSkillCandidate } from "../skill-bridge.js";
 import { agentTier, MEMORY_STARTER, oneLine } from "../store.js";
 import type { Agent, Skill } from "../types.js";
 import { type AgentInput, type Deleted, normalizePlaces, type RememberResult, type SkillInput } from "./types.js";
@@ -277,5 +278,32 @@ export class LibraryDesk {
       this.core.store.writeAgent({ ...agent, skills, updatedAt: now });
     }
     this.core.emit("agents", "skills");
+  }
+
+  /** Scan external CLI skill folders (~/.claude, ~/.gemini, ~/.codex, ~/.agents and workspaces). */
+  discoverExternalSkills(): ExternalSkillCandidate[] {
+    const protectedPaths = this.core.store.readSettings().security.protectedPaths;
+    const workspaces = this.core.store.readWorkspaces().workspaces;
+    return discoverExternalSkills({ homeDir: this.core.home, workspaces, protectedPaths });
+  }
+
+  /** Import an external `SKILL.md` into VibeForge's skill library, enforcing Protected Paths. */
+  importExternalSkill(filePath: string): Skill {
+    const protectedPaths = this.core.store.readSettings().security.protectedPaths;
+    const parsed = readExternalSkillFile(filePath, protectedPaths, this.core.home);
+    return this.saveSkill({
+      name: parsed.name,
+      description: parsed.description,
+      body: parsed.body,
+    });
+  }
+
+  /** Export a saved VibeForge skill to `<targetRootDir>/<skill.id>/SKILL.md`, enforcing Protected Paths. */
+  exportSkillToFolder(skillId: string, targetRootDir: string): { path: string } {
+    const skill = this.core.store.readSkill(skillId);
+    if (!skill) throw new Error("That skill no longer exists.");
+    const raw = this.core.store.readSkillRaw(skillId);
+    const protectedPaths = this.core.store.readSettings().security.protectedPaths;
+    return exportSkillToFolder(skill, targetRootDir, protectedPaths, this.core.home, raw);
   }
 }

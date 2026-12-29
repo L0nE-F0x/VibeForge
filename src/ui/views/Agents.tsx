@@ -6,8 +6,10 @@ import {
   Check,
   CheckCheck,
   ChevronDown,
+  Copy,
   FolderOpen,
   FolderPlus,
+  Gauge,
   History,
   MessageSquarePlus,
   MessagesSquare,
@@ -708,15 +710,46 @@ function AgentDetail({ agent, tab, chatId }: { agent: Agent; tab: AgentTab; chat
   const engines = useEngines().data ?? [];
   const workspaces = useWorkspaces().data?.workspaces ?? [];
   const agents = useAgents().data ?? [];
+  const skills = useSkills().data ?? [];
   const sessions = useLive().data ?? [];
   const engine = engines.find((item) => item.id === agent.engine);
   const chats = useChats(agent.id).data ?? [];
   const liveCode = sessions.filter((session) => session.agentId === agent.id && !session.chatId && session.workspaceId);
   const runs = useQuery(`runs:agent:${agent.id}`, ["runs"], () => call("runs.list", { agentId: agent.id, limit: AGENT_RUNS }));
+  const memory = useQuery(`memory:${agent.id}`, ["agents"], () => call("agents.readMemory", agent.id), { what: "load.memory" });
   const proposals = useProposals(agent.id).data ?? [];
   const [openingCode, setOpeningCode] = useState(false);
   const setTab = (next: AgentTab) => go({ view: "agents", agentId: agent.id, tab: next, chatId: next === "chats" ? (chatId ?? lastChat(agent.id)) : undefined });
   const showChatsTab = chats.length > 0 || tab === "chats";
+
+  const budget = useMemo(() => {
+    const est = (text: string) => Math.ceil(text.trim().length / 4);
+    const briefTokens = est(agent.brief);
+    const cleanMem = (memory.data ?? "").replace(/^\s*<!--[\s\S]*?-->\s*/, "").trim();
+    const memoryTokens = est(cleanMem);
+    const attached = skills.filter((item) => agent.skills.includes(item.id));
+    const skillsTokens = attached.reduce((sum, item) => sum + est(item.body), 0);
+    const total = briefTokens + memoryTokens + skillsTokens;
+    return { total, briefTokens, memoryTokens, skillsTokens, skillCount: attached.length, heavy: total > 8000 };
+  }, [agent.brief, agent.skills, memory.data, skills]);
+
+  const [duplicateAgent, duplicating] = useAction(async () => {
+    const created = await call("agents.save", {
+      name: t("common.copyName", { name: agent.name }),
+      engine: agent.engine,
+      brief: agent.brief,
+      places: agent.places,
+      skills: agent.skills,
+      allowRoutines: agent.allowRoutines,
+      goodAt: agent.goodAt,
+      tier: agent.tier,
+      ...(agent.model ? { model: agent.model } : {}),
+      ...(agent.effort ? { effort: agent.effort } : {}),
+      ...(agent.cliMode ? { cliMode: agent.cliMode } : {}),
+      ...(agent.agyOrchestrator ? { agyOrchestrator: agent.agyOrchestrator } : {}),
+    });
+    go({ view: "agents", agentId: created.id, tab: "brief" });
+  }, t("agents.createFailed"));
 
   return (
     <div className="main">
@@ -732,6 +765,20 @@ function AgentDetail({ agent, tab, chatId }: { agent: Agent; tab: AgentTab; chat
             {agent.allowRoutines ? "" : ` · ${t("agents.routinesOff")}`}
           </div>
         </div>
+        <Chip
+          icon={Gauge}
+          tone={budget.heavy ? "warn" : undefined}
+          title={t("agents.budgetTip", {
+            total: budget.total.toLocaleString(t.language),
+            brief: budget.briefTokens.toLocaleString(t.language),
+            memory: budget.memoryTokens.toLocaleString(t.language),
+            skills: budget.skillsTokens.toLocaleString(t.language),
+            count: budget.skillCount,
+          })}
+        >
+          {t("agents.budgetChip", { total: budget.total.toLocaleString(t.language) })}
+        </Chip>
+        <Button size="sm" variant="ghost" icon={Copy} busy={duplicating} tip={t("common.duplicate")} onClick={() => void duplicateAgent()} />
         {liveCode.length > 0 && (
           <Button
             icon={SquareTerminal}

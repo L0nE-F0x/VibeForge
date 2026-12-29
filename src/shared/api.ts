@@ -172,6 +172,10 @@ export {
 } from "./remote.js";
 export type { KeyEventLike } from "./keysyms.js";
 export { fKey, KEY, keysymForCodePoint, keysymForDomKey, keysymForKeyEvent } from "./keysyms.js";
+import type { ExternalSkillCandidate } from "../core/skill-bridge.js";
+export type { ExternalSkillCandidate };
+import type { TaskChecklistItem } from "./task-graph.js";
+export type { TaskChecklistItem };
 import type { FileLinesResult, FileNode } from "../core/files.js";
 import type { RunQuery } from "../core/store.js";
 import type {
@@ -843,6 +847,9 @@ export interface DeskMethods {
   "skills.save": (input: SkillInput) => Skill;
   "skills.delete": (id: string) => Deleted;
   "skills.setAgents": (skillId: string, agentIds: string[]) => void;
+  "skills.discoverExternal": () => ExternalSkillCandidate[];
+  "skills.importExternal": (filePath: string) => Skill;
+  "skills.exportToFolder": (skillId: string, targetRootDir: string) => { path: string };
 
   "routines.list": () => RoutineView[];
   "routines.save": (input: RoutineInput) => Routine;
@@ -875,6 +882,12 @@ export interface DeskMethods {
   "tasks.answer": (id: string) => TaskAnswer | null;
   "tasks.stop": (id: string) => TaskView;
   "tasks.setStatus": (id: string, status: TaskStatus) => TaskView;
+  /** Arm or cancel automatic launch once all upstream `blockedBy` dependencies reach Done. */
+  "tasks.setQueuedOnDeps": (id: string, on: boolean, size?: TermSize) => TaskView | Launched | Queued;
+  /** Toggle one acceptance checklist item on a task. */
+  "tasks.toggleChecklist": (id: string, itemId: string, done: boolean) => TaskView;
+  /** Clear all Done tasks without pending copies into one Undo-able bin. */
+  "tasks.clearDone": () => Deleted;
   /** Everything an isolated task's copy changed since it started, as a patch, with its list of files as Apply sees them. */
   "tasks.copyDiff": (id: string) => CopyReview;
   /**

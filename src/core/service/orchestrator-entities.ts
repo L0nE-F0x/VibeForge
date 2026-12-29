@@ -774,6 +774,24 @@ export async function carryOutTaskStep(deps: EntityStepDeps, turn: OrchestratorT
         ? explicitIsolated
         : Boolean(workspace) && (await isGitRepo(workspace?.path ?? "").catch(() => false)) && (await hasCommit(workspace?.path ?? ""));
     const shareCheckout = opts.bool("shareCheckout") ?? false;
+    const rawDeps = opts.str("dependsOn") ?? opts.str("blockedBy");
+    const blockedBy = rawDeps
+      ? rawDeps
+          .split(/[|,]/)
+          .map((item) => item.trim())
+          .filter((item) => item && !item.startsWith(PLANNED_PREFIX))
+          .map((q) => {
+            const match = deps.core.store.listTasks().find((t) => t.id === q || t.title.toLowerCase() === q.toLowerCase());
+            return match ? match.id : q;
+          })
+      : undefined;
+    const rawChecklist = opts.str("checklist");
+    const checklist = rawChecklist
+      ? rawChecklist
+          .split("|")
+          .map((text, idx) => ({ id: `chk-${idx + 1}`, text: text.trim(), done: false }))
+          .filter((item) => item.text.length > 0)
+      : undefined;
     const saved = deps.tasks.saveTask({
       title: step.name?.trim() || branchFromPrompt(step.prompt),
       body: step.prompt,
@@ -781,6 +799,8 @@ export async function carryOutTaskStep(deps: EntityStepDeps, turn: OrchestratorT
       workspaceId: step.workspaceId || null,
       isolated,
       shareCheckout,
+      ...(blockedBy?.length ? { blockedBy } : {}),
+      ...(checklist?.length ? { checklist } : {}),
       ...(step.engineId ? { engine: step.engineId } : {}),
       ...(step.model ? { model: step.model } : {}),
       ...(step.effort ? { effort: step.effort } : {}),
@@ -789,6 +809,11 @@ export async function carryOutTaskStep(deps: EntityStepDeps, turn: OrchestratorT
     });
     step.target = saved.id;
     substitutePlannedId(turn.steps, plannedId(step.id), saved.id);
+    if (opts.bool("queueOnDeps") === true && blockedBy?.length) {
+      await deps.tasks.setQueuedOnDeps(saved.id, true, START_SIZE);
+      step.result = `Added task "${saved.title}" (queued on dependencies).`;
+      return;
+    }
     if (action === "create") {
       step.result = `Added task "${saved.title}".`;
       return;
@@ -811,6 +836,30 @@ export async function carryOutTaskStep(deps: EntityStepDeps, turn: OrchestratorT
     const opts = parseOptions(step.options);
     const clearAgent = isClearWord(opts.str("agent"));
     const clearWorkspace = isClearWord(opts.str("workspace"));
+    const rawDeps = opts.str("dependsOn") ?? opts.str("blockedBy");
+    const blockedBy =
+      rawDeps === undefined
+        ? undefined
+        : isClearWord(rawDeps)
+          ? []
+          : rawDeps
+              .split(/[|,]/)
+              .map((item) => item.trim())
+              .filter((item) => item && !item.startsWith(PLANNED_PREFIX))
+              .map((q) => {
+                const match = deps.core.store.listTasks().find((t) => t.id === q || t.title.toLowerCase() === q.toLowerCase());
+                return match ? match.id : q;
+              });
+    const rawChecklist = opts.str("checklist");
+    const checklist =
+      rawChecklist === undefined
+        ? undefined
+        : isClearWord(rawChecklist)
+          ? []
+          : rawChecklist
+              .split("|")
+              .map((text, idx) => ({ id: `chk-${idx + 1}`, text: text.trim(), done: false }))
+              .filter((item) => item.text.length > 0);
     const saved = deps.tasks.saveTask({
       id: existing.id,
       title: step.name?.trim() || existing.title,
@@ -819,6 +868,8 @@ export async function carryOutTaskStep(deps: EntityStepDeps, turn: OrchestratorT
       workspaceId: clearWorkspace ? null : step.workspaceId ? step.workspaceId : existing.workspaceId,
       isolated: opts.bool("isolated") ?? existing.isolated,
       shareCheckout: opts.bool("shareCheckout") ?? existing.shareCheckout,
+      ...(blockedBy !== undefined ? { blockedBy } : {}),
+      ...(checklist !== undefined ? { checklist } : {}),
       ...(step.engineId ? { engine: step.engineId } : {}),
       ...(step.model ? { model: step.model } : {}),
       ...(step.effort ? { effort: step.effort } : {}),
@@ -859,6 +910,24 @@ export async function carryOutTaskStep(deps: EntityStepDeps, turn: OrchestratorT
   if (action === "cancel-wait") {
     deps.tasks.cancelWait(step.target);
     step.result = "Cancelled task wait.";
+    return;
+  }
+  if (action === "queue-on-deps") {
+    const res = await deps.tasks.setQueuedOnDeps(step.target, true, START_SIZE);
+    if ("ptyId" in res) {
+      step.ptyId = res.ptyId;
+      step.runId = res.runId;
+      deps.messages.adoptStarted(step.target, res.ptyId);
+    } else if ("queued" in res) {
+      step.result = waitsTurn(res.behind);
+    } else {
+      step.result = "Queued task to start when dependencies finish.";
+    }
+    return;
+  }
+  if (action === "cancel-queue") {
+    await deps.tasks.setQueuedOnDeps(step.target, false);
+    step.result = "Cancelled dependency auto-start.";
     return;
   }
   if (action === "say") {
