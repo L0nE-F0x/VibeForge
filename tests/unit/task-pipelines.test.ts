@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { TeamService } from "../../src/core/team-service.js";
 import {
   checklistProgress,
@@ -136,12 +136,11 @@ describe("TaskDesk pipelines, checklists, upstream context handoff, and clearDon
 
       // Completing upstream triggers downstream automatically and disarms queuedOnDeps
       svc.setTaskStatus(upstream.id, "done");
-      await new Promise((resolve) => setTimeout(resolve, 60));
+      const current = () => svc.listTasks().find((t) => t.id === downstream.id);
+      await vi.waitFor(() => expect(current()?.status).toBe("running"));
 
       expect(spawned.length).toBe(1);
-      const afterDownstream = svc.listTasks().find((t) => t.id === downstream.id)!;
-      expect(afterDownstream.status).toBe("running");
-      expect(afterDownstream.queuedOnDeps).toBeUndefined();
+      expect(current()!.queuedOnDeps).toBeUndefined();
 
       const promptBlob = spawned[0].argv.join(" ") + "\n" + (spawned[0].pasteInput ?? "");
       expect(promptBlob).toContain("## Acceptance checklist");
