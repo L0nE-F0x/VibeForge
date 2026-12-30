@@ -1,6 +1,6 @@
 # To do
 
-What's next. What shipped is in `CHANGELOG.md` (4.13.0, 2026-12-29, is the latest release), and what has been verified, and how, is in `status.md`.
+What's next. What shipped is in `CHANGELOG.md` (4.13.1, 2026-12-30, is the latest release), and what has been verified, and how, is in `status.md`.
 
 ## Next: Viby and several CLIs at once
 
@@ -8,6 +8,11 @@ The plan is in [viby-orchestration.md](viby-orchestration.md). Parts 1 and 2 shi
 
 - [x] The answer at the end of a turn from a CLI in a shell that has moved to another folder meanwhile: reply lookup now checks both startup `run.cwd` and live `programCwd`.
 - [ ] Messages during a turn for Copilot CLI, OpenCode, Kimi Code and Grok Build, once tried.
+
+## Shipped in 4.13.1
+
+- [x] Exclude build caches from the workspace file watcher and keep source edits visible in **Files** and the **Viewer**.
+- [x] Summarize CLI menus safely when the question is missing or a single line is too long.
 
 ## Shipped in 4.12.0
 

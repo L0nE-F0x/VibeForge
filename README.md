@@ -27,6 +27,8 @@
 
 VibeForge never calls a cloud model API and never holds a key to one. Every agent runs a CLI you are already signed in to (unless you opt in to [Local AI](#local-ai) for your own self-hosted server); VibeForge gives them a home. It remembers **who** does the work (agents with a brief, memory and skills), **where** they may work (allowed folders), **when** work starts (routines), and **what to review** when it ends (every run keeps its final screen, a transcript and the git diff since it began). No accounts. No telemetry. Everything on disk is plain YAML and Markdown. What it will and won't do is in [the principles](docs/principles.md).
 
+**[4.13.1](https://github.com/L0nE-F0x/VibeForge/releases/tag/v4.13.1)** fixes a freeze when builds clear large caches with **Files** or a **Live** preview open. It also fixes a crash when a CLI menu highlights a long option without a question above it.
+
 ## Install
 
 On Omarchy (or any Arch + Hyprland setup):
